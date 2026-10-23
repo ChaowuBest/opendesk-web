@@ -1,0 +1,52 @@
+{
+    "schemaVersion": 1,
+    "id": "weekly-insight",
+    "version": 1,
+    "kind": "recipe",
+    "title": {
+        "zh-CN": "让数据变成下一步行动",
+        "en-US": "Turn your data into a next step"
+    },
+    "description": {
+        "zh-CN": "把一份 CSV 变成清晰的经营周报，发现增长来源、风险和下一步行动。",
+        "en-US": "Turn a CSV into a clear weekly business report with growth drivers, risks, and next steps."
+    },
+    "category": "analysis",
+    "author": { "name": "cben-666", "source": "builtin" },
+    "preview": {
+        "files": [
+            {
+                "path": "assets/report.html",
+                "type": "html",
+                "title": { "zh-CN": "可视化周报", "en-US": "Visual weekly report" }
+            },
+            {
+                "path": "assets/report.md",
+                "type": "markdown",
+                "title": { "zh-CN": "分析摘要", "en-US": "Analysis summary" }
+            }
+        ]
+    },
+    "recipe": {
+        "prompt": {
+            "zh-CN": "请根据提供的 CSV 生成一份经营周报。先读取原始数据，核对字段与缺失值，计算本周和上周的收入、订单数、客单价及变化比例；指出主要增长来源与需要关注的风险。所有数字必须可追溯到输入数据，不虚构因果或目标。将分析写入 report.md，同时生成一份无需外部资源即可打开的 report.html，包含指标卡片、渠道对比图和三个明确行动建议。用简体中文撰写。",
+            "en-US": "Create a weekly business report from the supplied CSV. Inspect the source fields and missing values, then calculate revenue, orders, average order value, and week-over-week changes. Identify the main growth drivers and risks. Trace every figure to the data and do not invent causes or targets. Save the analysis as report.md and create a self-contained report.html with metric cards, a channel comparison chart, and three concrete next steps. Write in English."
+        },
+        "agentRef": null,
+        "skills": []
+    },
+    "inputs": [
+        {
+            "id": "source-csv",
+            "type": "file",
+            "label": { "zh-CN": "经营数据 CSV", "en-US": "Business data CSV" },
+            "required": true,
+            "accept": [".csv"],
+            "samplePath": "assets/sample.csv"
+        }
+    ],
+    "outputs": [
+        { "path": "report.html", "type": "html", "preview": "browser" },
+        { "path": "report.md", "type": "markdown" }
+    ]
+}

@@ -1,0 +1,199 @@
+/**
+ * Copyright (c) 2026 The OpenDesk Team
+ * OpenDesk is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+import { z } from 'zod';
+
+export const InspirationLocalizedTextSchema = z
+    .object({
+        'zh-CN': z.string().min(1),
+        'en-US': z.string().min(1)
+    })
+    .strict();
+
+const identifier = z
+    .string()
+    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+    .max(100);
+
+export const InspirationAssetPathSchema = z
+    .string()
+    .min(1)
+    .max(500)
+    .refine(
+        (value) =>
+            !/[\\:%?#]/.test(value) &&
+            ![...value].some((character) => character.charCodeAt(0) <= 31 || character.charCodeAt(0) === 127) &&
+            value
+                .split('/')
+                .every(
+                    (segment) =>
+                        segment.length > 0 &&
+                        segment !== '.' &&
+                        segment !== '..' &&
+                        !/[. ]$/.test(segment) &&
+                        !/[<>"|*]/.test(segment) &&
+                        !/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(segment)
+                ),
+        'Asset paths must be portable relative file paths within the case directory'
+    );
+
+const fileType = z.enum(['html', 'markdown', 'text', 'csv']);
+
+export const InspirationCaseSchema = z
+    .object({
+        schemaVersion: z.literal(1),
+        id: identifier,
+        version: z.number().int().positive(),
+        kind: z.enum(['recipe', 'template']),
+        title: InspirationLocalizedTextSchema,
+        description: InspirationLocalizedTextSchema,
+        category: z.enum(['analysis', 'productivity', 'website']),
+        author: z
+            .object({
+                name: z.string().min(1).max(100),
+                source: z.enum(['builtin', 'remote'])
+            })
+            .strict(),
+        preview: z
+            .object({
+                files: z
+                    .array(
+                        z
+                            .object({
+                                path: InspirationAssetPathSchema,
+                                type: fileType,
+                                title: InspirationLocalizedTextSchema
+                            })
+                            .strict()
+                    )
+                    .min(1)
+                    .max(20)
+            })
+            .strict(),
+        recipe: z
+            .object({
+                prompt: InspirationLocalizedTextSchema,
+                // Reserved: a later version will resolve agentRef to select an expert.
+                // v1 preserves this field as metadata and always runs with the main Agent.
+                agentRef: z.string().min(1).max(200).nullable().optional().default(null),
+                skills: z
+                    .array(
+                        z
+                            .object({
+                                bundleName: z.string().min(1).max(200),
+                                name: z.string().min(1).max(200)
+                            })
+                            .strict()
+                    )
+                    .max(20)
+                    .default([])
+            })
+            .strict(),
+        inputs: z
+            .array(
+                z
+                    .object({
+                        id: identifier,
+                        type: z.enum(['file', 'text']),
+                        label: InspirationLocalizedTextSchema,
+                        required: z.boolean(),
+                        accept: z.array(z.string().regex(/^\.[a-z0-9]+$/i)).optional(),
+                        samplePath: InspirationAssetPathSchema.optional()
+                    })
+                    .strict()
+            )
+            .max(20),
+        outputs: z
+            .array(
+                z
+                    .object({
+                        path: InspirationAssetPathSchema,
+                        type: fileType,
+                        preview: z.literal('browser').optional()
+                    })
+                    .strict()
+            )
+            .min(1)
+            .max(20),
+        template: z
+            .object({
+                entry: InspirationAssetPathSchema,
+                files: z.array(InspirationAssetPathSchema).min(1).max(100)
+            })
+            .strict()
+            .optional()
+    })
+    .strict()
+    .superRefine((value, context) => {
+        if (value.kind === 'template' && !value.template) {
+            context.addIssue({ code: 'custom', path: ['template'], message: 'Template cases require template assets' });
+        }
+        if (value.kind === 'recipe' && value.template) {
+            context.addIssue({
+                code: 'custom',
+                path: ['template'],
+                message: 'Recipe cases cannot declare template assets'
+            });
+        }
+        if (value.template && !value.template.files.includes(value.template.entry)) {
+            context.addIssue({
+                code: 'custom',
+                path: ['template', 'entry'],
+                message: 'Template entry must be listed in files'
+            });
+        }
+        for (const [field, items] of [
+            ['inputs', value.inputs.map((input) => input.id)],
+            ['outputs', value.outputs.map((output) => output.path)],
+            ['template', value.template?.files || []]
+        ] as const) {
+            if (new Set(items).size !== items.length) {
+                context.addIssue({ code: 'custom', path: [field], message: 'Entries must be unique' });
+            }
+        }
+    });
+
+export const InspirationCatalogSchema = z
+    .object({
+        schemaVersion: z.literal(1),
+        cases: z
+            .array(
+                z
+                    .object({
+                        id: identifier,
+                        version: z.number().int().positive(),
+                        manifest: InspirationAssetPathSchema
+                    })
+                    .strict()
+            )
+            .max(1000)
+    })
+    .strict()
+    .refine((catalog) => new Set(catalog.cases.map((entry) => entry.id)).size === catalog.cases.length, {
+        path: ['cases'],
+        message: 'Catalog case IDs must be unique'
+    });
+
+export type InspirationCase = z.infer<typeof InspirationCaseSchema>;
+export type InspirationCatalog = z.infer<typeof InspirationCatalogSchema>;
+export type InspirationLocalizedText = z.infer<typeof InspirationLocalizedTextSchema>;
+
+export function localizeInspirationText(value: InspirationLocalizedText, locale = 'en-US'): string {
+    return locale.toLowerCase().startsWith('zh') ? value['zh-CN'] : value['en-US'];
+}
+
+export function parseInspirationCase(value: unknown): InspirationCase {
+    return InspirationCaseSchema.parse(value);
+}
+
+export function parseInspirationCatalog(value: unknown): InspirationCatalog {
+    return InspirationCatalogSchema.parse(value);
+}
