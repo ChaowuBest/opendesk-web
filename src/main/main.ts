@@ -50,6 +50,8 @@ import { registerNotificationMainWindowResolver } from './utils/system-notificat
 import { redactUrlSecrets } from './utils/log-redaction.js';
 import { installMainWindowNavigationGuard } from './utils/main-window-navigation.js';
 import { createReloadBudget, createWindowRecoveryController, freezeRecoveryProfile } from './utils/window-recovery.js';
+import { createGuiTask } from './applications/task-gui/operations.js';
+import { registerInspirationHandlers } from './applications/inspiration/electron.js';
 import { registerInteractiveTerminalHandlers } from './applications/terminal/interactive/handlers.js';
 import { initializeRegistry, ApplicationRegistry, notifyWorkerSettingUpdate } from './applications/registry';
 import { createKernelRuntime } from './runtime/index.js';
@@ -1163,6 +1165,34 @@ const registerTaskManagerAPIHandlers = () => {
     registerElectronSystemFSHandlers(ipcMain);
     registerElectronExportHandlers(ipcMain, {
         getMainWindow: () => globalMainWindow
+    });
+
+    // inspiration 场景任务以案例运行目录为工作区创建：不接默认执行节点（保持本机执行），
+    // 复用主入口的 createGuiTask 流程，仅通过 host 注入工作区覆盖
+    async function createInspirationTask(workspace: string, taskName?: string): Promise<string | undefined> {
+        const result = await createGuiTask(
+            globalState.taskManagerState,
+            { taskName },
+            {
+                get currentModeId() {
+                    return _currentElectronModeId;
+                },
+                permissionPromptFactory: () => electronPlatform.createPermissionPromptProvider(),
+                createInteractionToolset: (task) => getPlatform().createInteractionToolset(task),
+                resolveWorkspace: () => workspace
+            }
+        );
+        return result.status === 'ok' && typeof result.data === 'string' ? result.data : undefined;
+    }
+
+    registerInspirationHandlers({
+        ipcMain,
+        catalogDirectory: path.join(__dirname, 'applications', 'inspiration'),
+        runsDirectory: path.join(getOpendeskDirectory(), 'inspiration', 'runs'),
+        locale: () => getLocale(),
+        taskManager: globalState.taskManagerState,
+        createTask: (workspace, taskName) => createInspirationTask(workspace, taskName),
+        warn: (message, error) => logger.warn(message, error)
     });
 };
 

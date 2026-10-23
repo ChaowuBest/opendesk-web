@@ -17,6 +17,7 @@ import { createSettingChangedDispatcher } from './settingChangedSubscription.js'
 import { createIpcChannelDispatcher } from './ipcChannelDispatcher.js';
 import { createAgentGateFloatingApi } from './agentGateFloatingApi.js';
 import { installMobileAccessPreload } from '../main/applications/mobileaccess/preload.js';
+import { exposeInspirationAPI } from '../main/applications/inspiration/preload.js';
 import {
     createHarmonyRuntimeEnvironment,
     getHarmonyBrowseRoots,
@@ -140,6 +141,10 @@ function exposeTaskManagerAPI() {
     const taskViewHeartbeats = new Map();
     /** @type {number | null} */
     let taskViewHeartbeatTimer = null;
+    exposeInspirationAPI({
+        expose: safeExposeInMainWorld,
+        invoke: (channel, ...args) => ipcRenderer.invoke(channel, ...args)
+    });
     /** @type {Map<string, Map<string, (toolName: string, args: any) => Promise<string>>>} */
     const taskwiseToolsetCallbacks = new Map();
     /** @type {Map<string, (...args: any[]) => void>} */
