@@ -3827,5 +3827,6 @@ export const enUs: Record<string, string> = {
     'web.unsupported.feature.update': 'App updates',
     'web.unsupported.feature.generic': 'This',
 
+    'renderer.inspiration.title': 'Inspiration',
     ...modelEnUs
 };

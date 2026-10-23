@@ -15,6 +15,7 @@ import { initFeatureState, isApplicationDisabledByFeature, isFeatureDisabled } f
 import { taskInitialSubmissions } from '../utils/task-initial-submissions.js';
 import { submitTaskInput } from '../utils/submit-task-input.js';
 import { formatHomePath, getSystemHomePath } from '../utils/format.js';
+import { setupInspirationHomeIntegration } from '../../main/applications/inspiration/renderer/home-integration.js';
 
 const HOME_SEARCH_DEBOUNCE_MS = 800;
 const HOME_SEARCH_TOP_K = 50;
@@ -105,7 +106,9 @@ class HomePage extends HTMLElement {
         this.__searchMode = false;
         this.__searchRequestId = 0;
         this.__lastSearchResults = [];
+        this.__inspirationHomeIntegration = null;
         this.unreadCount = 0;
+        this._localeSetting = undefined;
         this._t = createRendererTranslator();
     }
 
@@ -120,12 +123,14 @@ class HomePage extends HTMLElement {
         try {
             const settingObj = await window.settingAPI?.loadSettingObject?.();
             if (settingObj) {
+                this._localeSetting = settingObj;
                 this._t = createRendererTranslator(settingObj);
             }
         } catch (e) {
             // Fall back to auto-detected locale
         }
         this.render();
+        this.__inspirationHomeIntegration = setupInspirationHomeIntegration(this, this._localeSetting);
         this.setUpEventListeners();
         if (homeSearchState.enabled) {
             this._setSearchMode(true);
@@ -136,6 +141,8 @@ class HomePage extends HTMLElement {
     }
 
     disconnectedCallback() {
+        this.__inspirationHomeIntegration?.dispose();
+        this.__inspirationHomeIntegration = null;
         // 清理订阅
         if (this.unreadCountsUnsubscribe) {
             this.unreadCountsUnsubscribe();
@@ -229,6 +236,9 @@ class HomePage extends HTMLElement {
     }
 
     setUpEventListeners() {
+        if (!this.__inspirationHomeIntegration) {
+            this.__inspirationHomeIntegration = setupInspirationHomeIntegration(this, this._localeSetting);
+        }
         const agentInput = this.querySelector('#agent-input-main');
         const recommendation = this.querySelector('#home-recommendation');
 
@@ -273,20 +283,23 @@ class HomePage extends HTMLElement {
                 }
             }
 
+            const prepared = this.__inspirationHomeIntegration.prepareSubmission(details);
             let taskId;
             let settled = false;
             const creationId = details.submissionId ?? crypto.randomUUID();
             const submission = submitTaskInput(async () => {
                 taskId = await window.taskManagerAPI.createTask({
-                    selectedExecutionNodeId: details.selectedExecutionNodeId ?? null,
+                    ...prepared.taskOptions,
+                    selectedExecutionNodeId: prepared.taskOptions.selectedExecutionNodeId ?? details.selectedExecutionNodeId ?? null,
                     creationId
                 });
                 if (settled) return taskId;
+                this.__inspirationHomeIntegration.notifyTaskCreated(taskId, details.attachedFilePaths || [], message);
                 taskInitialSubmissions.set(taskId, submission);
                 // 先显示任务页的加载反馈，提交消息与任务页初始化并行。
                 void window.globalControlAPI.openTask(taskId);
                 return taskId;
-            }, details).finally(() => {
+            }, prepared.submission).finally(() => {
                 settled = true;
                 if (taskId) taskInitialSubmissions.delete(taskId);
             });
@@ -590,11 +603,13 @@ class HomePage extends HTMLElement {
             <!-- 输入框区域 -->
             <div class="w-full max-w-4xl mb-1">
                 <agent-input id="agent-input-main" hide-disclaimer hide-goal></agent-input>
+                <div data-inspiration-home-hint></div>
             </div>
 
             <!-- 推荐场景 -->
             <div class="w-full max-w-4xl hp-rec-wrapper">
                 <recommendation-panel id="home-recommendation"></recommendation-panel>
+                <div data-inspiration-home-entry></div>
             </div>
 
             <!-- AI 生成提示 -->

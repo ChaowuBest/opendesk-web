@@ -3699,5 +3699,6 @@ export const zhCn: Record<string, string> = {
     'web.unsupported.feature.update': '应用更新',
     'web.unsupported.feature.generic': '当前',
 
+    'renderer.inspiration.title': '灵感',
     ...modelZhCn
 };

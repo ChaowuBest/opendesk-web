@@ -1187,7 +1187,8 @@ const registerTaskManagerAPIHandlers = () => {
 
     registerInspirationHandlers({
         ipcMain,
-        catalogDirectory: path.join(__dirname, 'applications', 'inspiration'),
+        // electron-vite leaves main public assets at the application root, including inside app.asar.
+        catalogDirectory: path.join(app.getAppPath(), 'resources', 'main', 'applications', 'inspiration'),
         runsDirectory: path.join(getOpendeskDirectory(), 'inspiration', 'runs'),
         locale: () => getLocale(),
         taskManager: globalState.taskManagerState,

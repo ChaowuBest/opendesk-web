@@ -1,0 +1,408 @@
+/**
+ * Copyright (c) 2026 The OpenDesk Team
+ * OpenDesk is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+import type { InspirationCase, InspirationLocalizedText } from '../common.js';
+import { localizeInspirationText } from '../common.js';
+import { escapeHtml } from '../../../../common/utils/escape.js';
+import { resolveRendererLocale } from '../../../../renderer/locale.js';
+import { createInspirationTranslator } from '../locale/renderer.js';
+import { launchInspiration } from './launch.js';
+import inspirationCss from './styles.css?raw';
+
+const FAVORITES_KEY = 'opendesk-inspiration-favorites';
+const STAR =
+    '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m12 3 2.8 5.7 6.3.9-4.6 4.4 1.1 6.3-5.6-3-5.6 3 1.1-6.3L3 9.6l6.2-.9Z"/></svg>';
+const ARROW =
+    '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>';
+
+type LaunchAction = 'task' | 'chat' | 'attach';
+
+export class InspirationPage extends HTMLElement {
+    private _cases: InspirationCase[] = [];
+    private _favorites = new Set<string>();
+    private _locale = resolveRendererLocale();
+    private _t = createInspirationTranslator(this._locale);
+    private _category = 'all';
+    private _search = '';
+    private _selected: InspirationCase | null = null;
+    private _previewIndex = 0;
+    private _previewRevision = 0;
+    private _prompt = '';
+    private _inputPaths: Record<string, string> = {};
+    private _textInputs: Record<string, string> = {};
+    private _useSamples = true;
+    private _launching = false;
+    private _requestId: string | null = null;
+    private _requestSignature = '';
+    private _targets: { taskId: string; title: string }[] = [];
+    private _targetId = '';
+    private _settingUnsubscribe?: () => void;
+
+    connectedCallback(): void {
+        this.addEventListener('click', this._handleClick);
+        this.addEventListener('input', this._handleInput);
+        this.addEventListener('change', this._handleChange);
+        try {
+            const saved = JSON.parse(localStorage.getItem(FAVORITES_KEY) || '[]');
+            this._favorites = new Set(Array.isArray(saved) ? saved.filter((id) => typeof id === 'string') : []);
+        } catch {
+            this._favorites = new Set();
+        }
+        this._settingUnsubscribe = window.settingAPI?.onSettingChanged?.((setting) => {
+            const locale = resolveRendererLocale(setting);
+            if (locale === this._locale) return;
+            const defaultPrompt = this._selected && this._localize(this._selected.recipe.prompt);
+            this._locale = locale;
+            this._t = createInspirationTranslator(locale);
+            if (this._selected && this._prompt === defaultPrompt)
+                this._prompt = this._localize(this._selected.recipe.prompt);
+            this._render();
+        });
+        if (this._cases.length) this._render();
+        else void this._load();
+    }
+
+    disconnectedCallback(): void {
+        this._previewRevision += 1;
+        this._settingUnsubscribe?.();
+        this.removeEventListener('click', this._handleClick);
+        this.removeEventListener('input', this._handleInput);
+        this.removeEventListener('change', this._handleChange);
+    }
+
+    private _localize(value: InspirationLocalizedText): string {
+        return localizeInspirationText(value, this._locale);
+    }
+
+    private _label(key: string, params?: Record<string, string | number>): string {
+        return escapeHtml(this._t(`renderer.inspiration.${key}`, params));
+    }
+
+    private async _load(): Promise<void> {
+        this.innerHTML = `<style>${inspirationCss}</style><div class="inspiration-status" role="status">${this._label('loading')}</div>`;
+        try {
+            const setting = await window.settingAPI?.loadSettingObject?.();
+            this._locale = resolveRendererLocale(setting);
+            this._t = createInspirationTranslator(this._locale);
+            if (!window.inspirationAPI) throw new Error(this._t('renderer.inspiration.errorUnavailable'));
+            this._cases = await window.inspirationAPI.listCases();
+            if (this.isConnected) this._render();
+        } catch {
+            if (!this.isConnected) return;
+            this.innerHTML = `<style>${inspirationCss}</style><div class="inspiration-status" role="alert"><p>${this._label('loadFailed')}</p><button class="inspiration-button" data-reload>${this._label('retry')}</button></div>`;
+        }
+    }
+
+    private _render(): void {
+        this.innerHTML = `<style>${inspirationCss}</style>${this._selected ? this._renderDetail(this._selected) : this._renderCatalog()}`;
+        if (this._selected) {
+            void this._loadPreview();
+        } else {
+            this._renderCards();
+        }
+    }
+
+    private _renderCatalog(): string {
+        const categories = ['all', 'analysis', 'productivity', 'website', 'favorites'];
+        return `<section class="inspiration-catalog">
+            <header class="inspiration-heading"><div><div class="inspiration-eyebrow">${this._label('eyebrow')}</div><h1>${this._label('title')}</h1><p>${this._label('subtitle')}</p></div><span class="inspiration-count">${this._label('caseCount', { count: this._cases.length })}</span></header>
+            <div class="inspiration-toolbar"><nav class="inspiration-filters" aria-label="${this._label('categories')}">${categories.map((category) => `<button type="button" data-category="${category}" class="${this._category === category ? 'active' : ''}" aria-pressed="${this._category === category}">${category === 'favorites' ? STAR : ''}${this._label(`category.${category}`)}</button>`).join('')}</nav><label class="inspiration-search"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input data-search type="search" value="${escapeHtml(this._search)}" placeholder="${this._label('search')}" aria-label="${this._label('search')}"/></label></div>
+            <div class="inspiration-grid" data-cards></div>
+            <p class="inspiration-footnote">${this._label('catalogNote')}</p>
+        </section>`;
+    }
+
+    private _renderCards(): void {
+        const cards = this.querySelector('[data-cards]');
+        if (!cards) return;
+        const query = this._search.trim().toLocaleLowerCase();
+        const cases = this._cases.filter((item) => {
+            if (this._category === 'favorites' && !this._favorites.has(item.id)) return false;
+            if (!['all', 'favorites'].includes(this._category) && item.category !== this._category) return false;
+            return (
+                !query ||
+                `${this._localize(item.title)} ${this._localize(item.description)} ${item.author.name}`
+                    .toLocaleLowerCase()
+                    .includes(query)
+            );
+        });
+        cards.innerHTML = cases.length
+            ? cases
+                  .map(
+                      (item) => `<article class="inspiration-card" data-case-id="${escapeHtml(item.id)}">
+            <button type="button" class="inspiration-card-open" data-open="${escapeHtml(item.id)}" aria-label="${escapeHtml(this._localize(item.title))}">
+                <div class="inspiration-cover inspiration-cover-${item.category}" aria-hidden="true"><div class="inspiration-cover-window"><div class="inspiration-cover-dots"><i></i><i></i><i></i></div><div class="inspiration-cover-sheet"><div class="inspiration-cover-kicker">${this._label(`category.${item.category}`)}</div><strong>${escapeHtml(this._localize(item.title))}</strong><div class="inspiration-cover-lines"><i></i><i></i></div><div class="inspiration-cover-art"><i></i><i></i><i></i><i></i><i></i></div></div></div><span class="inspiration-kind">${this._label(item.kind === 'template' ? 'template' : 'recipe')}</span></div>
+                <div class="inspiration-card-body"><h2>${escapeHtml(this._localize(item.title))}</h2><p>${escapeHtml(this._localize(item.description))}</p></div>
+            </button>
+            <footer class="inspiration-card-footer"><span>${escapeHtml(item.author.name)}<span class="inspiration-dot">·</span>${this._label('artifactCount', { count: item.outputs.length })}</span><button type="button" class="inspiration-favorite ${this._favorites.has(item.id) ? 'active' : ''}" data-favorite="${escapeHtml(item.id)}" title="${this._label(this._favorites.has(item.id) ? 'unfavorite' : 'favorite')}" aria-label="${this._label(this._favorites.has(item.id) ? 'unfavorite' : 'favorite')}" aria-pressed="${this._favorites.has(item.id)}">${STAR}</button></footer>
+        </article>`
+                  )
+                  .join('')
+            : `<div class="inspiration-empty"><h2>${this._label('empty')}</h2><p>${this._label('emptyHint')}</p></div>`;
+    }
+
+    private _renderDetail(item: InspirationCase): string {
+        return `<section class="inspiration-detail">
+            <header class="inspiration-detail-header"><button type="button" class="inspiration-back" data-back><span aria-hidden="true">←</span>${this._label('back')}</button><span>${this._label(`category.${item.category}`)}</span><button type="button" class="inspiration-favorite ${this._favorites.has(item.id) ? 'active' : ''}" data-favorite="${escapeHtml(item.id)}" title="${this._label('favorite')}" aria-label="${this._label('favorite')}" aria-pressed="${this._favorites.has(item.id)}">${STAR}</button></header>
+            <div class="inspiration-detail-body"><div class="inspiration-preview-column"><div class="inspiration-preview-heading"><span>${this._label('preview')}</span><span class="inspiration-muted">${this._label('sampleResult')}</span></div><nav class="inspiration-preview-tabs" aria-label="${this._label('preview')}">${item.preview.files.map((file, index) => `<button type="button" data-preview="${index}" class="${index === this._previewIndex ? 'active' : ''}" aria-pressed="${index === this._previewIndex}">${escapeHtml(this._localize(file.title))}</button>`).join('')}</nav><div class="inspiration-preview-stage" data-preview-stage></div><div class="inspiration-output-list"><span>${this._label('outputs')}</span>${item.outputs.map((output) => `<code>${escapeHtml(output.path)}</code>`).join('')}</div></div>
+            <div class="inspiration-recipe-column"><div class="inspiration-eyebrow">${this._label(item.kind === 'template' ? 'template' : 'recipe')}</div><h1>${escapeHtml(this._localize(item.title))}</h1><p class="inspiration-description">${escapeHtml(this._localize(item.description))}</p><p class="inspiration-author">${escapeHtml(item.author.name)}<span class="inspiration-dot">·</span>${this._label('version', { version: item.version })}</p>
+            <div class="inspiration-agent"><strong>${this._label('mainAgent')}</strong><span>${this._label(item.recipe.agentRef ? 'reservedExpert' : 'mainAgentHint')}</span></div>
+            ${item.recipe.skills.length ? `<section class="inspiration-section"><h2>${this._label('skills')}</h2><div class="inspiration-skill-list">${item.recipe.skills.map((skill) => `<code>${escapeHtml(skill.bundleName)} / ${escapeHtml(skill.name)}</code>`).join('')}</div></section>` : ''}
+            ${this._renderInputs(item)}
+            <section class="inspiration-section"><label class="inspiration-section-title" for="inspiration-prompt">${this._label('prompt')}</label><textarea id="inspiration-prompt" data-prompt rows="7">${escapeHtml(this._prompt)}</textarea><p class="inspiration-field-note">${this._label(item.kind === 'template' ? 'templateHint' : 'promptHint')}</p></section>
+            <div class="inspiration-launch-status" data-status role="status" aria-live="polite"></div>
+            <div class="inspiration-actions"><button class="inspiration-button inspiration-primary" type="button" data-launch="task">${this._label('makeYours')}${ARROW}</button><button class="inspiration-button" type="button" data-launch="chat">${this._label('sendToChat')}</button><button class="inspiration-button inspiration-secondary" type="button" data-target-picker>${this._label('sendToTask')}</button></div><div data-target-container></div><p class="inspiration-field-note">${this._label('draftHint')}</p>
+            </div></div></section>`;
+    }
+
+    private _renderInputs(item: InspirationCase): string {
+        if (!item.inputs.length) return '';
+        const hasSamples = item.inputs.some((input) => input.samplePath);
+        return `<section class="inspiration-section"><h2>${this._label('inputs')}</h2>${hasSamples ? `<label class="inspiration-sample-toggle"><input type="checkbox" data-use-samples ${this._useSamples ? 'checked' : ''}/><span>${this._label('useSamples')}</span></label>` : ''}<div class="inspiration-input-list">${item.inputs.map((input) => `<div class="inspiration-input"><label for="inspiration-input-${input.id}">${escapeHtml(this._localize(input.label))}${input.required ? `<span class="inspiration-required">${this._label('required')}</span>` : ''}</label>${input.type === 'text' ? `<input id="inspiration-input-${input.id}" data-text-input="${input.id}" value="${escapeHtml(this._textInputs[input.id] || '')}"/>` : `<div class="inspiration-file-row"><span data-input-name="${input.id}">${escapeHtml(this._inputPaths[input.id]?.split(/[\\/]/).pop() || (this._useSamples && input.samplePath ? this._t('renderer.inspiration.sampleFile', { name: input.samplePath.split('/').pop() || '' }) : this._t('renderer.inspiration.noFile')))}</span><button type="button" class="inspiration-text-button" data-input-file="${input.id}" id="inspiration-input-${input.id}">${this._label('chooseFile')}</button></div>${this._inputPaths[input.id] ? `<button type="button" class="inspiration-text-button" data-clear-input="${input.id}">${this._label('clearFile')}</button>` : ''}`}</div>`).join('')}</div></section>`;
+    }
+
+    private async _loadPreview(): Promise<void> {
+        const item = this._selected;
+        const file = item?.preview.files[this._previewIndex];
+        const stage = this.querySelector('[data-preview-stage]');
+        const revision = ++this._previewRevision;
+        if (!item || !file || !stage) return;
+        stage.innerHTML = `<div class="inspiration-status" role="status">${this._label('loadingPreview')}</div>`;
+        try {
+            const result = await window.inspirationAPI.getPreview(item.id, file.path);
+            if (revision !== this._previewRevision || !this.isConnected) return;
+            if (result.type === 'html') {
+                const frame = document.createElement('iframe');
+                frame.title = this._localize(file.title);
+                frame.setAttribute('sandbox', '');
+                frame.setAttribute('referrerpolicy', 'no-referrer');
+                // Previews are read-only artifacts. No scripts, network resources or host origin access.
+                const previewDocument = new window.DOMParser().parseFromString(result.content, 'text/html');
+                previewDocument
+                    .querySelectorAll('script, iframe, object, embed, base, meta[http-equiv]')
+                    .forEach((element) => element.remove());
+                previewDocument.querySelectorAll('a, area').forEach((element) => {
+                    element.removeAttribute('href');
+                    element.removeAttribute('xlink:href');
+                    element.removeAttribute('target');
+                });
+                previewDocument.querySelectorAll('form').forEach((element) => element.removeAttribute('action'));
+                previewDocument
+                    .querySelectorAll('input, button, select, textarea')
+                    .forEach((element) => element.setAttribute('disabled', ''));
+                const policy = previewDocument.createElement('meta');
+                policy.setAttribute('http-equiv', 'Content-Security-Policy');
+                policy.setAttribute(
+                    'content',
+                    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'"
+                );
+                previewDocument.head.prepend(policy);
+                frame.setAttribute('srcdoc', `<!doctype html>${previewDocument.documentElement.outerHTML}`);
+                stage.replaceChildren(frame);
+            } else {
+                const content = document.createElement('pre');
+                content.textContent = result.content;
+                stage.replaceChildren(content);
+            }
+        } catch {
+            if (revision !== this._previewRevision || !this.isConnected) return;
+            stage.innerHTML = `<div class="inspiration-status" role="alert"><p>${this._label('previewFailed')}</p><button class="inspiration-button" type="button" data-preview-retry>${this._label('retry')}</button></div>`;
+        }
+    }
+
+    private _handleClick = (event: Event): void => {
+        const button = (event.target as Element)?.closest<HTMLButtonElement>('button');
+        if (!button || !this.contains(button)) return;
+        if (button.hasAttribute('data-reload')) void this._load();
+        if (button.hasAttribute('data-preview-retry')) void this._loadPreview();
+        if (button.dataset.category) {
+            this._category = button.dataset.category;
+            this.querySelectorAll<HTMLButtonElement>('[data-category]').forEach((element) => {
+                const active = element.dataset.category === this._category;
+                element.classList.toggle('active', active);
+                element.setAttribute('aria-pressed', String(active));
+            });
+            this._renderCards();
+        }
+        if (button.dataset.favorite) {
+            const id = button.dataset.favorite;
+            if (this._favorites.has(id)) this._favorites.delete(id);
+            else this._favorites.add(id);
+            try {
+                localStorage.setItem(FAVORITES_KEY, JSON.stringify([...this._favorites]));
+            } catch {
+                /* Browsing remains available when storage is full. */
+            }
+            if (this._selected) {
+                button.classList.toggle('active', this._favorites.has(id));
+                button.setAttribute('aria-pressed', String(this._favorites.has(id)));
+            } else this._renderCards();
+        }
+        if (button.dataset.open) {
+            this._selected = this._cases.find((item) => item.id === button.dataset.open) || null;
+            if (!this._selected) return;
+            this._previewIndex = 0;
+            this._prompt = this._localize(this._selected.recipe.prompt);
+            this._inputPaths = {};
+            this._textInputs = {};
+            this._useSamples = true;
+            this._requestId = null;
+            this._targetId = '';
+            this._render();
+        }
+        if (button.hasAttribute('data-back') && !this._launching) {
+            this._previewRevision += 1;
+            this._selected = null;
+            this._render();
+        }
+        if (button.dataset.preview !== undefined) {
+            this._previewIndex = Number(button.dataset.preview);
+            this.querySelectorAll<HTMLButtonElement>('[data-preview]').forEach((element) => {
+                const active = Number(element.dataset.preview) === this._previewIndex;
+                element.classList.toggle('active', active);
+                element.setAttribute('aria-pressed', String(active));
+            });
+            void this._loadPreview();
+        }
+        if (button.dataset.inputFile && !this._launching) void this._chooseFile(button.dataset.inputFile);
+        if (button.dataset.clearInput && !this._launching) {
+            delete this._inputPaths[button.dataset.clearInput];
+            this._refreshInputs();
+        }
+        if (button.hasAttribute('data-target-picker') && !this._launching) void this._showTargets();
+        if (button.dataset.launch) void this._launch(button.dataset.launch as LaunchAction);
+    };
+
+    private _handleInput = (event: Event): void => {
+        const input = event.target as HTMLInputElement;
+        if (input.hasAttribute('data-search')) {
+            this._search = input.value;
+            this._renderCards();
+        }
+        if (input.hasAttribute('data-prompt')) this._prompt = input.value;
+        if (input.dataset.textInput) this._textInputs[input.dataset.textInput] = input.value;
+    };
+
+    private _handleChange = (event: Event): void => {
+        const input = event.target as HTMLInputElement;
+        if (input.hasAttribute('data-use-samples')) {
+            this._useSamples = input.checked;
+            this._refreshInputs();
+        }
+        if (input.hasAttribute('data-target')) this._targetId = input.value;
+    };
+
+    private _refreshInputs(): void {
+        const section =
+            this.querySelector('[data-use-samples]')?.closest('.inspiration-section') ||
+            this.querySelector('.inspiration-input-list')?.closest('.inspiration-section');
+        if (section && this._selected) section.outerHTML = this._renderInputs(this._selected);
+    }
+
+    private async _chooseFile(inputId: string): Promise<void> {
+        try {
+            const paths = await window.fsAPI?.selectFile?.();
+            if (paths?.length) {
+                this._inputPaths[inputId] = paths[0];
+                this._refreshInputs();
+            }
+        } catch {
+            this._showStatus(this._t('renderer.inspiration.fileFailed'), true);
+        }
+    }
+
+    private async _showTargets(): Promise<void> {
+        const container = this.querySelector('[data-target-container]');
+        if (!container) return;
+        container.innerHTML = `<p class="inspiration-field-note">${this._label('loading')}</p>`;
+        try {
+            this._targets = await window.inspirationAPI.listTargets();
+            if (!this._targets.length) {
+                container.innerHTML = `<p class="inspiration-field-note">${this._label('noTasks')}</p>`;
+                return;
+            }
+            this._targetId = this._targets[0].taskId;
+            container.innerHTML = `<div class="inspiration-target"><select data-target aria-label="${this._label('chooseTask')}">${this._targets.map((target) => `<option value="${escapeHtml(target.taskId)}">${escapeHtml(target.title)}</option>`).join('')}</select><button type="button" class="inspiration-button" data-launch="attach">${this._label('addToTask')}</button></div>`;
+        } catch {
+            container.innerHTML = `<p class="inspiration-field-note" role="alert">${this._label('tasksFailed')}</p>`;
+        }
+    }
+
+    private _showStatus(message: string, error = false): void {
+        const status = this.querySelector<HTMLElement>('[data-status]');
+        if (!status) return;
+        status.textContent = message;
+        status.classList.toggle('error', error);
+    }
+
+    private async _launch(action: LaunchAction): Promise<void> {
+        const item = this._selected;
+        if (!item || this._launching) return;
+        if (!this._prompt.trim()) {
+            this._showStatus(this._t('renderer.inspiration.promptRequired'), true);
+            return;
+        }
+        for (const input of item.inputs) {
+            if (!input.required) continue;
+            const provided =
+                input.type === 'text'
+                    ? this._textInputs[input.id]?.trim()
+                    : this._inputPaths[input.id] || (this._useSamples && input.samplePath);
+            if (!provided) {
+                this._showStatus(
+                    this._t('renderer.inspiration.inputRequired', { name: this._localize(input.label) }),
+                    true
+                );
+                return;
+            }
+        }
+        const request = {
+            caseId: item.id,
+            action,
+            ...(action === 'attach' ? { targetTaskId: this._targetId } : {}),
+            prompt: this._prompt,
+            inputPaths: { ...this._inputPaths },
+            inputValues: { ...this._textInputs },
+            useSampleInputs: this._useSamples
+        };
+        const signature = JSON.stringify(request);
+        if (signature !== this._requestSignature || !this._requestId) {
+            this._requestSignature = signature;
+            this._requestId = crypto.randomUUID();
+        }
+        this._launching = true;
+        this.querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
+            'button, input, textarea, select'
+        ).forEach((element) => {
+            element.disabled = true;
+        });
+        this._showStatus(this._t('renderer.inspiration.preparing'));
+        try {
+            await launchInspiration({ ...request, requestId: this._requestId });
+            this._showStatus(this._t('renderer.inspiration.prepared'));
+        } catch (error) {
+            if ((error as { code?: string })?.code === 'invalidReceipt') this._requestId = null;
+            this._showStatus(
+                error instanceof Error ? error.message : this._t('renderer.inspiration.errorPrepare'),
+                true
+            );
+        } finally {
+            this._launching = false;
+            this.querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
+                'button, input, textarea, select'
+            ).forEach((element) => {
+                element.disabled = false;
+            });
+        }
+    }
+}
+
+if (!customElements.get('inspiration-page')) customElements.define('inspiration-page', InspirationPage);
