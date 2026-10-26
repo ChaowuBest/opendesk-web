@@ -14,6 +14,10 @@ import { isLocalInspirationDraft } from './launch.js';
 
 type InspirationTranslator = (key: string, params?: Record<string, string | number>) => string;
 
+interface InspirationRecommendation extends HTMLElement {
+    setCategoryFooter(categoryId: string, footer: HTMLElement | null): void;
+}
+
 interface InspirationInput extends HTMLElement {
     attachedFilePaths?: string[];
     selectedExecutionNodeId?: string;
@@ -63,14 +67,14 @@ function ensureHint(host: HTMLElement, t: InspirationTranslator): HTMLElement {
 function ensureEntry(host: HTMLElement, t: InspirationTranslator): HTMLElement | null {
     const existing = host.querySelector<HTMLElement>('#hp-inspiration-entry');
     if (existing) return existing;
-    const slot = host.querySelector<HTMLElement>('[data-inspiration-home-entry]');
-    if (!slot) return null;
+    const recommendation = host.querySelector<InspirationRecommendation>('#home-recommendation');
+    if (!recommendation?.setCategoryFooter) return null;
     const entry = document.createElement('button');
     entry.id = 'hp-inspiration-entry';
     entry.className = 'inspiration-home-entry';
     entry.type = 'button';
-    entry.innerHTML = `<span aria-hidden="true">✦</span>${t('renderer.inspiration.homeEntry')}<span aria-hidden="true">→</span>`;
-    slot.replaceWith(entry);
+    entry.innerHTML = `<span aria-hidden="true">✦</span><span class="inspiration-home-entry-label">${t('renderer.inspiration.homeEntry')}</span><span aria-hidden="true">→</span>`;
+    recommendation.setCategoryFooter('recommend', entry);
     return entry;
 }
 
@@ -79,8 +83,11 @@ function mountStyles(host: HTMLElement): void {
     const style = document.createElement('style');
     style.setAttribute(STYLE_ATTRIBUTE, '');
     style.textContent = `
-        .inspiration-home-entry { display: inline-flex; align-items: center; gap: 8px; border: 0; background: transparent; color: var(--chat-accent); font-size: 12px; font-family: inherit; padding: 9px 0; cursor: pointer; }
+        .inspiration-home-entry { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-height: 40px; border: 0; background: transparent; color: var(--chat-accent); font-size: var(--fs-sm, 12px); line-height: 1.5; font-family: inherit; padding: 9px 0; text-align: start; white-space: normal; cursor: pointer; }
+        .inspiration-home-entry-label { min-width: 0; overflow-wrap: anywhere; }
+        .inspiration-home-entry > [aria-hidden] { flex: 0 0 auto; }
         .inspiration-home-entry:hover { text-decoration: underline; }
+        .inspiration-home-entry:focus-visible { outline: 2px solid var(--chat-accent); outline-offset: 3px; border-radius: 4px; }
         .inspiration-home-local-hint { color: var(--od-text-muted); font-size: 11px; margin: 5px 0 0; line-height: 1.6; }
         .inspiration-home-local-hint[hidden] { display: none; }
     `;
@@ -192,6 +199,10 @@ export function setupInspirationHomeIntegration(
         dispose() {
             observer?.disconnect();
             entry?.removeEventListener('click', onOpen);
+            host.querySelector<InspirationRecommendation>('#home-recommendation')?.setCategoryFooter?.(
+                'recommend',
+                null
+            );
             input?.removeEventListener('inspiration-draft-prepared', onDraftPrepared);
             input?.removeEventListener('execution-node-changed', onNodeChanged);
             input?.removeEventListener('contentChanged', onContentChanged);

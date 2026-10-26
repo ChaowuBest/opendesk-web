@@ -50,8 +50,14 @@ test('homepage integration uses its selected locale without the host global cata
     const host = document.createElement('div');
     Object.assign(host, { t: (key: string) => key });
     host.innerHTML =
-        '<div data-inspiration-home-entry></div><div data-inspiration-home-hint></div>' +
+        '<recommendation-panel id="home-recommendation"><div data-category-footer></div></recommendation-panel><div data-inspiration-home-hint></div>' +
         '<div id="agent-input-main"></div>';
+    const recommendation = host.querySelector('#home-recommendation') as HTMLElement & {
+        setCategoryFooter(category: string, footer: HTMLElement | null): void;
+    };
+    recommendation.setCategoryFooter = (_category, footer) => {
+        recommendation.querySelector('[data-category-footer]')!.replaceChildren(...(footer ? [footer] : []));
+    };
     document.body.append(host);
     integration = setupHome(host, { locale: 'zh-CN' });
     expect(host.querySelector('#hp-inspiration-entry')?.textContent).toContain('去灵感，发现可以做什么');

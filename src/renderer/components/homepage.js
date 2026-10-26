@@ -535,7 +535,11 @@ class HomePage extends HTMLElement {
         const greeting = this._getGreeting();
         this.innerHTML = `
         <style>
-            home-page { display: block; position: relative; }
+            home-page { display: block; position: relative; overflow-y: auto; }
+            #hp-container { box-sizing: border-box; height: auto; min-height: 100%; padding: 32px clamp(12px, 4%, 32px); }
+            #hp-container > :not(#hp-immersive-entry) { flex-shrink: 0; min-width: 0; }
+            .hp-greeting { max-width: 100%; }
+            #hp-container .hp-workspace-bar { max-width: 100%; }
             .hp-rec-wrapper {
                 overflow: hidden;
                 max-height: ${HOME_RECOMMENDATION_MAX_HEIGHT_PX}px;
@@ -587,7 +591,7 @@ class HomePage extends HTMLElement {
                 <span>${this.t('renderer.desktop.enterDesktop')}</span>
             </button>
             <!-- 问候语 -->
-            <div class="mb-4 text-center">
+            <div class="mb-4 text-center hp-greeting">
                 <h1 class="text-3xl font-medium text-gray-800 mb-1">
                     ${greeting}
                 </h1>
@@ -609,7 +613,6 @@ class HomePage extends HTMLElement {
             <!-- 推荐场景 -->
             <div class="w-full max-w-4xl hp-rec-wrapper">
                 <recommendation-panel id="home-recommendation"></recommendation-panel>
-                <div data-inspiration-home-entry></div>
             </div>
 
             <!-- AI 生成提示 -->
@@ -629,6 +632,13 @@ class HomePage extends HTMLElement {
         this.__recFitObserver = new ResizeObserver(() => this._checkRecFit());
         this.__recFitObserver.observe(this.parentElement);
         this.__recFitObserver.observe(container);
+        // Input expansion can change the fixed content height even while the
+        // container remains at its minimum height.
+        for (const element of container.children) {
+            if (element !== recWrapper && element.id !== 'hp-immersive-entry') {
+                this.__recFitObserver.observe(element);
+            }
+        }
         const recommendation = recWrapper.firstElementChild;
         if (recommendation) this.__recFitObserver.observe(recommendation);
         // 初始检查

@@ -23,7 +23,8 @@ describe('homepage recommendation fit', () => {
             showWorkspacePicker: jest.fn()
         }));
         await jest.unstable_mockModule('../../../renderer/locale.ts', () => ({
-            createRendererTranslator: () => (key: string) => key
+            createRendererTranslator: () => (key: string) => key,
+            resolveRendererLocale: () => 'zh-CN'
         }));
 
         window.settingAPI = {

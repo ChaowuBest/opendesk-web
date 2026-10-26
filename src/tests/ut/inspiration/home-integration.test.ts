@@ -24,6 +24,7 @@ let dom: any;
 let setupInspirationHomeIntegration: typeof import('../../../main/applications/inspiration/renderer/home-integration.js').setupInspirationHomeIntegration;
 let host: any;
 let input: any;
+let recommendation: any;
 let integration: ReturnType<typeof setupInspirationHomeIntegration>;
 
 beforeAll(async () => {
@@ -46,8 +47,12 @@ beforeEach(() => {
     dom.globalControlAPI = { openInspiration: jest.fn() };
     host = document.createElement('div');
     host.innerHTML =
-        '<div data-inspiration-home-entry></div><div data-inspiration-home-hint></div>' +
+        '<recommendation-panel id="home-recommendation"><div class="rec-content"><div class="rec-scroll"></div><div data-category-footer></div></div></recommendation-panel><div data-inspiration-home-hint></div>' +
         '<div id="agent-input-main"><button id="agent-input-node-btn"><span>Remote machine</span></button></div>';
+    recommendation = host.querySelector('#home-recommendation');
+    recommendation.setCategoryFooter = jest.fn((_category: string, footer: HTMLElement | null) => {
+        recommendation.querySelector('[data-category-footer]').replaceChildren(...(footer ? [footer] : []));
+    });
     input = host.querySelector('#agent-input-main');
     Object.assign(input, {
         selectedExecutionNodeId: 'remote-1',
@@ -121,10 +126,18 @@ test('reports the created task through the input event without owning task creat
     expect(dom.globalControlAPI.openInspiration).not.toHaveBeenCalled();
 });
 
-test('opens Inspiration from the home entry and restores the node on dispose', () => {
-    host.querySelector('#hp-inspiration-entry').dispatchEvent(new dom.Event('click', { bubbles: true }));
+test('opens Inspiration from the recommendation footer and clears it on dispose', () => {
+    const entry = host.querySelector('#hp-inspiration-entry');
+    expect(recommendation.setCategoryFooter).toHaveBeenCalledWith('recommend', entry);
+    expect(entry.closest('[data-category-footer]')).not.toBeNull();
+    expect(entry.closest('.rec-scroll')).toBeNull();
+    entry.dispatchEvent(new dom.Event('click', { bubbles: true }));
     expect(dom.globalControlAPI.openInspiration).toHaveBeenCalledTimes(1);
     integration.dispose();
+    expect(recommendation.setCategoryFooter).toHaveBeenLastCalledWith('recommend', null);
+    expect(host.querySelector('#hp-inspiration-entry')).toBeNull();
+    entry.dispatchEvent(new dom.Event('click', { bubbles: true }));
+    expect(dom.globalControlAPI.openInspiration).toHaveBeenCalledTimes(1);
     expect(input.selectedExecutionNodeId).toBe('remote-1');
     expect(input.selectedExecutionNodeLabel).toBe('Remote machine');
 });
