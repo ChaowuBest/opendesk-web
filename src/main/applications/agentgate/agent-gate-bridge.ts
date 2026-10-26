@@ -22,6 +22,7 @@
 import { getHostRuntime } from '../../../platforms/runtime.js';
 import { spawn, execSync, type ChildProcess } from 'child_process';
 import { createServer } from 'net';
+import { randomBytes } from 'crypto';
 import path from 'path';
 import fs from 'fs';
 import type { Setting } from '../../utils/setting';
@@ -91,6 +92,8 @@ interface BridgeStatus {
     mossRunning: boolean;
     gateRunning: boolean;
     llmAvailable: boolean;
+    /** 调用 AgentGate/AgentMoss 的 Bearer token（renderer 轮询用；不落日志） */
+    authToken: string;
 }
 
 function getLocalRuntimeUnavailableMessage(availability: HarmonyLocalRuntimeFeatureAvailability): string {
@@ -128,6 +131,93 @@ class AgentGateBridge {
     /** agent-moss HTTP 健康状态缓存（运行时实时探测） */
     private _mossHealthy: boolean | null = null;
     private _lastMossHealthCheck = 0;
+    /** 与 AgentGate/AgentMoss 子进程共用的访问 token（首启生成后 0600 落盘） */
+    private _authToken: string | null = null;
+    /** webRequest 拦截器只注册一次（重复注册会覆盖旧监听器） */
+    private _authInjectorInstalled = false;
+    /** 诊断：只打印一次首个经过拦截器的请求 */
+    private _authInjectLogged = false;
+
+    /** token 落盘路径：hook（worker 线程）与主进程读同一份。 */
+    private _authTokenPath(): string {
+        return path.join(getOpendeskDirectory(), 'agentgate', 'auth_token');
+    }
+
+    /**
+     * 读取或生成访问 token。
+     *
+     * AgentGate 0.8.0 / AgentMoss 0.16.14 起默认开启鉴权，且各自 auto 生成 token——
+     * 两者互不认识，OpenDesk 作为唯一调用方统一注入同一份：
+     *   - 不注入的话，hook 调 /api/v1/analyze 会 401（worker 线程拿不到 gate 自动生成的 token）；
+     *   - AgentGate 调 AgentMoss 同理。
+     * 文件 0600，只有当前用户可读；生成失败时退回进程内 token（功能不受影响，重启后轮换）。
+     */
+    getAuthToken(): string {
+        if (this._authToken) return this._authToken;
+        const file = this._authTokenPath();
+        try {
+            const cached = fs.readFileSync(file, 'utf8').trim();
+            if (cached) {
+                this._authToken = cached;
+                return cached;
+            }
+        } catch {
+            /* 文件不存在 → 下面生成 */
+        }
+        const token = randomBytes(32).toString('hex');
+        try {
+            fs.mkdirSync(path.dirname(file), { recursive: true });
+            fs.writeFileSync(file, token, { mode: 0o600 });
+        } catch (err) {
+            logger.warn(`[AgentGateBridge] token 落盘失败（仅本次进程内有效）: ${err}`);
+        }
+        this._authToken = token;
+        return token;
+    }
+
+    /**
+     * 给界面发往 AgentGate / AgentMoss 的请求自动补 `Authorization: Bearer`。
+     *
+     * 为什么不在 renderer 里逐处加头：界面是跨源的（dev 下 http://localhost:5173，
+     * 打包后 file://），拿 token 要经 IPC，任何一处漏带就是 401；且 dashboard 被
+     * innerHTML 注入后，其内部相对路径的 fetch 也不受我们控制。放在主进程的
+     * webRequest 层统一处理，对界面完全透明，也不会漏。
+     *
+     * 只对**当前由本 bridge 拉起的两个端口**生效，其他本地服务不受影响。
+     */
+    private _installAuthHeaderInjector(): void {
+        if (this._authInjectorInstalled) return;
+        try {
+            const { session } = electron();
+            session.defaultSession.webRequest.onBeforeSendHeaders(
+                { urls: ['http://127.0.0.1/*', 'http://localhost/*', 'http://[::1]/*'] },
+                (details, callback) => {
+                    try {
+                        const port = Number(new URL(details.url).port);
+                        const token = this._authToken;
+                        const hit = !!token && !!port && (port === this.gateState.port || port === this.mossState.port);
+                        if (!this._authInjectLogged) {
+                            this._authInjectLogged = true;
+                            logger.info(
+                                `[AgentGateBridge] 注入器首个请求: ${details.url} port=${port} ` +
+                                    `gate=${this.gateState.port} moss=${this.mossState.port} token=${token ? token.length : 0} hit=${hit}`
+                            );
+                        }
+                        if (hit) {
+                            details.requestHeaders['Authorization'] = `Bearer ${token}`;
+                        }
+                    } catch {
+                        /* URL 解析失败：原样放行 */
+                    }
+                    callback({ requestHeaders: details.requestHeaders });
+                }
+            );
+            this._authInjectorInstalled = true;
+            logger.info('[AgentGateBridge] 已安装 Authorization 自动注入（AgentGate/AgentMoss 端口）');
+        } catch (err) {
+            logger.warn(`[AgentGateBridge] 安装 Authorization 注入器失败: ${err}`);
+        }
+    }
 
     static getInstance(): AgentGateBridge {
         if (!AgentGateBridge.instance) {
@@ -159,7 +249,8 @@ class AgentGateBridge {
             gatePort: this.gateState.port,
             mossRunning,
             gateRunning,
-            llmAvailable
+            llmAvailable,
+            authToken: this.getAuthToken()
         };
     }
 
@@ -457,6 +548,9 @@ class AgentGateBridge {
         this._lastError = null;
         // 保存当前配置，供崩溃/退出后的自动重启（exit/spawn error 回调）读取 enabled 状态
         this._currentSetting = settingInstance;
+        // 界面请求自动带 Bearer：先确保 token 已生成，再装拦截器
+        this.getAuthToken();
+        this._installAuthHeaderInjector();
 
         // 包已作为 OpenDesk 的 dependencies 预装到 node_modules（离线 npm install 一次即就绪），
         // 不再运行时 npm install 到 extensions 目录。仅做存在性校验。
@@ -610,6 +704,39 @@ class AgentGateBridge {
         if (state.name === 'agent-moss') {
             extraEnv['AGENT_MOSS_INSTANCE'] = 'opendesk';
         }
+        // 鉴权：AgentGate 0.8.0 / AgentMoss 0.16.14 起默认开启，且各自 auto 生成 token。
+        // 这里统一注入同一份，保证 hook（worker 线程）、看板、console 都能通过；
+        // 不注入的话 hook 调 /api/v1/analyze 会 401。
+        const authToken = this.getAuthToken();
+        if (state.name === 'agent-moss') {
+            extraEnv['AGENT_MOSS_AUTH_TOKEN'] = authToken;
+        } else {
+            extraEnv['AGENT_GATE_AUTH_TOKEN'] = authToken;
+            // agent-gate 要替界面去调 agent-moss（MOSS_URL 指向本机那个子进程），
+            // 所以它同样需要 AgentMoss 的 token。不传的话它会退到默认路径
+            // ~/.config/agentmoss/auth_token —— 那可能属于同机另一个（Python 版）
+            // AgentMoss，两者 token 不同 → 每次 analyze 都 401 → fail-closed，
+            // 表现就是"任何 prompt 都提示 AgentMoss returned 401"。
+            extraEnv['AGENT_MOSS_AUTH_TOKEN'] = authToken;
+        }
+        // worker_threads 与主进程共享 process.env：hook 直接读这个变量即可。
+        process.env.OPENDESK_AGENT_AUTH_TOKEN = authToken;
+        // 跨源白名单：界面（renderer）调 127.0.0.1 是**跨源**——dev 下页面是
+        // http://localhost:5173，打包后是 file://（浏览器发 `Origin: null`）。
+        // AgentGate 0.8.0 / AgentMoss 0.16.14 默认开跨源拦截，不放行的话连
+        // /api/v1/health 都 403，表现就是"图标绿灯但面板显示未连接"。
+        // 这里只放行界面自己的来源，不关拦截（其他网页仍然进不来）。
+        const rendererOrigin = (() => {
+            const url = process.env.ELECTRON_RENDERER_URL || '';
+            try {
+                return url ? new URL(url).origin : 'null';
+            } catch {
+                return 'null';
+            }
+        })();
+        const corsOrigins = Array.from(new Set([rendererOrigin, 'null', 'file://'])).join(',');
+        extraEnv['AGENT_MOSS_CORS_ORIGINS'] = corsOrigins;
+        extraEnv['AGENT_GATE_CORS_ORIGINS'] = corsOrigins;
         const gateArgs: string[] = ['server', '--port', String(state.port), '--host', '127.0.0.1'];
         if (settingInstance) {
             extraEnv['AGENT_MOSS_LLM_BASE_URL'] = '';

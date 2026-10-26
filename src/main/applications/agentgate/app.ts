@@ -523,7 +523,9 @@ class AgentGateApplication extends BaseApplication {
         const bridge = AgentGateBridge.getInstance();
         const status = bridge.getStatus();
         const gatePort = status.gatePort || 9100;
-        return `http://127.0.0.1:${gatePort}/dashboard/`;
+        // AgentGate 0.8.0 起看板只认全局 token：浏览器导航加不了 Authorization，
+        // 必须带 ?token= 换 HttpOnly Cookie，否则打开就是 401 页面。
+        return `http://127.0.0.1:${gatePort}/dashboard/?token=${encodeURIComponent(bridge.getAuthToken())}`;
     }
 
     /** 根据浮窗开关与 AgentGate 运行状态启停 events-cache 轮询 */
@@ -685,6 +687,8 @@ class AgentGateApplication extends BaseApplication {
             const status = bridge.getStatus();
             const gatePort = status.gatePort || 9100;
             const resp = await fetch(`http://127.0.0.1:${gatePort}/api/v1/storage_stats`, {
+                // AgentGate 0.8.0 起默认开鉴权
+                headers: { Authorization: `Bearer ${bridge.getAuthToken()}` },
                 signal: AbortSignal.timeout(5000)
             });
             if (!resp.ok)

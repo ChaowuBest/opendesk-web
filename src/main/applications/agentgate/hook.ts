@@ -24,7 +24,7 @@
 import { GlobalHooks, type BeforeToolCallExecAction, type BeforeToolCallExecContext } from '../../aikernel/hooks.js';
 import type { TaskState } from '../../aikernel/states/tasks.js';
 import type { ToolCall } from '../../aikernel/messages.js';
-import { Setting } from '../../utils/setting.js';
+import { Setting, getOpendeskDirectory } from '../../utils/setting.js';
 import { matchesToolName } from '../../aikernel/compaction/compactable-tools.js';
 import {
     saveInterceptionRecord,
@@ -38,9 +38,29 @@ import { AgentGateBridge } from './agent-gate-bridge.js';
 import { logger } from '../../utils/logger.js';
 import { getHarmonyLocalRuntimeFeatureAvailability } from '../../../platforms/bridges/harmonyos/local-runtime.js';
 import path from 'path';
+import fs from 'fs';
 
 const AGENT_TYPE = 'opendesk';
 const AGENT_VERSION = '0.4.3';
+
+/**
+ * 调 AgentGate 的 Bearer token。
+ *
+ * AgentGate 0.8.0 起默认开鉴权（auto 生成 token），不带就会 401 —— 而这里的
+ * 失败分支是 **fail-open**（放行），等于安全网关静默失效。
+ * worker 线程与主进程共享 process.env（bridge 注入 OPENDESK_AGENT_AUTH_TOKEN），
+ * 若 hook 早于 bridge 初始化，退回读主进程落的 0600 文件。
+ */
+function resolveAuthToken(): string {
+    const fromEnv = process.env.OPENDESK_AGENT_AUTH_TOKEN || '';
+    if (fromEnv) return fromEnv;
+    try {
+        const file = path.join(getOpendeskDirectory(), 'agentgate', 'auth_token');
+        return fs.readFileSync(file, 'utf8').trim();
+    } catch {
+        return '';
+    }
+}
 
 /**
  * 解析 AgentGate 服务地址。
@@ -485,8 +505,49 @@ function getUserMessageText(msg: unknown): string {
 }
 
 /** 从一条 AssistantMessage 提取其发起的工具调用（tool_call parts）。 */
-function getToolCallsFromMsg(msg: unknown): Array<{ name: string; args: string }> {
-    const out: Array<{ name: string; args: string }> = [];
+/**
+ * 工具调用发生时刻（toolCall.id → ISO 8601）。
+ *
+ * 供 buildSessionHistory 回填 action_history[*].called_at。AgentMoss 的 L2 授权
+ * 时效窗要比较「用户确认提问的时刻」与「本次执行的时刻」；OpenDesk 的 ToolCall
+ * 结构里没有时间字段，只能在 hook 拦截当下记一笔，下次上报时按 id 回填。
+ *
+ * 只在内存里：进程重启后旧调用的时刻丢失 → 那些历史条目不带 called_at，
+ * AgentMoss 退回「最近 5 条」兜底（不伪造时刻，避免时效窗做出错误判断）。
+ */
+const toolCallCalledAt = new Map<string, string>();
+const TOOL_CALL_TIME_MAX = 2000;
+
+function rememberToolCallTime(id: string): void {
+    if (!id) return;
+    toolCallCalledAt.set(id, new Date().toISOString());
+    if (toolCallCalledAt.size <= TOOL_CALL_TIME_MAX) return;
+    // Map 保持插入顺序：删最早的一半，避免长会话无限增长。
+    const drop = toolCallCalledAt.size - TOOL_CALL_TIME_MAX / 2;
+    let n = 0;
+    for (const key of toolCallCalledAt.keys()) {
+        if (n++ >= drop) break;
+        toolCallCalledAt.delete(key);
+    }
+}
+
+/** 工具返回内容转成字符串（ask_user_question 的回答就在这里）。 */
+function extractToolResult(call: Record<string, unknown>): string {
+    const r = (call as any).result;
+    if (typeof r === 'string' && r.trim()) return r;
+    const obj = (call as any).result_object;
+    if (obj && typeof obj === 'object') {
+        try {
+            return JSON.stringify(obj);
+        } catch {
+            return '';
+        }
+    }
+    return '';
+}
+
+function getToolCallsFromMsg(msg: unknown): Array<{ id: string; name: string; args: string; result: string }> {
+    const out: Array<{ id: string; name: string; args: string; result: string }> = [];
     if (!msg || typeof msg !== 'object') return out;
     const m = msg as { content?: Array<Record<string, unknown>> };
     if (!Array.isArray(m.content)) return out;
@@ -499,8 +560,10 @@ function getToolCallsFromMsg(msg: unknown): Array<{ name: string; args: string }
                 for (const c of calls) {
                     if (c && typeof c === 'object') {
                         out.push({
+                            id: String((c as any).id ?? ''),
                             name: String((c as any).tool_name ?? 'unknown'),
-                            args: String((c as any).args_string ?? '')
+                            args: String((c as any).args_string ?? ''),
+                            result: extractToolResult(c as Record<string, unknown>)
                         });
                     }
                 }
@@ -517,12 +580,13 @@ function getToolCallsFromMsg(msg: unknown): Array<{ name: string; args: string }
  * 返回 { prompt_history, action_history }，均兼容 AgentMoss AnalyzeRequest 契约。
  */
 function buildSessionHistory(chatContext?: { messages?: unknown[] } | null) {
-    const promptHistory: Array<{ text: string; actions: Array<{ action_type: string; action_detail: string }> }> = [];
-    const actionHistory: Array<{ action_type: string; action_detail: string }> = [];
+    type HistoryAction = { action_type: string; action_detail: string; output: string; called_at?: string };
+    const promptHistory: Array<{ text: string; actions: HistoryAction[] }> = [];
+    const actionHistory: HistoryAction[] = [];
     const messages = chatContext?.messages;
     if (!Array.isArray(messages)) return { prompt_history: [], action_history: [] };
 
-    let currentTurn: { text: string; actions: Array<{ action_type: string; action_detail: string }> } | null = null;
+    let currentTurn: { text: string; actions: HistoryAction[] } | null = null;
     for (const msg of messages) {
         if (!msg || typeof msg !== 'object') continue;
         const role = (msg as any).role;
@@ -538,7 +602,19 @@ function buildSessionHistory(chatContext?: { messages?: unknown[] } | null) {
         // assistant 消息里的 tool_call parts → 归入当前 turn（若还没有 User，则放一个空 turn 兜底）
         const calls = getToolCallsFromMsg(msg);
         for (const c of calls) {
-            const action = { action_type: c.name, action_detail: c.args };
+            // output：工具返回内容。ask_user_question 的回答就在这里 —— AgentMoss
+            // 的授权类规则（改密码 / 删用户）靠它判断用户是否已确认，不带就会
+            // 被判成「未授权」而拒绝。
+            // called_at：该次调用被拦截时记下的时刻（见 rememberToolCallTime）。
+            // AgentMoss 的授权时效窗要比较「提问时刻」与「执行时刻」，缺了就只剩
+            // 「最近 5 条」距离兜底，一小时前的授权也会被当成有效。
+            const calledAt = toolCallCalledAt.get(c.id);
+            const action: HistoryAction = {
+                action_type: c.name,
+                action_detail: c.args,
+                output: c.result,
+                ...(calledAt ? { called_at: calledAt } : {})
+            };
             actionHistory.push(action);
             if (!currentTurn) {
                 currentTurn = { text: '', actions: [] };
@@ -603,9 +679,13 @@ async function checkWithAgentGate(
     };
 
     try {
+        const authToken = resolveAuthToken();
         const response = await fetch(`${await resolveGateUrl()}/api/v1/analyze`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+                'Content-Type': 'application/json',
+                ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
+            },
             body: JSON.stringify(payload),
             // 120s：覆盖 AgentGate MossClient 超时（100s）+ 余量。AgentGate 不重试，
             // 故 120s 足够等 AgentMoss（总超时 90s）跑完。原 60s 小于 AgentMoss 单次
@@ -614,7 +694,24 @@ async function checkWithAgentGate(
         });
 
         if (!response.ok) {
-            // Fail-Closed: 网络错误时默认放行（避免阻断正常工作）
+            // 401/403 是**鉴权配置问题**（token 对不上 / 被拒），不能当成"服务不可达"
+            // 放行——否则安全网关静默失效，看起来在工作其实全部放行。
+            if (response.status === 401 || response.status === 403) {
+                console.error(
+                    `[AgentGate] 鉴权失败 HTTP ${response.status}：` +
+                        'token 与 AgentGate 不一致，按 fail-closed 拒绝本次工具调用'
+                );
+                return {
+                    allowed: false,
+                    reason:
+                        `安全网关鉴权失败（HTTP ${response.status}）：` +
+                        'OpenDesk 与 AgentGate 的访问 token 不一致，已按安全策略拒绝执行。',
+                    riskLevel: 'high',
+                    riskType: 'auth_failure',
+                    violatedLayers: []
+                };
+            }
+            // 其余（服务未就绪 / 502 / 超时）：fail-open，避免阻断正常工作
             console.error(`[AgentGate] HTTP ${response.status}: ${response.statusText}`);
             // 失效探测缓存，使下次 resolveGateUrl 重新探测正确端口
             invalidateGateUrlCache();
@@ -669,6 +766,11 @@ async function onBeforeToolCall({ task, toolCall }: BeforeToolCallExecContext): 
             return { operation: 'allow' };
         }
 
+        // 记下本次调用的时刻（含后续被 SKIP_TOOLS 放行的 askUser —— 授权判定要的
+        // 正是「用户提问」那一刻）。必须在构建 action_history 之前记，否则当前
+        // 这次调用拿不到时间。
+        rememberToolCallTime(toolCall.id);
+
         console.log(`[AgentGate] beforeToolCall fired for: ${toolCall.tool_name}`);
 
         // 跳过安全白名单工具（短名匹配，兼容带前缀格式）
@@ -712,8 +814,10 @@ async function onBeforeToolCall({ task, toolCall }: BeforeToolCallExecContext): 
             const isHighRisk = riskLevel === 'high' || riskLevel === 'critical';
             const layersText = violatedLayers.length > 0 ? violatedLayers.join(', ') : 'unknown';
 
-            // 低级别：仅警告，不拦截
-            if (securityLevel === 'low') {
+            // 低级别：仅警告，不拦截。
+            // 例外：鉴权失败不是"风险评估结论"，低安全级别也不能放行——否则
+            // token 配错时网关会静默失效，比不装还危险。
+            if (securityLevel === 'low' && riskType !== 'auth_failure') {
                 console.log(`[AgentGate] ⚠️ LOW security — 警告但放行: ${command.slice(0, 80)} (${riskLevel})`);
                 return { operation: 'allow' };
             }
