@@ -202,6 +202,8 @@ const T: Record<string, { zh: string; en: string }> = {
         zh: '跨会话关联 AgentGate 存储的历史动作，检测跨 session 组合攻击链（如 A 会话建监听、B 会话执行扫描）。纯规则/图分析，不调用 LLM、不产生额外 token 消耗。开启会增加每次分析数毫秒~几十毫秒的本地计算与内存占用。',
         en: 'Correlate historical actions stored by AgentGate across sessions to detect cross-session combo attack chains (e.g. session A opens a listener, session B runs a scan). Pure rule/graph analysis — no LLM calls, no extra token cost. Enabling adds a few to tens of milliseconds of local compute and memory per analysis.'
     },
+    multiSessionEnableConfirmBtn: { zh: '开启并重启', en: 'Enable & Restart' },
+    multiSessionDisableConfirmBtn: { zh: '关闭并重启', en: 'Disable & Restart' },
     securityTitle: { zh: '安全拦截策略', en: 'Security Interception Policy' },
     securityLevel: { zh: '拦截程度', en: 'Interception Level' },
     securityLevelLow: { zh: '低 — 仅弹窗提醒，不拦截', en: 'Low — Warning only, no interception' },
@@ -2909,11 +2911,11 @@ class AgentGateEntryWidget extends HTMLElement {
                     icon: 'fa-diagram-project',
                     title: on ? tr('multiSessionEnable') : tr('multiSessionTitle'),
                     message: tr('multiSessionDesc'),
-                    confirmText: on ? tr('confirm') : tr('cancel'),
+                    confirmText: on ? tr('multiSessionEnableConfirmBtn') : tr('multiSessionDisableConfirmBtn'),
                     cancelText: tr('cancel'),
                     variant: on ? 'info' : 'danger'
                 });
-                // 关闭方向不用额外确认（开关已表达意图），仅开启时提示
+                if (!confirmed) return; // 取消则保持原状态（此前未检查返回值，两个按钮都叫"取消"且点哪个都会切换）
                 _tog(msess, on);
                 try {
                     (window as any).applicationAPI?.callMainWorld('setMultiSessionAnalysis', on);
