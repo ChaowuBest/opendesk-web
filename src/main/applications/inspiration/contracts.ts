@@ -24,7 +24,9 @@ export interface PreparedInspirationDraft {
     taskId?: string;
     prompt: string;
     filePaths: string[];
+    // Case files and outputs live in an isolated run directory inside taskWorkspace.
     workspace: string;
+    taskWorkspace?: string;
     previewPath?: string;
     source: { caseId: string; version: number; agentRef: string | null };
 }

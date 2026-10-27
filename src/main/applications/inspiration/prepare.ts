@@ -54,6 +54,7 @@ const receiptSchema = z
                 prompt: z.string().min(1),
                 filePaths: z.array(storedPathSchema).max(120),
                 workspace: storedPathSchema,
+                taskWorkspace: storedPathSchema.optional(),
                 previewPath: storedPathSchema.optional(),
                 source: sourceSchema
             })
@@ -74,6 +75,7 @@ export class InspirationError extends Error {
 interface InspirationServiceOptions {
     catalogDirectory: string;
     runsDirectory: string;
+    getTaskWorkspace?: () => string;
     locale: () => string;
     translate?: (key: string, params: Record<string, string>) => string;
     validateSkills: (skills: InspirationCase['recipe']['skills']) => Promise<void>;
@@ -171,7 +173,8 @@ export class InspirationService {
         workspace: string,
         receiptPath: string,
         manifest: InspirationCase,
-        request: InspirationLaunchRequest
+        request: InspirationLaunchRequest,
+        taskWorkspace?: string
     ): Promise<InspirationReceipt | undefined> {
         let workspaceStat;
         try {
@@ -193,6 +196,7 @@ export class InspirationService {
             const { draft } = receipt;
             if (
                 path.relative(workspace, draft.workspace) !== '' ||
+                draft.taskWorkspace !== taskWorkspace ||
                 receipt.caseId !== manifest.id ||
                 receipt.version !== manifest.version ||
                 receipt.agentRef !== manifest.recipe.agentRef ||
@@ -233,15 +237,27 @@ export class InspirationService {
             if (!request.targetTaskId) throw new InspirationError('invalidTarget');
             await this.options.validateTarget(request.targetTaskId);
         }
-        await fs.mkdir(this.options.runsDirectory, { recursive: true });
-        const runsRoot = await fs.realpath(this.options.runsDirectory);
+        let taskWorkspace: string | undefined;
+        let runsDirectory = this.options.runsDirectory;
+        if (request.action === 'task' && this.options.getTaskWorkspace) {
+            const configuredWorkspace = this.options.getTaskWorkspace();
+            if (!path.isAbsolute(configuredWorkspace)) throw new InspirationError('invalidWorkspace');
+            await fs.mkdir(configuredWorkspace, { recursive: true });
+            taskWorkspace = await fs.realpath(configuredWorkspace);
+            runsDirectory = path.join(taskWorkspace, 'inspiration');
+        }
+        await fs.mkdir(runsDirectory, { recursive: true });
+        const runsRoot = await fs.realpath(runsDirectory);
+        if (taskWorkspace && path.relative(runsDirectory, runsRoot) !== '') {
+            throw new InspirationError('invalidWorkspace');
+        }
         const workspace = path.join(runsRoot, request.requestId);
         const receiptPath = path.join(workspace, 'inspiration.json');
-        const receipt = await this.readReceipt(workspace, receiptPath, manifest, request);
+        const receipt = await this.readReceipt(workspace, receiptPath, manifest, request, taskWorkspace);
         if (receipt) {
             if (receipt.fingerprint !== fingerprint) throw new InspirationError('requestConflict');
             if (request.action === 'task' && receipt.draft.taskId) {
-                await this.options.validateTarget(receipt.draft.taskId, workspace);
+                await this.options.validateTarget(receipt.draft.taskId, taskWorkspace ?? workspace);
             }
             // With strictNullChecks disabled, Zod infers nullable keys as optional.
             // Materialize the required key after validation without changing its value.
@@ -297,7 +313,8 @@ export class InspirationService {
 
         const previewPath = manifest.template ? path.join(workspace, 'template', manifest.template.entry) : undefined;
         const context = {
-            workspace,
+            workspace: taskWorkspace ?? workspace,
+            outputDirectory: workspace,
             template: previewPath ?? '',
             inputs: inputDescriptions.join('\n'),
             outputs: manifest.outputs.map((output) => output.path).join(', ')
@@ -321,6 +338,7 @@ export class InspirationService {
                 .filter((copy) => copy.relative.startsWith(`inputs${path.sep}`))
                 .map((copy) => path.join(workspace, copy.relative)),
             workspace,
+            ...(taskWorkspace ? { taskWorkspace } : {}),
             previewPath,
             source: { caseId: manifest.id, version: manifest.version, agentRef: manifest.recipe.agentRef },
             ...(request.action === 'attach' ? { taskId: request.targetTaskId } : {})
@@ -353,15 +371,16 @@ export class InspirationService {
         if (request.action === 'task' && !draft.taskId) {
             const { manifest } = await this.findCase(request.caseId);
             const existingTaskId = this.createdTasks.get(request.requestId);
-            if (existingTaskId) await this.options.validateTarget(existingTaskId, draft.workspace);
+            const taskWorkspace = draft.taskWorkspace ?? draft.workspace;
+            if (existingTaskId) await this.options.validateTarget(existingTaskId, taskWorkspace);
             draft.taskId =
                 existingTaskId ??
                 (await this.options.createTask(
-                    draft.workspace,
+                    taskWorkspace,
                     localizeInspirationText(manifest.title, this.options.locale())
                 ));
             // Keep the ID if persisting the receipt fails, so an in-process retry cannot
-            // create another task. The Electron factory also reuses the unique run path.
+            // create another task. A shared workspace is not a task identity.
             this.createdTasks.set(request.requestId, draft.taskId);
             await this.writeReceipt(receiptPath, fingerprint, draft);
             this.createdTasks.delete(request.requestId);

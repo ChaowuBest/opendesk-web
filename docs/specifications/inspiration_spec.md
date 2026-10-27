@@ -200,16 +200,18 @@ HTML 预览使用不带 `allow-scripts` 的 sandbox iframe，并通过 CSP 阻�
 6. 用户检查并提交草稿，沿用现有任务执行、权限和模型选择逻辑。
 7. 任务生成实际成果后，使用现有任务产物和 HTML 浏览器预览入口查看。
 
-运行目录组织为：
+「做同款」使用准备时用户设置的有效工作空间创建任务，案例资料和产物按请求隔离，避免覆盖工作空间内的同名文件：
 
 ```text
-{getOpendeskDirectory()}/inspiration/runs/{requestId}/
+{getEffectiveWorkspace()}/inspiration/{requestId}/
 ├── inspiration.json
 ├── inputs/
 └── template/
 ```
 
-`inspiration.json` 保存案例 ID、版本及 `agentRef` 等来源信息，便于定位使用了哪一版配方。新建任务将运行目录作为工作区；首页对话和已有任务通过绝对路径引用此目录中的副本。草稿沿用现有输入组件的文件规则：CSV 等支持的格式作为附件，提交时通过 `attachFiles` 授予具体文件读取权限；Markdown、HTML 等格式作为提示词中的文件路径引用，读取和写入仍按任务原有权限处理。提示词已包含的路径不重复追加。
+「发送到对话／任务」仍使用 `{getOpendeskDirectory()}/inspiration/runs/{requestId}/` 保存准备资料，通过绝对路径引用副本。
+
+`inspiration.json` 保存案例 ID、版本及 `agentRef` 等来源信息，便于定位使用了哪一版配方。草稿的 `workspace` 是案例运行目录，`taskWorkspace` 是「做同款」实际绑定的工作空间；提示词明确区分任务工作区和本次产物目录。修改全局工作空间只影响之后的新请求，不迁移已有任务。不同请求在同一工作空间中创建独立任务，同一请求通过准备记录重试，不按工作空间复用其他任务。草稿沿用现有输入组件的文件规则：CSV 等支持的格式作为附件，提交时通过 `attachFiles` 授予具体文件读取权限；Markdown、HTML 等格式作为提示词中的文件路径引用，读取和写入仍按任务原有权限处理。提示词已包含的路径不重复追加。
 
 附件授权只覆盖具体文件的读取，不能据此认为整个模板目录都已授权。写入副本或访问其他资源仍遵循既有任务权限和审批流程。首版网页采用单个自包含 HTML 文件，以减少跨文件依赖。
 

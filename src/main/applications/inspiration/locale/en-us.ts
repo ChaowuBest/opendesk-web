@@ -73,6 +73,8 @@ export const enUs: Record<string, string> = {
     'renderer.inspiration.errorDraft': 'Could not save the draft. Please try again.',
     'renderer.inspiration.errorPrepare': 'Could not prepare the case. Please try again.',
     'renderer.inspiration.error.invalidRequest': 'Invalid case preparation request. Return to the case and try again.',
+    'renderer.inspiration.error.invalidWorkspace':
+        'The workspace or its inspiration folder is invalid. Check your workspace settings.',
     'renderer.inspiration.error.invalidReceipt':
         'The case preparation record is no longer valid. Retry to prepare it again.',
     'renderer.inspiration.localMachine': 'Local',
@@ -91,7 +93,7 @@ export const enUs: Record<string, string> = {
     'renderer.inspiration.error.prepareFailed':
         'The case could not be prepared. Your inputs were kept. Please try again.',
     'renderer.inspiration.executionContext':
-        'Task workspace: ${workspace}\nTemplate entry: ${template}\nInput material: ${inputs}\nExpected outputs: ${outputs}\nSave the results in the workspace above. If a website template is provided, edit the entry page in the template copy, preserve its structure and preview the generated page in the browser.',
+        'Task workspace: ${workspace}\nCase output directory: ${outputDirectory}\nTemplate entry: ${template}\nInput material: ${inputs}\nExpected outputs: ${outputs}\nSave results in the case output directory. Expected output paths are relative to that directory. If a website template is provided, edit the entry page in the template copy, preserve its structure and preview the generated page in the browser.',
     'renderer.inspiration.skillContext':
         'Load these skills for the task, matching each exact application and skill name rather than a same-named skill from another application: ${skills}'
 };

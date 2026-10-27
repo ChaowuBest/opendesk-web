@@ -22,6 +22,7 @@ export interface InspirationElectronOptions {
     ipcMain: Pick<IpcMain, 'handle'>;
     catalogDirectory: string;
     runsDirectory: string;
+    getTaskWorkspace: () => string;
     locale: () => string;
     taskManager: Pick<TaskManagerState, 'tasks' | 'getTask'>;
     createTask: (workspace: string, taskName: string) => Promise<string | undefined>;
@@ -43,6 +44,7 @@ export function registerInspirationHandlers(options: InspirationElectronOptions)
     const inspiration = new InspirationService({
         catalogDirectory: options.catalogDirectory,
         runsDirectory: options.runsDirectory,
+        getTaskWorkspace: options.getTaskWorkspace,
         locale: options.locale,
         translate: (key, params) => translateInspiration(options.locale(), key, params),
         validateSkills: async (skills: InspirationCase['recipe']['skills']) => {
@@ -74,14 +76,6 @@ export function registerInspirationHandlers(options: InspirationElectronOptions)
             if (expectedWorkspace && task.workspace !== expectedWorkspace) throw new InspirationError('invalidReceipt');
         },
         createTask: async (workspace, taskName) => {
-            const existing = options.taskManager.tasks.find(
-                (task) =>
-                    !task.internal &&
-                    !task.parent_id &&
-                    task.workspace === workspace &&
-                    task.agentId === getMainAgentId()
-            );
-            if (existing) return existing.task_id;
             const taskId = await options.createTask(workspace, taskName);
             if (!taskId) throw new InspirationError('prepareFailed');
             return taskId;

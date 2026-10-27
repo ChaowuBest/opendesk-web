@@ -72,6 +72,7 @@ export const zhCn: Record<string, string> = {
     'renderer.inspiration.errorPrepare': '案例准备失败，请重试。',
     'renderer.inspiration.error.invalidRequest': '案例准备参数无效，请返回案例重试。',
     'renderer.inspiration.error.invalidReceipt': '案例准备记录已失效，请重试重新准备。',
+    'renderer.inspiration.error.invalidWorkspace': '工作空间或其灵感目录无效，请检查工作空间设置。',
     'renderer.inspiration.localMachine': '本机',
     'renderer.inspiration.localOnlyHint': '此案例使用本机参考文件，仅支持在本机运行；不会更改你的默认执行设备。',
     'renderer.inspiration.error.requestConflict': '该请求已用于不同的案例配置，请返回案例重新准备。',
@@ -84,7 +85,7 @@ export const zhCn: Record<string, string> = {
     'renderer.inspiration.error.skillUnavailable': '案例所需技能不可用，请安装并启用对应技能后重试。',
     'renderer.inspiration.error.prepareFailed': '案例准备失败，已保留你的输入，请重试。',
     'renderer.inspiration.executionContext':
-        '任务工作区：${workspace}\n模板入口：${template}\n输入资料：${inputs}\n预期产物：${outputs}\n请将成果保存在上述工作区。若提供网页模板，在模板副本中修改入口页面，保留原有结构，并通过浏览器预览生成的页面。',
+        '任务工作区：${workspace}\n本次案例产物目录：${outputDirectory}\n模板入口：${template}\n输入资料：${inputs}\n预期产物：${outputs}\n请将成果保存在本次案例产物目录中，预期产物的相对路径以该目录为基准。若提供网页模板，在模板副本中修改入口页面，保留原有结构，并通过浏览器预览生成的页面。',
     'renderer.inspiration.skillContext':
         '请加载以下技能完成任务，按准确的应用与技能名称查找，避免使用其他应用中的同名技能：${skills}'
 };
