@@ -1,5 +1,9 @@
 import { beforeEach, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
+import {
+    assertAttachmentFilePathsSupported,
+    findUnsupportedAttachmentFiles
+} from '../../../main/aikernel/attachment-support.js';
 import type {
     InspirationLaunchRequest,
     PreparedInspirationDraft
@@ -37,6 +41,8 @@ function mountTask(currentText = '') {
     input.taskId = 'task-1';
     input.value = currentText;
     input.attachedFilePaths = [];
+    input.attachedImages = [];
+    input.render = jest.fn();
     input.getCurrentText = () => input.value;
     input.setText = (text: string) => {
         input.value = text;
@@ -123,6 +129,46 @@ test('retrying the same attachment request preserves the existing draft without 
     await launch(attach);
     expect(input.value).toBe(`Existing draft\n\n${draft.prompt}`);
     expect(input.attachedFilePaths).toEqual(draft.filePaths);
+});
+
+test.each([
+    ['meeting-follow-up', ['/runs/1/inputs/meeting-notes.md']],
+    ['landing-page', ['/runs/1/inputs/brand-brief.md', '/runs/1/template/index.html']],
+    ['mixed-inputs', ['/runs/1/inputs/data.csv', '/runs/1/inputs/notes.md']]
+])('delivers %s using real attachment restrictions and plain file references', async (caseId, filePaths) => {
+    mountTask('Existing draft');
+    input.getUnsupportedFilePaths.mockImplementation(async (paths: string[]) =>
+        findUnsupportedAttachmentFiles(paths).map((item) => item.filePath)
+    );
+    input.attachFilePaths.mockImplementation(async (paths: string[]) => {
+        assertAttachmentFilePathsSupported(paths);
+        input.attachedFilePaths = [...new Set([...input.attachedFilePaths, ...paths])];
+        return true;
+    });
+    const prepared = { ...draft, filePaths, source: { ...draft.source, caseId } };
+    dom.inspirationAPI.prepare.mockResolvedValue(prepared);
+    await launch({ ...request, caseId });
+    expect(input.value).toContain('Existing draft');
+    expect(input.value).toContain(prepared.prompt);
+    for (const filePath of filePaths) {
+        if (findUnsupportedAttachmentFiles([filePath]).length) expect(input.value).toContain(filePath);
+        else expect(input.attachedFilePaths).toContain(filePath);
+    }
+    expect(findUnsupportedAttachmentFiles(input.attachedFilePaths)).toEqual([]);
+    const deliveredText = input.value;
+    await launch({ ...request, caseId });
+    expect(input.value).toBe(deliveredText);
+    expect(input._saveDraftNow).toHaveBeenCalledTimes(1);
+});
+
+test('does not repeat plain file paths already supplied in the recipe context', async () => {
+    mountTask();
+    input.getUnsupportedFilePaths.mockResolvedValue(draft.filePaths);
+    const prompt = `Modify this file: ${draft.filePaths[0]}`;
+    dom.inspirationAPI.prepare.mockResolvedValue({ ...draft, prompt });
+    await launch(request);
+    expect(input.value).toBe(prompt);
+    expect(input.attachFilePaths).not.toHaveBeenCalled();
 });
 
 test('restores the original detail after navigation failure and allows a clean retry', async () => {
@@ -238,6 +284,107 @@ test('binds a homepage template preview only to the task created with that attac
     homeInput.dispatchEvent(
         new dom.CustomEvent('home-task-created', {
             detail: { taskId: 'task-1', filePaths: draft.filePaths },
+            bubbles: true
+        })
+    );
+    publish('running');
+    publish('stopped');
+    await settle();
+    expect(view.openFileInSidebar).toHaveBeenCalledWith(draft.previewPath);
+});
+
+function mountHomeDraft() {
+    mountTask('Old unsent instructions');
+    input.taskId = undefined;
+    input.attachedFilePaths = ['/old/report.csv'];
+    input.attachedImages = [{ dataUrl: 'data:image/png;base64,old', name: 'old.png' }];
+    const home = document.createElement('home-page');
+    home.append(input);
+    view.remove();
+    document.body.append(home);
+    dom.globalControlAPI.openHomePage = () => page.remove();
+}
+
+test('sending different cases to chat replaces old text, file references, attachments and images', async () => {
+    mountHomeDraft();
+    input.getUnsupportedFilePaths.mockImplementation(async (paths: string[]) =>
+        findUnsupportedAttachmentFiles(paths).map((item) => item.filePath)
+    );
+    dom.inspirationAPI.prepare.mockResolvedValue({ ...draft, taskId: undefined });
+    await launch({ ...request, action: 'chat' });
+    expect(input.value).toBe(`${draft.prompt}\n\n${draft.previewPath}`);
+    expect(input.attachedFilePaths).toEqual([]);
+    expect(input.attachedImages).toEqual([]);
+
+    const second = {
+        ...draft,
+        taskId: undefined,
+        previewPath: undefined,
+        workspace: '/runs/2',
+        prompt: 'Analyze the latest weekly data',
+        filePaths: ['/runs/2/inputs/data.csv']
+    };
+    dom.inspirationAPI.prepare.mockResolvedValue(second);
+    const secondRequest = { ...request, requestId: 'second', action: 'chat' as const };
+    await launch(secondRequest);
+    expect(input.value).toBe(second.prompt);
+    expect(input.attachedFilePaths).toEqual(second.filePaths);
+    expect(input.attachedImages).toEqual([]);
+    input.value += '\nMy edits';
+    await launch(secondRequest);
+    expect(input.value).toBe(`${second.prompt}\nMy edits`);
+});
+
+test('a failed chat replacement preserves the original unsent draft and allows retry', async () => {
+    mountHomeDraft();
+    const oldImages = [...input.attachedImages];
+    const second = { ...draft, taskId: undefined, filePaths: ['/runs/2/inputs/data.csv'] };
+    dom.inspirationAPI.prepare.mockResolvedValue(second);
+    input.attachFilePaths.mockImplementationOnce(async (paths: string[]) => {
+        input.attachedFilePaths.push(...paths);
+        throw new Error('Attachment validation failed');
+    });
+    const chat = { ...request, action: 'chat' as const };
+    await expect(launch(chat)).rejects.toThrow('Could not save the draft');
+    expect(input.value).toBe('Old unsent instructions');
+    expect(input.attachedFilePaths).toEqual(['/old/report.csv']);
+    expect(input.attachedImages).toEqual(oldImages);
+    await launch(chat);
+    expect(input.value).toBe(second.prompt);
+    expect(input.attachedFilePaths).toEqual(second.filePaths);
+});
+
+test('binds a homepage template preview when HTML is referenced in the submitted text', async () => {
+    dom.inspirationAPI.prepare.mockResolvedValue({ ...draft, taskId: undefined });
+    dom.globalControlAPI.openHomePage = () => {
+        page.remove();
+        mountTask();
+        const home = document.createElement('home-page');
+        input.taskId = undefined;
+        input.getUnsupportedFilePaths.mockResolvedValue(draft.filePaths);
+        home.append(input);
+        view.remove();
+        document.body.append(home);
+    };
+    await launch({ ...request, action: 'chat' });
+    const homeInput = input;
+    const message = input.value;
+    expect(input.attachedFilePaths).toEqual([]);
+    expect(isLocalDraft({ message, attachedFilePaths: [] })).toBe(true);
+    mountTask();
+    homeInput.dispatchEvent(
+        new dom.CustomEvent('home-task-created', {
+            detail: { taskId: 'task-1', filePaths: [], message: `${draft.previewPath}.bak` },
+            bubbles: true
+        })
+    );
+    publish('running');
+    publish('stopped');
+    await settle();
+    expect(view.openFileInSidebar).not.toHaveBeenCalled();
+    homeInput.dispatchEvent(
+        new dom.CustomEvent('home-task-created', {
+            detail: { taskId: 'task-1', filePaths: [], message },
             bubbles: true
         })
     );

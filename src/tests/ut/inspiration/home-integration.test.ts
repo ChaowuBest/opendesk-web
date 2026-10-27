@@ -117,11 +117,14 @@ test('restores the previous execution node when the inspiration draft is removed
 test('reports the created task through the input event without owning task creation', () => {
     const created = jest.fn();
     input.addEventListener('home-task-created', created);
-    integration.notifyTaskCreated('task-1', input.attachedFilePaths);
+    const message = 'Read /runs/template/index.html';
+    input.currentText = '';
+    integration.notifyTaskCreated('task-1', input.attachedFilePaths, message);
     expect(created).toHaveBeenCalledTimes(1);
     expect(created.mock.calls[0][0].detail).toEqual({
         taskId: 'task-1',
-        filePaths: input.attachedFilePaths
+        filePaths: input.attachedFilePaths,
+        message
     });
     expect(dom.globalControlAPI.openInspiration).not.toHaveBeenCalled();
 });

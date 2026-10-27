@@ -39,7 +39,7 @@ export interface InspirationHomeSubmission {
 export interface InspirationHomeIntegration {
     sync(): void;
     prepareSubmission(detail: Record<string, unknown>): InspirationHomeSubmission;
-    notifyTaskCreated(taskId: string, filePaths: string[]): void;
+    notifyTaskCreated(taskId: string, filePaths: string[], message?: string): void;
     dispose(): void;
 }
 
@@ -188,10 +188,10 @@ export function setupInspirationHomeIntegration(
                 }
             };
         },
-        notifyTaskCreated(taskId, filePaths) {
+        notifyTaskCreated(taskId, filePaths, message) {
             findInput(host)?.dispatchEvent(
                 new CustomEvent('home-task-created', {
-                    detail: { taskId, filePaths },
+                    detail: { taskId, filePaths, ...(message !== undefined ? { message } : {}) },
                     bubbles: true
                 })
             );

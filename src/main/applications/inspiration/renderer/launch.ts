@@ -16,6 +16,9 @@ interface DraftInput extends HTMLElement {
     taskId?: string;
     isRunning?: boolean;
     _taskLoadingLocked?: boolean;
+    attachedFilePaths: string[];
+    attachedImages: Array<{ dataUrl: string; name: string }>;
+    render(): void;
     getCurrentText(): string;
     setText(value: string): void;
     attachFilePaths(paths: string[]): Promise<boolean>;
@@ -25,6 +28,21 @@ interface DraftInput extends HTMLElement {
 
 function mergeText(current: string, addition: string): string {
     return current.trim() ? `${current}\n\n${addition}` : addition;
+}
+
+function containsFileReference(message: string, filePath: string): boolean {
+    const text = message.replace(/\\/g, '/');
+    const reference = filePath.replace(/\\/g, '/');
+    if (!reference) return false;
+    for (
+        let offset = text.indexOf(reference);
+        offset >= 0;
+        offset = text.indexOf(reference, offset + reference.length)
+    ) {
+        const following = text[offset + reference.length];
+        if (following === undefined || /[\s"'`)\]}>;,]/.test(following)) return true;
+    }
+    return false;
 }
 
 type TaskView = HTMLElement & {
@@ -113,17 +131,68 @@ export async function appendInspirationDraft(
     deliveryId?: string,
     t = createInspirationTranslator()
 ): Promise<void> {
+    return applyInspirationDraft(input, draft, deliveryId, t, false);
+}
+
+export async function replaceInspirationDraft(
+    input: DraftInput,
+    draft: PreparedInspirationDraft,
+    deliveryId?: string,
+    t = createInspirationTranslator()
+): Promise<void> {
+    return applyInspirationDraft(input, draft, deliveryId, t, true);
+}
+
+async function applyInspirationDraft(
+    input: DraftInput,
+    draft: PreparedInspirationDraft,
+    deliveryId: string | undefined,
+    t: Translator,
+    replace: boolean
+): Promise<void> {
     if (deliveryId && deliveries.has(deliveryId)) return;
-    if ((await input.getUnsupportedFilePaths(draft.filePaths)).length > 0) {
-        throw new Error(t('renderer.inspiration.error.invalidInput'));
-    }
+    const references = new Set(await input.getUnsupportedFilePaths(draft.filePaths));
+    const attachments = draft.filePaths.filter((filePath) => !references.has(filePath));
     if (!input.isConnected || input.isRunning || input._taskLoadingLocked) {
         throw new Error(t('renderer.inspiration.errorDraft'));
     }
-    if (!(await input.attachFilePaths(draft.filePaths))) throw new Error(t('renderer.inspiration.errorDraft'));
-    if (!input.isConnected || input.isRunning) throw new Error(t('renderer.inspiration.errorDraft'));
-    input.setText(mergeText(input.getCurrentText(), draft.prompt));
-    input._saveDraftNow();
+    const previous = replace
+        ? {
+              text: input.getCurrentText(),
+              filePaths: [...input.attachedFilePaths],
+              images: [...input.attachedImages]
+          }
+        : undefined;
+    try {
+        if (attachments.length > 0 && !(await input.attachFilePaths(attachments))) {
+            throw new Error(t('renderer.inspiration.errorDraft'));
+        }
+        if (!input.isConnected || input.isRunning || input._taskLoadingLocked) {
+            throw new Error(t('renderer.inspiration.errorDraft'));
+        }
+        // Commit the replacement only after attachment validation succeeds. This
+        // clears stale files and images along with the old unsent text.
+        if (replace) {
+            input.attachedFilePaths = [...new Set(attachments)];
+            input.attachedImages = [];
+            input.render();
+        }
+        // Like a file drop in AgentInput, files outside its attachment formats remain
+        // text references. They still use the task's normal file-access permissions.
+        const text = replace ? draft.prompt : mergeText(input.getCurrentText(), draft.prompt);
+        const missingReferences = [...references].filter((filePath) => !containsFileReference(text, filePath));
+        input.setText([text, ...missingReferences].join('\n\n'));
+        input._saveDraftNow();
+    } catch (error) {
+        if (previous) {
+            input.attachedFilePaths = previous.filePaths;
+            input.attachedImages = previous.images;
+            input.render();
+            input.setText(previous.text);
+            input._saveDraftNow();
+        }
+        throw error;
+    }
     if (deliveryId) {
         deliveries.add(deliveryId);
         writeStored(DELIVERY_KEY, [...deliveries].slice(-200));
@@ -162,19 +231,18 @@ async function launchOnce(request: InspirationLaunchRequest): Promise<void> {
     const navigation = (window as any).globalControlAPI;
     try {
         if (request.action === 'chat') {
-            homeRuns.add(draft.workspace);
-            writeStored(HOME_RUNS_KEY, [...homeRuns].slice(-200));
             navigation.openHomePage(true);
             const home = document.querySelector('home-page');
             if (!home) throw new Error(t('renderer.inspiration.errorDraft'));
             const input = await waitForInput(home, t);
-            await appendInspirationDraft(input, draft, `${request.requestId}:home`, t);
+            await replaceInspirationDraft(input, draft, `${request.requestId}:home`, t);
+            homeRuns.add(draft.workspace);
+            writeStored(HOME_RUNS_KEY, [...homeRuns].slice(-200));
             input.setAttribute('data-inspiration-local-only', '');
             input.dispatchEvent(new CustomEvent('inspiration-draft-prepared', { bubbles: true }));
-            if (draft.previewPath) {
-                homePreviews.add(draft.previewPath);
-                writeStored(HOME_PREVIEW_KEY, [...homePreviews].slice(-200));
-            }
+            homePreviews.clear();
+            if (draft.previewPath) homePreviews.add(draft.previewPath);
+            writeStored(HOME_PREVIEW_KEY, [...homePreviews]);
             return;
         }
         if (!draft.taskId) throw new Error(t('renderer.inspiration.errorDraft'));
@@ -316,7 +384,11 @@ if (typeof document !== 'undefined') {
     document.addEventListener('home-task-created', (event) => {
         const detail = (event as CustomEvent).detail;
         if (typeof detail?.taskId !== 'string' || !Array.isArray(detail.filePaths)) return;
-        const previewPath = detail.filePaths.find((item: string) => homePreviews.has(item));
+        const previewPath = [...homePreviews].find(
+            (item) =>
+                detail.filePaths.includes(item) ||
+                (typeof detail.message === 'string' && containsFileReference(detail.message, item))
+        );
         if (!previewPath) return;
         rememberTemplatePreview(detail.taskId, previewPath);
         homePreviews.delete(previewPath);
