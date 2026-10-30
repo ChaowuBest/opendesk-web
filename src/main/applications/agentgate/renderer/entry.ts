@@ -341,6 +341,7 @@ const STYLE = `
     display: block; width: 100%; height: 100%; overflow: hidden;
     --ag-bg: #f5f5f7;
     --ag-card-bg: rgba(255,255,255,.72);
+    --ag-modal-bg: rgba(255,255,255,.97);
     --ag-card-border: rgba(255,255,255,.5);
     --ag-text: #1d1d1f;
     --ag-text-secondary: #6e6e73;
@@ -385,6 +386,7 @@ const STYLE = `
 :host([data-theme="dark"]) {
     --ag-bg: #1c1c1e;
     --ag-card-bg: rgba(44,44,46,.75);
+    --ag-modal-bg: rgba(44,44,46,.97);
     --ag-card-border: rgba(255,255,255,.08);
     --ag-text: #e5e5e7;
     --ag-text-secondary: #98989d;
@@ -899,7 +901,7 @@ const DASH_LIGHT = `
 .ag-dash-panel .ag-row-check { cursor: pointer; }
 
 /* 列宽：table-layout:fixed，默认宽度足够显示典型内容，超宽可横向滚动 */
-.ag-dash-panel #calls-panel table { table-layout: fixed; min-width: 1600px; }
+.ag-dash-panel #calls-panel table { table-layout: fixed; min-width: 1740px; }
 .ag-dash-panel #calls-panel thead th { position: relative; overflow: visible; white-space: nowrap; }
 .ag-dash-panel #calls-panel td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* 默认列宽（据 db 实际内容：command avg93/p90 145、reason avg36/p90 66/max 227）：
@@ -913,6 +915,29 @@ const DASH_LIGHT = `
 .ag-dash-panel #calls-panel thead th:nth-child(7), .ag-dash-panel #calls-panel td:nth-child(7) { width: 64px; }
 .ag-dash-panel #calls-panel thead th:nth-child(8), .ag-dash-panel #calls-panel td:nth-child(8) { width: 74px; }
 .ag-dash-panel #calls-panel thead th:nth-child(9), .ag-dash-panel #calls-panel td:nth-child(9) { width: 460px; }
+.ag-dash-panel #calls-panel thead th:nth-child(10), .ag-dash-panel #calls-panel td:nth-child(10) { width: 110px; }
+/* 组合式攻击链：行内按钮 + 弹窗 + 性质表达式 + 图例 */
+.ag-dash-panel .ag-chain-btn { padding:2px 8px; border-radius:5px; border:1px solid var(--ag-accent); background:transparent; color:var(--ag-accent); font-size:11px; font-weight:600; cursor:pointer; white-space:nowrap; }
+.ag-dash-panel .ag-chain-btn:hover { background:var(--ag-accent); color:#fff; }
+.ag-dash-panel .ag-chain-modal { position:fixed; inset:0; display:none; align-items:center; justify-content:center; z-index:1000; }
+.ag-dash-panel .ag-chain-modal.show { display:flex; }
+.ag-dash-panel .ag-chain-backdrop { position:absolute; inset:0; background:rgba(0,0,0,.35); }
+.ag-dash-panel .ag-chain-box { position:relative; background:var(--ag-modal-bg,var(--ag-card-bg,#fff)); border-radius:12px; max-width:92vw; max-height:88vh; overflow:auto; padding:16px 18px; box-shadow:0 12px 48px rgba(0,0,0,.22); min-width:520px; }
+.ag-dash-panel .ag-chain-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:8px; }
+.ag-dash-panel .ag-chain-title { font-size:15px; font-weight:700; }
+.ag-dash-panel .ag-chain-close { border:none; background:transparent; font-size:22px; line-height:1; color:var(--ag-text-secondary); cursor:pointer; padding:0 4px; }
+.ag-dash-panel .ag-chain-close:hover { color:var(--ag-text); }
+.ag-dash-panel .ag-chain-meta { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:8px; font-size:11px; color:var(--ag-text-secondary); }
+.ag-dash-panel .ag-chain-property { display:inline-flex; align-items:center; gap:6px; padding:2px 8px; border-radius:6px; background:rgba(255,59,48,.08); color:var(--ag-red,#FF3B30); font-size:11px; font-weight:700; }
+.ag-dash-panel .ag-chain-expr { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin:6px 0 4px; font-size:11px; }
+.ag-dash-panel .ag-expr-label { color:var(--ag-text-secondary); font-size:10px; font-weight:600; margin-right:4px; }
+.ag-dash-panel .ag-expr-token { display:inline-flex; flex-direction:column; align-items:center; padding:3px 8px; border-radius:6px; background:var(--ag-code-bg,#F5F5F7); border:1px solid var(--ag-divider,#E5E5EA); }
+.ag-dash-panel .ag-expr-token b { font-size:11px; }
+.ag-dash-panel .ag-expr-token small { font-size:9px; color:var(--ag-text-secondary); }
+.ag-dash-panel .ag-expr-arrow { color:var(--ag-text-secondary); font-size:12px; }
+.ag-dash-panel .ag-chain-graph { overflow:auto; padding:8px 0; border-top:1px solid var(--ag-divider,#E5E5EA); border-bottom:1px solid var(--ag-divider,#E5E5EA); }
+.ag-dash-panel .ag-chain-legend { margin-top:6px; font-size:10px; color:var(--ag-text-secondary); display:flex; gap:14px; flex-wrap:wrap; }
+.ag-dash-panel .ag-chain-reason { margin-top:10px; font-size:12px; color:var(--ag-text); line-height:1.5; word-break:break-word; }
 /* 拖拽手柄：始终可见的细线 + 7px 命中区，避免被表格 overflow:hidden 裁剪 */
 .ag-dash-panel .ag-col-resizer {
     position: absolute; right: -3px; top: 0; bottom: 0; width: 7px;
@@ -1229,7 +1254,7 @@ const DASH_DARK = `
 .ag-dash-panel .ag-row-check { cursor: pointer; }
 
 /* 列宽：table-layout:fixed，默认宽度足够显示典型内容，超宽可横向滚动 */
-.ag-dash-panel #calls-panel table { table-layout: fixed; min-width: 1600px; }
+.ag-dash-panel #calls-panel table { table-layout: fixed; min-width: 1740px; }
 .ag-dash-panel #calls-panel thead th { position: relative; overflow: visible; white-space: nowrap; }
 .ag-dash-panel #calls-panel td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* 默认列宽（据 db 实际内容：command avg93/p90 145、reason avg36/p90 66/max 227）：
@@ -1243,6 +1268,29 @@ const DASH_DARK = `
 .ag-dash-panel #calls-panel thead th:nth-child(7), .ag-dash-panel #calls-panel td:nth-child(7) { width: 64px; }
 .ag-dash-panel #calls-panel thead th:nth-child(8), .ag-dash-panel #calls-panel td:nth-child(8) { width: 74px; }
 .ag-dash-panel #calls-panel thead th:nth-child(9), .ag-dash-panel #calls-panel td:nth-child(9) { width: 460px; }
+.ag-dash-panel #calls-panel thead th:nth-child(10), .ag-dash-panel #calls-panel td:nth-child(10) { width: 110px; }
+/* 组合式攻击链：行内按钮 + 弹窗 + 性质表达式 + 图例 */
+.ag-dash-panel .ag-chain-btn { padding:2px 8px; border-radius:5px; border:1px solid var(--ag-accent); background:transparent; color:var(--ag-accent); font-size:11px; font-weight:600; cursor:pointer; white-space:nowrap; }
+.ag-dash-panel .ag-chain-btn:hover { background:var(--ag-accent); color:#fff; }
+.ag-dash-panel .ag-chain-modal { position:fixed; inset:0; display:none; align-items:center; justify-content:center; z-index:1000; }
+.ag-dash-panel .ag-chain-modal.show { display:flex; }
+.ag-dash-panel .ag-chain-backdrop { position:absolute; inset:0; background:rgba(0,0,0,.35); }
+.ag-dash-panel .ag-chain-box { position:relative; background:var(--ag-modal-bg,var(--ag-card-bg,#fff)); border-radius:12px; max-width:92vw; max-height:88vh; overflow:auto; padding:16px 18px; box-shadow:0 12px 48px rgba(0,0,0,.22); min-width:520px; }
+.ag-dash-panel .ag-chain-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:8px; }
+.ag-dash-panel .ag-chain-title { font-size:15px; font-weight:700; }
+.ag-dash-panel .ag-chain-close { border:none; background:transparent; font-size:22px; line-height:1; color:var(--ag-text-secondary); cursor:pointer; padding:0 4px; }
+.ag-dash-panel .ag-chain-close:hover { color:var(--ag-text); }
+.ag-dash-panel .ag-chain-meta { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:8px; font-size:11px; color:var(--ag-text-secondary); }
+.ag-dash-panel .ag-chain-property { display:inline-flex; align-items:center; gap:6px; padding:2px 8px; border-radius:6px; background:rgba(255,59,48,.08); color:var(--ag-red,#FF3B30); font-size:11px; font-weight:700; }
+.ag-dash-panel .ag-chain-expr { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin:6px 0 4px; font-size:11px; }
+.ag-dash-panel .ag-expr-label { color:var(--ag-text-secondary); font-size:10px; font-weight:600; margin-right:4px; }
+.ag-dash-panel .ag-expr-token { display:inline-flex; flex-direction:column; align-items:center; padding:3px 8px; border-radius:6px; background:var(--ag-code-bg,#F5F5F7); border:1px solid var(--ag-divider,#E5E5EA); }
+.ag-dash-panel .ag-expr-token b { font-size:11px; }
+.ag-dash-panel .ag-expr-token small { font-size:9px; color:var(--ag-text-secondary); }
+.ag-dash-panel .ag-expr-arrow { color:var(--ag-text-secondary); font-size:12px; }
+.ag-dash-panel .ag-chain-graph { overflow:auto; padding:8px 0; border-top:1px solid var(--ag-divider,#E5E5EA); border-bottom:1px solid var(--ag-divider,#E5E5EA); }
+.ag-dash-panel .ag-chain-legend { margin-top:6px; font-size:10px; color:var(--ag-text-secondary); display:flex; gap:14px; flex-wrap:wrap; }
+.ag-dash-panel .ag-chain-reason { margin-top:10px; font-size:12px; color:var(--ag-text); line-height:1.5; word-break:break-word; }
 /* 拖拽手柄：始终可见的细线 + 7px 命中区，避免被表格 overflow:hidden 裁剪 */
 .ag-dash-panel .ag-col-resizer {
     position: absolute; right: -3px; top: 0; bottom: 0; width: 7px;
@@ -1324,6 +1372,8 @@ function injectDashLocale(panel: HTMLElement): void {
         if (zhTabs[i]) t.textContent = zhTabs[i];
     });
     // Table headers
+    // 注意：0.9.2 起 calls 表格新增 Action 列（组合式攻击链），这里必须同步；
+    // 否则从该列开始后面 Agents/Timeline 的表头会整体错位（Action 被标成"智能体类型"）。
     const ths = panel.querySelectorAll('th');
     const zhTh = [
         '时间',
@@ -1334,6 +1384,7 @@ function injectDashLocale(panel: HTMLElement): void {
         '风险',
         '延迟',
         '原因',
+        '操作',
         '智能体类型',
         '主机',
         '会话数',
@@ -2134,6 +2185,19 @@ class AgentGateEntryWidget extends HTMLElement {
                                 const reasonText = x.reason || '-';
                                 tdReason.textContent = reasonText;
                                 tr_cells.push(tdReason);
+                                // Action: 组合式攻击链（仅 Deny 且带结构化图时显示）
+                                const tdAction = document.createElement('td');
+                                if (this._parseChainGraph(x)) {
+                                    const chainBtn = document.createElement('button');
+                                    chainBtn.className = 'ag-chain-btn';
+                                    chainBtn.textContent = isZh() ? '查看攻击链' : 'View Chain';
+                                    chainBtn.addEventListener('click', (e) => {
+                                        e.stopPropagation();
+                                        this._openChainModal(panel, x);
+                                    });
+                                    tdAction.appendChild(chainBtn);
+                                }
+                                tr_cells.push(tdAction);
                                 return tr_cells;
                             });
                             // Set data-event-id and highlight class on each row
@@ -2270,6 +2334,342 @@ class AgentGateEntryWidget extends HTMLElement {
      *     并显示勾选框列。该行仅在多选模式才存在，默认浏览时不占空间。
      * 表头始终补一列勾选框 th（默认隐藏），保证 table-layout:fixed 下列对齐稳定。
      */
+    /** 解析 tool_call 记录里的结构化攻击链图（AgentGate V1: violation_graph JSON 字符串）。 */
+    _parseChainGraph(x: any): any | null {
+        let g = x && x.violation_graph;
+        if (typeof g === 'string') {
+            try {
+                g = JSON.parse(g);
+            } catch {
+                return null;
+            }
+        }
+        if (!g || !Array.isArray(g.nodes) || g.nodes.length === 0) return null;
+        return g;
+    }
+
+    _chainRoleLabel(key: string): string {
+        const m: Record<string, string> = {
+            source: '敏感数据源',
+            carrier: '数据载体',
+            sink: '外传点',
+            LISTEN: '开据点',
+            EXEC: '拿遥控器',
+            SCAN: '探路',
+            CRED: '偷钥匙',
+            EXFIL: '往外搬',
+            PERSIST: '赖着不走',
+            PRIVESC: '抢 root'
+        };
+        return m[key] || key || '';
+    }
+
+    _escHtml(s: any): string {
+        return String(s == null ? '' : s)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    _renderPropertyExpr(g: any): string {
+        const expr: any[] = Array.isArray(g.property_expression) ? g.property_expression : [];
+        if (!expr.length) return '';
+        const parts = expr.map((t: any) => {
+            const idx = Array.isArray(t.node_index) ? t.node_index : [t.node_index];
+            const nums = idx.map((i: number) => String(i + 1)).join(',');
+            const label = this._chainRoleLabel(t.token);
+            return `<span class="ag-expr-token"><b>${this._escHtml(t.token)}</b><small>${label ? this._escHtml(label) + ' · ' : ''}节点 ${nums}</small></span>`;
+        });
+        return '<span class="ag-expr-label">性质表达式</span>' + parts.join('<span class="ag-expr-arrow">→</span>');
+    }
+
+    _renderChainSvg(g: any): string {
+        const nodes: any[] = g.nodes || [];
+        const edges: any[] = g.edges || [];
+        const NW = 160,
+            NH = 78,
+            GX = 48,
+            GY = 32,
+            PER_ROW = 4;
+        const rows = Math.max(1, Math.ceil(nodes.length / PER_ROW));
+        const cols = Math.min(nodes.length, PER_ROW);
+        const W = 40 + cols * NW + (cols - 1) * GX;
+        const H = 40 + rows * NH + (rows - 1) * GY;
+        const pos = nodes.map((_: any, i: number) => {
+            const r = Math.floor(i / PER_ROW),
+                c = i % PER_ROW;
+            return { x: 20 + c * (NW + GX), y: 20 + r * (NH + GY) };
+        });
+        const parts: string[] = [];
+        parts.push(
+            '<defs><marker id="ag-chain-arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#8E8E93"/></marker></defs>'
+        );
+        edges.forEach((e: any) => {
+            const a = pos[e.from],
+                b = pos[e.to];
+            if (!a || !b) return;
+            const dash = e.type === 'data' ? ' stroke-dasharray="6 4"' : '';
+            let rawLabel = e.label || '';
+            if (rawLabel.length > 24) rawLabel = rawLabel.slice(0, 23) + '…';
+            const labelText = rawLabel ? '载体: ' + rawLabel : '';
+            const sameRow = Math.abs(a.y - b.y) < 1;
+            let d: string, lx: number, ly: number;
+            if (sameRow) {
+                const x1 = a.x + NW,
+                    y1 = a.y + NH / 2,
+                    x2 = b.x,
+                    y2 = b.y + NH / 2;
+                d = 'M' + x1 + ' ' + y1 + ' L' + (x2 - 6) + ' ' + y2;
+                lx = (x1 + x2) / 2;
+                ly = y1 - 7;
+            } else {
+                const ax = a.x + NW / 2,
+                    bx = b.x + NW / 2;
+                const midY = (a.y + NH + b.y) / 2;
+                d =
+                    'M' +
+                    ax +
+                    ' ' +
+                    (a.y + NH) +
+                    ' L' +
+                    ax +
+                    ' ' +
+                    midY +
+                    ' L' +
+                    bx +
+                    ' ' +
+                    midY +
+                    ' L' +
+                    bx +
+                    ' ' +
+                    (b.y - 6);
+                lx = (ax + bx) / 2;
+                ly = midY - 5;
+            }
+            parts.push(
+                '<path d="' +
+                    d +
+                    '" fill="none" stroke="#8E8E93" stroke-width="1.5" stroke-linejoin="round"' +
+                    dash +
+                    ' marker-end="url(#ag-chain-arrow)"/>'
+            );
+            if (labelText) {
+                parts.push(
+                    '<text x="' +
+                        lx +
+                        '" y="' +
+                        ly +
+                        '" text-anchor="middle" font-size="9" fill="#8E8E93">' +
+                        this._escHtml(labelText) +
+                        '</text>'
+                );
+            }
+        });
+        nodes.forEach((n: any, i: number) => {
+            const p = pos[i],
+                last = i === nodes.length - 1;
+            const witness = !!n.witness || last;
+            const stroke = witness ? '#FF3B30' : '#D1D1D6';
+            const badgeColor = witness ? '#FF3B30' : '#007AFF';
+            const roleKey = n.role || n.stage || '';
+            const roleText = this._chainRoleLabel(roleKey);
+            const fullCmd = String(n.action_detail || '');
+            const fullTitle = String((n.session_id || '-') + ' #' + n.seq);
+            let tip = fullTitle + (roleText ? ' [' + roleText + ']' : '') + '\n' + fullCmd;
+            if (n.resources && n.resources.length) tip += '\n资源: ' + n.resources.join(', ');
+            parts.push('<g><title>' + this._escHtml(tip) + '</title>');
+            parts.push(
+                '<rect x="' +
+                    p.x +
+                    '" y="' +
+                    p.y +
+                    '" width="' +
+                    NW +
+                    '" height="' +
+                    NH +
+                    '" rx="7" fill="#fff" stroke="' +
+                    stroke +
+                    '" stroke-width="' +
+                    (witness ? 2 : 1) +
+                    '"/>'
+            );
+            parts.push(
+                '<circle cx="' +
+                    (p.x + 13) +
+                    '" cy="' +
+                    (p.y + 13) +
+                    '" r="8" fill="' +
+                    badgeColor +
+                    '" opacity="0.12"/>'
+            );
+            parts.push(
+                '<text x="' +
+                    (p.x + 13) +
+                    '" y="' +
+                    (p.y + 16) +
+                    '" text-anchor="middle" font-size="9" font-weight="700" fill="' +
+                    badgeColor +
+                    '">' +
+                    (i + 1) +
+                    '</text>'
+            );
+            const shortTitle = fullTitle.length > 15 ? fullTitle.slice(0, 14) + '…' : fullTitle;
+            parts.push(
+                '<text x="' +
+                    (p.x + 25) +
+                    '" y="' +
+                    (p.y + 16) +
+                    '" font-size="9" font-weight="700" fill="#1d1d1f">' +
+                    this._escHtml(shortTitle) +
+                    '</text>'
+            );
+            if (roleText) {
+                parts.push(
+                    '<text x="' +
+                        (p.x + NW - 8) +
+                        '" y="' +
+                        (p.y + 16) +
+                        '" text-anchor="end" font-size="7" font-weight="700" fill="' +
+                        (witness ? '#FF3B30' : '#007AFF') +
+                        '">' +
+                        this._escHtml(roleText) +
+                        '</text>'
+                );
+            }
+            const lines: string[] = [];
+            for (let k = 0; k < fullCmd.length && lines.length < 2; k += 22) lines.push(fullCmd.slice(k, k + 22));
+            if (fullCmd.length > 44) lines[1] = lines[1].slice(0, 18) + '...';
+            lines.forEach((line, li) => {
+                parts.push(
+                    '<text x="' +
+                        (p.x + 8) +
+                        '" y="' +
+                        (p.y + 34 + li * 12) +
+                        '" font-size="9" fill="#444" font-family="monospace">' +
+                        this._escHtml(line) +
+                        '</text>'
+                );
+            });
+            if (n.resources && n.resources.length) {
+                let res = String(n.resources[0]);
+                if (res.length > 22) res = '…' + res.slice(-21);
+                parts.push(
+                    '<text x="' +
+                        (p.x + 8) +
+                        '" y="' +
+                        (p.y + NH - 6) +
+                        '" font-size="8" fill="#8E8E93">' +
+                        this._escHtml(res) +
+                        '</text>'
+                );
+            }
+            if (witness) {
+                parts.push(
+                    '<text x="' +
+                        (p.x + NW - 8) +
+                        '" y="' +
+                        (p.y + NH - 6) +
+                        '" text-anchor="end" font-size="8" font-weight="700" fill="#FF3B30">违例见证</text>'
+                );
+            }
+            parts.push('</g>');
+        });
+        return (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="' +
+            W +
+            '" height="' +
+            H +
+            '" viewBox="0 0 ' +
+            W +
+            ' ' +
+            H +
+            '">' +
+            parts.join('') +
+            '</svg>'
+        );
+    }
+
+    _ensureChainModal(panel: HTMLElement): HTMLElement {
+        let modal = panel.querySelector('#ag-chain-modal') as HTMLElement | null;
+        if (modal) return modal;
+        modal = document.createElement('div');
+        modal.id = 'ag-chain-modal';
+        modal.className = 'ag-chain-modal';
+        modal.innerHTML = `
+            <div class="ag-chain-backdrop"></div>
+            <div class="ag-chain-box">
+                <div class="ag-chain-head">
+                    <span class="ag-chain-title">组合式攻击链</span>
+                    <button class="ag-chain-close" title="关闭">×</button>
+                </div>
+                <div class="ag-chain-meta"></div>
+                <div class="ag-chain-expr"></div>
+                <div class="ag-chain-graph"></div>
+                <div class="ag-chain-reason"></div>
+            </div>`;
+        panel.appendChild(modal);
+        const close = () => this._closeChainModal(panel);
+        modal.querySelector('.ag-chain-close')?.addEventListener('click', close);
+        modal.querySelector('.ag-chain-backdrop')?.addEventListener('click', close);
+        return modal;
+    }
+
+    _openChainModal(panel: HTMLElement, row: any): void {
+        const g = this._parseChainGraph(row);
+        if (!g) return;
+        const modal = this._ensureChainModal(panel);
+        const q = (sel: string) => modal.querySelector(sel) as HTMLElement | null;
+        const title = q('.ag-chain-title');
+        if (title) title.textContent = row.decision === 'Deny' ? '组合式攻击链' : '调用链';
+        const meta = q('.ag-chain-meta');
+        if (meta) {
+            const bits: string[] = [];
+            if (row.decision) {
+                const color = row.decision === 'Deny' ? 'var(--ag-red,#FF3B30)' : 'var(--ag-green,#34C759)';
+                bits.push(`<span style="font-weight:700;color:${color}">${this._escHtml(row.decision)}</span>`);
+            }
+            if (g.property_short || g.property_id) {
+                const pname = g.property_name ? '（' + g.property_name + '）' : '';
+                bits.push(
+                    `<span class="ag-chain-property">违反性质：${this._escHtml(g.property_short || '')} · ${this._escHtml(g.property_id || '')}${this._escHtml(pname)}</span>`
+                );
+            }
+            if (row.risk_level) bits.push(`<span>风险：${this._escHtml(row.risk_level)}</span>`);
+            if (row.risk_type) bits.push(`<span>类型：${this._escHtml(row.risk_type)}</span>`);
+            let layers = row.violated_layers;
+            if (typeof layers === 'string') {
+                try {
+                    layers = JSON.parse(layers);
+                } catch {
+                    layers = [];
+                }
+            }
+            if (Array.isArray(layers) && layers.length) {
+                bits.push(`<span>触发层：${this._escHtml(layers.join(', '))}</span>`);
+            }
+            bits.push(`<span>会话：${this._escHtml(row.session_id || '-')}</span>`);
+            meta.innerHTML = bits.join('');
+        }
+        const expr = q('.ag-chain-expr');
+        if (expr) expr.innerHTML = this._renderPropertyExpr(g);
+        const graphEl = q('.ag-chain-graph');
+        if (graphEl) {
+            graphEl.innerHTML =
+                this._renderChainSvg(g) +
+                '<div class="ag-chain-legend"><span>—— 实线 = 动作时序</span><span>- - 虚线 = 数据流（共享同一文件/载体）</span><span>连线标签 = 共享载体路径</span><span style="color:#FF3B30">红框 = 违例见证节点</span><span>① 序号 = 性质表达式对应节点</span></div>';
+        }
+        const reason = q('.ag-chain-reason');
+        if (reason) reason.textContent = row.reason || '';
+        modal.classList.add('show');
+    }
+
+    _closeChainModal(panel: HTMLElement): void {
+        const modal = panel.querySelector('#ag-chain-modal') as HTMLElement | null;
+        if (modal) modal.classList.remove('show');
+    }
+
     _injectCallsControls(panel: HTMLElement): void {
         const callsPanel = panel.querySelector('#calls-panel');
         if (!callsPanel) return;
