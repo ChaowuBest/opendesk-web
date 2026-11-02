@@ -41,9 +41,19 @@ inspiration-page select:focus-visible {
     outline-offset: 3px;
 }
 .inspiration-catalog {
+    /* 卡片区域独立滚动：标题与工具栏固定，滚动条只作用于卡片预览区 */
+    height: 100%;
+    display: flex;
+    flex-direction: column;
     max-width: 1320px;
     margin: auto;
     padding: 52px 44px 28px;
+}
+.inspiration-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
 }
 .inspiration-heading {
     display: flex;
@@ -761,4 +771,39 @@ inspiration-page select:focus-visible {
     .inspiration-heading h1 {
         font-size: 28px;
     }
+}
+/* 滚动条：按 docs/specifications/scrollbar_specification.md 一级样式定义；本组件样式独立注入，
+   因此深浅色规则都收在本文件内，深色仅用 html[data-theme='dark'] 前缀覆盖颜色 */
+.inspiration-scroll::-webkit-scrollbar,
+.inspiration-preview-column::-webkit-scrollbar,
+.inspiration-recipe-column::-webkit-scrollbar {
+    /* 纵向 width、横向 height 必须成对给：只写 width 时横向滚动条会退回系统默认粗细（约 15px） */
+    width: 4px;
+    height: 4px;
+}
+.inspiration-scroll::-webkit-scrollbar-track,
+.inspiration-preview-column::-webkit-scrollbar-track,
+.inspiration-recipe-column::-webkit-scrollbar-track {
+    background: transparent;
+}
+.inspiration-scroll::-webkit-scrollbar-thumb,
+.inspiration-preview-column::-webkit-scrollbar-thumb,
+.inspiration-recipe-column::-webkit-scrollbar-thumb {
+    background: rgba(0, 0, 0, 0.12);
+    border-radius: 4px;
+}
+.inspiration-scroll::-webkit-scrollbar-thumb:hover,
+.inspiration-preview-column::-webkit-scrollbar-thumb:hover,
+.inspiration-recipe-column::-webkit-scrollbar-thumb:hover {
+    background: rgba(0, 0, 0, 0.22);
+}
+html[data-theme='dark'] .inspiration-scroll::-webkit-scrollbar-thumb,
+html[data-theme='dark'] .inspiration-preview-column::-webkit-scrollbar-thumb,
+html[data-theme='dark'] .inspiration-recipe-column::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.18) !important;
+}
+html[data-theme='dark'] .inspiration-scroll::-webkit-scrollbar-thumb:hover,
+html[data-theme='dark'] .inspiration-preview-column::-webkit-scrollbar-thumb:hover,
+html[data-theme='dark'] .inspiration-recipe-column::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.28) !important;
 }

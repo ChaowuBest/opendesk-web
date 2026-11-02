@@ -148,8 +148,7 @@ export class InspirationPage extends HTMLElement {
         return `<section class="inspiration-catalog">
             <header class="inspiration-heading"><div><div class="inspiration-eyebrow">${this._label('eyebrow')}</div><h1>${this._label('title')}</h1><p>${this._label('subtitle')}</p></div><span class="inspiration-count">${this._label('caseCount', { count: this._cases.length + pending })}</span></header>
             <div class="inspiration-toolbar"><nav class="inspiration-filters" aria-label="${this._label('categories')}">${categories.map((category) => `<button type="button" data-category="${category}" class="${this._category === category ? 'active' : ''}" aria-pressed="${this._category === category}">${category === 'favorites' ? STAR : ''}${this._label(`category.${category}`)}</button>`).join('')}</nav><label class="inspiration-search"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input data-search type="search" value="${escapeHtml(this._search)}" placeholder="${this._label('search')}" aria-label="${this._label('search')}"/></label></div>
-            <div class="inspiration-grid" data-cards></div>
-            <p class="inspiration-footnote">${this._label('catalogNote')}</p>
+            <div class="inspiration-scroll"><div class="inspiration-grid" data-cards></div><p class="inspiration-footnote">${this._label('catalogNote')}</p></div>
         </section>`;
     }
 
