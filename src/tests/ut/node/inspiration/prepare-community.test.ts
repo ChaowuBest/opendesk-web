@@ -14,7 +14,7 @@ import { CommunityInspirationStore } from '../../../../main/applications/inspira
  * - 下载安装完成后通过 invalidateCatalog 让新案例立刻可见。
  */
 
-const catalogDirectory = path.resolve('resources/main/applications/inspiration');
+const catalogDirectory = path.resolve('src/tests/ut/inspiration/fixtures');
 
 function communityManifest(id: string, version = 1): object {
     return {

@@ -36,7 +36,7 @@ test('new requests create distinct tasks in the configured workspace without reu
                     handlers.set(channel, handler);
                 }
             },
-            catalogDirectory: path.resolve('resources/main/applications/inspiration'),
+            catalogDirectory: path.resolve('src/tests/ut/inspiration/fixtures'),
             runsDirectory: path.join(root, 'data'),
             getTaskWorkspace: () => workspace,
             locale: () => 'en-US',

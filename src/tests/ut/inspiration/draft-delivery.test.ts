@@ -18,9 +18,7 @@ let dom: any;
 let input: any;
 let directory: string;
 const storage = new Map<string, string>();
-const catalogDirectory = fileURLToPath(
-    new URL('../../../../resources/main/applications/inspiration/', import.meta.url)
-);
+const catalogDirectory = fileURLToPath(new URL('./fixtures/', import.meta.url));
 
 beforeAll(async () => {
     dom = parseHTML('<html><body></body></html>').window;

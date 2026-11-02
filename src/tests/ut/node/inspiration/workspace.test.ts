@@ -16,7 +16,7 @@ test('make-yours tasks use the configured workspace with isolated case files ins
         let selectedWorkspace = workspace;
         const tasks = new Map<string, string>();
         const options = {
-            catalogDirectory: path.resolve('resources/main/applications/inspiration'),
+            catalogDirectory: path.resolve('src/tests/ut/inspiration/fixtures'),
             runsDirectory: dataRuns,
             getTaskWorkspace: () => selectedWorkspace,
             locale: () => 'en-US',
@@ -75,7 +75,7 @@ test('workspace preparation rejects a linked inspiration folder that escapes the
             process.platform === 'win32' ? 'junction' : 'dir'
         );
         const service = new InspirationService({
-            catalogDirectory: path.resolve('resources/main/applications/inspiration'),
+            catalogDirectory: path.resolve('src/tests/ut/inspiration/fixtures'),
             runsDirectory: path.join(root, 'data'),
             getTaskWorkspace: () => workspace,
             locale: () => 'en-US',

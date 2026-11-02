@@ -8,7 +8,7 @@ import ts from 'typescript';
 import { InspirationService } from '../../../main/applications/inspiration/prepare.js';
 
 const projectRoot = fileURLToPath(new URL('../../../../', import.meta.url));
-const bundledCases = path.join(projectRoot, 'resources', 'main', 'applications', 'inspiration');
+const bundledCases = path.join(projectRoot, 'src', 'tests', 'ut', 'inspiration', 'fixtures');
 
 async function configuredCatalogDirectory(appDirectory: string): Promise<string> {
     const sourceText = await fs.readFile(path.join(projectRoot, 'src/main/main.ts'), 'utf8');

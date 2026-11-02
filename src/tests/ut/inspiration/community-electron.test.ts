@@ -125,7 +125,7 @@ function register(root: string, overrides: Partial<InspirationElectronOptions> =
                 handlers.set(channel, handler);
             }
         },
-        catalogDirectory: path.resolve('resources/main/applications/inspiration'),
+        catalogDirectory: path.resolve('src/tests/ut/inspiration/fixtures'),
         runsDirectory: path.join(root, 'runs'),
         getTaskWorkspace: () => root,
         locale: () => 'en-US',

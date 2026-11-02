@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { InspirationError, InspirationService } from '../../../../main/applications/inspiration/prepare.js';
 import type { InspirationCase } from '../../../../main/applications/inspiration/common.js';
 
-const catalogDirectory = path.resolve('resources/main/applications/inspiration');
+const catalogDirectory = path.resolve('src/tests/ut/inspiration/fixtures');
 
 async function fixture(options: { agentRef?: string; skills?: InspirationCase['recipe']['skills'] } = {}) {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'inspiration-run-'));
