@@ -16,6 +16,8 @@ import { z } from 'zod';
 import { localizeInspirationText, type InspirationCase } from './common.js';
 import type { InspirationLaunchRequest, PreparedInspirationDraft } from './contracts.js';
 import { loadInspirationCatalog, resolveInspirationAsset, type LoadedInspirationCase } from './catalog.js';
+import type { CommunityInspirationStore } from './community.js';
+import { logger } from '../../utils/logger.js';
 
 const requestSchema = z
     .object({
@@ -75,6 +77,8 @@ export class InspirationError extends Error {
 interface InspirationServiceOptions {
     catalogDirectory: string;
     runsDirectory: string;
+    /** 社区案例存储；注入后已安装的社区案例会并入案例列表（CLI/单测可不传） */
+    communityStore?: CommunityInspirationStore;
     getTaskWorkspace?: () => string;
     locale: () => string;
     translate?: (key: string, params: Record<string, string>) => string;
@@ -98,12 +102,36 @@ export class InspirationService {
 
     private loadCatalog(): Promise<LoadedInspirationCase[]> {
         if (!this.catalog) {
-            this.catalog = loadInspirationCatalog(this.options.catalogDirectory).catch((error) => {
+            this.catalog = this.loadMergedCatalog().catch((error) => {
                 this.catalog = undefined;
                 throw error;
             });
         }
         return this.catalog;
+    }
+
+    /** 内置案例与社区已安装案例合并成一份目录，预览/准备流程对两者一视同仁 */
+    private async loadMergedCatalog(): Promise<LoadedInspirationCase[]> {
+        const builtin = await loadInspirationCatalog(this.options.catalogDirectory);
+        const store = this.options.communityStore;
+        if (!store) return builtin;
+        const merged = [...builtin];
+        const seen = new Set(builtin.map((entry) => entry.manifest.id));
+        for (const entry of store.listInstalledCases()) {
+            if (seen.has(entry.manifest.id)) {
+                // 内置案例优先：社区案例不能顶掉同 id 的第一方案例
+                logger.warn(`[inspiration] skip community case ${entry.manifest.id}: id conflicts with builtin case`);
+                continue;
+            }
+            seen.add(entry.manifest.id);
+            merged.push(entry);
+        }
+        return merged;
+    }
+
+    /** 社区案例安装/更新后清掉目录缓存，让新案例立刻出现在列表里 */
+    invalidateCatalog(): void {
+        this.catalog = undefined;
     }
 
     private async findCase(caseId: string): Promise<LoadedInspirationCase> {

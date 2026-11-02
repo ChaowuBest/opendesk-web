@@ -6,6 +6,7 @@ import ts from 'typescript';
 import { parse } from 'yaml';
 import * as locale from '../../../renderer/locale.js';
 import * as icons from '../../../common/ui-icons.js';
+import * as escape from '../../../common/utils/escape.js';
 
 const categories = [
     { id: 'recommend', label: '为你推荐', label_en: 'Recommended', icon: 'fa-star', items: [] },
@@ -52,6 +53,7 @@ beforeAll(async () => {
             if (name.endsWith('.css?raw')) return '';
             if (name.endsWith('/ui-icons.js')) return icons;
             if (name === '../locale.js') return locale;
+            if (name.endsWith('/common/utils/escape.js')) return escape;
             throw new Error(`Unexpected component import: ${name}`);
         }
     });

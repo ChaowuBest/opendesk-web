@@ -87,5 +87,15 @@ export const zhCn: Record<string, string> = {
     'renderer.inspiration.executionContext':
         '任务工作区：${workspace}\n本次案例产物目录：${outputDirectory}\n模板入口：${template}\n输入资料：${inputs}\n预期产物：${outputs}\n请将成果保存在本次案例产物目录中，预期产物的相对路径以该目录为基准。若提供网页模板，在模板副本中修改入口页面，保留原有结构，并通过浏览器预览生成的页面。',
     'renderer.inspiration.skillContext':
-        '请加载以下技能完成任务，按准确的应用与技能名称查找，避免使用其他应用中的同名技能：${skills}'
+        '请加载以下技能完成任务，按准确的应用与技能名称查找，避免使用其他应用中的同名技能：${skills}',
+    'renderer.inspiration.community': '社区',
+    'renderer.inspiration.download': '下载案例',
+    'renderer.inspiration.downloading': '下载中',
+    'renderer.inspiration.installing': '安装中',
+    'renderer.inspiration.installed': '已安装',
+    'renderer.inspiration.downloadFailed': '下载失败，请重试。',
+    'renderer.inspiration.downloadHint': '案例将从社区归档下载，校验通过后自动安装，完成后即可直接使用。',
+    'inspiration.download.notifyTitle': '灵感',
+    'inspiration.download.notifySuccess': '${name} 已安装完成，去灵感里试试吧。',
+    'inspiration.download.notifyFailed': '${name} 下载失败：${error}'
 };

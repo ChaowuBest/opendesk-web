@@ -182,9 +182,37 @@ export const InspirationCatalogSchema = z
         message: 'Catalog case IDs must be unique'
     });
 
+// ── 社区灵感案例清单（GitCode release 归档的 catalog.json） ───────────────
+
+export const InspirationCommunityCaseEntrySchema = z
+    .object({
+        id: identifier,
+        version: z.number().int().positive(),
+        kind: z.enum(['recipe', 'template']),
+        title: InspirationLocalizedTextSchema,
+        description: InspirationLocalizedTextSchema,
+        category: z.enum(['analysis', 'productivity', 'website']),
+        downloadUrl: z.string().url(),
+        sha256: z.string().regex(/^[a-f0-9]{64}$/)
+    })
+    .strict();
+
+export const InspirationCommunityCatalogSchema = z
+    .object({
+        schemaVersion: z.literal(1),
+        cases: z.array(InspirationCommunityCaseEntrySchema).max(1000)
+    })
+    .strict()
+    .refine((catalog) => new Set(catalog.cases.map((entry) => entry.id)).size === catalog.cases.length, {
+        path: ['cases'],
+        message: 'Community catalog case IDs must be unique'
+    });
+
 export type InspirationCase = z.infer<typeof InspirationCaseSchema>;
 export type InspirationCatalog = z.infer<typeof InspirationCatalogSchema>;
 export type InspirationLocalizedText = z.infer<typeof InspirationLocalizedTextSchema>;
+export type InspirationCommunityCaseEntry = z.infer<typeof InspirationCommunityCaseEntrySchema>;
+export type InspirationCommunityCatalog = z.infer<typeof InspirationCommunityCatalogSchema>;
 
 export function localizeInspirationText(value: InspirationLocalizedText, locale = 'en-US'): string {
     return locale.toLowerCase().startsWith('zh') ? value['zh-CN'] : value['en-US'];

@@ -52,6 +52,8 @@ import { installMainWindowNavigationGuard } from './utils/main-window-navigation
 import { createReloadBudget, createWindowRecoveryController, freezeRecoveryProfile } from './utils/window-recovery.js';
 import { createGuiTask } from './applications/task-gui/operations.js';
 import { registerInspirationHandlers } from './applications/inspiration/electron.js';
+import { CommunityInspirationStore } from './applications/inspiration/community.js';
+import { translateInspiration } from './applications/inspiration/locale/index.js';
 import { registerInteractiveTerminalHandlers } from './applications/terminal/interactive/handlers.js';
 import { initializeRegistry, ApplicationRegistry, notifyWorkerSettingUpdate } from './applications/registry';
 import { createKernelRuntime } from './runtime/index.js';
@@ -1185,6 +1187,13 @@ const registerTaskManagerAPIHandlers = () => {
         return result.status === 'ok' && typeof result.data === 'string' ? result.data : undefined;
     }
 
+
+    // 社区灵感案例的本地存储与清单缓存都放在应用数据目录下
+    const inspirationCommunityRoot = path.join(getOpendeskDirectory(), 'inspiration', 'community');
+    const inspirationCommunityStore = new CommunityInspirationStore(inspirationCommunityRoot);
+    inspirationCommunityStore.init();
+
+
     registerInspirationHandlers({
         ipcMain,
         // electron-vite leaves main public assets at the application root, including inside app.asar.
@@ -1194,7 +1203,23 @@ const registerTaskManagerAPIHandlers = () => {
         locale: () => getLocale(),
         taskManager: globalState.taskManagerState,
         createTask: (workspace, taskName) => createInspirationTask(workspace, taskName),
-        warn: (message, error) => logger.warn(message, error)
+        warn: (message, error) => logger.warn(message, error),
+        communityStore: inspirationCommunityStore,
+        communityCatalogCacheFile: path.join(inspirationCommunityRoot, 'catalog-cache.json'),
+        communityFetch: (input, init) => getPlatform().fetch(input as string | URL, init),
+        onCommunityDownloadsChanged: (states) => broadcastToAllWindows('inspiration:downloadsChanged', states),
+        onCommunityDownloadFinished: (result) => {
+            const locale = getLocale();
+            const title = translateInspiration(locale, 'inspiration.download.notifyTitle');
+            const message = translateInspiration(
+                locale,
+                result.success ? 'inspiration.download.notifySuccess' : 'inspiration.download.notifyFailed',
+                { name: result.title, error: result.error }
+            );
+            const notifications = NotificationManager.getInstance();
+            if (result.success) notifications.info('inspiration', title, message);
+            else notifications.error('inspiration', title, message);
+        }
     });
 };
 

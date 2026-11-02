@@ -9,7 +9,8 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import type { InspirationCase } from '../common.js';
+import type { InspirationCase, InspirationCommunityCaseEntry } from '../common.js';
+import type { CommunityDownloadState } from '../community.js';
 import type { InspirationLaunchRequest, PreparedInspirationDraft } from '../contracts.js';
 
 declare global {
@@ -19,6 +20,11 @@ declare global {
             getPreview: (caseId: string, assetPath: string) => Promise<{ type: string; content: string }>;
             listTargets: () => Promise<Array<{ taskId: string; title: string }>>;
             prepare: (request: InspirationLaunchRequest) => Promise<PreparedInspirationDraft>;
+            getCommunityCatalog: () => Promise<InspirationCommunityCaseEntry[]>;
+            refreshCommunityCatalog: () => Promise<InspirationCommunityCaseEntry[]>;
+            downloadCase: (entry: InspirationCommunityCaseEntry) => Promise<void>;
+            listCommunityDownloads: () => Promise<CommunityDownloadState[]>;
+            onDownloadsChanged: (listener: (states: CommunityDownloadState[]) => void) => () => void;
         };
     }
 }

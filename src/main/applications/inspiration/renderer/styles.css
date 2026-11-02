@@ -568,6 +568,52 @@ inspiration-page select:focus-visible {
     padding: 3px 0;
     font-size: 11px;
 }
+.inspiration-community-badge {
+    flex-shrink: 0;
+    color: var(--chat-accent);
+    background: var(--chat-accent-soft);
+    font-size: 10px;
+    padding: 3px 8px;
+    border-radius: 5px;
+}
+.inspiration-download {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    min-width: 0;
+    color: var(--od-text-muted);
+    font-size: 11px;
+}
+.inspiration-download-bar {
+    flex: 1;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--od-bg-subtle);
+    overflow: hidden;
+}
+.inspiration-download-bar i {
+    display: block;
+    height: 100%;
+    border-radius: 2px;
+    background: var(--chat-accent);
+    transition: width 0.2s ease;
+}
+.inspiration-download-bar[data-indeterminate] i {
+    animation: inspiration-download-indeterminate 1.2s ease-in-out infinite;
+}
+@keyframes inspiration-download-indeterminate {
+    0% {
+        transform: translateX(-100%);
+    }
+    100% {
+        transform: translateX(100%);
+    }
+}
+.inspiration-download-failed {
+    flex-shrink: 0;
+    color: #df4436;
+}
 .inspiration-section textarea,
 .inspiration-input > input,
 .inspiration-target select {

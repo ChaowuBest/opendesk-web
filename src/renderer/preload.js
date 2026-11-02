@@ -143,7 +143,12 @@ function exposeTaskManagerAPI() {
     let taskViewHeartbeatTimer = null;
     exposeInspirationAPI({
         expose: safeExposeInMainWorld,
-        invoke: (channel, ...args) => ipcRenderer.invoke(channel, ...args)
+        invoke: (channel, ...args) => ipcRenderer.invoke(channel, ...args),
+        on: (channel, listener) => {
+            const handler = (_event, payload) => listener(payload);
+            ipcRenderer.on(channel, handler);
+            return () => ipcRenderer.removeListener(channel, handler);
+        }
     });
     /** @type {Map<string, Map<string, (toolName: string, args: any) => Promise<string>>>} */
     const taskwiseToolsetCallbacks = new Map();

@@ -15,8 +15,20 @@ import { ApplicationRegistry } from '../registry.js';
 import { AgentRegistry } from '../../aikernel/agents/registry.js';
 import { SkillRegistry } from '../../aikernel/skill.js';
 import type { TaskManagerState } from '../../aikernel/task/manager.js';
-import type { InspirationCase } from './common.js';
+import { InspirationCommunityCaseEntrySchema, localizeInspirationText } from './common.js';
+import type { InspirationCase, InspirationCommunityCaseEntry } from './common.js';
+import { loadCommunityCatalog } from './community.js';
+import type { CommunityDownloadState, CommunityInspirationStore, LoadCommunityCatalogOptions } from './community.js';
+import { toErrorMessage } from '../../../common/utils/error.js';
 import { translateInspiration } from './locale/index.js';
+
+/** 单个社区案例下载结束的结果（主进程据此发系统通知） */
+export interface InspirationCommunityDownloadResult {
+    caseId: string;
+    title: string;
+    success: boolean;
+    error: string;
+}
 
 export interface InspirationElectronOptions {
     ipcMain: Pick<IpcMain, 'handle'>;
@@ -32,6 +44,18 @@ export interface InspirationElectronOptions {
     ) => Promise<Array<{ bundleName: string; skill: { frontmatter: { name: string } } }>>;
     getMainAgentId?: () => string;
     warn?: (message: string, error?: unknown) => void;
+    /** 社区案例存储；未提供时社区相关通道返回 communityUnavailable（CLI/单测可不接） */
+    communityStore?: CommunityInspirationStore;
+    /** 社区清单磁盘兜底缓存文件；断网时回退上次成功拉到的清单 */
+    communityCatalogCacheFile?: string;
+    /** 清单拉取与案例下载用的 fetch；主进程注入带代理配置的 platform fetch */
+    communityFetch?: typeof fetch;
+    /** 社区清单加载器；默认请求线上清单，测试可注入桩 */
+    communityCatalogLoader?: (options?: LoadCommunityCatalogOptions) => Promise<InspirationCommunityCaseEntry[]>;
+    /** 下载状态变化回调；主进程据此向所有窗口广播进度 */
+    onCommunityDownloadsChanged?: (states: CommunityDownloadState[]) => void;
+    /** 单个案例下载结束回调；主进程据此发系统通知 */
+    onCommunityDownloadFinished?: (result: InspirationCommunityDownloadResult) => void;
 }
 
 /** Register the inspiration IPC surface owned by the inspiration application. */
@@ -46,6 +70,7 @@ export function registerInspirationHandlers(options: InspirationElectronOptions)
         runsDirectory: options.runsDirectory,
         getTaskWorkspace: options.getTaskWorkspace,
         locale: options.locale,
+        communityStore: options.communityStore,
         translate: (key, params) => translateInspiration(options.locale(), key, params),
         validateSkills: async (skills: InspirationCase['recipe']['skills']) => {
             if (skills.length === 0) return;
@@ -111,5 +136,78 @@ export function registerInspirationHandlers(options: InspirationElectronOptions)
                 )
                 .map((task) => ({ taskId: task.task_id, title: task.task_name }))
         )
+    );
+
+    const communityStore = options.communityStore;
+    const communityTitle = (entry: InspirationCommunityCaseEntry): string =>
+        localizeInspirationText(entry.title, options.locale());
+    const loadCommunityCatalogEntries = (forceRefresh: boolean) =>
+        (options.communityCatalogLoader ?? loadCommunityCatalog)({
+            cacheFile: options.communityCatalogCacheFile,
+            fetchImpl: options.communityFetch,
+            forceRefresh
+        });
+    if (communityStore) {
+        communityStore.onDownloadChange(() => options.onCommunityDownloadsChanged?.(communityStore.listDownloads()));
+    }
+
+    options.ipcMain.handle('inspiration:getCommunityCatalog', () =>
+        inspirationReply(async () => {
+            if (!communityStore) throw new InspirationError('communityUnavailable');
+            return loadCommunityCatalogEntries(false);
+        })
+    );
+    options.ipcMain.handle('inspiration:refreshCommunityCatalog', () =>
+        inspirationReply(async () => {
+            if (!communityStore) throw new InspirationError('communityUnavailable');
+            return loadCommunityCatalogEntries(true);
+        })
+    );
+    options.ipcMain.handle('inspiration:listCommunityDownloads', () =>
+        inspirationReply(async () => {
+            if (!communityStore) throw new InspirationError('communityUnavailable');
+            return communityStore.listDownloads();
+        })
+    );
+    options.ipcMain.handle('inspiration:downloadCase', (_event, rawEntry) =>
+        inspirationReply(async () => {
+            if (!communityStore) throw new InspirationError('communityUnavailable');
+            // 渲染层传回的条目必须先过一遍清单 schema，避免被诱导向任意 URL 发起下载
+            let entry: InspirationCommunityCaseEntry;
+            try {
+                entry = InspirationCommunityCaseEntrySchema.parse(rawEntry);
+            } catch {
+                throw new InspirationError('invalidRequest');
+            }
+            const active = communityStore
+                .listDownloads()
+                .some(
+                    (state) =>
+                        state.caseId === entry.id && (state.status === 'downloading' || state.status === 'installing')
+                );
+            if (active) throw new InspirationError('downloadInProgress');
+            // 下载在后台进行，通道立即返回；进度走 downloadsChanged 推送，结果走 finished 回调
+            void communityStore
+                .downloadCase(entry, { fetchImpl: options.communityFetch })
+                .then(() => {
+                    // 新案例落位后清掉合并目录缓存，案例列表立刻能看到它
+                    inspiration.invalidateCatalog();
+                    options.onCommunityDownloadFinished?.({
+                        caseId: entry.id,
+                        title: communityTitle(entry),
+                        success: true,
+                        error: ''
+                    });
+                })
+                .catch((error) => {
+                    options.onCommunityDownloadFinished?.({
+                        caseId: entry.id,
+                        title: communityTitle(entry),
+                        success: false,
+                        error: toErrorMessage(error)
+                    });
+                });
+            return { caseId: entry.id };
+        })
     );
 }

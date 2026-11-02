@@ -95,5 +95,16 @@ export const enUs: Record<string, string> = {
     'renderer.inspiration.executionContext':
         'Task workspace: ${workspace}\nCase output directory: ${outputDirectory}\nTemplate entry: ${template}\nInput material: ${inputs}\nExpected outputs: ${outputs}\nSave results in the case output directory. Expected output paths are relative to that directory. If a website template is provided, edit the entry page in the template copy, preserve its structure and preview the generated page in the browser.',
     'renderer.inspiration.skillContext':
-        'Load these skills for the task, matching each exact application and skill name rather than a same-named skill from another application: ${skills}'
+        'Load these skills for the task, matching each exact application and skill name rather than a same-named skill from another application: ${skills}',
+    'renderer.inspiration.community': 'Community',
+    'renderer.inspiration.download': 'Download',
+    'renderer.inspiration.downloading': 'Downloading',
+    'renderer.inspiration.installing': 'Installing',
+    'renderer.inspiration.installed': 'Installed',
+    'renderer.inspiration.downloadFailed': 'Download failed. Please retry.',
+    'renderer.inspiration.downloadHint':
+        'Cases are downloaded from the community archive and installed automatically after verification.',
+    'inspiration.download.notifyTitle': 'Inspiration',
+    'inspiration.download.notifySuccess': '${name} has been installed. Try it in Inspiration.',
+    'inspiration.download.notifyFailed': 'Failed to download ${name}: ${error}'
 };
