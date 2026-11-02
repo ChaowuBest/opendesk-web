@@ -249,7 +249,7 @@ test('invalid extension, oversized inputs and directories fail before workspace 
         const directory = path.join(f.directory, 'folder.csv');
         await fs.writeFile(unsupported, '{}');
         await fs.writeFile(oversized, '');
-        await fs.truncate(oversized, 25 * 1024 * 1024 + 1);
+        await fs.truncate(oversized, 64 * 1024 * 1024 + 1);
         await fs.mkdir(directory);
         for (const [source, code] of [
             [unsupported, 'invalidInput'],

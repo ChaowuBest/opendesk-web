@@ -87,7 +87,7 @@ interface InspirationServiceOptions {
     createTask: (workspace: string, title: string) => Promise<string>;
 }
 
-const MAX_FILE_BYTES = 25 * 1024 * 1024;
+const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const MAX_RUN_BYTES = 100 * 1024 * 1024;
 const MAX_RECEIPT_BYTES = 2 * 1024 * 1024;
 const PREVIEW_CSP =
