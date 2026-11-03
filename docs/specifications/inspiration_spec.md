@@ -66,22 +66,22 @@ resources/main/applications/inspiration/
 
 ### 4.2 案例字段
 
-| 字段                   | 类型与语义                                                                           |
-| ---------------------- | ------------------------------------------------------------------------------------ |
-| `schemaVersion`        | 固定为 `1`                                                                           |
-| `id`                   | 案例唯一 ID                                                                          |
-| `version`              | 正整数案例版本                                                                       |
-| `kind`                 | `recipe` 或 `template`                                                               |
-| `title`、`description` | 中英文本地化对象                                                                     |
-| `category`             | `analysis`、`productivity` 或 `website`                                              |
-| `author`               | `{ name, source }`，`source` 为 `builtin` 或 `remote`                                |
-| `preview.files`        | 预览资源列表，每项有 `path`、`type`、本地化 `title`                                  |
-| `recipe.prompt`        | 中英文任务提示词                                                                     |
-| `recipe.agentRef`      | 可选字符串或 `null`，默认 `null`；仅为后续专家选择预留                               |
-| `recipe.skills`        | `{ bundleName, name }` 引用列表，默认空列表                                          |
-| `inputs`               | 输入要求，含 `id`、`type`、本地化 `label`、`required`，可选 `accept` 和 `samplePath` |
-| `outputs`              | 预期产物列表，含 `path`、`type`，可选 `preview: "browser"`                           |
-| `template`             | 套版案例的 `entry` 和 `files`                                                        |
+| 字段                   | 类型与语义                                                                                                                           |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `schemaVersion`        | 固定为 `1`                                                                                                                           |
+| `id`                   | 案例唯一 ID                                                                                                                          |
+| `version`              | 正整数案例版本                                                                                                                       |
+| `kind`                 | `recipe` 或 `template`                                                                                                               |
+| `title`、`description` | 中英文本地化对象                                                                                                                     |
+| `category`             | `analysis`、`productivity`、`website`、`games`、`image`、`video`、`music`、`3d-model` 或 `other`；缺省或不在枚举中的值解析为 `other` |
+| `author`               | `{ name, source }`，`source` 为 `builtin` 或 `remote`                                                                                |
+| `preview.files`        | 预览资源列表，每项有 `path`、`type`、本地化 `title`                                                                                  |
+| `recipe.prompt`        | 中英文任务提示词                                                                                                                     |
+| `recipe.agentRef`      | 可选字符串或 `null`，默认 `null`；仅为后续专家选择预留                                                                               |
+| `recipe.skills`        | `{ bundleName, name }` 引用列表，默认空列表                                                                                          |
+| `inputs`               | 输入要求，含 `id`、`type`、本地化 `label`、`required`，可选 `accept` 和 `samplePath`                                                 |
+| `outputs`              | 预期产物列表，含 `path`、`type`，可选 `preview: "browser"`                                                                           |
+| `template`             | 套版案例的 `entry` 和 `files`                                                                                                        |
 
 预览类型为 `html`、`markdown`、`text` 或 `csv`；输入类型为 `file` 或 `text`；输出类型为 `html`、`markdown`、`csv` 或 `text`。
 

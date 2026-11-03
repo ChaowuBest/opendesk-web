@@ -79,6 +79,22 @@ test('case JSON preserves reserved agent reference without selecting an agent', 
     assert.equal(InspirationCaseSchema.safeParse({ ...remote, unexpected: true }).success, false);
 });
 
+test('case schema defaults missing or unknown categories to other', () => {
+    const missing = createManifest();
+    delete (missing as Record<string, unknown>).category;
+    assert.equal(InspirationCaseSchema.parse(missing).category, 'other');
+
+    const unknown = createManifest();
+    (unknown as Record<string, unknown>).category = 'not-a-category';
+    assert.equal(InspirationCaseSchema.parse(unknown).category, 'other');
+
+    for (const category of ['games', 'image', 'video', 'music', '3d-model', 'other'] as const) {
+        const manifest = createManifest();
+        (manifest as Record<string, unknown>).category = category;
+        assert.equal(InspirationCaseSchema.parse(manifest).category, category);
+    }
+});
+
 test('resource paths reject cross-platform traversal, absolute paths, URLs and device names', () => {
     for (const value of [
         '../secret',

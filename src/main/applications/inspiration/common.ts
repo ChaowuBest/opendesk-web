@@ -47,6 +47,11 @@ export const InspirationAssetPathSchema = z
 
 const fileType = z.enum(['html', 'markdown', 'text', 'csv']);
 
+// 分类缺省或不在枚举中时统一兜底为 other，避免社区条目因分类演进而整体不可用
+const inspirationCategory = z
+    .enum(['analysis', 'productivity', 'website', 'games', 'image', 'video', 'music', '3d-model', 'other'])
+    .catch('other');
+
 export const InspirationCaseSchema = z
     .object({
         schemaVersion: z.literal(1),
@@ -55,7 +60,7 @@ export const InspirationCaseSchema = z
         kind: z.enum(['recipe', 'template']),
         title: InspirationLocalizedTextSchema,
         description: InspirationLocalizedTextSchema,
-        category: z.enum(['analysis', 'productivity', 'website']),
+        category: inspirationCategory,
         author: z
             .object({
                 name: z.string().min(1).max(100),
@@ -191,7 +196,7 @@ export const InspirationCommunityCaseEntrySchema = z
         kind: z.enum(['recipe', 'template']),
         title: InspirationLocalizedTextSchema,
         description: InspirationLocalizedTextSchema,
-        category: z.enum(['analysis', 'productivity', 'website']),
+        category: inspirationCategory,
         downloadUrl: z.string().url(),
         sha256: z.string().regex(/^[a-f0-9]{64}$/)
     })

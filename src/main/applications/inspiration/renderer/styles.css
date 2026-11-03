@@ -187,6 +187,30 @@ inspiration-page select:focus-visible {
     background: #e5e8ef;
     --cover-accent: #586c9c;
 }
+.inspiration-cover-games {
+    background: #ece7f4;
+    --cover-accent: #6a5b9e;
+}
+.inspiration-cover-image {
+    background: #f7e9ee;
+    --cover-accent: #a8557a;
+}
+.inspiration-cover-video {
+    background: #e3eff1;
+    --cover-accent: #3f7f8b;
+}
+.inspiration-cover-music {
+    background: #f4eee0;
+    --cover-accent: #9b7d3a;
+}
+.inspiration-cover-3d-model {
+    background: #e9ecef;
+    --cover-accent: #5a6570;
+}
+.inspiration-cover-other {
+    background: #ededed;
+    --cover-accent: #7a7a7a;
+}
 .inspiration-cover-window {
     border-radius: 8px 8px 0 0;
     background: #fff;

@@ -142,7 +142,19 @@ export class InspirationPage extends HTMLElement {
     }
 
     private _renderCatalog(): string {
-        const categories = ['all', 'analysis', 'productivity', 'website', 'favorites'];
+        const categories = [
+            'all',
+            'analysis',
+            'productivity',
+            'website',
+            'games',
+            'image',
+            'video',
+            'music',
+            '3d-model',
+            'other',
+            'favorites'
+        ];
         const installedIds = new Set(this._cases.map((item) => item.id));
         const pending = this._community.filter((entry) => !installedIds.has(entry.id)).length;
         return `<section class="inspiration-catalog">

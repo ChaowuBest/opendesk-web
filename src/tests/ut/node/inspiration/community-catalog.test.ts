@@ -98,13 +98,13 @@ test('community catalog schema accepts archive baseline entries', () => {
 });
 
 test('community catalog schema rejects malformed entries', () => {
+    // category 缺省或非法时由 schema 兜底为 other，不再算破损，单独用例覆盖
     const required: Array<keyof InspirationCommunityCaseEntry> = [
         'id',
         'version',
         'kind',
         'title',
         'description',
-        'category',
         'downloadUrl',
         'sha256'
     ];
@@ -116,10 +116,23 @@ test('community catalog schema rejects malformed entries', () => {
     assert.equal(InspirationCommunityCaseEntrySchema.safeParse({ ...entry(), extra: true }).success, false);
     assert.equal(InspirationCommunityCaseEntrySchema.safeParse({ ...entry(), schemaVersion: 1 }).success, false);
     assert.equal(InspirationCommunityCaseEntrySchema.safeParse(entry({ kind: 'plugin' })).success, false);
-    assert.equal(InspirationCommunityCaseEntrySchema.safeParse(entry({ category: 'games' })).success, false);
     assert.equal(InspirationCommunityCaseEntrySchema.safeParse(entry({ id: 'Bad_Id' })).success, false);
     assert.equal(InspirationCommunityCaseEntrySchema.safeParse(entry({ version: 0 })).success, false);
     assert.equal(InspirationCommunityCaseEntrySchema.safeParse(entry({ version: 1.5 })).success, false);
+});
+
+test('community catalog schema defaults missing or unknown categories to other', () => {
+    const missing = entry();
+    delete (missing as Record<string, unknown>).category;
+    assert.equal(InspirationCommunityCaseEntrySchema.parse(missing).category, 'other');
+
+    const unknown = entry();
+    (unknown as Record<string, unknown>).category = 'not-a-category';
+    assert.equal(InspirationCommunityCaseEntrySchema.parse(unknown).category, 'other');
+
+    for (const category of ['games', 'image', 'video', 'music', '3d-model', 'other'] as const) {
+        assert.equal(InspirationCommunityCaseEntrySchema.parse(entry({ category })).category, category);
+    }
 });
 
 test('community catalog schema requires lowercase sha256 and a well-formed download url', () => {
