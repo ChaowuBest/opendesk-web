@@ -449,6 +449,11 @@ inspiration-page select:focus-visible {
     gap: 10px;
     font-weight: 600;
 }
+.inspiration-preview-heading-side {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
 .inspiration-preview-tabs {
     display: flex;
     flex-wrap: wrap;
@@ -506,6 +511,24 @@ inspiration-page select:focus-visible {
     border-radius: 5px;
     font-size: 11px;
     overflow-wrap: anywhere;
+}
+.inspiration-output-chip {
+    border: 1px solid transparent;
+    background: var(--od-bg-subtle);
+    color: var(--od-text-muted);
+    padding: 4px 7px;
+    border-radius: 5px;
+    font-size: 11px;
+    font-family: inherit;
+    overflow-wrap: anywhere;
+}
+.inspiration-output-chip:hover {
+    color: var(--od-text);
+}
+.inspiration-output-chip.active {
+    border-color: var(--od-border);
+    background: var(--od-bg-elevated);
+    color: var(--od-text);
 }
 .inspiration-recipe-column {
     min-width: 0;

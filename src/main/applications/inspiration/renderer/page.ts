@@ -39,7 +39,10 @@ export class InspirationPage extends HTMLElement {
     private _search = '';
     private _selected: InspirationCase | null = null;
     private _previewIndex = 0;
+    private _outputIndex: number | null = null;
     private _previewRevision = 0;
+    /** 当前预览资源在案例内的声明路径；外部打开按钮据此定位文件 */
+    private _previewSourcePath = '';
     private _prompt = '';
     private _inputPaths: Record<string, string> = {};
     private _textInputs: Record<string, string> = {};
@@ -257,7 +260,7 @@ export class InspirationPage extends HTMLElement {
     private _renderDetail(item: InspirationCase): string {
         return `<section class="inspiration-detail">
             <header class="inspiration-detail-header"><button type="button" class="inspiration-back" data-back><span aria-hidden="true">←</span>${this._label('back')}</button><span>${this._label(`category.${item.category}`)}</span><button type="button" class="inspiration-favorite ${this._favorites.has(item.id) ? 'active' : ''}" data-favorite="${escapeHtml(item.id)}" title="${this._label('favorite')}" aria-label="${this._label('favorite')}" aria-pressed="${this._favorites.has(item.id)}">${STAR}</button></header>
-            <div class="inspiration-detail-body"><div class="inspiration-preview-column"><div class="inspiration-preview-heading"><span>${this._label('preview')}</span><span class="inspiration-muted">${this._label('sampleResult')}</span></div><nav class="inspiration-preview-tabs" aria-label="${this._label('preview')}">${item.preview.files.map((file, index) => `<button type="button" data-preview="${index}" class="${index === this._previewIndex ? 'active' : ''}" aria-pressed="${index === this._previewIndex}">${escapeHtml(this._localize(file.title))}</button>`).join('')}</nav><div class="inspiration-preview-stage" data-preview-stage></div><div class="inspiration-output-list"><span>${this._label('outputs')}</span>${item.outputs.map((output) => `<code>${escapeHtml(output.path)}</code>`).join('')}</div></div>
+            <div class="inspiration-detail-body"><div class="inspiration-preview-column"><div class="inspiration-preview-heading"><span>${this._label('preview')}</span><div class="inspiration-preview-heading-side"><span class="inspiration-muted" data-preview-note>${this._label('sampleResult')}</span><button type="button" class="inspiration-text-button" data-preview-external title="${this._label('openInBrowser')}" aria-label="${this._label('openInBrowser')}">${this._label('openInBrowser')}</button></div></div><nav class="inspiration-preview-tabs" aria-label="${this._label('preview')}">${item.preview.files.map((file, index) => `<button type="button" data-preview="${index}" class="${this._outputIndex === null && index === this._previewIndex ? 'active' : ''}" aria-pressed="${this._outputIndex === null && index === this._previewIndex}">${escapeHtml(this._localize(file.title))}</button>`).join('')}</nav><div class="inspiration-preview-stage" data-preview-stage></div><div class="inspiration-output-list"><span>${this._label('outputs')}</span>${item.outputs.map((output, index) => this._renderOutput(item, output, index)).join('')}</div></div>
             <div class="inspiration-recipe-column"><div class="inspiration-eyebrow">${this._label(item.kind === 'template' ? 'template' : 'recipe')}</div><h1>${escapeHtml(this._localize(item.title))}</h1><p class="inspiration-description">${escapeHtml(this._localize(item.description))}</p><p class="inspiration-author">${escapeHtml(item.author.name)}<span class="inspiration-dot">·</span>${this._label('version', { version: item.version })}</p>
             <div class="inspiration-agent"><strong>${this._label('mainAgent')}</strong><span>${this._label(item.recipe.agentRef ? 'reservedExpert' : 'mainAgentHint')}</span></div>
             ${item.recipe.skills.length ? `<section class="inspiration-section"><h2>${this._label('skills')}</h2><div class="inspiration-skill-list">${item.recipe.skills.map((skill) => `<code>${escapeHtml(skill.bundleName)} / ${escapeHtml(skill.name)}</code>`).join('')}</div></section>` : ''}
@@ -268,6 +271,50 @@ export class InspirationPage extends HTMLElement {
             </div></div></section>`;
     }
 
+    /** 套版案例的预期产物指向运行目录路径；仅映射到声明模板文件的产物可在详情页只读预览 */
+    private _previewableOutput(item: InspirationCase, output: InspirationCase['outputs'][number]): boolean {
+        const template = item.template;
+        return (
+            !!template &&
+            output.path.startsWith('template/') &&
+            template.files.includes(output.path.slice('template/'.length))
+        );
+    }
+
+    /** 配方产物在案例包内没有实体文件；产物名与示例成果同名时可跳转到对应示例预览 */
+    private _samplePreviewIndex(item: InspirationCase, output: InspirationCase['outputs'][number]): number {
+        const name = output.path.split('/').pop() ?? '';
+        if (!name) return -1;
+        return item.preview.files.findIndex((file) => file.path === name || file.path.endsWith(`/${name}`));
+    }
+
+    private _renderOutput(item: InspirationCase, output: InspirationCase['outputs'][number], index: number): string {
+        if (!this._previewableOutput(item, output) && this._samplePreviewIndex(item, output) < 0) {
+            return `<code>${escapeHtml(output.path)}</code>`;
+        }
+        const active = this._outputIndex === index;
+        return `<button type="button" class="inspiration-output-chip${active ? ' active' : ''}" data-output="${index}" title="${this._label('previewOutput')}" aria-label="${this._label('previewOutput')}" aria-pressed="${active}">${escapeHtml(output.path)}</button>`;
+    }
+
+    private _updatePreviewControls(): void {
+        this.querySelectorAll<HTMLButtonElement>('[data-preview]').forEach((element) => {
+            const active = this._outputIndex === null && Number(element.dataset.preview) === this._previewIndex;
+            element.classList.toggle('active', active);
+            element.setAttribute('aria-pressed', String(active));
+        });
+        this.querySelectorAll<HTMLButtonElement>('[data-output]').forEach((element) => {
+            const active = this._outputIndex !== null && Number(element.dataset.output) === this._outputIndex;
+            element.classList.toggle('active', active);
+            element.setAttribute('aria-pressed', String(active));
+        });
+        const note = this.querySelector('[data-preview-note]');
+        if (note) {
+            note.textContent = this._t(
+                `renderer.inspiration.${this._outputIndex === null ? 'sampleResult' : 'outputPreviewNote'}`
+            );
+        }
+    }
+
     private _renderInputs(item: InspirationCase): string {
         if (!item.inputs.length) return '';
         const hasSamples = item.inputs.some((input) => input.samplePath);
@@ -276,17 +323,21 @@ export class InspirationPage extends HTMLElement {
 
     private async _loadPreview(): Promise<void> {
         const item = this._selected;
-        const file = item?.preview.files[this._previewIndex];
+        const output = this._outputIndex === null ? undefined : item?.outputs[this._outputIndex];
+        const file = output === undefined ? item?.preview.files[this._previewIndex] : undefined;
+        const source = output ?? file;
+        const title = output ? this._t('renderer.inspiration.previewOutput') : file ? this._localize(file.title) : '';
         const stage = this.querySelector('[data-preview-stage]');
         const revision = ++this._previewRevision;
-        if (!item || !file || !stage) return;
+        if (!item || !source || !stage) return;
+        this._previewSourcePath = source.path;
         stage.innerHTML = `<div class="inspiration-status" role="status">${this._label('loadingPreview')}</div>`;
         try {
-            const result = await window.inspirationAPI.getPreview(item.id, file.path);
+            const result = await window.inspirationAPI.getPreview(item.id, source.path);
             if (revision !== this._previewRevision || !this.isConnected) return;
             if (result.type === 'html') {
                 const frame = document.createElement('iframe');
-                frame.title = this._localize(file.title);
+                frame.title = title;
                 frame.setAttribute('sandbox', '');
                 frame.setAttribute('referrerpolicy', 'no-referrer');
                 // Previews are read-only artifacts. No scripts, network resources or host origin access.
@@ -295,7 +346,15 @@ export class InspirationPage extends HTMLElement {
                     .querySelectorAll('script, iframe, object, embed, base, meta[http-equiv]')
                     .forEach((element) => element.remove());
                 previewDocument.querySelectorAll('a, area').forEach((element) => {
-                    element.removeAttribute('href');
+                    const href = element.getAttribute('href');
+                    // 页内锚点改写为 about:srcdoc 片段：sandboxed srcdoc iframe 的 base URL 继承宿主页面，
+                    // 纯 # 片段会被解析为宿主 URL 而跨域导航加载宿主应用自身；改写后仍做同文档滚动。
+                    // 其余链接一律剥离，防止只读预览跳走。
+                    if (href?.startsWith('#')) {
+                        element.setAttribute('href', `about:srcdoc${href}`);
+                    } else {
+                        element.removeAttribute('href');
+                    }
                     element.removeAttribute('xlink:href');
                     element.removeAttribute('target');
                 });
@@ -317,9 +376,23 @@ export class InspirationPage extends HTMLElement {
                 content.textContent = result.content;
                 stage.replaceChildren(content);
             }
-        } catch {
+        } catch (error) {
             if (revision !== this._previewRevision || !this.isConnected) return;
+            // 超过预览上限的产物重试也不会成功，直接给出明确说明；完整内容仍可在系统默认程序中打开
+            if ((error as { code?: string } | null)?.code === 'fileTooLarge') {
+                stage.innerHTML = `<div class="inspiration-status" role="alert"><p>${this._label('previewTooLarge')}</p><button class="inspiration-button" type="button" data-preview-external>${this._label('openInBrowser')}</button></div>`;
+                return;
+            }
             stage.innerHTML = `<div class="inspiration-status" role="alert"><p>${this._label('previewFailed')}</p><button class="inspiration-button" type="button" data-preview-retry>${this._label('retry')}</button></div>`;
+        }
+    }
+
+    /** 内嵌沙箱预览跑不了脚本与超限产物：交给系统默认程序（浏览器）打开完整内容 */
+    private async _openPreviewExternal(caseId: string, assetPath: string): Promise<void> {
+        try {
+            await window.inspirationAPI.openPreviewExternal(caseId, assetPath);
+        } catch {
+            this._showStatus(this._t('renderer.inspiration.previewExternalFailed'), true);
         }
     }
 
@@ -328,6 +401,10 @@ export class InspirationPage extends HTMLElement {
         if (!button || !this.contains(button)) return;
         if (button.hasAttribute('data-reload')) void this._load();
         if (button.hasAttribute('data-preview-retry')) void this._loadPreview();
+        if (button.hasAttribute('data-preview-external')) {
+            const item = this._selected;
+            if (item && this._previewSourcePath) void this._openPreviewExternal(item.id, this._previewSourcePath);
+        }
         if (button.dataset.category) {
             this._category = button.dataset.category;
             this.querySelectorAll<HTMLButtonElement>('[data-category]').forEach((element) => {
@@ -356,6 +433,7 @@ export class InspirationPage extends HTMLElement {
             this._selected = this._cases.find((item) => item.id === id) || null;
             if (this._selected) {
                 this._previewIndex = 0;
+                this._outputIndex = null;
                 this._prompt = this._localize(this._selected.recipe.prompt);
                 this._inputPaths = {};
                 this._textInputs = {};
@@ -378,11 +456,24 @@ export class InspirationPage extends HTMLElement {
         }
         if (button.dataset.preview !== undefined) {
             this._previewIndex = Number(button.dataset.preview);
-            this.querySelectorAll<HTMLButtonElement>('[data-preview]').forEach((element) => {
-                const active = Number(element.dataset.preview) === this._previewIndex;
-                element.classList.toggle('active', active);
-                element.setAttribute('aria-pressed', String(active));
-            });
+            this._outputIndex = null;
+            this._updatePreviewControls();
+            void this._loadPreview();
+        }
+        if (button.dataset.output !== undefined) {
+            const item = this._selected;
+            const index = Number(button.dataset.output);
+            const output = item?.outputs[index];
+            // 未映射到模板文件的产物若与示例成果同名，点击后跳转到对应示例预览
+            const sample =
+                item && output && !this._previewableOutput(item, output) ? this._samplePreviewIndex(item, output) : -1;
+            if (sample >= 0) {
+                this._previewIndex = sample;
+                this._outputIndex = null;
+            } else {
+                this._outputIndex = index;
+            }
+            this._updatePreviewControls();
             void this._loadPreview();
         }
         if (button.dataset.inputFile && !this._launching) void this._chooseFile(button.dataset.inputFile);

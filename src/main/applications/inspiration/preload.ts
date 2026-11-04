@@ -37,6 +37,8 @@ export function exposeInspirationAPI({ expose, invoke, on }: InspirationPreloadB
     expose('inspirationAPI', {
         listCases: () => callInspiration('listCases'),
         getPreview: (caseId: string, assetPath: string) => callInspiration('getPreview', caseId, assetPath),
+        openPreviewExternal: (caseId: string, assetPath: string) =>
+            callInspiration('openPreviewExternal', caseId, assetPath),
         listTargets: () => callInspiration('listTargets'),
         prepare: (request: unknown) => callInspiration('prepare', request),
         getCommunityCatalog: () => callInspiration('getCommunityCatalog'),

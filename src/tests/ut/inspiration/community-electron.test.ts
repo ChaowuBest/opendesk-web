@@ -207,6 +207,42 @@ test('community channels report communityUnavailable when no store is wired', as
     }
 });
 
+test('openPreviewExternal resolves the preview asset and opens it with the platform opener', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inspiration-community-electron-'));
+    try {
+        const openPath = jest.fn(async () => undefined);
+        const { handlers } = register(root, { openPath });
+        const reply = await handlers.get('inspiration:openPreviewExternal')!(
+            undefined,
+            'weekly-insight',
+            'assets/report.html'
+        );
+        expect(reply.status).toBe('ok');
+        // 打开的是预览资源的真实绝对路径，且只触发一次系统调用
+        expect(openPath).toHaveBeenCalledTimes(1);
+        expect(openPath.mock.calls[0][0]).toBe(
+            await fs.realpath(path.resolve('src/tests/ut/inspiration/fixtures/cases/weekly-insight/assets/report.html'))
+        );
+        // 与 getPreview 共用资源解析规则：未声明的资源拒绝外部打开
+        const invalid = await handlers.get('inspiration:openPreviewExternal')!(
+            undefined,
+            'weekly-insight',
+            'assets/missing.html'
+        );
+        expect(invalid).toEqual({ status: 'error', code: 'invalidAsset' });
+        // 未接线平台打开能力时通道显式报错而不是静默失败
+        const { handlers: bare } = register(root, {});
+        const failed = await bare.get('inspiration:openPreviewExternal')!(
+            undefined,
+            'weekly-insight',
+            'assets/report.html'
+        );
+        expect(failed).toEqual({ status: 'error', code: 'openUnavailable' });
+    } finally {
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
 test('downloadCase installs the case, pushes progress, notifies and refreshes the merged catalog', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inspiration-community-electron-'));
     try {

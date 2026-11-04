@@ -104,11 +104,11 @@ test('isolates HTML previews and shows that reserved experts are not active', as
     expect(page.textContent).toContain('This version uses the main Agent');
 });
 
-test('keeps previews scrollable while removing navigation and form actions', async () => {
+test('keeps previews scrollable with in-page anchors while removing navigation and form actions', async () => {
     dom.inspirationAPI.getPreview = async () => ({
         type: 'html',
         content:
-            '<html><head><meta http-equiv="refresh" content="0;url=https://example.com"></head><body><a href="https://example.com">Link</a><form action="https://example.com"><button>Submit</button></form><script>alert(1)</script><h1>Preview</h1></body></html>'
+            '<html><head><meta http-equiv="refresh" content="0;url=https://example.com"></head><body><a href="https://example.com">Link</a><a class="button" href="#workshop">了解活动 / Explore</a><form action="https://example.com"><button>Submit</button></form><script>alert(1)</script><h1>Preview</h1></body></html>'
     });
     await mount();
     click('[data-open="report"]');
@@ -116,10 +116,123 @@ test('keeps previews scrollable while removing navigation and form actions', asy
     const frame = page.querySelector('iframe');
     expect(frame.hasAttribute('inert')).toBe(false);
     const content = frame.getAttribute('srcdoc');
+    // 页内锚点改写为 about:srcdoc 片段：sandboxed srcdoc iframe 的 base URL 继承宿主，
+    // 纯 # 片段会跨域导航加载宿主应用自身；改写后仍可同文档滚动
+    expect(content).toContain('href="about:srcdoc#workshop"');
+    expect(content).not.toContain('href="#workshop"');
     expect(content).not.toContain('https://example.com');
     expect(content).not.toContain('<script');
     expect(content).toContain('disabled');
     expect(content).toContain("default-src 'none'");
+});
+
+test('opens the current preview asset in an external browser from the preview heading', async () => {
+    dom.inspirationAPI.openPreviewExternal = jest.fn().mockResolvedValue(undefined);
+    await mount();
+    click('[data-open="report"]');
+    await settle();
+    click('[data-preview-external]');
+    await settle();
+    expect(dom.inspirationAPI.openPreviewExternal).toHaveBeenCalledWith('report', 'assets/preview.html');
+});
+
+test('reports an error status when opening the preview externally fails', async () => {
+    dom.inspirationAPI.openPreviewExternal = jest.fn().mockRejectedValue(new Error('open failed'));
+    await mount();
+    click('[data-open="report"]');
+    await settle();
+    click('[data-preview-external]');
+    await settle();
+    expect(dom.inspirationAPI.openPreviewExternal).toHaveBeenCalledWith('report', 'assets/preview.html');
+    expect(page.querySelector('[data-status]').textContent).toContain('Could not open this output');
+});
+
+test('template outputs mapped to template files are previewable while others stay informational', async () => {
+    const item = makeCase('report', 'analysis', 'Weekly report');
+    item.kind = 'template';
+    item.template = { entry: 'assets/preview.html', files: ['assets/preview.html'] };
+    item.outputs = [
+        { path: 'template/assets/preview.html', type: 'html' },
+        { path: 'template/assets/missing.html', type: 'html' }
+    ] as any;
+    dom.inspirationAPI.listCases = async () => [item];
+    dom.inspirationAPI.getPreview = jest
+        .fn()
+        .mockImplementation(async (_caseId: string, path: string) =>
+            path === 'template/assets/preview.html'
+                ? { type: 'html', content: '<h1>Template source</h1>' }
+                : { type: 'html', content: '<h1>Sample result</h1>' }
+        );
+    await mount();
+    click('[data-open="report"]');
+    await settle();
+    expect(page.querySelector('[data-output="0"]')).not.toBeNull();
+    expect(page.querySelector('[data-output="1"]')).toBeNull();
+    click('[data-output="0"]');
+    await settle();
+    expect(dom.inspirationAPI.getPreview).toHaveBeenCalledWith('report', 'template/assets/preview.html');
+    expect(page.querySelector('iframe').getAttribute('srcdoc')).toContain('Template source');
+    expect(page.querySelector('[data-preview-note]').textContent).toBe('From template source · Read only');
+    expect(page.querySelector('[data-output="0"]').classList.contains('active')).toBe(true);
+    expect(page.querySelector('[data-preview="0"]').classList.contains('active')).toBe(false);
+    click('[data-preview="0"]');
+    await settle();
+    expect(page.querySelector('[data-output="0"]').classList.contains('active')).toBe(false);
+    expect(page.querySelector('iframe').getAttribute('srcdoc')).toContain('Sample result');
+});
+
+test('recipe outputs jump to the matching sample preview while unmatched ones stay informational', async () => {
+    const item = makeCase('report', 'analysis', 'Weekly report');
+    item.preview = { files: [{ path: 'assets/analysis.html', type: 'html', title: localized('Dashboard') }] };
+    item.outputs = [
+        { path: 'analysis.html', type: 'html' },
+        { path: 'extra.txt', type: 'text' }
+    ] as any;
+    dom.inspirationAPI.listCases = async () => [item];
+    dom.inspirationAPI.getPreview = jest
+        .fn()
+        .mockResolvedValue({ type: 'html', content: '<html><body><h1>Sample result</h1></body></html>' });
+    await mount();
+    click('[data-open="report"]');
+    await settle();
+    expect(page.querySelector('[data-output="0"]')).not.toBeNull();
+    expect(page.querySelector('[data-output="1"]')).toBeNull();
+    expect(page.querySelector('.inspiration-output-list code')).not.toBeNull();
+    click('[data-output="0"]');
+    await settle();
+    expect(dom.inspirationAPI.getPreview).toHaveBeenCalledWith('report', 'assets/analysis.html');
+    expect(page.querySelector('iframe').getAttribute('srcdoc')).toContain('Sample result');
+    expect(page.querySelector('[data-preview-note]').textContent).toBe('Sample result · Read only');
+    expect(page.querySelector('[data-preview="0"]').classList.contains('active')).toBe(true);
+    expect(page.querySelector('[data-output="0"]').classList.contains('active')).toBe(false);
+});
+
+test('oversized outputs explain the preview limit instead of offering a retry', async () => {
+    const item = makeCase('report', 'analysis', 'Weekly report');
+    item.kind = 'template';
+    item.template = { entry: 'assets/preview.html', files: ['assets/preview.html'] };
+    item.outputs = [{ path: 'template/assets/preview.html', type: 'html' }] as any;
+    dom.inspirationAPI.listCases = async () => [item];
+    dom.inspirationAPI.getPreview = jest
+        .fn()
+        .mockImplementation(async (_caseId: string, path: string) =>
+            path === 'template/assets/preview.html'
+                ? Promise.reject(Object.assign(new Error('file too large'), { code: 'fileTooLarge' }))
+                : { type: 'html', content: '<h1>Sample result</h1>' }
+        );
+    dom.inspirationAPI.openPreviewExternal = jest.fn().mockResolvedValue(undefined);
+    await mount();
+    click('[data-open="report"]');
+    await settle();
+    expect(page.querySelector('iframe')).not.toBeNull();
+    click('[data-output="0"]');
+    await settle();
+    expect(page.querySelector('[data-preview-stage]').textContent).toContain('This output is too large');
+    expect(page.querySelector('[data-preview-retry]')).toBeNull();
+    // 超限产物在内嵌预览之外仍可在系统默认浏览器中打开
+    click('[data-preview-external]');
+    await settle();
+    expect(dom.inspirationAPI.openPreviewExternal).toHaveBeenCalledWith('report', 'template/assets/preview.html');
 });
 
 test('restores the existing detail and edited recipe after reconnecting', async () => {

@@ -52,6 +52,8 @@ export interface InspirationElectronOptions {
     communityFetch?: typeof fetch;
     /** 社区清单加载器；默认请求线上清单，测试可注入桩 */
     communityCatalogLoader?: (options?: LoadCommunityCatalogOptions) => Promise<InspirationCommunityCaseEntry[]>;
+    /** 用系统默认程序打开文件；主进程注入平台 openPath，测试可注入桩 */
+    openPath?: (filePath: string) => Promise<void>;
     /** 下载状态变化回调；主进程据此向所有窗口广播进度 */
     onCommunityDownloadsChanged?: (states: CommunityDownloadState[]) => void;
     /** 单个案例下载结束回调；主进程据此发系统通知 */
@@ -119,6 +121,12 @@ export function registerInspirationHandlers(options: InspirationElectronOptions)
     options.ipcMain.handle('inspiration:listCases', () => inspirationReply(() => inspiration.listCases()));
     options.ipcMain.handle('inspiration:getPreview', (_event, caseId, assetPath) =>
         inspirationReply(() => inspiration.getPreview(caseId, assetPath))
+    );
+    options.ipcMain.handle('inspiration:openPreviewExternal', (_event, caseId, assetPath) =>
+        inspirationReply(async () => {
+            if (!options.openPath) throw new InspirationError('openUnavailable');
+            await options.openPath(await inspiration.openPreviewExternal(caseId, assetPath));
+        })
     );
     options.ipcMain.handle('inspiration:prepare', (_event, request) =>
         inspirationReply(() => inspiration.prepare(request))

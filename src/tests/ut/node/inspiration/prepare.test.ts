@@ -9,7 +9,13 @@ import type { InspirationCase } from '../../../../main/applications/inspiration/
 
 const catalogDirectory = path.resolve('src/tests/ut/inspiration/fixtures');
 
-async function fixture(options: { agentRef?: string; skills?: InspirationCase['recipe']['skills'] } = {}) {
+async function fixture(
+    options: {
+        agentRef?: string;
+        skills?: InspirationCase['recipe']['skills'];
+        outputs?: InspirationCase['outputs'];
+    } = {}
+) {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'inspiration-run-'));
     const runsDirectory = path.join(directory, 'runs');
     const localCatalog = path.join(directory, 'catalog');
@@ -18,6 +24,7 @@ async function fixture(options: { agentRef?: string; skills?: InspirationCase['r
     const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
     if (options.agentRef) manifest.recipe.agentRef = options.agentRef;
     if (options.skills) manifest.recipe.skills = options.skills;
+    if (options.outputs) manifest.outputs = options.outputs;
     await fs.writeFile(manifestPath, JSON.stringify(manifest));
     let created = 0;
     let fail = false;
@@ -139,6 +146,87 @@ test('preview only exposes declared resources and prevents network/script capabi
         assert.equal(preview.type, 'html');
         assert.match(preview.content, /default-src 'none'/);
         await assert.rejects(f.service.getPreview(page.id, '../../catalog.json'), { code: 'invalidAsset' });
+    } finally {
+        await f.cleanup();
+    }
+});
+
+test('openPreviewExternal returns the absolute asset path for external opening', async () => {
+    const f = await fixture();
+    try {
+        const target = await f.service.openPreviewExternal('landing-page', 'assets/index.html');
+        // 返回的是案例目录内声明资源的真实绝对路径，供主进程交给系统默认程序打开
+        assert.ok(path.isAbsolute(target));
+        assert.equal(path.basename(target), 'index.html');
+        assert.ok((await fs.stat(target)).isFile());
+        // 与 getPreview 共用资源解析规则：越界与未声明资源一律拒绝
+        await assert.rejects(f.service.openPreviewExternal('landing-page', '../../catalog.json'), {
+            code: 'invalidAsset'
+        });
+        await assert.rejects(f.service.openPreviewExternal('landing-page', 'assets/missing.html'), {
+            code: 'invalidAsset'
+        });
+    } finally {
+        await f.cleanup();
+    }
+});
+
+test('template outputs map to declared template files for read-only preview', async () => {
+    const f = await fixture();
+    try {
+        // 套版案例的预期产物使用运行目录路径；预览映射回案例目录中声明的模板源文件
+        const output = await f.service.getPreview('landing-page', 'template/assets/index.html');
+        assert.equal(output.type, 'html');
+        assert.ok(output.content.includes('<html'));
+        assert.match(output.content, /default-src 'none'/);
+        // recipe 案例的预期产物没有案例内实体文件，不能预览
+        await assert.rejects(f.service.getPreview('weekly-insight', 'report.html'), { code: 'invalidAsset' });
+        await assert.rejects(f.service.getPreview('weekly-insight', 'report.md'), { code: 'invalidAsset' });
+        // 未映射的路径穿越输入同样被拒绝
+        await assert.rejects(f.service.getPreview('landing-page', 'template/../assets/index.html'), {
+            code: 'invalidAsset'
+        });
+    } finally {
+        await f.cleanup();
+    }
+});
+
+test('template outputs outside the declared template files cannot be previewed', async () => {
+    const f = await fixture({
+        outputs: [
+            { path: 'template/assets/index.html', type: 'html' },
+            { path: 'template/assets/undeclared.html', type: 'html' },
+            { path: 'generated/report.html', type: 'html' }
+        ]
+    });
+    try {
+        const output = await f.service.getPreview('landing-page', 'template/assets/index.html');
+        assert.ok(output.content.includes('<html'));
+        await assert.rejects(f.service.getPreview('landing-page', 'template/assets/undeclared.html'), {
+            code: 'invalidAsset'
+        });
+        await assert.rejects(f.service.getPreview('landing-page', 'generated/report.html'), {
+            code: 'invalidAsset'
+        });
+    } finally {
+        await f.cleanup();
+    }
+});
+
+test('preview allows declared assets up to the 64 MB limit while rejecting larger ones', async () => {
+    const f = await fixture();
+    try {
+        const cases = await f.service.listCases();
+        const page = cases.find((item) => item.id === 'landing-page')!;
+        const previewPath = page.preview.files[0].path;
+        const asset = path.join(f.directory, 'catalog', 'cases', 'landing-page', previewPath);
+        // 大于旧 2 MB 上限的自包含网页（稀疏文件模拟内嵌资产的单文件页面）应允许预览
+        await fs.truncate(asset, 3 * 1024 * 1024);
+        const preview = await f.service.getPreview(page.id, previewPath);
+        assert.equal(preview.type, 'html');
+        // 超过上限的资产仍拒绝并透出错误码
+        await fs.truncate(asset, 64 * 1024 * 1024 + 1);
+        await assert.rejects(f.service.getPreview(page.id, previewPath), { code: 'fileTooLarge' });
     } finally {
         await f.cleanup();
     }

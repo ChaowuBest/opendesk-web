@@ -90,6 +90,8 @@ interface InspirationServiceOptions {
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const MAX_RUN_BYTES = 100 * 1024 * 1024;
 const MAX_RECEIPT_BYTES = 2 * 1024 * 1024;
+// 详情页预览读取自包含单文件页面，上限与套版输入的单文件限制保持一致
+const MAX_PREVIEW_BYTES = 64 * 1024 * 1024;
 const PREVIEW_CSP =
     "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'";
 
@@ -144,20 +146,45 @@ export class InspirationService {
         return (await this.loadCatalog()).map((entry) => entry.manifest);
     }
 
-    async getPreview(caseId: string, assetPath: string): Promise<{ type: string; content: string }> {
+    /** 详情页预览资源的解析规则：示例文件直接映射，套版产物映射回声明的模板源文件 */
+    private async resolvePreviewAsset(
+        caseId: string,
+        assetPath: string
+    ): Promise<{ entry: LoadedInspirationCase; type: string; relativePath: string }> {
         const entry = await this.findCase(caseId);
         const asset = entry.manifest.preview.files.find((file) => file.path === assetPath);
-        if (!asset) throw new InspirationError('invalidAsset');
-        const source = await resolveInspirationAsset(entry.directory, asset.path);
-        if ((await fs.stat(source)).size > 2 * 1024 * 1024) throw new InspirationError('fileTooLarge');
+        if (asset) return { entry, type: asset.type, relativePath: asset.path };
+        const output = entry.manifest.outputs.find((item) => item.path === assetPath);
+        const template = entry.manifest.template;
+        if (
+            !output ||
+            !template ||
+            !output.path.startsWith('template/') ||
+            !template.files.includes(output.path.slice('template/'.length))
+        ) {
+            throw new InspirationError('invalidAsset');
+        }
+        return { entry, type: output.type, relativePath: output.path.slice('template/'.length) };
+    }
+
+    async getPreview(caseId: string, assetPath: string): Promise<{ type: string; content: string }> {
+        const { entry, type, relativePath } = await this.resolvePreviewAsset(caseId, assetPath);
+        const source = await resolveInspirationAsset(entry.directory, relativePath);
+        if ((await fs.stat(source)).size > MAX_PREVIEW_BYTES) throw new InspirationError('fileTooLarge');
         const content = await fs.readFile(source, 'utf8');
         return {
-            type: asset.type,
+            type,
             content:
-                asset.type === 'html'
+                type === 'html'
                     ? `<meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}">${content}`
                     : content
         };
+    }
+
+    /** 在外部程序中打开的预览资源：跳过内嵌预览的大小限制，返回文件绝对路径 */
+    async openPreviewExternal(caseId: string, assetPath: string): Promise<string> {
+        const { entry, relativePath } = await this.resolvePreviewAsset(caseId, assetPath);
+        return resolveInspirationAsset(entry.directory, relativePath);
     }
 
     async prepare(raw: InspirationLaunchRequest): Promise<PreparedInspirationDraft> {
