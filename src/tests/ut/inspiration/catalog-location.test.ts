@@ -11,8 +11,8 @@ const projectRoot = fileURLToPath(new URL('../../../../', import.meta.url));
 const bundledCases = path.join(projectRoot, 'src', 'tests', 'ut', 'inspiration', 'fixtures');
 
 async function configuredCatalogDirectory(appDirectory: string): Promise<string> {
-    const sourceText = await fs.readFile(path.join(projectRoot, 'src/main/main.ts'), 'utf8');
-    const source = ts.createSourceFile('main.ts', sourceText, ts.ScriptTarget.Latest, true);
+    const sourceText = await fs.readFile(path.join(projectRoot, 'src/main/applications/inspiration/wiring.ts'), 'utf8');
+    const source = ts.createSourceFile('wiring.ts', sourceText, ts.ScriptTarget.Latest, true);
     let expression: ts.Expression | undefined;
     const visit = (node: ts.Node): void => {
         if (
