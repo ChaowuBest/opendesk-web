@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, test } from '@jest/globals';
+import { readFileSync } from 'node:fs';
 import { parseHTML } from 'linkedom';
 
 const launch = jest.fn<(...args: any[]) => Promise<void>>();
@@ -172,13 +173,82 @@ test('template outputs mapped to template files are previewable while others sta
     await settle();
     expect(dom.inspirationAPI.getPreview).toHaveBeenCalledWith('report', 'template/assets/preview.html');
     expect(page.querySelector('iframe').getAttribute('srcdoc')).toContain('Template source');
-    expect(page.querySelector('[data-preview-note]').textContent).toBe('From template source · Read only');
+    expect(page.querySelector('[data-preview-note]').textContent).toBe('From template source');
     expect(page.querySelector('[data-output="0"]').classList.contains('active')).toBe(true);
     expect(page.querySelector('[data-preview="0"]').classList.contains('active')).toBe(false);
     click('[data-preview="0"]');
     await settle();
     expect(page.querySelector('[data-output="0"]').classList.contains('active')).toBe(false);
     expect(page.querySelector('iframe').getAttribute('srcdoc')).toContain('Sample result');
+});
+
+test('runs browser-marked template outputs in an embedded webview instead of a sandboxed iframe', async () => {
+    const item = makeCase('landing', 'website', 'Landing page');
+    item.kind = 'template';
+    item.template = { entry: 'assets/index.html', files: ['assets/index.html'] };
+    item.preview = { files: [{ path: 'assets/index.html', type: 'html', title: localized('Preview') }] };
+    item.outputs = [{ path: 'template/assets/index.html', type: 'html', preview: 'browser' }] as any;
+    dom.inspirationAPI.listCases = async () => [item];
+    dom.inspirationAPI.getPreview = jest
+        .fn()
+        .mockImplementation(async (_caseId: string, assetPath: string) =>
+            assetPath === 'template/assets/index.html'
+                ? { type: 'html-live', url: 'inspiration-preview://landing/assets/index.html' }
+                : { type: 'html', content: '<h1>Sample result</h1>' }
+        );
+    await mount();
+    click('[data-open="landing"]');
+    await settle();
+    // 未标记的示例预览仍走静态沙箱 iframe
+    expect(page.querySelector('webview')).toBeNull();
+    expect(page.querySelector('iframe')).not.toBeNull();
+    click('[data-output="0"]');
+    await settle();
+    const view = page.querySelector('webview');
+    expect(view).not.toBeNull();
+    expect(view.getAttribute('src')).toBe('inspiration-preview://landing/assets/index.html');
+    expect(view.getAttribute('partition')).toBe('persist:opendesk-inspiration-preview');
+    expect(view.getAttribute('webpreferences')).toBe('nodeIntegration=no,contextIsolation=yes');
+    expect(page.querySelector('iframe')).toBeNull();
+});
+
+test('runs games-category HTML previews in an embedded webview automatically', async () => {
+    const item = makeCase('mini-game', 'games', 'Mini game');
+    dom.inspirationAPI.listCases = async () => [item];
+    dom.inspirationAPI.getPreview = jest
+        .fn()
+        .mockResolvedValue({ type: 'html-live', url: 'inspiration-preview://mini-game/assets/preview.html' });
+    await mount();
+    click('[data-open="mini-game"]');
+    await settle();
+    const view = page.querySelector('webview');
+    expect(view).not.toBeNull();
+    expect(view.getAttribute('src')).toBe('inspiration-preview://mini-game/assets/preview.html');
+    expect(page.querySelector('iframe')).toBeNull();
+    // 返回列表时 webview 随详情页一并销毁
+    click('[data-back]');
+    await settle();
+    expect(page.querySelector('webview')).toBeNull();
+});
+
+test('sizes the preview webview to fill the stage instead of a percentage height chain', () => {
+    // Electron webview 的 guest 视口尺寸来自宿主元素盒模型；在 flex 滚动容器里 height:100%
+    // 的百分比高度链不可靠，guest 会停在初始默认尺寸（300x150），游戏案例表现为渲染区域
+    // 不占满预览舞台。内置浏览器应用的做法是舞台 position:relative + webview 绝对定位铺满，
+    // 尺寸解析完全不经过百分比高度链，这里按同样约定守卫。
+    const css = readFileSync(
+        new URL('../../../main/applications/inspiration/renderer/styles.css', import.meta.url),
+        'utf8'
+    );
+    const stageRule = /\.inspiration-preview-stage\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    // 绝对定位的包含块：舞台必须是 position:relative（首个匹配是主样式，媒体查询分支在后）
+    expect(stageRule).toContain('position: relative');
+    const webviewRule = /\.inspiration-preview-stage webview\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(webviewRule).toContain('position: absolute');
+    expect(webviewRule).toMatch(/top:\s*0/);
+    expect(webviewRule).toMatch(/left:\s*0/);
+    expect(webviewRule).toContain('width: 100%');
+    expect(webviewRule).toContain('height: 100%');
 });
 
 test('recipe outputs jump to the matching sample preview while unmatched ones stay informational', async () => {
@@ -202,7 +272,7 @@ test('recipe outputs jump to the matching sample preview while unmatched ones st
     await settle();
     expect(dom.inspirationAPI.getPreview).toHaveBeenCalledWith('report', 'assets/analysis.html');
     expect(page.querySelector('iframe').getAttribute('srcdoc')).toContain('Sample result');
-    expect(page.querySelector('[data-preview-note]').textContent).toBe('Sample result · Read only');
+    expect(page.querySelector('[data-preview-note]').textContent).toBe('Sample result');
     expect(page.querySelector('[data-preview="0"]').classList.contains('active')).toBe(true);
     expect(page.querySelector('[data-output="0"]').classList.contains('active')).toBe(false);
 });

@@ -17,7 +17,10 @@ declare global {
     interface Window {
         inspirationAPI: {
             listCases: () => Promise<InspirationCase[]>;
-            getPreview: (caseId: string, assetPath: string) => Promise<{ type: string; content: string }>;
+            getPreview: (
+                caseId: string,
+                assetPath: string
+            ) => Promise<{ type: string; content: string } | { type: 'html-live'; url: string }>;
             openPreviewExternal: (caseId: string, assetPath: string) => Promise<void>;
             listTargets: () => Promise<Array<{ taskId: string; title: string }>>;
             prepare: (request: InspirationLaunchRequest) => Promise<PreparedInspirationDraft>;

@@ -219,6 +219,13 @@ export type InspirationLocalizedText = z.infer<typeof InspirationLocalizedTextSc
 export type InspirationCommunityCaseEntry = z.infer<typeof InspirationCommunityCaseEntrySchema>;
 export type InspirationCommunityCatalog = z.infer<typeof InspirationCommunityCatalogSchema>;
 
+/**
+ * 运行态预览 webview 使用的持久化 partition。渲染层（webview 的 partition 属性）与
+ * 主进程（session.fromPartition 注册预览协议 handler）必须复用本常量：一旦两侧漂移，
+ * handler 会注册到与 webview 不同的 session，协议请求退化为系统外部协议弹窗。
+ */
+export const INSPIRATION_PREVIEW_PARTITION = 'persist:opendesk-inspiration-preview';
+
 export function localizeInspirationText(value: InspirationLocalizedText, locale = 'en-US'): string {
     return locale.toLowerCase().startsWith('zh') ? value['zh-CN'] : value['en-US'];
 }

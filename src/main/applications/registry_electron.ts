@@ -16,10 +16,12 @@
 
 import { openDeskOfficeMediaSchemes } from '@bitclub.ai/opendesk-office/host-security';
 import { ApplicationRegistry } from './registry.js';
-import { app, protocol } from 'electron';
+import { app, protocol, session } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import { AppManagerStore } from './appmgr/manager.js';
+import { INSPIRATION_PREVIEW_PARTITION } from './inspiration/common.js';
+import { INSPIRATION_PREVIEW_SCHEME, inspirationPreviewHandler } from './inspiration/preview-protocol.js';
 
 const EXTERNAL_APP_SCHEME = 'opendesk-app';
 
@@ -129,6 +131,11 @@ export function initializeRegistryProtocols() {
         scheme: EXTERNAL_APP_SCHEME,
         privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true }
     });
+    // 灵感案例运行态预览协议：webview 加载案例目录下的多文件产物（游戏 HTML 等）
+    schemes.push({
+        scheme: INSPIRATION_PREVIEW_SCHEME,
+        privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true }
+    });
 
     protocol.registerSchemesAsPrivileged([...schemes, ...openDeskOfficeMediaSchemes]);
 }
@@ -145,4 +152,11 @@ export function initializeProtocolHandlers() {
         protocol.handle(scheme, handler as any);
     }
     protocol.handle(EXTERNAL_APP_SCHEME, externalAppResourceHandler as any);
+    protocol.handle(INSPIRATION_PREVIEW_SCHEME, inspirationPreviewHandler as any);
+    // 全局 protocol.handle 只作用于默认 session；预览 webview 使用独立 partition（独立 session），
+    // 必须在同一 partition 的 session 上注册，否则 scheme 会被当作外部协议抛给操作系统
+    // （系统弹“选择打开方式”对话框），预览无法加载案例资源
+    session
+        .fromPartition(INSPIRATION_PREVIEW_PARTITION)
+        .protocol.handle(INSPIRATION_PREVIEW_SCHEME, inspirationPreviewHandler as any);
 }

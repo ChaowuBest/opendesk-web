@@ -174,11 +174,12 @@ test('openPreviewExternal returns the absolute asset path for external opening',
 test('template outputs map to declared template files for read-only preview', async () => {
     const f = await fixture();
     try {
-        // 套版案例的预期产物使用运行目录路径；预览映射回案例目录中声明的模板源文件
+        // 套版案例的预期产物使用运行目录路径；预览映射回案例目录中声明的模板源文件。
+        // landing-page 产物带 preview:'browser' 标记：映射结果是运行态预览 URL，
+        // 协议路径即模板源文件在案例目录内的相对路径
         const output = await f.service.getPreview('landing-page', 'template/assets/index.html');
-        assert.equal(output.type, 'html');
-        assert.ok(output.content.includes('<html'));
-        assert.match(output.content, /default-src 'none'/);
+        assert.equal(output.type, 'html-live');
+        assert.equal(output.url, 'inspiration-preview://landing-page/assets/index.html');
         // recipe 案例的预期产物没有案例内实体文件，不能预览
         await assert.rejects(f.service.getPreview('weekly-insight', 'report.html'), { code: 'invalidAsset' });
         await assert.rejects(f.service.getPreview('weekly-insight', 'report.md'), { code: 'invalidAsset' });
@@ -202,6 +203,7 @@ test('template outputs outside the declared template files cannot be previewed',
     try {
         const output = await f.service.getPreview('landing-page', 'template/assets/index.html');
         assert.ok(output.content.includes('<html'));
+        assert.match(output.content, /default-src 'none'/);
         await assert.rejects(f.service.getPreview('landing-page', 'template/assets/undeclared.html'), {
             code: 'invalidAsset'
         });

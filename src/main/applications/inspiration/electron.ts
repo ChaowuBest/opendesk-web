@@ -11,6 +11,7 @@
 
 import type { IpcMain } from 'electron';
 import { InspirationService, InspirationError } from './prepare.js';
+import { setInspirationPreviewCases } from './preview-protocol.js';
 import { ApplicationRegistry } from '../registry.js';
 import { AgentRegistry } from '../../aikernel/agents/registry.js';
 import { SkillRegistry } from '../../aikernel/skill.js';
@@ -109,6 +110,15 @@ export function registerInspirationHandlers(options: InspirationElectronOptions)
         }
     });
 
+    // 运行态预览协议：登记 id → 案例目录映射，webview 通过自定义协议加载案例资源
+    const syncPreviewCases = () => {
+        void inspiration
+            .listCaseDirectories()
+            .then((cases) => setInspirationPreviewCases(cases))
+            .catch((error) => warn('[inspiration] preview catalog unavailable', error));
+    };
+    syncPreviewCases();
+
     const inspirationReply = async (operation: () => Promise<unknown>) => {
         try {
             return { status: 'ok', data: await operation() };
@@ -200,6 +210,8 @@ export function registerInspirationHandlers(options: InspirationElectronOptions)
                 .then(() => {
                     // 新案例落位后清掉合并目录缓存，案例列表立刻能看到它
                     inspiration.invalidateCatalog();
+                    // 新案例目录可被运行态预览协议解析，需同步登记
+                    syncPreviewCases();
                     options.onCommunityDownloadFinished?.({
                         caseId: entry.id,
                         title: communityTitle(entry),

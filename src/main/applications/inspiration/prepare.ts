@@ -16,6 +16,7 @@ import { z } from 'zod';
 import { localizeInspirationText, type InspirationCase } from './common.js';
 import type { InspirationLaunchRequest, PreparedInspirationDraft } from './contracts.js';
 import { loadInspirationCatalog, resolveInspirationAsset, type LoadedInspirationCase } from './catalog.js';
+import { inspirationPreviewUrl, type InspirationPreviewCaseEntry } from './preview-protocol.js';
 import type { CommunityInspirationStore } from './community.js';
 import { logger } from '../../utils/logger.js';
 
@@ -167,8 +168,20 @@ export class InspirationService {
         return { entry, type: output.type, relativePath: output.path.slice('template/'.length) };
     }
 
-    async getPreview(caseId: string, assetPath: string): Promise<{ type: string; content: string }> {
+    async getPreview(
+        caseId: string,
+        assetPath: string
+    ): Promise<{ type: string; content: string } | { type: 'html-live'; url: string }> {
         const { entry, type, relativePath } = await this.resolvePreviewAsset(caseId, assetPath);
+        // 运行态预览：显式标记 preview:'browser' 的产物或 games 类目 HTML 交给内置浏览器内核执行，
+        // 资源经自定义协议按需加载，不再读取全文注入静态沙箱
+        const runnable =
+            type === 'html' &&
+            (entry.manifest.category === 'games' ||
+                entry.manifest.outputs.some((output) => output.path === assetPath && output.preview === 'browser'));
+        if (runnable) {
+            return { type: 'html-live', url: inspirationPreviewUrl(entry.manifest.id, relativePath) };
+        }
         const source = await resolveInspirationAsset(entry.directory, relativePath);
         if ((await fs.stat(source)).size > MAX_PREVIEW_BYTES) throw new InspirationError('fileTooLarge');
         const content = await fs.readFile(source, 'utf8');
@@ -179,6 +192,12 @@ export class InspirationService {
                     ? `<meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}">${content}`
                     : content
         };
+    }
+
+    /** 运行态预览协议需要 id → 案例目录的映射；目录缓存刷新后应重新调用 */
+    async listCaseDirectories(): Promise<InspirationPreviewCaseEntry[]> {
+        const entries = await this.loadCatalog();
+        return entries.map((entry) => ({ id: entry.manifest.id, directory: entry.directory }));
     }
 
     /** 在外部程序中打开的预览资源：跳过内嵌预览的大小限制，返回文件绝对路径 */

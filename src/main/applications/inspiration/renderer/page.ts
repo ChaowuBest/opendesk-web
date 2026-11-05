@@ -10,7 +10,7 @@
  */
 
 import type { InspirationCase, InspirationCommunityCaseEntry, InspirationLocalizedText } from '../common.js';
-import { localizeInspirationText } from '../common.js';
+import { INSPIRATION_PREVIEW_PARTITION, localizeInspirationText } from '../common.js';
 import type { CommunityDownloadState } from '../community.js';
 import { escapeHtml } from '../../../../common/utils/escape.js';
 import { resolveRendererLocale } from '../../../../renderer/locale.js';
@@ -335,7 +335,16 @@ export class InspirationPage extends HTMLElement {
         try {
             const result = await window.inspirationAPI.getPreview(item.id, source.path);
             if (revision !== this._previewRevision || !this.isConnected) return;
-            if (result.type === 'html') {
+            if ('url' in result) {
+                // 运行态预览（html-live）：资源经自定义协议由主进程按需提供，复用内置浏览器内核执行脚本（如游戏 HTML）。
+                // 独立持久化 partition 隔离站点数据；禁用 nodeIntegration，也不开 allowpopups。
+                const view = document.createElement('webview');
+                view.title = title;
+                view.setAttribute('src', result.url);
+                view.setAttribute('partition', INSPIRATION_PREVIEW_PARTITION);
+                view.setAttribute('webpreferences', 'nodeIntegration=no,contextIsolation=yes');
+                stage.replaceChildren(view);
+            } else if (result.type === 'html') {
                 const frame = document.createElement('iframe');
                 frame.title = title;
                 frame.setAttribute('sandbox', '');
