@@ -108,3 +108,21 @@ test('registers the preview protocol on the webview partition session', () => {
         /fromPartition\(INSPIRATION_PREVIEW_PARTITION\)[\s\S]*?\.protocol\.handle\(INSPIRATION_PREVIEW_SCHEME/
     );
 });
+
+test('denies pointerLock on the preview session only on OpenHarmony', () => {
+    // pointer lock 权限拒绝是 OHOS PC 适配层重入风暴的规避手段：重入风暴只在 openharmony 上存在，
+    // 其他平台走标准 Chromium 路径，保持 Electron 默认（不注册 permission handler 即全部放行）
+    // 才能让游戏正常锁定鼠标，避免视角控制在全平台退化
+    const registrySource = readFileSync(
+        new URL('../../../main/applications/registry_electron.ts', import.meta.url),
+        'utf8'
+    );
+    const handlersSource = registrySource.slice(registrySource.indexOf('export function initializeProtocolHandlers'));
+    const guardIndex = handlersSource.indexOf("process.platform as string) === 'openharmony'");
+    const handlerIndex = handlersSource.indexOf('setPermissionRequestHandler');
+    // handler 必须出现在 openharmony 判断之后，即只在鸿蒙平台注册
+    expect(guardIndex).toBeGreaterThanOrEqual(0);
+    expect(handlerIndex).toBeGreaterThan(guardIndex);
+    // 白名单本身不得包含 pointerLock（OHOS 上必须拒绝才能绕过重入风暴）
+    expect(handlersSource.slice(handlerIndex)).not.toContain("'pointerLock'");
+});
