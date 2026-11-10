@@ -25,6 +25,7 @@ import { createServer } from 'net';
 import { randomBytes } from 'crypto';
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
 import type { Setting } from '../../utils/setting';
 import { getOpendeskDirectory } from '../../utils/setting.js';
 import { findExecutableInPath, mergeGlobalEnviron, asyncShellExec } from '../../utils/shellExec.js';
@@ -697,11 +698,23 @@ class AgentGateBridge {
 
         // Build env: LLM + custom rules for AgentMoss
         const extraEnv: Record<string, string> = { NODE_ENV: 'production' };
+        // AgentMoss 0.17.22 起 root 启动不再猜测「真实用户」，数据目录固定为当前
+        // 用户的 ~/.config/agentmoss（root 下即 /root）。这里显式指定，避免默认
+        // 逻辑变化导致 config/runtime/token 路径漂移；普通用户下与旧版一致。
+        const mossDataDir = path.join(os.homedir(), '.config', 'agentmoss');
+        extraEnv['AGENT_MOSS_DATA_DIR'] = mossDataDir;
         // 归属实例标识：health 端点返回 instance 字段。同机多套 agentmoss 并存时，
         // 第三方探测（如 xiaoO install.sh / bridge.py 扫 9090-9095）按 instance 过滤，
         // 避免把 OpenDesk 的 agent-moss 当成自己的服务误停/误连。xiaoO 期望 xiaoo，
         // 这里注入 opendesk 使两者区分。
         if (state.name === 'agent-moss') {
+            extraEnv['AGENT_MOSS_INSTANCE'] = 'opendesk';
+            // 链状态按实例隔离：不与 xiaoO 共用 ~/.agentmoss/stateful_chains.db
+            extraEnv['AGENT_MOSS_STATE_DIR'] = path.join(getOpendeskDirectory(), 'agentmoss-state');
+        } else if (state.name === 'agent-gate') {
+            // AgentGate 的 Moss 客户端会读 AgentMoss 端口文件并覆盖 MOSS_URL；
+            // 给独立数据目录，避免读到共享目录里别的实例（xiaoO）的端口文件。
+            extraEnv['AGENT_MOSS_DATA_DIR'] = path.join(getOpendeskDirectory(), 'agentmoss-gate');
             extraEnv['AGENT_MOSS_INSTANCE'] = 'opendesk';
         }
         // 鉴权：AgentGate 0.8.0 / AgentMoss 0.16.14 起默认开启，且各自 auto 生成 token。
@@ -721,6 +734,8 @@ class AgentGateBridge {
         }
         // worker_threads 与主进程共享 process.env：hook 直接读这个变量即可。
         process.env.OPENDESK_AGENT_AUTH_TOKEN = authToken;
+        // 主进程的 skillAttribution 等也按同一数据目录读 token 统计，保持与子进程一致。
+        process.env.AGENT_MOSS_DATA_DIR = mossDataDir;
         // 跨源白名单：界面（renderer）调 127.0.0.1 是**跨源**——dev 下页面是
         // http://localhost:5173，打包后是 file://（浏览器发 `Origin: null`）。
         // AgentGate 0.8.0 / AgentMoss 0.16.14 默认开跨源拦截，不放行的话连
