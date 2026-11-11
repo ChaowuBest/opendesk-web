@@ -31,6 +31,7 @@ import { getShellCompletions, executeShellCommand } from './shell';
 import { findExecutableInPath } from '../../utils/shellExec.js';
 import { SkillRegistry as AISkillRegistry } from '../../aikernel/skill';
 import { t } from '../../../locale/index.js';
+import { Setting } from '../../utils/setting.js';
 import type { OutputDisplayLevel } from '../display.js';
 
 type AgentInputStatus = 'idle' | 'running';
@@ -1000,7 +1001,7 @@ export class AgentInputArea implements Component {
         refreshSkillCache();
     }
 
-    private async handleSubmit(text: string) {
+    private async handleSubmit(text: string, opposite = false) {
         // Shell 命令拦截：优先级最高
         const shellCmd = this.isShellCommand(text);
         if (shellCmd) {
@@ -1048,6 +1049,15 @@ export class AgentInputArea implements Component {
             return;
         }
 
+        const preference = Setting.getInstance().getData().task_config?.follow_up_behavior;
+        const defaultMode = preference ?? (this.openDeskTUI.isActiveGoalRunningForInput() ? 'steer' : 'queue');
+        const followUpMode = opposite ? (defaultMode === 'steer' ? 'queue' : 'steer') : defaultMode;
+        if (this.status === 'running' && followUpMode === 'queue') {
+            this.enqueueMessage(text);
+            this.input.setText('');
+            return;
+        }
+
         if (this.status === 'running' && this.openDeskTUI.isActiveGoalRunningForInput()) {
             this.showGoalSupplementQueuedHint();
             this.input.setText('');
@@ -1057,10 +1067,10 @@ export class AgentInputArea implements Component {
         }
 
         if (this.status === 'running') {
-            this.messageQueue.push(text);
-            this.updateQueueHint();
-            this.notifyQueueChange();
             this.input.setText('');
+            this.submitCallback?.(text);
+            this.hintText.setText(chalk.yellow(t('chat.steer.pending')));
+            this.openDeskTUI.tui.requestRender();
             return;
         }
 
@@ -1115,7 +1125,9 @@ export class AgentInputArea implements Component {
         } else if (this.supplementQueuedHint) {
             this.hintText.setText(chalk.yellow(t('goal.input.supplement_queued')));
         } else if (this.status === 'running') {
-            this.hintText.setText(chalk.dim(t('input.hint.running')));
+            const mode =
+                Setting.getInstance().getData().task_config?.follow_up_behavior === 'steer' ? 'steer' : 'queue';
+            this.hintText.setText(chalk.dim(t(`chat.followUp.hint.${mode}`)));
         } else {
             this.hintText.setText('');
         }
@@ -1163,6 +1175,20 @@ export class AgentInputArea implements Component {
         this.updateQueueHint();
         this.notifyQueueChange();
         return msg;
+    }
+
+    enqueueMessage(text: string): void {
+        this.messageQueue.push(text);
+        this.updateQueueHint();
+        this.notifyQueueChange();
+    }
+
+    submitOppositeFollowUp(): void {
+        const text = this.input.getText();
+        if (text.trim()) {
+            this.input.addToHistory(text);
+            void this.handleSubmit(text, true);
+        }
     }
 
     hasQueuedMessages(): boolean {

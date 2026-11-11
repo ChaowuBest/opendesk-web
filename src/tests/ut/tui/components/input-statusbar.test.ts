@@ -2,6 +2,7 @@ import { jest } from '@jest/globals';
 import chalk from 'chalk';
 import { TUI, visibleWidth, type Terminal } from '@earendil-works/pi-tui';
 import { AgentInputArea, TaskStatusBar } from '../../../../main/tui/components/input';
+import { Setting } from '../../../../main/utils/setting.js';
 import { setRuntimeLocale } from '../../../../locale/index';
 
 const initialChalkLevel = chalk.level;
@@ -152,6 +153,38 @@ describe('TaskStatusBar', () => {
         );
 
         expect(lines).toEqual(expectedLines);
+    });
+
+    test.each([
+        ['queue', false, false],
+        ['queue', true, true],
+        ['steer', false, true],
+        ['steer', true, false]
+    ])('ordinary running input uses %s, opposite=%s, steer=%s', async (mode, opposite, steers) => {
+        const setting = jest.spyOn(Setting, 'getInstance').mockReturnValue({
+            getData: () => ({ task_config: { follow_up_behavior: mode } })
+        } as any);
+        try {
+            const inputArea = new AgentInputArea({
+                tui: new TUI(new TestTerminal()),
+                workspace: process.cwd(),
+                isInputBlocked: () => false,
+                isModelNotConfiguredMode: () => false,
+                isActiveGoalRunningForInput: () => false,
+                isGoalClearStoppingForInput: () => false
+            } as any);
+            const submit = jest.fn();
+            inputArea.onSubmit(submit);
+            inputArea.setStatus('running');
+            inputArea.input.setText('new information');
+            if (opposite) inputArea.submitOppositeFollowUp();
+            else inputArea.input.onSubmit?.('new information');
+            await Promise.resolve();
+            expect(submit).toHaveBeenCalledTimes(steers ? 1 : 0);
+            expect(inputArea.getQueueSnapshot()).toEqual(steers ? [] : ['new information']);
+        } finally {
+            setting.mockRestore();
+        }
     });
 
     test('submits ordinary messages as supplemental context while an active goal is running', async () => {

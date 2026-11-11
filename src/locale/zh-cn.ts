@@ -12,6 +12,24 @@
 import { modelZhCn } from '../common/locale/model.js';
 
 export const zhCn: Record<string, string> = {
+    'chat.followUp.title': '后续消息处理方式',
+    'chat.followUp.description':
+        '运行中将后续消息排队，或在下一次模型调用时引导当前任务。Enter 使用默认方式，Ctrl+Enter 对单条消息执行相反操作；Shift+Enter 换行。',
+    'chat.followUp.queue': '排队',
+    'chat.followUp.steer': '引导',
+    'chat.followUp.hint.queue': 'Enter 排队 · Ctrl+Enter 引导 · Shift+Enter 换行',
+    'chat.followUp.hint.steer': 'Enter 引导 · Ctrl+Enter 排队 · Shift+Enter 换行',
+    'chat.steer.invalid': '请输入 1–64000 字符的补充信息。',
+    'chat.steer.notRunning': '当前任务已结束。',
+    'chat.steer.turnMismatch': '当前运行轮次已改变，消息已保留在排队列表中。',
+    'chat.steer.notFound': '找不到此任务。',
+    'chat.steer.settling': '当前任务正在收尾，消息将保留在队列中。',
+    'chat.steer.full': '待处理补充信息已达上限，请稍后再试。',
+    'chat.steer.pending': '已接收补充信息，等待下一次模型调用：',
+    'chat.steer.textOnly': '运行中引导目前支持纯文本；含附件的消息已加入排队列表。',
+    'chat.steer.failed': '补充信息未提交',
+    'chat.steer.savedToQueue': '消息已保留在排队列表中，可重试或编辑。',
+
     'credentials.oldPassword': '旧密码',
     'credentials.clear': '清除密码',
     'credentials.clearConfirm': '将删除内置浏览器中所有站点已保存的账号密码与自动填充数据。此操作无法撤销，是否继续？',
@@ -2064,6 +2082,13 @@ export const zhCn: Record<string, string> = {
     'renderer.messageQueue.empty': '(空消息)',
     'renderer.messageQueue.reorder': '拖动调整顺序，也可用方向键移动',
     'renderer.messageQueue.sendNow': '立即发送',
+    'renderer.messageQueue.steer': '补充',
+    'renderer.messageQueue.interruptAndSend': '中断并发送',
+    'renderer.messageQueue.steer.title': '补充到当前任务，不中断输出，在下一次模型调用时生效',
+    'renderer.messageQueue.steer.textOnly': '补充目前支持纯文本；含附件的消息请保留排队',
+    'renderer.messageQueue.steeringTitle': '补充信息 (${count})',
+    'renderer.messageQueue.received': '已接收',
+    'renderer.messageQueue.sendNow.interruptTitle': '中断当前任务并立即发送这条消息',
     'renderer.messageQueue.sendNow.title': '立即发送这条消息',
     'renderer.messageQueue.sendNow.goalTitle': '当前 Goal 正在执行，将作为 Goal 补充信息发送',
     'renderer.messageQueue.edit': '编辑',

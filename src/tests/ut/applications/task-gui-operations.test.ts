@@ -64,6 +64,7 @@ function fixture() {
         }),
         submitUserMessage: jest.fn(async () => {
             events.push('submit');
+            return { status: 'ok' as const };
         })
     };
     const manager = {
@@ -227,5 +228,41 @@ describe('shared GUI task operations', () => {
             })
         ).rejects.toThrow('read failed');
         expect(task.submitUserMessage).not.toHaveBeenCalled();
+    });
+
+    test('forwards returnedInputId and passes through supplementId from submitUserMessage', async () => {
+        const { task, manager } = fixture();
+        task.submitUserMessage.mockResolvedValueOnce({ status: 'ok', supplementId: 'supp-1' } as never);
+        expect(
+            await submitGuiTaskMessage(manager as unknown as TaskManagerState, 'task-1', {
+                message: 'retry queued input',
+                returnedInputId: 'ret-1'
+            })
+        ).toEqual({ status: 'ok', supplementId: 'supp-1' });
+        expect(task.submitUserMessage).toHaveBeenCalledWith('retry queued input', {
+            imageDataUris: undefined,
+            interactive: true,
+            returnedInputId: 'ret-1'
+        });
+    });
+
+    test('localizes structured errors returned by submitUserMessage', async () => {
+        const { task, manager } = fixture();
+        task.submitUserMessage.mockResolvedValueOnce({
+            status: 'error',
+            messageKey: 'chat.steer.invalid',
+            messageArgs: { max: 64000 }
+        } as never);
+        expect(
+            await submitGuiTaskMessage(manager as unknown as TaskManagerState, 'task-1', {
+                message: 'invalid',
+                returnedInputId: 'missing-id'
+            })
+        ).toEqual({
+            status: 'error',
+            messageKey: 'chat.steer.invalid',
+            messageArgs: { max: 64000 },
+            message: 'chat.steer.invalid:{"max":64000}'
+        });
     });
 });

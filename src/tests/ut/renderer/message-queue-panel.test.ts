@@ -3,8 +3,11 @@ import { parseHTML } from 'linkedom';
 import { confirmModalMockShim } from '../../confirmModalMock.js';
 
 type QueuePanel = HTMLElement & {
-    setQueue: (queue: Array<{ id: string; message: string }>) => void;
-    setCallbacks: (send: jest.Mock, edit: jest.Mock, remove: jest.Mock, reorder: jest.Mock) => void;
+    setQueue: (
+        queue: Array<{ id: string; message: string; attachedImages?: string[] }>,
+        options?: Record<string, unknown>
+    ) => void;
+    setCallbacks: (send: jest.Mock, edit: jest.Mock, remove: jest.Mock, reorder: jest.Mock, steer?: jest.Mock) => void;
 };
 
 function pointerEvent(type: string, pointerId: number, clientY: number, pointerType: string): Event {
@@ -58,6 +61,68 @@ describe('message queue reorder handle', () => {
 
     beforeEach(() => {
         document.body.innerHTML = '';
+    });
+
+    test('running queue exposes a separate non-interrupting supplement action', () => {
+        const panel = document.createElement('message-queue-panel') as QueuePanel;
+        const send = jest.fn();
+        const steer = jest.fn();
+        panel.setCallbacks(send, jest.fn(), jest.fn(), jest.fn(), steer);
+        const queue = [{ id: 'one', message: 'new constraint' }];
+        panel.setQueue(queue, { running: true });
+        const button = panel.querySelector('[data-action="steer"]') as HTMLButtonElement;
+        expect(button).not.toBeNull();
+        expect(button.textContent).toContain('补充');
+        expect(button.title).toContain('不中断');
+        expect(panel.querySelector('[data-action="send"]')?.textContent).toContain('中断并发送');
+        button.click();
+        expect(steer).toHaveBeenCalledWith('one');
+        expect(send).not.toHaveBeenCalled();
+        panel.setQueue(queue, { running: false });
+        expect(panel.querySelector('[data-action="steer"]')).toBeNull();
+        expect(panel.querySelector('[data-action="send"]')?.textContent).not.toContain('中断');
+    });
+
+    test('Goal queue labels its existing non-interrupting action as a supplement', () => {
+        const panel = document.createElement('message-queue-panel') as QueuePanel;
+        panel.setQueue([{ id: 'goal', message: 'new constraint' }], { running: true, activeGoalRunning: true });
+        expect(panel.querySelector('[data-action="steer"]')).toBeNull();
+        expect(panel.querySelector('[data-action="send"]')?.textContent).toContain('补充');
+        expect(panel.textContent).not.toContain('中断并发送');
+    });
+
+    test('attachments and in-flight handoffs cannot be submitted again', () => {
+        const panel = document.createElement('message-queue-panel') as QueuePanel;
+        panel.setQueue([{ id: 'image', message: 'image', attachedImages: ['data:image/png;base64,AA=='] }], {
+            running: true
+        });
+        expect((panel.querySelector('[data-action="steer"]') as HTMLButtonElement).disabled).toBe(true);
+        panel.setQueue(
+            [
+                { id: 'one', message: 'pending' },
+                { id: 'two', message: 'next' }
+            ],
+            { running: true, submittingIds: ['one'] }
+        );
+        for (const button of panel.querySelectorAll('button'))
+            expect((button as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    test('accepted supplements use the existing queue card without editable queue actions', () => {
+        const panel = document.createElement('message-queue-panel') as QueuePanel;
+        panel.setQueue([{ id: 'one', message: '<img src=x onerror=alert(1)>' }], { received: true, running: true });
+        expect(panel.querySelector('.message-queue-container')).not.toBeNull();
+        expect(panel.querySelector('.message-queue-item-text')?.textContent).toContain('<img');
+        expect(panel.querySelector('img')).toBeNull();
+        expect(panel.querySelector('.message-queue-title')?.textContent).toContain('补充信息');
+        expect(panel.textContent).toContain('已接收');
+        expect(panel.querySelector('[data-action]')).toBeNull();
+        expect(panel.querySelector('.message-queue-drag-handle')).toBeNull();
+        panel.setQueue([{ id: 'one', message: 'returned' }], { running: false });
+        expect(panel.textContent).not.toContain('已保留');
+        expect(panel.querySelectorAll('[data-action]')).toHaveLength(3);
+        panel.setQueue([], { received: true });
+        expect(panel.style.display).toBe('none');
     });
 
     function setup() {

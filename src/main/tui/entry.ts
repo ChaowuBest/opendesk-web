@@ -1433,6 +1433,8 @@ export class OpenDeskTUI {
     }
 
     async onRequestSubmit(request: string) {
+        const steeringTask = this.taskView.taskState?.task_status === 'running' ? this.taskView.taskState : undefined;
+        const expectedTurnId = steeringTask?.getSteeringTurnId();
         const createsTask = this.taskView.taskState === undefined;
         if (this.taskView.taskState === undefined) {
             this.taskView.taskState = this.taskManagerState.createTask(this.model, {
@@ -1457,6 +1459,20 @@ export class OpenDeskTUI {
         this.undoStacks?.delete(taskId);
 
         if (await this.submitActiveGoalSupplementIfNeeded(this.taskView.taskState, request)) {
+            return;
+        }
+
+        if (steeringTask) {
+            const result = steeringTask.steerUserMessage(request, { expectedTurnId: expectedTurnId ?? '' });
+            if (result.status === 'error') {
+                if (this.taskView.taskState === steeringTask) {
+                    this.inputArea.enqueueMessage(request);
+                    if (steeringTask.task_status !== 'running') this.processQueue();
+                } else {
+                    steeringTask.message_queue.push(request);
+                }
+            }
+            this.tui.requestRender();
             return;
         }
 
@@ -2345,6 +2361,11 @@ export class OpenDeskTUI {
                 // 模型切换
                 if (matchesKey(data, shortcuts.switch_model)) {
                     this.cycleModel();
+                    return { consume: true };
+                }
+
+                if (this.getActiveTask()?.task_status === 'running' && matchesKey(data, Key.ctrl(Key.enter))) {
+                    this.inputArea.submitOppositeFollowUp();
                     return { consume: true };
                 }
 

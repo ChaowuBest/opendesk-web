@@ -9,6 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import type { PendingUserInput } from './input-queue.js';
 import type { UserMessagePart, AssistantMessagePart, Usage, RuntimeMetadata } from '../messages.js';
 import type { LLMRequestOptions } from '../llm.js';
 import type { InteractiveToolset } from '../tool.js';
@@ -62,6 +63,7 @@ export interface TaskRuntimeInterrupt {
 export type TaskModelRequestOptions = LLMRequestOptions;
 
 export interface SubmitUserMessageOptions {
+    returnedInputId?: string;
     imageDataUris?: string[];
     modelRequestOptions?: TaskModelRequestOptions;
     instrumentationContext?: TaskTurnInstrumentationExternalContext;
@@ -221,7 +223,18 @@ export interface TaskUpdateGoalEvalChunk {
     updatedAt?: string;
 }
 
+export interface TaskUpdateInputQueueChunk {
+    type: 'input_queue';
+    task_id: string;
+    task_status: TaskStatus;
+    steering_turn_id: string | null;
+    inputs: PendingUserInput[];
+    returned_user_inputs: PendingUserInput[];
+    stop_requested_by_user: boolean;
+}
+
 export type TaskUpdateChunk =
+    | TaskUpdateInputQueueChunk
     | TaskUpdateUserChunk
     | TaskUpdateAssistantChunk
     | TaskUpdateUserReplaceChunk

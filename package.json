@@ -48,6 +48,7 @@
         "postinstall": "node scripts/setup-native-modules.cjs",
         "test": "node --experimental-vm-modules --disable-warning=ExperimentalWarning node_modules/jest/bin/jest.js",
         "pretest:unit": "tsx --test src/tests/ut/node/office/word-pdf-worker-vite.test.ts",
+        "test:steering": "npm test -- --runInBand --runTestsByPath src/tests/ut/aikernel/task-steering.test.ts src/tests/ut/aikernel/task-llm-retry.test.ts src/tests/ut/aikernel/goal.test.ts src/tests/ut/compact/file-read-state-compaction.test.ts src/tests/ut/renderer/agentinput-send-shortcut.test.ts src/tests/ut/renderer/message-queue-panel.test.ts src/tests/ut/renderer/settingpanel-refresh-sections.test.ts src/tests/ut/renderer/taskview-message-queue.test.ts src/tests/ut/tui/components/config/taskConfig.test.ts src/tests/ut/tui/components/input-statusbar.test.ts src/tests/ut/tui/entry.test.ts",
         "test:unit": "node --experimental-vm-modules --disable-warning=ExperimentalWarning node_modules/jest/bin/jest.js --selectProjects unit",
         "test:search": "node --experimental-vm-modules --disable-warning=ExperimentalWarning node_modules/jest/bin/jest.js --selectProjects search",
         "test:node": "tsx --test --import ./src/tests/test-env.ts \"src/tests/ut/node/**/*.test.js\" \"src/tests/ut/node/**/*.test.ts\"",

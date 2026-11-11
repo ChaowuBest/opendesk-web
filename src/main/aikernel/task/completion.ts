@@ -611,6 +611,20 @@ export async function processTaskCompletion(
 
     try {
         while (task.task_status !== 'stopped' && task.getTurnGeneration() === myGeneration) {
+            // Preparation and retry backoff can receive new input too. Return to the
+            // turn loop to rebuild context before issuing another model request.
+            if (task.inputQueue.hasPending) {
+                if (lastRetryState) {
+                    await clearLLMRetryFeedbackForTask(
+                        task,
+                        lastRetryState.attempt,
+                        lastRetryState.delayMs,
+                        lastRetryState.nextRetryAt,
+                        lastRetryState.errorMessage
+                    );
+                }
+                break;
+            }
             requestStartUsage = assistant_message.usage;
             try {
                 requestModel = task.ensureValidModelOrFallback();

@@ -205,6 +205,11 @@ declare global {
             forkTask: (taskId: string, upToMessageId?: string) => Promise<any>;
             compactTask: (taskId: string) => Promise<any>;
             renameTask: (taskId: string, newName: string) => Promise<any>;
+            steerMessage: (
+                taskId: string,
+                request: { message: string; inputId: string; expectedTurnId: string }
+            ) => Promise<any>;
+            removeReturnedInput: (taskId: string, inputId: string) => Promise<void>;
             submitMessage: (taskId: string, request: unknown) => Promise<any>;
             attachToolset: (
                 taskId: string,

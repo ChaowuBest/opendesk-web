@@ -108,6 +108,33 @@ describe('agent-input send shortcut', () => {
         return { input, textarea };
     }
 
+    test.each([
+        ['queue', false, 'queue'],
+        ['queue', true, 'steer'],
+        ['steer', false, 'steer'],
+        ['steer', true, 'queue']
+    ])('running %s with Ctrl=%s dispatches %s without stopping', async (mode, ctrlKey, expected) => {
+        const { input, textarea } = setupInput();
+        (input as any).isRunning = true;
+        (input as any).followUpBehavior = mode;
+        const received: string[] = [];
+        input.addEventListener('queue', () => received.push('queue'));
+        input.addEventListener('steer', () => received.push('steer'));
+        input.addEventListener('stop', () => received.push('stop'));
+        textarea.value = 'additional requirement';
+        textarea.dispatchEvent(createKeydownEvent('Enter', { ctrlKey: ctrlKey as boolean }));
+        await flush();
+        expect(received).toEqual([expected]);
+    });
+
+    test('follow-up preference updates in an already open input', () => {
+        const { input } = setupInput();
+        input.applySendShortcutSetting({ task_config: { follow_up_behavior: 'steer' } });
+        expect((input as any).followUpBehavior).toBe('steer');
+        input.applySendShortcutSetting({ task_config: { follow_up_behavior: 'queue' } });
+        expect((input as any).followUpBehavior).toBe('queue');
+    });
+
     test('按 Enter 发送模式下，Ctrl+Enter 插入换行且不发送', async () => {
         const { input, textarea } = setupInput();
         textarea.value = 'hello';
