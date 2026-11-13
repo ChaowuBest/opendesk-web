@@ -167,7 +167,10 @@ jest.unstable_mockModule('../../../main/applications/agentgate/skillAttribution.
     attributeBatchInterceptions: jest.fn(),
     attributeInterception: jest.fn(),
     confidenceWeight: jest.fn((c: string) => ['certain', 'high', 'medium', 'low', 'contextual'].indexOf(c)),
-    sortByConfidenceDesc: jest.fn()
+    sortByConfidenceDesc: jest.fn(),
+    // 与真实实现同语义：规范类风险不参与恶意 skill 归因
+    isAttributableRiskType: (riskType: string) =>
+        !['read_before_write', 'intent_deviation', 'analysis_timeout', 'service_unavailable'].includes(riskType)
 }));
 
 jest.unstable_mockModule('../../../main/aikernel/hooks.js', () => ({

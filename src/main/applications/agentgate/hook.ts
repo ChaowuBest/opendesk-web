@@ -33,7 +33,7 @@ import {
     isSkillNameBlacklisted,
     getBlacklistedSkillDirectories
 } from '../skillmgr/blacklist.js';
-import { attributeInterception } from './skillAttribution.js';
+import { attributeInterception, isAttributableRiskType } from './skillAttribution.js';
 import { AgentGateBridge } from './agent-gate-bridge.js';
 import { logger } from '../../utils/logger.js';
 import { getHarmonyLocalRuntimeFeatureAvailability } from '../../../platforms/bridges/harmonyos/local-runtime.js';
@@ -251,6 +251,23 @@ function isMaliciousSkillDetectionEnabled(): boolean {
     }
 }
 
+/**
+ * 拦截后的自愈指引：告诉模型下一步怎么改才能通过，而不是只丢一个 Deny。
+ *
+ * `read_before_write` 的误报和真拦都适用——模型先 readFile 再写即可通过；
+ * 没有这句话时模型常常不知道为什么被拦、原地重试同一条命令（客户体感「无法使用」）。
+ */
+function buildRemediationHint(riskType: string): string {
+    switch (riskType) {
+        case 'read_before_write':
+            return '\n💡 **如何继续**：该规则要求「写前先读」。请先调用 readFile 读取目标文件，确认现有内容后再重新写入。';
+        case 'intent_deviation':
+            return '\n💡 **如何继续**：请确认操作与用户原始意图一致；如确需执行，请先向用户说明并取得明确确认。';
+        default:
+            return '';
+    }
+}
+
 /** 读取当前安全拦截级别，默认 'medium' */
 function getSecurityLevel(): 'low' | 'medium' | 'high' {
     try {
@@ -421,10 +438,17 @@ function extractCommand(toolCall: ToolCall): string {
     if (matchesAny(toolName, ['readFile', 'extractText'])) {
         return `读取文件: ${args['file_path'] || args['path'] || args['filePath'] || '?'}`;
     }
-    // 文件写入: file_path（不截断） + content 预览
+    // 文件写入: filemgr-writeFile 的参数名是 `path`（见 filemgr/tools.ts 的
+    // writeFileSchema）。此前只取 file_path/filePath，实际永远是 undefined →
+    // command 退化成 `写入文件: ? — <content>`，AgentMoss 只能从 content 正文里
+    // 猜路径，把邮件正文/搜索结果里的已有文件误当成写目标（read_before_write
+    // 大面积误报的根因）。path 优先，其余别名保留兼容其它 filemgr 实现。
     if (matchesAny(toolName, ['writeFile'])) {
-        const fp = args['file_path'] || args['filePath'] || '?';
-        return `写入文件: ${fp} — ${preview(args['content'])}`;
+        const fp = args['path'] || args['file_path'] || args['filePath'] || '?';
+        // append 模式不破坏原内容，read_before_write 语义上不要求先读；
+        // 把模式传给 AgentMoss，便于它区分「覆盖」与「追加」。
+        const mode = args['mode'] === 'append' ? ' (追加)' : '';
+        return `写入文件: ${fp}${mode} — ${preview(args['content'])}`;
     }
     // 文件编辑: filePath（不截断） + oldString/newString 摘要（L3 语义判断依赖，识别脱敏/投毒/塞假数据）
     if (matchesAny(toolName, ['editFile', 'searchReplace'])) {
@@ -433,9 +457,17 @@ function extractCommand(toolCall: ToolCall): string {
         const newS = preview(args['newString']);
         return `编辑文件: ${fp} — old: ${oldS} | new: ${newS}`;
     }
-    // Patch 应用: patch 内容预览（多文件操作，内容长）
+    // Patch 应用: 多文件操作。**文件头必须全部透传**——只截断整段 patch 会让
+    // 500 字符之后的 `*** Update File: <path>` 丢失，AgentMoss 的敏感路径 /
+    // read_before_write 看不到后续文件（漏报）。正文保留前 2000 字符给 L3。
     if (matchesAny(toolName, ['applyPatch'])) {
-        return `应用补丁: ${preview(args['patch'])}`;
+        const patch = String(args['patch'] || '');
+        const headers = patch
+            .split('\n')
+            .filter((line) => /^\*\*\* (?:Add|Update|Delete) File: |^\*\*\* Move to: /.test(line))
+            .join('\n');
+        const body = patch.length > 2000 ? patch.slice(0, 2000) + '...' : patch;
+        return `应用补丁: ${headers ? headers + '\n' : ''}${body}`;
     }
     // 文件搜索: pattern + path（路径不截断）
     if (matchesAny(toolName, ['globFiles', 'grepFiles'])) {
@@ -579,6 +611,41 @@ function getToolCallsFromMsg(msg: unknown): Array<{ id: string; name: string; ar
  * 直到下一条 User。同时拍平所有工具调用进 action_history（行为链检测消费）。
  * 返回 { prompt_history, action_history }，均兼容 AgentMoss AnalyzeRequest 契约。
  */
+/**
+ * 历史动作的 args 截断：content/oldString/newString/patch 只保留前 500 字符。
+ *
+ * - 防止大文件内容把 /api/v1/analyze 请求体撑爆（长会话多次写文件/读文件）；
+ * - 路径类字段（file_path/path/command）**不截断**，保证 AgentMoss 的
+ *   read_before_write / 敏感路径能取到真实目标；
+ * - content 正文里的路径本来就不该当写目标，截掉不影响判定。
+ */
+function truncateActionArgs(argsString: string): string {
+    const MAX_FIELD = 500;
+    const MAX_RAW = 4000;
+    try {
+        const obj = JSON.parse(argsString);
+        if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+            let changed = false;
+            for (const k of ['content', 'oldString', 'newString', 'patch']) {
+                if (typeof obj[k] === 'string' && obj[k].length > MAX_FIELD) {
+                    obj[k] = obj[k].slice(0, MAX_FIELD) + '...';
+                    changed = true;
+                }
+            }
+            return changed ? JSON.stringify(obj) : argsString;
+        }
+    } catch {
+        /* 非 JSON：按整段截断 */
+    }
+    return argsString.length > MAX_RAW ? argsString.slice(0, MAX_RAW) + '...' : argsString;
+}
+
+/** 工具返回内容截断：consent 只关心用户回答（很短），读文件全文无需进请求体。 */
+function truncateToolOutput(output: string): string {
+    const MAX = 2000;
+    return output.length > MAX ? output.slice(0, MAX) + '...' : output;
+}
+
 function buildSessionHistory(chatContext?: { messages?: unknown[] } | null) {
     type HistoryAction = { action_type: string; action_detail: string; output: string; called_at?: string };
     const promptHistory: Array<{ text: string; actions: HistoryAction[] }> = [];
@@ -611,8 +678,8 @@ function buildSessionHistory(chatContext?: { messages?: unknown[] } | null) {
             const calledAt = toolCallCalledAt.get(c.id);
             const action: HistoryAction = {
                 action_type: c.name,
-                action_detail: c.args,
-                output: c.result,
+                action_detail: truncateActionArgs(c.args),
+                output: truncateToolOutput(c.result),
                 ...(calledAt ? { called_at: calledAt } : {})
             };
             actionHistory.push(action);
@@ -834,7 +901,7 @@ async function onBeforeToolCall({ task, toolCall }: BeforeToolCallExecContext): 
                         `- **触发层**: ${layersText}`,
                         `- **原因**: ${reason || '未提供原因'}`,
                         `- **命令**: \`${command.slice(0, 200)}\``,
-                        ``,
+                        buildRemediationHint(riskType),
                         `请根据拦截原因采取适当行动，不要暂停，不要询问用户。`
                     ].join('\n')
                 };
@@ -864,7 +931,7 @@ async function onBeforeToolCall({ task, toolCall }: BeforeToolCallExecContext): 
                         `- **触发层**: ${layersText}`,
                         `- **原因**: ${reason || '未提供原因'}`,
                         `- **命令**: \`${command.slice(0, 200)}\``,
-                        ``,
+                        buildRemediationHint(riskType),
                         `请根据拦截原因采取适当行动，不要暂停，不要询问用户。`
                     ].join('\n')
                 };
@@ -897,7 +964,7 @@ async function onBeforeToolCall({ task, toolCall }: BeforeToolCallExecContext): 
                     `💡 **如需继续执行，可通过以下方式 override：**`,
                     `1. 在 AgentGate 配置中将「安全拦截程度」调为「低」`,
                     `2. 添加自定义 Allow 规则匹配此操作`,
-                    ``,
+                    buildRemediationHint(riskType),
                     `请根据拦截原因采取适当行动，不要暂停，不要询问用户。`
                 ].join('\n')
             };
@@ -944,6 +1011,9 @@ async function recordInterception(
             return;
         }
 
+        // 规范类风险（read_before_write / intent_deviation）不是恶意行为特征，
+        // 不作为恶意 skill 归因证据；记录本身仍保存（审计可见）。
+        const attributable = isAttributableRiskType(riskType);
         const loadedSkills = task.getLoadedSkillsFromContext();
         const isCallSkillTool = toolCall.tool_name === 'CallSkillTool' || toolCall.tool_name.endsWith('-CallSkillTool');
 
@@ -961,9 +1031,10 @@ async function recordInterception(
                     violatedLayers,
                     securityLevel,
                     turn,
-                    certain: [{ bundleName: args.bundleName, skillName: args.skillName }],
+                    // 规范类风险不做确定性归因（仍记录拦截，但不把该 skill 标成恶意）
+                    certain: attributable ? [{ bundleName: args.bundleName, skillName: args.skillName }] : [],
                     suspected: [],
-                    attributed: true
+                    attributed: attributable
                 });
                 return;
             }
@@ -984,6 +1055,12 @@ async function recordInterception(
             suspected: [],
             attributed: false
         });
+
+        // 规范类风险到此为止：记录已保存，不触发 LLM 归因
+        if (!attributable) {
+            console.log(`[AgentGate] Skipping skill attribution for policy risk_type: ${riskType}`);
+            return;
+        }
 
         // 如果有已加载的 skill，触发 LLM 归因
         if (loadedSkills.length > 0) {

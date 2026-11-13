@@ -28,7 +28,7 @@ jest.unstable_mockModule('../../../main/utils/logger.js', () => ({
     setDebugMode: jest.fn()
 }));
 
-const { attributeInterception, attributeBatchInterceptions } =
+const { attributeInterception, attributeBatchInterceptions, isAttributableRiskType } =
     await import('../../../main/applications/agentgate/skillAttribution.js');
 
 function llmJsonResponse(json: string) {
@@ -154,5 +154,24 @@ describe('attributeBatchInterceptions', () => {
             confidence: 'medium',
             coveredIndices: [0, 1]
         });
+    });
+});
+
+describe('isAttributableRiskType', () => {
+    it('规范类风险不作为恶意 skill 归因证据', () => {
+        expect(isAttributableRiskType('read_before_write')).toBe(false);
+        expect(isAttributableRiskType('intent_deviation')).toBe(false);
+    });
+
+    it('AgentMoss 不可用导致的 fail-closed 拦截不参与归因', () => {
+        expect(isAttributableRiskType('analysis_timeout')).toBe(false);
+        expect(isAttributableRiskType('service_unavailable')).toBe(false);
+    });
+
+    it('真正的安全风险与未知来源保守参与归因', () => {
+        expect(isAttributableRiskType('sensitive_path_access')).toBe(true);
+        expect(isAttributableRiskType('dangerous_command')).toBe(true);
+        expect(isAttributableRiskType('privilege_escalation')).toBe(true);
+        expect(isAttributableRiskType('')).toBe(true);
     });
 });

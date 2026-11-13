@@ -58,6 +58,33 @@ export function sortByConfidenceDesc<T extends { confidence: string }>(arr: T[])
 }
 
 /**
+ * 「规范类」风险：属于操作流程/行为规范判定，不是恶意行为特征，**不能作为
+ * 恶意 skill 的归因证据**。
+ *
+ * - `read_before_write`：写文件前是否先读的规范检查。新建文件、content 正文里
+ *   出现路径等都会触发，误报率高；把它归因给某个 skill 等于把正常 skill 判成恶意。
+ * - `intent_deviation`：意图一致性检查（用户说查询、agent 做修改）。同样是流程
+ *   规范，不是恶意行为。
+ *
+ * 拦截记录本身仍保留（审计/控制台可见），只是不参与 skill 归因与恶意弹窗。
+ */
+export const NON_MALICIOUS_RISK_TYPES: ReadonlySet<string> = new Set(['read_before_write', 'intent_deviation']);
+
+/**
+ * 该 riskType 能否作为恶意 skill 归因证据。
+ *
+ * `analysis_timeout` / `service_unavailable` 是 AgentMoss 自身不可用导致的
+ * fail-closed 拦截，本来就不进归因；规范类风险见 {@link NON_MALICIOUS_RISK_TYPES}。
+ * 空 riskType（未知来源）保守参与归因。
+ */
+export function isAttributableRiskType(riskType: string): boolean {
+    if (!riskType) return true;
+    return (
+        riskType !== 'analysis_timeout' && riskType !== 'service_unavailable' && !NON_MALICIOUS_RISK_TYPES.has(riskType)
+    );
+}
+
+/**
  * 恶意技能检测（拦截归因）的 LLM token 记账。
  *
  * 归因调用走的是 OpenDesk 主进程自己的 LLM.complete()，不经过 AgentMoss 服务，

@@ -15,7 +15,12 @@ import { ApplicationRegistry } from '../registry.js';
 import { t } from './locale/index.js';
 import { AgentGateBridge } from './agent-gate-bridge';
 import { AgentGateEventsCache, type AgentGateEvent } from './events-cache';
-import { attributeBatchInterceptions, confidenceWeight, sortByConfidenceDesc } from './skillAttribution.js';
+import {
+    attributeBatchInterceptions,
+    confidenceWeight,
+    sortByConfidenceDesc,
+    isAttributableRiskType
+} from './skillAttribution.js';
 import { readInterceptionRecords } from '../skillmgr/blacklist.js';
 import { getLocale as getEffectiveLocale } from '../../../locale/index.js';
 import { GlobalHooks } from '../../aikernel/hooks.js';
@@ -246,10 +251,10 @@ class AgentGateApplication extends BaseApplication {
         const allRecords = readInterceptionRecords(task.task_id);
         if (allRecords.length === 0) return;
 
-        // 会话结束时分析整个会话的所有拦截记录，排除 AgentMoss 超时/服务不可用导致的 fail-closed 记录
-        const records = allRecords.filter(
-            (r) => r.riskType !== 'analysis_timeout' && r.riskType !== 'service_unavailable'
-        );
+        // 会话结束时分析整个会话的所有拦截记录：排除 AgentMoss 超时/服务不可用
+        // 导致的 fail-closed 记录，以及 read_before_write / intent_deviation 这类
+        // 规范类风险（不是恶意行为特征，不能作为恶意 skill 的证据）。
+        const records = allRecords.filter((r) => isAttributableRiskType(r.riskType));
         if (records.length === 0) return;
 
         // 整理拦截记录中的有归因的 skill 列表
