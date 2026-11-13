@@ -190,6 +190,13 @@ class AgentGateBridge {
         if (this._authInjectorInstalled) return;
         try {
             const { session } = electron();
+            if (!session?.defaultSession) {
+                // 非 Electron 环境（CLI/headless）：没有渲染进程，不存在需要注入头的
+                // 界面请求（hook 自己带 Bearer）。此前直接解引用 undefined →
+                // 每次 CLI 启动刷一条「安装注入器失败」误导性 warn（2026-11 实测）。
+                this._authInjectorInstalled = true;
+                return;
+            }
             session.defaultSession.webRequest.onBeforeSendHeaders(
                 { urls: ['http://127.0.0.1/*', 'http://localhost/*', 'http://[::1]/*'] },
                 (details, callback) => {
@@ -310,17 +317,46 @@ class AgentGateBridge {
         } catch {
             /* CLI 模式或 worker 线程中 electron 不可用 */
         }
-        // 2. import.meta.dirname 回退：编译产物位于 dist/main/ 下，
-        //    上溯 1 级即 app 根目录（打包和 CLI 开发模式均适用）
+        // 2. 从自身模块目录向上查找含预装包的祖先。
+        //    CLI 产物是 dist/cli/opendesk（单文件 bundle），只上溯 1 级到 dist/ 没有
+        //    node_modules → 此前回退到 process.cwd()。从非项目目录启动 CLI 时，
+        //    cwd 里找不到 @kenhkl/agent-gate，网关**静默 fail-open**（2026-11 实测：
+        //    在项目根之外跑压测，所有工具调用未经审查且只有一条 warn）。
+        //    改为按「可执行文件位置」定位，最多上溯 6 级，命中 node_modules/@kenhkl 即停。
         try {
-            const rootFromDirname = toSubprocessRunnableRoot(path.resolve(import.meta.dirname, '..'));
-            if (fs.existsSync(path.join(rootFromDirname, 'node_modules'))) {
-                return rootFromDirname;
+            let dir = path.resolve(import.meta.dirname);
+            for (let i = 0; i < 6; i++) {
+                const candidate = toSubprocessRunnableRoot(dir);
+                if (fs.existsSync(path.join(candidate, 'node_modules', '@kenhkl', 'agent-gate', 'package.json'))) {
+                    return candidate;
+                }
+                const parent = path.dirname(dir);
+                if (parent === dir) break;
+                dir = parent;
             }
         } catch {
             /* import.meta.dirname 不可用 */
         }
-        // 3. CLI 模式：process.cwd() 是项目根目录
+        // 2b. 兜底：按 CLI 入口文件（process.argv[1]）向上查找。
+        //    打包格式变化（CJS）时 import.meta.dirname 不可用，但入口文件位置始终可靠。
+        try {
+            const entry = process.argv[1] ? path.resolve(process.argv[1]) : '';
+            if (entry) {
+                let dir = path.dirname(entry);
+                for (let i = 0; i < 6; i++) {
+                    const candidate = toSubprocessRunnableRoot(dir);
+                    if (fs.existsSync(path.join(candidate, 'node_modules', '@kenhkl', 'agent-gate', 'package.json'))) {
+                        return candidate;
+                    }
+                    const parent = path.dirname(dir);
+                    if (parent === dir) break;
+                    dir = parent;
+                }
+            }
+        } catch {
+            /* argv 不可用 */
+        }
+        // 3. 最后回退：process.cwd()
         return path.resolve(process.cwd());
     }
 
