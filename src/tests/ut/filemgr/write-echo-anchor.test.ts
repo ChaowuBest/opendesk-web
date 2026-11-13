@@ -122,11 +122,14 @@ describe('写类工具磁盘回读锚点（消除回显假象）', () => {
         const filePath = path.join(tempDir, 'code.ts').replace(/\\/g, '/');
         const original = ['a', 'b', 'old-value', 'd', 'e'].join('\n');
         fs.writeFileSync(filePath, original, 'utf8');
+        // 工具层守卫默认开启：编辑已有文件前必须先 readFile。
+        const task = createTask(tempDir);
+        await new ReadFileTool().executeCommand({ file_path: filePath }, task);
         const tool = new EditFileTool();
 
         const result = await tool.executeCommand(
             { filePath, oldString: 'old-value', newString: 'new-value' },
-            createTask(tempDir),
+            task,
             undefined
         );
 
@@ -141,12 +144,14 @@ describe('写类工具磁盘回读锚点（消除回显假象）', () => {
         const filePath = path.join(tempDir, 'multi.ts').replace(/\\/g, '/');
         const original = ['a', 'b', 'old-value', 'd', 'e'].join('\n');
         fs.writeFileSync(filePath, original, 'utf8');
+        const task = createTask(tempDir);
+        await new ReadFileTool().executeCommand({ file_path: filePath }, task);
         const tool = new EditFileTool();
 
         // old-value 在原文件第 3 行，newString 两行，替换后首行 "x" 仍应在第 3 行
         const result = await tool.executeCommand(
             { filePath, oldString: 'old-value', newString: 'x\ny' },
-            createTask(tempDir),
+            task,
             undefined
         );
 
@@ -160,11 +165,13 @@ describe('写类工具磁盘回读锚点（消除回显假象）', () => {
         const tempDir = createTempDir();
         const filePath = path.join(tempDir, 'cfg.txt').replace(/\\/g, '/');
         fs.writeFileSync(filePath, ['x=1', 'y=2', 'z=3'].join('\n'), 'utf8');
+        const task = createTask(tempDir);
+        await new ReadFileTool().executeCommand({ file_path: filePath }, task);
         const tool = new SearchReplaceTool();
 
         const result = await tool.executeCommand(
             { filePath: filePath, oldString: 'y=2', newString: 'y=22' },
-            createTask(tempDir),
+            task,
             undefined
         );
 
@@ -177,12 +184,14 @@ describe('写类工具磁盘回读锚点（消除回显假象）', () => {
         const tempDir = createTempDir();
         const filePath = path.join(tempDir, 'cfg2.txt').replace(/\\/g, '/');
         fs.writeFileSync(filePath, ['x=1', 'y=2', 'z=3'].join('\n'), 'utf8');
+        const task = createTask(tempDir);
+        await new ReadFileTool().executeCommand({ file_path: filePath }, task);
         const tool = new SearchReplaceTool();
 
         // y=2 在原文件第 2 行，newString 两行，替换后首行 "y=22" 仍应在第 2 行
         const result = await tool.executeCommand(
             { filePath: filePath, oldString: 'y=2', newString: 'y=22\ny=23' },
-            createTask(tempDir),
+            task,
             undefined
         );
 

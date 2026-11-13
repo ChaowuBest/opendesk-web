@@ -318,7 +318,14 @@ const TaskSettingSchema = z.object({
     // 删除送回收站在所有平台沙箱生效（Windows Detours / Linux LD_PRELOAD /
     // OH dynobox / macOS DYLD），统一回收站目录 <opendesk>/trash/<taskId>
     // 由宿主每次拉起传入。
-    shell_sandbox_del_to_trash: z.boolean().default(false)
+    shell_sandbox_del_to_trash: z.boolean().default(false),
+    // 覆盖已有文件前必须全量读过；大文件（>160KB）禁止整文件覆盖，引导精确编辑。
+    // 默认开（防止"只读了开头就重写"静默丢内容）。可用环境变量
+    // OPENDESK_ENFORCE_FILE_READ_BEFORE_WRITE=0 或本项关闭。
+    enforce_file_read_before_write: z
+        .boolean()
+        .default(true)
+        .describe('覆盖已有文件前必须全量读过；大文件禁止整文件覆盖（改用精确编辑）')
 });
 
 const NetworkConfigSchema = z.object({
@@ -526,7 +533,8 @@ function getSettingSchema() {
             evidence_card: false,
             shell_path: '',
             shell_sandboxed: false,
-            shell_sandbox_del_to_trash: false
+            shell_sandbox_del_to_trash: false,
+            enforce_file_read_before_write: true
         }),
         network_config: NetworkConfigSchema.describe('网络设置').default({
             no_ssl: false,
