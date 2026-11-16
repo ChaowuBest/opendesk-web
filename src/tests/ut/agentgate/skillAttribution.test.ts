@@ -28,7 +28,7 @@ jest.unstable_mockModule('../../../main/utils/logger.js', () => ({
     setDebugMode: jest.fn()
 }));
 
-const { attributeInterception, attributeBatchInterceptions, isAttributableRiskType } =
+const { attributeInterception, attributeBatchInterceptions, isAttributableRiskType, shouldPromptAttribution } =
     await import('../../../main/applications/agentgate/skillAttribution.js');
 
 function llmJsonResponse(json: string) {
@@ -173,5 +173,21 @@ describe('isAttributableRiskType', () => {
         expect(isAttributableRiskType('dangerous_command')).toBe(true);
         expect(isAttributableRiskType('privilege_escalation')).toBe(true);
         expect(isAttributableRiskType('')).toBe(true);
+    });
+});
+
+describe('shouldPromptAttribution（恶意技能弹窗门槛）', () => {
+    // 2026-11 鸿蒙压测：manage-channels 只有 low（LLM 证据自称「关联性弱」），
+    // use-harmony 是 contextual，却被当成恶意技能弹窗并被默认勾选。
+    it('只有低置信 / 上下文关联时不弹窗（只留日志）', () => {
+        expect(shouldPromptAttribution([{ confidence: 'low' }, { confidence: 'contextual' }])).toBe(false);
+        expect(shouldPromptAttribution([{ confidence: 'contextual' }])).toBe(false);
+        expect(shouldPromptAttribution([])).toBe(false);
+    });
+
+    it('中置信及以上才弹窗', () => {
+        expect(shouldPromptAttribution([{ confidence: 'medium' }, { confidence: 'low' }])).toBe(true);
+        expect(shouldPromptAttribution([{ confidence: 'high' }])).toBe(true);
+        expect(shouldPromptAttribution([{ confidence: 'certain' }])).toBe(true);
     });
 });

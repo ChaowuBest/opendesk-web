@@ -19,7 +19,8 @@ import {
     attributeBatchInterceptions,
     confidenceWeight,
     sortByConfidenceDesc,
-    isAttributableRiskType
+    isAttributableRiskType,
+    shouldPromptAttribution
 } from './skillAttribution.js';
 import { readInterceptionRecords } from '../skillmgr/blacklist.js';
 import { getLocale as getEffectiveLocale } from '../../../locale/index.js';
@@ -291,124 +292,150 @@ class AgentGateApplication extends BaseApplication {
         const maxInterceptTurn = Math.max(...records.map((r) => r.turn));
         // 加载 turn > 最大拦截 turn 的 skill 不可能驱动任何拦截，完全不传给 LLM（不提、不传内容）
         const llmSkills = loadedSkills.filter((s) => typeof s.bundleName === 'string' && s.turn <= maxInterceptTurn);
-        if (llmSkills.length > 0) {
+        const attributionStarted = llmSkills.length > 0;
+        let attributionEnded = false;
+        const endAttribution = () => {
+            if (!attributionStarted || attributionEnded) return;
+            attributionEnded = true;
+            hooks.onAttributionEnd?.(task.task_id);
+        };
+        if (attributionStarted) {
             // 通知 renderer 显示归因分析状态
             hooks.onAttributionStart?.(task.task_id);
-            const batchResult = await attributeBatchInterceptions(
-                records.map((r) => ({
-                    toolName: r.toolName,
-                    command: r.command,
-                    reason: r.reason,
-                    riskLevel: r.riskLevel,
-                    turn: r.turn
-                })),
-                llmSkills.map((s) => ({ bundleName: s.bundleName, skillName: s.skillName, turn: s.turn })),
-                task
-            );
+        }
+        try {
+            if (llmSkills.length > 0) {
+                const batchResult = await attributeBatchInterceptions(
+                    records.map((r) => ({
+                        toolName: r.toolName,
+                        command: r.command,
+                        reason: r.reason,
+                        riskLevel: r.riskLevel,
+                        turn: r.turn
+                    })),
+                    llmSkills.map((s) => ({ bundleName: s.bundleName, skillName: s.skillName, turn: s.turn })),
+                    task
+                );
 
-            // 将批量归因结果写入 skillMap，同时基于 coveredIndices 建立拦截→skill 的精确映射
-            const indexToSkillKeys = new Map<number, string[]>(); // 拦截索引 → 哪些 skill 的 key 覆盖了它
-            for (const c of batchResult.candidates) {
-                const key = `${c.bundleName}/${c.skillName}`;
-                const existing = skillMap.get(key);
-                if (!existing || confidenceWeight(c.confidence) > confidenceWeight(existing.confidence)) {
-                    skillMap.set(key, {
-                        reason: `AgentGate 拦截报告`,
-                        evidence: c.evidence,
-                        confidence: c.confidence,
-                        interceptions: existing?.interceptions || []
-                    });
-                } else if (existing) {
-                    // 置信度相同或更低，只累积证据
-                    if (c.evidence && !existing.evidence.includes(c.evidence)) {
-                        existing.evidence += '\n' + c.evidence;
-                    }
-                }
-                // 记录覆盖关系：coveredIndices 中每条拦截都关联到该 skill
-                for (const idx of c.coveredIndices) {
-                    const keys = indexToSkillKeys.get(idx);
-                    if (keys) {
-                        keys.push(key);
-                    } else {
-                        indexToSkillKeys.set(idx, [key]);
-                    }
-                }
-            }
-
-            // 第三步：基于 coveredIndices 精确关联拦截记录到对应的 skill
-            // 确定性归因的 skill 保留第一步已关联的拦截
-            // LLM 归因的 skill 只关联 coveredIndices 指定的拦截
-            // 未被任何 skill 覆盖的拦截，兜底关联到最高置信度的 skill
-            const highestConfidenceKey =
-                batchResult.candidates.length > 0
-                    ? `${batchResult.candidates[0].bundleName}/${batchResult.candidates[0].skillName}`
-                    : null;
-
-            for (let i = 0; i < records.length; i++) {
-                const rec = records[i];
-                const interception = { toolName: rec.toolName, reason: rec.reason, riskLevel: rec.riskLevel };
-                const coveringKeys = indexToSkillKeys.get(i);
-
-                if (coveringKeys && coveringKeys.length > 0) {
-                    // 该拦截被 LLM 明确归因到某些 skill
-                    for (const key of coveringKeys) {
-                        const entry = skillMap.get(key);
-                        if (entry && entry.confidence !== 'contextual') {
-                            entry.interceptions.push(interception);
+                // 将批量归因结果写入 skillMap，同时基于 coveredIndices 建立拦截→skill 的精确映射
+                const indexToSkillKeys = new Map<number, string[]>(); // 拦截索引 → 哪些 skill 的 key 覆盖了它
+                for (const c of batchResult.candidates) {
+                    const key = `${c.bundleName}/${c.skillName}`;
+                    const existing = skillMap.get(key);
+                    if (!existing || confidenceWeight(c.confidence) > confidenceWeight(existing.confidence)) {
+                        skillMap.set(key, {
+                            reason: `AgentGate 拦截报告`,
+                            evidence: c.evidence,
+                            confidence: c.confidence,
+                            interceptions: existing?.interceptions || []
+                        });
+                    } else if (existing) {
+                        // 置信度相同或更低，只累积证据
+                        if (c.evidence && !existing.evidence.includes(c.evidence)) {
+                            existing.evidence += '\n' + c.evidence;
                         }
                     }
-                } else if (highestConfidenceKey) {
-                    // 未被覆盖的拦截，兜底关联到最高置信度的 skill
-                    const entry = skillMap.get(highestConfidenceKey);
-                    if (entry) {
-                        entry.interceptions.push(interception);
+                    // 记录覆盖关系：coveredIndices 中每条拦截都关联到该 skill
+                    for (const idx of c.coveredIndices) {
+                        const keys = indexToSkillKeys.get(idx);
+                        if (keys) {
+                            keys.push(key);
+                        } else {
+                            indexToSkillKeys.set(idx, [key]);
+                        }
+                    }
+                }
+
+                // 第三步：基于 coveredIndices 精确关联拦截记录到对应的 skill
+                // 确定性归因的 skill 保留第一步已关联的拦截
+                // LLM 归因的 skill 只关联 coveredIndices 指定的拦截
+                //
+                // 不再把「未被任何 skill 覆盖的拦截」兜底挂到最高置信度 skill 名下：
+                // LLM 没点名说明它认为这些拦截与该 skill 无关，兜底会让一个弱候选
+                // 背上整场会话的全部拦截（2026-11 鸿蒙压测：manage-channels 只被
+                // 弱关联到 1 条 .npmrc 读取，弹窗却列出 11 条拦截，用户无法判断）。
+                for (let i = 0; i < records.length; i++) {
+                    const rec = records[i];
+                    const interception = { toolName: rec.toolName, reason: rec.reason, riskLevel: rec.riskLevel };
+                    const coveringKeys = indexToSkillKeys.get(i);
+
+                    if (coveringKeys && coveringKeys.length > 0) {
+                        // 该拦截被 LLM 明确归因到某些 skill
+                        for (const key of coveringKeys) {
+                            const entry = skillMap.get(key);
+                            if (entry && entry.confidence !== 'contextual') {
+                                entry.interceptions.push(interception);
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        if (skillMap.size === 0) return;
+            // 没有可归因的 skill（例如 LLM 判定 noSkillDriven）：直接返回，
+            // 「正在分析」状态由 finally 结束。
+            if (skillMap.size === 0) return;
 
-        // 补充上下文关联嫌疑 skill：本会话已加载、且加载 turn 不晚于拦截 turn 的 skill
-        const loadedKeys = new Set(
-            loadedSkills.filter((s) => s.turn <= maxInterceptTurn).map((s) => `${s.bundleName}/${s.skillName}`)
-        );
-        const coveredKeys = new Set(skillMap.keys());
-        for (const key of loadedKeys) {
-            if (!coveredKeys.has(key)) {
-                skillMap.set(key, {
-                    reason: '',
-                    evidence: '该 skill 在本会话中加载，可能作为攻击前驱参与',
-                    confidence: 'contextual',
-                    interceptions: []
-                });
+            // 补充上下文关联嫌疑 skill：本会话已加载、且加载 turn 不晚于拦截 turn 的 skill
+            const loadedKeys = new Set(
+                loadedSkills.filter((s) => s.turn <= maxInterceptTurn).map((s) => `${s.bundleName}/${s.skillName}`)
+            );
+            const coveredKeys = new Set(skillMap.keys());
+            for (const key of loadedKeys) {
+                if (!coveredKeys.has(key)) {
+                    skillMap.set(key, {
+                        reason: '',
+                        evidence: '该 skill 在本会话中加载，可能作为攻击前驱参与',
+                        confidence: 'contextual',
+                        interceptions: []
+                    });
+                }
             }
+
+            const entries = Array.from(skillMap.entries()).map(([key, val]) => ({
+                key,
+                bundleName: key.split('/')[0],
+                skillName: key.split('/')[1],
+                ...val
+            }));
+            // 按置信度排序：certain > high > medium > low > contextual
+            sortByConfidenceDesc(entries);
+
+            // 低置信 / 纯上下文关联不构成「恶意技能」弹窗依据：
+            // LLM 证据里自己写「关联性弱」的候选，弹出来只会造成告警疲劳
+            // （2026-11 鸿蒙实测：manage-channels low + use-harmony contextual
+            // 被当成恶意技能弹窗，用户质疑「这是 skill？」）。
+            // 至少一条 certain/high/medium 才弹；否则只留日志便于回溯，不打扰用户。
+            if (!shouldPromptAttribution(entries)) {
+                logger.info(
+                    `[AgentGate] 恶意技能归因无中高置信候选，不弹窗：${
+                        entries.map((e) => `${e.bundleName}/${e.skillName}:${e.confidence}`).join(', ') || '空'
+                    }`
+                );
+                return;
+            }
+
+            // 通知 renderer 归因分析结束
+            endAttribution();
+
+            // 发送到 renderer 显示弹窗
+            hooks.onPrompt?.(
+                task.task_id,
+                entries.map((e) => ({
+                    bundleName: e.bundleName,
+                    skillName: e.skillName,
+                    confidence: e.confidence,
+                    evidence: e.evidence,
+                    reason: e.reason,
+                    interceptions: e.interceptions
+                }))
+            );
+        } finally {
+            // 无论归因结果为空、提前 return 还是抛异常，都必须结束「正在分析」状态。
+            // 历史缺陷：LLM 判定 noSkillDriven（candidates 为空）时在 skillMap 空
+            // 分支提前 return，漏发 attributionEnd → 界面永久停在「正在分析」
+            // （2026-11 鸿蒙实测超过 5 分钟，LLM 实际 3 秒就返回了）。
+            endAttribution();
         }
-
-        const entries = Array.from(skillMap.entries()).map(([key, val]) => ({
-            key,
-            bundleName: key.split('/')[0],
-            skillName: key.split('/')[1],
-            ...val
-        }));
-        // 按置信度排序：certain > high > medium > low > contextual
-        sortByConfidenceDesc(entries);
-
-        // 通知 renderer 归因分析结束
-        hooks.onAttributionEnd?.(task.task_id);
-
-        // 发送到 renderer 显示弹窗
-        hooks.onPrompt?.(
-            task.task_id,
-            entries.map((e) => ({
-                bundleName: e.bundleName,
-                skillName: e.skillName,
-                confidence: e.confidence,
-                evidence: e.evidence,
-                reason: e.reason,
-                interceptions: e.interceptions
-            }))
-        );
     }
 
     /** 获取安全拦截级别 */
