@@ -168,6 +168,8 @@ jest.unstable_mockModule('../../../main/applications/agentgate/skillAttribution.
     attributeInterception: jest.fn(),
     confidenceWeight: jest.fn((c: string) => ['certain', 'high', 'medium', 'low', 'contextual'].indexOf(c)),
     sortByConfidenceDesc: jest.fn(),
+    // app.ts 用它判定归因结果是否需要弹窗（低置信不弹）
+    shouldPromptAttribution: jest.fn(() => true),
     // 与真实实现同语义：规范类风险不参与恶意 skill 归因
     isAttributableRiskType: (riskType: string) =>
         !['read_before_write', 'intent_deviation', 'analysis_timeout', 'service_unavailable'].includes(riskType)
