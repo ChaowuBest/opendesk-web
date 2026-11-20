@@ -226,6 +226,19 @@ const T: Record<string, { zh: string; en: string }> = {
     },
     multiSessionEnableConfirmBtn: { zh: '开启并重启', en: 'Enable & Restart' },
     multiSessionDisableConfirmBtn: { zh: '关闭并重启', en: 'Disable & Restart' },
+    historyRetentionTitle: { zh: '历史保留策略', en: 'History Retention' },
+    historyRetentionDesc: {
+        zh: '原始历史保存在 AgentGate。超过上限后自动把最旧记录归档并清理，实时组合分析只看保留窗口；归档按总大小滚动删除，不需要手工 reset。',
+        en: 'Raw history is stored by AgentGate. When limits are exceeded, the oldest records are archived and pruned automatically; realtime combo analysis only uses the retained window. Archives roll over by total size — no manual reset.'
+    },
+    historyMaxRecords: { zh: '最多保留记录数', en: 'Max retained records' },
+    historyMaxMb: { zh: '主库大小上限 MB', en: 'Main store max MB' },
+    archiveMaxMb: { zh: '归档总大小上限 MB', en: 'Archive max MB' },
+    historySaveBtn: { zh: '保存并重启', en: 'Save & Restart' },
+    historySaveConfirm: {
+        zh: '修改历史保留策略会重启安全网关，是否继续？',
+        en: 'Changing retention settings will restart the security gateway. Continue?'
+    },
     securityTitle: { zh: '安全拦截策略', en: 'Security Interception Policy' },
     securityLevel: { zh: '拦截程度', en: 'Interception Level' },
     securityLevelLow: { zh: '低 — 仅弹窗提醒，不拦截', en: 'Low — Warning only, no interception' },
@@ -1468,6 +1481,25 @@ function configHTML(): string {
             <div style="font-size: var(--fs-md);color:var(--ag-text-secondary);margin-top:4px;line-height:1.4;">${tr('multiSessionDesc')}</div>
         </div>
         <button id="ag-multisession-toggle" class="ag-toggle" role="switch" aria-checked="false"><span class="ag-toggle-knob"></span></button>
+    </div>
+</div>
+
+<div class="ag-card">
+    <h3 class="ag-section-title" style="margin-top:0;">${tr('historyRetentionTitle')}</h3>
+    <div style="font-size: var(--fs-md);color:var(--ag-text-secondary);line-height:1.4;margin-bottom:12px;">${tr('historyRetentionDesc')}</div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;">
+        <label style="font-size:var(--fs-md);color:var(--ag-text-secondary);">${tr('historyMaxRecords')}
+            <input id="ag-history-max-records" class="ag-input" type="number" min="1000" max="1000000" step="1000" style="margin-top:4px;width:100%;">
+        </label>
+        <label style="font-size:var(--fs-md);color:var(--ag-text-secondary);">${tr('historyMaxMb')}
+            <input id="ag-history-max-mb" class="ag-input" type="number" min="64" max="4096" step="64" style="margin-top:4px;width:100%;">
+        </label>
+        <label style="font-size:var(--fs-md);color:var(--ag-text-secondary);">${tr('archiveMaxMb')}
+            <input id="ag-archive-max-mb" class="ag-input" type="number" min="64" max="4096" step="64" style="margin-top:4px;width:100%;">
+        </label>
+    </div>
+    <div style="margin-top:12px;text-align:right;">
+        <button id="ag-history-save" class="ag-btn ag-btn-primary ag-btn-sm">${tr('historySaveBtn')}</button>
     </div>
 </div>
 
@@ -3353,6 +3385,44 @@ class AgentGateEntryWidget extends HTMLElement {
             });
         }
 
+        // 历史保留策略：条数 / 主库 MB / 归档 MB
+        const hrRecords = this.shadow.querySelector('#ag-history-max-records') as HTMLInputElement;
+        const hrMb = this.shadow.querySelector('#ag-history-max-mb') as HTMLInputElement;
+        const hrArchive = this.shadow.querySelector('#ag-archive-max-mb') as HTMLInputElement;
+        const hrSave = this.shadow.querySelector('#ag-history-save') as HTMLButtonElement;
+        const _loadHistoryRetention = async () => {
+            try {
+                const cfg = await (window as any).applicationAPI?.callMainWorld('getHistoryRetention');
+                if (hrRecords) hrRecords.value = String(cfg?.maxRecords ?? 100000);
+                if (hrMb) hrMb.value = String(cfg?.maxMb ?? 512);
+                if (hrArchive) hrArchive.value = String(cfg?.archiveMaxMb ?? 512);
+            } catch {}
+        };
+        await _loadHistoryRetention();
+        if (hrSave) {
+            hrSave.addEventListener('click', async () => {
+                const maxRecords = Math.max(1000, Math.min(1000000, Number(hrRecords?.value) || 100000));
+                const maxMb = Math.max(64, Math.min(4096, Number(hrMb?.value) || 512));
+                const archiveMaxMb = Math.max(64, Math.min(4096, Number(hrArchive?.value) || 512));
+                const ok = await showConfirmModal({
+                    icon: 'fa-database',
+                    title: tr('historyRetentionTitle'),
+                    message: tr('historySaveConfirm'),
+                    confirmText: tr('historySaveBtn'),
+                    cancelText: tr('cancel'),
+                    variant: 'info'
+                });
+                if (!ok) return;
+                try {
+                    (window as any).applicationAPI?.callMainWorld('setHistoryRetention', {
+                        maxRecords,
+                        maxMb,
+                        archiveMaxMb
+                    });
+                } catch {}
+            });
+        }
+
         // 恶意技能检测 toggle（初始化从后端读真实状态，避免硬编码默认）
         const ms2 = this.shadow.querySelector('#ag-malskill-toggle') as HTMLElement;
         if (ms2) {
@@ -3472,6 +3542,8 @@ class AgentGateEntryWidget extends HTMLElement {
                     if (ms2) _tog(ms2, agCfg.maliciousSkillDetection === true);
                     // 同步多 session 分析开关
                     if (msess) _tog(msess, agCfg.multiSessionAnalysis === true);
+                    // 同步历史保留策略
+                    void _loadHistoryRetention();
                 });
                 // 存储 unsub 以便 disconnectedCallback 时清理
                 this._settingUnsub = unsub;

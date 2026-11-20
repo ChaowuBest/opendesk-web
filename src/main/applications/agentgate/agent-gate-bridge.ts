@@ -825,6 +825,17 @@ class AgentGateBridge {
                     if (appCfg.customRules && Array.isArray(appCfg.customRules)) {
                         extraEnv['AGENT_MOSS_CUSTOM_RULES'] = JSON.stringify(appCfg.customRules);
                     }
+                    // 历史保留策略（AgentGate 原始账本 + AgentMoss 派生缓存）
+                    const maxRecords = Number(appCfg.historyMaxRecords) || 100000;
+                    const maxMb = Number(appCfg.historyMaxMb) || 512;
+                    const archiveMb = Number(appCfg.archiveMaxMb) || 512;
+                    extraEnv['AGENT_GATE_ARCHIVE_THRESHOLD'] = String(maxRecords);
+                    extraEnv['AGENT_GATE_ARCHIVE_KEEP'] = String(Math.max(1, Math.floor(maxRecords / 2)));
+                    extraEnv['AGENT_GATE_ARCHIVE_THRESHOLD_MB'] = String(maxMb);
+                    extraEnv['AGENT_GATE_ARCHIVE_KEEP_MB'] = String(Math.max(1, Math.floor(maxMb / 2)));
+                    extraEnv['AGENT_GATE_ARCHIVE_MAX_MB'] = String(archiveMb);
+                    extraEnv['AGENT_MOSS_CHAIN_MAX_NODES'] = String(maxRecords);
+                    extraEnv['AGENT_MOSS_CHAIN_RETAIN_NODES'] = String(Math.max(1, Math.floor(maxRecords / 2)));
                     // 存储类型：sqlite 时传 --db-path，json 时传环境变量
                     // 未配置时：鸿蒙默认 json，其他默认 sqlite
                     const storageType =
@@ -885,10 +896,9 @@ class AgentGateBridge {
                       // --db-path 已在上方的 gateArgs 中添加
                       // 多 session 分析开关：agent-gate 据此组装跨会话 session_history
                       // 并控制 stateful_incremental 注入（见 AgentGate ts/src/shared/normalizer.ts）。
-                      // 关闭时不传（缺省单 session），开启时设 1。
-                      if (appCfg?.multiSessionAnalysis === true) {
-                          gateEnv['AGENT_GATE_MULTI_SESSION'] = '1';
-                      }
+                      // 必须显式传 0/1：AgentGate 的缺省值是「开启」，不传 0 会导致
+                      // OpenDesk 设置页关闭后实际仍在分析（2026-11 修复）。
+                      gateEnv['AGENT_GATE_MULTI_SESSION'] = appCfg?.multiSessionAnalysis === true ? '1' : '0';
                       logger.info(
                           `[AgentGateBridge] Storage: ${storageType}, data dir: ${gateEnv['AGENT_GATE_DATA_DIR'] || '(sqlite default)'}, multiSession: ${appCfg?.multiSessionAnalysis === true ? 'on' : 'off'}`
                       );

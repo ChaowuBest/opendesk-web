@@ -91,7 +91,26 @@ class AgentGateApplication extends BaseApplication {
                 .default(false)
                 .describe(
                     '多 session 分析：让 AgentMoss 跨会话组合 AgentGate 存储的历史动作，检测跨会话组合攻击链（纯规则分析，无 LLM 调用）'
-                )
+                ),
+            historyMaxRecords: z
+                .number()
+                .int()
+                .min(1000)
+                .max(1000000)
+                .default(100000)
+                .describe('组合分析历史最多保留多少条，超过后自动归档最旧记录'),
+            historyMaxMb: z
+                .number()
+                .min(64)
+                .max(4096)
+                .default(512)
+                .describe('组合分析主库最大 MB，超过后自动归档最旧记录'),
+            archiveMaxMb: z
+                .number()
+                .min(64)
+                .max(4096)
+                .default(512)
+                .describe('归档文件总大小上限 MB，超过后删除最老的归档')
         });
     }
 
@@ -213,6 +232,26 @@ class AgentGateApplication extends BaseApplication {
     /** 设置多 session 分析开关（触发 bridge updateConfig 重启子进程生效） */
     setMultiSessionAnalysis(enabled: boolean): void {
         this._updateAppConfig({ multiSessionAnalysis: enabled });
+        this._syncBridgeState();
+    }
+
+    /** 获取组合分析历史保留策略 */
+    getHistoryRetention(): { maxRecords: number; maxMb: number; archiveMaxMb: number } {
+        const cfg = this.getConfig() as any;
+        return {
+            maxRecords: Number(cfg?.historyMaxRecords) || 100000,
+            maxMb: Number(cfg?.historyMaxMb) || 512,
+            archiveMaxMb: Number(cfg?.archiveMaxMb) || 512
+        };
+    }
+
+    /** 设置组合分析历史保留策略（触发 bridge 重启子进程生效） */
+    setHistoryRetention(patch: { maxRecords?: number; maxMb?: number; archiveMaxMb?: number }): void {
+        this._updateAppConfig({
+            ...(patch.maxRecords !== undefined ? { historyMaxRecords: patch.maxRecords } : {}),
+            ...(patch.maxMb !== undefined ? { historyMaxMb: patch.maxMb } : {}),
+            ...(patch.archiveMaxMb !== undefined ? { archiveMaxMb: patch.archiveMaxMb } : {})
+        });
         this._syncBridgeState();
     }
 
