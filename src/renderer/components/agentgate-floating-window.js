@@ -913,6 +913,7 @@ class AgentGateFloatingWindow extends HTMLElement {
                 this._allowCount = counts.allowCount || 0;
             }
             const oldCount = this._prevEventCount;
+            const prevEvents = this._events;
 
             // Detect newly arrived event IDs for highlight
             // Compare current events with the new ones to find IDs not seen before
@@ -931,7 +932,15 @@ class AgentGateFloatingWindow extends HTMLElement {
             this._prevEventCount = newEvents.length;
             this._events = newEvents;
             this._loading = false;
-            this._renderRecords();
+            // 增量更新（2026-11）：旧实现每次推送都 _renderRecords() 全量重建 DOM。
+            // events-cache 每 2 秒推一次、不论数据变没变 —— 鼠标 hover 所在的行被
+            // 反复销毁重建，hover 背景每 2~3 秒闪白一下（用户实拍）；滚动位置也会
+            // 归零。现在：数据没变 → 只更新头部计数；仅顶部追加了新记录 → 只插入
+            // 新行并裁掉尾部；其余情况（顺序变化/记录被改）才退回全量重建。
+            const handledIncremental = this._applyEventsIncremental(prevEvents, newEvents);
+            if (!handledIncremental) {
+                this._renderRecords();
+            }
             this._updateHeader();
 
             // Auto-expand when total count increases (new event arrived on server)
@@ -1548,9 +1557,12 @@ class AgentGateFloatingWindow extends HTMLElement {
         if (this._gateActionUntil && Date.now() < this._gateActionUntil) return;
         this._isAutoExpanded = false;
         this._autoExpandTimer = null;
-        // Clear new-event highlights
+        // Clear new-event highlights —— 只摘掉行上的 is-new 类，不再全量重建列表
+        // （旧实现在这里 _renderRecords()，用户 hover 中的行被销毁重建，闪白）。
         this._newEventIds.clear();
-        this._renderRecords();
+        this._recordsEl?.querySelectorAll('.floating-record.is-new').forEach((el) => {
+            el.classList.remove('is-new');
+        });
         // Only remove the class if user is NOT hovering
         const isHovering = this._container.matches(':hover');
         if (!isHovering) {
@@ -1635,50 +1647,7 @@ class AgentGateFloatingWindow extends HTMLElement {
 
         this._recordsEl.innerHTML = '';
         for (const event of this._events) {
-            const recordEl = this.createElement('div');
-            const isNew = this._newEventIds.has(event.id);
-            recordEl.className = isNew ? 'floating-record is-new' : 'floating-record';
-            recordEl.addEventListener('click', () => this._navigateToDashboard(event.id));
-
-            // Main row: operation type + risk level
-            const mainDiv = this.createElement('div');
-            mainDiv.className = 'record-main';
-
-            const operationSpan = this.createElement('span');
-            operationSpan.textContent = this._getOperationText(event);
-
-            const riskBadge = this.createElement('span');
-            riskBadge.className = `risk-badge risk-badge--${event.risk_level || 'low'}`;
-            riskBadge.textContent = this._getRiskText(event.risk_level);
-
-            mainDiv.appendChild(operationSpan);
-            mainDiv.appendChild(riskBadge);
-
-            // Detail row: command preview
-            const detailDiv = this.createElement('div');
-            detailDiv.className = 'record-detail';
-            detailDiv.textContent = this._getDetailText(event);
-
-            // Meta row: time + decision
-            const metaDiv = this.createElement('div');
-            metaDiv.className = 'record-meta';
-
-            const timeSpan = this.createElement('span');
-            timeSpan.textContent = this._formatTime(event.called_at);
-
-            const decisionBadge = this.createElement('span');
-            decisionBadge.className = `decision-badge decision-badge--${event.decision}`;
-            decisionBadge.textContent =
-                event.decision === 'Allow' ? t('floatingWindowAllowed') : t('floatingWindowBlocked');
-
-            metaDiv.appendChild(timeSpan);
-            metaDiv.appendChild(decisionBadge);
-
-            recordEl.appendChild(mainDiv);
-            recordEl.appendChild(detailDiv);
-            recordEl.appendChild(metaDiv);
-
-            this._recordsEl.appendChild(recordEl);
+            this._recordsEl.appendChild(this._createRecordEl(event));
         }
 
         // "查看更多..." footer link
@@ -1687,6 +1656,125 @@ class AgentGateFloatingWindow extends HTMLElement {
         viewMoreEl.textContent = t('floatingWindowViewMore');
         viewMoreEl.addEventListener('click', () => this._navigateToDashboard());
         this._recordsEl.appendChild(viewMoreEl);
+    }
+
+    /** 构造单条记录行（全量重建与增量插入共用同一份 DOM 结构）。 */
+    _createRecordEl(event) {
+        const recordEl = this.createElement('div');
+        const isNew = this._newEventIds.has(event.id);
+        recordEl.className = isNew ? 'floating-record is-new' : 'floating-record';
+        recordEl.addEventListener('click', () => this._navigateToDashboard(event.id));
+
+        // Main row: operation type + risk level
+        const mainDiv = this.createElement('div');
+        mainDiv.className = 'record-main';
+
+        const operationSpan = this.createElement('span');
+        operationSpan.textContent = this._getOperationText(event);
+
+        const riskBadge = this.createElement('span');
+        riskBadge.className = `risk-badge risk-badge--${event.risk_level || 'low'}`;
+        riskBadge.textContent = this._getRiskText(event.risk_level);
+
+        mainDiv.appendChild(operationSpan);
+        mainDiv.appendChild(riskBadge);
+
+        // Detail row: command preview
+        const detailDiv = this.createElement('div');
+        detailDiv.className = 'record-detail';
+        detailDiv.textContent = this._getDetailText(event);
+
+        // Meta row: time + decision
+        const metaDiv = this.createElement('div');
+        metaDiv.className = 'record-meta';
+
+        const timeSpan = this.createElement('span');
+        timeSpan.textContent = this._formatTime(event.called_at);
+
+        const decisionBadge = this.createElement('span');
+        decisionBadge.className = `decision-badge decision-badge--${event.decision}`;
+        decisionBadge.textContent =
+            event.decision === 'Allow' ? t('floatingWindowAllowed') : t('floatingWindowBlocked');
+
+        metaDiv.appendChild(timeSpan);
+        metaDiv.appendChild(decisionBadge);
+
+        recordEl.appendChild(mainDiv);
+        recordEl.appendChild(detailDiv);
+        recordEl.appendChild(metaDiv);
+        return recordEl;
+    }
+
+    /** 两条事件在展示层面是否等价（用于判断是否需要重渲染）。 */
+    _eventEquals(a, b) {
+        return (
+            a.id === b.id &&
+            a.decision === b.decision &&
+            a.risk_level === b.risk_level &&
+            a.command === b.command &&
+            a.action_detail === b.action_detail &&
+            a.reason === b.reason &&
+            a.called_at === b.called_at
+        );
+    }
+
+    /**
+     * 增量应用事件更新（2026-11，悬浮窗 hover 闪白修复）。
+     *
+     * events-cache 每 2 秒推一次事件列表，旧实现无条件全量重建 DOM —— 鼠标
+     * hover 的行被反复销毁重建，背景每 2~3 秒闪白一下，且滚动位置归零。
+     *
+     * 这里只处理两种最常见的形态（不满足则退回全量重建，保证正确性）：
+     *   1) 数据没变 → 什么都不做（只由调用方更新头部计数）；
+     *   2) 顶部新增了 k 条、旧记录序列原样后移 → 只插入 k 行、裁掉尾部超量行。
+     *
+     * @returns {boolean} true = 已处理，无需再全量重渲染
+     */
+    _applyEventsIncremental(prevEvents, newEvents) {
+        if (!this._recordsEl || this._gateEnabled === false) return false;
+        // 空态/加载态由 _renderRecords 处理（recordsEl 里不是记录行）
+        if (prevEvents.length === 0 && newEvents.length === 0) return false;
+
+        // 空态占位（暂无记录/加载中）还在 DOM 里 → 必须全量重建清掉它。
+        // 鸿蒙实测（2026-11）：服务启动慢时先渲染了「暂无记录」占位，首批事件
+        // 到达后旧逻辑走「顶部新增」分支，把记录行 append 在占位 div 后面
+        // → 界面变成「顶部暂无记录 + 下面一排真实记录」的错乱状态
+        // （WSL 启动快、首次 getRecentEvents 就有数据，走不到这条路径）。
+        if (this._recordsEl.querySelector('.floating-empty')) return false;
+
+        const rows = this._recordsEl.querySelectorAll('.floating-record');
+        // DOM 行数与缓存不一致（例如 gate 刚开启、处于空态）→ 走全量重建
+        if (rows.length !== prevEvents.length) return false;
+
+        // 形态 1：完全没变
+        if (prevEvents.length === newEvents.length) {
+            for (let i = 0; i < newEvents.length; i++) {
+                if (!this._eventEquals(prevEvents[i], newEvents[i])) return false;
+            }
+            return true;
+        }
+
+        // 形态 2：顶部新增（newEvents = [新 k 条, ...旧序列原样]）
+        const k = newEvents.length - prevEvents.length;
+        if (k <= 0) return false;
+        for (let i = 0; i < prevEvents.length; i++) {
+            if (!this._eventEquals(prevEvents[i], newEvents[k + i])) return false;
+        }
+
+        const anchor = rows.length > 0 ? rows[0] : this._recordsEl.querySelector('.floating-view-more');
+        const frag = document.createDocumentFragment();
+        for (let i = 0; i < k; i++) {
+            frag.appendChild(this._createRecordEl(newEvents[i]));
+        }
+        this._recordsEl.insertBefore(frag, anchor);
+
+        // 保持最多 50 行（与 events-cache 的 limit 一致），不然列表会越积越长
+        const MAX_ROWS = 50;
+        const allRows = this._recordsEl.querySelectorAll('.floating-record');
+        for (let i = MAX_ROWS; i < allRows.length; i++) {
+            allRows[i].remove();
+        }
+        return true;
     }
 
     // Use shadowRoot's createElement to ensure elements are in the shadow DOM context

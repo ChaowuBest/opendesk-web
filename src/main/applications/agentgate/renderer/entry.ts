@@ -1745,6 +1745,9 @@ class AgentGateEntryWidget extends HTMLElement {
     _refreshFn: (() => Promise<void>) | null = null;
     _refreshTimer: ReturnType<typeof setInterval> | null = null;
     _refreshRunning = false;
+    /** 刷新期间收到的再次刷新请求（不丢弃，本轮结束后立即补跑）。
+     *  浮窗点记录会主动 _refreshFn() 来消费高亮 id；旧实现撞上「刷新中」直接
+     *  return 丢弃 → 高亮要等下一轮 10 秒定时器才生效（鸿蒙上用户感知 3-4 秒）。 */
     _settingUnsub: (() => void) | null = null;
     _selectedIds: Set<number> = new Set();
     _deleting = false;
@@ -2161,8 +2164,14 @@ class AgentGateEntryWidget extends HTMLElement {
 
                 // Stats refresh
                 const refresh = async () => {
-                    // Prevent concurrent refresh (postMessage + setInterval could overlap)
-                    if (this._refreshRunning) return;
+                    // 并发保护：postMessage（点击高亮）与 10 秒定时器可能重叠。
+                    // 但不能像旧实现那样直接丢弃 —— 高亮 id 只在 refresh 内被消费，
+                    // 丢弃一次就要等下一轮 10 秒（用户感知 3-4 秒才跳转）。
+                    // 改为挂起标记，本轮结束后立即补跑一次。
+                    if (this._refreshRunning) {
+                        refreshPagePending = true;
+                        return;
+                    }
                     this._refreshRunning = true;
                     this._refreshFn = refresh;
                     try {
@@ -2467,6 +2476,8 @@ class AgentGateEntryWidget extends HTMLElement {
                         } catch {}
                     } catch {}
                     this._refreshRunning = false;
+                    // 刷新期间收到过请求（例如点击高亮/分页）：立即补跑，不再干等 10 秒定时器。
+                    // pager?.isConnected：页面已销毁（切走 dashboard）时不补跑。
                     if (refreshPagePending && pager?.isConnected) {
                         refreshPagePending = false;
                         void refresh();
