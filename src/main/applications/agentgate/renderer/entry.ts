@@ -20,6 +20,26 @@ import { showConfirmModal } from '../../../../renderer/components/confirmModal';
 // 优先级：AGENT_GATE_URL 环境变量 > bridge 动态端口 > 兜底 9100
 const FALLBACK_BASE_URL = 'http://127.0.0.1:9100';
 
+/**
+ * 实时状态表格的**默认列宽**（列索引 → 像素，与 CSS nth-child 规则保持一致）。
+ * 「重置列宽」直接按这份数据设置内联宽度——不依赖 CSS 兜底，
+ * 避免清空存储后因样式层级差异出现列宽错乱。
+ * 索引：1 复选框 / 2 时间 / 3 智能体 / 4 会话 / 5 工具 / 6 命令 /
+ *       7 决策 / 8 风险 / 9 延迟 / 10 原因 / 11 操作
+ */
+const DEFAULT_CALLS_COL_WIDTHS: Record<string, number> = {
+    '2': 123,
+    '3': 94,
+    '4': 162,
+    '5': 178,
+    '6': 425,
+    '7': 76,
+    '8': 70,
+    '9': 81,
+    '10': 402,
+    '11': 117
+};
+
 /** 缓存最近一次从 bridge 拿到的端口，供同步代码路径（如 _loadDash）使用 */
 let _cachedGatePort: number | null = null;
 /** 缓存 Bearer token（AgentGate 0.8.0 / AgentMoss 0.16.14 起默认开鉴权） */
@@ -173,8 +193,8 @@ const T: Record<string, { zh: string; en: string }> = {
         en: 'Please ensure the security analysis engine service (AgentMoss HTTP) is running'
     },
     consoleRetry: { zh: '重新加载', en: 'Reload' },
-    sectionMoss: { zh: 'MOSS安全防护引擎', en: 'MOSS Security Protection Engine' },
-    masterSwitch: { zh: 'MOSS防护总开关', en: 'MOSS Protection Master Switch' },
+    sectionMoss: { zh: '安全防护引擎', en: 'Security Protection Engine' },
+    masterSwitch: { zh: '安全防护总开关', en: 'Protection Master Switch' },
     masterSwitchDesc: {
         zh: '关闭后所有安全审查能力停止工作，即使试验性功能已开启',
         en: 'When disabled, all security inspection capabilities stop working, even if experimental features are enabled'
@@ -228,12 +248,27 @@ const T: Record<string, { zh: string; en: string }> = {
     multiSessionDisableConfirmBtn: { zh: '关闭并重启', en: 'Disable & Restart' },
     historyRetentionTitle: { zh: '历史保留策略', en: 'History Retention' },
     historyRetentionDesc: {
-        zh: '原始历史保存在 AgentGate。超过上限后自动把最旧记录归档并清理，实时组合分析只看保留窗口；归档按总大小滚动删除，不需要手工 reset。',
-        en: 'Raw history is stored by AgentGate. When limits are exceeded, the oldest records are archived and pruned automatically; realtime combo analysis only uses the retained window. Archives roll over by total size — no manual reset.'
+        zh: '原始历史保存在 AgentGate。开启归档后，超过条数上限会自动把最旧记录归档并清理，实时组合分析只看保留窗口；归档目录超过大小上限时滚动删除最老文件，不需要手工 reset。',
+        en: 'Raw history is stored by AgentGate. With archiving on, the oldest records are archived and pruned once the record limit is exceeded; realtime combo analysis only uses the retained window. Archives roll over by total size — no manual reset.'
     },
-    historyMaxRecords: { zh: '最多保留记录数', en: 'Max retained records' },
-    historyMaxMb: { zh: '主库大小上限 MB', en: 'Main store max MB' },
-    archiveMaxMb: { zh: '归档总大小上限 MB', en: 'Archive max MB' },
+    historyArchiveEnable: { zh: '启用历史归档', en: 'Enable history archiving' },
+    historyArchiveDesc: {
+        zh: '关闭后历史全部保留、不做归档清理；开启后可设置何时开始归档、何时删除最旧的归档。',
+        en: 'When off, all history is kept and never archived. When on, you can set when archiving starts and when the oldest archives are deleted.'
+    },
+    historyMaxRecords: { zh: '超过多少条开始归档', en: 'Start archiving after N records' },
+    archiveMaxMb: { zh: '归档超过多少 MB 删除最旧', en: 'Delete oldest archives above N MB' },
+    historyDbPath: { zh: '记录文件', en: 'Record file' },
+    historyArchiveDir: { zh: '归档目录', en: 'Archive directory' },
+    historyStatsLabel: { zh: '当前使用', en: 'Current usage' },
+    historyStatsRecords: { zh: '条记录', en: 'records' },
+    historyStatsMain: { zh: '主库', en: 'Main store' },
+    historyStatsArchive: { zh: '归档', en: 'Archives' },
+    historyStatsFiles: { zh: '个', en: 'files' },
+    historyStatsUnavailable: {
+        zh: '当前使用：暂不可用（服务未启动）',
+        en: 'Current usage: unavailable (service not running)'
+    },
     historySaveBtn: { zh: '保存并重启', en: 'Save & Restart' },
     historySaveConfirm: {
         zh: '修改历史保留策略会重启安全网关，是否继续？',
@@ -262,8 +297,8 @@ const T: Record<string, { zh: string; en: string }> = {
     confirm: { zh: '确认', en: 'Confirm' },
     cancel: { zh: '取消', en: 'Cancel' },
     sectionGate: { zh: '数据网关服务', en: 'Data Gateway Service' },
-    labelMoss: { zh: '安全分析引擎', en: 'Analysis Engine' },
-    labelGate: { zh: '安全网关服务', en: 'Gateway Service' },
+    labelMoss: { zh: '安全分析引擎（AgentMoss）', en: 'Analysis Engine (AgentMoss)' },
+    labelGate: { zh: '安全网关服务（AgentGate）', en: 'Gateway Service (AgentGate)' },
     storageTitle: { zh: '数据存储', en: 'Data Storage' },
     storageSqlite: { zh: 'SQLite 数据库', en: 'SQLite Database' },
     storageJson: { zh: 'JSON 文件', en: 'JSON Files' },
@@ -291,13 +326,19 @@ const T: Record<string, { zh: string; en: string }> = {
     statusStartFailed: { zh: '安全网关启动失败', en: 'Security Gateway Failed to Start' },
     dashboardLoading: { zh: '加载中...', en: 'Loading...' },
     dashboardLoadFailed: { zh: '实时状态加载失败', en: 'Dashboard failed to load' },
-    dashboardUnreachable: { zh: '安全网关服务未连接', en: 'Security gateway service unreachable' },
-    masterSwitchOff: { zh: 'MOSS防护总开关已关闭', en: 'MOSS Protection Master Switch Off' },
+    dashboardUnreachable: {
+        zh: '安全防护服务（AgentGate）未连接',
+        en: 'Security protection service (AgentGate) unreachable'
+    },
+    masterSwitchOff: { zh: '安全防护总开关已关闭', en: 'Protection Master Switch Off' },
     masterSwitchOffHint: {
         zh: '请打开总开关以启用安全监控',
         en: 'Enable the master switch to activate security monitoring'
     },
-    connecting: { zh: '正在连接安全网关服务...', en: 'Connecting to security gateway...' },
+    connecting: {
+        zh: '正在连接安全防护服务（AgentGate）...',
+        en: 'Connecting to security protection service (AgentGate)...'
+    },
     floatingWindowTitle: { zh: '安全网关浮窗', en: 'Security Gateway Floating Window' },
     floatingWindowSwitch: { zh: '显示浮窗', en: 'Show Floating Window' },
     floatingWindowSwitchDesc: {
@@ -331,6 +372,8 @@ const T: Record<string, { zh: string; en: string }> = {
     deleteSuccess: { zh: '已删除 {count} 条', en: 'Deleted {count} record(s)' },
     deleteFailed: { zh: '删除失败', en: 'Delete failed' },
     copyRecord: { zh: '复制记录', en: 'Copy Records' },
+    resetColWidths: { zh: '重置列宽', en: 'Reset Column Widths' },
+    resetColWidthsDone: { zh: '已恢复默认列宽', en: 'Column widths reset to default' },
     copySelected: { zh: '复制所选', en: 'Copy Selected' },
     copyCurrentPage: { zh: '复制当前页', en: 'Copy Current Page' },
     copyFormatTsv: { zh: 'TSV', en: 'TSV' },
@@ -543,10 +586,18 @@ const STYLE = `
 .ag-badge-allow { background: var(--ag-badge-allow-bg); color: var(--ag-green); }
 
 /* Status */
-.ag-status-row {
-    display: flex; align-items: center; font-size: var(--fs-base); color: var(--ag-text-secondary); padding: 4px 0;
+/* 状态行用 grid 共享列宽：左右两行的「标签 / 状态点 / 运行中 / 地址」各自上下对齐，
+   列宽按最长的标签自适应（中英文都不用写死像素） */
+.ag-status-grid {
+    display: grid;
+    grid-template-columns: max-content max-content max-content 1fr;
+    row-gap: 4px;
+    align-items: center;
+    font-size: var(--fs-base);
+    color: var(--ag-text-secondary);
 }
-.ag-status-label { width: 90px; flex-shrink: 0; }
+.ag-status-row { display: contents; }
+.ag-status-label { min-width: 90px; flex-shrink: 0; white-space: nowrap; }
 .ag-status-dot {
     display: inline-block; width: 6px; height: 6px; border-radius: 50%;
     margin-right: 6px;
@@ -895,6 +946,11 @@ const DASH_LIGHT = `
     display: inline-flex; align-items: center; gap: 8px;
 }
 .ag-dash-panel .ag-tab-actions .ag-tab-action { margin-left: 0; }
+/* 「复制记录」入口（与删除记录挨着）保留显示 —— OpenDesk 自己的多选复制入口。 */
+/* AgentGate 0.9.19 dashboard **自带**的复制入口（#enter-copy 文本即 "Copy Records"）
+   与复制工具栏（#copy-bar）：OpenDesk 已有自己的多选复制工具栏，隐藏避免两个入口并存。 */
+.ag-dash-panel #enter-copy { display: none !important; }
+.ag-dash-panel #copy-bar { display: none !important; }
 /* 复制格式切换器（TSV/JSON segmented control）+ 工具栏内 delete/copy 按钮组 */
 .ag-dash-panel .ag-copy-fmt { display: inline-flex; border: 1px solid var(--ag-input-border); border-radius: 6px; overflow: hidden; }
 .ag-dash-panel .ag-fmt-btn { padding: 4px 12px; font-size: var(--fs-md); border: none; background: transparent; color: var(--ag-text-secondary); cursor: pointer; transition: all .15s; }
@@ -913,22 +969,38 @@ const DASH_LIGHT = `
 .ag-dash-panel .ag-th-check, .ag-dash-panel .ag-check-cell { width: 48px !important; min-width: 48px !important; text-align: center !important; }
 .ag-dash-panel .ag-row-check { cursor: pointer; }
 
-/* 列宽：table-layout:fixed，默认宽度足够显示典型内容，超宽可横向滚动 */
-.ag-dash-panel #calls-panel table { table-layout: fixed; min-width: 1740px; }
+/* 列宽：table-layout:fixed，默认宽度足够显示典型内容，超宽可横向滚动。
+   ⚠️ 列序以 **AgentGate 0.9.19** 的 dashboard 为准（共 11 列）：
+   复选框 | Time | Agent | Session | Tool | Command | Decision | Risk | Latency | Reason | Action
+   0.9.18 及以前是 10 列（无 Tool）。nth-child 必须随列序同步，否则
+   table-layout:fixed 下所有列宽度整体错位（表头与内容对不上）。 */
+/* ⚠️ 必须是 max-content 而不是 auto：table 的 width:auto 会**撑满容器**，
+   配合 table-layout:fixed 时拖宽一列会把其他列压缩回容器宽度（"总宽被锁死、
+   其他列跟着变"）；max-content 让表格宽度 = 列宽总和，超容器时横向滚动。 */
+.ag-dash-panel #calls-panel table { table-layout: fixed; width: max-content; min-width: 1676px; } /* 列宽总和：默认就比面板宽，横向滚动条常显 */
+/* 横向滚动条**常显**：WSLg/Electron 的 overlay 滚动条在不操作时隐藏，用户会以为
+   表格右侧被裁掉、够不到最右列（拖宽后尤其明显）。这里用自定义样式强制可见。 */
+.ag-dash-panel #calls-panel .table-wrap { overflow-x: auto; }
+.ag-dash-panel #calls-panel .table-wrap::-webkit-scrollbar { height: 10px; }
+.ag-dash-panel #calls-panel .table-wrap::-webkit-scrollbar-thumb { background: rgba(0,0,0,.28); border-radius: 5px; }
+.ag-dash-panel #calls-panel .table-wrap::-webkit-scrollbar-thumb:hover { background: rgba(0,0,0,.45); }
+.ag-dash-panel #calls-panel .table-wrap::-webkit-scrollbar-track { background: transparent; }
 .ag-dash-panel #calls-panel thead th { position: relative; overflow: visible; white-space: nowrap; }
 .ag-dash-panel #calls-panel td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* 默认列宽（据 db 实际内容：command avg93/p90 145、reason avg36/p90 66/max 227）：
-   勾选框36 / Time 130 / Agent 110 / Session 230 / Command 420 / Decision 76 / Risk 64 / Latency 74 / Reason 460 */
+   勾选框48 / Time 123 / Agent 94 / Session 162 / Tool 178 / Command 425 /
+   Decision 76 / Risk 70 / Latency 81 / Reason 402 / Action 117 */
 .ag-dash-panel #calls-panel thead th:nth-child(1), .ag-dash-panel #calls-panel td:nth-child(1) { width: 48px; }
-.ag-dash-panel #calls-panel thead th:nth-child(2), .ag-dash-panel #calls-panel td:nth-child(2) { width: 130px; }
-.ag-dash-panel #calls-panel thead th:nth-child(3), .ag-dash-panel #calls-panel td:nth-child(3) { width: 110px; }
-.ag-dash-panel #calls-panel thead th:nth-child(4), .ag-dash-panel #calls-panel td:nth-child(4) { width: 230px; }
-.ag-dash-panel #calls-panel thead th:nth-child(5), .ag-dash-panel #calls-panel td:nth-child(5) { width: 420px; }
-.ag-dash-panel #calls-panel thead th:nth-child(6), .ag-dash-panel #calls-panel td:nth-child(6) { width: 76px; }
-.ag-dash-panel #calls-panel thead th:nth-child(7), .ag-dash-panel #calls-panel td:nth-child(7) { width: 64px; }
-.ag-dash-panel #calls-panel thead th:nth-child(8), .ag-dash-panel #calls-panel td:nth-child(8) { width: 74px; }
-.ag-dash-panel #calls-panel thead th:nth-child(9), .ag-dash-panel #calls-panel td:nth-child(9) { width: 460px; }
-.ag-dash-panel #calls-panel thead th:nth-child(10), .ag-dash-panel #calls-panel td:nth-child(10) { width: 110px; }
+.ag-dash-panel #calls-panel thead th:nth-child(2), .ag-dash-panel #calls-panel td:nth-child(2) { width: 123px; }
+.ag-dash-panel #calls-panel thead th:nth-child(3), .ag-dash-panel #calls-panel td:nth-child(3) { width: 94px; }
+.ag-dash-panel #calls-panel thead th:nth-child(4), .ag-dash-panel #calls-panel td:nth-child(4) { width: 162px; }
+.ag-dash-panel #calls-panel thead th:nth-child(5), .ag-dash-panel #calls-panel td:nth-child(5) { width: 178px; }
+.ag-dash-panel #calls-panel thead th:nth-child(6), .ag-dash-panel #calls-panel td:nth-child(6) { width: 425px; }
+.ag-dash-panel #calls-panel thead th:nth-child(7), .ag-dash-panel #calls-panel td:nth-child(7) { width: 76px; }
+.ag-dash-panel #calls-panel thead th:nth-child(8), .ag-dash-panel #calls-panel td:nth-child(8) { width: 70px; }
+.ag-dash-panel #calls-panel thead th:nth-child(9), .ag-dash-panel #calls-panel td:nth-child(9) { width: 81px; }
+.ag-dash-panel #calls-panel thead th:nth-child(10), .ag-dash-panel #calls-panel td:nth-child(10) { width: 402px; }
+.ag-dash-panel #calls-panel thead th:nth-child(11), .ag-dash-panel #calls-panel td:nth-child(11) { width: 117px; }
 /* 组合式攻击链：行内按钮 + 弹窗 + 性质表达式 + 图例 */
 .ag-dash-panel .ag-chain-btn { padding:2px 8px; border-radius:5px; border:1px solid var(--ag-accent); background:transparent; color:var(--ag-accent); font-size:11px; font-weight:600; cursor:pointer; white-space:nowrap; }
 .ag-dash-panel .ag-chain-btn:hover { background:var(--ag-accent); color:#fff; }
@@ -951,9 +1023,9 @@ const DASH_LIGHT = `
 .ag-dash-panel .ag-chain-graph { overflow:auto; padding:8px 0; border-top:1px solid var(--ag-divider,#E5E5EA); border-bottom:1px solid var(--ag-divider,#E5E5EA); }
 .ag-dash-panel .ag-chain-legend { margin-top:6px; font-size:10px; color:var(--ag-text-secondary); display:flex; gap:14px; flex-wrap:wrap; }
 .ag-dash-panel .ag-chain-reason { margin-top:10px; font-size:12px; color:var(--ag-text); line-height:1.5; word-break:break-word; }
-/* 拖拽手柄：始终可见的细线 + 7px 命中区，避免被表格 overflow:hidden 裁剪 */
+/* 拖拽手柄：始终可见的细线 + 14px 命中区（跨列边界两侧各 7px，更容易点中） */
 .ag-dash-panel .ag-col-resizer {
-    position: absolute; right: -3px; top: 0; bottom: 0; width: 7px;
+    position: absolute; right: -7px; top: 0; bottom: 0; width: 14px;
     cursor: col-resize; user-select: none; z-index: 5;
     background: transparent;
     /* 拖动手势交给 pointer 事件：默认 touch-action 下浏览器会把按住拖动判定为
@@ -961,7 +1033,7 @@ const DASH_LIGHT = `
     touch-action: none;
 }
 .ag-dash-panel .ag-col-resizer::after {
-    content: ''; position: absolute; left: 3px; top: 0; bottom: 0; width: 1px;
+    content: ''; position: absolute; left: 7px; top: 0; bottom: 0; width: 1px;
     background: var(--ag-divider);
 }
 .ag-dash-panel .ag-col-resizer:hover::after, .ag-dash-panel .ag-col-resizer.ag-dragging::after {
@@ -1248,6 +1320,11 @@ const DASH_DARK = `
     display: inline-flex; align-items: center; gap: 8px;
 }
 .ag-dash-panel .ag-tab-actions .ag-tab-action { margin-left: 0; }
+/* 「复制记录」入口（与删除记录挨着）保留显示 —— OpenDesk 自己的多选复制入口。 */
+/* AgentGate 0.9.19 dashboard **自带**的复制入口（#enter-copy 文本即 "Copy Records"）
+   与复制工具栏（#copy-bar）：OpenDesk 已有自己的多选复制工具栏，隐藏避免两个入口并存。 */
+.ag-dash-panel #enter-copy { display: none !important; }
+.ag-dash-panel #copy-bar { display: none !important; }
 /* 复制格式切换器（TSV/JSON segmented control）+ 工具栏内 delete/copy 按钮组 */
 .ag-dash-panel .ag-copy-fmt { display: inline-flex; border: 1px solid var(--ag-input-border); border-radius: 6px; overflow: hidden; }
 .ag-dash-panel .ag-fmt-btn { padding: 4px 12px; font-size: var(--fs-md); border: none; background: transparent; color: var(--ag-text-secondary); cursor: pointer; transition: all .15s; }
@@ -1266,22 +1343,38 @@ const DASH_DARK = `
 .ag-dash-panel .ag-th-check, .ag-dash-panel .ag-check-cell { width: 48px !important; min-width: 48px !important; text-align: center !important; }
 .ag-dash-panel .ag-row-check { cursor: pointer; }
 
-/* 列宽：table-layout:fixed，默认宽度足够显示典型内容，超宽可横向滚动 */
-.ag-dash-panel #calls-panel table { table-layout: fixed; min-width: 1740px; }
+/* 列宽：table-layout:fixed，默认宽度足够显示典型内容，超宽可横向滚动。
+   ⚠️ 列序以 **AgentGate 0.9.19** 的 dashboard 为准（共 11 列）：
+   复选框 | Time | Agent | Session | Tool | Command | Decision | Risk | Latency | Reason | Action
+   0.9.18 及以前是 10 列（无 Tool）。nth-child 必须随列序同步，否则
+   table-layout:fixed 下所有列宽度整体错位（表头与内容对不上）。 */
+/* ⚠️ 必须是 max-content 而不是 auto：table 的 width:auto 会**撑满容器**，
+   配合 table-layout:fixed 时拖宽一列会把其他列压缩回容器宽度（"总宽被锁死、
+   其他列跟着变"）；max-content 让表格宽度 = 列宽总和，超容器时横向滚动。 */
+.ag-dash-panel #calls-panel table { table-layout: fixed; width: max-content; min-width: 1676px; } /* 列宽总和：默认就比面板宽，横向滚动条常显 */
+/* 横向滚动条**常显**：WSLg/Electron 的 overlay 滚动条在不操作时隐藏，用户会以为
+   表格右侧被裁掉、够不到最右列（拖宽后尤其明显）。这里用自定义样式强制可见。 */
+.ag-dash-panel #calls-panel .table-wrap { overflow-x: auto; }
+.ag-dash-panel #calls-panel .table-wrap::-webkit-scrollbar { height: 10px; }
+.ag-dash-panel #calls-panel .table-wrap::-webkit-scrollbar-thumb { background: rgba(0,0,0,.28); border-radius: 5px; }
+.ag-dash-panel #calls-panel .table-wrap::-webkit-scrollbar-thumb:hover { background: rgba(0,0,0,.45); }
+.ag-dash-panel #calls-panel .table-wrap::-webkit-scrollbar-track { background: transparent; }
 .ag-dash-panel #calls-panel thead th { position: relative; overflow: visible; white-space: nowrap; }
 .ag-dash-panel #calls-panel td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* 默认列宽（据 db 实际内容：command avg93/p90 145、reason avg36/p90 66/max 227）：
-   勾选框36 / Time 130 / Agent 110 / Session 230 / Command 420 / Decision 76 / Risk 64 / Latency 74 / Reason 460 */
+   勾选框48 / Time 123 / Agent 94 / Session 162 / Tool 178 / Command 425 /
+   Decision 76 / Risk 70 / Latency 81 / Reason 402 / Action 117 */
 .ag-dash-panel #calls-panel thead th:nth-child(1), .ag-dash-panel #calls-panel td:nth-child(1) { width: 48px; }
-.ag-dash-panel #calls-panel thead th:nth-child(2), .ag-dash-panel #calls-panel td:nth-child(2) { width: 130px; }
-.ag-dash-panel #calls-panel thead th:nth-child(3), .ag-dash-panel #calls-panel td:nth-child(3) { width: 110px; }
-.ag-dash-panel #calls-panel thead th:nth-child(4), .ag-dash-panel #calls-panel td:nth-child(4) { width: 230px; }
-.ag-dash-panel #calls-panel thead th:nth-child(5), .ag-dash-panel #calls-panel td:nth-child(5) { width: 420px; }
-.ag-dash-panel #calls-panel thead th:nth-child(6), .ag-dash-panel #calls-panel td:nth-child(6) { width: 76px; }
-.ag-dash-panel #calls-panel thead th:nth-child(7), .ag-dash-panel #calls-panel td:nth-child(7) { width: 64px; }
-.ag-dash-panel #calls-panel thead th:nth-child(8), .ag-dash-panel #calls-panel td:nth-child(8) { width: 74px; }
-.ag-dash-panel #calls-panel thead th:nth-child(9), .ag-dash-panel #calls-panel td:nth-child(9) { width: 460px; }
-.ag-dash-panel #calls-panel thead th:nth-child(10), .ag-dash-panel #calls-panel td:nth-child(10) { width: 110px; }
+.ag-dash-panel #calls-panel thead th:nth-child(2), .ag-dash-panel #calls-panel td:nth-child(2) { width: 123px; }
+.ag-dash-panel #calls-panel thead th:nth-child(3), .ag-dash-panel #calls-panel td:nth-child(3) { width: 94px; }
+.ag-dash-panel #calls-panel thead th:nth-child(4), .ag-dash-panel #calls-panel td:nth-child(4) { width: 162px; }
+.ag-dash-panel #calls-panel thead th:nth-child(5), .ag-dash-panel #calls-panel td:nth-child(5) { width: 178px; }
+.ag-dash-panel #calls-panel thead th:nth-child(6), .ag-dash-panel #calls-panel td:nth-child(6) { width: 425px; }
+.ag-dash-panel #calls-panel thead th:nth-child(7), .ag-dash-panel #calls-panel td:nth-child(7) { width: 76px; }
+.ag-dash-panel #calls-panel thead th:nth-child(8), .ag-dash-panel #calls-panel td:nth-child(8) { width: 70px; }
+.ag-dash-panel #calls-panel thead th:nth-child(9), .ag-dash-panel #calls-panel td:nth-child(9) { width: 81px; }
+.ag-dash-panel #calls-panel thead th:nth-child(10), .ag-dash-panel #calls-panel td:nth-child(10) { width: 402px; }
+.ag-dash-panel #calls-panel thead th:nth-child(11), .ag-dash-panel #calls-panel td:nth-child(11) { width: 117px; }
 /* 组合式攻击链：行内按钮 + 弹窗 + 性质表达式 + 图例 */
 .ag-dash-panel .ag-chain-btn { padding:2px 8px; border-radius:5px; border:1px solid var(--ag-accent); background:transparent; color:var(--ag-accent); font-size:11px; font-weight:600; cursor:pointer; white-space:nowrap; }
 .ag-dash-panel .ag-chain-btn:hover { background:var(--ag-accent); color:#fff; }
@@ -1304,9 +1397,9 @@ const DASH_DARK = `
 .ag-dash-panel .ag-chain-graph { overflow:auto; padding:8px 0; border-top:1px solid var(--ag-divider,#E5E5EA); border-bottom:1px solid var(--ag-divider,#E5E5EA); }
 .ag-dash-panel .ag-chain-legend { margin-top:6px; font-size:10px; color:var(--ag-text-secondary); display:flex; gap:14px; flex-wrap:wrap; }
 .ag-dash-panel .ag-chain-reason { margin-top:10px; font-size:12px; color:var(--ag-text); line-height:1.5; word-break:break-word; }
-/* 拖拽手柄：始终可见的细线 + 7px 命中区，避免被表格 overflow:hidden 裁剪 */
+/* 拖拽手柄：始终可见的细线 + 14px 命中区（跨列边界两侧各 7px，更容易点中） */
 .ag-dash-panel .ag-col-resizer {
-    position: absolute; right: -3px; top: 0; bottom: 0; width: 7px;
+    position: absolute; right: -7px; top: 0; bottom: 0; width: 14px;
     cursor: col-resize; user-select: none; z-index: 5;
     background: transparent;
     /* 拖动手势交给 pointer 事件：默认 touch-action 下浏览器会把按住拖动判定为
@@ -1314,7 +1407,7 @@ const DASH_DARK = `
     touch-action: none;
 }
 .ag-dash-panel .ag-col-resizer::after {
-    content: ''; position: absolute; left: 3px; top: 0; bottom: 0; width: 1px;
+    content: ''; position: absolute; left: 7px; top: 0; bottom: 0; width: 1px;
     background: var(--ag-divider);
 }
 .ag-dash-panel .ag-col-resizer:hover::after, .ag-dash-panel .ag-col-resizer.ag-dragging::after {
@@ -1365,13 +1458,18 @@ function injectDashTheme(panel: HTMLElement): void {
 
 /** 根据当前 locale 替换 dashboard HTML 中的英文文本为中文 */
 function injectDashLocale(panel: HTMLElement): void {
-    if (!isZh()) return; // 英文时不需要替换（dashboard 默认就是英文）
+    // 标题中英文都覆盖（dashboard 自带英文 "AgentGate Dashboard"，与中文标题语义不匹配），
+    // 保留 live-dot 绿点
+    const h1 = panel.querySelector('.header h1') as HTMLElement | null;
+    if (h1) {
+        h1.innerHTML = `<span class="live-dot"></span>${isZh() ? '安全防护实时状态' : 'Security Protection Status'}`;
+    }
+    if (!isZh()) return; // 其余文本英文时不需要替换（dashboard 默认就是英文）
     const replace = (selector: string, text: string) => {
         const el = panel.querySelector(selector);
         if (el) el.textContent = text;
     };
-    // Header
-    replace('.header h1', 'MOSS防护实时信息');
+    // Header 已在函数开头统一处理（中英覆盖，保留绿点）
     // Stats card labels ( Agents / Sessions / Tool Calls / Allow / Deny / Avg Latency )
     const labels = panel.querySelectorAll('.card .label');
     const zhLabels = ['智能体', '会话', '工具调用', '放行', '拦截', '平均延迟'];
@@ -1384,31 +1482,35 @@ function injectDashLocale(panel: HTMLElement): void {
     tabs.forEach((t, i) => {
         if (zhTabs[i]) t.textContent = zhTabs[i];
     });
-    // Table headers
-    // 注意：0.9.2 起 calls 表格新增 Action 列（组合式攻击链），这里必须同步；
-    // 否则从该列开始后面 Agents/Timeline 的表头会整体错位（Action 被标成"智能体类型"）。
-    const ths = panel.querySelectorAll('th');
-    const zhTh = [
+    // Table headers —— 按表分别本地化（不要用全局 th 索引！）
+    // AgentGate 的 dashboard 列结构随版本变化（0.9.19 的 Calls 表新增「复选框」和
+    // 「Tool」列，共 11 列）。全局索引会让一处列数变化把后面所有表整体串位。
+    const localizeTable = (table: Element | null | undefined, labels: string[]) => {
+        table?.querySelectorAll('thead th').forEach((th, i) => {
+            if (i < labels.length) th.textContent = labels[i];
+        });
+    };
+    // Calls 表（0.9.19）：复选框 | Time | Agent | Session | Tool | Command |
+    //                      Decision | Risk | Latency | Reason | Action
+    localizeTable(panel.querySelector('#recent-calls'), [
+        '',
         '时间',
         '智能体',
         '会话',
+        '工具',
         '命令',
         '决策',
         '风险',
         '延迟',
         '原因',
-        '操作',
-        '智能体类型',
-        '主机',
-        '会话数',
-        '调用数',
-        '时间',
-        '放行',
-        '拦截'
-    ];
-    ths.forEach((th, i) => {
-        if (zhTh[i]) th.textContent = zhTh[i];
-    });
+        '操作'
+    ]);
+    // Agents 表：Agent Type | Hostname | Sessions | Calls
+    localizeTable(panel.querySelector('#agents-panel table'), ['智能体类型', '主机', '会话数', '调用数']);
+    // Timeline 表：Time | Allow | Deny
+    localizeTable(panel.querySelector('#timeline-panel table'), ['时间', '放行', '拦截']);
+    // 注意：flow（会话流）表默认隐藏且不在 dashboard 页签内，未本地化；
+    // 若后续开放该视图，按同样方式单独加一条 localizeTable 即可。
 }
 
 // ── Templates ────────────────────────────────────────────────────────────────
@@ -1417,7 +1519,7 @@ function connectingHTML(): string {
     return `<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;background:var(--ag-bg);color:var(--ag-text-secondary);padding:40px;text-align:center;">
   <div style="font-size:48px;margin-bottom:16px;line-height:1;">🔗</div>
   <h2 style="font-size: var(--fs-xl);font-weight:600;color:var(--ag-text);margin:0 0 8px;">${tr('connecting')}</h2>
-  <p style="font-size: var(--fs-base);margin:0 0 24px;color:var(--ag-text-secondary);">${isZh() ? '请确认安全网关服务已启动（默认端口 9100）' : 'Please ensure the security gateway service is running (default port 9100)'}</p>
+  <p style="font-size: var(--fs-base);margin:0 0 24px;color:var(--ag-text-secondary);">${isZh() ? '请确认安全防护服务（AgentGate）已启动（默认端口 9100）；若未安装，请联系管理员' : 'Please ensure the security protection service (AgentGate) is running (default port 9100); contact your administrator if it is not installed'}</p>
   <div id="ag-bridge-error" style="display:none;max-width:400px;margin:0 0 16px;padding:10px 14px;background:var(--ag-danger-bg);border:1px solid var(--ag-danger-border);border-radius:8px;font-size: var(--fs-md);color:var(--ag-red);line-height:1.5;text-align:left;word-break:break-all;white-space:pre-wrap;"></div>
   <button id="ag-retry" style="padding:8px 20px;border-radius:10px;border:none;background:var(--ag-accent);color:#fff;font-size: var(--fs-lg);font-weight:600;cursor:pointer;">${isZh() ? '重新检测' : 'Retry'}</button>
 </div>`;
@@ -1486,17 +1588,25 @@ function configHTML(): string {
 
 <div class="ag-card">
     <h3 class="ag-section-title" style="margin-top:0;">${tr('historyRetentionTitle')}</h3>
-    <div style="font-size: var(--fs-md);color:var(--ag-text-secondary);line-height:1.4;margin-bottom:12px;">${tr('historyRetentionDesc')}</div>
-    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;">
+    <div class="ag-toggle-row">
+        <div>
+            <span class="ag-toggle-row-label">${tr('historyArchiveEnable')}</span>
+            <div style="font-size: var(--fs-md);color:var(--ag-text-secondary);margin-top:4px;line-height:1.4;">${tr('historyArchiveDesc')}</div>
+        </div>
+        <button id="ag-history-archive-toggle" class="ag-toggle" role="switch" aria-checked="true"><span class="ag-toggle-knob"></span></button>
+    </div>
+    <div id="ag-history-config" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-top:12px;">
         <label style="font-size:var(--fs-md);color:var(--ag-text-secondary);">${tr('historyMaxRecords')}
             <input id="ag-history-max-records" class="ag-input" type="number" min="1000" max="1000000" step="1000" style="margin-top:4px;width:100%;">
-        </label>
-        <label style="font-size:var(--fs-md);color:var(--ag-text-secondary);">${tr('historyMaxMb')}
-            <input id="ag-history-max-mb" class="ag-input" type="number" min="64" max="4096" step="64" style="margin-top:4px;width:100%;">
         </label>
         <label style="font-size:var(--fs-md);color:var(--ag-text-secondary);">${tr('archiveMaxMb')}
             <input id="ag-archive-max-mb" class="ag-input" type="number" min="64" max="4096" step="64" style="margin-top:4px;width:100%;">
         </label>
+    </div>
+    <div id="ag-history-stats" style="margin-top:10px;font-size:var(--fs-md);color:var(--ag-text-secondary);line-height:1.4;">—</div>
+    <div id="ag-history-paths" style="margin-top:6px;font-size:var(--fs-md);color:var(--ag-text-tertiary);line-height:1.5;word-break:break-all;">
+        <div>${tr('historyDbPath')}: <code id="ag-history-dbpath">-</code></div>
+        <div>${tr('historyArchiveDir')}: <code id="ag-history-archivedir">-</code></div>
     </div>
     <div style="margin-top:12px;text-align:right;">
         <button id="ag-history-save" class="ag-btn ag-btn-primary ag-btn-sm">${tr('historySaveBtn')}</button>
@@ -1613,10 +1723,13 @@ function configHTML(): string {
 
 <div class="ag-card">
     <h3 class="ag-section-title" style="margin-top:0;">${tr('statusTitle')}</h3>
-    <div class="ag-status-row"><span class="ag-status-label">${tr('labelMoss')}</span><span class="ag-status-dot ag-status-dot-stopped"></span><span id="ag-moss-st">${tr('statusChecking')}</span><span style="margin-left:8px;font-size: var(--fs-md);" id="ag-moss-addr"></span></div>
-    <div class="ag-status-row" style="margin-top:4px;"><span class="ag-status-label">${tr('labelGate')}</span><span class="ag-status-dot ag-status-dot-stopped"></span><span id="ag-gate-st">${tr('statusChecking')}</span><span style="margin-left:8px;font-size: var(--fs-md);" id="ag-gate-addr"></span></div>
+    <div class="ag-status-grid">
+        <div class="ag-status-row"><span class="ag-status-label">${tr('labelMoss')}</span><span class="ag-status-dot ag-status-dot-stopped"></span><span id="ag-moss-st">${tr('statusChecking')}</span><span style="margin-left:8px;font-size: var(--fs-md);" id="ag-moss-addr"></span></div>
+        <div class="ag-status-row"><span class="ag-status-label">${tr('labelGate')}</span><span class="ag-status-dot ag-status-dot-stopped"></span><span id="ag-gate-st">${tr('statusChecking')}</span><span style="margin-left:8px;font-size: var(--fs-md);" id="ag-gate-addr"></span></div>
+    </div>
     <div id="ag-bridge-error" style="display:none;margin-top:8px;padding:8px 12px;background:var(--ag-danger-bg);border:1px solid var(--ag-danger-border);border-radius:6px;font-size: var(--fs-md);color:var(--ag-red);line-height:1.5;word-break:break-all;white-space:pre-wrap;"></div>
-</div>`;
+</div>
+<div style="margin-top:16px;text-align:center;font-size:var(--fs-md);color:var(--ag-text-tertiary);">Powered by AgentMoss + AgentGate</div>`;
 }
 
 // ── Widget ───────────────────────────────────────────────────────────────────
@@ -1640,6 +1753,9 @@ class AgentGateEntryWidget extends HTMLElement {
     _copyFormat: 'tsv' | 'json' = 'tsv'; // 复制格式：TSV（可直粘表格）/ JSON（原始字段）
     _copying = false; // 复制进行中（禁用复制按钮，避免并发）
     _currentPageRows: any[] = []; // 当前页原始记录（复制时取数，不依赖 DOM 列宽）
+    /** 实时状态表格列宽缓存（列索引 → 像素）；与 _enableColumnResize 内的 saved 是同一引用，
+     *  「重置列宽」清空它即可让后续拖动/保存回到默认。 */
+    _callsColWidths: Record<string, number> = {};
 
     constructor() {
         super();
@@ -1661,11 +1777,17 @@ class AgentGateEntryWidget extends HTMLElement {
             if (dash) injectDashTheme(dash);
         }) as EventListener);
 
-        // Read highlightEventId from URL hash (when iframe is freshly opened)
+        // Read highlightEventId from the iframe URL —— settingpanel 创建 iframe 时
+        // 把它放进 query（application.html?applicationBundleName=agentgate&highlightEventId=xxx），
+        // entry 初始化时即可知道"要直接看实时状态"，避免先渲染配置页再切（闪烁）。
+        // 兼容旧路径的 hash 写法；query 优先。
         try {
-            const hash = window.location.hash;
-            const match = hash.match(/highlightEventId=([^&]+)/);
-            if (match) this._highlightEventId = decodeURIComponent(match[1]);
+            const fromQuery = new URLSearchParams(window.location.search).get('highlightEventId');
+            if (fromQuery) this._highlightEventId = fromQuery;
+            if (!this._highlightEventId) {
+                const match = window.location.hash.match(/highlightEventId=([^&]+)/);
+                if (match) this._highlightEventId = decodeURIComponent(match[1]);
+            }
         } catch {}
 
         // Listen for postMessage (when iframe is already cached)
@@ -1701,15 +1823,20 @@ class AgentGateEntryWidget extends HTMLElement {
         // 页签顺序：设置 → 实时状态 → 策略控制台。
         // 「设置」放最左并作为默认页：该页面已迁入设置面板的「安全中心」，
         // 用户从设置入口进来时先看到配置项，而不是实时状态表格。
+        //
+        // 例外：从浮窗「查看详情」跳转进来时（highlightEventId 已在 URL hash 或
+        // 早到的 postMessage 里），直接把「实时状态」设为默认页——否则会先渲染
+        // 配置页、等 800ms 补发消息后才切过去，用户能看到明显的二次跳转闪烁。
+        const wantDash = !!this._highlightEventId;
         this.root.innerHTML = `
             <div class="ag-tabs">
-                <div class="ag-tab active" data-tab="config">${tr('tabConfig')}</div>
-                <div class="ag-tab" data-tab="dashboard">${tr('tabDashboard')}</div>
+                <div class="ag-tab${wantDash ? '' : ' active'}" data-tab="config">${tr('tabConfig')}</div>
+                <div class="ag-tab${wantDash ? ' active' : ''}" data-tab="dashboard">${tr('tabDashboard')}</div>
                 <div class="ag-tab" data-tab="console">${tr('tabConsole')}</div>
             </div>
-            <div id="ag-dash" class="ag-panel hidden"></div>
+            <div id="ag-dash" class="ag-panel${wantDash ? '' : ' hidden'}"></div>
             <div id="ag-console" class="ag-panel hidden"></div>
-            <div id="ag-conf" class="ag-panel"></div>
+            <div id="ag-conf" class="ag-panel${wantDash ? ' hidden' : ''}"></div>
         `;
 
         // Tabs
@@ -1922,7 +2049,7 @@ class AgentGateEntryWidget extends HTMLElement {
             panel.innerHTML = `<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;background:var(--ag-bg);color:var(--ag-text-secondary);padding:40px;text-align:center;">
   <div style="font-size:48px;margin-bottom:16px;line-height:1;">⚠️</div>
   <h2 style="font-size: var(--fs-xl);font-weight:600;color:var(--ag-text);margin:0 0 8px;">${tr('dashboardUnreachable')}</h2>
-  <p style="font-size: var(--fs-base);margin:0 0 24px;color:var(--ag-text-secondary);">${isZh() ? '请确认安全网关服务已启动（默认端口 9100）' : 'Please ensure the security gateway service is running (default port 9100)'}</p>
+  <p style="font-size: var(--fs-base);margin:0 0 24px;color:var(--ag-text-secondary);">${isZh() ? '请确认安全防护服务（AgentGate）已启动（默认端口 9100）；若未安装，请联系管理员' : 'Please ensure the security protection service (AgentGate) is running (default port 9100); contact your administrator if it is not installed'}</p>
   <button id="ag-retry" style="padding:8px 20px;border-radius:10px;border:none;background:var(--ag-accent);color:#fff;font-size: var(--fs-lg);font-weight:600;cursor:pointer;">${isZh() ? '重新检测' : 'Retry'}</button>
 </div>`;
             const btn = this.shadow.querySelector('#ag-retry');
@@ -1950,7 +2077,7 @@ class AgentGateEntryWidget extends HTMLElement {
                 // 注入「删除记录」入口按钮 + 多选工具栏（默认隐藏，进入多选模式才显示）
                 this._injectCallsControls(panel);
                 // 列宽拖动 + 持久化（table-layout:fixed + 拖拽手柄 + localStorage）
-                this._enableColumnResize(panel);
+                void this._enableColumnResize(panel);
                 // 单元格内容溢出时悬停显示完整内容（事件委托，仅对溢出的 td 显示）
                 this._enableCellTooltip(panel);
 
@@ -2102,8 +2229,10 @@ class AgentGateEntryWidget extends HTMLElement {
                         if (newHlId) {
                             this._highlightedRowId = newHlId;
                             this._highlightEventId = null;
-                            // Find target in allArr and jump to its page
-                            const targetIdx = allArr.findIndex((x: any) => x.id === newHlId);
+                            // Find target in allArr and jump to its page.
+                            // id 类型陷阱：API 返回 number，浮窗经 DOM 属性/postMessage
+                            // 传过来的是 string —— 严格相等永远不命中（高亮失效根因）。
+                            const targetIdx = allArr.findIndex((x: any) => String(x.id) === String(newHlId));
                             if (targetIdx >= 0) {
                                 this._currentPage = Math.floor(targetIdx / this._pageSize) + 1;
                             } else {
@@ -2175,6 +2304,11 @@ class AgentGateEntryWidget extends HTMLElement {
                                 const tdSession = document.createElement('td');
                                 tdSession.textContent = x.session_id || '-';
                                 tr_cells.push(tdSession);
+                                // Tool —— AgentGate 0.9.19 的表头第 5 列（Time/Agent/Session 之后、Command 之前）。
+                                // 少这一格会让后面所有列整体左移一位（风险列显示延迟数据等）。
+                                const tdTool = document.createElement('td');
+                                tdTool.textContent = x.tool_name || '-';
+                                tr_cells.push(tdTool);
                                 // Command
                                 const tdCmd = document.createElement('td');
                                 const codeEl = document.createElement('code');
@@ -2237,7 +2371,11 @@ class AgentGateEntryWidget extends HTMLElement {
                                 const row = rows.children[i] as HTMLElement;
                                 if (row) {
                                     row.setAttribute('data-event-id', displayArr[i].id || '');
-                                    if (hlId && displayArr[i].id === hlId) row.classList.add('ag-highlight-row');
+                                    // id 可能是 number（API）而 hlId 是 string（DOM 属性
+                                    // / postMessage），统一转字符串再比较
+                                    if (hlId && String(displayArr[i].id) === String(hlId)) {
+                                        row.classList.add('ag-highlight-row');
+                                    }
                                 }
                             }
                             tbody.appendChild(rows);
@@ -2251,7 +2389,11 @@ class AgentGateEntryWidget extends HTMLElement {
                                 if (hlRow) hlRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
                             }
                             // If the highlighted row is not on the current page, clear it
-                            if (this._highlightedRowId && !arr.find((x: any) => x.id === this._highlightedRowId)) {
+                            // （同样按字符串比较：id 来自 API 是 number）
+                            if (
+                                this._highlightedRowId &&
+                                !arr.find((x: any) => String(x.id) === String(this._highlightedRowId))
+                            ) {
                                 this._highlightedRowId = null;
                             }
                         }
@@ -2723,8 +2865,15 @@ class AgentGateEntryWidget extends HTMLElement {
             copyBtn.id = 'ag-enter-copy';
             copyBtn.className = 'ag-tab-action ag-btn-ghost';
             copyBtn.textContent = tr('copyRecord');
+            // 「重置列宽」：恢复表格默认列宽（清除拖动持久化）
+            const resetBtn = document.createElement('button');
+            resetBtn.id = 'ag-reset-colwidths';
+            resetBtn.className = 'ag-tab-action ag-btn-ghost';
+            resetBtn.textContent = tr('resetColWidths');
+            resetBtn.addEventListener('click', () => this._resetCallsColWidths(panel));
             actions.appendChild(delBtn);
             actions.appendChild(copyBtn);
+            actions.appendChild(resetBtn);
             tabs.appendChild(actions);
         } else if (tabs && !tabs.querySelector('#ag-enter-copy')) {
             // 旧版本只建了 #ag-enter-select 单按钮，补一个 actions 容器把复制入口纳入
@@ -2736,10 +2885,16 @@ class AgentGateEntryWidget extends HTMLElement {
             copyBtn.id = 'ag-enter-copy';
             copyBtn.className = 'ag-tab-action ag-btn-ghost';
             copyBtn.textContent = tr('copyRecord');
+            const resetBtn = document.createElement('button');
+            resetBtn.id = 'ag-reset-colwidths';
+            resetBtn.className = 'ag-tab-action ag-btn-ghost';
+            resetBtn.textContent = tr('resetColWidths');
+            resetBtn.addEventListener('click', () => this._resetCallsColWidths(panel));
             if (oldDel && oldDel.parentElement === tabs) {
                 tabs.insertBefore(actions, oldDel);
                 actions.appendChild(oldDel);
                 actions.appendChild(copyBtn);
+                actions.appendChild(resetBtn);
             }
         }
 
@@ -3055,6 +3210,8 @@ class AgentGateEntryWidget extends HTMLElement {
                     called_at: x.called_at ?? null,
                     agent_type: x.agent_type ?? null,
                     session_id: x.session_id ?? null,
+                    // AgentGate 0.9.19 起表格有 Tool 列，复制内容与表格列保持一致
+                    tool_name: x.tool_name ?? null,
                     command: x.command ?? x.action_detail ?? null,
                     decision: x.decision ?? null,
                     risk_level: x.risk_level ?? null,
@@ -3065,13 +3222,20 @@ class AgentGateEntryWidget extends HTMLElement {
                 2
             );
         }
-        // TSV：表头 + 每行可读文本（与表格显示一致，但内容不因列宽被截断）
-        const header = ['Time', 'Agent', 'Session', 'Command', 'Decision', 'Risk', 'Latency', 'Reason'].join('\t');
+        // TSV：表头 + 每行可读文本（与表格显示一致，但内容不因列宽被截断）。
+        // 列与 AgentGate 0.9.19 表格一致：时间 | 智能体 | 会话 | 工具 | 命令 | ...
+        // 表头跟随界面语言（中文界面复制中文表头，与表格所见一致）
+        const header = (
+            isZh()
+                ? ['时间', '智能体', '会话', '工具', '命令', '决策', '风险', '延迟', '原因']
+                : ['Time', 'Agent', 'Session', 'Tool', 'Command', 'Decision', 'Risk', 'Latency', 'Reason']
+        ).join('\t');
         const lines = rows.map((x: any) =>
             [
                 fmtTime(x),
                 x.agent_type || '-',
                 x.session_id || '-',
+                x.tool_name || '-',
                 x.command || x.action_detail || '-',
                 isZh() ? (x.decision === 'Allow' ? '放行' : '拦截') : x.decision || '-',
                 isZh() ? riskZh[x.risk_level] || x.risk_level || '-' : x.risk_level || '-',
@@ -3144,18 +3308,39 @@ class AgentGateEntryWidget extends HTMLElement {
         (toast as any)._t = window.setTimeout(() => toast?.classList.remove('ag-toast-show'), 2600);
     }
 
-    /** 启用 Recent Calls 表格的列宽拖动 + localStorage 持久化（幂等，只绑一次） */
-    _enableColumnResize(panel: HTMLElement): void {
+    /**
+     * 启用 Recent Calls 表格的列宽拖动 + 持久化（幂等，只绑一次）。
+     *
+     * 持久化优先走主进程设置（OpenDesk gui_config.callsColWidths）：
+     * iframe 内的 localStorage 在部分环境写入静默失败（实测拖动后重启即重置），
+     * 主进程设置则可靠且可在 setting.json 里查看/迁移。localStorage 仅作回退。
+     */
+    async _enableColumnResize(panel: HTMLElement): Promise<void> {
         const table = panel.querySelector('#calls-panel table') as HTMLTableElement | null;
         if (!table || table.dataset.agResizeInit) return;
         table.dataset.agResizeInit = '1';
         table.style.tableLayout = 'fixed';
-        const KEY = 'agentgate-calls-colwidths';
-        let saved: Record<string, number> = {};
+        // localStorage key 带版本号：宽度按列索引存储，列序一旦变化（如 AgentGate
+        // 0.9.19 在 Session 后新增 Tool 列），旧值就会错位套到别的列上
+        // （时间/智能体/风险/延迟全部错乱）。换 key 让旧值失效，用户重新拖一次即可。
+        const KEY = 'agentgate-calls-colwidths-v2';
+        // saved 指向实例缓存（与「重置列宽」共用同一对象）：重置时清空它，
+        // 下一次渲染/拖动就以空缓存为基础，不会把旧列宽写回去。
+        const saved = this._callsColWidths;
+        for (const k of Object.keys(saved)) delete saved[k];
         try {
-            saved = JSON.parse(localStorage.getItem(KEY) || '{}') || {};
+            Object.assign(saved, JSON.parse(localStorage.getItem(KEY) || '{}') || {});
         } catch {
-            saved = {};
+            /* localStorage 不可用时保持空 */
+        }
+        // 主进程设置优先于 localStorage（旧环境迁移/更可靠）
+        try {
+            const remote = await (window as any).applicationAPI?.callMainWorld('getCallsColWidths');
+            if (remote && typeof remote === 'object' && Object.keys(remote).length > 0) {
+                Object.assign(saved, remote);
+            }
+        } catch {
+            /* 主进程不可用时退回 localStorage */
         }
         const ths = Array.from(table.querySelectorAll('thead th'));
         ths.forEach((thRaw, i) => {
@@ -3171,40 +3356,109 @@ class AgentGateEntryWidget extends HTMLElement {
             th.appendChild(resizer);
             let startX = 0;
             let startW = 0;
-            // 发起拖动的指针：多指同按（触摸屏掌压、第二根手指）时只跟随它
-            let pointerId: number | null = null;
-            // 统一使用指针事件：触摸屏拖动不会派发 mousemove，只监听鼠标事件时
-            // 列宽分隔线在触摸/触控笔场景下完全无法拖动
-            resizer.addEventListener('pointerdown', (e: PointerEvent) => {
-                if (e.button !== 0 || pointerId !== null) return;
+            const persist = () => {
+                saved[String(i)] = th.offsetWidth;
+                try {
+                    localStorage.setItem(KEY, JSON.stringify(saved));
+                } catch {}
+                // 主进程设置（setting.json 的 gui_config.callsColWidths）——可靠持久化
+                try {
+                    void (window as any).applicationAPI
+                        ?.callMainWorld('setCallsColWidths', { ...saved })
+                        ?.catch?.(() => undefined);
+                } catch {
+                    /* 保存失败不影响拖动本身 */
+                }
+            };
+            // 拖拽实现：**mouse 事件为主**。
+            // 历史教训（2026-11 实测）：改为 pointer 事件后，Electron + WSLg 下
+            // hover 能把把手变蓝（CSS :hover 正常），但按下后的 pointermove 不派发/
+            // 被全局手势处理器吞掉，表现为"拖不动、光标也不变"；而 2026-07 的
+            // mousedown/mousemove 实现在同环境可用。故回到 mouse 事件。
+            resizer.addEventListener('mousedown', (e: MouseEvent) => {
+                if (e.button !== 0) return;
                 e.preventDefault();
                 e.stopPropagation();
-                pointerId = e.pointerId;
                 startX = e.clientX;
                 startW = th.offsetWidth;
                 resizer.classList.add('ag-dragging');
-                const onMove = (ev: PointerEvent) => {
-                    if (ev.pointerId !== pointerId) return;
+                const onMove = (ev: MouseEvent) => {
                     const w = Math.max(60, startW + (ev.clientX - startX));
                     th.style.width = w + 'px';
                 };
-                const onUp = (ev: PointerEvent) => {
-                    if (ev.pointerId !== pointerId) return;
-                    pointerId = null;
-                    window.removeEventListener('pointermove', onMove);
-                    window.removeEventListener('pointerup', onUp);
-                    window.removeEventListener('pointercancel', onUp);
+                const onUp = () => {
+                    document.removeEventListener('mousemove', onMove);
+                    document.removeEventListener('mouseup', onUp);
                     resizer.classList.remove('ag-dragging');
-                    saved[String(i)] = th.offsetWidth;
-                    try {
-                        localStorage.setItem(KEY, JSON.stringify(saved));
-                    } catch {}
+                    persist();
                 };
-                window.addEventListener('pointermove', onMove);
-                window.addEventListener('pointerup', onUp);
-                window.addEventListener('pointercancel', onUp);
+                document.addEventListener('mousemove', onMove);
+                document.addEventListener('mouseup', onUp);
             });
+            // 触摸屏补充：touch 场景不派发 mousemove
+            resizer.addEventListener(
+                'touchstart',
+                (e: TouchEvent) => {
+                    const t = e.touches[0];
+                    if (!t) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    startX = t.clientX;
+                    startW = th.offsetWidth;
+                    resizer.classList.add('ag-dragging');
+                    const onMove = (ev: TouchEvent) => {
+                        const tt = ev.touches[0];
+                        if (!tt) return;
+                        const w = Math.max(60, startW + (tt.clientX - startX));
+                        th.style.width = w + 'px';
+                    };
+                    const onEnd = () => {
+                        document.removeEventListener('touchmove', onMove);
+                        document.removeEventListener('touchend', onEnd);
+                        document.removeEventListener('touchcancel', onEnd);
+                        resizer.classList.remove('ag-dragging');
+                        persist();
+                    };
+                    document.addEventListener('touchmove', onMove, { passive: false });
+                    document.addEventListener('touchend', onEnd);
+                    document.addEventListener('touchcancel', onEnd);
+                },
+                { passive: false }
+            );
         });
+    }
+
+    /**
+     * 恢复默认列宽：把实例缓存设回 DEFAULT_CALLS_COL_WIDTHS，持久化覆盖为默认值，
+     * 并按默认值设置表头内联宽度。
+     *
+     * ⚠️ 不采用"清空存储 + 清内联样式让 CSS 兜底"的做法（2026-11 实测：清空后
+     * 列宽错乱）——显式设置默认值最可靠，与表格当前渲染的列宽完全一致。
+     */
+    _resetCallsColWidths(panel: HTMLElement): void {
+        // 1) 缓存重置为默认值（saved 与实例缓存同一引用）
+        for (const k of Object.keys(this._callsColWidths)) delete this._callsColWidths[k];
+        Object.assign(this._callsColWidths, DEFAULT_CALLS_COL_WIDTHS);
+        // 2) 持久化覆盖为默认值（localStorage + 主进程 setting.json）
+        try {
+            localStorage.setItem('agentgate-calls-colwidths-v2', JSON.stringify(this._callsColWidths));
+        } catch {
+            /* ignore */
+        }
+        try {
+            void (window as any).applicationAPI
+                ?.callMainWorld('setCallsColWidths', { ...DEFAULT_CALLS_COL_WIDTHS })
+                ?.catch?.(() => undefined);
+        } catch {
+            /* 主进程不可用时仅本地 */
+        }
+        // 3) 立即应用默认宽度（显式内联，不依赖 CSS 兜底）
+        const table = panel.querySelector('#calls-panel table');
+        table?.querySelectorAll('thead th').forEach((th, i) => {
+            const w = DEFAULT_CALLS_COL_WIDTHS[String(i)];
+            (th as HTMLElement).style.width = w ? w + 'px' : '';
+        });
+        this._toast(panel, tr('resetColWidthsDone'), false);
     }
 
     /**
@@ -3385,24 +3639,63 @@ class AgentGateEntryWidget extends HTMLElement {
             });
         }
 
-        // 历史保留策略：条数 / 主库 MB / 归档 MB
+        // 历史保留策略：归档开关 + 开始归档条数 + 删除老归档 MB（只暴露这三项）
+        const hrToggle = this.shadow.querySelector('#ag-history-archive-toggle') as HTMLElement;
+        const hrConfig = this.shadow.querySelector('#ag-history-config') as HTMLElement;
         const hrRecords = this.shadow.querySelector('#ag-history-max-records') as HTMLInputElement;
-        const hrMb = this.shadow.querySelector('#ag-history-max-mb') as HTMLInputElement;
         const hrArchive = this.shadow.querySelector('#ag-archive-max-mb') as HTMLInputElement;
         const hrSave = this.shadow.querySelector('#ag-history-save') as HTMLButtonElement;
+        let hrEnabled = true;
+        const _applyHistoryEnabledUi = () => {
+            _tog(hrToggle, hrEnabled);
+            if (hrConfig) hrConfig.style.opacity = hrEnabled ? '1' : '0.5';
+            if (hrRecords) hrRecords.disabled = !hrEnabled;
+            if (hrArchive) hrArchive.disabled = !hrEnabled;
+        };
         const _loadHistoryRetention = async () => {
             try {
                 const cfg = await (window as any).applicationAPI?.callMainWorld('getHistoryRetention');
+                hrEnabled = cfg?.enabled !== false;
                 if (hrRecords) hrRecords.value = String(cfg?.maxRecords ?? 100000);
-                if (hrMb) hrMb.value = String(cfg?.maxMb ?? 512);
                 if (hrArchive) hrArchive.value = String(cfg?.archiveMaxMb ?? 512);
+                // 存储位置（记录文件 + 归档目录）
+                const dbPathEl = this.shadow.querySelector('#ag-history-dbpath') as HTMLElement;
+                const archiveDirEl = this.shadow.querySelector('#ag-history-archivedir') as HTMLElement;
+                if (dbPathEl) dbPathEl.textContent = cfg?.dbPath || '-';
+                if (archiveDirEl) archiveDirEl.textContent = cfg?.archiveDir || '-';
+                _applyHistoryEnabledUi();
             } catch {}
         };
+        // 当前进度：已有记录数 / 主库存量 / 归档文件数与大小
+        const hrStats = this.shadow.querySelector('#ag-history-stats') as HTMLElement;
+        const _loadHistoryStats = async () => {
+            if (!hrStats) return;
+            try {
+                const s = await (window as any).applicationAPI?.callMainWorld('getStorageOversize');
+                if (!s) {
+                    hrStats.textContent = tr('historyStatsUnavailable');
+                    return;
+                }
+                const fmt = (n: number) => Number(n || 0).toLocaleString(isZh() ? 'zh-CN' : 'en-US');
+                hrStats.textContent =
+                    `${tr('historyStatsLabel')}: ${fmt(s.toolCalls)} ${tr('historyStatsRecords')} · ` +
+                    `${tr('historyStatsMain')} ${s.totalMB ?? 0} MB · ` +
+                    `${tr('historyStatsArchive')} ${fmt(s.archiveFiles)} ${tr('historyStatsFiles')} / ${s.archiveMB ?? 0} MB`;
+            } catch {
+                hrStats.textContent = tr('historyStatsUnavailable');
+            }
+        };
         await _loadHistoryRetention();
+        await _loadHistoryStats();
+        if (hrToggle) {
+            hrToggle.addEventListener('click', () => {
+                hrEnabled = !hrEnabled;
+                _applyHistoryEnabledUi();
+            });
+        }
         if (hrSave) {
             hrSave.addEventListener('click', async () => {
                 const maxRecords = Math.max(1000, Math.min(1000000, Number(hrRecords?.value) || 100000));
-                const maxMb = Math.max(64, Math.min(4096, Number(hrMb?.value) || 512));
                 const archiveMaxMb = Math.max(64, Math.min(4096, Number(hrArchive?.value) || 512));
                 const ok = await showConfirmModal({
                     icon: 'fa-database',
@@ -3415,10 +3708,14 @@ class AgentGateEntryWidget extends HTMLElement {
                 if (!ok) return;
                 try {
                     (window as any).applicationAPI?.callMainWorld('setHistoryRetention', {
+                        enabled: hrEnabled,
                         maxRecords,
-                        maxMb,
                         archiveMaxMb
                     });
+                    // 服务重启约 1.5s 后恢复，延迟刷新当前进度
+                    setTimeout(() => {
+                        void _loadHistoryStats();
+                    }, 2500);
                 } catch {}
             });
         }

@@ -201,6 +201,13 @@ const GUIConfigSchema = z.object({
         .default('system')
         .describe('界面主题: system=跟随系统, light=浅色, dark=深色'),
     scale_factor: z.number().min(0.5).max(2.0).optional().default(1).describe('GUI 缩放系数 (0.5 ~ 2.0)'),
+    // 实时状态表格列宽（列索引 → 像素），由列宽拖动自动保存。
+    // ⚠️ 必须列进 schema：zod 对未知字段默认 strip，缺了它 setData 会把写入静默丢弃。
+    callsColWidths: z
+        .record(z.string(), z.number())
+        .optional()
+        .default({})
+        .describe('实时状态表格列宽（列索引 → 像素），由列宽拖动自动保存'),
     font_preset: z
         .enum(['default', 'lxgwwenkai'])
         .optional()
@@ -499,6 +506,7 @@ function getSettingSchema() {
         gui_config: GUIConfigSchema.describe('桌面 GUI 设置').default({
             theme_preference: 'system',
             scale_factor: 1,
+            callsColWidths: {},
             font_preset: 'default',
             ctrl_enter_send: false,
             recent_workspaces: [],

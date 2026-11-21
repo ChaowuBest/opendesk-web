@@ -1404,6 +1404,42 @@
                 getWizardReturnLabel: getWizardReturnLabel,
                 openSettingEditor: function (options) {
                     beginForegroundNavigation();
+                    // 设置面板已打开：不重建（避免整页刷新/闪烁），只切页签并补发高亮。
+                    // 场景：用户在设置里看安全中心，又从浮窗点了一条记录。
+                    if (currentNonAppContent === 'setting' && nonAppSlot) {
+                        var existing = nonAppSlot.querySelector('setting-panel');
+                        if (existing) {
+                            if (options && options.highlightEventId) {
+                                existing.setAttribute('initial-highlight-event', options.highlightEventId);
+                            }
+                            if (
+                                options &&
+                                typeof options.tab === 'string' &&
+                                typeof existing._switchTab === 'function'
+                            ) {
+                                existing._switchTab(options.tab);
+                            }
+                            // 内嵌 iframe 已挂载时 _switchTab 内部不会再发高亮消息，
+                            // 这里补一次（entry 对 HIGHLIGHT_EVENT 幂等）
+                            if (options && options.highlightEventId) {
+                                var frame = existing.querySelector('#security-app-frame');
+                                try {
+                                    if (frame && frame.contentWindow) {
+                                        frame.contentWindow.postMessage(
+                                            {
+                                                type: 'HIGHLIGHT_EVENT',
+                                                highlightEventId: options.highlightEventId
+                                            },
+                                            '*'
+                                        );
+                                    }
+                                } catch (e) {
+                                    /* ignore */
+                                }
+                            }
+                            return;
+                        }
+                    }
                     ensureSlots();
                     closeAllEditorOverlays();
                     hideAllNonAppChildren();

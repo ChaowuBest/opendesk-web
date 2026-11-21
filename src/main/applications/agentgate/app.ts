@@ -26,7 +26,9 @@ import { readInterceptionRecords } from '../skillmgr/blacklist.js';
 import { getLocale as getEffectiveLocale } from '../../../locale/index.js';
 import { GlobalHooks } from '../../aikernel/hooks.js';
 import type { TaskState } from '../../aikernel/states/tasks.js';
-import { Setting } from '../../utils/setting';
+import { Setting, getOpendeskDirectory } from '../../utils/setting';
+import fs from 'fs';
+import path from 'path';
 import { logger } from '../../utils/logger.js';
 import { getHarmonyLocalRuntimeFeatureAvailability } from '../../../platforms/bridges/harmonyos/local-runtime.js';
 import AgentGateWorker from './worker';
@@ -92,6 +94,17 @@ class AgentGateApplication extends BaseApplication {
                 .describe(
                     '多 session 分析：让 AgentMoss 跨会话组合 AgentGate 存储的历史动作，检测跨会话组合攻击链（纯规则分析，无 LLM 调用）'
                 ),
+            historyArchiveEnabled: z
+                .boolean()
+                .default(true)
+                .describe('历史归档：开启后超过上限自动归档最旧记录；关闭则历史全部保留，不做归档'),
+            // 实时状态表格列宽（按列索引 → 像素）：由列宽拖动自动保存到全局 gui_config，
+            // 不放 localStorage（iframe 内 localStorage 在部分环境写入失败，拖了不保存）。
+            callsColWidths: z
+                .record(z.string(), z.number())
+                .optional()
+                .default({})
+                .describe('实时状态表格列宽（列索引 → 像素），由列宽拖动自动保存'),
             historyMaxRecords: z
                 .number()
                 .int()
@@ -99,12 +112,13 @@ class AgentGateApplication extends BaseApplication {
                 .max(1000000)
                 .default(100000)
                 .describe('组合分析历史最多保留多少条，超过后自动归档最旧记录'),
+            // 主库字节阈值：不暴露在界面，固定默认 512MB 作为兜底（大记录场景）
             historyMaxMb: z
                 .number()
                 .min(64)
                 .max(4096)
                 .default(512)
-                .describe('组合分析主库最大 MB，超过后自动归档最旧记录'),
+                .describe('组合分析主库最大 MB，超过后自动归档最旧记录（界面不暴露，内部兜底）'),
             archiveMaxMb: z
                 .number()
                 .min(64)
@@ -235,21 +249,91 @@ class AgentGateApplication extends BaseApplication {
         this._syncBridgeState();
     }
 
-    /** 获取组合分析历史保留策略 */
-    getHistoryRetention(): { maxRecords: number; maxMb: number; archiveMaxMb: number } {
+    /** 获取组合分析历史保留策略（界面只暴露：开关 + 开始归档条数 + 删除老归档 MB） */
+    getHistoryRetention(): {
+        enabled: boolean;
+        maxRecords: number;
+        archiveMaxMb: number;
+        /** 记录文件（SQLite 主库）路径，与 AgentGate 子进程实际使用的路径一致 */
+        dbPath: string;
+        /** 归档目录（与主库同实例目录下的 archive/） */
+        archiveDir: string;
+    } {
         const cfg = this.getConfig() as any;
+        const dbPath = this.getDbPath();
         return {
+            enabled: cfg?.historyArchiveEnabled !== false,
             maxRecords: Number(cfg?.historyMaxRecords) || 100000,
-            maxMb: Number(cfg?.historyMaxMb) || 512,
-            archiveMaxMb: Number(cfg?.archiveMaxMb) || 512
+            archiveMaxMb: Number(cfg?.archiveMaxMb) || 512,
+            dbPath,
+            archiveDir: path.join(path.dirname(dbPath), 'archive')
         };
     }
 
+    /**
+     * 实时状态表格列宽（按列索引 → 像素）。
+     *
+     * 存全局 `gui_config.callsColWidths`（setting.json）。
+     *
+     * ⚠️ 读写都**直接操作 setting.json 文件**，不走 `Setting.setData`：
+     * setData 会广播 `setting:changed`（设置面板整体重渲染）并可能触发应用
+     * 配置回调（onConfigChanged → 重启 AgentGate 子进程）—— 拖动列宽每次
+     * 都这样会让安全中心 iframe 重建、整页刷新（2026-11 实测）。
+     */
+    getCallsColWidths(): Record<string, number> {
+        // 先读内存（本次会话最新），再读文件（跨会话持久化）
+        try {
+            const mem = Setting.getInstance().getData() as any;
+            const memV = mem?.gui_config?.callsColWidths;
+            if (memV && typeof memV === 'object' && Object.keys(memV).length > 0) {
+                return memV;
+            }
+        } catch {
+            /* 内存不可用时读文件 */
+        }
+        try {
+            const file = path.join(getOpendeskDirectory(), 'setting.json');
+            const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+            const v = data?.gui_config?.callsColWidths;
+            return v && typeof v === 'object' ? v : {};
+        } catch {
+            return {};
+        }
+    }
+
+    /** 保存实时状态表格列宽（直接写文件，不广播、不重启） */
+    setCallsColWidths(widths: Record<string, number>): void {
+        if (!widths || typeof widths !== 'object') return;
+        // 同步内存：后续其它设置走 Setting.setData 落盘时会带上，
+        // 否则会用不含 callsColWidths 的内存数据覆盖掉本文件写入。
+        try {
+            const mem = Setting.getInstance().getData() as any;
+            if (mem?.gui_config) mem.gui_config.callsColWidths = widths;
+        } catch {
+            /* ignore */
+        }
+        try {
+            const file = path.join(getOpendeskDirectory(), 'setting.json');
+            const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+            raw.gui_config = { ...(raw.gui_config || {}), callsColWidths: widths };
+            // 与 Setting.save 相同的原子替换 + 0600（setting.json 含 API Key）
+            const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+            fs.writeFileSync(tmp, JSON.stringify(raw, null, 4), {
+                encoding: 'utf8',
+                flush: true,
+                mode: 0o600
+            });
+            fs.renameSync(tmp, file);
+        } catch {
+            /* 保存失败不影响拖动本身 */
+        }
+    }
+
     /** 设置组合分析历史保留策略（触发 bridge 重启子进程生效） */
-    setHistoryRetention(patch: { maxRecords?: number; maxMb?: number; archiveMaxMb?: number }): void {
+    setHistoryRetention(patch: { enabled?: boolean; maxRecords?: number; archiveMaxMb?: number }): void {
         this._updateAppConfig({
+            ...(patch.enabled !== undefined ? { historyArchiveEnabled: patch.enabled } : {}),
             ...(patch.maxRecords !== undefined ? { historyMaxRecords: patch.maxRecords } : {}),
-            ...(patch.maxMb !== undefined ? { historyMaxMb: patch.maxMb } : {}),
             ...(patch.archiveMaxMb !== undefined ? { archiveMaxMb: patch.archiveMaxMb } : {})
         });
         this._syncBridgeState();
@@ -751,6 +835,8 @@ class AgentGateApplication extends BaseApplication {
         thresholdMB: number;
         totalMB: number;
         toolCalls: number;
+        archiveMB: number;
+        archiveFiles: number;
         storageType: string;
     }> {
         try {
@@ -768,24 +854,44 @@ class AgentGateApplication extends BaseApplication {
                     thresholdMB: 100,
                     totalMB: 0,
                     toolCalls: 0,
+                    archiveMB: 0,
+                    archiveFiles: 0,
                     storageType: this.getStorageType()
                 };
             const data = (await resp.json()) as {
-                stats?: { dbBytes?: number; toolCalls?: number; jsonBytes?: number; jsonFiles?: number };
+                stats?: {
+                    dbBytes?: number;
+                    toolCalls?: number;
+                    jsonBytes?: number;
+                    jsonFiles?: number;
+                    archiveBytes?: number;
+                    archiveFiles?: number;
+                };
                 oversize?: boolean;
                 thresholdMB?: number;
             };
             const dbMB = (data.stats?.dbBytes || 0) / 1024 / 1024;
             const jsonMB = (data.stats?.jsonBytes || 0) / 1024 / 1024;
+            const archiveMB = (data.stats?.archiveBytes || 0) / 1024 / 1024;
             return {
                 oversize: data.oversize === true,
                 thresholdMB: data.thresholdMB ?? 100,
                 totalMB: Math.round((dbMB + jsonMB) * 10) / 10,
                 toolCalls: data.stats?.toolCalls ?? 0,
+                archiveMB: Math.round(archiveMB * 10) / 10,
+                archiveFiles: data.stats?.archiveFiles ?? 0,
                 storageType: this.getStorageType()
             };
         } catch {
-            return { oversize: false, thresholdMB: 100, totalMB: 0, toolCalls: 0, storageType: this.getStorageType() };
+            return {
+                oversize: false,
+                thresholdMB: 100,
+                totalMB: 0,
+                toolCalls: 0,
+                archiveMB: 0,
+                archiveFiles: 0,
+                storageType: this.getStorageType()
+            };
         }
     }
 

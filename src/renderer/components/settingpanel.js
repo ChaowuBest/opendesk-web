@@ -1209,7 +1209,12 @@ class SettingPanel extends HTMLElement {
         frame.className = 'sp-security-frame';
         frame.title = this._t('sp.tab.security');
         // 与侧边栏「应用」打开内置应用走同一个壳页面（applicationBundleName 决定加载哪个 entry）
-        frame.src = './application.html?applicationBundleName=agentgate';
+        // highlightEventId 直接放进 URL：entry 初始化时就能读到，直接把「实时状态」
+        // 渲染为默认页——否则要先渲染配置页、等 800ms 补发消息后才切过去（可见闪烁）。
+        const hl = this.getAttribute('initial-highlight-event');
+        frame.src =
+            './application.html?applicationBundleName=agentgate' +
+            (hl ? `&highlightEventId=${encodeURIComponent(hl)}` : '');
         host.dataset.mounted = '1';
         host.replaceChildren(frame);
         this._syncSecurityFrameHeight();
@@ -1227,12 +1232,15 @@ class SettingPanel extends HTMLElement {
     _postPendingHighlight() {
         const highlightEventId = this.getAttribute('initial-highlight-event');
         if (!highlightEventId) return;
-        setTimeout(() => {
-            this.querySelector('#security-app-frame')?.contentWindow?.postMessage(
-                { type: 'HIGHLIGHT_EVENT', highlightEventId },
-                '*'
-            );
-        }, 800);
+        // 内嵌页懒加载（application-host 先拉配置、动态 import entry 才挂监听），
+        // 固定 800ms 在慢机器上可能早于监听就绪 → 消息丢失、高亮不出现。
+        // entry 对 HIGHLIGHT_EVENT 幂等（切 dashboard + 设高亮 id），
+        // 因此用「首发 + 重试兜底」而不是精确等待。
+        const send = () => {
+            const win = this.querySelector('#security-app-frame')?.contentWindow;
+            if (win) win.postMessage({ type: 'HIGHLIGHT_EVENT', highlightEventId }, '*');
+        };
+        [800, 2000, 4000].forEach((ms) => setTimeout(send, ms));
     }
 
     /**

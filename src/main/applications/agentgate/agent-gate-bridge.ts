@@ -825,17 +825,32 @@ class AgentGateBridge {
                     if (appCfg.customRules && Array.isArray(appCfg.customRules)) {
                         extraEnv['AGENT_MOSS_CUSTOM_RULES'] = JSON.stringify(appCfg.customRules);
                     }
-                    // 历史保留策略（AgentGate 原始账本 + AgentMoss 派生缓存）
+                    // 历史保留策略（AgentGate 原始账本 + AgentMoss 派生缓存）。
+                    // 界面只暴露：归档开关 + 开始归档条数 + 删除老归档 MB。
+                    // 关闭归档：阈值置 0，AgentGate 视为 disabled，历史全部保留。
+                    const archiveEnabled = appCfg.historyArchiveEnabled !== false;
                     const maxRecords = Number(appCfg.historyMaxRecords) || 100000;
                     const maxMb = Number(appCfg.historyMaxMb) || 512;
                     const archiveMb = Number(appCfg.archiveMaxMb) || 512;
-                    extraEnv['AGENT_GATE_ARCHIVE_THRESHOLD'] = String(maxRecords);
-                    extraEnv['AGENT_GATE_ARCHIVE_KEEP'] = String(Math.max(1, Math.floor(maxRecords / 2)));
-                    extraEnv['AGENT_GATE_ARCHIVE_THRESHOLD_MB'] = String(maxMb);
-                    extraEnv['AGENT_GATE_ARCHIVE_KEEP_MB'] = String(Math.max(1, Math.floor(maxMb / 2)));
-                    extraEnv['AGENT_GATE_ARCHIVE_MAX_MB'] = String(archiveMb);
+                    extraEnv['AGENT_GATE_ARCHIVE_THRESHOLD'] = archiveEnabled ? String(maxRecords) : '0';
+                    extraEnv['AGENT_GATE_ARCHIVE_KEEP'] = archiveEnabled
+                        ? String(Math.max(1, Math.floor(maxRecords / 2)))
+                        : '0';
+                    extraEnv['AGENT_GATE_ARCHIVE_THRESHOLD_MB'] = archiveEnabled ? String(maxMb) : '0';
+                    extraEnv['AGENT_GATE_ARCHIVE_KEEP_MB'] = archiveEnabled
+                        ? String(Math.max(1, Math.floor(maxMb / 2)))
+                        : '0';
+                    extraEnv['AGENT_GATE_ARCHIVE_MAX_MB'] = archiveEnabled ? String(archiveMb) : '0';
                     extraEnv['AGENT_MOSS_CHAIN_MAX_NODES'] = String(maxRecords);
                     extraEnv['AGENT_MOSS_CHAIN_RETAIN_NODES'] = String(Math.max(1, Math.floor(maxRecords / 2)));
+                    // AgentMoss review 白名单：归档后刷新派生状态要读 AgentGate 的存储路径。
+                    // Moss 是独立进程，拿不到 gate 的 AGENT_GATE_DATA_DIR / --db-path，必须显式告知；
+                    // 否则 review 返回 403，归档后旧动作会一直留在组合分析缓存里（2026-11 修）。
+                    const reviewPaths: string[] = [this.getAgentGateDataDir()];
+                    if (appCfg.jsonDataDir) reviewPaths.push(appCfg.jsonDataDir);
+                    if (appCfg.dbPath) reviewPaths.push(path.dirname(appCfg.dbPath));
+                    const prevReviewPaths = extraEnv['AGENT_MOSS_REVIEW_PATHS'] || '';
+                    extraEnv['AGENT_MOSS_REVIEW_PATHS'] = [...reviewPaths, prevReviewPaths].filter(Boolean).join(',');
                     // 存储类型：sqlite 时传 --db-path，json 时传环境变量
                     // 未配置时：鸿蒙默认 json，其他默认 sqlite
                     const storageType =
