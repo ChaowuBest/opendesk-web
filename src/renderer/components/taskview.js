@@ -260,10 +260,13 @@ function formatTurnDuration(durationMs) {
     });
 }
 
-/** 提取一条 assistant 消息的 turn 耗时（毫秒）：读取 execution.startAt/finishAt；老任务缺少任一字段则无法计算。 */
+/** 提取一条 assistant 消息的 turn 耗时（毫秒）：合并链渲染时优先用 mergedTurnDurationMs
+ * （链首 startAt → 链尾 finishAt）；单条消息读 execution.startAt/finishAt；老任务缺少任一字段则无法计算。 */
 function extractAssistantTurnDurationMs(message) {
     if (!message) return null;
     const execution = message.metadata?.execution;
+    const merged = execution?.mergedTurnDurationMs;
+    if (typeof merged === 'number' && merged >= 0) return merged;
     const startAt = typeof execution?.startAt === 'number' ? execution.startAt : null;
     const finishAt = typeof execution?.finishAt === 'number' ? execution.finishAt : null;
     if (startAt != null && finishAt != null && finishAt >= startAt) {
@@ -1882,11 +1885,23 @@ class TaskView extends HTMLElement {
             turnDurationMs: extractAssistantTurnDurationMs(assistant_message)
         });
         const usageHtml = isLast ? TaskView.formatUsageHtml(assistant_message.usage, this._modelContextSize) : '';
-        const metaRowHtml = TaskView.buildMsgMetaRow(
-            'assistant',
-            getAssistantTurnEndTimestamp(assistant_message),
-            assistant_message.message_id
-        );
+        // 容器附加属性（合并链 / 逻辑连续标记）由调用方显式传入，不在渲染结果上做
+        // 事后字符串替换：模板若在容器 div 之前出现同样的 class 文本会静默替换错位置
+        const containerAttributes =
+            typeof options.containerAttributes === 'string' && options.containerAttributes !== ''
+                ? ` ${options.containerAttributes}`
+                : '';
+        // 运行中的消息不渲染时间行：此时 execution 只有 startAt，行会钉在回合开始
+        // 时刻（用户看到的是"开始被回复的时间"）；完成后的终态 replace 与流式
+        // 里程碑帧负责补行和刷新
+        const metaRowHtml =
+            options.isRunning === true
+                ? ''
+                : TaskView.buildMsgMetaRow(
+                      'assistant',
+                      getAssistantTurnEndTimestamp(assistant_message),
+                      assistant_message.message_id
+                  );
         if (isLast && usageHtml) {
             // reload / 任务切回的历史重建：把实例级缓存的最近测速回填到胶囊上，
             // 速度信息在实例存续期内跨任务切换可见（不持久化，实例关闭即消失）。
@@ -1910,7 +1925,7 @@ class TaskView extends HTMLElement {
                     );
                 }
                 return `
-        <div class="od-assistant-msg-container flex items-start">
+        <div class="od-assistant-msg-container flex items-start"${containerAttributes}>
             <div id='message-container-${assistant_message.message_id}' class="px-2 bg-transparent w-full">
                 <div id='message-content-${assistant_message.message_id}'>
                     ${content}
@@ -1923,7 +1938,7 @@ class TaskView extends HTMLElement {
             }
         }
         const html = `
-        <div class="od-assistant-msg-container flex items-start">
+        <div class="od-assistant-msg-container flex items-start"${containerAttributes}>
             <div id='message-container-${assistant_message.message_id}' class="px-2 bg-transparent w-full">
                 <div id='message-content-${assistant_message.message_id}'>
                     ${content}
@@ -1971,6 +1986,140 @@ class TaskView extends HTMLElement {
         return index >= 0 && index < this._historyRenderStartIndex;
     }
 
+    /**
+     * 判断 index 处的 assistant 消息在用户视角是否与下一条可见 assistant 消息
+     * 逻辑连续：两者之间只允许夹着渲染时被跳过的消息，如 hook 拒绝自动恢复
+     * 写入的 internal user message、尚未产出内容的空 assistant 消息。
+     */
+    _isLogicallyConsecutiveAssistant(index) {
+        for (let i = index + 1; i < this._historyMessages.length; i++) {
+            const message = this._historyMessages[i];
+            if (!message) return false;
+            if (message.role === 'assistant' && Array.isArray(message.content) && message.content.length > 0) {
+                return true;
+            }
+            if (TaskView.isRenderableHistoryMessage(message)) return false;
+        }
+        return false;
+    }
+
+    /**
+     * 从 start（链首 assistant）开始收集一条可合并的 assistant 链，返回 null 表示不可合并。
+     * 链 = 从 start 起连续的 assistant 消息（中间允许夹 internal user 等渲染时被跳过的
+     * 消息，遇可见 user 消息或 compact 边界即止）。合并条件：链尾有内容、链尾不是正在
+     * 流式输出的消息（运行中的消息保持逐条渲染兜底，任务结束 reload 后再合并）、
+     * 整条链落在当前渲染窗口内（链延伸进已渲染窗口时合并会产生重复容器）、
+     * 链首内容不承载 compact 边界（合并会破坏边界在 part 序列中的定位）。
+     */
+    _collectMergeableAssistantChain(start, end, runningAssistantIdx) {
+        const head = this._historyMessages[start];
+        if (!head || head.role !== 'assistant' || !Array.isArray(head.content) || head.content.length === 0) {
+            return null;
+        }
+        if (this._getAssistantCompactBoundary(head.message_id)) return null;
+        const chain = [head];
+        let tailIndex = start;
+        for (let i = start + 1; i < this._historyMessages.length; i++) {
+            const message = this._historyMessages[i];
+            if (!message || TaskView.isCompactBoundaryMessage(message)) break;
+            if (message.role !== 'user' && message.role !== 'assistant') break;
+            if (message.role === 'user' && shouldRenderUserHistoryMessage(message)) break;
+            if (message.role !== 'assistant') continue;
+            chain.push(message);
+            tailIndex = i;
+        }
+        const tail = chain[chain.length - 1];
+        if (!Array.isArray(tail.content) || tail.content.length === 0) return null;
+        if (tailIndex === runningAssistantIdx) return null;
+        if (tailIndex >= end) return null;
+        if (this._getAssistantCompactBoundary(tail.message_id)) return null;
+        return { chain, tailIndex };
+    }
+
+    /**
+     * 合并链的虚拟消息：parts 拼接成单数组（位置索引天然唯一，折叠条/披露状态键
+     * 不冲突），usage 取链尾，耗时取链首 startAt → 链尾 finishAt（含恢复间隔），
+     * 写入 mergedTurnDurationMs 供 extractAssistantTurnDurationMs 优先读取。
+     */
+    _buildMergedAssistantMessage(chain) {
+        const head = chain[0];
+        const tail = chain[chain.length - 1];
+        const parts = [];
+        for (const message of chain) {
+            if (Array.isArray(message.content)) {
+                parts.push(...message.content);
+            }
+        }
+        const execution = { ...(tail.metadata?.execution || {}) };
+        const headStart = head?.metadata?.execution?.startAt;
+        const tailFinish = tail?.metadata?.execution?.finishAt;
+        if (typeof headStart === 'number' && typeof tailFinish === 'number' && tailFinish >= headStart) {
+            execution.mergedTurnDurationMs = tailFinish - headStart;
+        }
+        return {
+            role: 'assistant',
+            message_id: tail.message_id,
+            content: parts,
+            ...(tail.usage !== undefined ? { usage: tail.usage } : {}),
+            metadata: { ...(tail.metadata || {}), execution }
+        };
+    }
+
+    /**
+     * 实时流式路径的 continuation 标记：新 assistant 气泡即将插入时，若历史
+     * 序列中它紧邻的前一条可见消息也是 assistant（中间只有 internal user 等
+     * 不可渲染消息），给前一条已渲染的 assistant 气泡打上标记，与 reload 后
+     * 的全量渲染观感保持一致。当前消息此时通常尚未并入 _historyMessages，
+     * 因此从序列末尾向前探测。
+     */
+    _markPreviousAssistantAsContinuation() {
+        for (let i = this._historyMessages.length - 1; i >= 0; i--) {
+            const message = this._historyMessages[i];
+            if (!message) return;
+            if (message.role === 'assistant') {
+                if (!Array.isArray(message.content) || message.content.length === 0) continue;
+                const container =
+                    this._messageContainerCache.get(message.message_id) ||
+                    this.querySelector(`#message-container-${message.message_id}`);
+                const wrapper = container?.closest('.od-assistant-msg-container');
+                if (wrapper) wrapper.setAttribute('data-continuation', 'true');
+                return;
+            }
+            if (TaskView.isRenderableHistoryMessage(message)) return;
+        }
+    }
+
+    /**
+     * 定位已合并 assistant 链的链尾容器。合并后容器挂在链尾消息 id 上，链首/中段
+     * 消息的 id 在 DOM 中不存在，按消息 id 找 DOM 的路径（replace、导航定位）需要
+     * 重定向到链尾容器。链边界探测规则与 _collectMergeableAssistantChain 一致：
+     * 遇可见 user 消息 / compact 边界即止，空 assistant 与不可渲染 user 消息跳过。
+     * 返回 null 表示该消息不属于已渲染的合并链。
+     */
+    _findMergedChainTailContainer(messageId) {
+        const index = this._getHistoryMessageIndexById(messageId);
+        if (index < 0 || this._historyMessages[index]?.role !== 'assistant') return null;
+        let tailMessageId = null;
+        for (let i = index + 1; i < this._historyMessages.length; i++) {
+            const message = this._historyMessages[i];
+            if (!message || TaskView.isCompactBoundaryMessage(message)) break;
+            if (message.role === 'user') {
+                if (shouldRenderUserHistoryMessage(message)) break;
+                continue;
+            }
+            if (message.role !== 'assistant') break;
+            if (!Array.isArray(message.content) || message.content.length === 0) continue;
+            tailMessageId = message.message_id;
+        }
+        if (!tailMessageId) return null;
+        const escapedId =
+            typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+                ? CSS.escape(tailMessageId)
+                : String(tailMessageId).replace(/[^a-zA-Z0-9_-]/g, '\\$&');
+        const container = this.querySelector(`#message-container-${escapedId}`);
+        return container?.closest('[data-merged-chain="true"]') ? container : null;
+    }
+
     _renderHistoryRangeToHtml(startIndex, endIndex, options = {}) {
         const htmlParts = [];
         const start = Math.max(0, startIndex);
@@ -1988,9 +2137,37 @@ class TaskView extends HTMLElement {
                 htmlParts.push(this.renderUserMessage(message));
             } else if (message.role === 'assistant') {
                 if (!Array.isArray(message.content) || message.content.length === 0) continue;
+                // 逻辑连续的 assistant 链（hook 拒绝自动恢复等场景，中间只夹 internal
+                // user 等不可渲染消息）合并为一条消息渲染：链首过程进入「查看过程」
+                // 折叠条，末段正文是唯一最终结果；运行中链尾等不可合并场景退回
+                // data-continuation 标记兜底
+                const mergeChain = this._collectMergeableAssistantChain(i, end, options.runningAssistantIdx);
+                if (mergeChain && mergeChain.tailIndex > i) {
+                    const merged = this._buildMergedAssistantMessage(mergeChain.chain);
+                    htmlParts.push(
+                        this.renderAssistantMessage(merged, mergeChain.tailIndex === usageAssistantIdx, {
+                            isRunning: false,
+                            containerAttributes: 'data-merged-chain="true"'
+                        })
+                    );
+                    // 链内消息的 goal 评估卡片仍按各自消息锚定渲染，不能因合并被跳过
+                    for (const chainMessage of mergeChain.chain) {
+                        const chainGoalHtml = renderGoalEvaluationRecordsHtml(
+                            getGoalEvaluationRecordsForMessage(this._historyGoalEvaluationRecords, chainMessage),
+                            this.task_id,
+                            taskViewT
+                        );
+                        if (chainGoalHtml) {
+                            htmlParts.push(chainGoalHtml);
+                        }
+                    }
+                    i = mergeChain.tailIndex;
+                    continue;
+                }
                 htmlParts.push(
                     this.renderAssistantMessage(message, i === usageAssistantIdx, {
-                        isRunning: i === options.runningAssistantIdx
+                        isRunning: i === options.runningAssistantIdx,
+                        containerAttributes: this._isLogicallyConsecutiveAssistant(i) ? 'data-continuation="true"' : ''
                     })
                 );
             } else if (TaskView.isCompactBoundaryMessage(message)) {
@@ -2492,6 +2669,51 @@ class TaskView extends HTMLElement {
             return;
         }
 
+        // 合并链成员（链首/中段）的 id 在 DOM 中没有容器：重定向到链尾合并容器，
+        // 否则下面的重建逻辑会为它新建一个重复气泡。命中后由下面的 merged-chain
+        // 守卫接管：只同步历史、不重建 DOM
+        if (!message_container) {
+            message_container = this._findMergedChainTailContainer(progress.message_id);
+        }
+
+        // 终态 replace 作用于已合并链的链尾消息时，不把合并容器重建成单条消息——
+        // 容器承载整条链的内容，按单条消息逻辑重建/删除都会破坏链首渲染。
+        // reload 后 _historyMessages 已是终态，合并内容与替换快照一致，这里只同步历史
+        if (message_container?.closest('[data-merged-chain="true"]')) {
+            if (progress.parts.length > 0) {
+                this._syncAssistantMessageToHistory(progress.message_id, progress.parts, {
+                    usage: TaskView.hasDisplayableUsage(progress.usage) ? progress.usage : undefined,
+                    metadata: progress.metadata
+                });
+            }
+            return;
+        }
+
+        // 停止后迟到的重试快照：主进程 turn 仍在运行（chunk task_status=running），
+        // 本地任务已终态（stopped/failed）、消息还处于流式渲染态，三者组合说明这是
+        // 乱序到达的滞后快照（如 LLM 重试路径携带 error part 的 replace）。不重建
+        // DOM——终态后渲染应冻结，重建会把 error part 写进气泡且无终态快照再纠正
+        // （定型快照总是先于 stopped 反馈到达，乱序时这里兜底）；内容仍同步到
+        // _historyMessages，导出/复制拿到最新数据，下次 reload 视觉归一。
+        // 终态判断必须用真正终态（stopped/failed）：组件状态在订阅回调里晚于事件
+        // 分发更新，waiting（askUser 暂停）等过渡态收到 chunk running 的恢复回合
+        // replace 必须正常渲染；任务终态 + chunk 也非 running 的 replace（订阅
+        // 反馈补发的最后一条 assistant 全量快照）与定型快照也不受此守卫影响
+        const isStaleRetryReplace =
+            messageFinalized !== true &&
+            progress.task_status === 'running' &&
+            (this.task_status === 'stopped' || this.task_status === 'failed') &&
+            previousRenderState?.isRunning === true;
+        if (isStaleRetryReplace) {
+            if (progress.parts.length > 0) {
+                this._syncAssistantMessageToHistory(progress.message_id, progress.parts, {
+                    usage: TaskView.hasDisplayableUsage(progress.usage) ? progress.usage : undefined,
+                    metadata: progress.metadata
+                });
+            }
+            return;
+        }
+
         if (progress.parts.length === 0) {
             if (message_container) {
                 const wrapper = message_container.closest('.od-assistant-msg-container');
@@ -2517,6 +2739,8 @@ class TaskView extends HTMLElement {
             message_container = this.querySelector(`#message-container-${progress.message_id}`);
             if (!message_container) return;
             this._messageContainerCache.set(progress.message_id, message_container);
+            // hook 拒绝自动恢复等场景：新气泡与上一条 assistant 逻辑连续，补打标记
+            this._markPreviousAssistantAsContinuation();
         }
 
         const message_content = message_container.querySelector(`#message-content-${progress.message_id}`);
@@ -2623,20 +2847,29 @@ class TaskView extends HTMLElement {
         }
 
         // 任务非运行状态时（已完成），为消息追加时间戳与 hover 菜单
-        if (!isRunning && !message_container.querySelector('.od-msg-meta-row')) {
+        if (!isRunning) {
             const execution = progress.metadata?.execution;
-            const ts =
-                (typeof execution?.finishAt === 'number' && execution.finishAt) ||
-                (typeof execution?.startAt === 'number' && execution.startAt) ||
-                this._lastAssistantCompletedAt ||
-                Date.now();
-            const metaRowHtml = TaskView.buildMsgMetaRow('assistant', ts, progress.message_id);
-            if (metaRowHtml) {
-                const usageEl2 = message_container.querySelector('.message-usage');
-                if (usageEl2) {
-                    usageEl2.insertAdjacentHTML('beforebegin', metaRowHtml);
-                } else {
-                    message_container.insertAdjacentHTML('beforeend', metaRowHtml);
+            const existingTimestampEl = message_container.querySelector('.od-msg-meta-row .od-msg-timestamp');
+            if (existingTimestampEl) {
+                // waiting 暂停（askUser / 权限确认等）期间先建的行停留在回合开始
+                // 时刻（startAt），回合真正结束的精确 finishAt 到达后刷新一次
+                if (typeof execution?.finishAt === 'number') {
+                    existingTimestampEl.textContent = TaskView.formatRelativeTime(execution.finishAt);
+                }
+            } else {
+                const ts =
+                    (typeof execution?.finishAt === 'number' && execution.finishAt) ||
+                    (typeof execution?.startAt === 'number' && execution.startAt) ||
+                    this._lastAssistantCompletedAt ||
+                    Date.now();
+                const metaRowHtml = TaskView.buildMsgMetaRow('assistant', ts, progress.message_id);
+                if (metaRowHtml) {
+                    const usageEl2 = message_container.querySelector('.message-usage');
+                    if (usageEl2) {
+                        usageEl2.insertAdjacentHTML('beforebegin', metaRowHtml);
+                    } else {
+                        message_container.insertAdjacentHTML('beforeend', metaRowHtml);
+                    }
                 }
             }
         }
@@ -2804,6 +3037,8 @@ class TaskView extends HTMLElement {
             message_container = this.querySelector(`#message-container-${progress.message_id}`);
             if (!message_container) return false;
             this._messageContainerCache.set(progress.message_id, message_container);
+            // hook 拒绝自动恢复等场景：新气泡与上一条 assistant 逻辑连续，补打标记
+            this._markPreviousAssistantAsContinuation();
         }
 
         const message_content = message_container.querySelector(`#message-content-${progress.message_id}`);
@@ -3045,15 +3280,25 @@ class TaskView extends HTMLElement {
             }
         }
 
-        // 任务非运行状态时（已完成），为消息追加时间戳与 hover 菜单
-        if (!isStreaming && !message_container.querySelector('.od-msg-meta-row')) {
-            const metaRowHtml = TaskView.buildMsgMetaRow('assistant', Date.now(), progress.message_id);
-            if (metaRowHtml) {
-                const usageEl2 = message_container.querySelector('.message-usage');
-                if (usageEl2) {
-                    usageEl2.insertAdjacentHTML('beforebegin', metaRowHtml);
-                } else {
-                    message_container.insertAdjacentHTML('beforeend', metaRowHtml);
+        // 里程碑时间戳：只在节点处刷新——part 完成（主进程对刚完成的 part 发
+        // 无 streaming 标志的非流式帧）、工具调用进入执行/终态（状态迁移帧）、
+        // 回合结束；文本/思考流式帧（streaming=true）与工具 live tick / 参数
+        // 流式帧（canPatchStreamingToolCall 命中）不刷新。已有 meta 行（waiting
+        // 暂停 / 历史重绘期建立）时只更新时间文本，避免 hover 菜单整行重建
+        if (!isStreaming && !canPatchStreamingToolCall) {
+            const existingTimestampEl = message_container.querySelector('.od-msg-meta-row .od-msg-timestamp');
+            const milestoneAt = Date.now();
+            if (existingTimestampEl) {
+                existingTimestampEl.textContent = TaskView.formatRelativeTime(milestoneAt);
+            } else {
+                const metaRowHtml = TaskView.buildMsgMetaRow('assistant', milestoneAt, progress.message_id);
+                if (metaRowHtml) {
+                    const usageEl2 = message_container.querySelector('.message-usage');
+                    if (usageEl2) {
+                        usageEl2.insertAdjacentHTML('beforebegin', metaRowHtml);
+                    } else {
+                        message_container.insertAdjacentHTML('beforeend', metaRowHtml);
+                    }
                 }
             }
         }
@@ -3231,7 +3476,8 @@ class TaskView extends HTMLElement {
                 if (target) return target;
             }
         }
-        return null;
+        // 合并链的链首/中段 id：容器已合并进链尾消息，回退定位到合并容器
+        return this._findMergedChainTailContainer(messageId);
     }
 
     _getConversationStops() {
@@ -5812,7 +6058,13 @@ class TaskView extends HTMLElement {
         for (let i = 0; i < messages.length; i++) {
             if (messages[i]?.role === 'assistant') lastAssistantIdx = i;
         }
-        const htmlParts = [this._renderHistoryRangeToHtml(0, messages.length, { usageAssistantIdx: lastAssistantIdx })];
+        const runningAssistantIdx = this.task_status === 'running' ? lastAssistantIdx : -1;
+        const htmlParts = [
+            this._renderHistoryRangeToHtml(0, messages.length, {
+                usageAssistantIdx: lastAssistantIdx,
+                runningAssistantIdx
+            })
+        ];
         const unanchoredGoalEvaluationHtml = renderGoalEvaluationRecordsHtml(
             getUnanchoredGoalEvaluationRecords(this._historyGoalEvaluationRecords, messages),
             this.task_id,

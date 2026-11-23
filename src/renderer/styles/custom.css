@@ -4215,6 +4215,16 @@ agent-input[hide-disclaimer] .agent-input-footer {
     margin-left: 4px;
 }
 
+/* 逻辑连续的 assistant 消息（hook 拒绝自动恢复等场景，中间只隔着用户不可见的
+   internal user 消息）合并为一条视觉消息：前一条由渲染层打 data-continuation
+   标记，其时间戳与 hover 操作按钮整行隐藏、气泡紧贴，观感与同一条连续的
+   assistant 消息完全一致。操作能力由末条消息的按钮覆盖（fork 末条即可回到
+   完整合并点）。用 CSS 而非删 DOM：流式收尾处会动态为缺失 meta row 的消息
+   补行，隐藏对所有补加路径免疫 */
+.od-assistant-msg-container[data-continuation='true'] .od-msg-meta-row {
+    display: none;
+}
+
 .od-msg-meta-row .od-msg-timestamp {
     margin-top: 0;
     margin-right: 0;
