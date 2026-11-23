@@ -31,7 +31,8 @@ import {
 import type { Participant } from '../../aikernel/types/index.js';
 import type { ChannelPlugin, ChannelAccountStatus, ChannelGatewayContext, InboundChannelMessage } from './types.js';
 import { recordContact, getContacts } from './contacts.js';
-import { ChannelMessageRouter, type ChannelReply } from './router.js';
+import { ChannelMessageRouter, buildErrorReply, type ChannelReply } from './router.js';
+import { ChannelTaskRetryNotifier, type ChannelRetryNoticeInfo } from './task-retry-notifier.js';
 import { getTempDirectory } from '../filemgr/tools.js';
 import os from 'os';
 import { Skill } from '../../aikernel/skill.js';
@@ -118,6 +119,75 @@ export function resolveAccountDisplayName(
     return account?.accountName || accountId;
 }
 
+/**
+ * 从 task 消息历史中提取 ChannelReply（文本 + 媒体文件列表）。
+ * 逻辑对齐 router.extractReply()。原为 doInitialize 闭包内函数，提升为模块级
+ * 导出以便单测，并在此基础上增加错误 part 识别：最后一条相关 AssistantMessage
+ * 以 error part 收尾（turn 被模型错误终止）时组合回执——已有部分回复文本则保留
+ * 并附加错误说明；只有错误时仅发错误说明。不设置 ChannelReply.error：钩子投递
+ * 路径不读它，错误场景仍由 afterFinishTurn 钩子正常投递。
+ */
+export function extractChannelReply(task: TaskState): ChannelReply | null {
+    // 找到最后一条非 internal 的 UserMessage
+    let lastUserMsgIdx = -1;
+    for (let i = task.chat_context.messages.length - 1; i >= 0; i--) {
+        const msg = task.chat_context.messages[i];
+        if (msg.role === 'user' && !(msg as any).internal) {
+            lastUserMsgIdx = i;
+            break;
+        }
+    }
+    if (lastUserMsgIdx === -1) return null;
+
+    // 收集该 UserMessage 之后的所有 AssistantMessage
+    const relevantAssistantMessages: AssistantMessage[] = [];
+    for (let i = lastUserMsgIdx + 1; i < task.chat_context.messages.length; i++) {
+        const msg = task.chat_context.messages[i];
+        if (msg instanceof AssistantMessage) {
+            relevantAssistantMessages.push(msg);
+        }
+    }
+    if (relevantAssistantMessages.length === 0) return null;
+
+    // 收集 SendFile 工具调用中的成功文件路径
+    const mediaUrls: string[] = [];
+    let lastText = '';
+    for (const msg of relevantAssistantMessages) {
+        for (const part of msg.content) {
+            if (part.type === 'tool_call') {
+                for (const tc of (part as any).toolcalls || []) {
+                    if (tc.tool_name === SEND_FILE_TOOL_NAME && tc.status === 'success') {
+                        const filePath = tc.args_object?.filePath;
+                        if (filePath) mediaUrls.push(filePath);
+                    }
+                }
+            }
+        }
+        // 最后一条文本覆盖前面的
+        for (let j = msg.content.length - 1; j >= 0; j--) {
+            const part = msg.content[j];
+            if (part.type === 'text' && (part as any).text) {
+                lastText = (part as any).text;
+                break;
+            }
+        }
+    }
+
+    let text = lastText.trim();
+
+    // error part 收尾时附加用户可读错误说明（分类文案见 buildErrorReply，原始消息保持插值）
+    const lastAssistantMsg = relevantAssistantMessages[relevantAssistantMessages.length - 1];
+    const lastPart =
+        lastAssistantMsg.content.length > 0 ? lastAssistantMsg.content[lastAssistantMsg.content.length - 1] : undefined;
+    if (lastPart && lastPart.type === 'error') {
+        const errorNotice = buildErrorReply(lastPart.message);
+        text = text ? `${text}\n\n${errorNotice}` : errorNotice;
+    }
+
+    if (!text && mediaUrls.length === 0) return null;
+    return { text, mediaUrls };
+}
+
 export type ChannelStateChangeCallback = (states: ChannelRuntimeState[]) => void;
 
 export interface LoginResult {
@@ -140,6 +210,17 @@ export class ChannelMgrApplication extends BaseApplication {
     private disposePluginChangedBridge?: () => void;
     /** 标记本轮 turn 由渠道入站消息触发，afterFinishTurn 钩子无需回显用户消息到渠道 */
     private skipUserEchoTasks = new WeakSet<object>();
+
+    /**
+     * 渠道任务自动重试提示订阅器注册表（taskId → 通知器与订阅 id），挂载幂等。
+     *
+     * 已知滞留（文档化接受）：任务经 TaskManagerState.removeTask 删除但未走 router 解绑路径时，
+     * 这里收不到删除信号，条目会滞留（notifier 强引用 TaskState 直至可 GC）。
+     * 滞留条目无行为影响：通知器的 task_status 守卫与本类 sendRetryNotice 的挂载态守卫
+     * 会跳过过期 job；回收时机为该会话下次解绑（onChannelTaskUnbound）或进程重启。
+     * 管理器无按任务粒度的删除事件，故不为它引入新机制面。
+     */
+    private retryNotifiers = new Map<string, { notifier: ChannelTaskRetryNotifier; subscriptionId: string }>();
 
     /** 渠道结构化用户交互服务（权限审批 / askUser 透传与结算） */
     private readonly interactionService: ChannelInteractionService;
@@ -254,6 +335,9 @@ export class ChannelMgrApplication extends BaseApplication {
         router.setAccountRuntimeResolver((channelId, accountId) => this.getAccountRuntimeConfig(channelId, accountId));
         // 激活任务绑定落在 channelmgr 私有数据目录（运行态，不进 settings.json）
         router.setActiveTaskRegistry(new ActiveTaskRegistry(this.createActiveTaskStore()));
+        // 渠道任务绑定/解绑 → 挂载/卸载自动重试提示订阅器（幂等；仅渠道 origin 任务生效）
+        router.onChannelTaskBound = (task) => this.attachRetryNotifier(task);
+        router.onChannelTaskUnbound = (taskId) => this.detachRetryNotifier(taskId);
         // 渠道斜杠命令（/new 等）：命中后不进入任务路由
         this.commandBus.register(createNewTaskCommand({ router }));
         this.commandBus.register(
@@ -294,6 +378,14 @@ export class ChannelMgrApplication extends BaseApplication {
         try {
             // 从已持久化的渠道任务恢复「会话 → 激活任务」绑定，使重启后消息仍进入原对话
             this.router?.restoreSessionBindings();
+
+            // 重启恢复：为注册表恢复的渠道绑定任务重挂自动重试提示订阅器。
+            // 渠道运行时重载不会重建任务对象，通知器持有的任务引用依然有效，无需额外重挂。
+            if (this.router) {
+                for (const boundTask of this.router.listChannelBoundTasks()) {
+                    this.attachRetryNotifier(boundTask);
+                }
+            }
 
             // 注册全局钩子：任何带渠道绑定的任务在 turn 结束后，
             // 自动将用户消息和 assistant 回复（文本 + 媒体）发送回渠道。
@@ -343,61 +435,6 @@ export class ChannelMgrApplication extends BaseApplication {
                     }
                 }
                 return '';
-            }
-
-            /**
-             * 从 task 消息历史中提取 ChannelReply（文本 + 媒体文件列表）。
-             * 逻辑对齐 router.extractReply()。
-             */
-            function extractChannelReply(task: TaskState): ChannelReply | null {
-                // 找到最后一条非 internal 的 UserMessage
-                let lastUserMsgIdx = -1;
-                for (let i = task.chat_context.messages.length - 1; i >= 0; i--) {
-                    const msg = task.chat_context.messages[i];
-                    if (msg.role === 'user' && !(msg as any).internal) {
-                        lastUserMsgIdx = i;
-                        break;
-                    }
-                }
-                if (lastUserMsgIdx === -1) return null;
-
-                // 收集该 UserMessage 之后的所有 AssistantMessage
-                const relevantAssistantMessages: AssistantMessage[] = [];
-                for (let i = lastUserMsgIdx + 1; i < task.chat_context.messages.length; i++) {
-                    const msg = task.chat_context.messages[i];
-                    if (msg instanceof AssistantMessage) {
-                        relevantAssistantMessages.push(msg);
-                    }
-                }
-                if (relevantAssistantMessages.length === 0) return null;
-
-                // 收集 SendFile 工具调用中的成功文件路径
-                const mediaUrls: string[] = [];
-                let lastText = '';
-                for (const msg of relevantAssistantMessages) {
-                    for (const part of msg.content) {
-                        if (part.type === 'tool_call') {
-                            for (const tc of (part as any).toolcalls || []) {
-                                if (tc.tool_name === SEND_FILE_TOOL_NAME && tc.status === 'success') {
-                                    const filePath = tc.args_object?.filePath;
-                                    if (filePath) mediaUrls.push(filePath);
-                                }
-                            }
-                        }
-                    }
-                    // 最后一条文本覆盖前面的
-                    for (let j = msg.content.length - 1; j >= 0; j--) {
-                        const part = msg.content[j];
-                        if (part.type === 'text' && (part as any).text) {
-                            lastText = (part as any).text;
-                            break;
-                        }
-                    }
-                }
-
-                const text = lastText.trim();
-                if (!text && mediaUrls.length === 0) return null;
-                return { text, mediaUrls };
             }
 
             // 加载原生插件系统（ctx.channels.register）注册的 channel
@@ -1204,6 +1241,49 @@ export class ChannelMgrApplication extends BaseApplication {
             displayName: c.displayName,
             chatType: c.chatType
         }));
+    }
+
+    /**
+     * 为渠道任务挂载 LLM 自动重试提示订阅器（幂等；仅渠道 origin 任务生效）。
+     * 重试 chunk 由内核在自动重试窗口发布；通知器内部串行发送、不阻塞内核分发。
+     */
+    attachRetryNotifier(task: TaskState): void {
+        if (task.origin?.type !== 'channel') return;
+        if (this.retryNotifiers.has(task.task_id)) return;
+        const notifier = new ChannelTaskRetryNotifier(task, (owner, info) => this.sendRetryNotice(owner, info));
+        const subscriptionId = task.addSubscriber(notifier);
+        this.retryNotifiers.set(task.task_id, { notifier, subscriptionId });
+    }
+
+    /** 卸载渠道任务的重试提示订阅器（绑定解除等场景调用；未挂载时静默返回）。 */
+    detachRetryNotifier(taskId: string): void {
+        const attached = this.retryNotifiers.get(taskId);
+        if (!attached) return;
+        this.retryNotifiers.delete(taskId);
+        this.router?.getTaskById(taskId)?.removeSubscriber(attached.subscriptionId);
+    }
+
+    /** 组装并投递重试提示文案：第 N 次重试、约 X 秒后继续、错误摘要截断 200 字符。 */
+    private async sendRetryNotice(task: TaskState, info: ChannelRetryNoticeInfo): Promise<void> {
+        // 挂载态守卫：detach 后注册表已删除条目，残留串行队列中的过期 job 到达时静默跳过，
+        // 不会向已解绑/切换绑定的会话补发提示
+        if (!this.retryNotifiers.has(task.task_id)) return;
+        const origin = task.origin;
+        if (origin?.type !== 'channel') return;
+        const summary = info.errorMessage.slice(0, 200);
+        const text = tLocal('channel.task.retryNotice', {
+            attempt: info.attempt,
+            seconds: Math.max(1, Math.round(info.delayMs / 1000)),
+            summary
+        });
+        try {
+            await this.sendTextToParticipant(origin, text);
+        } catch (err: any) {
+            logger.error(
+                `[channelmgr] sendRetryNotice failed for task ${task.task_id} ` +
+                    `${origin.channel}:${origin.accountId}:${origin.recipientId}: ${err?.message || err}`
+            );
+        }
     }
 
     /**

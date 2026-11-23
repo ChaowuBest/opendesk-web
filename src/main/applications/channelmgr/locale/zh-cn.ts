@@ -33,5 +33,18 @@ export const zhCn: Record<string, string> = {
     'channel.command.listCurrentMark': '（当前）',
     'channel.command.invalidSwitchIndex': '无效的编号，请先用 /list 查看可切换的对话',
     'channel.command.invalidSwitchTarget': '该对话已不存在，请重新执行 /list',
-    'channel.task.unnamed': '未命名任务'
+    'channel.task.unnamed': '未命名任务',
+    'channel.errorReply.auth':
+        '抱歉，处理消息时遇到了认证错误（API Key 无效或已过期）。\n\n错误详情：${detail}\n\n请联系管理员检查模型服务的 API Key 配置。',
+    'channel.errorReply.permission':
+        '抱歉，处理消息时遇到了权限错误。\n\n错误详情：${detail}\n\n请联系管理员检查账户权限配置。',
+    'channel.errorReply.rateLimit':
+        '抱歉，当前请求过于频繁或已超出配额限制。\n\n错误详情：${detail}\n\n请稍后再试，或联系管理员检查配额设置。',
+    'channel.errorReply.network': '抱歉，处理消息时遇到了网络错误。\n\n错误详情：${detail}\n\n请检查网络连接后重试。',
+    'channel.errorReply.modelConfig':
+        '抱歉，处理消息时遇到了模型配置错误。\n\n错误详情：${detail}\n\n请联系管理员检查模型配置是否正确。',
+    'channel.errorReply.generic':
+        '抱歉，处理消息时遇到了错误。\n\n错误详情：${detail}\n\n请联系管理员查看日志以了解详情。',
+    'channel.task.retryNotice':
+        '任务遇到模型错误，正在进行第 ${attempt} 次自动重试，约 ${seconds} 秒后继续。\n\n错误摘要：${summary}'
 };
