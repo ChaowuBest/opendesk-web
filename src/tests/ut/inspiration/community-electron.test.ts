@@ -90,6 +90,8 @@ function makeEntry(patch: Partial<InspirationCommunityCaseEntry> = {}): Inspirat
         title: { 'zh-CN': '让数据变成下一步行动', 'en-US': 'Turn your data into a next step' },
         description: { 'zh-CN': '把一份 CSV 变成清晰的经营周报。', 'en-US': 'Turn a CSV into a clear weekly report.' },
         category: 'analysis',
+        // 真实加载器经 schema 解析后必带 languages（缺省兜底 zh-CN），工厂对齐解析后的数据
+        languages: ['zh-CN'],
         downloadUrl:
             'https://gitcode.com/openharmony-robot/OpenDesk/releases/download/inspiration/weekly-insight-v1.zip',
         sha256: 'a'.repeat(64),

@@ -13,6 +13,8 @@ const makeCase = (id: string, category: string, title: string) => ({
     version: 1,
     kind: 'recipe',
     category,
+    // 真实数据经主进程 schema 解析后必带 languages（缺省兜底 zh-CN），工厂模拟同一数据流
+    languages: ['zh-CN'],
     title: localized(title),
     description: localized(`Description ${title}`),
     author: { name: 'OpenDesk', source: 'builtin' },
@@ -30,6 +32,7 @@ const makeEntry = (id: string, category: string, title: string) => ({
     title: localized(title),
     description: localized(`Description ${title}`),
     category,
+    languages: ['zh-CN'],
     downloadUrl: `https://gitcode.com/openharmony-robot/OpenDesk/releases/download/inspiration/${id}-v1.zip`,
     sha256: 'a'.repeat(64)
 });

@@ -505,6 +505,13 @@ export class CommunityInspirationStore {
                     `Case manifest version ${manifest.version} does not match catalog entry version ${entry.version}`
                 );
             }
+            // languages 是清单条目的冗余镜像（列表页不下载 manifest 即可筛选）：
+            // 镜像漂移会导致列表页语言筛选结果与实际内容不符，安装时一并拦截
+            if (JSON.stringify(manifest.languages) !== JSON.stringify(entry.languages)) {
+                throw new Error(
+                    `Case manifest languages ${JSON.stringify(manifest.languages)} do not match catalog entry languages ${JSON.stringify(entry.languages)}`
+                );
+            }
             const targetDir = path.join(this.casesDir, manifest.id);
             fs.mkdirSync(path.dirname(targetDir), { recursive: true });
             this.replaceCaseDir(caseRoot, targetDir);

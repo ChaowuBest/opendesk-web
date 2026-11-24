@@ -99,6 +99,8 @@ function makeEntry(zip: Buffer, patch: Partial<InspirationCommunityCaseEntry> = 
         title: { 'zh-CN': '让数据变成下一步行动', 'en-US': 'Turn your data into a next step' },
         description: { 'zh-CN': '把一份 CSV 变成清晰的经营周报。', 'en-US': 'Turn a CSV into a clear weekly report.' },
         category: 'analysis',
+        // 真实流程中清单条目经 schema 解析后必带 languages（缺省兜底 zh-CN），与包内 manifest 兜底一致
+        languages: ['zh-CN'],
         downloadUrl:
             'https://gitcode.com/openharmony-robot/OpenDesk/releases/download/inspiration/weekly-insight-v1.zip',
         sha256: sha256(zip),
@@ -290,6 +292,40 @@ test('rejects a manifest that does not match the catalog entry', async () => {
         /does not match/i
     );
     assert.equal(store.isInstalled('weekly-insight'), false);
+});
+
+test('rejects a manifest whose languages drift from the catalog entry', async () => {
+    const bilingual = buildCaseZip({ ...structuredClone(MANIFEST), languages: ['zh-CN', 'en-US'] });
+    const reversed = buildCaseZip({ ...structuredClone(MANIFEST), languages: ['en-US', 'zh-CN'] });
+    const { store } = makeStore();
+
+    // 包内 manifest 声明双语，清单条目只兜底中文：镜像漂移即拦截
+    await assert.rejects(
+        store.downloadCase(makeEntry(bilingual, { sha256: sha256(bilingual) }), {
+            fetchImpl: makeZipFetch(bilingual).fetchImpl
+        }),
+        /languages/i
+    );
+    // 声明顺序即展示顺序：顺序不同也算漂移
+    await assert.rejects(
+        store.downloadCase(makeEntry(reversed, { sha256: sha256(reversed), languages: ['zh-CN', 'en-US'] }), {
+            fetchImpl: makeZipFetch(reversed).fetchImpl
+        }),
+        /languages/i
+    );
+    assert.equal(store.isInstalled('weekly-insight'), false);
+});
+
+test('installs bilingual cases when the languages mirror matches', async () => {
+    const zip = buildCaseZip({ ...structuredClone(MANIFEST), languages: ['zh-CN', 'en-US'] });
+    const { store, root } = makeStore();
+    track(root);
+
+    const manifest = await store.downloadCase(makeEntry(zip, { sha256: sha256(zip), languages: ['zh-CN', 'en-US'] }), {
+        fetchImpl: makeZipFetch(zip).fetchImpl
+    });
+
+    assert.deepEqual(manifest.languages, ['zh-CN', 'en-US']);
 });
 
 test('rejects archives without a valid manifest', async () => {

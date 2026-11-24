@@ -22,6 +22,7 @@ function createManifest(): InspirationCase {
         title,
         description: title,
         category: 'analysis',
+        languages: ['zh-CN'],
         author: { name: 'Test author', source: 'builtin' },
         preview: { files: [{ path: 'assets/report.html', type: 'html', title }] },
         recipe: { prompt: title, agentRef: null, skills: [] },

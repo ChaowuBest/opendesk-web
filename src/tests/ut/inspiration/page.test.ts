@@ -14,6 +14,8 @@ const makeCase = (id: string, category: string, title: string) => ({
     version: 1,
     kind: 'recipe',
     category,
+    // 真实数据经主进程 schema 解析后必带 languages（缺省兜底 zh-CN），工厂模拟同一数据流
+    languages: ['zh-CN'],
     title: localized(title),
     description: localized(`Description ${title}`),
     author: { name: 'OpenDesk', source: 'builtin' },
@@ -27,6 +29,7 @@ const makeCase = (id: string, category: string, title: string) => ({
 let dom: any;
 let page: any;
 let store: Map<string, string>;
+let resetLanguageFilter: () => void;
 const settle = async () => {
     for (let i = 0; i < 12; i++) await Promise.resolve();
 };
@@ -43,10 +46,12 @@ beforeAll(async () => {
         Event: dom.Event,
         customElements: dom.customElements
     });
-    await import('../../../main/applications/inspiration/renderer/page.js');
+    resetLanguageFilter = (await import('../../../main/applications/inspiration/renderer/page.js'))
+        .resetInspirationSessionLanguageFilter;
 });
 
 beforeEach(() => {
+    resetLanguageFilter();
     store = new Map();
     Object.assign(globalThis, {
         localStorage: {
@@ -412,4 +417,52 @@ test('sends required text input values separately from the edited recipe', async
     expect(launch).toHaveBeenCalledWith(
         expect.objectContaining({ inputValues: { brand: 'Acme' }, prompt: 'Make Weekly report' })
     );
+});
+
+test('filters cases by the selected language and keeps the session choice', async () => {
+    const chinese = makeCase('chinese', 'analysis', 'Chinese report');
+    const bilingual = makeCase('bilingual', 'analysis', 'Bilingual report');
+    bilingual.languages = ['zh-CN', 'en-US'];
+    const english = makeCase('english', 'analysis', 'English report');
+    english.languages = ['en-US'];
+    dom.inspirationAPI.listCases = async () => [chinese, bilingual, english];
+    await mount();
+    // 默认选中“全部语言”：不按语言过滤，三个案例全部可见
+    const select = page.querySelector('[data-language-select]');
+    expect(select.value).toBe('all');
+    expect(page.querySelectorAll('[data-case-id]')).toHaveLength(3);
+    // 单选精确语义：切换中文后仅中文与双语案例可见
+    select.querySelector('option[value="zh-CN"]').selected = true;
+    select.dispatchEvent(new dom.Event('change', { bubbles: true }));
+    expect(page.querySelectorAll('[data-case-id]')).toHaveLength(2);
+    expect(page.querySelector('[data-case-id="english"]')).toBeNull();
+    // 卡片徽标按界面语言显示本地化语言名
+    expect(page.querySelector('[data-case-id="chinese"] .inspiration-language-badge').textContent).toBe(
+        'Chinese (Simplified)'
+    );
+    // 元素重建后（模块级会话状态）语言选择保持，浏览不因切页丢失
+    page.remove();
+    document.body.append(page);
+    await settle();
+    expect(page.querySelector('[data-language-select]').value).toBe('zh-CN');
+    expect(page.querySelectorAll('[data-case-id]')).toHaveLength(2);
+    // 切回“全部语言”后不再按语言过滤
+    const rerendered = page.querySelector('[data-language-select]');
+    rerendered.querySelector('option[value="all"]').selected = true;
+    rerendered.dispatchEvent(new dom.Event('change', { bubbles: true }));
+    expect(page.querySelectorAll('[data-case-id]')).toHaveLength(3);
+});
+
+test('renders unknown language codes as-is and keeps all languages as the default', async () => {
+    const exotic = makeCase('exotic', 'analysis', 'Exotic report');
+    exotic.languages = ['th-TH'];
+    dom.inspirationAPI.listCases = async () => [exotic];
+    await mount();
+    // th-TH 不在词表中：下拉选项与徽标都原样展示语言码
+    const select = page.querySelector('[data-language-select]');
+    expect(select.querySelector('option[value="th-TH"]').textContent).toBe('th-TH');
+    expect(page.querySelector('.inspiration-language-badge').textContent).toBe('th-TH');
+    // 默认“全部语言”：不按语言过滤，案例可见
+    expect(select.value).toBe('all');
+    expect(page.querySelectorAll('[data-case-id]')).toHaveLength(1);
 });

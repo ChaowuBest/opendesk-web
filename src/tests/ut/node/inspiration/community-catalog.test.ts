@@ -135,6 +135,29 @@ test('community catalog schema defaults missing or unknown categories to other',
     }
 });
 
+test('community catalog schema defaults missing languages to Chinese only and validates declared ones', () => {
+    // 缺省仅支持中文：存量清单条目无需迁移
+    assert.deepEqual(InspirationCommunityCaseEntrySchema.parse(ENTRY).languages, ['zh-CN']);
+    // 作者可声明多语言并保留声明顺序；未收录的语言码原样保留，不做白名单
+    assert.deepEqual(InspirationCommunityCaseEntrySchema.parse(entry({ languages: ['en-US', 'zh-CN'] })).languages, [
+        'en-US',
+        'zh-CN'
+    ]);
+    assert.deepEqual(InspirationCommunityCaseEntrySchema.parse(entry({ languages: ['th-TH'] })).languages, ['th-TH']);
+    // 声明了但内容非法：空数组 / 重复 / 超过 10 项 / 简式语言码 / 非数组
+    assert.equal(InspirationCommunityCaseEntrySchema.safeParse(entry({ languages: [] })).success, false);
+    assert.equal(
+        InspirationCommunityCaseEntrySchema.safeParse(entry({ languages: ['zh-CN', 'zh-CN'] })).success,
+        false
+    );
+    const eleven = ['zh-CN', 'en-US', 'ja-JP', 'ko-KR', 'fr-FR', 'de-DE', 'es-ES', 'pt-BR', 'ru-RU', 'it-IT', 'th-TH'];
+    assert.equal(InspirationCommunityCaseEntrySchema.safeParse(entry({ languages: eleven })).success, false);
+    assert.equal(InspirationCommunityCaseEntrySchema.safeParse(entry({ languages: ['en'] })).success, false);
+    const nonArray = entry();
+    (nonArray as Record<string, unknown>).languages = 'zh-CN';
+    assert.equal(InspirationCommunityCaseEntrySchema.safeParse(nonArray).success, false);
+});
+
 test('community catalog schema requires lowercase sha256 and a well-formed download url', () => {
     assert.equal(
         InspirationCommunityCaseEntrySchema.safeParse(entry({ sha256: ENTRY.sha256.slice(1) })).success,

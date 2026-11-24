@@ -52,6 +52,21 @@ const inspirationCategory = z
     .enum(['analysis', 'productivity', 'website', 'games', 'image', 'video', 'music', '3d-model', 'other'])
     .catch('other');
 
+// 案例支持语言（见 spec 4.3）：开放语言码，仅约束形式为「主码-子标签」完整形式。
+// 未声明时缺省仅支持中文；声明了但内容非法（空数组/重复/超限/非法码）则校验失败，
+// 与 category 的静默兜底策略不同，避免作者笔误悄悄收窄或污染语言筛选结果。
+const inspirationLanguages = z
+    .array(z.string().regex(/^[a-z]{2,3}-[A-Za-z0-9]{1,8}$/))
+    .min(1)
+    .max(10)
+    .superRefine((list, context) => {
+        if (new Set(list).size !== list.length) {
+            context.addIssue({ code: 'custom', message: 'Case languages must be unique' });
+        }
+    })
+    .optional()
+    .transform((list) => list ?? ['zh-CN']);
+
 export const InspirationCaseSchema = z
     .object({
         schemaVersion: z.literal(1),
@@ -61,6 +76,7 @@ export const InspirationCaseSchema = z
         title: InspirationLocalizedTextSchema,
         description: InspirationLocalizedTextSchema,
         category: inspirationCategory,
+        languages: inspirationLanguages,
         author: z
             .object({
                 name: z.string().min(1).max(100),
@@ -197,6 +213,7 @@ export const InspirationCommunityCaseEntrySchema = z
         title: InspirationLocalizedTextSchema,
         description: InspirationLocalizedTextSchema,
         category: inspirationCategory,
+        languages: inspirationLanguages,
         downloadUrl: z.string().url(),
         sha256: z.string().regex(/^[a-f0-9]{64}$/)
     })

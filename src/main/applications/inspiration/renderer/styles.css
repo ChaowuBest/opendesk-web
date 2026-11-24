@@ -122,6 +122,34 @@ inspiration-page select:focus-visible {
 .inspiration-filters button:not(.active):hover {
     background: var(--od-bg-subtle);
 }
+.inspiration-language-filter {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    border: 1px solid var(--od-border);
+    border-radius: 9px;
+    background: var(--od-bg-elevated);
+    color: var(--od-text-muted);
+    padding: 7px 10px;
+    font-size: 12px;
+}
+.inspiration-language-filter svg {
+    flex: none;
+    color: var(--od-text-muted);
+}
+.inspiration-language-filter select {
+    border: 0;
+    background: transparent;
+    color: var(--od-text);
+    padding: 0;
+    font-size: 12px;
+    outline: none;
+    cursor: pointer;
+}
+.inspiration-language-filter select option {
+    background: var(--od-bg-elevated);
+    color: var(--od-text);
+}
 .inspiration-search {
     display: flex;
     align-items: center;
@@ -364,6 +392,22 @@ inspiration-page select:focus-visible {
 .inspiration-dot {
     padding: 0 7px;
     color: var(--od-text-disabled);
+}
+.inspiration-language-list {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+.inspiration-language-badge {
+    color: var(--od-text-muted);
+    background: var(--od-bg-subtle);
+    font-size: 10px;
+    line-height: 1;
+    padding: 3px 7px;
+    border-radius: 5px;
+    white-space: nowrap;
 }
 .inspiration-favorite {
     display: inline-flex;
