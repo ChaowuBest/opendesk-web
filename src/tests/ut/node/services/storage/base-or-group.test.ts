@@ -264,14 +264,8 @@ for (const DB of [BaseIndexDB, BaseIndexDBWasm]) {
                 assert.deepEqual(result.items.map((hit) => hit.item.item_id).sort(), expected);
                 assert.equal(result.diagnostics?.exactCandidateCount, 3);
                 // 诊断信息如实报告语义目标实际使用的后端：基础库是 wasm 时同为 wasm；
-                // 原生基础库下标题表有自己的默认后端（LanceDB 原生包可用则 lancedb），正文表仍走 sqlite
-                const expectedBackend =
-                    DB === BaseIndexDBWasm
-                        ? 'wasm'
-                        : indexer === 'VectorIndexer'
-                          ? preferredSemanticBackend()
-                          : 'native';
-                assert.equal(result.diagnostics?.backend, expectedBackend);
+                // 原生基础库下语义后端有自己的默认值（LanceDB 原生包可用则 lancedb）
+                assert.equal(result.diagnostics?.backend, DB === BaseIndexDBWasm ? 'wasm' : preferredSemanticBackend());
                 const empty = await storage.searchScope({
                     preconditions: [{ indexer: 'BaseIndexer', or: [{ indexer: 'BaseIndexer', ...like('%missing%') }] }],
                     targetCondition: { ...chunkTarget, indexer }
