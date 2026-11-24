@@ -143,6 +143,8 @@ export const zhCn: Record<string, string> = {
     'error.scriptShellUnsupported': '当前终端设置为 PowerShell，但未找到可启动的 bash，无法执行 bash 脚本：${shell}',
     'error.caseRunPrepareFailed': '运行任务准备脚本失败：${reason}',
     'error.caseVerifyPrepareFailed': '验证任务准备脚本失败：${reason}',
+    'error.runTaskFailed': '运行任务失败：${reason}',
+    'error.verifyTaskFailed': '验证任务失败：${reason}',
     'error.runTimedOut': '运行任务超时',
     'error.noJudgeScore': '验证模型未给出有效评分',
     'benchmark.taskName.run': '[测评·执行] ${dataset} / ${track} / ${case}',

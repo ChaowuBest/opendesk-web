@@ -264,6 +264,7 @@ export const enUs: Record<string, string> = {
     'headless.permission.request': ' tool requests ',
     'headless.permission.denied': 'Cannot confirm in headless mode, automatically denied',
     'headless.task.complete': 'Task Complete',
+    'headless.task.failed': 'Task Failed',
     'headless.execution.time': 'Execution time: ',
     'headless.token.usage': 'Token usage: ',
     'headless.user': 'User',

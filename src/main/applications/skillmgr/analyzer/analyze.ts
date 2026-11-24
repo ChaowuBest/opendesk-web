@@ -18,7 +18,9 @@
 import { skillRegistry } from '../utils/skill-registry.js';
 import { setSkillStatus } from '../status.js';
 import { GlobalState } from '../../../aikernel/states/global.js';
+import type { TaskState } from '../../../aikernel/states/tasks.js';
 import { AgentRegistry } from '../../../aikernel/agents/registry.js';
+import { t } from '../locale/index.js';
 import { getPlatform } from '../../../../platforms/base.js';
 import {
     loadAndValidateOpendeskMeta,
@@ -1213,6 +1215,12 @@ ${preScanSection}`;
 
                 // 解析/校验失败
                 if (attempt >= MAX_TESTRESULT_RETRIES - 1) {
+                    const error =
+                        task.task_status === 'failed'
+                            ? (task as TaskState).chat_context.messages
+                                  .findLast((message) => message.role === 'assistant')
+                                  ?.content.findLast((part) => part.type === 'error')
+                            : undefined;
                     // 达到最大重试次数，标记为失败
                     await this._updateTestCaseStatus(
                         skillId,
@@ -1220,9 +1228,15 @@ ${preScanSection}`;
                         tcIndex,
                         {
                             result: 'failed',
-                            message: `Agent 未返回有效的测试结果 JSON（已重试${MAX_TESTRESULT_RETRIES}次）: ${
-                                (parseResult as Extract<typeof parseResult, { success: false }>).error
-                            }`,
+                            message: [
+                                t('analyzer.test.invalidResult', {
+                                    retries: MAX_TESTRESULT_RETRIES,
+                                    reason: (parseResult as Extract<typeof parseResult, { success: false }>).error
+                                }),
+                                error?.message
+                            ]
+                                .filter(Boolean)
+                                .join('\n'),
                             failureReasonCategory: TestFailureReasonCategory.ExternalService
                         },
                         task.task_id

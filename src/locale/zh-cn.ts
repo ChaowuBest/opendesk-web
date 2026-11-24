@@ -255,6 +255,7 @@ export const zhCn: Record<string, string> = {
     'headless.permission.request': '工具请求',
     'headless.permission.denied': 'headless 模式下无法交互确认，已自动拒绝',
     'headless.task.complete': '任务完成',
+    'headless.task.failed': '任务失败',
     'headless.execution.time': '执行时间: ',
     'headless.token.usage': 'Token 消耗: ',
     'headless.user': '用户',
