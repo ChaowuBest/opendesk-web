@@ -227,6 +227,11 @@ VERSION=$(grep '"version"' package.json | head -1 | sed 's/.*"version": *"\([^"]
 PI_TUI_VERSION=$(node -p "require('./package.json').dependencies['@earendil-works/pi-tui']")
 # The copied account plugin loads this package at runtime outside the CLI bundle.
 SERVER_SDK_VERSION=$(node -e "process.stdout.write(require('./package.json').dependencies['@bitclub.ai/opendesk-server-sdk'])")
+# LanceDB 语义索引后端。列为可选依赖：它的原生二进制只分发了部分平台，未分发的平台
+# （鸿蒙、linux x64、Alpine 等）npm 会跳过它，CLI 照常安装并回落到原有的 sqlite/wasm 链路；
+# 列为普通依赖则这些平台上 npm install 直接失败。
+# apache-arrow 不在此列出：它是 lancedb 的 peer 依赖，npm 只在装上 lancedb 时自动带上。
+LANCEDB_VERSION=$(node -p "require('./package.json').dependencies['@opendesk-community/lancedb']")
 
 JIEBA_WASM_VERSION=$(node -p "require('./package.json').dependencies['jieba-wasm']")
 
@@ -259,6 +264,9 @@ cat > "$RELEASE_DIR/package.json" << EOF
     "esbuild": "^0.27.3",
     "unpdf": "^1.4.0",
     "zod": "^4.2.1"
+  },
+  "optionalDependencies": {
+    "@opendesk-community/lancedb": "${LANCEDB_VERSION}"
   }
 }
 EOF
