@@ -19,6 +19,7 @@
 import { createRequire } from 'module';
 import { logger } from '../../utils/logger.js';
 import { getHostRuntime } from '../../../platforms/runtime.js';
+import { lancedbNativeAvailable } from './lance-maintenance-core.js';
 
 export function shouldUseWasm(): boolean {
     const backend = getHostRuntime().sqliteBackend;
@@ -50,7 +51,7 @@ export function handoffStorageInitializationCleanup(
 
 export interface StorageInitializationFailure {
     indexer?: string;
-    backend?: 'native' | 'wasm' | 'arkdata';
+    backend?: 'native' | 'wasm' | 'arkdata' | 'lancedb';
     operation?: 'initialize' | 'close' | 'delete';
     cause: unknown;
     cleanupFailures: ReadonlyArray<{ indexer?: string; error: unknown }>;
@@ -154,6 +155,18 @@ export async function createWithNativeSqliteFallback<T, U>(
 
 export function shouldUseArkData(): boolean {
     return (process.platform as string) === 'openharmony' && process.env.ARKDATA_AVAILABLE === '1';
+}
+
+/**
+ * 当前环境预期使用的语义索引后端——工厂真正打开存储之前的推断。
+ * filemgr 用它决定能否复用已有的向量数据（scanner_state 里的 vector_backend / chunk_backend）。
+ * 实际后端以 storage.getSemanticBackends() 为准；这里的顺序必须与工厂的分支选择一致：
+ * ArkData → wasm → LanceDB（原生包可用）→ sqlite。
+ */
+export function preferredSemanticBackend(): 'arkdata' | 'wasm' | 'lancedb' | 'native' {
+    if (shouldUseArkData()) return 'arkdata';
+    if (shouldUseWasm()) return 'wasm';
+    return lancedbNativeAvailable() ? 'lancedb' : 'native';
 }
 
 export function resolveSqliteVecExtensionPath(extensionPath: string): string {

@@ -34,6 +34,7 @@ import type { BaseIndexStoreProbeResult } from './base-indexer.js';
 import { recordStorageInitializationFailure, recordStorageCleanupFailure } from './platform.js';
 import type { StorageInitializationCleanup } from './platform.js';
 import { createVectorIndexDB, dropVectorIndexStore, probeVectorIndexStore } from './vector-index-db-factory.js';
+import type { MaintenanceResult, MaintenanceStatus } from './vector-index-db-lancedb.js';
 
 // 向量索引记录接口 - 保持语义最小化
 export interface VectorIndexRecord {
@@ -72,7 +73,7 @@ export interface VectorMetaCondition {
 // IVectorIndexDB - 统一异步接口（VectorIndexDB 和 VectorIndexDBHm 共同实现）
 // ============================================================================
 export interface IVectorIndexDB {
-    readonly backend: 'native' | 'arkdata' | 'wasm';
+    readonly backend: 'native' | 'arkdata' | 'wasm' | 'lancedb';
     insert(record: VectorIndexRecord): Promise<boolean>;
     insertMany(records: VectorIndexRecord[]): Promise<number>;
     upsert(record: VectorIndexRecord): Promise<boolean>;
@@ -95,6 +96,10 @@ export interface IVectorIndexDB {
     getDimension(): number;
     getStoredDim(): Promise<number | null>;
     getWriteState?(): Promise<SemanticWriteAvailability>;
+    /** 终版维护接口（仅 LanceDB 后端实现）：手动触发一次完整维护 */
+    triggerMaintenance?(): Promise<MaintenanceResult>;
+    /** 终版维护接口：维护状态 + 容量契约（neededBytes/警告等，上层据此决定触发时机） */
+    getMaintenanceStatus?(): Promise<MaintenanceStatus>;
 }
 
 /**
@@ -238,8 +243,7 @@ export class VectorIndexer extends Indexer {
         const records: VectorIndexRecord[] = [];
         for (const item of items) {
             const columns = item.indexer_columns?.[this.name] as
-                | Array<{ column: string; content: string | number[] }>
-                | undefined;
+                Array<{ column: string; content: string | number[] }> | undefined;
             if (!columns || columns.length === 0) continue;
             for (const col of columns) {
                 const repr = col.content;
@@ -497,6 +501,24 @@ export class VectorIndexer extends Indexer {
 
     async getWriteState(): Promise<SemanticWriteAvailability> {
         return (await this.ensureDB().getWriteState?.()) ?? ACCEPTING_SEMANTIC_WRITES;
+    }
+
+    /** 手动触发一次完整维护（透传 LanceDB 后端；时机由上层决定） */
+    async triggerMaintenance(): Promise<MaintenanceResult> {
+        const db = this.ensureDB();
+        if (!db.triggerMaintenance) {
+            throw new Error(`VectorIndexer: backend '${db.backend}' does not support triggerMaintenance`);
+        }
+        return db.triggerMaintenance();
+    }
+
+    /** 维护状态 + 容量契约（neededBytes/警告；上层据此决定触发时机与用户提示） */
+    async getMaintenanceStatus(): Promise<MaintenanceStatus> {
+        const db = this.ensureDB();
+        if (!db.getMaintenanceStatus) {
+            throw new Error(`VectorIndexer: backend '${db.backend}' does not support getMaintenanceStatus`);
+        }
+        return db.getMaintenanceStatus();
     }
 }
 

@@ -71,7 +71,10 @@ assert.deepEqual(
 );
 import { BaseStorage } from '../../../../main/services/storage/abstract-storage.js';
 import { BM25Indexer } from '../../../../main/services/storage/bm25-indexer.js';
-import { recordStorageInitializationFailure } from '../../../../main/services/storage/platform.js';
+import {
+    preferredSemanticBackend,
+    recordStorageInitializationFailure
+} from '../../../../main/services/storage/platform.js';
 import {
     FULL_TEXT_RULE_VERSION,
     isFullTextReady
@@ -2687,11 +2690,21 @@ async function testSyncEmbeddingModeUsesCanonicalResetReasons() {
     const dir = tmpDir('sync-reset-reasons');
     try {
         const fss = new FSStorage(dir);
+        // 当前环境下原生档的预期语义后端（LanceDB 原生包可用则 lancedb，否则 sqlite 链路）
+        const backend = preferredSemanticBackend();
+        // 旧版本的状态文件没有 vector_backend，隐含 sqlite 原生后端（鸿蒙 / win-arm64 为 wasm）
+        const legacyBackend =
+            process.platform === 'openharmony' || (process.platform === 'win32' && process.arch === 'arm64')
+                ? 'wasm'
+                : 'native';
 
+        // 状态文件记录的后端与当前预期后端一致，只有 embedding 配置变了
         fss.mode = 'base-only';
         fss.scannerState.vec_dim = 1;
         fss.scannerState.embedding_model = 'old-model';
         fss.scannerState.chunk_level = 'old-level';
+        fss.scannerState.vector_backend = backend;
+        fss.scannerState.chunk_backend = backend;
         fss.scannerState.embedded_migrated = true;
         fss.retrieval._probeEmbedding = async () => ({ ok: true, dim: 2, model_name: 'BAAI/bge-m3', requestDim: null });
         const reasons = [];
@@ -2703,11 +2716,22 @@ async function testSyncEmbeddingModeUsesCanonicalResetReasons() {
         await fss.retrieval._syncMode('config-change');
         assert.equal(reasons.at(-1), 'embedding_config_changed');
 
+        // 旧版本状态（没有后端记录）：预期后端与它隐含的后端不同时（sqlite → LanceDB 迁移），
+        // 按既有优先级报"后端变化"，并直接按当前预期后端登记，避免随后的二次清空
+        fss.mode = 'base-only';
+        fss.scannerState.vector_backend = null;
+        fss.scannerState.chunk_backend = null;
+
+        await fss.retrieval._syncMode('upgrade');
+        assert.equal(reasons.at(-1), backend === legacyBackend ? 'embedding_config_changed' : 'vector_backend_changed');
+
         for (const metadata of ['consistent', 'missing']) {
             fss.mode = 'base-only';
             fss.scannerState.vec_dim = metadata === 'consistent' ? 2 : null;
             fss.scannerState.embedding_model = metadata === 'consistent' ? 'BAAI/bge-m3' : null;
             fss.scannerState.chunk_level = metadata === 'consistent' ? 'structured' : null;
+            fss.scannerState.vector_backend = backend;
+            fss.scannerState.chunk_backend = backend;
             const originalFailure = new Error(`ordinary vector open failed: ${metadata}`);
             fss.retrieval._openFull = async () => {
                 throw originalFailure;

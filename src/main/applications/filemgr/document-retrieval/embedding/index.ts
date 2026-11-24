@@ -28,7 +28,7 @@ import { LLM } from '../../../../aikernel/llm.js';
 import { Setting } from '../../../../utils/setting.js';
 import { logger } from '../../../../utils/logger.js';
 import { withRateLimitRetry } from '../../../../utils/rate-limit-retry.js';
-import { shouldUseArkData, shouldUseWasm } from '../../../../services/storage/platform.js';
+import { preferredSemanticBackend } from '../../../../services/storage/platform.js';
 import { CHUNK_LEVEL, buildWholeFile, embedWithRetry, recordBuildFailure } from './build.js';
 import {
     advanceGeneration,
@@ -303,9 +303,9 @@ export class EmbeddingRetrieval implements DocumentRetrieval {
         }
 
         const openedBackends = this.mode === 'full' ? this.storage?.getSemanticBackends?.() : null;
-        // Platform preference is provisional until factories finish opening.
-        const currentBackend =
-            openedBackends?.vector ?? (shouldUseArkData() ? 'arkdata' : shouldUseWasm() ? 'wasm' : 'native');
+        // Platform preference is provisional until factories finish opening. The preference must
+        // match the factories' branch order, or a reopened store would be reset as "backend changed".
+        const currentBackend = openedBackends?.vector ?? preferredSemanticBackend();
         const currentChunkBackend = openedBackends?.chunk ?? currentBackend;
 
         // Step 2: fast no-op — already full and state matches current setting (incl. vector backend)
