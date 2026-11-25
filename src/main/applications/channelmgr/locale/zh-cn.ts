@@ -45,6 +45,7 @@ export const zhCn: Record<string, string> = {
         '抱歉，处理消息时遇到了模型配置错误。\n\n错误详情：${detail}\n\n请联系管理员检查模型配置是否正确。',
     'channel.errorReply.generic':
         '抱歉，处理消息时遇到了错误。\n\n错误详情：${detail}\n\n请联系管理员查看日志以了解详情。',
+    'channel.task.retryingNotice': '任务遇到模型错误，正在进行第 ${attempt} 次自动重试。\n\n错误摘要：${summary}',
     'channel.task.retryNotice':
         '任务遇到模型错误，正在进行第 ${attempt} 次自动重试，约 ${seconds} 秒后继续。\n\n错误摘要：${summary}'
 };

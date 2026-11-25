@@ -1239,7 +1239,7 @@ export class ChannelMgrApplication extends BaseApplication {
         for (const { task, session } of bindings) this.attachRetryNotifier(task, session);
     }
 
-    /** 组装并投递重试提示文案：第 N 次重试、约 X 秒后继续、错误摘要截断 200 字符。 */
+    /** 在投递时按截止时间计算剩余等待，错误摘要截断 200 字符。 */
     private async sendRetryNotice(task: TaskState, info: ChannelRetryNoticeInfo): Promise<boolean> {
         // 共享订阅仍可存在，但提示只发给仍绑定本任务的当前 origin。
         if (this.retryNotifiers.get(task.task_id)?.task !== task) return false;
@@ -1248,11 +1248,15 @@ export class ChannelMgrApplication extends BaseApplication {
         if (this.router?.getActiveSessionTaskId(origin.channel, origin.accountId, origin.recipientId) !== task.task_id)
             return false;
         const summary = info.errorMessage.slice(0, 200);
-        const text = tLocal('channel.task.retryNotice', {
-            attempt: info.attempt,
-            seconds: Math.max(1, Math.round(info.delayMs / 1000)),
-            summary
-        });
+        const remainingMs = info.nextRetryAt - Date.now();
+        const text =
+            info.status === 'retrying' || remainingMs <= 0
+                ? tLocal('channel.task.retryingNotice', { attempt: info.attempt, summary })
+                : tLocal('channel.task.retryNotice', {
+                      attempt: info.attempt,
+                      seconds: Math.ceil(remainingMs / 1000),
+                      summary
+                  });
         try {
             return await this.trySendTextToParticipant(origin, text);
         } catch (err: any) {

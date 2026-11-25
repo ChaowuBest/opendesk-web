@@ -70,7 +70,11 @@ export function buildErrorReply(errorMessage: string): string {
     if (lower.includes('timeout') || lower.includes('econnrefused') || lower.includes('network')) {
         return t('channel.errorReply.network', { detail });
     }
-    if (lower.includes('model') || lower.includes('not found')) {
+    // 只有明确指出模型不存在或无效时才引导检查配置，服务端故障也经常包含 model。
+    if (
+        /\bmodel[_ -]not[_ -]found\b|\binvalid[_ -]model\b/.test(lower) ||
+        /\bmodel(?:\s+[`'"][^`'"\n]+[`'"])?\s+(?:not found|does not exist)\b/.test(lower)
+    ) {
         return t('channel.errorReply.modelConfig', { detail });
     }
 

@@ -27,7 +27,8 @@ import type { TaskUpdateRetryChunk } from '../../aikernel/task/types.js';
 /** sendNotice 携带的重试信息（retry chunk 字段的 camelCase 投影） */
 export interface ChannelRetryNoticeInfo {
     attempt: number;
-    delayMs: number;
+    nextRetryAt: number;
+    status: 'scheduled' | 'retrying';
     errorMessage: string;
 }
 
@@ -90,7 +91,7 @@ export class ChannelTaskRetryNotifier extends BaseTaskUpdateSubscriber {
      *   不重复；错误变化或新轮次（turn generation 变化）则立即提示。
      */
     private async onTaskUpdate(chunk: TaskUpdateRetryChunk, generation: number): Promise<void> {
-        if (generation !== this.task.getTurnGeneration()) return;
+        if (chunk.status === 'cleared' || generation !== this.task.getTurnGeneration()) return;
         const recipientKey = channelRecipientKey(this.task);
         if (recipientKey === undefined) return;
         if (this.task.task_status !== 'running' && this.task.task_status !== 'waiting') return;
@@ -113,7 +114,8 @@ export class ChannelTaskRetryNotifier extends BaseTaskUpdateSubscriber {
         const version = this.dedupeVersion;
         const sent = await this.sendNotice(this.task, {
             attempt: chunk.attempt,
-            delayMs: chunk.delay_ms,
+            nextRetryAt: chunk.next_retry_at,
+            status: chunk.status,
             errorMessage: chunk.error_message
         });
         if (

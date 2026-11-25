@@ -1,5 +1,6 @@
 import { jest } from '@jest/globals';
 import type { TaskManagerState, TaskState } from '../../../main/aikernel/states/tasks.js';
+import { t } from '../../../main/applications/channelmgr/locale/index.js';
 import { ChannelMgrApplication } from '../../../main/applications/channelmgr/app.js';
 import { ChannelMessageRouter, type ChannelSessionRef } from '../../../main/applications/channelmgr/router.js';
 import { ActiveTaskRegistry } from '../../../main/applications/channelmgr/dispatch/registry.js';
@@ -152,9 +153,14 @@ test('origin must still bind this task even when another session retains the not
     router.unbindActiveTask('test', 'account', 'user-a');
     const send = jest.fn<() => Promise<void>>().mockResolvedValue(undefined);
     (app as any).plugins = [{ channelPlugin: { id: 'test', outbound: { sendText: send } } }];
-    expect(await (app as any).sendRetryNotice(task, { attempt: 1, delayMs: 1000, errorMessage: 'network' })).toBe(
-        false
-    );
+    expect(
+        await (app as any).sendRetryNotice(task, {
+            attempt: 1,
+            nextRetryAt: Date.now() + 1000,
+            status: 'scheduled',
+            errorMessage: 'network'
+        })
+    ).toBe(false);
     expect(send).not.toHaveBeenCalled();
 });
 
@@ -220,4 +226,47 @@ test('reconfiguring the router restores existing subscriptions without another i
     expect(task.removeSubscriber).toHaveBeenCalledTimes(1);
     expect(task.addSubscriber).toHaveBeenCalledTimes(2);
     expect((app as any).retryNotifiers.size).toBe(1);
+});
+
+describe('channel retry notice timing', () => {
+    afterEach(() => jest.restoreAllMocks());
+
+    test('uses the remaining deadline at delivery, including a five-minute refresh', async () => {
+        let now = 1_000_000;
+        jest.spyOn(Date, 'now').mockImplementation(() => now);
+        const app = new ChannelMgrApplication();
+        const task = createTask();
+        stubRouter(app, task);
+        app.attachRetryNotifier(task, sessionA);
+        const send = jest.spyOn(app as any, 'trySendTextToParticipant').mockResolvedValue(true);
+        const info = { attempt: 1, nextRetryAt: now + 600_000, status: 'scheduled', errorMessage: 'network' };
+        await (app as any).sendRetryNotice(task, info);
+        expect(send.mock.calls[0][1]).toBe(
+            t('channel.task.retryNotice', { attempt: 1, seconds: 600, summary: 'network' })
+        );
+        now += 300_000;
+        await (app as any).sendRetryNotice(task, info);
+        expect(send.mock.calls[1][1]).toBe(
+            t('channel.task.retryNotice', { attempt: 1, seconds: 300, summary: 'network' })
+        );
+    });
+
+    test.each(['retrying', 'scheduled'])(
+        'does not promise another full delay when %s is already due',
+        async (status) => {
+            jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+            const app = new ChannelMgrApplication();
+            const task = createTask();
+            stubRouter(app, task);
+            app.attachRetryNotifier(task, sessionA);
+            const send = jest.spyOn(app as any, 'trySendTextToParticipant').mockResolvedValue(true);
+            await (app as any).sendRetryNotice(task, {
+                attempt: 1,
+                nextRetryAt: 999_000,
+                status,
+                errorMessage: 'network'
+            });
+            expect(send.mock.calls[0][1]).toBe(t('channel.task.retryingNotice', { attempt: 1, summary: 'network' }));
+        }
+    );
 });

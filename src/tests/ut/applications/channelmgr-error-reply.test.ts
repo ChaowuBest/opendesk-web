@@ -1,5 +1,7 @@
 import { AssistantMessage, ChatContext, UserMessage } from '../../../main/aikernel/messages.js';
 import { TaskManagerState, TaskState } from '../../../main/aikernel/states/tasks.js';
+import { buildErrorReply } from '../../../main/applications/channelmgr/router.js';
+import { t } from '../../../main/applications/channelmgr/locale/index.js';
 import { extractChannelReply } from '../../../main/applications/channelmgr/app.js';
 
 describe('channel terminal error replies', () => {
@@ -30,4 +32,20 @@ describe('channel terminal error replies', () => {
         expect(reply?.text).toContain('…');
         expect(reply?.text.includes('x'.repeat(501))).toBe(false);
     });
+});
+
+describe('channel error classification', () => {
+    test.each(['503 model service unavailable', '500 model backend failed', 'Resource not found'])(
+        'does not classify a generic failure as model configuration: %s',
+        (detail) => {
+            expect(buildErrorReply(detail)).toBe(t('channel.errorReply.generic', { detail }));
+        }
+    );
+
+    test.each(['404 model_not_found', 'The model `example` does not exist', 'Invalid model: example'])(
+        'preserves explicit model configuration feedback: %s',
+        (detail) => {
+            expect(buildErrorReply(detail)).toBe(t('channel.errorReply.modelConfig', { detail }));
+        }
+    );
 });

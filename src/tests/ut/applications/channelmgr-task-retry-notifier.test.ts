@@ -99,6 +99,7 @@ describe('channel retry notices', () => {
         notifier.send(retry());
         await tick();
         expect(send).toHaveBeenCalledTimes(2);
+        expect(send.mock.calls[1][1]).toMatchObject({ nextRetryAt: 1_600_000, status: 'scheduled' });
         notifier.send(retry({ error_message: 'quota error' }));
         notifier.send(retry({ status: 'cleared' }));
         notifier.send(retry({ error_message: 'quota error' }));

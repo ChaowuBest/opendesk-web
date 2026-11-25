@@ -46,6 +46,8 @@ export const enUs: Record<string, string> = {
         'Sorry, a model configuration error occurred while processing your message.\n\nError details: ${detail}\n\nPlease contact the administrator to verify the model configuration.',
     'channel.errorReply.generic':
         'Sorry, an error occurred while processing your message.\n\nError details: ${detail}\n\nPlease contact the administrator to check the logs for details.',
+    'channel.task.retryingNotice':
+        'The task hit a model error and is automatically retrying now (attempt ${attempt}).\n\nError summary: ${summary}',
     'channel.task.retryNotice':
         'The task hit a model error and is automatically retrying (attempt ${attempt}); it will continue in about ${seconds} seconds.\n\nError summary: ${summary}'
 };
