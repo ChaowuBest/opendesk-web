@@ -48,32 +48,46 @@ export interface ChannelReply {
     error?: boolean;
 }
 
+/** 错误详情插值的单条文本截断长度：IM 单条消息有长度上限，超长错误原文需收敛 */
+const ERROR_DETAIL_TRUNCATE = 500;
+
 /**
  * 按错误消息关键词分类生成用户可读的渠道错误回执文案。
- * 分类模板接入 channelmgr locale，错误详情（原始消息文本）保持插值、不进 locale。
+ * 分类模板接入 channelmgr locale，错误详情截断后插值、不进 locale。
  * 签名接受错误消息字符串：routeInboundMessage 的 catch（err.message 可用）与
  * app.ts 的 extractChannelReply（error part 场景只有字符串可用）共用。
  */
 export function buildErrorReply(errorMessage: string): string {
     const lower = errorMessage.toLowerCase();
+    const detail =
+        errorMessage.length > ERROR_DETAIL_TRUNCATE
+            ? `${errorMessage.slice(0, ERROR_DETAIL_TRUNCATE - 1)}…`
+            : errorMessage;
 
     if (lower.includes('401') || lower.includes('unauthorized') || lower.includes('api key')) {
-        return t('channel.errorReply.auth', { detail: errorMessage });
+        return t('channel.errorReply.auth', { detail });
     }
     if (lower.includes('403') || lower.includes('forbidden') || lower.includes('permission')) {
-        return t('channel.errorReply.permission', { detail: errorMessage });
+        return t('channel.errorReply.permission', { detail });
     }
     if (lower.includes('429') || lower.includes('rate limit') || lower.includes('quota')) {
-        return t('channel.errorReply.rateLimit', { detail: errorMessage });
+        return t('channel.errorReply.rateLimit', { detail });
     }
     if (lower.includes('timeout') || lower.includes('econnrefused') || lower.includes('network')) {
-        return t('channel.errorReply.network', { detail: errorMessage });
+        return t('channel.errorReply.network', { detail });
     }
     if (lower.includes('model') || lower.includes('not found')) {
-        return t('channel.errorReply.modelConfig', { detail: errorMessage });
+        return t('channel.errorReply.modelConfig', { detail });
     }
 
-    return t('channel.errorReply.generic', { detail: errorMessage });
+    return t('channel.errorReply.generic', { detail });
+}
+
+/** 渠道会话标识（不含 chatType）：绑定/解绑回调按它定位触发会话 */
+export interface ChannelSessionRef {
+    channel: string;
+    accountId: string;
+    recipientId: string;
 }
 
 /** 渠道账号的运行时设定：从该账号进入的消息自动使用这些配置 */
@@ -123,10 +137,10 @@ export class ChannelMessageRouter {
      */
     onTaskResolved?: (task: TaskState, message: InboundChannelMessage) => void;
 
-    /** 渠道绑定生效回调（createSessionTask / adoptChannelOrigin / bindSessionTask / registerTaskForParticipant 等绑定点），宿主用于挂载渠道任务运行时组件 */
-    onChannelTaskBound?: (task: TaskState) => void;
-    /** 渠道绑定解除回调（startNewTaskWithMessage / unbindActiveTask / resolveSessionTask 失效解绑），宿主用于卸载渠道任务运行时组件 */
-    onChannelTaskUnbound?: (taskId: string) => void;
+    /** 渠道绑定生效回调（createSessionTask / adoptChannelOrigin / bindSessionTask / registerTaskForParticipant 等绑定点），宿主按会话挂载渠道任务运行时组件 */
+    onChannelTaskBound?: (task: TaskState, session: ChannelSessionRef) => void;
+    /** 所有绑定解除（含覆盖、失效和容量淘汰）通知触发解绑的会话。 */
+    onChannelTaskUnbound?: (taskId: string, session: ChannelSessionRef) => void;
 
     constructor(
         taskManagerState: TaskManagerState,
@@ -138,6 +152,7 @@ export class ChannelMessageRouter {
         this.workspace = workspace;
         this.model = model;
         this.getAccountRuntime = getAccountRuntime;
+        this.setActiveTaskRegistry(this.registry);
     }
 
     addExtraToolset(toolset: BaseToolset): void {
@@ -151,7 +166,10 @@ export class ChannelMessageRouter {
 
     /** 由宿主注入带持久化存储的激活任务注册表（未注入时为纯内存态，重启丢失）。 */
     setActiveTaskRegistry(registry: ActiveTaskRegistry): void {
+        this.registry.onTaskUnbound = undefined;
         this.registry = registry;
+        registry.onTaskUnbound = (taskId, channel, accountId, recipientId) =>
+            this.onChannelTaskUnbound?.(taskId, this.sessionRef(channel, accountId, recipientId));
     }
 
     /**
@@ -160,27 +178,20 @@ export class ChannelMessageRouter {
      */
     async startNewTaskWithMessage(message: InboundChannelMessage): Promise<ChannelReply | null> {
         const recipientId = message.chatType === 'group' && message.groupId ? message.groupId : message.senderId;
-        const previousTaskId = this.registry.getActiveTaskId(message.channelId, message.accountId, recipientId);
         this.registry.unbind(message.channelId, message.accountId, recipientId);
-        if (previousTaskId) this.onChannelTaskUnbound?.(previousTaskId);
         return this.routeInboundMessage(message);
     }
 
     /** 渠道命令 /new：解绑当前会话的激活任务，下一条消息将创建新任务。 */
     unbindActiveTask(channelId: string, accountId: string, recipientId: string): void {
-        const previousTaskId = this.registry.getActiveTaskId(channelId, accountId, recipientId);
         this.registry.unbind(channelId, accountId, recipientId);
-        if (previousTaskId) this.onChannelTaskUnbound?.(previousTaskId);
     }
 
     /** 渠道命令 /list /switch：把会话绑定切换到指定任务；回复出口在下一条消息复用时接管。 */
     bindSessionTask(channelId: string, accountId: string, recipientId: string, taskId: string): void {
-        const previousTaskId = this.registry.getActiveTaskId(channelId, accountId, recipientId);
         this.registry.bind(channelId, accountId, recipientId, taskId);
-        // 覆盖式 bind：旧绑定被顶替视同解绑，需解除旧任务的运行时组件（重试通知器等）
-        if (previousTaskId && previousTaskId !== taskId) this.onChannelTaskUnbound?.(previousTaskId);
         const task = this.taskManagerState.getTask(taskId);
-        if (task) this.onChannelTaskBound?.(task);
+        if (task) this.onChannelTaskBound?.(task, this.sessionRef(channelId, accountId, recipientId));
     }
 
     /** 渠道命令 /list：按 id 查找任务（找不到返回 undefined）。 */
@@ -188,20 +199,25 @@ export class ChannelMessageRouter {
         return this.taskManagerState.getTask(taskId);
     }
 
-    /**
-     * 枚举注册表中当前绑定的渠道任务（跨渠道；绑定指向必须与任务 origin 一致）。
-     * 与 restoreSessionBindings 的绑定来源同源，供宿主在重启恢复后为渠道绑定任务
-     * 重挂运行时组件（如自动重试提示订阅器）。
-     */
-    listChannelBoundTasks(): TaskState[] {
-        const out: TaskState[] = [];
-        for (const task of this.taskManagerState.tasks) {
-            const origin = task.origin;
-            if (origin?.type !== 'channel') continue;
-            const boundId = this.registry.getActiveTaskId(origin.channel, origin.accountId, origin.recipientId);
-            if (boundId === task.task_id) out.push(task);
+    /** 绑定与轻量任务列表对账；不调用 getTask，避免懒加载历史上下文。 */
+    listChannelTaskBindings(): { task: TaskState; session: ChannelSessionRef }[] {
+        const tasks = new Map(this.taskManagerState.tasks.map((task) => [task.task_id, task]));
+        const channels = new Set<string>();
+        for (const task of tasks.values()) {
+            if (task.origin?.type === 'channel') channels.add(task.origin.channel);
         }
-        return out;
+        const bindings: { task: TaskState; session: ChannelSessionRef }[] = [];
+        for (const bound of this.registry.listBindings(channels)) {
+            const task = tasks.get(bound.entry.taskId);
+            if (task?.origin?.type !== 'channel') continue;
+            bindings.push({ task, session: this.sessionRef(bound.channelId, bound.accountId, bound.recipientId) });
+        }
+        return bindings;
+    }
+
+    /** 枚举全部会话当前绑定的渠道任务，共享任务只返回一次。 */
+    listChannelBoundTasks(): TaskState[] {
+        return [...new Set(this.listChannelTaskBindings().map(({ task }) => task))];
     }
 
     /** 渠道命令 /list：读取会话当前绑定的激活任务 id（未绑定返回 undefined）。 */
@@ -221,16 +237,14 @@ export class ChannelMessageRouter {
      */
     registerTaskForParticipant(taskId: string, participant: Participant, taskName?: string): void {
         // For channel tasks, the recipientId is the target (user ID for DM, group ID for group)
-        const previousTaskId = this.registry.getActiveTaskId(
-            participant.channel,
-            participant.accountId,
-            participant.recipientId
-        );
         this.registry.bind(participant.channel, participant.accountId, participant.recipientId, taskId);
-        // 覆盖式 bind：旧绑定被顶替视同解绑，需解除旧任务的运行时组件（重试通知器等）
-        if (previousTaskId && previousTaskId !== taskId) this.onChannelTaskUnbound?.(previousTaskId);
         const boundTask = this.taskManagerState.getTask(taskId);
-        if (boundTask) this.onChannelTaskBound?.(boundTask);
+        if (boundTask) {
+            this.onChannelTaskBound?.(
+                boundTask,
+                this.sessionRef(participant.channel, participant.accountId, participant.recipientId)
+            );
+        }
         logger.info(
             `[router] registered task ${taskId} for participant ${participant.channel}:${participant.accountId}:${participant.recipientId}${taskName ? ` (${taskName})` : ''}`
         );
@@ -307,13 +321,12 @@ export class ChannelMessageRouter {
 
         // 绑定指向的任务已不存在（被删除等）：清除绑定后新建
         if (activeTaskId) {
-            const evicted = this.registry.evictIfInvalid(
+            this.registry.evictIfInvalid(
                 message.channelId,
                 message.accountId,
                 recipientId,
                 (taskId) => !!this.taskManagerState.getTask(taskId)
             );
-            if (evicted) this.onChannelTaskUnbound?.(activeTaskId);
         }
 
         const entry = this.registry.getEntry(message.channelId, message.accountId, recipientId);
@@ -325,7 +338,6 @@ export class ChannelMessageRouter {
         if (!task) {
             // evictIfInvalid 与 getTask 之间的窄窗口兜底
             this.registry.unbind(message.channelId, message.accountId, recipientId);
-            this.onChannelTaskUnbound?.(entry.taskId);
             return this.createSessionTask(message);
         }
         // 重启后任务通常只是 task_list.json 里的轻量壳：策略要读对话摘要、复用要改 origin，
@@ -530,6 +542,11 @@ export class ChannelMessageRouter {
         }
     }
 
+    /** 构造绑定回调携带的会话标识 */
+    private sessionRef(channel: string, accountId: string, recipientId: string): ChannelSessionRef {
+        return { channel, accountId, recipientId };
+    }
+
     private async createSessionTask(message: InboundChannelMessage): Promise<TaskState> {
         // 账号级运行时设定：workspace / agentId / model 优先于全局值
         const runtime = this.getAccountRuntime?.(message.channelId, message.accountId);
@@ -579,7 +596,7 @@ export class ChannelMessageRouter {
         };
         // 渠道交互归属由本轮 turn 现场声明（见 submitAndWaitForReply），此处只登记出口。
         this.registry.bind(message.channelId, message.accountId, replyTarget, task.task_id);
-        this.onChannelTaskBound?.(task);
+        this.onChannelTaskBound?.(task, this.sessionRef(message.channelId, message.accountId, replyTarget));
 
         return task;
     }
@@ -619,7 +636,7 @@ export class ChannelMessageRouter {
         logger.info(
             `[router] 任务 ${task.task_id} 的渠道出口切换为 ${origin.channel}:${origin.accountId}:${origin.recipientId}`
         );
-        this.onChannelTaskBound?.(task);
+        this.onChannelTaskBound?.(task, this.sessionRef(origin.channel, origin.accountId, origin.recipientId));
     }
 
     /** 按渠道交互能力解析本轮 turn 的交互归属（渠道插件可能在运行期启停，每次 turn 重新解析）。 */

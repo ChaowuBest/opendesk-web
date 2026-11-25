@@ -17,4 +17,17 @@ describe('channel terminal error replies', () => {
         expect(reply?.text.includes('partial answer')).toBe(hasText);
         expect(reply?.error).toBeUndefined();
     });
+
+    test('truncates oversized error details in the composed reply', () => {
+        const task = new TaskState(new TaskManagerState());
+        task.chat_context = new ChatContext();
+        task.chat_context.appendMessage(new UserMessage('test'));
+        const assistant = new AssistantMessage();
+        assistant.appendError('Model error', 'x'.repeat(2000));
+        task.chat_context.appendMessage(assistant);
+        task.task_status = 'failed';
+        const reply = extractChannelReply(task);
+        expect(reply?.text).toContain('…');
+        expect(reply?.text.includes('x'.repeat(501))).toBe(false);
+    });
 });

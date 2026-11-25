@@ -29,6 +29,7 @@ export interface ActiveTaskEntry {
  * 绑定是运行态，不进 settings.json，避免被导出/同步/整体替换配置牵连。
  */
 export interface ActiveTaskStore {
+    listChannelIds?(): string[];
     load(channelId: string): Record<string, ActiveTaskEntry> | undefined;
     save(channelId: string, entries: Record<string, ActiveTaskEntry>): void;
 }
@@ -61,6 +62,9 @@ export class ActiveTaskRegistry {
     /** 渠道 → 上次落盘时间，用于 touch 的节流 */
     private lastPersistAt = new Map<string, number>();
 
+    /** 所有绑定移除（覆盖、失效、容量淘汰）共用同一通知出口。 */
+    onTaskUnbound?: (taskId: string, channelId: string, accountId: string, recipientId: string) => void;
+
     constructor(private readonly store?: ActiveTaskStore) {}
 
     getActiveTaskId(channelId: string, accountId: string, recipientId: string): string | undefined {
@@ -75,14 +79,16 @@ export class ActiveTaskRegistry {
 
     bind(channelId: string, accountId: string, recipientId: string, taskId: string): void {
         this.ensureChannelLoaded(channelId);
-        this.entries.set(this.key(channelId, accountId, recipientId), { taskId, updatedAt: Date.now() });
+        const key = this.key(channelId, accountId, recipientId);
+        if (this.entries.get(key)?.taskId !== taskId) this.removeEntry(channelId, key);
+        this.entries.set(key, { taskId, updatedAt: Date.now() });
         this.persist(channelId);
     }
 
     /** 解绑（/new 无参命令将绑定置空）；绑定不存在时静默返回 */
     unbind(channelId: string, accountId: string, recipientId: string): void {
         this.ensureChannelLoaded(channelId);
-        if (!this.entries.delete(this.key(channelId, accountId, recipientId))) return;
+        if (!this.removeEntry(channelId, this.key(channelId, accountId, recipientId))) return;
         this.persist(channelId);
     }
 
@@ -113,7 +119,7 @@ export class ActiveTaskRegistry {
         const key = this.key(channelId, accountId, recipientId);
         const entry = this.entries.get(key);
         if (!entry || isTaskValid(entry.taskId)) return false;
-        this.entries.delete(key);
+        this.removeEntry(channelId, key);
         this.persist(channelId);
         return true;
     }
@@ -131,6 +137,29 @@ export class ActiveTaskRegistry {
             out.push({ accountId: rest.slice(0, sep), recipientId: rest.slice(sep + 1), entry });
         }
         return out;
+    }
+
+    /** 完整绑定快照，包含尚未收到入站消息的持久化渠道；不接触任务上下文。 */
+    listBindings(channelIds: Iterable<string> = []): {
+        channelId: string;
+        accountId: string;
+        recipientId: string;
+        entry: ActiveTaskEntry;
+    }[] {
+        const channels = new Set([...this.loadedChannels, ...channelIds, ...(this.store?.listChannelIds?.() ?? [])]);
+        return [...channels].flatMap((channelId) =>
+            this.listChannelEntries(channelId).map((binding) => ({ ...binding, channelId }))
+        );
+    }
+
+    private removeEntry(channelId: string, key: string): boolean {
+        const entry = this.entries.get(key);
+        if (!entry) return false;
+        this.entries.delete(key);
+        const session = key.slice(channelId.length + 1);
+        const separator = session.indexOf(':');
+        this.onTaskUnbound?.(entry.taskId, channelId, session.slice(0, separator), session.slice(separator + 1));
+        return true;
     }
 
     private key(channelId: string, accountId: string, recipientId: string): string {
@@ -180,7 +209,7 @@ export class ActiveTaskRegistry {
         if (excess <= 0) return;
         keys.sort((a, b) => (this.entries.get(a)?.updatedAt ?? 0) - (this.entries.get(b)?.updatedAt ?? 0));
         for (const key of keys.slice(0, excess)) {
-            this.entries.delete(key);
+            this.removeEntry(channelId, key);
         }
     }
 }
