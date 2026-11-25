@@ -35,7 +35,6 @@ import '../components/schemaeditor.js';
 import '../components/shortcutManager.ts';
 import '../components/shortcutHelp.ts';
 import '../components/agentgate-floating-window.js';
-import '../components/trashFloatingWindow.ts';
 import '../components/desktop/entry.ts';
 import '../../main/applications/browser/renderer/entry.ts';
 import { showConfirmModal, showCloseDialog } from '../components/confirmModal.ts';

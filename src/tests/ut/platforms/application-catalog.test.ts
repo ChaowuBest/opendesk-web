@@ -25,7 +25,9 @@ const applications = [
     ['adminconsole', 'AdminConsoleApplication'],
     ['agentoffice', 'AgentOfficeApplication'],
     ['workflowMgr', 'WorkflowMgrApplication'],
-    ['benchmark', 'BenchmarkApplication']
+    ['benchmark', 'BenchmarkApplication'],
+    // 回收站排在应用列表最后
+    ['filetrash', 'FileTrashApplication']
 ];
 const classes = applications.map(([, name]) => Object.defineProperty(class {}, 'name', { value: name }));
 for (const [index, [directory, name]] of applications.entries()) {

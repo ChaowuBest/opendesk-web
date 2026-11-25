@@ -138,7 +138,7 @@ import type { RankPeriod } from './telemetry/local-telemetry.js';
 import { createTaskUsageViewService } from './telemetry/task-usage-view.js';
 import { TelemetryOperation, TelemetryOperationRegistry } from './telemetry/operation.js';
 import { registerGoalHooks } from './aikernel/goal/hooks.js';
-import { registerDesktopAPIHandlers, registerTrashAPIHandlers } from './windows/handlers.js';
+import { registerDesktopAPIHandlers } from './windows/handlers.js';
 import { DisplayZoomSync } from './windows/display-zoom-sync.js';
 import { initializeHarnesses } from './aikernel/harnesses/index.js';
 import { initAgentGateHook } from './applications/agentgate/hook.js';
@@ -3801,7 +3801,6 @@ async function startApplication(): Promise<void> {
         // registerFeaturesAPIHandlers() 已在 createWindow 前注册（渲染进程首帧即需要特性状态）
         registerUsageAPIHandlers();
         registerDesktopAPIHandlers();
-        registerTrashAPIHandlers();
         // registerTaskManagerAPIHandlers() 已在同步恢复 GlobalState 后注册；首次让出主进程
         // 事件循环前 handler 已就绪，可响应 renderer sidebar 的 taskManager:getTaskList。
         registerFSAPIHandlers();

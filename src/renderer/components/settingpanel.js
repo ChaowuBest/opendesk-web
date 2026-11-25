@@ -2297,9 +2297,9 @@ class SettingPanel extends HTMLElement {
                 { shell_sandbox_del_to_trash: event.target.checked }
             );
         });
-        // “打开回收站”：弹出 OpenDesk 文件回收站模态弹窗（系统级回收站界面）
+        // “打开回收站”：打开文件回收站应用（全局视角，不定位具体任务）
         this.querySelector('#task-shell-open-trash')?.addEventListener('click', () => {
-            document.getElementById('trash-floating-window')?.open();
+            window.globalControlAPI?.openApplication('filetrash');
         });
     }
 
