@@ -153,6 +153,50 @@ test('opens a community detail with download action but no recipe or preview', a
     expect(page.querySelector('[data-case-id="community-weekly"]')).not.toBeNull();
 });
 
+test('auto-downloads the community case silently when entering its detail page', async () => {
+    await mount();
+    click('[data-open="community-weekly"]');
+    // 进入详情页即静默触发下载，无需手动点击下载按钮
+    expect(dom.inspirationAPI.downloadCase).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'community-weekly', sha256: 'a'.repeat(64) })
+    );
+});
+
+test('does not auto-download while browsing the list or an installed case detail', async () => {
+    await mount();
+    // 仅停留在列表页不触发任何下载
+    expect(dom.inspirationAPI.downloadCase).not.toHaveBeenCalled();
+    // 已安装案例详情页也不触发社区下载
+    click('[data-open="report"]');
+    expect(dom.inspirationAPI.downloadCase).not.toHaveBeenCalled();
+});
+
+test('re-entering a community detail while downloading does not trigger a second download', async () => {
+    await mount();
+    click('[data-open="community-weekly"]');
+    expect(dom.inspirationAPI.downloadCase).toHaveBeenCalledTimes(1);
+    // 推送下载中状态后返回再进入：不重复触发
+    downloadsListener([
+        { caseId: 'community-weekly', status: 'downloading', receivedBytes: 0, totalBytes: 1048576, error: '' }
+    ]);
+    click('[data-back]');
+    click('[data-open="community-weekly"]');
+    expect(dom.inspirationAPI.downloadCase).toHaveBeenCalledTimes(1);
+});
+
+test('re-entering a community detail after a failed auto download retries automatically', async () => {
+    await mount();
+    click('[data-open="community-weekly"]');
+    expect(dom.inspirationAPI.downloadCase).toHaveBeenCalledTimes(1);
+    downloadsListener([
+        { caseId: 'community-weekly', status: 'failed', receivedBytes: 0, totalBytes: null, error: 'boom' }
+    ]);
+    click('[data-back]');
+    click('[data-open="community-weekly"]');
+    // 失败后再次进入详情页自动重试
+    expect(dom.inspirationAPI.downloadCase).toHaveBeenCalledTimes(2);
+});
+
 test('switches to the installed case detail once the download finishes', async () => {
     await mount();
     click('[data-open="community-weekly"]');

@@ -117,7 +117,8 @@ export const zhCn: Record<string, string> = {
     'renderer.inspiration.installing': '安装中',
     'renderer.inspiration.installed': '已安装',
     'renderer.inspiration.downloadFailed': '下载失败，请重试。',
-    'renderer.inspiration.downloadHint': '案例将从社区归档下载，校验通过后自动安装，完成后即可直接使用。',
+    'renderer.inspiration.downloadHint':
+        '进入详情页时会自动从社区归档下载并校验安装，完成后即可直接使用；失败时自动重试或手动重试。',
     'inspiration.download.notifyTitle': '灵感',
     'inspiration.download.notifySuccess': '${name} 已安装完成，去灵感里试试吧。',
     'inspiration.download.notifyFailed': '${name} 下载失败：${error}'

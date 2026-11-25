@@ -515,6 +515,10 @@ export class InspirationPage extends HTMLElement {
                 if (!entry) return;
                 this._selectedCommunity = entry;
                 this._render();
+                // 进入社区详情页即静默下载安装：下载中/安装中/已完成不重复触发，
+                // 失败后再次进入自动重试；完成后由 downloadsChanged 推送自动切换到已安装详情
+                const state = this._downloads.get(entry.id);
+                if (!state || state.status === 'failed') void this._downloadCommunityCase(entry);
             }
         }
         if (button.hasAttribute('data-back') && !this._launching) {

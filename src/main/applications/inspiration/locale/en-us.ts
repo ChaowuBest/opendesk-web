@@ -126,7 +126,7 @@ export const enUs: Record<string, string> = {
     'renderer.inspiration.installed': 'Installed',
     'renderer.inspiration.downloadFailed': 'Download failed. Please retry.',
     'renderer.inspiration.downloadHint':
-        'Cases are downloaded from the community archive and installed automatically after verification.',
+        'Cases download from the community archive and install automatically when you open the details page; failures retry automatically or on demand.',
     'inspiration.download.notifyTitle': 'Inspiration',
     'inspiration.download.notifySuccess': '${name} has been installed. Try it in Inspiration.',
     'inspiration.download.notifyFailed': 'Failed to download ${name}: ${error}'
