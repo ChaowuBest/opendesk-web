@@ -20,7 +20,12 @@ import { NotificationManager } from '../../utils/notificationmgr.js';
 import { getLocale } from '../../../locale/index.js';
 import { getPlatform } from '../../../platforms/base.js';
 import { registerInspirationHandlers } from './electron.js';
-import { CommunityInspirationStore } from './community.js';
+import {
+    CommunityInspirationStore,
+    customCommunityChannelCacheFile,
+    INSPIRATION_COMMUNITY_CATALOG_CACHE_FILE
+} from './community.js';
+import { normalizeInspirationChannels, OFFICIAL_INSPIRATION_CHANNEL_ID } from './channels.js';
 import { translateInspiration } from './locale/index.js';
 
 /**
@@ -37,6 +42,32 @@ export function registerInspirationIntegration(options: {
     const inspirationCommunityStore = new CommunityInspirationStore(inspirationCommunityRoot);
     inspirationCommunityStore.init();
 
+    // 与 InspirationApplication.getDataDirectory() 同一落点：app.ts 删除/改渠道时清的
+    // 缓存文件和这里按渠道加载用的必须是同一个文件
+    const inspirationDataDirectory = path.join(getOpendeskDirectory(), 'apps', 'inspiration');
+    /**
+     * 渠道 id → 清单地址与缓存文件。每次调用都从 Setting 现读现解析：设置界面改完渠道
+     * （Setting.setData 触发）后无需重启，下一次 getCommunityCatalog 就按新配置走。
+     * 渠道不存在或被禁用时返回 undefined（electron.ts 据此报错，灵感页只会加载启用的来源）。
+     */
+    const resolveChannelSource = (channelId?: string) => {
+        const data = Setting.getInstance().getData() as { applications?: Record<string, unknown> };
+        const config = data.applications?.inspiration as { channels?: unknown } | undefined;
+        const channels = normalizeInspirationChannels(config?.channels);
+        const target = channels.find((channel) => channel.id === (channelId ?? OFFICIAL_INSPIRATION_CHANNEL_ID));
+        if (!target || !target.isEnabled) return undefined;
+        // 官方来源的 url 在归一化时已被强制为 INSPIRATION_COMMUNITY_CATALOG_URL，缓存沿用 community 目录下的官方缓存文件
+        return target.id === OFFICIAL_INSPIRATION_CHANNEL_ID
+            ? {
+                  url: target.url,
+                  cacheFile: path.join(inspirationCommunityRoot, INSPIRATION_COMMUNITY_CATALOG_CACHE_FILE)
+              }
+            : {
+                  url: target.url,
+                  cacheFile: customCommunityChannelCacheFile(inspirationDataDirectory, target.id, target.url)
+              };
+    };
+
     registerInspirationHandlers({
         ipcMain: options.ipcMain,
         // electron-vite leaves main public assets at the application root, including inside app.asar.
@@ -49,6 +80,7 @@ export function registerInspirationIntegration(options: {
         warn: (message, error) => logger.warn(message, error),
         communityStore: inspirationCommunityStore,
         communityCatalogCacheFile: path.join(inspirationCommunityRoot, 'catalog-cache.json'),
+        resolveChannelSource,
         communityFetch: (input, init) => getPlatform().fetch(input as string | URL, init),
         openPath: (filePath) => getPlatform().openPath(filePath),
         onCommunityDownloadsChanged: (states) => broadcastToAllWindows('inspiration:downloadsChanged', states),

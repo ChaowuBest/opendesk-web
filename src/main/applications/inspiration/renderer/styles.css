@@ -122,6 +122,33 @@ inspiration-page select:focus-visible {
 .inspiration-filters button:not(.active):hover {
     background: var(--od-bg-subtle);
 }
+/* 来源页签：与分类筛选区分层级（分段胶囊样式），仅在启用来源多于一个时渲染 */
+.inspiration-channels {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+    margin-bottom: 18px;
+}
+.inspiration-channels button {
+    border: 1px solid var(--od-border);
+    background: var(--od-bg-elevated);
+    color: var(--od-text-muted);
+    padding: 7px 13px;
+    border-radius: 999px;
+    font-size: 12px;
+    max-width: 220px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+.inspiration-channels button.active {
+    border-color: var(--od-text);
+    background: var(--od-text);
+    color: var(--od-bg-elevated);
+}
+.inspiration-channels button:not(.active):hover {
+    background: var(--od-bg-subtle);
+}
 .inspiration-language-filter {
     display: flex;
     align-items: center;

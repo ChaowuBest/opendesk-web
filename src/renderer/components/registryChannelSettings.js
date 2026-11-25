@@ -152,7 +152,7 @@ export class RegistryChannelSettings extends HTMLElement {
         // 仓库变化也可能来自别的窗口，订阅后这里只重画列表
         try {
             const unsubscribe = await this.subscribeEvent(
-                'registriesChanged',
+                this.config.changeEvent ?? 'registriesChanged',
                 () => void this.reload({ silent: true })
             );
             if (!this.isConnected) {

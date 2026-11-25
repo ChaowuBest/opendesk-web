@@ -49,8 +49,22 @@ export const INSPIRATION_COMMUNITY_CATALOG_URL =
 /** 本地调试：把清单换成该环境变量指向的本地 JSON 文件 */
 export const INSPIRATION_COMMUNITY_CATALOG_PATH_ENV = 'OPENDESK_INSPIRATION_COMMUNITY_CATALOG';
 
-/** 断网兜底用的缓存文件名（放在应用数据目录下） */
+/** 断网兜底用的缓存文件名（放在应用数据目录下）；官方来源沿用，见 wiring.ts */
 export const INSPIRATION_COMMUNITY_CATALOG_CACHE_FILE = 'catalog-cache.json';
+
+/**
+ * 自定义灵感社区来源的清单缓存文件：文件名带上清单地址的短哈希。
+ *
+ * 用户改掉来源地址后，旧地址的缓存文件仍然「新鲜」（5 分钟内），若继续复用同一个
+ * 文件名，改完地址后的几分钟里灵感页显示的还是旧来源的案例。把地址纳入文件名，
+ * 换地址就等于换缓存，不需要额外失效逻辑。
+ */
+export function customCommunityChannelCacheFile(dataDirectory: string, channelId: string, url: string): string {
+    // 渠道 id 来自用户配置，收敛到安全字符集，避免被当成路径分隔符用
+    const safeName = channelId.replaceAll(/[^A-Za-z0-9._-]+/g, '_') || 'channel';
+    const digest = createHash('sha1').update(url).digest('hex').slice(0, 8);
+    return path.join(dataDirectory, 'community-catalog-cache', `${safeName}-${digest}.json`);
+}
 
 const FETCH_TIMEOUT_MS = 15000;
 
@@ -60,6 +74,8 @@ const MEMORY_CACHE_TTL_MS = 5 * 60 * 1000;
 export interface LoadCommunityCatalogOptions {
     fetchImpl?: typeof fetch;
     timeoutMs?: number;
+    /** 清单地址；缺省为官方 GitCode 归档，自定义灵感社区来源传入它自己的清单地址 */
+    catalogUrl?: string;
     /** 清单缓存文件；拉取成功时写入，拉取失败时回退读取 */
     cacheFile?: string;
     /** 跳过内存缓存，强制重新拉取一次（手动刷新用） */
@@ -109,7 +125,8 @@ export async function loadCommunityCatalog(
         });
     }
 
-    const key = `remote|${options.cacheFile ?? ''}`;
+    const catalogUrl = options.catalogUrl ?? INSPIRATION_COMMUNITY_CATALOG_URL;
+    const key = `remote|${catalogUrl}|${options.cacheFile ?? ''}`;
     const ttl = options.memoryTtlMs ?? MEMORY_CACHE_TTL_MS;
     if (!options.forceRefresh) {
         if (memoryCache && memoryCache.key === key && Date.now() - memoryCache.fetchedAt < ttl) {
@@ -121,7 +138,7 @@ export async function loadCommunityCatalog(
         }
     }
 
-    const promise = loadRemoteCatalog(options, key);
+    const promise = loadRemoteCatalog(options, catalogUrl, key);
     inFlight = { key, promise };
     try {
         return cloneEntries(await promise);
@@ -196,29 +213,32 @@ export function parseCommunityCatalogDocument(
 
 async function loadRemoteCatalog(
     options: LoadCommunityCatalogOptions,
+    catalogUrl: string,
     key: string
 ): Promise<InspirationCommunityCaseEntry[]> {
     try {
-        const raw = await fetchRemoteCatalog(options);
-        const entries = parseCommunityCatalogDocument(raw, INSPIRATION_COMMUNITY_CATALOG_URL, { lenient: true });
+        const raw = await fetchRemoteCatalog(options, catalogUrl);
+        const entries = parseCommunityCatalogDocument(raw, catalogUrl, {
+            lenient: true,
+            // 与取清单时同一套安全边界：非 https 来源才放行明文 http 下载地址
+            allowInsecureDownloadUrl: !/^https:\/\//i.test(catalogUrl)
+        });
         memoryCache = { key, entries, fetchedAt: Date.now() };
         await writeCatalogCache(options.cacheFile, raw);
         return entries;
     } catch (error) {
         const failure = asError(error);
         logger.warn(
-            `[inspiration] failed to load community catalog from ${INSPIRATION_COMMUNITY_CATALOG_URL}, ` +
+            `[inspiration] failed to load community catalog from ${catalogUrl}, ` +
                 `falling back to cache: ${toErrorMessage(failure)}`
         );
         // 线上拉不到（断网 / 清单写坏）时退回上次成功拉到的清单
         const cached = await readCatalogCache(options.cacheFile);
         if (cached) {
             try {
-                const entries = parseCommunityCatalogDocument(
-                    cached,
-                    options.cacheFile ?? INSPIRATION_COMMUNITY_CATALOG_URL,
-                    { lenient: true }
-                );
+                const entries = parseCommunityCatalogDocument(cached, options.cacheFile ?? catalogUrl, {
+                    lenient: true
+                });
                 memoryCache = { key, entries, fetchedAt: Date.now() };
                 return entries;
             } catch (cacheError) {
@@ -269,23 +289,24 @@ async function readCatalogCache(cacheFile: string | undefined): Promise<unknown>
     }
 }
 
-async function fetchRemoteCatalog(options: LoadCommunityCatalogOptions): Promise<unknown> {
+async function fetchRemoteCatalog(options: LoadCommunityCatalogOptions, catalogUrl: string): Promise<unknown> {
     const fetchImpl = options.fetchImpl ?? globalThis.fetch;
-    const url = INSPIRATION_COMMUNITY_CATALOG_URL;
     let text: string;
     try {
-        const response = await fetchImpl(url, { signal: AbortSignal.timeout(options.timeoutMs ?? FETCH_TIMEOUT_MS) });
+        const response = await fetchImpl(catalogUrl, {
+            signal: AbortSignal.timeout(options.timeoutMs ?? FETCH_TIMEOUT_MS)
+        });
         if (!response.ok) {
             throw new Error(`HTTP ${response.status}`);
         }
         text = await response.text();
     } catch (error) {
-        throw new Error(`Failed to fetch community case catalog from ${url}: ${toErrorMessage(error)}`);
+        throw new Error(`Failed to fetch community case catalog from ${catalogUrl}: ${toErrorMessage(error)}`);
     }
     try {
         return JSON.parse(text);
     } catch (error) {
-        throw new Error(`Failed to fetch community case catalog from ${url}: ${toErrorMessage(error)}`);
+        throw new Error(`Failed to fetch community case catalog from ${catalogUrl}: ${toErrorMessage(error)}`);
     }
 }
 

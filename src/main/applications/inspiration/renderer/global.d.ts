@@ -24,8 +24,8 @@ declare global {
             openPreviewExternal: (caseId: string, assetPath: string) => Promise<void>;
             listTargets: () => Promise<Array<{ taskId: string; title: string }>>;
             prepare: (request: InspirationLaunchRequest) => Promise<PreparedInspirationDraft>;
-            getCommunityCatalog: () => Promise<InspirationCommunityCaseEntry[]>;
-            refreshCommunityCatalog: () => Promise<InspirationCommunityCaseEntry[]>;
+            getCommunityCatalog: (channelId?: string) => Promise<InspirationCommunityCaseEntry[]>;
+            refreshCommunityCatalog: (channelId?: string) => Promise<InspirationCommunityCaseEntry[]>;
             downloadCase: (entry: InspirationCommunityCaseEntry) => Promise<void>;
             listCommunityDownloads: () => Promise<CommunityDownloadState[]>;
             onDownloadsChanged: (listener: (states: CommunityDownloadState[]) => void) => () => void;

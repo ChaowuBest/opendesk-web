@@ -40,6 +40,8 @@ let dom: any;
 let page: any;
 let store: Map<string, string>;
 let downloadsListener: ((states: any[]) => void) | null;
+let channelsListener: (() => void) | null;
+let resetChannelId: () => void;
 const settle = async () => {
     for (let i = 0; i < 12; i++) await Promise.resolve();
 };
@@ -56,12 +58,15 @@ beforeAll(async () => {
         Event: dom.Event,
         customElements: dom.customElements
     });
-    await import('../../../main/applications/inspiration/renderer/page.js');
+    resetChannelId = (await import('../../../main/applications/inspiration/renderer/page.js'))
+        .resetInspirationSessionChannelId;
 });
 
 beforeEach(() => {
     store = new Map();
     downloadsListener = null;
+    channelsListener = null;
+    resetChannelId();
     Object.assign(globalThis, {
         localStorage: {
             getItem: (key: string) => store.get(key) ?? null,
@@ -239,4 +244,124 @@ test('keeps builtin cases working when the community catalog is unavailable', as
     await mount();
     expect(page.querySelectorAll('[data-case-id]')).toHaveLength(1);
     expect(page.querySelector('[data-community-download]')).toBeNull();
+});
+
+const makeChannel = (id: string, name: string, isEnabled = true) => ({
+    id,
+    name,
+    url: `https://example.com/${id}/catalog.json`,
+    isEnabled,
+    isDefault: id === 'official'
+});
+
+/** 安装渠道管理桥：listInspirationChannels 返回给定列表，channelsChanged 订阅登记到 channelsListener */
+const useChannels = (channels: any[]) => {
+    dom.applicationRegistryAPI = {
+        callMainWorld: async (_bundleName: string, methodName: string) =>
+            methodName === 'listInspirationChannels' ? channels : undefined,
+        subscribeEvent: async (_bundleName: string, _eventName: string, listener: () => void) => {
+            channelsListener = listener;
+            return () => {
+                channelsListener = null;
+            };
+        }
+    };
+};
+
+test('renders source tabs for multiple enabled channels and routes catalog loading', async () => {
+    const catalog = jest.fn(async (channelId?: string) =>
+        channelId === 'channel-1'
+            ? [makeEntry('community-extra', 'analysis', 'Community extra')]
+            : [makeEntry('community-weekly', 'analysis', 'Community weekly')]
+    );
+    dom.inspirationAPI.getCommunityCatalog = catalog;
+    useChannels([makeChannel('official', 'Official community'), makeChannel('channel-1', 'Team community')]);
+    await mount();
+    // 初载默认按第一个启用来源（官方）加载
+    expect(catalog).toHaveBeenCalledWith('official');
+    const tabs = page.querySelectorAll('.inspiration-channels button');
+    expect(tabs).toHaveLength(2);
+    expect(page.querySelector('.inspiration-channels').getAttribute('aria-label')).toBe('Inspiration sources');
+    expect(page.querySelector('[data-channel="official"]').classList.contains('active')).toBe(true);
+    expect(page.querySelector('[data-case-id="community-weekly"]')).not.toBeNull();
+    // 切换页签：按新渠道路由清单，页签高亮与卡片同步刷新
+    click('[data-channel="channel-1"]');
+    await settle();
+    expect(catalog).toHaveBeenCalledWith('channel-1');
+    expect(page.querySelector('[data-channel="channel-1"]').classList.contains('active')).toBe(true);
+    expect(page.querySelector('[data-case-id="community-extra"]')).not.toBeNull();
+    expect(page.querySelector('[data-case-id="community-weekly"]')).toBeNull();
+});
+
+test('hides the source tabs with a single enabled channel and without the registry bridge', async () => {
+    useChannels([makeChannel('official', 'Official community')]);
+    await mount();
+    expect(page.querySelector('.inspiration-channels')).toBeNull();
+    // registry 桥缺失时（旧渲染环境）社区目录仍按官方来源加载
+    dom.applicationRegistryAPI = undefined;
+    await mount();
+    expect(page.querySelector('.inspiration-channels')).toBeNull();
+    expect(page.querySelector('[data-case-id="community-weekly"]')).not.toBeNull();
+});
+
+test('falls back to the first enabled channel when the active one gets disabled', async () => {
+    const catalog = jest.fn(async (channelId?: string) =>
+        channelId === 'channel-1'
+            ? [makeEntry('community-extra', 'analysis', 'Community extra')]
+            : [makeEntry('community-weekly', 'analysis', 'Community weekly')]
+    );
+    dom.inspirationAPI.getCommunityCatalog = catalog;
+    useChannels([makeChannel('official', 'Official community'), makeChannel('channel-1', 'Team community')]);
+    await mount();
+    click('[data-channel="channel-1"]');
+    await settle();
+    expect(page.querySelector('[data-case-id="community-extra"]')).not.toBeNull();
+    // 设置界面禁用当前来源：channelsChanged 推送后页签消失并回落官方清单
+    useChannels([makeChannel('official', 'Official community'), makeChannel('channel-1', 'Team community', false)]);
+    channelsListener?.();
+    await settle();
+    expect(page.querySelector('.inspiration-channels')).toBeNull();
+    expect(page.querySelector('[data-case-id="community-weekly"]')).not.toBeNull();
+    expect(page.querySelector('[data-case-id="community-extra"]')).toBeNull();
+});
+
+test('keeps the selected channel across page remounts within the session', async () => {
+    const catalog = jest.fn(async (channelId?: string) =>
+        channelId === 'channel-1'
+            ? [makeEntry('community-extra', 'analysis', 'Community extra')]
+            : [makeEntry('community-weekly', 'analysis', 'Community weekly')]
+    );
+    dom.inspirationAPI.getCommunityCatalog = catalog;
+    useChannels([makeChannel('official', 'Official community'), makeChannel('channel-1', 'Team community')]);
+    await mount();
+    click('[data-channel="channel-1"]');
+    await settle();
+    // 元素销毁后挂载全新实例：模块级会话选择保持，仍按所选来源加载
+    page.remove();
+    await mount();
+    expect(catalog).toHaveBeenLastCalledWith('channel-1');
+    expect(page.querySelector('[data-channel="channel-1"]').classList.contains('active')).toBe(true);
+    expect(page.querySelector('[data-case-id="community-extra"]')).not.toBeNull();
+});
+
+test('escapes channel names and urls in the source tabs', async () => {
+    useChannels([
+        makeChannel('official', 'Official community'),
+        {
+            id: 'evil',
+            name: '<img src=x onerror=alert(1)>',
+            url: 'https://example.com/evil<script>',
+            isEnabled: true,
+            isDefault: false
+        }
+    ]);
+    await mount();
+    const tab = page.querySelector('[data-channel="evil"]');
+    expect(tab).not.toBeNull();
+    // 名称走实体转义：不会真的创建 img 元素，也不会挂上内联事件
+    expect(page.querySelector('.inspiration-channels img')).toBeNull();
+    expect(page.querySelector('[onerror]')).toBeNull();
+    expect(tab.textContent).toBe('<img src=x onerror=alert(1)>');
+    // 地址只进 title 属性值：引号边界内即使序列化保留 '<' 也无法逃逸
+    expect(tab.getAttribute('title')).toBe('https://example.com/evil<script>');
 });

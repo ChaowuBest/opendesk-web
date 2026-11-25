@@ -111,6 +111,7 @@ export const zhCn: Record<string, string> = {
         '任务工作区：${workspace}\n本次案例产物目录：${outputDirectory}\n模板入口：${template}\n输入资料：${inputs}\n预期产物：${outputs}\n请将成果保存在本次案例产物目录中，预期产物的相对路径以该目录为基准。若提供网页模板，在模板副本中修改入口页面，保留原有结构，并通过浏览器预览生成的页面。',
     'renderer.inspiration.skillContext':
         '请加载以下技能完成任务，按准确的应用与技能名称查找，避免使用其他应用中的同名技能：${skills}',
+    'renderer.inspiration.channelTabs': '灵感社区来源',
     'renderer.inspiration.community': '社区',
     'renderer.inspiration.download': '下载案例',
     'renderer.inspiration.downloading': '下载中',
@@ -121,5 +122,20 @@ export const zhCn: Record<string, string> = {
         '进入详情页时会自动从社区归档下载并校验安装，完成后即可直接使用；失败时自动重试或手动重试。',
     'inspiration.download.notifyTitle': '灵感',
     'inspiration.download.notifySuccess': '${name} 已安装完成，去灵感里试试吧。',
-    'inspiration.download.notifyFailed': '${name} 下载失败：${error}'
+    'inspiration.download.notifyFailed': '${name} 下载失败：${error}',
+    // 灵感社区来源（渠道）管理
+    'app.name': '灵感',
+    'app.event.channelsChanged': '灵感社区来源列表变化',
+    'channel.officialName': '官方灵感社区',
+    'error.channelNameMissing': '请填写灵感社区名称',
+    'error.channelNameTooLong': '灵感社区名称不能超过 80 个字符',
+    'error.channelUrlMissing': '请填写灵感社区清单地址',
+    'error.channelUrlInvalid': '灵感社区清单地址不合法：${url}',
+    'error.channelUrlExists': '该地址已被其它灵感社区使用：${url}',
+    'error.channelNameExists': '灵感社区名称已被使用：${name}',
+    'error.channelVerifyFailed': '灵感社区清单验证失败 ${url}：${message}',
+    'error.channelEmpty': '该地址下没有任何灵感案例：${url}',
+    'error.channelNotFound': '找不到这个灵感社区来源',
+    'error.channelDefaultReadonly': '官方灵感社区不支持编辑或删除',
+    'error.channelLimit': '自定义灵感社区最多 ${count} 个'
 };

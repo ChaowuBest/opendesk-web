@@ -12,6 +12,7 @@
 import type { InspirationCase, InspirationCommunityCaseEntry, InspirationLocalizedText } from '../common.js';
 import { INSPIRATION_PREVIEW_PARTITION, localizeInspirationText } from '../common.js';
 import type { CommunityDownloadState } from '../community.js';
+import type { InspirationChannelView } from '../channels.js';
 import { escapeHtml } from '../../../../common/utils/escape.js';
 import { resolveRendererLocale } from '../../../../renderer/locale.js';
 import { createInspirationTranslator } from '../locale/renderer.js';
@@ -33,6 +34,18 @@ let sessionLanguageFilter = 'all';
 /** 测试辅助：重置模块级会话语言筛选，避免用例间状态残留 */
 export function resetInspirationSessionLanguageFilter(): void {
     sessionLanguageFilter = 'all';
+}
+
+/**
+ * 用户在本会话内选中的灵感社区来源（渠道 id）；初始 undefined 表示未选择，
+ * 校正逻辑会回落到第一个启用来源（通常是官方来源）。
+ * 放在模块级而非实例字段：inspiration-page 元素可能被复用/重建，会话内选择不应丢失。
+ */
+let sessionActiveChannelId: string | undefined;
+
+/** 测试辅助：重置模块级会话来源选择，避免用例间状态残留 */
+export function resetInspirationSessionChannelId(): void {
+    sessionActiveChannelId = undefined;
 }
 
 type LaunchAction = 'task' | 'chat' | 'attach';
@@ -68,6 +81,11 @@ export class InspirationPage extends HTMLElement {
     private _downloadsUnsubscribe?: () => void;
     private _selectedCommunity: InspirationCommunityCaseEntry | null = null;
     private _settingUnsubscribe?: () => void;
+    /** 灵感社区来源页签列表（含禁用渠道，渲染时过滤）；渠道管理是可选增强，拉不到时保持空 */
+    private _channels: InspirationChannelView[] = [];
+    private _channelsUnsubscribe?: () => void;
+    /** 当前生效的来源 id；始终校正落在「启用渠道集合」内，undefined 时按官方来源加载 */
+    private _activeChannelId: string | undefined;
 
     connectedCallback(): void {
         this.addEventListener('click', this._handleClick);
@@ -91,6 +109,7 @@ export class InspirationPage extends HTMLElement {
         });
         this._downloadsUnsubscribe =
             window.inspirationAPI?.onDownloadsChanged?.((states) => this._handleDownloadsChanged(states)) ?? undefined;
+        void this._subscribeChannels();
         if (this._cases.length) this._render();
         else void this._load();
     }
@@ -100,9 +119,32 @@ export class InspirationPage extends HTMLElement {
         this._settingUnsubscribe?.();
         this._downloadsUnsubscribe?.();
         this._downloadsUnsubscribe = undefined;
+        this._channelsUnsubscribe?.();
+        this._channelsUnsubscribe = undefined;
         this.removeEventListener('click', this._handleClick);
         this.removeEventListener('input', this._handleInput);
         this.removeEventListener('change', this._handleChange);
+    }
+
+    /**
+     * 订阅渠道变更事件（设置界面增删/启停/改名来源后主进程广播）。
+     * registry 桥未暴露或订阅失败时静默跳过：来源页签不会实时刷新，但目录浏览不受影响。
+     */
+    private async _subscribeChannels(): Promise<void> {
+        try {
+            const unsubscribe = await window.applicationRegistryAPI?.subscribeEvent?.(
+                'inspiration',
+                'channelsChanged',
+                () => void this._loadChannels(false)
+            );
+            if (!this.isConnected) {
+                unsubscribe?.();
+                return;
+            }
+            this._channelsUnsubscribe = unsubscribe;
+        } catch {
+            this._channelsUnsubscribe = undefined;
+        }
     }
 
     private _localize(value: InspirationLocalizedText): string {
@@ -150,9 +192,11 @@ export class InspirationPage extends HTMLElement {
             this._t = createInspirationTranslator(this._locale);
             if (!window.inspirationAPI) throw new Error(this._t('renderer.inspiration.errorUnavailable'));
             this._cases = await window.inspirationAPI.listCases();
+            // 来源页签是可选增强：registry 桥未暴露时渠道列表保持空，社区目录仍按官方来源加载
+            await this._loadChannels(true);
             // 社区目录是可选增强：桥未暴露或主进程未配置社区存储时，内置案例照常工作
             try {
-                this._community = (await window.inspirationAPI.getCommunityCatalog?.()) ?? [];
+                this._community = (await window.inspirationAPI.getCommunityCatalog?.(this._activeChannelId)) ?? [];
             } catch {
                 this._community = [];
             }
@@ -167,6 +211,49 @@ export class InspirationPage extends HTMLElement {
             if (!this.isConnected) return;
             this.innerHTML = `<style>${inspirationCss}</style><div class="inspiration-status" role="alert"><p>${this._label('loadFailed')}</p><button class="inspiration-button" data-reload>${this._label('retry')}</button></div>`;
         }
+    }
+
+    /**
+     * 拉取灵感社区来源列表并校正当前生效来源。
+     * 初载（initial 为 true）只更新数据，由调用方继续加载流程；之后由 channelsChanged
+     * 事件触发：当前来源被删/禁时回落到第一个启用来源并重拉清单，否则仅重绘页签。
+     */
+    private async _loadChannels(initial: boolean): Promise<void> {
+        try {
+            const channels = await window.applicationRegistryAPI?.callMainWorld?.(
+                'inspiration',
+                'listInspirationChannels'
+            );
+            if (Array.isArray(channels)) this._channels = channels as InspirationChannelView[];
+        } catch {
+            // 渠道列表拉取失败：保留现有页签，目录浏览不受影响
+        }
+        const previous = this._activeChannelId;
+        this._syncActiveChannel();
+        if (initial || !this.isConnected) return;
+        if (this._activeChannelId !== previous) {
+            void this._loadCommunity();
+            return;
+        }
+        this._render();
+    }
+
+    /** 校正当前生效来源：会话选择失效（渠道被删/禁）时回落到第一个启用来源 */
+    private _syncActiveChannel(): void {
+        const enabled = this._channels.filter((channel) => channel.isEnabled);
+        const preferred = sessionActiveChannelId;
+        this._activeChannelId = enabled.some((channel) => channel.id === preferred) ? preferred : enabled[0]?.id;
+    }
+
+    /** 按当前生效来源拉社区清单；来源不可用（被禁/被删）时清空社区条目，内置案例照常工作 */
+    private async _loadCommunity(): Promise<void> {
+        try {
+            this._community = (await window.inspirationAPI?.getCommunityCatalog?.(this._activeChannelId)) ?? [];
+        } catch {
+            this._community = [];
+        }
+        if (!this.isConnected) return;
+        this._render();
     }
 
     private _render(): void {
@@ -203,9 +290,26 @@ export class InspirationPage extends HTMLElement {
         const languageFilter = this._renderLanguageFilter();
         return `<section class="inspiration-catalog">
             <header class="inspiration-heading"><div><div class="inspiration-eyebrow">${this._label('eyebrow')}</div><h1>${this._label('title')}</h1><p>${this._label('subtitle')}</p></div><span class="inspiration-count">${this._label('caseCount', { count: this._cases.length + pending })}</span></header>
+            ${this._renderChannels()}
             <div class="inspiration-toolbar"><nav class="inspiration-filters" aria-label="${this._label('categories')}">${categories.map((category) => `<button type="button" data-category="${category}" class="${this._category === category ? 'active' : ''}" aria-pressed="${this._category === category}">${category === 'favorites' ? STAR : ''}${this._label(`category.${category}`)}</button>`).join('')}</nav>${languageFilter}<label class="inspiration-search"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input data-search type="search" value="${escapeHtml(this._search)}" placeholder="${this._label('search')}" aria-label="${this._label('search')}"/></label></div>
             <div class="inspiration-scroll"><div class="inspiration-grid" data-cards></div><p class="inspiration-footnote">${this._label('catalogNote')}</p></div>
         </section>`;
+    }
+
+    /**
+     * 来源页签：仅在启用来源多于一个时显示，避免单个官方来源也占一栏。
+     * 悬停提示展示来源地址，帮助用户区分多个自定义来源。
+     */
+    private _renderChannels(): string {
+        const enabled = this._channels.filter((channel) => channel.isEnabled);
+        if (enabled.length <= 1) return '';
+        const buttons = enabled
+            .map(
+                (channel) =>
+                    `<button type="button" data-channel="${escapeHtml(channel.id)}" class="${this._activeChannelId === channel.id ? 'active' : ''}" aria-pressed="${this._activeChannelId === channel.id}" title="${escapeHtml(channel.url)}">${escapeHtml(channel.name)}</button>`
+            )
+            .join('');
+        return `<nav class="inspiration-channels" aria-label="${this._label('channelTabs')}">${buttons}</nav>`;
     }
 
     /** 工具栏语言筛选下拉框：选项为“全部语言”加已加载案例的语言并集，单选，默认中文 */
@@ -470,6 +574,19 @@ export class InspirationPage extends HTMLElement {
         if (!button || !this.contains(button)) return;
         if (button.hasAttribute('data-reload')) void this._load();
         if (button.hasAttribute('data-preview-retry')) void this._loadPreview();
+        if (button.dataset.channel) {
+            const channelId = button.dataset.channel;
+            if (channelId !== this._activeChannelId) {
+                // 切换来源：会话内记住选择；详情态属于具体条目，回到目录视图重新加载
+                sessionActiveChannelId = channelId;
+                this._activeChannelId = channelId;
+                this._selected = null;
+                this._selectedCommunity = null;
+                // 先重绘让页签立即高亮，清单数据到达后由 _loadCommunity 再整体刷新
+                this._render();
+                void this._loadCommunity();
+            }
+        }
         if (button.hasAttribute('data-preview-external')) {
             const item = this._selected;
             if (item && this._previewSourcePath) void this._openPreviewExternal(item.id, this._previewSourcePath);

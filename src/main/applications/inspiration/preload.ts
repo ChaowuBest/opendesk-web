@@ -41,8 +41,8 @@ export function exposeInspirationAPI({ expose, invoke, on }: InspirationPreloadB
             callInspiration('openPreviewExternal', caseId, assetPath),
         listTargets: () => callInspiration('listTargets'),
         prepare: (request: unknown) => callInspiration('prepare', request),
-        getCommunityCatalog: () => callInspiration('getCommunityCatalog'),
-        refreshCommunityCatalog: () => callInspiration('refreshCommunityCatalog'),
+        getCommunityCatalog: (channelId?: string) => callInspiration('getCommunityCatalog', channelId),
+        refreshCommunityCatalog: (channelId?: string) => callInspiration('refreshCommunityCatalog', channelId),
         downloadCase: (entry: unknown) => callInspiration('downloadCase', entry),
         listCommunityDownloads: () => callInspiration('listCommunityDownloads'),
         onDownloadsChanged: (listener: (states: CommunityDownloadState[]) => void) =>

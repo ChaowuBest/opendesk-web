@@ -12,13 +12,18 @@
 import { zhCn } from './zh-cn.js';
 import { enUs } from './en-us.js';
 
-const translations: Record<string, Record<string, string>> = {
+/**
+ * 灵感应用词表。本文件会被 renderer 页面静态引用，只能保持纯数据/纯函数，
+ * 不得引入 src/locale/index.ts 之类带主进程依赖（Setting → node:worker_threads）
+ * 的模块——统一查找链的 t() 放在主进程专用的 locale/main.ts。
+ */
+export const inspirationTranslations: Record<string, Record<string, string>> = {
     'zh-CN': zhCn,
     'en-US': enUs
 };
 
 export function translateInspiration(locale: string, key: string, params?: Record<string, string | number>): string {
-    let text = translations[locale]?.[key] ?? zhCn[key] ?? key;
+    let text = inspirationTranslations[locale]?.[key] ?? zhCn[key] ?? key;
     if (params) {
         for (const [name, value] of Object.entries(params)) {
             text = text.replace(new RegExp(`\\$\\{${name}\\}`, 'g'), String(value));

@@ -173,6 +173,80 @@ test('community catalog channels return entries and pass forceRefresh through', 
     }
 });
 
+test('community catalog channels route the loader to the resolved channel source', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inspiration-community-electron-'));
+    try {
+        const entries = [makeEntry()];
+        const loader = jest.fn(async () => entries);
+        const sources = new Map<string, { url: string; cacheFile: string }>([
+            [
+                'official',
+                { url: 'https://official.example.com/catalog.json', cacheFile: path.join(root, 'official.json') }
+            ],
+            [
+                'channel-1',
+                { url: 'https://community.example.com/catalog.json', cacheFile: path.join(root, 'channel-1.json') }
+            ]
+        ]);
+        const { handlers } = register(root, {
+            communityStore: makeStore(root),
+            communityCatalogLoader: loader,
+            resolveChannelSource: (channelId) => sources.get(channelId ?? 'official')
+        });
+        // 未指定渠道（旧渲染层/CLI）：按官方渠道解析
+        const officialDefault = await handlers.get('inspiration:getCommunityCatalog')!(undefined);
+        expect(officialDefault.status).toBe('ok');
+        expect(loader.mock.calls[0][0]).toMatchObject({
+            catalogUrl: 'https://official.example.com/catalog.json',
+            cacheFile: path.join(root, 'official.json'),
+            forceRefresh: false
+        });
+        // 显式传官方渠道 id：同一来源
+        const official = await handlers.get('inspiration:getCommunityCatalog')!(undefined, 'official');
+        expect(official.status).toBe('ok');
+        expect(loader.mock.calls[1][0]).toMatchObject({
+            catalogUrl: 'https://official.example.com/catalog.json'
+        });
+        // 自定义渠道：用自己的地址与缓存文件
+        const custom = await handlers.get('inspiration:getCommunityCatalog')!(undefined, 'channel-1');
+        expect(custom.status).toBe('ok');
+        expect(loader.mock.calls[2][0]).toMatchObject({
+            catalogUrl: 'https://community.example.com/catalog.json',
+            cacheFile: path.join(root, 'channel-1.json')
+        });
+        // 手动刷新也按渠道路由，且带 forceRefresh
+        const refreshed = await handlers.get('inspiration:refreshCommunityCatalog')!(undefined, 'channel-1');
+        expect(refreshed.status).toBe('ok');
+        expect(loader.mock.calls[3][0]).toMatchObject({
+            catalogUrl: 'https://community.example.com/catalog.json',
+            forceRefresh: true
+        });
+    } finally {
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+test('community catalog channels fail explicitly when the channel source is unavailable', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inspiration-community-electron-'));
+    try {
+        const loader = jest.fn(async () => [makeEntry()]);
+        const { handlers } = register(root, {
+            communityStore: makeStore(root),
+            communityCatalogLoader: loader,
+            // 渠道被删除/禁用时解析不到来源
+            resolveChannelSource: () => undefined
+        });
+        // 渲染层可能还握着旧页签：明确报错而不是悄悄回落官方清单
+        const reply = await handlers.get('inspiration:getCommunityCatalog')!(undefined, 'gone');
+        expect(reply).toEqual({ status: 'error', code: 'invalidRequest' });
+        expect(loader).not.toHaveBeenCalled();
+        const refresh = await handlers.get('inspiration:refreshCommunityCatalog')!(undefined, 'gone');
+        expect(refresh).toEqual({ status: 'error', code: 'invalidRequest' });
+    } finally {
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
 test('community catalog loads through the real loader with the local override file', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inspiration-community-electron-'));
     try {

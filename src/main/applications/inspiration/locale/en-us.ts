@@ -119,6 +119,7 @@ export const enUs: Record<string, string> = {
         'Task workspace: ${workspace}\nCase output directory: ${outputDirectory}\nTemplate entry: ${template}\nInput material: ${inputs}\nExpected outputs: ${outputs}\nSave results in the case output directory. Expected output paths are relative to that directory. If a website template is provided, edit the entry page in the template copy, preserve its structure and preview the generated page in the browser.',
     'renderer.inspiration.skillContext':
         'Load these skills for the task, matching each exact application and skill name rather than a same-named skill from another application: ${skills}',
+    'renderer.inspiration.channelTabs': 'Inspiration sources',
     'renderer.inspiration.community': 'Community',
     'renderer.inspiration.download': 'Download',
     'renderer.inspiration.downloading': 'Downloading',
@@ -129,5 +130,20 @@ export const enUs: Record<string, string> = {
         'Cases download from the community archive and install automatically when you open the details page; failures retry automatically or on demand.',
     'inspiration.download.notifyTitle': 'Inspiration',
     'inspiration.download.notifySuccess': '${name} has been installed. Try it in Inspiration.',
-    'inspiration.download.notifyFailed': 'Failed to download ${name}: ${error}'
+    'inspiration.download.notifyFailed': 'Failed to download ${name}: ${error}',
+    // Inspiration community sources (channels)
+    'app.name': 'Inspiration',
+    'app.event.channelsChanged': 'Inspiration community sources changed',
+    'channel.officialName': 'Official community',
+    'error.channelNameMissing': 'Enter a community name.',
+    'error.channelNameTooLong': 'Community names must be 80 characters or fewer.',
+    'error.channelUrlMissing': 'Enter the community catalog URL.',
+    'error.channelUrlInvalid': 'The community catalog URL is invalid: ${url}',
+    'error.channelUrlExists': 'This URL is already used by another community: ${url}',
+    'error.channelNameExists': 'This community name is already in use: ${name}',
+    'error.channelVerifyFailed': 'Failed to verify the community catalog at ${url}: ${message}',
+    'error.channelEmpty': 'No inspiration cases found at ${url}',
+    'error.channelNotFound': 'This inspiration community source was not found.',
+    'error.channelDefaultReadonly': 'The official community cannot be edited or removed.',
+    'error.channelLimit': 'You can add at most ${count} custom communities.'
 };

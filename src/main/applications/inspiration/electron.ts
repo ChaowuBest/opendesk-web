@@ -18,7 +18,7 @@ import { SkillRegistry } from '../../aikernel/skill.js';
 import type { TaskManagerState } from '../../aikernel/task/manager.js';
 import { InspirationCommunityCaseEntrySchema, localizeInspirationText } from './common.js';
 import type { InspirationCase, InspirationCommunityCaseEntry } from './common.js';
-import { loadCommunityCatalog } from './community.js';
+import { loadCommunityCatalog, INSPIRATION_COMMUNITY_CATALOG_URL } from './community.js';
 import type { CommunityDownloadState, CommunityInspirationStore, LoadCommunityCatalogOptions } from './community.js';
 import { toErrorMessage } from '../../../common/utils/error.js';
 import { translateInspiration } from './locale/index.js';
@@ -29,6 +29,12 @@ export interface InspirationCommunityDownloadResult {
     title: string;
     success: boolean;
     error: string;
+}
+
+/** 一个灵感社区来源的清单加载参数：地址 + 磁盘兜底缓存文件 */
+export interface InspirationChannelSource {
+    url: string;
+    cacheFile?: string;
 }
 
 export interface InspirationElectronOptions {
@@ -49,6 +55,11 @@ export interface InspirationElectronOptions {
     communityStore?: CommunityInspirationStore;
     /** 社区清单磁盘兜底缓存文件；断网时回退上次成功拉到的清单 */
     communityCatalogCacheFile?: string;
+    /**
+     * 渠道 id → 清单地址与缓存文件（灵感社区页每个来源一个页签，各自加载自己的清单）。
+     * 未提供时一律按官方渠道加载（CLI/单测可不接）；渠道不存在或已禁用时返回 undefined。
+     */
+    resolveChannelSource?: (channelId?: string) => InspirationChannelSource | undefined;
     /** 清单拉取与案例下载用的 fetch；主进程注入带代理配置的 platform fetch */
     communityFetch?: typeof fetch;
     /** 社区清单加载器；默认请求线上清单，测试可注入桩 */
@@ -159,26 +170,39 @@ export function registerInspirationHandlers(options: InspirationElectronOptions)
     const communityStore = options.communityStore;
     const communityTitle = (entry: InspirationCommunityCaseEntry): string =>
         localizeInspirationText(entry.title, options.locale());
-    const loadCommunityCatalogEntries = (forceRefresh: boolean) =>
-        (options.communityCatalogLoader ?? loadCommunityCatalog)({
-            cacheFile: options.communityCatalogCacheFile,
+    /**
+     * 按渠道加载社区清单：channelId 缺省或指向官方渠道时用官方地址与官方缓存文件；
+     * 注入了渠道解析时按解析结果加载（自定义渠道各有自己的地址与缓存文件）。
+     */
+    const loadCommunityCatalogEntries = (forceRefresh: boolean, channelId?: string) => {
+        // 未注入渠道解析时按官方渠道加载（CLI/单测可不接）；
+        // 注入后渠道被删除/禁用会得到 undefined——渲染层可能还握着旧页签，
+        // 此时明确报错而不是悄悄回落到官方清单
+        const source = options.resolveChannelSource
+            ? options.resolveChannelSource(channelId)
+            : { url: INSPIRATION_COMMUNITY_CATALOG_URL, cacheFile: options.communityCatalogCacheFile };
+        if (!source) throw new InspirationError('invalidRequest');
+        return (options.communityCatalogLoader ?? loadCommunityCatalog)({
+            catalogUrl: source.url,
+            cacheFile: source.cacheFile,
             fetchImpl: options.communityFetch,
             forceRefresh
         });
+    };
     if (communityStore) {
         communityStore.onDownloadChange(() => options.onCommunityDownloadsChanged?.(communityStore.listDownloads()));
     }
 
-    options.ipcMain.handle('inspiration:getCommunityCatalog', () =>
+    options.ipcMain.handle('inspiration:getCommunityCatalog', (_event, channelId?: string) =>
         inspirationReply(async () => {
             if (!communityStore) throw new InspirationError('communityUnavailable');
-            return loadCommunityCatalogEntries(false);
+            return loadCommunityCatalogEntries(false, channelId);
         })
     );
-    options.ipcMain.handle('inspiration:refreshCommunityCatalog', () =>
+    options.ipcMain.handle('inspiration:refreshCommunityCatalog', (_event, channelId?: string) =>
         inspirationReply(async () => {
             if (!communityStore) throw new InspirationError('communityUnavailable');
-            return loadCommunityCatalogEntries(true);
+            return loadCommunityCatalogEntries(true, channelId);
         })
     );
     options.ipcMain.handle('inspiration:listCommunityDownloads', () =>
