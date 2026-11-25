@@ -31,14 +31,13 @@ import {
 import type { Participant } from '../../aikernel/types/index.js';
 import type { ChannelPlugin, ChannelAccountStatus, ChannelGatewayContext, InboundChannelMessage } from './types.js';
 import { recordContact, getContacts } from './contacts.js';
-import { ChannelMessageRouter, buildErrorReply, type ChannelReply, type ChannelSessionRef } from './router.js';
+import { ChannelMessageRouter, extractChannelReply, type ChannelReply, type ChannelSessionRef } from './router.js';
 import { ChannelTaskRetryNotifier, type ChannelRetryNoticeInfo } from './task-retry-notifier.js';
 import { getTempDirectory } from '../filemgr/tools.js';
 import os from 'os';
 import { Skill } from '../../aikernel/skill.js';
 import { BaseToolset, ToolResult } from '../../aikernel/tool.js';
 import { GlobalHooks } from '../../aikernel/hooks.js';
-import { AssistantMessage } from '../../aikernel/messages.js';
 import type { TaskState, TurnInteractionBinding } from '../../aikernel/states/tasks.js';
 import { MANAGE_CHANNELS_SKILL } from './skills.js';
 import path from 'path';
@@ -52,7 +51,6 @@ import {
     GetChannelConfigTool,
     CreateFeishuBotTool,
     SendFileTool,
-    SEND_FILE_TOOL_NAME,
     LoginChannelTool,
     type LoginChannelState
 } from './tools.js';
@@ -119,74 +117,7 @@ export function resolveAccountDisplayName(
     return account?.accountName || accountId;
 }
 
-/**
- * 从 task 消息历史中提取 ChannelReply（文本 + 媒体文件列表）。
- * 逻辑对齐 router.extractReply()。原为 doInitialize 闭包内函数，提升为模块级
- * 导出以便单测，并在此基础上增加错误 part 识别：最后一条相关 AssistantMessage
- * 以 error part 收尾（turn 被模型错误终止）时组合回执——已有部分回复文本则保留
- * 并附加错误说明；只有错误时仅发错误说明。不设置 ChannelReply.error：钩子投递
- * 路径不读它，错误场景仍由 afterFinishTurn 钩子正常投递。
- */
-export function extractChannelReply(task: TaskState): ChannelReply | null {
-    // 找到最后一条非 internal 的 UserMessage
-    let lastUserMsgIdx = -1;
-    for (let i = task.chat_context.messages.length - 1; i >= 0; i--) {
-        const msg = task.chat_context.messages[i];
-        if (msg.role === 'user' && !(msg as any).internal) {
-            lastUserMsgIdx = i;
-            break;
-        }
-    }
-    if (lastUserMsgIdx === -1) return null;
-
-    // 收集该 UserMessage 之后的所有 AssistantMessage
-    const relevantAssistantMessages: AssistantMessage[] = [];
-    for (let i = lastUserMsgIdx + 1; i < task.chat_context.messages.length; i++) {
-        const msg = task.chat_context.messages[i];
-        if (msg instanceof AssistantMessage) {
-            relevantAssistantMessages.push(msg);
-        }
-    }
-    if (relevantAssistantMessages.length === 0) return null;
-
-    // 收集 SendFile 工具调用中的成功文件路径
-    const mediaUrls: string[] = [];
-    let lastText = '';
-    for (const msg of relevantAssistantMessages) {
-        for (const part of msg.content) {
-            if (part.type === 'tool_call') {
-                for (const tc of (part as any).toolcalls || []) {
-                    if (tc.tool_name === SEND_FILE_TOOL_NAME && tc.status === 'success') {
-                        const filePath = tc.args_object?.filePath;
-                        if (filePath) mediaUrls.push(filePath);
-                    }
-                }
-            }
-        }
-        // 最后一条文本覆盖前面的
-        for (let j = msg.content.length - 1; j >= 0; j--) {
-            const part = msg.content[j];
-            if (part.type === 'text' && (part as any).text) {
-                lastText = (part as any).text;
-                break;
-            }
-        }
-    }
-
-    let text = lastText.trim();
-
-    // error part 收尾时附加用户可读错误说明（分类文案见 buildErrorReply，原始消息保持插值）
-    const lastAssistantMsg = relevantAssistantMessages[relevantAssistantMessages.length - 1];
-    const lastPart =
-        lastAssistantMsg.content.length > 0 ? lastAssistantMsg.content[lastAssistantMsg.content.length - 1] : undefined;
-    if (lastPart && lastPart.type === 'error') {
-        const errorNotice = buildErrorReply(lastPart.message);
-        text = text ? `${text}\n\n${errorNotice}` : errorNotice;
-    }
-
-    if (!text && mediaUrls.length === 0) return null;
-    return { text, mediaUrls };
-}
+export { extractChannelReply } from './router.js';
 
 /** 会话引用的集合键：与激活任务注册表的绑定键同构 */
 function channelSessionKey(session: ChannelSessionRef): string {
@@ -421,7 +352,7 @@ export class ChannelMgrApplication extends BaseApplication {
                 }
 
                 // 提取并发送回复（文本优先，媒体在后）
-                const reply = extractChannelReply(task);
+                const reply = extractChannelReply(task, 'hook');
                 if (reply) {
                     await this.sendChannelReply(task.origin, reply);
                 }
@@ -824,7 +755,7 @@ export class ChannelMgrApplication extends BaseApplication {
 
         logger.info(`[channelmgr] routeInboundMessage returned: "${reply?.text?.substring(0, 50)}..."`);
 
-        // 会话没跑起来时不会有 turn 结束事件，错误回执必须在这里直接发；
+        // 会话未启动或压缩暂停跳过了 finish hook 时，错误回执在这里直接发送；
         // 正常回复仍由 afterFinishTurn 统一发送，避免重复投递。
         if (reply.error) {
             await this.sendChannelReply(
@@ -833,7 +764,7 @@ export class ChannelMgrApplication extends BaseApplication {
             );
         }
 
-        // 文本和媒体回复已由 afterFinishTurn 全局钩子统一发送
+        // 其余文本和媒体回复由 afterFinishTurn 全局钩子统一发送
     }
 
     /**

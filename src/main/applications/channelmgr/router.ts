@@ -10,13 +10,7 @@
  */
 
 import type { TaskManagerState, TaskState, TurnInteractionBinding } from '../../aikernel/states/tasks.js';
-import {
-    UserMessage,
-    AssistantMessage,
-    ImageMessagePart,
-    imageToDataUri,
-    type TextMessagePart
-} from '../../aikernel/messages.js';
+import { UserMessage, AssistantMessage, ImageMessagePart, imageToDataUri } from '../../aikernel/messages.js';
 import { t } from './locale/index.js';
 import { ApplicationRegistry } from '../registry.js';
 import { BaseToolset } from '../../aikernel/tool.js';
@@ -40,9 +34,9 @@ export interface ChannelReply {
     text: string;
     mediaUrls: string[];
     /**
-     * 会话没能跑起来时生成的错误回执（建会话失败 / 提交消息失败）。
+     * 需要调用方直接投递的错误回执（建会话失败 / 提交消息失败 / 压缩暂停）。
      *
-     * 这类回复不会有 turn 结束事件，afterFinishTurn 钩子不会回传，必须由调用方直接投递，
+     * 这类回复未由 afterFinishTurn 钩子回传，必须由调用方直接投递，
      * 否则渠道用户只会看到「已读不回」。
      */
     error?: boolean;
@@ -81,6 +75,83 @@ export function buildErrorReply(errorMessage: string): string {
     }
 
     return t('channel.errorReply.generic', { detail });
+}
+
+/** 两个渠道出口按 error part 认领发送权；弱引用不会滞留已结束任务的消息。 */
+const claimedTerminalErrors = new WeakSet<object>();
+
+/**
+ * 提取本轮文本、附件和末尾错误。未指定 delivery 时仅提取，不认领发送权。
+ * fallback 只补 stopped + error：普通 failed 仍由 finish hook 负责；压缩暂停
+ * 在发布 stopped 反馈时就能唤醒 waiter，无需等待内核跳过 finish hooks。
+ */
+export function extractChannelReply(task: TaskState, delivery?: 'hook' | 'fallback'): ChannelReply | null {
+    if (delivery === 'fallback' && task.task_status !== 'stopped') return null;
+    // 找到最后一条非 internal 的 UserMessage
+    let lastUserMsgIdx = -1;
+    for (let i = task.chat_context.messages.length - 1; i >= 0; i--) {
+        const msg = task.chat_context.messages[i];
+        if (msg.role === 'user' && !(msg as any).internal) {
+            lastUserMsgIdx = i;
+            break;
+        }
+    }
+    if (lastUserMsgIdx === -1) return null;
+
+    // 收集该 UserMessage 之后的所有 AssistantMessage
+    const relevantAssistantMessages: AssistantMessage[] = [];
+    for (let i = lastUserMsgIdx + 1; i < task.chat_context.messages.length; i++) {
+        const msg = task.chat_context.messages[i];
+        if (msg instanceof AssistantMessage) {
+            relevantAssistantMessages.push(msg);
+        }
+    }
+    if (relevantAssistantMessages.length === 0) return null;
+
+    // 收集 SendFile 工具调用中的成功文件路径
+    const mediaUrls: string[] = [];
+    let lastText = '';
+    for (const msg of relevantAssistantMessages) {
+        for (const part of msg.content) {
+            if (part.type === 'tool_call') {
+                for (const tc of (part as any).toolcalls || []) {
+                    if (tc.tool_name === SEND_FILE_TOOL_NAME && tc.status === 'success') {
+                        const filePath = tc.args_object?.filePath;
+                        if (filePath) mediaUrls.push(filePath);
+                    }
+                }
+            }
+        }
+        // 最后一条文本覆盖前面的
+        for (let j = msg.content.length - 1; j >= 0; j--) {
+            const part = msg.content[j];
+            if (part.type === 'text' && (part as any).text) {
+                lastText = (part as any).text;
+                break;
+            }
+        }
+    }
+
+    let text = lastText.trim();
+
+    // error part 收尾时附加用户可读错误说明（分类文案见 buildErrorReply，原始消息保持插值）
+    const lastAssistantMsg = relevantAssistantMessages[relevantAssistantMessages.length - 1];
+    const lastPart =
+        lastAssistantMsg.content.length > 0 ? lastAssistantMsg.content[lastAssistantMsg.content.length - 1] : undefined;
+    const endsWithError = lastPart?.type === 'error';
+    if (delivery === 'fallback' && !endsWithError) return null;
+    if (lastPart && lastPart.type === 'error') {
+        // stopped 反馈与 finish hook 可能先后到达，必须在异步发送前认领同一个错误。
+        if (delivery) {
+            if (claimedTerminalErrors.has(lastPart)) return null;
+            claimedTerminalErrors.add(lastPart);
+        }
+        const errorNotice = buildErrorReply(lastPart.message);
+        text = text ? `${text}\n\n${errorNotice}` : errorNotice;
+    }
+
+    if (!text && mediaUrls.length === 0) return null;
+    return delivery === 'fallback' ? { text, mediaUrls, error: true } : { text, mediaUrls };
 }
 
 /** 渠道会话标识（不含 chatType）：绑定/解绑回调按它定位触发会话 */
@@ -732,92 +803,12 @@ export class ChannelMessageRouter {
             task.processTaskTurn();
             await task.waitUntilFinished();
 
-            return this.extractReply(task);
+            return extractChannelReply(task, 'fallback') ?? extractChannelReply(task);
         } catch (err) {
             task.task_status = 'stopped';
             task.finished_at = new Date();
             task.task_manager_state.publishTaskListUpdate();
             throw err;
         }
-    }
-
-    /**
-     * Extract reply text and media files from relevant AssistantMessages.
-     *
-     * "Relevant" AssistantMessages are those that come after the last non-internal
-     * UserMessage (i.e., the last real user message, excluding internal messages
-     * generated by hooks like reject messages).
-     *
-     * The return value consists of:
-     * 1. All SendFile tool calls from relevant AssistantMessages (in order)
-     * 2. The last TextMessagePart from the relevant AssistantMessages as reply text
-     */
-    private extractReply(task: TaskState): ChannelReply | null {
-        const mediaUrls: string[] = [];
-
-        logger.info(`[router] extractReply: total messages=${task.chat_context.messages.length}`);
-
-        // Find the last non-internal UserMessage
-        let lastUserMsgIdx = -1;
-        for (let i = task.chat_context.messages.length - 1; i >= 0; i--) {
-            const msg = task.chat_context.messages[i];
-            if (msg instanceof UserMessage && !msg.internal) {
-                lastUserMsgIdx = i;
-                break;
-            }
-        }
-
-        if (lastUserMsgIdx === -1) {
-            logger.info(`[router] extractReply: no non-internal UserMessage found`);
-            return null;
-        }
-
-        // Collect all AssistantMessages after the last UserMessage
-        const relevantAssistantMessages: AssistantMessage[] = [];
-        for (let i = lastUserMsgIdx + 1; i < task.chat_context.messages.length; i++) {
-            const msg = task.chat_context.messages[i];
-            if (msg instanceof AssistantMessage) {
-                relevantAssistantMessages.push(msg);
-            }
-        }
-
-        if (relevantAssistantMessages.length === 0) {
-            logger.info(`[router] extractReply: no relevant AssistantMessages`);
-            return null;
-        }
-
-        logger.info(`[router] extractReply: found ${relevantAssistantMessages.length} relevant AssistantMessages`);
-
-        // Collect all SendFile tool calls from relevant AssistantMessages (in order)
-        let lastTextPart: TextMessagePart | null = null;
-        for (const msg of relevantAssistantMessages) {
-            for (const part of msg.content) {
-                if (part.type === 'tool_call') {
-                    for (const tc of part.toolcalls) {
-                        if (tc.tool_name === SEND_FILE_TOOL_NAME && tc.status === 'success') {
-                            const filePath = tc.args_object?.filePath;
-                            logger.info(`[router] SendFile success, filePath=${filePath}`);
-                            if (filePath) {
-                                mediaUrls.push(filePath);
-                            }
-                        }
-                    }
-                }
-            }
-            // Track the last text part (we scan in order, so later messages overwrite)
-            for (let partIdx = msg.content.length - 1; partIdx >= 0; partIdx--) {
-                const part = msg.content[partIdx];
-                if (part.type === 'text' && (part as any).text) {
-                    lastTextPart = part as TextMessagePart;
-                    break;
-                }
-            }
-        }
-
-        const text = lastTextPart ? lastTextPart.text.trim() : '';
-        logger.info(`[router] extractReply result: text_len=${text.length}, mediaUrls=${mediaUrls.length}`);
-
-        if (!text && mediaUrls.length === 0) return null;
-        return { text, mediaUrls };
     }
 }
