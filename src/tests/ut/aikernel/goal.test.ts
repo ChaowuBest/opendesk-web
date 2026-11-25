@@ -460,6 +460,23 @@ describe('goal controller and scheduler', () => {
         expect(task.chat_context.messages).toHaveLength(0);
     });
 
+    test('does not capture internal submissions as supplemental context', async () => {
+        const task = createTask();
+        jest.spyOn(task, 'buildToolsets').mockResolvedValue([]);
+        jest.spyOn(task, 'processTaskTurn').mockResolvedValue();
+        GoalController.create(task, { objective: 'ship fix', source: 'tui' });
+        task.task_status = 'running';
+
+        // GUI"从这里继续对话"：用户主动发起的新回合，不能被改写成用户可见的补充消息
+        const result = await task.submitUserMessage('继续对话', { internal: true });
+
+        expect(result.status).toBe('ok');
+        expect(task.goal_state?.pendingSupplements).toHaveLength(0);
+        const user = task.chat_context.messages.filter((message) => message instanceof UserMessage).at(-1);
+        expect(user?.internal).toBe(true);
+        expect(user?.metadata?.origin?.reason).toBe('continue_from_here');
+    });
+
     test('materializes pending supplemental context after tool execution boundary', async () => {
         const task = createTask();
         GoalController.create(task, { objective: 'ship fix', source: 'tui' });

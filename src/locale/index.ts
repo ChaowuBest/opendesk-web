@@ -183,6 +183,18 @@ export function t(key: string, params?: Record<string, string | number>): string
 }
 
 /**
+ * 全局翻译函数（显式指定语言）：语义同 t()，但按传入的语言解析。
+ * 用于需要跟随"对象自身语言"而不是界面语言的文案，例如任务内注入的提示文本
+ * 应当跟随该任务的对话语言（TaskState.currentLocale）。
+ * @param key - 翻译键名
+ * @param locale - 目标语言 tag
+ * @param params - 可选的插值参数对象
+ */
+export function tForLocale(key: string, locale: string, params?: Record<string, string | number>): string {
+    return translateWithDomain(key, translations, params, locale);
+}
+
+/**
  * 在给定词典域上按统一查找链翻译（供各应用词典的 t() 委托，使语言包能覆盖应用文案）。
  *
  * 链序与 resolveLocaleText 一致：语言包增量 -> domain[locale] ->

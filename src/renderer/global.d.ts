@@ -206,6 +206,7 @@ declare global {
             compactTask: (taskId: string) => Promise<any>;
             renameTask: (taskId: string, newName: string) => Promise<any>;
             submitMessage: (taskId: string, request: unknown) => Promise<any>;
+            continueFromMessage: (taskId: string, messageId: string) => Promise<any>;
             attachToolset: (
                 taskId: string,
                 toolset: unknown,

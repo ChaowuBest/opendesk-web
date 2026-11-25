@@ -82,6 +82,11 @@ const EDIT_ICON_SVG =
     '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>';
 const RESEND_ICON_SVG =
     '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>';
+// "从这里继续对话"：圆框把动作收成一个"动作按钮"（与周围纯线条图标区分开），
+// 圆内箭头表示"从这里接着往前走"，不会和"重新生成"的回环箭头、"再次发送"的纸飞机混淆。
+// 圆环取 r=10（与重新生成的 r=9 弧线视觉外径相当），闭合圆看起来比开口弧小，需要略放大才等重。
+const CONTINUE_FROM_HERE_ICON_SVG =
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 12h8"/><path d="m12 8 4 4-4 4"/></svg>';
 const CTX_FONT_ICON_SVG =
     '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg>';
 const CTX_SELECT_ALL_ICON_SVG =
@@ -133,6 +138,13 @@ const TASKVIEW_HISTORY_VIEWPORT_FILL_GUARD = 8;
 // 巨大会话 DOM 上反复全量重排。相比时间节流（旧 150ms），每次快照后下一帧即跟随
 // 到最新底部，消除"内容已增高但滚动未跟上"导致的滚动条 thumb 抖动。
 const PROCESS_INNER_SCROLL_BOTTOM_THRESHOLD_PX = 24;
+// 消息 hover 菜单在动作触发后的抑制：覆盖"提交 IPC → reload 重建历史 DOM"这段空窗，
+// 期间即使鼠标仍停在原位置也不会重新展开，避免用户重复点击同一个按钮。
+// 主路径是动作的 reload 完成后调用 _releaseMsgMenuSuppression 立刻解除；这里的超时
+// 只是兜底（reload 卡住或动作没走 reload）时避免菜单永久不可用。
+const MSG_MENU_SUPPRESS_FALLBACK_MS = 5000;
+/** 点击后需要立刻收起 hover 菜单的动作：它们都会重跑回合，重复点击等于重复提交 */
+const MSG_MENU_SUPPRESSING_ACTIONS = new Set(['regenerate', 'continue', 'resubmit', 'resend']);
 // 流式思考预览只保留尾部切片：全文每帧重写的布局/文本成本会随思考长度线性膨胀，
 // 是长任务下渲染进程 CPU 飙高的主因之一。
 const TASKVIEW_REASONING_PREVIEW_TAIL_CHARS = 2000;
@@ -791,22 +803,25 @@ class TaskView extends HTMLElement {
         if (!messageId) return `<div class="od-msg-meta-row">${timeHtml}</div>`;
         const escapedId = escapeHtml(messageId);
         const copyLabel = taskViewT('renderer.taskview.action.copy');
+        const continueLabel = taskViewT('renderer.taskview.action.continueFromHere');
         const copyBtn = `<button class="od-msg-action-btn" type="button" data-action="copy" data-message-id="${escapedId}">${COPY_ICON_SVG}<span class="od-msg-action-label">${copyLabel}</span></button>`;
         let menuHtml;
         if (role === 'assistant') {
             const regenLabel = taskViewT('renderer.taskview.action.regenerate');
             const forkLabel = taskViewT('renderer.taskview.action.fork');
+            // "从这里继续对话"对助手消息是"删掉这条回复之后的内容，再接着往下写"，不是重新执行这条消息
+            const continueHint = escapeHtml(taskViewT('renderer.taskview.menu.continueAssistantHint'));
             const regenBtn = `<button class="od-msg-action-btn" type="button" data-action="regenerate" data-message-id="${escapedId}">${REGENERATE_ICON_SVG}<span class="od-msg-action-label">${regenLabel}</span></button>`;
+            const continueBtn = `<button class="od-msg-action-btn" type="button" data-action="continue" data-message-id="${escapedId}" title="${continueHint}">${CONTINUE_FROM_HERE_ICON_SVG}<span class="od-msg-action-label">${continueLabel}</span></button>`;
             const forkBtn = `<button class="od-msg-action-btn" type="button" data-action="fork" data-message-id="${escapedId}">${FORK_ICON_SVG}<span class="od-msg-action-label">${forkLabel}</span></button>`;
-            menuHtml = `${copyBtn}${regenBtn}${forkBtn}`;
+            menuHtml = `${copyBtn}${regenBtn}${continueBtn}${forkBtn}`;
         } else {
             const editLabel = taskViewT('renderer.taskview.action.edit');
-            const resubmitLabel = taskViewT('renderer.taskview.action.resubmit');
             const resendLabel = taskViewT('renderer.taskview.action.resend');
             const resubmitHint = escapeHtml(taskViewT('renderer.taskview.menu.continueHint'));
             const resendHint = escapeHtml(taskViewT('renderer.taskview.menu.resendHint'));
             const editBtn = `<button class="od-msg-action-btn" type="button" data-action="edit" data-message-id="${escapedId}">${EDIT_ICON_SVG}<span class="od-msg-action-label">${editLabel}</span></button>`;
-            const resubmitBtn = `<button class="od-msg-action-btn" type="button" data-action="resubmit" data-message-id="${escapedId}" title="${resubmitHint}">${REGENERATE_ICON_SVG}<span class="od-msg-action-label">${resubmitLabel}</span></button>`;
+            const resubmitBtn = `<button class="od-msg-action-btn" type="button" data-action="resubmit" data-message-id="${escapedId}" title="${resubmitHint}">${CONTINUE_FROM_HERE_ICON_SVG}<span class="od-msg-action-label">${continueLabel}</span></button>`;
             const resendBtn = `<button class="od-msg-action-btn" type="button" data-action="resend" data-message-id="${escapedId}" title="${resendHint}">${RESEND_ICON_SVG}<span class="od-msg-action-label">${resendLabel}</span></button>`;
             menuHtml = `${copyBtn}${editBtn}${resubmitBtn}${resendBtn}`;
         }
@@ -6298,6 +6313,27 @@ class TaskView extends HTMLElement {
         }
     }
 
+    /**
+     * 动作已触发：立刻动画收起消息 hover 菜单，避免用户在新回合真正开始前重复点击。
+     * 状态挂在 task-view 根节点上而不是单条消息上——动作会触发 reload 重建整个历史 DOM，
+     * 挂在消息上的 class 会随旧 DOM 一起消失，抑制窗口内菜单又会被鼠标重新撑开。
+     */
+    _suppressMsgHoverMenus() {
+        this.classList.add('od-msg-menu-suppressed');
+        clearTimeout(this._msgMenuSuppressTimer);
+        this._msgMenuSuppressTimer = setTimeout(() => {
+            this._msgMenuSuppressTimer = undefined;
+            this._releaseMsgMenuSuppression();
+        }, MSG_MENU_SUPPRESS_FALLBACK_MS);
+    }
+
+    /** 动作已落地（reload 结束）：立刻恢复菜单可展开，不必等兜底超时。 */
+    _releaseMsgMenuSuppression() {
+        clearTimeout(this._msgMenuSuppressTimer);
+        this._msgMenuSuppressTimer = undefined;
+        this.classList.remove('od-msg-menu-suppressed');
+    }
+
     _handleMsgActionClick(e) {
         const btn = e.target.closest('.od-msg-action-btn[data-action]');
         if (!btn) return;
@@ -6305,12 +6341,18 @@ class TaskView extends HTMLElement {
         const messageId = btn.dataset.messageId;
         if (!action || !messageId) return;
         e.stopPropagation();
+        // 会重跑回合的动作：点击即收起菜单，别等模型开始输出（reload 后）才消失
+        if (MSG_MENU_SUPPRESSING_ACTIONS.has(action)) {
+            this._suppressMsgHoverMenus();
+        }
         if (action === 'copy') {
             this._handleCopyMessage(messageId)
                 .then(() => this._showCopyFeedback(btn))
                 .catch(() => {});
         } else if (action === 'regenerate') {
             this._handleRegenerateMessage(messageId);
+        } else if (action === 'continue') {
+            this._handleContinueFromMessage(messageId);
         } else if (action === 'fork') {
             this._handleForkMessage(messageId);
         } else if (action === 'edit') {
@@ -6381,20 +6423,63 @@ class TaskView extends HTMLElement {
 
     async _handleRegenerateMessage(messageId) {
         const assistantIdx = this._historyMessages.findIndex((m) => m.message_id === messageId);
-        if (assistantIdx < 0) return;
-        let userMessageId = null;
-        for (let i = assistantIdx - 1; i >= 0; i--) {
-            if (this._historyMessages[i].role === 'user') {
-                userMessageId = this._historyMessages[i].message_id;
-                break;
-            }
+        if (assistantIdx < 0) {
+            this._releaseMsgMenuSuppression();
+            return;
         }
-        if (!userMessageId) return;
+        const userMessageId = this._findPreviousVisibleUserMessageId(assistantIdx);
+        if (!userMessageId) {
+            this._releaseMsgMenuSuppression();
+            return;
+        }
         try {
             await window.taskManagerAPI.rewindToUserMessage(this.task_id, userMessageId, { resubmit: true });
             await this.reload();
         } catch (err) {
             console.error('Failed to regenerate:', err);
+        } finally {
+            this._releaseMsgMenuSuppression();
+        }
+    }
+
+    /**
+     * 从 fromIndex 向前找最近一条用户可见的用户消息 id。
+     * 跳过 internal 消息（如"从这里继续对话"注入的隐藏提示）：它们对用户不可见，
+     * 重跑它们既没有可点选的入口，也会让用户看不懂这次重跑是从哪条消息开始的。
+     */
+    _findPreviousVisibleUserMessageId(fromIndex) {
+        for (let i = fromIndex - 1; i >= 0; i--) {
+            const message = this._historyMessages[i];
+            if (!message || message.role !== 'user') continue;
+            if (shouldRenderUserHistoryMessage(message)) return message.message_id;
+        }
+        return null;
+    }
+
+    /**
+     * 从这里继续对话：以一条用户不可见的内部用户消息接续这条消息之后的对话。
+     * 非链尾消息由主进程先截断其后内容（与用户消息的"从这里继续对话"语义一致：
+     * 删掉后续内容再重新执行），新回复接在这条 assistant 消息之后。
+     */
+    async _handleContinueFromMessage(messageId) {
+        if (!this.task_id || !messageId) {
+            this._releaseMsgMenuSuppression();
+            return;
+        }
+        try {
+            await window.taskManagerAPI.continueFromMessage(this.task_id, messageId);
+            await this.reload();
+            this.forceScrollToEnd();
+        } catch (err) {
+            console.error('Failed to continue conversation:', err);
+            window.notificationAPI?.sendNotification?.(
+                'error',
+                taskViewT('renderer.taskview.menu.operationTitle'),
+                taskViewT('renderer.taskview.menu.operationFailed'),
+                err?.message || String(err)
+            );
+        } finally {
+            this._releaseMsgMenuSuppression();
         }
     }
 
@@ -6581,6 +6666,7 @@ class TaskView extends HTMLElement {
                 err?.message || String(err)
             );
         }
+        this._releaseMsgMenuSuppression();
     }
 
     async _handleResendUserMessage(messageId) {
@@ -6615,6 +6701,7 @@ class TaskView extends HTMLElement {
                 err?.message || String(err)
             );
         }
+        this._releaseMsgMenuSuppression();
     }
 
     connectedCallback() {
@@ -6993,6 +7080,8 @@ class TaskView extends HTMLElement {
         this._reloading = false;
         this._deferredTaskUpdates.clear();
         this._taskUpdateHandler = null;
+        clearTimeout(this._msgMenuSuppressTimer);
+        this._msgMenuSuppressTimer = undefined;
         if (this._processScrollFollowRafId !== null && this._processScrollFollowRafId >= 0) {
             cancelAnimationFrame(this._processScrollFollowRafId);
         }
@@ -7750,8 +7839,8 @@ class TaskView extends HTMLElement {
             },
             {
                 id: 'continue-from',
-                icon: REGENERATE_ICON_SVG,
-                label: taskViewT('renderer.taskview.menu.continueFromHere'),
+                icon: CONTINUE_FROM_HERE_ICON_SVG,
+                label: taskViewT('renderer.taskview.action.continueFromHere'),
                 hint: taskViewT('renderer.taskview.menu.continueHint'),
                 disabled: !canRewind
             },

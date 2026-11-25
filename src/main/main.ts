@@ -192,7 +192,7 @@ import {
     updateTaskWorkspace
 } from './aikernel/task/mode.js';
 import { resolveTaskModelContextSize, setTaskModel } from './aikernel/task/model.js';
-import { createGuiTask, submitGuiTaskMessage } from './applications/task-gui/operations.js';
+import { createGuiTask, submitGuiTaskMessage, continueGuiTaskFromMessage } from './applications/task-gui/operations.js';
 import { createGuiGoalOperations } from './applications/task-gui/goals.js';
 import { applyWorkspaceSelection } from './applications/settings/workspace.js';
 import {
@@ -1984,6 +1984,9 @@ const registerTaskManagerAPIHandlers = () => {
     });
     ipcMain.handle('taskManager:submitMessage', async (_event, taskId, details) => {
         return submitGuiTaskMessage(globalState.taskManagerState, taskId, details);
+    });
+    ipcMain.handle('taskManager:continueFromMessage', async (_event, taskId, messageId) => {
+        return continueGuiTaskFromMessage(globalState.taskManagerState, taskId, messageId);
     });
     ipcMain.handle('taskManager:rewindToUserMessage', async (_event, taskId, messageId, options) => {
         const task = globalState.taskManagerState.getTask(taskId);

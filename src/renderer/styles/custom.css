@@ -4262,6 +4262,24 @@ agent-input[hide-disclaimer] .agent-input-footer {
     transition-behavior: normal, normal, allow-discrete;
 }
 
+/* 动作已触发（重新生成 / 从这里继续对话 / 再次发送）：立刻动画收起菜单，
+   避免新回合真正开始前用户重复点击同一个按钮。抑制挂在 task-view 根上而不是
+   单条消息上，是因为动作会触发 reload 重建整个历史 DOM，挂在消息上的状态会随之丢失。
+   选择器比上面的 :hover 展开规则多一个类，命中时以收起值覆盖。 */
+.od-msg-menu-suppressed .od-user-msg-container:hover .od-msg-hover-menu,
+.od-msg-menu-suppressed .od-assistant-msg-container:hover .od-msg-hover-menu {
+    max-width: 0;
+    opacity: 0;
+    overflow: hidden;
+    pointer-events: none;
+    /* 收起过程与展开对称；overflow 立刻收回，收起途中按钮不会溢出到菜单外 */
+    transition:
+        max-width 0.2s ease,
+        opacity 0.15s ease,
+        overflow 0s step-start;
+    transition-behavior: normal, normal, allow-discrete;
+}
+
 /* 消息编辑态：菜单常驻展开（不随鼠标移出折叠），按钮高亮提示可提交 */
 .od-msg-hover-menu--pinned {
     max-width: 220px;

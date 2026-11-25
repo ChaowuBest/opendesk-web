@@ -2799,8 +2799,8 @@ export const enUs: Record<string, string> = {
     'renderer.taskview.menu.edit': 'Edit Message',
     'renderer.taskview.menu.editHint':
         'Edit this message. Confirming the edit deletes later content and re-executes it.',
-    'renderer.taskview.menu.continueFromHere': 'Re-execute',
     'renderer.taskview.menu.continueHint': 'Delete later content, then re-execute this message',
+    'renderer.taskview.menu.continueAssistantHint': 'Delete everything after this reply, then keep writing from here',
     'renderer.taskview.menu.resendHint': 'Send this message again at the end of the conversation',
     'renderer.taskview.menu.messageUnavailable':
         'This user message no longer exists. Refresh the conversation and try again.',
@@ -2963,7 +2963,8 @@ export const enUs: Record<string, string> = {
     'renderer.taskview.action.fork': 'Fork conversation',
     'renderer.taskview.action.edit': 'Edit',
     'renderer.taskview.action.resubmit': 'Send & Re-run',
-    'renderer.taskview.action.resend': 'Send again',
+    'renderer.taskview.action.continueFromHere': 'Continue from here',
+    'renderer.taskview.action.resend': 'Send this message again at the end of the task',
     'renderer.taskview.menu.sendAgainHint': 'Send the edited message and run it again',
     'renderer.taskview.fileTag.preview': 'Preview',
     'renderer.taskview.fileTag.copyPath': 'Copy file path',
@@ -3541,6 +3542,8 @@ export const enUs: Record<string, string> = {
     'main.desktop.card.noHtml': 'The Agent did not generate valid card HTML',
     'main.desktop.card.timeout':
         'Card generation timed out (3 minutes). The model may be unavailable — right-click the card to retry later.',
+    'main.task.continueFromHerePrompt':
+        'Continue from where the previous reply left off. Do not repeat what has already been said.',
 
     ...modelEnUs
 };

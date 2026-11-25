@@ -2697,8 +2697,8 @@ export const zhCn: Record<string, string> = {
     'renderer.taskview.menu.selectAll': '全选',
     'renderer.taskview.menu.edit': '编辑消息',
     'renderer.taskview.menu.editHint': '修改这条消息，确认提交后删除后续内容并重新执行',
-    'renderer.taskview.menu.continueFromHere': '重新执行',
     'renderer.taskview.menu.continueHint': '删除后续内容，然后重新执行这条消息',
+    'renderer.taskview.menu.continueAssistantHint': '删除这条回复之后的内容，然后接着往下写',
     'renderer.taskview.menu.resendHint': '在对话末尾再次发送这条消息',
     'renderer.taskview.menu.messageUnavailable': '这条用户消息已不存在，请刷新对话后重试。',
     'renderer.taskview.menu.operationTitle': '任务消息',
@@ -2858,7 +2858,8 @@ export const zhCn: Record<string, string> = {
     'renderer.taskview.action.fork': '分支对话',
     'renderer.taskview.action.edit': '编辑',
     'renderer.taskview.action.resubmit': '发送并重新执行',
-    'renderer.taskview.action.resend': '再次发送',
+    'renderer.taskview.action.continueFromHere': '从这里继续对话',
+    'renderer.taskview.action.resend': '在任务尾部再次发送本消息',
     'renderer.taskview.menu.sendAgainHint': '发送编辑后的内容并重新执行',
     'renderer.taskview.fileTag.preview': '预览',
     'renderer.taskview.fileTag.copyPath': '复制文件路径',
@@ -3413,6 +3414,7 @@ export const zhCn: Record<string, string> = {
     'main.desktop.card.promptRequired': '卡片生成缺少关注内容',
     'main.desktop.card.noHtml': 'Agent 未生成有效的卡片 HTML',
     'main.desktop.card.timeout': '卡片生成超时（3 分钟），模型可能不可用，请稍后右键卡片重试',
+    'main.task.continueFromHerePrompt': '接着上一条回复继续往下写，不要重复已经说过的内容。',
 
     ...modelZhCn
 };

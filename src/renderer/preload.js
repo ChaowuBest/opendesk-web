@@ -479,6 +479,14 @@ function exposeTaskManagerAPI() {
             }
             return result.data;
         },
+        continueFromMessage: async (taskId, messageId) => {
+            const result = await ipcRenderer.invoke('taskManager:continueFromMessage', taskId, messageId);
+            if (result.status !== 'ok') {
+                console.error('continuing from message failed', result.message);
+                throw new Error(result.message);
+            }
+            return result.data;
+        },
         log: (level, message) => {
             const safeLevel = ['debug', 'info', 'warn', 'error'].includes(level) ? level : 'info';
             ipcRenderer.send('renderer:log', safeLevel, String(message ?? ''));

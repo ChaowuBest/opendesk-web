@@ -1529,34 +1529,61 @@ export class TaskState {
             .filter((part): part is FileMessagePart => part.type === 'file')
             .map((part) => part.path);
 
+        const removedCount = await this.truncateMessagesFrom(idx, options.source ?? 'system');
+
+        if (options.resubmit) {
+            if (attachedFilePaths.length > 0) {
+                await this.attachFiles(attachedFilePaths);
+            }
+            // 回退重发由用户在 GUI/TUI 主动触发，属于交互式 turn，需挂载 askUser 等交互工具。
+            // 原消息若是内部消息（如"从这里继续对话"注入的接续提示），重发后仍保持不可见，
+            // 否则一次"重新生成"就会把隐藏消息变成用户可见气泡。
+            await this.submitUserMessage(messageText, {
+                imageDataUris,
+                interactive: true,
+                ...(userMessage.internal === true ? { internal: true } : {})
+            });
+        }
+
+        return { removedCount, resubmitted: options.resubmit === true, userMessageText: messageText };
+    }
+
+    /**
+     * 截断到指定消息之后（保留该消息本身），返回被移除的消息数。
+     * 供 GUI"从这里继续对话"在非链尾消息上重放：先清掉这条消息之后的内容，
+     * 再以内部用户消息接续，语义与用户消息的"从这里继续对话"一致。
+     */
+    async rewindAfterMessage(messageId: string, source: string = 'system'): Promise<number> {
+        // chat_context.messages 是 UserMessage | AssistantMessage | CompactSeparatorMessage，
+        // compact 边界消息没有 message_id，必须先按 role 收窄再取 id
+        const idx = this.chat_context.messages.findIndex(
+            (message) => message.role !== 'compact_separator' && message.message_id === messageId
+        );
+        if (idx === -1) {
+            throw new Error(`message ${messageId} not found`);
+        }
+        if (idx === this.chat_context.messages.length - 1) return 0;
+        return this.truncateMessagesFrom(idx + 1, source);
+    }
+
+    /** 从 index 起删除后续消息，并把任务收敛到 stopped（与 rewind 的副作用保持一致）。 */
+    private async truncateMessagesFrom(index: number, source: string): Promise<number> {
+        const removedCount = this.chat_context.messages.length - index;
+        if (removedCount <= 0) return 0;
         if (this.task_status !== 'stopped') {
             this.stop('user');
         }
-
-        const removedCount = this.chat_context.messages.length - idx;
-        if (removedCount > 0) {
-            this.chat_context.messages.splice(idx);
-            this.extensions.onHistoryMutation(options.source ?? 'system');
-        }
+        this.chat_context.messages.splice(index);
+        this.extensions.onHistoryMutation(source);
         this.resetEvidenceCardState();
         this.task_status = 'stopped';
         this.stop_requested_by_user = false;
         this.finished_at = new Date();
         this.persistLater();
         this.task_manager_state.publishTaskListUpdate();
-
         // 触发 onTaskRevert 钩子
         await this.hooks.noticeOnTaskRevert({ task: this });
-
-        if (options.resubmit) {
-            if (attachedFilePaths.length > 0) {
-                await this.attachFiles(attachedFilePaths);
-            }
-            // 回退重发由用户在 GUI/TUI 主动触发，属于交互式 turn，需挂载 askUser 等交互工具
-            await this.submitUserMessage(messageText, { imageDataUris, interactive: true });
-        }
-
-        return { removedCount, resubmitted: options.resubmit === true, userMessageText: messageText };
+        return removedCount;
     }
 
     getSynchronizedToolResultReplacementState(): ToolResultReplacementState {
@@ -2155,7 +2182,12 @@ export class TaskState {
         }
 
         await this.task_manager_state.refreshLazyTaskSystemPrompt(this);
-        const extensionInputResult = await this.extensions.handleUserMessage(message, options.imageDataUris);
+        // internal 提交（GUI"从这里继续对话"）是用户主动发起的新回合：扩展照常接管这一轮
+        // （ACP 运行时、agentoffice 流程都靠这个钩子驱动），但会把这个意图传下去，
+        // 让 goal 补充机制这类"改写用户输入"的扩展不要把它变成用户可见的补充消息。
+        const extensionInputResult = await this.extensions.handleUserMessage(message, options.imageDataUris, {
+            internal: options.internal === true
+        });
         if (extensionInputResult) return extensionInputResult;
         const telemetryRequestOptions = this.withUsageTelemetry(options.modelRequestOptions);
         this.setAutoCompactState(AutoCompactStates.beginRecovery(this.auto_compact_state));
@@ -2188,6 +2220,15 @@ export class TaskState {
         // 先构建用户消息并立即推送到前端，避免后续的 prepareContextForModel / replaceSlashSkills
         // 等耗时异步操作阻塞用户消息的显示
         const user_message = new UserMessage(message);
+        // 内部用户消息：进入上下文但不作为用户可见消息渲染（GUI"从这里继续对话"的接续提示）。
+        // origin 与 locale_change 等内部消息一致，便于排查这条消息从哪来。
+        if (options.internal === true) {
+            user_message.internal = true;
+            user_message.metadata = {
+                ...(user_message.metadata ?? {}),
+                origin: { source: 'user', reason: 'continue_from_here' }
+            };
+        }
         // 标记本条用户消息所属的运行代次，与 startInternalTurn 路径一致（tasks.ts:781-782）。
         // generation 已在上方 1223 行递增，此处将其写入消息元数据，使下游
         // （安全网关 skill 归因等）能从 message 反查到 turn 归属。
