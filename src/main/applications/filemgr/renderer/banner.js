@@ -71,6 +71,9 @@ const ALERT_MODEL = {
         tooltipKey: 'renderer.filemgr.alert.workerInitFailed',
         clickable: false
     },
+    write_disk_full: { tooltipKey: 'filemgr.alert.write_disk_full', clickable: false },
+    maintenance_disk_full: { tooltipKey: 'filemgr.alert.maintenance_disk_full', clickable: false },
+    finishing_maintenance: { tooltipKey: 'filemgr.alert.finishing_maintenance', clickable: false },
     semantic_capacity_limited: {
         tooltipKey: 'renderer.filemgr.alert.semanticCapacityLimited',
         clickable: false
@@ -500,7 +503,7 @@ function getAlertBadgeModel(snapshot, t) {
 
     return {
         code,
-        tooltip: translate(t, model.tooltipKey),
+        tooltip: typeof t === 'function' ? t(model.tooltipKey, alert.data) : translate(t, model.tooltipKey),
         clickable: model.clickable
     };
 }

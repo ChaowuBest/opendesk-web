@@ -13,6 +13,11 @@ import { VectorIndexer } from '../../../../main/services/storage/vector-indexer.
 import { ChunkIndexer } from '../../../../main/services/storage/chunk-indexer.js';
 import { BM25Indexer } from '../../../../main/services/storage/bm25-indexer.js';
 import { recordStorageInitializationFailure } from '../../../../main/services/storage/platform.js';
+import {
+    lanceDirOf,
+    lancedbNativeAvailable,
+    setLanceNativeAvailableForTests
+} from '../../../../main/services/storage/lance-maintenance-core.js';
 import { toWasmDbPath } from '../../../../main/services/storage/wasm-path.js';
 import { VectorIndexDBWasm } from '../../../../main/services/storage/vector-index-db-wasm.js';
 import { LLM } from '../../../../main/aikernel/llm.js';
@@ -75,7 +80,13 @@ function spyDrops(t: TestContext) {
     return drops;
 }
 
+function useNativeSqlite(t: TestContext) {
+    setLanceNativeAvailableForTests(false);
+    t.after(() => setLanceNativeAvailableForTests(null));
+}
+
 function constructorFault(t: TestContext, Database: any, failure: Error, once = false) {
+    if (Database === VectorIndexDB || Database === ChunkIndexDB) useNativeSqlite(t);
     const initializeTable = Database.prototype.initializeTable;
     let injected = false;
     t.mock.method(Database.prototype, 'initializeTable', function (...args: any[]) {
@@ -85,6 +96,7 @@ function constructorFault(t: TestContext, Database: any, failure: Error, once = 
         }
         return initializeTable.apply(this, args);
     });
+    return () => assert.ok(injected, `the ${Database.name} fixture must throw the injected error`);
 }
 
 test('WF2 readonly selection exceptions close both probes and preserve the original failure', async (t) => {
@@ -181,8 +193,9 @@ for (const bind of [false, true]) {
                 indexer
             ];
             const failure = Object.assign(new Error(`isolated ${indexer} corrupt`), { code: 'SQLITE_CORRUPT' });
-            constructorFault(t, Database, failure, true);
+            const assertInjected = constructorFault(t, Database, failure, true);
             await fss.initialize();
+            assertInjected();
             assert.equal(fss.mode, 'full');
             assert.equal(fss.scannerState.semantic_reset_pending, false);
             assert.equal(fss.scannerState.last_rebuild_event.type, indexer === 'BaseIndexer' ? 'full' : 'vector');
@@ -230,12 +243,13 @@ for (const metadata of ['consistent', 'missing']) {
                 }
                 const previous = fss.storage;
                 const failure = Object.assign(new Error('isolated ordinary vector opening failure'), { code });
-                constructorFault(t, VectorIndexDB, failure);
+                const assertInjected = constructorFault(t, VectorIndexDB, failure);
                 const drops = spyDrops(t);
                 await assert.rejects(
                     fss.retrieval.prepare({ context: {}, reason: 'P3a ordinary error', role: 'write' }),
                     (error: unknown) => error === failure
                 );
+                assertInjected();
                 assert.equal(drops.length, 0, 'ordinary or NOTADB errors never authorize a semantic reset');
                 assert.equal(fss.scannerState.embedding_generation, 0);
                 assert.equal(fss.scannerState.semantic_reset_pending, false);
@@ -305,8 +319,9 @@ for (const Database of [VectorIndexDB, ChunkIndexDB]) {
     test(`P3a ${Database.name} confirmed CORRUPT rebuilds semantic products and preserves base`, async (t) => {
         const { fss, file } = await owner(t);
         const failure = Object.assign(new Error('isolated semantic corruption'), { code: 'SQLITE_CORRUPT_INDEX' });
-        constructorFault(t, Database, failure, true);
+        const assertInjected = constructorFault(t, Database, failure, true);
         await fss.retrieval.prepare({ context: {}, reason: 'P3a semantic corruption', role: 'write' });
+        assertInjected();
         const rows = (await fss.storage!.search([])).items;
         assert.deepEqual(
             rows.map(({ item }: any) => item.item_id),
@@ -371,7 +386,7 @@ test('P3a candidate close failure preserves the primary opening error and blocks
     const previous = fss.storage;
     const primary = Object.assign(new Error('isolated native corruption'), { code: 'SQLITE_CORRUPT' });
     const cleanup = new Error('isolated candidate close failure');
-    constructorFault(t, VectorIndexDB, primary, true);
+    const assertInjected = constructorFault(t, VectorIndexDB, primary, true);
     const drops = spyDrops(t);
     let failClose = true;
     const close = BaseStorage.prototype.close;
@@ -383,6 +398,7 @@ test('P3a candidate close failure preserves the primary opening error and blocks
             fss.retrieval.prepare({ context: {}, reason: 'P3a candidate close', role: 'write' }),
             (error: unknown) => error === primary
         );
+        assertInjected();
         assert.equal(drops.length, 0);
         assert.equal(fss.scannerState.embedding_generation, 0);
         assert.equal(fss.storage, previous);
@@ -417,12 +433,13 @@ async function workerOwner(t: TestContext) {
 test('P3a actual startup continuation reports its ordinary open failure without clearing products', async (t) => {
     const { fss, worker } = await workerOwner(t);
     const primary = Object.assign(new Error('isolated startup permission failure'), { code: 'EACCES' });
-    constructorFault(t, VectorIndexDB, primary);
+    const assertInjected = constructorFault(t, VectorIndexDB, primary);
     const drops = spyDrops(t);
     worker.status = 'initializing';
     worker._initializing = true;
     const seq = worker._nextInitSeq();
     await worker.runSequentially(() => worker._continueInitializeAfterProbe(seq, 'P3a startup'));
+    assertInjected();
     assert.equal(worker.status, 'error');
     assert.equal(worker._initError, primary);
     assert.equal(worker._initializing, false);
@@ -455,7 +472,7 @@ test('P3a actual initial base failure reaches Worker error with the original rea
 test('P3a actual scanner and independent config notification preserve their established failure states', async (t) => {
     const { fss, worker, root, entry, file } = await workerOwner(t);
     const primary = Object.assign(new Error('isolated runtime vector I/O failure'), { code: 'EIO' });
-    constructorFault(t, VectorIndexDB, primary);
+    const assertInjected = constructorFault(t, VectorIndexDB, primary);
     const drops = spyDrops(t);
     const saves = t.mock.method(fss, 'saveFiles', async () => {
         assert.fail('prepare failure precedes base saving');
@@ -464,6 +481,7 @@ test('P3a actual scanner and independent config notification preserve their esta
     worker._lastConfig = worker.config;
     const scanner = await worker._startScanner(entry, [entry]);
     await worker.taskQueue.onIdle();
+    assertInjected();
     assert.equal(saves.mock.callCount(), 0);
     assert.equal(worker.status, 'running');
     assert.equal(worker._initError, null);
@@ -489,7 +507,7 @@ for (const entryPoint of ['scan', 'config']) {
     test(`R1 F1 actual ${entryPoint} keeps a healthy base-only owner after semantic raw deletion fails`, async (t) => {
         const { fss, worker, entry, file } = await workerOwner(t);
         const old = fss.storage;
-        constructorFault(
+        const assertInjected = constructorFault(
             t,
             VectorIndexDB,
             Object.assign(new Error('isolated semantic corruption'), { code: 'SQLITE_CORRUPT' }),
@@ -513,6 +531,7 @@ for (const entryPoint of ['scan', 'config']) {
                 await worker.taskQueue.onIdle();
                 assert.ok(worker.scanners.get(entry.root)?._scheduledTimeout);
             } else await assert.rejects(worker.embeddingConfigChanged(), (error) => error === primary);
+            assertInjected();
             assert.equal(worker.status, 'running');
             assert.equal(worker._initError, null);
             assert.equal(fss.storage, old);
@@ -586,16 +605,43 @@ for (const lockedStore of ['vector-index.db', 'chunk-index.db', 'base-index.db']
             const fss = new FSStorage(directory);
             t.after(() => fss.close());
             const seed = new BaseStorage('filemgr', makeSchema(2), fss._storageDir);
-            await seed.initialize();
-            await seed.close();
+            const lancePaths =
+                !present && lockedStore !== 'base-index.db' && lancedbNativeAvailable()
+                    ? ['vector-index.db', 'chunk-index.db'].map((name) => lanceDirOf(path.join(fss._storageDir, name)))
+                    : [];
+            try {
+                await seed.initialize();
+                if (lancePaths.length) {
+                    assert.deepEqual(seed.getSemanticBackends(), { vector: 'lancedb', chunk: 'lancedb' });
+                    await seed.upsert(
+                        [
+                            {
+                                item_id: 'retained',
+                                item_type: 'file',
+                                indexer_columns: {
+                                    VectorIndexer: [{ column: 'filename', content: [1, 0] }],
+                                    ChunkIndexer: [
+                                        { column: 'chunk_text', id: 'first', text: 'Retained chunk', content: [1, 0] }
+                                    ]
+                                }
+                            }
+                        ],
+                        { indexers: ['VectorIndexer', 'ChunkIndexer'] }
+                    );
+                }
+            } finally {
+                await seed.close();
+            }
             const targets = ['vector-index.db', 'chunk-index.db', 'base-index.db'].map((name) =>
                 path.join(fss._storageDir, name)
             );
             for (const target of targets) fs.writeFileSync(toWasmDbPath(target), 'isolated unopened WASM leftover');
             const locked = path.join(fss._storageDir, lockedStore);
             if (!present) {
-                fs.rmSync(locked);
+                fs.rmSync(locked, { force: true });
                 fs.rmSync(toWasmDbPath(locked));
+                assert.equal(fs.existsSync(locked), false);
+                assert.equal(fs.existsSync(toWasmDbPath(locked)), false);
             }
             const lock = `${toWasmDbPath(locked)}.lock`;
             fs.mkdirSync(lock);
@@ -605,6 +651,18 @@ for (const lockedStore of ['vector-index.db', 'chunk-index.db', 'base-index.db']
                     .filter((file) => fs.existsSync(file))
                     .map((file) => [file, fs.readFileSync(file)])
             );
+            const snapshotLance = () =>
+                lancePaths.map((dir) =>
+                    fs
+                        .readdirSync(dir, { recursive: true, withFileTypes: true })
+                        .map((entry) => {
+                            const filename = path.join(entry.parentPath, entry.name);
+                            return [filename, entry.isFile() ? fs.readFileSync(filename) : null] as const;
+                        })
+                        .sort(([a], [b]) => a.localeCompare(b))
+                );
+            const lanceBefore = snapshotLance();
+            for (const files of lanceBefore) assert.ok(files.some(([name]) => name.endsWith('.lance')));
             const removed: string[] = [];
             const remove = fs.rmSync;
             t.mock.method(fs, 'rmSync', (...args) => {
@@ -623,6 +681,7 @@ for (const lockedStore of ['vector-index.db', 'chunk-index.db', 'base-index.db']
             assert.equal(received?.code, 'EBUSY');
             assert.ok(fs.existsSync(lock), 'product code never clears a lock');
             for (const [file, bytes] of snapshot) assert.deepEqual(fs.readFileSync(file), bytes);
+            assert.deepEqual(snapshotLance(), lanceBefore);
             assert.equal(fss.scannerState.semantic_reset_pending, true);
             assert.equal(fss.scannerState.embedding_generation, 1);
         });
@@ -635,7 +694,10 @@ for (const Indexer of [VectorIndexer, ChunkIndexer]) {
         const file = path.join(directory, Indexer === VectorIndexer ? 'vector-index.db' : 'chunk-index.db');
         const indexer = new Indexer(makeSchema(2), file, { dim: 2 });
         t.after(() => indexer.close());
+        useNativeSqlite(t);
         await indexer.initialize();
+        assert.equal(indexer.getBackend(), 'native');
+        assert.ok(fs.existsSync(file));
         const leftover = `${toWasmDbPath(file)}.hnsw.json`;
         fs.writeFileSync(leftover, '{}');
         const primary = Object.assign(new Error('isolated partial removal'), { code: 'EIO' });
@@ -696,7 +758,9 @@ for (const Indexer of [VectorIndexer, ChunkIndexer]) {
         const directory = fs.mkdtempSync(path.join(profile, 'poisoned-'));
         const storage = new BaseStorage('filemgr', makeSchema(2), directory);
         t.after(() => storage.close());
+        useNativeSqlite(t);
         await storage.initialize();
+        assert.deepEqual(storage.getSemanticBackends(), { vector: 'native', chunk: 'native' });
         const target = path.join(directory, Indexer === VectorIndexer ? 'vector-index.db' : 'chunk-index.db');
         const primary = new Error('isolated first-indexer partial removal');
         const remove = fs.rmSync;
@@ -1354,10 +1418,11 @@ test('P3d base first-stage failure reaches every refresh caller and stays error 
 test('P3d ordinary semantic continuation failure is the shared refresh failure and never clears stores', async (t) => {
     const { worker } = await failedWorker(t);
     const primary = Object.assign(new Error('P3d continuation vector denied'), { code: 'EACCES' });
-    constructorFault(t, VectorIndexDB, primary);
+    const assertInjected = constructorFault(t, VectorIndexDB, primary);
     const drops = spyDrops(t);
     const [a, b] = await Promise.all([worker.forceRefreshScan(), worker.forceRefreshScan()]);
     await worker.taskQueue.onIdle();
+    assertInjected();
     assert.equal(a.message, primary.message);
     assert.deepEqual(a, b);
     assert.equal(worker.status, 'error');

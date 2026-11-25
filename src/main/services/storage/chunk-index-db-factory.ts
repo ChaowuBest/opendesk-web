@@ -11,11 +11,14 @@
 
 /**
  * ChunkIndexDB 工厂：根据平台动态加载 ArkData / WASM / Node 原生实现
+ * （native 档默认 LanceDB；原生包不可用时走旧 sqlite-vec 实现，含 wasm 降级链，
+ * 与 vector-index-db-factory 同款规则）
  */
 import type { IChunkIndexDB } from './chunk-indexer.js';
 import type { BaseIndexStoreProbeResult } from './base-indexer.js';
-import { createWithNativeSqliteFallback, shouldUseArkData } from './platform.js';
+import { createWithNativeSqliteFallback, preferredSemanticBackend, shouldUseArkData } from './platform.js';
 import type { RetainStorageInitializationCleanup } from './platform.js';
+import { lanceDirOf } from './lance-maintenance-core.js';
 import { assertWasmStoresUnlocked, removePathIfExists, removeSqliteStoreFiles } from './drop-utils.js';
 import { toWasmDbPath } from './wasm-path.js';
 
@@ -24,9 +27,16 @@ export async function createChunkIndexDB(
     dimension: number = 1024,
     retainCleanup?: RetainStorageInitializationCleanup
 ): Promise<IChunkIndexDB> {
-    if (shouldUseArkData()) {
+    const backend = preferredSemanticBackend();
+    if (backend === 'arkdata') {
         const { ChunkIndexDBArkdata } = await import('./chunk-index-db-arkdata.js');
         return new ChunkIndexDBArkdata(dbPath, dimension);
+    }
+    // native 档：LanceDB 为主（与 vector factory 同款）。
+    // 线程池默认值在原生模块首次加载前设置，统一见 lance-maintenance-core 的 loadLanceSdk。
+    if (backend === 'lancedb') {
+        const { ChunkIndexDBLancedb } = await import('./chunk-index-db-lancedb.js');
+        return new ChunkIndexDBLancedb(dbPath, dimension);
     }
     return createWithNativeSqliteFallback(
         async () => {
@@ -36,14 +46,20 @@ export async function createChunkIndexDB(
         async () => {
             const { ChunkIndexDBWasm } = await import('./chunk-index-db-wasm.js');
             return new ChunkIndexDBWasm(dbPath, dimension, retainCleanup);
-        }
+        },
+        { forceWasm: backend === 'wasm' }
     );
 }
 
 export async function probeChunkIndexStore(dbPath: string): Promise<BaseIndexStoreProbeResult> {
-    if (shouldUseArkData()) {
+    const backend = preferredSemanticBackend();
+    if (backend === 'arkdata') {
         const { probeChunkIndexStoreArkdata } = await import('./chunk-index-db-arkdata.js');
         return probeChunkIndexStoreArkdata(dbPath);
+    }
+    if (backend === 'lancedb') {
+        const { probeChunkIndexStoreLancedb } = await import('./chunk-index-db-lancedb.js');
+        return probeChunkIndexStoreLancedb(dbPath);
     }
     return createWithNativeSqliteFallback(
         async () => {
@@ -53,12 +69,15 @@ export async function probeChunkIndexStore(dbPath: string): Promise<BaseIndexSto
         async () => {
             const { probeChunkIndexStoreWasm } = await import('./chunk-index-db-wasm.js');
             return probeChunkIndexStoreWasm(dbPath);
-        }
+        },
+        { forceWasm: backend === 'wasm' }
     );
 }
 
 export async function dropChunkIndexStore(dbPath: string): Promise<void> {
     assertWasmStoresUnlocked([dbPath]);
+    // LanceDB 目录形态（存在即删；与 sqlite 文件不冲突）
+    removePathIfExists(lanceDirOf(dbPath));
     if (shouldUseArkData()) {
         const { dropChunkIndexStoreArkdata } = await import('./chunk-index-db-arkdata.js');
         await dropChunkIndexStoreArkdata(dbPath);

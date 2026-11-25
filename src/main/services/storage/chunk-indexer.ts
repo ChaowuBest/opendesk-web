@@ -33,8 +33,15 @@ import {
 import type { BaseIndexStoreProbeResult } from './base-indexer.js';
 import { recordStorageInitializationFailure, recordStorageCleanupFailure } from './platform.js';
 import type { StorageInitializationCleanup } from './platform.js';
+import type {
+    MaintenanceResult,
+    MaintenanceStatus,
+    MaintenanceStatusDetails,
+    MaintenanceStatusOptions,
+    MaintenanceStatusReader,
+    MaintenanceStatusResult
+} from './lance-maintenance-core.js';
 import { createChunkIndexDB, dropChunkIndexStore, probeChunkIndexStore } from './chunk-index-db-factory.js';
-import type { MaintenanceResult, MaintenanceStatus } from './lance-maintenance-core.js';
 import { randomUUID } from 'crypto';
 
 // ── Chunk 存储记录 ─────────────────────────────────────────────────
@@ -102,7 +109,7 @@ export interface IChunkIndexDB {
     /** 维护状态 + 容量契约（neededBytes/警告；上层据此决定触发时机与用户提示）。
      *  本地化约定：结果里的说明文字（warnings[].message）是诊断信息，只进日志；
      *  给用户看的提示按 warnings[].code 选择本地化文案，数字取自同一次返回里的字段。 */
-    getMaintenanceStatus?(): Promise<MaintenanceStatus>;
+    getMaintenanceStatus?: MaintenanceStatusReader;
 }
 
 // ============================================================================
@@ -413,12 +420,17 @@ export class ChunkIndexer extends Indexer {
     }
 
     /** 维护状态 + 容量契约（neededBytes/警告；上层据此决定触发时机与用户提示） */
-    async getMaintenanceStatus(): Promise<MaintenanceStatus> {
+    getMaintenanceStatus(opts?: { only?: undefined }): Promise<MaintenanceStatus>;
+    getMaintenanceStatus<Only extends keyof MaintenanceStatusDetails>(opts: {
+        only: Only;
+    }): Promise<MaintenanceStatusDetails[Only]>;
+    getMaintenanceStatus(opts?: MaintenanceStatusOptions): Promise<MaintenanceStatusResult>;
+    async getMaintenanceStatus(opts?: MaintenanceStatusOptions): Promise<MaintenanceStatusResult> {
         const db = this.ensureDB();
         if (!db.getMaintenanceStatus) {
             throw new Error(`ChunkIndexer: backend '${db.backend}' does not support getMaintenanceStatus`);
         }
-        return db.getMaintenanceStatus();
+        return db.getMaintenanceStatus(opts);
     }
 }
 

@@ -201,6 +201,10 @@ class FileMgrApplication extends BaseApplication {
                     return t('filemgr.alert.dim_unsupported');
                 case 'embedding_unavailable':
                     return t('filemgr.alert.embedding_unavailable');
+                case 'write_disk_full':
+                case 'maintenance_disk_full':
+                case 'finishing_maintenance':
+                    return t('filemgr.alert.' + alert.code, alert.data);
                 case 'semantic_capacity_limited':
                     return t('filemgr.alert.semantic_capacity_limited');
                 case 'worker_init_failed':

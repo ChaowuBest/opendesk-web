@@ -613,6 +613,8 @@ class FSStorage {
             'getStatus',
             'getSemanticBackends',
             'getSemanticWriteState',
+            'getMaintenanceStatus',
+            'triggerMaintenance',
             'probeBaseIndexStore',
             'probeIndexers'
         ]) {
@@ -687,7 +689,7 @@ class FSStorage {
         if (this.storage === storage) this.storage = null;
         // Cached status can return while its refresh is still running. Track
         // these reads independently of cache entries, which may be invalidated.
-        await Promise.all([...reads.pending]);
+        await Promise.all([...reads.pending, this.retrieval.waitForMaintenance?.(storage)]);
         // The generic storage contract requires awaiting release before discarding
         // a holder. Retry once for a transient failure; retain it on repeated failure.
         try {

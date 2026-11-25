@@ -1160,6 +1160,10 @@ export const zhCn: Record<string, string> = {
     'filemgr.alert.embedding_unavailable': '嵌入模型不可用，请检查配置或稍后重试',
     'filemgr.alert.dim_unsupported': '当前嵌入模型不支持 1024 维度，请更换嵌入模型',
     'filemgr.alert.semantic_capacity_limited': '语义理解已达到当前设备上限。新文件会继续记录，已有语义结果仍可搜索。',
+    'filemgr.alert.write_disk_full':
+        '剩余空间不足，新文件暂时无法加入智能搜索，已有结果仍可搜索。清理出约 ${gb} GB 空间即可恢复。',
+    'filemgr.alert.maintenance_disk_full': '剩余空间不够，搜索速度暂时无法优化。清理出约 ${gb} GB 空间即可恢复。',
+    'filemgr.alert.finishing_maintenance': '正在完成索引维护',
     'filemgr.alert.worker_init_failed': 'FileMgr 启动失败：${reason}',
 
     // DateTime

@@ -324,8 +324,10 @@ raw 必须指定已绑定 field，topK 默认10且为正安全整数。allowedIt
   vectorQuery: { topK: 10, metric: 'cosine', threshold: 0.0 },
 }
 // operator 可选：vector_similarity / vector_near / vector_not_similar / vector_range
-// metric 可选：cosine / euclidean / dot_product / manhattan
+// metric 取决于存储后端
 ```
+
+LanceDB 的文件名和正文索引支持 `cosine`、`euclidean`，`dot_product` 按 `cosine` 处理，传入 `manhattan` 会报错。
 
 结果中通过 `result.VecScore` 获取分数（`result` 是 `SearchItem`，不是 `result.item`）。
 

@@ -1191,6 +1191,11 @@ export const enUs: Record<string, string> = {
         'The current embedding model does not support 1024 dimensions. Choose another model.',
     'filemgr.alert.semantic_capacity_limited':
         'Semantic indexing has reached the current device limit. New files will still be recorded, and existing semantic results remain searchable.',
+    'filemgr.alert.write_disk_full':
+        "Not enough free space. New files can't be added to smart search for now; existing results are still searchable. Free up about ${gb} GB to resume.",
+    'filemgr.alert.maintenance_disk_full':
+        'Not enough free space to keep search fast. Free up about ${gb} GB to restore it.',
+    'filemgr.alert.finishing_maintenance': 'Finishing index maintenance',
     'filemgr.alert.worker_init_failed': 'FileMgr failed to start: ${reason}',
 
     // DateTime

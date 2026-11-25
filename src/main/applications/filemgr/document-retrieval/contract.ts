@@ -63,6 +63,8 @@ export type RetrievalData = Pick<
     | 'getStatus'
     | 'getSemanticBackends'
     | 'getSemanticWriteState'
+    | 'getMaintenanceStatus'
+    | 'triggerMaintenance'
     | 'probeBaseIndexStore'
     | 'probeIndexers'
 > & { readonly identity: object };
@@ -127,8 +129,7 @@ export interface ProbeOptions {
     rateLimitMaxRetries?: number;
 }
 export type ProbeResult =
-    | { ok: true; dim: number; model_name: string; requestDim: number | null }
-    | { ok: false; code: string };
+    { ok: true; dim: number; model_name: string; requestDim: number | null } | { ok: false; code: string };
 export interface PrepareRequest {
     context: Readonly<Record<string, unknown>>;
     reason: string;
@@ -210,10 +211,14 @@ export interface DocumentRetrieval {
     ): Partial<import('../../../services/storage/abstract-storage.js').Item>;
     getFileRules(): FileRules;
     getRuntimeState(): RuntimeState;
+    waitForMaintenance?(identity: object): Promise<void>;
     dispose(): Promise<void>;
 }
 
 export interface RuntimeState {
+    writeShortfallBytes?: number;
+    maintenanceShortfallBytes?: number;
+    closingMaintenance?: boolean;
     mode: RetrievalMode;
     available: boolean;
     resetPending: boolean;

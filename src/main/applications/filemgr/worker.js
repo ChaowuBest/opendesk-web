@@ -1783,7 +1783,19 @@ class FileManagerWorker extends BaseWorker {
             return entries.length === 0 ? [{ code: 'no_roots' }] : [];
         }
 
+        const runtime = this.storage?.retrieval?.getRuntimeState?.();
+        if (runtime?.closingMaintenance) return [{ code: 'finishing_maintenance' }];
         if (status === 'initializing') return [];
+        if (mode === 'full') {
+            const bytes = runtime?.writeShortfallBytes || runtime?.maintenanceShortfallBytes;
+            if (bytes > 0)
+                return [
+                    {
+                        code: runtime.writeShortfallBytes ? 'write_disk_full' : 'maintenance_disk_full',
+                        data: { gb: Math.ceil((bytes / 1024 ** 3) * 100) / 100 }
+                    }
+                ];
+        }
 
         if ((status === 'running' || status === 'readonly') && mode === 'base-only') {
             return [{ code: this.storage.retrieval.getRuntimeState().baseOnlyAlert }];

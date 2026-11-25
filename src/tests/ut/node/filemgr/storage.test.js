@@ -71,7 +71,10 @@ assert.deepEqual(
 );
 import { BaseStorage } from '../../../../main/services/storage/abstract-storage.js';
 import { BM25Indexer } from '../../../../main/services/storage/bm25-indexer.js';
-import { recordStorageInitializationFailure } from '../../../../main/services/storage/platform.js';
+import {
+    preferredSemanticBackend,
+    recordStorageInitializationFailure
+} from '../../../../main/services/storage/platform.js';
 import {
     FULL_TEXT_RULE_VERSION,
     isFullTextReady

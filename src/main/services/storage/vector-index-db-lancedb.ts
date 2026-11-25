@@ -38,9 +38,8 @@
  */
 import fs from 'fs';
 import { createRequire } from 'module';
-import path from 'path';
 import type { Schema as ArrowSchema } from 'apache-arrow';
-import type { Connection, Table, VectorQuery } from '@opendesk-community/lancedb';
+import type { VectorQuery } from '@opendesk-community/lancedb';
 import type {
     IVectorIndexDB,
     VectorIndexRecord,
@@ -51,6 +50,7 @@ import type {
 import type { SemanticWriteAvailability } from './abstract-storage.js';
 import type { BaseIndexStoreProbeResult } from './base-indexer.js';
 import { removePathIfExists } from './drop-utils.js';
+import { recordStorageCleanupFailure } from './platform.js';
 import {
     LanceMaintenanceCore,
     QUERY_NPROBES,
@@ -60,9 +60,16 @@ import {
     dedupeByPk,
     getLanceSdk,
     lanceDirOf,
+    probeLanceTable,
+    readLanceStoredDim,
     retryOnStaleRead,
+    verifyLanceTable,
+    type LanceStoreVerification,
     type MaintenanceResult,
-    type MaintenanceStatus
+    type MaintenanceStatus,
+    type MaintenanceStatusDetails,
+    type MaintenanceStatusOptions,
+    type MaintenanceStatusResult
 } from './lance-maintenance-core.js';
 
 // createRequire keeps resolution lazy — see base-index-db.ts for context.
@@ -113,6 +120,8 @@ export interface LancedbBackendOptions {
     /** 警告阈值覆盖（评测/冒烟用；缺省 100k/300k。终版维护触发权归上层，引擎只提醒） */
     warnSuggestRows?: number;
     warnUrgeRows?: number;
+    /** 迁移写入只顺序遍历旧库，无需保留向量索引和分片元数据缓存。 */
+    migrationWriter?: boolean;
 }
 
 export class VectorIndexDBLancedb implements IVectorIndexDB {
@@ -121,6 +130,7 @@ export class VectorIndexDBLancedb implements IVectorIndexDB {
     private readonly dbPath: string;
     private readonly lanceDir: string;
     private readonly dimension: number;
+    private readonly migrationWriter: boolean;
     /** 行宽估算（标题表：向量 + 三个短 id 列） */
     private readonly rowBytes: number;
     private schema: ArrowSchema | null = null;
@@ -132,6 +142,7 @@ export class VectorIndexDBLancedb implements IVectorIndexDB {
     constructor(dbPath: string, dimension: number = 1024, opts?: LancedbBackendOptions) {
         this.dbPath = dbPath;
         this.dimension = dimension;
+        this.migrationWriter = opts?.migrationWriter ?? false;
         this.lanceDir = lanceDirOf(dbPath);
         this.rowBytes = dimension * 4 + 64;
         this.core = new LanceMaintenanceCore({
@@ -150,28 +161,38 @@ export class VectorIndexDBLancedb implements IVectorIndexDB {
     private ensureReady(): Promise<void> {
         if (this.closed) throw new Error('VectorIndexDBLancedb is closed');
         if (!this.readyPromise) {
-            this.readyPromise = this.initInternal().catch((err) => {
-                this.readyPromise = null; // 失败允许重试
-                throw err;
-            });
+            this.readyPromise = this.core
+                .runExclusive(() => this.initInternal())
+                .catch((err) => {
+                    this.readyPromise = null; // 失败允许重试
+                    throw err;
+                });
         }
         return this.readyPromise;
     }
 
     private async initInternal(): Promise<void> {
+        if (this.closed) throw new Error('VectorIndexDBLancedb is closed');
+        this.core.assertNoOpenHandles();
         fs.mkdirSync(this.lanceDir, { recursive: true });
         const { Session, connect, makeArrowTable } = getLanceSdk();
         const { Field, FixedSizeList, Float32, Schema, Utf8 } = arrow();
-        const session = new Session(BigInt(SESSION_INDEX_CACHE), BigInt(SESSION_META_CACHE));
+        const session = new Session(
+            this.migrationWriter ? 0n : BigInt(SESSION_INDEX_CACHE),
+            this.migrationWriter ? 0n : BigInt(SESSION_META_CACHE)
+        );
         // readConsistencyInterval 0：每次查询读最新提交的版本（与 sqlite 行为一致）；
         // 缺省会在数秒内沿用打开时的旧版本，其他进程/实例提交的变更对本连接不可见
-        const db: Connection = await connect(this.lanceDir, { readConsistencyInterval: 0 }, session);
+        const db = await connect(this.lanceDir, { readConsistencyInterval: 0, session });
 
-        // 连接建立后的任何一步失败都先关闭连接再抛错，否则每次重试都会泄漏一个
-        // 未关闭的连接（Windows 上文件被进程持有时无法删除目录，阻碍重建流程）
+        // 先接管已打开的句柄，失败时按表、连接的顺序释放。
+        this.core.attachConnection(session, db);
         try {
-            const hasTable = (await db.tableNames()).includes(TABLE_NAME);
-            if (!hasTable) {
+            if ((await db.tableNames()).includes(TABLE_NAME)) {
+                const table = await db.openTable(TABLE_NAME);
+                this.core.attachTable(table);
+                this.schema = (await table.schema()) as unknown as ArrowSchema;
+            } else {
                 this.schema = new Schema([
                     new Field('vector_id', new Utf8(), true),
                     new Field('item_id', new Utf8(), true),
@@ -179,41 +200,24 @@ export class VectorIndexDBLancedb implements IVectorIndexDB {
                     new Field('repr', new FixedSizeList(this.dimension, new Field('item', new Float32(), true)), true)
                 ]);
                 // 空表 + 显式 schema 建表，杜绝按块写入的类型推断漂移
-                await db.createTable(TABLE_NAME, makeArrowTable([], { schema: this.schema }));
+                this.core.attachTable(await db.createTable(TABLE_NAME, makeArrowTable([], { schema: this.schema })));
             }
-            const table: Table = await db.openTable(TABLE_NAME);
-            if (!this.schema) {
-                this.schema = (await table.schema()) as unknown as ArrowSchema;
-            }
-            this.core.attach(session, db, table);
-        } catch (err) {
-            try {
-                db.close();
-            } catch {
-                // 关闭失败不掩盖原错误
-            }
-            throw err;
-        }
 
-        // 维度探测仅记录实际维度供 getStoredDim 返回（与 sqlite 版一致：打开时不因
-        // 维度不一致报错，由上层 VectorIndexer 比较 getStoredDim 与配置，不一致时抛
-        // 项目定义的 DimMismatchError 进入恢复流程）
-        await this.probeStoredDim();
+            // 查询确认表可读；维度比较由索引器执行。
+            await this.probeStoredDim();
+        } catch (error) {
+            try {
+                await this.core.closeHandles();
+            } catch (cleanupError) {
+                recordStorageCleanupFailure(error, cleanupError);
+            }
+            throw error;
+        }
     }
 
     /** 从已有表读 repr 维度；空表返回 null */
-    private async probeStoredDim(): Promise<number | null> {
-        try {
-            const rows = (await this.core.getTable().query().select(['repr']).limit(1).toArray()) as Array<{
-                repr: { length?: number } | ArrayLike<unknown> | null;
-            }>;
-            const v = rows[0]?.repr;
-            if (v == null) return null;
-            const len = (v as { length?: number }).length;
-            return typeof len === 'number' && len > 0 ? len : null;
-        } catch {
-            return null;
-        }
+    private probeStoredDim(): Promise<number | null> {
+        return readLanceStoredDim(this.core.getTable());
     }
 
     /** 与 sqlite 版同款的前置维度校验（消息格式一致），写入前逐条检查 */
@@ -629,12 +633,17 @@ export class VectorIndexDBLancedb implements IVectorIndexDB {
         return this.core.triggerMaintenance();
     }
 
-    async getMaintenanceStatus(): Promise<MaintenanceStatus> {
+    getMaintenanceStatus(opts?: { only?: undefined }): Promise<MaintenanceStatus>;
+    getMaintenanceStatus<Only extends keyof MaintenanceStatusDetails>(opts: {
+        only: Only;
+    }): Promise<MaintenanceStatusDetails[Only]>;
+    getMaintenanceStatus(opts?: MaintenanceStatusOptions): Promise<MaintenanceStatusResult>;
+    async getMaintenanceStatus(opts?: MaintenanceStatusOptions): Promise<MaintenanceStatusResult> {
         await this.ensureReady();
         // 在共享通道内探测：不与维护收尾的"关旧句柄、开新句柄"交错；跨进程的文件清理靠重试
         return this.core.runShared(() =>
             retryOnStaleRead(
-                () => this.core.getMaintenanceStatus(),
+                () => this.core.getMaintenanceStatus(opts),
                 () => {
                     this.core.maintainerMetrics.staleReadRetries++;
                 }
@@ -662,18 +671,10 @@ export class VectorIndexDBLancedb implements IVectorIndexDB {
     }
 }
 
-/** 存储探测：目录存在且含 Lance 表即视为有效存储 */
-export function probeVectorIndexStoreLancedb(dbPath: string): BaseIndexStoreProbeResult {
-    const dir = lanceDirOf(dbPath);
-    if (!fs.existsSync(dir)) return 'missing';
-    try {
-        // Lance 目录以 _versions 子目录（manifest 链）标识
-        const versions = path.join(dir, TABLE_NAME, '_versions');
-        const tableName = fs.existsSync(versions)
-            ? TABLE_NAME
-            : fs.readdirSync(dir).find((e) => fs.existsSync(path.join(dir, e, '_versions')));
-        return tableName ? 'exists' : 'open_failed';
-    } catch {
-        return 'open_failed';
-    }
+export function probeVectorIndexStoreLancedb(dbPath: string): Promise<BaseIndexStoreProbeResult> {
+    return probeLanceTable(dbPath, TABLE_NAME);
+}
+
+export function verifyVectorIndexStoreLancedb(dbPath: string): Promise<LanceStoreVerification | null> {
+    return verifyLanceTable(dbPath, TABLE_NAME);
 }

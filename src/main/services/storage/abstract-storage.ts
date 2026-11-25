@@ -41,6 +41,7 @@
  */
 
 import { retryArkdataStoreReleases } from './arkdata-bridge.js';
+import type { MaintenanceStatusDetails } from './lance-maintenance-core.js';
 import type { BaseCountGroup } from './grouped-count.js';
 import path from 'path';
 import { setImmediate } from 'node:timers/promises';
@@ -248,7 +249,8 @@ export interface IndexerSearchOptions {
 }
 
 /**
- * 相似度计算方法
+ * 相似度计算方法。LanceDB 文件名和正文索引支持 cosine、euclidean，
+ * dot_product 按 cosine 处理，传入 manhattan 会报错。
  */
 export type SimilarityMetric = 'cosine' | 'euclidean' | 'dot_product' | 'manhattan';
 
@@ -321,7 +323,7 @@ export interface ScopedSearchOptions {
 export interface ScopedSearchDiagnostics {
     backend: 'native' | 'arkdata' | 'wasm' | 'lancedb';
     target: 'vector' | 'chunk' | 'bm25';
-    strategy: 'exact_temp' | 'exact_in' | 'ann_overfetch_filter';
+    strategy: 'exact_temp' | 'exact_in' | 'ann_overfetch_filter' | 'ann_prefilter';
     requestedK: number;
     topK: number;
     totalTargetRows: number;
@@ -770,7 +772,7 @@ export class BaseStorage {
                     hasInitialData ? { existingResults: results.map((result) => result.item) } : options
                 );
                 const complete = hasInitialData
-                    ? this.mergeSearchResults(results, baseResult.items, baseResult.scores, indexerName)
+                    ? this.attachBaseItems(results, baseResult.items)
                     : this.itemsToSearchItems(baseResult.items, baseResult.scores, indexerName);
                 return { items: complete, totalCount: complete.length };
             }
@@ -937,14 +939,14 @@ export class BaseStorage {
             result.diagnostics = {
                 backend,
                 target,
-                // lancedb：向量索引召回 + 候选过滤（item_id 谓词在扫描时生效，
-                // 与 wasm 的召回后过滤同归类，不落 sqlite 临时表分支）
                 strategy:
-                    backend === 'arkdata'
-                        ? 'exact_in'
-                        : backend === 'wasm' || backend === 'lancedb'
+                    backend === 'lancedb'
+                        ? 'ann_prefilter'
+                        : backend === 'wasm'
                           ? 'ann_overfetch_filter'
-                          : 'exact_temp',
+                          : backend === 'arkdata'
+                            ? 'exact_in'
+                            : 'exact_temp',
                 requestedK,
                 topK: requestedK,
                 totalTargetRows,
@@ -1178,6 +1180,24 @@ export class BaseStorage {
         };
     }
 
+    private maintenanceIndexer(target: 'vector' | 'chunk') {
+        this.ensureUsable();
+        const index = target === 'vector' ? this.vectorIndexer : this.chunkIndexer;
+        if (!index) throw new Error('Semantic index unavailable: ' + target);
+        return index;
+    }
+
+    getMaintenanceStatus<Only extends keyof MaintenanceStatusDetails>(
+        target: 'vector' | 'chunk',
+        opts: { only: Only }
+    ) {
+        return this.maintenanceIndexer(target).getMaintenanceStatus(opts);
+    }
+
+    triggerMaintenance(target: 'vector' | 'chunk') {
+        return this.maintenanceIndexer(target).triggerMaintenance();
+    }
+
     async getSemanticWriteState(): Promise<SemanticWriteState> {
         this.ensureUsable();
         const [vector, chunk] = await Promise.all([
@@ -1392,6 +1412,16 @@ export class BaseStorage {
                 VecScore: indexerName === 'VectorIndexer' ? score : undefined
             };
         });
+    }
+
+    private attachBaseItems(results: PendingSearchItem[], items: Item[]): SearchItem[] {
+        const itemsById = new Map(items.map((item) => [item.item_id, item]));
+        const complete: SearchItem[] = [];
+        for (const result of results) {
+            const item = itemsById.get(result.item.item_id);
+            if (item) complete.push({ ...result, item, tags: result.tags ?? item.tag });
+        }
+        return complete;
     }
 
     /**

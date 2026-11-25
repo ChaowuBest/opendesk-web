@@ -97,13 +97,32 @@ export async function markFileEmbedded(
         { indexers: ['BaseIndexer'] }
     );
 }
+type WriteTarget = 'vector' | 'chunk';
+const writeShortfalls = new WeakMap<object, Partial<Record<WriteTarget, number>>>();
+
+export function writeShortfallBytes(data: RetrievalData | null) {
+    const amounts = data && writeShortfalls.get(data.identity);
+    return Math.max(amounts?.vector ?? 0, amounts?.chunk ?? 0);
+}
+
+function diskFullCause(error: unknown): { shortfallBytes?: number } | null {
+    const seen = new Set<object>();
+    while (error && typeof error === 'object' && !seen.has(error)) {
+        const cause = error as Error & { shortfallBytes?: number };
+        if (cause.name === 'DiskFullError') return cause;
+        seen.add(error);
+        error = cause.cause;
+    }
+    return null;
+}
+
 export async function publishProducts(
     access: RetrievalAccess,
     baseRow: Item,
     statAfter: Pick<Stats, 'mtimeMs' | 'size' | 'atimeMs'>,
     selectedChunks: EmbeddingChunk[],
     embeddings: number[][]
-): Promise<void> {
+) {
     const indexer_columns: NonNullable<Item['indexer_columns']> = {
         VectorIndexer: [{ column: 'filename', content: embeddings[0] }]
     };
@@ -116,21 +135,44 @@ export async function publishProducts(
         }));
     }
 
-    const targets = selectedChunks.length > 0 ? ['VectorIndexer', 'ChunkIndexer'] : ['VectorIndexer'];
-    await access.data('write')!.clearIndexerForItem(baseRow.item_id, 'ChunkIndexer');
-    await access.data('write')!.upsert(
-        [
-            {
-                item_id: baseRow.item_id,
-                item_type: 'file',
-                filename: baseRow.filename,
-                chunk_text: null,
-                indexer_columns
-            }
-        ],
-        { indexers: targets }
+    const data = access.data('write')!;
+    await data.clearIndexerForItem(baseRow.item_id, 'ChunkIndexer');
+    const item: Item = {
+        item_id: baseRow.item_id,
+        item_type: 'file',
+        filename: baseRow.filename,
+        chunk_text: null,
+        indexer_columns
+    };
+    const targets: WriteTarget[] = selectedChunks.length ? ['vector', 'chunk'] : ['vector'];
+    const writes = await Promise.allSettled(
+        targets.map((target) =>
+            data.upsert([item], { indexers: [target === 'vector' ? 'VectorIndexer' : 'ChunkIndexer'] })
+        )
     );
-
+    const amounts = writeShortfalls.get(data.identity) ?? {};
+    const before = writeShortfallBytes(data);
+    let diskFull = false;
+    for (const [i, write] of writes.entries()) {
+        const target = targets[i];
+        if (write.status === 'fulfilled') {
+            delete amounts[target];
+        } else {
+            const cause = diskFullCause(write.reason);
+            if (!cause) continue;
+            diskFull = true;
+            if (typeof cause.shortfallBytes === 'number' && cause.shortfallBytes > 0) {
+                amounts[target] = cause.shortfallBytes;
+            }
+        }
+    }
+    writeShortfalls.set(data.identity, amounts);
+    if (before !== writeShortfallBytes(data) && data.identity === access.data('read')?.identity) {
+        access.notifyStateChanged();
+    }
+    if (diskFull) return { status: 'disk_full' };
+    const failure = writes.find((write) => write.status === 'rejected');
+    if (failure) throw failure.reason;
     await markFileEmbedded(access, baseRow, statAfter);
 }
 

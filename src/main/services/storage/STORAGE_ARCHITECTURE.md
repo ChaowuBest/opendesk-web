@@ -126,7 +126,7 @@ abstract class Indexer {
 - **多列支持**：一个 item 可以有多个 vector 列（如 title_embed + body_embed）
 - **维度约束**：同一 BaseStorage 内所有 VectorIndexer 列必须使用相同维度
 - **DimMismatchError**：已有数据与新配置维度不一致时，`initialize()` 抛出此错误，由调用方决定处理策略
-- **相似度度量**：支持 `cosine / euclidean / dot_product / manhattan`
+- **相似度度量**：取决于后端。LanceDB 的文件名和正文索引支持 `cosine`、`euclidean`，`dot_product` 按 `cosine` 处理，传入 `manhattan` 会报错。
 - **Node.js 实现**：直接使用 sqlite-vec 扩展
 - **WASM 实现**：SQLite BLOB 作为真源 + HNSW ANN 缓存（可重建）
 

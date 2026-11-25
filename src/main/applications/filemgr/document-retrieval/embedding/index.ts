@@ -9,6 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { MIN_ROWS_FOR_IVF_INDEX } from '../../../../services/storage/lance-maintenance-core.js';
 import type {
     BuildStepResult,
     CandidateDecision,
@@ -28,9 +29,10 @@ import { LLM } from '../../../../aikernel/llm.js';
 import { Setting } from '../../../../utils/setting.js';
 import { logger } from '../../../../utils/logger.js';
 import { withRateLimitRetry } from '../../../../utils/rate-limit-retry.js';
-import { shouldUseArkData, shouldUseWasm } from '../../../../services/storage/platform.js';
+import { preferredSemanticBackend } from '../../../../services/storage/platform.js';
 import { CHUNK_LEVEL, buildWholeFile, embedWithRetry, recordBuildFailure } from './build.js';
 import {
+    writeShortfallBytes,
     advanceGeneration,
     reconcileGeneration,
     resetProducts,
@@ -62,7 +64,18 @@ interface PreparationOptions extends ProbeOptions {
     isCurrent?: () => boolean;
 }
 
+const RETRY_INTERVAL = 5 * 60_000;
+const RECLAIM_INTERVAL = 24 * 60 * 60_000;
+
+function newMaintenanceState() {
+    const target = () => ({ retryAt: 0, reclaimAt: 0, reclaimPending: false, shortfall: 0 });
+    return { vector: target(), chunk: target(), job: null as Promise<void> | null };
+}
+
 export class EmbeddingRetrieval implements DocumentRetrieval {
+    private readonly maintenance = new WeakMap<object, ReturnType<typeof newMaintenanceState>>();
+    private closingMaintenance = 0;
+
     constructor(readonly host: RetrievalHost) {}
     get scannerState() {
         return this.host.readState();
@@ -81,13 +94,83 @@ export class EmbeddingRetrieval implements DocumentRetrieval {
             ...(request.forceProbe && { forceProbe: true }),
             ...(typeof isCurrent === 'function' && { isCurrent: isCurrent as () => boolean })
         };
-        return request.startup
-            ? this._syncModeForStartup(request.reason, options)
-            : this._syncMode(request.reason, options);
+        if (request.startup) await this._syncModeForStartup(request.reason, options);
+        else await this._syncMode(request.reason, options);
+        if (
+            request.role === 'write' &&
+            options.isCurrent?.() !== false &&
+            this.mode === 'full' &&
+            !this.scannerState.semantic_reset_pending
+        )
+            this.scheduleMaintenance();
+    }
+
+    private scheduleMaintenance() {
+        const data = this.storage;
+        if (!data) return;
+        const backends = data.getSemanticBackends();
+        if (backends.vector !== 'lancedb' && backends.chunk !== 'lancedb') return;
+        const state = this.maintenance.get(data.identity) ?? newMaintenanceState();
+        if (state.job) return;
+        this.maintenance.set(data.identity, state);
+        const current = () => this.storage?.identity === data.identity;
+        const check = async () => {
+            for (const target of ['vector', 'chunk'] as const) {
+                if (!current()) return;
+                const timing = state[target];
+                if (backends[target] !== 'lancedb' || Date.now() < timing.retryAt) continue;
+                const { unindexedRows } = await data.getMaintenanceStatus(target, { only: 'unindexed' });
+                if (!current()) return;
+                if (!timing.reclaimPending && Date.now() >= timing.reclaimAt) {
+                    const { reclaimable } = await data.getMaintenanceStatus(target, { only: 'reclaim' });
+                    if (!current()) return;
+                    timing.reclaimPending = reclaimable;
+                    timing.reclaimAt = Date.now() + RECLAIM_INTERVAL;
+                }
+                if (!timing.reclaimPending && unindexedRows < MIN_ROWS_FOR_IVF_INDEX) continue;
+                try {
+                    const result = await data.triggerMaintenance(target);
+                    if (!current()) return;
+                    const before = timing.shortfall;
+                    if (result.shortfallBytes) timing.shortfall = result.shortfallBytes;
+                    else if (!result.error && result.code === 'OK' && result.ran === 'full') timing.shortfall = 0;
+                    if (before !== timing.shortfall) this.host.notifyStateChanged();
+                    if (result.error || result.skippedReason) {
+                        logger.warn('[filemgr] ' + target + ' maintenance: ' + (result.error ?? result.skippedReason));
+                    }
+                    if (result.code === 'INSUFFICIENT_DISK' && result.ran === 'none') continue;
+                    timing.reclaimPending = false;
+                    timing.reclaimAt = Date.now() + RECLAIM_INTERVAL;
+                } finally {
+                    timing.retryAt = Date.now() + RETRY_INTERVAL;
+                }
+            }
+        };
+        state.job = check()
+            .catch((error) => {
+                logger.warn('[filemgr] maintenance check: ' + error);
+            })
+            .finally(() => {
+                state.job = null;
+            });
+    }
+
+    async waitForMaintenance(identity: object) {
+        const job = this.maintenance.get(identity)?.job;
+        if (!job) return;
+        this.closingMaintenance++;
+        try {
+            this.host.notifyStateChanged();
+            await job;
+        } finally {
+            this.closingMaintenance--;
+            this.host.notifyStateChanged();
+        }
     }
     async buildStep(file: Item): Promise<BuildStepResult> {
         try {
             const result = await this._buildWholeFile(file);
+            if (result?.status === 'disk_full') return { kind: 'unavailable', reason: 'write_limited' };
             if (result?.status === 'skipped_drift') return { kind: 'skipped', reason: 'input_changed' };
             if (result?.status === 'semantic_write_limited') return { kind: 'skipped', reason: 'write_limited' };
             return { kind: 'completed' };
@@ -139,7 +222,13 @@ export class EmbeddingRetrieval implements DocumentRetrieval {
         };
     }
     getRuntimeState() {
-        return runtimeState(this.host);
+        const data = this.storage;
+        const state = data && this.maintenance.get(data.identity);
+        return Object.assign(runtimeState(this.host), {
+            writeShortfallBytes: writeShortfallBytes(data),
+            maintenanceShortfallBytes: Math.max(state?.vector.shortfall ?? 0, state?.chunk.shortfall ?? 0),
+            closingMaintenance: this.closingMaintenance > 0
+        });
     }
     async dispose(): Promise<void> {}
     _isOpenHarmony() {
@@ -303,9 +392,9 @@ export class EmbeddingRetrieval implements DocumentRetrieval {
         }
 
         const openedBackends = this.mode === 'full' ? this.storage?.getSemanticBackends?.() : null;
-        // Platform preference is provisional until factories finish opening.
-        const currentBackend =
-            openedBackends?.vector ?? (shouldUseArkData() ? 'arkdata' : shouldUseWasm() ? 'wasm' : 'native');
+        // Platform preference is provisional until factories finish opening. The preference must
+        // match the factories' branch order, or a reopened store would be reset as "backend changed".
+        const currentBackend = openedBackends?.vector ?? preferredSemanticBackend();
         const currentChunkBackend = openedBackends?.chunk ?? currentBackend;
 
         // Step 2: fast no-op — already full and state matches current setting (incl. vector backend)
