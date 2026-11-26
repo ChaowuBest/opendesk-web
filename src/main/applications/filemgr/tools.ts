@@ -47,8 +47,7 @@ export const ENFORCE_FILE_READ_BEFORE_WRITE = false;
 export type FileReadValidationFailureReason = 'not_read' | 'partial_view' | 'modified_since_read';
 
 export type FileReadValidationResult =
-    | { ok: true }
-    | { ok: false; reason: FileReadValidationFailureReason; message: string };
+    { ok: true } | { ok: false; reason: FileReadValidationFailureReason; message: string };
 
 function getWorkingDirectory(taskState?: TaskState): string {
     return taskState?.getWorkspace() || Setting.getInstance().getEffectiveWorkspace();
@@ -2043,8 +2042,8 @@ export class EditFileTool extends BaseTool<typeof editFileSchema> {
         }
         result += searchContent.slice(lastIndex);
 
-        // 对被修改区域进行行尾空白清理
-        result = trimTrailingWhitespace(result);
+        // 不做整文件行尾空白清理：那会静默改动未编辑的行（Markdown 硬换行、YAML 块标量、
+        // Makefile 等对行尾空格敏感），只保留调用方 newString 中的原始空白。
 
         // 恢复原始换行符风格
         if (needRestoreCRLF) {
@@ -2227,7 +2226,7 @@ export class SearchReplaceTool extends BaseTool<typeof searchReplaceSchema> {
         }
         let result = searchContent.slice(0, index) + searchNew + searchContent.slice(index + searchOld.length);
 
-        result = trimTrailingWhitespace(result);
+        // 不做整文件行尾空白清理：未编辑的行必须保持原样
 
         if (needRestoreCRLF) {
             result = result.replace(/\n/g, '\r\n');
@@ -2584,7 +2583,8 @@ export class ApplyPatchTool extends BaseTool<typeof applyPatchSchema> {
                         content = applyHunk(content, hunk);
                     }
 
-                    await fs.promises.writeFile(op.path, trimTrailingWhitespace(content), 'utf8');
+                    // 不做整文件行尾空白清理：未命中的行必须保持原样
+                    await fs.promises.writeFile(op.path, content, 'utf8');
                     results.push(`✅ 更新: ${op.path}`);
                 }
             } catch (err: any) {
