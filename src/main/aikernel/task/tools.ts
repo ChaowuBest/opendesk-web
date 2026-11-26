@@ -77,6 +77,36 @@ const ListRecentTasksSchema = z.object({
     endDate: z.string().describe('结束日期，格式为 YYYY-MM-DD')
 });
 
+/**
+ * 把 YYYY-MM-DD 解析为本地时区当天 [00:00:00.000, 23:59:59.999]。
+ *
+ * 不能直接 `new Date('YYYY-MM-DD')`：date-only ISO 字符串按 UTC 解析，再与
+ * `setHours`（本地时区）混用会得到错位的过滤窗口（正时区漏当天凌晨、负时区
+ * 整天漏掉）。这里统一用本地时区构造函数，并校验回读一致以拒绝 2026-02-31 这类
+ * 会被构造器滚动的非法日期。
+ */
+export function parseLocalDateRange(startDate: string, endDate: string): { start: Date; end: Date } {
+    const parseDay = (value: string): Date => {
+        const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+        if (!match) return new Date(Number.NaN);
+        const year = Number(match[1]);
+        const month = Number(match[2]);
+        const day = Number(match[3]);
+        const date = new Date(year, month - 1, day);
+        if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) {
+            return new Date(Number.NaN);
+        }
+        return date;
+    };
+
+    const start = parseDay(startDate);
+    const endDay = parseDay(endDate);
+    const end = Number.isNaN(endDay.getTime())
+        ? endDay
+        : new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate(), 23, 59, 59, 999);
+    return { start, end };
+}
+
 class ListRecentTasksTool extends BaseTool<typeof ListRecentTasksSchema> {
     private taskManagerState: TaskManagerState;
 
@@ -143,9 +173,7 @@ class ListRecentTasksTool extends BaseTool<typeof ListRecentTasksSchema> {
     }
 
     private async handleExecute(args: z.output<typeof ListRecentTasksSchema>): Promise<string> {
-        const start = new Date(args.startDate);
-        const end = new Date(args.endDate);
-        end.setHours(23, 59, 59, 999);
+        const { start, end } = parseLocalDateRange(args.startDate, args.endDate);
 
         if (isNaN(start.getTime()) || isNaN(end.getTime())) {
             throw new Error('日期格式无效，请使用 YYYY-MM-DD 格式');
