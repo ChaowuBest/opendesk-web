@@ -9,7 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import { getDefaultWorkspace, subscribeDefaultWorkspace } from './state.js';
+import { getDefaultWorkspace, subscribeDefaultWorkspace, getSnapshot, subscribeSnapshot } from './state.js';
 import { DRIVE_ROOT_PATH, getHomeRoot } from './tree/utils.js';
 
 const ACTIONS_STYLE_ID = 'filemgr-actions-styles';
@@ -196,7 +196,8 @@ function buildActionsDom(doc, options) {
 
     return {
         element,
-        workspaceButton
+        workspaceButton,
+        resetButton
     };
 }
 
@@ -208,12 +209,15 @@ export function createActions(container, options = {}) {
     const refresh = () => {
         const defaultWorkspace = getDefaultWorkspace();
         const home = getHomeRoot(defaultWorkspace);
+        const snapshot = getSnapshot();
+        refs.resetButton.disabled = Boolean((snapshot?.data ?? snapshot)?.upgrade);
         refs.workspaceButton.hidden = !defaultWorkspace || home === DRIVE_ROOT_PATH;
     };
 
     refresh();
     container.appendChild(refs.element);
 
+    const unsubscribeStatus = subscribeSnapshot(refresh);
     const unsubscribeDefaultWorkspace = subscribeDefaultWorkspace(refresh);
 
     return {
@@ -221,6 +225,7 @@ export function createActions(container, options = {}) {
         refresh,
         destroy() {
             unsubscribeDefaultWorkspace();
+            unsubscribeStatus();
             refs.element.remove();
         }
     };

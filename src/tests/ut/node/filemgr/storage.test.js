@@ -2503,8 +2503,18 @@ async function testSyncEmbeddingModeClearsProbeErrorAfterSuccessfulProbe() {
     try {
         const fss = new FSStorage(dir);
         fs.mkdirSync(dir, { recursive: true });
-        fss.scannerState.embedded_migrated = true;
+        Object.assign(fss.scannerState, {
+            embedded_migrated: true,
+            vec_dim: 3,
+            embedding_model: 'BAAI/bge-m3',
+            chunk_level: 'structured',
+            vector_backend: preferredSemanticBackend(),
+            chunk_backend: preferredSemanticBackend()
+        });
         await fss.retrieval._setProbeError('embedding_config_error');
+
+        await fss.retrieval._openFull(3);
+        await fss.retrieval._demoteToBaseOnly('existing empty stores');
 
         let notices = 0;
         let openedDim = null;
@@ -2644,6 +2654,8 @@ async function testProbeEmbeddingOpenHarmonyMapsReducedFailuresToConfigError() {
 async function testSyncEmbeddingModeRecordsRequestDimForConsistentState() {
     console.log('  testSyncEmbeddingModeRecordsRequestDimForConsistentState...');
     const dir = tmpDir('sync-record-request-dim-3b');
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'openharmony' });
     try {
         const fss = new FSStorage(dir);
         fs.mkdirSync(dir, { recursive: true });
@@ -2678,6 +2690,7 @@ async function testSyncEmbeddingModeRecordsRequestDimForConsistentState() {
         assert.equal(saved.embedding_request_dim, 1024);
         assert.equal(saved._requestDimResolved, true);
     } finally {
+        Object.defineProperty(process, 'platform', platform);
         cleanup(dir);
     }
     console.log('  ✅ testSyncEmbeddingModeRecordsRequestDimForConsistentState');
@@ -2688,13 +2701,23 @@ async function testSyncEmbeddingModeRecordsRequestDimForConsistentState() {
 async function testSyncEmbeddingModeUsesCanonicalResetReasons() {
     console.log('  testSyncEmbeddingModeUsesCanonicalResetReasons...');
     const dir = tmpDir('sync-reset-reasons');
+    const fss = new FSStorage(dir);
     try {
-        const fss = new FSStorage(dir);
+        // 当前环境下原生档的预期语义后端（LanceDB 原生包可用则 lancedb，否则 sqlite 链路）
+        const backend = preferredSemanticBackend();
+        // 旧版本的状态文件没有 vector_backend，隐含 sqlite 原生后端（鸿蒙 / win-arm64 为 wasm）
+        const legacyBackend =
+            process.platform === 'openharmony' || (process.platform === 'win32' && process.arch === 'arm64')
+                ? 'wasm'
+                : 'native';
 
         fss.mode = 'base-only';
         fss.scannerState.vec_dim = 1;
         fss.scannerState.embedding_model = 'old-model';
         fss.scannerState.chunk_level = 'old-level';
+        // 状态文件记录的后端与当前预期后端一致，只有 embedding 配置变了
+        fss.scannerState.vector_backend = backend;
+        fss.scannerState.chunk_backend = backend;
         fss.scannerState.embedded_migrated = true;
         fss.retrieval._probeEmbedding = async () => ({ ok: true, dim: 2, model_name: 'BAAI/bge-m3', requestDim: null });
         const reasons = [];
@@ -2706,20 +2729,44 @@ async function testSyncEmbeddingModeUsesCanonicalResetReasons() {
         await fss.retrieval._syncMode('config-change');
         assert.equal(reasons.at(-1), 'embedding_config_changed');
 
+        // 旧版本状态（没有后端记录）：预期后端与它隐含的后端不同时（sqlite → LanceDB 迁移），
+        // 按既有优先级报"后端变化"，并直接按当前预期后端登记，避免随后的二次清空
+        fss.mode = 'base-only';
+        fss.scannerState.vector_backend = null;
+        fss.scannerState.chunk_backend = null;
+
+        await fss.retrieval._syncMode('upgrade');
+        assert.equal(reasons.at(-1), backend === legacyBackend ? 'embedding_config_changed' : 'vector_backend_changed');
+
         for (const metadata of ['consistent', 'missing']) {
             fss.mode = 'base-only';
             fss.scannerState.vec_dim = metadata === 'consistent' ? 2 : null;
             fss.scannerState.embedding_model = metadata === 'consistent' ? 'BAAI/bge-m3' : null;
             fss.scannerState.chunk_level = metadata === 'consistent' ? 'structured' : null;
+            fss.scannerState.vector_backend = backend;
+            fss.scannerState.chunk_backend = backend;
+            if (metadata === 'consistent' && backend === 'lancedb') {
+                await fss._replaceRetrievalStorage({ dim: 2, mode: 'full' });
+                await fss.retrieval._demoteToBaseOnly('existing empty stores');
+            }
+            let opens = 0;
             const originalFailure = new Error(`ordinary vector open failed: ${metadata}`);
             fss.retrieval._openFull = async () => {
+                opens++;
                 throw originalFailure;
             };
             const resetCount = reasons.length;
-            await assert.rejects(fss.retrieval._syncMode('scan'), (error) => error === originalFailure);
-            assert.equal(reasons.length, resetCount, 'ordinary non-pending open failures must not reset');
+            if (metadata === 'missing' && backend === 'lancedb') {
+                await fss.retrieval._syncMode('scan');
+                assert.equal(reasons.at(-1), 'index_recovery');
+            } else {
+                await assert.rejects(fss.retrieval._syncMode('scan'), (error) => error === originalFailure);
+            }
+            assert.equal(opens, metadata === 'missing' && backend === 'lancedb' ? 0 : 1);
+            assert.equal(reasons.length, resetCount + Number(metadata === 'missing' && backend === 'lancedb'));
         }
     } finally {
+        await fss.close();
         cleanup(dir);
     }
     console.log('  ✅ testSyncEmbeddingModeUsesCanonicalResetReasons');
@@ -2969,7 +3016,6 @@ async function testResetVectorChunkRecoversFromBaseOnlyOldDimStorage() {
             requestDim: null
         });
         await fss.retrieval._syncMode('test restored model');
-
         assert.equal(fss.mode, 'full');
         assert.equal(fss.scannerState.vec_dim, 2);
         const status = await fss.storage.getStatus();

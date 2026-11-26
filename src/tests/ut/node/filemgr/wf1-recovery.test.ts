@@ -12,7 +12,10 @@ import { ChunkIndexDB } from '../../../../main/services/storage/chunk-index-db.j
 import { VectorIndexer } from '../../../../main/services/storage/vector-indexer.js';
 import { ChunkIndexer } from '../../../../main/services/storage/chunk-indexer.js';
 import { BM25Indexer } from '../../../../main/services/storage/bm25-indexer.js';
-import { recordStorageInitializationFailure } from '../../../../main/services/storage/platform.js';
+import {
+    preferredSemanticBackend,
+    recordStorageInitializationFailure
+} from '../../../../main/services/storage/platform.js';
 import {
     lanceDirOf,
     lancedbNativeAvailable,
@@ -303,6 +306,13 @@ for (const selection of ['full', 'semantic-missing', 'backend-mismatch']) {
 
 test('P3a base CORRUPT discovered while opening full uses full recovery, not a semantic-only reset', async (t) => {
     const { fss } = await owner(t);
+    Object.assign(fss.scannerState, {
+        embedding_model: 'wf1-fixture',
+        vec_dim: 2,
+        chunk_level: 'structured',
+        vector_backend: preferredSemanticBackend(),
+        chunk_backend: preferredSemanticBackend()
+    });
     const failure = Object.assign(new Error('isolated base corruption'), { code: 'SQLITE_CORRUPT' });
     constructorFault(t, BaseIndexDB, failure, true);
     await fss.retrieval.prepare({ context: {}, reason: 'P3a base corruption', role: 'write' });
@@ -347,6 +357,13 @@ test('P3a DimMismatch remains a semantic compatibility reset and preserves base'
         { indexers: ['VectorIndexer'] }
     );
     await old.close();
+    Object.assign(fss.scannerState, {
+        embedding_model: 'wf1-fixture',
+        vec_dim: 2,
+        chunk_level: 'structured',
+        vector_backend: preferredSemanticBackend(),
+        chunk_backend: preferredSemanticBackend()
+    });
     await fss.retrieval.prepare({ context: {}, reason: 'P3a stored dimension mismatch', role: 'write' });
     assert.deepEqual(
         (await fss.storage!.search([])).items.map(({ item }: any) => item.item_id),
@@ -948,6 +965,7 @@ test('P3c failed invalidation save preserves a healthy old owner and scanner rec
     worker.status = 'running';
     worker._lastConfig = worker.config;
     const previous = fss.storage;
+    const generation = fss.scannerState.embedding_generation;
     const primary = Object.assign(new Error('isolated invalidation save failure'), { code: 'ENOSPC' });
     const snapshot = fss._writeScannerStateSnapshot.bind(fss);
     t.mock.method(fss, '_writeScannerStateSnapshot', async (state: any, commit: any) => {
@@ -961,7 +979,7 @@ test('P3c failed invalidation save preserves a healthy old owner and scanner rec
     assert.equal(fss.storage, previous);
     assert.notEqual(worker.status, 'error');
     assert.ok(worker.scanners.get(root)?.isRunning());
-    assert.equal(fss.scannerState.embedding_generation, 0);
+    assert.equal(fss.scannerState.embedding_generation, generation);
     assert.equal(fss.scannerState.semantic_reset_pending, false);
 });
 

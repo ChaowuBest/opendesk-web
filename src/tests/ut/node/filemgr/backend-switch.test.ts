@@ -28,6 +28,12 @@ if (backend) {
     const appDir = path.join(profile, 'filemgr');
     const { Setting, setCustomOpendeskDirectory } = await import('../../../../main/utils/setting.js');
     setCustomOpendeskDirectory(profile);
+    // 原生档的默认语义后端是 LanceDB，它不依赖 better-sqlite3。本文件覆盖的是 sqlite 原生 ↔ wasm
+    // 两条链路之间的切换，所以两种启动方式下都把 LanceDB 模拟为不可用，
+    // 让生产工厂按引入 LanceDB 之前的规则选择回退后端。
+    const { setLanceNativeAvailableForTests } =
+        await import('../../../../main/services/storage/lance-maintenance-core.js');
+    if (backend !== 'lancedb') setLanceNativeAvailableForTests(false);
     const settings = {
         default_embedding_model: 'test-embed',
         default_reranker_model: '',

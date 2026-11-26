@@ -33,7 +33,9 @@ import fs from 'fs';
 import { createRequire } from 'module';
 import path from 'path';
 import type { Connection, Session, Table } from '@opendesk-community/lancedb';
+import type { Table as ArrowTable } from 'apache-arrow';
 import { logger } from '../../utils/logger.js';
+import type { RetainStorageInitializationCleanup } from './platform.js';
 import type { BaseIndexStoreProbeResult } from './base-indexer.js';
 import type { SemanticWriteAvailability } from './abstract-storage.js';
 
@@ -229,7 +231,7 @@ const DISK_HARD_FLOOR_BYTES = 64 * 1024 * 1024;
 // 空间恢复后自动放行，无需人工干预。
 // 余量检查在读写锁（OpGate）之外：等待中的写入不进入锁队列，不拖延维护的排他窗口。
 /** 数据写入地板（删除/清理不过门——它们是释放空间的方向） */
-const WRITE_FLOOR_BYTES = 1 * 1024 * 1024 * 1024;
+export const WRITE_FLOOR_BYTES = 1 * 1024 * 1024 * 1024;
 /** 磁盘余量查询缓存时长（避免每批写入都发起系统调用）。
  *  缓存期内，本进程已经落盘的写入量会从缓存的余量里扣掉（见 availSince） */
 const WRITE_GATE_STATFS_TTL_MS = 2_000;
@@ -479,11 +481,27 @@ async function lanceDirectoryExists(dir: string): Promise<boolean> {
     }
 }
 
+export async function releaseLanceHandles(
+    close: () => void | Promise<void>,
+    retain?: RetainStorageInitializationCleanup
+) {
+    try {
+        await close();
+    } catch (error) {
+        retain?.({ error, close });
+        // A failed release must prevent any deletion, even when the underlying error is ENOSPC.
+        throw new Error('Failed to release LanceDB handles', { cause: error });
+    }
+}
+
+type StrictLanceRead = { retainCleanup?: RetainStorageInitializationCleanup };
+
 /** A directory namespace with manifests disabled does not create a missing root. */
-async function withReadonlyLanceTable<T>(
+export async function withReadonlyLanceTable<T>(
     dbPath: string,
     tableName: string,
-    read: (table: Table) => Promise<T>
+    read: (table: Table) => Promise<T>,
+    strict?: StrictLanceRead
 ): Promise<T | null> {
     const dir = lanceDirOf(dbPath);
     if (!(await lanceDirectoryExists(dir))) return null;
@@ -505,16 +523,27 @@ async function withReadonlyLanceTable<T>(
         table = await db.openTable(tableName);
         return await read(table);
     } finally {
-        for (const [kind, handle] of [
-            ['table', table],
-            ['connection', db]
-        ] as const) {
-            try {
-                handle?.close();
-            } catch (error) {
-                logger.warn(`[storage-backend] failed to close readonly LanceDB ${kind} ${dir}/${tableName}: ${error}`);
+        if (strict) {
+            const close = () => {
+                table?.close();
+                table = undefined;
+                db?.close();
+                db = undefined;
+            };
+            await releaseLanceHandles(close, strict.retainCleanup);
+        } else
+            for (const [kind, handle] of [
+                ['table', table],
+                ['connection', db]
+            ] as const) {
+                try {
+                    handle?.close();
+                } catch (error) {
+                    logger.warn(
+                        `[storage-backend] failed to close readonly LanceDB ${kind} ${dir}/${tableName}: ${error}`
+                    );
+                }
             }
-        }
     }
 }
 
@@ -532,16 +561,25 @@ export interface LanceStoreVerification {
 }
 
 /** Return null for a missing store and propagate SDK errors unchanged. */
-export function verifyLanceTable(dbPath: string, tableName: string): Promise<LanceStoreVerification | null> {
-    return withReadonlyLanceTable(dbPath, tableName, async (table) => {
-        const rows = await table.countRows();
-        if (rows === 0) return { rows, dim: null };
-        const dim = await readLanceStoredDim(table);
-        if (dim === null) {
-            throw new Error(`Cannot verify the stored dimension of nonempty LanceDB table '${tableName}'`);
-        }
-        return { rows, dim };
-    });
+export function verifyLanceTable(
+    dbPath: string,
+    tableName: string,
+    strict?: StrictLanceRead
+): Promise<LanceStoreVerification | null> {
+    return withReadonlyLanceTable(
+        dbPath,
+        tableName,
+        async (table) => {
+            const rows = await table.countRows();
+            if (rows === 0) return { rows, dim: null };
+            const dim = await readLanceStoredDim(table);
+            if (dim === null) {
+                throw new Error(`Cannot verify the stored dimension of nonempty LanceDB table '${tableName}'`);
+            }
+            return { rows, dim };
+        },
+        strict
+    );
 }
 
 export async function probeLanceTable(dbPath: string, tableName: string): Promise<BaseIndexStoreProbeResult> {
@@ -757,6 +795,7 @@ export class LanceMaintenanceCore {
     private session: Session | null = null;
     private db: Connection | null = null;
     private table: Table | null = null;
+    private migrationWriteVersion: number | undefined;
 
     private readonly gate = new OpGate();
     // ─── 写入余量检查状态 ───
@@ -873,6 +912,7 @@ export class LanceMaintenanceCore {
         await this.db?.close();
         this.db = null;
         this.session = null;
+        this.migrationWriteVersion = undefined;
     }
 
     /** 磁盘设备号（协调器分键用；目录不存在时退化为 0=全局单键，保守安全） */
@@ -917,6 +957,49 @@ export class LanceMaintenanceCore {
      */
     withWriteCriticalSection<T>(fn: () => Promise<T>): Promise<T> {
         return lanceDiskCoordinator.withWriteLock(this.dir, fn);
+    }
+
+    /** Called under the write lock by a migration writer that owns a newly created table. */
+    async appendMigrationSlice(
+        data: ArrowTable,
+        key: 'vector_id' | 'chunk_pk',
+        rows: readonly { repr: Float32Array | number[] }[]
+    ): Promise<void> {
+        const table = this.requireTable();
+        const previousVersion = this.migrationWriteVersion ?? (await table.version());
+        try {
+            this.migrationWriteVersion = (await table.add(data, { mode: 'append' })).version;
+        } catch (error) {
+            const failure = error as NodeJS.ErrnoException;
+            if (
+                failure?.code !== 'GenericFailure' ||
+                !failure.message.startsWith(
+                    'lance error: LanceError(Arrow): Compute error: Vector column contains NaN or null values'
+                ) ||
+                !rows.some(({ repr }) => repr.some(Number.isNaN))
+            )
+                throw error;
+
+            // Read the committed version from a fresh handle. An ambiguous commit ends the migration.
+            const reopened = await this.db!.openTable(this.tableName);
+            try {
+                if ((await reopened.version()) !== previousVersion) throw error;
+            } finally {
+                reopened.close();
+            }
+
+            // Restoring the Float32 buffer avoids quieting signaling NaNs via JS number conversion.
+            const values = data.getChild('repr')!.data[0].children[0].values;
+            const bytes = new Uint8Array(values.buffer, values.byteOffset, values.byteLength);
+            for (const [i, { repr }] of rows.entries()) {
+                if (!(repr instanceof Float32Array)) throw new Error('Migration requires raw Float32 vectors');
+                bytes.set(new Uint8Array(repr.buffer, repr.byteOffset, repr.byteLength), i * repr.byteLength);
+            }
+            const result = await table.mergeInsert(key).whenNotMatchedInsertAll().execute(data);
+            if (result.numInsertedRows !== rows.length) throw new Error('Migration merge row count mismatch');
+            this.migrationWriteVersion = result.version;
+        }
+        this.noteOwnCommit();
     }
 
     /**

@@ -20,7 +20,16 @@ export interface RebuildEvent {
     message?: string;
 }
 
+export type UpgradeState = (
+    | { kind: 'copying'; percent?: number }
+    | { kind: 'retry' }
+    | { kind: 'rebuild'; blockedBy?: 'source' | 'model' | 'space' }
+    | { kind: 'space'; requiredBytes: number; availableBytes: number }
+) & { requestId?: string };
+export type MigrationRecord = { creating: true } | { pending_cleanup: ('vector' | 'chunk')[] };
+
 export interface EmbeddingState {
+    semantic_migration?: MigrationRecord | null;
     embedding_generation: number;
     semantic_reset_pending: boolean;
     vec_dim: number | null;
@@ -74,7 +83,7 @@ export interface EmbeddingStateAccess {
     saveState(): Promise<void>;
     writeStateSnapshot(patch: Partial<EmbeddingState>, commit: () => void): Promise<void>;
     invalidateCounts(): void;
-    notifyStateChanged(): void;
+    notifyStateChanged(reason?: string): void;
 }
 
 export interface RetrievalAccess extends EmbeddingStateAccess {
@@ -91,6 +100,8 @@ export const CODES = {
     EMBED_UNAVAILABLE: 'EMBED_UNAVAILABLE',
     EMBED_API_DOWN: 'EMBED_API_DOWN',
     INDEX_NOT_READY: 'INDEX_NOT_READY',
+    INDEX_UPGRADING: 'INDEX_UPGRADING',
+    INDEX_UPGRADE_REQUIRED: 'INDEX_UPGRADE_REQUIRED',
     SEMANTIC_PARTIAL: 'SEMANTIC_PARTIAL',
     SEARCH_FAILED: 'SEARCH_FAILED',
     SEARCH_PARTIAL: 'SEARCH_PARTIAL',
@@ -134,6 +145,7 @@ export interface PrepareRequest {
     context: Readonly<Record<string, unknown>>;
     reason: string;
     role: 'read' | 'write' | 'maintenance';
+    upgradeAction?: 'retry' | 'rebuild';
     startup?: boolean;
     forceProbe?: boolean;
 }
@@ -143,7 +155,14 @@ export interface StorageAssembly {
 }
 export type CandidateDecision = { publish: true } | { publish: false; afterDiscard: () => Promise<void> };
 export type ReadonlySelection = { mode: RetrievalMode } | { deferredReason: 'missing_base_index' | 'open_failed' };
+export interface RecoveryAlert {
+    code: string;
+    data?: { path: string };
+}
 export interface RetrievalHost extends RetrievalSearchAccess {
+    readonly storageDirectory: string;
+    prepareFullTextRecovery(): Promise<void>;
+    retainMigrationCleanup: import('../../../services/storage/platform.js').RetainStorageInitializationCleanup;
     rebuildAllStorage(reason: string): Promise<void>;
     persistRebuildEvent(failure: unknown): Promise<void>;
     refreshSettings(): void;
@@ -153,7 +172,7 @@ export interface RetrievalHost extends RetrievalSearchAccess {
         prepare?: (candidate: RetrievalData) => Promise<CandidateDecision>
     ): Promise<void>;
     resetStorage(
-        request: StorageAssembly,
+        request: StorageAssembly & { protectLegacyWasm: boolean },
         reconcile: (candidate: RetrievalData) => Promise<void>,
         complete: (candidate: RetrievalData) => Promise<void>
     ): Promise<void>;
@@ -216,6 +235,8 @@ export interface DocumentRetrieval {
 }
 
 export interface RuntimeState {
+    upgrade?: UpgradeState | null;
+    recoveryAlert?: RecoveryAlert | null;
     writeShortfallBytes?: number;
     maintenanceShortfallBytes?: number;
     closingMaintenance?: boolean;

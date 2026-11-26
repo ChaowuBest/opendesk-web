@@ -189,6 +189,7 @@ export class VectorIndexDBLancedb implements IVectorIndexDB {
         this.core.attachConnection(session, db);
         try {
             if ((await db.tableNames()).includes(TABLE_NAME)) {
+                if (this.migrationWriter) throw new Error('Migration requires a new LanceDB table: ' + TABLE_NAME);
                 const table = await db.openTable(TABLE_NAME);
                 this.core.attachTable(table);
                 this.schema = (await table.schema()) as unknown as ArrowSchema;
@@ -261,26 +262,31 @@ export class VectorIndexDBLancedb implements IVectorIndexDB {
         return this.writeRecords(records, 'update');
     }
 
-    /**
-     * 三种写入的公共外壳：前置维度校验 → 按主键去重（对整批，在分片之前）→ 分片提交
-     * （见 mergeInsertRecords）。返回值按去重后的记录计，与 sqlite 版一致。
-     */
-    private async writeRecords(records: VectorIndexRecord[], mode: 'insert' | 'update' | 'upsert'): Promise<number> {
+    async appendMigrationBatch(records: VectorIndexRecord[]): Promise<void> {
+        if (!this.migrationWriter) throw new Error('LanceDB append requires a migration writer');
+        await this.writeRecords(records, 'append');
+    }
+
+    /** 先校验维度，普通写入整批按主键去重后再分片提交。迁移按源表原样追加。 */
+    private async writeRecords(
+        records: VectorIndexRecord[],
+        mode: 'insert' | 'update' | 'upsert' | 'append'
+    ): Promise<number> {
         if (records.length === 0) return 0;
         await this.ensureReady();
         for (const r of records) this.validateDimension(r.repr);
-        return await this.mergeInsertRecords(
-            dedupeByPk(records, (r) => r.vector_id),
+        return await this.writeRecordSlices(
+            mode === 'append' ? records : dedupeByPk(records, (r) => r.vector_id),
             mode
         );
     }
 
     /**
-     * 分片提交 mergeInsert，按 mode 配置分支：
+     * 日常写入分片提交 mergeInsert，按 mode 配置分支：
      *   insert：只配"不存在则插入"——已存在主键被忽略，不会覆盖旧数据；
      *   update：只配"已存在则更新"——不存在的行跳过，不产生新行；
      *   upsert：两者都配。
-     * 入参须已按主键去重（见 writeRecords）：引擎不去重，同一片里两条同主键，insert 会落两行，
+     * 普通写入须已按主键去重（见 writeRecords）：引擎不去重，同一片里两条同主键，insert 会落两行，
      * 配了更新分支则整片报错。
      * 分片提交：每片不超过合并目标行数（核心 compactTargetRows）。两条理由：
      *   ① 引擎的 mergeInsert 写入路径用默认参数（单文件上限 100 万行），不分片会造出
@@ -296,9 +302,9 @@ export class VectorIndexDBLancedb implements IVectorIndexDB {
      *     大批量最多写到地板处暂停，不会把磁盘写穿。
      * 各片提交返回实际插入/更新行数（由引擎在提交事务内计算），求和即为准确返回值。
      */
-    private async mergeInsertRecords(
+    private async writeRecordSlices(
         records: VectorIndexRecord[],
-        mode: 'insert' | 'update' | 'upsert'
+        mode: 'insert' | 'update' | 'upsert' | 'append'
     ): Promise<number> {
         let handled = 0;
         for (let i = 0; i < records.length; i += this.core.compactTargetRows) {
@@ -308,6 +314,10 @@ export class VectorIndexDBLancedb implements IVectorIndexDB {
             try {
                 handled += await this.core.withWriteCriticalSection(() =>
                     this.core.runShared(async () => {
+                        if (mode === 'append') {
+                            await this.core.appendMigrationSlice(this.toArrow(chunk), 'vector_id', chunk);
+                            return chunk.length;
+                        }
                         const t = this.core.getTable();
                         // 注意：各配置方法返回新的 builder（非原地修改），必须接住返回值
                         let builder = t.mergeInsert('vector_id');

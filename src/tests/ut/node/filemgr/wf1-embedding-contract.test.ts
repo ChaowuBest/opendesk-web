@@ -3,6 +3,7 @@ import { after, beforeEach, test, type TestContext } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { preferredSemanticBackend } from '../../../../main/services/storage/platform.js';
 import http from 'node:http';
 import iconv from 'iconv-lite';
 import { FileMgrApplication } from '../../../../main/applications/filemgr/app.js';
@@ -776,7 +777,10 @@ test('B24: actual initialize first probe cannot consume a newer configuration co
     await worker.taskQueue.onIdle();
     assert.deepEqual(seen, ['A', 'B']);
     assert.equal(worker.storage!.scannerState.vec_dim, 3);
-    assert.equal(worker.storage!.scannerState.embedding_generation, 0);
+    assert.equal(
+        worker.storage!.scannerState.embedding_generation,
+        worker.storage!.scannerState.vector_backend === 'lancedb' ? 1 : 0
+    );
     assert.equal(worker._pendingEmbeddingConfigChange, false);
     assert.equal(worker._initializing, false);
     assert.equal(worker.status, 'idle');
@@ -831,8 +835,9 @@ for (const scenario of ['unfinished', 'completed', 'corrupt-state'])
         if (scenario === 'corrupt-state') fs.writeFileSync(fss._scannerStatePath, '{broken');
         await fss.initialize({ syncEmbedding: false });
         await fss.retrieval.prepare({ context: {}, reason: 'startup', role: 'write' });
-        assert.equal(fss.scannerState.embedding_generation, 0);
-        assert.equal((await fss.storage!.search([])).items[0].item.embedded, input.embedded);
+        const recovered = scenario === 'corrupt-state' && preferredSemanticBackend() === 'lancedb';
+        assert.equal(fss.scannerState.embedding_generation, recovered ? 1 : 0);
+        assert.equal((await fss.storage!.search([])).items[0].item.embedded, recovered ? 0 : input.embedded);
         const model = t.mock.method(LLM, 'batchEmbed', async (texts: string[]) => texts.map(() => [1, 0]));
         assert.equal(
             await fss.processEmbeddingQueue(() => false, { activeRoots: [path.dirname(file)] }),

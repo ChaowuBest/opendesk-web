@@ -668,6 +668,13 @@ for (const store of stores) {
                 t.mock.method(LLM, 'embed', async () => [1, 0]);
                 await fss.initialize({ syncEmbedding: false });
                 const previous = fss.storage;
+                Object.assign(fss.scannerState, {
+                    embedding_model: 'lance-fixture',
+                    vec_dim: 2,
+                    chunk_level: 'structured',
+                    vector_backend: 'lancedb',
+                    chunk_backend: 'lancedb'
+                });
                 const file = path.join(directory, 'retained.md');
                 await fss.saveFiles([{ path: file, filename: 'retained.md', type: 'file' }], directory);
 

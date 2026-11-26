@@ -1164,6 +1164,26 @@ export const zhCn: Record<string, string> = {
         '剩余空间不足，新文件暂时无法加入智能搜索，已有结果仍可搜索。清理出约 ${gb} GB 空间即可恢复。',
     'filemgr.alert.maintenance_disk_full': '剩余空间不够，搜索速度暂时无法优化。清理出约 ${gb} GB 空间即可恢复。',
     'filemgr.alert.finishing_maintenance': '正在完成索引维护',
+    'filemgr.rebuild.index_recovery': '索引恢复',
+    'filemgr.alert.semantic_storage_unavailable': '语义索引暂不可用，文件名搜索仍可用。',
+    'filemgr.alert.index_recovery_lock': '旧索引被锁定。关闭使用同一数据目录的所有 OpenDesk 和 CLI 进程。确认进程均已退出后，将锁目录 ${path} 改名，再启动并刷新。',
+    'filemgr.alert.index_recovery_wait': '索引文件暂不可用，将在下次扫描时重试。',
+    'filemgr.alert.upgrade_copying':
+        '升级完成后，就能继续搜索此目录中的文件。升级期间请勿退出 OpenDesk，中途退出会在下次启动时重新开始升级。',
+    'filemgr.alert.upgrade_retry': '索引升级失败，请重试升级。',
+    'filemgr.alert.upgrade_space':
+        '升级预计需要 ${required} GB，当前可用 ${available} GB。请腾出约 ${gb} GB 后重试升级。',
+    'filemgr.alert.upgrade_rebuild': '原有搜索数据无法升级，请在文件管理页点击“重建索引”。',
+    'filemgr.upgrade.status.copying': '索引升级中',
+    'filemgr.upgrade.status.space': '升级受阻 · 空间不足',
+    'filemgr.upgrade.status.retry': '索引升级失败，可以重试',
+    'filemgr.upgrade.status.rebuild': '需要从原文件重建',
+    'filemgr.alert.upgrade_rebuild_source': '扫描目录暂时无法读取。请恢复目录后再重建索引。',
+    'filemgr.alert.upgrade_rebuild_space': '磁盘空间不足，暂时无法写入新索引。请腾出空间后再重建。',
+    'filemgr.alert.upgrade_rebuild_model': '嵌入模型暂不可用。请恢复模型后再重建索引。',
+    'filemgr.upgrade.retry': '重试升级',
+    'filemgr.upgrade.rebuild': '重建索引',
+    'filemgr.upgrade.search': '索引升级完成后可继续搜索，请到文件管理页查看进度。',
     'filemgr.alert.worker_init_failed': 'FileMgr 启动失败：${reason}',
 
     // DateTime

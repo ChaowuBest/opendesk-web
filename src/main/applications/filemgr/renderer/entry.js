@@ -17,6 +17,7 @@ import {
     saveEntries,
     openSettings,
     resetFileSystemStorage,
+    applyIndexUpgrade,
     setSourcePaused,
     subscribeStatus
 } from './adapter.js';
@@ -294,6 +295,7 @@ class FileMgrEntryWidget extends AgentOperableHTMLElement {
             onOpenSettings: () => {
                 openSettings();
             },
+            onUpgrade: applyIndexUpgrade,
             onForceRefresh: () => forceRefreshScan()
         });
         page.prepend(banner.element);

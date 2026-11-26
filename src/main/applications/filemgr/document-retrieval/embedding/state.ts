@@ -102,6 +102,27 @@ export function normalizeSavedEmbeddingState(
     state: EmbeddingState & LegacyEmbeddingState,
     parsed: LegacyEmbeddingState
 ): void {
+    const record = parsed.semantic_migration;
+    if (record != null) {
+        const valid =
+            typeof record === 'object' &&
+            (('creating' in record && record.creating === true && !('pending_cleanup' in record)) ||
+                (!('creating' in record) &&
+                    'pending_cleanup' in record &&
+                    Array.isArray(record.pending_cleanup) &&
+                    record.pending_cleanup.length > 0 &&
+                    record.pending_cleanup.every((t) => t === 'vector' || t === 'chunk')));
+        if (
+            !valid ||
+            !state.embedding_model ||
+            !Number.isSafeInteger(state.vec_dim) ||
+            (state.vec_dim ?? 0) <= 0 ||
+            !state.chunk_level ||
+            ('pending_cleanup' in record && (state.vector_backend !== 'lancedb' || state.chunk_backend !== 'lancedb'))
+        ) {
+            throw new Error('Invalid semantic migration record');
+        }
+    }
     // Older failed rebuilds have no completion marker. Conservatively
     // finish their semantic cleanup before reusing the stored model.
     if (parsed.semantic_reset_pending === undefined) {
@@ -111,7 +132,9 @@ export function normalizeSavedEmbeddingState(
     }
     // Old state used one backend for both semantic stores. Preserve
     // that meaning; newly opened storage records each actual fallback.
-    if (parsed.chunk_backend === undefined) state.chunk_backend = state.vector_backend;
+    if (parsed.chunk_backend === undefined) {
+        state.chunk_backend = state.vector_backend;
+    }
     if (state.chunk_backend !== null && typeof state.chunk_backend !== 'string') {
         throw new Error('invalid chunk_backend field');
     }

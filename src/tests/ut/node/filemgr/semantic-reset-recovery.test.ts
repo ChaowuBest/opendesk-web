@@ -3,6 +3,7 @@ import { after, test } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setLanceNativeAvailableForTests } from '../../../../main/services/storage/lance-maintenance-core.js';
 import { createRequire } from 'node:module';
 import { Setting, setCustomOpendeskDirectory } from '../../../../main/utils/setting.js';
 import { BaseStorage } from '../../../../main/services/storage/abstract-storage.js';
@@ -270,6 +271,8 @@ for (const backend of ['native', 'wasm'] as const) {
     for (const recovery of ['sync', 'restart'] as const) {
         for (const phase of phases) {
             test(`${backend}: ${phase} failure recovers via ${recovery} without reusing old semantic data`, async (t) => {
+                setLanceNativeAvailableForTests(false);
+                t.after(() => setLanceNativeAvailableForTests(null));
                 const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
                 const available = process.env.ARKDATA_AVAILABLE;
                 if (backend === 'wasm') {

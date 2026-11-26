@@ -71,6 +71,16 @@ const ALERT_MODEL = {
         tooltipKey: 'renderer.filemgr.alert.workerInitFailed',
         clickable: false
     },
+    semantic_storage_unavailable: { tooltipKey: 'filemgr.alert.semantic_storage_unavailable', clickable: false },
+    index_recovery_lock: { tooltipKey: 'filemgr.alert.index_recovery_lock', clickable: false },
+    index_recovery_wait: { tooltipKey: 'filemgr.alert.index_recovery_wait', clickable: false },
+    upgrade_copying: { tooltipKey: 'filemgr.alert.upgrade_copying', clickable: false },
+    upgrade_retry: { tooltipKey: 'filemgr.alert.upgrade_retry', clickable: false },
+    upgrade_space: { tooltipKey: 'filemgr.alert.upgrade_space', clickable: false },
+    upgrade_rebuild_source: { tooltipKey: 'filemgr.alert.upgrade_rebuild_source', clickable: false },
+    upgrade_rebuild_space: { tooltipKey: 'filemgr.alert.upgrade_rebuild_space', clickable: false },
+    upgrade_rebuild_model: { tooltipKey: 'filemgr.alert.upgrade_rebuild_model', clickable: false },
+    upgrade_rebuild: { tooltipKey: 'filemgr.alert.upgrade_rebuild', clickable: false },
     write_disk_full: { tooltipKey: 'filemgr.alert.write_disk_full', clickable: false },
     maintenance_disk_full: { tooltipKey: 'filemgr.alert.maintenance_disk_full', clickable: false },
     finishing_maintenance: { tooltipKey: 'filemgr.alert.finishing_maintenance', clickable: false },
@@ -297,6 +307,12 @@ function injectStyles(doc) {
     font-size: 14px;
     box-shadow: 0 1px 1px rgba(0, 0, 0, 0.025);
     transition: color 0.15s, background 0.15s, transform 0.15s;
+}
+
+.fs-banner .fs-refresh-btn.upgrade-action {
+    width: auto;
+    flex-basis: auto;
+    padding: 0 12px;
 }
 
 .fs-banner .fs-refresh-btn:hover {
@@ -623,8 +639,17 @@ function updateBanner(refs, doc, options) {
     refs.element.setAttribute('aria-label', translate(options.t, 'renderer.filemgr.aria.status'));
     refs.title.textContent = translate(options.t, 'renderer.filemgr.title');
     refs.subtitle.textContent = translate(options.t, 'renderer.filemgr.subtitle');
-    refs.statusLabel.textContent = pill.label;
-    refs.refreshBtn.title = translate(options.t, 'renderer.filemgr.refresh.tooltip');
+    const upgrade = getSnapshotData(snapshot).upgrade;
+    refs.statusLabel.textContent = upgrade
+        ? translate(options.t, 'filemgr.upgrade.status.' + upgrade.kind) +
+          (Number.isInteger(upgrade.percent) ? ' ' + upgrade.percent + '%' : '')
+        : pill.label;
+    const action = upgrade && upgrade.kind !== 'copying' ? (upgrade.kind === 'rebuild' ? 'rebuild' : 'retry') : null;
+    refs.refreshBtn.classList.toggle('upgrade-action', Boolean(action));
+    refs.refreshBtn.disabled = upgrade?.kind === 'copying';
+    const label = action ? translate(options.t, 'filemgr.upgrade.' + action) : '';
+    refs.refreshBtn.title = label || translate(options.t, 'renderer.filemgr.refresh.tooltip');
+    refs.refreshBtn.querySelector('.fs-refresh-icon').textContent = label || '⟳';
     setAlertBadge(refs, doc, alert, options.onOpenSettings);
 }
 
@@ -653,12 +678,15 @@ export function createBanner(options = {}) {
         refs.refreshBtn.classList.add('spinning');
 
         try {
-            await options.onForceRefresh();
+            const state = getSnapshotData(getSnapshot()).upgrade;
+            if (state && state.kind !== 'copying')
+                await options.onUpgrade?.(state.kind === 'rebuild' ? 'rebuild' : 'retry', state.requestId);
+            else if (!state) await options.onForceRefresh();
         } catch (err) {
             console.warn('[filemgr] force refresh failed', err);
         } finally {
             _refreshing = false;
-            refs.refreshBtn.disabled = false;
+            render();
             refs.refreshBtn.classList.remove('spinning');
         }
     });

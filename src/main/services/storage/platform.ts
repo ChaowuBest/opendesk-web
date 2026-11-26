@@ -153,6 +153,12 @@ export async function createWithNativeSqliteFallback<T, U>(
     }
 }
 
+export function legacySemanticBackend() {
+    return (process.platform as string) === 'openharmony' || (process.platform === 'win32' && process.arch === 'arm64')
+        ? 'wasm'
+        : 'native';
+}
+
 export function shouldUseArkData(): boolean {
     return (process.platform as string) === 'openharmony' && process.env.ARKDATA_AVAILABLE === '1';
 }
@@ -174,11 +180,15 @@ export function resolveSqliteVecExtensionPath(extensionPath: string): string {
     return extensionPath.replace(/([/\\])app\.asar([/\\])/, '$1app.asar.unpacked$2');
 }
 
+export function getSqliteVecExtensionPath(): string {
+    const require = createRequire(import.meta.url);
+    const sqliteVec = require('sqlite-vec') as typeof import('sqlite-vec');
+    return resolveSqliteVecExtensionPath(sqliteVec.getLoadablePath());
+}
+
 export function loadSqliteVec(db: { loadExtension(extensionPath: string): void }): void {
     try {
-        const require = createRequire(import.meta.url);
-        const sqliteVec = require('sqlite-vec') as typeof import('sqlite-vec');
-        db.loadExtension(resolveSqliteVecExtensionPath(sqliteVec.getLoadablePath()));
+        db.loadExtension(getSqliteVecExtensionPath());
     } catch (error) {
         throw new SqliteVecLoadError(error);
     }

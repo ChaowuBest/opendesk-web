@@ -29,6 +29,7 @@ const ACCEPTING_SEMANTIC_WRITE_STATE = Object.freeze({
 });
 
 export async function advanceGeneration(access: EmbeddingStateAccess, embeddingState: Partial<EmbeddingState> = {}) {
+    if (access.readState().semantic_migration) embeddingState = { ...embeddingState, semantic_migration: null };
     const generation = (access.readState().embedding_generation ?? 0) + 1;
     if (!Number.isSafeInteger(generation)) throw new Error('embedding_generation overflow');
     const nextState = {
@@ -190,7 +191,7 @@ export async function resetProducts(
         if (!resume) await advanceGeneration(access, embeddingState);
         logger.warn(`[filemgr] _resetVectorChunk: ${reason} (dim=${dim}, mode=${mode})`);
         await access.resetStorage(
-            { dim, mode },
+            { dim, mode, protectLegacyWasm: reason === 'index_recovery' || resume },
             async (candidate) => {
                 const { items: fileItems } = await candidate.search([
                     { indexer: 'BaseIndexer', field: 'type', operator: '=', value: 'file' }

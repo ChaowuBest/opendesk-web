@@ -10,7 +10,12 @@
  */
 
 import { createRetrieval } from './document-retrieval/create-retrieval.js';
-import { recordStorageCleanupFailure, recordStorageInitializationFailure } from '../../services/storage/platform.js';
+import {
+    getStorageInitializationFailure,
+    recordStorageCleanupFailure,
+    recordStorageInitializationFailure,
+    preferredSemanticBackend
+} from '../../services/storage/platform.js';
 import { assertWasmStoresUnlocked } from '../../services/storage/drop-utils.js';
 import { dropBaseIndexStore } from '../../services/storage/base-index-db-factory.js';
 import { dropVectorIndexStore } from '../../services/storage/vector-index-db-factory.js';
@@ -37,7 +42,7 @@ import {
 import { buildFullTextBatch, FULL_TEXT_BATCH_LIMIT } from './document-retrieval/common/full-text-build.js';
 import { isFileTooLarge, MAX_EXTRACT_FILE_SIZE } from './parser/extract.js';
 import { CODES } from './document-retrieval/contract.js';
-import { resolveDriveRootPath, yieldToEventLoop } from './utils.js';
+import { indexDeletionWaitAlert, resolveDriveRootPath, yieldToEventLoop } from './utils.js';
 import { getOpendeskDirectory, Setting } from '../../utils/setting.js';
 import { z } from 'zod';
 import { logger } from '../../utils/logger.js';
@@ -238,6 +243,7 @@ class FSStorage {
         // failed holder (including temporary candidates) reachable until retry succeeds.
         this._pendingStorageClosures = new Set();
         this._fullTextByHolder = new WeakMap();
+        this.fullTextRecoveryAlert = null;
         // An unfinished automatic BM25 reset blocks further drops until the next initialization.
         this._fullTextResetAttempted = false;
         this._fullTextPlatformSupported = isFullTextPlatformSupported();
@@ -308,13 +314,27 @@ class FSStorage {
             `[filemgr] full text reset pending generation=${patch.bm25_generation} rule=${FULL_TEXT_RULE_VERSION}`
         );
     }
-    async _dropFullTextStore() {
+    async _dropFullTextStore({ protectLegacyWasm = false } = {}) {
         try {
-            await dropBM25IndexStore(path.join(this._storageDir, 'bm25-index.db'));
+            const file = path.join(this._storageDir, 'bm25-index.db');
+            if (protectLegacyWasm) assertWasmStoresUnlocked([file]);
+            await dropBM25IndexStore(file);
             logger.info('[filemgr] full text store removed');
         } catch (error) {
             recordStorageInitializationFailure(error, { indexer: 'BM25Indexer', operation: 'delete' });
             throw error;
+        }
+    }
+    async _tryDropFullTextForReset(required = false) {
+        const desktopRecovery = preferredSemanticBackend() === 'lancedb';
+        try {
+            await this._dropFullTextStore({ protectLegacyWasm: desktopRecovery });
+            return true;
+        } catch (error) {
+            const alert = indexDeletionWaitAlert(error, getStorageInitializationFailure(error));
+            if (required || !desktopRecovery || !alert) throw error;
+            this.fullTextRecoveryAlert = alert;
+            return false;
         }
     }
     async _completeFullTextReset(holder, { required = false } = {}) {
@@ -345,7 +365,8 @@ class FSStorage {
         logger.info(`[filemgr] full text reset complete generation=${generation} rule=${FULL_TEXT_RULE_VERSION}`);
     }
     async _newStorageHolder({ dim, mode, fullText = 'optional', role = 'write', resetCompleted = false }) {
-        let bound = isFullTextPlatformSupported() && fullText !== 'off';
+        let bound =
+            isFullTextPlatformSupported() && fullText !== 'off' && (!this.fullTextRecoveryAlert || resetCompleted);
         let failure;
         if (bound && fullTextResetRequired(this.scannerState)) {
             if (role === 'read') {
@@ -370,8 +391,8 @@ class FSStorage {
                     bound = false;
                 }
                 if (bound) {
-                    await this._dropFullTextStore();
-                    resetCompleted = true;
+                    resetCompleted = await this._tryDropFullTextForReset(fullText === 'required');
+                    bound = resetCompleted;
                 }
             }
         }
@@ -438,6 +459,9 @@ class FSStorage {
     _getRetrievalHost() {
         return {
             ...this._getRetrievalAccess(),
+            storageDirectory: this._storageDir,
+            prepareFullTextRecovery: () => this._prepareFullTextRecovery(),
+            retainMigrationCleanup: (cleanup) => this._pendingStorageClosures.add(cleanup),
             refreshSettings: () => this.refreshLatestSetting(),
             retryClosures: () => this._retryStorageClosures(),
             rebuildAllStorage: (reason) => this.rebuildAll(reason),
@@ -447,11 +471,33 @@ class FSStorage {
             openReadonly: (dim, select, compatible) => this._openReadonlyRetrievalStorage(dim, select, compatible)
         };
     }
-    async _replaceRetrievalStorage({ dim, mode }, prepare) {
+    async _prepareFullTextRecovery() {
+        if (!this.fullTextRecoveryAlert || this._fullTextStoreOwned()) return;
+        if (!(await this._tryDropFullTextForReset())) return;
+        await this._replaceRetrievalStorage({
+            dim: this.scannerState.vec_dim ?? 1024,
+            mode: this.mode,
+            resetCompleted: true
+        });
+        this.fullTextRecoveryAlert = null;
+    }
+
+    async removeLegacyRecoveryBackups() {
+        const dirs = await fs.promises.readdir(this._storageDir, { withFileTypes: true }).catch((error) => {
+            if (error.code === 'ENOENT') return [];
+            throw error;
+        });
+        for (const dir of dirs) {
+            if (dir.isDirectory() && /^retained-(bm25|semantic)-[A-Za-z0-9]{6}$/.test(dir.name))
+                await fs.promises.rm(path.join(this._storageDir, dir.name), { recursive: true, force: true });
+        }
+    }
+
+    async _replaceRetrievalStorage({ dim, mode, resetCompleted = false }, prepare) {
         let candidate = null;
         try {
             candidate = await this._openStorageHolder(
-                await this._newStorageHolder({ dim, mode, fullText: 'optional', role: 'write' }),
+                await this._newStorageHolder({ dim, mode, fullText: 'optional', role: 'write', resetCompleted }),
                 { dim, mode, role: 'write' }
             );
             const decision = await prepare?.(this._createRetrievalDataView(candidate));
@@ -490,14 +536,24 @@ class FSStorage {
         assertWasmStoresUnlocked(stores.map(([file]) => path.join(this._storageDir, file)));
         for (const [file, drop] of stores) await drop(path.join(this._storageDir, file));
     }
-    async _resetRetrievalStorage({ dim, mode }, reconcile, complete) {
+    async _resetRetrievalStorage({ dim, mode, protectLegacyWasm }, reconcile, complete) {
         let nextStorage = null;
         try {
             // A published base-only holder owns none of the semantic deletion
             // targets. Keep it available until reconciliation succeeds; full
             // holders must release their target connections before raw deletion.
             if (this.mode !== 'base-only') await this._closeBaseStorage(this.storage);
-            await this._dropFilemgrStores();
+            try {
+                if (protectLegacyWasm && preferredSemanticBackend() === 'lancedb') {
+                    // Check both historical stores before removing either member of the pair.
+                    for (const name of ['vector-index.db', 'chunk-index.db'])
+                        assertWasmStoresUnlocked([path.join(this._storageDir, name)]);
+                }
+                await this._dropFilemgrStores();
+            } catch (error) {
+                recordStorageInitializationFailure(error, { operation: 'delete' });
+                throw error;
+            }
             nextStorage = await this._openStorageHolder(
                 await this._newStorageHolder({ dim, mode, fullText: 'optional', role: 'write' }),
                 { dim, mode, role: 'write' }
@@ -630,7 +686,7 @@ class FSStorage {
             writeStateSnapshot: (patch, commit) =>
                 this._writeScannerStateSnapshot({ ...this.scannerState, ...patch }, commit),
             invalidateCounts: () => this._clearPerRootCountsCache(),
-            notifyStateChanged: () => this.onStateChanged?.(),
+            notifyStateChanged: (reason) => this.onStateChanged?.(reason),
             data: (_intent) => this._createRetrievalDataView(),
             mode: () => this.mode,
             formatSearchResult: (query, results, totalHits, code) =>
@@ -731,13 +787,16 @@ class FSStorage {
     _loadScannerState() {
         this._stateCorrupt = false;
 
-        if (!fs.existsSync(this._scannerStatePath)) {
+        let raw;
+        try {
+            raw = fs.readFileSync(this._scannerStatePath, 'utf-8');
+        } catch (error) {
+            if (error.code !== 'ENOENT') throw error;
             this.scannerState = defaultScannerState(this.retrieval.getFileRules().defaultState());
             return;
         }
 
         try {
-            const raw = fs.readFileSync(this._scannerStatePath, 'utf-8');
             const parsed = JSON.parse(raw);
             if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
                 const state = { ...defaultScannerState(this.retrieval.getFileRules().defaultState()), ...parsed };
@@ -1306,10 +1365,11 @@ class FSStorage {
 
     async initialize({ syncEmbedding = true } = {}) {
         this._fullTextResetAttempted = false;
+        this.fullTextRecoveryAlert = null;
         await this._retryStorageClosures();
         fs.mkdirSync(this._appDataDirectory, { recursive: true });
-        this._cleanupLegacyFiles();
         this._loadScannerState();
+        this._cleanupLegacyFiles();
 
         if (this._stateCorrupt) {
             this.scannerState = defaultScannerState(this.retrieval.getFileRules().defaultState());
@@ -1336,6 +1396,12 @@ class FSStorage {
             if (this.retrieval.getFileRules().initializationRecovery(err) !== 'full') throw err;
             await this.rebuildAll('base_init_failed');
             return;
+        }
+
+        if (preferredSemanticBackend() === 'lancedb') {
+            await this.removeLegacyRecoveryBackups().catch((error) =>
+                logger.warn('[filemgr] legacy backup cleanup deferred: ' + error)
+            );
         }
 
         try {

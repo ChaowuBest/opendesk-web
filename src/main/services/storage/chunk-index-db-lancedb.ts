@@ -159,6 +159,7 @@ export class ChunkIndexDBLancedb implements IChunkIndexDB {
         this.core.attachConnection(session, db);
         try {
             if ((await db.tableNames()).includes(TABLE_NAME)) {
+                if (this.migrationWriter) throw new Error('Migration requires a new LanceDB table: ' + TABLE_NAME);
                 const table = await db.openTable(TABLE_NAME);
                 this.core.attachTable(table);
                 this.schema = (await table.schema()) as unknown as ArrowSchema;
@@ -205,27 +206,42 @@ export class ChunkIndexDBLancedb implements IChunkIndexDB {
      * 不会造出超大 fragment，见核心分片说明）。
      */
     async insertMany(records: ChunkIndexRecord[]): Promise<number> {
+        return this.writeRecords(records, 'insert');
+    }
+
+    async appendMigrationBatch(records: ChunkIndexRecord[]): Promise<void> {
+        if (!this.migrationWriter) throw new Error('LanceDB append requires a migration writer');
+        await this.writeRecords(records, 'append');
+    }
+
+    private async writeRecords(records: ChunkIndexRecord[], mode: 'insert' | 'append'): Promise<number> {
         if (records.length === 0) return 0;
         await this.ensureReady();
         for (const r of records) this.validateDimension(r.repr);
-        // 按主键去重要对整批做，在分片之前（与标题表一致）
-        return await this.insertRecords(dedupeByPk(records, (r) => r.chunk_pk));
+        return await this.writeRecordSlices(
+            mode === 'append' ? records : dedupeByPk(records, (r) => r.chunk_pk),
+            mode
+        );
     }
 
     /**
      * 只插不更的 mergeInsert（不配更新分支：已存在主键不覆盖）+ 双维度分片，返回实际插入行数。
-     * 入参须已按主键去重（见 insertMany）。
+     * 普通写入须已按主键去重（见 writeRecords）。
      * 每片独立走"余量检查（锁外，可等待可自救）→ 写入互斥+共享锁内提交 → 出账"：
      * 在途账目按片登记/出账，且 chunk 片的门票用切片时的实际字节（正文文本主导行宽，
      * 实际值比构造时的均值估算更准）；即使均值参数配置失真，每片提交前都会重新确认余量。
      */
-    private async insertRecords(records: ChunkIndexRecord[]): Promise<number> {
+    private async writeRecordSlices(records: ChunkIndexRecord[], mode: 'insert' | 'append'): Promise<number> {
         let inserted = 0;
         for (const slice of this.sliceByRowsAndBytes(records)) {
             await this.core.admitWrite(slice.bytes);
             try {
                 inserted += await this.core.withWriteCriticalSection(() =>
                     this.core.runShared(async () => {
+                        if (mode === 'append') {
+                            await this.core.appendMigrationSlice(this.toArrow(slice.rows), 'chunk_pk', slice.rows);
+                            return slice.rows.length;
+                        }
                         const t = this.core.getTable();
                         const result = await this.core.retryOnConflict(() =>
                             t.mergeInsert('chunk_pk').whenNotMatchedInsertAll().execute(this.toArrow(slice.rows))

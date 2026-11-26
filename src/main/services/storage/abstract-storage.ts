@@ -41,7 +41,12 @@
  */
 
 import { retryArkdataStoreReleases } from './arkdata-bridge.js';
-import type { MaintenanceStatusDetails } from './lance-maintenance-core.js';
+import type {
+    MaintenanceStatus,
+    MaintenanceStatusDetails,
+    MaintenanceStatusOptions,
+    MaintenanceStatusResult
+} from './lance-maintenance-core.js';
 import type { BaseCountGroup } from './grouped-count.js';
 import path from 'path';
 import { setImmediate } from 'node:timers/promises';
@@ -1187,10 +1192,15 @@ export class BaseStorage {
         return index;
     }
 
+    getMaintenanceStatus(target: 'vector' | 'chunk'): Promise<MaintenanceStatus>;
     getMaintenanceStatus<Only extends keyof MaintenanceStatusDetails>(
         target: 'vector' | 'chunk',
         opts: { only: Only }
-    ) {
+    ): Promise<MaintenanceStatusDetails[Only]>;
+    getMaintenanceStatus(
+        target: 'vector' | 'chunk',
+        opts?: MaintenanceStatusOptions
+    ): Promise<MaintenanceStatusResult> {
         return this.maintenanceIndexer(target).getMaintenanceStatus(opts);
     }
 
