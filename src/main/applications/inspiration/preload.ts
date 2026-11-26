@@ -43,7 +43,7 @@ export function exposeInspirationAPI({ expose, invoke, on }: InspirationPreloadB
         prepare: (request: unknown) => callInspiration('prepare', request),
         getCommunityCatalog: (channelId?: string) => callInspiration('getCommunityCatalog', channelId),
         refreshCommunityCatalog: (channelId?: string) => callInspiration('refreshCommunityCatalog', channelId),
-        downloadCase: (entry: unknown) => callInspiration('downloadCase', entry),
+        downloadCase: (entry: unknown, channelId?: string) => callInspiration('downloadCase', entry, channelId),
         listCommunityDownloads: () => callInspiration('listCommunityDownloads'),
         onDownloadsChanged: (listener: (states: CommunityDownloadState[]) => void) =>
             on('inspiration:downloadsChanged', (payload) => listener(payload as CommunityDownloadState[]))

@@ -120,6 +120,7 @@ export const enUs: Record<string, string> = {
     'renderer.inspiration.skillContext':
         'Load these skills for the task, matching each exact application and skill name rather than a same-named skill from another application: ${skills}',
     'renderer.inspiration.channelTabs': 'Inspiration sources',
+    'renderer.inspiration.installedTab': 'Installed',
     'renderer.inspiration.community': 'Community',
     'renderer.inspiration.download': 'Download',
     'renderer.inspiration.downloading': 'Downloading',

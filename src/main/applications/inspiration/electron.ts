@@ -211,7 +211,7 @@ export function registerInspirationHandlers(options: InspirationElectronOptions)
             return communityStore.listDownloads();
         })
     );
-    options.ipcMain.handle('inspiration:downloadCase', (_event, rawEntry) =>
+    options.ipcMain.handle('inspiration:downloadCase', (_event, rawEntry, channelId?: string) =>
         inspirationReply(async () => {
             if (!communityStore) throw new InspirationError('communityUnavailable');
             // 渲染层传回的条目必须先过一遍清单 schema，避免被诱导向任意 URL 发起下载
@@ -221,6 +221,9 @@ export function registerInspirationHandlers(options: InspirationElectronOptions)
             } catch {
                 throw new InspirationError('invalidRequest');
             }
+            // 渠道归属只用于页签过滤展示，不做存在性校验：
+            // 灵感页可能握着刚被删除渠道的旧卡片，下载本身按清单条目执行即可
+            const installChannelId = typeof channelId === 'string' && channelId.trim() ? channelId.trim() : undefined;
             const active = communityStore
                 .listDownloads()
                 .some(
@@ -230,7 +233,7 @@ export function registerInspirationHandlers(options: InspirationElectronOptions)
             if (active) throw new InspirationError('downloadInProgress');
             // 下载在后台进行，通道立即返回；进度走 downloadsChanged 推送，结果走 finished 回调
             void communityStore
-                .downloadCase(entry, { fetchImpl: options.communityFetch })
+                .downloadCase(entry, { fetchImpl: options.communityFetch, channelId: installChannelId })
                 .then(() => {
                     // 新案例落位后清掉合并目录缓存，案例列表立刻能看到它
                     inspiration.invalidateCatalog();

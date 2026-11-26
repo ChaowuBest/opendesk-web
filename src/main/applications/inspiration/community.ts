@@ -35,6 +35,7 @@ import AdmZip from 'adm-zip';
 import {
     InspirationCommunityCaseEntrySchema,
     parseInspirationCase,
+    OFFICIAL_INSPIRATION_CHANNEL_ID,
     type InspirationCase,
     type InspirationCommunityCaseEntry
 } from './common.js';
@@ -45,6 +46,15 @@ import { logger } from '../../utils/logger.js';
 /** 线上清单地址（GitCode 预发布 release 的静态资产） */
 export const INSPIRATION_COMMUNITY_CATALOG_URL =
     'https://gitcode.com/openharmony-robot/OpenDesk/releases/download/inspiration/catalog.json';
+
+/**
+ * 系统默认（官方）灵感社区来源的稳定 id，定义见 common.ts。
+ * 此处 re-export：安装记录与扫描的兜底逻辑（历史已安装案例无记录时按官方展示）在本文件，就近引用。
+ */
+export { OFFICIAL_INSPIRATION_CHANNEL_ID };
+
+/** 案例目录内记录安装来源渠道的文件名（下载安装时写入，供渠道页签过滤展示） */
+export const INSPIRATION_INSTALL_CHANNEL_FILE = 'channel.json';
 
 /** 本地调试：把清单换成该环境变量指向的本地 JSON 文件 */
 export const INSPIRATION_COMMUNITY_CATALOG_PATH_ENV = 'OPENDESK_INSPIRATION_COMMUNITY_CATALOG';
@@ -359,6 +369,8 @@ export interface DownloadCommunityCaseOptions {
     maxBytes?: number;
     /** 下载停滞看门狗超时；流上超过该时长没有任何新数据就中止 */
     stallTimeoutMs?: number;
+    /** 本次下载来自哪个灵感社区来源（渠道 id）；安装后记录在案例目录，渠道页签据此过滤展示 */
+    channelId?: string;
 }
 
 /**
@@ -408,13 +420,43 @@ export class CommunityInspirationStore {
                 const manifest = parseInspirationCase(
                     JSON.parse(fs.readFileSync(path.join(directory, 'manifest.json'), 'utf8'))
                 );
-                cases.push({ manifest, directory });
+                cases.push({ manifest, directory, channelId: this.readInstallChannel(directory) });
             } catch (error) {
                 logger.warn(`[inspiration] skip unusable community case ${name}: ${toErrorMessage(error)}`);
             }
         }
         // 按 id 排序，保证列表顺序稳定
         return cases.sort((a, b) => a.manifest.id.localeCompare(b.manifest.id));
+    }
+
+    /** 安装落位后记录来源渠道；写失败不影响安装结果（列表侧按官方渠道兜底展示） */
+    private recordInstallChannel(targetDir: string, channelId?: string): void {
+        try {
+            fs.writeFileSync(
+                path.join(targetDir, INSPIRATION_INSTALL_CHANNEL_FILE),
+                JSON.stringify({ channelId: channelId?.trim() || OFFICIAL_INSPIRATION_CHANNEL_ID })
+            );
+        } catch (error) {
+            logger.warn(
+                `[inspiration] failed to record install channel for ${path.basename(targetDir)}: ${toErrorMessage(error)}`
+            );
+        }
+    }
+
+    /**
+     * 读取案例的安装来源渠道。渠道归属功能上线前安装的历史案例没有记录、
+     * 或记录被写坏：按官方来源兜底，不能让整个列表打不开。
+     */
+    private readInstallChannel(directory: string): string {
+        try {
+            const raw = JSON.parse(fs.readFileSync(path.join(directory, INSPIRATION_INSTALL_CHANNEL_FILE), 'utf8')) as {
+                channelId?: unknown;
+            };
+            const channelId = typeof raw.channelId === 'string' ? raw.channelId.trim() : '';
+            return channelId || OFFICIAL_INSPIRATION_CHANNEL_ID;
+        } catch {
+            return OFFICIAL_INSPIRATION_CHANNEL_ID;
+        }
     }
 
     /** 当前所有下载任务的状态快照 */
@@ -473,7 +515,7 @@ export class CommunityInspirationStore {
             state.receivedBytes = state.totalBytes ?? state.receivedBytes;
             this.notifyDownloadsNow();
 
-            const manifest = await this.installArchive(archivePath, entry);
+            const manifest = await this.installArchive(archivePath, entry, options.channelId);
             state.status = 'done';
             this.notifyDownloadsNow();
             return manifest;
@@ -500,7 +542,11 @@ export class CommunityInspirationStore {
      * 解压与校验都在 tmp 里完成，全部通过后才换位到正式目录：
      * 清单写坏、zip-slip、id/版本不符的包都进不了已安装案例。
      */
-    private async installArchive(archivePath: string, entry: InspirationCommunityCaseEntry): Promise<InspirationCase> {
+    private async installArchive(
+        archivePath: string,
+        entry: InspirationCommunityCaseEntry,
+        channelId?: string
+    ): Promise<InspirationCase> {
         const tempRoot = path.join(this.tmpDir, `import-${randomUUID()}`);
         fs.mkdirSync(tempRoot, { recursive: true });
         try {
@@ -536,6 +582,7 @@ export class CommunityInspirationStore {
             const targetDir = path.join(this.casesDir, manifest.id);
             fs.mkdirSync(path.dirname(targetDir), { recursive: true });
             this.replaceCaseDir(caseRoot, targetDir);
+            this.recordInstallChannel(targetDir, channelId);
             return manifest;
         } finally {
             try {

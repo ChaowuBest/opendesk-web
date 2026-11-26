@@ -149,6 +149,20 @@ inspiration-page select:focus-visible {
 .inspiration-channels button:not(.active):hover {
     background: var(--od-bg-subtle);
 }
+/* 「已安装」页签的已装计数徽标（与插件市场已安装页签同先例） */
+.inspiration-channels .inspiration-channel-count {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--od-bg-subtle);
+    font-size: 11px;
+    line-height: 16px;
+}
+.inspiration-channels button.active .inspiration-channel-count {
+    background: var(--od-bg-elevated);
+    color: var(--od-text);
+}
 .inspiration-language-filter {
     display: flex;
     align-items: center;

@@ -120,3 +120,36 @@ test('returns an empty list when nothing is installed', async () => {
     // init() 后 cases 目录还不存在
     assert.deepEqual(store.listInstalledCases(), []);
 });
+
+// ── 安装来源渠道归属 ─────────────────────────────────────────────────────
+
+test('attaches the recorded installation channel to scanned cases', async () => {
+    const { store, root } = makeStore();
+    roots.push(root);
+    const directory = writeInstalledCase(root, 'weekly-insight');
+    // 记录安装来源：下载安装时由 store 写入，扫描时读出供渠道页签过滤
+    fs.writeFileSync(path.join(directory, 'channel.json'), JSON.stringify({ channelId: 'channel-1' }));
+    writeInstalledCase(root, 'brand-audit');
+
+    const cases = store.listInstalledCases();
+
+    const weekly = cases.find((item) => item.manifest.id === 'weekly-insight');
+    assert.equal(weekly?.channelId, 'channel-1');
+});
+
+test('falls back to the official channel for cases without a channel record', async () => {
+    const { store, root } = makeStore();
+    roots.push(root);
+    // 渠道归属功能上线前安装的历史案例没有 channel.json：按官方来源展示
+    writeInstalledCase(root, 'weekly-insight');
+    const directory = writeInstalledCase(root, 'brand-audit');
+    // 写坏了也一样兜底，不能让整个列表打不开
+    fs.writeFileSync(path.join(directory, 'channel.json'), 'not json');
+
+    const cases = store.listInstalledCases();
+
+    assert.deepEqual(
+        cases.map((item) => item.channelId),
+        ['official', 'official']
+    );
+});

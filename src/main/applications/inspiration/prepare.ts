@@ -143,8 +143,11 @@ export class InspirationService {
         return entry;
     }
 
-    async listCases(): Promise<InspirationCase[]> {
-        return (await this.loadCatalog()).map((entry) => entry.manifest);
+    /** 已安装案例列表；社区安装的案例附 installedChannelId（安装来源渠道），供渠道页签过滤展示 */
+    async listCases(): Promise<Array<InspirationCase & { installedChannelId?: string }>> {
+        return (await this.loadCatalog()).map((entry) =>
+            entry.channelId ? { ...entry.manifest, installedChannelId: entry.channelId } : entry.manifest
+        );
     }
 
     /** 详情页预览资源的解析规则：示例文件直接映射，套版产物映射回声明的模板源文件 */

@@ -21,6 +21,8 @@ import {
 export interface LoadedInspirationCase {
     manifest: InspirationCase;
     directory: string;
+    /** 安装来源的灵感社区渠道 id；仅社区安装的案例携带，渠道页签据此过滤展示 */
+    channelId?: string;
 }
 
 export async function resolveInspirationAsset(directory: string, relativePath: string): Promise<string> {

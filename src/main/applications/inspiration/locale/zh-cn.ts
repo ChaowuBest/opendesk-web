@@ -112,6 +112,7 @@ export const zhCn: Record<string, string> = {
     'renderer.inspiration.skillContext':
         '请加载以下技能完成任务，按准确的应用与技能名称查找，避免使用其他应用中的同名技能：${skills}',
     'renderer.inspiration.channelTabs': '灵感社区来源',
+    'renderer.inspiration.installedTab': '已安装',
     'renderer.inspiration.community': '社区',
     'renderer.inspiration.download': '下载案例',
     'renderer.inspiration.downloading': '下载中',

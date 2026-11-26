@@ -24,15 +24,13 @@
 
 import { t } from './locale/main.js';
 import { parseCommunityCatalogDocument, INSPIRATION_COMMUNITY_CATALOG_URL } from './community.js';
-import type { InspirationCommunityCaseEntry } from './common.js';
+import { OFFICIAL_INSPIRATION_CHANNEL_ID, type InspirationCommunityCaseEntry } from './common.js';
 import { toErrorMessage } from '../../../common/utils/error.js';
 
 // 官方清单地址直接复用 community.ts 的常量（GitCode 归档 catalog.json），
-// 两处引用同一份定义，官方地址变更时不会出现两处不同步
-export { INSPIRATION_COMMUNITY_CATALOG_URL };
-
-/** 系统默认（官方）灵感社区的稳定 id，同时用作它的磁盘清单缓存文件名 */
-export const OFFICIAL_INSPIRATION_CHANNEL_ID = 'official';
+// 两处引用同一份定义，官方地址变更时不会出现两处不同步；
+// 官方渠道 id 定义在 common.ts：渲染层渠道页签按它兜底，不能经 community.ts 进 renderer 构建链
+export { INSPIRATION_COMMUNITY_CATALOG_URL, OFFICIAL_INSPIRATION_CHANNEL_ID };
 
 /** 自定义来源数量上限（系统默认来源不计入）：每个来源在灵感页占一个页签，不设上限会被异常配置撑爆界面 */
 export const MAX_INSPIRATION_CHANNELS = 20;

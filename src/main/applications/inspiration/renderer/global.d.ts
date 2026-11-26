@@ -16,7 +16,8 @@ import type { InspirationLaunchRequest, PreparedInspirationDraft } from '../cont
 declare global {
     interface Window {
         inspirationAPI: {
-            listCases: () => Promise<InspirationCase[]>;
+            /** 社区安装的案例带 installedChannelId（安装来源渠道），渠道页签据此过滤展示 */
+            listCases: () => Promise<Array<InspirationCase & { installedChannelId?: string }>>;
             getPreview: (
                 caseId: string,
                 assetPath: string
@@ -26,7 +27,7 @@ declare global {
             prepare: (request: InspirationLaunchRequest) => Promise<PreparedInspirationDraft>;
             getCommunityCatalog: (channelId?: string) => Promise<InspirationCommunityCaseEntry[]>;
             refreshCommunityCatalog: (channelId?: string) => Promise<InspirationCommunityCaseEntry[]>;
-            downloadCase: (entry: InspirationCommunityCaseEntry) => Promise<void>;
+            downloadCase: (entry: InspirationCommunityCaseEntry, channelId?: string) => Promise<void>;
             listCommunityDownloads: () => Promise<CommunityDownloadState[]>;
             onDownloadsChanged: (listener: (states: CommunityDownloadState[]) => void) => () => void;
         };

@@ -146,6 +146,39 @@ function track(root: string): string {
 
 // ── 下载安装 ─────────────────────────────────────────────────────────────
 
+test('records the installation channel next to the manifest', async () => {
+    const zip = buildCaseZip(MANIFEST);
+    const { store, root } = makeStore();
+    track(root);
+    const { fetchImpl } = makeZipFetch(zip);
+
+    // 从某个渠道下载安装：案例目录里记录来源渠道，渠道页签据此过滤展示
+    const manifest = await store.downloadCase(makeEntry(zip), { fetchImpl, channelId: 'channel-1' });
+
+    const channelPath = path.join(casesRoot(root), manifest.id, 'channel.json');
+    const record = JSON.parse(fs.readFileSync(channelPath, 'utf8')) as { channelId?: string };
+    assert.equal(record.channelId, 'channel-1');
+    const installed = store.listInstalledCases();
+    assert.equal(installed.find((item) => item.manifest.id === manifest.id)?.channelId, 'channel-1');
+});
+
+test('replacing a case updates its recorded channel to the latest download', async () => {
+    const v1 = buildCaseZip(MANIFEST);
+    const { store, root } = makeStore();
+    track(root);
+    await store.downloadCase(makeEntry(v1), { fetchImpl: makeZipFetch(v1).fetchImpl, channelId: 'channel-1' });
+
+    // 从另一个渠道更新同一案例：渠道归属跟随最新一次下载
+    const v2 = buildCaseZip(manifestVersion(2));
+    const manifest = await store.downloadCase(makeEntry(v2, { version: 2, sha256: sha256(v2) }), {
+        fetchImpl: makeZipFetch(v2).fetchImpl,
+        channelId: 'channel-2'
+    });
+
+    const installed = store.listInstalledCases();
+    assert.equal(installed.find((item) => item.manifest.id === manifest.id)?.channelId, 'channel-2');
+});
+
 test('downloads and installs a case into the store directory', async () => {
     const zip = buildCaseZip(MANIFEST);
     const { store, root } = makeStore();

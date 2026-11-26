@@ -11,6 +11,14 @@
 
 import { z } from 'zod';
 
+/**
+ * 系统默认（官方）灵感社区来源的稳定 id。
+ * 放在 common.ts：渲染层（灵感页渠道页签按它兜底历史案例的归属展示）与主进程
+ * （下载安装时记录来源渠道）共用；这里不依赖 node 内置模块，可进 renderer 构建链。
+ * community.ts / channels.ts 就近 re-export，主进程侧引用不必跨文件。
+ */
+export const OFFICIAL_INSPIRATION_CHANNEL_ID = 'official';
+
 export const InspirationLocalizedTextSchema = z
     .object({
         'zh-CN': z.string().min(1),
