@@ -10,7 +10,10 @@ import { VectorIndexer } from '../../../../../main/services/storage/vector-index
 import { ChunkIndexer } from '../../../../../main/services/storage/chunk-indexer.js';
 import { BaseStorage } from '../../../../../main/services/storage/abstract-storage.js';
 import { HnswAdapter } from '../../../../../main/services/storage/hnsw-adapter.js';
-import { getStorageInitializationFailure, SqliteVecLoadError } from '../../../../../main/services/storage/platform.js';
+import {
+    getStorageInitializationFailure,
+    selectStorageBackend
+} from '../../../../../main/services/storage/platform.js';
 import { FSStorage } from '../../../../../main/applications/filemgr/storage.js';
 import FileManagerWorker from '../../../../../main/applications/filemgr/worker.js';
 import { LLM } from '../../../../../main/aikernel/llm.js';
@@ -171,11 +174,13 @@ for (const [name, Database, Indexer, field] of [
 
 async function filesystemOwner(t: any, backend: 'native' | 'wasm') {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-    const arkdata = process.env.ARKDATA_AVAILABLE;
-    Object.defineProperty(process, 'platform', { value: backend === 'wasm' ? 'openharmony' : 'darwin' });
-    delete process.env.ARKDATA_AVAILABLE;
+    const arch = Object.getOwnPropertyDescriptor(process, 'arch')!;
     if (backend === 'wasm') {
-        // These constructor cases exercise SQLite ownership without a Harmony host.
+        Object.defineProperty(process, 'platform', { value: 'win32' });
+        Object.defineProperty(process, 'arch', { value: 'arm64' });
+    }
+    if (backend === 'wasm') {
+        // Keep BM25 out of the SQLite base and vector constructor fault cases.
         const create = FSStorage.prototype._newStorageHolder;
         t.mock.method(FSStorage.prototype, '_newStorageHolder', function (options) {
             return create.call(this, { ...options, fullText: 'off' });
@@ -186,8 +191,7 @@ async function filesystemOwner(t: any, backend: 'native' | 'wasm') {
     }
     t.after(() => {
         Object.defineProperty(process, 'platform', platform);
-        if (arkdata === undefined) delete process.env.ARKDATA_AVAILABLE;
-        else process.env.ARKDATA_AVAILABLE = arkdata;
+        Object.defineProperty(process, 'arch', arch);
     });
     let configured = false;
     t.mock.method(Setting, 'getInstance', () => ({
@@ -200,15 +204,27 @@ async function filesystemOwner(t: any, backend: 'native' | 'wasm') {
     const storage = new FSStorage(directory);
     t.after(() => storage.close());
     await storage.initialize({ syncEmbedding: false });
+    Object.assign(storage.scannerState, {
+        embedding_model: 'constructor-owner-fixture',
+        vec_dim: 2,
+        chunk_level: 'structured',
+        vector_backend: selectStorageBackend('vector'),
+        chunk_backend: selectStorageBackend('chunk')
+    });
+    await storage.saveScannerState();
     return { storage, configure: () => (configured = true) };
 }
 
 for (const backend of ['native', 'wasm'] as const) {
-    for (const [indexer, targetPragma] of [
-        ['vector', 1],
-        ['base', 2],
-        ['chunk', 3]
-    ] as const) {
+    const targets =
+        backend === 'wasm'
+            ? ([
+                  ['vector', 1],
+                  ['base', 2],
+                  ['chunk', 3]
+              ] as const)
+            : ([['base', 1]] as const);
+    for (const [indexer, targetPragma] of targets) {
         test(`review R1 ${backend}/${indexer} failed construction remains owned until production close succeeds`, async (t) => {
             const { storage, configure } = await filesystemOwner(t, backend);
             const Driver = backend === 'wasm' ? Wasm : Native;
@@ -308,34 +324,33 @@ for (const backend of ['native', 'wasm'] as const) {
     });
 }
 
-test('review R1 failed native extension cleanup cannot be bypassed by a WASM fallback', async (t) => {
+test('review R1 native initialization retains the original failure and never runs WASM', async (t) => {
     const { storage, configure } = await filesystemOwner(t, 'native');
-    const primary = new Error('fixture native extension unavailable');
-    const cleanup = new Error('fixture native extension cleanup failure');
-    const release = Native.prototype.close,
-        run = Wasm.prototype.run;
-    let captured: any,
-        failing = true,
-        wasmRuns = 0;
-    t.mock.method(Native.prototype, 'loadExtension', function (this: any) {
-        captured = this;
-        throw primary;
+    const primary = Object.assign(new Error('fixture better_sqlite3.node unavailable'), { code: 'MODULE_NOT_FOUND' });
+    const cleanup = new Error('fixture native cleanup failure');
+    const pragma = Native.prototype.pragma;
+    const release = Native.prototype.close;
+    let captured: any;
+    let failing = true;
+    const wasm = t.mock.method(Wasm.prototype, 'run');
+    t.mock.method(Native.prototype, 'pragma', function (this: any, sql: string, ...args: any[]) {
+        if (!captured && sql.includes('journal_mode')) {
+            captured = this;
+            throw primary;
+        }
+        return pragma.apply(this, [sql, ...args]);
     });
     t.mock.method(Native.prototype, 'close', function (this: any) {
         if (this === captured && failing) throw cleanup;
         return release.call(this);
     });
-    t.mock.method(Wasm.prototype, 'run', function (this: any, ...args: any[]) {
-        wasmRuns++;
-        return run.apply(this, args);
-    });
     configure();
     try {
         await assert.rejects(
-            storage.retrieval.prepare({ context: {}, reason: 'review R1 fallback', role: 'write' }),
-            (error: any) => error instanceof SqliteVecLoadError && error.cause === primary
+            storage.retrieval.prepare({ context: {}, reason: 'native initialization failure', role: 'write' }),
+            (error) => error === primary
         );
-        assert.equal(wasmRuns, 0);
+        assert.equal(wasm.mock.callCount(), 0);
         assert.equal(storage._pendingStorageClosures.size, 1);
         assert.equal(captured.open, true);
         failing = false;

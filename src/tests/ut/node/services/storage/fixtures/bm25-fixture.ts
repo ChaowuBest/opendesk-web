@@ -82,10 +82,14 @@ export function item(id: string, text: string, subKey = '', field = 'text'): Ite
 export function configureOwner(owner: BaseStorage, backend: BM25DriverBackend) {
     const indexer = (owner as any).bm25Indexer;
     indexer.dependencies.database = (schema: any, file: string, access: any, retain: any) =>
-        createBM25IndexDB(schema, file, access, retain, { forceWasm: backend === 'wasm' });
+        createBM25IndexDB(schema, file, access, retain, {
+            platform: 'win32',
+            arch: backend === 'wasm' ? 'arm64' : 'x64'
+        });
     indexer.dependencies.probe = (file: string, retain: any) =>
-        probeBM25IndexStore(file, retain, { forceWasm: backend === 'wasm' });
-    indexer.dependencies.tokenizer = () => createBM25Tokenizer({ forceWasm: backend === 'wasm' });
+        probeBM25IndexStore(file, retain, { platform: 'win32', arch: backend === 'wasm' ? 'arm64' : 'x64' });
+    indexer.dependencies.tokenizer = () =>
+        createBM25Tokenizer({ platform: 'win32', arch: backend === 'wasm' ? 'arm64' : 'x64' });
     return indexer;
 }
 export async function holderFixture(

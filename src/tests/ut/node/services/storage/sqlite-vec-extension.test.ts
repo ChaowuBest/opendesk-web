@@ -9,13 +9,8 @@ import { setCustomOpendeskDirectory } from '../../../../../main/utils/setting.js
 
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'sqlite-vec-extension-profile-'));
 setCustomOpendeskDirectory(profile);
-const {
-    loadSqliteVec,
-    resolveSqliteVecExtensionPath,
-    SqliteVecLoadError,
-    createWithNativeSqliteFallback,
-    isNativeSqliteUnavailable
-} = await import('../../../../../main/services/storage/platform.js');
+const { loadSqliteVec, resolveSqliteVecExtensionPath, SqliteVecLoadError, isNativeSqliteUnavailable } =
+    await import('../../../../../main/services/storage/platform.js');
 after(() => fs.rmSync(profile, { recursive: true, force: true }));
 
 test('maps packaged extension paths on macOS, Windows and Linux', () => {
@@ -89,34 +84,19 @@ test('Forge unpack rule extracts each sqlite-vec platform library', async () => 
     }
 });
 
-test('localized extension load errors retain their cause and trigger WASM fallback', async () => {
+test('localized extension load errors retain their original cause', () => {
     for (const message of ['找不到指定的模块。', 'The specified module could not be found.']) {
         const cause = Object.assign(new Error(message), { code: 'SQLITE_ERROR' });
-        let fallbackCalls = 0;
-        const result = await createWithNativeSqliteFallback(
-            async () => {
-                try {
-                    loadSqliteVec({
-                        loadExtension() {
-                            throw cause;
-                        }
-                    });
-                } catch (error) {
-                    assert.ok(error instanceof SqliteVecLoadError);
-                    assert.equal(error.cause, cause);
-                    assert.ok(error.message.includes(message));
-                    throw error;
-                }
-                assert.fail('extension loading must fail');
-            },
-            async () => {
-                fallbackCalls++;
-                return 'wasm';
-            },
-            { forceWasm: false }
+        assert.throws(
+            () =>
+                loadSqliteVec({
+                    loadExtension() {
+                        throw cause;
+                    }
+                }),
+            (error: unknown) =>
+                error instanceof SqliteVecLoadError && error.cause === cause && error.message.includes(message)
         );
-        assert.equal(result, 'wasm');
-        assert.equal(fallbackCalls, 1);
     }
 });
 
@@ -143,21 +123,8 @@ test('extension path resolution failures receive the same error type', () => {
     }
 });
 
-test('the same unwrapped localized error outside extension loading does not trigger fallback', async () => {
-    const cause = new Error('找不到指定的模块。');
-    await assert.rejects(
-        () =>
-            createWithNativeSqliteFallback(
-                async () => {
-                    throw cause;
-                },
-                async () => {
-                    assert.fail('unclassified errors must not trigger fallback');
-                },
-                { forceWasm: false }
-            ),
-        (error: unknown) => error === cause
-    );
+test('an unwrapped localized error is not classified as a missing extension', () => {
+    assert.equal(isNativeSqliteUnavailable(new Error('找不到指定的模块。')), false);
 });
 
 test('the wrapper message alone classifies the failure when instanceof cannot', () => {

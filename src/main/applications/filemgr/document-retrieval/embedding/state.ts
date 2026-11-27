@@ -104,24 +104,26 @@ export function normalizeSavedEmbeddingState(
 ): void {
     const record = parsed.semantic_migration;
     if (record != null) {
-        const valid =
-            typeof record === 'object' &&
+        const isObject = typeof record === 'object';
+        const discarding = isObject && 'discarding' in record;
+        const validDiscard =
+            discarding && record.discarding === true && !('creating' in record) && !('pending_cleanup' in record);
+        const validMigration =
+            isObject &&
+            !discarding &&
             (('creating' in record && record.creating === true && !('pending_cleanup' in record)) ||
                 (!('creating' in record) &&
                     'pending_cleanup' in record &&
                     Array.isArray(record.pending_cleanup) &&
                     record.pending_cleanup.length > 0 &&
-                    record.pending_cleanup.every((t) => t === 'vector' || t === 'chunk')));
-        if (
-            !valid ||
-            !state.embedding_model ||
-            !Number.isSafeInteger(state.vec_dim) ||
-            (state.vec_dim ?? 0) <= 0 ||
-            !state.chunk_level ||
-            ('pending_cleanup' in record && (state.vector_backend !== 'lancedb' || state.chunk_backend !== 'lancedb'))
-        ) {
-            throw new Error('Invalid semantic migration record');
-        }
+                    record.pending_cleanup.every((t) => t === 'vector' || t === 'chunk'))) &&
+            Boolean(state.embedding_model) &&
+            Number.isSafeInteger(state.vec_dim) &&
+            (state.vec_dim ?? 0) > 0 &&
+            Boolean(state.chunk_level) &&
+            (!('pending_cleanup' in record) ||
+                (state.vector_backend === 'lancedb' && state.chunk_backend === 'lancedb'));
+        if (!validDiscard && !validMigration) throw new Error('Invalid semantic migration record');
     }
     // Older failed rebuilds have no completion marker. Conservatively
     // finish their semantic cleanup before reusing the stored model.
@@ -131,7 +133,7 @@ export function normalizeSavedEmbeddingState(
             ['vector', 'full'].includes(parsed.last_rebuild_event?.type);
     }
     // Old state used one backend for both semantic stores. Preserve
-    // that meaning; newly opened storage records each actual fallback.
+    // that meaning; current state records the actual backend of each store.
     if (parsed.chunk_backend === undefined) {
         state.chunk_backend = state.vector_backend;
     }

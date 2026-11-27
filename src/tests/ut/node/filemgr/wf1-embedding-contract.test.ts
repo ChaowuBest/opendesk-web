@@ -3,7 +3,7 @@ import { after, beforeEach, test, type TestContext } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { preferredSemanticBackend } from '../../../../main/services/storage/platform.js';
+import { selectStorageBackend } from '../../../../main/services/storage/platform.js';
 import http from 'node:http';
 import iconv from 'iconv-lite';
 import { FileMgrApplication } from '../../../../main/applications/filemgr/app.js';
@@ -12,6 +12,8 @@ import { FSStorage } from '../../../../main/applications/filemgr/storage.js';
 import FileManagerWorker from '../../../../main/applications/filemgr/worker.js';
 import { BaseStorage } from '../../../../main/services/storage/abstract-storage.js';
 import {
+    getLanceSdk,
+    lanceDirOf,
     lanceDiskCoordinator,
     MIN_ROWS_FOR_IVF_INDEX,
     type MaintenanceResult
@@ -41,7 +43,7 @@ beforeEach((t) => {
     t.mock.method(LLM, 'rerank', async (_query: string, items: any[]) => items);
 });
 
-async function owner(t: TestContext, full = false) {
+async function owner(t: TestContext, full = false, dim = 2) {
     const directory = fs.mkdtempSync(path.join(profile, 'case-'));
     const fss = new FSStorage(directory);
     t.after(() => fss.close());
@@ -49,14 +51,14 @@ async function owner(t: TestContext, full = false) {
     if (full) {
         Object.assign(fss.scannerState, {
             embedding_model: 'fixture-model',
-            vec_dim: 2,
+            vec_dim: dim,
             chunk_level: 'structured',
             vector_backend: null,
             chunk_backend: null,
             embedded_migrated: true
         });
         await fss.saveScannerState();
-        await fss.retrieval._openFull(2);
+        await fss.retrieval._openFull(dim);
     }
     return fss;
 }
@@ -835,7 +837,7 @@ for (const scenario of ['unfinished', 'completed', 'corrupt-state'])
         if (scenario === 'corrupt-state') fs.writeFileSync(fss._scannerStatePath, '{broken');
         await fss.initialize({ syncEmbedding: false });
         await fss.retrieval.prepare({ context: {}, reason: 'startup', role: 'write' });
-        const recovered = scenario === 'corrupt-state' && preferredSemanticBackend() === 'lancedb';
+        const recovered = scenario === 'corrupt-state' && selectStorageBackend('vector') === 'lancedb';
         assert.equal(fss.scannerState.embedding_generation, recovered ? 1 : 0);
         assert.equal((await fss.storage!.search([])).items[0].item.embedded, recovered ? 0 : input.embedded);
         const model = t.mock.method(LLM, 'batchEmbed', async (texts: string[]) => texts.map(() => [1, 0]));
@@ -1010,22 +1012,136 @@ test(
     }
 );
 
+function unindexedTable(totalRows: number) {
+    return { totalRows, unindexedRows: totalRows, hasVectorIndex: false };
+}
+
+for (const target of ['vector', 'chunk'] as const) {
+    test('scans of a shrunken indexed ' + target + ' table defer rebuilding until 65,536 live rows', async (t) => {
+        const dim = 8;
+        t.mock.method(LLM, 'embed', async () => Array(dim).fill(1));
+        const fss = await owner(t, true, dim);
+        const storage = fss.storage;
+        if (storage.getSemanticBackends()[target] !== 'lancedb') return t.skip('requires LanceDB');
+        const index = target === 'vector' ? storage.vectorIndexer : storage.chunkIndexer;
+        await index.getMaintenanceStatus({ only: 'unindexed' });
+        const sdk = getLanceSdk();
+        const connection = await sdk.connect(lanceDirOf(path.join(fss._storageDir, target + '-index.db')), {
+            readConsistencyInterval: 0
+        });
+        t.after(() => connection.close());
+        const table = await connection.openTable(target === 'vector' ? 'vectors' : 'chunks');
+        t.after(() => table.close());
+        const add = (prefix: string, count: number) =>
+            table.add(
+                Array.from({ length: count }, (_, i) => {
+                    const id = prefix + i;
+                    const repr = Array.from({ length: dim }, (_, axis) => Math.sin((i + 1) * (axis + 1)));
+                    return target === 'vector'
+                        ? { vector_id: id, item_id: id, item_type: 'filename', repr }
+                        : { chunk_pk: id, item_id: id, chunk_id: id, chunk_text: id, repr };
+                })
+            );
+
+        // Separate writes let deletion remove a whole fragment without leaving a compaction candidate.
+        await add('keep', 21_000);
+        await add('remove', 44_536);
+        assert.equal(await table.countRows(), 65_536);
+        await table.createIndex('repr', {
+            config: sdk.Index.ivfRq({ numPartitions: 8, numBits: 2, distanceType: 'cosine' })
+        });
+        const status = () => index.getMaintenanceStatus({ only: 'unindexed' });
+        assert.equal((await status()).unindexedRows, 0);
+        await table.delete("item_id LIKE 'remove%'");
+        assert.equal(await table.countRows(), 21_000);
+        await add('new', 20_000);
+        assert.equal(await table.countRows(), 41_000);
+        const shrunken = await status();
+        assert.equal(shrunken.hasVectorIndex, true);
+        assert.equal(shrunken.unindexedRows, 20_000);
+        assert.deepEqual(await index.getMaintenanceStatus({ only: 'reclaim' }), { reclaimable: false });
+
+        const root = path.join(fss._appDataDirectory, 'scan');
+        fs.mkdirSync(root);
+        const entry = { root, include_patterns: ['**/*'], exclude_patterns: [] };
+        const worker = new FileManagerWorker('filemgr', fss._appDataDirectory);
+        worker.storage = fss;
+        worker.status = 'running';
+        worker.config = { entries: [entry] };
+        fss.scannerState.roots[root] = {};
+        t.after(() => worker._stopScanners());
+        let now = Date.now();
+        t.mock.method(Date, 'now', () => now);
+        const request = t.mock.method(storage, 'triggerMaintenance');
+        const scan = async () => {
+            now += 300_001;
+            await worker._startScanners([entry]);
+            await worker.taskQueue.onIdle();
+            await fss.retrieval.waitForMaintenance(storage);
+            return request.mock.callCount();
+        };
+        assert.deepEqual([await scan(), await scan()], [0, 0]);
+        await add('topup', 24_536);
+        assert.equal(await table.countRows(), 65_536);
+        assert.equal(await scan(), 1);
+        assert.equal(request.mock.calls[0].arguments[0], target);
+        const result = await request.mock.calls[0].result;
+        assert.equal(result.error, null);
+        assert.equal(result.stages.rebuild, true);
+        assert.deepEqual(await status(), { totalRows: 65_536, hasVectorIndex: true, unindexedRows: 0 });
+    });
+
+    test('writable preparation uses the first and subsequent index thresholds for ' + target, async (t) => {
+        const fss = await owner(t, true);
+        const storage = fss.storage;
+        if (storage.getSemanticBackends()[target] !== 'lancedb') return t.skip('requires LanceDB');
+        const index = target === 'vector' ? storage.vectorIndexer : storage.chunkIndexer;
+        let hasVectorIndex = false;
+        let unindexedRows = 65_535;
+        let now = Date.now();
+        t.mock.method(Date, 'now', () => now);
+        t.mock.method(index, 'getMaintenanceStatus', async ({ only }) =>
+            only === 'unindexed'
+                ? { totalRows: hasVectorIndex ? 65_536 : unindexedRows, hasVectorIndex, unindexedRows }
+                : { reclaimable: false }
+        );
+        const request = t.mock.method(index, 'triggerMaintenance', async () => ({ code: 'OK', ran: 'full' }));
+        const scan = async () => {
+            now += 300001;
+            await fss.retrieval.prepare({ role: 'write', context: {}, reason: 'scan' });
+            await fss.retrieval.waitForMaintenance(storage);
+            return request.mock.callCount();
+        };
+        assert.equal(await scan(), 0);
+        unindexedRows = 65_536;
+        assert.equal(await scan(), 1);
+        hasVectorIndex = true;
+        unindexedRows = 19_999;
+        assert.equal(await scan(), 1);
+        unindexedRows = 20_000;
+        assert.equal(await scan(), 2);
+    });
+}
+
 test('writable preparation retries reclaim-only body maintenance after five minutes', async (t) => {
     const fss = await owner(t, true);
     const storage = fss.storage as any;
     if (storage.getSemanticBackends().chunk !== 'lancedb') return t.skip('requires LanceDB');
     const requests: string[] = [];
     const checks: string[] = [];
+    let unindexedRows = 0;
     let now = Date.now();
     t.mock.method(Date, 'now', () => now);
     for (const target of ['vector', 'chunk']) {
         const index = storage[target + 'Indexer'];
         t.mock.method(index, 'getMaintenanceStatus', async ({ only }) => {
             checks.push(target + '/' + only);
-            return only === 'unindexed' ? { unindexedRows: 0 } : { reclaimable: target === 'chunk' };
+            return only === 'unindexed'
+                ? { totalRows: 1_000_000, hasVectorIndex: true, unindexedRows: target === 'chunk' ? unindexedRows : 0 }
+                : { reclaimable: target === 'chunk' };
         });
-        t.mock.method(index, 'triggerMaintenance', async () => {
-            requests.push(target);
+        t.mock.method(index, 'triggerMaintenance', async (mode: string) => {
+            requests.push(target + '/' + mode);
             return requests.length === 1
                 ? { code: 'INSUFFICIENT_DISK', ran: 'none', shortfallBytes: 120, error: null }
                 : { code: 'OK', ran: 'full', error: null };
@@ -1036,16 +1152,20 @@ test('writable preparation retries reclaim-only body maintenance after five minu
         await flush();
     };
     await scan();
-    assert.deepEqual(requests, ['chunk']);
+    assert.deepEqual(requests, ['chunk/reclaim']);
     assert.equal(fss.retrieval.getRuntimeState().maintenanceShortfallBytes, 120);
     now += 299999;
     await scan();
-    assert.deepEqual(requests, ['chunk']);
+    assert.deepEqual(requests, ['chunk/reclaim']);
     now += 1;
     await scan();
-    assert.deepEqual(requests, ['chunk', 'chunk']);
+    assert.deepEqual(requests, ['chunk/reclaim', 'chunk/reclaim']);
     assert.equal(fss.retrieval.getRuntimeState().maintenanceShortfallBytes, 0);
     assert.equal(checks.filter((call) => call === 'vector/reclaim').length, 1);
+    unindexedRows = 20_000;
+    now += 24 * 60 * 60_000;
+    await scan();
+    assert.deepEqual(requests, ['chunk/reclaim', 'chunk/reclaim', 'chunk/full']);
 });
 
 for (const vectorEligible of [true, false]) {
@@ -1074,7 +1194,7 @@ for (const vectorEligible of [true, false]) {
                 const index = target === 'vector' ? storage.vectorIndexer : storage.chunkIndexer;
                 t.mock.method(index, 'getMaintenanceStatus', async ({ only }) =>
                     only === 'unindexed'
-                        ? { unindexedRows: target === 'chunk' || vectorEligible ? MIN_ROWS_FOR_IVF_INDEX : 0 }
+                        ? unindexedTable(target === 'chunk' || vectorEligible ? MIN_ROWS_FOR_IVF_INDEX : 0)
                         : { reclaimable: false }
                 );
                 t.mock.method(index, 'triggerMaintenance', async () => {
@@ -1111,10 +1231,10 @@ test('queued same-disk maintenance permits a build and search, then close drains
     const started = Promise.withResolvers<void>();
     const index = storage.vectorIndexer;
     t.mock.method(index, 'getMaintenanceStatus', async ({ only }) =>
-        only === 'unindexed' ? { unindexedRows: MIN_ROWS_FOR_IVF_INDEX } : { reclaimable: false }
+        only === 'unindexed' ? unindexedTable(MIN_ROWS_FOR_IVF_INDEX) : { reclaimable: false }
     );
     t.mock.method(storage.chunkIndexer, 'getMaintenanceStatus', async ({ only }) =>
-        only === 'unindexed' ? { unindexedRows: MIN_ROWS_FOR_IVF_INDEX } : { reclaimable: false }
+        only === 'unindexed' ? unindexedTable(MIN_ROWS_FOR_IVF_INDEX) : { reclaimable: false }
     );
     const chunkRequest = t.mock.method(storage.chunkIndexer, 'triggerMaintenance');
     const trigger = index.triggerMaintenance.bind(index);
@@ -1166,7 +1286,7 @@ test('maintenance warnings require a measured shortage and only a full run of th
         const index = storage[name + 'Indexer'];
         t.mock.method(index, 'getMaintenanceStatus', async ({ only }) =>
             only === 'unindexed'
-                ? { unindexedRows: eligible === name ? MIN_ROWS_FOR_IVF_INDEX : 0 }
+                ? unindexedTable(eligible === name ? MIN_ROWS_FOR_IVF_INDEX : 0)
                 : { reclaimable: false }
         );
         t.mock.method(index, 'triggerMaintenance', async () => result);

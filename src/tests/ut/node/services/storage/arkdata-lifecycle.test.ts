@@ -720,9 +720,7 @@ for (const code of [14800011, 14800010]) {
 test('P13 raw delete keeps the SDK error and never manufactures a cleanup owner', async () => {
     const { FSStorage } = await import('../../../../../main/applications/filemgr/storage.js');
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-    const available = process.env.ARKDATA_AVAILABLE;
     Object.defineProperty(process, 'platform', { value: 'openharmony' });
-    process.env.ARKDATA_AVAILABLE = '1';
     try {
         await fixture(backends[1], async (f) => {
             const fss = new FSStorage(fs.mkdtempSync(path.join(profile, 'legacy-drop-')));
@@ -766,8 +764,6 @@ test('P13 raw delete keeps the SDK error and never manufactures a cleanup owner'
         });
     } finally {
         Object.defineProperty(process, 'platform', platform);
-        if (available === undefined) delete process.env.ARKDATA_AVAILABLE;
-        else process.env.ARKDATA_AVAILABLE = available;
     }
 });
 
@@ -898,9 +894,7 @@ for (const backend of backends.slice(1)) {
         const { BaseStorage } = await import('../../../../../main/services/storage/abstract-storage.js');
         const { makeSchema } = await import('../../../../../main/applications/filemgr/storage.js');
         const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-        const available = process.env.ARKDATA_AVAILABLE;
         Object.defineProperty(process, 'platform', { value: 'openharmony' });
-        process.env.ARKDATA_AVAILABLE = '1';
         try {
             await fixture(backend, async (f) => {
                 const storage = new BaseStorage('raw-drop', makeSchema(2, { mode: 'full' }), profile);
@@ -925,8 +919,6 @@ for (const backend of backends.slice(1)) {
             });
         } finally {
             Object.defineProperty(process, 'platform', platform);
-            if (available === undefined) delete process.env.ARKDATA_AVAILABLE;
-            else process.env.ARKDATA_AVAILABLE = available;
         }
     });
 }
@@ -1063,9 +1055,7 @@ for (const phase of ['delete', 'candidate-init', 'reconcile', 'success', ...(ada
         const { FSStorage, makeSchema } = await import('../../../../../main/applications/filemgr/storage.js');
         const sql = sqliteSqlFixture();
         const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-        const available = process.env.ARKDATA_AVAILABLE;
         Object.defineProperty(process, 'platform', { value: 'openharmony' });
-        process.env.ARKDATA_AVAILABLE = '1';
         try {
             await fixture(backends[1], async (f) => {
                 f.control.sqlKit = sql.kit;
@@ -1180,8 +1170,6 @@ for (const phase of ['delete', 'candidate-init', 'reconcile', 'success', ...(ada
         } finally {
             sql.close();
             Object.defineProperty(process, 'platform', platform);
-            if (available === undefined) delete process.env.ARKDATA_AVAILABLE;
-            else process.env.ARKDATA_AVAILABLE = available;
         }
     });
 }
@@ -1205,7 +1193,6 @@ for (const { recovery, rootCount, content } of recoveryCases) {
         const { Setting } = await import('../../../../../main/utils/setting.js');
         const { LLM } = await import('../../../../../main/aikernel/llm.js');
         const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-        const available = process.env.ARKDATA_AVAILABLE;
         const getInstance = Setting.getInstance;
         const batchEmbed = LLM.batchEmbed;
         const embed = LLM.embed;
@@ -1214,7 +1201,6 @@ for (const { recovery, rootCount, content } of recoveryCases) {
         LLM.rerank = async (_query: string, items: any[]) => items;
         const sql = sqliteSqlFixture();
         Object.defineProperty(process, 'platform', { value: 'openharmony' });
-        process.env.ARKDATA_AVAILABLE = '1';
         (Setting as any).getInstance = () => ({
             getDefaultEmbeddingModelInstance: () => ({ model_name: 'model-b' }),
             getData: () => ({})
@@ -1320,7 +1306,7 @@ for (const { recovery, rootCount, content } of recoveryCases) {
                             await import('../../../../../main/applications/filemgr/parser/extract.js');
                         const block = Buffer.alloc(1024 * 1024, 'x');
                         fs.writeFileSync(oldFile, '');
-                        for (let remaining = RAW_TEXT_MAX_FILE_SIZE + 1; remaining > 0; ) {
+                        for (let remaining = RAW_TEXT_MAX_FILE_SIZE + 1; remaining > 0;) {
                             const size = Math.min(remaining, block.length);
                             fs.appendFileSync(oldFile, block.subarray(0, size));
                             remaining -= size;
@@ -1445,8 +1431,6 @@ for (const { recovery, rootCount, content } of recoveryCases) {
             LLM.embed = embed;
             LLM.rerank = rerank;
             Object.defineProperty(process, 'platform', platform);
-            if (available === undefined) delete process.env.ARKDATA_AVAILABLE;
-            else process.env.ARKDATA_AVAILABLE = available;
         }
     });
 }
@@ -1456,9 +1440,7 @@ for (const timing of ['before-initialize', 'during-initialize']) {
         const { BaseStorage } = await import('../../../../../main/services/storage/abstract-storage.js');
         const sql = sqliteSqlFixture();
         const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-        const available = process.env.ARKDATA_AVAILABLE;
         Object.defineProperty(process, 'platform', { value: 'openharmony' });
-        process.env.ARKDATA_AVAILABLE = '1';
         try {
             await fixture(backends[0], async (f) => {
                 f.control.sqlKit = sql.kit;
@@ -1500,8 +1482,6 @@ for (const timing of ['before-initialize', 'during-initialize']) {
             });
         } finally {
             Object.defineProperty(process, 'platform', platform);
-            if (available === undefined) delete process.env.ARKDATA_AVAILABLE;
-            else process.env.ARKDATA_AVAILABLE = available;
         }
     });
 }
@@ -1510,9 +1490,7 @@ test('BaseStorage close awaits a real in-flight first ArkData acquisition', asyn
     const { BaseStorage } = await import('../../../../../main/services/storage/abstract-storage.js');
     const sql = sqliteSqlFixture();
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-    const available = process.env.ARKDATA_AVAILABLE;
     Object.defineProperty(process, 'platform', { value: 'openharmony' });
-    process.env.ARKDATA_AVAILABLE = '1';
     try {
         await fixture(backends[1], async (f) => {
             f.control.sqlKit = sql.kit;
@@ -1547,8 +1525,6 @@ test('BaseStorage close awaits a real in-flight first ArkData acquisition', asyn
     } finally {
         sql.close();
         Object.defineProperty(process, 'platform', platform);
-        if (available === undefined) delete process.env.ARKDATA_AVAILABLE;
-        else process.env.ARKDATA_AVAILABLE = available;
     }
 });
 
@@ -1559,9 +1535,7 @@ for (const target of ['base', 'vector', 'chunk'])
             const { Setting } = await import('../../../../../main/utils/setting.js');
             const sql = sqliteSqlFixture();
             const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-            const available = process.env.ARKDATA_AVAILABLE;
             Object.defineProperty(process, 'platform', { value: 'openharmony' });
-            process.env.ARKDATA_AVAILABLE = '1';
             t.mock.method(
                 Setting,
                 'getInstance',
@@ -1653,8 +1627,6 @@ for (const target of ['base', 'vector', 'chunk'])
                 });
             } finally {
                 Object.defineProperty(process, 'platform', platform);
-                if (available === undefined) delete process.env.ARKDATA_AVAILABLE;
-                else process.env.ARKDATA_AVAILABLE = available;
             }
         });
 
@@ -1666,9 +1638,7 @@ if (adapterDirectory)
             const { Setting } = await import('../../../../../main/utils/setting.js');
             const sql = sqliteSqlFixture();
             const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-            const available = process.env.ARKDATA_AVAILABLE;
             Object.defineProperty(process, 'platform', { value: 'openharmony' });
-            process.env.ARKDATA_AVAILABLE = '1';
             t.mock.method(
                 Setting,
                 'getInstance',
@@ -1753,8 +1723,6 @@ if (adapterDirectory)
                 });
             } finally {
                 Object.defineProperty(process, 'platform', platform);
-                if (available === undefined) delete process.env.ARKDATA_AVAILABLE;
-                else process.env.ARKDATA_AVAILABLE = available;
             }
         });
 
@@ -1766,9 +1734,7 @@ for (const mode of ['full', 'base-only', 'none'])
             const { Setting } = await import('../../../../../main/utils/setting.js');
             const sql = sqliteSqlFixture();
             const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-            const available = process.env.ARKDATA_AVAILABLE;
             Object.defineProperty(process, 'platform', { value: 'openharmony' });
-            process.env.ARKDATA_AVAILABLE = '1';
             t.mock.method(
                 Setting,
                 'getInstance',
@@ -1848,7 +1814,5 @@ for (const mode of ['full', 'base-only', 'none'])
                 });
             } finally {
                 Object.defineProperty(process, 'platform', platform);
-                if (available === undefined) delete process.env.ARKDATA_AVAILABLE;
-                else process.env.ARKDATA_AVAILABLE = available;
             }
         });

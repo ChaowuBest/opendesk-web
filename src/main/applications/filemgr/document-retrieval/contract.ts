@@ -26,7 +26,7 @@ export type UpgradeState = (
     | { kind: 'rebuild'; blockedBy?: 'source' | 'model' | 'space' }
     | { kind: 'space'; requiredBytes: number; availableBytes: number }
 ) & { requestId?: string };
-export type MigrationRecord = { creating: true } | { pending_cleanup: ('vector' | 'chunk')[] };
+export type MigrationRecord = { creating: true } | { pending_cleanup: ('vector' | 'chunk')[] } | { discarding: true };
 
 export interface EmbeddingState {
     semantic_migration?: MigrationRecord | null;
@@ -145,7 +145,6 @@ export interface PrepareRequest {
     context: Readonly<Record<string, unknown>>;
     reason: string;
     role: 'read' | 'write' | 'maintenance';
-    upgradeAction?: 'retry' | 'rebuild';
     startup?: boolean;
     forceProbe?: boolean;
 }
@@ -219,6 +218,7 @@ export interface FileRules {
 }
 export interface DocumentRetrieval {
     prepare(request: PrepareRequest): Promise<void>;
+    discardFailedMigration(): Promise<boolean>;
     buildStep(file: import('../../../services/storage/abstract-storage.js').Item): Promise<BuildStepResult>;
     searchNames(query: string, options?: RetrievalSearchOptions): Promise<RetrievalSearchResult>;
     searchContent(query: string, options?: RetrievalSearchOptions): Promise<RetrievalSearchResult>;

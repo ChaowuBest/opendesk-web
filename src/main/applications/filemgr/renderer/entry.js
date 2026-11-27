@@ -23,7 +23,7 @@ import {
 } from './adapter.js';
 import { createActions } from './actions.js';
 import { createBanner } from './banner.js';
-import { showDeleteRootModal, showProtectedWorkspaceModal, showResetModal } from './modal.js';
+import { showDeleteRootModal, showProtectedWorkspaceModal, showResetModal, showUpgradeRebuildModal } from './modal.js';
 import { createSources } from './sources.js';
 import {
     beginSelectionSession,
@@ -295,7 +295,16 @@ class FileMgrEntryWidget extends AgentOperableHTMLElement {
             onOpenSettings: () => {
                 openSettings();
             },
-            onUpgrade: applyIndexUpgrade,
+            onUpgrade: (action, requestId) => {
+                if (action !== 'rebuild') return applyIndexUpgrade(action, requestId);
+                const token = this._lifecycleToken;
+                return showUpgradeRebuildModal({
+                    mountTarget: this,
+                    t: this._t,
+                    onConfirm: () =>
+                        this.isConnected && token === this._lifecycleToken && applyIndexUpgrade(action, requestId)
+                });
+            },
             onForceRefresh: () => forceRefreshScan()
         });
         page.prepend(banner.element);

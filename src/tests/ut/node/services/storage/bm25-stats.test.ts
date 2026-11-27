@@ -112,8 +112,8 @@ test('B2 real segment boundary covers LF ownership, surrogate pairs and all inpu
 });
 
 test('B2 actual native/WASM providers agree on fixed corpus, HMM, normalization and tail', async () => {
-    const native = await createBM25Tokenizer({ forceWasm: false });
-    const wasm = await createBM25Tokenizer({ forceWasm: true });
+    const native = await createBM25Tokenizer({ platform: 'win32', arch: 'x64' });
+    const wasm = await createBM25Tokenizer({ platform: 'win32', arch: 'arm64' });
     assert.equal(native.backend, 'native');
     assert.equal(wasm.backend, 'wasm');
     for (const text of [
@@ -128,24 +128,29 @@ test('B2 actual native/WASM providers agree on fixed corpus, HMM, normalization 
     assert.ok(native.tokenize('杭研').terms.has('杭研'));
 });
 
-test('B2 tokenizer fallback is independent and limited to native module availability', async () => {
+test('B2 native tokenizer errors never open WASM', async () => {
     const unavailable = Object.assign(new Error("Cannot find module '@node-rs/jieba'"), { code: 'MODULE_NOT_FOUND' });
-    const fallback = await createBM25Tokenizer({
-        forceWasm: false,
-        loadNative: () => {
-            throw unavailable;
-        }
-    });
-    assert.equal(fallback.backend, 'wasm');
     let wasmCalls = 0;
     const loadWasm = () => {
         wasmCalls++;
         return { cut: () => ['x'] };
     };
+    await assert.rejects(
+        createBM25Tokenizer({
+            platform: 'win32',
+            arch: 'x64',
+            loadNative: () => {
+                throw unavailable;
+            },
+            loadWasm
+        }),
+        (e) => e === unavailable
+    );
     const failure = new Error('dictionary corrupted');
     await assert.rejects(
         createBM25Tokenizer({
-            forceWasm: false,
+            platform: 'win32',
+            arch: 'x64',
             loadNative: () => ({
                 Jieba: {
                     withDict: () => {
@@ -160,7 +165,8 @@ test('B2 tokenizer fallback is independent and limited to native module availabi
     );
     await assert.rejects(
         createBM25Tokenizer({
-            forceWasm: false,
+            platform: 'win32',
+            arch: 'x64',
             loadNative: () => {
                 throw failure;
             },
@@ -169,18 +175,6 @@ test('B2 tokenizer fallback is independent and limited to native module availabi
         (e) => e === failure
     );
     assert.equal(wasmCalls, 0);
-    await assert.rejects(
-        createBM25Tokenizer({
-            forceWasm: false,
-            loadNative: () => {
-                throw unavailable;
-            },
-            loadWasm: () => {
-                throw failure;
-            }
-        }),
-        (e) => e === failure
-    );
 });
 
 for (const backend of ['native', 'wasm'] as const) {

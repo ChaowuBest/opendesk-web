@@ -12,18 +12,15 @@
 
 `BaseStorage` 是唯一对外接口，内部自动管理各 Indexer 的初始化、数据分发和查询串联。
 
-### HarmonyOS 说明
+### 平台选型与 HarmonyOS
 
-在 `process.platform === 'openharmony'` 时，平台 bridge 确认 ArkData 可用且
-`Ping.storeSessionProtocol === 1` 后，Base、Vector 和 Chunk 工厂使用 ArkData。
-旧 HAP 未提供此协议时，平台不会启用 ArkData，工厂使用 WASM：
+公共存储层按 OpenDesk 进程的平台、架构和索引用途选择数据库。选型涵盖基础、全文、标签、文件名向量和正文向量五类库，以及 BM25 分词器。[各平台的数据库选型](./STORAGE_ARCHITECTURE.md#51-各平台的数据库选型)
 
-- `BaseIndexDBWasm` / `TagIndexDBWasm`
-- `VectorIndexDBWasm` / `ChunkIndexDBWasm`（SQLite BLOB 真源 + `hnsw` ANN 缓存）
+鸿蒙的基础、全文、文件名向量和正文向量使用 ArkData。启动探测只记录 bridge 可用性，正式开库仍尝试使用 ArkData。鸿蒙 BM25 只支持可写实例。公共 storage 调用方显式启用标签索引时，鸿蒙会报告暂不支持。filemgr 当前未启用标签索引。
 
-旧的 `*-hm.ts` native addon 实现已被 WASM 路径完全替代，工厂函数不再引用它们。其它索引器文件保留仅供参考；BM25 HM 文件已删除。
+旧的 `*-hm.ts` native addon 实现保留供参考，各工厂已停用这些实现。
 
-HarmonyOS / WASM 路径的当前约定：
+WASM 索引与鸿蒙 BM25 的实现约定：
 
 - `VectorIndexDBWasm` / `ChunkIndexDBWasm` 使用 SQLite 作为真源，`hnsw` 仅作为可重建缓存
 - 元数据使用 `hnsw_metadata` 表保存脏标记与快照状态
@@ -135,7 +132,7 @@ ArkData 临时 probe/raw drop 的释放失败由 storage 保留，后续同库�
 
 BM25 close 等待已接纳操作、探测及全部 statement/连接释放。失败资源仍归该 holder，必须保留引用并显式重试 close；成功后 BaseStorage 不再接受操作。初始化失败且清理成功时，尚未调用 close 的同一 holder 可重新 initialize。
 
-BM25 使用独立 `bm25-index.db` / `bm25-index.wasm.db`，实际选择由平台和 native 依赖决定，不按文件是否存在选择。Jieba 与 DB 独立回退。规则版本 `PRAGMA user_version=1`；只允许在缺失或安全空库建表，不迁移旧格式、不自动重建。每次数据操作重新校验版本。
+BM25 的 SQLite 实现分别使用 `bm25-index.db` 和 `bm25-index.wasm.db`。数据库和分词器按平台选定。原生 SQLite 或原生 Jieba 加载失败时，调用方收到初始化错误。SQLite 规则版本为 `PRAGMA user_version=1`，仅在缺失或安全空库时建表，每次数据操作重新校验版本，不自动迁移或重建旧格式。[各平台的数据库选型](./STORAGE_ARCHITECTURE.md#51-各平台的数据库选型)
 
 所有 BM25 bindings 只接受 `access`：显式值必须一致，省略/undefined 继承，其后默认 readwrite。readonly 严格打开已有兼容库，禁止增删改/clear/drop，允许 TEMP 范围查询。
 
@@ -143,9 +140,7 @@ readonly holder 初始化遇主库缺失时错误码为 `bm25_missing`，安全�
 
 `await storage.probeIndexers(['BM25Indexer'])` 无需加载分词器。已装配时，可能返回 `exists`（含 `backend`、`indexVersion`、`compatibility`）、`missing`、`uninitialized`、`incompatible`、`open_failed` 或 `unsupported`。鸿蒙上的 BM25 探测返回 `unsupported`，不会打开或创建库。未装配 BM25 时返回 `missing`。探测不会隐式初始化，随后初始化仍可能失败。清理失败由原 holder 重试关闭，重建和业务状态同步由调用方决定。
 
-初始化成功后可调用 `getSemanticBackends()` 获取 vector、chunk 的**实际**后端，
-包括各工厂独立发生的 native → WASM 降级。storage 只报告事实；模型、索引兼容性、
-业务 generation 和重置策略由使用者负责，不属于通用数据库规则。
+初始化成功后可调用 `getSemanticBackends()` 获取 vector、chunk 的实际后端。模型、索引兼容性和业务 generation 由调用方管理。使用 filemgr 的删库接口前，应关闭相关连接，并按重置类型传入涉及的库。Windows arm64 的 WASM 锁会阻止重置。桌面自动恢复也会等待旧 WASM 锁释放，同时保留基础扫描。[重置规则](./STORAGE_ARCHITECTURE.md#52-选库打开与旧库迁移)
 
 ```typescript
 await storage.close(); // 失败会抛出异常，此时仍需保留 storage 以重试关闭

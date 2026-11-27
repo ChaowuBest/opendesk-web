@@ -21,7 +21,7 @@ import type { ChunkIndexRecord } from '../chunk-indexer.js';
 import {
     getSqliteVecExtensionPath,
     loadSqliteVec,
-    preferredSemanticBackend,
+    selectStorageBackend,
     type RetainStorageInitializationCleanup
 } from '../platform.js';
 import { toWasmDbPath } from '../wasm-path.js';
@@ -206,7 +206,7 @@ export async function inspectMigration(
     retainCleanup?: RetainStorageInitializationCleanup,
     configMatches = true
 ): Promise<Inspection> {
-    if (preferredSemanticBackend() !== 'lancedb')
+    if (migrationTargets.some((target) => selectStorageBackend(target) !== 'lancedb'))
         return { kind: 'not_applicable' };
     const paths = migrationTargets.map((target) => sourcePath(directory, target));
     const artifacts = migrationTargets.flatMap((target) => existingIndexArtifacts(directory, target));
@@ -240,6 +240,17 @@ export async function inspectMigration(
 function availableBytes(directory: string) {
     const info = fs.statfsSync(directory);
     return info.bavail * info.bsize;
+}
+
+function clearMigrationTargets(directory: string) {
+    for (const target of migrationTargets) {
+        fs.rmSync(lanceDirOf(sourcePath(directory, target)), { recursive: true, force: true });
+    }
+}
+
+export function discardNativeMigration(directory: string) {
+    clearMigrationTargets(directory);
+    for (const target of migrationTargets) cleanNativeSource(directory, target);
 }
 
 async function schemaMatches(table: Table, target: MigrationTarget, dim: number) {
@@ -355,15 +366,14 @@ export async function copyNativeVectors(
     dim: number,
     counts: Counts,
     progress: (done: number, total: number) => void,
-    batchSize = 1000,
+    batchSize = 500,
     retainCleanup?: RetainStorageInitializationCleanup
 ) {
     if (!Number.isSafeInteger(batchSize) || batchSize < 1) throw new RangeError('Invalid migration batch size');
     const files = migrationTargets.map((target) => sourcePath(directory, target));
-    const clearTargets = () => files.forEach((file) => fs.rmSync(lanceDirOf(file), { recursive: true, force: true }));
-    clearTargets();
+    clearMigrationTargets(directory);
     const sourceBytes = files.reduce((n, file) => n + (stat(file)?.size ?? 0) + (stat(file + '-wal')?.size ?? 0), 0);
-    const required = WRITE_FLOOR_BYTES + 2 * sourceBytes;
+    const required = WRITE_FLOOR_BYTES + Math.ceil(1.2 * sourceBytes);
     const available = availableBytes(directory);
     if ((counts.vector || counts.chunk) && available < required) throw new MigrationSpaceError(required, available);
     let done = 0;
@@ -397,7 +407,7 @@ export async function copyNativeVectors(
     } catch (error) {
         if ((error as Error)?.name !== 'DiskFullError' && (error as NodeJS.ErrnoException)?.code !== 'ENOSPC')
             throw error;
-        clearTargets();
+        clearMigrationTargets(directory);
         throw new MigrationSpaceError(required, availableBytes(directory));
     }
 }

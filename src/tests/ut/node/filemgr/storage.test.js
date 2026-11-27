@@ -72,7 +72,7 @@ assert.deepEqual(
 import { BaseStorage } from '../../../../main/services/storage/abstract-storage.js';
 import { BM25Indexer } from '../../../../main/services/storage/bm25-indexer.js';
 import {
-    preferredSemanticBackend,
+    selectStorageBackend,
     recordStorageInitializationFailure
 } from '../../../../main/services/storage/platform.js';
 import {
@@ -2508,8 +2508,8 @@ async function testSyncEmbeddingModeClearsProbeErrorAfterSuccessfulProbe() {
             vec_dim: 3,
             embedding_model: 'BAAI/bge-m3',
             chunk_level: 'structured',
-            vector_backend: preferredSemanticBackend(),
-            chunk_backend: preferredSemanticBackend()
+            vector_backend: selectStorageBackend('vector'),
+            chunk_backend: selectStorageBackend('chunk')
         });
         await fss.retrieval._setProbeError('embedding_config_error');
 
@@ -2704,7 +2704,7 @@ async function testSyncEmbeddingModeUsesCanonicalResetReasons() {
     const fss = new FSStorage(dir);
     try {
         // 当前环境下原生档的预期语义后端（LanceDB 原生包可用则 lancedb，否则 sqlite 链路）
-        const backend = preferredSemanticBackend();
+        const backend = selectStorageBackend('vector');
         // 旧版本的状态文件没有 vector_backend，隐含 sqlite 原生后端（鸿蒙 / win-arm64 为 wasm）
         const legacyBackend =
             process.platform === 'openharmony' || (process.platform === 'win32' && process.arch === 'arm64')

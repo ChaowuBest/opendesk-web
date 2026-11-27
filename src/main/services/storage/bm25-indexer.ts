@@ -29,6 +29,7 @@ import {
 import type { BM25RecordHit } from './bm25-scoring.js';
 import {
     getStorageInitializationFailure,
+    selectStorageBackend,
     recordStorageInitializationFailure,
     recordStorageCleanupFailure,
     type RetainStorageInitializationCleanup,
@@ -181,7 +182,7 @@ export class BM25Indexer extends Indexer {
         }
         if (this.initializationPromise) return this.initializationPromise;
         const pending = this.track(async () => {
-            if ((this.dependencies.platform ?? process.platform) === 'openharmony' && this.access === 'readonly')
+            if (selectStorageBackend('bm25', this.dependencies) === 'arkdata' && this.access === 'readonly')
                 throw Object.assign(new Error('BM25 readonly search is unsupported'), {
                     code: 'bm25_access_mode_unsupported',
                     details: { backend: 'arkdata', outcome: 'not_executed' }

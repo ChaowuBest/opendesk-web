@@ -42,6 +42,7 @@
 
 import { retryArkdataStoreReleases } from './arkdata-bridge.js';
 import type {
+    MaintenanceMode,
     MaintenanceStatus,
     MaintenanceStatusDetails,
     MaintenanceStatusOptions,
@@ -650,7 +651,7 @@ export class BaseStorage {
         }
     }
 
-    /** Actual opened backends, including independent factory fallbacks.
+    /** Actual opened backends for each semantic index.
      * Callers own cache/index compatibility decisions; storage owns selection.
      */
     getSemanticBackends(): { vector: IVectorIndexDB['backend'] | null; chunk: IChunkIndexDB['backend'] | null } {
@@ -1204,8 +1205,8 @@ export class BaseStorage {
         return this.maintenanceIndexer(target).getMaintenanceStatus(opts);
     }
 
-    triggerMaintenance(target: 'vector' | 'chunk') {
-        return this.maintenanceIndexer(target).triggerMaintenance();
+    triggerMaintenance(target: 'vector' | 'chunk', mode?: MaintenanceMode) {
+        return this.maintenanceIndexer(target).triggerMaintenance(mode);
     }
 
     async getSemanticWriteState(): Promise<SemanticWriteState> {

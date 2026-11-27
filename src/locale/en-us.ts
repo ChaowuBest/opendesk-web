@@ -228,6 +228,7 @@ export const enUs: Record<string, string> = {
     'renderer.browser.task.print': 'Print…',
     'renderer.browser.task.devtools': 'Developer tools',
     'renderer.browser.task.snapshot': 'Export snapshot',
+    'storage.tag.harmony_unsupported': 'Tag indexes are currently unsupported on HarmonyOS.',
     'credentials.oldPassword': 'Old password',
     'credentials.clear': 'Clear passwords',
     'credentials.clearConfirm':
@@ -1197,19 +1198,22 @@ export const enUs: Record<string, string> = {
         'Not enough free space to keep search fast. Free up about ${gb} GB to restore it.',
     'filemgr.alert.finishing_maintenance': 'Finishing index maintenance',
     'filemgr.rebuild.index_recovery': 'Index recovery',
-    'filemgr.alert.semantic_storage_unavailable': 'Semantic indexing is temporarily unavailable. Filename search is available.',
-    'filemgr.alert.index_recovery_lock': 'The old index is locked. Close all OpenDesk and CLI processes using this data directory. Once they have exited, rename the lock directory ${path}, restart and refresh.',
-    'filemgr.alert.index_recovery_wait': 'Index files are temporarily unavailable. Recovery will retry on the next scan.',
-    'filemgr.alert.upgrade_copying':
-        'Search will resume after the upgrade. Keep OpenDesk open. Exiting restarts the upgrade on the next launch.',
-    'filemgr.alert.upgrade_retry': 'Index upgrade failed. Retry the upgrade.',
+    'filemgr.alert.semantic_storage_unavailable':
+        'Semantic indexing is temporarily unavailable. Filename search is available.',
+    'filemgr.alert.index_recovery_lock':
+        'The old index is locked. Close all OpenDesk and CLI processes using this data directory. Once they have exited, rename the lock directory ${path}, restart and refresh.',
+    'filemgr.alert.index_recovery_wait':
+        'Index files are temporarily unavailable. Recovery will retry on the next scan.',
+    'filemgr.alert.upgrade_copying': 'Keep OpenDesk open until the upgrade finishes.',
+    'filemgr.alert.upgrade_retry':
+        'Index upgrade failed. Retry the upgrade or rebuild the semantic index from your files.',
     'filemgr.alert.upgrade_space':
         'The upgrade needs about ${required} GB. There is ${available} GB available. Free up about ${gb} GB and retry.',
     'filemgr.alert.upgrade_rebuild':
         'Existing search data cannot be upgraded. Select Rebuild index in the file manager.',
     'filemgr.upgrade.status.copying': 'Upgrading index',
     'filemgr.upgrade.status.space': 'Upgrade paused due to low disk space',
-    'filemgr.upgrade.status.retry': 'Upgrade failed. Try again',
+    'filemgr.upgrade.status.retry': 'Index upgrade failed',
     'filemgr.upgrade.status.rebuild': 'Rebuild from original files',
     'filemgr.alert.upgrade_rebuild_source':
         'A scan directory is unavailable. Restore access to the directory and rebuild the index.',
@@ -1218,7 +1222,12 @@ export const enUs: Record<string, string> = {
     'filemgr.alert.upgrade_rebuild_model':
         'The embedding model is unavailable. Restore the model and rebuild the index.',
     'filemgr.upgrade.retry': 'Retry upgrade',
-    'filemgr.upgrade.rebuild': 'Rebuild index',
+    'filemgr.upgrade.rebuild': 'Rebuild semantic index',
+    'filemgr.upgrade.recoveryHint': 'Retry the upgrade or rebuild the semantic index from your files.',
+    'filemgr.upgrade.rebuildDialog.title': 'Rebuild semantic index?',
+    'filemgr.upgrade.rebuildDialog.message':
+        'OpenDesk will clear the old smart search data. Your files and folder settings will be kept. Smart search results will gradually return.',
+    'filemgr.upgrade.rebuildDialog.cancel': 'Cancel',
     'filemgr.upgrade.search': 'Search will resume after the index upgrade. Check progress in the file manager.',
     'filemgr.alert.worker_init_failed': 'FileMgr failed to start: ${reason}',
 

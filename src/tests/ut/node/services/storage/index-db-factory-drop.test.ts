@@ -14,6 +14,7 @@ import {
 import { toWasmDbPath } from '../../../../../main/services/storage/wasm-path.js';
 import { createBaseIndexDB, dropBaseIndexStore } from '../../../../../main/services/storage/base-index-db-factory.js';
 import { BaseIndexDBWasm } from '../../../../../main/services/storage/base-index-db-wasm.js';
+import { dropBM25IndexStore } from '../../../../../main/services/storage/bm25-index-db-factory.js';
 import { setArkdataDatabaseKit } from '../../../../../main/services/storage/arkdata-bridge.js';
 
 function tmpDir(name: string): string {
@@ -41,19 +42,22 @@ async function testDropChunkIndexStoreCleansUpBothNativeAndWasmFiles(): Promise<
         await wasmDb.insertMany([
             { chunk_pk: 'pk1', item_id: 'item1', chunk_id: 'c1', chunk_text: 'hello', repr: randVec(4) }
         ]);
-        wasmDb.close();
+        await wasmDb.close();
 
         const db = await createChunkIndexDB(dbPath, 4);
-        db.close();
+        await db.close();
 
         const wasmPath = toWasmDbPath(dbPath);
         assert.ok(fs.existsSync(wasmPath), 'precondition: wasm leftover file should exist before drop');
+        const pendingSnapshot = `${wasmPath}.hnsw.json.tmp`;
+        fs.writeFileSync(pendingSnapshot, 'interrupted snapshot');
 
         await dropChunkIndexStore(dbPath);
 
         assert.ok(!fs.existsSync(dbPath), 'native dbPath should be cleaned up');
         assert.ok(!fs.existsSync(wasmPath), 'wasm dbPath should also be cleaned up');
         assert.ok(!fs.existsSync(`${wasmPath}.hnsw.json`), 'wasm snapshot file should also be cleaned up');
+        assert.ok(!fs.existsSync(pendingSnapshot), 'interrupted wasm snapshot should be cleaned up');
     } finally {
         cleanup(dir);
     }
@@ -67,19 +71,22 @@ async function testDropVectorIndexStoreCleansUpBothNativeAndWasmFiles(): Promise
         const { VectorIndexDBWasm } = await import('../../../../../main/services/storage/vector-index-db-wasm.js');
         const wasmDb = new VectorIndexDBWasm(dbPath, 4);
         await wasmDb.insertMany([{ vector_id: 'v1', item_id: 'item1', item_type: 'filename', repr: randVec(4) }]);
-        wasmDb.close();
+        await wasmDb.close();
 
         const db = await createVectorIndexDB(dbPath, 4);
-        db.close();
+        await db.close();
 
         const wasmPath = toWasmDbPath(dbPath);
         assert.ok(fs.existsSync(wasmPath), 'precondition: wasm leftover file should exist before drop');
+        const pendingSnapshot = `${wasmPath}.hnsw.json.tmp`;
+        fs.writeFileSync(pendingSnapshot, 'interrupted snapshot');
 
         await dropVectorIndexStore(dbPath);
 
         assert.ok(!fs.existsSync(dbPath), 'native dbPath should be cleaned up');
         assert.ok(!fs.existsSync(wasmPath), 'wasm dbPath should also be cleaned up');
         assert.ok(!fs.existsSync(`${wasmPath}.hnsw.json`), 'wasm snapshot file should also be cleaned up');
+        assert.ok(!fs.existsSync(pendingSnapshot), 'interrupted wasm snapshot should be cleaned up');
     } finally {
         cleanup(dir);
     }
@@ -102,11 +109,14 @@ async function testDropStoresWithoutWasmLeftoversDoesNotCreateWasmFiles(): Promi
     console.log('  ✅ testDropStoresWithoutWasmLeftoversDoesNotCreateWasmFiles');
 }
 
-async function testSingleStoreWasmLocksProtectBothBackendVariants(): Promise<void> {
+async function testActiveWasmLocksProtectBothBackendVariants(): Promise<void> {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const arch = Object.getOwnPropertyDescriptor(process, 'arch')!;
     const failures: unknown[] = [];
     const stores = [
         ['vector', dropVectorIndexStore],
         ['chunk', dropChunkIndexStore],
+        ['bm25', dropBM25IndexStore],
         ['base', dropBaseIndexStore]
     ] as const;
     for (const [name, drop] of stores) {
@@ -124,6 +134,8 @@ async function testSingleStoreWasmLocksProtectBothBackendVariants(): Promise<voi
                 removed.push(String(args[0]));
                 return remove(...args);
             });
+            Object.defineProperty(process, 'platform', { value: 'win32' });
+            Object.defineProperty(process, 'arch', { value: 'arm64' });
             try {
                 let received: any;
                 try {
@@ -141,6 +153,8 @@ async function testSingleStoreWasmLocksProtectBothBackendVariants(): Promise<voi
                 failures.push(error);
                 console.error(`CASE ${name} locked, WASM main=${present}: FAIL`, error);
             } finally {
+                Object.defineProperty(process, 'platform', platform);
+                Object.defineProperty(process, 'arch', arch);
                 mock.restoreAll();
                 cleanup(dir);
             }
@@ -185,9 +199,8 @@ async function testBaseRawDropCleansBothVariantsWithoutReopening(): Promise<void
     console.log('  ✅ testBaseRawDropCleansBothVariantsWithoutReopening');
 }
 
-async function testArkDataFactoriesRespectSingleStoreWasmLocks(): Promise<void> {
+async function testArkDataFactoriesRemoveRetiredWasmFilesAndLocks(): Promise<void> {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-    const available = process.env.ARKDATA_AVAILABLE;
     const deleted: string[] = [];
     const previousKit = setArkdataDatabaseKit({
         deleteStore: async (id: string) => {
@@ -195,28 +208,33 @@ async function testArkDataFactoriesRespectSingleStoreWasmLocks(): Promise<void> 
         }
     } as any);
     Object.defineProperty(process, 'platform', { value: 'openharmony' });
-    process.env.ARKDATA_AVAILABLE = '1';
+    const stores = [
+        ['vector', dropVectorIndexStore],
+        ['chunk', dropChunkIndexStore],
+        ['bm25', dropBM25IndexStore],
+        ['base', dropBaseIndexStore]
+    ] as const;
     let failures = 0;
     try {
-        for (const [name, drop] of [
-            ['vector', dropVectorIndexStore],
-            ['chunk', dropChunkIndexStore],
-            ['base', dropBaseIndexStore]
-        ] as const) {
+        for (const [name, drop] of stores) {
             for (const present of [true, false]) {
                 const directory = tmpDir(`arkdata-${name}-${present}`);
                 const file = path.join(directory, `${name}-index.db`);
                 const wasm = toWasmDbPath(file);
                 fs.writeFileSync(file, 'isolated native product');
                 if (present) fs.writeFileSync(wasm, 'isolated WASM product');
+                const sidecars = ['-wal', '-shm', '-journal'];
+                if (name === 'vector' || name === 'chunk') sidecars.push('.hnsw.json', '.hnsw.json.tmp');
+                for (const suffix of sidecars) fs.writeFileSync(wasm + suffix, 'historical WASM sidecar');
                 fs.mkdirSync(wasm + '.lock');
                 try {
                     const before = deleted.length;
-                    await assert.rejects(drop(file), { code: 'EBUSY' });
-                    assert.equal(deleted.length, before, 'No SDK delete may precede the lock preflight');
+                    await drop(file);
+                    assert.equal(deleted.length, before + 1, 'the selected ArkData store is deleted');
                     assert.equal(fs.readFileSync(file, 'utf8'), 'isolated native product');
-                    assert.equal(fs.existsSync(wasm), present);
-                    assert.equal(fs.existsSync(wasm + '.lock'), true);
+                    assert.ok(!fs.existsSync(wasm));
+                    assert.ok(!fs.existsSync(wasm + '.lock'));
+                    for (const suffix of sidecars) assert.ok(!fs.existsSync(wasm + suffix));
                     console.log(`CASE ArkData ${name} locked, WASM main=${present}: PASS`);
                 } catch (error) {
                     failures++;
@@ -228,12 +246,11 @@ async function testArkDataFactoriesRespectSingleStoreWasmLocks(): Promise<void> 
         }
     } finally {
         Object.defineProperty(process, 'platform', platform);
-        if (available === undefined) delete process.env.ARKDATA_AVAILABLE;
-        else process.env.ARKDATA_AVAILABLE = available;
         setArkdataDatabaseKit(previousKit);
     }
+    const cases = stores.length * 2;
     console.log(
-        `WF1_ARKDATA_LOCK_CASE_COUNTS ${JSON.stringify({ tests: 6, passed: 6 - failures, failed: failures, skipped: 0 })}`
+        `WF1_ARKDATA_LOCK_CASE_COUNTS ${JSON.stringify({ tests: cases, passed: cases - failures, failed: failures, skipped: 0 })}`
     );
     assert.equal(failures, 0);
 }
@@ -244,9 +261,9 @@ async function main(): Promise<void> {
         testDropChunkIndexStoreCleansUpBothNativeAndWasmFiles,
         testDropVectorIndexStoreCleansUpBothNativeAndWasmFiles,
         testDropStoresWithoutWasmLeftoversDoesNotCreateWasmFiles,
-        testSingleStoreWasmLocksProtectBothBackendVariants,
+        testActiveWasmLocksProtectBothBackendVariants,
         testBaseRawDropCleansBothVariantsWithoutReopening,
-        testArkDataFactoriesRespectSingleStoreWasmLocks
+        testArkDataFactoriesRemoveRetiredWasmFilesAndLocks
     ];
     let passed = 0,
         failed = 0;

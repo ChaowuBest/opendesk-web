@@ -17,7 +17,7 @@ import { HnswAdapter, HnswPoint } from './hnsw-adapter.js';
 import { DimMismatchError, SemanticWriteAvailability, SimilarityMetric } from './abstract-storage.js';
 import type { BaseIndexStoreProbeResult } from './base-indexer.js';
 import type { IVectorIndexDB, VectorIndexRecord, VectorSearchOptions, VectorSearchResult } from './vector-indexer.js';
-import { removeSqliteStoreFiles } from './drop-utils.js';
+import { removeWasmHnswStoreFiles } from './drop-utils.js';
 import { HNSW_SAFE_TOTAL_BUDGET, shouldSkipLoadSnapshot } from './hnsw-snapshot-guard.js';
 import { toWasmDbPath } from './wasm-path.js';
 import {
@@ -59,8 +59,7 @@ export function probeVectorIndexStoreWasm(dbPath: string): BaseIndexStoreProbeRe
 }
 
 export async function dropVectorIndexStoreWasm(dbPath: string): Promise<void> {
-    const wasmDbPath = toWasmDbPath(dbPath);
-    removeSqliteStoreFiles(wasmDbPath, [`${wasmDbPath}.hnsw.json`]);
+    removeWasmHnswStoreFiles(dbPath);
 }
 
 type VectorRow = {
@@ -264,8 +263,7 @@ export class VectorIndexDBWasm implements IVectorIndexDB {
 
     private getState(key: string): string | null {
         const row = this.db.get(`SELECT value FROM ${this.hnswMetadataTableName} WHERE key = ?`, [key]) as
-            | { value?: string }
-            | undefined;
+            { value?: string } | undefined;
         return row?.value ?? null;
     }
 
@@ -311,8 +309,7 @@ export class VectorIndexDBWasm implements IVectorIndexDB {
 
     private getStoredDimSync(): number | null {
         const row = this.db.get(`SELECT repr FROM ${this.tableName} WHERE active = 1 LIMIT 1`) as
-            | { repr?: Uint8Array }
-            | undefined;
+            { repr?: Uint8Array } | undefined;
         if (!row?.repr) return null;
         return Math.floor(Buffer.from(row.repr).byteLength / Float32Array.BYTES_PER_ELEMENT);
     }
@@ -796,7 +793,7 @@ export class VectorIndexDBWasm implements IVectorIndexDB {
 
     async dropStorage(): Promise<void> {
         this.close();
-        removeSqliteStoreFiles(this.dbPath, [this.snapshotPath]);
+        await dropVectorIndexStoreWasm(this.dbPath);
     }
 
     getDimension(): number {

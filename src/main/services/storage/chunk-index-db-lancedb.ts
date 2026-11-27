@@ -60,6 +60,7 @@ import {
     retryOnStaleRead,
     verifyLanceTable,
     type LanceStoreVerification,
+    type MaintenanceMode,
     type MaintenanceResult,
     type MaintenanceStatus,
     type MaintenanceStatusDetails,
@@ -515,9 +516,9 @@ export class ChunkIndexDBLancedb implements IChunkIndexDB {
 
     // ─── 维护接口（转发共享核心；与标题表同盘互斥、错误码语义一致） ───
 
-    async triggerMaintenance(): Promise<MaintenanceResult> {
+    async triggerMaintenance(mode?: MaintenanceMode): Promise<MaintenanceResult> {
         await this.ensureReady();
-        return this.core.triggerMaintenance();
+        return this.core.triggerMaintenance(mode);
     }
 
     getMaintenanceStatus(opts?: { only?: undefined }): Promise<MaintenanceStatus>;

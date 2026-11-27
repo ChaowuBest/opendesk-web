@@ -65,6 +65,7 @@ import {
     retryOnStaleRead,
     verifyLanceTable,
     type LanceStoreVerification,
+    type MaintenanceMode,
     type MaintenanceResult,
     type MaintenanceStatus,
     type MaintenanceStatusDetails,
@@ -638,9 +639,9 @@ export class VectorIndexDBLancedb implements IVectorIndexDB {
 
     // ─── 维护接口（转发共享核心；触发权归上层） ───
 
-    async triggerMaintenance(): Promise<MaintenanceResult> {
+    async triggerMaintenance(mode?: MaintenanceMode): Promise<MaintenanceResult> {
         await this.ensureReady();
-        return this.core.triggerMaintenance();
+        return this.core.triggerMaintenance(mode);
     }
 
     getMaintenanceStatus(opts?: { only?: undefined }): Promise<MaintenanceStatus>;

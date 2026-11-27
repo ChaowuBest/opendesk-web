@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from '@jest/globals';
+import { describe, expect, test } from '@jest/globals';
 import os from 'os';
 import path from 'path';
 import fs from 'fs';
@@ -23,20 +23,8 @@ import {
     pathDescendantOrSelfSqlValues
 } from '../../../../main/services/storage/path-scope.js';
 import { toArkDataDbPath } from '../../../../main/services/storage/arkdata-path.js';
-import { createWithNativeSqliteFallback } from '../../../../main/services/storage/platform.js';
 import { toWasmDbPath } from '../../../../main/services/storage/wasm-path.js';
 import type { DatabaseKit } from '../../../../platforms/bridges/common.js';
-
-// 本文件里通过工厂创建的数据库用例检查的是通用 SQLite/WASM 链路。桌面端会在
-// 进程环境里导出 ARKDATA_AVAILABLE=1；本机平台（openharmony）下工厂会因此选择
-// ArkData 后端，但单测没有设备侧 DatabaseKit，所以这里临时关闭该开关，让工厂
-// 走平台默认的 WASM/原生后端；显式构造 ArkData 后端的用例不受影响。
-const originalArkDataAvailable = process.env.ARKDATA_AVAILABLE;
-delete process.env.ARKDATA_AVAILABLE;
-afterAll(() => {
-    if (originalArkDataAvailable === undefined) delete process.env.ARKDATA_AVAILABLE;
-    else process.env.ARKDATA_AVAILABLE = originalArkDataAvailable;
-});
 
 function sortRowsForSql(rows: Record<string, any>[], sql: string): Record<string, any>[] {
     const sorted = rows.map((row) => ({ ...row }));
@@ -1212,54 +1200,41 @@ describe('storage backends', () => {
         });
     });
 
-    test('native sqlite fallback uses WASM for a missing binding', async () => {
-        const calls: string[] = [];
-        const result = await createWithNativeSqliteFallback(
-            async () => {
-                calls.push('native');
-                const error = new Error('Could not locate the bindings file. Tried: better_sqlite3.node');
-                (error as Error & { code?: string }).code = 'MODULE_NOT_FOUND';
-                throw error;
-            },
-            async () => {
-                calls.push('wasm');
-                return 'wasm-db';
-            },
-            { forceWasm: false }
-        );
-
-        expect(result).toBe('wasm-db');
-        expect(calls).toEqual(['native', 'wasm']);
-    });
-
-    test('native sqlite fallback rethrows unrelated errors', async () => {
-        await expect(
-            createWithNativeSqliteFallback(
-                async () => {
-                    throw new Error('SQLITE_CORRUPT: database disk image is malformed');
-                },
-                async () => 'wasm-db',
-                { forceWasm: false }
-            )
-        ).rejects.toThrow(/SQLITE_CORRUPT/);
-    });
-
-    test('native sqlite fallback respects the forced WASM platform', async () => {
-        const calls: string[] = [];
-        const result = await createWithNativeSqliteFallback(
-            async () => {
-                calls.push('native');
-                return 'native-db';
-            },
-            async () => {
-                calls.push('wasm');
-                return 'wasm-db';
-            },
-            { forceWasm: true }
-        );
-
-        expect(result).toBe('wasm-db');
-        expect(calls).toEqual(['wasm']);
+    test('base factory opens only the selected backend', async () => {
+        const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'base-index-platform-'));
+        const dbPath = path.join(directory, 'base-index.db');
+        const schema: ColumnSchema = {
+            columns: { item_id: { type: 'TEXT' }, item_type: { type: 'TEXT' } },
+            needIndexers: {}
+        };
+        const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+        const arch = Object.getOwnPropertyDescriptor(process, 'arch')!;
+        try {
+            Object.defineProperty(process, 'platform', { value: 'win32' });
+            Object.defineProperty(process, 'arch', { value: 'arm64' });
+            expect(await probeBaseIndexStore(dbPath)).toBe('missing');
+            const wasm = await createBaseIndexDB(dbPath, schema);
+            try {
+                expect(wasm).toBeInstanceOf(BaseIndexDBWasm);
+                expect(await probeBaseIndexStore(dbPath)).toBe('exists');
+                expect(fs.existsSync(dbPath)).toBe(false);
+            } finally {
+                await wasm.close();
+            }
+            Object.defineProperty(process, 'arch', { value: 'x64' });
+            expect(await probeBaseIndexStore(dbPath)).toBe('missing');
+            const native = await createBaseIndexDB(dbPath, schema);
+            try {
+                expect(native.constructor.name).toBe('BaseIndexDB');
+                expect(await probeBaseIndexStore(dbPath)).toBe('exists');
+            } finally {
+                await native.close();
+            }
+        } finally {
+            Object.defineProperty(process, 'platform', platform);
+            Object.defineProperty(process, 'arch', arch);
+            fs.rmSync(directory, { recursive: true, force: true });
+        }
     });
 
     test('dropIndexers deletes owned files and sidecars', async () => {

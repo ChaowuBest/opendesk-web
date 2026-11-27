@@ -26,7 +26,8 @@ import {
     type BM25DriverBackend
 } from './bm25-stats-store.js';
 import {
-    createWithNativeSqliteFallback,
+    selectStorageBackend,
+    type StoragePlatform,
     recordStorageInitializationFailure,
     recordStorageCleanupFailure,
     getStorageInitializationFailure,
@@ -34,7 +35,7 @@ import {
     type RetainStorageInitializationCleanup,
     type StorageInitializationFailure
 } from './platform.js';
-import { assertWasmStoresUnlocked, removeSqliteStoreFiles } from './drop-utils.js';
+import { assertStoreDropUnlocked, removeSqliteStoreFiles, removeWasmStoreFiles } from './drop-utils.js';
 import { toWasmDbPath } from './wasm-path.js';
 
 export type BM25StoreProbeResult =
@@ -45,10 +46,8 @@ export type BM25StoreProbeResult =
     | { status: 'incompatible'; reason: string; expectedVersion?: number; actualVersion?: unknown }
     | { status: 'open_failed'; failure: Readonly<StorageInitializationFailure> };
 
-export interface BM25DBDependencies {
-    platform?: string;
+export interface BM25DBDependencies extends StoragePlatform {
     kit?: DatabaseKit;
-    forceWasm?: boolean;
     nativeLoader?: BM25NativeLoader;
     wasmLoader?: BM25WasmLoader;
     wrapDriver?: (driver: BM25Driver) => BM25Driver;
@@ -69,7 +68,8 @@ export async function createBM25IndexDB(
     retain: RetainStorageInitializationCleanup,
     dependencies: BM25DBDependencies = {}
 ): Promise<BM25IndexBackend> {
-    if ((dependencies.platform ?? process.platform) === 'openharmony') {
+    const selected = selectStorageBackend('bm25', dependencies);
+    if (selected === 'arkdata') {
         if (access === 'readonly')
             throw Object.assign(new Error('BM25 readonly search is unsupported'), {
                 code: 'bm25_access_mode_unsupported',
@@ -125,11 +125,7 @@ export async function createBM25IndexDB(
             throw error;
         }
     };
-    return createWithNativeSqliteFallback(
-        () => open('native'),
-        () => open('wasm'),
-        dependencies
-    );
+    return open(selected);
 }
 
 export async function probeBM25IndexStore(
@@ -138,8 +134,8 @@ export async function probeBM25IndexStore(
     dependencies: BM25DBDependencies = {}
 ): Promise<BM25StoreProbeResult> {
     // A scan-lock contender must leave the writer's store untouched. Ordinary ArkData open may create it.
-    if ((dependencies.platform ?? process.platform) === 'openharmony')
-        return { status: 'unsupported', backend: 'arkdata' };
+    const selected = selectStorageBackend('bm25', dependencies);
+    if (selected === 'arkdata') return { status: 'unsupported', backend: 'arkdata' };
     const probe = async (backend: BM25DriverBackend): Promise<BM25StoreProbeResult> => {
         const physicalPath = backend === 'native' ? dbPath : toWasmDbPath(dbPath);
         let store: BM25StatsStore | undefined;
@@ -197,11 +193,7 @@ export async function probeBM25IndexStore(
         }
     };
     try {
-        return await createWithNativeSqliteFallback(
-            () => probe('native'),
-            () => probe('wasm'),
-            dependencies
-        );
+        return await probe(selected);
     } catch (error) {
         return {
             status: 'open_failed',
@@ -215,10 +207,12 @@ export async function probeBM25IndexStore(
     }
 }
 export async function dropBM25IndexStore(dbPath: string, dependencies: BM25DBDependencies = {}): Promise<void> {
-    if ((dependencies.platform ?? process.platform) === 'openharmony') {
+    const selected = selectStorageBackend('bm25', dependencies);
+    assertStoreDropUnlocked(dbPath, selected);
+    if (selected === 'arkdata') {
         await new BM25IndexDBArkdata(dbPath, dependencies.kit).dropStorage();
-        return;
+    } else if (dbPath !== toWasmDbPath(dbPath)) {
+        removeSqliteStoreFiles(dbPath, [`${dbPath}-journal`]);
     }
-    assertWasmStoresUnlocked([dbPath]);
-    for (const file of new Set([dbPath, toWasmDbPath(dbPath)])) removeSqliteStoreFiles(file, [`${file}-journal`]);
+    removeWasmStoreFiles(dbPath, selected);
 }

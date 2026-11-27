@@ -17,6 +17,8 @@ import { Setting } from '../../../../main/utils/setting.js';
 import { createSources } from '../../../../main/applications/filemgr/renderer/sources.js';
 import { __resetForTesting, setEntries, setSnapshot } from '../../../../main/applications/filemgr/renderer/state.js';
 
+import { BaseStorage } from '../../../../main/services/storage/abstract-storage.js';
+import { selectStorageBackend } from '../../../../main/services/storage/platform.js';
 import { setArkdataDatabaseKit } from '../../../../main/services/storage/arkdata-bridge.js';
 import { arkDataFixture, registryWorkers } from '../services/storage/fixtures/arkdata-fixture.js';
 
@@ -30,17 +32,14 @@ async function platform(value: string, run: () => Promise<void>) {
     }
 }
 
-async function harmonyFixture(t: any, availability: string | undefined, run: (f: any) => Promise<void>) {
+async function harmonyFixture(t: any, run: (f: any) => Promise<void>) {
     // Load the host SDK substitute before overriding process.platform for the application factories.
     const Sqlite = createRequire(import.meta.url)('better-sqlite3');
     new Sqlite(':memory:').close();
     const f = arkDataFixture();
     const directory = path.join(f.directory, 'filemgr');
     fs.mkdirSync(directory);
-    const originalArk = process.env.ARKDATA_AVAILABLE;
     const previousKit = setArkdataDatabaseKit(f.proxy().proxy);
-    if (availability === undefined) delete process.env.ARKDATA_AVAILABLE;
-    else process.env.ARKDATA_AVAILABLE = availability;
     t.mock.method(
         Setting,
         'getInstance',
@@ -61,8 +60,6 @@ async function harmonyFixture(t: any, availability: string | undefined, run: (f:
         });
     } finally {
         setArkdataDatabaseKit(previousKit);
-        if (originalArk === undefined) delete process.env.ARKDATA_AVAILABLE;
-        else process.env.ARKDATA_AVAILABLE = originalArk;
         f.cleanup();
         __resetForTesting();
     }
@@ -75,7 +72,7 @@ if (isMainThread && !process.env.FILEMGR_BM25_RESTART_CHILD) {
             'Harmony cross-repository tests require OPENDESK_ARKDATA_ADAPTER_DIR'
     };
     test('Harmony read-only contender opens base retrieval without touching the BM25 store', hostOptions, async (t) => {
-        await harmonyFixture(t, '1', async ({ owner, directory, calls }) => {
+        await harmonyFixture(t, async ({ owner, directory, calls }) => {
             await owner.initialize({ syncEmbedding: false });
             const reader = new FSStorage(directory);
             try {
@@ -97,9 +94,11 @@ if (isMainThread && !process.env.FILEMGR_BM25_RESTART_CHILD) {
         });
     });
 
-    for (const availability of [undefined, '0', '1']) {
-        test(`Harmony enables BM25 independently of startup ArkData flag ${availability}`, hostOptions, async (t) => {
-            await harmonyFixture(t, availability, async ({ owner, directory, calls }) => {
+    test(
+        'Harmony opens base and BM25 through ArkData without consulting a startup availability flag',
+        hostOptions,
+        async (t) => {
+            await harmonyFixture(t, async ({ owner, directory, calls }) => {
                 assert.equal(isFullTextPlatformSupported(), true);
                 const schema = makeSchema(4, { mode: 'base-only', fullText: true });
                 for (const key of ['bm25', 'bm25_generation', 'bm25_modified', 'full_text'])
@@ -132,17 +131,13 @@ if (isMainThread && !process.env.FILEMGR_BM25_RESTART_CHILD) {
                 const state = JSON.parse(fs.readFileSync(owner._scannerStatePath, 'utf8'));
                 assert.equal(state.bm25_rule_version, 1);
                 assert.equal(state.bm25_reset_pending, false);
-                // All three flags use ArkData for BM25; base keeps its existing factory selection.
-                assert.equal(
-                    owner.storage.baseIndexer.db.constructor.name,
-                    availability === '1' ? 'BaseIndexDBArkdata' : 'BaseIndexDBWasm'
-                );
+                assert.equal(owner.storage.baseIndexer.db.constructor.name, 'BaseIndexDBArkdata');
             });
-        });
-    }
+        }
+    );
 
     test('Harmony Intl keeps BM25 and keyword search available without NLP', hostOptions, async (t) => {
-        await harmonyFixture(t, '1', async ({ owner, directory, calls }) => {
+        await harmonyFixture(t, async ({ owner, directory, calls }) => {
             await owner.initialize({ syncEmbedding: false });
             assert.deepEqual(owner.getFullTextState(), { available: true });
             assert.equal(owner.scannerState.bm25_reset_pending, false);
@@ -190,37 +185,131 @@ if (isMainThread && !process.env.FILEMGR_BM25_RESTART_CHILD) {
         });
     });
 
-    test('Harmony retains BM25 scanner generation across startup probe changes', async () => {
+    test('Harmony keeps the persisted BM25 generation when opening its state', async (t) => {
         const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'wf2-harmony-state-'));
-        const originalArk = process.env.ARKDATA_AVAILABLE;
-        try {
-            await platform('openharmony', async () => {
-                for (const availability of ['1', '0', undefined]) {
-                    if (availability === undefined) delete process.env.ARKDATA_AVAILABLE;
-                    else process.env.ARKDATA_AVAILABLE = availability;
-                    const owner = new FSStorage(directory);
-                    fs.writeFileSync(
-                        owner._scannerStatePath,
-                        JSON.stringify({
-                            version: 1,
-                            roots: {},
-                            unavailable_roots: {},
-                            bm25_generation: 4,
-                            bm25_rule_version: 1,
-                            bm25_reset_pending: false
-                        })
-                    );
-                    owner._loadScannerState();
-                    assert.equal(owner.scannerState.bm25_generation, 4);
-                    await owner.saveScannerState();
-                    assert.equal(JSON.parse(fs.readFileSync(owner._scannerStatePath, 'utf8')).bm25_generation, 4);
+        t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+        await platform('openharmony', async () => {
+            const owner = new FSStorage(directory);
+            fs.writeFileSync(
+                owner._scannerStatePath,
+                JSON.stringify({
+                    version: 1,
+                    roots: {},
+                    unavailable_roots: {},
+                    bm25_generation: 4,
+                    bm25_rule_version: 1,
+                    bm25_reset_pending: false
+                })
+            );
+            owner._loadScannerState();
+            assert.equal(owner.scannerState.bm25_generation, 4);
+            await owner.saveScannerState();
+            assert.equal(JSON.parse(fs.readFileSync(owner._scannerStatePath, 'utf8')).bm25_generation, 4);
+        });
+    });
+
+    test('worker cannot use startup availability to decide which database to open', async () => {
+        const worker = new FileManagerWorker('filemgr', process.env.OPENDESK_CONFIG_DIRECTORY!);
+        await assert.rejects(new WorkerDatabaseKitProxy(worker).available(), /probed in the main process/);
+    });
+
+    test('Harmony cannot open an explicitly enabled tag index', async (t) => {
+        const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'filemgr-harmony-tag-'));
+        t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+        await platform('openharmony', async () => {
+            assert.equal(selectStorageBackend('tag'), 'arkdata');
+            const owner = new BaseStorage(
+                'tag-fixture',
+                {
+                    columns: { item_id: { type: 'TEXT' }, item_type: { type: 'TEXT' }, tag: { type: 'TEXT' } },
+                    needIndexers: { tag: [{ indexer: 'TagIndexer' }] }
+                },
+                directory
+            );
+            try {
+                await assert.rejects(owner.initialize(), { code: 'tag_arkdata_unsupported' });
+                assert.ok(!fs.existsSync(path.join(directory, 'tag-index.wasm.db')));
+            } finally {
+                await owner.close();
+            }
+        });
+    });
+
+    test('Harmony bridge open failure preserves existing indexes and does not try WASM', hostOptions, async (t) => {
+        await harmonyFixture(t, async ({ owner, directory, calls, control }) => {
+            await owner.initialize({ syncEmbedding: false });
+            await owner.close();
+            const failure = Object.assign(new Error('fixture ArkData unavailable'), { code: 14800000 });
+            let attempts = 0;
+            const before = control.before;
+            control.before = async (operation, detail) => {
+                await before(operation, detail);
+                if (operation === 'open' && detail.name.includes('base')) {
+                    attempts++;
+                    throw failure;
                 }
-            });
-        } finally {
-            if (originalArk === undefined) delete process.env.ARKDATA_AVAILABLE;
-            else process.env.ARKDATA_AVAILABLE = originalArk;
-            fs.rmSync(directory, { recursive: true, force: true });
-        }
+            };
+            const failed = new FSStorage(directory);
+            const deletes = calls.filter((call) => call.operation === 'delete').length;
+            try {
+                await assert.rejects(failed.initialize({ syncEmbedding: false }));
+                assert.ok(attempts > 0);
+                assert.equal(calls.filter((call) => call.operation === 'delete').length, deletes);
+                assert.ok(!fs.existsSync(path.join(failed._storageDir, 'base-index.wasm.db')));
+            } finally {
+                control.before = before;
+                await failed.close();
+            }
+            const restored = new FSStorage(directory);
+            try {
+                await restored.initialize({ syncEmbedding: false });
+                assert.equal(restored.storage.baseIndexer.db.constructor.name, 'BaseIndexDBArkdata');
+            } finally {
+                await restored.close();
+            }
+        });
+    });
+
+    test('Harmony model reset clears both ArkData vector stores', hostOptions, async (t) => {
+        await harmonyFixture(t, async ({ owner, calls }) => {
+            let model = 'old-model';
+            // Reuse a single settings view for each refresh of this isolated owner.
+            const settings = Setting.getInstance();
+            settings.getDefaultEmbeddingModelInstance = () => ({ model_name: model });
+            t.mock.method(Setting, 'getInstance', () => settings);
+            owner.retrieval._probeEmbedding = async () => ({ ok: true, dim: 2, model_name: model });
+            await owner.initialize();
+            const targets = ['vector', 'chunk'];
+            assert.deepEqual(owner.storage.getSemanticBackends(), { vector: 'arkdata', chunk: 'arkdata' });
+            fs.mkdirSync(owner._storageDir, { recursive: true });
+            const historical = targets.map((target) => path.join(owner._storageDir, target + '-index.wasm.db'));
+            for (const file of historical) fs.writeFileSync(file, 'historical WASM index');
+            const staleLock = historical[1] + '.lock';
+            fs.mkdirSync(staleLock);
+            const unrelated = path.join(owner._storageDir, 'base-index.wasm.db');
+            fs.writeFileSync(unrelated, 'unrelated WASM index');
+            fs.mkdirSync(unrelated + '.lock');
+            await owner.storage.vectorIndexer.db.upsertMany([
+                { vector_id: 'old-vector', item_id: 'old', item_type: 'filename', repr: [1, 0] }
+            ]);
+            await owner.storage.chunkIndexer.db.insertMany([
+                { chunk_pk: 'old-chunk', item_id: 'old', chunk_id: '1', chunk_text: 'old content', repr: [1, 0] }
+            ]);
+            assert.equal(await owner.storage.vectorIndexer.db.count(), 1);
+            assert.equal(await owner.storage.chunkIndexer.db.count(), 1);
+            model = 'new-model';
+            await owner.retrieval._syncMode('updated model');
+            assert.equal(owner.scannerState.embedding_model, model);
+            assert.equal(owner.scannerState.semantic_reset_pending, false);
+            assert.equal(await owner.storage.vectorIndexer.db.count(), 0);
+            assert.equal(await owner.storage.chunkIndexer.db.count(), 0);
+            for (const target of targets)
+                assert.ok(calls.some((call) => call.operation === 'delete' && call.config.name.includes(target)));
+            for (const file of historical) assert.ok(!fs.existsSync(file));
+            assert.ok(!fs.existsSync(staleLock));
+            assert.equal(fs.readFileSync(unrelated, 'utf8'), 'unrelated WASM index');
+            assert.ok(fs.statSync(unrelated + '.lock').isDirectory());
+        });
     });
 
     for (const availability of ['terminal', 'unsupported']) {
@@ -318,7 +407,7 @@ async function restartHost(scenario: any) {
                 if (message.type === 'fail-release') {
                     f.control.before = async (operation: string, detail: any) => {
                         await before(operation, detail);
-                        if (operation === 'close') {
+                        if (operation === 'close' && detail?.name.includes('bm25')) {
                             closeFailures++;
                             throw Object.assign(new Error('isolated persistent SDK close failure'), { code: 14800000 });
                         }
@@ -346,7 +435,6 @@ async function restartHost(scenario: any) {
 async function restartWorker(scenario: any) {
     const profile = path.join(scenario.directory, 'profile');
     process.env.OPENDESK_CONFIG_DIRECTORY = profile;
-    process.env.ARKDATA_AVAILABLE = '0';
     Object.defineProperty(process, 'platform', { value: 'openharmony' });
     const vector = [1, ...Array(1023).fill(0)];
     (LLM as any).embed = async () => vector;

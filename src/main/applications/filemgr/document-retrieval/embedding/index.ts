@@ -10,7 +10,11 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { getLanceSdk, MIN_ROWS_FOR_IVF_INDEX } from '../../../../services/storage/lance-maintenance-core.js';
+import {
+    getLanceSdk,
+    LanceDbLoadError,
+    MIN_ROWS_FOR_IVF_INDEX
+} from '../../../../services/storage/lance-maintenance-core.js';
 import type {
     BuildStepResult,
     CandidateDecision,
@@ -36,12 +40,17 @@ import { withRateLimitRetry } from '../../../../utils/rate-limit-retry.js';
 import {
     inspectMigration,
     copyNativeVectors,
+    discardNativeMigration,
     verifyMigrationTargets,
     cleanNativeSource,
     migrationTargets,
     MigrationSpaceError
 } from '../../../../services/storage/migrations/sqlite-vec-to-lancedb.js';
-import { getStorageInitializationFailure, legacySemanticBackend, preferredSemanticBackend } from '../../../../services/storage/platform.js';
+import {
+    getStorageInitializationFailure,
+    legacySemanticBackend,
+    selectStorageBackend
+} from '../../../../services/storage/platform.js';
 import { CHUNK_LEVEL, buildWholeFile, embedWithRetry, recordBuildFailure } from './build.js';
 import {
     writeShortfallBytes,
@@ -76,6 +85,7 @@ interface PreparationOptions extends ProbeOptions {
     isCurrent?: () => boolean;
 }
 
+const REINDEX_UNINDEXED_ROWS = 20_000;
 const RETRY_INTERVAL = 5 * 60_000;
 const RECLAIM_INTERVAL = 24 * 60 * 60_000;
 
@@ -200,6 +210,29 @@ export class EmbeddingRetrieval implements DocumentRetrieval {
         this.recoveryAlert = null;
     }
 
+    async discardFailedMigration(): Promise<boolean> {
+        const record = this.scannerState.semantic_migration;
+        const resuming = record && 'discarding' in record;
+        if (migrationTargets.some((target) => selectStorageBackend(target) !== 'lancedb')) {
+            if (resuming) this.setUpgrade({ kind: 'retry' });
+            return false;
+        }
+        try {
+            await this._demoteToBaseOnly('discard native vector migration');
+            // Save the confirmed discard before deleting anything so a restart resumes cleanup.
+            if (!resuming) await this.savePatch({ semantic_migration: { discarding: true } });
+            discardNativeMigration(this.host.storageDirectory);
+            await this.savePatch({ semantic_migration: null });
+            this.cleanupDeferred = false;
+            this.setUpgrade(null);
+            return true;
+        } catch (error) {
+            logger.warn('[filemgr] discard native vector migration: ' + error);
+            this.setUpgrade({ kind: 'retry' });
+            return false;
+        }
+    }
+
     private async prepareLance(
         probe: Extract<ProbeResult, { ok: true }>,
         configMatches: boolean,
@@ -309,6 +342,11 @@ export class EmbeddingRetrieval implements DocumentRetrieval {
             ...(typeof isCurrent === 'function' && { isCurrent: isCurrent as () => boolean })
         };
         if (options.isCurrent?.() === false) return;
+        const migration = this.scannerState.semantic_migration;
+        if (migration && 'discarding' in migration) {
+            if (request.role !== 'write' || !(await this.discardFailedMigration())) return;
+            if (options.isCurrent?.() === false) return;
+        }
         await this.host.prepareFullTextRecovery();
         if (options.isCurrent?.() === false) return;
         if (request.startup) await this._syncModeForStartup(request.reason, options);
@@ -337,7 +375,9 @@ export class EmbeddingRetrieval implements DocumentRetrieval {
                 if (!current()) return;
                 const timing = state[target];
                 if (backends[target] !== 'lancedb' || Date.now() < timing.retryAt) continue;
-                const { unindexedRows } = await data.getMaintenanceStatus(target, { only: 'unindexed' });
+                const { totalRows, unindexedRows, hasVectorIndex } = await data.getMaintenanceStatus(target, {
+                    only: 'unindexed'
+                });
                 if (!current()) return;
                 if (!timing.reclaimPending && Date.now() >= timing.reclaimAt) {
                     const { reclaimable } = await data.getMaintenanceStatus(target, { only: 'reclaim' });
@@ -345,10 +385,12 @@ export class EmbeddingRetrieval implements DocumentRetrieval {
                     timing.reclaimPending = reclaimable;
                     timing.reclaimAt = Date.now() + RECLAIM_INTERVAL;
                 }
-                if (!timing.reclaimPending && unindexedRows < MIN_ROWS_FOR_IVF_INDEX) continue;
+                const needsIndex =
+                    totalRows >= MIN_ROWS_FOR_IVF_INDEX && (!hasVectorIndex || unindexedRows >= REINDEX_UNINDEXED_ROWS);
+                if (!needsIndex && !timing.reclaimPending) continue;
                 try {
                     state.executing = true;
-                    const result = await data.triggerMaintenance(target);
+                    const result = await data.triggerMaintenance(target, needsIndex ? 'full' : 'reclaim');
                     if (!current()) return;
                     const before = timing.shortfall;
                     if (result.shortfallBytes) timing.shortfall = result.shortfallBytes;
@@ -620,11 +662,9 @@ export class EmbeddingRetrieval implements DocumentRetrieval {
             return;
         }
 
+        const currentBackend = selectStorageBackend('vector');
+        const currentChunkBackend = selectStorageBackend('chunk');
         const openedBackends = this.mode === 'full' ? this.storage?.getSemanticBackends?.() : null;
-        // Platform preference is provisional until factories finish opening. The preference must
-        // match the factories' branch order, or a reopened store would be reset as "backend changed".
-        const currentBackend = openedBackends?.vector ?? preferredSemanticBackend();
-        const currentChunkBackend = openedBackends?.chunk ?? currentBackend;
 
         // Step 2: fast no-op — already full and state matches current setting (incl. vector backend)
         if (
@@ -639,6 +679,8 @@ export class EmbeddingRetrieval implements DocumentRetrieval {
             this.scannerState.chunk_level === CHUNK_LEVEL &&
             this.scannerState.vector_backend === currentBackend &&
             this.scannerState.chunk_backend === currentChunkBackend &&
+            openedBackends?.vector === currentBackend &&
+            openedBackends.chunk === currentChunkBackend &&
             (!this._isOpenHarmony() || this.scannerState._requestDimResolved === true)
         ) {
             return;
@@ -771,6 +813,10 @@ export class EmbeddingRetrieval implements DocumentRetrieval {
     }
     async _recoverFullOpen(error: unknown, dim: number) {
         if (this.scannerState.semantic_reset_pending) throw error;
+        const failure = getStorageInitializationFailure(error);
+        if (error instanceof LanceDbLoadError && !failure?.cleanupFailures.length) {
+            return this._demoteToBaseOnly(error.message);
+        }
         const recovery = initializationRecovery(error);
         if (!recovery) throw error;
         if (recovery === 'full') return this.host.rebuildAllStorage('base_init_failed');
@@ -825,11 +871,12 @@ export class EmbeddingRetrieval implements DocumentRetrieval {
                 logger.info(`[filemgr] readonly probe base result=${baseProbe}`);
                 if (baseProbe === 'missing') return { deferredReason: 'missing_base_index' };
                 if (baseProbe === 'open_failed') return { deferredReason: 'open_failed' };
+                const migration = this.scannerState.semantic_migration;
                 const hasEmbeddingState = Boolean(
                     this.scannerState.embedding_model &&
                     this.scannerState.vec_dim &&
                     !this.scannerState.semantic_reset_pending &&
-                    !(this.scannerState.semantic_migration && 'creating' in this.scannerState.semantic_migration)
+                    !(migration && ('creating' in migration || 'discarding' in migration))
                 );
                 if (hasEmbeddingState) {
                     const semanticProbe = await probeFull();

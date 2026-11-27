@@ -315,6 +315,10 @@ function injectStyles(doc) {
     padding: 0 12px;
 }
 
+.fs-banner .fs-rebuild-btn[hidden] {
+    display: none;
+}
+
 .fs-banner .fs-refresh-btn:hover {
     color: var(--od-accent);
     background: color-mix(in srgb, var(--od-accent) 8%, var(--od-bg-elevated));
@@ -590,6 +594,7 @@ function buildBannerDom(doc, t) {
         <button type="button" class="fs-refresh-btn" title="">
             <span class="fs-refresh-icon" aria-hidden="true">⟳</span>
         </button>
+        <button type="button" class="fs-refresh-btn upgrade-action fs-rebuild-btn" hidden></button>
         <span class="fs-alert-slot"></span>
     </div>
 </div>`;
@@ -601,6 +606,7 @@ function buildBannerDom(doc, t) {
         statusLabel: element.querySelector('.fs-status-label'),
         alertSlot: element.querySelector('.fs-alert-slot'),
         refreshBtn: element.querySelector('.fs-refresh-btn'),
+        rebuildBtn: element.querySelector('.fs-rebuild-btn'),
         alertBadge: null
     };
     refs.title.textContent = translate(t, 'renderer.filemgr.title');
@@ -630,23 +636,30 @@ function setAlertBadge(refs, doc, alertModel, onOpenSettings) {
     refs.alertBadge.dataset.alertCode = alertModel.code;
 }
 
-function updateBanner(refs, doc, options) {
+function updateBanner(refs, doc, options, busy) {
     const snapshot = getSnapshot();
+    const upgrade = getSnapshotData(snapshot).upgrade;
     const pill = getStatusPillModel(snapshot, options.t);
     const alert = getAlertBadgeModel(snapshot, options.t);
 
-    refs.element.style.setProperty('--filemgr-status-rgb', pill.rgb);
+    const offersRebuild = upgrade?.kind === 'retry' || upgrade?.kind === 'space';
+    refs.element.style.setProperty('--filemgr-status-rgb', offersRebuild ? STATUS_MODEL.error.rgb : pill.rgb);
     refs.element.setAttribute('aria-label', translate(options.t, 'renderer.filemgr.aria.status'));
     refs.title.textContent = translate(options.t, 'renderer.filemgr.title');
-    refs.subtitle.textContent = translate(options.t, 'renderer.filemgr.subtitle');
-    const upgrade = getSnapshotData(snapshot).upgrade;
+    let subtitle = 'renderer.filemgr.subtitle';
+    if (upgrade?.kind === 'copying') subtitle = 'filemgr.alert.upgrade_copying';
+    else if (offersRebuild) subtitle = 'filemgr.upgrade.recoveryHint';
+    refs.subtitle.textContent = translate(options.t, subtitle);
     refs.statusLabel.textContent = upgrade
         ? translate(options.t, 'filemgr.upgrade.status.' + upgrade.kind) +
           (Number.isInteger(upgrade.percent) ? ' ' + upgrade.percent + '%' : '')
         : pill.label;
     const action = upgrade && upgrade.kind !== 'copying' ? (upgrade.kind === 'rebuild' ? 'rebuild' : 'retry') : null;
     refs.refreshBtn.classList.toggle('upgrade-action', Boolean(action));
-    refs.refreshBtn.disabled = upgrade?.kind === 'copying';
+    refs.refreshBtn.disabled = busy || upgrade?.kind === 'copying';
+    refs.rebuildBtn.hidden = !offersRebuild;
+    refs.rebuildBtn.disabled = busy;
+    refs.rebuildBtn.textContent = translate(options.t, 'filemgr.upgrade.rebuild');
     const label = action ? translate(options.t, 'filemgr.upgrade.' + action) : '';
     refs.refreshBtn.title = label || translate(options.t, 'renderer.filemgr.refresh.tooltip');
     refs.refreshBtn.querySelector('.fs-refresh-icon').textContent = label || '⟳';
@@ -662,34 +675,36 @@ export function createBanner(options = {}) {
     let _refreshing = false;
 
     const render = () => {
-        updateBanner(refs, doc, options);
+        updateBanner(refs, doc, options, _refreshing);
     };
 
     render();
 
     const unsubscribe = subscribeSnapshot(render);
 
-    refs.refreshBtn.addEventListener('click', async () => {
+    const runAction = async (rebuild = false) => {
         if (_refreshing) return;
-        if (!options.onForceRefresh) return;
+        const state = getSnapshotData(getSnapshot()).upgrade;
+        if (state?.kind === 'copying' || (rebuild && state?.kind !== 'retry' && state?.kind !== 'space')) return;
 
         _refreshing = true;
-        refs.refreshBtn.disabled = true;
-        refs.refreshBtn.classList.add('spinning');
+        render();
+        if (!state) refs.refreshBtn.classList.add('spinning');
 
         try {
-            const state = getSnapshotData(getSnapshot()).upgrade;
-            if (state && state.kind !== 'copying')
-                await options.onUpgrade?.(state.kind === 'rebuild' ? 'rebuild' : 'retry', state.requestId);
-            else if (!state) await options.onForceRefresh();
+            if (state) {
+                await options.onUpgrade?.(rebuild || state.kind === 'rebuild' ? 'rebuild' : 'retry', state.requestId);
+            } else await options.onForceRefresh?.();
         } catch (err) {
-            console.warn('[filemgr] force refresh failed', err);
+            console.warn('[filemgr] index action failed', err);
         } finally {
             _refreshing = false;
             render();
             refs.refreshBtn.classList.remove('spinning');
         }
-    });
+    };
+    refs.refreshBtn.addEventListener('click', () => void runAction());
+    refs.rebuildBtn.addEventListener('click', () => void runAction(true));
 
     return {
         element: refs.element,

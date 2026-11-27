@@ -32,7 +32,7 @@ export class WorkerDatabaseKitProxy implements DatabaseKit {
     constructor(private readonly worker: BaseWorker) {}
 
     async available(): Promise<boolean> {
-        return process.env.ARKDATA_AVAILABLE === '1';
+        throw new Error('ArkData availability must be probed in the main process');
     }
 
     execSql(storeId: string, sql: string): Promise<void> {

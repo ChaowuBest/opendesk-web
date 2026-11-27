@@ -9,25 +9,41 @@
  * See the Mulan PSL v2 for more details.
  */
 
-/**
- * 平台判断：是否应使用 WASM 实现
- *
- * 已知需要走 WASM 的平台：
- * - openharmony：无 Node.js 原生模块支持
- * - win32 + arm64：better-sqlite3 / classic-level 无 prebuild，编译工具链缺失
- */
 import { createRequire } from 'module';
-import { logger } from '../../utils/logger.js';
-import { getHostRuntime } from '../../../platforms/runtime.js';
-import { lancedbNativeAvailable } from './lance-maintenance-core.js';
 
-export function shouldUseWasm(): boolean {
-    const backend = getHostRuntime().sqliteBackend;
-    if (backend) return backend === 'wasm';
-    return (process.platform as string) === 'openharmony' || (process.platform === 'win32' && process.arch === 'arm64');
+const backends = {
+    desktop: {
+        base: 'native',
+        bm25: 'native',
+        tag: 'native',
+        vector: 'lancedb',
+        chunk: 'lancedb',
+        tokenizer: 'native'
+    },
+    wasm: { base: 'wasm', bm25: 'wasm', tag: 'wasm', vector: 'wasm', chunk: 'wasm', tokenizer: 'wasm' },
+    arkdata: {
+        base: 'arkdata',
+        bm25: 'arkdata',
+        tag: 'arkdata',
+        vector: 'arkdata',
+        chunk: 'arkdata',
+        tokenizer: 'harmonyos-intl'
+    }
+} as const;
+
+export interface StoragePlatform {
+    platform?: string;
+    arch?: string;
 }
 
-type Factory<T> = () => Promise<T>;
+export function selectStorageBackend<Purpose extends keyof typeof backends.desktop>(
+    purpose: Purpose,
+    { platform = process.platform, arch = process.arch }: StoragePlatform = {}
+) {
+    if (platform === 'openharmony') return backends.arkdata[purpose];
+    if (platform === 'win32' && arch === 'arm64') return backends.wasm[purpose];
+    return backends.desktop[purpose];
+}
 
 export interface StorageInitializationCleanup {
     readonly error: unknown;
@@ -118,61 +134,11 @@ export function isNativeSqliteUnavailable(error: unknown): boolean {
     return false;
 }
 
-// 原生与 WASM 实现是同接口的兄弟类而非继承关系，泛型分立后返回联合，
-// 由调用方工厂函数以公共接口（如 IBaseIndexDB）收口
-export async function createWithNativeSqliteFallback<T, U>(
-    nativeFactory: Factory<T>,
-    wasmFactory: Factory<U>,
-    options: { forceWasm?: boolean } = {}
-): Promise<T | U> {
-    const createWasm = async () => {
-        try {
-            return await wasmFactory();
-        } catch (error) {
-            recordStorageInitializationFailure(error, { backend: 'wasm' });
-            throw error;
-        }
-    };
-    if (options.forceWasm ?? shouldUseWasm()) {
-        logger.info('[storage-backend] using wasm (platform forced)');
-        return createWasm();
-    }
-
-    try {
-        const result = await nativeFactory();
-        logger.info('[storage-backend] using native');
-        return result;
-    } catch (error) {
-        recordStorageInitializationFailure(error, { backend: 'native' });
-        if (isNativeSqliteUnavailable(error) && !getStorageInitializationFailure(error)?.cleanupFailures.length) {
-            const { code, message } = getNativeSqliteErrorDetails(error);
-            logger.warn(`[storage-backend] native unavailable, falling back to wasm: code=${code} message=${message}`);
-            return createWasm();
-        }
-        throw error;
-    }
-}
-
+// State files without backend fields predate ArkData and LanceDB.
 export function legacySemanticBackend() {
     return (process.platform as string) === 'openharmony' || (process.platform === 'win32' && process.arch === 'arm64')
         ? 'wasm'
         : 'native';
-}
-
-export function shouldUseArkData(): boolean {
-    return (process.platform as string) === 'openharmony' && process.env.ARKDATA_AVAILABLE === '1';
-}
-
-/**
- * 当前环境预期使用的语义索引后端——工厂真正打开存储之前的推断。
- * filemgr 用它决定能否复用已有的向量数据（scanner_state 里的 vector_backend / chunk_backend）。
- * 实际后端以 storage.getSemanticBackends() 为准；这里的顺序必须与工厂的分支选择一致：
- * ArkData → wasm → LanceDB（原生包可用）→ sqlite。
- */
-export function preferredSemanticBackend(): 'arkdata' | 'wasm' | 'lancedb' | 'native' {
-    if (shouldUseArkData()) return 'arkdata';
-    if (shouldUseWasm()) return 'wasm';
-    return lancedbNativeAvailable() ? 'lancedb' : 'native';
 }
 
 export function resolveSqliteVecExtensionPath(extensionPath: string): string {

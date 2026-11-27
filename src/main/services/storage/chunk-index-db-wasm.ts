@@ -16,7 +16,7 @@ import { HnswAdapter, HnswPoint } from './hnsw-adapter.js';
 import { DimMismatchError, SemanticWriteAvailability, SimilarityMetric } from './abstract-storage.js';
 import type { BaseIndexStoreProbeResult } from './base-indexer.js';
 import type { ChunkIndexRecord, ChunkSearchOptions, ChunkSearchResult, IChunkIndexDB } from './chunk-indexer.js';
-import { removeSqliteStoreFiles } from './drop-utils.js';
+import { removeWasmHnswStoreFiles } from './drop-utils.js';
 import { HNSW_SAFE_TOTAL_BUDGET, shouldSkipLoadSnapshot } from './hnsw-snapshot-guard.js';
 import { toWasmDbPath } from './wasm-path.js';
 import {
@@ -57,8 +57,7 @@ export function probeChunkIndexStoreWasm(dbPath: string): BaseIndexStoreProbeRes
 }
 
 export async function dropChunkIndexStoreWasm(dbPath: string): Promise<void> {
-    const wasmDbPath = toWasmDbPath(dbPath);
-    removeSqliteStoreFiles(wasmDbPath, [`${wasmDbPath}.hnsw.json`]);
+    removeWasmHnswStoreFiles(dbPath);
 }
 
 type ChunkRow = {
@@ -257,8 +256,7 @@ export class ChunkIndexDBWasm implements IChunkIndexDB {
 
     private getState(key: string): string | null {
         const row = this.db.get(`SELECT value FROM ${this.hnswMetadataTableName} WHERE key = ?`, [key]) as
-            | { value?: string }
-            | undefined;
+            { value?: string } | undefined;
         return row?.value ?? null;
     }
 
@@ -273,8 +271,7 @@ export class ChunkIndexDBWasm implements IChunkIndexDB {
 
     private refreshActiveCount(): void {
         const row = this.db.get(`SELECT COUNT(*) as cnt FROM ${this.tableName} WHERE active = 1`) as
-            | { cnt: number }
-            | undefined;
+            { cnt: number } | undefined;
         this.activeChunkCount = row?.cnt ?? 0;
     }
 
@@ -296,8 +293,7 @@ export class ChunkIndexDBWasm implements IChunkIndexDB {
 
     private getStoredDimSync(): number | null {
         const row = this.db.get(`SELECT repr FROM ${this.tableName} WHERE active = 1 LIMIT 1`) as
-            | { repr?: Uint8Array }
-            | undefined;
+            { repr?: Uint8Array } | undefined;
         if (!row?.repr) return null;
         return Math.floor(Buffer.from(row.repr).byteLength / Float32Array.BYTES_PER_ELEMENT);
     }
@@ -621,7 +617,7 @@ export class ChunkIndexDBWasm implements IChunkIndexDB {
 
     async dropStorage(): Promise<void> {
         this.close();
-        removeSqliteStoreFiles(this.dbPath, [this.snapshotPath]);
+        await dropChunkIndexStoreWasm(this.dbPath);
     }
 
     getDimension(): number {

@@ -1500,7 +1500,7 @@ class FileManagerWorker extends BaseWorker {
         });
     }
 
-    async _finishConfigChange(seq, reason, upgradeAction) {
+    async _finishConfigChange(seq, reason, forceProbe = false) {
         const storage = this.storage;
         const currentConfig = this.config;
         const target = this._normalizeConfig(currentConfig);
@@ -1548,8 +1548,7 @@ class FileManagerWorker extends BaseWorker {
                 reason,
                 role: 'write',
                 startup: true,
-                upgradeAction,
-                forceProbe: Boolean(upgradeAction) || embeddingToken !== null
+                forceProbe: forceProbe || embeddingToken !== null
             });
             if (!isCurrent()) return;
             if (this._upgradeState()) {
@@ -1811,7 +1810,8 @@ class FileManagerWorker extends BaseWorker {
                           )
                       }
                     : {};
-            return [{ code: 'upgrade_' + upgrade.kind + (upgrade.blockedBy ? '_' + upgrade.blockedBy : ''), data }];
+            const code = 'upgrade_' + upgrade.kind + (upgrade.blockedBy ? '_' + upgrade.blockedBy : '');
+            return [{ code, data }];
         }
         const entries = this._getVisibleConfigEntries();
         const recoveryAlert = this.storage?.fullTextRecoveryAlert ?? this.storage?.retrieval?.getRuntimeState?.().recoveryAlert;
@@ -2258,10 +2258,8 @@ class FileManagerWorker extends BaseWorker {
     async applyIndexUpgrade(action, requestId) {
         const owner = this.storage;
         const state = this._upgradeState();
-        const allowed =
-            action === 'rebuild'
-                ? state?.kind === 'rebuild'
-                : action === 'retry' && (state?.kind === 'space' || state?.kind === 'retry');
+        const retryable = state?.kind === 'space' || state?.kind === 'retry';
+        const allowed = action === 'rebuild' ? retryable || state?.kind === 'rebuild' : action === 'retry' && retryable;
         if (allowed && requestId && state.requestId === requestId && !this._readonlyMode && this._releaseScanLock) {
             await this.runSequentially(async () => {
                 if (
@@ -2271,7 +2269,12 @@ class FileManagerWorker extends BaseWorker {
                     !this._releaseScanLock
                 )
                     return;
-                await this._finishConfigChange(this._initSeq, 'index upgrade', action);
+                if (action === 'rebuild') {
+                    if (await owner.retrieval.discardFailedMigration())
+                        this._scheduleInitializeContinuation(this._initSeq, 'discarded index migration');
+                    return;
+                }
+                await this._finishConfigChange(this._initSeq, 'index upgrade', true);
             });
         }
         return { status: 'ok', data: await this._getSourceControlSnapshot() };

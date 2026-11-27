@@ -14,9 +14,9 @@ import {
     getStorageInitializationFailure,
     recordStorageCleanupFailure,
     recordStorageInitializationFailure,
-    preferredSemanticBackend
+    selectStorageBackend
 } from '../../services/storage/platform.js';
-import { assertWasmStoresUnlocked } from '../../services/storage/drop-utils.js';
+import { assertStoreDropUnlocked, assertWasmStoreUnlocked } from '../../services/storage/drop-utils.js';
 import { dropBaseIndexStore } from '../../services/storage/base-index-db-factory.js';
 import { dropVectorIndexStore } from '../../services/storage/vector-index-db-factory.js';
 import { dropChunkIndexStore } from '../../services/storage/chunk-index-db-factory.js';
@@ -317,7 +317,7 @@ class FSStorage {
     async _dropFullTextStore({ protectLegacyWasm = false } = {}) {
         try {
             const file = path.join(this._storageDir, 'bm25-index.db');
-            if (protectLegacyWasm) assertWasmStoresUnlocked([file]);
+            if (protectLegacyWasm) assertWasmStoreUnlocked(file);
             await dropBM25IndexStore(file);
             logger.info('[filemgr] full text store removed');
         } catch (error) {
@@ -326,7 +326,7 @@ class FSStorage {
         }
     }
     async _tryDropFullTextForReset(required = false) {
-        const desktopRecovery = preferredSemanticBackend() === 'lancedb';
+        const desktopRecovery = selectStorageBackend('vector') === 'lancedb';
         try {
             await this._dropFullTextStore({ protectLegacyWasm: desktopRecovery });
             return true;
@@ -520,21 +520,27 @@ class FSStorage {
     }
     async _dropFilemgrStores({ includeBase = false, includeFullText = false } = {}) {
         const stores = [
-            ['vector-index.db', dropVectorIndexStore],
-            ['chunk-index.db', dropChunkIndexStore]
+            ['vector', dropVectorIndexStore],
+            ['chunk', dropChunkIndexStore]
         ];
-        if (includeFullText) stores.push(['bm25-index.db', () => this._dropFullTextStore()]);
-        if (includeBase) stores.push(['base-index.db', dropBaseIndexStore]);
+        if (includeFullText) stores.push(['bm25', () => this._dropFullTextStore()]);
+        if (includeBase) stores.push(['base', dropBaseIndexStore]);
         // BM25's factory records deletion failures; preserve the same attribution
         // when the all-store preflight rejects before any file has been deleted.
-        try {
-            if (includeFullText) assertWasmStoresUnlocked([path.join(this._storageDir, 'bm25-index.db')]);
-        } catch (error) {
-            recordStorageInitializationFailure(error, { indexer: 'BM25Indexer', operation: 'delete' });
-            throw error;
+        for (const [purpose] of stores) {
+            try {
+                assertStoreDropUnlocked(
+                    path.join(this._storageDir, `${purpose}-index.db`),
+                    selectStorageBackend(purpose)
+                );
+            } catch (error) {
+                if (purpose === 'bm25') {
+                    recordStorageInitializationFailure(error, { indexer: 'BM25Indexer', operation: 'delete' });
+                }
+                throw error;
+            }
         }
-        assertWasmStoresUnlocked(stores.map(([file]) => path.join(this._storageDir, file)));
-        for (const [file, drop] of stores) await drop(path.join(this._storageDir, file));
+        for (const [purpose, drop] of stores) await drop(path.join(this._storageDir, `${purpose}-index.db`));
     }
     async _resetRetrievalStorage({ dim, mode, protectLegacyWasm }, reconcile, complete) {
         let nextStorage = null;
@@ -544,10 +550,10 @@ class FSStorage {
             // holders must release their target connections before raw deletion.
             if (this.mode !== 'base-only') await this._closeBaseStorage(this.storage);
             try {
-                if (protectLegacyWasm && preferredSemanticBackend() === 'lancedb') {
+                if (protectLegacyWasm && selectStorageBackend('vector') === 'lancedb') {
                     // Check both historical stores before removing either member of the pair.
                     for (const name of ['vector-index.db', 'chunk-index.db'])
-                        assertWasmStoresUnlocked([path.join(this._storageDir, name)]);
+                        assertWasmStoreUnlocked(path.join(this._storageDir, name));
                 }
                 await this._dropFilemgrStores();
             } catch (error) {
@@ -1398,7 +1404,7 @@ class FSStorage {
             return;
         }
 
-        if (preferredSemanticBackend() === 'lancedb') {
+        if (selectStorageBackend('vector') === 'lancedb') {
             await this.removeLegacyRecoveryBackups().catch((error) =>
                 logger.warn('[filemgr] legacy backup cleanup deferred: ' + error)
             );

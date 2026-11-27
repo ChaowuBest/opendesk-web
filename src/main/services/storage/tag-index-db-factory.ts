@@ -10,20 +10,27 @@
  */
 
 /**
- * TagIndexDB 工厂：根据平台动态加载 Node 原生或 WASM 实现
+ * TagIndexDB 工厂：动态加载平台选定的实现
  */
 import type { ITagIndexDB } from './tag-indexer.js';
-import { createWithNativeSqliteFallback } from './platform.js';
+import { t } from '../../../locale/index.js';
+import { recordStorageInitializationFailure, selectStorageBackend } from './platform.js';
 
 export async function createTagIndexDB(dbPath: string): Promise<ITagIndexDB> {
-    return createWithNativeSqliteFallback(
-        async () => {
-            const { TagIndexDB } = await import('./tag-index-db.js');
-            return new TagIndexDB(dbPath);
-        },
-        async () => {
+    const backend = selectStorageBackend('tag');
+    try {
+        if (backend === 'arkdata')
+            throw Object.assign(new Error(t('storage.tag.harmony_unsupported')), {
+                code: 'tag_arkdata_unsupported'
+            });
+        if (backend === 'wasm') {
             const { TagIndexDBWasm } = await import('./tag-index-db-wasm.js');
             return new TagIndexDBWasm(dbPath);
         }
-    );
+        const { TagIndexDB } = await import('./tag-index-db.js');
+        return new TagIndexDB(dbPath);
+    } catch (error) {
+        recordStorageInitializationFailure(error, { indexer: 'TagIndexer', backend, operation: 'initialize' });
+        throw error;
+    }
 }

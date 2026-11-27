@@ -145,23 +145,8 @@ export function hasInstalledPlatformPackage(mainEntry: string): boolean {
     });
 }
 
-let lanceNativeAvailableForTests: boolean | null = null;
-
-/**
- * 仅供测试：模拟"本环境没有 / 有原生包"，传 null 恢复真实判定。产品代码不调用。
- * 用途：覆盖旧 sqlite-vec 回落链路的集成测试需要绕开"LanceDB 是原生档默认后端"这一事实。
- */
-export function setLanceNativeAvailableForTests(value: boolean | null): void {
-    lanceNativeAvailableForTests = value;
-}
-
-/**
- * 本环境是否具备 LanceDB 的原生包。只做解析检查，不加载原生模块——
- * 工厂据此选分支、filemgr 据此推断预期后端，这些判断不应有加载 100MB+ 动态库的副作用。
- * 已经尝试加载过则以加载结果为准。
- */
+/** Distribution readiness check used by native integration tests. Backend selection does not consult it. */
 export function lancedbNativeAvailable(): boolean {
-    if (lanceNativeAvailableForTests !== null) return lanceNativeAvailableForTests;
     if (lanceSdkState) return 'sdk' in lanceSdkState;
     try {
         return hasInstalledPlatformPackage(require.resolve(LANCE_PACKAGE));
@@ -214,6 +199,16 @@ const COMPACT_MAX_BYTES_PER_FILE = 2 * 1024 * 1024 * 1024;
 /** 已删除行占 fragment 物理行数比例超过此值时触发"物化"（把死行从磁盘真正清除）。
  *  官方默认 0.1；调高意味着每轮清除更多死行、但单轮写入更大（索引重映射成本被摊薄）。 */
 export const COMPACT_DEAD_THRESHOLD = 0.1;
+const TRIGGERED_COMPACTION = {
+    targetRowsPerFragment: 0,
+    materializeDeletions: true,
+    materializeDeletionsThreshold: COMPACT_DEAD_THRESHOLD
+};
+const DELETION_COMPACTION = {
+    ...TRIGGERED_COMPACTION,
+    // The SDK has no disable switch for the overlay trigger. Use its u32 upper bound.
+    maxOverlaysPerFragment: 0xffff_ffff
+};
 /** 每个合并阶段的轮数硬上限（正常 1-2 轮即可收敛；防异常状态下的死循环） */
 const COMPACT_MAX_ROUNDS_PER_STAGE = 16;
 /** 每个合并阶段内因提交冲突重新预演的次数上限（超过则本次维护报错，可再次触发） */
@@ -317,6 +312,8 @@ export function dedupeByPk<T>(records: T[], keyOf: (record: T) => string): T[] {
 
 // ─── 终版维护接口契约（业务层可见；触发权完全归上层，引擎只提供能力与状态）───
 
+export type MaintenanceMode = 'full' | 'reclaim';
+
 /** triggerMaintenance 的执行结果：实际做了什么、跳过了什么、为什么 */
 export interface MaintenanceResult {
     /**
@@ -392,7 +389,7 @@ export interface CompactionStageOpts {
 }
 
 export interface MaintenanceStatusDetails {
-    unindexed: Pick<MaintenanceStatus, 'totalRows' | 'unindexedRows'>;
+    unindexed: { totalRows: number; unindexedRows: number; hasVectorIndex: boolean };
     reclaim: { reclaimable: boolean };
 }
 
@@ -806,7 +803,7 @@ export class LanceMaintenanceCore {
     private writeGateRescueInFlight: Promise<void> | null = null;
     // 在途批次/引擎重写计数在 lanceDiskCoordinator（按磁盘设备分键的跨实例总账）
     private maintaining = false;
-    private currentMaintenance: Promise<MaintenanceResult> | null = null;
+    private currentMaintenance: { mode: MaintenanceMode; promise: Promise<MaintenanceResult> } | null = null;
     /** 上次触发结果 / 内存态"上次维护未完成"标记 / 需求估算缓存（5s TTL，维护后失效） */
     private lastMaintenanceResult: MaintenanceResult | null = null;
     private lastMaintenanceAborted = false;
@@ -1222,19 +1219,21 @@ export class LanceMaintenanceCore {
     // ─── 维护引擎（对外入口 triggerMaintenance / getMaintenanceStatus，由后端转发） ───
 
     /** 未索引行数：有索引读官方 indexStats（含新增与 upsert、忽略删除）；无索引以 count 兜底 */
-    private async unindexedCount(totalRows?: number): Promise<number> {
+    private async unindexedStatus(totalRows?: number) {
         const t0 = performance.now();
         try {
             const t = this.requireTable();
             if (!this.vecIndexName) {
                 const indices = await t.listIndices();
                 const vecIdx = indices.find((i) => i.columns.includes('repr'));
-                if (!vecIdx) return totalRows ?? (await t.countRows());
+                if (!vecIdx) return { unindexedRows: totalRows ?? (await t.countRows()), hasVectorIndex: false };
                 this.vecIndexName = vecIdx.name;
             }
             const stats = (await t.indexStats(this.vecIndexName)) as { numUnindexedRows?: number } | null;
-            if (stats && typeof stats.numUnindexedRows === 'number') return stats.numUnindexedRows;
-            return totalRows ?? (await t.countRows());
+            return {
+                unindexedRows: stats?.numUnindexedRows ?? totalRows ?? (await t.countRows()),
+                hasVectorIndex: true
+            };
         } finally {
             this.maintainerMetrics.statsCheckCalls++;
             this.maintainerMetrics.statsCheckTotalMs += performance.now() - t0;
@@ -1242,8 +1241,8 @@ export class LanceMaintenanceCore {
     }
 
     /**
-     * 手动触发一次完整维护（唯一触发入口：时机由上层决定；后端先完成自身初始化再转发）。
-     * 幂等；并发调用自动合并到进行中的这一次（返回同一 Promise）；
+     * 默认触发完整维护；仅因删除回收触发时，上层传入 reclaim。
+     * 同一模式的并发请求合并。完整维护覆盖回收请求；若仅回收已在途，完整维护排在它之后。
      * 与读取真并发；每轮合并期间本进程的数据写入排队等待（等待时长 = 该轮合并的耗时），
      * 建索引期间写入照常；失败不抛出——结果经 MaintenanceResult.error + maintenanceIncomplete
      * 警告上报（可重试）。
@@ -1254,8 +1253,9 @@ export class LanceMaintenanceCore {
      * 文件同样没有任何版本引用，会被一并删掉，它随后的提交就指向了不存在的文件
      * （引擎对 delete_unverified 的说明：仅在确定没有其他进行中的操作时使用）。
      */
-    async triggerMaintenance(): Promise<MaintenanceResult> {
-        if (this.currentMaintenance) return this.currentMaintenance;
+    async triggerMaintenance(mode: MaintenanceMode = 'full'): Promise<MaintenanceResult> {
+        const current = this.currentMaintenance;
+        if (current && (current.mode === 'full' || mode === 'reclaim')) return current.promise;
         const tCall = performance.now();
         // 先进本表队列（见 runBetweenMaintenance），再取同盘维护互斥。
         // 跨实例互斥（同盘 FIFO）：并发触发的两表维护错峰执行；预检在 slot 内执行
@@ -1264,12 +1264,12 @@ export class LanceMaintenanceCore {
         const p = this.enqueueTableOp(() =>
             lanceDiskCoordinator.withMaintenanceSlot(this.devKey(), async () => {
                 this.maintainerMetrics.lastQueueWaitMs = Math.round(performance.now() - tCall);
-                return await this.executeMaintenance();
+                return await this.executeMaintenance(mode);
             })
         ).finally(() => {
-            if (this.currentMaintenance === p) this.currentMaintenance = null;
+            if (this.currentMaintenance?.promise === p) this.currentMaintenance = null;
         });
-        this.currentMaintenance = p;
+        this.currentMaintenance = { mode, promise: p };
         return p;
     }
 
@@ -1346,7 +1346,7 @@ export class LanceMaintenanceCore {
      *      不把新数据并入旧索引（保召回率）
      *   3. 收尾独占窗口：物理回收旧数据文件与旧索引 + 重开表句柄（释放内存）
      */
-    private async executeMaintenance(): Promise<MaintenanceResult> {
+    private async executeMaintenance(mode: MaintenanceMode): Promise<MaintenanceResult> {
         if (this.maintaining) {
             // 并发兜底（正常路径由 currentMaintenance 合并并发调用；此处防御重入）
             return {
@@ -1375,7 +1375,7 @@ export class LanceMaintenanceCore {
             const t = this.maintenanceApi();
 
             // 0. 空间预检（触发时强制刷新缓存，不用 TTL 旧值）
-            let guard = await this.estimateMaintenanceNeed(true);
+            let guard = await this.estimateMaintenanceNeed(mode, true);
             this.maintainerMetrics.lastDiskTier = guard.tier;
             this.maintainerMetrics.lastDiskNeedCompactBytes = guard.armCompact;
             this.maintainerMetrics.lastDiskNeedTriggerBytes = guard.armTrigger;
@@ -1393,10 +1393,10 @@ export class LanceMaintenanceCore {
                 cleanedTotal += st.bytesRemoved;
                 this.maintainerMetrics.lastCleanupBytes = st.bytesRemoved;
                 this.maintainerMetrics.lastCleanupVersions = st.oldVersionsRemoved;
-                const recheck = await this.estimateMaintenanceNeed(true);
+                const recheck = await this.estimateMaintenanceNeed(mode, true);
                 if (recheck.tier !== 'full') {
                     skippedReason =
-                        `INSUFFICIENT_DISK: 余量 ${gb(recheck.availBytes ?? 0)}GB < 完整维护需 ${gb(recheck.neededBytes)}GB` +
+                        `INSUFFICIENT_DISK: 余量 ${gb(recheck.availBytes ?? 0)}GB < 本次维护需 ${gb(recheck.neededBytes)}GB` +
                         `（已先回收 ${Math.round(cleanedTotal / 1024 ** 2)}MB，仍不足）`;
                     this.maintainerMetrics.lastSkipReason = skippedReason;
                     return this.finishMaintenance(
@@ -1413,12 +1413,10 @@ export class LanceMaintenanceCore {
                 // 回收后空间恢复 → 按复查结果继续完整执行
                 guard = recheck;
             }
-            // 走到这里 guard.tier 必为 'full'（非 full 已在上方报码，或回收后复查通过）：两个合并阶段都执行
-            const stages: Array<'triggered' | 'small'> = ['triggered', 'small'];
 
-            // 1. 分阶段合并（先清理已删除行、再合并过小的数据块；按预算挑任务 + 轮间独占回收）
+            // 1. 按本次维护模式选择合并阶段，按预算挑任务并在轮间回收。
             const tc = performance.now();
-            const summary = await this.runStagedCompaction(t, stages, guard.remapReserve, recordShortfall);
+            const summary = await this.runStagedCompaction(t, mode, guard.remapReserve, recordShortfall);
             if (summary.skipReason) {
                 // 合并预算耗尽、保底轮准入失败、引擎返回空计划：余量不足导致的提前止轮，如实记入返回值
                 skippedReason = summary.skipReason;
@@ -1439,10 +1437,10 @@ export class LanceMaintenanceCore {
             // 2. 重建索引（期间查询走旧索引+逐行扫描兜底，写入照常）
             const tb = performance.now();
             // 重建前复查：预检至今余量可能被并发写入吃掉（重建写入在 compaction 封顶之外）
-            const snapshot = await this.freshAvailSnapshot();
             const table = this.requireTable();
             // 整理期间扫描可以删除文件，按此刻的有效行数决定是否为这张表建索引。
-            if ((await table.countRows()) >= MIN_ROWS_FOR_IVF_INDEX) {
+            if (mode === 'full' && (await table.countRows()) >= MIN_ROWS_FOR_IVF_INDEX) {
+                const snapshot = await this.freshAvailSnapshot();
                 // 同步段：按快照扣除之后已完成的写入、读在途账目、判断，登记也在这一段里（见下）
                 const availNow = this.availSince(snapshot);
                 const required = guard.armRebuild + lanceDiskCoordinator.pendingWriteBytes(this.devKey());
@@ -1473,7 +1471,7 @@ export class LanceMaintenanceCore {
                     ranStages.rebuild = true;
                 }
             }
-            this.maintainerMetrics.lastRebuildMs = performance.now() - tb;
+            this.maintainerMetrics.lastRebuildMs = ranStages.rebuild ? performance.now() - tb : 0;
 
             // 3. 收尾独占窗口：物理回收旧文件 + 重开表句柄（排空在途操作后执行，无中断）
             const tr = performance.now();
@@ -1496,7 +1494,7 @@ export class LanceMaintenanceCore {
             this.maintainerMetrics.lastNumFragments = st.fragmentStats?.numFragments ?? -1;
             this.maintainerMetrics.lastFragMaxRows = st.fragmentStats?.lengths?.max ?? -1;
 
-            this.maintainerMetrics.lastUnindexedAfter = await this.unindexedCount();
+            this.maintainerMetrics.lastUnindexedAfter = (await this.unindexedStatus()).unindexedRows;
             this.maintainerMetrics.maintenanceRuns++;
             this.maintainerMetrics.lastMaintenanceMs = performance.now() - t0;
             this.maintainerMetrics.lastError = null;
@@ -1578,16 +1576,10 @@ export class LanceMaintenanceCore {
     async getMaintenanceStatus(opts?: MaintenanceStatusOptions): Promise<MaintenanceStatusResult> {
         if (opts?.only === 'unindexed') {
             const totalRows = await this.requireTable().countRows();
-            return { totalRows, unindexedRows: await this.unindexedCount(totalRows) };
+            return { totalRows, ...(await this.unindexedStatus(totalRows)) };
         }
         if (opts?.only === 'reclaim') {
-            const plan = await this.maintenanceApi().planCompaction({
-                targetRowsPerFragment: 0,
-                materializeDeletions: true,
-                materializeDeletionsThreshold: COMPACT_DEAD_THRESHOLD,
-                // The SDK has no disable switch for the overlay trigger. Use its u32 upper bound.
-                maxOverlaysPerFragment: 0xffff_ffff
-            });
+            const plan = await this.maintenanceApi().planCompaction(DELETION_COMPACTION);
             return { reclaimable: plan.numTasks > 0 };
         }
 
@@ -1597,7 +1589,7 @@ export class LanceMaintenanceCore {
         let numFragments = -1;
         let fragMaxRows = -1;
         try {
-            unindexed = await this.unindexedCount();
+            unindexed = (await this.unindexedStatus()).unindexedRows;
         } catch {
             /* 保留 -1 */
         }
@@ -1672,8 +1664,8 @@ export class LanceMaintenanceCore {
      * executeMaintenance）：余量 ≥ max(三项) → full；≥ min(三项) → partial；
      * ≥ 64MB → prune；否则 block。
      */
-    private async estimateMaintenanceNeed(force = false): Promise<MaintenanceNeed> {
-        if (!force && this.needCache && Date.now() - this.needCache.at < 5_000) {
+    private async estimateMaintenanceNeed(mode: MaintenanceMode = 'full', force = false): Promise<MaintenanceNeed> {
+        if (mode === 'full' && !force && this.needCache && Date.now() - this.needCache.at < 5_000) {
             return this.needCache.value;
         }
         const t = this.maintenanceApi();
@@ -1689,12 +1681,11 @@ export class LanceMaintenanceCore {
             }
             return { sum, max, tasks: plan.numTasks };
         };
-        const trig = await planOf({
-            targetRowsPerFragment: 0,
-            materializeDeletions: true,
-            materializeDeletionsThreshold: COMPACT_DEAD_THRESHOLD
-        });
-        const small = await planOf({ targetRowsPerFragment: this.compactTargetRows, materializeDeletions: false });
+        const full = mode === 'full';
+        const trig = await planOf(full ? TRIGGERED_COMPACTION : DELETION_COMPACTION);
+        const small = full
+            ? await planOf({ targetRowsPerFragment: this.compactTargetRows, materializeDeletions: false })
+            : { sum: 0, max: 0, tasks: 0 };
 
         // 索引字节：磁盘实测优先（walk _indices 目录），公式兜底
         const rows = await this.requireTable().countRows();
@@ -1735,11 +1726,13 @@ export class LanceMaintenanceCore {
         const wTrigger =
             (trig.max > COMPACT_ROUND_BUDGET_BYTES ? trig.max : Math.min(COMPACT_ROUND_BUDGET_BYTES, trig.sum)) +
             remapReserve;
-        const armCompact = wCompact + DISK_TIER_MARGIN_BYTES;
+        const armCompact = full ? wCompact + DISK_TIER_MARGIN_BYTES : 0;
         const armTrigger = wTrigger + DISK_TIER_MARGIN_BYTES;
-        const armRebuild = rebuildBytes + DISK_TIER_MARGIN_BYTES;
-        const neededBytes = Math.max(armCompact, armTrigger, armRebuild);
-        const estTotalWriteBytes = small.sum + trig.sum + (trig.tasks > 0 ? remapReserve : 0) + rebuildBytes;
+        const armRebuild = full ? rebuildBytes + DISK_TIER_MARGIN_BYTES : 0;
+        const diskRequirements = full ? [armCompact, armTrigger, armRebuild] : [armTrigger];
+        const neededBytes = Math.max(...diskRequirements);
+        const estTotalWriteBytes =
+            small.sum + trig.sum + (trig.tasks > 0 ? remapReserve : 0) + (full ? rebuildBytes : 0);
 
         let availBytes: number | null = null;
         try {
@@ -1751,7 +1744,7 @@ export class LanceMaintenanceCore {
         }
         let tier: MaintenanceNeed['tier'] = 'full';
         if (availBytes !== null) {
-            const minArm = Math.min(armCompact, armTrigger, armRebuild);
+            const minArm = Math.min(...diskRequirements);
             if (availBytes >= neededBytes) tier = 'full';
             else if (availBytes >= minArm) tier = 'partial';
             else if (availBytes >= DISK_HARD_FLOOR_BYTES) tier = 'prune';
@@ -1767,7 +1760,7 @@ export class LanceMaintenanceCore {
             tier,
             remapReserve
         };
-        this.needCache = { at: Date.now(), value };
+        if (full) this.needCache = { at: Date.now(), value };
         return value;
     }
 
@@ -1851,7 +1844,7 @@ export class LanceMaintenanceCore {
      */
     private async runStagedCompaction(
         t: TableMaintenanceApi,
-        stageNames: Array<'triggered' | 'small'>,
+        mode: MaintenanceMode,
         remapReserve: number,
         recordShortfall: (bytes: number) => void
     ): Promise<{
@@ -1869,18 +1862,15 @@ export class LanceMaintenanceCore {
         //   triggered：target=0 → 关闭"过小合并"，只留 overlay/死行触发，
         //     且每个待重写块单独成任务（一次提交共担一份索引重映射）；
         //   small：target=行宽推导值 → 只留"过小"候选，产物达标后不再重复。
-        const ALL_STAGES: Array<{ name: 'triggered' | 'small'; opts: CompactionStageOpts }> = [
-            {
-                name: 'triggered',
-                opts: {
-                    targetRowsPerFragment: 0,
-                    materializeDeletions: true,
-                    materializeDeletionsThreshold: COMPACT_DEAD_THRESHOLD
-                }
-            },
-            { name: 'small', opts: { targetRowsPerFragment: this.compactTargetRows, materializeDeletions: false } }
+        const stages: Array<{ name: 'triggered' | 'small'; opts: CompactionStageOpts }> = [
+            { name: 'triggered', opts: mode === 'full' ? TRIGGERED_COMPACTION : DELETION_COMPACTION }
         ];
-        const stages = ALL_STAGES.filter((s) => stageNames.includes(s.name));
+        if (mode === 'full') {
+            stages.push({
+                name: 'small',
+                opts: { targetRowsPerFragment: this.compactTargetRows, materializeDeletions: false }
+            });
+        }
         const summary = {
             rounds: 0,
             tasks: 0,

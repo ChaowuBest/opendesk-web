@@ -523,9 +523,7 @@ async function testNativeScopedChunkUsesExactCandidateTopK(): Promise<void> {
 
 async function testArkDataScopedChunkBatchesGloballyAndFailsWholeTarget(): Promise<void> {
     const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
-    const previousArkData = process.env.ARKDATA_AVAILABLE;
     Object.defineProperty(process, 'platform', { value: 'openharmony', configurable: true });
-    process.env.ARKDATA_AVAILABLE = '1';
     const candidates = Array.from({ length: 10001 }, (_, index) => ({
         item_id: `item-${index}`,
         item_type: 'file' as const,
@@ -598,8 +596,6 @@ async function testArkDataScopedChunkBatchesGloballyAndFailsWholeTarget(): Promi
         await storage.close();
         setArkdataDatabaseKit(previousKit);
         if (platformDescriptor) Object.defineProperty(process, 'platform', platformDescriptor);
-        if (previousArkData === undefined) delete process.env.ARKDATA_AVAILABLE;
-        else process.env.ARKDATA_AVAILABLE = previousArkData;
     }
 }
 

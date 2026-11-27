@@ -10,7 +10,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import type DatabaseType from 'better-sqlite3';
 import { Field, FixedSizeList, Schema, tableFromIPC, tableToIPC, type Table as ArrowTable } from 'apache-arrow';
-import { loadSqliteVec, shouldUseArkData, shouldUseWasm } from '../../../../main/services/storage/platform.js';
+import { loadSqliteVec, selectStorageBackend } from '../../../../main/services/storage/platform.js';
 import {
     getLanceSdk,
     lanceDirOf,
@@ -42,7 +42,7 @@ let supported = false;
 try {
     supported =
         !process.env.FILEMGR_UPGRADE_FAULT &&
-        !shouldUseArkData() && !shouldUseWasm() &&
+        selectStorageBackend('vector') === 'lancedb' &&
         lancedbNativeAvailable() &&
         (await canLoadSourceExtension());
 } catch {
@@ -694,7 +694,7 @@ async function failureChild(profile: string, phase: string) {
     }
     const statfs = fs.statfsSync;
     let denySpace = phase === 'space' || phase === 'stale-button';
-    if (denySpace)
+    if (denySpace || phase === 'manual-upgrade-rebuild')
         fs.statfsSync = ((file, ...args) => {
             if (denySpace && String(file) === dir) return { bsize: 4096, bavail: 1 };
             return statfs(file, ...args);
@@ -754,7 +754,11 @@ async function failureChild(profile: string, phase: string) {
         }) as typeof sdk.connect;
     }
     let verificationWrites = 0;
-    const sampleFailure = phase === 'sample-failure' || phase === 'sample-byte-failure';
+    const sampleFailure =
+        phase === 'sample-failure' ||
+        phase === 'sample-byte-failure' ||
+        phase === 'manual-upgrade-rebuild' ||
+        phase === 'manual-upgrade-discard-interrupted';
     if (phase === 'sample-retry' || sampleFailure) {
         const write = ChunkIndexDBLancedb.prototype.appendMigrationBatch;
         ChunkIndexDBLancedb.prototype.appendMigrationBatch = async function (rows) {
@@ -961,6 +965,57 @@ async function failureChild(profile: string, phase: string) {
             assert.ok(!status.upgrade);
             assert.equal((await owner.searchIndexedFiles('same', { routes: ['name_semantic'] })).results.length, 2);
         }
+    }
+    if (phase === 'manual-upgrade-rebuild' || phase === 'manual-upgrade-discard-interrupted') {
+        const source = (target: string) => path.join(dir, target + '-index.db');
+        const sources = () => targets.map((target) => sourceRows(source(target), target));
+        const beforeSources = sources();
+        const original = path.join(root, 'b', 'same.md');
+        const originalBytes = fs.readFileSync(original);
+        const generation = owner.storage.scannerState.embedding_generation;
+        const requestId = (await owner.getFileSystemStatus()).upgrade.requestId;
+        await owner.applyIndexUpgrade('rebuild', requestId + '-expired');
+        assert.deepEqual(sources(), beforeSources);
+
+        if (phase === 'manual-upgrade-discard-interrupted') {
+            const unlink = fs.unlinkSync;
+            fs.unlinkSync = (file) => {
+                unlink(file);
+                if (String(file) === source('vector')) process.exit(78);
+            };
+            await owner.applyIndexUpgrade('rebuild', requestId);
+            assert.fail('the fixture must exit after clearing the first SQLite store');
+        }
+
+        // Hold off ordinary initialization until the cleanup API has returned.
+        const { promise: initialize, resolve: continueInitializing } = Promise.withResolvers<void>();
+        const continuation = owner._continueInitializeAfterProbe.bind(owner);
+        owner._continueInitializeAfterProbe = async (...args) => {
+            await initialize;
+            return continuation(...args);
+        };
+        modelEnabled = false;
+        denySpace = true;
+        try {
+            const result = await owner.applyIndexUpgrade('rebuild', requestId);
+            assert.equal(result.data.upgrade, null);
+            assert.equal(owner.storage.scannerState.embedding_generation, generation);
+            assert.ok(!owner.storage.scannerState.semantic_reset_pending);
+            for (const target of targets) {
+                assert.equal(fs.existsSync(source(target)), false);
+                assert.equal(fs.existsSync(lanceDirOf(source(target))), false);
+            }
+            assert.deepEqual(fs.readFileSync(original), originalBytes);
+        } finally {
+            modelEnabled = true;
+            denySpace = false;
+            continueInitializing();
+            await owner.taskQueue.onIdle();
+        }
+        assert.equal((await owner.getFileSystemStatus()).upgrade, null);
+        assert.equal(owner.storage.scannerState.embedding_generation, generation + 1);
+        assert.equal((await owner.searchIndexedFiles('same', { routes: ['name_semantic'] })).results.length, 2);
+        assert.equal((await owner.searchIndexedFiles('planetarium', { routes: ['bm25'] })).results.length, 1);
     }
     if (['offline-root', 'remove-offline', 'remount', 'online-with-offline'].includes(phase)) {
         const status = await owner.getFileSystemStatus();
@@ -1279,6 +1334,28 @@ for (const phase of ['sample-retry', 'sample-failure', 'sample-byte-failure', 'a
         fault(profile, 'verify-write', 0);
     });
 }
+
+test('a confirmed rebuild recovers a failed upgrade and preserves original files and full-text search', (t) => {
+    const { profile, state } = nativeFixture();
+    t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+    const generation = state().embedding_generation;
+    fault(profile, 'manual-upgrade-rebuild', 0);
+    assert.equal(restart(profile, 'lancedb').generation, generation + 1);
+});
+
+test('locked startup finishes a confirmed migration discard interrupted during SQLite cleanup', (t) => {
+    const { profile, state, source } = nativeFixture();
+    t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+    const generation = state().embedding_generation;
+    fault(profile, 'manual-upgrade-discard-interrupted');
+    assert.equal(fs.existsSync(source('vector')), false);
+    assert.ok(sourceRows(source('chunk'), 'chunk').length);
+    assert.deepEqual(state().semantic_migration, { discarding: true });
+    assert.equal(state().embedding_generation, generation);
+    assert.equal(restart(profile, 'lancedb').generation, generation + 1);
+    assert.equal(fs.existsSync(source('chunk')), false);
+    assert.equal(state().semantic_migration, null);
+});
 
 test('a source dimension mismatch during copy leaves both native stores readable', (t) => {
     const { profile, state, source } = nativeFixture();

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseHTML } from 'linkedom';
+import { createRendererTranslator } from '../../../../../renderer/locale.js';
 import {
     loadFileMgrSettings,
     resetFileSystemStorage,
@@ -174,6 +175,29 @@ test('reset adapter waits for the worker result and propagates its original fail
     assert.deepEqual(calls, ['resetFileSystemStorage']);
     window.applicationAPI.call = async () => ({ status: 'ok', data: { status: 'running' } });
     assert.deepEqual(await resetFileSystemStorage(), { status: 'ok', data: { status: 'running' } });
+});
+
+test('migration banner shows the exit warning alongside progress until the copying state ends', (t) => {
+    const { document } = parseHTML('<html><head></head><body></body></html>');
+    const zh = createRendererTranslator({ locale: 'zh-CN' });
+    const en = createRendererTranslator({ locale: 'en-US' });
+    setSnapshot({ upgrade: { kind: 'copying', percent: 0 } });
+    const banner = createBanner({ document, t: zh });
+    t.after(() => banner.destroy());
+    for (const percent of [0, 99, 100]) {
+        setSnapshot({ upgrade: { kind: 'copying', percent } });
+        assert.equal(banner.element.querySelector('.fs-subtitle').textContent, '升级期间请勿退出 OpenDesk。');
+        assert.ok(banner.element.textContent.includes(percent + '%'));
+    }
+    banner.setTranslator(en);
+    assert.equal(
+        banner.element.querySelector('.fs-subtitle').textContent,
+        'Keep OpenDesk open until the upgrade finishes.'
+    );
+    for (const upgrade of [{ kind: 'space' }, null]) {
+        setSnapshot({ upgrade });
+        assert.doesNotMatch(banner.element.textContent, /Keep OpenDesk open/i);
+    }
 });
 
 for (const failed of [false, true]) {

@@ -25,8 +25,7 @@ import {
 import { VectorIndexer } from '../../../../../main/services/storage/vector-indexer.js';
 import {
     getStorageInitializationFailure,
-    shouldUseArkData,
-    shouldUseWasm
+    selectStorageBackend
 } from '../../../../../main/services/storage/platform.js';
 import { ChunkIndexDB } from '../../../../../main/services/storage/chunk-index-db.js';
 import {
@@ -40,8 +39,7 @@ import {
     MIN_ROWS_FOR_IVF_INDEX,
     WRITE_FLOOR_BYTES,
     lanceDirOf,
-    lancedbNativeAvailable,
-    setLanceNativeAvailableForTests
+    lancedbNativeAvailable
 } from '../../../../../main/services/storage/lance-maintenance-core.js';
 import {
     createVectorIndexDB,
@@ -52,7 +50,7 @@ const sdkName = '@opendesk-community/lancedb';
 const nativePackage = `${sdkName}-${process.platform}-${process.arch}${
     process.platform === 'win32' ? '-msvc' : process.platform === 'linux' ? '-gnu' : ''
 }`;
-const nativePlatform = !shouldUseArkData() && !shouldUseWasm();
+const nativePlatform = selectStorageBackend('vector') === 'lancedb';
 const nativeAvailable = nativePlatform && lancedbNativeAvailable();
 const require = createRequire(import.meta.url);
 
@@ -206,19 +204,10 @@ for (const scenario of loadScenarios) {
             if (fail && scenario === 'native retry' && /lancedb.*\.node$/.test(filename)) throw bindingFailure;
             return dlopen.call(this, module, filename, flags);
         });
-        if (scenario === 'main absent' || scenario === 'native absent') {
-            const fallback = await createVectorIndexDB(dbPath, 2);
-            try {
-                assert.ok(fallback.backend === 'native' || fallback.backend === 'wasm');
-                assert.equal(await fallback.getStoredDim(), null);
-            } finally {
-                await fallback.close();
-            }
-            assert.equal(sdkAttempts, 0, 'default selection still falls back without loading the SDK');
-        }
-
-        const db = await createVectorIndexDB(dbPath, 2, undefined, { forceBackend: 'lancedb' });
+        const db = await createVectorIndexDB(dbPath, 2);
         try {
+            assert.equal(db.backend, 'lancedb');
+            assert.equal(sdkAttempts, 0, 'factory selection does not load the SDK');
             let firstFailure: unknown;
             await assert.rejects(db.getStoredDim(), (error) => {
                 firstFailure = error;
@@ -252,10 +241,10 @@ for (const scenario of loadScenarios) {
 
 test('C2 table open and data read errors are not SDK load errors', { skip: !nativeAvailable }, async (t) => {
     const dbPath = path.join(fixtureDirectory(), 'vectors.db');
-    const db = await createVectorIndexDB(dbPath, 2, undefined, { forceBackend: 'lancedb' });
+    const db = await createVectorIndexDB(dbPath, 2);
     await db.getStoredDim();
     await db.close();
-    const candidate = await createVectorIndexDB(dbPath, 2, undefined, { forceBackend: 'lancedb' });
+    const candidate = await createVectorIndexDB(dbPath, 2);
     t.after(() => candidate.close());
     const { LocalConnection, LocalTable } = sdkClasses();
     const openFailure = new Error('isolated table open failure');
@@ -292,8 +281,6 @@ test('C3 probes load SDK only for an existing selected LanceDB directory', { ski
             'importing the factories leaves the SDK unloaded'
         );
     }
-    setLanceNativeAvailableForTests(true);
-    t.after(() => setLanceNativeAvailableForTests(null));
     for (const store of stores) {
         const dbPath = path.join(directory, store.file);
         const lancePath = lanceDirOf(dbPath);
@@ -713,6 +700,35 @@ for (const store of stores) {
 
 for (const store of stores) {
     test(
+        `C9 ${store.table} detects an existing physical vector index after opening the database`,
+        { skip: !nativeAvailable },
+        async (t) => {
+            const dbPath = path.join(fixtureDirectory(), store.file);
+            const first = new store.Indexer(makeSchema(2), dbPath, { dim: 2 });
+            await first.initialize();
+            await first.close();
+            const connection = await getLanceSdk().connect(lanceDirOf(dbPath));
+            const table = await connection.openTable(store.table);
+            try {
+                await table.add(Array.from({ length: 100 }, (_, i) => lanceRow(store.table, i, [i + 1, 1])));
+                await table.createIndex('repr', { config: getLanceSdk().Index.ivfFlat({ numPartitions: 1 }) });
+                await table.add([lanceRow(store.table, 100)]);
+            } finally {
+                table.close();
+                connection.close();
+            }
+            const reopened = new store.Indexer(makeSchema(2), dbPath, { dim: 2 });
+            t.after(() => reopened.close());
+            await reopened.initialize();
+            assert.deepEqual(await reopened.getMaintenanceStatus({ only: 'unindexed' }), {
+                hasVectorIndex: true,
+                totalRows: 101,
+                unindexedRows: 1
+            });
+        }
+    );
+
+    test(
         `C9 ${store.table} indexer performs only the requested maintenance queries`,
         { skip: !nativeAvailable },
         async (t) => {
@@ -730,12 +746,14 @@ for (const store of stores) {
                 const statfs = t.mock.method(fs.promises, 'statfs');
                 assert.deepEqual(await indexer.getMaintenanceStatus({ only: 'unindexed' }), {
                     totalRows: 0,
-                    unindexedRows: 0
+                    unindexedRows: 0,
+                    hasVectorIndex: false
                 });
                 await table.add(Array.from({ length: 100 }, (_, index) => lanceRow(store.table, index)));
                 assert.deepEqual(await indexer.getMaintenanceStatus({ only: 'unindexed' }), {
                     totalRows: 100,
-                    unindexedRows: 100
+                    unindexedRows: 100,
+                    hasVectorIndex: false
                 });
                 assert.equal(count.mock.callCount(), 2);
                 assert.equal(plan.mock.callCount(), 0);
@@ -1079,7 +1097,25 @@ for (const store of stores) {
         assert.equal(below.stages.rebuild, false);
         assert.equal(build.mock.callCount(), 0);
         rows = 65_536;
-        const at = await db.triggerMaintenance();
+        const cleanup = t.mock.method(LocalTable.prototype, 'cleanupOldVersions');
+        const plan = t.mock.method(LocalTable.prototype, 'planCompaction');
+        const reclaim = await db.triggerMaintenance('reclaim');
+        assert.equal(reclaim.error, null);
+        assert.equal(reclaim.stages.rebuild, false);
+        assert.equal(build.mock.callCount(), 0);
+        assert.ok(cleanup.mock.callCount() > 0);
+        assert.ok(plan.mock.callCount() > 0);
+        for (const call of plan.mock.calls) {
+            assert.equal(call.arguments[0]?.targetRowsPerFragment, 0);
+            assert.equal(call.arguments[0]?.maxOverlaysPerFragment, 0xffff_ffff);
+        }
+        const [anotherReclaim, at, otherFull] = await Promise.all([
+            db.triggerMaintenance('reclaim'),
+            db.triggerMaintenance(),
+            db.triggerMaintenance()
+        ]);
+        assert.equal(anotherReclaim.stages.rebuild, false);
+        assert.deepEqual(otherFull, at);
         assert.equal(at.error, null);
         assert.equal(at.stages.rebuild, true);
         assert.equal(build.mock.callCount(), 1);
