@@ -7184,8 +7184,7 @@ class TaskView extends HTMLElement {
             <div class="relative flex-1 overflow-hidden min-h-0">
                 <div id="taskview-chat-history" class="w-full h-full overflow-y-auto px-3 pt-3"></div>
                 <!-- 滚动控制按钮组 -->
-                <div id="taskview-scroll-controls" class="absolute bottom-3 right-5 flex items-center rounded-full shadow hidden"
-                     style="background: rgba(120,140,170,0.72); backdrop-filter: blur(4px); height: 2rem;">
+                <div id="taskview-scroll-controls" class="absolute bottom-3 right-5 flex items-center rounded-full shadow hidden">
                     <button
                         id="taskview-prev-user-msg-button"
                         class="flex items-center justify-center px-2.5 h-full text-white transition-all focus:outline-none active:scale-95 od-scroll-ctrl-btn"
@@ -7256,8 +7255,7 @@ class TaskView extends HTMLElement {
                         <div id="taskview-chat-history" class="w-full h-full overflow-y-auto px-3 pt-4">
                         </div>
                         <!-- 滚动控制按钮组 -->
-                        <div id="taskview-scroll-controls" class="absolute bottom-3 right-8 flex items-center rounded-full shadow hidden"
-                             style="background: rgba(120,140,170,0.72); backdrop-filter: blur(4px); height: 2rem;">
+                        <div id="taskview-scroll-controls" class="absolute bottom-3 right-8 flex items-center rounded-full shadow hidden">
                             <button
                                 id="taskview-prev-user-msg-button"
                                 class="flex items-center justify-center px-2.5 h-full text-white transition-all focus:outline-none active:scale-95 od-scroll-ctrl-btn"

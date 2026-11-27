@@ -530,7 +530,8 @@ describe('CheckShellStatusTool.renderToolCallCli', () => {
 
         expect(rendered).toBeDefined();
         const text = rendered!.join('\n');
-        expect(text).toContain('共 25 行');
+        // 截断提示跟随运行时语言，断言不能硬编码中文，否则英文 locale 的 CI 上会失败
+        expect(text).toContain(terminalT('output.linesTruncated', { total: 25, shown: 10 }));
         expect(text).toContain('line-25');
         expect(text).not.toContain('line-15');
     });
