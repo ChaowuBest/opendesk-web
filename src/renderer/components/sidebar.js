@@ -2368,7 +2368,8 @@ class SideBar extends HTMLElement {
         });
         menu.querySelector('[data-action="file-trash"]')?.addEventListener('click', () => {
             this._dismissContextMenu();
-            document.getElementById('trash-floating-window')?.open({ taskId });
+            // 打开文件回收站应用并定位到该任务：应用内其余任务自动收起
+            window.globalControlAPI?.openApplication('filetrash', { focusTaskId: taskId });
         });
         menu.querySelector('[data-action="trigger-task-review"]')?.addEventListener('click', async () => {
             this._dismissContextMenu();

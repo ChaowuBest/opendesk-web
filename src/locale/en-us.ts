@@ -1358,6 +1358,7 @@ export const enUs: Record<string, string> = {
     'toolcall.status.running': 'Running…',
     'toolcall.status.success': 'Done',
     'toolcall.status.interrupted': 'Interrupted',
+    'toolcall.status.backgrounded': 'Moved to background',
     'toolcall.status.error': 'Failed',
     'toolcall.name.unknown': 'unnamed tool',
     'tool.validation.invalidArgs': 'Invalid tool arguments: ${details}',
@@ -2360,39 +2361,8 @@ export const enUs: Record<string, string> = {
     'renderer.sidebar.favorite': 'Favorite',
     'renderer.sidebar.unfavorite': 'Unfavorite',
     'renderer.sidebar.forkTask': 'Duplicate task',
-    // File trash floating window
-    'trash.window.title': 'File Trash',
-    'trash.window.searchPlaceholder': 'Search deleted files by name or path',
-    'trash.window.taskScopeOnly': 'Only files deleted by this task',
-    'trash.window.restore': 'Restore',
-    'trash.window.open': 'Open',
-    'trash.window.opening': 'Opening…',
-    'trash.window.openTitle': 'Open a copy of the trashed file with the system default app',
-    'trash.window.openFailedTitle': 'Open failed',
-    'trash.window.openFailedMessage': 'Failed to open the file:\n${message}',
-    'trash.window.restoring': 'Restoring…',
-    'trash.window.empty': 'The trash is empty',
-    'trash.window.noMatch': 'No matching files',
-    'trash.window.loadFailed': 'Failed to load trash',
-    'trash.window.loading': 'Loading…',
-    'trash.window.overwriteTitle': 'File already exists',
-    'trash.window.overwriteMessage':
-        'A different file already exists at the target path (last modified ${mtime}). Overwrite?\n${path}',
-    'trash.window.overwriteMessageNoTime': 'A different file already exists at the target path. Overwrite?\n${path}',
-    'trash.window.overwriteConfirm': 'Overwrite',
-    'trash.window.unnamedTask': 'Unnamed task',
-    'trash.window.justNow': 'Just now',
-    'trash.window.minutesAgo': '${count} min ago',
-    'trash.window.hoursAgo': '${count} h ago',
-    'trash.window.identicalTitle': 'File already identical',
-    'trash.window.identicalMessage':
-        'The trashed file is identical to the existing file at the target path. No restore needed.\n${path}',
-    'trash.window.restoreSuccessTitle': 'Restored successfully',
-    'trash.window.restoreSuccessMessage': 'The file has been copied back to:\n${path}',
-    'trash.window.restoreFailedTitle': 'Restore failed',
-    'trash.window.restoreFailedMessage': 'Failed to restore the file:\n${message}',
     'renderer.sidebar.rename': 'Rename',
-    'renderer.sidebar.fileTrash': 'File Trash',
+    'renderer.sidebar.fileTrash': 'Trash',
     'renderer.sidebar.deleteTask': 'Delete task',
     'renderer.sidebar.deleteAllTasks': 'Delete all tasks',
     'renderer.sidebar.deleteWorkspaceTasks': 'Delete tasks in workspace',
@@ -2841,8 +2811,8 @@ export const enUs: Record<string, string> = {
     'renderer.taskview.menu.edit': 'Edit Message',
     'renderer.taskview.menu.editHint':
         'Edit this message. Confirming the edit deletes later content and re-executes it.',
-    'renderer.taskview.menu.continueFromHere': 'Re-execute',
     'renderer.taskview.menu.continueHint': 'Delete later content, then re-execute this message',
+    'renderer.taskview.menu.continueAssistantHint': 'Delete everything after this reply, then keep writing from here',
     'renderer.taskview.menu.resendHint': 'Send this message again at the end of the conversation',
     'renderer.taskview.menu.messageUnavailable':
         'This user message no longer exists. Refresh the conversation and try again.',
@@ -3005,7 +2975,8 @@ export const enUs: Record<string, string> = {
     'renderer.taskview.action.fork': 'Fork conversation',
     'renderer.taskview.action.edit': 'Edit',
     'renderer.taskview.action.resubmit': 'Send & Re-run',
-    'renderer.taskview.action.resend': 'Send again',
+    'renderer.taskview.action.continueFromHere': 'Continue from here',
+    'renderer.taskview.action.resend': 'Send this message again at the end of the task',
     'renderer.taskview.menu.sendAgainHint': 'Send the edited message and run it again',
     'renderer.taskview.fileTag.preview': 'Preview',
     'renderer.taskview.fileTag.copyPath': 'Copy file path',
@@ -3583,6 +3554,8 @@ export const enUs: Record<string, string> = {
     'main.desktop.card.noHtml': 'The Agent did not generate valid card HTML',
     'main.desktop.card.timeout':
         'Card generation timed out (3 minutes). The model may be unavailable — right-click the card to retry later.',
+    'main.task.continueFromHerePrompt':
+        'Continue from where the previous reply left off. Do not repeat what has already been said.',
 
     ...modelEnUs
 };

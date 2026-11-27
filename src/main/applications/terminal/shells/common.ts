@@ -12,7 +12,7 @@
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import os from 'os';
 import path from 'path';
-import { ToolResult } from '../../../aikernel/tool.js';
+import { ToolResult, type ToolDetachResult } from '../../../aikernel/tool.js';
 import { ToolCall } from '../../../aikernel/messages.js';
 import { escapeHtml } from '../../../../common/utils/escape.js';
 import stripAnsi from 'strip-ansi';
@@ -24,7 +24,7 @@ import type { TaskState } from '../../../aikernel/states/tasks.js';
 import type { PluginShellType } from '../../../../../packages/plugin-sdk/src/index.js';
 import { runPluginShellEnv } from '../../pluginmgr/runtime/hooks.js';
 import { Setting, getTaskToolResultDirectory, getTaskTrashDirectory } from '../../../utils/setting.js';
-import { installTimeoutBackgrounding, ShellTimeoutClock } from '../background.js';
+import { installTimeoutBackgrounding, ShellTimeoutClock, type ShellProcessDetachHandler } from '../background.js';
 import { BoundedOutputBuffer } from '../output-buffer.js';
 import { computeTerminalLiveOutputFrame } from '../output-delta.js';
 import { TerminalLiveUpdateThrottle, TERMINAL_LIVE_UPDATE_INTERVAL_MS } from '../live-update-throttle.js';
@@ -44,6 +44,7 @@ import { NaiveSandboxKit } from '../../../../platforms/bridges/common.js';
 import { appendSandboxPathDiagnostic, appendSandboxPipeDiagnostic } from '../sandboxes/path-diagnostic.js';
 import { MAIN_AGENT_UNLIMITED_MODE } from '../../../aikernel/agents/main/modes/unlimited.js';
 import { t } from '../locale/index.js';
+import { t as platformT } from '../../../../locale/index.js';
 
 export function getTaskWorkspace(taskState?: TaskState): string {
     return taskState?.getWorkspace() || Setting.getInstance().getEffectiveWorkspace();
@@ -63,6 +64,36 @@ export {
     stripUserPythonEnvironment
 } from '../../../utils/shellExec.js';
 export { findExecutableInPath, hasZsh } from '../../../utils/shellExec.js';
+
+/**
+ * 结果是否表示"本轮不再等待、进程已转后台"。
+ *
+ * 优先读结构化标记；历史消息里没有该字段（旧版本只写文案前缀），回退到前缀判断，
+ * 避免以后把结果文案接入本地化时状态显示静默失效。
+ */
+function isBackgroundedToolCall(toolcall: ToolCall): boolean {
+    const object = toolcall.result_object as { backgrounded?: boolean } | undefined;
+    return object?.backgrounded === true || toolcall.result?.startsWith('[转后台]') === true;
+}
+
+/**
+ * 把某个工具调用名下的后台化通道移交给后台继续运行。
+ *
+ * 三种 shell 工具共用：只移交本次调用的进程——同一工具实例可能并行执行多条命令，
+ * 交错移交会让某个调用拿到别人的 PID，而自己的进程无人认领。
+ */
+export async function detachShellToolToBackground(
+    handlers: Map<string, ShellProcessDetachHandler>,
+    toolCall: ToolCall | undefined
+): Promise<ToolDetachResult> {
+    const handler = toolCall ? handlers.get(toolCall.id) : undefined;
+    if (!handler) return { status: 'backgrounded', handoffs: [] };
+    const outcome = await handler.detach();
+    if (outcome.status === 'handed-off') return { status: 'backgrounded', handoffs: [outcome.handoff] };
+    // 通道已降级成"已结算"占位（settle 时替换）：结果由 execute 回写，问询一次即可清理
+    if (toolCall) handlers.delete(toolCall.id);
+    return { status: 'settled' };
+}
 
 export function renderTerminalToolCallCli(
     shellLabel: string,
@@ -93,7 +124,11 @@ export function renderTerminalToolCallCli(
         // 保留 ANSI 序列用于终端颜色渲染，但按行分割时处理换行符
         const rawLines = toolcall.result.replace(/\r/g, '').split('\n');
         if (rawLines.length > MAX_CLI_OUTPUT_LINES) {
-            body.push(chalk.dim.italic(`  … 共 ${rawLines.length} 行，显示最后 ${MAX_CLI_OUTPUT_LINES} 行`));
+            body.push(
+                chalk.dim.italic(
+                    `  ${t('output.linesTruncated', { total: rawLines.length, shown: MAX_CLI_OUTPUT_LINES })}`
+                )
+            );
         }
         const displayLines = rawLines.slice(-MAX_CLI_OUTPUT_LINES);
         for (const line of displayLines) {
@@ -108,16 +143,24 @@ export function renderTerminalToolCallCli(
             }
         }
     } else if (toolcall.status === 'running') {
-        body.push(chalk.dim('  ⏳ 命令执行中…'));
+        body.push(chalk.dim(`  ⏳ ${t('shell.commandRunning')}`));
     }
 
+    // [转后台] 是"这一轮不再等它，但进程仍在跑"，与超时/中断不同：单独给一个状态，
+    // 否则 CLI 会把仍在后台执行的命令显示成"中断"
+    const isBackgrounded = toolcall.status !== 'running' && isBackgroundedToolCall(toolcall);
     const isInterrupted =
         toolcall.status !== 'running' &&
+        !isBackgrounded &&
         (toolcall.result?.startsWith('[超时]') || toolcall.result?.startsWith('[中断]'));
     return new Card({
         icon: '🖥',
         title,
-        status: isInterrupted ? statusDisplay('interrupted') : statusDisplay(toolcall.status),
+        status: isBackgrounded
+            ? statusDisplay('backgrounded')
+            : isInterrupted
+              ? statusDisplay('interrupted')
+              : statusDisplay(toolcall.status),
         body
     }).render(width);
 }
@@ -146,6 +189,12 @@ export function renderTerminalToolCall(cmdName: string, toolcall: ToolCall, sand
         ? `\n            <span class="terminal-tool-running shrink-0" role="img" aria-label="${escapeHtml(t('shell.running'))}"></span>`
         : '';
 
+    // 「已转后台」：这一轮不再等它、但进程仍在跑。只靠输出首行说明用户扫不到，
+    // 与 CLI 卡片的 ↷ 状态对齐；文案复用 TUI 同一条词条，避免两处漂移。
+    const backgroundedBadge = isBackgroundedToolCall(toolcall)
+        ? `\n            <span class="terminal-shell-tag terminal-shell-tag-backgrounded shrink-0">${escapeHtml(platformT('toolcall.status.backgrounded'))}</span>`
+        : '';
+
     // 命令回显行：.terminal-tool-command 保留多行命令的换行并允许长 token 折行（如超长 PATH），
     // 否则命令块会把卡片撑出横向溢出，让滚动区出现横向滚动条。
     // 标签与命令之间不能留模板缩进空白——pre-wrap 会把它们原样渲染成前导空格。
@@ -167,7 +216,7 @@ export function renderTerminalToolCall(cmdName: string, toolcall: ToolCall, sand
             <svg class="w-4 h-4 ${iconColor} shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
                 <rect x="3" y="3" width="18" height="18" rx="2"/><path d="M8 9l3 3-3 3"/><line x1="14" y1="15" x2="16" y2="15"/>
             </svg>
-            <span class="text-[12px] ${headerTextColor} font-medium truncate min-w-0 flex-1">${headerText}</span>${runningIndicator}
+            <span class="text-[12px] ${headerTextColor} font-medium truncate min-w-0 flex-1">${headerText}</span>${backgroundedBadge}${runningIndicator}
             <span class="terminal-shell-tag terminal-shell-tag-${escapeHtml(cmdName)} shrink-0">${escapeHtml(cmdName)}</span>
             ${sandboxed ? `<span class="terminal-shell-tag terminal-shell-tag-sandbox shrink-0">${escapeHtml(t('shell.sandboxTag'))}</span>` : ''}
             <svg class="terminal-tool-chevron w-3 h-3 text-gray-400 shrink-0 transition-transform duration-200" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
@@ -230,6 +279,13 @@ export async function executeShellCommand(opts: {
     runningProcesses: Set<ChildProcess>;
     stopPromises: Map<ChildProcess, Promise<void>>;
     isKilledByStop: () => boolean;
+    /**
+     * 工具持有的后台化通道登记表（key 为工具调用 id）：命令执行期间把交接通道登记进来，
+     * 回合被插队消息打断时据此把子进程移交后台继续运行。
+     */
+    detachHandlers?: Map<string, ShellProcessDetachHandler>;
+    /** 本次命令所属的工具调用 id；缺省时无法被移交后台 */
+    detachKey?: string;
     useDynamicSandbox?: boolean;
     sandboxDeleteToTrash?: boolean;
     /** 发起本次命令的工具名（沙箱权限弹窗展示来源，如 executeBash） */
@@ -247,6 +303,8 @@ export async function executeShellCommand(opts: {
         runningProcesses,
         stopPromises,
         isKilledByStop,
+        detachHandlers,
+        detachKey,
         useDynamicSandbox = false,
         sandboxDeleteToTrash = false,
         toolName
@@ -533,6 +591,8 @@ export async function executeShellCommand(opts: {
         result,
         isKilledByStop,
         clock: timeoutClock,
+        detachHandlers,
+        detachKey,
         onFinish: (backgrounded) => {
             if (!backgrounded) void output.closeArtifact();
             clearInterval(updateTimer);

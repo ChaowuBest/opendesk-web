@@ -138,7 +138,7 @@ import type { RankPeriod } from './telemetry/local-telemetry.js';
 import { createTaskUsageViewService } from './telemetry/task-usage-view.js';
 import { TelemetryOperation, TelemetryOperationRegistry } from './telemetry/operation.js';
 import { registerGoalHooks } from './aikernel/goal/hooks.js';
-import { registerDesktopAPIHandlers, registerTrashAPIHandlers } from './windows/handlers.js';
+import { registerDesktopAPIHandlers } from './windows/handlers.js';
 import { DisplayZoomSync } from './windows/display-zoom-sync.js';
 import { initializeHarnesses } from './aikernel/harnesses/index.js';
 import { initAgentGateHook } from './applications/agentgate/hook.js';
@@ -192,7 +192,7 @@ import {
     updateTaskWorkspace
 } from './aikernel/task/mode.js';
 import { resolveTaskModelContextSize, setTaskModel } from './aikernel/task/model.js';
-import { createGuiTask, submitGuiTaskMessage } from './applications/task-gui/operations.js';
+import { createGuiTask, submitGuiTaskMessage, continueGuiTaskFromMessage } from './applications/task-gui/operations.js';
 import { createGuiGoalOperations } from './applications/task-gui/goals.js';
 import { applyWorkspaceSelection } from './applications/settings/workspace.js';
 import {
@@ -1985,6 +1985,9 @@ const registerTaskManagerAPIHandlers = () => {
     ipcMain.handle('taskManager:submitMessage', async (_event, taskId, details) => {
         return submitGuiTaskMessage(globalState.taskManagerState, taskId, details);
     });
+    ipcMain.handle('taskManager:continueFromMessage', async (_event, taskId, messageId) => {
+        return continueGuiTaskFromMessage(globalState.taskManagerState, taskId, messageId);
+    });
     ipcMain.handle('taskManager:rewindToUserMessage', async (_event, taskId, messageId, options) => {
         const task = globalState.taskManagerState.getTask(taskId);
         if (task === undefined) {
@@ -2016,7 +2019,15 @@ const registerTaskManagerAPIHandlers = () => {
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
         }
-        task.interruptForNewMessage();
+        // 必须等移交后台完成再返回：GUI 紧接着就会提交新消息，
+        // 上下文里此刻必须是"命令仍在后台运行"，而不是"任务已停止"
+        try {
+            await task.interruptForNewMessage();
+        } catch (error) {
+            // 中断流程出错不能连累用户的新消息：GUI 收到 reject 会直接放弃提交，
+            // 用户刚输入的内容就只能留在队列里等下一次机会
+            logger.error(`taskManager:interruptForNewMessage failed for task ${taskId}: ${String(error)}`);
+        }
         return { status: 'ok' };
     });
     ipcMain.handle('taskManager:skipRetryDelay', (event, taskId) => {
@@ -3464,7 +3475,10 @@ async function startApplication(): Promise<void> {
     initializeRegistryProtocols();
 
     const mobileAccess = ApplicationRegistry.getApplication('mobileaccess') as MobileAccessApplication;
-    const deferQuitForMobileAccess = createMobileQuitBarrier(() => mobileAccess.beforeExit(), () => app.quit());
+    const deferQuitForMobileAccess = createMobileQuitBarrier(
+        () => mobileAccess.beforeExit(),
+        () => app.quit()
+    );
     app.on('before-quit', (event) => {
         if (officeQuitApproved) {
             if (deferQuitForMobileAccess()) {
@@ -3801,7 +3815,6 @@ async function startApplication(): Promise<void> {
         // registerFeaturesAPIHandlers() 已在 createWindow 前注册（渲染进程首帧即需要特性状态）
         registerUsageAPIHandlers();
         registerDesktopAPIHandlers();
-        registerTrashAPIHandlers();
         // registerTaskManagerAPIHandlers() 已在同步恢复 GlobalState 后注册；首次让出主进程
         // 事件循环前 handler 已就绪，可响应 renderer sidebar 的 taskManager:getTaskList。
         registerFSAPIHandlers();

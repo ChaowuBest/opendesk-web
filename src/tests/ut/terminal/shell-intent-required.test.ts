@@ -1,6 +1,7 @@
 import { jest } from '@jest/globals';
 
 jest.unstable_mockModule('../../../main/applications/terminal/shells/common.js', () => ({
+    detachShellToolToBackground: jest.fn(async () => ({ status: 'backgrounded', handoffs: [] })),
     executeShellCommand: jest.fn(),
     getTaskWorkspace: () => 'D:/workspace',
     parseCdAndCommand: (command: string) => ({ command }),

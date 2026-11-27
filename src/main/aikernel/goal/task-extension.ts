@@ -16,7 +16,8 @@ import {
     type TaskExtension,
     type TaskExtensionCheckpoint,
     type TaskExtensionCheckpointOptions,
-    type TaskExtensionInputResult
+    type TaskExtensionInputResult,
+    type TaskExtensionUserMessageOptions
 } from '../task-extension.js';
 import { TaskState, type TaskUpdateGoalEvalChunk } from '../states/tasks.js';
 import { GoalController } from './controller.js';
@@ -119,7 +120,13 @@ export class GoalTaskExtension implements TaskExtension {
         };
     }
 
-    async handleUserMessage(message: string, imageDataUris?: string[]): Promise<TaskExtensionInputResult | undefined> {
+    async handleUserMessage(
+        message: string,
+        imageDataUris?: string[],
+        options?: TaskExtensionUserMessageOptions
+    ): Promise<TaskExtensionInputResult | undefined> {
+        // 内部提交（GUI"从这里继续对话"）是用户主动发起的新回合，不能改写成用户可见的补充消息
+        if (options?.internal === true) return undefined;
         if (this.state?.status !== 'active' || this.task.task_status !== 'running') return undefined;
         if (imageDataUris && imageDataUris.length > 0) {
             return { status: 'error', messageKey: 'goal.supplement.images_unsupported' };

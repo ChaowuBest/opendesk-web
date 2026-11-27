@@ -76,6 +76,12 @@ export interface SubmitUserMessageOptions {
      * 即使回调抛错，任务也会继续处理这条消息。
      */
     onUserMessageCommitted?: (messageId: string) => void;
+    /**
+     * 以内部用户消息提交：消息照常进入上下文并驱动新一轮 turn，但不作为用户可见消息渲染。
+     * 目前只有 GUI 的"从这里继续对话"（task-gui/operations.ts）使用：它先截断目标消息之后
+     * 的内容，再用这个选项注入"接着往下写"的提示，观感与前面内容连续。
+     */
+    internal?: boolean;
 }
 
 export interface ProcessTaskTurnOptions {

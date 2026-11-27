@@ -359,8 +359,8 @@ describe('task-view user message edit menu', () => {
             menu.querySelector(`[data-action="${action}"] .od-msg-action-label`)?.textContent;
 
         // 两者行为相反（截断重跑 / 末尾追加），文案不能撞车
-        expect(labelOf('resubmit')).toBe('发送并重新执行');
-        expect(labelOf('resend')).toBe('再次发送');
+        expect(labelOf('resubmit')).toBe('从这里继续对话');
+        expect(labelOf('resend')).toBe('在任务尾部再次发送本消息');
     });
 
     test('原文带首尾空白时，进入编辑态仍判定为未改动', async () => {

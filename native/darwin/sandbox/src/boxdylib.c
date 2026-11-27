@@ -35,6 +35,7 @@
  */
 
 #include <ctype.h>
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -163,7 +164,27 @@ static char **build_reinjected_env(char *const *envp)
     return out;
 }
 
+/* 逐级创建 file_path 的父目录（存在即忽略）：依赖链接可能落在未镜像的
+ * 祖先层——该层超出条目预算被跳过，或本就不是目录资源 */
+static void mkdir_parents(const char *file_path)
+{
+    char buf[PATH_MAX];
+    snprintf(buf, sizeof(buf), "%s", file_path);
+    char *slash = strrchr(buf, '/');
+    if (!slash || slash == buf) return;
+    *slash = '\0';
+    for (char *p = buf + 1; *p; p++) {
+        if (*p != '/') continue;
+        *p = '\0';
+        mkdir(buf, 0755);
+        *p = '/';
+    }
+    mkdir(buf, 0755);
+}
+
 static void bridge_executable_path_deps(const char *original, const char *copy);
+static bool bridge_sibling_resources(const char *original, const char *copy_full_dir, const char *copy_root_bound,
+                                     int max_ups);
 
 /* 构造追加/覆盖 PYTHONHOME 的 envp（返回 malloc 数组，调用方 free） */
 static char **envp_with_python_home(char *const *envp, const char *home)
@@ -669,6 +690,10 @@ static int policy_check(const char *path, int access)
 #define CS_LINKER_SIGNED 0x20000
 #define CS_RUNTIME 0x10000
 
+/* 重签副本镜像祖先层数上限：与 TS 侧 BRIDGE_MAX_UPS 保持一致，防异常 load
+ * command 把副本目录拉到超深层级 */
+#define BRIDGE_MAX_UPS 8
+
 /* 读 Mach-O CodeDirectory 特性 flags（含 fat 架构选择）。失败返回 false */
 static bool read_code_flags(const char *path, uint32_t *flags)
 {
@@ -1013,6 +1038,7 @@ static char *resign_copy_for_exec_internal(const char *path)
     char resolved_path_buf[PATH_MAX];
     if (realpath(path, resolved_path_buf) == NULL) return NULL;
     int max_ups = scan_executable_path_max_ups(resolved_path_buf);
+    if (max_ups > BRIDGE_MAX_UPS) max_ups = BRIDGE_MAX_UPS;
     char hash_dir[PATH_MAX];
     snprintf(hash_dir, sizeof(hash_dir), "%s/%s", cache_dir, hex);
     if (mkdir(cache_dir, 0755) != 0 && errno != EEXIST) {
@@ -1068,7 +1094,19 @@ static char *resign_copy_for_exec_internal(const char *path)
     if (!cached) return NULL;
     snprintf(cached, need, "%s/%s", full_dir, base);
     struct stat st;
-    if (stat(cached, &st) == 0 && st.st_size > 0) {
+    /* 只认常规文件：同一内容的多个 basename 共用 hash 目录（xcode-select 的
+     * 78 个 tool-shim 是同一份二进制），资源镜像只放数据文件、不放可执行
+     * 文件，但 v1 遗留链接仍可能指向未重签的原文件——那个 symlink 绝不能
+     * 当成"已重签副本"，否则 exec 到未重签的平台二进制，dyld 静默忽略注入
+     * = 沙箱失效 */
+    if (lstat(cached, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
+        /* 旧版本缓存（无 marker 或 v1 marker）首次访问重建一次镜像：升级后
+         * 已存在的副本目录不会被重建，资源可见性必须在这里补齐 */
+        if (bridge_sibling_resources(path, full_dir, hash_dir, max_ups)) {
+            /* 重建的删除阶段会摘掉落在镜像目录里的 dylib 链接，重新按原
+             * 二进制的 load commands 桥接（幂等，已存在的跳过） */
+            bridge_executable_path_deps(path, cached);
+        }
         /* 缓存命中也要刷新 Python 框架标记：旧版本曾无条件写 CLT 3.9，
          * 不刷新则脏标记永久存活（同二进制哈希的缓存长期复用） */
         update_python_home_marker(full_dir, path);
@@ -1128,7 +1166,12 @@ static char *resign_copy_for_exec_internal(const char *path)
             while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
             if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
                 if (rename(tmp_path, cached) == 0) {
-                    /* 先于返回：副本的 @executable_path 相对依赖桥回原位置 */
+                    /* 同级资源（lib.d.ts 等）镜像先建：让 os.Executable() 目录的
+                     * 资源查找与宿主一致，否则 Go/Rust CLI 在沙箱内直接 panic；
+                     * 同时把 <exe>/../lib 这类镜像目录先备好 */
+                    bridge_sibling_resources(path, full_dir, hash_dir, max_ups);
+                    /* 再桥 @executable_path 相对依赖：多段依赖（../lib/x.dylib）
+                     * 要求镜像目录已存在 */
                     bridge_executable_path_deps(path, cached);
                     /* Python framework 二进制（CLT python3）需要 PYTHONHOME 指向
                      * 副本框架根才能正确定位 stdlib 与 app stub——写标记供
@@ -1146,10 +1189,14 @@ static char *resign_copy_for_exec_internal(const char *path)
                 break;
             }
         }
-        /* 并发线程可能已完成同一哈希的副本：复用 */
+        /* 并发线程可能已完成同一哈希的副本：复用（同样只认常规文件，
+         * 镜像里的 symlink 不是重签副本） */
         struct stat st;
-        if (stat(cached, &st) == 0 && st.st_size > 0) {
+        if (lstat(cached, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
             unlink(tmp_path);
+            if (bridge_sibling_resources(path, full_dir, hash_dir, max_ups)) {
+                bridge_executable_path_deps(path, cached);
+            }
             update_python_home_marker(full_dir, path);
             return cached;
         }
@@ -1556,8 +1603,11 @@ static int scan_executable_path_max_ups(const char *original)
 #elif defined(__x86_64__)
     want_cputype = CPU_TYPE_X86_64;
 #endif
-    if (magic == FAT_MAGIC || magic == FAT_CIGAM) {
-        bool swap = magic == FAT_CIGAM;
+    /* fat 32/64 都要认：与 TS 侧 scanExecutablePathMaxUps 保持同一规则，
+     * 否则同一二进制在宿主侧与沙箱内算出不同的副本层级（两份副本） */
+    if (magic == FAT_MAGIC || magic == FAT_CIGAM || magic == FAT_MAGIC_64 || magic == FAT_CIGAM_64) {
+        bool swap = magic == FAT_CIGAM || magic == FAT_CIGAM_64;
+        bool fat64 = magic == FAT_MAGIC_64 || magic == FAT_CIGAM_64;
         if (lseek(fd, 0, SEEK_SET) < 0 || read(fd, header, sizeof(uint32_t) * 2) < (ssize_t)sizeof(uint32_t) * 2) {
             close(fd);
             return 0;
@@ -1567,15 +1617,27 @@ static int scan_executable_path_max_ups(const char *original)
             close(fd);
             return 0;
         }
+        uint32_t entry_size = fat64 ? 32 : 20;
         bool found = false;
         for (uint32_t i = 0; i < nfat && !found; i++) {
-            struct fat_arch e;
-            if (read(fd, &e, sizeof(e)) != (ssize_t)sizeof(e)) break;
-            uint32_t cputype = swap ? __builtin_bswap32(e.cputype) : e.cputype;
-            if ((int)cputype == want_cputype) {
-                arch_offset = (off_t)(swap ? __builtin_bswap32(e.offset) : e.offset);
-                found = true;
+            /* fat_arch: cputype(0) cpusubtype(4) offset(8) size(12) align(16)
+             * fat_arch_64: cputype(0) cpusubtype(4) offset(8, u64) size(16) align(24) */
+            unsigned char entry[32];
+            if (read(fd, entry, entry_size) != (ssize_t)entry_size) break;
+            uint32_t cputype_raw, off_hi_raw, off_lo_raw;
+            memcpy(&cputype_raw, entry, sizeof(cputype_raw));
+            memcpy(&off_hi_raw, entry + 8, sizeof(off_hi_raw));
+            memcpy(&off_lo_raw, entry + 12, sizeof(off_lo_raw));
+            uint32_t cputype = swap ? __builtin_bswap32(cputype_raw) : cputype_raw;
+            if ((int)cputype != want_cputype) continue;
+            if (fat64) {
+                uint64_t hi = swap ? __builtin_bswap32(off_hi_raw) : off_hi_raw;
+                uint64_t lo = swap ? __builtin_bswap32(off_lo_raw) : off_lo_raw;
+                arch_offset = (off_t)((hi << 32) | lo);
+            } else {
+                arch_offset = (off_t)(swap ? __builtin_bswap32(off_lo_raw) : off_lo_raw);
             }
+            found = true;
         }
         if (!found) {
             close(fd);
@@ -1912,6 +1974,9 @@ static void bridge_executable_path_deps(const char *original, const char *copy)
                 normalize_path(norm_copy, norm_copy, sizeof(norm_copy));
                 struct stat st;
                 if (lstat(norm_copy, &st) != 0 && stat(norm_orig, &st) == 0) {
+                    /* 依赖链接可能落在未镜像的祖先层（该层超出条目预算被跳过），
+                     * 父目录必须自己补齐，否则 symlink 直接 ENOENT */
+                    mkdir_parents(norm_copy);
                     if (symlink(norm_orig, norm_copy) != 0) {
                         slog("dep bridge failed: %s -> %s errno=%d", norm_copy, norm_orig, errno);
                     } else {
@@ -1930,6 +1995,7 @@ static void bridge_executable_path_deps(const char *original, const char *copy)
                     normalize_path(copy_side, norm_copy, sizeof(norm_copy));
                     struct stat st;
                     if (lstat(norm_copy, &st) != 0 && stat(orig_target, &st) == 0) {
+                        mkdir_parents(norm_copy);
                         if (symlink(orig_target, norm_copy) != 0) {
                             slog("rpath bridge failed: %s -> %s errno=%d", norm_copy, orig_target, errno);
                         } else {
@@ -1943,6 +2009,416 @@ static void bridge_executable_path_deps(const char *original, const char *copy)
     }
     close(fd);
 }
+
+/* ── 重签副本的同级资源镜像 ────────────────────────────────────────────────
+ * 重签副本只复制二进制本体，但大量 CLI 运行时按自身可执行路径读取同级资源：
+ * Go 单二进制（typescript-go 的 lib.d.ts 与 lib/ 下的声明文件）用
+ * os.Executable() 的目录查找 bundled 资源，缺失直接 panic；Rust/.NET 自包含
+ * 发布同理读同级的 *.dat / locales / *.json。它们在沙箱内表现为"命令莫名
+ * 崩溃"，而宿主直接跑正常——沙箱不应改变"任意 CLI 能否执行"的语义。
+ *
+ * 做法：在副本目录里镜像原目录的资源结构——数据文件用 symlink 指回原绝对
+ * 路径（自动跟随原目录更新、不复制几十 MB 资源），子目录用**真实目录**再逐
+ * 层镜像文件。镜像祖先级（max_ups 层，见 resign_copy_for_exec_internal 的副本
+ * 层级）一并处理，让 <exe>/../share 这类资源查找也命中。
+ *
+ * 只镜像"非隐藏的数据文件"：隐藏条目（沙箱自身产物、.env/私钥之类）与带
+ * 可执行位的常规文件一律跳过。可执行文件各自走 resign 复制重签，把它们的
+ * symlink 放进缓存目录会让沙箱内进程以**缓存路径**执行未重签的宿主程序——
+ * 而策略判定只按字面路径匹配（policy_check 不解析 symlink），等于绕过执行
+ * 审批。
+ *
+ * marker（<副本目录>/.opendesk-bridged）记录已镜像的原目录：exec 是热路径，
+ * 命中时只读一次 marker，不再扫目录。同一 hash 被不同原目录复用时（同内容
+ * 二进制出现在两个包里）重建镜像；重建采用"先建后删"（先原子替换/新建，
+ * 再摘掉不属于当前原目录的链接），读者不会经历资源消失的窗口。
+ *
+ * 已知边界：marker 命中后不再扫原目录，**新增**资源文件不会自动出现在镜像
+ * 里（同名文件被替换则 symlink 自动生效）。二进制升级会换 hash 目录、换原
+ * 目录会重建，二者覆盖常见场景；需要强制重建时删掉 marker 即可。 */
+#define BRIDGE_MARKER_NAME ".opendesk-bridged"
+/* marker 版本：v2 起只镜像非隐藏的数据资源（真实目录 + 文件 symlink）；
+ * v1 是原目录条目的扁平 symlink（含可执行文件与隐藏文件），语义不兼容，
+ * 读到 v1 一律重建。 */
+#define BRIDGE_MARKER_VERSION "v2"
+/* 单层镜像条目上限（含递归）：超限的那一层整体跳过、其它层照常（祖先层
+ * /opt/homebrew、/usr 常上千条，不能让它吃掉同级资源层的预算）；每层都超限
+ * 时不写 marker，下次重试。防极端目录把 exec 拖成秒级。 */
+#define BRIDGE_MAX_ENTRIES 1024
+/* 镜像递归深度上限：bundled 资源目录（lib/、locales/）通常 1~2 层 */
+#define BRIDGE_MAX_DEPTH 3
+
+static void path_dirname(const char *in, char *out, size_t cap)
+{
+    snprintf(out, cap, "%s", in);
+    char *slash = strrchr(out, '/');
+    if (!slash) {
+        out[0] = '\0';
+        return;
+    }
+    if (slash == out) out[1] = '\0';
+    else *slash = '\0';
+}
+
+/* 条目是否参与镜像：只看"非隐藏的数据 + 目录"。隐藏条目（沙箱自身产物、
+ * .env/私钥之类）与带可执行位的常规文件都跳过（原因见本节顶部注释）。
+ * 可执行性按权限位判定而**不看文件类型**：bundled 资源（*.d.ts / *.dat /
+ * locales）正常是 0644，带可执行位的资源文件极少；若遇到这类资源被判跳过
+ * 导致 CLI 缺文件，改为读文件头（Mach-O 魔数 / shebang）判定即可，两侧需
+ * 同步。
+ * full 用 stat 跟随 symlink：原目录里的 symlink 条目按真实类型处理。 */
+static bool bridge_entry_keep(const char *name, const char *full, struct stat *out)
+{
+    if (name[0] == '.') return false;
+    if (stat(full, out) != 0) return false;
+    if (S_ISDIR(out->st_mode)) return true;
+    if (!S_ISREG(out->st_mode)) return false;
+    return (out->st_mode & 0111) == 0;
+}
+
+static bool read_bridge_marker(const char *copy_dir, char *ver_out, size_t vcap, char *orig_out, size_t ocap)
+{
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/%s", copy_dir, BRIDGE_MARKER_NAME);
+    FILE *f = fopen(path, "r");
+    if (!f) return false;
+    char version[32] = { 0 };
+    char orig[PATH_MAX] = { 0 };
+    bool ok = fgets(version, sizeof(version), f) != NULL && fgets(orig, sizeof(orig), f) != NULL;
+    fclose(f);
+    if (!ok) return false;
+    char *nl = strchr(version, '\n');
+    if (nl) *nl = '\0';
+    nl = strchr(orig, '\n');
+    if (nl) *nl = '\0';
+    if (!orig[0]) return false;
+    snprintf(ver_out, vcap, "%s", version);
+    snprintf(orig_out, ocap, "%s", orig);
+    return true;
+}
+
+static void write_bridge_marker(const char *copy_dir, const char *orig_dir)
+{
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/%s", copy_dir, BRIDGE_MARKER_NAME);
+    char tmp[PATH_MAX];
+    static _Atomic uint32_t marker_seq = 0;
+    snprintf(tmp, sizeof(tmp), "%s.tmp.%d.%u", path, (int)getpid(), atomic_fetch_add(&marker_seq, 1));
+    FILE *f = fopen(tmp, "w");
+    if (!f) return;
+    fprintf(f, "%s\n%s\n", BRIDGE_MARKER_VERSION, orig_dir);
+    fclose(f);
+    if (rename(tmp, path) != 0) unlink(tmp);
+}
+
+/* symlink 原子替换：先建同目录临时链接再 rename 覆盖。读者只会看到旧目标或
+ * 新目标，不会看到链接缺失（rename 覆盖既有 symlink 是原子操作）。 */
+static void bridge_replace_link(const char *target, const char *link_path)
+{
+    char cur[PATH_MAX];
+    struct stat st;
+    if (lstat(link_path, &st) == 0) {
+        if (!S_ISLNK(st.st_mode)) return; /* 重签副本本体等常规文件：绝不动 */
+        ssize_t n = readlink(link_path, cur, sizeof(cur) - 1);
+        if (n > 0) {
+            cur[n] = '\0';
+            if (strcmp(cur, target) == 0) return;
+        }
+    }
+    char dir[PATH_MAX];
+    path_dirname(link_path, dir, sizeof(dir));
+    static _Atomic uint32_t link_seq = 0;
+    char tmp[PATH_MAX];
+    snprintf(tmp, sizeof(tmp), "%s/.opendesk-link.%d.%u", dir, (int)getpid(), atomic_fetch_add(&link_seq, 1));
+    unlink(tmp);
+    if (symlink(target, tmp) != 0) {
+        slog("resource bridge failed: %s -> %s errno=%d", tmp, target, errno);
+        return;
+    }
+    if (rename(tmp, link_path) != 0) {
+        slog("resource bridge rename failed: %s -> %s errno=%d", tmp, link_path, errno);
+        unlink(tmp);
+    }
+}
+
+/* 预算预扫描：整棵镜像树的条目数超过预算时返回 false（调用方整体放弃，
+ * 不建半套资源）。只数不建，避免"部分可见"这种最难排查的中间态。 */
+static bool bridge_count_tree(const char *orig_dir, const char *skip_name, int depth, int *remaining)
+{
+    DIR *dir = opendir(orig_dir);
+    if (!dir) return true;
+    bool ok = true;
+    struct dirent *entry;
+    while (ok && (entry = readdir(dir)) != NULL) {
+        const char *name = entry->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        if (skip_name && !strcmp(name, skip_name)) continue;
+        char full[PATH_MAX];
+        snprintf(full, sizeof(full), "%s/%s", orig_dir, name);
+        struct stat st;
+        if (!bridge_entry_keep(name, full, &st)) continue;
+        if (--(*remaining) < 0) {
+            ok = false;
+            break;
+        }
+        if (S_ISDIR(st.st_mode) && depth < BRIDGE_MAX_DEPTH) {
+            if (!bridge_count_tree(full, NULL, depth + 1, remaining)) ok = false;
+        }
+    }
+    closedir(dir);
+    return ok;
+}
+
+/* 建镜像：数据文件用 symlink（原子替换），子目录用**真实目录**再逐层镜像。
+ * 目录不能做成 symlink——那样目录内所有条目都会穿透可见，等于没做过滤。 */
+static void bridge_link_tree(const char *orig_dir, const char *copy_dir, const char *skip_name, int depth)
+{
+    DIR *dir = opendir(orig_dir);
+    if (!dir) return;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        const char *name = entry->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        if (skip_name && !strcmp(name, skip_name)) continue;
+        char full[PATH_MAX];
+        snprintf(full, sizeof(full), "%s/%s", orig_dir, name);
+        struct stat st;
+        if (!bridge_entry_keep(name, full, &st)) continue;
+        char link_path[PATH_MAX];
+        snprintf(link_path, sizeof(link_path), "%s/%s", copy_dir, name);
+        if (S_ISDIR(st.st_mode)) {
+            if (depth >= BRIDGE_MAX_DEPTH) continue;
+            struct stat lst;
+            if (lstat(link_path, &lst) == 0) {
+                if (S_ISLNK(lst.st_mode)) {
+                    /* v1 遗留的目录 symlink：换成真实目录（失败则跳过本次） */
+                    if (unlink(link_path) != 0) continue;
+                } else if (!S_ISDIR(lst.st_mode)) {
+                    continue; /* 同名常规文件（另一个 basename 的副本）：不动 */
+                }
+            }
+            if (mkdir(link_path, 0755) != 0 && errno != EEXIST) continue;
+            bridge_link_tree(full, link_path, NULL, depth + 1);
+        } else {
+            bridge_replace_link(full, link_path);
+        }
+    }
+    closedir(dir);
+    if (depth == 0) slog("resource bridge: %s -> %s", orig_dir, copy_dir);
+}
+
+/* 目录条目名快照（跳过 . / ..）：先建后删的删除阶段要用快照，避免边遍历
+ * 边 unlink 让 readdir 漏项。names/pool 由调用方 free。返回条目数。 */
+static int bridge_snapshot_dir(const char *dir_path, char ***names_out, char **pool_out, int max)
+{
+    *names_out = NULL;
+    *pool_out = NULL;
+    DIR *dir = opendir(dir_path);
+    if (!dir) return 0;
+    int count = 0;
+    struct dirent *entry;
+    while (count < max && (entry = readdir(dir)) != NULL) {
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        count++;
+    }
+    if (count == 0) {
+        closedir(dir);
+        return 0;
+    }
+    char **names = malloc(sizeof(char *) * (size_t)count);
+    char *pool = malloc((size_t)count * (NAME_MAX + 1));
+    if (!names || !pool) {
+        free(names);
+        free(pool);
+        closedir(dir);
+        return 0;
+    }
+    rewinddir(dir);
+    int filled = 0;
+    while (filled < count && (entry = readdir(dir)) != NULL) {
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        char *slot = pool + (size_t)filled * (NAME_MAX + 1);
+        snprintf(slot, NAME_MAX + 1, "%s", entry->d_name);
+        names[filled++] = slot;
+    }
+    closedir(dir);
+    *names_out = names;
+    *pool_out = pool;
+    return filled;
+}
+
+/* prune/drop 阶段的条目过滤：只跳过沙箱自身产物（marker、镜像临时链接、
+ * 重签临时副本）。v1 遗留的隐藏条目（.env / .git 等）是镜像的一部分，必须
+ * 能被删除阶段清理——整体跳过 '.' 开头会让它们永久残留（安全面）。 */
+static bool bridge_prune_skip_name(const char *name)
+{
+    return strncmp(name, ".opendesk-", 10) == 0 || strncmp(name, ".tmp.", 5) == 0;
+}
+
+/* 递归摘除失效的镜像目录（含自身）：只删 symlink 与目录，常规文件
+ * （别的 basename 的重签副本本体）一律保留。 */
+static void bridge_drop_tree(const char *dir_path, int depth)
+{
+    if (depth > BRIDGE_MAX_DEPTH + 1) return;
+    /* 打不开就不动它（与 TS 侧 readdirSync 失败即返回一致：不可读目录的
+     * 内容未知，rmdir 必然失败） */
+    DIR *probe = opendir(dir_path);
+    if (!probe) return;
+    closedir(probe);
+    char **names = NULL;
+    char *pool = NULL;
+    /* 快照上限放宽一倍：副本目录 = 镜像条目 + 副本本体 + marker，
+     * 卡在 BRIDGE_MAX_ENTRIES 会漏掉末尾条目导致清理不彻底 */
+    int count = bridge_snapshot_dir(dir_path, &names, &pool, BRIDGE_MAX_ENTRIES * 2);
+    for (int i = 0; i < count; i++) {
+        const char *name = names[i];
+        if (bridge_prune_skip_name(name)) continue;
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), "%s/%s", dir_path, name);
+        struct stat st;
+        if (lstat(path, &st) != 0) continue;
+        if (S_ISLNK(st.st_mode)) unlink(path);
+        else if (S_ISDIR(st.st_mode)) bridge_drop_tree(path, depth + 1);
+    }
+    free(names);
+    free(pool);
+    rmdir(dir_path);
+}
+
+/* 目标路径是否位于 prefix 目录树内（含 prefix 本身） */
+static bool bridge_target_under(const char *target, const char *prefix)
+{
+    if (!prefix[0]) return false;
+    size_t len = strlen(prefix);
+    if (strncmp(target, prefix, len) != 0) return false;
+    return target[len] == '\0' || target[len] == '/';
+}
+
+/* 先建后删的删除阶段：摘掉镜像里"不属于当前原目录"的链接与失效目录。
+ * symlink 按目标性质分三类，避免误伤别的桥接：
+ * - 指向当前原目录同名数据资源 → 保留（必要时原子改指当前原目录）；
+ * - dangling / 指向旧原目录树（prev_orig，v1 marker 记录的正是当时的目录，
+ *   所以 v1 遗留的可执行/隐藏链接同样命中）→ 删除；
+ * - 其它（dylib / @rpath 依赖桥接、跨包的共享资源）→ 保留，由各自流程维护。
+ * 目录必须在新原目录里仍是目录，否则整棵摘掉。 */
+static void bridge_prune_tree(const char *orig_dir, const char *copy_dir, const char *skip_name, int depth,
+                              const char *prev_orig)
+{
+    char **names = NULL;
+    char *pool = NULL;
+    int count = bridge_snapshot_dir(copy_dir, &names, &pool, BRIDGE_MAX_ENTRIES * 2);
+    for (int i = 0; i < count; i++) {
+        const char *name = names[i];
+        if (skip_name && !strcmp(name, skip_name)) continue;
+        if (bridge_prune_skip_name(name)) continue; /* marker/临时链接：留给各自流程 */
+        char link_path[PATH_MAX];
+        snprintf(link_path, sizeof(link_path), "%s/%s", copy_dir, name);
+        struct stat lst;
+        if (lstat(link_path, &lst) != 0) continue;
+        char full[PATH_MAX];
+        snprintf(full, sizeof(full), "%s/%s", orig_dir, name);
+        struct stat st;
+        bool keep = bridge_entry_keep(name, full, &st);
+        if (S_ISLNK(lst.st_mode)) {
+            char target[PATH_MAX];
+            ssize_t n = readlink(link_path, target, sizeof(target) - 1);
+            if (n <= 0) continue;
+            target[n] = '\0';
+            if (keep) {
+                /* 当前原目录有同名数据资源：链接必须指向它（旧目录/别包的
+                 * 同名链接改指当前，幂等） */
+                if (strcmp(target, full) != 0) bridge_replace_link(full, link_path);
+                continue;
+            }
+            /* 只摘两类链接（其它交给各自流程：dylib/@rpath 依赖桥接、跨包
+             * 共享资源必须保留）：
+             * - dangling：原文件已消失；
+             * - 指向旧原目录树（含 v1 遗留的"目标=当前原目录"链接：v1 的
+             *   marker 记录的正是这个目录，同样命中）——v1 会把可执行文件也
+             *   做成链接，删掉它们才是安全面修复的目的。 */
+            char tgt_real[PATH_MAX] = { 0 };
+            bool dangling = realpath(target, tgt_real) == NULL;
+            const char *tgt_check = tgt_real[0] ? tgt_real : target;
+            bool stale = bridge_target_under(target, prev_orig) || bridge_target_under(tgt_check, prev_orig);
+            if (dangling || stale) unlink(link_path);
+            continue;
+        }
+        if (!S_ISDIR(lst.st_mode)) continue;
+        if (!keep || !S_ISDIR(st.st_mode)) {
+            /* 镜像目录在新原目录里已不存在（或变成文件）：整棵摘掉 */
+            if (depth < BRIDGE_MAX_DEPTH) bridge_drop_tree(link_path, depth + 1);
+            continue;
+        }
+        if (depth >= BRIDGE_MAX_DEPTH) continue;
+        bridge_prune_tree(full, link_path, NULL, depth + 1, prev_orig);
+    }
+    free(names);
+    free(pool);
+}
+
+/* 返回 true 表示本次重建了镜像（副本目录内容发生变化）：调用方必须重跑
+ * bridge_executable_path_deps——换原目录 / v1 迁移时，删除阶段会摘掉落在
+ * 旧原目录树内的 dylib 链接（新建的镜像不碰 orig 树之外的目标）。
+ * 返回 false 既可能是"marker 命中无需重建"，也可能是"每层都超预算被跳过"。 */
+static bool bridge_sibling_resources(const char *original, const char *copy_full_dir, const char *copy_root_bound,
+                                     int max_ups)
+{
+    if (max_ups < 0) max_ups = 0;
+    if (max_ups > BRIDGE_MAX_UPS) max_ups = BRIDGE_MAX_UPS;
+    char orig_real[PATH_MAX];
+    if (realpath(original, orig_real) == NULL) return false;
+    char orig_dir[PATH_MAX];
+    path_dirname(orig_real, orig_dir, sizeof(orig_dir));
+    if (!orig_dir[0] || !strcmp(orig_dir, "/")) return false;
+    const char *base = strrchr(orig_real, '/');
+    base = base ? base + 1 : orig_real;
+
+    char marker_ver[16];
+    char marker_orig[PATH_MAX] = { 0 };
+    if (!read_bridge_marker(copy_full_dir, marker_ver, sizeof(marker_ver), marker_orig, sizeof(marker_orig))) {
+        marker_orig[0] = '\0';
+    } else if (strcmp(marker_ver, BRIDGE_MARKER_VERSION) == 0 && strcmp(marker_orig, orig_dir) == 0) {
+        return false; /* exec 热路径：marker 命中即返回，不再扫目录 */
+    }
+
+    /* 逐层镜像 + 逐层预算：祖先层（/<exe 的上一级> 之类，如 /opt/homebrew、
+     * /usr）条目数常常上千，**不能**让它把 level 0 的预算吃光——否则最需要
+     * 镜像的同级资源反而整体放弃。超限的层跳过、其它层照常。
+     * 先建（原子替换/新建）后删（摘掉不属于当前原目录的链接）：读者不会
+     * 经历"资源消失"的窗口。 */
+    char copy_dir[PATH_MAX];
+    snprintf(copy_dir, sizeof(copy_dir), "%s", copy_full_dir);
+    char cur_orig[PATH_MAX];
+    snprintf(cur_orig, sizeof(cur_orig), "%s", orig_dir);
+    const char *skip_name = base;
+    bool any_bridged = false;
+    for (int level = 0; level <= max_ups; level++) {
+        int remaining = BRIDGE_MAX_ENTRIES;
+        if (bridge_count_tree(cur_orig, skip_name, 0, &remaining)) {
+            if (mkdir(copy_dir, 0755) == 0 || errno == EEXIST) {
+                bridge_link_tree(cur_orig, copy_dir, skip_name, 0);
+                bridge_prune_tree(cur_orig, copy_dir, skip_name, 0, marker_orig);
+                any_bridged = true;
+            }
+        } else {
+            slog("resource bridge level skipped (>%d entries): %s", BRIDGE_MAX_ENTRIES, cur_orig);
+        }
+        /* 上跳一级；副本侧不得越过 hash 目录（否则会把条目写进缓存根） */
+        if (strlen(copy_dir) <= strlen(copy_root_bound)) break;
+        char *slash = strrchr(copy_dir, '/');
+        if (!slash || slash == copy_dir) break;
+        *slash = '\0';
+        char up[PATH_MAX];
+        path_dirname(cur_orig, up, sizeof(up));
+        if (!up[0] || !strcmp(up, "/")) break;
+        snprintf(cur_orig, sizeof(cur_orig), "%s", up);
+        skip_name = NULL;
+    }
+    if (!any_bridged) return false; /* 每层都超限：不写 marker，下次重试 */
+    write_bridge_marker(copy_full_dir, orig_dir);
+    return true;
+}
+
 /* 相对路径 → cwd 绝对路径（与内核 openat(AT_FDCWD) 语义一致） */
 static void resolve_relative(const char *in, char *out, size_t cap)
 {

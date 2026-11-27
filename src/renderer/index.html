@@ -404,9 +404,6 @@
         <!-- AgentGate 安全网关浮窗（置于 body 顶层以避免被 overflow 裁切，由组件内部根据配置控制显示/隐藏） -->
         <agentgate-floating-window id="agentgate-floating-window"></agentgate-floating-window>
 
-        <!-- 文件回收站模态弹窗（任务右键菜单 / 设置页"打开回收站"入口） -->
-        <trash-floating-window id="trash-floating-window"></trash-floating-window>
-
         <!-- 快捷键帮助面板（置于 body 顶层以避免被 overflow 裁切） -->
         <shortcut-help-panel id="shortcut-help-panel"></shortcut-help-panel>
     </body>
@@ -674,6 +671,31 @@
 
             function isAppFrameReady(frame) {
                 return !!frame && frame.getAttribute('data-app-ready') === '1';
+            }
+
+            // ── 文件回收站指令（定位 / 刷新）──────────────────────────────────────
+            // 只在应用首屏就绪后下发：固定延迟在慢机器上会丢消息（entry 还没挂上
+            // message 监听），而就绪信号由应用自己上报。首屏未就绪时先暂存，
+            // 收到 APPLICATION_READY 后补发。
+            var pendingFileTrashMessage = null;
+
+            /** 记录要发给文件回收站的指令：带 taskId 定位到该任务，否则只刷新列表 */
+            function sendFileTrashCommand(taskId) {
+                pendingFileTrashMessage = taskId
+                    ? { type: 'TRASH_FOCUS_TASK', taskId: taskId }
+                    : { type: 'TRASH_REFRESH' };
+                flushPendingFileTrashMessage();
+            }
+
+            /** 应用首屏就绪后补发暂存的指令 */
+            function flushPendingFileTrashMessage() {
+                if (!pendingFileTrashMessage) return;
+                var frame = appFrameCache['filetrash'];
+                if (!isAppFrameReady(frame)) return;
+                var cw = getAppSubFrameWindow(frame);
+                if (!cw) return;
+                cw.postMessage(pendingFileTrashMessage, '*');
+                pendingFileTrashMessage = null;
             }
 
             function startAppLaunchLoading(bundleName) {
@@ -1476,6 +1498,11 @@
                     });
                     currentOpenAppBundleName = bundleName;
                     showAppFrames();
+                    // 文件回收站：每次打开都刷新列表（否则驻留 iframe 会一直显示旧数据）；
+                    // 带 focusTaskId（任务右键菜单）时额外展开并滚动到该任务
+                    if (bundleName === 'filetrash') {
+                        sendFileTrashCommand(options && options.focusTaskId ? String(options.focusTaskId) : null);
+                    }
                     // 首屏已落地的驻留 iframe 切回来是瞬时的，直接撤占位；
                     // 首次启动（或仍在冷启动）的 iframe 交给就绪信号 / 超时收尾
                     if (isAppFrameReady(appFrameCache[bundleName])) finishAppLaunchLoading(bundleName);
@@ -1598,6 +1625,8 @@
                     if (readyFrame && event.source === readyFrame.contentWindow) {
                         markAppFrameReady(readyFrame);
                         finishAppLaunchLoading(readyBundle);
+                        // 首屏就绪前暂存的文件回收站指令（定位/刷新）此时补发
+                        if (readyBundle === 'filetrash') flushPendingFileTrashMessage();
                     }
                 }
                 // 浮窗重置初始位置（来自 agentgate config 页）

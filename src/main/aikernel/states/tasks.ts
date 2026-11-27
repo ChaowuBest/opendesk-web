@@ -59,7 +59,7 @@ import { logCompactInfo } from '../compaction/compact-trace.js';
 import type { MicrocompactTaskRole } from '../compaction/types.js';
 import { compactContext } from '../compact.js';
 import { buildTaskNamePrompt, normalizeGeneratedTaskName, truncateTaskName } from '../../utils/task-name.js';
-import { BaseTool, BaseToolset, InteractiveToolset } from '../tool.js';
+import { BaseTool, BaseToolset, InteractiveToolset, type ToolDetachResult } from '../tool.js';
 import { collectToolSystemPromptContributions } from '../tool-system-prompt.js';
 import { LLM } from '../llm.js';
 import {
@@ -652,6 +652,10 @@ export class TaskState {
     _retryNowResolver: (() => void) | null = null;
     /** LLM 重试等待窗口是否已经对前端可见 */
     _retryDelayPending: boolean = false;
+    /**
+     * 正在执行中的插队中断（移交后台是异步的，复用同一次执行避免重复标记中断）
+     */
+    private _interruptInFlight?: Promise<void>;
     /** 标记 processTaskTurn 是否正在运行，stop() 据此决定是否立即发送 feedback */
     private _turnRunning: boolean = false;
     /** Turn 代数计数器，用于防止旧 turn 的清理代码干扰 submitUserMessage 发起的新 turn。 */
@@ -669,6 +673,14 @@ export class TaskState {
     private _taskReviewStartMessageIndex: number = 0;
     private _taskReviewActive: boolean = false;
     static TASK_REVIEW_IDLE_MS = 10 * 60 * 1000;
+    /**
+     * 单次工具移交的超时（毫秒）。
+     *
+     * 移交的正常语义是"把运行中的子任务交给后台管理器"，实现上都是同步完成；
+     * 但 GUI 是等这次中断返回后才提交新消息的（见 taskManager:interruptForNewMessage），
+     * 卡住的工具实现不能让用户的消息永远发不出去。
+     */
+    static readonly TOOL_DETACH_TIMEOUT_MS = 3000;
 
     get chat_context(): ChatContext {
         // 懒加载任务在 ensureLoaded() 之前不应访问 chat_context。
@@ -1529,34 +1541,61 @@ export class TaskState {
             .filter((part): part is FileMessagePart => part.type === 'file')
             .map((part) => part.path);
 
+        const removedCount = await this.truncateMessagesFrom(idx, options.source ?? 'system');
+
+        if (options.resubmit) {
+            if (attachedFilePaths.length > 0) {
+                await this.attachFiles(attachedFilePaths);
+            }
+            // 回退重发由用户在 GUI/TUI 主动触发，属于交互式 turn，需挂载 askUser 等交互工具。
+            // 原消息若是内部消息（如"从这里继续对话"注入的接续提示），重发后仍保持不可见，
+            // 否则一次"重新生成"就会把隐藏消息变成用户可见气泡。
+            await this.submitUserMessage(messageText, {
+                imageDataUris,
+                interactive: true,
+                ...(userMessage.internal === true ? { internal: true } : {})
+            });
+        }
+
+        return { removedCount, resubmitted: options.resubmit === true, userMessageText: messageText };
+    }
+
+    /**
+     * 截断到指定消息之后（保留该消息本身），返回被移除的消息数。
+     * 供 GUI"从这里继续对话"在非链尾消息上重放：先清掉这条消息之后的内容，
+     * 再以内部用户消息接续，语义与用户消息的"从这里继续对话"一致。
+     */
+    async rewindAfterMessage(messageId: string, source: string = 'system'): Promise<number> {
+        // chat_context.messages 是 UserMessage | AssistantMessage | CompactSeparatorMessage，
+        // compact 边界消息没有 message_id，必须先按 role 收窄再取 id
+        const idx = this.chat_context.messages.findIndex(
+            (message) => message.role !== 'compact_separator' && message.message_id === messageId
+        );
+        if (idx === -1) {
+            throw new Error(`message ${messageId} not found`);
+        }
+        if (idx === this.chat_context.messages.length - 1) return 0;
+        return this.truncateMessagesFrom(idx + 1, source);
+    }
+
+    /** 从 index 起删除后续消息，并把任务收敛到 stopped（与 rewind 的副作用保持一致）。 */
+    private async truncateMessagesFrom(index: number, source: string): Promise<number> {
+        const removedCount = this.chat_context.messages.length - index;
+        if (removedCount <= 0) return 0;
         if (this.task_status !== 'stopped') {
             this.stop('user');
         }
-
-        const removedCount = this.chat_context.messages.length - idx;
-        if (removedCount > 0) {
-            this.chat_context.messages.splice(idx);
-            this.extensions.onHistoryMutation(options.source ?? 'system');
-        }
+        this.chat_context.messages.splice(index);
+        this.extensions.onHistoryMutation(source);
         this.resetEvidenceCardState();
         this.task_status = 'stopped';
         this.stop_requested_by_user = false;
         this.finished_at = new Date();
         this.persistLater();
         this.task_manager_state.publishTaskListUpdate();
-
         // 触发 onTaskRevert 钩子
         await this.hooks.noticeOnTaskRevert({ task: this });
-
-        if (options.resubmit) {
-            if (attachedFilePaths.length > 0) {
-                await this.attachFiles(attachedFilePaths);
-            }
-            // 回退重发由用户在 GUI/TUI 主动触发，属于交互式 turn，需挂载 askUser 等交互工具
-            await this.submitUserMessage(messageText, { imageDataUris, interactive: true });
-        }
-
-        return { removedCount, resubmitted: options.resubmit === true, userMessageText: messageText };
+        return removedCount;
     }
 
     getSynchronizedToolResultReplacementState(): ToolResultReplacementState {
@@ -2155,7 +2194,12 @@ export class TaskState {
         }
 
         await this.task_manager_state.refreshLazyTaskSystemPrompt(this);
-        const extensionInputResult = await this.extensions.handleUserMessage(message, options.imageDataUris);
+        // internal 提交（GUI"从这里继续对话"）是用户主动发起的新回合：扩展照常接管这一轮
+        // （ACP 运行时、agentoffice 流程都靠这个钩子驱动），但会把这个意图传下去，
+        // 让 goal 补充机制这类"改写用户输入"的扩展不要把它变成用户可见的补充消息。
+        const extensionInputResult = await this.extensions.handleUserMessage(message, options.imageDataUris, {
+            internal: options.internal === true
+        });
         if (extensionInputResult) return extensionInputResult;
         const telemetryRequestOptions = this.withUsageTelemetry(options.modelRequestOptions);
         this.setAutoCompactState(AutoCompactStates.beginRecovery(this.auto_compact_state));
@@ -2188,6 +2232,15 @@ export class TaskState {
         // 先构建用户消息并立即推送到前端，避免后续的 prepareContextForModel / replaceSlashSkills
         // 等耗时异步操作阻塞用户消息的显示
         const user_message = new UserMessage(message);
+        // 内部用户消息：进入上下文但不作为用户可见消息渲染（GUI"从这里继续对话"的接续提示）。
+        // origin 与 locale_change 等内部消息一致，便于排查这条消息从哪来。
+        if (options.internal === true) {
+            user_message.internal = true;
+            user_message.metadata = {
+                ...(user_message.metadata ?? {}),
+                origin: { source: 'user', reason: 'continue_from_here' }
+            };
+        }
         // 标记本条用户消息所属的运行代次，与 startInternalTurn 路径一致（tasks.ts:781-782）。
         // generation 已在上方 1223 行递增，此处将其写入消息元数据，使下游
         // （安全网关 skill 归因等）能从 message 反查到 turn 归属。
@@ -2411,15 +2464,118 @@ export class TaskState {
     }
 
     /**
+     * 把支持后台化的运行中工具（如 shell 命令）移交后台继续运行，并把交接说明写回工具结果。
+     *
+     * 只有工具自己知道如何脱离本回合（子进程、服务等），这里只负责编排与回写。
+     * 必须在 markInterruptedToolCalls 之前执行：那条路径会把结果改写成"任务已停止"，
+     * 模型据此认为命令没跑成而重跑，与仍在后台运行的进程形成两份并发（吃内存的命令直接 OOM）。
+     *
+     * @returns 已经自行结算的工具调用集合（进程刚好跑完，或工具决定终止本回合执行）：
+     *          它们的结果正等着执行方回写，后续的中断标记必须跳过，否则会被写成"任务已停止"
+     */
+    private async detachRunningToolsToBackground(): Promise<Set<ToolCall>> {
+        const pending: Promise<void>[] = [];
+        const settledToolCalls = new Set<ToolCall>();
+        /**
+         * 需要失效渲染缓存的 part。
+         *
+         * 不能就地 `part.rendered = undefined`：置位发生在下面的微任务里，同步循环
+         * 走到判断时还看不到变化，缓存会一直留着移交前的"执行中"HTML。先记下来，
+         * 等所有移交完成后再统一失效。
+         */
+        const changedParts = new Set<ToolCallMessagePart>();
+        for (const message of this.chat_context.messages) {
+            if (!(message instanceof AssistantMessage)) continue;
+            const content = Array.isArray(message.content) ? message.content : [];
+            for (const part of content) {
+                if (!(part instanceof ToolCallMessagePart)) continue;
+                const toolcalls = Array.isArray(part.toolcalls) ? part.toolcalls : [];
+                for (const toolCall of toolcalls) {
+                    if (!toolCall?.tool || toolCall.status !== 'running') continue;
+                    pending.push(
+                        this.detachOneToolToBackground(toolCall).then((detachResult) => {
+                            // undefined = 移交失败/超时：没有可交接的结果，按普通工具交给中断标记兜底
+                            if (!detachResult) return;
+                            // 已结算的调用不产生交接，交给执行方回写真实结果
+                            if (detachResult.status === 'settled') {
+                                settledToolCalls.add(toolCall);
+                                return;
+                            }
+                            const handoffs = detachResult.handoffs;
+                            if (handoffs.length === 0) return;
+                            toolCall.status = 'success';
+                            toolCall.result = handoffs.map((handoff) => handoff.message).join('\n\n');
+                            toolCall.result_object = {
+                                backgrounded: true,
+                                pids: handoffs.map((handoff) => handoff.pid)
+                            };
+                            toolCall.clearOutputDelta();
+                            // 渲染缓存必须一起失效：ToolCall.render() 命中缓存就直接返回，
+                            // 只清 part.rendered 会让界面继续显示"执行中"的旧卡片
+                            toolCall.rendered = undefined;
+                            changedParts.add(part);
+                        })
+                    );
+                }
+            }
+        }
+        await Promise.all(pending);
+        for (const part of changedParts) part.rendered = undefined;
+        return settledToolCalls;
+    }
+
+    /**
+     * 移交单个工具调用，带超时兜底。
+     *
+     * @returns undefined 表示移交失败或超时：调用方据此按"没有可移交的任务"处理
+     */
+    private async detachOneToolToBackground(toolCall: ToolCall): Promise<ToolDetachResult | undefined> {
+        const tool = toolCall.tool;
+        if (!tool) return undefined;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<undefined>((resolve) => {
+            timer = setTimeout(() => {
+                logger.warn(
+                    `detachToBackground of tool ${toolCall.tool_name} timed out after ${TaskState.TOOL_DETACH_TIMEOUT_MS}ms`
+                );
+                resolve(undefined);
+            }, TaskState.TOOL_DETACH_TIMEOUT_MS);
+        });
+        try {
+            // 包一层 Promise.resolve：同步抛错的实现统一变成 reject，和异步失败走同一条出口
+            return await Promise.race([Promise.resolve().then(() => tool.detachToBackground(toolCall)), timeout]);
+        } catch (error) {
+            logger.warn(`Failed to detach tool ${toolCall.tool_name} to background: ${error}`);
+            return undefined;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    /**
      * 中断当前任务以提交新消息（立即发送场景），但不停止正在运行的子任务。
      * 子任务会被"分离"到后台继续执行，可通过 waitSubTask 获取结果。
      * 与 stop() 的区别：不级联停止子任务，而是唤醒子任务的等待者让 startSubTask 返回。
      */
-    interruptForNewMessage() {
+    async interruptForNewMessage(): Promise<void> {
+        // 复用同一次执行：用户在移交尚未结束时再发一条消息，第二次调用会撞上
+        // "第一次已经置 stopped 但移交还在跑"的中间态，重复走一遍既没必要，
+        // 也会让两次调用的订阅反馈/持久化互相覆盖。
+        this._interruptInFlight ??= this.doInterruptForNewMessage().finally(() => {
+            this._interruptInFlight = undefined;
+        });
+        return this._interruptInFlight;
+    }
+
+    private async doInterruptForNewMessage(): Promise<void> {
         this.ensureLoaded();
         const alreadyStopped = this.task_status === 'stopped';
 
         if (!alreadyStopped) {
+            // 先翻转任务状态：这会立刻阻断后续工具调用的 spawn（shell 工具在 spawn 前检查
+            // task_status），也避免 LLM 流在这段时间里把回合跑完后又被改写成"已停止"。
+            // 移交必须放在状态翻转之后、markInterruptedToolCalls 之前：那条路径会把结果
+            // 改写成"任务已停止"，模型据此重跑一条一样的命令，与仍在后台跑的进程形成两份并发。
             this.extensions.notifyLifecycle({ type: 'stop', reason: 'user' });
             this.task_status = 'stopped';
             this.stop_requested_by_user = true;
@@ -2430,8 +2586,11 @@ export class TaskState {
             this.cancelInteractionPrompts();
             // turn 结束，清空交互绑定（与 stop 一致），避免残留到下一次 turn 起点之前
             this._turnInteractionBinding = null;
-            this.markInterruptedToolCalls('任务已停止');
             this._retryDelayPending = false;
+            const settledToolCalls = await this.detachRunningToolsToBackground();
+            // 移交请求到达时已经结算的调用跳过标记：它们的真实结果马上就要回写，
+            // 写成"任务已停止"会把成功的命令说成失败
+            this.markInterruptedToolCalls('任务已停止', 'task_stopped', settledToolCalls);
         }
 
         // 不级联停止子任务，只唤醒允许因父任务中断而返回的 startSubTask 等待者
@@ -2569,7 +2728,16 @@ export class TaskState {
         return false;
     }
 
-    markInterruptedToolCalls(result: string, reasonCode: string = 'task_stopped'): number {
+    /**
+     * 把仍在等待中的工具调用统一改写成中断结果。
+     *
+     * @param exclude 移交时已经结算的调用：它们的结果正等着执行方回写，不能覆盖成"任务已停止"
+     */
+    markInterruptedToolCalls(
+        result: string,
+        reasonCode: string = 'task_stopped',
+        exclude?: ReadonlySet<ToolCall>
+    ): number {
         let changed = 0;
         for (const message of this.chat_context.messages) {
             if (!(message instanceof AssistantMessage)) {
@@ -2584,6 +2752,7 @@ export class TaskState {
                 const toolcalls = Array.isArray(part.toolcalls) ? part.toolcalls : [];
                 for (const toolCall of toolcalls) {
                     if (!toolCall) continue;
+                    if (exclude?.has(toolCall)) continue;
                     if (toolCall.status !== 'pending' && toolCall.status !== 'running') {
                         continue;
                     }

@@ -42,6 +42,12 @@
  * OPENDESK_TYPECHECK_ENGINE=tsc|tsgo 临时锁定引擎。优先级：--tsc 高于环境变量，
  * 环境变量高于 --fast（CI 靠它在装了 @typescript/native-preview 的机器上强制回
  * 官方 tsc，见 Jenkinsfile 的 build-cli 阶段）。
+ *
+ * 引擎异常也算失败：子进程非 0 退出且输出里没有任何 `file(line,col): error
+ * TSxxxx` 行（tsgo 的 panic 栈、配置错误、被信号杀死）时判 exit 2 并打印原始
+ * 输出。曾因只看解析到的错误行，tsgo 在沙箱里缺 bundled lib.d.ts 直接 panic
+ * 被当成"0 条错误"静默通过。node_modules 下第三方源码的错误早被过滤，不能
+ * 反过来算失败——判异常要求"一行错误都没解析到"。
  */
 
 const { spawnSync } = require('child_process');
@@ -88,9 +94,13 @@ if (res.error) {
 const rootNorm = ROOT.replace(/\\/g, '/');
 const errorRe = /^(.+?)\((\d+),(\d+)\): (error TS\d+): (.*)$/;
 const errors = [];
+// 解析到的全部错误行（含被过滤的 node_modules/测试目录）：用来区分
+// "只有被忽略范围的噪音"（引擎正常，退出码非 0 是噪音造成的）与"引擎崩溃"
+let parsedErrors = 0;
 for (const line of `${res.stdout || ''}\n${res.stderr || ''}`.split(/\r?\n/)) {
     const m = errorRe.exec(line.trim());
     if (!m) continue;
+    parsedErrors++;
     const file = m[1].replace(/\\/g, '/');
     // node_modules（第三方包携带原始 TS 源码）与测试目录不计入门禁，
     // 详见仓库 tsconfig.json 的 exclude
@@ -98,6 +108,26 @@ for (const line of `${res.stdout || ''}\n${res.stderr || ''}`.split(/\r?\n/)) {
     if (file.startsWith('src/tests/') || file.includes('/__tests__/')) continue;
     // 展示用：剔除消息中内嵌的仓库绝对路径，输出与机器无关
     errors.push(line.trim().split(rootNorm).join(''));
+}
+
+/**
+ * 引擎崩溃必须判失败，不能当成"0 条错误"。
+ *
+ * 引擎异常退出时输出里没有任何 `file(line,col): error TSxxxx` 行（tsgo 的
+ * panic 栈、tsc 的配置错误、进程被信号杀死都是这样），如果只按解析到的
+ * 错误行数决定退出码，崩溃会被静默当成"类型检查通过"——沙箱里跑 tsgo 缺
+ * bundled lib.d.ts 直接 panic 时就是这么假绿的。
+ *
+ * 注意只在 `parsedErrors === 0` 时判异常：node_modules 下第三方源码的错误
+ * 有自己的退出码非 0，但早已被本脚本刻意忽略，不能反过来算失败。
+ */
+if (errors.length === 0 && parsedErrors === 0 && res.status !== 0) {
+    const raw = `${res.stdout || ''}${res.stderr || ''}`.trim();
+    const reason = res.status === null ? `被信号 ${res.signal || 'unknown'} 终止` : `退出码 ${res.status}`;
+    console.error(`[typecheck:${engine}] 检查未完成（${reason}），未解析到任何类型错误。`);
+    console.error('[typecheck] 引擎原始输出（末尾 40 行）：');
+    for (const line of raw.split(/\r?\n/).slice(-40)) console.error(`  ${line}`);
+    process.exit(2);
 }
 
 const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);

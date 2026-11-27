@@ -479,6 +479,14 @@ function exposeTaskManagerAPI() {
             }
             return result.data;
         },
+        continueFromMessage: async (taskId, messageId) => {
+            const result = await ipcRenderer.invoke('taskManager:continueFromMessage', taskId, messageId);
+            if (result.status !== 'ok') {
+                console.error('continuing from message failed', result.message);
+                throw new Error(result.message);
+            }
+            return result.data;
+        },
         log: (level, message) => {
             const safeLevel = ['debug', 'info', 'warn', 'error'].includes(level) ? level : 'info';
             ipcRenderer.send('renderer:log', safeLevel, String(message ?? ''));
@@ -1194,49 +1202,10 @@ function exposeInteractiveTerminalAPI() {
     });
 }
 
-// 文件回收站：统一回收站的搜索、找回与任务上下文（GUI 文件回收站弹窗使用）
-function exposeTrashAPI() {
-    safeExposeInMainWorld('trashAPI', {
-        search: async (options) => {
-            const result = await ipcRenderer.invoke('trash:search', options);
-            if (result.status !== 'ok') {
-                console.error('searching trash failed', result.message);
-                throw new Error(result.message);
-            }
-            return result.data;
-        },
-        restore: async (taskId, uuid, overwrite) => {
-            const result = await ipcRenderer.invoke('trash:restore', { taskId, uuid, overwrite });
-            if (result.status !== 'ok') {
-                console.error('restoring trash entry failed', result.message);
-                throw new Error(result.message);
-            }
-            return result.data;
-        },
-        openEntry: async (taskId, uuid) => {
-            const result = await ipcRenderer.invoke('trash:openEntry', { taskId, uuid });
-            if (result.status !== 'ok') {
-                console.error('opening trash entry failed', result.message);
-                throw new Error(result.message);
-            }
-            return result.data;
-        },
-        getTaskContext: async (taskId) => {
-            const result = await ipcRenderer.invoke('trash:getTaskContext', taskId);
-            if (result.status !== 'ok') {
-                console.error('loading trash task context failed', result.message);
-                throw new Error(result.message);
-            }
-            return result.data;
-        }
-    });
-}
-
 exposeApplicationAPI();
 exposeInteractiveTerminalAPI();
 exposeTaskManagerAPI();
 exposeFSAPI();
-exposeTrashAPI();
 exposeOfficeHostAPI();
 exposeThemeAPI();
 exposeOpenDeskAppAPI();

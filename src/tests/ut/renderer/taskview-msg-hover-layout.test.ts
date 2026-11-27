@@ -105,4 +105,22 @@ describe('悬停菜单不会撑出横向滚动条', () => {
         // padding 16px 18px + border 必须算进这个上限，否则又超出 38px
         expect(bubble).toMatch(/box-sizing:\s*border-box/);
     });
+
+    test('动作触发后菜单立刻动画收起，鼠标仍停在原处也不会重新展开', () => {
+        const css = customCss();
+        const suppressed = ruleBlock(
+            css,
+            '.od-msg-menu-suppressed .od-assistant-msg-container:hover .od-msg-hover-menu'
+        );
+
+        expect(suppressed).not.toBe('');
+        expect(suppressed).toMatch(/max-width:\s*0/);
+        expect(suppressed).toMatch(/opacity:\s*0/);
+        // 收起途中按钮仍在 DOM 里，必须挡住点击，否则重复点击照样能提交
+        expect(suppressed).toMatch(/pointer-events:\s*none/);
+        // 收起要有动画，不是瞬间消失
+        expect(suppressed).toMatch(/transition:/);
+        // 抑制规则比 :hover 展开规则多一个类，否则覆盖不掉展开态
+        expect(css).toContain('.od-msg-menu-suppressed .od-user-msg-container:hover .od-msg-hover-menu');
+    });
 });

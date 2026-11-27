@@ -703,20 +703,33 @@ describe('pluginmgr managed installation', () => {
             configDirectory,
             runNpm: simulateNpmInstall
         });
-        const error = new Error('directory is temporarily locked') as NodeJS.ErrnoException;
-        error.code = 'EPERM';
-        const rename = jest.spyOn(fs.promises, 'rename').mockRejectedValueOnce(error);
-        let attempts = 0;
+        const trashDirectory = getPluginTrashDirectory(configDirectory);
+        const realRename = fs.promises.rename.bind(fs.promises);
+        // 只对「进回收目录」的那次改名注入失败并计数：应用里其它原子写（设置、缓存等）
+        // 同样走 fs.promises.rename，按全局调用次数断言会随无关并发写抖动成 3 次
+        const trashRenames: string[] = [];
+        const rename = jest.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+            const destination = String(to);
+            if (!destination.startsWith(`${trashDirectory}${path.sep}`)) return await realRename(from, to);
+            trashRenames.push(destination);
+            if (trashRenames.length === 1) {
+                const error = new Error('directory is temporarily locked') as NodeJS.ErrnoException;
+                error.code = 'EPERM';
+                throw error;
+            }
+            return await realRename(from, to);
+        });
 
         try {
             await expect(uninstallPlugin('review-helper', configDirectory)).resolves.toEqual({ success: true });
-            attempts = rename.mock.calls.length;
         } finally {
             rename.mockRestore();
         }
 
-        expect(attempts).toBe(2);
+        // 首次被锁 → 重试一次成功
+        expect(trashRenames).toHaveLength(2);
         expect(listInstalledPlugins(configDirectory)).toEqual([]);
+        expect(fs.readdirSync(trashDirectory)).toHaveLength(1);
     });
 
     test('为自动发现的本地插件保存启停策略', () => {

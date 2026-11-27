@@ -1129,6 +1129,15 @@ html[data-theme='dark'] .terminal-shell-tag-sandbox {
     border-color: #6d28d9;
     background: rgba(109, 40, 217, 0.2);
 }
+html[data-theme='dark'] .terminal-shell-tag-backgrounded {
+    color: #67e8f9;
+    border-color: #0e7490;
+    background: rgba(14, 116, 144, 0.25);
+}
+/* 「查询已终止」摘要：深色下抬亮到 amber-400，保持与「已完成」的同级可读性 */
+html[data-theme='dark'] .terminal-tool .terminal-tool-state-cancelled {
+    color: #fbbf24 !important;
+}
 /* 深色卡片底是 --od-bg-elevated(#252526)，浅色主题的淡红轨道混上去几乎不可见，
    只剩半截弧在闪；换成中性白轨道，留住「圆环 + 一道品牌红」的形状 */
 html[data-theme='dark'] .terminal-tool-running {
