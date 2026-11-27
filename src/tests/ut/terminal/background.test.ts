@@ -726,4 +726,44 @@ describe('BackgroundProcessManager status poll gate', () => {
         manager.completeStatusPoll(71004);
         expect(manager.beginStatusPoll(71004).allowed).toBe(true);
     });
+
+    test('不推进冷却基准的记录（插队打断）不会让重查立刻被限流', () => {
+        jest.useFakeTimers();
+        jest.setSystemTime(0);
+        const manager = new BackgroundProcessManager();
+        registerPollProc(manager, 71005);
+
+        expect(manager.beginStatusPoll(71005).allowed).toBe(true);
+        manager.completeStatusPoll(71005);
+
+        // 100s 后模型发起一次 waitMs=30000 的查询（放行），等待期间被用户插队打断：
+        // 这次查询什么都没返回，不能把基准推到 100s，否则模型按提示重查会撞上 90s 冷却
+        jest.setSystemTime(100_000);
+        expect(manager.beginStatusPoll(71005).allowed).toBe(true);
+        manager.completeStatusPoll(71005, false);
+
+        jest.setSystemTime(105_000);
+        expect(manager.beginStatusPoll(71005).allowed).toBe(true);
+    });
+
+    test('打断会清零连续拒绝计数，退避不继续累积', () => {
+        jest.useFakeTimers();
+        jest.setSystemTime(0);
+        const manager = new BackgroundProcessManager();
+        registerPollProc(manager, 71006);
+
+        expect(manager.beginStatusPoll(71006).allowed).toBe(true);
+        manager.completeStatusPoll(71006);
+
+        // 冷却窗口内被拒一次，blockedCount 累积到 1
+        jest.setSystemTime(60_000);
+        expect(manager.beginStatusPoll(71006).allowed).toBe(false);
+
+        // 同一次查询被插队打断：不应继承"被拒轮询"的退避状态
+        manager.completeStatusPoll(71006, false);
+        jest.setSystemTime(200_000);
+        const after = manager.beginStatusPoll(71006);
+        expect(after.allowed).toBe(true);
+        expect(after.blockedCount).toBe(0);
+    });
 });

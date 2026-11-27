@@ -1319,6 +1319,7 @@ export const zhCn: Record<string, string> = {
     'toolcall.status.running': '执行中…',
     'toolcall.status.success': '完成',
     'toolcall.status.interrupted': '中断',
+    'toolcall.status.backgrounded': '已转后台',
     'toolcall.status.error': '失败',
     'toolcall.name.unknown': '未命名工具',
     'tool.validation.invalidArgs': '工具参数无效: ${details}',

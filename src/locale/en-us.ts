@@ -1358,6 +1358,7 @@ export const enUs: Record<string, string> = {
     'toolcall.status.running': 'Running…',
     'toolcall.status.success': 'Done',
     'toolcall.status.interrupted': 'Interrupted',
+    'toolcall.status.backgrounded': 'Moved to background',
     'toolcall.status.error': 'Failed',
     'toolcall.name.unknown': 'unnamed tool',
     'tool.validation.invalidArgs': 'Invalid tool arguments: ${details}',

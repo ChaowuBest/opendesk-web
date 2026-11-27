@@ -2019,7 +2019,15 @@ const registerTaskManagerAPIHandlers = () => {
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
         }
-        task.interruptForNewMessage();
+        // 必须等移交后台完成再返回：GUI 紧接着就会提交新消息，
+        // 上下文里此刻必须是"命令仍在后台运行"，而不是"任务已停止"
+        try {
+            await task.interruptForNewMessage();
+        } catch (error) {
+            // 中断流程出错不能连累用户的新消息：GUI 收到 reject 会直接放弃提交，
+            // 用户刚输入的内容就只能留在队列里等下一次机会
+            logger.error(`taskManager:interruptForNewMessage failed for task ${taskId}: ${String(error)}`);
+        }
         return { status: 'ok' };
     });
     ipcMain.handle('taskManager:skipRetryDelay', (event, taskId) => {
@@ -3467,7 +3475,10 @@ async function startApplication(): Promise<void> {
     initializeRegistryProtocols();
 
     const mobileAccess = ApplicationRegistry.getApplication('mobileaccess') as MobileAccessApplication;
-    const deferQuitForMobileAccess = createMobileQuitBarrier(() => mobileAccess.beforeExit(), () => app.quit());
+    const deferQuitForMobileAccess = createMobileQuitBarrier(
+        () => mobileAccess.beforeExit(),
+        () => app.quit()
+    );
     app.on('before-quit', (event) => {
         if (officeQuitApproved) {
             if (deferQuitForMobileAccess()) {

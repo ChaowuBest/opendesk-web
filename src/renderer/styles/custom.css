@@ -1057,6 +1057,16 @@ details.terminal-tool .terminal-tool-path {
     border-color: #c4b5fd;
     background: #f5f3ff;
 }
+/* 「已转后台」：本轮不再等待但进程仍在跑，用青色与失败/中断（红）区分开 */
+.terminal-shell-tag-backgrounded {
+    color: #0e7490;
+    border-color: #a5f3fc;
+    background: #ecfeff;
+}
+/* 卡片标题里的状态摘要：「查询已终止」没拿到状态，用中断语义色与「已完成」区分 */
+.terminal-tool .terminal-tool-state-cancelled {
+    color: #b45309;
+}
 /* 终端卡片「执行中」转圈：与侧边栏 sb-running-spinner 同款品牌红描边与旋转动画，
    尺寸缩到 12px（侧边栏 15px）以便和 12px 标题文本同高，不撑高 summary 行 */
 .terminal-tool-running {
