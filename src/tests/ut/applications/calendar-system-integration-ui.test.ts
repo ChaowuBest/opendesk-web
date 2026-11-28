@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
+import { choose, dropdownOptions } from '../renderer/helpers/model-form.js';
 
 describe('shared calendar system integration controls', () => {
     let widget: any;
@@ -108,12 +109,12 @@ describe('shared calendar system integration controls', () => {
         };
         await mount();
         const destination = widget.querySelector('#cal-system-destination');
-        expect(destination.querySelector('option[value=""]').textContent).toContain('本地');
-        expect(destination.querySelector('option[value="work"]').textContent).toContain('<Work>');
-        expect(destination.querySelector('option[value="shared"]').hasAttribute('disabled')).toBe(true);
+        const options = dropdownOptions(destination);
+        expect(options.find((option) => option.getAttribute('value') === '')?.textContent).toContain('本地');
+        expect(options.find((option) => option.getAttribute('value') === 'work')?.textContent).toContain('<Work>');
+        expect(options.find((option) => option.getAttribute('value') === 'shared')?.disabled).toBe(true);
         expect(widget.querySelector('#cal-system-integration work')).toBeNull();
-        destination.querySelector('option[value="work"]').selected = true;
-        destination.dispatchEvent(new window.Event('change'));
+        choose(destination, 'work');
         await settle();
         expect(api.callMainWorld).toHaveBeenCalledWith('configureCalendarIntegration', { defaultCalendarId: 'work' });
         const enabled = widget.querySelector('#cal-system-enabled');
@@ -127,11 +128,11 @@ describe('shared calendar system integration controls', () => {
     test('a configured system destination that becomes unavailable is not displayed as the local default', async () => {
         state.defaultCalendarId = 'missing';
         await mount();
-        const option = widget.querySelector('#cal-system-destination option[value="missing"]');
-        expect(option.hasAttribute('selected')).toBe(true);
-        expect(option.hasAttribute('disabled')).toBe(true);
-        expect(option.textContent).toContain('不可用');
-        expect(widget.querySelector('#cal-system-destination option[value=""]').hasAttribute('selected')).toBe(false);
+        const destination = widget.querySelector('#cal-system-destination');
+        const selected = dropdownOptions(destination).filter((option) => option.getAttribute('aria-selected') === 'true');
+        expect(selected.map((option) => option.getAttribute('value'))).toEqual(['missing']);
+        expect(selected[0].disabled).toBe(true);
+        expect(destination.textContent).toContain('不可用');
     });
 
     test('calendar changes and returning to the page refresh both permissions and events', async () => {
@@ -370,8 +371,9 @@ describe('shared calendar system integration controls', () => {
                 type: 'meeting'
             };
             widget._showModal(operation === 'edit' ? systemEvent : null);
-            expect(widget.querySelector('#cal-m-type').hasAttribute('disabled')).toBe(true);
-            expect(widget.querySelectorAll('#cal-m-type option')).toHaveLength(1);
+            const systemType = widget.querySelector('#cal-m-type');
+            expect(systemType.disabled).toBe(true);
+            expect(dropdownOptions(systemType).map((option) => option.getAttribute('value'))).toEqual(['']);
             widget.querySelector('#cal-m-subject').value = 'Save to system';
             widget.querySelector('#cal-modal-save').click();
             await settle();
@@ -382,8 +384,9 @@ describe('shared calendar system integration controls', () => {
             state = { ...state, defaultCalendarId: '' };
             await widget._refreshAll();
             widget._showModal({ ...systemEvent, uid: 'local', source: 'local', type: 'meeting' });
-            expect(widget.querySelector('#cal-m-type').hasAttribute('disabled')).toBe(false);
-            expect(widget.querySelector('#cal-m-type option[value="meeting"]').selected).toBe(true);
+            const localType = widget.querySelector('#cal-m-type');
+            expect(localType.disabled).toBe(false);
+            expect(localType.getAttribute('value')).toBe('meeting');
             widget.querySelector('#cal-modal-save').click();
             await settle();
             const local = api.call.mock.calls.find(

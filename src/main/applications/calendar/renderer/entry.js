@@ -1329,7 +1329,7 @@ class CalendarEntryWidget extends HTMLElement {
         });
         container.querySelector('#cal-system-destination').addEventListener('change', (event) => {
             void this._changeCalendarIntegration('configureCalendarIntegration', {
-                defaultCalendarId: event.target.value
+                defaultCalendarId: event.target.getAttribute('value')
             });
         });
     }
@@ -2382,7 +2382,7 @@ class CalendarEntryWidget extends HTMLElement {
                 startTime: startDate.getTime(),
                 endTime: endDate.getTime(),
                 location: modal.querySelector('#cal-m-location').value.trim(),
-                type: systemTarget ? '' : modal.querySelector('#cal-m-type').value,
+                type: systemTarget ? '' : modal.querySelector('#cal-m-type').getAttribute('value'),
                 isAllDay
             };
 
