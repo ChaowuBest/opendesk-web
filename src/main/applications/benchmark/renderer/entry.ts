@@ -13,6 +13,8 @@ import { AgentOperableHTMLElement } from '../../widget_utils.js';
 import { escapeHtml } from '../../../../common/utils/escape.js';
 import { OPENDESK_THEME_CHANGED } from '../../../../renderer/theme/theme-iframe-bridge.ts';
 import { createRendererTranslator, onLocalePacksChanged, resolveRendererLocale } from '../../../../renderer/locale.js';
+import { bindModelPicker } from '../../../../renderer/components/model-picker.js';
+import { renderDropdownButton } from '../../../../renderer/utils/dropdown-list.js';
 import { getEffortIconSVG, getModelIconTile } from '../../../../renderer/utils/model-picker-icons.js';
 import { bindOverlayDismiss, showConfirmModal } from '../../../../renderer/components/confirmModal';
 import { createTranslatorForBenchmark } from '../locale/renderer.js';
@@ -31,9 +33,10 @@ import { countTagsFitting, resolveColumnGap } from './tag-fit.js';
 import css from './style.css?inline';
 // 复用 agentinput 的模型面板样式（同一套 ctx-menu / ctx-item 视觉与暗色处理）
 import ctxCss from '../../../../renderer/styles/context-menu.css?inline';
+import dropdownCss from '../../../../renderer/styles/dropdown.css?inline';
 
 // ctxCss 在前：让本应用自己的 .model-panel / .effort-submenu 层级与尺寸覆盖 ctx-menu 默认值
-const SHADOW_CSS = `${ctxCss}\n${css}`;
+const SHADOW_CSS = `${ctxCss}\n${css}\n${dropdownCss}`;
 
 type Translator = ReturnType<typeof createTranslatorForBenchmark>;
 /** Tab id：`registry:<name>` 表示某个 registry 的清单，另有 datasets / history */
@@ -200,8 +203,7 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
     private focusedCaseKey: string | null = null;
     private expandedCases = new Set<string>();
     private caseMenu: { key: string; left: number; top: number } | null = null;
-    private modelPanel: { picker: 'run' | 'verify'; left: number; top: number } | null = null;
-    private effortMenu: { picker: 'run' | 'verify'; alias: string; left: number; top: number } | null = null;
+    private modelPickers: ReturnType<typeof bindModelPicker>[] = [];
     /** 弹窗内的操作错误：弹窗盖住了页面顶部的 banner，错误只有画在弹窗里才看得见 */
     private modalActionError: string | null = null;
     private pollTimer: number | null = null;
@@ -212,7 +214,7 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
         this.attachShadow({ mode: 'open' });
         this._onThemeChange = (event: any) => {
             this.applyTheme(event?.detail?.effective);
-            this.render();
+            if (!this.runModal) this.render();
         };
     }
 
@@ -231,8 +233,6 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
 
         document.addEventListener(OPENDESK_THEME_CHANGED, this._onThemeChange as EventListener);
         this.shadowRoot!.addEventListener('click', this.handleClick);
-        this.shadowRoot!.addEventListener('mouseover', this.handleHover);
-        this.shadowRoot!.addEventListener('input', this.handleInput);
         this.shadowRoot!.addEventListener('contextmenu', this.handleContextMenu);
         document.addEventListener('keydown', this.handleKeydown);
         // 面板宽度变了，卡片能容下几个 track 胶囊也跟着变
@@ -293,8 +293,7 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
         }
         document.removeEventListener(OPENDESK_THEME_CHANGED, this._onThemeChange as EventListener);
         this.shadowRoot?.removeEventListener('click', this.handleClick);
-        this.shadowRoot?.removeEventListener('mouseover', this.handleHover);
-        this.shadowRoot?.removeEventListener('input', this.handleInput);
+        this.destroyModelPickers();
         this.shadowRoot?.removeEventListener('contextmenu', this.handleContextMenu);
         document.removeEventListener('keydown', this.handleKeydown);
         window.removeEventListener('resize', this.handleResize);
@@ -794,16 +793,6 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
         if (this.caseMenu && !target.closest('.case-menu')) {
             this.closeCaseMenu();
         }
-        if (this.modelPanel) {
-            const insidePanel = target.closest('.model-panel');
-            const onTrigger = target.closest('[data-action="toggle-model-panel"]');
-            const action = (target.closest('[data-action]') as HTMLElement | null)?.dataset.action;
-            const isPanelAction = action === 'pick-model' || action === 'pick-effort';
-            if (!insidePanel && !onTrigger && !isPanelAction) {
-                // 只收起面板，不整窗重渲染：避免弹窗闪烁，也不吞掉这次点击本身
-                this.closeModelPanel();
-            }
-        }
         const actionEl = target.closest('[data-action]') as HTMLElement | null;
         const runRow = target.closest('[data-run-id]') as HTMLElement | null;
         if (!actionEl) {
@@ -880,34 +869,6 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
                     this.catalogModal = null;
                     this.openRunModal(datasetId);
                 }
-                return;
-            }
-            case 'toggle-model-panel': {
-                const picker = (actionEl.dataset.picker as 'run' | 'verify') || 'run';
-                if (this.modelPanel?.picker === picker) {
-                    this.closeModelPanel();
-                    return;
-                }
-                this.openModelPanel(picker, actionEl);
-                return;
-            }
-            case 'close-model-panel':
-                this.closeModelPanel();
-                return;
-            case 'pick-model': {
-                const picker = actionEl.dataset.picker as 'run' | 'verify';
-                const alias = actionEl.dataset.alias || '';
-                const model = this.models.find((item) => item.alias === alias);
-                if (!model || !this.runModal) return;
-                this.applyModelSelection(picker, model, model.defaultEffort);
-                return;
-            }
-            case 'pick-effort': {
-                const picker = actionEl.dataset.picker as 'run' | 'verify';
-                const alias = actionEl.dataset.alias || '';
-                const model = this.models.find((item) => item.alias === alias);
-                if (!model || !this.runModal) return;
-                this.applyModelSelection(picker, model, actionEl.dataset.effort || '');
                 return;
             }
             case 'delete-dataset':
@@ -1038,8 +999,9 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
             this.closeCaseMenu();
             return;
         }
-        if (this.modelPanel) {
-            this.closeModelPanel();
+        const picker = this.modelPickers.find((item) => item.isOpen);
+        if (picker) {
+            picker.close(true);
             event.stopPropagation();
             return;
         }
@@ -1052,8 +1014,6 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
         this.datasetModalId = null;
         this.catalogModal = null;
         this.runModal = null;
-        this.modelPanel = null;
-        this.effortMenu = null;
         this.modalActionError = null;
         this.render();
     }
@@ -1069,7 +1029,6 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
             this.runModal.verifyModel = model.alias;
             this.runModal.verifyModelEffort = nextEffort;
         }
-        this.closeModelPanel();
         this.updateModelTrigger(picker, model, nextEffort);
     }
 
@@ -1108,44 +1067,50 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
             this.updateModalError();
         }
 
-        const panel = root.querySelector('.model-panel');
-        if (!panel || !this.modelPanel) return;
-        const holder = document.createElement('div');
-        holder.innerHTML = this.renderModelPanel();
-        const items = panel.querySelector('.ctx-menu-list');
-        if (items) items.innerHTML = holder.querySelector('.ctx-menu-list')?.innerHTML ?? '';
-        const search = panel.querySelector<HTMLInputElement>('.model-search');
-        if (search) this.filterModelPanel(search);
-        if (this.effortMenu && !this.models.some((model) => model.alias === this.effortMenu!.alias)) {
-            this.effortMenu = null;
-        }
-        this.refreshEffortMenu();
+        this.modelPickers.forEach((picker) => picker.refresh());
     }
 
-    private openModelPanel(picker: 'run' | 'verify', trigger: HTMLElement) {
-        const rect = trigger.getBoundingClientRect();
-        this.modelPanel = {
-            picker,
-            left: Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - 292)),
-            top: Math.min(rect.bottom + 6, Math.max(8, window.innerHeight - 268))
-        };
-        this.effortMenu = null;
+    private bindModelPickers() {
         const root = this.shadowRoot!;
-        root.querySelector('.model-panel')?.remove();
-        root.querySelector('.effort-submenu')?.remove();
-        const holder = document.createElement('div');
-        holder.innerHTML = this.renderModelPanel();
-        const element = holder.firstElementChild as HTMLElement | null;
-        if (element) root.querySelector('.app')?.appendChild(element);
-        root.querySelector<HTMLInputElement>(`.model-panel[data-picker="${picker}"] .model-search`)?.focus();
+        const mount = root.querySelector<HTMLElement>('.app');
+        if (!this.runModal || !mount) return;
+        const t = createRendererTranslator(this._settingForLocale);
+        for (const field of ['run', 'verify'] as const) {
+            const trigger = root.querySelector<HTMLButtonElement>(`.model-trigger[data-picker="${field}"]`);
+            if (!trigger) continue;
+            const modelKey = field === 'run' ? 'runModel' : 'verifyModel';
+            const effortKey = field === 'run' ? 'runModelEffort' : 'verifyModelEffort';
+            this.modelPickers.push(bindModelPicker({
+                id: `benchmark-${field}-model`,
+                mount,
+                trigger,
+                t,
+                selectDefaultOnClick: true,
+                getValue: () => ({
+                    model: this.runModal?.[modelKey] ?? '',
+                    effort: this.runModal?.[effortKey] ?? ''
+                }),
+                getModels: () => this.models.map((model) => ({
+                    value: model.alias,
+                    label: model.alias,
+                    modelName: model.model_name,
+                    providerName: model.provider_name,
+                    vision: model.vision,
+                    badge: model.isDefault ? this._t('benchmark.run.modelDefault') : undefined,
+                    efforts: model.efforts.length ? model.efforts : REASONING_EFFORT_UI_OPTIONS.map(({ value }) => value),
+                    defaultEffort: model.defaultEffort
+                })),
+                onChange: ({ model, effort }) => {
+                    const option = this.models.find((candidate) => candidate.alias === model);
+                    if (option) this.applyModelSelection(field, option, effort);
+                }
+            }));
+        }
     }
 
-    private closeModelPanel() {
-        this.modelPanel = null;
-        this.effortMenu = null;
-        const root = this.shadowRoot;
-        root?.querySelector('.model-panel')?.remove();
-        root?.querySelector('.effort-submenu')?.remove();
+    private destroyModelPickers() {
+        this.modelPickers.forEach((picker) => picker.destroy());
+        this.modelPickers = [];
     }
 
     /* 弹窗内错误提示的定点更新 */
@@ -1165,41 +1130,6 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
             modal.querySelector('.modal-body')?.appendChild(element);
         }
         element.textContent = text;
-    }
-
-    /* 悬浮在模型条目上时展开思考强度子菜单（与 agentinput 的交互一致） */
-    private handleHover = (event: Event) => {
-        const target = event.target as HTMLElement | null;
-        const item = target?.closest('.model-panel-item') as HTMLElement | null;
-        if (!item || !this.modelPanel) return;
-        const alias = item.dataset.alias || '';
-        if (!alias) return;
-        const rect = item.getBoundingClientRect();
-        const left = rect.right + 6 + 160 > window.innerWidth ? Math.max(8, rect.left - 166) : rect.right + 6;
-        // 估算高度并夹在视口内，避免最后几档被窗口底边裁掉
-        const estimatedHeight = this.effortValuesFor(alias).length * 30 + 14;
-        const top = Math.max(8, Math.min(rect.top, window.innerHeight - estimatedHeight - 10));
-        const info = { picker: this.modelPanel.picker, alias, left, top };
-        if (this.effortMenu && this.effortMenu.alias === alias && this.effortMenu.picker === info.picker) return;
-        this.effortMenu = info;
-        this.refreshEffortMenu();
-    };
-
-    /* 搜索框只过滤列表，不重渲染整个弹窗（避免输入丢焦点） */
-    private handleInput = (event: Event) => {
-        const input = event.target as HTMLInputElement | null;
-        if (!input || !input.classList.contains('model-search')) return;
-        this.filterModelPanel(input);
-    };
-
-    private filterModelPanel(input: HTMLInputElement) {
-        const query = input.value.trim().toLowerCase();
-        const panel = input.closest('.model-panel');
-        if (!panel) return;
-        panel.querySelectorAll<HTMLElement>('.model-panel-item').forEach((item) => {
-            const alias = (item.dataset.alias || '').toLowerCase();
-            item.style.display = !query || alias.includes(query) ? '' : 'none';
-        });
     }
 
     private async switchTab(tab: TabId) {
@@ -1242,8 +1172,6 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
         const dataset = this.datasets.find((item) => item.id === datasetId);
         if (!dataset) return;
         const defaultModel = this.models.find((item) => item.isDefault) ?? this.models[0];
-        this.modelPanel = null;
-        this.effortMenu = null;
         this.runModal = {
             datasetId: dataset.id,
             datasetName: dataset.name,
@@ -1455,9 +1383,7 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
         // 上一帧屏幕上已经有弹窗：这次重绘要么是同一个弹窗的状态刷新，要么是从一个弹窗切到另一个，
         // 再播一遍入场动画只会闪一下。判定放在这里，调用方不必各自维护「别重播动画」的开关。
         const hadModal = shadow.querySelector('.modal-overlay') !== null;
-        // 模型面板/右键菜单都是定点维护的（不进模板），整窗重建后它们已不存在，状态一并复位
-        this.modelPanel = null;
-        this.effortMenu = null;
+        this.destroyModelPickers();
         this.caseMenu = null;
         const scrollKey = this.detailRunId ?? this.activeTab;
         const previous = shadow.querySelector('.content') as HTMLElement | null;
@@ -1468,6 +1394,7 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
             shadow.querySelectorAll('.modal-overlay').forEach((overlay) => overlay.classList.add('no-anim'));
         }
         this.bindModalDismiss();
+        this.bindModelPickers();
 
         const next = shadow.querySelector('.content') as HTMLElement | null;
         if (next) next.scrollTop = this.scrollPositions.get(scrollKey) ?? 0;
@@ -1536,7 +1463,6 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
             ${this.renderDatasetModal()}
             ${this.renderCatalogModal()}
             ${this.renderRunModal()}
-            ${this.renderModelPanel()}
         </div>`;
     }
 
@@ -2576,91 +2502,23 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
         );
     }
 
-    private effortValuesFor(alias: string): string[] {
-        const model = this.models.find((item) => item.alias === alias);
-        const efforts = model?.efforts?.length ? model.efforts : REASONING_EFFORT_UI_OPTIONS.map((item) => item.value);
-        return efforts;
-    }
-
     private renderModelPicker(picker: 'run' | 'verify', alias: string, effort: string, busy: boolean): string {
         const label = alias ? alias : this._t('benchmark.run.modelPlaceholder');
         return `
         <div class="model-picker">
-            <button type="button" class="model-trigger" data-action="toggle-model-panel" data-picker="${picker}" ${busy ? 'disabled' : ''}>
-                ${getModelIconTile(this.models.find((item) => item.alias === alias)?.vision ?? false)}
-                <span class="model-trigger-alias">${escapeHtml(label)}</span>
-                <span class="model-effort-chip">${getEffortIconSVG(effort)}${escapeHtml(this.effortLabel(effort))}</span>
-                <span class="model-trigger-caret">▾</span>
-            </button>
+            ${renderDropdownButton({
+                className: 'model-trigger',
+                attributes: `data-picker="${picker}" aria-label="${escapeHtml(this._t(picker === 'run' ? 'benchmark.run.testModel' : 'benchmark.run.verifyModel'))}" ${busy ? 'disabled' : ''}`,
+                leading: getModelIconTile(this.models.find((item) => item.alias === alias)?.vision ?? false),
+                value: `<span class="model-trigger-summary">
+                    <span class="model-trigger-alias">${escapeHtml(label)}</span>
+                    <span class="model-effort-chip">${getEffortIconSVG(effort)}${escapeHtml(this.effortLabel(effort))}</span>
+                </span>`
+            })}
         </div>`;
     }
 
-    private renderModelPanel(): string {
-        const panel = this.modelPanel;
-        if (!panel || !this.runModal) return '';
-        const selectedAlias = panel.picker === 'run' ? this.runModal.runModel : this.runModal.verifyModel;
-        const items = this.models
-            .map((model) => {
-                const active = model.alias === selectedAlias;
-                return `
-                <button type="button" class="ctx-item model-panel-item ${active ? 'active' : ''}"
-                    data-action="pick-model" data-picker="${panel.picker}" data-alias="${escapeHtml(model.alias)}">
-                    ${getModelIconTile(model.vision)}
-                    <span class="ctx-label">${escapeHtml(model.alias)}</span>
-                    ${model.vision ? `<span class="ctx-badge blue">${escapeHtml(this._t('benchmark.run.modelVision'))}</span>` : ''}
-                    ${model.isDefault ? `<span class="ctx-badge">${escapeHtml(this._t('benchmark.run.modelDefault'))}</span>` : ''}
-                    ${active ? '<span class="ctx-item-check">✓</span>' : ''}
-                    <span class="ctx-arrow">›</span>
-                </button>`;
-            })
-            .join('');
-        const dark = this.dataset.theme === 'dark' ? ' ctx-menu-dark' : '';
-        return `
-        <div class="model-panel ctx-menu${dark}" data-picker="${panel.picker}" style="left:${panel.left}px;top:${panel.top}px">
-            <div class="ctx-search">
-                <span class="ctx-search-icon">⌕</span>
-                <input class="model-search" type="text" placeholder="${escapeHtml(this._t('benchmark.run.modelSearch'))}">
-            </div>
-            <div class="ctx-menu-list">${items || `<div class="ctx-empty">${escapeHtml(this._t('benchmark.run.modelEmpty'))}</div>`}</div>
-        </div>`;
-    }
 
-    private effortMenuItemsHtml(): string {
-        const menu = this.effortMenu;
-        if (!menu || !this.runModal) return '';
-        const selected = menu.picker === 'run' ? this.runModal.runModelEffort : this.runModal.verifyModelEffort;
-        return this.effortValuesFor(menu.alias)
-            .map((value) => {
-                const active = value === (selected || '');
-                return `
-                <button type="button" class="ctx-item effort-item ${active ? 'active' : ''}"
-                    data-action="pick-effort" data-picker="${menu.picker}" data-alias="${escapeHtml(menu.alias)}" data-effort="${escapeHtml(value)}">
-                    ${getEffortIconSVG(value)}
-                    <span class="ctx-label">${escapeHtml(this.effortLabel(value))}</span>
-                    ${active ? '<span class="ctx-item-check">✓</span>' : ''}
-                </button>`;
-            })
-            .join('');
-    }
-
-    private refreshEffortMenu(): void {
-        const root = this.shadowRoot;
-        if (!root) return;
-        let element = root.querySelector('.effort-submenu') as HTMLElement | null;
-        if (!this.effortMenu) {
-            element?.remove();
-            return;
-        }
-        if (!element) {
-            element = document.createElement('div');
-            element.className = 'effort-submenu ctx-menu';
-            root.querySelector('.app')?.appendChild(element);
-        }
-        element.classList.toggle('ctx-menu-dark', this.dataset.theme === 'dark');
-        element.style.left = `${this.effortMenu.left}px`;
-        element.style.top = `${this.effortMenu.top}px`;
-        element.innerHTML = this.effortMenuItemsHtml();
-    }
 }
 
 customElements.define('benchmark-entry-widget', BenchmarkEntryWidget);

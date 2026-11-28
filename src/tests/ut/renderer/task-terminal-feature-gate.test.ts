@@ -153,13 +153,6 @@ describe('task-terminal-panel 实验性功能门禁（builtin_terminal）', () =
         doc.body.appendChild(container);
         // host 几何可见：证明门禁拦截靠 featureEnabled 而非几何不可见
         panel.querySelector('[data-task-terminal-host]').getBoundingClientRect = rect(300, 300 + hostHeight);
-        // linkedom 的 <select>.value 是 getter-only（真实浏览器可写）：
-        // 补成可写数据属性，避免 loadProfiles 在填充 profile 时被环境限制打断。
-        Object.defineProperty(panel.querySelector('[data-task-terminal-profile]'), 'value', {
-            value: '',
-            writable: true,
-            configurable: true
-        });
         return panel;
     }
 

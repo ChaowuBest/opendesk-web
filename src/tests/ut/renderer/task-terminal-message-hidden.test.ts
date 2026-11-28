@@ -108,13 +108,6 @@ describe('task-terminal-panel 空消息遮罩 hidden 语义', () => {
         const panel = doc.createElement('task-terminal-panel');
         container.appendChild(panel);
         doc.body.appendChild(container);
-        // linkedom 的 <select>.value 是 getter-only（真实浏览器可写）：
-        // 补成可写数据属性，避免 profile 填充被环境限制打断。
-        Object.defineProperty(panel.querySelector('[data-task-terminal-profile]'), 'value', {
-            value: '',
-            writable: true,
-            configurable: true
-        });
         return panel;
     }
 

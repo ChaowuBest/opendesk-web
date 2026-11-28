@@ -21,6 +21,7 @@
  * 且**不绑定遮罩点击关闭**——用户需通过关闭按钮或 ESC 退出，避免误触丢失选择。
  */
 
+import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from './dropdown-select.js';
 import { MODAL_CSS, MODAL_ANIM_DURATION_OUT, detectDarkMode, renderIcon } from './confirmModal.js';
 import { escapeHtml } from '../../common/utils/escape.js';
 import { getSidebarRecentRootTasks } from '../sidebarTaskGroups.js';
@@ -228,16 +229,7 @@ export const FEEDBACK_MODAL_CSS = `
     flex: none;
     font-size: 11.5px; color: var(--mc-ink3);
 }
-.od-feedback-task-select {
-    flex: 1; min-width: 0;
-    padding: 5px 8px; border-radius: 8px;
-    border: 1.5px solid var(--mc-line);
-    background: var(--mc-card-bg); color: var(--mc-ink);
-    font-size: 11.5px; font-family: inherit;
-    outline: none; cursor: pointer;
-    transition: border-color 0.15s;
-}
-.od-feedback-task-select:focus { border-color: var(--fo-tone); }
+.od-feedback-task-picker .od-dropdown { flex: 1; min-width: 0; }
 .od-feedback-checkbox {
     display: flex; align-items: flex-start; gap: 8px;
     font-size: 12px; color: var(--mc-ink2); line-height: 1.5;
@@ -361,7 +353,13 @@ export function buildFeedbackFormPane(id: FeedbackOptionId, t: Translate): strin
                         <span class="od-feedback-task-picker-label">${t(
                             'renderer.feedback.attachments.taskNameLabel'
                         )}</span>
-                        <select class="od-feedback-task-select" data-task-select></select>
+                        ${renderDropdownSelect({
+                            id: 'feedback-task-select',
+                            label: t('renderer.feedback.attachments.taskNameLabel'),
+                            value: '',
+                            options: [],
+                            attributes: 'data-task-select'
+                        })}
                     </div>
                 </div>
             </div>`
@@ -494,22 +492,18 @@ export function buildTaskSelectOptions(
     tasks: FeedbackTaskOption[],
     currentTaskId: string | null,
     t: Translate
-): string {
-    if (tasks.length === 0) {
-        return `<option value="">${escapeHtml(t('renderer.feedback.attachments.taskEmpty'))}</option>`;
+) {
+    if (!tasks.length) {
+        return [{ value: '', label: t('renderer.feedback.attachments.taskEmpty'), disabled: true }];
     }
     const current = tasks.find((task) => task.taskId === currentTaskId);
     const ordered = current ? [current, ...tasks.filter((task) => task.taskId !== currentTaskId)] : tasks;
-    return ordered
-        .map((task) => {
-            const label =
-                task.taskId === currentTaskId
-                    ? t('renderer.feedback.attachments.taskCurrent', { name: task.name })
-                    : task.name;
-            const selected = task.taskId === currentTaskId ? ' selected' : '';
-            return `<option value="${escapeHtml(task.taskId)}"${selected}>${escapeHtml(label)}</option>`;
-        })
-        .join('');
+    return ordered.map((task) => ({
+        value: task.taskId,
+        label: task.taskId === currentTaskId
+            ? t('renderer.feedback.attachments.taskCurrent', { name: task.name })
+            : task.name
+    }));
 }
 
 function setFieldError(overlay: HTMLElement, field: string, message: string): void {
@@ -602,7 +596,8 @@ export function bindFeedbackModal(overlay: HTMLElement, t: Translate, deps: Feed
         // 任务附件：勾选后在复选框下方展开任务下拉，选项按需异步加载一次
         const taskCheckbox = formPane.querySelector('[data-attachment="taskJson"]') as HTMLInputElement | null;
         const taskPicker = formPane.querySelector('[data-task-picker]') as HTMLElement | null;
-        const taskSelect = formPane.querySelector('[data-task-select]') as HTMLSelectElement | null;
+        const taskSelect = formPane.querySelector('[data-task-select]') as HTMLButtonElement | null;
+        bindDropdownSelects(formPane);
         if (taskCheckbox && taskPicker && taskSelect) {
             let optionsLoaded = false;
             taskCheckbox.addEventListener('change', () => {
@@ -613,7 +608,8 @@ export function bindFeedbackModal(overlay: HTMLElement, t: Translate, deps: Feed
                 void deps
                     .listRecentTasks()
                     .then((tasks) => {
-                        taskSelect.innerHTML = buildTaskSelectOptions(tasks, deps.getCurrentTaskId(), t);
+                        const options = buildTaskSelectOptions(tasks, deps.getCurrentTaskId(), t);
+                        updateDropdownSelect(taskSelect, options[0].value, options);
                         syncViewportHeight();
                     })
                     .catch(() => {
@@ -660,7 +656,7 @@ export function bindFeedbackModal(overlay: HTMLElement, t: Translate, deps: Feed
             (formPane.querySelector('[data-attachment="taskJson"]') as HTMLInputElement | null)?.checked === true;
         // 用户在下拉中选定的任务；未选到有效任务时回落到当前打开的任务
         const selectedTaskId =
-            (formPane.querySelector('[data-task-select]') as HTMLSelectElement | null)?.value || null;
+            (formPane.querySelector('[data-task-select]') as HTMLButtonElement | null)?.getAttribute('value') || null;
 
         const submitBtn = formPane.querySelector('[data-action="submit"]') as HTMLButtonElement | null;
         submitting = true;

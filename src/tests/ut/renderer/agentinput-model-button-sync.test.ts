@@ -133,7 +133,6 @@ describe('agent-input model button sync', () => {
             defaultModelAlias: string;
             selectedModel: string;
             render: () => void;
-            showEffortSubmenu: (alias: string, trigger: Element | null) => void;
         };
 
         input.availableModels = [
@@ -147,9 +146,9 @@ describe('agent-input model button sync', () => {
 
         expect(input.querySelector('#agent-input-model-btn .agent-icon-tile.model-chat')).not.toBeNull();
 
-        // 面板中 hover 模型项展开推理档位子菜单，点击档位才真正切换模型
-        input.showEffortSubmenu('qwen-vl', input.querySelector('[data-model-alias="qwen-vl"]'));
-        (input.querySelector('#agent-input-effort-submenu-list [data-effort-value=""]') as HTMLElement).click();
+        input.querySelector<HTMLButtonElement>('#agent-input-model-btn')!.click();
+        input.querySelector<HTMLButtonElement>('[data-model-alias="qwen-vl"]')!.click();
+        (input.querySelector('#agent-input-model-effort-list [data-effort-value=""]') as HTMLElement).click();
         await new Promise((resolve) => setTimeout(resolve, 0));
 
         expect(input.selectedModel).toBe('qwen-vl');
@@ -192,8 +191,7 @@ describe('agent-input model button sync', () => {
 
     /**
      * 回归测试：模型 alias 会被拼进 innerHTML（按钮文本、面板项的 data-* 属性、档位子菜单）。
-     * 修复前未转义，含引号/尖括号的别名会截断该属性并破坏 DOM 结构，
-     * 使面板项与子菜单项拿不到正确的 data-model-alias，点击后切换模型失效。
+     * 修复前未转义，含引号/尖括号的别名会截断 data-model-alias 属性，导致模型无法选中。
      */
     test('模型 alias 含 HTML 特殊字符时不破坏按钮与面板 DOM', () => {
         const input = document.createElement('agent-input') as HTMLElement & {
@@ -202,8 +200,6 @@ describe('agent-input model button sync', () => {
             defaultModelAlias: string;
             selectedModel: string;
             render: () => void;
-            renderModelList: (filter?: string) => void;
-            showEffortSubmenu: (alias: string, trigger: Element | null) => void;
         };
 
         const alias = 'q"w<v>&x';
@@ -219,12 +215,11 @@ describe('agent-input model button sync', () => {
         expect(item?.getAttribute('data-model-alias')).toBe(alias);
         expect(item?.querySelector('.ctx-label')?.textContent).toBe(alias);
 
-        input.showEffortSubmenu(alias, item);
-        const effortItem = input.querySelector('#agent-input-effort-submenu-list .ctx-item');
-        expect(effortItem?.getAttribute('data-model-alias')).toBe(alias);
+        input.querySelector<HTMLButtonElement>('#agent-input-model-btn')!.click();
+        const search = input.querySelector<HTMLInputElement>('#agent-input-model-search')!;
+        search.value = 'q';
+        search.dispatchEvent(new Event('input'));
 
-        // 搜索过滤会走 renderModelList 的另一条渲染分支，同样不能被别名破坏
-        input.renderModelList('q');
         const filteredItem = input.querySelector('#agent-input-model-list .ctx-item');
         expect(filteredItem?.getAttribute('data-model-alias')).toBe(alias);
     });

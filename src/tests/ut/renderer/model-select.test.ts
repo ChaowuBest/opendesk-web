@@ -36,7 +36,7 @@ describe('model selection loading', () => {
         expect(input.value).toBe('unlisted-model');
         type();
         expect(
-            Array.from(suggestions.querySelectorAll<HTMLButtonElement>('[role=option]'), (option) => option.value)
+            Array.from(suggestions.querySelectorAll('[role=option]'), (option) => option.getAttribute('value'))
         ).toEqual(['<img src=x>', 'a', 'b']);
         expect(suggestions.querySelector('img')).toBeNull();
     });

@@ -156,7 +156,8 @@ describe('AgentInput reasoning effort support loading', () => {
         input.taskId = 'existing-task';
         input.setReasoningEffort('low');
         input.render();
-        input.showEffortSubmenu('gpt5', null);
+        input.querySelector('#agent-input-model-btn').click();
+        input.querySelector('[data-model-alias="gpt5"]').click();
         const changed = jest.fn();
         input.addEventListener('model-changed', changed);
 
@@ -191,7 +192,8 @@ describe('AgentInput reasoning effort support loading', () => {
         const input = new AgentInput();
         await input.loadSettings();
         input.render();
-        input.showEffortSubmenu('deepseek', null);
+        input.querySelector('#agent-input-model-btn').click();
+        input.querySelector('[data-model-alias="deepseek"]').click();
 
         input.querySelector('[data-effort-value="high"]').click();
         await new Promise((resolve) => setTimeout(resolve, 0));

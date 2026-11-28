@@ -9,6 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from '../../../../renderer/components/dropdown-select.js';
 import { Cron } from 'croner';
 import { escapeHtml } from '../../../../common/utils/escape.js';
 import { formatDatetimeLocal, wallClockParts } from '../timezone.js';
@@ -21,6 +22,7 @@ import {
 } from '../todo-recurrence.js';
 import { describeLegacyRecurrence, describeTodoRecurrence } from '../recurrence-description.js';
 import { getRecurrenceValidationIssue, type RecurrenceValidationField } from '../recurrence-validation.js';
+import { positionDropdown, renderDropdownButton, renderDropdownPanel, setDropdownExpanded } from '../../../../renderer/utils/dropdown-list.js';
 import { fixedLayerOrigin, visibleViewportRect } from '../../../../renderer/utils/window-frame.js';
 import { parseLegacyCronRecurrence } from '../legacy-cron.js';
 import { describeLegacyCronInTimezone, getLegacyRecurrenceInTimezone } from './legacy-timezone.js';
@@ -95,34 +97,25 @@ export const TIME_SCHEDULE_CSS = `
 .tm-frequency-cron-input { font-family:'SF Mono',Consolas,monospace; }
 .tm-cron-help-link { display:inline-flex; align-items:center; gap:3px; margin-top:6px; font-size:var(--fs-sm); color:var(--tm-text-muted,#8E8E93); text-decoration:none; cursor:pointer; }
 .tm-cron-help-link:hover { color:var(--tm-accent,#3B82F6); }
-.tm-frequency-period-trigger { display:flex; align-items:center; justify-content:space-between; width:100%; text-align:left; }
-.tm-frequency-menu { position:fixed; z-index:10000; box-sizing:border-box; overflow:auto; padding:7px; border:1px solid var(--tm-border,#ddd); border-radius:12px; background:var(--tm-surface,#fff); box-shadow:0 10px 30px #0002; }
+.tm-frequency-menu { z-index:10000; }
 .tm-frequency-menu [hidden] { display:none !important; }
 .tm-frequency-menu.tm-frequency-year-dates { z-index:10001; }
-.tm-frequency-option { display:flex; width:100%; align-items:center; justify-content:space-between; padding:11px 13px; border:0; border-radius:8px; background:transparent; color:var(--tm-text); font:inherit; text-align:left; cursor:pointer; }
-.tm-frequency-option:hover, .tm-frequency-option[aria-selected="true"] { background:var(--tm-surface-muted,#f5f5f5); }
-.tm-frequency-option .tm-frequency-check { color:#00bfa5; }
-.tm-frequency-option-icons { display:inline-flex; align-items:center; gap:12px; }
-.tm-frequency-submenu-back { border-bottom:1px solid var(--tm-border,#ddd); border-radius:0; margin-bottom:5px; }
+.tm-frequency-option-icons { display:inline-flex; align-items:center; gap:var(--od-dropdown-gap); }
+.tm-frequency-menu :is(.tm-frequency-submenu-back, .tm-frequency-day-option) { justify-content:flex-start; }
+.tm-frequency-menu :is(.tm-frequency-submenu-back, .tm-frequency-select-all) { border-bottom:1px solid var(--od-dropdown-border); margin-bottom:var(--od-dropdown-panel-padding); }
 .tm-frequency-field { margin-top:12px; }
-.tm-frequency-days { display:flex; align-items:center; justify-content:space-between; gap:12px; width:100%; min-height:38px; box-sizing:border-box; border:1px solid var(--tm-border,#ddd); border-radius:9px; padding:9px 12px; background:var(--tm-input-bg,var(--tm-surface)); color:var(--tm-text); font:inherit; line-height:1.5; text-align:left; cursor:pointer; }
-.tm-frequency-days:focus-visible { outline:2px solid var(--tm-accent,#3b82f6); outline-offset:1px; }
-.tm-frequency-selected { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
-.tm-frequency-placeholder, .tm-frequency-arrow { color:var(--tm-text-tertiary,#888); }
-.tm-frequency-arrow { flex:none; }
-.tm-frequency-select-all { border-bottom:1px solid var(--tm-border,#ddd); margin-bottom:5px; padding-bottom:12px !important; }
-.tm-frequency-day-option input { margin:0; flex:none; }
-.tm-frequency-day-option { display:flex; align-items:center; gap:10px; padding:8px 10px; border-radius:7px; cursor:pointer; color:var(--tm-text); }
-.tm-frequency-day-option:hover { background:var(--tm-surface-muted); }
+.tm-frequency-day-option input { margin:0; flex:none; accent-color:var(--od-dropdown-accent); }
+.tm-frequency-day-option:has(input:checked) { background:var(--od-dropdown-active); }
 .tm-frequency-interval-line { display:flex; align-items:center; flex-wrap:wrap; gap:8px; color:var(--tm-text-secondary); line-height:1.8; }
 .tm-frequency-interval-line [data-days-host] { flex:1 1 170px; min-width:0; }
 .tm-frequency-interval-value { display:inline-flex; align-items:center; gap:8px; flex:none; white-space:nowrap; }
 .tm-frequency-hours { width:62px; border:1px solid var(--tm-border,#ddd); border-radius:8px; padding:8px; color:var(--tm-text); background:var(--tm-input-bg,var(--tm-surface)); font:inherit; text-align:center; }
-.tm-frequency-interval-unit { min-width:84px; border:1px solid var(--tm-border,#ddd); border-radius:8px; padding:8px; color:var(--tm-text); background:var(--tm-input-bg,var(--tm-surface)); font:inherit; }
+.tm-frequency-interval-line > .od-dropdown { width: auto; min-width: 84px; }
+#tm-frequency-time-field .od-dropdown { width: 66px; }
 .tm-frequency-note { font-size:var(--fs-sm); line-height:1.6; color:var(--tm-text-tertiary,#888); margin-top:7px; }
 .tm-frequency-error { margin-top:6px; color:var(--od-error,#DC2626); font-size:var(--fs-base); line-height:1.5; }
 .tm-frequency-interval-line .tm-frequency-error { flex-basis:100%; margin-top:0; }
-.tm-time-schedule [aria-invalid="true"][aria-describedby] { border-color:var(--od-error,#DC2626); outline-color:var(--od-error,#DC2626); }
+.tm-time-schedule [aria-invalid="true"][aria-describedby]:not(.od-dropdown-control) { border-color:var(--od-error,#DC2626); outline-color:var(--od-error,#DC2626); }
 .tm-time-schedule .tm-cron-preview { font-family:inherit; line-height:1.6; background:var(--tm-surface-muted); color:var(--tm-text-secondary); }
 .tm-frequency-anchor { width:100%; box-sizing:border-box; padding:8px; border:1px solid var(--tm-border); border-radius:8px; color:var(--tm-text); background:var(--tm-input-bg); font:inherit; }
 `;
@@ -241,18 +234,23 @@ export class TimeSchedulePicker {
         return this.tab === 'period' && this.period === 'once';
     }
     private value(selector: string): string {
-        return this.root.querySelector<HTMLInputElement | HTMLSelectElement>(selector)!.value;
+        const field = this.root.querySelector<HTMLInputElement | HTMLButtonElement>(selector)!;
+        return field.getAttribute('role') === 'combobox' ? field.getAttribute('value')! : field.value;
     }
     private dayName(day: number): string {
         return this.t('cron.desc.dow', { day: this.t(`cron.desc.dowNames.${day}`) });
     }
-    private numberOptions(count: number, selected: number, start = 0): string {
-        return Array.from({ length: count }, (_, index) => start + index)
-            .map(
-                (value) =>
-                    `<option value="${value}"${value === selected ? ' selected' : ''}>${String(value).padStart(2, '0')}</option>`
-            )
-            .join('');
+    private renderTimeSelect(part: 'hour' | 'minute', count: number, selected: number): string {
+        return renderDropdownSelect({
+            id: `tm-cron-${part}`,
+            label: this.t(part === 'hour' ? 'renderer.todo.frequency.hours' : 'renderer.todo.frequency.minutes'),
+            value: String(selected),
+            options: Array.from({ length: count }, (_, value) => ({
+                value: String(value),
+                label: String(value).padStart(2, '0')
+            })),
+            compact: true
+        });
     }
 
     private renderTab(tab: FrequencyTab): string {
@@ -276,8 +274,12 @@ export class TimeSchedulePicker {
                 ${FREQUENCY_TABS.map((tab) => this.renderTab(tab)).join('')}
             </div>
             <div id="tm-frequency-period-panel" role="tabpanel" aria-labelledby="tm-frequency-period-tab">
-                <button class="tm-edit-select tm-frequency-period-trigger" type="button" id="tm-frequency-period-trigger" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="tm-frequency-period-options"><span id="tm-frequency-period-label"></span><span aria-hidden="true">⌄</span></button>
-                <div class="tm-frequency-menu" id="tm-frequency-period-options" role="listbox" hidden>${[
+                ${renderDropdownButton({ attributes: 'id="tm-frequency-period-trigger" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="tm-frequency-period-options"' })}
+                ${renderDropdownPanel({
+                    id: 'tm-frequency-period-options',
+                    className: 'tm-frequency-menu',
+                    attributes: 'role="listbox"',
+                    content: [
                     'once',
                     'daily',
                     'weekly',
@@ -287,9 +289,10 @@ export class TimeSchedulePicker {
                 ]
                     .map((mode) => {
                         const submenuId = PERIOD_SUBMENU_IDS[mode as Period];
-                        return `<button type="button" role="option" class="tm-frequency-option" data-period-mode="${mode}" aria-selected="${mode === this.period}"${submenuId ? ` aria-haspopup="dialog" aria-expanded="false" aria-controls="${submenuId}"` : ''}>${escapeHtml(this.t(`renderer.todo.frequency.period.${mode}`))}<span class="tm-frequency-option-icons"><span class="tm-frequency-check" aria-hidden="true">${mode === this.period ? '✓' : ''}</span>${submenuId ? '<span class="tm-frequency-arrow" aria-hidden="true">›</span>' : ''}</span></button>`;
+                        return `<button type="button" role="option" class="od-dropdown-option" data-period-mode="${mode}" aria-selected="${mode === this.period}"${submenuId ? ` aria-haspopup="dialog" aria-expanded="false" aria-controls="${submenuId}"` : ''}>${escapeHtml(this.t(`renderer.todo.frequency.period.${mode}`))}${submenuId ? '<span class="tm-frequency-option-icons" aria-hidden="true"><span class="od-dropdown-checkmark"></span><span class="od-dropdown-chevron" data-direction="right"></span></span>' : ''}</button>`;
                     })
-                    .join('')}</div>
+                    .join('')
+                })}
                 <div id="tm-frequency-legacy" class="tm-frequency-note">${escapeHtml(this.t('renderer.todo.frequency.legacyHint'))}<button type="button" class="tm-btn" id="tm-frequency-replace">${escapeHtml(this.t('renderer.todo.frequency.replaceLegacy'))}</button></div>
                 <div id="tm-frequency-once" class="tm-frequency-field"></div>
                 <div id="tm-frequency-calendar-fields">
@@ -297,10 +300,29 @@ export class TimeSchedulePicker {
                 <div id="tm-frequency-anchor" class="tm-frequency-field"><label class="tm-edit-label" for="tm-frequency-anchor-week">${escapeHtml(this.t('renderer.todo.frequency.anchorWeek'))}</label><input type="date" class="tm-frequency-anchor" id="tm-frequency-anchor-week" value="${escapeHtml(anchorDate)}"><div class="tm-frequency-note">${escapeHtml(this.t('renderer.todo.frequency.anchorWeekHint'))}</div></div>
                 <div id="tm-frequency-month-field" class="tm-frequency-field"><label class="tm-edit-label" for="tm-frequency-month">${escapeHtml(this.t('renderer.todo.frequency.month'))}</label><div data-calendar-host="months"></div></div>
                 <div id="tm-frequency-day-field" class="tm-frequency-field"><label class="tm-edit-label" for="tm-frequency-day">${escapeHtml(this.t('renderer.todo.frequency.day'))}</label><div data-calendar-host="dates"></div></div>
-                <div id="tm-frequency-time-field" class="tm-frequency-field"><label class="tm-edit-label">${escapeHtml(this.t('renderer.todo.frequency.time'))}</label><div class="tm-cron-row"><select class="tm-cron-select" id="tm-cron-hour" aria-label="${escapeHtml(this.t('renderer.todo.frequency.hours'))}">${this.numberOptions(24, hour)}</select><span>:</span><select class="tm-cron-select" id="tm-cron-minute" aria-label="${escapeHtml(this.t('renderer.todo.frequency.time'))}">${this.numberOptions(60, minute)}</select></div></div>
+                <div id="tm-frequency-time-field" class="tm-frequency-field">
+                    <label class="tm-edit-label">${escapeHtml(this.t('renderer.todo.frequency.time'))}</label>
+                    <div class="tm-cron-row">${this.renderTimeSelect('hour', 24, hour)}<span>:</span>${this.renderTimeSelect('minute', 60, minute)}</div>
+                </div>
                 </div>
             </div>
-            <div id="tm-frequency-interval-panel" role="tabpanel" aria-labelledby="tm-frequency-interval-tab"><div class="tm-frequency-interval-line"><span>${escapeHtml(this.t('renderer.todo.frequency.every'))}</span><input type="number" min="1" max="10000" step="1" class="tm-frequency-hours" id="tm-frequency-hours" aria-label="${escapeHtml(this.t('renderer.todo.frequency.intervalValueLabel'))}" value="${intervalValue}"><select class="tm-frequency-interval-unit" id="tm-frequency-interval-unit" aria-label="${escapeHtml(this.t('renderer.todo.frequency.intervalUnitLabel'))}">${(['hour', 'day', 'week', 'month', 'year'] as const).map((unit) => `<option value="${unit}"${unit === intervalUnit ? ' selected' : ''}>${escapeHtml(this.t(`renderer.todo.frequency.intervalUnit.${unit}`))}</option>`).join('')}</select></div></div>
+            <div id="tm-frequency-interval-panel" role="tabpanel" aria-labelledby="tm-frequency-interval-tab">
+                <div class="tm-frequency-interval-line">
+                    <span>${escapeHtml(this.t('renderer.todo.frequency.every'))}</span>
+                    <input type="number" min="1" max="10000" step="1" class="tm-frequency-hours" id="tm-frequency-hours" aria-label="${escapeHtml(this.t('renderer.todo.frequency.intervalValueLabel'))}" value="${intervalValue}">
+                    ${renderDropdownSelect({
+                        id: 'tm-frequency-interval-unit',
+                        label: this.t('renderer.todo.frequency.intervalUnitLabel'),
+                        value: intervalUnit,
+                        options: ['hour', 'day', 'week', 'month', 'year'].map((value) => ({
+                            value,
+                            label: this.t(`renderer.todo.frequency.intervalUnit.${value}`)
+                        })),
+                        matchTriggerWidth: false,
+                        compact: true
+                    })}
+                </div>
+            </div>
             <div id="tm-frequency-cron-panel" role="tabpanel" aria-labelledby="tm-frequency-cron-tab">
                 <label class="tm-edit-label" for="tm-cron-custom-input">${escapeHtml(this.t('renderer.todo.detail.attr.cronExpression'))}</label>
                 <input type="text" class="tm-edit-input tm-frequency-cron-input" id="tm-cron-custom-input" value="${escapeHtml(this.original?.recurrence === undefined ? (this.original?.cronExpression ?? '') : '')}" placeholder="${escapeHtml(this.t('renderer.todo.cron.customPlaceholder'))}" autocomplete="off" spellcheck="false">
@@ -311,6 +333,7 @@ export class TimeSchedulePicker {
             <div class="tm-frequency-error" id="tm-frequency-validation-error" role="alert" hidden></div>
         </div>`;
         this.root = this.container.querySelector('.tm-time-schedule')!;
+        bindDropdownSelects(this.root);
         this.renderDays();
         this.renderCalendar('dates');
         this.renderCalendar('months');
@@ -388,13 +411,20 @@ export class TimeSchedulePicker {
     }
 
     private renderPeriodBack(kind: string): string {
-        return `<button type="button" class="tm-frequency-option tm-frequency-submenu-back" id="tm-frequency-${kind}-back" data-period-back hidden><span aria-hidden="true">‹</span><span data-back-label>${escapeHtml(this.t('renderer.todo.frequency.back'))}</span></button>`;
+        return `<button type="button" class="od-dropdown-option tm-frequency-submenu-back" id="tm-frequency-${kind}-back" data-period-back hidden><span class="od-dropdown-chevron" data-direction="left" aria-hidden="true"></span><span data-back-label>${escapeHtml(this.t('renderer.todo.frequency.back'))}</span></button>`;
     }
 
     private renderDays(): void {
         const host = this.root.querySelector<HTMLElement>('[data-days-host="period"]')!;
-        host.innerHTML = `<button type="button" class="tm-frequency-days" id="tm-frequency-period-days" data-days-toggle="period" data-selection-label="${escapeHtml(this.t('renderer.todo.frequency.weekdays'))}" aria-haspopup="dialog" aria-expanded="false" aria-controls="tm-frequency-period-day-options"><span class="tm-frequency-selected"></span><span class="tm-frequency-arrow" aria-hidden="true">⌄</span></button>
-            <div class="tm-frequency-menu" id="tm-frequency-period-day-options" role="dialog" aria-label="${escapeHtml(this.t('renderer.todo.frequency.weekdays'))}" hidden>${this.renderPeriodBack('days')}<label class="tm-frequency-day-option tm-frequency-select-all"><input type="checkbox" data-select-all="period">${escapeHtml(this.t('renderer.todo.frequency.selectAll'))}</label>${[1, 2, 3, 4, 5, 6, 0].map((day) => `<label class="tm-frequency-day-option"><input type="checkbox" data-day-scope="period" data-weekday="${day}">${escapeHtml(this.dayName(day))}</label>`).join('')}</div>`;
+        const label = escapeHtml(this.t('renderer.todo.frequency.weekdays'));
+        host.innerHTML = `${renderDropdownButton({ attributes: `id="tm-frequency-period-days" data-days-toggle="period" data-selection-label="${label}" aria-haspopup="dialog" aria-expanded="false" aria-controls="tm-frequency-period-day-options"` })}
+            ${renderDropdownPanel({
+                id: 'tm-frequency-period-day-options',
+                className: 'tm-frequency-menu',
+                attributes: `role="dialog" aria-label="${label}"`,
+                header: `${this.renderPeriodBack('days')}<label class="od-dropdown-option tm-frequency-day-option tm-frequency-select-all"><input type="checkbox" data-select-all="period">${escapeHtml(this.t('renderer.todo.frequency.selectAll'))}</label>`,
+                content: [1, 2, 3, 4, 5, 6, 0].map((day) => `<label class="od-dropdown-option tm-frequency-day-option"><input type="checkbox" data-day-scope="period" data-weekday="${day}">${escapeHtml(this.dayName(day))}</label>`).join('')
+            })}`;
         this.syncDays();
     }
 
@@ -410,16 +440,18 @@ export class TimeSchedulePicker {
         const selectKey = month ? 'selectMonths' : 'selectDates';
         const labelKey = month ? 'month' : 'day';
         const triggerId = month ? 'tm-frequency-month' : 'tm-frequency-day';
-        host.innerHTML = `<button type="button" class="tm-frequency-days" id="${triggerId}" data-calendar-toggle="${kind}" data-selection-label="${escapeHtml(this.t(`renderer.todo.frequency.${labelKey}`))}" aria-label="${escapeHtml(this.t(`renderer.todo.frequency.${selectKey}`))}" aria-haspopup="dialog" aria-expanded="false" aria-controls="tm-frequency-${kind}-options"><span class="tm-frequency-selected"></span><span class="tm-frequency-arrow" aria-hidden="true">⌄</span></button>
-            <div class="tm-frequency-menu" id="tm-frequency-${kind}-options" role="dialog" aria-label="${escapeHtml(this.t(`renderer.todo.frequency.${labelKey}`))}" hidden>${this.renderPeriodBack(kind)}<label class="tm-frequency-day-option tm-frequency-select-all"><input type="checkbox" data-calendar-select-all="${kind}">${escapeHtml(this.t(`renderer.todo.frequency.${month ? 'selectAllMonths' : 'selectAllDates'}`))}</label>${Array.from(
-                { length: month ? 12 : 31 },
-                (_, index) => index + 1
-            )
-                .map(
-                    (value) =>
-                        `<label class="tm-frequency-day-option"><input type="checkbox" data-calendar-kind="${kind}" data-calendar-value="${value}">${escapeHtml(this.calendarLabel(kind, value))}</label>`
-                )
-                .join('')}</div>`;
+        const label = escapeHtml(this.t(`renderer.todo.frequency.${labelKey}`));
+        const panelId = `tm-frequency-${kind}-options`;
+        host.innerHTML = `${renderDropdownButton({ attributes: `id="${triggerId}" data-calendar-toggle="${kind}" data-selection-label="${label}" aria-label="${escapeHtml(this.t(`renderer.todo.frequency.${selectKey}`))}" aria-haspopup="dialog" aria-expanded="false" aria-controls="${panelId}"` })}
+            ${renderDropdownPanel({
+                id: panelId,
+                className: 'tm-frequency-menu',
+                attributes: `role="dialog" aria-label="${label}"`,
+                header: `${this.renderPeriodBack(kind)}<label class="od-dropdown-option tm-frequency-day-option tm-frequency-select-all"><input type="checkbox" data-calendar-select-all="${kind}">${escapeHtml(this.t(`renderer.todo.frequency.${month ? 'selectAllMonths' : 'selectAllDates'}`))}</label>`,
+                content: Array.from({ length: month ? 12 : 31 }, (_, index) => index + 1)
+                    .map((value) => `<label class="od-dropdown-option tm-frequency-day-option"><input type="checkbox" data-calendar-kind="${kind}" data-calendar-value="${value}">${escapeHtml(this.calendarLabel(kind, value))}</label>`)
+                    .join('')
+            })}`;
         this.syncCalendar(kind);
     }
 
@@ -440,9 +472,9 @@ export class TimeSchedulePicker {
             if (checked) labels.push(input.parentElement!.textContent!.trim());
         }
         const summary = labels.join(this.t('recurrence.desc.separator')) || placeholder;
-        const text = trigger.querySelector<HTMLElement>('.tm-frequency-selected')!;
+        const text = trigger.querySelector<HTMLElement>('.od-dropdown-value')!;
         text.textContent = summary;
-        text.classList.toggle('tm-frequency-placeholder', labels.length === 0);
+        text.classList.toggle('od-dropdown-placeholder', labels.length === 0);
         trigger.title = summary;
         trigger.setAttribute('aria-label', `${trigger.dataset.selectionLabel}: ${summary}`);
         const all = menu.querySelector<HTMLInputElement>(allSelector)!;
@@ -475,21 +507,20 @@ export class TimeSchedulePicker {
 
     private closeMenus(restoreFocus = false): void {
         this.closePeriodSubmenu();
-        this.root.querySelectorAll<HTMLElement>('.tm-frequency-menu').forEach((menu) => (menu.hidden = true));
-        this.root
-            .querySelectorAll<HTMLElement>('[aria-expanded]')
-            .forEach((button) => button.setAttribute('aria-expanded', 'false'));
-        if (restoreFocus && this.menuTrigger?.isConnected) this.menuTrigger.focus();
+        const trigger = this.menuTrigger;
         this.menuTrigger = null;
+        if (!trigger) return;
+        const menu = this.root.querySelector<HTMLElement>(`#${trigger.getAttribute('aria-controls')}`);
+        if (menu) setDropdownExpanded(trigger, menu, false);
+        if (restoreFocus && trigger.isConnected) trigger.focus();
     }
 
     private closePeriodSubmenu(restoreFocus = false): void {
         this.closeYearDates();
         const trigger = this.periodSubmenuTrigger;
         if (!trigger) return;
-        this.periodSubmenu!.hidden = true;
+        setDropdownExpanded(trigger, this.periodSubmenu!, false);
         this.periodSubmenu!.querySelector<HTMLElement>('[data-period-back]')!.hidden = true;
-        trigger.setAttribute('aria-expanded', 'false');
         this.periodSubmenuTrigger = null;
         this.periodSubmenu = null;
         if (restoreFocus && trigger.isConnected) trigger.focus();
@@ -512,7 +543,7 @@ export class TimeSchedulePicker {
         const fitsRight = right + width <= viewport.right - 12;
         const compact = !fitsRight && left < viewport.left + 12;
         const height = Math.min(320, Math.max(0, viewport.bottom - viewport.top - 24));
-        menu.hidden = false;
+        setDropdownExpanded(trigger, menu, true);
         back.hidden = !compact;
         const menuWidth = compact ? Math.min(parentRect.width, availableWidth) : width;
         menu.style.width = `${menuWidth}px`;
@@ -527,7 +558,6 @@ export class TimeSchedulePicker {
         menu.style.top = `${Math.max(viewport.top + 12, Math.min(compact ? parentRect.top : rect.top, viewport.bottom - menuHeight - 12)) - origin.y}px`;
         this.periodSubmenuTrigger = trigger;
         this.periodSubmenu = menu;
-        trigger.setAttribute('aria-expanded', 'true');
         (
             menu.querySelector<HTMLInputElement>('input:checked') ?? menu.querySelector<HTMLInputElement>('input')
         )?.focus();
@@ -603,21 +633,9 @@ export class TimeSchedulePicker {
         const opening = menu.hidden;
         this.closeMenus();
         if (!opening) return;
-        menu.hidden = false;
+        setDropdownExpanded(trigger, menu, true);
         this.menuTrigger = trigger;
-        trigger.setAttribute('aria-expanded', 'true');
-        const rect = trigger.getBoundingClientRect();
-        const viewport = visibleViewportRect();
-        const origin = fixedLayerOrigin(menu);
-        const height = Math.min(320, Math.max(0, viewport.bottom - viewport.top - 24));
-        const width = Math.min(Math.max(rect.width, 190), Math.max(0, viewport.right - viewport.left - 24));
-        menu.style.width = `${width}px`;
-        menu.style.maxHeight = `${height}px`;
-        menu.style.left = `${Math.max(viewport.left + 12, Math.min(rect.left, viewport.right - width - 12)) - origin.x}px`;
-        const below = viewport.bottom - rect.bottom - 12;
-        const menuHeight = Math.min(menu.scrollHeight || height, height);
-        const top = below >= menuHeight ? rect.bottom + 6 : rect.top - menuHeight - 6;
-        menu.style.top = `${Math.max(viewport.top + 12, Math.min(top, viewport.bottom - menuHeight - 12)) - origin.y}px`;
+        positionDropdown(trigger, menu, { fixed: true, inset: 12, gap: 6, minWidth: 190, maxHeight: 320 });
     }
 
     /** 切换页签：同步可见性、校验提示与预览，供点击与键盘导航共用 */
@@ -645,7 +663,7 @@ export class TimeSchedulePicker {
 
     private onClick(event: Event): void {
         const button = (event.target as Element).closest<HTMLButtonElement>('button');
-        if (!button) return;
+        if (!button || button.closest('[data-od-select]')) return;
         if (button.id === 'tm-frequency-period-trigger') {
             this.openMenu(this.root.querySelector('#tm-frequency-period-options')!, button);
             return;
@@ -751,7 +769,8 @@ export class TimeSchedulePicker {
                 ['#tm-cron-hour', hour],
                 ['#tm-cron-minute', minute]
             ] as const) {
-                this.root.querySelector<HTMLOptionElement>(`${selector} option[value="${selected}"]`)!.selected = true;
+                const field = this.root.querySelector<HTMLButtonElement>(selector)!;
+                updateDropdownSelect(field, String(selected));
             }
         }
         const hourlyWeekdayFilter = unit === 'hour' && original.time === undefined && original.weekdays !== undefined;
@@ -823,13 +842,12 @@ export class TimeSchedulePicker {
             this.root.querySelector<HTMLElement>(`#${id}`)!.hidden = !show;
         const trigger = this.root.querySelector<HTMLButtonElement>('#tm-frequency-period-trigger')!;
         trigger.disabled = this.period === 'legacy';
-        this.root.querySelector('#tm-frequency-period-label')!.textContent = this.t(
+        this.root.querySelector('#tm-frequency-period-trigger .od-dropdown-value')!.textContent = this.t(
             `renderer.todo.frequency.${this.period === 'legacy' ? 'legacy' : `period.${this.period}`}`
         );
         this.root.querySelectorAll<HTMLElement>('[data-period-mode]').forEach((option) => {
             const selected = option.dataset.periodMode === this.period;
             option.setAttribute('aria-selected', String(selected));
-            option.querySelector('.tm-frequency-check')!.textContent = selected ? '✓' : '';
         });
         if (this.isOnce() && !this.onceRendered) {
             this.renderOnce(this.root.querySelector('#tm-frequency-once')!);
@@ -979,7 +997,7 @@ export class TimeSchedulePicker {
             const describedBy = (control.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean);
             control.setAttribute('aria-describedby', [...new Set([...describedBy, error.id])].join(' '));
         }
-        this.validationControls[0]?.focus?.({ preventScroll: true });
+        this.validationControls[0]?.focus({ preventScroll: true });
         error.scrollIntoView?.({ block: 'nearest' });
     }
 

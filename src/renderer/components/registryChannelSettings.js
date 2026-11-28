@@ -52,20 +52,12 @@ function escapeSelector(value) {
 function buildChannelSettingsStyle(config) {
     const prefix = `${config.cssPrefix}-channel`;
     return `
-/* 模态表单元素样式：设置面板只在它自己弹窗时注入这套 od-sp-*，本组件的弹窗必须自带一份 */
+/* 模态表单布局 */
 .od-confirm-modal-card.od-sp-wide { width: 480px; max-width: 92vw; }
 .od-confirm-modal-body.od-sp-scroll { max-height: 60vh; overflow-y: auto; }
 .od-sp-fg { margin-bottom: 14px; }
 .od-sp-fg:last-child { margin-bottom: 0; }
 .od-sp-fl { display: block; font-size: 11.5px; font-weight: 600; color: var(--mc-ink2); margin-bottom: 5px; }
-.od-sp-fi {
-    width: 100%; padding: 7px 12px; font-size: 13px;
-    border: 1px solid var(--mc-line); border-radius: 8px;
-    background: var(--mc-card-bg); color: var(--mc-ink);
-    outline: none; font-family: inherit; transition: border-color 0.15s; box-sizing: border-box;
-}
-.od-sp-fi::placeholder { color: var(--mc-ink4); }
-.od-sp-fi:focus { border-color: var(--mc-accent); }
 .${prefix}-list { display: flex; flex-direction: column; gap: 10px; }
 .${prefix}-count:empty { display: none; }
 .${prefix} { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
@@ -392,7 +384,7 @@ export class RegistryChannelSettings extends HTMLElement {
         const isEdit = Boolean(editing);
         const { nameInput, urlInput } = this.config.dom;
         const overlay = document.createElement('div');
-        overlay.className = `od-confirm-modal-overlay ${detectDarkMode() ? 'od-modal-dark' : ''}`;
+        overlay.className = `od-confirm-modal-overlay sp-form-overlay ${detectDarkMode() ? 'od-modal-dark' : ''}`;
         overlay.innerHTML = `
             <div class="od-confirm-modal-card od-sp-wide">
                 <div class="od-confirm-modal-banner info">

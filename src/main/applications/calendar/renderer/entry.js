@@ -13,6 +13,7 @@
  *  CONSTANTS
  * ═══════════════════════════════════════════════════ */
 
+import { bindDropdownSelects, renderDropdownSelect } from '../../../../renderer/components/dropdown-select.js';
 import { OVERLAY_CSS } from '../../../../common/overlay-styles.js';
 import { createTranslatorForCalendar } from '../locale/renderer.js';
 import { onLocalePacksChanged, resolveRendererLocale } from '../../../../renderer/locale.js';
@@ -48,8 +49,7 @@ const CALENDAR_CSS = `
 .cal-system-integration[hidden], .cal-feedback[hidden] { display:none; }
 .cal-system-integration label { display:flex; align-items:center; gap:6px; }
 .cal-system-status { color:var(--text-secondary, #636366); }
-.cal-system-integration button, .cal-system-integration select { border:1px solid var(--border-color, #D1D1D6); border-radius:7px; padding:5px 8px; background:var(--bg-color, #fff); color:inherit; font:inherit; }
-.cal-system-integration select { max-width:240px; }
+.cal-system-integration > button { border:1px solid var(--border-color, #D1D1D6); border-radius:7px; padding:5px 8px; background:var(--bg-color, #fff); color:inherit; font:inherit; }
 .cal-system-integration :disabled { opacity:.55; cursor:not-allowed; }
 .cal-feedback { margin:0; padding:8px 16px; color:#C43A31; font-size:12px; }
 .cal-readonly-hint { color:var(--text-secondary, #636366); font-size:12px; line-height:1.5; }
@@ -1293,23 +1293,34 @@ class CalendarEntryWidget extends HTMLElement {
         const disabled = this._integrationBusy ? 'disabled' : '';
         const status = !state.readGranted ? 'notAuthorized' : state.writeGranted ? 'authorized' : 'readOnly';
         const calendars = state.calendars || [];
-        let options = calendars
-            .map((calendar) => {
-                const writable = state.readGranted && state.writeGranted && calendar.canWrite;
-                const label = calendar.accountName ? `${calendar.name} (${calendar.accountName})` : calendar.name;
-                return `<option value="${escapeHtml(String(calendar.id))}" ${calendar.id === state.defaultCalendarId ? 'selected' : ''} ${writable ? '' : 'disabled'}>${escapeHtml(label)}${writable ? '' : ` · ${t('readOnly')}`}</option>`;
-            })
-            .join('');
-        if (state.defaultCalendarId && !calendars.some((calendar) => calendar.id === state.defaultCalendarId)) {
-            options += `<option value="${escapeHtml(state.defaultCalendarId)}" selected disabled>${t('unavailableCalendar')}</option>`;
+        const options = [{ value: '', label: this._t('renderer.calendar.integration.local') }];
+        for (const calendar of calendars) {
+            const writable = state.readGranted && state.writeGranted && calendar.canWrite;
+            const label = calendar.accountName ? `${calendar.name} (${calendar.accountName})` : calendar.name;
+            const readOnly = writable ? '' : ` · ${this._t('renderer.calendar.integration.readOnly')}`;
+            options.push({ value: String(calendar.id), label: label + readOnly, disabled: !writable });
+        }
+        if (state.defaultCalendarId && !options.some((option) => option.value === String(state.defaultCalendarId))) {
+            options.push({
+                value: String(state.defaultCalendarId),
+                label: this._t('renderer.calendar.integration.unavailableCalendar'),
+                disabled: true
+            });
         }
         container.innerHTML = `
             <span>${t('title')} <span class="cal-system-status">${t(status)}</span></span>
             ${!state.readGranted || !state.writeGranted ? `<button type="button" id="cal-system-authorize" ${disabled}>${t('authorize')}</button>` : ''}
             <label><input id="cal-system-enabled" type="checkbox" ${state.enabled ? 'checked' : ''} ${disabled}>${t('show')}</label>
-            <label>${t('destination')}<select id="cal-system-destination" ${disabled}>
-                <option value="" ${state.defaultCalendarId ? '' : 'selected'}>${t('local')}</option>${options}
-            </select></label>`;
+            <label>${t('destination')}${renderDropdownSelect({
+                id: 'cal-system-destination',
+                label: this._t('renderer.calendar.integration.destination'),
+                value: String(state.defaultCalendarId || ''),
+                options: options,
+                matchTriggerWidth: false,
+                style: 'width: auto; max-width: 240px',
+                disabled: this._integrationBusy
+            })}</label>`;
+        bindDropdownSelects(container);
         container.querySelector('#cal-system-authorize')?.addEventListener('click', () => {
             void this._changeCalendarIntegration('requestCalendarAccess');
         });
@@ -2245,12 +2256,10 @@ class CalendarEntryWidget extends HTMLElement {
         const startTimeStr = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
         const endTimeStr = `${String(dEnd.getHours()).padStart(2, '0')}:${String(dEnd.getMinutes()).padStart(2, '0')}`;
 
-        const typeOptions = EVENT_TYPES.map(
-            (t) =>
-                `<option value="${t.id}" ${event?.type === t.id ? 'selected' : ''}>${this._t(
-                    `renderer.calendar.eventType.${t.id}`
-                )}</option>`
-        ).join('');
+        const typeOptions = EVENT_TYPES.map((type) => ({
+            value: type.id,
+            label: this._t(`renderer.calendar.eventType.${type.id}`)
+        }));
 
         modal.innerHTML = `
         <div class="cal-modal-bg od-overlay fixed inset-0" id="cal-modal-bg">
@@ -2292,10 +2301,23 @@ class CalendarEntryWidget extends HTMLElement {
 
                         <div>
                             <label class="cal-label">${this._t('renderer.calendar.modal.labelType')}</label>
-                            <select id="cal-m-type" class="cal-select" ${systemTarget ? 'disabled' : ''}>
-                                <option value="" ${systemTarget ? 'selected' : ''}>${this._t(systemTarget ? 'renderer.calendar.integration.unclassified' : 'renderer.calendar.modal.placeholderType')}</option>
-                                ${systemTarget ? '' : typeOptions}
-                            </select>
+                            ${renderDropdownSelect({
+                                id: 'cal-m-type',
+                                label: this._t('renderer.calendar.modal.labelType'),
+                                value: systemTarget ? '' : (event?.type ?? ''),
+                                options: [
+                                    {
+                                        value: '',
+                                        label: this._t(
+                                            systemTarget
+                                                ? 'renderer.calendar.integration.unclassified'
+                                                : 'renderer.calendar.modal.placeholderType'
+                                        )
+                                    },
+                                    ...(systemTarget ? [] : typeOptions)
+                                ],
+                                disabled: Boolean(systemTarget)
+                            })}
                         </div>
 
                         <div>
@@ -2318,6 +2340,7 @@ class CalendarEntryWidget extends HTMLElement {
             </div>
         </div>`;
 
+        bindDropdownSelects(modal);
         const close = () => {
             modal.classList.add('hidden');
             modal.innerHTML = '';

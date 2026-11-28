@@ -24,6 +24,9 @@ import {
     executeSlashCommand,
     refreshPluginSlashCommands
 } from './slash-command.ts';
+import { bindModelPicker } from './model-picker.js';
+import { bindDropdownSelects, closeDropdownSelect, renderDropdownSelect, updateDropdownSelect } from './dropdown-select.js';
+import { renderDropdownPanel, renderDropdownSearch } from '../utils/dropdown-list.js';
 import { fixedLayerOrigin, visibleViewportRect } from '../utils/window-frame.js';
 import { notifySettingSaveFailed, notifySettingSideEffectFailures } from '../utils/setting-side-effect-notice.ts';
 import { clearTaskDraft, loadTaskDraft, saveTaskDraft } from '../utils/task-draft-storage.ts';
@@ -247,9 +250,6 @@ class AgentInput extends HTMLElement {
         this.availableSkills = [];
         this.skillPanelOpen = false;
         this.skillSearchQuery = '';
-        this.modelPanelOpen = false;
-        this.modePanelOpen = false;
-        this.nodePanelOpen = false;
         /** @type {{ nodeId: string, displayName?: string, platform?: string, workspace?: string, commands: string[], shells: string[], defaultShell?: string }[]} */
         this.availableNodes = [];
         this.selectedExecutionNodeId = '';
@@ -656,19 +656,17 @@ class AgentInput extends HTMLElement {
     }
 
     async setExecutionNode(nodeId, label = '') {
-        this.selectedExecutionNodeId = nodeId || '';
-        const node = this.availableNodes.find((item) => item.nodeId === this.selectedExecutionNodeId);
-        this.selectedExecutionNodeLabel = label || node?.displayName || node?.nodeId || '';
-        // 如果有 taskId（任务内），设置任务级执行节点
-        // 如果没有 taskId（新建任务界面），设置全局默认执行节点
+        const selectedId = nodeId || '';
+        const node = this.availableNodes.find((item) => item.nodeId === selectedId);
+        const selectedLabel = label || node?.displayName || node?.nodeId || '';
+        // 任务内更新该任务的节点，新建任务界面更新全局默认节点。
         if (this.taskId && window.nodeAPI?.setTaskExecutionNode) {
-            await window.nodeAPI.setTaskExecutionNode(this.taskId, this.selectedExecutionNodeId || null);
+            await window.nodeAPI.setTaskExecutionNode(this.taskId, selectedId || null);
         } else if (!this.taskId && window.nodeAPI?.setDefaultExecutionNode) {
-            await window.nodeAPI.setDefaultExecutionNode(
-                this.selectedExecutionNodeId || null,
-                this.selectedExecutionNodeLabel
-            );
+            await window.nodeAPI.setDefaultExecutionNode(selectedId || null, selectedLabel);
         }
+        this.selectedExecutionNodeId = selectedId;
+        this.selectedExecutionNodeLabel = selectedLabel;
         this._updateNodeButton();
     }
 
@@ -678,6 +676,7 @@ class AgentInput extends HTMLElement {
     setMode(modeId) {
         this.selectedModeId = modeId;
         this.updateModeIndicator();
+        this._updateModeButton();
         if (this.taskId && window.modeAPI?.setTaskMode) {
             window.modeAPI.setTaskMode(this.taskId, modeId).catch((err) => {
                 console.warn('Failed to set task mode:', err);
@@ -701,42 +700,55 @@ class AgentInput extends HTMLElement {
      * 当主进程程序化切换模式（如 ExitPlanMode）时调用。
      */
     _updateModeButton() {
-        const mode = this.availableModes.find((m) => m.id === this.selectedModeId);
-        if (!mode) return;
-        const modeBtnIcon = this.querySelector('#agent-input-mode-btn > span:first-child');
-        const modeBtnText = this.querySelector('#agent-input-mode-btn > span:last-child');
-        if (modeBtnIcon) modeBtnIcon.innerHTML = getModeIconTile(mode.id);
-        if (modeBtnText) modeBtnText.textContent = mode.name;
-    }
-
-    renderModeItem(mode) {
-        const isActive = mode.id === this.selectedModeId ? 'active' : '';
-        const checkMark =
-            mode.id === this.selectedModeId ? '<span class="ctx-item-check"><i class="fas fa-check"></i></span>' : '';
-        // Hide the ID annotation when the display name already matches the ID (e.g. English "Standard" vs id "standard")
-        const idAnnotation =
-            mode.name.toLowerCase() === mode.id.toLowerCase()
-                ? ''
-                : `<span class="ctx-item-id">(${escapeHtml(mode.id)})</span>`;
-        return `<button class="ctx-item-block mode-panel-item ${isActive}" data-mode-id="${escapeHtml(mode.id)}">
-            <span class="ctx-icon-xl">${getModeIconTile(mode.id)}</span>
-            <span class="ctx-block-body">
-                <span class="ctx-block-label">
-                    ${escapeHtml(mode.name)}
-                    ${idAnnotation}
-                </span>
-                <span class="ctx-block-desc">${escapeHtml(mode.description || '')}</span>
-            </span>
-            ${checkMark}
-        </button>`;
+        const trigger = this.querySelector('#agent-input-mode-btn');
+        if (trigger) updateDropdownSelect(trigger, this.selectedModeId);
     }
 
     _updateNodeButton() {
-        const nodeBtnText = this.querySelector('#agent-input-node-btn span');
-        if (nodeBtnText) {
-            nodeBtnText.textContent = this.selectedExecutionNodeLabel || 'Local';
-        }
-        this.renderNodeList();
+        const trigger = this.querySelector('#agent-input-node-btn');
+        if (trigger) updateDropdownSelect(trigger, this.selectedExecutionNodeId);
+    }
+
+    _renderToolbarSelect(kind) {
+        const mode = kind === 'mode';
+        const options = mode
+            ? this.availableModes.map(({ id, name, description }) => ({
+                  value: id,
+                  label: name.toLowerCase() === id.toLowerCase() ? name : `${name} (${id})`,
+                  displayLabel: name,
+                  description,
+                  leading: getModeIconTile(id)
+              }))
+            : [
+                  {
+                      value: '',
+                      label: this.t('renderer.agentInput.node.local'),
+                      description: this.t('renderer.agentInput.node.localDesc'),
+                      leading: '<i class="fas fa-laptop"></i>'
+                  },
+                  ...this.availableNodes.map((node) => ({
+                      value: node.nodeId,
+                      label: node.displayName || node.nodeId,
+                      description: [
+                          node.platform || this.t('renderer.agentInput.node.unknownPlatform'),
+                          (Array.isArray(node.shells) && node.shells.join(', ')) || this.t('renderer.agentInput.node.noShell'),
+                          node.workspace && `cwd: ${node.workspace}`
+                      ].filter(Boolean).join(' · '),
+                      leading: '<i class="fas fa-network-wired"></i>'
+                  }))
+              ];
+        const label = this.t(mode ? 'renderer.agentInput.mode.select' : 'renderer.agentInput.node.select');
+        return renderDropdownSelect({
+            id: `agent-input-${kind}-btn`,
+            value: mode ? this.selectedModeId : this.selectedExecutionNodeId,
+            label,
+            placeholder: mode ? label : this.selectedExecutionNodeLabel,
+            options,
+            triggerClass: 'agent-input-toolbar-control',
+            showLeading: true,
+            matchTriggerWidth: false,
+            minPanelWidth: mode ? 312 : 260
+        });
     }
 
     async loadSkills() {
@@ -885,6 +897,8 @@ class AgentInput extends HTMLElement {
     disconnectedCallback() {
         // 先退订事件订阅：后面的草稿冲刷（getCurrentText/_saveDraftNow）可能抛错，
         // 不能让异常把订阅句柄留在通道上（多实例共享 mode:taskModeChanged 等通道）
+        this._modelPicker?.destroy();
+        this._modelPicker = null;
         this._unsubSettingChanged?.();
         this._unsubTaskModeChanged?.();
         this._unsubExecutionNodesChanged?.();
@@ -1431,45 +1445,8 @@ class AgentInput extends HTMLElement {
                       .join('')
                 : '';
 
-        const modelItems = this.availableModels.map((m) => this.renderModelItem(m)).join('');
-
-        const modeItems = this.availableModes.map((m) => this.renderModeItem(m)).join('');
-
-        const nodeItems = [
-            `<button class="ctx-item-rich ${this.selectedExecutionNodeId ? '' : 'active'}" data-node-id="">
-                <span class="ctx-icon-lg"><i class="fas fa-laptop"></i></span>
-                <span class="ctx-rich-body">
-                    <span class="ctx-rich-label">Local</span>
-                    <span class="ctx-rich-desc">本机执行</span>
-                </span>
-                ${this.selectedExecutionNodeId ? '' : '<span class="ctx-item-check"><i class="fas fa-check"></i></span>'}
-            </button>`,
-            ...this.availableNodes.map((node) => {
-                const label = node.displayName || node.nodeId;
-                const isActive = node.nodeId === this.selectedExecutionNodeId ? 'active' : '';
-                const checkMark =
-                    node.nodeId === this.selectedExecutionNodeId
-                        ? '<span class="ctx-item-check"><i class="fas fa-check"></i></span>'
-                        : '';
-                const shells =
-                    Array.isArray(node.shells) && node.shells.length > 0 ? node.shells.join(', ') : '无 shell 声明';
-                const workspace = typeof node.workspace === 'string' && node.workspace ? `cwd: ${node.workspace}` : '';
-                const desc = [node.platform || '未知平台', shells, workspace].filter(Boolean).join(' · ');
-                return `<button class="ctx-item-rich ${isActive}" data-node-id="${escapeHtml(node.nodeId)}" data-node-label="${escapeHtml(label)}">
-                    <span class="ctx-icon-lg"><i class="fas fa-network-wired" style="color:#10b981"></i></span>
-                    <span class="ctx-rich-body">
-                        <span class="ctx-rich-label">${escapeHtml(label)}</span>
-                        <span class="ctx-rich-desc">${escapeHtml(desc)}</span>
-                    </span>
-                    ${checkMark}
-                </button>`;
-            })
-        ].join('');
 
         const currentModelButtonHTML = this._renderModelButtonContent();
-        const currentMode = this.availableModes.find((m) => m.id === this.selectedModeId);
-        const currentModeLabel = currentMode ? `${currentMode.name}` : '模式';
-        const currentNodeLabel = this.selectedExecutionNodeLabel || 'Local';
         const inputPlaceholder = this.getInputPlaceholder();
         const inputPlaceholderHTML = this.buildPlaceholderHTML();
         const submitTitle = this.getSubmitTitle();
@@ -1506,6 +1483,8 @@ class AgentInput extends HTMLElement {
                             <span>${escapeHtml(this._t('goal.renderer.create'))}</span>
                         </button>`;
 
+        this._modelPicker?.destroy();
+        this._modelPicker = null;
         this.innerHTML = `
         <div id="agent-input-container" class="w-full p-1 rounded-[24px] bg-white/40 border border-gray-300/60 shadow-[0_8px_30px_-12px_rgba(0,0,0,0.07)]">
             <div class="bg-white rounded-[18px] shadow-sm border border-gray-100/40 overflow-hidden">
@@ -1538,19 +1517,9 @@ class AgentInput extends HTMLElement {
                             this.availableModels.length > 0
                                 ? `
                         <div class="agent-input-toolbar-item" data-toolbar-priority="1">
-                            <button id="agent-input-model-btn" class="agent-input-toolbar-control">
+                            <button id="agent-input-model-btn" class="od-dropdown-trigger agent-input-toolbar-control">
                                 ${currentModelButtonHTML}
                             </button>
-                            <div id="agent-input-model-panel" class="ctx-menu ctx-menu-hidden">
-                                <div class="ctx-search">
-                                    <i class="fas fa-search"></i>
-                                    <input id="agent-input-model-search" type="text" placeholder="搜索模型" />
-                                </div>
-                                <div id="agent-input-model-list" class="ctx-menu-list">${modelItems}</div>
-                            </div>
-                            <div id="agent-input-effort-submenu" class="ctx-menu ctx-menu-hidden">
-                                <div id="agent-input-effort-submenu-list" class="ctx-menu-list"></div>
-                            </div>
                         </div>
                         `
                                 : ''
@@ -1559,13 +1528,7 @@ class AgentInput extends HTMLElement {
                             this.availableModes.length > 1
                                 ? `
                         <div class="agent-input-toolbar-item" data-toolbar-priority="2">
-                            <button id="agent-input-mode-btn" class="agent-input-toolbar-control">
-                                <span>${getModeIconTile(this.selectedModeId)}</span>
-                                <span>${escapeHtml(currentModeLabel)}</span>
-                            </button>
-                            <div id="agent-input-mode-panel" class="ctx-menu ctx-menu-hidden">
-                                <div id="agent-input-mode-list" class="ctx-menu-list">${modeItems}</div>
-                            </div>
+                            ${this._renderToolbarSelect('mode')}
                         </div>
                         `
                                 : ''
@@ -1574,35 +1537,33 @@ class AgentInput extends HTMLElement {
                             this.availableNodes.length > 0
                                 ? `
                         <div class="agent-input-toolbar-item" data-toolbar-priority="3">
-                            <button id="agent-input-node-btn" class="agent-input-toolbar-control">
-                                <i class="fas fa-network-wired"></i>
-                                <span>${escapeHtml(currentNodeLabel)}</span>
-                            </button>
-                            <div id="agent-input-node-panel" class="ctx-menu ctx-menu-hidden">
-                                <div id="agent-input-node-list" class="ctx-menu-list">${nodeItems}</div>
-                            </div>
+                            ${this._renderToolbarSelect('node')}
                         </div>
                         `
                                 : ''
                         }
                         <div class="agent-input-toolbar-item" data-toolbar-priority="4">
-                            <button id="agent-input-skill-btn" class="agent-input-toolbar-control">
+                            <button id="agent-input-skill-btn" class="od-dropdown-trigger agent-input-toolbar-control">
                                 ${SKILL_ICON_SVG}
                                 <span>${this.t('renderer.agentInput.skillLabel')}</span>
                             </button>
-                            <div id="agent-input-skill-panel" class="ctx-menu ctx-menu-hidden">
-                                <div class="ctx-search">
-                                    <i class="fas fa-search"></i>
-                                    <input id="agent-input-skill-search" type="text" placeholder="${this.t('renderer.agentInput.skill.searchPlaceholder')}" />
-                                </div>
-                                <div id="agent-input-skill-list" class="ctx-menu-list"></div>
-                                <div class="ctx-menu-footer">
+                            ${renderDropdownPanel({
+                                id: 'agent-input-skill-panel',
+                                className: 'ctx-menu ctx-menu-hidden',
+                                hidden: false,
+                                scrollable: false,
+                                header: renderDropdownSearch({
+                                    id: 'agent-input-skill-search',
+                                    label: this.t('renderer.agentInput.skill.searchPlaceholder')
+                                }),
+                                content: '<div id="agent-input-skill-list" class="ctx-menu-list"></div>',
+                                footer: `<div class="ctx-menu-footer">
                                     <button id="agent-input-skill-install-btn" class="ctx-install-btn">
                                         <i class="fas fa-plus"></i>
-                                        <span>${this.t('renderer.agentInput.skill.install')}</span>
+                                        <span>${escapeHtml(this.t('renderer.agentInput.skill.install'))}</span>
                                     </button>
-                                </div>
-                            </div>
+                                </div>`
+                            })}
                         </div>
                         ${searchButton}
                         ${goalButton}
@@ -1803,347 +1764,56 @@ class AgentInput extends HTMLElement {
      * 关闭所有弹出面板
      */
     closeAllPanels() {
-        this.closeModelPanel(true);
-        this.closeModePanel(true);
-        this.closeNodePanel(true);
+        this.closeModelPanel();
+        closeDropdownSelect(this.querySelector('#agent-input-mode-btn'));
+        closeDropdownSelect(this.querySelector('#agent-input-node-btn'));
         this.toggleSkillPanel(true);
         this.closeAutocompletePanel();
     }
 
-    toggleModelPanel(forceClose = false) {
-        const panel = this.querySelector('#agent-input-model-panel');
-        if (!panel) return;
-        if (forceClose || panel.classList.contains('ctx-menu-visible')) {
-            this.closeModelPanel(true);
-        } else {
-            this.closeAllPanels();
-            panel.classList.remove('ctx-menu-hidden');
-            panel.classList.add('ctx-menu-visible');
-            this.modelPanelOpen = true;
-            this.renderModelList();
-            const btn = this.querySelector('#agent-input-model-btn');
-            // 面板宽度自适应内容（max-content + max-width），防溢出计算用实测宽度
-            if (btn) this.positionPanel(btn, panel, panel.offsetWidth);
-            const searchInput = this.querySelector('#agent-input-model-search');
-            if (searchInput) {
-                searchInput.value = '';
-                searchInput.focus();
-            }
-        }
+    closeModelPanel() {
+        this._modelPicker?.close();
     }
 
-    closeModelPanel(_force = false) {
-        const panel = this.querySelector('#agent-input-model-panel');
-        if (!panel) return;
-        panel.classList.remove('ctx-menu-visible');
-        panel.classList.add('ctx-menu-hidden');
-        this.modelPanelOpen = false;
-        this.hideEffortSubmenu();
-    }
-
-    toggleModePanel(forceClose = false) {
-        const panel = this.querySelector('#agent-input-mode-panel');
-        if (!panel) return;
-        if (forceClose || panel.classList.contains('ctx-menu-visible')) {
-            this.closeModePanel(true);
-        } else {
-            this.closeAllPanels();
-            this.renderModeList();
-            panel.classList.remove('ctx-menu-hidden');
-            panel.classList.add('ctx-menu-visible');
-            this.modePanelOpen = true;
-            const btn = this.querySelector('#agent-input-mode-btn');
-            // 模式面板不限制高度，让所有可选模式直接暴露（无需滚动）
-            if (btn) this.positionPanel(btn, panel, 312, 9999);
-        }
-    }
-
-    closeModePanel(_force = false) {
-        const panel = this.querySelector('#agent-input-mode-panel');
-        if (!panel) return;
-        panel.classList.remove('ctx-menu-visible');
-        panel.classList.add('ctx-menu-hidden');
-        this.modePanelOpen = false;
-    }
-
-    toggleNodePanel(forceClose = false) {
-        const panel = this.querySelector('#agent-input-node-panel');
-        if (!panel) return;
-        if (forceClose || panel.classList.contains('ctx-menu-visible')) {
-            this.closeNodePanel(true);
-        } else {
-            this.closeAllPanels();
-            this.renderNodeList();
-            panel.classList.remove('ctx-menu-hidden');
-            panel.classList.add('ctx-menu-visible');
-            this.nodePanelOpen = true;
-            const btn = this.querySelector('#agent-input-node-btn');
-            if (btn) this.positionPanel(btn, panel, 260, 320);
-        }
-    }
-
-    closeNodePanel(_force = false) {
-        const panel = this.querySelector('#agent-input-node-panel');
-        if (!panel) return;
-        panel.classList.remove('ctx-menu-visible');
-        panel.classList.add('ctx-menu-hidden');
-        this.nodePanelOpen = false;
-    }
-
-    renderNodeList() {
-        const listEl = this.querySelector('#agent-input-node-list');
-        if (!listEl) return;
-        const items = [
-            `<button class="ctx-item-rich ${this.selectedExecutionNodeId ? '' : 'active'}" data-node-id="">
-                <span class="ctx-icon-lg"><i class="fas fa-laptop"></i></span>
-                <span class="ctx-rich-body">
-                    <span class="ctx-rich-label">Local</span>
-                    <span class="ctx-rich-desc">本机执行</span>
-                </span>
-                ${this.selectedExecutionNodeId ? '' : '<span class="ctx-item-check"><i class="fas fa-check"></i></span>'}
-            </button>`,
-            ...this.availableNodes.map((node) => {
-                const label = node.displayName || node.nodeId;
-                const isActive = node.nodeId === this.selectedExecutionNodeId ? 'active' : '';
-                const checkMark =
-                    node.nodeId === this.selectedExecutionNodeId
-                        ? '<span class="ctx-item-check"><i class="fas fa-check"></i></span>'
-                        : '';
-                const shells =
-                    Array.isArray(node.shells) && node.shells.length > 0 ? node.shells.join(', ') : '无 shell 声明';
-                const workspace = typeof node.workspace === 'string' && node.workspace ? `cwd: ${node.workspace}` : '';
-                const desc = [node.platform || '未知平台', shells, workspace].filter(Boolean).join(' · ');
-                return `<button class="ctx-item-rich ${isActive}" data-node-id="${escapeHtml(node.nodeId)}" data-node-label="${escapeHtml(label)}">
-                    <span class="ctx-icon-lg"><i class="fas fa-network-wired" style="color:#10b981"></i></span>
-                    <span class="ctx-rich-body">
-                        <span class="ctx-rich-label">${escapeHtml(label)}</span>
-                        <span class="ctx-rich-desc">${escapeHtml(desc)}</span>
-                    </span>
-                    ${checkMark}
-                </button>`;
-            })
-        ];
-        listEl.innerHTML = items.join('');
-        this.bindNodeItemEvents();
-    }
-
-    renderModeList() {
-        const listEl = this.querySelector('#agent-input-mode-list');
-        if (!listEl) return;
-        listEl.innerHTML = this.availableModes.map((m) => this.renderModeItem(m)).join('');
-        this.bindModeItemEvents();
-    }
-
-    /**
-     * 渲染模型面板中的单个模型项。
-     * 首次渲染与搜索过滤后的重渲染共用这一份逻辑，避免两条路径的
-     * 图标、视觉标签与转义处理出现分歧。
-     */
-    renderModelItem(m) {
-        const isActive = m.alias === this.selectedModel ? 'active' : '';
-        const checkMark =
-            m.alias === this.selectedModel ? '<span class="ctx-item-check"><i class="fas fa-check"></i></span>' : '';
-        const hasVision = this.visionMap[m.alias] === true;
-        const visionTagHTML = hasVision
-            ? `<span class="ctx-badge blue">${this.t('renderer.agentInput.model.visionTag')}</span>`
-            : '';
-        return `<button class="ctx-item model-panel-item ${isActive}" data-model-alias="${escapeHtml(m.alias)}">
-            ${getModelIconTile(hasVision)}
-            <span class="ctx-label">${escapeHtml(m.alias)}${visionTagHTML}</span>
-            ${checkMark}
-            <span class="ctx-arrow"><i class="fas fa-chevron-right"></i></span>
-        </button>`;
-    }
-
-    renderModelList(filter = '') {
-        const listEl = this.querySelector('#agent-input-model-list');
-        if (!listEl) return;
-        const lowerFilter = filter.toLowerCase();
-        const filtered = lowerFilter
-            ? this.availableModels.filter((m) => m.alias.toLowerCase().includes(lowerFilter))
-            : this.availableModels;
-
-        if (filtered.length === 0) {
-            listEl.innerHTML = '<div class="ctx-empty">未找到匹配的模型</div>';
-        } else {
-            listEl.innerHTML = filtered.map((m) => this.renderModelItem(m)).join('');
-        }
-        this.bindModelItemEvents();
-    }
-
-    bindModelItemEvents() {
-        const modelItems = this.querySelectorAll('#agent-input-model-list .ctx-item');
-        modelItems.forEach((item) => {
-            item.addEventListener('mouseenter', () => {
-                const alias = item.dataset.modelAlias;
-                if (!alias) return;
-                // 清除其他模型项的 hovered 状态，给当前项加上
-                this.querySelectorAll('#agent-input-model-list .ctx-item.hovered').forEach((el) => {
-                    el.classList.remove('hovered');
-                });
-                item.classList.add('hovered');
-                this.showEffortSubmenu(alias, item);
-            });
-            item.addEventListener('click', (e) => {
-                e.stopPropagation();
-            });
-        });
-    }
-
-    /**
-     * 在模型项右侧弹出 reasoning effort 子菜单
-     */
-    showEffortSubmenu(modelAlias, triggerItem) {
-        const submenu = this.querySelector('#agent-input-effort-submenu');
-        const submenuList = this.querySelector('#agent-input-effort-submenu-list');
-        if (!submenu || !submenuList) return;
-
-        // 记录当前 hover 的模型别名，供子菜单交互时使用
-        this._hoveredModelAlias = modelAlias;
-
-        // 生成子菜单内容：按该模型支持的档位过滤；若当前选中值不在支持列表中
-        // （如旧配置残留），仍插入展示以保留激活态
-        const supportedValues = this.getSupportedEffortValues(modelAlias);
-        const effortOptions = REASONING_EFFORT_OPTIONS.filter((o) => supportedValues.includes(o.value));
-        if (
-            modelAlias === this.selectedModel &&
-            this.selectedReasoningEffort &&
-            !supportedValues.includes(this.selectedReasoningEffort)
-        ) {
-            const activeOption = REASONING_EFFORT_OPTIONS.find((o) => o.value === this.selectedReasoningEffort);
-            if (activeOption) effortOptions.splice(1, 0, activeOption);
-        }
-        submenuList.innerHTML = effortOptions
-            .map((o) => {
-                const isActive =
-                    modelAlias === this.selectedModel && o.value === this.selectedReasoningEffort ? 'active' : '';
-                const checkMark = isActive ? '<span class="ctx-item-check"><i class="fas fa-check"></i></span>' : '';
-                const effortIcon = getEffortIconSVG(o.value);
-                return `<button class="ctx-item ${isActive}" data-model-alias="${escapeHtml(modelAlias)}" data-effort-value="${escapeHtml(o.value)}">
-                ${effortIcon}
-                <span class="ctx-label">${escapeHtml(o.label)}</span>
-                ${checkMark}
-            </button>`;
-            })
-            .join('');
-
-        // 定位：对齐到当前模型项的右侧，并确保不溢出窗口
-        const modelPanel = this.querySelector('#agent-input-model-panel');
-        if (modelPanel && triggerItem) {
-            // 子菜单挂在 #app-root 子树内，fixed 坐标原点是内容区而非视口（见 window-frame.ts）
-            const view = visibleViewportRect();
-            const origin = fixedLayerOrigin(submenu);
-            const panelRect = modelPanel.getBoundingClientRect();
-            const itemRect = triggerItem.getBoundingClientRect();
-            let top = itemRect.top;
-            let left = panelRect.right + 4;
-            const submenuHeight = Math.min(280, submenu.scrollHeight || 200);
-            if (top + submenuHeight > view.bottom - 8) {
-                top = Math.max(view.top + 8, view.bottom - submenuHeight - 8);
-            }
-            if (left + 180 > view.right - 8) {
-                left = panelRect.left - 180 - 4;
-            }
-            submenu.style.top = top - origin.y + 'px';
-            submenu.style.left = Math.max(view.left + 8, left) - origin.x + 'px';
-        }
-
-        // 重播弹出动画：先移除再添加 visible 类
-        submenu.classList.remove('ctx-menu-visible');
-        submenu.classList.add('ctx-menu-hidden');
-        // 强制 reflow 以重启动画
-        void submenu.offsetWidth;
-        submenu.classList.remove('ctx-menu-hidden');
-        submenu.classList.add('ctx-menu-visible');
-
-        // 绑定子菜单项事件
-        this.bindEffortSubmenuEvents();
-    }
-
-    hideEffortSubmenu() {
-        const submenu = this.querySelector('#agent-input-effort-submenu');
-        if (!submenu) return;
-        submenu.classList.remove('ctx-menu-visible');
-        submenu.classList.add('ctx-menu-hidden');
-        // 清除模型项的 hovered 状态
-        this.querySelectorAll('#agent-input-model-list .ctx-item.hovered').forEach((el) => {
-            el.classList.remove('hovered');
-        });
-        this._hoveredModelAlias = null;
-    }
-
-    bindEffortSubmenuEvents() {
-        const items = this.querySelectorAll('#agent-input-effort-submenu-list .ctx-item');
-        items.forEach((item) => {
-            item.addEventListener('click', async (e) => {
-                e.stopPropagation();
-                const alias = item.dataset.modelAlias;
-                const effortValue = item.dataset.effortValue;
-                if (!alias || effortValue === undefined) return;
-                this.selectedModel = alias;
-                // setReasoningEffort 会一并刷新按钮的模型名、视觉图标与推理图标；
-                // 该刷新必须发生在写设置的 await 之前，否则按钮会滞后一拍才更新
-                this.setReasoningEffort(effortValue);
-                this.closeModelPanel();
-                this.hideEffortSubmenu();
-                // 如果之前因为模型未选择而禁用，现在启用了输入
+    _bindModelPicker(trigger) {
+        this._modelPicker = bindModelPicker({
+            id: 'agent-input-model',
+            mount: trigger.parentElement,
+            trigger,
+            getModels: () =>
+                this.availableModels.map((model) => {
+                    const efforts = this.getSupportedEffortValues(model.alias);
+                    const current = this.selectedReasoningEffort;
+                    return {
+                        value: model.alias,
+                        label: model.alias,
+                        modelName: model.model_name,
+                        providerName: model.provider_name,
+                        vision: this.visionMap[model.alias] === true,
+                        // 已保存的档位即使不再受支持，也保留在当前模型的菜单里。
+                        efforts: REASONING_EFFORT_OPTIONS.filter(
+                            ({ value }) => efforts.includes(value) || (model.alias === this.selectedModel && value === current)
+                        ).map(({ value }) => value)
+                    };
+                }),
+            getValue: () => ({ model: this.selectedModel, effort: this.selectedReasoningEffort }),
+            t: (key) => this.t(key),
+            onOpen: () => this.closeAllPanels(),
+            focusAfterEscape: () => this.focus(),
+            onChange: async ({ model, effort }) => {
+                this.selectedModel = model;
+                // 写入设置前同步更新按钮，避免选择后按钮滞后一拍。
+                this.setReasoningEffort(effort);
                 if (this.isModelNotSelected) {
                     this.isModelNotSelected = false;
                     this.updateInputState();
                 }
-                if (!this.taskId) {
-                    await updateSettingForModelChange(alias, effortValue);
-                }
-                this.dispatchEvent(
-                    new CustomEvent('model-changed', {
-                        detail: { model: alias, reasoningEffort: effortValue },
-                        bubbles: true
-                    })
-                );
-            });
-        });
-    }
-
-    bindModeItemEvents() {
-        const items = this.querySelectorAll('#agent-input-mode-list .ctx-item-block');
-        items.forEach((item) => {
-            item.addEventListener('click', (e) => {
-                e.stopPropagation();
-                const modeId = item.dataset.modeId;
-                if (!modeId) return;
-                this.setMode(modeId);
-                this.closeModePanel();
-                const modeBtnIcon = this.querySelector('#agent-input-mode-btn > span:first-child');
-                const modeBtnText = this.querySelector('#agent-input-mode-btn > span:last-child');
-                const mode = this.availableModes.find((m) => m.id === modeId);
-                if (mode) {
-                    if (modeBtnIcon) modeBtnIcon.innerHTML = getModeIconTile(mode.id);
-                    if (modeBtnText) modeBtnText.textContent = mode.name;
-                }
-            });
-        });
-    }
-
-    bindNodeItemEvents() {
-        const items = this.querySelectorAll('#agent-input-node-list .ctx-item-rich');
-        items.forEach((item) => {
-            item.addEventListener('click', async (e) => {
-                e.stopPropagation();
-                const nodeId = item.dataset.nodeId || '';
-                const label = item.dataset.nodeLabel || '';
-                try {
-                    await this.setExecutionNode(nodeId, label);
-                    this.closeNodePanel();
-                    this.dispatchEvent(
-                        new CustomEvent('execution-node-changed', {
-                            detail: { nodeId: this.selectedExecutionNodeId || null },
-                            bubbles: true
-                        })
-                    );
-                } catch (err) {
-                    console.warn('Failed to set execution node:', err);
-                }
-            });
+                if (!this.taskId) await updateSettingForModelChange(model, effort);
+                this.dispatchEvent(new CustomEvent('model-changed', {
+                    detail: { model, reasoningEffort: effort },
+                    bubbles: true
+                }));
+            }
         });
     }
 
@@ -2156,9 +1826,9 @@ class AgentInput extends HTMLElement {
             this.skillPanelOpen = false;
             this._hideSkillPreviewCard();
         } else {
-            this.closeModelPanel(true);
-            this.closeModePanel(true);
-            this.closeNodePanel(true);
+            this.closeModelPanel();
+            closeDropdownSelect(this.querySelector('#agent-input-mode-btn'));
+            closeDropdownSelect(this.querySelector('#agent-input-node-btn'));
             this.loadSkills().then(() => {
                 this.renderSkillList();
                 panel.classList.remove('ctx-menu-hidden');
@@ -2947,48 +2617,34 @@ class AgentInput extends HTMLElement {
 
         // 模型选择面板
         const modelBtn = this.querySelector('#agent-input-model-btn');
-        const modelSearch = this.querySelector('#agent-input-model-search');
+        if (modelBtn) this._bindModelPicker(modelBtn);
 
-        if (modelBtn) {
-            modelBtn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                this.toggleModelPanel();
+        bindDropdownSelects(this);
+        const mode = this.querySelector('#agent-input-mode-btn');
+        const node = this.querySelector('#agent-input-node-btn');
+        for (const trigger of [mode, node]) {
+            trigger?.addEventListener('dropdown-open', () => {
+                this.closeModelPanel();
+                closeDropdownSelect(trigger === mode ? node : mode);
+                this.toggleSkillPanel(true);
+                this.closeAutocompletePanel();
             });
         }
-        if (modelSearch) {
-            modelSearch.addEventListener('input', (e) => {
-                this.renderModelList(e.target.value);
-            });
-            modelSearch.addEventListener('keydown', (e) => {
-                if (e.key === 'Escape') {
-                    this.toggleModelPanel(true);
-                    textarea.focus();
-                }
-                e.stopPropagation();
-            });
-            modelSearch.addEventListener('click', (e) => e.stopPropagation());
-        }
-        this.bindModelItemEvents();
-
-        // 模式选择面板
-        const modeBtn = this.querySelector('#agent-input-mode-btn');
-        if (modeBtn) {
-            modeBtn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                this.toggleModePanel();
-            });
-        }
-        this.bindModeItemEvents();
-
-        // Node 执行环境选择面板
-        const nodeBtn = this.querySelector('#agent-input-node-btn');
-        if (nodeBtn) {
-            nodeBtn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                this.toggleNodePanel();
-            });
-        }
-        this.bindNodeItemEvents();
+        mode?.addEventListener('change', () => this.setMode(mode.value));
+        node?.addEventListener('change', async () => {
+            updateDropdownSelect(node, node.value, undefined, true);
+            try {
+                await this.setExecutionNode(node.value);
+                this.dispatchEvent(new CustomEvent('execution-node-changed', {
+                    detail: { nodeId: this.selectedExecutionNodeId || null },
+                    bubbles: true
+                }));
+            } catch (err) {
+                console.warn('Failed to set execution node:', err);
+            } finally {
+                updateDropdownSelect(node, this.selectedExecutionNodeId, undefined, false);
+            }
+        });
 
         // 技能选择面板
         const skillBtn = this.querySelector('#agent-input-skill-btn');
@@ -3051,33 +2707,6 @@ class AgentInput extends HTMLElement {
         if (!this._docClickBound) {
             this._docClickBound = true;
             document.addEventListener('click', (e) => {
-                // 关闭模型面板
-                if (this.modelPanelOpen) {
-                    const panel = this.querySelector('#agent-input-model-panel');
-                    const submenu = this.querySelector('#agent-input-effort-submenu');
-                    const btn = this.querySelector('#agent-input-model-btn');
-                    const clickedPanel = panel && panel.contains(e.target);
-                    const clickedSubmenu = submenu && submenu.contains(e.target);
-                    if (!clickedPanel && !clickedSubmenu && e.target !== btn && !btn?.contains(e.target)) {
-                        this.closeModelPanel();
-                    }
-                }
-                // 关闭模式面板
-                if (this.modePanelOpen) {
-                    const panel = this.querySelector('#agent-input-mode-panel');
-                    const btn = this.querySelector('#agent-input-mode-btn');
-                    if (panel && !panel.contains(e.target) && e.target !== btn && !btn?.contains(e.target)) {
-                        this.closeModePanel();
-                    }
-                }
-                // 关闭 node 面板
-                if (this.nodePanelOpen) {
-                    const panel = this.querySelector('#agent-input-node-panel');
-                    const btn = this.querySelector('#agent-input-node-btn');
-                    if (panel && !panel.contains(e.target) && e.target !== btn && !btn?.contains(e.target)) {
-                        this.closeNodePanel();
-                    }
-                }
                 // 关闭技能面板（预览卡挂在 body 上，点击它不算面板外点击）
                 if (this.skillPanelOpen) {
                     const panel = this.querySelector('#agent-input-skill-panel');

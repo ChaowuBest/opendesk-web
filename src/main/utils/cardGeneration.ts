@@ -83,5 +83,6 @@ ${currentHtml}
 2. 根容器必须使用 width: 100%; height: 100%; overflow: hidden; box-sizing: border-box;
 3. 所有布局必须适配上述卡片尺寸，避免固定大宽高、页面滚动条、内容溢出和文字遮挡;
 4. 卡片外框由宿主提供（圆角容器 + 边框 + 阴影，内容会被裁剪为圆角）。根容器禁止自带边框、外阴影和圆角，背景保持透明，让宿主容器作为唯一的卡片外观；边框、阴影、圆角只允许出现在卡片内部的元素上。
-5. 根据 /generate-html-card 技能来生成卡片内容, 但不要生成卡片外框`;
+5. 根据 /generate-html-card 技能来生成卡片内容, 但不要生成卡片外框；
+6. 下拉选择使用技能中的共享 Select 示例，提供 data-od-select-mount 容器并调用宿主注入的 OpenDeskSelect。`;
 }

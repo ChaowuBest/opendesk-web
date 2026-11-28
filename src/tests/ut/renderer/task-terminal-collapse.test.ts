@@ -1,3 +1,4 @@
+import { choose } from './helpers/model-form.js';
 import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
 
@@ -155,13 +156,6 @@ describe('task-terminal-panel 收起/展开（默认收起，展开才建联）'
         doc.body.appendChild(container);
         // host 几何可见：证明建联拦截靠 collapsed 门禁而非几何不可见
         panel.querySelector('[data-task-terminal-host]').getBoundingClientRect = rect(300, 300 + hostHeight);
-        // linkedom 的 <select>.value 是 getter-only（真实浏览器可写）：
-        // 补成可写数据属性，避免 loadProfiles 在填充 profile 时被环境限制打断。
-        Object.defineProperty(panel.querySelector('[data-task-terminal-profile]'), 'value', {
-            value: '',
-            writable: true,
-            configurable: true
-        });
         return panel;
     }
 
@@ -245,8 +239,7 @@ describe('task-terminal-panel 收起/展开（默认收起，展开才建联）'
         const panel = createPanel(300);
         await flushMicrotasks();
         const select = panel.querySelector('[data-task-terminal-profile]');
-        select.value = 'bash:git-bash';
-        select.dispatchEvent(new win.Event('change', { bubbles: true }));
+        choose(select, 'bash:git-bash');
         await flushMicrotasks();
         expect(createCalls).toBe(0);
         clickToggle(panel);
@@ -264,8 +257,7 @@ describe('task-terminal-panel 收起/展开（默认收起，展开才建联）'
         clickToggle(panel);
         await flushMicrotasks();
         const select = panel.querySelector('[data-task-terminal-profile]');
-        select.value = 'bash:git-bash';
-        select.dispatchEvent(new win.Event('change', { bubbles: true }));
+        choose(select, 'bash:git-bash');
         await flushMicrotasks();
         // 收起态门禁：不建联也不杀当前会话（收起期间保活优先）
         expect(createCalls).toBe(1);
@@ -286,10 +278,8 @@ describe('task-terminal-panel 收起/展开（默认收起，展开才建联）'
         clickToggle(panel);
         await flushMicrotasks();
         const select = panel.querySelector('[data-task-terminal-profile]');
-        select.value = 'bash:git-bash';
-        select.dispatchEvent(new win.Event('change', { bubbles: true }));
-        select.value = 'powershell:pwsh';
-        select.dispatchEvent(new win.Event('change', { bubbles: true }));
+        choose(select, 'bash:git-bash');
+        choose(select, 'powershell:pwsh');
         await flushMicrotasks();
         clickToggle(panel);
         await flushMicrotasks();

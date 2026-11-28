@@ -2,6 +2,8 @@ import { generateAnalyzeExportPage } from '../../../main/applications/skillmgr/a
 import { CHEVRON_DOWN_SVG, CHEVRON_RIGHT_SVG, CHEVRON_UP_SVG } from '../../../common/ui-icons.js';
 import { parseHTML } from 'linkedom';
 import { createContext, runInContext } from 'node:vm';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 // Unicode 几何箭头（▶ ▸ ▾ 等）跨平台字体渲染差异大，部分环境会被渲染为彩色 emoji，
 // GUI 图标统一使用内联 SVG chevron，页面中不允许再出现此类字符
@@ -9,6 +11,11 @@ const UNICODE_GEOMETRIC_ARROWS = /[▶▸▾▿▲△◀◁]/;
 
 describe('generateAnalyzeExportPage', () => {
     const page = generateAnalyzeExportPage();
+
+    test('the generated standalone Select assets match the desktop implementation', () => {
+        const script = fileURLToPath(new URL('../../../../scripts/build-standalone-dropdown.mjs', import.meta.url));
+        expect(() => execFileSync(process.execPath, [script, '--check'])).not.toThrow();
+    });
 
     test('does not contain unicode geometric arrows', () => {
         expect(page).not.toMatch(UNICODE_GEOMETRIC_ARROWS);
@@ -46,6 +53,30 @@ describe('generateAnalyzeExportPage', () => {
         runInContext('showTestCasesModal("demo")', context);
         expect(document.querySelector('#modalBody strong').textContent).toBe('Prompt');
         expect(document.querySelector('#modalBody em').textContent).toBe('Result');
+    });
+
+    test('changes page size with the shared Select and resets to the first page while offline', () => {
+        const html = generateAnalyzeExportPage(
+            Array.from({ length: 35 }, (_, index) => ({
+                skill: { id: String(index), name: `Offline skill ${index + 1}`, description: '' }
+            }))
+        );
+        const { document, window } = parseHTML(html);
+        const context = createContext({ document, window });
+        for (const script of document.querySelectorAll('script')) runInContext(script.textContent, context);
+
+        expect(document.querySelectorAll('.analyze-row')).toHaveLength(10);
+        document.querySelector<HTMLButtonElement>('#nextPageBtn')!.click();
+        expect(document.querySelector('.analyze-row-name')?.textContent).toBe('Offline skill 11');
+        const trigger = document.querySelector<HTMLButtonElement>('#pageSizeSelect')!;
+        trigger.click();
+        const panel = document.getElementById('pageSizeSelect-options')!;
+        expect(panel.hidden).toBe(false);
+        trigger.dispatchEvent(Object.assign(new window.Event('keydown'), { key: 'ArrowDown' }));
+        trigger.dispatchEvent(Object.assign(new window.Event('keydown'), { key: 'Enter' }));
+        expect(document.querySelectorAll('.analyze-row')).toHaveLength(20);
+        expect(document.querySelector('.analyze-row-name')?.textContent).toBe('Offline skill 1');
+        expect(document.querySelector('#pageSizeSelect')?.getAttribute('value')).toBe('20');
     });
 
     test('embedded report data cannot close its script and private report paths stay omitted', () => {

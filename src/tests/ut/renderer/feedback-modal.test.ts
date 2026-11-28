@@ -1,3 +1,5 @@
+import { renderDropdownSelect } from '../../../renderer/components/dropdown-select.js';
+import { choose, dropdownOptions } from './helpers/model-form.js';
 import { describe, expect, it, beforeAll, beforeEach } from '@jest/globals';
 import { parseHTML } from 'linkedom';
 
@@ -527,14 +529,14 @@ describe('反馈弹窗高度过渡', () => {
         const overlay = createFeedbackModalOverlay(t, { detectDark: () => false });
         const style = overlay.querySelector('style')!.textContent!;
 
-        const selectRule = style.match(/\.od-feedback-task-select\s*\{[^}]*\}/)![0];
+        const selectRule = style.match(/\.od-feedback-task-picker \.od-dropdown\s*\{[^}]*\}/)![0];
         expect(selectRule).toContain('flex: 1');
     });
 });
 
 describe('任务下拉选项', () => {
     it('当前任务排首位并标注「(当前任务)」，且默认选中', () => {
-        const html = buildTaskSelectOptions(
+        const choices = buildTaskSelectOptions(
             [
                 { taskId: 'a', name: '任务 A' },
                 { taskId: 'b', name: '任务 B' },
@@ -544,17 +546,17 @@ describe('任务下拉选项', () => {
             t
         );
 
-        const { document } = parseHTML(`<select>${html}</select>`);
-        const options = [...document.querySelectorAll('option')];
+        const { document } = parseHTML(renderDropdownSelect({ id: 'test-option', value: choices[0].value, options: choices }));
+        const options = [...document.querySelectorAll('[role="option"]')];
         expect(options[0].getAttribute('value')).toBe('b');
-        expect(options[0].hasAttribute('selected')).toBe(true);
+        expect(options[0].getAttribute('aria-selected') === 'true').toBe(true);
         expect(options[0].textContent).toContain('renderer.feedback.attachments.taskCurrent');
         // 其余任务保持原有顺序
         expect(options.slice(1).map((o) => o.getAttribute('value'))).toEqual(['a', 'c']);
     });
 
     it('没有当前任务时按原顺序展示，且不标注当前任务', () => {
-        const html = buildTaskSelectOptions(
+        const choices = buildTaskSelectOptions(
             [
                 { taskId: 'a', name: '任务 A' },
                 { taskId: 'b', name: '任务 B' }
@@ -563,29 +565,29 @@ describe('任务下拉选项', () => {
             t
         );
 
-        const { document } = parseHTML(`<select>${html}</select>`);
-        const options = [...document.querySelectorAll('option')];
+        const { document } = parseHTML(renderDropdownSelect({ id: 'test-option', value: choices[0].value, options: choices }));
+        const options = [...document.querySelectorAll('[role="option"]')];
         expect(options.map((o) => o.getAttribute('value'))).toEqual(['a', 'b']);
-        expect(options.some((o) => o.hasAttribute('selected'))).toBe(false);
-        expect(html).not.toContain('taskCurrent');
+        expect(options[0].getAttribute('aria-selected')).toBe('true');
+        expect(choices.some((option) => option.label.includes('taskCurrent'))).toBe(false);
     });
 
     it('当前任务不在候选列表中时不强行插入', () => {
-        const html = buildTaskSelectOptions([{ taskId: 'a', name: '任务 A' }], 'not-in-list', t);
+        const choices = buildTaskSelectOptions([{ taskId: 'a', name: '任务 A' }], 'not-in-list', t);
 
-        const { document } = parseHTML(`<select>${html}</select>`);
-        expect([...document.querySelectorAll('option')].map((o) => o.getAttribute('value'))).toEqual(['a']);
-        expect(html).not.toContain('taskCurrent');
+        const { document } = parseHTML(renderDropdownSelect({ id: 'test-option', value: choices[0].value, options: choices }));
+        expect([...document.querySelectorAll('[role="option"]')].map((o) => o.getAttribute('value'))).toEqual(['a']);
+        expect(choices.some((option) => option.label.includes('taskCurrent'))).toBe(false);
     });
 
     it('无候选任务时给出空态选项', () => {
-        const html = buildTaskSelectOptions([], null, t);
-        expect(html).toContain(t('renderer.feedback.attachments.taskEmpty'));
-        expect(html).toContain('value=""');
+        const choices = buildTaskSelectOptions([], null, t);
+        expect(choices).toEqual([{ value: '', label: t('renderer.feedback.attachments.taskEmpty'), disabled: true }]);
     });
 
     it('任务名称做 HTML 转义，避免注入', () => {
-        const html = buildTaskSelectOptions([{ taskId: 'x', name: '<img src=x onerror=1>' }], null, t);
+        const choices = buildTaskSelectOptions([{ taskId: 'x', name: '<img src=x onerror=1>' }], null, t);
+        const html = renderDropdownSelect({ id: 'test-option', value: 'x', options: choices });
         expect(html).not.toContain('<img');
         expect(html).toContain('&lt;img');
     });
@@ -637,8 +639,8 @@ describe('任务下拉与提交联动', () => {
         await new Promise((r) => setTimeout(r, 0));
 
         expect(picker.classList.contains('is-visible')).toBe(true);
-        const select = overlay.querySelector('[data-task-select]') as HTMLSelectElement;
-        expect(select.querySelectorAll('option')).toHaveLength(2);
+        const select = overlay.querySelector('[data-task-select]') as HTMLButtonElement;
+        expect(dropdownOptions(select)).toHaveLength(2);
     });
 
     it('取消勾选后下拉收起', async () => {
@@ -668,11 +670,8 @@ describe('任务下拉与提交联动', () => {
         checkbox.dispatchEvent(new Event('change', { bubbles: true }));
         await new Promise((r) => setTimeout(r, 0));
 
-        // linkedom 的 select.value 是只读的，改选通过 option.selected 模拟
-        const select = overlay.querySelector('[data-task-select]') as HTMLSelectElement;
-        [...select.querySelectorAll('option')].forEach((option) => {
-            option.selected = option.getAttribute('value') === 'task-9';
-        });
+        const select = overlay.querySelector('[data-task-select]') as HTMLButtonElement;
+        choose(select, 'task-9');
         (overlay.querySelector('[data-action="submit"]') as HTMLElement).dispatchEvent(
             new Event('click', { bubbles: true })
         );

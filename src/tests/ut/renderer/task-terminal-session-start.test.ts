@@ -144,13 +144,6 @@ describe('task-terminal-panel 会话启动时序（页面后台 / rAF 冻结）'
         doc.body.appendChild(container);
         // linkedom 默认几何全 0，手动给出 host 矩形以驱动 isTerminalVisible
         panel.querySelector('[data-task-terminal-host]').getBoundingClientRect = rect(300, 300 + hostHeight);
-        // linkedom 的 <select>.value 是 getter-only，赋值抛 TypeError（真实浏览器可写）：
-        // 补成可写数据属性，避免 loadProfiles 在填充 profile 时被环境限制打断。
-        Object.defineProperty(panel.querySelector('[data-task-terminal-profile]'), 'value', {
-            value: '',
-            writable: true,
-            configurable: true
-        });
         return panel;
     }
 
@@ -172,8 +165,7 @@ describe('task-terminal-panel 会话启动时序（页面后台 / rAF 冻结）'
         // rAF 冻结不能阻断 profile 加载：否则 sessionId 永远为 null，
         // PTY 无输出（黑屏）且输入被 onData 拦截。
         expect(listProfilesCalls).toBe(1);
-        const select = panel.querySelector('[data-task-terminal-profile]');
-        expect(select.children.length).toBe(1);
+        expect(panel.querySelectorAll('#task-terminal-profile-options [role="option"]')).toHaveLength(1);
         // 默认收起：profile 就绪也不建联
         expect(createCalls).toBe(0);
         clickToggle(panel);

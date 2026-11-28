@@ -1,3 +1,4 @@
+import { renderDropdownSelect } from '../../../renderer/components/dropdown-select.js';
 import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
 
@@ -351,7 +352,7 @@ describe('agentoffice management form behavior', () => {
 
         expect(widget.shadowRoot.querySelector('.directory-header.directory-grid')).not.toBeNull();
         expect(widget.shadowRoot.querySelectorAll('.directory-row.directory-grid')).toHaveLength(2);
-        expect(widget.shadowRoot.querySelectorAll('.directory-row select[data-dir-access]')).toHaveLength(2);
+        expect(widget.shadowRoot.querySelectorAll('.directory-row button[role="combobox"][data-dir-access]')).toHaveLength(2);
         expect(widget.shadowRoot.querySelectorAll('.directory-remove .fa-xmark')).toHaveLength(2);
     });
 
@@ -538,9 +539,13 @@ describe('agentoffice management form behavior', () => {
                 ]
             }
         };
+        const options = [
+            { value: 'read', label: 'Read' },
+            { value: 'readwrite', label: 'Read and write' }
+        ];
         widget.shadowRoot.innerHTML = `<div class="root"><input id="f-network" type="checkbox" checked>
-            <select data-dir-access="0"><option value="read">read</option><option value="readwrite" selected>readwrite</option></select>
-            <select data-dir-access="1"><option value="read" selected>read</option><option value="readwrite">readwrite</option></select></div>`;
+            ${renderDropdownSelect({ id: 'dir1', value: 'readwrite', options, attributes: 'data-dir-access="0"' })}
+            ${renderDropdownSelect({ id: 'dir2', value: 'read', options, attributes: 'data-dir-access="1"' })}</div>`;
         widget.shadowRoot.querySelector('#f-network').checked = true;
 
         widget.syncSecurityDraft();

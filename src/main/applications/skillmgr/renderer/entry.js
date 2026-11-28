@@ -3,6 +3,9 @@
  * OpenDesk is licensed under Mulan PSL v2.
  */
 
+import dropdownCss from '../../../../renderer/styles/dropdown.css?inline';
+import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from '../../../../renderer/components/dropdown-select.js';
+import { renderBatchActionMenu } from '../../../../renderer/components/batch-action-menu.js';
 import { OVERLAY_CSS } from '../../../../common/overlay-styles.js';
 import { classifyErrorText } from '../../../../utils/error-beautify.js';
 import { neutralizeMarkdownHtml } from '../../../../common/markdown/markdown-html-safety.js';
@@ -280,9 +283,6 @@ ${OVERLAY_CSS}
 :host([data-theme="dark"]) .skill-card.sel {
     background: rgba(223, 68, 54, 0.1);
 }
-:host([data-theme="dark"]) .batch-menu-head { color: #787878; }
-:host([data-theme="dark"]) .batch-menu-empty { color: #787878; }
-:host([data-theme="dark"]) .add-dropdown-item .icon.clear { background: rgba(255, 255, 255, 0.1); }
 :host([data-theme="dark"]) .btn {
     background: #333;
     border-color: rgba(255, 255, 255, 0.2);
@@ -314,9 +314,6 @@ ${OVERLAY_CSS}
 :host([data-theme="dark"]) .add-dropdown-item .icon.zip { background: rgba(232,147,90,0.18); }
 :host([data-theme="dark"]) .add-dropdown-item .icon.url,
 :host([data-theme="dark"]) .add-dropdown-item .icon.import { background: rgba(76,175,110,0.18); }
-:host([data-theme="dark"]) .add-dropdown-item .icon.enable { background: rgba(91,141,239,0.18); }
-:host([data-theme="dark"]) .add-dropdown-item .icon.disable { background: rgba(226, 162, 59, 0.18); }
-:host([data-theme="dark"]) .add-dropdown-item .icon.delete { background: rgba(223, 68, 54, 0.18); }
 :host([data-theme="dark"]) .search-clear,
 :host([data-theme="dark"]) .analyze-filter-bar .search-clear {
     background: rgba(255,255,255,0.1);
@@ -328,7 +325,6 @@ ${OVERLAY_CSS}
     color: #fff;
 }
 :host([data-theme="dark"]) .add-dropdown,
-:host([data-theme="dark"]) .batch-dropdown,
 :host([data-theme="dark"]) .modal-dialog,
 :host([data-theme="dark"]) .detail-dialog {
     background: #252526;
@@ -470,9 +466,7 @@ ${OVERLAY_CSS}
 
 /* ── Add Dropdown ── */
 .add-dropdown-anchor { position: relative; }
-/* .batch-dropdown（⋯ 全量操作菜单）与 .add-dropdown 共用同一 dropdown 形态 */
-.add-dropdown,
-.batch-dropdown {
+.add-dropdown {
     display: none; flex-direction: column;
     position: absolute; top: calc(100% + 6px); right: 0;
     width: 260px; background: #fff; border-radius: 12px;
@@ -480,8 +474,7 @@ ${OVERLAY_CSS}
     box-shadow: 0 8px 32px -8px rgba(0,0,0,0.14), 0 2px 8px -1px rgba(0,0,0,0.04);
     z-index: 9999; overflow: hidden; animation: dropdown-in 0.16s ease-out;
 }
-.add-dropdown.visible,
-.batch-dropdown.visible { display: flex; }
+.add-dropdown.visible { display: flex; }
 @keyframes dropdown-in {
     from { opacity: 0; transform: translateY(-4px) scale(0.98); }
     to { opacity: 1; transform: translateY(0) scale(1); }
@@ -505,21 +498,11 @@ ${OVERLAY_CSS}
 .add-dropdown-item .icon.zip { background: #FEF1E6; color: #E8935A; }
 .add-dropdown-item .icon.url { background: #E7F6EA; color: #4CAF6E; }
 .add-dropdown-item .icon.import { background: #E7F6EA; color: #4CAF6E; }
-.add-dropdown-item .icon.pick { background: #EBF1FB; color: #4267B2; }
-.add-dropdown-item .icon.clear { background: #F1EFEC; color: #8A8580; }
-.add-dropdown-item .icon.enable { background: #E7F5EE; color: #1F9D66; }
-.add-dropdown-item .icon.disable { background: #FDF3E3; color: #B87503; }
-.add-dropdown-item .icon.delete { background: #FDEEEC; color: #DF4436; }
 .add-dropdown-item .item-info { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .add-dropdown-item .item-name { font-weight: 600; font-size: 13px; line-height: 1.3; color: #1d1d1f; }
 .add-dropdown-item .item-hint { font-size: 11px; color: #aaa; line-height: 1.35; }
 .add-dropdown-item.disabled { opacity: 0.5; cursor: not-allowed; }
 .add-dropdown-item.dis { opacity: 0.42; pointer-events: none; }
-.batch-menu-head {
-    font-size: 10.5px; color: #B4AFA9; letter-spacing: 0.5px;
-    padding: 7px 10px 3px; font-weight: 600;
-}
-.batch-menu-empty { font-size: 11.5px; color: #B4AFA9; line-height: 1.6; padding: 2px 10px 7px; }
 
 /* ── URL Dialog ── */
 .url-dialog-overlay {
@@ -2110,25 +2093,7 @@ class SkillMgrEntryWidget extends HTMLElement {
                       .join('')}</div>`;
 
         // 分页
-        const pageSizeOptions = [10, 20, 30, 50];
-        const paginationHtml = `
-            <div class="analyze-pagination">
-                <div class="analyze-pagination-info">${this._t('renderer.skill.analyze.totalSkills', { count: filtered.length })}${selectedCount > 0 ? this._t('renderer.skill.analyze.selectedSuffix', { count: selectedCount }) : ''}</div>
-                <div class="analyze-pagination-controls">
-                    <span style="font-size:12px;color:#999;">${this._t('renderer.skill.analyze.perPage')}</span>
-                    <select data-analyze-page-size>
-                        ${pageSizeOptions
-                            .map((n) => `<option value="${n}" ${state.pageSize === n ? 'selected' : ''}>${n}</option>`)
-                            .join('')}
-                    </select>
-                    <button type="button" class="page-btn" data-analyze-page="first" ${state.page <= 1 ? 'disabled' : ''}>${this._t('renderer.skill.analyze.page.first')}</button>
-                    <button type="button" class="page-btn" data-analyze-page="prev" ${state.page <= 1 ? 'disabled' : ''}>${this._t('renderer.skill.analyze.page.prev')}</button>
-                    <input type="number" class="page-jump-input" data-analyze-page-jump value="${state.page}" min="1" max="${totalPages}" />
-                    <span class="page-num">/ ${totalPages}</span>
-                    <button type="button" class="page-btn" data-analyze-page="next" ${state.page >= totalPages ? 'disabled' : ''}>${this._t('renderer.skill.analyze.page.next')}</button>
-                    <button type="button" class="page-btn" data-analyze-page="last" ${state.page >= totalPages ? 'disabled' : ''}>${this._t('renderer.skill.analyze.page.last')}</button>
-                </div>
-            </div>`;
+        const paginationHtml = this._renderAnalyzePagination(state, totalPages, filtered.length, selectedCount);
 
         // 更新 scroll area 内容（只含进度条、列表和分页，搜索框在外面不受影响）
         const scrollTop = scrollArea.scrollTop;
@@ -2148,7 +2113,7 @@ class SkillMgrEntryWidget extends HTMLElement {
         }
         const sortSelect = panel.querySelector('[data-analyze-sort]');
         if (sortSelect && sortSelect.value !== state.sortBy) {
-            sortSelect.value = state.sortBy;
+            updateDropdownSelect(sortSelect, state.sortBy);
         }
         const selectAllBtn = panel.querySelector('[data-analyze-select-all]');
         if (selectAllBtn) {
@@ -4454,18 +4419,6 @@ class SkillMgrEntryWidget extends HTMLElement {
         });
     }
 
-    /* ⋯ 菜单项图标：24px 网格 · 2px 描边线性风格（OpenDesk 图标规范） */
-    _batchMenuIcons() {
-        return {
-            pick: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>',
-            clear: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="9" x2="15" y2="15"/><line x1="15" y1="9" x2="9" y2="15"/></svg>',
-            enable: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>',
-            disable:
-                '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>',
-            trash: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>'
-        };
-    }
-
     _batchCheckHtml(scope, skill, selection) {
         const checked = selection.has(skill.id);
         return `<label class="batch-check" title="${this._t('renderer.skill.batch.check')}">
@@ -4484,7 +4437,6 @@ class SkillMgrEntryWidget extends HTMLElement {
         const searching = state.query.trim().length > 0;
         const total = (isBuiltin ? this.builtinSkills : this.skills).length;
         const visNew = filtered.filter((s) => !selection.has(s.id)).length;
-        const icons = this._batchMenuIcons();
 
         let pickItem;
         if (!searching) {
@@ -4492,12 +4444,10 @@ class SkillMgrEntryWidget extends HTMLElement {
                 selection.size === total
                     ? {
                           act: '',
-                          nm: t('renderer.skill.batch.menu.pickAll'),
                           hint: t('renderer.skill.batch.menu.pickAllHintDone', { count: total })
                       }
                     : {
                           act: 'pick-all',
-                          nm: t('renderer.skill.batch.menu.pickAll'),
                           hint: selection.size
                               ? t('renderer.skill.batch.menu.pickAllHintProgress', {
                                     total,
@@ -4509,19 +4459,16 @@ class SkillMgrEntryWidget extends HTMLElement {
         } else if (!filtered.length) {
             pickItem = {
                 act: '',
-                nm: t('renderer.skill.batch.menu.pickVisible'),
                 hint: t('renderer.skill.batch.menu.pickVisibleHintNone')
             };
         } else if (!visNew) {
             pickItem = {
                 act: '',
-                nm: t('renderer.skill.batch.menu.pickVisible'),
                 hint: t('renderer.skill.batch.menu.pickVisibleHintDone', { count: filtered.length })
             };
         } else {
             pickItem = {
                 act: 'pick-vis',
-                nm: t('renderer.skill.batch.menu.pickVisible'),
                 hint: t('renderer.skill.batch.menu.pickVisibleHintAdd', {
                     count: filtered.length,
                     added: visNew,
@@ -4530,45 +4477,15 @@ class SkillMgrEntryWidget extends HTMLElement {
             };
         }
 
-        const clearItem = selection.size
-            ? `<button type="button" class="add-dropdown-item" data-batch-action="clear-sel" data-batch-scope="${scope}">
-                 <span class="icon clear">${icons.clear}</span>
-                 <span class="item-info"><span class="item-name">${t('renderer.skill.batch.menu.clear')}</span><span class="item-hint">${t('renderer.skill.batch.menu.clearHint', { count: selection.size })}</span></span>
-               </button>`
-            : '';
-
-        const execItems = selection.size
-            ? `
-            <button type="button" class="add-dropdown-item ${this._batchBtnDis(scope, 'enable') ? 'dis' : ''}" data-batch-action="enable-sel" data-batch-scope="${scope}">
-              <span class="icon enable">${icons.enable}</span>
-              <span class="item-info"><span class="item-name">${t('renderer.skill.batch.menu.enable')}</span><span class="item-hint">${t('renderer.skill.batch.menu.enableHint', { count: selection.size })}</span></span>
-            </button>
-            <button type="button" class="add-dropdown-item ${this._batchBtnDis(scope, 'disable') ? 'dis' : ''}" data-batch-action="disable-sel" data-batch-scope="${scope}">
-              <span class="icon disable">${icons.disable}</span>
-              <span class="item-info"><span class="item-name">${t('renderer.skill.batch.menu.disable')}</span><span class="item-hint">${t('renderer.skill.batch.menu.disableHint', { count: selection.size })}</span></span>
-            </button>${
-                isBuiltin
-                    ? ''
-                    : `<button type="button" class="add-dropdown-item" data-batch-action="delete-sel" data-batch-scope="${scope}">
-                        <span class="icon delete">${icons.trash}</span>
-                        <span class="item-info"><span class="item-name" style="color:#DF4436;">${t('renderer.skill.batch.menu.delete')}</span><span class="item-hint">${t('renderer.skill.batch.menu.deleteHint', { count: selection.size })}</span></span>
-                      </button>`
-            }`
-            : `<div class="batch-menu-empty">${t('renderer.skill.batch.menu.empty')}</div>`;
-
-        return `
-          <div class="add-dropdown-section">
-            <div class="batch-menu-head">${t('renderer.skill.batch.menu.headPick')}</div>
-            <button type="button" class="add-dropdown-item ${pickItem.act ? '' : 'dis'}" ${pickItem.act ? `data-batch-action="${pickItem.act}" data-batch-scope="${scope}"` : ''}>
-              <span class="icon pick">${icons.pick}</span>
-              <span class="item-info"><span class="item-name">${pickItem.nm}</span><span class="item-hint">${pickItem.hint}</span></span>
-            </button>
-            ${clearItem}
-          </div>
-          <div class="add-dropdown-section">
-            <div class="batch-menu-head">${t('renderer.skill.batch.menu.headExec')}</div>
-            ${execItems}
-          </div>`;
+        return renderBatchActionMenu({
+            t: (key, params) => t(`renderer.skill.batch.menu.${key}`, params),
+            pick: { action: searching ? 'pick-vis' : 'pick-all', hint: pickItem.hint, disabled: !pickItem.act },
+            count: selection.size,
+            canEnable: !this._batchBtnDis(scope, 'enable'),
+            canDisable: !this._batchBtnDis(scope, 'disable'),
+            canDelete: !isBuiltin,
+            scope
+        });
     }
 
     /* installed / builtin 两个 tab 共用的批量搜索栏：搜索框 + ⋯（角标显示已选数） */
@@ -4593,7 +4510,7 @@ class SkillMgrEntryWidget extends HTMLElement {
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
                 ${badge}
               </button>
-              <div class="batch-dropdown ${this.showBatchMenu ? 'visible' : ''}">${this._batchDropdownItemsHtml(scope)}</div>
+              <div class="batch-dropdown od-dropdown-popup od-batch-menu ${this.showBatchMenu ? 'visible' : ''}">${this._batchDropdownItemsHtml(scope)}</div>
             </div>
           </div>`;
     }
@@ -4874,6 +4791,32 @@ class SkillMgrEntryWidget extends HTMLElement {
         </div>`;
     }
 
+    _renderAnalyzePagination(state, totalPages, totalCount, selectedCount) {
+        const pageSizeOptions = [10, 20, 30, 50];
+        return `
+            <div class="analyze-pagination">
+                <div class="analyze-pagination-info">${this._t('renderer.skill.analyze.totalSkills', { count: totalCount })}${selectedCount > 0 ? this._t('renderer.skill.analyze.selectedSuffix', { count: selectedCount }) : ''}</div>
+                <div class="analyze-pagination-controls">
+                    <span style="font-size:12px;color:#999;">${this._t('renderer.skill.analyze.perPage')}</span>
+                    ${renderDropdownSelect({
+                        id: 'skill-analysis-page-size',
+                        label: this._t('renderer.skill.analyze.perPage'),
+                        value: String(state.pageSize),
+                        options: pageSizeOptions.map((size) => ({ value: String(size), label: String(size) })),
+                        compact: true,
+                        style: 'width: 74px',
+                        attributes: 'data-analyze-page-size'
+                    })}
+                    <button type="button" class="page-btn" data-analyze-page="first" ${state.page <= 1 ? 'disabled' : ''}>${this._t('renderer.skill.analyze.page.first')}</button>
+                    <button type="button" class="page-btn" data-analyze-page="prev" ${state.page <= 1 ? 'disabled' : ''}>${this._t('renderer.skill.analyze.page.prev')}</button>
+                    <input type="number" class="page-jump-input" data-analyze-page-jump value="${state.page}" min="1" max="${totalPages}" />
+                    <span class="page-num">/ ${totalPages}</span>
+                    <button type="button" class="page-btn" data-analyze-page="next" ${state.page >= totalPages ? 'disabled' : ''}>${this._t('renderer.skill.analyze.page.next')}</button>
+                    <button type="button" class="page-btn" data-analyze-page="last" ${state.page >= totalPages ? 'disabled' : ''}>${this._t('renderer.skill.analyze.page.last')}</button>
+                </div>
+            </div>`;
+    }
+
     _renderAnalyzePanel() {
         const state = this.analyzeState;
         const allSkills = [...this.skills];
@@ -5109,25 +5052,7 @@ class SkillMgrEntryWidget extends HTMLElement {
                       })
                       .join('')}</div>`;
 
-        const pageSizeOptions = [10, 20, 30, 50];
-        const paginationHtml = `
-            <div class="analyze-pagination">
-                <div class="analyze-pagination-info">${this._t('renderer.skill.analyze.totalSkills', { count: filtered.length })}${selectedCount > 0 ? this._t('renderer.skill.analyze.selectedSuffix', { count: selectedCount }) : ''}</div>
-                <div class="analyze-pagination-controls">
-                    <span style="font-size:12px;color:#999;">${this._t('renderer.skill.analyze.perPage')}</span>
-                    <select data-analyze-page-size>
-                        ${pageSizeOptions
-                            .map((n) => `<option value="${n}" ${state.pageSize === n ? 'selected' : ''}>${n}</option>`)
-                            .join('')}
-                    </select>
-                    <button type="button" class="page-btn" data-analyze-page="first" ${state.page <= 1 ? 'disabled' : ''}>${this._t('renderer.skill.analyze.page.first')}</button>
-                    <button type="button" class="page-btn" data-analyze-page="prev" ${state.page <= 1 ? 'disabled' : ''}>${this._t('renderer.skill.analyze.page.prev')}</button>
-                    <input type="number" class="page-jump-input" data-analyze-page-jump value="${state.page}" min="1" max="${totalPages}" />
-                    <span class="page-num">/ ${totalPages}</span>
-                    <button type="button" class="page-btn" data-analyze-page="next" ${state.page >= totalPages ? 'disabled' : ''}>${this._t('renderer.skill.analyze.page.next')}</button>
-                    <button type="button" class="page-btn" data-analyze-page="last" ${state.page >= totalPages ? 'disabled' : ''}>${this._t('renderer.skill.analyze.page.last')}</button>
-                </div>
-            </div>`;
+        const paginationHtml = this._renderAnalyzePagination(state, totalPages, filtered.length, selectedCount);
 
         const scrollAreaHtml = this._renderAnalyzeScrollArea(
             progressHtml,
@@ -5177,10 +5102,20 @@ class SkillMgrEntryWidget extends HTMLElement {
                 </div>
                 <div class="analyze-sort-wrap">
                     <span class="analyze-sort-label">${this._t('renderer.skill.analyze.sort')}</span>
-                    <select data-analyze-sort>
-                        <option value="addedAt" ${state.sortBy === 'addedAt' ? 'selected' : ''}>${this._t('renderer.skill.analyze.sort.addedAt')}</option>
-                        <option value="name" ${state.sortBy === 'name' ? 'selected' : ''}>${this._t('renderer.skill.analyze.sort.name')}</option>
-                    </select>
+                    ${renderDropdownSelect({
+                        id: 'skill-analysis-sort',
+                        label: this._t('renderer.skill.analyze.sort'),
+                        value: state.sortBy,
+                        options: ['addedAt', 'name'].map((value) => ({
+                            value,
+                            label: this._t(`renderer.skill.analyze.sort.${value}`)
+                        })),
+                        compact: true,
+                        matchTriggerWidth: false,
+                        minPanelWidth: 130,
+                        style: 'width: 130px',
+                        attributes: 'data-analyze-sort'
+                    })}
                 </div>
                 <div class="analyze-select-actions">
                     <button type="button" class="analyze-select-btn" data-analyze-select-all ${filtered.length === 0 ? 'disabled' : ''}>${this._t('renderer.skill.analyze.selectAll')}</button>
@@ -5253,7 +5188,7 @@ class SkillMgrEntryWidget extends HTMLElement {
             `<div class="tab-panel ${this.activeTab === 'analyze' ? 'active' : ''}" id="panel-analyze">${this._renderAnalyzePanel()}</div>`;
 
         this.shadowRoot.innerHTML = `
-        <style>${STYLE}</style>
+        <style>${STYLE}${dropdownCss}</style>
         <div class="header-area">
             <div class="header-title">${this._t('app.name')}</div>
             <div class="seg-row">
@@ -5716,6 +5651,7 @@ class SkillMgrEntryWidget extends HTMLElement {
     }
 
     _bindAnalyzeEvents() {
+        bindDropdownSelects(this.shadowRoot);
         const $ = (sel) => this.shadowRoot.querySelector(sel);
         const $$ = (sel) => this.shadowRoot.querySelectorAll(sel);
 
@@ -5818,6 +5754,7 @@ class SkillMgrEntryWidget extends HTMLElement {
     }
 
     _bindAnalyzeScrollAreaEvents() {
+        bindDropdownSelects(this.shadowRoot);
         const root = this.shadowRoot.querySelector('#panel-analyze .analyze-scroll-area');
         if (!root) return;
         const $ = (sel) => root.querySelector(sel);
@@ -5840,8 +5777,7 @@ class SkillMgrEntryWidget extends HTMLElement {
             }
             // 行点击（排除按钮、复选框）：打开技能详情
             el.addEventListener('click', (e) => {
-                if (e.target.closest('button') || e.target.closest('select') || e.target.closest('.analyze-checkbox'))
-                    return;
+                if (e.target.closest('button, .analyze-checkbox')) return;
                 const skillId = el.getAttribute('data-analyze-skill');
                 this.showSkillDetail(skillId);
             });

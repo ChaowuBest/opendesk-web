@@ -9,6 +9,8 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import standaloneDropdown from '../../../common/generated/standalone-dropdown.json' with { type: 'json' };
+
 export function hasCardContent(card: { prompt: string; html: string }): boolean {
     return !!(card.prompt.trim() || card.html.trim());
 }
@@ -63,7 +65,19 @@ export function composeCardSrcDoc(html: string, theme: 'light' | 'dark'): string
         '});',
         '</script>'
     ].join('');
-    const injection = baseStyle + themeBridge + linkInterceptor + contextMenuInterceptor + initialReflow;
+    const dropdown = /\bdata-od-select(?:-mount)?(?=[\s=>])/i.test(html)
+        ? `<style>${standaloneDropdown.style}
+            :root {
+                --od-bg-elevated: light-dark(#fff, #2a2826);
+                --od-bg-muted: light-dark(#f5f5f4, #33302d);
+                --od-text: light-dark(#1c1917, #efedea);
+                --od-text-muted: light-dark(#57534e, #d5d1cb);
+                --od-border-strong: light-dark(#d6d3d1, #514d49);
+                --od-accent: light-dark(#b43c31, #e8563f);
+            }
+        </style><script>${standaloneDropdown.script}</script>`
+        : '';
+    const injection = baseStyle + themeBridge + dropdown + linkInterceptor + contextMenuInterceptor + initialReflow;
     if (/<head[^>]*>/i.test(html)) {
         return html.replace(/<head[^>]*>/i, (match) => `${match}${injection}`);
     }
