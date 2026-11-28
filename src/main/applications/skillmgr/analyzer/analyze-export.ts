@@ -12,7 +12,6 @@
 import { CHEVRON_RIGHT_SVG } from '../../../../common/ui-icons.js';
 import { escapeHtml } from '../../../../common/utils/escape.js';
 import { Marked } from 'marked';
-import standaloneDropdown from '../../../../common/generated/standalone-dropdown.json' with { type: 'json' };
 
 export interface AnalyzeSkillExport {
     skill: {
@@ -56,13 +55,6 @@ export function generateAnalyzeExportPage(exportedSkills: AnalyzeSkillExport[] =
     --bg: #fff; --text: #1d1d1f; --text-secondary: #999; --text-tertiary: #bbb;
     --border: rgba(0,0,0,0.06); --border-light: rgba(0,0,0,0.04); --border-input: rgba(0,0,0,0.08);
     --bg-hover: #FAFAFA;
-    --od-bg-elevated: var(--bg);
-    --od-bg-muted: var(--bg-hover);
-    --od-text: var(--text);
-    --od-text-muted: var(--text-secondary);
-    --od-border-strong: var(--border-input);
-    --od-accent: var(--blue);
-    --font-sans: var(--font);
     --blue: #5B8DEF; --blue-light: #8BB8F0; --blue-bg: #EBF3FE;
     --green: #4CAF6E; --green-bg: #E7F6EA;
     --red: #E06060; --red-bg: #FDE9E9;
@@ -100,7 +92,7 @@ body { margin:0; padding:0; font-family:var(--font); font-size: var(--fs-base); 
 .analyze-pagination { display:flex; align-items:center; justify-content:space-between; margin-top:14px; padding-top:12px; border-top:1px solid var(--border-light); }
 .analyze-pagination-info { font-size: var(--fs-md); color:var(--text-secondary); }
 .analyze-pagination-controls { display:flex; align-items:center; gap:8px; }
-
+.analyze-pagination-controls select { padding:5px 8px; border-radius:6px; border:1px solid rgba(0,0,0,0.1); background:#fff; font-size: var(--fs-md); font-family:inherit; color:#333; outline:none; }
 .page-btn { padding:5px 11px; border-radius:6px; border:1px solid var(--border-input); background:#fff; color:#555; font-size: var(--fs-md); cursor:pointer; font-family:inherit; transition:all 0.15s; }
 .page-btn:hover:not(:disabled) { background:#f8f8f8; }
 .page-btn:disabled { opacity:0.3; cursor:not-allowed; }
@@ -186,7 +178,6 @@ body { margin:0; padding:0; font-family:var(--font); font-size: var(--fs-base); 
 .analyze-modal-error-box { display:flex; gap:12px; padding:16px; background:#FFF5F5; border:1px solid rgba(224,96,96,0.2); border-radius:10px; }
 .analyze-modal-error-icon { font-size:20px; flex-shrink:0; }
 .analyze-modal-error-msg { font-size: var(--fs-base); color:#333; line-height:1.6; word-break:break-all; }
-${standaloneDropdown.style}
 </style>
 </head>
 <body>
@@ -229,7 +220,6 @@ ${dataJs}
 var MARKDOWN_HTML = new Map(${serializeForScript([...markdownHtml])});
 </script>
 <script>
-${standaloneDropdown.script}
 var PASTEL_COLORS = [{bg:'#EBF3FE',text:'#5B8DEF'},{bg:'#FEF1E6',text:'#E8935A'},{bg:'#E7F6EA',text:'#4CAF6E'},{bg:'#F2E8FD',text:'#9B6DD7'},{bg:'#FDE9E9',text:'#E06060'},{bg:'#E5F7F4',text:'#3DB49E'},{bg:'#FFF7E0',text:'#D4A028'},{bg:'#FBE5EE',text:'#D45D8A'}];
 var TEST_FAILURE_REASON_CATEGORY_LABELS = {misconfigured:'未正确配置',dependency_runtime:'依赖与运行时问题',input_data:'输入数据问题',external_service:'外部服务问题',skill_implementation:'技能实现问题'};
 var STATUS_LABELS = {pending:'⏳ 待测试',passed:'✅ 通过',failed:'❌ 失败',skipped:'⏭️ 跳过'};
@@ -273,18 +263,8 @@ else if(sr){if(hd)ab+='<button class="analyze-row-btn" data-view-deps="'+escHtml
 else ab='<span class="analyze-row-action analyze-row-none">—</span>';
 return'<div class="analyze-row" data-analyze-skill="'+escHtml(s.id)+'"><span class="analyze-row-icon" style="background:'+c.bg+';color:'+c.text+'">'+escHtml(getSkillInitial(s.name))+'</span><div class="analyze-row-info"><div class="analyze-row-name">'+escHtml(s.name)+'</div>'+(s.description?'<div class="analyze-row-desc">'+escHtml(s.description)+'</div>':'')+'</div><span class="analyze-row-actions">'+ab+'</span></div>'}).join('')}
 var pag=document.getElementById('pagination');
-if(!filtered.length){pag.innerHTML=''}else{pag.innerHTML='<div class="analyze-pagination-info">共 '+filtered.length+' 个技能</div><div class="analyze-pagination-controls"><span id="page-size-label" style="font-size: var(--fs-md);color:#999">每页</span>'+OpenDeskSelect.renderDropdownSelect({
-    id:'pageSizeSelect',labelId:'page-size-label',value:String(state.pageSize),
-    options:[10,20,30,50].map(function(n){return{value:String(n),label:String(n)}}),
-    compact:true,style:'width:74px',minPanelWidth:92,panelAlign:'end'
-})+'<button class="page-btn" id="firstPageBtn"'+(state.page<=1?' disabled':'')+'>首页</button><button class="page-btn" id="prevPageBtn"'+(state.page<=1?' disabled':'')+'>上一页</button><input type="number" class="page-jump-input" id="pageJumpInput" value="'+state.page+'" min="1" max="'+tp+'" /><span class="page-num">/ '+tp+'</span><button class="page-btn" id="nextPageBtn"'+(state.page>=tp?' disabled':'')+'>下一页</button><button class="page-btn" id="lastPageBtn"'+(state.page>=tp?' disabled':'')+'>末页</button></div>';
-OpenDeskSelect.bindDropdownSelects(pag);
-document.getElementById('pageSizeSelect').onchange=function(e){
-    state.pageSize=Number(e.target.getAttribute('value'));
-    state.page=1;
-    render();
-    document.getElementById('pageSizeSelect').focus();
-};
+if(!filtered.length){pag.innerHTML=''}else{pag.innerHTML='<div class="analyze-pagination-info">共 '+filtered.length+' 个技能</div><div class="analyze-pagination-controls"><span style="font-size: var(--fs-md);color:#999">每页</span><select id="pageSizeSelect">'+[10,20,30,50].map(function(n){return'<option value="'+n+'"'+(state.pageSize===n?' selected':'')+'>'+n+'</option>'}).join('')+'</select><button class="page-btn" id="firstPageBtn"'+(state.page<=1?' disabled':'')+'>首页</button><button class="page-btn" id="prevPageBtn"'+(state.page<=1?' disabled':'')+'>上一页</button><input type="number" class="page-jump-input" id="pageJumpInput" value="'+state.page+'" min="1" max="'+tp+'" /><span class="page-num">/ '+tp+'</span><button class="page-btn" id="nextPageBtn"'+(state.page>=tp?' disabled':'')+'>下一页</button><button class="page-btn" id="lastPageBtn"'+(state.page>=tp?' disabled':'')+'>末页</button></div>';
+document.getElementById('pageSizeSelect').onchange=function(e){state.pageSize=parseInt(e.target.value,10);state.page=1;render()}
 document.getElementById('firstPageBtn').onclick=function(){state.page=1;render()}
 document.getElementById('prevPageBtn').onclick=function(){if(state.page>1){state.page--;render()}}
 document.getElementById('nextPageBtn').onclick=function(){if(state.page<tp){state.page++;render()}}
