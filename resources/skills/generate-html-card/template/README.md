@@ -300,7 +300,7 @@ Overlapping stacks: negative margin −8px, 2px `var(--card)` ring via `stroke`;
 }
 ```
 
-Trailing glyph (`▾`, `⇅`) signals the menu. For a static mock a `<span class="chip">` is fine; use the shared Select in [Form Card](form-card.md) for interactive choices. Unlike a chip, a filter segment, plus affordance, or action that changes visible state is always a real `<button type="button">`.
+Trailing glyph (`▾`, `⇅`) signals the menu. For a static mock a `<span class="chip">` is fine; only wire a real `<select>` when the demo must be interactive. Unlike a chip, a filter segment, plus affordance, or action that changes visible state is always a real `<button type="button">`.
 
 ### Dashed guide line
 

@@ -318,15 +318,6 @@ describe('immersive desktop card srcdoc composition', () => {
         expect(result).toContain('od-card-contextmenu');
     });
 
-    test('embeds the shared Select styles and runtime for cards that mount it', () => {
-        const html = '<div><div id="picker" data-od-select-mount></div></div>';
-        const styled = composeCardSrcDoc(html, 'dark');
-        expect(styled).toContain('var OpenDeskSelect=');
-        expect(styled).toContain('.od-dropdown-description');
-        expect(styled).toContain("document.documentElement.dataset.theme='dark'");
-        expect(composeCardSrcDoc('<div>Plain card</div>', 'light')).not.toContain('var OpenDeskSelect=');
-    });
-
     test('card drag follows the pointer absolutely so the card snaps back after window excursions', () => {
         const stateSource = immersiveDesktopSource.slice(
             immersiveDesktopSource.indexOf("type: 'card-drag',"),
