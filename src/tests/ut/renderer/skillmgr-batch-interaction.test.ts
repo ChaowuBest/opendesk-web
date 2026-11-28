@@ -1,6 +1,4 @@
 import fs from 'fs';
-import { parseHTML } from 'linkedom';
-import { renderBatchActionMenu } from '../../../renderer/components/batch-action-menu.js';
 import { describe, expect, test } from '@jest/globals';
 import { zhCn } from '../../../main/applications/skillmgr/locale/zh-cn.js';
 import { enUs } from '../../../main/applications/skillmgr/locale/en-us.js';
@@ -32,34 +30,25 @@ describe('skill center batch operations (proposal A)', () => {
         expect(source).not.toContain('_disableAllSkills');
     });
 
-    function menu(overrides: Partial<Parameters<typeof renderBatchActionMenu>[0]> = {}) {
-        return parseHTML(renderBatchActionMenu({
-            t: (key) => key,
-            pick: { action: 'pick-vis', hint: 'Add 2' },
-            count: 2,
-            canEnable: true,
-            canDisable: true,
-            scope: 'installed',
-            ...overrides
-        })).document;
-    }
-
-    test('the ⋯ menu separates selection and execution and shows the active pick action', () => {
-        const document = menu();
-        expect(Array.from(document.querySelectorAll('.od-dropdown-group'), (row) => row.textContent)).toEqual([
-            'headPick', 'headExec'
-        ]);
-        expect(Array.from(document.querySelectorAll('[data-batch-action]'), (row) => row.getAttribute('data-batch-action'))).toEqual([
-            'pick-vis', 'clear-sel', 'enable-sel', 'disable-sel', 'delete-sel'
-        ]);
-        expect(menu({ pick: { action: 'pick-all', hint: 'All selected', disabled: true } })
-            .querySelector('[data-batch-action="pick-all"]:disabled')).not.toBeNull();
+    test('the ⋯ menu exposes exactly the selection group and the batch execution group', () => {
+        expect(source).toContain("t('renderer.skill.batch.menu.headPick')");
+        expect(source).toContain("t('renderer.skill.batch.menu.headExec')");
+        for (const action of ['pick-all', 'pick-vis', 'clear-sel', 'enable-sel', 'disable-sel', 'delete-sel']) {
+            expect(source).toContain(`action === '${action}'`);
+        }
+        // 菜单主项随状态动态：无搜索=全选；有搜索=选择搜索结果
+        expect(source).toContain("t('renderer.skill.batch.menu.pickAll')");
+        expect(source).toContain("t('renderer.skill.batch.menu.pickVisible')");
+        expect(source).toContain("t('renderer.skill.batch.menu.clear')");
     });
 
-    test('batch execution applies to the selection with disabled buttons', () => {
-        const document = menu({ canEnable: false, canDisable: true });
-        expect(document.querySelector('[data-batch-action="enable-sel"]:disabled')).not.toBeNull();
-        expect(document.querySelector('[data-batch-action="disable-sel"]:not(:disabled)')).not.toBeNull();
+    test('batch execution applies to the selection with smart graying', () => {
+        // 所选全部已启用 → 批量启用置灰；全部已禁用 → 批量禁用置灰
+        expect(source).toContain('selected.every((s) => s.enabled !== false)');
+        expect(source).toContain('selected.every((s) => s.enabled === false)');
+        // 菜单项与置灰联动
+        expect(source).toContain("this._batchBtnDis(scope, 'enable') ? 'dis' : ''");
+        expect(source).toContain("this._batchBtnDis(scope, 'disable') ? 'dis' : ''");
     });
 
     test('a selection tray keeps chosen skills visible across searches and editable', () => {
@@ -103,9 +92,21 @@ describe('skill center batch operations (proposal A)', () => {
         expect(source).toContain('_syncBatchBadge(scope)');
     });
 
+    test('menu icons follow the 24px-grid 2px-stroke OpenDesk drawing style (no emoji)', () => {
+        expect(source).toContain('stroke-width="2" stroke-linecap="round"');
+        expect(source).not.toContain('>▶️<');
+        expect(source).not.toContain('>⏸️<');
+        expect(source).not.toContain('>🗑️<');
+    });
+
     test('builtin skills never get a batch delete entry', () => {
-        expect(source).toContain('canDelete: !isBuiltin');
-        expect(menu({ scope: 'builtin', canDelete: false }).querySelector('[data-batch-action="delete-sel"]')).toBeNull();
+        const fnStart = source.indexOf('_batchDropdownItemsHtml(scope) {');
+        expect(fnStart).toBeGreaterThan(-1);
+        const fnBody = source.slice(fnStart, source.indexOf('\n    }', fnStart));
+        // 批量删除项由 isBuiltin 三目守卫（内置技能不可删除）
+        expect(fnBody).toContain('isBuiltin');
+        expect(fnBody).toContain('data-batch-action="delete-sel"');
+        expect(fnBody.indexOf('isBuiltin')).toBeLessThan(fnBody.indexOf('data-batch-action="delete-sel"'));
     });
 
     test('iteration leftovers ("append / keep-only" semantics) stay out of the GUI', () => {

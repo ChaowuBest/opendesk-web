@@ -9,8 +9,6 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import dropdownCss from '../../../../renderer/styles/dropdown.css?inline';
-import { renderBatchActionMenu } from '../../../../renderer/components/batch-action-menu.js';
 import { OVERLAY_CSS } from '../../../../common/overlay-styles.js';
 import { WRENCH_SVG } from '../../../../common/ui-icons.js';
 import { AgentOperableHTMLElement, RendererTool, RendererToolset } from '../../widget_utils.js';
@@ -275,10 +273,34 @@ button, input, textarea { font: inherit; }
     padding: 0 4px; box-shadow: 0 0 0 2px #f5f4f2;
 }
 .batch-dropdown-anchor { position: relative; }
+.batch-dropdown {
+    display: none; flex-direction: column;
+    position: absolute; top: calc(100% + 6px); right: 0;
+    width: 260px; background: #fff; border-radius: 12px;
+    border: 1px solid rgba(0,0,0,0.06);
+    box-shadow: 0 8px 32px -8px rgba(0,0,0,0.14), 0 2px 8px -1px rgba(0,0,0,0.04);
+    z-index: 9999; overflow: hidden; animation: dropdown-in 0.16s ease-out;
+}
+.batch-dropdown.visible { display: flex; }
 @keyframes dropdown-in {
     from { opacity: 0; transform: translateY(-4px) scale(0.98); }
     to { opacity: 1; transform: translateY(0) scale(1); }
 }
+.batch-menu-section { padding: 3px; }
+.batch-menu-section + .batch-menu-section { border-top: 1px solid rgba(0,0,0,0.04); }
+.batch-menu-head { font-size: var(--fs-sm); color: #999; font-weight: 600; padding: 6px 10px 4px; }
+.batch-menu-item {
+    display: flex; align-items: center; gap: 10px; width: 100%;
+    padding: 8px 10px; border: none; background: transparent; border-radius: 8px;
+    cursor: pointer; text-align: left; font-size: var(--fs-base); color: #1d1d1f;
+    transition: background 0.12s;
+}
+.batch-menu-item:hover { background: #f5f5f5; }
+.batch-menu-item.dis, .batch-menu-item:disabled { opacity: 0.4; cursor: not-allowed; }
+.batch-menu-item .item-info { display: flex; flex-direction: column; min-width: 0; }
+.batch-menu-item .item-name { font-size: var(--fs-base); }
+.batch-menu-item .item-hint { font-size: var(--fs-sm); color: #999; }
+.batch-menu-empty { padding: 10px; text-align: center; font-size: var(--fs-md); color: #999; }
 .batch-failure-detail {
     margin-top: 10px; padding: 8px 10px; border-radius: 8px;
     background: #FEF2F2; border: 1px solid #FECACA;
@@ -706,6 +728,10 @@ button, input, textarea { font: inherit; }
 :host([data-theme="dark"]) .batch-check input:checked + .batch-box { background: #DF4436; border-color: #DF4436; }
 :host([data-theme="dark"]) .more-btn { background: #2a2a2a; border-color: rgba(255,255,255,0.14); color: #ccc; }
 :host([data-theme="dark"]) .more-btn:hover { background: #333; border-color: rgba(223,68,54,0.5); color: #DF4436; }
+:host([data-theme="dark"]) .batch-dropdown { background: #2a2a2a; border-color: rgba(255,255,255,0.12); }
+:host([data-theme="dark"]) .batch-menu-section + .batch-menu-section { border-top-color: rgba(255,255,255,0.08); }
+:host([data-theme="dark"]) .batch-menu-item { color: #ddd; }
+:host([data-theme="dark"]) .batch-menu-item:hover { background: #333; }
 :host([data-theme="dark"]) .batch-tray { background: #2a2a2a; border-color: rgba(255,255,255,0.12); }
 :host([data-theme="dark"]) .tray-label { color: #ccc; }
 :host([data-theme="dark"]) .tray-chip { background: #2a2a2a; border-color: rgba(255,255,255,0.14); }
@@ -1403,7 +1429,7 @@ class McpMgrEntryWidget extends AgentOperableHTMLElement {
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
                         ${badge}
                     </button>
-                    <div class="batch-dropdown od-dropdown-popup od-batch-menu ${this.showBatchMenu ? 'visible' : ''}">${this.batchDropdownItemsHtml()}</div>
+                    <div class="batch-dropdown ${this.showBatchMenu ? 'visible' : ''}">${this.batchDropdownItemsHtml()}</div>
                 </div>
             </div>
             ${this.renderTrayHtml()}
@@ -1515,20 +1541,55 @@ class McpMgrEntryWidget extends AgentOperableHTMLElement {
         const allSelected = operable.length > 0 && operable.every((server) => selection.has(server.id));
         const visNew = filtered.filter((server) => this.canOperate(server) && !selection.has(server.id)).length;
 
-        const selected = this.selectedServers();
-        return renderBatchActionMenu({
-            t: (key, params) => t(`renderer.mcp.batch.menu.${key}`, params),
-            pick: {
-                action: searching ? 'pick-vis' : 'pick-all',
-                hint: searching
-                    ? t(visNew > 0 ? 'renderer.mcp.batch.menu.pickVisibleHint' : 'renderer.mcp.batch.menu.pickVisibleHintDone', { count: visNew })
-                    : t('renderer.mcp.batch.menu.pickAllHint', { count: operable.length }),
-                disabled: searching ? visNew === 0 : allSelected
-            },
-            count: selection.size,
-            canEnable: selected.some((server) => !server.enabled),
-            canDisable: selected.some((server) => server.enabled)
-        });
+        const pickItem = searching
+            ? visNew > 0
+                ? `<button type="button" class="batch-menu-item" data-batch-action="pick-vis">
+                     <span class="item-info"><span class="item-name">${t('renderer.mcp.batch.menu.pickVisible')}</span><span class="item-hint">${t('renderer.mcp.batch.menu.pickVisibleHint', { count: visNew })}</span></span>
+                   </button>`
+                : `<button type="button" class="batch-menu-item dis" disabled>
+                     <span class="item-info"><span class="item-name">${t('renderer.mcp.batch.menu.pickVisible')}</span><span class="item-hint">${t('renderer.mcp.batch.menu.pickVisibleHintDone', { count: visNew })}</span></span>
+                   </button>`
+            : allSelected
+              ? `<button type="button" class="batch-menu-item dis" disabled>
+                   <span class="item-info"><span class="item-name">${t('renderer.mcp.batch.menu.pickAll')}</span><span class="item-hint">${t('renderer.mcp.batch.menu.pickAllHint', { count: operable.length })}</span></span>
+                 </button>`
+              : `<button type="button" class="batch-menu-item" data-batch-action="pick-all">
+                   <span class="item-info"><span class="item-name">${t('renderer.mcp.batch.menu.pickAll')}</span><span class="item-hint">${t('renderer.mcp.batch.menu.pickAllHint', { count: operable.length })}</span></span>
+                 </button>`;
+        const clearItem =
+            selection.size > 0
+                ? `<button type="button" class="batch-menu-item" data-batch-action="clear-sel">
+                     <span class="item-info"><span class="item-name">${t('renderer.mcp.batch.menu.clear')}</span><span class="item-hint">${t('renderer.mcp.batch.menu.clearHint', { count: selection.size })}</span></span>
+                   </button>`
+                : '';
+
+        const selectedServers = this.selectedServers();
+        const allEnabled = selectedServers.length > 0 && selectedServers.every((server) => server.enabled);
+        const allDisabled = selectedServers.length > 0 && selectedServers.every((server) => !server.enabled);
+        const execItems =
+            selection.size > 0
+                ? `
+                <button type="button" class="batch-menu-item ${allEnabled ? 'dis' : ''}" data-batch-action="enable-sel" ${allEnabled ? 'disabled' : ''}>
+                  <span class="item-info"><span class="item-name">${t('renderer.mcp.batch.menu.enable')}</span><span class="item-hint">${t('renderer.mcp.batch.menu.enableHint', { count: selection.size })}</span></span>
+                </button>
+                <button type="button" class="batch-menu-item ${allDisabled ? 'dis' : ''}" data-batch-action="disable-sel" ${allDisabled ? 'disabled' : ''}>
+                  <span class="item-info"><span class="item-name">${t('renderer.mcp.batch.menu.disable')}</span><span class="item-hint">${t('renderer.mcp.batch.menu.disableHint', { count: selection.size })}</span></span>
+                </button>
+                <button type="button" class="batch-menu-item" data-batch-action="delete-sel">
+                  <span class="item-info"><span class="item-name" style="color:#DF4436;">${t('renderer.mcp.batch.menu.delete')}</span><span class="item-hint">${t('renderer.mcp.batch.menu.deleteHint', { count: selection.size })}</span></span>
+                </button>`
+                : `<div class="batch-menu-empty">${t('renderer.mcp.batch.menu.empty')}</div>`;
+
+        return `
+          <div class="batch-menu-section">
+            <div class="batch-menu-head">${t('renderer.mcp.batch.menu.headPick')}</div>
+            ${pickItem}
+            ${clearItem}
+          </div>
+          <div class="batch-menu-section">
+            <div class="batch-menu-head">${t('renderer.mcp.batch.menu.headExec')}</div>
+            ${execItems}
+          </div>`;
     }
 
     /** 展示名优先，未设置时回退到技术名 */
@@ -1616,7 +1677,7 @@ class McpMgrEntryWidget extends AgentOperableHTMLElement {
             `<button type="button" class="seg-item ${this.activeTab === 'installed' ? 'active' : ''}" data-tab="installed"><span class="seg-icon">▣</span> ${escapeHtml(this._t('renderer.mcp.tab.installed'))}${this.getInstalledServers().length > 0 ? ` <span class="seg-badge">${this.getInstalledServers().length}</span>` : ''}</button>`;
 
         this.shadowRoot!.innerHTML = `
-        <style>${STYLE}${dropdownCss}</style>
+        <style>${STYLE}</style>
         <div class="header-area">
             <div class="header-title">${escapeHtml(this._t('renderer.mcp.title'))}</div>
             <div class="seg-row">
