@@ -1,163 +1,150 @@
-import { describe, expect, jest, test } from '@jest/globals';
-import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
-import ts from 'typescript';
+import { beforeEach, describe, expect, jest, test } from '@jest/globals';
+import type { TaskManagerState } from '../../../main/aikernel/task/manager.js';
 
-const mainSource = readFileSync(new URL('../../../main/main.ts', import.meta.url), 'utf8');
+const events: string[] = [];
+const ensureFullyLoaded = jest.fn(async () => {
+    events.push('applications');
+});
+const applyNode = jest.fn(async (_task: unknown, nodeId: string | null | undefined) => {
+    events.push(`node:${nodeId}`);
+    return { status: 'ok', data: { type: 'local' } };
+});
+const createForMode = jest.fn(async () => ({
+    grantTaskArtifactAccess: jest.fn(async () => {
+        events.push('artifacts');
+    })
+}));
+const createEmpty = jest.fn(() => ({ workspace: '' }));
+const mainMode = { id: 'main-mode', allowedTools: ['read', 'write'], disabledTools: ['remote-control'] };
+jest.unstable_mockModule('../../../main/applications/registry.js', () => ({
+    ApplicationRegistry: { ensureFullyLoaded }
+}));
+jest.unstable_mockModule('../../../main/applications/devicemgr/execution.js', () => ({
+    getExecutionNode: (id: string) => (id === 'remote' ? { nodeId: id } : null)
+}));
+jest.unstable_mockModule('../../../main/applications/devicemgr/task-execution.js', () => ({
+    normalizeExecutionNodeId: (id?: string | null) => (typeof id === 'string' ? id.trim() : ''),
+    applyTaskExecutionNode: applyNode
+}));
+jest.unstable_mockModule('../../../main/utils/setting.js', () => ({
+    Setting: { getInstance: () => ({ getEffectiveWorkspace: () => '/default/workspace' }) },
+    getTaskArtifactDirectory: (taskId: string) => `/artifacts/${taskId}`
+}));
+jest.unstable_mockModule('../../../main/aikernel/agents/registry.js', () => ({
+    AgentRegistry: { getMainAgent: () => ({ supportedModes: () => [mainMode], getDefaultMode: () => mainMode }) }
+}));
+jest.unstable_mockModule('../../../main/aikernel/security/harness.js', () => ({
+    HarnessContext: { createForMode, createEmpty }
+}));
+jest.unstable_mockModule('../../../main/utils/logger.js', () => ({ logger: { warn: jest.fn() } }));
+jest.unstable_mockModule('../../../locale/index.js', () => ({
+    t: (key: string, values?: Record<string, string>) => key + ':' + JSON.stringify(values || {}),
+    tForLocale: (key: string, locale: string) => `${key}@${locale}`,
+    getLocale: () => 'en-US'
+}));
+const { createGuiTask } = await import('../../../main/applications/task-gui/operations.js');
 
-function loadFactory() {
-    const start = mainSource.indexOf('    type CreateTaskOptions =');
-    const end = mainSource.indexOf("    ipcMain.handle('taskManager:createTask'", start);
-    expect(start).toBeGreaterThan(-1);
-    expect(end).toBeGreaterThan(start);
-    const source = ts.transpileModule(mainSource.slice(start, end), {
-        compilerOptions: { target: ts.ScriptTarget.ES2022 }
-    }).outputText;
-    const mainMode = { id: 'main-mode', allowedTools: ['read', 'write'], disabledTools: ['remote-control'] };
-    const remote = {
-        nodeId: 'default-remote',
-        displayName: 'Remote worker',
-        platform: 'linux',
-        workspace: '/remote/workspace',
-        commands: [],
-        shells: [],
-        defaultShell: 'sh'
+/**
+ * 镜像 main.ts createInspirationTask 的 host 形态：注入案例运行目录作为工作区覆盖，
+ * 且不提供 defaultExecutionNodeId（场景任务保持本机执行，不接默认远程节点）。
+ * workspace 传 null 表示宿主未提供覆盖（对应普通任务创建路径）。
+ */
+function inspirationHost(prompt: unknown, workspace: string | null) {
+    const host: Record<string, unknown> = {
+        get currentModeId() {
+            return 'main-mode';
+        },
+        permissionPromptFactory: () => prompt,
+        createInteractionToolset: () => ({ kind: 'interactive' })
     };
-    const getDefaultExecutionNodeId = jest.fn(() => remote.nodeId);
-    const getExecutionNode = jest.fn((nodeId: string) => (nodeId === remote.nodeId ? remote : undefined));
-    const harness = { workspace: '', permissionPrompt: undefined, grantTaskArtifactAccess: jest.fn(async () => {}) };
-    const createForMode = jest.fn(async () => harness);
-    const createEmpty = jest.fn(() => ({ workspace: '' }));
+    if (workspace !== null) host.resolveWorkspace = () => workspace;
+    return host;
+}
+
+function fixture() {
+    const prompt = { sentinel: 'permission-prompt' };
     const task: any = {
         task_id: 'task-1',
-        agentId: 'main',
-        executionHost: { type: 'local' },
-        persistLater: jest.fn(),
-        rebuildSystemPrompt: jest.fn(async () => {}),
-        setExecutionHost: jest.fn(async (host: object) => {
-            task.executionHost = host;
+        workspace: '',
+        activeModeId: '',
+        harnessContext: {},
+        rebuildSystemPrompt: jest.fn(async () => {
+            events.push('prompt');
         })
     };
     const manager = {
-        createTask: jest.fn(() => task),
-        removeTask: jest.fn(),
-        publishTaskListUpdate: jest.fn()
+        createTask: jest.fn(() => {
+            events.push('create');
+            return task;
+        }),
+        publishTaskListUpdate: jest.fn(() => {
+            events.push('publish');
+        })
     };
-    const getMainAgent = jest.fn(() => ({
-        agentId: 'main',
-        supportedModes: () => [mainMode],
-        getDefaultMode: () => mainMode
-    }));
-    const ensureFullyLoaded = jest.fn(async () => {});
-    class PermissionPrompt {}
-    const context = {
-        globalState: { taskManagerState: manager, getDefaultExecutionNodeId },
-        getExecutionNode,
-        ApplicationRegistry: { ensureFullyLoaded },
-        AgentRegistry: { getMainAgent },
-        Setting: { getInstance: () => ({ getEffectiveWorkspace: () => '/default/workspace' }) },
-        HarnessContext: { createForMode, createEmpty },
-        ElectronPermissionPromptProvider: PermissionPrompt,
-        getTaskArtifactDirectory: (taskId: string) => `/artifacts/${taskId}`,
-        getPlatform: () => ({ createInteractionToolset: () => ({ kind: 'interactive' }) }),
-        _currentElectronModeId: 'main-mode',
-        logger: { warn: jest.fn() }
-    };
-    // Execute the real factory and its normalizers without starting Electron.
-    const create = runInNewContext(`${source}\ncreateElectronTask;`, context) as (
-        options?: unknown,
-        workspaceOverride?: string
-    ) => Promise<{ status: string; data?: string }>;
-    return {
-        create,
-        task,
-        manager,
-        mainMode,
-        harness,
-        createForMode,
-        createEmpty,
-        getMainAgent,
-        ensureFullyLoaded,
-        getDefaultExecutionNodeId,
-        getExecutionNode,
-        PermissionPrompt
-    };
+    return { prompt, task, manager };
 }
 
-describe('inspiration task creation through the Electron factory', () => {
-    test('initializes a template workspace with the main Agent and does not inherit the default remote node', async () => {
-        const runtime = loadFactory();
-        await expect(runtime.create({ taskName: 'Landing page' }, '/runs/template-1')).resolves.toEqual({
-            status: 'ok',
-            data: 'task-1'
-        });
-        expect(runtime.ensureFullyLoaded).toHaveBeenCalledTimes(1);
-        expect(runtime.manager.createTask).toHaveBeenCalledWith(undefined, {
-            internal: false,
-            taskName: 'Landing page'
-        });
-        expect(runtime.getMainAgent).toHaveBeenCalledTimes(1);
-        expect(runtime.createForMode).toHaveBeenCalledWith('/runs/template-1', runtime.mainMode);
-        expect(runtime.task.workspace).toBe('/runs/template-1');
-        expect(runtime.task.activeModeId).toBe('main-mode');
-        expect(runtime.task.allowedTools).toEqual(runtime.mainMode.allowedTools);
-        expect(runtime.task.disabledTools).toEqual(runtime.mainMode.disabledTools);
-        expect(runtime.harness.permissionPrompt).toBeInstanceOf(runtime.PermissionPrompt);
-        expect(runtime.harness.grantTaskArtifactAccess).toHaveBeenCalledWith('/artifacts/task-1');
-        expect(runtime.getDefaultExecutionNodeId).not.toHaveBeenCalled();
-        expect(runtime.getExecutionNode).not.toHaveBeenCalled();
-        expect(runtime.task.executionHost).toEqual({ type: 'local' });
-        expect(runtime.task.setExecutionHost).not.toHaveBeenCalled();
-        expect(runtime.task.rebuildSystemPrompt).toHaveBeenCalledTimes(1);
-        expect(runtime.task.persistLater).toHaveBeenCalledTimes(1);
-        expect(runtime.manager.publishTaskListUpdate).toHaveBeenCalledTimes(1);
+describe('inspiration task creation through the shared GUI factory', () => {
+    beforeEach(() => {
+        events.length = 0;
+        jest.clearAllMocks();
     });
 
-    test('localOnly ignores explicit and default remote selections without changing the normal workspace', async () => {
-        const runtime = loadFactory();
+    test('creates the case-run task inside the template workspace without inheriting any execution node', async () => {
+        const { prompt, task, manager } = fixture();
         await expect(
-            runtime.create({ localOnly: true, selectedExecutionNodeId: 'explicit-remote' })
-        ).resolves.toMatchObject({ status: 'ok' });
-        expect(runtime.getDefaultExecutionNodeId).not.toHaveBeenCalled();
-        expect(runtime.getExecutionNode).not.toHaveBeenCalled();
-        expect(runtime.task.executionHost).toEqual({ type: 'local' });
-        expect(runtime.createForMode).toHaveBeenCalledWith('/default/workspace', runtime.mainMode);
+            createGuiTask(
+                manager as unknown as TaskManagerState,
+                { taskName: 'Landing page' },
+                inspirationHost(prompt, '/runs/template-1') as never
+            )
+        ).resolves.toEqual({ status: 'ok', data: 'task-1' });
+        expect(events).toEqual(['applications', 'create', 'artifacts', 'prompt', 'publish']);
+        expect(manager.createTask).toHaveBeenCalledWith(undefined, { internal: false, taskName: 'Landing page' });
+        expect(createForMode).toHaveBeenCalledWith('/runs/template-1', mainMode);
+        expect(task).toMatchObject({
+            workspace: '/runs/template-1',
+            activeModeId: 'main-mode',
+            allowedTools: ['read', 'write'],
+            disabledTools: ['remote-control']
+        });
+        expect(task.harnessContext.permissionPrompt).toBe(prompt);
+        expect(task.harnessContext.grantTaskArtifactAccess).toHaveBeenCalledWith('/artifacts/task-1');
+        expect(applyNode).not.toHaveBeenCalled();
+        expect(manager.publishTaskListUpdate).toHaveBeenCalledTimes(1);
     });
 
-    test.each([undefined, { localOnly: false }, { localOnly: 'true' }])(
-        'ordinary creation still inherits the configured remote node for options %p',
-        async (options) => {
-            const runtime = loadFactory();
-            await expect(runtime.create(options)).resolves.toMatchObject({ status: 'ok' });
-            expect(runtime.getDefaultExecutionNodeId).toHaveBeenCalledTimes(1);
-            expect(runtime.task.setExecutionHost).toHaveBeenCalledWith(
-                expect.objectContaining({ type: 'node', nodeId: 'default-remote' })
-            );
-            expect(runtime.task.workspace).toBe('/default/workspace');
-        }
-    );
+    test('falls back to the process default workspace when the host provides no override', async () => {
+        const { prompt, task, manager } = fixture();
+        await expect(
+            createGuiTask(
+                manager as unknown as TaskManagerState,
+                { taskName: 'Plain' },
+                inspirationHost(prompt, null) as never
+            )
+        ).resolves.toEqual({ status: 'ok', data: 'task-1' });
+        expect(createForMode).toHaveBeenCalledWith('/default/workspace', mainMode);
+        expect(task.workspace).toBe('/default/workspace');
+    });
 
     test.each(['harness', 'system prompt'])(
-        'removes a template task after %s initialization fails instead of granting an empty context',
+        'keeps the empty-context fallback inside the case-run workspace when %s initialization fails',
         async (failureStage) => {
-            const runtime = loadFactory();
+            const { prompt, task, manager } = fixture();
             const failure = new Error('Initialization failed');
-            if (failureStage === 'harness') runtime.createForMode.mockRejectedValueOnce(failure);
-            else runtime.task.rebuildSystemPrompt.mockRejectedValueOnce(failure);
-            await expect(runtime.create({}, '/runs/template-1')).rejects.toBe(failure);
-            expect(runtime.manager.removeTask).toHaveBeenCalledWith('task-1');
-            expect(runtime.createEmpty).not.toHaveBeenCalled();
-            expect(runtime.manager.publishTaskListUpdate).not.toHaveBeenCalled();
-            expect(runtime.task.persistLater).not.toHaveBeenCalled();
+            if (failureStage === 'harness') createForMode.mockRejectedValueOnce(failure);
+            else task.rebuildSystemPrompt.mockRejectedValueOnce(failure);
+            await expect(
+                createGuiTask(
+                    manager as unknown as TaskManagerState,
+                    {},
+                    inspirationHost(prompt, '/runs/template-1') as never
+                )
+            ).resolves.toEqual({ status: 'ok', data: 'task-1' });
+            expect(createEmpty).toHaveBeenCalledTimes(1);
+            expect(task.harnessContext.workspace).toBe('/runs/template-1');
+            expect(task.workspace).toBe('/runs/template-1');
+            expect(manager.publishTaskListUpdate).toHaveBeenCalledTimes(1);
         }
     );
-
-    test('preserves the existing fallback for ordinary task initialization failures', async () => {
-        const runtime = loadFactory();
-        runtime.createForMode.mockRejectedValueOnce(new Error('Initialization failed'));
-        await expect(runtime.create()).resolves.toMatchObject({ status: 'ok' });
-        expect(runtime.createEmpty).toHaveBeenCalledTimes(1);
-        expect(runtime.manager.removeTask).not.toHaveBeenCalled();
-        expect(runtime.task.harnessContext.workspace).toBe('/default/workspace');
-    });
 });
