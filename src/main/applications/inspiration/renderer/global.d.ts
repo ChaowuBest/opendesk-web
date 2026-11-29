@@ -28,6 +28,7 @@ declare global {
             getCommunityCatalog: (channelId?: string) => Promise<InspirationCommunityCaseEntry[]>;
             refreshCommunityCatalog: (channelId?: string) => Promise<InspirationCommunityCaseEntry[]>;
             downloadCase: (entry: InspirationCommunityCaseEntry, channelId?: string) => Promise<void>;
+            deleteCase: (caseId: string) => Promise<void>;
             listCommunityDownloads: () => Promise<CommunityDownloadState[]>;
             onDownloadsChanged: (listener: (states: CommunityDownloadState[]) => void) => () => void;
         };

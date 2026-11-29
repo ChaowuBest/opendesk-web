@@ -40,6 +40,7 @@ import {
     type InspirationCommunityCaseEntry
 } from './common.js';
 import type { LoadedInspirationCase } from './catalog.js';
+import { resolveInspirationDownloadBlock } from './catalog-common.js';
 import { toErrorMessage } from '../../../common/utils/error.js';
 import { logger } from '../../utils/logger.js';
 
@@ -471,10 +472,35 @@ export class CommunityInspirationStore {
     }
 
     /**
+     * 卸载社区案例：移除案例目录并清掉它的下载状态。
+     *
+     * caseId 来自渲染层，先确认解析结果落在社区案例目录内再碰文件系统；
+     * 下载/安装中的案例拒绝删除（安装流程还在往目录里写，删一半会留下残缺状态）。
+     */
+    deleteCase(caseId: string): void {
+        const target = path.resolve(this.casesDir, caseId);
+        if (!isInside(this.casesDir, target)) {
+            throw new Error(`Case id ${caseId} escapes the community case directory, refusing to delete`);
+        }
+        const current = this.downloads.get(caseId);
+        if (current && (current.status === 'downloading' || current.status === 'installing')) {
+            throw new Error(`Case ${caseId} is already being downloaded`);
+        }
+        if (!fs.existsSync(path.join(target, 'manifest.json'))) {
+            throw new Error(`Case ${caseId} is not installed`);
+        }
+        fs.rmSync(target, { recursive: true, force: true });
+        // 清掉下载状态并推送：社区卡片回到「下载」而不是残留「已安装」
+        if (this.downloads.delete(caseId)) this.notifyDownloadsSoon();
+    }
+
+    /**
      * 从清单条目的下载地址拉取压缩包并安装。
      *
      * 同一案例已在下载/安装中时直接拒绝；本地已有该案例时按「更新」处理，
-     * 沿用案例 id 整体覆盖。
+     * 沿用案例 id 整体覆盖。只有清单版本比本地新才放行覆盖（与渲染层三态
+     * 判定同口径）：同版重装、旧清单条目降级都会被拒，坏 manifest 除外
+     * （那是修复路径，见 resolveInspirationDownloadBlock）。
      */
     async downloadCase(
         entry: InspirationCommunityCaseEntry,
@@ -483,6 +509,19 @@ export class CommunityInspirationStore {
         const current = this.downloads.get(entry.id);
         if (current && (current.status === 'downloading' || current.status === 'installing')) {
             throw new Error(`Case ${entry.id} is already being downloaded`);
+        }
+        // 版本闸门放在登记下载状态之前：被拒绝的请求不会在下载列表里留下痕迹
+        const block = resolveInspirationDownloadBlock(
+            this.isInstalled(entry.id),
+            this.readInstalledManifest(entry.id)?.version,
+            entry.version
+        );
+        if (block) {
+            const reason =
+                block === 'alreadyInstalled'
+                    ? `version ${entry.version} is already installed`
+                    : `installed version is newer than ${entry.version}`;
+            throw new Error(`Case ${entry.id} ${reason}, refusing to download`);
         }
         const fetchImpl = options.fetchImpl ?? globalThis.fetch;
         const state: CommunityDownloadState = {

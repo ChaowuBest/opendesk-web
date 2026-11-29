@@ -20,6 +20,7 @@ import { InspirationCommunityCaseEntrySchema, localizeInspirationText } from './
 import type { InspirationCase, InspirationCommunityCaseEntry } from './common.js';
 import { loadCommunityCatalog, INSPIRATION_COMMUNITY_CATALOG_URL } from './community.js';
 import type { CommunityDownloadState, CommunityInspirationStore, LoadCommunityCatalogOptions } from './community.js';
+import { resolveInspirationDownloadBlock } from './catalog-common.js';
 import { toErrorMessage } from '../../../common/utils/error.js';
 import { translateInspiration } from './locale/index.js';
 
@@ -231,6 +232,14 @@ export function registerInspirationHandlers(options: InspirationElectronOptions)
                         state.caseId === entry.id && (state.status === 'downloading' || state.status === 'installing')
                 );
             if (active) throw new InspirationError('downloadInProgress');
+            // 与渲染层三态判定同口径的同步预检：store 闸门是真正的拦截层，
+            // 这里只是为了立刻把错误码回给渲染层，省掉一次注定失败的下载
+            const block = resolveInspirationDownloadBlock(
+                communityStore.isInstalled(entry.id),
+                communityStore.readInstalledManifest(entry.id)?.version,
+                entry.version
+            );
+            if (block) throw new InspirationError(block);
             // 下载在后台进行，通道立即返回；进度走 downloadsChanged 推送，结果走 finished 回调
             void communityStore
                 .downloadCase(entry, { fetchImpl: options.communityFetch, channelId: installChannelId })
@@ -255,6 +264,30 @@ export function registerInspirationHandlers(options: InspirationElectronOptions)
                     });
                 });
             return { caseId: entry.id };
+        })
+    );
+    options.ipcMain.handle('inspiration:deleteCase', (_event, caseId: unknown) =>
+        inspirationReply(async () => {
+            if (!communityStore) throw new InspirationError('communityUnavailable');
+            // caseId 白名单校验：社区案例 id 与清单 schema 同源（小写 kebab-case），
+            // 路径分隔符、盘符、相对段一律不合法，越界请求在入口就被拒
+            if (typeof caseId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(caseId)) {
+                throw new InspirationError('invalidRequest');
+            }
+            // 与下载通道同口径的同步预检：立刻把错误码回给渲染层，store 是真正的拦截层
+            const active = communityStore
+                .listDownloads()
+                .some(
+                    (state) =>
+                        state.caseId === caseId && (state.status === 'downloading' || state.status === 'installing')
+                );
+            if (active) throw new InspirationError('downloadInProgress');
+            if (!communityStore.isInstalled(caseId)) throw new InspirationError('notInstalled');
+            communityStore.deleteCase(caseId);
+            // 案例目录被移除后清掉合并目录缓存并同步预览协议登记，案例列表立刻看不到它
+            inspiration.invalidateCatalog();
+            syncPreviewCases();
+            return { caseId };
         })
     );
 }

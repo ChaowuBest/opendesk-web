@@ -13,8 +13,10 @@ import type { InspirationCase, InspirationCommunityCaseEntry, InspirationLocaliz
 import { INSPIRATION_PREVIEW_PARTITION, localizeInspirationText, OFFICIAL_INSPIRATION_CHANNEL_ID } from '../common.js';
 import type { CommunityDownloadState } from '../community.js';
 import type { InspirationChannelView } from '../channels.js';
+import { resolveInspirationInstallState, type InspirationInstallState } from '../catalog-common.js';
 import { escapeHtml } from '../../../../common/utils/escape.js';
 import { resolveRendererLocale } from '../../../../renderer/locale.js';
+import { showConfirmModal } from '../../../../renderer/components/confirmModal';
 import { createInspirationTranslator } from '../locale/renderer.js';
 import { launchInspiration } from './launch.js';
 import inspirationCss from './styles.css?raw';
@@ -165,11 +167,23 @@ export class InspirationPage extends HTMLElement {
         return escapeHtml(this._t(`renderer.inspiration.${key}`, params));
     }
 
+    /**
+     * 清单条目相对本地已装案例的状态。按全局已装案例判定而非当前页签：
+     * 主进程下载闸门是全局判定，页签只是展示隔离，不能让跨渠道已装的案例
+     * 在别的页签里显示一个点了必被拒的下载按钮（与 catalog-common 同口径）。
+     */
+    private _installState(entry: InspirationCommunityCaseEntry): InspirationInstallState {
+        const installed = this._cases.find((item) => item.id === entry.id);
+        return resolveInspirationInstallState(!!installed, installed?.version, entry.version);
+    }
+
     /** 语言筛选选项：由当前渠道可见案例（含未安装社区条目）的 languages 并集生成，按首现顺序排列 */
     private _languageOptions(): string[] {
         const channelCases = this._activeChannelCases();
-        const installedIds = new Set(channelCases.map((item) => item.id));
-        const sources = [...channelCases, ...this._community.filter((entry) => !installedIds.has(entry.id))];
+        const sources = [
+            ...channelCases,
+            ...this._community.filter((entry) => this._installState(entry) !== 'installed')
+        ];
         const seen = new Set<string>();
         for (const source of sources) {
             for (const code of source.languages) seen.add(code);
@@ -341,8 +355,8 @@ export class InspirationPage extends HTMLElement {
             'favorites'
         ];
         const channelCases = this._activeChannelCases();
-        const installedIds = new Set(channelCases.map((item) => item.id));
-        const pending = this._community.filter((entry) => !installedIds.has(entry.id)).length;
+        // 待下载计数与卡片排除同口径：未安装与可更新的社区条目都算进目录规模
+        const pending = this._community.filter((entry) => this._installState(entry) !== 'installed').length;
         const languageFilter = this._renderLanguageFilter();
         return `<section class="inspiration-catalog">
             <header class="inspiration-heading"><div><div class="inspiration-eyebrow">${this._label('eyebrow')}</div><h1>${this._label('title')}</h1><p>${this._label('subtitle')}</p></div><span class="inspiration-count">${this._label('caseCount', { count: channelCases.length + pending })}</span></header>
@@ -394,11 +408,11 @@ export class InspirationPage extends HTMLElement {
         if (!cards) return;
         const query = this._search.trim().toLocaleLowerCase();
         const channelCases = this._activeChannelCases();
-        const installedIds = new Set(channelCases.map((item) => item.id));
         const models: CardModel[] = [
             ...channelCases.map((item) => ({ source: 'case' as const, item })),
+            // 已装的社区条目不重复展示；清单比本地新时与已装卡片并列显示（更新入口）
             ...this._community
-                .filter((entry) => !installedIds.has(entry.id))
+                .filter((entry) => this._installState(entry) !== 'installed')
                 .map((entry) => ({ source: 'community' as const, entry }))
         ];
         const languageFilter = this._effectiveLanguage(this._languageOptions());
@@ -441,19 +455,21 @@ export class InspirationPage extends HTMLElement {
 
     private _renderCommunityCard(entry: InspirationCommunityCaseEntry): string {
         return `<article class="inspiration-card" data-case-id="${escapeHtml(entry.id)}">
-            <button type="button" class="inspiration-card-open" data-open="${escapeHtml(entry.id)}" aria-label="${escapeHtml(this._localize(entry.title))}">
+            <button type="button" class="inspiration-card-open" data-community-open="${escapeHtml(entry.id)}" aria-label="${escapeHtml(this._localize(entry.title))}">
                 ${this._renderCover(entry.category, entry.kind, this._localize(entry.title))}
                 <div class="inspiration-card-body"><h2>${escapeHtml(this._localize(entry.title))}</h2><p>${escapeHtml(this._localize(entry.description))}</p></div>
             </button>
-            <footer class="inspiration-card-footer"><span class="inspiration-community-badge">${this._label('community')}</span><span class="inspiration-language-list">${this._renderLanguageBadges(entry.languages)}</span>${this._renderDownloadAction(entry)}</footer>
+            <footer class="inspiration-card-footer"><span class="inspiration-community-badge">${this._label('community')}</span><span class="inspiration-language-list">${this._renderLanguageBadges(entry.languages)}</span>${this._renderDownloadAction(entry, this._installState(entry))}</footer>
         </article>`;
     }
 
-    /** 未安装社区条目的下载动作四态：可下载 / 下载中·安装中 / 已完成 / 失败重试 */
-    private _renderDownloadAction(entry: InspirationCommunityCaseEntry): string {
+    /** 社区条目的动作按钮：未装显示下载 / 可更新显示更新 / 下载中·安装中显示进度 / 已完成 / 失败重试 */
+    private _renderDownloadAction(entry: InspirationCommunityCaseEntry, installState: InspirationInstallState): string {
         const state = this._downloads.get(entry.id);
-        if (!state)
-            return `<button type="button" class="inspiration-text-button" data-community-download="${escapeHtml(entry.id)}">${this._label('download')}</button>`;
+        if (!state) {
+            const actionKey = installState === 'update-available' ? 'update' : 'download';
+            return `<button type="button" class="inspiration-text-button" data-community-download="${escapeHtml(entry.id)}">${this._label(actionKey)}</button>`;
+        }
         if (state.status === 'downloading' || state.status === 'installing') return this._renderDownloadProgress(state);
         if (state.status === 'done') return `<span>${this._label('installed')}</span>`;
         return `<span class="inspiration-download-failed" role="alert">${this._label('downloadFailed')}</span><button type="button" class="inspiration-text-button" data-community-download="${escapeHtml(entry.id)}">${this._label('retry')}</button>`;
@@ -469,8 +485,14 @@ export class InspirationPage extends HTMLElement {
 
     private _renderCommunityDetail(entry: InspirationCommunityCaseEntry): string {
         const state = this._downloads.get(entry.id);
+        const installState = this._installState(entry);
+        const installed =
+            installState === 'not-installed' ? null : this._cases.find((item) => item.id === entry.id) || null;
+        // 详情页以本地已装版本为准：可更新条目显示当前版本，清单版本只在未安装时可见
+        const version = installed ? installed.version : entry.version;
+        const actionKey = installState === 'update-available' ? 'update' : 'download';
         const downloadArea = !state
-            ? `<button class="inspiration-button inspiration-primary" type="button" data-community-download="${escapeHtml(entry.id)}">${this._label('download')}${ARROW}</button>`
+            ? `<button class="inspiration-button inspiration-primary" type="button" data-community-download="${escapeHtml(entry.id)}">${this._label(actionKey)}${ARROW}</button>`
             : state.status === 'downloading' || state.status === 'installing'
               ? this._renderDownloadProgress(state)
               : state.status === 'done'
@@ -479,12 +501,17 @@ export class InspirationPage extends HTMLElement {
         return `<section class="inspiration-detail">
             <header class="inspiration-detail-header"><button type="button" class="inspiration-back" data-back><span aria-hidden="true">←</span>${this._label('back')}</button><span>${this._label(`category.${entry.category}`)}</span></header>
             <div class="inspiration-detail-body"><div class="inspiration-preview-column">${this._renderCover(entry.category, entry.kind, this._localize(entry.title))}</div>
-            <div class="inspiration-recipe-column"><div class="inspiration-eyebrow">${this._label(entry.kind)}<span class="inspiration-dot">·</span>${this._label('community')}</div><h1>${escapeHtml(this._localize(entry.title))}</h1><p class="inspiration-description">${escapeHtml(this._localize(entry.description))}</p><p class="inspiration-author">${this._label('version', { version: entry.version })}<span class="inspiration-dot">·</span><span class="inspiration-language-list">${this._renderLanguageBadges(entry.languages)}</span></p>
-            <section class="inspiration-section"><h2>${this._label('download')}</h2>${downloadArea}<p class="inspiration-field-note">${this._label('downloadHint')}</p></section>
+            <div class="inspiration-recipe-column"><div class="inspiration-eyebrow">${this._label(entry.kind)}<span class="inspiration-dot">·</span>${this._label('community')}</div><h1>${escapeHtml(this._localize(entry.title))}</h1><p class="inspiration-description">${escapeHtml(this._localize(entry.description))}</p><p class="inspiration-author">${this._label('version', { version })}<span class="inspiration-dot">·</span><span class="inspiration-language-list">${this._renderLanguageBadges(entry.languages)}</span></p>
+            <section class="inspiration-section"><h2>${this._label(actionKey)}</h2>${downloadArea}<p class="inspiration-field-note">${this._label('downloadHint')}</p></section>
             </div></div></section>`;
     }
 
-    private _renderDetail(item: InspirationCase): string {
+    private _renderDetail(item: InstalledCase): string {
+        // installedChannelId 标记案例安装自社区来源：仅这类已装案例提供卸载入口，内置案例不卸载
+        const uninstallArea =
+            item.installedChannelId !== undefined
+                ? `<p class="inspiration-field-note"><button type="button" class="inspiration-text-button" data-community-delete="${escapeHtml(item.id)}">${this._label('uninstall')}</button></p>`
+                : '';
         return `<section class="inspiration-detail">
             <header class="inspiration-detail-header"><button type="button" class="inspiration-back" data-back><span aria-hidden="true">←</span>${this._label('back')}</button><span>${this._label(`category.${item.category}`)}</span><button type="button" class="inspiration-favorite ${this._favorites.has(item.id) ? 'active' : ''}" data-favorite="${escapeHtml(item.id)}" title="${this._label('favorite')}" aria-label="${this._label('favorite')}" aria-pressed="${this._favorites.has(item.id)}">${STAR}</button></header>
             <div class="inspiration-detail-body"><div class="inspiration-preview-column"><div class="inspiration-preview-heading"><span>${this._label('preview')}</span><div class="inspiration-preview-heading-side"><span class="inspiration-muted" data-preview-note>${this._label('sampleResult')}</span><button type="button" class="inspiration-text-button" data-preview-external title="${this._label('openInBrowser')}" aria-label="${this._label('openInBrowser')}">${this._label('openInBrowser')}</button></div></div><nav class="inspiration-preview-tabs" aria-label="${this._label('preview')}">${item.preview.files.map((file, index) => `<button type="button" data-preview="${index}" class="${this._outputIndex === null && index === this._previewIndex ? 'active' : ''}" aria-pressed="${this._outputIndex === null && index === this._previewIndex}">${escapeHtml(this._localize(file.title))}</button>`).join('')}</nav><div class="inspiration-preview-stage" data-preview-stage></div><div class="inspiration-output-list"><span>${this._label('outputs')}</span>${item.outputs.map((output, index) => this._renderOutput(item, output, index)).join('')}</div></div>
@@ -494,7 +521,7 @@ export class InspirationPage extends HTMLElement {
             ${this._renderInputs(item)}
             <section class="inspiration-section"><label class="inspiration-section-title" for="inspiration-prompt">${this._label('prompt')}</label><textarea id="inspiration-prompt" data-prompt rows="7">${escapeHtml(this._prompt)}</textarea><p class="inspiration-field-note">${this._label(item.kind === 'template' ? 'templateHint' : 'promptHint')}</p></section>
             <div class="inspiration-launch-status" data-status role="status" aria-live="polite"></div>
-            <div class="inspiration-actions"><button class="inspiration-button inspiration-primary" type="button" data-launch="task">${this._label('makeYours')}${ARROW}</button><button class="inspiration-button" type="button" data-launch="chat">${this._label('sendToChat')}</button><button class="inspiration-button inspiration-secondary" type="button" data-target-picker>${this._label('sendToTask')}</button></div><div data-target-container></div><p class="inspiration-field-note">${this._label('draftHint')}</p>
+            <div class="inspiration-actions"><button class="inspiration-button inspiration-primary" type="button" data-launch="task">${this._label('makeYours')}${ARROW}</button><button class="inspiration-button" type="button" data-launch="chat">${this._label('sendToChat')}</button><button class="inspiration-button inspiration-secondary" type="button" data-target-picker>${this._label('sendToTask')}</button></div><div data-target-container></div><p class="inspiration-field-note">${this._label('draftHint')}</p>${uninstallArea}
             </div></div></section>`;
     }
 
@@ -678,27 +705,31 @@ export class InspirationPage extends HTMLElement {
             } else this._renderCards();
         }
         if (button.dataset.open) {
+            // data-open 只承载已装案例；社区条目走 data-community-open，同 id 双条目时点击不产生歧义
             const id = button.dataset.open;
             this._selected = this._cases.find((item) => item.id === id) || null;
-            if (this._selected) {
-                this._previewIndex = 0;
-                this._outputIndex = null;
-                this._prompt = this._localize(this._selected.recipe.prompt);
-                this._inputPaths = {};
-                this._textInputs = {};
-                this._useSamples = true;
-                this._requestId = null;
-                this._targetId = '';
-                this._render();
-            } else {
-                const entry = this._community.find((item) => item.id === id) || null;
-                if (!entry) return;
-                this._selectedCommunity = entry;
-                this._render();
-                // 进入社区详情页即静默下载安装：下载中/安装中/已完成不重复触发，
-                // 失败后再次进入自动重试；完成后由 downloadsChanged 推送自动切换到已安装详情
-                const state = this._downloads.get(entry.id);
-                if (!state || state.status === 'failed') void this._downloadCommunityCase(entry);
+            if (!this._selected) return;
+            this._previewIndex = 0;
+            this._outputIndex = null;
+            this._prompt = this._localize(this._selected.recipe.prompt);
+            this._inputPaths = {};
+            this._textInputs = {};
+            this._useSamples = true;
+            this._requestId = null;
+            this._targetId = '';
+            this._render();
+        }
+        if (button.dataset.communityOpen) {
+            const entry = this._community.find((item) => item.id === button.dataset.communityOpen) || null;
+            if (!entry) return;
+            this._selectedCommunity = entry;
+            this._render();
+            // 只有未安装条目进入详情页即静默下载：下载中/安装中/已完成不重复触发，
+            // 失败后再次进入自动重试；可更新条目等用户点更新按钮手动升级；
+            // 完成后由 downloadsChanged 推送自动切换到已安装详情
+            const state = this._downloads.get(entry.id);
+            if ((!state || state.status === 'failed') && this._installState(entry) === 'not-installed') {
+                void this._downloadCommunityCase(entry);
             }
         }
         if (button.hasAttribute('data-back') && !this._launching) {
@@ -733,6 +764,9 @@ export class InspirationPage extends HTMLElement {
         if (button.dataset.communityDownload) {
             const entry = this._community.find((item) => item.id === button.dataset.communityDownload);
             if (entry) void this._downloadCommunityCase(entry);
+        }
+        if (button.dataset.communityDelete && this._selected?.id === button.dataset.communityDelete) {
+            void this._deleteCommunityCase(this._selected.id, this._localize(this._selected.title));
         }
         if (button.dataset.clearInput && !this._launching) {
             delete this._inputPaths[button.dataset.clearInput];
@@ -847,6 +881,31 @@ export class InspirationPage extends HTMLElement {
         } catch (error) {
             if ((error as { code?: string })?.code === 'downloadInProgress') return;
             // 条目本身来自主进程下发的清单，其余失败（如服务未配置）不阻塞目录浏览
+        }
+    }
+
+    /**
+     * 卸载社区案例：危险操作先过确认弹窗。删除成功后本地缓存立即失效并重拉案例列表，
+     * 详情退回目录网格（downloadsChanged 推送有节流，先自行刷新避免界面残留已装状态）；
+     * 删除被拒（下载中/已在别处卸载等）时刷新详情页状态提示条，不打断浏览。
+     */
+    private async _deleteCommunityCase(caseId: string, title: string): Promise<void> {
+        const confirmed = await showConfirmModal({
+            title: this._label('uninstallConfirmTitle'),
+            message: escapeHtml(this._label('uninstallConfirm', { name: title })),
+            confirmText: this._label('uninstall'),
+            cancelText: this._label('cancel'),
+            danger: true
+        });
+        if (!confirmed) return;
+        try {
+            await window.inspirationAPI.deleteCase(caseId);
+            this._downloads.delete(caseId);
+            this._selected = null;
+            await this._refreshInstalledCases();
+            this._render();
+        } catch {
+            this._showStatus(this._label('uninstallFailed'), true);
         }
     }
 

@@ -108,6 +108,23 @@ function makeZipFetch(body: Buffer): { fetchImpl: typeof fetch } {
     return { fetchImpl };
 }
 
+/** v2 归档的下载地址：与默认 v1 地址不同，供按 URL 路由的 fetch 分发两个版本的包 */
+const DOWNLOAD_URL_V2 =
+    'https://gitcode.com/openharmony-robot/OpenDesk/releases/download/inspiration/weekly-insight-v2.zip';
+
+/** 按下载地址路由归档的 fetch：一次注册里先后下载不同版本的包（安装→更新场景） */
+function makeUrlZipFetch(archives: Array<[string, Buffer]>): typeof fetch {
+    const byUrl = new Map(archives);
+    return (async (url: string | URL | Request) => {
+        const body = byUrl.get(String(url));
+        if (!body) throw new Error(`unexpected download url: ${String(url)}`);
+        return new Response(body, {
+            status: 200,
+            headers: { 'content-length': String(body.byteLength), 'content-type': 'application/zip' }
+        });
+    }) as unknown as typeof fetch;
+}
+
 function makeStore(root: string): InstanceType<typeof CommunityInspirationStore> {
     const store = new CommunityInspirationStore(path.join(root, 'community'));
     store.init();
@@ -270,6 +287,7 @@ test('community channels report communityUnavailable when no store is wired', as
             'inspiration:getCommunityCatalog',
             'inspiration:refreshCommunityCatalog',
             'inspiration:downloadCase',
+            'inspiration:deleteCase',
             'inspiration:listCommunityDownloads'
         ]) {
             const result = await handlers.get(channel)!(
@@ -419,6 +437,285 @@ test('downloadCase rejects entries that do not match the catalog schema', async 
         expect(reply).toEqual({ status: 'error', code: 'invalidRequest' });
         const downloads = await handlers.get('inspiration:listCommunityDownloads')!(undefined);
         expect(downloads.data).toEqual([]);
+    } finally {
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+test('downloadCase refuses to re-download the installed version', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inspiration-community-electron-'));
+    try {
+        const zip = buildCaseZip(MANIFEST);
+        const entry = makeEntry({ sha256: sha256(zip) });
+        const fetchSpy: typeof fetch = jest.fn(makeZipFetch(zip).fetchImpl);
+        const finished = jest.fn();
+        const { handlers } = register(root, {
+            communityStore: makeStore(root),
+            communityFetch: fetchSpy,
+            onCommunityDownloadFinished: finished
+        });
+        const download = handlers.get('inspiration:downloadCase')!;
+        expect(await download(undefined, entry)).toEqual({
+            status: 'ok',
+            data: { caseId: 'community-weekly-insight' }
+        });
+        await waitFor(() => finished.mock.calls.length > 0);
+
+        // 已安装同版本再点下载：同步拒绝（不发起第二次下载，也没有结果通知）
+        expect(await download(undefined, entry)).toEqual({ status: 'error', code: 'alreadyInstalled' });
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        expect(finished).toHaveBeenCalledTimes(1);
+        // 闸门在登记下载状态前就拒绝了：上一次的 done 状态没有被失败态覆盖
+        const downloads = await handlers.get('inspiration:listCommunityDownloads')!(undefined);
+        expect(downloads.data).toHaveLength(1);
+        expect(downloads.data[0]).toMatchObject({ caseId: 'community-weekly-insight', status: 'done' });
+    } finally {
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+test('downloadCase refuses to downgrade an installed case to an older catalog entry', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inspiration-community-electron-'));
+    try {
+        // 先装 v2（模拟已更新过的案例）
+        const zip2 = buildCaseZip({ ...MANIFEST, version: 2 });
+        const entry2 = makeEntry({ version: 2, downloadUrl: DOWNLOAD_URL_V2, sha256: sha256(zip2) });
+        const fetchSpy: typeof fetch = jest.fn(makeZipFetch(zip2).fetchImpl);
+        const finished = jest.fn();
+        const { handlers } = register(root, {
+            communityStore: makeStore(root),
+            communityFetch: fetchSpy,
+            onCommunityDownloadFinished: finished
+        });
+        const download = handlers.get('inspiration:downloadCase')!;
+        expect(await download(undefined, entry2)).toEqual({
+            status: 'ok',
+            data: { caseId: 'community-weekly-insight' }
+        });
+        await waitFor(() => finished.mock.calls.length > 0);
+
+        // 另一渠道清单还挂着同 id 的 v1 条目：拒绝降级覆盖（本地版本被劫走）
+        const zip1 = buildCaseZip(MANIFEST);
+        const entry1 = makeEntry({ sha256: sha256(zip1) });
+        expect(await download(undefined, entry1)).toEqual({ status: 'error', code: 'versionNotNewer' });
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        expect(finished).toHaveBeenCalledTimes(1);
+        // 本地 v2 原样未动
+        const cases = await handlers.get('inspiration:listCases')!(undefined);
+        expect(cases.data.find((c: any) => c.id === 'community-weekly-insight').version).toBe(2);
+    } finally {
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+test('downloadCase updates an installed case when the catalog version is newer', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inspiration-community-electron-'));
+    try {
+        const zip1 = buildCaseZip(MANIFEST);
+        const zip2 = buildCaseZip({ ...MANIFEST, version: 2 });
+        const entry1 = makeEntry({ sha256: sha256(zip1) });
+        const entry2 = makeEntry({ version: 2, downloadUrl: DOWNLOAD_URL_V2, sha256: sha256(zip2) });
+        const fetchSpy: typeof fetch = jest.fn(
+            makeUrlZipFetch([
+                [entry1.downloadUrl, zip1],
+                [entry2.downloadUrl, zip2]
+            ])
+        );
+        const finished = jest.fn();
+        const { handlers } = register(root, {
+            communityStore: makeStore(root),
+            communityFetch: fetchSpy,
+            onCommunityDownloadFinished: finished
+        });
+        const download = handlers.get('inspiration:downloadCase')!;
+        expect(await download(undefined, entry1)).toEqual({
+            status: 'ok',
+            data: { caseId: 'community-weekly-insight' }
+        });
+        await waitFor(() => finished.mock.calls.length > 0);
+
+        // 本地 v1、清单 v2：放行，作为更新覆盖安装
+        expect(await download(undefined, entry2)).toEqual({
+            status: 'ok',
+            data: { caseId: 'community-weekly-insight' }
+        });
+        await waitFor(() => finished.mock.calls.length > 1);
+        expect(finished.mock.calls[1][0]).toMatchObject({ caseId: 'community-weekly-insight', success: true });
+        const cases = await handlers.get('inspiration:listCases')!(undefined);
+        expect(cases.data.find((c: any) => c.id === 'community-weekly-insight').version).toBe(2);
+    } finally {
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+test('the store gate also applies to direct downloadCase callers and allows repairing a broken install', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inspiration-community-electron-'));
+    try {
+        const zip = buildCaseZip(MANIFEST);
+        const entry = makeEntry({ sha256: sha256(zip) });
+        const { fetchImpl } = makeZipFetch(zip);
+        const store = makeStore(root);
+        const { handlers } = register(root, { communityStore: store, communityFetch: fetchImpl });
+        await handlers.get('inspiration:downloadCase')!(undefined, entry);
+        await waitFor(() => store.listDownloads().some((state) => state.status === 'done'));
+
+        // 绕过处理器直接调存储：同版重装同样被拦（渲染层与处理器判定只是省请求的优化，闸门在主进程）
+        await expect(store.downloadCase(entry, { fetchImpl })).rejects.toThrow(/already installed/i);
+        expect(store.listDownloads().some((state) => state.status === 'failed')).toBe(false);
+
+        // 本地 manifest 损坏读不出版本：放行下载，修复后恢复到清单版本
+        const manifestPath = path.join(root, 'community', 'cases', 'community-weekly-insight', 'manifest.json');
+        await fs.writeFile(manifestPath, '{broken json', 'utf8');
+        const repaired = await store.downloadCase(entry, { fetchImpl });
+        expect(repaired).toMatchObject({ id: 'community-weekly-insight', version: 1 });
+        expect(store.readInstalledManifest('community-weekly-insight')).toMatchObject({ version: 1 });
+    } finally {
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+/** 目录是否仍存在：删除语义的断言用（fs/promises 没有 existsSync） */
+async function dirExists(dir: string): Promise<boolean> {
+    try {
+        await fs.stat(dir);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+test('deleteCase removes an installed community case from disk, the merged catalog and the download states', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inspiration-community-electron-'));
+    try {
+        const zip = buildCaseZip(MANIFEST);
+        const entry = makeEntry({ sha256: sha256(zip) });
+        const finished = jest.fn();
+        const changed = jest.fn();
+        const store = makeStore(root);
+        const { handlers } = register(root, {
+            communityStore: store,
+            communityFetch: makeZipFetch(zip).fetchImpl,
+            onCommunityDownloadFinished: finished,
+            onCommunityDownloadsChanged: changed
+        });
+        const download = handlers.get('inspiration:downloadCase')!;
+        expect(await download(undefined, entry)).toEqual({
+            status: 'ok',
+            data: { caseId: 'community-weekly-insight' }
+        });
+        await waitFor(() => finished.mock.calls.length > 0);
+        const caseDir = path.join(root, 'community', 'cases', 'community-weekly-insight');
+        expect(await dirExists(caseDir)).toBe(true);
+
+        const reply = await handlers.get('inspiration:deleteCase')!(undefined, 'community-weekly-insight');
+        expect(reply).toEqual({ status: 'ok', data: { caseId: 'community-weekly-insight' } });
+        // 案例目录真的被移除，合并目录立即刷新，案例列表不再包含它
+        expect(await dirExists(caseDir)).toBe(false);
+        const cases = await handlers.get('inspiration:listCases')!(undefined);
+        expect(cases.status).toBe('ok');
+        expect(cases.data.some((c: any) => c.id === 'community-weekly-insight')).toBe(false);
+        // 下载状态一并清空并推送：社区卡片回到「下载」而不是残留「已安装」
+        const downloads = await handlers.get('inspiration:listCommunityDownloads')!(undefined);
+        expect(downloads.data).toEqual([]);
+        await waitFor(() => changed.mock.calls.length > 0);
+        // 删完还能重新下载：互斥与版本闸门都不再拦这条 id
+        expect(await download(undefined, entry)).toEqual({
+            status: 'ok',
+            data: { caseId: 'community-weekly-insight' }
+        });
+        await waitFor(() => finished.mock.calls.length > 1);
+        const restored = await handlers.get('inspiration:listCases')!(undefined);
+        expect(restored.data.some((c: any) => c.id === 'community-weekly-insight')).toBe(true);
+    } finally {
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+test('deleteCase refuses to remove a case that is still downloading', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inspiration-community-electron-'));
+    try {
+        // 用不结束的流挂起下载：安装还在往目标目录写，删一半会留下残缺状态
+        let closeStream: (() => void) | undefined;
+        const fetchImpl = (async () =>
+            new Response(
+                new ReadableStream<Uint8Array>({
+                    start(controller) {
+                        closeStream = () => controller.close();
+                    }
+                }),
+                { status: 200, headers: { 'content-length': '128', 'content-type': 'application/zip' } }
+            )) as unknown as typeof fetch;
+        const finished = jest.fn();
+        const { handlers } = register(root, {
+            communityStore: makeStore(root),
+            communityFetch: fetchImpl,
+            onCommunityDownloadFinished: finished
+        });
+        const entry = makeEntry();
+        const download = handlers.get('inspiration:downloadCase')!;
+        expect(await download(undefined, entry)).toEqual({
+            status: 'ok',
+            data: { caseId: 'community-weekly-insight' }
+        });
+        expect(await handlers.get('inspiration:deleteCase')!(undefined, 'community-weekly-insight')).toEqual({
+            status: 'error',
+            code: 'downloadInProgress'
+        });
+
+        // 收尾：结束流让挂起的下载以校验失败告终，进程不悬挂
+        closeStream?.();
+        await waitFor(() => finished.mock.calls.length > 0);
+        expect(finished.mock.calls[0][0]).toMatchObject({ caseId: 'community-weekly-insight', success: false });
+    } finally {
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+test('deleteCase rejects path traversal, absolute paths and unknown or builtin ids', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inspiration-community-electron-'));
+    try {
+        const { handlers } = register(root, { communityStore: makeStore(root) });
+        // 社区目录的兄弟目录：删除绝不能蔓延到它
+        const outside = path.join(root, 'outside');
+        await fs.mkdir(outside);
+        await fs.writeFile(path.join(outside, 'keep.txt'), 'keep');
+        const del = handlers.get('inspiration:deleteCase')!;
+        // 相对路径逃逸与绝对路径都在处理器入口被白名单拦下
+        expect(await del(undefined, '../../outside')).toEqual({ status: 'error', code: 'invalidRequest' });
+        expect(await del(undefined, outside)).toEqual({ status: 'error', code: 'invalidRequest' });
+        expect(await dirExists(path.join(outside, 'keep.txt'))).toBe(true);
+        // 未安装的 id（含内置案例 weekly-insight——它不在社区目录里）：明确报 notInstalled
+        expect(await del(undefined, 'weekly-insight')).toEqual({ status: 'error', code: 'notInstalled' });
+        expect(await del(undefined, 'missing-case')).toEqual({ status: 'error', code: 'notInstalled' });
+        // 被拒绝的请求不在下载列表里留痕迹
+        const downloads = await handlers.get('inspiration:listCommunityDownloads')!(undefined);
+        expect(downloads.data).toEqual([]);
+    } finally {
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+test('the store deleteCase applies the same rules to direct callers', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inspiration-community-electron-'));
+    try {
+        const zip = buildCaseZip(MANIFEST);
+        const entry = makeEntry({ sha256: sha256(zip) });
+        const { fetchImpl } = makeZipFetch(zip);
+        const store = makeStore(root);
+        const { handlers } = register(root, { communityStore: store, communityFetch: fetchImpl });
+        await handlers.get('inspiration:downloadCase')!(undefined, entry);
+        await waitFor(() => store.listDownloads().some((state) => state.status === 'done'));
+
+        const caseDir = path.join(root, 'community', 'cases', 'community-weekly-insight');
+        // 越界 id 在存储层就被拒（处理器预检只是省一次注定失败的调用，真正的闸门在存储）
+        expect(() => store.deleteCase('../../outside')).toThrow(/escapes the community case directory/i);
+        // 未安装 id（内置案例不在社区目录）同样拒绝
+        expect(() => store.deleteCase('weekly-insight')).toThrow(/not installed/i);
+        // 已安装的社区案例：目录移除、下载状态清空、isInstalled 立刻为否
+        store.deleteCase('community-weekly-insight');
+        expect(await dirExists(caseDir)).toBe(false);
+        expect(store.listDownloads()).toEqual([]);
+        expect(store.isInstalled('community-weekly-insight')).toBe(false);
     } finally {
         await fs.rm(root, { recursive: true, force: true });
     }

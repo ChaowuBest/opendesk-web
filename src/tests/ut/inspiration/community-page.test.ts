@@ -144,7 +144,7 @@ test('reflects download progress from the snapshot, live pushes and install comp
 
 test('opens a community detail with download action but no recipe or preview', async () => {
     await mount();
-    click('[data-open="community-weekly"]');
+    click('[data-community-open="community-weekly"]');
     expect(page.textContent).toContain('Community weekly');
     expect(page.querySelector('[data-prompt]')).toBeNull();
     expect(page.querySelector('[data-preview-stage]')).toBeNull();
@@ -161,7 +161,7 @@ test('opens a community detail with download action but no recipe or preview', a
 
 test('auto-downloads the community case silently when entering its detail page', async () => {
     await mount();
-    click('[data-open="community-weekly"]');
+    click('[data-community-open="community-weekly"]');
     // 进入详情页即静默触发下载，无需手动点击下载按钮；
     // 渠道列表为空（旧环境/拉取失败）时按官方来源归属
     expect(dom.inspirationAPI.downloadCase).toHaveBeenCalledWith(
@@ -181,33 +181,33 @@ test('does not auto-download while browsing the list or an installed case detail
 
 test('re-entering a community detail while downloading does not trigger a second download', async () => {
     await mount();
-    click('[data-open="community-weekly"]');
+    click('[data-community-open="community-weekly"]');
     expect(dom.inspirationAPI.downloadCase).toHaveBeenCalledTimes(1);
     // 推送下载中状态后返回再进入：不重复触发
     downloadsListener([
         { caseId: 'community-weekly', status: 'downloading', receivedBytes: 0, totalBytes: 1048576, error: '' }
     ]);
     click('[data-back]');
-    click('[data-open="community-weekly"]');
+    click('[data-community-open="community-weekly"]');
     expect(dom.inspirationAPI.downloadCase).toHaveBeenCalledTimes(1);
 });
 
 test('re-entering a community detail after a failed auto download retries automatically', async () => {
     await mount();
-    click('[data-open="community-weekly"]');
+    click('[data-community-open="community-weekly"]');
     expect(dom.inspirationAPI.downloadCase).toHaveBeenCalledTimes(1);
     downloadsListener([
         { caseId: 'community-weekly', status: 'failed', receivedBytes: 0, totalBytes: null, error: 'boom' }
     ]);
     click('[data-back]');
-    click('[data-open="community-weekly"]');
+    click('[data-community-open="community-weekly"]');
     // 失败后再次进入详情页自动重试
     expect(dom.inspirationAPI.downloadCase).toHaveBeenCalledTimes(2);
 });
 
 test('switches to the installed case detail once the download finishes', async () => {
     await mount();
-    click('[data-open="community-weekly"]');
+    click('[data-community-open="community-weekly"]');
     dom.inspirationAPI.listCases = jest
         .fn<any>()
         .mockResolvedValue([
@@ -534,4 +534,69 @@ test('escapes channel names and urls in the source tabs', async () => {
     expect(tab.textContent).toBe('<img src=x onerror=alert(1)>');
     // 地址只进 title 属性值：引号边界内即使序列化保留 '<' 也无法逃逸
     expect(tab.getAttribute('title')).toBe('https://example.com/evil<script>');
+});
+
+test('renders an update action beside the installed case when the catalog version is newer', async () => {
+    dom.inspirationAPI.listCases = async () => [
+        makeCase('report', 'analysis', 'Weekly report'),
+        { ...makeCase('community-weekly', 'analysis', 'Community weekly'), installedChannelId: 'official' }
+    ];
+    dom.inspirationAPI.getCommunityCatalog = async () => [
+        { ...makeEntry('community-weekly', 'analysis', 'Community weekly'), version: 2 }
+    ];
+    useChannels([makeChannel('official', 'Official community')]);
+    await mount();
+    // 已装本地条目与清单可更新条目同时显示：案例卡片 + 社区卡片各一张
+    expect(page.querySelectorAll('[data-case-id="community-weekly"]')).toHaveLength(2);
+    // 计数把可更新条目算进去：2 个案例 + 1 个待更新
+    expect(page.querySelector('.inspiration-count').textContent).toBe('3 curated cases');
+    const update = page.querySelector('[data-community-download="community-weekly"]');
+    expect(update).not.toBeNull();
+    // 手动更新：按钮文案区别于「下载案例」，点击才发起下载
+    expect(update.textContent).toContain('Update');
+    click('[data-community-download="community-weekly"]');
+    expect(dom.inspirationAPI.downloadCase).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'community-weekly', version: 2 }),
+        'official'
+    );
+});
+
+test('hides community entries that the download gate would reject', async () => {
+    useChannels([makeChannel('official', 'Official community'), makeChannel('channel-1', 'Team community')]);
+    // community-weekly 已从 channel-1 安装且与官方清单同版本；官方页签只挂这一条清单
+    dom.inspirationAPI.listCases = async () => [
+        { ...makeCase('community-weekly', 'analysis', 'Community weekly'), installedChannelId: 'channel-1' }
+    ];
+    dom.inspirationAPI.getCommunityCatalog = async (channelId?: string) =>
+        channelId === 'official' ? [makeEntry('community-weekly', 'analysis', 'Community weekly')] : [];
+    await mount();
+    // 跨渠道安装的案例不在官方页签展示，也不显示一个注定被主进程闸门拒绝的下载按钮
+    expect(page.querySelector('[data-case-id="community-weekly"]')).toBeNull();
+    expect(page.querySelector('[data-community-download="community-weekly"]')).toBeNull();
+});
+
+test('shows the installed version with a manual update action in the community detail', async () => {
+    dom.inspirationAPI.listCases = async () => [
+        makeCase('report', 'analysis', 'Weekly report'),
+        { ...makeCase('community-weekly', 'analysis', 'Community weekly'), installedChannelId: 'official' }
+    ];
+    dom.inspirationAPI.getCommunityCatalog = async () => [
+        { ...makeEntry('community-weekly', 'analysis', 'Community weekly'), version: 2 }
+    ];
+    await mount();
+    // 社区卡片（可更新）点开进社区详情，不会误开同 id 已装案例的详情
+    click('[data-community-open="community-weekly"]');
+    // 可更新条目不自动下载，等用户点更新按钮
+    expect(dom.inspirationAPI.downloadCase).not.toHaveBeenCalled();
+    // 详情页显示本地已装版本，不显示清单版本
+    expect(page.textContent).toContain('Version 1');
+    expect(page.textContent).not.toContain('Version 2');
+    const update = page.querySelector('[data-community-download="community-weekly"]');
+    expect(update).not.toBeNull();
+    expect(update.textContent).toContain('Update');
+    click('[data-community-download="community-weekly"]');
+    expect(dom.inspirationAPI.downloadCase).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'community-weekly', version: 2 }),
+        'official'
+    );
 });
