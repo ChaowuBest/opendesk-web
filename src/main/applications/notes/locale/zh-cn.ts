@@ -32,6 +32,7 @@ export const zhCn: Record<string, string> = {
     // ========== Renderer：主界面 ==========
     'renderer.note.new': '新建',
     'renderer.note.search.placeholder': '搜索笔记...',
+    'renderer.note.sort.label': '排序方式',
     'renderer.note.sort.updatedAt': '最近修改',
     'renderer.note.sort.createdAt': '最近创建',
     'renderer.note.sort.title': '按标题',

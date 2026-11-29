@@ -9,23 +9,21 @@ export function mockModelAPI() {
     };
 }
 
-// linkedom does not maintain selectedIndex when selecting an option.
-export function choose(select: HTMLSelectElement | HTMLInputElement, value: string) {
-    if (!('options' in select)) {
-        select.value = value;
-        select.dispatchEvent(new Event('input'));
-        select.dispatchEvent(new Event('change'));
+export function dropdownOptions(trigger: HTMLElement) {
+    return Array.from(trigger.closest('[data-od-select]')!.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+}
+
+export function choose(control: HTMLButtonElement | HTMLInputElement, value: string) {
+    if (control.tagName === 'BUTTON' && control.classList.contains('od-dropdown-control')) {
+        const option = dropdownOptions(control).find((item) => item.getAttribute('value') === value);
+        if (!option) throw new Error(`Missing test option: ${value}`);
+        control.click();
+        option.click();
         return;
     }
-    const option = Array.from(select.options).find((option) => option.value === value);
-    if (!option) throw new Error(`Missing test option: ${value}`);
-    for (const item of select.options) item.removeAttribute('selected');
-    option.selected = true;
-    Object.defineProperty(select, 'selectedIndex', {
-        value: Array.from(select.options).indexOf(option),
-        configurable: true
-    });
-    select.dispatchEvent(new Event('change'));
+    control.value = value;
+    control.dispatchEvent(new Event('input'));
+    control.dispatchEvent(new Event('change'));
 }
 
 export async function settle() {

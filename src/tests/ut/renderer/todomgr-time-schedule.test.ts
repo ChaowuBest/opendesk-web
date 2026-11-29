@@ -134,6 +134,11 @@ describe('automation period and interval picker', () => {
 
     function change(widget: any, selector: string, value: string) {
         const element = widget.querySelector(selector);
+        if (element.getAttribute('role') === 'combobox') {
+            element.click();
+            widget.querySelector(`#${element.id}-options [role="option"][value="${value}"]`).click();
+            return;
+        }
         if (element.tagName === 'SELECT') {
             for (const option of element.querySelectorAll('option')) option.removeAttribute('selected');
             element.querySelector(`option[value="${value}"]`).setAttribute('selected', '');
@@ -263,6 +268,19 @@ describe('automation period and interval picker', () => {
             Array.from(widget.querySelectorAll('[data-period-mode]')).map((element: any) => element.dataset.periodMode)
         ).toEqual(['once', 'daily', 'weekly', 'biweekly', 'monthly', 'yearly']);
         expect(widget.querySelector('#tm-frequency-cron-panel').hidden).toBe(true);
+    });
+
+    test('frequency and calendar selectors use the shared dropdown trigger', async () => {
+        const { widget } = await editor();
+        for (const id of [
+            'tm-frequency-period-trigger',
+            'tm-frequency-period-days',
+            'tm-frequency-month',
+            'tm-frequency-day'
+        ]) {
+            const trigger = widget.querySelector(`#${id}`);
+            expect(trigger.classList.contains('od-dropdown-control')).toBe(true);
+        }
     });
 
     test('frequency tabs fill the column, split evenly and keep an icon for the narrow state', async () => {
@@ -612,8 +630,8 @@ describe('automation period and interval picker', () => {
         change(widget, '#tm-frequency-interval-unit', 'hour');
         expect(widget.querySelector('#tm-frequency-dates-options').hidden).toBe(true);
         change(widget, '#tm-frequency-interval-unit', 'year');
-        expect(widget.querySelector('#tm-cron-hour').value).toBe('10');
-        expect(widget.querySelector('#tm-cron-minute').value).toBe('20');
+        expect(widget.querySelector('#tm-cron-hour').getAttribute('value')).toBe('10');
+        expect(widget.querySelector('#tm-cron-minute').getAttribute('value')).toBe('20');
         await widget._saveEdit(null);
         expect(createdTrigger().recurrence).toMatchObject({
             mode: 'interval',
@@ -657,8 +675,8 @@ describe('automation period and interval picker', () => {
                 if (timezone !== trigger.timezone) change(widget, '#tm-edit-timezone', String(timezone));
                 change(widget, '#tm-frequency-interval-unit', String(unit));
 
-                expect(widget.querySelector('#tm-cron-hour').value).toBe(hour);
-                expect(widget.querySelector('#tm-cron-minute').value).toBe(minute);
+                expect(widget.querySelector('#tm-cron-hour').getAttribute('value')).toBe(hour);
+                expect(widget.querySelector('#tm-cron-minute').getAttribute('value')).toBe(minute);
                 const time = `${String(hour).padStart(2, '0')}:${minute}`;
                 const details = unit === 'week' ? { weekdays: [weekday] } : {};
                 if (unit === 'week')
@@ -686,8 +704,8 @@ describe('automation period and interval picker', () => {
 
                 call.mockClear();
                 const reopened = await editor(saved);
-                expect(reopened.widget.querySelector('#tm-cron-hour').value).toBe(hour);
-                expect(reopened.widget.querySelector('#tm-cron-minute').value).toBe(minute);
+                expect(reopened.widget.querySelector('#tm-cron-hour').getAttribute('value')).toBe(hour);
+                expect(reopened.widget.querySelector('#tm-cron-minute').getAttribute('value')).toBe(minute);
                 await reopened.widget._saveEdit(reopened.plan);
                 expect(
                     (call.mock.calls.find((args: any[]) => args[0] === 'updateGlobalTodo')?.[2] as any)?.trigger
@@ -725,8 +743,8 @@ describe('automation period and interval picker', () => {
             });
             change(widget, '#tm-edit-timezone', 'America/New_York');
             change(widget, '#tm-frequency-interval-unit', 'week');
-            expect(widget.querySelector('#tm-cron-hour').value).toBe('21');
-            expect(widget.querySelector('#tm-cron-minute').value).toBe('0');
+            expect(widget.querySelector('#tm-cron-hour').getAttribute('value')).toBe('21');
+            expect(widget.querySelector('#tm-cron-minute').getAttribute('value')).toBe('0');
             expect(widget.querySelector('[data-day-scope="period"][data-weekday="5"]').checked).toBe(true);
             await widget._saveEdit(plan);
             const saved = (call.mock.calls.find((args: any[]) => args[0] === 'updateGlobalTodo')?.[2] as any)?.trigger;
@@ -757,8 +775,8 @@ describe('automation period and interval picker', () => {
             }
         };
         const { widget, plan } = await editor(trigger);
-        expect(widget.querySelector('#tm-cron-hour').value).toBe('9');
-        expect(widget.querySelector('#tm-cron-minute').value).toBe('37');
+        expect(widget.querySelector('#tm-cron-hour').getAttribute('value')).toBe('9');
+        expect(widget.querySelector('#tm-cron-minute').getAttribute('value')).toBe('37');
         await widget._saveEdit(plan);
         expect(call.mock.calls.find((args: any[]) => args[0] === 'updateGlobalTodo')?.[2].trigger).toEqual(trigger);
     });
@@ -806,8 +824,8 @@ describe('automation period and interval picker', () => {
             }
         };
         const { widget, plan } = await editor(trigger);
-        expect(widget.querySelector('#tm-cron-hour').value).toBe('12');
-        expect(widget.querySelector('#tm-cron-minute').value).toBe('17');
+        expect(widget.querySelector('#tm-cron-hour').getAttribute('value')).toBe('12');
+        expect(widget.querySelector('#tm-cron-minute').getAttribute('value')).toBe('17');
         const checked = (selector: string) =>
             [...widget.querySelectorAll(selector)].map((input: any) => Number(input.dataset.calendarValue));
         expect(checked('#tm-frequency-months-options [data-calendar-value]:checked')).toEqual([2, 6]);
@@ -867,7 +885,7 @@ describe('automation period and interval picker', () => {
         widget.querySelector('#tm-frequency-interval-tab').click();
         widget.querySelector('#tm-frequency-period-tab').click();
         choosePeriod(widget, 'once');
-        expect(widget.querySelector('#tm-dt-hour').value).toBe('17');
+        expect(widget.querySelector('#tm-dt-hour').getAttribute('value')).toBe('17');
         await widget._saveEdit(plan);
         expect(call.mock.calls.find((args: any[]) => args[0] === 'updateGlobalTodo')?.[2].trigger).toEqual({
             type: 'scheduled',

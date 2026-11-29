@@ -11,7 +11,8 @@
 
 import './wizard.css';
 import { escapeHtml } from '../../common/utils/escape.js';
-import { createModelSelect, MODEL_SELECT_CSS } from '../utils/model-select.js';
+import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from './dropdown-select.js';
+import { createModelSelect } from '../utils/model-select.js';
 import { createRendererTranslator } from '../locale.ts';
 import { showInfoModal } from './confirmModal.ts';
 import { notifySettingSideEffectFailures } from '../utils/setting-side-effect-notice.ts';
@@ -381,34 +382,39 @@ class SetupWizard extends HTMLElement {
     }
 
     private _renderModelConfig(): string {
-        const templateOptions = this.providerTemplates
-            .map(
-                (t) =>
-                    `<option value="${escapeHtml(t.name)}" data-url="${escapeHtml(t.base_url)}" data-provider-type="${escapeHtml(t.provider_type || 'openai')}" data-display="${escapeHtml(t.displayName)}">${escapeHtml(t.displayName)}</option>`
-            )
-            .join('');
-
         return `
-        <style>${MODEL_SELECT_CSS}</style>
         <div class="wiz-card">
             <div class="wiz-field">
                 <label class="wiz-label" for="wizard-provider-select">${escapeHtml(
                     this.t('renderer.wizard.fieldProvider')
                 )}</label>
-                <select id="wizard-provider-select" class="wiz-ctl wiz-select">
-                    <option value="">${escapeHtml(this.t('renderer.wizard.fieldProviderPlaceholder'))}</option>
-                    ${templateOptions}
-                    <option value="__custom__">${escapeHtml(this.t('renderer.wizard.fieldProviderCustom'))}</option>
-                </select>
+                ${renderDropdownSelect({
+                    id: 'wizard-provider-select',
+                    label: this.t('renderer.wizard.fieldProvider'),
+                    value: '',
+                    options: [
+                        { value: '', label: this.t('renderer.wizard.fieldProviderPlaceholder') },
+                        ...this.providerTemplates.map((template) => ({
+                            value: template.name,
+                            label: template.displayName
+                        })),
+                        { value: '__custom__', label: this.t('renderer.wizard.fieldProviderCustom') }
+                    ]
+                })}
             </div>
             <div class="wiz-field">
                 <label class="wiz-label" for="wizard-provider-type">${escapeHtml(
                     this.t('renderer.wizard.fieldProviderType')
                 )}</label>
-                <select id="wizard-provider-type" class="wiz-ctl wiz-select">
-                    <option value="openai">OpenAI</option>
-                    <option value="anthropic">Anthropic</option>
-                </select>
+                ${renderDropdownSelect({
+                    id: 'wizard-provider-type',
+                    label: this.t('renderer.wizard.fieldProviderType'),
+                    value: 'openai',
+                    options: [
+                        { value: 'openai', label: 'OpenAI' },
+                        { value: 'anthropic', label: 'Anthropic' }
+                    ]
+                })}
             </div>
             <div class="wiz-field">
                 <label class="wiz-label" for="wizard-base-url">${escapeHtml(this.t('renderer.wizard.fieldBaseUrl'))}</label>
@@ -436,19 +442,17 @@ class SetupWizard extends HTMLElement {
                 </label>
             </div>
             <div class="wiz-field">
-                <label class="wiz-label" for="wizard-model-name">${escapeHtml(
+                <label class="wiz-label" id="wizard-model-label" for="wizard-model-name">${escapeHtml(
                     this.t('config.model.field.model_name')
                 )}</label>
                 <div class="wiz-model-fetch-row">
-                    <div class="wiz-model-select model-combo">
-                        <input id="wizard-model-name" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="wizard-model-suggestions" class="wiz-ctl" disabled autocomplete="off" aria-describedby="wizard-model-error" aria-label="${escapeHtml(
-                            this.t('config.model.field.model_name')
-                        )}">
-                        <button id="wizard-model-name-toggle" class="model-suggestions-toggle" type="button" tabindex="-1" disabled aria-label="${escapeHtml(
+                    <div class="wiz-model-select od-dropdown">
+                        <input id="wizard-model-name" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="wizard-model-suggestions" class="od-dropdown-control" disabled autocomplete="off" aria-describedby="wizard-model-error" aria-labelledby="wizard-model-label">
+                        <button id="wizard-model-name-toggle" class="od-dropdown-toggle" type="button" tabindex="-1" popovertarget="wizard-model-suggestions" disabled aria-label="${escapeHtml(
                             this.t('config.model.discovery.showSuggestions')
-                        )}"><i class="fas fa-chevron-down" aria-hidden="true"></i></button>
-                        <div id="wizard-model-suggestions" class="model-suggestions" role="listbox" hidden></div>
-                        <span id="wizard-model-loading" class="wiz-model-loading" hidden role="status"><i class="fas fa-spinner fa-spin" aria-hidden="true"></i></span>
+                        )}"><span class="od-dropdown-chevron" aria-hidden="true"></span></button>
+                        <div id="wizard-model-suggestions" class="od-dropdown-panel" role="listbox" aria-labelledby="wizard-model-label" hidden></div>
+                        <span id="wizard-model-loading" class="od-dropdown-loading" hidden role="status"><i class="fas fa-spinner fa-spin" aria-hidden="true"></i></span>
                     </div>
                     <button id="wizard-fetch-models" class="wiz-btn wiz-btn-secondary" type="button" disabled>${escapeHtml(
                         this.t('config.model.discovery.fetch')
@@ -983,8 +987,9 @@ class SetupWizard extends HTMLElement {
     }
 
     private _bindModelConfigEvents(): void {
-        const providerSelect = this.querySelector<HTMLSelectElement>('#wizard-provider-select');
-        const providerTypeSelect = this.querySelector<HTMLSelectElement>('#wizard-provider-type');
+        bindDropdownSelects(this);
+        const providerSelect = this.querySelector<HTMLButtonElement>('#wizard-provider-select');
+        const providerTypeSelect = this.querySelector<HTMLButtonElement>('#wizard-provider-type');
         const baseUrlInput = this.querySelector<HTMLInputElement>('#wizard-base-url');
         const toggleKeyBtn = this.querySelector<HTMLButtonElement>('#wizard-toggle-key');
         const verifyBtn = this.querySelector<HTMLButtonElement>('#wizard-verify-btn');
@@ -1017,20 +1022,20 @@ class SetupWizard extends HTMLElement {
         modelSelect.addEventListener('input', clearVerifyResult);
         modelSelect.addEventListener('change', clearVerifyResult);
         const updateFetchButton = () => {
-            fetchBtn.disabled = !providerSelect.value || !baseUrlInput.value.trim();
+            fetchBtn.disabled = !providerSelect.getAttribute('value') || !baseUrlInput.value.trim();
         };
         const resetModels = () => {
             fetchGeneration++;
             clearVerifyResult();
             models.reset(
-                providerSelect.value ? 'config.model.discovery.select' : 'config.model.discovery.providerFirst'
+                providerSelect.getAttribute('value') ? 'config.model.discovery.select' : 'config.model.discovery.providerFirst'
             );
-            modelSelect.disabled = !providerSelect.value;
+            modelSelect.disabled = !providerSelect.getAttribute('value');
             fetchBtn.textContent = this.t('config.model.discovery.fetch');
             updateFetchButton();
         };
         const fetchModels = async () => {
-            if (!providerSelect.value || !baseUrlInput.value.trim()) return;
+            if (!providerSelect.getAttribute('value') || !baseUrlInput.value.trim()) return;
             const request = ++fetchGeneration;
             fetchBtn.disabled = true;
             fetchBtn.textContent = this.t('config.model.discovery.loading');
@@ -1038,7 +1043,7 @@ class SetupWizard extends HTMLElement {
                 window.settingAPI.fetchProviderModels({
                     base_url: baseUrlInput.value.trim(),
                     api_key: this.querySelector<HTMLInputElement>('#wizard-api-key')?.value || '',
-                    provider_type: providerTypeSelect?.value === 'anthropic' ? 'anthropic' : 'openai',
+                    provider_type: providerTypeSelect?.getAttribute('value') === 'anthropic' ? 'anthropic' : 'openai',
                     no_proxy: !!this.querySelector<HTMLInputElement>('#wizard-no-proxy')?.checked,
                     no_ssl: !!this.querySelector<HTMLInputElement>('#wizard-no-ssl')?.checked
                 })
@@ -1062,24 +1067,10 @@ class SetupWizard extends HTMLElement {
         }
 
         providerSelect.addEventListener('change', () => {
-            const selected = providerSelect.options[providerSelect.selectedIndex];
-            if (selected?.dataset.url) {
-                baseUrlInput.value = selected.dataset.url;
-                if (providerTypeSelect) {
-                    providerTypeSelect.value = selected.dataset.providerType === 'anthropic' ? 'anthropic' : 'openai';
-                }
-            } else if (providerSelect.value === '__custom__') {
-                baseUrlInput.value = '';
-                if (providerTypeSelect) {
-                    providerTypeSelect.value = 'openai';
-                }
-                baseUrlInput.focus();
-            } else {
-                baseUrlInput.value = '';
-                if (providerTypeSelect) {
-                    providerTypeSelect.value = 'openai';
-                }
-            }
+            const provider = this.providerTemplates.find((template) => template.name === providerSelect.getAttribute('value'));
+            baseUrlInput.value = provider?.base_url || '';
+            if (providerTypeSelect) updateDropdownSelect(providerTypeSelect, provider?.provider_type === 'anthropic' ? 'anthropic' : 'openai');
+            if (providerSelect.getAttribute('value') === '__custom__') baseUrlInput.focus();
             modelSelect.value = '';
             resetModels();
         });
@@ -1125,16 +1116,16 @@ class SetupWizard extends HTMLElement {
         if (!baseUrl) return false;
         const apiKey = this.querySelector<HTMLInputElement>('#wizard-api-key')?.value || '';
         const providerType =
-            this.querySelector<HTMLSelectElement>('#wizard-provider-type')?.value === 'anthropic'
+            this.querySelector<HTMLButtonElement>('#wizard-provider-type')?.getAttribute('value') === 'anthropic'
                 ? 'anthropic'
                 : 'openai';
         const modelName = this.querySelector<HTMLInputElement>('#wizard-model-name')?.value?.trim();
         if (!modelName) return false;
         const noProxy = this.querySelector<HTMLInputElement>('#wizard-no-proxy')?.checked || false;
         const noSSL = this.querySelector<HTMLInputElement>('#wizard-no-ssl')?.checked || false;
-        const providerSelect = this.querySelector<HTMLSelectElement>('#wizard-provider-select');
-        const providerName =
-            providerSelect?.value && providerSelect.value !== '__custom__' ? providerSelect.value : 'custom';
+        const providerSelect = this.querySelector<HTMLButtonElement>('#wizard-provider-select');
+        const selectedProvider = providerSelect?.getAttribute('value');
+        const providerName = selectedProvider && selectedProvider !== '__custom__' ? selectedProvider : 'custom';
 
         let data: LoadedSettingObject;
         try {
@@ -1243,7 +1234,7 @@ class SetupWizard extends HTMLElement {
         const baseUrl = this.querySelector<HTMLInputElement>('#wizard-base-url')?.value?.trim();
         const apiKey = this.querySelector<HTMLInputElement>('#wizard-api-key')?.value || '';
         const providerType =
-            this.querySelector<HTMLSelectElement>('#wizard-provider-type')?.value === 'anthropic'
+            this.querySelector<HTMLButtonElement>('#wizard-provider-type')?.getAttribute('value') === 'anthropic'
                 ? 'anthropic'
                 : 'openai';
         const modelName = this.querySelector<HTMLInputElement>('#wizard-model-name')?.value?.trim();

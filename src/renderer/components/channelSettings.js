@@ -18,6 +18,7 @@
  * - 账号登出
  */
 
+import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from './dropdown-select.js';
 import { createRendererTranslator } from '../locale.ts';
 import { showConfirmModal, showInfoModal, MODAL_CSS, detectDarkMode } from './confirmModal.ts';
 import { showWorkspacePicker } from './workspacePicker.ts';
@@ -57,7 +58,7 @@ function accountDisplay(account) {
 
 /** 模态 overlay class（confirmModal 自包含深浅色） */
 function modalOverlayClass() {
-    return `od-confirm-modal-overlay ${detectDarkMode() ? 'od-modal-dark' : ''}`;
+    return `od-confirm-modal-overlay sp-form-overlay ${detectDarkMode() ? 'od-modal-dark' : ''}`;
 }
 
 // 模块级样式注入：一次性挂到 document.head，全局生效，不受组件生命周期影响
@@ -106,15 +107,6 @@ const CHANNEL_SETTINGS_STYLE = `
 .od-sp-fg { margin-bottom: 14px; }
 .od-sp-fg:last-child { margin-bottom: 0; }
 .od-sp-fl { display: block; font-size: 11.5px; font-weight: 600; color: var(--mc-ink2); margin-bottom: 5px; }
-.od-sp-fi {
-    width: 100%; padding: 7px 12px; font-size: 13px;
-    border: 1px solid var(--mc-line); border-radius: 8px;
-    background: var(--mc-card-bg); color: var(--mc-ink);
-    outline: none; font-family: inherit; transition: border-color 0.15s; box-sizing: border-box;
-}
-.od-sp-fi::placeholder { color: var(--mc-ink4); }
-.od-sp-fi:focus { border-color: var(--mc-accent); }
-select.od-sp-fi { appearance: none; cursor: pointer; }
 `;
 
 class ChannelSettingsPanel extends HTMLElement {
@@ -513,31 +505,19 @@ class ChannelSettingsPanel extends HTMLElement {
 
         // 消息接收方：默认 OpenDesk（main）
         const resolvedAgentId = runtime.agentId || 'main';
-        const agentOptions = this._agents
-            .map(
-                (agentId) =>
-                    `<option value="${escapeHtml(agentId)}" ${agentId === resolvedAgentId ? 'selected' : ''}>${escapeHtml(this.agentDisplayName(agentId))}</option>`
-            )
-            .join('');
+        const agentOptions = this._agents.map((value) => ({ value, label: this.agentDisplayName(value) }));
 
         // 模式：仅主 agent 展示 只读/标准/效率，默认标准模式
         const isMainAgent = resolvedAgentId === 'main';
         const resolvedModeId = runtime.modeId || 'standard';
-        const modeOptions = agentModes
-            .map(
-                (mode) =>
-                    `<option value="${escapeHtml(mode.id || '')}" ${mode.id === resolvedModeId ? 'selected' : ''}>${escapeHtml(mode.name || '')}</option>`
-            )
-            .join('');
+        const modeOptions = agentModes.map((mode) => ({ value: mode.id || '', label: mode.name || '' }));
 
         // 模型：默认「默认对话模型」（空值，跟随系统默认模型切换）；仅显式配置且有效时选中具体模型
         const selectedModel = runtime.model && models.models.includes(runtime.model) ? runtime.model : '';
-        const modelOptions = ['', ...models.models]
-            .map(
-                (model) =>
-                    `<option value="${escapeHtml(model)}" ${model === selectedModel ? 'selected' : ''}>${escapeHtml(model || t('sp.channel.defaultModel'))}</option>`
-            )
-            .join('');
+        const modelOptions = ['', ...models.models].map((value) => ({
+            value,
+            label: value || t('sp.channel.defaultModel')
+        }));
 
         // 消息分发策略：总是同任务 / 空闲超时切换（默认 1 天）/ 智能投递
         const resolvedDispatchMode = runtime.dispatchPolicy?.mode || 'timeout';
@@ -546,12 +526,7 @@ class ChannelSettingsPanel extends HTMLElement {
             ['sticky', 'sp.channel.dispatchPolicy.sticky'],
             ['timeout', 'sp.channel.dispatchPolicy.timeout'],
             ['smart', 'sp.channel.dispatchPolicy.smart']
-        ]
-            .map(
-                ([value, key]) =>
-                    `<option value="${value}" ${value === resolvedDispatchMode ? 'selected' : ''}>${escapeHtml(t(key))}</option>`
-            )
-            .join('');
+        ].map(([value, key]) => ({ value, label: t(key) }));
         const TIMEOUT_MINUTE_OPTIONS = ['15', '30', '60', '120', '300', '1440'];
         // 配置里若是预设之外的值（手改/旧版本写入），也要原样出现在下拉里：
         // 否则 select 会落到第一项，用户一保存就把间隔静默改成 15 分钟
@@ -562,12 +537,10 @@ class ChannelSettingsPanel extends HTMLElement {
             TIMEOUT_MINUTE_OPTIONS.includes(minutes)
                 ? t('sp.channel.dispatchTimeout.' + minutes)
                 : t('sp.channel.dispatchTimeout.minutes', { minutes });
-        const dispatchTimeoutOptions = timeoutMinuteChoices
-            .map(
-                (minutes) =>
-                    `<option value="${minutes}" ${minutes === resolvedTimeoutMinutes ? 'selected' : ''}>${escapeHtml(timeoutLabel(minutes))}</option>`
-            )
-            .join('');
+        const dispatchTimeoutOptions = timeoutMinuteChoices.map((value) => ({
+            value,
+            label: timeoutLabel(value)
+        }));
 
         const overlay = this.createModal({
             icon: 'fa-sliders',
@@ -582,28 +555,63 @@ class ChannelSettingsPanel extends HTMLElement {
                 </div>
                 <div class="od-sp-fg">
                     <label class="od-sp-fl">${escapeHtml(t('sp.channel.agent'))}</label>
-                    <select class="od-sp-fi" data-runtime-field="agentId">${agentOptions}</select>
+                    ${renderDropdownSelect({
+                        id: 'channel-runtime-agent',
+                        label: t('sp.channel.agent'),
+                        value: resolvedAgentId,
+                        options: agentOptions,
+                        attributes: 'data-runtime-field="agentId"'
+                    })}
                 </div>
                 <div class="od-sp-fg" data-mode-field style="${isMainAgent ? '' : 'display:none;'}">
                     <label class="od-sp-fl">${escapeHtml(t('sp.channel.mode'))}</label>
-                    <select class="od-sp-fi" data-runtime-field="modeId">${modeOptions}</select>
+                    ${renderDropdownSelect({
+                        id: 'channel-runtime-mode',
+                        label: t('sp.channel.mode'),
+                        value:
+                            modeOptions.find((option) => option.value === resolvedModeId)?.value ??
+                            modeOptions[0]?.value ??
+                            '',
+                        options: modeOptions,
+                        attributes: 'data-runtime-field="modeId"'
+                    })}
                 </div>
                 <div class="od-sp-fg">
                     <label class="od-sp-fl">${escapeHtml(t('sp.channel.model'))}</label>
-                    <select class="od-sp-fi" data-runtime-field="model">${modelOptions}</select>
+                    ${renderDropdownSelect({
+                        id: 'channel-runtime-model',
+                        label: t('sp.channel.model'),
+                        value: selectedModel,
+                        options: modelOptions,
+                        attributes: 'data-runtime-field="model"'
+                    })}
                 </div>
                 <div class="od-sp-fg">
                     <label class="od-sp-fl">${escapeHtml(t('sp.channel.dispatchPolicy'))}</label>
-                    <select class="od-sp-fi" data-dispatch-mode>${dispatchModeOptions}</select>
+                    ${renderDropdownSelect({
+                        id: 'channel-dispatch-policy',
+                        label: t('sp.channel.dispatchPolicy'),
+                        value: resolvedDispatchMode,
+                        options: dispatchModeOptions,
+                        attributes: 'data-dispatch-mode'
+                    })}
                 </div>
                 <div class="od-sp-fg" data-timeout-field>
                     <label class="od-sp-fl">${escapeHtml(t('sp.channel.dispatchTimeout'))}</label>
-                    <select class="od-sp-fi" data-dispatch-timeout>${dispatchTimeoutOptions}</select>
+                    ${renderDropdownSelect({
+                        id: 'channel-dispatch-timeout',
+                        label: t('sp.channel.dispatchTimeout'),
+                        value: resolvedTimeoutMinutes,
+                        options: dispatchTimeoutOptions,
+                        attributes: 'data-dispatch-timeout'
+                    })}
                 </div>`,
             footer: `
                 <button type="button" class="od-confirm-btn od-confirm-btn-cancel" data-modal-close>${escapeHtml(t('sp.channel.cancel'))}</button>
                 <button type="button" class="od-confirm-btn od-confirm-btn-primary" data-save-runtime>${escapeHtml(t('sp.channel.save'))}</button>`
         });
+
+        bindDropdownSelects(overlay);
 
         // 工作空间选择（复用 taskview 的 showWorkspacePicker）
         overlay.querySelector('[data-pick-workspace]').addEventListener('click', async () => {
@@ -628,17 +636,19 @@ class ChannelSettingsPanel extends HTMLElement {
             } catch {
                 modes = [];
             }
-            const options = ['', ...modes]
-                .map((mode) => `<option value="${escapeHtml(mode.id || '')}">${escapeHtml(mode.name || '')}</option>`)
-                .join('');
-            modeSelect.innerHTML = options;
+            if (agentSelect.value !== agentId || !modeSelect.isConnected) return;
+            const options = [{ value: '', label: '' }, ...modes.map((mode) => ({
+                value: mode.id || '',
+                label: mode.name || ''
+            }))];
+            updateDropdownSelect(modeSelect, '', options);
             modeField.style.display = '';
         };
         agentSelect.addEventListener('change', () => {
             const agentId = agentSelect.value;
             if (agentId && agentId !== 'main') {
                 modeField.style.display = 'none';
-                modeSelect.value = '';
+                updateDropdownSelect(modeSelect, '');
             } else {
                 void refreshModes(agentId);
             }

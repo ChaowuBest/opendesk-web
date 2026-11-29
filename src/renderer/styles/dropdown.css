@@ -1,0 +1,321 @@
+/*
+ * Copyright (c) 2026 The OpenDesk Team
+ * OpenDesk is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+:root,
+.od-dropdown {
+    --od-dropdown-control-bg: transparent;
+    --od-dropdown-surface: var(--od-bg-elevated, #fff);
+    --od-dropdown-text: var(--od-text, #1c1917);
+    --od-dropdown-muted: var(--od-text-muted, #57534e);
+    --od-dropdown-disabled: var(--od-text-disabled, #78716c);
+    --od-dropdown-border: var(--od-border-strong, #d6d3d1);
+    --od-dropdown-accent: var(--od-accent, #b43c31);
+    --od-dropdown-active: var(--od-bg-muted, #f5f5f4);
+    --od-dropdown-danger: var(--ctx-danger, #b91c1c);
+    --od-dropdown-font: var(--fs-base, 13px) / 1.4 var(--font-sans, system-ui, sans-serif);
+    --od-dropdown-radius: 8px;
+    --od-dropdown-control-height: 36px;
+    --od-dropdown-compact-height: 30px;
+    --od-dropdown-option-height: 32px;
+    --od-dropdown-padding: 10px;
+    --od-dropdown-gap: 8px;
+    --od-dropdown-panel-padding: 4px;
+    --od-dropdown-icon-size: 12px;
+    --od-dropdown-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+}
+
+.od-dropdown-compact {
+    --od-dropdown-control-height: var(--od-dropdown-compact-height);
+}
+
+.od-dropdown {
+    position: relative;
+    min-width: 0;
+    width: 100%;
+    color: var(--od-dropdown-text);
+    font: var(--od-dropdown-font);
+}
+
+:is(.od-dropdown-control, .od-dropdown-toggle, .od-dropdown-option) {
+    appearance: none;
+}
+
+.od-dropdown-control {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--od-dropdown-gap);
+    box-sizing: border-box;
+    width: 100%;
+    min-height: var(--od-dropdown-control-height);
+    padding: 0 var(--od-dropdown-padding);
+    border: 1px solid var(--od-dropdown-border);
+    border-radius: var(--od-dropdown-radius);
+    background: var(--od-dropdown-control-bg);
+    color: var(--od-dropdown-text);
+    font: var(--od-dropdown-font);
+    text-align: start;
+}
+
+button.od-dropdown-control,
+.od-dropdown-toggle {
+    cursor: pointer;
+}
+
+.od-dropdown-control:focus-visible,
+.od-dropdown-control[aria-expanded='true'] {
+    outline: 1px solid var(--od-dropdown-accent);
+    outline-offset: -1px;
+    border-color: var(--od-dropdown-accent);
+}
+
+.od-dropdown-control[aria-invalid='true'] {
+    border-color: var(--od-dropdown-danger);
+    outline-color: var(--od-dropdown-danger);
+}
+
+.od-dropdown-control:disabled,
+.od-dropdown-toggle:disabled,
+.od-dropdown-option:disabled {
+    color: var(--od-dropdown-disabled);
+    cursor: default;
+}
+
+.od-dropdown-value {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.od-dropdown-placeholder {
+    color: var(--od-dropdown-muted);
+}
+
+.od-dropdown-chevron {
+    flex: 0 0 auto;
+    display: grid;
+    place-items: center;
+    width: var(--od-dropdown-icon-size);
+    height: var(--od-dropdown-icon-size);
+    color: var(--od-dropdown-muted);
+}
+
+.od-dropdown-chevron::before {
+    content: '';
+    width: 6px;
+    height: 6px;
+    border: solid currentColor;
+    border-width: 0 1.5px 1.5px 0;
+    transform: translateY(-1.5px) rotate(45deg);
+}
+
+.od-dropdown-control[aria-expanded='true'] .od-dropdown-chevron,
+.od-dropdown-control[aria-expanded='true'] + .od-dropdown-toggle .od-dropdown-chevron {
+    transform: rotate(180deg);
+}
+
+.od-dropdown-chevron[data-direction='right'] {
+    transform: rotate(-90deg);
+}
+
+.od-dropdown-chevron[data-direction='left'] {
+    transform: rotate(90deg);
+}
+
+input.od-dropdown-control {
+    padding-inline-end: calc(var(--od-dropdown-control-height) + 24px);
+}
+
+.od-dropdown-toggle {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    display: grid;
+    place-items: center;
+    width: var(--od-dropdown-control-height);
+    padding: 0;
+    border: 0;
+    background: transparent;
+}
+
+.od-dropdown-toggle:disabled .od-dropdown-chevron {
+    color: var(--od-dropdown-disabled);
+}
+
+.od-dropdown-loading {
+    position: absolute;
+    inset-inline-end: var(--od-dropdown-control-height);
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--od-dropdown-muted);
+}
+
+.od-dropdown-panel {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    box-sizing: border-box;
+    padding: var(--od-dropdown-panel-padding);
+    font: var(--od-dropdown-font);
+}
+
+.od-dropdown-panel:not(.od-dropdown-panel-content) {
+    max-height: min(256px, var(--od-dropdown-available-height, 100vh));
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-color: var(--od-dropdown-border) transparent;
+    scrollbar-width: thin;
+}
+
+.od-dropdown-panel[hidden] {
+    display: none;
+}
+
+.od-dropdown-panel.od-dropdown-searchable:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.od-dropdown-results {
+    position: relative;
+    overflow: auto;
+    min-height: 0;
+}
+
+.od-dropdown-option[hidden] {
+    display: none;
+}
+
+.od-dropdown-panel[data-dropdown-inline] {
+    z-index: 1000;
+}
+
+.od-dropdown-group {
+    padding: 5px var(--od-dropdown-padding);
+    color: var(--od-dropdown-muted);
+    font-size: 0.9em;
+}
+
+.od-dropdown-option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--od-dropdown-gap);
+    width: 100%;
+    min-height: var(--od-dropdown-option-height);
+    padding: 5px var(--od-dropdown-padding);
+    border: 0;
+    border-radius: calc(var(--od-dropdown-radius) - 3px);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+
+.od-dropdown-option-label,
+.od-dropdown-copy {
+    flex: 1;
+    min-width: 0;
+}
+
+.od-dropdown-copy > span {
+    display: block;
+}
+
+.od-dropdown-description {
+    color: var(--od-dropdown-muted);
+    font-size: 0.88em;
+}
+
+.od-dropdown-control .od-dropdown-copy {
+    padding-block: 4px;
+}
+
+.od-dropdown-control .od-dropdown-description {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.od-dropdown-description[hidden] {
+    display: none;
+}
+
+.od-dropdown-leading {
+    flex: none;
+    color: var(--od-dropdown-muted);
+}
+
+.od-dropdown-control:has(.od-dropdown-leading) .od-dropdown-value {
+    flex: 1;
+}
+
+.od-dropdown-option:not(:disabled):hover,
+.od-dropdown-option[data-active],
+.od-dropdown-option[aria-current='true'],
+.od-dropdown-option[aria-selected='true'] {
+    background: var(--od-dropdown-active);
+}
+
+.od-dropdown-option[aria-selected='true']:not(:has(.od-dropdown-checkmark))::after,
+[data-match-trigger-width='false'] .od-dropdown-option[aria-selected='false']:not(:has(.od-dropdown-checkmark))::after,
+.od-dropdown-checkmark {
+    content: '';
+    flex: 0 0 auto;
+    width: 8px;
+    height: 5px;
+    border: solid var(--od-dropdown-accent);
+    border-width: 0 0 1.5px 1.5px;
+    transform: rotate(-45deg);
+}
+
+.od-dropdown-option[aria-selected='false'] .od-dropdown-checkmark,
+[data-match-trigger-width='false'] .od-dropdown-option[aria-selected='false']::after {
+    visibility: hidden;
+}
+
+/* Business pickers keep their existing layout and interactions. */
+.od-dropdown-trigger {
+    border: 1px solid var(--od-dropdown-border) !important;
+    border-radius: var(--od-dropdown-radius) !important;
+    background: var(--od-dropdown-control-bg) !important;
+    color: var(--od-dropdown-text) !important;
+}
+
+.od-dropdown-trigger:focus-visible,
+.od-dropdown-trigger[aria-expanded='true'] {
+    border-color: var(--od-dropdown-accent) !important;
+}
+
+.od-dropdown-panel {
+    border: 1px solid var(--od-dropdown-border) !important;
+    border-radius: var(--od-dropdown-radius) !important;
+    background: var(--od-dropdown-surface) !important;
+    box-shadow: var(--od-dropdown-shadow) !important;
+    color: var(--od-dropdown-text) !important;
+}
+
+.od-dropdown-panel :is(.od-dropdown-popup-option, .ctx-item) {
+    border-radius: calc(var(--od-dropdown-radius) - 3px);
+}
+
+.od-dropdown-panel .od-dropdown-popup-option {
+    color: var(--od-dropdown-text);
+}
+
+.od-dropdown-panel
+    :is(.od-dropdown-popup-option, .ctx-item):is(:hover, .active, .is-current, .ag-selected, [aria-selected='true']) {
+    background-color: var(--od-dropdown-active) !important;
+}

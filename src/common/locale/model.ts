@@ -17,7 +17,11 @@ export const modelEnUs: Record<string, string> = {
     'reasoning.effort.medium': 'Medium Reasoning',
     'reasoning.effort.high': 'Deep Reasoning',
     'reasoning.effort.max': 'Maximum Reasoning',
-    'model.vision': 'vision'
+    'model.vision': 'vision',
+    'model.picker.search': 'Search models',
+    'model.picker.effort': 'Reasoning effort',
+    'model.picker.empty': 'No matching models',
+    'model.picker.back': 'Back to models'
 };
 
 export const modelZhCn: Record<string, string> = {
@@ -27,5 +31,9 @@ export const modelZhCn: Record<string, string> = {
     'reasoning.effort.medium': '推理适中',
     'reasoning.effort.high': '推理深入',
     'reasoning.effort.max': '推理最大化',
-    'model.vision': '视觉'
+    'model.vision': '视觉',
+    'model.picker.search': '搜索模型',
+    'model.picker.effort': '推理强度',
+    'model.picker.empty': '未找到匹配的模型',
+    'model.picker.back': '返回模型列表'
 };

@@ -542,15 +542,6 @@ setup-wizard .wiz-model-select {
     min-width: 0;
 }
 
-setup-wizard .wiz-model-loading {
-    position: absolute;
-    right: 34px;
-    top: 50%;
-    transform: translateY(-50%);
-    color: var(--wiz-ink-3);
-    font-size: 12px;
-}
-
 setup-wizard .wiz-model-error {
     margin: 6px 0 0;
     font-size: 11.5px;

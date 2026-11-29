@@ -154,6 +154,7 @@ export const enUs: Record<string, string> = {
     'renderer.todo.frequency.intervalUnit.week': 'week(s)',
     'renderer.todo.frequency.intervalUnit.month': 'month(s)',
     'renderer.todo.frequency.intervalUnit.year': 'year(s)',
+    'renderer.todo.frequency.minutes': 'Minutes',
     'renderer.todo.frequency.hours': 'Hours',
     'renderer.todo.frequency.selectDays': 'Select days',
     'renderer.todo.frequency.back': 'Back to frequencies',
