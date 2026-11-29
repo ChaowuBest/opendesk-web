@@ -23,6 +23,7 @@
         "build": "npm run typecheck && run-script-os",
         "build:win32": "npm run build:plugins && npm run build-sandbox:windows && node scripts/build-electron.cjs",
         "build:default": "npm run build:plugins && npm run build-sandbox:windows && npm run build-sandbox:linux && npm run build-sandbox:darwin && node scripts/build-electron.cjs",
+        "build:openharmony": "npm run build:default",
         "build-sandbox:windows": "node scripts/build-windows-sandbox.cjs",
         "build-sandbox:linux": "node scripts/build-linux-sandbox.cjs",
         "build-sandbox:darwin": "node scripts/build-darwin-sandbox.cjs",
