@@ -18,6 +18,7 @@ export interface DropdownOption {
     label: string;
     disabled?: boolean;
     displayLabel?: string;
+    annotation?: string;
     description?: string;
     group?: string;
     title?: string;
@@ -98,8 +99,9 @@ export function renderDropdownOptions(id: string, options: readonly DropdownOpti
     const groups: { label?: string; items: string[] }[] = [];
     for (const [index, option] of options.entries()) {
         if (!groups.length || groups.at(-1)?.label !== option.group) groups.push({ label: option.group, items: [] });
+        const annotation = option.annotation ? ` <span class="od-dropdown-annotation">${escapeHtml(option.annotation)}</span>` : '';
         groups.at(-1)!.items.push(`<button type="button" id="${escapeHtml(id)}-${index}" class="od-dropdown-option"
-            value="${escapeHtml(option.value)}" role="option" tabindex="-1" aria-selected="${option.value === value}"${option.disabled ? ' disabled aria-disabled="true"' : ''}${option.title ? ` title="${escapeHtml(option.title)}"` : ''}${option.displayLabel === undefined ? '' : ` data-display-label="${escapeHtml(option.displayLabel)}"`}>${option.leading ? `<span class="od-dropdown-leading" aria-hidden="true">${option.leading}</span>` : ''}<span class="od-dropdown-copy"><span class="od-dropdown-option-label">${escapeHtml(option.label)}</span>${option.description ? `<span class="od-dropdown-description">${escapeHtml(option.description)}</span>` : ''}</span></button>`);
+            value="${escapeHtml(option.value)}" role="option" tabindex="-1" aria-selected="${option.value === value}"${option.disabled ? ' disabled aria-disabled="true"' : ''}${option.title ? ` title="${escapeHtml(option.title)}"` : ''}${option.displayLabel === undefined ? '' : ` data-display-label="${escapeHtml(option.displayLabel)}"`}>${option.leading ? `<span class="od-dropdown-leading" aria-hidden="true">${option.leading}</span>` : ''}<span class="od-dropdown-copy"><span class="od-dropdown-option-label">${escapeHtml(option.label)}${annotation}</span>${option.description ? `<span class="od-dropdown-description">${escapeHtml(option.description)}</span>` : ''}</span></button>`);
     }
     return groups
         .map(({ label, items }) =>
@@ -220,26 +222,21 @@ export function bindDropdownList(
                 viewportListeners = new AbortController();
                 const signal = viewportListeners.signal;
                 view.addEventListener('resize', position, { signal });
-                view.addEventListener(
-                    'scroll',
-                    (event) => {
-                        if (event.target !== scroll) position();
-                    },
-                    { capture: true, signal }
-                );
+                const closeIfOutside = (event: Event) => {
+                    const path = event.composedPath();
+                    if (!path.includes(control) && !path.includes(panel)) close();
+                };
+                const root = control.getRootNode();
+                view.addEventListener('scroll', closeIfOutside, { capture: true, signal });
+                if (root !== control.ownerDocument) {
+                    root.addEventListener('scroll', closeIfOutside, { capture: true, signal });
+                }
                 if (typeof ResizeObserver !== 'undefined') {
                     anchorObserver = new ResizeObserver(position);
                     anchorObserver.observe(control);
                 }
                 if (!supportsPopover) {
-                    panel.ownerDocument.addEventListener(
-                        'pointerdown',
-                        (event) => {
-                            const path = event.composedPath();
-                            if (!path.includes(control) && !path.includes(panel)) close();
-                        },
-                        { capture: true, signal }
-                    );
+                    panel.ownerDocument.addEventListener('pointerdown', closeIfOutside, { capture: true, signal });
                 }
             }
         }
