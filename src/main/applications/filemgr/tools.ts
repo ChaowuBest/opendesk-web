@@ -879,7 +879,7 @@ export class ReadFileTool extends BaseTool<typeof readFileSchema> {
         let detail = filePath ? escapeHtml(filePath) : '';
 
         if (offset != null || limit != null) {
-            const rangeStr = formatLineRange(offset, limit);
+            const rangeStr = formatLineRange(offset, limit, t);
             if (rangeStr) {
                 detail += ` · ${escapeHtml(rangeStr)}`;
             }
@@ -888,12 +888,13 @@ export class ReadFileTool extends BaseTool<typeof readFileSchema> {
         if (toolcall.status === 'success' && typeof toolcall.result === 'string') {
             // 结果为多行可读文本（[文件] / [文件未变化] 固定首行标记），行数信息只在首行
             if (toolcall.result.startsWith('[文件未变化] ')) {
-                detail += ' · 未变化，复用上次读取内容';
+                detail += ` · ${escapeHtml(t('filemgr.card.cached'))}`;
             } else if (toolcall.result.startsWith('[文件] ')) {
                 const firstLine = toolcall.result.split('\n')[0];
                 const m = firstLine.match(/ · 共 (\d+) 行/) ?? firstLine.match(/空文件（(\d+) 行）/);
                 if (m) {
-                    detail += ` · ${m[1]} 行`;
+                    const count = Number(m[1]);
+                    detail += ` · ${escapeHtml(t(count === 1 ? 'filemgr.card.line' : 'filemgr.card.lines', { count }))}`;
                 }
             }
         }
@@ -1351,7 +1352,19 @@ export class AskImageTool extends BaseTool<typeof askImageSchema> {
     }
 }
 
-function formatLineRange(offset?: number, limit?: number): string {
+function formatWriteCardStats(info: { lineCount: number; contentLen: number }): string {
+    const lines = t(info.lineCount === 1 ? 'filemgr.card.line' : 'filemgr.card.lines', { count: info.lineCount });
+    const characters = t(info.contentLen === 1 ? 'filemgr.card.char' : 'filemgr.card.chars', { count: info.contentLen.toLocaleString() });
+    return t('filemgr.card.writeStats', { lines, characters });
+}
+
+function formatLineRange(offset?: number, limit?: number, translate?: typeof t): string {
+    if (translate) {
+        if (offset != null && limit != null) return translate('filemgr.card.range', { first: offset, last: offset + limit - 1 });
+        if (offset != null) return translate('filemgr.card.fromLine', { first: offset });
+        if (limit != null) return translate(limit === 1 ? 'filemgr.card.firstLine' : 'filemgr.card.firstLines', { count: limit });
+        return '';
+    }
     if (offset != null && limit != null) {
         return `第 ${offset}~${offset + limit - 1} 行`;
     } else if (offset != null) {
@@ -1775,7 +1788,7 @@ export class WriteFileTool extends BaseTool<typeof writeFileSchema> {
                 });
             }
             const info = getWriteFileInfo(toolcall, content);
-            const stat = `${info.lineCount} 行, ${info.contentLen.toLocaleString()} 字符`;
+            const stat = formatWriteCardStats(info);
             return renderPreviewCard({
                 icon: 'fas fa-pen-to-square',
                 title,
@@ -1788,10 +1801,11 @@ export class WriteFileTool extends BaseTool<typeof writeFileSchema> {
         let detail = filePath ? escapeHtml(filePath) : '';
         if (toolcall.status === 'running' && content && content.length > 0) {
             const info = getWriteFileInfo(toolcall, content);
-            detail += ` · 正在写入 ${info.lineCount} 行`;
+            const lines = t(info.lineCount === 1 ? 'filemgr.card.line' : 'filemgr.card.lines', { count: info.lineCount });
+            detail += ` · ${escapeHtml(t('filemgr.card.writing', { lines }))}`;
         } else if (toolcall.status === 'success' && content && content.length > 0) {
             const info = getWriteFileInfo(toolcall, content);
-            detail += ` · ${info.lineCount} 行, ${info.contentLen.toLocaleString()} 字符`;
+            detail += ` · ${escapeHtml(formatWriteCardStats(info))}`;
         }
 
         // 网页文件不就地预览：点路径直接看渲染结果，右键弹文件胶囊菜单，「编辑」徽标进编辑器
@@ -2802,7 +2816,8 @@ export class GlobFilesTool extends BaseTool<typeof globSchema> {
         if (toolcall.status === 'success' && toolcall.result) {
             const foundMatch = toolcall.result.match(/找到 (\d+) 个文件/);
             if (foundMatch) {
-                detail += ` · ${foundMatch[1]} 个文件`;
+                const count = Number(foundMatch[1]);
+                detail += ` · ${escapeHtml(t(count === 1 ? 'filemgr.card.file' : 'filemgr.card.files', { count }))}`;
             }
         }
 
@@ -3714,7 +3729,11 @@ export class GrepFilesTool extends BaseTool<typeof grepSchema> {
         if (toolcall.status === 'success' && toolcall.result) {
             const summaryMatch = toolcall.result.match(/在 (\d+) 个文件中找到 (\d+) 处匹配/);
             if (summaryMatch) {
-                detail += ` · ${summaryMatch[1]} 文件 / ${summaryMatch[2]} 处匹配`;
+                const fileCount = Number(summaryMatch[1]);
+                const count = Number(summaryMatch[2]);
+                const files = t(fileCount === 1 ? 'filemgr.card.file' : 'filemgr.card.files', { count: fileCount });
+                const matches = t(count === 1 ? 'filemgr.card.match' : 'filemgr.card.matches', { count });
+                detail += ` · ${escapeHtml(files)} / ${escapeHtml(matches)}`;
             }
         }
 

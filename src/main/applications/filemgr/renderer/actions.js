@@ -155,17 +155,17 @@ function buildActionsDom(doc, options) {
 
     const hint = doc.createElement('div');
     hint.className = 'hint';
-    hint.textContent = '勾选你想让 AI 理解的文件夹';
+    hint.textContent = options.t?.('renderer.filemgr.pickFolders') ?? '勾选你想让 AI 理解的文件夹';
 
     const actions = doc.createElement('div');
     actions.className = 'fs-quick-actions';
 
-    const workspaceButton = createButton(doc, 'fs-quick-btn', 'fa-arrow-rotate-left', '当前工作空间');
-    const homeButton = createButton(doc, 'fs-quick-btn', 'fa-house', '家目录');
+    const workspaceButton = createButton(doc, 'fs-quick-btn', 'fa-arrow-rotate-left', options.t?.('renderer.filemgr.quickWorkspace') ?? '当前工作空间');
+    const homeButton = createButton(doc, 'fs-quick-btn', 'fa-house', options.t?.('renderer.filemgr.quickHome') ?? '家目录');
     const divider = doc.createElement('span');
     divider.className = 'fs-action-divider';
     divider.setAttribute('aria-hidden', 'true');
-    const resetButton = createButton(doc, 'fs-reset-btn', 'fa-arrows-rotate', '重置文件系统');
+    const resetButton = createButton(doc, 'fs-reset-btn', 'fa-arrows-rotate', options.t?.('renderer.filemgr.reset') ?? '重置文件系统');
 
     workspaceButton.addEventListener('click', () => {
         const defaultWorkspace = getDefaultWorkspace();
