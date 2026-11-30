@@ -50,6 +50,7 @@ describe('ActiveTaskFileStore 读写', () => {
         });
 
         const reopened = new ActiveTaskFileStore(filePath);
+        expect(reopened.listChannelIds()).toContain('feishu');
         expect(reopened.load('feishu')).toEqual({
             'feishu:bot-1:user-1': { taskId: 'task-1', updatedAt: 111 },
             'feishu:bot-1:group-1': { taskId: 'task-2', updatedAt: 222 }

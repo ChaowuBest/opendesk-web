@@ -31,13 +31,13 @@ import {
 import type { Participant } from '../../aikernel/types/index.js';
 import type { ChannelPlugin, ChannelAccountStatus, ChannelGatewayContext, InboundChannelMessage } from './types.js';
 import { recordContact, getContacts } from './contacts.js';
-import { ChannelMessageRouter, type ChannelReply } from './router.js';
+import { ChannelMessageRouter, extractChannelReply, type ChannelReply, type ChannelSessionRef } from './router.js';
+import { ChannelTaskRetryNotifier, type ChannelRetryNoticeInfo } from './task-retry-notifier.js';
 import { getTempDirectory } from '../filemgr/tools.js';
 import os from 'os';
 import { Skill } from '../../aikernel/skill.js';
 import { BaseToolset, ToolResult } from '../../aikernel/tool.js';
 import { GlobalHooks } from '../../aikernel/hooks.js';
-import { AssistantMessage } from '../../aikernel/messages.js';
 import type { TaskState, TurnInteractionBinding } from '../../aikernel/states/tasks.js';
 import { MANAGE_CHANNELS_SKILL } from './skills.js';
 import path from 'path';
@@ -51,7 +51,6 @@ import {
     GetChannelConfigTool,
     CreateFeishuBotTool,
     SendFileTool,
-    SEND_FILE_TOOL_NAME,
     LoginChannelTool,
     type LoginChannelState
 } from './tools.js';
@@ -118,6 +117,13 @@ export function resolveAccountDisplayName(
     return account?.accountName || accountId;
 }
 
+export { extractChannelReply } from './router.js';
+
+/** 会话引用的集合键：与激活任务注册表的绑定键同构 */
+function channelSessionKey(session: ChannelSessionRef): string {
+    return `${session.channel}:${session.accountId}:${session.recipientId}`;
+}
+
 export type ChannelStateChangeCallback = (states: ChannelRuntimeState[]) => void;
 
 export interface LoginResult {
@@ -140,6 +146,19 @@ export class ChannelMgrApplication extends BaseApplication {
     private disposePluginChangedBridge?: () => void;
     /** 标记本轮 turn 由渠道入站消息触发，afterFinishTurn 钩子无需回显用户消息到渠道 */
     private skipUserEchoTasks = new WeakSet<object>();
+
+    /** 每个任务一个 notifier；保存原对象以便删除后退订，无需反查或加载任务。 */
+    private retryNotifiers = new Map<
+        string,
+        {
+            task: TaskState;
+            notifier: ChannelTaskRetryNotifier;
+            subscriptionId: string;
+        }
+    >();
+
+    /** 会话引用由绑定快照恢复和对账；最后一个会话解绑时才卸载。 */
+    private retrySessions = new Map<string, Set<string>>();
 
     /** 渠道结构化用户交互服务（权限审批 / askUser 透传与结算） */
     private readonly interactionService: ChannelInteractionService;
@@ -248,12 +267,20 @@ export class ChannelMgrApplication extends BaseApplication {
      * 允许延迟启动：先配置路由器，后续通过 ensureLoaded() 触发实际初始化。
      */
     configureRouter(router: ChannelMessageRouter, workspace?: string): void {
+        if (this.router) {
+            this.router.onChannelTaskBound = undefined;
+            this.router.onChannelTaskUnbound = undefined;
+        }
+        for (const taskId of this.retryNotifiers.keys()) this.detachRetryNotifier(taskId);
         this.workspace = workspace;
         this.router = router;
         // 从该 account 进入的消息按 account 绑定的 workspace/agentId/model 路由
         router.setAccountRuntimeResolver((channelId, accountId) => this.getAccountRuntimeConfig(channelId, accountId));
         // 激活任务绑定落在 channelmgr 私有数据目录（运行态，不进 settings.json）
         router.setActiveTaskRegistry(new ActiveTaskRegistry(this.createActiveTaskStore()));
+        // 渠道任务绑定/解绑 → 按会话引用挂载/卸载自动重试提示订阅器（幂等；仅渠道 origin 任务生效）
+        router.onChannelTaskBound = (task, session) => this.attachRetryNotifier(task, session);
+        router.onChannelTaskUnbound = (taskId, session) => this.detachRetryNotifier(taskId, session);
         // 渠道斜杠命令（/new 等）：命中后不进入任务路由
         this.commandBus.register(createNewTaskCommand({ router }));
         this.commandBus.register(
@@ -268,6 +295,7 @@ export class ChannelMgrApplication extends BaseApplication {
         const outboundToolset = new BaseToolset('channel-outbound');
         outboundToolset.addTool(new SendFileTool());
         router.addExtraToolset(outboundToolset);
+        this.reconcileRetryNotifiers();
     }
 
     /** 确保初始化已完成（dashboard 等调用方可 await） */
@@ -295,6 +323,9 @@ export class ChannelMgrApplication extends BaseApplication {
             // 从已持久化的渠道任务恢复「会话 → 激活任务」绑定，使重启后消息仍进入原对话
             this.router?.restoreSessionBindings();
 
+            // 重启恢复全部会话引用，而非仅恢复 task.origin 对应的一个会话。
+            this.reconcileRetryNotifiers();
+
             // 注册全局钩子：任何带渠道绑定的任务在 turn 结束后，
             // 自动将用户消息和 assistant 回复（文本 + 媒体）发送回渠道。
             GlobalHooks.afterFinishTurn(async ({ task }) => {
@@ -321,7 +352,7 @@ export class ChannelMgrApplication extends BaseApplication {
                 }
 
                 // 提取并发送回复（文本优先，媒体在后）
-                const reply = extractChannelReply(task);
+                const reply = extractChannelReply(task, 'hook');
                 if (reply) {
                     await this.sendChannelReply(task.origin, reply);
                 }
@@ -343,61 +374,6 @@ export class ChannelMgrApplication extends BaseApplication {
                     }
                 }
                 return '';
-            }
-
-            /**
-             * 从 task 消息历史中提取 ChannelReply（文本 + 媒体文件列表）。
-             * 逻辑对齐 router.extractReply()。
-             */
-            function extractChannelReply(task: TaskState): ChannelReply | null {
-                // 找到最后一条非 internal 的 UserMessage
-                let lastUserMsgIdx = -1;
-                for (let i = task.chat_context.messages.length - 1; i >= 0; i--) {
-                    const msg = task.chat_context.messages[i];
-                    if (msg.role === 'user' && !(msg as any).internal) {
-                        lastUserMsgIdx = i;
-                        break;
-                    }
-                }
-                if (lastUserMsgIdx === -1) return null;
-
-                // 收集该 UserMessage 之后的所有 AssistantMessage
-                const relevantAssistantMessages: AssistantMessage[] = [];
-                for (let i = lastUserMsgIdx + 1; i < task.chat_context.messages.length; i++) {
-                    const msg = task.chat_context.messages[i];
-                    if (msg instanceof AssistantMessage) {
-                        relevantAssistantMessages.push(msg);
-                    }
-                }
-                if (relevantAssistantMessages.length === 0) return null;
-
-                // 收集 SendFile 工具调用中的成功文件路径
-                const mediaUrls: string[] = [];
-                let lastText = '';
-                for (const msg of relevantAssistantMessages) {
-                    for (const part of msg.content) {
-                        if (part.type === 'tool_call') {
-                            for (const tc of (part as any).toolcalls || []) {
-                                if (tc.tool_name === SEND_FILE_TOOL_NAME && tc.status === 'success') {
-                                    const filePath = tc.args_object?.filePath;
-                                    if (filePath) mediaUrls.push(filePath);
-                                }
-                            }
-                        }
-                    }
-                    // 最后一条文本覆盖前面的
-                    for (let j = msg.content.length - 1; j >= 0; j--) {
-                        const part = msg.content[j];
-                        if (part.type === 'text' && (part as any).text) {
-                            lastText = (part as any).text;
-                            break;
-                        }
-                    }
-                }
-
-                const text = lastText.trim();
-                if (!text && mediaUrls.length === 0) return null;
-                return { text, mediaUrls };
             }
 
             // 加载原生插件系统（ctx.channels.register）注册的 channel
@@ -751,6 +727,8 @@ export class ChannelMgrApplication extends BaseApplication {
             logger.warn('消息路由未配置，丢弃入站消息');
             return;
         }
+        // 旁路删除的任务（桌面端/TUI）没有解绑回调，处理入站消息时对账回收滞留订阅器
+        this.reconcileRetryNotifiers();
 
         const replyTo = message.chatType === 'group' && message.groupId ? message.groupId : message.senderId;
 
@@ -777,7 +755,7 @@ export class ChannelMgrApplication extends BaseApplication {
 
         logger.info(`[channelmgr] routeInboundMessage returned: "${reply?.text?.substring(0, 50)}..."`);
 
-        // 会话没跑起来时不会有 turn 结束事件，错误回执必须在这里直接发；
+        // 会话未启动或压缩暂停跳过了 finish hook 时，错误回执在这里直接发送；
         // 正常回复仍由 afterFinishTurn 统一发送，避免重复投递。
         if (reply.error) {
             await this.sendChannelReply(
@@ -786,7 +764,7 @@ export class ChannelMgrApplication extends BaseApplication {
             );
         }
 
-        // 文本和媒体回复已由 afterFinishTurn 全局钩子统一发送
+        // 其余文本和媒体回复由 afterFinishTurn 全局钩子统一发送
     }
 
     /**
@@ -1207,10 +1185,99 @@ export class ChannelMgrApplication extends BaseApplication {
     }
 
     /**
+     * 为渠道任务挂载 LLM 自动重试提示订阅器（幂等；仅渠道 origin 任务生效）。
+     * 重试 chunk 由内核在自动重试窗口发布；通知器内部串行发送、不阻塞内核分发。
+     * 同一任务被多个会话绑定时按 (会话, taskId) 引用计数：任一会话解绑不影响其余会话的提示。
+     */
+    attachRetryNotifier(task: TaskState, session: ChannelSessionRef): void {
+        if (task.origin?.type !== 'channel') return;
+        if (
+            this.router?.getActiveSessionTaskId(session.channel, session.accountId, session.recipientId) !==
+            task.task_id
+        )
+            return;
+        let sessions = this.retrySessions.get(task.task_id);
+        if (!sessions) {
+            sessions = new Set();
+            this.retrySessions.set(task.task_id, sessions);
+        }
+        sessions.add(channelSessionKey(session));
+        if (this.retryNotifiers.has(task.task_id)) return;
+        const notifier = new ChannelTaskRetryNotifier(task, (owner, info) => this.sendRetryNotice(owner, info));
+        const subscriptionId = task.addSubscriber(notifier);
+        this.retryNotifiers.set(task.task_id, { task, notifier, subscriptionId });
+    }
+
+    /**
+     * 释放会话对任务重试订阅器的引用（不带 session 时清空全部引用）；最后一个引用
+     * 释放才卸载订阅器。未挂载/无此会话引用时静默返回。
+     */
+    detachRetryNotifier(taskId: string, session?: ChannelSessionRef): void {
+        if (session) {
+            const sessions = this.retrySessions.get(taskId);
+            if (!sessions?.delete(channelSessionKey(session))) return;
+            if (sessions.size > 0) return;
+            this.retrySessions.delete(taskId);
+        } else {
+            this.retrySessions.delete(taskId);
+        }
+        const attached = this.retryNotifiers.get(taskId);
+        if (!attached) return;
+        this.retryNotifiers.delete(taskId);
+        attached.notifier.dispose();
+        attached.task.removeSubscriber(attached.subscriptionId);
+    }
+
+    /** 入站时与真实绑定和轻量任务列表对账，回收旁路删除及失效会话，不加载上下文。 */
+    private reconcileRetryNotifiers(): void {
+        const bindings = this.router?.listChannelTaskBindings() ?? [];
+        const tasks = new Map(bindings.map(({ task }) => [task.task_id, task]));
+        for (const [taskId, attached] of this.retryNotifiers) {
+            if (tasks.get(taskId) !== attached.task) this.detachRetryNotifier(taskId);
+        }
+        this.retrySessions.clear();
+        for (const { task, session } of bindings) this.attachRetryNotifier(task, session);
+    }
+
+    /** 在投递时按截止时间计算剩余等待，错误摘要截断 200 字符。 */
+    private async sendRetryNotice(task: TaskState, info: ChannelRetryNoticeInfo): Promise<boolean> {
+        // 共享订阅仍可存在，但提示只发给仍绑定本任务的当前 origin。
+        if (this.retryNotifiers.get(task.task_id)?.task !== task) return false;
+        const origin = task.origin;
+        if (origin?.type !== 'channel') return false;
+        if (this.router?.getActiveSessionTaskId(origin.channel, origin.accountId, origin.recipientId) !== task.task_id)
+            return false;
+        const summary = info.errorMessage.slice(0, 200);
+        const remainingMs = info.nextRetryAt - Date.now();
+        const text =
+            info.status === 'retrying' || remainingMs <= 0
+                ? tLocal('channel.task.retryingNotice', { attempt: info.attempt, summary })
+                : tLocal('channel.task.retryNotice', {
+                      attempt: info.attempt,
+                      seconds: Math.ceil(remainingMs / 1000),
+                      summary
+                  });
+        try {
+            return await this.trySendTextToParticipant(origin, text);
+        } catch (err: any) {
+            logger.error(
+                `[channelmgr] sendRetryNotice failed for task ${task.task_id} ` +
+                    `${origin.channel}:${origin.accountId}:${origin.recipientId}: ${err?.message || err}`
+            );
+            return false;
+        }
+    }
+
+    /**
      * 向指定的 Participant 发送文本消息。
      * 用于定时任务等场景下根据 task.origin 发送回复。
      */
     async sendTextToParticipant(participant: Participant, text: string): Promise<void> {
+        await this.trySendTextToParticipant(participant, text);
+    }
+
+    /** 内部投递结果用于重试去重；公共发送接口继续保持尽力发送的 void 契约。 */
+    private async trySendTextToParticipant(participant: Participant, text: string): Promise<boolean> {
         const { channel, accountId, recipientId } = participant;
 
         logger.info(
@@ -1221,7 +1288,7 @@ export class ChannelMgrApplication extends BaseApplication {
         const entry = this.plugins.find((p) => p.channelPlugin.id === channel);
         if (!entry) {
             logger.error(`[channelmgr] 找不到 channel plugin: ${channel}`);
-            return;
+            return false;
         }
 
         const cp = entry.channelPlugin;
@@ -1240,15 +1307,18 @@ export class ChannelMgrApplication extends BaseApplication {
             if (cp.outbound?.sendText) {
                 await cp.outbound.sendText({ ...baseCtx, text });
                 logger.info(`[channelmgr] sendText completed`);
+                return true;
             } else if (cp.outbound?.sendPayload) {
                 await cp.outbound.sendPayload({ ...baseCtx, payload: { text } });
                 logger.info(`[channelmgr] sendPayload completed`);
+                return true;
             } else {
                 logger.warn(`[channelmgr] channel ${channel} 没有可用的发送方法`);
             }
         } catch (err: any) {
             logger.error(`[channelmgr] 发送消息失败: ${err?.message || err}`);
         }
+        return false;
     }
 
     /**
