@@ -147,8 +147,8 @@ describe('agent-input model button sync', () => {
         expect(input.querySelector('#agent-input-model-btn .agent-icon-tile.model-chat')).not.toBeNull();
 
         input.querySelector<HTMLButtonElement>('#agent-input-model-btn')!.click();
+        // 点模型名即选中该模型的默认档位（展开档位菜单走右侧箭头）
         input.querySelector<HTMLButtonElement>('[data-model-alias="qwen-vl"]')!.click();
-        (input.querySelector('#agent-input-model-effort-list [data-effort-value=""]') as HTMLElement).click();
         await new Promise((resolve) => setTimeout(resolve, 0));
 
         expect(input.selectedModel).toBe('qwen-vl');

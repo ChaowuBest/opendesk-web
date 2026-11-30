@@ -177,10 +177,10 @@ export function bindModelPicker({
                 data-model-alias="${escapeHtml(model.value)}" aria-haspopup="dialog" aria-controls="${escapeHtml(effortId)}" aria-expanded="false"
                 ${selected ? 'aria-current="true"' : ''}
                 ${model.description ? `title="${escapeHtml(model.description)}"` : ''}>
-                ${getModelIconTile(model.vision === true)}<span class="ctx-label">${label}</span>
+                ${getModelIconTile(model.vision === true)}<span class="ctx-label">${label}</span>${selected ? checkmark : ''}<span class="od-model-picker-spacer" aria-hidden="true"></span>
                 ${model.vision ? `<span class="ctx-badge blue">${escapeHtml(t('model.vision'))}</span>` : ''}
                 ${model.badge ? `<span class="ctx-badge">${escapeHtml(model.badge)}</span>` : ''}
-                ${selected ? checkmark : ''}<span class="od-model-picker-expand" title="${escapeHtml(t('model.picker.effort'))}">${chevron('right')}</span>
+                <span class="od-model-picker-expand" title="${escapeHtml(t('model.picker.effort'))}">${chevron('right')}</span>
             </button>`;
                 })
                 .join('') || `<div class="ctx-empty" role="status">${escapeHtml(t('model.picker.empty'))}</div>`;
@@ -231,19 +231,23 @@ export function bindModelPicker({
         onChange({ model: model.value, effort });
     }
 
+    function defaultEffortOf(model: ModelPickerOption) {
+        return model.defaultEffort && model.efforts.includes(model.defaultEffort) ? model.defaultEffort : '';
+    }
+
     function activateModel(event: Event) {
         const row = (event.target as Element).closest<HTMLButtonElement>(optionSelector);
         const model = row && options.get(row.dataset.modelAlias!);
         if (!row || !model) return;
-        if (selectDefaultOnClick && !(event.target as Element).closest('.od-model-picker-expand')) {
-            choose(
-                model,
-                model.defaultEffort && model.efforts.includes(model.defaultEffort) ? model.defaultEffort : ''
-            );
-        } else {
+        if (!selectDefaultOnClick || (event.target as Element).closest('.od-model-picker-expand')) {
             showEfforts(row);
             efforts.querySelector<HTMLButtonElement>(effortSelector)?.focus();
+            return;
         }
+        // 点当前模型时保留已选档位，避免误触把用户的档位静默降级成默认档位。
+        const current = getValue();
+        const keepEffort = current.model === model.value && model.efforts.includes(current.effort);
+        choose(model, keepEffort ? current.effort : defaultEffortOf(model));
     }
 
     function preview(event: Event) {

@@ -157,7 +157,8 @@ describe('AgentInput reasoning effort support loading', () => {
         input.setReasoningEffort('low');
         input.render();
         input.querySelector('#agent-input-model-btn').click();
-        input.querySelector('[data-model-alias="gpt5"]').click();
+        // 点模型名是快捷选默认档位，选具体档位要点开右侧箭头
+        input.querySelector('[data-model-alias="gpt5"] .od-model-picker-expand').click();
         const changed = jest.fn();
         input.addEventListener('model-changed', changed);
 
@@ -193,7 +194,7 @@ describe('AgentInput reasoning effort support loading', () => {
         await input.loadSettings();
         input.render();
         input.querySelector('#agent-input-model-btn').click();
-        input.querySelector('[data-model-alias="deepseek"]').click();
+        input.querySelector('[data-model-alias="deepseek"] .od-model-picker-expand').click();
 
         input.querySelector('[data-effort-value="high"]').click();
         await new Promise((resolve) => setTimeout(resolve, 0));
