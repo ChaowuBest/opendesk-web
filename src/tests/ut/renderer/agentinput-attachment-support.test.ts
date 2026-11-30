@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
+import { getAttachmentFileSupport } from '../../../main/aikernel/attachment-support.js';
 import { confirmModalMockShim } from '../../confirmModalMock.js';
 
 const showConfirmModal = jest.fn(async () => true);
@@ -139,6 +140,45 @@ describe('agent-input attachment support', () => {
         expect(textarea.value).toContain('/tmp/legacy.PPT');
         expect(document.querySelector('.od-confirm-modal-overlay')).toBeNull();
     });
+
+    test.each([true, false])(
+        'submits selected Markdown as a file attachment (uses backend formats: %s)',
+        async (useBackend) => {
+            const fileName = '聊天附件 样本.MD';
+            const filePath = `/tmp/${fileName}`;
+            const prompt = '请读取附件正文';
+            const selectChatAttachments = jest.fn(async () => ({
+                filePaths: [filePath],
+                images: [],
+                failedImageNames: []
+            }));
+            Object.assign(window, {
+                fsAPI: { selectChatAttachments },
+                taskManagerAPI: useBackend ? { getAttachmentFileSupport: async () => getAttachmentFileSupport() } : {}
+            });
+
+            const input = document.createElement('agent-input');
+            Object.defineProperty(input, 'isConnected', { value: true });
+            input.render();
+            input.querySelector<HTMLTextAreaElement>('#agent-input-textarea')!.value = prompt;
+            input.querySelector<HTMLButtonElement>('#agent-input-file-add-btn')!.click();
+            await new Promise<void>((resolve) => setImmediate(resolve));
+
+            expect(input.querySelector('.agent-input-file-tag-name')?.textContent).toBe(fileName);
+            expect(input.querySelector<HTMLTextAreaElement>('#agent-input-textarea')?.value).toBe(prompt);
+
+            const onSubmit = jest.fn();
+            input.addEventListener('submit', onSubmit);
+            input.querySelector<HTMLButtonElement>('#agent-input-submit-btn')!.click();
+            await new Promise<void>((resolve) => setImmediate(resolve));
+
+            expect(onSubmit).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    detail: expect.objectContaining({ message: prompt, attachedFilePaths: [filePath] })
+                })
+            );
+        }
+    );
 
     test('previews selected JPEG and PNG files and submits both as image attachments', async () => {
         const image = { name: 'Photo" data-injected="yes.JPG', dataUrl: 'data:image/jpeg;base64,/9j/' };

@@ -55,6 +55,7 @@ const fallbackSupportedFileExtensions = [
     'ofd',
     'rtf',
     'txt',
+    'md',
     'log',
     'json'
 ];
