@@ -286,6 +286,7 @@ export class HeadlessRunner {
         }
 
         // ── 统计信息 ──
+        const failed = task.task_status === 'failed';
         const elapsed = Date.now() - startTime;
         const lastMsg = task.chat_context.lastMessage();
         let totalTokens = 0;
@@ -300,7 +301,7 @@ export class HeadlessRunner {
 
         process.stdout.write('\n');
         process.stdout.write(chalk.dim('─'.repeat(RENDER_WIDTH)) + '\n');
-        process.stdout.write(chalk.bold(t('headless.task.complete')) + '\n');
+        process.stdout.write(chalk.bold(t(failed ? 'headless.task.failed' : 'headless.task.complete')) + '\n');
         process.stdout.write(chalk.dim(`  ${t('headless.execution.time')}${this.formatDuration(elapsed)}`) + '\n');
         process.stdout.write(
             chalk.dim(
@@ -359,7 +360,7 @@ export class HeadlessRunner {
         if (worker) {
             await worker.terminate();
         }
-        process.exit(0);
+        process.exit(failed ? 1 : 0);
     }
 
     private printUserMessage(text: string): void {

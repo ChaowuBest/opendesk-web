@@ -14,6 +14,7 @@
  */
 
 import crypto from 'node:crypto';
+import { t } from '../../../../locale/index.js';
 
 import type { TaskState } from '../../../aikernel/states/tasks.js';
 import type { ToolsetProvider } from '../../../aikernel/tool.js';
@@ -145,10 +146,19 @@ export class WorkflowAuthoringService {
             stopAuthoring ??= this.agentRunner.stopExecution(reference);
             return stopAuthoring;
         };
+        const hostTerminationError = (): Error | undefined => {
+            if (hostTask.task_status === 'stopped') return new WorkflowAuthoringCancelledError();
+            if (hostTask.task_status !== 'failed') return undefined;
+            const error = hostTask.chat_context.messages
+                .findLast((message) => message.role === 'assistant')
+                ?.content.findLast((part) => part.type === 'error');
+            return new Error(error?.message || t('headless.task.failed'));
+        };
         const hostCancellation = hostTask.waitUntilFinished(undefined, true).then(async () => {
-            if (!authoringSettled && hostTask.task_status === 'stopped') {
+            const terminalError = hostTerminationError();
+            if (!authoringSettled && terminalError) {
                 await stopAuthoringOnce();
-                throw new WorkflowAuthoringCancelledError();
+                throw terminalError;
             }
             return await new Promise<never>(() => undefined);
         });
@@ -156,13 +166,20 @@ export class WorkflowAuthoringService {
         try {
             authored = await Promise.race([authoring, hostCancellation]);
         } catch (error) {
-            if (hostTask.task_status === 'stopped') {
+            const terminalError = hostTerminationError();
+            if (terminalError) {
                 await stopAuthoringOnce();
-                throw new WorkflowAuthoringCancelledError();
+                throw terminalError;
             }
             throw completion.normalizeIncompleteError(error);
         } finally {
             authoringSettled = true;
+        }
+        // 同时完成时 authoring 可能先赢得 race，提交 Definition 前仍以宿主终态为准。
+        const terminalError = hostTerminationError();
+        if (terminalError) {
+            await stopAuthoringOnce();
+            throw terminalError;
         }
         if (authored.status !== 'success' || !authored.output) {
             throw new Error(authored.summary || 'Workflow 创建失败。');

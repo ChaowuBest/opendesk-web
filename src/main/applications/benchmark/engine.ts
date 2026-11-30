@@ -68,6 +68,7 @@ export interface RunnerContext {
 interface TaskExecutionResult {
     resultText: string;
     timedOut: boolean;
+    failure?: string;
 }
 
 const RESULT_FILE_NAME = 'result.json';
@@ -220,6 +221,7 @@ export class BenchmarkRunner {
             BENCH_CONCURRENCY: String(run.concurrency)
         });
 
+        const taskFailures: string[] = [];
         try {
             if (item.spec.runPrepareFile) {
                 const result = await runScript({
@@ -262,9 +264,14 @@ export class BenchmarkRunner {
                     callbacks.updateCase(run.id, item.key, { runTaskId: taskId });
                 }
             });
+            if (runResult.failure) {
+                taskFailures.push(t('error.runTaskFailed', { reason: runResult.failure }));
+                callbacks.updateCase(run.id, item.key, { error: taskFailures.join('\n') });
+            }
             // runTaskId 已由 onTaskCreated 在任务创建时写入，这里只补超时标记
             if (runResult.timedOut) {
-                callbacks.updateCase(run.id, item.key, { error: t('error.runTimedOut') });
+                taskFailures.push(t('error.runTimedOut'));
+                callbacks.updateCase(run.id, item.key, { error: taskFailures.join('\n') });
             }
 
             if (this.stoppedRuns.has(run.id)) {
@@ -314,6 +321,10 @@ export class BenchmarkRunner {
                 }
             });
 
+            if (verifyResult.failure) {
+                taskFailures.push(t('error.verifyTaskFailed', { reason: verifyResult.failure }));
+                callbacks.updateCase(run.id, item.key, { error: taskFailures.join('\n') });
+            }
             const judge = this.readJudgeResult(resultFile) ?? parseJudgeScore(verifyResult.resultText);
             if (!judge) {
                 throw new Error(t('error.noJudgeScore'));
@@ -339,7 +350,7 @@ export class BenchmarkRunner {
                 callbacks.updateCase(run.id, item.key, { status: 'stopped', finishedAt: Date.now() });
                 return 'stopped';
             }
-            const message = toErrorMessage(error);
+            const message = [...taskFailures, toErrorMessage(error)].join('\n');
             logger.warn(`[benchmark] case ${item.key} failed: ${message}`);
             callbacks.updateCase(run.id, item.key, {
                 status: 'failed',
@@ -462,8 +473,15 @@ export class BenchmarkRunner {
             }
 
             const completion = extractAttemptCompletionResult(task);
+            const error =
+                task.task_status === 'failed'
+                    ? task.chat_context.messages
+                          .findLast((message) => message.role === 'assistant')
+                          ?.content.findLast((part) => part.type === 'error')
+                    : undefined;
             return {
                 resultText: completion?.result ?? '',
+                failure: task.task_status === 'failed' ? error?.message || t('error.operationFailed') : undefined,
                 timedOut
             };
         } finally {

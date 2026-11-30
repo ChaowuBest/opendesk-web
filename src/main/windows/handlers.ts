@@ -147,7 +147,17 @@ export function registerDesktopAPIHandlers(): void {
 
             const html = extractHtmlFromAssistantText(getLastAssistantMessageText(task));
             if (!html || !/<[a-z][\s\S]*>/i.test(html)) {
-                return { status: 'error', message: t('main.desktop.card.noHtml'), taskId: task.task_id };
+                const error =
+                    task.task_status === 'failed'
+                        ? task.chat_context.messages
+                              .findLast((message) => message.role === 'assistant')
+                              ?.content.findLast((part) => part.type === 'error')
+                        : undefined;
+                return {
+                    status: 'error',
+                    message: error?.message || t('main.desktop.card.noHtml'),
+                    taskId: task.task_id
+                };
             }
             return { status: 'ok', data: { html, taskId: task.task_id } };
         } catch (error: any) {
