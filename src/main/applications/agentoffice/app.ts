@@ -181,7 +181,7 @@ export function getFlowReferencedTaskContext(message?: AgentFlowMessage): FlowRe
 export function createFlowReplyHandler(options: {
     flowId: string;
     staffId: string;
-    task: Pick<TaskState, 'task_id' | 'getTurnGeneration'>;
+    task: Pick<TaskState, 'task_id' | 'getTurnGeneration' | 'markUserVisibleReply'>;
     expectedGeneration: number;
     visibleMessages?: readonly AgentFlowMessage[];
     isInvalidated: (turnKey: string) => boolean;
@@ -226,6 +226,8 @@ export function createFlowReplyHandler(options: {
             referenced?.id
         );
         options.markReplied(turnKey, messageId);
+        // Flow 回复同样是工具型可见回复：避免终止检查把本轮判为中断并强制续跑
+        replyTask.markUserVisibleReply();
     };
 }
 
@@ -1929,6 +1931,9 @@ export class AgentOfficeApplication extends BaseApplication {
                     );
                     await this.linkMessageToTask(staffId, replyTask.task_id, reply.id);
                     this.repliedTurns.add(turnKey);
+                    // 工具型可见回复：让 beforeFinishTurn 知道本轮已回复用户，
+                    // 不再把「assistant 末尾无文本」判为中断并强制续跑（重复回复循环）
+                    replyTask.markUserVisibleReply();
                 },
                 getHistory: async (query: HistoryQuery) =>
                     await this.callAgentOfficeWorker('getHistory', staffId, query)

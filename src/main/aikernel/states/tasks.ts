@@ -579,6 +579,12 @@ export class TaskState {
      * 用于 afterFinishTurn 回调判断会话是否真正结束（而非 turn 暂停等待用户）。
      */
     lastTerminationState: 'finished' | 'interrupted' | 'question' | null = null;
+    /**
+     * 本轮是否已通过工具向用户发出可见回复（如 agentoffice-sendReply）。
+     * 为 true 时 beforeFinishTurn 不再把「assistant 末尾无文本」判为异常中断并强制续跑，
+     * 否则工具型回复会被反复追加「继续对话」提示，形成重复回复循环。
+     */
+    userVisibleReplySent: boolean = false;
     created_at: Date = new Date();
     started_at?: Date;
     finished_at?: Date;
@@ -841,6 +847,11 @@ export class TaskState {
         return this.task_status === 'running' && this.inputQueue.accepting
             ? `${this.steeringSessionId}:${this._turnGeneration}`
             : null;
+    }
+
+    /** 标记本轮已通过工具向用户发出可见回复（turn 开始时由 processTaskTurn 重置）。 */
+    markUserVisibleReply(): void {
+        this.userVisibleReplySent = true;
     }
 
     isTurnRunning(): boolean {
@@ -3954,6 +3965,7 @@ export class TaskState {
 
     async processTaskTurn(options: ProcessTaskTurnOptions = {}) {
         const myGeneration = options.generation ?? ++this._turnGeneration;
+        this.userVisibleReplySent = false;
         const modelRequestOptions = options.modelRequestOptions;
         this._turnRunning = true;
         this.inputQueue.accepting = true;
