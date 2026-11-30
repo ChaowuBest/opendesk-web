@@ -533,6 +533,12 @@ describe('task-view message queue', () => {
         );
         taskView._collapseRightSidebar(artifacts, resizer);
 
+        // 退出预览布局要等收起动画结束：动画期间内容保持原样，避免收起刚开头就整块换掉
+        expect(artifacts.suspendPreviewLayout).not.toHaveBeenCalled();
+        const widthTransitionEnd = new window.CustomEvent('transitionend', { bubbles: true });
+        Object.defineProperty(widthTransitionEnd, 'propertyName', { value: 'width' });
+        artifacts.dispatchEvent(widthTransitionEnd);
+
         expect(artifacts.suspendPreviewLayout).toHaveBeenCalled();
         expect(taskView._rightSidebarWidth).toBe(380);
 
