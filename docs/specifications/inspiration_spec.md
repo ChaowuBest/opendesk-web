@@ -30,28 +30,30 @@
 
 `src/common/embedBrowserUse/` 继续作为通用浏览器自动化库；灵感页面和 OpenDesk 特有的预览行为不得耦合进该公共库。
 
-## 3. 内置目录
+## 3. 案例目录组织
+
+每个案例是一个独立目录，目录内包含一个 `manifest.json`（契约见 4.2）和若干普通资源文件；HTML、CSV、Markdown、样式等资源不嵌入 JSON，manifest 中声明的路径一律是相对案例目录根的路径。资源文件可按需组织子目录（如 `assets/`），路径必须满足 7.1 的边界约束。案例目录按只读对待，套版必须在运行目录的副本上进行。
+
+案例目录有两种来源，形态完全一致，加载与校验共用同一套 schema：
 
 ```text
-resources/main/applications/inspiration/
-├── catalog.json        # 生产包中为空索引
-└── cases/              # 生产包中为空，可省略
+{案例根}/cases/
+├── landing-page/            # 一个案例一个目录，目录名即案例 id
+│   ├── manifest.json        # 案例契约（见 4.2）
+│   ├── channel.json         # 仅社区安装时由主进程写入（见 5.1），作者打包不应包含
+│   └── assets/              # 资源文件，子目录组织由作者决定
+│       ├── index.html
+│       └── brand-brief.md
+└── weekly-insight/
+    ├── manifest.json
+    └── assets/
+        └── sample.csv
 ```
 
-每个案例是独立目录，包含一个 `manifest.json` 和普通资源文件。HTML、CSV、Markdown、样式等资源不嵌入 JSON。案例目录只读，套版必须在运行目录的副本上进行。生产包不再内置案例，目录机制保留用于加载空索引；实际案例由社区 provider 安装到用户数据目录 `inspiration/community/` 的缓存，与内置目录合并加载。
+- 内置目录：`resources/main/applications/inspiration/`，运行时以 `app.getAppPath()` 为根定位（开发态是项目目录，安装包是 `app.asar`；electron-vite 不会将主进程 `publicDir` 复制到 `dist/main`，不能从编译后的脚本目录推导案例资源位置）。生产包当前不内置案例，仅保留空索引的加载机制。
+- 社区缓存：`{用户数据目录}/inspiration/community/`，由社区 provider 下载归档压缩包、校验并安装（见 4.4），与内置目录合并加载。
 
-运行时以 `app.getAppPath()` 为应用根目录，读取其下的 `resources/main/applications/inspiration/`。开发态根目录是项目目录，安装包中是 `app.asar`；electron-vite 不会将主进程 `publicDir` 复制到 `dist/main`，不能从编译后的脚本目录推导案例资源位置。
-
-`catalog.json` 只维护索引。生产包中的内置索引为空：
-
-```json
-{
-    "schemaVersion": 1,
-    "cases": []
-}
-```
-
-索引条目中的 `id`、`version` 必须与对应 manifest 一致；同一目录不允许重复案例 ID。索引不重复维护标题或描述，以免更新时发生内容漂移。
+内置目录的 `catalog.json` 只维护索引，条目含 `id`、`version` 和 manifest 相对路径；条目 `id`、`version` 必须与对应 manifest 一致，同一目录不允许重复案例 ID，索引不重复维护标题或描述，以免更新时发生内容漂移。社区缓存没有索引文件，安装时按「清单条目 ↔ 包内 manifest」直接校验（见 4.3、4.4）；`channel.json` 记录安装来源渠道（见 5.1），是安装时生成的运行时数据，不属于案例契约。
 
 ## 4. JSON 契约
 
@@ -61,37 +63,56 @@ resources/main/applications/inspiration/
 - `version` 是单个案例的正整数版本。修改执行配方、输入要求或模板内容时更新它，用于追踪任务使用的案例来源。
 - `id` 使用稳定的 kebab-case 标识，不能随展示名称变化。
 - `title`、`description`、`recipe.prompt`、预览标题和输入标签使用 `zh-CN`、`en-US` 本地化对象。
-- 案例通过 `languages` 字段声明其支持的语言（见 4.3）。本地化对象只决定界面文案按哪种语言展示，`languages` 描述案例内容本身可用的语言，两者语义不同、相互独立。
+- 案例通过 `languages` 字段声明其支持的语言（见 4.5）。本地化对象只决定界面文案按哪种语言展示，`languages` 描述案例内容本身可用的语言，两者语义不同、相互独立。
 - 作者名称是内容署名；案例 ID、资源路径、技能引用和错误代码是协议数据，不按界面语言翻译。
 - JSON 不支持注释。字段约定写入 TypeScript schema 的注释或描述及本规格，不在 JSON 中增加伪注释字段。
 
-### 4.2 案例字段
+### 4.2 案例字段（manifest.json）
 
-| 字段                   | 类型与语义                                                                                                                           |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `schemaVersion`        | 固定为 `1`                                                                                                                           |
-| `id`                   | 案例唯一 ID                                                                                                                          |
-| `version`              | 正整数案例版本                                                                                                                       |
-| `kind`                 | `recipe` 或 `template`                                                                                                               |
-| `title`、`description` | 中英文本地化对象                                                                                                                     |
-| `category`             | `analysis`、`productivity`、`website`、`games`、`image`、`video`、`music`、`3d-model` 或 `other`；缺省或不在枚举中的值解析为 `other` |
-| `languages`            | 案例支持的语言列表，见 4.3；缺省 `["zh-CN"]`                                                                                         |
-| `author`               | `{ name, source }`，`source` 为 `builtin` 或 `remote`                                                                                |
-| `preview.files`        | 预览资源列表，每项有 `path`、`type`、本地化 `title`                                                                                  |
-| `recipe.prompt`        | 中英文任务提示词                                                                                                                     |
-| `recipe.agentRef`      | 可选字符串或 `null`，默认 `null`；仅为后续专家选择预留                                                                               |
-| `recipe.skills`        | `{ bundleName, name }` 引用列表，默认空列表                                                                                          |
-| `inputs`               | 输入要求，含 `id`、`type`、本地化 `label`、`required`，可选 `accept` 和 `samplePath`                                                 |
-| `outputs`              | 预期产物列表，含 `path`、`type`，可选 `preview: "browser"`                                                                           |
-| `template`             | 套版案例的 `entry` 和 `files`                                                                                                        |
+manifest 是案例契约的权威描述（`InspirationCaseSchema`），未知字段一律拒绝。顶层字段：
 
-预览类型为 `html`、`markdown`、`text` 或 `csv`；输入类型为 `file` 或 `text`；输出类型为 `html`、`markdown`、`csv` 或 `text`。
+| 字段            | 类型与约束                                                | 语义                                                                           |
+| --------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `schemaVersion` | 固定 `1`                                                  | 协议版本，未知版本报告不兼容                                                   |
+| `id`            | kebab-case（`^[a-z0-9]+(?:-[a-z0-9]+)*$`），至多 100 字符 | 案例唯一 ID，决定安装目录名，不能随展示名称变化                                |
+| `version`       | 正整数                                                    | 案例版本；修改配方、输入要求或模板内容时更新，用于追踪任务使用的案例来源       |
+| `kind`          | `recipe` 或 `template`                                    | `recipe` 提供提示词与参考文件，`template` 额外携带可复制、可修改的真实文件模板 |
+| `title`         | 本地化对象，`zh-CN`、`en-US` 均非空                       | 展示名称                                                                       |
+| `description`   | 本地化对象                                                | 展示描述                                                                       |
+| `category`      | 9 值枚举（见下）                                          | 目录分类；缺省或不在枚举中的值解析为 `other`                                   |
+| `languages`     | 语言码数组，1–10 项、不重复，缺省 `["zh-CN"]`（见 4.5）   | 案例内容本身可用的语言                                                         |
+| `author`        | `{ name, source }`，`name` 1–100 字符                     | `name` 是内容署名；`source` 为 `builtin` 或 `remote`，标记来源但不授予执行权限 |
+| `preview`       | `{ files }`，1–20 项                                      | 详情页成果预览文件列表                                                         |
+| `recipe`        | 见下                                                      | 执行配方                                                                       |
+| `inputs`        | 0–20 项                                                   | 输入要求，套版案例可为空数组                                                   |
+| `outputs`       | 1–20 项，至少 1 项                                        | 预期产物列表，表示预期成果而非已存在的任务产物                                 |
+| `template`      | `{ entry, files }`，仅 `kind: "template"`                 | 套版模板；`kind: "recipe"` 不得出现该字段                                      |
 
-`inputs[].samplePath` 用于随案例提供可直接试用的样例。界面应说明它是示例资料，用户可以在草稿阶段替换为自己的内容。`outputs` 表示预期成果，不等同于已经存在的任务产物。
+嵌套字段：
 
-`kind: "template"` 必须带 `template`。`template.files` 显式列出每个文件，首版不接受目录项或通配符；`template.entry` 必须属于这个列表。这样复制范围由经过校验的 manifest 确定。
+| 字段                                 | 类型与约束                                  | 语义                                                                                         |
+| ------------------------------------ | ------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `preview.files[].path`               | 资源路径（见 7.1）                          | 相对案例目录的预览文件                                                                       |
+| `preview.files[].type`               | `html`、`markdown`、`text` 或 `csv`         | 预览渲染方式                                                                                 |
+| `preview.files[].title`              | 本地化对象                                  | 预览标签                                                                                     |
+| `recipe.prompt`                      | 本地化对象                                  | 任务提示词                                                                                   |
+| `recipe.agentRef`                    | 字符串或 `null`，缺省 `null`，至多 200 字符 | 仅为后续专家选择预留，当前不解析                                                             |
+| `recipe.skills[].{bundleName, name}` | 至多 20 项                                  | 技能依赖，按 `{ bundleName, name }` 精确匹配                                                 |
+| `inputs[].id`                        | 条目内互不相同                              | 输入标识                                                                                     |
+| `inputs[].type`                      | `file` 或 `text`                            | 文件输入或文本输入                                                                           |
+| `inputs[].label`                     | 本地化对象                                  | 输入标签                                                                                     |
+| `inputs[].required`                  | 布尔值                                      | 是否必需输入                                                                                 |
+| `inputs[].accept`                    | 扩展名数组，如 `[".md", ".txt"]`（可选）    | 文件输入的选择过滤                                                                           |
+| `inputs[].samplePath`                | 资源路径（可选）                            | 随案例提供、可直接试用的样例输入；界面应说明它是示例资料，用户可以在草稿阶段替换为自己的内容 |
+| `outputs[].path`                     | 条目内互不相同                              | 预期产物路径                                                                                 |
+| `outputs[].type`                     | `html`、`markdown`、`csv` 或 `text`         | 产物类型，用于预览与打开方式                                                                 |
+| `outputs[].preview`                  | `"browser"`（可选）                         | 声明产物可通过浏览器预览                                                                     |
+| `template.entry`                     | 必须属于 `template.files`                   | 套版主文件（如网页入口 HTML）                                                                |
+| `template.files`                     | 1–100 项资源路径，互不相同                  | 显式列出的复制范围；首版不接受目录项或通配符，复制范围由经过校验的 manifest 确定             |
 
-示例：
+互斥与唯一性由 schema 整体校验：`kind: "template"` 必须带 `template`；`template.entry` 必须属于 `template.files`；`inputs[].id`、`outputs[].path`、`template.files` 各自不得重复。所有资源路径统一遵守 7.1 的边界（拒绝绝对路径、`..`、盘符、控制字符、Windows 保留名等）。
+
+官方归档 `landing-page` 案例的完整 manifest（真实样例，与 4.3 清单条目及归档 zip 内容一一对应）：
 
 ```json
 {
@@ -100,15 +121,15 @@ resources/main/applications/inspiration/
     "version": 1,
     "kind": "template",
     "title": {
-        "zh-CN": "快速做一个活动落地页",
-        "en-US": "Create a campaign landing page"
+        "zh-CN": "把一个想法变成落地页",
+        "en-US": "Give your next idea a landing page"
     },
     "description": {
-        "zh-CN": "基于真实网页模板替换品牌、文案和素材。",
-        "en-US": "Customize a working webpage template with your brand, copy, and assets."
+        "zh-CN": "套用一份完整网页模板，替换品牌和文案，快速做出可以打开的活动页面。",
+        "en-US": "Start with a complete webpage template and replace the brand and copy to create a working campaign page."
     },
     "category": "website",
-    "languages": ["zh-CN"],
+    "languages": ["en-US"],
     "author": {
         "name": "cben-666",
         "source": "builtin"
@@ -119,36 +140,139 @@ resources/main/applications/inspiration/
                 "path": "assets/index.html",
                 "type": "html",
                 "title": {
-                    "zh-CN": "活动页面",
-                    "en-US": "Campaign page"
+                    "zh-CN": "活动落地页",
+                    "en-US": "Campaign landing page"
                 }
             }
         ]
     },
     "recipe": {
         "prompt": {
-            "zh-CN": "基于提供的网页模板替换品牌、文案和素材，保持页面结构。",
-            "en-US": "Customize the supplied webpage template while preserving its structure."
+            "zh-CN": "请基于工作区中提供的 template/assets/index.html 网页模板和品牌简报制作活动落地页。先阅读源文件，保留模板的页面结构、响应式布局、字体层级、配色关系及卡片样式，根据简报替换品牌、标题、活动介绍和行动按钮文案。不要从头重写页面。保持所有样式内嵌、无需安装依赖或访问外网，并确保窄屏可用。直接修改并保存 template/assets/index.html，不另建同名文件。链接和活动信息未提供时使用页内锚点或明确的占位说明，不虚构联系方式。用简体中文撰写，完成后说明修改项与需要用户确认的内容，并预览修改后的网页。",
+            "en-US": "Build a campaign landing page using the supplied template/assets/index.html template and brand brief in the workspace. Read the source first. Preserve the page structure, responsive layout, typography hierarchy, color relationships, and card styles; replace the brand, headline, campaign description, and calls to action using the brief. Modify the template rather than rebuilding it. Keep all styles inline, require no packages or network access, and support narrow screens. Save changes directly to template/assets/index.html without creating a separate copy. Use in-page anchors or explicit placeholders when links or event details are absent; never invent contact information. Write in English, then summarize the changes, any details requiring confirmation, and preview the updated webpage."
         },
         "agentRef": null,
         "skills": []
     },
-    "inputs": [],
+    "inputs": [
+        {
+            "id": "brand-brief",
+            "type": "file",
+            "label": {
+                "zh-CN": "品牌与活动简报",
+                "en-US": "Brand and campaign brief"
+            },
+            "required": true,
+            "accept": [".md", ".txt"],
+            "samplePath": "assets/brand-brief.md"
+        }
+    ],
+    "template": {
+        "entry": "assets/index.html",
+        "files": ["assets/index.html"]
+    },
     "outputs": [
         {
             "path": "template/assets/index.html",
             "type": "html",
             "preview": "browser"
         }
-    ],
-    "template": {
-        "entry": "assets/index.html",
-        "files": ["assets/index.html"]
-    }
+    ]
 }
 ```
 
-### 4.3 案例支持语言
+### 4.3 社区清单 catalog.json
+
+社区来源就是一份托管在 http(s) 地址上的清单 `catalog.json`（渠道见 5.1）。官方来源为 GitCode release 归档（`INSPIRATION_COMMUNITY_CATALOG_URL`）。清单是列表页的唯一数据源：卡片、分类、搜索与语言筛选都只读清单，不下载压缩包；详情与安装才按 `downloadUrl` 取包内 manifest。
+
+顶层结构（`InspirationCommunityCatalogSchema`）：`schemaVersion` 固定 `1`；`cases` 为条目数组，至多 1000 项，条目 `id` 不得重复。单条目解析失败时按加载策略跳过并告警，不让整个清单不可用。
+
+条目字段（`InspirationCommunityCaseEntrySchema`）：
+
+| 字段          | 类型与约束                                                                | 语义                                                                  |
+| ------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `id`          | kebab-case（`^[a-z0-9]+(?:-[a-z0-9]+)*$`），至多 100 字符                 | 案例唯一 ID，与包内 manifest 一致                                     |
+| `version`     | 正整数                                                                    | 案例版本，与包内 manifest 一致                                        |
+| `kind`        | `recipe` 或 `template`                                                    | 案例类型，镜像 manifest 的 `kind`                                     |
+| `title`       | 本地化对象，`zh-CN`、`en-US` 均非空                                       | 卡片标题，镜像 manifest 的 `title`                                    |
+| `description` | 本地化对象                                                                | 卡片描述，镜像 manifest 的 `description`                              |
+| `category`    | 9 值枚举（同 4.2）；缺省或不在枚举中的值解析为 `other`                    | 卡片分类，镜像 manifest 的 `category`                                 |
+| `languages`   | 语言码数组（见 4.5），缺省 `["zh-CN"]`                                    | 卡片语言徽标与语言筛选依据，须与包内 manifest 完全一致                |
+| `downloadUrl` | 合法 URL；线上（https）清单必须为 `https`，明文 `http` 仅本地调试清单放行 | 案例 zip 压缩包地址，与清单同源托管（官方归档为同一 release 的附件）  |
+| `sha256`      | 64 位小写十六进制                                                         | 压缩包字节流的 SHA-256 摘要，下载后流式校验，防止镜像或网络层替换内容 |
+
+`kind`、`title`、`description`、`category`、`languages` 是包内 manifest 对应字段的冗余镜像，使列表页无需逐案例下载即可完整渲染；预览、输入要求等其余细节在安装后从包内 manifest 获得。镜像漂移会造成「列表显示的」与「实际安装的」不一致：`id`、`version`、`languages` 在安装时逐项校验，任一不符拒绝安装（见 4.4）；其余镜像字段安装后以包内 manifest 为准展示。
+
+官方归档清单样例（7 条中节选 2 条；`landing-page` 与 4.2 的 manifest 样例为同一案例，可对照镜像字段）：
+
+```json
+{
+    "schemaVersion": 1,
+    "cases": [
+        {
+            "id": "landing-page",
+            "version": 1,
+            "kind": "template",
+            "title": {
+                "zh-CN": "把一个想法变成落地页",
+                "en-US": "Give your next idea a landing page"
+            },
+            "description": {
+                "zh-CN": "套用一份完整网页模板，替换品牌和文案，快速做出可以打开的活动页面。",
+                "en-US": "Start with a complete webpage template and replace the brand and copy to create a working campaign page."
+            },
+            "category": "website",
+            "languages": ["en-US"],
+            "downloadUrl": "https://gitcode.com/openharmony-robot/OpenDesk/releases/download/inspiration/landing-page-v1.zip",
+            "sha256": "c3de4d17d76222bb21037d7c44ebbfb8b0c73c6570e4239d41bb2e5428e13627"
+        },
+        {
+            "id": "weekly-insight",
+            "version": 1,
+            "kind": "recipe",
+            "title": {
+                "zh-CN": "让数据变成下一步行动",
+                "en-US": "Turn your data into a next step"
+            },
+            "description": {
+                "zh-CN": "把一份 CSV 变成清晰的经营周报，发现增长来源、风险和下一步行动。",
+                "en-US": "Turn a CSV into a clear weekly business report with growth drivers, risks, and next steps."
+            },
+            "category": "analysis",
+            "languages": ["zh-CN"],
+            "downloadUrl": "https://gitcode.com/openharmony-robot/OpenDesk/releases/download/inspiration/weekly-insight-v1.zip",
+            "sha256": "ebfa561c2aef2d3435b8783062d265a14dbed397b87af601aa1a4d0673d5e362"
+        }
+    ]
+}
+```
+
+### 4.4 案例压缩包与安装
+
+清单条目通过 `downloadUrl` 指向一个 zip 压缩包，包内容即 3 中描述的案例目录。官方归档的命名惯例是 `{id}-v{version}.zip`，一个条目对应一个附件。压缩包内部兼容两种形态：
+
+```text
+形态一：根目录平铺（官方归档采用）      形态二：单层目录包裹
+landing-page-v1.zip                     landing-page-v1.zip
+├── manifest.json                       └── landing-page/
+└── assets/                                 ├── manifest.json
+    ├── index.html                          └── assets/
+    └── brand-brief.md                          └── ...
+```
+
+安装器先在解压根目录找 `manifest.json`；找不到时若根下只有一个子目录，则下钻该目录继续找——只下钻一层，不支持更深嵌套。两种形态安装后的落位一致：`{社区缓存根}/cases/{caseId}/`，其中 `caseId` 取校验通过的包内 manifest `id`，不是 zip 文件名。
+
+安装流程的安全约束：
+
+1. 下载先落临时目录，流式计算 SHA-256 与清单条目的 `sha256` 比对，校验通过才进入解压。
+2. 解压同样在临时目录进行，逐条目检查路径必须落在解压根内（zip-slip 防护），并跳过 `__MACOSX/` 条目。
+3. 解析包内 `manifest.json`，校验 `id`、`version`、`languages` 与清单条目完全一致，任一不符即拒绝，坏包不污染已安装案例。
+4. 校验全部通过后整体换位到 `cases/{caseId}`；更新覆盖时先把旧目录挪到临时备份，换位失败原样还回。
+5. 安装成功后写入 `channel.json` 记录来源渠道（见 5.1），最后清理临时目录。
+
+作者打包只需包含 `manifest.json` 与 manifest 声明的资源文件；不要包含 `channel.json`（安装时生成）或 manifest 未声明的文件。
+
+### 4.5 案例支持语言
 
 案例通过 `languages` 字段声明其内容本身可用的语言。该字段是交集式声明，某语言必须同时满足以下条件才能列出：
 
@@ -164,9 +288,9 @@ resources/main/applications/inspiration/
 - 至少 1 项、至多 10 项，不允许重复；解析保留声明顺序。
 - 不在已知范围内的语言码仍为合法值，界面按原样展示，不报错也不静默丢弃。
 - 缺省值为 `["zh-CN"]`，未声明时视为仅支持中文；作者可自定义声明一种或多种语言，例如同时支持中英文的案例写 `["zh-CN", "en-US"]`，仅支持中文的案例写 `["zh-CN"]` 或直接省略。存量 manifest 无需迁移；`schemaVersion` 保持 `1`，不因本字段升级。
-- 社区清单条目冗余镜像 `languages`，与 `title`、`category` 等字段的快照策略一致，列表页不下载 manifest 即可渲染语言徽标并执行语言筛选；镜像值与 manifest 的一致性按索引与 manifest 一致性的同一规则校验。
+- 社区清单条目冗余镜像 `languages`，与 `title`、`category` 等字段的快照策略一致，列表页不下载 manifest 即可渲染语言徽标并执行语言筛选；镜像值与包内 manifest 的一致性在安装时校验（见 4.4）。
 
-### 4.4 本地与远程共用规则
+### 4.6 本地与远程共用规则
 
 无论内容来自本地文件还是后续远程 provider，都先解析 JSON，再通过同一套 schema 得到共享类型，随后才进入详情和执行流程。不得按来源绕过版本、路径或依赖验证。
 
@@ -178,7 +302,7 @@ resources/main/applications/inspiration/
 
 列表提供分类、文本搜索、语言筛选和收藏筛选。首版收藏以案例 ID 列表保存在 renderer 的 `localStorage`，与案例内容分开保存；收藏操作不能改写打包的 `catalog.json` 或 `manifest.json`。
 
-语言筛选依据案例的 `languages` 声明（见 4.3）。工具栏提供语言下拉框（单选），选项为「全部语言」加当前已加载案例的 `languages` 并集；默认选中「全部语言」，不按语言过滤，用户调整后在本会话内保持。匹配语义为案例须声明所选语言；所选语言不在当前选项中时回落到「全部语言」。卡片以徽标展示支持语言，详情页在作者等元信息中展示语言列表；常见语言码按界面语言显示本地化语言名，未收录的语言码原样展示。筛选在 renderer 内存中完成，主进程不新增语言筛选通道，下载与安装链路也不按语言改写案例内容。
+语言筛选依据案例的 `languages` 声明（见 4.5）。工具栏提供语言下拉框（单选），选项为「全部语言」加当前已加载案例的 `languages` 并集；默认选中「全部语言」，不按语言过滤，用户调整后在本会话内保持。匹配语义为案例须声明所选语言；所选语言不在当前选项中时回落到「全部语言」。卡片以徽标展示支持语言，详情页在作者等元信息中展示语言列表；常见语言码按界面语言显示本地化语言名，未收录的语言码原样展示。筛选在 renderer 内存中完成，主进程不新增语言筛选通道，下载与安装链路也不按语言改写案例内容。
 
 未安装的社区条目进入详情页时自动静默下载并校验安装：详情页内展示下载与安装进度，完成后自动切换为已安装案例的完整详情；条目处于下载中、安装中或已完成状态时不重复触发，失败后再次进入详情页自动重试，同时保留手动重试入口。浏览列表页和打开已安装案例详情不触发任何社区下载。
 
@@ -196,9 +320,9 @@ HTML 预览使用不带 `allow-scripts` 的 sandbox iframe，并通过 CSP 阻�
 - 自定义来源由用户在「设置 → 仓库设置」页签（`inspiration-channel-settings`，与测评集/插件仓库同页签）添加，填写名称与清单地址。添加或编辑时主进程联网验证清单可解析且含至少一个案例，验证通过才落配置；名称与地址去重，自定义来源上限 20 个。
 - 来源增删、启停与改名立即生效，无需重启：灵感页通过 `channelsChanged` 事件感知配置变化并刷新页签与清单。
 
-灵感页只要有启用来源（含单个官方来源）就于目录标题下方显示来源页签；0 启用来源（含无渠道桥的旧渲染环境）时页签栏隐藏，页面退回完整库视图：全量展示已安装案例并叠加官方社区清单。页签悬停提示来源地址，选择在本会话内跨页面重建保持。切换页签按该来源的地址与独立缓存重新加载清单；当前来源被删除或禁用时回落到第一个启用来源并重载。请求不存在或已禁用的来源返回明确错误（`invalidRequest`），不得回退到其他来源的清单——渲染层可能仍握着旧页签，静默回落会让用户在错误的目录里浏览。自定义来源的清单缓存按「来源 id + 地址哈希」派生文件名互相隔离，删除来源时同步清理其缓存文件。
+灵感页只要有启用来源（含单个官方来源）就于目录标题下方显示来源页签；全部来源被禁用时页签栏仅剩「已安装」页签并默认停留其上（已禁用来源的清单不再叠加，与该页签的纯库视图语义一致）；无渠道桥的旧渲染环境（渠道列表为空）没有页签可渲染，页面退回完整库视图：全量展示已安装案例并叠加官方社区清单。页签悬停提示来源地址，选择在本会话内跨页面重建保持。切换页签按该来源的地址与独立缓存重新加载清单；当前来源被删除或禁用时回落到第一个启用来源（全部禁用时回落「已安装」页签）并重载。请求不存在或已禁用的来源返回明确错误（`invalidRequest`），不得回退到其他来源的清单——渲染层可能仍握着旧页签，静默回落会让用户在错误的目录里浏览。自定义来源的清单缓存按「来源 id + 地址哈希」派生文件名互相隔离，删除来源时同步清理其缓存文件。
 
-来源页签末尾固定一个「已安装」页签（与插件市场的已安装页签同先例）：全局库视图，展示内置案例与所有渠道已安装的社区案例，不按归属过滤、不叠加社区清单未安装条目（因此没有下载入口），页签带已装计数徽标。该页签选择同样在本会话内保持；来源增删/启停不会使其回落（页签哨兵 id `installed` 始终有效，页签栏在 ≥1 启用来源时始终显示）。默认进入灵感页仍落在第一个启用来源，而不是「已安装」。
+来源页签末尾固定一个「已安装」页签（与插件市场的已安装页签同先例）：全局库视图，展示内置案例与所有渠道已安装的社区案例，不按归属过滤、不叠加社区清单未安装条目（因此没有下载入口），页签带已装计数徽标。该页签选择同样在本会话内保持；来源增删/启停不会使其回落（页签哨兵 id `installed` 始终有效，渠道列表非空时页签栏始终显示——全部来源被禁用时导航仅剩该页签）。默认进入灵感页仍落在第一个启用来源，而不是「已安装」；全部来源被禁用时没有可落来源，默认停留「已安装」。
 
 已安装案例按安装来源渠道隔离展示：下载安装时在案例目录写入 `channel.json` 记录来源渠道 id，渠道页签只显示从该渠道安装的案例（叠加该渠道清单中未安装的条目），跨渠道安装的案例在其他页签不可见。渠道 id 记录只服务于展示过滤，不参与下载校验：灵感页可能握着刚被删除来源的旧卡片，下载仍按清单条目执行。历史案例（无渠道记录或记录损坏）按官方来源兜底展示；来源渠道已被删除或禁用（页签不可达）的案例不做渠道兜底——渠道页签严格按归属隔离，悬空归属案例只保留在「已安装」页签，不会彻底失去查看入口；同一案例被更高版本替换时，渠道归属跟随最新一次下载的来源。
 

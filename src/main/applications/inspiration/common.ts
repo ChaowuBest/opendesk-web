@@ -60,7 +60,7 @@ const inspirationCategory = z
     .enum(['analysis', 'productivity', 'website', 'games', 'image', 'video', 'music', '3d-model', 'other'])
     .catch('other');
 
-// 案例支持语言（见 spec 4.3）：开放语言码，仅约束形式为「主码-子标签」完整形式。
+// 案例支持语言（见 spec 4.5）：开放语言码，仅约束形式为「主码-子标签」完整形式。
 // 未声明时缺省仅支持中文；声明了但内容非法（空数组/重复/超限/非法码）则校验失败，
 // 与 category 的静默兜底策略不同，避免作者笔误悄悄收窄或污染语言筛选结果。
 const inspirationLanguages = z
