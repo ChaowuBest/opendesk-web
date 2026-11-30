@@ -4164,9 +4164,15 @@ class BrowserEntryWidget extends HTMLElement {
         if (groups.size === 0) {
             groupsHtml = `<div class="wb-hist-empty">${this._t('renderer.browser.history.empty')}</div>`;
         } else {
+            const locale = this._locale ?? resolveRendererLocale();
             for (const [dateLabel, items] of groups) {
+                const displayDate = locale === 'zh-CN'
+                    ? dateLabel
+                    : new Date(items[0].timestamp).toLocaleDateString(locale, {
+                          year: 'numeric', month: 'long', day: 'numeric'
+                      });
                 groupsHtml += `<div class="wb-hist-date-group">
-                    <div class="wb-hist-date-label">${escapeHtml(dateLabel)}</div>
+                    <div class="wb-hist-date-label">${escapeHtml(displayDate)}</div>
                     ${items
                         .map(
                             (h) => `<div class="wb-hist-item" data-url="${escapeHtml(h.url)}">
@@ -4254,7 +4260,7 @@ class BrowserEntryWidget extends HTMLElement {
         const title = isBrowserCertificateError(tab.errorInfo.description)
             ? getBrowserCertificateWarningTitle()
             : undefined;
-        const script = buildErrorPageScript(tab.errorInfo, title);
+        const script = buildErrorPageScript(tab.errorInfo, title, createRendererTranslator(this._locale));
         try {
             tab.webview.executeJavaScript(script);
         } catch {
@@ -4541,7 +4547,7 @@ class BrowserEntryWidget extends HTMLElement {
         if (isToday) {
             return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
         }
-        return d.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' });
+        return d.toLocaleDateString(this._locale ?? resolveRendererLocale(), { month: '2-digit', day: '2-digit' });
     }
 }
 

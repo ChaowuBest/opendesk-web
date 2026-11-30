@@ -25,6 +25,7 @@ import {
 } from './webviewScripts';
 import { createRendererTranslator } from './locale.js';
 import { renderPanelFullscreenButton } from './components/panelFullscreen.js';
+import { escapeHtml } from '../common/utils/escape.js';
 import { showConfirmModal, showInfoModal, escapeModalText } from './components/confirmModal.js';
 import {
     createBrowserHintPanel,
@@ -616,22 +617,22 @@ export class EmbeddedBrowser extends BrowserInstance {
         <div class="bw">
             <div class="bw-tabbar">
                 <div class="bw-tabbar-inner"></div>
-                <button class="bw-tab-add-btn" title="新建标签页"><i class="fas fa-plus"></i></button>
+                <button class="bw-tab-add-btn" title="${escapeHtml(browserT('renderer.browser.task.new'))}"><i class="fas fa-plus"></i></button>
             </div>
             <div class="bw-toolbar">
-                <button class="bw-btn bw-back-btn" title="后退"><i class="fas fa-chevron-left"></i></button>
-                <button class="bw-btn bw-forward-btn" title="前进"><i class="fas fa-chevron-right"></i></button>
-                <button class="bw-btn bw-refresh-btn" title="刷新"><i class="fas fa-rotate-right"></i></button>
+                <button class="bw-btn bw-back-btn" title="${escapeHtml(browserT('renderer.browser.task.back'))}"><i class="fas fa-chevron-left"></i></button>
+                <button class="bw-btn bw-forward-btn" title="${escapeHtml(browserT('renderer.browser.task.forward'))}"><i class="fas fa-chevron-right"></i></button>
+                <button class="bw-btn bw-refresh-btn" title="${escapeHtml(browserT('renderer.browser.task.reload'))}"><i class="fas fa-rotate-right"></i></button>
                 <div class="bw-sep"></div>
                 <div class="bw-url-wrap">
                     <i class="fas fa-lock bw-lock"></i>
-                    <input type="text" class="bw-url-input" placeholder="输入网址或搜索…" value="">
+                    <input type="text" class="bw-url-input" placeholder="${escapeHtml(browserT('renderer.browser.task.address'))}" value="">
                 </div>
                 <div class="bw-hint-slot"></div>
                 <div class="bw-sep"></div>
                 <div class="bw-toolbar-right">
                     ${renderPanelFullscreenButton('bw-btn', false, browserT)}
-                    <button class="bw-btn bw-menu-btn" title="工具菜单"><i class="fas fa-ellipsis"></i></button>
+                    <button class="bw-btn bw-menu-btn" title="${escapeHtml(browserT('renderer.browser.task.tools'))}"><i class="fas fa-ellipsis"></i></button>
                     <div class="bw-tool-menu"></div>
                 </div>
                 <button class="bw-btn bw-exit-preview-btn" title="${browserT('renderer.browser.exitPreview')}" style="display:none;"><i class="fas fa-compress"></i><span class="bw-exit-preview-label">${browserT('renderer.browser.exitPreview')}</span></button>
@@ -827,7 +828,7 @@ export class EmbeddedBrowser extends BrowserInstance {
         toolMenu.innerHTML = `
             <div class="bw-tm-zoom-row">
                 <i class="fas fa-magnifying-glass-plus"></i>
-                <span class="bw-tm-zoom-label">缩放</span>
+                <span class="bw-tm-zoom-label">${escapeHtml(browserT('renderer.browser.task.zoom'))}</span>
                 <div class="bw-tm-zoom-controls">
                     <button class="bw-tm-zoom-btn" data-action="zoomOut"><i class="fas fa-minus"></i></button>
                     <span class="bw-tm-zoom-val">${zoomPct}%</span>
@@ -837,21 +838,21 @@ export class EmbeddedBrowser extends BrowserInstance {
             <div class="bw-tm-divider"></div>
             <div class="bw-tm-item" data-action="screenshot">
                 <i class="fas fa-camera"></i>
-                <span class="bw-tm-label">截图</span>
+                <span class="bw-tm-label">${escapeHtml(browserT('renderer.browser.task.capture'))}</span>
             </div>
             <div class="bw-tm-item" data-action="print">
                 <i class="fas fa-print"></i>
-                <span class="bw-tm-label">打印…</span>
+                <span class="bw-tm-label">${escapeHtml(browserT('renderer.browser.task.print'))}</span>
                 <span class="bw-tm-shortcut">⌘P</span>
             </div>
             <div class="bw-tm-divider"></div>
             <div class="bw-tm-item" data-action="consoleDebug">
                 <i class="fas fa-terminal"></i>
-                <span class="bw-tm-label">开发者工具</span>
+                <span class="bw-tm-label">${escapeHtml(browserT('renderer.browser.task.devtools'))}</span>
             </div>
             <div class="bw-tm-item" data-action="snapshotDebug">
                 <i class="fas fa-sitemap"></i>
-                <span class="bw-tm-label">导出快照</span>
+                <span class="bw-tm-label">${escapeHtml(browserT('renderer.browser.task.snapshot'))}</span>
             </div>
             <div class="bw-tm-divider"></div>
             <div class="bw-tm-item" data-action="clearPasswords">
@@ -1196,7 +1197,7 @@ export class EmbeddedBrowser extends BrowserInstance {
 
             const titleSpan = document.createElement('span');
             titleSpan.className = 'bw-tab-title';
-            titleSpan.textContent = tab.title || '新标签页';
+            titleSpan.textContent = tab.title || browserT('renderer.browser.task.untitled');
             titleSpan.title = tab.url;
             el.appendChild(titleSpan);
 
@@ -1684,7 +1685,7 @@ export class EmbeddedBrowser extends BrowserInstance {
         const title = isBrowserCertificateError(tab.errorInfo.description)
             ? getBrowserCertificateWarningTitle()
             : undefined;
-        const script = buildErrorPageScript(tab.errorInfo, title);
+        const script = buildErrorPageScript(tab.errorInfo, title, browserT);
         try {
             tab.webview.executeJavaScript(script);
         } catch {
