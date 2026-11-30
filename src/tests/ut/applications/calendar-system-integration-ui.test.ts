@@ -51,6 +51,9 @@ describe('shared calendar system integration controls', () => {
         };
         (window as any).applicationAPI = api;
         (window as any).settingAPI = { loadSettingObject: jest.fn(async () => ({ locale: 'zh-CN' })) };
+        // 失败路径用例会主动让保存/刷新抛错，产品代码在 catch 里 console.error；
+        // 用例校验的是表单与提示文案，这些日志只是噪音（afterEach 的 restoreAllMocks 还原）
+        jest.spyOn(console, 'error').mockImplementation(() => {});
     });
 
     afterEach(async () => {

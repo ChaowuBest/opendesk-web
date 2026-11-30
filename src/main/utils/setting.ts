@@ -38,14 +38,13 @@ function isOpendeskDebugMode(): boolean {
 /**
  * 解析可写的应用数据根目录（与主进程、Worker 通过 workerData 传入的路径一致）
  *
- * HarmonyOS 始终使用 ArkTS 注入的应用沙箱 filesDir。PC 用户家目录只用于用户文件，
- * 不能作为设置、日志或数据库等应用数据的存储根目录。
+ * 显式指定的目录（`--config-directory`、`OPENDESK_CONFIG_DIRECTORY`、测试隔离用的
+ * setCustomOpendeskDirectory）一律优先于平台默认值，HarmonyOS 上也一样——否则 CLI
+ * 无法重定向数据目录、测试会把数据写进运行中应用的沙箱（属主不同 → EACCES）。
+ * 没有显式指定时，HarmonyOS 用 ArkTS 注入的应用沙箱 filesDir：PC 用户家目录只用于
+ * 用户文件，不能作为设置、日志或数据库等应用数据的存储根目录。
  */
 function resolveWritableUserDataRoot(): string {
-    const harmonyRuntime = getHarmonyRuntimeEnvironment();
-    if (harmonyRuntime) {
-        return harmonyRuntime.appDataDir;
-    }
     if (customOpendeskDirectory) {
         return customOpendeskDirectory;
     }
@@ -53,11 +52,15 @@ function resolveWritableUserDataRoot(): string {
     if (cliConfigDirectory) {
         return cliConfigDirectory;
     }
-    // 环境变量优先级高于平台默认路径，用于 GUI 模式下绕过 npm/run-script-os 参数传递限制。
+    // 环境变量用于 GUI 模式下绕过 npm/run-script-os 参数传递限制；
     // 兼容曾短暂发布过的 OPENDDESK 拼写，避免已有启动脚本失效。
     const envConfigDirectory = process.env.OPENDESK_CONFIG_DIRECTORY ?? process.env.OPENDDESK_CONFIG_DIRECTORY;
     if (envConfigDirectory) {
         return path.resolve(envConfigDirectory);
+    }
+    const harmonyRuntime = getHarmonyRuntimeEnvironment();
+    if (harmonyRuntime) {
+        return harmonyRuntime.appDataDir;
     }
     // debug 模式在平台默认路径上追加 -debug 后缀，确保与主版本的数据完全隔离
     const directorySuffix = isOpendeskDebugMode() ? '-debug' : '';
@@ -1246,19 +1249,13 @@ function setCustomOpendeskDirectory(dir: string | undefined): void {
 }
 
 /**
- * 获取默认的应用数据目录路径（不创建目录），供 CLI help 提示使用
+ * 获取默认的应用数据目录路径（不创建目录），供 CLI help 提示使用。
+ *
+ * 与 getOpendeskDirectory 共用同一套解析（含 `--config-directory`、环境变量与 debug
+ * 后缀），避免 help 里提示的"default"和实际落盘位置不一致。
  */
 function getDefaultOpendeskDirectory(): string {
-    const harmonyRuntime = getHarmonyRuntimeEnvironment();
-    if (harmonyRuntime) {
-        return harmonyRuntime.appDataDir;
-    } else if (process.env.APPDATA) {
-        return path.join(process.env.APPDATA, 'opendesk' + (isOpendeskDebugMode() ? '-debug' : ''));
-    } else if (process.env.HOME) {
-        return path.join(process.env.HOME, '.opendesk' + (isOpendeskDebugMode() ? '-debug' : ''));
-    } else {
-        return '<unknown>';
-    }
+    return resolveWritableUserDataRoot();
 }
 
 /**

@@ -2,7 +2,7 @@
 
 > 文档日期：2026-10-31（BM25 更新）
 > 对应代码：`src/main/services/storage/`
-> 运行示例：`npx tsx src/tests/ut/node/services/storage/indexer-usage-example.ts`
+> 运行示例：`node --import tsx src/tests/ut/node/services/storage/indexer-usage-example.ts`
 
 ---
 
@@ -453,17 +453,13 @@ await storage.upsert([
         item_id: 'doc_001',
         item_type: 'file',
         tag: 'finance',
-        /* ... */ indexer_columns: {
-            /* ... */
-        }
+        /* ... */ indexer_columns: {/* ... */}
     },
     {
         item_id: 'doc_999',
         item_type: 'file',
         tag: 'new',
-        /* ... */ indexer_columns: {
-            /* ... */
-        }
+        /* ... */ indexer_columns: {/* ... */}
     }
 ]);
 ```

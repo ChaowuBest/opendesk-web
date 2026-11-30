@@ -9,6 +9,10 @@ import { Setting, setCustomOpendeskDirectory } from '../../../main/utils/setting
 import { ApplicationRegistry } from '../../../main/applications/registry.js';
 import { PluginMgrApplication } from '../../../main/applications/pluginmgr/app.js';
 
+// 'openharmony' 在鸿蒙设备上就是当前平台；用动态的"另一平台"构造平台不匹配场景。
+// Node 的 Platform 类型不含 'openharmony'，按字符串比较后再收窄（同 src 内其它鸿蒙分支）
+const FOREIGN_PLATFORM = ((process.platform as string) === 'openharmony' ? 'win32' : 'openharmony') as NodeJS.Platform;
+
 function writePlugin(directory: string, id: string, manifestExtra: Record<string, unknown> = {}): void {
     fs.mkdirSync(directory, { recursive: true });
     fs.writeFileSync(
@@ -136,7 +140,7 @@ describe('pluginmgr listVisiblePlugins', () => {
 
     test('平台不匹配的插件不出现在列表中', () => {
         writePlugin(path.join(builtinDirectory, 'hm-compat'), 'hm-compat', {
-            platforms: ['openharmony']
+            platforms: [FOREIGN_PLATFORM]
         });
 
         const records = listVisiblePlugins(configDirectory);
@@ -146,7 +150,7 @@ describe('pluginmgr listVisiblePlugins', () => {
 
     test('平台不匹配的插件即使存在启用的 registry 记录也不出现在列表中', () => {
         writePlugin(path.join(builtinDirectory, 'hm-compat'), 'hm-compat', {
-            platforms: ['openharmony']
+            platforms: [FOREIGN_PLATFORM]
         });
         upsertPluginRecord(
             {
@@ -166,7 +170,7 @@ describe('pluginmgr listVisiblePlugins', () => {
 
     test('平台不匹配的禁用插件记录同样不出现在列表中', () => {
         writePlugin(path.join(builtinDirectory, 'hm-compat'), 'hm-compat', {
-            platforms: ['openharmony']
+            platforms: [FOREIGN_PLATFORM]
         });
         upsertPluginRecord(
             {

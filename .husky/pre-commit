@@ -4,18 +4,21 @@
 #
 # 1. lint-staged：只对暂存文件跑 eslint --fix（内容缓存）+ prettier --write。
 # 2. 类型检查：仅在暂存区含 .ts/.tsx/.js 等代码文件或 tsconfig.json 时运行，走
-#    --fast 引擎（已安装 @typescript/native-preview 时用 tsgo，实测 ~3s；否则回退
-#    tsc 的 ~23s）。改动纯文档 / 资源 / 样式时不再白跑一遍全仓 tsc；tsconfig.json
-#    单独列入是因为改 include/paths/strict 等选项会波及全仓，跳过它等于放过一整类
-#    类型错误（这类改动没有 .ts 文件也会红）。
+#    --fast 引擎（已安装 @typescript/native-preview 且当前平台有预编译产物时用
+#    tsgo，实测 ~3s；否则回退 tsc 的 ~23s，如 openharmony-arm64 这类没有 tsgo
+#    原生包的平台）。tsgo 取不到或跑崩都会自动回退 tsc，不让钩子报错——--fast 只是
+#    "有就更快"的优化，门禁要拦的是类型错误。改动纯文档 / 资源 / 样式时不再白跑
+#    一遍全仓 tsc；tsconfig.json 单独列入是因为改 include/paths/strict 等选项会波及
+#    全仓，跳过它等于放过一整类类型错误（这类改动没有 .ts 文件也会红）。
 #
 # 注意：lint-staged 会 stash 未暂存改动后再执行，类型检查读的是工作区文件，
 # 两者必须串行。
 #
 # 引擎口径：本地 pre-commit 与 pre-push（npm run build → npm run typecheck）都走
-# --fast（tsgo，TypeScript 7 原生实现的预览编译器），不是官方 tsc 口径。官方 tsc
-# 口径由 CI（Jenkinsfile 的 build-cli 阶段强制 OPENDESK_TYPECHECK_ENGINE=tsc）与
-# `npm run typecheck:tsc` 承担；本地需要全量 tsc 时手动跑后者。
+# --fast（可用的 tsgo，TypeScript 7 原生实现的预览编译器；不可用时 tsc），不是
+# 官方 tsc 口径。官方 tsc 口径由 CI（Jenkinsfile 的 build-cli 阶段强制
+# OPENDESK_TYPECHECK_ENGINE=tsc）与 `npm run typecheck:tsc` 承担；本地需要全量 tsc
+# 时手动跑后者。
 
 set -u
 

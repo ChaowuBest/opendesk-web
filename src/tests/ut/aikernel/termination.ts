@@ -2,7 +2,7 @@
  * checkTerminationFromMessages 终止性判断测试
  *
  * 运行方式:
- *   npx tsx src/tests/ut/aikernel/termination.ts
+ *   node --import tsx src/tests/ut/aikernel/termination.ts
  *
  * 前置条件:
  *   需要在 OpenDesk 配置文件中正确配置默认模型（default_model）的 provider 和 api_key，

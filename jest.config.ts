@@ -9,6 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { availableParallelism } from 'node:os';
 import vm from 'node:vm';
 import { spawnSync } from 'node:child_process';
 import type { Config } from 'jest';
@@ -79,6 +80,21 @@ const shared: Config = {
 };
 
 const config: Config = {
+    // 鸿蒙 PC 只有 8 个大核（其余是能效小核）：Jest 默认 maxWorkers = cpus-1，
+    // 在本机会开到 19 个 worker，把大小核一起压满，测试和整机交互都会明显卡顿。
+    // 这里按 6 个并发收敛（仍能跑满大核，留 2 核给系统与界面）。
+    // Node 的 Platform 类型不含 'openharmony'，需按字符串比较（同 src 内其它鸿蒙分支）
+    ...((process.platform as string) === 'openharmony'
+        ? {
+              maxWorkers: Math.min(6, Math.max(1, availableParallelism() - 1)),
+              // Jest 默认单测试 5s 预算在本机偏紧：家目录是 HMDFS，6 个 worker 跑满时
+              // 偶发出现几十毫秒的 fs 调用被拖到 5s 以上（write-read-validation 的
+              // 最后一条用例实测 19ms 仍会偶发超时）。放宽到 15s，避免把调度抖动
+              // 误报成失败；真挂死的用例仍会被 15s 拦下。CI 跑在 Linux 上，保持默认
+              // 5s 不放开：那里没有这个抖动，放宽只会让挂死用例多占 CI 时间。
+              testTimeout: 15_000
+          }
+        : {}),
     projects: [
         {
             ...shared,

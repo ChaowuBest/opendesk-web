@@ -168,7 +168,7 @@ native/linux/sandbox/
 
 **单元（jest / node:test）**：policy 生成（真实路径、deny 优先、`**` 展开）、ask-path 恒等、run args 组装、scan 变体注册。
 
-**集成（`npx tsx --test native/linux/sandbox/tests/runtime.test.ts`，rootless 环境）**：
+**集成（`node --import tsx --test native/linux/sandbox/tests/runtime.test.ts`，rootless 环境）**：
 
 - 透明路径：`pwd` / `$PWD` == 宿主路径；工作区文件读写走 FUSE；
 - ask 决策：读 allow / 写 ask / deny；超时 fail-closed；决策缓存；子树授权；

@@ -32,6 +32,21 @@ class FakeEventTarget {
     }
 }
 
+/**
+ * 等待断言条件成立。
+ *
+ * compose 链路是异步的（openHomePage → 轮询挂载 → 预填），固定 sleep 在满负载
+ * 跑全量并发时会偶发过短，让"结果已回执"的断言误报失败；这里按实际条件轮询，
+ * 只在超时后才交给断言报错。
+ */
+async function waitUntil(predicate: () => boolean, timeoutMs = 5000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        if (predicate()) return;
+        await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+}
+
 interface FakeAgentInput {
     setText: (text: string) => void;
     clearAttachedFilePaths: () => void;
@@ -94,11 +109,16 @@ beforeEach(() => {
         getElementById: (id: string) => (id === 'app-frames-container' ? makeAppFramesContainer() : null),
         querySelectorAll: () => []
     });
+    // 失败路径用例会走到产品代码的 catch 分支 console.error（如预填时找不到输入框），
+    // 拒绝来源的用例会打 console.warn；用例校验的是回执与失败通知，日志只是噪音
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
 });
 
 afterEach(() => {
     delete (globalThis as any).window;
     delete (globalThis as any).document;
+    jest.restoreAllMocks();
 });
 
 describe('composeNewTask', () => {
@@ -209,7 +229,7 @@ describe('installTaskComposeListener results', () => {
         } as TaskComposeDependencies);
         const fakeWindow = (globalThis as any).window as FakeEventTarget;
         fakeWindow.dispatch('message', messageEvent({ type: 'composeTask', requestId: 'r1', prompt: 'p1' }, source));
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        await waitUntil(() => results.length > 0);
         expect(results).toEqual([{ source, payload: { type: 'composeTaskResult', ok: true, requestId: 'r1' } }]);
         dispose();
     });
@@ -224,7 +244,7 @@ describe('installTaskComposeListener results', () => {
         } as TaskComposeDependencies);
         const fakeWindow = (globalThis as any).window as FakeEventTarget;
         fakeWindow.dispatch('message', messageEvent({ type: 'composeTask', requestId: 'r2', prompt: 'p1' }));
-        await new Promise((resolve) => setTimeout(resolve, 30));
+        await waitUntil(() => results.length > 0);
         expect(results).toEqual([
             {
                 source: APP_FRAME_WINDOW,
@@ -250,7 +270,7 @@ describe('installTaskComposeListener results', () => {
         const fakeWindow = (globalThis as any).window as FakeEventTarget;
         fakeWindow.dispatch('message', messageEvent({ type: 'composeTask', requestId: 'first', prompt: 'first' }));
         fakeWindow.dispatch('message', messageEvent({ type: 'composeTask', requestId: 'second', prompt: 'second' }));
-        await new Promise((resolve) => setTimeout(resolve, 40));
+        await waitUntil(() => results.length > 1);
         expect(input.calls.texts).toEqual(['first']);
         expect(results).toEqual([
             {
@@ -273,7 +293,7 @@ describe('installTaskComposeListener results', () => {
         } as TaskComposeDependencies);
         const fakeWindow = (globalThis as any).window as FakeEventTarget;
         fakeWindow.dispatch('message', messageEvent({ type: 'composeTask', requestId: 'n1', prompt: 'p' }));
-        await new Promise((resolve) => setTimeout(resolve, 30));
+        await waitUntil(() => notifyFailure.mock.calls.length > 0);
         // 预填前已切走应用视图，发起方的 toast 不可见，失败反馈必须由主窗口给出
         expect(notifyFailure).toHaveBeenCalledWith('input_not_found');
         dispose();
@@ -296,7 +316,7 @@ describe('installTaskComposeListener results', () => {
         const fakeWindow = (globalThis as any).window as FakeEventTarget;
         fakeWindow.dispatch('message', messageEvent({ type: 'composeTask', prompt: 'first' }));
         fakeWindow.dispatch('message', messageEvent({ type: 'composeTask', prompt: 'second' }));
-        await new Promise((resolve) => setTimeout(resolve, 40));
+        await waitUntil(() => notifyFailure.mock.calls.length > 0);
         expect(notifyFailure).toHaveBeenCalledTimes(1);
         expect(notifyFailure).toHaveBeenCalledWith('busy');
         dispose();
@@ -313,7 +333,7 @@ describe('installTaskComposeListener results', () => {
         } as TaskComposeDependencies);
         const fakeWindow = (globalThis as any).window as FakeEventTarget;
         fakeWindow.dispatch('message', messageEvent({ type: 'composeTask', prompt: 'p1' }));
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        await waitUntil(() => input.calls.expanded > 0);
         expect(notifyFailure).not.toHaveBeenCalled();
         dispose();
     });
@@ -389,7 +409,7 @@ describe('composeTask source validation', () => {
                 filePaths: ['/tmp/a.log', 42, null, { path: '/tmp/b.log' }, '   ']
             })
         );
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        await waitUntil(() => input.calls.files.length > 0);
         // 非字符串项会被 attachFilePaths 原样塞进 pill 并渲染成 [object Object]
         expect(input.calls.files).toEqual([['/tmp/a.log']]);
         dispose();
@@ -449,7 +469,7 @@ describe('installTaskComposeListener', () => {
         } as TaskComposeDependencies);
         const fakeWindow = (globalThis as any).window as FakeEventTarget;
         fakeWindow.dispatch('message', messageEvent({ type: 'composeTask', prompt: 'p1', filePaths: ['/a.log'] }));
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        await waitUntil(() => input.calls.files.length > 0);
         expect(input.calls.texts).toEqual(['p1']);
         expect(input.calls.files).toEqual([['/a.log']]);
         dispose();
@@ -495,7 +515,7 @@ describe('installTaskComposeListener', () => {
         const fakeWindow = (globalThis as any).window as FakeEventTarget;
         fakeWindow.dispatch('message', messageEvent({ type: 'composeTask', requestId: 'first', prompt: 'first' }));
         fakeWindow.dispatch('message', messageEvent({ type: 'composeTask', requestId: 'second', prompt: 'second' }));
-        await new Promise((resolve) => setTimeout(resolve, 40));
+        await waitUntil(() => input.calls.texts.length > 0);
         expect(input.calls.texts).toEqual(['first']);
         dispose();
     });
