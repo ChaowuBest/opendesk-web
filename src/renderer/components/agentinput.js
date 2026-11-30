@@ -1048,7 +1048,7 @@ class AgentInput extends HTMLElement {
             .map(
                 (img, idx) => `
                 <div class="agent-input-image-thumb" data-img-idx="${idx}">
-                    <img src="${img.dataUrl}" alt="${img.name}" class="agent-input-image-thumb-img" />
+                    <img src="${escapeHtml(img.dataUrl)}" alt="${escapeHtml(img.name)}" class="agent-input-image-thumb-img" />
                     <button class="agent-input-image-thumb-remove" data-img-idx="${idx}" title="删除图片">
                         <i class="fas fa-times"></i>
                     </button>
@@ -2856,9 +2856,31 @@ class AgentInput extends HTMLElement {
 
         if (fileAddBtn) {
             fileAddBtn.addEventListener('click', async () => {
-                const paths = await window.fsAPI?.selectFile?.();
-                if (paths && paths.length > 0) {
-                    await this.attachFilePaths(paths);
+                if (!window.fsAPI?.selectChatAttachments) {
+                    const paths = await window.fsAPI?.selectFile?.();
+                    if (paths?.length) await this.attachFilePaths(paths);
+                    return;
+                }
+
+                const taskId = this.taskId;
+                try {
+                    const { filePaths, images, failedImageNames } = await window.fsAPI.selectChatAttachments();
+                    if (!this.isConnected || this.taskId !== taskId) return;
+                    for (const { dataUrl, name } of images) this.addImage(dataUrl, name);
+                    await this.attachFilePaths(filePaths);
+                    if (failedImageNames.length) {
+                        void window.notificationAPI?.sendNotification?.(
+                            'error',
+                            this.t('main.dialog.openFile'),
+                            this.t('filemgr.image.error.invalid', { path: failedImageNames.join(', ') })
+                        );
+                    }
+                } catch {
+                    void window.notificationAPI?.sendNotification?.(
+                        'error',
+                        this.t('main.dialog.openFile'),
+                        this.t('renderer.taskview.menu.operationFailed')
+                    );
                 }
             });
         }
