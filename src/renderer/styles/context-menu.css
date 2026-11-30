@@ -695,7 +695,7 @@ html[data-theme='dark'] .ctx-menu-list::-webkit-scrollbar-thumb,
     display: none;
 }
 .od-model-picker-panel .ctx-item:focus-visible {
-    outline: 1px solid var(--od-accent);
+    outline: 1px solid var(--od-dropdown-accent);
     outline-offset: -1px;
 }
 .od-model-picker-expand {

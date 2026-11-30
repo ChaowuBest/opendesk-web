@@ -714,7 +714,8 @@ class AgentInput extends HTMLElement {
         const options = mode
             ? this.availableModes.map(({ id, name, description }) => ({
                   value: id,
-                  label: name.toLowerCase() === id.toLowerCase() ? name : `${name} (${id})`,
+                  label: name,
+                  annotation: name.toLowerCase() === id.toLowerCase() ? undefined : `(${id})`,
                   displayLabel: name,
                   description,
                   leading: getModeIconTile(id)
@@ -745,6 +746,7 @@ class AgentInput extends HTMLElement {
             placeholder: mode ? label : this.selectedExecutionNodeLabel,
             options,
             triggerClass: 'agent-input-toolbar-control',
+            style: '--od-dropdown-control-border: 0; --od-dropdown-chevron-display: none',
             showLeading: true,
             matchTriggerWidth: false,
             minPanelWidth: mode ? 312 : 260
@@ -1517,7 +1519,7 @@ class AgentInput extends HTMLElement {
                             this.availableModels.length > 0
                                 ? `
                         <div class="agent-input-toolbar-item" data-toolbar-priority="1">
-                            <button id="agent-input-model-btn" class="od-dropdown-trigger agent-input-toolbar-control">
+                            <button id="agent-input-model-btn" class="agent-input-toolbar-control">
                                 ${currentModelButtonHTML}
                             </button>
                         </div>
@@ -1543,7 +1545,7 @@ class AgentInput extends HTMLElement {
                                 : ''
                         }
                         <div class="agent-input-toolbar-item" data-toolbar-priority="4">
-                            <button id="agent-input-skill-btn" class="od-dropdown-trigger agent-input-toolbar-control">
+                            <button id="agent-input-skill-btn" class="agent-input-toolbar-control">
                                 ${SKILL_ICON_SVG}
                                 <span>${this.t('renderer.agentInput.skillLabel')}</span>
                             </button>

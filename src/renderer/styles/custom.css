@@ -1395,6 +1395,95 @@ pre.terminal-tool-output {
     font-size: var(--fs-md);
 }
 
+.od-dropdown-control.agent-input-toolbar-control[aria-expanded='true']:not(:focus-visible) {
+    outline: none;
+}
+.agent-input-toolbar-control:is(#agent-input-model-btn, #agent-input-skill-btn):focus-visible {
+    outline: 1px solid var(--od-dropdown-accent);
+    outline-offset: -1px;
+}
+
+:is(#agent-input-mode-btn-options, #agent-input-node-btn-options) {
+    --od-dropdown-border: var(--ctx-border);
+    --od-dropdown-surface: var(--ctx-bg);
+    --od-dropdown-muted: var(--ctx-ink3);
+    --od-dropdown-radius: 12px;
+    --od-dropdown-shadow: var(--ctx-shadow);
+    padding: 9px;
+}
+#agent-input-mode-btn-options {
+    max-width: 312px;
+    max-height: var(--od-dropdown-available-height, 100vh);
+}
+#agent-input-node-btn-options {
+    max-width: 260px;
+    max-height: min(320px, var(--od-dropdown-available-height, 100vh));
+}
+:is(#agent-input-mode-btn-options, #agent-input-node-btn-options) .od-dropdown-option {
+    align-items: flex-start;
+    gap: 10px;
+    padding: 8px 12px;
+    border-radius: 8px;
+}
+#agent-input-mode-btn-options .od-dropdown-option {
+    gap: 12px;
+    padding: 10px 12px;
+}
+:is(#agent-input-mode-btn-options, #agent-input-node-btn-options) .od-dropdown-option[aria-selected='true'] {
+    background: var(--ctx-accent-soft);
+}
+#agent-input-mode-btn-options .od-dropdown-option[aria-selected='false']::after {
+    display: none;
+}
+#agent-input-mode-btn-options .od-dropdown-option[aria-selected='true']::after {
+    margin: 4px 4px 0;
+}
+#agent-input-mode-btn-options .od-dropdown-option-label {
+    font-weight: 500;
+    line-height: 1.35;
+}
+#agent-input-mode-btn-options .od-dropdown-description {
+    margin-top: 4px;
+    font-size: 11.5px;
+    line-height: 1.55;
+}
+#agent-input-mode-btn-options .od-dropdown-annotation {
+    color: var(--ctx-ink3);
+    font-size: 11px;
+    font-weight: 400;
+}
+#agent-input-mode-btn-options .od-dropdown-leading {
+    width: 34px;
+    height: 34px;
+    display: grid;
+    place-items: center;
+}
+#agent-input-mode-btn-options .agent-icon-tile {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+}
+#agent-input-mode-btn-options .agent-icon-tile svg {
+    width: 18px;
+    height: 18px;
+}
+#agent-input-node-btn-options .od-dropdown-leading {
+    width: 26px;
+    height: 26px;
+    display: grid;
+    place-items: center;
+    background: var(--ctx-hover);
+    border-radius: 6px;
+}
+#agent-input-node-btn-options .fa-network-wired {
+    color: #10b981;
+}
+#agent-input-node-btn-options .od-dropdown-description {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 /* Icon tiles (scheme E: soft-colored tiles) */
 .agent-icon-tile {
     display: inline-flex;
