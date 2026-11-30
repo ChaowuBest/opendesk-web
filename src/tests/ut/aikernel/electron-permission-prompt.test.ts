@@ -105,8 +105,10 @@ const { TaskManagerState, TaskState } = await import('../../../main/aikernel/sta
 const { replaceTaskHarnessForMode } = await import('../../../main/aikernel/task/mode.js');
 const { logger } = await import('../../../main/utils/logger.js');
 const { InteractionDeliveryChannel } = await import('../../../main/aikernel/interaction/delivery.js');
-const { MobileInteractionDeliveryEndpoint } = await import('../../../main/applications/mobileaccess/acp/mobile/interaction/delivery-endpoint.js');
-const { MAX_INTERACTION_BYTES } = await import('../../../main/applications/mobileaccess/acp/mobile/interaction/message-mapper.js');
+const { MobileInteractionDeliveryEndpoint } =
+    await import('../../../main/applications/mobileaccess/acp/mobile/interaction/delivery-endpoint.js');
+const { MAX_INTERACTION_BYTES } =
+    await import('../../../main/applications/mobileaccess/acp/mobile/interaction/message-mapper.js');
 
 const providers: InstanceType<typeof ElectronPermissionPromptProvider>[] = [];
 
@@ -1108,4 +1110,32 @@ describe('mobile queue hand-off and re-offer', () => {
             harness.dispose();
         }
     });
+});
+
+test('权限提示展示异常时拒绝当前请求并继续处理后续队列', async () => {
+    const provider = createProvider();
+    try {
+        browserWindows = null as any;
+        const failed = provider.prompt([readRequest('/tmp/unavailable.txt')], 'readFile', [], {
+            taskId: 'parent',
+            taskName: 'Parent'
+        });
+        await expect(failed).resolves.toMatchObject({
+            decision: 'deny',
+            rememberScope: 'none',
+            denyReason: 'no_prompt_provider'
+        });
+
+        browserWindows = [focusedWindow];
+        const next = provider.prompt([readRequest('/tmp/next.txt')], 'readFile', [], {
+            taskId: 'parent',
+            taskName: 'Parent'
+        });
+        expect(permissionRequests()).toHaveLength(1);
+        respond(permissionRequests()[0].requestId, { decision: 'allow', rememberScope: 'none' });
+        await expect(next).resolves.toEqual({ decision: 'allow', rememberScope: 'none' });
+    } finally {
+        provider.dispose();
+        browserWindows = [focusedWindow];
+    }
 });

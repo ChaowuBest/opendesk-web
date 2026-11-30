@@ -277,7 +277,21 @@ export class ElectronPermissionPromptProvider implements PermissionPromptProvide
             this.current = item;
             // A request may outlive the phone's absence: watch so a newly ready endpoint gets it re-offered.
             this.watchEndpointReady();
-            this.showCurrent(item, remainingMs);
+            try {
+                this.showCurrent(item, remainingMs);
+            } catch (error) {
+                // Electron / 通知层异常不能把 current 永久占住：拒绝本条后继续处理后续队列，
+                // 否则后续所有权限请求都会卡在 queue 里直到超时
+                logger.warn(`permission prompt display failed, denying: ${error}`);
+                this.cleanupCurrent();
+                this.current = null;
+                this.settleItem(
+                    item,
+                    { decision: 'deny', rememberScope: 'none', denyReason: 'no_prompt_provider' },
+                    'fallback'
+                );
+                continue;
+            }
             return;
         }
     }
