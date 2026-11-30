@@ -36,6 +36,7 @@ import { ToolCall } from './messages';
 import chalk from 'chalk';
 import { statusDisplay } from '../tui/components/toolcall';
 import { escapeHtml } from '../../common/utils/escape.js';
+import { t } from '../../locale/index.js';
 import type { TaskState } from './states/tasks';
 import type { PermissionRequest } from './security/permission';
 import type { TaskSkillExposure } from './agents/common.js';
@@ -456,7 +457,7 @@ class LoadSkillTool extends BaseTool<typeof LoadSkillSchema> {
         return `<div class="od-inline-toolcall-container">
             <div class="flex items-center gap-1.5 min-w-0">
                 <i class="fas fa-book shrink-0 text-slate-400 text-xs"></i>
-                <span class="shrink-0 text-slate-500 text-xs">加载技能</span>
+                <span class="shrink-0 text-slate-500 text-xs">${escapeHtml(t('tools.skill.loadGUI'))}</span>
                 ${statusIcon}
                 ${breadcrumbHtml}
             </div>
@@ -852,7 +853,7 @@ class CallSkillTool extends BaseTool<typeof CallSkillToolSchema> {
         return `<div class="od-inline-toolcall-container">
             <div class="flex items-center gap-1.5 min-w-0">
                 <i class="fas fa-bolt shrink-0 text-slate-400 text-xs"></i>
-                <span class="shrink-0 text-slate-500 text-xs">调用技能</span>
+                <span class="shrink-0 text-slate-500 text-xs">${escapeHtml(t('tools.skill.callGUI'))}</span>
                 ${statusIcon}
                 ${breadcrumbHtml}
             </div>

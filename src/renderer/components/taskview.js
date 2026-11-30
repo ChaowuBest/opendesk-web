@@ -34,6 +34,7 @@ import { escapeHtml } from '../../common/utils/escape.js';
 import { getSafeWebUrl } from '../../common/web-link.js';
 import { normalizeDriveRootPath } from '../../common/utils/path.js';
 import { createRendererTranslator } from '../locale.ts';
+import { createTranslatorForSkillMgr, getBuiltinSkillDescription } from '../../main/applications/skillmgr/locale/renderer.js';
 import { renderSafeMarkdown } from '../utils/markdown.ts';
 import { DeferredTaskUpdateQueue } from '../utils/deferred-task-updates.ts';
 import { shouldReleaseTaskView, TASK_VIEW_BACKGROUND_RELEASE_MS } from '../utils/task-view-release.ts';
@@ -151,11 +152,13 @@ const MSG_MENU_SUPPRESSING_ACTIONS = new Set(['regenerate', 'continue', 'resubmi
 // 是长任务下渲染进程 CPU 飙高的主因之一。
 const TASKVIEW_REASONING_PREVIEW_TAIL_CHARS = 2000;
 let taskViewT = createRendererTranslator();
+let skillDescriptionT = createTranslatorForSkillMgr();
 let guiOutputMode = 'minimal';
 let guiReasonDisplayMode = 'inline';
 
 function updateTaskViewTranslator(setting) {
     taskViewT = createRendererTranslator(setting);
+    skillDescriptionT = createTranslatorForSkillMgr(setting);
     const nextOutputMode = normalizeGuiOutputMode(setting?.gui_config?.output_mode);
     const nextReasonDisplayMode = normalizeGuiReasonDisplayMode(setting?.gui_config?.gui_reason_display);
     const outputModeChanged = nextOutputMode !== guiOutputMode;
@@ -6226,11 +6229,14 @@ class TaskView extends HTMLElement {
         const card = document.createElement('skill-detail-card');
         card.id = 'taskview-skill-detail';
         card.dataset.theme = document.documentElement.dataset.theme || 'light';
+        const description = skillBundle === 'skillmgr' && detail.directory
+            ? detail.description
+            : getBuiltinSkillDescription(skillBundle, detail.name || skillName, detail.description, skillDescriptionT);
         card.model = {
             id: detail.id,
             name: detail.name || skillName,
             closeLabel: taskViewT('renderer.taskview.skillTag.close'),
-            description: detail.description,
+            description,
             descriptionLabel: taskViewT('renderer.taskview.skillTag.description'),
             bodyHtml: detail.body ? renderSafeMarkdown(detail.body) : undefined,
             bodyLabel: taskViewT('renderer.taskview.skillTag.content'),

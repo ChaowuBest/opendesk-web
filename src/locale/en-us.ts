@@ -103,6 +103,8 @@ export const enUs: Record<string, string> = {
     'renderer.filemgr.reset.confirm': 'Reset',
     'renderer.filemgr.reset.cancel': 'Cancel',
     'renderer.filemgr.localDisk': 'Local Disk (${drive}:)',
+    'tools.skill.loadGUI': 'Load skill',
+    'tools.skill.callGUI': 'Call skill',
     'credentials.oldPassword': 'Old password',
     'credentials.clear': 'Clear passwords',
     'credentials.clearConfirm':

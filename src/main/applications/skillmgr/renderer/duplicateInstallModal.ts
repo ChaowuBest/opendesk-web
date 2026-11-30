@@ -9,7 +9,9 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { applyLocaleParams } from '../../../../common/locale/pack.js';
 import { escapeHtml } from '../../../../common/utils/escape.js';
+import { createTranslatorForSkillMgr } from '../locale/renderer.js';
 import { getSkillInitial, getSkillPastel } from '../../../../renderer/components/skills/skill-detail-card.ts';
 import {
     MODAL_CSS,
@@ -52,9 +54,11 @@ const CLOSE_SVG =
  *   - 取消：放弃安装
  */
 export function showDuplicateInstallModal(options: {
+    t?: (key: string, params?: Record<string, string | number>) => string;
     skillName: string;
     mountTarget?: HTMLElement;
 }): Promise<DuplicateInstallResult> {
+    const t = options.t ?? createTranslatorForSkillMgr();
     return new Promise((resolve) => {
         const { skillName, mountTarget = document.body } = options;
         const defaultCustomName = `${skillName}-1`;
@@ -72,21 +76,23 @@ export function showDuplicateInstallModal(options: {
     <div class="od-confirm-modal-banner warn">
         <div class="od-confirm-modal-icon" style="background:${pastel.bg};color:${pastel.text};font-size:17px;font-weight:700">${escapeHtml(initial)}</div>
         <div class="od-confirm-modal-banner-text">
-            <div class="od-confirm-modal-title">技能已存在</div>
+            <div class="od-confirm-modal-title">${escapeHtml(t('renderer.skill.duplicate.title'))}</div>
         </div>
-        <button class="od-confirm-modal-close" data-action="cancel" aria-label="关闭">${CLOSE_SVG}</button>
+        <button class="od-confirm-modal-close" data-action="cancel" aria-label="${escapeHtml(t('renderer.skill.duplicate.close'))}">${CLOSE_SVG}</button>
     </div>
     <div class="od-confirm-modal-body">
-        技能「<b>${escapeHtml(skillName)}</b>」已安装，请选择处理方式。
+        ${applyLocaleParams(escapeHtml(t('renderer.skill.duplicate.message')), {
+            name: `<b>${escapeHtml(skillName)}</b>`
+        })}
         <div class="od-duplicate-input-section" id="od-dup-input-section">
-            <div class="od-duplicate-input-label">新技能名称</div>
+            <div class="od-duplicate-input-label">${escapeHtml(t('renderer.skill.duplicate.name'))}</div>
             <input type="text" class="od-duplicate-input" id="od-dup-input" value="${escapeHtml(defaultCustomName)}" />
         </div>
     </div>
     <div class="od-confirm-modal-footer">
-        <button class="od-confirm-btn od-confirm-btn-cancel" data-action="cancel">取消</button>
-        <button class="od-confirm-btn od-confirm-btn-cancel" data-action="install-new">以新名称安装</button>
-        <button class="od-confirm-btn od-confirm-btn-danger" data-action="overwrite">覆盖安装</button>
+        <button class="od-confirm-btn od-confirm-btn-cancel" data-action="cancel">${escapeHtml(t('renderer.skill.duplicate.cancel'))}</button>
+        <button class="od-confirm-btn od-confirm-btn-cancel" data-action="install-new">${escapeHtml(t('renderer.skill.duplicate.rename'))}</button>
+        <button class="od-confirm-btn od-confirm-btn-danger" data-action="overwrite">${escapeHtml(t('renderer.skill.duplicate.overwrite'))}</button>
     </div>
 </div>`;
 

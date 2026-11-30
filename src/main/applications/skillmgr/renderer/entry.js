@@ -11,7 +11,8 @@ import { neutralizeMarkdownHtml } from '../../../../common/markdown/markdown-htm
 import { showConfirmModal, renderIcon, bindOverlayDismiss } from '../../../../renderer/components/confirmModal';
 import { onLocalePacksChanged, resolveRendererLocale } from '../../../../renderer/locale.js';
 import { adoptDeferredSubscription } from '../../../../renderer/deferredSubscription.js';
-import { createTranslatorForSkillMgr } from '../locale/renderer.js';
+import { createTranslatorForSkillMgr, getBuiltinSkillDescription } from '../locale/renderer.js';
+import { zhCn } from '../locale/zh-cn.js';
 import { showDuplicateInstallModal } from './duplicateInstallModal.js';
 import { getSkillInitial, getSkillPastel } from '../../../../renderer/components/skills/skill-detail-card.ts';
 import { OPENDESK_THEME_CHANGED } from '../../../../renderer/theme/theme-iframe-bridge.ts';
@@ -2643,6 +2644,7 @@ class SkillMgrEntryWidget extends HTMLElement {
 
     async _resolveRegistryInstallConflict(skillName) {
         const result = await showDuplicateInstallModal({
+            t: this._t,
             skillName,
             mountTarget: this.shadowRoot
         });
@@ -3231,7 +3233,9 @@ class SkillMgrEntryWidget extends HTMLElement {
         const detail = {
             id: skill.id,
             name: skill.name,
-            description: skill.description,
+            description: skill.pluginId
+                ? skill.description
+                : getBuiltinSkillDescription(skill.bundleName, skill.name, skill.description, this._t),
             bundleName: skill.bundleName,
             pluginId: skill.pluginId,
             pluginName: skill.pluginName,
@@ -4814,6 +4818,9 @@ class SkillMgrEntryWidget extends HTMLElement {
                         const toolCount = (s.tools && s.tools.length) || 0;
                         const isEnabled = s.enabled !== false;
                         const skillOwner = s.pluginName || s.pluginId || s.bundleName || '';
+                        const description = s.pluginId
+                            ? s.description
+                            : getBuiltinSkillDescription(s.bundleName, s.name, s.description, this._t);
                         // 插件注册的 skill：左下角显示「由插件 xxx 注册和管理」（高亮归属 pill）；
                         // 宿主内置技能保持原有 bundleName 灰 pill
                         const scopeControl = s.readOnly
@@ -4834,7 +4841,7 @@ class SkillMgrEntryWidget extends HTMLElement {
                   ${skillOwner ? `<div class="card-author">${escapeHtml(skillOwner)}${toolCount > 0 ? ' · ' + this._t('renderer.skill.analyze.toolCount', { count: toolCount }) : ''}</div>` : ''}
                 </div>
               </div>
-              ${s.description ? `<div class="card-desc">${escapeHtml(s.description)}</div>` : ''}
+              ${description ? `<div class="card-desc">${escapeHtml(description)}</div>` : ''}
               <div class="card-footer">
                 ${scopeControl}
                 <span class="tag-pill tag-score">${this._t('renderer.skill.analyze.tag.builtin')}</span>
@@ -6312,11 +6319,11 @@ class SkillMgrEntryWidget extends HTMLElement {
             this.analyzeState.workerStatus = { ...status, results: { ...existing, ...status.results } };
         } catch (err) {
             console.error(`[SkillMgr] ${unpassedOnly ? 'runUnpassedSkillTests' : 'runSkillTests'} failed:`, err);
-            this._showNotification(
-                this._t('renderer.skill.analyze.testStartFailed', {
-                    message: err?.message || this._t('renderer.skill.common.unknownError')
-                })
-            );
+            const key = 'renderer.skill.analyze.noRunnableCases';
+            const message = err?.message === zhCn[key]
+                ? this._t(key)
+                : err?.message || this._t('renderer.skill.common.unknownError');
+            this._showNotification(this._t('renderer.skill.analyze.testStartFailed', { message }));
         }
         this.render();
     }
@@ -6893,6 +6900,7 @@ class SkillMgrEntryWidget extends HTMLElement {
 
         await this._loadExistingMetadatas();
         const report = buildSelectedSkillTestReportPage({
+            t: this._t,
             skillIds,
             skills: this.skills,
             results: this.analyzeState.workerStatus?.results || {}

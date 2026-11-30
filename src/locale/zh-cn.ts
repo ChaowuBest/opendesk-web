@@ -103,6 +103,8 @@ export const zhCn: Record<string, string> = {
     'renderer.filemgr.reset.confirm': '重置',
     'renderer.filemgr.reset.cancel': '取消',
     'renderer.filemgr.localDisk': '本地磁盘 (${drive}:)',
+    'tools.skill.loadGUI': '加载技能',
+    'tools.skill.callGUI': '调用技能',
     'credentials.oldPassword': '旧密码',
     'credentials.clear': '清除密码',
     'credentials.clearConfirm': '将删除内置浏览器中所有站点已保存的账号密码与自动填充数据。此操作无法撤销，是否继续？',
