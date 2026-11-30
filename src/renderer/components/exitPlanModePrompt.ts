@@ -22,6 +22,7 @@
 export interface ExitPlanModeRequestData {
     planContent: string;
     planFilePath: string;
+    taskId?: string;
 }
 
 declare global {
@@ -46,6 +47,9 @@ class ExitPlanModePrompt extends HTMLElement {
     private _requestId: string | null = null;
     private _data: ExitPlanModeRequestData | null = null;
     private _onRequest = (requestId: string, data: ExitPlanModeRequestData) => {
+        // 归属与本视图不符时忽略，否则无关任务会误弹并上报错误的等待状态；
+        // 未声明归属的请求宽放行，与没有任务归属的旧路径保持一致。
+        if (data.taskId && data.taskId !== this._ownTaskId) return;
         this.showPrompt(requestId, data);
     };
     private _onDismiss = (requestId: string) => {
@@ -74,8 +78,11 @@ class ExitPlanModePrompt extends HTMLElement {
     }
 
     private async _checkPendingRequest(): Promise<void> {
+        const taskId = this._ownTaskId;
+        // 无归属时不能查询 pending，否则主进程会回落到全局最后一条请求。
+        if (!taskId) return;
         try {
-            const pending = await window.exitPlanModeAPI?.getPendingRequest?.(this._ownTaskId);
+            const pending = await window.exitPlanModeAPI?.getPendingRequest?.(taskId);
             if (pending && !this._visible) {
                 this.showPrompt(pending.requestId, {
                     planContent: pending.planContent,
@@ -88,6 +95,8 @@ class ExitPlanModePrompt extends HTMLElement {
     }
 
     private get _ownTaskId(): string {
+        const taskId = this.getAttribute('data-task-id');
+        if (taskId) return taskId;
         const id = this.id;
         const match = id.match(/^task-(.+)-exit-plan$/);
         return match ? match[1] : '';
@@ -119,7 +128,10 @@ class ExitPlanModePrompt extends HTMLElement {
 
         this._notifyWaitingState(false);
 
+        const requestIdAtHide = this._requestId;
         setTimeout(() => {
+            // 新请求已在 200ms 内接管面板时跳过清空，避免旧 hide 回调误杀新面板
+            if (this._requestId !== requestIdAtHide) return;
             this._visible = false;
             this._requestId = null;
             this._data = null;

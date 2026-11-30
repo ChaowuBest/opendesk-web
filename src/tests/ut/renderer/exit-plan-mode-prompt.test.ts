@@ -4,12 +4,13 @@ import { parseHTML } from 'linkedom';
 type ExitPlanModeRequestData = {
     planContent: string;
     planFilePath: string;
+    taskId?: string;
 };
-
 type ExitPlanModeRequestCallback = (requestId: string, data: ExitPlanModeRequestData) => void;
 
 describe('exit-plan-mode-prompt component', () => {
     const requestCallbacks = new Set<ExitPlanModeRequestCallback>();
+    const dismissCallbacks = new Set<(requestId: string) => void>();
     let respondExitPlanMode: jest.Mock;
 
     beforeAll(async () => {
@@ -26,14 +27,14 @@ describe('exit-plan-mode-prompt component', () => {
             },
             cancelAnimationFrame: () => undefined
         });
-
         await import('../../../renderer/components/exitPlanModePrompt');
     });
 
     beforeEach(() => {
         requestCallbacks.clear();
-        respondExitPlanMode = jest.fn();
+        dismissCallbacks.clear();
         document.body.innerHTML = '';
+        respondExitPlanMode = jest.fn();
         window.exitPlanModeAPI = {
             onExitPlanModeRequest: (callback: ExitPlanModeRequestCallback) => {
                 requestCallbacks.add(callback);
@@ -41,42 +42,44 @@ describe('exit-plan-mode-prompt component', () => {
             offExitPlanModeRequest: (callback: ExitPlanModeRequestCallback) => {
                 requestCallbacks.delete(callback);
             },
-            onExitPlanModeDismiss: () => undefined,
-            offExitPlanModeDismiss: () => undefined,
+            onExitPlanModeDismiss: (callback: (requestId: string) => void) => {
+                dismissCallbacks.add(callback);
+            },
+            offExitPlanModeDismiss: (callback: (requestId: string) => void) => {
+                dismissCallbacks.delete(callback);
+            },
             respondExitPlanMode,
             getPendingRequest: async () => null
         };
     });
 
     afterEach(() => {
+        jest.useRealTimers();
         document.body.innerHTML = '';
     });
 
+    function mount(id: string, taskId?: string): any {
+        const el = document.createElement('exit-plan-mode-prompt');
+        el.id = id;
+        if (taskId) el.setAttribute('data-task-id', taskId);
+        document.body.appendChild(el);
+        return el;
+    }
+
+    function dispatch(requestId: string, data: ExitPlanModeRequestData): void {
+        for (const callback of [...requestCallbacks]) callback(requestId, data);
+    }
+
     test('standard mode button responds with execute-standard action', () => {
-        const prompt = document.createElement('exit-plan-mode-prompt');
-        prompt.id = 'task-parent-exit-plan';
-        document.body.appendChild(prompt);
-
-        for (const callback of requestCallbacks) {
-            callback('plan-1', { planContent: '# 计划', planFilePath: '/tmp/plan.md' });
-        }
-
-        const btn = prompt.querySelector<HTMLButtonElement>('#exit-plan-btn-standard');
-        expect(btn).not.toBeNull();
-        btn!.click();
-
+        const prompt = mount('task-parent-exit-plan');
+        dispatch('plan-1', { planContent: '# 计划', planFilePath: '/tmp/plan.md' });
+        prompt.querySelector<HTMLButtonElement>('#exit-plan-btn-standard')!.click();
         expect(respondExitPlanMode).toHaveBeenCalledWith('plan-1', { action: 'execute-standard' });
     });
 
     test('renders theme tokens instead of light-only palette classes so dark mode adapts', () => {
-        const prompt = document.createElement('exit-plan-mode-prompt');
-        prompt.id = 'task-parent-exit-plan';
-        document.body.appendChild(prompt);
-
-        for (const callback of requestCallbacks) {
-            callback('plan-1', { planContent: '# 计划', planFilePath: '/tmp/plan.md' });
-        }
-
+        const prompt = mount('task-parent-exit-plan');
+        dispatch('plan-1', { planContent: '# 计划', planFilePath: '/tmp/plan.md' });
         const html = prompt.innerHTML;
         // 深浅色自适应依赖 html[data-theme] 切换的语义 token（theme.css）；
         // 硬编码 Tailwind 浅色类在深色模式下无法跟随主题，禁止回归。
@@ -90,5 +93,64 @@ describe('exit-plan-mode-prompt component', () => {
         expect(html).toContain('var(--panel-amber-bg)');
         expect(html).toContain('var(--panel-amber-border)');
         expect(html).toContain('var(--panel-amber-divider)');
+    });
+
+    test.each([
+        ['renamed', 'task-A'],
+        ['task-task-B-exit-plan', 'task-A'],
+        ['task-task-A-exit-plan', undefined]
+    ])('归属属性优先并兼容旧 id (%s)', (id, taskId) => {
+        const getPending = jest.fn(async () => null);
+        window.exitPlanModeAPI!.getPendingRequest = getPending;
+        const el = mount(id!, taskId);
+        dispatch('req-A', { taskId: 'task-A', planContent: 'A', planFilePath: '/A.md' });
+        expect(getPending.mock.calls).toEqual([['task-A']]);
+        expect(el.querySelector('#exit-plan-panel')).not.toBeNull();
+    });
+
+    test('A/B 隔离且同请求多个实例同步关闭，其他请求不受影响', () => {
+        jest.useFakeTimers();
+        // 两个 A 实例模拟两个窗口，均通过组件 id 识别所属任务。
+        const instances = [mount('task-task-A-exit-plan'), mount('task-task-A-exit-plan')];
+        const waiting = instances.map((el) => jest.spyOn(el, '_notifyWaitingState'));
+        const other = mount('task-task-B-exit-plan');
+        const otherWaiting = jest.spyOn(other, '_notifyWaitingState');
+        dispatch('req-A', { planContent: 'A', planFilePath: '/p/A.md', taskId: 'task-A' });
+        for (const el of instances) expect(el.querySelector('#exit-plan-panel')).not.toBeNull();
+        for (const notify of waiting) expect(notify).toHaveBeenCalledWith(true);
+        expect(other.querySelector('#exit-plan-panel')).toBeNull();
+        expect(otherWaiting).not.toHaveBeenCalled();
+        dispatch('req-B', { planContent: 'B', planFilePath: '/p/B.md', taskId: 'task-B' });
+        for (const el of instances) expect(el._requestId).toBe('req-A');
+        instances[0].querySelector<HTMLButtonElement>('#exit-plan-btn-standard')!.click();
+        expect(respondExitPlanMode).toHaveBeenCalledWith('req-A', { action: 'execute-standard' });
+        for (const callback of [...dismissCallbacks]) callback('req-A');
+        jest.advanceTimersByTime(200);
+        for (const el of instances) expect(el.querySelector('#exit-plan-panel')).toBeNull();
+        for (const notify of waiting) expect(notify).toHaveBeenLastCalledWith(false);
+        expect(other.querySelector('#exit-plan-panel')).not.toBeNull();
+        expect(other._requestId).toBe('req-B');
+        expect(otherWaiting).toHaveBeenCalledTimes(1);
+        expect(otherWaiting).toHaveBeenLastCalledWith(true);
+    });
+
+    test('结算后 200ms 正常清空；清空窗口内新请求接管面板不被旧 hide 回调清掉', () => {
+        jest.useFakeTimers();
+        const el = mount('task-task-A-exit-plan');
+        dispatch('req-1', { planContent: 'p1', planFilePath: '/p/plan-1.md', taskId: 'task-A' });
+        el.querySelector<HTMLButtonElement>('#exit-plan-btn-standard')!.click();
+        for (const callback of [...dismissCallbacks]) callback('req-1');
+        jest.advanceTimersByTime(200);
+        expect((el as any)._visible).toBe(false);
+        expect(el.querySelector('#exit-plan-panel')).toBeNull();
+
+        dispatch('req-2', { planContent: 'p2', planFilePath: '/p/plan-2.md', taskId: 'task-A' });
+        el.querySelector<HTMLButtonElement>('#exit-plan-btn-edit')!.click();
+        for (const callback of [...dismissCallbacks]) callback('req-2');
+        dispatch('req-3', { planContent: 'p3', planFilePath: '/p/plan-3.md', taskId: 'task-A' });
+        jest.advanceTimersByTime(200);
+        expect((el as any)._visible).toBe(true);
+        expect((el as any)._requestId).toBe('req-3');
+        expect(el.innerHTML).toContain('/p/plan-3.md');
     });
 });

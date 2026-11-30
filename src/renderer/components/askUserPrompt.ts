@@ -137,7 +137,10 @@ class AskUserPrompt extends HTMLElement {
 
         this._notifyWaitingState(false);
 
+        const requestIdAtHide = this._requestId;
         setTimeout(() => {
+            // 新请求已在 200ms 内接管面板时跳过清空，避免旧 hide 回调误杀新面板
+            if (this._requestId !== requestIdAtHide) return;
             this._visible = false;
             this._requestId = null;
             this._data = null;

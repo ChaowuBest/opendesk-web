@@ -153,6 +153,8 @@ describe('ElectronAskUserProvider 多窗口广播', () => {
         const resp = await pending;
         expect(resp.answers['0']).toEqual(['A']);
         expect(resp.cancelled).toBeFalsy();
+        expect(mainSend).toHaveBeenCalledWith('askUser:dismiss', 'ask-1');
+        expect(widgetSend).toHaveBeenCalledWith('askUser:dismiss', 'ask-1');
 
         // settle 后重复响应应被忽略（多窗口重复响应幂等）
         takeHandler('askUser:response')(null, 'ask-1', { answers: { '0': ['B'] } });
@@ -280,17 +282,31 @@ describe('ElectronExitPlanModeProvider 多窗口广播', () => {
         expect(widgetSend).toHaveBeenCalledWith(
             'exitPlanMode:request',
             expect.any(String),
-            expect.objectContaining({ planFilePath: '/tmp/plan.md' })
+            expect.objectContaining({ planFilePath: '/tmp/plan.md', taskId: 'task-1' })
         );
         expect(mainSend).toHaveBeenCalledWith(
             'exitPlanMode:request',
             expect.any(String),
-            expect.objectContaining({ planFilePath: '/tmp/plan.md' })
+            expect.objectContaining({ planFilePath: '/tmp/plan.md', taskId: 'task-1' })
         );
 
         const requestId = widgetSend.mock.calls[0][1] as string;
         takeHandler('exitPlanMode:response')(null, requestId, { action: 'execute-standard' });
         await expect(pending).resolves.toEqual({ action: 'execute-standard' });
+        expect(mainSend).toHaveBeenCalledWith('exitPlanMode:dismiss', requestId);
+        expect(widgetSend).toHaveBeenCalledWith('exitPlanMode:dismiss', requestId);
+    });
+
+    it.each([undefined, '', '   ', 'unknown'])('无有效 taskId (%s) 时不广播退化的请求 ID', async (taskId) => {
+        const pending = provider.promptAndSwitch('# plan', '/tmp/plan.md', taskId);
+        const [, requestId, data] = mainSend.mock.calls.find(([channel]) => channel === 'exitPlanMode:request')!;
+        expect(data).not.toHaveProperty('taskId');
+        const getPending = ipcMainMock.handle.mock.calls.find(
+            ([channel]) => channel === 'exitPlanMode:getPending'
+        )![1] as any;
+        if (taskId) expect(getPending(null, taskId).data).toBeNull();
+        takeHandler('exitPlanMode:response')(null, requestId as string, { action: 'continue-editing' });
+        await expect(pending).resolves.toEqual({ action: 'continue-editing' });
     });
 
     it('cancelCurrent 应向所有窗口广播 exitPlanMode:dismiss 并返回 continue-editing', async () => {
