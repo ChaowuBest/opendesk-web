@@ -118,6 +118,7 @@ import {
     WorkspaceFocusLayoutController
 } from './workspaceFocusLayout.js';
 import { listenForAgentInputRequests } from '../input/agentInputRequest.js';
+import { isSidebarCollapsed } from '../sidebarLayout.js';
 import {
     buildAssistantOutputItems,
     getDefaultExpanded,
@@ -399,9 +400,7 @@ class TaskView extends HTMLElement {
                     })
                 );
             },
-            isNavigationCollapsed: () => {
-                return document.getElementById('app-root')?.classList.contains('sidebar-collapsed') ?? false;
-            },
+            isNavigationCollapsed: () => isSidebarCollapsed(),
             expandNavigation: () => {
                 document.dispatchEvent(
                     new CustomEvent('sidebar-collapse-request', {
@@ -409,7 +408,11 @@ class TaskView extends HTMLElement {
                         bubbles: true
                     })
                 );
-            }
+            },
+            onTransitionStart: (panelWidth) => {
+                this._freezeLayoutForSidebarTransition(this._resolveRightSidebarWidthPx(panelWidth));
+            },
+            onTransitionEnd: () => this._releaseLayoutFrozenForSidebarTransition()
         });
         this.addEventListener(WORKSPACE_FOCUS_LAYOUT_CHANGE_EVENT, this._workspaceFocusLayout.handleChange);
 
@@ -616,6 +619,21 @@ class TaskView extends HTMLElement {
 
     /** @type {ResizeObserver | null} 聊天区尺寸变化监听：布局变化（侧边栏展开/收起等）后保持底部锁定。 */
     _historyResizeObserver = null;
+
+    /** @type {{ element: HTMLElement, width: string } | null} 冻结中的对话历史节点与原始行内宽度；未冻结时为 null。 */
+    _frozenChatHistory = null;
+
+    /** @type {HTMLElement | null} 冻结中的右侧面板宿主；未冻结时为 null。 */
+    _frozenArtifactsEl = null;
+
+    /** @type {((e: TransitionEvent) => void) | null} 尚未结束的面板宽度过渡收尾回调。 */
+    _sidebarTransitionHandler = null;
+
+    /** @type {ReturnType<typeof setTimeout> | null} 兜底收尾定时器：过渡事件不触发时按动画时长强制收尾。 */
+    _sidebarTransitionFallback = null;
+
+    /** @type {number | null} 冻结释放的兜底定时器（过渡事件不触发时使用）。 */
+    _sidebarFreezeReleaseTimer = null;
 
     setAutoScrollingToBottom(auto_scrolling_to_bottom) {
         if (auto_scrolling_to_bottom && this._chatFind?.visible) return;
@@ -4737,16 +4755,172 @@ class TaskView extends HTMLElement {
         this._updateSidebarToggleIcon(!isExpanded);
     }
 
+    /**
+     * 把右侧面板的宽度写法（px / 百分比）解析成像素值，百分比以 content-row 宽度为基准。
+     * 用于在动画开始前冻结面板内容的排版宽度。
+     */
+    _resolveRightSidebarWidthPx(width) {
+        const text = String(width ?? '').trim();
+        if (!text) return 0;
+        const value = Number.parseFloat(text);
+        if (!Number.isFinite(value)) return 0;
+        if (!text.endsWith('%')) return value;
+        const container = this.querySelector(`#task-${this.task_id}-content-row`);
+        const reference = container ? container.clientWidth : 0;
+        return reference > 0 ? (reference * value) / 100 : 0;
+    }
+
+    /**
+     * 右侧面板 width 过渡期间冻结对话历史与面板内容的宽度。
+     *
+     * 展开/收起是一段 280ms 的 width 过渡：聊天区与右侧面板的可用宽度逐帧变化，
+     * 两侧内容（长对话历史、文件树、webview）都要跟着重新布局。对话越长节点越多，
+     * 单帧 layout 越贵，动画会退化成一两次巨大的卡顿。
+     *
+     * 冻结后过渡只改变容器裁切区域，内容宽度保持不变，动画结束后统一恢复并重排一次。
+     * `panelContentWidth` 取动画结束时的面板宽度：展开时面板从 0 长出来，只有按终态宽度
+     * 排版，内容才不会在极窄宽度下反复折行（视觉上也更像抽屉滑出而不是文字乱跳）。
+     *
+     * @param {number} panelContentWidth 面板内容的目标排版宽度（px），<= 0 表示只冻结对话历史
+     * @param {HTMLElement} [panelEl] 面板宿主；调用方已持有引用时传入，省掉一次查询
+     */
+    _freezeLayoutForSidebarTransition(panelContentWidth, panelEl) {
+        const history = this.getHistoryContainer();
+        // 过渡期间视图重建时节点会被换掉，按引用判断是否需要对新节点重新冻结
+        if (history && history !== this._frozenChatHistory?.element) {
+            // 精确浮点宽度：取整后与 100% 的亚像素差异会在赋值瞬间触发一次全量重排
+            const width = history.getBoundingClientRect().width;
+            if (width > 0) {
+                this._frozenChatHistory = { element: history, width: history.style.width };
+                history.style.width = `${width}px`;
+            }
+        }
+        if (panelContentWidth > 0) {
+            const panel = panelEl ?? this.querySelector(`#task-${this.task_id}-artifacts`);
+            if (panel) {
+                // 面板内容宽度跟随最新目标：展开动画中途切到聚焦布局（316px → 70%）时，
+                // 沿用上一次的像素宽度会让内容只占面板左侧一小块。
+                const nextWidth = `${panelContentWidth}px`;
+                if (panel.style.getPropertyValue('--od-artifacts-frozen-width') !== nextWidth) {
+                    panel.style.setProperty('--od-artifacts-frozen-width', nextWidth);
+                }
+                panel.setAttribute('data-frozen-width', '');
+                this._frozenArtifactsEl = panel;
+            }
+        } else if (this._frozenArtifactsEl) {
+            // 解析不出目标宽度（容器还没完成布局）时别再沿用上一次的像素宽度，
+            // 否则聚焦后的面板右侧会留出一大片空白；宁可不冻结，交给逐帧重排
+            this._frozenArtifactsEl.removeAttribute('data-frozen-width');
+            this._frozenArtifactsEl.style.removeProperty('--od-artifacts-frozen-width');
+            this._frozenArtifactsEl = null;
+        }
+        if (this._sidebarFreezeReleaseTimer !== null) {
+            clearTimeout(this._sidebarFreezeReleaseTimer);
+        }
+        // 过渡事件不触发时（元素不可见、宽度未实际变化）按动画时长兜底释放。
+        // 兜底时长要覆盖展开/收起（280ms）与聚焦布局（320ms）两种过渡。
+        this._sidebarFreezeReleaseTimer = setTimeout(() => {
+            this._sidebarFreezeReleaseTimer = null;
+            this._releaseLayoutFrozenForSidebarTransition();
+        }, RIGHT_SIDEBAR_TRANSITION_MS + 100);
+    }
+
+    /**
+     * 结束右侧面板过渡：恢复对话历史与面板内容的宽度，让它们各自重排一次。
+     * 恢复只作用于冻结时记下的节点，避免过渡期间视图重建后把旧宽度写进新容器。
+     */
+    _releaseLayoutFrozenForSidebarTransition() {
+        if (this._sidebarFreezeReleaseTimer !== null) {
+            clearTimeout(this._sidebarFreezeReleaseTimer);
+            this._sidebarFreezeReleaseTimer = null;
+        }
+        const frozen = this._frozenChatHistory;
+        if (frozen) {
+            this._frozenChatHistory = null;
+            frozen.element.style.width = frozen.width ?? '';
+        }
+        const panel = this._frozenArtifactsEl;
+        if (panel) {
+            this._frozenArtifactsEl = null;
+            panel.removeAttribute('data-frozen-width');
+            panel.style.removeProperty('--od-artifacts-frozen-width');
+        }
+    }
+
+    /**
+     * 移除尚未结束的宽度过渡收尾回调。
+     *
+     * 展开/收起都会监听 `transitionend` 做收尾（移出屏幕外、清理 transition、恢复内容宽度），
+     * 而连点反向切换时元素上的过渡会继续跑完并派发同一个事件——不摘掉旧监听，
+     * 收起被打断后仍会把刚展开的面板移出屏幕外，收起的裁切样式也会被展开的收尾清掉。
+     */
+    _clearSidebarTransitionHandler(rightSidebar) {
+        if (this._sidebarTransitionHandler) {
+            rightSidebar.removeEventListener('transitionend', this._sidebarTransitionHandler);
+            this._sidebarTransitionHandler = null;
+        }
+    }
+
+    /**
+     * 登记一次面板宽度过渡的收尾：`transitionend` 优先，动画时长到点兜底。
+     *
+     * 元素不可见或宽度未实际变化时不会派发过渡事件，只靠 `transitionend` 会漏掉收尾
+     * （面板不回到 offscreen、编辑器/浏览器放大预览不退出）。两个入口都走 `finish`，
+     * 由 `finish` 自身保证只执行一次。
+     *
+     * @param {HTMLElement} rightSidebar 过渡所在的元素
+     * @param {(event: TransitionEvent) => boolean} shouldFinish 事件过滤器（只认 width 属性）
+     * @param {(fromFallback: boolean) => void} finish 清理函数；`fromFallback` 为 true 表示
+     *        过渡事件没来、由动画时长兜底，调用方据此避免重复执行"过渡事件已覆盖"的副作用
+     */
+    _watchSidebarTransition(rightSidebar, shouldFinish, finish) {
+        this._clearSidebarTransitionHandler(rightSidebar);
+        this._cancelSidebarTransitionFallback();
+        let settled = false;
+        const settle = (fromFallback) => {
+            if (settled) return;
+            settled = true;
+            this._cancelSidebarTransitionFallback();
+            this._clearSidebarTransitionHandler(rightSidebar);
+            finish(fromFallback);
+        };
+        const onEnd = (e) => {
+            if (!shouldFinish(e)) return;
+            settle(false);
+        };
+        this._sidebarTransitionHandler = onEnd;
+        rightSidebar.addEventListener('transitionend', onEnd);
+        this._sidebarTransitionFallback = setTimeout(() => settle(true), RIGHT_SIDEBAR_TRANSITION_MS + 100);
+    }
+
+    /** 取消尚未到点的过渡兜底收尾（连点反向切换时由新的一次收尾接管）。 */
+    _cancelSidebarTransitionFallback() {
+        if (this._sidebarTransitionFallback !== null) {
+            clearTimeout(this._sidebarTransitionFallback);
+            this._sidebarTransitionFallback = null;
+        }
+    }
+
     _expandRightSidebar(rightSidebar, resizer) {
+        this._clearSidebarTransitionHandler(rightSidebar);
+        this._cancelSidebarTransitionFallback();
         // 展开过程中取消收起时排队的画中画显示，避免浮窗在展开态弹出
         this._cancelBrowserPipShowTimer();
         const targetWidth = this._workspaceFocusLayout.getTargetPanelWidth();
-        this._restoreRightSidebarFromOffscreen(rightSidebar);
-        rightSidebar.style.display = '';
         // 后台/隐藏任务跳过 width 0→targetWidth 的过渡动画，直接落到终态。
         // 动画会触发布局回流并通过共享合成影响其他可见任务窗口（界面向左平移）。
         const suppressAnimation = this._shouldSuppressIncrementalRender();
+        if (!suppressAnimation) {
+            // 冻结必须在恢复 offscreen 之前：面板从 offscreen 回来时仍带着 offscreen 期间的
+            // 1280px 宽度，等它回到布局后再读对话历史宽度，读到的会是被它挤扁的中间态
+            // （窄窗口下甚至为 0，冻结直接失效）。
+            this._freezeLayoutForSidebarTransition(this._resolveRightSidebarWidthPx(targetWidth), rightSidebar);
+        }
+        this._restoreRightSidebarFromOffscreen(rightSidebar);
+        rightSidebar.style.display = '';
         if (suppressAnimation) {
+            // 直接落终态，不需要冻结；同时清掉上一次过渡可能残留的冻结
+            this._releaseLayoutFrozenForSidebarTransition();
             rightSidebar.style.width = targetWidth;
             rightSidebar.style.opacity = '1';
             rightSidebar.style.overflow = '';
@@ -4781,14 +4955,16 @@ class TaskView extends HTMLElement {
         rightSidebar.style.opacity = '1';
         if (resizer) resizer.style.opacity = '1';
 
-        const onEnd = (e) => {
-            if (e.propertyName !== 'width') return;
-            rightSidebar.removeEventListener('transitionend', onEnd);
-            rightSidebar.style.overflow = '';
-            rightSidebar.style.transition = '';
-            if (resizer) resizer.style.transition = '';
-        };
-        rightSidebar.addEventListener('transitionend', onEnd);
+        this._watchSidebarTransition(
+            rightSidebar,
+            (e) => e.propertyName === 'width',
+            () => {
+                rightSidebar.style.overflow = '';
+                rightSidebar.style.transition = '';
+                if (resizer) resizer.style.transition = '';
+                this._releaseLayoutFrozenForSidebarTransition();
+            }
+        );
 
         this._rightSidebarExpanded = true;
         this._autoSwitchTabIfEmpty(rightSidebar);
@@ -4799,15 +4975,24 @@ class TaskView extends HTMLElement {
         }
     }
 
-    _collapseRightSidebar(rightSidebar, resizer) {
-        rightSidebar.setWorkspaceSidebarVisible?.(false);
-        // 收起侧边栏时退出放大布局，但保留用户当前选择的 Browser / Workspace tab。
+    /**
+     * 收起动画结束后再退出放大预览布局。
+     *
+     * 关闭编辑器 / 退出浏览器聚焦布局会让面板内容在动画第一帧就整块换掉（目录树消失、
+     * 编辑器变成文件列表），而面板此时还有展开时的宽度，视觉上就是"收起刚开头闪一下"。
+     * 放到过渡结束后再做，动画期间内容保持原样、只被容器裁切。
+     */
+    _settleCollapsedSidebarContent(rightSidebar) {
         if (typeof rightSidebar.suspendPreviewLayout === 'function') {
             rightSidebar.suspendPreviewLayout();
         } else if (typeof rightSidebar.closeEditor === 'function') {
             rightSidebar.closeEditor();
         }
+    }
 
+    _collapseRightSidebar(rightSidebar, resizer) {
+        this._clearSidebarTransitionHandler(rightSidebar);
+        this._cancelSidebarTransitionFallback();
         // 聚焦布局使用临时百分比宽度，不能写回用户的固定侧边栏宽度。
         if (!this._workspaceFocusLayout.active) {
             const inlineWidth = rightSidebar.style.width.trim();
@@ -4820,6 +5005,8 @@ class TaskView extends HTMLElement {
             }
         }
         rightSidebar.style.overflow = 'hidden';
+        // 冻结两侧内容宽度：过渡只改变裁切区域，长对话历史不再逐帧重排
+        this._freezeLayoutForSidebarTransition(rightSidebar.getBoundingClientRect().width, rightSidebar);
         rightSidebar.style.transition =
             'width 280ms cubic-bezier(0.4, 0, 0.2, 1), opacity 280ms cubic-bezier(0.4, 0, 0.2, 1)';
         if (resizer) {
@@ -4832,25 +5019,32 @@ class TaskView extends HTMLElement {
             rightSidebar.style.opacity = '0';
         });
 
-        const onEnd = (e) => {
-            if (e.propertyName !== 'width') return;
-            rightSidebar.removeEventListener('transitionend', onEnd);
-            // 不使用 display:none — 使用 offscreen 定位，保持 webview 活跃
-            // （display:none 会导致 Chromium 暂停 webview 渲染，使 CDP 操作卡住、截图无法更新）
-            this._hideRightSidebarOffscreen(rightSidebar);
-            rightSidebar.style.overflow = '';
-            rightSidebar.style.transition = '';
-            rightSidebar.style.opacity = '';
-            if (resizer) {
-                resizer.style.display = 'none';
-                resizer.style.transition = '';
-                resizer.style.opacity = '';
+        this._watchSidebarTransition(
+            rightSidebar,
+            (e) => e.propertyName === 'width',
+            (fromFallback) => {
+                // 不使用 display:none — 使用 offscreen 定位，保持 webview 活跃
+                // （display:none 会导致 Chromium 暂停 webview 渲染，使 CDP 操作卡住、截图无法更新）
+                this._hideRightSidebarOffscreen(rightSidebar);
+                rightSidebar.style.overflow = '';
+                rightSidebar.style.transition = '';
+                rightSidebar.style.opacity = '';
+                if (resizer) {
+                    resizer.style.display = 'none';
+                    resizer.style.transition = '';
+                    resizer.style.opacity = '';
+                }
+                // 收起动画结束、聊天区宽度已稳定，此时再恢复内容宽度、退出预览布局并显示浮窗
+                this._releaseLayoutFrozenForSidebarTransition();
+                this._settleCollapsedSidebarContent(rightSidebar);
+                if (!fromFallback) {
+                    // 兜底收尾晚于 _scheduleBrowserPipShow 的定时器，浮窗那时已弹出；
+                    // 这里重复 show 会把浮窗重置回初始位置
+                    this._cancelBrowserPipShowTimer();
+                    this._showBrowserPipIfNeeded();
+                }
             }
-            // 收起动画结束、聊天区宽度已稳定，此时再显示浮窗
-            this._cancelBrowserPipShowTimer();
-            this._showBrowserPipIfNeeded();
-        };
-        rightSidebar.addEventListener('transitionend', onEnd);
+        );
 
         this._rightSidebarExpanded = false;
 
@@ -5967,6 +6161,10 @@ class TaskView extends HTMLElement {
                 rightSidebar.forceBrowserActive();
             }
         } else if (this._rightSidebarExpanded) {
+            // 直接落终态、没有过渡，残留的收尾与宽度冻结必须在这里释放
+            this._clearSidebarTransitionHandler(rightSidebar);
+            this._cancelSidebarTransitionFallback();
+            this._releaseLayoutFrozenForSidebarTransition();
             this._restoreRightSidebarFromOffscreen(rightSidebar);
             rightSidebar.style.display = '';
             rightSidebar.style.width = this._workspaceFocusLayout.getTargetPanelWidth();
@@ -5976,6 +6174,9 @@ class TaskView extends HTMLElement {
             // 侧边栏展开时隐藏画中画
             if (this._browserPip) this._browserPip.hide();
         } else {
+            this._clearSidebarTransitionHandler(rightSidebar);
+            this._cancelSidebarTransitionFallback();
+            this._releaseLayoutFrozenForSidebarTransition();
             this._hideRightSidebarOffscreen(rightSidebar);
             if (resizer) resizer.style.display = 'none';
             // 侧边栏收起时，根据浏览器状态决定是否显示画中画
@@ -7118,6 +7319,8 @@ class TaskView extends HTMLElement {
         this._workspaceFocusLayout.dispose();
         this._cancelBrowserIdleTimer();
         this._cancelBrowserPipShowTimer();
+        this._cancelSidebarTransitionFallback();
+        this._releaseLayoutFrozenForSidebarTransition();
         if (this._browserPip) {
             this._browserPip.destroy();
             this._browserPip = null;
@@ -7233,6 +7436,9 @@ class TaskView extends HTMLElement {
 
     render() {
         this._conversationJumpInProgress = false;
+        // render 会重建整棵子树，缓存的对话历史容器随旧节点一起失效；
+        // 不重置的话重挂载后会继续引用已经脱离文档的节点（宽度恒为 0）
+        this.history_container = null;
         this._chatFind?.destroy();
         this._chatFind = null;
         this._chatNavigation?.destroy();

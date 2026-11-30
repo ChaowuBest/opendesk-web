@@ -625,13 +625,25 @@ describe('parseMarkdownSafe 差分模糊测试', () => {
         }
     };
 
-    test('300 份组合文档与整体渲染逐字节一致（真实阈值）', async () => {
-        await runSeeds(0, 150, 16_384);
-        await runSeeds(150, 300, 16_384);
-    }, 60_000);
+    // 差分模糊测试要跑 300 份文档的全量渲染：鸿蒙设备上 CPU 与单核性能较弱，
+    // 60s 会稳定超时，因此放宽到 180s（其它平台保持原阈值）。
+    const FUZZ_TEST_TIMEOUT_MS = (process.platform as string) === 'openharmony' ? 180_000 : 60_000;
 
-    test('300 份组合文档与整体渲染逐字节一致（边界密集小阈值）', async () => {
-        await runSeeds(0, 150, 1_500);
-        await runSeeds(150, 300, 1_500);
-    }, 60_000);
+    test(
+        '300 份组合文档与整体渲染逐字节一致（真实阈值）',
+        async () => {
+            await runSeeds(0, 150, 16_384);
+            await runSeeds(150, 300, 16_384);
+        },
+        FUZZ_TEST_TIMEOUT_MS
+    );
+
+    test(
+        '300 份组合文档与整体渲染逐字节一致（边界密集小阈值）',
+        async () => {
+            await runSeeds(0, 150, 1_500);
+            await runSeeds(150, 300, 1_500);
+        },
+        FUZZ_TEST_TIMEOUT_MS
+    );
 });

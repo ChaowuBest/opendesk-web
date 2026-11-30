@@ -2,7 +2,7 @@
  * BaseStorage integration tests
  *
  * 运行方式：
- * npx tsx --test src/tests/ut/node/services/storage/storage.test.ts
+ * node --import tsx --test src/tests/ut/node/services/storage/storage.test.ts
  */
 
 import assert from 'node:assert/strict';

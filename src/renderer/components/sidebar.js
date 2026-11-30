@@ -1248,13 +1248,21 @@ class SideBar extends HTMLElement {
             const isMailbox = app.bundleName === 'mailbox';
             const iconUrl = app.iconUrl || `./applications/${app.bundleName}/icon.svg`;
             const appSource = app.source || '';
+            // 应用名 / bundleName / iconUrl 都可能来自外部（后装应用 manifest），
+            // 未转义地拼进 innerHTML 会让 displayName 里的 <img onerror=...> 执行，
+            // 表现为每次刷新列表弹出注入脚本（如 alert(1)）。注意 HTML 转义挡不住
+            // 内联 JS 字符串里的引号（属性解析会把 &#039; 还原成 '），所以 bundleName
+            // 不进 onerror 的源码，改由 img 自己的 data-bundle-name 在运行期读取。
+            const safeName = escapeHtml(app.name);
+            const safeBundleName = escapeHtml(app.bundleName);
+            const safeIconUrl = escapeHtml(iconUrl);
             gridHtml += `
-            <div class="sb-app-popover-item" data-bundle-name="${app.bundleName}" data-app-source="${appSource}">
+            <div class="sb-app-popover-item" data-bundle-name="${safeBundleName}" data-app-source="${escapeHtml(appSource)}">
                 <div class="sb-app-popover-icon-wrap">
-                    <img src="${iconUrl}" alt="${app.name}" class="${/\.svg$/i.test(iconUrl) ? 'sb-app-icon-svg' : ''}" onerror="if(!this.dataset.fb1){this.dataset.fb1='1';this.src='./applications/${app.bundleName}/icon.png';}else if(!this.dataset.fb2){this.dataset.fb2='1';this.src='./applications/default_icon.png';}">
+                    <img src="${safeIconUrl}" alt="${safeName}" data-bundle-name="${safeBundleName}" class="${/\.svg$/i.test(iconUrl) ? 'sb-app-icon-svg' : ''}" onerror="if(!this.dataset.fb1){this.dataset.fb1='1';this.src='./applications/'+this.dataset.bundleName+'/icon.png';}else if(!this.dataset.fb2){this.dataset.fb2='1';this.src='./applications/default_icon.png';}">
                     ${isMailbox ? '<span class="mailbox-unread-badge">0</span>' : ''}
                 </div>
-                <span class="sb-app-popover-label">${app.name}</span>
+                <span class="sb-app-popover-label">${safeName}</span>
             </div>
             `;
         }

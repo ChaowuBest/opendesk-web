@@ -6,10 +6,10 @@ fixtures used by the Windows integration tests. The Node test entry points are
 them from the repository root with:
 
 ```powershell
-npx tsx --test native/windows/sandbox/tests/runtime.test.ts
+node --import tsx --test native/windows/sandbox/tests/runtime.test.ts
 
 $env:OPENDESK_SANDBOX_INTEGRATION = '1'   # required by windows-sandbox-runtime.test.ts
-npx tsx --test native/windows/sandbox/tests/windows-sandbox-runtime.test.ts
+node --import tsx --test native/windows/sandbox/tests/windows-sandbox-runtime.test.ts
 ```
 
 The optional JavaScript fixture dependency is installed with:
@@ -34,7 +34,7 @@ suites — `policy-semantics.test.ts` (most-specific ordering, `/dir/**` covers 
 subtree only) and `glob-semantics.test.ts` (`*` / `**` / `?` behaviour):
 
 ```powershell
-npx tsx --test native/windows/sandbox/tests/policy-semantics.test.ts native/windows/sandbox/tests/glob-semantics.test.ts
+node --import tsx --test native/windows/sandbox/tests/policy-semantics.test.ts native/windows/sandbox/tests/glob-semantics.test.ts
 ```
 
 OpenDesk integration tests remain under `src/tests/ut/terminal/`.

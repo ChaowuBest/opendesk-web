@@ -11,6 +11,15 @@ import { confirmModalMockShim } from '../../confirmModalMock.js';
  * - "重新生成"要跳过 internal 消息，回退到最近一条用户可见的用户消息。
  */
 describe('task-view 消息菜单的继续对话动作', () => {
+    // 本文件覆盖错误路径：产品代码在 catch 里 console.error（如 "Failed to continue conversation"），
+    // 测试校验的是 UI 行为与通知内容，不需要这些日志污染输出。
+    let consoleErrorSpy: jest.SpiedFunction<typeof console.error>;
+    beforeEach(() => {
+        consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    });
+    afterEach(() => {
+        consoleErrorSpy.mockRestore();
+    });
     let TaskViewClass: any;
     let windowRef: any;
     let submitMock: jest.Mock;

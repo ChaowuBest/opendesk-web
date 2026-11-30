@@ -51,7 +51,22 @@ describe('expandTilde', () => {
     test('returns input unchanged when home directory is unavailable', () => {
         delete process.env.USERPROFILE;
         delete process.env.HOME;
-        expect(expandTilde('~/slow_task.json')).toBe('~/slow_task.json');
+        // 鸿蒙平台还有两个兜底来源（runtime 注入的家目录 / 沙箱数据目录），
+        // 一并清掉才能构造"家目录不可用"的场景
+        const savedHarmonyHome = process.env.OPENDESK_HARMONY_USER_HOME_DIR;
+        const savedUserDataPath = process.env.USER_DATA_PATH;
+        delete process.env.OPENDESK_HARMONY_USER_HOME_DIR;
+        delete process.env.USER_DATA_PATH;
+        try {
+            expect(expandTilde('~/slow_task.json')).toBe('~/slow_task.json');
+        } finally {
+            if (savedHarmonyHome !== undefined) {
+                process.env.OPENDESK_HARMONY_USER_HOME_DIR = savedHarmonyHome;
+            }
+            if (savedUserDataPath !== undefined) {
+                process.env.USER_DATA_PATH = savedUserDataPath;
+            }
+        }
     });
 });
 

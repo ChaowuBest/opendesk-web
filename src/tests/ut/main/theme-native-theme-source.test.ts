@@ -70,6 +70,12 @@ jest.unstable_mockModule('../../../platforms/bridges/harmonyos/system-theme.js',
     })
 }));
 
+// 前四个用例验证的是桌面端（Windows/macOS）行为：themeSource 由 Electron 的 nativeTheme 镜像。
+// 鸿蒙上 themeSource 归 ArkTS 主题桥所有、产品代码明确不改写（见文件末尾的 ohos 用例），
+// 所以在鸿蒙设备上跑测试时这些用例不适用，直接跳过。
+const IS_OHOS_DEVICE = (process.platform as string) === 'openharmony';
+const maybeTest = IS_OHOS_DEVICE ? test.skip : test;
+
 describe('main theme service mirrors the app preference into nativeTheme.themeSource', () => {
     let MainThemeServiceClass: any;
     beforeAll(async () => {
@@ -81,7 +87,7 @@ describe('main theme service mirrors the app preference into nativeTheme.themeSo
         nativeTheme.shouldUseDarkColors = false;
     });
 
-    test('init mirrors a stored dark preference into themeSource so tray menus follow the app theme', () => {
+    maybeTest('init mirrors a stored dark preference into themeSource so tray menus follow the app theme', () => {
         storedPreference = 'dark';
         const service = new MainThemeServiceClass();
         service.init();
@@ -90,14 +96,14 @@ describe('main theme service mirrors the app preference into nativeTheme.themeSo
         expect(nativeTheme.themeSource).toBe('dark');
     });
 
-    test('init mirrors a stored light preference into themeSource', () => {
+    maybeTest('init mirrors a stored light preference into themeSource', () => {
         storedPreference = 'light';
         const service = new MainThemeServiceClass();
         service.init();
         expect(nativeTheme.themeSource).toBe('light');
     });
 
-    test('setPreference mirrors every preference value into themeSource', () => {
+    maybeTest('setPreference mirrors every preference value into themeSource', () => {
         storedPreference = 'light';
         const service = new MainThemeServiceClass();
         service.init();
@@ -109,7 +115,7 @@ describe('main theme service mirrors the app preference into nativeTheme.themeSo
         expect(nativeTheme.themeSource).toBe('light');
     });
 
-    test('css data-theme resolution still follows the preference and system state', () => {
+    maybeTest('css data-theme resolution still follows the preference and system state', () => {
         storedPreference = 'light';
         const service = new MainThemeServiceClass();
         service.init();

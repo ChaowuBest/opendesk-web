@@ -31,6 +31,18 @@ interface WorkspaceFocusLayoutControllerOptions {
     collapseNavigation: () => void;
     isNavigationCollapsed: () => boolean;
     expandNavigation: () => void;
+    /**
+     * 面板宽度过渡开始：参数是被约束后的目标宽度。
+     * 宿主借此冻结聊天区与面板内容的排版宽度，避免过渡期间逐帧重排长对话历史。
+     */
+    onTransitionStart?: (panelWidth: string) => void;
+    /**
+     * 面板宽度过渡结束，宿主据此恢复被冻结的宽度。
+     *
+     * 只在真的跑过过渡时回调：过渡被跳过（后台任务 / reduced-motion）时宿主没有新建冻结，
+     * 回调会把另一条正在进行的过渡建立的冻结一起释放掉。
+     */
+    onTransitionEnd?: () => void;
 }
 
 const FOCUS_PANEL_WIDTH = '70%';
@@ -42,6 +54,7 @@ export class WorkspaceFocusLayoutController {
     private _previousPanelWidth: string | null = null;
     private _navigationWasCollapsed: boolean | null = null;
     private _transitionTimer: number | null = null;
+    private _transitionActive = false;
 
     constructor(private readonly _options: WorkspaceFocusLayoutControllerOptions) {}
 
@@ -98,10 +111,18 @@ export class WorkspaceFocusLayoutController {
     }
 
     dispose(): void {
+        this._finishTransition();
+    }
+
+    /** 结束本次过渡（含被提前打断的情况）并通知宿主恢复被冻结的宽度；没开始过过渡时是 no-op。 */
+    private _finishTransition(): void {
         if (this._transitionTimer !== null) {
             window.clearTimeout(this._transitionTimer);
             this._transitionTimer = null;
         }
+        if (!this._transitionActive) return;
+        this._transitionActive = false;
+        this._options.onTransitionEnd?.();
     }
 
     private _resolvePanelWidthPx(width: string): number | null {
@@ -119,7 +140,8 @@ export class WorkspaceFocusLayoutController {
     }
 
     private _animatePanelWidth(panel: HTMLElement, width: string): void {
-        this.dispose();
+        // 上一次过渡的冻结要先交还给宿主，再由本次过渡重新建立
+        this._finishTransition();
         const constrainedWidth = this.constrainPanelWidth(width);
         const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
         if (this._options.shouldSuppressAnimation() || reduceMotion) {
@@ -128,13 +150,15 @@ export class WorkspaceFocusLayoutController {
             return;
         }
 
+        this._options.onTransitionStart?.(constrainedWidth);
+        this._transitionActive = true;
         panel.style.transition = FOCUS_LAYOUT_TRANSITION;
         requestAnimationFrame(() => {
             panel.style.width = constrainedWidth;
         });
         this._transitionTimer = window.setTimeout(() => {
             panel.style.transition = '';
-            this._transitionTimer = null;
+            this._finishTransition();
         }, 360);
     }
 }

@@ -1,6 +1,9 @@
 import { beforeEach, jest } from '@jest/globals';
 import { selectSupportedShell } from '../../../common/shells.js';
 
+// 鸿蒙上 zsh 工具的第二个构造参数（interactive）固定为 true，其它平台为 false
+const ZSH_INTERACTIVE = (process.platform as string) === 'openharmony';
+
 let taskConfig: Record<string, unknown> = {};
 const afterSetDataCallbacks: Array<(previous: any, next: any) => void | Promise<void>> = [];
 const shells = [
@@ -21,7 +24,9 @@ jest.unstable_mockModule('../../../main/utils/setting.js', () => ({
 }));
 jest.unstable_mockModule('../../../main/applications/base.js', () => ({ BaseApplication: class {} }));
 const warn = jest.fn();
-jest.unstable_mockModule('../../../main/utils/logger.js', () => ({ logger: { warn, error: jest.fn(), info: jest.fn() } }));
+jest.unstable_mockModule('../../../main/utils/logger.js', () => ({
+    logger: { warn, error: jest.fn(), info: jest.fn() }
+}));
 const scan = jest.fn(() => shells);
 jest.unstable_mockModule('../../../main/applications/terminal/scan.js', () => ({
     scanSupportedShells: scan,
@@ -70,7 +75,7 @@ test('only the selected execution tool and status tool are registered, using the
             shell.kind === 'powershell'
                 ? [shell.path, shell.sandboxed, false]
                 : shell.kind === 'zsh'
-                  ? [shell.path, false, shell.sandboxed, false]
+                  ? [shell.path, ZSH_INTERACTIVE, shell.sandboxed, false]
                   : [shell.path, shell.sandboxed, false];
         expect(launches[0]).toEqual({ name, args });
     }
@@ -120,7 +125,7 @@ test('unlimited mode forces every shell to run without the sandbox and drops the
     taskConfig = { shell_path: '/bin/zsh', shell_sandboxed: true, shell_sandbox_del_to_trash: true };
     launches.length = 0;
     await app.getToolsets({ activeModeId: 'unlimited' } as never);
-    expect(launches[0]).toEqual({ name: 'executeZsh', args: ['/bin/zsh', false, false, false] });
+    expect(launches[0]).toEqual({ name: 'executeZsh', args: ['/bin/zsh', ZSH_INTERACTIVE, false, false] });
     expect(launches[1]).toEqual({ name: 'checkShellStatus', args: ['zsh', false] });
 
     // 非 unlimited 模式（standard）不受影响：bash 沙箱变体与回收站偏好照常生效
