@@ -159,6 +159,11 @@ let guiReasonDisplayMode = 'inline';
 function updateTaskViewTranslator(setting) {
     taskViewT = createRendererTranslator(setting);
     skillDescriptionT = createTranslatorForSkillMgr(setting);
+    document.querySelectorAll('task-view').forEach((view) => {
+        const toolbar = view._toolbar;
+        if (!toolbar) return;
+        for (const { id, label } of view._getTaskToolbarButtons()) toolbar.setButtonLabel(id, label);
+    });
     const nextOutputMode = normalizeGuiOutputMode(setting?.gui_config?.output_mode);
     const nextReasonDisplayMode = normalizeGuiReasonDisplayMode(setting?.gui_config?.gui_reason_display);
     const outputModeChanged = nextOutputMode !== guiOutputMode;
@@ -7122,6 +7127,29 @@ class TaskView extends HTMLElement {
         btn.classList.toggle('toolbar-spread-btn-on', isExpanded);
     }
 
+    _getTaskToolbarButtons() {
+        return [
+            {
+                id: 'taskview-export-btn',
+                iconSvg: EXPORT_OPEN_SVG,
+                label: taskViewT('renderer.taskview.toolbar.export'),
+                expandLabel: true,
+                action: (event) => {
+                    this._openExportMenu(event?.currentTarget);
+                }
+            },
+            {
+                id: 'taskview-sidebar-toggle-btn',
+                iconSvg: SIDEBAR_TOGGLE_SVG,
+                label: taskViewT('renderer.taskview.toolbar.panel'),
+                expandLabel: true,
+                action: () => {
+                    this._toggleRightSidebar();
+                }
+            }
+        ];
+    }
+
     async _initToolbarWorkspace() {
         if (!this._toolbar || !window.workspaceAPI) return;
         try {
@@ -7860,26 +7888,7 @@ class TaskView extends HTMLElement {
         const toolbarContainer = this.querySelector('#taskview-toolbar');
         if (toolbarContainer) {
             const toolbar = new ElasticToolbarWidget(
-                [
-                    {
-                        id: 'taskview-export-btn',
-                        iconSvg: EXPORT_OPEN_SVG,
-                        label: taskViewT('renderer.taskview.toolbar.export'),
-                        expandLabel: true,
-                        action: (event) => {
-                            this._openExportMenu(event?.currentTarget);
-                        }
-                    },
-                    {
-                        id: 'taskview-sidebar-toggle-btn',
-                        iconSvg: SIDEBAR_TOGGLE_SVG,
-                        label: taskViewT('renderer.taskview.toolbar.panel'),
-                        expandLabel: true,
-                        action: () => {
-                            this._toggleRightSidebar();
-                        }
-                    }
-                ],
+                this._getTaskToolbarButtons(),
                 taskViewT('renderer.taskview.toolbar.title'),
                 'spread'
             );

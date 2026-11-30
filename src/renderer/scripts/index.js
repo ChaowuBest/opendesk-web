@@ -41,7 +41,12 @@ import '../../main/applications/browser/renderer/entry.ts';
 import { showConfirmModal, showCloseDialog, showWhatsNewModal } from '../components/confirmModal.ts';
 import { initializeSidebarLayout } from '../sidebarLayout.ts';
 import { showBlacklistPrompt } from '../components/blacklistPrompt.ts';
-import { createRendererTranslator, notifyRendererSettingChanged, onLocalePacksChanged } from '../locale.ts';
+import {
+    createRendererTranslator,
+    notifyRendererSettingChanged,
+    onLocalePacksChanged,
+    resolveRendererLocale
+} from '../locale.ts';
 import { routeTaskFileOpenRequest } from './taskFileRouting.ts';
 import { installQuickCaptureInbox } from './quickcaptureInbox.ts';
 import { installTaskComposeListener } from './taskCompose.ts';
@@ -96,6 +101,7 @@ async function showWhatsNewOnce() {
         const settings = await window.settingAPI.loadSettingObject();
         notifyRendererSettingChanged(settings);
         window.__odT = createRendererTranslator(settings);
+        document.documentElement.lang = resolveRendererLocale(settings);
     } catch {
         /* fallback to browser locale */
     }
@@ -106,6 +112,7 @@ async function showWhatsNewOnce() {
 window.settingAPI?.onSettingChanged?.((settings) => {
     window.__odT = createRendererTranslator(settings);
     updateMainWindowLabels();
+    document.documentElement.lang = resolveRendererLocale(settings);
     updateUpdateReadyButton(latestUpdateState);
 });
 // 语言包安装/卸载后重建翻译器（按最新设置重取，避免语言覆盖丢失）
@@ -115,6 +122,7 @@ onLocalePacksChanged?.(() => {
         .then((settings) => {
             window.__odT = createRendererTranslator(settings);
             updateMainWindowLabels();
+            document.documentElement.lang = resolveRendererLocale(settings);
             updateUpdateReadyButton(latestUpdateState);
         })
         .catch(() => {});

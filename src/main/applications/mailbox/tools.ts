@@ -21,6 +21,7 @@ import { z } from 'zod';
 import fs from 'fs';
 import nodePath from 'path';
 import type { MailboxApplication } from './app';
+import { t } from './locale/index.js';
 
 // ============================================================
 // 工具调用渲染辅助函数
@@ -568,11 +569,14 @@ export class ListMailAccountsTool extends BaseTool<typeof ListMailAccountsArgsSc
         const detailParts: string[] = [];
         if (toolcall.status === 'success' && toolcall.result) {
             const r = parseMailboxResult(toolcall.result);
-            if (r.total !== undefined) detailParts.push(`${r.total} 个账号`);
+            if (r.total !== undefined) {
+                const count = r.total;
+                detailParts.push(t(count === 1 ? 'mailbox.accounts.cardCountOne' : 'mailbox.accounts.cardCount', { count }));
+            }
         }
         return renderMailboxInlineTool({
             icon: 'fas fa-list',
-            title: '邮箱账号列表',
+            title: t('mailbox.accounts.cardTitle'),
             status: toolcall.status,
             detail: detailParts.join(' · ') || undefined
         });

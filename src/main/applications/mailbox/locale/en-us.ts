@@ -10,5 +10,8 @@
  */
 
 export const enUs: Record<string, string> = {
+    'mailbox.accounts.cardTitle': 'Mail accounts',
+    'mailbox.accounts.cardCount': '${count} accounts',
+    'mailbox.accounts.cardCountOne': '${count} account',
     'app.name': 'Mailbox'
 };

@@ -10,5 +10,8 @@
  */
 
 export const zhCn: Record<string, string> = {
+    'mailbox.accounts.cardTitle': '邮箱账号列表',
+    'mailbox.accounts.cardCount': '${count} 个账号',
+    'mailbox.accounts.cardCountOne': '${count} 个账号',
     'app.name': '邮箱'
 };

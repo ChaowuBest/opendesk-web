@@ -70,6 +70,18 @@ export class ElasticToolbarWidget extends HTMLElement {
         this._labelMeasureObserver = undefined;
     }
 
+    setButtonLabel(id: string, label: string) {
+        const button = this.buttons.find((item) => item.id === id);
+        if (!button || button.label === label) return;
+        button.label = label;
+        const element = this.querySelector<HTMLButtonElement>(`#${id}-${this.uid}`);
+        if (!element) return;
+        element.title = label;
+        const text = element.querySelector('.elastic-label');
+        if (text) text.textContent = label;
+        this._measureLabelWidths();
+    }
+
     setButtons(buttons: Button[]) {
         // setButtons 会整体重渲染（语言切换后按新文案重建按钮等），而激活态是工具栏自身的状态、
         // 不是按钮配置的一部分：调用方通常不会在重建时重新声明谁被选中。若不沿用当前激活按钮，
