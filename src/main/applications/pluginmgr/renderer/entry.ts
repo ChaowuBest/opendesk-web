@@ -2154,6 +2154,18 @@ export class PluginMgrEntryWidget extends HTMLElement {
         void this.loadMarketCatalog();
     }
 
+    private marketCategoryLabel(category: string): string {
+        if (!category) return this.t('plugin.center.market.all');
+        if (this.activeTab !== `${MARKET_TAB_PREFIX}official`) return category;
+        const keys = new Map([
+            ['生态接入', 'plugin.center.market.category.integrations'],
+            ['开发工具', 'plugin.center.market.category.developerTools'],
+            ['办公文档', 'plugin.center.market.category.officeDocuments']
+        ]);
+        const key = keys.get(category);
+        return key ? this.t(key) : category;
+    }
+
     private switchMarketCategory(category: string): void {
         if (this.marketCategory === category) return;
         this.marketCategory = category;
@@ -2217,7 +2229,7 @@ export class PluginMgrEntryWidget extends HTMLElement {
             ? `<div class="market-categories">${['', ...categories]
                   .map((category) => {
                       const active = this.marketCategory === category;
-                      const text = category || this.t('plugin.center.market.all');
+                      const text = this.marketCategoryLabel(category);
                       return `<button type="button" class="market-category${
                           active ? ' active' : ''
                       }" data-market-category="${escapeHtml(category)}">${escapeHtml(text)}</button>`;
@@ -2334,7 +2346,7 @@ export class PluginMgrEntryWidget extends HTMLElement {
         const installing = progress !== undefined;
         const percent = progressPercent(progress);
         const categoryPills = (entry.category ?? [])
-            .map((category) => `<span class="tag-pill tag-category">${escapeHtml(category)}</span>`)
+            .map((category) => `<span class="tag-pill tag-category">${escapeHtml(this.marketCategoryLabel(category))}</span>`)
             .join('');
         // 已是最新（且未在安装中）时禁用主按钮，与详情弹窗的动作保持同一口径
         const disabled = installing || Boolean(state.blockedReason) || state.installState === 'installed';
@@ -2420,7 +2432,7 @@ export class PluginMgrEntryWidget extends HTMLElement {
         if (entry.category?.length) {
             metadata.push({
                 label: this.t('plugin.center.detail.category'),
-                value: entry.category.join(' · ')
+                value: entry.category.map((category) => this.marketCategoryLabel(category)).join(' · ')
             });
         }
         const authorName = resolvePluginDisplayName(entry.author?.name, this.locale);

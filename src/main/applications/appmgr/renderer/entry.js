@@ -11,6 +11,12 @@ import { renderIcon } from '../../../../renderer/components/confirmModal';
 
 import { syncShadowHostTheme } from '../../../../renderer/theme/theme-shadow-overrides.ts';
 
+import { createTranslator } from '../../../../renderer/locale.js';
+import { zhCn } from '../locale/zh-cn.js';
+import { enUs } from '../locale/en-us.js';
+
+const translations = { 'zh-CN': zhCn, 'en-US': enUs };
+
 function getAppMgrAPI() {
     return {
         listAllApps: () => window.applicationAPI.callMainWorld('listAllApps'),
@@ -29,7 +35,7 @@ function getAppMgrAPI() {
 }
 
 const BUNDLE_NAME_PATTERN = /^[a-z][a-z0-9]*(?:[.-]?[a-z0-9]+)*$/;
-const BUNDLE_NAME_HELP = '包名只能包含小写字母、数字、点号和连字符，必须以小写字母开头，例如 abc.def 或 my-app。';
+const BUNDLE_NAME_HELP = 'renderer.appmgr.invalidBundle';
 
 const SVG_PATHS = {
     plus: '<path d="M12 5v14M5 12h14"/>',
@@ -56,7 +62,7 @@ function icon(name, className = '') {
 
 function validateBundleNameInput(bundleName) {
     if (!bundleName) {
-        return '包名不能为空。';
+        return 'renderer.appmgr.bundleRequired';
     }
     if (!BUNDLE_NAME_PATTERN.test(bundleName) || bundleName.length < 2 || bundleName.length > 128) {
         return BUNDLE_NAME_HELP;
@@ -64,10 +70,10 @@ function validateBundleNameInput(bundleName) {
     return '';
 }
 
-function formatUserError(error) {
+function formatUserError(error, t) {
     const message = error?.message || String(error);
     if (message.includes('invalid_format') && message.includes('regex')) {
-        return BUNDLE_NAME_HELP;
+        return t(BUNDLE_NAME_HELP);
     }
     return message;
 }
@@ -618,6 +624,7 @@ class AppMgrEntryWidget extends HTMLElement {
         super();
         this.attachShadow({ mode: 'open' });
         this.api = getAppMgrAPI();
+        this._t = createTranslator(translations, undefined, 'appmgr');
         this.activeTab = 'installed';
         this.userApps = [];
         this.builtinApps = [];
@@ -639,7 +646,7 @@ class AppMgrEntryWidget extends HTMLElement {
         // 立即注入主题样式，避免首次渲染时白屏
         syncShadowHostTheme(this);
         this.load().catch((error) => {
-            this.status = formatUserError(error);
+            this.status = formatUserError(error, this._t);
             this.render();
         });
 
@@ -710,6 +717,7 @@ class AppMgrEntryWidget extends HTMLElement {
             ${this.renderShell()}
             ${this.renderCreateDialog()}
         `;
+        this.updateLocalizedLabels();
         this.bindEvents();
         // innerHTML 会抹掉 Shadow 内的主题 <style>，每次重绘后须重新注入
         syncShadowHostTheme(this);
@@ -718,49 +726,64 @@ class AppMgrEntryWidget extends HTMLElement {
         }
     }
 
+    updateLocalizedLabels() {
+        for (const element of this.shadowRoot.querySelectorAll('[data-appmgr-label]')) {
+            const value = this._t(element.dataset.appmgrLabel);
+            const attribute = element.dataset.appmgrAttribute;
+            if (attribute) element.setAttribute(attribute, value);
+            else element.textContent = value;
+        }
+    }
+
+    renderStatus() {
+        return this.status?.key
+            ? '<span data-appmgr-label="' + escapeHtml(this.status.key) + '"></span>'
+            : escapeHtml(this.status);
+    }
+
     renderShell() {
         if (this.editingApp) {
             return this.renderEditor();
         }
         return `
             <div class="header-area">
-                <div class="header-title">应用工坊</div>
+                <div class="header-title" data-appmgr-label="app.name"></div>
                 <div class="seg-row">
-                    <button type="button" class="seg-scroll-btn seg-scroll-btn-left" aria-label="向左滚动">
+                    <button type="button" class="seg-scroll-btn seg-scroll-btn-left" data-appmgr-label="renderer.appmgr.left" data-appmgr-attribute="aria-label">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                             <polyline points="15 18 9 12 15 6"></polyline>
                         </svg>
                     </button>
                     <div class="seg-control-container">
                         <div class="seg-control">
-                            ${this.renderTabButton('market', '应用市场', 'store')}
-                            ${this.renderTabButton('installed', '已安装应用', 'archive')}
-                            ${this.renderTabButton('builtin', '内置应用', 'layers')}
+                            ${this.renderTabButton('market', 'renderer.appmgr.market', 'store')}
+                            ${this.renderTabButton('installed', 'renderer.appmgr.installed', 'archive')}
+                            ${this.renderTabButton('builtin', 'renderer.appmgr.builtin', 'layers')}
                         </div>
                     </div>
-                    <button type="button" class="seg-scroll-btn seg-scroll-btn-right" aria-label="向右滚动">
+                    <button type="button" class="seg-scroll-btn seg-scroll-btn-right" data-appmgr-label="renderer.appmgr.right" data-appmgr-attribute="aria-label">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                             <polyline points="9 18 15 12 9 6"></polyline>
                         </svg>
                     </button>
                     <div class="header-actions">
                         <div class="add-dropdown-anchor">
-                            <button class="action-btn" data-action="toggle-add" title="添加应用">
+                            <button class="action-btn" data-action="toggle-add" data-appmgr-label="renderer.appmgr.add" data-appmgr-attribute="title">
                                 ${icon('plus')}
                             </button>
                             <div class="add-menu ${this.addMenuVisible ? 'visible' : ''}">
                                 <button class="menu-item" data-action="create">
                                     <span class="menu-icon">${icon('filePlus')}</span>
                                     <span class="menu-copy">
-                                        <span class="menu-title">创建应用</span>
-                                        <span class="menu-desc">生成一个最小应用模板</span>
+                                        <span class="menu-title" data-appmgr-label="renderer.appmgr.create"></span>
+                                        <span class="menu-desc" data-appmgr-label="renderer.appmgr.createHint"></span>
                                     </span>
                                 </button>
                                 <button class="menu-item" data-action="import">
                                     <span class="menu-icon">${icon('zip')}</span>
                                     <span class="menu-copy">
-                                        <span class="menu-title">导入应用</span>
-                                        <span class="menu-desc">从 zip 应用包安装</span>
+                                        <span class="menu-title" data-appmgr-label="renderer.appmgr.import"></span>
+                                        <span class="menu-desc" data-appmgr-label="renderer.appmgr.importHint"></span>
                                     </span>
                                 </button>
                             </div>
@@ -774,11 +797,11 @@ class AppMgrEntryWidget extends HTMLElement {
         `;
     }
 
-    renderTabButton(id, label, iconName) {
+    renderTabButton(id, labelKey, iconName) {
         return `
             <button class="seg-item ${this.activeTab === id ? 'active' : ''}" data-tab="${id}">
                 ${icon(iconName)}
-                <span>${label}</span>
+                <span data-appmgr-label="${labelKey}"></span>
             </button>
         `;
     }
@@ -789,8 +812,8 @@ class AppMgrEntryWidget extends HTMLElement {
                 <div class="tab-panel">
                     <div class="empty-state">
                         <div class="empty-icon">${icon('store', 'large')}</div>
-                        <div class="empty-title">应用市场即将开放</div>
-                        <div class="empty-hint">这里会用于发现、搜索和安装由社区发布的 OpenDesk 应用。当前版本可以先通过右上角导入 zip 应用包。</div>
+                        <div class="empty-title" data-appmgr-label="renderer.appmgr.marketEmpty"></div>
+                        <div class="empty-hint" data-appmgr-label="renderer.appmgr.marketHint"></div>
                     </div>
                 </div>
             `;
@@ -808,12 +831,12 @@ class AppMgrEntryWidget extends HTMLElement {
                     this.userApps.length === 0
                         ? `<div class="empty-state">
                             <div class="empty-icon">${icon('boxOpen', 'large')}</div>
-                            <div class="empty-title">还没有后装应用</div>
-                            <div class="empty-hint">点击右上角加号创建一个最小应用模板，或导入符合 AppSDK 清单格式的 zip 应用包。</div>
+                            <div class="empty-title" data-appmgr-label="renderer.appmgr.installedEmpty"></div>
+                            <div class="empty-hint" data-appmgr-label="renderer.appmgr.installedHint"></div>
                         </div>`
                         : `<div class="cards-grid">${this.userApps.map((app) => this.renderUserCard(app)).join('')}</div>`
                 }
-                <div class="status-line">${escapeHtml(this.status)}</div>
+                <div class="status-line">${this.renderStatus()}</div>
             </div>
         `;
     }
@@ -888,15 +911,15 @@ class AppMgrEntryWidget extends HTMLElement {
                     </div>
                     <div class="form-section">
                         <div class="field">
-                            <label>包名</label>
+                            <label data-appmgr-label="renderer.appmgr.bundle"></label>
                             <input value="${escapeHtml(app.bundleName)}" disabled>
                         </div>
                         <div class="field">
-                            <label>显示名称</label>
+                            <label data-appmgr-label="renderer.appmgr.name"></label>
                             <input id="displayNameInput" value="${escapeHtml(app.name)}">
                         </div>
                         <div class="field">
-                            <label>描述</label>
+                            <label data-appmgr-label="renderer.appmgr.description"></label>
                             <textarea id="descriptionInput">${escapeHtml(app.description || '')}</textarea>
                         </div>
                         <button class="btn primary" data-action="save-metadata">保存信息</button>
@@ -921,13 +944,13 @@ class AppMgrEntryWidget extends HTMLElement {
                             ${versions.map((version) => this.renderVersionItem(version, app.currentVersionId)).join('')}
                         </div>
                     </div>
-                    <div class="status-line">${escapeHtml(this.status)}</div>
+                    <div class="status-line">${this.renderStatus()}</div>
                 </div>
                 <div slot="right" class="editor-right">
                     <div class="editor-toolbar">
                         <strong>${escapeHtml(app.name)}</strong>
                         <span class="pill">${escapeHtml(app.currentVersionId)}</span>
-                        <button class="mini-btn" data-action="reload-preview" title="刷新预览">${icon('reload')}</button>
+                        <button class="mini-btn" data-action="reload-preview" data-appmgr-label="renderer.appmgr.reloadPreview" data-appmgr-attribute="title">${icon('reload')}</button>
                     </div>
                     <div class="preview-container">
                         <div class="preview-viewport" style="transform: scale(${zoomPct / 100}); transform-origin: 0 0; width: ${(100 / zoomPct) * 100}%; height: ${(100 / zoomPct) * 100}%;">
@@ -965,26 +988,26 @@ class AppMgrEntryWidget extends HTMLElement {
                 <div class="modal">
                     <div class="modal-banner">
                         <div class="modal-banner-icon">${renderIcon('fa-plus')}</div>
-                        <div class="modal-banner-text"><div class="modal-banner-title">创建应用</div></div>
+                        <div class="modal-banner-text"><div class="modal-banner-title" data-appmgr-label="renderer.appmgr.create"></div></div>
                         <button class="modal-banner-close" id="create-dialog-close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
                     </div>
                     <div class="modal-body">
                     <div class="field">
-                        <label>包名</label>
+                        <label data-appmgr-label="renderer.appmgr.bundle"></label>
                         <input id="createBundleInput" placeholder="abc.def" value="${escapeHtml(this.createForm.bundleName)}">
                     </div>
                     <div class="field">
-                        <label>显示名称</label>
-                        <input id="createNameInput" placeholder="我的应用" value="${escapeHtml(this.createForm.displayName)}">
+                        <label data-appmgr-label="renderer.appmgr.name"></label>
+                        <input id="createNameInput" data-appmgr-label="renderer.appmgr.nameHint" data-appmgr-attribute="placeholder" value="${escapeHtml(this.createForm.displayName)}">
                     </div>
                     <div class="field">
-                        <label>描述</label>
-                        <textarea id="createDescriptionInput" placeholder="应用说明">${escapeHtml(this.createForm.description)}</textarea>
+                        <label data-appmgr-label="renderer.appmgr.description"></label>
+                        <textarea id="createDescriptionInput" data-appmgr-label="renderer.appmgr.descriptionHint" data-appmgr-attribute="placeholder">${escapeHtml(this.createForm.description)}</textarea>
                     </div>
-                    <div class="status-line">${escapeHtml(this.status)}</div>
+                    <div class="status-line">${this.renderStatus()}</div>
                     <div class="modal-actions">
-                        <button class="btn" data-action="cancel-create">取消</button>
-                        <button class="btn primary" data-action="confirm-create">创建</button>
+                        <button class="btn" data-action="cancel-create" data-appmgr-label="renderer.appmgr.cancel"></button>
+                        <button class="btn primary" data-action="confirm-create" data-appmgr-label="renderer.appmgr.submit"></button>
                     </div>
                     </div>
                 </div>
@@ -1179,7 +1202,7 @@ class AppMgrEntryWidget extends HTMLElement {
             const paths = await window.fsAPI.selectFile();
             const zipPath = (paths || []).find((item) => String(item).toLowerCase().endsWith('.zip'));
             if (!zipPath) {
-                this.status = '请选择 .zip 应用包';
+                this.status = { key: 'renderer.appmgr.selectZip' };
                 this.render();
                 return;
             }
@@ -1190,7 +1213,7 @@ class AppMgrEntryWidget extends HTMLElement {
             this.status = '';
             this.render();
         } catch (error) {
-            this.status = formatUserError(error);
+            this.status = formatUserError(error, this._t);
             this.render();
         }
     }
@@ -1222,13 +1245,13 @@ class AppMgrEntryWidget extends HTMLElement {
             const description = this.createForm.description.trim();
             this.createForm = { bundleName, displayName, description };
             if (!bundleName || !displayName) {
-                this.status = '包名和显示名称不能为空';
+                this.status = { key: 'renderer.appmgr.nameRequired' };
                 this.render();
                 return;
             }
             const bundleNameError = validateBundleNameInput(bundleName);
             if (bundleNameError) {
-                this.status = bundleNameError;
+                this.status = { key: bundleNameError };
                 this.render();
                 return;
             }
@@ -1241,7 +1264,7 @@ class AppMgrEntryWidget extends HTMLElement {
             this.status = '';
             this.render();
         } catch (error) {
-            this.status = formatUserError(error);
+            this.status = formatUserError(error, this._t);
             this.render();
         }
     }
@@ -1251,7 +1274,7 @@ class AppMgrEntryWidget extends HTMLElement {
             await this.api.setActive(bundleName, active);
             await this.load();
         } catch (error) {
-            this.status = formatUserError(error);
+            this.status = formatUserError(error, this._t);
             this.render();
         }
     }
@@ -1267,7 +1290,7 @@ class AppMgrEntryWidget extends HTMLElement {
             }
             await this.load();
         } catch (error) {
-            this.status = formatUserError(error);
+            this.status = formatUserError(error, this._t);
             this.render();
         }
     }
@@ -1285,7 +1308,7 @@ class AppMgrEntryWidget extends HTMLElement {
             this.status = '';
             await this.load();
         } catch (error) {
-            this.status = formatUserError(error);
+            this.status = formatUserError(error, this._t);
             this.render();
         }
     }
@@ -1299,7 +1322,7 @@ class AppMgrEntryWidget extends HTMLElement {
             const iconDataUrl = await new Promise((resolve, reject) => {
                 const reader = new FileReader();
                 reader.onload = () => resolve(reader.result);
-                reader.onerror = () => reject(new Error('读取图片文件失败'));
+                reader.onerror = () => reject(new Error(this._t('renderer.appmgr.imageReadFailed')));
                 reader.readAsDataURL(file);
             });
             await this.api.updateMetadata({
@@ -1309,7 +1332,7 @@ class AppMgrEntryWidget extends HTMLElement {
             this.status = '';
             await this.load();
         } catch (error) {
-            this.status = formatUserError(error);
+            this.status = formatUserError(error, this._t);
             this.render();
         }
     }
@@ -1321,7 +1344,7 @@ class AppMgrEntryWidget extends HTMLElement {
             this.status = '';
             await this.load();
         } catch (error) {
-            this.status = formatUserError(error);
+            this.status = formatUserError(error, this._t);
             this.render();
         }
     }
@@ -1349,7 +1372,7 @@ class AppMgrEntryWidget extends HTMLElement {
             await this.load();
             this.modifyStatus = `修改任务已创建 (${result.versionId})，Agent 正在处理中…完成后将自动刷新预览。`;
         } catch (error) {
-            this.modifyStatus = `创建修改任务失败: ${formatUserError(error)}`;
+            this.modifyStatus = `创建修改任务失败: ${formatUserError(error, this._t)}`;
         } finally {
             this.render();
             // 5 分钟后清除状态提示

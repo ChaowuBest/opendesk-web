@@ -29,6 +29,9 @@ export const zhCn: Record<string, string> = {
     'chat.steer.failed': '补充信息未提交',
     'chat.steer.savedToQueue': '消息已保留在排队列表中，可重试或编辑。',
 
+    'plugin.center.market.category.integrations': '生态接入',
+    'plugin.center.market.category.developerTools': '开发工具',
+    'plugin.center.market.category.officeDocuments': '办公文档',
     'credentials.oldPassword': '旧密码',
     'credentials.clear': '清除密码',
     'credentials.clearConfirm': '将删除内置浏览器中所有站点已保存的账号密码与自动填充数据。此操作无法撤销，是否继续？',

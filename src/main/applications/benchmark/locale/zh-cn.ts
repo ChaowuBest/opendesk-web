@@ -10,6 +10,7 @@
  */
 
 export const zhCn: Record<string, string> = {
+    'benchmark.datasets.trackOne': '${count} 个赛道',
     'app.name': '测评',
     'error.runStillRunning': '测评正在运行，请先停止再删除',
     'error.datasetInUse': '该测评集正在运行中，请先停止测评再删除',
