@@ -140,12 +140,13 @@ describe('agent-input attachment support', () => {
         expect(document.querySelector('.od-confirm-modal-overlay')).toBeNull();
     });
 
-    test('adds JPGs selected with the paperclip as image previews and sends the image contents', async () => {
+    test('previews selected JPEG and PNG files and submits both as image attachments', async () => {
         const image = { name: 'Photo" data-injected="yes.JPG', dataUrl: 'data:image/jpeg;base64,/9j/' };
+        const png = { name: '图形卡片.png', dataUrl: 'data:image/png;base64,iVBORw0KGgo=' };
         const selectFile = jest.fn(async () => []);
         const selectChatAttachments = jest.fn(async () => ({
             filePaths: ['/tmp/notes.txt'],
-            images: [image],
+            images: [image, png],
             failedImageNames: ['unreadable.jpg']
         }));
         const sendNotification = jest.fn();
@@ -162,10 +163,12 @@ describe('agent-input attachment support', () => {
 
         expect(selectFile).not.toHaveBeenCalled();
         expect(input.querySelector<HTMLTextAreaElement>('#agent-input-textarea')?.value).toBe(question);
-        const thumbnail = input.querySelector('.agent-input-image-thumb-img');
+        const [thumbnail, pngThumbnail] = Array.from(input.querySelectorAll('.agent-input-image-thumb-img'));
         expect(thumbnail?.getAttribute('src')).toBe(image.dataUrl);
         expect(thumbnail?.getAttribute('alt')).toBe(image.name);
         expect(thumbnail?.hasAttribute('data-injected')).toBe(false);
+        expect(pngThumbnail?.getAttribute('src')).toBe(png.dataUrl);
+        expect(pngThumbnail?.getAttribute('alt')).toBe(png.name);
         expect(sendNotification).toHaveBeenCalledWith(
             'error',
             expect.any(String),
@@ -180,7 +183,7 @@ describe('agent-input attachment support', () => {
             expect.objectContaining({
                 detail: expect.objectContaining({
                     message: question,
-                    attachedImages: [image.dataUrl],
+                    attachedImages: [image.dataUrl, png.dataUrl],
                     attachedFilePaths: ['/tmp/notes.txt']
                 })
             })

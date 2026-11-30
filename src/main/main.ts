@@ -15,6 +15,7 @@ declare const __IS_DEV__: boolean;
 import { FileWatchService, type FileWatchSubscription } from './services/file-watch/service.js';
 import { TaskSearchService, searchVisibleTasks } from './services/task-search/service.js';
 import { TASK_SEARCH_MAX_QUERY, TASK_SEARCH_MAX_RESULTS } from '../common/task-search.js';
+import { getChatImageMimeType } from '../common/chat-image-attachment.js';
 import { createRequire } from 'module';
 
 import {
@@ -2186,7 +2187,7 @@ async function readFileMetadata(filePath: string): Promise<{ systemPath: string;
     return { systemPath, size: stats.size };
 }
 
-async function readChatJpeg(filePath: string): Promise<string | undefined> {
+async function readChatImage(filePath: string, mimeType: string): Promise<string | undefined> {
     const file = await fsPromises.open(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
     try {
         const stat = await file.stat();
@@ -2202,10 +2203,10 @@ async function readChatJpeg(filePath: string): Promise<string | undefined> {
         }
         if (offset !== stat.size) return;
 
-        const jpeg = bytes.subarray(0, offset);
-        const dimensions = readImageDimensions(jpeg, 'image/jpeg');
+        const image = bytes.subarray(0, offset);
+        const dimensions = readImageDimensions(image, mimeType);
         if (!dimensions?.width || !dimensions.height || dimensions.width * dimensions.height > 100_000_000) return;
-        return `data:image/jpeg;base64,${jpeg.toString('base64')}`;
+        return `data:${mimeType};base64,${image.toString('base64')}`;
     } finally {
         await file.close();
     }
@@ -2320,15 +2321,15 @@ const registerFSAPIHandlers = () => {
         const images: { name: string; dataUrl: string }[] = [];
         const failedImageNames: string[] = [];
         for (const filePath of await selectFiles()) {
-            const extension = path.extname(filePath).toLowerCase();
-            if (extension !== '.jpg' && extension !== '.jpeg') {
+            const mimeType = getChatImageMimeType(path.extname(filePath).slice(1));
+            if (!mimeType) {
                 filePaths.push(toRendererPath(filePath));
                 continue;
             }
 
             const name = path.basename(filePath);
             try {
-                const dataUrl = await readChatJpeg(filePath);
+                const dataUrl = await readChatImage(filePath, mimeType);
                 if (dataUrl) {
                     images.push({ name, dataUrl });
                 } else {

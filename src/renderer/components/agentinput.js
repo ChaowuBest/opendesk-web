@@ -16,6 +16,7 @@ import { subscribePluginSlashCommands } from '../pluginCommandsSubscription.js';
 import { showConfirmModal } from './confirmModal.ts';
 import { escapeHtml } from '../../common/utils/escape.js';
 import { hasPowerPointClipboardText } from '../../common/clipboard.js';
+import { getChatImageMimeType } from '../../common/chat-image-attachment.js';
 import { NativeBridgeProxy } from '../../platforms/bridges/renderer.ts';
 import { createRendererTranslator, resolveRendererLocale } from '../locale.ts';
 import {
@@ -2894,7 +2895,6 @@ class AgentInput extends HTMLElement {
             e.preventDefault();
             e.stopPropagation();
             const files = e.dataTransfer.files;
-            const imageExts = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'];
             const images = [];
             const directories = [];
             const attachableFiles = [];
@@ -2904,12 +2904,7 @@ class AgentInput extends HTMLElement {
                 /* electron前端无法获取文件完整路径，需要通过fsAPI.getFilePath获取 */
                 const ext = getFileExtension(filePath);
 
-                if (file.type.startsWith('image/')) {
-                    images.push(file);
-                    continue;
-                }
-
-                if (imageExts.includes(ext)) {
+                if (file.type.startsWith('image/') || getChatImageMimeType(ext)) {
                     images.push(file);
                     continue;
                 }
