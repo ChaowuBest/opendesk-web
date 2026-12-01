@@ -385,18 +385,6 @@ class A2AEntryWidget extends HTMLElement {
         if (!this.conversationId) await this.createConversation();
 
         const messageData = { text: text, attachments: [], targetAgentId: targetAgentId };
-        window.applicationAPI
-            .streamCall(
-                'sendChatMessage',
-                (chunk) => {
-                    const assistantMessageId = `msg_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-                },
-                this.conversationId,
-                messageData
-            )
-            .catch((error) => {
-                console.error('sendChatMessage stream failed:', error);
-            });
         this.isSending = true;
         if (!isSystemAction) {
         } else {
