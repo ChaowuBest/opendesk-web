@@ -152,6 +152,25 @@ describe('task-view GUI output modes', () => {
         };
     }
 
+    /** 主进程 createSubTask 卡片：<details class="subtask-tool" open>，外层无属性 div 由 stampToolCallId 补齐。 */
+    function subtaskCardHtml(id: string, body = '子任务过程') {
+        return (
+            `<div data-toolcall-id="${id}">` +
+            `<details class="subtask-tool od-card-shadow" open>` +
+            `<summary class="subtask-summary">子任务</summary>` +
+            `<div class="subtask-body">${body}</div>` +
+            `</details></div>`
+        );
+    }
+
+    function subtaskToolPart(id: string, status = 'running', body = '子任务过程') {
+        return {
+            type: 'tool_call',
+            rendered: subtaskCardHtml(id, body),
+            toolcalls: [{ id, tool_name: 'createSubTask', status }]
+        };
+    }
+
     function transcript() {
         return [
             { type: 'reasoning', rendered: '分析现有结构' },
@@ -1578,6 +1597,231 @@ describe('task-view GUI output modes', () => {
         expect(view.querySelector('.reasoning-bubble')?.classList).not.toContain('reasoning-bubble-hidden');
     });
 
+    test('verbose streaming keeps a manually collapsed subtask card collapsed when a new reasoning part arrives', () => {
+        notifySettingChanged({
+            locale: 'zh-CN',
+            gui_config: { output_mode: 'verbose', gui_reason_display: 'inline' }
+        });
+        const view = createView();
+        view.task_id = 'task-1';
+        view.innerHTML = '<div id="taskview-chat-history"></div>';
+        const textPart = { type: 'text', rendered: '<p>阶段正文</p>' };
+        view.handleAssistantReplace({
+            task_status: 'running',
+            message_id: 'message-subtask-card',
+            parts: [subtaskToolPart('call-subtask'), textPart]
+        });
+
+        const card = view.querySelector('.subtask-tool') as HTMLElement;
+        expect(card.hasAttribute('open')).toBe(true);
+        // 用户手动收起（原生 <details> 的行为就是把 open 属性移除）
+        card.removeAttribute('open');
+
+        // 尾部新增思考 part → 走整条消息的全量重渲染
+        view.handleAssistantReplace({
+            task_status: 'running',
+            message_id: 'message-subtask-card',
+            parts: [subtaskToolPart('call-subtask'), textPart, { type: 'reasoning', rendered: '新的思考' }]
+        });
+
+        const rerendered = view.querySelector('.subtask-tool') as HTMLElement;
+        expect(rerendered).not.toBeNull();
+        expect(rerendered.hasAttribute('open')).toBe(false);
+        expect(rerendered.hasAttribute('data-tool-details-key')).toBe(true);
+    });
+
+    test('incremental tool card replacement keeps a collapsed subtask card collapsed', () => {
+        const view = createView();
+        view.task_id = 'task-1';
+        view.innerHTML = '<div id="taskview-chat-history"></div>';
+        view.handleAssistantReplace({
+            task_status: 'running',
+            message_id: 'message-subtask-patch',
+            parts: [subtaskToolPart('call-subtask'), { type: 'text', rendered: '<p>阶段正文</p>' }]
+        });
+
+        const card = view.querySelector('.subtask-tool') as HTMLElement;
+        card.removeAttribute('open');
+
+        const history = view.querySelector('#taskview-chat-history');
+        view._renderAssistantProgress(
+            {
+                task_status: 'running',
+                message_id: 'message-subtask-patch',
+                last_part_index: 0,
+                streaming: true,
+                last_part: subtaskToolPart('call-subtask', 'running', '进度更新')
+            },
+            history
+        );
+
+        const patched = view.querySelector('.subtask-tool') as HTMLElement;
+        expect(patched.textContent).toContain('进度更新');
+        expect(patched.hasAttribute('open')).toBe(false);
+        expect(patched.getAttribute('data-tool-details-key')).toContain('call-subtask');
+    });
+
+    test('subtask card disclosure survives the running process block being hidden and re-mounted', () => {
+        const view = createView();
+        view.task_id = 'task-1';
+        view.innerHTML = '<div id="taskview-chat-history"></div>';
+        // 极简运行态：只有过程块、没有正文时整块被状态行取代，卡片临时离开 DOM
+        view.handleAssistantReplace({
+            task_status: 'running',
+            message_id: 'message-subtask-hidden',
+            parts: [{ type: 'reasoning', rendered: '第一段思考' }, subtaskToolPart('call-subtask')]
+        });
+        const runningStatus = view.querySelector('[data-running-output-toggle]') as HTMLElement;
+        view._handleProcessToggleClick({ target: runningStatus, preventDefault() {}, stopPropagation() {} });
+
+        const card = view.querySelector('.subtask-tool') as HTMLElement;
+        expect(card).not.toBeNull();
+        card.removeAttribute('open');
+
+        // 新正文到达后过程块重新挂载，卡片开合态必须仍是用户选择
+        view.handleAssistantReplace({
+            task_status: 'running',
+            message_id: 'message-subtask-hidden',
+            parts: [
+                { type: 'reasoning', rendered: '第一段思考' },
+                subtaskToolPart('call-subtask'),
+                { type: 'text', rendered: '<p>阶段正文</p>' }
+            ]
+        });
+
+        expect(view.querySelector('.subtask-tool')?.hasAttribute('open')).toBe(false);
+    });
+
+    test('terminal and subtask cards under one toolcall root share the non-terminal key scheme', () => {
+        notifySettingChanged({
+            locale: 'zh-CN',
+            gui_config: { output_mode: 'verbose', gui_reason_display: 'inline' }
+        });
+        const mixedHtml =
+            `<div data-toolcall-id="call-mixed">` +
+            `<details class="terminal-tool" open><summary>cmd</summary>` +
+            `<div class="terminal-tool-scroll"><pre class="terminal-tool-output">out</pre></div></details>` +
+            `<details class="subtask-tool" open><summary>子任务</summary>` +
+            `<div class="subtask-body">body</div></details>` +
+            `</div>`;
+        const view = createView();
+        view.innerHTML = view._renderAssistantOutputHtml(
+            [
+                {
+                    type: 'tool_call',
+                    rendered: mixedHtml,
+                    toolcalls: [{ id: 'call-mixed', tool_name: 'bash', status: 'running' }]
+                }
+            ],
+            { isRunning: true, messageId: 'message-mixed' }
+        );
+
+        const root = view.querySelector('[data-toolcall-id="call-mixed"]') as HTMLElement;
+        const subtask = root.querySelector('.subtask-tool') as HTMLElement;
+        // 终端卡不参与非终端序号，子任务卡必须是 -0（而不是被终端卡挤到 -1）
+        expect(subtask.getAttribute('data-tool-details-key')).toBe('message-mixed-tool-details-call-mixed-0');
+        expect(root.querySelector('.terminal-tool')?.hasAttribute('data-tool-details-key')).toBe(false);
+        subtask.removeAttribute('open');
+
+        // 流式整卡替换：fresh 卡按同一口径算 key，才能接上用户收起的开合态
+        const fresh = document.createElement('div');
+        fresh.innerHTML = mixedHtml;
+        TaskViewClass._alignCardDetailsState(root, fresh, { messageId: 'message-mixed', toolcallId: 'call-mixed' });
+        const freshSubtask = fresh.querySelector('.subtask-tool') as HTMLElement;
+        expect(freshSubtask.getAttribute('data-tool-details-key')).toBe('message-mixed-tool-details-call-mixed-0');
+        expect(freshSubtask.hasAttribute('open')).toBe(false);
+    });
+
+    test('card details alignment prefers the stable key over document position', () => {
+        // live 上的 key 与位置不一致（key 由渲染时刻决定，位置会随结构变化漂移）
+        const live = document.createElement('div');
+        live.innerHTML =
+            `<details class="subtask-tool" data-tool-details-key="m-tool-details-call-x-1" open>` +
+            `<summary>a</summary></details>` +
+            `<details class="subtask-tool" data-tool-details-key="m-tool-details-call-x-0">` +
+            `<summary>b</summary></details>`;
+        const fresh = document.createElement('div');
+        fresh.innerHTML =
+            `<details class="subtask-tool" open><summary>a</summary></details>` +
+            `<details class="subtask-tool" open><summary>b</summary></details>`;
+
+        TaskViewClass._alignCardDetailsState(live, fresh, { messageId: 'm', toolcallId: 'call-x' });
+
+        const [first, second] = [...fresh.querySelectorAll('details')] as HTMLElement[];
+        // 位置 0 的卡带 key -0（live 上收起的那张），位置 1 的卡带 key -1（展开的那张）
+        expect(first.getAttribute('data-tool-details-key')).toBe('m-tool-details-call-x-0');
+        expect(first.hasAttribute('open')).toBe(false);
+        expect(second.getAttribute('data-tool-details-key')).toBe('m-tool-details-call-x-1');
+        expect(second.hasAttribute('open')).toBe(true);
+    });
+
+    test('unchanged subtask card is not rebuilt during a tool-call streaming patch', () => {
+        const view = createView();
+        view.task_id = 'task-1';
+        view.innerHTML = '<div id="taskview-chat-history"></div>';
+        view.handleAssistantReplace({
+            task_status: 'running',
+            message_id: 'message-subtask-stable',
+            parts: [subtaskToolPart('call-subtask'), { type: 'text', rendered: '<p>阶段正文</p>' }]
+        });
+
+        const card = view.querySelector('.subtask-tool') as HTMLElement;
+        card.removeAttribute('open');
+        const history = view.querySelector('#taskview-chat-history');
+        view._renderAssistantProgress(
+            {
+                task_status: 'running',
+                message_id: 'message-subtask-stable',
+                last_part_index: 0,
+                streaming: true,
+                // 内容与上一帧完全一致：只做开合态归一，不应重建卡片节点
+                last_part: subtaskToolPart('call-subtask', 'running', '子任务过程')
+            },
+            history
+        );
+
+        expect(view.querySelector('.subtask-tool')).toBe(card);
+        expect(card.hasAttribute('open')).toBe(false);
+    });
+
+    test('finalizing a message drops disclosure keys that no longer exist in the DOM', () => {
+        notifySettingChanged({
+            locale: 'zh-CN',
+            gui_config: { output_mode: 'verbose', gui_reason_display: 'inline' }
+        });
+        const view = createView();
+        view.task_id = 'task-1';
+        view.innerHTML = '<div id="taskview-chat-history"></div>';
+        const messageId = 'message-prune';
+        view.handleAssistantReplace({
+            task_status: 'running',
+            message_id: messageId,
+            parts: [{ type: 'reasoning', rendered: '第一段思考' }, subtaskToolPart('call-subtask')]
+        });
+
+        const card = view.querySelector('.subtask-tool') as HTMLElement;
+        card.removeAttribute('open');
+        const messageContent = view.querySelector(`#message-content-${messageId}`);
+        const state = view._collectDisclosureState(messageId, messageContent);
+        state.set('message-prune-stale-key', true);
+        expect(state.get('message-prune-tool-details-call-subtask-0')).toBe(false);
+
+        view.handleAssistantReplace({
+            task_status: 'success',
+            message_id: messageId,
+            parts: [
+                { type: 'reasoning', rendered: '第一段思考' },
+                subtaskToolPart('call-subtask', 'success'),
+                { type: 'text', rendered: '<p>完成</p>' }
+            ]
+        });
+
+        const pruned = view._assistantDisclosureStateByMessage.get(messageId);
+        expect(pruned?.has('message-prune-stale-key')).toBe(false);
+        // 仍然存在的卡片开合态必须保留
+        expect(pruned?.get('message-prune-tool-details-call-subtask-0')).toBe(false);
+    });
+
     test('minimal running output commits body text during streaming without expanding the current process', () => {
         const view = createView();
         view.task_id = 'task-1';
@@ -1611,7 +1855,7 @@ describe('task-view GUI output modes', () => {
         view.task_id = 'task-1';
         view.innerHTML = '<div id="taskview-chat-history"></div>';
         const history = view.querySelector('#taskview-chat-history');
-        const renderSpy = jest.spyOn(view, '_renderAssistantOutputHtml');
+        const renderSpy = jest.spyOn(view, '_buildAssistantOutputRender');
 
         view._renderAssistantProgress(
             {
@@ -1774,12 +2018,19 @@ describe('task-view GUI output modes', () => {
         const message_id = 'reload-replacement';
         const part = (text: string) => ({ type: 'text', text, rendered: '<p>' + text + '</p>' });
         const snapshot = (text: string) => ({
-            type: 'assistant', task_status: 'running', message_id, last_part_index: 0, last_part: part(text)
+            type: 'assistant',
+            task_status: 'running',
+            message_id,
+            last_part_index: 0,
+            last_part: part(text)
         });
         view._reloading = true;
         view._deferTaskUpdateDuringReload(snapshot('old'));
         view._deferTaskUpdateDuringReload({
-            type: 'assistant_replace', task_status: 'running', message_id, parts: [part('replacement')]
+            type: 'assistant_replace',
+            task_status: 'running',
+            message_id,
+            parts: [part('replacement')]
         });
         view._deferTaskUpdateDuringReload(snapshot('latest'));
         view._reloading = false;

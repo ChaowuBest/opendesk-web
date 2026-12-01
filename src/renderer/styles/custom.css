@@ -4008,6 +4008,12 @@ agent-input[hide-disclaimer] .agent-input-footer {
     display: block;
 }
 
+/* 增量渲染的 entry 定位容器：不生成盒子，布局与直接平铺 entry 完全一致
+   （margin 折叠、间距都与包裹前相同），只用来承载 data-od-entry-key。 */
+.od-process-entry {
+    display: contents;
+}
+
 .od-stage-body,
 .od-final-result {
     min-width: 0;

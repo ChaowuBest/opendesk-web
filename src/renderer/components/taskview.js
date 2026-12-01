@@ -317,6 +317,9 @@ function sliceReasoningPreviewTail(text) {
  */
 const TERMINAL_CARD_DETAILS_TAG_RE = /<details\b([^>]*\bclass="[^"]*\bterminal-tool(?=[\s"])[^"]*"[^>]*)>/g;
 
+/** 任意 <details> 开标签：判断是否还有非终端卡片需要归位开合态。 */
+const DETAILS_OPEN_TAG_RE = /<details\b[^>]*>/g;
+
 class TaskView extends HTMLElement {
     // 全局侧边栏状态：跨任务共享
     static rightSidebarExpanded = false;
@@ -506,6 +509,8 @@ class TaskView extends HTMLElement {
         this._assistantPartsByMessage = new Map();
         /** @type {Map<string, {isRunning: boolean}>} assistant 输出重绘所需的渲染状态。 */
         this._assistantRenderStateByMessage = new Map();
+        /** @type {Map<string, object>} assistant 输出的按 item 渲染计划（增量渲染定位尾部用）。 */
+        this._assistantOutputPlanByMessage = new Map();
         /** @type {Map<string, Map<string, boolean>>} 模式切换期间不可见 disclosure 的展开状态。 */
         this._assistantDisclosureStateByMessage = new Map();
         /** @type {Map<string, boolean>} 极简运行态是否展开了当前消息的执行过程。 */
@@ -1499,6 +1504,33 @@ class TaskView extends HTMLElement {
         return { count, names: Array.from(names).slice(0, 2) };
     }
 
+    /**
+     * 判断 <details> 是否展开。
+     *
+     * 浏览器里 `open` 是布尔属性且与 property 双向反射，直接用 property 最准；
+     * 但非浏览器 DOM 实现（单测用的 linkedom 等）可能不实现该 property，此时退回
+     * 属性读取；测试里直接给 property 赋值的场景也由第一分支覆盖。
+     */
+    static _isDetailsOpen(card) {
+        if (typeof card?.open === 'boolean') return card.open;
+        return card?.hasAttribute?.('open') === true;
+    }
+
+    /** 当前文本选区是否落在给定子树内（避免增量重建打断用户拖选）。 */
+    static _isSelectionInside(root) {
+        try {
+            const selection = document.getSelection?.();
+            if (!selection || selection.isCollapsed || selection.rangeCount === 0) return false;
+            for (let index = 0; index < selection.rangeCount; index += 1) {
+                const range = selection.getRangeAt(index);
+                if (root.contains(range.startContainer) || root.contains(range.endContainer)) return true;
+            }
+        } catch {
+            // 无选区 API 或跨 realm 的实现按"没有选区"处理
+        }
+        return false;
+    }
+
     _captureProcessDisclosureState(root) {
         const state = new Map();
         root?.querySelectorAll?.('[data-disclosure-key]').forEach((toggle) => {
@@ -1511,9 +1543,45 @@ class TaskView extends HTMLElement {
             );
         });
         root?.querySelectorAll?.('details.terminal-tool[data-terminal-card-key]').forEach((card) => {
-            state.set(card.dataset.terminalCardKey, card.open === true);
+            state.set(card.dataset.terminalCardKey, TaskView._isDetailsOpen(card));
+        });
+        // 工具卡片内的其它 <details>（子任务卡、自定义可折叠卡等）：工具渲染层固定输出
+        // open，不记录用户手动收起的话，下一次全量渲染会把卡片弹回展开。
+        root?.querySelectorAll?.('details[data-tool-details-key]').forEach((card) => {
+            state.set(card.dataset.toolDetailsKey, TaskView._isDetailsOpen(card));
         });
         return state;
+    }
+
+    /**
+     * 取当前消息的合并开合态：已持久化的状态 + 当前 DOM 上用户的最新操作。
+     *
+     * 运行中极简模式会把当前过程块整块替换成状态行，卡片临时离开 DOM；只从 DOM
+     * 捕获会让这些节点的开合态丢失，下次重新挂载时回到默认值。
+     */
+    _collectDisclosureState(messageId, root) {
+        const state = this._assistantDisclosureStateByMessage.get(messageId) || new Map();
+        for (const [key, expanded] of this._captureProcessDisclosureState(root)) {
+            state.set(key, expanded);
+        }
+        this._assistantDisclosureStateByMessage.set(messageId, state);
+        return state;
+    }
+
+    /**
+     * 丢掉消息内已不存在的开合态 key。
+     *
+     * 流式期间卡片可能整块离场（极简运行态的过程块被状态行取代），这些 key 必须
+     * 保留；消息定型后 DOM 已经稳定，此时清掉残留 key，避免 index 型 key 在卡片
+     * 结构变化后把旧开合态套到新卡片上，也让长会话的 map 不无限增长。
+     */
+    _pruneDisclosureState(messageId, root) {
+        const state = this._assistantDisclosureStateByMessage.get(messageId);
+        if (!state || !root) return;
+        const liveKeys = new Set(this._captureProcessDisclosureState(root).keys());
+        for (const key of [...state.keys()]) {
+            if (!liveKeys.has(key)) state.delete(key);
+        }
     }
 
     _syncReasoningTimers(root) {
@@ -1601,11 +1669,190 @@ class TaskView extends HTMLElement {
         });
     }
 
-    _renderProcessEntry(entry, messageId, disclosureState, options = {}) {
+    /** 按布尔值改写 <details> 的 open 属性（部分 DOM 实现不反射 open property）。 */
+    static _setDetailsOpen(card, expanded) {
+        if (expanded) {
+            card.setAttribute('open', '');
+        } else {
+            card.removeAttribute('open');
+        }
+    }
+
+    /** 是否为终端工具卡片（开合态由字符串阶段的 _applyTerminalCardDisclosure 负责）。 */
+    static _isTerminalCardDetails(card) {
+        return card.hasAttribute('data-terminal-card-key') || card.classList.contains('terminal-tool');
+    }
+
+    /** 收集一张工具卡片内所有 <details>（根节点自身 + 后代，文档顺序）。 */
+    static _collectCardDetails(root) {
+        if (!root) return [];
+        const own = root.tagName === 'DETAILS' ? [root] : [];
+        return [...own, ...root.querySelectorAll('details')];
+    }
+
+    /**
+     * 工具卡片内可折叠卡片的稳定 key。
+     *
+     * 只由「toolcall id + 卡内非终端序号」决定，不含 partIndex：同一 toolcall 只属于
+     * 一个 part，增删其它 part 不会让已有卡片换 key。全量渲染与流式整卡替换共用
+     * 这一个口径，开合态才对得上。
+     */
+    static _toolDetailsKey(messageId, toolcallId, index) {
+        return `${messageId}-tool-details-${toolcallId}-${index}`;
+    }
+
+    /**
+     * 给一张工具卡片内的可折叠卡片归位：非终端卡补稳定 key，全部卡片按 resolveOpen
+     * 写回开合态。终端卡的 key 在字符串阶段已写好，这里不覆盖。
+     *
+     * @param {Element[]} cards 文档顺序的 <details>（含终端卡）
+     * @param {object} options
+     * @param {string} options.messageId
+     * @param {string} options.toolcallId
+     * @param {(card: Element, key: string, position: number) => (boolean|undefined)} options.resolveOpen
+     *   返回 true/false 覆盖开合态；返回 undefined 表示沿用卡片自带的开合态
+     */
+    static _syncToolCardDetails(cards, options) {
+        const { messageId, toolcallId, resolveOpen } = options;
+        let index = 0;
+        cards.forEach((card, position) => {
+            const terminal = TaskView._isTerminalCardDetails(card);
+            const key = terminal
+                ? card.getAttribute('data-terminal-card-key') || ''
+                : TaskView._toolDetailsKey(messageId, toolcallId, index);
+            if (!terminal) {
+                index += 1;
+                card.setAttribute('data-tool-details-key', key);
+            }
+            const expanded = resolveOpen?.(card, key, position);
+            if (typeof expanded === 'boolean') TaskView._setDetailsOpen(card, expanded);
+        });
+    }
+
+    /**
+     * 整卡替换前把 live 卡片的开合态搬到 fresh 卡片上，并补齐稳定 key。
+     *
+     * 工具渲染层固定输出 open，直接替换会把用户手动收起的卡片弹回展开。终端卡按
+     * data-terminal-card-key 精确匹配（key 由 part + 卡序决定，卡内结构变化也不漂移）；
+     * 其余卡片按「toolcall 内非终端序号」算 key（与全量渲染同一口径），匹配不到时
+     * 退回文档顺序，保证至少不会整体弹回展开。
+     */
+    static _alignCardDetailsState(liveCard, freshCard, options = {}) {
+        const { messageId = '', toolcallId = '' } = options;
+        const liveCards = TaskView._collectCardDetails(liveCard);
+        const liveByKey = new Map();
+        for (const card of liveCards) {
+            const key = card.getAttribute('data-terminal-card-key') || card.getAttribute('data-tool-details-key');
+            if (key) liveByKey.set(key, card);
+        }
+        TaskView._syncToolCardDetails(TaskView._collectCardDetails(freshCard), {
+            messageId,
+            toolcallId,
+            resolveOpen: (card, key, position) => {
+                const matched = (key && liveByKey.get(key)) || liveCards[position];
+                return matched ? TaskView._isDetailsOpen(matched) : undefined;
+            }
+        });
+    }
+
+    /** 是否还有非终端 <details> 需要归位（终端卡已在字符串阶段处理完）。 */
+    static _hasNonTerminalDetails(source) {
+        const tags = source.match(DETAILS_OPEN_TAG_RE);
+        if (!tags) return false;
+        // 判定口径与 _isTerminalCardDetails 保持一致：属性缺失但 class 命中时同样是终端卡，
+        // 否则会白跑一次 DOM 解析
+        return tags.some((tag) => !tag.includes('data-terminal-card-key') && !/\bterminal-tool\b/.test(tag));
+    }
+
+    /**
+     * 工具卡片内非终端 <details>（子任务卡、自定义可折叠卡等）的开合态归位。
+     *
+     * 与终端卡片同一类问题：主进程渲染层固定输出 open，前端每次全量重渲染
+     * （新增 part、切模式、终态替换）都会把用户手动收起的卡片重新展开。这里解析
+     * 一次 HTML，按 toolcall 根定位卡片、打上稳定 key 并写回开合态，使 morph /
+     * innerHTML 替换后的节点保持用户选择。
+     *
+     * 调用方是整个「过程块」而不是单个 entry：块内所有卡片共用一次解析，并且只在
+     * 确实存在非终端 <details> 时才解析，避免给常见工具卡片增加无谓开销。
+     */
+    static _applyToolCardDetailsDisclosure(html, disclosureState, messageId) {
+        const source = String(html || '');
+        if (!source.includes('data-toolcall-id') || !TaskView._hasNonTerminalDetails(source)) return source;
+
+        // 用 div 而不是 <template>：容器需要可回读的序列化结果（template.content
+        // 的修改不一定反映到 innerHTML），这里只做字符串级改写，不挂载到文档。
+        const container = document.createElement('div');
+        container.innerHTML = source;
+        container.querySelectorAll('[data-toolcall-id]').forEach((root) => {
+            const toolcallId = root.getAttribute('data-toolcall-id');
+            if (!toolcallId) return;
+            TaskView._syncToolCardDetails(TaskView._collectCardDetails(root), {
+                messageId,
+                toolcallId,
+                resolveOpen: (card, key) => {
+                    const stored = disclosureState?.get(key);
+                    return stored === undefined ? undefined : stored === true;
+                }
+            });
+        });
+        return container.innerHTML;
+    }
+
+    /**
+     * 渲染单个过程 entry，并包一层增量定位容器。
+     *
+     * 容器固定 `display: contents`，不生成盒子，布局与直接平铺 entry 完全一致；
+     * `data-od-entry-key` 让过程块能按 entry 粒度做增量更新（见 _patchKeyedChildren）。
+     *
+     * @param {boolean} hasCompactBoundary 由块级传入：boundary 是消息级状态，
+     *   逐 entry 重复查历史消息会退化成 O(entries × 历史长度)
+     */
+    _renderProcessEntry(entry, messageId, disclosureState, options = {}, hasCompactBoundary = false) {
         const html = this._renderProcessEntryContent(entry, messageId, disclosureState, options);
-        return this._getAssistantCompactBoundary(messageId)
-            ? `<div data-output-part-index="${entry.partIndex}">${html}</div>`
-            : html;
+        const partAttribute = hasCompactBoundary ? ` data-output-part-index="${entry.partIndex}"` : '';
+        return `<div class="od-process-entry" data-od-entry-key="${escapeHtml(entry.key)}"${partAttribute}>${html}</div>`;
+    }
+
+    /**
+     * 渲染一个过程块的全部 entry。
+     *
+     * 返回拼接后的 HTML 与逐 entry 的渲染结果：后者供增量渲染按 entry 定位，
+     * 卡片开合态归位在块级统一做一次（见 _applyToolCardDetailsDisclosure）。
+     */
+    _renderProcessEntries(item, messageId, disclosureState, options = {}) {
+        // 由块外（本帧渲染入口）一次性传入，块内所有 entry 共用同一个判定
+        const hasCompactBoundary = options.compactBoundary === true;
+        const rendered = item.entries.map((entry) => ({
+            key: entry.key,
+            html: this._renderProcessEntry(entry, messageId, disclosureState, options, hasCompactBoundary)
+        }));
+        const rawHtml = rendered.map((entry) => entry.html).join('');
+        const html = TaskView._applyToolCardDetailsDisclosure(rawHtml, disclosureState, messageId);
+        if (html === rawHtml) return { html, entries: rendered };
+        // 单 entry 块（一个工具卡最常见）：整块 HTML 就是该 entry 容器的序列化结果，
+        // 不必再解析一次再切分
+        if (rendered.length === 1) return { html, entries: [{ key: rendered[0].key, html }] };
+        // 归位会重新序列化整块 HTML，逐 entry 的边界随属性改写漂移；重新解析一次
+        // 按容器切分，保证 entries 与最终 HTML 严格同源。
+        const template = document.createElement('template');
+        template.innerHTML = html;
+        // 只认顶层容器：卡片内容里若出现同名 class 的结构，不能让它冒充 entry
+        const containers = [...template.content.children].filter((element) =>
+            element.classList.contains('od-process-entry')
+        );
+        // 顶层必须「只有 entry 容器」：数量对不上说明有文本/其它节点混在里面，
+        // 此时 entries 拼接与最终 HTML 不再等价，退回整块比较（entries 置空）。
+        // 用 childNodes 计数代替逐段拼接比较，避免每帧为校验再拼一遍整块 HTML。
+        if (containers.length !== rendered.length || template.content.childNodes.length !== containers.length) {
+            return { html, entries: null };
+        }
+        return {
+            html,
+            entries: containers.map((container, index) => ({
+                key: rendered[index]?.key ?? container.getAttribute('data-od-entry-key') ?? `entry-${index}`,
+                html: container.outerHTML
+            }))
+        };
     }
 
     _renderProcessEntryContent(entry, messageId, disclosureState, options = {}) {
@@ -1634,7 +1881,24 @@ class TaskView extends HTMLElement {
                 disclosureKey
             );
         }
+        // 终端卡的开合态是纯字符串改写；非终端卡需要 DOM 解析，统一放到过程块级
+        // 做一次（见 _renderProcessEntries）。
         return TaskView._applyTerminalCardDisclosure(entry.part?.rendered, disclosureState, messageId, entry.partIndex);
+    }
+
+    /**
+     * 组装过程块的渲染结果。
+     *
+     * 过程块按「外壳 + entries + 外壳」三段保存：外壳未变就可以只针对 entries
+     * 做 keyed diff，不必整块重建（见 _patchKeyedChildren）。
+     */
+    static _composeProcessItem(headHtml, rendered, tailHtml) {
+        return {
+            html: `${headHtml}${rendered.html}${tailHtml}`,
+            headHtml,
+            entries: rendered.entries,
+            tailHtml
+        };
     }
 
     _renderProcessItem(item, messageId, disclosureState, options = {}) {
@@ -1642,22 +1906,27 @@ class TaskView extends HTMLElement {
         const stored = disclosureState?.get(processKey);
         const expanded =
             options.forceExpanded === true || (stored === undefined ? getDefaultExpanded(guiOutputMode) : stored);
+        // item 锚点直接写进模板，省掉渲染后对整块 HTML 再做一次字符串复制（见 _stampOutputItemKey）
+        const itemKeyAttribute = options.stampItemKey ? ` data-od-item-key="${escapeHtml(item.key)}"` : '';
         // 详细模式下卡片全部铺开展示，摘要行与之重复，不再渲染可折叠头；
         // 简洁模式保留摘要行以承载"一块过程的折叠/展开"入口。
         if (guiOutputMode === 'verbose') {
-            return `
-            <section class="od-process-segment is-expanded" data-output-key="${escapeHtml(item.key)}">
-                <div class="od-process-detail is-open">
-                    ${item.entries
-                        .map((entry) => this._renderProcessEntry(entry, messageId, disclosureState, options))
-                        .join('')}
+            const headHtml = `
+            <section${itemKeyAttribute} class="od-process-segment is-expanded" data-output-key="${escapeHtml(item.key)}">
+                <div class="od-process-detail is-open">`;
+            const tailHtml = `
                 </div>
             </section>`;
+            return TaskView._composeProcessItem(
+                headHtml,
+                this._renderProcessEntries(item, messageId, disclosureState, options),
+                tailHtml
+            );
         }
         const detailId = `od-${this.widget_id}-${processKey}-detail`;
         const summary = TaskView._processSummary(item);
-        return `
-            <section class="od-process-segment${expanded ? ' is-expanded' : ''}" data-output-key="${escapeHtml(item.key)}">
+        const headHtml = `
+            <section${itemKeyAttribute} class="od-process-segment${expanded ? ' is-expanded' : ''}" data-output-key="${escapeHtml(item.key)}">
                 <button type="button" class="od-process-summary" data-process-toggle
                     data-disclosure-key="${escapeHtml(processKey)}" aria-expanded="${expanded}" aria-controls="${escapeHtml(detailId)}">
                     <svg class="lucide lucide-lightbulb od-process-main-icon" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1670,23 +1939,33 @@ class TaskView extends HTMLElement {
                         <span class="od-process-chevron">${CHEVRON_RIGHT_ICON_SVG}</span>
                     </span>
                 </button>
-                <div id="${escapeHtml(detailId)}" class="od-process-detail${expanded ? ' is-open' : ''}">
-                    ${item.entries
-                        .map((entry) => this._renderProcessEntry(entry, messageId, disclosureState, options))
-                        .join('')}
+                <div id="${escapeHtml(detailId)}" class="od-process-detail${expanded ? ' is-open' : ''}">`;
+        const tailHtml = `
                 </div>
             </section>`;
+        return TaskView._composeProcessItem(
+            headHtml,
+            this._renderProcessEntries(item, messageId, disclosureState, options),
+            tailHtml
+        );
     }
 
-    _renderRunningProcessDetails(item, messageId, disclosureState) {
+    _renderRunningProcessDetails(item, messageId, disclosureState, options = {}) {
         const detailId = `od-${messageId}-running-details`;
-        return `
-            <div id="${escapeHtml(detailId)}" class="od-process-detail od-running-process-detail is-open"
-                data-output-key="${escapeHtml(item.key)}">
-                ${item.entries
-                    .map((entry) => this._renderProcessEntry(entry, messageId, disclosureState, { isRunning: true }))
-                    .join('')}
+        const itemKeyAttribute = options.stampItemKey ? ` data-od-item-key="${escapeHtml(item.key)}"` : '';
+        const headHtml = `
+            <div${itemKeyAttribute} id="${escapeHtml(detailId)}" class="od-process-detail od-running-process-detail is-open"
+                data-output-key="${escapeHtml(item.key)}">`;
+        const tailHtml = `
             </div>`;
+        return TaskView._composeProcessItem(
+            headHtml,
+            this._renderProcessEntries(item, messageId, disclosureState, {
+                isRunning: true,
+                compactBoundary: options.compactBoundary === true
+            }),
+            tailHtml
+        );
     }
 
     _renderRunningStatus(item, messageId, options = {}) {
@@ -1803,9 +2082,33 @@ class TaskView extends HTMLElement {
             </${tag}>`;
     }
 
-    _renderAssistantOutputHtml(parts, options = {}) {
+    /**
+     * 给单个输出 item 的首元素打上增量渲染锚点。
+     *
+     * 增量渲染按 item 粒度比较 HTML：只有 key 与 HTML 都相同的 item 才视为未变化，
+     * 锚点用于定位“从哪一个节点开始重建”。
+     *
+     * 过程块不经过这里：它的锚点由 _renderProcessItem / _renderRunningProcessDetails
+     * 直接写进外壳模板，省掉对整块 HTML 的事后字符串复制（过程块通常占消息的大头）。
+     */
+    static _stampOutputItemKey(html, key) {
+        const match = /^(\s*)<([a-zA-Z][\w-]*)/.exec(html);
+        if (!match) return { key, html };
+        const head = `${match[1]}<${match[2]} data-od-item-key="${escapeHtml(key)}"`;
+        return { key, html: head + html.slice(match[0].length) };
+    }
+
+    /**
+     * 构建 assistant 输出：完整 HTML + 按可见 item 的渲染计划。
+     *
+     * plan.items 逐项保存 { key, html, elements }，html 是精确可比的字符串，
+     * 供运行中增量渲染找出公共前缀（见 _tryPatchAssistantOutputTail）。
+     */
+    _buildAssistantOutputRender(parts, options = {}) {
         const normalizedParts = Array.isArray(parts) ? parts : [];
         const messageId = String(options.messageId || 'assistant');
+        // 只有挂载到任务视图的实时消息需要 item 锚点；历史/导出渲染保持原样输出
+        const stampItemKeys = options.stampItemKeys === true;
         const showRunningDetails =
             options.showRunningDetails === true || this._assistantRunningDetails.get(messageId) === true;
         const doneStats = TaskView._collectDoneToolStats(normalizedParts);
@@ -1821,20 +2124,28 @@ class TaskView extends HTMLElement {
         const finalItem = visibleItems.find((item) => item.type === 'final');
         const processItems = visibleItems.filter((item) => item !== finalItem);
         const hasProcessItem = processItems.some((item) => item.type === 'process');
+        // 上下文压缩边界是消息级状态：整帧只查一次，随渲染选项下发，
+        // 避免每个过程块（以及块内每个 entry）重复扫历史消息
+        const hasCompactBoundary = Boolean(this._getAssistantCompactBoundary(messageId));
         const renderItem = (item, showFinalLabel = true, runningProcessDetails = false) => {
             if (item.type === 'process') {
+                const processOptions = {
+                    isRunning: Boolean(options.isRunning),
+                    compactBoundary: hasCompactBoundary,
+                    stampItemKey: stampItemKeys
+                };
                 if (runningProcessDetails) {
-                    return this._renderRunningProcessDetails(item, messageId, options.disclosureState);
+                    return this._renderRunningProcessDetails(item, messageId, options.disclosureState, processOptions);
                 }
-                return this._renderProcessItem(item, messageId, options.disclosureState, {
-                    isRunning: Boolean(options.isRunning)
-                });
+                return this._renderProcessItem(item, messageId, options.disclosureState, processOptions);
             }
             if (item.type === 'status') {
-                return this._renderRunningStatus(item, messageId, {
-                    isRunning: Boolean(options.isRunning),
-                    doneStats
-                });
+                return {
+                    html: this._renderRunningStatus(item, messageId, {
+                        isRunning: Boolean(options.isRunning),
+                        doneStats
+                    })
+                };
             }
             if (item.type === 'final') {
                 const label =
@@ -1846,7 +2157,9 @@ class TaskView extends HTMLElement {
                     : `<div class="od-streaming-text">${renderSafeMarkdown(String(item.part.text || ''))}</div>`;
                 const dividerClass =
                     guiOutputMode === 'verbose' && hasProcessItem ? ' od-final-result-with-divider' : '';
-                return `${label}<div class="od-final-result markdown-body${dividerClass}" data-output-part-index="${item.partIndex}">${content}</div>`;
+                return {
+                    html: `${label}<div class="od-final-result markdown-body${dividerClass}" data-output-part-index="${item.partIndex}">${content}</div>`
+                };
             }
             const className = item.type === 'error' ? 'od-stage-body od-stage-error' : 'od-stage-body';
             const content = item.part.streaming
@@ -1854,11 +2167,17 @@ class TaskView extends HTMLElement {
                       item.part.rendered || renderSafeMarkdown(String(item.part.text || ''))
                   }</div>`
                 : item.part.rendered || '';
-            return `<div class="${className} markdown-body" data-output-part-index="${item.partIndex}">${content}</div>`;
+            return {
+                html: `<div class="${className} markdown-body" data-output-part-index="${item.partIndex}">${content}</div>`
+            };
         };
 
+        // 终态极简布局把整个过程包进「查看过程」，结构与运行中完全不同，不参与增量
+        const completedProcessLayout =
+            guiOutputMode === 'minimal' && !options.isRunning && Boolean(finalItem) && processItems.length > 0;
+        const renderedItems = [];
         let html;
-        if (guiOutputMode === 'minimal' && !options.isRunning && finalItem && processItems.length > 0) {
+        if (completedProcessLayout) {
             const disclosureKey = `${messageId}-completed-process`;
             const expanded = options.disclosureState?.get(disclosureKey) === true;
             const detailId = `od-${this.widget_id}-${disclosureKey}-detail`;
@@ -1875,10 +2194,10 @@ class TaskView extends HTMLElement {
                         <span class="od-completed-process-chevron">${CHEVRON_RIGHT_ICON_SVG}</span>
                     </button>
                     <div id="${escapeHtml(detailId)}" class="od-completed-process-detail${expanded ? ' is-open' : ''}">
-                        ${processItems.map((item) => renderItem(item)).join('')}
+                        ${processItems.map((item) => renderItem(item).html).join('')}
                     </div>
                 </section>
-                ${renderItem(finalItem, false)}`;
+                ${renderItem(finalItem, false).html}`;
         } else {
             html = visibleItems
                 .map((item, index) => {
@@ -1887,16 +2206,348 @@ class TaskView extends HTMLElement {
                         item.type === 'process' &&
                         (item.requiresUserAttention === true ||
                             (showRunningDetails && visibleItems[index - 1]?.type === 'status'));
-                    return renderItem(item, true, runningProcessDetails);
+                    const rendered = renderItem(item, true, runningProcessDetails);
+                    // 过程块的锚点已经写在外壳里，不必再对整块 HTML 做一次字符串复制
+                    const stamped = rendered.entries
+                        ? { key: item.key, html: rendered.html }
+                        : stampItemKeys
+                          ? TaskView._stampOutputItemKey(rendered.html, item.key)
+                          : { key: item.key, html: rendered.html };
+                    // 过程块额外保存「外壳 + entries」：外壳未变时可以只按 entry 做增量
+                    renderedItems.push(
+                        rendered.entries
+                            ? {
+                                  key: stamped.key,
+                                  headHtml: rendered.headHtml,
+                                  entries: rendered.entries,
+                                  tailHtml: rendered.tailHtml
+                              }
+                            : stamped
+                    );
+                    return stamped.html;
                 })
                 .join('');
         }
         const output = `<div class="od-assistant-output-flow" data-output-mode="${guiOutputMode}" data-reason-display="${guiReasonDisplayMode}">${html}</div>`;
-        if (!this._getAssistantCompactBoundary(messageId)) return output;
+        const plan = {
+            items: renderedItems,
+            incremental: stampItemKeys && !completedProcessLayout && !hasCompactBoundary,
+            mode: guiOutputMode,
+            reasonDisplay: guiReasonDisplayMode,
+            showRunningDetails
+        };
+        if (!hasCompactBoundary) return { html: output, ...plan };
         const container = document.createElement('div');
         container.innerHTML = output;
         this._placeAssistantCompactBoundary(messageId, container);
-        return container.innerHTML;
+        return { html: container.innerHTML, ...plan, incremental: false };
+    }
+
+    _renderAssistantOutputHtml(parts, options = {}) {
+        return this._buildAssistantOutputRender(parts, options).html;
+    }
+
+    /**
+     * 记录一条消息的输出渲染计划：item 列表 + 各 item 首元素锚点。
+     * 下一次快照到达时用它与新计划逐 item 比较，只重建尾部。
+     */
+    _recordAssistantOutputPlan(messageId, built, message_content) {
+        if (!messageId || !built?.incremental) {
+            this._assistantOutputPlanByMessage.delete(messageId);
+            return;
+        }
+        const flow = message_content?.firstElementChild;
+        if (!flow || !flow.classList.contains('od-assistant-output-flow')) {
+            this._assistantOutputPlanByMessage.delete(messageId);
+            return;
+        }
+        // 按 data-od-item-key 严格按序取锚点，而不是数元素位置或向后搜索下一个 key：
+        // 计划必须与 DOM 一一对应，任何一项对不上（锚点缺失、顺序错乱、外部插入了
+        // 节点）都直接放弃这份计划，宁可下一次全量渲染，也不能拿着错位的锚点去删 DOM。
+        const nodes = [...flow.children];
+        const anchors = [];
+        let cursor = 0;
+        for (const item of built.items) {
+            const node = nodes[cursor];
+            if (!node || node.getAttribute('data-od-item-key') !== item.key) {
+                this._assistantOutputPlanByMessage.delete(messageId);
+                return;
+            }
+            anchors.push(node);
+            cursor += 1;
+        }
+        // 计划只保留增量比较需要的字段：built.html 是整条消息的输出，各 item 的 HTML
+        // 加起来与它等长，两份都留下会让活跃消息额外常驻一份完整副本。尾部重建用的是
+        // 新 built 的 items，旧 items 只参与比较。只保留最近两条消息的计划，先删后写
+        // 让 Map 的插入顺序充当 LRU。
+        this._assistantOutputPlanByMessage.delete(messageId);
+        this._assistantOutputPlanByMessage.set(messageId, {
+            items: built.items,
+            mode: built.mode,
+            reasonDisplay: built.reasonDisplay,
+            showRunningDetails: built.showRunningDetails,
+            anchors
+        });
+        while (this._assistantOutputPlanByMessage.size > TaskView.OUTPUT_PLAN_CACHE_LIMIT) {
+            const oldest = this._assistantOutputPlanByMessage.keys().next().value;
+            if (oldest === undefined) break;
+            this._assistantOutputPlanByMessage.delete(oldest);
+        }
+    }
+
+    /**
+     * 运行中按 item 的增量渲染。
+     *
+     * 与上一帧逐 item 比较，保留首尾公共段落的现有节点，只重建中间变化的那一段。
+     * 未变化的旧节点因此完全不被访问：既不生成它们的 DOM 副本，也不做整条消息的
+     * innerHTML 解析与 morph 遍历（原先每次 part 切换都要付这笔固定开销）。
+     *
+     * 公共后缀和公共前缀一样重要：极简模式展开执行详情后状态行会排在过程块前面，
+     * 状态行里的「已思考 N 秒」每帧都在变；只比较前缀的话首项一变就整条退化回全量
+     * morph，后面已经定型的正文全部白重建一遍。
+     *
+     * 内容变化但 key 不变的 process 块会先尝试 entry 级增量（见 _tryPatchProcessEntries），
+     * 流式 part 切换时通常只有最后一个 entry 需要重建。
+     */
+    _tryPatchAssistantOutputTail(message_content, built, messageId) {
+        if (!built?.incremental) return false;
+        const previous = this._assistantOutputPlanByMessage.get(messageId);
+        if (!previous || previous.anchors.length !== previous.items.length) return false;
+        if (
+            previous.mode !== built.mode ||
+            previous.reasonDisplay !== built.reasonDisplay ||
+            previous.showRunningDetails !== built.showRunningDetails
+        ) {
+            return false;
+        }
+        const flow = message_content.firstElementChild;
+        if (!flow || !flow.classList.contains('od-assistant-output-flow')) return false;
+        // 焦点/文本选区落在消息内时不做整节点替换：替换会让正在交互的按钮失焦、
+        // 让拖选中断。这种情况退回全量 morph（保留节点身份）。
+        const activeElement = document.activeElement;
+        if (activeElement && activeElement !== message_content && message_content.contains(activeElement)) {
+            return false;
+        }
+        if (TaskView._isSelectionInside(flow)) return false;
+
+        const applied = this._patchKeyedChildren(flow, previous.items, built.items, previous.anchors, {
+            patchInPlace: (node, previousItem, nextItem) => {
+                // 锚点必须还挂在 flow 内：脱钩节点上的就地更新没有任何意义，
+                // 而且会让后面的锚点校验拿着改过的节点去判断
+                if (!node || node.parentElement !== flow) return false;
+                return this._tryPatchProcessEntries(node, previousItem, nextItem);
+            }
+        });
+        if (!applied) return false;
+        this._recordAssistantOutputPlan(messageId, built, message_content);
+        return true;
+    }
+
+    /**
+     * 过程块外壳未变时，按 entry 粒度增量更新其内容。
+     *
+     * 典型场景是流式 part 切换（思考结束 → 工具开始）：过程块里只有最后一个 entry
+     * 新增或定型，前面的 entry 已经不会再变。整块重建会把它们一并解析、重建，
+     * 再跑一遍代码块/mermaid 增强。
+     */
+    _tryPatchProcessEntries(itemNode, previousItem, nextItem) {
+        if (!Array.isArray(previousItem.entries) || !Array.isArray(nextItem.entries)) return false;
+        // 外壳（section 属性、折叠摘要、detail 容器 class）变化会动结构，交给整块重建
+        if (previousItem.headHtml !== nextItem.headHtml || previousItem.tailHtml !== nextItem.tailHtml) return false;
+        // 只认直接子容器：工具输出里若渲染出同 class 的深层结构，不能让 querySelector
+        // 选中它，否则后续的 entry 增删会落到错误的容器上
+        const detail = itemNode.classList.contains('od-process-detail')
+            ? itemNode
+            : [...itemNode.children].find((element) => element.classList.contains('od-process-detail'));
+        if (!detail) return false;
+        const entryNodes = [...detail.children].filter((element) => element.classList.contains('od-process-entry'));
+        if (entryNodes.length !== previousItem.entries.length) return false;
+        return this._patchKeyedChildren(detail, previousItem.entries, nextItem.entries, entryNodes, {
+            keyAttribute: 'data-od-entry-key'
+        });
+    }
+
+    /**
+     * keyed 子节点增量同步：保留首尾公共段落，只重建中间变化的那一段。
+     *
+     * 消息级（flow 的 item）与过程块级（detail 的 entry）共用这套逻辑，区别只在
+     * key 属性名与「内容变化时能否就地更新」的钩子。
+     *
+     * @param {Element} container 容器
+     * @param {{key: string}[]} previousItems 上一帧子项
+     * @param {{key: string}[]} nextItems 本帧子项
+     * @param {Element[]} previousNodes 与 previousItems 一一对应的现有节点
+     * @param {object} [options]
+     * @param {string} [options.keyAttribute] 节点上的 key 属性名
+     * @param {(node: Element, previousItem: object, nextItem: object) => boolean} [options.patchInPlace]
+     *   key 相同但内容变化时就地更新的钩子；返回 true 表示已同步
+     * @returns {boolean} 是否完成同步（false 表示调用方需回退全量渲染）
+     */
+    _patchKeyedChildren(container, previousItems, nextItems, previousNodes, options = {}) {
+        const keyAttribute = options.keyAttribute || 'data-od-item-key';
+        // 计划与节点必须一一对应，否则下面的下标访问会拿到错位/缺失的节点
+        if (!Array.isArray(previousNodes) || previousNodes.length !== previousItems.length) return false;
+        const limit = Math.min(previousItems.length, nextItems.length);
+        let prefix = 0;
+        while (prefix < limit && TaskView._isSameOutputItem(previousItems[prefix], nextItems[prefix])) {
+            prefix += 1;
+        }
+        // key 相同、内容不同：先尝试就地更新（过程块按 entry 增量），成功即视为已同步
+        while (
+            prefix < limit &&
+            previousItems[prefix].key === nextItems[prefix].key &&
+            options.patchInPlace?.(previousNodes[prefix], previousItems[prefix], nextItems[prefix]) === true
+        ) {
+            prefix += 1;
+        }
+        if (prefix === previousItems.length && prefix === nextItems.length) return true;
+
+        // 前缀末尾锚点必须仍挂在容器内：期间 DOM 可能被别的路径整段重建
+        // （history 重建、外部插入等），此时计划已与 DOM 错位，纯追加会把新内容
+        // 接在残留节点后面，宁可退回全量渲染。这一项校验同时覆盖「只追加不删除」。
+        if (prefix > 0) {
+            const prefixAnchor = previousNodes[prefix - 1];
+            if (!prefixAnchor || prefixAnchor.parentElement !== container) return false;
+            if (prefixAnchor.getAttribute(keyAttribute) !== previousItems[prefix - 1].key) return false;
+        }
+
+        // 从尾部找公共段落：变化项落在中间或首位时，后面的定型项保持原节点
+        let suffix = 0;
+        const suffixLimit = limit - prefix;
+        while (
+            suffix < suffixLimit &&
+            TaskView._isSameOutputItem(
+                previousItems[previousItems.length - 1 - suffix],
+                nextItems[nextItems.length - 1 - suffix]
+            )
+        ) {
+            suffix += 1;
+        }
+        // 首尾都没有可复用段落说明整段都变了，交给调用方兜底：这种情况下增量没有
+        // 收益，而全量 morph 能保留节点身份（滚动位置、动画、已展开的卡片状态）
+        if (prefix === 0 && suffix === 0) return false;
+
+        const previousSuffixStart = previousItems.length - suffix;
+        const firstKeptAnchor = suffix > 0 ? previousNodes[previousSuffixStart] : null;
+        // 锚点必须仍挂在容器内且对得上：计划与 DOM 一旦错位就退回全量渲染，
+        // 不能带着错位锚点去删节点
+        for (let index = prefix; index < previousSuffixStart; index += 1) {
+            const anchor = previousNodes[index];
+            if (!anchor || anchor.parentElement !== container) return false;
+            if (anchor.getAttribute(keyAttribute) !== previousItems[index].key) return false;
+        }
+        if (firstKeptAnchor) {
+            if (firstKeptAnchor.parentElement !== container) return false;
+            if (firstKeptAnchor.getAttribute(keyAttribute) !== previousItems[previousSuffixStart].key) return false;
+        }
+
+        // 删除变化区间。item 模板以换行缩进开头，其前导空白文本节点属于该 item，
+        // 一并删除，否则每重建一次就多攒一个纯空白节点，后续全量 morph 的按位置
+        // 对齐会被打乱。
+        const removedNodes = [];
+        for (let index = prefix; index < previousSuffixStart; index += 1) {
+            const anchor = previousNodes[index];
+            const leading = anchor.previousSibling;
+            if (TaskView._isBlankTextNode(leading)) {
+                removedNodes.push(leading);
+                leading.remove();
+            }
+            removedNodes.push(anchor);
+            anchor.remove();
+        }
+        TaskView._releaseOutputNodes(removedNodes);
+
+        const tailHtml = nextItems
+            .slice(prefix, nextItems.length - suffix)
+            .map((item) => TaskView._outputItemHtml(item))
+            .join('');
+        if (tailHtml) {
+            const template = document.createElement('template');
+            template.innerHTML = tailHtml;
+            const inserted = [...template.content.childNodes];
+            // 插入点取公共后缀首项的前导空白之前；没有公共后缀时取容器尾部缩进之前，
+            // 保证尾部空白始终落在最后一个子项之后（否则重建一次就会在末尾多出一段
+            // 缩进，反复增量后与全量渲染的结构产生漂移）
+            let reference = firstKeptAnchor;
+            if (reference) {
+                if (TaskView._isBlankTextNode(reference.previousSibling)) {
+                    reference = reference.previousSibling;
+                }
+            } else if (TaskView._isBlankTextNode(container.lastChild)) {
+                reference = container.lastChild;
+            }
+            for (const node of inserted) container.insertBefore(node, reference);
+            this._enhanceAssistantOutputTail(inserted);
+        }
+        return true;
+    }
+
+    /**
+     * 两个输出项（item / entry）的渲染结果是否完全一致。
+     *
+     * 过程块按「外壳 + entries」存储，逐 entry 递归比较；其余项直接比 HTML。
+     */
+    static _isSameOutputItem(a, b) {
+        if (!a || !b || a.key !== b.key) return false;
+        const aHasEntries = Array.isArray(a.entries);
+        const bHasEntries = Array.isArray(b.entries);
+        if (aHasEntries !== bHasEntries) return false;
+        if (!aHasEntries) return a.html === b.html;
+        if (a.headHtml !== b.headHtml || a.tailHtml !== b.tailHtml) return false;
+        if (a.entries.length !== b.entries.length) return false;
+        for (let index = 0; index < a.entries.length; index += 1) {
+            if (!TaskView._isSameOutputItem(a.entries[index], b.entries[index])) return false;
+        }
+        return true;
+    }
+
+    /** 输出项的完整 HTML：过程块由「外壳 + entries」重新拼出，其余项直接返回。 */
+    static _outputItemHtml(item) {
+        if (!item) return '';
+        if (!Array.isArray(item.entries)) return item.html || '';
+        return `${item.headHtml}${item.entries.map((entry) => entry.html).join('')}${item.tailHtml}`;
+    }
+
+    /** 是否为纯空白文本节点（item 模板的前导缩进）。 */
+    static _isBlankTextNode(node) {
+        return Boolean(node) && node.nodeType === 3 && String(node.textContent || '').trim() === '';
+    }
+
+    /**
+     * 被丢弃输出节点的收尾。
+     *
+     * 脱钩的子树里可能还有 streaming 思考块：它们持有每秒计时器与待刷新的 RAF，不显式
+     * 收尾会让 setInterval 在游离节点上空转；预览器容器注册表也持有强引用，必须解除。
+     * 全量 morph 路径有同样的收尾，这里保持一致。
+     */
+    static _releaseOutputNodes(nodes) {
+        for (const node of nodes) {
+            if (node.nodeType !== 1) continue;
+            untrackPreviewerContainers(node);
+            if (node.matches?.('.reasoning-block-od.reasoning-active')) {
+                TaskView.finalizeReasoningBlock(node);
+            }
+            node.querySelectorAll?.('.reasoning-block-od.reasoning-active').forEach((el) =>
+                TaskView.finalizeReasoningBlock(el)
+            );
+        }
+    }
+
+    /** 只对增量渲染新插入的节点跑增强（代码块/预览卡/mermaid），避免全消息遍历。 */
+    _enhanceAssistantOutputTail(nodes) {
+        for (const node of nodes) {
+            if (node.nodeType !== 1) continue;
+            enhanceCodeBlocks(node);
+            enhanceToolPreviewCards(node);
+            renderMermaidBlocks(node, { defer: true });
+            // 增强器会把传入的容器登记到预览器注册表（主题切换时重渲染用）。这里传的是
+            // 重建后的 item 节点，留着就是死引用；消息容器本身已被登记、能覆盖整棵子树，
+            // 所以立即解除 item 级登记，避免每次重建都往注册表里塞一个失效子树。
+            untrackPreviewerContainers(node);
+            node.querySelectorAll?.('.terminal-tool-scroll').forEach((el) => {
+                el.scrollTop = el.scrollHeight;
+            });
+        }
     }
 
     _rememberAssistantOutput(messageId, parts, options = {}) {
@@ -2759,6 +3410,7 @@ class TaskView extends HTMLElement {
                 this._assistantPartsByMessage.delete(progress.message_id);
                 this._assistantRenderStateByMessage.delete(progress.message_id);
                 this._assistantDisclosureStateByMessage.delete(progress.message_id);
+                this._assistantOutputPlanByMessage.delete(progress.message_id);
             }
             if (TaskView.canShowWaitingAssistantPlaceholder(progress.task_status, this._currentGoal)) {
                 this._showWaitingAssistantPlaceholder();
@@ -2801,20 +3453,31 @@ class TaskView extends HTMLElement {
                 this._lastAssistantCompletedAt = finishedAt;
             }
         }
-        const disclosureState = this._captureProcessDisclosureState(message_content);
+        const disclosureState = this._collectDisclosureState(progress.message_id, message_content);
         message_content
             .querySelectorAll('.reasoning-block-od.reasoning-active')
             .forEach((el) => TaskView.finalizeReasoningBlock(el));
-        message_content.innerHTML = this._renderAssistantOutputHtml(parts, {
+        const built = this._buildAssistantOutputRender(parts, {
             isRunning,
             messageId: progress.message_id,
             disclosureState,
+            stampItemKeys: true,
             turnDurationMs: extractAssistantTurnDurationMs(progress)
         });
+        message_content.innerHTML = built.html;
+        // 运行中记录渲染计划，后续快照可以只重建尾部 item；已定型消息不再增量，
+        // 同时清掉旧计划（计划里带着整条消息的 item HTML，不留给历史消息常驻）。
+        if (isRunning) {
+            this._recordAssistantOutputPlan(progress.message_id, built, message_content);
+        } else {
+            this._assistantOutputPlanByMessage.delete(progress.message_id);
+        }
         this._placeAssistantCompactBoundary(progress.message_id, message_content);
         enhanceCodeBlocks(message_content);
         enhanceToolPreviewCards(message_content);
         renderMermaidBlocks(message_content, { defer: isRunning });
+        // 定型后 DOM 结构不再变化，清掉已不存在的开合态 key
+        if (!isRunning) this._pruneDisclosureState(progress.message_id, message_content);
         this._syncReasoningTimers(message_content);
         this._restoreProcessScrollFollowState(message_content, processScrollFollowState);
 
@@ -2948,6 +3611,9 @@ class TaskView extends HTMLElement {
      */
     static LIVE_OUTPUT_MAX_TEXT_NODES = 64;
 
+    /** 增量渲染计划缓存上限（每条计划保存该消息的 item HTML 副本）。 */
+    static OUTPUT_PLAN_CACHE_LIMIT = 2;
+
     /**
      * 运行中/参数流式阶段 tool_call part 的按卡片增量快路径。按 toolcall 逐个处理：
      *
@@ -2963,8 +3629,9 @@ class TaskView extends HTMLElement {
      * 任一需要刷新的卡片无法定位（DOM 缺失、rendered 缺失、id 缺失），或 pending
      * 终端卡片需要开合态归一时返回 false，由上层全量渲染兜底。
      */
-    static patchToolCallCards(message_content, toolcalls, partRenderedHtml) {
+    static patchToolCallCards(message_content, toolcalls, partRenderedHtml, options = {}) {
         if (!Array.isArray(toolcalls) || toolcalls.length === 0) return false;
+        const messageId = typeof options.messageId === 'string' ? options.messageId : '';
 
         let template = null;
         if (typeof partRenderedHtml === 'string' && partRenderedHtml !== '') {
@@ -3004,7 +3671,11 @@ class TaskView extends HTMLElement {
                 continue;
             }
             if (liveCard.querySelector('.terminal-tool-scroll')) return false;
-            // 非终端卡片：整卡替换；内容未变化时保留原节点，避免无谓重建
+            // 非终端卡片：先把 live 的开合态搬到 fresh 并补齐稳定 key，再比较内容。
+            // 归位必须先于比较——fresh 卡来自主进程原始渲染（固定 open、无 key 属性），
+            // 不归一化的话 outerHTML 永远不等，会退化成每帧整卡替换。
+            TaskView._alignCardDetailsState(liveCard, freshCard, { messageId, toolcallId: tc.id });
+            // 内容未变化时保留原节点，避免无谓重建
             if (liveCard.outerHTML !== freshCard.outerHTML) {
                 cardReplacements.push({ liveCard, freshCard });
             }
@@ -3029,15 +3700,6 @@ class TaskView extends HTMLElement {
             liveScroll.scrollTop = liveScroll.scrollHeight;
         }
         for (const { liveCard, freshCard } of cardReplacements) {
-            // <details> 卡片保留用户开合态：工具渲染默认输出 open，直接替换会把
-            // 用户手动收起的卡片弹回展开
-            if (liveCard.tagName === 'DETAILS' && freshCard.tagName === 'DETAILS') {
-                if (liveCard.hasAttribute('open')) {
-                    freshCard.setAttribute('open', '');
-                } else {
-                    freshCard.removeAttribute('open');
-                }
-            }
             liveCard.replaceWith(freshCard);
             // 与全量渲染保持一致：新卡片补跑代码块/预览增强（两者均幂等）
             enhanceCodeBlocks(freshCard);
@@ -3120,7 +3782,8 @@ class TaskView extends HTMLElement {
             patchedStreamingPart = TaskView.patchToolCallCards(
                 message_content,
                 progress.last_part.toolcalls,
-                progress.last_part.rendered
+                progress.last_part.rendered,
+                { messageId: progress.message_id }
             );
         }
         if (canPatchStreamingPart) {
@@ -3149,38 +3812,47 @@ class TaskView extends HTMLElement {
                 patchedStreamingPart = true;
             }
         }
+        let patchedOutputTail = false;
         if (!patchedStreamingPart) {
-            const disclosureState = this._captureProcessDisclosureState(message_content);
+            const disclosureState = this._collectDisclosureState(progress.message_id, message_content);
             const isTerminal = progress.task_status !== 'running';
-            const outputHtml = this._renderAssistantOutputHtml(parts, {
+            const built = this._buildAssistantOutputRender(parts, {
                 isRunning: !isTerminal,
                 messageId: progress.message_id,
                 disclosureState,
+                stampItemKeys: true,
                 turnDurationMs: extractAssistantTurnDurationMs(progress)
             });
             if (isTerminal) {
                 // Terminal updates may change the output hierarchy (for example, a normal
                 // completion collapses the process timeline). Preview enhancers may also have
-                // inserted nodes that are absent from outputHtml, so index-based morphing is
+                // inserted nodes that are absent from built.html, so index-based morphing is
                 // unsafe here.
+                this._assistantOutputPlanByMessage.delete(progress.message_id);
                 message_content
                     .querySelectorAll('.reasoning-block-od.reasoning-active')
                     .forEach((el) => TaskView.finalizeReasoningBlock(el));
-                message_content.innerHTML = outputHtml;
-            } else if (message_content.innerHTML !== outputHtml) {
-                // 增量 morph 可能替换掉带活跃计时器的思考块节点（完成态 class 与活跃态
-                // 不同导致 morphNode 整体替换）。被替换节点从文档脱钩后，每秒计时器
-                // setInterval 若不显式清理，会在游离节点上空转并在头部显示持续增长的
-                // 已思考耗时。与 disconnectedCallback 的 finalize 语义保持一致：先收尾
-                // 计时再 morph。
-                message_content
-                    .querySelectorAll('.reasoning-block-od.reasoning-active')
-                    .forEach((el) => TaskView.finalizeReasoningBlock(el));
-                TaskView.morphDomChildren(message_content, outputHtml);
+                message_content.innerHTML = built.html;
+            } else if (
+                !(patchedOutputTail = this._tryPatchAssistantOutputTail(message_content, built, progress.message_id))
+            ) {
+                if (message_content.innerHTML !== built.html) {
+                    // 增量 morph 可能替换掉带活跃计时器的思考块节点（完成态 class 与活跃态
+                    // 不同导致 morphNode 整体替换）。被替换节点从文档脱钩后，每秒计时器
+                    // setInterval 若不显式清理，会在游离节点上空转并在头部显示持续增长的
+                    // 已思考耗时。与 disconnectedCallback 的 finalize 语义保持一致：先收尾
+                    // 计时再 morph。
+                    message_content
+                        .querySelectorAll('.reasoning-block-od.reasoning-active')
+                        .forEach((el) => TaskView.finalizeReasoningBlock(el));
+                    TaskView.morphDomChildren(message_content, built.html);
+                }
+                this._recordAssistantOutputPlan(progress.message_id, built, message_content);
             }
         }
-        if (!patchedStreamingPart) {
+        if (!patchedStreamingPart && !patchedOutputTail) {
             // 与既有行为保持一致：终态更新同样执行增强器（代码块复制按钮、mermaid 等）。
+            // 尾部增量路径只增强新插入的节点（见 _enhanceAssistantOutputTail）。
             if (isRunning) {
                 message_content.querySelectorAll('[data-streaming-part-index]').forEach((target) => {
                     const targetPart = parts[Number(target.dataset.streamingPartIndex)];
@@ -3203,6 +3875,8 @@ class TaskView extends HTMLElement {
         this._restoreProcessScrollFollowState(message_content, processScrollFollowState);
 
         this._placeAssistantCompactBoundary(progress.message_id, message_content);
+        // 定型后 DOM 结构不再变化，清掉已不存在的开合态 key
+        if (!isRunning) this._pruneDisclosureState(progress.message_id, message_content);
         const isStreaming = progress.task_status === 'running';
         // 实时输出速度 + 消息级 token 估算（无 usage 时按 chars/4 临时估算「已输出/总计」）
         const speedInfo = this._trackOutputSpeed(progress);
@@ -3732,6 +4406,7 @@ class TaskView extends HTMLElement {
             this._assistantPartsByMessage.clear();
             this._assistantRenderStateByMessage.clear();
             this._assistantDisclosureStateByMessage.clear();
+            this._assistantOutputPlanByMessage.clear();
 
             if (this._toolbar && task_state.task_name) {
                 this._taskName = task_state.task_name;
@@ -5591,20 +6266,19 @@ class TaskView extends HTMLElement {
             const renderState = this._assistantRenderStateByMessage.get(messageId);
             if (!Array.isArray(parts) || !renderState) continue;
 
-            const disclosureState = this._assistantDisclosureStateByMessage.get(messageId) || new Map();
-            for (const [key, expanded] of this._captureProcessDisclosureState(messageContent)) {
-                disclosureState.set(key, expanded);
-            }
-            this._assistantDisclosureStateByMessage.set(messageId, disclosureState);
+            const disclosureState = this._collectDisclosureState(messageId, messageContent);
             const outputHtml = this._renderAssistantOutputHtml(parts, {
                 isRunning: renderState.isRunning,
                 messageId,
                 disclosureState,
+                stampItemKeys: true,
                 turnDurationMs: renderState.turnDurationMs
             });
             if (messageContent.innerHTML !== outputHtml) {
                 TaskView.morphDomChildren(messageContent, outputHtml);
             }
+            // 模式切换整体重排了 item 结构，旧的增量计划不再可用
+            this._assistantOutputPlanByMessage.delete(messageId);
             enhanceCodeBlocks(messageContent);
             enhanceToolPreviewCards(messageContent);
             renderMermaidBlocks(messageContent);
@@ -5648,16 +6322,19 @@ class TaskView extends HTMLElement {
             const expanded = runningToggle.getAttribute('aria-expanded') !== 'true';
             this._assistantRunningDetails.set(messageId, expanded);
             const parts = this._assistantPartsByMessage.get(messageId) || [];
-            const disclosureState = this._captureProcessDisclosureState(messageContent);
+            const disclosureState = this._collectDisclosureState(messageId, messageContent);
             const outputHtml = this._renderAssistantOutputHtml(parts, {
                 isRunning: true,
                 messageId,
                 disclosureState,
-                showRunningDetails: expanded
+                showRunningDetails: expanded,
+                stampItemKeys: true
             });
             if (messageContent.innerHTML !== outputHtml) {
                 TaskView.morphDomChildren(messageContent, outputHtml);
             }
+            // 展开执行详情会换成 od-running-process-detail 结构，旧增量计划失效
+            this._assistantOutputPlanByMessage.delete(messageId);
             enhanceCodeBlocks(messageContent);
             enhanceToolPreviewCards(messageContent);
             renderMermaidBlocks(messageContent, { defer: true });
