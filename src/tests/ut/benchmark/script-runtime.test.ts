@@ -40,6 +40,18 @@ function scriptEnv(directory: string): NodeJS.ProcessEnv {
     return { ...process.env, HOME: home };
 }
 
+/**
+ * 造一个「一直不结束」的脚本，用于超时 / 中止这类要看进程还在跑才成立的用例。
+ *
+ * 不用 `sleep`：受限环境（沙箱、部分容器）不允许 shell 子进程再 exec 外部命令，
+ * bash 会直接以 126 退出，用例就退化成「脚本立刻失败」，超时与中止路径根本没被测到
+ * （实测：直接 spawn('/bin/sleep') 可以，但 `bash -i script.sh` 里是 Permission denied）。
+ * 这里的循环全是 bash 内建（`:`、`(( ))`、`$SECONDS`），任何能起 bash 的环境都能跑。
+ */
+function blockingScript(seconds: number, prefix = ''): string {
+    return `${prefix}end=$((SECONDS + ${seconds}))\nwhile (( SECONDS < end )); do :; done\n`;
+}
+
 beforeEach(() => {
     scanShells.mockReset();
     taskConfig = {};
@@ -200,7 +212,7 @@ describe('runScript integration', () => {
     maybe('脚本超时会被杀掉并返回失败摘要与已捕获输出', async () => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-runtime-'));
         const scriptPath = path.join(dir, 'prepare.sh');
-        fs.writeFileSync(scriptPath, 'sleep 5\n');
+        fs.writeFileSync(scriptPath, blockingScript(5));
         const logPath = path.join(dir, 'run.log');
 
         scanShells.mockReturnValue([{ kind: 'bash', path: shellPath, sandboxed: false }]);
@@ -258,7 +270,7 @@ describe('失败结果携带脚本输出（logError）', () => {
         const scriptPath = path.join(dir, 'prepare.sh');
         // 输出后长睡，让 3s 超时在 echo 之后触发（bash 启动开销由 scriptEnv 隔离掉，
         // 否则 rc 加载 + 并发饥饿会让 echo 还没执行就被杀，日志必空）
-        fs.writeFileSync(scriptPath, 'echo partial-out; sleep 30\n');
+        fs.writeFileSync(scriptPath, blockingScript(30, 'echo partial-out\n'));
         const logPath = path.join(dir, 'run.log');
 
         scanShells.mockReturnValue([{ kind: 'bash', path: shellPath, sandboxed: false }]);
@@ -524,7 +536,7 @@ describe('runScript 句柄中止（停止链路）', () => {
         async () => {
             const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-abort-'));
             const scriptPath = path.join(dir, 'prepare.sh');
-            fs.writeFileSync(scriptPath, 'echo before-abort; sleep 30\n');
+            fs.writeFileSync(scriptPath, blockingScript(30, 'echo before-abort\n'));
             const logPath = path.join(dir, 'run.log');
 
             scanShells.mockReturnValue([{ kind: 'bash', path: bashPath, sandboxed: false }]);
@@ -556,7 +568,7 @@ describe('runScript 句柄中止（停止链路）', () => {
         async () => {
             const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-abort2-'));
             const scriptPath = path.join(dir, 'prepare.sh');
-            fs.writeFileSync(scriptPath, 'sleep 30\n');
+            fs.writeFileSync(scriptPath, blockingScript(30));
             const logPath = path.join(dir, 'run.log');
 
             scanShells.mockReturnValue([{ kind: 'bash', path: bashPath, sandboxed: false }]);

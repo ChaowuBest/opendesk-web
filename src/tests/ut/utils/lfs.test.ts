@@ -17,7 +17,7 @@ const {
     takeLfsPointer,
     resolveResponseLfs,
     LfsResolveError
-} = await import('../../../common/git-lfs.js');
+} = await import('../../../utils/git-lfs.js');
 
 const POINTER = [
     'version https://git-lfs.github.com/spec/v1',
@@ -224,6 +224,20 @@ describe('normalizeGitCodeRawUrl', () => {
     test('raw.gitcode.com 主干直链等价换到 api/v5 端点', () => {
         expect(normalizeGitCodeRawUrl('https://raw.gitcode.com/org/repo/raw/main/a.zip')).toBe(
             'https://gitcode.com/api/v5/repos/org/repo/raw/a.zip?ref=main'
+        );
+    });
+
+    test('主站的 /raw/ 直链同样是网页，一并换到 api/v5 端点', () => {
+        // 实测 https://gitcode.com/{o}/{r}/raw/main/x.zip 回的是 6 KB 的 SPA 兜底页，
+        // 当成归档包下载只会得到「不是有效的插件包」
+        expect(normalizeGitCodeRawUrl('https://gitcode.com/org/repo/raw/main/zips/a.zip')).toBe(
+            'https://gitcode.com/api/v5/repos/org/repo/raw/zips/a.zip?ref=main'
+        );
+    });
+
+    test('blob 网页形态先换锚点再换端点，不会停在网页上', () => {
+        expect(normalizeGitDownloadUrl('https://gitcode.com/org/repo/blob/main/zips/a.zip')).toBe(
+            'https://gitcode.com/api/v5/repos/org/repo/raw/zips/a.zip?ref=main'
         );
     });
 

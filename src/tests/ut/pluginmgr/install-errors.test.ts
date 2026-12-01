@@ -87,6 +87,15 @@ describe('plugin installation error messages', () => {
         );
     });
 
+    test('限流与内容不一致的文案已注册（两档限流不能共用一句「稍后重试」）', () => {
+        setRuntimeLocale('zh-CN');
+
+        // 命中分钟级配额时等一下就能好，命中小时级配额时只能等或离线安装：用户该怎么做得分开说
+        expect(formatPluginInstallError({ errorCode: 'rate_limited' })).toContain('请求过于频繁');
+        expect(formatPluginInstallError({ errorCode: 'rate_limited_heavy' })).toContain('额度已用尽');
+        expect(formatPluginInstallError({ errorCode: 'integrity_mismatch' })).toContain('与市场声明的内容不一致');
+    });
+
     test('平台不匹配时文案带插件 id 与平台列表', () => {
         setRuntimeLocale('zh-CN');
 

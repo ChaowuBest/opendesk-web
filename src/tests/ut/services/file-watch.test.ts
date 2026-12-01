@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from '@jest/globals';
+import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import { mkdtemp, writeFile, appendFile, rename, unlink, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -6,6 +6,18 @@ import { FileWatchService, type FileChangeEvent } from '../../../main/services/f
 
 const services: FileWatchService[] = [];
 const directories: string[] = [];
+
+/**
+ * 这些用例等的是真实 FSEvents / inotify 回调。
+ *
+ * 单跑稳定在毫秒级，但全量并发（数百个 suite 抢 CPU 与文件系统）时事件回调会被拖到秒级，
+ * Jest 默认 5s 预算会先把整条用例判成超时；而且它和下面的等待看门狗同时到点，报出来的是
+ * 模糊的「Exceeded timeout」，看不出到底卡在哪一步。把两层预算分开：用例 20s，单次等待 15s，
+ * 这样真挂死仍会被拦下，抖动则落在预算内。
+ */
+jest.setTimeout(20_000);
+const CHANGE_WAIT_TIMEOUT_MS = 15_000;
+
 afterEach(async () => {
     for (const service of services.splice(0)) service.dispose();
     await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
@@ -33,7 +45,7 @@ function collector() {
         },
         next() {
             return new Promise<FileChangeEvent>((done, reject) => {
-                const timer = setTimeout(() => reject(new Error('No file change callback')), 5000);
+                const timer = setTimeout(() => reject(new Error('No file change callback')), CHANGE_WAIT_TIMEOUT_MS);
                 resolve = (event) => {
                     clearTimeout(timer);
                     done(event);

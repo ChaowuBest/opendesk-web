@@ -73,11 +73,11 @@ describe('parsePluginCatalogDocument', () => {
     });
 
     test('treats the empty official catalog placeholder as "no plugin, no categories"', () => {
-        // 官方市场尚未上架插件时的占位内容（../OpenDesk-Pages 里的 plugins.json）：
+        // 官方市场尚未上架插件时的占位内容（official-plugin-registry 仓库的 category.json）：
         // 必须解析成空清单而不是报错，界面上退化成「这个插件市场还没有上架插件」
         const parsed = parsePluginCatalogDocument(
             { categories: [], plugins: [] },
-            'https://opendesk.matrix.openharmony.cn/static/categories/plugins.json'
+            'https://raw.gitcode.com/OpenDesk-Community/official-plugin-registry/raw/main/category.json'
         );
 
         expect(parsed.entries).toEqual([]);
@@ -403,5 +403,88 @@ describe('作者信息', () => {
 
         expect(filterCatalogByQuery(entries, '张三').map((item) => item.id)).toEqual(['authored-plugin']);
         expect(filterCatalogByQuery(entries, '开源基金会').map((item) => item.id)).toEqual(['authored-plugin']);
+    });
+});
+
+/**
+ * 归档包完整性字段：既是校验依据，也是 Git LFS 的 oid。
+ *
+ * 声明后安装可以直接走 LFS batch 端点换 CDN 直链，绕开对匿名访问限流 50 次/分钟的
+ * api/v5 raw 端点；因此写坏字段必须让条目不成立，而不是静默降级成慢路径。
+ */
+describe('归档包完整性字段（sha256 / size）', () => {
+    const catalogUrl = 'https://example.com/plugins.json';
+    const digest = '0123456789abcdef'.repeat(4);
+
+    function parseOne(overrides: Record<string, unknown>) {
+        return parsePluginCatalogDocument(document([entry(overrides)]), catalogUrl).entries[0];
+    }
+
+    test('合法摘要被归一成小写，大小接受数字与数字字符串', () => {
+        const upper = parseOne({ sha256: digest.toUpperCase(), size: 1024 });
+        expect(upper.sha256).toBe(digest);
+        expect(upper.size).toBe(1024);
+
+        expect(parseOne({ sha256: digest, size: '4096' }).size).toBe(4096);
+    });
+
+    test('未声明时两个字段都不存在，老清单照常可用', () => {
+        const parsed = parseOne({});
+        expect(parsed.sha256).toBeUndefined();
+        expect(parsed.size).toBeUndefined();
+    });
+
+    test('null 按未声明处理：生成清单的脚本常把没填的字段留成 null', () => {
+        const parsed = parseOne({ sha256: null, size: null });
+        expect(parsed.sha256).toBeUndefined();
+        expect(parsed.size).toBeUndefined();
+
+        // 只留了 size（ 摘要）：仍按「成对声明」处理，不假装这条能按内容校验
+        expect(() => parseOne({ sha256: null, size: 1024 })).toThrow(/必须同时声明/);
+    });
+
+    test('摘要不是 64 位十六进制时整条拒绝', () => {
+        expect(() => parseOne({ sha256: 'abc', size: 1024 })).toThrow(/sha256/);
+        expect(() => parseOne({ sha256: `${'z'.repeat(64)}`, size: 1024 })).toThrow(/sha256/);
+    });
+
+    test('sha256 与 size 必须成对声明', () => {
+        expect(() => parseOne({ sha256: digest })).toThrow(/必须同时声明/);
+        expect(() => parseOne({ size: 1024 })).toThrow(/必须同时声明/);
+    });
+
+    test('size 必须是正整数', () => {
+        expect(() => parseOne({ sha256: digest, size: 0 })).toThrow(/size/);
+        expect(() => parseOne({ sha256: digest, size: -1 })).toThrow(/size/);
+        expect(() => parseOne({ sha256: digest, size: 1.5 })).toThrow(/size/);
+        expect(() => parseOne({ sha256: digest, size: 'big' })).toThrow(/size/);
+    });
+
+    test('sha256 写成非字符串时报摘要非法，而不是误导成「必须同时声明」', () => {
+        expect(() => parseOne({ sha256: 42, size: 1024 })).toThrow(/sha256/);
+    });
+
+    test('线上清单（lenient）里写坏的一对校验值只被忽略，条目仍留在市场里', () => {
+        // 这对字段只影响下载方式与内容校验，写坏不该让插件从市场里消失——那样更难归因
+        const parsed = parsePluginCatalogDocument(
+            document([entry({ sha256: 'not-a-digest', size: 1024 })]),
+            'https://example.com/plugins.json',
+            { lenient: true }
+        );
+
+        expect(parsed.entries).toHaveLength(1);
+        expect(parsed.entries[0].sha256).toBeUndefined();
+        expect(parsed.entries[0].size).toBeUndefined();
+    });
+
+    test('只写一半的完整性字段在 lenient 下同样只被忽略', () => {
+        const parsed = parsePluginCatalogDocument(
+            document([entry({ sha256: digest })]),
+            'https://example.com/plugins.json',
+            { lenient: true }
+        );
+
+        expect(parsed.entries).toHaveLength(1);
+        expect(parsed.entries[0].sha256).toBeUndefined();
     });
 });

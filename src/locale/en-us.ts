@@ -336,6 +336,12 @@ export const enUs: Record<string, string> = {
     'plugin.install.failDetail': 'Plugin installation failed: ${error}',
     'plugin.install.error.sourceUnavailable':
         'Could not retrieve the plugin package. Check the package name, path, or URL and try again.',
+    'plugin.install.error.rateLimited':
+        'The plugin marketplace is receiving too many requests right now (platform rate limit). Please wait a moment and retry.',
+    'plugin.install.error.rateLimitedHeavy':
+        'The marketplace platform has exhausted its access quota, so installs may keep failing for a while. Retry later, or download the plugin package and install it offline.',
+    'plugin.install.error.integrityMismatch':
+        'The downloaded plugin package does not match the content declared by the marketplace (digest or size mismatch). Please retry; contact the marketplace maintainer if it keeps failing.',
     'plugin.install.error.npmUnavailable':
         'Node.js and npm were not found. npm package and URL plugins cannot be installed.',
     'plugin.install.error.invalidPackage': 'The selected source is not a valid installable package.',

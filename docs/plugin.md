@@ -721,7 +721,7 @@ warning 并忽略它们，开关仍由用户控制。字段类型必须是布尔
 
 ### 与市场条目的一致性
 
-插件市场条目（`plugins.json`）里的 `displayName` / `description` / `version` / `apiVersion` /
+插件市场条目（清单里的 `entries` / `plugins`）里的 `displayName` / `description` / `version` / `apiVersion` /
 `platforms` / `category` / `author` / `homepage` / `minOpenDeskVersion` / `maxOpenDeskVersion` 与插件清单
 同义。安装时主进程会拿包内清单与市场条目逐项核对，**两边都声明了**的
 `version` / `minOpenDeskVersion` / `maxOpenDeskVersion` / `homepage` / `author` 必须一致
@@ -732,6 +732,8 @@ warning 并忽略它们，开关仍由用户控制。字段类型必须是布尔
 不动；界面用模态弹窗告诉用户「插件信息与实际数据不匹配」并列出差异字段。`id` 不一致同样报错。
 
 `displayName` / `description` 允许市场只提供部分语言，`category` 允许市场自行归类，因此不参与比较。
+`sha256` / `size` 只属于市场条目（用于校验下载到的归档包内容并按 LFS 直取），包内清单里没有这两个字段，
+也不参与核对。
 
 ### Skill 路径
 
@@ -820,30 +822,35 @@ opendesk-plugin-sdk validate ./opendesk-plugin-review-helper
   也不在插件中心里占 Tab。
 - 环境变量 `OPENDESK_PLUGIN_CATEGORY` 可以把官方市场指向本地文件或自建 registry，便于调试。
 
-清单格式（`plugins.json`）：
+清单就是一份 JSON，文件名没有约定（官方仓库用的是 `category.json`）。条目数组既可以放在
+`plugins`，也可以放在 `entries`，顶层本身就是数组时同样接受。
 
 ```json
 {
-    "categories": ["办公文档"],
-    "plugins": [
+    "categories": ["生态接入", "开发工具", "办公文档"],
+    "entries": [
         {
-            "id": "opendesk-wps-slides",
-            "displayName": { "zh-CN": "OpenDesk WPS Slides", "en-US": "OpenDesk WPS Slides" },
+            "id": "demo-plugin",
+            "displayName": { "zh": "示例插件", "en": "Demo plugin" },
             "description": {
-                "zh-CN": "在 WPS 演示里用自然语言生成幻灯片。",
-                "en-US": "Generate WPS slides in natural language."
+                "zh": "演示插件市场条目的全部字段。",
+                "en": "Shows every field of a marketplace entry."
             },
-            "version": "1.0.1",
+            "version": "1.0.0",
             "apiVersion": 1,
-            "platforms": ["win32", "openharmony"],
-            "category": ["办公文档"],
-            "author": { "name": "OpenDesk 团队", "institution": "开放原子开源基金会" },
-            "homepage": "https://example.com/plugin",
-            "downloadUrl": "https://example.com/static/plugins/opendesk-wps-slides-1.0.1.zip"
+            "platforms": ["win32", "darwin", "linux"],
+            "category": ["开发工具"],
+            "author": { "name": "示例作者" },
+            "homepage": "https://example.com/demo-plugin",
+            "downloadUrl": "plugins/demo-plugin-1.0.0.zip",
+            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "size": 4194304
         }
     ]
 }
 ```
+
+上面的 `sha256` / `size` 是占位值（真实取值请从归档包的 Git LFS pointer 里取 `oid` / `size`）。
 
 - `categories` 可选：声明该市场支持哪些分类（界面上的「全部插件 / 分类A / 分类B」就来自它），
   省略表示这个市场不支持按分类显示。分类名是自由文本，需要与插件的 `category` 取值一致。
@@ -865,9 +872,27 @@ opendesk-plugin-sdk validate ./opendesk-plugin-review-helper
 - 市场卡片的底部胶囊：**已安装** / **可更新**（清单版本高于已装版本时，按钮从「重新安装」变成「更新」，
   详情里同时给出本地版本）/ **与内置插件冲突**、**需要 OpenDesk ≥ x.y.z**（这两种情况按钮禁用、文案变
   「无法安装」）；未安装且可安装时不显示胶囊。
-- `plugins[].id` 必须等于插件包内清单的 `id`，不一致时安装会报错（卡片上的「已安装」会对不上）。
+- `entries[].id`（或 `plugins[].id`）必须等于插件包内清单的 `id`，不一致时安装会报错（卡片上的「已安装」会对不上）。
 - `downloadUrl` 必须是 `.zip` / `.tgz` / `.tar.gz` 归档包：安装流程是下载 → 解包 → 校验 → 注册；
   https 清单只接受 https 下载地址，只有非 https 清单（内网市场、本地调试）才放行明文 http。
+  GitCode 上要写 `raw.gitcode.com/{owner}/{repo}/raw/{branch}/{path}` 或
+  `gitcode.com/api/v5/repos/{owner}/{repo}/raw/{path}?ref={branch}`；主站
+  `gitcode.com/{owner}/{repo}/raw/{branch}/{path}` 与 `blob` 网页地址客户端会自动归一，
+  但手写清单时别指望它们能直接下载（那几个地址回的是网页）。
+- `sha256` / `size` 可选但**强烈建议声明**：归档包内容的 SHA-256（64 位十六进制，Git LFS 的 `oid`
+  就是内容 SHA-256）与字节数，两者必须成对出现，缺一个会让这条条目不成立（线上清单的
+  `lenient` 模式下降到「忽略这对值并记警告」，不让插件从市场里消失；用户添加仓库时的严格校验
+  仍然直接报错）。声明后安装会先向仓库的 LFS batch 端点用这对值换 CDN 直链直接下载，
+  完成后按它校验内容——**整个过程不经过**对匿名访问限流（50 次/分钟、10 万次/小时，且所有匿名
+  调用者共享）的 GitCode `api/v5` raw 端点；未声明时回落到常规的「raw 直链 → pointer 解引用」
+  流程，LFS 托管的包会多一次 `api/v5` 请求。
+  这两个字段**不是 LFS 专用**：放在 S3 / nginx / Release 资产上的归档包一样会按它校验内容，
+  只是拿不到 batch 端点，走的是「直接下载 + 校验」。反过来，非 LFS 的 git 托管地址（zip 直接
+  提交在仓库里）会多一次 batch 探测请求再回落，代价是一次请求。
+  校验同时比对摘要与字节数，不一致时安装失败（`integrity_mismatch`），磁盘上不会留下这一版；
+  归档包是本地文件（本地调试清单里的相对地址）时同样按声明校验。
+  **换包必须同时改 `sha256` / `size`**：安装器信任清单里的这对值，只换归档包不改摘要时，
+  快路径会按旧摘要取回旧内容（版本号没变时连上架信息核对也看不出来）。
 - `downloadUrl` 也可以写成**相对清单的地址**（如 `plugins/demo.zip`、`./plugins/demo.tgz`、
   `/static/plugins/demo.zip`）：清单是 http(s) 地址时按 URL 规则相对解析（换域名/换分支不用改清单），
   清单是本地调试文件时解析成同级目录下的绝对路径。归档包与清单放在同一个仓库里时最省事。
@@ -876,11 +901,46 @@ opendesk-plugin-sdk validate ./opendesk-plugin-review-helper
 - 清单顶层**不写** `schemaVersion`：它没有任何版本协商作用，客户端也不读。
 
 从市场安装时：下载走平台 `fetch`（继承代理设置），进度通过 `marketInstallProgress` 事件回传给
-卡片上的进度条；与内置插件同 ID 会在**下载前**就被拒绝（`builtin_conflict`，内置优先，既不白下载，
+卡片上的进度条；清单声明了 `sha256` / `size` 时优先走 LFS batch 直取 CDN，否则回落到
+「raw 直链 → pointer 解引用」流程。限流处理两条路径一致：batch 端点、CDN 直链、raw 首跳、
+pointer 解引用后的重下载，任何一跳遇到限流都会先退避重试（约 2s / 5s，自定的间隔带 ±20% 抖动，
+免得同一刻撞上限流的客户端同步重试；服务端给了 `Retry-After` 就按它来，超过 10 秒则不等），
+仍失败时按命中的配额档位分别报「请求过于频繁」与「额度已用尽，可改用本地包离线安装」；
+命中的是**小时级**配额时不做退避，因为几秒内不会恢复。
+限流的判别不只看 429：GitHub 的匿名配额耗尽走 `403` + `x-ratelimit-remaining: 0`，一部分 CDN
+用 `503` + `Retry-After`，两者都按限流处理，免得报成「地址写错了」。要等多久优先取
+`Retry-After`（秒数或 HTTP-date），其次取 `x-ratelimit-reset`（额度按小时重置时同样直接上报重档）。
+batch 端点自身的失败分两类：**限流不回落**（回落只会打同一个仓库的受限通道，把配额打得更空，
+直接上报给用户），**非限流失败回落**（CDN 签名过期、自建 LFS 给了坏 href 时走常规流程再试一次，
+不把一次 CDN 抖动变成装不上）。
+清单拉取（市场首屏）同样带这一套退避，只是失败时更愿意回退到 5 分钟缓存。
+与内置插件同 ID 会在**下载前**就被拒绝（`builtin_conflict`，内置优先，既不白下载，
 也不会为此先把运行中的内置插件停掉再装回去）；覆盖安装会先释放旧实例。
 
-官方市场清单托管在 `../OpenDesk-Pages` 仓库的 `public/static/categories/plugins.json`，插件包放在
-`public/static/plugins/` 下随站点发布，改完部署即可，客户端不需要发版。
+官方市场清单托管在 `gitcode.com/OpenDesk-Community/official-plugin-registry` 仓库的 `category.json`，
+插件归档包与图标放在同仓库的 `plugins/` 下；客户端按 raw 直链
+（`raw.gitcode.com/OpenDesk-Community/official-plugin-registry/raw/main/category.json`）拉取清单，
+改完推送即可，客户端不需要发版。
+
+该仓库的 `.gitattributes` 把 `*.zip` 交给 Git LFS 托管，所以每个条目都要声明 `sha256` / `size`：
+否则安装会回落到来取 LFS pointer 的 `api/v5` raw 端点，而那条通道的匿名配额是所有调用者共享的
+（50 次/分钟、10 万次/小时，触发后整段 429 且不带 `Retry-After`，换 IP 无效）。插件开发规范与
+提交流程见该仓库的 README。
+
+### 换一个 git 托管站点
+
+`sha256` / `size` 与 batch 端点的推导都只依赖 Git LFS 的公开约定（远端地址 +
+`/info/lfs/objects/batch`），因此换托管站点不需要改客户端代码：
+
+- **可用**：GitHub、GitLab、GitCode 的**公开仓库**，匿名 batch 都能换回可匿名下载的直链
+  （实测：GitHub 给 S3 签名地址，GitCode 给带 `auth_key` 的 CDN 地址，两者都不需要额外请求头），
+  Gitea / Forgejo 按同一约定应当可用，但尚未实测。
+- **退化为慢路径**：需要鉴权的托管（私有库、Bitbucket、Gitee 等）匿名 batch 会 401，
+  以及 GitLab 子组、GitHub Enterprise 带路径前缀、Gitea 挂子路径这类
+  `/{owner}/{repo}` 前面还有段的地址——客户端按前两段定位仓库，推不出正确的 batch 端点。
+  这两种情况都只是走不回快路径，安装本身照常（只要 raw 通道能给出内容）。
+- **完全无关**：清单与归档包不在 git 托管上（S3、对象存储、Release 资产）时不会尝试 batch，
+  但仍然按声明的 `sha256` / `size` 校验内容。
 
 ### registry 扩展点
 
@@ -889,7 +949,7 @@ opendesk-plugin-sdk validate ./opendesk-plugin-review-helper
 `{ startAt?, limit?, categories? }`：`startAt` / `limit` 与 benchmark 的
 `getCatalog(startAt, limit)` 同义（`startAt` 默认 0、省略 `limit` 表示取到末尾、`0` 表示不取，
 切片由 registry 完成），分类过滤先于分页。内置实现 `PlainPluginRegistry` 只负责
-「一份 HTTP 上的 `plugins.json`」：内存 + 文件缓存、并发去重、断网回退上次成功清单、单条容错；
+「一份 HTTP 上的 JSON 清单」：内存 + 文件缓存、并发去重、断网回退上次成功清单、单条容错；
 界面上目前一次取全量（与 benchmark 一致），大型市场接入后可以直接按页取而不改契约。
 
 未来出现别的市场协议时（分页 RPC、需要认证的私有市场、增量索引……），**不需要改

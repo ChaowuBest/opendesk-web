@@ -325,6 +325,11 @@ export const zhCn: Record<string, string> = {
     'plugin.install.fail': '安装失败',
     'plugin.install.failDetail': '插件安装失败：${error}',
     'plugin.install.error.sourceUnavailable': '无法获取插件包，请检查包名、路径或 URL 后重试。',
+    'plugin.install.error.rateLimited': '插件市场当前请求过于频繁（平台限流），请稍等片刻后重试。',
+    'plugin.install.error.rateLimitedHeavy':
+        '插件市场平台侧的访问额度已用尽，短时间内可能持续失败。请稍后重试，或把插件包下载到本地后离线安装。',
+    'plugin.install.error.integrityMismatch':
+        '下载到的插件包与市场声明的内容不一致（摘要或字节数不符），请重试；反复失败请联系市场维护者。',
     'plugin.install.error.npmUnavailable': '未找到可用的 Node.js 和 npm，无法安装 npm 包或 URL 插件。',
     'plugin.install.error.invalidPackage': '所选内容不是有效的可安装软件包。',
     'plugin.install.error.notOpenDeskPlugin': '所选软件包不是有效的 OpenDesk 插件，未找到 OpenDesk 插件声明。',

@@ -773,6 +773,10 @@ export class PluginMgrApplication extends BaseApplication {
             const result = await applyPluginInstall(entry.id, () =>
                 installPlugin(entry.downloadUrl, {
                     onDownloadProgress: notifyProgress,
+                    // 清单声明了内容 SHA-256 时走 LFS batch 直取（官方仓库的归档包都在 LFS 上），
+                    // 绕开对匿名访问限流 50 次/分钟的 api/v5 raw 端点
+                    archiveIntegrity:
+                        entry.sha256 && entry.size ? { sha256: entry.sha256, size: entry.size } : undefined,
                     verifyStaged: ({ id: stagedId, directory }) => {
                         const message = this.describeCatalogEntryMismatch(entry, stagedId, directory);
                         if (!message) return;
