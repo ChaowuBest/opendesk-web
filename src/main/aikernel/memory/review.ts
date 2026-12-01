@@ -208,6 +208,9 @@ export async function startMemoryReviewTask(
     reviewTask.rename(MEMORY_REVIEW_TASK_NAME);
     reviewTask.allowedTools = [...MEMORY_REVIEW_ALLOWED_TOOLS];
     reviewTask.disabledTools = [];
+    // turn 启动时 buildToolsetsForTask 会重建并按名覆盖工具集，
+    // 必须通过任务标记让重建路径也注入维护版记忆工具集（含 updateMemory）
+    reviewTask.memoryMaintenance = true;
     setExpectedUserPortraitContentForTask(reviewTask, currentPortrait);
     await reviewTask.attachToolset(createMemoryToolset({ maintenance: true }));
     reviewTask.agentId = undefined;
