@@ -39,6 +39,7 @@ export function withMemoryStateWriter(storage) {
     if (!(storage instanceof FSStorage)) {
         const retrieval = (storage.retrieval ??= {});
         retrieval.prepare ??= async () => {};
+        retrieval.prepareSearchQuery ??= async (query) => query;
         retrieval.getRuntimeState ??= () =>
             runtimeState({
                 readState: () => storage.scannerState,

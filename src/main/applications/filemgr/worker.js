@@ -1814,7 +1814,8 @@ class FileManagerWorker extends BaseWorker {
             return [{ code, data }];
         }
         const entries = this._getVisibleConfigEntries();
-        const recoveryAlert = this.storage?.fullTextRecoveryAlert ?? this.storage?.retrieval?.getRuntimeState?.().recoveryAlert;
+        const recoveryAlert =
+            this.storage?.fullTextRecoveryAlert ?? this.storage?.retrieval?.getRuntimeState?.().recoveryAlert;
         if (recoveryAlert) return [recoveryAlert];
         if (status === 'idle') {
             return entries.length === 0 ? [{ code: 'no_roots' }] : [];
@@ -2516,7 +2517,7 @@ class FileManagerWorker extends BaseWorker {
         try {
             const owner = context.semanticOwner ?? this.storage;
             if (!owner || owner.isDeferred()) return { route: 'name_semantic', success: false, results: [] };
-            const result = await owner.retrieval.searchNames(context.query, {
+            const result = await owner.retrieval.searchNames(context.semanticQuery, {
                 topK: Math.min(context.topK * 2, 200),
                 scope: context.scope
             });
@@ -2531,7 +2532,7 @@ class FileManagerWorker extends BaseWorker {
         try {
             const owner = context.semanticOwner ?? this.storage;
             if (!owner || owner.isDeferred()) return { route: 'content_semantic', success: false, results: [] };
-            const result = await owner.retrieval.searchContent(context.query, {
+            const result = await owner.retrieval.searchContent(context.semanticQuery, {
                 topK: Math.min(context.topK * 3, 5000),
                 scope: context.scope
             });
@@ -2727,6 +2728,10 @@ class FileManagerWorker extends BaseWorker {
         let code;
         if (context.routes.needsSemantic) {
             if (this.storage?.mode === 'full') {
+                context.semanticQuery = await context.semanticOwner.retrieval.prepareSearchQuery(
+                    context.query,
+                    context.semanticContext
+                );
                 if (context.routes.nameSemantic) outcomes.push(await this._runNameSemanticRoute(context));
                 if (context.routes.contentSemantic) outcomes.push(await this._runContentSemanticRoute(context));
             } else {

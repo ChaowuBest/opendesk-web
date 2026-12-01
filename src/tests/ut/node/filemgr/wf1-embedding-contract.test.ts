@@ -76,6 +76,57 @@ function row(file: string, generation = 0, embedded = 1, roots = [path.dirname(f
     };
 }
 
+test('file search embeds once per request for both semantic indexes and shares embedding failures', async (t) => {
+    const fss = await owner(t, true);
+    const root = fss._appDataDirectory.replace(/\\/g, '/');
+    const budget = root + '/budget.md';
+    const travel = root + '/travel.md';
+    for (const { file, text, vector } of [
+        { file: budget, text: 'Annual budget', vector: [1, 0] },
+        { file: travel, text: 'Train fares', vector: [0, 1] }
+    ]) {
+        fs.writeFileSync(file, text);
+        await fss.storage.upsert([
+            {
+                ...row(file, fss.scannerState.embedding_generation),
+                indexer_columns: {
+                    VectorIndexer: [{ column: 'filename', content: vector }],
+                    ChunkIndexer: [{ column: 'chunk_text', id: '1', text, content: vector }]
+                }
+            }
+        ]);
+    }
+    const worker = new FileManagerWorker('filemgr', root);
+    worker.config = { entries: [{ root, include_patterns: ['**/*'], exclude_patterns: [] }] };
+    worker.storage = fss;
+    const embed = t.mock.method(LLM, 'embed', async (query: string) => (query === 'fares' ? [0, 1] : [1, 0]));
+    // Keep the closest hit from each index so the other route cannot mask a stale vector.
+    t.mock.method(LLM, 'rerank', async (_query: string, hits: unknown[]) => hits.slice(0, 1));
+    const search = (query: string, routes: string[]) => worker.searchIndexedFiles(query, { routes });
+
+    const fast = await search('budget', ['keyword', 'bm25']);
+    assert.equal(fast.results[0].path, budget);
+    assert.equal(embed.mock.callCount(), 0);
+
+    const semantic = ['name_semantic', 'content_semantic'];
+    const homepage = await search('fares', semantic);
+    assert.equal(homepage.results[0].path, travel);
+    assert.deepEqual(homepage.results[0].matchTypes, semantic);
+    assert.equal(embed.mock.callCount(), 1);
+    const agent = await search('budget', ['keyword', ...semantic]);
+    assert.equal(agent.results[0].path, budget);
+    assert.deepEqual(agent.results[0].matchTypes, ['keyword', ...semantic]);
+    assert.equal(embed.mock.callCount(), 2);
+
+    embed.mock.mockImplementation(async () => {
+        throw new Error('embedding unavailable');
+    });
+    const partial = await search('budget', ['keyword', ...semantic]);
+    assert.equal(partial.code, 'SEMANTIC_PARTIAL');
+    assert.deepEqual(partial.results[0].matchTypes, ['keyword']);
+    assert.equal(embed.mock.callCount(), 3);
+});
+
 test('unscoped name search preserves vector order and scores after base filtering', async (t) => {
     const fss = await owner(t, true);
     const storage = fss.storage;

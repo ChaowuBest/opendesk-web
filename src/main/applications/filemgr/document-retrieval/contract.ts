@@ -130,6 +130,8 @@ export interface SemanticSearchContext {
     vectorBackend: string | null;
     chunkBackend: string | null;
 }
+export type PreparedSearchQuery =
+    { query: string; context: SemanticSearchContext; vector: number[] } | { query: string; code: string | undefined };
 export interface RetrievalSearchAccess extends RetrievalAccess {
     formatSearchResult<T>(query: string, results: T[], totalHits: number, code?: string): RetrievalSearchResult<T>;
 }
@@ -220,8 +222,12 @@ export interface DocumentRetrieval {
     prepare(request: PrepareRequest): Promise<void>;
     discardFailedMigration(): Promise<boolean>;
     buildStep(file: import('../../../services/storage/abstract-storage.js').Item): Promise<BuildStepResult>;
-    searchNames(query: string, options?: RetrievalSearchOptions): Promise<RetrievalSearchResult>;
-    searchContent(query: string, options?: RetrievalSearchOptions): Promise<RetrievalSearchResult>;
+    prepareSearchQuery(query: string, context: SemanticSearchContext | null): Promise<PreparedSearchQuery>;
+    searchNames(query: string | PreparedSearchQuery, options?: RetrievalSearchOptions): Promise<RetrievalSearchResult>;
+    searchContent(
+        query: string | PreparedSearchQuery,
+        options?: RetrievalSearchOptions
+    ): Promise<RetrievalSearchResult>;
     captureSearchContext(): SemanticSearchContext | null;
     isSearchContextCurrent(context: SemanticSearchContext | null | undefined): boolean;
     rebuildProducts(request: ProductRequest): Promise<void>;

@@ -11,6 +11,7 @@
 
 import type { FilterCondition, VectorQuery } from '../../../../services/storage/abstract-storage.js';
 import type {
+    PreparedSearchQuery,
     RetrievalAccess,
     RetrievalSearchAccess,
     RetrievalSearchOptions,
@@ -27,11 +28,6 @@ import {
     scopedSearchDiagnosticsEnabled
 } from '../../search/indexed.js';
 import { currentModelName, completedFileConditions } from './state.js';
-
-function baseOnlyResult(access: RetrievalSearchAccess, query: string) {
-    const code = access.readState().probe_error ? CODES.EMBED_API_DOWN : CODES.EMBED_UNAVAILABLE;
-    return access.formatSearchResult(query, [], 0, code);
-}
 
 // ── Search APIs ─────────────────────────────────────────────────
 
@@ -68,44 +64,42 @@ export function isSearchContextCurrent(
     );
 }
 
-/**
- * @param {string} query
- * @param {{ topK?: number }} [opts]
- */
-export async function searchNames(
+export async function prepareSearchQuery(
     access: RetrievalSearchAccess,
     query: string,
+    context = captureSearchContext(access)
+): Promise<PreparedSearchQuery> {
+    if (!query?.trim()) return { query, code: undefined };
+    if (!access.data('read') || access.readState().semantic_reset_pending)
+        return { query, code: CODES.INDEX_NOT_READY };
+    if (access.mode() === 'base-only') {
+        return { query, code: access.readState().probe_error ? CODES.EMBED_API_DOWN : CODES.EMBED_UNAVAILABLE };
+    }
+    if (!context || !isSearchContextCurrent(access, context)) return { query, code: CODES.INDEX_NOT_READY };
+
+    try {
+        // Keep retries for transient 429s bounded while the user is waiting.
+        const dimensions = access.readState().embedding_request_dim ?? undefined;
+        const vector = await withRateLimitRetry(() => LLM.embed(query, dimensions), { maxRetries: 2 });
+        return { query, context, vector };
+    } catch (error) {
+        if (!isSearchContextCurrent(access, context)) return { query, code: CODES.INDEX_NOT_READY };
+        logger.warn(`[filemgr] query embedding failed: ${(error as Error).message}`);
+        return { query, code: CODES.EMBED_API_DOWN };
+    }
+}
+
+export async function searchNames(
+    access: RetrievalSearchAccess,
+    input: string | PreparedSearchQuery,
     { topK = 20, scope }: RetrievalSearchOptions = {}
 ) {
     scope = normalizeFilemgrSearchScope(scope);
-    if (!query?.trim()) {
-        return access.formatSearchResult(query, [], 0);
-    }
-
-    if (!access.data('read') || access.readState().semantic_reset_pending) {
-        return access.formatSearchResult(query, [], 0, CODES.INDEX_NOT_READY);
-    }
-
-    if (access.mode() === 'base-only') {
-        return baseOnlyResult(access, query);
-    }
-
-    const context = captureSearchContext(access);
+    const prepared = typeof input === 'string' ? await prepareSearchQuery(access, input) : input;
+    const { query } = prepared;
+    if ('code' in prepared) return access.formatSearchResult(query, [], 0, prepared.code);
+    const { context, vector } = prepared;
     const interrupted = () => access.formatSearchResult(query, [], 0, CODES.INDEX_NOT_READY);
-    if (!context) return interrupted();
-    let queryEmbedding;
-    try {
-        // Short retry for transient 429s; user-waiting path so cap small.
-        queryEmbedding = await withRateLimitRetry(
-            () => LLM.embed(query, access.readState().embedding_request_dim ?? undefined),
-            { maxRetries: 2 }
-        );
-    } catch (err) {
-        if (!isSearchContextCurrent(access, context)) return interrupted();
-        logger.warn(`[filemgr] searchFileByName embed failed: ${(err as Error).message}`);
-        return access.formatSearchResult(query, [], 0, CODES.EMBED_API_DOWN);
-    }
-
     if (!isSearchContextCurrent(access, context)) return interrupted();
 
     const conditions: FilterCondition[] = [
@@ -113,7 +107,7 @@ export async function searchNames(
             indexer: 'VectorIndexer',
             field: 'filename',
             operator: 'vector_near',
-            value: queryEmbedding,
+            value: vector,
             vectorQuery: { topK, metric: 'cosine' } as VectorQuery
         },
         ...buildIndexedFilePreconditions({
@@ -161,13 +155,9 @@ export async function searchNames(
     return access.formatSearchResult(query, items, result.totalCount);
 }
 
-/**
- * @param {string} query
- * @param {{ topK?: number }} [opts]
- */
 export async function searchContent(
     access: RetrievalSearchAccess,
-    query: string,
+    input: string | PreparedSearchQuery,
     { topK, scope }: RetrievalSearchOptions = {}
 ) {
     const normalizedTopK = Number(topK);
@@ -175,34 +165,11 @@ export async function searchContent(
         throw new TypeError('searchIndexedChunks topK must be an integer in 1..5000');
     }
     scope = normalizeFilemgrSearchScope(scope);
-    if (!query?.trim()) {
-        return access.formatSearchResult(query, [], 0);
-    }
-
-    if (!access.data('read') || access.readState().semantic_reset_pending) {
-        return access.formatSearchResult(query, [], 0, CODES.INDEX_NOT_READY);
-    }
-
-    if (access.mode() === 'base-only') {
-        return baseOnlyResult(access, query);
-    }
-
-    const context = captureSearchContext(access);
+    const prepared = typeof input === 'string' ? await prepareSearchQuery(access, input) : input;
+    const { query } = prepared;
+    if ('code' in prepared) return access.formatSearchResult(query, [], 0, prepared.code);
+    const { context, vector } = prepared;
     const interrupted = () => access.formatSearchResult(query, [], 0, CODES.INDEX_NOT_READY);
-    if (!context) return interrupted();
-    let queryEmbedding;
-    try {
-        // Short retry for transient 429s; user-waiting path so cap small.
-        queryEmbedding = await withRateLimitRetry(
-            () => LLM.embed(query, access.readState().embedding_request_dim ?? undefined),
-            { maxRetries: 2 }
-        );
-    } catch (err) {
-        if (!isSearchContextCurrent(access, context)) return interrupted();
-        logger.warn(`[filemgr] searchIndexedChunks embed failed: ${(err as Error).message}`);
-        return access.formatSearchResult(query, [], 0, CODES.EMBED_API_DOWN);
-    }
-
     if (!isSearchContextCurrent(access, context)) return interrupted();
 
     const conditions: FilterCondition[] = [
@@ -210,7 +177,7 @@ export async function searchContent(
             indexer: 'ChunkIndexer',
             field: 'chunk_text',
             operator: 'vector_near',
-            value: queryEmbedding,
+            value: vector,
             vectorQuery: { topK: normalizedTopK, metric: 'cosine' } as VectorQuery
         },
         ...buildIndexedFilePreconditions({

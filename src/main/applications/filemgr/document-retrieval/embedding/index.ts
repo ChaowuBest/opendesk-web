@@ -28,6 +28,7 @@ import type {
     RetrievalData,
     RetrievalHost,
     RecoveryAlert,
+    PreparedSearchQuery,
     RetrievalSearchOptions,
     SemanticResetOptions,
     UpgradeState
@@ -60,7 +61,13 @@ import {
     getSemanticWriteState,
     demoteToBaseOnly
 } from './products.js';
-import { captureSearchContext, isSearchContextCurrent, searchNames, searchContent } from './search.js';
+import {
+    captureSearchContext,
+    isSearchContextCurrent,
+    prepareSearchQuery,
+    searchNames,
+    searchContent
+} from './search.js';
 import {
     setProbeError,
     clearProbeError,
@@ -442,10 +449,13 @@ export class EmbeddingRetrieval implements DocumentRetrieval {
             return recordBuildFailure(this.host, file, error);
         }
     }
-    searchNames(query: string, options?: RetrievalSearchOptions) {
+    prepareSearchQuery(query: string, context: ReturnType<typeof captureSearchContext>) {
+        return prepareSearchQuery(this.host, query, context);
+    }
+    searchNames(query: string | PreparedSearchQuery, options?: RetrievalSearchOptions) {
         return searchNames(this.host, query, options);
     }
-    searchContent(query: string, options?: RetrievalSearchOptions) {
+    searchContent(query: string | PreparedSearchQuery, options?: RetrievalSearchOptions) {
         return searchContent(this.host, query, options);
     }
     captureSearchContext() {
