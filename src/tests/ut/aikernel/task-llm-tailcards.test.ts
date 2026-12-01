@@ -3,6 +3,7 @@ import os from 'os';
 import path from 'path';
 import { jest } from '@jest/globals';
 import { LLM } from '../../../main/aikernel/llm.js';
+import { OpenAIAdapter } from '../../../main/aikernel/adapters/openai.js';
 import {
     AssistantMessage,
     AssistantResponse,
@@ -472,5 +473,22 @@ describe('task LLM request tail via onTailcardGenerate', () => {
         expect(callbackContext).toBeUndefined();
         expect(requestTails).toHaveLength(0);
         expect(task.task_status).toBe('stopped');
+    });
+
+    test('serializes the tail section exactly once into the outbound payload', async () => {
+        const { task } = createRunningTask();
+        task.hooks.onTailcardGenerate(() => ({ id: 'single-tail', content: 'SINGLE-TAIL-MARKER' }));
+
+        // 用真实 adapter 投影 mock 收到的入参，才能看到最终发出去的 payload
+        const payloads: string[] = [];
+        jest.spyOn(LLM, 'streamComplete').mockImplementation(async function* (chatContext, _model, options) {
+            payloads.push(JSON.stringify(OpenAIAdapter.buildMessages(chatContext, true, options)));
+            yield textResponse('done', 'stop');
+        });
+
+        await task.processCompletion();
+
+        expect(payloads).toHaveLength(1);
+        expect(payloads[0].split('SINGLE-TAIL-MARKER').length - 1).toBe(1);
     });
 });

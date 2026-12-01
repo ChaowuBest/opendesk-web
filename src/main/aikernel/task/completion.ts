@@ -641,8 +641,7 @@ export async function processTaskCompletion(
                 successfulRequestBoundaryId = task.chat_context.findCompactBoundary()?.message.metadata.boundary_id;
                 const requestChatContext = buildRequestChatContext(task.chat_context, {
                     activeContext: requestActiveContext,
-                    ...(streamOptions ?? {}),
-                    ...(requestTailText ? { requestTailText } : {})
+                    ...(streamOptions ?? {})
                 });
                 const pluginMessageOptions = {
                     activeContext: {
@@ -651,6 +650,8 @@ export async function processTaskCompletion(
                     },
                     // 外置图片回灌按当前任务的 images 目录做严格校验（防穿越读取）
                     taskId: task.task_id,
+                    // Tail 只在适配器投影（buildContextProjection）里注入一次：
+                    // 这里再拼进 requestChatContext 会让请求体出现两份 Tail。
                     ...(requestTailText ? { requestTailText } : {})
                 };
                 await AgentExecutionInstrumentationRegistry.aroundModelRequest(
