@@ -29,6 +29,11 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { t } from '../locale/index.js';
 import { toErrorMessage } from '../../../../common/utils/error.js';
+import {
+    DEFAULT_RATE_LIMIT_RETRY_DELAYS_MS,
+    fetchWithRateLimitRetry,
+    RateLimitedError
+} from '../../../../utils/rate-limit.js';
 import { logger } from '../../../utils/logger.js';
 import {
     filterCatalogByCategories,
@@ -53,6 +58,11 @@ export interface PlainPluginRegistryOptions {
     timeoutMs?: number;
     /** 缓存有效期，默认 5 分钟 */
     cacheTtlMs?: number;
+    /**
+     * 清单请求被限流时的退避间隔（毫秒），默认与归档包下载同一套。
+     * 单独暴露是为了让单元测试把等待压到 0。
+     */
+    rateLimitRetryDelaysMs?: number[];
     /** 注入时钟（测试用） */
     now?: () => number;
 }
@@ -67,6 +77,7 @@ export class PlainPluginRegistry implements BasePluginRegistry {
     private readonly fetchImpl: typeof fetch | undefined;
     private readonly timeoutMs: number;
     private readonly cacheTtlMs: number;
+    private readonly rateLimitRetryDelaysMs: number[];
     private readonly now: () => number;
 
     private document: PluginCatalogDocument | null = null;
@@ -88,6 +99,7 @@ export class PlainPluginRegistry implements BasePluginRegistry {
         this.fetchImpl = options.fetchImpl;
         this.timeoutMs = options.timeoutMs ?? FETCH_TIMEOUT_MS;
         this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CATALOG_TTL_MS;
+        this.rateLimitRetryDelaysMs = options.rateLimitRetryDelaysMs ?? DEFAULT_RATE_LIMIT_RETRY_DELAYS_MS;
         this.now = options.now ?? Date.now;
     }
 
@@ -197,7 +209,12 @@ export class PlainPluginRegistry implements BasePluginRegistry {
         const fetchImpl = this.fetchImpl ?? globalThis.fetch;
         let text: string;
         try {
-            const response = await fetchImpl(this.catalogUrl, { signal: AbortSignal.timeout(this.timeoutMs) });
+            // 清单和归档包打的是同一家网关：命中限流时先退避一次，别把「请稍后再来」
+            // 直接变成「清单拉取失败」——市场首屏比这条清单本身更怕一次 429
+            const response = await fetchWithRateLimitRetry(
+                () => fetchImpl(this.catalogUrl, { signal: AbortSignal.timeout(this.timeoutMs) }),
+                this.rateLimitRetryDelaysMs
+            );
             if (!response.ok) {
                 // 取消未消费的响应体，连接立刻回到连接池，不必等 GC 才释放
                 await response.body?.cancel().catch(() => undefined);
@@ -205,6 +222,10 @@ export class PlainPluginRegistry implements BasePluginRegistry {
             }
             text = await response.text();
         } catch (error) {
+            // 限流单独一条文案：它既不是地址写错也不是清单写坏，用户该做的是等一会儿
+            if (error instanceof RateLimitedError) {
+                throw new PluginMarketError(t('market.rateLimited', { url: this.catalogUrl }));
+            }
             throw new PluginMarketError(
                 t('market.fetchFailed', { url: this.catalogUrl, message: toErrorMessage(error) })
             );

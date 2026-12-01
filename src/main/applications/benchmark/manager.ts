@@ -31,7 +31,7 @@ import { logger } from '../../utils/logger.js';
 import { toErrorMessage } from '../../../common/utils/error.js';
 import { t } from './locale/index.js';
 import { BenchmarkRunner, type CasePlanItem, type RunnerCallbacks } from './engine.js';
-import { normalizeGitDownloadUrl, resolveResponseLfs } from '../../../common/git-lfs.js';
+import { normalizeGitDownloadUrl, resolveResponseLfs } from '../../../utils/git-lfs.js';
 import {
     BenchmarkDataError,
     parseDatasetManifest,

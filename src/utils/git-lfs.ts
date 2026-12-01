@@ -33,7 +33,7 @@
  * 由调用方（benchmark / pluginmgr）包装成各自的用户文案。
  */
 
-import { toErrorMessage } from './utils/error.js';
+import { toErrorMessage } from '../common/utils/error.js';
 
 /** pointer 的固定版本行（Git LFS 规范） */
 export const LFS_POINTER_VERSION_LINE = 'version https://git-lfs.github.com/spec/v1';
@@ -46,8 +46,12 @@ export const LFS_BATCH_TIMEOUT_MS = 30000;
 
 /** LFS 解引用失败：message 是可拼进用户文案的诊断信息 */
 export class LfsResolveError extends Error {
-    constructor(message: string) {
-        super(message);
+    /**
+     * `cause` 保留底层异常：调用方注入的 fetch 可能抛出更具体的错误（例如
+     * `RateLimitedError` 带着配额档位），包一层之后它还得能被认出来。
+     */
+    constructor(message: string, options?: { cause?: unknown }) {
+        super(message, options);
         this.name = 'LfsResolveError';
     }
 }
@@ -144,9 +148,18 @@ export async function takeLfsPointer(response: Response): Promise<TakeLfsPointer
     return { pointer, stream: null };
 }
 
+/** GitCode 上「/{owner}/{repo}/raw/{branch}/{path…}」形态的路径匹配（两个域名共用同一套布局） */
+const GITCODE_RAW_PATH = /^\/([^/]+)\/([^/]+)\/raw\/([^/]+)(\/.+)$/;
+
 /**
- * GitCode 的 raw.gitcode.com 是预览端点，对 LFS 二进制直接 403；
- * 主干直链等价换成 api/v5 raw 端点（同一分支同一文件，LFS 会返回 pointer 供解引用）。
+ * GitCode 的 raw 直链有两套域名，都不能直接用：
+ * - `raw.gitcode.com` 是预览端点，对 LFS 二进制直接 403；
+ * - `gitcode.com`（主站）的 `/{owner}/{repo}/raw/…` 实测返回的是 HTML 页面骨架
+ *   （6 KB 的 SPA 兜底页），当成归档包下载只会得到「不是有效的插件包」。
+ *
+ * 两者都等价换成 `api/v5` raw 端点（同一分支同一文件，LFS 会返回 pointer 供解引用，
+ * 普通文件直接给内容）。pathname 是编码形态，剩余路径必须原样保留
+ * （再 encodeURIComponent 会把 %20 变成 %2520，文件名带空格/中文的地址直接 404）。
  */
 export function normalizeGitCodeRawUrl(downloadUrl: string): string {
     const value = downloadUrl.trim();
@@ -156,10 +169,11 @@ export function normalizeGitCodeRawUrl(downloadUrl: string): string {
     } catch {
         return value;
     }
-    if (url.protocol !== 'https:' || url.host.toLowerCase() !== 'raw.gitcode.com') return value;
-    // 形态：/{owner}/{repo}/raw/{branch}/{path…}。pathname 是编码形态，剩余路径必须原样保留
-    // （再 encodeURIComponent 会把 %20 变成 %2520，文件名带空格/中文的地址直接 404）
-    const match = /^\/([^/]+)\/([^/]+)\/raw\/([^/]+)(\/.+)$/.exec(url.pathname);
+    if (url.protocol !== 'https:') return value;
+    const host = url.host.toLowerCase();
+    if (host !== 'raw.gitcode.com' && host !== 'gitcode.com') return value;
+    // 形态：/{owner}/{repo}/raw/{branch}/{path…}
+    const match = GITCODE_RAW_PATH.exec(url.pathname);
     if (!match) return value;
     const [, owner, repo, branch, rest] = match;
     const api = new URL(`https://gitcode.com/api/v5/repos/${owner}/${repo}/raw${rest}`);
@@ -286,7 +300,8 @@ export function normalizeGitDownloadUrl(downloadUrl: string): string {
         return gitcodeNormalized;
     }
     parts[anchorIndex] = 'raw';
-    return url.origin + '/' + parts.join('/') + url.search;
+    // 改写成 raw 之后再过一次归一：GitCode 主站的 /raw/ 也是网页，得继续落到 api/v5
+    return normalizeGitCodeRawUrl(url.origin + '/' + parts.join('/') + url.search);
 }
 
 /**
@@ -328,7 +343,7 @@ export async function resolveLfsDownloadHref(
             signal: AbortSignal.timeout(timeoutMs)
         });
     } catch (error) {
-        throw new LfsResolveError(toErrorMessage(error));
+        throw new LfsResolveError(toErrorMessage(error), { cause: error });
     }
     if (!response.ok) {
         // 取消未消费的响应体，连接立刻回到连接池
@@ -339,7 +354,7 @@ export async function resolveLfsDownloadHref(
     try {
         payload = (await response.json()) as LfsBatchResponse;
     } catch (error) {
-        throw new LfsResolveError(toErrorMessage(error));
+        throw new LfsResolveError(toErrorMessage(error), { cause: error });
     }
     const object = payload.objects?.[0];
     // batch 端点按对象粒度报错（如 Object does not exist）：透出服务端消息便于定位
@@ -394,7 +409,12 @@ export async function resolveResponseLfs(
     requestUrl: string,
     fetchImpl: (input: string, init?: RequestInit) => Promise<Response>,
     /** 重下载时使用的请求参数；headers 会并入 batch 响应要求的头 */
-    refetchInit: RequestInit & { headers?: Record<string, string> } = {}
+    refetchInit: RequestInit & { headers?: Record<string, string> } = {},
+    /**
+     * batch 解引用的超时；注入的 fetchImpl 若自带退避重试，调用方要把预算放大到
+     * 覆盖全部尝试（`resolveLfsDownloadHref` 只建一个信号，重试会复用它）。
+     */
+    batchTimeoutMs: number = LFS_BATCH_TIMEOUT_MS
 ): Promise<ResolvedLfsResponse> {
     const check = await takeLfsPointer(response);
     if (!check.pointer) {
@@ -402,7 +422,7 @@ export async function resolveResponseLfs(
     }
     const batchUrl = resolveLfsBatchUrl(requestUrl);
     if (!batchUrl) throw new LfsResolveError('not a git host URL');
-    const resolved = await resolveLfsDownloadHref(batchUrl, check.pointer, fetchImpl);
+    const resolved = await resolveLfsDownloadHref(batchUrl, check.pointer, fetchImpl, batchTimeoutMs);
     const redownloaded = await fetchImpl(resolved.href, {
         ...refetchInit,
         headers: { ...refetchInit.headers, ...resolved.headers }
