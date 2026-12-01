@@ -57,14 +57,19 @@ class MockNotification {
     on(): void {}
 }
 
+let electronUnavailable = false;
+
 jest.unstable_mockModule('../../../utils/electron.js', () => ({
-    electron: () => ({
-        BrowserWindow: {
-            getAllWindows: () => browserWindows
-        },
-        ipcMain,
-        Notification: MockNotification
-    })
+    electron: () => {
+        if (electronUnavailable) throw new Error('electron module unavailable');
+        return {
+            BrowserWindow: {
+                getAllWindows: () => browserWindows
+            },
+            ipcMain,
+            Notification: MockNotification
+        };
+    }
 }));
 
 // 系统通知的点击跳转行为由 system-notification 单独覆盖，这里只断言权限弹窗推送了
@@ -72,10 +77,12 @@ jest.unstable_mockModule('../../../utils/electron.js', () => ({
 const systemNotifications: Array<{ title: string; body: string; taskId?: string | null }> = [];
 // 请求结算后必须作废该任务的待打开记录，否则用户之后聚焦窗口会被误跳回已处理完的任务
 const clearedPendingTaskIds: Array<string | null | undefined> = [];
+let notificationFailure: Error | null = null;
 
 jest.unstable_mockModule('../../../main/utils/system-notification.js', () => ({
     registerNotificationMainWindowResolver: jest.fn(),
     showTaskNotification: (options: { title: string; body: string; taskId?: string | null }) => {
+        if (notificationFailure) throw notificationFailure;
         systemNotifications.push(options);
     },
     clearPendingOpenTasks: (taskId?: string | null) => {
@@ -105,10 +112,8 @@ const { TaskManagerState, TaskState } = await import('../../../main/aikernel/sta
 const { replaceTaskHarnessForMode } = await import('../../../main/aikernel/task/mode.js');
 const { logger } = await import('../../../main/utils/logger.js');
 const { InteractionDeliveryChannel } = await import('../../../main/aikernel/interaction/delivery.js');
-const { MobileInteractionDeliveryEndpoint } =
-    await import('../../../main/applications/mobileaccess/acp/mobile/interaction/delivery-endpoint.js');
-const { MAX_INTERACTION_BYTES } =
-    await import('../../../main/applications/mobileaccess/acp/mobile/interaction/message-mapper.js');
+const { MobileInteractionDeliveryEndpoint } = await import('../../../main/applications/mobileaccess/acp/mobile/interaction/delivery-endpoint.js');
+const { MAX_INTERACTION_BYTES } = await import('../../../main/applications/mobileaccess/acp/mobile/interaction/message-mapper.js');
 
 const providers: InstanceType<typeof ElectronPermissionPromptProvider>[] = [];
 
@@ -163,6 +168,8 @@ beforeEach(() => {
     systemNotifications.length = 0;
     clearedPendingTaskIds.length = 0;
     browserWindows = [focusedWindow];
+    electronUnavailable = false;
+    notificationFailure = null;
     jest.clearAllMocks();
 });
 
@@ -1123,7 +1130,7 @@ test('权限提示展示异常时拒绝当前请求并继续处理后续队列',
         await expect(failed).resolves.toMatchObject({
             decision: 'deny',
             rememberScope: 'none',
-            denyReason: 'no_prompt_provider'
+            denyReason: 'prompt_failed'
         });
 
         browserWindows = [focusedWindow];
@@ -1137,5 +1144,97 @@ test('权限提示展示异常时拒绝当前请求并继续处理后续队列',
     } finally {
         provider.dispose();
         browserWindows = [focusedWindow];
+    }
+});
+
+test('electron() 异常时拒绝当前请求并继续处理后续队列', async () => {
+    const provider = createProvider();
+    try {
+        electronUnavailable = true;
+        const failed = provider.prompt([readRequest('/tmp/electron-broken.txt')], 'readFile', [], {
+            taskId: 'parent',
+            taskName: 'Parent'
+        });
+        await expect(failed).resolves.toMatchObject({
+            decision: 'deny',
+            rememberScope: 'none',
+            denyReason: 'prompt_failed'
+        });
+
+        electronUnavailable = false;
+        const next = provider.prompt([readRequest('/tmp/next-after-electron.txt')], 'readFile', [], {
+            taskId: 'parent',
+            taskName: 'Parent'
+        });
+        expect(permissionRequests()).toHaveLength(1);
+        respond(permissionRequests()[0].requestId, { decision: 'allow', rememberScope: 'none' });
+        await expect(next).resolves.toEqual({ decision: 'allow', rememberScope: 'none' });
+    } finally {
+        electronUnavailable = false;
+        provider.dispose();
+    }
+});
+
+test('通知层异常时关闭 mobile delivery 并 dismiss，不残留失效卡片', async () => {
+    const deliveries: Array<{ requestId: string; close: ReturnType<typeof jest.fn> }> = [];
+    const provider = createProvider({
+        subscribeEndpointReady: () => () => undefined,
+        publishPermission(request: any, _answer: any) {
+            // 远端 close 也可能失败；它不能阻止请求 resolve，也不能让队列停摆。
+            const close = jest.fn(() => {
+                throw new Error('delivery close failed');
+            });
+            deliveries.push({ requestId: request.requestId, close });
+            return { delivered: true, close };
+        }
+    });
+    try {
+        notificationFailure = new Error('notification failed');
+        const pending = provider.prompt([readRequest('/tmp/notified.txt')], 'readFile', [], {
+            taskId: 'root',
+            sourceTaskId: 'child'
+        });
+        await expect(pending).resolves.toMatchObject({
+            decision: 'deny',
+            rememberScope: 'none',
+            denyReason: 'prompt_failed'
+        });
+
+        expect(deliveries).toHaveLength(1);
+        expect(deliveries[0].close).toHaveBeenCalledWith('failed');
+        expect(
+            sentMessages.some(
+                (message) => message.channel === 'permission:dismiss' && message.args[0] === deliveries[0].requestId
+            )
+        ).toBe(true);
+    } finally {
+        notificationFailure = null;
+        provider.dispose();
+    }
+});
+
+test('取消入口触发 showCurrent 失败时队列仍继续处理下一条', async () => {
+    const provider = createProvider();
+    try {
+        const first = provider.prompt([readRequest('/tmp/cancel-first.txt')], 'readFile', [], {
+            taskId: 'parent-a',
+            taskName: 'Parent A'
+        });
+        const second = provider.prompt([readRequest('/tmp/cancel-second.txt')], 'readFile', [], {
+            taskId: 'parent-b',
+            taskName: 'Parent B'
+        });
+        expect(permissionRequests()).toHaveLength(1);
+
+        // cancelTaskPrompts 先结算 current，再从 processQueue 展示下一条；
+        // 此时 electron 不可用，showCurrent 的 catch 必须拒绝第二条并继续推进队列。
+        electronUnavailable = true;
+        provider.cancelTaskPrompts(['parent-a']);
+
+        await expect(first).resolves.toMatchObject({ decision: 'deny', denyReason: 'task_stopped' });
+        await expect(second).resolves.toMatchObject({ decision: 'deny', denyReason: 'prompt_failed' });
+    } finally {
+        electronUnavailable = false;
+        provider.dispose();
     }
 });

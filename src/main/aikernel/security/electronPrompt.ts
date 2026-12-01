@@ -30,6 +30,7 @@ import type {
     InteractionDeliveryHandle,
     InteractionRemoteSettlement
 } from '../interaction/delivery.js';
+import type { InteractionTerminalStatus } from '../interaction/contracts.js';
 import { createPermissionDeliveryOptions } from './permission-delivery-options.js';
 import { RemoteFinishBarrier } from '../interaction/remote-finish-barrier.js';
 import {
@@ -275,28 +276,25 @@ export class ElectronPermissionPromptProvider implements PermissionPromptProvide
             }
 
             this.current = item;
-            // A request may outlive the phone's absence: watch so a newly ready endpoint gets it re-offered.
-            this.watchEndpointReady();
-            try {
-                this.showCurrent(item, remainingMs);
-            } catch (error) {
-                // Electron / 通知层异常不能把 current 永久占住：拒绝本条后继续处理后续队列，
-                // 否则后续所有权限请求都会卡在 queue 里直到超时
-                logger.warn(`permission prompt display failed, denying: ${error}`);
-                this.cleanupCurrent();
-                this.current = null;
-                this.settleItem(
-                    item,
-                    { decision: 'deny', rememberScope: 'none', denyReason: 'no_prompt_provider' },
-                    'fallback'
-                );
-                continue;
-            }
+            this.showCurrent(item, remainingMs);
             return;
         }
     }
 
     private showCurrent(item: QueuedElectronPermissionPrompt, remainingMs: number): void {
+        // 显示失败可能来自 electron()/BrowserWindow/通知层等任意一层；把捕获放在
+        // showCurrent 内部，processQueue 的所有入口（prompt、规则变更、取消、超时、
+        // 持久化 allow 的延后推进）都会经过这里，异常不会冒到主进程或卡死队列。
+        try {
+            this.showCurrentLocked(item, remainingMs);
+        } catch (error) {
+            this.failCurrent(item, error);
+        }
+    }
+
+    private showCurrentLocked(item: QueuedElectronPermissionPrompt, remainingMs: number): void {
+        // A request may outlive the phone's absence: watch so a newly ready endpoint gets it re-offered.
+        this.watchEndpointReady();
         const { BrowserWindow, ipcMain } = electron();
         const hasWindow = BrowserWindow.getAllWindows().some((w) => !w.isDestroyed());
         const delivered = this.publishCurrentToMobile(item);
@@ -358,8 +356,44 @@ export class ElectronPermissionPromptProvider implements PermissionPromptProvide
         this.broadcastPromptRequest(item);
         item.resendTimer = safeSetInterval(() => {
             if (this.current !== item || item.settled) return;
-            this.broadcastPromptRequest(item);
+            try {
+                this.broadcastPromptRequest(item);
+            } catch (error) {
+                // 重播失败同样意味着界面链路已不可用：拒绝本条并推进队列，
+                // 不能让异常从定时器回调冒到主进程。
+                this.failCurrent(item, error);
+            }
         }, 2000);
+    }
+
+    /**
+     * 权限确认界面显示失败时的统一收尾。
+     *
+     * 清理动作本身可能因同一根因（electron() / BrowserWindow 不可用）再次失败，因此必须先
+     * 摘掉 current 占位，再分别保护性清理、dismiss、关闭 mobile delivery 并拒绝请求；
+     * 任何一步失败都不能阻止队列继续前进。
+     */
+    private failCurrent(item: QueuedElectronPermissionPrompt, error: unknown): void {
+        this.current = null;
+        const resources = item.requests.map((request) => request.resourcePath).join(', ');
+        logger.warn(
+            `permission prompt display failed (request=${item.requestId}, tool=${item.toolName}, ` +
+                `resources=${resources}), denying: ${error}`
+        );
+        try {
+            this.cleanupItem(item);
+        } catch (cleanupError) {
+            logger.warn(`permission prompt cleanup failed (request=${item.requestId}): ${cleanupError}`);
+        }
+        this.dismiss(item);
+        try {
+            this.settleItem(item, { decision: 'deny', rememberScope: 'none', denyReason: 'prompt_failed' }, 'fallback');
+        } catch (settleError) {
+            logger.warn(`permission prompt settle failed (request=${item.requestId}): ${settleError}`);
+            // settleItem 内部已按步骤防护，这里只兜底极端情况：绝不能让请求悬挂。
+            item.resolve({ decision: 'deny', rememberScope: 'none', denyReason: 'prompt_failed' });
+        }
+        this.processQueue();
     }
 
     private broadcastPromptRequest(item: QueuedElectronPermissionPrompt): void {
@@ -392,28 +426,45 @@ export class ElectronPermissionPromptProvider implements PermissionPromptProvide
     }
 
     private cleanupCurrent(): void {
+        if (!this.current) {
+            this.unwatchEndpointReady();
+            return;
+        }
+        this.cleanupItem(this.current);
+    }
+
+    private cleanupItem(item: QueuedElectronPermissionPrompt): void {
         this.unwatchEndpointReady();
-        if (!this.current) return;
-        const { ipcMain } = electron();
-        if (this.current.responseHandler) {
-            ipcMain.removeListener('permission:response', this.current.responseHandler);
-            this.current.responseHandler = undefined;
+        if (item.responseHandler) {
+            try {
+                const { ipcMain } = electron();
+                ipcMain.removeListener('permission:response', item.responseHandler);
+            } catch (error) {
+                // electron 不可用时监听器可能残留，但 item 已 settled，回调会因
+                // this.current !== item 直接返回；不能反过来阻断清理和队列推进。
+                logger.warn(`permission prompt ipc cleanup failed (request=${item.requestId}): ${error}`);
+            }
+            item.responseHandler = undefined;
         }
-        if (this.current.timeoutTimer) {
-            safeClearTimeout(this.current.timeoutTimer);
-            this.current.timeoutTimer = undefined;
+        if (item.timeoutTimer) {
+            safeClearTimeout(item.timeoutTimer);
+            item.timeoutTimer = undefined;
         }
-        if (this.current.resendTimer) {
-            safeClearInterval(this.current.resendTimer);
-            this.current.resendTimer = undefined;
+        if (item.resendTimer) {
+            safeClearInterval(item.resendTimer);
+            item.resendTimer = undefined;
         }
     }
 
     private dismiss(item: QueuedElectronPermissionPrompt): void {
-        const { BrowserWindow } = electron();
-        for (const win of BrowserWindow.getAllWindows()) {
-            if (win.isDestroyed()) continue;
-            safeSendToWebContents(win.webContents, 'permission:dismiss', item.requestId);
+        try {
+            const { BrowserWindow } = electron();
+            for (const win of BrowserWindow.getAllWindows()) {
+                if (win.isDestroyed()) continue;
+                safeSendToWebContents(win.webContents, 'permission:dismiss', item.requestId);
+            }
+        } catch (error) {
+            logger.warn(`permission prompt dismiss failed (request=${item.requestId}): ${error}`);
         }
     }
 
@@ -427,13 +478,25 @@ export class ElectronPermissionPromptProvider implements PermissionPromptProvide
         // 请求已结算（应答 / 超时 / 任务停止），通知的待打开记录必须一并作废：
         // 用户多半是在应用内直接应答的，留着会让之后任意一次窗口聚焦把他跳回这个任务。
         clearPendingOpenTasks(item.taskInfo?.taskId);
-        if (source === 'local') item.delivery?.close('superseded');
-        if (source === 'rule') item.delivery?.close('resolved');
-        if (source === 'timeout') item.delivery?.close('timeout');
-        if (source === 'cancel') item.delivery?.close('cancelled');
+        if (source === 'local') this.closeDelivery(item, 'superseded');
+        if (source === 'rule') this.closeDelivery(item, 'resolved');
+        if (source === 'timeout') this.closeDelivery(item, 'timeout');
+        if (source === 'cancel') this.closeDelivery(item, 'cancelled');
+        // fallback 既可能来自「无本地窗口且未投递」，也可能来自展示异常后的兜底；
+        // 后者可能已投递到手机，必须关闭 delivery，否则手机端残留失效卡片。
+        if (source === 'fallback') this.closeDelivery(item, 'failed');
         if (source === 'mobile') this.dismiss(item);
         item.resolve(response);
         return true;
+    }
+
+    /** delivery 由远端 endpoint 提供，close 失败不能阻止请求 resolve 和队列推进。 */
+    private closeDelivery(item: QueuedElectronPermissionPrompt, status: InteractionTerminalStatus): void {
+        try {
+            item.delivery?.close(status);
+        } catch (error) {
+            logger.warn(`permission delivery close failed (request=${item.requestId}, status=${status}): ${error}`);
+        }
     }
 
     /**
@@ -445,7 +508,13 @@ export class ElectronPermissionPromptProvider implements PermissionPromptProvide
         if (!item || item.settled) return;
         if (item.deliveredGeneration === generation) return;
         if (item.deadlineMs - Date.now() <= 0) return;
-        this.publishCurrentToMobile(item);
+        try {
+            this.publishCurrentToMobile(item);
+        } catch (error) {
+            // 端点就绪回调里重投失败不能冒成 uncaughtException；本地弹窗仍在，
+            // 保持 current 不变，只记录日志。
+            logger.warn(`permission prompt mobile re-offer failed (request=${item.requestId}): ${error}`);
+        }
     }
 
     private publishCurrentToMobile(item: QueuedElectronPermissionPrompt): boolean {
