@@ -21,7 +21,7 @@ import {
     setDropdownExpanded
 } from '../../../../renderer/utils/dropdown-list.js';
 import { escapeHtml } from '../../../../common/utils/escape.js';
-import { MailboxEmailBody } from './email-body.js';
+import { renderEmailBody } from './email-body.js';
 import { sanitizeEmailHtml } from './email-html-sanitizer.js';
 import { createRendererTranslator } from '../../../../renderer/locale.js';
 import { z } from 'zod';
@@ -1696,14 +1696,14 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
                 <!-- 邮件头部 -->
                 ${this.renderCurrentEmailHeader()}
                 <!-- 邮件主体 -->
-                <mailbox-email-body id="email-body-content" class="block prose prose-indigo max-w-none w-full text-[13px] leading-relaxed break-words overflow-x-auto overflow-y-auto">
-                </mailbox-email-body>
+                <div id="email-body-content" class="prose prose-indigo max-w-none w-full text-[13px] leading-relaxed break-words overflow-x-auto overflow-y-auto">
+                </div>
             </div>
         </div>
         `
         );
 
-        this.querySelector('#email-body-content').setContent(this.selectedEmailContent);
+        renderEmailBody(this.querySelector('#email-body-content'), this.selectedEmailContent);
 
         this.querySelectorAll('.mailbox-open-attachment-item').forEach((item) => {
             const attachmentIndex = Number(item.dataset.attachmentIndex);
@@ -2915,7 +2915,6 @@ class MailEditorWidget extends AgentOperableHTMLElement {
     }
 }
 
-customElements.define('mailbox-email-body', MailboxEmailBody);
 customElements.define('mailbox-entry-widget', MailBoxEntryWidget);
 customElements.define('mail-editor-widget', MailEditorWidget);
 
