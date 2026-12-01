@@ -25,6 +25,7 @@ test('Windows keeps its existing Outlook PowerShell/COM query', async () => {
             'Bypass',
             '-Command',
             expect.stringContaining('New-Object -ComObject Outlook.Application')
-        ])
+        ]),
+        expect.objectContaining({ timeout: expect.any(Number) })
     );
 });
