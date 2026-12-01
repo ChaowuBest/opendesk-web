@@ -10,6 +10,10 @@
  */
 
 export const zhCn: Record<string, string> = {
+    'channelmgr.provider.feishu.label': '飞书',
+    'channelmgr.provider.weixin.label': '微信',
+    'channelmgr.provider.feishu.description': '飞书渠道（WebSocket 长连接）',
+    'channelmgr.provider.weixin.description': '微信渠道（长轮询接收与消息发送）',
     'app.name': '消息频道',
     'channel.event.connected': '渠道连接成功',
     'channel.event.disconnected': '渠道连接断开',

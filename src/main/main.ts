@@ -2528,6 +2528,7 @@ function broadcastSettingChangedToAllWindows(): void {
     if (lastBroadcastResolvedLocale !== updatedData.resolved_locale) {
         lastBroadcastResolvedLocale = updatedData.resolved_locale;
         pushLocalePackSnapshotToAllWindows();
+        globalTray?.setContextMenu(buildTrayMenu());
     }
     for (const win of BrowserWindow.getAllWindows()) {
         if (!win.isDestroyed()) {

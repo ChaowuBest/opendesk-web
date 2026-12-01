@@ -25,7 +25,7 @@
                 }
             })();
         </script>
-        <title>OpenDesk | 一站式办公生活空间</title>
+        <title>OpenDesk</title>
         <meta charset="utf-8" />
         <style id="startup-shell-styles">
             #startup-shell {
@@ -1102,6 +1102,11 @@
                 if (maximizeButton) {
                     // 最大化态换成「双框」图标：两个 SVG 都在按钮内，由 CSS 按该状态类切换显隐
                     maximizeButton.classList.toggle('is-maximized', isMaximized);
+                    const label = window.__odT?.(isMaximized ? 'common.restore' : 'common.maximize');
+                    if (label) {
+                        maximizeButton.title = label;
+                        maximizeButton.setAttribute('aria-label', label);
+                    }
                 }
             }
             window.updateMaximizeIcon = updateMaximizeIcon;

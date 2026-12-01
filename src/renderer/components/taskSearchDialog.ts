@@ -43,6 +43,8 @@ export class TaskSearchDialog {
     private readonly input: HTMLInputElement;
     private readonly list: HTMLElement;
     private readonly status: HTMLElement;
+    private readonly statusLabel = document.createTextNode('');
+    private statusKey = '';
     private readonly spinner: HTMLElement;
     private readonly more: HTMLButtonElement;
     private readonly cache = new Map<string, TaskSearchHit[]>();
@@ -66,10 +68,8 @@ export class TaskSearchDialog {
     private scrim?: { dispose(): void };
 
     constructor(private readonly options: Options) {
-        const t = (key: string) => options.translate('renderer.taskSearch.' + key);
         ensureOverlayStyles();
         this.dialog.className = 'od-task-search od-overlay';
-        this.dialog.setAttribute('aria-label', t('title'));
         this.dialog.innerHTML = `
             <div class="od-task-search-top">
                 <input type="text" autocomplete="off" spellcheck="false">
@@ -84,19 +84,13 @@ export class TaskSearchDialog {
         this.input = this.dialog.querySelector('input')!;
         this.list = this.dialog.querySelector('.od-task-search-results')!;
         this.status = this.dialog.querySelector('.od-task-search-status')!;
+        this.status.append(this.statusLabel);
         this.spinner = this.dialog.querySelector('.od-task-search-spinner')!;
         this.more = this.dialog.querySelector('.od-task-search-more')!;
         this.input.maxLength = TASK_SEARCH_MAX_QUERY;
-        this.input.placeholder = t('placeholder');
-        this.input.setAttribute('aria-label', t('placeholder'));
-        this.input.title = options.translate('renderer.taskSearch.wildcardHint', { max: TASK_SEARCH_MAX_WILDCARD_GAP });
-        this.dialog.querySelector('.od-task-search-heading > span')!.textContent = t('chats');
-        this.spinner.setAttribute('aria-label', t('searching'));
+
         const close = this.dialog.querySelector<HTMLButtonElement>('.od-task-search-close')!;
-        close.setAttribute('aria-label', t('close'));
-        close.title = t('close');
         close.addEventListener('click', () => this.hide());
-        this.more.textContent = t('more');
         this.more.addEventListener('click', () => {
             this.limit = TASK_SEARCH_MAX_RESULTS;
             void this.run(++this.generation);
@@ -146,6 +140,24 @@ export class TaskSearchDialog {
         });
         document.addEventListener('task-list-updated', this.invalidate);
     }
+    refreshTranslations(): void {
+        if (!this.visible) return;
+        const t = (key: string) => this.options.translate('renderer.taskSearch.' + key);
+        this.dialog.setAttribute('aria-label', t('title'));
+        this.input.placeholder = t('placeholder');
+        this.input.title = this.options.translate('renderer.taskSearch.wildcardHint', { max: TASK_SEARCH_MAX_WILDCARD_GAP });
+        this.input.setAttribute('aria-label', this.input.placeholder);
+        this.dialog.querySelector('.od-task-search-heading > span')!.textContent = t('chats');
+        this.spinner.setAttribute('aria-label', t('searching'));
+        const close = this.dialog.querySelector<HTMLButtonElement>('.od-task-search-close')!;
+        close.title = t('close');
+        close.setAttribute('aria-label', close.title);
+        this.more.textContent = t('more');
+        this.statusLabel.data = this.statusKey ? t(this.statusKey) : '';
+        const retry = this.status.querySelector('button');
+        if (retry) retry.textContent = t('retry');
+    }
+
     show(): void {
         if (this.visible) {
             this.input.focus();
@@ -155,6 +167,7 @@ export class TaskSearchDialog {
         this.scrim = createOverlay();
         document.body.append(this.dialog);
         this.visible = true;
+        this.refreshTranslations();
         this.unsubscribe = this.options.subscribe(this.indexChanged);
         this.dialog.showModal();
         clearTimeout(this.openGuard);
@@ -249,7 +262,7 @@ export class TaskSearchDialog {
         const cached = this.cache.get(query);
         this.items = this.results(cached);
         this.more.hidden = true;
-        this.status.textContent = '';
+        this.setStatus();
         this.setLoading(Boolean(query));
         this.render();
         if (query)
@@ -257,7 +270,7 @@ export class TaskSearchDialog {
                 this.timer = undefined;
                 void this.run(generation);
             }, 150);
-        else if (!this.items.length) this.status.textContent = this.t('recentEmpty');
+        else if (!this.items.length) this.setStatus('recentEmpty');
     }
     private async run(generation: number, quiet = false): Promise<void> {
         const { query } = this.pattern;
@@ -290,15 +303,16 @@ export class TaskSearchDialog {
             this.render();
             this.more.hidden = !result.hasMore || this.limit >= TASK_SEARCH_MAX_RESULTS;
             this.setLoading(result.indexing);
-            this.status.textContent = result.failedTasks
-                ? this.t('incomplete')
+            const status = result.failedTasks
+                ? 'incomplete'
                 : result.indexing
-                  ? this.t('indexing')
+                  ? 'indexing'
                   : !this.items.length
-                    ? this.t('empty')
+                    ? 'empty'
                     : result.hasMore && this.limit >= TASK_SEARCH_MAX_RESULTS
-                      ? this.t('refine')
+                      ? 'refine'
                       : '';
+            this.setStatus(status);
         } catch {
             if (!this.visible || generation !== this.generation) return;
             this.refreshRequested = false;
@@ -310,9 +324,14 @@ export class TaskSearchDialog {
             }
         }
     }
+    private setStatus(key = ''): void {
+        this.statusKey = key;
+        this.statusLabel.data = key ? this.t(key) : '';
+        this.status.replaceChildren(this.statusLabel);
+    }
     private showSearchError(): void {
         this.setLoading(false);
-        this.status.textContent = this.t('error');
+        this.setStatus('error');
         this.more.hidden = true;
         const retry = document.createElement('button');
         retry.type = 'button';
@@ -398,14 +417,14 @@ export class TaskSearchDialog {
         this.refreshRequested = false;
         const generation = ++this.generation;
         this.setLoading(true);
-        this.status.textContent = this.t('opening');
+        this.setStatus('opening');
         this.render();
         try {
             await this.options.open(hit);
             if (this.visible && generation === this.generation) this.hide();
         } catch {
             if (this.visible && generation === this.generation) {
-                this.status.textContent = this.t('openError');
+                this.setStatus('openError');
                 this.setLoading(false);
             }
         } finally {

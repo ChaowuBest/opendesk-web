@@ -10,12 +10,34 @@
  */
 
 import { ensureOverlayStyles } from './overlay.js';
-import { guiShortcutManager } from './shortcutManager.ts';
+import { guiShortcutManager, type GUIShortcutEntry } from './shortcutManager.ts';
+import { createRendererTranslator } from '../locale.js';
+import { escapeHtml } from '../../common/utils/escape.js';
+
+const general = { name: '通用', key: 'renderer.shortcuts.general' };
+const display = { name: '显示', key: 'renderer.shortcuts.display' };
+const browser = { name: '浏览器', key: 'renderer.shortcuts.browser' };
+
+const builtInText = new Map([
+    ['help:toggle-shortcut-panel', { label: '快捷键帮助', key: 'renderer.shortcuts.help', group: general }],
+    ['help:close-shortcut-panel', { label: '关闭帮助面板', key: 'renderer.shortcuts.closeHelp', group: general }],
+    ['display:zoom-in', { label: '放大界面', key: 'renderer.shortcuts.zoomIn', group: display }],
+    ['display:zoom-out', { label: '缩小界面', key: 'renderer.shortcuts.zoomOut', group: display }],
+    ['display:zoom-reset', { label: '重置缩放', key: 'renderer.shortcuts.zoomReset', group: display }],
+    ['browser:new-tab', { label: '新建标签页', key: 'renderer.shortcuts.newTab', group: browser }],
+    ['browser:focus-address-bar', { label: '聚焦地址栏', key: 'renderer.shortcuts.focusAddress', group: browser }],
+    ['browser:close-tab', { label: '关闭当前标签页', key: 'renderer.shortcuts.closeTab', group: browser }]
+]);
 
 class ShortcutHelpPanel extends HTMLElement {
     private backdrop: HTMLDivElement | null = null;
     private panel: HTMLDivElement | null = null;
     private _visible = false;
+    private t = createRendererTranslator();
+
+    updateTranslations(translate: ReturnType<typeof createRendererTranslator>) {
+        this.t = translate;
+    }
 
     connectedCallback() {
         this.style.display = 'none';
@@ -84,17 +106,26 @@ class ShortcutHelpPanel extends HTMLElement {
                 .join('<span class="shortcut-help-plus">+</span>');
         };
 
+        const labelText = (entry: GUIShortcutEntry) => {
+            const text = builtInText.get(entry.id);
+            return text && text.label === entry.label ? this.t(text.key) : entry.label;
+        };
+        const categoryText = (category: string, entries: GUIShortcutEntry[]) => {
+            const group = entries.map((entry) => builtInText.get(entry.id)?.group).find((group) => group?.name === category);
+            return group ? this.t(group.key) : category;
+        };
+
         const renderColumn = (cats: [string, (typeof categories)[0][1]][]) => {
             return cats
                 .map(
                     ([category, entries]) => `
                 <div class="shortcut-help-category">
-                    <h3 class="shortcut-help-category-title">${category}</h3>
+                    <h3 class="shortcut-help-category-title">${escapeHtml(categoryText(category, entries))}</h3>
                     ${entries
                         .map(
                             (entry) => `
                         <div class="shortcut-help-row">
-                            <span class="shortcut-help-label">${entry.label}</span>
+                            <span class="shortcut-help-label">${escapeHtml(labelText(entry))}</span>
                             <span class="shortcut-help-keys">
                                 ${entry.keys.map((k) => renderKey(k)).join(' <span class="shortcut-help-or">/</span> ')}
                             </span>
@@ -111,9 +142,9 @@ class ShortcutHelpPanel extends HTMLElement {
         <div class="shortcut-help-panel">
             <div class="shortcut-help-header">
                 <h2 class="shortcut-help-title">
-                    <i class="fa-solid fa-keyboard" style="margin-right:8px;opacity:0.6"></i>快捷键速查
+                    <i class="fa-solid fa-keyboard" style="margin-right:8px;opacity:0.6"></i>${escapeHtml(this.t('renderer.shortcuts.panelTitle'))}
                 </h2>
-                <button class="shortcut-help-close-btn" title="关闭">
+                <button class="shortcut-help-close-btn" title="${escapeHtml(this.t('common.close'))}" aria-label="${escapeHtml(this.t('common.close'))}">
                     <i class="fa-solid fa-times"></i>
                 </button>
             </div>
@@ -121,7 +152,7 @@ class ShortcutHelpPanel extends HTMLElement {
                 ${columns.map((col) => `<div class="shortcut-help-column">${renderColumn(col)}</div>`).join('')}
             </div>
             <div class="shortcut-help-footer">
-                按 <kbd class="shortcut-help-kbd">Esc</kbd> 关闭此面板
+                ${escapeHtml(this.t('renderer.shortcuts.pressEsc', { key: 'Esc' })).replace('Esc', '<kbd class="shortcut-help-kbd">Esc</kbd>')}
             </div>
         </div>
         `;

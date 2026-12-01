@@ -23,7 +23,7 @@ import {
 } from './confirmModal.ts';
 import { showFeedbackModal } from './feedbackModal.ts';
 import { showContextUsageModal } from './contextUsageModal.ts';
-import { createRendererTranslator } from '../locale.ts';
+import { createRendererTranslator, resolveRendererLocale } from '../locale.ts';
 import { escapeHtml } from '../../common/utils/escape.js';
 import { CHEVRON_RIGHT_SVG } from '../../common/ui-icons.js';
 import { isApplicationVisibleInMenu } from '../utils/application-visibility.ts';
@@ -265,6 +265,7 @@ class SideBar extends HTMLElement {
                     this._developerMode = !!setting?.debug?.developer_mode;
                     this._experimentalFeatures = setting?.debug?.experimental_features || {};
                     this._t = createRendererTranslator(setting);
+                    this._locale = resolveRendererLocale(setting);
                     this._updateLocalizedChrome();
                     this.reloadTaskList();
                     this.reloadApplicationList();
@@ -278,6 +279,7 @@ class SideBar extends HTMLElement {
                 this._developerMode = !!setting?.debug?.developer_mode;
                 this._experimentalFeatures = setting?.debug?.experimental_features || {};
                 this._t = createRendererTranslator(setting);
+                    this._locale = resolveRendererLocale(setting);
                 this._updateLocalizedChrome();
                 this.reloadTaskList();
                 this.reloadApplicationList();
@@ -1196,6 +1198,7 @@ class SideBar extends HTMLElement {
     }
 
     _updateLocalizedChrome() {
+        this._taskSearchDialog?.refreshTranslations();
         const labelMap = {
             'new-task': this._t('renderer.sidebar.newTask'),
             apps: this._t('renderer.sidebar.apps'),
@@ -1215,6 +1218,22 @@ class SideBar extends HTMLElement {
             if (btn) {
                 btn.setAttribute('title', label);
             }
+        }
+        const collapsedLabels = {
+            'sb-collapsed-logo': 'renderer.sidebar.expand',
+            'sb-collapsed-new-task': 'renderer.sidebar.newTask',
+            'sb-collapsed-chat': 'renderer.sidebar.chat',
+            'sb-collapsed-apps': 'renderer.sidebar.apps',
+            'sb-collapsed-skills': 'renderer.sidebar.skills',
+            'sb-collapsed-settings': 'renderer.toolbar.settings',
+            'sb-collapsed-personal': 'renderer.toolbar.personalCenter'
+        };
+        for (const [id, key] of Object.entries(collapsedLabels)) {
+            const button = this.querySelector('#' + id);
+            if (!button) continue;
+            const label = this._t(key);
+            button.setAttribute('title', label);
+            button.setAttribute('aria-label', label);
         }
         const collapseButton = this.querySelector('#collapse-sidebar-btn');
         if (collapseButton) {
@@ -1416,12 +1435,12 @@ class SideBar extends HTMLElement {
         this._syncBrowserActivePruneTimer();
     }
 
-    static buildWaitingTag(taskId, waitingSet, isCurrentTask) {
+    static buildWaitingTag(taskId, waitingSet, isCurrentTask, t = createRendererTranslator()) {
         if (!waitingSet.has(taskId)) return '';
         const cls = isCurrentTask
             ? 'bg-white/25 text-white border-white/30'
             : 'bg-orange-100 text-orange-600 border-orange-200';
-        return `<span class="waiting-tag inline-flex items-center px-2 py-1 rounded fs-xs leading-none font-medium whitespace-nowrap ${cls} flex-shrink-0">等待确认</span>`;
+        return `<span class="waiting-tag inline-flex items-center px-2 py-1 rounded fs-xs leading-none font-medium whitespace-nowrap ${cls} flex-shrink-0">${escapeHtml(t('renderer.prompt.waiting'))}</span>`;
     }
 
     static CHANNEL_META = {
@@ -1900,13 +1919,13 @@ class SideBar extends HTMLElement {
         menu.style.minWidth = '180px';
 
         const isUserApp = appSource === 'user';
-        const items = [{ id: 'open', icon: 'fa-solid fa-arrow-right', label: '打开' }];
+        const items = [{ id: 'open', icon: 'fa-solid fa-arrow-right', label: escapeHtml(this._t('renderer.sidebar.appMenu.open')) }];
         // 浏览器应用依赖 webview（iframe 内不可用），只能内联挂载在主窗口，不提供独立窗口入口
         if (bundleName !== 'browser') {
-            items.push({ id: 'new-window', icon: 'fa-solid fa-external-link-alt', label: '在新窗口中打开' });
+            items.push({ id: 'new-window', icon: 'fa-solid fa-external-link-alt', label: escapeHtml(this._t('renderer.sidebar.appMenu.newWindow')) });
         }
         if (isUserApp) {
-            items.push({ id: 'edit', icon: 'fa-solid fa-pen-to-square', label: '编辑应用' });
+            items.push({ id: 'edit', icon: 'fa-solid fa-pen-to-square', label: escapeHtml(this._t('renderer.sidebar.appMenu.edit')) });
         }
 
         menu.innerHTML = items
@@ -2708,9 +2727,9 @@ class SideBar extends HTMLElement {
             date.getMonth() === now.getMonth() &&
             date.getDate() === now.getDate();
         if (sameDay) {
-            return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            return date.toLocaleTimeString(this._locale ?? resolveRendererLocale(), { hour: '2-digit', minute: '2-digit' });
         }
-        return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+        return date.toLocaleDateString(this._locale ?? resolveRendererLocale(), { month: 'short', day: 'numeric' });
     }
 
     _buildSidebarTaskRow(item) {
@@ -2718,9 +2737,13 @@ class SideBar extends HTMLElement {
         const isCurrentTask = task.task_id === this.currentTaskId;
         const isRunning = task.task_status === 'running';
         const failed = isSidebarTaskFailed(task);
-        const taskName = escapeHtml(task.task_name || this._t('renderer.sidebar.unnamedTask'));
+        const taskName = escapeHtml(
+            task.internal && task.task_name === '[记忆更新] 长期记忆'
+                ? this._t('renderer.sidebar.memoryReview')
+                : task.task_name || this._t('renderer.sidebar.unnamedTask')
+        );
         const time = escapeHtml(this._formatTaskTime(task));
-        const waitingTag = SideBar.buildWaitingTag(task.task_id, this._waitingTaskIds, isCurrentTask);
+        const waitingTag = SideBar.buildWaitingTag(task.task_id, this._waitingTaskIds, isCurrentTask, this._t);
         const browserIcon = this._browserActiveTaskIds.has(task.task_id)
             ? '<i class="fas fa-globe sidebar-browser-icon"></i>'
             : '';
@@ -2798,7 +2821,7 @@ class SideBar extends HTMLElement {
                 <span class="sb-running-title">${escapeHtml(
                     task.task_name || this._t('renderer.sidebar.unnamedTask')
                 )}</span>
-                ${SideBar.buildWaitingTag(task.task_id, this._waitingTaskIds, false)}
+                ${SideBar.buildWaitingTag(task.task_id, this._waitingTaskIds, false, this._t)}
                 ${this._browserActiveTaskIds.has(task.task_id) ? '<i class="fas fa-globe sidebar-browser-icon"></i>' : ''}
                 ${
                     recentlyCompleted
@@ -2819,6 +2842,9 @@ class SideBar extends HTMLElement {
             waiting: 'renderer.sidebar.waiting'
         };
         const statusLabel = statusLabels[status.key] ? this._t(statusLabels[status.key]) : '';
+        const statusTitle = this._t(
+            status.key === 'running' ? 'renderer.sidebar.running' : `renderer.sidebar.subtask.${status.key}`
+        );
         return `
         <div
             class="task-item sb-running-subtask-row${status.key === 'running' ? ' is-running' : ''}"
@@ -2826,7 +2852,7 @@ class SideBar extends HTMLElement {
             data-parent_id="${escapeHtml(task.parent_id || '')}"
             data-depth="1"
             data-subtask-status="${status.key}"
-            title="${escapeHtml(status.label)}"
+            title="${escapeHtml(statusTitle)}"
         >
             <i class="sb-subtask-dot is-${status.key}" aria-hidden="true"></i>
             <span class="sb-subtask-name">${escapeHtml(
@@ -3282,7 +3308,9 @@ class SideBar extends HTMLElement {
         const nameEl = taskItem.querySelector('.sb-task-name, .sb-running-title, p');
         if (!nameEl) return;
 
-        const originalName = nameEl.textContent;
+        const task = this.taskList.find((item) => item.task_id === taskId);
+        const originalName =
+            task?.internal && task.task_name === '[记忆更新] 长期记忆' ? task.task_name : nameEl.textContent;
 
         // Replace <p> with <input>
         const input = document.createElement('input');

@@ -10,6 +10,7 @@
  */
 
 import Alpine from 'alpinejs';
+import { escapeHtml } from '../../common/utils/escape.js';
 
 import '../components/loading.js';
 import '../components/agentinput.js';
@@ -47,27 +48,24 @@ import { installTaskComposeListener } from './taskCompose.ts';
 import { NativeBridgeProxy } from '../../platforms/bridges/renderer.js';
 import { handleTaskViewLinkClick } from '../utils/task-view-links.js';
 
-// 本地化字符串映射
-const LOCALE_STRINGS = {
-    'zh-cn': {
-        'setting.load.error.title': '设置加载失败',
-        'setting.load.error.ok': '确定'
-    },
-    'en-us': {
-        'setting.load.error.title': 'Settings Load Error',
-        'setting.load.error.ok': 'OK'
+function updateMainWindowLabels() {
+    const t = window.__odT;
+    document.getElementById('shortcut-help-panel')?.updateTranslations(t);
+    document.title = t('renderer.mainWindow.title');
+    const isMaximized = document.getElementById('maximize-btn')?.classList.contains('is-maximized');
+    const labels = {
+        'shortcut-help-btn': 'renderer.shortcuts.help',
+        'expand-sidebar-btn': 'renderer.sidebar.expand',
+        'minimize-btn': 'common.minimize',
+        'maximize-btn': isMaximized ? 'common.restore' : 'common.maximize',
+        'close-drag-overlay-btn': 'common.close'
+    };
+    for (const [id, key] of Object.entries(labels)) {
+        const button = document.getElementById(id);
+        if (!button) continue;
+        button.title = t(key);
+        button.setAttribute('aria-label', button.title);
     }
-};
-
-/**
- * 根据语言设置获取本地化字符串
- * @param {string} key - 翻译键
- * @param {string} locale - 语言设置（如 'zh-cn', 'en-us'）
- * @returns {string} - 本地化字符串
- */
-function getLocalizedString(key, locale = 'en-us') {
-    const strings = LOCALE_STRINGS[locale] || LOCALE_STRINGS['en-us'];
-    return strings[key] || key;
 }
 
 // 暴露翻译器实例给 index.html 内联脚本使用
@@ -101,11 +99,13 @@ async function showWhatsNewOnce() {
     } catch {
         /* fallback to browser locale */
     }
+    updateMainWindowLabels();
     // 等翻译器按用户语言就绪后再弹窗，避免 What's New 使用错误语言
     await showWhatsNewOnce();
 })();
 window.settingAPI?.onSettingChanged?.((settings) => {
     window.__odT = createRendererTranslator(settings);
+    updateMainWindowLabels();
     updateUpdateReadyButton(latestUpdateState);
 });
 // 语言包安装/卸载后重建翻译器（按最新设置重取，避免语言覆盖丢失）
@@ -114,6 +114,7 @@ onLocalePacksChanged?.(() => {
         ?.loadSettingObject?.()
         .then((settings) => {
             window.__odT = createRendererTranslator(settings);
+            updateMainWindowLabels();
             updateUpdateReadyButton(latestUpdateState);
         })
         .catch(() => {});
@@ -359,23 +360,18 @@ window.addEventListener('openDesk:visibilityChanged', (e) => {
 // 监听设置加载错误，显示自定义模态弹窗（使用本地化文本）
 if (window.settingErrorAPI) {
     window.settingErrorAPI.onSettingLoadError(async (message) => {
-        // 获取语言设置
-        let locale = 'en-us';
+        let setting;
         try {
-            if (window.settingAPI) {
-                const result = await window.settingAPI.loadSettingObject();
-                if (result?.status === 'ok' && result?.data?.locale) {
-                    locale = result.data.locale;
-                }
-            }
+            setting = await window.settingAPI?.loadSettingObject?.();
         } catch {
             // 获取失败时使用默认语言
         }
+        const t = createRendererTranslator(setting);
 
         await showConfirmModal({
-            title: getLocalizedString('setting.load.error.title', locale),
+            title: escapeHtml(t('setting.load.error.title')),
             message: message,
-            confirmText: getLocalizedString('setting.load.error.ok', locale),
+            confirmText: escapeHtml(t('setting.load.error.ok')),
             cancelText: null // 只显示确认按钮
         });
     });

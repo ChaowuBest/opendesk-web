@@ -10,6 +10,10 @@
  */
 
 export const enUs: Record<string, string> = {
+    'channelmgr.provider.feishu.label': 'Feishu',
+    'channelmgr.provider.weixin.label': 'WeChat',
+    'channelmgr.provider.feishu.description': 'Feishu/Lark channel (WebSocket long connection)',
+    'channelmgr.provider.weixin.description': 'WeChat channel (getUpdates long-poll + sendMessage)',
     'app.name': 'Channels',
     'channel.event.connected': 'Channel connected',
     'channel.event.disconnected': 'Channel disconnected',
