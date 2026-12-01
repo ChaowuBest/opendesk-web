@@ -671,6 +671,8 @@ export function getTempDirectory(): string {
 // ==================== ReadFile 工具 ====================
 
 const READ_FILE_MAX_BYTES = 160 * 1024;
+// 即使调用方分段读取，也不能为此把任意大的文件整体读进内存；超过该上限直接拒绝。
+const READ_FILE_MAX_INPUT_BYTES = 16 * 1024 * 1024;
 
 const readFileSchema = z.object({
     file_path: z.string().describe('文件的绝对路径或相对于工作目录的路径'),
@@ -948,6 +950,20 @@ export class ReadFileTool extends BaseTool<typeof readFileSchema> {
             if (size === 0) {
                 recordReadFileState(taskState, filePath, stat, '', 1);
                 return `[文件] ${filePath} · 空文件（0 行）`;
+            }
+
+            // 先按 stat 拦截，避免把超大文件整体读入内存后才由输出上限报错。
+            if (offset == null && limit == null && size > READ_FILE_MAX_BYTES) {
+                throw new Error(
+                    `文件过大（${Math.ceil(size / 1024)} KB，超过 ${READ_FILE_MAX_BYTES / 1024} KB 限制），` +
+                        `请使用 offset 和 limit 参数分段读取。`
+                );
+            }
+            if (size > READ_FILE_MAX_INPUT_BYTES) {
+                throw new Error(
+                    `文件过大（${Math.ceil(size / 1024 / 1024)} MB，超过 ${READ_FILE_MAX_INPUT_BYTES / 1024 / 1024} MB 安全读取上限），` +
+                        `请改用 shell / grep 等工具分段处理。`
+                );
             }
 
             const rawBuf = await fs.promises.readFile(filePath);
