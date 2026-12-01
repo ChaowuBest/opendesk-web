@@ -86,7 +86,10 @@ describe('插件语言包清单契约', () => {
             'locales/tr-TR.json': { key: 'değer' }
         });
         const linkedRoot = path.join(root, 'linked-plugin');
-        fs.symlinkSync(realRoot, linkedRoot, 'dir');
+        // 用 junction 而非 'dir'：Windows 上创建目录符号链接需要 SeCreateSymbolicLinkPrivilege
+        // （默认仅管理员持有，除非开启开发者模式），普通用户会 EPERM；junction 不需要特权，
+        // 同样能造出"真实路径与传入根目录路径不一致"的场景。
+        fs.symlinkSync(realRoot, linkedRoot, 'junction');
         const manifest = parsePluginManifest(
             JSON.parse(fs.readFileSync(path.join(linkedRoot, 'opendesk.plugin.json'), 'utf-8'))
         );

@@ -10,6 +10,7 @@
  */
 
 import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from './dropdown-select.js';
+import dropdownStyles from '../styles/dropdown.css?inline';
 import xtermStyles from '@xterm/xterm/css/xterm.css?inline';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
@@ -44,9 +45,14 @@ function loadTerminalHeight(): number {
 // 面板常驻 taskartifacts 的 shadow 树内，document head 的样式无法穿透 shadow 边界：
 // xterm 基础样式必须以 ?inline 文本随面板 <style> 注入，否则 .xterm-viewport /
 // .xterm-screen canvas 失去绝对定位，canvas 层错位被裁剪，表现为输入命令后内容不显示。
+// 同理，下拉控件（dropdown.css）也必须内联：它本身是 document 级样式，在 shadow 树内
+// 不生效，弹层又是 popover（进 top layer），失去样式后只吃 UA 默认值
+// （inset: 0 + margin: auto + width/height: fit-content）——下拉面板被居中到视口正中，
+// 选项退化成默认按钮横排，position: fixed 的 left/top 也一并失效。
 // 组件自身是 light DOM，这里不能用 :host —— 它会错配外层宿主 taskartifacts，
 // 覆盖其 display:flex 布局；面板布局由 taskartifacts 的样式规则提供。
 const PANEL_CSS = `
+    ${dropdownStyles}
     ${xtermStyles}
     .task-terminal-resizer { position: relative; z-index: 5; height: 6px; margin-bottom: 3px; border-radius: 3px; background: transparent; cursor: row-resize; touch-action: none; }
     .task-terminal-resizer:hover, .task-terminal-resizer[dragging] { background: var(--od-accent, #4267b2); }
@@ -467,10 +473,14 @@ export class TaskTerminalPanel extends HTMLElement {
                 return;
             }
             this.profileId = this.profileId || this.profiles[0].id;
-            updateDropdownSelect(this.profileSelect!, this.profileId, this.profiles.map((profile) => ({
-                value: profile.id,
-                label: this.t(PROFILE_LABELS[profile.kind])
-            })));
+            updateDropdownSelect(
+                this.profileSelect!,
+                this.profileId,
+                this.profiles.map((profile) => ({
+                    value: profile.id,
+                    label: this.t(PROFILE_LABELS[profile.kind])
+                }))
+            );
             // 可见时立即拉起会话；不可见时等 ResizeObserver 在 tab 首次激活时拉起。
             if (this.isTerminalVisible()) await this.restartSession();
         } catch (error) {

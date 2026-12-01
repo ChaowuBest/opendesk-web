@@ -951,6 +951,51 @@ describe('file explorer', () => {
         expect(explorer._editorInstance.setTheme).not.toHaveBeenCalled();
     });
 
+    test('图片经 selectFile 分派到图片预览（dataUri 挂 img），不进编辑器也不走 Office', async () => {
+        const prepare = jest.fn(async () => true);
+        const readTextFile = jest.fn(async () => ({
+            content: '',
+            size: 68,
+            binary: true,
+            tooLarge: false,
+            dataUri: 'data:image/png;base64,iVBORw0KGgo='
+        }));
+        (window as any).officeHostAPI = { prepare, requestClose: jest.fn(async () => true) };
+        (window as any).fsAPI = { readTextFile, getFileSize: jest.fn(async () => 68) };
+
+        const { container, explorer } = mountExplorer();
+        // 对话里的工具卡片点击最终都落到 selectFile
+        explorer.selectFile('/workspace/shot.png');
+        await settle();
+
+        const host = container.querySelector('.ws-preview-image-host');
+        expect(host).not.toBeNull();
+        const img = host?.querySelector('img');
+        expect(img?.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=');
+        // 图片不能被 Ace 只读预览或 Office 编辑器接管
+        expect(explorer._editorMode).toBe(false);
+        expect(prepare).not.toHaveBeenCalled();
+        expect(container.querySelector('.ws-office-editor-frame')).toBeNull();
+        explorer.closeEditor();
+    });
+
+    test.each(['docx', 'pptx', 'xlsx', 'pdf'] as const)('selectFile 把 %s 分派到内嵌 Office 编辑器', async (ext) => {
+        const prepare = jest.fn(async () => true);
+        (window as any).officeHostAPI = {
+            prepare,
+            requestClose: jest.fn<() => Promise<boolean>>().mockResolvedValue(true)
+        };
+        (window as any).fsAPI = { watchFile: jest.fn(async () => () => {}), getFileSize: jest.fn(async () => 1) };
+
+        const { container, explorer } = mountExplorer();
+        explorer.selectFile(`/workspace/report.${ext}`);
+        await settle();
+
+        expect(container.querySelector('.ws-office-editor-frame')).not.toBeNull();
+        expect(prepare).toHaveBeenCalledTimes(1);
+        explorer.closeEditor();
+    });
+
     test('无编辑器实例时主题切换事件不会报错或产生副作用', async () => {
         const container = document.createElement('div');
         const explorer = new FileExplorer() as any;

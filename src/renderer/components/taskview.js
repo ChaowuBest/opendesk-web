@@ -5362,15 +5362,18 @@ class TaskView extends HTMLElement {
     }
 
     /**
-     * 处理 file-pill 与 FileMessagePart 卡片的右键菜单事件。
-     * 两者共用同一份菜单内容（预览 / 复制路径 / 默认打开 / 在文件夹显示），保证一致性。
+     * 处理 file-pill、FileMessagePart 卡片以及工具卡片中的网页文件路径的右键菜单事件。
+     * 三者共用同一份菜单内容（预览 / 复制路径 / 默认打开 / 在文件夹显示），保证一致性。
      */
     _handleFilePillContextMenu(e) {
-        const target = e.target.closest('.od-file-pill[data-open-preview], .od-file-card[data-open-preview]');
+        const target = e.target.closest(
+            '.od-file-pill[data-open-preview], .od-file-card[data-open-preview], [data-file-context-path]'
+        );
         if (!target) return;
         e.preventDefault();
         e.stopPropagation();
-        const filePath = target.dataset.openPreview;
+        // 工具卡片（如写入网页文件的单行工具）用 data-file-context-path 承载路径
+        const filePath = target.dataset.openPreview || target.dataset.fileContextPath;
         if (!filePath) return;
         this._openFileContextMenu(filePath, e.clientX, e.clientY);
     }
