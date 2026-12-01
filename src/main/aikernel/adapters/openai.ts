@@ -759,17 +759,25 @@ export class OpenAIAdapter {
     }
 
     async verify(extraHeaders?: Record<string, string>): Promise<void> {
-        const response = await withRateLimitRetry(() =>
-            this.client.chat.completions.create(
-                {
-                    model: this.modelInstance.model_name,
-                    messages: [{ role: 'user', content: 'Hi' }],
-                    max_completion_tokens: 8
-                },
-                extraHeaders && Object.keys(extraHeaders).length > 0 ? { headers: extraHeaders } : undefined
-            )
+        const { data, response }: any = await withRateLimitRetry(() =>
+            this.client.chat.completions
+                .create(
+                    {
+                        model: this.modelInstance.model_name,
+                        messages: [{ role: 'user', content: 'Hi' }],
+                        max_completion_tokens: 8
+                    },
+                    extraHeaders && Object.keys(extraHeaders).length > 0 ? { headers: extraHeaders } : undefined
+                )
+                .withResponse()
         );
-        if (!response?.choices?.[0]) {
+        // 部分 OpenAI 兼容服务对非流式请求也返回 text/event-stream 响应头；SDK 按
+        // content-type 解析非 JSON 头时走 text() 分支，会把 JSON body 作为字符串
+        // 返回。仅对该响应头自行解析字符串后再校验 choices，其他非 JSON 头的
+        // 字符串响应维持失败。
+        const mediaType = (response.headers.get('content-type') ?? '').split(';')[0]?.trim();
+        const parsed = typeof data === 'string' && mediaType === 'text/event-stream' ? tryParseJson(data) : data;
+        if (!parsed?.choices?.[0]) {
             throw new Error('模型返回结果异常');
         }
     }
