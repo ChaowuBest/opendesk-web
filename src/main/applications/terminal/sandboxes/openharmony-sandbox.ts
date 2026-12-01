@@ -88,8 +88,8 @@ export async function prepareOpenHarmonySandbox(options: {
     const logDirectory = path.join(getLogDirectory(), 'sandbox');
     fs.mkdirSync(logDirectory, { recursive: true });
     const logPath = path.join(logDirectory, `${runId}.log`);
-    // OpenHarmony 家目录：优先 harmony runtime 的 userHomeDir（/storage/Users/currentUser）；
-    // getHomePath() 在 OH 返回 USER_DATA_PATH（应用数据目录）不是家目录，仅兜底
+    // OpenHarmony 家目录：优先 harmony runtime 的 userHomeDir（/storage/Users/currentUser），
+    // 拿不到 runtime 时由 getHomePath() 兜底（它已按 HOME → USER_HOME_DIR → USER_DATA_PATH 解析）
     const harmonyRuntime = getHarmonyRuntimeEnvironment();
     const home = harmonyRuntime ? getHarmonyHomeDirectory(harmonyRuntime) : getHomePath() || process.env.HOME || '';
     // 回收站目录：优先使用宿主统一构建的任务级目录（<opendesk>/trash/<taskId>，

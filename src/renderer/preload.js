@@ -16,6 +16,7 @@ import { createTaskListUpdateSubscription } from './taskListSubscription.js';
 import { createSettingChangedDispatcher } from './settingChangedSubscription.js';
 import { createIpcChannelDispatcher } from './ipcChannelDispatcher.js';
 import { createAgentGateFloatingApi } from './agentGateFloatingApi.js';
+import { installMobileAccessPreload } from '../main/applications/mobileaccess/preload.js';
 import {
     createHarmonyRuntimeEnvironment,
     getHarmonyBrowseRoots,
@@ -483,6 +484,14 @@ function exposeTaskManagerAPI() {
             }
             return result.data;
         },
+        continueFromMessage: async (taskId, messageId) => {
+            const result = await ipcRenderer.invoke('taskManager:continueFromMessage', taskId, messageId);
+            if (result.status !== 'ok') {
+                console.error('continuing from message failed', result.message);
+                throw new Error(result.message);
+            }
+            return result.data;
+        },
         log: (level, message) => {
             const safeLevel = ['debug', 'info', 'warn', 'error'].includes(level) ? level : 'info';
             ipcRenderer.send('renderer:log', safeLevel, String(message ?? ''));
@@ -523,6 +532,16 @@ function exposeTaskManagerAPI() {
             const result = await ipcRenderer.invoke('taskManager:exportTaskJson', taskId, filePath);
             if (result.status !== 'ok') {
                 console.error('exporting task json failed', result.message);
+                throw new Error(result.message);
+            }
+            return result.data;
+        },
+        // 按需读取外置的工具结果原图（issue #341）：恢复任务后内存里只有缩略图，
+        // 点击查看大图等显式消费才走本通道加载完整图片
+        readExternalizedImage: async (taskId, relativePath) => {
+            const result = await ipcRenderer.invoke('taskManager:readExternalizedImage', taskId, relativePath);
+            if (result.status !== 'ok') {
+                console.error('reading externalized image failed', result.message);
                 throw new Error(result.message);
             }
             return result.data;
@@ -798,6 +817,7 @@ function exposeFSAPI() {
             // 这里的返回值直接就是路径数组 ['C:/Users/.../a.pdf']，或者空数组(用户取消)
             return filePaths;
         },
+        selectChatAttachments: () => ipcRenderer.invoke('fs:dialog-open-chat-attachments'),
         selectDirectory: async () => {
             const dirPath = await ipcRenderer.invoke('fs:dialog-open-directory');
             return dirPath; // 返回选中的目录路径字符串，取消时为 null
@@ -1188,49 +1208,10 @@ function exposeInteractiveTerminalAPI() {
     });
 }
 
-// 文件回收站：统一回收站的搜索、找回与任务上下文（GUI 文件回收站弹窗使用）
-function exposeTrashAPI() {
-    safeExposeInMainWorld('trashAPI', {
-        search: async (options) => {
-            const result = await ipcRenderer.invoke('trash:search', options);
-            if (result.status !== 'ok') {
-                console.error('searching trash failed', result.message);
-                throw new Error(result.message);
-            }
-            return result.data;
-        },
-        restore: async (taskId, uuid, overwrite) => {
-            const result = await ipcRenderer.invoke('trash:restore', { taskId, uuid, overwrite });
-            if (result.status !== 'ok') {
-                console.error('restoring trash entry failed', result.message);
-                throw new Error(result.message);
-            }
-            return result.data;
-        },
-        openEntry: async (taskId, uuid) => {
-            const result = await ipcRenderer.invoke('trash:openEntry', { taskId, uuid });
-            if (result.status !== 'ok') {
-                console.error('opening trash entry failed', result.message);
-                throw new Error(result.message);
-            }
-            return result.data;
-        },
-        getTaskContext: async (taskId) => {
-            const result = await ipcRenderer.invoke('trash:getTaskContext', taskId);
-            if (result.status !== 'ok') {
-                console.error('loading trash task context failed', result.message);
-                throw new Error(result.message);
-            }
-            return result.data;
-        }
-    });
-}
-
 exposeApplicationAPI();
 exposeInteractiveTerminalAPI();
 exposeTaskManagerAPI();
 exposeFSAPI();
-exposeTrashAPI();
 exposeOfficeHostAPI();
 exposeThemeAPI();
 exposeOpenDeskAppAPI();
@@ -1326,13 +1307,36 @@ if (shouldExposeMainWindowAPIs()) {
             if (result.status !== 'ok') throw new Error(result.message);
             return result.data;
         },
+        applyManual: async () => {
+            const result = await ipcRenderer.invoke('updater:applyManual');
+            if (result.status !== 'ok') throw new Error(result.message);
+            return result.data;
+        },
+        // What's New：当前版本未预览过更新内容时返回 { version, notes }，否则返回 undefined
+        getPendingReleaseNotes: async () => {
+            const result = await ipcRenderer.invoke('updater:getPendingReleaseNotes');
+            if (result.status !== 'ok') throw new Error(result.message);
+            return result.data;
+        },
+        // What's New 弹窗关闭后落账：当前版本记入已预览历史
+        dismissReleaseNotes: async () => {
+            const result = await ipcRenderer.invoke('updater:dismissReleaseNotes');
+            if (result.status !== 'ok') throw new Error(result.message);
+            return result.data;
+        },
+        // 设置页"查看版本说明"：按指定版本拉取更新内容，不读写已预览历史
+        getReleaseNotes: async (version) => {
+            const result = await ipcRenderer.invoke('updater:getReleaseNotes', version);
+            if (result.status !== 'ok') throw new Error(result.message);
+            return result.data;
+        },
         onStateChanged: (callback) => {
             const listener = (_event, state) => callback(state);
             ipcRenderer.on('updater:stateChanged', listener);
             return () => ipcRenderer.removeListener('updater:stateChanged', listener);
         }
     });
-    // 插件特性禁用状态（ctx.features.disable / disableApplication）：
+    // 插件特性禁用状态（ctx.features.disableFeature / disableApplication）：
     // sidebar 记忆与文件系统图标、agentinput 搜索按钮等据此显隐
     safeExposeInMainWorld('featuresAPI', {
         getState: async () => {
@@ -2180,6 +2184,15 @@ if (shouldExposeMainWindowAPIs()) {
     // Browser API — delegated to embedBrowserUse library
     defineBrowserBridge('browserAPI', contextBridge, ipcRenderer);
 
+    const browserCertificateDispatcher = createIpcChannelDispatcher(ipcRenderer, 'browser:certificateExceptionApplied');
+    safeExposeInMainWorld('browserCertificateAPI', {
+        pickCertificate: () => ipcRenderer.invoke('browser:pickCertificate'),
+        getChallenge: (webContentsId, url) => ipcRenderer.invoke('browser:getCertificateChallenge', webContentsId, url),
+        continueNavigation: (webContentsId, url, challengeId) =>
+            ipcRenderer.invoke('browser:continueCertificate', webContentsId, url, challengeId),
+        onExceptionApplied: (callback) => browserCertificateDispatcher.subscribe(callback)
+    });
+
     // 下载管理 API
     safeExposeInMainWorld('downloadAPI', {
         getDownloads: async () => {
@@ -2380,3 +2393,5 @@ if (shouldExposeMainWindowAPIs()) {
         window.dispatchEvent(new CustomEvent('openDesk:visibilityChanged', { detail: visible }));
     });
 }
+
+installMobileAccessPreload(ipcRenderer, process.isMainFrame ?? isMainFramePreload(), isApplicationFrameDocument());

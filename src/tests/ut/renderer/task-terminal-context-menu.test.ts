@@ -190,12 +190,6 @@ describe('task-terminal-panel 终端专属右键菜单', () => {
         container.appendChild(panel);
         doc.body.appendChild(container);
         panel.querySelector('[data-task-terminal-host]').getBoundingClientRect = rect(300, 600);
-        // linkedom 的 <select>.value 是 getter-only，补成可写数据属性
-        Object.defineProperty(panel.querySelector('[data-task-terminal-profile]'), 'value', {
-            value: '',
-            writable: true,
-            configurable: true
-        });
         await flushMicrotasks();
         panel.querySelector('[data-task-terminal-toggle]').dispatchEvent(new win.Event('click', { bubbles: true }));
         await flushMicrotasks();

@@ -192,7 +192,7 @@ const UpdateUserPortraitArgsSchema = z.object({
 
 export class UpdateUserPortraitTool extends BaseTool<typeof UpdateUserPortraitArgsSchema> {
     private readonly onWrite?: () => void;
-    private readonly expectedContent?: string;
+    private expectedContent?: string;
 
     constructor(onWrite?: () => void, expectedContent?: string) {
         super(
@@ -204,6 +204,7 @@ export class UpdateUserPortraitTool extends BaseTool<typeof UpdateUserPortraitAr
         );
         this.onWrite = onWrite;
         this.expectedContent = expectedContent;
+        this.serialExecution = true;
         this.setExecutor(this.handleExecute.bind(this));
     }
 
@@ -264,6 +265,13 @@ export class UpdateUserPortraitTool extends BaseTool<typeof UpdateUserPortraitAr
             }
         }
         await writeUserPortrait(args.content);
+        // 本任务写入成功后的内容即新基线，避免同任务后续写入被误判为外部修改
+        if (this.expectedContent !== undefined) {
+            this.expectedContent = normalizeUserPortraitContent(args.content);
+        }
+        if (taskState && expectedUserPortraitContentByTask.has(taskState)) {
+            setExpectedUserPortraitContentForTask(taskState, normalizeUserPortraitContent(args.content));
+        }
         this.onWrite?.();
         return JSON.stringify({
             success: true,

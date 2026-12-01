@@ -130,6 +130,8 @@ export const enUs: Record<string, string> = {
     'renderer.chatFind.next': 'Next match (Enter)',
     'renderer.chatFind.close': 'Close find (Esc)',
     'renderer.taskSearch.placeholder': 'Search task titles and messages',
+    'renderer.taskSearch.wildcardHint':
+        'Wildcards match within one line. * matches up to ${max} characters in total, ? matches one. Use \\* or \\? to search for the symbol itself.',
     'renderer.taskSearch.close': 'Close search',
     'renderer.taskSearch.chats': 'Chats',
     'renderer.taskSearch.searching': 'Searching',
@@ -282,6 +284,7 @@ export const enUs: Record<string, string> = {
     'headless.permission.request': ' tool requests ',
     'headless.permission.denied': 'Cannot confirm in headless mode, automatically denied',
     'headless.task.complete': 'Task Complete',
+    'headless.task.failed': 'Task Failed',
     'headless.execution.time': 'Execution time: ',
     'headless.token.usage': 'Token usage: ',
     'headless.user': 'User',
@@ -804,10 +807,6 @@ export const enUs: Record<string, string> = {
     // Commands - Notification
     'notification.description': 'Open notification center, view all notifications',
 
-    // Commands - Dashboard
-    'dashboard.description': 'Open fullscreen dashboard, /dashboard bar toggles status bar',
-    'dashboard.bar.description': 'Show/hide status bar',
-
     // Commands - Usage
     'usage.description': 'View model usage statistics',
     'usage.title': 'Model Usage Statistics',
@@ -988,9 +987,8 @@ export const enUs: Record<string, string> = {
     'channel.disable.success': 'Plugin disabled: ${id}\n\nChannel reloaded automatically.',
 
     // Input StatusBar
-    'input.statusbar.switchmode': 'switch mode',
-    'input.statusbar.switchDisplay': 'switch display',
     'input.statusbar.help': 'help',
+    'input.statusbar.shell.mode': 'Shell command mode',
 
     // Help Command
     'help.name': 'help',
@@ -1312,6 +1310,8 @@ export const enUs: Record<string, string> = {
     'filemgr.semanticSearch.result.found': 'Found ${count} results',
     'filemgr.search.partial': 'Some file search routes are unavailable. Available results are shown.',
     'filemgr.search.failed': 'File search is temporarily unavailable. Try again later.',
+    'filemgr.search.bm25_timeout':
+        'Full-text search timed out. Any available results from other routes are shown. Try again later.',
     'filemgr.search.invalid_scope': 'The file search scope is invalid. Choose an indexed file or folder.',
     'filemgr.writeFile.name': 'Write File',
     'filemgr.writeFile.append': ' (Append)',
@@ -1377,6 +1377,7 @@ export const enUs: Record<string, string> = {
     'toolcall.status.running': 'Running…',
     'toolcall.status.success': 'Done',
     'toolcall.status.interrupted': 'Interrupted',
+    'toolcall.status.backgrounded': 'Moved to background',
     'toolcall.status.error': 'Failed',
     'toolcall.name.unknown': 'unnamed tool',
     'tool.validation.invalidArgs': 'Invalid tool arguments: ${details}',
@@ -1405,6 +1406,15 @@ export const enUs: Record<string, string> = {
     'display.command.description': 'Set TUI output display for the current task',
     'display.command.title': 'Output Display',
     'display.command.usage': 'Usage: /display minimal|verbose',
+    'language.description': 'Switch the interface language',
+    'language.usage': 'Usage: /language auto|<locale> (e.g. /language zh-CN)',
+    'language.switched': 'Language switched to',
+    'language.not.found': 'Unknown language: ',
+    'language.available': 'Available languages',
+    'language.current': 'current',
+    'language.save.failed': 'Language setting was not saved',
+    'language.save.failed.hint':
+        'Writing the settings file failed; the interface and the setting keep the previous language.',
     'display.minimal.running.reading': 'Reading `${path}`…',
     'display.minimal.running.tool': 'Running ${tool}',
     'display.minimal.running.thinking': 'Thinking…',
@@ -1529,6 +1539,11 @@ export const enUs: Record<string, string> = {
     'inline.panel.close': 'Esc close',
 
     // Renderer - Mailbox
+    'renderer.mailbox.account.switch': 'Switch account',
+    'renderer.mailbox.account.add': 'Add an email account',
+    'renderer.mailbox.account.empty': 'No accounts available',
+    'renderer.mailbox.account.unconfigured': 'No account configured',
+    'renderer.mailbox.filter.label': 'Mail category',
     'renderer.mailbox.filter.all': 'All',
     'renderer.mailbox.filter.unread': 'Unread',
     'renderer.mailbox.filter.starred': 'Starred',
@@ -1978,27 +1993,38 @@ export const enUs: Record<string, string> = {
     'sp.update.status.upToDate': 'OpenDesk is up to date',
     'sp.update.status.downloading': 'Downloading ${version} in the background${progress}',
     'sp.update.status.ready': 'Version ${version} is downloaded and waiting for background installation',
+    'sp.update.status.manualReady': 'Version ${version} is downloaded and ready to install.',
     'sp.update.status.installing': 'Installing ${version} in the background; running tasks will continue',
+    'sp.update.status.manualInstalling': 'Installing ${version}; running tasks will continue',
     'sp.update.status.installed': 'Version ${version} is installed and will be used the next time OpenDesk starts',
     'sp.update.status.restarting': 'Restarting into ${version}...',
     'sp.update.status.error': 'The update check or download failed. Try again later.',
     'sp.update.status.serviceUnavailable': 'The update service is unavailable. Nothing was installed. Try again later.',
     'sp.update.status.serviceBusy': 'The update service is handling another installation. Try again later.',
     'sp.update.status.packageRejected': 'The installer failed security verification and was not run.',
-    'sp.update.status.installFailed': 'Background installation failed. Try again later.',
+    'sp.update.status.installFailed': 'Installation failed. Try again later.',
     'sp.update.status.restartFailed': 'OpenDesk could not restart. Close and reopen it manually.',
     'sp.update.check': 'Check for Updates',
     'sp.update.installing': 'Installing',
+    'sp.update.installNow': 'Install Now',
     'sp.update.restart': 'Restart Now',
+    'sp.update.viewCurrentNotes': 'Current Version Notes',
+    'sp.update.viewLatestNotes': 'Latest Version Notes',
     'update.installed.title': 'Update Installed',
-    'update.installed.message': 'OpenDesk ${version} was installed in the background. Restart and use it now?',
+    'update.installed.message': 'OpenDesk ${version} was installed. Restart and use it now?',
     'update.installed.activeMessage':
-        'OpenDesk ${version} was installed in the background. Restarting now will stop running tasks. Continue?',
+        'OpenDesk ${version} was installed. Restarting now will stop running tasks. Continue?',
     'update.installed.restart': 'Restart Now',
     'update.installed.stopAndRestart': 'Stop Tasks and Restart',
     'update.installed.later': 'Later',
     'update.available.button': 'OpenDesk ${version} is installed; restart to use the new version',
     'update.available.short': 'Upgrade',
+    'update.ready.button': 'OpenDesk ${version} is downloaded and ready; click to install',
+    'update.whatsNew.title': "What's New in OpenDesk ${version}",
+    'update.whatsNew.noNotes': 'This update includes stability and performance improvements.',
+    'update.whatsNew.community': 'Join the community and share your feedback:',
+    'update.whatsNew.communityLink': 'OpenDesk Community',
+    'update.whatsNew.confirm': 'Got It',
     'main.closeDialog.title': 'Close Window',
     'main.closeDialog.message': 'Do you want to quit OpenDesk or minimize to system tray?',
     'agentgate.storageOversize.title': 'Security Gateway storage is near full',
@@ -2129,6 +2155,12 @@ export const enUs: Record<string, string> = {
     'renderer.agentInput.modelRequired': 'Please choose a model before chatting',
     'renderer.agentInput.taskLoading': 'Loading task, please wait…',
     'renderer.agentInput.model.visionTag': 'vision',
+    'renderer.agentInput.mode.select': 'Select mode',
+    'renderer.agentInput.node.select': 'Select execution node',
+    'renderer.agentInput.node.local': 'Local',
+    'renderer.agentInput.node.localDesc': 'Run on this device',
+    'renderer.agentInput.node.unknownPlatform': 'Unknown platform',
+    'renderer.agentInput.node.noShell': 'No shell declared',
     'renderer.agentInput.submit.sendLabel': 'Send',
     'renderer.agentInput.submit.enterTitle': 'Send (Enter)',
     'renderer.agentInput.submit.ctrlEnterTitle': 'Send (Ctrl+Enter)',
@@ -2203,7 +2235,7 @@ export const enUs: Record<string, string> = {
     'renderer.filemgr.status.readonly': 'Query Mode',
     'renderer.filemgr.status.disabled': 'Disabled',
     'renderer.filemgr.status.error': 'Error',
-    // Plugin feature gating (ctx.features.disable / ctx.features.disableApplication)
+    // Plugin feature gating (ctx.features.disableFeature / ctx.features.disableApplication)
     'feature.memory.disabled': 'Memory is disabled',
     'feature.application.disabled': 'Application ${bundleName} has been disabled by a plugin',
     'renderer.filemgr.mode.full': 'Full Index',
@@ -2224,6 +2256,18 @@ export const enUs: Record<string, string> = {
         'Some file scan results previously failed to save; awaiting a later scan to confirm recovery.',
     'renderer.filemgr.source.unavailable': 'Path unavailable',
     'renderer.filemgr.source.unavailableWithCount': 'Path unavailable · Previously ${count} files',
+    'renderer.filemgr.source.progress.body': 'Keyword index · ${done}/${total}',
+    'renderer.filemgr.source.progress.semantic': 'Semantic index · ${done}/${total}',
+    'renderer.filemgr.source.progress.completed': 'Index complete',
+    'renderer.filemgr.source.fullText.withCounts': 'Full-text index · ${done} / ${total} files',
+    'renderer.filemgr.source.ring.fullText': 'Full-text index ${done}/${total}',
+    'renderer.filemgr.source.ring.vector': 'Vector index ${done}/${total}',
+    'filemgr.status.fullText.summary':
+        'Full-text index: ${done} / ${total} done · ${pending} pending · ${failed} failed',
+    'filemgr.status.fullText.resetting': 'Full-text index: rebuilding · ${done} / ${total} done',
+    'renderer.homepage.search.embedUnavailable': 'Smart content search is off. Only file names are searched.',
+    'renderer.homepage.search.embedUnavailableFullText':
+        'Smart content search is off. Searching file names and content keywords.',
     'renderer.filemgr.source.scan.withCounts': 'Scanning · ${embedded} / ${total} files',
     'renderer.filemgr.source.empty': 'No scannable files found',
     'renderer.filemgr.source.fileCount': ' · ${count} files',
@@ -2295,6 +2339,7 @@ export const enUs: Record<string, string> = {
     'renderer.sidebar.searchResults': 'Search Results',
     'renderer.sidebar.runningTasks': 'RECENT',
     'renderer.sidebar.taskList': 'TASKS',
+    'renderer.sidebar.taskViewLabel': 'Task grouping',
     'renderer.sidebar.viewByTime': 'Group by time',
     'renderer.sidebar.viewByWorkspace': 'Group by workspace',
     'renderer.sidebar.viewByTimeShort': 'By time',
@@ -2354,39 +2399,8 @@ export const enUs: Record<string, string> = {
     'renderer.sidebar.favorite': 'Favorite',
     'renderer.sidebar.unfavorite': 'Unfavorite',
     'renderer.sidebar.forkTask': 'Duplicate task',
-    // File trash floating window
-    'trash.window.title': 'File Trash',
-    'trash.window.searchPlaceholder': 'Search deleted files by name or path',
-    'trash.window.taskScopeOnly': 'Only files deleted by this task',
-    'trash.window.restore': 'Restore',
-    'trash.window.open': 'Open',
-    'trash.window.opening': 'Opening…',
-    'trash.window.openTitle': 'Open a copy of the trashed file with the system default app',
-    'trash.window.openFailedTitle': 'Open failed',
-    'trash.window.openFailedMessage': 'Failed to open the file:\n${message}',
-    'trash.window.restoring': 'Restoring…',
-    'trash.window.empty': 'The trash is empty',
-    'trash.window.noMatch': 'No matching files',
-    'trash.window.loadFailed': 'Failed to load trash',
-    'trash.window.loading': 'Loading…',
-    'trash.window.overwriteTitle': 'File already exists',
-    'trash.window.overwriteMessage':
-        'A different file already exists at the target path (last modified ${mtime}). Overwrite?\n${path}',
-    'trash.window.overwriteMessageNoTime': 'A different file already exists at the target path. Overwrite?\n${path}',
-    'trash.window.overwriteConfirm': 'Overwrite',
-    'trash.window.unnamedTask': 'Unnamed task',
-    'trash.window.justNow': 'Just now',
-    'trash.window.minutesAgo': '${count} min ago',
-    'trash.window.hoursAgo': '${count} h ago',
-    'trash.window.identicalTitle': 'File already identical',
-    'trash.window.identicalMessage':
-        'The trashed file is identical to the existing file at the target path. No restore needed.\n${path}',
-    'trash.window.restoreSuccessTitle': 'Restored successfully',
-    'trash.window.restoreSuccessMessage': 'The file has been copied back to:\n${path}',
-    'trash.window.restoreFailedTitle': 'Restore failed',
-    'trash.window.restoreFailedMessage': 'Failed to restore the file:\n${message}',
     'renderer.sidebar.rename': 'Rename',
-    'renderer.sidebar.fileTrash': 'File Trash',
+    'renderer.sidebar.fileTrash': 'Trash',
     'renderer.sidebar.deleteTask': 'Delete task',
     'renderer.sidebar.deleteAllTasks': 'Delete all tasks',
     'renderer.sidebar.deleteWorkspaceTasks': 'Delete tasks in workspace',
@@ -2525,6 +2539,26 @@ export const enUs: Record<string, string> = {
     'renderer.admin.feedbackEmpty': 'No feedback yet',
     'renderer.admin.openAttachment': 'Download attachment',
     'renderer.admin.attachmentSaved': 'Attachment saved to ${path}',
+    'renderer.admin.oneClickDevelop': 'Develop',
+    'renderer.admin.oneClickFix': 'Fix',
+    'renderer.admin.oneClickPreparing': 'Preparing…',
+    'renderer.admin.composeButtonTitle': 'Prefill a new task with this feedback',
+    'renderer.admin.composeReady': 'Prefilled into the new task input — press send to start',
+    'renderer.admin.composeReadyWithFailed':
+        'Prefilled into the new task input — ${count} attachment(s) failed to download and were skipped',
+    'renderer.admin.composeFailed': 'Could not prefill the new task input — please retry',
+    'renderer.admin.composeBusy': 'The previous prefill is still running — please retry shortly',
+    'renderer.admin.composeNeedsMainWindow': 'Open the admin panel inside the main window to prefill a new task',
+    'renderer.admin.composeBugPrompt': 'Please fix the following bug from user feedback (#${id}):\n\n${content}',
+    'renderer.admin.composeFeaturePrompt':
+        'Please implement the following feature request from user feedback (#${id}):\n\n${content}',
+
+    // Renderer - New task prefill (admin panel one-click develop / fix)
+    'renderer.taskCompose.source': 'New task',
+    'renderer.taskCompose.failedTitle': 'Could not prefill the new task',
+    'renderer.taskCompose.failed':
+        'Could not prefill the new task input. Return to the admin panel and retry, or start a task manually.',
+    'renderer.taskCompose.busy': 'The previous prefill is still running — please retry shortly.',
 
     // Renderer - Personal Center
     'renderer.personal.title': 'Profile',
@@ -2815,8 +2849,8 @@ export const enUs: Record<string, string> = {
     'renderer.taskview.menu.edit': 'Edit Message',
     'renderer.taskview.menu.editHint':
         'Edit this message. Confirming the edit deletes later content and re-executes it.',
-    'renderer.taskview.menu.continueFromHere': 'Re-execute',
     'renderer.taskview.menu.continueHint': 'Delete later content, then re-execute this message',
+    'renderer.taskview.menu.continueAssistantHint': 'Delete everything after this reply, then keep writing from here',
     'renderer.taskview.menu.resendHint': 'Send this message again at the end of the conversation',
     'renderer.taskview.menu.messageUnavailable':
         'This user message no longer exists. Refresh the conversation and try again.',
@@ -2979,7 +3013,8 @@ export const enUs: Record<string, string> = {
     'renderer.taskview.action.fork': 'Fork conversation',
     'renderer.taskview.action.edit': 'Edit',
     'renderer.taskview.action.resubmit': 'Send & Re-run',
-    'renderer.taskview.action.resend': 'Send again',
+    'renderer.taskview.action.continueFromHere': 'Continue from here',
+    'renderer.taskview.action.resend': 'Send this message again at the end of the task',
     'renderer.taskview.menu.sendAgainHint': 'Send the edited message and run it again',
     'renderer.taskview.fileTag.preview': 'Preview',
     'renderer.taskview.fileTag.copyPath': 'Copy file path',
@@ -3557,6 +3592,8 @@ export const enUs: Record<string, string> = {
     'main.desktop.card.noHtml': 'The Agent did not generate valid card HTML',
     'main.desktop.card.timeout':
         'Card generation timed out (3 minutes). The model may be unavailable — right-click the card to retry later.',
+    'main.task.continueFromHerePrompt':
+        'Continue from where the previous reply left off. Do not repeat what has already been said.',
 
     ...modelEnUs
 };

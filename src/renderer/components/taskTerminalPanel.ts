@@ -9,6 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from './dropdown-select.js';
 import xtermStyles from '@xterm/xterm/css/xterm.css?inline';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
@@ -56,8 +57,6 @@ const PANEL_CSS = `
     .task-terminal-title i { color: var(--od-accent, #4267b2); }
     .task-terminal-status { flex: 1; min-width: 0; overflow: hidden; color: var(--od-text-muted, #6b7280); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
     .task-terminal-actions { display: flex; align-items: center; gap: 5px; margin-left: auto; }
-    .task-terminal-actions select { height: 26px; max-width: 150px; padding: 0 5px; border: 1px solid var(--od-border-strong, #d1d5db); border-radius: 5px; background: var(--od-bg-elevated, #fff); color: var(--od-text, #374151); font: inherit; font-size: 11px; }
-    .task-terminal-actions select:disabled { cursor: wait; opacity: .5; }
     .task-terminal-body { position: relative; height: 220px; padding: 6px 8px; box-sizing: border-box; }
     .task-terminal-host { width: 100%; height: 100%; overflow: hidden; }
     .task-terminal-message { position: absolute; inset: 0; display: grid; place-items: center; padding: 16px; background: #101216; color: #aab2c0; text-align: center; font-size: 12px; }
@@ -67,8 +66,8 @@ const PANEL_CSS = `
        纯黑背景盖住终端主体，absolute 定位还截获 mousedown 使 terminal.focus()
        永不触发（黑屏 + 输入无响应）。必须用同源规则显式恢复 hidden 语义。 */
     .task-terminal-message[hidden] { display: none !important; }
-    .task-terminal-actions button { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 1px solid var(--od-border-strong, #d1d5db); border-radius: 5px; background: var(--od-bg-elevated, #fff); color: var(--od-text, #374151); font: inherit; font-size: 11px; cursor: pointer; }
-    .task-terminal-actions button:hover { background: var(--od-bg-hover, #f3f4f6); }
+    .task-terminal-actions > button { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 1px solid var(--od-border-strong, #d1d5db); border-radius: 5px; background: var(--od-bg-elevated, #fff); color: var(--od-text, #374151); font: inherit; font-size: 11px; cursor: pointer; }
+    .task-terminal-actions > button:hover { background: var(--od-bg-hover, #f3f4f6); }
     /* 收起态依赖 [hidden] 折叠 body/resizer：作者源一旦为二者声明 display，
        将恒覆盖 UA 样式表的 [hidden]{display:none}（message 遮罩黑屏 bug 同构陷阱），
        必须用同源规则显式恢复 hidden 语义。 */
@@ -190,7 +189,7 @@ export class TaskTerminalPanel extends HTMLElement {
     private exitUnsubscribe: (() => void) | null = null;
     private resizeObserver: ResizeObserver | null = null;
     private statusElement: HTMLElement | null = null;
-    private profileSelect: HTMLSelectElement | null = null;
+    private profileSelect: HTMLButtonElement | null = null;
     private messageElement: HTMLElement | null = null;
     private resizerElement: HTMLElement | null = null;
     private opened = false;
@@ -369,7 +368,18 @@ export class TaskTerminalPanel extends HTMLElement {
                     </span>
                     <span class="task-terminal-status" data-task-terminal-status>${this.t('renderer.taskTerminal.closed')}</span>
                     <div class="task-terminal-actions">
-                        <select data-task-terminal-profile aria-label="${this.t('renderer.taskTerminal.profile')}"></select>
+                        ${renderDropdownSelect({
+                            id: 'task-terminal-profile',
+                            label: this.t('renderer.taskTerminal.profile'),
+                            value: '',
+                            options: [],
+                            compact: true,
+                            matchTriggerWidth: false,
+                            minPanelWidth: 174,
+                            panelAlign: 'end',
+                            style: 'width: 174px; max-width: 100%',
+                            attributes: 'data-task-terminal-profile'
+                        })}
                         <button type="button" class="task-terminal-toggle" data-task-terminal-toggle
                             aria-expanded="${this.collapsed ? 'false' : 'true'}"
                             title="${this.t('renderer.taskTerminal.expand')}"
@@ -385,6 +395,7 @@ export class TaskTerminalPanel extends HTMLElement {
             </section>
         `;
         this.statusElement = this.querySelector('[data-task-terminal-status]');
+        bindDropdownSelects(this);
         this.profileSelect = this.querySelector('[data-task-terminal-profile]');
         this.messageElement = this.querySelector('[data-task-terminal-message]');
         this.resizerElement = this.querySelector('[data-task-terminal-resizer]');
@@ -396,7 +407,7 @@ export class TaskTerminalPanel extends HTMLElement {
             this.startDrag(event.pointerId, event.clientY);
         });
         this.profileSelect?.addEventListener('change', () => {
-            this.profileId = this.profileSelect?.value || '';
+            this.profileId = this.profileSelect?.getAttribute('value') || '';
             void this.restartSession();
         });
         this.querySelector('[data-task-terminal-toggle]')?.addEventListener('click', () => this.toggleCollapsed());
@@ -456,13 +467,10 @@ export class TaskTerminalPanel extends HTMLElement {
                 return;
             }
             this.profileId = this.profileId || this.profiles[0].id;
-            this.profileSelect!.innerHTML = this.profiles
-                .map(
-                    (profile) =>
-                        `<option value="${this.escape(profile.id)}">${this.escape(this.t(PROFILE_LABELS[profile.kind]))}</option>`
-                )
-                .join('');
-            this.profileSelect!.value = this.profileId;
+            updateDropdownSelect(this.profileSelect!, this.profileId, this.profiles.map((profile) => ({
+                value: profile.id,
+                label: this.t(PROFILE_LABELS[profile.kind])
+            })));
             // 可见时立即拉起会话；不可见时等 ResizeObserver 在 tab 首次激活时拉起。
             if (this.isTerminalVisible()) await this.restartSession();
         } catch (error) {

@@ -242,8 +242,12 @@ test.each([false, true])(
         expect(seen).toEqual(['original task', 'actually use blue']);
         expect(task.inputQueue.returnedSnapshot()).toEqual([{ id: 'retained-red', text: 'use red' }]);
         jest.spyOn(task, 'processTaskTurn').mockResolvedValue(undefined);
-        await task.submitUserMessage('use red', { returnedInputId: 'retained-red' });
-        await task.submitUserMessage('use red', { returnedInputId: 'retained-red' });
+        const onUserMessageCommitted = jest.fn();
+        const options = { returnedInputId: 'retained-red', onUserMessageCommitted };
+        await task.submitUserMessage('use red', options);
+        await task.submitUserMessage('use red', options);
+        expect(onUserMessageCommitted).toHaveBeenCalledTimes(1);
+        expect(onUserMessageCommitted).toHaveBeenCalledWith('retained-red');
         expect(visibleUserTexts(task)).toEqual(['original task', 'actually use blue', 'use red']);
         expect(task.inputQueue.returnedSnapshot()).toEqual([]);
     }

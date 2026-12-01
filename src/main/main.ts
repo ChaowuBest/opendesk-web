@@ -15,6 +15,7 @@ declare const __IS_DEV__: boolean;
 import { FileWatchService, type FileWatchSubscription } from './services/file-watch/service.js';
 import { TaskSearchService, searchVisibleTasks } from './services/task-search/service.js';
 import { TASK_SEARCH_MAX_QUERY, TASK_SEARCH_MAX_RESULTS } from '../common/task-search.js';
+import { getChatImageMimeType } from '../common/chat-image-attachment.js';
 import { createRequire } from 'module';
 
 import {
@@ -33,6 +34,7 @@ import {
     clipboard
 } from 'electron';
 import type { WebContents } from 'electron';
+import { installBrowserCertificates } from './applications/browser/certificateElectron.js';
 import { installBrowserCredentials } from './services/browser-credentials/manager.js';
 import { initializeBrowserCredentials } from './services/browser-credentials/runtime.js';
 import {
@@ -50,6 +52,7 @@ import { saveSettingObject, importQuickPassConfiguration } from './applications/
 import { QuickPassHelper } from './utils/quickpass.js';
 import { getWindowsDrives } from './utils/drives.js';
 import { listFileEntries, listWorkspaceEntries, readTextFile, resolveWorkspaceFilePath } from './utils/file-browser.js';
+import { readImageDimensions } from './utils/image-dimensions.js';
 import { sandboxPathToHostPath } from '../common/utils/path.js';
 import { toErrorMessage } from '../common/utils/error.js';
 import { PROVIDER_TEMPLATES } from './tui/components/config/providers.js';
@@ -101,12 +104,12 @@ import { registerTaskTransferHandlers } from './utils/task-transfer-ipc.js';
 import { refreshRuntimePreferredSystemLanguages } from './utils/system-language-refresh.js';
 import * as taskTransfer from './aikernel/task/transfer.js';
 import { releaseTaskMemory } from './aikernel/task/memory.js';
+import { readExternalizedImageFile } from './aikernel/task/image-externalization.js';
 import { saveTaskExportHtml } from './utils/export-html-writer.js';
 import { exportLogEntries } from './utils/export-log.js';
 import { createLocalExportDestinationHost } from './utils/export-local-destination.js';
 import { getMainThemeService, registerThemeHandlers } from '../renderer/theme/main-theme-service.js';
 import { AgentRegistry } from './aikernel/agents/registry.js';
-import { ElectronPermissionPromptProvider } from './aikernel/security/electronPrompt.js';
 import { ElectronExitPlanModeProvider } from './aikernel/interaction/electronExitPlanMode.js';
 import {
     activateOpenDeskOfficeContents,
@@ -131,13 +134,13 @@ import { startMemoryCleanupScheduler } from './aikernel/memory/cleanup.js';
 import { getFeatureManager } from '../common/features/manager.js';
 import { OPENDESK_FEATURES, resolveFeatureLocalizedText } from '../common/features/registry.js';
 import { startProxyEnvRefreshScheduler, onNetworkConfigChanged } from './utils/proxy-env.js';
-import { startReporter } from './utils/reporter.js';
+import { startHeartbeatReporter, syncHeartbeatReporter } from './telemetry/heartbeat.js';
 import { submitFeedback } from './utils/feedback.js';
 import type { RankPeriod } from './telemetry/local-telemetry.js';
 import { createTaskUsageViewService } from './telemetry/task-usage-view.js';
 import { TelemetryOperation, TelemetryOperationRegistry } from './telemetry/operation.js';
 import { registerGoalHooks } from './aikernel/goal/hooks.js';
-import { registerDesktopAPIHandlers, registerTrashAPIHandlers } from './windows/handlers.js';
+import { registerDesktopAPIHandlers } from './windows/handlers.js';
 import { DisplayZoomSync } from './windows/display-zoom-sync.js';
 import { initializeHarnesses } from './aikernel/harnesses/index.js';
 import { initAgentGateHook } from './applications/agentgate/hook.js';
@@ -191,7 +194,7 @@ import {
     updateTaskWorkspace
 } from './aikernel/task/mode.js';
 import { resolveTaskModelContextSize, setTaskModel } from './aikernel/task/model.js';
-import { createGuiTask, submitGuiTaskMessage } from './applications/task-gui/operations.js';
+import { createGuiTask, submitGuiTaskMessage, continueGuiTaskFromMessage } from './applications/task-gui/operations.js';
 import { createGuiGoalOperations } from './applications/task-gui/goals.js';
 import { applyWorkspaceSelection } from './applications/settings/workspace.js';
 import {
@@ -221,6 +224,8 @@ import {
     setMainWindowHidden,
     setMainWindowFocused
 } from './windows/task-status-widget-window.js';
+import { mobileInteractionRuntime, type MobileAccessApplication } from './applications/mobileaccess/app.js';
+import { createMobileQuitBarrier, startElectronMobileAccess } from './applications/mobileaccess/electron.js';
 import { registerElectronUpdateService } from './updater/electron-service.js';
 
 let telemetryModulePromise: Promise<typeof import('./telemetry/index.js')> | undefined;
@@ -229,6 +234,19 @@ function loadTelemetryModule(): Promise<typeof import('./telemetry/index.js')> {
         telemetryModulePromise = import('./telemetry/index.js');
     }
     return telemetryModulePromise;
+}
+
+let telemetryReadyPromise: Promise<void> | undefined;
+
+/**
+ * 运行期遥测初始化（幂等）：主窗口显示后才初始化，启动阶段不采集遥测。
+ * 关闭遥测时会把 promise 复位，之后再次请求（如窗口重开）仍能重新初始化。
+ */
+function ensureTelemetryReady(): Promise<void> {
+    if (!telemetryReadyPromise) {
+        telemetryReadyPromise = loadTelemetryModule().then((telemetry) => telemetry.initTelemetry());
+    }
+    return telemetryReadyPromise;
 }
 
 /** 当前在 Electron GUI 中选择的 modeId */
@@ -260,11 +278,11 @@ function getFeatureStatePayload() {
 }
 
 /**
- * 记忆特性门控联动（ctx.features.disable('memory')）：
+ * 记忆特性门控联动（ctx.features.disableFeature('memory')）：
  * 禁用时注销任务回顾钩子并停掉记忆清理调度器，恢复时重新注册。
  */
 let stopMemoryCleanupSchedulerFn: (() => void) | null = null;
-/** 记忆特性联动订阅；重复进入 startApplication 时不重复注册 */
+/** 特性门控联动订阅（记忆 + 遥测）；重复进入 startApplication 时不重复注册 */
 let featureStateSubscription: (() => void) | undefined;
 function syncMemoryFeatureState(): void {
     if (getFeatureManager().isFeatureDisabled('memory')) {
@@ -286,7 +304,7 @@ function syncMemoryFeatureState(): void {
 /**
  * 用户级记忆开关（gui_config.memory_enabled）到特性门控的映射。
  *
- * 与插件 `ctx.features.disable('memory')` 是叠加关系：任意一方要求禁用即生效，
+ * 与插件 `ctx.features.disableFeature('memory')` 是叠加关系：任意一方要求禁用即生效，
  * 所以用固定的 owner id 单独持有一份禁用，插件释放自己那份不会误恢复用户关掉的记忆。
  */
 const USER_MEMORY_DISABLE_OWNER = 'user-setting';
@@ -295,6 +313,39 @@ function syncMemoryFeatureFromUserSetting(): void {
     const enabled = Setting.getInstance().getData().gui_config?.memory_enabled !== false;
     // setFeatureDisabled 内部幂等：状态没变化不会触发 notify，重复调用安全
     getFeatureManager().setFeatureDisabled('memory', USER_MEMORY_DISABLE_OWNER, !enabled);
+}
+
+/**
+ * 远程遥测特性联动（ctx.features.disableFeature('telemetry')）：
+ * 设备心跳与遥测协议分属两条通道，但都由 telemetry 模块按同一特性状态启停。
+ * 心跳的启停逻辑收口在 telemetry/heartbeat.ts，这里只需要按特性变化触发同步；
+ * 遥测模块按需延迟加载，运行期初始化前不主动加载重量级依赖。
+ */
+function syncTelemetryFeatureState(): void {
+    // 心跳是轻量的，不依赖遥测协议模块是否已加载：窗口显示前被禁用也要立刻停掉
+    syncHeartbeatReporter();
+    if (!telemetryReadyPromise) return;
+    void telemetryReadyPromise
+        .then(() => loadTelemetryModule())
+        .then((telemetry) => telemetry.syncTelemetryFeatureGate())
+        .catch((error: unknown) => {
+            // 加载/初始化失败后复位，让下次特性变化重新尝试，而不是一直复用被拒的 promise
+            telemetryReadyPromise = undefined;
+            logger.warn(`sync telemetry feature gate failed: ${String(error)}`);
+        });
+}
+
+/**
+ * 特性门控联动订阅：记忆与遥测各自按特性状态启停自身资源。
+ * 重复进入 startApplication 时不重复注册。
+ */
+function subscribeFeatureStateChanges(): () => void {
+    const manager = getFeatureManager();
+    const unsubscribers = [
+        manager.onFeaturesChanged(syncMemoryFeatureState),
+        manager.onFeaturesChanged(syncTelemetryFeatureState)
+    ];
+    return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
 }
 
 function publishTaskTodosCleared(taskIds: Iterable<string>): void {
@@ -331,7 +382,8 @@ import { initializeHarmonyLocalRuntimeState } from '../platforms/bridges/harmony
 declare const FSService: any;
 declare const recallApplication: any;
 
-setPlatform(new ElectronPlatform(app));
+const electronPlatform = new ElectronPlatform(app);
+setPlatform(electronPlatform);
 useConsoleTransport();
 initializeHarmonyRuntimeEnvironment();
 initializeHarmonyLocalRuntimeState();
@@ -646,9 +698,9 @@ async function initBrowserSession() {
             // 获取 BrowserApplication 实例
             const browserApp = ApplicationRegistry.getApplication('browser') as any;
 
-            // 初始化证书验证器（支持用户导入的根证书 + 系统根证书）
+            // 初始化证书验证器（支持用户导入的证书 + 系统根证书）
             if (browserApp?.initCertificateVerifier) {
-                void browserApp.initCertificateVerifier().catch((err: any) => {
+                await browserApp.initCertificateVerifier().catch((err: any) => {
                     logger.error(`initCertificateVerifier 失败: ${err?.message || err}`);
                 });
             }
@@ -1101,6 +1153,7 @@ const createWindow = () => {
     displayZoomSync.add(mainWindow);
     mainWindow.once('closed', () => displayZoomSync.remove(mainWindow));
     installWebviewHostHandlers(mainWindow);
+    installBrowserCertificates(mainWindow, isEmbeddedBrowserContents);
     if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
         mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL']);
     } else {
@@ -1334,7 +1387,9 @@ const registerModeAPIHandlers = () => {
                 return { status: 'error', message: `task ${taskId} not found` };
             }
 
-            const switched = await switchTaskMode(task, modeId, () => new ElectronPermissionPromptProvider());
+            const switched = await switchTaskMode(task, modeId, () =>
+                electronPlatform.createPermissionPromptProvider()
+            );
             if (!switched) {
                 return { status: 'error', message: `unknown mode: ${modeId}` };
             }
@@ -1369,7 +1424,7 @@ const registerBrowserAPIHandlers = () => {
 
 const registerMemoryAPIHandlers = () => {
     type MemoryInvokeHandler = Parameters<typeof ipcMain.handle>[1];
-    // 记忆特性被插件禁用（ctx.features.disable('memory')）时记忆相关 IPC 一律不可用：
+    // 记忆特性被插件禁用（ctx.features.disableFeature('memory')）时记忆相关 IPC 一律不可用：
     // 侧栏入口已经隐藏，这里堵住渲染进程的旁路调用，避免继续读写记忆数据。
     const handleMemoryIPC = (channel: string, handler: MemoryInvokeHandler) => {
         ipcMain.handle(channel, async (event, ...args) => {
@@ -1489,7 +1544,7 @@ const registerTaskManagerAPIHandlers = () => {
     registerTaskTransferHandlers(globalState.taskManagerState, () => globalMainWindow, taskTransfer);
     const taskSearch = new TaskSearchService(
         getTaskDirectory(),
-        path.join(getOpendeskDirectory(), 'task-search-v1.sqlite'),
+        path.join(getOpendeskDirectory(), 'task-search-v3.sqlite'),
         {
             onChange: (unavailable) => broadcastToAllWindows('taskManager:searchChanged', unavailable === true),
             onError: (error) => logger.warn(`Task search worker failed: ${error.stack || error.message}`)
@@ -1617,7 +1672,7 @@ const registerTaskManagerAPIHandlers = () => {
                 return _currentElectronModeId;
             },
             defaultExecutionNodeId: globalState.getDefaultExecutionNodeId(),
-            permissionPromptFactory: () => new ElectronPermissionPromptProvider(),
+            permissionPromptFactory: () => electronPlatform.createPermissionPromptProvider(),
             createInteractionToolset: (task) => getPlatform().createInteractionToolset(task)
         });
     });
@@ -1697,7 +1752,7 @@ const registerTaskManagerAPIHandlers = () => {
         try {
             await updateTaskWorkspace(task, newWorkspace, {
                 currentModeId: _currentElectronModeId,
-                permissionPromptFactory: () => new ElectronPermissionPromptProvider()
+                permissionPromptFactory: () => electronPlatform.createPermissionPromptProvider()
             });
             return { status: 'ok' };
         } catch (err: any) {
@@ -1953,6 +2008,9 @@ const registerTaskManagerAPIHandlers = () => {
     ipcMain.handle('taskManager:submitMessage', async (_event, taskId, details) => {
         return submitGuiTaskMessage(globalState.taskManagerState, taskId, details);
     });
+    ipcMain.handle('taskManager:continueFromMessage', async (_event, taskId, messageId) => {
+        return continueGuiTaskFromMessage(globalState.taskManagerState, taskId, messageId);
+    });
     ipcMain.handle('taskManager:rewindToUserMessage', async (_event, taskId, messageId, options) => {
         const task = globalState.taskManagerState.getTask(taskId);
         if (task === undefined) {
@@ -1984,7 +2042,15 @@ const registerTaskManagerAPIHandlers = () => {
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
         }
-        task.interruptForNewMessage();
+        // 必须等移交后台完成再返回：GUI 紧接着就会提交新消息，
+        // 上下文里此刻必须是"命令仍在后台运行"，而不是"任务已停止"
+        try {
+            await task.interruptForNewMessage();
+        } catch (error) {
+            // 中断流程出错不能连累用户的新消息：GUI 收到 reject 会直接放弃提交，
+            // 用户刚输入的内容就只能留在队列里等下一次机会
+            logger.error(`taskManager:interruptForNewMessage failed for task ${taskId}: ${String(error)}`);
+        }
         return { status: 'ok' };
     });
     ipcMain.handle('taskManager:skipRetryDelay', (event, taskId) => {
@@ -2105,6 +2171,18 @@ const registerTaskManagerAPIHandlers = () => {
             return { status: 'error', message: error.message };
         }
     });
+    // 读取外置的工具结果原图（issue #341）：恢复任务时内存里只有缩略图，
+    // 点击查看大图等显式消费场景才通过本通道从磁盘按需加载
+    ipcMain.handle('taskManager:readExternalizedImage', async (_event, taskId, relativePath) => {
+        if (typeof taskId !== 'string' || taskId.length === 0 || typeof relativePath !== 'string') {
+            return { status: 'error', message: 'invalid externalized image request' };
+        }
+        try {
+            return { status: 'ok', data: await readExternalizedImageFile(taskId, relativePath) };
+        } catch (error: any) {
+            return { status: 'error', message: error?.message || String(error) };
+        }
+    });
     // 将任务的 .task.json 导出到用户选择的路径
     ipcMain.handle('taskManager:exportTaskJson', async (event, taskId, filePath) => {
         const task = globalState.taskManagerState.getTask(taskId);
@@ -2128,6 +2206,31 @@ async function readFileMetadata(filePath: string): Promise<{ systemPath: string;
     const stats = await fs.promises.stat(systemPath);
     if (!stats.isFile()) throw new Error('not a file');
     return { systemPath, size: stats.size };
+}
+
+async function readChatImage(filePath: string, mimeType: string): Promise<string | undefined> {
+    const file = await fsPromises.open(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+    try {
+        const stat = await file.stat();
+        if (!stat.isFile() || stat.size > 20 * 1024 * 1024) return;
+
+        // Read one extra byte to detect a file growing after the size check.
+        const bytes = Buffer.allocUnsafe(stat.size + 1);
+        let offset = 0;
+        while (offset < bytes.length) {
+            const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
+            if (!bytesRead) break;
+            offset += bytesRead;
+        }
+        if (offset !== stat.size) return;
+
+        const image = bytes.subarray(0, offset);
+        const dimensions = readImageDimensions(image, mimeType);
+        if (!dimensions?.width || !dimensions.height || dimensions.width * dimensions.height > 100_000_000) return;
+        return `data:${mimeType};base64,${image.toString('base64')}`;
+    } finally {
+        await file.close();
+    }
 }
 
 const registerFSAPIHandlers = () => {
@@ -2220,18 +2323,44 @@ const registerFSAPIHandlers = () => {
             await getPlatform().openPath(filePath);
             return { status: 'ok' };
         }));
-    ipcMain.handle('fs:dialog-open', async () => {
+    const selectFiles = async () => {
         const { canceled, filePaths } = await dialog.showOpenDialog({
             title: t('main.dialog.openFile'),
             properties: ['openFile', 'multiSelections'] // 允许选文件、允许多选
         });
-
-        if (canceled) {
-            return []; // 用户取消，返回空数组
-        } else {
-            // 将 Windows 路径的反斜杠统一替换为正斜杠，保持前后端一致
-            return filePaths.map((p) => p.replace(/\\/g, '/'));
+        return canceled ? [] : filePaths;
+    };
+    // 将 Windows 路径的反斜杠统一替换为正斜杠，保持前后端一致
+    const toRendererPath = (filePath: string) => filePath.replace(/\\/g, '/');
+    ipcMain.handle('fs:dialog-open', async () => (await selectFiles()).map(toRendererPath));
+    ipcMain.handle('fs:dialog-open-chat-attachments', async (event) => {
+        if (event.sender.isDestroyed() || event.senderFrame !== event.sender.mainFrame) {
+            throw new Error('Chat attachment selection requires the main frame');
         }
+
+        const filePaths: string[] = [];
+        const images: { name: string; dataUrl: string }[] = [];
+        const failedImageNames: string[] = [];
+        for (const filePath of await selectFiles()) {
+            const mimeType = getChatImageMimeType(path.extname(filePath).slice(1));
+            if (!mimeType) {
+                filePaths.push(toRendererPath(filePath));
+                continue;
+            }
+
+            const name = path.basename(filePath);
+            try {
+                const dataUrl = await readChatImage(filePath, mimeType);
+                if (dataUrl) {
+                    images.push({ name, dataUrl });
+                } else {
+                    failedImageNames.push(name);
+                }
+            } catch {
+                failedImageNames.push(name);
+            }
+        }
+        return { filePaths, images, failedImageNames };
     });
     ipcMain.handle('fs:dialog-open-directory', async () => {
         const { canceled, filePaths } = await dialog.showOpenDialog({
@@ -3419,16 +3548,17 @@ async function startApplication(): Promise<void> {
     initializeRegistry();
     initializeRegistryProtocols();
 
-    let telemetryReadyPromise: Promise<void> | undefined;
-    const ensureTelemetryReady = (): Promise<void> => {
-        if (!telemetryReadyPromise) {
-            telemetryReadyPromise = loadTelemetryModule().then((telemetry) => telemetry.initTelemetry());
-        }
-        return telemetryReadyPromise;
-    };
-
+    const mobileAccess = ApplicationRegistry.getApplication('mobileaccess') as MobileAccessApplication;
+    const deferQuitForMobileAccess = createMobileQuitBarrier(
+        () => mobileAccess.beforeExit(),
+        () => app.quit()
+    );
     app.on('before-quit', (event) => {
         if (officeQuitApproved) {
+            if (deferQuitForMobileAccess()) {
+                event.preventDefault();
+                return;
+            }
             isAppQuitting = true;
             void disposePluginHost();
             return;
@@ -3486,24 +3616,8 @@ async function startApplication(): Promise<void> {
         const ensureBrowserReady = (): Promise<void> => {
             if (!browserReadyPromise) {
                 browserReadyPromise = (async () => {
-                    try {
-                        const browserApp = ApplicationRegistry.getApplication('browser') as any;
-                        if (browserApp?.constructor?._refreshCertCache) {
-                            await browserApp.constructor._refreshCertCache();
-                        }
-                    } catch (err: any) {
-                        logger.error(`证书缓存初始化失败: ${err?.message || err}`);
-                    }
-
                     await initBrowserSession();
                     registerRendererFramePreload();
-
-                    // 全局证书错误处理：使用内存缓存同步匹配
-                    app.on('certificate-error', (event, webContents, url, error, certificate, callback) => {
-                        const browserApp = ApplicationRegistry.getApplication('browser') as any;
-                        const matched = browserApp?.constructor?.matchCachedFingerprint?.(certificate.fingerprint);
-                        callback(!!matched);
-                    });
                 })();
             }
             return browserReadyPromise;
@@ -3560,6 +3674,8 @@ async function startApplication(): Promise<void> {
 
         // BrowserWindow 已开始加载；同步恢复任务状态时 renderer 进程可以并行解析页面。
         GlobalState.initialize();
+        const { deliveryChannel } = mobileAccess[mobileInteractionRuntime];
+        electronPlatform.setInteractionDeliveryChannel(deliveryChannel);
         registerTaskManagerAPIHandlers();
         registerElectronUpdateService({
             getMainWindow: () => globalMainWindow,
@@ -3604,8 +3720,6 @@ async function startApplication(): Promise<void> {
         // 记忆清理调度器的生命周期统一由 syncMemoryFeatureState 管理（跟随 memory 特性门控启停），
         // 不在此处再启动一个不受门控约束的实例。
         startProxyEnvRefreshScheduler();
-        // 启动时上报设备心跳，之后每 5 小时上报一次（fire-and-forget，不阻塞主流程）
-        startReporter('desktop');
 
         await initializePluginHost();
         GlobalState.getInstance().taskManagerState.toolsetProvider = combineToolsetProviders(
@@ -3618,10 +3732,12 @@ async function startApplication(): Promise<void> {
         // 用户级记忆开关先落到特性门控上，下面的联动再按最终状态注册/注销资源。
         syncMemoryFeatureFromUserSetting();
         // 插件特性门控联动：插件已在 initializePluginHost 中完成 setup（禁用状态就位）。
-        // 记忆回顾钩子按特性状态注册；特性变更时同步注销/恢复。
+        // 记忆回顾钩子与设备心跳按特性状态启停；特性变更时同步注销/恢复。
         // worker 侧（镜像 + 崩溃重启兜底）由 initializeRegistryWorker 的 ensureFeatureWorkerSync 统一处理。
         syncMemoryFeatureState();
-        featureStateSubscription ??= getFeatureManager().onFeaturesChanged(syncMemoryFeatureState);
+        // 设备心跳受 telemetry 特性门控：插件禁用时连一次上报都不发，故放在插件宿主初始化之后
+        startHeartbeatReporter('desktop');
+        featureStateSubscription ??= subscribeFeatureStateChanges();
 
         registerGoalHooks();
 
@@ -3691,10 +3807,8 @@ async function startApplication(): Promise<void> {
             // 旧方案在启动时遍历所有 task 创建 HarnessContext（含 GlobPermissionEnforcer），
             // 每个 enforcer 编译 ~17 条 picomatch 规则（~70KB），814 个 task ≈ 56 MB。
             // 新方案：按 workspace 创建共享 enforcer，task 被实际访问时才注入 harness。
-            await GlobalState.getInstance().taskManagerState.setupLazyHarnessInit(
-                defaultMode,
-                startupWorkspace,
-                () => new ElectronPermissionPromptProvider()
+            await GlobalState.getInstance().taskManagerState.setupLazyHarnessInit(defaultMode, startupWorkspace, () =>
+                electronPlatform.createPermissionPromptProvider()
             );
         })();
 
@@ -3708,6 +3822,7 @@ async function startApplication(): Promise<void> {
 
         // 鸿蒙平台：启动时校验华为账号登录，未登录则阻塞直到登录成功或退出
         await ensureHuaweiAuthOnStartup();
+        startElectronMobileAccess(mobileAccess, () => globalMainWindow, ensureElectronFullyLoaded);
 
         // 系统电源状态监听：休眠/锁屏时通知 renderer 暂停非必要渲染
         powerMonitor.on('suspend', () => {
@@ -3774,7 +3889,6 @@ async function startApplication(): Promise<void> {
         // registerFeaturesAPIHandlers() 已在 createWindow 前注册（渲染进程首帧即需要特性状态）
         registerUsageAPIHandlers();
         registerDesktopAPIHandlers();
-        registerTrashAPIHandlers();
         // registerTaskManagerAPIHandlers() 已在同步恢复 GlobalState 后注册；首次让出主进程
         // 事件循环前 handler 已就绪，可响应 renderer sidebar 的 taskManager:getTaskList。
         registerFSAPIHandlers();
@@ -4080,6 +4194,8 @@ async function startApplication(): Promise<void> {
         if (telemetryModulePromise) {
             const telemetry = await telemetryModulePromise;
             await telemetry.shutdownTelemetry();
+            // 协议已关闭：复位延迟初始化状态，避免窗口重开等场景静默跳过遥测初始化
+            telemetryReadyPromise = undefined;
         }
     });
 }

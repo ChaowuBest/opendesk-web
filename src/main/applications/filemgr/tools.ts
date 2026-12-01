@@ -13,6 +13,7 @@ import { BaseTool, BaseToolset, ToolResult } from '../../aikernel/tool';
 import { ToolCall, UserMessage, parseMarkdownSafe } from '../../aikernel/messages';
 import { LLM } from '../../aikernel/llm.js';
 import { escapeHtml, escapeHtmlForMarkdown } from '../../../common/utils/escape.js';
+import { normalizeLocaleTag } from '../../../common/locale/pack.js';
 import { Card } from '../../tui/components/card';
 import { t } from '../../../locale/index.js';
 import { statusDisplay, truncText } from '../../tui/components/toolcall';
@@ -1376,13 +1377,23 @@ function renderFileToolDetailsCard(opts: {
 const EXTRACT_TEXT_SUPPORTED_EXTENSIONS_DISPLAY = EXTRACT_TEXT_SUPPORTED_EXTENSIONS.map((ext) => `.${ext}`).join(', ');
 
 const extractTextSchema = z.object({
-    file_path: z.string().describe('文件的绝对路径或相对于工作目录的路径')
+    file_path: z.string().describe('文件的绝对路径或相对于工作目录的路径'),
+    locale: z
+        .string()
+        .refine((locale) => normalizeLocaleTag(locale) !== undefined)
+        .optional()
+        .describe(
+            '可选的 BCP-47 语言地区标签，例如 tr-TR 或 en-US。仅用于本工具读取 .xls 和 .xlsx 时的数字和日期格式化，其他文件格式和搜索索引不受影响。' +
+                '仅在用户本轮明确要求其他语言或地区的数字、日期显示格式时设置，省略则使用应用当前语言。文件中明确指定的格式或 locale 优先，文本单元格保留原文。'
+        )
 });
 
-export class ExtractTextTool extends BaseTool<typeof extractTextSchema> {
-    private extractDelegate: (filePath: string) => Promise<string | null>;
+type ExtractTextDelegate = (filePath: string, options?: { locale?: string }) => Promise<string | null>;
 
-    constructor(extractDelegate: (filePath: string) => Promise<string | null>) {
+export class ExtractTextTool extends BaseTool<typeof extractTextSchema> {
+    private extractDelegate: ExtractTextDelegate;
+
+    constructor(extractDelegate: ExtractTextDelegate) {
         super(
             'extractText',
             `将本地文件提取为纯文本读取，仅适用于读取复杂结构化文档内容，如 pdf/doc/docx/pptx/xls/xlsx/odt/odp/ods 等。纯文本文件请使用 readFile 工具读取。`,
@@ -1489,6 +1500,7 @@ export class ExtractTextTool extends BaseTool<typeof extractTextSchema> {
         if (!filePath) {
             throw new Error(t('filemgr.extractText.error.pathRequired'));
         }
+        const locale = args.locale === undefined ? undefined : normalizeLocaleTag(args.locale);
 
         try {
             const stat = await fs.promises.stat(filePath);
@@ -1503,7 +1515,7 @@ export class ExtractTextTool extends BaseTool<typeof extractTextSchema> {
                 });
             }
 
-            const extracted = await this.extractDelegate(filePath);
+            const extracted = await this.extractDelegate(filePath, locale ? { locale } : undefined);
             if (extracted === null) {
                 throw new Error(t('filemgr.extractText.error.extractFailed', { path: filePath }));
             }
@@ -2042,8 +2054,8 @@ export class EditFileTool extends BaseTool<typeof editFileSchema> {
         }
         result += searchContent.slice(lastIndex);
 
-        // 对被修改区域进行行尾空白清理
-        result = trimTrailingWhitespace(result);
+        // 不做整文件行尾空白清理：那会静默改动未编辑的行（Markdown 硬换行、YAML 块标量、
+        // Makefile 等对行尾空格敏感），只保留调用方 newString 中的原始空白。
 
         // 恢复原始换行符风格
         if (needRestoreCRLF) {
@@ -2226,7 +2238,7 @@ export class SearchReplaceTool extends BaseTool<typeof searchReplaceSchema> {
         }
         let result = searchContent.slice(0, index) + searchNew + searchContent.slice(index + searchOld.length);
 
-        result = trimTrailingWhitespace(result);
+        // 不做整文件行尾空白清理：未编辑的行必须保持原样
 
         if (needRestoreCRLF) {
             result = result.replace(/\n/g, '\r\n');
@@ -2583,7 +2595,8 @@ export class ApplyPatchTool extends BaseTool<typeof applyPatchSchema> {
                         content = applyHunk(content, hunk);
                     }
 
-                    await fs.promises.writeFile(op.path, trimTrailingWhitespace(content), 'utf8');
+                    // 不做整文件行尾空白清理：未命中的行必须保持原样
+                    await fs.promises.writeFile(op.path, content, 'utf8');
                     results.push(`✅ 更新: ${op.path}`);
                 }
             } catch (err: any) {
@@ -4148,7 +4161,7 @@ function truncateMarkdownText(value: unknown, maxChars = 500): string {
 function formatSemanticMatchTypes(matchTypes: string[] | undefined): string {
     const labels = new Set<string>();
     for (const matchType of matchTypes ?? []) {
-        if (matchType === 'content_semantic') {
+        if (matchType === 'bm25' || matchType === 'content_semantic') {
             labels.add(t('filemgr.semanticSearch.match.content'));
         } else if (matchType === 'name_semantic' || matchType === 'keyword') {
             labels.add(t('filemgr.semanticSearch.match.title'));
@@ -4229,7 +4242,7 @@ export class SemanticSearchTool extends BaseTool<typeof semanticSearchSchema> {
     }
 
     // 未配置向量嵌入模型时语义搜索必然失败（EMBED_UNAVAILABLE），直接从工具集中屏蔽；
-    // ctx.features.disable('filesystem') 禁用 AI 文件系统时同样屏蔽（getToolsets 已跳过，这里是兜底）
+    // ctx.features.disableFeature('filesystem') 禁用 AI 文件系统时同样屏蔽（getToolsets 已跳过，这里是兜底）
     isAvailable(_taskState?: TaskState): boolean {
         if (getFeatureManager().isFeatureDisabled('filesystem')) {
             return false;
@@ -4308,9 +4321,7 @@ export class SemanticSearchTool extends BaseTool<typeof semanticSearchSchema> {
 
 // ==================== 工具集工厂函数 ====================
 
-export function createFileManagerToolset(options: {
-    extractDelegate: (filePath: string) => Promise<string | null>;
-}): BaseToolset {
+export function createFileManagerToolset(options: { extractDelegate: ExtractTextDelegate }): BaseToolset {
     const toolset = new BaseToolset('filemgr');
     toolset.addTool(new ReadFileTool());
     toolset.addTool(new ReadImageTool());

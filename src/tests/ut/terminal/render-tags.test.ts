@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from '@jest/globals';
 import { ToolCall } from '../../../main/aikernel/messages.js';
 import { renderTerminalToolCall } from '../../../main/applications/terminal/shells/common.js';
-import { setRuntimeLocale } from '../../../locale/index.js';
+import { setRuntimeLocale, t } from '../../../locale/index.js';
 
 // 系统语言随环境变化（CI 为英文），固定 zh-CN 使文案断言确定
 beforeAll(() => {
@@ -48,6 +48,43 @@ test('执行中的终端卡片在 shell 标签左侧显示运行中转圈', () =
     // 空元素的 role="status" 播报不可靠，改用可命名图形
     expect(html).toContain('role="img"');
     expect(html).toContain('aria-label="执行中"');
+});
+
+test('转后台的命令在标题右侧给出「已转后台」标记', () => {
+    const backgrounded = call();
+    backgrounded.status = 'success';
+    // 结构化标记优先：文案里不出现前缀时也要给徽标
+    backgrounded.result = '命令仍在后台运行';
+    backgrounded.result_object = { backgrounded: true, pids: [42] };
+
+    const html = renderTerminalToolCall('bash', backgrounded)!;
+    expect(html).toContain('terminal-shell-tag-backgrounded');
+    expect(html).toContain('已转后台');
+    // 位置：标题之后、shell 标签之前（与运行中转圈同一位置）
+    expect(html.indexOf('terminal-shell-tag-backgrounded')).toBeGreaterThan(html.indexOf('Run command'));
+    expect(html.indexOf('terminal-shell-tag-backgrounded')).toBeLessThan(html.indexOf('terminal-shell-tag-bash'));
+
+    // 普通完成的命令不出现该徽标
+    const done = call();
+    done.status = 'success';
+    done.result = 'done';
+    expect(renderTerminalToolCall('bash', done)!).not.toContain('terminal-shell-tag-backgrounded');
+});
+
+test('「已转后台」徽标跟随界面语言，不会在英文界面漏出中文', () => {
+    const backgrounded = call();
+    backgrounded.status = 'success';
+    backgrounded.result_object = { backgrounded: true, pids: [42] };
+
+    try {
+        setRuntimeLocale('en-US');
+        const en = renderTerminalToolCall('bash', backgrounded)!;
+        expect(en).toContain('terminal-shell-tag-backgrounded');
+        expect(en).toContain(t('toolcall.status.backgrounded'));
+        expect(en).not.toContain('已转后台');
+    } finally {
+        setRuntimeLocale('zh-CN');
+    }
 });
 
 test('已有部分输出但仍在执行时转圈不消失', () => {

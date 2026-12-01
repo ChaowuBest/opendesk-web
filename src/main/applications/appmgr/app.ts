@@ -323,11 +323,12 @@ ${footer}`;
             const task = tm.getTask(taskId);
             if (!task) return;
 
+            const abortSignal = task.getAbortSignal();
             await task.waitUntilFinished();
 
-            // 任务完成后切换应用到新版本
-            if (task.task_status === 'stopped') {
-                logger.warn(`[appmgr] task ${taskId} was stopped, not switching version`);
+            // stopped 也包含自然完成；只有失败或本轮被主动中止时跳过刷新。
+            if (task.task_status === 'failed' || task.stop_requested_by_user || abortSignal.aborted) {
+                logger.warn(`[appmgr] task ${taskId} failed or was interrupted, not switching version`);
                 return;
             }
 

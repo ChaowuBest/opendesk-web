@@ -667,14 +667,6 @@ html[data-theme='dark'] agent-input .agent-icon-tile.mode-solo {
     background: rgba(52, 211, 153, 0.15) !important;
     color: #34d399 !important;
 }
-html[data-theme='dark'] agent-input .agent-icon-tile.model-vision {
-    background: rgba(96, 165, 250, 0.15) !important;
-    color: #60a5fa !important;
-}
-html[data-theme='dark'] agent-input .agent-icon-tile.model-chat {
-    background: rgba(255, 255, 255, 0.08) !important;
-    color: var(--od-text-muted) !important;
-}
 
 html[data-theme='dark'] agent-input .text-gray-600,
 html[data-theme='dark'] agent-input .text-gray-700 {
@@ -1128,6 +1120,15 @@ html[data-theme='dark'] .terminal-shell-tag-sandbox {
     color: #c4b5fd;
     border-color: #6d28d9;
     background: rgba(109, 40, 217, 0.2);
+}
+html[data-theme='dark'] .terminal-shell-tag-backgrounded {
+    color: #67e8f9;
+    border-color: #0e7490;
+    background: rgba(14, 116, 144, 0.25);
+}
+/* 「查询已终止」摘要：深色下抬亮到 amber-400，保持与「已完成」的同级可读性 */
+html[data-theme='dark'] .terminal-tool .terminal-tool-state-cancelled {
+    color: #fbbf24 !important;
 }
 /* 深色卡片底是 --od-bg-elevated(#252526)，浅色主题的淡红轨道混上去几乎不可见，
    只剩半截弧在闪；换成中性白轨道，留住「圆环 + 一道品牌红」的形状 */

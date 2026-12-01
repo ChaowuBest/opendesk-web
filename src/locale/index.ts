@@ -166,12 +166,32 @@ export function setRuntimeLocale(locale: string | null): void {
 }
 
 /**
+ * 读取当前运行时语言覆盖（如 `--language` 启动参数写入的值）。
+ * 有覆盖时 `getLocale()` 会忽略设置值，需要清掉覆盖才能让新设置生效。
+ */
+export function getRuntimeLocale(): string | null {
+    return runtimeLocaleOverride;
+}
+
+/**
  * 全局翻译函数：在「语言包增量 -> 内置词典」统一查找链上解析 key。
  * @param key - 翻译键名，格式为 '模块.键名'
  * @param params - 可选的插值参数对象，如 { id: 'xxx' } 会替换字符串中的 ${id}
  */
 export function t(key: string, params?: Record<string, string | number>): string {
     return translateWithDomain(key, translations, params);
+}
+
+/**
+ * 全局翻译函数（显式指定语言）：语义同 t()，但按传入的语言解析。
+ * 用于需要跟随"对象自身语言"而不是界面语言的文案，例如任务内注入的提示文本
+ * 应当跟随该任务的对话语言（TaskState.currentLocale）。
+ * @param key - 翻译键名
+ * @param locale - 目标语言 tag
+ * @param params - 可选的插值参数对象
+ */
+export function tForLocale(key: string, locale: string, params?: Record<string, string | number>): string {
+    return translateWithDomain(key, translations, params, locale);
 }
 
 /**

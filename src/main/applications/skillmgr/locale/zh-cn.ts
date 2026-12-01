@@ -392,5 +392,6 @@ export const zhCn: Record<string, string> = {
     'report.opt.autoRun': '生成完成后自动运行测试用例',
     'report.opt.concurrency': '并发数，默认 5',
     'report.opt.export': '导出路径；不指定时导出到临时目录',
-    'report.opt.noSilent': '关闭静默模式，显示全部日志输出'
+    'report.opt.noSilent': '关闭静默模式，显示全部日志输出',
+    'analyzer.test.invalidResult': 'Agent 未返回有效的测试结果 JSON（已重试${retries}次）: ${reason}'
 };

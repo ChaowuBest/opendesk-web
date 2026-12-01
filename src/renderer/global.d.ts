@@ -152,6 +152,14 @@ declare global {
             >;
             check: () => Promise<unknown>;
             restart: () => Promise<boolean>;
+            /** macOS 手动安装模式：本地安装已下载校验的安装包（仅 ready 态有效） */
+            applyManual: () => Promise<boolean>;
+            /** What's New：当前版本未预览过更新内容时返回 { version, notes? }，否则 undefined */
+            getPendingReleaseNotes: () => Promise<{ version: string; notes?: string } | undefined>;
+            /** What's New 弹窗关闭后落账：当前版本记入已预览历史 */
+            dismissReleaseNotes: () => Promise<boolean>;
+            /** 设置页查看版本说明：按指定版本返回 { version, notes? }，不读写已预览历史 */
+            getReleaseNotes: (version: string) => Promise<{ version: string; notes?: string }>;
             onStateChanged: (callback: (state: Record<string, unknown>) => void) => () => void;
         };
         /** preload 注入的语言包 API：快照由 preload 缓存，供翻译器同步读取 */
@@ -211,6 +219,7 @@ declare global {
             ) => Promise<any>;
             removeReturnedInput: (taskId: string, inputId: string) => Promise<void>;
             submitMessage: (taskId: string, request: unknown) => Promise<any>;
+            continueFromMessage: (taskId: string, messageId: string) => Promise<any>;
             attachToolset: (
                 taskId: string,
                 toolset: unknown,
@@ -277,6 +286,11 @@ declare global {
             showItemInFolder: (filePath: string) => Promise<void>;
             openTrash: () => Promise<void>;
             selectFile: () => Promise<string[]>;
+            selectChatAttachments?: () => Promise<{
+                filePaths: string[];
+                images: { name: string; dataUrl: string }[];
+                failedImageNames: string[];
+            }>;
             selectDirectory: () => Promise<string | null>;
             listDirectory: (
                 dirPath: string,
@@ -320,42 +334,6 @@ declare global {
         };
         /** 内嵌 office 套件（@bitclub.ai/opendesk-office）preload 暴露的 Word 桌面桥接 */
         wordDesktop?: Record<string, (...args: any[]) => any>;
-        trashAPI: {
-            search: (options: {
-                scope: 'task' | 'global';
-                taskId?: string;
-                keyword?: string;
-                offset?: number;
-                limit?: number;
-            }) => Promise<{
-                total: number;
-                entries: Array<{
-                    uuid: string;
-                    original_path: string;
-                    size: number;
-                    deleted_at: string;
-                    task_id: string;
-                }>;
-            }>;
-            restore: (
-                taskId: string,
-                uuid: string,
-                overwrite: boolean
-            ) => Promise<{
-                restored: boolean;
-                exists?: boolean;
-                identical?: boolean;
-                target_mtime?: number;
-                target?: string;
-                message?: string;
-            }>;
-            openEntry: (taskId: string, uuid: string) => Promise<{ path: string }>;
-            getTaskContext: (taskId: string) => Promise<{
-                task_id: string;
-                task_name: string;
-                last_user_message: string;
-            } | null>;
-        };
     }
 }
 

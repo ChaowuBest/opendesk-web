@@ -152,7 +152,7 @@ describe('agentoffice local web service settings', () => {
         expect(widget.queueStaffUpdate).toHaveBeenCalledWith({ local_service: widget.detail.local_service }, true);
         expect(widget.shadowRoot.querySelector('#local-service-config').hidden).toBe(false);
         const hostSelect = widget.shadowRoot.querySelector('#f-local-service-host') as any;
-        expect(hostSelect.value).toBe('192.168.1.8');
+        expect(hostSelect.getAttribute('value')).toBe('192.168.1.8');
         expect(widget.shadowRoot.querySelector('#f-local-service-port').value).toBe('9050');
         // 两个令牌在首次启用时都自动生成并回填到输入框
         expect((widget.shadowRoot.querySelector('#f-local-service-manage-token') as HTMLInputElement).value).toMatch(
@@ -358,9 +358,9 @@ describe('agentoffice local web service settings', () => {
         });
 
         const hostSelect = widget.shadowRoot.querySelector('#f-local-service-host') as any;
-        const values = [...hostSelect.querySelectorAll('option')].map((option: any) => option.value);
+        const values = [...widget.shadowRoot.querySelectorAll('#f-local-service-host-options [role="option"]')].map((option: Element) => option.getAttribute('value'));
         expect(values).toEqual(['127.0.0.1', '192.168.1.8', '10.0.0.99']);
-        expect(hostSelect.value).toBe('10.0.0.99');
+        expect(hostSelect.getAttribute('value')).toBe('10.0.0.99');
     });
 
     test('clearing the manage token while enabled surfaces an error and skips saving', () => {

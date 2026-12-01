@@ -33,5 +33,21 @@ export const enUs: Record<string, string> = {
     'channel.command.listCurrentMark': ' (current)',
     'channel.command.invalidSwitchIndex': 'Invalid index. Run /list first to see available conversations',
     'channel.command.invalidSwitchTarget': 'That conversation no longer exists. Run /list again',
-    'channel.task.unnamed': 'Unnamed task'
+    'channel.task.unnamed': 'Unnamed task',
+    'channel.errorReply.auth':
+        'Sorry, an authentication error occurred while processing your message (invalid or expired API key).\n\nError details: ${detail}\n\nPlease contact the administrator to check the model service API key configuration.',
+    'channel.errorReply.permission':
+        'Sorry, a permission error occurred while processing your message.\n\nError details: ${detail}\n\nPlease contact the administrator to check account permission settings.',
+    'channel.errorReply.rateLimit':
+        'Sorry, requests are being made too frequently or the quota has been exceeded.\n\nError details: ${detail}\n\nPlease try again later, or contact the administrator to check quota settings.',
+    'channel.errorReply.network':
+        'Sorry, a network error occurred while processing your message.\n\nError details: ${detail}\n\nPlease check your network connection and try again.',
+    'channel.errorReply.modelConfig':
+        'Sorry, a model configuration error occurred while processing your message.\n\nError details: ${detail}\n\nPlease contact the administrator to verify the model configuration.',
+    'channel.errorReply.generic':
+        'Sorry, an error occurred while processing your message.\n\nError details: ${detail}\n\nPlease contact the administrator to check the logs for details.',
+    'channel.task.retryingNotice':
+        'The task hit a model error and is automatically retrying now (attempt ${attempt}).\n\nError summary: ${summary}',
+    'channel.task.retryNotice':
+        'The task hit a model error and is automatically retrying (attempt ${attempt}); it will continue in about ${seconds} seconds.\n\nError summary: ${summary}'
 };

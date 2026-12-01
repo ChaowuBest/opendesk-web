@@ -25,7 +25,9 @@ const applications = [
     ['adminconsole', 'AdminConsoleApplication'],
     ['agentoffice', 'AgentOfficeApplication'],
     ['workflowMgr', 'WorkflowMgrApplication'],
-    ['benchmark', 'BenchmarkApplication']
+    ['benchmark', 'BenchmarkApplication'],
+    // 回收站排在应用列表最后
+    ['filetrash', 'FileTrashApplication']
 ];
 const classes = applications.map(([, name]) => Object.defineProperty(class {}, 'name', { value: name }));
 for (const [index, [directory, name]] of applications.entries()) {
@@ -64,11 +66,14 @@ test('the actual WorkerPlatform method consumes the common catalog', () => {
     expect(loadPlatformCatalogMethod('worker', 'WorkerPlatform')).toEqual(classes);
 });
 
-test('the actual ElectronPlatform method adds Slides only for its configured host', () => {
+test('ElectronPlatform adds Slides and MobileAccess after the common GUI applications', () => {
     class SlidesApplication {}
-    expect(loadPlatformCatalogMethod('electron', 'ElectronPlatform', { SlidesApplication })).toEqual([
-        ...classes,
-        SlidesApplication
-    ]);
+    class MobileAccessApplication {}
+    const catalog = loadPlatformCatalogMethod('electron', 'ElectronPlatform', {
+        SlidesApplication,
+        MobileAccessApplication
+    });
+    expect(catalog).toEqual([...classes, SlidesApplication, MobileAccessApplication]);
     expect(getGuiApplicationClasses()).not.toContain(SlidesApplication);
+    expect(getGuiApplicationClasses()).not.toContain(MobileAccessApplication);
 });

@@ -11,6 +11,7 @@
 
 import { Hono } from 'hono';
 import type { Context } from 'hono';
+import type { UserMessage } from '@opencode-ai/sdk/v2/types';
 import crypto from 'crypto';
 import path from 'path';
 import { BlockList, isIP } from 'node:net';
@@ -24,6 +25,7 @@ import { ensureMcpWorkspace } from '../mcp.js';
 import { ServerPermissionBroker } from '../permission-broker.js';
 import { ServerQuestionBroker } from '../question-broker.js';
 import { Setting } from '../../../utils/setting.js';
+import { resolveToolResultReplacement } from '../../../aikernel/tool-result-content.js';
 import iconv from 'iconv-lite';
 import {
     isCompactBoundaryMessage,
@@ -144,13 +146,11 @@ function getModelIDFromModelRef(modelRef: unknown): string | undefined {
 interface OpenCodeModelInfo {
     providerID: string;
     modelID: string;
-    id: string;
 }
 
 const EMPTY_OPEN_CODE_MODEL_INFO: OpenCodeModelInfo = {
     providerID: '',
-    modelID: '',
-    id: ''
+    modelID: ''
 };
 
 const internalModelAddresses = new BlockList();
@@ -216,8 +216,7 @@ function getOpenCodeModelInfo(task: any, requestModelRef?: unknown): OpenCodeMod
         getModelIDFromModelRef(requestModelRef) ??
         resolvedAlias ??
         '';
-    const id = providerID && modelID ? `${providerID}/${modelID}` : modelID;
-    return { providerID, modelID, id };
+    return { providerID, modelID };
 }
 
 function buildOpenCodeTelemetryMetadata(
@@ -807,10 +806,8 @@ function makeAssistantMessageInfo(
 function makeUserMessageInfo(
     msgId: string,
     sessionID: string,
-    workspace = getTaskWorkspace(undefined),
     opts: { created?: number; modelInfo?: OpenCodeModelInfo } = {}
-): Record<string, unknown> {
-    const dir = workspace;
+): UserMessage {
     const modelInfo = opts.modelInfo ?? EMPTY_OPEN_CODE_MODEL_INFO;
     return {
         id: msgId,
@@ -820,9 +817,8 @@ function makeUserMessageInfo(
             created: opts.created ?? Date.now()
         },
         agent: 'explore',
-        model: { providerID: modelInfo.providerID, modelID: modelInfo.modelID, id: modelInfo.id },
-        path: { cwd: dir, root: dir }
-    };
+        model: { providerID: modelInfo.providerID, modelID: modelInfo.modelID }
+    } satisfies UserMessage;
 }
 
 /**
@@ -851,7 +847,11 @@ function partToMessagePart(
         const argsString = tc.args_string ?? tc.arguments ?? '';
         const { input, raw } = parseToolInput(argsString);
         const status = tc.status || p.status;
-        const outputValue = tc.result ?? p.result ?? tc.result_object ?? p.result_object;
+        // 已压缩工具结果重载后 result 被剥离（issue #341）：有替代文本时经 resolver
+        // 接管输出，与模型可见内容保持一致；未压缩条目 resolver 返回 undefined，
+        // 回退链路与原行为逐字节一致
+        const replacement = resolveToolResultReplacement(tc);
+        const outputValue = replacement ?? tc.result ?? p.result ?? tc.result_object ?? p.result_object;
         const resultObject = tc.result_object ?? p.result_object;
         const decodedOutput = typeof outputValue === 'string' ? tryParseJson(outputValue) : outputValue;
         const completionAccepted =
@@ -976,8 +976,7 @@ function messageToApiFormat(
                 created: msg.timestamp || Date.now()
             },
             agent: 'explore',
-            model: { providerID: modelInfo.providerID, modelID: modelInfo.modelID, id: modelInfo.id },
-            path: { cwd: dir, root: dir }
+            model: { providerID: modelInfo.providerID, modelID: modelInfo.modelID }
         },
         parts
     };
@@ -1003,7 +1002,7 @@ function compactBoundaryToApiMessages(
     const created = compactBoundaryTimestamp(boundary);
     const userMessageID = getStableMessageId(undefined, `${sessionID}:compaction:${boundaryID}:user`);
     const assistantMessageID = getStableMessageId(undefined, `${sessionID}:compaction:${boundaryID}:assistant`);
-    const userInfo = makeUserMessageInfo(userMessageID, sessionID, workspace, { created, modelInfo });
+    const userInfo = makeUserMessageInfo(userMessageID, sessionID, { created, modelInfo });
     const compactionPart = {
         id: getStablePartId(userMessageID, 'compaction'),
         sessionID,
@@ -1570,7 +1569,7 @@ export function publishChunkEvents(
             directory: workspace,
             properties: {
                 sessionID,
-                info: makeUserMessageInfo(userMsgId, sessionID, workspace, { created: chunk.timestamp, modelInfo })
+                info: makeUserMessageInfo(userMsgId, sessionID, { created: chunk.timestamp, modelInfo })
             }
         });
 
@@ -1588,7 +1587,7 @@ export function publishChunkEvents(
             directory: workspace,
             properties: {
                 sessionID,
-                info: makeUserMessageInfo(userMsgId, sessionID, workspace, { created: chunk.timestamp, modelInfo })
+                info: makeUserMessageInfo(userMsgId, sessionID, { created: chunk.timestamp, modelInfo })
             }
         });
 
@@ -1869,8 +1868,7 @@ export function SessionRoutes(permissionRuntime?: ConfigPermissionRuntime) {
             if (result.compacted && result.boundary && isCompactBoundaryMessage(result.boundary)) {
                 publishCompactionMessages(result.boundary, task.chat_context.messages, sessionID, workspace, {
                     providerID,
-                    modelID,
-                    id: modelID
+                    modelID
                 });
             }
             EventBus.publish({

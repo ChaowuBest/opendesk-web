@@ -15,8 +15,8 @@
 /**
  * Pre-commit hook 入口：支持完整检查和增量检查。
  *
- *   tsx scripts/docs-freshness/docs-freshness.ts              完整检查
- *   tsx scripts/docs-freshness/docs-freshness.ts <files...>   增量检查（只检查指定文件）
+ *   node --import tsx scripts/docs-freshness/docs-freshness.ts              完整检查
+ *   node --import tsx scripts/docs-freshness/docs-freshness.ts <files...>   增量检查
  */
 
 import path from 'path';
@@ -39,8 +39,9 @@ function runIncremental(files: string[]): void {
         results.push(...checkVersionConsistency(rootDir));
     }
 
+    // 中英文命令文档都要能触发命令检查，否则改了 cliguide_en.md 不会校验命令是否对得上
     const touchesCommandDocs = files.some(
-        (f) => f.includes('cliguide.md') || f.includes('commands/index.ts') || f.includes('commands\\index.ts')
+        (f) => f.includes('cliguide') || f.includes('commands/index.ts') || f.includes('commands\\index.ts')
     );
     if (touchesCommandDocs) {
         results.push(...checkSlashCommandDocs(rootDir));
@@ -59,8 +60,8 @@ const args = process.argv.slice(2);
 if (args.includes('--help') || args.includes('-h')) {
     console.log(`
 用法:
-  tsx scripts/docs-freshness/docs-freshness.ts              完整检查
-  tsx scripts/docs-freshness/docs-freshness.ts <files...>   增量检查
+  node --import tsx scripts/docs-freshness/docs-freshness.ts              完整检查
+  node --import tsx scripts/docs-freshness/docs-freshness.ts <files...>   增量检查
 `);
     process.exit(0);
 }

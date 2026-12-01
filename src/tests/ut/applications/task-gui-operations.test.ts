@@ -41,9 +41,12 @@ jest.unstable_mockModule('../../../main/aikernel/security/harness.js', () => ({
 }));
 jest.unstable_mockModule('../../../main/utils/logger.js', () => ({ logger: { warn: jest.fn() } }));
 jest.unstable_mockModule('../../../locale/index.js', () => ({
-    t: (key: string, values?: Record<string, string>) => key + ':' + JSON.stringify(values || {})
+    t: (key: string, values?: Record<string, string>) => key + ':' + JSON.stringify(values || {}),
+    tForLocale: (key: string, locale: string) => `${key}@${locale}`,
+    getLocale: () => 'en-US'
 }));
-const { createGuiTask, submitGuiTaskMessage } = await import('../../../main/applications/task-gui/operations.js');
+const { createGuiTask, submitGuiTaskMessage, continueGuiTaskFromMessage } =
+    await import('../../../main/applications/task-gui/operations.js');
 
 function fixture() {
     const task = {
@@ -53,6 +56,7 @@ function fixture() {
         harnessContext: {},
         model: 'old',
         reasoningEffort: 'high',
+        currentLocale: 'zh-CN',
         rebuildSystemPrompt: jest.fn(async () => {
             events.push('prompt');
         }),
@@ -65,6 +69,10 @@ function fixture() {
         submitUserMessage: jest.fn(async () => {
             events.push('submit');
             return { status: 'ok' as const };
+        }),
+        rewindAfterMessage: jest.fn(async (messageId: string) => {
+            events.push(`rewind:${messageId}`);
+            return 0;
         })
     };
     const manager = {
@@ -179,6 +187,63 @@ describe('shared GUI task operations', () => {
         expect(task.submitUserMessage).toHaveBeenCalledWith('Hello', {
             imageDataUris: ['data:image/png;base64,AA=='],
             interactive: true
+        });
+    });
+
+    test('continue from here truncates later content, then submits a hidden prompt in the task locale', async () => {
+        const { task, manager } = fixture();
+
+        expect(await continueGuiTaskFromMessage(manager as unknown as TaskManagerState, 'task-1', 'motif-1')).toEqual({
+            status: 'ok'
+        });
+
+        expect(events).toEqual(['rewind:motif-1', 'submit']);
+        expect(task.submitUserMessage).toHaveBeenCalledWith('main.task.continueFromHerePrompt@zh-CN', {
+            interactive: true,
+            internal: true
+        });
+    });
+
+    test('continue falls back to the app locale when the task has no recorded conversation locale', async () => {
+        const { task, manager } = fixture();
+        task.currentLocale = undefined;
+
+        await continueGuiTaskFromMessage(manager as unknown as TaskManagerState, 'task-1', 'motif-1');
+
+        expect(task.submitUserMessage).toHaveBeenCalledWith('main.task.continueFromHerePrompt@en-US', {
+            interactive: true,
+            internal: true
+        });
+    });
+
+    test('continue reports a truncation failure and never submits the hidden prompt', async () => {
+        const { task, manager } = fixture();
+        (task.rewindAfterMessage as jest.Mock).mockRejectedValueOnce(new Error('message motif-x not found'));
+
+        expect(await continueGuiTaskFromMessage(manager as unknown as TaskManagerState, 'task-1', 'motif-x')).toEqual({
+            status: 'error',
+            message: 'message motif-x not found'
+        });
+        expect(task.submitUserMessage).not.toHaveBeenCalled();
+    });
+
+    test('continue requires a message id', async () => {
+        const { task, manager } = fixture();
+
+        expect(await continueGuiTaskFromMessage(manager as unknown as TaskManagerState, 'task-1', '')).toEqual({
+            status: 'error',
+            message: 'message id required'
+        });
+        expect(task.rewindAfterMessage).not.toHaveBeenCalled();
+    });
+
+    test('continue rejects an unknown task', async () => {
+        const { manager } = fixture();
+        manager.getTask.mockReturnValueOnce(undefined as never);
+
+        expect(await continueGuiTaskFromMessage(manager as unknown as TaskManagerState, 'task-x', 'motif-1')).toEqual({
+            status: 'error',
+            message: 'task task-x not found'
         });
     });
 

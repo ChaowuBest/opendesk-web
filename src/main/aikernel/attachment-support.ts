@@ -24,10 +24,13 @@ export const SUPPORTED_ATTACHMENT_FILE_EXTENSIONS = [
     'pdf',
     'ofd',
     'rtf',
-    'txt'
+    'txt',
+    'md',
+    'log',
+    'json'
 ] as const;
 
-export const KNOWN_UNSUPPORTED_ATTACHMENT_FILE_EXTENSIONS = ['ppt', 'md', 'html'] as const;
+export const KNOWN_UNSUPPORTED_ATTACHMENT_FILE_EXTENSIONS = ['ppt', 'html'] as const;
 
 export type AttachmentFileSupport = {
     supportedExtensions: string[];

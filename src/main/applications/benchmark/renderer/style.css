@@ -1495,31 +1495,14 @@ select {
     position: relative;
 }
 
-.model-trigger {
+.model-trigger .od-dropdown-value {
+    flex: 1;
+}
+
+.model-trigger-summary {
     display: flex;
     align-items: center;
-    gap: 8px;
-    width: 100%;
-    height: 34px;
-    padding: 0 10px;
-    border-radius: 8px;
-    border: 1px solid var(--line-strong);
-    background: var(--page);
-    color: var(--ink);
-    cursor: pointer;
-    transition:
-        border-color 0.15s,
-        box-shadow 0.15s;
-}
-
-.model-trigger:hover {
-    border-color: var(--accent);
-}
-
-.model-trigger:focus-visible {
-    outline: none;
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
+    gap: var(--od-dropdown-gap);
 }
 
 .model-trigger-alias {
@@ -1532,43 +1515,6 @@ select {
     text-overflow: ellipsis;
 }
 
-/* 复用 agentinput 的模型图标 tile：底色规则原本写在宿主文档的 custom.css / theme-dark.css，
-   shadow DOM 里拿不到，这里补一份，否则图标只剩一根描边、没有软色底 */
-.agent-icon-tile {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex: none;
-    width: 16px;
-    height: 16px;
-    border-radius: 5px;
-}
-
-.model-trigger .agent-icon-tile {
-    width: 18px;
-    height: 18px;
-}
-
-.agent-icon-tile.model-chat {
-    background: #efeeea;
-    color: #4a4642;
-}
-
-.agent-icon-tile.model-vision {
-    background: #ebf1fb;
-    color: #4267b2;
-}
-
-:host([data-theme='dark']) .agent-icon-tile.model-chat {
-    background: rgba(255, 255, 255, 0.08);
-    color: var(--ink2);
-}
-
-:host([data-theme='dark']) .agent-icon-tile.model-vision {
-    background: rgba(96, 165, 250, 0.15);
-    color: #93c5fd;
-}
-
 .model-effort-chip {
     flex: none;
     font-size: var(--fs-xs);
@@ -1577,77 +1523,6 @@ select {
     border-radius: 7px;
     background: var(--chip);
     color: var(--ink3);
-}
-
-.model-trigger-caret {
-    flex: none;
-    font-size: 10px;
-    color: var(--ink3);
-}
-
-.model-panel {
-    position: fixed;
-    z-index: 10050;
-    width: 300px;
-    max-height: 300px;
-    display: flex;
-    flex-direction: column;
-    padding: 5px;
-}
-
-.ctx-search {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 8px 6px;
-    border-bottom: 1px solid var(--ctx-sep);
-    margin-bottom: 4px;
-}
-
-.ctx-search-icon {
-    color: var(--ctx-ink4);
-    font-size: 12px;
-}
-
-.model-search {
-    flex: 1;
-    min-width: 0;
-    border: 0;
-    outline: none;
-    background: transparent;
-    color: var(--ctx-ink2);
-    font-size: var(--fs-md);
-}
-
-.ctx-menu-list {
-    display: flex;
-    flex-direction: column;
-    overflow-y: auto;
-    max-height: 240px;
-}
-
-.ctx-menu .model-panel-item .ctx-arrow {
-    flex: none;
-    margin-left: 4px;
-    color: var(--ctx-ink4);
-    font-size: 12px;
-}
-
-.ctx-menu .model-panel-item.active .ctx-label {
-    color: var(--ctx-ink);
-    font-weight: 600;
-}
-
-.ctx-menu .ctx-item-check {
-    color: var(--ctx-blue);
-    font-size: 12px;
-    flex: none;
-}
-
-.effort-submenu {
-    position: fixed;
-    z-index: 10060;
-    min-width: 150px;
 }
 
 /* 弹窗之间切换时不播放入场动画，避免中间帧闪一下 */

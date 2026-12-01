@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { z } from 'zod';
 
-import { ChatContext, ToolCall, UserMessage } from '../../../../main/aikernel/messages.js';
+import { AssistantMessage, ChatContext, ToolCall, UserMessage } from '../../../../main/aikernel/messages.js';
 import { TaskManagerState, TaskState } from '../../../../main/aikernel/states/tasks.js';
 import { BaseTool, BaseToolset, type ToolsetProvider } from '../../../../main/aikernel/tool.js';
 import type { WorkflowAgentResult } from '../../../../main/applications/workflowMgr/agent/contract.js';
@@ -25,6 +25,7 @@ class CancellableWorkflowAgentRunner extends WorkflowAgentRunner {
     readonly started: Promise<void>;
     private markStarted!: () => void;
     private rejectRun?: (error: Error) => void;
+    private resolveRun?: (result: WorkflowAgentResult) => void;
 
     constructor() {
         super();
@@ -36,8 +37,23 @@ class CancellableWorkflowAgentRunner extends WorkflowAgentRunner {
     override run(...args: Parameters<WorkflowAgentRunner['run']>): ReturnType<WorkflowAgentRunner['run']> {
         this.executionId = args[2]?.executionId;
         this.markStarted();
-        return new Promise((_resolve, reject) => {
+        return new Promise((resolve, reject) => {
+            this.resolveRun = resolve;
             this.rejectRun = reject;
+        });
+    }
+
+    complete(): void {
+        this.resolveRun?.({
+            status: 'success',
+            summary: 'Draft ready',
+            output: {
+                name: 'daily-brief',
+                description: 'Daily brief',
+                phases: [],
+                inputSchema: { type: 'object' },
+                script: 'return null;'
+            }
         });
     }
 
@@ -319,41 +335,91 @@ test('Workflow authoring keeps raw user intent through self-review without inven
     assert.deepEqual(authored.invocation, { reference: authored.reference });
 });
 
-test('Stopping the host Task cancels its active authoring execution before creating a definition', async () => {
-    const runner = new CancellableWorkflowAgentRunner();
-    let createDefinitionCalled = false;
-    const manager = {
-        createDefinition: () => {
-            createDefinitionCalled = true;
-            throw new Error('definition must not be created after cancellation');
-        }
-    } as unknown as WorkflowManager;
-    const chatContext = new ChatContext();
-    chatContext.appendMessage(new UserMessage('Create a daily brief'));
-    let finishHostTask!: () => void;
-    const hostTask = {
-        task_status: 'running',
-        disabledTools: [],
-        chat_context: chatContext,
-        task_manager_state: {
-            toolsetProvider: {
-                listAvailableToolsets: async () => []
+for (const status of ['stopped', 'failed'] as const) {
+    test(`Host ${status} takes precedence over concurrent authoring success`, async () => {
+        const runner = new CancellableWorkflowAgentRunner();
+        let createDefinitionCalled = false;
+        const manager = {
+            createDefinition: () => {
+                createDefinitionCalled = true;
+                throw new Error('definition must not be created after host termination');
             }
-        },
-        waitUntilFinished: async () =>
-            await new Promise<void>((resolve) => {
-                finishHostTask = resolve;
-            })
-    } as unknown as TaskState;
-    const service = new WorkflowAuthoringService(runner, manager);
+        } as unknown as WorkflowManager;
+        const chatContext = new ChatContext();
+        chatContext.appendMessage(new UserMessage('Create a daily brief'));
+        chatContext.appendMessage(new AssistantMessage().appendError('Model error', '403 Forbidden'));
+        let finishHostTask!: () => void;
+        const hostTask = {
+            task_status: 'running',
+            disabledTools: [],
+            chat_context: chatContext,
+            task_manager_state: { toolsetProvider: { listAvailableToolsets: async () => [] } },
+            waitUntilFinished: () =>
+                new Promise<void>((resolve) => {
+                    finishHostTask = resolve;
+                })
+        } as unknown as TaskState;
+        const authoring = new WorkflowAuthoringService(runner, manager).author(hostTask);
+        await runner.started;
+        runner.complete();
+        hostTask.task_status = status;
+        finishHostTask();
 
-    const authoring = service.author(hostTask);
-    await runner.started;
-    hostTask.task_status = 'stopped';
-    finishHostTask();
+        if (status === 'failed') {
+            await assert.rejects(authoring, { message: '403 Forbidden' });
+        } else {
+            await assert.rejects(authoring, WorkflowAuthoringCancelledError);
+        }
+        assert.equal(createDefinitionCalled, false);
+        assert.equal(runner.stoppedExecutionId, runner.executionId);
+    });
 
-    await assert.rejects(authoring, WorkflowAuthoringCancelledError);
-    assert.match(runner.executionId ?? '', /^authoring_/);
-    assert.equal(runner.stoppedExecutionId, runner.executionId);
-    assert.equal(createDefinitionCalled, false);
-});
+    test(`Host ${status} ends authoring before creating a definition`, async () => {
+        const runner = new CancellableWorkflowAgentRunner();
+        let createDefinitionCalled = false;
+        const manager = {
+            createDefinition: () => {
+                createDefinitionCalled = true;
+                throw new Error('definition must not be created after cancellation');
+            }
+        } as unknown as WorkflowManager;
+        const chatContext = new ChatContext();
+        chatContext.appendMessage(new UserMessage('Create a daily brief'));
+        let finishHostTask!: () => void;
+        chatContext.appendMessage(new AssistantMessage().appendError('Model error', '403 Forbidden'));
+        const hostTask = {
+            task_status: 'running',
+            disabledTools: [],
+            chat_context: chatContext,
+            task_manager_state: {
+                toolsetProvider: {
+                    listAvailableToolsets: async () => []
+                }
+            },
+            waitUntilFinished: async () =>
+                await new Promise<void>((resolve) => {
+                    finishHostTask = resolve;
+                })
+        } as unknown as TaskState;
+        const service = new WorkflowAuthoringService(runner, manager);
+
+        const authoring = service.author(hostTask);
+        await runner.started;
+        hostTask.task_status = status;
+        finishHostTask();
+
+        if (status === 'failed') {
+            await assert.rejects(authoring, (error: unknown) => {
+                assert.ok(error instanceof Error);
+                assert.ok(!(error instanceof WorkflowAuthoringCancelledError));
+                assert.equal(error.message, '403 Forbidden');
+                return true;
+            });
+        } else {
+            await assert.rejects(authoring, WorkflowAuthoringCancelledError);
+        }
+        assert.match(runner.executionId ?? '', /^authoring_/);
+        assert.equal(runner.stoppedExecutionId, runner.executionId);
+        assert.equal(createDefinitionCalled, false);
+    });
+}

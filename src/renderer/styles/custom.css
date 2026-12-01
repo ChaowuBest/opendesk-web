@@ -1057,6 +1057,16 @@ details.terminal-tool .terminal-tool-path {
     border-color: #c4b5fd;
     background: #f5f3ff;
 }
+/* 「已转后台」：本轮不再等待但进程仍在跑，用青色与失败/中断（红）区分开 */
+.terminal-shell-tag-backgrounded {
+    color: #0e7490;
+    border-color: #a5f3fc;
+    background: #ecfeff;
+}
+/* 卡片标题里的状态摘要：「查询已终止」没拿到状态，用中断语义色与「已完成」区分 */
+.terminal-tool .terminal-tool-state-cancelled {
+    color: #b45309;
+}
 /* 终端卡片「执行中」转圈：与侧边栏 sb-running-spinner 同款品牌红描边与旋转动画，
    尺寸缩到 12px（侧边栏 15px）以便和 12px 标题文本同高，不撑高 summary 行 */
 .terminal-tool-running {
@@ -1378,6 +1388,101 @@ pre.terminal-tool-output {
     font-size: 12px;
     color: #8a8580;
 }
+.od-dropdown-control.agent-input-toolbar-control {
+    min-height: 26px;
+    padding-inline: 8px;
+    gap: 5px;
+    font-size: var(--fs-md);
+}
+
+.od-dropdown-control.agent-input-toolbar-control[aria-expanded='true']:not(:focus-visible) {
+    outline: none;
+}
+.agent-input-toolbar-control:is(#agent-input-model-btn, #agent-input-skill-btn):focus-visible {
+    outline: 1px solid var(--od-dropdown-accent);
+    outline-offset: -1px;
+}
+
+:is(#agent-input-mode-btn-options, #agent-input-node-btn-options) {
+    --od-dropdown-border: var(--ctx-border);
+    --od-dropdown-surface: var(--ctx-bg);
+    --od-dropdown-muted: var(--ctx-ink3);
+    --od-dropdown-radius: 12px;
+    --od-dropdown-shadow: var(--ctx-shadow);
+    padding: 9px;
+}
+#agent-input-mode-btn-options {
+    max-width: 312px;
+    max-height: var(--od-dropdown-available-height, 100vh);
+}
+#agent-input-node-btn-options {
+    max-width: 260px;
+    max-height: min(320px, var(--od-dropdown-available-height, 100vh));
+}
+:is(#agent-input-mode-btn-options, #agent-input-node-btn-options) .od-dropdown-option {
+    align-items: flex-start;
+    gap: 10px;
+    padding: 8px 12px;
+    border-radius: 8px;
+}
+#agent-input-mode-btn-options .od-dropdown-option {
+    gap: 12px;
+    padding: 10px 12px;
+}
+:is(#agent-input-mode-btn-options, #agent-input-node-btn-options) .od-dropdown-option[aria-selected='true'] {
+    background: var(--ctx-accent-soft);
+}
+#agent-input-mode-btn-options .od-dropdown-option[aria-selected='false']::after {
+    display: none;
+}
+#agent-input-mode-btn-options .od-dropdown-option[aria-selected='true']::after {
+    margin: 4px 4px 0;
+}
+#agent-input-mode-btn-options .od-dropdown-option-label {
+    font-weight: 500;
+    line-height: 1.35;
+}
+#agent-input-mode-btn-options .od-dropdown-description {
+    margin-top: 4px;
+    font-size: 11.5px;
+    line-height: 1.55;
+}
+#agent-input-mode-btn-options .od-dropdown-annotation {
+    color: var(--ctx-ink3);
+    font-size: 11px;
+    font-weight: 400;
+}
+#agent-input-mode-btn-options .od-dropdown-leading {
+    width: 34px;
+    height: 34px;
+    display: grid;
+    place-items: center;
+}
+#agent-input-mode-btn-options .agent-icon-tile {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+}
+#agent-input-mode-btn-options .agent-icon-tile svg {
+    width: 18px;
+    height: 18px;
+}
+#agent-input-node-btn-options .od-dropdown-leading {
+    width: 26px;
+    height: 26px;
+    display: grid;
+    place-items: center;
+    background: var(--ctx-hover);
+    border-radius: 6px;
+}
+#agent-input-node-btn-options .fa-network-wired {
+    color: #10b981;
+}
+#agent-input-node-btn-options .od-dropdown-description {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
 
 /* Icon tiles (scheme E: soft-colored tiles) */
 .agent-icon-tile {
@@ -1412,14 +1517,6 @@ pre.terminal-tool-output {
 .agent-icon-tile.mode-unlimited {
     background: #fdeeec;
     color: #df4436;
-}
-.agent-icon-tile.model-vision {
-    background: #ebf1fb;
-    color: #4267b2;
-}
-.agent-icon-tile.model-chat {
-    background: #efeeea;
-    color: #4a4642;
 }
 /* Reasoning effort icon in model button */
 .agent-effort-icon {
@@ -2381,6 +2478,7 @@ html[data-theme='dark'] .sb-chat-badge-failed {
 }
 .sb-task-list-header {
     --sb-header-control-height: 25px;
+    --sb-header-control-bg: var(--od-bg-elevated);
 
     position: relative;
     z-index: 20;
@@ -2396,8 +2494,10 @@ html[data-theme='dark'] .sb-chat-badge-failed {
     font-weight: 700;
     letter-spacing: 1px;
 }
-.sb-view-menu {
-    position: relative;
+.sb-task-list-header .od-dropdown {
+    width: auto;
+    flex: none;
+    --od-dropdown-control-height: var(--sb-header-control-height);
 }
 .sb-fav-toggle {
     display: flex;
@@ -2413,7 +2513,7 @@ html[data-theme='dark'] .sb-chat-badge-failed {
     font-size: var(--fs-sm);
     line-height: 1;
     cursor: pointer;
-    background: var(--od-bg-elevated);
+    background: var(--sb-header-control-bg);
     border: 1px solid var(--od-border);
     border-radius: 8px;
     transition:
@@ -2426,63 +2526,6 @@ html[data-theme='dark'] .sb-chat-badge-failed {
 .sb-fav-toggle.is-active {
     color: #f59e0b;
     border-color: rgba(245, 158, 11, 0.3);
-}
-.sb-view-menu > summary {
-    display: flex;
-    align-items: center;
-    box-sizing: border-box;
-    gap: 5px;
-    height: var(--sb-header-control-height);
-    padding: 0 10px;
-    color: var(--od-text-muted);
-    font-size: var(--fs-xs);
-    line-height: 1;
-    cursor: pointer;
-    background: var(--od-bg-elevated);
-    border: 1px solid var(--od-border);
-    border-radius: 8px;
-}
-.sb-view-menu > summary:hover {
-    color: var(--od-text);
-}
-.sb-view-menu-caret {
-    font-size: var(--icon-xs);
-}
-.sb-view-menu-popover {
-    position: absolute;
-    top: calc(100% + 5px);
-    right: 0;
-    z-index: 40;
-    width: 158px;
-    padding: 5px;
-    background: var(--od-bg-elevated);
-    border: 1px solid var(--od-border);
-    border-radius: 12px;
-    box-shadow: 0 12px 32px rgba(20, 22, 40, 0.16);
-}
-.sb-view-menu-popover button {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
-    padding: 7.5px 9px;
-    color: var(--od-text-muted);
-    font-size: var(--fs-md);
-    text-align: left;
-    background: transparent;
-    border: 0;
-    border-radius: 8px;
-}
-.sb-view-menu-popover button:hover {
-    background: var(--od-bg-subtle);
-}
-.sb-view-menu-popover button.is-current {
-    color: #c94c40;
-    font-weight: 600;
-}
-.sb-view-menu-popover button i {
-    margin-left: auto;
-    font-size: var(--fs-sm);
 }
 .sb-task-groups {
     display: flex;
@@ -4215,6 +4258,16 @@ agent-input[hide-disclaimer] .agent-input-footer {
     margin-left: 4px;
 }
 
+/* 逻辑连续的 assistant 消息（hook 拒绝自动恢复等场景，中间只隔着用户不可见的
+   internal user 消息）合并为一条视觉消息：前一条由渲染层打 data-continuation
+   标记，其时间戳与 hover 操作按钮整行隐藏、气泡紧贴，观感与同一条连续的
+   assistant 消息完全一致。操作能力由末条消息的按钮覆盖（fork 末条即可回到
+   完整合并点）。用 CSS 而非删 DOM：流式收尾处会动态为缺失 meta row 的消息
+   补行，隐藏对所有补加路径免疫 */
+.od-assistant-msg-container[data-continuation='true'] .od-msg-meta-row {
+    display: none;
+}
+
 .od-msg-meta-row .od-msg-timestamp {
     margin-top: 0;
     margin-right: 0;
@@ -4249,6 +4302,24 @@ agent-input[hide-disclaimer] .agent-input-footer {
         max-width 0.2s ease,
         opacity 0.15s ease,
         overflow 0s step-end 0.2s;
+    transition-behavior: normal, normal, allow-discrete;
+}
+
+/* 动作已触发（重新生成 / 从这里继续对话 / 再次发送）：立刻动画收起菜单，
+   避免新回合真正开始前用户重复点击同一个按钮。抑制挂在 task-view 根上而不是
+   单条消息上，是因为动作会触发 reload 重建整个历史 DOM，挂在消息上的状态会随之丢失。
+   选择器比上面的 :hover 展开规则多一个类，命中时以收起值覆盖。 */
+.od-msg-menu-suppressed .od-user-msg-container:hover .od-msg-hover-menu,
+.od-msg-menu-suppressed .od-assistant-msg-container:hover .od-msg-hover-menu {
+    max-width: 0;
+    opacity: 0;
+    overflow: hidden;
+    pointer-events: none;
+    /* 收起过程与展开对称；overflow 立刻收回，收起途中按钮不会溢出到菜单外 */
+    transition:
+        max-width 0.2s ease,
+        opacity 0.15s ease,
+        overflow 0s step-start;
     transition-behavior: normal, normal, allow-discrete;
 }
 
@@ -4730,6 +4801,14 @@ agent-input[hide-disclaimer] .agent-input-footer {
 }
 
 /* Scroll control button group: pill container with sub-buttons */
+/* 容器用高不透明度背景模拟毛玻璃观感，**不要**再给它加 backdrop-filter：
+   它悬浮在流式重绘的聊天区上方，背景每帧变化会让模糊层持续重新光栅化。
+   实测同一流式负载下，blur(4px) 让 GPU 进程占用从 6.8% 升到 8.7%（+1.9pp /
+   +28% 相对），视觉差异几乎不可见。背景与高度统一收在这里，模板不再内联。 */
+#taskview-scroll-controls {
+    background: rgba(120, 140, 170, 0.94);
+    height: 2rem;
+}
 #taskview-scroll-controls button.od-scroll-ctrl-btn:hover {
     background: rgba(255, 255, 255, 0.12);
 }

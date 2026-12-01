@@ -66,14 +66,19 @@ describe('ToolCall live 增量累积', () => {
         expect(call.outputReset).toBe(true);
     });
 
-    test('累积超过上限时丢弃增量，让下一次快照退回全量渲染', () => {
+    test('累积超过上限时丢弃增量，并标记下一帧需整体重写', () => {
         const call = new ToolCall(0, 'call-live', 'terminal-executePwsh', '{}');
         call.queueOutputDelta('a'.repeat(200 * 1024), undefined);
         expect(call.outputDelta).toHaveLength(200 * 1024);
 
         call.queueOutputDelta('b'.repeat(100 * 1024), undefined);
         expect(call.outputDelta).toBeUndefined();
-        expect(call.outputReset).toBeUndefined();
+        // 丢弃了中间段：必须让下一帧整体重写，避免渲染端 append-only 造成错位
+        expect(call.outputReset).toBe(true);
+
+        call.queueOutputDelta('tail\n', undefined);
+        expect(call.outputDelta).toBe('tail\n');
+        expect(call.outputReset).toBe(true);
     });
 });
 
@@ -128,7 +133,7 @@ describe('live 增量随快照发布一次后清空', () => {
 
 describe('端到端：跳帧合并后渲染端文本不重不漏', () => {
     /**
-     * 模拟渲染端 patchRunningTerminalToolOutput 的增量分支：
+     * 模拟渲染端 patchToolCallCards 的增量分支：
      * 运行中且带增量的卡片才参与，reset 整体重写、否则追加纯文本。
      */
     function applyIncremental(state: Map<string, string>, payload: any): void {

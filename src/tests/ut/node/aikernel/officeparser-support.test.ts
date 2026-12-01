@@ -1,4 +1,4 @@
-import { after, before, describe, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert';
 import { readFile, writeFile, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -11,12 +11,12 @@ import {
     isAttachmentFilePathSupported,
     findUnsupportedAttachmentFiles
 } from '../../../../main/aikernel/attachment-support.js';
-import { isExtractTextSupported } from '../../../../main/applications/filemgr/parser/extract.js';
+import { extractText, isExtractTextSupported } from '../../../../main/applications/filemgr/parser/extract.js';
 
 const _require = createRequire(import.meta.url);
 const unsupportedErrorPattern = /OfficeParser.*currently support .* files only/i;
 const extraAttachmentParserExtensions = ['doc', 'xls'];
-const unsupportedProbeExtensions = ['ppt', 'md', 'html'];
+const unsupportedOfficeParserProbeExtensions = ['ppt', 'md', 'html'];
 
 async function readOfficeParserExtensionSwitch(): Promise<string[]> {
     const officeParserSource = await readFile(_require.resolve('officeparser'), 'utf8');
@@ -56,7 +56,10 @@ test('agent attachment support covers officeparser plus legacy doc and xls adapt
         'pdf',
         'ofd',
         'rtf',
-        'txt'
+        'txt',
+        'md',
+        'log',
+        'json'
     ]);
     for (const extension of officeParserSupportedExtensions) {
         assert.ok(support.supportedExtensions.includes(extension), `.${extension} should remain supported`);
@@ -85,11 +88,10 @@ test('agent attachment support covers officeparser plus legacy doc and xls adapt
             assert.doesNotMatch(message, unsupportedErrorPattern, `.${extension} should enter an officeparser parser`);
         }
 
-        for (const extension of unsupportedProbeExtensions) {
+        for (const extension of unsupportedOfficeParserProbeExtensions) {
             if (officeParserSupportedExtensions.includes(extension)) {
                 continue;
             }
-            assert.equal(isAttachmentFileExtensionSupported(extension), false);
             const message = await parseFakeFileWithExtension(tmpDir, extension);
             assert.match(message, unsupportedErrorPattern, `.${extension} should be rejected by officeparser`);
         }
@@ -97,9 +99,27 @@ test('agent attachment support covers officeparser plus legacy doc and xls adapt
         assert.equal(isAttachmentFilePathSupported('/tmp/report.DOC'), true);
         assert.equal(isAttachmentFilePathSupported('/tmp/report.DOCX'), true);
         assert.equal(isAttachmentFilePathSupported('/tmp/sheet.XLS'), true);
-        assert.deepEqual(findUnsupportedAttachmentFiles(['/tmp/deck.ppt']), [
-            { filePath: '/tmp/deck.ppt', extension: 'ppt' }
+        // 用户反馈附件（opendesk-system.log / opendesk-task.json）必须可作为任务附件 pill 附上
+        assert.equal(isAttachmentFilePathSupported('/tmp/logs/opendesk-system.log'), true);
+        assert.equal(isAttachmentFilePathSupported('/tmp/logs/opendesk-task.json'), true);
+        assert.deepEqual(findUnsupportedAttachmentFiles(['/tmp/deck.ppt', '/tmp/page.html']), [
+            { filePath: '/tmp/deck.ppt', extension: 'ppt' },
+            { filePath: '/tmp/page.html', extension: 'html' }
         ]);
+    } finally {
+        await rm(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test('Markdown attachments are accepted and extracted as plain text', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opendesk-markdown-attachment-'));
+    try {
+        const filePath = path.join(tmpDir, '项目 笔记.MD');
+        const contents = '# 项目笔记\n\n- **核对**附件读取\n';
+        await writeFile(filePath, contents);
+
+        assert.equal(isAttachmentFilePathSupported(filePath), true);
+        assert.equal(await extractText(filePath), contents);
     } finally {
         await rm(tmpDir, { recursive: true, force: true });
     }

@@ -9,6 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from '../dropdown-select.js';
 import { escapeHtml } from '../../../common/utils/escape.js';
 import { createRendererTranslator, resolveRendererLocale } from '../../locale.js';
 import { isApplicationVisibleInMenu, type ExperimentalFeatureSettings } from '../../utils/application-visibility.js';
@@ -360,8 +361,8 @@ export class ImmersiveDesktop extends HTMLElement {
             if (result?.status === 'ok' && isThemePreference(preference)) {
                 this._themePreference = preference;
                 this.updateThemeToggle();
-                const themeSelect = document.querySelector<HTMLSelectElement>('#theme-preference-select');
-                if (themeSelect) themeSelect.value = preference;
+                const themeSelect = document.querySelector<HTMLButtonElement>('#theme-preference-select');
+                if (themeSelect) updateDropdownSelect(themeSelect, preference);
             }
         } catch (error) {
             console.warn('[immersive desktop] theme setPreference failed', error);
@@ -1384,10 +1385,10 @@ export class ImmersiveDesktop extends HTMLElement {
         // 打开时的原始值：底部按钮按"去除首尾空格后的关注内容是否变化"切换
         const originalPrompt = card.prompt;
         const originalInterval = card.interval;
-        const intervalOptions = INTERVAL_OPTIONS.map(
-            (option) =>
-                `<option value="${option.value}" ${card.interval === option.value ? 'selected' : ''}>${safeText(this.t(option.key))}</option>`
-        ).join('');
+        const intervalOptions = INTERVAL_OPTIONS.map((option) => ({
+            value: option.value,
+            label: this.t(option.key)
+        }));
         host.innerHTML = `
         <div class="od-confirm-modal-overlay${detectDarkMode(host) ? ' od-modal-dark' : ''}">
             <style>${MODAL_CSS}
@@ -1427,7 +1428,13 @@ export class ImmersiveDesktop extends HTMLElement {
                     </div>
                     <div class="fg">
                         <label class="fl" for="od-card-editor-interval">${safeText(this.t('renderer.desktop.card.intervalLabel'))}</label>
-                        <select id="od-card-editor-interval" data-card-editor-interval>${intervalOptions}</select>
+                        ${renderDropdownSelect({
+                            id: 'od-card-editor-interval',
+                            label: this.t('renderer.desktop.card.intervalLabel'),
+                            value: card.interval,
+                            options: intervalOptions,
+                            attributes: 'data-card-editor-interval'
+                        })}
                     </div>
                 </div>
                 <div class="od-confirm-modal-footer">
@@ -1437,6 +1444,7 @@ export class ImmersiveDesktop extends HTMLElement {
                 </div>
             </div>
         </div>`;
+        bindDropdownSelects(host);
         const textarea = host.querySelector('[data-card-prompt]') as HTMLTextAreaElement | null;
         const saveBtn = host.querySelector('[data-card-editor-save]') as HTMLButtonElement | null;
         const generateBtn = host.querySelector('[data-card-editor-save-generate]') as HTMLButtonElement | null;
@@ -1456,7 +1464,7 @@ export class ImmersiveDesktop extends HTMLElement {
         const applyEditor = (generate: boolean): void => {
             const latest = this.findCard(card.id);
             if (!latest || !textarea) return;
-            const interval = host.querySelector('[data-card-editor-interval]') as HTMLSelectElement | null;
+            const interval = host.querySelector('[data-card-editor-interval]') as HTMLButtonElement | null;
             latest.prompt = textarea.value.trim();
             latest.interval = normalizeInterval(interval?.value);
             if (!hasCardContent(latest)) {
@@ -1580,12 +1588,16 @@ export class ImmersiveDesktop extends HTMLElement {
         this.renderAppList();
     }
 
-    /** 关掉桌面上已打开、但应用已被插件禁用的浮动窗口（主进程列表对其 showIcon=false） */
+    /**
+     * 关掉桌面上已打开、但应用已被插件停用的浮动窗口。
+     * 以主进程列表的 disabledByPlugin 标记为准：仅隐藏入口（hideApplication）的应用仍在后台运行，
+     * 不会带上这个标记，窗口不能关；用户/应用自身声明 showIcon=false 的应用同样不受影响。
+     */
     private closeDisabledApplicationWindows(apps: unknown): void {
         if (!Array.isArray(apps)) return;
         const disabled = new Set(
-            (apps as Array<{ bundleName?: unknown; showIcon?: unknown }>)
-                .filter((app) => app?.showIcon === false && typeof app.bundleName === 'string')
+            (apps as Array<{ bundleName?: unknown; disabledByPlugin?: unknown }>)
+                .filter((app) => app?.disabledByPlugin === true && typeof app.bundleName === 'string')
                 .map((app) => app.bundleName as string)
         );
         if (disabled.size === 0) return;

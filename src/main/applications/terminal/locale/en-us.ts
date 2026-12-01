@@ -20,6 +20,7 @@ export const enUs: Record<string, string> = {
         '- Workspace access follows the task mode. Access outside permitted paths requires approval or is denied.',
     'app.name': 'Terminal',
     'output.truncated': 'Output too large; display truncated',
+    'output.linesTruncated': '… ${total} lines total, showing the last ${shown}',
     'output.artifactSaved': 'Complete output saved to',
     'pwsh.description':
         'Execute commands using the selected powershell. Commands that exceed the timeout continue in the background; use checkShellStatus to inspect them.',
@@ -31,12 +32,20 @@ export const enUs: Record<string, string> = {
     'pwsh.cwd.sandbox': 'Sandbox working directory as a host real path (C:...); defaults to the task workspace',
     'pwsh.timeout': 'Execution timeout in milliseconds; defaults to 30000 (30 seconds)',
     'checkShellStatus.name': 'Check Shell Status',
+    'checkShellStatus.killTitle': 'Kill Shell Process',
+    'checkShellStatus.querying': 'Checking…',
+    'checkShellStatus.state.finished': 'Done',
+    'checkShellStatus.state.running': 'Running',
+    'checkShellStatus.state.cancelled': 'Check cancelled',
+    'checkShellStatus.state.cancelledAfterKill': 'Cancelled (kill requested)',
+    'checkShellStatus.state.notFound': 'Not found',
     'status.description':
         'Check the current status, exit code and output of a background process started by executeBash, executePwsh or executeZsh. Use kill to terminate it. Omitting waitMs or setting it to 0 returns immediately; when the next step depends on the process finishing, pass a positive waitMs bounded to 0-${max} ms and it returns early once the process completes. Repeated checks of a running process whose output never changes are throttled with a cooldown.',
     'status.waitMs':
         'Optional bounded wait in milliseconds, 0-${max}, default 0 (immediate). Use 0 only when you need the current status and have other independent work; use 1000-5000 to observe progress again soon; prefer 10000-30000 when the next step depends on completion. Returns early once the process completes, so it never has to consume the full waitMs. Avoid consecutive zero-wait checks of the same running PID; repeated checks with unchanged output are throttled with a cooldown.',
     'shell.sandboxTag': 'Sandbox',
     'shell.running': 'Running',
+    'shell.commandRunning': 'Running command…',
     'prompt.title': '# Terminal execution environment',
     'prompt.active': '- Active terminal: ${shell} (`${path}`)',
     'prompt.shell.powershell': 'PowerShell',

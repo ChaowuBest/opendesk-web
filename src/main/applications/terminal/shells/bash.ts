@@ -10,14 +10,24 @@
  */
 
 import { type ChildProcess } from 'node:child_process';
-import { BaseTool, ToolResult, type ToolSystemPromptContribution } from '../../../aikernel/tool.js';
+import {
+    BaseTool,
+    ToolResult,
+    type ToolDetachResult,
+    type ToolSystemPromptContribution
+} from '../../../aikernel/tool.js';
 import { ToolCall } from '../../../aikernel/messages.js';
 import { z } from 'zod';
 import fs from 'node:fs';
 import type { TaskState } from '../../../aikernel/states/tasks.js';
 import { Setting } from '../../../utils/setting.js';
-import { killProcessTree } from '../background.js';
-import { executeShellCommand, renderTerminalToolCall, renderTerminalToolCallCli } from './common.js';
+import { killProcessTree, type ShellProcessDetachHandler } from '../background.js';
+import {
+    detachShellToolToBackground,
+    executeShellCommand,
+    renderTerminalToolCall,
+    renderTerminalToolCallCli
+} from './common.js';
 import { createTerminalSystemPromptContribution } from '../prompt.js';
 
 const ExecuteBashArgsSchema = z.object({
@@ -36,6 +46,11 @@ export class ExecuteBashTool extends BaseTool<typeof ExecuteBashArgsSchema> {
     private runningProcesses: Set<ChildProcess> = new Set();
     private _killedByStop = false;
     private _stopPromises: Map<ChildProcess, Promise<void>> = new Map();
+    /**
+     * 命令执行期间登记的后台化通道（key 为工具调用 id）：插队打断回合时用它们把子进程移交后台。
+     * 必须按调用分开登记——同一工具实例可能并行执行多条命令。
+     */
+    private _detachHandlers: Map<string, ShellProcessDetachHandler> = new Map();
 
     constructor(
         private readonly shellPath: string,
@@ -71,10 +86,15 @@ export class ExecuteBashTool extends BaseTool<typeof ExecuteBashArgsSchema> {
         this._killedByStop = false;
     }
 
+    async detachToBackground(toolCall?: ToolCall): Promise<ToolDetachResult> {
+        return detachShellToolToBackground(this._detachHandlers, toolCall);
+    }
+
     async executeCommand(
         args: z.output<typeof ExecuteBashArgsSchema>,
         result: ToolResult,
-        taskState?: TaskState
+        taskState?: TaskState,
+        toolCall?: ToolCall
     ): Promise<void> {
         const command: string = args.command ?? '';
         if (!command) throw new Error('命令不能为空');
@@ -107,6 +127,8 @@ export class ExecuteBashTool extends BaseTool<typeof ExecuteBashArgsSchema> {
             runningProcesses: this.runningProcesses,
             stopPromises: this._stopPromises,
             isKilledByStop: () => this._killedByStop,
+            detachHandlers: this._detachHandlers,
+            detachKey: toolCall?.id,
             useDynamicSandbox: this.sandboxed,
             sandboxDeleteToTrash: this.sandboxed && this.deleteToTrash,
             toolName: 'executeBash'

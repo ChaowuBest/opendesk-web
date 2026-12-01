@@ -72,6 +72,18 @@ export interface SubmitUserMessageOptions {
      * 内部/自动化流程（子任务、agentoffice、headless、channel 等）应保持默认 false。
      */
     interactive?: boolean;
+    /**
+     * 用户消息加入会话历史后，调用这个回调，把这条消息的 ID 告诉调用方。
+     * 此时任务还没向界面推送这条消息。如果消息没有加入历史，就不会调用。
+     * 即使回调抛错，任务也会继续处理这条消息。
+     */
+    onUserMessageCommitted?: (messageId: string) => void;
+    /**
+     * 以内部用户消息提交：消息照常进入上下文并驱动新一轮 turn，但不作为用户可见消息渲染。
+     * 目前只有 GUI 的"从这里继续对话"（task-gui/operations.ts）使用：它先截断目标消息之后
+     * 的内容，再用这个选项注入"接着往下写"的提示，观感与前面内容连续。
+     */
+    internal?: boolean;
 }
 
 export interface ProcessTaskTurnOptions {

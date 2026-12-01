@@ -403,5 +403,7 @@ export const enUs: Record<string, string> = {
     'report.opt.autoRun': 'Run test cases automatically after generation',
     'report.opt.concurrency': 'Concurrency, default 5',
     'report.opt.export': 'Export path; exports to a temp folder when omitted',
-    'report.opt.noSilent': 'Disable silent mode and show all log output'
+    'report.opt.noSilent': 'Disable silent mode and show all log output',
+    'analyzer.test.invalidResult':
+        'The Agent did not return valid test result JSON after ${retries} attempts: ${reason}'
 };

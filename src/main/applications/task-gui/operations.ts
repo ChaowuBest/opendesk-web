@@ -21,7 +21,7 @@ import { getExecutionNode } from '../devicemgr/execution.js';
 import { applyTaskExecutionNode, normalizeExecutionNodeId } from '../devicemgr/task-execution.js';
 import { Setting, getTaskArtifactDirectory } from '../../utils/setting.js';
 import { logger } from '../../utils/logger.js';
-import { t } from '../../../locale/index.js';
+import { t, tForLocale, getLocale } from '../../../locale/index.js';
 
 export interface GuiCreateTaskOptions {
     modeId?: string;
@@ -169,4 +169,33 @@ export async function submitGuiTaskMessage(
         };
     }
     return result;
+}
+
+/**
+ * "从这里继续对话"：以一条用户不可见的内部用户消息接续这条消息之后的对话。
+ * 非链尾消息先截断其后内容（与用户消息的"从这里继续对话"语义一致：删掉后续内容再重跑）。
+ * 提示文案跟随任务自身的对话语言，而不是界面语言——否则中文对话配英文界面时可能把模型语言带偏。
+ */
+export async function continueGuiTaskFromMessage(
+    manager: Pick<TaskManagerState, 'getTask'>,
+    taskId: string,
+    messageId: string
+): Promise<{ status: 'ok' } | GuiTaskError> {
+    const task = manager.getTask(taskId);
+    if (!task) return { status: 'error', message: `task ${taskId} not found` };
+    if (typeof messageId !== 'string' || messageId.length === 0) {
+        return { status: 'error', message: 'message id required' };
+    }
+    try {
+        // source 会被写进 goal 事件日志，只能用 GoalEvent.source 里的合法值
+        await task.rewindAfterMessage(messageId, 'gui');
+    } catch (error) {
+        return { status: 'error', message: error instanceof Error ? error.message : String(error) };
+    }
+    const locale = task.currentLocale || getLocale();
+    await task.submitUserMessage(tForLocale('main.task.continueFromHerePrompt', locale), {
+        interactive: true,
+        internal: true
+    });
+    return { status: 'ok' };
 }

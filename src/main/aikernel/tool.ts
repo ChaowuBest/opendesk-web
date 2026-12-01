@@ -159,6 +159,48 @@ export interface ToolSystemPromptContribution {
     content: string;
 }
 
+/**
+ * 工具把运行中的子任务移交后台后返回的交接说明。
+ *
+ * 回合被中断（如用户插入新消息）时，工具调用结果必须如实描述"任务仍在后台运行"
+ * 并给出查询入口，否则模型会把中断当成失败并重跑一遍。
+ */
+export interface ToolBackgroundHandoff {
+    /** 已转入后台继续运行的进程/任务标识 */
+    pid: number;
+    /** 给模型看的交接说明（含查询与终止方式） */
+    message: string;
+}
+
+/**
+ * detachToBackground() 的结果。
+ *
+ * 调用方（TaskState 的中断流程）必须区分三种情况：真的移交了后台、什么都没做、
+ * 以及"移交请求到达前这条调用就已经结算"。第三种如果不单独表态，就会被当成
+ * 仍在运行并改写成"任务已停止"——而命令其实已经成功跑完、结果正等着回写。
+ *
+ * 用判别联合而不是 { handoffs, settled } 两个并列字段：后者允许"既结算又交接"
+ * 这种语义上不存在的组合，调用方一旦先看某个字段，另一个就会被静默丢弃
+ * （真出现时表现为进程移交了但上下文里没有 PID）。
+ */
+export type ToolDetachResult =
+    | {
+          /** 已转入后台继续运行的任务；空数组表示没有可移交的任务 */
+          status: 'backgrounded';
+          handoffs: ToolBackgroundHandoff[];
+      }
+    | {
+          /**
+           * 移交请求到达时该调用已经结算，真实结果即将由执行方回写：
+           * 调用方不得把它标记为中断。
+           *
+           * 除了"命令刚好跑完"，也包括工具自行决定终止本回合执行的情况
+           * （例如状态查询类工具被打断时直接结束同步等待，让模型需要时重新调用）：
+           * 两者对外都是"结果由 execute 回写"，调用方不需要区分。
+           */
+          status: 'settled';
+      };
+
 export class ToolResult implements ToolResultWriter {
     status: 'running' | 'success' | 'error' = 'running';
     result: string = '';
@@ -340,6 +382,24 @@ export class BaseTool<T extends z.ZodType> {
      * 默认空实现，调用方无需检查是否重写。
      */
     async stop(): Promise<void> {}
+
+    /**
+     * 把正在执行的子任务移交给后台继续运行，而不是终止它们。
+     *
+     * 与 stop() 的区别：stop() 是"不要了"，本方法是"这一轮不再等它，但必须让它跑完"。
+     * 回合被用户插队消息打断时，只有移交后台才能同时满足两件事：进程不被重复拉起
+     * （吃内存的命令重跑会 OOM），且上下文如实告诉模型"命令还在后台跑"。
+     * 默认返回空 handoffs，表示本工具没有可脱离回合继续运行的任务。
+     *
+     * 同一工具实例可能被并发调用（多个 shell 命令并行执行），必须只移交 toolCall 名下的
+     * 任务：交错了会让另一个调用拿到别人的 PID，而自己的进程无人认领。
+     *
+     * 若调用在移交请求到达前就已结算（命令跑完，或工具决定终止本回合执行），
+     * 必须返回 status='settled'：调用方据此跳过中断标记，等执行方回写真实结果。
+     */
+    async detachToBackground(_toolCall?: ToolCall): Promise<ToolDetachResult> {
+        return { status: 'backgrounded', handoffs: [] };
+    }
 
     /**
      * 声明本工具在执行给定参数时所需的权限。

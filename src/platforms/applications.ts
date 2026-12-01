@@ -12,6 +12,7 @@
 import type { BaseApplication } from '../main/applications/base.js';
 import { MailboxApplication } from '../main/applications/mailbox/app.js';
 import { FileMgrApplication } from '../main/applications/filemgr/app.js';
+import { FileTrashApplication } from '../main/applications/filetrash/app.js';
 import { CalendarApplication } from '../main/applications/calendar/app.js';
 import { BrowserApplication } from '../main/applications/browser/app.js';
 import { SearchApplication } from '../main/applications/search/app.js';
@@ -68,6 +69,8 @@ export function getGuiApplicationClasses(): ApplicationClass[] {
         AdminConsoleApplication,
         AgentOfficeApplication,
         WorkflowMgrApplication,
-        BenchmarkApplication
+        BenchmarkApplication,
+        // 回收站排在最后：它是任务的附属工具，不需要出现在常用应用的前排
+        FileTrashApplication
     ];
 }

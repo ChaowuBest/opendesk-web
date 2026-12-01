@@ -31,6 +31,7 @@ import { ApplicationRegistry } from '../applications/registry.js';
 import { logger } from '../utils/logger.js';
 import { getTaskArtifactDirectory } from '../utils/setting.js';
 import { exportTaskToHtml } from '../utils/export.js';
+import { writeJsonChunksToFile } from '../utils/json-stream-write.js';
 import { expandTilde } from '../../utils/path.js';
 import { ToolCallMessagePartView } from './components/taskview.js';
 import type { CommandLineArgs } from './entry.js';
@@ -285,6 +286,7 @@ export class HeadlessRunner {
         }
 
         // ── 统计信息 ──
+        const failed = task.task_status === 'failed';
         const elapsed = Date.now() - startTime;
         const lastMsg = task.chat_context.lastMessage();
         let totalTokens = 0;
@@ -299,7 +301,7 @@ export class HeadlessRunner {
 
         process.stdout.write('\n');
         process.stdout.write(chalk.dim('─'.repeat(RENDER_WIDTH)) + '\n');
-        process.stdout.write(chalk.bold(t('headless.task.complete')) + '\n');
+        process.stdout.write(chalk.bold(t(failed ? 'headless.task.failed' : 'headless.task.complete')) + '\n');
         process.stdout.write(chalk.dim(`  ${t('headless.execution.time')}${this.formatDuration(elapsed)}`) + '\n');
         process.stdout.write(
             chalk.dim(
@@ -323,9 +325,9 @@ export class HeadlessRunner {
             try {
                 const dir = path.dirname(jsonPath);
                 if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-                fs.writeFileSync(jsonPath, JSON.stringify(task.toJSON(), null, 4), {
-                    encoding: 'utf8'
-                });
+                // 流式导出（issue #341）：不在内存里物化整个 JSON 输出串，输出与
+                // JSON.stringify(v, null, 4) 逐字节一致
+                await writeJsonChunksToFile(jsonPath, task.toJSON(), 4);
                 logger.info(`Task exported to JSON: ${jsonPath}`);
             } catch (err) {
                 logger.error(`Failed to export JSON: ${err}`);
@@ -358,7 +360,7 @@ export class HeadlessRunner {
         if (worker) {
             await worker.terminate();
         }
-        process.exit(0);
+        process.exit(failed ? 1 : 0);
     }
 
     private printUserMessage(text: string): void {

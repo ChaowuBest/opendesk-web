@@ -36,21 +36,6 @@ describe('setting-panel section refresh', () => {
             configurable: true
         });
 
-        // linkedom 的 HTMLSelectElement.value 只有 getter，补一个可写实现，
-        // 避免刷新默认模型区块时 updateDefaultModelSelects 赋值抛错
-        const selectProto = (window.HTMLSelectElement as any).prototype;
-        if (selectProto && !Object.getOwnPropertyDescriptor(selectProto, 'value')?.set) {
-            Object.defineProperty(selectProto, 'value', {
-                get() {
-                    return this._value ?? '';
-                },
-                set(v) {
-                    this._value = v;
-                },
-                configurable: true
-            });
-        }
-
         await import('../../../renderer/components/settingpanel.js');
     });
 
@@ -153,6 +138,22 @@ describe('setting-panel section refresh', () => {
 
         expect(countSections(panel, '默认模型')).toBe(1);
         expect(countSections(panel, '模型配置')).toBe(1);
+    });
+
+    test('default model selection saves once and remains selected when the section is refreshed', () => {
+        const panel = createPanel({ status: 'idle' });
+        renderTabModels(panel);
+        panel.saveImmediately = jest.fn();
+        panel.refreshDefaultModelsSection();
+
+        panel.querySelector('#default-model-select').click();
+        panel.querySelector('#default-model-select-options [value="gpt"]').click();
+        expect(panel.currentData.default_model).toBe('gpt');
+        expect(panel.saveImmediately).toHaveBeenCalledTimes(1);
+
+        panel.refreshDefaultModelsSection();
+        expect(panel.querySelector('#default-model-select').getAttribute('value')).toBe('gpt');
+        expect(panel.querySelector('#default-model-select-options [aria-selected="true"]').textContent).toBe('gpt');
     });
 
     test('update section omitted when unsupported', () => {

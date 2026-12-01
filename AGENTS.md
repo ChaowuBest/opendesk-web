@@ -52,9 +52,10 @@ npm test
 ## 测试规范
 
 - Jest 单元测试放在 `src/tests/ut/**/*.test.ts`，搜索相关测试放在 `src/tests/ut/search/**/*.test.ts`，公共 `embedBrowserUse` 测试保留在 `src/common/embedBrowserUse/__tests__/**/*.test.ts`。
-- 使用 `node:test`、`node:assert`、顶层 await 或手写 runner 的本地单元/轻集成测试，统一放在 `src/tests/ut/node/**/*.test.{js,ts}`，通过 `npm run test:node` 运行；不要再把这类测试放到业务源码目录的 `__tests__` 或 `test` 子目录中。
+- 使用 `node:test`、`node:assert`、顶层 await 或手写 runner 的本地单元/轻集成测试，统一放在 `src/tests/ut/node/**/*.test.{js,ts}`，通过 `npm run test:node` 运行；不要再把这类测试放到业务源码目录的 `__tests__` 或 `test` 子目录中。注意 `npm test` / `npm run test:unit`（Jest）不含 `src/tests/ut/node/**` 下的用例，Word PDF worker 冷启动回归由 `npm run test:node` 与 CI Test 阶段单独覆盖。
 - 可运行示例可以放在相邻领域目录下，但不要使用 `.test.*` 后缀，避免被测试脚本自动收集。
 - 测试导入业务源码时，继续遵循 ESM 约定，源码相对导入使用 `.js` 后缀；需要直接导入 TypeScript 文件时由 `tsx` 承载。
+- 新增测试入口脚本时必须用 `node --import tsx scripts/run-tests.ts <command> [args...]` 包裹（`npm test` / `test:unit` / `test:search` / `test:node` 等已内置）。它做两件事：把 `TMPDIR` 注入为测试专用临时目录（幂等，不清空——并行测试进程共享同一目录，清空会删掉别人正在用的临时目录），以及统一 node:test 的并发上限。这一步在 OpenHarmony 上是必需的：`TMPDIR` 缺省即家目录，`os.tmpdir()` 会退化到 `~`，未经包装的测试会把 `opendesk-xxx` 之类的临时目录堆在家目录根下。不要写成 `tsx scripts/run-tests.ts ...`：tsx 4.x 的 CLI 会在 `TMPDIR` 下 bind 一个 unix domain socket 作 IPC，而 OpenHarmony 的 HMDFS 家目录与沙箱内 `/tmp` 都不允许 bind unix socket，会直接 `listen EPERM` 崩在测试启动前；`--import tsx` 只挂载 loader，不建 IPC server。
 
 ## 开源协议
 

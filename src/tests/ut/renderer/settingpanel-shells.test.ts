@@ -1,3 +1,4 @@
+import { choose } from './helpers/model-form.js';
 import { beforeAll, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
 
@@ -35,8 +36,8 @@ function createPanel(config: Record<string, unknown> = {}) {
 
 test('deduplicates paths and displays the fallback shell with an unchecked sandbox option', () => {
     const panel = createPanel({ shell_path: 'C:/removed.exe', shell_sandboxed: true });
-    expect(panel.querySelectorAll('#task-shell-path option')).toHaveLength(2);
-    expect(panel.querySelector('#task-shell-path').value).toBe(shells[0].path);
+    expect(panel.querySelectorAll('#task-shell-path-options [role="option"]')).toHaveLength(2);
+    expect(panel.querySelector('#task-shell-path').getAttribute('value')).toBe(shells[0].path);
     expect(panel.querySelector('#task-shell-sandboxed').hasAttribute('checked')).toBe(false);
     expect(panel.textContent).not.toContain('sp.task.terminal.');
     expect(panel.querySelectorAll('.sp-section')).toHaveLength(2);
@@ -51,8 +52,7 @@ test('saves both path and sandbox flag, then hides sandbox when switching to bas
     checkbox.dispatchEvent(new Event('change'));
     expect(panel.currentData.task_config).toEqual({ shell_path: shells[0].path, shell_sandboxed: true });
     const select = panel.querySelector('#task-shell-path');
-    Object.defineProperty(select, 'value', { value: shells[2].path, configurable: true });
-    select.dispatchEvent(new Event('change'));
+    choose(select, shells[2].path);
     expect(panel.currentData.task_config).toEqual({ shell_path: shells[2].path, shell_sandboxed: false });
     expect(panel.querySelector('#task-shell-sandboxed')).toBeNull();
     expect(panel.saveImmediately).toHaveBeenCalledTimes(2);
@@ -74,8 +74,8 @@ test('escapes executable paths in option values and labels', () => {
     const path = 'C:/tools/<pwsh>&"/pwsh.exe';
     panel.supportedShells = [{ kind: 'powershell', path, sandboxed: false }];
     panel.innerHTML = panel.renderTaskSection();
-    expect(panel.querySelector('#task-shell-path').value).toBe(path);
-    expect(panel.querySelector('option').textContent).toBe(`powershell — ${path}`);
+    expect(panel.querySelector('#task-shell-path').getAttribute('value')).toBe(path);
+    expect(panel.querySelector('[role="option"]').textContent).toBe(`powershell — ${path}`);
     expect(panel.querySelector('pwsh')).toBeNull();
 });
 
@@ -125,8 +125,7 @@ test('turning the sandbox off hides the recycle bin option but keeps the prefere
 test('switching to bash hides the recycle bin option together with the sandbox', () => {
     const panel = createPanel({ shell_path: shells[0].path, shell_sandboxed: true, shell_sandbox_del_to_trash: true });
     const select = panel.querySelector('#task-shell-path');
-    Object.defineProperty(select, 'value', { value: shells[2].path, configurable: true });
-    select.dispatchEvent(new Event('change'));
+    choose(select, shells[2].path);
     expect(panel.currentData.task_config).toEqual({
         shell_path: shells[2].path,
         shell_sandboxed: false,

@@ -180,6 +180,14 @@ export function getShellCompletions(inputCmd: string, cwd: string): Autocomplete
 
 // ── ANSI 转义序列清理 ───────────────────────────────────────────────────
 
+/** SGR（Select Graphic Rendition）序列：结束字节为 'm' 的 CSI，即颜色/样式码 */
+const SGR_SEQUENCE = /\x1b\[[0-?]*[ -/]*m/g;
+
+/** 去掉文本里的 SGR 颜色/样式码，保留其余内容 */
+function stripSgr(text: string): string {
+    return text.replace(SGR_SEQUENCE, '');
+}
+
 /**
  * 清理 ANSI 转义序列，只保留 SGR（Select Graphic Rendition）颜色/样式代码。
  *
@@ -191,7 +199,7 @@ export function getShellCompletions(inputCmd: string, cwd: string): Autocomplete
  * 这些序列被 pi-tui 当作文本显示，导致渲染异常。
  * 本函数移除这些控制序列，只保留颜色代码以保持可读性。
  */
-function sanitizeAnsiForTui(text: string): string {
+export function sanitizeAnsiForTui(text: string): string {
     // 匹配 ANSI C0 控制字符（C0 control characters）
     // 包括 \r, \n, \t, \x00-\x1f (除了 \n, \t), \x7f (DEL)
     // 但保留换行符 \n 和水平制表符 \t
@@ -213,11 +221,13 @@ function sanitizeAnsiForTui(text: string): string {
     //       保存/恢复光标位置 \x1b[s \x1b[u \x1b7 \x1b8
     //       模式设置 \x1b[?{n}h \x1b[?{n}l 等
 
-    // 移除 CSI 序列（非 SGR）
-    // CSI 格式: \x1b[...{letter}
-    // SGR 以 'm' 结尾
-    // 匹配 \x1b[ 后跟非 'm' 的内容直到字母结尾
-    result = result.replace(/\x1b\[[\d;]*[ABCDHJKXfhilmnsu]/g, '');
+    // 移除 CSI 序列，只保留 SGR（结束字节为 'm' 的 CSI）
+    // CSI 通用格式: \x1b[ 参数字节(0x30-0x3F) 中间字节(0x20-0x2F) 结束字节(0x40-0x7E)
+    // 必须用通用形态匹配，否则覆盖不到两类合法形式：
+    // - 私有 CSI（\x1b[?25l / \x1b[?1049h）参数以 '?' 开头，此前 '?' 不在字符类里，ESC 被删后残留 "[?25l" 裸文本；
+    // - 冒号子参数 SGR（\x1b[38:2::255:0:0m，ITU T.416）参数含 ':'，此前同样匹配不到。
+    // 结束字节为 'm' 的保留，其余整段删除。
+    result = result.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, (seq) => (seq.endsWith('m') ? seq : ''));
 
     // 移除 OSC (Operating System Command) 序列: \x1b]...\x07 或 \x1b]...\x1b\\
     result = result.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '');
@@ -226,8 +236,13 @@ function sanitizeAnsiForTui(text: string): string {
     // \x1b( 字符集设置
     result = result.replace(/\x1b\([A-Z0-9`#%()*+-./<=>]/g, '');
 
-    // 移除孤立的 \x1b
-    result = result.replace(/\x1b/g, '');
+    // 移除 DEC 保存/恢复光标位置的 \x1b7 / \x1b8（ESC 后跟单个数字，不是 CSI）。
+    // 只精确匹配这两种：若按通用形态 \x1b + 终结符 处理，会把孤立 ESC 后面的普通字符
+    // 一并吃掉（如 a\x1bb 会变成 a），宁可留下极少数未知转义，也不误删用户内容。
+    result = result.replace(/\x1b[78]/g, '');
+
+    // 移除剩下的孤立 \x1b（保留 SGR 序列的起始转义，否则上面保留下来的颜色码会被再次抹掉）
+    result = result.replace(/\x1b(?!\[[0-?]*[ -/]*m)/g, '');
 
     // 折叠连续的空行（超过2个空行合并为2个）
     result = result.replace(/\n{3,}/g, '\n\n');
@@ -235,7 +250,59 @@ function sanitizeAnsiForTui(text: string): string {
     return result;
 }
 
+/**
+ * 从清洗后的 stdout 末尾解析 pwd 打印的工作目录，并返回去掉 pwd 行后的展示输出。
+ *
+ * 原因：命令输出可能不以换行结尾、且末尾带 SGR（如 `!printf '\033[0m'`），此时 pwd 的结果
+ * 会紧贴在它后面，得到 `\x1b[0m<path>` 这样的一行。判定绝对路径前必须先剥离 SGR，
+ * 否则 `path.isAbsolute()` 会失败，导致 cwd 不更新、并且绝对路径残留在面板上。
+ *
+ * 只剥离 SGR 即可还原纯文本：入参来自 sanitizeAnsiForTui，非 SGR 的控制序列都已被它删除，
+ * 会保留到这里的转义序列只有 SGR 一种。
+ */
+export function resolveTrailingCwd(cleanedStdout: string, isWin: boolean): { displayOutput: string; cwd?: string } {
+    const lines = cleanedStdout.trimEnd().split('\n');
+    let lastLine = stripSgr(lines[lines.length - 1].trim());
+    if (isWin) {
+        const msysMatch = lastLine.match(/^\/([a-zA-Z])\/(.*)/);
+        if (msysMatch) {
+            lastLine = msysMatch[1].toUpperCase() + ':\\' + msysMatch[2].replace(/\//g, '\\');
+        }
+    }
+    const resolvedNew = path.resolve(lastLine);
+    if (lastLine && path.isAbsolute(lastLine) && fs.existsSync(resolvedNew)) {
+        return { displayOutput: lines.slice(0, -1).join('\n'), cwd: resolvedNew };
+    }
+    return { displayOutput: cleanedStdout };
+}
+
 // ── Shell 命令执行 ──────────────────────────────────────────────────────
+
+/**
+ * 把 stderr 统一染成红色，与 stdout 区分。
+ *
+ * 先剥离 stderr 自带的 SGR：内嵌的 reset（\x1b[0m / \x1b[39m）会提前结束外层的红色，
+ * 导致 stderr 只有前半段是红的。没有实际内容时返回空串，避免输出一段空的红字。
+ */
+export function formatStderr(text: string): string {
+    const plain = stripSgr(text);
+    return plain ? chalk.red(plain) : '';
+}
+
+/**
+ * 组装最终写入内联面板的输出：stdout + 已染红的 stderr + cwd 变化提示。
+ *
+ * 判断 stdout 是否有内容时先剥离 SGR：命令只输出了一段颜色码时（如 `!printf '\033[0m\n'`），
+ * 它会被 resolveTrailingCwd 留在 displayOutput 里，而 trimEnd() 去不掉转义序列，
+ * 不剥离就会被误判成有内容，在面板上留下一行空行而不是「无输出」提示。
+ */
+export function buildFinalOutput(displayOutput: string, stderrFormatted: string, cwdChangedMsg: string): string {
+    const combined = displayOutput + stderrFormatted;
+    const parts: string[] = [];
+    if (stripSgr(combined).trim()) parts.push(combined.trimEnd());
+    if (cwdChangedMsg) parts.push(cwdChangedMsg);
+    return parts.length > 0 ? parts.join('\n') : chalk.dim(t('shell.no.output'));
+}
 
 export interface ShellExecCallbacks {
     onHint: (text: string) => void;
@@ -316,31 +383,19 @@ export function executeShellCommand(cmd: string, cwd: string, callbacks: ShellEx
         let cwdChangedMsg = '';
 
         if (code === 0 && cleanedStdout.trim()) {
-            const lines = cleanedStdout.trimEnd().split('\n');
-            let lastLine = lines[lines.length - 1].trim();
-            if (isWin) {
-                const msysMatch = lastLine.match(/^\/([a-zA-Z])\/(.*)/);
-                if (msysMatch) {
-                    lastLine = msysMatch[1].toUpperCase() + ':\\' + msysMatch[2].replace(/\//g, '\\');
-                }
-            }
-            const resolvedNew = path.resolve(lastLine);
-            if (lastLine && path.isAbsolute(lastLine) && fs.existsSync(resolvedNew)) {
+            const { displayOutput: output, cwd: newCwd } = resolveTrailingCwd(cleanedStdout, isWin);
+            displayOutput = output;
+            if (newCwd) {
                 const oldCwd = path.resolve(cwd);
-                displayOutput = lines.slice(0, -1).join('\n');
-                const cwdChanged = isWin ? resolvedNew.toLowerCase() !== oldCwd.toLowerCase() : resolvedNew !== oldCwd;
+                const cwdChanged = isWin ? newCwd.toLowerCase() !== oldCwd.toLowerCase() : newCwd !== oldCwd;
                 if (cwdChanged) {
-                    callbacks.onCwdChanged(resolvedNew);
-                    cwdChangedMsg = chalk.yellow(t('shell.cwd.changed', { oldCwd, newCwd: resolvedNew }));
+                    callbacks.onCwdChanged(newCwd);
+                    cwdChangedMsg = chalk.yellow(t('shell.cwd.changed', { oldCwd, newCwd }));
                 }
             }
         }
 
-        const parts: string[] = [];
-        const trimmedOutput = (displayOutput + (cleanedStderr ? chalk.red(cleanedStderr) : '')).trimEnd();
-        if (trimmedOutput) parts.push(trimmedOutput);
-        if (cwdChangedMsg) parts.push(cwdChangedMsg);
-        const finalOutput = parts.length > 0 ? parts.join('\n') : chalk.dim(t('shell.no.output'));
+        const finalOutput = buildFinalOutput(displayOutput, formatStderr(cleanedStderr), cwdChangedMsg);
 
         callbacks.onResult(header, finalOutput);
         callbacks.requestRender();

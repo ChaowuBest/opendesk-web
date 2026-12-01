@@ -6,6 +6,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { AbstractPlatform, setPlatform } from '../../../platforms/base.js';
 import { NaiveSandboxKit, type NativeSandboxRequest, type SandboxKit } from '../../../platforms/bridges/common.js';
+import { supportsPosixFileModes } from '../../posix-file-modes.js';
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'opendesk-native-sandbox-'));
 const spawn = jest.fn();
@@ -171,16 +172,38 @@ describe('shared native sandbox preparation and shell execution', () => {
     test('a desktop platform without sandbox components degrades to the ordinary shell', async () => {
         // 桌面端沙箱二进制缺失（未随包/被删除）：宿主未声明 SandboxKit 支持，
         // 平台内置实现也拿不到启动计划，此时降级为宿主 shell 而不是中断任务。
-        const host = new Host();
-        jest.spyOn(host, 'getNativeBridge').mockReturnValue({
-            getSandboxKit: async () => new NaiveSandboxKit()
-        } as any);
-        setPlatform(host);
-        Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-        child();
-        await executeShellCommand(options({ cwd: directory }));
-        expect(kit.prepare).not.toHaveBeenCalled();
-        expect(spawn).toHaveBeenCalledWith('/opaque/runtime/bin/bash', ['-c', 'printf safe'], expect.anything());
+        // dynobox 的开发机产物（native/linux/sandbox/runtime）在构建过的仓库里真实
+        // 存在，resolveLinuxSandboxExecutable 会探测到它并把"降级"变成 dynobox 包装
+        // 启动；把 INIT_CWD 指到空目录以确定性地模拟"组件缺失"，测试不再依赖
+        // 开发机是否构建过沙箱 runtime。
+        const previousInitCwd = process.env.INIT_CWD;
+        const previousDynoBoxOverride = process.env.OPENDESK_DYNOBOX_BIN;
+        process.env.INIT_CWD = path.join(directory, 'no-sandbox-components');
+        // 联调钩子指向真实 dynobox 时同样会破坏"组件缺失"前提，一并钉死
+        process.env.OPENDESK_DYNOBOX_BIN = path.join(directory, 'no-sandbox-components', 'dynobox');
+        try {
+            const host = new Host();
+            jest.spyOn(host, 'getNativeBridge').mockReturnValue({
+                getSandboxKit: async () => new NaiveSandboxKit()
+            } as any);
+            setPlatform(host);
+            Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+            child();
+            await executeShellCommand(options({ cwd: directory }));
+            expect(kit.prepare).not.toHaveBeenCalled();
+            expect(spawn).toHaveBeenCalledWith('/opaque/runtime/bin/bash', ['-c', 'printf safe'], expect.anything());
+        } finally {
+            if (previousInitCwd === undefined) {
+                delete process.env.INIT_CWD;
+            } else {
+                process.env.INIT_CWD = previousInitCwd;
+            }
+            if (previousDynoBoxOverride === undefined) {
+                delete process.env.OPENDESK_DYNOBOX_BIN;
+            } else {
+                process.env.OPENDESK_DYNOBOX_BIN = previousDynoBoxOverride;
+            }
+        }
     });
 
     test('spawn failure disposes native and shared resources exactly once', async () => {
@@ -218,9 +241,9 @@ describe('shared native sandbox preparation and shell execution', () => {
             const text = fs.readFileSync(request!.policyPath, 'utf8');
             expect(request!.readOnly).toBe(true);
             // Windows 的 libuv 不支持 POSIX 权限位：chmod 只能切换只读属性，
-            // stat 恒返回 0o666（可写）或 0o444（只读），0o600 断言只在 POSIX 上有意义。
-            // 本测试 beforeEach 会伪造 process.platform，这里必须用真实平台 originalPlatform 判断
-            if (originalPlatform !== 'win32') {
+            // stat 恒返回 0o666（可写）或 0o444（只读）；OpenHarmony HMDFS 则把权限位
+            // 强制成默认 ACL。0o600 断言只在真正支持权限位的文件系统上有意义。
+            if (supportsPosixFileModes()) {
                 expect(fs.statSync(request!.policyPath).mode & 0o777).toBe(0o600);
             }
             expect(text).toContain('path = "/opaque/runtime/bin/**"\naccess = "read"\nperm = "allow"');

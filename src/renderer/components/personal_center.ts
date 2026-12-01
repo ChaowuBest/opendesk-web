@@ -9,6 +9,8 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import dropdownCss from '../styles/dropdown.css?inline';
+import { bindDropdownSelects, renderDropdownSelect } from './dropdown-select.js';
 import { escapeHtml } from '../../common/utils/escape.js';
 import { createRendererTranslator } from '../locale.ts';
 import { formatPercent } from '../utils/format.js';
@@ -498,13 +500,18 @@ class PersonalCenter extends HTMLElement {
             { value: 'week', label: this.t('renderer.personal.rankPeriodWeek') },
             { value: 'today', label: this.t('renderer.personal.rankPeriodToday') }
         ];
-        const optionsHtml = options
-            .map(
-                (opt) =>
-                    `<option value="${opt.value}"${opt.value === current ? ' selected' : ''}>${escapeHtml(opt.label)}</option>`
-            )
-            .join('');
-        return `<select class="rank-period-select" data-rank-kind="${kind}">${optionsHtml}</select>`;
+        return renderDropdownSelect({
+            id: `rank-period-${kind}`,
+            label: this.t(kind === 'task' ? 'renderer.personal.taskRanking' : 'renderer.personal.modelRanking'),
+            value: current,
+            options,
+            compact: true,
+            matchTriggerWidth: false,
+            minPanelWidth: 104,
+            panelAlign: 'end',
+            style: 'width: 104px',
+            attributes: `data-rank-kind="${kind}"`
+        });
     }
 
     private bindChartEvents(): void {
@@ -644,6 +651,7 @@ class PersonalCenter extends HTMLElement {
     }
 
     private bindEvents(): void {
+        bindDropdownSelects(this.root);
         this.root.querySelector<HTMLButtonElement>('[data-action="refresh"]')?.addEventListener('click', () => {
             void this.loadData();
         });
@@ -655,7 +663,7 @@ class PersonalCenter extends HTMLElement {
                 }
             });
         });
-        this.root.querySelectorAll<HTMLSelectElement>('.rank-period-select').forEach((sel) => {
+        this.root.querySelectorAll<HTMLButtonElement>('[data-rank-kind]').forEach((sel) => {
             sel.addEventListener('change', () => {
                 const kind = sel.dataset.rankKind;
                 const period = sel.value as 'today' | 'week' | 'month';
@@ -746,7 +754,7 @@ class PersonalCenter extends HTMLElement {
                 `;
 
         this.root.innerHTML = `
-                <style>
+                <style>${dropdownCss}
                     ${personalCenterCss}
                 </style>
                 <div class="personal-center">

@@ -16,7 +16,7 @@
  */
 
 import { spawn, type ChildProcess } from 'child_process';
-import { ToolResult } from '../../aikernel/tool';
+import { ToolResult, type ToolBackgroundHandoff } from '../../aikernel/tool';
 import { createShellOutputDecoder, filterShellEnvironmentWarnings } from '../../utils/shellExec.js';
 import { BoundedOutputBuffer } from './output-buffer.js';
 
@@ -248,11 +248,22 @@ export class BackgroundProcessManager {
         return { allowed: true, cooldownMs, blockedCount: entry.pollState.blockedCount, sinceLastPollMs };
     }
 
-    /** 记录一次放行的查询（时间戳与输出快照），并把连续拒绝计数清零；未知/已完成 PID 为空操作 */
-    completeStatusPoll(pid: number): void {
+    /**
+     * 记录一次查询的输出快照，并把连续拒绝计数清零；未知/已完成 PID 为空操作
+     *
+     * @param advanceCooldown 是否把本次记为"刚放行的查询"（推进冷却基准）。
+     *        查询被用户插队打断时传 false：模型这次没有拿到任何状态，推进基准
+     *        会让它按提示重查时立刻撞上冷却期。
+     */
+    completeStatusPoll(pid: number, advanceCooldown = true): void {
         const entry = this.entries.get(pid);
         if (!entry || entry.finished) return;
-        entry.pollState = { lastAt: Date.now(), lastOutput: entry.output.getText(), blockedCount: 0 };
+        entry.pollState = {
+            lastAt: advanceCooldown ? Date.now() : (entry.pollState?.lastAt ?? 0),
+            lastOutput: entry.output.getText(),
+            // 打断不是一次被拒绝的轮询，不该继续累积指数退避
+            blockedCount: 0
+        };
     }
 
     killProcess(pid: number): boolean {
@@ -378,6 +389,42 @@ export interface ShellProcessHandle {
 }
 
 /**
+ * 由一个工具实例持有的后台化通道。
+ *
+ * shell 工具在命令执行期间把它按工具调用 id 登记进自己的交接表，回合被插队消息打断时
+ * 据此把进程移交后台，而不是把进程杀掉或让模型误以为命令失败后重跑一遍。
+ */
+export interface ShellProcessDetachHandler {
+    /**
+     * 把当前进程移交后台继续跟踪。
+     *
+     * 返回 'settled' 表示移交请求到达时命令已经结束（正常完成/中断/已移交过）：
+     * 此时没有可移交的进程，但调用方也不能把它当成"仍在运行"去标记中断。
+     */
+    detach(): Promise<ShellDetachOutcome>;
+}
+
+/** 移交通道对一次移交请求的答复 */
+export type ShellDetachOutcome =
+    | { status: 'handed-off'; handoff: ToolBackgroundHandoff }
+    /** 命令已结算，真实结果由 execute 回写：此时没有可移交的进程，但不得标记中断 */
+    | { status: 'settled' };
+
+/**
+ * 结算后留在登记表里的占位通道。
+ *
+ * 插队中断可能恰好落在"命令已结算"与"execute 回写结果"之间：这段时间 tool_call 仍是
+ * running，若登记表里已经没有条目，调用方就只能把它当运行中改成"任务已停止"，
+ * 覆盖掉即将回写的真实结果。占位对象不持有进程/输出引用，可以在被问询时清理，
+ * 也会在下一次登记新通道时被一并清掉。
+ */
+const SETTLED_DETACH_HANDLER: ShellProcessDetachHandler = {
+    async detach() {
+        return { status: 'settled' };
+    }
+};
+
+/**
  * 可暂停的 shell 超时时钟。
  *
  * Windows 动态沙箱触发权限管控时，子进程会阻塞等待用户在权限弹窗上做出决策，
@@ -483,8 +530,10 @@ export class ShellTimeoutClock {
  *   工具立即返回超时提示信息（resolve(true)）。
  * - 如果用户主动 stop，返回中断提示（resolve(false)）。
  * - 如果传入 clock，沙箱权限弹窗等待期间计时会被暂停（见 ShellTimeoutClock）。
+ * - 如果传入 detachHandlers，外部可在命令运行期间请求把进程移交后台
+ *   （用户插入新消息打断回合时使用），语义与超时后台化一致。
  *
- * @returns Promise<boolean> — true 表示超时被后台化了，false 表示正常完成/中断
+ * @returns Promise<boolean> — true 表示进程被移交后台继续运行，false 表示正常完成/中断
  */
 export function installTimeoutBackgrounding(opts: {
     handle: ShellProcessHandle;
@@ -498,6 +547,15 @@ export function installTimeoutBackgrounding(opts: {
     isKilledByStop: () => boolean;
     /** 外部持有的可暂停超时时钟（executeShellCommand 用于暂停权限等待时间）；缺省时内部创建 */
     clock?: ShellTimeoutClock;
+    /**
+     * 工具持有的后台化通道登记表（key 为发起本次命令的工具调用 id）。
+     *
+     * 登记表按工具调用分组是必要的：同一工具实例会并行执行多个命令，
+     * 共用一条通道会让某个调用拿到别人的 PID，而自己的进程无人认领。
+     */
+    detachHandlers?: Map<string, ShellProcessDetachHandler>;
+    /** 本次命令所属的工具调用 id（登记表的 key）；缺省时不登记，也就无法被移交 */
+    detachKey?: string;
     onFinish: (backgrounded: boolean) => void;
 }): Promise<boolean> {
     const {
@@ -510,6 +568,8 @@ export function installTimeoutBackgrounding(opts: {
         formatOutput,
         result,
         isKilledByStop,
+        detachHandlers,
+        detachKey,
         onFinish
     } = opts;
     const { proc, detachListeners } = handle;
@@ -533,21 +593,6 @@ export function installTimeoutBackgrounding(opts: {
 
         const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-        const settle = (backgrounded: boolean) => {
-            if (settled) return;
-            settled = true;
-            clock.cancel();
-            try {
-                onFinish(backgrounded);
-            } catch (err) {
-                // onFinish 是调用方注入的清理逻辑（关 artifact / 清定时器 / 复位队列），
-                // 即使它抛错也必须 resolve，否则工具永久挂起
-                logHandlerFailure('finish', err);
-            } finally {
-                resolve(backgrounded);
-            }
-        };
-
         /**
          * 终态/错误/转后台时写入最终输出。
          *
@@ -559,6 +604,27 @@ export function installTimeoutBackgrounding(opts: {
             result.outputDelta = undefined;
             result.outputReset = undefined;
             result.updateResult(text);
+        };
+
+        const settle = (backgrounded: boolean) => {
+            if (settled) return;
+            settled = true;
+            // 通道不能直接摘除，而是降级成"已结算"占位：插队中断可能紧随其后到达，
+            // 那时必须能回答"这条命令已经跑完"，否则调用方会把 running 的 tool_call
+            // 改写成"任务已停止"。占位不持有进程引用，被问询或下次登记时清掉。
+            if (detachKey !== undefined && detachHandlers?.has(detachKey)) {
+                detachHandlers.set(detachKey, SETTLED_DETACH_HANDLER);
+            }
+            clock.cancel();
+            try {
+                onFinish(backgrounded);
+            } catch (err) {
+                // onFinish 是调用方注入的清理逻辑（关 artifact / 清定时器 / 复位队列），
+                // 即使它抛错也必须 resolve，否则工具永久挂起
+                logHandlerFailure('finish', err);
+            } finally {
+                resolve(backgrounded);
+            }
         };
 
         // 正常完成 / 被用户 stop
@@ -591,16 +657,15 @@ export function installTimeoutBackgrounding(opts: {
             }
         };
 
-        proc.on('close', onClose);
-        proc.on('error', onError);
-
         /** 后台接管是否真的完成：失败时进程已无人跟踪，必须终止并关闭 artifact */
         let handoffCompleted = false;
 
-        clock.onTimeout(() => {
-            if (settled) return;
-            timedOut = true;
-
+        /**
+         * 把进程移交给 BackgroundProcessManager 继续跟踪，并把交接说明写进工具结果。
+         * 超时与"插队打断回合"两种来源共用同一条交接路径，保证后台状态、artifact
+         * 归属与 live tick 清理的语义完全一致。
+         */
+        const handoffToBackground = (reason: 'timeout' | 'detach'): ToolBackgroundHandoff | undefined => {
             try {
                 // 摘除工具自身的 listener，由后台管理器接管
                 detachListeners();
@@ -616,37 +681,97 @@ export function installTimeoutBackgrounding(opts: {
                 mgr.register(proc, command, getOutputBuffer?.() ?? getOutput(), Date.now() - activeElapsedMs);
                 handoffCompleted = true;
 
-                const elapsedSec = (activeElapsedMs / 1000).toFixed(1);
-                const pid = proc.pid ?? 'unknown';
-                const header = [
-                    `[超时] 命令已执行 ${elapsedSec}s 未完成，已将进程放到后台继续执行。`,
-                    `PID: ${pid}`,
-                    `提示: 使用 checkShellStatus 工具并传入 pid=${pid}；waitMs 的允许范围是 0-30000 毫秒。仅在确实需要即时状态、且查询后可继续其他独立工作时使用 waitMs=0；确实需要很快再次观察进度时可用 waitMs=1000-5000；若下一步依赖完成结果，优先使用 waitMs=10000-30000。进程完成时会提前返回，无需等满 waitMs。避免对同一运行中 PID 连续零等待查询；只有判断进程卡住时才使用 kill=true。`
-                ].join('\n');
+                const pid = proc.pid;
                 const trimmedOutput = getOutput().trim();
                 const output = trimmedOutput || '(暂无输出)';
-                // 零输出转后台时说明"暂无输出"的含义：缓冲类管道属正常静默，否则提示排查方向
-                const silenceHint = trimmedOutput ? '' : `\n${silentBackgroundHint(command)}`;
+                // 零输出转后台时说明"暂无输出"的含义：缓冲类管道属正常静默，否则提示排查方向。
+                // 插队移交时命令往往刚起步（本来就还没输出），套用"疑似卡死、建议重跑"的提示
+                // 会和下文"不要重跑同一条命令"自相矛盾，因此只对超时移交给这条提示
+                const silenceHint = reason === 'timeout' && !trimmedOutput ? `\n${silentBackgroundHint(command)}` : '';
+                const header =
+                    reason === 'timeout'
+                        ? [
+                              `[超时] 命令已执行 ${(activeElapsedMs / 1000).toFixed(1)}s 未完成，已将进程放到后台继续执行。`,
+                              `PID: ${pid}`,
+                              `提示: 使用 checkShellStatus 工具并传入 pid=${pid}；waitMs 的允许范围是 0-30000 毫秒。仅在确实需要即时状态、且查询后可继续其他独立工作时使用 waitMs=0；确实需要很快再次观察进度时可用 waitMs=1000-5000；若下一步依赖完成结果，优先使用 waitMs=10000-30000。进程完成时会提前返回，无需等满 waitMs。避免对同一运行中 PID 连续零等待查询；只有判断进程卡住时才使用 kill=true。`
+                          ].join('\n')
+                        : [
+                              '[转后台] 用户插入了新消息，这条命令没有被终止，仍在后台继续执行。',
+                              `PID: ${pid}`,
+                              `提示: 不要重跑同一条命令——它会并发占用双份资源（内存激增时可能直接 OOM）。使用 checkShellStatus 工具并传入 pid=${pid} 查看进度与结果；下一步若依赖它跑完，用 waitMs 等待（允许 0-30000 毫秒，进程完成会提前返回）；确认进程卡住时可用 kill=true 终止。`
+                          ].join('\n');
                 const message = header + silenceHint + '\n---\n' + output;
-                updateFinalResult(formatOutput?.(message) ?? message);
+                const formatted = formatOutput?.(message) ?? message;
+                // 结构化标记与交接说明同源：execute 结束回写时 TaskState 会用
+                // result_object 覆盖 tool_call 上的同名字段，不设置就会被清成 undefined
+                // （超时与插队移交都必须设置，否则两者拿到的结构化字段不一致）。
+                // 先写字段再写文本，语义相同但只触发一次结果回调（= 一次界面推送）
+                result.result_object = { backgrounded: true, pids: [pid] };
+                updateFinalResult(formatted);
+                return { pid, message: formatted };
             } catch (err) {
-                logHandlerFailure('timeout', err);
+                logHandlerFailure(`${reason} handoff`, err);
                 if (!handoffCompleted) {
                     // 接管失败：进程既查不到也杀不掉，继续跑只会泄漏，直接终止
                     killProcessTree(proc);
+                }
+                const tag = reason === 'timeout' ? '[超时]' : '[转后台]';
+                // 提示生成失败但进程确实已归后台：结构化标记仍要与实际情况一致
+                if (handoffCompleted && typeof proc.pid === 'number') {
+                    result.result_object = { backgrounded: true, pids: [proc.pid] };
                 }
                 try {
                     // 这里不再走 formatOutput：它可能正是抛错的那一步
                     const pid = proc.pid ?? 'unknown';
                     updateFinalResult(
                         handoffCompleted
-                            ? `[超时] 命令仍在后台运行（PID: ${pid}），但超时提示生成失败：${errorText(err)}\n\n${getOutput()}`
-                            : `[超时] 命令超时后的后台接管失败：${errorText(err)}\n\n${getOutput()}`
+                            ? `${tag} 命令仍在后台运行（PID: ${pid}），但交接提示生成失败：${errorText(err)}\n\n${getOutput()}`
+                            : `${tag} 命令转入后台失败：${errorText(err)}\n\n${getOutput()}`
                     );
                 } catch {
                     /* 结算优先：结果文本写不进去也不能再抛 */
                 }
+                return undefined;
+            }
+        };
+
+        const detachHandler: ShellProcessDetachHandler = {
+            async detach() {
+                // 已结算：命令跑完了，结果由 execute 回写，没有任何进程可移交
+                if (settled) return { status: 'settled' };
+                let handoff: ToolBackgroundHandoff | undefined;
+                try {
+                    handoff = handoffToBackground('detach');
+                } finally {
+                    // 结算依据是"进程是否已归后台管理器"，而不是"提示是否生成成功"：
+                    // 提示生成失败时进程仍在后台跑，artifact 必须继续由管理器写。
+                    // 放在 finally：交接里任何一步抛错都不能让 execute 永久挂起。
+                    settle(handoffCompleted);
+                }
+                // 移交失败时进程已被终止、结果也已写成失败提示，等价于本次调用已结算
+                return handoff ? { status: 'handed-off', handoff } : { status: 'settled' };
+            }
+        };
+        if (detachKey !== undefined && detachHandlers) {
+            // 登记表按工具调用 id 增长，绝大多数命令正常跑完后再也没有调用方来问询，
+            // 占位条目会永久留在长驻的工具实例上。每次登记顺手清掉上一批占位，
+            // 表大小就收敛到"当前并发中的命令数"。
+            for (const [key, handler] of detachHandlers) {
+                if (handler === SETTLED_DETACH_HANDLER) detachHandlers.delete(key);
+            }
+            detachHandlers.set(detachKey, detachHandler);
+        }
+
+        proc.on('close', onClose);
+        proc.on('error', onError);
+
+        clock.onTimeout(() => {
+            if (settled) return;
+            timedOut = true;
+            try {
+                handoffToBackground('timeout');
             } finally {
+                // 交接说明生成失败也必须结算：Promise 不 resolve 会让工具永久挂起
                 settle(handoffCompleted);
             }
         });

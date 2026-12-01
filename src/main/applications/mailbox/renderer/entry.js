@@ -9,7 +9,19 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import {
+    bindDropdownSelects,
+    renderDropdownSelect,
+    updateDropdownSelect
+} from '../../../../renderer/components/dropdown-select.js';
+import {
+    positionDropdown,
+    renderDropdownButton,
+    renderDropdownPanel,
+    setDropdownExpanded
+} from '../../../../renderer/utils/dropdown-list.js';
 import { escapeHtml } from '../../../../common/utils/escape.js';
+import { sanitizeEmailHtml } from './email-html-sanitizer.js';
 import { createRendererTranslator } from '../../../../renderer/locale.js';
 import { z } from 'zod';
 import { RendererToolset, RendererTool, AgentOperableHTMLElement } from '../../widget_utils.js';
@@ -1691,14 +1703,17 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
         );
 
         document.querySelector('#email-body-content').attachShadow({ mode: 'open' });
+        const bodyShadowRoot = document.querySelector('#email-body-content').shadowRoot;
         if (this.selectedEmailContent.htmlContent) {
-            document.querySelector('#email-body-content').shadowRoot.innerHTML = this.selectedEmailContent.htmlContent;
+            // 邮件正文来自外部服务器，注入前必须净化事件属性/脚本
+            bodyShadowRoot.innerHTML = sanitizeEmailHtml(this.selectedEmailContent.htmlContent);
         } else if (this.selectedEmailContent.textContent) {
-            let textContent = this.selectedEmailContent.textContent;
-            textContent = textContent.replace(/\n/g, '<br>');
-            document.querySelector('#email-body-content').shadowRoot.innerHTML = textContent;
+            const textContainer = document.createElement('div');
+            textContainer.style.whiteSpace = 'pre-wrap';
+            textContainer.textContent = this.selectedEmailContent.textContent;
+            bodyShadowRoot.replaceChildren(textContainer);
         } else {
-            document.querySelector('#email-body-content').shadowRoot.innerHTML = '';
+            bodyShadowRoot.replaceChildren();
         }
 
         this.querySelectorAll('.mailbox-open-attachment-item').forEach((item) => {
@@ -1909,23 +1924,7 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
     }
 
     render() {
-        const accountName = this.currentAccount ? this.currentAccount.name || this.currentAccount.email : '未配置账号';
-
-        // 生成账号列表项 HTML，包含空值保护
-        const accountListHtml = (this.accounts || [])
-            .map(
-                (acc) => `
-            <div class="account-selector-item px-3 py-2 hover:bg-gray-100 cursor-pointer text-sm flex items-center gap-2 ${acc.email === this.currentAccount?.email ? 'bg-indigo-50 text-indigo-600' : 'text-gray-700'}"
-                 data-email="${escapeHtml(acc.email)}">
-                 <div class="w-2 h-2 rounded-full ${acc.email === this.currentAccount?.email ? 'bg-indigo-600' : 'bg-transparent'}"></div>
-                 <div class="flex flex-col overflow-hidden">
-                    <span class="font-medium truncate">${escapeHtml(acc.name || acc.email)}</span>
-                    <span class="text-xs text-gray-400 truncate">${escapeHtml(acc.email)}</span>
-                 </div>
-            </div>
-        `
-            )
-            .join('');
+        const accountName = this.currentAccount?.name || this.currentAccount?.email || this._t('renderer.mailbox.account.unconfigured');
 
         this.innerHTML = `
         <splitter-widget class="w-full h-full flex" initial-width="380">
@@ -1934,23 +1933,21 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
                 <div id="mailbox-list-header" class="px-3 py-2 space-y-2 border-b border-gray-200">
                     <div class="flex items-center justify-between">
                         <div class="relative z-30">
-                            <button id="account-selector-btn" class="flex items-center gap-1.5 px-2 py-1 -ml-2 rounded-md hover:bg-gray-100 transition-colors group">
-                                <h1 class="text-sm font-semibold tracking-tight text-gray-900 group-hover:text-indigo-600 transition-colors truncate max-w-[190px]">
-                                    ${escapeHtml(accountName)}
-                                </h1>
-                                <i class="fa-solid fa-chevron-down text-gray-400 text-[10px] group-hover:text-indigo-500 transition-colors"></i>
-                            </button>
-
-                            <div id="account-selector-menu" class="hidden absolute left-0 top-full mt-1 w-64 bg-white rounded-xl shadow-lg border border-gray-100 py-1 overflow-hidden origin-top-left transition-all duration-200">
-                                <div class="px-3 py-2 text-xs font-medium text-gray-400 border-b border-gray-50">切换账号</div>
-                                ${accountListHtml || '<div class="p-3 text-xs text-gray-400">暂无可用账号</div>'}
-                                <div class="border-t border-gray-100">
-                                    <div id="add-new-mailbox-btn" class="px-3 py-2.5 hover:bg-indigo-50 cursor-pointer text-sm flex items-center gap-2 text-indigo-600 transition-colors">
-                                        <i class="fa-solid fa-plus text-xs"></i>
-                                        <span class="font-medium">配置新邮箱</span>
-                                    </div>
-                                </div>
-                            </div>
+                            ${renderDropdownButton({
+                                attributes: 'id="account-selector-btn" aria-controls="account-selector-menu" aria-expanded="false"',
+                                value: `<span id="mailbox-account-name" class="block truncate max-w-[190px]">${escapeHtml(accountName)}</span>`
+                            })}
+                            ${renderDropdownPanel({
+                                id: 'account-selector-menu',
+                                className: 'z-30',
+                                attributes: `role="group" aria-label="${escapeHtml(this._t('renderer.mailbox.account.switch'))}"`,
+                                header: `<div class="od-dropdown-group">${escapeHtml(this._t('renderer.mailbox.account.switch'))}</div>`,
+                                content: `<div id="mailbox-account-options">${this.renderAccountOptions()}</div>`,
+                                footer: `<button id="add-new-mailbox-btn" type="button" class="od-dropdown-option">
+                                    <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                                    <span class="od-dropdown-option-label">${escapeHtml(this._t('renderer.mailbox.account.add'))}</span>
+                                </button>`
+                            })}
                         </div>
 
                         <div id="mailbox-header-toolbar" class="flex items-center gap-2">
@@ -1963,26 +1960,21 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
                             <input type="text" id="mailbox-search-input" placeholder="搜索邮件..." class="w-full bg-gray-100 border border-transparent rounded-lg pl-8 pr-3 py-1.5 text-xs focus:ring-1 focus:ring-indigo-500 focus:border-indigo-400 outline-none">
                         </div>
                         <!-- 邮件分类 -->
-                        <div class="relative flex-none" id="mailbox-filter-selector">
-                            <button id="mailbox-filter-button" type="button" aria-haspopup="menu" aria-expanded="false" class="h-8 min-w-[88px] flex items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white px-2.5 text-xs font-medium text-gray-700 hover:bg-gray-50 transition-colors">
-                                <span class="flex items-center gap-1.5 min-w-0">
-                                    <i id="mailbox-filter-button-icon" class="fa-solid ${MailboxFilters[this.currentFilter].icon} text-gray-400 text-[10px]"></i>
-                                    <span id="mailbox-filter-label">${this._t(MailboxFilters[this.currentFilter].labelKey)}</span>
-                                </span>
-                                <i class="fa-solid fa-chevron-down text-gray-400 text-[9px]"></i>
-                            </button>
-                            <div id="mailbox-filter-menu" role="menu" class="hidden absolute right-0 top-full z-30 mt-1 w-36 overflow-hidden rounded-lg border border-gray-200 bg-white p-1 shadow-lg">
-                                ${Object.entries(MailboxFilters)
-                                    .map(
-                                        ([filter, config]) => `
-                                <button type="button" role="menuitem" data-filter="${filter}" class="mailbox-filter-option w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-gray-600 hover:bg-gray-100">
-                                    <i class="fa-solid ${config.icon} w-3 text-center text-gray-400 text-[10px]"></i>
-                                    <span class="flex-1">${this._t(config.labelKey)}</span>
-                                    <i class="mailbox-filter-check fa-solid fa-check text-indigo-500 text-[9px] ${filter === this.currentFilter ? '' : 'invisible'}"></i>
-                                </button>`
-                                    )
-                                    .join('')}
-                            </div>
+                        <div class="relative flex-none min-w-[88px]" id="mailbox-filter-selector">
+                            ${renderDropdownSelect({
+                                id: 'mailbox-filter-button',
+                                label: this._t('renderer.mailbox.filter.label'),
+                                value: this.currentFilter,
+                                options: Object.entries(MailboxFilters).map(([value, { icon, labelKey }]) => ({
+                                    value,
+                                    label: this._t(labelKey),
+                                    leading: `<i class="fa-solid ${icon}"></i>`
+                                })),
+                                compact: true,
+                                matchTriggerWidth: false,
+                                panelAlign: 'end',
+                                showLeading: true
+                            })}
                         </div>
                     </div>
                 </div>
@@ -2022,48 +2014,45 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
         }
     }
 
-    // 辅助方法：设置账号切换器的事件监听
     setupAccountSelectorListeners() {
         const btn = this.querySelector('#account-selector-btn');
         const menu = this.querySelector('#account-selector-menu');
         if (!btn || !menu) return;
 
-        // 切换菜单显示
-        btn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            menu.classList.toggle('hidden');
+        btn.addEventListener('click', () => {
+            setDropdownExpanded(btn, menu, menu.hidden);
+            if (!menu.hidden) positionDropdown(btn, menu, { fixed: true, minWidth: 256 });
         });
-
-        // 点击外部关闭菜单
         document.addEventListener(
             'click',
-            (e) => {
-                if (!menu.classList.contains('hidden') && !btn.contains(e.target) && !menu.contains(e.target)) {
-                    menu.classList.add('hidden');
+            (event) => {
+                if (!menu.hidden && !btn.contains(event.target) && !menu.contains(event.target)) {
+                    setDropdownExpanded(btn, menu, false);
                 }
             },
             { signal: this.lifecycleAbortController.signal }
         );
-
-        // 账号点击事件
-        const items = menu.querySelectorAll('.account-selector-item');
-        items.forEach((item) => {
-            item.addEventListener('click', (e) => {
-                const email = item.dataset.email;
-                if (email) {
-                    this.switchAccount(email);
-                    menu.classList.add('hidden');
-                }
-            });
+        btn.parentElement.addEventListener('keydown', (event) => {
+            if (event.key !== 'Escape' || menu.hidden) return;
+            event.stopPropagation();
+            setDropdownExpanded(btn, menu, false);
+            btn.focus();
         });
-
-        // 配置新邮箱按钮
-        this._bindAddNewMailboxBtn(menu);
+        menu.addEventListener('click', (event) => {
+            const email = event.target.closest('[data-email]')?.dataset.email;
+            if (email) {
+                setDropdownExpanded(btn, menu, false);
+                btn.focus();
+                void this.switchAccount(email);
+            }
+        });
+        menu.querySelector('#add-new-mailbox-btn').addEventListener('click', () => {
+            setDropdownExpanded(btn, menu, false);
+            void this._onAddNewMailboxClick();
+        });
     }
 
     async _onAddNewMailboxClick() {
-        const menu = this.querySelector('#account-selector-menu');
-        if (menu) menu.classList.add('hidden');
         try {
             const taskId = await window.taskManagerAPI.createTask();
             await window.taskManagerAPI.submitMessage(taskId, {
@@ -2079,134 +2068,37 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
         }
     }
 
-    _bindAddNewMailboxBtn(container) {
-        const btn = container?.querySelector('#add-new-mailbox-btn');
-        if (btn) {
-            btn.addEventListener('click', () => this._onAddNewMailboxClick());
-        }
+    renderAccountOptions() {
+        return (this.accounts || []).map((account) => {
+            const selected = this.currentAccount?.email === account.email;
+            return `<button type="button" class="od-dropdown-option" data-email="${escapeHtml(account.email)}" aria-current="${selected}">
+                <span class="od-dropdown-option-label flex flex-col overflow-hidden">
+                    <span class="font-medium truncate">${escapeHtml(account.name || account.email)}</span>
+                    <span class="text-xs text-gray-400 truncate">${escapeHtml(account.email)}</span>
+                </span>
+                ${selected ? '<span class="od-dropdown-checkmark" aria-hidden="true"></span>' : ''}
+            </button>`;
+        }).join('') || `<div class="od-dropdown-group">${escapeHtml(this._t('renderer.mailbox.account.empty'))}</div>`;
     }
 
-    // 辅助方法：更新账号切换器 UI（选中状态和标题）
-    // 辅助方法：更新账号切换器 UI（重新渲染列表并绑定事件）
     updateAccountSelectorUI() {
-        // 1. 更新顶部按钮的标题
-        const titleEl = this.querySelector('#account-selector-btn h1');
-        if (titleEl) {
-            titleEl.textContent = this.currentAccount
-                ? this.currentAccount.name || this.currentAccount.email
-                : '未配置账号';
-        }
-
-        // 2. 重新生成账号列表的 HTML
-        const menu = this.querySelector('#account-selector-menu');
-        if (!menu) return;
-
-        const accountListHtml = (this.accounts || [])
-            .map(
-                (acc) => `
-            <div class="account-selector-item px-3 py-2 hover:bg-gray-100 cursor-pointer text-sm flex items-center gap-2 ${acc.email === this.currentAccount?.email ? 'bg-indigo-50 text-indigo-600' : 'text-gray-700'}"
-                 data-email="${escapeHtml(acc.email)}">
-                 <div class="w-2 h-2 rounded-full ${acc.email === this.currentAccount?.email ? 'bg-indigo-600' : 'bg-transparent'}"></div>
-                 <div class="flex flex-col overflow-hidden">
-                    <span class="font-medium truncate">${escapeHtml(acc.name || acc.email)}</span>
-                    <span class="text-xs text-gray-400 truncate">${escapeHtml(acc.email)}</span>
-                 </div>
-            </div>
-        `
-            )
-            .join('');
-
-        // 3. 将新生成的 HTML 注入到菜单中
-        // 保留顶部的 "切换账号" 标题栏，只替换列表部分
-        menu.innerHTML = `
-            <div class="px-3 py-2 text-xs font-medium text-gray-400 border-b border-gray-50">切换账号</div>
-            ${accountListHtml || '<div class="p-3 text-xs text-gray-400">暂无可用账号</div>'}
-            <div class="border-t border-gray-100">
-                <div id="add-new-mailbox-btn" class="px-3 py-2.5 hover:bg-indigo-50 cursor-pointer text-sm flex items-center gap-2 text-indigo-600 transition-colors">
-                    <i class="fa-solid fa-plus text-xs"></i>
-                    <span class="font-medium">配置新邮箱</span>
-                </div>
-            </div>
-        `;
-
-        // 4. 【关键】因为 DOM 被重写了，必须重新绑定点击事件
-        const items = menu.querySelectorAll('.account-selector-item');
-        items.forEach((item) => {
-            item.addEventListener('click', (e) => {
-                const email = item.dataset.email;
-                if (email) {
-                    this.switchAccount(email);
-                    menu.classList.add('hidden');
-                }
-            });
-        });
-
-        // 5. 绑定"配置新邮箱"按钮
-        this._bindAddNewMailboxBtn(menu);
+        const title = this.querySelector('#mailbox-account-name');
+        if (title) title.textContent = this.currentAccount?.name || this.currentAccount?.email || this._t('renderer.mailbox.account.unconfigured');
+        const options = this.querySelector('#mailbox-account-options');
+        if (options) options.innerHTML = this.renderAccountOptions();
     }
 
-    // 辅助方法：设置邮件分类下拉菜单事件
     setupFilterMenuListeners() {
-        const button = this.querySelector('#mailbox-filter-button');
-        const menu = this.querySelector('#mailbox-filter-menu');
-        if (!button || !menu) return;
-
-        const closeMenu = () => {
-            menu.classList.add('hidden');
-            button.setAttribute('aria-expanded', 'false');
-        };
-
-        button.addEventListener('click', (event) => {
-            event.stopPropagation();
-            const willOpen = menu.classList.contains('hidden');
-            menu.classList.toggle('hidden', !willOpen);
-            button.setAttribute('aria-expanded', String(willOpen));
-        });
-
-        menu.querySelectorAll('.mailbox-filter-option').forEach((option) => {
-            option.addEventListener('click', (event) => {
-                event.stopPropagation();
-                const filter = option.dataset.filter;
-                if (!MailboxFilters[filter]) return;
-                this.currentFilter = filter;
-                this.updateFilterSelectorUI();
-                closeMenu();
-                void this.handleFilter(filter);
-            });
-        });
-
-        document.addEventListener(
-            'click',
-            (event) => {
-                if (!button.contains(event.target) && !menu.contains(event.target)) {
-                    closeMenu();
-                }
-            },
-            { signal: this.lifecycleAbortController.signal }
-        );
-        document.addEventListener(
-            'keydown',
-            (event) => {
-                if (event.key === 'Escape') closeMenu();
-            },
-            { signal: this.lifecycleAbortController.signal }
-        );
+        const selector = this.querySelector('#mailbox-filter-selector');
+        if (!selector) return;
+        bindDropdownSelects(selector);
+        const button = selector.querySelector('#mailbox-filter-button');
+        button.addEventListener('change', () => void this.handleFilter(button.value));
     }
 
     updateFilterSelectorUI() {
-        const config = MailboxFilters[this.currentFilter] || MailboxFilters.all;
-        const label = this.querySelector('#mailbox-filter-label');
-        const icon = this.querySelector('#mailbox-filter-button-icon');
-        if (label) label.textContent = this._t(config.labelKey);
-        if (icon) {
-            Object.values(MailboxFilters).forEach((item) => icon.classList.remove(item.icon));
-            icon.classList.add(config.icon);
-        }
-        this.querySelectorAll('.mailbox-filter-option').forEach((option) => {
-            option
-                .querySelector('.mailbox-filter-check')
-                ?.classList.toggle('invisible', option.dataset.filter !== this.currentFilter);
-        });
+        const button = this.querySelector('#mailbox-filter-button');
+        if (button) updateDropdownSelect(button, this.currentFilter);
     }
 
     // 辅助方法：设置搜索事件
@@ -2666,8 +2558,8 @@ class MailEditorWidget extends AgentOperableHTMLElement {
         }
 
         const originContent = mailContent.htmlContent
-            ? mailContent.htmlContent
-            : mailContent.textContent.replace(/\n/g, '<br>');
+            ? sanitizeEmailHtml(mailContent.htmlContent)
+            : escapeHtml(mailContent.textContent || '').replace(/\n/g, '<br>');
         if (operation == MailOperations.SEND) {
             editor.setContent(originContent);
         } else {

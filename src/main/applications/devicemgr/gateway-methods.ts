@@ -16,6 +16,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { t } from '../../../locale/index.js';
 import { logger } from '../../utils/logger.js';
 import type { DeviceGateway, GatewayMethodHandler, ConnectionState } from './gateway.js';
 import type { TaskManagerState, TaskState, TaskUpdateChunk } from '../../aikernel/states/tasks.js';
@@ -265,6 +266,22 @@ function makeChatSendHandler(gateway: DeviceGateway, ctx: GatewayMethodContext):
 
             // 移除订阅
             task.removeSubscriber(subscriber.subscription_id);
+
+            // failed 也会正常释放等待，不能再发成功 final 覆盖流中的错误。
+            if (task.task_status === 'failed') {
+                const error = task.chat_context.messages
+                    .findLast((message) => message.role === 'assistant')
+                    ?.content.findLast((part) => part.type === 'error');
+                seq++;
+                gateway.sendEventToConnection(conn.connId, 'chat', {
+                    runId,
+                    sessionKey,
+                    seq,
+                    state: 'error',
+                    errorMessage: error?.message || t('headless.task.failed')
+                });
+                return;
+            }
 
             // 提取最终文本发送 final 帧
             const finalText = extractFinalText(task);

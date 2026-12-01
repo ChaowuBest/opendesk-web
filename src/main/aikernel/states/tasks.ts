@@ -17,6 +17,7 @@ import { estimateTextTokens } from '../../../utils/token-estimation.js';
 import { t, getLocale } from '../../../locale/index.js';
 import { formatLocaleDisplayName } from '../../../common/locale/pack.js';
 import { ToolResultReplacementStates, type ToolResultReplacementState } from '../compaction/tool-results.js';
+import { renderToolResultReferenceText } from '../tool-result-content.js';
 import {
     resolveContextWindow,
     resolveMaxOutputTokens,
@@ -59,7 +60,7 @@ import { logCompactInfo } from '../compaction/compact-trace.js';
 import type { MicrocompactTaskRole } from '../compaction/types.js';
 import { compactContext } from '../compact.js';
 import { buildTaskNamePrompt, normalizeGeneratedTaskName, truncateTaskName } from '../../utils/task-name.js';
-import { BaseTool, BaseToolset, InteractiveToolset } from '../tool.js';
+import { BaseTool, BaseToolset, InteractiveToolset, type ToolDetachResult } from '../tool.js';
 import { collectToolSystemPromptContributions } from '../tool-system-prompt.js';
 import { LLM } from '../llm.js';
 import {
@@ -109,6 +110,7 @@ import {
     type SimplifiedTaskSnapshot
 } from '../task/serializer.js';
 import { getTaskChangesFromTask, type TaskChangesResult } from '../task/changes.js';
+import { migrateInlineToolResultImages } from '../task/image-externalization.js';
 import {
     buildToolsetsForTask,
     ensureToolsResolvedForTask,
@@ -267,6 +269,62 @@ function generateShortTaskId(): string {
 }
 
 /**
+ * 按任务 id 删除其全部落盘文件：tasks/<id>.json、artifacts/<id>/ 整棵树
+ * （外置原图、工具结果原文、session-memory 等）与旧版 tasks/artifacts/<id>_* 目录。
+ *
+ * 供 TaskState.cleanup() 与 TaskManagerState.cleanupOldTaskFiles（散落任务 json 的
+ * 产物兜底清理）共用。尽力而为语义：各段独立 try/catch，失败只记日志不抛错——
+ * 删除链路（含子任务递归）不能被单任务的单段清理失败打断。
+ * taskId 必须先过安全形状校验再拼路径：散落文件名可能畸形（如 `...json`），
+ * 直接拼 `artifacts/<basename>` 有误删 `artifacts/..` 之类路径的风险。
+ */
+export function removeTaskFilesById(taskId: string): void {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(taskId)) {
+        logger.warn(`removeTaskFilesById: refusing malformed task id: ${JSON.stringify(taskId)}`);
+        return;
+    }
+    const taskDirectory = getTaskDirectory();
+    const taskArtifactDirectory = getTaskArtifactDirectory(taskId, false);
+
+    // 1. Delete task JSON configuration
+    const taskJsonPath = path.join(taskDirectory, `${taskId}.json`);
+    if (fs.existsSync(taskJsonPath)) {
+        try {
+            fs.unlinkSync(taskJsonPath);
+        } catch (err) {
+            logger.error(`Failed to delete task file ${taskJsonPath}: ${(err as Error).message}`);
+        }
+    }
+
+    // 2. Delete task-scoped artifacts under artifacts/<taskId>/
+    if (fs.existsSync(taskArtifactDirectory)) {
+        try {
+            fs.rmSync(taskArtifactDirectory, { recursive: true, force: true });
+        } catch (err) {
+            logger.error(
+                `Failed to cleanup task artifact directory ${taskArtifactDirectory}: ${(err as Error).message}`
+            );
+        }
+    }
+
+    // 3. Compatibility cleanup for older task-scoped artifacts under tasks/artifacts/
+    const legacyArtifactsDir = path.join(taskDirectory, 'artifacts');
+    if (fs.existsSync(legacyArtifactsDir)) {
+        try {
+            const entries = fs.readdirSync(legacyArtifactsDir);
+            for (const entry of entries) {
+                if (!entry.startsWith(`${taskId}_`)) {
+                    continue;
+                }
+                fs.rmSync(path.join(legacyArtifactsDir, entry), { recursive: true, force: true });
+            }
+        } catch (err) {
+            logger.error(`Failed to cleanup legacy artifacts for task ${taskId}: ${(err as Error).message}`);
+        }
+    }
+}
+
+/**
  * live 渲染一致性签名。
  *
  * live tick 只会改动 toolcall 上的三样东西：状态、结果文本长度、待送达增量。
@@ -324,6 +382,10 @@ export class TaskState {
     private _loading: boolean = false;
     /** 任务数据文件已损坏（缺失或无法解析）。ensureLoaded() 降级时标记为 true。 */
     _corrupted: boolean = false;
+    /** 旧任务内联图片外置迁移的单飞 Promise（见 pendingImageMigration）。 */
+    private _imageMigrationPromise?: Promise<number>;
+    /** 本实例已完成过一次迁移检查（提交接缝负责后续新图片，无需重复全量遍历）。 */
+    private _imageMigrationDone: boolean = false;
 
     model?: string;
     reasoningEffort?: ReasoningEffort;
@@ -397,12 +459,17 @@ export class TaskState {
 
         const mainAgent = AgentRegistry.getMainAgent();
         if (this.agentId !== mainAgent.agentId) {
+            // 应用被插件禁用时 Agent 仍注册着、只是不可见：本次回退 main 执行，但不改写任务绑定，
+            // 插件停用后任务能回到原来的 Agent（真正不存在的 Agent 才会被永久改写为 main）
+            if (AgentRegistry.hasRegisteredAgent(this.agentId)) {
+                return mainAgent;
+            }
             logger.warn(
                 `TaskState: agent "${this.agentId}" not found for task ${this.task_id}, ` +
                     `falling back to ${mainAgent.agentId}`
             );
+            this.agentId = mainAgent.agentId;
         }
-        this.agentId = mainAgent.agentId;
         return mainAgent;
     }
 
@@ -588,6 +655,10 @@ export class TaskState {
     _retryNowResolver: (() => void) | null = null;
     /** LLM 重试等待窗口是否已经对前端可见 */
     _retryDelayPending: boolean = false;
+    /**
+     * 正在执行中的插队中断（移交后台是异步的，复用同一次执行避免重复标记中断）
+     */
+    private _interruptInFlight?: Promise<void>;
     /** 标记 processTaskTurn 是否正在运行，stop() 据此决定是否立即发送 feedback */
     private _turnRunning: boolean = false;
     /** Turn 代数计数器，用于防止旧 turn 的清理代码干扰 submitUserMessage 发起的新 turn。 */
@@ -605,6 +676,14 @@ export class TaskState {
     private _taskReviewStartMessageIndex: number = 0;
     private _taskReviewActive: boolean = false;
     static TASK_REVIEW_IDLE_MS = 10 * 60 * 1000;
+    /**
+     * 单次工具移交的超时（毫秒）。
+     *
+     * 移交的正常语义是"把运行中的子任务交给后台管理器"，实现上都是同步完成；
+     * 但 GUI 是等这次中断返回后才提交新消息的（见 taskManager:interruptForNewMessage），
+     * 卡住的工具实现不能让用户的消息永远发不出去。
+     */
+    static readonly TOOL_DETACH_TIMEOUT_MS = 3000;
 
     get chat_context(): ChatContext {
         // 懒加载任务在 ensureLoaded() 之前不应访问 chat_context。
@@ -990,6 +1069,44 @@ export class TaskState {
     }
 
     /**
+     * 旧任务内联图片的外置迁移（issue #341 阶段一）：load 路径是同步的，
+     * 迁移以 fire-and-forget 方式在任务打开（getTaskLoadResult）时触发；同一任务
+     * 单飞，返回可等待的迁移 Promise（迁移完成后脏任务会在下一次落盘时瘦身）。
+     */
+    pendingImageMigration(): Promise<number> {
+        // 提交接缝（processToolCall）负责新产生的图片，本实例完成过检查后无需重复全量遍历
+        if (this._imageMigrationDone) {
+            return Promise.resolve(0);
+        }
+        if (!this._imageMigrationPromise) {
+            const migration = migrateInlineToolResultImages(this)
+                .catch((error) => {
+                    logger.warn(`inline image migration failed for task ${this.task_id}: ${error}`);
+                    return 0;
+                })
+                .then((migrated) => {
+                    this._imageMigrationDone = true;
+                    return migrated;
+                });
+            this._imageMigrationPromise = migration;
+            // 完成后解除占用：unload 的迁移守卫只在迁移进行中生效
+            void migration.then(
+                () => {
+                    if (this._imageMigrationPromise === migration) {
+                        this._imageMigrationPromise = undefined;
+                    }
+                },
+                () => {
+                    if (this._imageMigrationPromise === migration) {
+                        this._imageMigrationPromise = undefined;
+                    }
+                }
+            );
+        }
+        return this._imageMigrationPromise;
+    }
+
+    /**
      * 卸载任务：ensureLoaded() 的逆操作。
      *
      * 将重量级字段写回磁盘后清空，使任务回到轻量壳状态（_fullyLoaded=false），
@@ -1026,6 +1143,9 @@ export class TaskState {
         if (this._turnRunning) return false;
         if (this._sessionMemoryUpdatePromise) return false;
         if (this.compactProgress) return false;
+        // 图片外置迁移进行中：迁移完成后会 persistLater，先卸载会让写回落在
+        // lazy shell 上（被落盘过滤丢弃），等迁移结束再卸载。
+        if (this._imageMigrationPromise) return false;
 
         // 1) 先落盘：此刻 _fullyLoaded 仍为 true，脏数据才会被写入。
         if (this._dirty) {
@@ -1434,34 +1554,61 @@ export class TaskState {
             .filter((part): part is FileMessagePart => part.type === 'file')
             .map((part) => part.path);
 
+        const removedCount = await this.truncateMessagesFrom(idx, options.source ?? 'system');
+
+        if (options.resubmit) {
+            if (attachedFilePaths.length > 0) {
+                await this.attachFiles(attachedFilePaths);
+            }
+            // 回退重发由用户在 GUI/TUI 主动触发，属于交互式 turn，需挂载 askUser 等交互工具。
+            // 原消息若是内部消息（如"从这里继续对话"注入的接续提示），重发后仍保持不可见，
+            // 否则一次"重新生成"就会把隐藏消息变成用户可见气泡。
+            await this.submitUserMessage(messageText, {
+                imageDataUris,
+                interactive: true,
+                ...(userMessage.internal === true ? { internal: true } : {})
+            });
+        }
+
+        return { removedCount, resubmitted: options.resubmit === true, userMessageText: messageText };
+    }
+
+    /**
+     * 截断到指定消息之后（保留该消息本身），返回被移除的消息数。
+     * 供 GUI"从这里继续对话"在非链尾消息上重放：先清掉这条消息之后的内容，
+     * 再以内部用户消息接续，语义与用户消息的"从这里继续对话"一致。
+     */
+    async rewindAfterMessage(messageId: string, source: string = 'system'): Promise<number> {
+        // chat_context.messages 是 UserMessage | AssistantMessage | CompactSeparatorMessage，
+        // compact 边界消息没有 message_id，必须先按 role 收窄再取 id
+        const idx = this.chat_context.messages.findIndex(
+            (message) => message.role !== 'compact_separator' && message.message_id === messageId
+        );
+        if (idx === -1) {
+            throw new Error(`message ${messageId} not found`);
+        }
+        if (idx === this.chat_context.messages.length - 1) return 0;
+        return this.truncateMessagesFrom(idx + 1, source);
+    }
+
+    /** 从 index 起删除后续消息，并把任务收敛到 stopped（与 rewind 的副作用保持一致）。 */
+    private async truncateMessagesFrom(index: number, source: string): Promise<number> {
+        const removedCount = this.chat_context.messages.length - index;
+        if (removedCount <= 0) return 0;
         if (this.task_status !== 'stopped') {
             this.stop('user');
         }
-
-        const removedCount = this.chat_context.messages.length - idx;
-        if (removedCount > 0) {
-            this.chat_context.messages.splice(idx);
-            this.extensions.onHistoryMutation(options.source ?? 'system');
-        }
+        this.chat_context.messages.splice(index);
+        this.extensions.onHistoryMutation(source);
         this.resetEvidenceCardState();
         this.task_status = 'stopped';
         this.stop_requested_by_user = false;
         this.finished_at = new Date();
         this.persistLater();
         this.task_manager_state.publishTaskListUpdate();
-
         // 触发 onTaskRevert 钩子
         await this.hooks.noticeOnTaskRevert({ task: this });
-
-        if (options.resubmit) {
-            if (attachedFilePaths.length > 0) {
-                await this.attachFiles(attachedFilePaths);
-            }
-            // 回退重发由用户在 GUI/TUI 主动触发，属于交互式 turn，需挂载 askUser 等交互工具
-            await this.submitUserMessage(messageText, { imageDataUris, interactive: true });
-        }
-
-        return { removedCount, resubmitted: options.resubmit === true, userMessageText: messageText };
+        return removedCount;
     }
 
     getSynchronizedToolResultReplacementState(): ToolResultReplacementState {
@@ -1837,10 +1984,14 @@ export class TaskState {
             budget.summaryOutputTokens = limitSummaryOutputToModel(model, budget.summaryOutputTokens);
             const output = options.modelRequestOptions?.maxCompletionTokens ?? (await resolveMaxOutputTokens(model));
             const toolResultOverrides = new Map(
-                Array.from(this.getSynchronizedToolResultReplacementState().replacements, ([id, record]) => [
-                    id,
-                    record.replacement_text
-                ])
+                Array.from(this.getSynchronizedToolResultReplacementState().replacements, ([id, record]) => {
+                    // 结构化预览（新格式）按本机数据根渲染；旧自由文本原样兼容
+                    const text =
+                        typeof record.replacement_preview === 'string' && record.replacement_preview.length > 0
+                            ? renderToolResultReferenceText(record.replacement_preview, record.relative_path)
+                            : (record.replacement_text ?? '');
+                    return [id, text] as const;
+                }).filter(([, text]) => text.length > 0)
             );
             for (const [id, replacement] of options.toolResultOverrides ?? []) toolResultOverrides.set(id, replacement);
             this.setAutoCompactState(AutoCompactStates.recordAttempt(this.auto_compact_state));
@@ -2190,7 +2341,12 @@ export class TaskState {
         }
 
         await this.task_manager_state.refreshLazyTaskSystemPrompt(this);
-        const extensionInputResult = await this.extensions.handleUserMessage(message, options.imageDataUris);
+        // internal 提交（GUI"从这里继续对话"）是用户主动发起的新回合：扩展照常接管这一轮
+        // （ACP 运行时、agentoffice 流程都靠这个钩子驱动），但会把这个意图传下去，
+        // 让 goal 补充机制这类"改写用户输入"的扩展不要把它变成用户可见的补充消息。
+        const extensionInputResult = await this.extensions.handleUserMessage(message, options.imageDataUris, {
+            internal: options.internal === true
+        });
         if (extensionInputResult) return extensionInputResult;
         const telemetryRequestOptions = this.withUsageTelemetry(options.modelRequestOptions);
         this.setAutoCompactState(AutoCompactStates.beginRecovery(this.auto_compact_state));
@@ -2242,6 +2398,15 @@ export class TaskState {
         // 先构建用户消息并立即推送到前端，避免后续的 prepareContextForModel / replaceSlashSkills
         // 等耗时异步操作阻塞用户消息的显示
         const user_message = new UserMessage(message);
+        // 内部用户消息：进入上下文但不作为用户可见消息渲染（GUI"从这里继续对话"的接续提示）。
+        // origin 与 locale_change 等内部消息一致，便于排查这条消息从哪来。
+        if (options.internal === true) {
+            user_message.internal = true;
+            user_message.metadata = {
+                ...(user_message.metadata ?? {}),
+                origin: { source: 'user', reason: 'continue_from_here' }
+            };
+        }
         // 标记本条用户消息所属的运行代次，与 startInternalTurn 路径一致（tasks.ts:781-782）。
         // generation 已在上方 1223 行递增，此处将其写入消息元数据，使下游
         // （安全网关 skill 归因等）能从 message 反查到 turn 归属。
@@ -2282,6 +2447,11 @@ export class TaskState {
 
         if (options.returnedInputId) user_message.message_id = options.returnedInputId;
         this.chat_context.appendMessage(user_message);
+        try {
+            options.onUserMessageCommitted?.(user_message.message_id);
+        } catch {
+            // A delivery observer cannot interrupt a committed user turn.
+        }
         if (options.returnedInputId) {
             this.inputQueue.removeReturned(options.returnedInputId);
             this.persistLater();
@@ -2386,46 +2556,14 @@ export class TaskState {
      */
     cleanup() {
         this.cancelPendingTaskReview();
-        this.extensions.notifyLifecycle({ type: 'dispose' });
-        const taskDirectory = getTaskDirectory();
-        const taskArtifactDirectory = getTaskArtifactDirectory(this.task_id, false);
-
-        // 1. Delete task JSON configuration
-        const taskJsonPath = path.join(taskDirectory, `${this.task_id}.json`);
-        if (fs.existsSync(taskJsonPath)) {
-            try {
-                fs.unlinkSync(taskJsonPath);
-            } catch (err) {
-                logger.error(`Failed to delete task file ${taskJsonPath}: ${(err as Error).message}`);
-            }
+        // 扩展 dispose 异常不得阻断文件清理：cleanup 是删除链路（含子任务递归）的
+        // 收尾步骤，任何扩展挂掉都应与其余 fs 操作一致地"尽力而为"并继续
+        try {
+            this.extensions.notifyLifecycle({ type: 'dispose' });
+        } catch (err) {
+            logger.error(`Task ${this.task_id} extension dispose failed during cleanup: ${(err as Error).message}`);
         }
-
-        // 2. Delete task-scoped artifacts under artifacts/<taskId>/
-        if (fs.existsSync(taskArtifactDirectory)) {
-            try {
-                fs.rmSync(taskArtifactDirectory, { recursive: true, force: true });
-            } catch (err) {
-                logger.error(
-                    `Failed to cleanup task artifact directory ${taskArtifactDirectory}: ${(err as Error).message}`
-                );
-            }
-        }
-
-        // 3. Compatibility cleanup for older task-scoped artifacts under tasks/artifacts/
-        const legacyArtifactsDir = path.join(taskDirectory, 'artifacts');
-        if (fs.existsSync(legacyArtifactsDir)) {
-            try {
-                const entries = fs.readdirSync(legacyArtifactsDir);
-                for (const entry of entries) {
-                    if (!entry.startsWith(`${this.task_id}_`)) {
-                        continue;
-                    }
-                    fs.rmSync(path.join(legacyArtifactsDir, entry), { recursive: true, force: true });
-                }
-            } catch (err) {
-                logger.error(`Failed to cleanup legacy artifacts for task ${this.task_id}: ${(err as Error).message}`);
-            }
-        }
+        removeTaskFilesById(this.task_id);
     }
     /**
      * Stop the task execution
@@ -2498,15 +2636,118 @@ export class TaskState {
     }
 
     /**
+     * 把支持后台化的运行中工具（如 shell 命令）移交后台继续运行，并把交接说明写回工具结果。
+     *
+     * 只有工具自己知道如何脱离本回合（子进程、服务等），这里只负责编排与回写。
+     * 必须在 markInterruptedToolCalls 之前执行：那条路径会把结果改写成"任务已停止"，
+     * 模型据此认为命令没跑成而重跑，与仍在后台运行的进程形成两份并发（吃内存的命令直接 OOM）。
+     *
+     * @returns 已经自行结算的工具调用集合（进程刚好跑完，或工具决定终止本回合执行）：
+     *          它们的结果正等着执行方回写，后续的中断标记必须跳过，否则会被写成"任务已停止"
+     */
+    private async detachRunningToolsToBackground(): Promise<Set<ToolCall>> {
+        const pending: Promise<void>[] = [];
+        const settledToolCalls = new Set<ToolCall>();
+        /**
+         * 需要失效渲染缓存的 part。
+         *
+         * 不能就地 `part.rendered = undefined`：置位发生在下面的微任务里，同步循环
+         * 走到判断时还看不到变化，缓存会一直留着移交前的"执行中"HTML。先记下来，
+         * 等所有移交完成后再统一失效。
+         */
+        const changedParts = new Set<ToolCallMessagePart>();
+        for (const message of this.chat_context.messages) {
+            if (!(message instanceof AssistantMessage)) continue;
+            const content = Array.isArray(message.content) ? message.content : [];
+            for (const part of content) {
+                if (!(part instanceof ToolCallMessagePart)) continue;
+                const toolcalls = Array.isArray(part.toolcalls) ? part.toolcalls : [];
+                for (const toolCall of toolcalls) {
+                    if (!toolCall?.tool || toolCall.status !== 'running') continue;
+                    pending.push(
+                        this.detachOneToolToBackground(toolCall).then((detachResult) => {
+                            // undefined = 移交失败/超时：没有可交接的结果，按普通工具交给中断标记兜底
+                            if (!detachResult) return;
+                            // 已结算的调用不产生交接，交给执行方回写真实结果
+                            if (detachResult.status === 'settled') {
+                                settledToolCalls.add(toolCall);
+                                return;
+                            }
+                            const handoffs = detachResult.handoffs;
+                            if (handoffs.length === 0) return;
+                            toolCall.status = 'success';
+                            toolCall.result = handoffs.map((handoff) => handoff.message).join('\n\n');
+                            toolCall.result_object = {
+                                backgrounded: true,
+                                pids: handoffs.map((handoff) => handoff.pid)
+                            };
+                            toolCall.clearOutputDelta();
+                            // 渲染缓存必须一起失效：ToolCall.render() 命中缓存就直接返回，
+                            // 只清 part.rendered 会让界面继续显示"执行中"的旧卡片
+                            toolCall.rendered = undefined;
+                            changedParts.add(part);
+                        })
+                    );
+                }
+            }
+        }
+        await Promise.all(pending);
+        for (const part of changedParts) part.rendered = undefined;
+        return settledToolCalls;
+    }
+
+    /**
+     * 移交单个工具调用，带超时兜底。
+     *
+     * @returns undefined 表示移交失败或超时：调用方据此按"没有可移交的任务"处理
+     */
+    private async detachOneToolToBackground(toolCall: ToolCall): Promise<ToolDetachResult | undefined> {
+        const tool = toolCall.tool;
+        if (!tool) return undefined;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<undefined>((resolve) => {
+            timer = setTimeout(() => {
+                logger.warn(
+                    `detachToBackground of tool ${toolCall.tool_name} timed out after ${TaskState.TOOL_DETACH_TIMEOUT_MS}ms`
+                );
+                resolve(undefined);
+            }, TaskState.TOOL_DETACH_TIMEOUT_MS);
+        });
+        try {
+            // 包一层 Promise.resolve：同步抛错的实现统一变成 reject，和异步失败走同一条出口
+            return await Promise.race([Promise.resolve().then(() => tool.detachToBackground(toolCall)), timeout]);
+        } catch (error) {
+            logger.warn(`Failed to detach tool ${toolCall.tool_name} to background: ${error}`);
+            return undefined;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    /**
      * 中断当前任务以提交新消息（立即发送场景），但不停止正在运行的子任务。
      * 子任务会被"分离"到后台继续执行，可通过 waitSubTask 获取结果。
      * 与 stop() 的区别：不级联停止子任务，而是唤醒子任务的等待者让 startSubTask 返回。
      */
-    interruptForNewMessage() {
+    async interruptForNewMessage(): Promise<void> {
+        // 复用同一次执行：用户在移交尚未结束时再发一条消息，第二次调用会撞上
+        // "第一次已经置 stopped 但移交还在跑"的中间态，重复走一遍既没必要，
+        // 也会让两次调用的订阅反馈/持久化互相覆盖。
+        this._interruptInFlight ??= this.doInterruptForNewMessage().finally(() => {
+            this._interruptInFlight = undefined;
+        });
+        return this._interruptInFlight;
+    }
+
+    private async doInterruptForNewMessage(): Promise<void> {
         this.ensureLoaded();
         const alreadyStopped = this.task_status === 'stopped';
 
         if (!alreadyStopped) {
+            // 先翻转任务状态：这会立刻阻断后续工具调用的 spawn（shell 工具在 spawn 前检查
+            // task_status），也避免 LLM 流在这段时间里把回合跑完后又被改写成"已停止"。
+            // 移交必须放在状态翻转之后、markInterruptedToolCalls 之前：那条路径会把结果
+            // 改写成"任务已停止"，模型据此重跑一条一样的命令，与仍在后台跑的进程形成两份并发。
             this.extensions.notifyLifecycle({ type: 'stop', reason: 'user' });
             this.task_status = 'stopped';
             this.stop_requested_by_user = true;
@@ -2517,8 +2758,11 @@ export class TaskState {
             this.cancelInteractionPrompts();
             // turn 结束，清空交互绑定（与 stop 一致），避免残留到下一次 turn 起点之前
             this._turnInteractionBinding = null;
-            this.markInterruptedToolCalls('任务已停止');
             this._retryDelayPending = false;
+            const settledToolCalls = await this.detachRunningToolsToBackground();
+            // 移交请求到达时已经结算的调用跳过标记：它们的真实结果马上就要回写，
+            // 写成"任务已停止"会把成功的命令说成失败
+            this.markInterruptedToolCalls('任务已停止', 'task_stopped', settledToolCalls);
         }
 
         // 不级联停止子任务，只唤醒允许因父任务中断而返回的 startSubTask 等待者
@@ -2656,7 +2900,16 @@ export class TaskState {
         return false;
     }
 
-    markInterruptedToolCalls(result: string, reasonCode: string = 'task_stopped'): number {
+    /**
+     * 把仍在等待中的工具调用统一改写成中断结果。
+     *
+     * @param exclude 移交时已经结算的调用：它们的结果正等着执行方回写，不能覆盖成"任务已停止"
+     */
+    markInterruptedToolCalls(
+        result: string,
+        reasonCode: string = 'task_stopped',
+        exclude?: ReadonlySet<ToolCall>
+    ): number {
         let changed = 0;
         for (const message of this.chat_context.messages) {
             if (!(message instanceof AssistantMessage)) {
@@ -2671,6 +2924,7 @@ export class TaskState {
                 const toolcalls = Array.isArray(part.toolcalls) ? part.toolcalls : [];
                 for (const toolCall of toolcalls) {
                     if (!toolCall) continue;
+                    if (exclude?.has(toolCall)) continue;
                     if (toolCall.status !== 'pending' && toolCall.status !== 'running') {
                         continue;
                     }
@@ -2749,9 +3003,12 @@ export class TaskState {
                     return callback?.(chunkUpdate);
                 } finally {
                     // 携带 finalized 标记的是消息级定型快照，不代表任务停止；
-                    // 此处只对真实的状态迁移（task_status=stopped 且非定型快照）唤醒等待者
+                    // 正常结束或失败的任务都需要唤醒等待者。
                     const isFinalizedSnapshot = 'finalized' in chunkUpdate && chunkUpdate.finalized === true;
-                    if (chunkUpdate.task_status === 'stopped' && !isFinalizedSnapshot) {
+                    if (
+                        !isFinalizedSnapshot &&
+                        (chunkUpdate.task_status === 'stopped' || chunkUpdate.task_status === 'failed')
+                    ) {
                         settle();
                     }
                 }
@@ -2964,12 +3221,20 @@ export class TaskState {
     }
 
     /**
-     * 流式快照限流判断：同一 (message_id, part_index) 的全量文本快照按最小间隔发送，
-     * 文本增量超过阈值时立即放行。仅作用于增长中的 text/reasoning part。
+     * 流式快照限流判断：同一 (message_id, part_index) 的全量快照按最小间隔发送，
+     * 文本增量超过阈值时立即放行。作用于增长中的 text/reasoning part，以及参数
+     * 仍在流式输出（全部 toolcall 均为 pending）的 tool_call part；执行阶段的
+     * 状态迁移/结果快照不经过本限流器，始终即时发送。
      */
     private shouldSendStreamingFeedback(messageId: string, partIndex: number, part: AssistantMessagePart): boolean {
         const textLength =
-            part.type === 'text' ? part.text.length : part.type === 'reasoning' ? part.content.length : 0;
+            part.type === 'text'
+                ? part.text.length
+                : part.type === 'reasoning'
+                  ? part.content.length
+                  : part.type === 'tool_call' && Array.isArray(part.toolcalls)
+                    ? part.toolcalls.reduce((sum, toolcall) => sum + (toolcall.args_string?.length ?? 0), 0)
+                    : 0;
         return this.streaming_feedback_throttle.shouldSend(`${messageId}:${partIndex}`, textLength);
     }
 
@@ -3035,8 +3300,20 @@ export class TaskState {
                     this.task_status === 'running' &&
                     updated_part_index === content.length - 1 &&
                     (last_part.type === 'text' || last_part.type === 'reasoning');
+                // tool_call 流式快照同样限频：模型正在输出工具参数时（所有 toolcall 仍为
+                // pending），每个 LLM chunk 都会推送一次全量 part 快照，写大文件时 args
+                // 高频增长会把渲染端拖入「每帧全量重建」的节奏。仅限 pending 阶段：
+                // 执行阶段的状态迁移/结果快照保持即时审计语义；且 pending 帧不可能携带
+                // live 增量（tick 只发生在执行阶段），提前返回不会漏清增量。
+                const toolCallArgStreaming =
+                    this.task_status === 'running' &&
+                    updated_part_index === content.length - 1 &&
+                    last_part.type === 'tool_call' &&
+                    Array.isArray(last_part.toolcalls) &&
+                    last_part.toolcalls.length > 0 &&
+                    last_part.toolcalls.every((toolcall) => toolcall.status === 'pending');
                 if (
-                    streaming &&
+                    (streaming || toolCallArgStreaming) &&
                     !this.shouldSendStreamingFeedback(last_message.message_id, updated_part_index, last_part)
                 ) {
                     // 流式快照限频：跳过本次发送。快照始终携带全量累积文本，
@@ -3480,6 +3757,17 @@ export class TaskState {
                 await this.renderInWorkspace(() => tool_call.freezeRenderResult());
             }
             recordEvidenceCardToolCall(this, tool_call);
+            // 工具结果图片外置（issue #341）：只外置已被压缩接管（result_storage /
+            // microcompact / legacy compress_id）的条目——压缩后模型可见内容不再依赖
+            // result 本体，外置才是纯收益；未压缩条目的图片活跃窗口内每轮请求都要
+            // 发给模型，保持内联可避免请求构建期的回灌读盘。本接缝通常已由全局
+            // afterToolCallLargeResultToArtifact 压缩超长文本结果，未压缩的多为截图类
+            // 小文本大图调用；函数内部按条目幂等且吞错，不影响工具结果本身。
+            try {
+                await migrateInlineToolResultImages(this);
+            } catch (externalizeError) {
+                logger.warn(`image externalization skipped for task ${this.task_id}: ${externalizeError}`);
+            }
         }
     }
     /**

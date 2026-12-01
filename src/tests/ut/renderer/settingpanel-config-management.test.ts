@@ -1,6 +1,20 @@
+import { bindDropdownSelects, renderDropdownSelect } from '../../../renderer/components/dropdown-select.js';
 import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
-import { choose, mockModelAPI, settle } from './helpers/model-form.js';
+import { choose, dropdownOptions, mockModelAPI, settle } from './helpers/model-form.js';
+
+/** 插件特性状态夹具：settings 面板按 telemetry 特性决定是否渲染遥测设置块 */
+let featuresState = {
+    disabledFeatures: [] as string[],
+    disabledApplications: [] as string[],
+    hiddenApplications: [] as string[],
+    features: []
+};
+const featuresPushListeners = new Set<(state: unknown) => void>();
+
+function pushFeatureState(): void {
+    for (const listener of featuresPushListeners) listener(featuresState);
+}
 
 describe('setting-panel config management', () => {
     beforeAll(async () => {
@@ -22,17 +36,27 @@ describe('setting-panel config management', () => {
             value: { languages: ['zh-CN'], language: 'zh-CN' },
             configurable: true
         });
+        window.featuresAPI = {
+            getState: async () => featuresState,
+            onChanged: (listener: (state: unknown) => void) => {
+                featuresPushListeners.add(listener);
+                return () => featuresPushListeners.delete(listener);
+            }
+        } as any;
 
         await import('../../../renderer/components/settingpanel.js');
     });
 
-    beforeEach(() => {
+    beforeEach(async () => {
         document.body.innerHTML = '';
         delete window.showSaveFilePicker;
         window.settingAPI = mockModelAPI() as any;
         window.notificationAPI = {
             sendNotification: jest.fn(async () => undefined)
         };
+        featuresState = { disabledFeatures: [], disabledApplications: [], hiddenApplications: [], features: [] };
+        pushFeatureState();
+        await settle();
     });
 
     function createPanel() {
@@ -56,10 +80,20 @@ describe('setting-panel config management', () => {
 
     async function selectModel(panel: any) {
         const provider = panel.querySelector('#model-provider-input');
-        choose(provider, Array.from(provider.options).find((option: any) => option.value)!.value);
+        choose(provider, dropdownOptions(provider).find((option) => option.getAttribute('value'))!.getAttribute('value')!);
         await settle();
         choose(panel.querySelector('#model-name-input'), 'gpt-4o');
     }
+
+    test('uses the settings input background for the gateway host select', () => {
+        const panel = createPanel();
+        panel.innerHTML = panel.renderGeneralSection();
+        const host = panel.querySelector('#gateway-host-select') as HTMLButtonElement;
+
+        expect(host.parentElement?.style.getPropertyValue('--od-dropdown-control-bg')).toBe(
+            'var(--sp-field-background)'
+        );
+    });
 
     test('renders config management directly after environment variables', () => {
         const panel = createPanel();
@@ -91,6 +125,35 @@ describe('setting-panel config management', () => {
         expect(telemetryIndex).toBeGreaterThanOrEqual(0);
         expect(debugIndex).toBe(telemetryIndex + 1);
         expect(debugIndex).toBe(sections.length - 1);
+    });
+
+    test('遥测特性被插件禁用时不渲染遥测设置块，恢复后按原位置插回', async () => {
+        const panel = createPanel();
+        panel.currentData.telemetry = {
+            opentelemetry: { endpoints: [{ name: 'local', url: 'http://localhost:4318/v1/traces', enabled: true }] },
+            langfuse: { endpoints: [], environment: 'development', max_payload_chars: 20_000 }
+        };
+        panel.innerHTML = panel.renderGeneralSection();
+        expect(panel.querySelector('#telemetry-section')).not.toBeNull();
+
+        // 插件启用 test-disable-telemetry 之类的门控：整块设置入口消失，用户无法再改端点
+        featuresState = { ...featuresState, disabledFeatures: ['telemetry'] };
+        pushFeatureState();
+        await settle();
+        panel.refreshTelemetrySection();
+        expect(panel.querySelector('#telemetry-section')).toBeNull();
+        expect(panel.querySelector('#telemetry-add-btn')).toBeNull();
+        // 配置本身不动：数据仍在面板副本里
+        expect(panel.currentData.telemetry.opentelemetry.endpoints).toHaveLength(1);
+
+        // 插件停用后入口恢复，且仍排在「开发与调试」之前
+        featuresState = { ...featuresState, disabledFeatures: [] };
+        pushFeatureState();
+        await settle();
+        panel.refreshTelemetrySection();
+        const telemetrySection = panel.querySelector('#telemetry-section');
+        expect(telemetrySection).not.toBeNull();
+        expect(telemetrySection?.nextElementSibling?.id).toBe('debug-mode-section');
     });
 
     test('renders development and debugging as a gated panel with independent experimental features', () => {
@@ -171,7 +234,7 @@ describe('setting-panel config management', () => {
         panel.innerHTML = panel.renderGeneralSection();
 
         const outputMode = panel.querySelector('#gui-output-mode-select');
-        const values = Array.from(outputMode?.querySelectorAll('option') || []).map((option: Element) =>
+        const values = dropdownOptions(outputMode).map((option: Element) =>
             option.getAttribute('value')
         );
 
@@ -298,8 +361,8 @@ describe('setting-panel config management', () => {
         };
         panel.innerHTML = panel.renderDefaultModelsSection();
 
-        const options = Array.from(panel.querySelectorAll('#default-vision-model-select option')).map(
-            (option: HTMLOptionElement) => option.value
+        const options = Array.from(panel.querySelectorAll('#default-vision-model-select-options [role="option"]')).map(
+            (option: Element) => option.getAttribute('value')
         );
         expect(options).toEqual(['', 'vision-model']);
     });
@@ -316,6 +379,7 @@ describe('setting-panel config management', () => {
             }
         };
         panel.innerHTML = '<div id="acp-agent-test-result" hidden></div>';
+        bindDropdownSelects(panel);
         panel._readAcpAgentForm = jest.fn(() => profile);
         const call = jest.fn(async () => {
             throw new Error('worker acpmgr not found');
@@ -393,7 +457,7 @@ describe('setting-panel config management', () => {
         expect(panel.querySelector('.sp-acp-agent-card')?.textContent).toContain('Agent 主机');
 
         panel.showAcpAgentEditModal(0);
-        expect((panel.querySelector('#acp-agent-execution-location') as HTMLSelectElement).value).toBe('agent');
+        expect((panel.querySelector('#acp-agent-execution-location') as HTMLButtonElement).getAttribute('value')).toBe('agent');
         expect((panel.querySelector('#acp-agent-remote-cwd') as HTMLInputElement).value).toBe('/workspace/project');
         const next = panel._readAcpAgentForm(profile.id);
         expect(next.execution).toEqual(profile.execution);
@@ -426,14 +490,12 @@ describe('setting-panel config management', () => {
 
         panel.showAcpAgentEditModal(0);
 
-        const protocol = panel.querySelector('#acp-agent-protocol-version') as HTMLSelectElement;
-        const transport = panel.querySelector('#acp-agent-transport') as HTMLSelectElement;
-        Array.from(protocol.options).forEach((option) => (option.selected = option.value === '1'));
-        protocol.dispatchEvent(new Event('change'));
-        Array.from(protocol.options).forEach((option) => (option.selected = option.value === '2'));
-        protocol.dispatchEvent(new Event('change'));
+        const protocol = panel.querySelector('#acp-agent-protocol-version') as HTMLButtonElement;
+        const transport = panel.querySelector('#acp-agent-transport') as HTMLButtonElement;
+        choose(protocol, '1');
+        choose(protocol, '2');
 
-        expect(transport.value).toBe('stdio');
+        expect(transport.getAttribute('value')).toBe('stdio');
         expect(panel._readAcpAgentForm(profile.id).protocolVersion).toBe(2);
         expect(panel._readAcpAgentForm(profile.id).transport.type).toBe('stdio');
         expect(panel._readAcpAgentForm(profile.id).execution.agentSessionCwd).toBeUndefined();
@@ -478,7 +540,7 @@ describe('setting-panel config management', () => {
         expect(panel.querySelector('#acp-agent-mcp-policy')?.closest('.od-sp-fg')?.textContent).toContain(
             '外部 MCP 策略'
         );
-        expect((panel.querySelector('#acp-agent-mcp-policy') as HTMLSelectElement).value).toBe('none');
+        expect((panel.querySelector('#acp-agent-mcp-policy') as HTMLButtonElement).getAttribute('value')).toBe('none');
         expect((panel.querySelector('#acp-agent-custom-mcp-fields') as HTMLElement).hidden).toBe(true);
         expect(panel.querySelector('#acp-agent-v2-client-mcp-status')?.textContent).toContain(
             'MCP-over-ACP（自动提供）'
@@ -526,28 +588,25 @@ describe('setting-panel config management', () => {
             'Client-hosted 运行模式依赖'
         );
         expect((panel.querySelector('#acp-agent-client-runtime-warning') as HTMLElement).hidden).toBe(false);
-        expect((panel.querySelector('#acp-agent-auth-method') as HTMLSelectElement).value).toBe('agent-login');
+        expect((panel.querySelector('#acp-agent-auth-method') as HTMLButtonElement).getAttribute('value')).toBe('agent-login');
         expect((panel.querySelector('#acp-agent-connect-timeout') as HTMLInputElement).value).toBe('15000');
         expect((panel.querySelector('#acp-agent-prompt-timeout') as HTMLInputElement).value).toBe('600000');
         const selectedMcp = panel.querySelector('[data-acp-mcp-server-id="filesystem"]') as HTMLInputElement;
         expect(selectedMcp.hasAttribute('checked')).toBe(true);
         expect(panel.querySelector('[data-acp-mcp-server-id="browser"]')?.hasAttribute('checked')).toBe(false);
 
-        const transport = panel.querySelector('#acp-agent-transport') as HTMLSelectElement;
-        Array.from(transport.options).forEach((option) => (option.selected = option.value === 'streamableHttp'));
-        transport.dispatchEvent(new Event('change'));
-        expect((panel.querySelector('#acp-agent-execution-location') as HTMLSelectElement).value).toBe('client');
+        const transport = panel.querySelector('#acp-agent-transport') as HTMLButtonElement;
+        choose(transport, 'streamableHttp');
+        expect((panel.querySelector('#acp-agent-execution-location') as HTMLButtonElement).getAttribute('value')).toBe('client');
 
-        const executionLocation = panel.querySelector('#acp-agent-execution-location') as HTMLSelectElement;
-        Object.defineProperty(executionLocation, 'value', { configurable: true, value: 'agent' });
-        executionLocation.dispatchEvent(new Event('change'));
+        const executionLocation = panel.querySelector('#acp-agent-execution-location') as HTMLButtonElement;
+        choose(executionLocation, 'agent');
         expect((panel.querySelector('#acp-agent-client-runtime-warning') as HTMLElement).hidden).toBe(true);
 
-        Object.defineProperty(executionLocation, 'value', { configurable: true, value: 'client' });
-        executionLocation.dispatchEvent(new Event('change'));
+        choose(executionLocation, 'client');
         expect((panel.querySelector('#acp-agent-client-runtime-warning') as HTMLElement).hidden).toBe(false);
 
-        Array.from(transport.options).forEach((option) => (option.selected = option.value === 'stdio'));
+        choose(transport, 'stdio');
         const next = panel._readAcpAgentForm(profile.id);
         expect(next.session.authMethodId).toBe('agent-login');
         expect(next.session.mcpBindings).toEqual([{ serverId: 'filesystem', location: 'agent' }]);
@@ -564,17 +623,15 @@ describe('setting-panel config management', () => {
 
         panel.showAcpAgentEditModal(-1);
 
-        const policy = panel.querySelector('#acp-agent-mcp-policy') as HTMLSelectElement;
+        const policy = panel.querySelector('#acp-agent-mcp-policy') as HTMLButtonElement;
         const customFields = panel.querySelector('#acp-agent-custom-mcp-fields') as HTMLElement;
-        expect(policy.value).toBe('none');
+        expect(policy.getAttribute('value')).toBe('none');
         expect(customFields.hidden).toBe(true);
 
-        Array.from(policy.options).forEach((option) => (option.selected = option.value === 'enabled'));
-        policy.dispatchEvent(new Event('change'));
+        choose(policy, 'enabled');
         expect(customFields.hidden).toBe(true);
 
-        Array.from(policy.options).forEach((option) => (option.selected = option.value === 'custom'));
-        policy.dispatchEvent(new Event('change'));
+        choose(policy, 'custom');
         expect(customFields.hidden).toBe(false);
     });
 
@@ -588,9 +645,10 @@ describe('setting-panel config management', () => {
         };
         panel.innerHTML = `
             <textarea id="acp-agent-config-options">{}</textarea>
-            <select id="acp-agent-auth-method"><option value="">None</option></select>
+            ${renderDropdownSelect({ id: 'acp-agent-auth-method', label: 'Authentication', value: '', options: [{ value: '', label: 'None' }] })}
             <div id="acp-agent-discovered-config" hidden><div id="acp-agent-discovered-config-controls"></div></div>
             <div id="acp-agent-test-result" hidden></div>`;
+        bindDropdownSelects(panel);
         panel._readAcpAgentForm = jest.fn(() => profile);
         window.applicationRegistryAPI = {
             callMainWorld: jest.fn(async () => ({
@@ -617,20 +675,16 @@ describe('setting-panel config management', () => {
 
         await panel._testAcpAgent(profile.id);
 
-        const select = panel.querySelector('[data-acp-config-option-id="model"]') as HTMLSelectElement;
+        const select = panel.querySelector('[data-acp-config-option-id="model"]') as HTMLButtonElement;
         expect(select).not.toBeNull();
-        Object.defineProperty(select, 'value', {
-            configurable: true,
-            value: 'opencode/deepseek-v4-flash-free'
-        });
-        select.dispatchEvent(new Event('change'));
+        choose(select, 'opencode/deepseek-v4-flash-free');
         expect(JSON.parse((panel.querySelector('#acp-agent-config-options') as HTMLTextAreaElement).value)).toEqual({
             model: 'opencode/deepseek-v4-flash-free'
         });
         expect(panel.querySelector('#acp-agent-test-result')?.textContent).toContain('OpenCode');
-        const authOptions = Array.from((panel.querySelector('#acp-agent-auth-method') as HTMLSelectElement).options);
-        expect(authOptions.find((option) => option.value === 'login')?.hasAttribute('disabled')).toBe(false);
-        expect(authOptions.find((option) => option.value === 'terminal-login')?.hasAttribute('disabled')).toBe(true);
+        const authOptions = dropdownOptions(panel.querySelector('#acp-agent-auth-method'));
+        expect(authOptions.find((option) => option.getAttribute('value') === 'login')?.hasAttribute('disabled')).toBe(false);
+        expect(authOptions.find((option) => option.getAttribute('value') === 'terminal-login')?.hasAttribute('disabled')).toBe(true);
     });
 
     test.each(['1.5', '9007199254740992'])('rejects non-integer max output tokens %s', async (value) => {
@@ -659,11 +713,11 @@ describe('setting-panel config management', () => {
         panel.render();
         panel.showModelEditModal(0);
 
-        const select = panel.querySelector('#model-vision-input') as HTMLSelectElement;
-        const options = Array.from(select.options).map((option: HTMLOptionElement) => option.value);
+        const select = panel.querySelector('#model-vision-input') as HTMLButtonElement;
+        const options = dropdownOptions(select).map((option) => option.getAttribute('value'));
 
         expect(options).toEqual(['', 'true', 'false']);
-        expect(select.value).toBe('');
+        expect(select.getAttribute('value')).toBe('');
     });
 
     test.each([
@@ -678,11 +732,8 @@ describe('setting-panel config management', () => {
         panel.showModelEditModal(0);
         await new Promise((resolve) => setTimeout(resolve, 0));
         expect(panel.querySelector('#model-name-input').value).toBe('gpt-4o');
-        const select = panel.querySelector('#model-vision-input') as HTMLSelectElement;
-        const target = Array.from(select.options).find((option) => option.value === raw) as HTMLOptionElement;
-        if (target) {
-            target.selected = true;
-        }
+        const select = panel.querySelector('#model-vision-input') as HTMLButtonElement;
+        choose(select, raw);
         panel.closeModal = jest.fn();
         panel.refreshVisionSupport = jest.fn(async () => undefined);
         panel.refreshModelsSection = jest.fn();
@@ -1020,7 +1071,7 @@ describe('setting-panel config management', () => {
         await settle();
         expect((window as any).settingAPI.estimateMaxOutputTokens).toHaveBeenCalledWith('gpt-4o-mini');
         choose(panel.querySelector('#model-provider-input'), 'b');
-        expect(select.value).not.toBe('gpt-4o-mini');
+        expect(select.getAttribute('value')).not.toBe('gpt-4o-mini');
         await settle();
         expect((window as any).settingAPI.fetchProviderModels).toHaveBeenLastCalledWith(
             expect.objectContaining({

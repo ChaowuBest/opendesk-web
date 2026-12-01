@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
+import { getAttachmentFileSupport } from '../../../main/aikernel/attachment-support.js';
 import { confirmModalMockShim } from '../../confirmModalMock.js';
 
 const showConfirmModal = jest.fn(async () => true);
@@ -8,6 +9,7 @@ const executeSlashCommand = jest.fn();
 describe('agent-input attachment support', () => {
     beforeAll(async () => {
         const { window } = parseHTML('<!doctype html><html><body></body></html>');
+        Object.assign(window.HTMLTextAreaElement.prototype, { setSelectionRange: jest.fn() });
         Object.assign(globalThis, {
             window,
             document: window.document,
@@ -63,6 +65,8 @@ describe('agent-input attachment support', () => {
         showConfirmModal.mockClear();
         executeSlashCommand.mockReset();
         document.body.innerHTML = '';
+        delete (window as Partial<Window>).fsAPI;
+        delete (window as Partial<Window>).notificationAPI;
         window.taskManagerAPI = {
             getAttachmentFileSupport: jest.fn(async () => ({
                 supportedExtensions: [
@@ -135,6 +139,95 @@ describe('agent-input attachment support', () => {
         // 路径应直接粘贴到 textarea，不弹模态窗
         expect(textarea.value).toContain('/tmp/legacy.PPT');
         expect(document.querySelector('.od-confirm-modal-overlay')).toBeNull();
+    });
+
+    test.each([true, false])(
+        'submits selected Markdown as a file attachment (uses backend formats: %s)',
+        async (useBackend) => {
+            const fileName = '聊天附件 样本.MD';
+            const filePath = `/tmp/${fileName}`;
+            const prompt = '请读取附件正文';
+            const selectChatAttachments = jest.fn(async () => ({
+                filePaths: [filePath],
+                images: [],
+                failedImageNames: []
+            }));
+            Object.assign(window, {
+                fsAPI: { selectChatAttachments },
+                taskManagerAPI: useBackend ? { getAttachmentFileSupport: async () => getAttachmentFileSupport() } : {}
+            });
+
+            const input = document.createElement('agent-input');
+            Object.defineProperty(input, 'isConnected', { value: true });
+            input.render();
+            input.querySelector<HTMLTextAreaElement>('#agent-input-textarea')!.value = prompt;
+            input.querySelector<HTMLButtonElement>('#agent-input-file-add-btn')!.click();
+            await new Promise<void>((resolve) => setImmediate(resolve));
+
+            expect(input.querySelector('.agent-input-file-tag-name')?.textContent).toBe(fileName);
+            expect(input.querySelector<HTMLTextAreaElement>('#agent-input-textarea')?.value).toBe(prompt);
+
+            const onSubmit = jest.fn();
+            input.addEventListener('submit', onSubmit);
+            input.querySelector<HTMLButtonElement>('#agent-input-submit-btn')!.click();
+            await new Promise<void>((resolve) => setImmediate(resolve));
+
+            expect(onSubmit).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    detail: expect.objectContaining({ message: prompt, attachedFilePaths: [filePath] })
+                })
+            );
+        }
+    );
+
+    test('previews selected JPEG and PNG files and submits both as image attachments', async () => {
+        const image = { name: 'Photo" data-injected="yes.JPG', dataUrl: 'data:image/jpeg;base64,/9j/' };
+        const png = { name: '图形卡片.png', dataUrl: 'data:image/png;base64,iVBORw0KGgo=' };
+        const selectFile = jest.fn(async () => []);
+        const selectChatAttachments = jest.fn(async () => ({
+            filePaths: ['/tmp/notes.txt'],
+            images: [image, png],
+            failedImageNames: ['unreadable.jpg']
+        }));
+        const sendNotification = jest.fn();
+        Object.assign(window, { fsAPI: { selectFile, selectChatAttachments }, notificationAPI: { sendNotification } });
+
+        const input = document.createElement('agent-input');
+        Object.defineProperty(input, 'isConnected', { value: true });
+        input.render();
+        const question = '这是个啥';
+        input.querySelector<HTMLTextAreaElement>('#agent-input-textarea')!.value = question;
+        input.querySelector<HTMLButtonElement>('#agent-input-file-add-btn')!.click();
+        expect(selectChatAttachments).toHaveBeenCalledTimes(1);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+
+        expect(selectFile).not.toHaveBeenCalled();
+        expect(input.querySelector<HTMLTextAreaElement>('#agent-input-textarea')?.value).toBe(question);
+        const [thumbnail, pngThumbnail] = Array.from(input.querySelectorAll('.agent-input-image-thumb-img'));
+        expect(thumbnail?.getAttribute('src')).toBe(image.dataUrl);
+        expect(thumbnail?.getAttribute('alt')).toBe(image.name);
+        expect(thumbnail?.hasAttribute('data-injected')).toBe(false);
+        expect(pngThumbnail?.getAttribute('src')).toBe(png.dataUrl);
+        expect(pngThumbnail?.getAttribute('alt')).toBe(png.name);
+        expect(sendNotification).toHaveBeenCalledWith(
+            'error',
+            expect.any(String),
+            expect.stringContaining('unreadable.jpg')
+        );
+
+        const onSubmit = jest.fn();
+        input.addEventListener('submit', onSubmit);
+        input.querySelector<HTMLButtonElement>('#agent-input-submit-btn')!.click();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(onSubmit).toHaveBeenCalledWith(
+            expect.objectContaining({
+                detail: expect.objectContaining({
+                    message: question,
+                    attachedImages: [image.dataUrl, png.dataUrl],
+                    attachedFilePaths: ['/tmp/notes.txt']
+                })
+            })
+        );
     });
 
     test('leaves rich-text clipboard content to the textarea native plain-text paste', () => {

@@ -11,10 +11,23 @@
 
 import { NativeBridgeProxy } from '../../platforms/bridges/renderer.js';
 import { escapeHtml } from '../../common/utils/escape.js';
-import { createRendererTranslator, onLocalePacksChanged } from '../locale.ts';
+import {
+    createRendererTranslator,
+    getLocalePackSnapshot,
+    onLocalePacksChanged,
+    resolveRendererLocale
+} from '../locale.ts';
+import { activeLocalePackKey } from '../scripts/application-locale-refresh.js';
+import {
+    isApplicationDisabledByFeature,
+    isFeatureDisabled,
+    onFeaturesChanged,
+    whenFeatureStateReady
+} from '../features.js';
 import { formatLocaleDisplayName, orderLocaleOptions } from '../../common/locale/pack.js';
 import { createTranslatorForSearch } from '../../main/applications/search/locale/renderer.ts';
-import { createModelSelect, MODEL_SELECT_CSS } from '../utils/model-select.js';
+import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from './dropdown-select.js';
+import { createModelSelect } from '../utils/model-select.js';
 import { notifySettingSideEffectFailures } from '../utils/setting-side-effect-notice.ts';
 import { selectSupportedShell } from '../../common/shells.js';
 import { REASONING_EFFORT_LEVELS } from '../../common/reasoning-effort.ts';
@@ -22,6 +35,7 @@ import { ACP_AGENT_PRESETS, createAcpAgentPresetDraft } from '../../common/acp/a
 import { AcpAgentFormError, buildAcpAgentProfile } from './acpAgentSettings.ts';
 import {
     showConfirmModal,
+    showWhatsNewModal,
     escapeModalText,
     MODAL_CSS,
     MODAL_ANIM_DURATION_OUT,
@@ -30,7 +44,6 @@ import {
 } from './confirmModal.ts';
 import { applyResolvedTheme } from '../theme/theme-renderer.ts';
 import { OPENDESK_THEME_CHANGED } from '../theme/theme-iframe-bridge.js';
-import { isApplicationDisabledByFeature } from '../features.js';
 import './channelSettings.js';
 import './benchmarkChannelSettings.js';
 import './pluginChannelSettings.js';
@@ -71,29 +84,9 @@ const SP_MODAL_EXTRA_CSS = `
 .od-sp-fg { margin-bottom: 14px; }
 .od-sp-fg:last-child { margin-bottom: 0; }
 .od-sp-fl { display: block; font-size: 11.5px; font-weight: 600; color: var(--mc-ink2); margin-bottom: 5px; }
-.od-sp-fi {
-    width: 100%; padding: 7px 12px; font-size: 13px;
-    border: 1px solid var(--mc-line); border-radius: 8px;
-    background: var(--mc-card-bg); color: var(--mc-ink);
-    outline: none; font-family: inherit; transition: border-color 0.15s; box-sizing: border-box;
-}
-.od-sp-fi::placeholder { color: var(--mc-ink4); }
-.od-sp-fi:focus { border-color: var(--mc-accent); }
-.od-sp-fi[readonly] { background: var(--mc-bg); color: var(--mc-ink3); }
-select.od-sp-fi {
-    appearance: none; cursor: pointer;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='%238A8580' viewBox='0 0 16 16'%3E%3Cpath d='M4.5 6l3.5 4 3.5-4z'/%3E%3C/svg%3E");
-    background-repeat: no-repeat; background-position: right 10px center; padding-right: 28px;
-}
-.od-modal-dark select.od-sp-fi {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='%239B968F' viewBox='0 0 16 16'%3E%3Cpath d='M4.5 6l3.5 4 3.5-4z'/%3E%3C/svg%3E");
-}
-textarea.od-sp-fi { resize: vertical; min-height: 80px; font-size: 12px; }
-textarea.od-sp-code { font-family: var(--font-mono); }
 .od-sp-fc { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
 .od-sp-fc input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--mc-accent); cursor: pointer; }
 .od-sp-fc label { font-size: 13px; color: var(--mc-ink2); cursor: pointer; }
-.od-sp-fi.od-sp-fi-error, .od-sp-fi.od-sp-fi-error:focus { border-color: var(--mc-red); }
 .od-sp-field-error { margin-top: 5px; font-size: 11px; line-height: 1.4; color: var(--mc-red); }
 .od-sp-fr { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 10px; }
 .od-sp-stack { display: flex; flex-direction: column; gap: 8px; max-height: 180px; overflow-y: auto; padding: 10px; border: 1px solid var(--sp-color-border); border-radius: 6px; }
@@ -120,12 +113,8 @@ textarea.od-sp-code { font-family: var(--font-mono); }
 .od-sp-agent-catalog-description { color: var(--mc-ink3); font-size: 12px; line-height: 1.5; margin-bottom: 14px; }
 .od-sp-agent-preset-notice { align-items: flex-start; background: rgba(184,117,3,0.08); border: 1px solid rgba(184,117,3,0.24); border-radius: 8px; color: var(--mc-ink2); display: flex; font-size: 11.5px; gap: 8px; line-height: 1.5; margin-bottom: 14px; padding: 10px 12px; }
 .od-sp-agent-preset-notice i { color: #B87503; margin-top: 2px; }
-.od-sp-combo { position: relative; --model-list-line: var(--mc-line); --model-list-bg: var(--mc-card-bg); --model-list-hover: var(--mc-hover); }
-.od-sp-model-loading { position: absolute; right: 40px; top: 50%; transform: translateY(-50%); color: var(--mc-ink3); }
-.od-sp-model-loading[hidden], .od-sp-model-error[hidden] { display: none; }
+.od-sp-model-error[hidden] { display: none; }
 .od-sp-model-error { color: var(--mc-red); font-size: 11.5px; margin: 5px 0 0; }
-.od-sp-combo input { padding-right: 48px; }
-.od-sp-combo input:disabled { opacity: 0.65; cursor: default; }
 .od-sp-header-item { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .od-sp-header-item input { flex: 1; }
 .od-sp-header-remove { width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; border: none; background: transparent; color: var(--mc-ink3); cursor: pointer; border-radius: 6px; transition: color 0.15s, background 0.15s; flex-shrink: 0; }
@@ -179,6 +168,7 @@ class SettingPanel extends HTMLElement {
         this._securityResizeUnsub = null;
         /** 安全中心内嵌应用页的主题变更监听退订函数 */
         this._securityThemeUnsub = null;
+        this._featuresUnsubscribe = null;
         this._t = createRendererTranslator();
     }
 
@@ -189,6 +179,8 @@ class SettingPanel extends HTMLElement {
         }
         (async () => {
             await this.loadData();
+            // 特性状态就绪后再渲染：避免遥测特性已禁用时首帧仍闪出遥测设置块
+            await whenFeatureStateReady();
             // loadData 期间元素可能已被移除（快速开关设置页），此时放弃渲染与订阅，
             // 否则 onStateChanged 订阅将因 disconnectedCallback 已执行而永不退订
             if (!this.isConnected) return;
@@ -200,6 +192,11 @@ class SettingPanel extends HTMLElement {
             });
             // 语言包安装/卸载、生效语言变化的订阅与刷新（含"自动"模式解析结果纠正）
             this._subscribeLocaleChanges();
+            // 遥测特性门控：插件启用/停用 telemetry 时整块遥测设置入口跟随显隐
+            this._featuresUnsubscribe = onFeaturesChanged(() => {
+                if (!this.isConnected) return;
+                this.refreshTelemetrySection();
+            });
         })();
     }
 
@@ -214,8 +211,17 @@ class SettingPanel extends HTMLElement {
      */
     _subscribeLocaleChanges() {
         if (this._localePacksUnsubscribe) return;
-        this._localePacksUnsubscribe = onLocalePacksChanged(() => {
-            if (!this.isConnected) return;
+        let previousSnapshot = getLocalePackSnapshot();
+        this._localePacksUnsubscribe = onLocalePacksChanged((snapshot) => {
+            if (!this.isConnected || !snapshot) return;
+            const locale = resolveRendererLocale(this.currentData);
+            const translationsChanged =
+                activeLocalePackKey(previousSnapshot, locale) !== activeLocalePackKey(snapshot, locale);
+            const localesChanged =
+                JSON.stringify(previousSnapshot?.availableLocales) !== JSON.stringify(snapshot.availableLocales);
+            previousSnapshot = snapshot;
+            // 首次保存主题也可能重发语言包快照。仅在词条或可选语言改变时重建，保留打开的控件。
+            if (!translationsChanged && !localesChanged) return;
             void window.settingAPI
                 ?.loadSettingObject?.()
                 .then((data) => {
@@ -282,6 +288,8 @@ class SettingPanel extends HTMLElement {
         this._localePacksUnsubscribe = null;
         this._settingUnsubscribe?.();
         this._settingUnsubscribe = null;
+        this._featuresUnsubscribe?.();
+        this._featuresUnsubscribe = null;
         this._scaleFactorChangeUnsub?.();
         this._scaleFactorChangeUnsub = null;
         if (this._modalEscHandler) {
@@ -578,36 +586,6 @@ class SettingPanel extends HTMLElement {
                 color: var(--sp-color-text-secondary);
                 margin-bottom: 6px;
             }
-            .sp-form-input {
-                width: 100%;
-                padding: 6px 10px;
-                font-size: 12px;
-                border: 1px solid var(--sp-color-border);
-                border-radius: var(--sp-radius-sm);
-                background: var(--sp-color-bg);
-                color: var(--sp-color-text);
-                transition: border-color 0.15s, box-shadow 0.15s;
-                outline: none;
-                font-family: var(--font-sans);
-            }
-            .sp-form-input::placeholder { color: var(--sp-color-text-quaternary); }
-            .sp-form-input:focus {
-                border-color: var(--sp-color-primary);
-                outline: none;
-            }
-            textarea.sp-form-input {
-                resize: vertical;
-                min-height: 80px;
-            }
-            select.sp-form-input {
-                appearance: none;
-                background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='%238A8580' viewBox='0 0 16 16'%3E%3Cpath d='M4.5 6l3.5 4 3.5-4z'/%3E%3C/svg%3E");
-                background-repeat: no-repeat;
-                background-position: right 9px center;
-                padding-right: 26px;
-                cursor: pointer;
-            }
-            .sp-form-input.sp-form-input-error, .sp-form-input.sp-form-input-error:focus { border-color: var(--sp-color-danger); }
             .sp-form-group .od-sp-field-error { margin-top: 5px; font-size: 11px; line-height: 1.4; color: var(--sp-color-danger); }
 
             /* ── Toggle Switch ── */
@@ -1069,9 +1047,6 @@ class SettingPanel extends HTMLElement {
             html[data-theme='dark'] .sp-tag-neutral {
                 background: #2E2B28;
             }
-            html[data-theme='dark'] .sp-form-input::placeholder {
-                color: #6F6A63;
-            }
             html[data-theme='dark'] .sp-telemetry-row {
                 background: rgba(255,255,255,0.03);
                 border-color: var(--od-border, #33302D);
@@ -1447,38 +1422,38 @@ class SettingPanel extends HTMLElement {
             enabled: this.querySelector('#acp-agent-enabled')?.checked === true,
             dispatchable: this.querySelector('#acp-agent-dispatchable')?.checked === true,
             whenToUse: this.querySelector('#acp-agent-when-to-use')?.value || '',
-            protocolVersion: this.querySelector('#acp-agent-protocol-version')?.value || '1',
-            transportType: this.querySelector('#acp-agent-transport')?.value || 'stdio',
+            protocolVersion: this.querySelector('#acp-agent-protocol-version')?.getAttribute('value') || '1',
+            transportType: this.querySelector('#acp-agent-transport')?.getAttribute('value') || 'stdio',
             command: this.querySelector('#acp-agent-command')?.value || '',
             argsJson: this.querySelector('#acp-agent-args')?.value || '[]',
-            cwd: this.querySelector('#acp-agent-cwd')?.value || 'workspace',
+            cwd: this.querySelector('#acp-agent-cwd')?.getAttribute('value') || 'workspace',
             fixedCwd: this.querySelector('#acp-agent-fixed-cwd')?.value || '',
             envJson: this.querySelector('#acp-agent-env')?.value || '{}',
             inheritEnv: this.querySelector('#acp-agent-inherit-env')?.checked === true,
             url: this.querySelector('#acp-agent-url')?.value || '',
             headersJson: this.querySelector('#acp-agent-headers')?.value || '{}',
-            cookies: this.querySelector('#acp-agent-cookies')?.value || 'include',
+            cookies: this.querySelector('#acp-agent-cookies')?.getAttribute('value') || 'include',
             modeId: this.querySelector('#acp-agent-mode')?.value || '',
             configOptionsJson: this.querySelector('#acp-agent-config-options')?.value || '{}',
-            mcpPolicy: this.querySelector('#acp-agent-mcp-policy')?.value || 'none',
+            mcpPolicy: this.querySelector('#acp-agent-mcp-policy')?.getAttribute('value') || 'none',
             mcpServerIds: this.querySelector('#acp-agent-mcp-server-choices')
                 ? Array.from(this.querySelectorAll('[data-acp-mcp-server-id]:checked'))
                       .map((input) => input.dataset.acpMcpServerId)
                       .filter(Boolean)
                       .join(',')
                 : this.querySelector('#acp-agent-mcp-servers')?.value || '',
-            executionLocation: this.querySelector('#acp-agent-execution-location')?.value || 'client',
-            agentWorkspaceStrategy: this.querySelector('#acp-agent-agent-workspace-strategy')?.value || 'fixed',
-            remotePlatform: this.querySelector('#acp-agent-remote-platform')?.value || 'posix',
+            executionLocation: this.querySelector('#acp-agent-execution-location')?.getAttribute('value') || 'client',
+            agentWorkspaceStrategy: this.querySelector('#acp-agent-agent-workspace-strategy')?.getAttribute('value') || 'fixed',
+            remotePlatform: this.querySelector('#acp-agent-remote-platform')?.getAttribute('value') || 'posix',
             remoteCwd: this.querySelector('#acp-agent-remote-cwd')?.value || '',
             mappingLocalRoot: this.querySelector('#acp-agent-mapping-local-root')?.value || '',
             mappingRemoteRoot: this.querySelector('#acp-agent-mapping-remote-root')?.value || '',
-            clientWorkspaceStrategy: this.querySelector('#acp-agent-client-workspace-strategy')?.value || 'task',
+            clientWorkspaceStrategy: this.querySelector('#acp-agent-client-workspace-strategy')?.getAttribute('value') || 'task',
             clientFixedCwd: this.querySelector('#acp-agent-client-fixed-cwd')?.value || '',
             clientCompatibility: this.querySelector('#acp-agent-client-compatibility')?.value || 'preferred',
             clientAgentCwd: this.querySelector('#acp-agent-client-agent-cwd')?.value || '',
-            clientAgentPlatform: this.querySelector('#acp-agent-client-agent-platform')?.value || 'posix',
-            authMethodId: this.querySelector('#acp-agent-auth-method')?.value || '',
+            clientAgentPlatform: this.querySelector('#acp-agent-client-agent-platform')?.getAttribute('value') || 'posix',
+            authMethodId: this.querySelector('#acp-agent-auth-method')?.getAttribute('value') || '',
             connectTimeoutMs: this.querySelector('#acp-agent-connect-timeout')?.value || '30000',
             promptTimeoutMs: this.querySelector('#acp-agent-prompt-timeout')?.value || '1800000',
             reconnectEnabled: this.querySelector('#acp-agent-reconnect')?.checked === true,
@@ -1571,10 +1546,15 @@ class SettingPanel extends HTMLElement {
                         </div>
                         <div class="od-sp-fg">
                             <label class="od-sp-fl">${this._t('sp.agents.field.transport')}</label>
-                            <select id="acp-agent-transport" class="od-sp-fi">
-                                <option value="stdio" ${isHttp ? '' : 'selected'}>stdio JSON-RPC</option>
-                                <option value="streamableHttp" ${isHttp ? 'selected' : ''}>Streamable HTTP</option>
-                            </select>
+                            ${renderDropdownSelect({
+                                id: 'acp-agent-transport',
+                                label: this._t('sp.agents.field.transport'),
+                                value: isHttp ? 'streamableHttp' : 'stdio',
+                                options: [
+                                    { value: 'stdio', label: 'stdio JSON-RPC' },
+                                    { value: 'streamableHttp', label: 'Streamable HTTP' }
+                                ]
+                            })}
                         </div>
                     </div>
                     <div class="od-sp-fc">
@@ -1591,10 +1571,15 @@ class SettingPanel extends HTMLElement {
                     </div>
                     <div class="od-sp-fg">
                         <label class="od-sp-fl">${this._t('sp.agents.field.protocolVersion')}</label>
-                        <select id="acp-agent-protocol-version" class="od-sp-fi">
-                            <option value="1" ${profile?.protocolVersion === 2 ? '' : 'selected'}>ACP v1</option>
-                            <option value="2" ${profile?.protocolVersion === 2 ? 'selected' : ''}>ACP v2 (${this._t('sp.agents.protocol.experimental')})</option>
-                        </select>
+                        ${renderDropdownSelect({
+                            id: 'acp-agent-protocol-version',
+                            label: this._t('sp.agents.field.protocolVersion'),
+                            value: profile?.protocolVersion === 2 ? '2' : '1',
+                            options: [
+                                { value: '1', label: 'ACP v1' },
+                                { value: '2', label: `ACP v2 (${this._t('sp.agents.protocol.experimental')})` }
+                            ]
+                        })}
                         <div class="od-sp-hint">${this._t('sp.agents.field.protocolVersion.hint')}</div>
                     </div>
 
@@ -1607,10 +1592,15 @@ class SettingPanel extends HTMLElement {
                             </div>
                             <div class="od-sp-fg">
                                 <label class="od-sp-fl">${this._t('sp.agents.field.cwd')}</label>
-                                <select id="acp-agent-cwd" class="od-sp-fi">
-                                    <option value="workspace" ${!isHttp && transport.cwd === 'fixed' ? '' : 'selected'}>${this._t('sp.agents.cwd.workspace')}</option>
-                                    <option value="fixed" ${!isHttp && transport.cwd === 'fixed' ? 'selected' : ''}>${this._t('sp.agents.cwd.fixed')}</option>
-                                </select>
+                                ${renderDropdownSelect({
+                                    id: 'acp-agent-cwd',
+                                    label: this._t('sp.agents.field.cwd'),
+                                    value: !isHttp && transport.cwd === 'fixed' ? 'fixed' : 'workspace',
+                                    options: [
+                                        { value: 'workspace', label: this._t('sp.agents.cwd.workspace') },
+                                        { value: 'fixed', label: this._t('sp.agents.cwd.fixed') }
+                                    ]
+                                })}
                             </div>
                         </div>
                         <div id="acp-agent-fixed-cwd-field" class="od-sp-fg" ${!isHttp && transport.cwd === 'fixed' ? '' : 'hidden'}>
@@ -1647,20 +1637,30 @@ class SettingPanel extends HTMLElement {
                         </div>
                         <div class="od-sp-fg">
                             <label class="od-sp-fl">${this._t('sp.agents.field.cookies')}</label>
-                            <select id="acp-agent-cookies" class="od-sp-fi">
-                                <option value="include" ${isHttp && transport.cookies === 'omit' ? '' : 'selected'}>${this._t('sp.agents.cookies.include')}</option>
-                                <option value="omit" ${isHttp && transport.cookies === 'omit' ? 'selected' : ''}>${this._t('sp.agents.cookies.omit')}</option>
-                            </select>
+                            ${renderDropdownSelect({
+                                id: 'acp-agent-cookies',
+                                label: this._t('sp.agents.field.cookies'),
+                                value: isHttp && transport.cookies === 'omit' ? 'omit' : 'include',
+                                options: [
+                                    { value: 'include', label: this._t('sp.agents.cookies.include') },
+                                    { value: 'omit', label: this._t('sp.agents.cookies.omit') }
+                                ]
+                            })}
                         </div>
                     </div>
 
                     <div class="od-sp-fs">${this._t('sp.agents.section.execution')}</div>
                     <div class="od-sp-fg">
                         <label class="od-sp-fl">${this._t('sp.agents.field.executionLocation')}</label>
-                        <select id="acp-agent-execution-location" class="od-sp-fi">
-                            <option value="agent" ${executionLocation === 'agent' ? 'selected' : ''}>${this._t('sp.agents.execution.agent')}</option>
-                            <option value="client" ${executionLocation === 'client' ? 'selected' : ''}>${this._t('sp.agents.execution.client')}</option>
-                        </select>
+                        ${renderDropdownSelect({
+                            id: 'acp-agent-execution-location',
+                            label: this._t('sp.agents.field.executionLocation'),
+                            value: executionLocation,
+                            options: [
+                                { value: 'agent', label: this._t('sp.agents.execution.agent') },
+                                { value: 'client', label: this._t('sp.agents.execution.client') }
+                            ]
+                        })}
                         <div class="od-sp-hint">${this._t('sp.agents.field.executionLocation.hint')}</div>
                         <div id="acp-agent-client-runtime-warning" class="od-sp-agent-preset-notice" ${executionLocation === 'client' ? '' : 'hidden'}>
                             <i class="fas fa-triangle-exclamation"></i>
@@ -1676,17 +1676,27 @@ class SettingPanel extends HTMLElement {
                         <div class="od-sp-two-col">
                             <div class="od-sp-fg">
                                 <label class="od-sp-fl">${this._t('sp.agents.field.agentWorkspaceStrategy')}</label>
-                                <select id="acp-agent-agent-workspace-strategy" class="od-sp-fi">
-                                    <option value="fixed" ${agentWorkspace.strategy === 'mapped' ? '' : 'selected'}>${this._t('sp.agents.workspace.fixedRemote')}</option>
-                                    <option value="mapped" ${agentWorkspace.strategy === 'mapped' ? 'selected' : ''}>${this._t('sp.agents.workspace.mapped')}</option>
-                                </select>
+                                ${renderDropdownSelect({
+                                    id: 'acp-agent-agent-workspace-strategy',
+                                    label: this._t('sp.agents.field.agentWorkspaceStrategy'),
+                                    value: agentWorkspace.strategy === 'mapped' ? 'mapped' : 'fixed',
+                                    options: [
+                                        { value: 'fixed', label: this._t('sp.agents.workspace.fixedRemote') },
+                                        { value: 'mapped', label: this._t('sp.agents.workspace.mapped') }
+                                    ]
+                                })}
                             </div>
                             <div class="od-sp-fg">
                                 <label class="od-sp-fl">${this._t('sp.agents.field.remotePlatform')}</label>
-                                <select id="acp-agent-remote-platform" class="od-sp-fi">
-                                    <option value="posix" ${agentWorkspace.platform === 'windows' ? '' : 'selected'}>POSIX</option>
-                                    <option value="windows" ${agentWorkspace.platform === 'windows' ? 'selected' : ''}>Windows</option>
-                                </select>
+                                ${renderDropdownSelect({
+                                    id: 'acp-agent-remote-platform',
+                                    label: this._t('sp.agents.field.remotePlatform'),
+                                    value: agentWorkspace.platform === 'windows' ? 'windows' : 'posix',
+                                    options: [
+                                        { value: 'posix', label: 'POSIX' },
+                                        { value: 'windows', label: 'Windows' }
+                                    ]
+                                })}
                             </div>
                         </div>
                         <div id="acp-agent-remote-cwd-field" class="od-sp-fg" ${agentWorkspace.strategy === 'mapped' ? 'hidden' : ''}>
@@ -1711,10 +1721,15 @@ class SettingPanel extends HTMLElement {
                         <div class="od-sp-two-col">
                             <div class="od-sp-fg">
                                 <label class="od-sp-fl">${this._t('sp.agents.field.clientWorkspaceStrategy')}</label>
-                                <select id="acp-agent-client-workspace-strategy" class="od-sp-fi">
-                                    <option value="task" ${clientWorkspace.strategy === 'fixed' ? '' : 'selected'}>${this._t('sp.agents.workspace.taskLocal')}</option>
-                                    <option value="fixed" ${clientWorkspace.strategy === 'fixed' ? 'selected' : ''}>${this._t('sp.agents.workspace.fixedLocal')}</option>
-                                </select>
+                                ${renderDropdownSelect({
+                                    id: 'acp-agent-client-workspace-strategy',
+                                    label: this._t('sp.agents.field.clientWorkspaceStrategy'),
+                                    value: clientWorkspace.strategy === 'fixed' ? 'fixed' : 'task',
+                                    options: [
+                                        { value: 'task', label: this._t('sp.agents.workspace.taskLocal') },
+                                        { value: 'fixed', label: this._t('sp.agents.workspace.fixedLocal') }
+                                    ]
+                                })}
                             </div>
                         </div>
                         <div id="acp-agent-client-fixed-cwd-field" class="od-sp-fg" ${clientWorkspace.strategy === 'fixed' ? '' : 'hidden'}>
@@ -1733,10 +1748,19 @@ class SettingPanel extends HTMLElement {
                                 </div>
                                 <div class="od-sp-fg">
                                     <label class="od-sp-fl">${this._t('sp.agents.field.remotePlatform')}</label>
-                                    <select id="acp-agent-client-agent-platform" class="od-sp-fi">
-                                        <option value="posix" ${execution.location === 'client' && execution.agentSessionCwd?.platform === 'windows' ? '' : 'selected'}>POSIX</option>
-                                        <option value="windows" ${execution.location === 'client' && execution.agentSessionCwd?.platform === 'windows' ? 'selected' : ''}>Windows</option>
-                                    </select>
+                                    ${renderDropdownSelect({
+                                        id: 'acp-agent-client-agent-platform',
+                                        label: this._t('sp.agents.field.remotePlatform'),
+                                        value:
+                                            execution.location === 'client' &&
+                                            execution.agentSessionCwd?.platform === 'windows'
+                                                ? 'windows'
+                                                : 'posix',
+                                        options: [
+                                            { value: 'posix', label: 'POSIX' },
+                                            { value: 'windows', label: 'Windows' }
+                                        ]
+                                    })}
                                 </div>
                             </div>
                             <div class="od-sp-hint">${this._t('sp.agents.field.v2AgentSessionCwd.hint')}</div>
@@ -1748,10 +1772,17 @@ class SettingPanel extends HTMLElement {
                     <div class="od-sp-two-col">
                         <div class="od-sp-fg">
                             <label class="od-sp-fl">${this._t('sp.agents.field.authMethod')}</label>
-                            <select id="acp-agent-auth-method" class="od-sp-fi">
-                                <option value="">${this._t('sp.agents.auth.none')}</option>
-                                ${savedAuthMethodId ? `<option value="${escapeHtml(savedAuthMethodId)}" selected>${escapeHtml(savedAuthMethodId)}</option>` : ''}
-                            </select>
+                            ${renderDropdownSelect({
+                                id: 'acp-agent-auth-method',
+                                label: this._t('sp.agents.field.authMethod'),
+                                value: savedAuthMethodId || '',
+                                options: [
+                                    { value: '', label: this._t('sp.agents.auth.none') },
+                                    ...(savedAuthMethodId
+                                        ? [{ value: savedAuthMethodId, label: savedAuthMethodId }]
+                                        : [])
+                                ]
+                            })}
                             <div class="od-sp-hint">${this._t('sp.agents.field.authMethod.hint')}</div>
                         </div>
                         <div class="od-sp-fg">
@@ -1760,11 +1791,16 @@ class SettingPanel extends HTMLElement {
                         </div>
                         <div class="od-sp-fg">
                             <label class="od-sp-fl">${this._t('sp.agents.field.mcpPolicy')}</label>
-                            <select id="acp-agent-mcp-policy" class="od-sp-fi">
-                                <option value="none" ${mcpPolicy === 'none' ? 'selected' : ''}>${this._t('sp.agents.mcpPolicy.none')}</option>
-                                <option value="enabled" ${mcpPolicy === 'enabled' ? 'selected' : ''}>${this._t('sp.agents.mcpPolicy.enabled')}</option>
-                                <option value="custom" ${mcpPolicy === 'custom' ? 'selected' : ''}>${this._t('sp.agents.mcpPolicy.custom')}</option>
-                            </select>
+                            ${renderDropdownSelect({
+                                id: 'acp-agent-mcp-policy',
+                                label: this._t('sp.agents.field.mcpPolicy'),
+                                value: mcpPolicy,
+                                options: [
+                                    { value: 'none', label: this._t('sp.agents.mcpPolicy.none') },
+                                    { value: 'enabled', label: this._t('sp.agents.mcpPolicy.enabled') },
+                                    { value: 'custom', label: this._t('sp.agents.mcpPolicy.custom') }
+                                ]
+                            })}
                             <div class="od-sp-hint">${this._t('sp.agents.field.mcpPolicy.hint')}</div>
                             <div class="od-sp-hint">${this._t('sp.agents.field.mcpPolicy.securityHint')}</div>
                         </div>
@@ -1834,29 +1870,29 @@ class SettingPanel extends HTMLElement {
         `);
 
         const updateV2SessionCwdFields = () => {
-            const v2 = this.querySelector('#acp-agent-protocol-version')?.value === '2';
-            const http = this.querySelector('#acp-agent-transport')?.value === 'streamableHttp';
+            const v2 = this.querySelector('#acp-agent-protocol-version')?.getAttribute('value') === '2';
+            const http = this.querySelector('#acp-agent-transport')?.getAttribute('value') === 'streamableHttp';
             this.querySelector('#acp-agent-v2-session-cwd-fields').hidden = !v2 || !http;
             this.querySelector('#acp-agent-v2-client-mcp-status').hidden = !v2;
         };
         const updateExecutionFields = () => {
-            const agent = this.querySelector('#acp-agent-execution-location')?.value === 'agent';
+            const agent = this.querySelector('#acp-agent-execution-location')?.getAttribute('value') === 'agent';
             this.querySelector('#acp-agent-agent-execution-fields').hidden = !agent;
             this.querySelector('#acp-agent-client-execution-fields').hidden = agent;
             const clientRuntimeWarning = this.querySelector('#acp-agent-client-runtime-warning');
             if (clientRuntimeWarning) clientRuntimeWarning.hidden = agent;
         };
         const updateAgentWorkspaceFields = () => {
-            const mapped = this.querySelector('#acp-agent-agent-workspace-strategy')?.value === 'mapped';
+            const mapped = this.querySelector('#acp-agent-agent-workspace-strategy')?.getAttribute('value') === 'mapped';
             this.querySelector('#acp-agent-remote-cwd-field').hidden = mapped;
             this.querySelector('#acp-agent-mapping-fields').hidden = !mapped;
         };
         const updateClientWorkspaceFields = () => {
             this.querySelector('#acp-agent-client-fixed-cwd-field').hidden =
-                this.querySelector('#acp-agent-client-workspace-strategy')?.value !== 'fixed';
+                this.querySelector('#acp-agent-client-workspace-strategy')?.getAttribute('value') !== 'fixed';
         };
         const updateTransportFields = () => {
-            const http = this.querySelector('#acp-agent-transport')?.value === 'streamableHttp';
+            const http = this.querySelector('#acp-agent-transport')?.getAttribute('value') === 'streamableHttp';
             this.querySelector('#acp-agent-stdio-fields').hidden = http;
             this.querySelector('#acp-agent-http-fields').hidden = !http;
             updateV2SessionCwdFields();
@@ -1866,11 +1902,11 @@ class SettingPanel extends HTMLElement {
         };
         const updateCwdField = () => {
             this.querySelector('#acp-agent-fixed-cwd-field').hidden =
-                this.querySelector('#acp-agent-cwd')?.value !== 'fixed';
+                this.querySelector('#acp-agent-cwd')?.getAttribute('value') !== 'fixed';
         };
         const updateMcpPolicyFields = () => {
             this.querySelector('#acp-agent-custom-mcp-fields').hidden =
-                this.querySelector('#acp-agent-mcp-policy')?.value !== 'custom';
+                this.querySelector('#acp-agent-mcp-policy')?.getAttribute('value') !== 'custom';
         };
         this.querySelector('#acp-agent-transport')?.addEventListener('change', updateTransportFields);
         this.querySelector('#acp-agent-protocol-version')?.addEventListener('change', updateProtocolFields);
@@ -1947,28 +1983,21 @@ class SettingPanel extends HTMLElement {
         }
 
         const configured = this._getAcpConfigOptionValues();
-        const renderSelectOption = (option, selectedValue) => {
-            const selected = option.value === selectedValue ? ' selected' : '';
-            const title = option.description ? ` title="${escapeHtml(option.description)}"` : '';
-            return `<option value="${escapeHtml(option.value)}"${selected}${title}>${escapeHtml(option.name)}</option>`;
-        };
-        const renderSelectOptions = (options, selectedValue) => {
-            if (!Array.isArray(options)) return '';
-            return options
-                .map((option) => {
-                    if (option && Array.isArray(option.options)) {
-                        const groupOptions = option.options
-                            .map((entry) => renderSelectOption(entry, selectedValue))
-                            .join('');
-                        return `<optgroup label="${escapeHtml(option.name || option.group || '')}">${groupOptions}</optgroup>`;
-                    }
-                    return option && typeof option.value === 'string' ? renderSelectOption(option, selectedValue) : '';
-                })
-                .join('');
-        };
+        const describeOption = (option, group) => ({
+            value: option.value,
+            label: option.name,
+            title: option.description,
+            group
+        });
+        const describeOptions = (options) => (Array.isArray(options) ? options : []).flatMap((option) => {
+            if (Array.isArray(option?.options)) {
+                return option.options.map((entry) => describeOption(entry, option.name || option.group));
+            }
+            return typeof option?.value === 'string' ? [describeOption(option)] : [];
+        });
 
         const rendered = configOptions
-            .map((option) => {
+            .map((option, index) => {
                 if (!option || typeof option.id !== 'string' || typeof option.name !== 'string') return '';
                 const configuredValue = configured[option.id];
                 const optionId = escapeHtml(option.id);
@@ -1982,28 +2011,35 @@ class SettingPanel extends HTMLElement {
                 }
                 if (option.type !== 'select') return '';
                 const selectedValue = typeof configuredValue === 'string' ? configuredValue : option.currentValue;
-                const optionValues = Array.isArray(option.options)
-                    ? option.options.flatMap((entry) =>
-                          entry && Array.isArray(entry.options) ? entry.options : [entry]
-                      )
-                    : [];
-                const hasSelectedValue = optionValues.some((entry) => entry && entry.value === selectedValue);
-                const savedUnavailable =
-                    typeof configuredValue === 'string' && configuredValue.length > 0 && !hasSelectedValue;
-                const unavailableOption = savedUnavailable
-                    ? `<option value="${escapeHtml(configuredValue)}" selected>${escapeHtml(this._t('sp.agents.config.savedUnavailable'))}: ${escapeHtml(configuredValue)}</option>`
-                    : '';
-                return `<div class="od-sp-fg"><label class="od-sp-fl">${escapeHtml(option.name)}</label><select class="od-sp-fi" data-acp-config-option-id="${optionId}" data-acp-config-option-type="select">${unavailableOption}${renderSelectOptions(option.options, selectedValue)}</select>${description}</div>`;
+                const options = describeOptions(option.options);
+                if (typeof configuredValue === 'string' && configuredValue && !options.some((entry) => entry.value === selectedValue)) {
+                    options.unshift({
+                        value: configuredValue,
+                        label: `${this._t('sp.agents.config.savedUnavailable')}: ${configuredValue}`
+                    });
+                }
+                return `<div class="od-sp-fg"><label class="od-sp-fl" for="acp-config-option-${index}">${escapeHtml(option.name)}</label>
+                    ${renderDropdownSelect({
+                        id: `acp-config-option-${index}`,
+                        label: option.name,
+                        value: options.some((entry) => entry.value === selectedValue)
+                            ? selectedValue
+                            : (options[0]?.value ?? ''),
+                        options,
+                        attributes: `data-acp-config-option-id="${optionId}" data-acp-config-option-type="select"`
+                    })}
+                    ${description}</div>`;
             })
             .filter(Boolean)
             .join('');
 
         controls.innerHTML = rendered || `<div class="od-sp-hint">${this._t('sp.agents.config.none')}</div>`;
+        bindDropdownSelects(controls);
         controls.querySelectorAll('[data-acp-config-option-id]').forEach((control) => {
             control.addEventListener('change', () => {
                 const configId = control.dataset.acpConfigOptionId;
                 if (!configId) return;
-                const value = control.dataset.acpConfigOptionType === 'boolean' ? control.checked : control.value;
+                const value = control.dataset.acpConfigOptionType === 'boolean' ? control.checked : control.getAttribute('value');
                 this._setAcpConfigOptionValue(configId, value);
             });
         });
@@ -2012,23 +2048,20 @@ class SettingPanel extends HTMLElement {
     _renderAcpAuthMethods(authMethods) {
         const select = this.querySelector('#acp-agent-auth-method');
         if (!select || !Array.isArray(authMethods)) return;
-        const selected = select.value;
-        const options = authMethods
-            .map((method) => {
-                const id = method?.id || method?.methodId;
-                if (!id) return '';
-                const type = method.type || 'agent';
-                const supported = type === 'agent';
-                const label = `${method.name || id}${supported ? '' : ` (${this._t('sp.agents.auth.external', { type })})`}`;
-                return `<option value="${escapeHtml(id)}" ${id === selected ? 'selected' : ''} ${supported ? '' : 'disabled'}>${escapeHtml(label)}</option>`;
-            })
-            .filter(Boolean)
-            .join('');
-        const selectedMissing =
-            selected && !authMethods.some((method) => (method?.id || method?.methodId) === selected)
-                ? `<option value="${escapeHtml(selected)}" selected>${escapeHtml(selected)}</option>`
-                : '';
-        select.innerHTML = `<option value="">${this._t('sp.agents.auth.none')}</option>${selectedMissing}${options}`;
+        const selected = select.getAttribute('value') || '';
+        const options = [{ value: '', label: this._t('sp.agents.auth.none') }];
+        for (const method of authMethods) {
+            const value = method?.id || method?.methodId;
+            if (!value) continue;
+            const type = method.type || 'agent';
+            const disabled = type !== 'agent';
+            const label = `${method.name || value}${disabled ? ` (${this._t('sp.agents.auth.external', { type })})` : ''}`;
+            options.push({ value, label, disabled });
+        }
+        if (selected && !options.some((option) => option.value === selected)) {
+            options.splice(1, 0, { value: selected, label: selected });
+        }
+        updateDropdownSelect(select, selected, options);
     }
 
     async _testAcpAgent(profileId) {
@@ -2211,9 +2244,15 @@ class SettingPanel extends HTMLElement {
         const isOpenHarmony = window.systemInfo?.isOpenHarmony === true;
         return `
             <label class="sp-form-label" for="task-shell-path">${this._t('sp.task.terminal.shell')}</label>
-            <select id="task-shell-path" class="sp-form-input" ${selected ? '' : 'disabled'}>
-                ${paths.length ? paths.map((shell) => `<option value="${escapeHtml(shell.path)}" ${shell.path === selected?.path ? 'selected' : ''}>${escapeHtml(`${displayKind(shell.kind)} — ${shell.path}`)}</option>`).join('') : `<option value="">${this._t('sp.task.terminal.noShells')}</option>`}
-            </select>
+            ${renderDropdownSelect({
+                id: 'task-shell-path',
+                label: this._t('sp.task.terminal.shell'),
+                value: selected?.path ?? '',
+                options: paths.length
+                    ? paths.map((shell) => ({ value: shell.path, label: `${displayKind(shell.kind)} — ${shell.path}` }))
+                    : [{ value: '', label: this._t('sp.task.terminal.noShells') }],
+                disabled: !selected
+            })}
             <div class="sp-toggle-desc">${this._t('sp.task.terminal.shell.desc')}</div>
             ${
                 supportsSandbox
@@ -2255,6 +2294,7 @@ class SettingPanel extends HTMLElement {
     }
 
     _bindShellSettingsEvents() {
+        bindDropdownSelects(this);
         const save = (selection, extras = {}) => {
             const shell = selectSupportedShell(this.supportedShells, selection);
             if (!shell) return;
@@ -2268,27 +2308,28 @@ class SettingPanel extends HTMLElement {
         };
         const rerender = () => {
             this.querySelector('#task-shell-settings').innerHTML = this._renderShellSettings();
+            bindDropdownSelects(this.querySelector('#task-shell-settings'));
             this._bindShellSettingsEvents();
         };
         this.querySelector('#task-shell-path')?.addEventListener('change', (event) => {
-            save({ shell_path: event.target.value, shell_sandboxed: false });
+            save({ shell_path: event.target.getAttribute('value'), shell_sandboxed: false });
             rerender();
             this.querySelector('#task-shell-path')?.focus();
         });
         this.querySelector('#task-shell-sandboxed')?.addEventListener('change', (event) => {
-            save({ shell_path: this.querySelector('#task-shell-path').value, shell_sandboxed: event.target.checked });
+            save({ shell_path: this.querySelector('#task-shell-path').getAttribute('value'), shell_sandboxed: event.target.checked });
             rerender();
             this.querySelector('#task-shell-sandboxed')?.focus();
         });
         this.querySelector('#task-shell-del-to-trash')?.addEventListener('change', (event) => {
             save(
-                { shell_path: this.querySelector('#task-shell-path').value, shell_sandboxed: true },
+                { shell_path: this.querySelector('#task-shell-path').getAttribute('value'), shell_sandboxed: true },
                 { shell_sandbox_del_to_trash: event.target.checked }
             );
         });
-        // “打开回收站”：弹出 OpenDesk 文件回收站模态弹窗（系统级回收站界面）
+        // “打开回收站”：打开文件回收站应用（全局视角，不定位具体任务）
         this.querySelector('#task-shell-open-trash')?.addEventListener('click', () => {
-            document.getElementById('trash-floating-window')?.open();
+            window.globalControlAPI?.openApplication('filetrash');
         });
     }
 
@@ -2377,7 +2418,7 @@ class SettingPanel extends HTMLElement {
                     ch.needsKey
                         ? `
                 <div style="margin-top:auto;padding-top:12px;display:flex;align-items:center;gap:8px">
-                    <input type="password" class="search-api-key-input sp-form-input" style="flex:1;padding:6px 10px;font-size:13px" value="${escapeHtml(apiKey)}" placeholder="API Key" data-channel="${ch.id}">
+                    <input type="password" class="search-api-key-input sp-form-input" style="flex:1" value="${escapeHtml(apiKey)}" placeholder="API Key" data-channel="${ch.id}">
                     <button class="search-set-key-btn sp-btn sp-btn-sm sp-btn-primary" data-channel="${ch.id}">${searchT('sp.search.save')}</button>
                 </div>
                 `
@@ -2388,10 +2429,19 @@ class SettingPanel extends HTMLElement {
                         ? `
                 <div style="margin-top:auto;padding-top:12px;display:flex;align-items:center;gap:8px">
                     <label style="font-size:13px;color:var(--sp-color-text-secondary);flex-shrink:0">${searchT('sp.search.region')}</label>
-                    <select class="bing-lang-select sp-form-input" style="flex:1;padding:6px 10px;font-size:13px">
-                        <option value="zh" ${bingLang === 'zh' ? 'selected' : ''}>${searchT('sp.search.region.cn')}</option>
-                        <option value="en" ${bingLang === 'en' ? 'selected' : ''}>${searchT('sp.search.region.global')}</option>
-                    </select>
+                    ${renderDropdownSelect({
+                        id: 'bing-lang-select',
+                        label: searchT('sp.search.region'),
+                        value: bingLang,
+                        options: [
+                            { value: 'zh', label: searchT('sp.search.region.cn') },
+                            { value: 'en', label: searchT('sp.search.region.global') }
+                        ],
+                        attributes: 'data-bing-lang',
+                        matchTriggerWidth: false,
+                        panelAlign: 'end',
+                        style: 'flex: 1'
+                    })}
                 </div>
                 `
                         : ''
@@ -2532,20 +2582,19 @@ class SettingPanel extends HTMLElement {
             <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:16px">
                 <div class="sp-form-group" style="margin-bottom:0">
                     <label class="sp-form-label">${this._t('sp.gateway.host')}</label>
-                    <select id="gateway-host-select" class="sp-form-input">
-                        ${hostOptions
-                            .map(
-                                (option) =>
-                                    `<option value="${escapeHtml(option.value)}" ${option.value === config.host ? 'selected' : ''}>${escapeHtml(option.label)}</option>`
-                            )
-                            .join('')}
-                    </select>
+                    ${renderDropdownSelect({
+                        id: 'gateway-host-select',
+                        label: this._t('sp.gateway.host'),
+                        value: config.host,
+                        options: hostOptions,
+                        triggerBackground: 'var(--sp-field-background)'
+                    })}
                 </div>
                 <div class="sp-form-group" style="margin-bottom:0">
                     <label class="sp-form-label">${this._t('sp.gateway.port')}</label>
                     <input id="gateway-port-input" type="number" min="1" max="65535" step="1" value="${config.port}" ${config.enabled ? '' : 'disabled'} class="sp-form-input" style="${config.enabled ? '' : 'opacity:0.5'}">
                 </div>
-                <div class="sp-form-group" style="margin-bottom:0;display:flex;align-items:flex-end">
+                <div class="sp-form-group sp-gateway-auto-approve">
                     <label style="display:flex;align-items:center;gap:8px;font-size:14px;color:var(--sp-color-text);${config.enabled ? '' : 'opacity:0.5'}">
                         <input id="gateway-auto-approve-input" type="checkbox" ${config.autoApproveLocal ? 'checked' : ''} ${config.enabled ? '' : 'disabled'} style="width:16px;height:16px;accent-color:var(--sp-color-primary)">
                         ${this._t('sp.gateway.autoApprove')}
@@ -2566,12 +2615,13 @@ class SettingPanel extends HTMLElement {
                 ? window.localeAPI.getLocalePacks().availableLocales
                 : Object.keys(builtinLocaleLabels)
         );
-        const localeOptionsHtml = availableLocales
-            .map((tag) => {
-                const label = builtinLocaleLabels[tag] ?? formatLocaleDisplayName(tag);
-                return `<option value="${escapeHtml(tag)}"${currentLocale === tag ? ' selected' : ''}>${escapeHtml(label)}</option>`;
-            })
-            .join('');
+        const localeOptions = [
+            { value: 'auto', label: this._t('sp.general.language.system') },
+            ...availableLocales.map((tag) => ({
+                value: tag,
+                label: builtinLocaleLabels[tag] ?? formatLocaleDisplayName(tag)
+            }))
+        ];
         const systemStartupSettings = this.launchAtLoginState?.mode === 'system-settings';
         const fontPreset = this.currentData?.gui_config?.font_preset || 'default';
         const themePreference = this.currentData?.gui_config?.theme_preference || 'system';
@@ -2622,6 +2672,19 @@ class SettingPanel extends HTMLElement {
         };
 
         // “开发与调试”必须保持为通用设置的最后一个分区；以后新增的通用设置项应放在它前面。
+        const generalSelect = (id, field, value, choices) => {
+            const key = `sp.general.${field}`;
+            const label = escapeHtml(this._t(key));
+            const labelId = `${id}-label`;
+            const options = choices.map((choice) =>
+                typeof choice === 'string' ? { value: choice, label: this._t(`${key}.${choice}`) } : choice
+            );
+            return `<div class="sp-form-group" style="margin-bottom:0">
+                <label class="sp-form-label" id="${labelId}" for="${id}">${label}</label>
+                ${renderDropdownSelect({ id, labelId, value, options })}
+            </div>`;
+        };
+
         return `
         <section class="sp-section">
             <h2 class="sp-section-title">${this._t('sp.general.startup')}</h2>
@@ -2644,42 +2707,13 @@ class SettingPanel extends HTMLElement {
             <h2 class="sp-section-title">${this._t('sp.general.display')}</h2>
             <div class="sp-section-card">
             <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:16px">
-                <div class="sp-form-group" style="margin-bottom:0">
-                    <label class="sp-form-label">${this._t('sp.general.language')}</label>
-                    <select id="locale-select" class="sp-form-input">
-                        <option value="auto"${currentLocale === 'auto' ? ' selected' : ''}>${this._t('sp.general.language.system')}</option>
-                        ${localeOptionsHtml}
-                    </select>
-                </div>
-                <div class="sp-form-group" style="margin-bottom:0">
-                    <label class="sp-form-label">${this._t('sp.general.font')}</label>
-                    <select id="font-preset-select" class="sp-form-input">
-                        <option value="default"${fontPreset === 'default' ? ' selected' : ''}>${this._t('sp.general.font.default')}</option>
-                        <option value="lxgwwenkai"${fontPreset === 'lxgwwenkai' ? ' selected' : ''}>${this._t('sp.general.font.lxgw')}</option>
-                    </select>
-                </div>
-                <div class="sp-form-group" style="margin-bottom:0">
-                    <label class="sp-form-label">${this._t('sp.general.theme')}</label>
-                    <select id="theme-preference-select" class="sp-form-input">
-                        <option value="system"${themePreference === 'system' ? ' selected' : ''}>${this._t('sp.general.theme.system')}</option>
-                        <option value="light"${themePreference === 'light' ? ' selected' : ''}>${this._t('sp.general.theme.light')}</option>
-                        <option value="dark"${themePreference === 'dark' ? ' selected' : ''}>${this._t('sp.general.theme.dark')}</option>
-                    </select>
-                </div>
-                <div class="sp-form-group" style="margin-bottom:0">
-                    <label class="sp-form-label">${this._t('sp.general.reasoningDisplay')}</label>
-                    <select id="gui-reason-display-select" class="sp-form-input">
-                        <option value="inline"${guiReasonDisplay === 'inline' ? ' selected' : ''}>${this._t('sp.general.reasoningDisplay.inline')}</option>
-                        <option value="bubble"${guiReasonDisplay === 'bubble' ? ' selected' : ''}>${this._t('sp.general.reasoningDisplay.bubble')}</option>
-                    </select>
-                </div>
-                <div class="sp-form-group" style="margin-bottom:0">
-                    <label class="sp-form-label">${this._t('sp.general.outputMode')}</label>
-                    <select id="gui-output-mode-select" class="sp-form-input">
-                        <option value="minimal"${guiOutputMode === 'minimal' ? ' selected' : ''}>${this._t('sp.general.outputMode.minimal')}</option>
-                        <option value="verbose"${guiOutputMode === 'verbose' ? ' selected' : ''}>${this._t('sp.general.outputMode.verbose')}</option>
-                    </select>
-                </div>
+                ${generalSelect('locale-select', 'language', availableLocales.includes(currentLocale) ? currentLocale : 'auto', localeOptions)}
+                ${generalSelect('font-preset-select', 'font', fontPreset, [
+                    'default', { value: 'lxgwwenkai', label: this._t('sp.general.font.lxgw') }
+                ])}
+                ${generalSelect('theme-preference-select', 'theme', themePreference, ['system', 'light', 'dark'])}
+                ${generalSelect('gui-reason-display-select', 'reasoningDisplay', guiReasonDisplay, ['inline', 'bubble'])}
+                ${generalSelect('gui-output-mode-select', 'outputMode', guiOutputMode, ['minimal', 'verbose'])}
             </div>
             <hr class="sp-section-divider">
             <div class="sp-form-group" style="margin-bottom:0">
@@ -2706,50 +2740,17 @@ class SettingPanel extends HTMLElement {
             </div>
             <hr class="sp-section-divider">
             <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:16px">
-                <div class="sp-form-group" style="margin-bottom:0">
-                    <label class="sp-form-label">${this._t('sp.general.sendShortcut')}</label>
-                    <select id="send-shortcut-select" class="sp-form-input">
-                        <option value="enter"${!ctrlEnterSend ? ' selected' : ''}>${this._t('sp.general.sendShortcut.enter')}</option>
-                        <option value="ctrl-enter"${ctrlEnterSend ? ' selected' : ''}>${this._t('sp.general.sendShortcut.ctrlEnter')}</option>
-                    </select>
-                </div>
-                ${
-                    window.systemInfo?.isOpenHarmony || window.systemInfo?.isWindows
-                        ? `
-                <div class="sp-form-group" style="margin-bottom:0">
-                    <label class="sp-form-label">${this._t('sp.general.quickCapture')}</label>
-                    <select id="quick-capture-select" class="sp-form-input">
-                        <option value="off"${!quickCaptureEnabled ? ' selected' : ''}>${this._t('sp.general.quickCapture.off')}</option>
-                        <option value="on"${quickCaptureEnabled ? ' selected' : ''}>${this._t('sp.general.quickCapture.on')}</option>
-                    </select>
-                </div>`
-                        : ''
-                }
-                <div class="sp-form-group" style="margin-bottom:0">
-                    <label class="sp-form-label">${this._t('sp.general.closeWindowBehavior')}</label>
-                    <select id="on-mainwindow-close-select" class="sp-form-input">
-                        <option value="ask"${!onMainWindowClose ? ' selected' : ''}>${this._t('sp.general.closeWindowBehavior.ask')}</option>
-                        <option value="quit"${onMainWindowClose === 'quit' ? ' selected' : ''}>${this._t('sp.general.closeWindowBehavior.quit')}</option>
-                        <option value="minimize"${onMainWindowClose === 'minimize' ? ' selected' : ''}>${this._t('sp.general.closeWindowBehavior.minimize')}</option>
-                    </select>
-                </div>
-                <div class="sp-form-group" style="margin-bottom:0">
-                    <label class="sp-form-label">${this._t('sp.general.floatingWindow')}</label>
-                    <select id="floating-window-mode-select" class="sp-form-input">
-                        <option value="pill"${floatingWindowMode === 'pill' ? ' selected' : ''}>${this._t('sp.general.floatingWindow.pill')}</option>
-                        <option value="card"${floatingWindowMode === 'card' ? ' selected' : ''}>${this._t('sp.general.floatingWindow.card')}</option>
-                        <option value="off"${floatingWindowMode === 'off' ? ' selected' : ''}>${this._t('sp.general.floatingWindow.off')}</option>
-                    </select>
-                </div>
-                <div class="sp-form-group" style="margin-bottom:0">
-                    <label class="sp-form-label">${this._t('sp.general.floatingWindowPosition')}</label>
-                    <select id="floating-window-position-select" class="sp-form-input">
-                        <option value="top-left"${floatingWindowPosition === 'top-left' ? ' selected' : ''}>${this._t('sp.general.floatingWindowPosition.topLeft')}</option>
-                        <option value="top-right"${floatingWindowPosition === 'top-right' ? ' selected' : ''}>${this._t('sp.general.floatingWindowPosition.topRight')}</option>
-                        <option value="bottom-left"${floatingWindowPosition === 'bottom-left' ? ' selected' : ''}>${this._t('sp.general.floatingWindowPosition.bottomLeft')}</option>
-                        <option value="bottom-right"${floatingWindowPosition === 'bottom-right' ? ' selected' : ''}>${this._t('sp.general.floatingWindowPosition.bottomRight')}</option>
-                    </select>
-                </div>
+                ${generalSelect('send-shortcut-select', 'sendShortcut', ctrlEnterSend ? 'ctrl-enter' : 'enter', [
+                    'enter', { value: 'ctrl-enter', label: this._t('sp.general.sendShortcut.ctrlEnter') }
+                ])}
+                ${window.systemInfo?.isOpenHarmony || window.systemInfo?.isWindows
+                    ? generalSelect('quick-capture-select', 'quickCapture', quickCaptureEnabled ? 'on' : 'off', ['off', 'on'])
+                    : ''}
+                ${generalSelect('on-mainwindow-close-select', 'closeWindowBehavior', onMainWindowClose || 'ask', ['ask', 'quit', 'minimize'])}
+                ${generalSelect('floating-window-mode-select', 'floatingWindow', floatingWindowMode, ['pill', 'card', 'off'])}
+                ${generalSelect('floating-window-position-select', 'floatingWindowPosition', floatingWindowPosition, [
+                    ['top-left', 'topLeft'], ['top-right', 'topRight'], ['bottom-left', 'bottomLeft'], ['bottom-right', 'bottomRight']
+                ].map(([value, label]) => ({ value, label: this._t(`sp.general.floatingWindowPosition.${label}`) })))}
             </div>
             </div>
         </section>
@@ -2769,11 +2770,16 @@ class SettingPanel extends HTMLElement {
             </div>
             <div style="display:grid;grid-template-columns:120px 1fr;align-items:center;gap:16px;padding:12px 0;border-bottom:1px solid var(--sp-color-border-light)">
                 <label style="font-size:13px;color:var(--sp-color-text-secondary)">${this._t('sp.network.proxy')}</label>
-                <select id="network-use-proxy-select" class="sp-form-input" style="margin:0">
-                    <option value="none"${useProxy === 'none' ? ' selected' : ''}>${this._t('sp.network.proxy.none')}</option>
-                    <option value="system"${useProxy === 'system' ? ' selected' : ''}>${this._t('sp.network.proxy.system')}</option>
-                    <option value="custom"${useProxy === 'custom' ? ' selected' : ''}>${this._t('sp.network.proxy.custom')}</option>
-                </select>
+                ${renderDropdownSelect({
+                    id: 'network-use-proxy-select',
+                    label: this._t('sp.network.proxy'),
+                    value: useProxy,
+                    options: [
+                        { value: 'none', label: this._t('sp.network.proxy.none') },
+                        { value: 'system', label: this._t('sp.network.proxy.system') },
+                        { value: 'custom', label: this._t('sp.network.proxy.custom') }
+                    ]
+                })}
             </div>
             <div id="network-custom-proxy-group" style="display:grid;grid-template-columns:120px 1fr;align-items:center;gap:16px;padding:12px 0;border-bottom:1px solid var(--sp-color-border-light);${useProxy === 'custom' ? '' : 'display:none;'}">
                 <label style="font-size:13px;color:var(--sp-color-text-secondary)">${this._t('sp.network.proxyAddr')}</label>
@@ -2831,11 +2837,20 @@ class SettingPanel extends HTMLElement {
             statusText = this._t('sp.update.status.downloading', { version: state.version, progress: percent });
             disabled = true;
         } else if (state.status === 'ready') {
-            statusText = this._t('sp.update.status.ready', { version: state.version });
-            actionText = this._t('sp.update.installing');
-            disabled = true;
+            // macOS：安装包下载校验完成后停在 ready，由用户触发本地安装（挂载 DMG 替换 .app）
+            if (this._isManualUpdateInstall()) {
+                statusText = this._t('sp.update.status.manualReady', { version: state.version });
+                actionText = this._t('sp.update.installNow');
+            } else {
+                statusText = this._t('sp.update.status.ready', { version: state.version });
+                actionText = this._t('sp.update.installing');
+                disabled = true;
+            }
         } else if (state.status === 'installing') {
-            statusText = this._t('sp.update.status.installing', { version: state.version });
+            statusText = this._t(
+                this._isManualUpdateInstall() ? 'sp.update.status.manualInstalling' : 'sp.update.status.installing',
+                { version: state.version }
+            );
             actionText = this._t('sp.update.installing');
             disabled = true;
         } else if (state.status === 'installed') {
@@ -2871,6 +2886,21 @@ class SettingPanel extends HTMLElement {
                         ${actionText}
                     </button>
                 </div>
+                <div class="sp-toggle-row">
+                    <button id="view-current-release-notes" class="sp-btn sp-btn-secondary">
+                        <i class="fas fa-file-lines"></i>
+                        ${this._t('sp.update.viewCurrentNotes')}
+                    </button>
+                    ${
+                        'version' in state
+                            ? `
+                    <button id="view-latest-release-notes" class="sp-btn sp-btn-secondary">
+                        <i class="fas fa-arrow-up"></i>
+                        ${this._t('sp.update.viewLatestNotes')}
+                    </button>`
+                            : ''
+                    }
+                </div>
             </div>
         </section>`;
     }
@@ -2887,6 +2917,11 @@ class SettingPanel extends HTMLElement {
             this.querySelector('#tab-general')?.insertAdjacentHTML('afterbegin', html);
         }
         this._bindUpdateEvent();
+    }
+
+    _isManualUpdateInstall() {
+        // renderer 拿不到 process.platform，用 UA 判定 macOS（Electron UA 恒含 Macintosh）
+        return typeof navigator !== 'undefined' && !!navigator.userAgent?.includes('Macintosh');
     }
 
     _bindUpdateEvent() {
@@ -2909,11 +2944,45 @@ class SettingPanel extends HTMLElement {
                 if (confirmed) await window.updateAPI.restart();
                 return;
             }
+            if (this.updateState?.status === 'ready' && this._isManualUpdateInstall()) {
+                // macOS 手动安装：挂载已下载的 DMG 替换 .app，进度与结果经 onStateChanged 刷新
+                await window.updateAPI.applyManual();
+                return;
+            }
             this.updateState = { status: 'checking' };
             this.refreshUpdateSection();
             this.updateState = await window.updateAPI.check();
             this.refreshUpdateSection();
         });
+        // 设置页"查看版本说明"：仅展示更新内容，不调用 dismissReleaseNotes 落账
+        this.querySelector('#view-current-release-notes')?.addEventListener('click', () => {
+            if (this.appVersion) this._showReleaseNotesModal(this.appVersion);
+        });
+        this.querySelector('#view-latest-release-notes')?.addEventListener('click', () => {
+            const state = this.updateState;
+            if (state && 'version' in state) this._showReleaseNotesModal(state.version);
+        });
+    }
+
+    _showReleaseNotesModal(version) {
+        void (async () => {
+            let notes;
+            try {
+                ({ notes } = (await window.updateAPI.getReleaseNotes(version)) ?? {});
+            } catch {
+                notes = undefined; // 断网 / 社区无条目统一走 noNotes 占位文案
+            }
+            await showWhatsNewModal({
+                title: this._t('update.whatsNew.title', { version }),
+                notes: notes ?? '',
+                noNotesText: this._t('update.whatsNew.noNotes'),
+                communityText: this._t('update.whatsNew.community'),
+                communityLinkText: this._t('update.whatsNew.communityLink'),
+                communityUrl: 'https://opendesk.matrix.openharmony.cn',
+                confirmText: this._t('update.whatsNew.confirm'),
+                mountTarget: this
+            });
+        })();
     }
 
     renderConfigManagementSection() {
@@ -3241,13 +3310,13 @@ class SettingPanel extends HTMLElement {
             busy = true;
             try {
                 const kit = await new NativeBridgeProxy().getQuickCaptureKit();
-                const state = await kit.setEnabled(select.value === 'on');
+                const state = await kit.setEnabled(select.getAttribute('value') === 'on');
                 if (!this.currentData.gui_config) this.currentData.gui_config = {};
                 this.currentData.gui_config.quick_capture_enabled = state.enabled;
-                select.value = state.enabled ? 'on' : 'off';
+                updateDropdownSelect(select, state.enabled ? 'on' : 'off');
                 this.saveImmediately();
             } catch {
-                select.value = this.currentData?.gui_config?.quick_capture_enabled !== false ? 'on' : 'off';
+                updateDropdownSelect(select, this.currentData?.gui_config?.quick_capture_enabled !== false ? 'on' : 'off');
             } finally {
                 busy = false;
             }
@@ -3366,6 +3435,9 @@ class SettingPanel extends HTMLElement {
     }
 
     renderTelemetrySection() {
+        // 遥测特性被插件禁用（ctx.features.disableFeature('telemetry')）后不再提供设置入口：
+        // 用户无法再主动增删/修改端点，但配置本身留在设置文件里，插件停用后原样恢复
+        if (isFeatureDisabled('telemetry')) return '';
         const endpoints = this.getTelemetryEndpointEntries();
 
         return `
@@ -3494,10 +3566,15 @@ class SettingPanel extends HTMLElement {
                     </div>
                     <div class="od-sp-fg">
                         <label class="od-sp-fl">${this._t('config.telemetry.protocol')}</label>
-                        <select id="telemetry-protocol-input" class="od-sp-fi">
-                            <option value="opentelemetry" ${protocol === 'opentelemetry' ? 'selected' : ''}>OpenTelemetry (OTLP)</option>
-                            <option value="langfuse" ${protocol === 'langfuse' ? 'selected' : ''}>Langfuse</option>
-                        </select>
+                        ${renderDropdownSelect({
+                            id: 'telemetry-protocol-input',
+                            label: this._t('config.telemetry.protocol'),
+                            value: protocol,
+                            options: [
+                                { value: 'opentelemetry', label: 'OpenTelemetry (OTLP)' },
+                                { value: 'langfuse', label: 'Langfuse' }
+                            ]
+                        })}
                     </div>
                     <div id="telemetry-opentelemetry-fields" class="od-sp-fg">
                         <label class="od-sp-fl">${this._t('config.telemetry.endpoint')}</label>
@@ -3522,10 +3599,21 @@ class SettingPanel extends HTMLElement {
                         </div>
                         <div class="od-sp-fg">
                             <label class="od-sp-fl">${this._t('config.telemetry.langfuse.field.export_mode')}</label>
-                            <select id="telemetry-langfuse-export-mode-input" class="od-sp-fi">
-                                <option value="batched" ${endpoint.export_mode !== 'immediate' ? 'selected' : ''}>${this._t('config.telemetry.langfuse.option.export_mode.batched')}</option>
-                                <option value="immediate" ${endpoint.export_mode === 'immediate' ? 'selected' : ''}>${this._t('config.telemetry.langfuse.option.export_mode.immediate')}</option>
-                            </select>
+                            ${renderDropdownSelect({
+                                id: 'telemetry-langfuse-export-mode-input',
+                                label: this._t('config.telemetry.langfuse.field.export_mode'),
+                                value: endpoint.export_mode === 'immediate' ? 'immediate' : 'batched',
+                                options: [
+                                    {
+                                        value: 'batched',
+                                        label: this._t('config.telemetry.langfuse.option.export_mode.batched')
+                                    },
+                                    {
+                                        value: 'immediate',
+                                        label: this._t('config.telemetry.langfuse.option.export_mode.immediate')
+                                    }
+                                ]
+                            })}
                         </div>
                         <div class="od-sp-fr">
                             <div class="od-sp-fg">
@@ -3571,7 +3659,7 @@ class SettingPanel extends HTMLElement {
     }
 
     updateTelemetryProtocolFields() {
-        const protocol = this.querySelector('#telemetry-protocol-input')?.value;
+        const protocol = this.querySelector('#telemetry-protocol-input')?.getAttribute('value');
         const openTelemetryFields = this.querySelector('#telemetry-opentelemetry-fields');
         const langfuseFields = this.querySelector('#telemetry-langfuse-fields');
         if (openTelemetryFields) openTelemetryFields.style.display = protocol === 'langfuse' ? 'none' : '';
@@ -3581,7 +3669,7 @@ class SettingPanel extends HTMLElement {
     saveTelemetryEndpoint() {
         const name = this.querySelector('#telemetry-name-input')?.value?.trim() || '';
         const protocol =
-            this.querySelector('#telemetry-protocol-input')?.value === 'langfuse' ? 'langfuse' : 'opentelemetry';
+            this.querySelector('#telemetry-protocol-input')?.getAttribute('value') === 'langfuse' ? 'langfuse' : 'opentelemetry';
         const enabled = this.querySelector('#telemetry-enabled-input')?.checked ?? true;
         const index = this._editingTelemetryIndex;
         const previousProtocol = this._editingTelemetryProtocol;
@@ -3647,7 +3735,7 @@ class SettingPanel extends HTMLElement {
                 public_key: publicKey,
                 secret_key: secretKey,
                 export_mode:
-                    this.querySelector('#telemetry-langfuse-export-mode-input')?.value === 'immediate'
+                    this.querySelector('#telemetry-langfuse-export-mode-input')?.getAttribute('value') === 'immediate'
                         ? 'immediate'
                         : 'batched',
                 flush_at: flushAt,
@@ -3715,17 +3803,19 @@ class SettingPanel extends HTMLElement {
     }
 
     refreshTelemetrySection() {
-        const telemetrySection = this.querySelector('#telemetry-section');
-        if (!telemetrySection) return;
-        const next = telemetrySection.nextElementSibling;
-        const parent = telemetrySection.parentElement;
-        if (!parent) return;
-        telemetrySection.remove();
+        // 先移除旧块再按当前门控状态重插：telemetry 特性启用/停用都能双向生效
+        this.querySelector('#telemetry-section')?.remove();
         const html = this.renderTelemetrySection();
-        if (next) {
-            next.insertAdjacentHTML('beforebegin', html);
+        if (!html) return;
+        // 遥测块固定在「开发与调试」之前，恢复显示时按同一位置插回，保持设置页章节顺序
+        const anchor = this.querySelector('#debug-mode-section');
+        if (anchor) {
+            anchor.insertAdjacentHTML('beforebegin', html);
         } else {
-            parent.insertAdjacentHTML('beforeend', html);
+            // 兜底：锚点缺失（如调试区块调整）时退回通用页容器末尾，避免门控恢复后块整体丢失
+            const generalSections = this.querySelector('#general-sections');
+            if (!generalSections) return;
+            generalSections.insertAdjacentHTML('beforeend', html);
         }
         this._bindTelemetryEvents();
     }
@@ -3851,10 +3941,6 @@ class SettingPanel extends HTMLElement {
         return (this.currentData?.models || []).filter((model) => this.normalizeModelType(model.model_type) === target);
     }
 
-    renderModelOptions(models) {
-        return models.map((m) => `<option value="${escapeHtml(m.alias)}">${escapeHtml(m.alias)}</option>`).join('');
-    }
-
     async refreshVisionSupport() {
         try {
             this.visionSupportMap = await window.settingAPI.checkVisionSupport(this.getModelsByType('chat'));
@@ -3869,43 +3955,35 @@ class SettingPanel extends HTMLElement {
     }
 
     renderDefaultModelsSection() {
-        const chatModelOptions = this.renderModelOptions(this.getModelsByType('chat'));
-        const embeddingModelOptions = this.renderModelOptions(this.getModelsByType('embedding'));
-        const visionModelOptions = this.renderModelOptions(this.getVisionModels());
+        const modelOptions = (models) => [
+            { value: '', label: this._t('common.none') },
+            ...models.map(({ alias }) => ({ value: alias, label: alias }))
+        ];
+        const chatModelOptions = modelOptions(this.getModelsByType('chat'));
+        const embeddingModelOptions = modelOptions(this.getModelsByType('embedding'));
+        const visionModelOptions = modelOptions(this.getVisionModels());
+        const fields = this.getDefaultModelFieldMap();
+        const renderField = (id, labelKey, options) => `
+            <div class="sp-form-group" style="margin-bottom:0">
+                <label class="sp-form-label" id="${id}-label" for="${id}">${this._t(labelKey)}</label>
+                ${renderDropdownSelect({
+                    id,
+                    labelId: `${id}-label`,
+                    value: this.currentData?.[fields[id]] || '',
+                    options
+                })}
+            </div>
+        `;
 
         return `
         <section class="sp-section" id="default-models-section">
             <h2 class="sp-section-title">${this._t('sp.defaultModels.title')}</h2>
             <p class="sp-section-desc">${this._t('sp.defaultModels.desc')}</p>
             <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:16px">
-                <div class="sp-form-group" style="margin-bottom:0">
-                    <label class="sp-form-label">${this._t('config.defaultmodel.field.default_model')}</label>
-                    <select id="default-model-select" class="sp-form-input">
-                        <option value="">${this._t('common.none')}</option>
-                        ${chatModelOptions}
-                    </select>
-                </div>
-                <div class="sp-form-group" style="margin-bottom:0">
-                    <label class="sp-form-label">${this._t('config.defaultmodel.field.quick_model')}</label>
-                    <select id="default-quick-model-select" class="sp-form-input">
-                        <option value="">${this._t('common.none')}</option>
-                        ${chatModelOptions}
-                    </select>
-                </div>
-                <div class="sp-form-group" style="margin-bottom:0">
-                    <label class="sp-form-label">${this._t('config.defaultmodel.field.embedding_model')}</label>
-                    <select id="default-embedding-model-select" class="sp-form-input">
-                        <option value="">${this._t('common.none')}</option>
-                        ${embeddingModelOptions}
-                    </select>
-                </div>
-                <div class="sp-form-group" style="margin-bottom:0">
-                    <label class="sp-form-label">${this._t('config.defaultmodel.field.vision_model')}</label>
-                    <select id="default-vision-model-select" class="sp-form-input">
-                        <option value="">${this._t('common.none')}</option>
-                        ${visionModelOptions}
-                    </select>
-                </div>
+                ${renderField('default-model-select', 'config.defaultmodel.field.default_model', chatModelOptions)}
+                ${renderField('default-quick-model-select', 'config.defaultmodel.field.quick_model', chatModelOptions)}
+                ${renderField('default-embedding-model-select', 'config.defaultmodel.field.embedding_model', embeddingModelOptions)}
+                ${renderField('default-vision-model-select', 'config.defaultmodel.field.vision_model', visionModelOptions)}
 
             </div>
         </section>
@@ -3913,6 +3991,7 @@ class SettingPanel extends HTMLElement {
     }
 
     setUpEventListeners() {
+        bindDropdownSelects(this);
         this._bindUpdateEvent();
         // 监听缩放系数变化（快捷键调整时同步更新输入框）
         if (window.displayAPI?.onScaleFactorChanged) {
@@ -4051,125 +4130,16 @@ class SettingPanel extends HTMLElement {
         });
 
         // Bing 搜索语言/区域切换
-        this.querySelectorAll('.bing-lang-select').forEach((select) => {
+        this.querySelectorAll('[data-bing-lang]').forEach((select) => {
             select.addEventListener('change', (e) => {
                 this._setBingLang(e.target.value);
             });
         });
 
-        // 设置默认模型选择框的初始值
-        this.updateDefaultModelSelects();
-
         // 默认模型选择框变化时立即保存
-        const selects = [
-            'default-model-select',
-            'default-quick-model-select',
-            'default-embedding-model-select',
-            'default-vision-model-select'
-        ];
-        selects.forEach((id) => {
-            this.querySelector(`#${id}`)?.addEventListener('change', (e) => {
-                const field = this.getDefaultModelFieldMap()[id];
-                this.currentData[field] = e.target.value;
-                this.saveImmediately();
-            });
-        });
+        this._bindDefaultModelSelectEvents();
 
-        // 语言选择
-        this.querySelector('#locale-select')?.addEventListener('change', (e) => {
-            this.currentData.locale = e.target.value;
-            // 不在本地立即重建翻译器：此刻瘦身快照仍是旧语言的，新语言词条尚未下发，
-            // 立即切换会先回退英文、等广播到位再切回（闪英文）。只保存设置，main 侧
-            // 检测到生效语言变化会先推送新语言快照（locale:packsChanged），connectedCallback
-            // 里订阅的 onLocalePacksChanged 随即重建翻译器并 refreshAll，一次性切到新语言
-            void this.saveImmediately();
-        });
-
-        // 字体预设
-        this.querySelector('#font-preset-select')?.addEventListener('change', (e) => {
-            const preset = e.target.value;
-            if (!this.currentData.gui_config) this.currentData.gui_config = {};
-            this.currentData.gui_config.font_preset = preset;
-            document.documentElement.setAttribute('data-font-preset', preset);
-            window.broadcastFontSettings?.(preset);
-            this.saveImmediately();
-        });
-
-        // 外观主题
-        this.querySelector('#theme-preference-select')?.addEventListener('change', async (e) => {
-            const pref = e.target.value;
-            if (!this.currentData.gui_config) this.currentData.gui_config = {};
-            this.currentData.gui_config.theme_preference = pref;
-            if (window.themeAPI?.setPreference) {
-                try {
-                    const result = await window.themeAPI.setPreference(pref);
-                    if (result.status === 'ok' && result.data) {
-                        applyResolvedTheme(result.data);
-                        window.broadcastThemeSettings?.(result.data);
-                    }
-                } catch (err) {
-                    console.warn('[setting] theme setPreference failed', err);
-                }
-            }
-            this.saveImmediately();
-        });
-
-        // 思考内容显示模式
-        this.querySelector('#gui-reason-display-select')?.addEventListener('change', (e) => {
-            if (!this.currentData.gui_config) this.currentData.gui_config = {};
-            this.currentData.gui_config.gui_reason_display = e.target.value;
-            this.saveImmediately();
-        });
-
-        this.querySelector('#gui-output-mode-select')?.addEventListener('change', (e) => {
-            if (!this.currentData.gui_config) this.currentData.gui_config = {};
-            this.currentData.gui_config.output_mode = e.target.value;
-            this.saveImmediately();
-        });
-
-        this._bindFollowUpBehavior();
-        this.querySelector('#send-shortcut-select')?.addEventListener('change', (e) => {
-            if (!this.currentData.gui_config) this.currentData.gui_config = {};
-            this.currentData.gui_config.ctrl_enter_send = e.target.value === 'ctrl-enter';
-            this.saveImmediately();
-            window.broadcastCtrlEnterSend?.(e.target.value === 'ctrl-enter');
-        });
-
-        this.querySelector('#on-mainwindow-close-select')?.addEventListener('change', (e) => {
-            if (!this.currentData.gui_config) this.currentData.gui_config = {};
-            const val = e.target.value;
-            if (val === 'ask') {
-                delete this.currentData.gui_config.on_mainwindow_close;
-            } else {
-                this.currentData.gui_config.on_mainwindow_close = val;
-            }
-            this.saveImmediately();
-        });
-
-        this.querySelector('#floating-window-mode-select')?.addEventListener('change', (e) => {
-            if (!this.currentData.gui_config) this.currentData.gui_config = {};
-            this.currentData.gui_config.floating_window_mode = e.target.value;
-            this.saveImmediately();
-        });
-
-        this.querySelector('#floating-window-position-select')?.addEventListener('change', (e) => {
-            if (!this.currentData.gui_config) this.currentData.gui_config = {};
-            this.currentData.gui_config.floating_window_position = e.target.value;
-            this.saveImmediately();
-        });
-
-        this._bindLaunchAtLoginEvents();
-        this._bindQuickCaptureEvents();
-        this._bindDebugModeEvents();
-
-        this._bindTelemetryEvents();
-
-        this._bindConfigManagementEvents();
-
-        this._bindScaleEvents();
-
-        // 网络设置
-        this._bindNetworkEvents();
+        this._bindGeneralSectionEvents();
 
         // 添加提供方按钮
         this.querySelector('#add-provider-btn')?.addEventListener('click', () => {
@@ -4209,9 +4179,6 @@ class SettingPanel extends HTMLElement {
             });
         });
 
-        // 环境变量管理
-        this._bindGatewayEvents();
-        this._bindEnvironEvents();
     }
 
     _saveSearchChannelApiKey(channel, apiKey) {
@@ -4269,6 +4236,7 @@ class SettingPanel extends HTMLElement {
         const tabSearch = this.querySelector('#tab-search');
         if (tabSearch) {
             tabSearch.innerHTML = this.renderSearchSection();
+            bindDropdownSelects(tabSearch);
             // 重新绑定搜索设置事件
             this.querySelectorAll('.search-set-key-btn').forEach((btn) => {
                 btn.addEventListener('click', () => {
@@ -4296,7 +4264,7 @@ class SettingPanel extends HTMLElement {
                     }
                 });
             });
-            this.querySelectorAll('.bing-lang-select').forEach((select) => {
+            this.querySelectorAll('[data-bing-lang]').forEach((select) => {
                 select.addEventListener('change', (e) => {
                     this._setBingLang(e.target.value);
                 });
@@ -4304,13 +4272,12 @@ class SettingPanel extends HTMLElement {
         }
     }
 
-    updateDefaultModelSelects() {
-        const mapping = this.getDefaultModelFieldMap();
-        for (const [selectId, field] of Object.entries(mapping)) {
-            const select = this.querySelector(`#${selectId}`);
-            if (select && this.currentData) {
-                select.value = this.currentData[field] || '';
-            }
+    _bindDefaultModelSelectEvents() {
+        for (const [id, field] of Object.entries(this.getDefaultModelFieldMap())) {
+            this.querySelector(`#${id}`)?.addEventListener('change', (e) => {
+                this.currentData[field] = e.currentTarget.getAttribute('value');
+                this.saveImmediately();
+            });
         }
     }
 
@@ -4677,10 +4644,15 @@ class SettingPanel extends HTMLElement {
                     </div>
                     <div class="od-sp-fg">
                         <label class="od-sp-fl">${this._t('sp.providers.field.type')}</label>
-                        <select id="provider-type-input" class="od-sp-fi">
-                            <option value="openai" ${providerType === 'openai' ? 'selected' : ''}>OpenAI</option>
-                            <option value="anthropic" ${providerType === 'anthropic' ? 'selected' : ''}>Anthropic</option>
-                        </select>
+                        ${renderDropdownSelect({
+                            id: 'provider-type-input',
+                            label: this._t('sp.providers.field.type'),
+                            value: providerType,
+                            options: [
+                                { value: 'openai', label: 'OpenAI' },
+                                { value: 'anthropic', label: 'Anthropic' }
+                            ]
+                        })}
                     </div>
                     <div class="od-sp-fg">
                         <label class="od-sp-fl">${this._t('sp.providers.field.url')}</label>
@@ -4738,7 +4710,7 @@ class SettingPanel extends HTMLElement {
     saveProvider() {
         const name = this.querySelector('#provider-name-input')?.value?.trim();
         const provider_type =
-            this.querySelector('#provider-type-input')?.value === 'anthropic' ? 'anthropic' : 'openai';
+            this.querySelector('#provider-type-input')?.getAttribute('value') === 'anthropic' ? 'anthropic' : 'openai';
         const base_url = this.querySelector('#provider-url-input')?.value?.trim();
         const api_key = this.querySelector('#provider-key-input')?.value || '';
         const no_proxy = this.querySelector('#provider-no-proxy-input')?.checked || false;
@@ -4879,12 +4851,7 @@ class SettingPanel extends HTMLElement {
         this._editingModelIndex = index;
 
         const providers = this.currentData?.providers || [];
-        const providerOptions = providers
-            .map(
-                (p) =>
-                    `<option value="${escapeHtml(p.name)}" ${p.name === model.provider_name ? 'selected' : ''}>${escapeHtml(p.name)}</option>`
-            )
-            .join('');
+        const providerOptions = providers.map((provider) => ({ value: provider.name, label: provider.name }));
 
         // 将 custom_headers 转换为 JSON 字符串用于编辑
         // 将 custom_headers 转换为键值对数组
@@ -4927,33 +4894,46 @@ class SettingPanel extends HTMLElement {
                     </div>
                     <div class="od-sp-fg">
                         <label class="od-sp-fl">${escapeHtml(this._t('config.model.field.provider'))}</label>
-                        <select id="model-provider-input" class="od-sp-fi">
-                            <option value="">${escapeHtml(this._t('config.model.field.provider.placeholder'))}</option>
-                            ${providerOptions}
-                        </select>
+                        ${renderDropdownSelect({
+                            id: 'model-provider-input',
+                            label: this._t('config.model.field.provider'),
+                            value: model.provider_name || '',
+                            options: [
+                                { value: '', label: this._t('config.model.field.provider.placeholder') },
+                                ...providerOptions
+                            ]
+                        })}
                     </div>
                     <div class="od-sp-fg">
                         <label class="od-sp-fl">${this._t('config.model.field.model_type')}</label>
-                        <select id="model-type-input" class="od-sp-fi">
-                            <option value="chat" ${model.model_type === 'chat' ? 'selected' : ''}>${this._t('config.model.type.chat')}</option>
-                            <option value="embedding" ${model.model_type === 'embedding' ? 'selected' : ''}>${this._t('config.model.type.embedding')}</option>
-                        </select>
+                        ${renderDropdownSelect({
+                            id: 'model-type-input',
+                            label: this._t('config.model.field.model_type'),
+                            value: model.model_type === 'embedding' ? 'embedding' : 'chat',
+                            options: [
+                                { value: 'chat', label: this._t('config.model.type.chat') },
+                                { value: 'embedding', label: this._t('config.model.type.embedding') }
+                            ]
+                        })}
                     </div>
                     <div class="od-sp-fg">
-                        <label class="od-sp-fl">${escapeHtml(this._t('config.model.field.model_name'))}</label>
-                        <div class="od-sp-combo model-combo" id="model-name-combo">
-                            <input id="model-name-input" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="model-name-suggestions" class="od-sp-fi" disabled autocomplete="off" aria-describedby="model-name-error" aria-label="${escapeHtml(this._t('config.model.field.model_name'))}">
-                            <button id="model-name-input-toggle" class="model-suggestions-toggle" type="button" tabindex="-1" disabled aria-label="${escapeHtml(this._t('config.model.discovery.showSuggestions'))}"><i class="fas fa-chevron-down" aria-hidden="true"></i></button>
-                            <div id="model-name-suggestions" class="model-suggestions" role="listbox" hidden></div>
-                            <span id="model-name-loading" class="od-sp-model-loading" hidden role="status"><i class="fas fa-spinner fa-spin" aria-hidden="true"></i></span>
+                        <label class="od-sp-fl" id="model-name-label" for="model-name-input">${escapeHtml(this._t('config.model.field.model_name'))}</label>
+                        <div class="od-dropdown" id="model-name-combo">
+                            <input id="model-name-input" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="model-name-suggestions" class="od-dropdown-control" disabled autocomplete="off" aria-describedby="model-name-error" aria-labelledby="model-name-label">
+                            <button id="model-name-input-toggle" class="od-dropdown-toggle" type="button" tabindex="-1" popovertarget="model-name-suggestions" disabled aria-label="${escapeHtml(this._t('config.model.discovery.showSuggestions'))}"><span class="od-dropdown-chevron" aria-hidden="true"></span></button>
+                            <div id="model-name-suggestions" class="od-dropdown-panel" role="listbox" aria-labelledby="model-name-label" hidden></div>
+                            <span id="model-name-loading" class="od-dropdown-loading" hidden role="status"><i class="fas fa-spinner fa-spin" aria-hidden="true"></i></span>
                         </div>
                         <p id="model-name-error" class="od-sp-model-error" role="alert" hidden></p>
                     </div>
                     <div class="chat-model-field od-sp-fg">
                         <label class="od-sp-fl">${escapeHtml(this._t('config.model.field.reasoning_effort'))}</label>
-                        <select id="model-effort-input" class="od-sp-fi">
-                            ${this.buildEffortOptionHtml(this.getAllEffortValues(), model.reasoning_effort)}
-                        </select>
+                        ${renderDropdownSelect({
+                            id: 'model-effort-input',
+                            label: this._t('config.model.field.reasoning_effort'),
+                            value: model.reasoning_effort || '',
+                            options: this.buildEffortOptions(this.getAllEffortValues())
+                        })}
                     </div>
                     <div class="chat-model-field od-sp-fg">
                         <label class="od-sp-fl">${escapeHtml(this._t('config.model.field.context_length'))}</label>
@@ -4970,11 +4950,16 @@ class SettingPanel extends HTMLElement {
                     </div>
                     <div class="chat-model-field od-sp-fg">
                         <label class="od-sp-fl">${escapeHtml(this._t('config.model.field.vision'))}</label>
-                        <select id="model-vision-input" class="od-sp-fi">
-                            <option value="" ${model.vision === undefined ? 'selected' : ''}>${escapeHtml(this._t('config.model.vision.auto'))}</option>
-                            <option value="true" ${model.vision === true ? 'selected' : ''}>${escapeHtml(this._t('config.model.vision.supported'))}</option>
-                            <option value="false" ${model.vision === false ? 'selected' : ''}>${escapeHtml(this._t('config.model.vision.unsupported'))}</option>
-                        </select>
+                        ${renderDropdownSelect({
+                            id: 'model-vision-input',
+                            label: this._t('config.model.field.vision'),
+                            value: model.vision === undefined ? '' : String(model.vision),
+                            options: [
+                                { value: '', label: this._t('config.model.vision.auto') },
+                                { value: 'true', label: this._t('config.model.vision.supported') },
+                                { value: 'false', label: this._t('config.model.vision.unsupported') }
+                            ]
+                        })}
                     </div>
                     <div class="chat-model-field od-sp-fc">
                         <input id="model-auto-parse-think-input" type="checkbox" ${model.auto_parse_think_tags ? 'checked' : ''}>
@@ -5103,7 +5088,7 @@ class SettingPanel extends HTMLElement {
             this.refreshEffortOptions(nameInput.value, this.querySelector('#model-effort-input'));
         });
         const syncModelTypeFields = () => {
-            const isEmbedding = modelTypeSelect?.value === 'embedding';
+            const isEmbedding = modelTypeSelect?.getAttribute('value') === 'embedding';
             this.querySelectorAll('.chat-model-field').forEach((field) => {
                 field.classList.toggle('hidden', isEmbedding);
             });
@@ -5143,15 +5128,15 @@ class SettingPanel extends HTMLElement {
             );
         };
         providerSelect.addEventListener('change', () => {
-            fetchModelsForProvider(providerSelect.value);
+            fetchModelsForProvider(providerSelect.getAttribute('value'));
             updateContextPlaceholder('');
             updateMaxOutputTokensPlaceholder('');
             this.refreshEffortOptions('', this.querySelector('#model-effort-input'));
         });
 
         // 初始加载时立即估算，保留已保存的模型名称；切换提供方时不能沿用旧提供方的名称。
-        if (providerSelect.value) {
-            fetchModelsForProvider(providerSelect.value, model.model_name);
+        if (providerSelect.getAttribute('value')) {
+            fetchModelsForProvider(providerSelect.getAttribute('value'), model.model_name);
             updateContextPlaceholder(model.model_name);
             updateMaxOutputTokensPlaceholder(model.model_name);
             this.refreshEffortOptions(model.model_name, this.querySelector('#model-effort-input'));
@@ -5160,9 +5145,9 @@ class SettingPanel extends HTMLElement {
 
     async verifyAndSaveModel() {
         const alias = this.querySelector('#model-alias-input')?.value?.trim();
-        const provider_name = this.querySelector('#model-provider-input')?.value || '';
+        const provider_name = this.querySelector('#model-provider-input')?.getAttribute('value') || '';
         const model_name = this.querySelector('#model-name-input')?.value?.trim();
-        const model_type = this.normalizeModelType(this.querySelector('#model-type-input')?.value || 'chat');
+        const model_type = this.normalizeModelType(this.querySelector('#model-type-input')?.getAttribute('value') || 'chat');
         const resultDiv = this.querySelector('#model-verify-result');
         const saveBtn = this.querySelector('#save-model-btn');
 
@@ -5268,17 +5253,17 @@ class SettingPanel extends HTMLElement {
 
     async saveModel() {
         const alias = this.querySelector('#model-alias-input')?.value?.trim();
-        const provider_name = this.querySelector('#model-provider-input')?.value || '';
+        const provider_name = this.querySelector('#model-provider-input')?.getAttribute('value') || '';
         const model_name = this.querySelector('#model-name-input')?.value?.trim();
-        const model_type = this.normalizeModelType(this.querySelector('#model-type-input')?.value || 'chat');
-        const reasoning_effort = this.querySelector('#model-effort-input')?.value || '';
+        const model_type = this.normalizeModelType(this.querySelector('#model-type-input')?.getAttribute('value') || 'chat');
+        const reasoning_effort = this.querySelector('#model-effort-input')?.getAttribute('value') || '';
         const contextLengthRaw = this.querySelector('#model-context-length-input')?.value?.trim();
         const contextLengthNum = parseTokenCount(contextLengthRaw);
         const maxOutputTokensRaw = this.querySelector('#model-max-output-tokens-input')?.value?.trim();
         const maxOutputTokensNum = parseTokenCount(maxOutputTokensRaw);
         const timeoutRaw = this.querySelector('#model-timeout-input')?.value?.trim();
         const timeoutNum = parseTimeoutSeconds(timeoutRaw);
-        const visionRaw = this.querySelector('#model-vision-input')?.value;
+        const visionRaw = this.querySelector('#model-vision-input')?.getAttribute('value');
         const vision = visionRaw === 'true' ? true : visionRaw === 'false' ? false : undefined;
         const auto_parse_think_tags = this.querySelector('#model-auto-parse-think-input')?.checked ?? false;
 
@@ -5468,10 +5453,10 @@ class SettingPanel extends HTMLElement {
 
     /** 绑定通用设置区块内的事件；区块被重建（refreshGeneralSection）后必须重绑一次 */
     _bindGeneralSectionEvents() {
+        bindDropdownSelects(this);
         this.querySelector('#locale-select')?.addEventListener('change', (e) => {
-            this.currentData.locale = e.target.value;
-            // 同上：不在本地立即重建，等 main 推送新语言快照后的 onLocalePacksChanged
-            // 统一重建翻译器并 refreshAll，避免"先英文再切回"的中间态
+            this.currentData.locale = e.currentTarget.getAttribute('value');
+            // 等主进程推送新语言快照再重建翻译器和界面，避免短暂回退到英文。
             void this.saveImmediately();
         });
         this.querySelector('#font-preset-select')?.addEventListener('change', (e) => {
@@ -5557,20 +5542,8 @@ class SettingPanel extends HTMLElement {
         const defaultModelsSection = this.querySelector('#default-models-section');
         if (!defaultModelsSection) return;
         defaultModelsSection.outerHTML = this.renderDefaultModelsSection();
-        this.updateDefaultModelSelects();
-        const selects = [
-            'default-model-select',
-            'default-quick-model-select',
-            'default-embedding-model-select',
-            'default-vision-model-select'
-        ];
-        selects.forEach((id) => {
-            this.querySelector(`#${id}`)?.addEventListener('change', (e) => {
-                const field = this.getDefaultModelFieldMap()[id];
-                this.currentData[field] = e.target.value;
-                this.saveImmediately();
-            });
-        });
+        bindDropdownSelects(this);
+        this._bindDefaultModelSelectEvents();
     }
 
     // --- QuickPass 模态框 ---
@@ -5874,7 +5847,7 @@ class SettingPanel extends HTMLElement {
 
     // --- 模态框工具方法 ---
     showModal(content, options = {}) {
-        const hasFormControls = /<input\b|<textarea\b|<select\b/i.test(content);
+        const hasFormControls = /<input\b|<textarea\b|data-od-select\b/i.test(content);
         const { dismissOnOverlay = !hasFormControls } = options;
         if (this._modalOverlay) {
             this._modalOverlay.remove();
@@ -5886,7 +5859,7 @@ class SettingPanel extends HTMLElement {
         if (detectDarkMode(this)) {
             overlay.classList.add('od-modal-dark');
         }
-        overlay.innerHTML = `<style>${MODAL_CSS}${MODEL_SELECT_CSS}${SP_MODAL_EXTRA_CSS}</style>${content}`;
+        overlay.innerHTML = `<style>${MODAL_CSS}${SP_MODAL_EXTRA_CSS}</style>${content}`;
 
         bindOverlayDismiss(
             overlay,
@@ -5899,14 +5872,20 @@ class SettingPanel extends HTMLElement {
 
         this.appendChild(overlay);
         this._modalOverlay = overlay;
+        bindDropdownSelects(overlay);
 
         if (this._modalEscHandler) {
             document.removeEventListener('keydown', this._modalEscHandler, true);
         }
         this._modalEscHandler = (e) => {
             if (e.key === 'Escape') {
-                // Let an expanded model combobox consume Escape before dismissing the form.
-                if (e.target?.closest?.('input[role="combobox"][aria-expanded="true"]')) return;
+                // Let an expanded dropdown consume Escape before dismissing the form.
+                const openDropdown = '[role="combobox"][aria-expanded="true"]';
+                if (
+                    e.target?.closest?.(openDropdown) ||
+                    e.composedPath?.().some((node) => node.matches?.(openDropdown))
+                )
+                    return;
                 e.preventDefault();
                 e.stopPropagation();
                 this.closeModal();
@@ -5989,17 +5968,11 @@ class SettingPanel extends HTMLElement {
         return ['', ...REASONING_EFFORT_LEVELS];
     }
 
-    /** 生成推理档位 <option> HTML，标签使用本地化文案 */
-    buildEffortOptionHtml(values, currentValue) {
-        return values
-            .map((value) => {
-                const label =
-                    value === ''
-                        ? this._t('config.model.option.default')
-                        : this._t(`sp.model.effort.${value}`) || value;
-                return `<option value="${value}" ${currentValue === value ? 'selected' : ''}>${escapeHtml(label)}</option>`;
-            })
-            .join('');
+    buildEffortOptions(values) {
+        return values.map((value) => ({
+            value,
+            label: value === '' ? this._t('config.model.option.default') : this._t(`sp.model.effort.${value}`) || value
+        }));
     }
 
     /**
@@ -6025,11 +5998,13 @@ class SettingPanel extends HTMLElement {
     /** 按模型名刷新推理档位下拉框选项（保留当前选中值） */
     async refreshEffortOptions(modelName, selectEl) {
         if (!selectEl) return;
-        const currentValue = selectEl.value;
+        const request = (this._effortRequest || 0) + 1;
+        this._effortRequest = request;
         const values = await this.fetchModelEffortValues(modelName);
-        if (!selectEl.isConnected) return;
+        if (!selectEl.isConnected || this._effortRequest !== request) return;
+        const currentValue = selectEl.getAttribute('value') || '';
         const stillCurrent = values.includes(currentValue) ? currentValue : '';
-        selectEl.innerHTML = this.buildEffortOptionHtml(values, stillCurrent);
+        updateDropdownSelect(selectEl, stillCurrent, this.buildEffortOptions(values));
     }
 }
 

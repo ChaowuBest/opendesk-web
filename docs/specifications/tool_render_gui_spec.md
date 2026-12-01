@@ -453,6 +453,7 @@ html[data-theme='dark'] #app-root task-view[embedded] .subtask-tool .text-gray-6
 | executeBash       | `terminal/shells/common.ts` | 终端 SVG                  | —                             | `.terminal-tool`  |
 | executePwsh       | `terminal/shells/common.ts` | 终端 SVG                  | —                             | `.terminal-tool`  |
 | executeZsh        | `terminal/shells/common.ts` | 终端 SVG                  | —                             | `.terminal-tool`  |
+| checkShellStatus  | `terminal/shells/status.ts` | 终端 SVG                  | —                             | `.terminal-tool`  |
 | semanticSearch    | `filemgr/tools.ts`          | `fas fa-magnifying-glass` | `filemgr.semanticSearch.name` | `.file-tool-card` |
 | editFile (diff)   | `filemgr/tools.ts`          | 扩展名徽章                | `filemgr.editFile.name`       | `.diff-card`      |
 | askFromTask       | `states/tools.ts`           | `fa-comment-dots`         | `tools.askFromTask.name`      | —                 |

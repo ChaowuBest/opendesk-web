@@ -11,7 +11,11 @@
 
 import fs from 'fs';
 import { ChatContext, UserMessage, AssistantMessage } from '../messages.js';
-import { ToolResultReplacementStates, type ToolResultReplacementState } from '../compaction/tool-results.js';
+import {
+    ToolResultReplacementStates,
+    rewireToolResultArtifactsForTask,
+    type ToolResultReplacementState
+} from '../compaction/tool-results.js';
 import { AutoCompactStates } from '../compaction/auto-compact.js';
 import { MicrocompactStates } from '../compaction/microcompact-state.js';
 import { SessionMemoryStates } from '../compaction/session-memory-compact.js';
@@ -24,6 +28,7 @@ import type { TaskManagerState } from './manager.js';
 import type { TaskCompletionStatus, TaskStatus } from './types.js';
 import { logger } from '../../utils/logger.js';
 import { normalizeEvidenceCardState } from '../../utils/evidencecard.js';
+import { rewireExternalizedImagesForTask } from './image-externalization.js';
 
 // ═══════════════════ Helpers ═══════════════════
 
@@ -144,6 +149,7 @@ export interface SimplifiedTaskSnapshot {
 export function serializeTaskSimplified(task: TaskState): SimplifiedTaskSnapshot {
     return {
         task_id: task.task_id,
+        modelConfiguration: { model: task.model, reasoningEffort: task.reasoningEffort },
         parent_id: task.parent_id,
         task_name: task.task_name,
         task_status: task.task_status,
@@ -173,7 +179,8 @@ export function serializeTaskSimplified(task: TaskState): SimplifiedTaskSnapshot
  * 来渲染任务列表中的终态标签，避免把 objective、criteria、evaluation 等重复写入 task_list.json。
  */
 export function normalizeTaskIndexEntry(entry: Record<string, unknown>): SimplifiedTaskSnapshot {
-    const { goal, ...metadata } = entry;
+    // Model controls are live UI metadata; cold task indexes must not overwrite an open task's configuration.
+    const { goal, modelConfiguration: _modelConfiguration, ...metadata } = entry;
     // 磁盘索引条目在此边界收敛回快照形状（条目源自 serializeTaskForIndex 的输出）
     const base = metadata as SimplifiedTaskSnapshot;
     if (goal === null || typeof goal !== 'object' || Array.isArray(goal)) {
@@ -422,7 +429,36 @@ export function forkTask(task: TaskState, upToMessageId?: string): TaskState {
             messages.splice(idx + 1);
         }
     }
+    // 外置图片 marker copy-on-fork：继承的 relative_path 指向源任务 artifacts，若不改写，
+    // 源任务删除会连带清掉原图，且 IPC 读取的路径围栏会拒绝跨任务路径（issue #341）。
+    const rewire = rewireExternalizedImagesForTask(forkedTask.chat_context, forkedTask.task_id);
+    if (rewire.rewritten > 0) {
+        logger.info(
+            `fork of task ${task.task_id}: rewired ${rewire.rewritten} externalized image(s) to task ${forkedTask.task_id}` +
+                ` (present ${rewire.present}, missing ${rewire.missing})`
+        );
+    }
     forkedTask.tool_result_replacement_state = ToolResultReplacementStates.clone(toolResultReplacementState);
+    // 工具结果原文与图片同策略 copy-on-fork：result_storage 与 replacement_state 的
+    // relative_path 改写到 fork 命名空间并复制原文文件，否则源任务删除会连带清掉
+    // fork 仍引用的原文（降级到替代文本但原文丢失）
+    //
+    // 时序说明：此刻 forkedTask 尚未注册进 manager，复制原文是同步文件操作。若复制
+    // 之后流程中断，会留下"有产物目录、无任务 JSON"的孤儿——这正是
+    // TaskManagerState.cleanupOldTaskFiles（散落 json 兜底清理）回收的对象，闭环成立；
+    // 调整注册时序时需同步确认该兜底仍覆盖此窗口。
+    const toolResultRewire = rewireToolResultArtifactsForTask(
+        forkedTask.chat_context,
+        forkedTask.tool_result_replacement_state,
+        task.task_id,
+        forkedTask.task_id
+    );
+    if (toolResultRewire.rewritten > 0) {
+        logger.info(
+            `fork of task ${task.task_id}: rewired ${toolResultRewire.rewritten} tool-result artifact path(s) to task ` +
+                `${forkedTask.task_id} (present ${toolResultRewire.present}, missing ${toolResultRewire.missing})`
+        );
+    }
     forkedTask.auto_compact_state = AutoCompactStates.clone(task.auto_compact_state);
     forkedTask.microcompact_state = MicrocompactStates.create();
     // Step 8A 第一版不复制 session-memory.md，避免 fork 后指向父任务 artifact。

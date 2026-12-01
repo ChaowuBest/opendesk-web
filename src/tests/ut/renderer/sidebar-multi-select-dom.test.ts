@@ -339,7 +339,15 @@ describe('sidebar multi-select', () => {
         sidebar._enterMultiSelect(new Set(['a']));
         expect(sidebar._multiSelect).toBe(true);
 
-        const viewButton = sidebar.querySelector('[data-task-view="time"]') as HTMLElement;
+        const viewSelect = sidebar.querySelector('#sidebar-task-view-menu') as HTMLElement;
+        const viewPanel = sidebar.querySelector('#sidebar-task-view-menu-options')!;
+        expect(viewSelect.parentElement?.style.getPropertyValue('--od-dropdown-control-bg')).toBe(
+            'var(--sb-header-control-bg)'
+        );
+        expect(viewPanel.getAttribute('data-match-trigger-width')).toBe('false');
+        expect(viewPanel.hasAttribute('data-align-end')).toBe(true);
+        viewSelect.click();
+        const viewButton = sidebar.querySelector('#sidebar-task-view-menu-options [value="time"]') as HTMLElement;
         viewButton.dispatchEvent(new (window as any).Event('click', { bubbles: true }));
         expect(sidebar._multiSelect).toBe(false);
 
@@ -348,6 +356,12 @@ describe('sidebar multi-select', () => {
         const favToggle = sidebar.querySelector('[data-favorites-toggle]') as HTMLElement;
         favToggle.dispatchEvent(new (window as any).Event('click', { bubbles: true }));
         expect(sidebar._multiSelect).toBe(false);
+        expect(sidebar._favoritesView).toBe(true);
+
+        (sidebar.querySelector('#sidebar-task-view-menu') as HTMLElement).click();
+        (sidebar.querySelector('#sidebar-task-view-menu-options [value="time"]') as HTMLElement).click();
+        expect(sidebar._favoritesView).toBe(false);
+        expect(sidebar._taskView).toBe('time');
     });
 
     test('侧边栏断开连接时清理多选菜单的 document dismiss 监听', async () => {

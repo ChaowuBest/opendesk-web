@@ -42,6 +42,9 @@ export function statusDisplay(status: string): CardStatus {
             return { icon: chalk.greenBright('✔'), text: chalk.greenBright(t('toolcall.status.success')) };
         case 'interrupted':
             return { icon: chalk.yellowBright('⊘'), text: chalk.yellowBright(t('toolcall.status.interrupted')) };
+        case 'backgrounded':
+            // 回合被插队消息打断、进程继续在后台运行：不是失败也不是中断，单独给一个状态
+            return { icon: chalk.cyanBright('↷'), text: chalk.cyanBright(t('toolcall.status.backgrounded')) };
         case 'error':
             return { icon: chalk.redBright('✘'), text: chalk.redBright(t('toolcall.status.error')) };
         default:

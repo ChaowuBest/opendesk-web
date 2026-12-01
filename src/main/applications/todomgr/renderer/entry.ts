@@ -13,6 +13,7 @@ import { AgentOperableHTMLElement } from '../../widget_utils.js';
 import { escapeHtml } from '../../../../common/utils/escape.js';
 import { showWorkspacePicker } from '../../../../renderer/components/workspacePicker.js';
 import { showConfirmModal } from '../../../../renderer/components/confirmModal.js';
+import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from '../../../../renderer/components/dropdown-select.js';
 import { createRendererTranslator, onLocalePacksChanged, resolveRendererLocale } from '../../../../renderer/locale.js';
 import { createTranslatorForTodoMgr } from '../locale/renderer.js';
 import type { TodoTemplate } from '../templates.js';
@@ -22,7 +23,8 @@ import {
     type ReasoningEffort
 } from '../../../../common/reasoning-effort.js';
 import { getEffortIconSVG, getModelIconTile } from '../../../../renderer/utils/model-picker-icons.js';
-import { fixedLayerOrigin, visibleViewportRect } from '../../../../renderer/utils/window-frame.js';
+import { bindModelPicker } from '../../../../renderer/components/model-picker.js';
+import { renderDropdownButton } from '../../../../renderer/utils/dropdown-list.js';
 import { Cron } from 'croner';
 import { datetimeLocalToISOString, formatDatetimeLocal, getSystemTimezone, isValidTimezone } from '../timezone.js';
 import { getNextTodoRecurrenceRuns, getTodoRecurrenceError, type TodoRecurrence } from '../todo-recurrence.js';
@@ -663,30 +665,6 @@ html[data-theme='dark'] .tm-root {
 .tm-model-picker {
     position: relative;
 }
-.tm-model-trigger {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    width: 100%;
-    min-height: 38px;
-    padding: 9px 12px;
-    border: 1.5px solid #E5E5EA;
-    border-radius: 10px;
-    color: #1d1d1f;
-    background: #fff;
-    font: inherit;
-    font-size: var(--fs-base);
-    text-align: left;
-    cursor: pointer;
-    transition: border-color 0.15s, box-shadow 0.15s;
-}
-.tm-model-trigger:hover,
-.tm-model-trigger[aria-expanded='true'] {
-    border-color: #3B82F6;
-}
-.tm-model-trigger[aria-expanded='true'] {
-    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.1);
-}
 .tm-model-trigger-summary {
     display: flex;
     align-items: center;
@@ -700,64 +678,11 @@ html[data-theme='dark'] .tm-root {
 }
 .tm-model-trigger-summary .agent-effort-icon { display: inline-flex; align-items: center; flex: none; }
 .tm-model-trigger-summary .agent-effort-icon svg { display: block; }
-.tm-model-trigger-chevron {
-    flex-shrink: 0;
-    margin-left: 10px;
-    color: var(--tm-text-muted);
-}
-.tm-model-menu.ctx-menu,
-.tm-model-effort-menu.ctx-menu { box-sizing: border-box; }
-.tm-model-menu.ctx-menu {
-    width: max-content;
-    max-width: min(312px, calc(100vw - 16px));
-}
-.tm-model-menu .tm-model-list { max-height: 260px; }
-.tm-model-menu .ctx-label .ctx-badge { margin-left: 4px; }
-.tm-model-effort-menu.ctx-menu { width: 180px; min-width: 0; }
-.tm-model-effort-menu::before {
-    position: absolute;
-    top: 0;
-    right: 100%;
-    width: 8px;
-    height: 100%;
-    content: '';
-}
-.tm-model-effort-menu.opens-left::before { right: auto; left: 100%; }
-.tm-model-trigger .agent-icon-tile,
-.tm-model-menu .agent-icon-tile {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 22px;
-    height: 22px;
-    border-radius: 6px;
-    color: var(--ctx-ink2, #4a4642);
-    background: var(--ctx-hover, #f0efec);
-    flex: none;
-}
-.tm-model-trigger .model-vision,
-.tm-model-menu .model-vision {
-    color: var(--ctx-blue, #4267b2);
-    background: var(--ctx-blue-soft, #ebf1fb);
-}
-.tm-model-trigger .agent-icon-tile svg,
-.tm-model-menu .agent-icon-tile svg { display: block; }
-.tm-model-menu .ctx-item:focus-visible,
-.tm-model-effort-menu .ctx-item:focus-visible {
-    outline: 2px solid var(--tm-accent);
-    outline-offset: -2px;
-}
 .tm-model-effort-note {
     margin-top: 5px;
     color: var(--tm-text-muted);
     font-size: var(--fs-sm);
 }
-html[data-theme='dark'] .tm-model-trigger {
-    color: var(--tm-text);
-    background: var(--tm-surface);
-    border-color: var(--tm-border-strong);
-}
-
 /* ---- Cron builder ---- */
 .tm-cron-row {
     display: flex;
@@ -766,18 +691,6 @@ html[data-theme='dark'] .tm-model-trigger {
     margin-bottom: 8px;
     flex-wrap: wrap;
 }
-.tm-cron-select {
-    padding: 6px 10px;
-    border: 1.5px solid #E5E5EA;
-    border-radius: 8px;
-    font-size: var(--fs-md);
-    color: #1d1d1f;
-    background: #fff;
-    outline: none;
-    font-family: inherit;
-    transition: border-color 0.15s;
-}
-.tm-cron-select:focus { border-color: #3B82F6; }
 .tm-cron-preview {
     margin-top: 6px;
     padding: 8px 12px;
@@ -1179,6 +1092,7 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
     private _dtYear = 0;
     private _dtMonth = 0;
     private _dtDay = 0;
+    private _deliverTargetsRevision = 0;
     private _dtHour = 0;
     private _dtMinute = 0;
     private _dtViewYear = 0;
@@ -1920,7 +1834,7 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         if (isLegacyUtc && !getLegacyRecurrenceInTimezone(todo.trigger!, this._editTimezone))
             this._editTimezone = 'UTC';
         const [recentWorkspaces] = await Promise.all([this._loadRecentWorkspaces(), this._loadChatModels()]);
-        const workspaceOptionsHtml = this._renderWorkspaceOptions(todo?.workspace, recentWorkspaces);
+        const workspaceOptions = this._getWorkspaceOptions(todo?.workspace, recentWorkspaces);
         const workspaceHint = getWorkspaceDisplayName(todo?.workspace, t);
 
         scroll.innerHTML = `
@@ -1948,39 +1862,56 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
             </div>
             <div class="tm-edit-field">
                 <label class="tm-edit-label">${escapeHtml(t('renderer.todo.edit.labelTriggerType'))}</label>
-                <select class="tm-edit-select" id="tm-edit-trigger-type">
-                    <option value="scheduled"${triggerType === 'scheduled' ? ' selected' : ''}>${escapeHtml(t('renderer.todo.edit.triggerType.scheduled'))}</option>
-                    <option value="event"${triggerType === 'event' ? ' selected' : ''}>${escapeHtml(t('renderer.todo.edit.triggerType.event'))}</option>
-                </select>
+                ${renderDropdownSelect({
+                    id: 'tm-edit-trigger-type',
+                    label: t('renderer.todo.edit.labelTriggerType'),
+                    value: triggerType,
+                    options: [
+                        { value: 'scheduled', label: t('renderer.todo.edit.triggerType.scheduled') },
+                        { value: 'event', label: t('renderer.todo.edit.triggerType.event') }
+                    ]
+                })}
             </div>
             <div class="tm-edit-field" id="tm-edit-timezone-field"${triggerType === 'event' ? ' hidden' : ''}>
-                <label class="tm-edit-label" for="tm-edit-timezone">${escapeHtml(t('renderer.todo.timezone.label'))}</label>
-                <select class="tm-edit-select" id="tm-edit-timezone">${this._renderTimezoneOptions()}</select>
+                <label class="tm-edit-label" id="tm-edit-timezone-label" for="tm-edit-timezone">${escapeHtml(t('renderer.todo.timezone.label'))}</label>
+                ${renderDropdownSelect({
+                    id: 'tm-edit-timezone',
+                    labelId: 'tm-edit-timezone-label',
+                    value: this._editTimezone,
+                    options: this._getTimezoneOptions()
+                })}
                 <div class="tm-model-effort-note">${escapeHtml(t(isLegacyUtc && !isRawCron ? 'renderer.todo.timezone.legacyHint' : 'renderer.todo.timezone.hint'))}</div>
             </div>
             <div id="tm-edit-error" class="tm-edit-error" role="alert" hidden></div>
             <div id="tm-trigger-fields"></div>
             <div class="tm-edit-field">
                 <label class="tm-edit-label">${escapeHtml(t('renderer.todo.edit.labelWorkspace'))}</label>
-                <select class="tm-edit-select" id="tm-edit-workspace">
-                    ${workspaceOptionsHtml}
-                </select>
+                ${renderDropdownSelect({
+                    id: 'tm-edit-workspace',
+                    label: t('renderer.todo.edit.labelWorkspace'),
+                    value: getTodoWorkspaceSelectValue(todo?.workspace),
+                    options: workspaceOptions
+                })}
                 <div id="tm-edit-workspace-hint" style="font-size: var(--fs-sm);color:var(--text-tertiary,#888);margin-top:4px;">${escapeHtml(workspaceHint)}</div>
             </div>
             ${this._renderModelPicker(todo)}
             <div class="tm-edit-field">
                 <label class="tm-edit-label">${escapeHtml(t('renderer.todo.edit.labelDeliver'))}</label>
-                <select class="tm-edit-select" id="tm-edit-deliver-target">
-                    <option value="">${escapeHtml(t('renderer.todo.edit.deliverDefault'))}</option>
-                </select>
+                ${renderDropdownSelect({
+                    id: 'tm-edit-deliver-target',
+                    label: t('renderer.todo.edit.labelDeliver'),
+                    value: '',
+                    options: [{ value: '', label: t('renderer.todo.edit.deliverDefault') }]
+                })}
                 <div style="font-size: var(--fs-sm);color:var(--text-tertiary,#888);margin-top:4px;">${escapeHtml(t('renderer.todo.edit.deliverHint'))}</div>
             </div>
         </div>`;
 
+        bindDropdownSelects(this);
         this._renderTriggerFields(triggerType, todo);
         this._loadDeliverTargets(todo);
-        this._bindWorkspaceSelect();
-        this._bindModelPicker(todo);
+        this._bindWorkspaceSelect(workspaceOptions);
+        this._bindModelPicker();
         this._bindEnabledCheckbox();
 
         footer.style.display = 'flex';
@@ -2003,14 +1934,14 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         );
 
         this.querySelector('#tm-edit-trigger-type')?.addEventListener('change', (e) => {
-            const sel = (e.target as HTMLSelectElement).value;
+            const sel = (e.target as HTMLButtonElement).getAttribute('value')!;
             const timezoneField = this.querySelector<HTMLElement>('#tm-edit-timezone-field');
             if (timezoneField) timezoneField.hidden = sel === 'event';
             // 传入原 todo：往返切换类型时保留已保存的触发器配置，避免被默认值静默替换。
             this._renderTriggerFields(sel, todo);
         });
         this.querySelector('#tm-edit-timezone')?.addEventListener('change', (event) => {
-            this._editTimezone = (event.target as HTMLSelectElement).value;
+            this._editTimezone = (event.currentTarget as HTMLButtonElement).getAttribute('value')!;
             this._showEditError('');
             this._timeSchedulePicker?.clearValidationError();
             if (
@@ -2075,18 +2006,16 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         resize();
     }
 
-    private _renderTimezoneOptions(): string {
+    private _getTimezoneOptions() {
         const systemTimezone = getSystemTimezone();
         const values = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [];
         const zones = new Set(['UTC', systemTimezone, this._editTimezone, ...values]);
-        return Array.from(zones)
-            .map((timezone) => {
-                let label =
-                    timezone === 'Asia/Shanghai' ? this._t('renderer.todo.timezone.beijing', { timezone }) : timezone;
-                if (timezone === systemTimezone) label = this._t('renderer.todo.timezone.system', { timezone: label });
-                return `<option value="${escapeHtml(timezone)}"${timezone === this._editTimezone ? ' selected' : ''}>${escapeHtml(label)}</option>`;
-            })
-            .join('');
+        return Array.from(zones, (timezone) => {
+            let label =
+                timezone === 'Asia/Shanghai' ? this._t('renderer.todo.timezone.beijing', { timezone }) : timezone;
+            if (timezone === systemTimezone) label = this._t('renderer.todo.timezone.system', { timezone: label });
+            return { value: timezone, label };
+        });
     }
 
     private _showEditError(message: string): void {
@@ -2183,21 +2112,11 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         return `<div class="tm-edit-field">
             <label class="tm-edit-label" id="tm-edit-model-label">${escapeHtml(this._t('renderer.todo.edit.labelModel'))}</label>
             <div class="tm-model-picker" id="tm-edit-model-picker" data-selected-model="${escapeHtml(model)}" data-selected-effort="${escapeHtml(effort)}">
-                <button class="tm-model-trigger" id="tm-edit-model-trigger" type="button" aria-haspopup="dialog" aria-labelledby="tm-edit-model-label tm-edit-model-summary" aria-expanded="false" aria-controls="tm-edit-model-popover">
-                    <span class="tm-model-trigger-summary" id="tm-edit-model-summary">${this._renderModelSummary(model, effort)}</span>
-                    <span class="tm-model-trigger-chevron"><i class="fas fa-chevron-down" aria-hidden="true"></i></span>
-                </button>
-                <div class="ctx-menu ctx-menu-hidden tm-model-menu" id="tm-edit-model-popover" role="dialog" aria-label="${escapeHtml(this._t('renderer.todo.model.selectTitle'))}" hidden>
-                    <div class="ctx-search">
-                        <i class="fas fa-search" aria-hidden="true"></i>
-                        <input type="search" id="tm-edit-model-search" placeholder="${escapeHtml(this._t('renderer.todo.model.search'))}" aria-label="${escapeHtml(this._t('renderer.todo.model.search'))}" autocomplete="off" />
-                    </div>
-                    <div class="ctx-menu-list tm-model-list" id="tm-edit-model-list"></div>
-                </div>
-                <div class="ctx-menu ctx-menu-hidden tm-model-effort-menu" id="tm-edit-model-effort-submenu" role="menu" aria-label="${escapeHtml(this._t('renderer.todo.model.reasoningTitle'))}" hidden>
-                    <button class="ctx-item ctx-menu-hidden" id="tm-edit-model-back" type="button" hidden><i class="fas fa-chevron-left" aria-hidden="true"></i><span class="ctx-label">${escapeHtml(this._t('renderer.todo.model.back'))}</span></button>
-                    <div class="ctx-menu-list" id="tm-edit-model-effort-list"></div>
-                </div>
+                ${renderDropdownButton({
+                    className: 'tm-model-trigger',
+                    attributes: 'id="tm-edit-model-trigger" aria-haspopup="dialog" aria-labelledby="tm-edit-model-label tm-edit-model-summary" aria-expanded="false" aria-controls="tm-edit-model-panel"',
+                    value: `<span class="tm-model-trigger-summary" id="tm-edit-model-summary">${this._renderModelSummary(model, effort)}</span>`
+                })}
             </div>
             <div class="tm-model-effort-note">${escapeHtml(this._t('renderer.todo.model.hint'))}</div>
         </div>`;
@@ -2212,287 +2131,73 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
             <span class="tm-model-trigger-name">${escapeHtml(this._getModelLabel(model))}</span>`;
     }
 
-    private _bindModelPicker(todo: GlobalTodo | null): void {
+    private _bindModelPicker(): void {
         this._modelPickerCleanup?.();
-        const picker = this.querySelector<HTMLElement>('#tm-edit-model-picker');
+        const mount = this.querySelector<HTMLElement>('#tm-edit-model-picker');
         const trigger = this.querySelector<HTMLButtonElement>('#tm-edit-model-trigger');
-        const menu = this.querySelector<HTMLElement>('#tm-edit-model-popover');
-        const submenu = this.querySelector<HTMLElement>('#tm-edit-model-effort-submenu');
-        const modelList = this.querySelector<HTMLElement>('#tm-edit-model-list');
-        const effortList = this.querySelector<HTMLElement>('#tm-edit-model-effort-list');
-        const search = this.querySelector<HTMLInputElement>('#tm-edit-model-search');
         const summary = this.querySelector<HTMLElement>('#tm-edit-model-summary');
-        const back = this.querySelector<HTMLButtonElement>('#tm-edit-model-back');
-        if (!picker || !trigger || !menu || !submenu || !modelList || !effortList || !search || !summary || !back)
-            return;
+        if (!mount || !trigger || !summary) return;
 
-        let selectedModel = todo?.model || '';
-        let selectedEffort = todo?.reasoningEffort || '';
-        let previewModel = selectedModel;
-        let previewItem: HTMLButtonElement | null = null;
-        let open = false;
-        let menuRect: DOMRect | null = null;
-        let compact = false;
-        const setVisible = (element: HTMLElement, visible: boolean) => {
-            element.hidden = !visible;
-            element.classList.toggle('ctx-menu-hidden', !visible);
-        };
-        const close = (restoreFocus = false) => {
-            open = false;
-            trigger.setAttribute('aria-expanded', 'false');
-            setVisible(menu, false);
-            setVisible(submenu, false);
-            modelList.querySelectorAll('.hovered').forEach((item) => item.classList.remove('hovered'));
-            previewItem = null;
-            if (restoreFocus) trigger.focus();
-        };
-        const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(value, max));
-        const positionSubmenu = () => {
-            if (!open || !previewItem || submenu.hidden) return;
-            const view = visibleViewportRect();
-            const rect = menuRect || menu.getBoundingClientRect();
-            const itemRect = previewItem.getBoundingClientRect();
-            const origin = fixedLayerOrigin(submenu);
-            const width = Math.min(compact ? 280 : 180, view.right - view.left - 16);
-            submenu.style.width = `${width}px`;
-            submenu.style.maxHeight = `${Math.max(0, view.bottom - view.top - 16)}px`;
-            const height = submenu.getBoundingClientRect().height;
-            const opensLeft = rect.right + width + 4 > view.right - 8 && rect.left - width - 4 >= view.left + 8;
-            let left = compact ? rect.left : opensLeft ? rect.left - width - 4 : rect.right + 4;
-            left = clamp(left, view.left + 8, view.right - width - 8);
-            const top = clamp(compact ? rect.top : itemRect.top, view.top + 8, view.bottom - height - 8);
-            submenu.classList.toggle('opens-left', opensLeft);
-            submenu.style.left = `${left - origin.x}px`;
-            submenu.style.top = `${top - origin.y}px`;
-        };
-        const positionMenu = () => {
-            if (!open) return;
-            const view = visibleViewportRect();
-            const rect = trigger.getBoundingClientRect();
-            const origin = fixedLayerOrigin(menu);
-            const availableWidth = Math.max(0, view.right - view.left - 16);
-            menu.style.minWidth = `${Math.min(200, availableWidth)}px`;
-            menu.style.maxWidth = `${Math.min(312, availableWidth)}px`;
-            const above = Math.max(0, rect.top - view.top - 8);
-            const below = Math.max(0, view.bottom - rect.bottom - 8);
-            const placeAbove = above > below && below < 320;
-            menu.style.maxHeight = `${Math.max(0, (placeAbove ? above : below) - 4)}px`;
-            const size = menu.getBoundingClientRect();
-            const left = clamp(rect.left, view.left + 8, view.right - size.width - 8);
-            const top = placeAbove ? rect.top - size.height - 4 : rect.bottom + 4;
-            menu.style.left = `${left - origin.x}px`;
-            menu.style.top = `${clamp(top, view.top + 8, view.bottom - size.height - 8) - origin.y}px`;
-            menuRect = menu.getBoundingClientRect();
-            compact = menuRect.right + 184 > view.right - 8 && menuRect.left - 184 < view.left + 8;
-            positionSubmenu();
-        };
-        const showEfforts = (alias: string, item: HTMLButtonElement) => {
-            previewModel = alias;
-            previewItem = item;
-            modelList.querySelectorAll<HTMLButtonElement>('[data-model-alias]').forEach((candidate) => {
-                const active = candidate === item;
-                candidate.classList.toggle('hovered', active);
-                candidate.setAttribute('aria-expanded', String(active));
-            });
-            const supported = this._getSupportedEffortValues(alias || this._defaultModelAlias);
-            effortList.innerHTML = REASONING_EFFORT_UI_OPTIONS.filter((option) => supported.includes(option.value))
-                .map((option) => {
-                    const checked = alias === selectedModel && option.value === selectedEffort;
-                    return `<button class="ctx-item${checked ? ' active' : ''}" type="button" role="menuitemradio" aria-checked="${checked}" data-effort-value="${escapeHtml(option.value)}">
-                        ${getEffortIconSVG(option.value)}
-                        <span class="ctx-label">${escapeHtml(this._getReasoningEffortLabel(option.value))}</span>
-                        ${checked ? '<span class="ctx-item-check"><i class="fas fa-check" aria-hidden="true"></i></span>' : ''}
-                    </button>`;
-                })
-                .join('');
-            setVisible(submenu, open);
-            setVisible(back, compact);
-            setVisible(menu, !compact);
-            positionSubmenu();
-        };
-        const renderModels = () => {
-            const models = [{ alias: '', provider_name: '', model_name: this._defaultModelAlias }, ...this._chatModels];
-            if (selectedModel && !this._getModelByAlias(selectedModel)) {
-                models.push({ alias: selectedModel, provider_name: '', model_name: '' });
+        const picker = bindModelPicker({
+            id: 'tm-edit-model',
+            mount,
+            trigger,
+            t: (key) => this._t(key),
+            getValue: () => ({
+                model: mount.dataset.selectedModel || '',
+                effort: mount.dataset.selectedEffort || ''
+            }),
+            getModels: () => {
+                const models = [{ alias: '', provider_name: '', model_name: this._defaultModelAlias }, ...this._chatModels];
+                const selected = mount.dataset.selectedModel || '';
+                if (selected && !this._getModelByAlias(selected)) {
+                    models.push({ alias: selected, provider_name: '', model_name: '' });
+                }
+                return models.map((model) => ({
+                    value: model.alias,
+                    label: this._getModelLabel(model.alias),
+                    modelName: model.model_name,
+                    providerName: model.provider_name,
+                    description: this._getModelDetail(model.alias),
+                    vision: this._getModelByAlias(model.alias || this._defaultModelAlias)?.vision === true,
+                    efforts: this._getSupportedEffortValues(model.alias || this._defaultModelAlias)
+                }));
+            },
+            onChange: ({ model, effort }) => {
+                mount.dataset.selectedModel = model;
+                mount.dataset.selectedEffort = effort;
+                summary.innerHTML = this._renderModelSummary(model, effort);
             }
-            const query = search.value.trim().toLowerCase();
-            const matches = models.filter((model) =>
-                [this._getModelLabel(model.alias), model.model_name, model.provider_name]
-                    .join(' ')
-                    .toLowerCase()
-                    .includes(query)
-            );
-            modelList.innerHTML =
-                matches
-                    .map((model) => {
-                        const active = model.alias === selectedModel;
-                        const hasVision =
-                            this._getModelByAlias(model.alias || this._defaultModelAlias)?.vision === true;
-                        return `<button class="ctx-item tm-model-picker-option${active ? ' active' : ''}" type="button" data-model-alias="${escapeHtml(model.alias)}" aria-haspopup="menu" aria-expanded="false" aria-controls="tm-edit-model-effort-submenu" title="${escapeHtml(this._getModelDetail(model.alias))}">
-                    ${getModelIconTile(hasVision)}
-                    <span class="ctx-label">${escapeHtml(this._getModelLabel(model.alias))}${hasVision ? `<span class="ctx-badge blue">${escapeHtml(this._t('model.vision'))}</span>` : ''}</span>
-                    ${active ? '<span class="ctx-item-check"><i class="fas fa-check" aria-hidden="true"></i></span>' : ''}
-                    <span class="ctx-arrow"><i class="fas fa-chevron-right" aria-hidden="true"></i></span>
-                </button>`;
-                    })
-                    .join('') ||
-                `<div class="ctx-empty" role="status">${escapeHtml(this._t('renderer.todo.model.noResults'))}</div>`;
-            previewItem = null;
-            setVisible(submenu, false);
-            modelList.querySelectorAll<HTMLButtonElement>('[data-model-alias]').forEach((item) => {
-                const preview = () => showEfforts(item.dataset.modelAlias || '', item);
-                // On narrow windows, hover must not put an effort under the pointer before the click.
-                item.addEventListener('mouseenter', () => {
-                    if (!compact) preview();
-                });
-                item.addEventListener('focus', () => {
-                    if (!compact) preview();
-                });
-                item.addEventListener('click', preview);
-            });
-        };
-        const commitEffort = (event: Event) => {
-            const item = (event.target as Element).closest<HTMLElement>('[data-effort-value]');
-            if (!item || !effortList.contains(item)) return;
-            selectedModel = previewModel;
-            selectedEffort = item.dataset.effortValue || '';
-            picker.dataset.selectedModel = selectedModel;
-            picker.dataset.selectedEffort = selectedEffort;
-            summary.innerHTML = this._renderModelSummary(selectedModel, selectedEffort);
-            close(true);
-        };
-        const toggle = () => {
-            if (open) {
-                close();
-                return;
-            }
-            open = true;
-            trigger.setAttribute('aria-expanded', 'true');
-            search.value = '';
-            renderModels();
-            setVisible(menu, true);
-            positionMenu();
-            search.focus();
-        };
-        const filter = () => {
-            renderModels();
-            positionMenu();
-        };
-        const outsideClick = (event: Event) => {
-            if (open && !picker.contains(event.target as Node)) close();
-        };
-        const keydown = (event: KeyboardEvent) => {
-            if (!open) return;
-            const target = event.target as HTMLElement;
-            if (!picker.contains(target)) return;
-            if (event.key === 'Escape') {
-                event.preventDefault();
-                event.stopPropagation();
-                close(true);
-            } else if (event.key === 'ArrowRight' && modelList.contains(target)) {
-                event.preventDefault();
-                showEfforts(target.dataset.modelAlias || '', target as HTMLButtonElement);
-                effortList.querySelector<HTMLButtonElement>('button')?.focus();
-            } else if (event.key === 'ArrowLeft' && effortList.contains(target)) {
-                event.preventDefault();
-                setVisible(menu, true);
-                if (compact) setVisible(submenu, false);
-                previewItem?.focus();
-            } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-                const inEfforts = effortList.contains(target);
-                const list = inEfforts ? effortList : modelList;
-                const items = Array.from(list.querySelectorAll<HTMLButtonElement>('button'));
-                if (items.length === 0) return;
-                event.preventDefault();
-                const index = items.indexOf(target as HTMLButtonElement);
-                const next =
-                    index < 0
-                        ? event.key === 'ArrowDown'
-                            ? 0
-                            : items.length - 1
-                        : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-                items[next].focus();
-            } else if (event.key === 'Tab') {
-                close();
-            }
-        };
-        const scroll = (event: Event) => {
-            if (open && !menu.contains(event.target as Node) && !submenu.contains(event.target as Node)) close();
-            else positionSubmenu();
-        };
-        const goBack = () => {
-            setVisible(submenu, false);
-            setVisible(menu, true);
-            positionMenu();
-            previewItem?.focus();
-        };
-        const resize = () => close();
-        trigger.addEventListener('click', toggle);
-        back.addEventListener('click', goBack);
-        search.addEventListener('input', filter);
-        effortList.addEventListener('click', commitEffort);
-        document.addEventListener('click', outsideClick, true);
-        document.addEventListener('keydown', keydown);
-        document.addEventListener('scroll', scroll, true);
-        window.addEventListener('resize', resize);
-        renderModels();
+        });
         this._modelPickerCleanup = () => {
-            close();
-            trigger.removeEventListener('click', toggle);
-            back.removeEventListener('click', goBack);
-            search.removeEventListener('input', filter);
-            effortList.removeEventListener('click', commitEffort);
-            document.removeEventListener('click', outsideClick, true);
-            document.removeEventListener('keydown', keydown);
-            document.removeEventListener('scroll', scroll, true);
-            window.removeEventListener('resize', resize);
+            picker.destroy();
             this._modelPickerCleanup = null;
         };
     }
 
-    private _renderWorkspaceOptions(workspace: TodoWorkspaceConfig | undefined, recentWorkspaces: string[]): string {
-        const selectedValue = getTodoWorkspaceSelectValue(workspace);
-        const selectedPath = workspace?.type === 'path' ? workspace.path : '';
-        const uniqueRecent = Array.from(new Set(recentWorkspaces));
-        const recentOptions = uniqueRecent
-            .map((workspacePath) => {
-                const value = `${WORKSPACE_SELECT_PATH_PREFIX}${workspacePath}`;
-                const selected = value === selectedValue ? ' selected' : '';
-                return `<option value="${escapeHtml(value)}"${selected}>${escapeHtml(getWorkspaceDirName(workspacePath))} - ${escapeHtml(workspacePath)}</option>`;
-            })
-            .join('');
-        const customPathOption =
-            selectedPath && !uniqueRecent.includes(selectedPath)
-                ? `<option value="${escapeHtml(selectedValue)}" selected>${escapeHtml(getWorkspaceDirName(selectedPath))} - ${escapeHtml(selectedPath)}</option>`
-                : '';
-
-        return `
-                    <option value="${WORKSPACE_SELECT_DEFAULT}"${selectedValue === WORKSPACE_SELECT_DEFAULT ? ' selected' : ''}>${escapeHtml(this._t('renderer.todo.workspace.default'))}</option>
-                    <option value="${WORKSPACE_SELECT_ISOLATED}"${selectedValue === WORKSPACE_SELECT_ISOLATED ? ' selected' : ''}>${escapeHtml(this._t('renderer.todo.workspace.isolated'))}</option>
-                    ${recentOptions ? `<optgroup label="${escapeHtml(this._t('renderer.todo.workspace.recent'))}">${recentOptions}</optgroup>` : ''}
-                    ${customPathOption}
-                    <option value="${WORKSPACE_SELECT_OTHER}">${escapeHtml(this._t('renderer.todo.workspace.other'))}</option>`;
+    private _workspacePathChoice(path: string) {
+        return { value: `${WORKSPACE_SELECT_PATH_PREFIX}${path}`, label: `${getWorkspaceDirName(path)} - ${path}` };
     }
 
-    private _ensureWorkspacePathOption(select: HTMLSelectElement, workspacePath: string): void {
-        const value = `${WORKSPACE_SELECT_PATH_PREFIX}${workspacePath}`;
-        if (Array.from(select.options).some((opt) => opt.value === value)) return;
-
-        const opt = document.createElement('option');
-        opt.value = value;
-        opt.textContent = `${getWorkspaceDirName(workspacePath)} - ${workspacePath}`;
-
-        const otherOption = Array.from(select.options).find((item) => item.value === WORKSPACE_SELECT_OTHER);
-        select.insertBefore(opt, otherOption || null);
+    private _getWorkspaceOptions(workspace: TodoWorkspaceConfig | undefined, recentWorkspaces: string[]) {
+        const recent = Array.from(new Set(recentWorkspaces));
+        const selectedPath = workspace?.type === 'path' ? workspace.path : '';
+        return [
+            { value: WORKSPACE_SELECT_DEFAULT, label: this._t('renderer.todo.workspace.default') },
+            { value: WORKSPACE_SELECT_ISOLATED, label: this._t('renderer.todo.workspace.isolated') },
+            ...recent.map((path) => ({ ...this._workspacePathChoice(path), group: this._t('renderer.todo.workspace.recent') })),
+            ...(selectedPath && !recent.includes(selectedPath) ? [this._workspacePathChoice(selectedPath)] : []),
+            { value: WORKSPACE_SELECT_OTHER, label: this._t('renderer.todo.workspace.other') }
+        ];
     }
 
     private _updateWorkspaceHint(): void {
-        const select = this.querySelector('#tm-edit-workspace') as HTMLSelectElement;
+        const select = this.querySelector('#tm-edit-workspace') as HTMLButtonElement;
         const hint = this.querySelector('#tm-edit-workspace-hint') as HTMLElement;
         if (!select || !hint) return;
 
-        const workspace = parseTodoWorkspaceSelectValue(select.value);
-        if (select.value === WORKSPACE_SELECT_DEFAULT) {
+        const workspace = parseTodoWorkspaceSelectValue(select.getAttribute('value')!);
+        if (select.getAttribute('value')! === WORKSPACE_SELECT_DEFAULT) {
             hint.textContent = this._t('renderer.todo.workspace.hintDefault');
         } else if (workspace?.type === 'isolated') {
             hint.textContent = this._t('renderer.todo.workspace.hintIsolated');
@@ -2513,16 +2218,16 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         });
     }
 
-    private _bindWorkspaceSelect() {
-        const select = this.querySelector('#tm-edit-workspace') as HTMLSelectElement;
+    private _bindWorkspaceSelect(options: ReturnType<TodoMgrEntryWidget['_getWorkspaceOptions']>) {
+        const select = this.querySelector('#tm-edit-workspace') as HTMLButtonElement;
         if (!select) return;
 
-        let previousValue = select.value || WORKSPACE_SELECT_DEFAULT;
+        let previousValue = select.getAttribute('value')! || WORKSPACE_SELECT_DEFAULT;
         this._updateWorkspaceHint();
 
         select.addEventListener('change', async () => {
-            if (select.value !== WORKSPACE_SELECT_OTHER) {
-                previousValue = select.value;
+            if (select.getAttribute('value')! !== WORKSPACE_SELECT_OTHER) {
+                previousValue = select.getAttribute('value')!;
                 this._updateWorkspaceHint();
                 return;
             }
@@ -2535,19 +2240,24 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
                 title: t('renderer.workspacePicker.titleWithName', { name: title }),
                 t
             });
+            if (!select.isConnected) return;
             if (selected) {
-                this._ensureWorkspacePathOption(select, selected);
-                select.value = `${WORKSPACE_SELECT_PATH_PREFIX}${selected}`;
+                const option = this._workspacePathChoice(selected);
+                if (!options.some((item) => item.value === option.value)) {
+                    options.splice(options.length - 1, 0, option);
+                }
+                updateDropdownSelect(select, option.value, options);
             } else {
-                select.value = previousValue;
+                updateDropdownSelect(select, previousValue);
             }
-            previousValue = select.value || WORKSPACE_SELECT_DEFAULT;
+            select.focus();
+            previousValue = select.getAttribute('value')! || WORKSPACE_SELECT_DEFAULT;
             this._updateWorkspaceHint();
         });
     }
 
     private async _loadDeliverTargets(todo: GlobalTodo | null, preferredValue?: string) {
-        const select = this.querySelector('#tm-edit-deliver-target') as HTMLSelectElement;
+        const select = this.querySelector('#tm-edit-deliver-target') as HTMLButtonElement;
         if (!select) return;
 
         const selectedValue =
@@ -2555,7 +2265,8 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
             (todo?.deliver && (!todo.deliver.type || todo.deliver.type === 'channel')
                 ? `${todo.deliver.channel}:${todo.deliver.accountId}:${todo.deliver.recipientId}`
                 : '');
-        select.innerHTML = `<option value="">${escapeHtml(this._t('renderer.todo.edit.deliverDefault'))}</option>`;
+        const options = [{ value: '', label: this._t('renderer.todo.edit.deliverDefault'), disabled: false }];
+        const revision = ++this._deliverTargetsRevision;
 
         try {
             const channels: {
@@ -2566,39 +2277,35 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
                 recipients: { recipientId: string; displayName: string; chatType: string }[];
             }[] = await window.applicationAPI.callMainWorld('getConnectedChannelsForUI');
 
-            if (!select.isConnected) return;
-
+            if (!select.isConnected || revision !== this._deliverTargetsRevision) return;
             for (const ch of channels) {
-                if (ch.recipients.length === 0) {
-                    const opt = document.createElement('option');
-                    opt.value = '';
-                    opt.textContent = `${ch.label}${this._t('renderer.todo.deliver.noContacts')}`;
-                    opt.disabled = true;
-                    select.appendChild(opt);
-                } else {
-                    for (const r of ch.recipients) {
-                        const opt = document.createElement('option');
-                        opt.value = `${ch.channelId}:${ch.accountId}:${r.recipientId}`;
-                        const typeHint = r.chatType === 'group' ? this._t('renderer.todo.deliver.groupHint') : '';
-                        opt.textContent = `${ch.label} - ${r.displayName}${typeHint ? ` [${typeHint}]` : ''}`;
-                        select.appendChild(opt);
-                    }
+                if (!ch.recipients.length) {
+                    options.push({
+                        value: '',
+                        label: `${ch.label}${this._t('renderer.todo.deliver.noContacts')}`,
+                        disabled: true
+                    });
+                }
+                for (const recipient of ch.recipients) {
+                    const typeHint = recipient.chatType === 'group' ? this._t('renderer.todo.deliver.groupHint') : '';
+                    options.push({
+                        value: `${ch.channelId}:${ch.accountId}:${recipient.recipientId}`,
+                        label: `${ch.label} - ${recipient.displayName}${typeHint ? ` [${typeHint}]` : ''}`,
+                        disabled: false
+                    });
                 }
             }
-
-            if (selectedValue) {
-                select.value = selectedValue;
-            }
+            updateDropdownSelect(select, selectedValue, options);
         } catch {
-            // 获取渠道列表失败时保持默认选项
+            // 保留已加载的接收目标，下次刷新时重试。
         }
     }
 
     private _refreshDeliverTargetsInEdit() {
-        const select = this.querySelector('#tm-edit-deliver-target') as HTMLSelectElement;
+        const select = this.querySelector('#tm-edit-deliver-target') as HTMLButtonElement;
         if (!select) return;
 
-        const currentValue = select.value;
+        const currentValue = select.getAttribute('value')!;
         const todo =
             this.selectedTodoId && this.selectedTodoId !== '__new__'
                 ? this.globalTodos.find((t) => t.id === this.selectedTodoId) || null
@@ -2656,9 +2363,29 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
                     <div class="tm-dt-cal-days" id="tm-dt-cal-days"></div>
                     <div class="tm-dt-time-row">
                         <span class="tm-dt-time-label">${escapeHtml(this._t('renderer.todo.datetime.time'))}</span>
-                        <select class="tm-dt-time-select" id="tm-dt-hour"></select>
+                        ${renderDropdownSelect({
+                            id: 'tm-dt-hour',
+                            label: this._t('renderer.todo.frequency.hours'),
+                            value: String(this._dtHour),
+                            options: Array.from({ length: 24 }, (_, value) => ({
+                                value: String(value),
+                                label: String(value).padStart(2, '0')
+                            })),
+                            compact: true,
+                            style: 'width: 66px'
+                        })}
                         <span class="tm-dt-time-colon">:</span>
-                        <select class="tm-dt-time-select" id="tm-dt-minute"></select>
+                        ${renderDropdownSelect({
+                            id: 'tm-dt-minute',
+                            label: this._t('renderer.todo.frequency.minutes'),
+                            value: String(this._dtMinute),
+                            options: Array.from({ length: 60 }, (_, value) => ({
+                                value: String(value),
+                                label: String(value).padStart(2, '0')
+                            })),
+                            compact: true,
+                            style: 'width: 66px'
+                        })}
                     </div>
                     <div class="tm-dt-footer">
                         <button class="tm-dt-today-btn" id="tm-dt-today" type="button">${escapeHtml(this._t('renderer.todo.datetime.today'))}</button>
@@ -2668,30 +2395,10 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
             </div>
         </div>`;
 
-        this._buildTimeSelects();
+        bindDropdownSelects(container);
         this._renderCalendar();
         this._updateDtDisplay();
         this._bindDtEvents();
-    }
-
-    private _buildTimeSelects() {
-        const hourSel = this.querySelector('#tm-dt-hour') as HTMLSelectElement;
-        const minSel = this.querySelector('#tm-dt-minute') as HTMLSelectElement;
-        if (!hourSel || !minSel) return;
-
-        let hourHtml = '';
-        for (let h = 0; h < 24; h++) {
-            const sel = h === this._dtHour ? ' selected' : '';
-            hourHtml += `<option value="${h}"${sel}>${String(h).padStart(2, '0')}</option>`;
-        }
-        hourSel.innerHTML = hourHtml;
-
-        let minHtml = '';
-        for (let m = 0; m < 60; m++) {
-            const sel = m === this._dtMinute ? ' selected' : '';
-            minHtml += `<option value="${m}"${sel}>${String(m).padStart(2, '0')}</option>`;
-        }
-        minSel.innerHTML = minHtml;
     }
 
     private _renderCalendar() {
@@ -2774,8 +2481,8 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         const prevBtn = this.querySelector('#tm-dt-prev-month') as HTMLElement;
         const nextBtn = this.querySelector('#tm-dt-next-month') as HTMLElement;
         const grid = this.querySelector('#tm-dt-cal-days') as HTMLElement;
-        const hourSel = this.querySelector('#tm-dt-hour') as HTMLSelectElement;
-        const minSel = this.querySelector('#tm-dt-minute') as HTMLSelectElement;
+        const hourSel = this.querySelector('#tm-dt-hour') as HTMLButtonElement;
+        const minSel = this.querySelector('#tm-dt-minute') as HTMLButtonElement;
         const todayBtn = this.querySelector('#tm-dt-today') as HTMLElement;
         const confirmBtn = this.querySelector('#tm-dt-confirm') as HTMLElement;
         const display = this.querySelector('#tm-dt-display') as HTMLElement;
@@ -2824,11 +2531,11 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         });
 
         hourSel?.addEventListener('change', () => {
-            this._dtHour = parseInt(hourSel.value, 10);
+            this._dtHour = parseInt(hourSel.getAttribute('value')!, 10);
             this._updateDtDisplay();
         });
         minSel?.addEventListener('change', () => {
-            this._dtMinute = parseInt(minSel.value, 10);
+            this._dtMinute = parseInt(minSel.getAttribute('value')!, 10);
             this._updateDtDisplay();
         });
 
@@ -2912,58 +2619,58 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
             appMap.get(ev.bundleName)!.events.push({ eventName: ev.eventName, eventDescription: ev.eventDescription });
         }
 
-        const bundleOptions = Array.from(appMap.entries())
-            .map(
-                ([bn, info]) =>
-                    `<option value="${escapeHtml(bn)}"${bn === curBundle ? ' selected' : ''}>${escapeHtml(info.appName)}（${escapeHtml(bn)}）</option>`
-            )
-            .join('');
+        const bundleOptions = Array.from(appMap, ([value, info]) => ({
+            value,
+            label: `${info.appName}（${value}）`
+        }));
 
         const t = this._t;
         container.innerHTML = `
         <div class="tm-edit-field">
             <label class="tm-edit-label">${escapeHtml(t('renderer.todo.event.bundleLabel'))}</label>
-            <select class="tm-edit-select" id="tm-edit-event-bundle">
-                <option value="">${escapeHtml(t('renderer.todo.event.selectBundle'))}</option>
-                ${bundleOptions}
-            </select>
+            ${renderDropdownSelect({
+                id: 'tm-edit-event-bundle',
+                label: t('renderer.todo.event.bundleLabel'),
+                value: curBundle || '',
+                options: [{ value: '', label: t('renderer.todo.event.selectBundle') }, ...bundleOptions]
+            })}
         </div>
         <div class="tm-edit-field">
             <label class="tm-edit-label">${escapeHtml(t('renderer.todo.event.nameLabel'))}</label>
-            <select class="tm-edit-select" id="tm-edit-event-name">
-                <option value="">${escapeHtml(t('renderer.todo.event.selectBundleFirst'))}</option>
-            </select>
+            ${renderDropdownSelect({
+                id: 'tm-edit-event-name',
+                label: t('renderer.todo.event.nameLabel'),
+                value: '',
+                options: [{ value: '', label: t('renderer.todo.event.selectBundleFirst') }]
+            })}
         </div>`;
+
+        bindDropdownSelects(container);
 
         // If there's a current bundle selected, populate events
         if (curBundle) this._updateEventNameOptions(curBundle, curEvent);
 
         this.querySelector('#tm-edit-event-bundle')?.addEventListener('change', (e) => {
-            const bn = (e.target as HTMLSelectElement).value;
+            const bn = (e.target as HTMLButtonElement).getAttribute('value')!;
             this._updateEventNameOptions(bn, '');
         });
     }
 
     private _updateEventNameOptions(bundleName: string, selectedEvent: string) {
-        const eventSelect = this.querySelector('#tm-edit-event-name') as HTMLSelectElement;
+        const eventSelect = this.querySelector('#tm-edit-event-name') as HTMLButtonElement;
         if (!eventSelect) return;
 
         const events = this._cachedEvents || [];
         const bundleEvents = events.filter((e) => e.bundleName === bundleName);
 
-        if (bundleEvents.length === 0) {
-            eventSelect.innerHTML = `<option value="">${escapeHtml(this._t('renderer.todo.event.noEvents'))}</option>`;
-            return;
-        }
-
-        eventSelect.innerHTML =
-            `<option value="">${escapeHtml(this._t('renderer.todo.event.selectEvent'))}</option>` +
-            bundleEvents
-                .map(
-                    (e) =>
-                        `<option value="${escapeHtml(e.eventName)}"${e.eventName === selectedEvent ? ' selected' : ''}>${escapeHtml(e.eventName)} — ${escapeHtml(e.eventDescription)}</option>`
-                )
-                .join('');
+        const placeholder = bundleEvents.length ? 'renderer.todo.event.selectEvent' : 'renderer.todo.event.noEvents';
+        updateDropdownSelect(eventSelect, selectedEvent, [
+            { value: '', label: this._t(placeholder) },
+            ...bundleEvents.map((event) => ({
+                value: event.eventName,
+                label: `${event.eventName} — ${event.eventDescription}`
+            }))
+        ]);
     }
 
     /* ═══════════════════════════
@@ -2974,7 +2681,7 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         const title = (this.querySelector('#tm-edit-title') as HTMLInputElement)?.value?.trim();
         const content = (this.querySelector('#tm-edit-content') as HTMLTextAreaElement)?.value?.trim();
         const isEnabled = (this.querySelector('#tm-edit-enabled') as HTMLInputElement)?.checked !== false;
-        const triggerType = (this.querySelector('#tm-edit-trigger-type') as HTMLSelectElement)?.value;
+        const triggerType = (this.querySelector('#tm-edit-trigger-type') as HTMLButtonElement)?.getAttribute('value');
 
         if (!title || !content) {
             this._flashInputError('#tm-edit-title', !title);
@@ -3017,8 +2724,8 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
                 break;
             }
             case 'event': {
-                const bundleName = (this.querySelector('#tm-edit-event-bundle') as HTMLSelectElement)?.value;
-                const eventName = (this.querySelector('#tm-edit-event-name') as HTMLSelectElement)?.value;
+                const bundleName = (this.querySelector('#tm-edit-event-bundle') as HTMLButtonElement)?.getAttribute('value');
+                const eventName = (this.querySelector('#tm-edit-event-name') as HTMLButtonElement)?.getAttribute('value');
                 if (!bundleName || !eventName) {
                     // 类型已切到事件但未选完整事件时阻止保存：静默保留旧触发器会让
                     // 用户看到的类型与实际持久化结果不一致。
@@ -3031,7 +2738,7 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         }
 
         // 解析投递目标（格式: channelId:accountId:recipientId）
-        const deliverTargetValue = (this.querySelector('#tm-edit-deliver-target') as HTMLSelectElement)?.value || '';
+        const deliverTargetValue = (this.querySelector('#tm-edit-deliver-target') as HTMLButtonElement)?.getAttribute('value') || '';
         let deliver: any = undefined;
         if (deliverTargetValue) {
             const parts = deliverTargetValue.split(':');
@@ -3043,7 +2750,7 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
             }
         }
         const workspaceValue =
-            (this.querySelector('#tm-edit-workspace') as HTMLSelectElement)?.value || WORKSPACE_SELECT_DEFAULT;
+            (this.querySelector('#tm-edit-workspace') as HTMLButtonElement)?.getAttribute('value') || WORKSPACE_SELECT_DEFAULT;
         const workspace = parseTodoWorkspaceSelectValue(workspaceValue) || null;
         const modelPicker = this.querySelector('#tm-edit-model-picker') as HTMLElement | null;
         const selectedModel = modelPicker?.dataset.selectedModel || '';

@@ -136,30 +136,7 @@ export function readTaskTrashSummary(taskId: string): TrashEntry[] {
     return readTrashSummary(getTaskTrashDirectory(taskId, false));
 }
 
-// ── 统一回收站：搜索 ────────────────────────────────────────────────────────
-
-export interface TrashSearchOptions {
-    /** 回收站根目录；缺省时使用 `<opendeskDir>/trash/` */
-    trashRoot?: string;
-    /** task：只搜指定任务；global：跨任务搜索 */
-    scope: 'task' | 'global';
-    /** scope=task 时的任务 ID */
-    taskId?: string;
-    /** 大小写不敏感的子串，匹配原始路径；空串/缺省表示不按关键字过滤 */
-    keyword?: string;
-    /**
-     * scope=global 且无关键字时生效：只列出这些任务的回收站
-     * （"最近一个星期的任务"场景由调用方按任务交互时间传入）。
-     */
-    recentTaskIds?: string[];
-    offset?: number;
-    limit?: number;
-}
-
-export interface TrashSearchResult {
-    total: number;
-    entries: Array<TrashEntry & { task_id: string }>;
-}
+// ── 统一回收站：按任务分组全量列举 ──────────────────────────────────────────
 
 /** 枚举回收站根目录下的任务目录（仅目录名匹配任务 ID 约定）。 */
 function listTaskTrashDirectories(trashRoot: string): string[] {
@@ -172,47 +149,43 @@ function listTaskTrashDirectories(trashRoot: string): string[] {
     return names.filter((name) => TRASH_TASK_DIR_PATTERN.test(name)).sort();
 }
 
+/** 删除时间的毫秒时间戳；缺失/无法解析按 0 处理（排序时沉到最后）。 */
 function deletedAtTime(entry: TrashEntry): number {
     const time = Date.parse(entry.deleted_at);
     return Number.isFinite(time) ? time : 0;
 }
 
+export interface TrashTaskGroup {
+    /** 回收站目录名即任务 ID */
+    task_id: string;
+    /** 该任务回收站中的条目，按删除时间从近到远排序 */
+    entries: TrashEntry[];
+}
+
 /**
- * 搜索回收站条目。结果按删除时间从近到远排序（原生侧追加了同名条目的场景
- * 同样按时间稳定排序），分页由 offset/limit 控制，total 为过滤后的总数。
+ * 全量列举回收站条目并按任务分组。
+ *
+ * 文件回收站应用需要一次拿到所有分组（渲染侧本地过滤，输入即筛不压主进程），
+ * 因此这里不做关键字过滤，也不按任务交互时间裁剪（超期任务的回收站在启动时
+ * 已清理）；空目录（summary 缺失或损坏导致没有条目）不返回。分组按各自最新一条
+ * 删除时间从近到远排序。
+ *
+ * options.taskIds 是可选的任务白名单：传入后只返回这些任务的回收站，任务已被
+ * 删除、或运行期残留的孤儿目录不展示（其清理交给启动时的过期清理流程）。
  */
-export function searchTrashEntries(options: TrashSearchOptions): TrashSearchResult {
-    const trashRoot = options.trashRoot ?? getTrashRootDirectory();
-    const keyword = (options.keyword ?? '').trim().toLowerCase();
-
-    let taskDirs: string[];
-    if (options.scope === 'task') {
-        taskDirs = options.taskId && TRASH_TASK_DIR_PATTERN.test(options.taskId) ? [options.taskId] : [];
-    } else if (keyword) {
-        // 有关键字：全局搜索所有任务
-        taskDirs = listTaskTrashDirectories(trashRoot);
-    } else if (options.recentTaskIds) {
-        taskDirs = options.recentTaskIds.filter((taskId) => TRASH_TASK_DIR_PATTERN.test(taskId));
-    } else {
-        taskDirs = listTaskTrashDirectories(trashRoot);
+export function listTrashTaskGroups(options?: { trashRoot?: string; taskIds?: ReadonlySet<string> }): TrashTaskGroup[] {
+    const trashRoot = options?.trashRoot ?? getTrashRootDirectory();
+    const taskIds = options?.taskIds;
+    const groups: TrashTaskGroup[] = [];
+    for (const taskId of listTaskTrashDirectories(trashRoot)) {
+        if (taskIds && !taskIds.has(taskId)) continue;
+        const entries = readTrashSummary(path.join(trashRoot, taskId));
+        if (entries.length === 0) continue;
+        entries.sort((a, b) => deletedAtTime(b) - deletedAtTime(a));
+        groups.push({ task_id: taskId, entries });
     }
-
-    const matched: Array<TrashEntry & { task_id: string }> = [];
-    for (const taskId of taskDirs) {
-        const taskDir = path.join(trashRoot, taskId);
-        for (const entry of readTrashSummary(taskDir)) {
-            if (keyword && !entry.original_path.toLowerCase().includes(keyword)) continue;
-            matched.push({ ...entry, task_id: taskId });
-        }
-    }
-    matched.sort((a, b) => deletedAtTime(b) - deletedAtTime(a));
-
-    const offset = Math.max(0, Math.floor(options.offset ?? 0));
-    const limit = Math.max(0, Math.floor(options.limit ?? matched.length));
-    return {
-        total: matched.length,
-        entries: matched.slice(offset, offset + limit)
-    };
+    groups.sort((a, b) => deletedAtTime(b.entries[0]) - deletedAtTime(a.entries[0]));
+    return groups;
 }
 
 // ── 统一回收站：恢复 ────────────────────────────────────────────────────────
@@ -225,6 +198,24 @@ export interface TrashRestoreOptions {
     overwrite: boolean;
 }
 
+/**
+ * 失败原因标识。message 是给日志/排查的技术信息，UI 侧应当按 code 走自己的
+ * 词典做本地化，避免英文技术信息直接出现在用户提示里。
+ *
+ * 运行时列表与类型同源：UI 词典契约测试按它逐个校验 `error.<code>` 是否存在，
+ * 新增原因时不会漏文案。
+ */
+export const TRASH_FAILURE_CODES = [
+    'invalid_task_id',
+    'invalid_uuid',
+    'entry_not_found',
+    'back_file_missing',
+    'parent_directory_failed',
+    'copy_failed'
+] as const;
+
+export type TrashFailureCode = (typeof TRASH_FAILURE_CODES)[number];
+
 export interface TrashRestoreResult {
     restored: boolean;
     /** 目标路径已存在（overwrite=false 或内容一致时出现） */
@@ -235,7 +226,10 @@ export interface TrashRestoreResult {
     target_mtime?: number;
     /** 恢复目标路径（成功或已存在时返回） */
     target?: string;
+    /** 失败时的技术信息 */
     message?: string;
+    /** 失败原因（仅 restored=false 且有明确原因时出现） */
+    code?: TrashFailureCode;
 }
 
 /** 流式计算文件 SHA-1（大文件不全量读入内存）；失败返回 null。 */
@@ -304,20 +298,20 @@ function ensureParentDirectory(parent: string): void {
 export function restoreTrashEntry(options: TrashRestoreOptions): TrashRestoreResult {
     const { taskId, uuid, overwrite } = options;
     if (!UUID_PATTERN.test(uuid)) {
-        return { restored: false, message: 'invalid trash uuid' };
+        return { restored: false, message: 'invalid trash uuid', code: 'invalid_uuid' };
     }
     // taskId 来自 renderer 的 IPC 入参：约束字符集防路径穿越（目录名即任务 ID）
     if (!TRASH_TASK_DIR_PATTERN.test(taskId)) {
-        return { restored: false, message: 'invalid trash task id' };
+        return { restored: false, message: 'invalid trash task id', code: 'invalid_task_id' };
     }
     const taskDir = path.join(options.trashRoot ?? getTrashRootDirectory(), taskId);
     const entry = readTrashSummary(taskDir).find((item) => item.uuid === uuid);
     if (!entry) {
-        return { restored: false, message: 'trash entry not found' };
+        return { restored: false, message: 'trash entry not found', code: 'entry_not_found' };
     }
     const backPath = path.join(taskDir, `${uuid}${TRASH_BACK_SUFFIX}`);
     if (!fs.existsSync(backPath)) {
-        return { restored: false, message: 'trash back file missing' };
+        return { restored: false, message: 'trash back file missing', code: 'back_file_missing' };
     }
     const target = entry.original_path;
     if (fs.existsSync(target)) {
@@ -347,7 +341,11 @@ export function restoreTrashEntry(options: TrashRestoreOptions): TrashRestoreRes
         try {
             ensureParentDirectory(path.dirname(target));
         } catch (error) {
-            return { restored: false, message: `cannot create parent directory: ${error}` };
+            return {
+                restored: false,
+                message: `cannot create parent directory: ${error}`,
+                code: 'parent_directory_failed'
+            };
         }
     }
     try {
@@ -356,7 +354,7 @@ export function restoreTrashEntry(options: TrashRestoreOptions): TrashRestoreRes
         return { restored: true, target };
     } catch (error) {
         logger.warn(`[trash] 恢复失败: ${backPath} -> ${target} ${error}`);
-        return { restored: false, message: `restore failed: ${error}` };
+        return { restored: false, message: `restore failed: ${error}`, code: 'copy_failed' };
     }
 }
 
@@ -384,31 +382,38 @@ export function getTrashPreviewRoot(): string {
  * 为"打开"准备回收站条目的预览副本：以删除时的原始文件名复制到临时目录。
  * `<uuid>.back` 的扩展名无应用关联，按原始文件名命名后系统默认应用才能选中
  * 正确的程序。.back 落盘后内容不可变，副本已存在时直接复用（临时目录由系统
- * 或应用退出清理）。返回副本路径；失败返回 message。
+ * 或应用退出清理）。返回副本路径；失败返回 message（技术信息）与 code（供 UI 本地化）。
  */
-export function prepareTrashPreviewCopy(options: TrashPreviewOptions): { path?: string; message?: string } {
+export function prepareTrashPreviewCopy(options: TrashPreviewOptions): {
+    path?: string;
+    message?: string;
+    code?: TrashFailureCode;
+} {
     const { taskId, uuid } = options;
     if (!UUID_PATTERN.test(uuid)) {
-        return { message: 'invalid trash uuid' };
+        return { message: 'invalid trash uuid', code: 'invalid_uuid' };
     }
     if (!TRASH_TASK_DIR_PATTERN.test(taskId)) {
-        return { message: 'invalid trash task id' };
+        return { message: 'invalid trash task id', code: 'invalid_task_id' };
     }
     const taskDir = path.join(options.trashRoot ?? getTrashRootDirectory(), taskId);
     const entry = readTrashSummary(taskDir).find((item) => item.uuid === uuid);
     if (!entry) {
-        return { message: 'trash entry not found' };
+        return { message: 'trash entry not found', code: 'entry_not_found' };
     }
     const backPath = path.join(taskDir, `${uuid}${TRASH_BACK_SUFFIX}`);
     if (!fs.existsSync(backPath)) {
-        return { message: 'trash back file missing' };
+        return { message: 'trash back file missing', code: 'back_file_missing' };
     }
     const previewRoot = options.previewRoot ?? getTrashPreviewRoot();
-    const name =
+    // 末段可能是 '.' / '..'（原始路径以目录引用结尾）：拼进预览路径会把副本写到
+    // 条目的专属目录之外，退回中性文件名
+    const rawName =
         entry.original_path
             .replace(/[\\/]+$/, '')
             .split(/[\\/]/)
             .pop() || 'file';
+    const name = rawName === '.' || rawName === '..' ? 'file' : rawName;
     const previewPath = path.join(previewRoot, taskId, uuid, name);
     if (!fs.existsSync(previewPath)) {
         try {
@@ -417,7 +422,7 @@ export function prepareTrashPreviewCopy(options: TrashPreviewOptions): { path?: 
             fs.cpSync(backPath, previewPath, { recursive: true });
         } catch (error) {
             logger.warn(`[trash] 创建预览副本失败: ${backPath} -> ${previewPath} ${error}`);
-            return { message: `cannot create preview copy: ${error}` };
+            return { message: `cannot create preview copy: ${error}`, code: 'copy_failed' };
         }
     }
     return { path: previewPath };

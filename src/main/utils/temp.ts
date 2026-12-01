@@ -80,7 +80,7 @@ export function buildAtomicWriteTmpPath(filePath: string): string {
 const ATOMIC_WRITE_MAX_RETRIES = 5;
 const ATOMIC_WRITE_RETRY_BASE_DELAY_MS = 10;
 
-function isTransientFileLockError(err: unknown): boolean {
+export function isTransientFileLockError(err: unknown): boolean {
     const code = (err as NodeJS.ErrnoException)?.code;
     return code === 'EPERM' || code === 'EACCES' || code === 'EBUSY';
 }
@@ -121,6 +121,33 @@ export function atomicWriteFileSync(filePath: string, content: string): void {
 }
 
 /**
+ * 规范化用于比较的路径（统一分隔符、去掉尾部斜杠，Windows 下忽略大小写）。
+ */
+function normalizeComparablePath(value: string): string {
+    const posix = value.replace(/\\/g, '/').replace(/\/+$/, '');
+    return process.platform === 'win32' ? posix.toLowerCase() : posix;
+}
+
+/**
+ * 判断目录是否是用户家目录本身或其祖先（如根目录）。
+ *
+ * 这类目录不能当作"临时目录"整体放行：放行家目录等于让权限引擎对家目录下
+ * 所有文件的读写都跳过用户确认。
+ */
+function isHomeOrWider(dir: string, homeDir: string): boolean {
+    const dirNorm = normalizeComparablePath(dir);
+    // 根目录（'/' 或 'C:'）本身过宽，在任何平台都不是有效的临时目录
+    if (!dirNorm || /^[a-zA-Z]:$/.test(dirNorm)) {
+        return true;
+    }
+    const homeNorm = normalizeComparablePath(homeDir);
+    if (!homeNorm) {
+        return false;
+    }
+    return homeNorm === dirNorm || homeNorm.startsWith(`${dirNorm}/`);
+}
+
+/**
  * 获取所有应被视为"临时目录"的路径列表（去重）。
  *
  * 除 getTempDir()（os.tmpdir()）外，还包含系统级临时目录：
@@ -128,7 +155,9 @@ export function atomicWriteFileSync(filePath: string, content: string): void {
  * - Linux: /tmp
  * - Windows: 无额外路径（os.tmpdir() 已覆盖 %TEMP%/%TMP%）
  *
- * 用于权限引擎将所有临时目录标记为始终允许。
+ * 用于权限引擎将所有临时目录标记为始终允许，因此退化到家目录（OpenHarmony 上
+ * TMPDIR 就是 HOME，os.tmpdir() 返回 /storage/Users/currentUser）或根目录的条目
+ * 必须剔除，否则家目录内所有文件读写都会绕过授权确认。
  */
 export function getAllTempDirs(): string[] {
     const dirs: string[] = [getTempDir()];
@@ -139,15 +168,18 @@ export function getAllTempDirs(): string[] {
         dirs.push('/tmp');
     }
 
+    const homeDir = getHomeDir();
+
     // 去重（规范化后比较）
     const seen = new Set<string>();
     const result: string[] = [];
     for (const dir of dirs) {
         const norm = dir.replace(/\\/g, '/');
-        if (!seen.has(norm)) {
-            seen.add(norm);
-            result.push(norm);
+        if (seen.has(norm) || isHomeOrWider(norm, homeDir)) {
+            continue;
         }
+        seen.add(norm);
+        result.push(norm);
     }
     return result;
 }

@@ -3,6 +3,8 @@
  * OpenDesk is licensed under Mulan PSL v2.
  */
 
+import dropdownCss from '../../../../renderer/styles/dropdown.css?inline';
+import { bindDropdownSelects, renderDropdownSelect } from '../../../../renderer/components/dropdown-select.js';
 import { OVERLAY_CSS } from '../../../../common/overlay-styles.js';
 import { escapeHtml } from '../../../../common/utils/escape.js';
 import { renderIcon } from '../../../../renderer/components/confirmModal';
@@ -702,7 +704,7 @@ class AppMgrEntryWidget extends HTMLElement {
             this.style.backgroundColor = '#1e1e1e';
         }
         this.shadowRoot.innerHTML = `
-            <style>${STYLE}</style>
+            <style>${STYLE}${dropdownCss}</style>
             ${this.renderShell()}
             ${this.renderCreateDialog()}
         `;
@@ -898,16 +900,17 @@ class AppMgrEntryWidget extends HTMLElement {
                         <button class="btn primary" data-action="save-metadata">保存信息</button>
                     </div>
                     <div class="form-section">
-                        <div class="section-title">当前版本</div>
+                        <div class="section-title" id="versionSelectLabel">当前版本</div>
                         <div class="field">
-                            <select id="versionSelect">
-                                ${versions
-                                    .map(
-                                        (version) =>
-                                            `<option value="${escapeHtml(version.versionId)}" ${version.versionId === app.currentVersionId ? 'selected' : ''}>${escapeHtml(version.versionName)} (${escapeHtml(version.versionId)})</option>`
-                                    )
-                                    .join('')}
-                            </select>
+                            ${renderDropdownSelect({
+                                id: 'versionSelect',
+                                labelId: 'versionSelectLabel',
+                                value: app.currentVersionId || versions[0]?.versionId || '',
+                                options: versions.map((version) => ({
+                                    value: version.versionId,
+                                    label: `${version.versionName} (${version.versionId})`
+                                }))
+                            })}
                         </div>
                     </div>
                     <div class="form-section">
@@ -988,6 +991,7 @@ class AppMgrEntryWidget extends HTMLElement {
     }
 
     bindEvents() {
+        bindDropdownSelects(this.shadowRoot);
         this.shadowRoot.querySelectorAll('[data-tab]').forEach((button) => {
             button.addEventListener('click', () => {
                 this.activeTab = button.dataset.tab;

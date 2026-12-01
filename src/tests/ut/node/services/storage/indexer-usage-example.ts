@@ -8,7 +8,7 @@
  * 应统一通过 BaseStorage 创建和管理。
  *
  * 运行方式：
- * npx tsx src/tests/ut/node/services/storage/indexer-usage-example.ts
+ * node --import tsx src/tests/ut/node/services/storage/indexer-usage-example.ts
  */
 
 import path from 'path';

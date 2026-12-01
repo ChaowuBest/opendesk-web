@@ -12,7 +12,7 @@
 import fs from 'fs';
 import path from 'path';
 import type { TaskState } from '../aikernel/states/tasks';
-import { atomicWriteFile } from './temp.js';
+import { atomicWriteJsonFile } from './json-stream-write.js';
 import type {
     UserMessage,
     AssistantMessage,
@@ -23,6 +23,7 @@ import type {
     ErrorMessagePart
 } from '../aikernel/messages';
 import { escapeHtml } from '../../common/utils/escape.js';
+import { getGoalSupplementDisplayText, shouldRenderGoalUserMessage } from '../../common/goal/user-message-display.js';
 import { GoalStates } from '../aikernel/goal/state.js';
 import { t } from '../../locale/index.js';
 
@@ -162,6 +163,14 @@ export async function exportTaskToHtml(task: TaskState, filePath: string): Promi
  * 序列化走内存态而非直接复制磁盘文件：任务可能存在尚未落盘的脏数据
  * （persistLater 有 2s 节流），内存序列化保证导出内容始终完整且与
  * _writeAll 落盘格式（4 空格缩进）一致。
+ *
+ * 内存防护（issue #341）：
+ * - 外置图片不做导出回填——回填需要深拷贝任务图 + 全量读盘 + 物化整个输出串，
+ *   对大任务会瞬间放大数倍内存直接 OOM。导出仅保留缩略图 + externalized 标记：
+ *   显示安全性由缩略图保证（旧版本/跨机器导入仍可正常显示），完整原图只存在于
+ *   源机器的 artifacts/<taskId>/images/；
+ * - 序列化走 atomicWriteJsonFile 流式写出，峰值内存只有写批次，不再物化整个
+ *   JSON 输出串。
  */
 export async function exportTaskJsonToFile(task: TaskState, filePath: string): Promise<void> {
     if (!filePath || typeof filePath !== 'string') {
@@ -172,7 +181,7 @@ export async function exportTaskJsonToFile(task: TaskState, filePath: string): P
     if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
     }
-    await atomicWriteFile(filePath, JSON.stringify(task.toJSON(), null, 4));
+    await atomicWriteJsonFile(filePath, task.toJSON(), 4);
 }
 
 export async function generateTaskHtml(task: TaskState): Promise<string> {
@@ -201,6 +210,9 @@ async function renderMessages(task: TaskState): Promise<string> {
 
     for (const message of task.chat_context.messages) {
         if (message.role === 'user') {
+            // 内部消息（hook 拒绝恢复、语言切换提醒、"从这里继续对话"注入的提示等）在 GUI 中
+            // 不对用户可见，导出也保持一致：只有会渲染成用户气泡的 goal 补充消息保留
+            if (!shouldRenderGoalUserMessage(message)) continue;
             html += await renderUserMessage(message);
         } else if (message.role === 'assistant') {
             html += await renderAssistantMessage(message);
@@ -211,40 +223,32 @@ async function renderMessages(task: TaskState): Promise<string> {
 }
 
 async function renderUserMessage(message: UserMessage): Promise<string> {
-    const isInternal = message.internal === true;
+    // goal 补充消息是"用户可见的内部消息"：GUI 只展示用户原文，注入的 prompt 主体不落进导出
+    const supplementText = getGoalSupplementDisplayText(message);
     let contentHtml = '';
 
-    if (isInternal) {
-        contentHtml += `<div class="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-100 text-amber-700 text-xs font-medium rounded-full mb-3">
-            <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-            </svg>
-            内部消息 (Internal Message)
-        </div>`;
-    }
-
-    for (const part of message.content) {
-        if (part.type === 'text') {
-            contentHtml += `<div class="prose prose-slate max-w-none">${await part.render()}</div>`;
-        } else if (part.type === 'file') {
-            contentHtml += await part.render();
+    if (supplementText !== undefined) {
+        contentHtml += `<div class="prose prose-slate max-w-none">${escapeHtml(supplementText).replace(/\n/g, '<br>')}</div>`;
+    } else {
+        for (const part of message.content) {
+            if (part.type === 'text') {
+                contentHtml += `<div class="prose prose-slate max-w-none">${await part.render()}</div>`;
+            } else if (part.type === 'file') {
+                contentHtml += await part.render();
+            }
         }
     }
-
-    const bubbleClass = isInternal
-        ? 'user-message-bubble bg-amber-50/60 rounded-2xl px-6 py-4 shadow-sm border border-amber-200/60'
-        : 'user-message-bubble bg-slate-50 rounded-2xl px-6 py-4 shadow-sm';
 
     return `
     <div class="message-container flex gap-4 p-6">
         <div class="flex-shrink-0">
             <div class="w-10 h-10 bg-gradient-to-br from-blue-500 to-indigo-600 rounded-full flex items-center justify-center text-white font-semibold shadow-lg">
-                ${isInternal ? '⚙' : 'U'}
+                U
             </div>
         </div>
         <div class="flex-1 min-w-0">
-            <div class="message-author text-sm font-medium text-slate-700 mb-2">${isInternal ? '系统 (内部)' : '用户'}</div>
-            <div class="${bubbleClass}">
+            <div class="message-author text-sm font-medium text-slate-700 mb-2">用户</div>
+            <div class="user-message-bubble bg-slate-50 rounded-2xl px-6 py-4 shadow-sm">
                 ${contentHtml}
             </div>
         </div>
