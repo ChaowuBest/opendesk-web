@@ -281,6 +281,11 @@ declare global {
             showItemInFolder: (filePath: string) => Promise<void>;
             openTrash: () => Promise<void>;
             selectFile: () => Promise<string[]>;
+            selectChatAttachments?: () => Promise<{
+                filePaths: string[];
+                images: { name: string; dataUrl: string }[];
+                failedImageNames: string[];
+            }>;
             selectDirectory: () => Promise<string | null>;
             listDirectory: (
                 dirPath: string,

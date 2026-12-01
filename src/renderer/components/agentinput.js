@@ -16,6 +16,7 @@ import { subscribePluginSlashCommands } from '../pluginCommandsSubscription.js';
 import { showConfirmModal } from './confirmModal.ts';
 import { escapeHtml } from '../../common/utils/escape.js';
 import { hasPowerPointClipboardText } from '../../common/clipboard.js';
+import { getChatImageMimeType } from '../../common/chat-image-attachment.js';
 import { NativeBridgeProxy } from '../../platforms/bridges/renderer.ts';
 import { createRendererTranslator, resolveRendererLocale } from '../locale.ts';
 import {
@@ -54,6 +55,7 @@ const fallbackSupportedFileExtensions = [
     'ofd',
     'rtf',
     'txt',
+    'md',
     'log',
     'json'
 ];
@@ -1050,7 +1052,7 @@ class AgentInput extends HTMLElement {
             .map(
                 (img, idx) => `
                 <div class="agent-input-image-thumb" data-img-idx="${idx}">
-                    <img src="${img.dataUrl}" alt="${img.name}" class="agent-input-image-thumb-img" />
+                    <img src="${escapeHtml(img.dataUrl)}" alt="${escapeHtml(img.name)}" class="agent-input-image-thumb-img" />
                     <button class="agent-input-image-thumb-remove" data-img-idx="${idx}" title="删除图片">
                         <i class="fas fa-times"></i>
                     </button>
@@ -2858,9 +2860,31 @@ class AgentInput extends HTMLElement {
 
         if (fileAddBtn) {
             fileAddBtn.addEventListener('click', async () => {
-                const paths = await window.fsAPI?.selectFile?.();
-                if (paths && paths.length > 0) {
-                    await this.attachFilePaths(paths);
+                if (!window.fsAPI?.selectChatAttachments) {
+                    const paths = await window.fsAPI?.selectFile?.();
+                    if (paths?.length) await this.attachFilePaths(paths);
+                    return;
+                }
+
+                const taskId = this.taskId;
+                try {
+                    const { filePaths, images, failedImageNames } = await window.fsAPI.selectChatAttachments();
+                    if (!this.isConnected || this.taskId !== taskId) return;
+                    for (const { dataUrl, name } of images) this.addImage(dataUrl, name);
+                    await this.attachFilePaths(filePaths);
+                    if (failedImageNames.length) {
+                        void window.notificationAPI?.sendNotification?.(
+                            'error',
+                            this.t('main.dialog.openFile'),
+                            this.t('filemgr.image.error.invalid', { path: failedImageNames.join(', ') })
+                        );
+                    }
+                } catch {
+                    void window.notificationAPI?.sendNotification?.(
+                        'error',
+                        this.t('main.dialog.openFile'),
+                        this.t('renderer.taskview.menu.operationFailed')
+                    );
                 }
             });
         }
@@ -2874,7 +2898,6 @@ class AgentInput extends HTMLElement {
             e.preventDefault();
             e.stopPropagation();
             const files = e.dataTransfer.files;
-            const imageExts = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'];
             const images = [];
             const directories = [];
             const attachableFiles = [];
@@ -2884,12 +2907,7 @@ class AgentInput extends HTMLElement {
                 /* electron前端无法获取文件完整路径，需要通过fsAPI.getFilePath获取 */
                 const ext = getFileExtension(filePath);
 
-                if (file.type.startsWith('image/')) {
-                    images.push(file);
-                    continue;
-                }
-
-                if (imageExts.includes(ext)) {
+                if (file.type.startsWith('image/') || getChatImageMimeType(ext)) {
                     images.push(file);
                     continue;
                 }

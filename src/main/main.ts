@@ -15,6 +15,7 @@ declare const __IS_DEV__: boolean;
 import { FileWatchService, type FileWatchSubscription } from './services/file-watch/service.js';
 import { TaskSearchService, searchVisibleTasks } from './services/task-search/service.js';
 import { TASK_SEARCH_MAX_QUERY, TASK_SEARCH_MAX_RESULTS } from '../common/task-search.js';
+import { getChatImageMimeType } from '../common/chat-image-attachment.js';
 import { createRequire } from 'module';
 
 import {
@@ -51,6 +52,7 @@ import { saveSettingObject, importQuickPassConfiguration } from './applications/
 import { QuickPassHelper } from './utils/quickpass.js';
 import { getWindowsDrives } from './utils/drives.js';
 import { listFileEntries, listWorkspaceEntries, readTextFile, resolveWorkspaceFilePath } from './utils/file-browser.js';
+import { readImageDimensions } from './utils/image-dimensions.js';
 import { sandboxPathToHostPath } from '../common/utils/path.js';
 import { toErrorMessage } from '../common/utils/error.js';
 import { PROVIDER_TEMPLATES } from './tui/components/config/providers.js';
@@ -2185,6 +2187,31 @@ async function readFileMetadata(filePath: string): Promise<{ systemPath: string;
     return { systemPath, size: stats.size };
 }
 
+async function readChatImage(filePath: string, mimeType: string): Promise<string | undefined> {
+    const file = await fsPromises.open(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+    try {
+        const stat = await file.stat();
+        if (!stat.isFile() || stat.size > 20 * 1024 * 1024) return;
+
+        // Read one extra byte to detect a file growing after the size check.
+        const bytes = Buffer.allocUnsafe(stat.size + 1);
+        let offset = 0;
+        while (offset < bytes.length) {
+            const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
+            if (!bytesRead) break;
+            offset += bytesRead;
+        }
+        if (offset !== stat.size) return;
+
+        const image = bytes.subarray(0, offset);
+        const dimensions = readImageDimensions(image, mimeType);
+        if (!dimensions?.width || !dimensions.height || dimensions.width * dimensions.height > 100_000_000) return;
+        return `data:${mimeType};base64,${image.toString('base64')}`;
+    } finally {
+        await file.close();
+    }
+}
+
 const registerFSAPIHandlers = () => {
     const fileWatchService = new FileWatchService();
     type WatchedFile = { subscription?: Pick<FileWatchSubscription, 'dispose'> };
@@ -2275,18 +2302,44 @@ const registerFSAPIHandlers = () => {
             await getPlatform().openPath(filePath);
             return { status: 'ok' };
         }));
-    ipcMain.handle('fs:dialog-open', async () => {
+    const selectFiles = async () => {
         const { canceled, filePaths } = await dialog.showOpenDialog({
             title: t('main.dialog.openFile'),
             properties: ['openFile', 'multiSelections'] // 允许选文件、允许多选
         });
-
-        if (canceled) {
-            return []; // 用户取消，返回空数组
-        } else {
-            // 将 Windows 路径的反斜杠统一替换为正斜杠，保持前后端一致
-            return filePaths.map((p) => p.replace(/\\/g, '/'));
+        return canceled ? [] : filePaths;
+    };
+    // 将 Windows 路径的反斜杠统一替换为正斜杠，保持前后端一致
+    const toRendererPath = (filePath: string) => filePath.replace(/\\/g, '/');
+    ipcMain.handle('fs:dialog-open', async () => (await selectFiles()).map(toRendererPath));
+    ipcMain.handle('fs:dialog-open-chat-attachments', async (event) => {
+        if (event.sender.isDestroyed() || event.senderFrame !== event.sender.mainFrame) {
+            throw new Error('Chat attachment selection requires the main frame');
         }
+
+        const filePaths: string[] = [];
+        const images: { name: string; dataUrl: string }[] = [];
+        const failedImageNames: string[] = [];
+        for (const filePath of await selectFiles()) {
+            const mimeType = getChatImageMimeType(path.extname(filePath).slice(1));
+            if (!mimeType) {
+                filePaths.push(toRendererPath(filePath));
+                continue;
+            }
+
+            const name = path.basename(filePath);
+            try {
+                const dataUrl = await readChatImage(filePath, mimeType);
+                if (dataUrl) {
+                    images.push({ name, dataUrl });
+                } else {
+                    failedImageNames.push(name);
+                }
+            } catch {
+                failedImageNames.push(name);
+            }
+        }
+        return { filePaths, images, failedImageNames };
     });
     ipcMain.handle('fs:dialog-open-directory', async () => {
         const { canceled, filePaths } = await dialog.showOpenDialog({

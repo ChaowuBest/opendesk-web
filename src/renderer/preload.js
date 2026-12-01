@@ -812,6 +812,7 @@ function exposeFSAPI() {
             // 这里的返回值直接就是路径数组 ['C:/Users/.../a.pdf']，或者空数组(用户取消)
             return filePaths;
         },
+        selectChatAttachments: () => ipcRenderer.invoke('fs:dialog-open-chat-attachments'),
         selectDirectory: async () => {
             const dirPath = await ipcRenderer.invoke('fs:dialog-open-directory');
             return dirPath; // 返回选中的目录路径字符串，取消时为 null
