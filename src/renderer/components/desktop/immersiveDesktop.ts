@@ -1397,7 +1397,7 @@ export class ImmersiveDesktop extends HTMLElement {
             .od-card-editor-form { padding: 16px 24px; display: flex; flex-direction: column; gap: 12px; }
             .od-card-editor-form .fg { display: flex; flex-direction: column; gap: 5px; }
             .od-card-editor-form .fl { font-size: 11.5px; font-weight: 500; color: var(--mc-ink2); }
-            .od-card-editor-form textarea, .od-card-editor-form select {
+            .od-card-editor-form textarea, .od-card-editor-form .od-dropdown-control {
                 appearance: none; -webkit-appearance: none;
                 width: 100%; box-sizing: border-box;
                 border: 1px solid var(--mc-line); border-radius: 8px; background: var(--mc-bg);
@@ -1406,12 +1406,8 @@ export class ImmersiveDesktop extends HTMLElement {
             }
             .od-card-editor-form textarea { min-height: 96px; resize: vertical; line-height: 1.6; }
             .od-card-editor-form textarea::placeholder { color: var(--mc-ink4); }
-            .od-card-editor-form select {
-                padding-right: 24px; cursor: pointer;
-                background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%239B968F' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'><polyline points='6 9 12 15 18 9'/></svg>");
-                background-repeat: no-repeat; background-position: right 8px center;
-            }
-            .od-card-editor-form textarea:focus, .od-card-editor-form select:focus { border-color: var(--mc-accent); }
+            .od-card-editor-form .od-dropdown-control { min-height: 0; line-height: 1.5; }
+            .od-card-editor-form textarea:focus, .od-card-editor-form .od-dropdown-control:focus { border-color: var(--mc-accent); }
             </style>
             <div class="od-confirm-modal-card od-card-editor-card" role="dialog" aria-modal="true">
                 <div class="od-confirm-modal-banner info">

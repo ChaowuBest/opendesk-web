@@ -1198,12 +1198,8 @@ ${OVERLAY_CSS}
     .analyze-select-btn:disabled { opacity: 0.4; cursor: not-allowed; }
     .analyze-sort-wrap { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
     .analyze-sort-label { font-size: 12px; color: #999; }
-    .analyze-sort-wrap select {
-        padding: 7px 10px; border-radius: 7px; border: 1px solid rgba(0,0,0,0.08);
-        background: #fff; color: #555; font-size: 12px; font-weight: 500;
-        cursor: pointer; font-family: inherit; outline: none;
-    }
-    .analyze-sort-wrap select:focus { border-color: #8BB8F0; }
+    .analyze-sort-wrap .od-dropdown { width: auto; --od-dropdown-compact-height: 35px; }
+    .analyze-sort-wrap .od-dropdown-control { font-size: var(--fs-md); font-weight: 500; }
 
     /* ── Analyze list ── */
     .analyze-list { display: flex; flex-direction: column; gap: 3px; }
@@ -1241,10 +1237,8 @@ ${OVERLAY_CSS}
     }
     .analyze-pagination-info { font-size: 12px; color: #999; }
     .analyze-pagination-controls { display: flex; align-items: center; gap: 8px; }
-    .analyze-pagination-controls select {
-        padding: 5px 8px; border-radius: 6px; border: 1px solid rgba(0,0,0,0.1);
-        background: #fff; font-size: 12px; font-family: inherit; color: #333; outline: none;
-    }
+    .analyze-pagination-controls .od-dropdown { width: auto; --od-dropdown-compact-height: 31px; }
+    .analyze-pagination-controls .od-dropdown-control { font-size: var(--fs-md); }
     .analyze-pagination-controls .page-btn {
         padding: 5px 11px; border-radius: 6px; border: 1px solid rgba(0,0,0,0.08);
         background: #fff; color: #555; font-size: 12px; cursor: pointer;
@@ -4871,7 +4865,6 @@ class SkillMgrEntryWidget extends HTMLElement {
                         value: String(state.pageSize),
                         options: pageSizeOptions.map((size) => ({ value: String(size), label: String(size) })),
                         compact: true,
-                        style: 'width: 74px',
                         attributes: 'data-analyze-page-size'
                     })}
                     <button type="button" class="page-btn" data-analyze-page="first" ${state.page <= 1 ? 'disabled' : ''}>${this._t('renderer.skill.analyze.page.first')}</button>
@@ -5180,7 +5173,6 @@ class SkillMgrEntryWidget extends HTMLElement {
                         compact: true,
                         matchTriggerWidth: false,
                         minPanelWidth: 130,
-                        style: 'width: 130px',
                         attributes: 'data-analyze-sort'
                     })}
                 </div>

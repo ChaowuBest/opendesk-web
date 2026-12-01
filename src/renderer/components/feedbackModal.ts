@@ -230,6 +230,10 @@ export const FEEDBACK_MODAL_CSS = `
     font-size: 11.5px; color: var(--mc-ink3);
 }
 .od-feedback-task-picker .od-dropdown { flex: 1; min-width: 0; }
+.od-feedback-task-picker .od-dropdown-control {
+    min-height: 28px; font-size: 11.5px;
+    background: var(--mc-card-bg); color: var(--mc-ink); border-color: var(--mc-line);
+}
 .od-feedback-checkbox {
     display: flex; align-items: flex-start; gap: 8px;
     font-size: 12px; color: var(--mc-ink2); line-height: 1.5;

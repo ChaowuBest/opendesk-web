@@ -1934,8 +1934,9 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
                     <div class="flex items-center justify-between">
                         <div class="relative z-30">
                             ${renderDropdownButton({
-                                attributes: 'id="account-selector-btn" aria-controls="account-selector-menu" aria-expanded="false"',
-                                value: `<span id="mailbox-account-name" class="block truncate max-w-[190px]">${escapeHtml(accountName)}</span>`
+                                className: 'hover:bg-gray-100',
+                                attributes: 'style="--od-dropdown-control-height: 28px; --od-dropdown-control-border: 0; --od-dropdown-padding: 8px" id="account-selector-btn" aria-controls="account-selector-menu" aria-expanded="false"',
+                                value: `<span id="mailbox-account-name" class="block text-sm font-semibold truncate max-w-[190px]">${escapeHtml(accountName)}</span>`
                             })}
                             ${renderDropdownPanel({
                                 id: 'account-selector-menu',
@@ -1963,6 +1964,7 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
                         <div class="relative flex-none min-w-[88px]" id="mailbox-filter-selector">
                             ${renderDropdownSelect({
                                 id: 'mailbox-filter-button',
+                                style: '--od-dropdown-compact-height: 32px; --od-dropdown-font: 500 var(--fs-md) / 1.5 var(--font-sans)',
                                 label: this._t('renderer.mailbox.filter.label'),
                                 value: this.currentFilter,
                                 options: Object.entries(MailboxFilters).map(([value, { icon, labelKey }]) => ({
@@ -2023,15 +2025,14 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
             setDropdownExpanded(btn, menu, menu.hidden);
             if (!menu.hidden) positionDropdown(btn, menu, { fixed: true, minWidth: 256 });
         });
-        document.addEventListener(
-            'click',
-            (event) => {
-                if (!menu.hidden && !btn.contains(event.target) && !menu.contains(event.target)) {
-                    setDropdownExpanded(btn, menu, false);
-                }
-            },
-            { signal: this.lifecycleAbortController.signal }
-        );
+        const closeIfOutside = (event) => {
+            if (menu.hidden) return;
+            const path = event.composedPath();
+            if (!path.includes(btn) && !path.includes(menu)) setDropdownExpanded(btn, menu, false);
+        };
+        const signal = this.lifecycleAbortController.signal;
+        document.addEventListener('click', closeIfOutside, { signal });
+        document.addEventListener('scroll', closeIfOutside, { capture: true, signal });
         btn.parentElement.addEventListener('keydown', (event) => {
             if (event.key !== 'Escape' || menu.hidden) return;
             event.stopPropagation();

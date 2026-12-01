@@ -13,12 +13,13 @@
     --sp-field-height: 36px;
     --sp-field-border: var(--sp-color-border, var(--od-border));
     --sp-field-radius: var(--sp-radius-sm, 8px);
-    --sp-field-accent: var(--sp-color-primary, var(--od-accent));
+    --sp-field-accent: var(--sp-color-primary, var(--mc-accent, var(--chat-accent)));
     --sp-field-background: var(--sp-color-bg, var(--od-bg-elevated));
 }
 
 :is(setting-panel, .sp-form-overlay) .od-dropdown {
     --od-dropdown-control-height: var(--sp-field-height);
+    --od-dropdown-control-bg: var(--mc-card-bg, var(--sp-field-background));
 }
 
 :is(setting-panel, .sp-form-overlay) :is(.sp-form-input, .od-sp-fi, .od-dropdown-control) {
@@ -27,12 +28,25 @@
     min-height: var(--sp-field-height);
     border: 1px solid var(--sp-field-border);
     border-radius: var(--sp-field-radius);
-    font: var(--fs-base, 13px) / 1.4 var(--font-sans, system-ui, sans-serif);
+    font: var(--sp-field-font-size, var(--fs-base, 13px)) / 1.4 var(--font-sans, system-ui, sans-serif);
     outline: none;
 }
 
 :is(setting-panel, .sp-form-overlay) :is(.sp-form-input, .od-sp-fi) {
     padding: 6px 10px;
+}
+
+setting-panel .sp-section {
+    --sp-field-height: 32px;
+    --sp-field-font-size: var(--fs-md, 12px);
+}
+
+setting-panel .sp-section .od-dropdown {
+    --od-dropdown-control-bg: var(--sp-field-background);
+}
+
+setting-panel #bing-lang-select {
+    font-size: var(--fs-base, 13px);
 }
 
 setting-panel .sp-form-input {

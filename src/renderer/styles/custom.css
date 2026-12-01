@@ -1478,11 +1478,6 @@ pre.terminal-tool-output {
 #agent-input-node-btn-options .fa-network-wired {
     color: #10b981;
 }
-#agent-input-node-btn-options .od-dropdown-description {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
 
 /* Icon tiles (scheme E: soft-colored tiles) */
 .agent-icon-tile {
@@ -2498,6 +2493,20 @@ html[data-theme='dark'] .sb-chat-badge-failed {
     width: auto;
     flex: none;
     --od-dropdown-control-height: var(--sb-header-control-height);
+    --od-dropdown-panel-padding: 5px;
+}
+.sb-task-list-header .od-dropdown-control {
+    --od-dropdown-icon-size: var(--icon-xs);
+    gap: 5px;
+    font-size: var(--fs-xs);
+    line-height: 1;
+}
+.sb-task-list-header .od-dropdown-option {
+    font-size: var(--fs-md);
+}
+.sb-task-list-header .od-dropdown-option[aria-selected='true'] {
+    color: var(--od-dropdown-accent);
+    font-weight: 600;
 }
 .sb-fav-toggle {
     display: flex;

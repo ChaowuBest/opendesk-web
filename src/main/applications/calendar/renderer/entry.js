@@ -321,6 +321,8 @@ ${OVERLAY_CSS}
 }
 .cal-input:focus { border-color: #007AFF; box-shadow: 0 0 0 3px rgba(0,122,255,0.12); background: #fff; }
 .cal-label { display: block; font-size: 13px; font-weight: 600; color: #3C3C43; margin-bottom: 6px; }
+#cal-m-type { --od-dropdown-control-bg: #FAFAFA; }
+[data-theme="dark"] #cal-m-type { --od-dropdown-control-bg: #3A3A3C; }
 .cal-select {
     width: 100%; padding: 10px 14px; border-radius: 10px; border: 1.5px solid #E5E5EA;
     background: #FAFAFA; font-size: 14px; color: #1d1d1f;
@@ -1317,7 +1319,7 @@ class CalendarEntryWidget extends HTMLElement {
                 value: String(state.defaultCalendarId || ''),
                 options: options,
                 matchTriggerWidth: false,
-                style: 'width: auto; max-width: 240px',
+                style: 'width: auto; max-width: 240px; --od-dropdown-control-height: 30px; --od-dropdown-font: var(--fs-md) / 1.5 var(--font-sans)',
                 disabled: this._integrationBusy
             })}</label>`;
         bindDropdownSelects(container);
@@ -2303,6 +2305,7 @@ class CalendarEntryWidget extends HTMLElement {
                             <label class="cal-label">${this._t('renderer.calendar.modal.labelType')}</label>
                             ${renderDropdownSelect({
                                 id: 'cal-m-type',
+                                style: '--od-dropdown-control-height: 41px; --od-dropdown-font: var(--fs-lg) / 1.5 var(--font-sans)',
                                 label: this._t('renderer.calendar.modal.labelType'),
                                 value: systemTarget ? '' : (event?.type ?? ''),
                                 options: [
