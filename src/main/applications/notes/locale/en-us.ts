@@ -33,6 +33,7 @@ export const enUs: Record<string, string> = {
     // ========== Renderer：主界面 ==========
     'renderer.note.new': 'New',
     'renderer.note.search.placeholder': 'Search notes...',
+    'renderer.note.sort.label': 'Sort by',
     'renderer.note.sort.updatedAt': 'Last modified',
     'renderer.note.sort.createdAt': 'Date created',
     'renderer.note.sort.title': 'Title',

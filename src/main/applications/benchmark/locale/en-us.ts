@@ -146,6 +146,8 @@ export const enUs: Record<string, string> = {
         'The selected terminal is PowerShell but no bash was found to launch it with: ${shell}',
     'error.caseRunPrepareFailed': 'Run prepare script failed: ${reason}',
     'error.caseVerifyPrepareFailed': 'Verify prepare script failed: ${reason}',
+    'error.runTaskFailed': 'Run task failed: ${reason}',
+    'error.verifyTaskFailed': 'Verify task failed: ${reason}',
     'error.runTimedOut': 'Run task timed out',
     'error.noJudgeScore': 'The verify model did not produce a valid score',
     'benchmark.taskName.run': '[Benchmark·Run] ${dataset} / ${track} / ${case}',

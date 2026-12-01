@@ -178,9 +178,9 @@ export class ElectronExitPlanModeProvider implements ExitPlanModeProvider {
             if (pending.handler) {
                 ipcMain.removeListener('exitPlanMode:response', pending.handler);
             }
-            if (source !== 'local') {
-                broadcastToAllWindows('exitPlanMode:dismiss', pending.requestId);
-            }
+            // 同一 requestId 可能同时存在于多个窗口，只有广播才能让其余副本一起关闭；
+            // 结算者会重复收到，隐藏本身幂等。
+            broadcastToAllWindows('exitPlanMode:dismiss', pending.requestId);
         } catch (err) {
             logger.warn(`ElectronExitPlanModeProvider.settle failed: ${err}`);
         }
@@ -258,7 +258,11 @@ export class ElectronExitPlanModeProvider implements ExitPlanModeProvider {
             }
 
             const requestId = `exitPlan-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-            const pendingTaskId = taskId || requestId;
+            // 广播与 remote 发布共用同一有效性口径：缺失/占位值时不携带 taskId，
+            // renderer 对未声明归属的载荷宽放行（与旧行为一致）。
+            const validTaskId =
+                typeof taskId === 'string' && taskId.trim().length > 0 && taskId !== 'unknown' ? taskId : undefined;
+            const pendingTaskId = validTaskId ?? requestId;
 
             return await new Promise<ExitPlanModeResponse>((resolve) => {
                 const pending: PendingPrompt = {
@@ -293,14 +297,12 @@ export class ElectronExitPlanModeProvider implements ExitPlanModeProvider {
                 _pendingByTaskId.set(pendingTaskId, pending);
 
                 if (
-                    typeof taskId === 'string' &&
-                    taskId.trim().length > 0 &&
-                    taskId !== 'unknown' &&
+                    validTaskId &&
                     typeof remoteContext?.planRelativePath === 'string' &&
                     remoteContext.planRelativePath.trim().length > 0
                 ) {
                     pending.remote = {
-                        sourceTaskId: taskId,
+                        sourceTaskId: validTaskId,
                         ...(taskName === undefined ? {} : { taskName }),
                         planRelativePath: remoteContext.planRelativePath
                     };
@@ -314,7 +316,8 @@ export class ElectronExitPlanModeProvider implements ExitPlanModeProvider {
                     ipcMain.on('exitPlanMode:response', handler);
                     broadcastToAllWindows('exitPlanMode:request', requestId, {
                         planContent,
-                        planFilePath
+                        planFilePath,
+                        ...(validTaskId ? { taskId: validTaskId } : {})
                     });
                 } else {
                     this.settleIfUnanswerable(pending);

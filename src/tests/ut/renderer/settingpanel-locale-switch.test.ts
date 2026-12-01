@@ -50,8 +50,6 @@ describe('setting-panel locale switch', () => {
             { value: '127.0.0.1', label: '127.0.0.1' }
         ];
         panel._t = createRendererTranslator(panel.currentData);
-        // linkedom <select>.value is read-only; stub out to avoid TypeError
-        panel.updateDefaultModelSelects = jest.fn();
         return panel;
     }
 
@@ -162,10 +160,12 @@ describe('setting-panel locale switch', () => {
         const panel = createPanel('zh-CN');
         panel.render();
 
-        const options = Array.from(panel.querySelectorAll('#locale-select option')).map((option: any) => ({
-            value: option.value,
-            label: option.textContent?.trim() || ''
-        }));
+        const options = Array.from(panel.querySelectorAll('#locale-select-options [role="option"]')).map(
+            (option: any) => ({
+                value: option.getAttribute('value'),
+                label: option.textContent?.trim() || ''
+            })
+        );
         delete (window as any).localeAPI;
 
         expect(options.map((option) => option.value)).toEqual([
@@ -196,17 +196,13 @@ describe('setting-panel locale switch', () => {
 
         const refreshAllSpy = jest.spyOn(panel, 'refreshAll');
 
-        // Simulate locale change to English
-        const localeSelect = panel.querySelector('#locale-select') as HTMLSelectElement;
-        Object.defineProperty(localeSelect, 'value', {
-            get: () => 'en-US',
-            configurable: true
-        });
-        localeSelect.dispatchEvent(new Event('change'));
+        panel.querySelector('#locale-select').click();
+        panel.querySelector('#locale-select-options [value="en-US"]').click();
 
         // 只触发保存：此刻瘦身快照仍是旧语言的，本地立即切换会先回退英文（闪英文），
         // 等 main 推送新语言快照后的 onLocalePacksChanged 统一重建并刷新
         expect(panel.saveImmediately).toHaveBeenCalledTimes(1);
+        expect(panel.currentData.locale).toBe('en-US');
         expect(refreshAllSpy).not.toHaveBeenCalled();
         expect(panel._t).toBe(originalTranslator);
 
@@ -214,6 +210,43 @@ describe('setting-panel locale switch', () => {
         const labels = getNavLabels(panel);
         expect(labels.some((l) => l.includes('模型设置'))).toBe(true);
         expect(labels.some((l) => l.includes('Models'))).toBe(false);
+    });
+
+    test('keeps the language list open when a theme save rebroadcasts the same language pack snapshot', async () => {
+        const snapshot = {
+            incrementsByTag: {},
+            fallbackByTag: {},
+            availableLocales: ['en-US', 'zh-CN'],
+            revisionsByTag: {}
+        };
+        const subscribe = jest.fn((_callback: (data: typeof snapshot) => void) => () => undefined);
+        const loadSettingObject = jest.fn(async () => ({ locale: 'en-US', resolved_locale: 'en-US' }));
+        window.localeAPI = { getLocalePacks: () => snapshot, onLocalePacksChanged: subscribe };
+        window.settingAPI = { loadSettingObject };
+        const panel = createPanel('en-US');
+        Object.defineProperty(panel, 'isConnected', { value: true, configurable: true });
+        panel.render();
+        panel.setUpEventListeners();
+        const refresh = jest.spyOn(panel, 'refreshAll');
+        panel._subscribeLocaleChanges();
+
+        try {
+            const onPackChanged = subscribe.mock.calls[0][0];
+            const select = panel.querySelector('#locale-select');
+            select.click();
+            onPackChanged(structuredClone(snapshot));
+            await Promise.resolve();
+
+            expect(refresh).not.toHaveBeenCalled();
+            expect(select.getAttribute('aria-expanded')).toBe('true');
+
+            onPackChanged({ ...snapshot, availableLocales: [...snapshot.availableLocales, 'fr-FR'] });
+            await Promise.resolve();
+            expect(refresh).toHaveBeenCalledTimes(1);
+        } finally {
+            delete window.localeAPI;
+            delete window.settingAPI;
+        }
     });
 
     test('切到自动后 main 广播的权威 resolved_locale 纠正面板语言', () => {

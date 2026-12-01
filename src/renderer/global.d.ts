@@ -221,6 +221,7 @@ declare global {
             compactTask: (taskId: string) => Promise<any>;
             renameTask: (taskId: string, newName: string) => Promise<any>;
             submitMessage: (taskId: string, request: unknown) => Promise<any>;
+            continueFromMessage: (taskId: string, messageId: string) => Promise<any>;
             attachToolset: (
                 taskId: string,
                 toolset: unknown,
@@ -287,6 +288,11 @@ declare global {
             showItemInFolder: (filePath: string) => Promise<void>;
             openTrash: () => Promise<void>;
             selectFile: () => Promise<string[]>;
+            selectChatAttachments?: () => Promise<{
+                filePaths: string[];
+                images: { name: string; dataUrl: string }[];
+                failedImageNames: string[];
+            }>;
             selectDirectory: () => Promise<string | null>;
             listDirectory: (
                 dirPath: string,
@@ -330,42 +336,6 @@ declare global {
         };
         /** 内嵌 office 套件（@bitclub.ai/opendesk-office）preload 暴露的 Word 桌面桥接 */
         wordDesktop?: Record<string, (...args: any[]) => any>;
-        trashAPI: {
-            search: (options: {
-                scope: 'task' | 'global';
-                taskId?: string;
-                keyword?: string;
-                offset?: number;
-                limit?: number;
-            }) => Promise<{
-                total: number;
-                entries: Array<{
-                    uuid: string;
-                    original_path: string;
-                    size: number;
-                    deleted_at: string;
-                    task_id: string;
-                }>;
-            }>;
-            restore: (
-                taskId: string,
-                uuid: string,
-                overwrite: boolean
-            ) => Promise<{
-                restored: boolean;
-                exists?: boolean;
-                identical?: boolean;
-                target_mtime?: number;
-                target?: string;
-                message?: string;
-            }>;
-            openEntry: (taskId: string, uuid: string) => Promise<{ path: string }>;
-            getTaskContext: (taskId: string) => Promise<{
-                task_id: string;
-                task_name: string;
-                last_user_message: string;
-            } | null>;
-        };
     }
 }
 

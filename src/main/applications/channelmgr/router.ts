@@ -10,13 +10,8 @@
  */
 
 import type { TaskManagerState, TaskState, TurnInteractionBinding } from '../../aikernel/states/tasks.js';
-import {
-    UserMessage,
-    AssistantMessage,
-    ImageMessagePart,
-    imageToDataUri,
-    type TextMessagePart
-} from '../../aikernel/messages.js';
+import { UserMessage, AssistantMessage, ImageMessagePart, imageToDataUri } from '../../aikernel/messages.js';
+import { t } from './locale/index.js';
 import { ApplicationRegistry } from '../registry.js';
 import { BaseToolset } from '../../aikernel/tool.js';
 import { logger } from '../../utils/logger.js';
@@ -39,12 +34,135 @@ export interface ChannelReply {
     text: string;
     mediaUrls: string[];
     /**
-     * 会话没能跑起来时生成的错误回执（建会话失败 / 提交消息失败）。
+     * 需要调用方直接投递的错误回执（建会话失败 / 提交消息失败 / 压缩暂停）。
      *
-     * 这类回复不会有 turn 结束事件，afterFinishTurn 钩子不会回传，必须由调用方直接投递，
+     * 这类回复未由 afterFinishTurn 钩子回传，必须由调用方直接投递，
      * 否则渠道用户只会看到「已读不回」。
      */
     error?: boolean;
+}
+
+/** 错误详情插值的单条文本截断长度：IM 单条消息有长度上限，超长错误原文需收敛 */
+const ERROR_DETAIL_TRUNCATE = 500;
+
+/**
+ * 按错误消息关键词分类生成用户可读的渠道错误回执文案。
+ * 分类模板接入 channelmgr locale，错误详情截断后插值、不进 locale。
+ * 签名接受错误消息字符串：routeInboundMessage 的 catch（err.message 可用）与
+ * app.ts 的 extractChannelReply（error part 场景只有字符串可用）共用。
+ */
+export function buildErrorReply(errorMessage: string): string {
+    const lower = errorMessage.toLowerCase();
+    const detail =
+        errorMessage.length > ERROR_DETAIL_TRUNCATE
+            ? `${errorMessage.slice(0, ERROR_DETAIL_TRUNCATE - 1)}…`
+            : errorMessage;
+
+    if (lower.includes('401') || lower.includes('unauthorized') || lower.includes('api key')) {
+        return t('channel.errorReply.auth', { detail });
+    }
+    if (lower.includes('403') || lower.includes('forbidden') || lower.includes('permission')) {
+        return t('channel.errorReply.permission', { detail });
+    }
+    if (lower.includes('429') || lower.includes('rate limit') || lower.includes('quota')) {
+        return t('channel.errorReply.rateLimit', { detail });
+    }
+    if (lower.includes('timeout') || lower.includes('econnrefused') || lower.includes('network')) {
+        return t('channel.errorReply.network', { detail });
+    }
+    // 只有明确指出模型不存在或无效时才引导检查配置，服务端故障也经常包含 model。
+    if (
+        /\bmodel[_ -]not[_ -]found\b|\binvalid[_ -]model\b/.test(lower) ||
+        /\bmodel(?:\s+[`'"][^`'"\n]+[`'"])?\s+(?:not found|does not exist)\b/.test(lower)
+    ) {
+        return t('channel.errorReply.modelConfig', { detail });
+    }
+
+    return t('channel.errorReply.generic', { detail });
+}
+
+/** 两个渠道出口按 error part 认领发送权；弱引用不会滞留已结束任务的消息。 */
+const claimedTerminalErrors = new WeakSet<object>();
+
+/**
+ * 提取本轮文本、附件和末尾错误。未指定 delivery 时仅提取，不认领发送权。
+ * fallback 只补 stopped + error：普通 failed 仍由 finish hook 负责；压缩暂停
+ * 在发布 stopped 反馈时就能唤醒 waiter，无需等待内核跳过 finish hooks。
+ */
+export function extractChannelReply(task: TaskState, delivery?: 'hook' | 'fallback'): ChannelReply | null {
+    if (delivery === 'fallback' && task.task_status !== 'stopped') return null;
+    // 找到最后一条非 internal 的 UserMessage
+    let lastUserMsgIdx = -1;
+    for (let i = task.chat_context.messages.length - 1; i >= 0; i--) {
+        const msg = task.chat_context.messages[i];
+        if (msg.role === 'user' && !(msg as any).internal) {
+            lastUserMsgIdx = i;
+            break;
+        }
+    }
+    if (lastUserMsgIdx === -1) return null;
+
+    // 收集该 UserMessage 之后的所有 AssistantMessage
+    const relevantAssistantMessages: AssistantMessage[] = [];
+    for (let i = lastUserMsgIdx + 1; i < task.chat_context.messages.length; i++) {
+        const msg = task.chat_context.messages[i];
+        if (msg instanceof AssistantMessage) {
+            relevantAssistantMessages.push(msg);
+        }
+    }
+    if (relevantAssistantMessages.length === 0) return null;
+
+    // 收集 SendFile 工具调用中的成功文件路径
+    const mediaUrls: string[] = [];
+    let lastText = '';
+    for (const msg of relevantAssistantMessages) {
+        for (const part of msg.content) {
+            if (part.type === 'tool_call') {
+                for (const tc of (part as any).toolcalls || []) {
+                    if (tc.tool_name === SEND_FILE_TOOL_NAME && tc.status === 'success') {
+                        const filePath = tc.args_object?.filePath;
+                        if (filePath) mediaUrls.push(filePath);
+                    }
+                }
+            }
+        }
+        // 最后一条文本覆盖前面的
+        for (let j = msg.content.length - 1; j >= 0; j--) {
+            const part = msg.content[j];
+            if (part.type === 'text' && (part as any).text) {
+                lastText = (part as any).text;
+                break;
+            }
+        }
+    }
+
+    let text = lastText.trim();
+
+    // error part 收尾时附加用户可读错误说明（分类文案见 buildErrorReply，原始消息保持插值）
+    const lastAssistantMsg = relevantAssistantMessages[relevantAssistantMessages.length - 1];
+    const lastPart =
+        lastAssistantMsg.content.length > 0 ? lastAssistantMsg.content[lastAssistantMsg.content.length - 1] : undefined;
+    const endsWithError = lastPart?.type === 'error';
+    if (delivery === 'fallback' && !endsWithError) return null;
+    if (lastPart && lastPart.type === 'error') {
+        // stopped 反馈与 finish hook 可能先后到达，必须在异步发送前认领同一个错误。
+        if (delivery) {
+            if (claimedTerminalErrors.has(lastPart)) return null;
+            claimedTerminalErrors.add(lastPart);
+        }
+        const errorNotice = buildErrorReply(lastPart.message);
+        text = text ? `${text}\n\n${errorNotice}` : errorNotice;
+    }
+
+    if (!text && mediaUrls.length === 0) return null;
+    return delivery === 'fallback' ? { text, mediaUrls, error: true } : { text, mediaUrls };
+}
+
+/** 渠道会话标识（不含 chatType）：绑定/解绑回调按它定位触发会话 */
+export interface ChannelSessionRef {
+    channel: string;
+    accountId: string;
+    recipientId: string;
 }
 
 /** 渠道账号的运行时设定：从该账号进入的消息自动使用这些配置 */
@@ -94,6 +212,11 @@ export class ChannelMessageRouter {
      */
     onTaskResolved?: (task: TaskState, message: InboundChannelMessage) => void;
 
+    /** 渠道绑定生效回调（createSessionTask / adoptChannelOrigin / bindSessionTask / registerTaskForParticipant 等绑定点），宿主按会话挂载渠道任务运行时组件 */
+    onChannelTaskBound?: (task: TaskState, session: ChannelSessionRef) => void;
+    /** 所有绑定解除（含覆盖、失效和容量淘汰）通知触发解绑的会话。 */
+    onChannelTaskUnbound?: (taskId: string, session: ChannelSessionRef) => void;
+
     constructor(
         taskManagerState: TaskManagerState,
         workspace: string,
@@ -104,6 +227,7 @@ export class ChannelMessageRouter {
         this.workspace = workspace;
         this.model = model;
         this.getAccountRuntime = getAccountRuntime;
+        this.setActiveTaskRegistry(this.registry);
     }
 
     addExtraToolset(toolset: BaseToolset): void {
@@ -117,7 +241,10 @@ export class ChannelMessageRouter {
 
     /** 由宿主注入带持久化存储的激活任务注册表（未注入时为纯内存态，重启丢失）。 */
     setActiveTaskRegistry(registry: ActiveTaskRegistry): void {
+        this.registry.onTaskUnbound = undefined;
         this.registry = registry;
+        registry.onTaskUnbound = (taskId, channel, accountId, recipientId) =>
+            this.onChannelTaskUnbound?.(taskId, this.sessionRef(channel, accountId, recipientId));
     }
 
     /**
@@ -138,11 +265,34 @@ export class ChannelMessageRouter {
     /** 渠道命令 /list /switch：把会话绑定切换到指定任务；回复出口在下一条消息复用时接管。 */
     bindSessionTask(channelId: string, accountId: string, recipientId: string, taskId: string): void {
         this.registry.bind(channelId, accountId, recipientId, taskId);
+        const task = this.taskManagerState.getTask(taskId);
+        if (task) this.onChannelTaskBound?.(task, this.sessionRef(channelId, accountId, recipientId));
     }
 
     /** 渠道命令 /list：按 id 查找任务（找不到返回 undefined）。 */
     getTaskById(taskId: string): TaskState | undefined {
         return this.taskManagerState.getTask(taskId);
+    }
+
+    /** 绑定与轻量任务列表对账；不调用 getTask，避免懒加载历史上下文。 */
+    listChannelTaskBindings(): { task: TaskState; session: ChannelSessionRef }[] {
+        const tasks = new Map(this.taskManagerState.tasks.map((task) => [task.task_id, task]));
+        const channels = new Set<string>();
+        for (const task of tasks.values()) {
+            if (task.origin?.type === 'channel') channels.add(task.origin.channel);
+        }
+        const bindings: { task: TaskState; session: ChannelSessionRef }[] = [];
+        for (const bound of this.registry.listBindings(channels)) {
+            const task = tasks.get(bound.entry.taskId);
+            if (task?.origin?.type !== 'channel') continue;
+            bindings.push({ task, session: this.sessionRef(bound.channelId, bound.accountId, bound.recipientId) });
+        }
+        return bindings;
+    }
+
+    /** 枚举全部会话当前绑定的渠道任务，共享任务只返回一次。 */
+    listChannelBoundTasks(): TaskState[] {
+        return [...new Set(this.listChannelTaskBindings().map(({ task }) => task))];
     }
 
     /** 渠道命令 /list：读取会话当前绑定的激活任务 id（未绑定返回 undefined）。 */
@@ -163,6 +313,13 @@ export class ChannelMessageRouter {
     registerTaskForParticipant(taskId: string, participant: Participant, taskName?: string): void {
         // For channel tasks, the recipientId is the target (user ID for DM, group ID for group)
         this.registry.bind(participant.channel, participant.accountId, participant.recipientId, taskId);
+        const boundTask = this.taskManagerState.getTask(taskId);
+        if (boundTask) {
+            this.onChannelTaskBound?.(
+                boundTask,
+                this.sessionRef(participant.channel, participant.accountId, participant.recipientId)
+            );
+        }
         logger.info(
             `[router] registered task ${taskId} for participant ${participant.channel}:${participant.accountId}:${participant.recipientId}${taskName ? ` (${taskName})` : ''}`
         );
@@ -224,31 +381,8 @@ export class ChannelMessageRouter {
             return reply;
         } catch (err: any) {
             logger.error(`消息插件处理失败: ${err?.message || err}`);
-            return { text: this.buildErrorReply(err), mediaUrls: [], error: true };
+            return { text: buildErrorReply(err?.message || String(err)), mediaUrls: [], error: true };
         }
-    }
-
-    private buildErrorReply(err: any): string {
-        const msg = err?.message || String(err);
-        const lower = msg.toLowerCase();
-
-        if (lower.includes('401') || lower.includes('unauthorized') || lower.includes('api key')) {
-            return `抱歉，处理消息时遇到了认证错误（API Key 无效或已过期）。\n\n错误详情：${msg}\n\n请联系管理员检查模型服务的 API Key 配置。`;
-        }
-        if (lower.includes('403') || lower.includes('forbidden') || lower.includes('permission')) {
-            return `抱歉，处理消息时遇到了权限错误。\n\n错误详情：${msg}\n\n请联系管理员检查账户权限配置。`;
-        }
-        if (lower.includes('429') || lower.includes('rate limit') || lower.includes('quota')) {
-            return `抱歉，当前请求过于频繁或已超出配额限制。\n\n错误详情：${msg}\n\n请稍后再试，或联系管理员检查配额设置。`;
-        }
-        if (lower.includes('timeout') || lower.includes('econnrefused') || lower.includes('network')) {
-            return `抱歉，处理消息时遇到了网络错误。\n\n错误详情：${msg}\n\n请检查网络连接后重试。`;
-        }
-        if (lower.includes('model') || lower.includes('not found')) {
-            return `抱歉，处理消息时遇到了模型配置错误。\n\n错误详情：${msg}\n\n请联系管理员检查模型配置是否正确。`;
-        }
-
-        return `抱歉，处理消息时遇到了错误。\n\n错误详情：${msg}\n\n请联系管理员查看日志以了解详情。`;
     }
 
     /**
@@ -483,6 +617,11 @@ export class ChannelMessageRouter {
         }
     }
 
+    /** 构造绑定回调携带的会话标识 */
+    private sessionRef(channel: string, accountId: string, recipientId: string): ChannelSessionRef {
+        return { channel, accountId, recipientId };
+    }
+
     private async createSessionTask(message: InboundChannelMessage): Promise<TaskState> {
         // 账号级运行时设定：workspace / agentId / model 优先于全局值
         const runtime = this.getAccountRuntime?.(message.channelId, message.accountId);
@@ -532,6 +671,7 @@ export class ChannelMessageRouter {
         };
         // 渠道交互归属由本轮 turn 现场声明（见 submitAndWaitForReply），此处只登记出口。
         this.registry.bind(message.channelId, message.accountId, replyTarget, task.task_id);
+        this.onChannelTaskBound?.(task, this.sessionRef(message.channelId, message.accountId, replyTarget));
 
         return task;
     }
@@ -571,6 +711,7 @@ export class ChannelMessageRouter {
         logger.info(
             `[router] 任务 ${task.task_id} 的渠道出口切换为 ${origin.channel}:${origin.accountId}:${origin.recipientId}`
         );
+        this.onChannelTaskBound?.(task, this.sessionRef(origin.channel, origin.accountId, origin.recipientId));
     }
 
     /** 按渠道交互能力解析本轮 turn 的交互归属（渠道插件可能在运行期启停，每次 turn 重新解析）。 */
@@ -666,92 +807,12 @@ export class ChannelMessageRouter {
             task.processTaskTurn();
             await task.waitUntilFinished();
 
-            return this.extractReply(task);
+            return extractChannelReply(task, 'fallback') ?? extractChannelReply(task);
         } catch (err) {
             task.task_status = 'stopped';
             task.finished_at = new Date();
             task.task_manager_state.publishTaskListUpdate();
             throw err;
         }
-    }
-
-    /**
-     * Extract reply text and media files from relevant AssistantMessages.
-     *
-     * "Relevant" AssistantMessages are those that come after the last non-internal
-     * UserMessage (i.e., the last real user message, excluding internal messages
-     * generated by hooks like reject messages).
-     *
-     * The return value consists of:
-     * 1. All SendFile tool calls from relevant AssistantMessages (in order)
-     * 2. The last TextMessagePart from the relevant AssistantMessages as reply text
-     */
-    private extractReply(task: TaskState): ChannelReply | null {
-        const mediaUrls: string[] = [];
-
-        logger.info(`[router] extractReply: total messages=${task.chat_context.messages.length}`);
-
-        // Find the last non-internal UserMessage
-        let lastUserMsgIdx = -1;
-        for (let i = task.chat_context.messages.length - 1; i >= 0; i--) {
-            const msg = task.chat_context.messages[i];
-            if (msg instanceof UserMessage && !msg.internal) {
-                lastUserMsgIdx = i;
-                break;
-            }
-        }
-
-        if (lastUserMsgIdx === -1) {
-            logger.info(`[router] extractReply: no non-internal UserMessage found`);
-            return null;
-        }
-
-        // Collect all AssistantMessages after the last UserMessage
-        const relevantAssistantMessages: AssistantMessage[] = [];
-        for (let i = lastUserMsgIdx + 1; i < task.chat_context.messages.length; i++) {
-            const msg = task.chat_context.messages[i];
-            if (msg instanceof AssistantMessage) {
-                relevantAssistantMessages.push(msg);
-            }
-        }
-
-        if (relevantAssistantMessages.length === 0) {
-            logger.info(`[router] extractReply: no relevant AssistantMessages`);
-            return null;
-        }
-
-        logger.info(`[router] extractReply: found ${relevantAssistantMessages.length} relevant AssistantMessages`);
-
-        // Collect all SendFile tool calls from relevant AssistantMessages (in order)
-        let lastTextPart: TextMessagePart | null = null;
-        for (const msg of relevantAssistantMessages) {
-            for (const part of msg.content) {
-                if (part.type === 'tool_call') {
-                    for (const tc of part.toolcalls) {
-                        if (tc.tool_name === SEND_FILE_TOOL_NAME && tc.status === 'success') {
-                            const filePath = tc.args_object?.filePath;
-                            logger.info(`[router] SendFile success, filePath=${filePath}`);
-                            if (filePath) {
-                                mediaUrls.push(filePath);
-                            }
-                        }
-                    }
-                }
-            }
-            // Track the last text part (we scan in order, so later messages overwrite)
-            for (let partIdx = msg.content.length - 1; partIdx >= 0; partIdx--) {
-                const part = msg.content[partIdx];
-                if (part.type === 'text' && (part as any).text) {
-                    lastTextPart = part as TextMessagePart;
-                    break;
-                }
-            }
-        }
-
-        const text = lastTextPart ? lastTextPart.text.trim() : '';
-        logger.info(`[router] extractReply result: text_len=${text.length}, mediaUrls=${mediaUrls.length}`);
-
-        if (!text && mediaUrls.length === 0) return null;
-        return { text, mediaUrls };
     }
 }

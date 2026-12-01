@@ -59,11 +59,15 @@ export class AcpMessageProjector {
 
     constructor(private readonly host: AcpMessageProjectorHost) {}
 
-    async start(prompt: string, imageDataUris: string[] = []): Promise<void> {
+    async start(prompt: string, imageDataUris: string[] = [], options: { internal?: boolean } = {}): Promise<void> {
         if (this.assistant) {
             throw new Error('Agent runtime turn has already started');
         }
         const userMessage = new UserMessage(prompt);
+        // 内部提交（GUI"从这里继续对话"）：进入上下文但不渲染成用户可见气泡
+        if (options.internal === true) {
+            userMessage.internal = true;
+        }
         for (const dataUri of imageDataUris) {
             userMessage.content.push(new ImageMessagePart(dataUri));
         }

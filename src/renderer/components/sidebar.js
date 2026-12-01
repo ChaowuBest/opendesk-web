@@ -10,6 +10,7 @@
  */
 
 import './statustags';
+import { bindDropdownSelects, renderDropdownSelect } from './dropdown-select.js';
 import { ElasticToolbarWidget } from './toolbar.ts';
 import {
     showConfirmModal,
@@ -24,7 +25,7 @@ import { showFeedbackModal } from './feedbackModal.ts';
 import { showContextUsageModal } from './contextUsageModal.ts';
 import { createRendererTranslator } from '../locale.ts';
 import { escapeHtml } from '../../common/utils/escape.js';
-import { CHEVRON_DOWN_SVG, CHEVRON_RIGHT_SVG } from '../../common/ui-icons.js';
+import { CHEVRON_RIGHT_SVG } from '../../common/ui-icons.js';
 import { isApplicationVisibleInMenu } from '../utils/application-visibility.ts';
 import { fixedLayerOrigin, visibleViewportRect } from '../utils/window-frame.js';
 import { initFeatureState, isFeatureDisabled, isApplicationDisabledByFeature, onFeaturesChanged } from '../features.js';
@@ -1247,13 +1248,21 @@ class SideBar extends HTMLElement {
             const isMailbox = app.bundleName === 'mailbox';
             const iconUrl = app.iconUrl || `./applications/${app.bundleName}/icon.svg`;
             const appSource = app.source || '';
+            // 应用名 / bundleName / iconUrl 都可能来自外部（后装应用 manifest），
+            // 未转义地拼进 innerHTML 会让 displayName 里的 <img onerror=...> 执行，
+            // 表现为每次刷新列表弹出注入脚本（如 alert(1)）。注意 HTML 转义挡不住
+            // 内联 JS 字符串里的引号（属性解析会把 &#039; 还原成 '），所以 bundleName
+            // 不进 onerror 的源码，改由 img 自己的 data-bundle-name 在运行期读取。
+            const safeName = escapeHtml(app.name);
+            const safeBundleName = escapeHtml(app.bundleName);
+            const safeIconUrl = escapeHtml(iconUrl);
             gridHtml += `
-            <div class="sb-app-popover-item" data-bundle-name="${app.bundleName}" data-app-source="${appSource}">
+            <div class="sb-app-popover-item" data-bundle-name="${safeBundleName}" data-app-source="${escapeHtml(appSource)}">
                 <div class="sb-app-popover-icon-wrap">
-                    <img src="${iconUrl}" alt="${app.name}" class="${/\.svg$/i.test(iconUrl) ? 'sb-app-icon-svg' : ''}" onerror="if(!this.dataset.fb1){this.dataset.fb1='1';this.src='./applications/${app.bundleName}/icon.png';}else if(!this.dataset.fb2){this.dataset.fb2='1';this.src='./applications/default_icon.png';}">
+                    <img src="${safeIconUrl}" alt="${safeName}" data-bundle-name="${safeBundleName}" class="${/\.svg$/i.test(iconUrl) ? 'sb-app-icon-svg' : ''}" onerror="if(!this.dataset.fb1){this.dataset.fb1='1';this.src='./applications/'+this.dataset.bundleName+'/icon.png';}else if(!this.dataset.fb2){this.dataset.fb2='1';this.src='./applications/default_icon.png';}">
                     ${isMailbox ? '<span class="mailbox-unread-badge">0</span>' : ''}
                 </div>
-                <span class="sb-app-popover-label">${app.name}</span>
+                <span class="sb-app-popover-label">${safeName}</span>
             </div>
             `;
         }
@@ -2368,7 +2377,8 @@ class SideBar extends HTMLElement {
         });
         menu.querySelector('[data-action="file-trash"]')?.addEventListener('click', () => {
             this._dismissContextMenu();
-            document.getElementById('trash-floating-window')?.open({ taskId });
+            // 打开文件回收站应用并定位到该任务：应用内其余任务自动收起
+            window.globalControlAPI?.openApplication('filetrash', { focusTaskId: taskId });
         });
         menu.querySelector('[data-action="trigger-task-review"]')?.addEventListener('click', async () => {
             this._dismissContextMenu();
@@ -2773,7 +2783,7 @@ class SideBar extends HTMLElement {
                 <span class="sb-running-title">${escapeHtml(
                     task.task_name || this._t('renderer.sidebar.unnamedTask')
                 )}</span>
-                ${SideBar.buildWaitingTag(task.task_id, this._waitingTaskIds, isCurrentTask)}
+                ${SideBar.buildWaitingTag(task.task_id, this._waitingTaskIds, false)}
                 ${this._browserActiveTaskIds.has(task.task_id) ? '<i class="fas fa-globe sidebar-browser-icon"></i>' : ''}
                 ${
                     recentlyCompleted
@@ -2972,23 +2982,16 @@ class SideBar extends HTMLElement {
             this._exitMultiSelect();
             this.reloadTaskList();
         });
-        container.querySelectorAll('[data-task-view]').forEach((button) => {
-            button.addEventListener('click', (event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                const nextView = event.currentTarget.dataset.taskView;
-                if (nextView === this._taskView && !this._favoritesView) {
-                    viewMenu?.removeAttribute('open');
-                    return;
-                }
-                this._taskView = nextView;
-                this._favoritesView = false;
-                this._openTaskGroupId = null;
-                this._groupDisplayLimits.clear();
-                localStorage.setItem(TASK_VIEW_STORAGE_KEY, nextView);
-                this._exitMultiSelect();
-                this.reloadTaskList();
-            });
+        if (viewMenu) bindDropdownSelects(container);
+        viewMenu?.addEventListener('change', () => {
+            const nextView = viewMenu.getAttribute('value');
+            this._taskView = nextView;
+            this._favoritesView = false;
+            this._openTaskGroupId = null;
+            this._groupDisplayLimits.clear();
+            localStorage.setItem(TASK_VIEW_STORAGE_KEY, nextView);
+            this._exitMultiSelect();
+            this.reloadTaskList();
         });
         container.querySelectorAll('.sb-task-group').forEach((details) => {
             details.querySelector(':scope > summary')?.addEventListener('click', (event) => {
@@ -3136,30 +3139,35 @@ class SideBar extends HTMLElement {
         const groupsContainer = taskListContainer.querySelector('.sb-task-groups');
         this._updateRunningZone(runningZone, runningTasks);
 
+        const restoreViewFocus =
+            listHeader.contains(this.ownerDocument.activeElement) &&
+            this.ownerDocument.activeElement?.id === 'sidebar-task-view-menu';
+        const taskViewOptions = ['time', 'workspace'].map((value) => {
+            const name = value === 'time' ? 'Time' : 'Workspace';
+            return {
+                value,
+                label: this._t(`renderer.sidebar.viewBy${name}`),
+                displayLabel: this._t(`renderer.sidebar.viewBy${name}Short`)
+            };
+        });
+        const taskViewSelect = renderDropdownSelect({
+            id: 'sidebar-task-view-menu',
+            label: this._t('renderer.sidebar.taskViewLabel'),
+            value: this._favoritesView ? '' : this._taskView,
+            placeholder: taskViewOptions[viewIsTime ? 0 : 1].displayLabel,
+            options: taskViewOptions,
+            matchTriggerWidth: false,
+            panelAlign: 'end',
+            triggerBackground: 'var(--sb-header-control-bg)',
+            compact: true
+        });
         if (this._favoritesView) {
             listHeader.innerHTML = `
                 <span>${this._t('renderer.sidebar.favorites')} · ${historyCount}</span>
                 <button class="sb-fav-toggle is-active" data-favorites-toggle aria-label="收藏夹">
                     <i class="fa-solid fa-star" aria-hidden="true"></i>
                 </button>
-                <details id="sidebar-task-view-menu" class="sb-view-menu">
-                    <summary>
-                        ${this._t(
-                            viewIsTime ? 'renderer.sidebar.viewByTimeShort' : 'renderer.sidebar.viewByWorkspaceShort'
-                        )}
-                        <span class="sb-view-menu-caret" aria-hidden="true">${CHEVRON_DOWN_SVG}</span>
-                    </summary>
-                    <div class="sb-view-menu-popover">
-                        <button class="${viewIsTime ? 'is-current' : ''}" data-task-view="time">
-                            ${this._t('renderer.sidebar.viewByTime')}
-                            ${viewIsTime ? '<i class="fa-solid fa-check"></i>' : ''}
-                        </button>
-                        <button class="${viewIsTime ? '' : 'is-current'}" data-task-view="workspace">
-                            ${this._t('renderer.sidebar.viewByWorkspace')}
-                            ${viewIsTime ? '' : '<i class="fa-solid fa-check"></i>'}
-                        </button>
-                    </div>
-                </details>`;
+                ${taskViewSelect}`;
             groupsContainer.className = 'sb-task-groups is-search-view';
             groupsContainer.innerHTML = this._buildFavoritesList(favoritesResults);
         } else {
@@ -3168,30 +3176,14 @@ class SideBar extends HTMLElement {
                 <button class="sb-fav-toggle" data-favorites-toggle aria-label="收藏夹">
                     <i class="fa-regular fa-star" aria-hidden="true"></i>
                 </button>
-                <details id="sidebar-task-view-menu" class="sb-view-menu">
-                    <summary>
-                        ${this._t(
-                            viewIsTime ? 'renderer.sidebar.viewByTimeShort' : 'renderer.sidebar.viewByWorkspaceShort'
-                        )}
-                        <span class="sb-view-menu-caret" aria-hidden="true">${CHEVRON_DOWN_SVG}</span>
-                    </summary>
-                    <div class="sb-view-menu-popover">
-                        <button class="${viewIsTime ? 'is-current' : ''}" data-task-view="time">
-                            ${this._t('renderer.sidebar.viewByTime')}
-                            ${viewIsTime ? '<i class="fa-solid fa-check"></i>' : ''}
-                        </button>
-                        <button class="${viewIsTime ? '' : 'is-current'}" data-task-view="workspace">
-                            ${this._t('renderer.sidebar.viewByWorkspace')}
-                            ${viewIsTime ? '' : '<i class="fa-solid fa-check"></i>'}
-                        </button>
-                    </div>
-                </details>`;
+                ${taskViewSelect}`;
             groupsContainer.className = `sb-task-groups ${viewIsTime ? 'is-time-view' : 'is-workspace-view'}`;
             groupsContainer.innerHTML = groups.map((group, index) => this._buildTaskGroup(group, index)).join('');
         }
 
         this._bindTaskItemEvents(taskListContainer);
         this._bindSidebarTaskControls(taskListContainer);
+        if (restoreViewFocus) listHeader.querySelector('#sidebar-task-view-menu')?.focus();
         this._updateChatBadge();
         // 多选态在重渲染后保持：行节点被重建，需重新标注选中行
         this._multiSelectController?.syncAfterRender();

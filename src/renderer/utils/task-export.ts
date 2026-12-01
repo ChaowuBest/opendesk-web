@@ -943,6 +943,11 @@ const EXPORT_EXTRA_STYLES = `
 }
 .od-process-detail.is-open {
     display: block;
+}
+/* 过程 entry 的增量定位容器（对应 custom.css 的 .od-process-entry）：
+   不生成盒子，导出后的排版与包裹前一致 */
+.od-process-entry {
+    display: contents;
 }`;
 
 /**

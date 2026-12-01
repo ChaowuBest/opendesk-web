@@ -28,6 +28,15 @@ export type TaskExtensionInputResult =
     | { status: 'ok'; supplementId?: string }
     | { status: 'error'; messageKey: string; messageArgs?: Record<string, unknown> };
 
+export interface TaskExtensionUserMessageOptions {
+    /**
+     * 内部用户消息提交（GUI"从这里继续对话"）：消息照常驱动新回合，但不对用户可见。
+     * 只有需要把用户输入改写成可见补充消息的扩展（goal）应据此跳过，其余扩展
+     * （ACP 运行时、agentoffice 流程等）必须照常接管这一轮。
+     */
+    internal?: boolean;
+}
+
 export interface TaskExtensionSubTaskCompletionResult {
     success: boolean;
     result: string;
@@ -45,7 +54,11 @@ export interface TaskExtension {
     serialize?(): Record<string, unknown>;
     toSimplifiedJSON?(): Record<string, unknown>;
     toRenderJSON?(): Record<string, unknown>;
-    handleUserMessage?(message: string, imageDataUris?: string[]): Promise<TaskExtensionInputResult | undefined>;
+    handleUserMessage?(
+        message: string,
+        imageDataUris?: string[],
+        options?: TaskExtensionUserMessageOptions
+    ): Promise<TaskExtensionInputResult | undefined>;
     getAssistantMetadata?(userMetadata?: RuntimeMetadata): RuntimeMetadata | undefined;
     onHistoryMutation?(source: string): void;
     prepareFork?(target: TaskState): void;
@@ -143,9 +156,13 @@ export class TaskExtensionManager {
         return this.collect((extension) => extension.toRenderJSON?.());
     }
 
-    async handleUserMessage(message: string, imageDataUris?: string[]): Promise<TaskExtensionInputResult | undefined> {
+    async handleUserMessage(
+        message: string,
+        imageDataUris?: string[],
+        options?: TaskExtensionUserMessageOptions
+    ): Promise<TaskExtensionInputResult | undefined> {
         for (const extension of this.extensions.values()) {
-            const result = await extension.handleUserMessage?.(message, imageDataUris);
+            const result = await extension.handleUserMessage?.(message, imageDataUris, options);
             if (result) return result;
         }
         return undefined;

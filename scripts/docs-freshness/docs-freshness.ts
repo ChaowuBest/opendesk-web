@@ -15,8 +15,8 @@
 /**
  * Pre-commit hook 入口：支持完整检查和增量检查。
  *
- *   tsx scripts/docs-freshness/docs-freshness.ts              完整检查
- *   tsx scripts/docs-freshness/docs-freshness.ts <files...>   增量检查（只检查指定文件）
+ *   node --import tsx scripts/docs-freshness/docs-freshness.ts              完整检查
+ *   node --import tsx scripts/docs-freshness/docs-freshness.ts <files...>   增量检查
  */
 
 import path from 'path';
@@ -60,8 +60,8 @@ const args = process.argv.slice(2);
 if (args.includes('--help') || args.includes('-h')) {
     console.log(`
 用法:
-  tsx scripts/docs-freshness/docs-freshness.ts              完整检查
-  tsx scripts/docs-freshness/docs-freshness.ts <files...>   增量检查
+  node --import tsx scripts/docs-freshness/docs-freshness.ts              完整检查
+  node --import tsx scripts/docs-freshness/docs-freshness.ts <files...>   增量检查
 `);
     process.exit(0);
 }

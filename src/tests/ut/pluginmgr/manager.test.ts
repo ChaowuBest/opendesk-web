@@ -23,6 +23,10 @@ import { getPluginRecord, upsertPluginRecord } from '../../../main/applications/
 import { setPlatform, type AbstractPlatform } from '../../../platforms/base.js';
 import { Setting, setCustomOpendeskDirectory } from '../../../main/utils/setting.js';
 
+// 'openharmony' 在鸿蒙设备上就是当前平台；用动态的"另一平台"构造平台不匹配场景。
+// Node 的 Platform 类型不含 'openharmony'，按字符串比较后再收窄（同 src 内其它鸿蒙分支）
+const FOREIGN_PLATFORM = ((process.platform as string) === 'openharmony' ? 'win32' : 'openharmony') as NodeJS.Platform;
+
 async function writePluginTgz(archivePath: string, pluginDirectory: string): Promise<void> {
     await createTar(
         {
@@ -703,20 +707,33 @@ describe('pluginmgr managed installation', () => {
             configDirectory,
             runNpm: simulateNpmInstall
         });
-        const error = new Error('directory is temporarily locked') as NodeJS.ErrnoException;
-        error.code = 'EPERM';
-        const rename = jest.spyOn(fs.promises, 'rename').mockRejectedValueOnce(error);
-        let attempts = 0;
+        const trashDirectory = getPluginTrashDirectory(configDirectory);
+        const realRename = fs.promises.rename.bind(fs.promises);
+        // 只对「进回收目录」的那次改名注入失败并计数：应用里其它原子写（设置、缓存等）
+        // 同样走 fs.promises.rename，按全局调用次数断言会随无关并发写抖动成 3 次
+        const trashRenames: string[] = [];
+        const rename = jest.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+            const destination = String(to);
+            if (!destination.startsWith(`${trashDirectory}${path.sep}`)) return await realRename(from, to);
+            trashRenames.push(destination);
+            if (trashRenames.length === 1) {
+                const error = new Error('directory is temporarily locked') as NodeJS.ErrnoException;
+                error.code = 'EPERM';
+                throw error;
+            }
+            return await realRename(from, to);
+        });
 
         try {
             await expect(uninstallPlugin('review-helper', configDirectory)).resolves.toEqual({ success: true });
-            attempts = rename.mock.calls.length;
         } finally {
             rename.mockRestore();
         }
 
-        expect(attempts).toBe(2);
+        // 首次被锁 → 重试一次成功
+        expect(trashRenames).toHaveLength(2);
         expect(listInstalledPlugins(configDirectory)).toEqual([]);
+        expect(fs.readdirSync(trashDirectory)).toHaveLength(1);
     });
 
     test('为自动发现的本地插件保存启停策略', () => {
@@ -1172,7 +1189,7 @@ describe('pluginmgr host version gate on installation', () => {
 
     test('本地 ZIP 声明的平台不含当前平台时在落盘前拒绝', async () => {
         const zipPath = path.join(configDirectory, 'other-platform-plugin.zip');
-        writeLocalZip(zipPath, { platforms: ['openharmony'] }, 'other-platform-plugin');
+        writeLocalZip(zipPath, { platforms: [FOREIGN_PLATFORM] }, 'other-platform-plugin');
 
         const result = await installPlugin(zipPath, {
             configDirectory,
@@ -1184,7 +1201,7 @@ describe('pluginmgr host version gate on installation', () => {
         expect(result.success).toBe(false);
         expect(result.errorCode).toBe('platform_unsupported');
         // 结构化串带插件 id 与平台列表：渲染层模态与 formatPluginInstallError 都要从它取参数
-        expect(result.error).toContain('plugin.install_platform_unsupported:other-platform-plugin:openharmony');
+        expect(result.error).toContain(`plugin.install_platform_unsupported:other-platform-plugin:${FOREIGN_PLATFORM}`);
         expect(fs.existsSync(path.join(getPluginsDirectory(configDirectory), 'other-platform-plugin'))).toBe(false);
     });
 

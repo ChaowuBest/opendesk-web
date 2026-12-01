@@ -82,7 +82,9 @@ function makeRegistry(options: { cacheFile?: string; fetchImpl?: typeof fetch; c
         {
             cacheFile: options.cacheFile,
             fetchImpl: options.fetchImpl,
-            now: clock
+            now: clock,
+            // 限流退避压到 0：真实间隔是秒级，测试不该等
+            rateLimitRetryDelaysMs: [0, 0]
         }
     );
 }
@@ -182,6 +184,47 @@ describe('PlainPluginRegistry', () => {
         await registry.getCatalog();
 
         expect(fetchImpl.mock.calls).toHaveLength(2);
+    });
+
+    test('retries a rate limited catalog fetch instead of blaming the url', async () => {
+        // 清单和归档包打的是同一家网关：一次 429 不该直接把市场首屏变成「拉取失败」
+        let hits = 0;
+        const fetchImpl = jest.fn(async () => {
+            hits += 1;
+            if (hits === 1) {
+                return new Response(
+                    JSON.stringify({
+                        error_code: 429,
+                        error_message: 'Threshold: 50 times per user per Minute.'
+                    }),
+                    { status: 429, headers: { 'content-type': 'application/json' } }
+                );
+            }
+            return jsonResponse(CATALOG);
+        }) as unknown as typeof fetch;
+
+        const registry = makeRegistry({ fetchImpl });
+
+        expect(await registry.getPluginCount()).toBe(3);
+        expect(hits).toBe(2);
+    });
+
+    test('a catalog fetch that stays rate limited reports it as a rate limit, not a broken url', async () => {
+        const hourLimited = jest.fn(
+            async () =>
+                new Response(
+                    JSON.stringify({
+                        error_code: 429,
+                        error_message: 'Threshold: 10W times per user per hour.'
+                    }),
+                    { status: 429, headers: { 'content-type': 'application/json' } }
+                )
+        ) as unknown as typeof fetch;
+        const registry = makeRegistry({ fetchImpl: hourLimited });
+
+        await expect(registry.getCatalog()).rejects.toThrow(/过于频繁/);
+        // 小时级配额不会在几秒内恢复：不打第二轮
+        expect(hourLimited.mock.calls).toHaveLength(1);
     });
 
     test('a manual refresh during an in-flight load fetches fresh data', async () => {

@@ -58,6 +58,20 @@ export function ruleBody(css: string, selector: string): string {
 }
 
 /**
+ * 提取选择器组中包含给定片段的所有规则体（按书写顺序）。
+ * 适用"某元素的所有规则都不许出现某属性"这类断言：按片段匹配可以覆盖
+ * `#foo, .bar {…}`、`#foo.extra {…}`、`.wrap #foo {…}` 以及 @media 内的同名规则。
+ * 调用方需自行断言返回值非空，否则"禁止出现"的断言会恒真。
+ */
+export function ruleBodiesIncluding(css: string, selectorFragment: string): string[] {
+    const bodies: string[] = [];
+    for (const rule of iterateRules(css)) {
+        if (rule.selectors.some((selector) => selector.includes(selectorFragment))) bodies.push(rule.body);
+    }
+    return bodies;
+}
+
+/**
  * 提取声明值（去掉 !important 与首尾空白）。
  * 注意：同一属性若在规则内出现多次，只返回第一处。
  */

@@ -105,8 +105,8 @@ describe('benchmark model configuration refresh', () => {
     function showModelPanel(picker: 'run' | 'verify' = 'run') {
         const trigger = widget.shadowRoot.querySelector(`.model-trigger[data-picker="${picker}"]`);
         trigger.getBoundingClientRect = () => ({ left: 8, bottom: 30 });
-        widget.openModelPanel(picker, trigger);
-        return widget.shadowRoot.querySelector('.model-panel') as HTMLElement;
+        trigger.click();
+        return widget.shadowRoot.querySelector(`#benchmark-${picker}-model-panel`) as HTMLElement;
     }
 
     test('新增模型保存后，无需重启即可在测试和验证模型面板选择', async () => {
@@ -115,9 +115,10 @@ describe('benchmark model configuration refresh', () => {
 
         for (const picker of ['run', 'verify'] as const) {
             const panel = showModelPanel(picker);
-            const option = panel.querySelector('[data-alias="added-model"]');
+            expect(panel.querySelector('input[type="search"]')?.getAttribute('aria-label')).toBe('搜索模型');
+            const option = panel.querySelector('[data-model-alias="added-model"]');
             expect(option).not.toBeNull();
-            await widget.handleClick({ target: option });
+            (option as HTMLButtonElement).click();
             expect(widget.runModal[picker === 'run' ? 'runModel' : 'verifyModel']).toBe(ADDED.alias);
         }
     });
@@ -130,9 +131,9 @@ describe('benchmark model configuration refresh', () => {
         timeout.value = '180';
         const modal = widget.shadowRoot.querySelector('.modal-overlay');
         showModelPanel();
-        const search = widget.shadowRoot.querySelector('.model-search') as HTMLInputElement;
+        const search = widget.shadowRoot.querySelector('#benchmark-run-model-search') as HTMLInputElement;
         search.value = 'added';
-        widget.handleInput({ target: search });
+        search.dispatchEvent(new Event('input'));
 
         await saveModels([ORIGINAL, ADDED]);
 
@@ -140,14 +141,11 @@ describe('benchmark model configuration refresh', () => {
         expect(widget.shadowRoot.querySelector('#benchmark-concurrency')).toBe(input);
         expect(input.value).toBe('7');
         expect(timeout.value).toBe('180');
-        expect(widget.shadowRoot.querySelector('.model-search')).toBe(search);
+        expect(widget.shadowRoot.querySelector('#benchmark-run-model-search')).toBe(search);
         expect(search.value).toBe('added');
-        const added = widget.shadowRoot.querySelector('.model-panel-item[data-alias="added-model"]');
+        const added = widget.shadowRoot.querySelector('[data-model-alias="added-model"]');
         expect(added).not.toBeNull();
-        expect(added.style.display).not.toBe('none');
-        expect(widget.shadowRoot.querySelector('.model-panel-item[data-alias="original-model"]').style.display).toBe(
-            'none'
-        );
+        expect(widget.shadowRoot.querySelector('#benchmark-run-model-panel [data-model-alias="original-model"]')).toBeNull();
         expect(widget.runModal.runModel).toBe(ORIGINAL.alias);
         expect(widget.runModal.runModelEffort).toBe('high');
     });
@@ -172,7 +170,7 @@ describe('benchmark model configuration refresh', () => {
         await widget.handleClick({ target: refresh });
         widget.openRunModal(DATASET.id);
 
-        expect(showModelPanel().querySelector('[data-alias="added-model"]')).not.toBeNull();
+        expect(showModelPanel().querySelector('[data-model-alias="added-model"]')).not.toBeNull();
     });
 
     test('模型请求乱序返回时，旧结果不会覆盖新列表', async () => {

@@ -13,9 +13,13 @@ import {
     PluginHostVersionError
 } from '../catalog-common.js';
 import { t } from '../../../../locale/index.js';
+import { RateLimitedError } from '../../../../utils/rate-limit.js';
 
 export type PluginInstallErrorCode =
     | 'source_unavailable'
+    | 'rate_limited'
+    | 'rate_limited_heavy'
+    | 'integrity_mismatch'
     | 'npm_unavailable'
     | 'invalid_package'
     | 'not_opendesk_plugin'
@@ -49,6 +53,9 @@ const PACKAGE_ERROR_CODES: Record<OpenDeskPluginPackageErrorCode, PluginInstallE
 
 const ERROR_LOCALE_KEYS: Record<PluginInstallErrorCode, string> = {
     source_unavailable: 'plugin.install.error.sourceUnavailable',
+    rate_limited: 'plugin.install.error.rateLimited',
+    rate_limited_heavy: 'plugin.install.error.rateLimitedHeavy',
+    integrity_mismatch: 'plugin.install.error.integrityMismatch',
     npm_unavailable: 'plugin.install.error.npmUnavailable',
     invalid_package: 'plugin.install.error.invalidPackage',
     not_opendesk_plugin: 'plugin.install.error.notOpenDeskPlugin',
@@ -70,6 +77,21 @@ export function classifyPluginInstallError(error: unknown, stage: PluginInstallS
     if (error instanceof PluginHostVersionError) {
         return error.direction === 'too_old' ? 'host_version_too_old' : 'host_version_too_new';
     }
+    // 限流与内容校验失败必须赶在 stage 兜底之前判定，否则会被归成「无法获取插件包」，
+    // 用户以为是自己写错了地址。限流优先认类型：`RateLimitedError.scope` 是唯一能区分
+    // 「等一会儿」和「额度已用尽」的信息，而 batch 解引用会给它套一层 LfsResolveError
+    if (error instanceof RateLimitedError) {
+        return error.scope === 'hour' ? 'rate_limited_heavy' : 'rate_limited';
+    }
+    // 兜底：错误跨了几层包装、类型信息丢了时仍按 message 认（前缀而不是全等，
+    // 免得 `toErrorMessage` 多包一次括号就让分类静默失效）
+    if (message.startsWith('plugin.install_rate_limited:')) {
+        return message.endsWith(':hour') ? 'rate_limited_heavy' : 'rate_limited';
+    }
+    // 调用方注入的 fetch 没走退避（例如 benchmark 复用本模块的 LFS 解引用）时，
+    // 429 会原样包在诊断信息里，同样归成限流而不是「地址写错了」
+    if (message.startsWith('plugin.install_lfs_unresolvable:HTTP 429')) return 'rate_limited';
+    if (message.startsWith('plugin.install_archive_integrity:')) return 'integrity_mismatch';
     if (stage === 'install') return 'source_unavailable';
     if (error instanceof OpenDeskPluginPackageError) return PACKAGE_ERROR_CODES[error.code];
 

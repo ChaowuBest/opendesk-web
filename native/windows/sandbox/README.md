@@ -16,7 +16,7 @@
 - **PowerShell 专用沙箱（Windows）**：**只有 PowerShell（powershell/pwsh）注册沙箱变体并进入动态沙箱**。Git Bash（MSYS2 bash.exe）等 cygwin shell 在 Windows 上不提供沙箱变体——cygwin 与 detours hook 原理上不兼容（注入后 fork 挂死且基本文件操作异常，见已知限制），需要管控的读写请用 PowerShell 或 node/python 等 Win32 工具。Unix 形态的路径（`/c/xxx`）在策略判定前由 hook 按 Win32 真实路径归一化。
 - `--preserve-symlinks` 兼容措施不在沙箱侧：子进程 `%TEMP%` 即宿主 `%TEMP%`，无 junction 化的共享 Temp。
 
-回归验证：`npx tsx --test native/windows/sandbox/tests/runtime.test.ts`（40 用例：stdout/stderr 转发、deny/allow、ask 决策与缓存、回收站、递归注入、NUL 设备、not-found 语义、并发管理进程、父进程退出后无孤儿泄漏、句柄级删除回收站、会话内创建直接删除等）、`npx tsx --test native/windows/sandbox/tests/cross-shell-runtime.test.ts`（9 用例：PowerShell/bash 双 shell 沙箱、cygwin bash 不注入（fork 正常）与 Win32 程序管控并存、node/cmd 递归注入 deny、Job 整树 kill、cmd ask、回收站、cygwin fork 修复验证）与 `npx tsx --test native/windows/sandbox/tests/sandbox-coverage.test.ts`（35 用例：策略语义 read/execute deny、grants 子树授权、ask TTL 过期、HTTP 非 200 fail-closed、命名管道 ask 端到端、同 key ask 合并、失败熔断、hook 日志 stdout 纯净、符号链接行为与宿主一致、多线程/多进程并发、2MB 哈希、Unicode/长路径、--src 单根、--env 透传、cwd 宿主路径、目录回收站/改名、尾斜杠归一化防逃逸、通配枚举 deny、回收站禁用保护、坏策略 fail-closed、ask 无端点 fail-closed、Job 心跳整树终止、git 工作流、大目录枚举、execute ask 授权、deny 优先级、junction 按名判定、hook 健壮性）。
+回归验证：`node --import tsx --test native/windows/sandbox/tests/runtime.test.ts`（40 用例：stdout/stderr 转发、deny/allow、ask 决策与缓存、回收站、递归注入、NUL 设备、not-found 语义、并发管理进程、父进程退出后无孤儿泄漏、句柄级删除回收站、会话内创建直接删除等）、`node --import tsx --test native/windows/sandbox/tests/cross-shell-runtime.test.ts`（9 用例：PowerShell/bash 双 shell 沙箱、cygwin bash 不注入（fork 正常）与 Win32 程序管控并存、node/cmd 递归注入 deny、Job 整树 kill、cmd ask、回收站、cygwin fork 修复验证）与 `node --import tsx --test native/windows/sandbox/tests/sandbox-coverage.test.ts`（35 用例：策略语义 read/execute deny、grants 子树授权、ask TTL 过期、HTTP 非 200 fail-closed、命名管道 ask 端到端、同 key ask 合并、失败熔断、hook 日志 stdout 纯净、符号链接行为与宿主一致、多线程/多进程并发、2MB 哈希、Unicode/长路径、--src 单根、--env 透传、cwd 宿主路径、目录回收站/改名、尾斜杠归一化防逃逸、通配枚举 deny、回收站禁用保护、坏策略 fail-closed、ask 无端点 fail-closed、Job 心跳整树终止、git 工作流、大目录枚举、execute ask 授权、deny 优先级、junction 按名判定、hook 健壮性）。
 
 ---
 
@@ -279,9 +279,9 @@ src/
 
 ```bash
 npm run build:sandbox          # MSVC 构建 runtime/sandbox.exe + sandbox_hook.dll
-npx tsx --test native/windows/sandbox/tests/runtime.test.ts
+node --import tsx --test native/windows/sandbox/tests/runtime.test.ts
 # 真实运行集成（默认跳过）：
-OPENDESK_SANDBOX_INTEGRATION=1 npx tsx --test native/windows/sandbox/tests/windows-sandbox-runtime.test.ts
+OPENDESK_SANDBOX_INTEGRATION=1 node --import tsx --test native/windows/sandbox/tests/windows-sandbox-runtime.test.ts
 ```
 
 runtime.test.ts 40 用例覆盖：stdout/stderr/stdin/退出码透传、管理进程退出不被

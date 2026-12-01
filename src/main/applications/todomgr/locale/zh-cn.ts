@@ -154,6 +154,7 @@ export const zhCn: Record<string, string> = {
     'renderer.todo.frequency.intervalUnit.week': '周',
     'renderer.todo.frequency.intervalUnit.month': '月',
     'renderer.todo.frequency.intervalUnit.year': '年',
+    'renderer.todo.frequency.minutes': '分钟',
     'renderer.todo.frequency.hours': '小时',
     'renderer.todo.frequency.selectDays': '选择星期',
     'renderer.todo.frequency.back': '返回频率列表',

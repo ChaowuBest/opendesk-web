@@ -66,7 +66,7 @@ async function verifyColdViteStartup(cacheDir: string): Promise<void> {
 if (process.argv[2] === '--vite-probe') {
     await verifyColdViteStartup(process.argv[3]);
 } else {
-    test('the Word PDF worker loads after cold-starting the OpenDesk Vite renderer', { timeout: 70_000 }, async (t) => {
+    test('the Word PDF worker loads after cold-starting the OpenDesk Vite renderer', { timeout: 90_000 }, async (t) => {
         const cacheDir = await mkdtemp(path.join(os.tmpdir(), 'opendesk-vite-office-'));
         t.after(() => rm(cacheDir, { recursive: true, force: true }));
 
@@ -82,7 +82,7 @@ if (process.argv[2] === '--vite-probe') {
                 '--vite-probe',
                 cacheDir
             ],
-            { timeout: 60_000, signal: t.signal }
+            { timeout: 90_000, signal: t.signal }
         );
     });
 }

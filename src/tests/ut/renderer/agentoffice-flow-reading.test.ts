@@ -80,7 +80,7 @@ describe('flow reading UI', () => {
             expect(w.shadowRoot.querySelector('[data-flow-receipt] summary').textContent).toBe(read);
             w.flowView = 'settings';
             w.render();
-            expect(w.shadowRoot.querySelector('[data-flow-interval] option[value="10"]').textContent).toBe(period);
+            expect(w.shadowRoot.querySelector('[data-od-select] [role="option"][value="10"]').textContent).toBe(period);
             const nextTriggerAt = '2026-10-02T07:30:00.000Z';
             const next = w.renderNextReading({ ...view.members[0], nextTriggerAt });
             expect(next).toContain(new Date(nextTriggerAt).toLocaleString(w.locale));

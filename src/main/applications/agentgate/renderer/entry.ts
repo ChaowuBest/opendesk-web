@@ -9,6 +9,9 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { escapeHtml } from '../../../../common/utils/escape.js';
+import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from '../../../../renderer/components/dropdown-select.js';
+import dropdownCss from '../../../../renderer/styles/dropdown.css?inline';
 import { showConfirmModal } from '../../../../renderer/components/confirmModal';
 
 // AgentGate 服务地址。
@@ -551,7 +554,7 @@ const STYLE = `
     align-items: center;
     gap: 8px;
 }
-.ag-pagination button {
+.ag-pagination .page-nav button {
     padding: 4px 12px;
     border-radius: 6px;
     border: 1px solid rgba(0,0,0,.14);
@@ -562,12 +565,12 @@ const STYLE = `
     cursor: pointer;
     transition: background 0.15s, color 0.15s;
 }
-.ag-pagination button:hover:not(:disabled) {
+.ag-pagination .page-nav button:hover:not(:disabled) {
     background: var(--ag-accent);
     color: #fff;
     border-color: var(--ag-accent);
 }
-.ag-pagination button:disabled {
+.ag-pagination .page-nav button:disabled {
     opacity: 0.35;
     cursor: default;
 }
@@ -581,64 +584,9 @@ const STYLE = `
     align-items: center;
     gap: 4px;
 }
-.ag-pagination .page-size-select {
-    padding: 2px 6px;
-    border-radius: 6px;
-    border: 1px solid rgba(0,0,0,.14);
-    background: rgba(255,255,255,.9);
-    color: var(--ag-text);
-    font-size: var(--fs-md);
-    cursor: pointer;
+.ag-pagination .od-dropdown {
+    width: 74px;
 }
-/* 自定义每页下拉：向上展开，弹层 fixed 相对视口，避开容器 overflow 裁剪 */
-.ag-page-size {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    padding: 2px 8px;
-    border-radius: 6px;
-    border: 1px solid rgba(0,0,0,.14);
-    background: rgba(255,255,255,.9);
-    color: var(--ag-text);
-    font-size: var(--fs-md);
-    cursor: pointer;
-    user-select: none;
-}
-.ag-page-size:hover { border-color: var(--ag-accent); }
-.ag-page-size::after {
-    content: '';
-    width: 0; height: 0;
-    border-left: 4px solid transparent;
-    border-right: 4px solid transparent;
-    border-top: 5px solid currentColor;
-    margin-left: 4px;
-}
-.ag-page-size-menu {
-    position: fixed;
-    z-index: 100002;
-    background: var(--ag-card-bg, #fff);
-    color: var(--ag-text);
-    border: 1px solid var(--ag-card-border, rgba(0,0,0,.14));
-    border-radius: 8px;
-    box-shadow: 0 6px 20px rgba(0,0,0,.16);
-    padding: 4px;
-    min-width: 64px;
-}
-.ag-page-size-menu .ag-page-size-opt {
-    display: block;
-    width: 100%;
-    text-align: left;
-    padding: 5px 10px;
-    border: none;
-    background: transparent;
-    color: var(--ag-text);
-    font-size: var(--fs-md);
-    border-radius: 5px;
-    cursor: pointer;
-}
-.ag-page-size-menu .ag-page-size-opt:hover { background: var(--ag-accent); color: #fff; }
-.ag-page-size-menu .ag-page-size-opt.ag-selected { font-weight: 700; }
 `;
 
 // ── Dashboard Modern Theme Injection ─────────────────────────────────────────
@@ -1416,7 +1364,12 @@ function configHTML(): string {
     <div class="ag-row-2">
         <div class="ag-form-row">
             <label class="ag-label">${tr('llmModel')}</label>
-            <select id="ag-llm-model" class="ag-select"><option value="">${tr('llmModelDefault')}</option></select>
+            ${renderDropdownSelect({
+                id: 'ag-llm-model',
+                label: tr('llmModel'),
+                value: '',
+                options: [{ value: '', label: tr('llmModelDefault') }]
+            })}
         </div>
         <div class="ag-form-row">
             <label class="ag-label">${tr('llmTimeout')} (${tr('llmTimeoutUnit')})</label>
@@ -1455,11 +1408,16 @@ function configHTML(): string {
     <h3 class="ag-section-title" style="margin-top:0;">${tr('securityTitle')}</h3>
     <div class="ag-form-row">
         <label class="ag-label">${tr('securityLevel')}</label>
-        <select id="ag-sec-level" class="ag-select">
-            <option value="low">${tr('securityLevelLow')}</option>
-            <option value="medium" selected>${tr('securityLevelMedium')}</option>
-            <option value="high">${tr('securityLevelHigh')}</option>
-        </select>
+        ${renderDropdownSelect({
+            id: 'ag-sec-level',
+            label: tr('securityLevel'),
+            value: 'medium',
+            options: [
+                { value: 'low', label: tr('securityLevelLow') },
+                { value: 'medium', label: tr('securityLevelMedium') },
+                { value: 'high', label: tr('securityLevelHigh') }
+            ]
+        })}
     </div>
     <div id="ag-sec-desc" style="font-size: var(--fs-md);color:var(--ag-text-secondary);line-height:1.5;"></div>
 </div>
@@ -1583,7 +1541,7 @@ class AgentGateEntryWidget extends HTMLElement {
 
     connectedCallback() {
         const style = document.createElement('style');
-        style.textContent = STYLE;
+        style.textContent = STYLE + dropdownCss;
         this.shadow.insertBefore(style, this.shadow.firstChild);
 
         this.dataset.theme = getEffectiveTheme();
@@ -1933,6 +1891,31 @@ class AgentGateEntryWidget extends HTMLElement {
                     return fragment;
                 };
 
+                const pager = panel.querySelector('#ag-pagination');
+                if (pager) {
+                    pager.innerHTML = `<div class="page-nav">
+                        <button type="button" data-page-prev disabled>${escapeHtml(tr('prevPage'))}</button>
+                        <span class="page-info" data-page-label></span>
+                        <button type="button" data-page-next disabled>${escapeHtml(tr('nextPage'))}</button>
+                    </div>
+                    <div class="page-size-group">
+                        <span class="page-info" id="ag-page-size-label">${escapeHtml(tr('perPage'))}</span>
+                        ${renderDropdownSelect({
+                            id: 'ag-page-size',
+                            labelId: 'ag-page-size-label',
+                            value: String(this._pageSize),
+                            options: [10, 20, 50, 100].map((size) => ({ value: String(size), label: String(size) })),
+                            compact: true
+                        })}
+                    </div>`;
+                    bindDropdownSelects(pager);
+                }
+                const pagePrev = pager?.querySelector<HTMLButtonElement>('[data-page-prev]');
+                const pageNext = pager?.querySelector<HTMLButtonElement>('[data-page-next]');
+                const pageLabel = pager?.querySelector('[data-page-label]');
+                const pageSize = pager?.querySelector<HTMLButtonElement>('#ag-page-size');
+                let refreshPagePending = false;
+
                 // Stats refresh
                 const refresh = async () => {
                     // Prevent concurrent refresh (postMessage + setInterval could overlap)
@@ -2142,112 +2125,14 @@ class AgentGateEntryWidget extends HTMLElement {
                             }
                         }
 
-                        // Pagination controls
                         const totalPages = Math.max(1, Math.ceil(this._totalRecords / this._pageSize));
-                        const paginationContainer = panel.querySelector('#ag-pagination') as HTMLElement | null;
-                        if (paginationContainer) {
-                            paginationContainer.innerHTML = '';
-                            const btnPrev = document.createElement('button');
-                            btnPrev.textContent = tr('prevPage');
-                            btnPrev.disabled = this._currentPage <= 1;
-                            btnPrev.addEventListener('click', () => {
-                                this._currentPage--;
-                                refresh();
-                            });
-                            const pageLabel = document.createElement('span');
-                            pageLabel.className = 'page-info';
+                        if (pagePrev && pageNext && pageLabel) {
+                            pagePrev.disabled = this._currentPage <= 1;
+                            pageNext.disabled = this._currentPage >= totalPages;
                             pageLabel.textContent = tr('pageInfo')
                                 .replace('{page}', String(this._currentPage))
                                 .replace('{total}', String(totalPages))
                                 .replace('{count}', String(this._totalRecords));
-                            const btnNext = document.createElement('button');
-                            btnNext.textContent = tr('nextPage');
-                            btnNext.disabled = this._currentPage >= totalPages;
-                            btnNext.addEventListener('click', () => {
-                                this._currentPage++;
-                                refresh();
-                            });
-                            // Per-page selector（自定义下拉：向上展开，避免原生 select 下拉被容器裁剪）
-                            const pageSizeLabel = document.createElement('span');
-                            pageSizeLabel.className = 'page-info';
-                            pageSizeLabel.textContent = tr('perPage');
-                            const pageSizeBtn = document.createElement('button');
-                            pageSizeBtn.className = 'ag-page-size';
-                            pageSizeBtn.type = 'button';
-                            pageSizeBtn.textContent = String(this._pageSize);
-                            pageSizeBtn.setAttribute('aria-label', tr('perPage'));
-                            let menuEl: HTMLElement | null = null;
-                            const openMenu = () => {
-                                if (menuEl && menuEl.parentNode) return; // 已打开
-                                const rect = pageSizeBtn.getBoundingClientRect();
-                                menuEl = document.createElement('div');
-                                menuEl.className = 'ag-page-size-menu';
-                                [10, 20, 50, 100].forEach((size) => {
-                                    const opt = document.createElement('button');
-                                    opt.type = 'button';
-                                    opt.className =
-                                        'ag-page-size-opt' + (size === this._pageSize ? ' ag-selected' : '');
-                                    opt.textContent = String(size);
-                                    // 用 mousedown 而非 click：shadow DOM 内事件不冒泡到外部拦截层，
-                                    // 且 mousedown 不依赖 click 合成时序，最稳
-                                    opt.addEventListener('mousedown', (ev) => {
-                                        ev.preventDefault();
-                                        ev.stopPropagation();
-                                        if (size !== this._pageSize) {
-                                            this._pageSize = size;
-                                            this._currentPage = 1;
-                                            try {
-                                                refresh();
-                                            } catch (err) {}
-                                        }
-                                        closeMenu();
-                                    });
-                                    menuEl!.appendChild(opt);
-                                });
-                                // 向上展开：弹层底边对齐按钮顶部，避免超出可视区
-                                const menuH = 4 + [10, 20, 50, 100].length * 30 + 4;
-                                menuEl.style.left = rect.left + 'px';
-                                menuEl.style.top = rect.top - menuH + 'px';
-                                // 弹层必须放进 shadow root，样式类才生效（shadow 外无该 CSS）；fixed 相对视口不受 overflow 裁剪
-                                this.shadow.appendChild(menuEl);
-                                // 监听 shadow 内 mousedown 关闭（shadow 内事件监听能收到内部所有事件，无边界问题）
-                                setTimeout(() => {
-                                    this.shadow.addEventListener('mousedown', handleShadowDown);
-                                    this.shadow.addEventListener('keydown', handleShadowKey);
-                                });
-                            };
-                            const closeMenu = () => {
-                                if (menuEl && menuEl.parentNode) menuEl.parentNode.removeChild(menuEl);
-                                menuEl = null;
-                                this.shadow.removeEventListener('mousedown', handleShadowDown);
-                                this.shadow.removeEventListener('keydown', handleShadowKey);
-                            };
-                            // ShadowRoot.addEventListener 的字符串重载只接受 (ev: Event) => any，
-                            // 故回调参数按 Event 声明；实际事件类型仍是运行时原值（mousedown/keydown）
-                            const handleShadowDown = (e: Event) => {
-                                if (menuEl && !menuEl.contains(e.target as Node) && e.target !== pageSizeBtn)
-                                    closeMenu();
-                            };
-                            const handleShadowKey = (e: Event) => {
-                                if ((e as KeyboardEvent).key === 'Escape') closeMenu();
-                            };
-                            pageSizeBtn.addEventListener('click', (e) => {
-                                e.stopPropagation();
-                                openMenu();
-                            });
-                            // Nav group: Prev | Page info | Next
-                            const navGroup = document.createElement('div');
-                            navGroup.className = 'page-nav';
-                            navGroup.appendChild(btnPrev);
-                            navGroup.appendChild(pageLabel);
-                            navGroup.appendChild(btnNext);
-                            // Size group: Per page [select] (pushed to right)
-                            const sizeGroup = document.createElement('div');
-                            sizeGroup.className = 'page-size-group';
-                            sizeGroup.appendChild(pageSizeLabel);
-                            sizeGroup.appendChild(pageSizeBtn);
-                            paginationContainer.appendChild(navGroup);
-                            paginationContainer.appendChild(sizeGroup);
                         }
                         const at = panel.querySelector('#agents-table');
                         if (at) {
@@ -2309,7 +2194,28 @@ class AgentGateEntryWidget extends HTMLElement {
                         } catch {}
                     } catch {}
                     this._refreshRunning = false;
+                    if (refreshPagePending && pager?.isConnected) {
+                        refreshPagePending = false;
+                        void refresh();
+                    }
                 };
+                const refreshPage = () => {
+                    if (this._refreshRunning) refreshPagePending = true;
+                    else void refresh();
+                };
+                pagePrev?.addEventListener('click', () => {
+                    this._currentPage--;
+                    refreshPage();
+                });
+                pageNext?.addEventListener('click', () => {
+                    this._currentPage++;
+                    refreshPage();
+                });
+                pageSize?.addEventListener('change', () => {
+                    this._pageSize = Number(pageSize.value);
+                    this._currentPage = 1;
+                    refreshPage();
+                });
                 refresh();
                 if (this._refreshTimer) clearInterval(this._refreshTimer);
                 this._refreshTimer = setInterval(refresh, 10000);
@@ -2915,6 +2821,7 @@ class AgentGateEntryWidget extends HTMLElement {
     async _initConf() {
         const panel = this.shadow.querySelector('#ag-conf') as HTMLElement;
         panel.innerHTML = configHTML();
+        bindDropdownSelects(panel);
 
         // Toggle helper
         const _tog = (el: HTMLElement | null, on: boolean) => {
@@ -2951,10 +2858,10 @@ class AgentGateEntryWidget extends HTMLElement {
         let llmOn = true;
         /** 根据 LLM 开关状态，禁用/启用模型、超时、确认修改按钮（LLM 关闭时这些设置无意义） */
         const _setLLMConfigEnabled = (enabled: boolean) => {
-            const select = this.shadow.querySelector('#ag-llm-model') as HTMLSelectElement;
+            const select = this.shadow.querySelector('#ag-llm-model') as HTMLButtonElement;
             const input = this.shadow.querySelector('#ag-llm-timeout') as HTMLInputElement;
             const btn = this.shadow.querySelector('#ag-llm-apply') as HTMLButtonElement;
-            if (select) select.disabled = !enabled;
+            if (select) updateDropdownSelect(select, select.value, undefined, !enabled);
             if (input) input.disabled = !enabled;
             if (btn) btn.disabled = !enabled;
         };
@@ -3028,7 +2935,7 @@ class AgentGateEntryWidget extends HTMLElement {
         }
 
         // LLM model 下拉（选中已在 _loadModels 完成）。修改不立即保存，点「确认修改并重启」才生效。
-        const lm = this.shadow.querySelector('#ag-llm-model') as HTMLSelectElement;
+        const lm = this.shadow.querySelector('#ag-llm-model') as HTMLButtonElement;
         const to = this.shadow.querySelector('#ag-llm-timeout') as HTMLInputElement;
         const applyBtn = this.shadow.querySelector('#ag-llm-apply') as HTMLButtonElement;
         // LLM timeout 初始化从后端读真实值
@@ -3066,7 +2973,7 @@ class AgentGateEntryWidget extends HTMLElement {
         }
 
         // Security level
-        const sl = this.shadow.querySelector('#ag-sec-level') as HTMLSelectElement;
+        const sl = this.shadow.querySelector('#ag-sec-level') as HTMLButtonElement;
         const sd = this.shadow.querySelector('#ag-sec-desc') as HTMLElement;
         const dm: Record<string, string> = {
             low: tr('securityDescLow'),
@@ -3080,7 +2987,7 @@ class AgentGateEntryWidget extends HTMLElement {
         try {
             const lv = await (window as any).applicationAPI?.callMainWorld('getSecurityLevel');
             if (lv && ['low', 'medium', 'high'].includes(lv)) {
-                sl.value = lv;
+                updateDropdownSelect(sl, lv);
                 upd(lv);
             } else {
                 upd('medium');
@@ -3406,22 +3313,20 @@ class AgentGateEntryWidget extends HTMLElement {
     }
 
     async _loadModels() {
-        const sel = this.shadow.querySelector('#ag-llm-model') as HTMLSelectElement;
+        const sel = this.shadow.querySelector('#ag-llm-model') as HTMLButtonElement;
         if (!sel) return;
         try {
-            const m = await (window as any).applicationAPI?.callMainWorld('getModels');
-            sel.innerHTML = `<option value="">${tr('llmModelDefault')}</option>`;
-            (m || []).forEach((x: any) => {
-                const o = document.createElement('option');
-                o.value = x.alias;
-                o.textContent = `${x.alias} (${x.name})`;
-                sel.appendChild(o);
-            });
-            // 选中后端配置的 llmModel（空则停在默认项）
+            const api = (window as any).applicationAPI;
+            const models: { alias: string; name: string }[] = (await api?.callMainWorld('getModels')) ?? [];
+            const options = [
+                { value: '', label: tr('llmModelDefault') },
+                ...models.map((model) => ({ value: model.alias, label: `${model.alias} (${model.name})` }))
+            ];
+            let chosen = '';
             try {
-                const chosen = await (window as any).applicationAPI?.callMainWorld('getLLMModel');
-                if (chosen) sel.value = chosen;
+                chosen = (await api?.callMainWorld('getLLMModel')) || '';
             } catch {}
+            if (sel.isConnected) updateDropdownSelect(sel, chosen, options);
         } catch {}
     }
 

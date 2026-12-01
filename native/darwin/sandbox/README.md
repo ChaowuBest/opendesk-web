@@ -52,8 +52,33 @@ dyld 对不同二进制的插入行为：
 因此：
 
 1. 宿主侧（`darwin-sandbox.ts` 的 `prepareShellForSandbox`）启动 shell 前把平台二进制复制到缓存（SHA-256 命名，`~/Library/Caches/com.opendesk.sandbox/exec`）并 adhoc 重签，以副本启动；
-2. 沙箱内 dylib interpose 了 `execve`/`posix_spawn`，子进程为平台/hardened 二进制时执行同样的复制+重签+缓存（同一哈希命名，两供建立的副本一致）；
+2. 沙箱内 dylib interpose 了 `execve`/`posix_spawn`，子进程为平台/hardened 二进制时执行同样的复制+重签+缓存（同一哈希命名与同一层级规则，两侧建立的副本是同一路径）；
 3. shebang 脚本改写为直接 exec 解释器，避免内核直接加载平台解释器绕过沙箱。
+
+## 重签副本的同级资源镜像
+
+重签副本只复制二进制本体，但大量 CLI 运行时会按**自身可执行路径**读取同级资源：
+
+- Go 单二进制：typescript-go（`npm run typecheck` 的 `--fast` 引擎）用 `os.Executable()` 的目录找 bundled `lib.d.ts` 与 `lib/*.d.ts`，缺失直接 `panic`;
+- Rust/.NET 自包含发布：同级的 `*.dat` / `locales` / `*.json`。
+
+副本目录里没有这些资源时，程序在沙箱内莫名崩溃、宿主直接跑却正常——沙箱不该改变「任意 CLI 能否执行」的语义。
+
+做法（`boxdylib.c` 的 `bridge_sibling_resources` 与 TS 侧 `bridgeSiblingResources`，两侧共用 marker 格式、缓存目录与镜像布局）：
+
+1. 在副本目录里**镜像**原目录的资源结构：数据文件用 symlink 指回原绝对路径，子目录用真实目录再逐层镜像（深度上限 3）；镜像祖先级（`max_ups` 层，由 `@executable_path/../` 依赖数决定）一并处理，让 `<exe>/../share` 这类查找也命中；
+2. **只镜像非隐藏的数据文件**：隐藏条目（沙箱自身产物、`.env`/私钥之类）与带可执行位的常规文件一律跳过（可执行性按权限位判定，不看文件类型；bundled 资源正常是 0644）。可执行文件各自走重签路径，把它们的 symlink 放进缓存目录会让沙箱内进程以**缓存路径**执行未重签的宿主程序，而策略判定只按字面路径匹配（`policy_check` 不解析 symlink），等于绕过执行审批；
+3. 用 symlink 而非复制：资源集合无法预先枚举、体积可能几十 MB，且自动跟随原目录更新（同名文件被替换无需重建缓存）；
+4. `<副本目录>/.opendesk-bridged` 记录已镜像的原目录与 marker 版本（v2），exec 热路径只读一次 marker；无 marker / v1 marker / 换原目录时重建，重建采用**先建后删**（先原子替换或新建，再摘掉不属于当前原目录的链接），读者不会经历资源消失的窗口；
+5. 每层镜像条目上限 1024（含递归）：超限的那一层**整体跳过**、其它层照常（祖先层 `/opt/homebrew`、`/usr` 之类常上千，不能让它把同级资源层的预算吃光）；每层都超限时不写 marker，下次重试。
+
+**缓存命中只认常规文件**：xcode-select 的 78 个 tool-shim（`/usr/bin/python3`、`lipo` 等）是同一份二进制，共享同一 `<hash>/` 目录、按 basename 各自成副本。v1 遗留的镜像链接仍可能指回未重签的原文件——把它当成「已重签副本」会让进程以未重签的平台二进制启动，dyld 静默忽略注入（沙箱失效）。因此命中判定一律 `lstat` + `S_ISREG`。
+
+已知边界：
+
+- marker 命中后不再扫原目录，**新增**资源文件不会自动出现在镜像里（同名文件替换则 symlink 自动生效）。二进制升级会换 hash 目录、换原目录会重建，二者覆盖常见场景；强制重建删掉 `.opendesk-bridged` 即可；
+- 宿主侧（TS）不重建 `@executable_path` dylib 桥接：它只用于启动沙箱 shell（zsh/bash 无此类依赖），多段 dylib 依赖由沙箱内原生侧按 load commands 处理（依赖链接的父目录由原生侧自行补齐——祖先层可能因条目预算被跳过；镜像重建会摘掉落在旧原目录树内的 dylib 链接，故原生侧在重建后重跑 `bridge_executable_path_deps`）；
+- 目录 symlink 即使被镜像成真实目录，原目录里**非隐藏的数据文件**仍可经缓存路径读取（这是镜像本意）；若需按真实目标收紧策略，应在 `policy_check` 引入 symlink 解析，属独立改动。
 
 ## interpose 范围
 

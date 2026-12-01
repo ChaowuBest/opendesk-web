@@ -173,6 +173,45 @@ function formatTargetAuthority(host, port) {
     return `${normalizedHost.includes(':') ? `[${normalizedHost}]` : normalizedHost}:${port}`;
 }
 
+/**
+ * 把 IPv6 字面量展开为 16 字节（SOCKS5 ATYP=0x04 的地址段）。
+ *
+ * 支持 `::` 零压缩、完整 8 组以及内嵌 IPv4（`::ffff:192.0.2.1`）；
+ * 非法输入返回 null，由调用方报错而不是发出畸形请求。
+ */
+export function encodeIpv6Bytes(host) {
+    const input = String(host ?? '')
+        .replace(/^\[|\]$/g, '')
+        .split('%')[0];
+    if (!input) return null;
+
+    let address = input;
+    // 内嵌 IPv4 尾部转成两个十六进制组
+    const ipv4Match = /^(.*:)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(address);
+    if (ipv4Match) {
+        const octets = ipv4Match.slice(2).map(Number);
+        if (octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) return null;
+        address = `${ipv4Match[1]}${((octets[0] << 8) | octets[1]).toString(16)}:${((octets[2] << 8) | octets[3]).toString(16)}`;
+    }
+
+    const halves = address.split('::');
+    if (halves.length > 2) return null;
+    const left = halves[0] ? halves[0].split(':') : [];
+    const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+    const missing = 8 - left.length - right.length;
+    if (halves.length === 2 ? missing < 1 : missing !== 0) return null;
+
+    const groups = [...left, ...Array(Math.max(0, missing)).fill('0'), ...right];
+    if (groups.length !== 8) return null;
+
+    const bytes = Buffer.alloc(16);
+    for (let i = 0; i < groups.length; i++) {
+        if (!/^[0-9a-fA-F]{1,4}$/.test(groups[i])) return null;
+        bytes.writeUInt16BE(parseInt(groups[i], 16), i * 2);
+    }
+    return bytes;
+}
+
 function tunnelKey(host, port) {
     return JSON.stringify([host, port]);
 }
@@ -463,15 +502,11 @@ async function openSocks5Tunnel(proxy, targetHost, targetPort, signal) {
                 targetIpVersion === 4
                     ? Buffer.concat([Buffer.from([0x01]), Buffer.from(normalizedTargetHost.split('.').map(Number))])
                     : targetIpVersion === 6
-                      ? Buffer.concat([
-                            Buffer.from([0x04]),
-                            Buffer.from(
-                                normalizedTargetHost
-                                    .replace(/:/g, '')
-                                    .match(/.{1,2}/g)
-                                    .map((part) => parseInt(part, 16))
-                            )
-                        ])
+                      ? (() => {
+                            const ipv6Bytes = encodeIpv6Bytes(normalizedTargetHost);
+                            if (!ipv6Bytes) throw new Error('socks5: invalid IPv6 target address');
+                            return Buffer.concat([Buffer.from([0x04]), ipv6Bytes]);
+                        })()
                       : Buffer.concat([Buffer.from([0x03, hostBuffer.length]), hostBuffer]);
             socket.write(Buffer.concat([Buffer.from([0x05, 0x01, 0x00]), address, portBuffer]));
 

@@ -9,6 +9,16 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import {
+    bindDropdownSelects,
+    renderDropdownSelect,
+    updateDropdownSelect
+} from '../../../../renderer/components/dropdown-select.js';
+import {
+    positionDropdown,
+    renderDropdownPanel,
+    setDropdownExpanded
+} from '../../../../renderer/utils/dropdown-list.js';
 import { RendererToolset, RendererTool, AgentOperableHTMLElement } from '../../widget_utils.js';
 import { showConfirmModal } from '../../../../renderer/components/confirmModal.ts';
 import { TOUCH_LONG_PRESS_SCRIPT } from '../../../../renderer/touchLongPressScript.ts';
@@ -126,6 +136,9 @@ const NOTES_CSS = `
 .notes-filter-bar {
     display: flex; gap: 8px; margin-bottom: 12px;
 }
+.notes-filter-bar .od-dropdown { width: auto; }
+.notes-filter-bar #notes-tag-filter-btn .od-dropdown-value { max-width: 12ch; }
+.notes-filter-tag-color { display: block; width: 8px; height: 8px; border-radius: 50%; }
 .notes-filter-btn {
     display: flex; align-items: center; gap: 4px; padding: 5px 12px;
     border-radius: 8px; border: 1px solid #E5E5EA; background: #fff;
@@ -413,20 +426,7 @@ const NOTES_CSS = `
 .notes-ftb-style-item:hover { background: #F5F5F7; }
 
 /* ---- Tag menu (dropdown) ---- */
-.notes-tag-menu {
-    position: fixed; z-index: 10001; padding: 8px;
-    border-radius: 14px; background: rgba(255,255,255,0.96);
-    backdrop-filter: blur(40px);
-    box-shadow: 0 8px 32px rgba(0,0,0,0.14), 0 0 1px rgba(0,0,0,0.08);
-    border: 1px solid rgba(0,0,0,0.06);
-    min-width: 200px; max-height: 300px; overflow-y: auto;
-    animation: notes-ftb-in 0.15s ease-out forwards;
-}
-.notes-tag-menu.hidden { display: none; }
-.notes-tag-menu-title {
-    font-size: 12px; font-weight: 600; color: #8E8E93;
-    padding: 4px 8px 8px; text-transform: uppercase; letter-spacing: 0.02em;
-}
+.notes-tag-menu { z-index: 10001; }
 .notes-tag-menu-item {
     display: flex; align-items: center; justify-content: space-between;
     padding: 6px 8px; border-radius: 8px; cursor: pointer;
@@ -466,27 +466,6 @@ const NOTES_CSS = `
     cursor: pointer; transition: all 0.12s;
 }
 .notes-tag-menu-new-btn:hover { background: #333; }
-
-/* ---- Dropdown menu (sort/filter) ---- */
-.notes-dropdown {
-    position: fixed; z-index: 10001; padding: 6px;
-    border-radius: 12px; background: rgba(255,255,255,0.96);
-    backdrop-filter: blur(40px);
-    box-shadow: 0 8px 32px rgba(0,0,0,0.14), 0 0 1px rgba(0,0,0,0.08);
-    border: 1px solid rgba(0,0,0,0.06);
-    min-width: 160px;
-    animation: notes-ftb-in 0.15s ease-out forwards;
-}
-.notes-dropdown.hidden { display: none; }
-.notes-dropdown-item {
-    display: flex; align-items: center; gap: 8px; width: 100%;
-    padding: 8px 12px; border-radius: 8px; border: none;
-    background: transparent; color: #1d1d1f; font-size: 13px; font-weight: 500;
-    cursor: pointer; transition: all 0.12s; text-align: left;
-}
-.notes-dropdown-item:hover { background: #F5F5F7; }
-.notes-dropdown-item.active { color: #FFA726; }
-.notes-dropdown-item .fa-check { font-size: 11px; margin-left: auto; }
 
 /* ---- Scrollbar ---- */
 .notes-scroll::-webkit-scrollbar { width: 6px; }
@@ -685,6 +664,7 @@ class NotesEntryWidget extends AgentOperableHTMLElement {
     }
 
     disconnectedCallback() {
+        this._closeTagMenu();
         // 事件订阅先行退订：后面的设置退订、tinymce 移除、右键菜单清理都可能抛错，
         // 一旦异常就会跳过退订，把监听留在共享通道上
         if (this._onNotesChanged) {
@@ -803,6 +783,7 @@ class NotesEntryWidget extends AgentOperableHTMLElement {
     // ─── 渲染骨架 ───
 
     _render() {
+        this._closeTagMenu();
         this.innerHTML = `
         <div class="notes-root relative w-full h-full select-none" style="display:flex;">
             <splitter-widget class="w-full h-full" initial-width="320">
@@ -821,14 +802,22 @@ class NotesEntryWidget extends AgentOperableHTMLElement {
                                 <input id="notes-search-input" type="text" placeholder="${this._t('renderer.note.search.placeholder')}" class="notes-search-input" />
                             </div>
                             <div id="notes-filter-bar" class="notes-filter-bar">
-                                <button id="notes-sort-btn" class="notes-filter-btn">
-                                    <i class="fa-solid fa-arrow-down-short-wide"></i>
-                                    <span id="notes-sort-label">${this._t(SORT_LABELS[this.sortBy] || 'renderer.note.sort.updatedAt')}</span>
-                                </button>
-                                <button id="notes-tag-filter-btn" class="notes-filter-btn">
-                                    <i class="fa-solid fa-tag"></i>
-                                    <span id="notes-tag-filter-label">${this._t(this.tagFilter || 'renderer.note.tag.all')}</span>
-                                </button>
+                                ${renderDropdownSelect({
+                                    id: 'notes-sort-btn',
+                                    label: this._t('renderer.note.sort.label'),
+                                    value: this.sortBy,
+                                    options: Object.entries(SORT_LABELS).map(([value, key]) => ({ value, label: this._t(key) })),
+                                    matchTriggerWidth: false,
+                                    compact: true
+                                })}
+                                ${renderDropdownSelect({
+                                    id: 'notes-tag-filter-btn',
+                                    label: this._t('renderer.note.tag.add'),
+                                    value: this.tagFilter ?? '',
+                                    options: this._tagFilterOptions(),
+                                    matchTriggerWidth: false,
+                                    compact: true
+                                })}
                             </div>
                         </div>
                         <div id="notes-list" class="flex-1 overflow-y-auto notes-scroll" style="padding:0 20px;"></div>
@@ -849,8 +838,17 @@ class NotesEntryWidget extends AgentOperableHTMLElement {
                 </div>
             </splitter-widget>
             <div id="notes-floating-toolbar" class="notes-floating-toolbar hidden"></div>
-            <div id="notes-dropdown" class="notes-dropdown hidden"></div>
-            <div id="notes-tag-menu" class="notes-tag-menu hidden"></div>
+            ${renderDropdownPanel({
+                id: 'notes-tag-menu',
+                className: 'notes-tag-menu',
+                attributes: `role="group" aria-label="${escapeHtml(this._t('renderer.note.tag.menu.title'))}"`,
+                header: `<div class="od-dropdown-group">${escapeHtml(this._t('renderer.note.tag.menu.title'))}</div>`,
+                content: '<div id="notes-tag-menu-items"></div>',
+                footer: `<div class="notes-tag-menu-new">
+                    <input id="notes-new-tag-input" type="text" placeholder="${escapeHtml(this._t('renderer.note.tag.new.placeholder'))}" />
+                    <button id="notes-new-tag-btn" type="button" class="notes-tag-menu-new-btn">${escapeHtml(this._t('renderer.note.tag.add.button'))}</button>
+                </div>`
+            })}
         </div>`;
     }
 
@@ -869,14 +867,17 @@ class NotesEntryWidget extends AgentOperableHTMLElement {
             this._reloadNoteList();
         });
 
-        // 排序按钮
-        this.querySelector('#notes-sort-btn').addEventListener('click', (e) => {
-            this._showSortDropdown(e.currentTarget);
+        bindDropdownSelects(this.querySelector('#notes-filter-bar'));
+        const sort = this.querySelector('#notes-sort-btn');
+        sort.addEventListener('change', () => {
+            this.sortBy = sort.value;
+            void this._refreshNotes();
         });
-
-        // 标签过滤按钮
-        this.querySelector('#notes-tag-filter-btn').addEventListener('click', (e) => {
-            this._showTagFilterDropdown(e.currentTarget);
+        const tagFilter = this.querySelector('#notes-tag-filter-btn');
+        tagFilter.addEventListener('change', () => {
+            this.tagFilter = tagFilter.value || null;
+            this._applyFilters();
+            if (!this.currentNoteId) this._renderCardGrid();
         });
 
         // 回收站入口
@@ -910,6 +911,7 @@ class NotesEntryWidget extends AgentOperableHTMLElement {
         ]);
         this.allNotes = notes || [];
         this.tags = tags || [];
+        this._updateTagFilter();
         this.deletedNotes = deletedNotes || [];
         this._applyFilters();
         this._renderCardGrid();
@@ -932,6 +934,7 @@ class NotesEntryWidget extends AgentOperableHTMLElement {
     async _refreshTags() {
         const tags = await window.applicationAPI.call('getTags');
         this.tags = tags || [];
+        this._updateTagFilter();
     }
 
     _applyFilters() {
@@ -1488,7 +1491,7 @@ class NotesEntryWidget extends AgentOperableHTMLElement {
                        value="${escapeHtml(note.title)}" placeholder="${this._t('renderer.note.title.placeholder')}" />
                 <div id="notes-editor-tags" class="notes-editor-tags">
                     ${tagHtml}
-                    <button id="notes-add-tag-btn" class="notes-add-tag-btn">
+                    <button id="notes-add-tag-btn" type="button" class="od-dropdown-trigger notes-add-tag-btn" aria-controls="notes-tag-menu" aria-expanded="false">
                         <i class="fa-solid fa-plus" style="font-size:10px;"></i> ${this._t('renderer.note.tag.add')}
                     </button>
                 </div>
@@ -1607,8 +1610,7 @@ class NotesEntryWidget extends AgentOperableHTMLElement {
                     }
                 });
                 editor.on('mousedown', () => {
-                    this.querySelector('#notes-tag-menu')?.classList.add('hidden');
-                    this.querySelector('#notes-dropdown')?.classList.add('hidden');
+                    this._closeTagMenu();
                 });
             },
             init_instance_callback: (editor) => {
@@ -3541,34 +3543,26 @@ class NotesEntryWidget extends AgentOperableHTMLElement {
             this.allNotes.find((n) => n.id === this.currentNoteId);
         if (!note) return;
 
-        const rect = anchorEl.getBoundingClientRect();
-        menu.style.left = `${rect.left}px`;
-        menu.style.top = `${rect.bottom + 6}px`;
-
-        let html = `<div class="notes-tag-menu-title">${this._t('renderer.note.tag.menu.title')}</div>`;
+        let html = '';
         for (const tag of this.tags) {
             const checked = note.tags.includes(tag.name);
             html += `
-            <div class="notes-tag-menu-item" data-tag-name="${escapeHtml(tag.name)}">
+            <div class="notes-tag-menu-item od-dropdown-popup-option" data-tag-name="${escapeHtml(tag.name)}">
                 <div class="notes-tag-menu-item-left">
                     <div class="notes-tag-menu-item-check ${checked ? 'checked' : ''}">
                         <i class="fa-solid fa-check"></i>
                     </div>
-                    <span class="notes-tag" style="background:${tag.color}18;color:${tag.color}">${tag.name}</span>
+                    <span class="notes-tag" style="background:${tag.color}18;color:${tag.color}">${escapeHtml(tag.name)}</span>
                 </div>
-                <button class="notes-tag-menu-item-del" data-del-tag="${escapeHtml(tag.name)}" title="${this._t('renderer.note.tag.delete')}">
+                <button class="notes-tag-menu-item-del" data-del-tag="${escapeHtml(tag.name)}" title="${escapeHtml(this._t('renderer.note.tag.delete'))}">
                     <i class="fa-solid fa-trash-can"></i>
                 </button>
             </div>`;
         }
-        html += `
-        <div class="notes-tag-menu-new">
-            <input id="notes-new-tag-input" type="text" placeholder="${this._t('renderer.note.tag.new.placeholder')}" />
-            <button id="notes-new-tag-btn" class="notes-tag-menu-new-btn">${this._t('renderer.note.tag.add.button')}</button>
-        </div>`;
-
-        menu.innerHTML = html;
-        menu.classList.remove('hidden');
+        menu.querySelector('#notes-tag-menu-items').innerHTML = html;
+        this._tagMenuAnchor = anchorEl;
+        setDropdownExpanded(anchorEl, menu, true);
+        positionDropdown(anchorEl, menu, { fixed: true, gap: 6, minWidth: 200, maxHeight: 300 });
 
         // Bind tag toggle
         menu.querySelectorAll('.notes-tag-menu-item').forEach((item) => {
@@ -3613,19 +3607,33 @@ class NotesEntryWidget extends AgentOperableHTMLElement {
             await this._toggleTagOnCurrentNote(name);
             this._showTagMenu(anchorEl);
         };
-        newTagBtn?.addEventListener('click', addNewTag);
-        newTagInput?.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter' && !e.isComposing) addNewTag();
-        });
-
-        // Close on outside click
-        const closeMenu = (e) => {
-            if (!menu.contains(e.target) && e.target !== anchorEl && !anchorEl.contains(e.target)) {
-                menu.classList.add('hidden');
-                document.removeEventListener('click', closeMenu, true);
-            }
+        newTagInput.value = '';
+        newTagBtn.onclick = addNewTag;
+        newTagInput.onkeydown = (event) => {
+            if (event.key === 'Enter' && !event.isComposing) void addNewTag();
         };
-        setTimeout(() => document.addEventListener('click', closeMenu, true), 0);
+
+        this._tagMenuDismiss?.abort();
+        this._tagMenuDismiss = new AbortController();
+        const signal = this._tagMenuDismiss.signal;
+        document.addEventListener('click', (event) => {
+            if (!menu.contains(event.target) && !anchorEl.contains(event.target)) this._closeTagMenu();
+        }, { capture: true, signal });
+        document.addEventListener('keydown', (event) => {
+            if (event.key !== 'Escape') return;
+            event.stopPropagation();
+            this._closeTagMenu();
+            anchorEl.focus();
+        }, { capture: true, signal });
+    }
+
+    _closeTagMenu() {
+        this._tagMenuDismiss?.abort();
+        this._tagMenuDismiss = undefined;
+        const anchor = this._tagMenuAnchor;
+        const menu = this.querySelector('#notes-tag-menu');
+        if (anchor && menu) setDropdownExpanded(anchor, menu, false);
+        this._tagMenuAnchor = undefined;
     }
 
     async _toggleTagOnCurrentNote(tagName) {
@@ -3688,102 +3696,33 @@ class NotesEntryWidget extends AgentOperableHTMLElement {
     _createAddTagBtn() {
         const btn = document.createElement('button');
         btn.id = 'notes-add-tag-btn';
-        btn.className = 'notes-add-tag-btn';
+        btn.className = 'notes-add-tag-btn od-dropdown-trigger';
+        btn.setAttribute('aria-controls', 'notes-tag-menu');
+        btn.setAttribute('aria-expanded', 'false');
         btn.innerHTML = `<i class="fa-solid fa-plus" style="font-size:10px;"></i> ${this._t('renderer.note.tag.add')}`;
         btn.addEventListener('click', (e) => this._showTagMenu(e.currentTarget));
         return btn;
     }
 
-    // ─── 排序/筛选下拉 ───
-
-    _showSortDropdown(anchorEl) {
-        const dropdown = this.querySelector('#notes-dropdown');
-        if (!dropdown) return;
-
-        const rect = anchorEl.getBoundingClientRect();
-        dropdown.style.left = `${rect.left}px`;
-        dropdown.style.top = `${rect.bottom + 6}px`;
-
-        const options = [
-            { value: 'updatedAt', label: this._t(SORT_LABELS.updatedAt), icon: 'fa-clock-rotate-left' },
-            { value: 'createdAt', label: this._t(SORT_LABELS.createdAt), icon: 'fa-calendar-plus' },
-            { value: 'title', label: this._t(SORT_LABELS.title), icon: 'fa-arrow-down-a-z' }
-        ];
-
-        dropdown.innerHTML = options
-            .map(
-                (opt) => `
-            <button class="notes-dropdown-item ${this.sortBy === opt.value ? 'active' : ''}" data-sort="${opt.value}">
-                <i class="fa-solid ${opt.icon}"></i> ${opt.label}
-                ${this.sortBy === opt.value ? '<i class="fa-solid fa-check"></i>' : ''}
-            </button>
-        `
-            )
-            .join('');
-        dropdown.classList.remove('hidden');
-
-        dropdown.querySelectorAll('.notes-dropdown-item').forEach((item) => {
-            item.addEventListener('click', async () => {
-                this.sortBy = item.dataset.sort;
-                this.querySelector('#notes-sort-label').textContent = item.textContent.trim();
-                dropdown.classList.add('hidden');
-                await this._refreshNotes();
+    _tagFilterOptions() {
+        const options = [{ value: '', label: this._t('renderer.note.tag.all') }];
+        for (const tag of this.tags) {
+            const color = /^#(?:[\da-f]{3}|[\da-f]{6}|[\da-f]{8})$/i.test(tag.color) ? tag.color : 'currentColor';
+            options.push({
+                value: tag.name,
+                label: tag.name,
+                leading: `<span class="notes-filter-tag-color" style="background-color:${color}"></span>`
             });
-        });
-
-        const closeDropdown = (e) => {
-            if (!dropdown.contains(e.target) && e.target !== anchorEl) {
-                dropdown.classList.add('hidden');
-                document.removeEventListener('click', closeDropdown, true);
-            }
-        };
-        setTimeout(() => document.addEventListener('click', closeDropdown, true), 0);
+        }
+        if (this.tagFilter && !this.tags.some((tag) => tag.name === this.tagFilter)) {
+            options.push({ value: this.tagFilter, label: this.tagFilter, disabled: true });
+        }
+        return options;
     }
 
-    _showTagFilterDropdown(anchorEl) {
-        const dropdown = this.querySelector('#notes-dropdown');
-        if (!dropdown) return;
-
-        const rect = anchorEl.getBoundingClientRect();
-        dropdown.style.left = `${rect.left}px`;
-        dropdown.style.top = `${rect.bottom + 6}px`;
-
-        let html = `
-            <button class="notes-dropdown-item ${!this.tagFilter ? 'active' : ''}" data-tag="">
-                <i class="fa-solid fa-tags"></i> ${this._t('renderer.note.tag.all')}
-                ${!this.tagFilter ? '<i class="fa-solid fa-check"></i>' : ''}
-            </button>`;
-
-        for (const tag of this.tags) {
-            html += `
-            <button class="notes-dropdown-item ${this.tagFilter === tag.name ? 'active' : ''}" data-tag="${escapeHtml(tag.name)}">
-                <span class="notes-tag" style="background:${tag.color}18;color:${tag.color}">${tag.name}</span>
-                ${this.tagFilter === tag.name ? '<i class="fa-solid fa-check"></i>' : ''}
-            </button>`;
-        }
-
-        dropdown.innerHTML = html;
-        dropdown.classList.remove('hidden');
-
-        dropdown.querySelectorAll('.notes-dropdown-item').forEach((item) => {
-            item.addEventListener('click', async () => {
-                this.tagFilter = item.dataset.tag || null;
-                this.querySelector('#notes-tag-filter-label').textContent =
-                    this.tagFilter || this._t('renderer.note.tag.all');
-                this.querySelector('#notes-tag-filter-btn').classList.toggle('active', !!this.tagFilter);
-                dropdown.classList.add('hidden');
-                this._applyFilters();
-                if (!this.currentNoteId) this._renderCardGrid();
-            });
-        });
-
-        const closeDropdown = (e) => {
-            if (!dropdown.contains(e.target) && e.target !== anchorEl) {
-                dropdown.classList.add('hidden');
-                document.removeEventListener('click', closeDropdown, true);
-            }
-        };
-        setTimeout(() => document.addEventListener('click', closeDropdown, true), 0);
+    _updateTagFilter() {
+        const trigger = this.querySelector('#notes-tag-filter-btn');
+        if (trigger) updateDropdownSelect(trigger, this.tagFilter ?? '', this._tagFilterOptions());
     }
 
     // ─── 创建/删除笔记 ───

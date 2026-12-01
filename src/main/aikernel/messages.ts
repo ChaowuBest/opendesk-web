@@ -1538,7 +1538,8 @@ export class UserMessage implements BaseUserMessage {
      * 标记此消息为内部消息（如钩子系统自动生成的 reject 消息）。
      * internal = true 时，TUI 默认仅在 debug 模式下显示；
      * 带 rawText 的可展示 goal 内部消息会作为用户可见消息展示。
-     * 持久化 JSON 和导出 HTML 中始终保留。
+     * 持久化 JSON 始终保留该字段；导出 HTML 与 GUI 渲染保持一致，
+     * 对用户不可见的内部消息会被过滤掉。
      */
     internal?: boolean;
     /** 用户的原始输入文本（在 /skill 替换等处理之前） */

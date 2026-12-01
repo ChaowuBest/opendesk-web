@@ -2,7 +2,7 @@
  * ChunkIndexer integration tests
  *
  * 运行方式：
- *   npx tsx --test src/tests/ut/node/services/storage/chunk-indexer.test.ts
+ *   node --import tsx --test src/tests/ut/node/services/storage/chunk-indexer.test.ts
  */
 
 import assert from 'node:assert/strict';
@@ -484,9 +484,7 @@ async function testScopedChunkTargetValidationPrecedesBasePrefilter(): Promise<v
             await assert.rejects(
                 () =>
                     storage.searchScope({
-                        preconditions: [
-                            { indexer: 'BaseIndexer', field: 'item_type', operator: '=', value: 'file' }
-                        ],
+                        preconditions: [{ indexer: 'BaseIndexer', field: 'item_type', operator: '=', value: 'file' }],
                         targetCondition
                     }),
                 ScopedSearchValidationError,

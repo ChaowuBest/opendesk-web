@@ -51,14 +51,17 @@ export function toMsysPath(p: string): string {
  * 支持多个平台：
  * - Windows: 优先使用 USERPROFILE，回退到 HOME
  * - macOS/Linux: 使用 HOME 环境变量
- * - OpenHarmony: 使用 USER_DATA_PATH 环境变量
+ * - OpenHarmony: HOME（runtime 初始化时会写成用户家目录），其次
+ *   OPENDESK_HARMONY_USER_HOME_DIR，最后才是沙箱的 USER_DATA_PATH
  *
  * @returns 家目录路径，如果无法确定则返回空字符串
  */
 export function getHomePath(): string {
-    // OpenHarmony 平台优先使用 USER_DATA_PATH
-    if ((process.platform as string) === 'openharmony' && process.env.USER_DATA_PATH) {
-        return process.env.USER_DATA_PATH;
+    // OpenHarmony：`~` 必须展开成**用户家目录**（runtime 注入的
+    // OPENDESK_HARMONY_USER_HOME_DIR，通常等于 HOME）；USER_DATA_PATH 是应用沙箱
+    // 数据目录，只能作为最后的兜底，否则桌面端 `~/Documents/x` 会落到沙箱里。
+    if ((process.platform as string) === 'openharmony') {
+        return process.env.HOME || process.env.OPENDESK_HARMONY_USER_HOME_DIR || process.env.USER_DATA_PATH || '';
     }
 
     // Windows 平台

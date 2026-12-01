@@ -3,6 +3,7 @@ import { jest } from '@jest/globals';
 const execute = jest.fn(async (_options: any) => {});
 const findExecutable = jest.fn((name: string) => `C:/shells/${name}.exe`);
 jest.unstable_mockModule('../../../main/applications/terminal/shells/common.js', () => ({
+    detachShellToolToBackground: jest.fn(async () => ({ status: 'backgrounded', handoffs: [] })),
     executeShellCommand: execute,
     getTaskWorkspace: () => 'D:/workspace',
     parseCdAndCommand: (command: string) => ({ command }),

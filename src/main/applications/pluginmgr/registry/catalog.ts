@@ -74,6 +74,16 @@ export interface PluginCatalogEntry {
     category?: string[];
     /** 插件归档包的下载地址 */
     downloadUrl: string;
+    /**
+     * 归档包内容的 SHA-256 与字节数（可选）。
+     *
+     * 官方插件仓库用 Git LFS 托管归档包，而取 pointer 的 api/v5 raw 端点对匿名访问
+     * 共享 50 次/分钟的配额，高峰期整段 429。Git LFS 的 oid 就是内容 SHA-256，
+     * 所以清单声明这两个值后，安装可以直接向 LFS batch 端点换 CDN 直链下载，
+     * 既绕开配额又能在下载后校验内容。两个字段都合法才生效。
+     */
+    sha256?: string;
+    size?: number;
     /** 作者信息：市场卡片与详情展示用，结构与插件清单的 author 一致 */
     author?: PluginAuthor;
     homepage?: string;
@@ -282,6 +292,74 @@ function optionalApiVersion(value: unknown): number | undefined {
     return OPENDESK_PLUGIN_API_VERSION;
 }
 
+/**
+ * 归档包内容的 SHA-256（可选）。
+ *
+ * 既是完整性校验依据，也是 Git LFS 的 oid：声明后安装可以直接走 LFS batch 拿 CDN
+ * 直链，避开对匿名访问限流 50 次/分钟的 api/v5 raw 端点。写坏了直接让这条目失败，
+ * 免得拿着一个错误的摘要去请求 batch 端点、最后报出与清单无关的下载错误。
+ * `null` / 空串按未声明处理。
+ */
+function optionalSha256(value: unknown): string | undefined {
+    if (value === undefined || value === null) return undefined;
+    // 非字符串（数字 / 布尔 / 对象）不是「没声明」而是写坏了：兜到成对声明检查上会
+    // 报成「sha256 与 size 必须同时声明」，把维护者引到错误的方向
+    if (typeof value !== 'string') {
+        throw new PluginMarketError(t('market.entrySha256Invalid', { sha256: String(value) }));
+    }
+    const text = value.trim();
+    if (!text) return undefined;
+    if (!/^[0-9a-fA-F]{64}$/.test(text)) {
+        throw new PluginMarketError(t('market.entrySha256Invalid', { sha256: text }));
+    }
+    return text.toLowerCase();
+}
+
+/**
+ * 归档包字节数（可选）：LFS batch 协议要求同时给出大小，非正整数视为写坏。
+ *
+ * `null` 按未声明处理（与 `sha256` 同一口径）：生成清单的脚本很容易给没填的字段留下 `null`，
+ * 那不该让整条插件从市场里消失。
+ */
+function optionalArchiveSize(value: unknown): number | undefined {
+    if (value === undefined || value === null) return undefined;
+    const size = typeof value === 'number' ? value : Number(asText(value));
+    if (!Number.isSafeInteger(size) || size <= 0) {
+        throw new PluginMarketError(t('market.entrySizeInvalid'));
+    }
+    return size;
+}
+
+/**
+ * 解析一条条目声明的归档包完整性（sha256 + size）。
+ *
+ * 两者必须成对出现：只写一半时安装会静默降级成慢路径，维护者会以为已经生效。
+ *
+ * `lenient`（线上清单）下写坏只放弃这对值并记一条警告，不让整条插件从市场里消失——
+ * 它们只影响下载方式与内容校验，不改变这条插件能不能装；把人挡在安装之外的理由不足，
+ * 而「整个市场里少了一个插件」反而更难归因。严格模式（用户添加仓库时的校验）仍然直接
+ * 报错，让人先把清单修好。
+ */
+function parseArchiveIntegrity(
+    value: Record<string, unknown>,
+    options: ParsePluginCatalogOptions,
+    id: string
+): { sha256?: string; size?: number } {
+    try {
+        const sha256 = optionalSha256(value.sha256);
+        const size = optionalArchiveSize(value.size);
+        if ((sha256 === undefined) !== (size === undefined)) {
+            throw new PluginMarketError(t('market.entryArchiveIntegrityIncomplete', { id }));
+        }
+        return { sha256, size };
+    } catch (error) {
+        // 只降级「清单字段写坏」这一类；其它异常照旧抛出去，别把编程错误变成静默的降级
+        if (!options.lenient || !(error instanceof PluginMarketError)) throw error;
+        logger.warn(`[pluginmgr] ignoring archive integrity of plugin ${id}: ${toErrorMessage(error)}`);
+        return {};
+    }
+}
+
 /** 支持平台：与插件清单同一套枚举；未声明表示全平台 */
 function optionalPlatforms(value: unknown): PluginPlatform[] | undefined {
     if (value === undefined) return undefined;
@@ -306,6 +384,7 @@ function parseEntry(value: unknown, options: ParsePluginCatalogOptions, base: st
     const id = asText(value.id);
     if (!id) throw new PluginMarketError(t('market.entryIdMissing'));
     if (!pluginIdPattern.test(id)) throw new PluginMarketError(t('market.entryIdInvalid', { id }));
+    const { sha256, size } = parseArchiveIntegrity(value, options, id);
     return {
         id,
         displayName: optionalLocalizedText(value.displayName),
@@ -317,6 +396,8 @@ function parseEntry(value: unknown, options: ParsePluginCatalogOptions, base: st
         platforms: optionalPlatforms(value.platforms),
         category: optionalStringArray(value.category),
         downloadUrl: normalizeDownloadUrl(value.downloadUrl, options, base),
+        sha256,
+        size,
         author: optionalAuthor(value.author),
         homepage: optionalUrl(value.homepage),
         iconUrl: optionalIconUrl(value.iconUrl, base)

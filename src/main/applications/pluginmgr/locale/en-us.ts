@@ -25,8 +25,14 @@ export const enUs: Record<string, string> = {
     'market.entryDownloadUrlInvalid': 'Invalid plugin download URL: ${url}',
     'market.entryDownloadUrlInsecure': 'Plugin download URL must use https: ${url}',
     'market.entryDownloadUrlNotArchive': 'Plugin download URL must point to a .zip, .tgz or .tar.gz archive: ${url}',
+    'market.entrySha256Invalid': 'The sha256 of this plugin entry is not a valid SHA-256 digest: ${sha256}',
+    'market.entrySizeInvalid': 'The size of this plugin entry must be a positive integer (archive size in bytes)',
+    'market.entryArchiveIntegrityIncomplete':
+        'Plugin ${id} must declare sha256 and size together, otherwise the archive cannot be verified by content',
     'market.entryRejected': 'Plugin entry #${index} is unusable: ${detail}',
     'market.fetchFailed': 'Failed to fetch plugin catalog ${url}: ${message}',
+    'market.rateLimited':
+        'The plugin marketplace is rate limiting requests right now, so catalog ${url} cannot be loaded. Please retry in a moment.',
     'market.catalogFileReadFailed': 'Failed to read plugin catalog ${path}: ${message}',
     'market.registryNotFound': 'Plugin marketplace not found: ${name}',
     'market.entryNotFound': 'Plugin ${id} is not in this marketplace',

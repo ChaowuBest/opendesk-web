@@ -74,11 +74,9 @@ describe('automation task timezone selection', () => {
         return widget;
     }
 
-    function select(widget: any, selector: string, value: string) {
-        const element = widget.querySelector(selector);
-        for (const option of element.querySelectorAll('option')) option.removeAttribute('selected');
-        element.querySelector(`option[value="${value}"]`).setAttribute('selected', '');
-        element.dispatchEvent(new Event('change', { bubbles: true }));
+    function selectTimezone(widget: any, value: string) {
+        widget.querySelector('#tm-edit-timezone').click();
+        widget.querySelector(`#tm-edit-timezone-options [role="option"][value="${value}"]`).click();
     }
 
     test('cards and details show recurring wall time and its IANA timezone', () => {
@@ -94,7 +92,7 @@ describe('automation task timezone selection', () => {
         const widget = widgetFor(plan);
         await widget._enterEditMode(plan);
 
-        expect(widget.querySelector('#tm-edit-timezone')?.value).toBe('Asia/Kolkata');
+        expect(widget.querySelector('#tm-edit-timezone')?.getAttribute('value')).toBe('Asia/Kolkata');
         expect(widget.querySelector('#tm-cron-custom-input')?.value).toBe('30 9 * * 1,3');
         expect(widget.querySelector('#tm-cron-preview')?.textContent).toContain('Asia/Kolkata');
         await widget._saveEdit(plan);
@@ -112,7 +110,7 @@ describe('automation task timezone selection', () => {
         expect(widget.querySelector('.tm-todo-card')?.textContent).toContain('Daily at 17:30 (Asia/Shanghai)');
         expect(widget.querySelector('#tm-detail-scroll')?.textContent).toContain('Daily at 17:30 (Asia/Shanghai)');
         await widget._enterEditMode(plan);
-        expect(widget.querySelector('#tm-edit-timezone')?.value).toBe('UTC');
+        expect(widget.querySelector('#tm-edit-timezone')?.getAttribute('value')).toBe('UTC');
         expect(widget.querySelector('#tm-cron-custom-input')?.value).toBe('30 9 * * *');
         widget.querySelector('#tm-edit-title').value = 'Renamed';
         await widget._saveEdit(plan);
@@ -129,9 +127,9 @@ describe('automation task timezone selection', () => {
         const widget = widgetFor(plan);
         expect(widget.querySelector('.tm-todo-card')?.textContent).toContain('Every Sun at 05:30 (Asia/Kathmandu)');
         await widget._enterEditMode(plan);
-        expect(widget.querySelector('#tm-edit-timezone')?.value).toBe('UTC');
+        expect(widget.querySelector('#tm-edit-timezone')?.getAttribute('value')).toBe('UTC');
         expect(widget.querySelector('#tm-cron-custom-input')?.value).toBe('45 23 * * 6');
-        select(widget, '#tm-edit-timezone', 'Asia/Kathmandu');
+        selectTimezone(widget, 'Asia/Kathmandu');
         expect(widget.querySelector('#tm-cron-custom-input')?.value).toBe('45 23 * * 6');
         await widget._saveEdit(plan);
         expect(call).toHaveBeenCalledWith(
@@ -145,11 +143,11 @@ describe('automation task timezone selection', () => {
         const widget = widgetFor();
         await widget._enterEditMode(null, 'cron');
 
-        expect(widget.querySelector('#tm-edit-timezone')?.value).toBe(
+        expect(widget.querySelector('#tm-edit-timezone')?.getAttribute('value')).toBe(
             Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
         );
-        select(widget, '#tm-edit-timezone', 'America/New_York');
-        expect(widget.querySelector('#tm-cron-hour')?.value).toBe('9');
+        selectTimezone(widget, 'America/New_York');
+        expect(widget.querySelector('#tm-cron-hour')?.getAttribute('value')).toBe('9');
         expect(widget.querySelector('#tm-cron-preview')?.textContent).toContain('America/New_York');
     });
 
@@ -174,7 +172,7 @@ describe('automation task timezone selection', () => {
         const plan = todo({ type: 'scheduled', triggerAt: '2030-01-01T00:15:00.000Z', timezone: 'America/New_York' });
         const widget = widgetFor(plan);
         await widget._enterEditMode(plan);
-        select(widget, '#tm-edit-timezone', 'UTC');
+        selectTimezone(widget, 'UTC');
         await widget._saveEdit(plan);
 
         expect(call).toHaveBeenCalledWith(

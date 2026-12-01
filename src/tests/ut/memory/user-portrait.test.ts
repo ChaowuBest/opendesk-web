@@ -18,6 +18,7 @@ import {
     formatConversationForUserPortraitReview,
     getUserPortraitPath,
     readUserPortrait,
+    setExpectedUserPortraitContentForTask,
     writeUserPortrait
 } from '../../../main/aikernel/memory/user_portrait';
 
@@ -107,6 +108,25 @@ describe('用户画像记忆', () => {
 
         expect(tool).toBeDefined();
         expect(() => tool!.params.parse({ content: '# 用户画像' })).not.toThrow();
+    });
+
+    test('同一画像任务连续写入不被拦截，两次写入间外部改动仍拦截', async () => {
+        await writeUserPortrait('# 用户画像\n\n- 初始画像', { baseDir: testDir });
+        const task = new TaskState(createManager());
+        setExpectedUserPortraitContentForTask(task, '# 用户画像\n\n- 初始画像');
+        const tool = createUserPortraitReviewToolset().getTool('updateUserPortrait')!;
+
+        // 第一次写入（错误内容）后基线随写入滚动，同任务修复写入应放行
+        await tool.execute({ content: '# 用户画像\n\n- 错误画像' }, undefined, task);
+        const repair = await tool.execute({ content: '# 用户画像\n\n- 修复后的画像' }, undefined, task);
+        expect(repair.status).toBe('success');
+        await expect(readUserPortrait({ baseDir: testDir })).resolves.toBe('# 用户画像\n\n- 修复后的画像\n');
+
+        // 两次写入之间被外部改动，再次写入应拦截
+        await writeUserPortrait('# 用户画像\n\n- 外部修改', { baseDir: testDir });
+        const blocked = await tool.execute({ content: '# 用户画像\n\n- 修复后的画像' }, undefined, task);
+        expect(blocked.status).toBe('error');
+        expect(blocked.result).toContain('user.md 在画像总结任务启动后已被修改');
     });
 
     test('主 Agent 用户画像 section 将画像作为非指令资料注入', () => {

@@ -103,14 +103,14 @@ describe('任务列表标题行控件等高', () => {
 
     it('收藏按钮与视图按钮使用同一高度且都按 border-box 计算', () => {
         const fav = ruleBody(css, '.sb-fav-toggle');
-        const summary = ruleBody(css, '.sb-view-menu > summary');
+        const view = ruleBody(css, '.sb-task-list-header .od-dropdown');
+        const dropdownCss = fs.readFileSync(new URL('../../../renderer/styles/dropdown.css', import.meta.url), 'utf8');
+        const control = ruleBody(dropdownCss, '.od-dropdown-control');
 
-        for (const [name, body] of [
-            ['收藏按钮', fav],
-            ['视图按钮', summary]
-        ] as const) {
-            expect([name, declaration(body, 'box-sizing')]).toEqual([name, 'border-box']);
-            expect([name, declaration(body, 'height')]).toEqual([name, 'var(--sb-header-control-height)']);
-        }
+        expect(declaration(fav, 'box-sizing')).toBe('border-box');
+        expect(declaration(control, 'box-sizing')).toBe('border-box');
+        expect(declaration(fav, 'height')).toBe('var(--sb-header-control-height)');
+        expect(declaration(view, '--od-dropdown-control-height')).toBe('var(--sb-header-control-height)');
+        expect(declaration(control, 'min-height')).toBe('var(--od-dropdown-control-height)');
     });
 });

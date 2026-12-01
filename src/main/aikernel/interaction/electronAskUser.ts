@@ -161,10 +161,9 @@ export class ElectronAskUserProvider implements AskUserProvider {
             if (pending.handler) {
                 ipcMain.removeListener('askUser:response', pending.handler);
             }
-            if (source !== 'local') {
-                // 广播到所有窗口：主窗口不一定是 getAllWindows() 的第一个（常驻悬浮窗可能排在前面）
-                broadcastToAllWindows('askUser:dismiss', pending.requestId);
-            }
+            // 同一 requestId 可能同时存在于多个窗口，只有广播才能让其余副本一起关闭
+            // （主窗口不一定是 getAllWindows() 的第一个，定点投递不可靠）。
+            broadcastToAllWindows('askUser:dismiss', pending.requestId);
         } catch (err) {
             logger.warn(`ElectronAskUserProvider.settle failed: ${err}`);
         }

@@ -15,6 +15,7 @@ declare const __IS_DEV__: boolean;
 import { FileWatchService, type FileWatchSubscription } from './services/file-watch/service.js';
 import { TaskSearchService, searchVisibleTasks } from './services/task-search/service.js';
 import { TASK_SEARCH_MAX_QUERY, TASK_SEARCH_MAX_RESULTS } from '../common/task-search.js';
+import { getChatImageMimeType } from '../common/chat-image-attachment.js';
 import { createRequire } from 'module';
 
 import {
@@ -51,6 +52,7 @@ import { saveSettingObject, importQuickPassConfiguration } from './applications/
 import { QuickPassHelper } from './utils/quickpass.js';
 import { getWindowsDrives } from './utils/drives.js';
 import { listFileEntries, listWorkspaceEntries, readTextFile, resolveWorkspaceFilePath } from './utils/file-browser.js';
+import { readImageDimensions } from './utils/image-dimensions.js';
 import { sandboxPathToHostPath } from '../common/utils/path.js';
 import { toErrorMessage } from '../common/utils/error.js';
 import { PROVIDER_TEMPLATES } from './tui/components/config/providers.js';
@@ -141,7 +143,7 @@ import type { RankPeriod } from './telemetry/local-telemetry.js';
 import { createTaskUsageViewService } from './telemetry/task-usage-view.js';
 import { TelemetryOperation, TelemetryOperationRegistry } from './telemetry/operation.js';
 import { registerGoalHooks } from './aikernel/goal/hooks.js';
-import { registerDesktopAPIHandlers, registerTrashAPIHandlers } from './windows/handlers.js';
+import { registerDesktopAPIHandlers } from './windows/handlers.js';
 import { DisplayZoomSync } from './windows/display-zoom-sync.js';
 import { initializeHarnesses } from './aikernel/harnesses/index.js';
 import { initAgentGateHook } from './applications/agentgate/hook.js';
@@ -195,7 +197,7 @@ import {
     updateTaskWorkspace
 } from './aikernel/task/mode.js';
 import { resolveTaskModelContextSize, setTaskModel } from './aikernel/task/model.js';
-import { createGuiTask, submitGuiTaskMessage } from './applications/task-gui/operations.js';
+import { createGuiTask, submitGuiTaskMessage, continueGuiTaskFromMessage } from './applications/task-gui/operations.js';
 import { createGuiGoalOperations } from './applications/task-gui/goals.js';
 import { applyWorkspaceSelection } from './applications/settings/workspace.js';
 import {
@@ -2002,6 +2004,9 @@ const registerTaskManagerAPIHandlers = () => {
     ipcMain.handle('taskManager:submitMessage', async (_event, taskId, details) => {
         return submitGuiTaskMessage(globalState.taskManagerState, taskId, details);
     });
+    ipcMain.handle('taskManager:continueFromMessage', async (_event, taskId, messageId) => {
+        return continueGuiTaskFromMessage(globalState.taskManagerState, taskId, messageId);
+    });
     ipcMain.handle('taskManager:rewindToUserMessage', async (_event, taskId, messageId, options) => {
         const task = globalState.taskManagerState.getTask(taskId);
         if (task === undefined) {
@@ -2033,7 +2038,15 @@ const registerTaskManagerAPIHandlers = () => {
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
         }
-        task.interruptForNewMessage();
+        // 必须等移交后台完成再返回：GUI 紧接着就会提交新消息，
+        // 上下文里此刻必须是"命令仍在后台运行"，而不是"任务已停止"
+        try {
+            await task.interruptForNewMessage();
+        } catch (error) {
+            // 中断流程出错不能连累用户的新消息：GUI 收到 reject 会直接放弃提交，
+            // 用户刚输入的内容就只能留在队列里等下一次机会
+            logger.error(`taskManager:interruptForNewMessage failed for task ${taskId}: ${String(error)}`);
+        }
         return { status: 'ok' };
     });
     ipcMain.handle('taskManager:skipRetryDelay', (event, taskId) => {
@@ -2191,6 +2204,31 @@ async function readFileMetadata(filePath: string): Promise<{ systemPath: string;
     return { systemPath, size: stats.size };
 }
 
+async function readChatImage(filePath: string, mimeType: string): Promise<string | undefined> {
+    const file = await fsPromises.open(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+    try {
+        const stat = await file.stat();
+        if (!stat.isFile() || stat.size > 20 * 1024 * 1024) return;
+
+        // Read one extra byte to detect a file growing after the size check.
+        const bytes = Buffer.allocUnsafe(stat.size + 1);
+        let offset = 0;
+        while (offset < bytes.length) {
+            const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
+            if (!bytesRead) break;
+            offset += bytesRead;
+        }
+        if (offset !== stat.size) return;
+
+        const image = bytes.subarray(0, offset);
+        const dimensions = readImageDimensions(image, mimeType);
+        if (!dimensions?.width || !dimensions.height || dimensions.width * dimensions.height > 100_000_000) return;
+        return `data:${mimeType};base64,${image.toString('base64')}`;
+    } finally {
+        await file.close();
+    }
+}
+
 const registerFSAPIHandlers = () => {
     const fileWatchService = new FileWatchService();
     type WatchedFile = { subscription?: Pick<FileWatchSubscription, 'dispose'> };
@@ -2281,18 +2319,44 @@ const registerFSAPIHandlers = () => {
             await getPlatform().openPath(filePath);
             return { status: 'ok' };
         }));
-    ipcMain.handle('fs:dialog-open', async () => {
+    const selectFiles = async () => {
         const { canceled, filePaths } = await dialog.showOpenDialog({
             title: t('main.dialog.openFile'),
             properties: ['openFile', 'multiSelections'] // 允许选文件、允许多选
         });
-
-        if (canceled) {
-            return []; // 用户取消，返回空数组
-        } else {
-            // 将 Windows 路径的反斜杠统一替换为正斜杠，保持前后端一致
-            return filePaths.map((p) => p.replace(/\\/g, '/'));
+        return canceled ? [] : filePaths;
+    };
+    // 将 Windows 路径的反斜杠统一替换为正斜杠，保持前后端一致
+    const toRendererPath = (filePath: string) => filePath.replace(/\\/g, '/');
+    ipcMain.handle('fs:dialog-open', async () => (await selectFiles()).map(toRendererPath));
+    ipcMain.handle('fs:dialog-open-chat-attachments', async (event) => {
+        if (event.sender.isDestroyed() || event.senderFrame !== event.sender.mainFrame) {
+            throw new Error('Chat attachment selection requires the main frame');
         }
+
+        const filePaths: string[] = [];
+        const images: { name: string; dataUrl: string }[] = [];
+        const failedImageNames: string[] = [];
+        for (const filePath of await selectFiles()) {
+            const mimeType = getChatImageMimeType(path.extname(filePath).slice(1));
+            if (!mimeType) {
+                filePaths.push(toRendererPath(filePath));
+                continue;
+            }
+
+            const name = path.basename(filePath);
+            try {
+                const dataUrl = await readChatImage(filePath, mimeType);
+                if (dataUrl) {
+                    images.push({ name, dataUrl });
+                } else {
+                    failedImageNames.push(name);
+                }
+            } catch {
+                failedImageNames.push(name);
+            }
+        }
+        return { filePaths, images, failedImageNames };
     });
     ipcMain.handle('fs:dialog-open-directory', async () => {
         const { canceled, filePaths } = await dialog.showOpenDialog({
@@ -3481,7 +3545,10 @@ async function startApplication(): Promise<void> {
     initializeRegistryProtocols();
 
     const mobileAccess = ApplicationRegistry.getApplication('mobileaccess') as MobileAccessApplication;
-    const deferQuitForMobileAccess = createMobileQuitBarrier(() => mobileAccess.beforeExit(), () => app.quit());
+    const deferQuitForMobileAccess = createMobileQuitBarrier(
+        () => mobileAccess.beforeExit(),
+        () => app.quit()
+    );
     app.on('before-quit', (event) => {
         if (officeQuitApproved) {
             if (deferQuitForMobileAccess()) {
@@ -3840,7 +3907,6 @@ async function startApplication(): Promise<void> {
         // registerFeaturesAPIHandlers() 已在 createWindow 前注册（渲染进程首帧即需要特性状态）
         registerUsageAPIHandlers();
         registerDesktopAPIHandlers();
-        registerTrashAPIHandlers();
         // registerTaskManagerAPIHandlers() 已在同步恢复 GlobalState 后注册；首次让出主进程
         // 事件循环前 handler 已就绪，可响应 renderer sidebar 的 taskManager:getTaskList。
         registerFSAPIHandlers();

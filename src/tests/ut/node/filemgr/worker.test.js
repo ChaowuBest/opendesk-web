@@ -6,7 +6,7 @@ import iconv from 'iconv-lite';
  * real LLM via OpenRouter API, real fast-glob scanning.
  *
  * 运行方式：
- * source ~/.nvm/nvm.sh && nvm use 20 && npx tsx --test src/tests/ut/node/filemgr/worker.test.js
+ * source ~/.nvm/nvm.sh && nvm use 20 && node --import tsx --test src/tests/ut/node/filemgr/worker.test.js
  */
 
 import assert from 'node:assert/strict';

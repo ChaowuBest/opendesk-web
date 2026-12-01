@@ -58,7 +58,7 @@ describe('TaskState.stop() child task cascade', () => {
             waiterFinished = true;
         });
 
-        parent.interruptForNewMessage();
+        await parent.interruptForNewMessage();
         const waiterState = await Promise.race([
             waiter.then(() => 'finished'),
             new Promise<string>((resolve) => setTimeout(() => resolve('waiting'), 0))
@@ -77,7 +77,7 @@ describe('TaskState.stop() child task cascade', () => {
         const { parent, child } = createTaskTree('running');
         const detachWaiter = child.waitUntilFinished(undefined, true, true);
 
-        parent.interruptForNewMessage();
+        await parent.interruptForNewMessage();
 
         await expect(detachWaiter).resolves.toBeUndefined();
         expect(parent.task_status).toBe('stopped');

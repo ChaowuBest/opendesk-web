@@ -15,6 +15,10 @@ import { getPluginsDirectory } from '../../../main/applications/pluginmgr/manage
 import { AgentRegistry } from '../../../main/aikernel/agents/registry.js';
 import { Setting, setCustomOpendeskDirectory } from '../../../main/utils/setting.js';
 
+// 'openharmony' 在鸿蒙设备上就是当前平台；用动态的"另一平台"构造平台不匹配场景。
+// Node 的 Platform 类型不含 'openharmony'，按字符串比较后再收窄（同 src 内其它鸿蒙分支）
+const FOREIGN_PLATFORM = ((process.platform as string) === 'openharmony' ? 'win32' : 'openharmony') as NodeJS.Platform;
+
 /**
  * 卸载必须是"差量"的：只释放被卸载的插件，其他插件实例保持运行。
  * 历史实现是 dispose + 全量 reload，会让所有插件（含内置渠道插件）重新 import + setup，
@@ -285,11 +289,11 @@ describe('pluginmgr 安装差量化', () => {
         // 渲染层靠结构化串识别平台闸门并弹模态；若走 describeInstallFailure 的合成消息
         // （文案 + 原始串），界面解析不出原因，只能落回默认系统通知
         const sourceDirectory = path.join(sourcesDirectory, 'other-platform-plugin');
-        writePluginSource(sourceDirectory, 'other-platform-plugin', { platforms: ['openharmony'] });
+        writePluginSource(sourceDirectory, 'other-platform-plugin', { platforms: [FOREIGN_PLATFORM] });
 
         const application = new PluginMgrApplication();
         await expect(application.install(sourceDirectory)).rejects.toThrow(
-            'plugin.install_platform_unsupported:other-platform-plugin:openharmony'
+            `plugin.install_platform_unsupported:other-platform-plugin:${FOREIGN_PLATFORM}`
         );
     });
 

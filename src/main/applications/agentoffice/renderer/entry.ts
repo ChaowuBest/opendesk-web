@@ -9,6 +9,8 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import dropdownCss from '../../../../renderer/styles/dropdown.css?inline';
+import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from '../../../../renderer/components/dropdown-select.js';
 import { OVERLAY_CSS } from '../../../../common/overlay-styles.js';
 import { AgentOperableHTMLElement } from '../../widget_utils.js';
 import { hasPowerPointClipboardText } from '../../../../common/clipboard.js';
@@ -728,7 +730,17 @@ export class AgentOfficeEntryWidget extends AgentOperableHTMLElement {
         const view = this.flowReadingView;
         if (!view) return escapeHtml(this.tr('agentoffice.flow.reading.loading'));
         const editable = this.selectedFlow?.status === 'active' && !view.deleting;
-        return `<h3>${escapeHtml(this.tr('agentoffice.flow.reading.settings'))}</h3><p>${escapeHtml(this.tr(`agentoffice.flow.reading.${view.mode}`))}</p>${view.members.map((member) => `<div class="flow-reading-member"><b>${escapeHtml(member.name ?? this.tr('agentoffice.flow.memberMissing'))}</b><span>${escapeHtml(this.tr(`agentoffice.flow.reading.${member.availability}`))}</span>${editable && member.availability !== 'left' ? `<label>${escapeHtml(this.tr('agentoffice.flow.reading.period'))}<select data-flow-interval="${escapeHtml(member.staffId)}">${[5, 10, 15, 20, 30, 60].map((minutes) => `<option value="${minutes}" ${minutes === member.intervalMinutes ? 'selected' : ''}>${escapeHtml(this.formatText('agentoffice.flow.reading.minutes', { minutes }))}</option>`).join('')}</select></label>` : `<span>${escapeHtml(this.formatText('agentoffice.flow.reading.minutes', { minutes: member.intervalMinutes }))}</span>`}<span data-reading-next="${escapeHtml(member.staffId)}">${this.renderNextReading(member)}</span>${editable && member.retryBatchId ? `<button class="secondary" data-reading-retry="${escapeHtml(member.staffId)}" data-batch-id="${escapeHtml(member.retryBatchId)}">${escapeHtml(this.tr('agentoffice.flow.reading.retry'))}</button>` : ''}</div>`).join('')}<p>${escapeHtml(this.tr('agentoffice.flow.reading.retryHint'))}</p>`;
+        return `<h3>${escapeHtml(this.tr('agentoffice.flow.reading.settings'))}</h3><p>${escapeHtml(this.tr(`agentoffice.flow.reading.${view.mode}`))}</p>${view.members.map((member) => `<div class="flow-reading-member"><b>${escapeHtml(member.name ?? this.tr('agentoffice.flow.memberMissing'))}</b><span>${escapeHtml(this.tr(`agentoffice.flow.reading.${member.availability}`))}</span>${editable && member.availability !== 'left' ? `<label>${escapeHtml(this.tr('agentoffice.flow.reading.period'))}${renderDropdownSelect({
+            id: `flow-reading-interval-${member.staffId}`,
+            label: this.tr('agentoffice.flow.reading.settings'),
+            value: String(member.intervalMinutes),
+            options: [5, 10, 15, 20, 30, 60].map((minutes) => ({
+                value: String(minutes),
+                label: this.formatText('agentoffice.flow.reading.minutes', { minutes })
+            })),
+            matchTriggerWidth: false,
+            attributes: `data-flow-interval="${escapeHtml(member.staffId)}"`
+        })}</label>` : `<span>${escapeHtml(this.formatText('agentoffice.flow.reading.minutes', { minutes: member.intervalMinutes }))}</span>`}<span data-reading-next="${escapeHtml(member.staffId)}">${this.renderNextReading(member)}</span>${editable && member.retryBatchId ? `<button class="secondary" data-reading-retry="${escapeHtml(member.staffId)}" data-batch-id="${escapeHtml(member.retryBatchId)}">${escapeHtml(this.tr('agentoffice.flow.reading.retry'))}</button>` : ''}</div>`).join('')}<p>${escapeHtml(this.tr('agentoffice.flow.reading.retryHint'))}</p>`;
     }
 
     private renderNextReading(member: FlowReadingView['members'][number]): string {
@@ -751,11 +763,12 @@ export class AgentOfficeEntryWidget extends AgentOperableHTMLElement {
             return;
         }
         element.innerHTML = this.renderFlowReadingSettings();
+        bindDropdownSelects(element);
         this.bindFlowReadingSettings();
     }
 
     private bindFlowReadingSettings(): void {
-        this.shadowRoot?.querySelectorAll<HTMLSelectElement>('[data-flow-interval]').forEach((select) =>
+        this.shadowRoot?.querySelectorAll<HTMLButtonElement>('[data-flow-interval]').forEach((select) =>
             select.addEventListener('change', async () => {
                 const flowId = this.selectedFlow?.id;
                 if (!flowId) return;
@@ -857,7 +870,7 @@ export class AgentOfficeEntryWidget extends AgentOperableHTMLElement {
         // 消息区滚动位置同理：后台重渲染若不恢复，会从贴底跳回最旧消息
         const prevMessagesBox = this.shadowRoot.querySelector<HTMLElement>('#messages');
         const messagesScrollTop = prevMessagesBox ? prevMessagesBox.scrollTop : 0;
-        this.shadowRoot.innerHTML = `<style>${contextMenuCss}${css}${OVERLAY_CSS}</style><div class="root ${this.busy ? 'busy' : ''}">
+        this.shadowRoot.innerHTML = `<style>${contextMenuCss}${css}${OVERLAY_CSS}${dropdownCss}</style><div class="root ${this.busy ? 'busy' : ''}">
             <div class="tabs">
                 <div class="tab-group">
                     ${this.tabButton('office', this.tr('agentoffice.tab.office'))}
@@ -883,6 +896,7 @@ export class AgentOfficeEntryWidget extends AgentOperableHTMLElement {
         }
         const messagesBox = this.shadowRoot.querySelector<HTMLElement>('#messages');
         if (messagesBox) messagesBox.scrollTop = messagesScrollTop;
+        bindDropdownSelects(this.shadowRoot);
         this.bindEvents();
         this.bindFlowReadingSettings();
         if (flowCaret && !this.modal) {
@@ -1010,21 +1024,39 @@ export class AgentOfficeEntryWidget extends AgentOperableHTMLElement {
         return String(value);
     }
 
+    private staffModelOptions(selected: string | undefined, defaultLabel: string, showProvider = false) {
+        const options = [{ value: '', label: defaultLabel, title: '' }];
+        if (selected && !this.modelCatalog.models.some((model) => model.alias === selected)) {
+            options.push({ value: selected, label: selected, title: '' });
+        }
+        return options.concat(this.modelCatalog.models.map((model) => {
+            const title = `${model.provider_name} / ${model.model_name}`;
+            return { value: model.alias, label: showProvider ? `${model.alias} · ${title}` : model.alias, title };
+        }));
+    }
+
+    private staffIntervalOptions() {
+        return ['5m', '10m', '15m', '30m', '1h', 'never'].map((value) => ({
+            value,
+            label: this.tr(`agentoffice.triggerInterval.${value}`)
+        }));
+    }
+
     private renderChatModelSelect(staff: StaffListItem): string {
         const defaultLabel = this.modelCatalog.default_model
             ? `${this.tr('agentoffice.modelGlobalDefault')} (${this.modelCatalog.default_model})`
             : this.tr('agentoffice.modelGlobalDefault');
-        const missing =
-            staff.model && !this.modelCatalog.models.some((model) => model.alias === staff.model)
-                ? `<option value="${escapeHtml(staff.model)}" selected>${escapeHtml(staff.model)}</option>`
-                : '';
-        const options = this.modelCatalog.models
-            .map((model) => {
-                const title = `${model.provider_name} / ${model.model_name}`;
-                return `<option value="${escapeHtml(model.alias)}" title="${escapeHtml(title)}" ${staff.model === model.alias ? 'selected' : ''}>${escapeHtml(model.alias)}</option>`;
-            })
-            .join('');
-        return `<label class="chat-model" title="${escapeHtml(this.tr('agentoffice.modelHint'))}"><span class="chat-model-label">${escapeHtml(this.tr('agentoffice.modelShort'))}</span><span class="chat-model-dot"></span><select id="chat-model-select"><option value="">${escapeHtml(defaultLabel)}</option>${missing}${options}</select></label>`;
+        const options = this.staffModelOptions(staff.model, defaultLabel);
+        return `<label class="chat-model" title="${escapeHtml(this.tr('agentoffice.modelHint'))}"><span class="chat-model-label">${escapeHtml(this.tr('agentoffice.modelShort'))}</span><span class="chat-model-dot"></span>${renderDropdownSelect({
+            id: 'chat-model-select',
+            label: this.tr('agentoffice.modelShort'),
+            value: staff.model || '',
+            options: options,
+            compact: true,
+            matchTriggerWidth: false,
+            panelAlign: 'end',
+            style: 'min-width: 96px; max-width: 240px'
+        })}</label>`;
     }
 
     private renderMessages(staffId: string): string {
@@ -1073,7 +1105,16 @@ export class AgentOfficeEntryWidget extends AgentOperableHTMLElement {
                 </button>`;
             })
             .join('');
-        return `<div class="management"><section class="management-panel"><div class="toolbar flow-toolbar"><div><span class="toolbar-title">${escapeHtml(this.tr('agentoffice.flow.tab'))}</span>${this.status ? `<span class="notice">${escapeHtml(this.status)}</span>` : ''}</div><div class="toolbar-actions"><button class="primary" data-action="new-flow"><i class="fa-solid fa-plus"></i>${escapeHtml(this.tr('agentoffice.flow.new'))}</button></div></div><div class="flow-filters"><input class="search" id="flow-search" value="${escapeHtml(this.flowQuery)}" placeholder="${escapeHtml(this.tr('agentoffice.flow.search'))}"><select id="flow-status-filter" aria-label="${escapeHtml(this.tr('agentoffice.flow.filterStatus'))}">${(['active', 'paused', 'archived', 'all'] as FlowListStatus[]).map((status) => `<option value="${status}" ${this.flowStatusFilter === status ? 'selected' : ''}>${escapeHtml(this.tr(`agentoffice.flow.filter.${status}`))}</option>`).join('')}</select></div>${this.flows.length === 0 ? `<div class="empty">${escapeHtml(this.tr('agentoffice.flow.empty'))}</div>` : `<div class="grid flow-grid">${cards}</div>`}</section></div>`;
+        return `<div class="management"><section class="management-panel"><div class="toolbar flow-toolbar"><div><span class="toolbar-title">${escapeHtml(this.tr('agentoffice.flow.tab'))}</span>${this.status ? `<span class="notice">${escapeHtml(this.status)}</span>` : ''}</div><div class="toolbar-actions"><button class="primary" data-action="new-flow"><i class="fa-solid fa-plus"></i>${escapeHtml(this.tr('agentoffice.flow.new'))}</button></div></div><div class="flow-filters"><input class="search" id="flow-search" value="${escapeHtml(this.flowQuery)}" placeholder="${escapeHtml(this.tr('agentoffice.flow.search'))}">${renderDropdownSelect({
+            id: 'flow-status-filter',
+            label: this.tr('agentoffice.flow.filterStatus'),
+            value: this.flowStatusFilter,
+            options: (['active', 'paused', 'archived', 'all'] as FlowListStatus[]).map((value) => ({
+                value,
+                label: this.tr(`agentoffice.flow.filter.${value}`)
+            })),
+            matchTriggerWidth: false
+        })}</div>${this.flows.length === 0 ? `<div class="empty">${escapeHtml(this.tr('agentoffice.flow.empty'))}</div>` : `<div class="grid flow-grid">${cards}</div>`}</section></div>`;
     }
 
     private renderFlowDetail(): string {
@@ -1240,23 +1281,28 @@ export class AgentOfficeEntryWidget extends AgentOperableHTMLElement {
             const defaultModelLabel = this.modelCatalog.default_model
                 ? `${this.tr('agentoffice.modelGlobalDefault')} (${this.modelCatalog.default_model})`
                 : this.tr('agentoffice.modelGlobalDefault');
-            const missingSelectedModel =
-                detail.model && !this.modelCatalog.models.some((model) => model.alias === detail.model)
-                    ? `<option value="${escapeHtml(detail.model)}" selected>${escapeHtml(detail.model)}</option>`
-                    : '';
             const triggerInterval = detail.trigger_interval ?? 'never';
             const serviceConfig = normalizeStaffLocalService(detail.local_service);
             const serviceOn = serviceConfig.enabled;
             const hostOptions = this.localServiceHostOptions(serviceConfig.host);
-            const triggerOptions = ['5m', '10m', '15m', '30m', '1h', 'never']
-                .map(
-                    (value) =>
-                        `<option value="${value}" ${triggerInterval === value ? 'selected' : ''}>${escapeHtml(this.tr(`agentoffice.triggerInterval.${value}`))}</option>`
-                )
-                .join('');
             return `<div class="settings-page">
                 <section class="settings-section"><h3 class="section-label">${escapeHtml(this.tr('agentoffice.statsSection'))}</h3><div class="stats"><div class="stat"><b>${detail.message_count.toLocaleString(this.locale)}</b><span>${escapeHtml(this.tr('agentoffice.messagesStat'))}</span></div><div class="stat"><b>${detail.task_count.toLocaleString(this.locale)}</b><span>${escapeHtml(this.tr('agentoffice.tasksStat'))}</span></div><div class="stat"><b>${this.formatTokens(usage)}</b><span>${escapeHtml(this.tr('agentoffice.tokensStat'))}</span></div><div class="stat"><b>${escapeHtml(new Date(detail.hired_at).toLocaleDateString(this.locale))}</b><span>${escapeHtml(this.tr('agentoffice.hiredAt'))}</span></div></div></section>
-                <section class="settings-section"><h3 class="section-label">${escapeHtml(this.tr('agentoffice.profileSection'))}</h3><div class="form-grid settings-form"><div class="field" data-basic-field="name"><label for="f-name">${escapeHtml(this.tr('agentoffice.nameLabel'))}${required}</label><input id="f-name" value="${escapeHtml(detail.name)}" required aria-required="true"><div class="field-error">${requiredError}</div></div><div class="field" data-basic-field="vendor"><label for="f-vendor">${escapeHtml(this.tr('agentoffice.vendorLabel'))}${required}</label><input id="f-vendor" value="${escapeHtml(detail.vendor_name)}" required aria-required="true"><div class="field-error">${requiredError}</div></div><div class="field" data-basic-field="title"><label for="f-title">${escapeHtml(this.tr('agentoffice.titleLabel'))}${required}</label><input id="f-title" value="${escapeHtml(detail.title)}" required aria-required="true"><div class="field-error">${requiredError}</div></div><div class="field"><label for="f-specialties">${escapeHtml(this.tr('agentoffice.specialtiesLabel'))}</label><input id="f-specialties" value="${escapeHtml(detail.specialties.join(', '))}"></div><div class="field"><label for="f-trigger-interval">${escapeHtml(this.tr('agentoffice.triggerIntervalLabel'))}</label><select id="f-trigger-interval">${triggerOptions}</select><div class="sub">${escapeHtml(this.tr('agentoffice.triggerIntervalHint'))}</div></div><div class="field"><label for="f-model">${escapeHtml(this.tr('agentoffice.modelLabel'))}</label><select id="f-model"><option value="">${escapeHtml(defaultModelLabel)}</option>${missingSelectedModel}${this.modelCatalog.models.map((model) => `<option value="${escapeHtml(model.alias)}" ${detail.model === model.alias ? 'selected' : ''}>${escapeHtml(model.alias)} · ${escapeHtml(model.provider_name)} / ${escapeHtml(model.model_name)}</option>`).join('')}</select><div class="sub">${escapeHtml(this.tr('agentoffice.modelHint'))}</div></div><div class="field full"><div class="setting-check-row"><span class="setting-check-copy"><b>${escapeHtml(this.tr('agentoffice.enableStaff'))}</b><small>${escapeHtml(this.tr('agentoffice.enableStaffHint'))}</small></span><label class="setting-toggle"><input type="checkbox" id="f-enabled" ${detail.enabled ? 'checked' : ''}><span class="setting-toggle-track"></span></label></div><div class="setting-check-row"><span class="setting-check-copy"><b>${escapeHtml(this.tr('agentoffice.localService'))}</b><small>${escapeHtml(this.tr('agentoffice.localServiceHint'))}</small></span><label class="setting-toggle"><input type="checkbox" id="f-local-service" ${serviceOn ? 'checked' : ''}><span class="setting-toggle-track"></span></label></div><div class="local-service-config" id="local-service-config" ${serviceOn ? '' : 'hidden'}><div class="local-service-fields"><div class="field"><label for="f-local-service-host">${escapeHtml(this.tr('agentoffice.localServiceAddress'))}</label><select id="f-local-service-host">${hostOptions}</select></div><div class="field"><label for="f-local-service-port">${escapeHtml(this.tr('agentoffice.localServicePort'))}</label><input id="f-local-service-port" type="number" min="1" max="65535" step="1" value="${serviceConfig.port}"></div></div><div class="local-service-fields local-service-token-fields"><div class="field"><label for="f-local-service-user-token">${escapeHtml(this.tr('agentoffice.localServiceUserToken'))}</label><div class="local-service-token-row"><input id="f-local-service-user-token" value="${escapeHtml(serviceConfig.user_token)}" autocomplete="off" spellcheck="false" placeholder=""><button class="secondary small-btn" data-action="generate-user-token" title="${escapeHtml(this.tr('agentoffice.localServiceTokenGenerate'))}">${escapeHtml(this.tr('agentoffice.localServiceTokenGenerate'))}</button></div><div class="sub">${escapeHtml(this.tr('agentoffice.localServiceUserTokenHint'))}</div></div><div class="field"><label for="f-local-service-manage-token">${escapeHtml(this.tr('agentoffice.localServiceManageToken'))}</label><div class="local-service-token-row"><input id="f-local-service-manage-token" value="${escapeHtml(serviceConfig.manage_token)}" autocomplete="off" spellcheck="false"><button class="secondary small-btn" data-action="generate-manage-token" title="${escapeHtml(this.tr('agentoffice.localServiceTokenGenerate'))}">${escapeHtml(this.tr('agentoffice.localServiceTokenGenerate'))}</button></div><div class="field-error" id="f-local-service-manage-token-error" role="alert"></div></div></div><div class="setting-check-row"><span class="setting-check-copy"><b>${escapeHtml(this.tr('agentoffice.localServiceHttps'))}</b><small>${escapeHtml(this.tr('agentoffice.localServiceHttpsHint'))}</small></span><label class="setting-toggle"><input type="checkbox" id="f-local-service-https" ${serviceConfig.https ? 'checked' : ''}><span class="setting-toggle-track"></span></label></div><div class="setting-check-row"><span class="setting-check-copy"><b>${escapeHtml(this.tr('agentoffice.localServiceAllowIframe'))}</b><small>${escapeHtml(this.tr('agentoffice.localServiceAllowIframeHint'))}</small></span><label class="setting-toggle"><input type="checkbox" id="f-local-service-allow-iframe" ${serviceConfig.allow_iframe_embedding ? 'checked' : ''}><span class="setting-toggle-track"></span></label></div><div class="setting-check-row"><span class="setting-check-copy"><b>${escapeHtml(this.tr('agentoffice.localServiceHideStaffInfo'))}</b><small>${escapeHtml(this.tr('agentoffice.localServiceHideStaffInfoHint'))}</small></span><label class="setting-toggle"><input type="checkbox" id="f-local-service-hide-info" ${serviceConfig.hide_staff_info ? 'checked' : ''}><span class="setting-toggle-track"></span></label></div><div class="local-service-status" id="local-service-status" data-state="${this.localServicePending ? 'pending' : this.localServiceRuntime?.error ? 'error' : this.localServiceRuntime?.listening ? 'running' : 'stopped'}">${this.localServiceStatusHtml()}</div></div></div></div></section>
+                <section class="settings-section"><h3 class="section-label">${escapeHtml(this.tr('agentoffice.profileSection'))}</h3><div class="form-grid settings-form"><div class="field" data-basic-field="name"><label for="f-name">${escapeHtml(this.tr('agentoffice.nameLabel'))}${required}</label><input id="f-name" value="${escapeHtml(detail.name)}" required aria-required="true"><div class="field-error">${requiredError}</div></div><div class="field" data-basic-field="vendor"><label for="f-vendor">${escapeHtml(this.tr('agentoffice.vendorLabel'))}${required}</label><input id="f-vendor" value="${escapeHtml(detail.vendor_name)}" required aria-required="true"><div class="field-error">${requiredError}</div></div><div class="field" data-basic-field="title"><label for="f-title">${escapeHtml(this.tr('agentoffice.titleLabel'))}${required}</label><input id="f-title" value="${escapeHtml(detail.title)}" required aria-required="true"><div class="field-error">${requiredError}</div></div><div class="field"><label for="f-specialties">${escapeHtml(this.tr('agentoffice.specialtiesLabel'))}</label><input id="f-specialties" value="${escapeHtml(detail.specialties.join(', '))}"></div><div class="field"><label for="f-trigger-interval">${escapeHtml(this.tr('agentoffice.triggerIntervalLabel'))}</label>${renderDropdownSelect({
+                    id: 'f-trigger-interval',
+                    label: this.tr('agentoffice.triggerIntervalLabel'),
+                    value: triggerInterval,
+                    options: this.staffIntervalOptions()
+                })}<div class="sub">${escapeHtml(this.tr('agentoffice.triggerIntervalHint'))}</div></div><div class="field"><label for="f-model">${escapeHtml(this.tr('agentoffice.modelLabel'))}</label>${renderDropdownSelect({
+                id: 'f-model',
+                label: this.tr('agentoffice.modelShort'),
+                value: detail.model || '',
+                options: this.staffModelOptions(detail.model, defaultModelLabel, true)
+            })}<div class="sub">${escapeHtml(this.tr('agentoffice.modelHint'))}</div></div><div class="field full"><div class="setting-check-row"><span class="setting-check-copy"><b>${escapeHtml(this.tr('agentoffice.enableStaff'))}</b><small>${escapeHtml(this.tr('agentoffice.enableStaffHint'))}</small></span><label class="setting-toggle"><input type="checkbox" id="f-enabled" ${detail.enabled ? 'checked' : ''}><span class="setting-toggle-track"></span></label></div><div class="setting-check-row"><span class="setting-check-copy"><b>${escapeHtml(this.tr('agentoffice.localService'))}</b><small>${escapeHtml(this.tr('agentoffice.localServiceHint'))}</small></span><label class="setting-toggle"><input type="checkbox" id="f-local-service" ${serviceOn ? 'checked' : ''}><span class="setting-toggle-track"></span></label></div><div class="local-service-config" id="local-service-config" ${serviceOn ? '' : 'hidden'}><div class="local-service-fields"><div class="field"><label for="f-local-service-host">${escapeHtml(this.tr('agentoffice.localServiceAddress'))}</label>${renderDropdownSelect({
+                id: 'f-local-service-host',
+                label: this.tr('agentoffice.localServiceAddress'),
+                value: serviceConfig.host,
+                options: hostOptions
+            })}</div><div class="field"><label for="f-local-service-port">${escapeHtml(this.tr('agentoffice.localServicePort'))}</label><input id="f-local-service-port" type="number" min="1" max="65535" step="1" value="${serviceConfig.port}"></div></div><div class="local-service-fields local-service-token-fields"><div class="field"><label for="f-local-service-user-token">${escapeHtml(this.tr('agentoffice.localServiceUserToken'))}</label><div class="local-service-token-row"><input id="f-local-service-user-token" value="${escapeHtml(serviceConfig.user_token)}" autocomplete="off" spellcheck="false" placeholder=""><button class="secondary small-btn" data-action="generate-user-token" title="${escapeHtml(this.tr('agentoffice.localServiceTokenGenerate'))}">${escapeHtml(this.tr('agentoffice.localServiceTokenGenerate'))}</button></div><div class="sub">${escapeHtml(this.tr('agentoffice.localServiceUserTokenHint'))}</div></div><div class="field"><label for="f-local-service-manage-token">${escapeHtml(this.tr('agentoffice.localServiceManageToken'))}</label><div class="local-service-token-row"><input id="f-local-service-manage-token" value="${escapeHtml(serviceConfig.manage_token)}" autocomplete="off" spellcheck="false"><button class="secondary small-btn" data-action="generate-manage-token" title="${escapeHtml(this.tr('agentoffice.localServiceTokenGenerate'))}">${escapeHtml(this.tr('agentoffice.localServiceTokenGenerate'))}</button></div><div class="field-error" id="f-local-service-manage-token-error" role="alert"></div></div></div><div class="setting-check-row"><span class="setting-check-copy"><b>${escapeHtml(this.tr('agentoffice.localServiceHttps'))}</b><small>${escapeHtml(this.tr('agentoffice.localServiceHttpsHint'))}</small></span><label class="setting-toggle"><input type="checkbox" id="f-local-service-https" ${serviceConfig.https ? 'checked' : ''}><span class="setting-toggle-track"></span></label></div><div class="setting-check-row"><span class="setting-check-copy"><b>${escapeHtml(this.tr('agentoffice.localServiceAllowIframe'))}</b><small>${escapeHtml(this.tr('agentoffice.localServiceAllowIframeHint'))}</small></span><label class="setting-toggle"><input type="checkbox" id="f-local-service-allow-iframe" ${serviceConfig.allow_iframe_embedding ? 'checked' : ''}><span class="setting-toggle-track"></span></label></div><div class="setting-check-row"><span class="setting-check-copy"><b>${escapeHtml(this.tr('agentoffice.localServiceHideStaffInfo'))}</b><small>${escapeHtml(this.tr('agentoffice.localServiceHideStaffInfoHint'))}</small></span><label class="setting-toggle"><input type="checkbox" id="f-local-service-hide-info" ${serviceConfig.hide_staff_info ? 'checked' : ''}><span class="setting-toggle-track"></span></label></div><div class="local-service-status" id="local-service-status" data-state="${this.localServicePending ? 'pending' : this.localServiceRuntime?.error ? 'error' : this.localServiceRuntime?.listening ? 'running' : 'stopped'}">${this.localServiceStatusHtml()}</div></div></div></div></section>
                 <section class="settings-section"><h3 class="section-label">${escapeHtml(this.tr('agentoffice.instructionsLabel'))}</h3><div class="field"><textarea id="f-agents">${escapeHtml(detail.agents_md)}</textarea></div></section>
             </div>`;
         }
@@ -1280,7 +1326,19 @@ export class AgentOfficeEntryWidget extends AgentOperableHTMLElement {
                 ? detail.permission.directories
                       .map(
                           (directory, index) =>
-                              `<div class="directory-grid directory-row"><span class="directory-path" title="${escapeHtml(directory.path)}">${escapeHtml(directory.path)}</span><select data-dir-access="${index}" aria-label="${escapeHtml(this.tr('agentoffice.directoryAccess'))}"><option value="read" ${directory.access === 'read' ? 'selected' : ''}>${escapeHtml(this.tr('agentoffice.readOnly'))}</option><option value="readwrite" ${directory.access === 'readwrite' ? 'selected' : ''}>${escapeHtml(this.tr('agentoffice.readWrite'))}</option></select><button class="danger directory-remove" data-remove-dir="${index}" title="${escapeHtml(this.tr('agentoffice.removeDirectory'))}" aria-label="${escapeHtml(this.tr('agentoffice.removeDirectory'))}"><i class="fa-solid fa-xmark"></i></button></div>`
+                              `<div class="directory-grid directory-row"><span class="directory-path" title="${escapeHtml(directory.path)}">${escapeHtml(directory.path)}</span>${renderDropdownSelect({
+                                  id: `directory-access-${index}`,
+                                  label: this.tr('agentoffice.directoryAccess'),
+                                  value: directory.access,
+                                  options: [
+                                      { value: 'read', label: this.tr('agentoffice.readOnly') },
+                                      { value: 'readwrite', label: this.tr('agentoffice.readWrite') }
+                                  ],
+                                  matchTriggerWidth: false,
+                                  minPanelWidth: 118,
+                                  panelAlign: 'end',
+                                  attributes: `data-dir-access="${index}"`
+                              })}<button class="danger directory-remove" data-remove-dir="${index}" title="${escapeHtml(this.tr('agentoffice.removeDirectory'))}" aria-label="${escapeHtml(this.tr('agentoffice.removeDirectory'))}"><i class="fa-solid fa-xmark"></i></button></div>`
                       )
                       .join('')
                 : `<div class="directory-empty">${escapeHtml(this.tr('agentoffice.noDirectories'))}</div>`;
@@ -1303,17 +1361,12 @@ export class AgentOfficeEntryWidget extends AgentOperableHTMLElement {
     }
 
     /** 监听地址下拉：以本机当前网卡地址为基础，已保存但当前不存在的地址保留为选项，避免静默改动配置 */
-    private localServiceHostOptions(selectedHost: string): string {
+    private localServiceHostOptions(selectedHost: string) {
         const addresses = [...this.localAddresses];
         if (selectedHost && !addresses.some((item) => item.address === selectedHost)) {
             addresses.push({ address: selectedHost, name: selectedHost });
         }
-        return addresses
-            .map(
-                (item) =>
-                    `<option value="${escapeHtml(item.address)}" ${item.address === selectedHost ? 'selected' : ''}>${escapeHtml(item.name)} · ${escapeHtml(item.address)}</option>`
-            )
-            .join('');
+        return addresses.map((item) => ({ value: item.address, label: `${item.name} · ${item.address}` }));
     }
 
     /** 运行中服务对外的两个入口地址；令牌按当前草稿配置自动拼进链接 */
@@ -1443,8 +1496,8 @@ export class AgentOfficeEntryWidget extends AgentOperableHTMLElement {
         const configBlock = this.shadowRoot?.querySelector<HTMLElement>('#local-service-config');
         if (configBlock) {
             configBlock.hidden = !enabled;
-            const hostSelect = configBlock.querySelector<HTMLSelectElement>('#f-local-service-host');
-            if (hostSelect) hostSelect.innerHTML = this.localServiceHostOptions(host);
+            const hostSelect = configBlock.querySelector<HTMLButtonElement>('#f-local-service-host');
+            if (hostSelect) updateDropdownSelect(hostSelect, host, this.localServiceHostOptions(host));
             const httpsToggle = configBlock.querySelector<HTMLInputElement>('#f-local-service-https');
             if (httpsToggle) httpsToggle.checked = this.detail.local_service.https;
             const allowIframeToggle = configBlock.querySelector<HTMLInputElement>('#f-local-service-allow-iframe');
@@ -1566,7 +1619,12 @@ export class AgentOfficeEntryWidget extends AgentOperableHTMLElement {
                     <div class="field" data-new-field="vendor"><label for="new-vendor">${escapeHtml(this.tr('agentoffice.vendorLabel'))}${required}</label><input id="new-vendor" autocomplete="organization" required aria-required="true"><div class="field-error">${error}</div></div>
                     <div class="field" data-new-field="title"><label for="new-title">${escapeHtml(this.tr('agentoffice.titleLabel'))}${required}</label><input id="new-title" autocomplete="organization-title" required aria-required="true"><div class="field-error">${error}</div></div>
                     <div class="field"><label for="new-specialties">${escapeHtml(this.tr('agentoffice.specialtiesLabel'))}<span class="optional-mark">${escapeHtml(this.tr('agentoffice.optional'))}</span></label><input id="new-specialties" autocomplete="off"></div>
-                    <div class="field"><label for="new-trigger-interval">${escapeHtml(this.tr('agentoffice.triggerIntervalLabel'))}</label><select id="new-trigger-interval"><option value="5m">${escapeHtml(this.tr('agentoffice.triggerInterval.5m'))}</option><option value="10m">${escapeHtml(this.tr('agentoffice.triggerInterval.10m'))}</option><option value="15m">${escapeHtml(this.tr('agentoffice.triggerInterval.15m'))}</option><option value="30m">${escapeHtml(this.tr('agentoffice.triggerInterval.30m'))}</option><option value="1h">${escapeHtml(this.tr('agentoffice.triggerInterval.1h'))}</option><option value="never" selected>${escapeHtml(this.tr('agentoffice.triggerInterval.never'))}</option></select><div class="sub">${escapeHtml(this.tr('agentoffice.triggerIntervalHint'))}</div></div>
+                    <div class="field"><label for="new-trigger-interval">${escapeHtml(this.tr('agentoffice.triggerIntervalLabel'))}</label>${renderDropdownSelect({
+                        id: 'new-trigger-interval',
+                        label: this.tr('agentoffice.triggerIntervalLabel'),
+                        value: 'never',
+                        options: this.staffIntervalOptions()
+                    })}<div class="sub">${escapeHtml(this.tr('agentoffice.triggerIntervalHint'))}</div></div>
                 </div></div>
                 <div class="modal-footer"><button class="secondary" data-action="close-modal">${escapeHtml(this.tr('agentoffice.cancel'))}</button><button class="primary" data-action="create">${escapeHtml(this.tr('agentoffice.save'))}</button></div>
             </div></div>`;
@@ -1698,9 +1756,9 @@ export class AgentOfficeEntryWidget extends AgentOperableHTMLElement {
             this.filterFlowCards();
         });
         this.shadowRoot
-            ?.querySelector<HTMLSelectElement>('#flow-status-filter')
+            ?.querySelector<HTMLButtonElement>('#flow-status-filter')
             ?.addEventListener('change', (event) => {
-                this.flowStatusFilter = (event.target as HTMLSelectElement).value as FlowListStatus;
+                this.flowStatusFilter = (event.target as HTMLButtonElement).value as FlowListStatus;
                 this.selectedFlow = null;
                 void this.reloadFlows();
             });
@@ -1844,8 +1902,8 @@ export class AgentOfficeEntryWidget extends AgentOperableHTMLElement {
         this.shadowRoot
             ?.querySelector('[data-action="attach"]')
             ?.addEventListener('click', () => void this.pickAttachments());
-        this.shadowRoot?.querySelector<HTMLSelectElement>('#chat-model-select')?.addEventListener('change', (event) => {
-            const value = (event.target as HTMLSelectElement).value;
+        this.shadowRoot?.querySelector<HTMLButtonElement>('#chat-model-select')?.addEventListener('change', (event) => {
+            const value = (event.target as HTMLButtonElement).value;
             const staffId = this.selectedStaffId;
             if (!staffId) return;
             const staff = this.staffs.find((item) => item.id === staffId);
@@ -1979,7 +2037,7 @@ export class AgentOfficeEntryWidget extends AgentOperableHTMLElement {
                 this.queueStaffUpdate({ permission: this.copyPermission() }, true);
             })
         );
-        this.shadowRoot?.querySelectorAll<HTMLSelectElement>('[data-dir-access]').forEach((select) =>
+        this.shadowRoot?.querySelectorAll<HTMLButtonElement>('[data-dir-access]').forEach((select) =>
             select.addEventListener('change', () => {
                 this.syncSecurityDraft();
                 this.queueStaffUpdate({ permission: this.copyPermission() }, true);
@@ -2103,17 +2161,17 @@ export class AgentOfficeEntryWidget extends AgentOperableHTMLElement {
         this.shadowRoot
             ?.querySelector<HTMLTextAreaElement>('#f-agents')
             ?.addEventListener('input', (event) => this.handleInstructionsInput(event.target as HTMLTextAreaElement));
-        this.shadowRoot?.querySelector<HTMLSelectElement>('#f-model')?.addEventListener('change', (event) => {
+        this.shadowRoot?.querySelector<HTMLButtonElement>('#f-model')?.addEventListener('change', (event) => {
             if (!this.detail) return;
-            const model = (event.target as HTMLSelectElement).value || undefined;
+            const model = (event.target as HTMLButtonElement).value || undefined;
             this.detail.model = model;
             this.queueStaffUpdate({ model: model ?? null }, true);
         });
         this.shadowRoot
-            ?.querySelector<HTMLSelectElement>('#f-trigger-interval')
+            ?.querySelector<HTMLButtonElement>('#f-trigger-interval')
             ?.addEventListener('change', (event) => {
                 if (!this.detail) return;
-                this.detail.trigger_interval = (event.target as HTMLSelectElement)
+                this.detail.trigger_interval = (event.target as HTMLButtonElement)
                     .value as StaffDetail['trigger_interval'];
                 this.queueDefinitionUpdate(true);
             });
@@ -2127,9 +2185,9 @@ export class AgentOfficeEntryWidget extends AgentOperableHTMLElement {
             this.handleLocalServiceToggle((event.target as HTMLInputElement).checked);
         });
         this.shadowRoot
-            ?.querySelector<HTMLSelectElement>('#f-local-service-host')
+            ?.querySelector<HTMLButtonElement>('#f-local-service-host')
             ?.addEventListener('change', (event) => {
-                this.handleLocalServiceConfigChange({ host: (event.target as HTMLSelectElement).value });
+                this.handleLocalServiceConfigChange({ host: (event.target as HTMLButtonElement).value });
             });
         this.shadowRoot
             ?.querySelector<HTMLInputElement>('#f-local-service-port')
@@ -2798,7 +2856,7 @@ export class AgentOfficeEntryWidget extends AgentOperableHTMLElement {
                     .map((item) => item.trim())
                     .filter(Boolean),
                 trigger_interval:
-                    (this.shadowRoot?.querySelector<HTMLSelectElement>('#new-trigger-interval')?.value as
+                    (this.shadowRoot?.querySelector<HTMLButtonElement>('#new-trigger-interval')?.value as
                         StaffDetail['trigger_interval'] | undefined) ?? 'never'
             });
             this.modal = null;
@@ -3101,9 +3159,10 @@ export class AgentOfficeEntryWidget extends AgentOperableHTMLElement {
         if (!this.detail) return;
         const network = this.shadowRoot?.querySelector<HTMLInputElement>('#f-network');
         if (network) this.detail.permission.network_access = network.checked;
-        this.shadowRoot?.querySelectorAll<HTMLSelectElement>('[data-dir-access]').forEach((select) => {
+        this.shadowRoot?.querySelectorAll<HTMLButtonElement>('[data-dir-access]').forEach((select) => {
             const directory = this.detail!.permission.directories[Number(select.dataset.dirAccess)];
-            if (directory) directory.access = select.value as 'read' | 'readwrite';
+            const access = select.getAttribute('value');
+            if (directory && (access === 'read' || access === 'readwrite')) directory.access = access;
         });
     }
 

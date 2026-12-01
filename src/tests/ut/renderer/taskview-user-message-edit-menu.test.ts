@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
 import { confirmModalMockShim } from '../../confirmModalMock.js';
 
@@ -8,6 +8,15 @@ import { confirmModalMockShim } from '../../confirmModalMock.js';
  * 其点击行为与编辑态下敲回车完全一致。
  */
 describe('task-view user message edit menu', () => {
+    // 本文件覆盖错误路径：产品代码在 catch 里 console.error（如 "Failed to continue conversation"），
+    // 测试校验的是 UI 行为与通知内容，不需要这些日志污染输出。
+    let consoleErrorSpy: jest.SpiedFunction<typeof console.error>;
+    beforeEach(() => {
+        consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    });
+    afterEach(() => {
+        consoleErrorSpy.mockRestore();
+    });
     let TaskViewClass: any;
     let windowRef: any;
     let confirmMock: jest.Mock;
@@ -359,8 +368,8 @@ describe('task-view user message edit menu', () => {
             menu.querySelector(`[data-action="${action}"] .od-msg-action-label`)?.textContent;
 
         // 两者行为相反（截断重跑 / 末尾追加），文案不能撞车
-        expect(labelOf('resubmit')).toBe('发送并重新执行');
-        expect(labelOf('resend')).toBe('再次发送');
+        expect(labelOf('resubmit')).toBe('从这里继续对话');
+        expect(labelOf('resend')).toBe('在任务尾部再次发送本消息');
     });
 
     test('原文带首尾空白时，进入编辑态仍判定为未改动', async () => {

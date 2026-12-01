@@ -171,6 +171,47 @@ describe('task-view streaming history sync (copy/export source)', () => {
         expect(message.content[0].text).toBe('流式回复');
     });
 
+    test('streaming assistant message after internal user progress marks the previous assistant as continuation', () => {
+        // hook 拒绝自动恢复的实时序列：assistant 流式输出 → internal user 消息
+        // （不可渲染，不入历史）→ 恢复后的新 assistant 流式输出。新气泡上屏时
+        // 应给前一条 assistant 气泡补打 data-continuation 标记
+        receive({
+            type: 'assistant',
+            task_status: 'running',
+            message_id: 'stream-assistant-1',
+            last_part_index: 0,
+            last_part: textPart('第一段回复'),
+            streaming: true
+        });
+        receive({
+            type: 'user',
+            task_status: 'running',
+            message_id: 'internal-user-1',
+            last_part_index: 0,
+            last_part: textPart('内部纠错提示'),
+            isLastPart: true,
+            rawText: '内部纠错提示',
+            internal: true,
+            timestamp: 1792408932354
+        });
+        receive({
+            type: 'assistant',
+            task_status: 'running',
+            message_id: 'stream-assistant-2',
+            last_part_index: 0,
+            last_part: textPart('恢复后的回复'),
+            streaming: true
+        });
+        view._assistantProgressBuffer.flush();
+
+        expect(view.querySelector('#message-container-stream-assistant-2')).toBeDefined();
+        const previousWrapper = view
+            .querySelector('#message-container-stream-assistant-1')
+            ?.closest('.od-assistant-msg-container');
+        expect(previousWrapper?.getAttribute('data-continuation')).toBe('true');
+        expect(view.textContent).not.toContain('内部纠错提示');
+    });
+
     test('terminal assistant_replace syncs the final full message into _historyMessages', () => {
         receive({
             type: 'assistant_replace',

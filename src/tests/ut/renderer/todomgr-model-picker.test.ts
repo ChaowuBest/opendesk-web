@@ -76,7 +76,7 @@ describe('automation task cascading model picker', () => {
         widget._defaultModelAlias = 'fast-model';
         const plan = { model, reasoningEffort };
         widget.innerHTML = `${widget._renderModelPicker(plan)}<button id="outside-picker">Outside</button>`;
-        widget._bindModelPicker(plan);
+        widget._bindModelPicker();
         widget.connectedCallback = () => undefined;
         document.body.append(widget);
         widgets.push(widget);
@@ -91,11 +91,11 @@ describe('automation task cascading model picker', () => {
 
     function open(widget: any) {
         element(widget, '#tm-edit-model-trigger').click();
-        expect(element(widget, '#tm-edit-model-popover').hidden).toBe(false);
+        expect(element(widget, '#tm-edit-model-panel').hidden).toBe(false);
     }
 
-    function preview(widget: any, alias: string, event = 'mouseenter') {
-        element(widget, `[data-model-alias="${alias}"]`).dispatchEvent(new Event(event));
+    function preview(widget: any, alias: string, event = 'mouseover') {
+        element(widget, `[data-model-alias="${alias}"]`).dispatchEvent(new Event(event, { bubbles: true }));
     }
 
     function effortValues(widget: any): string[] {
@@ -113,7 +113,7 @@ describe('automation task cascading model picker', () => {
     function renderPicker(widget: any, model = '', reasoningEffort = '') {
         const plan = { model, reasoningEffort };
         widget.innerHTML = `${widget._renderModelPicker(plan)}<button id="outside-picker">Outside</button>`;
-        widget._bindModelPicker(plan);
+        widget._bindModelPicker();
     }
 
     test('one model catalog request provides default-model vision and supported efforts', async () => {
@@ -204,7 +204,7 @@ describe('automation task cascading model picker', () => {
         const picker = element(widget, '#tm-edit-model-picker');
         expect(picker.dataset.selectedModel).toBe('fast-model');
         expect(picker.dataset.selectedEffort).toBe('low');
-        expect(element(widget, '#tm-edit-model-popover').hidden).toBe(true);
+        expect(element(widget, '#tm-edit-model-panel').hidden).toBe(true);
         expect(element(widget, '#tm-edit-model-trigger').getAttribute('aria-expanded')).toBe('false');
         expect(element(widget, '.tm-model-trigger-summary').textContent.trim()).toBe('fast-model');
         expect(element(widget, '.tm-model-trigger-summary .agent-effort-icon svg')).not.toBeNull();
@@ -225,6 +225,6 @@ describe('automation task cascading model picker', () => {
         expect(element(widget, '#tm-edit-model-summary .tm-model-trigger-name').textContent).toBe(
             '全局默认模型（fast-model）'
         );
-        expect(element(widget, '#tm-edit-model-popover').hidden).toBe(true);
+        expect(element(widget, '#tm-edit-model-panel').hidden).toBe(true);
     });
 });

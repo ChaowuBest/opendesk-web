@@ -6,10 +6,10 @@ import {
     cleanupTrashPreviewCopies,
     ensureTrashRootDirectory,
     initializeTrash,
+    listTrashTaskGroups,
     prepareTrashPreviewCopy,
     readTrashSummary,
     restoreTrashEntry,
-    searchTrashEntries,
     TRASH_BACK_SUFFIX,
     TRASH_PREVIEW_RETENTION_MS,
     TRASH_RETENTION_MS,
@@ -92,66 +92,42 @@ describe('readTrashSummary', () => {
     });
 });
 
-describe('searchTrashEntries', () => {
-    test('任务范围：按删除时间从近到远排序并分页', () => {
+describe('listTrashTaskGroups', () => {
+    test('按任务分组，组内与组间都按删除时间从近到远排序', () => {
         writeSummary('task_a', [
-            { deleted_at: '2026-05-01T08:00:00.000Z', original_path: '/w/old.txt' },
-            { deleted_at: '2026-05-03T08:00:00.000Z', original_path: '/w/new.txt' },
-            { deleted_at: '2026-05-02T08:00:00.000Z', original_path: '/w/mid.txt' }
+            { deleted_at: '2026-05-01T00:00:00.000Z', original_path: '/w/a-old.txt' },
+            { deleted_at: '2026-05-03T00:00:00.000Z', original_path: '/w/a-new.txt' }
         ]);
-        const result = searchTrashEntries({ trashRoot, scope: 'task', taskId: 'task_a' });
-        expect(result.total).toBe(3);
-        expect(result.entries.map((e) => path.basename(e.original_path))).toEqual(['new.txt', 'mid.txt', 'old.txt']);
-        expect(result.entries[0].task_id).toBe('task_a');
-
-        const page = searchTrashEntries({ trashRoot, scope: 'task', taskId: 'task_a', offset: 1, limit: 1 });
-        expect(page.total).toBe(3);
-        expect(page.entries).toHaveLength(1);
-        expect(path.basename(page.entries[0].original_path)).toBe('mid.txt');
-    });
-
-    test('任务范围：关键字大小写不敏感匹配原始路径', () => {
-        writeSummary('task_a', [
-            { original_path: 'C:\\Proj\\Report.Q1.xlsx' },
-            { original_path: 'C:\\Proj\\notes.md' }
-        ]);
-        const result = searchTrashEntries({ trashRoot, scope: 'task', taskId: 'task_a', keyword: 'report.q1' });
-        expect(result.total).toBe(1);
-        // 测试数据是 Windows 反斜杠路径，path.basename 在 POSIX 宿主上不按 '\\' 分隔，
-        // 改为断言完整路径（同时验证命中 Report.Q1.xlsx 而非 notes.md）
-        expect(result.entries[0].original_path).toBe('C:\\Proj\\Report.Q1.xlsx');
-    });
-
-    test('全局范围：无关键字且提供 recentTaskIds 时只列出最近任务', () => {
-        writeSummary('task_a', [{ original_path: '/w/a.txt' }]);
-        writeSummary('task_b', [{ original_path: '/w/b.txt' }]);
-        const result = searchTrashEntries({ trashRoot, scope: 'global', recentTaskIds: ['task_b'] });
-        expect(result.total).toBe(1);
-        expect(result.entries[0].task_id).toBe('task_b');
-    });
-
-    test('全局范围：有关键字时搜索所有任务的回收站', () => {
-        writeSummary('task_a', [{ original_path: '/w/keepme.txt' }]);
-        writeSummary('task_b', [{ original_path: '/w/drop.txt' }]);
-        const result = searchTrashEntries({ trashRoot, scope: 'global', keyword: 'keepme' });
-        expect(result.total).toBe(1);
-        expect(result.entries[0].task_id).toBe('task_a');
-    });
-
-    test('全局范围：按删除时间跨任务排序', () => {
-        writeSummary('task_a', [{ deleted_at: '2026-05-01T00:00:00.000Z', original_path: '/w/a.txt' }]);
         writeSummary('task_b', [{ deleted_at: '2026-05-09T00:00:00.000Z', original_path: '/w/b.txt' }]);
-        const result = searchTrashEntries({ trashRoot, scope: 'global' });
-        expect(result.entries.map((e) => e.task_id)).toEqual(['task_b', 'task_a']);
+
+        const groups = listTrashTaskGroups({ trashRoot });
+        expect(groups.map((group) => group.task_id)).toEqual(['task_b', 'task_a']);
+        expect(groups[1].entries.map((entry) => path.basename(entry.original_path))).toEqual([
+            'a-new.txt',
+            'a-old.txt'
+        ]);
     });
 
-    test('忽略非 task_ 目录与无关文件', () => {
+    test('没有条目的任务目录与无关目录不返回', () => {
         writeSummary('task_a', [{ original_path: '/w/a.txt' }]);
+        // summary.json 缺失（沙箱建了目录但还没删除过文件）
+        fs.mkdirSync(path.join(trashRoot, 'task_empty'), { recursive: true });
         fs.mkdirSync(path.join(trashRoot, 'not-a-task'), { recursive: true });
-        fs.writeFileSync(path.join(trashRoot, 'loose.txt'), 'x', 'utf8');
-        const result = searchTrashEntries({ trashRoot, scope: 'global' });
-        expect(result.total).toBe(1);
-        expect(result.entries[0].task_id).toBe('task_a');
+
+        const groups = listTrashTaskGroups({ trashRoot });
+        expect(groups.map((group) => group.task_id)).toEqual(['task_a']);
+    });
+
+    test('回收站根目录不存在时返回空数组', () => {
+        expect(listTrashTaskGroups({ trashRoot: path.join(trashRoot, 'missing') })).toEqual([]);
+    });
+
+    test('给定 taskIds 时跳过已不存在的任务目录（孤儿目录不展示）', () => {
+        writeSummary('task_alive', [{ original_path: '/w/a.txt' }]);
+        writeSummary('task_orphan', [{ original_path: '/w/orphan.txt' }]);
+
+        const groups = listTrashTaskGroups({ trashRoot, taskIds: new Set(['task_alive']) });
+        expect(groups.map((group) => group.task_id)).toEqual(['task_alive']);
     });
 });
 
@@ -243,6 +219,19 @@ describe('restoreTrashEntry', () => {
         writeSummary('task_a', [{ uuid, original_path: path.join(trashRoot, 'gone.txt') }]);
         const result = restoreTrashEntry({ trashRoot, taskId: 'task_a', uuid, overwrite: false });
         expect(result.restored).toBe(false);
+        expect(result.code).toBe('back_file_missing');
+    });
+
+    test('条目不存在时返回可供 UI 本地化的失败 code', () => {
+        writeSummary('task_a', [{ original_path: path.join(trashRoot, 'other.txt') }]);
+        const result = restoreTrashEntry({
+            trashRoot,
+            taskId: 'task_a',
+            uuid: '99999999-9999-4999-8999-999999999999',
+            overwrite: false
+        });
+        expect(result.restored).toBe(false);
+        expect(result.code).toBe('entry_not_found');
     });
 
     test('目标已存在且内容一致时返回 identical 提示', () => {
@@ -335,6 +324,22 @@ describe('prepareTrashPreviewCopy', () => {
 
         const result = prepareTrashPreviewCopy({ trashRoot, taskId: 'task_a', uuid, previewRoot });
         expect(fs.existsSync(path.join(result.path!, 'sub', 'a.txt'))).toBe(true);
+    });
+
+    test('原始路径末段是 . 或 .. 时退回中性文件名，不越界到父目录', () => {
+        for (const [index, originalPath] of ['/w/report/..', '/w/report/.'].entries()) {
+            const uuid = `22222222-2222-4333-8444-55555555550${index + 5}`;
+            const dir = writeSummary('task_a', [{ uuid, original_path: originalPath }]);
+            writeBack(dir, uuid, 'dotdot content');
+            const previewRoot = path.join(trashRoot, 'preview');
+
+            const result = prepareTrashPreviewCopy({ trashRoot, taskId: 'task_a', uuid, previewRoot });
+            expect(result.path).toBeDefined();
+            // 副本必须仍落在该条目的专属目录里：<previewRoot>/<taskId>/<uuid>/<name>
+            expect(path.dirname(result.path!)).toBe(path.join(previewRoot, 'task_a', uuid));
+            expect(path.basename(result.path!)).toBe('file');
+            expect(fs.readFileSync(result.path!, 'utf8')).toBe('dotdot content');
+        }
     });
 
     test('uuid 或 taskId 非法、.back 缺失时返回失败原因', () => {

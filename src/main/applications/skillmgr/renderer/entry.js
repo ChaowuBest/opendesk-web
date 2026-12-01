@@ -3,6 +3,8 @@
  * OpenDesk is licensed under Mulan PSL v2.
  */
 
+import dropdownCss from '../../../../renderer/styles/dropdown.css?inline';
+import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from '../../../../renderer/components/dropdown-select.js';
 import { OVERLAY_CSS } from '../../../../common/overlay-styles.js';
 import { classifyErrorText } from '../../../../utils/error-beautify.js';
 import { neutralizeMarkdownHtml } from '../../../../common/markdown/markdown-html-safety.js';
@@ -2110,25 +2112,7 @@ class SkillMgrEntryWidget extends HTMLElement {
                       .join('')}</div>`;
 
         // 分页
-        const pageSizeOptions = [10, 20, 30, 50];
-        const paginationHtml = `
-            <div class="analyze-pagination">
-                <div class="analyze-pagination-info">${this._t('renderer.skill.analyze.totalSkills', { count: filtered.length })}${selectedCount > 0 ? this._t('renderer.skill.analyze.selectedSuffix', { count: selectedCount }) : ''}</div>
-                <div class="analyze-pagination-controls">
-                    <span style="font-size:12px;color:#999;">${this._t('renderer.skill.analyze.perPage')}</span>
-                    <select data-analyze-page-size>
-                        ${pageSizeOptions
-                            .map((n) => `<option value="${n}" ${state.pageSize === n ? 'selected' : ''}>${n}</option>`)
-                            .join('')}
-                    </select>
-                    <button type="button" class="page-btn" data-analyze-page="first" ${state.page <= 1 ? 'disabled' : ''}>${this._t('renderer.skill.analyze.page.first')}</button>
-                    <button type="button" class="page-btn" data-analyze-page="prev" ${state.page <= 1 ? 'disabled' : ''}>${this._t('renderer.skill.analyze.page.prev')}</button>
-                    <input type="number" class="page-jump-input" data-analyze-page-jump value="${state.page}" min="1" max="${totalPages}" />
-                    <span class="page-num">/ ${totalPages}</span>
-                    <button type="button" class="page-btn" data-analyze-page="next" ${state.page >= totalPages ? 'disabled' : ''}>${this._t('renderer.skill.analyze.page.next')}</button>
-                    <button type="button" class="page-btn" data-analyze-page="last" ${state.page >= totalPages ? 'disabled' : ''}>${this._t('renderer.skill.analyze.page.last')}</button>
-                </div>
-            </div>`;
+        const paginationHtml = this._renderAnalyzePagination(state, totalPages, filtered.length, selectedCount);
 
         // 更新 scroll area 内容（只含进度条、列表和分页，搜索框在外面不受影响）
         const scrollTop = scrollArea.scrollTop;
@@ -2148,7 +2132,7 @@ class SkillMgrEntryWidget extends HTMLElement {
         }
         const sortSelect = panel.querySelector('[data-analyze-sort]');
         if (sortSelect && sortSelect.value !== state.sortBy) {
-            sortSelect.value = state.sortBy;
+            updateDropdownSelect(sortSelect, state.sortBy);
         }
         const selectAllBtn = panel.querySelector('[data-analyze-select-all]');
         if (selectAllBtn) {
@@ -4874,6 +4858,32 @@ class SkillMgrEntryWidget extends HTMLElement {
         </div>`;
     }
 
+    _renderAnalyzePagination(state, totalPages, totalCount, selectedCount) {
+        const pageSizeOptions = [10, 20, 30, 50];
+        return `
+            <div class="analyze-pagination">
+                <div class="analyze-pagination-info">${this._t('renderer.skill.analyze.totalSkills', { count: totalCount })}${selectedCount > 0 ? this._t('renderer.skill.analyze.selectedSuffix', { count: selectedCount }) : ''}</div>
+                <div class="analyze-pagination-controls">
+                    <span style="font-size:12px;color:#999;">${this._t('renderer.skill.analyze.perPage')}</span>
+                    ${renderDropdownSelect({
+                        id: 'skill-analysis-page-size',
+                        label: this._t('renderer.skill.analyze.perPage'),
+                        value: String(state.pageSize),
+                        options: pageSizeOptions.map((size) => ({ value: String(size), label: String(size) })),
+                        compact: true,
+                        style: 'width: 74px',
+                        attributes: 'data-analyze-page-size'
+                    })}
+                    <button type="button" class="page-btn" data-analyze-page="first" ${state.page <= 1 ? 'disabled' : ''}>${this._t('renderer.skill.analyze.page.first')}</button>
+                    <button type="button" class="page-btn" data-analyze-page="prev" ${state.page <= 1 ? 'disabled' : ''}>${this._t('renderer.skill.analyze.page.prev')}</button>
+                    <input type="number" class="page-jump-input" data-analyze-page-jump value="${state.page}" min="1" max="${totalPages}" />
+                    <span class="page-num">/ ${totalPages}</span>
+                    <button type="button" class="page-btn" data-analyze-page="next" ${state.page >= totalPages ? 'disabled' : ''}>${this._t('renderer.skill.analyze.page.next')}</button>
+                    <button type="button" class="page-btn" data-analyze-page="last" ${state.page >= totalPages ? 'disabled' : ''}>${this._t('renderer.skill.analyze.page.last')}</button>
+                </div>
+            </div>`;
+    }
+
     _renderAnalyzePanel() {
         const state = this.analyzeState;
         const allSkills = [...this.skills];
@@ -5109,25 +5119,7 @@ class SkillMgrEntryWidget extends HTMLElement {
                       })
                       .join('')}</div>`;
 
-        const pageSizeOptions = [10, 20, 30, 50];
-        const paginationHtml = `
-            <div class="analyze-pagination">
-                <div class="analyze-pagination-info">${this._t('renderer.skill.analyze.totalSkills', { count: filtered.length })}${selectedCount > 0 ? this._t('renderer.skill.analyze.selectedSuffix', { count: selectedCount }) : ''}</div>
-                <div class="analyze-pagination-controls">
-                    <span style="font-size:12px;color:#999;">${this._t('renderer.skill.analyze.perPage')}</span>
-                    <select data-analyze-page-size>
-                        ${pageSizeOptions
-                            .map((n) => `<option value="${n}" ${state.pageSize === n ? 'selected' : ''}>${n}</option>`)
-                            .join('')}
-                    </select>
-                    <button type="button" class="page-btn" data-analyze-page="first" ${state.page <= 1 ? 'disabled' : ''}>${this._t('renderer.skill.analyze.page.first')}</button>
-                    <button type="button" class="page-btn" data-analyze-page="prev" ${state.page <= 1 ? 'disabled' : ''}>${this._t('renderer.skill.analyze.page.prev')}</button>
-                    <input type="number" class="page-jump-input" data-analyze-page-jump value="${state.page}" min="1" max="${totalPages}" />
-                    <span class="page-num">/ ${totalPages}</span>
-                    <button type="button" class="page-btn" data-analyze-page="next" ${state.page >= totalPages ? 'disabled' : ''}>${this._t('renderer.skill.analyze.page.next')}</button>
-                    <button type="button" class="page-btn" data-analyze-page="last" ${state.page >= totalPages ? 'disabled' : ''}>${this._t('renderer.skill.analyze.page.last')}</button>
-                </div>
-            </div>`;
+        const paginationHtml = this._renderAnalyzePagination(state, totalPages, filtered.length, selectedCount);
 
         const scrollAreaHtml = this._renderAnalyzeScrollArea(
             progressHtml,
@@ -5177,10 +5169,20 @@ class SkillMgrEntryWidget extends HTMLElement {
                 </div>
                 <div class="analyze-sort-wrap">
                     <span class="analyze-sort-label">${this._t('renderer.skill.analyze.sort')}</span>
-                    <select data-analyze-sort>
-                        <option value="addedAt" ${state.sortBy === 'addedAt' ? 'selected' : ''}>${this._t('renderer.skill.analyze.sort.addedAt')}</option>
-                        <option value="name" ${state.sortBy === 'name' ? 'selected' : ''}>${this._t('renderer.skill.analyze.sort.name')}</option>
-                    </select>
+                    ${renderDropdownSelect({
+                        id: 'skill-analysis-sort',
+                        label: this._t('renderer.skill.analyze.sort'),
+                        value: state.sortBy,
+                        options: ['addedAt', 'name'].map((value) => ({
+                            value,
+                            label: this._t(`renderer.skill.analyze.sort.${value}`)
+                        })),
+                        compact: true,
+                        matchTriggerWidth: false,
+                        minPanelWidth: 130,
+                        style: 'width: 130px',
+                        attributes: 'data-analyze-sort'
+                    })}
                 </div>
                 <div class="analyze-select-actions">
                     <button type="button" class="analyze-select-btn" data-analyze-select-all ${filtered.length === 0 ? 'disabled' : ''}>${this._t('renderer.skill.analyze.selectAll')}</button>
@@ -5253,7 +5255,7 @@ class SkillMgrEntryWidget extends HTMLElement {
             `<div class="tab-panel ${this.activeTab === 'analyze' ? 'active' : ''}" id="panel-analyze">${this._renderAnalyzePanel()}</div>`;
 
         this.shadowRoot.innerHTML = `
-        <style>${STYLE}</style>
+        <style>${STYLE}${dropdownCss}</style>
         <div class="header-area">
             <div class="header-title">${this._t('app.name')}</div>
             <div class="seg-row">
@@ -5716,6 +5718,7 @@ class SkillMgrEntryWidget extends HTMLElement {
     }
 
     _bindAnalyzeEvents() {
+        bindDropdownSelects(this.shadowRoot);
         const $ = (sel) => this.shadowRoot.querySelector(sel);
         const $$ = (sel) => this.shadowRoot.querySelectorAll(sel);
 
@@ -5818,6 +5821,7 @@ class SkillMgrEntryWidget extends HTMLElement {
     }
 
     _bindAnalyzeScrollAreaEvents() {
+        bindDropdownSelects(this.shadowRoot);
         const root = this.shadowRoot.querySelector('#panel-analyze .analyze-scroll-area');
         if (!root) return;
         const $ = (sel) => root.querySelector(sel);
@@ -5840,8 +5844,7 @@ class SkillMgrEntryWidget extends HTMLElement {
             }
             // 行点击（排除按钮、复选框）：打开技能详情
             el.addEventListener('click', (e) => {
-                if (e.target.closest('button') || e.target.closest('select') || e.target.closest('.analyze-checkbox'))
-                    return;
+                if (e.target.closest('button, .analyze-checkbox')) return;
                 const skillId = el.getAttribute('data-analyze-skill');
                 this.showSkillDetail(skillId);
             });

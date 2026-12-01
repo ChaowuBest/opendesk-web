@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -248,6 +249,98 @@ describe('plugin channels and marketplace (main process)', () => {
         await expect(app.installFromPluginRegistry('missing-market', 'office-plugin')).rejects.toThrow(
             /未找到插件市场/
         );
+    });
+
+    /**
+     * 桩一个「清单条目声明了 sha256/size、归档包放在 Git LFS 上」的市场：
+     * 清单 + batch 端点 + CDN 直链三跳，用来验证清单字段是否真的一路传到了安装器。
+     *
+     * 不传 `declaredSha256` 时声明归档包的真实摘要；传一个对不上的值即模拟「清单与包不一致」。
+     */
+    function mockSignedMarketEntry(params: {
+        pluginId: string;
+        archive: Buffer;
+        declaredSha256?: string;
+        calls: string[];
+    }): { cdnUrl: string } {
+        const { pluginId, archive, calls } = params;
+        const sha256 = params.declaredSha256 ?? createHash('sha256').update(archive).digest('hex');
+        const cdnUrl = `https://lfs-cdn.example.com/objects/${pluginId}`;
+        platform.fetchMock.mockImplementation(async (input: string | URL) => {
+            const url = typeof input === 'string' ? input : input.toString();
+            calls.push(url);
+            if (url.endsWith('/category/plugins.json')) {
+                return new Response(
+                    JSON.stringify({
+                        categories: ['效率'],
+                        plugins: [
+                            {
+                                id: pluginId,
+                                version: '1.0.0',
+                                downloadUrl: `https://raw.gitcode.com/owner/repo/raw/main/plugins/${pluginId}-1.0.0.zip`,
+                                sha256,
+                                size: archive.byteLength
+                            }
+                        ]
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } }
+                );
+            }
+            if (url === 'https://gitcode.com/owner/repo.git/info/lfs/objects/batch') {
+                return new Response(
+                    JSON.stringify({
+                        transfer: 'basic',
+                        objects: [{ oid: sha256, size: archive.byteLength, actions: { download: { href: cdnUrl } } }]
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/vnd.git-lfs+json' } }
+                );
+            }
+            if (url === cdnUrl) {
+                return new Response(archive, {
+                    status: 200,
+                    headers: { 'content-type': 'application/zip', 'content-length': String(archive.byteLength) }
+                });
+            }
+            return new Response('not found', { status: 404 });
+        });
+        return { cdnUrl };
+    }
+
+    /**
+     * 清单声明的 `sha256` / `size` 必须一路传到安装器：有它才能走 LFS batch 拿 CDN 直链，
+     * 绕开对匿名访问限流 50 次/分钟的 api/v5 raw 端点。这条链路没有别的测试守着，
+     * 字段漏传时只会表现为「又撞上 429」，很难归因。
+     */
+    test('a catalog entry declaring sha256/size installs through the LFS batch endpoint', async () => {
+        const archive = buildArchive('signed-plugin');
+        const calls: string[] = [];
+        const { cdnUrl } = mockSignedMarketEntry({ pluginId: 'signed-plugin', archive, calls });
+
+        const customId = await addCustomChannel();
+        await app.setPluginChannelEnabled(OFFICIAL_PLUGIN_CHANNEL_ID, false);
+
+        await expect(app.installFromPluginRegistry(customId, 'signed-plugin')).resolves.toEqual({
+            success: true,
+            id: 'signed-plugin'
+        });
+        // 走的是 batch + CDN，一次 api/v5 都没碰
+        expect(calls).toContain('https://gitcode.com/owner/repo.git/info/lfs/objects/batch');
+        expect(calls).toContain(cdnUrl);
+        expect(calls.some((url) => url.includes('/api/v5/'))).toBe(false);
+    });
+
+    test('a downloaded archive that does not match the declared digest fails the install', async () => {
+        const archive = buildArchive('tampered-plugin');
+        const calls: string[] = [];
+        // 声明一个必然对不上的摘要：模拟清单与归档包内容不一致
+        mockSignedMarketEntry({ pluginId: 'tampered-plugin', archive, declaredSha256: 'f'.repeat(64), calls });
+
+        const customId = await addCustomChannel();
+        await app.setPluginChannelEnabled(OFFICIAL_PLUGIN_CHANNEL_ID, false);
+
+        await expect(app.installFromPluginRegistry(customId, 'tampered-plugin')).rejects.toThrow(/不一致/);
+        // 校验失败不留半装状态
+        expect(fs.existsSync(path.join(configDirectory, 'plugins', 'tampered-plugin'))).toBe(false);
     });
 
     test('entries that do not support the current platform are hidden and cannot be installed', async () => {

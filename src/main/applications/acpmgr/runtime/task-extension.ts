@@ -15,7 +15,8 @@ import {
     type TaskExtension,
     type TaskExtensionInputResult,
     type TaskExtensionLifecycleEvent,
-    type TaskExtensionSubTaskCompletionResult
+    type TaskExtensionSubTaskCompletionResult,
+    type TaskExtensionUserMessageOptions
 } from '../../../aikernel/task-extension.js';
 import { AssistantMessage, type TextMessagePart } from '../../../aikernel/messages.js';
 import type { PermissionAction, PermissionResourceType } from '../../../aikernel/security/permission.js';
@@ -110,7 +111,11 @@ export class AcpTaskExtension implements TaskExtension {
         };
     }
 
-    async handleUserMessage(message: string, imageDataUris?: string[]): Promise<TaskExtensionInputResult | undefined> {
+    async handleUserMessage(
+        message: string,
+        imageDataUris?: string[],
+        options?: TaskExtensionUserMessageOptions
+    ): Promise<TaskExtensionInputResult | undefined> {
         const agent = this.task.getAgent();
         if (!(agent instanceof AcpAgentDecl)) return undefined;
         if (this.activeTurn) {
@@ -129,7 +134,7 @@ export class AcpTaskExtension implements TaskExtension {
             publishUserMessage: () => this.task.sendSubscriptionFeedback(),
             publishAssistantPart: (partIndex) => this.task.sendSubscriptionFeedback(partIndex)
         });
-        await projector.start(message, imageDataUris);
+        await projector.start(message, imageDataUris, { internal: options?.internal === true });
         void this.processTurn(runtime, projector, message, imageDataUris, token, abortController);
         return { status: 'ok' };
     }

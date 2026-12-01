@@ -69,6 +69,10 @@ export class ActiveTaskFileStore implements ActiveTaskStore {
         });
     }
 
+    listChannelIds(): string[] {
+        return Object.keys(this.ensureLoaded().channels);
+    }
+
     load(channelId: string): Record<string, ActiveTaskEntry> | undefined {
         return this.ensureLoaded().channels[channelId];
     }

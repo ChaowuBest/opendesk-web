@@ -552,3 +552,35 @@ describe('ChannelMessageRouter /new 起始新会话', () => {
         expect(registry.getActiveTaskId('test-channel', 'account-1', 'group-1')).not.toBe(firstTaskId);
     });
 });
+
+describe('ChannelMessageRouter 绑定生命周期回调', () => {
+    test('覆盖式 bind（bindSessionTask / registerTaskForParticipant）通知被顶替任务的解绑', () => {
+        const { router, registry } = createRouter();
+        const unbound: string[] = [];
+        router.onChannelTaskUnbound = (taskId) => unbound.push(taskId);
+
+        // 首次绑定：无旧绑定，不触发解绑
+        router.bindSessionTask('test-channel', 'account-1', 'user-1', 't-a');
+        expect(unbound).toEqual([]);
+        expect(registry.getActiveTaskId('test-channel', 'account-1', 'user-1')).toBe('t-a');
+
+        // 覆盖绑定到 t-b：旧绑定 t-a 触发解绑
+        router.bindSessionTask('test-channel', 'account-1', 'user-1', 't-b');
+        expect(unbound).toEqual(['t-a']);
+
+        // 重复绑定同一任务：幂等，不重复触发
+        router.bindSessionTask('test-channel', 'account-1', 'user-1', 't-b');
+        expect(unbound).toEqual(['t-a']);
+
+        // registerTaskForParticipant 覆盖 user-2 会话的旧绑定 t-a：同样触发解绑
+        router.bindSessionTask('test-channel', 'account-1', 'user-2', 't-a');
+        router.registerTaskForParticipant('t-b', {
+            type: 'channel',
+            channel: 'test-channel',
+            accountId: 'account-1',
+            recipientId: 'user-2'
+        });
+        expect(unbound).toEqual(['t-a', 't-a']);
+        expect(registry.getActiveTaskId('test-channel', 'account-1', 'user-2')).toBe('t-b');
+    });
+});

@@ -533,6 +533,12 @@ describe('task-view message queue', () => {
         );
         taskView._collapseRightSidebar(artifacts, resizer);
 
+        // 退出预览布局要等收起动画结束：动画期间内容保持原样，避免收起刚开头就整块换掉
+        expect(artifacts.suspendPreviewLayout).not.toHaveBeenCalled();
+        const widthTransitionEnd = new window.CustomEvent('transitionend', { bubbles: true });
+        Object.defineProperty(widthTransitionEnd, 'propertyName', { value: 'width' });
+        artifacts.dispatchEvent(widthTransitionEnd);
+
         expect(artifacts.suspendPreviewLayout).toHaveBeenCalled();
         expect(taskView._rightSidebarWidth).toBe(380);
 
@@ -1910,6 +1916,87 @@ describe('task-view message queue', () => {
                 ?.lastElementChild?.classList.contains('od-stage-body')
         ).toBe(true);
         expect((taskView as any)._assistantPartsByMessage.get('assistant-1')).toHaveLength(2);
+    });
+
+    test('late non-finalized retry replace after the task stopped freezes the DOM and syncs history only', () => {
+        // LLM 重试快照（chunk task_status=running）可能晚于 stopped 反馈到达订阅
+        // 回调。消息已处于流式渲染态 + 本地任务已终态时，这是乱序滞后的重试残影：
+        // 不重建 DOM（error part 不写进气泡，旧实现会把错误段残留到下次 reload），
+        // 但内容仍同步到 _historyMessages，导出/复制拿到最新数据
+        const taskView = document.createElement('task-view') as HTMLElement & {
+            task_id: string;
+            task_status: string;
+            _renderAssistantProgress: (progress: Record<string, unknown>, historyContainer: HTMLElement) => boolean;
+            handleAssistantReplace: (progress: unknown) => void;
+            _historyMessages: Array<Record<string, unknown>>;
+        };
+        taskView.task_id = 'task-1';
+        taskView.task_status = 'running';
+        taskView.innerHTML = '<div id="taskview-chat-history"></div>';
+        const historyContainer = taskView.querySelector('#taskview-chat-history') as HTMLElement;
+
+        // 流式渲染建立运行态
+        taskView._renderAssistantProgress(
+            {
+                task_status: 'running',
+                message_id: 'assistant-1',
+                last_part: { type: 'text', text: '流式原始文本', rendered: '<p>流式原始文本</p>' },
+                last_part_index: 0
+            },
+            historyContainer
+        );
+        taskView.task_status = 'stopped';
+
+        taskView.handleAssistantReplace({
+            type: 'assistant_replace',
+            task_id: 'task-1',
+            task_status: 'running',
+            message_id: 'assistant-1',
+            parts: [{ type: 'error', rendered: '<p>LLM request failed</p>' }]
+        });
+
+        expect(taskView.textContent).toContain('流式原始文本');
+        expect(taskView.textContent).not.toContain('LLM request failed');
+        expect(taskView._historyMessages).toHaveLength(1);
+        expect(taskView._historyMessages[0]).toMatchObject({
+            role: 'assistant',
+            message_id: 'assistant-1',
+            content: [{ type: 'error', rendered: '<p>LLM request failed</p>' }]
+        });
+    });
+
+    test('finalized replace still renders after the task stopped', () => {
+        // 定型快照（finalized=true）不受冻结守卫拦截：终态渲染可以正常重建
+        const taskView = document.createElement('task-view') as HTMLElement & {
+            task_id: string;
+            task_status: string;
+            handleAssistantReplace: (progress: unknown) => void;
+        };
+        taskView.task_id = 'task-1';
+        taskView.task_status = 'stopped';
+        taskView.innerHTML = `
+            <div id="taskview-chat-history">
+                <div class="od-assistant-msg-container">
+                    <div id="message-container-assistant-1">
+                        <div id="message-content-assistant-1">
+                            <div class="markdown-body">old provisional text</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        `;
+
+        taskView.handleAssistantReplace({
+            type: 'assistant_replace',
+            task_id: 'task-1',
+            task_status: 'stopped',
+            finalized: true,
+            message_id: 'assistant-1',
+            parts: [{ type: 'text', rendered: '<p>最终答案</p>' }]
+        });
+
+        expect(taskView.textContent).not.toContain('old provisional text');
+        expect(taskView.textContent).toContain('最终答案');
     });
 
     test('streaming text keeps completed blocks and their controls while updating the tail', () => {
@@ -3397,6 +3484,544 @@ describe('task-view message queue', () => {
         expect(taskView.textContent).toContain('Use packages/appsdk as the target.');
         expect(taskView.textContent).not.toContain('system-reminder');
         expect(taskView.textContent).not.toContain('hidden internal message');
+    });
+
+    test('assistant messages separated only by internal user messages merge into one message with a single process fold', async () => {
+        // hook 拒绝自动恢复等场景：两条 assistant 中间夹着用户不可见的 internal user
+        // 消息。整链按一条消息渲染：链首过程落入「查看过程」折叠条，末段正文是
+        // 唯一最终结果，折叠条时长为链首开始到链尾结束的总耗时
+        const internalUserMessage = {
+            role: 'user',
+            internal: true,
+            rawText: '内部纠错提示',
+            metadata: { origin: { source: 'system', reason: 'hook_reject' } },
+            content: [{ type: 'text', rendered: '<p>内部纠错提示</p>' }]
+        };
+        window.taskManagerAPI = {
+            ...window.taskManagerAPI,
+            getFullTask: jest.fn(async () => ({
+                task_status: 'stopped',
+                chat_context: {
+                    messages: [
+                        {
+                            role: 'assistant',
+                            message_id: 'assistant-1',
+                            content: [
+                                { type: 'reasoning', text: '思考内容', rendered: '<p>思考内容</p>' },
+                                { type: 'text', rendered: '<p>第一段回复</p>' }
+                            ],
+                            metadata: { execution: { startAt: 1000, finishAt: 61000 } }
+                        },
+                        { ...internalUserMessage, message_id: 'internal-user-1', timestamp: 61000 },
+                        {
+                            role: 'assistant',
+                            message_id: 'assistant-2',
+                            content: [{ type: 'text', rendered: '<p>恢复后的回复</p>' }],
+                            usage: { prompt_tokens: 12, completion_tokens: 34, total_tokens: 46 },
+                            metadata: { execution: { startAt: 66000, finishAt: 96000 } }
+                        }
+                    ]
+                },
+                model: 'model-a'
+            })),
+            getModelContextSize: jest.fn(async () => 0)
+        };
+
+        const taskView = document.createElement('task-view') as HTMLElement & {
+            task_id: string;
+            reload: () => Promise<void>;
+        };
+        taskView.task_id = 'task-1';
+        taskView.innerHTML = '<div id="taskview-chat-history"></div>';
+
+        await taskView.reload();
+
+        // 整链只渲染一个容器，挂在链尾消息 id 上
+        expect(taskView.querySelectorAll('.od-assistant-msg-container')).toHaveLength(1);
+        expect(taskView.querySelector('#message-container-assistant-1')).toBeNull();
+        const mergedContent = taskView.querySelector('#message-content-assistant-2');
+        expect(mergedContent).toBeDefined();
+        // 过程折叠条只有一个，链首正文在折叠条内；最终结果只有一个
+        expect(taskView.querySelectorAll('.od-completed-process')).toHaveLength(1);
+        expect(taskView.querySelectorAll('.od-final-result')).toHaveLength(1);
+        expect(taskView.querySelector('.od-completed-process')?.textContent).toContain('第一段回复');
+        expect(taskView.querySelector('.od-final-result')?.textContent).toContain('恢复后的回复');
+        // 折叠条时长 = 链首 startAt → 链尾 finishAt（含恢复间隔，95 秒）
+        expect(taskView.querySelector('.od-completed-process-summary')?.textContent).toContain('1 分 35 秒');
+        // internal 消息不渲染
+        expect(taskView.textContent).not.toContain('内部纠错提示');
+        // usage 胶囊挂在合并容器上（链尾 usage）
+        expect(taskView.querySelectorAll('.message-usage')).toHaveLength(1);
+        // 显示模式切换后重渲染仍保持合并视图（merged parts 已入缓存）
+        taskView._rerenderAssistantOutputsForModeChange();
+        expect(taskView.querySelector('.od-completed-process')?.textContent).toContain('第一段回复');
+        expect(taskView.querySelectorAll('.od-assistant-msg-container')).toHaveLength(1);
+    });
+
+    test('assistant messages separated by a visible user message are not merged', async () => {
+        window.taskManagerAPI = {
+            ...window.taskManagerAPI,
+            getFullTask: jest.fn(async () => ({
+                task_status: 'stopped',
+                chat_context: {
+                    messages: [
+                        {
+                            role: 'assistant',
+                            message_id: 'assistant-1',
+                            content: [{ type: 'text', rendered: '<p>第一段回复</p>' }]
+                        },
+                        {
+                            role: 'user',
+                            message_id: 'user-1',
+                            rawText: '普通追问',
+                            content: [{ type: 'text', rendered: '<p>普通追问</p>' }]
+                        },
+                        {
+                            role: 'assistant',
+                            message_id: 'assistant-2',
+                            content: [{ type: 'text', rendered: '<p>第二段回复</p>' }]
+                        }
+                    ]
+                },
+                model: 'model-a'
+            })),
+            getModelContextSize: jest.fn(async () => 0)
+        };
+
+        const taskView = document.createElement('task-view') as HTMLElement & {
+            task_id: string;
+            reload: () => Promise<void>;
+        };
+        taskView.task_id = 'task-1';
+        taskView.innerHTML = '<div id="taskview-chat-history"></div>';
+
+        await taskView.reload();
+
+        expect(taskView.querySelectorAll('.od-assistant-msg-container')).toHaveLength(2);
+        expect(taskView.querySelector('#message-container-assistant-1')).toBeDefined();
+        expect(taskView.querySelector('#message-container-assistant-2')).toBeDefined();
+    });
+
+    test('chained assistant messages with internal user messages merge into a single container on the tail id', async () => {
+        const internalUserMessage = {
+            role: 'user',
+            internal: true,
+            rawText: '内部纠错提示',
+            metadata: { origin: { source: 'system', reason: 'hook_reject' } },
+            content: [{ type: 'text', rendered: '<p>内部纠错提示</p>' }]
+        };
+        window.taskManagerAPI = {
+            ...window.taskManagerAPI,
+            getFullTask: jest.fn(async () => ({
+                task_status: 'stopped',
+                chat_context: {
+                    messages: [
+                        {
+                            role: 'assistant',
+                            message_id: 'assistant-1',
+                            content: [{ type: 'text', rendered: '<p>第一段</p>' }]
+                        },
+                        { ...internalUserMessage, message_id: 'internal-user-1', timestamp: Date.now() },
+                        {
+                            role: 'assistant',
+                            message_id: 'assistant-2',
+                            content: [{ type: 'text', rendered: '<p>第二段</p>' }]
+                        },
+                        { ...internalUserMessage, message_id: 'internal-user-2', timestamp: Date.now() },
+                        {
+                            role: 'assistant',
+                            message_id: 'assistant-3',
+                            content: [{ type: 'text', rendered: '<p>第三段</p>' }]
+                        }
+                    ]
+                },
+                model: 'model-a'
+            })),
+            getModelContextSize: jest.fn(async () => 0)
+        };
+
+        const taskView = document.createElement('task-view') as HTMLElement & {
+            task_id: string;
+            reload: () => Promise<void>;
+        };
+        taskView.task_id = 'task-1';
+        taskView.innerHTML = '<div id="taskview-chat-history"></div>';
+
+        await taskView.reload();
+
+        expect(taskView.querySelectorAll('.od-assistant-msg-container')).toHaveLength(1);
+        expect(taskView.querySelector('#message-container-assistant-1')).toBeNull();
+        expect(taskView.querySelector('#message-container-assistant-2')).toBeNull();
+        const mergedContent = taskView.querySelector('#message-content-assistant-3');
+        expect(mergedContent?.textContent).toContain('第一段');
+        expect(mergedContent?.textContent).toContain('第二段');
+        expect(mergedContent?.textContent).toContain('第三段');
+    });
+
+    test('empty assistant messages between consecutive assistants do not break the merge chain', async () => {
+        // 空 content 的 assistant 消息（如恢复轮次刚创建、尚未产出的消息）在历史渲染中
+        // 被跳过，不应打断前后两条可见 assistant 的合并
+        window.taskManagerAPI = {
+            ...window.taskManagerAPI,
+            getFullTask: jest.fn(async () => ({
+                task_status: 'stopped',
+                chat_context: {
+                    messages: [
+                        {
+                            role: 'assistant',
+                            message_id: 'assistant-1',
+                            content: [{ type: 'text', rendered: '<p>第一段</p>' }]
+                        },
+                        {
+                            role: 'assistant',
+                            message_id: 'assistant-empty',
+                            content: []
+                        },
+                        {
+                            role: 'assistant',
+                            message_id: 'assistant-2',
+                            content: [{ type: 'text', rendered: '<p>第二段</p>' }]
+                        }
+                    ]
+                },
+                model: 'model-a'
+            })),
+            getModelContextSize: jest.fn(async () => 0)
+        };
+
+        const taskView = document.createElement('task-view') as HTMLElement & {
+            task_id: string;
+            reload: () => Promise<void>;
+        };
+        taskView.task_id = 'task-1';
+        taskView.innerHTML = '<div id="taskview-chat-history"></div>';
+
+        await taskView.reload();
+
+        expect(taskView.querySelectorAll('.od-assistant-msg-container')).toHaveLength(1);
+        expect(taskView.querySelector('#message-container-assistant-2')).toBeDefined();
+        expect(taskView.querySelector('#message-content-assistant-2')?.textContent).toContain('第一段');
+    });
+
+    test('streaming tail assistant keeps separate bubbles and marks the previous one as continuation', async () => {
+        // 任务运行中：链尾消息可能仍在流式产出，保持逐条渲染 + data-continuation
+        // 标记的兜底模式，等 reload 后再合并
+        const internalUserMessage = {
+            role: 'user',
+            internal: true,
+            rawText: '内部纠错提示',
+            content: [{ type: 'text', rendered: '<p>内部纠错提示</p>' }]
+        };
+        window.taskManagerAPI = {
+            ...window.taskManagerAPI,
+            getFullTask: jest.fn(async () => ({
+                task_status: 'running',
+                chat_context: {
+                    messages: [
+                        {
+                            role: 'assistant',
+                            message_id: 'assistant-1',
+                            content: [{ type: 'text', rendered: '<p>第一段回复</p>' }]
+                        },
+                        { ...internalUserMessage, message_id: 'internal-user-1', timestamp: Date.now() },
+                        {
+                            role: 'assistant',
+                            message_id: 'assistant-2',
+                            content: [{ type: 'text', rendered: '<p>正在输出</p>' }]
+                        }
+                    ]
+                },
+                model: 'model-a'
+            })),
+            getModelContextSize: jest.fn(async () => 0)
+        };
+
+        const taskView = document.createElement('task-view') as HTMLElement & {
+            task_id: string;
+            reload: () => Promise<void>;
+        };
+        taskView.task_id = 'task-1';
+        taskView.innerHTML = '<div id="taskview-chat-history"></div>';
+
+        await taskView.reload();
+
+        expect(taskView.querySelectorAll('.od-assistant-msg-container')).toHaveLength(2);
+        const first = taskView.querySelector('#message-container-assistant-1')?.closest('.od-assistant-msg-container');
+        const second = taskView.querySelector('#message-container-assistant-2')?.closest('.od-assistant-msg-container');
+        expect(first?.getAttribute('data-continuation')).toBe('true');
+        expect(second?.getAttribute('data-continuation')).toBeNull();
+    });
+
+    test('a compact boundary anchored inside a chain blocks merging', async () => {
+        // compact 边界锚定链内消息时不能合并：边界必须渲染在锚定消息内容内部
+        window.taskManagerAPI = {
+            ...window.taskManagerAPI,
+            getFullTask: jest.fn(async () => ({
+                task_status: 'stopped',
+                chat_context: {
+                    messages: [
+                        {
+                            role: 'assistant',
+                            message_id: 'assistant-1',
+                            content: [{ type: 'text', rendered: '<p>第一段回复</p>' }]
+                        },
+                        {
+                            role: 'user',
+                            internal: true,
+                            content: [{ type: 'text', rendered: '<p>内部提示</p>' }]
+                        },
+                        {
+                            role: 'compact_separator',
+                            kept_anchor_message_id: 'assistant-2',
+                            kept_anchor_start_part_index: 0
+                        },
+                        {
+                            role: 'assistant',
+                            message_id: 'assistant-2',
+                            content: [{ type: 'text', rendered: '<p>第二段回复</p>' }]
+                        }
+                    ]
+                },
+                model: 'model-a'
+            })),
+            getModelContextSize: jest.fn(async () => 0)
+        };
+
+        const taskView = document.createElement('task-view') as HTMLElement & {
+            task_id: string;
+            reload: () => Promise<void>;
+        };
+        taskView.task_id = 'task-1';
+        taskView.innerHTML = '<div id="taskview-chat-history"></div>';
+
+        await taskView.reload();
+
+        expect(taskView.querySelectorAll('.od-assistant-msg-container')).toHaveLength(2);
+        expect(taskView.querySelectorAll('.od-compact-boundary')).toHaveLength(1);
+    });
+
+    test('navigation falls back to the merged tail container for a merged head message id', async () => {
+        const internalUserMessage = {
+            role: 'user',
+            internal: true,
+            content: [{ type: 'text', rendered: '<p>内部提示</p>' }]
+        };
+        window.taskManagerAPI = {
+            ...window.taskManagerAPI,
+            getFullTask: jest.fn(async () => ({
+                task_status: 'stopped',
+                chat_context: {
+                    messages: [
+                        {
+                            role: 'assistant',
+                            message_id: 'assistant-1',
+                            content: [{ type: 'text', rendered: '<p>第一段回复</p>' }]
+                        },
+                        { ...internalUserMessage, message_id: 'internal-user-1', timestamp: Date.now() },
+                        {
+                            role: 'assistant',
+                            message_id: 'assistant-2',
+                            content: [{ type: 'text', rendered: '<p>第二段回复</p>' }]
+                        }
+                    ]
+                },
+                model: 'model-a'
+            })),
+            getModelContextSize: jest.fn(async () => 0)
+        };
+
+        const taskView = document.createElement('task-view') as HTMLElement & {
+            task_id: string;
+            reload: () => Promise<void>;
+        };
+        taskView.task_id = 'task-1';
+        taskView.innerHTML = '<div id="taskview-chat-history"></div>';
+
+        await taskView.reload();
+
+        // 链首 id 的直接定位回退到合并容器（链尾 id）
+        const target = taskView._findGoalMessageTarget('assistant-1');
+        expect(target?.id).toBe('message-container-assistant-2');
+    });
+
+    test('terminal replace on a merged chain container updates history without rebuilding the DOM', async () => {
+        // 合并容器承载整条链内容，终态 replace 只同步历史，不能把容器重建成单条消息
+        const internalUserMessage = {
+            role: 'user',
+            internal: true,
+            content: [{ type: 'text', rendered: '<p>内部提示</p>' }]
+        };
+        window.taskManagerAPI = {
+            ...window.taskManagerAPI,
+            getFullTask: jest.fn(async () => ({
+                task_status: 'stopped',
+                chat_context: {
+                    messages: [
+                        {
+                            role: 'assistant',
+                            message_id: 'assistant-1',
+                            content: [{ type: 'text', rendered: '<p>第一段回复</p>' }]
+                        },
+                        { ...internalUserMessage, message_id: 'internal-user-1', timestamp: Date.now() },
+                        {
+                            role: 'assistant',
+                            message_id: 'assistant-2',
+                            content: [{ type: 'text', rendered: '<p>第二段回复</p>' }]
+                        }
+                    ]
+                },
+                model: 'model-a'
+            })),
+            getModelContextSize: jest.fn(async () => 0)
+        };
+
+        const taskView = document.createElement('task-view') as HTMLElement & {
+            task_id: string;
+            task_status: string;
+            reload: () => Promise<void>;
+            handleAssistantReplace: (progress: unknown) => void;
+            _historyMessages: Array<Record<string, unknown>>;
+        };
+        taskView.task_id = 'task-1';
+        taskView.innerHTML = '<div id="taskview-chat-history"></div>';
+        await taskView.reload();
+
+        const mergedContainer = taskView.querySelector('#message-content-assistant-2');
+        expect(mergedContainer?.textContent).toContain('第一段回复');
+
+        taskView.handleAssistantReplace({
+            type: 'assistant_replace',
+            task_id: 'task-1',
+            task_status: 'stopped',
+            finalized: true,
+            message_id: 'assistant-2',
+            parts: [
+                { type: 'text', rendered: '<p>第一段回复</p>' },
+                { type: 'text', rendered: '<p>第二段回复</p>' }
+            ]
+        });
+
+        // DOM 未被重建，链首内容仍在合并容器中
+        expect(taskView.querySelector('#message-content-assistant-2')?.textContent).toContain('第一段回复');
+        expect(taskView.querySelectorAll('.od-assistant-msg-container')).toHaveLength(1);
+        // 历史已同步为最新快照
+        const tailMessage = taskView._historyMessages.find((m) => m.message_id === 'assistant-2');
+        expect(tailMessage?.content).toHaveLength(2);
+    });
+
+    test('navigation falls back to the merged tail container for any merged chain member id', async () => {
+        // 3 条链：链首与中段的 id 都应回退到链尾合并容器，不能停在链中段 id 上
+        const internalUserMessage = {
+            role: 'user',
+            internal: true,
+            content: [{ type: 'text', rendered: '<p>内部提示</p>' }]
+        };
+        window.taskManagerAPI = {
+            ...window.taskManagerAPI,
+            getFullTask: jest.fn(async () => ({
+                task_status: 'stopped',
+                chat_context: {
+                    messages: [
+                        {
+                            role: 'assistant',
+                            message_id: 'assistant-1',
+                            content: [{ type: 'text', rendered: '<p>第一段</p>' }]
+                        },
+                        { ...internalUserMessage, message_id: 'internal-user-1', timestamp: Date.now() },
+                        {
+                            role: 'assistant',
+                            message_id: 'assistant-2',
+                            content: [{ type: 'text', rendered: '<p>第二段</p>' }]
+                        },
+                        { ...internalUserMessage, message_id: 'internal-user-2', timestamp: Date.now() },
+                        {
+                            role: 'assistant',
+                            message_id: 'assistant-3',
+                            content: [{ type: 'text', rendered: '<p>第三段</p>' }]
+                        }
+                    ]
+                },
+                model: 'model-a'
+            })),
+            getModelContextSize: jest.fn(async () => 0)
+        };
+
+        const taskView = document.createElement('task-view') as HTMLElement & {
+            task_id: string;
+            reload: () => Promise<void>;
+        };
+        taskView.task_id = 'task-1';
+        taskView.innerHTML = '<div id="taskview-chat-history"></div>';
+
+        await taskView.reload();
+
+        expect(taskView.querySelectorAll('.od-assistant-msg-container')).toHaveLength(1);
+        expect(taskView._findGoalMessageTarget('assistant-1')?.id).toBe('message-container-assistant-3');
+        expect(taskView._findGoalMessageTarget('assistant-2')?.id).toBe('message-container-assistant-3');
+        expect(taskView._findGoalMessageTarget('assistant-3')?.id).toBe('message-container-assistant-3');
+    });
+
+    test('assistant_replace on a merged chain head syncs history without creating a duplicate bubble', async () => {
+        // 合并渲染后链首消息的 id 在 DOM 中没有容器。replace 到达链首时必须重定向到
+        // 链尾合并容器、只同步历史，不能按单条消息逻辑新建重复气泡
+        const internalUserMessage = {
+            role: 'user',
+            internal: true,
+            content: [{ type: 'text', rendered: '<p>内部提示</p>' }]
+        };
+        window.taskManagerAPI = {
+            ...window.taskManagerAPI,
+            getFullTask: jest.fn(async () => ({
+                task_status: 'stopped',
+                chat_context: {
+                    messages: [
+                        {
+                            role: 'assistant',
+                            message_id: 'assistant-1',
+                            content: [{ type: 'text', rendered: '<p>第一段回复</p>' }]
+                        },
+                        { ...internalUserMessage, message_id: 'internal-user-1', timestamp: Date.now() },
+                        {
+                            role: 'assistant',
+                            message_id: 'assistant-2',
+                            content: [{ type: 'text', rendered: '<p>第二段回复</p>' }]
+                        }
+                    ]
+                },
+                model: 'model-a'
+            })),
+            getModelContextSize: jest.fn(async () => 0)
+        };
+
+        const taskView = document.createElement('task-view') as HTMLElement & {
+            task_id: string;
+            task_status: string;
+            reload: () => Promise<void>;
+            handleAssistantReplace: (progress: unknown) => void;
+            _historyMessages: Array<Record<string, unknown>>;
+        };
+        taskView.task_id = 'task-1';
+        taskView.innerHTML = '<div id="taskview-chat-history"></div>';
+        await taskView.reload();
+        expect(taskView.querySelectorAll('.od-assistant-msg-container')).toHaveLength(1);
+
+        // 乱序迟到的订阅反馈补发链首消息的终态快照
+        taskView.handleAssistantReplace({
+            type: 'assistant_replace',
+            task_id: 'task-1',
+            task_status: 'stopped',
+            finalized: true,
+            message_id: 'assistant-1',
+            parts: [{ type: 'text', rendered: '<p>第一段回复（终态）</p>' }]
+        });
+
+        // 不新增容器、不改变合并视图
+        expect(taskView.querySelectorAll('.od-assistant-msg-container')).toHaveLength(1);
+        expect(taskView.querySelector('#message-container-assistant-1')).toBeNull();
+        expect(taskView.querySelector('#message-content-assistant-2')?.textContent).toContain('第一段回复');
+        // 历史已同步为最新快照
+        const headMessage = taskView._historyMessages.find((m) => m.message_id === 'assistant-1');
+        expect(headMessage?.content).toHaveLength(1);
     });
 
     test('renders only the latest history batch on reload and prepends older messages on demand', async () => {

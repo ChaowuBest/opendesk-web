@@ -8,6 +8,7 @@ import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import fs from 'fs';
 import path from 'path';
 import { Setting, getOpendeskDirectory } from '../../../main/utils/setting.js';
+import { supportsPosixFileModes } from '../../posix-file-modes.js';
 
 function settingFilePath(): string {
     return path.join(getOpendeskDirectory(), 'setting.json');
@@ -151,8 +152,8 @@ describe('Setting.setData 持久化事务', () => {
         expect(readDiskSetting().default_model).toBe('');
     });
 
-    // Windows 不暴露 POSIX 权限位，仅在类 Unix 平台校验
-    const permissionTest = process.platform === 'win32' ? test.skip : test;
+    // Windows 与 OpenHarmony HMDFS 都不支持真正的 POSIX 权限位（见 helper 说明）
+    const permissionTest = supportsPosixFileModes() ? test : test.skip;
     permissionTest('原子替换保留 setting.json 原有权限位', () => {
         const setting = new Setting();
         setting.save();

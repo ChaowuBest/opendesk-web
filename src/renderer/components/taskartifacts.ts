@@ -1747,6 +1747,20 @@ class TaskArtifacts extends HTMLElement {
                 position: relative;
             }
 
+            /* 宿主宽度过渡期间（TaskView 展开/收起右侧面板）冻结内容排版宽度：
+               过渡只改变宿主的裁切区域，文件树、变更列表、webview 不再逐帧重排。
+               宽度由宿主的 --od-artifacts-frozen-width 提供，.tab-header 左右各 16px 外边距。
+               显式声明 border-box：shadow 内不继承外部的 box-sizing，默认 content-box 会把
+               .tab-header 的 8px padding 叠加到宽度上，内容比可用宽度宽出 8px 被裁掉。 */
+            :host([data-frozen-width]) .tab-header {
+                box-sizing: border-box;
+                width: calc(var(--od-artifacts-frozen-width) - 32px);
+            }
+            :host([data-frozen-width]) .tab-content-wrapper {
+                box-sizing: border-box;
+                width: var(--od-artifacts-frozen-width);
+            }
+
             .tab-content {
                 flex: 1;
                 overflow-y: auto;

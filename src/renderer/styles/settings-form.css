@@ -1,0 +1,99 @@
+/*
+ * Copyright (c) 2026 The OpenDesk Team
+ * OpenDesk is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+:is(setting-panel, .sp-form-overlay) {
+    --sp-field-height: 36px;
+    --sp-field-border: var(--sp-color-border, var(--od-border));
+    --sp-field-radius: var(--sp-radius-sm, 8px);
+    --sp-field-accent: var(--sp-color-primary, var(--od-accent));
+    --sp-field-background: var(--sp-color-bg, var(--od-bg-elevated));
+}
+
+:is(setting-panel, .sp-form-overlay) .od-dropdown {
+    --od-dropdown-control-height: var(--sp-field-height);
+}
+
+:is(setting-panel, .sp-form-overlay) :is(.sp-form-input, .od-sp-fi, .od-dropdown-control) {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: var(--sp-field-height);
+    border: 1px solid var(--sp-field-border);
+    border-radius: var(--sp-field-radius);
+    font: var(--fs-base, 13px) / 1.4 var(--font-sans, system-ui, sans-serif);
+    outline: none;
+}
+
+:is(setting-panel, .sp-form-overlay) :is(.sp-form-input, .od-sp-fi) {
+    padding: 6px 10px;
+}
+
+setting-panel .sp-form-input {
+    background: var(--sp-field-background);
+    color: var(--sp-color-text);
+}
+
+setting-panel .sp-form-input::placeholder {
+    color: var(--sp-color-text-quaternary);
+}
+
+:is(setting-panel, .sp-form-overlay) .od-sp-fi {
+    background: var(--mc-card-bg);
+    color: var(--mc-ink);
+}
+
+:is(setting-panel, .sp-form-overlay) .od-sp-fi::placeholder {
+    color: var(--mc-ink4);
+}
+
+:is(setting-panel, .sp-form-overlay) .od-sp-fi[readonly] {
+    background: var(--mc-bg);
+    color: var(--mc-ink3);
+}
+
+:is(setting-panel, .sp-form-overlay)
+    :is(.sp-form-input, .od-sp-fi, .od-dropdown-control):is(:focus, [aria-expanded='true']) {
+    border-color: var(--sp-field-accent);
+}
+
+:is(setting-panel, .sp-form-overlay)
+    :is(.sp-form-input, .od-sp-fi, .od-dropdown-control):is(:focus-visible, [aria-expanded='true']) {
+    outline: 1px solid var(--sp-field-accent);
+    outline-offset: -1px;
+}
+
+:is(setting-panel, .sp-form-overlay)
+    :is(
+        .sp-form-input.sp-form-input-error,
+        .od-sp-fi.od-sp-fi-error,
+        .od-dropdown-control.od-sp-fi-error,
+        .od-dropdown-control[aria-invalid='true']
+    ) {
+    border-color: var(--sp-color-danger, var(--mc-red));
+    outline-color: var(--sp-color-danger, var(--mc-red));
+}
+
+:is(setting-panel, .sp-form-overlay) textarea:is(.sp-form-input, .od-sp-fi) {
+    min-height: 80px;
+    resize: vertical;
+    font-size: var(--fs-md, 12px);
+}
+
+:is(setting-panel, .sp-form-overlay) textarea.od-sp-code {
+    font-family: var(--font-mono);
+}
+
+setting-panel .sp-gateway-auto-approve {
+    display: flex;
+    align-items: center;
+    align-self: end;
+    min-height: var(--sp-field-height);
+    margin-bottom: 0;
+}
