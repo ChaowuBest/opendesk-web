@@ -89,9 +89,11 @@ export async function handleToolPermissionsForTask(
                     ? '权限请求超时自动拒绝'
                     : response.denyReason === 'no_prompt_provider'
                       ? '无权限确认界面，已自动拒绝'
-                      : response.denyReason === 'task_stopped'
-                        ? '任务已停止，权限请求已取消'
-                        : '用户拒绝了权限请求';
+                      : response.denyReason === 'prompt_failed'
+                        ? '权限确认界面异常，已自动拒绝'
+                        : response.denyReason === 'task_stopped'
+                          ? '任务已停止，权限请求已取消'
+                          : '用户拒绝了权限请求';
             tool_call.status = 'error';
             tool_call.result = `${reasonLabel}: ${requests[0].action} ${paths}`;
             tool_call.result_object = {

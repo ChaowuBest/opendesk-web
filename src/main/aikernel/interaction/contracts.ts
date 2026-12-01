@@ -67,7 +67,7 @@ export interface ExitPlanModeProvider {
     cancelCurrent?(): void;
 }
 
-export type PermissionDenyReason = 'user_denied' | 'timeout' | 'no_prompt_provider' | 'task_stopped';
+export type PermissionDenyReason = 'user_denied' | 'timeout' | 'no_prompt_provider' | 'prompt_failed' | 'task_stopped';
 
 export interface PermissionUserResponse {
     decision: 'allow' | 'deny';
