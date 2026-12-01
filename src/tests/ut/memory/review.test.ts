@@ -17,6 +17,7 @@ import {
     unregisterMemoryReviewHook
 } from '../../../main/aikernel/memory/review';
 import { BaseToolset } from '../../../main/aikernel/tool';
+import { buildToolsetsForTask } from '../../../main/aikernel/task/tool-resolver';
 
 function createDeferred(): { promise: Promise<void>; resolve: () => void } {
     let resolve!: () => void;
@@ -66,6 +67,33 @@ describe('联合长期记忆回顾', () => {
         expect(MEMORY_REVIEW_ALLOWED_TOOLS).toEqual(
             expect.arrayContaining(['updateUserPortrait', 'addMemory', 'removeMemory', 'searchMemory', 'getMemory'])
         );
+    });
+
+    test('回顾任务重建工具集后仍保留 updateMemory 原地更新工具', async () => {
+        const options = createReviewOptions();
+        const reviewTask = new TaskState(options.taskManagerState);
+        reviewTask.rename(MEMORY_REVIEW_TASK_NAME);
+        reviewTask.markAsInternal();
+        reviewTask.allowedTools = [...MEMORY_REVIEW_ALLOWED_TOOLS];
+        reviewTask.disabledTools = [];
+        reviewTask.memoryMaintenance = true;
+
+        const toolsets = await buildToolsetsForTask(reviewTask);
+        const memoryToolset = toolsets.find((toolset) => toolset.name === 'memory');
+
+        expect(memoryToolset).toBeDefined();
+        expect(memoryToolset?.getTool('updateMemory')).toBeDefined();
+    });
+
+    test('普通任务重建工具集不包含 updateMemory', async () => {
+        const options = createReviewOptions();
+        const normalTask = new TaskState(options.taskManagerState);
+
+        const toolsets = await buildToolsetsForTask(normalTask);
+        const memoryToolset = toolsets.find((toolset) => toolset.name === 'memory');
+
+        expect(memoryToolset).toBeDefined();
+        expect(memoryToolset?.getTool('updateMemory')).toBeUndefined();
     });
 
     test('联合 system prompt 同时维护用户画像和关键事实记忆', () => {

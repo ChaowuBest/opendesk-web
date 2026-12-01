@@ -563,6 +563,12 @@ export class TaskState {
      */
     allowedTools?: string[];
 
+    /**
+     * 记忆维护任务标记。为 true 时 buildToolsetsForTask 会注入带 updateMemory 的
+     * 维护版记忆工具集。不参与序列化——仅长期记忆回顾等内部任务在运行时设置。
+     */
+    memoryMaintenance?: boolean;
+
     stop_requested_by_user: boolean = false;
     /**
      * 最近一次 beforeFinishTurn 计算出的终止状态（finished/interrupted/question）。

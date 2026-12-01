@@ -45,8 +45,13 @@ export async function buildToolsetsForTask(
 ): Promise<BaseToolset[]> {
     const appToolsets = await task.task_manager_state.toolsetProvider.listAvailableToolsets(task);
     const skillToolset = SkillRegistry.getInstance().getToolset();
-    // 记忆特性被插件禁用（ctx.features.disableFeature('memory')）时不注入记忆工具集
-    const memoryToolset = getFeatureManager().isFeatureDisabled('memory') ? null : createMemoryToolset();
+    // 记忆特性被插件禁用（ctx.features.disableFeature('memory')）时不注入记忆工具集；
+    // 记忆维护任务（memoryMaintenance 标记）需要带 updateMemory 的维护版工具集。
+    // 每个 turn 都会经 buildToolsetsForTask 重建工具集并覆盖同名工具集，
+    // 因此维护标记必须在这里生效，仅靠任务启动时 attachToolset 会被默认重建覆盖。
+    const memoryToolset = getFeatureManager().isFeatureDisabled('memory')
+        ? null
+        : createMemoryToolset({ maintenance: task.memoryMaintenance === true });
     const planningToolset = task.parent_id ? createSubTaskPlanningToolset() : createMainPlanningToolset();
 
     const base = [...appToolsets, skillToolset, ...(memoryToolset ? [memoryToolset] : []), planningToolset];
