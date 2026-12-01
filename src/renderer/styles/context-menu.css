@@ -745,6 +745,17 @@ html[data-theme='dark'] .ctx-menu-list::-webkit-scrollbar-thumb,
 #agent-input-skill-panel {
     width: 312px;
 }
+/* 搜索框外沿与技能条目图标左对齐：与模型菜单同一规格 */
+#agent-input-skill-panel .ctx-search {
+    margin: 8px 12px 4px;
+}
+#agent-input-skill-panel .ctx-menu-list .ctx-item-rich {
+    padding-inline-start: 8px;
+}
+/* 底部「安装技能」虚线框跟随同一条左基线 */
+#agent-input-skill-panel .ctx-menu-footer {
+    padding-inline: 12px;
+}
 #agent-input-autocomplete {
     width: 300px;
     max-height: 260px;
