@@ -203,6 +203,12 @@ describe('sidebar reveal current task on highlight sync', () => {
         expect(ok).toBeUndefined();
         expect(sidebar.querySelector('.sb-task-group[data-group-id="earlier"]').hasAttribute('open')).toBe(false);
         expect(scrollIntoViewSpy).not.toHaveBeenCalled();
+        document.dispatchEvent(
+            new CustomEvent('task-waiting-state', { detail: { taskId: earlierTaskId, waiting: true } })
+        );
+        expect(
+            sidebar.querySelector(`[data-task_id="${earlierTaskId}"] .waiting-tag`)?.classList.contains('text-white')
+        ).toBe(true);
         expect(
             sidebar.querySelector(`.sb-task-row[data-task_id="${earlierTaskId}"]`).classList.contains('is-current')
         ).toBe(true);
@@ -227,5 +233,15 @@ describe('sidebar reveal current task on highlight sync', () => {
         const ok = sidebar._updateTaskHighlight('t-running', { revealCurrentTask: true });
         expect(ok).toBe(true);
         expect(scrollIntoViewSpy).toHaveBeenCalledWith({ block: 'nearest' });
+        document.dispatchEvent(
+            new CustomEvent('task-waiting-state', { detail: { taskId: 't-running', waiting: true } })
+        );
+        expect(
+            sidebar.querySelector('[data-task_id="t-running"] .waiting-tag')?.classList.contains('text-orange-600')
+        ).toBe(true);
+        document.dispatchEvent(
+            new CustomEvent('task-waiting-state', { detail: { taskId: 't-running', waiting: false } })
+        );
+        expect(sidebar.querySelector('[data-task_id="t-running"] .waiting-tag')).toBeNull();
     });
 });

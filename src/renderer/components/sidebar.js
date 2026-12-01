@@ -2783,7 +2783,7 @@ class SideBar extends HTMLElement {
                 <span class="sb-running-title">${escapeHtml(
                     task.task_name || this._t('renderer.sidebar.unnamedTask')
                 )}</span>
-                ${SideBar.buildWaitingTag(task.task_id, this._waitingTaskIds, isCurrentTask)}
+                ${SideBar.buildWaitingTag(task.task_id, this._waitingTaskIds, false)}
                 ${this._browserActiveTaskIds.has(task.task_id) ? '<i class="fas fa-globe sidebar-browser-icon"></i>' : ''}
                 ${
                     recentlyCompleted
@@ -3139,7 +3139,8 @@ class SideBar extends HTMLElement {
         const groupsContainer = taskListContainer.querySelector('.sb-task-groups');
         this._updateRunningZone(runningZone, runningTasks);
 
-        const restoreViewFocus = listHeader.contains(this.ownerDocument.activeElement) &&
+        const restoreViewFocus =
+            listHeader.contains(this.ownerDocument.activeElement) &&
             this.ownerDocument.activeElement?.id === 'sidebar-task-view-menu';
         const taskViewOptions = ['time', 'workspace'].map((value) => {
             const name = value === 'time' ? 'Time' : 'Workspace';

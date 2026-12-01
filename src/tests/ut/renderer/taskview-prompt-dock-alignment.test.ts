@@ -92,6 +92,7 @@ describe('task-view prompt dock alignment', () => {
         for (const selector of ['permission-prompt', 'ask-user-prompt', 'exit-plan-mode-prompt']) {
             const panel = taskView.querySelector(selector);
             expect(panel).not.toBeNull();
+            expect(panel?.getAttribute('data-task-id')).toBe(taskView.task_id);
             expect(horizontalPaddingClass(panel)).toBe(inputDockPadding);
         }
     }

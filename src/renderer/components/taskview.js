@@ -7419,7 +7419,7 @@ class TaskView extends HTMLElement {
 
             <permission-prompt id="task-${this.task_id}-permission" data-task-id="${this.task_id}" class="block px-3"></permission-prompt>
             <ask-user-prompt id="task-${this.task_id}-ask-user" data-task-id="${this.task_id}" class="block px-3"></ask-user-prompt>
-            <exit-plan-mode-prompt id="task-${this.task_id}-exit-plan" class="block px-3"></exit-plan-mode-prompt>
+            <exit-plan-mode-prompt id="task-${this.task_id}-exit-plan" data-task-id="${this.task_id}" class="block px-3"></exit-plan-mode-prompt>
 
             <div class="px-3 pb-3 pt-1 shrink-0">
                 <message-queue-panel id="message-queue-panel"></message-queue-panel>
@@ -7498,7 +7498,7 @@ class TaskView extends HTMLElement {
                     <ask-user-prompt id="task-${this.task_id}-ask-user" data-task-id="${this.task_id}" class="block px-[30px]"></ask-user-prompt>
 
                     <!-- 计划审批面板 -->
-                    <exit-plan-mode-prompt id="task-${this.task_id}-exit-plan" class="block px-[30px]"></exit-plan-mode-prompt>
+                    <exit-plan-mode-prompt id="task-${this.task_id}-exit-plan" data-task-id="${this.task_id}" class="block px-[30px]"></exit-plan-mode-prompt>
 
                     <!-- 输入区域 -->
                     <div class="px-[30px] pb-3 pt-1">

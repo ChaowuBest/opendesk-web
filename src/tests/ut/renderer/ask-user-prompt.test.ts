@@ -16,6 +16,7 @@ type AskUserRequestCallback = (requestId: string, data: AskUserRequestData) => v
 
 describe('ask-user-prompt component', () => {
     const requestCallbacks = new Set<AskUserRequestCallback>();
+    const dismissCallbacks = new Set<(requestId: string) => void>();
     let respondAskUser: jest.Mock;
 
     beforeAll(async () => {
@@ -38,6 +39,7 @@ describe('ask-user-prompt component', () => {
 
     beforeEach(() => {
         requestCallbacks.clear();
+        dismissCallbacks.clear();
         respondAskUser = jest.fn();
         document.body.innerHTML = '';
         window.askUserAPI = {
@@ -47,13 +49,18 @@ describe('ask-user-prompt component', () => {
             offAskUserRequest: (callback: AskUserRequestCallback) => {
                 requestCallbacks.delete(callback);
             },
-            onAskUserDismiss: () => undefined,
-            offAskUserDismiss: () => undefined,
+            onAskUserDismiss: (callback) => {
+                dismissCallbacks.add(callback);
+            },
+            offAskUserDismiss: (callback) => {
+                dismissCallbacks.delete(callback);
+            },
             respondAskUser
         };
     });
 
     afterEach(() => {
+        jest.useRealTimers();
         document.body.innerHTML = '';
     });
 
@@ -121,5 +128,23 @@ describe('ask-user-prompt component', () => {
         expect(html).toContain('var(--panel-blue-bg)');
         expect(html).toContain('var(--panel-blue-border)');
         expect(html).toContain('var(--panel-blue-divider)');
+    });
+
+    test('本地回答及 dismiss 后快速追问仍可显示并正常关闭', () => {
+        jest.useFakeTimers();
+        const prompt = document.createElement('ask-user-prompt');
+        prompt.setAttribute('data-task-id', 'task-parent');
+        document.body.appendChild(prompt);
+        for (const callback of requestCallbacks) callback('ask-1', buildRequest());
+        prompt.querySelector<HTMLButtonElement>('[data-option-index="0"]')!.click();
+        prompt.querySelector<HTMLButtonElement>('#ask-confirm-btn')!.click();
+        for (const callback of dismissCallbacks) callback('ask-1');
+        for (const callback of requestCallbacks) callback('ask-2', buildRequest());
+        jest.advanceTimersByTime(200);
+        expect(prompt.querySelector('#ask-user-panel')).not.toBeNull();
+        expect((prompt as any)._requestId).toBe('ask-2');
+        for (const callback of dismissCallbacks) callback('ask-2');
+        jest.advanceTimersByTime(200);
+        expect(prompt.querySelector('#ask-user-panel')).toBeNull();
     });
 });
