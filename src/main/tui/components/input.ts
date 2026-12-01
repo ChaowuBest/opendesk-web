@@ -560,7 +560,7 @@ class FileAwareAutocompleteProvider implements AutocompleteProvider {
      */
     private getInlineSkillSuggestions(textBeforeCursor: string): { items: AutocompleteItem[]; prefix: string } | null {
         // 匹配行内的 / 或 /xxx 模式：前面必须有空格
-        const match = textBeforeCursor.match(/(?:\s)(\/[a-z0-9][-a-z0-9]*)$|(?:\s)(\/)$/);
+        const match = textBeforeCursor.match(/(?:\s)(\/[a-z0-9][-a-z0-9]*)$|(?:\s)(\/)$/i);
         if (!match) return null;
 
         const slashPrefix = match[1] || match[2]; // e.g. "/exp" or "/"
@@ -569,9 +569,11 @@ class FileAwareAutocompleteProvider implements AutocompleteProvider {
         const skills = _cachedUserInvocableSkills;
         if (skills.length === 0) return null;
 
+        const lowerNamePrefix = namePrefix.toLowerCase();
         const items: AutocompleteItem[] = [];
         for (const skill of skills) {
-            if (namePrefix === '' || skill.name.startsWith(namePrefix) || skill.name.includes(namePrefix)) {
+            const skillName = skill.name.toLowerCase();
+            if (namePrefix === '' || skillName.startsWith(lowerNamePrefix) || skillName.includes(lowerNamePrefix)) {
                 items.push({
                     value: skill.name,
                     label: skill.name,
@@ -615,12 +617,14 @@ class FileAwareAutocompleteProvider implements AutocompleteProvider {
             // 行首：由 CombinedAutocompleteProvider 补全 command，我们再追加 skill
             const result = await this.inner.getSuggestions(lines, cursorLine, cursorCol, autocompleteOptions);
             const namePrefix = trimmedBefore.slice(1);
+            const lowerNamePrefix = namePrefix.toLowerCase();
 
             // 过滤不与 command 重名的 user-invocable skill
             const skillItems: AutocompleteItem[] = [];
             for (const skill of _cachedUserInvocableSkills) {
                 if (this.commandNames.has(skill.name)) continue; // command 优先
-                if (skill.name.startsWith(namePrefix) || skill.name.includes(namePrefix)) {
+                const skillName = skill.name.toLowerCase();
+                if (skillName.startsWith(lowerNamePrefix) || skillName.includes(lowerNamePrefix)) {
                     skillItems.push({
                         value: skill.name,
                         label: skill.name,
@@ -942,14 +946,14 @@ export class AgentInputArea implements Component {
         if (trimmedBefore.startsWith('/') && !trimmedBefore.includes(' ')) return;
 
         // 检测行内 / 或 /xxx 模式（前面有空格）
-        if (/\s\/[a-z0-9]?[-a-z0-9]*$/.test(textBeforeCursor)) {
+        if (/\s\/[a-z0-9]?[-a-z0-9]*$/i.test(textBeforeCursor)) {
             // 若末尾 /token 已是某个技能的完整名称（刚通过补全插入），
             // 不再重新弹出菜单，避免后续 Enter 被 select.confirm 吞掉
             // （否则行内补全后无法像行首那样直接再回车提交）。
-            const tokenMatch = textBeforeCursor.match(/\s\/([a-z0-9][-a-z0-9]*)$/);
+            const tokenMatch = textBeforeCursor.match(/\s\/([a-z0-9][-a-z0-9]*)$/i);
             if (tokenMatch) {
                 const name = tokenMatch[1];
-                if (_cachedUserInvocableSkills.some((s) => s.name === name)) return;
+                if (_cachedUserInvocableSkills.some((s) => s.name.toLowerCase() === name.toLowerCase())) return;
             }
             if (_cachedUserInvocableSkills.length > 0) {
                 editor.tryTriggerAutocomplete();

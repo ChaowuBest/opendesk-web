@@ -26,7 +26,12 @@ import {
     refreshPluginSlashCommands
 } from './slash-command.ts';
 import { bindModelPicker } from './model-picker.js';
-import { bindDropdownSelects, closeDropdownSelect, renderDropdownSelect, updateDropdownSelect } from './dropdown-select.js';
+import {
+    bindDropdownSelects,
+    closeDropdownSelect,
+    renderDropdownSelect,
+    updateDropdownSelect
+} from './dropdown-select.js';
 import { renderDropdownPanel, renderDropdownSearch } from '../utils/dropdown-list.js';
 import { fixedLayerOrigin, visibleViewportRect } from '../utils/window-frame.js';
 import { notifySettingSaveFailed, notifySettingSideEffectFailures } from '../utils/setting-side-effect-notice.ts';
@@ -734,9 +739,12 @@ class AgentInput extends HTMLElement {
                       label: node.displayName || node.nodeId,
                       description: [
                           node.platform || this.t('renderer.agentInput.node.unknownPlatform'),
-                          (Array.isArray(node.shells) && node.shells.join(', ')) || this.t('renderer.agentInput.node.noShell'),
+                          (Array.isArray(node.shells) && node.shells.join(', ')) ||
+                              this.t('renderer.agentInput.node.noShell'),
                           node.workspace && `cwd: ${node.workspace}`
-                      ].filter(Boolean).join(' · '),
+                      ]
+                          .filter(Boolean)
+                          .join(' · '),
                       leading: '<i class="fas fa-network-wired"></i>'
                   }))
               ];
@@ -1449,7 +1457,6 @@ class AgentInput extends HTMLElement {
                       .join('')
                 : '';
 
-
         const currentModelButtonHTML = this._renderModelButtonContent();
         const inputPlaceholder = this.getInputPlaceholder();
         const inputPlaceholderHTML = this.buildPlaceholderHTML();
@@ -1796,7 +1803,8 @@ class AgentInput extends HTMLElement {
                         vision: this.visionMap[model.alias] === true,
                         // 已保存的档位即使不再受支持，也保留在当前模型的菜单里。
                         efforts: REASONING_EFFORT_OPTIONS.filter(
-                            ({ value }) => efforts.includes(value) || (model.alias === this.selectedModel && value === current)
+                            ({ value }) =>
+                                efforts.includes(value) || (model.alias === this.selectedModel && value === current)
                         ).map(({ value }) => value)
                     };
                 }),
@@ -1813,10 +1821,12 @@ class AgentInput extends HTMLElement {
                     this.updateInputState();
                 }
                 if (!this.taskId) await updateSettingForModelChange(model, effort);
-                this.dispatchEvent(new CustomEvent('model-changed', {
-                    detail: { model, reasoningEffort: effort },
-                    bubbles: true
-                }));
+                this.dispatchEvent(
+                    new CustomEvent('model-changed', {
+                        detail: { model, reasoningEffort: effort },
+                        bubbles: true
+                    })
+                );
             }
         });
     }
@@ -2146,7 +2156,7 @@ class AgentInput extends HTMLElement {
         const textBefore = value.substring(0, cursorPos);
 
         // 检测 / 技能补全：行首的 / 或者前面是空白的 /
-        const slashMatch = textBefore.match(/(?:^|\s)(\/[a-z0-9][a-z0-9._-]*?)$|(?:^|\s)(\/)$/);
+        const slashMatch = textBefore.match(/(?:^|\s)(\/[a-z0-9][a-z0-9._-]*?)$|(?:^|\s)(\/)$/i);
         if (slashMatch) {
             const prefix = slashMatch[1] || slashMatch[2];
             const nameFilter = prefix.slice(1).toLowerCase();
@@ -2520,7 +2530,7 @@ class AgentInput extends HTMLElement {
         if (this.autocompleteMode === 'slash') {
             if (item.isCommand) {
                 if (item.acceptsArgs) {
-                    const slashMatch = textBefore.match(/(?:^|\s)(\/[a-z0-9][a-z0-9._-]*?)$|(?:^|\s)(\/)$/);
+                    const slashMatch = textBefore.match(/(?:^|\s)(\/[a-z0-9][a-z0-9._-]*?)$|(?:^|\s)(\/)$/i);
                     if (slashMatch) {
                         const matchStr = slashMatch[1] || slashMatch[2];
                         const matchStart = cursorPos - matchStr.length;
@@ -2541,7 +2551,7 @@ class AgentInput extends HTMLElement {
                 return;
             }
             // Skill（slash 模式下）：替换 /prefix 为 /skillname + 空格
-            const slashMatch = textBefore.match(/(?:^|\s)(\/[a-z0-9][a-z0-9._-]*?)$|(?:^|\s)(\/)$/);
+            const slashMatch = textBefore.match(/(?:^|\s)(\/[a-z0-9][a-z0-9._-]*?)$|(?:^|\s)(\/)$/i);
             if (slashMatch) {
                 const matchStr = slashMatch[1] || slashMatch[2];
                 const matchStart = cursorPos - matchStr.length;
@@ -2639,10 +2649,12 @@ class AgentInput extends HTMLElement {
             updateDropdownSelect(node, node.value, undefined, true);
             try {
                 await this.setExecutionNode(node.value);
-                this.dispatchEvent(new CustomEvent('execution-node-changed', {
-                    detail: { nodeId: this.selectedExecutionNodeId || null },
-                    bubbles: true
-                }));
+                this.dispatchEvent(
+                    new CustomEvent('execution-node-changed', {
+                        detail: { nodeId: this.selectedExecutionNodeId || null },
+                        bubbles: true
+                    })
+                );
             } catch (err) {
                 console.warn('Failed to set execution node:', err);
             } finally {
