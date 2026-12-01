@@ -177,3 +177,39 @@ test('行内文字 + / 选技能后：再回车同样可正常提交', async () 
     assert.equal(submit[0], '介绍该技能 /manage-mailbox', '行内提交的文本应为 介绍该技能 /manage-mailbox');
     setRuntimeLocale(null);
 });
+
+async function runUppercaseCase(label: string, typeText: (input: any) => void) {
+    setRuntimeLocale('zh-CN');
+    await setupSkill();
+    const inputArea = createInputArea();
+    inputArea.setCommandRegistry(new SlashCommandRegistry());
+    const submit: string[] = [];
+    inputArea.onSubmit((text: string) => submit.push(text));
+    await waitForSkillCache();
+    typeText(inputArea.input as any);
+    await selectManageMailboxAndPressEnterTwice(inputArea, submit);
+    assert.ok(submit[0]?.endsWith('/manage-mailbox'), `${label}大写前缀应补全技能`);
+    setRuntimeLocale(null);
+}
+
+test('大写前缀 /M 可选技能并正常提交（行首与行内）', async () => {
+    await runUppercaseCase('行首', (input) => {
+        input.handleInput('/');
+        input.handleInput('M');
+    });
+    await runUppercaseCase('行内', (input) => {
+        for (const c of '介绍该技能 /M') input.handleInput(c);
+    });
+});
+
+test('输入完整大写技能名后菜单不应重开（判重忽略大小写）', async () => {
+    await setupSkill();
+    const inputArea = createInputArea();
+    inputArea.setCommandRegistry(new SlashCommandRegistry());
+    await waitForSkillCache();
+
+    inputArea.input.setText('介绍 /MANAGE-MAILBOX');
+    inputArea.input.onChange?.('介绍 /MANAGE-MAILBOX');
+    await sleep(250);
+    assert.equal((inputArea.input as any).autocompleteState, null, '末尾已是完整技能名时不应重开菜单');
+});
