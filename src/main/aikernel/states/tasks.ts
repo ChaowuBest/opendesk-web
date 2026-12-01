@@ -2397,9 +2397,33 @@ export class TaskState {
         }
         removeTaskFilesById(this.task_id);
     }
+    private isTaskStopped(): boolean {
+        return this.task_status === 'stopped';
+    }
+
     /**
-     * Stop the task execution
+     * 通知当前仍在执行的工具停止（不等待返回）。stop() 是同步 API，底层工具
+     * （shell / 浏览器 / 网络请求等）的终止是异步的，因此这里 fire-and-forget；
+     * 工具结果晚到时由 processToolCall 保留“任务已停止”标记。
      */
+    private requestRunningToolStops(): void {
+        for (const message of this.chat_context.messages) {
+            if (!(message instanceof AssistantMessage)) continue;
+            for (const part of message.content) {
+                if (part.type !== 'tool_call') continue;
+                for (const toolCall of part.toolcalls) {
+                    if (toolCall.tool && toolCall.status === 'running' && typeof toolCall.tool.stop === 'function') {
+                        void Promise.resolve()
+                            .then(() => toolCall.tool?.stop())
+                            .catch((error) => {
+                                logger.warn(`Failed to stop tool ${toolCall.tool_name}: ${error}`);
+                            });
+                    }
+                }
+            }
+        }
+    }
+
     stop(reason: 'user' | 'system' = 'user') {
         // 确保任务已完全加载，否则 markInterruptedToolCalls 会访问空的 chat_context。
         // stop() 可能从 clearAllTasks() 直接遍历 this.tasks 调用（绕过 getTask()），
@@ -2417,6 +2441,9 @@ export class TaskState {
             this.getActivePermissionPrompt()?.cancelTaskPrompts?.([this.task_id]);
             // 取消 askUser / exitPlanMode 等阻塞式交互提示，避免任务停止后 GUI 中残留无响应的提示窗口
             this.cancelInteractionPrompts();
+            // 通知仍在执行的工具终止底层进程；不能等它们返回后再改状态，
+            // 否则 processToolCall 的晚到结果会覆盖下面的“任务已停止”标记。
+            this.requestRunningToolStops();
             // turn 结束，清空交互绑定，避免模式切换时读到上一个 turn 的残留值
             this._turnInteractionBinding = null;
             this.markInterruptedToolCalls('任务已停止');
@@ -3551,15 +3578,26 @@ export class TaskState {
                 toolOperation.setAttribute('tool.status', r.status);
                 return r;
             });
-            tool_call.status = result.status;
-            tool_call.result = result.result;
-            tool_call.result_object = result.result_object;
+            // stop() 可能已在工具执行期间把该调用标记为 interrupted；
+            // 晚到的真实结果不能覆盖“任务已停止”，否则用户会看到工具“成功”，
+            // 但中断标记和副作用语义已经不一致。
+            const interrupted =
+                (tool_call.result_object as { interrupted?: boolean } | undefined)?.interrupted === true;
+            if (!interrupted && !this.isTaskStopped()) {
+                tool_call.status = result.status;
+                tool_call.result = result.result;
+                tool_call.result_object = result.result_object;
+            }
             // 终态渲染走全量 rendered，live 增量字段不再有意义，避免持久化残留。
             tool_call.clearOutputDelta();
         } catch (err) {
-            logger.error(err);
-            tool_call.status = 'error';
-            tool_call.result = `工具运行错误: ${err}`;
+            const interrupted =
+                (tool_call.result_object as { interrupted?: boolean } | undefined)?.interrupted === true;
+            if (!interrupted) {
+                logger.error(err);
+                tool_call.status = 'error';
+                tool_call.result = `工具运行错误: ${err}`;
+            }
         } finally {
             if (profilerToken !== undefined) {
                 this.profiler?.endTool(profilerToken, { status: tool_call.status });
