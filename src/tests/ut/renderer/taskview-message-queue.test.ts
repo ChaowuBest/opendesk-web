@@ -4891,10 +4891,14 @@ describe('task-view message queue', () => {
         );
     });
 
-    test('scrolls to the user message referenced by a goal timeline anchor', () => {
+    test.each([
+        { options: undefined, behavior: 'smooth' },
+        { options: { behavior: 'instant' }, behavior: 'instant' }
+    ])('locates a Goal user message with $behavior scrolling', async ({ options, behavior }) => {
         jest.useFakeTimers();
         const taskView = document.createElement('task-view') as HTMLElement & {
-            _scrollToGoalMessage: (messageId: string) => boolean;
+            scrollToMessage: (messageId: string, options?: { behavior: string }) => Promise<boolean>;
+            _chatNavigation: { deferRailCentering: () => void };
             setAutoScrollingToBottom: jest.Mock;
         };
         taskView.innerHTML = `
@@ -4907,14 +4911,17 @@ describe('task-view message queue', () => {
         const target = taskView.querySelector('#user-msg-goal-message-1') as HTMLElement & {
             scrollIntoView: jest.Mock;
         };
-        target.scrollIntoView = jest.fn();
+        const calls: string[] = [];
+        taskView._chatNavigation = { deferRailCentering: () => calls.push('defer') };
+        target.scrollIntoView = jest.fn(() => calls.push('scroll'));
         taskView.setAutoScrollingToBottom = jest.fn();
 
         try {
-            expect(taskView._scrollToGoalMessage('goal-message-1')).toBe(true);
+            expect(await taskView.scrollToMessage('goal-message-1', options)).toBe(true);
 
+            expect(calls).toEqual(behavior === 'smooth' ? ['defer', 'scroll'] : ['scroll']);
             expect(taskView.setAutoScrollingToBottom).toHaveBeenCalledWith(false);
-            expect(target.scrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' });
+            expect(target.scrollIntoView).toHaveBeenCalledWith({ behavior, block: 'center' });
             expect((target.querySelector('.od-user-msg') as HTMLElement).style.outline).toContain('124, 77, 255');
             jest.runOnlyPendingTimers();
         } finally {

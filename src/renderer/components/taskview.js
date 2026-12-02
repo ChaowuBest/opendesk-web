@@ -4237,8 +4237,10 @@ class TaskView extends HTMLElement {
 
         this.setAutoScrollingToBottom(false);
         if (typeof target.scrollIntoView === 'function') {
+            const behavior = options.behavior || 'smooth';
+            if (behavior === 'smooth') this._chatNavigation?.deferRailCentering();
             target.scrollIntoView({
-                behavior: options.behavior || 'smooth',
+                behavior,
                 block: options.block || 'center'
             });
         }
