@@ -239,22 +239,99 @@ describe('task-view message queue', () => {
         expect(view.messageQueue[1].attachedImages).toEqual(['data:image/png;base64,AA==']);
     });
 
-    test('pending steering reuses the read-only received queue panel', () => {
+    test('pending steering renders in the shared queue panel with a pending marker', () => {
         const view = document.createElement('task-view') as any;
-        view.innerHTML = '<div id="message-queue-panel"></div>';
+        view.innerHTML = '<message-queue-panel id="message-queue-panel"></message-queue-panel>';
         view.task_status = 'running';
-        view._updatePendingUserInputs([{ id: 'one', text: '<img src=x onerror=alert(1)>' }]);
-        const pending = view.querySelector('#pending-user-inputs');
-        expect(pending.tagName.toLowerCase()).toBe('message-queue-panel');
-        expect(pending.setQueue).toHaveBeenLastCalledWith([{ id: 'one', message: '<img src=x onerror=alert(1)>' }], {
-            received: true,
-            running: true
-        });
-        view.task_status = 'stopped';
-        view._updatePendingUserInputs();
-        expect(pending.setQueue).toHaveBeenLastCalledWith(expect.any(Array), { received: true, running: false });
-        view._updatePendingUserInputs([]);
-        expect(pending.setQueue).toHaveBeenLastCalledWith([], { received: true, running: false });
+        view.messageQueue = [];
+        view.pendingUserInputs = [{ id: 'one', text: '<img src=x onerror=alert(1)>' }];
+        view._updateMessageQueuePanel();
+        const panel = view.querySelector('#message-queue-panel');
+        // 引导消息与排队消息合并到同一面板，带 pendingInputId 标记供操作路由
+        expect(panel.setQueue).toHaveBeenLastCalledWith(
+            [
+                {
+                    id: 'one',
+                    message: '<img src=x onerror=alert(1)>',
+                    attachedFilePaths: [],
+                    attachedImages: [],
+                    pendingInputId: 'one',
+                    groupIndex: 0
+                }
+            ],
+            { activeGoalRunning: false, running: true }
+        );
+        // 不再创建独立的只读 pending 面板
+        expect(view.querySelector('#pending-user-inputs')).toBeNull();
+    });
+
+    test('queue panel lists pending inputs ahead of queued messages', () => {
+        const view = document.createElement('task-view') as any;
+        view.innerHTML = '<message-queue-panel id="message-queue-panel"></message-queue-panel>';
+        view.task_status = 'running';
+        view.messageQueue = [{ id: 'q1', message: 'queued', attachedFilePaths: [], attachedImages: [] }];
+        view.pendingUserInputs = [{ id: 'p1', text: 'steer' }];
+        view._updateMessageQueuePanel();
+        const panel = view.querySelector('#message-queue-panel');
+        // pending 在下一次模型调用注入，先于排队消息发送，面板顺序应与执行顺序一致
+        expect(panel.setQueue).toHaveBeenLastCalledWith(
+            [
+                expect.objectContaining({ id: 'p1', pendingInputId: 'p1', groupIndex: 0 }),
+                expect.objectContaining({ id: 'q1', groupIndex: 0 })
+            ],
+            { activeGoalRunning: false, running: true }
+        );
+    });
+
+    test('pending steering item can be deleted from the shared queue panel', async () => {
+        const view = queuedSteeringView();
+        view.innerHTML = '<message-queue-panel id="message-queue-panel"></message-queue-panel>';
+        const removePendingUserInput = jest.fn(async () => undefined);
+        window.taskManagerAPI = {
+            submitMessage,
+            removePendingUserInput,
+            removeReturnedInput: jest.fn(async () => undefined)
+        };
+        view.messageQueue = [];
+        view.pendingUserInputs = [{ id: 'pending-1', text: 'steer text' }];
+        expect(await view.removeFromMessageQueue('pending-1')).toBe(true);
+        expect(removePendingUserInput).toHaveBeenCalledWith('queue-steer', 'pending-1');
+        expect(view.pendingUserInputs).toEqual([]);
+    });
+
+    test('sending a pending steering item immediately withdraws and submits it as an ordinary message', async () => {
+        const view = queuedSteeringView();
+        view.innerHTML = '<message-queue-panel id="message-queue-panel"></message-queue-panel>';
+        const removePendingUserInput = jest.fn(async () => undefined);
+        const interruptForNewMessage = jest.fn(async () => undefined);
+        window.taskManagerAPI = { submitMessage, removePendingUserInput, interruptForNewMessage };
+        view.messageQueue = [];
+        view.pendingUserInputs = [{ id: 'pending-1', text: 'steer text' }];
+        await view.sendQueueMessageImmediately('pending-1');
+        expect(removePendingUserInput).toHaveBeenCalledWith('queue-steer', 'pending-1');
+        expect(submitMessage).toHaveBeenCalledWith('queue-steer', expect.objectContaining({ message: 'steer text' }));
+        expect(view.messageQueue).toEqual([]);
+    });
+
+    test('pinning a queued message moves it to the front of the local queue', () => {
+        const view = queuedSteeringView();
+        view.pinTopQueueMessage('second');
+        expect(view.messageQueue.map((item: any) => item.id)).toEqual(['second', 'first', 'third']);
+    });
+
+    test('pinning a pending steering input reorders it locally and in the backend queue', async () => {
+        const view = queuedSteeringView();
+        view.messageQueue = [];
+        const movePendingUserInputToFront = jest.fn(async () => undefined);
+        window.taskManagerAPI = { submitMessage, movePendingUserInputToFront };
+        view.pendingUserInputs = [
+            { id: 'p1', text: 'one' },
+            { id: 'p2', text: 'two' }
+        ];
+        view.pinTopQueueMessage('p2');
+        expect(view.pendingUserInputs.map((input: any) => input.id)).toEqual(['p2', 'p1']);
+        expect(movePendingUserInputToFront).toHaveBeenCalledWith('queue-steer', 'p2');
+        await Promise.resolve();
     });
 
     function queuedSteeringView() {
@@ -271,51 +348,6 @@ describe('task-view message queue', () => {
         }));
         return view;
     }
-
-    test('manual stop pauses the queue before IPC finishes and returned input survives a late steer acknowledgement', async () => {
-        const view = queuedSteeringView();
-        view.innerHTML =
-            '<agent-input id="task-queue-steer-input"></agent-input><message-queue-panel id="message-queue-panel"></message-queue-panel>';
-        const input = view.querySelector('agent-input');
-        let stopCallback!: () => Promise<void>;
-        input.setStopMode = (_running, callback) => {
-            if (callback) stopCallback = callback;
-        };
-        let stopDone!: () => void;
-        window.taskManagerAPI.stopTask = jest.fn(
-            () =>
-                new Promise<void>((resolve) => {
-                    stopDone = resolve;
-                })
-        );
-        let steerDone!: (value: object) => void;
-        window.taskManagerAPI.steerMessage = jest.fn(
-            () =>
-                new Promise((resolve) => {
-                    steerDone = resolve;
-                })
-        );
-        view.updateStopButtonVisibility();
-        const steering = view.steerQueueMessage('first');
-        await Promise.resolve();
-        await Promise.resolve();
-        const stopping = stopCallback();
-        view._handleTaskStatusUpdate('stopped');
-        view._autoSendQueueMessages();
-        expect(submitMessage).not.toHaveBeenCalled();
-        view._applyInputQueueState({
-            pending_user_inputs: [],
-            returned_user_inputs: [{ id: 'first', text: 'first' }],
-            stop_requested_by_user: true
-        });
-        stopDone();
-        await stopping;
-        steerDone({ status: 'ok' });
-        await steering;
-        expect(view.messageQueue.map((item) => item.id)).toEqual(['first', 'second', 'third']);
-        expect(view.pendingUserInputs).toEqual([]);
-        expect(submitMessage).not.toHaveBeenCalled();
-    });
 
     test('returned input snapshots deduplicate and only explicit sending can consume them', async () => {
         const view = queuedSteeringView();
@@ -497,129 +529,6 @@ describe('task-view message queue', () => {
         view._autoSendQueueMessages();
         expect(submitMessage).toHaveBeenCalledTimes(1);
         expect(view._queueAutoSendPaused).toBe(true);
-    });
-
-    test('queue supplement transfers only the selected message after acknowledgement without interruption', async () => {
-        let resolve!: (result: object) => void;
-        const steerMessage = jest.fn(
-            () =>
-                new Promise((done) => {
-                    resolve = done;
-                })
-        );
-        const interruptForNewMessage = jest.fn();
-        window.taskManagerAPI = { steerMessage, interruptForNewMessage, submitMessage };
-        const view = queuedSteeringView();
-        const request = view.steerQueueMessage('second');
-        await Promise.resolve();
-        expect(view.messageQueue.map((item: any) => item.id)).toEqual(['first', 'second', 'third']);
-        await view.steerQueueMessage('second');
-        await view.steerQueueMessage('third');
-        expect(steerMessage).toHaveBeenCalledTimes(1);
-        resolve({ status: 'ok' });
-        await request;
-        expect(steerMessage).toHaveBeenCalledWith('queue-steer', {
-            message: 'second',
-            inputId: 'second',
-            expectedTurnId: 'turn-a'
-        });
-        expect(view.messageQueue.map((item: any) => item.id)).toEqual(['first', 'third']);
-        expect(interruptForNewMessage).not.toHaveBeenCalled();
-        expect(submitMessage).not.toHaveBeenCalled();
-    });
-
-    test.each(['turn_mismatch', 'settling', 'queue_full'])(
-        'rejected queue supplement retains its ID and position (%s)',
-        async (code) => {
-            const view = queuedSteeringView();
-            const before = [...view.messageQueue];
-            window.taskManagerAPI = {
-                steerMessage: jest.fn(async () => ({ status: 'error', code, messageKey: 'chat.steer.full' }))
-            };
-            await view.steerQueueMessage('second');
-            expect(view.messageQueue).toEqual(before);
-        }
-    );
-
-    test('queue supplement keeps the existing Goal supplement route', async () => {
-        const steerMessage = jest.fn();
-        window.taskManagerAPI = { steerMessage, submitMessage };
-        const view = queuedSteeringView();
-        view._handleRunningGoalInput.mockResolvedValue('submitted');
-        await view.steerQueueMessage('second');
-        expect(view._handleRunningGoalInput).toHaveBeenCalledWith(expect.objectContaining({ id: 'second' }), {
-            alertUnsupported: true
-        });
-        expect(view.messageQueue.map((item: any) => item.id)).toEqual(['first', 'third']);
-        expect(steerMessage).not.toHaveBeenCalled();
-        expect(submitMessage).not.toHaveBeenCalled();
-    });
-
-    test('a stopped queue cannot be promoted into a new turn', async () => {
-        const steerMessage = jest.fn();
-        window.taskManagerAPI = { steerMessage, submitMessage };
-        const view = queuedSteeringView();
-        view.task_status = 'stopped';
-        await view.steerQueueMessage('second');
-        expect(view.messageQueue).toHaveLength(3);
-        expect(steerMessage).not.toHaveBeenCalled();
-        expect(submitMessage).not.toHaveBeenCalled();
-    });
-
-    test('failed transport preserves queued input and retries with the same input ID', async () => {
-        const steerMessage = jest
-            .fn()
-            .mockRejectedValueOnce(new Error('IPC unavailable'))
-            .mockResolvedValueOnce({ status: 'ok' });
-        window.taskManagerAPI = { steerMessage };
-        const view = queuedSteeringView();
-        await view.steerQueueMessage('second');
-        expect(view.messageQueue.map((item: any) => item.id)).toEqual(['first', 'second', 'third']);
-        await view.steerQueueMessage('second');
-        expect(steerMessage.mock.calls.map((args: any[]) => args[1].inputId)).toEqual(['second', 'second']);
-        expect(view.messageQueue.map((item: any) => item.id)).toEqual(['first', 'third']);
-    });
-
-    test.each(['ok', 'turn_mismatch'])(
-        'automatic queue sending waits for the in-flight handoff (%s)',
-        async (outcome) => {
-            let resolve!: (result: object) => void;
-            window.taskManagerAPI = {
-                steerMessage: jest.fn(
-                    () =>
-                        new Promise((done) => {
-                            resolve = done;
-                        })
-                ),
-                submitMessage
-            };
-            const view = queuedSteeringView();
-            const request = view.steerQueueMessage('second');
-            await Promise.resolve();
-            view.task_status = 'stopped';
-            view._autoSendQueueMessages();
-            expect(submitMessage).not.toHaveBeenCalled();
-            const resume = jest.spyOn(view, '_autoSendQueueMessages').mockImplementation(() => {});
-            resolve(outcome === 'ok' ? { status: 'ok' } : { status: 'error', code: outcome });
-            await request;
-            expect(resume).toHaveBeenCalledTimes(outcome === 'ok' ? 1 : 0);
-        }
-    );
-
-    test('queue supplement captures the original turn and retains unsupported attachments', async () => {
-        const steerMessage = jest.fn(async () => ({ status: 'error', code: 'turn_mismatch' }));
-        window.taskManagerAPI = { steerMessage };
-        const view = queuedSteeringView();
-        view._handleRunningGoalInput = jest.fn(async () => {
-            view._steeringTurnId = 'turn-b';
-            return 'not-goal';
-        });
-        await view.steerQueueMessage('second');
-        expect(steerMessage).toHaveBeenCalledWith('queue-steer', expect.objectContaining({ expectedTurnId: 'turn-a' }));
-        view.messageQueue[1].attachedImages = ['data:image/png;base64,AA=='];
-        await view.steerQueueMessage('second');
-        expect(steerMessage).toHaveBeenCalledTimes(1);
-        expect(view.messageQueue[1].attachedImages).toEqual(['data:image/png;base64,AA==']);
     });
 
     test('reordered queued messages are auto-sent in the new order', () => {

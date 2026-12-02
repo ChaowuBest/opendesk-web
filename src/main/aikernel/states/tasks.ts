@@ -2238,6 +2238,25 @@ export class TaskState {
         this.publishInputQueue();
     }
 
+    /** 撤回一条已接受、尚未注入模型请求的引导输入（排队面板删除/编辑/立即发送待引导消息）。 */
+    removePendingUserInput(inputId: string): boolean {
+        this.ensureLoaded();
+        const existed = this.inputQueue.has(inputId);
+        if (!existed) return existed;
+        this.inputQueue.remove(inputId);
+        this.persistLater();
+        this.publishInputQueue();
+        return existed;
+    }
+
+    /** 将一条待引导输入移到主进程 pending 队首，使其成为下一个注入模型请求的消息。 */
+    movePendingUserInputToFront(inputId: string): void {
+        this.ensureLoaded();
+        this.inputQueue.moveToFront(inputId);
+        this.persistLater();
+        this.publishInputQueue();
+    }
+
     private publishInputQueue(): void {
         this.publishTaskUpdate(
             {
@@ -2265,8 +2284,11 @@ export class TaskState {
         const skillInputs: string[] = [];
         for (const input of inputs) {
             if (!isCurrent()) break;
+            if (!this.inputQueue.has(input.id)) continue;
             const text = await this.replaceSlashSkillsInText(input.text);
             if (!isCurrent()) break;
+            // await 期间该输入可能已从面板撤回（removePendingUserInput），注入前需复核
+            if (!this.inputQueue.has(input.id)) continue;
             const message = new UserMessage(text);
             message.message_id = input.id;
             if (text !== input.text) message.rawText = input.text;

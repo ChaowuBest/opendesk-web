@@ -5343,13 +5343,6 @@ html[data-theme='dark'] .message-queue-list::-webkit-scrollbar-thumb:hover {
     align-items: center;
     gap: 4px;
     flex-shrink: 0;
-    opacity: 0;
-    transition: opacity 0.15s ease;
-}
-
-.message-queue-item:hover .message-queue-item-actions,
-.message-queue-item:focus-within .message-queue-item-actions {
-    opacity: 1;
 }
 
 .message-queue-action-btn {
@@ -5360,6 +5353,8 @@ html[data-theme='dark'] .message-queue-list::-webkit-scrollbar-thumb:hover {
     justify-content: center;
     border-radius: 9999px;
     border: none;
+    /* 置顶按钮与文本同处内容行，禁止被长文本压缩 */
+    flex-shrink: 0;
     background: rgba(0, 0, 0, 0.04);
     color: #6b7280;
     cursor: pointer;
@@ -5433,28 +5428,14 @@ html[data-theme='dark'] .message-queue-list::-webkit-scrollbar-thumb:hover {
     }
 }
 
-/* 消息队列按钮文字展开动画（与侧边栏 elastic-label 一致） */
+/* 消息队列按钮文字：始终显示，不再依赖悬停展开 */
 .message-queue-action-btn .action-label {
     display: inline-block;
-    max-width: 0;
-    opacity: 0;
-    overflow: hidden;
     white-space: nowrap;
     font-size: var(--fs-sm);
     font-weight: 500;
     line-height: 1;
     vertical-align: middle;
-    margin-left: 0;
-    transition:
-        max-width 400ms cubic-bezier(0.23, 1, 0.32, 1),
-        opacity 400ms cubic-bezier(0.23, 1, 0.32, 1),
-        margin-left 400ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-
-.message-queue-action-btn:hover .action-label,
-.message-queue-action-btn-labeled .action-label {
-    max-width: 160px;
-    opacity: 1;
     margin-left: 4px;
 }
 

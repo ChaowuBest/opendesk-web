@@ -476,6 +476,14 @@ function exposeTaskManagerAPI() {
             const result = await ipcRenderer.invoke('taskManager:removeReturnedInput', taskId, inputId);
             if (result.status !== 'ok') throw new Error(result.message);
         },
+        removePendingUserInput: async (taskId, inputId) => {
+            const result = await ipcRenderer.invoke('taskManager:removePendingUserInput', taskId, inputId);
+            if (result.status !== 'ok') throw new Error(result.message);
+        },
+        movePendingUserInputToFront: async (taskId, inputId) => {
+            const result = await ipcRenderer.invoke('taskManager:movePendingUserInputToFront', taskId, inputId);
+            if (result.status !== 'ok') throw new Error(result.message);
+        },
         submitMessage: async (taskId, message) => {
             const result = await ipcRenderer.invoke('taskManager:submitMessage', taskId, message);
             if (result.status !== 'ok') {

@@ -376,6 +376,52 @@ test('each accepted input is consumed once, including input arriving while anoth
     expect(task.inputQueue.snapshot()).toEqual([]);
 });
 
+test('input withdrawn from the queue panel during materialization is not appended', async () => {
+    const task = createTask();
+    task.inputQueue.accepting = true;
+    const id = task.getSteeringTurnId()!;
+    task.steerUserMessage('withdrawn', { expectedTurnId: id, inputId: 'withdrawn' });
+    jest.spyOn(task as any, 'replaceSlashSkillsInText').mockImplementation(async (text: unknown) => {
+        if (text === 'withdrawn') {
+            // 模拟 GUI 在 skill 替换 await 期间撤回（removePendingUserInput IPC）
+            task.inputQueue.remove('withdrawn');
+        }
+        return text;
+    });
+    jest.spyOn(task, 'processCompletion').mockResolvedValue(false);
+    jest.spyOn(task, 'processToolCalls').mockResolvedValue(false);
+    await task.processTaskTurn();
+    expect(visibleUserTexts(task)).toEqual(['original task']);
+    expect(task.inputQueue.snapshot()).toEqual([]);
+});
+
+test('withdraw reports success only for inputs still pending', () => {
+    const task = createTask();
+    task.inputQueue.accepting = true;
+    const id = task.getSteeringTurnId()!;
+    expect(task.removePendingUserInput('absent')).toBe(false);
+    task.steerUserMessage('pending text', { expectedTurnId: id, inputId: 'p1' });
+    expect(task.removePendingUserInput('p1')).toBe(true);
+    expect(task.removePendingUserInput('p1')).toBe(false);
+});
+
+test('moving a pending input to the front changes the materialization order and ignores unknown ids', async () => {
+    const task = createTask();
+    task.inputQueue.accepting = true;
+    const id = task.getSteeringTurnId()!;
+    task.steerUserMessage('first message', { expectedTurnId: id, inputId: 'p1' });
+    task.steerUserMessage('second message', { expectedTurnId: id, inputId: 'p2' });
+    // 未知 id 的置顶是静默 no-op，不改变队列
+    task.movePendingUserInputToFront('absent');
+    expect(task.inputQueue.snapshot().map((input) => input.id)).toEqual(['p1', 'p2']);
+    task.movePendingUserInputToFront('p2');
+    expect(task.inputQueue.snapshot().map((input) => input.id)).toEqual(['p2', 'p1']);
+    jest.spyOn(task, 'processCompletion').mockResolvedValue(false);
+    jest.spyOn(task, 'processToolCalls').mockResolvedValue(false);
+    await task.processTaskTurn();
+    expect(visibleUserTexts(task)).toEqual(['original task', 'second message', 'first message']);
+});
+
 // 参考对照: terminal_compaction_error_does_not_retry_pending_input (steer case).
 test('terminal context preparation failure retains steering and never restarts the task', async () => {
     const task = createTask();
