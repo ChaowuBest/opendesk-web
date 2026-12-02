@@ -1,6 +1,7 @@
 import { jest } from '@jest/globals';
 import { OpenAIAdapter } from '../../../main/aikernel/adapters/openai';
-import { ChatContext, UserMessage } from '../../../main/aikernel/messages';
+import { buildRequestChatContext } from '../../../main/aikernel/adapters/context.js';
+import { AssistantMessage, ChatContext, UserMessage } from '../../../main/aikernel/messages.js';
 import { ModelInstance } from '../../../main/utils/setting';
 
 function createChatContext(): ChatContext {
@@ -36,6 +37,86 @@ function createAdapterWithModelInstance(response: unknown, modelInstance: ModelI
 const plainCompletionResponse = {
     choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }]
 };
+
+describe('OpenAIAdapter Gemini tool-call signatures', () => {
+    test('replays the original signature after merging stream fragments and restoring chat history', async () => {
+        const model = new ModelInstance(
+            'models/gemini-3.5-flash-lite',
+            'https://generativelanguage.googleapis.com/v1beta/openai/',
+            'test-key',
+            true
+        );
+        const signature = { google: { thought_signature: 'opaque-test-signature' } };
+        const initialStream = (async function* () {
+            yield {
+                choices: [
+                    {
+                        delta: {
+                            tool_calls: [
+                                { index: 0, id: 'call_1', function: { name: 'lookup', arguments: '{}' } },
+                                { index: 1, id: 'call_2', function: { name: 'lookup', arguments: '{}' } }
+                            ]
+                        }
+                    }
+                ]
+            };
+            yield {
+                choices: [
+                    {
+                        delta: { tool_calls: [{ index: 0, extra_content: signature }] },
+                        finish_reason: 'tool_calls'
+                    }
+                ]
+            };
+        })();
+        const adapter = createAdapterWithModelInstance(initialStream, model);
+        const context = createChatContext();
+        const assistant = new AssistantMessage();
+        for await (const chunk of adapter.streamComplete(context, false)) {
+            expect(chunk.finish_reason).not.toBe('error');
+            assistant.mergeChunk(chunk.content);
+        }
+        const tools = assistant.content.find((part) => part.type === 'tool_call');
+        expect(tools?.toolcalls).toHaveLength(2);
+        for (const call of tools?.toolcalls ?? []) {
+            call.status = 'success';
+            call.result = 'blue';
+        }
+        context.appendMessage(assistant);
+
+        const restored = buildRequestChatContext(context);
+        const followupStream = (async function* () {
+            yield { choices: [{ delta: { content: 'blue' }, finish_reason: 'stop' }] };
+        })();
+        const followup = createAdapterWithModelInstance(followupStream, model);
+        for await (const chunk of followup.streamComplete(restored, false)) {
+            expect(chunk.finish_reason).toBe('stop');
+        }
+
+        const [request] = (followup as any).client.chat.completions.create.mock.calls[0];
+        expect(request.messages.map((message: { role: string }) => message.role)).toEqual([
+            'user',
+            'assistant',
+            'tool',
+            'tool'
+        ]);
+        expect(request.messages[1].tool_calls).toEqual([
+            {
+                id: 'call_1',
+                type: 'function',
+                function: { name: 'lookup', arguments: '{}' },
+                extra_content: signature
+            },
+            { id: 'call_2', type: 'function', function: { name: 'lookup', arguments: '{}' } }
+        ]);
+
+        const otherModel = new ModelInstance(model.model_name, 'https://gateway.example/v1', 'test-key', true);
+        const gateway = createAdapterWithModelInstance(plainCompletionResponse, otherModel);
+        await gateway.complete(restored, false);
+        const [gatewayRequest] = (gateway as any).client.chat.completions.create.mock.calls[0];
+        expect(gatewayRequest.messages[1].tool_calls[0]).not.toHaveProperty('extra_content');
+    });
+});
 
 describe('OpenAIAdapter.completeText', () => {
     test('兼容非流式请求返回 SSE data 帧的网关响应', async () => {

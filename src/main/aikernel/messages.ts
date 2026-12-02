@@ -361,6 +361,8 @@ export class ToolCall implements BaseChatToolCall {
     id: string;
     tool_name: string;
     args_string: string;
+    /** Gemini's opaque signature for replaying this specific function call. */
+    google_thought_signature?: string;
     args_object: any = {};
     status: 'pending' | 'running' | 'success' | 'error' = 'pending';
     result?: string;
@@ -878,6 +880,7 @@ export class ToolCallMessagePart implements BaseToolCallMessagePart {
             // Handle the case where args_string might be the string "null" instead of proper JSON.
             const args_to_append = toolcall.args_string === 'null' ? '' : (toolcall.args_string ?? '');
             target.args_string = (target.args_string ?? '') + args_to_append;
+            target.google_thought_signature ??= toolcall.google_thought_signature;
             // Fill an id that was missing from an earlier chunk. Different valid ids always
             // represent different calls, even when a provider reuses the same index.
             if (hasValidId) {
@@ -2280,7 +2283,8 @@ export class AssistantMessage implements BaseAssistantMessage {
         parts: ReadonlyArray<AssistantMessagePart>,
         toolResultOverrides?: Map<string, string>,
         supportsVision: boolean = true,
-        hydratedToolImages?: ReadonlyMap<string, ToolResultImage[]>
+        hydratedToolImages?: ReadonlyMap<string, ToolResultImage[]>,
+        includeGoogleThoughtSignatures = false
     ): object[] {
         const messages: object[] = [];
 
@@ -2347,6 +2351,7 @@ export class AssistantMessage implements BaseAssistantMessage {
 
                     const toolCallObjects = validToolcalls.map((tc) => {
                         const shouldCompressArgs = tc.shouldUseLegacyCompressedArgsPlaceholder();
+                        const signature = tc.google_thought_signature;
                         return {
                             id: tc.id,
                             type: 'function',
@@ -2355,7 +2360,10 @@ export class AssistantMessage implements BaseAssistantMessage {
                                 arguments: shouldCompressArgs
                                     ? tc.getLegacyCompressedArgsText()
                                     : tc.args_string || '{}'
-                            }
+                            },
+                            ...(includeGoogleThoughtSignatures && typeof signature === 'string' && signature.length > 0
+                                ? { extra_content: { google: { thought_signature: signature } } }
+                                : {})
                         };
                     });
 
@@ -2411,16 +2419,24 @@ export class AssistantMessage implements BaseAssistantMessage {
     toOpenAIMessages(
         toolResultOverrides?: Map<string, string>,
         supportsVision: boolean = true,
-        hydratedToolImages?: ReadonlyMap<string, ToolResultImage[]>
+        hydratedToolImages?: ReadonlyMap<string, ToolResultImage[]>,
+        includeGoogleThoughtSignatures = false
     ): object[] {
-        return this.buildOpenAIMessagesFromParts(this.content, toolResultOverrides, supportsVision, hydratedToolImages);
+        return this.buildOpenAIMessagesFromParts(
+            this.content,
+            toolResultOverrides,
+            supportsVision,
+            hydratedToolImages,
+            includeGoogleThoughtSignatures
+        );
     }
 
     toOpenAIMessagesFromPartIndex(
         startPartIndex: number,
         toolResultOverrides?: Map<string, string>,
         supportsVision: boolean = true,
-        hydratedToolImages?: ReadonlyMap<string, ToolResultImage[]>
+        hydratedToolImages?: ReadonlyMap<string, ToolResultImage[]>,
+        includeGoogleThoughtSignatures = false
     ): object[] {
         if (!Number.isInteger(startPartIndex) || startPartIndex < 0) {
             throw new Error(`invalid assistant replay startPartIndex: ${startPartIndex}`);
@@ -2432,7 +2448,8 @@ export class AssistantMessage implements BaseAssistantMessage {
             this.content.slice(startPartIndex),
             toolResultOverrides,
             supportsVision,
-            hydratedToolImages
+            hydratedToolImages,
+            includeGoogleThoughtSignatures
         );
     }
 
@@ -2440,7 +2457,8 @@ export class AssistantMessage implements BaseAssistantMessage {
         roundRef: { assistantMessageId: string; startPartIndex: number },
         toolResultOverrides?: Map<string, string>,
         supportsVision: boolean = true,
-        hydratedToolImages?: ReadonlyMap<string, ToolResultImage[]>
+        hydratedToolImages?: ReadonlyMap<string, ToolResultImage[]>,
+        includeGoogleThoughtSignatures = false
     ): object[] {
         if (roundRef.assistantMessageId !== this.message_id) {
             throw new Error(
@@ -2451,7 +2469,8 @@ export class AssistantMessage implements BaseAssistantMessage {
             roundRef.startPartIndex,
             toolResultOverrides,
             supportsVision,
-            hydratedToolImages
+            hydratedToolImages,
+            includeGoogleThoughtSignatures
         );
     }
 
@@ -2512,15 +2531,14 @@ export class AssistantMessage implements BaseAssistantMessage {
         if (tool_calls) {
             const part = new ToolCallMessagePart();
             for (const tool_call of tool_calls) {
-                const args = tool_call['function']['arguments'];
+                const args = tool_call.function?.arguments;
                 // Some providers return the literal string "null" instead of JSON null
                 const args_string = args === 'null' ? '' : (args ?? '');
-                const tc = new ToolCall(
-                    tool_call['index'],
-                    tool_call['id'],
-                    tool_call['function']['name'],
-                    args_string
-                );
+                const tc = new ToolCall(tool_call.index, tool_call.id, tool_call.function?.name, args_string);
+                const signature = tool_call.extra_content?.google?.thought_signature;
+                if (typeof signature === 'string' && signature.length > 0) {
+                    tc.google_thought_signature = signature;
+                }
                 part.push(tc);
             }
             message.content.push(part);

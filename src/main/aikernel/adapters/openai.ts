@@ -36,6 +36,7 @@ import {
     parseModelErrorResponse
 } from '../../utils/model-request-error.js';
 import { t } from '../../../locale/index.js';
+import { isGoogleOpenAIEndpoint } from '../../../common/reasoning-effort.js';
 import {
     buildContextProjection,
     buildToolDefinitions,
@@ -379,7 +380,8 @@ export class OpenAIAdapter {
     static buildMessages(
         chatContext: ChatContext,
         supportsVision: boolean = true,
-        options: AdapterMessageBuildOptions = {}
+        options: AdapterMessageBuildOptions = {},
+        includeGoogleThoughtSignatures = false
     ): object[] {
         const projection = buildContextProjection(chatContext, options);
         const messages: object[] = [];
@@ -402,7 +404,8 @@ export class OpenAIAdapter {
                             replayInstruction.roundRef,
                             projection.toolResultOverrides,
                             supportsVision,
-                            projection.hydratedToolImages
+                            projection.hydratedToolImages,
+                            includeGoogleThoughtSignatures
                         )
                     );
                 } else if (typeof replayInstruction?.startPartIndex === 'number') {
@@ -411,7 +414,8 @@ export class OpenAIAdapter {
                             replayInstruction.startPartIndex,
                             projection.toolResultOverrides,
                             supportsVision,
-                            projection.hydratedToolImages
+                            projection.hydratedToolImages,
+                            includeGoogleThoughtSignatures
                         )
                     );
                 } else {
@@ -419,7 +423,8 @@ export class OpenAIAdapter {
                         ...message.toOpenAIMessages(
                             projection.toolResultOverrides,
                             supportsVision,
-                            projection.hydratedToolImages
+                            projection.hydratedToolImages,
+                            includeGoogleThoughtSignatures
                         )
                     );
                 }
@@ -431,6 +436,19 @@ export class OpenAIAdapter {
         }
 
         return messages;
+    }
+
+    private async buildRequestMessages(
+        chatContext: ChatContext,
+        supportsVision: boolean,
+        options: AdapterMessageBuildOptions
+    ): Promise<object[]> {
+        return OpenAIAdapter.buildMessages(
+            chatContext,
+            supportsVision,
+            await withHydratedToolImages(chatContext, supportsVision, options),
+            isGoogleOpenAIEndpoint(this.modelInstance)
+        );
     }
 
     static buildToolOptions(chatContext: ChatContext): object {
@@ -482,11 +500,7 @@ export class OpenAIAdapter {
         options: AdapterMessageBuildOptions = {},
         requestOptions?: OpenAIAdapterRequestOptions
     ): Promise<TextCompletionResult> {
-        const messages = OpenAIAdapter.buildMessages(
-            chatContext,
-            supportsVision,
-            await withHydratedToolImages(chatContext, supportsVision, options)
-        );
+        const messages = await this.buildRequestMessages(chatContext, supportsVision, options);
         const output = this.requestMaxCompletionTokens(requestOptions);
         if (requestOptions?.contextBudget) assertRequestBudget(messages, output, requestOptions.contextBudget.window);
         const response: any = await this.client.chat.completions.create(
@@ -553,11 +567,7 @@ export class OpenAIAdapter {
         options: AdapterMessageBuildOptions = {},
         requestOptions?: OpenAIAdapterRequestOptions
     ): Promise<string> {
-        const messages = OpenAIAdapter.buildMessages(
-            chatContext,
-            supportsVision,
-            await withHydratedToolImages(chatContext, supportsVision, options)
-        );
+        const messages = await this.buildRequestMessages(chatContext, supportsVision, options);
         const maxCompletionTokens = this.requestMaxCompletionTokens(requestOptions);
         const response = await this.runCompletionRequest(
             () =>
@@ -649,11 +659,7 @@ export class OpenAIAdapter {
         options: AdapterMessageBuildOptions = {},
         requestOptions?: OpenAIAdapterRequestOptions
     ): Promise<AssistantResponse> {
-        const messages = OpenAIAdapter.buildMessages(
-            chatContext,
-            supportsVision,
-            await withHydratedToolImages(chatContext, supportsVision, options)
-        );
+        const messages = await this.buildRequestMessages(chatContext, supportsVision, options);
         const toolOptions = OpenAIAdapter.buildToolOptions(chatContext);
         const maxCompletionTokens = this.requestMaxCompletionTokens(requestOptions);
         const response = await this.runCompletionRequest(
@@ -681,11 +687,7 @@ export class OpenAIAdapter {
         options: AdapterMessageBuildOptions = {},
         requestOptions?: OpenAIAdapterRequestOptions
     ): AsyncIterable<AssistantResponse> {
-        const messages = OpenAIAdapter.buildMessages(
-            chatContext,
-            supportsVision,
-            await withHydratedToolImages(chatContext, supportsVision, options)
-        );
+        const messages = await this.buildRequestMessages(chatContext, supportsVision, options);
         const toolOptions = OpenAIAdapter.buildToolOptions(chatContext);
         let maxCompletionTokens = this.requestMaxCompletionTokens(requestOptions);
         if (requestOptions?.contextBudget)

@@ -33,6 +33,22 @@ export const REASONING_EFFORT_LEVELS = REASONING_EFFORT_VALUES.filter(
     (value): value is ReasoningEffortLevel => value !== ''
 );
 
+export function isGoogleOpenAIEndpoint(provider?: { base_url?: string; provider_type?: string }): boolean {
+    if (!provider?.base_url || provider.provider_type === 'anthropic') {
+        return false;
+    }
+    try {
+        const endpoint = new URL(provider.base_url);
+        return (
+            endpoint.protocol === 'https:' &&
+            endpoint.hostname === 'generativelanguage.googleapis.com' &&
+            /^\/v1beta\/openai\/?$/.test(endpoint.pathname)
+        );
+    } catch {
+        return false;
+    }
+}
+
 /** storage value → locale key，供 TUI 侧 t() 查找 */
 export const REASONING_EFFORT_LABEL_KEYS: Record<string, string> = {
     '': 'reasoning.effort.default',
