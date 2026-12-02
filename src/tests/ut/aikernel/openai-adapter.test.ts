@@ -3,6 +3,7 @@ import { OpenAIAdapter } from '../../../main/aikernel/adapters/openai';
 import { buildRequestChatContext } from '../../../main/aikernel/adapters/context.js';
 import { AssistantMessage, ChatContext, UserMessage } from '../../../main/aikernel/messages.js';
 import { ModelInstance } from '../../../main/utils/setting';
+import type { ReasoningEffort } from '../../../main/aikernel/types/reasoning.js';
 
 function createChatContext(): ChatContext {
     const chatContext = new ChatContext();
@@ -115,6 +116,49 @@ describe('OpenAIAdapter Gemini tool-call signatures', () => {
         await gateway.complete(restored, false);
         const [gatewayRequest] = (gateway as any).client.chat.completions.create.mock.calls[0];
         expect(gatewayRequest.messages[1].tool_calls[0]).not.toHaveProperty('extra_content');
+    });
+});
+
+describe('OpenAIAdapter Google direct reasoning parameters', () => {
+    test.each<{ model: string; effort: ReasoningEffort; expected?: string }>([
+        { model: 'models/gemini-3.5-flash-lite', effort: 'low', expected: 'low' },
+        { model: 'gemini-3.5-flash-lite', effort: 'none' },
+        { model: 'gemini-2.5-flash-lite', effort: 'none', expected: 'none' },
+        { model: 'gemini-4-neon', effort: 'max', expected: 'xhigh' },
+        { model: 'gemini-3.8-flash-tts', effort: 'high' }
+    ])('sends supported effort for $model with $effort', async ({ model, effort, expected }) => {
+        const instance = new ModelInstance(
+            model,
+            'https://generativelanguage.googleapis.com/v1beta/openai/',
+            'test-key',
+            true
+        );
+        const stream = (async function* () {
+            yield { choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] };
+        })();
+        const adapter = createAdapterWithModelInstance(stream, instance);
+
+        for await (const chunk of adapter.streamComplete(createChatContext(), false, {}, { reasoningEffort: effort })) {
+            expect(chunk.finish_reason).toBe('stop');
+        }
+
+        const [request] = (adapter as any).client.chat.completions.create.mock.calls[0];
+        expect(request).not.toHaveProperty('thinking');
+        if (expected === undefined) {
+            expect(request).not.toHaveProperty('reasoning_effort');
+        } else {
+            expect(request.reasoning_effort).toBe(expected);
+        }
+    });
+
+    test('preserves the reasoning fields for the same model on a third-party gateway', async () => {
+        const model = new ModelInstance('gemini-3.5-flash-lite', 'https://gateway.example/v1', 'test-key', true);
+        const adapter = createAdapterWithModelInstance(plainCompletionResponse, model);
+
+        await adapter.completeText(createChatContext(), false, {}, { reasoningEffort: 'low' });
+
+        const [request] = (adapter as any).client.chat.completions.create.mock.calls[0];
+        expect(request).toMatchObject({ thinking: { type: 'enabled' }, reasoning_effort: 'low' });
     });
 });
 

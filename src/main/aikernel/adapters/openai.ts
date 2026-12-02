@@ -25,7 +25,7 @@ import { ModelInstance, ReasoningEffort } from '../../utils/setting.js';
 import { logger } from '../../utils/logger.js';
 import { fetchModelUrl } from '../../utils/model-network.js';
 import { extractErrorMessage } from './http-error.js';
-import { lookupKnownMaxOutputTokens } from '../../utils/model-context.js';
+import { lookupKnownMaxOutputTokens, resolveGoogleOpenAIReasoningEfforts } from '../../utils/model-context.js';
 import iconv from 'iconv-lite';
 import { RateLimitDetector, withRateLimitRetry } from '../../utils/rate-limit-retry.js';
 import { withHydratedToolImages } from '../task/image-externalization.js';
@@ -284,6 +284,12 @@ export class OpenAIAdapter {
 
     private requestReasonOptions(requestOptions?: OpenAIAdapterRequestOptions): Record<string, unknown> {
         const reasoningEffort = requestOptions?.reasoningEffort ?? this.modelInstance.reasoning_effort;
+        const googleEfforts = resolveGoogleOpenAIReasoningEfforts(this.modelInstance);
+        if (googleEfforts !== undefined) {
+            return reasoningEffort && googleEfforts.includes(reasoningEffort)
+                ? { reasoning_effort: reasoningEffort === 'max' ? 'xhigh' : reasoningEffort }
+                : {};
+        }
         const reasonOptions: Record<string, unknown> = {};
         if (reasoningEffort === 'none') {
             reasonOptions.thinking = { type: 'disabled' };

@@ -119,6 +119,32 @@ describe('AgentInput reasoning effort support loading', () => {
         expect(input.getSupportedEffortValues('gpt5')).toEqual(['', 'none', 'low', 'medium', 'high', 'max']);
     });
 
+    test('Google 直连恢复旧任务时将无推理显示为默认且不显示该选项', async () => {
+        const model = {
+            alias: 'gemini',
+            provider_name: 'google',
+            model_name: 'models/gemini-3.5-flash-lite',
+            model_type: 'chat',
+            reasoning_effort: 'none'
+        };
+        window.settingAPI.loadSettingObject.mockResolvedValueOnce({
+            models: [model],
+            providers: [{ name: 'google', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai/' }],
+            default_model: model.alias
+        });
+        checkReasoningEfforts.mockResolvedValueOnce({ gemini: ['', 'low', 'medium', 'high'] });
+        const input = new AgentInput();
+        await input.loadSettings();
+        input.render();
+        input.querySelector('#agent-input-model-btn').click();
+        input.querySelector('[data-model-alias="gemini"] .od-model-picker-expand').click();
+
+        expect(input.getDisplayedReasoningEffort()).toBe('');
+        expect(input.querySelector('[data-effort-value=""][aria-checked="true"]')).not.toBeNull();
+        expect(input.querySelector('[data-effort-value="none"]')).toBeNull();
+        expect(input.querySelector('[data-effort-value="low"]')).not.toBeNull();
+    });
+
     test('选中非默认推理档位后，模型按钮能插入推理档位图标（Chromium 选择器兼容）', async () => {
         const input = new AgentInput();
         input.selectedModel = 'gpt5';

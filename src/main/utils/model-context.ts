@@ -13,6 +13,7 @@ import { fetchModelUrl, type ModelNetworkConfig } from './model-network.js';
 import { TelemetryOperation, TelemetryOperationRegistry } from '../telemetry/operation.js';
 import {
     REASONING_EFFORT_LEVELS,
+    isGoogleOpenAIEndpoint,
     type ReasoningEffort,
     type ReasoningEffortLevel
 } from '../../common/reasoning-effort.js';
@@ -1291,16 +1292,53 @@ export function lookupKnownReasoningEfforts(rawModelName: string): ReasoningEffo
     return lookupModelInfo(rawModelName)?.reasoningEfforts;
 }
 
+type ReasoningModel = { model_name: string; base_url?: string; provider_type?: string };
+
+const GOOGLE_STANDARD_EFFORTS = ['low', 'medium', 'high'] as const;
+const GOOGLE_OPENAI_REASONING_EFFORTS = new Map<string, readonly ReasoningEffortLevel[]>([
+    ['gemini-2.5-flash-lite', ['none', ...GOOGLE_STANDARD_EFFORTS]],
+    // Google routes 2.5 Flash to 3.5 Flash-Lite and 2.5 Pro to 3.8 Flash as of December 1, 2026.
+    ['gemini-2.5-flash', GOOGLE_STANDARD_EFFORTS],
+    ['gemini-2.5-pro', GOOGLE_STANDARD_EFFORTS],
+    ['gemini-3-flash-preview', GOOGLE_STANDARD_EFFORTS],
+    ['gemini-3-pro-preview', ['low', 'high']],
+    ['gemini-3.1-flash-lite', GOOGLE_STANDARD_EFFORTS],
+    ['gemini-3.1-pro-preview', GOOGLE_STANDARD_EFFORTS],
+    ['gemini-3.5-flash', GOOGLE_STANDARD_EFFORTS],
+    ['gemini-3.5-flash-lite', GOOGLE_STANDARD_EFFORTS],
+    ['gemini-3.6-flash', GOOGLE_STANDARD_EFFORTS],
+    ['gemini-3.8-flash', GOOGLE_STANDARD_EFFORTS],
+    ['gemini-4-argon', GOOGLE_STANDARD_EFFORTS],
+    ['gemini-4-carbon', GOOGLE_STANDARD_EFFORTS],
+    ['gemini-4-hydrogen', [...GOOGLE_STANDARD_EFFORTS, 'max']],
+    ['gemini-4-neon', [...GOOGLE_STANDARD_EFFORTS, 'max']]
+]);
+
+/** undefined 表示此接口不适用，空数组表示直连 Google 且只使用模型默认档位。 */
+export function resolveGoogleOpenAIReasoningEfforts(
+    model: ReasoningModel
+): readonly ReasoningEffortLevel[] | undefined {
+    if (!isGoogleOpenAIEndpoint(model)) {
+        return undefined;
+    }
+    const modelName = model.model_name
+        .trim()
+        .toLowerCase()
+        .replace(/^models\//, '');
+    return GOOGLE_OPENAI_REASONING_EFFORTS.get(modelName) ?? [];
+}
+
 /**
  * 解析模型支持的推理档位值列表（始终以 '' 默认项开头）。
  *
  * 匹配顺序：
- *   1. model-context 内置表中该模型配置的 reasoningEfforts（系统档位的子集）；
- *   2. 未匹配到时沿用系统全部档位。
+ *   1. Google 官方 OpenAI 兼容接口的模型档位；
+ *   2. model-context 内置表中该模型配置的 reasoningEfforts（系统档位的子集）；
+ *   3. 未匹配到时沿用系统全部档位。
  * 返回的列表可直接用于 TUI/GUI 的推理档位选择器。
  */
-export function resolveModelReasoningEfforts(model: { model_name: string }): ReasoningEffort[] {
-    const levels = lookupKnownReasoningEfforts(model.model_name);
+export function resolveModelReasoningEfforts(model: ReasoningModel): ReasoningEffort[] {
+    const levels = resolveGoogleOpenAIReasoningEfforts(model) ?? lookupKnownReasoningEfforts(model.model_name);
     const result: ReasoningEffort[] = [''];
     for (const level of REASONING_EFFORT_LEVELS) {
         if (!levels || levels.includes(level)) {

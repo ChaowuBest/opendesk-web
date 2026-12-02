@@ -79,6 +79,22 @@ describe('/reason display compatibility command', () => {
         ]);
     });
 
+    test('filters reasoning completions for the default Google direct model', () => {
+        Setting.updateInstanceData({
+            default_model: 'gemini',
+            providers: [{ name: 'google', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai/' }],
+            models: [{ alias: 'gemini', provider_name: 'google', model_name: 'gemini-3.5-flash-lite' }]
+        });
+        const { command } = createCommand();
+
+        expect(command.getArgumentCompletions?.('effort ')?.map((item) => item.value)).toEqual([
+            'effort default',
+            'effort low',
+            'effort medium',
+            'effort high'
+        ]);
+    });
+
     test('persists display mode and refreshes the current task', async () => {
         const { command, tui } = createCommand();
 

@@ -2564,10 +2564,16 @@ const registerSettingAPIHandlers = () => {
         if (!Array.isArray(models)) {
             return {};
         }
+        const providers = Setting.getInstance().getData().providers;
         const result: Record<string, string[]> = {};
         for (const m of models) {
             if (m.alias && m.model_name) {
-                result[m.alias] = resolveModelReasoningEfforts(m);
+                const provider = providers.find((item) => item.name === m.provider_name);
+                result[m.alias] = resolveModelReasoningEfforts({
+                    model_name: m.model_name,
+                    base_url: provider?.base_url,
+                    provider_type: provider?.provider_type
+                });
             }
         }
         return result;
