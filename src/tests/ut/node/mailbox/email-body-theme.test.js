@@ -33,7 +33,7 @@ test('email reader theme and template colors', { skip: process.env.OPENDESK_BROW
     const background = () => reader.evaluate((el) => getComputedStyle(el).backgroundColor);
     const clear = 'rgba(0, 0, 0, 0)';
 
-    await t.test('only the reader background changes when the outer text is dark', async () => {
+    await t.test('only the reader background changes when the outer background is missing', async () => {
         await setTheme('light');
         await setContent({
             htmlContent: `<div style="color:#2c2c2c"><h1>Title</h1>
@@ -63,17 +63,28 @@ test('email reader theme and template colors', { skip: process.env.OPENDESK_BROW
         assert.equal(await color('p'), 'rgb(0, 0, 0)');
     });
 
-    await t.test('authored outer backgrounds and light default ink suppress the white fallback', async () => {
+    await t.test('authored outer backgrounds suppress the white fallback', async () => {
         await setTheme('dark');
         for (const htmlContent of [
             '<html style="background:#ddd"><body style="color:black">Content</body></html>',
             '<body bgcolor="#fafafa" style="color:black">Content</body>',
             '<div style="background:linear-gradient(white, #ddd);color:black">Content</div>',
             '<table bgcolor="#fafafa" style="color:black"><tr><td>Content</td></tr></table>',
-            '<body style="color:#eee"><p>A</p><p style="color:#111">B</p></body>'
+            '<div style="background:rgba(250, 250, 250, 0.5)">Content</div>'
         ]) {
             await setContent({ htmlContent });
             assert.equal(await background(), clear, htmlContent);
+        }
+    });
+
+    await t.test('transparent outer backgrounds get a white fallback regardless of text color', async () => {
+        await setTheme('dark');
+        for (const backgroundColor of ['transparent', 'rgba(255, 0, 0, 0)', 'oklch(1 0 0 / 0)']) {
+            await setContent({
+                htmlContent: `<div style="background-color:${backgroundColor};color:#eee">Light text</div>`
+            });
+            assert.equal(await background(), 'rgb(255, 255, 255)');
+            assert.equal(await color('div'), 'rgb(238, 238, 238)');
         }
     });
 

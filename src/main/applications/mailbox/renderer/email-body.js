@@ -33,27 +33,21 @@ function templateColors(rules) {
     return colors.join('\n');
 }
 
-// Sample computed CSS colors in sRGB (including named colors, oklch and alpha).
-function needsWhiteBackground(html, body) {
+function hasOuterBackground(html, body) {
     const content = Array.from(body.childNodes).filter((node) =>
         node.nodeType === Node.ELEMENT_NODE
             ? node.localName !== 'style'
             : node.nodeType === Node.TEXT_NODE && node.data.trim()
     );
     const outer = content.length === 1 && content[0].nodeType === Node.ELEMENT_NODE ? content[0] : body;
-    const pixel = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
-    const rgba = (color) => {
-        pixel.clearRect(0, 0, 1, 1);
-        pixel.fillStyle = color;
-        pixel.fillRect(0, 0, 1, 1);
-        return pixel.getImageData(0, 0, 1, 1).data;
-    };
-    for (const el of new Set([html, body, outer])) {
-        const style = getComputedStyle(el);
-        if (style.backgroundImage !== 'none' || rgba(style.backgroundColor)[3] > 0) return false;
-    }
-    const [r, g, b, alpha] = rgba(getComputedStyle(outer).color);
-    return alpha > 0 && 0.299 * r + 0.587 * g + 0.114 * b < 128;
+    return [html, body, outer].some((el) => {
+        const { backgroundColor, backgroundImage } = getComputedStyle(el);
+        // Computed CSS uses rgba() for legacy colors and a slash for other color spaces.
+        const transparent =
+            (backgroundColor.startsWith('rgba(') && backgroundColor.endsWith(', 0)')) ||
+            backgroundColor.endsWith(' / 0)');
+        return backgroundImage !== 'none' || !transparent;
+    });
 }
 
 export function renderEmailBody(host, { htmlContent, textContent }) {
@@ -88,7 +82,7 @@ export function renderEmailBody(host, { htmlContent, textContent }) {
     // HTML 邮件沿用普通网页的默认黑字；模板自身的字色优先。
     base.textContent = ':where(html) { color: black; } :where(body) { margin: 0; }';
     shadow.replaceChildren(base, ...styles, html);
-    if (needsWhiteBackground(html, body)) {
+    if (!hasOuterBackground(html, body)) {
         base.textContent += ':host-context(html[data-theme="dark"]) { background-color: white; }';
     }
 }
