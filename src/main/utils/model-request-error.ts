@@ -146,12 +146,29 @@ function parseRetryAfterMs(headers: Headers | undefined): number | undefined {
     return undefined;
 }
 
+function hasGeminiDailyQuotaViolation(details: unknown): boolean {
+    if (!Array.isArray(details)) return false;
+
+    return details.some((detail) => {
+        const quotaFailure = asRecord(detail);
+        return (
+            quotaFailure?.['@type'] === 'type.googleapis.com/google.rpc.QuotaFailure' &&
+            Array.isArray(quotaFailure.violations) &&
+            quotaFailure.violations.some(
+                (violation) => asRecord(violation)?.quotaId === 'GenerateRequestsPerDayPerProjectPerModel-FreeTier'
+            )
+        );
+    });
+}
+
 function parseShouldRetry(
+    status: number | undefined,
     headers: Headers | undefined,
     errorBody: Record<string, unknown> | undefined
 ): boolean | undefined {
     const limitSource = nonEmptyString(asRecord(errorBody?.metadata)?.limit_source);
     if (normalizeIdentifier(limitSource) === 'openrouter_free_tier_daily') return false;
+    if (status === 429 && hasGeminiDailyQuotaViolation(errorBody?.details)) return false;
 
     const value = headerValue(headers, 'x-should-retry')?.trim().toLowerCase();
     if (value === 'true') return true;
@@ -161,7 +178,9 @@ function parseShouldRetry(
 
 function parseJsonRecord(rawText: string): Record<string, unknown> | undefined {
     try {
-        return asRecord(JSON.parse(rawText));
+        const parsed: unknown = JSON.parse(rawText);
+        // Gemini's OpenAI-compatible endpoint can wrap the error envelope in a single-element array.
+        return asRecord(Array.isArray(parsed) && parsed.length === 1 ? parsed[0] : parsed);
     } catch {
         return undefined;
     }
@@ -198,7 +217,7 @@ export function parseModelErrorResponse(options: ParseModelErrorResponseOptions)
             headerValue(options.headers, 'request-id') ??
             headerValue(options.headers, 'x-request-id'),
         retryAfterMs: parseRetryAfterMs(options.headers),
-        shouldRetry: parseShouldRetry(options.headers, errorBody)
+        shouldRetry: parseShouldRetry(options.status, options.headers, errorBody)
     });
 }
 
@@ -217,12 +236,13 @@ export function normalizeModelRequestError(
     const errorBody = asRecord(candidate?.error);
     const details = asRecord(errorBody?.details);
     const headers = candidate?.headers instanceof Headers ? candidate.headers : undefined;
+    const status = typeof candidate?.status === 'number' ? candidate.status : undefined;
     const message = error instanceof Error ? error.message : String(error);
 
     return new ModelRequestError(
         {
             provider,
-            status: typeof candidate?.status === 'number' ? candidate.status : undefined,
+            status,
             code: nonEmptyString(candidate?.code) ?? nonEmptyString(errorBody?.code),
             type: nonEmptyString(candidate?.type) ?? nonEmptyString(errorBody?.type),
             param: nonEmptyString(candidate?.param) ?? nonEmptyString(errorBody?.param),
@@ -234,7 +254,7 @@ export function normalizeModelRequestError(
                 headerValue(headers, 'request-id') ??
                 headerValue(headers, 'x-request-id'),
             retryAfterMs: parseRetryAfterMs(headers),
-            shouldRetry: parseShouldRetry(headers, errorBody)
+            shouldRetry: parseShouldRetry(status, headers, errorBody)
         },
         error instanceof Error || displayMessage !== undefined
             ? { ...(error instanceof Error ? { cause: error } : {}), displayMessage }
