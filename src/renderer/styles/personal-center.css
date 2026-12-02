@@ -217,6 +217,21 @@ h2 {
     font-size: var(--fs-md);
 }
 
+.panel-header .od-dropdown {
+    flex-shrink: 0;
+    width: max-content;
+}
+
+.rank-period-select {
+    min-height: 22px;
+    padding: 2px 6px 2px 8px;
+    border-color: var(--pc-border, rgba(138, 133, 128, 0.28));
+    border-radius: 6px;
+    background: var(--pc-button-bg, rgba(255, 255, 255, 0.78));
+    color: var(--pc-muted, #8a8580);
+    font-size: var(--fs-md, 12px);
+}
+
 .chart-wrap {
     width: 100%;
     flex: 1 1 auto;

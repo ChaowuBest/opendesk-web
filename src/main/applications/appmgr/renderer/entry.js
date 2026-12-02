@@ -284,6 +284,8 @@ ${OVERLAY_CSS}
 .section-title { font-size: 12px; font-weight: 700; color: #666; text-transform: uppercase; letter-spacing: .04em; margin-bottom: 10px; }
 .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
 .field label { font-size: 12px; color: #666; font-weight: 600; }
+.field .od-dropdown { --od-dropdown-control-height: 40px; --od-dropdown-control-bg: #fff; }
+:host([data-theme='dark']) .field .od-dropdown { --od-dropdown-control-bg: var(--od-bg-subtle, #333); }
 .field input, .field textarea, .field select {
     width: 100%;
     border: 1px solid rgba(0,0,0,0.1);

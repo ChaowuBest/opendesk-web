@@ -110,8 +110,11 @@ export const TIME_SCHEDULE_CSS = `
 .tm-frequency-interval-line [data-days-host] { flex:1 1 170px; min-width:0; }
 .tm-frequency-interval-value { display:inline-flex; align-items:center; gap:8px; flex:none; white-space:nowrap; }
 .tm-frequency-hours { width:62px; border:1px solid var(--tm-border,#ddd); border-radius:8px; padding:8px; color:var(--tm-text); background:var(--tm-input-bg,var(--tm-surface)); font:inherit; text-align:center; }
-.tm-frequency-interval-line > .od-dropdown { width: auto; min-width: 84px; }
-#tm-frequency-time-field .od-dropdown { width: 66px; }
+.tm-frequency-interval-line > .od-dropdown { width: auto; min-width: 84px; --od-dropdown-compact-height: 38px; }
+.tm-dt-time-row .od-dropdown,
+#tm-frequency-time-field .od-dropdown { width: 54px; --od-dropdown-padding: 6px; --od-dropdown-gap: 4px; }
+#tm-frequency-time-field .od-dropdown { --od-dropdown-compact-height: 32px; }
+#tm-frequency-time-field .od-dropdown-control { font-size: var(--fs-md); }
 .tm-frequency-note { font-size:var(--fs-sm); line-height:1.6; color:var(--tm-text-tertiary,#888); margin-top:7px; }
 .tm-frequency-error { margin-top:6px; color:var(--od-error,#DC2626); font-size:var(--fs-base); line-height:1.5; }
 .tm-frequency-interval-line .tm-frequency-error { flex-basis:100%; margin-top:0; }
@@ -141,7 +144,8 @@ export class TimeSchedulePicker {
     private yearDatesTrigger: HTMLInputElement | null = null;
     private validationControls: HTMLElement[] = [];
     private previewTimer?: ReturnType<typeof setTimeout>;
-    private outsideClick = (event: Event) => {
+    private closeIfOutside = (event: Event) => {
+        if (!this.menuTrigger) return;
         const path = event.composedPath();
         const inMenu =
             path.includes(this.root) &&
@@ -228,7 +232,8 @@ export class TimeSchedulePicker {
     destroy(): void {
         clearTimeout(this.previewTimer);
         this.clearValidationError();
-        this.container.ownerDocument.removeEventListener('click', this.outsideClick);
+        this.container.ownerDocument.removeEventListener('click', this.closeIfOutside);
+        this.container.ownerDocument.removeEventListener('scroll', this.closeIfOutside, true);
     }
     isOnce(): boolean {
         return this.tab === 'period' && this.period === 'once';
@@ -405,7 +410,8 @@ export class TimeSchedulePicker {
                 options[(index + (event.key === 'ArrowDown' ? 1 : options.length - 1)) % options.length].focus();
             }
         });
-        this.container.ownerDocument.addEventListener('click', this.outsideClick);
+        this.container.ownerDocument.addEventListener('click', this.closeIfOutside);
+        this.container.ownerDocument.addEventListener('scroll', this.closeIfOutside, true);
         this.updateVisibility();
         this.refreshPreview();
     }

@@ -10,7 +10,7 @@
  */
 
 import './statustags';
-import { bindDropdownSelects, renderDropdownSelect } from './dropdown-select.js';
+import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from './dropdown-select.js';
 import { ElasticToolbarWidget } from './toolbar.ts';
 import {
     showConfirmModal,
@@ -179,7 +179,7 @@ class SideBar extends HTMLElement {
                     this._updateThemeToggleIcon();
                     // 同步设置面板中的主题下拉框
                     const themeSelect = document.querySelector('#theme-preference-select');
-                    if (themeSelect) themeSelect.value = next;
+                    if (themeSelect) updateDropdownSelect(themeSelect, this._themePreference);
                 }
             } catch (err) {
                 console.warn('[sidebar] theme setPreference failed', err);
@@ -3157,6 +3157,7 @@ class SideBar extends HTMLElement {
             placeholder: taskViewOptions[viewIsTime ? 0 : 1].displayLabel,
             options: taskViewOptions,
             matchTriggerWidth: false,
+            minPanelWidth: 158,
             panelAlign: 'end',
             triggerBackground: 'var(--sb-header-control-bg)',
             compact: true

@@ -634,6 +634,12 @@ html[data-theme='dark'] .tm-root {
     color: #8E8E93;
     margin-bottom: 5px;
 }
+.tm-edit-field > .od-dropdown, .tm-model-picker, .tm-time-schedule {
+    --od-dropdown-control-height: 40px;
+}
+.tm-edit-field > .od-dropdown { --od-dropdown-control-bg: var(--tm-surface); }
+html[data-theme='dark'] .tm-edit-field > .od-dropdown { --od-dropdown-control-bg: var(--od-bg-subtle); }
+.tm-dt-time-row .od-dropdown { --od-dropdown-compact-height: 34px; }
 .tm-edit-input,
 .tm-edit-textarea,
 .tm-edit-select {
@@ -2371,8 +2377,7 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
                                 value: String(value),
                                 label: String(value).padStart(2, '0')
                             })),
-                            compact: true,
-                            style: 'width: 66px'
+                            compact: true
                         })}
                         <span class="tm-dt-time-colon">:</span>
                         ${renderDropdownSelect({
@@ -2383,8 +2388,7 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
                                 value: String(value),
                                 label: String(value).padStart(2, '0')
                             })),
-                            compact: true,
-                            style: 'width: 66px'
+                            compact: true
                         })}
                     </div>
                     <div class="tm-dt-footer">

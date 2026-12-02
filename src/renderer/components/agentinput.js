@@ -911,6 +911,7 @@ class AgentInput extends HTMLElement {
         // 不能让异常把订阅句柄留在通道上（多实例共享 mode:taskModeChanged 等通道）
         this._modelPicker?.destroy();
         this._modelPicker = null;
+        this.toggleSkillPanel(true);
         this._unsubSettingChanged?.();
         this._unsubTaskModeChanged?.();
         this._unsubExecutionNodesChanged?.();
@@ -1496,6 +1497,7 @@ class AgentInput extends HTMLElement {
 
         this._modelPicker?.destroy();
         this._modelPicker = null;
+        this.toggleSkillPanel(true);
         this.innerHTML = `
         <div id="agent-input-container" class="w-full p-1 rounded-[24px] bg-white/40 border border-gray-300/60 shadow-[0_8px_30px_-12px_rgba(0,0,0,0.07)]">
             <div class="bg-white rounded-[18px] shadow-sm border border-gray-100/40 overflow-hidden">
@@ -1791,6 +1793,7 @@ class AgentInput extends HTMLElement {
             id: 'agent-input-model',
             mount: trigger.parentElement,
             trigger,
+            effortMenuWidth: 200,
             getModels: () =>
                 this.availableModels.map((model) => {
                     const efforts = this.getSupportedEffortValues(model.alias);
@@ -1832,6 +1835,7 @@ class AgentInput extends HTMLElement {
     }
 
     toggleSkillPanel(forceClose = false) {
+        this._skillPanelEvents?.abort();
         const panel = this.querySelector('#agent-input-skill-panel');
         if (!panel) return;
         if (forceClose || panel.classList.contains('ctx-menu-visible')) {
@@ -1843,7 +1847,10 @@ class AgentInput extends HTMLElement {
             this.closeModelPanel();
             closeDropdownSelect(this.querySelector('#agent-input-mode-btn'));
             closeDropdownSelect(this.querySelector('#agent-input-node-btn'));
+            const events = new AbortController();
+            this._skillPanelEvents = events;
             this.loadSkills().then(() => {
+                if (events.signal.aborted) return;
                 this.renderSkillList();
                 panel.classList.remove('ctx-menu-hidden');
                 panel.classList.add('ctx-menu-visible');
@@ -1853,6 +1860,15 @@ class AgentInput extends HTMLElement {
                 if (btn) {
                     this.positionPanel(btn, panel, 312, 320);
                 }
+
+                const closeOutside = (event) => {
+                    const path = event.composedPath();
+                    if (!path.includes(panel) && !path.includes(btn) && !path.includes(this._skillPreviewCard)) {
+                        this.toggleSkillPanel(true);
+                    }
+                };
+                document.addEventListener('click', closeOutside, { signal: events.signal });
+                window.addEventListener('scroll', closeOutside, { capture: true, signal: events.signal });
 
                 const searchInput = this.querySelector('#agent-input-skill-search');
                 if (searchInput) {
@@ -2723,21 +2739,6 @@ class AgentInput extends HTMLElement {
         if (!this._docClickBound) {
             this._docClickBound = true;
             document.addEventListener('click', (e) => {
-                // 关闭技能面板（预览卡挂在 body 上，点击它不算面板外点击）
-                if (this.skillPanelOpen) {
-                    const panel = this.querySelector('#agent-input-skill-panel');
-                    const btn = this.querySelector('#agent-input-skill-btn');
-                    const clickedPreview = this._skillPreviewCard?.contains(e.target);
-                    if (
-                        panel &&
-                        !panel.contains(e.target) &&
-                        !clickedPreview &&
-                        e.target !== btn &&
-                        !btn?.contains(e.target)
-                    ) {
-                        this.toggleSkillPanel(true);
-                    }
-                }
                 // 关闭补全面板
                 if (this.autocompleteOpen) {
                     const acPanel = this.querySelector('#agent-input-autocomplete');

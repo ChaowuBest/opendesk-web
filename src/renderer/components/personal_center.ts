@@ -502,14 +502,14 @@ class PersonalCenter extends HTMLElement {
         ];
         return renderDropdownSelect({
             id: `rank-period-${kind}`,
-            label: this.t(kind === 'task' ? 'renderer.personal.taskRanking' : 'renderer.personal.modelRanking'),
+            label: this.t(kind === 'task' ? 'renderer.personal.taskRanking' : 'renderer.personal.modelRankingTitle'),
             value: current,
             options,
             compact: true,
             matchTriggerWidth: false,
             minPanelWidth: 104,
             panelAlign: 'end',
-            style: 'width: 104px',
+            triggerClass: 'rank-period-select',
             attributes: `data-rank-kind="${kind}"`
         });
     }

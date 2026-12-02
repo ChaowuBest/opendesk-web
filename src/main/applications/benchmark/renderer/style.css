@@ -1495,6 +1495,8 @@ select {
     position: relative;
 }
 
+.model-trigger { --od-dropdown-control-height: 34px; }
+
 .model-trigger .od-dropdown-value {
     flex: 1;
 }

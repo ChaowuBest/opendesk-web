@@ -344,7 +344,8 @@ html[data-theme='dark'] .bc-dropdown::-webkit-scrollbar-thumb,
     display: flex;
     flex-direction: column;
 }
-.ctx-rich-label {
+.ctx-rich-label,
+#agent-input-node-btn-options .od-dropdown-option-label {
     font-size: 12.5px;
     font-weight: 500;
     color: var(--ctx-ink2);
@@ -356,7 +357,8 @@ html[data-theme='dark'] .bc-dropdown::-webkit-scrollbar-thumb,
 .ctx-item-rich:hover .ctx-rich-label {
     color: var(--ctx-ink);
 }
-.ctx-rich-desc {
+.ctx-rich-desc,
+#agent-input-node-btn-options .od-dropdown-description {
     font-size: 11px;
     color: var(--ctx-ink3);
     margin-top: 3px;
@@ -693,6 +695,10 @@ html[data-theme='dark'] .ctx-menu-list::-webkit-scrollbar-thumb,
 }
 .od-model-picker-back[hidden] {
     display: none;
+}
+#agent-input-model-panel .ctx-item.active,
+#agent-input-model-effort-submenu .ctx-item.active {
+    --od-dropdown-active: var(--ctx-accent-soft);
 }
 .od-model-picker-panel .ctx-item:focus-visible {
     outline: 1px solid var(--od-dropdown-accent);
