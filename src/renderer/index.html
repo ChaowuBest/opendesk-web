@@ -800,6 +800,32 @@
 
             // 左侧边栏展开只改变导航可见性，保留各任务的预览内容和布局。
 
+            /**
+             * 目标任务是否已经是当前前台可见的视图。
+             *
+             * 侧边栏任务行、最近任务菜单点击当前已打开的任务时仍会走 openTask；
+             * 若不做短路，会重新挂一次首屏占位并触发 reload，屏幕上就是一次毫无必要的
+             * 加载闪烁——视图本就在前台，没有任何后台期间跳过、需要补齐的更新。
+             */
+            function isTaskViewVisibleInForeground(taskId) {
+                if (currentNonAppContent !== 'task:' + taskId) return false;
+                var tv = taskViewCache[taskId];
+                if (!tv || !nonAppSlot) return false;
+                if (nonAppSlot.style.display === 'none') return false;
+                if (tv.style.display === 'none' || tv.hasAttribute('data-background')) return false;
+                return true;
+            }
+
+            /** 统一同步侧边栏活跃任务高亮：openTask 的每条返回路径都必须经过这里。 */
+            function syncSidebarTaskHighlight(taskId) {
+                var sidebar = document.getElementById('main-sidebar');
+                if (!sidebar) return;
+                sidebar.currentTaskId = taskId;
+                if (typeof sidebar._updateTaskHighlight === 'function') {
+                    sidebar._updateTaskHighlight(taskId, { revealCurrentTask: taskId !== null });
+                }
+            }
+
             async function openTask(taskId) {
                 // 单一入口防御：拦截非法 taskId（典型如调用方误传 undefined，
                 // setAttribute 后会变成字符串 "undefined"，导致 getFullTask 报
@@ -809,6 +835,20 @@
                     taskId = null;
                 }
                 ensureSlots();
+                // 重复点击当前已打开的任务：视图就在前台可见，没有任何后台期间跳过的更新
+                // 需要补齐，直接返回。否则会重新挂一次首屏占位并 reload，在屏幕上表现为
+                // 一次毫无必要的加载闪烁（reload 期间还会锁定输入框）。
+                if (taskId !== null && isTaskViewVisibleInForeground(taskId)) {
+                    // 与下方完整路径配对：凡是确认前端可见都要清掉后台计时
+                    var shownView = taskViewCache[taskId];
+                    if (shownView && typeof shownView.markViewShown === 'function') {
+                        shownView.markViewShown();
+                    }
+                    // 点击即算一次访问，LRU 的最近访问时间必须照旧刷新
+                    taskViewLastAccess[taskId] = Date.now();
+                    syncSidebarTaskHighlight(taskId);
+                    return;
+                }
                 var loadingEl = null;
                 if (taskId !== null) {
                     // 任务加载 + 首屏渲染期间，用跑步上岗占位覆盖整个过程
@@ -918,13 +958,7 @@
                 // 统一同步侧边栏活跃任务高亮（所有打开任务的入口都经由 openTask）；
                 // revealCurrentTask 会让侧边栏自动展开任务所在分组并滚动到可见，
                 // 避免任务在折叠分组或列表深处时用户找不到高亮任务
-                var sidebar = document.getElementById('main-sidebar');
-                if (sidebar) {
-                    sidebar.currentTaskId = taskId;
-                    if (typeof sidebar._updateTaskHighlight === 'function') {
-                        sidebar._updateTaskHighlight(taskId, { revealCurrentTask: taskId !== null });
-                    }
-                }
+                syncSidebarTaskHighlight(taskId);
                 // 打开任务后立即按 LRU 上限修剪，让驻留数量限制即时生效
                 if (taskId !== null) {
                     sweepExcessTaskViews();

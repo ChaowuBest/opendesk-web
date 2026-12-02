@@ -47,6 +47,11 @@ function makeElementStub(tag: string, createdViews: any[]): any {
     };
     if (tag === 'task-view') {
         el.markViewShown = () => undefined;
+        el.reloadCount = 0;
+        el.reload = () => {
+            el.reloadCount += 1;
+            return Promise.resolve();
+        };
         createdViews.push(el);
     }
     return el;
@@ -82,12 +87,21 @@ function createTimerTracker() {
     };
 }
 
-function makeShell(createdViews: any[], errors: string[], timers = createTimerTracker()): vm.Context {
+function makeShell(
+    createdViews: any[],
+    errors: string[],
+    timers = createTimerTracker(),
+    createdElements: any[] = []
+): vm.Context {
     const document: any = Object.assign(new EventTarget(), {
         getElementById: () => null,
         querySelector: () => null,
         querySelectorAll: () => [],
-        createElement: (tag: string) => makeElementStub(tag, createdViews)
+        createElement: (tag: string) => {
+            const el = makeElementStub(tag, createdViews);
+            createdElements.push(el);
+            return el;
+        }
     });
     const shell = vm.createContext({
         document,
@@ -113,6 +127,15 @@ function makeShell(createdViews: any[], errors: string[], timers = createTimerTr
         var taskViewLastAccess = {};
         var currentNonAppContent = '';
         var currentOpenAppBundleName = null;
+        // 侧边栏高亮桩：openTask 的每条返回路径都必须同步高亮
+        var mainSidebarStub = {
+            currentTaskId: null,
+            revealOptions: null,
+            _updateTaskHighlight(taskId, options) {
+                this.currentTaskId = taskId;
+                this.revealOptions = options;
+            }
+        };
         function ensureSlots() {}
         function hideAllNonAppChildren() {}
         function clearNonTaskContent() {}
@@ -124,9 +147,12 @@ function makeShell(createdViews: any[], errors: string[], timers = createTimerTr
         shell
     );
     vm.runInContext(
-        sourceBetween(rendererHtml, 'async function openTask(taskId) {', 'async function needsWizard() {'),
+        sourceBetween(rendererHtml, 'function isTaskViewVisibleInForeground(', 'async function needsWizard() {'),
         shell
     );
+    // 高亮桩必须在脚本执行后才接上，否则会被上面注入的同名变量初始化覆盖
+    document.getElementById = (id: string) =>
+        id === 'main-sidebar' ? vm.runInContext('mainSidebarStub', shell) : null;
     return shell;
 }
 
@@ -185,5 +211,67 @@ describe('index.html openTask entry guard', () => {
         // 桩视图在 addEventListener 阶段就派发 task-view-content-ready，
         // 兜底定时器必须被收掉，否则每开一个任务就残留一个 10s 定时器
         expect(timers.pendingDelays()).not.toContain(10000);
+    });
+
+    test('重复点击当前已打开的任务：不挂加载占位、不重复 reload', async () => {
+        const createdViews: any[] = [];
+        const createdElements: any[] = [];
+        const errors: string[] = [];
+        const shell = makeShell(createdViews, errors, createTimerTracker(), createdElements);
+
+        await (shell as any).openTask('task_same_1');
+        const loadingCountAfterFirstOpen = createdElements.filter((el) => el.tagName === 'content-loading-view').length;
+        expect(loadingCountAfterFirstOpen).toBe(1);
+        expect(createdViews).toHaveLength(1);
+
+        // 视图已在前台：再次点击同一任务行不应产生新的加载占位，也不该重新 reload
+        await (shell as any).openTask('task_same_1');
+
+        const loadingCountAfterSecondOpen = createdElements.filter(
+            (el) => el.tagName === 'content-loading-view'
+        ).length;
+        expect(loadingCountAfterSecondOpen).toBe(1);
+        expect(createdViews).toHaveLength(1);
+        expect(createdViews[0].reloadCount).toBe(0);
+        // 高亮仍要同步到位，短路不能把侧边栏活跃态丢掉
+        const sidebarStub = vm.runInContext('mainSidebarStub', shell) as any;
+        expect(sidebarStub.currentTaskId).toBe('task_same_1');
+        expect(sidebarStub.revealOptions).toEqual({ revealCurrentTask: true });
+        expect(errors).toHaveLength(0);
+    });
+
+    test('重复点击当前已打开的任务仍刷新最近访问时间', async () => {
+        const createdViews: any[] = [];
+        const errors: string[] = [];
+        const shell = makeShell(createdViews, errors, createTimerTracker(), []);
+
+        await (shell as any).openTask('task_lru_1');
+        const firstAccess = await vm.runInContext('taskViewLastAccess["task_lru_1"]', shell);
+        expect(typeof firstAccess).toBe('number');
+
+        // 会话内让时间必定推进，避免同毫秒内无法区分
+        await new Promise((resolve) => setTimeout(resolve, 5));
+
+        // 视图已在前台：短路路径同样要记一次访问，否则 LRU 的最近访问时间停在旧值
+        await (shell as any).openTask('task_lru_1');
+        const secondAccess = await vm.runInContext('taskViewLastAccess["task_lru_1"]', shell);
+        expect(secondAccess).toBeGreaterThan(firstAccess);
+        expect(errors).toHaveLength(0);
+    });
+
+    test('视图已被隐藏（切到别的任务/后台）时仍走完整载入流程补齐更新', async () => {
+        const createdViews: any[] = [];
+        const createdElements: any[] = [];
+        const errors: string[] = [];
+        const shell = makeShell(createdViews, errors, createTimerTracker(), createdElements);
+
+        await (shell as any).openTask('task_bg_1');
+        await (shell as any).openTask('task_bg_2');
+        // 回到第一个任务：它是缓存视图且不在前台，必须 reload 补齐后台期间的更新
+        await (shell as any).openTask('task_bg_1');
+
+        expect(createdViews[0].reloadCount).toBe(1);
+        const loadingCount = createdElements.filter((el) => el.tagName === 'content-loading-view').length;
+        expect(loadingCount).toBe(3);
     });
 });

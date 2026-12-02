@@ -996,6 +996,111 @@ describe('file explorer', () => {
         explorer.closeEditor();
     });
 
+    test('重复选中同一文件不重建预览（只有首次真正加载一次）', async () => {
+        const readTextFile = jest.fn(async () => ({
+            content: 'body',
+            size: 4,
+            binary: false,
+            tooLarge: false
+        }));
+        (window as any).fsAPI = {
+            watchFile: jest.fn(async () => () => {}),
+            readTextFile
+        };
+        const { explorer } = mountExplorer();
+        explorer.selectFile('/workspace/note.md');
+        await settle();
+        expect(readTextFile).toHaveBeenCalledTimes(1);
+        expect(explorer._previewState.status).toBe('idle');
+
+        // 第二次点击同一个文件：不应再走一遍加载（不闪 loading、不重复 IPC）
+        explorer.selectFile('/workspace/note.md');
+        await settle();
+        expect(readTextFile).toHaveBeenCalledTimes(1);
+        expect(explorer._previewState.status).toBe('idle');
+    });
+
+    test('编辑态下再次预览同一文件仍退出编辑态并重建只读预览', async () => {
+        const readTextFile = jest.fn(async () => ({
+            content: 'body',
+            size: 4,
+            binary: false,
+            tooLarge: false
+        }));
+        (window as any).fsAPI = {
+            watchFile: jest.fn(async () => () => {}),
+            readTextFile
+        };
+        const { explorer } = mountExplorer();
+        // 右键「打开」进入可编辑态（模拟上下文菜单 edit 分支的结果）
+        explorer._editorMode = true;
+        explorer._editorReadOnly = false;
+        explorer._editorFilePath = '/workspace/note.md';
+        explorer._selectedFile = '/workspace/note.md';
+        explorer._previewState = { status: 'idle', data: { content: 'body', size: 4, binary: false, tooLarge: false } };
+
+        // 右键「预览」/面包屑点当前文件：仍是 selectFile(同一路径)，必须真的退回预览。
+        // 同文件短路若只看 _selectedFile，会把这次操作吞掉，编辑器永久停在编辑态。
+        explorer.selectFile('/workspace/note.md');
+        await settle();
+
+        expect(explorer._editorMode).toBe(false);
+        expect(readTextFile).toHaveBeenCalledTimes(1);
+    });
+
+    test('只读 Ace 预览下重复选中同一文件不走重新加载', async () => {
+        const readTextFile = jest.fn(async () => ({
+            content: 'body',
+            size: 4,
+            binary: false,
+            tooLarge: false
+        }));
+        (window as any).fsAPI = {
+            watchFile: jest.fn(async () => () => {}),
+            readTextFile
+        };
+        const { explorer } = mountExplorer();
+        // 代码文件默认以只读 Ace 预览打开：_editorMode 为真但 _editorReadOnly 也为真，
+        // 这属于「已经是预览」，重复点击必须保持幂等，不能被可编辑态放行逻辑带偏。
+        explorer._editorMode = true;
+        explorer._editorReadOnly = true;
+        explorer._editorFilePath = '/workspace/main.ts';
+        explorer._selectedFile = '/workspace/main.ts';
+        explorer._previewState = { status: 'idle', data: { content: 'body', size: 4, binary: false, tooLarge: false } };
+
+        explorer.selectFile('/workspace/main.ts');
+        await settle();
+
+        expect(explorer._editorMode).toBe(true);
+        expect(explorer._editorReadOnly).toBe(true);
+        expect(readTextFile).not.toHaveBeenCalled();
+    });
+
+    test('切换任务时保留用户展开的目录树，换 workspace 才清空', async () => {
+        (window as any).fsAPI = {
+            listDirectory: jest.fn(async () => []),
+            watchFile: jest.fn(async () => () => {})
+        };
+        const { explorer } = mountExplorer();
+        explorer._taskWorkspace = '/workspace';
+        explorer._expandedPaths.add('/workspace/src');
+        explorer._expandedPaths.add('/workspace/src/main');
+        explorer._gridPath = '/workspace/src';
+
+        // 同一 workspace 的刷新（切回任务）必须保留展开态
+        explorer.refresh('/workspace');
+        await settle();
+        expect(explorer._expandedPaths.has('/workspace/src')).toBe(true);
+        expect(explorer._expandedPaths.has('/workspace/src/main')).toBe(true);
+
+        // 换 workspace 才清空（加载后只会重新加入新的根目录）
+        explorer.refresh('/another-workspace');
+        await settle();
+        expect(explorer._expandedPaths.has('/workspace/src')).toBe(false);
+        expect(explorer._expandedPaths.has('/workspace/src/main')).toBe(false);
+        expect(explorer._gridPath).not.toBe('/workspace/src');
+    });
+
     test('无编辑器实例时主题切换事件不会报错或产生副作用', async () => {
         const container = document.createElement('div');
         const explorer = new FileExplorer() as any;

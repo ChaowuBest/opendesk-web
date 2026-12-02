@@ -152,6 +152,8 @@ export class TaskArtifactsGoalController {
     /** 上次 setGoalState 的内容签名：goal active 期间 1Hz 轮询反复以相同内容调用，签名未变时跳过全部状态迁移与面板重建。 */
     private _lastGoalSignature: string | null | undefined = undefined;
     private _goalEvalProgress: GoalEvalProgressLike | null = null;
+    /** 上次 setGoalEvalProgress 的内容签名：评估进度会随流式回调高频重复下发，签名未变时跳过重建。 */
+    private _lastGoalEvalSignature: string | null | undefined = undefined;
     private _goalEditing = false;
     private _goalEditPending = false;
     private _goalDisclosureByGoalId = new Map<string, GoalDisclosureState>();
@@ -220,8 +222,12 @@ export class TaskArtifactsGoalController {
         const previousGoalRevision = this._goalState?.revision;
         const wasEditing = this._goalEditing;
         this._goalState = goal ?? null;
+        // 下面三处会把 _goalEvalProgress 清空/改写，签名缓存必须同步失效：
+        // 否则下次 setGoalEvalProgress 下发与上一次内容相同的进度时会被短路吞掉，
+        // 面板停在「没有评估进度」的状态。
         if (!this._goalState || previousGoalId !== this._goalState.id || this._isTerminalGoal(this._goalState)) {
             this._goalEvalProgress = null;
+            this._lastGoalEvalSignature = undefined;
         } else if (this._goalEvalProgress) {
             const goalRevisionChanged =
                 typeof previousGoalRevision === 'number' &&
@@ -240,6 +246,7 @@ export class TaskArtifactsGoalController {
                     message: this._t('goal.eval.superseded_by_edit'),
                     updatedAt: this._goalState.updatedAt
                 };
+                this._lastGoalEvalSignature = undefined;
             }
             const progressEvaluationId = this._goalEvalProgress.evaluationId;
             const persistedProgress =
@@ -249,6 +256,7 @@ export class TaskArtifactsGoalController {
                 );
             if (persistedProgress || (!progressEvaluationId && this._goalState.lastEvaluation)) {
                 this._goalEvalProgress = null;
+                this._lastGoalEvalSignature = undefined;
             }
         }
         if (this._goalState && previousGoalId !== this._goalState.id) {
@@ -290,6 +298,12 @@ export class TaskArtifactsGoalController {
     }
 
     setGoalEvalProgress(progress: GoalEvalProgressLike | null | undefined): void {
+        // 与 setGoalState 同理：同一份评估进度会被流式回调与 1Hz 轮询重复下发，
+        // 内容未变时整轮重建（含 innerHTML）纯属浪费。签名为 null 时也要能正确区分
+        // 「从未设置」与「被清空」，因此用 undefined 作为初始哨兵。
+        const signature = progress === null || progress === undefined ? null : JSON.stringify(progress);
+        if (signature === this._lastGoalEvalSignature) return;
+        this._lastGoalEvalSignature = signature;
         this._goalEvalProgress = progress
             ? {
                   ...progress,
@@ -297,7 +311,9 @@ export class TaskArtifactsGoalController {
               }
             : null;
         if (this._goalState) {
-            // 评估开始时自动展开评估堆栈
+            // 评估开始时自动展开评估堆栈。用户的折叠意图由 prepareTaskPlanRender 里的
+            // _rememberGoalEvalState 在读 DOM 时记录，并在本次渲染中覆盖这里的默认值，
+            // 因此这里不需要额外的「是否被用户折叠过」判断。
             if (progress?.phase === 'start') {
                 this._setGoalDisclosureState(this._goalState.id, { evaluationOpen: true });
             }
@@ -316,6 +332,14 @@ export class TaskArtifactsGoalController {
     async showGoalCreationForm(): Promise<void> {
         if (this._goalState && !this._isTerminalGoal(this._goalState)) {
             await this._showGoalInfoDialog(this._t('goal.create.requires_clear'));
+            this._host.switchToTaskPlan();
+            return;
+        }
+        // 创建表单已经打开时再次点击「创建目标」（agentinput 每次点击都会走到这里）：
+        // 只保证面板可见，不重置草稿、不重建面板 DOM——全量重建会清掉用户已填的目标，
+        // 且和右侧栏重新展开叠加，看起来就是界面被反复重开一次。
+        if (this._goalCreating) {
+            this._host.syncTaskPlanVisibility();
             this._host.switchToTaskPlan();
             return;
         }
@@ -829,6 +853,10 @@ export class TaskArtifactsGoalController {
                     if (createResult?.ok === false) {
                         if (isAttachedRunningGoalCreateResult(createResult)) {
                             this._goalState = createResult.summary;
+                            // 直接赋值绕过了 setGoalState 的签名计算，签名必须同步失效：
+                            // 否则后续下发与上一次内容相同的 goal 会被短路吞掉，
+                            // 连同 _goalEvalProgress 清理、可见性同步、面板重建一起跳过。
+                            this._lastGoalSignature = undefined;
                             this._goalCreating = false;
                             this._goalCreationObjectiveDraft = '';
                             this._goalSuggestionDismissed = false;
@@ -922,6 +950,9 @@ export class TaskArtifactsGoalController {
             if (result?.summary) {
                 // 终态（含 cleared）也保留显示，不再置 null
                 this._goalState = result.summary;
+                // 与上面同理：绕过 setGoalState 直接赋值时必须让签名失效，
+                // 否则后续同内容下发会被短路，状态迁移与面板重建都不会发生。
+                this._lastGoalSignature = undefined;
                 this._goalEditing = false;
                 this._host.syncTaskPlanVisibility();
                 this._host.renderTaskPlanPanel();
