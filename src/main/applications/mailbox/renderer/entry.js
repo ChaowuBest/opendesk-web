@@ -21,6 +21,7 @@ import {
     setDropdownExpanded
 } from '../../../../renderer/utils/dropdown-list.js';
 import { escapeHtml } from '../../../../common/utils/escape.js';
+import { renderEmailBody } from './email-body.js';
 import { sanitizeEmailHtml } from './email-html-sanitizer.js';
 import { createRendererTranslator } from '../../../../renderer/locale.js';
 import { z } from 'zod';
@@ -1702,19 +1703,7 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
         `
         );
 
-        document.querySelector('#email-body-content').attachShadow({ mode: 'open' });
-        const bodyShadowRoot = document.querySelector('#email-body-content').shadowRoot;
-        if (this.selectedEmailContent.htmlContent) {
-            // 邮件正文来自外部服务器，注入前必须净化事件属性/脚本
-            bodyShadowRoot.innerHTML = sanitizeEmailHtml(this.selectedEmailContent.htmlContent);
-        } else if (this.selectedEmailContent.textContent) {
-            const textContainer = document.createElement('div');
-            textContainer.style.whiteSpace = 'pre-wrap';
-            textContainer.textContent = this.selectedEmailContent.textContent;
-            bodyShadowRoot.replaceChildren(textContainer);
-        } else {
-            bodyShadowRoot.replaceChildren();
-        }
+        renderEmailBody(this.querySelector('#email-body-content'), this.selectedEmailContent);
 
         this.querySelectorAll('.mailbox-open-attachment-item').forEach((item) => {
             const attachmentIndex = Number(item.dataset.attachmentIndex);
