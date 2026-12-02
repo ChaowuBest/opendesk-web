@@ -1292,11 +1292,12 @@ class AgentInput extends HTMLElement {
             }
         }
 
-        // 显示或隐藏队列提示
+        // 显示或隐藏队列提示（文案静态，但仍需在语言切换后刷新）
         if (queueHint) {
             queueHint.style.display = this.isRunning ? 'flex' : 'none';
             const text = queueHint.querySelector('.agent-input-queue-hint-text');
-            if (text) text.textContent = this.t(`chat.followUp.hint.${this.followUpBehavior}`);
+            const label = this.t('renderer.agentInput.queueHint');
+            if (text && text.textContent !== label) text.textContent = label;
         }
 
         // 发送组与停止按钮互斥显示：任务运行中且输入为空时只显示停止按钮
@@ -1375,9 +1376,12 @@ class AgentInput extends HTMLElement {
     }
 
     _placeholderTemplate() {
-        if (this.isRunning && !this.searchMode) return this.t(`chat.followUp.hint.${this.followUpBehavior}`);
         if (this.searchMode) {
             return this.t('renderer.agentInput.placeholder.search');
+        }
+        // 运行中 Enter 即投递消息（排队/引导由设置决定），提示统一为发送文案
+        if (this.isRunning) {
+            return this.t('renderer.agentInput.placeholder.enter');
         }
         return this.ctrlEnterSend
             ? this.t('renderer.agentInput.placeholder.ctrlEnter')
@@ -1385,7 +1389,8 @@ class AgentInput extends HTMLElement {
     }
 
     getSubmitTitle() {
-        if (this.isRunning && !this.searchMode) return this.t(`chat.followUp.hint.${this.followUpBehavior}`);
+        // 运行中 Enter 即投递消息，统一提示发送即可
+        if (this.isRunning) return this.t('renderer.agentInput.submit.enterTitle');
         return this.ctrlEnterSend
             ? this.t('renderer.agentInput.submit.ctrlEnterTitle')
             : this.t('renderer.agentInput.submit.enterTitle');
@@ -1514,7 +1519,7 @@ class AgentInput extends HTMLElement {
                 <!-- 任务运行时的队列提示 -->
                 <div id="agent-input-queue-hint" class="agent-input-queue-hint" style="display: ${this.isRunning ? 'flex' : 'none'};">
                     <i class="fas fa-clock"></i>
-                    <span class="agent-input-queue-hint-text">${escapeHtml(this.t(`chat.followUp.hint.${this.followUpBehavior}`))}</span>
+                    <span class="agent-input-queue-hint-text">${escapeHtml(this.t('renderer.agentInput.queueHint'))}</span>
                 </div>
                 <!-- 主要输入区域 -->
                 <div class="px-3.5 pt-2.5 pb-1">
@@ -3656,9 +3661,9 @@ class MessageQueuePanel extends HTMLElement {
         this.queueRenderSignature = '';
         this.activeGoalRunning = false;
         this.running = false;
-        this.received = false;
         this.submittingIds = [];
-        this.onSteer = null;
+        /** @type {Function | null} 置顶回调 */
+        this.onPinTop = null;
         /** @type {Function | null} 立即发送回调 */
         this.onSendNow = null;
         /** @type {Function | null} 编辑回调 */
@@ -3706,12 +3711,10 @@ class MessageQueuePanel extends HTMLElement {
         const nextQueue = queue || [];
         const nextActiveGoalRunning = Boolean(options.activeGoalRunning);
         this.running = Boolean(options.running);
-        this.received = Boolean(options.received);
         this.submittingIds = options.submittingIds || [];
         const nextSignature = JSON.stringify({
             activeGoalRunning: nextActiveGoalRunning,
             running: this.running,
-            received: this.received,
             submittingIds: this.submittingIds,
             queue: nextQueue.map((item) => ({
                 id: item.id,
@@ -3720,7 +3723,9 @@ class MessageQueuePanel extends HTMLElement {
                 attachedImageCount: item.attachedImages?.length ?? 0,
                 selectedModel: item.selectedModel,
                 reasoningEffort: item.reasoningEffort,
-                selectedExecutionNodeId: item.selectedExecutionNodeId
+                selectedExecutionNodeId: item.selectedExecutionNodeId,
+                pendingInputId: item.pendingInputId,
+                groupIndex: item.groupIndex
             }))
         });
         if (nextSignature === this.queueRenderSignature) {
@@ -3740,14 +3745,14 @@ class MessageQueuePanel extends HTMLElement {
      * @param {Function} onEdit 编辑回调 (item)
      * @param {Function} onDelete 删除回调 (id)
      * @param {Function} onReorder 排序回调 (id, targetIndex)
-     * @param {Function} onSteer 补充回调 (id)
+     * @param {Function} onPinTop 置顶回调 (id)
      */
-    setCallbacks(onSendNow, onEdit, onDelete, onReorder, onSteer) {
+    setCallbacks(onSendNow, onEdit, onDelete, onReorder, onPinTop) {
         this.onSendNow = onSendNow;
         this.onEdit = onEdit;
         this.onDelete = onDelete;
         this.onReorder = onReorder;
-        this.onSteer = onSteer;
+        this.onPinTop = onPinTop;
     }
 
     render() {
@@ -3776,7 +3781,7 @@ class MessageQueuePanel extends HTMLElement {
             <div class="message-queue-header">
                 <i class="fas fa-layer-group text-xs"></i>
                 <span class="message-queue-title">${escapeHtml(
-                    this.t(this.received ? 'renderer.messageQueue.steeringTitle' : 'renderer.messageQueue.title', {
+                    this.t('renderer.messageQueue.title', {
                         count: this.queue.length
                     })
                 )}</span>
@@ -3785,30 +3790,32 @@ class MessageQueuePanel extends HTMLElement {
                 ${this.queue
                     .map(
                         (item, idx) => `
-                    <div class="message-queue-item" data-queue-id="${item.id}" data-queue-index="${idx}">
+                    <div class="message-queue-item" data-queue-id="${item.id}" data-queue-index="${idx}" data-group-index="${item.groupIndex}"${item.pendingInputId ? ' data-pending-input="true"' : ''}>
                         <div class="message-queue-item-content">
                             ${
-                                this.received
+                                item.pendingInputId
                                     ? ''
                                     : `<button type="button" class="message-queue-drag-handle" ${this.submittingIds.includes(item.id) ? 'disabled' : ''} title="${escapeHtml(this.t('renderer.messageQueue.reorder'))}" aria-label="${escapeHtml(this.t('renderer.messageQueue.reorder'))}">
                                 <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><circle cx="9" cy="5" r="1.5"/><circle cx="15" cy="5" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="9" cy="19" r="1.5"/><circle cx="15" cy="19" r="1.5"/></svg>
                             </button>`
                             }
-                            <span class="message-queue-item-text">${this._truncateText(item.message, 60)}</span>
-                        </div>
-                        ${
-                            this.received
-                                ? `<span class="message-queue-title" title="${escapeHtml(this.t('chat.steer.pending'))}">${escapeHtml(this.t('renderer.messageQueue.received'))}</span>`
-                                : `<div class="message-queue-item-actions">
                             ${
-                                this.running && !this.activeGoalRunning
-                                    ? `<button type="button" class="message-queue-action-btn message-queue-action-btn-labeled" data-action="steer" ${item.attachedFilePaths?.length || item.attachedImages?.length ? 'disabled' : ''} title="${escapeHtml(this.t(item.attachedFilePaths?.length || item.attachedImages?.length ? 'renderer.messageQueue.steer.textOnly' : 'renderer.messageQueue.steer.title'))}" aria-label="${escapeHtml(this.t('renderer.messageQueue.steer.title'))}">
-                                <i class="fas fa-comment-dots" aria-hidden="true"></i>
-                                <span class="action-label">${escapeHtml(this.t('renderer.messageQueue.steer'))}</span>
+                                item.groupIndex > 0
+                                    ? `<button type="button" class="message-queue-action-btn" data-action="pin-top" title="${escapeHtml(this.t('renderer.messageQueue.pinTop'))}" aria-label="${escapeHtml(this.t('renderer.messageQueue.pinTop'))}">
+                                <i class="fas fa-angles-up" aria-hidden="true"></i>
+                                <span class="action-label">${escapeHtml(this.t('renderer.messageQueue.pinTop'))}</span>
                             </button>`
                                     : ''
                             }
-                            <button class="message-queue-action-btn${this.running || this.activeGoalRunning ? ' message-queue-action-btn-labeled' : ''}" data-action="send" title="${escapeHtml(sendNowTitle)}" aria-label="${escapeHtml(sendNowTitle)}">
+                            <span class="message-queue-item-text">${this._truncateText(item.message, 60)}</span>
+                        </div>
+                        <div class="message-queue-item-actions">
+                            ${
+                                idx === 0
+                                    ? `<span class="message-queue-title"${item.pendingInputId ? '' : ` title="${escapeHtml(this.t('renderer.messageQueue.afterConversation.title'))}"`}>${escapeHtml(this.t(item.pendingInputId ? 'renderer.messageQueue.imminent' : 'renderer.messageQueue.afterConversation'))}</span>`
+                                    : ''
+                            }
+                            <button class="message-queue-action-btn" data-action="send" title="${escapeHtml(sendNowTitle)}" aria-label="${escapeHtml(sendNowTitle)}">
                                 <i class="fas ${this.activeGoalRunning ? 'fa-comment-dots' : 'fa-paper-plane'}" aria-hidden="true"></i>
                                 <span class="action-label">${escapeHtml(sendNowLabel)}</span>
                             </button>
@@ -3820,8 +3827,7 @@ class MessageQueuePanel extends HTMLElement {
                                 <i class="fas fa-trash"></i>
                                 <span class="action-label">${escapeHtml(this.t('renderer.messageQueue.delete'))}</span>
                             </button>
-                        </div>`
-                        }
+                        </div>
                     </div>
                 `
                     )
@@ -3841,7 +3847,6 @@ class MessageQueuePanel extends HTMLElement {
     }
 
     _bindEvents() {
-        if (this.received) return;
         const items = this.querySelectorAll('.message-queue-item');
         items.forEach((item) => {
             const id = item.dataset.queueId;
@@ -3854,12 +3859,6 @@ class MessageQueuePanel extends HTMLElement {
                 return;
             }
 
-            const steer = item.querySelector('[data-action="steer"]');
-            steer?.addEventListener('click', (event) => {
-                event.stopPropagation();
-                if (!steer.disabled) this.onSteer?.(id);
-            });
-
             const handle = item.querySelector('.message-queue-drag-handle');
             handle?.addEventListener('pointerdown', (event) => {
                 if (event.button !== 0 || event.isPrimary === false || this._drag) return;
@@ -3869,8 +3868,8 @@ class MessageQueuePanel extends HTMLElement {
                     pointerId: event.pointerId,
                     startY: event.clientY,
                     startTop: item.getBoundingClientRect().top,
-                    index: idx,
-                    targetIndex: idx,
+                    groupIndex: queueItem.groupIndex,
+                    targetGroupIndex: queueItem.groupIndex,
                     item,
                     handle,
                     list: item.parentElement,
@@ -3886,11 +3885,19 @@ class MessageQueuePanel extends HTMLElement {
             });
             handle?.addEventListener('keydown', (event) => {
                 const delta = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0;
-                const targetIndex = idx + delta;
-                if (!delta || targetIndex < 0 || targetIndex >= this.queue.length) return;
+                if (!delta) return;
+                // 重排只在排队条目内部进行：索引与边界都按 queue 组计算，避免合并列表中 pending 镜像条目导致错位
+                const groupCount = this.queue.filter((entry) => !entry.pendingInputId).length;
+                const targetIndex = queueItem.groupIndex + delta;
+                if (targetIndex < 0 || targetIndex >= groupCount) return;
                 event.preventDefault();
                 this.onReorder?.(id, targetIndex);
                 this.querySelectorAll('.message-queue-drag-handle')[targetIndex]?.focus();
+            });
+
+            item.querySelector('[data-action="pin-top"]')?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (this.onPinTop) this.onPinTop(id);
             });
 
             item.querySelector('[data-action="send"]')?.addEventListener('click', (e) => {
@@ -3926,24 +3933,28 @@ class MessageQueuePanel extends HTMLElement {
     _updateDropTarget(clientY) {
         const drag = this._drag;
         if (!drag) return;
-        const otherItems = [...this.querySelectorAll('.message-queue-item')].filter((item) => item !== drag.item);
-        drag.targetIndex = otherItems.findIndex((item) => {
+        // 拖拽只在排队条目之间重排：pending 镜像条目不参与索引计算，避免组间错位
+        const queueItems = [...this.querySelectorAll('.message-queue-item')].filter(
+            (item) => !item.dataset.pendingInput
+        );
+        const otherQueueItems = queueItems.filter((item) => item !== drag.item);
+        drag.targetGroupIndex = otherQueueItems.findIndex((item) => {
             const bounds = item.getBoundingClientRect();
             return clientY < bounds.top + bounds.height / 2 - (drag.nudges.get(item) || 0);
         });
-        if (drag.targetIndex === -1) drag.targetIndex = otherItems.length;
+        if (drag.targetGroupIndex === -1) drag.targetGroupIndex = otherQueueItems.length;
 
         const list = drag.list;
-        const currentIndex = [...list.querySelectorAll('.message-queue-item')].indexOf(drag.item);
-        const targetItem = otherItems[drag.targetIndex] || null;
-        if (currentIndex !== drag.targetIndex) {
-            const previousPositions = new Map(otherItems.map((item) => [item, item.getBoundingClientRect()]));
+        const currentGroupIndex = queueItems.indexOf(drag.item);
+        const targetItem = otherQueueItems[drag.targetGroupIndex] || null;
+        drag.queueItems = queueItems;
+        if (currentGroupIndex !== drag.targetGroupIndex) {
+            const previousPositions = new Map(otherQueueItems.map((item) => [item, item.getBoundingClientRect()]));
             if (targetItem) {
                 list.insertBefore(drag.item, targetItem);
             } else {
                 list.appendChild(drag.item);
             }
-            drag.targetIndex = [...list.querySelectorAll('.message-queue-item')].indexOf(drag.item);
             this._animateReorderedItems(previousPositions);
         }
         this._updateDragFeedback(clientY);
@@ -3964,8 +3975,7 @@ class MessageQueuePanel extends HTMLElement {
         }
         drag.item.style.setProperty('--queue-offset', `${drag.offset}px`);
 
-        const items = [...drag.list.querySelectorAll('.message-queue-item')];
-        const neighbor = items[drag.targetIndex + Math.sign(drag.offset)];
+        const neighbor = drag.queueItems?.[drag.targetGroupIndex + Math.sign(drag.offset)];
         for (const item of drag.nudges.keys()) {
             if (item === neighbor) continue;
             item.style.removeProperty('--queue-offset');
@@ -4037,9 +4047,9 @@ class MessageQueuePanel extends HTMLElement {
     _finishDrag(event) {
         const drag = this._drag;
         if (!drag || event.pointerId !== drag.pointerId) return;
-        const shouldCommit = drag.dragging && drag.targetIndex !== drag.index && this.onReorder;
+        const shouldCommit = drag.dragging && drag.targetGroupIndex !== drag.groupIndex && this.onReorder;
         this._resetDrag(!shouldCommit);
-        if (shouldCommit) this.onReorder(drag.id, drag.targetIndex);
+        if (shouldCommit) this.onReorder(drag.id, drag.targetGroupIndex);
     }
 
     _resetDrag(restoreOrder = false) {

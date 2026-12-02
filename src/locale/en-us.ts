@@ -14,7 +14,7 @@ import { modelEnUs } from '../common/locale/model.js';
 export const enUs: Record<string, string> = {
     'chat.followUp.title': 'Follow-up message behavior',
     'chat.followUp.description':
-        'Queue follow-up messages or steer the next model request without interrupting the current output. While running, Enter uses the default, Ctrl+Enter uses the opposite, and Shift+Enter inserts a newline.',
+        'Queue follow-up messages or steer the next model request without interrupting the current output. While running, Enter uses the default and Ctrl+Enter uses the opposite.',
     'chat.followUp.queue': 'Queue',
     'chat.followUp.steer': 'Steer',
     'chat.followUp.hint.queue': 'Enter to queue · Ctrl+Enter to steer · Shift+Enter for a newline',
@@ -2195,13 +2195,13 @@ export const enUs: Record<string, string> = {
     'renderer.messageQueue.title': 'Message Queue (${count})',
     'renderer.messageQueue.empty': '(empty message)',
     'renderer.messageQueue.reorder': 'Drag to reorder; use arrow keys to move',
+    'renderer.messageQueue.pinTop': 'Pin to top',
     'renderer.messageQueue.sendNow': 'Send now',
     'renderer.messageQueue.steer': 'Steer',
-    'renderer.messageQueue.interruptAndSend': 'Interrupt & send',
-    'renderer.messageQueue.steer.title': 'Add to the next model request without interrupting the current output',
-    'renderer.messageQueue.steer.textOnly': 'Steering supports text only; keep messages with attachments queued',
-    'renderer.messageQueue.steeringTitle': 'Supplemental input (${count})',
-    'renderer.messageQueue.received': 'Received',
+    'renderer.messageQueue.interruptAndSend': 'Jump the queue & send now',
+    'renderer.messageQueue.imminent': 'Sending soon',
+    'renderer.messageQueue.afterConversation': 'Sends after the conversation ends',
+    'renderer.messageQueue.afterConversation.title': 'Queued after the current turn and sent in order once it ends',
     'renderer.messageQueue.sendNow.interruptTitle': 'Interrupt the current task and send this message now',
     'renderer.messageQueue.sendNow.title': 'Send this message now',
     'renderer.messageQueue.sendNow.goalTitle':

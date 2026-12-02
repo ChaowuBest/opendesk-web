@@ -2005,6 +2005,19 @@ const registerTaskManagerAPIHandlers = () => {
         task.removeReturnedUserInput(inputId);
         return { status: 'ok' };
     });
+    ipcMain.handle('taskManager:removePendingUserInput', (_event, taskId, inputId) => {
+        const task = globalState.taskManagerState.getTask(taskId);
+        if (!task || typeof inputId !== 'string') return { status: 'error', message: t('chat.steer.invalid') };
+        // 已注入消费或不存在时返回 error，renderer 据此放弃本地乐观更新
+        if (!task.removePendingUserInput(inputId)) return { status: 'error', message: t('chat.steer.invalid') };
+        return { status: 'ok' };
+    });
+    ipcMain.handle('taskManager:movePendingUserInputToFront', (_event, taskId, inputId) => {
+        const task = globalState.taskManagerState.getTask(taskId);
+        if (!task || typeof inputId !== 'string') return { status: 'error', message: t('chat.steer.invalid') };
+        task.movePendingUserInputToFront(inputId);
+        return { status: 'ok' };
+    });
     ipcMain.handle('taskManager:submitMessage', async (_event, taskId, details) => {
         return submitGuiTaskMessage(globalState.taskManagerState, taskId, details);
     });

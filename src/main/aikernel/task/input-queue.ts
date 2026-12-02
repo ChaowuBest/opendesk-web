@@ -57,6 +57,18 @@ export class TaskInputQueue {
         this.pending = this.pending.filter((input) => input.id !== id);
     }
 
+    has(id: string): boolean {
+        return this.pending.some((input) => input.id === id);
+    }
+
+    /** 将一条待引导输入移到队首，成为下一个注入模型请求的消息。 */
+    moveToFront(id: string): void {
+        const index = this.pending.findIndex((input) => input.id === id);
+        if (index <= 0) return;
+        const [input] = this.pending.splice(index, 1);
+        this.pending.unshift(input);
+    }
+
     /** Admission and the empty check are synchronous so settling cannot lose accepted input. */
     closeIfEmpty(): boolean {
         if (this.hasPending) return false;
