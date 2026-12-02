@@ -501,8 +501,14 @@ class TaskView extends HTMLElement {
         this._browserIdleTimer = null;
         /** @type {Array<{id: string, message: string, attachedFilePaths: string[], attachedImages: string[], selectedModel?: string, reasoningEffort?: string}>} 消息队列 */
         this.messageQueue = [];
+        this.pendingUserInputs = [];
+        this._steeringTurnId = null;
+        this._queueSteeringIds = new Set();
         /** @type {boolean} 正在执行 sendQueueMessageImmediately 流程 */
         this._immediateQueueSending = false;
+        this._queueAutoSendPaused = false;
+        this._manualStopPending = false;
+        this._inputQueueRevision = 0;
         /** @type {Map<string, Set<number>>} 跟踪已渲染的用户消息 part（message_id → part_index 集合），防止重复渲染 */
         this._renderedUserParts = new Map();
         /** @type {Map<string, Array<object>>} 增量消息的完整 part 快照。 */
@@ -4375,6 +4381,7 @@ class TaskView extends HTMLElement {
     };
 
     async reload() {
+        const inputQueueRevision = this._inputQueueRevision;
         const compactRevision = this._compactProgressRevision || 0;
         this._assistantProgressBuffer.clear();
         // 丢弃上一任务/上一轮的测速状态与估算基线，避免 reload 后旧消息的
@@ -4395,6 +4402,7 @@ class TaskView extends HTMLElement {
             // 如果在 await 期间有更新的 reload() 被触发，丢弃本次操作
             if (version !== this._reloadVersion) return;
 
+            if (inputQueueRevision === this._inputQueueRevision) this._applyInputQueueState(task_state);
             const previousStatus = this.task_status;
             this.task_status = task_state.task_status || 'waiting';
             if (this.task_status === 'running') {
@@ -4513,6 +4521,7 @@ class TaskView extends HTMLElement {
                     : this._latestCompactProgress
             );
             this._fillHistoryViewportIfNeeded();
+            this._updatePendingUserInputs();
             this.tryScrollToEnd();
 
             // 刷新任务计划面板数据（不影响侧边栏展开状态）
@@ -5055,10 +5064,14 @@ class TaskView extends HTMLElement {
             if (this.task_status === 'running') {
                 inputWidget.setDisabled(true);
                 inputWidget.setStopMode(true, async () => {
+                    const wasPaused = this._queueAutoSendPaused;
+                    this._manualStopPending = true;
+                    this._queueAutoSendPaused = true;
                     try {
                         if (this._hasActiveGoal()) {
                             const stopped = await this._stopActiveGoal();
                             if (!stopped) {
+                                this._queueAutoSendPaused = wasPaused;
                                 return;
                             }
                         } else {
@@ -5075,12 +5088,11 @@ class TaskView extends HTMLElement {
                         // 手动停止后启动浏览器空闲回收定时器，
                         // 避免因状态已提前设为 stopped 导致订阅回调跳过定时器启动
                         this._startBrowserIdleTimer();
-                        // 手动停止后尝试自动发送队列中的消息（非"立即发送"流程时）
-                        if (!this._immediateQueueSending) {
-                            this._autoSendQueueMessages();
-                        }
+                        // Manual stop leaves queued input available for an explicit send.
                     } catch (error) {
                         console.error('Failed to stop task:', error);
+                    } finally {
+                        this._manualStopPending = false;
                     }
                 });
             } else {
@@ -5093,8 +5105,7 @@ class TaskView extends HTMLElement {
                 taskManagerAPI: window.taskManagerAPI,
                 currentTaskId: this.task_id,
                 clearMessageQueue: () => {
-                    this.messageQueue = [];
-                    this._updateMessageQueuePanel();
+                    for (const item of [...this.messageQueue]) void this.removeFromMessageQueue(item.id);
                 }
             });
         }
@@ -5123,9 +5134,20 @@ class TaskView extends HTMLElement {
      * 从队列中删除消息
      * @param {string} id 消息 ID
      */
-    removeFromMessageQueue(id) {
-        this.messageQueue = this.messageQueue.filter((item) => item.id !== id);
+    async removeFromMessageQueue(id) {
+        if (this._queueSteeringIds.has(id)) return false;
+        const item = this.messageQueue.find((entry) => entry.id === id);
+        if (item?.returnedInputId) {
+            try {
+                await window.taskManagerAPI.removeReturnedInput(this.task_id, item.returnedInputId);
+            } catch (error) {
+                console.error('Failed to remove returned input:', error);
+                return false;
+            }
+        }
+        this.messageQueue = this.messageQueue.filter((entry) => entry.id !== id);
         this._updateMessageQueuePanel();
+        return true;
     }
 
     /** 将队列消息移动到指定位置，后续自动发送沿用此顺序。 */
@@ -5195,19 +5217,26 @@ class TaskView extends HTMLElement {
     async sendQueueMessageImmediately(id) {
         const item = this.messageQueue.find((q) => q.id === id);
         if (!item) return;
-        if (this._immediateQueueSending) return;
+        if (this._immediateQueueSending || this._queueSteeringIds.size > 0) return;
 
-        const goalInputResult = await this._handleRunningGoalInput(item, { alertUnsupported: true });
+        this._immediateQueueSending = true;
+        let goalInputResult;
+        try {
+            goalInputResult = await this._handleRunningGoalInput(item, { alertUnsupported: true });
+        } catch (error) {
+            this._immediateQueueSending = false;
+            console.error('Failed to route queue message:', error);
+            return;
+        }
         if (goalInputResult === 'submitted') {
-            this.removeFromMessageQueue(id);
+            await this.removeFromMessageQueue(id);
+            this._immediateQueueSending = false;
             return;
         }
         if (goalInputResult === 'unsupported' || goalInputResult === 'failed') {
+            this._immediateQueueSending = false;
             return;
         }
-
-        this._immediateQueueSending = true;
-        this.removeFromMessageQueue(id);
 
         // 立即锁定并滚动到底部，及时展示即将发出的新消息
         this.forceScrollToEnd();
@@ -5236,9 +5265,16 @@ class TaskView extends HTMLElement {
                 attachedImages: item.attachedImages,
                 selectedModel: item.selectedModel,
                 reasoningEffort: item.reasoningEffort,
-                selectedExecutionNodeId: item.selectedExecutionNodeId ?? null
+                selectedExecutionNodeId: item.selectedExecutionNodeId ?? null,
+                ...(item.returnedInputId ? { returnedInputId: item.returnedInputId } : {})
             });
+            this.messageQueue = this.messageQueue.filter((entry) => entry.id !== id);
+            this._updateMessageQueuePanel();
         } catch (error) {
+            // The backend may have accepted before a transport failure; retrying a returned ID is idempotent.
+            if (!this.messageQueue.some((entry) => entry.id === id)) this.messageQueue.unshift(item);
+            this._queueAutoSendPaused = true;
+            this._updateMessageQueuePanel();
             console.error('Failed to submit queue message immediately:', error);
             // 即使失败了也要重置标志位，防止永久阻塞自动发送
         } finally {
@@ -5259,12 +5295,13 @@ class TaskView extends HTMLElement {
      * 编辑队列中的消息（填充到输入框）
      * @param {Object} item 队列消息项
      */
-    editQueueMessage(item) {
+    async editQueueMessage(item) {
+        if (this._queueSteeringIds.has(item.id)) return;
         const inputWidget = this.querySelector(`#task-${this.task_id}-input`);
         if (!inputWidget) return;
 
-        // 从队列中删除
-        this.removeFromMessageQueue(item.id);
+        // Only move a persisted candidate to the composer after removing backend ownership.
+        if (!(await this.removeFromMessageQueue(item.id))) return;
 
         // 填充到输入框
         inputWidget.setText(item.message);
@@ -5286,10 +5323,11 @@ class TaskView extends HTMLElement {
      * 由订阅回调或 reload() 兜底在任务已经非 running 时调用。
      */
     _autoSendQueueMessages() {
-        if (this.messageQueue.length === 0) return;
+        if (this.messageQueue.length === 0 || this._queueAutoSendPaused || this._manualStopPending) return;
+        if (this.messageQueue[0].returnedInputId) return;
         if (this.task_status === 'running') return;
         // "立即发送"流程进行中（stopTask → submitMessage），跳过
-        if (this._immediateQueueSending) return;
+        if (this._immediateQueueSending || this._queueSteeringIds.size > 0) return;
 
         const item = this.messageQueue.shift();
         this._updateMessageQueuePanel();
@@ -5341,6 +5379,8 @@ class TaskView extends HTMLElement {
 
         const wasRunning = this.task_status === 'running';
         this.task_status = nextStatus;
+        if (nextStatus !== 'running') this._steeringTurnId = null;
+        this._updatePendingUserInputs();
         this.emitTaskStatusChanged(this.task_status);
         this._syncArtifactsTaskStatus();
         this.updateStopButtonVisibility();
@@ -5407,15 +5447,133 @@ class TaskView extends HTMLElement {
         updates.forEach((progress) => this._taskUpdateHandler(progress));
     }
 
+    _applyInputQueueState(state) {
+        if (typeof state.stop_requested_by_user === 'boolean') {
+            this._queueAutoSendPaused =
+                this._manualStopPending ||
+                state.stop_requested_by_user ||
+                (state.task_status !== 'running' && (state.returned_user_inputs?.length || 0) > 0);
+        }
+        if ('steering_turn_id' in state) this._steeringTurnId = state.steering_turn_id || null;
+        if (Array.isArray(state.returned_user_inputs)) {
+            const returned = new Map(state.returned_user_inputs.map((input) => [input.id, input]));
+            this.messageQueue = this.messageQueue.filter((item) => !item.returnedInputId || returned.has(item.id));
+            for (const input of returned.values()) {
+                const existing = this.messageQueue.find((item) => item.id === input.id);
+                const fields = { id: input.id, message: input.text, returnedInputId: input.id };
+                if (existing) Object.assign(existing, fields);
+                else this.messageQueue.push({ ...fields, attachedFilePaths: [], attachedImages: [] });
+            }
+        }
+        if (Array.isArray(state.pending_user_inputs)) this.pendingUserInputs = state.pending_user_inputs;
+        this._updateMessageQueuePanel();
+    }
+
+    _updatePendingUserInputs(inputs = this.pendingUserInputs) {
+        this.pendingUserInputs = inputs || [];
+        const panel = this.querySelector('#message-queue-panel');
+        if (!panel) return;
+        let pending = this.querySelector('#pending-user-inputs');
+        if (!pending) {
+            pending = document.createElement('message-queue-panel');
+            pending.id = 'pending-user-inputs';
+            pending.setAttribute('role', 'status');
+            panel.before(pending);
+        }
+        pending.setQueue(
+            this.pendingUserInputs.map((input) => ({ id: input.id, message: input.text })),
+            { received: true, running: this.task_status === 'running' }
+        );
+    }
+
+    async steerQueueMessage(id) {
+        const item = this.messageQueue.find((entry) => entry.id === id);
+        if (!item || this.task_status !== 'running' || this._immediateQueueSending || this._queueSteeringIds.size > 0)
+            return;
+        this._queueSteeringIds.add(id);
+        this._updateMessageQueuePanel();
+        let result;
+        try {
+            result = await this._submitSteeringInput(item, { inputId: id, queued: true });
+            if (result.status === 'ok')
+                this.messageQueue = this.messageQueue.filter((entry) => entry.id !== id || entry.returnedInputId);
+        } finally {
+            this._queueSteeringIds.delete(id);
+            this._updateMessageQueuePanel();
+            // A stop can arrive before the acknowledgement. Resume ordinary queue
+            // sending only after ownership of the selected message has been resolved.
+            if (
+                (result?.status === 'ok' || result?.code === 'not_running') &&
+                this.task_status !== 'running' &&
+                this._queueSteeringIds.size === 0
+            )
+                this._autoSendQueueMessages();
+        }
+    }
+
+    async _submitSteeringInput(detail, options = {}) {
+        const inputId = options.inputId || crypto.randomUUID();
+        const expectedTurnId = this._steeringTurnId;
+        const retainInput = () => {
+            if (!options.queued) this.addToMessageQueue(detail);
+        };
+        try {
+            if ((detail.attachedFilePaths?.length || 0) + (detail.attachedImages?.length || 0) > 0) {
+                throw new Error(taskViewT('chat.steer.textOnly'));
+            }
+            const goalResult = await this._handleRunningGoalInput(detail, { alertUnsupported: true });
+            if (goalResult === 'submitted') return { status: 'ok' };
+            if (goalResult === 'failed' || goalResult === 'unsupported') {
+                retainInput();
+                return { status: 'error', code: goalResult };
+            }
+            if (!expectedTurnId) {
+                retainInput();
+                if (!options.queued && this.task_status !== 'running') this._autoSendQueueMessages();
+                return { status: 'error', code: 'unknown_turn' };
+            }
+            const result = await window.taskManagerAPI.steerMessage(this.task_id, {
+                message: detail.message,
+                inputId,
+                expectedTurnId
+            });
+            if (result.status !== 'ok') {
+                if (result.code === 'not_running' || result.code === 'settling' || result.code === 'turn_mismatch') {
+                    retainInput();
+                    // A mismatch or settling response means the backend still owns a
+                    // running turn, even if this view has not received its status yet.
+                    if (!options.queued && result.code === 'not_running' && this.task_status !== 'running')
+                        this._autoSendQueueMessages();
+                    return result;
+                }
+                throw new Error(taskViewT(result.messageKey));
+            }
+            // The backend publishes the queue snapshot; never append to the active history here.
+            return result;
+        } catch (error) {
+            retainInput();
+            window.notificationAPI?.sendNotification?.(
+                'error',
+                taskViewT('chat.steer.failed'),
+                taskViewT('chat.steer.savedToQueue'),
+                error?.message || String(error)
+            );
+            return { status: 'error', code: 'delivery_error' };
+        }
+    }
+
     /**
      * 更新消息队列面板显示
      */
     _updateMessageQueuePanel() {
+        this._updatePendingUserInputs();
         const panel = this.querySelector('#message-queue-panel');
         if (!panel) return;
 
         panel.setQueue(this.messageQueue, {
-            activeGoalRunning: this.task_status === 'running' && this._hasActiveGoal()
+            activeGoalRunning: this.task_status === 'running' && this._hasActiveGoal(),
+            running: this.task_status === 'running',
+            submittingIds: [...this._queueSteeringIds]
         });
     }
 
@@ -7853,6 +8011,12 @@ class TaskView extends HTMLElement {
                     if (!this.isConnected || connectionEpoch !== this._connectionEpoch) {
                         return;
                     }
+                    if (progress.type === 'input_queue') {
+                        this._inputQueueRevision++;
+                        this._applyInputQueueState({ ...progress, pending_user_inputs: progress.inputs });
+                        if (this._reloading) this._deferTaskUpdateDuringReload(progress);
+                        return;
+                    }
                     if (progress.type === 'compact') {
                         this._latestCompactProgress = progress;
                         this._compactProgressRevision = (this._compactProgressRevision || 0) + 1;
@@ -8415,6 +8579,10 @@ class TaskView extends HTMLElement {
             }
         });
 
+        input_widget.addEventListener('steer', (event) => {
+            void this._submitSteeringInput(event.detail);
+        });
+
         // 监听消息队列事件
         input_widget.addEventListener('queue', (event) => {
             this.addToMessageQueue(event.detail);
@@ -8427,7 +8595,8 @@ class TaskView extends HTMLElement {
                 (id) => this.sendQueueMessageImmediately(id),
                 (item) => this.editQueueMessage(item),
                 (id) => this.removeFromMessageQueue(id),
-                (id, targetIndex) => this.reorderMessageQueue(id, targetIndex)
+                (id, targetIndex) => this.reorderMessageQueue(id, targetIndex),
+                (id) => this.steerQueueMessage(id)
             );
         }
 

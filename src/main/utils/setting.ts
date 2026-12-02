@@ -305,6 +305,7 @@ const TerminalCliSchema = z.object({
 });
 
 const TaskSettingSchema = z.object({
+    follow_up_behavior: z.enum(['queue', 'steer']).optional().describe('运行中后续消息处理方式，未设置时排队'),
     auto_retry: z.boolean().default(true).describe('LLM 请求失败时是否自动重试'),
     generate_taskname: z.boolean().default(true).describe('创建任务时是否自动生成任务名称'),
     termination_check: z.boolean().default(true).describe('是否自动检测并恢复异常中断的任务'),

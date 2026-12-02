@@ -471,6 +471,11 @@ function exposeTaskManagerAPI() {
             }
             return result.data;
         },
+        steerMessage: (taskId, details) => ipcRenderer.invoke('taskManager:steerMessage', taskId, details),
+        removeReturnedInput: async (taskId, inputId) => {
+            const result = await ipcRenderer.invoke('taskManager:removeReturnedInput', taskId, inputId);
+            if (result.status !== 'ok') throw new Error(result.message);
+        },
         submitMessage: async (taskId, message) => {
             const result = await ipcRenderer.invoke('taskManager:submitMessage', taskId, message);
             if (result.status !== 'ok') {

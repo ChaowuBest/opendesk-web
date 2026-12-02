@@ -1984,6 +1984,27 @@ const registerTaskManagerAPIHandlers = () => {
     ipcMain.handle('taskManager:getAttachmentFileSupport', () => {
         return { status: 'ok', data: getAttachmentFileSupport() };
     });
+    ipcMain.handle('taskManager:steerMessage', (_event, taskId, details) => {
+        const task = globalState.taskManagerState.getTask(taskId);
+        if (!task) return { status: 'error', code: 'not_found', messageKey: 'chat.steer.notFound' };
+        if (
+            typeof details?.message !== 'string' ||
+            typeof details?.inputId !== 'string' ||
+            typeof details?.expectedTurnId !== 'string'
+        ) {
+            return { status: 'error', code: 'invalid_input', messageKey: 'chat.steer.invalid' };
+        }
+        return task.steerUserMessage(details.message, {
+            inputId: details.inputId,
+            expectedTurnId: details.expectedTurnId
+        });
+    });
+    ipcMain.handle('taskManager:removeReturnedInput', (_event, taskId, inputId) => {
+        const task = globalState.taskManagerState.getTask(taskId);
+        if (!task || typeof inputId !== 'string') return { status: 'error', message: t('chat.steer.invalid') };
+        task.removeReturnedUserInput(inputId);
+        return { status: 'ok' };
+    });
     ipcMain.handle('taskManager:submitMessage', async (_event, taskId, details) => {
         return submitGuiTaskMessage(globalState.taskManagerState, taskId, details);
     });

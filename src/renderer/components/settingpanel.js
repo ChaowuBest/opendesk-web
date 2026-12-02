@@ -589,6 +589,10 @@ class SettingPanel extends HTMLElement {
             .sp-form-group .od-sp-field-error { margin-top: 5px; font-size: 11px; line-height: 1.4; color: var(--sp-color-danger); }
 
             /* ── Toggle Switch ── */
+            .sp-follow-up-options { display: flex; gap: 4px; padding: 4px; border-radius: 20px; background: var(--sp-color-border-light); flex-shrink: 0; }
+            .sp-follow-up-options button { border: none; border-radius: 16px; padding: 6px 16px; background: transparent; color: var(--sp-color-text-secondary); cursor: pointer; }
+            .sp-follow-up-options button[aria-pressed="true"] { background: var(--sp-color-bg); color: var(--sp-color-text); box-shadow: 0 1px 4px #0002; }
+            .sp-follow-up-options button:focus-visible { outline: 2px solid var(--sp-color-text-secondary); outline-offset: 2px; }
             .sp-toggle-row {
                 display: flex;
                 align-items: center;
@@ -2722,6 +2726,16 @@ class SettingPanel extends HTMLElement {
                     <span style="margin-left:auto;font-size:12px;color:var(--sp-color-text-tertiary);display:flex;align-items:center;gap:4px">
                         ${navigator.platform?.includes('Mac') ? '⌘' : 'Ctrl'} + <kbd style="padding:1px 5px;background:var(--sp-color-border-light);border-radius:3px;font-size:11px;color:var(--sp-color-text-secondary)">+</kbd> / <kbd style="padding:1px 5px;background:var(--sp-color-border-light);border-radius:3px;font-size:11px;color:var(--sp-color-text-secondary)">-</kbd>
                     </span>
+                </div>
+            </div>
+            <div class="sp-toggle-row">
+                <div class="sp-toggle-info">
+                    <div id="follow-up-label" class="sp-toggle-label">${this._t('chat.followUp.title')}</div>
+                    <div id="follow-up-description" class="sp-toggle-desc">${this._t('chat.followUp.description')}</div>
+                </div>
+                <div class="sp-follow-up-options" role="group" aria-labelledby="follow-up-label" aria-describedby="follow-up-description">
+                    <button type="button" data-follow-up="queue" aria-pressed="${this.currentData?.task_config?.follow_up_behavior !== 'steer'}">${this._t('chat.followUp.queue')}</button>
+                    <button type="button" data-follow-up="steer" aria-pressed="${this.currentData?.task_config?.follow_up_behavior === 'steer'}">${this._t('chat.followUp.steer')}</button>
                 </div>
             </div>
             <hr class="sp-section-divider">
@@ -5424,6 +5438,19 @@ class SettingPanel extends HTMLElement {
         this._bindGeneralSectionEvents();
     }
 
+    _bindFollowUpBehavior() {
+        this.querySelectorAll('[data-follow-up]').forEach((button) => {
+            button.onclick = () => {
+                this.currentData.task_config ??= {};
+                this.currentData.task_config.follow_up_behavior = button.dataset.followUp;
+                this.querySelectorAll('[data-follow-up]').forEach((option) => {
+                    option.setAttribute('aria-pressed', String(option === button));
+                });
+                this.saveImmediately();
+            };
+        });
+    }
+
     /** 绑定通用设置区块内的事件；区块被重建（refreshGeneralSection）后必须重绑一次 */
     _bindGeneralSectionEvents() {
         bindDropdownSelects(this);
@@ -5470,6 +5497,7 @@ class SettingPanel extends HTMLElement {
             this.currentData.gui_config.output_mode = e.target.value;
             this.saveImmediately();
         });
+        this._bindFollowUpBehavior();
         this.querySelector('#send-shortcut-select')?.addEventListener('change', (e) => {
             if (!this.currentData.gui_config) this.currentData.gui_config = {};
             this.currentData.gui_config.ctrl_enter_send = e.target.value === 'ctrl-enter';

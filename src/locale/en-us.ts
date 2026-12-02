@@ -12,6 +12,24 @@
 import { modelEnUs } from '../common/locale/model.js';
 
 export const enUs: Record<string, string> = {
+    'chat.followUp.title': 'Follow-up message behavior',
+    'chat.followUp.description':
+        'Queue follow-up messages or steer the next model request without interrupting the current output. While running, Enter uses the default, Ctrl+Enter uses the opposite, and Shift+Enter inserts a newline.',
+    'chat.followUp.queue': 'Queue',
+    'chat.followUp.steer': 'Steer',
+    'chat.followUp.hint.queue': 'Enter to queue · Ctrl+Enter to steer · Shift+Enter for a newline',
+    'chat.followUp.hint.steer': 'Enter to steer · Ctrl+Enter to queue · Shift+Enter for a newline',
+    'chat.steer.invalid': 'Enter supplemental text between 1 and 64,000 characters.',
+    'chat.steer.notRunning': 'The task is no longer running.',
+    'chat.steer.turnMismatch': 'The active turn has changed. Your message has been kept in the queue.',
+    'chat.steer.notFound': 'This task could not be found.',
+    'chat.steer.settling': 'The task is settling; the message will remain queued.',
+    'chat.steer.full': 'There are too many pending inputs. Try again shortly.',
+    'chat.steer.pending': 'Supplemental input received; awaiting the next model request:',
+    'chat.steer.textOnly': 'Steering currently supports text only. The message with attachments has been queued.',
+    'chat.steer.failed': 'Supplemental input was not submitted',
+    'chat.steer.savedToQueue': 'Your message is saved in the queue for retrying or editing.',
+
     'credentials.oldPassword': 'Old password',
     'credentials.clear': 'Clear passwords',
     'credentials.clearConfirm':
@@ -2178,6 +2196,13 @@ export const enUs: Record<string, string> = {
     'renderer.messageQueue.empty': '(empty message)',
     'renderer.messageQueue.reorder': 'Drag to reorder; use arrow keys to move',
     'renderer.messageQueue.sendNow': 'Send now',
+    'renderer.messageQueue.steer': 'Steer',
+    'renderer.messageQueue.interruptAndSend': 'Interrupt & send',
+    'renderer.messageQueue.steer.title': 'Add to the next model request without interrupting the current output',
+    'renderer.messageQueue.steer.textOnly': 'Steering supports text only; keep messages with attachments queued',
+    'renderer.messageQueue.steeringTitle': 'Supplemental input (${count})',
+    'renderer.messageQueue.received': 'Received',
+    'renderer.messageQueue.sendNow.interruptTitle': 'Interrupt the current task and send this message now',
     'renderer.messageQueue.sendNow.title': 'Send this message now',
     'renderer.messageQueue.sendNow.goalTitle':
         'An active goal is running. This will be sent as supplemental goal context.',

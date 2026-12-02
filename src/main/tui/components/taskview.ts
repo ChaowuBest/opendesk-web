@@ -1828,6 +1828,8 @@ export class TaskView implements Component {
                 this.ensureGoalPanelLast();
             }
             await view.update(chunkUpdate);
+        } else if (chunkUpdate.type === 'input_queue') {
+            // Pending input does not alter the current streaming view. User chunks render it after consumption.
         } else if (chunkUpdate.type === 'goal_eval') {
             this.onGoalEvalUpdate?.(chunkUpdate);
         } else {

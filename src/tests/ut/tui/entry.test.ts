@@ -383,6 +383,46 @@ describe('OpenDeskTUI active task view state', () => {
         expect(tui.tui.requestRender).toHaveBeenCalled();
     });
 
+    test.each(['current', 'changed', 'finished', 'switched'])(
+        'ordinary steering preserves its target across async routing (%s)',
+        async (state) => {
+            let turnId = 'turn-a';
+            const task = {
+                task_id: 'task-a',
+                task_status: 'running',
+                message_queue: [] as string[],
+                getSteeringTurnId: () => turnId,
+                steerUserMessage: jest.fn((_text, options) => ({
+                    status: options.expectedTurnId === turnId && task.task_status === 'running' ? 'ok' : 'error'
+                }))
+            };
+            const tui = Object.assign(Object.create(OpenDeskTUI.prototype), {
+                taskView: { taskState: task, communicate: jest.fn() },
+                bindOutputDisplayLevelToTask: jest.fn(),
+                syncTaskName: jest.fn(),
+                inputArea: { enqueueMessage: jest.fn() },
+                processQueue: jest.fn(),
+                tui: { requestRender: jest.fn() }
+            }) as any;
+            tui.submitActiveGoalSupplementIfNeeded = jest.fn(async () => {
+                if (state === 'changed' || state === 'switched') turnId = 'turn-b';
+                if (state === 'finished') task.task_status = 'stopped';
+                if (state === 'switched')
+                    tui.taskView.taskState = { task_id: 'task-b', task_status: 'running', message_queue: [] };
+                return false;
+            });
+            await tui.onRequestSubmit('target turn a');
+            expect(task.steerUserMessage).toHaveBeenCalledWith('target turn a', { expectedTurnId: 'turn-a' });
+            expect(tui.taskView.communicate).not.toHaveBeenCalled();
+            if (state === 'current') expect(tui.inputArea.enqueueMessage).not.toHaveBeenCalled();
+            else if (state === 'switched') {
+                expect(task.message_queue).toEqual(['target turn a']);
+                expect(tui.taskView.taskState.message_queue).toEqual([]);
+            } else expect(tui.inputArea.enqueueMessage).toHaveBeenCalledWith('target turn a');
+            expect(tui.processQueue).toHaveBeenCalledTimes(state === 'finished' ? 1 : 0);
+        }
+    );
+
     test('running active goal input is submitted as supplemental context without starting a user turn', async () => {
         const task = {
             task_id: 'task-1',
@@ -399,7 +439,8 @@ describe('OpenDeskTUI active task view state', () => {
             },
             persistLater: jest.fn(),
             sendSubscriptionFeedback: jest.fn(),
-            isGoalRuntimeInterrupted: jest.fn(() => false)
+            isGoalRuntimeInterrupted: jest.fn(() => false),
+            getSteeringTurnId: jest.fn(() => 'goal-turn')
         } as any;
         GoalController.create(task, { objective: 'ship fix', source: 'tui' });
         task.task_status = 'running';

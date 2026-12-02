@@ -236,6 +236,7 @@ class AgentInput extends HTMLElement {
         /** 任务是否正在运行（用于消息队列提示） */
         this.isRunning = false;
         this.runningInputMode = 'queue';
+        this.followUpBehavior = 'queue';
         this.showStopButton = false;
         this.onStopCallback = null;
         this.slashCommandExecuting = false;
@@ -477,6 +478,7 @@ class AgentInput extends HTMLElement {
             this.isModelNotSelected = this.availableModels.length > 0 && !this.selectedModel;
             // 加载 Ctrl+Enter 设置
             this.ctrlEnterSend = !!settingObj.gui_config?.ctrl_enter_send;
+            this.followUpBehavior = settingObj.task_config?.follow_up_behavior === 'steer' ? 'steer' : 'queue';
             // 加载视觉能力映射
             await this.loadVisionSupport();
             // 模型列表已就绪后再加载各模型支持的推理档位（修复：并发加载时
@@ -591,6 +593,8 @@ class AgentInput extends HTMLElement {
      * @param {object} newData 设置对象
      */
     applySendShortcutSetting(newData) {
+        this.followUpBehavior = newData?.task_config?.follow_up_behavior === 'steer' ? 'steer' : 'queue';
+        this.updateInputState();
         const newCtrlEnterSend = !!newData?.gui_config?.ctrl_enter_send;
         if (this.ctrlEnterSend === newCtrlEnterSend) return;
         this.ctrlEnterSend = newCtrlEnterSend;
@@ -1290,7 +1294,9 @@ class AgentInput extends HTMLElement {
 
         // 显示或隐藏队列提示
         if (queueHint) {
-            queueHint.style.display = this.isRunning && this.runningInputMode === 'queue' ? 'flex' : 'none';
+            queueHint.style.display = this.isRunning ? 'flex' : 'none';
+            const text = queueHint.querySelector('.agent-input-queue-hint-text');
+            if (text) text.textContent = this.t(`chat.followUp.hint.${this.followUpBehavior}`);
         }
 
         // 发送组与停止按钮互斥显示：任务运行中且输入为空时只显示停止按钮
@@ -1369,6 +1375,7 @@ class AgentInput extends HTMLElement {
     }
 
     _placeholderTemplate() {
+        if (this.isRunning && !this.searchMode) return this.t(`chat.followUp.hint.${this.followUpBehavior}`);
         if (this.searchMode) {
             return this.t('renderer.agentInput.placeholder.search');
         }
@@ -1378,6 +1385,7 @@ class AgentInput extends HTMLElement {
     }
 
     getSubmitTitle() {
+        if (this.isRunning && !this.searchMode) return this.t(`chat.followUp.hint.${this.followUpBehavior}`);
         return this.ctrlEnterSend
             ? this.t('renderer.agentInput.submit.ctrlEnterTitle')
             : this.t('renderer.agentInput.submit.enterTitle');
@@ -1504,9 +1512,9 @@ class AgentInput extends HTMLElement {
                 <!-- 图片预览区域 -->
                 <div id="agent-input-image-previews" class="agent-input-image-previews" style="display:${this.attachedImages.length > 0 ? 'flex' : 'none'};"></div>
                 <!-- 任务运行时的队列提示 -->
-                <div id="agent-input-queue-hint" class="agent-input-queue-hint" style="display: ${this.isRunning && this.runningInputMode === 'queue' ? 'flex' : 'none'};">
+                <div id="agent-input-queue-hint" class="agent-input-queue-hint" style="display: ${this.isRunning ? 'flex' : 'none'};">
                     <i class="fas fa-clock"></i>
-                    <span class="agent-input-queue-hint-text">${escapeHtml(this.t('renderer.agentInput.queueHint'))}</span>
+                    <span class="agent-input-queue-hint-text">${escapeHtml(this.t(`chat.followUp.hint.${this.followUpBehavior}`))}</span>
                 </div>
                 <!-- 主要输入区域 -->
                 <div class="px-3.5 pt-2.5 pb-1">
@@ -2755,7 +2763,7 @@ class AgentInput extends HTMLElement {
         this.bindSkillItemEvents();
 
         // 提交消息的函数
-        const handleSubmit = async () => {
+        const handleSubmit = async (opposite = false) => {
             if (this.speechRecording) {
                 return;
             }
@@ -2785,9 +2793,10 @@ class AgentInput extends HTMLElement {
                 return;
             }
 
-            // 任务运行中时，消息进入队列
-            if (this.isRunning && message) {
-                const queueEvent = new CustomEvent('queue', {
+            // 运行中只选择消息的投递方式；引导不会停止正在进行的模型请求。
+            if (this.isRunning && (message || this.attachedImages.length > 0)) {
+                const mode = opposite ? (this.followUpBehavior === 'steer' ? 'queue' : 'steer') : this.followUpBehavior;
+                const queueEvent = new CustomEvent(mode, {
                     detail: {
                         message: message,
                         attachedFilePaths: [...this.attachedFilePaths],
@@ -2976,6 +2985,11 @@ class AgentInput extends HTMLElement {
             // 补全面板打开时优先处理键盘导航
             if (this.handleAutocompleteKeydown(e)) return;
 
+            if (this.isRunning && !this.searchMode && e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.metaKey) {
+                e.preventDefault();
+                void handleSubmit(e.ctrlKey);
+                return;
+            }
             if (this.ctrlEnterSend) {
                 if (e.ctrlKey && e.key === 'Enter') {
                     e.preventDefault();
@@ -3632,7 +3646,7 @@ class ApplicationAgentInput extends HTMLElement {
 /**
  * 消息队列面板组件
  * 显示在 AgentInput 上方，仅在队列非空时显示
- * 每条消息有立即发送、编辑、删除三个操作按钮
+ * 每条消息有立即发送、编辑、删除三个操作按钮，运行时可补充到当前任务
  */
 class MessageQueuePanel extends HTMLElement {
     constructor() {
@@ -3641,6 +3655,10 @@ class MessageQueuePanel extends HTMLElement {
         this.queue = [];
         this.queueRenderSignature = '';
         this.activeGoalRunning = false;
+        this.running = false;
+        this.received = false;
+        this.submittingIds = [];
+        this.onSteer = null;
         /** @type {Function | null} 立即发送回调 */
         this.onSendNow = null;
         /** @type {Function | null} 编辑回调 */
@@ -3687,8 +3705,14 @@ class MessageQueuePanel extends HTMLElement {
     setQueue(queue, options = {}) {
         const nextQueue = queue || [];
         const nextActiveGoalRunning = Boolean(options.activeGoalRunning);
+        this.running = Boolean(options.running);
+        this.received = Boolean(options.received);
+        this.submittingIds = options.submittingIds || [];
         const nextSignature = JSON.stringify({
             activeGoalRunning: nextActiveGoalRunning,
+            running: this.running,
+            received: this.received,
+            submittingIds: this.submittingIds,
             queue: nextQueue.map((item) => ({
                 id: item.id,
                 message: item.message,
@@ -3716,12 +3740,14 @@ class MessageQueuePanel extends HTMLElement {
      * @param {Function} onEdit 编辑回调 (item)
      * @param {Function} onDelete 删除回调 (id)
      * @param {Function} onReorder 排序回调 (id, targetIndex)
+     * @param {Function} onSteer 补充回调 (id)
      */
-    setCallbacks(onSendNow, onEdit, onDelete, onReorder) {
+    setCallbacks(onSendNow, onEdit, onDelete, onReorder, onSteer) {
         this.onSendNow = onSendNow;
         this.onEdit = onEdit;
         this.onDelete = onDelete;
         this.onReorder = onReorder;
+        this.onSteer = onSteer;
     }
 
     render() {
@@ -3735,13 +3761,24 @@ class MessageQueuePanel extends HTMLElement {
         this.style.display = 'block';
         const sendNowTitle = this.activeGoalRunning
             ? this.t('renderer.messageQueue.sendNow.goalTitle')
-            : this.t('renderer.messageQueue.sendNow.title');
+            : this.t(
+                  this.running ? 'renderer.messageQueue.sendNow.interruptTitle' : 'renderer.messageQueue.sendNow.title'
+              );
+        const sendNowLabel = this.t(
+            this.activeGoalRunning
+                ? 'renderer.messageQueue.steer'
+                : this.running
+                  ? 'renderer.messageQueue.interruptAndSend'
+                  : 'renderer.messageQueue.sendNow'
+        );
         this.innerHTML = `
         <div class="message-queue-container">
             <div class="message-queue-header">
                 <i class="fas fa-layer-group text-xs"></i>
                 <span class="message-queue-title">${escapeHtml(
-                    this.t('renderer.messageQueue.title', { count: this.queue.length })
+                    this.t(this.received ? 'renderer.messageQueue.steeringTitle' : 'renderer.messageQueue.title', {
+                        count: this.queue.length
+                    })
                 )}</span>
             </div>
             <div class="message-queue-list">
@@ -3750,15 +3787,30 @@ class MessageQueuePanel extends HTMLElement {
                         (item, idx) => `
                     <div class="message-queue-item" data-queue-id="${item.id}" data-queue-index="${idx}">
                         <div class="message-queue-item-content">
-                            <button type="button" class="message-queue-drag-handle" title="${escapeHtml(this.t('renderer.messageQueue.reorder'))}" aria-label="${escapeHtml(this.t('renderer.messageQueue.reorder'))}">
+                            ${
+                                this.received
+                                    ? ''
+                                    : `<button type="button" class="message-queue-drag-handle" ${this.submittingIds.includes(item.id) ? 'disabled' : ''} title="${escapeHtml(this.t('renderer.messageQueue.reorder'))}" aria-label="${escapeHtml(this.t('renderer.messageQueue.reorder'))}">
                                 <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><circle cx="9" cy="5" r="1.5"/><circle cx="15" cy="5" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="9" cy="19" r="1.5"/><circle cx="15" cy="19" r="1.5"/></svg>
-                            </button>
+                            </button>`
+                            }
                             <span class="message-queue-item-text">${this._truncateText(item.message, 60)}</span>
                         </div>
-                        <div class="message-queue-item-actions">
-                            <button class="message-queue-action-btn" data-action="send" title="${escapeHtml(sendNowTitle)}" aria-label="${escapeHtml(sendNowTitle)}">
-                                <i class="fas fa-paper-plane"></i>
-                                <span class="action-label">${escapeHtml(this.t('renderer.messageQueue.sendNow'))}</span>
+                        ${
+                            this.received
+                                ? `<span class="message-queue-title" title="${escapeHtml(this.t('chat.steer.pending'))}">${escapeHtml(this.t('renderer.messageQueue.received'))}</span>`
+                                : `<div class="message-queue-item-actions">
+                            ${
+                                this.running && !this.activeGoalRunning
+                                    ? `<button type="button" class="message-queue-action-btn message-queue-action-btn-labeled" data-action="steer" ${item.attachedFilePaths?.length || item.attachedImages?.length ? 'disabled' : ''} title="${escapeHtml(this.t(item.attachedFilePaths?.length || item.attachedImages?.length ? 'renderer.messageQueue.steer.textOnly' : 'renderer.messageQueue.steer.title'))}" aria-label="${escapeHtml(this.t('renderer.messageQueue.steer.title'))}">
+                                <i class="fas fa-comment-dots" aria-hidden="true"></i>
+                                <span class="action-label">${escapeHtml(this.t('renderer.messageQueue.steer'))}</span>
+                            </button>`
+                                    : ''
+                            }
+                            <button class="message-queue-action-btn${this.running || this.activeGoalRunning ? ' message-queue-action-btn-labeled' : ''}" data-action="send" title="${escapeHtml(sendNowTitle)}" aria-label="${escapeHtml(sendNowTitle)}">
+                                <i class="fas ${this.activeGoalRunning ? 'fa-comment-dots' : 'fa-paper-plane'}" aria-hidden="true"></i>
+                                <span class="action-label">${escapeHtml(sendNowLabel)}</span>
                             </button>
                             <button class="message-queue-action-btn" data-action="edit">
                                 <i class="fas fa-pen"></i>
@@ -3768,7 +3820,8 @@ class MessageQueuePanel extends HTMLElement {
                                 <i class="fas fa-trash"></i>
                                 <span class="action-label">${escapeHtml(this.t('renderer.messageQueue.delete'))}</span>
                             </button>
-                        </div>
+                        </div>`
+                        }
                     </div>
                 `
                     )
@@ -3788,11 +3841,24 @@ class MessageQueuePanel extends HTMLElement {
     }
 
     _bindEvents() {
+        if (this.received) return;
         const items = this.querySelectorAll('.message-queue-item');
         items.forEach((item) => {
             const id = item.dataset.queueId;
             const idx = parseInt(item.dataset.queueIndex, 10);
             const queueItem = this.queue[idx];
+            if (this.submittingIds.length > 0) {
+                item.querySelectorAll('button').forEach((button) => {
+                    button.disabled = true;
+                });
+                return;
+            }
+
+            const steer = item.querySelector('[data-action="steer"]');
+            steer?.addEventListener('click', (event) => {
+                event.stopPropagation();
+                if (!steer.disabled) this.onSteer?.(id);
+            });
 
             const handle = item.querySelector('.message-queue-drag-handle');
             handle?.addEventListener('pointerdown', (event) => {

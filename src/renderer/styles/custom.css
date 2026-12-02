@@ -5338,7 +5338,8 @@ html[data-theme='dark'] .message-queue-list::-webkit-scrollbar-thumb:hover {
     transition: opacity 0.15s ease;
 }
 
-.message-queue-item:hover .message-queue-item-actions {
+.message-queue-item:hover .message-queue-item-actions,
+.message-queue-item:focus-within .message-queue-item-actions {
     opacity: 1;
 }
 
@@ -5365,9 +5366,16 @@ html[data-theme='dark'] .message-queue-list::-webkit-scrollbar-thumb:hover {
     color: #374151;
 }
 
-.message-queue-action-btn[data-action='send']:hover {
+.message-queue-action-btn[data-action='send']:hover,
+.message-queue-action-btn[data-action='steer']:hover {
     background: rgba(59, 130, 246, 0.15);
     color: #3b82f6;
+}
+
+.message-queue-action-btn:disabled,
+.message-queue-drag-handle:disabled {
+    cursor: default;
+    opacity: 0.45;
 }
 
 .message-queue-action-btn[data-action='edit']:hover {
@@ -5434,8 +5442,9 @@ html[data-theme='dark'] .message-queue-list::-webkit-scrollbar-thumb:hover {
         margin-left 400ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.message-queue-action-btn:hover .action-label {
-    max-width: 60px;
+.message-queue-action-btn:hover .action-label,
+.message-queue-action-btn-labeled .action-label {
+    max-width: 160px;
     opacity: 1;
     margin-left: 4px;
 }

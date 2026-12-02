@@ -45,6 +45,7 @@ class TaskState {
     task_name: string | null; // 用户定义的任务名称
     task_status: TaskStatus; // 任务状态
     chat_context: ChatContext; // 对话上下文
+    readonly inputQueue: TaskInputQueue; // 下一次模型调用前注入的用户补充信息
     tool_result_replacement_state: ToolResultReplacementState; // 工具结果替换状态
     auto_compact_state: AutoCompactState; // 自动压缩熔断状态
 
@@ -92,22 +93,23 @@ Task，也不创建 prompt。
 
 **序列化字段（snake_case 命名）：**
 
-| 字段                            | 类型           | 必填 | 说明                                 |
-| ------------------------------- | -------------- | ---- | ------------------------------------ |
-| `task_id`                       | string         | 是   | 任务唯一标识符                       |
-| `parent_id`                     | string \| null | 是   | 父任务 ID                            |
-| `task_name`                     | string \| null | 是   | 任务名称                             |
-| `task_status`                   | string         | 是   | 任务状态                             |
-| `agentId`                       | string \| null | 是   | 规范 Agent ID；null 表示显式无 Agent |
-| `chat_context`                  | object         | 是   | 对话上下文                           |
-| `tool_result_replacement_state` | object         | 是   | 工具结果替换状态                     |
-| `auto_compact_state`            | object         | 是   | 自动压缩状态                         |
-| `started_at`                    | string \| null | 是   | ISO 8601 时间戳                      |
-| `finished_at`                   | string \| null | 是   | ISO 8601 时间戳                      |
-| `total_elapsed_ms`              | number         | 是   | 总耗时（毫秒）                       |
-| `bookmark_path`                 | string \| null | 否   | 书签路径                             |
-| `origin`                        | object \| null | 否   | 任务来源（渠道发起）                 |
-| `stop_requested_by_user`        | boolean        | 是   | 用户是否请求停止                     |
+| 字段                            | 类型           | 必填 | 说明                                     |
+| ------------------------------- | -------------- | ---- | ---------------------------------------- |
+| `task_id`                       | string         | 是   | 任务唯一标识符                           |
+| `parent_id`                     | string \| null | 是   | 父任务 ID                                |
+| `task_name`                     | string \| null | 是   | 任务名称                                 |
+| `task_status`                   | string         | 是   | 任务状态                                 |
+| `agentId`                       | string \| null | 是   | 规范 Agent ID；null 表示显式无 Agent     |
+| `chat_context`                  | object         | 是   | 对话上下文                               |
+| `pending_user_inputs`           | array          | 否   | 尚未进入上下文的引导消息，旧数据默认为空 |
+| `tool_result_replacement_state` | object         | 是   | 工具结果替换状态                         |
+| `auto_compact_state`            | object         | 是   | 自动压缩状态                             |
+| `started_at`                    | string \| null | 是   | ISO 8601 时间戳                          |
+| `finished_at`                   | string \| null | 是   | ISO 8601 时间戳                          |
+| `total_elapsed_ms`              | number         | 是   | 总耗时（毫秒）                           |
+| `bookmark_path`                 | string \| null | 否   | 书签路径                                 |
+| `origin`                        | object \| null | 否   | 任务来源（渠道发起）                     |
+| `stop_requested_by_user`        | boolean        | 是   | 用户是否请求停止                         |
 
 ### 简化序列化 (`toSimplifiedJSON()`)
 
@@ -159,6 +161,18 @@ Task，也不创建 prompt。
             "type": "string",
             "pattern": "^task_[a-z0-9]+_[a-z0-9]+$",
             "description": "任务唯一标识符，格式: task_<timestamp>_<random>"
+        },
+        "pending_user_inputs": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["id", "text"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "text": { "type": "string" }
+                }
+            },
+            "description": "等待下一次模型调用的用户补充信息，按接收顺序排列"
         },
         "parent_id": {
             "oneOf": [{ "type": "string" }, { "type": "null" }],

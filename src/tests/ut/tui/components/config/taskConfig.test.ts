@@ -97,7 +97,7 @@ describe('TaskConfigPage', () => {
         const page = new TaskConfigPage(createTuiMock(), jest.fn());
         const form = (page as any).form;
         expect(stripAnsi(page.render(120).join('\n'))).toContain('Enable sandbox');
-        for (let i = 0; i < 4; i++) form.handleKeyInput(Key.down);
+        for (let i = 0; i < 5; i++) form.handleKeyInput(Key.down);
         form.handleKeyInput(Key.right);
         expect(stripAnsi(page.render(120).join('\n'))).not.toContain('Enable sandbox');
         (page as any).save({ ...form.getValues(), shell_sandboxed: true });

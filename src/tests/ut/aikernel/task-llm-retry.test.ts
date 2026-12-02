@@ -569,6 +569,174 @@ describe('task LLM auto retry', () => {
         expect(beforeFinishSpy).toHaveBeenCalledTimes(1);
     });
 
+    test.each(['text', 'reasoning'] as const)(
+        'steering preserves streamed %s and reaches the next model request',
+        async (kind) => {
+            const { task } = createRunningTask(false);
+            task.parent_id = 'parent-task';
+            const inputs: string[][] = [];
+            let release!: () => void;
+            const gate = new Promise<void>((resolve) => {
+                release = resolve;
+            });
+            let streaming = false;
+            const part = (text: string, done = false) =>
+                kind === 'text'
+                    ? textResponse(text, done ? 'stop' : null)
+                    : new AssistantResponse(new AssistantMessage().appendReasoningContent(text), done ? 'stop' : null);
+            jest.spyOn(LLM, 'streamComplete').mockImplementation(async function* (context) {
+                inputs.push(
+                    context.messages
+                        .filter((message) => message instanceof UserMessage)
+                        .map((message) => message.getPlainText())
+                );
+                if (inputs.length === 1) {
+                    yield part('original prefix ');
+                    streaming = true;
+                    await gate;
+                    yield part('original suffix', true);
+                } else {
+                    yield textResponse('updated answer', 'stop');
+                }
+            });
+            const run = task.processTaskTurn();
+            await waitForCondition(() => streaming);
+            expect(
+                task.steerUserMessage('new information', {
+                    inputId: 'stream-steer',
+                    expectedTurnId: task.getSteeringTurnId() ?? 'finished'
+                }).status
+            ).toBe('ok');
+            expect(inputs).toEqual([['hello']]);
+            release();
+            await run;
+            expect(inputs).toEqual([['hello'], ['hello', 'new information']]);
+            const firstAssistant = task.chat_context.messages.find(
+                (message) => message instanceof AssistantMessage
+            ) as AssistantMessage;
+            expect(
+                firstAssistant.content
+                    .filter((part) => part.type === kind)
+                    .map((part) => (part.type === 'text' ? part.text : part.type === 'reasoning' ? part.content : ''))
+                    .join('')
+            ).toBe('original prefix original suffix');
+        }
+    );
+
+    test('steering during tool drain preserves the completed result and every input exactly once', async () => {
+        const { task } = createRunningTask(false);
+        task.parent_id = 'parent-task';
+        let draining = false;
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const requests: Array<{ users: string[]; results: string[] }> = [];
+        jest.spyOn(LLM, 'streamComplete').mockImplementation(async function* (context) {
+            requests.push({
+                users: context.messages.filter((m) => m instanceof UserMessage).map((m) => m.getPlainText()),
+                results: context.messages
+                    .flatMap((m) =>
+                        m instanceof AssistantMessage
+                            ? m.content.flatMap((p) =>
+                                  p.type === 'tool_call' ? p.toolcalls.map((tc) => tc.result ?? '') : []
+                              )
+                            : []
+                    )
+                    .filter(Boolean)
+            });
+            if (requests.length === 1) yield toolCallResponse(0, 'steering');
+            else yield textResponse('updated answer', 'stop');
+        });
+        jest.spyOn(task, 'processToolCalls')
+            .mockImplementationOnce(async () => {
+                const assistant = task.chat_context.lastMessage() as AssistantMessage;
+                const calls = assistant.content.flatMap((p) => (p.type === 'tool_call' ? p.toolcalls : []));
+                expect(calls).toHaveLength(1);
+                draining = true;
+                await gate;
+                calls[0].status = 'success';
+                calls[0].result = 'completed tool output';
+                return true;
+            })
+            .mockResolvedValue(false);
+        const run = task.processTaskTurn();
+        await waitForCondition(() => draining);
+        const expectedTurnId = task.getSteeringTurnId()!;
+        task.steerUserMessage('first update', { expectedTurnId, inputId: 'tool-first' });
+        task.steerUserMessage('second update', { expectedTurnId, inputId: 'tool-second' });
+        expect(requests).toHaveLength(1);
+        release();
+        await run;
+        expect(requests).toHaveLength(2);
+        expect(requests[1]).toEqual({
+            users: ['hello', 'first update', 'second update'],
+            results: ['completed tool output']
+        });
+    });
+
+    test('steering received during retry backoff reaches the very next model request', async () => {
+        const { task, chunks } = createRunningTask(true);
+        task.parent_id = 'parent-task';
+        const inputs: string[][] = [];
+        jest.spyOn(LLM, 'streamComplete').mockImplementation(async function* (context) {
+            inputs.push(
+                context.messages
+                    .filter((message) => message instanceof UserMessage)
+                    .map((message) => message.getPlainText())
+            );
+            if (inputs.length === 1) throw new Error('temporary outage');
+            yield textResponse('updated answer', 'stop');
+        });
+        const run = task.processTaskTurn();
+        await waitForCondition(() => retryChunks(chunks).some((chunk) => chunk.status === 'scheduled'));
+        task.steerUserMessage('use the additional requirement', {
+            inputId: 'retry-steer',
+            expectedTurnId: task.getSteeringTurnId() ?? 'finished'
+        });
+        task.skipRetryDelay();
+        await run;
+        expect(inputs).toEqual([['hello'], ['hello', 'use the additional requirement']]);
+        expect(task.isLLMRetryDelayPending()).toBe(false);
+    });
+
+    test('steering received while preparing context is included before sending the model request', async () => {
+        const { task } = createRunningTask(false);
+        task.parent_id = 'parent-task';
+        const inputs: string[][] = [];
+        let preparing = false;
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        jest.spyOn(task.hooks, 'buildTailcards')
+            .mockImplementationOnce(async () => {
+                preparing = true;
+                await gate;
+                return undefined;
+            })
+            .mockResolvedValue(undefined);
+        jest.spyOn(LLM, 'streamComplete').mockImplementation(async function* (context) {
+            inputs.push(
+                context.messages
+                    .filter((message) => message instanceof UserMessage)
+                    .map((message) => message.getPlainText())
+            );
+            yield textResponse('updated answer', 'stop');
+        });
+        const run = task.processTaskTurn();
+        await waitForCondition(() => preparing);
+        expect(
+            task.steerUserMessage('arrived before request', {
+                inputId: 'preparation-steer',
+                expectedTurnId: task.getSteeringTurnId() ?? 'finished'
+            }).status
+        ).toBe('ok');
+        release();
+        await run;
+        expect(inputs).toEqual([['hello', 'arrived before request']]);
+    });
+
     test('uses the latest task model when retrying after a model switch', async () => {
         const { task, chunks } = createRunningTask(true);
         const modelsSeen: Array<string | undefined> = [];

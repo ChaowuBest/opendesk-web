@@ -44,6 +44,7 @@ export interface GuiTaskMessage {
     selectedModel?: string;
     reasoningEffort?: TaskState['reasoningEffort'];
     selectedExecutionNodeId?: string | null;
+    returnedInputId?: string;
 }
 
 export type GuiTaskError = { status: 'error'; message: string };
@@ -116,7 +117,10 @@ export async function submitGuiTaskMessage(
     manager: Pick<TaskManagerState, 'getTask' | 'refreshLazyTaskSystemPrompt'>,
     taskId: string,
     details: GuiTaskMessage
-): Promise<{ status: 'ok' } | GuiTaskError> {
+): Promise<
+    | { status: 'ok'; supplementId?: string }
+    | (GuiTaskError & { messageKey?: string; messageArgs?: Record<string, unknown> })
+> {
     const task = manager.getTask(taskId);
     if (!task) return { status: 'error', message: `task ${taskId} not found` };
     await manager.refreshLazyTaskSystemPrompt(task);
@@ -152,8 +156,19 @@ export async function submitGuiTaskMessage(
     }
     const imageDataUris =
         Array.isArray(details.attachedImages) && details.attachedImages.length > 0 ? details.attachedImages : undefined;
-    await task.submitUserMessage(details.message, { imageDataUris, interactive: true });
-    return { status: 'ok' };
+    const submitOptions: { imageDataUris?: string[]; interactive: true; returnedInputId?: string } = {
+        imageDataUris,
+        interactive: true
+    };
+    if (details.returnedInputId !== undefined) submitOptions.returnedInputId = details.returnedInputId;
+    const result = await task.submitUserMessage(details.message, submitOptions);
+    if (result.status === 'error') {
+        return {
+            ...result,
+            message: t(result.messageKey, result.messageArgs as Record<string, string | number> | undefined)
+        };
+    }
+    return result;
 }
 
 /**

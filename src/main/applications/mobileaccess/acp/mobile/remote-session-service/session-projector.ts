@@ -146,7 +146,7 @@ export type TaskUpdateChunk =
     | TaskUpdateAssistantChunk
     | TaskUpdateUserReplaceChunk
     | TaskUpdateAssistantReplaceChunk
-    | { type: 'retry' | 'goal_eval' | 'compact'; task_id: string };
+    | { type: 'retry' | 'goal_eval' | 'compact' | 'input_queue'; task_id: string };
 
 export function isNonEmptyString(value: unknown): value is string {
     return typeof value === 'string' && value.trim().length > 0;
@@ -560,6 +560,7 @@ export function projectTaskChunk(
         case 'retry':
         case 'goal_eval':
         case 'compact':
+        case 'input_queue':
             return undefined;
     }
 }

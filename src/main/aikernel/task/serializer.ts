@@ -88,6 +88,8 @@ export function serializeTask(task: TaskState): object {
     return {
         ...task.extensions.serialize(),
         task_id: task.task_id,
+        pending_user_inputs: task.inputQueue.snapshot(),
+        returned_user_inputs: task.inputQueue.returnedSnapshot(),
         parent_id: task.parent_id,
         task_name: task.task_name,
         task_status: task.task_status,
@@ -204,6 +206,10 @@ export function serializeTaskForRender(task: TaskState): object {
     return {
         compact_progress: task.compactProgress,
         task_id: task.task_id,
+        steering_turn_id: task.getSteeringTurnId(),
+        stop_requested_by_user: task.stop_requested_by_user,
+        pending_user_inputs: task.inputQueue.snapshot(),
+        returned_user_inputs: task.inputQueue.returnedSnapshot(),
         task_name: task.task_name,
         task_status: task.task_status,
         ...(task.internal === true ? { internal: true } : {}),
@@ -244,6 +250,9 @@ function applyTaskJson(task: TaskState, task_json: any): void {
               ? undefined
               : AgentRegistry.getMainAgent().agentId;
     task.chat_context = ChatContext.assign(task_json.chat_context);
+    task.inputQueue.restore(task_json.pending_user_inputs, task_json.returned_user_inputs);
+    // A persisted in-flight request cannot resume after restart. Recover its unconsumed inputs as drafts.
+    if (task.task_status !== 'running') task.inputQueue.returnPending();
     task.restoreSystemPromptState(task_json.custom_system_prompt);
     // ⚠️ 顺序依赖：chat_context 赋值必须在 extensions.restore() 之前。
     // ensureLoaded() → loadFullTaskData() → applyTaskJson() 中 _loading=true，

@@ -47,6 +47,14 @@ export class TaskConfigPage implements Component {
 
         const fields: FieldDef[] = [
             {
+                type: 'select',
+                key: 'follow_up_behavior',
+                label: t('chat.followUp.title'),
+                value: taskConfig.follow_up_behavior ?? 'queue',
+                options: ['queue', 'steer'],
+                optionLabels: { queue: t('chat.followUp.queue'), steer: t('chat.followUp.steer') }
+            },
+            {
                 type: 'boolean',
                 key: 'auto_retry',
                 label: t('config.task.field.auto_retry'),
@@ -158,6 +166,7 @@ export class TaskConfigPage implements Component {
                 shell_sandboxed: false,
                 shell_sandbox_del_to_trash: false
             }),
+            follow_up_behavior: values.follow_up_behavior === 'steer' ? 'steer' : 'queue',
             auto_retry: values.auto_retry !== false,
             generate_taskname: values.generate_taskname !== false,
             termination_check: values.termination_check !== false,
