@@ -996,7 +996,7 @@ export class SkillInstallManager {
             return { success: false, error: '请指定要删除的技能' };
         }
         const safeName = path.basename(skillId).replace(/[/\\]/g, '');
-        if (!safeName) return { success: false, error: '无效的技能 id' };
+        if (!safeName || safeName === '.' || safeName === '..') return { success: false, error: '无效的技能 id' };
         const skillsDir = path.resolve(this.registry.getSkillsDirectory());
 
         // 优先从缓存中获取真实目录路径，解决 skillId 与实际目录名不一致的问题
@@ -1009,7 +1009,7 @@ export class SkillInstallManager {
         }
 
         const relative = path.relative(skillsDir, targetDir);
-        if (relative.startsWith('..') || path.isAbsolute(relative)) {
+        if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
             return { success: false, error: '无效的技能路径' };
         }
         if (!pathEntryExists(targetDir)) {
