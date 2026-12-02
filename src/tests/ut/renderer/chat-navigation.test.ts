@@ -154,6 +154,61 @@ describe('conversation quick navigation', () => {
         expect(host.querySelectorAll('.od-chat-nav-stop.is-active')).toHaveLength(4);
     });
 
+    test.each([
+        { overflows: false, nativeScrollEnd: true },
+        { overflows: true, nativeScrollEnd: true },
+        { overflows: true, nativeScrollEnd: false }
+    ])('defers rail writes during a smooth jump: %o', ({ overflows, nativeScrollEnd }) => {
+        jest.useFakeTimers({ legacyFakeTimers: true });
+        const { host, history, nav } = createNavigation();
+        if (nativeScrollEnd) Object.defineProperty(history, 'onscrollend', { value: null });
+        history.getBoundingClientRect = () => ({ top: 0, bottom: 100 }) as DOMRect;
+        let top = 0;
+        const stops = ['first', 'middle', 'last'].map((id, i) => {
+            const user = document.createElement('div');
+            user.className = 'od-user-msg-container';
+            user.dataset.messageId = id;
+            user.getBoundingClientRect = () => ({ top: i * 100 - top }) as DOMRect;
+            history.append(user);
+            return { id, title: id, preview: '' };
+        });
+        nav.setStops(stops);
+        const rail = host.querySelector<HTMLElement>('.od-chat-nav-rail')!;
+        const buttons = rail.querySelectorAll<HTMLButtonElement>('button');
+        const write = jest.fn();
+        Object.defineProperties(rail, {
+            clientHeight: { value: 40 },
+            scrollHeight: { value: overflows ? 160 : 40 },
+            scrollTop: { get: () => 0, set: write }
+        });
+        buttons.forEach((button, index) => Object.defineProperty(button, 'offsetTop', { value: index * 60 }));
+
+        nav.deferRailCentering();
+        top = 100;
+        history.dispatchEvent(new window.Event('scroll'));
+        jest.advanceTimersByTime(nativeScrollEnd ? 500 : 80);
+        expect(buttons[1].getAttribute('aria-current')).toBe('location');
+        expect(write).not.toHaveBeenCalled();
+
+        // A late scrollend from the first jump can arrive as the next jump starts.
+        nav.deferRailCentering();
+        if (nativeScrollEnd) history.dispatchEvent(new window.Event('scrollend'));
+        top = 200;
+        history.dispatchEvent(new window.Event('scroll'));
+        jest.advanceTimersByTime(nativeScrollEnd ? 500 : 80);
+        expect(buttons[2].getAttribute('aria-current')).toBe('location');
+        expect(write).not.toHaveBeenCalled();
+
+        // A gesture can leave the history somewhere other than the requested target.
+        top = 100;
+        history.dispatchEvent(new window.Event('scroll'));
+        if (nativeScrollEnd) history.dispatchEvent(new window.Event('scrollend'));
+        jest.runOnlyPendingTimers();
+        expect(buttons[1].getAttribute('aria-current')).toBe('location');
+        if (overflows) expect(write.mock.calls).toEqual([[40]]);
+        else expect(write).not.toHaveBeenCalled();
+    });
+
     test('updates and appends preserve the hovered button; removal and empty history clear navigation', () => {
         const { host, history, nav } = createNavigation();
         const stops = [

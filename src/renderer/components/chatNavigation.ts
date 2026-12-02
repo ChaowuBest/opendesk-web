@@ -134,6 +134,8 @@ export class ChatNavigation {
     private buttons: HTMLButtonElement[] = [];
     private hovered = -1;
     private active = -1;
+    private railCenteringDeferred = false;
+    private railCenterTimer?: ReturnType<typeof setTimeout>;
     private visible = new Set<number>();
     private timer: ReturnType<typeof setTimeout> | undefined;
     private pending?: 'preview' | 'position' | 'content';
@@ -163,11 +165,12 @@ export class ChatNavigation {
         this.rail.addEventListener('focusout', this.hidePreview);
         this.rail.addEventListener('pointerleave', this.hidePreview);
         this.rail.addEventListener('scroll', this.onRailScroll, { passive: true });
-        history.addEventListener('scroll', this.onScroll, { passive: true });
+        history.addEventListener('scroll', this.onHistoryScroll, { passive: true });
+        history.addEventListener('scrollend', this.scheduleRailCentering);
         this.observer = new MutationObserver(this.onHistoryMutation);
         this.observer.observe(history, { subtree: true, childList: true, characterData: true });
         if (typeof window.ResizeObserver === 'function') {
-            this.resizeObserver = new window.ResizeObserver(this.onScroll);
+            this.resizeObserver = new window.ResizeObserver(this.schedulePositionUpdate);
             this.resizeObserver.observe(history);
             this.resizeObserver.observe(this.preview);
         }
@@ -281,7 +284,32 @@ export class ChatNavigation {
         }, 80);
     }
 
-    private onScroll = (): void => {
+    deferRailCentering(): void {
+        // Older WebViews cancel a smooth scrollIntoView when another scroller is written.
+        this.railCenteringDeferred = true;
+        // A jump to the current position emits neither scroll nor scrollend.
+        this.scheduleRailCentering();
+    }
+
+    private scheduleRailCentering = (): void => {
+        if (!this.railCenteringDeferred) return;
+        clearTimeout(this.railCenterTimer);
+        // Allow a subsequent jump or gesture to take over before moving the rail.
+        this.railCenterTimer = setTimeout(() => {
+            this.railCenteringDeferred = false;
+            this.updateActive(true);
+        }, 150);
+    };
+
+    private onHistoryScroll = (): void => {
+        if (this.railCenteringDeferred) {
+            if ('onscrollend' in this.history) clearTimeout(this.railCenterTimer);
+            else this.scheduleRailCentering();
+        }
+        this.schedulePositionUpdate();
+    };
+
+    private schedulePositionUpdate = (): void => {
         // A navigation jump changes the reading position, not the hovered stop.
         // Keeping the hover also prevents updateActive from recentering the rail.
         this.scheduleUpdate('position');
@@ -296,7 +324,7 @@ export class ChatNavigation {
         }
     };
 
-    private updateActive(): void {
+    private updateActive(centerRail = false): void {
         const viewport = this.history.getBoundingClientRect();
         const top = viewport.top;
         // Message anchors remain in document order. Search current layout rather than
@@ -327,9 +355,11 @@ export class ChatNavigation {
             const tabIndex = i === Math.max(0, active) ? 0 : -1;
             if (!hasFocus && button.tabIndex !== tabIndex) button.tabIndex = tabIndex;
         });
-        if (activeChanged && this.hovered < 0 && !hasFocus && this.buttons[active]) {
-            const button = this.buttons[active];
-            this.rail.scrollTop = Math.max(0, button.offsetTop - this.rail.clientHeight / 2);
+        const button = this.buttons[active];
+        if (button && (activeChanged || centerRail) && !this.railCenteringDeferred && this.hovered < 0 && !hasFocus) {
+            const maxTop = this.rail.scrollHeight - this.rail.clientHeight;
+            const top = Math.max(0, Math.min(maxTop, button.offsetTop - this.rail.clientHeight / 2));
+            if (this.rail.scrollTop !== top) this.rail.scrollTop = top;
         }
         this.paintTicks();
     }
@@ -384,9 +414,11 @@ export class ChatNavigation {
     destroy(): void {
         this.destroyed = true;
         clearTimeout(this.timer);
+        clearTimeout(this.railCenterTimer);
         this.observer.disconnect();
         this.resizeObserver?.disconnect();
-        this.history.removeEventListener('scroll', this.onScroll);
+        this.history.removeEventListener('scroll', this.onHistoryScroll);
+        this.history.removeEventListener('scrollend', this.scheduleRailCentering);
         this.root.remove();
     }
 }
