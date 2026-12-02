@@ -4054,7 +4054,16 @@ agent-input[hide-disclaimer] .agent-input-footer {
 }
 
 .od-stage-error {
-    color: #c2413a;
+    color: var(--ctx-danger, #c2413a);
+}
+
+/* 错误气泡渲染在最终结果正文之后时与正文保留垂直间距；多个错误叠加时彼此分隔 */
+.od-final-result + .od-stage-error {
+    margin-top: 8px;
+}
+
+.od-stage-error + .od-stage-error {
+    margin-top: 6px;
 }
 
 .od-running-status {

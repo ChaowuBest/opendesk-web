@@ -234,6 +234,73 @@ describe('task-view GUI output modes', () => {
         expect(view.querySelectorAll('.mainline-tool-card')).toHaveLength(30);
     });
 
+    test('turn ending with an error keeps the error bubble visible after the final text', () => {
+        const view = createView();
+        view.innerHTML = view.renderAssistantMessage({
+            message_id: 'message-error-tail',
+            content: [
+                { type: 'reasoning', rendered: '分析过程' },
+                { type: 'text', text: '最终回复', rendered: '<p>最终回复</p>' },
+                { type: 'error', rendered: '<p>模型服务错误：403</p>' }
+            ],
+            timestamp: Date.now()
+        });
+
+        // 错误气泡不折叠进「查看过程」：渲染在折叠区外、最终结果正文之后
+        const errorBody = view.querySelector('.od-stage-error') as HTMLElement;
+        expect(errorBody).not.toBeNull();
+        expect(errorBody.textContent).toContain('模型服务错误');
+        const completedProcess = view.querySelector('.od-completed-process') as HTMLElement;
+        expect(completedProcess).not.toBeNull();
+        expect(completedProcess.contains(errorBody)).toBe(false);
+        const finalResult = view.querySelector('.od-final-result') as HTMLElement;
+        expect(finalResult).not.toBeNull();
+        expect(finalResult.textContent).toContain('最终回复');
+        const flow = view.querySelector('.od-assistant-output-flow') as HTMLElement;
+        const flowChildren = Array.from(flow.children);
+        expect(flowChildren.indexOf(errorBody)).toBeGreaterThan(flowChildren.indexOf(finalResult));
+
+        // 展开折叠区后错误也不应出现在过程内容里
+        const completedToggle = view.querySelector('[data-completed-process-toggle]') as HTMLElement;
+        view._handleProcessToggleClick({ target: completedToggle, preventDefault() {}, stopPropagation() {} });
+        expect(view.querySelector('.od-completed-process-detail')?.contains(errorBody)).toBe(false);
+    });
+
+    test('multiple trailing errors stay visible and ordered after the final text', () => {
+        const view = createView();
+        view.innerHTML = view.renderAssistantMessage({
+            message_id: 'message-error-tail-multi',
+            content: [
+                { type: 'reasoning', rendered: '分析过程' },
+                { type: 'text', text: '最终回复', rendered: '<p>最终回复</p>' },
+                { type: 'error', rendered: '<p>模型服务错误：403</p>' },
+                { type: 'error', rendered: '<p>重试仍失败：请求超时</p>' }
+            ],
+            timestamp: Date.now()
+        });
+
+        const flow = view.querySelector('.od-assistant-output-flow') as HTMLElement;
+        const flowChildren = Array.from(flow.children);
+        const finalResult = view.querySelector('.od-final-result') as HTMLElement;
+        const completedProcess = view.querySelector('.od-completed-process') as HTMLElement;
+        const errorBodies = Array.from(view.querySelectorAll('.od-stage-error')) as HTMLElement[];
+        expect(errorBodies).toHaveLength(2);
+        for (const errorBody of errorBodies) {
+            expect(completedProcess.contains(errorBody)).toBe(false);
+            expect(flowChildren.indexOf(errorBody)).toBeGreaterThan(flowChildren.indexOf(finalResult));
+        }
+        // 两个错误保持原始 part 顺序，且内容未串位
+        expect(flowChildren.indexOf(errorBodies[0])).toBeLessThan(flowChildren.indexOf(errorBodies[1]));
+        expect(errorBodies[0].textContent).toContain('403');
+        expect(errorBodies[1].textContent).toContain('超时');
+    });
+
+    test('trailing error bubbles keep spacing and follow the theme danger color', () => {
+        expect(taskViewStyles).toMatch(/\.od-final-result\+\.od-stage-error\{[^}]*margin-top:8px;/);
+        expect(taskViewStyles).toMatch(/\.od-stage-error\+\.od-stage-error\{[^}]*margin-top:6px;/);
+        expect(taskViewStyles).toMatch(/\.od-stage-error\{[^}]*color:var\(--ctx-danger,#c2413a\);/);
+    });
+
     test('completed output safely renders Markdown text when rendered HTML is missing', () => {
         const view = createView();
         view.innerHTML = view.renderAssistantMessage({

@@ -2128,7 +2128,19 @@ class TaskView extends HTMLElement {
             parts: normalizedParts
         });
         const finalItem = visibleItems.find((item) => item.type === 'final');
-        const processItems = visibleItems.filter((item) => item !== finalItem);
+        // turn 以错误结尾时（模型服务错误等终止特征），结尾的 error item 不折叠进
+        // 「查看过程」：错误是本轮结局，必须始终显示在最终结果正文之后。
+        // 取 finalItem 之后的所有 error item（如多个错误 part 叠加）；final 固定是
+        // 最后一个 body item，因此这里实际只会遇到连续的结尾 error。
+        const finalItemIndex = visibleItems.indexOf(finalItem);
+        const trailingErrorItems = [];
+        if (finalItemIndex >= 0) {
+            for (let index = finalItemIndex + 1; index < visibleItems.length; index += 1) {
+                if (visibleItems[index].type !== 'error') continue;
+                trailingErrorItems.push(visibleItems[index]);
+            }
+        }
+        const processItems = visibleItems.filter((item) => item !== finalItem && !trailingErrorItems.includes(item));
         const hasProcessItem = processItems.some((item) => item.type === 'process');
         // 上下文压缩边界是消息级状态：整帧只查一次，随渲染选项下发，
         // 避免每个过程块（以及块内每个 entry）重复扫历史消息
@@ -2203,7 +2215,8 @@ class TaskView extends HTMLElement {
                         ${processItems.map((item) => renderItem(item).html).join('')}
                     </div>
                 </section>
-                ${renderItem(finalItem, false).html}`;
+                ${renderItem(finalItem, false).html}
+                ${trailingErrorItems.map((item) => renderItem(item).html).join('')}`;
         } else {
             html = visibleItems
                 .map((item, index) => {
