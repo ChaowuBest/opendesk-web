@@ -115,6 +115,18 @@ class SideBar extends HTMLElement {
         this._openTaskGroupId = null;
         this._groupDisplayLimits = new Map();
         this._groupScrollObservers = [];
+        /**
+         * 运行区子任务列表的用户折叠态：taskId -> { open, signature }。
+         *
+         * 运行区在每次任务列表刷新时整段重建 innerHTML，而 <details> 的 open 只由
+         * 模板里「有 running 子任务」推导。不记录用户操作的话，用户手动收起的子任务
+         * 列表会被下一次刷新重新展开（spinner 动画也随之从 0% 重播）。
+         *
+         * signature 是用户操作那一刻的子任务 id 集合快照：只有当前集合与之完全一致
+         * 时才沿用用户意图。父任务下增删子任务后签名失配、退回「按 running 推导」，
+         * 这样新子任务开始运行时仍能自动展开提醒用户，不会被上一次的收起永久压住。
+         */
+        this._runningSubtasksUserState = new Map();
         /** 任务列表触摸左滑删除手势控制器 */
         this._swipeDeleteController = null;
         /** 任务列表多选/框选控制器 */
@@ -2754,10 +2766,13 @@ class SideBar extends HTMLElement {
         const children = item.children;
         const completed = children.filter((child) => SideBar.getSubTaskStatusMeta(child).terminal).length;
         const childRows = children.map((child) => this._buildRunningSubtaskRow(child)).join('');
+        const subtasksOpen = this._resolveRunningSubtasksOpen(task.task_id, children);
         const childrenSection =
             !recentlyCompleted && children.length > 0
                 ? `
-                <details class="sb-running-subtasks"${children.some((child) => child.task_status === 'running') ? ' open' : ''}>
+                <details class="sb-running-subtasks" data-task_id="${escapeHtml(task.task_id)}"${
+                    subtasksOpen ? ' open' : ''
+                }>
                     <summary>
                         <span class="sb-running-chevron" aria-hidden="true">${CHEVRON_SVG}</span>
                         <span>${this._t('renderer.sidebar.subtaskCount', { count: children.length })}</span>
@@ -3060,6 +3075,16 @@ class SideBar extends HTMLElement {
             this._runningZoneClearTimer = null;
         }
 
+        // 已离开运行区的任务不再需要保留折叠态，避免 Map 无界增长。
+        // 必须放在下面的空区早返回之前：运行区清空时同样要丢掉所有记录，
+        // 否则任务全部结束后这些条目会一直留到下次有任务运行才被顺带清理。
+        if (this._runningSubtasksUserState.size > 0) {
+            const aliveTaskIds = new Set(runningTasks.map((item) => item.task.task_id));
+            for (const taskId of this._runningSubtasksUserState.keys()) {
+                if (!aliveTaskIds.has(taskId)) this._runningSubtasksUserState.delete(taskId);
+            }
+        }
+
         if (runningTasks.length === 0) {
             zone.dataset.hasTasks = 'false';
             zone.setAttribute('aria-hidden', 'true');
@@ -3084,6 +3109,13 @@ class SideBar extends HTMLElement {
         zone.setAttribute('aria-hidden', 'false');
         label.textContent = `${this._t('renderer.sidebar.runningTasks')} · ${runningTasks.length}`;
         list.innerHTML = runningTasks.map((item) => this._buildRunningTaskCard(item)).join('');
+        // 记录用户对子任务列表的展开/收起：面板每次刷新都会重建这段 DOM，
+        // 只有把用户意图存下来才能在下一次渲染时回填（而不是按 running 状态硬推）。
+        // 绑定需要拿到该父任务当前的子任务集合，用于给出折叠态的适用签名。
+        const childrenByTaskId = new Map(runningTasks.map((item) => [item.task.task_id, item.children]));
+        list.querySelectorAll('.sb-running-subtasks').forEach((details) => {
+            this._bindRunningSubtasksToggle(details, childrenByTaskId.get(details.dataset.task_id) ?? []);
+        });
         const showZone = () => {
             if (zone.dataset.hasTasks === 'true') {
                 zone.classList.remove('is-empty');
@@ -3094,6 +3126,46 @@ class SideBar extends HTMLElement {
         } else {
             showZone();
         }
+    }
+
+    /**
+     * 计算运行区某个父任务的子任务列表是否展开。
+     *
+     * 用户手动操作过、且子任务集合自那之后没有变化时沿用用户意图；
+     * 否则退回「有子任务在跑就展开」，让新子任务开工时仍能提醒到用户。
+     */
+    _resolveRunningSubtasksOpen(taskId, children) {
+        const state = this._runningSubtasksUserState?.get(taskId);
+        if (state && state.signature === SideBar._runningSubtasksSignature(children)) return state.open;
+        return children.some((child) => child.task_status === 'running');
+    }
+
+    /** 子任务集合的稳定签名（按 id 排序），用于判断用户折叠态是否仍然适用。 */
+    static _runningSubtasksSignature(children) {
+        return children
+            .map((child) => child.task_id)
+            .sort()
+            .join(',');
+    }
+
+    /**
+     * 记录运行区子任务列表的用户展开/收起意图。
+     *
+     * 只监听 summary 的点击而不是 details 的 toggle：toggle 也会在代码设置 open 时触发，
+     * 那会把「按 running 状态推导」的默认值误记成用户操作。
+     */
+    _bindRunningSubtasksToggle(details, children) {
+        const taskId = details.dataset.task_id;
+        const summary = details.querySelector('summary');
+        if (!taskId || !summary) return;
+        summary.addEventListener('click', () => {
+            // 点击时 details.open 尚未翻转，记录翻转后的目标态；
+            // 同时记下此刻的子任务集合，集合变化后这条意图自动失效
+            this._runningSubtasksUserState.set(taskId, {
+                open: !details.open,
+                signature: SideBar._runningSubtasksSignature(children)
+            });
+        });
     }
 
     reloadTaskList() {

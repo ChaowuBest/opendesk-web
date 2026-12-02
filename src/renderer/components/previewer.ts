@@ -27,7 +27,7 @@
  * Supported preview types: html, htm, svg.
  */
 
-import { filePathToFileUrl } from '../../common/file-url.js';
+import DOMPurifyImport from 'dompurify';
 import {
     MARKDOWN_DOM,
     PREVIEW_CONTENT_CHANGED,
@@ -36,6 +36,18 @@ import {
 } from '../utils/markdown.js';
 import { createRendererTranslator } from '../locale.js';
 import { OPENDESK_THEME_CHANGED } from '../theme/theme-iframe-bridge.js';
+
+/**
+ * 统一 DOMPurify 实例形状。
+ *
+ * Vite（ESM）下默认导入直接是 purify 实例；jest 的 CJS 互操作下会多包一层
+ * default。在导入处取一次实体，下游净化路径就总是拿到可调用的 sanitize，
+ * 不必在渲染路径上写 fail-open 兜底——那个兜底会把未净化的 SVG 直接注入。
+ */
+const DOMPurify =
+    typeof (DOMPurifyImport as { sanitize?: unknown }).sanitize === 'function'
+        ? DOMPurifyImport
+        : (DOMPurifyImport as unknown as { default: typeof DOMPurifyImport }).default;
 
 let previewerT = createRendererTranslator();
 
@@ -49,7 +61,7 @@ function decodeBase64Utf8(b64: string): string {
     return new TextDecoder().decode(bytes);
 }
 
-type PreviewRenderer = (shadowRoot: ShadowRoot, rawCode: string, baseDir?: string) => void;
+type PreviewRenderer = (shadowRoot: ShadowRoot, rawCode: string) => void;
 
 const PREVIEW_RENDERERS: Record<string, PreviewRenderer> = {
     html: renderHtmlPreview,
@@ -71,25 +83,20 @@ const PREVIEWABLE_LANGS = PREVIEWABLE_CODE_LANGUAGES;
  */
 const PREVIEW_FRAME_CSP = "frame-src 'self' data: blob: file: about:;";
 
+/** 预览里的 SVG（模型输出、mermaid 生成）统一的净化策略 */
+const SVG_SANITIZE_CONFIG = { USE_PROFILES: { svg: true, svgFilters: true } };
+
 /**
- * 给预览内容补上 `<base>`（解析相对资源）与 frame-src CSP。
+ * 给预览内容补上 frame-src CSP。
  *
  * 三种文档形态分别处理：已有 `<head>`、只有 `<html>`、以及裸片段。裸片段的包装
  * 有意不带 DOCTYPE，保持与直接 srcdoc 一致的怪异模式渲染；文档自带的 DOCTYPE 则
  * 必须留在最前面——模型生成 HTML 常见「只有 DOCTYPE 没有 html/head」的写法，把
  * DOCTYPE 裹进 body 会让解析器忽略它，文档掉进怪异模式。
  */
-export function withPreviewHeadTags(rawCode: string, baseDir?: string): string {
-    const headTags: string[] = [];
-    if (baseDir && !/<base\s/i.test(rawCode)) {
-        // 盘符、UNC、空格/`#` 都交给 file-url 统一处理：手写拼接在 UNC 上会丢掉 host，
-        // 特殊字符也不会按 URL 规则转义
-        const baseUrl = filePathToFileUrl(baseDir);
-        headTags.push(`<base href="${baseUrl.endsWith('/') ? baseUrl : baseUrl + '/'}">`);
-    }
-    headTags.push(`<meta http-equiv="Content-Security-Policy" content="${PREVIEW_FRAME_CSP}">`);
-    const headInsert = headTags.join('');
-    // 用函数式替换：headInsert 里的 `<base href>` 可能带 `$` 等替换模式字符
+export function withPreviewHeadTags(rawCode: string): string {
+    const headInsert = `<meta http-equiv="Content-Security-Policy" content="${PREVIEW_FRAME_CSP}">`;
+    // 用函数式替换：headInsert 里的 `$` 等替换模式字符不应被当成替换引用
     const doctype = /^\s*<!doctype[^>]*>/i.exec(rawCode)?.[0] ?? '';
     const rest = rawCode.slice(doctype.length);
     if (/<head[\s>]/i.test(rest)) {
@@ -101,7 +108,7 @@ export function withPreviewHeadTags(rawCode: string, baseDir?: string): string {
     return `${doctype}<html><head>${headInsert}</head><body>${rest}</body></html>`;
 }
 
-function renderHtmlPreview(shadowRoot: ShadowRoot, rawCode: string, baseDir?: string): void {
+function renderHtmlPreview(shadowRoot: ShadowRoot, rawCode: string): void {
     // Use an iframe instead of direct shadowRoot.innerHTML so that full HTML
     // documents (with <html>, <head>, <body>, <link>, etc.) render correctly.
     // Shadow DOM does not support <base>, treats <head>/<body> as ordinary
@@ -111,7 +118,7 @@ function renderHtmlPreview(shadowRoot: ShadowRoot, rawCode: string, baseDir?: st
     iframe.sandbox.add('allow-same-origin');
     iframe.style.cssText = 'width:100%;border:none;display:block;background:#fff;min-height:100px;';
 
-    iframe.srcdoc = withPreviewHeadTags(rawCode, baseDir);
+    iframe.srcdoc = withPreviewHeadTags(rawCode);
 
     // Auto-resize iframe to fit content height
     iframe.addEventListener('load', () => {
@@ -132,10 +139,29 @@ function renderHtmlPreview(shadowRoot: ShadowRoot, rawCode: string, baseDir?: st
     shadowRoot.appendChild(iframe);
 }
 
-function renderSvgPreview(shadowRoot: ShadowRoot, rawCode: string, _baseDir?: string): void {
+/**
+ * 预览的 SVG 来自模型输出，直接 innerHTML 会把 `<script>`、事件属性与
+ * `javascript:` 引用一起带进界面（HTML 那条路径有 sandbox iframe 兜底，SVG 没有）。
+ * 因此注入前统一按 SVG profile 净化，与 mermaid 图表使用同一套策略。
+ * 净化在这里是必需步骤，不做 fail-open：拿不到 sanitizer 宁可抛错，也不能把原文注入。
+ *
+ * 成本：净化按节点数线性增长，真实 Chromium 实测 0.6KB≈0.5ms、5KB≈2.8ms、
+ * 27KB≈14ms、109KB≈54ms。调用方（writeFile 的 SVG 预览）只在写入完成后渲染一次，
+ * 不会逐帧触发；新增调用点前请确认频率与文档体积。
+ *
+ * 注意：DOMPurify 需要 `document.implementation.createHTMLDocument` 才算 supported，
+ * linkedom 没有这个方法，因此 linkedom 下 sanitize 会「原样返回脏内容」。单元测试
+ * 只能钉住接线与策略参数，真实的净化效果由 previewer-svg-sanitize.browser.test.js
+ * 在真实 Chromium 中验证。
+ */
+export function sanitizePreviewSvg(rawCode: string): string {
+    return DOMPurify.sanitize(rawCode, SVG_SANITIZE_CONFIG);
+}
+
+function renderSvgPreview(shadowRoot: ShadowRoot, rawCode: string): void {
     const wrapper = document.createElement('div');
     wrapper.style.cssText = 'display:flex;align-items:center;justify-content:center;width:100%;';
-    wrapper.innerHTML = rawCode;
+    wrapper.innerHTML = sanitizePreviewSvg(rawCode);
     const svg = wrapper.querySelector('svg');
     if (svg) {
         if (!svg.hasAttribute('width') && !svg.style.width) {
@@ -384,11 +410,9 @@ export function enhanceCodeBlocks(container: HTMLElement): void {
 /**
  * Scan `container` for tool-call preview cards (`.tool-preview-card[data-preview-lang]`)
  * and render live previews inside them via shadow DOM.  These are produced by
- * `renderPreviewCard` in filemgr/tools.ts for writeFile / createFile on
- * previewable file types.  Always shows the preview (no toggle).
- *
- * Tool preview cards may carry `data-base-dir` for resolving relative resource
- * paths (e.g. an HTML file referencing an SVG in the same directory).
+ * `renderPreviewCard` in filemgr/tools.ts for writeFile on previewable file types
+ * (currently SVG only; HTML writes render as a plain inline card).  Always shows
+ * the preview (no toggle).
  */
 export function enhanceToolPreviewCards(container: HTMLElement): void {
     const cards = container.querySelectorAll<HTMLElement>(
@@ -397,7 +421,6 @@ export function enhanceToolPreviewCards(container: HTMLElement): void {
     for (const card of cards) {
         const lang = (card.dataset.previewLang || '').toLowerCase();
         const rawB64 = card.dataset.rawCode || '';
-        const baseDir = card.dataset.baseDir || undefined;
         const renderer = PREVIEW_RENDERERS[lang];
         if (!renderer || !rawB64) continue;
 
@@ -413,7 +436,7 @@ export function enhanceToolPreviewCards(container: HTMLElement): void {
         const shadowHost = document.createElement('div');
         shadowHost.className = MARKDOWN_DOM.previewHost;
         const shadowRoot = shadowHost.attachShadow({ mode: 'open' });
-        renderer(shadowRoot, rawCode, baseDir);
+        renderer(shadowRoot, rawCode);
         card.appendChild(shadowHost);
     }
 }
@@ -811,14 +834,15 @@ function cacheMermaidSvg(cacheKey: string, svg: string): void {
 }
 
 /**
- * Lazily load and initialize mermaid + DOMPurify.
+ * Lazily load and initialize mermaid.
  * Mermaid is large, so it is only fetched via dynamic import when the first
  * mermaid block needs rendering, keeping the initial bundle size unaffected.
+ * DOMPurify 已随模块静态导入，净化策略与 SVG 预览共用 SVG_SANITIZE_CONFIG。
  */
 function loadMermaidPipeline(): Promise<MermaidPipeline> {
     if (!mermaidPipelinePromise) {
         mermaidPipelinePromise = (async () => {
-            const [mermaidMod, dompurifyMod] = await Promise.all([import('mermaid'), import('dompurify')]);
+            const mermaidMod = await import('mermaid');
             const mermaid = mermaidMod.default;
             let initializedTheme: MermaidTheme | null = null;
             return {
@@ -834,10 +858,7 @@ function loadMermaidPipeline(): Promise<MermaidPipeline> {
                     document.body.appendChild(renderHost);
                     return mermaid.render(id, code, renderHost).finally(() => renderHost.remove());
                 },
-                sanitize: (svg: string) =>
-                    dompurifyMod.default.sanitize(svg, {
-                        USE_PROFILES: { svg: true, svgFilters: true }
-                    })
+                sanitize: (svg: string) => DOMPurify.sanitize(svg, SVG_SANITIZE_CONFIG)
             };
         })();
     }

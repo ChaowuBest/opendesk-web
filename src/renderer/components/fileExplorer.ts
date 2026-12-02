@@ -1347,8 +1347,7 @@ export class FileExplorer {
                 const config = getOfficeEditorConfig(filePath);
                 if (config) {
                     const webview = this._rootNode?.querySelector('.ws-office-editor-frame') as
-                        | (HTMLElement & { getWebContentsId?: () => number })
-                        | null;
+                        (HTMLElement & { getWebContentsId?: () => number }) | null;
                     const id = webview?.getWebContentsId?.();
                     if (!id) return;
                     if (this._officeClosePending || webview?.classList.contains('ws-office-editor-frame--loading'))
@@ -1460,10 +1459,16 @@ export class FileExplorer {
     /**
      * 重置所有状态并重新加载工作空间。
      * 切换任务 / 切换工作空间时调用。
+     *
+     * 用户展开的目录树按 workspace 记忆：切到别的任务再切回来（或同一任务重复刷新）
+     * 都保留原来的展开状态，只有真正换了一个 workspace 才清空。任务被关闭后
+     * 视图本身会被销毁，记忆随之丢失，这符合预期。
+     *
      * @param workspace 可选的任务级工作空间路径，传入后优先使用而非全局 default_workspace
+     * @returns 是否真正执行了刷新；Office 文档未关闭时会被推迟并返回 false
      */
-    refresh(workspace?: string): void {
-        if (this._deferUntilOfficeCanClose(() => this.refresh(workspace))) return;
+    refresh(workspace?: string): boolean {
+        if (this._deferUntilOfficeCanClose(() => this.refresh(workspace))) return false;
         this.stopWatchingFile();
         for (const [dir, watch] of this._directoryWatches) this._stopDirectoryWatch(dir, watch);
         this._directoryLoads.clear();
@@ -1481,19 +1486,25 @@ export class FileExplorer {
         this._editorDirty = false;
         this._editorStatus = 'idle';
         this._destroyEditorInstance();
-        this._taskWorkspace = workspace == null ? null : normalizeExplorerFilePath(workspace);
+        const nextWorkspace = workspace == null ? null : normalizeExplorerFilePath(workspace);
+        // 换了 workspace 才丢弃展开态与目录缓存；同一 workspace 刷新时保留，
+        // 否则切回任务会看到目录树整棵被收起来
+        if (this._taskWorkspace !== nextWorkspace) {
+            this._expandedPaths.clear();
+            this._childrenCache.clear();
+            this._gridPath = null;
+        }
+        this._taskWorkspace = nextWorkspace;
         this._workspaceRequested = false;
         this._workspaceRoot = null;
         this._workspaceError = null;
-        this._expandedPaths.clear();
-        this._childrenCache.clear();
-        this._gridPath = null;
         this._selectedFile = null;
         this._previewState = { status: 'idle' };
         this._notifyWorkspaceFocusLayoutChange();
         if (this._container) {
             void this._ensureWorkspaceLoaded();
         }
+        return true;
     }
 
     /**
@@ -1692,13 +1703,27 @@ export class FileExplorer {
     /**
      * 选中并预览指定文件。
      * 可由外部调用（如工具卡片中的"查看文件"按钮）。
+     * @param line 指定行号时即使文件已选中也重新定位（工具卡片跳行需要真正跳过去）
      */
     selectFile(filePath: string, line?: number, onSwitchBlocked?: () => void): void {
         // 从对话点击打开的文件可能是 Windows 反斜杠绝对路径，而树/网格条目与
         // workspaceRoot 均使用正斜杠。统一规范化后再存储/匹配，保证分级导航、
         // 树高亮与 listDirectory 传参一致（否则反斜杠文件路径会被误当目录扫描）。
         filePath = normalizeExplorerFilePath(filePath);
-        if (this._selectedFile === filePath && isOfficeDocument(filePath)) return;
+        // 已经选中同一个文件且不处于可编辑态：整条预览链路（停止文件监听、销毁编辑器、
+        // 置 loading、重建 Ace）走一遍毫无意义，界面还会闪一次加载。带行号时仍需跳行，
+        // 因此只在未指定行号时短路。
+        // 可编辑态必须放行：右键「预览」、面包屑里点当前文件都是 selectFile(同一路径)，
+        // 语义就是退出编辑态退回只读预览，短路会把这次操作吞掉。只读 Ace 预览同样
+        // 是 _editorMode，但它本就是「预览」，重复点击走短路才符合预期。
+        if (
+            this._selectedFile === filePath &&
+            (!this._editorMode || this._editorReadOnly) &&
+            this._previewState.status !== 'error' &&
+            (line == null || line <= 0)
+        ) {
+            return;
+        }
         if (this._deferUntilOfficeCanClose(() => this.selectFile(filePath, line, onSwitchBlocked), onSwitchBlocked)) {
             return;
         }
@@ -1787,8 +1812,7 @@ export class FileExplorer {
         if (this._officeClosePending) return true;
 
         const webview = this._rootNode?.querySelector<HTMLElement>('.ws-office-editor-frame') as
-            | (HTMLElement & { getWebContentsId?: () => number })
-            | null;
+            (HTMLElement & { getWebContentsId?: () => number }) | null;
         // A hidden guest cannot receive edits and may not have installed its close handler yet.
         if (webview?.classList.contains('ws-office-editor-frame--loading')) return false;
         const webContentsId = webview?.getWebContentsId?.();
@@ -2263,6 +2287,8 @@ export class FileExplorer {
                         if (shouldUseAcePreview(this._selectedFile)) {
                             void this._toggleEditorReadOnly();
                         } else {
+                            // 从编辑器模式退回渲染预览：selectFile 在编辑态下不会短路，
+                            // 会走完整链路退出编辑态并重建预览
                             this.selectFile(this._selectedFile);
                         }
                     }

@@ -3445,6 +3445,8 @@ export const zhCn: Record<string, string> = {
     'main.desktop.card.noHtml': 'Agent 未生成有效的卡片 HTML',
     'main.desktop.card.timeout': '卡片生成超时（3 分钟），模型可能不可用，请稍后右键卡片重试',
     'main.task.continueFromHerePrompt': '接着上一条回复继续往下写，不要重复已经说过的内容。',
+    'chat.interactivity.tool_call_checkpoint':
+        '你已经连续执行了 ${count} 次工具调用，还没有向用户输出任何文字。请用一句话解释当前状态和接下来要做的事，然后再开展后续工作。',
 
     ...modelZhCn
 };

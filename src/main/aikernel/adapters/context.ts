@@ -26,6 +26,9 @@ export interface AdapterMessageBuildOptions {
     activeContext?: ActiveContextView;
     toolResultOverrides?: Map<string, string>;
     assistantReplayByMessageId?: Map<string, AssistantReplayInstruction>;
+    /** 请求末尾的内部上下文（TailCards）。只作为适配器选项传入一次：投影层
+     * （buildContextProjection）负责把它变成请求的最后一条消息；若同时把同一份
+     * tail 拼进 chatContext，请求体里会出现两份 Tail。 */
     requestTailText?: string;
     /** 发起请求的任务 id：仅供外置图片回灌（withHydratedToolImages）做严格的
      * artifacts/<taskId>/images/ 目录校验，不参与消息投影与序列化。 */

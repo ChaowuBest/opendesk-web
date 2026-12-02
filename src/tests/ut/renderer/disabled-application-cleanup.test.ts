@@ -11,12 +11,20 @@ const immersiveDesktopSource = readFileSync(
     'utf8'
 );
 
+/**
+ * 按标记截取一段源码。
+ *
+ * 先归一化换行再查找：本文件用多行字符串做定位，而 Windows 检出（core.autocrlf=true）
+ * 下源码是 CRLF，字面量里的 \n 永远匹配不上，startIndex 直接是 -1。
+ * 归一化放在这里而不是每个 needle 上，一处覆盖全部定位调用。
+ */
 function sourceBetween(source: string, start: string, end: string): string {
-    const startIndex = source.indexOf(start);
-    const endIndex = source.indexOf(end, startIndex);
+    const normalized = source.replace(/\r\n/g, '\n');
+    const startIndex = normalized.indexOf(start);
+    const endIndex = normalized.indexOf(end, startIndex);
     expect(startIndex).toBeGreaterThanOrEqual(0);
     expect(endIndex).toBeGreaterThan(startIndex);
-    return source.slice(startIndex, endIndex);
+    return normalized.slice(startIndex, endIndex);
 }
 
 function makeFrame(): { removed: boolean; remove: () => void } {

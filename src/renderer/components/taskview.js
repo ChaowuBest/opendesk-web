@@ -4246,9 +4246,23 @@ class TaskView extends HTMLElement {
         const originalBoxShadow = highlightTarget.style.boxShadow;
         highlightTarget.style.outline = '2px solid rgba(124, 77, 255, 0.85)';
         highlightTarget.style.boxShadow = '0 0 0 5px rgba(124, 77, 255, 0.16)';
-        setTimeout(() => {
-            highlightTarget.style.outline = originalOutline;
-            highlightTarget.style.boxShadow = originalBoxShadow;
+        // 重复跳转同一消息时，上一次的定时器还没到点就把高亮态当成了「原始样式」，
+        // 恢复后描边永久残留。这里先记下首次快照并取消上一次的定时器。
+        const previous = highlightTarget._goalHighlightState;
+        if (previous) {
+            clearTimeout(previous.timer);
+        } else {
+            highlightTarget._goalHighlightState = {
+                outline: originalOutline,
+                boxShadow: originalBoxShadow,
+                timer: null
+            };
+        }
+        const state = highlightTarget._goalHighlightState;
+        state.timer = setTimeout(() => {
+            highlightTarget.style.outline = state.outline;
+            highlightTarget.style.boxShadow = state.boxShadow;
+            highlightTarget._goalHighlightState = null;
         }, 1400);
         return true;
     }
@@ -5577,6 +5591,26 @@ class TaskView extends HTMLElement {
     }
 
     _expandRightSidebar(rightSidebar, resizer) {
+        // 已展开时重复调用不应重播动画：展开是一次 width 0 → targetWidth 的过渡，
+        // 而 agentinput 的「创建目标」按钮每次点击、goal 运行期每秒的状态同步都会
+        // 再走一遍这里，面板就会反复重播展开动画。
+        const currentWidth = String(rightSidebar.style.width ?? '').trim();
+        if (this._rightSidebarExpanded && !this._isRightSidebarHidden(rightSidebar) && currentWidth) {
+            // 只做宽度越界收敛（窄窗口下别把聊天区压到最小宽度以下），
+            // 用户拖拽出来的宽度原样保留。这里不碰 overflow/transition：
+            // 动画仍在跑时要交给它自己的收尾，提前清 transition 会把这次展开打断；
+            // 收尾被 syncRightSidebarState 摘掉的情况由该函数自己落终态时清理。
+            const maxWidth = this._getMaxRightSidebarWidth();
+            const currentWidthPx = this._resolveRightSidebarWidthPx(currentWidth);
+            if (maxWidth !== null && currentWidthPx > maxWidth) {
+                rightSidebar.style.width = `${Math.floor(maxWidth)}px`;
+            }
+            if (resizer) {
+                resizer.style.display = '';
+                resizer.style.opacity = '1';
+            }
+            return;
+        }
         this._clearSidebarTransitionHandler(rightSidebar);
         this._cancelSidebarTransitionFallback();
         // 展开过程中取消收起时排队的画中画显示，避免浮窗在展开态弹出
@@ -6037,15 +6071,18 @@ class TaskView extends HTMLElement {
     }
 
     /**
-     * 处理 file-pill 与 FileMessagePart 卡片的右键菜单事件。
-     * 两者共用同一份菜单内容（预览 / 复制路径 / 默认打开 / 在文件夹显示），保证一致性。
+     * 处理 file-pill、FileMessagePart 卡片以及工具卡片中的网页文件路径的右键菜单事件。
+     * 三者共用同一份菜单内容（预览 / 复制路径 / 默认打开 / 在文件夹显示），保证一致性。
      */
     _handleFilePillContextMenu(e) {
-        const target = e.target.closest('.od-file-pill[data-open-preview], .od-file-card[data-open-preview]');
+        const target = e.target.closest(
+            '.od-file-pill[data-open-preview], .od-file-card[data-open-preview], [data-file-context-path]'
+        );
         if (!target) return;
         e.preventDefault();
         e.stopPropagation();
-        const filePath = target.dataset.openPreview;
+        // 工具卡片（如写入网页文件的单行工具）用 data-file-context-path 承载路径
+        const filePath = target.dataset.openPreview || target.dataset.fileContextPath;
         if (!filePath) return;
         this._openFileContextMenu(filePath, e.clientX, e.clientY);
     }
@@ -6846,6 +6883,12 @@ class TaskView extends HTMLElement {
             rightSidebar.style.display = '';
             rightSidebar.style.width = this._workspaceFocusLayout.getTargetPanelWidth();
             rightSidebar.style.opacity = '';
+            // 收尾被上面摘掉了，它本应负责清掉的过渡期样式必须在这里补齐：
+            // 否则展开动画期间切回任务就会残留 overflow:hidden 与 280ms transition，
+            // 之后任何改宽度（含用户拖 resizer）都会带上黏滞动画。
+            rightSidebar.style.overflow = '';
+            rightSidebar.style.transition = '';
+            if (resizer) resizer.style.transition = '';
             if (resizer) resizer.style.display = '';
             this._autoSwitchTabIfEmpty(rightSidebar);
             // 侧边栏展开时隐藏画中画
@@ -7277,24 +7320,34 @@ class TaskView extends HTMLElement {
     }
 
     _showCopyFeedback(btn) {
-        const label = btn.querySelector('.od-msg-action-label');
-        const labelHTML = label ? label.outerHTML : '';
-        const originalHTML = btn.innerHTML;
+        // 快照必须在第一次点击时取，而不是每次调用都取：连点时第二次读到的 innerHTML
+        // 已经是「✓ + 文案」的中间态，旧定时器会把这份中间态当成原始内容写回去，
+        // 按钮就永久停在已复制状态。快照存在按钮自身上，并把旧定时器先取消掉。
+        const previous = btn._copyFeedbackState;
+        if (previous) {
+            clearTimeout(previous.showTimer);
+            clearTimeout(previous.restoreTimer);
+        }
+        const originalHTML = previous ? previous.originalHTML : btn.innerHTML;
+        const labelHTML = previous ? previous.labelHTML : (btn.querySelector('.od-msg-action-label')?.outerHTML ?? '');
         const FADE = 140;
+        const state = { originalHTML, labelHTML, showTimer: null, restoreTimer: null };
+        btn._copyFeedbackState = state;
 
         btn.style.opacity = '0';
-        setTimeout(() => {
+        state.showTimer = setTimeout(() => {
             btn.innerHTML = CHECK_ICON_SVG + labelHTML;
             btn.classList.add('od-msg-action-btn--copied');
             btn.style.opacity = '';
         }, FADE);
 
-        setTimeout(() => {
+        state.restoreTimer = setTimeout(() => {
             btn.style.opacity = '0';
-            setTimeout(() => {
+            state.restoreTimer = setTimeout(() => {
                 btn.innerHTML = originalHTML;
                 btn.classList.remove('od-msg-action-btn--copied');
                 btn.style.opacity = '';
+                btn._copyFeedbackState = null;
             }, FADE);
         }, FADE + 1200);
     }

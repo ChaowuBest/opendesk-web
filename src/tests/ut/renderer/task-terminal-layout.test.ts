@@ -264,6 +264,25 @@ describe('task-terminal-panel 终端面板拖拽调整高度', () => {
         // 否则 canvas 渲染层失去绝对定位、错位被裁剪，表现为输入命令后内容不显示（黑屏）。
         expect(style).toContain(inlineCss);
     });
+
+    test('下拉控件样式随面板自身注入（面板在 taskartifacts 的 shadow 树内，document 级 CSS 无法命中）', async () => {
+        const inlineCss = (await import('../../../renderer/styles/dropdown.css?inline')).default;
+        const panel = createPanel();
+        const style = panel.querySelector('style').textContent;
+        // dropdown.css 必须内联进面板样式（测试环境把 ?inline 统一映射为占位样式文本，
+        // 因此这里校验的是「同一模块被内联进面板 <style>」这条接线）。
+        // 它是 popover（进 top layer），失去样式后只能吃浏览器 UA 默认值
+        // inset: 0 + margin: auto + width/height: fit-content：下拉面板被居中到视口正中、
+        // 选项退化成默认按钮横排，position: fixed 的 left/top 被 auto 外边距抵消，
+        // 表现为「点击后出现在奇怪的地方」。
+        expect(style).toContain(inlineCss);
+        // 同时确认被内联的样式表自身带有定位复位（真实文件，绕过占位映射）
+        const css = readFileSync(path.resolve(process.cwd(), 'src/renderer/styles/dropdown.css'), 'utf8');
+        const rule = css.match(/\.od-dropdown-panel\s*\{[^}]*\}/);
+        expect(rule).toBeTruthy();
+        expect(rule![0]).toMatch(/inset:\s*auto/);
+        expect(rule![0]).toMatch(/margin:\s*0/);
+    });
 });
 
 describe('workspace tab 终端布局（taskartifacts）', () => {
@@ -295,6 +314,12 @@ describe('workspace tab 终端布局（taskartifacts）', () => {
         const source = read('src/renderer/components/taskTerminalPanel.ts');
         expect(source).not.toMatch(/import\s+'@xterm\/xterm\/css\/xterm\.css'\s*;/);
         expect(source).toMatch(/from\s+'@xterm\/xterm\/css\/xterm\.css\?inline'/);
+    });
+
+    test('dropdown.css 走 ?inline 注入而非全局副作用导入（全局样式无法穿透 shadow 边界）', () => {
+        const source = read('src/renderer/components/taskTerminalPanel.ts');
+        expect(source).toMatch(/from\s+'\.\.\/styles\/dropdown\.css\?inline'/);
+        expect(source).not.toMatch(/import\s+'\.\.\/styles\/dropdown\.css'\s*;/);
     });
 
     test('面板自有样式不使用 :host（light DOM 组件的 :host 会错配宿主 taskartifacts）', () => {

@@ -179,8 +179,10 @@ export function resolveAllToolCallsForTask(task: TaskState) {
  * 使 CLI 自定义卡片能在参数生成过程中实时渲染。
  *
  * 注意：此方法在每个 chunk 到达时都会被调用，args_string 尚未完整，
- * 因此只做 best-effort 解析（jsonrepair），不做 partial object 检测——
- * partial object 检测由 finalizeToolCallArgs 在 args 确认完整后执行。
+ * 因此只接受**本身就合法**的 JSON，绝不用 jsonrepair 的补全结果填充 args_object：
+ * 补全只是猜测，会把 `"description":` 变成 `"description":null}` 这类模型从未输出过的
+ * 假参数（并行交错流式下尤其常见），既污染 UI 又会随任务持久化落盘。
+ * 参数未收齐时保留上一次的解析快照；partial object 检测由 finalizeToolCallArgs 负责。
  */
 export function resolveStreamingToolCallsForTask(task: TaskState, message: AssistantMessage) {
     const content = Array.isArray(message.content) ? message.content : [];
@@ -198,9 +200,9 @@ export function resolveStreamingToolCallsForTask(task: TaskState, message: Assis
             }
             if (tc.args_string) {
                 try {
-                    tc.args_object = parseJsonWithRepair(tc.args_string);
+                    tc.args_object = JSON.parse(tc.args_string);
                 } catch {
-                    /* streaming 阶段 JSON 不完整属正常现象 */
+                    /* streaming 阶段 JSON 不完整属正常现象：保留上次快照，不写假参数 */
                 }
             }
         }
@@ -267,9 +269,22 @@ export function hasRequestToolCall(message: AssistantMessage, previous: Readonly
  *    检测到则截取有效前缀并更新 args_string / args_object；
  * 3. 最后 fallback 到 jsonrepair。
  *
- * 成功时设置 args_object 并返回 true；失败时将 args_object 置为 undefined 并返回 false。
+ * @param commit true（默认）表示 args 已确定不再增长（流结束），允许用截断/补全结果
+ *        改写 args_string。false 表示流式途中，只做非破坏性解析：仅在 args_string
+ *        本身就是合法 JSON 时写入 args_object。
+ *
+ *        流式途中**绝不能**回写补全结果：并行交错流式下，新工具调用 id 到达并不等于
+ *        上一个调用的参数已输出完整（网关会让 call_01 的 id 先于 call_00 的参数分片到达），
+ *        此时 jsonrepair 补出的尾部（如 `"description":` → `"description":null}`）只是猜测，
+ *        而 ToolCallMessagePart.push 是纯字符串追加，后续分片会接在这个假尾部之后得到
+ *        `"description":null", "timeout": 30000}` 这类在结构中间插入闭合符的串，
+ *        永久无法解析，工具调用必然在 processToolCall 里抛错。
+ *
+ * @returns true 表示参数已收口可解析；false 表示未收齐或无法解析。
+ *          流式途中返回 false 属正常现象，调用方不应据此判定参数非法，
+ *          也不应据此触发 afterToolcallParse 校验（未收口时校验毫无意义）。
  */
-export function finalizeToolCallArgs(tc: ToolCall): boolean {
+export function finalizeToolCallArgs(tc: ToolCall, commit = true): boolean {
     const raw = tc.args_string || '';
     if (raw.trim().length === 0) {
         return true;
@@ -278,6 +293,11 @@ export function finalizeToolCallArgs(tc: ToolCall): boolean {
         tc.args_object = JSON.parse(raw);
         return true;
     } catch {
+        if (!commit) {
+            // 流式途中 JSON 不完整属正常现象：保持 args_object 原状（可能是上一次的合法快照），
+            // 既不填假参数也不清空，等参数收齐或流结束后再定论。
+            return false;
+        }
         // 检查 partial object：前半部分是完整 JSON，后半部分损坏
         const extracted = tryExtractFirstJson(raw);
         if (extracted) {
@@ -293,7 +313,7 @@ export function finalizeToolCallArgs(tc: ToolCall): boolean {
         try {
             const repaired = repairJsonString(raw);
             tc.args_object = JSON.parse(repaired);
-            // 同步更新为修复后的合法 JSON，与 processToolCall 保持一致
+            // 参数已确定收齐，同步更新为修复后的合法 JSON，与 processToolCall 保持一致
             tc.args_string = repaired;
             return true;
         } catch {

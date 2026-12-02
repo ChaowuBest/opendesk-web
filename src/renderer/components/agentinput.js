@@ -1813,6 +1813,8 @@ class AgentInput extends HTMLElement {
                 }),
             getValue: () => ({ model: this.selectedModel, effort: this.selectedReasoningEffort }),
             t: (key) => this.t(key),
+            // 悬停已展开档位菜单：点模型名即选中该模型（默认档位），选具体档位走右侧箭头
+            selectDefaultOnClick: true,
             onOpen: () => this.closeAllPanels(),
             focusAfterEscape: () => this.focus(),
             onChange: async ({ model, effort }) => {

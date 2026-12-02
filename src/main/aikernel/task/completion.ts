@@ -581,6 +581,11 @@ export async function processTaskCompletion(
     // 记录上次合并后是否已有本次请求的工具调用，用于检测新工具调用到达
     let hadRequestToolCall = false;
     let abortedByToolcallHook = false;
+    // 已通过 afterToolcallParse 校验的调用：每个调用只校验一次。
+    // 原有设计假定「下一个调用 id 到达」即前一个调用收口，但并行交错流式打破了这个前提
+    // （call_01 的 id 先到、call_00 的参数后收口），因此流结束时必须补齐校验所有未校验的调用，
+    // 否则被交错流式「跳过」的调用会完全绕开 afterToolcallParse 的参数格式校验。
+    const validatedToolCalls = new Set<ToolCall>();
     // 解析本次 turn 的有效推理档位（在 turn 起点固定一次，同一 turn 内所有轮次保持一致）：
     // 1. 调用方（modelRequestOptions）显式指定档位 → 优先级最高；
     // 2. 任务级覆盖值 task.reasoningEffort（''/undefined 均视为「使用模型默认档位」）；
@@ -641,8 +646,7 @@ export async function processTaskCompletion(
                 successfulRequestBoundaryId = task.chat_context.findCompactBoundary()?.message.metadata.boundary_id;
                 const requestChatContext = buildRequestChatContext(task.chat_context, {
                     activeContext: requestActiveContext,
-                    ...(streamOptions ?? {}),
-                    ...(requestTailText ? { requestTailText } : {})
+                    ...(streamOptions ?? {})
                 });
                 const pluginMessageOptions = {
                     activeContext: {
@@ -651,6 +655,8 @@ export async function processTaskCompletion(
                     },
                     // 外置图片回灌按当前任务的 images 目录做严格校验（防穿越读取）
                     taskId: task.task_id,
+                    // Tail 只在适配器投影（buildContextProjection）里注入一次：
+                    // 这里再拼进 requestChatContext 会让请求体出现两份 Tail。
                     ...(requestTailText ? { requestTailText } : {})
                 };
                 await AgentExecutionInstrumentationRegistry.aroundModelRequest(
@@ -704,7 +710,14 @@ export async function processTaskCompletion(
                             }
 
                             // 在 merge 之前，检查本 chunk 是否带来了新的工具调用 ID。
-                            // 如果是，说明前一个工具调用的 args_string 已完整，通过 afterToolcallParse 钩子校验。
+                            // 若是，说明上一个工具调用可能已收口，通过 afterToolcallParse 钩子校验。
+                            // 但并行交错流式下「新 id 到达」不等于「上一个调用参数已输出完整」
+                            // （网关会让 call_01 的 id 先于 call_00 的参数分片到达），因此这里
+                            // 用 commit=false 做非破坏性解析：绝不把 jsonrepair 的补全结果写回
+                            // args_string，否则后续分片拼接到假尾部后参数将永久损坏。
+                            // 解析失败即为未收口——此时不该触发校验，否则 args_object 仍是
+                            // undefined 会让合法调用被 afterToolcallParse 误 reject。
+                            // 该调用未收口也不会漏审：流结束时会对所有未校验调用补校验。
                             const chunkHasNewToolCall = chunkIntroducesNewToolCall(
                                 chunk_resp.content,
                                 assistant_message
@@ -712,8 +725,12 @@ export async function processTaskCompletion(
                             if (chunkHasNewToolCall && hadRequestToolCall) {
                                 const existingCalls = collectToolCalls(assistant_message);
                                 const lastExisting = existingCalls[existingCalls.length - 1];
-                                if (lastExisting) {
-                                    finalizeToolCallArgs(lastExisting);
+                                if (
+                                    lastExisting &&
+                                    !validatedToolCalls.has(lastExisting) &&
+                                    finalizeToolCallArgs(lastExisting, false)
+                                ) {
+                                    validatedToolCalls.add(lastExisting);
                                     const feedback = await task.hooks.checkAfterToolcallParse({
                                         task,
                                         toolCall: lastExisting
@@ -973,23 +990,39 @@ export async function processTaskCompletion(
 
         if (!isCurrentTurn()) return false;
 
-        // 流结束后，如果之前没有被 tool call 钩子主动中断，则再校验最后一个工具调用
+        // 流结束后，如果之前没有被 tool call 钩子主动中断，则校验本请求中所有尚未校验的调用。
+        // 此时 args_string 已确定不再增长，允许 commit=true 把可修复的参数规范化为合法 JSON。
+        //
+        // 不能只校验「最后一个」：流式途中的校验由「新调用 id 到达」触发，而并行交错流式下
+        // 前一个调用真正收口的 chunk 并不携带新 id（call_01 的 id 早已到过），它就会被跳过。
+        // 并发 N 个调用时会漏掉 N-1 个，因此这里必须补齐。
         if (!abortedByToolcallHook) {
             const finalToolCalls = collectToolCalls(assistant_message);
-            if (finalToolCalls.length > 0) {
-                const lastTc = finalToolCalls[finalToolCalls.length - 1];
-                finalizeToolCallArgs(lastTc);
-                const feedback = await task.hooks.checkAfterToolcallParse({ task, toolCall: lastTc });
+            for (let i = 0; i < finalToolCalls.length; i++) {
+                const tc = finalToolCalls[i];
+                // 只处理本次请求新增的调用：同一 assistant message 可能累积了前几轮已执行完的
+                // 调用（带副作用），重新规范化/校验它们既无意义，reject 时还会误删已发生的记录。
+                if (toolCallsBeforeCompletion.has(tc)) continue;
+                // 参数规范化与钩子校验必须解耦：前者是纯数据修复，对所有调用都要做。
+                // 已校验过的调用也可能需要修复——流式途中「恰好解析成功」不代表参数已收口，
+                // 若它随后继续追加分片（如 `{"a":1}` + `{"b":2}`），就会变成非法 JSON，
+                // 只有流结束时的 commit 级规范化（tryExtractFirstJson 提取有效前缀）能救回。
+                // 若因「已校验」而跳过这里，这种调用会永久非法且 args_object 与 args_string 不一致。
+                finalizeToolCallArgs(tc);
+                if (validatedToolCalls.has(tc)) continue;
+                const feedback = await task.hooks.checkAfterToolcallParse({ task, toolCall: tc });
                 if (!isCurrentTurn()) return false;
                 if (feedback.operation === 'reject') {
-                    removeToolCallsFrom(assistant_message, finalToolCalls.length - 1);
+                    // 被拒绝的调用及其之后的所有调用一并移除，保持「拒绝即截断流尾」的既有语义
+                    removeToolCallsFrom(assistant_message, i);
                     logger.warn(
-                        `task ${task.task_id}: afterToolcallParse rejected last tool call ` +
-                            `"${lastTc.tool_name}" (id=${lastTc.id}) after stream: ${feedback.message}`
+                        `task ${task.task_id}: afterToolcallParse rejected tool call ` +
+                            `"${tc.tool_name}" (id=${tc.id}) after stream: ${feedback.message}`
                     );
                     abortedByToolcallHook = true;
                     await task.sendSubscriptionFeedback();
                     if (!isCurrentTurn()) return false;
+                    break;
                 }
             }
         }

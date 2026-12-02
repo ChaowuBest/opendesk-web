@@ -3575,6 +3575,8 @@ export const enUs: Record<string, string> = {
         'Card generation timed out (3 minutes). The model may be unavailable — right-click the card to retry later.',
     'main.task.continueFromHerePrompt':
         'Continue from where the previous reply left off. Do not repeat what has already been said.',
+    'chat.interactivity.tool_call_checkpoint':
+        'You have made ${count} tool calls in a row without writing any text to the user. Use one sentence to explain the current status and what you will do next, then continue with the work.',
 
     ...modelEnUs
 };

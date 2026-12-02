@@ -46,18 +46,10 @@ describe('html preview srcdoc hardening', () => {
         expect(srcdoc).toBe(`<!DOCTYPE html><html><head>${CSP_META}</head><body>\n<div>hi</div></body></html>`);
     });
 
-    test('补 base 时同时保留 CSP，且已有 base 的文档不重复注入', () => {
-        const withBase = withPreviewHeadTags('<html><head></head><body></body></html>', 'C:\\tmp\\demo');
+    test('注入内容里的 $ 不会被当成替换引用', () => {
+        const srcdoc = withPreviewHeadTags('<html><head></head><body>a$&b</body></html>');
 
-        expect(withBase).toContain('<base href="file:///C:/tmp/demo/">');
-        expect(withBase.indexOf('<base href=')).toBeLessThan(withBase.indexOf(CSP_META));
-
-        const alreadyBased = withPreviewHeadTags(
-            '<html><head><base href="https://example.com/"></head><body></body></html>',
-            'C:\\tmp\\demo'
-        );
-
-        expect(alreadyBased).not.toContain('C:/tmp/demo');
-        expect(alreadyBased).toContain(CSP_META);
+        expect(srcdoc).toContain('a$&b');
+        expect(srcdoc).toContain(CSP_META);
     });
 });
