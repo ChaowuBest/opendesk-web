@@ -905,23 +905,23 @@ button:disabled { opacity: 0.4; cursor: default; }
         var url = apiUrl(part.url);
         if (part.media_type === 'image') {
             var img = document.createElement('img');
-            img.src = part.url;
+            img.src = url;
             img.alt = part.name;
             img.loading = 'lazy';
             wrap.appendChild(img);
         } else if (part.media_type === 'video') {
             var video = document.createElement('video');
             video.controls = true;
-            video.src = part.url;
+            video.src = url;
             wrap.appendChild(video);
         } else if (part.media_type === 'audio') {
             var audio = document.createElement('audio');
             audio.controls = true;
-            audio.src = part.url;
+            audio.src = url;
             wrap.appendChild(audio);
         } else {
             var link = document.createElement('a');
-            link.href = part.url;
+            link.href = url;
             link.target = '_blank';
             link.rel = 'noopener noreferrer';
             link.textContent = part.name;
