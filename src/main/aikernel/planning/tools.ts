@@ -344,13 +344,19 @@ export async function waitSubTaskResult(options: WaitSubTaskOptions): Promise<Su
         };
     }
 
-    // 如果已经有结果，直接返回
-    const existingResult = extractAttemptCompletionResult(subTask);
-    if (existingResult) {
-        return {
-            ...existingResult,
-            subtask_id: subtaskId
-        };
+    // 子任务可能刚被 attachToSubTask 重启：此时历史里还留着上一轮的 attemptCompletion，
+    // 不能直接返回。运行中/等待中一律先等当前 turn 结束，且只认本轮新产生的结果。
+    const runningAtEntry = subTask.task_status === 'running' || subTask.task_status === 'waiting';
+    const messageIndexAtEntry = subTask.chat_context.messages.length;
+
+    if (!runningAtEntry) {
+        const existingResult = extractAttemptCompletionResult(subTask);
+        if (existingResult) {
+            return {
+                ...existingResult,
+                subtask_id: subtaskId
+            };
+        }
     }
 
     // 等待子任务完成
@@ -360,7 +366,9 @@ export async function waitSubTaskResult(options: WaitSubTaskOptions): Promise<Su
         await appendSubTaskStopCompletion(subTask);
     }
 
-    const completionResult = extractAttemptCompletionResult(subTask);
+    const completionResult = runningAtEntry
+        ? extractAttemptCompletionResult(subTask, { sinceMessageIndex: messageIndexAtEntry })
+        : extractAttemptCompletionResult(subTask);
     if (completionResult) {
         return {
             ...completionResult,
@@ -370,7 +378,9 @@ export async function waitSubTaskResult(options: WaitSubTaskOptions): Promise<Su
 
     return {
         success: false,
-        result: '子任务已结束但未调用 attemptCompletion 返回结果。',
+        result: runningAtEntry
+            ? '子任务本轮已结束但未调用 attemptCompletion 返回结果。'
+            : '子任务已结束但未调用 attemptCompletion 返回结果。',
         subtask_id: subtaskId
     };
 }

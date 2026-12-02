@@ -114,10 +114,12 @@ export async function appendSubTaskStopCompletion(subTask: TaskState): Promise<v
  * args_object 在 tool.execute 之前就已被解析设置，因此可以安全使用。
  */
 export function extractAttemptCompletionResult(
-    task: TaskState
+    task: TaskState,
+    options?: { sinceMessageIndex?: number }
 ): { success: boolean; result: string; status?: 'success' | 'fail' | 'ask' } | null {
     const messages = task.chat_context.messages;
-    for (let i = messages.length - 1; i >= 0; i--) {
+    const fromIndex = options?.sinceMessageIndex ?? 0;
+    for (let i = messages.length - 1; i >= fromIndex; i--) {
         const message = messages[i];
         if (!(message instanceof AssistantMessage)) continue;
         for (const part of message.content) {
@@ -139,6 +141,9 @@ export function extractAttemptCompletionResult(
             }
         }
     }
+    // 指定 sinceMessageIndex 时只认该区间之后新产生的 attemptCompletion：
+    // 扩展结果可能来自上一轮 turn，不能在「等待新一轮」的调用里回退使用
+    if (options?.sinceMessageIndex !== undefined) return null;
     return task.extensions.getSubTaskCompletionResult() ?? null;
 }
 
