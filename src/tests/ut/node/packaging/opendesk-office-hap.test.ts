@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -27,6 +27,15 @@ async function createFakePayload(): Promise<{ appDir: string; cleanup(): Promise
     await mkdir(path.join(appDir, 'dist/renderer/assets'), { recursive: true });
     await mkdir(path.join(appDir, 'dist/main/chunks'), { recursive: true });
     await mkdir(path.join(appDir, 'dist/main/assets'), { recursive: true });
+    const pdfAssets = path.join(path.dirname(manifestPath), 'vendor', 'pdfjs');
+    for (const [source, artifact] of [
+        ['viewer.zip', 'opendesk-office-pdfjs.zip'],
+        ['bridge.mjs', 'opendesk-office-pdf-viewer-bridge.mjs'],
+        ['MPL-2.0.txt', 'opendesk-office-pdfjs-MPL-2.0.txt'],
+        ['README.md', 'opendesk-office-pdfjs-README.md']
+    ]) {
+        await copyFile(path.join(pdfAssets, source), path.join(appDir, 'dist/main/assets', artifact));
+    }
     await writeFile(path.join(appDir, 'dist/main/ohos-compat.js'), 'export {};');
     await writeFile(path.join(appDir, 'dist/preload/slidesPreload.js'), 'module.exports = {};');
     await writeFile(path.join(appDir, 'dist/preload/wordPreload.js'), 'module.exports = {};');
