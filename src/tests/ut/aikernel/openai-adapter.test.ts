@@ -82,7 +82,7 @@ describe('OpenAIAdapter Gemini tool-call signatures', () => {
         expect(calls.toolcalls[0]).toBe(skill);
     });
 
-    test('persists a signature from a non-streamed tool call on its assistant message', async () => {
+    test('persists a non-streamed tool call signature and replays older task files', async () => {
         const model = new ModelInstance(
             'gemini-3.5-flash-lite',
             'https://generativelanguage.googleapis.com/v1beta/openai/',
@@ -107,9 +107,20 @@ describe('OpenAIAdapter Gemini tool-call signatures', () => {
 
         const messages = OpenAIAdapter.buildMessages(restored, false, {}, model);
         expect(messages[1]).toMatchObject({ role: 'assistant', tool_calls: [toolCall] });
+
+        const legacy = JSON.parse(JSON.stringify(context));
+        const message = legacy.messages[1];
+        const call = message.content[0].toolcalls[0];
+        message.googleToolSignatures = {
+            [JSON.stringify([call.protocolMetadata.google.scope, call.id])]: signature.google.thought_signature
+        };
+        delete call.protocolMetadata;
+        expect(OpenAIAdapter.buildMessages(ChatContext.assign(legacy), false, {}, model)[1]).toMatchObject({
+            tool_calls: [toolCall]
+        });
     });
 
-    test('continues an in-memory conversation without a response message option', async () => {
+    test('restores the actual signature before the next request is built', async () => {
         const model = new ModelInstance(
             'gemini-3.5-flash-lite',
             'https://generativelanguage.googleapis.com/v1beta/openai/',
@@ -135,15 +146,100 @@ describe('OpenAIAdapter Gemini tool-call signatures', () => {
             assistant.mergeChunk(chunk.content);
         }
         context.appendMessage(assistant);
-        const unrelated = ChatContext.assign(JSON.parse(JSON.stringify(context)));
+        const restored = ChatContext.assign(JSON.parse(JSON.stringify(context)));
         const followup = createAdapterWithModelInstance(plainCompletionResponse, model);
 
-        await followup.complete(unrelated, false);
+        await followup.complete(restored, false);
         await followup.complete(context, false);
-        const [[unrelatedRequest], [request]] = (followup as any).client.chat.completions.create.mock.calls;
-        expect(unrelatedRequest.messages[1].tool_calls[0].extra_content).toEqual(migrationSignature);
+        const [[restoredRequest], [request]] = (followup as any).client.chat.completions.create.mock.calls;
+        expect(restoredRequest.messages[1].tool_calls[0].extra_content).toEqual(signature);
         expect(request.messages[1].tool_calls[0].extra_content).toEqual(signature);
         expect(JSON.stringify(context)).toContain('session-signature');
+    });
+
+    test('matches early and late signature fragments without creating calls across text parts', async () => {
+        const model = new ModelInstance(
+            'gemini-3-flash-preview',
+            'https://generativelanguage.googleapis.com/v1beta/openai/',
+            'key',
+            true
+        );
+        const stream = (async function* () {
+            const signature = (value: string) => ({ google: { thought_signature: value } });
+            for (const delta of [
+                { tool_calls: [{ index: 1, extra_content: signature('early') }] },
+                {
+                    tool_calls: [0, 1].map((index) => ({
+                        index,
+                        id: 'c' + index,
+                        function: { name: 'lookup', arguments: '{}' }
+                    }))
+                },
+                { content: 'working' },
+                { tool_calls: [{ id: 'c0', extra_content: signature('late') }] }
+            ])
+                yield { choices: [{ delta }] };
+        })();
+        const adapter = createAdapterWithModelInstance(stream, model);
+        const assistant = new AssistantMessage();
+        for await (const chunk of adapter.streamComplete(createChatContext(), false))
+            assistant.mergeChunk(chunk.content);
+        expect(assistant.content.map((p) => p.type)).toEqual(['tool_call', 'text']);
+        const calls = assistant.content.flatMap((p) => (p.type === 'tool_call' ? p.toolcalls : []));
+        expect(calls.map((c) => [c.id, c.protocolMetadata?.google.thoughtSignature])).toEqual([
+            ['c0', 'late'],
+            ['c1', 'early']
+        ]);
+    });
+
+    test('a failed round drops its signature and a retry can reuse the call id', async () => {
+        const model = new ModelInstance(
+            'gemini-3-flash-preview',
+            'https://generativelanguage.googleapis.com/v1beta/openai/',
+            'key',
+            true
+        );
+        const context = createChatContext();
+        const assistant = new AssistantMessage();
+        context.appendMessage(assistant);
+        for (const token of ['keep', 'discard', 'retry']) {
+            const id = 'reused';
+            assistant.beginCompletionRound(false);
+            const stream = (async function* () {
+                yield {
+                    choices: [
+                        {
+                            delta: {
+                                tool_calls: [
+                                    {
+                                        index: 0,
+                                        id,
+                                        function: { name: 'lookup', arguments: '{}' },
+                                        extra_content: { google: { thought_signature: token } }
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                };
+                if (token === 'discard') throw new Error('stream interrupted');
+            })();
+            const adapter = createAdapterWithModelInstance(stream, model);
+            for await (const chunk of adapter.streamComplete(context, false)) {
+                if (chunk.finish_reason === 'error') assistant.rollbackToRoundStart();
+                else assistant.mergeChunk(chunk.content);
+            }
+        }
+        const saved = JSON.stringify(context);
+        expect(saved).not.toContain('"discard"');
+        const restored = ChatContext.assign(JSON.parse(saved));
+        const calls = OpenAIAdapter.buildMessages(restored, false, {}, model).flatMap(
+            (message: any) => message.tool_calls ?? []
+        );
+        expect(calls.map((c) => [c.id, c.extra_content.google.thought_signature])).toEqual([
+            ['reused', 'keep'],
+            ['reused', 'retry']
+        ]);
     });
 
     test('fills only the first missing signature in each parallel batch after the last user message', () => {
@@ -209,7 +305,7 @@ describe('OpenAIAdapter Gemini tool-call signatures', () => {
         const context = createChatContext();
         const assistant = new AssistantMessage();
         const adapter = createAdapterWithModelInstance(stream, model);
-        for await (const chunk of adapter.streamComplete(context, false, { responseMessage: assistant })) {
+        for await (const chunk of adapter.streamComplete(context, false)) {
             if (chunk.finish_reason) break;
             assistant.mergeChunk(chunk.content);
         }
@@ -253,13 +349,15 @@ describe('OpenAIAdapter Gemini tool-call signatures', () => {
         const adapter = createAdapterWithModelInstance(initialStream, model);
         const context = createChatContext();
         const assistant = new AssistantMessage();
-        for await (const chunk of adapter.streamComplete(context, false, { responseMessage: assistant })) {
+        for await (const chunk of adapter.streamComplete(context, false)) {
             expect(chunk.finish_reason).not.toBe('error');
             assistant.mergeChunk(chunk.content);
         }
         const tools = assistant.content.find((part) => part.type === 'tool_call');
         expect(tools?.toolcalls).toHaveLength(2);
-        expect(tools?.toolcalls[0]).not.toHaveProperty('google_thought_signature');
+        expect(JSON.stringify(tools?.toolcalls[0])).toContain('opaque-test-signature');
+        expect(JSON.stringify(tools?.toolcalls[1])).not.toContain('opaque-test-signature');
+        expect(assistant).not.toHaveProperty('googleToolSignatures');
         for (const call of tools?.toolcalls ?? []) {
             call.status = 'success';
             call.result = 'blue';

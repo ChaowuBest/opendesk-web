@@ -17,6 +17,7 @@ import {
     AssistantMessage,
     AssistantResponse,
     ChatContext,
+    ToolCall,
     UserMessage,
     Usage,
     isCompactBoundaryMessage
@@ -41,7 +42,7 @@ import { t } from '../../../locale/index.js';
 import {
     buildContextProjection,
     buildToolDefinitions,
-    getAssistantReplayInstruction,
+    resolveAssistantMessageParts,
     type AdapterMessageBuildOptions
 } from './context.js';
 
@@ -290,16 +291,6 @@ function readGoogleToolSignature(toolCall: unknown): string | undefined {
 
 type GoogleModel = Pick<ModelInstance, 'base_url' | 'provider_type' | 'api_key' | 'model_name'>;
 
-type GoogleSignatureIndex = Record<string, string>;
-type AssistantWithGoogleSignatures = AssistantMessage & { googleToolSignatures?: GoogleSignatureIndex };
-
-const pendingGoogleSignatures = new WeakMap<ChatContext, GoogleSignatureIndex>();
-
-function messageSignatureIndex(message: AssistantWithGoogleSignatures): GoogleSignatureIndex {
-    // An ordinary message field is persisted with the task but omitted from toRenderJSON().
-    return (message.googleToolSignatures ??= {});
-}
-
 function googleSignatureScope(model: GoogleModel, modelName: string): string {
     const endpoint = new URL(model.base_url);
     const path = endpoint.pathname.replace(/\/$/, '');
@@ -310,10 +301,6 @@ function googleSignatureScope(model: GoogleModel, modelName: string): string {
         .digest('hex');
 }
 
-function googleSignatureKey(scope: string, id: string): string {
-    return JSON.stringify([scope, id]);
-}
-
 function normalizedGoogleModelName(model: GoogleModel): string {
     return model.model_name
         .trim()
@@ -321,67 +308,77 @@ function normalizedGoogleModelName(model: GoogleModel): string {
         .replace(/^models\//, '');
 }
 
-class GoogleToolCallSignatures {
+interface GoogleCallFragments {
+    id?: string;
+    hasFunction?: boolean;
+    signature?: string;
+}
+
+class GoogleResponseDecoder {
     private readonly thoughtState = { open: false };
-    private readonly callsByIndex = new Map<number, { id?: string; signature?: string }>();
-    private readonly signatures = new Map<string, string>();
+    private readonly calls = new Map<number | string, GoogleCallFragments>();
+    private readonly scope: string;
 
-    prepareMessage(message: unknown): unknown {
-        const raw = asRecord(message);
-        if (!raw) return message;
-        const payload = separateGoogleThought(raw, this.thoughtState);
-        if (!Array.isArray(payload.tool_calls)) return payload;
-
-        const toolCalls: object[] = [];
-        for (const rawCall of payload.tool_calls) {
-            const call = asRecord(rawCall);
-            if (!call) continue;
-            const id = typeof call.id === 'string' && call.id.length ? call.id : undefined;
-            let signature = readGoogleToolSignature(call);
-            let resolvedId = id;
-            if (typeof call.index === 'number' && Number.isInteger(call.index)) {
-                const previous = this.callsByIndex.get(call.index);
-                if (!id || !previous?.id || previous.id === id) {
-                    resolvedId ??= previous?.id;
-                    signature = previous?.signature ?? signature;
-                }
-                this.callsByIndex.set(call.index, { id: resolvedId, signature });
-            }
-            if (resolvedId && signature && !this.signatures.has(resolvedId)) {
-                this.signatures.set(resolvedId, signature);
-            }
-
-            // Signature-only deltas carry no tool arguments for the shared parser.
-            if (call.function || id) {
-                toolCalls.push({ ...call, function: call.function ?? {} });
-            }
-        }
-        return { ...payload, tool_calls: toolCalls.length ? toolCalls : undefined };
+    constructor(model: GoogleModel) {
+        this.scope = googleSignatureScope(model, normalizedGoogleModelName(model));
     }
 
-    save(destination: AssistantMessage | ChatContext, model: GoogleModel): void {
-        if (this.signatures.size === 0) return;
+    parse(message: any): AssistantMessage {
+        return AssistantMessage.parseOpenAIMessage(separateGoogleThought(message, this.thoughtState), (raw) =>
+            this.parseCall(raw)
+        );
+    }
 
-        let signatures: GoogleSignatureIndex;
-        if (destination instanceof ChatContext) {
-            signatures = pendingGoogleSignatures.get(destination) ?? {};
-            pendingGoogleSignatures.set(destination, signatures);
-        } else {
-            signatures = messageSignatureIndex(destination);
+    private parseCall(raw: any): ToolCall | undefined {
+        if (!asRecord(raw)) return undefined;
+        const id = typeof raw.id === 'string' && raw.id ? raw.id : undefined;
+        const index = Number.isInteger(raw.index) ? raw.index : undefined;
+        const indexed = index === undefined ? undefined : this.calls.get(index);
+        // A reused index with a different ID starts a new call.
+        const byId = id ? this.calls.get(id) : undefined;
+        const sameCallAtIndex = !id || !indexed?.id || indexed.id === id;
+        const state: GoogleCallFragments = byId ?? (sameCallAtIndex ? indexed : undefined) ?? {};
+        if (id) {
+            state.id = id;
+            this.calls.set(id, state);
         }
-        const scope = googleSignatureScope(model, normalizedGoogleModelName(model));
-        for (const [id, signature] of this.signatures) {
-            signatures[googleSignatureKey(scope, id)] = signature;
+        if (index !== undefined) this.calls.set(index, state);
+        const signature = readGoogleToolSignature(raw);
+        state.signature ??= signature;
+        if (!raw.function && !state.hasFunction) return undefined;
+        if (!raw.function && !id && !signature) return undefined;
+
+        const call = ToolCall.fromOpenAI(raw.function ? raw : { ...raw, function: {} });
+        if (state.id) call.id = state.id;
+        if (state.signature && (signature || !state.hasFunction)) {
+            call.protocolMetadata = { google: { scope: this.scope, thoughtSignature: state.signature } };
         }
+        if (raw.function) state.hasFunction = true;
+        return call;
     }
 }
 
-function replayGoogleToolCalls(
-    messages: object[],
-    source: AssistantWithGoogleSignatures,
-    scopes: string[],
-    pending?: GoogleSignatureIndex
-): object[] {
+function replayGoogleSignature(call: ToolCall, scopes: string[], source: AssistantMessage): object | undefined {
+    const google = call.protocolMetadata?.google;
+    if (google) {
+        if (scopes.includes(google.scope) && typeof google.thoughtSignature === 'string' && google.thoughtSignature) {
+            return { google: { thought_signature: google.thoughtSignature } };
+        }
+        return undefined;
+    }
+    // Read-only compatibility with older task files that indexed signatures on the assistant message.
+    const legacy = (source as AssistantMessage & { googleToolSignatures?: Record<string, unknown> })
+        .googleToolSignatures;
+    if (legacy) {
+        for (const scope of scopes) {
+            const signature = legacy[JSON.stringify([scope, call.id])];
+            if (typeof signature === 'string' && signature) return { google: { thought_signature: signature } };
+        }
+    }
+    return undefined;
+}
+
+function inlinePreloadedGoogleSkills(messages: object[]): object[] {
     const toolResults = new Map<string, string>();
     for (const message of messages) {
         const tool = asRecord(message);
@@ -416,18 +413,6 @@ function replayGoogleToolCalls(
                 return false;
             }
 
-            for (const scope of scopes) {
-                const key = googleSignatureKey(scope, call.id);
-                const signature = source.googleToolSignatures?.[key] ?? pending?.[key];
-                if (typeof signature !== 'string' || signature.length === 0) continue;
-                call.extra_content = { google: { thought_signature: signature } };
-                if (pending?.[key] !== undefined) {
-                    // Plain stream consumers append their own assistant message after the stream.
-                    messageSignatureIndex(source)[key] = signature;
-                    delete pending[key];
-                }
-                break;
-            }
             return true;
         });
         if (remainingCalls.length > 0) item.tool_calls = remainingCalls;
@@ -611,7 +596,6 @@ export class OpenAIAdapter {
                       googleSignatureScope(model, name)
                   )
                 : undefined;
-        const pending = signatureScopes ? pendingGoogleSignatures.get(chatContext) : undefined;
         const projection = buildContextProjection(chatContext, options);
         const messages: object[] = [];
 
@@ -626,16 +610,14 @@ export class OpenAIAdapter {
                 if (message.content.length === 0) {
                     continue;
                 }
-                const instruction = getAssistantReplayInstruction(projection, message);
-                const args = [projection.toolResultOverrides, supportsVision, projection.hydratedToolImages] as const;
-                const replay = instruction?.roundRef
-                    ? message.toOpenAIMessagesFromRound(instruction.roundRef, ...args)
-                    : typeof instruction?.startPartIndex === 'number'
-                      ? message.toOpenAIMessagesFromPartIndex(instruction.startPartIndex, ...args)
-                      : message.toOpenAIMessages(...args);
-                messages.push(
-                    ...(signatureScopes ? replayGoogleToolCalls(replay, message, signatureScopes, pending) : replay)
+                const replay = message.buildOpenAIMessagesFromParts(
+                    resolveAssistantMessageParts(projection, message),
+                    projection.toolResultOverrides,
+                    supportsVision,
+                    projection.hydratedToolImages,
+                    signatureScopes ? (call) => replayGoogleSignature(call, signatureScopes, message) : undefined
                 );
+                messages.push(...(signatureScopes ? inlinePreloadedGoogleSkills(replay) : replay));
             } else if (message instanceof UserMessage) {
                 messages.push(message.toOpenAIMessage(supportsVision));
             } else {
@@ -680,7 +662,7 @@ export class OpenAIAdapter {
         };
     }
 
-    static parseResponse(openaiResponse: any, googleSignatures?: GoogleToolCallSignatures): AssistantResponse {
+    static parseResponse(openaiResponse: any, googleDecoder?: GoogleResponseDecoder): AssistantResponse {
         const choices = openaiResponse['choices'];
         const choice = choices && choices.length > 0 ? choices[0] : undefined;
         let response: AssistantResponse;
@@ -688,14 +670,10 @@ export class OpenAIAdapter {
         if (choice === undefined) {
             response = new AssistantResponse(new AssistantMessage(), null);
         } else if (choice.delta !== undefined) {
-            const chunk = AssistantMessage.parseOpenAIMessage(
-                googleSignatures?.prepareMessage(choice.delta) ?? choice.delta
-            );
+            const chunk = googleDecoder?.parse(choice.delta) ?? AssistantMessage.parseOpenAIMessage(choice.delta);
             response = new AssistantResponse(chunk, choice.finish_reason ?? null);
         } else if (choice.message !== undefined) {
-            const message = AssistantMessage.parseOpenAIMessage(
-                googleSignatures?.prepareMessage(choice.message) ?? choice.message
-            );
+            const message = googleDecoder?.parse(choice.message) ?? AssistantMessage.parseOpenAIMessage(choice.message);
             response = new AssistantResponse(message, choice.finish_reason ?? null);
         } else {
             logger.error('invalid openai response', choice);
@@ -891,11 +869,10 @@ export class OpenAIAdapter {
                 ),
             requestOptions
         );
-        const googleSignatures = isGoogleOpenAIEndpoint(this.modelInstance)
-            ? new GoogleToolCallSignatures()
+        const googleDecoder = isGoogleOpenAIEndpoint(this.modelInstance)
+            ? new GoogleResponseDecoder(this.modelInstance)
             : undefined;
-        const parsed = OpenAIAdapter.parseResponse(response, googleSignatures);
-        googleSignatures?.save(parsed.content, this.modelInstance);
+        const parsed = OpenAIAdapter.parseResponse(response, googleDecoder);
         await this.notifyUsage(requestOptions, parsed.usage, 'complete');
         return parsed;
     }
@@ -932,8 +909,8 @@ export class OpenAIAdapter {
         requestOptions?.onBudgetValidated?.();
         try {
             let finalUsage: Usage | undefined;
-            const googleSignatures = isGoogleOpenAIEndpoint(this.modelInstance)
-                ? new GoogleToolCallSignatures()
+            const googleDecoder = isGoogleOpenAIEndpoint(this.modelInstance)
+                ? new GoogleResponseDecoder(this.modelInstance)
                 : undefined;
             const stream = await this.runCompletionRequest(
                 () =>
@@ -952,19 +929,14 @@ export class OpenAIAdapter {
                 requestOptions
             );
 
-            try {
-                for await (const chunk of withStreamIdleTimeout(stream, this.modelInstance.getTimeoutMs(), () =>
-                    stream.controller?.abort()
-                )) {
-                    const parsed = OpenAIAdapter.parseResponse(chunk, googleSignatures);
-                    if (parsed.usage) {
-                        finalUsage = parsed.usage;
-                    }
-                    yield parsed;
+            for await (const chunk of withStreamIdleTimeout(stream, this.modelInstance.getTimeoutMs(), () =>
+                stream.controller?.abort()
+            )) {
+                const parsed = OpenAIAdapter.parseResponse(chunk, googleDecoder);
+                if (parsed.usage) {
+                    finalUsage = parsed.usage;
                 }
-            } finally {
-                // Task hooks may close the iterator after retaining earlier tool calls.
-                googleSignatures?.save(options.responseMessage ?? chatContext, this.modelInstance);
+                yield parsed;
             }
             await this.notifyUsage(requestOptions, finalUsage, 'streamComplete');
         } catch (err) {

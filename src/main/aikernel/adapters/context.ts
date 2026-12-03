@@ -23,8 +23,6 @@ import { resolveToolResultReplacement, resolveVisibleToolResultContent } from '.
 import type { ToolResultImage } from '../task/image-externalization.js';
 
 export interface AdapterMessageBuildOptions {
-    /** Optional persistence target when the request uses a detached history projection. */
-    responseMessage?: AssistantMessage;
     activeContext?: ActiveContextView;
     toolResultOverrides?: Map<string, string>;
     assistantReplayByMessageId?: Map<string, AssistantReplayInstruction>;
@@ -167,10 +165,9 @@ export function resolveAssistantMessageParts(
                 `assistant replay roundRef message mismatch: expected ${message.message_id}, got ${roundRef.assistantMessageId}`
             );
         }
-        return message.content.slice(roundRef.startPartIndex);
     }
 
-    const startPartIndex = replayInstruction?.startPartIndex;
+    const startPartIndex = roundRef?.startPartIndex ?? replayInstruction?.startPartIndex;
     if (startPartIndex === undefined) {
         return message.content;
     }

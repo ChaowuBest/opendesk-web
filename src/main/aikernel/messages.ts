@@ -37,6 +37,7 @@ import type {
     BaseAssistantMessage,
     ChatContextSnapshot,
     BaseChatToolCall,
+    ToolCallProtocolMetadata,
     CompactBoundaryMetadata,
     CompactBoundaryStrategy,
     CompactBoundaryTrigger,
@@ -357,6 +358,7 @@ function inferRequiresUserAttention(toolCall: ToolCall): boolean {
 const MAX_PENDING_OUTPUT_DELTA_CHARS = 256 * 1024;
 
 export class ToolCall implements BaseChatToolCall {
+    protocolMetadata?: ToolCallProtocolMetadata;
     index: number;
     id: string;
     tool_name: string;
@@ -813,6 +815,12 @@ export class ToolCall implements BaseChatToolCall {
         </div>`;
     }
 
+    static fromOpenAI(raw: any): ToolCall {
+        const args = raw.function.arguments;
+        // Some providers return the literal string "null" instead of JSON null.
+        return new ToolCall(raw.index, raw.id, raw.function.name, args === 'null' ? '' : (args ?? ''));
+    }
+
     static assign(tool_call_obj: object): ToolCall {
         Object.setPrototypeOf(tool_call_obj, ToolCall.prototype);
         const tc = tool_call_obj as ToolCall;
@@ -875,6 +883,7 @@ export class ToolCallMessagePart implements BaseToolCallMessagePart {
         if (target === undefined) {
             this.toolcalls.push(toolcall);
         } else {
+            target.protocolMetadata ??= toolcall.protocolMetadata;
             // Handle the case where args_string might be the string "null" instead of proper JSON.
             const args_to_append = toolcall.args_string === 'null' ? '' : (toolcall.args_string ?? '');
             target.args_string = (target.args_string ?? '') + args_to_append;
@@ -2208,6 +2217,31 @@ export class AssistantMessage implements BaseAssistantMessage {
      * Append a tool call part to the message
      */
     appendToolCallPart(part: ToolCallMessagePart): AssistantMessage {
+        // Protocol-only fragments can arrive after intervening text. Update the matching call
+        // in this round without introducing a tool-call part or changing the text boundary.
+        const remaining = part.toolcalls.filter((fragment) => {
+            if (!fragment.protocolMetadata || fragment.tool_name || fragment.args_string) return true;
+            for (let i = this.content.length - 1; i >= this._thinkRoundStartPartIndex; i--) {
+                const previous = this.content[i];
+                if (previous.type !== 'tool_call') continue;
+                const target = previous.toolcalls.find((call) =>
+                    fragment.id && call.id
+                        ? call.id === fragment.id
+                        : Number.isInteger(fragment.index) && call.index === fragment.index
+                );
+                if (target) {
+                    target.protocolMetadata ??= fragment.protocolMetadata;
+                    if (fragment.id && !target.id) target.id = fragment.id;
+                    break;
+                }
+            }
+            return false;
+        });
+        if (remaining.length !== part.toolcalls.length) {
+            if (!remaining.length) return this;
+            part = new ToolCallMessagePart();
+            part.toolcalls = remaining;
+        }
         this._finalizeLastReasoning();
         // 某些提供商会在 tool_calls 附带空白 content。允许跨过纯空白 text 合并参数续传，
         // 但非空 text、reasoning 或 error 都是新的轮次边界，不能并入更早的 tool_call。
@@ -2276,11 +2310,12 @@ export class AssistantMessage implements BaseAssistantMessage {
         );
     }
 
-    private buildOpenAIMessagesFromParts(
+    buildOpenAIMessagesFromParts(
         parts: ReadonlyArray<AssistantMessagePart>,
         toolResultOverrides?: Map<string, string>,
         supportsVision: boolean = true,
-        hydratedToolImages?: ReadonlyMap<string, ToolResultImage[]>
+        hydratedToolImages?: ReadonlyMap<string, ToolResultImage[]>,
+        toolCallExtraContent?: (call: ToolCall) => object | undefined
     ): object[] {
         const messages: object[] = [];
 
@@ -2347,7 +2382,9 @@ export class AssistantMessage implements BaseAssistantMessage {
 
                     const toolCallObjects = validToolcalls.map((tc) => {
                         const shouldCompressArgs = tc.shouldUseLegacyCompressedArgsPlaceholder();
+                        const extraContent = toolCallExtraContent?.(tc);
                         return {
+                            ...(extraContent && { extra_content: extraContent }),
                             id: tc.id,
                             type: 'function',
                             function: {
@@ -2491,7 +2528,10 @@ export class AssistantMessage implements BaseAssistantMessage {
         return messages;
     }
 
-    static parseOpenAIMessage(openai_message: any): AssistantMessage {
+    static parseOpenAIMessage(
+        openai_message: any,
+        parseToolCall: (raw: any) => ToolCall | undefined = ToolCall.fromOpenAI
+    ): AssistantMessage {
         const message = new AssistantMessage();
 
         // 兼容不同 API 提供商的思考内容字段：优先 reasoning_content，其次 reasoning
@@ -2512,18 +2552,10 @@ export class AssistantMessage implements BaseAssistantMessage {
         if (tool_calls) {
             const part = new ToolCallMessagePart();
             for (const tool_call of tool_calls) {
-                const args = tool_call['function']['arguments'];
-                // Some providers return the literal string "null" instead of JSON null
-                const args_string = args === 'null' ? '' : (args ?? '');
-                const tc = new ToolCall(
-                    tool_call['index'],
-                    tool_call['id'],
-                    tool_call['function']['name'],
-                    args_string
-                );
-                part.push(tc);
+                const tc = parseToolCall(tool_call);
+                if (tc) part.push(tc);
             }
-            message.content.push(part);
+            if (part.toolcalls.length) message.content.push(part);
         }
         return message;
     }
