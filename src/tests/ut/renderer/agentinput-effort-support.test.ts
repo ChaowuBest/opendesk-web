@@ -53,6 +53,8 @@ describe('AgentInput reasoning effort support loading', () => {
                 // gpt-5 在 model-context 中限制为 none/low/medium/high（无 max）
                 if (m.model_name === 'gpt-5') {
                     result[m.alias] = ['', 'none', 'low', 'medium', 'high'];
+                } else {
+                    result[m.alias] = ['', 'none', 'low', 'medium', 'high', 'max'];
                 }
             }
             return result;
@@ -106,42 +108,41 @@ describe('AgentInput reasoning effort support loading', () => {
 
         // 未匹配 model-context 的模型回退到系统全部档位
         expect(input.getSupportedEffortValues('deepseek')).toEqual(['', 'none', 'low', 'medium', 'high', 'max']);
-        // 未知模型同样回退系统全部档位
-        expect(input.getSupportedEffortValues('not-exist')).toEqual(['', 'none', 'low', 'medium', 'high', 'max']);
+        // 主进程没有返回该别名的能力
+        expect(input.getSupportedEffortValues('not-exist')).toEqual(['']);
     });
 
-    test('并发加载场景下 map 为空时仍回退到系统全部档位（不崩溃）', async () => {
-        const input = new AgentInput();
-        // 模拟映射尚未加载完成（并发早期）
-        input.availableModels = [{ alias: 'gpt5', provider_name: 'p', model_name: 'gpt-5', model_type: 'chat' }];
-        input.modelEffortsMap = {};
-
-        expect(input.getSupportedEffortValues('gpt5')).toEqual(['', 'none', 'low', 'medium', 'high', 'max']);
-    });
-
-    test('Google 直连恢复旧任务时将无推理显示为默认且不显示该选项', async () => {
-        const model = {
-            alias: 'gemini',
-            provider_name: 'google',
-            model_name: 'models/gemini-3.5-flash-lite',
-            model_type: 'chat',
-            reasoning_effort: 'none'
-        };
-        window.settingAPI.loadSettingObject.mockResolvedValueOnce({
-            models: [model],
-            providers: [{ name: 'google', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai/' }],
-            default_model: model.alias
-        });
-        checkReasoningEfforts.mockResolvedValueOnce({ gemini: ['', 'low', 'medium', 'high'] });
+    test('档位查询失败时只提供默认值', async () => {
+        checkReasoningEfforts.mockRejectedValueOnce(new Error('IPC unavailable'));
         const input = new AgentInput();
         await input.loadSettings();
+        expect(input.getSupportedEffortValues('gpt5')).toEqual(['']);
+    });
+
+    test('菜单、图标和发送事件都使用主进程提供的档位', async () => {
+        const input = new AgentInput();
+        await input.loadSettings();
+        input.setReasoningEffort('max');
         input.render();
         input.querySelector('#agent-input-model-btn').click();
-        input.querySelector('[data-model-alias="gemini"] .od-model-picker-expand').click();
+        input.querySelector('[data-model-alias="gpt5"] .od-model-picker-expand').click();
+        expect(input.querySelector('[data-effort-value="max"]')).toBeNull();
+        expect(input.querySelector('[data-effort-value="high"]')).not.toBeNull();
+        expect(input.querySelector('#agent-input-model-btn .agent-effort-icon')).toBeNull();
 
-        expect(input.getDisplayedReasoningEffort()).toBe('');
-        expect(input.querySelector('[data-effort-value="none"]')).toBeNull();
-        expect(input.querySelector('[data-effort-value="low"]')).not.toBeNull();
+        for (const eventName of ['submit', 'queue']) {
+            input.isRunning = eventName === 'queue';
+            const sent = jest.fn();
+            input.addEventListener(eventName, sent);
+            input.querySelector('#agent-input-textarea').value = 'hello';
+            input.querySelector('#agent-input-submit-btn').click();
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(sent).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    detail: expect.objectContaining({ reasoningEffort: '' })
+                })
+            );
+        }
     });
 
     test('选中非默认推理档位后，模型按钮能插入推理档位图标（Chromium 选择器兼容）', async () => {
@@ -149,6 +150,7 @@ describe('AgentInput reasoning effort support loading', () => {
         input.selectedModel = 'gpt5';
         input.selectedReasoningEffort = '';
         input.availableModels = [{ alias: 'gpt5', provider_name: 'p', model_name: 'gpt-5', model_type: 'chat' }];
+        input.modelEffortsMap = { gpt5: ['', 'low', 'max'] };
         input.render();
         // 初始为默认档位，按钮上无推理图标
         expect(input.querySelector('#agent-input-model-btn .agent-effort-icon')).toBeNull();

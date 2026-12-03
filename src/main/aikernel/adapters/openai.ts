@@ -18,6 +18,8 @@ import {
     AssistantResponse,
     ChatContext,
     ToolCall,
+    type ToolCallUpdate,
+    ToolCallUpdateChunk,
     UserMessage,
     Usage,
     isCompactBoundaryMessage
@@ -26,8 +28,11 @@ import { ModelInstance, ReasoningEffort } from '../../utils/setting.js';
 import { logger } from '../../utils/logger.js';
 import { fetchModelUrl } from '../../utils/model-network.js';
 import { extractErrorMessage } from './http-error.js';
-import { resolveGoogleOpenAIReasoningEfforts, lookupKnownMaxOutputTokens } from '../../utils/model-context.js';
-import { isGoogleOpenAIEndpoint } from '../../../common/reasoning-effort.js';
+import {
+    isGoogleOpenAIEndpoint,
+    lookupKnownMaxOutputTokens,
+    resolveGoogleOpenAIReasoning
+} from '../../utils/model-context.js';
 import iconv from 'iconv-lite';
 import { RateLimitDetector, withRateLimitRetry } from '../../utils/rate-limit-retry.js';
 import { withHydratedToolImages } from '../task/image-externalization.js';
@@ -281,7 +286,7 @@ function separateGoogleThought(message: Record<string, unknown>, state: { open: 
     };
 }
 
-const GOOGLE_FLASH_LITE_THINKING_BUDGET = { low: 1024, medium: 8192, high: 24576 };
+const GOOGLE_25_THINKING_BUDGET = { low: 1024, medium: 8192, high: 24576 };
 
 function readGoogleToolSignature(toolCall: unknown): string | undefined {
     const extraContent = asRecord(asRecord(toolCall)?.extra_content);
@@ -323,37 +328,57 @@ class GoogleResponseDecoder {
         this.scope = googleSignatureScope(model, normalizedGoogleModelName(model));
     }
 
-    parse(message: any): AssistantMessage {
+    parse(message: any, earlierCallUpdates?: ToolCallUpdate[]): AssistantMessage {
+        const declarations = new Map<GoogleCallFragments, ToolCall>();
         return AssistantMessage.parseOpenAIMessage(separateGoogleThought(message, this.thoughtState), (raw) =>
-            this.parseCall(raw)
+            this.parseCall(raw, declarations, earlierCallUpdates)
         );
     }
 
-    private parseCall(raw: any): ToolCall | undefined {
+    private parseCall(
+        raw: any,
+        declarations: Map<GoogleCallFragments, ToolCall>,
+        earlierCallUpdates?: ToolCallUpdate[]
+    ): ToolCall | undefined {
         if (!asRecord(raw)) return undefined;
         const id = typeof raw.id === 'string' && raw.id ? raw.id : undefined;
         const index = Number.isInteger(raw.index) ? raw.index : undefined;
         const indexed = index === undefined ? undefined : this.calls.get(index);
         // A reused index with a different ID starts a new call.
         const byId = id ? this.calls.get(id) : undefined;
-        const sameCallAtIndex = !id || !indexed?.id || indexed.id === id;
-        const state: GoogleCallFragments = byId ?? (sameCallAtIndex ? indexed : undefined) ?? {};
+        const byIndex = id && indexed?.id && indexed.id !== id ? undefined : indexed;
+        // A later fragment can link an ID-only declaration to an index-only signature (or vice versa).
+        const state: GoogleCallFragments = byIndex?.hasFunction ? byIndex : (byId ?? byIndex ?? {});
+        const newId = id && !state.id;
+        const hadSignature = !!state.signature;
         if (id) {
             state.id = id;
             this.calls.set(id, state);
         }
         if (index !== undefined) this.calls.set(index, state);
-        const signature = readGoogleToolSignature(raw);
-        state.signature ??= signature;
-        if (!raw.function && !state.hasFunction) return undefined;
-        if (!raw.function && !id && !signature) return undefined;
-
-        const call = ToolCall.fromOpenAI(raw.function ? raw : { ...raw, function: {} });
-        if (state.id) call.id = state.id;
-        if (state.signature && (signature || !state.hasFunction)) {
-            call.protocolMetadata = { google: { scope: this.scope, thoughtSignature: state.signature } };
+        state.signature ??= readGoogleToolSignature(raw) ?? byId?.signature ?? byIndex?.signature;
+        const fn = asRecord(raw.function);
+        const metadata = state.signature
+            ? { google: { scope: this.scope, thoughtSignature: state.signature } }
+            : undefined;
+        if (state.hasFunction && (newId || (!hadSignature && metadata))) {
+            const declaration = declarations.get(state);
+            if (declaration) {
+                if (id) declaration.id = id;
+                declaration.protocolMetadata ??= metadata;
+            } else {
+                earlierCallUpdates?.push({ id: state.id, index, protocolMetadata: metadata });
+            }
         }
-        if (raw.function) state.hasFunction = true;
+        if (!fn?.name && !fn?.arguments) return undefined;
+
+        const call = ToolCall.fromOpenAI(raw);
+        if (state.id) call.id = state.id;
+        if (!state.hasFunction) {
+            call.protocolMetadata = metadata;
+            declarations.set(state, call);
+            state.hasFunction = true;
+        }
         return call;
     }
 }
@@ -467,11 +492,11 @@ export class OpenAIAdapter {
         includeGoogleThoughts = false
     ): Record<string, unknown> {
         const reasoningEffort = requestOptions?.reasoningEffort ?? this.modelInstance.reasoning_effort;
-        const googleEfforts = resolveGoogleOpenAIReasoningEfforts(this.modelInstance);
-        if (googleEfforts !== undefined) {
-            const effort = reasoningEffort && googleEfforts.includes(reasoningEffort) ? reasoningEffort : undefined;
+        const google = resolveGoogleOpenAIReasoning(this.modelInstance);
+        if (google) {
+            const effort = reasoningEffort && google.efforts.includes(reasoningEffort) ? reasoningEffort : undefined;
             const level = effort === 'max' ? 'xhigh' : effort;
-            if (!includeGoogleThoughts || googleEfforts.length === 0 || reasoningEffort === 'none') {
+            if (!includeGoogleThoughts || google.efforts.length === 0 || reasoningEffort === 'none') {
                 return level ? { reasoning_effort: level } : {};
             }
 
@@ -480,9 +505,8 @@ export class OpenAIAdapter {
                 include_thoughts: true
             };
             if (level && level !== 'none') {
-                const model = normalizedGoogleModelName(this.modelInstance);
-                if (model === 'gemini-2.5-flash-lite' && level !== 'xhigh') {
-                    thinkingConfig.thinking_budget = GOOGLE_FLASH_LITE_THINKING_BUDGET[level];
+                if (google.usesThinkingBudget && level !== 'xhigh') {
+                    thinkingConfig.thinking_budget = GOOGLE_25_THINKING_BUDGET[level];
                 } else {
                     thinkingConfig.thinking_level = level;
                 }
@@ -662,18 +686,20 @@ export class OpenAIAdapter {
         };
     }
 
-    static parseResponse(openaiResponse: any, googleDecoder?: GoogleResponseDecoder): AssistantResponse {
+    static parseResponse(
+        openaiResponse: any,
+        googleDecoder?: GoogleResponseDecoder,
+        earlierCallUpdates?: ToolCallUpdate[]
+    ): AssistantResponse {
         const choices = openaiResponse['choices'];
         const choice = choices && choices.length > 0 ? choices[0] : undefined;
         let response: AssistantResponse;
 
         if (choice === undefined) {
             response = new AssistantResponse(new AssistantMessage(), null);
-        } else if (choice.delta !== undefined) {
-            const chunk = googleDecoder?.parse(choice.delta) ?? AssistantMessage.parseOpenAIMessage(choice.delta);
-            response = new AssistantResponse(chunk, choice.finish_reason ?? null);
-        } else if (choice.message !== undefined) {
-            const message = googleDecoder?.parse(choice.message) ?? AssistantMessage.parseOpenAIMessage(choice.message);
+        } else if (choice.delta !== undefined || choice.message !== undefined) {
+            const raw = choice.delta ?? choice.message;
+            const message = googleDecoder?.parse(raw, earlierCallUpdates) ?? AssistantMessage.parseOpenAIMessage(raw);
             response = new AssistantResponse(message, choice.finish_reason ?? null);
         } else {
             logger.error('invalid openai response', choice);
@@ -932,7 +958,14 @@ export class OpenAIAdapter {
             for await (const chunk of withStreamIdleTimeout(stream, this.modelInstance.getTimeoutMs(), () =>
                 stream.controller?.abort()
             )) {
-                const parsed = OpenAIAdapter.parseResponse(chunk, googleDecoder);
+                const earlierCallUpdates: ToolCallUpdate[] = [];
+                const parsed = OpenAIAdapter.parseResponse(chunk, googleDecoder, earlierCallUpdates);
+                if (earlierCallUpdates.length) {
+                    const update = new ToolCallUpdateChunk(earlierCallUpdates);
+                    // A hook can stop at a new declaration in the same SSE event. Deliver updates to accepted calls first.
+                    if (parsed.content.content.length) yield new AssistantResponse(update);
+                    else parsed.content = update;
+                }
                 if (parsed.usage) {
                     finalUsage = parsed.usage;
                 }

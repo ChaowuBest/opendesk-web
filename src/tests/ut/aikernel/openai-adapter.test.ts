@@ -1,5 +1,6 @@
 import { jest } from '@jest/globals';
 import { OpenAIAdapter } from '../../../main/aikernel/adapters/openai';
+import { chunkIntroducesNewToolCall } from '../../../main/aikernel/task/tool-resolver.js';
 import { buildRequestChatContext } from '../../../main/aikernel/adapters/context.js';
 import {
     AssistantMessage,
@@ -170,20 +171,26 @@ describe('OpenAIAdapter Gemini tool-call signatures', () => {
                 { tool_calls: [{ index: 1, extra_content: signature('early') }] },
                 {
                     tool_calls: [0, 1].map((index) => ({
-                        index,
-                        id: 'c' + index,
+                        index: index === 1 ? undefined : index,
+                        id: index === 1 ? 'c1' : undefined,
                         function: { name: 'lookup', arguments: '{}' }
                     }))
                 },
+                { tool_calls: [{ index: 1, id: 'c1' }] },
                 { content: 'working' },
-                { tool_calls: [{ id: 'c0', extra_content: signature('late') }] }
+                { tool_calls: [{ index: 0, id: 'c0', function: {}, extra_content: signature('late') }] }
             ])
                 yield { choices: [{ delta }] };
         })();
         const adapter = createAdapterWithModelInstance(stream, model);
         const assistant = new AssistantMessage();
-        for await (const chunk of adapter.streamComplete(createChatContext(), false))
+        for await (const chunk of adapter.streamComplete(createChatContext(), false)) {
+            if (assistant.content.at(-1)?.type === 'text') {
+                expect(chunkIntroducesNewToolCall(chunk.content, assistant)).toBe(false);
+                expect(chunk.content.content).toEqual([]);
+            }
             assistant.mergeChunk(chunk.content);
+        }
         expect(assistant.content.map((p) => p.type)).toEqual(['tool_call', 'text']);
         const calls = assistant.content.flatMap((p) => (p.type === 'tool_call' ? p.toolcalls : []));
         expect(calls.map((c) => [c.id, c.protocolMetadata?.google.thoughtSignature])).toEqual([
@@ -293,20 +300,33 @@ describe('OpenAIAdapter Gemini tool-call signatures', () => {
                                     index: 0,
                                     id: 'call_1',
                                     function: { name: 'lookup', arguments: '{}' },
-                                    extra_content: signature
+                                    type: 'function'
                                 }
                             ]
                         }
                     }
                 ]
             };
-            yield { choices: [{ delta: {}, finish_reason: 'tool_calls' }] };
+            yield {
+                choices: [
+                    {
+                        delta: {
+                            tool_calls: [
+                                { index: 0, function: { arguments: ' ' } },
+                                { index: 0, extra_content: signature },
+                                { index: 1, id: 'call_2', function: { name: 'other', arguments: '{}' } }
+                            ]
+                        },
+                        finish_reason: 'tool_calls'
+                    }
+                ]
+            };
         })();
         const context = createChatContext();
         const assistant = new AssistantMessage();
         const adapter = createAdapterWithModelInstance(stream, model);
         for await (const chunk of adapter.streamComplete(context, false)) {
-            if (chunk.finish_reason) break;
+            if (assistant.content.length && chunkIntroducesNewToolCall(chunk.content, assistant)) break;
             assistant.mergeChunk(chunk.content);
         }
         context.appendMessage(assistant);
@@ -512,6 +532,9 @@ describe('OpenAIAdapter Google direct reasoning parameters', () => {
         reasoningEffort?: ReasoningEffort;
     }>([
         { model: 'models/gemini-2.5-flash-lite', effort: 'medium', config: { thinking_budget: 8192 } },
+        { model: 'gemini-2.5-flash-preview-04-17', effort: 'low', config: { thinking_budget: 1024 } },
+        { model: 'gemini-2.5-flash-lite-001', effort: 'high', config: { thinking_budget: 24576 } },
+        { model: 'gemini-2.5-flash', effort: 'low', config: { thinking_level: 'low' } },
         { model: 'gemini-4-neon', effort: 'max', config: { thinking_level: 'xhigh' } },
         { model: 'gemini-2.5-flash-lite', effort: 'none', reasoningEffort: 'none' },
         { model: 'gemini-3.5-flash-lite', effort: 'none' },

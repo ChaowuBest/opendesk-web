@@ -9,10 +9,6 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import {
-    REASONING_EFFORT_UI_OPTIONS as REASONING_EFFORT_OPTIONS,
-    isGoogleOpenAIEndpoint
-} from '../../common/reasoning-effort.ts';
 import { ENTER_KEY_ICON_SVG, SHIFT_KEY_ICON_SVG, CTRL_KEY_ICON_SVG } from '../../common/utils/keys.ts';
 import { showImageLightbox } from './imageLightbox.js';
 import { subscribePluginSlashCommands } from '../pluginCommandsSubscription.js';
@@ -249,7 +245,6 @@ class AgentInput extends HTMLElement {
         this.visionMap = {};
         /** @type {Record<string, string[]>} alias → 支持的推理档位（存储值列表，含 '' 默认项） */
         this.modelEffortsMap = {};
-        this.googleOpenAIProviders = new Set();
         this.selectedModel = '';
         this.selectedReasoningEffort = '';
         this._hasExplicitReasoningEffort = false;
@@ -462,9 +457,6 @@ class AgentInput extends HTMLElement {
             this._t = createRendererTranslator(settingObj);
             // 加载模型列表
             this.availableModels = mergeBuiltinModels(settingObj);
-            this.googleOpenAIProviders = new Set(
-                (settingObj.providers || []).filter(isGoogleOpenAIEndpoint).map((provider) => provider.name)
-            );
             this.defaultModelAlias = this.availableModels.some((m) => m.alias === settingObj.default_model)
                 ? settingObj.default_model
                 : '';
@@ -507,7 +499,7 @@ class AgentInput extends HTMLElement {
 
     /**
      * 加载每个模型支持的推理档位（alias → 存储值列表，含 '' 默认项）。
-     * 查不到时保持为空，由消费方回退到系统全部档位。
+     * 没有查询结果时仅提供默认档位。
      */
     async loadReasoningEffortSupport() {
         if (!this.availableModels.length || !window.settingAPI?.checkReasoningEfforts) return;
@@ -518,31 +510,15 @@ class AgentInput extends HTMLElement {
         }
     }
 
-    /**
-     * 获取指定模型的可用推理档位值列表（含 '' 默认项）。
-     * model-context 未匹配到时回退到系统全部档位。
-     */
     getSupportedEffortValues(modelAlias) {
-        const model = this.availableModels.find((m) => m.alias === modelAlias);
-        if (!model) return REASONING_EFFORT_OPTIONS.map((o) => o.value);
-        const supported = this.modelEffortsMap[modelAlias];
-        if (Array.isArray(supported) && supported.length > 0) {
-            return supported;
-        }
-        return this.googleOpenAIProviders.has(model.provider_name)
-            ? ['']
-            : REASONING_EFFORT_OPTIONS.map((o) => o.value);
+        const values = this.modelEffortsMap?.[modelAlias];
+        return Array.isArray(values) && values.length ? values : [''];
     }
 
-    getDisplayedReasoningEffort() {
-        const model = this.availableModels.find((item) => item.alias === this.selectedModel);
-        if (
-            this.googleOpenAIProviders.has(model?.provider_name) &&
-            !this.getSupportedEffortValues(this.selectedModel).includes(this.selectedReasoningEffort)
-        ) {
-            return '';
-        }
-        return this.selectedReasoningEffort;
+    getEffectiveReasoningEffort() {
+        return this.getSupportedEffortValues(this.selectedModel).includes(this.selectedReasoningEffort)
+            ? this.selectedReasoningEffort
+            : '';
     }
 
     async loadCtrlEnterSend() {
@@ -1745,7 +1721,7 @@ class AgentInput extends HTMLElement {
      */
     _renderModelButtonContent() {
         const hasVision = this.visionMap[this.selectedModel] === true;
-        const effort = this.getDisplayedReasoningEffort();
+        const effort = this.getEffectiveReasoningEffort();
         const effortIcon = effort ? `<span class="agent-effort-icon">${getEffortIconSVG(effort)}</span>` : '';
         return `${getModelIconTile(hasVision)}${effortIcon}<span>${escapeHtml(this.getModelButtonLabel())}</span>`;
     }
@@ -1820,25 +1796,16 @@ class AgentInput extends HTMLElement {
             mount: trigger.parentElement,
             trigger,
             effortMenuWidth: 200,
-            getModels: () => {
-                const current = this.getDisplayedReasoningEffort();
-                return this.availableModels.map((model) => {
-                    const efforts = this.getSupportedEffortValues(model.alias);
-                    return {
-                        value: model.alias,
-                        label: model.alias,
-                        modelName: model.model_name,
-                        providerName: model.provider_name,
-                        vision: this.visionMap[model.alias] === true,
-                        // Google 直连的旧档位由 getDisplayedReasoningEffort 回退到默认；其他提供方保留已保存档位。
-                        efforts: REASONING_EFFORT_OPTIONS.filter(
-                            ({ value }) =>
-                                efforts.includes(value) || (model.alias === this.selectedModel && value === current)
-                        ).map(({ value }) => value)
-                    };
-                });
-            },
-            getValue: () => ({ model: this.selectedModel, effort: this.getDisplayedReasoningEffort() }),
+            getModels: () =>
+                this.availableModels.map((model) => ({
+                    value: model.alias,
+                    label: model.alias,
+                    modelName: model.model_name,
+                    providerName: model.provider_name,
+                    vision: this.visionMap[model.alias] === true,
+                    efforts: this.getSupportedEffortValues(model.alias)
+                })),
+            getValue: () => ({ model: this.selectedModel, effort: this.getEffectiveReasoningEffort() }),
             t: (key) => this.t(key),
             // 悬停已展开档位菜单：点模型名即选中该模型（默认档位），选具体档位走右侧箭头
             selectDefaultOnClick: true,
@@ -2821,7 +2788,7 @@ class AgentInput extends HTMLElement {
                         attachedFilePaths: [...this.attachedFilePaths],
                         attachedImages: this.attachedImages.map((img) => img.dataUrl),
                         selectedModel: this.selectedModel || undefined,
-                        reasoningEffort: this.selectedReasoningEffort,
+                        reasoningEffort: this.getEffectiveReasoningEffort(),
                         selectedExecutionNodeId: this.selectedExecutionNodeId || null
                     },
                     bubbles: true
@@ -2844,7 +2811,7 @@ class AgentInput extends HTMLElement {
                     attachedFilePaths: this.attachedFilePaths,
                     attachedImages: this.attachedImages.map((img) => img.dataUrl),
                     selectedModel: this.selectedModel || undefined,
-                    reasoningEffort: this.selectedReasoningEffort,
+                    reasoningEffort: this.getEffectiveReasoningEffort(),
                     selectedExecutionNodeId: this.selectedExecutionNodeId || null
                 },
                 bubbles: true

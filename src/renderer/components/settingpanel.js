@@ -30,7 +30,6 @@ import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from 
 import { createModelSelect } from '../utils/model-select.js';
 import { notifySettingSideEffectFailures } from '../utils/setting-side-effect-notice.ts';
 import { selectSupportedShell } from '../../common/shells.js';
-import { REASONING_EFFORT_LEVELS } from '../../common/reasoning-effort.ts';
 import { ACP_AGENT_PRESETS, createAcpAgentPresetDraft } from '../../common/acp/agentPresets.ts';
 import { AcpAgentFormError, buildAcpAgentProfile } from './acpAgentSettings.ts';
 import {
@@ -4932,7 +4931,8 @@ class SettingPanel extends HTMLElement {
                             id: 'model-effort-input',
                             label: this._t('config.model.field.reasoning_effort'),
                             value: model.reasoning_effort || '',
-                            options: this.buildEffortOptions(this.getAllEffortValues())
+                            options: this.buildEffortOptions([model.reasoning_effort || '']),
+                            disabled: true
                         })}
                     </div>
                     <div class="chat-model-field od-sp-fg">
@@ -5969,11 +5969,6 @@ class SettingPanel extends HTMLElement {
         return labels[effort] || '';
     }
 
-    /** 系统全部推理档位值（含 '' 默认项） */
-    getAllEffortValues() {
-        return ['', ...REASONING_EFFORT_LEVELS];
-    }
-
     buildEffortOptions(values) {
         return values.map((value) => ({
             value,
@@ -5983,12 +5978,12 @@ class SettingPanel extends HTMLElement {
 
     /**
      * 查询指定模型名支持的推理档位值（含 '' 默认项）。
-     * model-context 未匹配时回退到系统全部档位。
+     * 查询不可用时仅提供默认档位。
      */
     async fetchModelEffortValues(modelName, providerName) {
         const trimmed = (modelName || '').trim();
         if (!trimmed || !window.settingAPI?.checkReasoningEfforts) {
-            return this.getAllEffortValues();
+            return [''];
         }
         try {
             const map = await window.settingAPI.checkReasoningEfforts([
@@ -5998,9 +5993,9 @@ class SettingPanel extends HTMLElement {
                 return map.__edit__;
             }
         } catch {
-            /* 忽略查询失败，回退到系统全部档位 */
+            /* 查询失败时仅提供默认档位。 */
         }
-        return this.getAllEffortValues();
+        return [''];
     }
 
     /** 按模型名刷新推理档位下拉框选项（保留当前选中值） */
@@ -6012,7 +6007,7 @@ class SettingPanel extends HTMLElement {
         if (!selectEl.isConnected || this._effortRequest !== request) return;
         const currentValue = selectEl.getAttribute('value') || '';
         const stillCurrent = values.includes(currentValue) ? currentValue : '';
-        updateDropdownSelect(selectEl, stillCurrent, this.buildEffortOptions(values));
+        updateDropdownSelect(selectEl, stillCurrent, this.buildEffortOptions(values), false);
     }
 }
 

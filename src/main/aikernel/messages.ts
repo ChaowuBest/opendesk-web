@@ -851,6 +851,19 @@ export class ToolCallMessagePart implements BaseToolCallMessagePart {
      */
     constructor() {}
 
+    findByIdentity(id?: string, index?: number): ToolCall | undefined {
+        if (id) {
+            const exact = this.toolcalls.find((call) => call.id === id);
+            if (exact) return exact;
+        }
+        if (!Number.isInteger(index)) return undefined;
+        for (let i = this.toolcalls.length - 1; i >= 0; i--) {
+            const call = this.toolcalls[i];
+            if (call.index === index && (!id || typeof call.id !== 'string' || !call.id.trim())) return call;
+        }
+        return undefined;
+    }
+
     push(toolcall: ToolCall) {
         const hasValidId = typeof toolcall.id === 'string' && toolcall.id.trim().length > 0;
         const hasValidIndex = typeof toolcall.index === 'number' && Number.isInteger(toolcall.index);
@@ -859,21 +872,7 @@ export class ToolCallMessagePart implements BaseToolCallMessagePart {
             typeof toolcall.tool_name === 'string' &&
             toolcall.tool_name.trim().length > 0 &&
             toolcall.tool_name !== 'unknown';
-        let target = hasValidId ? this.toolcalls.find((tc) => tc.id === toolcall.id) : undefined;
-        if (target === undefined && hasValidIndex) {
-            for (let i = this.toolcalls.length - 1; i >= 0; i--) {
-                const candidate = this.toolcalls[i];
-                if (candidate.index !== toolcall.index) {
-                    continue;
-                }
-
-                const candidateHasValidId = typeof candidate.id === 'string' && candidate.id.trim().length > 0;
-                if (!hasValidId || !candidateHasValidId) {
-                    target = candidate;
-                    break;
-                }
-            }
-        }
+        let target = this.findByIdentity(hasValidId ? toolcall.id : undefined, toolcall.index);
         // 无 id、无 index、无 name 的分片只能是最新调用的参数续传：部分 OpenAI 兼容网关
         // 只在首片带 index/id，续传参数分片三者皆无。若在此新建调用，会凭空产生一个
         // tool_name 为空（且参数被劈开）的孤儿调用，进而让渲染层拿到 undefined 名称。
@@ -1803,10 +1802,27 @@ export class AssistantMessage implements BaseAssistantMessage {
      * Merges the give message to this message and returns itself
      */
     mergeChunk(chunk: AssistantMessage): AssistantMessage {
+        if (chunk instanceof ToolCallUpdateChunk) {
+            for (const update of chunk.updates) this.applyToolCallUpdate(update);
+            return this;
+        }
         for (const part of chunk.content) {
             this.appendPart(part);
         }
         return this;
+    }
+
+    private applyToolCallUpdate(update: ToolCallUpdate): void {
+        for (let i = this.content.length - 1; i >= this._thinkRoundStartPartIndex; i--) {
+            const part = this.content[i];
+            if (part.type !== 'tool_call') continue;
+            const call = part.findByIdentity(update.id, update.index);
+            if (call) {
+                if (update.id && !call.id) call.id = update.id;
+                call.protocolMetadata ??= update.protocolMetadata;
+                return;
+            }
+        }
     }
 
     /**
@@ -2217,31 +2233,6 @@ export class AssistantMessage implements BaseAssistantMessage {
      * Append a tool call part to the message
      */
     appendToolCallPart(part: ToolCallMessagePart): AssistantMessage {
-        // Protocol-only fragments can arrive after intervening text. Update the matching call
-        // in this round without introducing a tool-call part or changing the text boundary.
-        const remaining = part.toolcalls.filter((fragment) => {
-            if (!fragment.protocolMetadata || fragment.tool_name || fragment.args_string) return true;
-            for (let i = this.content.length - 1; i >= this._thinkRoundStartPartIndex; i--) {
-                const previous = this.content[i];
-                if (previous.type !== 'tool_call') continue;
-                const target = previous.toolcalls.find((call) =>
-                    fragment.id && call.id
-                        ? call.id === fragment.id
-                        : Number.isInteger(fragment.index) && call.index === fragment.index
-                );
-                if (target) {
-                    target.protocolMetadata ??= fragment.protocolMetadata;
-                    if (fragment.id && !target.id) target.id = fragment.id;
-                    break;
-                }
-            }
-            return false;
-        });
-        if (remaining.length !== part.toolcalls.length) {
-            if (!remaining.length) return this;
-            part = new ToolCallMessagePart();
-            part.toolcalls = remaining;
-        }
         this._finalizeLastReasoning();
         // 某些提供商会在 tool_calls 附带空白 content。允许跨过纯空白 text 合并参数续传，
         // 但非空 text、reasoning 或 error 都是新的轮次边界，不能并入更早的 tool_call。
@@ -2558,6 +2549,19 @@ export class AssistantMessage implements BaseAssistantMessage {
             if (part.toolcalls.length) message.content.push(part);
         }
         return message;
+    }
+}
+
+export interface ToolCallUpdate {
+    id?: string;
+    index?: number;
+    protocolMetadata?: ToolCallProtocolMetadata;
+}
+
+/** Stream-only updates for calls already declared. They carry no assistant content. */
+export class ToolCallUpdateChunk extends AssistantMessage {
+    constructor(readonly updates: readonly ToolCallUpdate[]) {
+        super();
     }
 }
 

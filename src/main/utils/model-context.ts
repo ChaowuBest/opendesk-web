@@ -13,7 +13,6 @@ import { fetchModelUrl, type ModelNetworkConfig } from './model-network.js';
 import { TelemetryOperation, TelemetryOperationRegistry } from '../telemetry/operation.js';
 import {
     REASONING_EFFORT_LEVELS,
-    isGoogleOpenAIEndpoint,
     type ReasoningEffort,
     type ReasoningEffortLevel
 } from '../../common/reasoning-effort.js';
@@ -1292,44 +1291,63 @@ export function lookupKnownReasoningEfforts(rawModelName: string): ReasoningEffo
     return lookupModelInfo(rawModelName)?.reasoningEfforts;
 }
 
+/** Direct Google AI Studio OpenAI compatibility only. Vertex AI and third-party gateways use their own contracts. */
+export function isGoogleOpenAIEndpoint(provider?: { base_url?: string; provider_type?: string }): boolean {
+    if (!provider?.base_url || provider.provider_type === 'anthropic') {
+        return false;
+    }
+    try {
+        const endpoint = new URL(provider.base_url);
+        return (
+            endpoint.protocol === 'https:' &&
+            endpoint.hostname === 'generativelanguage.googleapis.com' &&
+            /^\/v1beta\/openai\/?$/.test(endpoint.pathname)
+        );
+    } catch {
+        return false;
+    }
+}
+
 type ReasoningModel = { model_name: string; base_url?: string; provider_type?: string };
 
-const GOOGLE_STANDARD_EFFORTS = ['low', 'medium', 'high'] as const;
-const GOOGLE_OPENAI_REASONING_EFFORTS = new Map<string, readonly ReasoningEffortLevel[]>([
-    ['gemini-2.5-flash-lite', ['none', ...GOOGLE_STANDARD_EFFORTS]],
-    // Google routes 2.5 Flash to 3.5 Flash-Lite and 2.5 Pro to 3.8 Flash as of December 1, 2026.
-    ['gemini-2.5-flash', GOOGLE_STANDARD_EFFORTS],
-    ['gemini-2.5-pro', GOOGLE_STANDARD_EFFORTS],
-    ['gemini-3-flash-preview', GOOGLE_STANDARD_EFFORTS],
-    ['gemini-3-pro-preview', ['low', 'high']],
-    ['gemini-3.1-flash-lite', GOOGLE_STANDARD_EFFORTS],
-    ['gemini-3.1-pro-preview', GOOGLE_STANDARD_EFFORTS],
-    ['gemini-3.5-flash', GOOGLE_STANDARD_EFFORTS],
-    ['gemini-3.5-flash-lite', GOOGLE_STANDARD_EFFORTS],
-    ['gemini-3.6-flash', GOOGLE_STANDARD_EFFORTS],
-    ['gemini-3.8-flash', GOOGLE_STANDARD_EFFORTS],
-    ['gemini-4-argon', GOOGLE_STANDARD_EFFORTS],
-    ['gemini-4-carbon', GOOGLE_STANDARD_EFFORTS],
-    ['gemini-4-hydrogen', [...GOOGLE_STANDARD_EFFORTS, 'max']],
-    ['gemini-4-neon', [...GOOGLE_STANDARD_EFFORTS, 'max']],
-    // Rolling aliases can move between releases. Expose the levels their model families share.
-    ['gemini-flash-latest', GOOGLE_STANDARD_EFFORTS],
-    ['gemini-flash-lite-latest', GOOGLE_STANDARD_EFFORTS],
-    ['gemini-pro-latest', ['low', 'high']]
-]);
+interface GoogleReasoningPolicy {
+    efforts: readonly ReasoningEffortLevel[];
+    usesThinkingBudget?: boolean;
+}
 
-/** undefined 表示此接口不适用，空数组表示直连 Google 且只使用模型默认档位。 */
-export function resolveGoogleOpenAIReasoningEfforts(
-    model: ReasoningModel
-): readonly ReasoningEffortLevel[] | undefined {
-    if (!isGoogleOpenAIEndpoint(model)) {
-        return undefined;
-    }
-    const modelName = model.model_name
+const GOOGLE_STANDARD_EFFORTS = ['low', 'medium', 'high'] as const;
+
+/** Undefined delegates to the provider's usual policy. Unknown direct models use Google's default effort. */
+export function resolveGoogleOpenAIReasoning(model: ReasoningModel): GoogleReasoningPolicy | undefined {
+    if (!isGoogleOpenAIEndpoint(model)) return undefined;
+    const name = model.model_name
         .trim()
         .toLowerCase()
         .replace(/^models\//, '');
-    return GOOGLE_OPENAI_REASONING_EFFORTS.get(modelName) ?? [];
+    // Rolling aliases expose only the levels shared by their targets.
+    if (name === 'gemini-pro-latest') return { efforts: ['low', 'high'] };
+    if (name === 'gemini-flash-latest' || name === 'gemini-flash-lite-latest')
+        return { efforts: GOOGLE_STANDARD_EFFORTS };
+
+    // Strip release suffixes only. Keep modality and variant names (e.g. image, native-audio, lite).
+    const family = name.replace(/-\d{3}$/, '').replace(/-preview(?:-\d{2}-(?:\d{2}|\d{4}))?$/, '');
+    if (family === 'gemini-2.5-flash-lite')
+        return { efforts: ['none', ...GOOGLE_STANDARD_EFFORTS], usesThinkingBudget: true };
+    if (family === 'gemini-2.5-flash' || family === 'gemini-2.5-pro') {
+        // Google redirects the bare 2.5 aliases to newer models. Pinned 2.5 releases use token budgets.
+        return { efforts: GOOGLE_STANDARD_EFFORTS, usesThinkingBudget: family !== name };
+    }
+    if (family === 'gemini-3-pro') return { efforts: ['low', 'high'] };
+    if (/^gemini-4-(hydrogen|neon)$/.test(family)) return { efforts: [...GOOGLE_STANDARD_EFFORTS, 'max'] };
+    if (
+        /^gemini-3(?:\.[568])?-flash$/.test(family) ||
+        /^gemini-3\.(1|5)-flash-lite$/.test(family) ||
+        family === 'gemini-3.1-pro' ||
+        /^gemini-4-(argon|carbon)$/.test(family)
+    ) {
+        return { efforts: GOOGLE_STANDARD_EFFORTS };
+    }
+    return { efforts: [] };
 }
 
 /**
@@ -1342,7 +1360,7 @@ export function resolveGoogleOpenAIReasoningEfforts(
  * 返回的列表可直接用于 TUI/GUI 的推理档位选择器。
  */
 export function resolveModelReasoningEfforts(model: ReasoningModel): ReasoningEffort[] {
-    const levels = resolveGoogleOpenAIReasoningEfforts(model) ?? lookupKnownReasoningEfforts(model.model_name);
+    const levels = resolveGoogleOpenAIReasoning(model)?.efforts ?? lookupKnownReasoningEfforts(model.model_name);
     const result: ReasoningEffort[] = [''];
     for (const level of REASONING_EFFORT_LEVELS) {
         if (!levels || levels.includes(level)) {
