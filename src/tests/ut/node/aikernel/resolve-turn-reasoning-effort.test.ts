@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { resolveModelReasoningEffortPolicy } from '../../../../main/utils/model-context.js';
 import { resolveTurnReasoningEffort } from '../../../../main/aikernel/task/completion.js';
 
 void test('resolveTurnReasoningEffort 优先级：explicit > task > modelDefault', () => {
@@ -46,4 +47,14 @@ void test('resolveTurnReasoningEffort "none" 保持原样', () => {
 void test('resolveTurnReasoningEffort explicit 为 "" 时保持原样', () => {
     // 调用方显式传 "" 时应保留（'' 是非 undefined，但具体场景中极少出现）
     assert.equal(resolveTurnReasoningEffort('', 'low', 'medium'), '', 'explicit 为 "" 时保留');
+});
+
+void test('a stale task override inherits the configured effort like a saved default selection', () => {
+    const policy = resolveModelReasoningEffortPolicy({
+        model_name: 'gemini-3.6-flash',
+        base_url: 'https://generativelanguage.googleapis.com/v1beta/openai/'
+    });
+    assert.equal(resolveTurnReasoningEffort(undefined, 'max', 'high', policy), 'high');
+    assert.equal(resolveTurnReasoningEffort(undefined, '', 'high', policy), 'high');
+    assert.equal(resolveTurnReasoningEffort('', 'max', 'high', policy), '');
 });

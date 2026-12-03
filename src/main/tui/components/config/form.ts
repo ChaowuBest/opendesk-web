@@ -226,7 +226,7 @@ export class ConfigForm implements Component {
         if (item.type === 'select') {
             if (matchesKey(data, Key.enter) || matchesKey(data, Key.space) || matchesKey(data, Key.right)) {
                 if (item.options.length > 0) {
-                    const idx = item.options.indexOf(item.value);
+                    const idx = Math.max(0, item.options.indexOf(item.value));
                     item.value = item.options[(idx + 1) % item.options.length];
                     this.onFieldChange?.(this.getValues());
                     this.tui.requestRender();
@@ -235,7 +235,7 @@ export class ConfigForm implements Component {
             }
             if (matchesKey(data, Key.left)) {
                 if (item.options.length > 0) {
-                    const idx = item.options.indexOf(item.value);
+                    const idx = Math.max(0, item.options.indexOf(item.value));
                     item.value = item.options[(idx - 1 + item.options.length) % item.options.length];
                     this.onFieldChange?.(this.getValues());
                     this.tui.requestRender();
@@ -307,9 +307,6 @@ export class ConfigForm implements Component {
         const item = this.items.find((entry) => entry.key === key);
         if (item?.type !== 'select') return;
         item.options = options;
-        if (!options.includes(item.value)) {
-            item.value = options[0] ?? '';
-        }
     }
 
     /** 设置单个字段的可见性 */
@@ -408,7 +405,8 @@ export class ConfigForm implements Component {
         }
         const indicator = active ? chalk.cyan('❯ ') : '  ';
         const label = active ? chalk.cyan(item.label) : chalk.dim(item.label);
-        const displayValue = item.optionLabels?.[item.value] ?? (item.value || t('config.common.unselected'));
+        const selectedValue = item.options.includes(item.value) ? item.value : (item.options[0] ?? '');
+        const displayValue = item.optionLabels?.[selectedValue] ?? (selectedValue || t('config.common.unselected'));
         const value = active ? chalk.cyan.bold(displayValue) : chalk.dim(displayValue);
         lines.push(`${indicator}${label}: ${value}`);
         if (active) {

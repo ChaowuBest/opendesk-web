@@ -13,9 +13,10 @@ import type { ModeDecl } from '../../../../../aikernel/agents/common.js';
 import type { ExecutionHost, ExecutionNodeSummary } from '../../../../../aikernel/security/harness.js';
 import { REASONING_EFFORT_VALUES, type ReasoningEffort } from '../../../../../aikernel/types/reasoning.js';
 import {
-    resolveGoogleOpenAIReasoningEfforts,
-    resolveModelReasoningEfforts
-} from '../../../../../utils/model-context.js';
+    normalizeModelReasoningEffort,
+    type ModelReasoningEffortPolicy
+} from '../../../../../../common/reasoning-effort.js';
+import { resolveModelReasoningEffortPolicy } from '../../../../../utils/model-context.js';
 import type { RemoteTaskManagerSubscriber, RemoteTaskUpdateSubscriber } from './public-session-sync.js';
 import type { LoadedPublicSessionTask, RemoteSessionTaskEntry } from './session-projector.js';
 
@@ -73,32 +74,38 @@ export interface RemoteSessionConfigurationHostBinding {
     ): HostSessionModelConfiguration;
 }
 
-function buildHostSessionModelCatalog(source: HostSessionModelSource): readonly HostModelEffortCandidate[] | undefined {
+interface HostSessionModelCatalog {
+    candidates: HostModelEffortCandidate[];
+    policies: Map<string, ModelReasoningEffortPolicy>;
+}
+
+function buildHostSessionModelCatalog(source: HostSessionModelSource): HostSessionModelCatalog | undefined {
     try {
         const candidates: HostModelEffortCandidate[] = [];
-        const validAliases = new Set<string>();
+        const policies = new Map<string, ModelReasoningEffortPolicy>();
         for (const alias of source.listConfiguredModelAliases()) {
             if (!alias) continue;
             const model = source.resolveChatModel(alias);
             if (!model) continue;
             if (model.alias !== alias || !model.modelName) return undefined;
-            if (validAliases.has(alias)) return undefined;
+            if (policies.has(alias)) return undefined;
 
-            const reasoningEfforts = resolveModelReasoningEfforts({
+            const policy = resolveModelReasoningEffortPolicy({
                 model_name: model.modelName,
                 base_url: model.baseUrl,
                 provider_type: model.providerType
             });
+            const reasoningEfforts = policy.supportedEfforts;
             const seenEfforts = new Set<ReasoningEffort>();
             if (!reasoningEfforts.includes('')) return undefined;
             for (const effort of reasoningEfforts) {
                 if (!REASONING_EFFORT_VALUES.includes(effort) || seenEfforts.has(effort)) return undefined;
                 seenEfforts.add(effort);
             }
-            validAliases.add(alias);
+            policies.set(alias, policy);
             candidates.push({ modelAlias: alias, reasoningEfforts: [...reasoningEfforts] });
         }
-        return candidates.length > 0 ? candidates : undefined;
+        return candidates.length > 0 ? { candidates, policies } : undefined;
     } catch {
         return undefined;
     }
@@ -107,7 +114,7 @@ function buildHostSessionModelCatalog(source: HostSessionModelSource): readonly 
 function configurationFromCatalog(
     task: HostSessionConfigurableTask,
     source: HostSessionModelSource,
-    candidates: readonly HostModelEffortCandidate[]
+    { candidates, policies }: HostSessionModelCatalog
 ): HostSessionModelConfiguration | undefined {
     try {
         let modelAlias = task.model;
@@ -123,20 +130,8 @@ function configurationFromCatalog(
         }
         const candidate = candidates.find((value) => value.modelAlias === modelAlias);
         if (!candidate) return undefined;
-        let reasoningEffort = task.reasoningEffort ?? '';
-        if (!candidate.reasoningEfforts.includes(reasoningEffort)) {
-            const model = source.resolveChatModel(modelAlias);
-            if (
-                !model ||
-                resolveGoogleOpenAIReasoningEfforts({
-                    model_name: model.modelName,
-                    base_url: model.baseUrl,
-                    provider_type: model.providerType
-                }) === undefined
-            )
-                return undefined;
-            reasoningEffort = '';
-        }
+        const reasoningEffort = normalizeModelReasoningEffort(policies.get(modelAlias), task.reasoningEffort ?? '');
+        if (!candidate.reasoningEfforts.includes(reasoningEffort)) return undefined;
         return {
             current: { modelAlias, reasoningEffort },
             candidates
@@ -150,8 +145,8 @@ export function readHostSessionModelConfiguration(
     task: HostSessionConfigurableTask,
     source: HostSessionModelSource
 ): HostSessionModelConfiguration | undefined {
-    const candidates = buildHostSessionModelCatalog(source);
-    return candidates ? configurationFromCatalog(task, source, candidates) : undefined;
+    const catalog = buildHostSessionModelCatalog(source);
+    return catalog ? configurationFromCatalog(task, source, catalog) : undefined;
 }
 
 export function setHostSessionModelConfiguration(
@@ -160,9 +155,9 @@ export function setHostSessionModelConfiguration(
     selection: HostModelEffortSelection,
     onChanged?: () => void
 ): HostSessionModelConfiguration {
-    const candidates = buildHostSessionModelCatalog(source);
-    if (!candidates) throw new HostSessionModelConfigurationError('configuration_unavailable');
-    const candidate = candidates.find((value) => value.modelAlias === selection.modelAlias);
+    const catalog = buildHostSessionModelCatalog(source);
+    if (!catalog) throw new HostSessionModelConfigurationError('configuration_unavailable');
+    const candidate = catalog.candidates.find((value) => value.modelAlias === selection.modelAlias);
     if (
         !candidate ||
         !REASONING_EFFORT_VALUES.includes(selection.reasoningEffort) ||
@@ -179,7 +174,7 @@ export function setHostSessionModelConfiguration(
         task.persistLater();
         onChanged?.();
     }
-    return { current: { ...selection }, candidates };
+    return { current: { ...selection }, candidates: catalog.candidates };
 }
 
 export interface RemoteSessionReadHostBinding {

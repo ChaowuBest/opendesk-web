@@ -18,11 +18,13 @@ import chalk from 'chalk';
 import {
     REASONING_EFFORT_CLI_TO_STORAGE,
     REASONING_EFFORT_CLI_TOKENS,
+    isUnsupportedReasoningEffort,
     labelForStoredReasoningEffort,
+    normalizeModelReasoningEffort,
     type ReasoningEffort
 } from '../../../common/reasoning-effort.js';
 import {
-    resolveGoogleOpenAIReasoningEfforts,
+    resolveModelReasoningEffortPolicy,
     resolveModelReasoningEfforts,
     withReasoningModelProvider
 } from '../../utils/model-context.js';
@@ -112,13 +114,12 @@ export function registerReasonCommand(tui: OpenDeskTUI): void {
                 const currentModel = setting.data.models.find((m) => m.alias === currentModelAlias);
                 // models 是 chat/embedding 判别联合，reasoning_effort 仅对话模型持有
                 const storedEffort = currentModel?.model_type === 'chat' ? currentModel.reasoning_effort : '';
-                const googleEfforts = currentModel
-                    ? resolveGoogleOpenAIReasoningEfforts(
+                const policy = currentModel
+                    ? resolveModelReasoningEffortPolicy(
                           withReasoningModelProvider(currentModel, setting.data.providers)
                       )
                     : undefined;
-                const currentEffort =
-                    storedEffort && googleEfforts && !googleEfforts.includes(storedEffort) ? '' : storedEffort;
+                const currentEffort = normalizeModelReasoningEffort(policy, storedEffort);
 
                 const lines: string[] = [];
                 lines.push(chalk.bold(t('reason.current.title') + ':'));
@@ -162,8 +163,8 @@ export function registerReasonCommand(tui: OpenDeskTUI): void {
                 const setting = Setting.getInstance();
                 const modelAlias = setting.data.default_model;
                 const model = modelAlias ? setting.getModelInstance(modelAlias, 'chat') : null;
-                const googleEfforts = model ? resolveGoogleOpenAIReasoningEfforts(model) : undefined;
-                const unsupported = effortValue && googleEfforts && !googleEfforts.includes(effortValue);
+                const policy = model ? resolveModelReasoningEffortPolicy(model) : undefined;
+                const unsupported = isUnsupportedReasoningEffort(policy, effortValue ?? undefined);
                 if (effortValue === null || unsupported) {
                     const info = new InfoOverlay(tui, {
                         title: t('common.close'),

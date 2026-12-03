@@ -11,7 +11,7 @@
 
 import {
     REASONING_EFFORT_UI_OPTIONS as REASONING_EFFORT_OPTIONS,
-    isGoogleOpenAIEndpoint
+    normalizeModelReasoningEffort
 } from '../../common/reasoning-effort.ts';
 import { ENTER_KEY_ICON_SVG, SHIFT_KEY_ICON_SVG, CTRL_KEY_ICON_SVG } from '../../common/utils/keys.ts';
 import { showImageLightbox } from './imageLightbox.js';
@@ -247,9 +247,8 @@ class AgentInput extends HTMLElement {
         this.availableModels = [];
         /** @type {Record<string, boolean>} alias → 是否支持视觉 */
         this.visionMap = {};
-        /** @type {Record<string, string[]>} alias → 支持的推理档位（存储值列表，含 '' 默认项） */
-        this.modelEffortsMap = {};
-        this.googleOpenAIProviders = new Set();
+        /** @type {Record<string, import('../../common/reasoning-effort.ts').ModelReasoningEffortPolicy>} */
+        this.modelEffortPolicies = {};
         this.selectedModel = '';
         this.selectedReasoningEffort = '';
         this._hasExplicitReasoningEffort = false;
@@ -426,9 +425,6 @@ class AgentInput extends HTMLElement {
             this.applySendShortcutSetting(newData);
             const newModels = mergeBuiltinModels(newData);
             this.availableModels = newModels;
-            this.googleOpenAIProviders = new Set(
-                (newData.providers || []).filter(isGoogleOpenAIEndpoint).map((provider) => provider.name)
-            );
             this.defaultModelAlias = newModels.some((m) => m.alias === newData.default_model)
                 ? newData.default_model
                 : '';
@@ -465,9 +461,6 @@ class AgentInput extends HTMLElement {
             this._t = createRendererTranslator(settingObj);
             // 加载模型列表
             this.availableModels = mergeBuiltinModels(settingObj);
-            this.googleOpenAIProviders = new Set(
-                (settingObj.providers || []).filter(isGoogleOpenAIEndpoint).map((provider) => provider.name)
-            );
             this.defaultModelAlias = this.availableModels.some((m) => m.alias === settingObj.default_model)
                 ? settingObj.default_model
                 : '';
@@ -509,15 +502,15 @@ class AgentInput extends HTMLElement {
     }
 
     /**
-     * 加载每个模型支持的推理档位（alias → 存储值列表，含 '' 默认项）。
+     * 加载每个模型的推理档位和旧档位兼容规则。
      * 查不到时保持为空，由消费方回退到系统全部档位。
      */
     async loadReasoningEffortSupport() {
         if (!this.availableModels.length || !window.settingAPI?.checkReasoningEfforts) return;
         try {
-            this.modelEffortsMap = await window.settingAPI.checkReasoningEfforts(this.availableModels);
+            this.modelEffortPolicies = await window.settingAPI.checkReasoningEfforts(this.availableModels);
         } catch {
-            this.modelEffortsMap = {};
+            this.modelEffortPolicies = {};
         }
     }
 
@@ -526,26 +519,17 @@ class AgentInput extends HTMLElement {
      * model-context 未匹配到时回退到系统全部档位。
      */
     getSupportedEffortValues(modelAlias) {
-        const model = this.availableModels.find((m) => m.alias === modelAlias);
-        if (!model) return REASONING_EFFORT_OPTIONS.map((o) => o.value);
-        const supported = this.modelEffortsMap[modelAlias];
-        if (Array.isArray(supported) && supported.length > 0) {
-            return supported;
-        }
-        return this.googleOpenAIProviders.has(model.provider_name)
-            ? ['']
-            : REASONING_EFFORT_OPTIONS.map((o) => o.value);
+        return (
+            this.modelEffortPolicies[modelAlias]?.supportedEfforts ??
+            REASONING_EFFORT_OPTIONS.map((option) => option.value)
+        );
     }
 
     getDisplayedReasoningEffort() {
-        const model = this.availableModels.find((item) => item.alias === this.selectedModel);
-        if (
-            this.googleOpenAIProviders.has(model?.provider_name) &&
-            !this.getSupportedEffortValues(this.selectedModel).includes(this.selectedReasoningEffort)
-        ) {
-            return '';
-        }
-        return this.selectedReasoningEffort;
+        return normalizeModelReasoningEffort(
+            this.modelEffortPolicies[this.selectedModel],
+            this.selectedReasoningEffort
+        );
     }
 
     async loadCtrlEnterSend() {
@@ -1833,7 +1817,7 @@ class AgentInput extends HTMLElement {
                         modelName: model.model_name,
                         providerName: model.provider_name,
                         vision: this.visionMap[model.alias] === true,
-                        // Google 直连的旧档位由 getDisplayedReasoningEffort 回退到默认；其他提供方保留已保存档位。
+                        // 当前值按模型策略处理后仍可在菜单中显示。
                         efforts: REASONING_EFFORT_OPTIONS.filter(
                             ({ value }) =>
                                 efforts.includes(value) || (model.alias === this.selectedModel && value === current)
@@ -2824,7 +2808,7 @@ class AgentInput extends HTMLElement {
                         attachedFilePaths: [...this.attachedFilePaths],
                         attachedImages: this.attachedImages.map((img) => img.dataUrl),
                         selectedModel: this.selectedModel || undefined,
-                        reasoningEffort: this.selectedReasoningEffort,
+                        reasoningEffort: this.getDisplayedReasoningEffort(),
                         selectedExecutionNodeId: this.selectedExecutionNodeId || null
                     },
                     bubbles: true
@@ -2847,7 +2831,7 @@ class AgentInput extends HTMLElement {
                     attachedFilePaths: this.attachedFilePaths,
                     attachedImages: this.attachedImages.map((img) => img.dataUrl),
                     selectedModel: this.selectedModel || undefined,
-                    reasoningEffort: this.selectedReasoningEffort,
+                    reasoningEffort: this.getDisplayedReasoningEffort(),
                     selectedExecutionNodeId: this.selectedExecutionNodeId || null
                 },
                 bubbles: true

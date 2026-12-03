@@ -43,3 +43,27 @@ test('the benchmark catalog and submission agree on Google reasoning effort', as
         expect.objectContaining({ runModelEffort: 'high', verifyModelEffort: 'max' })
     );
 });
+
+test('reruns a historical case with its recorded effort', async () => {
+    Setting.updateInstanceData({
+        providers: [{ name: 'google', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai/' }],
+        models: [{ alias: 'flash', model_name: 'gemini-3.6-flash', provider_name: 'google' }]
+    });
+    const app = new BenchmarkApplication();
+    const startRun = jest.fn(async () => 'old-run');
+    (app as any).manager = {
+        startRun,
+        getRun: () => ({
+            datasetId: 'fixture',
+            runModel: 'flash',
+            verifyModel: 'flash',
+            runModelEffort: 'max',
+            cases: [{ key: 'case' }]
+        })
+    };
+
+    await expect(app.rerunCase('old-run', 'case')).resolves.toBe('old-run');
+    expect(startRun).toHaveBeenCalledWith(
+        expect.objectContaining({ appendToRunId: 'old-run', runModelEffort: 'max', caseKeys: ['case'] })
+    );
+});

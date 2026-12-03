@@ -5994,9 +5994,8 @@ class SettingPanel extends HTMLElement {
             const map = await window.settingAPI.checkReasoningEfforts([
                 { alias: '__edit__', model_name: trimmed, provider_name: providerName }
             ]);
-            if (Array.isArray(map.__edit__) && map.__edit__.length > 0) {
-                return map.__edit__;
-            }
+            const values = map.__edit__?.supportedEfforts;
+            if (Array.isArray(values) && values.length > 0) return values;
         } catch {
             /* 忽略查询失败，回退到系统全部档位 */
         }

@@ -13,7 +13,7 @@ import { fetchModelUrl, type ModelNetworkConfig } from './model-network.js';
 import { TelemetryOperation, TelemetryOperationRegistry } from '../telemetry/operation.js';
 import {
     REASONING_EFFORT_LEVELS,
-    isGoogleOpenAIEndpoint,
+    type ModelReasoningEffortPolicy,
     type ReasoningEffort,
     type ReasoningEffortLevel
 } from '../../common/reasoning-effort.js';
@@ -1294,6 +1294,22 @@ export function lookupKnownReasoningEfforts(rawModelName: string): ReasoningEffo
 
 type ReasoningModel = { model_name: string; base_url?: string; provider_type?: string };
 
+export function isGoogleOpenAIEndpoint(provider?: { base_url?: string; provider_type?: string }): boolean {
+    if (!provider?.base_url || provider.provider_type === 'anthropic') {
+        return false;
+    }
+    try {
+        const endpoint = new URL(provider.base_url);
+        return (
+            endpoint.protocol === 'https:' &&
+            endpoint.hostname === 'generativelanguage.googleapis.com' &&
+            /^\/v1beta\/openai\/?$/.test(endpoint.pathname)
+        );
+    } catch {
+        return false;
+    }
+}
+
 const GOOGLE_STANDARD_EFFORTS = ['low', 'medium', 'high'] as const;
 const GOOGLE_OPENAI_REASONING_EFFORTS = new Map<string, readonly ReasoningEffortLevel[]>([
     ['gemini-2.5-flash-lite', ['none', ...GOOGLE_STANDARD_EFFORTS]],
@@ -1327,9 +1343,7 @@ export function withReasoningModelProvider(
 }
 
 /** undefined 表示此接口不适用，空数组表示直连 Google 且只使用模型默认档位。 */
-export function resolveGoogleOpenAIReasoningEfforts(
-    model: ReasoningModel
-): readonly ReasoningEffortLevel[] | undefined {
+function resolveGoogleOpenAIReasoningEfforts(model: ReasoningModel): readonly ReasoningEffortLevel[] | undefined {
     if (!isGoogleOpenAIEndpoint(model)) {
         return undefined;
     }
@@ -1340,6 +1354,8 @@ export function resolveGoogleOpenAIReasoningEfforts(
     return GOOGLE_OPENAI_REASONING_EFFORTS.get(modelName) ?? [];
 }
 
+type ResolvedReasoningEffortPolicy = ModelReasoningEffortPolicy & { supportedEfforts: ReasoningEffort[] };
+
 /**
  * 解析模型支持的推理档位值列表（始终以 '' 默认项开头）。
  *
@@ -1349,13 +1365,18 @@ export function resolveGoogleOpenAIReasoningEfforts(
  *   3. 未匹配到时沿用系统全部档位。
  * 返回的列表可直接用于 TUI/GUI 的推理档位选择器。
  */
-export function resolveModelReasoningEfforts(model: ReasoningModel): ReasoningEffort[] {
-    const levels = resolveGoogleOpenAIReasoningEfforts(model) ?? lookupKnownReasoningEfforts(model.model_name);
+export function resolveModelReasoningEffortPolicy(model: ReasoningModel): ResolvedReasoningEffortPolicy {
+    const googleEfforts = resolveGoogleOpenAIReasoningEfforts(model);
+    const levels = googleEfforts ?? lookupKnownReasoningEfforts(model.model_name);
     const result: ReasoningEffort[] = [''];
     for (const level of REASONING_EFFORT_LEVELS) {
         if (!levels || levels.includes(level)) {
             result.push(level);
         }
     }
-    return result;
+    return { supportedEfforts: result, restrictUnsupportedEfforts: googleEfforts !== undefined };
+}
+
+export function resolveModelReasoningEfforts(model: ReasoningModel): ReasoningEffort[] {
+    return resolveModelReasoningEffortPolicy(model).supportedEfforts;
 }

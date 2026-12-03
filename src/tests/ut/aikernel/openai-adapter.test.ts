@@ -73,6 +73,31 @@ describe('OpenAIAdapter Gemini tool-call signatures', () => {
         expect(calls.toolcalls[0]).toBe(skill);
     });
 
+    test('uses explicit skill preload origin without depending on the call id', () => {
+        const context = createChatContext();
+        const calls = new ToolCallMessagePart();
+        const skill = new ToolCall(0, 'local-load', 'skill-manager-LoadSkill', '{"skillName":"fixture"}');
+        skill.origin = 'skill_preload';
+        skill.status = 'success';
+        skill.result = 'Use the fixture instructions.';
+        calls.push(skill);
+        context.appendMessage(new AssistantMessage([calls]));
+
+        const restored = buildRequestChatContext(context);
+        const model = new ModelInstance(
+            'gemini-3.6-flash',
+            'https://generativelanguage.googleapis.com/v1beta/openai/',
+            'test-key',
+            true
+        );
+        const { messages } = OpenAIAdapter.buildBudgetPayload(restored, model);
+        expect(messages).toHaveLength(2);
+        expect(messages.at(-1)).toEqual({
+            role: 'assistant',
+            content: 'Preloaded skill instructions:\n' + skill.result
+        });
+    });
+
     test('replays the original signature after merging stream fragments and restoring chat history', async () => {
         const model = new ModelInstance(
             'models/gemini-3.5-flash-lite',

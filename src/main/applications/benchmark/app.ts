@@ -46,12 +46,15 @@ import {
 } from './common.js';
 import { Setting, type ModelInstance } from '../../utils/setting.js';
 import {
-    resolveGoogleOpenAIReasoningEfforts,
-    resolveModelReasoningEfforts,
+    resolveModelReasoningEffortPolicy,
     resolveModelVisionSupport,
     withReasoningModelProvider
 } from '../../utils/model-context.js';
-import { REASONING_EFFORT_STORAGE_VALUES } from '../../../common/reasoning-effort.js';
+import {
+    isUnsupportedReasoningEffort,
+    normalizeModelReasoningEffort,
+    REASONING_EFFORT_STORAGE_VALUES
+} from '../../../common/reasoning-effort.js';
 import { getPlatform } from '../../../platforms/base.js';
 import { logger } from '../../utils/logger.js';
 import { NotificationManager } from '../../utils/notificationmgr.js';
@@ -79,11 +82,8 @@ function toPlatformFetchInput(input: RequestInfo | URL): string | URL {
 
 function readBenchmarkEffort(value: unknown, model: ModelInstance | null): string {
     const effort = typeof value === 'string' ? value : '';
-    const googleEfforts = model ? resolveGoogleOpenAIReasoningEfforts(model) : undefined;
-    if (
-        !REASONING_EFFORT_STORAGE_VALUES.includes(effort as never) ||
-        (effort && googleEfforts && !googleEfforts.some((level) => level === effort))
-    ) {
+    const policy = model ? resolveModelReasoningEffortPolicy(model) : undefined;
+    if (!REASONING_EFFORT_STORAGE_VALUES.includes(effort as never) || isUnsupportedReasoningEffort(policy, effort)) {
         throw new BenchmarkDataError(t('error.effortInvalid'));
     }
     return effort;
@@ -374,17 +374,16 @@ export class BenchmarkApplication extends BaseApplication {
             .filter((model) => model.model_type === 'chat')
             .map((model) => {
                 const requestModel = withReasoningModelProvider(model, data.providers);
-                const efforts = resolveModelReasoningEfforts(requestModel);
+                const policy = resolveModelReasoningEffortPolicy(requestModel);
                 const storedEffort = model.reasoning_effort ?? '';
-                const googleEfforts = resolveGoogleOpenAIReasoningEfforts(requestModel);
                 return {
                     alias: model.alias,
                     model_name: model.model_name,
                     provider_name: model.provider_name,
                     isDefault: model.alias === data.default_model,
                     vision: resolveModelVisionSupport(model) === true,
-                    defaultEffort: googleEfforts && !efforts.includes(storedEffort) ? '' : storedEffort,
-                    efforts
+                    defaultEffort: normalizeModelReasoningEffort(policy, storedEffort),
+                    efforts: policy.supportedEfforts
                 };
             });
     }
@@ -409,17 +408,13 @@ export class BenchmarkApplication extends BaseApplication {
         if (!caseExists) {
             throw new BenchmarkDataError(t('error.runNotFound'));
         }
-        const setting = Setting.getInstance();
         return manager.startRun({
             datasetId: run.datasetId,
             concurrency: 1,
             runModel: run.runModel,
             verifyModel: run.verifyModel,
-            runModelEffort: readBenchmarkEffort(run.runModelEffort, setting.getModelInstance(run.runModel, 'chat')),
-            verifyModelEffort: readBenchmarkEffort(
-                run.verifyModelEffort,
-                setting.getModelInstance(run.verifyModel, 'chat')
-            ),
+            runModelEffort: run.runModelEffort ?? '',
+            verifyModelEffort: run.verifyModelEffort ?? '',
             runTimeoutSec: run.runTimeoutSec ?? null,
             verifyTimeoutSec: run.verifyTimeoutSec ?? null,
             tracks: run.tracks,

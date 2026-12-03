@@ -9,7 +9,11 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import { assertRequestBudget, fitRequestOutputTokens } from '../compaction/request-budget.js';
+import {
+    assertRequestBudget,
+    fitRequestOutputTokens,
+    type RequestBudgetPayload
+} from '../compaction/request-budget.js';
 import { type TextCompletionResult } from '../compaction/compact-error.js';
 import crypto from 'crypto';
 import { OpenAI } from 'openai';
@@ -19,13 +23,19 @@ import {
     ChatContext,
     UserMessage,
     Usage,
-    isCompactBoundaryMessage
+    isCompactBoundaryMessage,
+    type OpenAIToolReplay
 } from '../messages.js';
-import { ModelInstance, ReasoningEffort } from '../../utils/setting.js';
+import { ModelInstance, ReasoningEffort, Setting } from '../../utils/setting.js';
 import { logger } from '../../utils/logger.js';
 import { fetchModelUrl } from '../../utils/model-network.js';
 import { extractErrorMessage } from './http-error.js';
-import { lookupKnownMaxOutputTokens, resolveGoogleOpenAIReasoningEfforts } from '../../utils/model-context.js';
+import { isUnsupportedReasoningEffort } from '../../../common/reasoning-effort.js';
+import {
+    isGoogleOpenAIEndpoint,
+    lookupKnownMaxOutputTokens,
+    resolveModelReasoningEffortPolicy
+} from '../../utils/model-context.js';
 import iconv from 'iconv-lite';
 import { RateLimitDetector, withRateLimitRetry } from '../../utils/rate-limit-retry.js';
 import { withHydratedToolImages } from '../task/image-externalization.js';
@@ -36,7 +46,6 @@ import {
     parseModelErrorResponse
 } from '../../utils/model-request-error.js';
 import { t } from '../../../locale/index.js';
-import { isGoogleOpenAIEndpoint } from '../../../common/reasoning-effort.js';
 import {
     buildContextProjection,
     buildToolDefinitions,
@@ -255,6 +264,24 @@ async function normalizeErrorResponse(response: Response): Promise<Response> {
     });
 }
 
+function readGoogleToolSignature(toolCall: unknown): string | undefined {
+    const extraContent = asRecord(asRecord(toolCall)?.extra_content);
+    const signature = asRecord(extraContent?.google)?.thought_signature;
+    return typeof signature === 'string' && signature.length > 0 ? signature : undefined;
+}
+
+const googleToolReplay: OpenAIToolReplay = {
+    serializeCallMetadata(call) {
+        const signature = call.google_thought_signature;
+        return typeof signature === 'string' && signature.length > 0
+            ? { extra_content: { google: { thought_signature: signature } } }
+            : undefined;
+    },
+    renderLocalResult(call, result) {
+        return call.isSkillPreload() ? 'Preloaded skill instructions:\n' + result() : undefined;
+    }
+};
+
 /**
  * OpenAI-compatible chat/embedding protocol adapter.
  */
@@ -284,9 +311,9 @@ export class OpenAIAdapter {
 
     private requestReasonOptions(requestOptions?: OpenAIAdapterRequestOptions): Record<string, unknown> {
         const reasoningEffort = requestOptions?.reasoningEffort ?? this.modelInstance.reasoning_effort;
-        const googleEfforts = resolveGoogleOpenAIReasoningEfforts(this.modelInstance);
-        if (googleEfforts !== undefined) {
-            return reasoningEffort && googleEfforts.includes(reasoningEffort)
+        if (isGoogleOpenAIEndpoint(this.modelInstance)) {
+            const policy = resolveModelReasoningEffortPolicy(this.modelInstance);
+            return reasoningEffort && !isUnsupportedReasoningEffort(policy, reasoningEffort)
                 ? { reasoning_effort: reasoningEffort === 'max' ? 'xhigh' : reasoningEffort }
                 : {};
         }
@@ -387,8 +414,9 @@ export class OpenAIAdapter {
         chatContext: ChatContext,
         supportsVision: boolean = true,
         options: AdapterMessageBuildOptions = {},
-        googleOpenAICompatibility = false
+        model?: Pick<ModelInstance, 'base_url' | 'provider_type'> | null
     ): object[] {
+        const toolReplay = isGoogleOpenAIEndpoint(model ?? undefined) ? googleToolReplay : undefined;
         const projection = buildContextProjection(chatContext, options);
         const messages: object[] = [];
 
@@ -411,7 +439,7 @@ export class OpenAIAdapter {
                             projection.toolResultOverrides,
                             supportsVision,
                             projection.hydratedToolImages,
-                            googleOpenAICompatibility
+                            toolReplay
                         )
                     );
                 } else if (typeof replayInstruction?.startPartIndex === 'number') {
@@ -421,7 +449,7 @@ export class OpenAIAdapter {
                             projection.toolResultOverrides,
                             supportsVision,
                             projection.hydratedToolImages,
-                            googleOpenAICompatibility
+                            toolReplay
                         )
                     );
                 } else {
@@ -430,7 +458,7 @@ export class OpenAIAdapter {
                             projection.toolResultOverrides,
                             supportsVision,
                             projection.hydratedToolImages,
-                            googleOpenAICompatibility
+                            toolReplay
                         )
                     );
                 }
@@ -444,6 +472,23 @@ export class OpenAIAdapter {
         return messages;
     }
 
+    static buildBudgetPayload(
+        chatContext: ChatContext,
+        model?: string | ModelInstance | null,
+        options: AdapterMessageBuildOptions = {}
+    ): RequestBudgetPayload {
+        const instance =
+            typeof model === 'string'
+                ? Setting.getInstance().getModelInstance(model, 'chat')
+                : model === undefined
+                  ? Setting.getInstance().getDefaultModelInstance()
+                  : model;
+        return {
+            messages: this.buildMessages(chatContext, true, options, instance),
+            ...this.buildToolOptions(chatContext)
+        };
+    }
+
     private async buildRequestMessages(
         chatContext: ChatContext,
         supportsVision: boolean,
@@ -453,7 +498,7 @@ export class OpenAIAdapter {
             chatContext,
             supportsVision,
             await withHydratedToolImages(chatContext, supportsVision, options),
-            isGoogleOpenAIEndpoint(this.modelInstance)
+            this.modelInstance
         );
     }
 
@@ -483,10 +528,10 @@ export class OpenAIAdapter {
         if (choice === undefined) {
             response = new AssistantResponse(new AssistantMessage(), null);
         } else if (choice.delta !== undefined) {
-            const chunk = AssistantMessage.parseOpenAIMessage(choice.delta);
+            const chunk = AssistantMessage.parseOpenAIMessage(choice.delta, readGoogleToolSignature);
             response = new AssistantResponse(chunk, choice.finish_reason ?? null);
         } else if (choice.message !== undefined) {
-            const message = AssistantMessage.parseOpenAIMessage(choice.message);
+            const message = AssistantMessage.parseOpenAIMessage(choice.message, readGoogleToolSignature);
             response = new AssistantResponse(message, choice.finish_reason ?? null);
         } else {
             logger.error('invalid openai response', choice);

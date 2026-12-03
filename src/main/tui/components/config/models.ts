@@ -22,12 +22,8 @@ import { ConfigForm, type FieldDef, type ActionDef } from './form';
 import { InfoOverlay } from '../notice.js';
 import type { OpenDeskTUI } from '../../entry.js';
 import chalk from 'chalk';
-import { getReasoningEffortLabels } from '../../../../common/reasoning-effort.js';
-import {
-    resolveGoogleOpenAIReasoningEfforts,
-    resolveModelReasoningEfforts,
-    withReasoningModelProvider
-} from '../../../utils/model-context.js';
+import { getReasoningEffortLabels, normalizeModelReasoningEffort } from '../../../../common/reasoning-effort.js';
+import { resolveModelReasoningEffortPolicy, withReasoningModelProvider } from '../../../utils/model-context.js';
 import { t } from '../../../../locale/index.js';
 
 interface ModelData {
@@ -202,7 +198,7 @@ export class ModelConfigPage implements Component {
             type: 'select',
             key: 'reasoning_effort',
             label: t('config.model.field.reasoning_effort'),
-            value: effortOptions.includes(storedEffort) ? storedEffort : '',
+            value: storedEffort,
             options: effortOptions,
             optionLabels: getReasoningEffortLabels(t)
         });
@@ -282,13 +278,10 @@ export class ModelConfigPage implements Component {
 
     private getEffortOptions(model: Pick<ModelData, 'model_name' | 'provider_name' | 'reasoning_effort'>): string[] {
         const requestModel = withReasoningModelProvider(model, Setting.getInstance().getData().providers);
-        const options: string[] = resolveModelReasoningEfforts(requestModel);
-        const storedEffort = model.reasoning_effort;
-        if (
-            resolveGoogleOpenAIReasoningEfforts(requestModel) === undefined &&
-            storedEffort &&
-            !options.includes(storedEffort)
-        ) {
+        const policy = resolveModelReasoningEffortPolicy(requestModel);
+        const options: string[] = [...policy.supportedEfforts];
+        const storedEffort = normalizeModelReasoningEffort(policy, model.reasoning_effort);
+        if (storedEffort && !options.includes(storedEffort)) {
             options.push(storedEffort);
         }
         return options;
@@ -516,16 +509,13 @@ export class ModelConfigPage implements Component {
             { model_name: values.model_name ?? '', provider_name: values.provider_name },
             data.providers
         );
-        const googleEfforts = resolveGoogleOpenAIReasoningEfforts(requestModel);
+        const policy = resolveModelReasoningEffortPolicy(requestModel);
         const model: ModelData = {
             alias: values.alias ?? '',
             provider_name: values.provider_name ?? '',
             model_name: values.model_name ?? '',
             model_type: values.model_type === 'embedding' ? 'embedding' : 'chat',
-            reasoning_effort:
-                values.model_type === 'embedding' || (googleEfforts && effort && !googleEfforts.includes(effort))
-                    ? ''
-                    : effort,
+            reasoning_effort: values.model_type === 'embedding' ? '' : normalizeModelReasoningEffort(policy, effort),
             context_length:
                 values.model_type !== 'embedding' && parsedContextLength !== undefined && parsedContextLength > 0
                     ? parsedContextLength
