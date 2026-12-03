@@ -5886,6 +5886,7 @@ class TaskView extends HTMLElement {
     }
 
     _collapseRightSidebar(rightSidebar, resizer) {
+        rightSidebar.exitPanelFullscreen?.();
         this._clearSidebarTransitionHandler(rightSidebar);
         this._cancelSidebarTransitionFallback();
         // 聚焦布局使用临时百分比宽度，不能写回用户的固定侧边栏宽度。
@@ -8376,7 +8377,7 @@ class TaskView extends HTMLElement {
         this.innerHTML = `
         <div class="bg-gray-30 h-full flex flex-col">
             <header id="taskview-toolbar" class="w-full"></header>
-            <div id="task-${this.task_id}-content-row" class="flex-1 flex flex-row min-h-0 overflow-hidden relative">
+            <div id="task-${this.task_id}-content-row" class="taskview-content-row flex-1 flex flex-row min-h-0 overflow-hidden relative">
                 <div class="flex-1 flex flex-col min-w-0" data-agent-input-height-reference data-chat-find-scope tabindex="-1">
                     <div class="relative flex-1 overflow-hidden">
                         <!-- 对话历史区域 - 可滚动 -->

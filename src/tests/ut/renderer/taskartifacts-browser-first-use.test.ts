@@ -127,6 +127,32 @@ describe('task artifacts first Browser Use after a manual preview', () => {
         return { artifacts, taskView };
     }
 
+    test('toggles fullscreen without leaving or remounting the selected browser', () => {
+        const { artifacts } = createArtifacts();
+        artifacts.forceBrowserActive();
+        const browser = artifacts._browser;
+        const panel = artifacts.shadowRoot!.querySelector('.tab-content[data-tab="browser"]')!;
+        panel.innerHTML = '<button data-panel-fullscreen-toggle><i class="fas fa-expand"></i></button>';
+        const toggle = panel.querySelector('button')!;
+
+        toggle.click();
+
+        expect(artifacts.hasAttribute('data-panel-fullscreen')).toBe(true);
+        expect(toggle.getAttribute('aria-label')).toBe('退出全屏');
+
+        toggle.click();
+
+        expect(artifacts.hasAttribute('data-panel-fullscreen')).toBe(false);
+        expect(toggle.getAttribute('aria-label')).toBe('全屏');
+        expect(artifacts._activeTab).toBe('browser');
+        expect(artifacts._browser).toBe(browser);
+
+        toggle.click();
+        artifacts.suspendPreviewLayout();
+
+        expect(artifacts.hasAttribute('data-panel-fullscreen')).toBe(false);
+    });
+
     test.each(['workspace', 'collapsed'] as const)(
         'previewing an empty Browser and returning to %s leaves the actual first-use opportunity available',
         (nextLayout) => {

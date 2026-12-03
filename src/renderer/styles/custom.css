@@ -3426,6 +3426,15 @@ html[data-theme='dark'] .od-retry-now-btn:active {
     background: linear-gradient(to right, transparent 40%, var(--od-border) 50%, transparent 60%);
 }
 
+.taskview-content-row:has(> task-artifacts[data-panel-fullscreen]) > :not(task-artifacts) {
+    display: none;
+}
+
+.taskview-content-row > task-artifacts[data-panel-fullscreen] {
+    flex: 0 0 100%;
+    min-width: 0;
+}
+
 /*
  * 触摸屏上分割线本身只有 4px 宽，手指难以精确命中，向左右各扩 6px 命中区（不占布局）。
  * any-pointer 覆盖触屏笔记本这类"鼠标 + 触摸"共存的设备；纯鼠标设备不匹配，

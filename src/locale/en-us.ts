@@ -2962,6 +2962,8 @@ export const enUs: Record<string, string> = {
     'renderer.fileExplorer.workspace.loading': 'Loading workspace…',
     'renderer.fileExplorer.refresh': 'Refresh',
     'renderer.fileExplorer.fullscreen': 'Fullscreen file list',
+    'renderer.panelFullscreen.enter': 'Fullscreen',
+    'renderer.panelFullscreen.exit': 'Exit fullscreen',
     'renderer.fileExplorer.viewMode': 'View mode',
     'renderer.fileExplorer.view.tree': 'Tree view',
     'renderer.fileExplorer.view.treeLabel': 'Tree',

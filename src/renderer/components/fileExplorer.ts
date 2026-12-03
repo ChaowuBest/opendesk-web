@@ -45,6 +45,7 @@ import {
     OPENDESK_OFFICE_EDITOR_VISIBLE_CHANNEL
 } from '@bitclub.ai/opendesk-office/host-events';
 import type { WorkspaceFocusLayoutState } from './workspaceFocusLayout.js';
+import { renderPanelFullscreenButton } from './panelFullscreen.js';
 import type { AgentInputRequest } from '../input/agentInputRequest.js';
 import { createSlidesSelectionInputRequest } from '../applications/office/slidesSelectionInput.js';
 import { OPENDESK_OFFICE_PARTITION, type OfficeEditorKind } from '../../common/officeWebview.js';
@@ -710,7 +711,7 @@ export function getFileExplorerCSS(): string {
 
         /* When browser is fullscreen, hide preview */
         .ws-browser--fullscreen { flex: 1 !important; }
-        .ws-browser--fullscreen ~ .ws-preview { display: none !important; }
+        .ws-browser--fullscreen:not(.ws-browser--hidden) ~ .ws-preview { display: none !important; }
 
         /* When preview is fullscreen, hide browser */
         .ws-preview--fullscreen { flex: 1 !important; min-height: 0 !important; }
@@ -1347,7 +1348,8 @@ export class FileExplorer {
                 const config = getOfficeEditorConfig(filePath);
                 if (config) {
                     const webview = this._rootNode?.querySelector('.ws-office-editor-frame') as
-                        (HTMLElement & { getWebContentsId?: () => number }) | null;
+                        | (HTMLElement & { getWebContentsId?: () => number })
+                        | null;
                     const id = webview?.getWebContentsId?.();
                     if (!id) return;
                     if (this._officeClosePending || webview?.classList.contains('ws-office-editor-frame--loading'))
@@ -1374,6 +1376,7 @@ export class FileExplorer {
     onOpenInBrowser: ((filePath: string) => void) | null = null;
     /** 聚焦内容的工作区布局变化回调（由 task-artifacts 协调外层布局） */
     onWorkspaceFocusLayoutChange: ((state: WorkspaceFocusLayoutState) => void) | null = null;
+    isPanelFullscreen: (() => boolean) | null = null;
     onAgentInputRequest: ((request: AgentInputRequest) => void) | null = null;
 
     setTaskId(taskId: string): void {
@@ -1812,7 +1815,8 @@ export class FileExplorer {
         if (this._officeClosePending) return true;
 
         const webview = this._rootNode?.querySelector<HTMLElement>('.ws-office-editor-frame') as
-            (HTMLElement & { getWebContentsId?: () => number }) | null;
+            | (HTMLElement & { getWebContentsId?: () => number })
+            | null;
         // A hidden guest cannot receive edits and may not have installed its close handler yet.
         if (webview?.classList.contains('ws-office-editor-frame--loading')) return false;
         const webContentsId = webview?.getWebContentsId?.();
@@ -3419,6 +3423,9 @@ export class FileExplorer {
                 <span>${t('renderer.fileExplorer.preview.empty')}</span>
             </div>`;
         }
+        const fullscreenButton = this._previewFullscreen
+            ? renderPanelFullscreenButton('ws-fullscreen-btn', this.isPanelFullscreen?.() ?? false, t)
+            : '';
         if (this._editorMode) {
             // 只读预览模式：显示预览风格头部（编辑按钮 + 全屏 + 关闭）
             if (this._editorReadOnly) {
@@ -3428,6 +3435,7 @@ export class FileExplorer {
                     ${this._renderBreadcrumbHtml()}
                     <span class="ws-mode-tag ws-mode-readonly">${t('renderer.fileExplorer.preview.readonly')}</span>
                     <button class="ws-fullscreen-btn" data-action="open-editor"><i class="fas fa-pen-to-square"></i><span class="ws-btn-label">${t('renderer.fileExplorer.preview.btnEdit')}</span></button>
+                    ${fullscreenButton}
                     <button class="ws-preview-close" data-preview-close>
                         <i class="fas fa-xmark"></i><span class="ws-btn-label">${t('renderer.fileExplorer.preview.btnClose')}</span>
                     </button>
@@ -3454,6 +3462,7 @@ export class FileExplorer {
                 <button class="ws-fullscreen-btn" data-action="editor-preview">
                     <i class="fas fa-eye"></i><span class="ws-btn-label">${t('renderer.fileExplorer.preview.btnPreview')}</span>
                 </button>
+                ${fullscreenButton}
                 <button class="ws-preview-close" data-action="editor-close">
                     <i class="fas fa-xmark"></i><span class="ws-btn-label">${t('renderer.fileExplorer.preview.btnClose')}</span>
                 </button>
@@ -3486,6 +3495,7 @@ export class FileExplorer {
                     ? `<button class="ws-fullscreen-btn" data-action="open-editor"><i class="fas fa-pen-to-square"></i><span class="ws-btn-label">${t('renderer.fileExplorer.preview.btnEdit')}</span></button>`
                     : ''
             }
+            ${fullscreenButton}
             <button class="ws-preview-close" data-preview-close>
                 <i class="fas fa-xmark"></i><span class="ws-btn-label">${t('renderer.fileExplorer.preview.btnClose')}</span>
             </button>
