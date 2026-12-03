@@ -1,8 +1,8 @@
 import { describe, expect, jest, test, beforeAll, beforeEach, afterEach } from '@jest/globals';
-import { notifyRendererSettingChanged } from '../../../renderer/locale.js';
 import { readFileSync } from 'node:fs';
 import { parseHTML } from 'linkedom';
 import { FileResourcePath } from '../../../main/aikernel/security/permission.js';
+import { notifyRendererSettingChanged } from '../../../renderer/locale.js';
 
 type PermissionRequestData = {
     requests: { resourceType: string; action: string; resourcePath: string }[];
@@ -188,6 +188,39 @@ describe('permission-prompt component', () => {
 
         const text = prompt.querySelector('[data-action="allow"]')?.textContent?.replace(/\s+/g, ' ').trim();
         expect(text).toBe(`允许访问 ${shortName}`);
+    });
+
+    test('keeps the current response button and its request when switching language', () => {
+        const listeners = new Set<(setting: { locale: string }) => void>();
+        const change = (locale: string) => listeners.forEach((listener) => listener({ locale }));
+        const previous = window.settingAPI;
+        Object.defineProperty(window, 'settingAPI', {
+            configurable: true,
+            writable: true,
+            value: {
+                onSettingChanged: (listener: (setting: { locale: string }) => void) => {
+                    listeners.add(listener);
+                    return () => listeners.delete(listener);
+                }
+            }
+        });
+        try {
+            const prompt = document.createElement('permission-prompt');
+            prompt.setAttribute('data-task-id', 'task-parent');
+            document.body.appendChild(prompt);
+            for (const callback of requestCallbacks)
+                callback('switch-perm', buildRequest('task-parent', '/tmp/local-note.txt'));
+            const button = prompt.querySelector<HTMLButtonElement>('[data-action="allow"]')!;
+            change('zh-CN');
+            const label = button.textContent;
+            change('en-US');
+            expect(prompt.querySelector('[data-action="allow"]')).toBe(button);
+            expect(button.textContent).not.toEqual(label);
+            button.click();
+            expect(respondPermission).toHaveBeenCalledWith('switch-perm', { decision: 'allow', rememberScope: 'none' });
+        } finally {
+            window.settingAPI = previous;
+        }
     });
 
     test('does not let a previous hide animation clear the next queued request', () => {

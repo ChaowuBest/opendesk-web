@@ -70,6 +70,39 @@ describe('exit-plan-mode-prompt component', () => {
         for (const callback of [...requestCallbacks]) callback(requestId, data);
     }
 
+    test('keeps the current response button and its request when switching language', () => {
+        const listeners = new Set<(setting: { locale: string }) => void>();
+        const change = (locale: string) => listeners.forEach((listener) => listener({ locale }));
+        const previous = window.settingAPI;
+        Object.defineProperty(window, 'settingAPI', {
+            configurable: true,
+            writable: true,
+            value: {
+                onSettingChanged: (listener: (setting: { locale: string }) => void) => {
+                    listeners.add(listener);
+                    return () => listeners.delete(listener);
+                }
+            }
+        });
+        try {
+            const prompt = document.createElement('exit-plan-mode-prompt');
+            prompt.id = 'task-parent-exit-plan';
+            document.body.appendChild(prompt);
+            for (const callback of requestCallbacks)
+                callback('switch-plan', { planContent: '# Review', planFilePath: '/tmp/plan.md' });
+            const button = prompt.querySelector<HTMLButtonElement>('#exit-plan-btn-standard')!;
+            change('zh-CN');
+            const label = button.textContent;
+            change('en-US');
+            expect(prompt.querySelector('#exit-plan-btn-standard')).toBe(button);
+            expect(button.textContent).not.toEqual(label);
+            button.click();
+            expect(respondExitPlanMode).toHaveBeenCalledWith('switch-plan', { action: 'execute-standard' });
+        } finally {
+            window.settingAPI = previous;
+        }
+    });
+
     test('standard mode button responds with execute-standard action', () => {
         const prompt = mount('task-parent-exit-plan');
         dispatch('plan-1', { planContent: '# 计划', planFilePath: '/tmp/plan.md' });

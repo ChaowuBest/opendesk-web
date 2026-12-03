@@ -41,9 +41,13 @@ declare global {
 }
 
 import { escapeHtml } from '../../common/utils/escape.js';
+import { createRendererTranslator, resolveRendererLocale } from '../locale.js';
 
 class ExitPlanModePrompt extends HTMLElement {
     private _visible = false;
+    private t = createRendererTranslator();
+    private locale = resolveRendererLocale();
+    private unsubscribeLocale: (() => void) | null = null;
     private _requestId: string | null = null;
     private _data: ExitPlanModeRequestData | null = null;
     private _onRequest = (requestId: string, data: ExitPlanModeRequestData) => {
@@ -60,6 +64,19 @@ class ExitPlanModePrompt extends HTMLElement {
 
     connectedCallback(): void {
         this.renderContent();
+        const applyLocale = (setting: Parameters<typeof createRendererTranslator>[0]) => {
+            if (!this.isConnected) return;
+            const locale = resolveRendererLocale(setting);
+            if (locale === this.locale) return;
+            this.locale = locale;
+            this.t = createRendererTranslator(setting);
+            if (this._visible) this.refreshLabels();
+        };
+        this.unsubscribeLocale = window.settingAPI?.onSettingChanged?.(applyLocale) ?? null;
+        void window.settingAPI
+            ?.loadSettingObject?.()
+            .then(applyLocale)
+            .catch(() => {});
 
         window.exitPlanModeAPI?.onExitPlanModeRequest(this._onRequest);
         window.exitPlanModeAPI?.onExitPlanModeDismiss(this._onDismiss);
@@ -68,6 +85,8 @@ class ExitPlanModePrompt extends HTMLElement {
     }
 
     disconnectedCallback(): void {
+        this.unsubscribeLocale?.();
+        this.unsubscribeLocale = null;
         // 组件被销毁（任务视图切换/重建）时兜底清除「等待用户输入」标记，
         // 避免 renderer 侧标记残留导致浮窗一直显示「需要操作」。
         if (this._visible) {
@@ -165,7 +184,14 @@ class ExitPlanModePrompt extends HTMLElement {
         }
     }
 
-    private renderContent(): void {
+    private refreshLabels(): void {
+        if (!this._data) return;
+        for (const label of this.querySelectorAll<HTMLElement>('[data-prompt-label]')) {
+            label.textContent = this.t(label.dataset.promptLabel!);
+        }
+    }
+
+    private renderContent(shown = false): void {
         if (!this._visible || !this._data) {
             this.innerHTML = '';
             return;
@@ -177,13 +203,13 @@ class ExitPlanModePrompt extends HTMLElement {
             <div id="exit-plan-panel"
                  class="mb-2 rounded-xl border shadow-sm
                         bg-[var(--panel-amber-bg)] border-[var(--panel-amber-border)]
-                        transition-all duration-200 translate-y-4 opacity-0">
+                        transition-all duration-200 ${shown ? 'translate-y-0 opacity-100' : 'translate-y-4 opacity-0'}">
                 <!-- 标题栏 -->
                 <div class="flex items-center gap-2 px-4 py-2.5 border-b border-[var(--panel-amber-divider)]">
                     <span class="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-[color-mix(in_srgb,var(--chat-amber)_16%,transparent)] text-[var(--chat-amber)]">
                         <i class="fa-solid fa-clipboard-check text-[12px]"></i>
                     </span>
-                    <span class="text-[13px] font-medium text-[var(--chat-ink2)]">计划审批</span>
+                    <span class="text-[13px] font-medium text-[var(--chat-ink2)]" data-prompt-label="renderer.planPrompt.approval"></span>
                 </div>
 
                 <!-- 计划文件路径 -->
@@ -199,39 +225,40 @@ class ExitPlanModePrompt extends HTMLElement {
                                    bg-[var(--od-bg-elevated)] border border-[var(--od-border-strong)] text-[var(--od-text-muted)]
                                    hover:bg-[var(--od-bg-muted)] hover:border-[var(--od-text-disabled)] transition-colors duration-150 cursor-pointer">
                         <i class="fa-solid fa-eye text-[10px]"></i>
-                        查看完整计划
+                        <span data-prompt-label="renderer.planPrompt.preview"></span>
                     </button>
                     <button id="exit-plan-btn-standard"
                             class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium
                                    bg-[var(--chat-green-soft)] border border-[color-mix(in_srgb,var(--chat-green)_30%,transparent)] text-[var(--chat-green)]
                                    hover:bg-[color-mix(in_srgb,var(--chat-green)_22%,transparent)] hover:border-[color-mix(in_srgb,var(--chat-green)_45%,transparent)] transition-colors duration-150 cursor-pointer">
                         <i class="fa-solid fa-shield-halved text-[10px]"></i>
-                        同意计划并在标准模式执行
+                        <span data-prompt-label="renderer.planPrompt.standard"></span>
                     </button>
                     <button id="exit-plan-btn-solo"
                             class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium
                                    bg-[var(--chat-blue-soft)] border border-[color-mix(in_srgb,var(--chat-blue)_30%,transparent)] text-[var(--chat-blue)]
                                    hover:bg-[color-mix(in_srgb,var(--chat-blue)_22%,transparent)] hover:border-[color-mix(in_srgb,var(--chat-blue)_45%,transparent)] transition-colors duration-150 cursor-pointer">
                         <i class="fa-solid fa-bolt text-[10px]"></i>
-                        同意计划并在效率模式执行
+                        <span data-prompt-label="renderer.planPrompt.solo"></span>
                     </button>
                     <button id="exit-plan-btn-edit"
                             class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium
                                    bg-[var(--od-bg-elevated)] border border-[var(--od-border-strong)] text-[var(--od-text-muted)]
                                    hover:bg-[var(--od-bg-muted)] hover:border-[var(--od-text-disabled)] transition-colors duration-150 cursor-pointer">
                         <i class="fa-solid fa-pen text-[10px]"></i>
-                        继续编辑计划
+                        <span data-prompt-label="renderer.planPrompt.continue"></span>
                     </button>
                 </div>
 
                 <!-- 提示信息 -->
                 <div class="px-4 pb-3 text-[11px] text-[var(--chat-ink4)] flex items-center gap-1.5">
                     <i class="fa-solid fa-circle-info text-[9px]"></i>
-                    <span>如果希望修改或进一步完善计划，可以直接在对话中提出意见</span>
+                    <span data-prompt-label="renderer.planPrompt.hint"></span>
                 </div>
             </div>
         `;
 
+        this.refreshLabels();
         const btnPreview = this.querySelector('#exit-plan-btn-preview');
         const btnStandard = this.querySelector('#exit-plan-btn-standard');
         const btnSolo = this.querySelector('#exit-plan-btn-solo');

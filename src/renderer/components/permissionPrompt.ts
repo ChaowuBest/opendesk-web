@@ -106,11 +106,17 @@ class PermissionPrompt extends HTMLElement {
 
     connectedCallback(): void {
         this.renderContent();
-        this.unsubscribeSettings = window.settingAPI?.onSettingChanged?.((setting) => {
+        const applyLocale = (setting: typeof this.localeSetting) => {
+            if (!this.isConnected) return;
             this.localeSetting = setting;
             this.t = createRendererTranslator(setting);
             this.refreshLabels();
-        });
+        };
+        this.unsubscribeSettings = window.settingAPI?.onSettingChanged?.(applyLocale);
+        void window.settingAPI
+            ?.loadSettingObject?.()
+            .then(applyLocale)
+            .catch(() => {});
         this.unsubscribePacks = onLocalePacksChanged(() => this.refreshLabels());
         window.permissionAPI?.onPermissionDismiss(this._onDismiss);
         window.permissionAPI?.onPermissionRequest(this._onRequest);

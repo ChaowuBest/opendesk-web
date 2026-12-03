@@ -84,6 +84,42 @@ describe('ask-user-prompt component', () => {
         };
     }
 
+    test('switching language preserves the custom input and the active request', () => {
+        notifyRendererSettingChanged({ locale: 'zh-CN' });
+        const listeners = new Set<(setting: { locale: string }) => void>();
+        const switchLocale = (locale: string) => listeners.forEach((listener) => listener({ locale }));
+        const previous = window.settingAPI;
+        Object.defineProperty(window, 'settingAPI', {
+            configurable: true,
+            writable: true,
+            value: {
+                onSettingChanged: (listener: (setting: { locale: string }) => void) => {
+                    listeners.add(listener);
+                    return () => listeners.delete(listener);
+                }
+            }
+        });
+        try {
+            const prompt = document.createElement('ask-user-prompt');
+            prompt.setAttribute('data-task-id', 'task-parent');
+            document.body.appendChild(prompt);
+            for (const callback of requestCallbacks) callback('ask-switch', buildRequest());
+            prompt.querySelector<HTMLButtonElement>('#ask-custom-toggle')!.click();
+            const input = prompt.querySelector<HTMLInputElement>('#ask-custom-input')!;
+            const submit = prompt.querySelector<HTMLButtonElement>('#ask-custom-submit')!;
+            const oldLabel = submit.textContent;
+            input.value = '未提交';
+            switchLocale('en-US');
+            expect(prompt.querySelector('#ask-custom-input')).toBe(input);
+            expect(prompt.querySelector('#ask-custom-submit')).toBe(submit);
+            expect(input.value).toBe('未提交');
+            expect(submit.textContent).not.toEqual(oldLabel);
+            expect(respondAskUser).not.toHaveBeenCalled();
+        } finally {
+            window.settingAPI = previous;
+        }
+    });
+
     test.each([
         ['zh-CN', '1 项'],
         ['en-US', 'Confirm selection (1)']
