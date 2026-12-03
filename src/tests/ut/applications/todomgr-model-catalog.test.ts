@@ -96,6 +96,19 @@ describe('TodoMgr chat model catalog', () => {
         expect(catalog.models[1]).toMatchObject({ provider_name: 'builtin-provider', model_name: 'gpt-4o' });
     });
 
+    test('shows only supported Gemini efforts for the direct Google provider', () => {
+        settings.providers = [{ name: 'google', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai/' }];
+        settings.models = [
+            { alias: 'direct', provider_name: 'google', model_name: 'gemini-3.5-flash-lite' },
+            { alias: 'gateway', provider_name: 'other', model_name: 'gemini-3.5-flash-lite' }
+        ];
+        const { models } = new TodoMgrApplication().getChatModelsForUI();
+        expect(models.map((model) => model.reasoningEfforts)).toEqual([
+            ['', 'low', 'medium', 'high'],
+            ['', 'none', 'low', 'medium', 'high', 'max']
+        ]);
+    });
+
     test('resolves known capabilities by model name and gives manual vision choices precedence', () => {
         settings.models = [
             { alias: 'inferred', model_name: 'gpt-5' },

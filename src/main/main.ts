@@ -161,7 +161,8 @@ import {
     lookupKnownContextSize,
     lookupKnownMaxOutputTokens,
     resolveModelVisionSupport,
-    resolveModelReasoningEfforts
+    resolveModelReasoningEfforts,
+    withReasoningModelProvider
 } from './utils/model-context.js';
 import { fetchModelUrl } from './utils/model-network.js';
 import { fetchProviderModelNames } from './utils/provider-models.js';
@@ -2568,12 +2569,7 @@ const registerSettingAPIHandlers = () => {
         const result: Record<string, string[]> = {};
         for (const m of models) {
             if (m.alias && m.model_name) {
-                const provider = providers.find((item) => item.name === m.provider_name);
-                result[m.alias] = resolveModelReasoningEfforts({
-                    model_name: m.model_name,
-                    base_url: provider?.base_url,
-                    provider_type: provider?.provider_type
-                });
+                result[m.alias] = resolveModelReasoningEfforts(withReasoningModelProvider(m, providers));
             }
         }
         return result;

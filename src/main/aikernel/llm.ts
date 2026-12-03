@@ -198,19 +198,14 @@ class LLM {
     /**
      * 解析模型在 model-context 中配置的推理档位边界。
      * 档位列表按系统顺序（none < low < medium < high < max）排列，
-     * 因此首元素即最低档位、末元素即最高档位。
-     * 模型未配置或别名无效等异常场景回退到系统默认边界（none / max）。
+     * 跳过开头的默认档位，首个显式档位为最低档位，末元素为最高档位。
+     * 仅支持默认档位时返回空字符串。模型未配置或别名无效时回退到 none / max。
      */
     private static __resolveReasoningEffortBound(model: ModelParam, bound: 'min' | 'max'): ReasoningEffort {
         try {
             const modelInstance = LLM.__getModelInstance(model, 'chat');
-            const levels = resolveModelReasoningEfforts({ model_name: modelInstance.model_name }).filter(
-                (value): value is ReasoningEffort => value !== ''
-            );
-            if (bound === 'min') {
-                return levels[0] ?? 'none';
-            }
-            return levels[levels.length - 1] ?? 'max';
+            const levels = resolveModelReasoningEfforts(modelInstance);
+            return bound === 'min' ? (levels[1] ?? '') : (levels.at(-1) ?? '');
         } catch {
             return bound === 'min' ? 'none' : 'max';
         }

@@ -20,7 +20,9 @@ export function createMobileSessionModelSource(getOverride?: () => string | unde
                 .models.map((model) => model.alias),
         resolveChatModel: (alias) => {
             const model = Setting.getInstance().getModelInstance(alias, 'chat');
-            return model ? { alias, modelName: model.model_name } : undefined;
+            return model
+                ? { alias, modelName: model.model_name, baseUrl: model.base_url, providerType: model.provider_type }
+                : undefined;
         },
         resolveEffectiveDefaultModel: () => {
             const setting = Setting.getInstance();

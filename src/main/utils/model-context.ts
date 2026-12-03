@@ -1311,8 +1311,20 @@ const GOOGLE_OPENAI_REASONING_EFFORTS = new Map<string, readonly ReasoningEffort
     ['gemini-4-argon', GOOGLE_STANDARD_EFFORTS],
     ['gemini-4-carbon', GOOGLE_STANDARD_EFFORTS],
     ['gemini-4-hydrogen', [...GOOGLE_STANDARD_EFFORTS, 'max']],
-    ['gemini-4-neon', [...GOOGLE_STANDARD_EFFORTS, 'max']]
+    ['gemini-4-neon', [...GOOGLE_STANDARD_EFFORTS, 'max']],
+    // Rolling aliases can move between releases. Expose the levels their model families share.
+    ['gemini-flash-latest', GOOGLE_STANDARD_EFFORTS],
+    ['gemini-flash-lite-latest', GOOGLE_STANDARD_EFFORTS],
+    ['gemini-pro-latest', ['low', 'high']]
 ]);
+
+export function withReasoningModelProvider(
+    model: { model_name: string; provider_name?: string },
+    providers: readonly (Pick<ReasoningModel, 'base_url' | 'provider_type'> & { name: string })[] = []
+): ReasoningModel {
+    const provider = providers.find((item) => item.name === model.provider_name);
+    return { model_name: model.model_name, base_url: provider?.base_url, provider_type: provider?.provider_type };
+}
 
 /** undefined 表示此接口不适用，空数组表示直连 Google 且只使用模型默认档位。 */
 export function resolveGoogleOpenAIReasoningEfforts(

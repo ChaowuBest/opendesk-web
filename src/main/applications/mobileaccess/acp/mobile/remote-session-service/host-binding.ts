@@ -12,7 +12,10 @@
 import type { ModeDecl } from '../../../../../aikernel/agents/common.js';
 import type { ExecutionHost, ExecutionNodeSummary } from '../../../../../aikernel/security/harness.js';
 import { REASONING_EFFORT_VALUES, type ReasoningEffort } from '../../../../../aikernel/types/reasoning.js';
-import { resolveModelReasoningEfforts } from '../../../../../utils/model-context.js';
+import {
+    resolveGoogleOpenAIReasoningEfforts,
+    resolveModelReasoningEfforts
+} from '../../../../../utils/model-context.js';
 import type { RemoteTaskManagerSubscriber, RemoteTaskUpdateSubscriber } from './public-session-sync.js';
 import type { LoadedPublicSessionTask, RemoteSessionTaskEntry } from './session-projector.js';
 
@@ -40,6 +43,8 @@ export interface HostSessionConfigurableTask extends LoadedPublicSessionTask {
 export interface HostResolvedChatModel {
     alias: string;
     modelName: string;
+    baseUrl?: string;
+    providerType?: string;
 }
 
 export type HostEffectiveDefaultModel =
@@ -79,7 +84,11 @@ function buildHostSessionModelCatalog(source: HostSessionModelSource): readonly 
             if (model.alias !== alias || !model.modelName) return undefined;
             if (validAliases.has(alias)) return undefined;
 
-            const reasoningEfforts = resolveModelReasoningEfforts({ model_name: model.modelName });
+            const reasoningEfforts = resolveModelReasoningEfforts({
+                model_name: model.modelName,
+                base_url: model.baseUrl,
+                provider_type: model.providerType
+            });
             const seenEfforts = new Set<ReasoningEffort>();
             if (!reasoningEfforts.includes('')) return undefined;
             for (const effort of reasoningEfforts) {
@@ -113,8 +122,21 @@ function configurationFromCatalog(
             modelAlias = defaultModel.alias;
         }
         const candidate = candidates.find((value) => value.modelAlias === modelAlias);
-        const reasoningEffort = task.reasoningEffort ?? '';
-        if (!candidate || !candidate.reasoningEfforts.includes(reasoningEffort)) return undefined;
+        if (!candidate) return undefined;
+        let reasoningEffort = task.reasoningEffort ?? '';
+        if (!candidate.reasoningEfforts.includes(reasoningEffort)) {
+            const model = source.resolveChatModel(modelAlias);
+            if (
+                !model ||
+                resolveGoogleOpenAIReasoningEfforts({
+                    model_name: model.modelName,
+                    base_url: model.baseUrl,
+                    provider_type: model.providerType
+                }) === undefined
+            )
+                return undefined;
+            reasoningEffort = '';
+        }
         return {
             current: { modelAlias, reasoningEffort },
             candidates

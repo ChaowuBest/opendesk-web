@@ -303,6 +303,15 @@ export class ConfigForm implements Component {
         return result;
     }
 
+    setSelectOptions(key: string, options: string[]) {
+        const item = this.items.find((entry) => entry.key === key);
+        if (item?.type !== 'select') return;
+        item.options = options;
+        if (!options.includes(item.value)) {
+            item.value = options[0] ?? '';
+        }
+    }
+
     /** 设置单个字段的可见性 */
     setItemVisible(key: string, visible: boolean) {
         const item = this.items.find((i) => i.key === key);

@@ -1,7 +1,13 @@
 import { jest } from '@jest/globals';
 import { OpenAIAdapter } from '../../../main/aikernel/adapters/openai';
 import { buildRequestChatContext } from '../../../main/aikernel/adapters/context.js';
-import { AssistantMessage, ChatContext, UserMessage } from '../../../main/aikernel/messages.js';
+import {
+    AssistantMessage,
+    ChatContext,
+    ToolCall,
+    ToolCallMessagePart,
+    UserMessage
+} from '../../../main/aikernel/messages.js';
 import { ModelInstance } from '../../../main/utils/setting';
 import type { ReasoningEffort } from '../../../main/aikernel/types/reasoning.js';
 
@@ -40,6 +46,33 @@ const plainCompletionResponse = {
 };
 
 describe('OpenAIAdapter Gemini tool-call signatures', () => {
+    test('replays client-preloaded skills as context for Google and as tool results for a gateway', async () => {
+        const context = createChatContext();
+        const calls = new ToolCallMessagePart();
+        const skill = new ToolCall(0, 'preload_fixture', 'skill-manager-LoadSkill', '{"skillName":"fixture"}');
+        skill.status = 'success';
+        skill.result = 'Use the fixture instructions.';
+        calls.push(skill);
+        context.appendMessage(new AssistantMessage([calls]));
+
+        for (const [endpoint, isGoogle] of [
+            ['https://generativelanguage.googleapis.com/v1beta/openai/', true],
+            ['https://gateway.example/v1', false]
+        ] as const) {
+            const adapter = createAdapterWithModelInstance(
+                plainCompletionResponse,
+                new ModelInstance('gemini-3.6-flash', endpoint, 'test-key', true)
+            );
+            await adapter.complete(buildRequestChatContext(context), false);
+            const [request] = (adapter as any).client.chat.completions.create.mock.calls[0];
+            expect(request.messages.map((message: { role: string }) => message.role)).toEqual(
+                isGoogle ? ['user', 'assistant'] : ['user', 'assistant', 'tool']
+            );
+            expect(request.messages.at(-1).content).toContain(skill.result);
+        }
+        expect(calls.toolcalls[0]).toBe(skill);
+    });
+
     test('replays the original signature after merging stream fragments and restoring chat history', async () => {
         const model = new ModelInstance(
             'models/gemini-3.5-flash-lite',
@@ -122,6 +155,7 @@ describe('OpenAIAdapter Gemini tool-call signatures', () => {
 describe('OpenAIAdapter Google direct reasoning parameters', () => {
     test.each<{ model: string; effort: ReasoningEffort; expected?: string }>([
         { model: 'models/gemini-3.5-flash-lite', effort: 'low', expected: 'low' },
+        { model: 'models/gemini-flash-latest', effort: 'low', expected: 'low' },
         { model: 'gemini-3.5-flash-lite', effort: 'none' },
         { model: 'gemini-2.5-flash-lite', effort: 'none', expected: 'none' },
         { model: 'gemini-4-neon', effort: 'max', expected: 'xhigh' },

@@ -54,6 +54,8 @@ describe('model-context reasoning efforts', () => {
 
     test.each([
         ['models/gemini-3.5-flash-lite', ['', 'low', 'medium', 'high']],
+        ['models/gemini-flash-lite-latest', ['', 'low', 'medium', 'high']],
+        ['gemini-pro-latest', ['', 'low', 'high']],
         ['gemini-2.5-flash', ['', 'low', 'medium', 'high']],
         ['gemini-2.5-flash-lite', ['', 'none', 'low', 'medium', 'high']],
         ['gemini-4-hydrogen', ['', 'low', 'medium', 'high', 'max']],

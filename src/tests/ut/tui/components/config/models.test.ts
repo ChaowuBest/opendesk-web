@@ -62,6 +62,30 @@ describe('ModelConfigPage', () => {
         return page;
     }
 
+    test('refreshes reasoning efforts when the model provider changes', () => {
+        Setting.updateInstanceData({
+            providers: [
+                { name: 'provider-a' },
+                { name: 'google', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai/' }
+            ]
+        });
+        const page = openEditForm({
+            alias: 'gemini',
+            provider_name: 'provider-a',
+            model_name: 'gemini-3.6-flash',
+            reasoning_effort: 'max'
+        });
+        const fields = getFormItems(page);
+        const provider = fields.find((item) => item.key === 'provider_name')!;
+        const effort = fields.find((item) => item.key === 'reasoning_effort')!;
+        expect(effort.options).toContain('max');
+
+        provider.value = 'google';
+        page.render(100);
+        expect(effort.options).toEqual(['', 'low', 'medium', 'high']);
+        expect(effort.value).toBe('');
+    });
+
     test('renders the max output tokens field for chat models', () => {
         const page = openEditForm({ alias: '', provider_name: 'provider-a', model_name: '', model_type: 'chat' });
 

@@ -2284,7 +2284,7 @@ export class AssistantMessage implements BaseAssistantMessage {
         toolResultOverrides?: Map<string, string>,
         supportsVision: boolean = true,
         hydratedToolImages?: ReadonlyMap<string, ToolResultImage[]>,
-        includeGoogleThoughtSignatures = false
+        googleOpenAICompatibility = false
     ): object[] {
         const messages: object[] = [];
 
@@ -2320,6 +2320,17 @@ export class AssistantMessage implements BaseAssistantMessage {
                 case 'tool_call': {
                     const validToolcalls: ToolCall[] = [];
                     for (const tc of part.toolcalls) {
+                        // Slash-skill preload is local, so Gemini has no function call signature for it.
+                        if (
+                            googleOpenAICompatibility &&
+                            tc.tool_name === 'skill-manager-LoadSkill' &&
+                            typeof tc.id === 'string' &&
+                            tc.id.startsWith('preload_')
+                        ) {
+                            const skillContent = AssistantMessage.buildOpenAIToolResultContent(tc, toolResultOverrides);
+                            currentText += `${currentText ? '\n\n' : ''}Preloaded skill instructions:\n${skillContent}`;
+                            continue;
+                        }
                         const argsToCheck = tc.shouldUseLegacyCompressedArgsPlaceholder()
                             ? `{"compressed":"placeholder"}`
                             : tc.args_string || '';
@@ -2361,7 +2372,7 @@ export class AssistantMessage implements BaseAssistantMessage {
                                     ? tc.getLegacyCompressedArgsText()
                                     : tc.args_string || '{}'
                             },
-                            ...(includeGoogleThoughtSignatures && typeof signature === 'string' && signature.length > 0
+                            ...(googleOpenAICompatibility && typeof signature === 'string' && signature.length > 0
                                 ? { extra_content: { google: { thought_signature: signature } } }
                                 : {})
                         };
@@ -2420,14 +2431,14 @@ export class AssistantMessage implements BaseAssistantMessage {
         toolResultOverrides?: Map<string, string>,
         supportsVision: boolean = true,
         hydratedToolImages?: ReadonlyMap<string, ToolResultImage[]>,
-        includeGoogleThoughtSignatures = false
+        googleOpenAICompatibility = false
     ): object[] {
         return this.buildOpenAIMessagesFromParts(
             this.content,
             toolResultOverrides,
             supportsVision,
             hydratedToolImages,
-            includeGoogleThoughtSignatures
+            googleOpenAICompatibility
         );
     }
 
@@ -2436,7 +2447,7 @@ export class AssistantMessage implements BaseAssistantMessage {
         toolResultOverrides?: Map<string, string>,
         supportsVision: boolean = true,
         hydratedToolImages?: ReadonlyMap<string, ToolResultImage[]>,
-        includeGoogleThoughtSignatures = false
+        googleOpenAICompatibility = false
     ): object[] {
         if (!Number.isInteger(startPartIndex) || startPartIndex < 0) {
             throw new Error(`invalid assistant replay startPartIndex: ${startPartIndex}`);
@@ -2449,7 +2460,7 @@ export class AssistantMessage implements BaseAssistantMessage {
             toolResultOverrides,
             supportsVision,
             hydratedToolImages,
-            includeGoogleThoughtSignatures
+            googleOpenAICompatibility
         );
     }
 
@@ -2458,7 +2469,7 @@ export class AssistantMessage implements BaseAssistantMessage {
         toolResultOverrides?: Map<string, string>,
         supportsVision: boolean = true,
         hydratedToolImages?: ReadonlyMap<string, ToolResultImage[]>,
-        includeGoogleThoughtSignatures = false
+        googleOpenAICompatibility = false
     ): object[] {
         if (roundRef.assistantMessageId !== this.message_id) {
             throw new Error(
@@ -2470,7 +2481,7 @@ export class AssistantMessage implements BaseAssistantMessage {
             toolResultOverrides,
             supportsVision,
             hydratedToolImages,
-            includeGoogleThoughtSignatures
+            googleOpenAICompatibility
         );
     }
 

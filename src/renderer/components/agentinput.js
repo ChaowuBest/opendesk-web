@@ -426,6 +426,9 @@ class AgentInput extends HTMLElement {
             this.applySendShortcutSetting(newData);
             const newModels = mergeBuiltinModels(newData);
             this.availableModels = newModels;
+            this.googleOpenAIProviders = new Set(
+                (newData.providers || []).filter(isGoogleOpenAIEndpoint).map((provider) => provider.name)
+            );
             this.defaultModelAlias = newModels.some((m) => m.alias === newData.default_model)
                 ? newData.default_model
                 : '';

@@ -387,7 +387,7 @@ export class OpenAIAdapter {
         chatContext: ChatContext,
         supportsVision: boolean = true,
         options: AdapterMessageBuildOptions = {},
-        includeGoogleThoughtSignatures = false
+        googleOpenAICompatibility = false
     ): object[] {
         const projection = buildContextProjection(chatContext, options);
         const messages: object[] = [];
@@ -411,7 +411,7 @@ export class OpenAIAdapter {
                             projection.toolResultOverrides,
                             supportsVision,
                             projection.hydratedToolImages,
-                            includeGoogleThoughtSignatures
+                            googleOpenAICompatibility
                         )
                     );
                 } else if (typeof replayInstruction?.startPartIndex === 'number') {
@@ -421,7 +421,7 @@ export class OpenAIAdapter {
                             projection.toolResultOverrides,
                             supportsVision,
                             projection.hydratedToolImages,
-                            includeGoogleThoughtSignatures
+                            googleOpenAICompatibility
                         )
                     );
                 } else {
@@ -430,7 +430,7 @@ export class OpenAIAdapter {
                             projection.toolResultOverrides,
                             supportsVision,
                             projection.hydratedToolImages,
-                            includeGoogleThoughtSignatures
+                            googleOpenAICompatibility
                         )
                     );
                 }

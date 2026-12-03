@@ -23,7 +23,11 @@ import { InfoOverlay } from '../notice.js';
 import type { OpenDeskTUI } from '../../entry.js';
 import chalk from 'chalk';
 import { getReasoningEffortLabels } from '../../../../common/reasoning-effort.js';
-import { resolveModelReasoningEfforts } from '../../../utils/model-context.js';
+import {
+    resolveGoogleOpenAIReasoningEfforts,
+    resolveModelReasoningEfforts,
+    withReasoningModelProvider
+} from '../../../utils/model-context.js';
 import { t } from '../../../../locale/index.js';
 
 interface ModelData {
@@ -145,18 +149,18 @@ export class ModelConfigPage implements Component {
         this.headerForm = undefined;
         this.savedFormValues = undefined;
 
-        const data = Setting.getInstance().getData() as any;
-        const providerNames: string[] = (data.providers ?? []).map((p: any) => p.name);
+        const data = Setting.getInstance().getData();
+        const providerNames = (data.providers ?? []).map((provider) => provider.name);
         const isEmbedding = model.model_type === 'embedding';
 
         const fields: FieldDef[] = [
             { type: 'text', key: 'alias', label: t('config.model.field.alias'), value: model.alias }
         ];
 
+        const currentProvider = providerNames.includes(model.provider_name)
+            ? model.provider_name
+            : (providerNames[0] ?? model.provider_name);
         if (providerNames.length > 0) {
-            const currentProvider = providerNames.includes(model.provider_name)
-                ? model.provider_name
-                : providerNames[0];
             fields.push({
                 type: 'select',
                 key: 'provider_name',
@@ -192,13 +196,14 @@ export class ModelConfigPage implements Component {
             value: model.model_name
         });
 
+        const effortOptions = this.getEffortOptions({ ...model, provider_name: currentProvider });
+        const storedEffort = model.reasoning_effort || '';
         fields.push({
             type: 'select',
             key: 'reasoning_effort',
             label: t('config.model.field.reasoning_effort'),
-            value: model.reasoning_effort || '',
-            // 按 model-context 中该模型支持的档位过滤；未匹配时沿用系统全部档位
-            options: resolveModelReasoningEfforts({ model_name: model.model_name || '' }),
+            value: effortOptions.includes(storedEffort) ? storedEffort : '',
+            options: effortOptions,
             optionLabels: getReasoningEffortLabels(t)
         });
 
@@ -273,6 +278,20 @@ export class ModelConfigPage implements Component {
         );
         this.form.activate();
         this.tui.requestRender();
+    }
+
+    private getEffortOptions(model: Pick<ModelData, 'model_name' | 'provider_name' | 'reasoning_effort'>): string[] {
+        const requestModel = withReasoningModelProvider(model, Setting.getInstance().getData().providers);
+        const options: string[] = resolveModelReasoningEfforts(requestModel);
+        const storedEffort = model.reasoning_effort;
+        if (
+            resolveGoogleOpenAIReasoningEfforts(requestModel) === undefined &&
+            storedEffort &&
+            !options.includes(storedEffort)
+        ) {
+            options.push(storedEffort);
+        }
+        return options;
     }
 
     private handleAction(actionKey: string, values: Record<string, any>) {
@@ -492,12 +511,21 @@ export class ModelConfigPage implements Component {
             }
         }
 
+        const effort = values.reasoning_effort ?? '';
+        const requestModel = withReasoningModelProvider(
+            { model_name: values.model_name ?? '', provider_name: values.provider_name },
+            data.providers
+        );
+        const googleEfforts = resolveGoogleOpenAIReasoningEfforts(requestModel);
         const model: ModelData = {
             alias: values.alias ?? '',
             provider_name: values.provider_name ?? '',
             model_name: values.model_name ?? '',
             model_type: values.model_type === 'embedding' ? 'embedding' : 'chat',
-            reasoning_effort: values.model_type === 'embedding' ? '' : (values.reasoning_effort ?? ''),
+            reasoning_effort:
+                values.model_type === 'embedding' || (googleEfforts && effort && !googleEfforts.includes(effort))
+                    ? ''
+                    : effort,
             context_length:
                 values.model_type !== 'embedding' && parsedContextLength !== undefined && parsedContextLength > 0
                     ? parsedContextLength
@@ -555,7 +583,18 @@ export class ModelConfigPage implements Component {
                 break;
 
             case 'edit':
-                if (this.form) lines.push(...this.form.render(width));
+                if (this.form) {
+                    const values = this.form.getValues();
+                    this.form.setSelectOptions(
+                        'reasoning_effort',
+                        this.getEffortOptions({
+                            model_name: values.model_name,
+                            provider_name: values.provider_name,
+                            reasoning_effort: values.reasoning_effort
+                        })
+                    );
+                    lines.push(...this.form.render(width));
+                }
                 break;
 
             case 'headers':

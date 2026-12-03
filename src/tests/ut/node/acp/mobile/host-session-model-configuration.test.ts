@@ -60,6 +60,39 @@ test('reads an exact task override or configured host default without mutation',
     });
 });
 
+test('offers direct Google efforts and reads a stale override as default', () => {
+    const googleSource: HostSessionModelSource = {
+        ...source(),
+        resolveChatModel: (alias) => ({
+            alias,
+            modelName: 'gemini-3.6-flash',
+            baseUrl:
+                alias === 'alpha'
+                    ? 'https://generativelanguage.googleapis.com/v1beta/openai/'
+                    : 'https://gateway.example/v1'
+        })
+    };
+    const target = task({ model: 'alpha', reasoningEffort: 'max' });
+    const config = readHostSessionModelConfiguration(target.value, googleSource);
+    assert.deepEqual(config?.current, { modelAlias: 'alpha', reasoningEffort: '' });
+    assert.deepEqual(
+        config?.candidates.map((candidate) => candidate.reasoningEfforts),
+        [
+            ['', 'low', 'medium', 'high'],
+            ['', 'none', 'low', 'medium', 'high', 'max']
+        ]
+    );
+    assert.equal(target.persists(), 0);
+    assert.throws(
+        () =>
+            setHostSessionModelConfiguration(target.value, googleSource, {
+                modelAlias: 'alpha',
+                reasoningEffort: 'max'
+            }),
+        (error: unknown) => error instanceof HostSessionModelConfigurationError && error.code === 'invalid_selection'
+    );
+});
+
 test('sets both fields after validation and schedules persistence exactly once', () => {
     const target = task({ model: 'alpha', reasoningEffort: 'high' });
     const notifications: unknown[] = [];
