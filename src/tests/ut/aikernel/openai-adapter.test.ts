@@ -145,6 +145,46 @@ describe('OpenAIAdapter Gemini tool-call signatures', () => {
         expect(JSON.stringify(context)).toContain('session-signature');
     });
 
+    test('retains the signature of an accepted call when a task hook closes the stream', async () => {
+        const model = new ModelInstance(
+            'gemini-3-flash-preview',
+            'https://generativelanguage.googleapis.com/v1beta/openai/',
+            'test-key',
+            true
+        );
+        const signature = { google: { thought_signature: 'first-signature' } };
+        const stream = (async function* () {
+            yield {
+                choices: [
+                    {
+                        delta: {
+                            tool_calls: [
+                                {
+                                    index: 0,
+                                    id: 'call_1',
+                                    function: { name: 'lookup', arguments: '{}' },
+                                    extra_content: signature
+                                }
+                            ]
+                        }
+                    }
+                ]
+            };
+            yield { choices: [{ delta: {}, finish_reason: 'tool_calls' }] };
+        })();
+        const context = createChatContext();
+        const assistant = new AssistantMessage();
+        const adapter = createAdapterWithModelInstance(stream, model);
+        for await (const chunk of adapter.streamComplete(context, false, { responseMessage: assistant })) {
+            if (chunk.finish_reason) break;
+            assistant.mergeChunk(chunk.content);
+        }
+        context.appendMessage(assistant);
+        expect(OpenAIAdapter.buildMessages(context, false, {}, model)[1]).toMatchObject({
+            tool_calls: [{ id: 'call_1', extra_content: signature }]
+        });
+    });
+
     test('replays a streamed signature after restoring the task and renaming its provider', async () => {
         const model = new ModelInstance(
             'models/gemini-3.5-flash-lite',
@@ -248,28 +288,23 @@ describe('OpenAIAdapter Gemini tool-call signatures', () => {
 });
 
 describe('OpenAIAdapter Google direct reasoning parameters', () => {
-    test.each<{ model: string; effort: ReasoningEffort; expected?: string }>([
-        { model: 'models/gemini-3.5-flash-lite', effort: 'low', expected: 'low' },
-        { model: 'models/gemini-flash-latest', effort: 'low', expected: 'low' },
-        { model: 'gemini-3.5-flash-lite', effort: 'none' },
-        { model: 'gemini-2.5-flash-lite', effort: 'none', expected: 'none' },
-        { model: 'gemini-4-neon', effort: 'max', expected: 'xhigh' },
-        { model: 'gemini-3.8-flash-tts', effort: 'high' }
-    ])('sends supported effort for $model with $effort', async ({ model, effort, expected }) => {
-        const instance = new ModelInstance(
-            model,
-            'https://generativelanguage.googleapis.com/v1beta/openai/',
-            'test-key',
-            true
-        );
-        const stream = (async function* () {
-            yield { choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] };
-        })();
-        const adapter = createAdapterWithModelInstance(stream, instance);
+    const googleEndpoint = 'https://generativelanguage.googleapis.com/v1beta/openai/';
 
-        for await (const chunk of adapter.streamComplete(createChatContext(), false, {}, { reasoningEffort: effort })) {
-            expect(chunk.finish_reason).toBe('stop');
-        }
+    test.each<{ model: string; effort: ReasoningEffort; expected?: string }>([
+        { model: 'models/gemini-3.5-flash-lite', effort: 'none' },
+        { model: 'gemini-3.5-flash-lite', effort: 'low', expected: 'low' },
+        { model: 'models/gemini-flash-latest', effort: 'low', expected: 'low' },
+        { model: 'gemini-2.5-flash-lite', effort: 'none', expected: 'none' },
+        { model: 'gemini-2.5-flash', effort: 'none' },
+        { model: 'gemini-2.5-pro', effort: 'none' },
+        { model: 'gemini-4-neon', effort: 'max', expected: 'xhigh' },
+        { model: 'gemini-4-argon', effort: 'max' },
+        { model: 'gemini-3.8-flash-tts', effort: 'high' }
+    ])('serializes $model with $effort', async ({ model, effort, expected }) => {
+        const modelInstance = new ModelInstance(model, googleEndpoint, 'test-key', true, false, effort);
+        const adapter = createAdapterWithModelInstance(plainCompletionResponse, modelInstance);
+
+        await adapter.completeText(createChatContext(), false);
 
         const [request] = (adapter as any).client.chat.completions.create.mock.calls[0];
         expect(request).not.toHaveProperty('thinking');
@@ -280,14 +315,102 @@ describe('OpenAIAdapter Google direct reasoning parameters', () => {
         }
     });
 
-    test('preserves the reasoning fields for the same model on a third-party gateway', async () => {
+    test('uses the per-request override in the streaming path', async () => {
+        const model = new ModelInstance('gemini-3.5-flash-lite', googleEndpoint, 'test-key', true, false, 'none');
+        const stream = (async function* () {
+            yield {
+                choices: [{ delta: { content: '<thought>Checking', extra_content: { google: { thought: true } } } }]
+            };
+            yield { choices: [{ delta: { content: ' multiples', extra_content: { google: { thought: true } } } }] };
+            yield { choices: [{ delta: { content: '</thought>233' }, finish_reason: 'stop' }] };
+        })();
+        const adapter = createAdapterWithModelInstance(stream, model);
+        const parts = [];
+
+        for await (const chunk of adapter.streamComplete(createChatContext(), false, {}, { reasoningEffort: 'low' })) {
+            parts.push(...chunk.content.content);
+        }
+
+        const [request] = (adapter as any).client.chat.completions.create.mock.calls[0];
+        expect(request).toMatchObject({
+            stream: true,
+            extra_body: { google: { thinking_config: { thinking_level: 'low', include_thoughts: true } } }
+        });
+        expect(request).not.toHaveProperty('reasoning_effort');
+        expect(request).not.toHaveProperty('thinking');
+        expect(parts).toMatchObject([
+            { type: 'reasoning', content: 'Checking' },
+            { type: 'reasoning', content: ' multiples' },
+            { type: 'text', text: '233' }
+        ]);
+    });
+
+    test('splits a Google non-streaming summary from the answer', async () => {
+        const model = new ModelInstance('models/gemini-3.5-flash-lite', googleEndpoint, 'test-key', true);
+        const adapter = createAdapterWithModelInstance(
+            {
+                choices: [
+                    {
+                        message: {
+                            content: '<thought>Checking multiples</thought>233',
+                            extra_content: { google: { thought: true, thought_signature: 'opaque' } }
+                        },
+                        finish_reason: 'stop'
+                    }
+                ]
+            },
+            model
+        );
+
+        const response = await adapter.complete(createChatContext(), false);
+
+        const [request] = (adapter as any).client.chat.completions.create.mock.calls[0];
+        expect(request.extra_body).toEqual({ google: { thinking_config: { include_thoughts: true } } });
+        expect(request).not.toHaveProperty('reasoning_effort');
+        expect(response.content.content).toMatchObject([
+            { type: 'reasoning', content: 'Checking multiples' },
+            { type: 'text', text: '233' }
+        ]);
+    });
+
+    test.each<{
+        model: string;
+        effort: ReasoningEffort;
+        config?: { thinking_budget: number } | { thinking_level: string };
+        reasoningEffort?: ReasoningEffort;
+    }>([
+        { model: 'models/gemini-2.5-flash-lite', effort: 'medium', config: { thinking_budget: 8192 } },
+        { model: 'gemini-4-neon', effort: 'max', config: { thinking_level: 'xhigh' } },
+        { model: 'gemini-2.5-flash-lite', effort: 'none', reasoningEffort: 'none' },
+        { model: 'gemini-3.5-flash-lite', effort: 'none' },
+        { model: 'gemini-3.8-flash-tts', effort: 'high' }
+    ])(
+        'requests Google chat summaries for $model with $effort when supported',
+        async ({ model, effort, config, reasoningEffort }) => {
+            const modelInstance = new ModelInstance(model, googleEndpoint, 'test-key', true, false, effort);
+            const adapter = createAdapterWithModelInstance(plainCompletionResponse, modelInstance);
+
+            await adapter.complete(createChatContext(), false);
+
+            const [request] = (adapter as any).client.chat.completions.create.mock.calls[0];
+            expect(request.reasoning_effort).toBe(reasoningEffort);
+            expect(request.extra_body).toEqual(
+                config && {
+                    google: { thinking_config: { ...config, include_thoughts: true } }
+                }
+            );
+        }
+    );
+
+    test('preserves third-party request fields for the same model name', async () => {
         const model = new ModelInstance('gemini-3.5-flash-lite', 'https://gateway.example/v1', 'test-key', true);
         const adapter = createAdapterWithModelInstance(plainCompletionResponse, model);
 
-        await adapter.completeText(createChatContext(), false, {}, { reasoningEffort: 'low' });
+        await adapter.complete(createChatContext(), false, {}, { reasoningEffort: 'low' });
 
         const [request] = (adapter as any).client.chat.completions.create.mock.calls[0];
         expect(request).toMatchObject({ thinking: { type: 'enabled' }, reasoning_effort: 'low' });
+        expect(request).not.toHaveProperty('extra_body');
     });
 });
 

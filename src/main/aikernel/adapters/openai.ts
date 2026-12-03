@@ -25,11 +25,8 @@ import { ModelInstance, ReasoningEffort } from '../../utils/setting.js';
 import { logger } from '../../utils/logger.js';
 import { fetchModelUrl } from '../../utils/model-network.js';
 import { extractErrorMessage } from './http-error.js';
-import {
-    isGoogleOpenAIEndpoint,
-    lookupGoogleOpenAIReasoningEfforts,
-    lookupKnownMaxOutputTokens
-} from '../../utils/model-context.js';
+import { resolveGoogleOpenAIReasoningEfforts, lookupKnownMaxOutputTokens } from '../../utils/model-context.js';
+import { isGoogleOpenAIEndpoint } from '../../../common/reasoning-effort.js';
 import iconv from 'iconv-lite';
 import { RateLimitDetector, withRateLimitRetry } from '../../utils/rate-limit-retry.js';
 import { withHydratedToolImages } from '../task/image-externalization.js';
@@ -258,6 +255,36 @@ async function normalizeErrorResponse(response: Response): Promise<Response> {
     });
 }
 
+function separateGoogleThought(message: Record<string, unknown>, state: { open: boolean }): Record<string, unknown> {
+    const content = message.content;
+    if (typeof content !== 'string' || !content) {
+        return message;
+    }
+
+    const endTag = '</thought>';
+    const google = asRecord(asRecord(message.extra_content)?.google);
+    if (google?.thought !== true) {
+        // Google can put the closing tag at the start of the first unmarked answer delta.
+        if (state.open && content.startsWith(endTag)) {
+            state.open = false;
+            return { ...message, content: content.slice(endTag.length) };
+        }
+        return message;
+    }
+
+    const startTag = '<thought>';
+    const thought = content.startsWith(startTag) ? content.slice(startTag.length) : content;
+    const end = thought.indexOf(endTag);
+    state.open = end === -1;
+    return {
+        ...message,
+        reasoning_content: state.open ? thought : thought.slice(0, end),
+        content: state.open ? '' : thought.slice(end + endTag.length)
+    };
+}
+
+const GOOGLE_FLASH_LITE_THINKING_BUDGET = { low: 1024, medium: 8192, high: 24576 };
+
 function readGoogleToolSignature(toolCall: unknown): string | undefined {
     const extraContent = asRecord(asRecord(toolCall)?.extra_content);
     const signature = asRecord(extraContent?.google)?.thought_signature;
@@ -291,12 +318,15 @@ function googleSignatureKey(scope: string, id: string): string {
 }
 
 class GoogleToolCallSignatures {
+    private readonly thoughtState = { open: false };
     private readonly callsByIndex = new Map<number, { id?: string; signature?: string }>();
     private readonly signatures = new Map<string, string>();
 
     prepareMessage(message: unknown): unknown {
-        const payload = asRecord(message);
-        if (!Array.isArray(payload?.tool_calls)) return message;
+        const raw = asRecord(message);
+        if (!raw) return message;
+        const payload = separateGoogleThought(raw, this.thoughtState);
+        if (!Array.isArray(payload.tool_calls)) return payload;
 
         const toolCalls: object[] = [];
         for (const rawCall of payload.tool_calls) {
@@ -427,13 +457,35 @@ export class OpenAIAdapter {
         });
     }
 
-    private requestReasonOptions(requestOptions?: OpenAIAdapterRequestOptions): Record<string, unknown> {
+    private requestReasonOptions(
+        requestOptions?: OpenAIAdapterRequestOptions,
+        includeGoogleThoughts = false
+    ): Record<string, unknown> {
         const reasoningEffort = requestOptions?.reasoningEffort ?? this.modelInstance.reasoning_effort;
-        if (isGoogleOpenAIEndpoint(this.modelInstance)) {
-            const supported = lookupGoogleOpenAIReasoningEfforts(this.modelInstance.model_name);
-            return reasoningEffort && supported.includes(reasoningEffort)
-                ? { reasoning_effort: reasoningEffort === 'max' ? 'xhigh' : reasoningEffort }
-                : {};
+        const googleEfforts = resolveGoogleOpenAIReasoningEfforts(this.modelInstance);
+        if (googleEfforts !== undefined) {
+            const effort = reasoningEffort && googleEfforts.includes(reasoningEffort) ? reasoningEffort : undefined;
+            const level = effort === 'max' ? 'xhigh' : effort;
+            if (!includeGoogleThoughts || googleEfforts.length === 0 || reasoningEffort === 'none') {
+                return level ? { reasoning_effort: level } : {};
+            }
+
+            // Google rejects reasoning_effort alongside a custom thinking_config.
+            const thinkingConfig: { include_thoughts: boolean; thinking_level?: string; thinking_budget?: number } = {
+                include_thoughts: true
+            };
+            if (level && level !== 'none') {
+                const model = this.modelInstance.model_name
+                    .trim()
+                    .toLowerCase()
+                    .replace(/^models\//, '');
+                if (model === 'gemini-2.5-flash-lite' && level !== 'xhigh') {
+                    thinkingConfig.thinking_budget = GOOGLE_FLASH_LITE_THINKING_BUDGET[level];
+                } else {
+                    thinkingConfig.thinking_level = level;
+                }
+            }
+            return { extra_body: { google: { thinking_config: thinkingConfig } } };
         }
         const reasonOptions: Record<string, unknown> = {};
         if (reasoningEffort === 'none') {
@@ -806,7 +858,7 @@ export class OpenAIAdapter {
                         messages: messages as OpenAI.ChatCompletionMessageParam[],
                         max_completion_tokens: maxCompletionTokens,
                         ...toolOptions,
-                        ...this.requestReasonOptions(requestOptions)
+                        ...this.requestReasonOptions(requestOptions, true)
                     },
                     this.requestTransportOptions(requestOptions)
                 ),
@@ -866,23 +918,27 @@ export class OpenAIAdapter {
                             stream: true,
                             stream_options: { include_usage: true },
                             ...toolOptions,
-                            ...this.requestReasonOptions(requestOptions)
+                            ...this.requestReasonOptions(requestOptions, true)
                         },
                         this.requestTransportOptions(requestOptions)
                     ),
                 requestOptions
             );
 
-            for await (const chunk of withStreamIdleTimeout(stream, this.modelInstance.getTimeoutMs(), () =>
-                stream.controller?.abort()
-            )) {
-                const parsed = OpenAIAdapter.parseResponse(chunk, googleSignatures);
-                if (parsed.usage) {
-                    finalUsage = parsed.usage;
+            try {
+                for await (const chunk of withStreamIdleTimeout(stream, this.modelInstance.getTimeoutMs(), () =>
+                    stream.controller?.abort()
+                )) {
+                    const parsed = OpenAIAdapter.parseResponse(chunk, googleSignatures);
+                    if (parsed.usage) {
+                        finalUsage = parsed.usage;
+                    }
+                    yield parsed;
                 }
-                yield parsed;
+            } finally {
+                // Task hooks may close the iterator after retaining earlier tool calls.
+                googleSignatures?.save(options.responseMessage ?? chatContext, this.modelInstance);
             }
-            googleSignatures?.save(options.responseMessage ?? chatContext, this.modelInstance);
             await this.notifyUsage(requestOptions, finalUsage, 'streamComplete');
         } catch (err) {
             if (RateLimitDetector.isRateLimitError(err)) {

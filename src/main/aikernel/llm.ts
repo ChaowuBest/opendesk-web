@@ -204,7 +204,7 @@ class LLM {
     private static __resolveReasoningEffortBound(model: ModelParam, bound: 'min' | 'max'): ReasoningEffort {
         try {
             const modelInstance = LLM.__getModelInstance(model, 'chat');
-            const levels = resolveModelReasoningEfforts({ model_name: modelInstance.model_name }).filter(
+            const levels = resolveModelReasoningEfforts(modelInstance).filter(
                 (value): value is ReasoningEffort => value !== ''
             );
             if (bound === 'min') {

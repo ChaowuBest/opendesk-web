@@ -9,7 +9,10 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import { REASONING_EFFORT_UI_OPTIONS as REASONING_EFFORT_OPTIONS } from '../../common/reasoning-effort.ts';
+import {
+    REASONING_EFFORT_UI_OPTIONS as REASONING_EFFORT_OPTIONS,
+    isGoogleOpenAIEndpoint
+} from '../../common/reasoning-effort.ts';
 import { ENTER_KEY_ICON_SVG, SHIFT_KEY_ICON_SVG, CTRL_KEY_ICON_SVG } from '../../common/utils/keys.ts';
 import { showImageLightbox } from './imageLightbox.js';
 import { subscribePluginSlashCommands } from '../pluginCommandsSubscription.js';
@@ -246,6 +249,7 @@ class AgentInput extends HTMLElement {
         this.visionMap = {};
         /** @type {Record<string, string[]>} alias → 支持的推理档位（存储值列表，含 '' 默认项） */
         this.modelEffortsMap = {};
+        this.googleOpenAIProviders = new Set();
         this.selectedModel = '';
         this.selectedReasoningEffort = '';
         this._hasExplicitReasoningEffort = false;
@@ -458,6 +462,9 @@ class AgentInput extends HTMLElement {
             this._t = createRendererTranslator(settingObj);
             // 加载模型列表
             this.availableModels = mergeBuiltinModels(settingObj);
+            this.googleOpenAIProviders = new Set(
+                (settingObj.providers || []).filter(isGoogleOpenAIEndpoint).map((provider) => provider.name)
+            );
             this.defaultModelAlias = this.availableModels.some((m) => m.alias === settingObj.default_model)
                 ? settingObj.default_model
                 : '';
@@ -522,8 +529,20 @@ class AgentInput extends HTMLElement {
         if (Array.isArray(supported) && supported.length > 0) {
             return supported;
         }
-        // 回退：系统全部档位
-        return REASONING_EFFORT_OPTIONS.map((o) => o.value);
+        return this.googleOpenAIProviders.has(model.provider_name)
+            ? ['']
+            : REASONING_EFFORT_OPTIONS.map((o) => o.value);
+    }
+
+    getDisplayedReasoningEffort() {
+        const model = this.availableModels.find((item) => item.alias === this.selectedModel);
+        if (
+            this.googleOpenAIProviders.has(model?.provider_name) &&
+            !this.getSupportedEffortValues(this.selectedModel).includes(this.selectedReasoningEffort)
+        ) {
+            return '';
+        }
+        return this.selectedReasoningEffort;
     }
 
     async loadCtrlEnterSend() {
@@ -1726,9 +1745,8 @@ class AgentInput extends HTMLElement {
      */
     _renderModelButtonContent() {
         const hasVision = this.visionMap[this.selectedModel] === true;
-        const effortIcon = this.selectedReasoningEffort
-            ? `<span class="agent-effort-icon">${getEffortIconSVG(this.selectedReasoningEffort)}</span>`
-            : '';
+        const effort = this.getDisplayedReasoningEffort();
+        const effortIcon = effort ? `<span class="agent-effort-icon">${getEffortIconSVG(effort)}</span>` : '';
         return `${getModelIconTile(hasVision)}${effortIcon}<span>${escapeHtml(this.getModelButtonLabel())}</span>`;
     }
 
@@ -1802,24 +1820,25 @@ class AgentInput extends HTMLElement {
             mount: trigger.parentElement,
             trigger,
             effortMenuWidth: 200,
-            getModels: () =>
-                this.availableModels.map((model) => {
+            getModels: () => {
+                const current = this.getDisplayedReasoningEffort();
+                return this.availableModels.map((model) => {
                     const efforts = this.getSupportedEffortValues(model.alias);
-                    const current = this.selectedReasoningEffort;
                     return {
                         value: model.alias,
                         label: model.alias,
                         modelName: model.model_name,
                         providerName: model.provider_name,
                         vision: this.visionMap[model.alias] === true,
-                        // 已保存的档位即使不再受支持，也保留在当前模型的菜单里。
+                        // Google 直连的旧档位由 getDisplayedReasoningEffort 回退到默认；其他提供方保留已保存档位。
                         efforts: REASONING_EFFORT_OPTIONS.filter(
                             ({ value }) =>
                                 efforts.includes(value) || (model.alias === this.selectedModel && value === current)
                         ).map(({ value }) => value)
                     };
-                }),
-            getValue: () => ({ model: this.selectedModel, effort: this.selectedReasoningEffort }),
+                });
+            },
+            getValue: () => ({ model: this.selectedModel, effort: this.getDisplayedReasoningEffort() }),
             t: (key) => this.t(key),
             // 悬停已展开档位菜单：点模型名即选中该模型（默认档位），选具体档位走右侧箭头
             selectDefaultOnClick: true,
