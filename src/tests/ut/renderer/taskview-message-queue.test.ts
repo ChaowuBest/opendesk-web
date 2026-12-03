@@ -886,6 +886,52 @@ describe('task-view message queue', () => {
         document.removeEventListener('sidebar-collapse-request', onCollapseRequest);
     });
 
+    test.each([false, true])('fullscreen collapses navigation and restores its previous state (%s)', (wasCollapsed) => {
+        const taskView = document.createElement('task-view') as HTMLElement & {
+            task_id: string;
+            render: () => void;
+        };
+        taskView.task_id = 'task-fullscreen';
+        taskView.render();
+        const artifacts = taskView.querySelector('task-artifacts')!;
+        const splitter = document.createElement('splitter-widget');
+        document.body.append(splitter);
+        const collapseRequests: Array<{ collapsed: boolean; persist: boolean }> = [];
+        const onCollapseRequest = (event: Event) => {
+            const detail = (event as CustomEvent<{ collapsed: boolean; persist: boolean }>).detail;
+            collapseRequests.push(detail);
+            splitter.toggleAttribute('collapsed', detail.collapsed);
+        };
+        document.addEventListener('sidebar-collapse-request', onCollapseRequest);
+
+        try {
+            taskView.dispatchEvent(
+                new CustomEvent('workspace-focus-layout-change', { detail: { active: true, fullscreen: true } })
+            );
+            splitter.toggleAttribute('collapsed', wasCollapsed);
+            collapseRequests.length = 0;
+
+            artifacts.dispatchEvent(new CustomEvent('panel-fullscreen-change', { detail: true, bubbles: true }));
+
+            expect(splitter.hasAttribute('collapsed')).toBe(true);
+
+            artifacts.dispatchEvent(new CustomEvent('panel-fullscreen-change', { detail: false, bubbles: true }));
+
+            expect(splitter.hasAttribute('collapsed')).toBe(wasCollapsed);
+            expect(collapseRequests).toEqual(
+                wasCollapsed
+                    ? []
+                    : [
+                          { collapsed: true, persist: false },
+                          { collapsed: false, persist: false }
+                      ]
+            );
+        } finally {
+            document.removeEventListener('sidebar-collapse-request', onCollapseRequest);
+            splitter.remove();
+        }
+    });
+
     test('suspends preview layout without changing the selected tab when the right sidebar is collapsed', () => {
         const taskView = document.createElement('task-view') as HTMLElement & {
             task_id: string;

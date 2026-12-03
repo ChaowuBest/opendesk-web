@@ -134,6 +134,10 @@ describe('task artifacts first Browser Use after a manual preview', () => {
         const panel = artifacts.shadowRoot!.querySelector('.tab-content[data-tab="browser"]')!;
         panel.innerHTML = '<button data-panel-fullscreen-toggle><i class="fas fa-expand"></i></button>';
         const toggle = panel.querySelector('button')!;
+        const fullscreenChanges: boolean[] = [];
+        artifacts.addEventListener('panel-fullscreen-change', (event) => {
+            fullscreenChanges.push((event as CustomEvent<boolean>).detail);
+        });
 
         toggle.click();
 
@@ -151,6 +155,7 @@ describe('task artifacts first Browser Use after a manual preview', () => {
         artifacts.suspendPreviewLayout();
 
         expect(artifacts.hasAttribute('data-panel-fullscreen')).toBe(false);
+        expect(fullscreenChanges).toEqual([true, false, true, false]);
     });
 
     test.each(['workspace', 'collapsed'] as const)(

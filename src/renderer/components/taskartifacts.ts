@@ -26,7 +26,11 @@
 
 import { FileExplorer, getFileExplorerCSS, isHtmlFile } from './fileExplorer';
 import { WORKSPACE_FOCUS_LAYOUT_CHANGE_EVENT, type WorkspaceFocusLayoutState } from './workspaceFocusLayout.js';
-import { PANEL_FULLSCREEN_BUTTON, updatePanelFullscreenButton } from './panelFullscreen.js';
+import {
+    PANEL_FULLSCREEN_BUTTON,
+    PANEL_FULLSCREEN_CHANGE_EVENT,
+    updatePanelFullscreenButton
+} from './panelFullscreen.js';
 import { EmbeddedBrowser, type BrowserRestoreState } from '../browser';
 import { syncShadowHostTheme } from '../theme/theme-shadow-overrides';
 import { createRendererTranslator } from '../locale';
@@ -1024,6 +1028,9 @@ class TaskArtifacts extends HTMLElement {
     private _setPanelFullscreen(fullscreen: boolean): void {
         this.toggleAttribute('data-panel-fullscreen', fullscreen);
         this._updatePanelFullscreenButtons();
+        this.dispatchEvent(
+            new CustomEvent<boolean>(PANEL_FULLSCREEN_CHANGE_EVENT, { detail: fullscreen, bubbles: true })
+        );
     }
 
     private _updatePanelFullscreenButtons(): void {

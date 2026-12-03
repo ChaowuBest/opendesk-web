@@ -117,6 +117,7 @@ import {
     WORKSPACE_FOCUS_LAYOUT_CHANGE_EVENT,
     WorkspaceFocusLayoutController
 } from './workspaceFocusLayout.js';
+import { PANEL_FULLSCREEN_CHANGE_EVENT } from './panelFullscreen.js';
 import { listenForAgentInputRequests } from '../input/agentInputRequest.js';
 import { isSidebarCollapsed } from '../sidebarLayout.js';
 import {
@@ -418,6 +419,9 @@ class TaskView extends HTMLElement {
             onTransitionEnd: () => this._releaseLayoutFrozenForSidebarTransition()
         });
         this.addEventListener(WORKSPACE_FOCUS_LAYOUT_CHANGE_EVENT, this._workspaceFocusLayout.handleChange);
+        this.addEventListener(PANEL_FULLSCREEN_CHANGE_EVENT, (event) => {
+            this._workspaceFocusLayout.setPanelFullscreen(event.detail);
+        });
 
         this.task_id = null;
         this._goalController = new GoalController(this, { getTranslator: () => taskViewT });
@@ -8239,6 +8243,7 @@ class TaskView extends HTMLElement {
         this._stopRunningStatusTimeTicker();
         this._reasoningStatusStartByMessage?.clear();
         this._goalController.disconnect();
+        this._getRightSidebarEl()?.exitPanelFullscreen?.();
         this._workspaceFocusLayout.dispose();
         this._cancelBrowserIdleTimer();
         this._cancelBrowserPipShowTimer();

@@ -12,6 +12,7 @@
 import { escapeHtml } from '../../common/utils/escape.js';
 
 export const PANEL_FULLSCREEN_BUTTON = '[data-panel-fullscreen-toggle]';
+export const PANEL_FULLSCREEN_CHANGE_EVENT = 'panel-fullscreen-change';
 
 function fullscreenLabel(fullscreen: boolean, translate: (key: string) => string): string {
     return translate(fullscreen ? 'renderer.panelFullscreen.exit' : 'renderer.panelFullscreen.enter');
