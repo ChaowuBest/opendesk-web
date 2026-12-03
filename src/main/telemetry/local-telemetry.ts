@@ -138,7 +138,7 @@ export interface UsageDashboardSummary {
     updated_at?: string;
 }
 
-export type RankPeriod = 'today' | 'week' | 'month';
+export type RankPeriod = 'today' | 'week' | 'month' | 'last7Days' | 'last30Days';
 
 interface SummarizeOptions {
     now?: Date;
@@ -567,6 +567,8 @@ export function summarizeUsageEvents(
     const now = options.now ?? new Date();
     const todayStart = startOfLocalDay(now);
     const tomorrowStart = addDays(todayStart, 1);
+    const last7DaysStart = addDays(todayStart, -6);
+    const last30DaysStart = addDays(todayStart, -29);
     const weekStart = startOfWeek(now);
     const currentMonth = formatLocalMonth(now);
     const trendDays = Math.max(1, Math.floor(options.trendDays ?? DEFAULT_TREND_DAYS));
@@ -577,6 +579,10 @@ export function summarizeUsageEvents(
         switch (rankPeriod) {
             case 'today':
                 return eventDate >= todayStart && eventDate < tomorrowStart;
+            case 'last7Days':
+                return eventDate >= last7DaysStart && eventDate < tomorrowStart;
+            case 'last30Days':
+                return eventDate >= last30DaysStart && eventDate < tomorrowStart;
             case 'week':
                 return eventDate >= weekStart && eventDate < tomorrowStart;
             case 'month':

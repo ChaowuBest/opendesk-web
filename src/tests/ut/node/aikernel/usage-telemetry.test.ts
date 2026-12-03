@@ -53,6 +53,7 @@ test('recordTaskUsage appends normalized events under telemetry directory', asyn
     const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'opendesk-usage-telemetry-'));
     setCustomOpendeskDirectory(tempRoot);
     try {
+        const timestamp = new Date();
         const recorded = await recordTaskUsage({
             taskId: 'task-alpha',
             taskName: 'alpha',
@@ -62,7 +63,7 @@ test('recordTaskUsage appends normalized events under telemetry directory', asyn
             requestType: 'complete',
             usage: new Usage(12, 5, 17),
             taskCreatedAt: new Date('2026-07-09T11:30:00.000Z'),
-            timestamp: new Date('2026-07-09T12:00:00.000Z')
+            timestamp
         });
 
         assert.equal(recorded?.usage.input_tokens, 12);
@@ -154,6 +155,27 @@ test('summarizeUsageEvents builds period totals, daily trend, and monthly task r
     assert.equal(summary.hourly_trend[23].hour, '23:00');
     const hourlyTotal = summary.hourly_trend.reduce((sum, p) => sum + p.total_tokens, 0);
     assert.equal(hourlyTotal, 210);
+});
+
+test('summarizeUsageEvents ranks tasks and models over rolling local calendar days', () => {
+    const now = new Date('2026-12-03T12:00:00');
+    const events = [
+        event('task', '2026-11-03T23:59:59.999', 1000, 0, undefined, undefined, 'demo'),
+        event('task', '2026-11-04T00:00:00', 100, 0, undefined, undefined, 'demo'),
+        event('task', '2026-11-26T23:59:59.999', 10, 0, undefined, undefined, 'demo'),
+        event('task', '2026-11-27T00:00:00', 2, 0, undefined, undefined, 'demo'),
+        event('task', '2026-12-03T11:00:00', 1, 0, undefined, undefined, 'demo'),
+        event('task', '2026-12-04T00:00:00', 1000, 0, undefined, undefined, 'demo')
+    ];
+
+    const last7Days = summarizeUsageEvents(events, { now, rankPeriod: 'last7Days' });
+    assert.equal(last7Days.month_top_tasks[0].total_tokens, 3);
+    assert.equal(last7Days.month_top_models[0].total_tokens, 3);
+    assert.equal(last7Days.week.total_tokens, 1);
+
+    const last30Days = summarizeUsageEvents(events, { now, rankPeriod: 'last30Days' });
+    assert.equal(last30Days.month_top_tasks[0].total_tokens, 113);
+    assert.equal(last30Days.month_top_models[0].total_tokens, 113);
 });
 
 test('summarizeUsageEvents aggregates cache hit/miss tokens inside input usage', () => {
