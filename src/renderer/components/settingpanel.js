@@ -5038,12 +5038,6 @@ class SettingPanel extends HTMLElement {
         const nameInput = this.querySelector('#model-name-input');
         const providerSelect = this.querySelector('#model-provider-input');
         const modelTypeSelect = this.querySelector('#model-type-input');
-        const refreshModelEffort = () =>
-            this.refreshEffortOptions(
-                nameInput?.value,
-                providerSelect.getAttribute('value'),
-                this.querySelector('#model-effort-input')
-            );
 
         // 模型名变化时，实时估算上下文大小并更新 placeholder
         const contextLengthInput = this.querySelector('#model-context-length-input');
@@ -5091,7 +5085,7 @@ class SettingPanel extends HTMLElement {
         nameInput?.addEventListener('change', () => {
             updateContextPlaceholder(nameInput.value);
             updateMaxOutputTokensPlaceholder(nameInput.value);
-            refreshModelEffort();
+            this.refreshEffortOptions(nameInput.value, this.querySelector('#model-effort-input'));
         });
         const syncModelTypeFields = () => {
             const isEmbedding = modelTypeSelect?.getAttribute('value') === 'embedding';
@@ -5137,7 +5131,7 @@ class SettingPanel extends HTMLElement {
             fetchModelsForProvider(providerSelect.getAttribute('value'));
             updateContextPlaceholder('');
             updateMaxOutputTokensPlaceholder('');
-            refreshModelEffort();
+            this.refreshEffortOptions('', this.querySelector('#model-effort-input'));
         });
 
         // 初始加载时立即估算，保留已保存的模型名称；切换提供方时不能沿用旧提供方的名称。
@@ -5145,7 +5139,7 @@ class SettingPanel extends HTMLElement {
             fetchModelsForProvider(providerSelect.getAttribute('value'), model.model_name);
             updateContextPlaceholder(model.model_name);
             updateMaxOutputTokensPlaceholder(model.model_name);
-            refreshModelEffort();
+            this.refreshEffortOptions(model.model_name, this.querySelector('#model-effort-input'));
         }
     }
 
@@ -5985,17 +5979,16 @@ class SettingPanel extends HTMLElement {
      * 查询指定模型名支持的推理档位值（含 '' 默认项）。
      * model-context 未匹配时回退到系统全部档位。
      */
-    async fetchModelEffortValues(modelName, providerName) {
+    async fetchModelEffortValues(modelName) {
         const trimmed = (modelName || '').trim();
         if (!trimmed || !window.settingAPI?.checkReasoningEfforts) {
             return this.getAllEffortValues();
         }
         try {
-            const map = await window.settingAPI.checkReasoningEfforts([
-                { alias: '__edit__', model_name: trimmed, provider_name: providerName }
-            ]);
-            const values = map.__edit__?.supportedEfforts;
-            if (Array.isArray(values) && values.length > 0) return values;
+            const map = await window.settingAPI.checkReasoningEfforts([{ alias: '__edit__', model_name: trimmed }]);
+            if (Array.isArray(map.__edit__) && map.__edit__.length > 0) {
+                return map.__edit__;
+            }
         } catch {
             /* 忽略查询失败，回退到系统全部档位 */
         }
@@ -6003,11 +5996,11 @@ class SettingPanel extends HTMLElement {
     }
 
     /** 按模型名刷新推理档位下拉框选项（保留当前选中值） */
-    async refreshEffortOptions(modelName, providerName, selectEl) {
+    async refreshEffortOptions(modelName, selectEl) {
         if (!selectEl) return;
         const request = (this._effortRequest || 0) + 1;
         this._effortRequest = request;
-        const values = await this.fetchModelEffortValues(modelName, providerName);
+        const values = await this.fetchModelEffortValues(modelName);
         if (!selectEl.isConnected || this._effortRequest !== request) return;
         const currentValue = selectEl.getAttribute('value') || '';
         const stillCurrent = values.includes(currentValue) ? currentValue : '';

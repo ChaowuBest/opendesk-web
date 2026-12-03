@@ -79,33 +79,6 @@ describe('/reason display compatibility command', () => {
         ]);
     });
 
-    test('filters and rejects unsupported effort for the default Google direct model', async () => {
-        Setting.updateInstanceData({
-            default_model: 'gemini',
-            providers: [{ name: 'google', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai/' }],
-            models: [
-                {
-                    alias: 'gemini',
-                    provider_name: 'google',
-                    model_name: 'gemini-3.5-flash-lite',
-                    reasoning_effort: 'low'
-                }
-            ]
-        });
-        const { command } = createCommand();
-
-        expect(command.getArgumentCompletions?.('effort ')?.map((item) => item.value)).toEqual([
-            'effort default',
-            'effort low',
-            'effort medium',
-            'effort high'
-        ]);
-
-        await command.execute('effort max');
-        expect(Setting.getInstance().getModelInstance('gemini', 'chat')?.reasoning_effort).toBe('low');
-        expect(overlayShows.at(-1)?.message).toContain('Available values: default, low, medium, high');
-    });
-
     test('persists display mode and refreshes the current task', async () => {
         const { command, tui } = createCommand();
 

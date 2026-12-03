@@ -161,6 +161,15 @@ function hasGeminiDailyQuotaViolation(details: unknown): boolean {
     });
 }
 
+function isGeminiMonthlyBillingSpendCap(errorBody: Record<string, unknown> | undefined): boolean {
+    return (
+        errorBody?.status === 'RESOURCE_EXHAUSTED' &&
+        /^your billing account has exceeded its monthly spending cap\b/i.test(
+            nonEmptyString(errorBody.message)?.trimStart() ?? ''
+        )
+    );
+}
+
 function parseShouldRetry(
     status: number | undefined,
     headers: Headers | undefined,
@@ -168,7 +177,12 @@ function parseShouldRetry(
 ): boolean | undefined {
     const limitSource = nonEmptyString(asRecord(errorBody?.metadata)?.limit_source);
     if (normalizeIdentifier(limitSource) === 'openrouter_free_tier_daily') return false;
-    if (status === 429 && hasGeminiDailyQuotaViolation(errorBody?.details)) return false;
+    if (
+        status === 429 &&
+        (hasGeminiDailyQuotaViolation(errorBody?.details) || isGeminiMonthlyBillingSpendCap(errorBody))
+    ) {
+        return false;
+    }
 
     const value = headerValue(headers, 'x-should-retry')?.trim().toLowerCase();
     if (value === 'true') return true;

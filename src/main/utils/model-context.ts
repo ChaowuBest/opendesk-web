@@ -13,7 +13,6 @@ import { fetchModelUrl, type ModelNetworkConfig } from './model-network.js';
 import { TelemetryOperation, TelemetryOperationRegistry } from '../telemetry/operation.js';
 import {
     REASONING_EFFORT_LEVELS,
-    type ModelReasoningEffortPolicy,
     type ReasoningEffort,
     type ReasoningEffortLevel
 } from '../../common/reasoning-effort.js';
@@ -1292,10 +1291,8 @@ export function lookupKnownReasoningEfforts(rawModelName: string): ReasoningEffo
     return lookupModelInfo(rawModelName)?.reasoningEfforts;
 }
 
-type ReasoningModel = { model_name: string; base_url?: string; provider_type?: string };
-
-export function isGoogleOpenAIEndpoint(provider?: { base_url?: string; provider_type?: string }): boolean {
-    if (!provider?.base_url || provider.provider_type === 'anthropic') {
+export function isGoogleOpenAIEndpoint(provider: { base_url: string; provider_type?: string }): boolean {
+    if (!provider.base_url || provider.provider_type === 'anthropic') {
         return false;
     }
     try {
@@ -1334,49 +1331,30 @@ const GOOGLE_OPENAI_REASONING_EFFORTS = new Map<string, readonly ReasoningEffort
     ['gemini-pro-latest', ['low', 'high']]
 ]);
 
-export function withReasoningModelProvider(
-    model: { model_name: string; provider_name?: string },
-    providers: readonly (Pick<ReasoningModel, 'base_url' | 'provider_type'> & { name: string })[] = []
-): ReasoningModel {
-    const provider = providers.find((item) => item.name === model.provider_name);
-    return { model_name: model.model_name, base_url: provider?.base_url, provider_type: provider?.provider_type };
-}
-
-/** undefined 表示此接口不适用，空数组表示直连 Google 且只使用模型默认档位。 */
-function resolveGoogleOpenAIReasoningEfforts(model: ReasoningModel): readonly ReasoningEffortLevel[] | undefined {
-    if (!isGoogleOpenAIEndpoint(model)) {
-        return undefined;
-    }
-    const modelName = model.model_name
+/** Unknown Google OpenAI-compatible models use their server-side default. */
+export function lookupGoogleOpenAIReasoningEfforts(rawModelName: string): readonly ReasoningEffortLevel[] {
+    const modelName = rawModelName
         .trim()
         .toLowerCase()
         .replace(/^models\//, '');
     return GOOGLE_OPENAI_REASONING_EFFORTS.get(modelName) ?? [];
 }
 
-type ResolvedReasoningEffortPolicy = ModelReasoningEffortPolicy & { supportedEfforts: ReasoningEffort[] };
-
 /**
  * 解析模型支持的推理档位值列表（始终以 '' 默认项开头）。
  *
  * 匹配顺序：
- *   1. Google 官方 OpenAI 兼容接口的模型档位；
- *   2. model-context 内置表中该模型配置的 reasoningEfforts（系统档位的子集）；
- *   3. 未匹配到时沿用系统全部档位。
+ *   1. model-context 内置表中该模型配置的 reasoningEfforts（系统档位的子集）；
+ *   2. 未匹配到时沿用系统全部档位。
  * 返回的列表可直接用于 TUI/GUI 的推理档位选择器。
  */
-export function resolveModelReasoningEffortPolicy(model: ReasoningModel): ResolvedReasoningEffortPolicy {
-    const googleEfforts = resolveGoogleOpenAIReasoningEfforts(model);
-    const levels = googleEfforts ?? lookupKnownReasoningEfforts(model.model_name);
+export function resolveModelReasoningEfforts(model: { model_name: string }): ReasoningEffort[] {
+    const levels = lookupKnownReasoningEfforts(model.model_name);
     const result: ReasoningEffort[] = [''];
     for (const level of REASONING_EFFORT_LEVELS) {
         if (!levels || levels.includes(level)) {
             result.push(level);
         }
     }
-    return { supportedEfforts: result, restrictUnsupportedEfforts: googleEfforts !== undefined };
-}
-
-export function resolveModelReasoningEfforts(model: ReasoningModel): ReasoningEffort[] {
-    return resolveModelReasoningEffortPolicy(model).supportedEfforts;
+    return result;
 }

@@ -361,9 +361,6 @@ export class ToolCall implements BaseChatToolCall {
     id: string;
     tool_name: string;
     args_string: string;
-    /** Gemini's opaque signature for replaying this specific function call. */
-    google_thought_signature?: string;
-    origin?: 'skill_preload';
     args_object: any = {};
     status: 'pending' | 'running' | 'success' | 'error' = 'pending';
     result?: string;
@@ -399,16 +396,6 @@ export class ToolCall implements BaseChatToolCall {
             enumerable: false,
             configurable: true
         });
-    }
-
-    isSkillPreload(): boolean {
-        // Older task snapshots identified locally preloaded skills by tool name and id.
-        return (
-            this.origin === 'skill_preload' ||
-            (this.tool_name === 'skill-manager-LoadSkill' &&
-                typeof this.id === 'string' &&
-                this.id.startsWith('preload_'))
-        );
     }
 
     getResultImages(): Array<{ image_url: string; media_type?: string; source?: string }> {
@@ -891,7 +878,6 @@ export class ToolCallMessagePart implements BaseToolCallMessagePart {
             // Handle the case where args_string might be the string "null" instead of proper JSON.
             const args_to_append = toolcall.args_string === 'null' ? '' : (toolcall.args_string ?? '');
             target.args_string = (target.args_string ?? '') + args_to_append;
-            target.google_thought_signature ??= toolcall.google_thought_signature;
             // Fill an id that was missing from an earlier chunk. Different valid ids always
             // represent different calls, even when a provider reuses the same index.
             if (hasValidId) {
@@ -1672,11 +1658,6 @@ export class UserMessage implements BaseUserMessage {
     }
 }
 
-export interface OpenAIToolReplay {
-    serializeCallMetadata(call: ToolCall): object | undefined;
-    renderLocalResult(call: ToolCall, result: () => string): string | undefined;
-}
-
 export type AssistantMessagePart = TextMessagePart | ReasoningMessagePart | ToolCallMessagePart | ErrorMessagePart;
 
 export interface CompletionUsageCheckpoint {
@@ -2299,8 +2280,7 @@ export class AssistantMessage implements BaseAssistantMessage {
         parts: ReadonlyArray<AssistantMessagePart>,
         toolResultOverrides?: Map<string, string>,
         supportsVision: boolean = true,
-        hydratedToolImages?: ReadonlyMap<string, ToolResultImage[]>,
-        toolReplay?: OpenAIToolReplay
+        hydratedToolImages?: ReadonlyMap<string, ToolResultImage[]>
     ): object[] {
         const messages: object[] = [];
 
@@ -2336,13 +2316,6 @@ export class AssistantMessage implements BaseAssistantMessage {
                 case 'tool_call': {
                     const validToolcalls: ToolCall[] = [];
                     for (const tc of part.toolcalls) {
-                        const localResult = toolReplay?.renderLocalResult(tc, () =>
-                            AssistantMessage.buildOpenAIToolResultContent(tc, toolResultOverrides)
-                        );
-                        if (localResult !== undefined) {
-                            currentText += currentText ? '\n\n' + localResult : localResult;
-                            continue;
-                        }
                         const argsToCheck = tc.shouldUseLegacyCompressedArgsPlaceholder()
                             ? `{"compressed":"placeholder"}`
                             : tc.args_string || '';
@@ -2382,8 +2355,7 @@ export class AssistantMessage implements BaseAssistantMessage {
                                 arguments: shouldCompressArgs
                                     ? tc.getLegacyCompressedArgsText()
                                     : tc.args_string || '{}'
-                            },
-                            ...toolReplay?.serializeCallMetadata(tc)
+                            }
                         };
                     });
 
@@ -2439,24 +2411,16 @@ export class AssistantMessage implements BaseAssistantMessage {
     toOpenAIMessages(
         toolResultOverrides?: Map<string, string>,
         supportsVision: boolean = true,
-        hydratedToolImages?: ReadonlyMap<string, ToolResultImage[]>,
-        toolReplay?: OpenAIToolReplay
+        hydratedToolImages?: ReadonlyMap<string, ToolResultImage[]>
     ): object[] {
-        return this.buildOpenAIMessagesFromParts(
-            this.content,
-            toolResultOverrides,
-            supportsVision,
-            hydratedToolImages,
-            toolReplay
-        );
+        return this.buildOpenAIMessagesFromParts(this.content, toolResultOverrides, supportsVision, hydratedToolImages);
     }
 
     toOpenAIMessagesFromPartIndex(
         startPartIndex: number,
         toolResultOverrides?: Map<string, string>,
         supportsVision: boolean = true,
-        hydratedToolImages?: ReadonlyMap<string, ToolResultImage[]>,
-        toolReplay?: OpenAIToolReplay
+        hydratedToolImages?: ReadonlyMap<string, ToolResultImage[]>
     ): object[] {
         if (!Number.isInteger(startPartIndex) || startPartIndex < 0) {
             throw new Error(`invalid assistant replay startPartIndex: ${startPartIndex}`);
@@ -2468,8 +2432,7 @@ export class AssistantMessage implements BaseAssistantMessage {
             this.content.slice(startPartIndex),
             toolResultOverrides,
             supportsVision,
-            hydratedToolImages,
-            toolReplay
+            hydratedToolImages
         );
     }
 
@@ -2477,8 +2440,7 @@ export class AssistantMessage implements BaseAssistantMessage {
         roundRef: { assistantMessageId: string; startPartIndex: number },
         toolResultOverrides?: Map<string, string>,
         supportsVision: boolean = true,
-        hydratedToolImages?: ReadonlyMap<string, ToolResultImage[]>,
-        toolReplay?: OpenAIToolReplay
+        hydratedToolImages?: ReadonlyMap<string, ToolResultImage[]>
     ): object[] {
         if (roundRef.assistantMessageId !== this.message_id) {
             throw new Error(
@@ -2489,8 +2451,7 @@ export class AssistantMessage implements BaseAssistantMessage {
             roundRef.startPartIndex,
             toolResultOverrides,
             supportsVision,
-            hydratedToolImages,
-            toolReplay
+            hydratedToolImages
         );
     }
 
@@ -2530,10 +2491,7 @@ export class AssistantMessage implements BaseAssistantMessage {
         return messages;
     }
 
-    static parseOpenAIMessage(
-        openai_message: any,
-        readToolSignature?: (toolCall: unknown) => string | undefined
-    ): AssistantMessage {
+    static parseOpenAIMessage(openai_message: any): AssistantMessage {
         const message = new AssistantMessage();
 
         // 兼容不同 API 提供商的思考内容字段：优先 reasoning_content，其次 reasoning
@@ -2554,11 +2512,15 @@ export class AssistantMessage implements BaseAssistantMessage {
         if (tool_calls) {
             const part = new ToolCallMessagePart();
             for (const tool_call of tool_calls) {
-                const args = tool_call.function?.arguments;
+                const args = tool_call['function']['arguments'];
                 // Some providers return the literal string "null" instead of JSON null
                 const args_string = args === 'null' ? '' : (args ?? '');
-                const tc = new ToolCall(tool_call.index, tool_call.id, tool_call.function?.name, args_string);
-                tc.google_thought_signature = readToolSignature?.(tool_call);
+                const tc = new ToolCall(
+                    tool_call['index'],
+                    tool_call['id'],
+                    tool_call['function']['name'],
+                    args_string
+                );
                 part.push(tc);
             }
             message.content.push(part);

@@ -9,8 +9,6 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import { normalizeModelReasoningEffort, type ModelReasoningEffortPolicy } from '../../../common/reasoning-effort.js';
-import { resolveModelReasoningEffortPolicy } from '../../utils/model-context.js';
 import { OpenAIAdapter } from '../adapters/openai.js';
 import { ContextPreparationBlockedError, isContextLimitError } from '../compaction/compact-error.js';
 import { resolveContextWindow, estimateAutoCompactContextTokens } from '../compaction/auto-compact.js';
@@ -603,8 +601,7 @@ export async function processTaskCompletion(
         reasoningEffort: resolveTurnReasoningEffort(
             modelRequestOptions?.reasoningEffort,
             task.reasoningEffort,
-            turnModelInstance?.reasoning_effort,
-            turnModelInstance ? resolveModelReasoningEffortPolicy(turnModelInstance) : undefined
+            turnModelInstance?.reasoning_effort
         ),
         onRetry: (_attempt: number, _delayMs: number, err: unknown) => {
             task.ensureBenchmarkUsageLedger().recordRetry(benchmarkRequest, err);
@@ -672,6 +669,7 @@ export async function processTaskCompletion(
                     },
                     // 外置图片回灌按当前任务的 images 目录做严格校验（防穿越读取）
                     taskId: task.task_id,
+                    responseMessage: assistant_message,
                     // Tail 只在适配器投影（buildContextProjection）里注入一次：
                     // 这里再拼进 requestChatContext 会让请求体出现两份 Tail。
                     ...(requestTailText ? { requestTailText } : {})
@@ -901,9 +899,10 @@ export async function processTaskCompletion(
                         if (!isCurrentTurn()) return false;
                         requestActiveContext = buildActiveContextView(task.chat_context);
                         streamOptions = { ...streamOptions, activeContext: requestActiveContext };
-                        preparedContextTokens = estimateRequestPayloadTokens(
-                            OpenAIAdapter.buildBudgetPayload(task.chat_context, requestModel, streamOptions)
-                        );
+                        preparedContextTokens = estimateRequestPayloadTokens({
+                            messages: OpenAIAdapter.buildMessages(task.chat_context, true, streamOptions),
+                            ...OpenAIAdapter.buildToolOptions(task.chat_context)
+                        });
                         requestTailText = await task.hooks.buildTailcards({
                             task,
                             activeContext: requestActiveContext,
@@ -1102,7 +1101,7 @@ export async function processTaskCompletion(
  *
  * 优先级：
  * 1. 调用方（modelRequestOptions）显式指定的档位 → 最高；
- * 2. 任务级覆盖值 taskReasoningEffort（空值和已失效的覆盖继承模型配置）；
+ * 2. 任务级覆盖值 taskReasoningEffort（''/undefined 均视为「使用模型默认档位」）；
  * 3. 兜底模型配置的默认档位 modelDefaultEffort（应为实时读取的最新值）。
  *
  * @param explicitEffort 调用方显式指定（modelRequestOptions.reasoningEffort）
@@ -1112,11 +1111,13 @@ export async function processTaskCompletion(
 export function resolveTurnReasoningEffort(
     explicitEffort: ReasoningEffort | undefined,
     taskReasoningEffort: ReasoningEffort | undefined,
-    modelDefaultEffort: ReasoningEffort | undefined,
-    policy?: ModelReasoningEffortPolicy
+    modelDefaultEffort: ReasoningEffort | undefined
 ): ReasoningEffort | undefined {
     if (explicitEffort !== undefined) {
         return explicitEffort;
     }
-    return normalizeModelReasoningEffort(policy, taskReasoningEffort) || modelDefaultEffort;
+    if (taskReasoningEffort) {
+        return taskReasoningEffort;
+    }
+    return modelDefaultEffort;
 }

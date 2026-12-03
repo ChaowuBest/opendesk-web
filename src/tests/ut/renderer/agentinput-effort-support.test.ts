@@ -5,7 +5,7 @@ import { parseHTML } from 'linkedom';
  * 回归测试：AgentInput 启动时必须先加载模型列表，再加载各模型支持的推理档位映射。
  *
  * 修复前的 bug：connectedCallback 中 loadReasoningEffortSupport() 与 loadSettings()
- * 并发执行，前者检查 availableModels 时列表尚未填充而提前退出，导致 modelEffortPolicies
+ * 并发执行，前者检查 availableModels 时列表尚未填充而提前退出，导致 modelEffortsMap
  * 始终为空，主页模型菜单里能选择到模型不支持的全部推理档位；
  * 只有后续触发 onSettingChanged（例如先选一次推理档位）才会重新加载映射。
  */
@@ -48,14 +48,11 @@ describe('AgentInput reasoning effort support loading', () => {
         };
 
         checkReasoningEfforts = jest.fn(async (models: Array<{ alias: string; model_name: string }>) => {
-            const result: Record<string, { supportedEfforts: string[]; restrictUnsupportedEfforts: boolean }> = {};
+            const result: Record<string, string[]> = {};
             for (const m of models) {
                 // gpt-5 在 model-context 中限制为 none/low/medium/high（无 max）
                 if (m.model_name === 'gpt-5') {
-                    result[m.alias] = {
-                        supportedEfforts: ['', 'none', 'low', 'medium', 'high'],
-                        restrictUnsupportedEfforts: false
-                    };
+                    result[m.alias] = ['', 'none', 'low', 'medium', 'high'];
                 }
             }
             return result;
@@ -103,7 +100,7 @@ describe('AgentInput reasoning effort support loading', () => {
         expect(checkReasoningEfforts).toHaveBeenCalled();
 
         // gpt-5 仅支持 none/low/medium/high，不含 max
-        expect(input.modelEffortPolicies.gpt5.supportedEfforts).toEqual(['', 'none', 'low', 'medium', 'high']);
+        expect(input.modelEffortsMap.gpt5).toEqual(['', 'none', 'low', 'medium', 'high']);
         expect(input.getSupportedEffortValues('gpt5')).toEqual(['', 'none', 'low', 'medium', 'high']);
         expect(input.getSupportedEffortValues('gpt5')).not.toContain('max');
 
@@ -117,37 +114,9 @@ describe('AgentInput reasoning effort support loading', () => {
         const input = new AgentInput();
         // 模拟映射尚未加载完成（并发早期）
         input.availableModels = [{ alias: 'gpt5', provider_name: 'p', model_name: 'gpt-5', model_type: 'chat' }];
-        input.modelEffortPolicies = {};
+        input.modelEffortsMap = {};
 
         expect(input.getSupportedEffortValues('gpt5')).toEqual(['', 'none', 'low', 'medium', 'high', 'max']);
-    });
-
-    test('Google 直连恢复旧任务时将无推理显示为默认且不显示该选项', async () => {
-        const model = {
-            alias: 'gemini',
-            provider_name: 'google',
-            model_name: 'models/gemini-3.5-flash-lite',
-            model_type: 'chat',
-            reasoning_effort: 'none'
-        };
-        window.settingAPI.loadSettingObject.mockResolvedValueOnce({
-            models: [model],
-            providers: [{ name: 'google', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai/' }],
-            default_model: model.alias
-        });
-        checkReasoningEfforts.mockResolvedValueOnce({
-            gemini: { supportedEfforts: ['', 'low', 'medium', 'high'], restrictUnsupportedEfforts: true }
-        });
-        const input = new AgentInput();
-        await input.loadSettings();
-        input.render();
-        input.querySelector('#agent-input-model-btn').click();
-        input.querySelector('[data-model-alias="gemini"] .od-model-picker-expand').click();
-
-        expect(input.getDisplayedReasoningEffort()).toBe('');
-        expect(input.querySelector('[data-effort-value=""][aria-checked="true"]')).not.toBeNull();
-        expect(input.querySelector('[data-effort-value="none"]')).toBeNull();
-        expect(input.querySelector('[data-effort-value="low"]')).not.toBeNull();
     });
 
     test('选中非默认推理档位后，模型按钮能插入推理档位图标（Chromium 选择器兼容）', async () => {

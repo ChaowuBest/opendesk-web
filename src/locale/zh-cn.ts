@@ -887,7 +887,6 @@ export const zhCn: Record<string, string> = {
     'reason.display.already.message': '思考显示模式已是: ${mode}',
     'reason.error.no.model': '未设置默认模型。请先在设置中配置模型。',
     'reason.error.invalid.effort': '无效的推理深度: ${value}\n有效值: default, none, low, medium, high, max',
-    'reason.error.unsupported.effort': '当前模型不支持推理深度 ${value}。可用值：${supported}',
     'reason.error.invalid.display': '无效的显示模式: ${value}\n有效值: full, partial',
     'reason.error.full.requires.output':
         '当前任务处于极简输出模式，无法设置完整思考显示。请先执行 /display verbose 或按 ${shortcut} 切换为详细输出。',

@@ -2031,11 +2031,14 @@ export class TaskState {
                     canRetryEmpty: () => AutoCompactStates.canAttempt(this.auto_compact_state)
                 });
                 if (!isCurrent()) throw new ContextPreparationBlockedError('cancelled');
-                const payload = OpenAIAdapter.buildBudgetPayload(this.chat_context, instance, { toolResultOverrides });
                 if (!compacted) {
                     if (
                         options.trigger !== 'auto' &&
-                        estimateTextTokens(JSON.stringify(payload.messages)) < budget.triggerTokens
+                        estimateTextTokens(
+                            JSON.stringify(
+                                OpenAIAdapter.buildMessages(this.chat_context, true, { toolResultOverrides })
+                            )
+                        ) < budget.triggerTokens
                     ) {
                         this.setAutoCompactState({
                             ...previous,
@@ -2045,6 +2048,10 @@ export class TaskState {
                     }
                     throw new ContextPreparationBlockedError('no_progress');
                 }
+                const payload = {
+                    messages: OpenAIAdapter.buildMessages(this.chat_context, true, { toolResultOverrides }),
+                    ...OpenAIAdapter.buildToolOptions(this.chat_context)
+                };
                 fitRequestOutputTokens(payload, output, budget.contextWindow, 0, true);
                 if (options.trigger === 'auto') this.compactionAwaitingRequest = true;
                 else this.setAutoCompactState(AutoCompactStates.recordSuccess(this.auto_compact_state));
@@ -3130,7 +3137,6 @@ export class TaskState {
                     qualifiedToolName,
                     JSON.stringify({ bundleName, skillName: name })
                 );
-                toolCall.origin = 'skill_preload';
                 toolCall.args_object = { bundleName, skillName: name };
                 toolCall.status = 'success';
                 toolCall.result = fullContent;

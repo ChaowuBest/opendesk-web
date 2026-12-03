@@ -3,14 +3,14 @@ import { OpenAIAdapter } from '../../../main/aikernel/adapters/openai.js';
 import { LLM } from '../../../main/aikernel/llm.js';
 import { Setting } from '../../../main/utils/setting.js';
 
-function configureModel(alias: string, modelName: string, baseUrl = 'https://mock.local/v1'): void {
+function configureModel(alias: string, modelName: string): void {
     Setting.updateInstanceData({
         default_model: alias,
         providers: [
             {
                 name: 'p',
                 provider_type: 'openai',
-                base_url: baseUrl,
+                base_url: 'https://mock.local/v1',
                 api_key: 'test-key',
                 no_proxy: true
             }
@@ -42,19 +42,6 @@ describe('LLM reasoning effort bounds', () => {
             maxCompletionTokens: 4500,
             disableInternalRetry: true
         });
-    });
-
-    test('uses the Google endpoint bounds for summary requests', async () => {
-        configureModel('gemini', 'gemini-4-neon', 'https://generativelanguage.googleapis.com/v1beta/openai/');
-        jest.spyOn(LLM, 'supportsVision').mockResolvedValue(false);
-        const complete = jest.spyOn(OpenAIAdapter.prototype, 'completeTextWithMetadata').mockResolvedValue({
-            text: 'valid summary',
-            reasoningLength: 0,
-            finishReason: 'stop'
-        });
-        await LLM.askWithMetadata('summarize', 'gemini');
-        expect(complete.mock.calls[0]?.[3]?.reasoningEffort).toBe('low');
-        expect(LLM.getMaximalReasoningEffort('gemini')).toBe('max');
     });
 
     test('glm-5.3 不支持关闭思考：最低档位为 low、最高为 max', () => {

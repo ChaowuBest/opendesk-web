@@ -161,8 +161,7 @@ import {
     lookupKnownContextSize,
     lookupKnownMaxOutputTokens,
     resolveModelVisionSupport,
-    resolveModelReasoningEffortPolicy,
-    withReasoningModelProvider
+    resolveModelReasoningEfforts
 } from './utils/model-context.js';
 import { fetchModelUrl } from './utils/model-network.js';
 import { fetchProviderModelNames } from './utils/provider-models.js';
@@ -2560,16 +2559,15 @@ const registerSettingAPIHandlers = () => {
         return result;
     });
 
-    // 按模型别名返回推理档位及对旧档位的兼容规则。
+    // 查询每个模型的可用推理档位（alias → 存储值列表，含 '' 默认项）
     ipcMain.handle('model:checkReasoningEfforts', (_event, models) => {
         if (!Array.isArray(models)) {
             return {};
         }
-        const providers = Setting.getInstance().getData().providers;
-        const result: Record<string, ReturnType<typeof resolveModelReasoningEffortPolicy>> = {};
+        const result: Record<string, string[]> = {};
         for (const m of models) {
             if (m.alias && m.model_name) {
-                result[m.alias] = resolveModelReasoningEffortPolicy(withReasoningModelProvider(m, providers));
+                result[m.alias] = resolveModelReasoningEfforts(m);
             }
         }
         return result;

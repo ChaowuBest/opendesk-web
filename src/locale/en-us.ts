@@ -913,8 +913,6 @@ export const enUs: Record<string, string> = {
     'reason.error.no.model': 'No default model set. Please configure a model in settings first.',
     'reason.error.invalid.effort':
         'Invalid reasoning depth: ${value}\nValid values: default, none, low, medium, high, max',
-    'reason.error.unsupported.effort':
-        'The current model does not support reasoning depth ${value}. Available values: ${supported}',
     'reason.error.invalid.display': 'Invalid display mode: ${value}\nValid values: full, partial',
     'reason.error.full.requires.output':
         'The current task is using minimal output, so full reasoning cannot be enabled. Run /display verbose or press ${shortcut} to switch to detailed output first.',

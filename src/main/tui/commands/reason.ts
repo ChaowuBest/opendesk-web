@@ -18,16 +18,10 @@ import chalk from 'chalk';
 import {
     REASONING_EFFORT_CLI_TO_STORAGE,
     REASONING_EFFORT_CLI_TOKENS,
-    isUnsupportedReasoningEffort,
     labelForStoredReasoningEffort,
-    normalizeModelReasoningEffort,
     type ReasoningEffort
 } from '../../../common/reasoning-effort.js';
-import {
-    resolveModelReasoningEffortPolicy,
-    resolveModelReasoningEfforts,
-    withReasoningModelProvider
-} from '../../utils/model-context.js';
+import { resolveModelReasoningEfforts } from '../../utils/model-context.js';
 import { t } from '../../../locale/index.js';
 
 const DISPLAY_OPTIONS = ['full', 'partial'];
@@ -44,7 +38,7 @@ function getSupportedEffortTokens(): string[] {
     if (!model) {
         return [...REASONING_EFFORT_CLI_TOKENS];
     }
-    const supportedValues = resolveModelReasoningEfforts(withReasoningModelProvider(model, setting.data.providers));
+    const supportedValues = resolveModelReasoningEfforts(model);
     return REASONING_EFFORT_CLI_TOKENS.filter((opt) =>
         supportedValues.includes(REASONING_EFFORT_CLI_TO_STORAGE[opt]! as ReasoningEffort)
     );
@@ -113,13 +107,7 @@ export function registerReasonCommand(tui: OpenDeskTUI): void {
                 const currentModelAlias = setting.data.default_model;
                 const currentModel = setting.data.models.find((m) => m.alias === currentModelAlias);
                 // models 是 chat/embedding 判别联合，reasoning_effort 仅对话模型持有
-                const storedEffort = currentModel?.model_type === 'chat' ? currentModel.reasoning_effort : '';
-                const policy = currentModel
-                    ? resolveModelReasoningEffortPolicy(
-                          withReasoningModelProvider(currentModel, setting.data.providers)
-                      )
-                    : undefined;
-                const currentEffort = normalizeModelReasoningEffort(policy, storedEffort);
+                const currentEffort = currentModel?.model_type === 'chat' ? currentModel.reasoning_effort : '';
 
                 const lines: string[] = [];
                 lines.push(chalk.bold(t('reason.current.title') + ':'));
@@ -158,29 +146,20 @@ export function registerReasonCommand(tui: OpenDeskTUI): void {
                 }
 
                 // 将 'default' 转换为空字符串
-                const effortValue = (REASONING_EFFORT_CLI_TO_STORAGE[subArg] as ReasoningEffort | undefined) ?? null;
+                const effortValue = REASONING_EFFORT_CLI_TO_STORAGE[subArg] ?? null;
 
-                const setting = Setting.getInstance();
-                const modelAlias = setting.data.default_model;
-                const model = modelAlias ? setting.getModelInstance(modelAlias, 'chat') : null;
-                const policy = model ? resolveModelReasoningEffortPolicy(model) : undefined;
-                const unsupported = isUnsupportedReasoningEffort(policy, effortValue ?? undefined);
-                if (effortValue === null || unsupported) {
+                if (effortValue === null) {
                     const info = new InfoOverlay(tui, {
                         title: t('common.close'),
-                        message: chalk.red(
-                            unsupported
-                                ? t('reason.error.unsupported.effort', {
-                                      value: subArg,
-                                      supported: getSupportedEffortTokens().join(', ')
-                                  })
-                                : t('reason.error.invalid.effort', { value: subArg })
-                        ),
+                        message: chalk.red(t('reason.error.invalid.effort', { value: subArg })),
                         closeLabel: t('common.close')
                     });
                     info.show();
                     return;
                 }
+
+                const setting = Setting.getInstance();
+                const modelAlias = setting.data.default_model;
 
                 if (!modelAlias) {
                     const info = new InfoOverlay(tui, {
@@ -209,7 +188,7 @@ export function registerReasonCommand(tui: OpenDeskTUI): void {
                     const targetModel = draft.models[modelIndex] as (typeof draft.models)[number] & {
                         reasoning_effort: ReasoningEffort;
                     };
-                    targetModel.reasoning_effort = effortValue;
+                    targetModel.reasoning_effort = effortValue as ReasoningEffort;
                 });
 
                 const effortLabel = labelForStoredReasoningEffort(effortValue, t);

@@ -23,6 +23,8 @@ import { resolveToolResultReplacement, resolveVisibleToolResultContent } from '.
 import type { ToolResultImage } from '../task/image-externalization.js';
 
 export interface AdapterMessageBuildOptions {
+    /** Optional persistence target when the request uses a detached history projection. */
+    responseMessage?: AssistantMessage;
     activeContext?: ActiveContextView;
     toolResultOverrides?: Map<string, string>;
     assistantReplayByMessageId?: Map<string, AssistantReplayInstruction>;

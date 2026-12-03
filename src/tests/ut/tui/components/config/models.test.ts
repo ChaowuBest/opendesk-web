@@ -62,54 +62,6 @@ describe('ModelConfigPage', () => {
         return page;
     }
 
-    test('refreshes reasoning efforts when the model provider changes', () => {
-        Setting.updateInstanceData({
-            providers: [
-                { name: 'provider-a' },
-                { name: 'google', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai/' }
-            ]
-        });
-        const page = openEditForm({
-            alias: 'gemini',
-            provider_name: 'provider-a',
-            model_name: 'gemini-3.6-flash',
-            reasoning_effort: 'max'
-        });
-        const fields = getFormItems(page);
-        const provider = fields.find((item) => item.key === 'provider_name')!;
-        const effort = fields.find((item) => item.key === 'reasoning_effort')!;
-        expect(effort.options).toContain('max');
-
-        provider.value = 'google';
-        const rendered = stripAnsi(page.render(100).join('\n'));
-        expect(effort.options).toEqual(['', 'low', 'medium', 'high']);
-        expect(effort.value).toBe('max');
-        expect(rendered).toContain('Reasoning Mode: Default');
-    });
-
-    test('preserves the draft effort when a temporary model name edit is reverted', () => {
-        Setting.updateInstanceData({
-            providers: [{ name: 'google', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai/' }]
-        });
-        const page = openEditForm({
-            alias: 'gemini',
-            provider_name: 'google',
-            model_name: 'gemini-3.6-flash',
-            reasoning_effort: 'high',
-            model_type: 'chat'
-        });
-        const fields = getFormItems(page);
-        const modelName = fields.find((item) => item.key === 'model_name')!;
-        const effort = fields.find((item) => item.key === 'reasoning_effort')!;
-
-        modelName.input.setValue('gemini-3.6-flas');
-        page.render(100);
-        modelName.input.setValue('gemini-3.6-flash');
-        page.render(100);
-
-        expect(effort.value).toBe('high');
-    });
-
     test('renders the max output tokens field for chat models', () => {
         const page = openEditForm({ alias: '', provider_name: 'provider-a', model_name: '', model_type: 'chat' });
 

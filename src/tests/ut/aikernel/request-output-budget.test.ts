@@ -1,17 +1,8 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import { AnthropicAdapter } from '../../../main/aikernel/adapters/anthropic.js';
 import { OpenAIAdapter } from '../../../main/aikernel/adapters/openai.js';
-import {
-    AssistantMessage,
-    ChatContext,
-    ToolCall,
-    ToolCallMessagePart,
-    UserMessage
-} from '../../../main/aikernel/messages.js';
-import {
-    estimateRequestPayloadTokens,
-    fitRequestOutputTokens
-} from '../../../main/aikernel/compaction/request-budget.js';
+import { ChatContext, UserMessage } from '../../../main/aikernel/messages.js';
+import { estimateRequestPayloadTokens } from '../../../main/aikernel/compaction/request-budget.js';
 import { ModelInstance } from '../../../main/utils/setting.js';
 
 afterEach(() => jest.restoreAllMocks());
@@ -109,46 +100,5 @@ describe.each(['openai', 'anthropic'] as const)('%s final output budget', (provi
         const { stream, send } = createRequest(502000);
         await expect(stream[Symbol.asyncIterator]().next()).rejects.toMatchObject({ code: 'context_limit' });
         expect(send).not.toHaveBeenCalled();
-    });
-});
-
-test('uses the same Gemini tool signature in the compaction budget and final request', async () => {
-    const context = new ChatContext();
-    context.appendMessage(new UserMessage('User context. '.repeat(275)));
-    const call = new ToolCall(0, 'call_fixture', 'fixture', '{}');
-    call.google_thought_signature = 's'.repeat(2048);
-    call.status = 'success';
-    call.result = 'Done';
-    const part = new ToolCallMessagePart();
-    part.push(call);
-    context.appendMessage(new AssistantMessage([part]));
-
-    const model = new ModelInstance(
-        'gemini-4-neon',
-        'https://generativelanguage.googleapis.com/v1beta/openai/',
-        'test-key',
-        true
-    );
-    const payload = OpenAIAdapter.buildBudgetPayload(context, model);
-    const window = Math.ceil((estimateRequestPayloadTokens(payload) + 100) / 0.8);
-    expect(fitRequestOutputTokens(payload, 32, window, 0, true)).toBe(32);
-
-    const adapter = new OpenAIAdapter(model);
-    const send = jest.fn(async function* (_body: object) {});
-    (adapter as any).client = { chat: { completions: { create: send } } };
-    for await (const _chunk of adapter.streamComplete(
-        context,
-        true,
-        {},
-        {
-            contextBudget: { window, requireBelowTrigger: true },
-            maxCompletionTokens: 32
-        }
-    )) {
-        // The mocked transport produces no response chunks.
-    }
-    expect(send).toHaveBeenCalledWith(expect.objectContaining(payload), undefined);
-    expect(payload.messages[1]).toMatchObject({
-        tool_calls: [{ extra_content: { google: { thought_signature: call.google_thought_signature } } }]
     });
 });

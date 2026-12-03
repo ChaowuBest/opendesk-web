@@ -9,11 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import {
-    assertRequestBudget,
-    fitRequestOutputTokens,
-    type RequestBudgetPayload
-} from '../compaction/request-budget.js';
+import { assertRequestBudget, fitRequestOutputTokens } from '../compaction/request-budget.js';
 import { type TextCompletionResult } from '../compaction/compact-error.js';
 import crypto from 'crypto';
 import { OpenAI } from 'openai';
@@ -23,18 +19,16 @@ import {
     ChatContext,
     UserMessage,
     Usage,
-    isCompactBoundaryMessage,
-    type OpenAIToolReplay
+    isCompactBoundaryMessage
 } from '../messages.js';
-import { ModelInstance, ReasoningEffort, Setting } from '../../utils/setting.js';
+import { ModelInstance, ReasoningEffort } from '../../utils/setting.js';
 import { logger } from '../../utils/logger.js';
 import { fetchModelUrl } from '../../utils/model-network.js';
 import { extractErrorMessage } from './http-error.js';
-import { isUnsupportedReasoningEffort } from '../../../common/reasoning-effort.js';
 import {
     isGoogleOpenAIEndpoint,
-    lookupKnownMaxOutputTokens,
-    resolveModelReasoningEffortPolicy
+    lookupGoogleOpenAIReasoningEfforts,
+    lookupKnownMaxOutputTokens
 } from '../../utils/model-context.js';
 import iconv from 'iconv-lite';
 import { RateLimitDetector, withRateLimitRetry } from '../../utils/rate-limit-retry.js';
@@ -270,17 +264,141 @@ function readGoogleToolSignature(toolCall: unknown): string | undefined {
     return typeof signature === 'string' && signature.length > 0 ? signature : undefined;
 }
 
-const googleToolReplay: OpenAIToolReplay = {
-    serializeCallMetadata(call) {
-        const signature = call.google_thought_signature;
-        return typeof signature === 'string' && signature.length > 0
-            ? { extra_content: { google: { thought_signature: signature } } }
-            : undefined;
-    },
-    renderLocalResult(call, result) {
-        return call.isSkillPreload() ? 'Preloaded skill instructions:\n' + result() : undefined;
+type GoogleModel = Pick<ModelInstance, 'base_url' | 'provider_type' | 'api_key' | 'model_name'>;
+
+type GoogleSignatureIndex = Record<string, string>;
+type AssistantWithGoogleSignatures = AssistantMessage & { googleToolSignatures?: GoogleSignatureIndex };
+
+const pendingGoogleSignatures = new WeakMap<ChatContext, GoogleSignatureIndex>();
+
+function messageSignatureIndex(message: AssistantWithGoogleSignatures): GoogleSignatureIndex {
+    // An ordinary message field is persisted with the task but omitted from toRenderJSON().
+    return (message.googleToolSignatures ??= {});
+}
+
+function googleSignatureScope(model: GoogleModel): string {
+    const endpoint = new URL(model.base_url);
+    const path = endpoint.pathname.replace(/\/$/, '');
+    // Persist a connection fingerprint that survives a display-name change without storing credentials.
+    return crypto
+        .createHash('sha256')
+        .update(JSON.stringify([endpoint.origin, path, endpoint.search, model.api_key, model.model_name]))
+        .digest('hex');
+}
+
+function googleSignatureKey(scope: string, id: string): string {
+    return JSON.stringify([scope, id]);
+}
+
+class GoogleToolCallSignatures {
+    private readonly callsByIndex = new Map<number, { id?: string; signature?: string }>();
+    private readonly signatures = new Map<string, string>();
+
+    prepareMessage(message: unknown): unknown {
+        const payload = asRecord(message);
+        if (!Array.isArray(payload?.tool_calls)) return message;
+
+        const toolCalls: object[] = [];
+        for (const rawCall of payload.tool_calls) {
+            const call = asRecord(rawCall);
+            if (!call) continue;
+            const id = typeof call.id === 'string' && call.id.length ? call.id : undefined;
+            let signature = readGoogleToolSignature(call);
+            let resolvedId = id;
+            if (typeof call.index === 'number' && Number.isInteger(call.index)) {
+                const previous = this.callsByIndex.get(call.index);
+                if (!id || !previous?.id || previous.id === id) {
+                    resolvedId ??= previous?.id;
+                    signature = previous?.signature ?? signature;
+                }
+                this.callsByIndex.set(call.index, { id: resolvedId, signature });
+            }
+            if (resolvedId && signature && !this.signatures.has(resolvedId)) {
+                this.signatures.set(resolvedId, signature);
+            }
+
+            // Signature-only deltas carry no tool arguments for the shared parser.
+            if (call.function || id) {
+                toolCalls.push({ ...call, function: call.function ?? {} });
+            }
+        }
+        return { ...payload, tool_calls: toolCalls.length ? toolCalls : undefined };
     }
-};
+
+    save(destination: AssistantMessage | ChatContext, model: GoogleModel): void {
+        if (this.signatures.size === 0) return;
+
+        let signatures: GoogleSignatureIndex;
+        if (destination instanceof ChatContext) {
+            signatures = pendingGoogleSignatures.get(destination) ?? {};
+            pendingGoogleSignatures.set(destination, signatures);
+        } else {
+            signatures = messageSignatureIndex(destination);
+        }
+        const scope = googleSignatureScope(model);
+        for (const [id, signature] of this.signatures) {
+            signatures[googleSignatureKey(scope, id)] = signature;
+        }
+    }
+}
+
+function replayGoogleToolCalls(
+    messages: object[],
+    source: AssistantWithGoogleSignatures,
+    scope: string,
+    pending?: GoogleSignatureIndex
+): object[] {
+    const toolResults = new Map<string, string>();
+    for (const message of messages) {
+        const tool = asRecord(message);
+        if (tool?.role === 'tool' && typeof tool.tool_call_id === 'string' && typeof tool.content === 'string') {
+            toolResults.set(tool.tool_call_id, tool.content);
+        }
+    }
+
+    const preloadedIds = new Set<string>();
+    return messages.filter((message) => {
+        const item = asRecord(message);
+        if (item?.role === 'tool' && typeof item.tool_call_id === 'string') {
+            return !preloadedIds.has(item.tool_call_id);
+        }
+        if (item?.role !== 'assistant' || !Array.isArray(item.tool_calls)) return true;
+
+        const remainingCalls = item.tool_calls.filter((rawCall) => {
+            const call = asRecord(rawCall);
+            if (typeof call?.id !== 'string') return true;
+            const result = toolResults.get(call.id);
+            if (
+                asRecord(call.function)?.name === 'skill-manager-LoadSkill' &&
+                call.id.startsWith('preload_') &&
+                result !== undefined
+            ) {
+                preloadedIds.add(call.id);
+                const instructions = 'Preloaded skill instructions:\n' + result;
+                item.content =
+                    typeof item.content === 'string' && item.content.length > 0
+                        ? item.content + '\n\n' + instructions
+                        : instructions;
+                return false;
+            }
+
+            const key = googleSignatureKey(scope, call.id);
+            const signature = source.googleToolSignatures?.[key] ?? pending?.[key];
+            if (typeof signature === 'string' && signature.length > 0) {
+                call.extra_content = { google: { thought_signature: signature } };
+                if (pending?.[key] !== undefined) {
+                    // Plain stream consumers append their own assistant message after the stream.
+                    messageSignatureIndex(source)[key] = signature;
+                    delete pending[key];
+                }
+            }
+            return true;
+        });
+        if (remainingCalls.length > 0) item.tool_calls = remainingCalls;
+        else delete item.tool_calls;
+        return true;
+    });
+}
 
 /**
  * OpenAI-compatible chat/embedding protocol adapter.
@@ -312,8 +430,8 @@ export class OpenAIAdapter {
     private requestReasonOptions(requestOptions?: OpenAIAdapterRequestOptions): Record<string, unknown> {
         const reasoningEffort = requestOptions?.reasoningEffort ?? this.modelInstance.reasoning_effort;
         if (isGoogleOpenAIEndpoint(this.modelInstance)) {
-            const policy = resolveModelReasoningEffortPolicy(this.modelInstance);
-            return reasoningEffort && !isUnsupportedReasoningEffort(policy, reasoningEffort)
+            const supported = lookupGoogleOpenAIReasoningEfforts(this.modelInstance.model_name);
+            return reasoningEffort && supported.includes(reasoningEffort)
                 ? { reasoning_effort: reasoningEffort === 'max' ? 'xhigh' : reasoningEffort }
                 : {};
         }
@@ -414,9 +532,10 @@ export class OpenAIAdapter {
         chatContext: ChatContext,
         supportsVision: boolean = true,
         options: AdapterMessageBuildOptions = {},
-        model?: Pick<ModelInstance, 'base_url' | 'provider_type'> | null
+        model?: GoogleModel
     ): object[] {
-        const toolReplay = isGoogleOpenAIEndpoint(model ?? undefined) ? googleToolReplay : undefined;
+        const signatureScope = model && isGoogleOpenAIEndpoint(model) ? googleSignatureScope(model) : undefined;
+        const pending = signatureScope ? pendingGoogleSignatures.get(chatContext) : undefined;
         const projection = buildContextProjection(chatContext, options);
         const messages: object[] = [];
 
@@ -431,37 +550,16 @@ export class OpenAIAdapter {
                 if (message.content.length === 0) {
                     continue;
                 }
-                const replayInstruction = getAssistantReplayInstruction(projection, message);
-                if (replayInstruction?.roundRef) {
-                    messages.push(
-                        ...message.toOpenAIMessagesFromRound(
-                            replayInstruction.roundRef,
-                            projection.toolResultOverrides,
-                            supportsVision,
-                            projection.hydratedToolImages,
-                            toolReplay
-                        )
-                    );
-                } else if (typeof replayInstruction?.startPartIndex === 'number') {
-                    messages.push(
-                        ...message.toOpenAIMessagesFromPartIndex(
-                            replayInstruction.startPartIndex,
-                            projection.toolResultOverrides,
-                            supportsVision,
-                            projection.hydratedToolImages,
-                            toolReplay
-                        )
-                    );
-                } else {
-                    messages.push(
-                        ...message.toOpenAIMessages(
-                            projection.toolResultOverrides,
-                            supportsVision,
-                            projection.hydratedToolImages,
-                            toolReplay
-                        )
-                    );
-                }
+                const instruction = getAssistantReplayInstruction(projection, message);
+                const args = [projection.toolResultOverrides, supportsVision, projection.hydratedToolImages] as const;
+                const replay = instruction?.roundRef
+                    ? message.toOpenAIMessagesFromRound(instruction.roundRef, ...args)
+                    : typeof instruction?.startPartIndex === 'number'
+                      ? message.toOpenAIMessagesFromPartIndex(instruction.startPartIndex, ...args)
+                      : message.toOpenAIMessages(...args);
+                messages.push(
+                    ...(signatureScope ? replayGoogleToolCalls(replay, message, signatureScope, pending) : replay)
+                );
             } else if (message instanceof UserMessage) {
                 messages.push(message.toOpenAIMessage(supportsVision));
             } else {
@@ -470,23 +568,6 @@ export class OpenAIAdapter {
         }
 
         return messages;
-    }
-
-    static buildBudgetPayload(
-        chatContext: ChatContext,
-        model?: string | ModelInstance | null,
-        options: AdapterMessageBuildOptions = {}
-    ): RequestBudgetPayload {
-        const instance =
-            typeof model === 'string'
-                ? Setting.getInstance().getModelInstance(model, 'chat')
-                : model === undefined
-                  ? Setting.getInstance().getDefaultModelInstance()
-                  : model;
-        return {
-            messages: this.buildMessages(chatContext, true, options, instance),
-            ...this.buildToolOptions(chatContext)
-        };
     }
 
     private async buildRequestMessages(
@@ -520,7 +601,7 @@ export class OpenAIAdapter {
         };
     }
 
-    static parseResponse(openaiResponse: any): AssistantResponse {
+    static parseResponse(openaiResponse: any, googleSignatures?: GoogleToolCallSignatures): AssistantResponse {
         const choices = openaiResponse['choices'];
         const choice = choices && choices.length > 0 ? choices[0] : undefined;
         let response: AssistantResponse;
@@ -528,10 +609,14 @@ export class OpenAIAdapter {
         if (choice === undefined) {
             response = new AssistantResponse(new AssistantMessage(), null);
         } else if (choice.delta !== undefined) {
-            const chunk = AssistantMessage.parseOpenAIMessage(choice.delta, readGoogleToolSignature);
+            const chunk = AssistantMessage.parseOpenAIMessage(
+                googleSignatures?.prepareMessage(choice.delta) ?? choice.delta
+            );
             response = new AssistantResponse(chunk, choice.finish_reason ?? null);
         } else if (choice.message !== undefined) {
-            const message = AssistantMessage.parseOpenAIMessage(choice.message, readGoogleToolSignature);
+            const message = AssistantMessage.parseOpenAIMessage(
+                googleSignatures?.prepareMessage(choice.message) ?? choice.message
+            );
             response = new AssistantResponse(message, choice.finish_reason ?? null);
         } else {
             logger.error('invalid openai response', choice);
@@ -727,7 +812,11 @@ export class OpenAIAdapter {
                 ),
             requestOptions
         );
-        const parsed = OpenAIAdapter.parseResponse(response);
+        const googleSignatures = isGoogleOpenAIEndpoint(this.modelInstance)
+            ? new GoogleToolCallSignatures()
+            : undefined;
+        const parsed = OpenAIAdapter.parseResponse(response, googleSignatures);
+        googleSignatures?.save(parsed.content, this.modelInstance);
         await this.notifyUsage(requestOptions, parsed.usage, 'complete');
         return parsed;
     }
@@ -764,6 +853,9 @@ export class OpenAIAdapter {
         requestOptions?.onBudgetValidated?.();
         try {
             let finalUsage: Usage | undefined;
+            const googleSignatures = isGoogleOpenAIEndpoint(this.modelInstance)
+                ? new GoogleToolCallSignatures()
+                : undefined;
             const stream = await this.runCompletionRequest(
                 () =>
                     this.client.chat.completions.create(
@@ -784,12 +876,13 @@ export class OpenAIAdapter {
             for await (const chunk of withStreamIdleTimeout(stream, this.modelInstance.getTimeoutMs(), () =>
                 stream.controller?.abort()
             )) {
-                const parsed = OpenAIAdapter.parseResponse(chunk);
+                const parsed = OpenAIAdapter.parseResponse(chunk, googleSignatures);
                 if (parsed.usage) {
                     finalUsage = parsed.usage;
                 }
                 yield parsed;
             }
+            googleSignatures?.save(options.responseMessage ?? chatContext, this.modelInstance);
             await this.notifyUsage(requestOptions, finalUsage, 'streamComplete');
         } catch (err) {
             if (RateLimitDetector.isRateLimitError(err)) {

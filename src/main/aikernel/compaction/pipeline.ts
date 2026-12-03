@@ -547,9 +547,10 @@ export async function prepareContextForModel(
     }
 
     if (compacted) {
-        const estimatedContextTokens = estimateRequestPayloadTokens(
-            OpenAIAdapter.buildBudgetPayload(chatContext, model, lightweightResult)
-        );
+        const estimatedContextTokens = estimateRequestPayloadTokens({
+            messages: OpenAIAdapter.buildMessages(chatContext, true, lightweightResult),
+            ...OpenAIAdapter.buildToolOptions(chatContext)
+        });
         contextTokenEstimate = {
             estimatedContextTokens,
             baseUsageTokens: 0,

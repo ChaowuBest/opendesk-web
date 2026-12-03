@@ -44,17 +44,9 @@ import {
     type RunListItem,
     type RunRecord
 } from './common.js';
-import { Setting, type ModelInstance } from '../../utils/setting.js';
-import {
-    resolveModelReasoningEffortPolicy,
-    resolveModelVisionSupport,
-    withReasoningModelProvider
-} from '../../utils/model-context.js';
-import {
-    isUnsupportedReasoningEffort,
-    normalizeModelReasoningEffort,
-    REASONING_EFFORT_STORAGE_VALUES
-} from '../../../common/reasoning-effort.js';
+import { Setting } from '../../utils/setting.js';
+import { resolveModelReasoningEfforts, resolveModelVisionSupport } from '../../utils/model-context.js';
+import { REASONING_EFFORT_STORAGE_VALUES } from '../../../common/reasoning-effort.js';
 import { getPlatform } from '../../../platforms/base.js';
 import { logger } from '../../utils/logger.js';
 import { NotificationManager } from '../../utils/notificationmgr.js';
@@ -78,15 +70,6 @@ export const BenchmarkConfigSchema = z.object({
 function toPlatformFetchInput(input: RequestInfo | URL): string | URL {
     if (typeof input === 'string' || input instanceof URL) return input;
     return input.url;
-}
-
-function readBenchmarkEffort(value: unknown, model: ModelInstance | null): string {
-    const effort = typeof value === 'string' ? value : '';
-    const policy = model ? resolveModelReasoningEffortPolicy(model) : undefined;
-    if (!REASONING_EFFORT_STORAGE_VALUES.includes(effort as never) || isUnsupportedReasoningEffort(policy, effort)) {
-        throw new BenchmarkDataError(t('error.effortInvalid'));
-    }
-    return effort;
 }
 
 export class BenchmarkApplication extends BaseApplication {
@@ -327,17 +310,21 @@ export class BenchmarkApplication extends BaseApplication {
         if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 20) {
             throw new BenchmarkDataError(t('error.concurrencyInvalid'));
         }
-        const setting = Setting.getInstance();
-        const models = [options.runModel, options.verifyModel].map((alias) => {
-            const model = alias ? setting.getModelInstance(alias, 'chat') : null;
-            if (!model) {
+        for (const alias of [options.runModel, options.verifyModel]) {
+            if (!alias || !Setting.getInstance().getModelInstance(alias, 'chat')) {
                 throw new BenchmarkDataError(t('error.modelNotFound', { model: alias || '' }));
             }
-            return model;
-        });
+        }
         const tracks = Array.isArray(options.tracks)
             ? options.tracks.filter((item): item is string => typeof item === 'string')
             : undefined;
+        const readEffort = (value: unknown): string => {
+            const effort = typeof value === 'string' ? value : '';
+            if (!REASONING_EFFORT_STORAGE_VALUES.includes(effort as never)) {
+                throw new BenchmarkDataError(t('error.effortInvalid'));
+            }
+            return effort;
+        };
         const readTimeout = (value: unknown): number | null => {
             if (value === null || value === undefined || value === '') return null;
             const timeout = Number(value);
@@ -351,8 +338,8 @@ export class BenchmarkApplication extends BaseApplication {
             concurrency,
             runModel: options.runModel,
             verifyModel: options.verifyModel,
-            runModelEffort: readBenchmarkEffort(options.runModelEffort, models[0]),
-            verifyModelEffort: readBenchmarkEffort(options.verifyModelEffort, models[1]),
+            runModelEffort: readEffort(options.runModelEffort),
+            verifyModelEffort: readEffort(options.verifyModelEffort),
             runTimeoutSec: readTimeout(options.runTimeoutSec),
             verifyTimeoutSec: readTimeout(options.verifyTimeoutSec),
             tracks
@@ -372,20 +359,15 @@ export class BenchmarkApplication extends BaseApplication {
         const models = data.models ?? [];
         return models
             .filter((model) => model.model_type === 'chat')
-            .map((model) => {
-                const requestModel = withReasoningModelProvider(model, data.providers);
-                const policy = resolveModelReasoningEffortPolicy(requestModel);
-                const storedEffort = model.reasoning_effort ?? '';
-                return {
-                    alias: model.alias,
-                    model_name: model.model_name,
-                    provider_name: model.provider_name,
-                    isDefault: model.alias === data.default_model,
-                    vision: resolveModelVisionSupport(model) === true,
-                    defaultEffort: normalizeModelReasoningEffort(policy, storedEffort),
-                    efforts: policy.supportedEfforts
-                };
-            });
+            .map((model) => ({
+                alias: model.alias,
+                model_name: model.model_name,
+                provider_name: model.provider_name,
+                isDefault: model.alias === data.default_model,
+                vision: resolveModelVisionSupport(model) === true,
+                defaultEffort: model.reasoning_effort ?? '',
+                efforts: resolveModelReasoningEfforts(model) as string[]
+            }));
     }
 
     /** 在 OpenDesk 主窗口打开某个任务（测评用例的执行/验证任务） */

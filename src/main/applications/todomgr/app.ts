@@ -34,11 +34,7 @@ import { buildTriggerMessage } from './trigger.js';
 import { resolveTodoWorkspace } from './workspace.js';
 import { logger } from '../../utils/logger.js';
 import { Setting } from '../../utils/setting.js';
-import {
-    resolveModelReasoningEfforts,
-    resolveModelVisionSupport,
-    withReasoningModelProvider
-} from '../../utils/model-context.js';
+import { resolveModelReasoningEfforts, resolveModelVisionSupport } from '../../utils/model-context.js';
 import chalk from 'chalk';
 import type { Participant } from '../../aikernel/types/index.js';
 import type { TodoChatModelCatalog, TodoWorkspaceConfig } from './common.js';
@@ -172,12 +168,7 @@ export class TodoMgrApplication extends BaseApplication {
                 provider_name: model.provider_name || '',
                 model_name: modelName,
                 vision: resolveModelVisionSupport({ model_name: modelName, vision: model.vision }) ?? false,
-                reasoningEfforts: resolveModelReasoningEfforts(
-                    withReasoningModelProvider(
-                        { model_name: modelName, provider_name: model.provider_name },
-                        data.providers
-                    )
-                )
+                reasoningEfforts: resolveModelReasoningEfforts({ model_name: modelName })
             });
         }
         return catalog;

@@ -1433,9 +1433,12 @@ export async function compactFullContext(
         candidate.system_prompt = chatContext.system_prompt;
         candidate.attachToolsets(...chatContext.toolsets.values());
         applyFullCompactResult(candidate, result);
-        const payload = OpenAIAdapter.buildBudgetPayload(candidate, model, {
-            toolResultOverrides: options.toolResultOverrides
-        });
+        const payload = {
+            messages: OpenAIAdapter.buildMessages(candidate, true, {
+                toolResultOverrides: options.toolResultOverrides
+            }),
+            ...OpenAIAdapter.buildToolOptions(candidate)
+        };
         fitRequestOutputTokens(payload, options.requestedOutputTokens ?? 2048, options.budget.contextWindow, 0, true);
     }
     if (!isCurrent()) throw new ContextPreparationBlockedError('cancelled');

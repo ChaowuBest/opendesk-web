@@ -339,30 +339,42 @@ describe('model network configuration', () => {
 
     test.each([
         {
+            limit: 'daily requests',
             quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier',
             expectedFinish: 'error',
             expectedRequests: 1
         },
         {
+            limit: 'monthly billing account spend',
+            message:
+                'Your billing account has exceeded its monthly spending cap. Please go to AI Studio to manage your billing.',
+            expectedFinish: 'error',
+            expectedRequests: 1
+        },
+        {
+            limit: 'requests per minute',
             quotaId: 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier',
             expectedFinish: 'stop',
             expectedRequests: 2
         }
-    ])('handles a Gemini 429 for $quotaId', async ({ quotaId, expectedFinish, expectedRequests }) => {
+    ])('handles a Gemini 429 for $limit', async ({ quotaId, message, expectedFinish, expectedRequests }) => {
         const platform = new RecordingPlatform();
         setPlatform(platform);
         const errorBody = {
             code: 429,
-            message: 'Quota exceeded',
+            message: message ?? 'Quota exceeded',
             status: 'RESOURCE_EXHAUSTED',
-            details: [
-                {
-                    '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
-                    violations: [{ quotaId }]
-                }
-            ]
+            details: quotaId
+                ? [
+                      {
+                          '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+                          violations: [{ quotaId }]
+                      }
+                  ]
+                : undefined
         };
-        const response = new Response(JSON.stringify([{ error: errorBody }]), {
+        const envelope = { error: errorBody };
+        const response = new Response(JSON.stringify(quotaId ? [envelope] : envelope), {
             status: 429,
             headers: { 'content-type': 'application/json', 'retry-after-ms': '1', 'x-should-retry': 'true' }
         });

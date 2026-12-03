@@ -9,10 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import {
-    REASONING_EFFORT_UI_OPTIONS as REASONING_EFFORT_OPTIONS,
-    normalizeModelReasoningEffort
-} from '../../common/reasoning-effort.ts';
+import { REASONING_EFFORT_UI_OPTIONS as REASONING_EFFORT_OPTIONS } from '../../common/reasoning-effort.ts';
 import { ENTER_KEY_ICON_SVG, SHIFT_KEY_ICON_SVG, CTRL_KEY_ICON_SVG } from '../../common/utils/keys.ts';
 import { showImageLightbox } from './imageLightbox.js';
 import { subscribePluginSlashCommands } from '../pluginCommandsSubscription.js';
@@ -247,8 +244,8 @@ class AgentInput extends HTMLElement {
         this.availableModels = [];
         /** @type {Record<string, boolean>} alias → 是否支持视觉 */
         this.visionMap = {};
-        /** @type {Record<string, import('../../common/reasoning-effort.ts').ModelReasoningEffortPolicy>} */
-        this.modelEffortPolicies = {};
+        /** @type {Record<string, string[]>} alias → 支持的推理档位（存储值列表，含 '' 默认项） */
+        this.modelEffortsMap = {};
         this.selectedModel = '';
         this.selectedReasoningEffort = '';
         this._hasExplicitReasoningEffort = false;
@@ -502,15 +499,15 @@ class AgentInput extends HTMLElement {
     }
 
     /**
-     * 加载每个模型的推理档位和旧档位兼容规则。
+     * 加载每个模型支持的推理档位（alias → 存储值列表，含 '' 默认项）。
      * 查不到时保持为空，由消费方回退到系统全部档位。
      */
     async loadReasoningEffortSupport() {
         if (!this.availableModels.length || !window.settingAPI?.checkReasoningEfforts) return;
         try {
-            this.modelEffortPolicies = await window.settingAPI.checkReasoningEfforts(this.availableModels);
+            this.modelEffortsMap = await window.settingAPI.checkReasoningEfforts(this.availableModels);
         } catch {
-            this.modelEffortPolicies = {};
+            this.modelEffortsMap = {};
         }
     }
 
@@ -519,17 +516,14 @@ class AgentInput extends HTMLElement {
      * model-context 未匹配到时回退到系统全部档位。
      */
     getSupportedEffortValues(modelAlias) {
-        return (
-            this.modelEffortPolicies[modelAlias]?.supportedEfforts ??
-            REASONING_EFFORT_OPTIONS.map((option) => option.value)
-        );
-    }
-
-    getDisplayedReasoningEffort() {
-        return normalizeModelReasoningEffort(
-            this.modelEffortPolicies[this.selectedModel],
-            this.selectedReasoningEffort
-        );
+        const model = this.availableModels.find((m) => m.alias === modelAlias);
+        if (!model) return REASONING_EFFORT_OPTIONS.map((o) => o.value);
+        const supported = this.modelEffortsMap[modelAlias];
+        if (Array.isArray(supported) && supported.length > 0) {
+            return supported;
+        }
+        // 回退：系统全部档位
+        return REASONING_EFFORT_OPTIONS.map((o) => o.value);
     }
 
     async loadCtrlEnterSend() {
@@ -1732,8 +1726,9 @@ class AgentInput extends HTMLElement {
      */
     _renderModelButtonContent() {
         const hasVision = this.visionMap[this.selectedModel] === true;
-        const effort = this.getDisplayedReasoningEffort();
-        const effortIcon = effort ? `<span class="agent-effort-icon">${getEffortIconSVG(effort)}</span>` : '';
+        const effortIcon = this.selectedReasoningEffort
+            ? `<span class="agent-effort-icon">${getEffortIconSVG(this.selectedReasoningEffort)}</span>`
+            : '';
         return `${getModelIconTile(hasVision)}${effortIcon}<span>${escapeHtml(this.getModelButtonLabel())}</span>`;
     }
 
@@ -1807,25 +1802,24 @@ class AgentInput extends HTMLElement {
             mount: trigger.parentElement,
             trigger,
             effortMenuWidth: 200,
-            getModels: () => {
-                const current = this.getDisplayedReasoningEffort();
-                return this.availableModels.map((model) => {
+            getModels: () =>
+                this.availableModels.map((model) => {
                     const efforts = this.getSupportedEffortValues(model.alias);
+                    const current = this.selectedReasoningEffort;
                     return {
                         value: model.alias,
                         label: model.alias,
                         modelName: model.model_name,
                         providerName: model.provider_name,
                         vision: this.visionMap[model.alias] === true,
-                        // 当前值按模型策略处理后仍可在菜单中显示。
+                        // 已保存的档位即使不再受支持，也保留在当前模型的菜单里。
                         efforts: REASONING_EFFORT_OPTIONS.filter(
                             ({ value }) =>
                                 efforts.includes(value) || (model.alias === this.selectedModel && value === current)
                         ).map(({ value }) => value)
                     };
-                });
-            },
-            getValue: () => ({ model: this.selectedModel, effort: this.getDisplayedReasoningEffort() }),
+                }),
+            getValue: () => ({ model: this.selectedModel, effort: this.selectedReasoningEffort }),
             t: (key) => this.t(key),
             // 悬停已展开档位菜单：点模型名即选中该模型（默认档位），选具体档位走右侧箭头
             selectDefaultOnClick: true,
@@ -2808,7 +2802,7 @@ class AgentInput extends HTMLElement {
                         attachedFilePaths: [...this.attachedFilePaths],
                         attachedImages: this.attachedImages.map((img) => img.dataUrl),
                         selectedModel: this.selectedModel || undefined,
-                        reasoningEffort: this.getDisplayedReasoningEffort(),
+                        reasoningEffort: this.selectedReasoningEffort,
                         selectedExecutionNodeId: this.selectedExecutionNodeId || null
                     },
                     bubbles: true
@@ -2831,7 +2825,7 @@ class AgentInput extends HTMLElement {
                     attachedFilePaths: this.attachedFilePaths,
                     attachedImages: this.attachedImages.map((img) => img.dataUrl),
                     selectedModel: this.selectedModel || undefined,
-                    reasoningEffort: this.getDisplayedReasoningEffort(),
+                    reasoningEffort: this.selectedReasoningEffort,
                     selectedExecutionNodeId: this.selectedExecutionNodeId || null
                 },
                 bubbles: true

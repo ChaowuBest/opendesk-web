@@ -33,29 +33,6 @@ export const REASONING_EFFORT_LEVELS = REASONING_EFFORT_VALUES.filter(
     (value): value is ReasoningEffortLevel => value !== ''
 );
 
-export interface ModelReasoningEffortPolicy {
-    supportedEfforts: readonly ReasoningEffort[];
-    restrictUnsupportedEfforts: boolean;
-}
-
-export function isUnsupportedReasoningEffort(
-    policy: ModelReasoningEffortPolicy | undefined,
-    effort: string | undefined
-): boolean {
-    return (
-        !!effort &&
-        policy?.restrictUnsupportedEfforts === true &&
-        !policy.supportedEfforts.some((supported) => supported === effort)
-    );
-}
-
-export function normalizeModelReasoningEffort<T extends string | undefined>(
-    policy: ModelReasoningEffortPolicy | undefined,
-    effort: T
-): T | '' {
-    return isUnsupportedReasoningEffort(policy, effort) ? '' : effort;
-}
-
 /** storage value → locale key，供 TUI 侧 t() 查找 */
 export const REASONING_EFFORT_LABEL_KEYS: Record<string, string> = {
     '': 'reasoning.effort.default',

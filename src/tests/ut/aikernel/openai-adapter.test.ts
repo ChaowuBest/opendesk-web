@@ -46,13 +46,17 @@ const plainCompletionResponse = {
 };
 
 describe('OpenAIAdapter Gemini tool-call signatures', () => {
-    test('replays client-preloaded skills as context for Google and as tool results for a gateway', async () => {
+    test('replays only locally preloaded skills as context for Google', async () => {
         const context = createChatContext();
         const calls = new ToolCallMessagePart();
         const skill = new ToolCall(0, 'preload_fixture', 'skill-manager-LoadSkill', '{"skillName":"fixture"}');
         skill.status = 'success';
         skill.result = 'Use the fixture instructions.';
         calls.push(skill);
+        const requestedSkill = new ToolCall(1, 'call_skill', skill.tool_name, skill.args_string);
+        requestedSkill.status = 'success';
+        requestedSkill.result = 'Instructions requested by the model.';
+        calls.push(requestedSkill);
         context.appendMessage(new AssistantMessage([calls]));
 
         for (const [endpoint, isGoogle] of [
@@ -66,45 +70,89 @@ describe('OpenAIAdapter Gemini tool-call signatures', () => {
             await adapter.complete(buildRequestChatContext(context), false);
             const [request] = (adapter as any).client.chat.completions.create.mock.calls[0];
             expect(request.messages.map((message: { role: string }) => message.role)).toEqual(
-                isGoogle ? ['user', 'assistant'] : ['user', 'assistant', 'tool']
+                isGoogle ? ['user', 'assistant', 'tool'] : ['user', 'assistant', 'tool', 'tool']
             );
-            expect(request.messages.at(-1).content).toContain(skill.result);
+            expect(request.messages[1].tool_calls.map((call: { id: string }) => call.id)).toEqual(
+                isGoogle ? ['call_skill'] : ['preload_fixture', 'call_skill']
+            );
+            expect(request.messages[isGoogle ? 1 : 2].content).toContain(skill.result);
+            expect(request.messages.at(-1).content).toBe(requestedSkill.result);
         }
         expect(calls.toolcalls[0]).toBe(skill);
     });
 
-    test('uses explicit skill preload origin without depending on the call id', () => {
-        const context = createChatContext();
-        const calls = new ToolCallMessagePart();
-        const skill = new ToolCall(0, 'local-load', 'skill-manager-LoadSkill', '{"skillName":"fixture"}');
-        skill.origin = 'skill_preload';
-        skill.status = 'success';
-        skill.result = 'Use the fixture instructions.';
-        calls.push(skill);
-        context.appendMessage(new AssistantMessage([calls]));
-
-        const restored = buildRequestChatContext(context);
+    test('persists a signature from a non-streamed tool call on its assistant message', async () => {
         const model = new ModelInstance(
-            'gemini-3.6-flash',
+            'gemini-3.5-flash-lite',
             'https://generativelanguage.googleapis.com/v1beta/openai/',
             'test-key',
             true
         );
-        const { messages } = OpenAIAdapter.buildBudgetPayload(restored, model);
-        expect(messages).toHaveLength(2);
-        expect(messages.at(-1)).toEqual({
-            role: 'assistant',
-            content: 'Preloaded skill instructions:\n' + skill.result
-        });
+        const signature = { google: { thought_signature: 'non-streamed-signature' } };
+        const toolCall = {
+            id: 'call_1',
+            type: 'function',
+            function: { name: 'lookup', arguments: '{}' },
+            extra_content: signature
+        };
+        const adapter = createAdapterWithModelInstance(
+            { choices: [{ message: { tool_calls: [toolCall] }, finish_reason: 'tool_calls' }] },
+            model
+        );
+        const context = createChatContext();
+        const response = await adapter.complete(context, false);
+        context.appendMessage(response.content);
+        const restored = ChatContext.assign(JSON.parse(JSON.stringify(context)));
+
+        const messages = OpenAIAdapter.buildMessages(restored, false, {}, model);
+        expect(messages[1]).toMatchObject({ role: 'assistant', tool_calls: [toolCall] });
     });
 
-    test('replays the original signature after merging stream fragments and restoring chat history', async () => {
+    test('continues an in-memory conversation without a response message option', async () => {
+        const model = new ModelInstance(
+            'gemini-3.5-flash-lite',
+            'https://generativelanguage.googleapis.com/v1beta/openai/',
+            'test-key',
+            true
+        );
+        const signature = { google: { thought_signature: 'session-signature' } };
+        const toolCall = {
+            index: 0,
+            id: 'call_1',
+            function: { name: 'lookup', arguments: '{}' },
+            extra_content: signature
+        };
+        const stream = (async function* () {
+            yield { choices: [{ delta: { tool_calls: [toolCall] }, finish_reason: 'tool_calls' }] };
+        })();
+        const context = createChatContext();
+        const assistant = new AssistantMessage();
+        const adapter = createAdapterWithModelInstance(stream, model);
+
+        for await (const chunk of adapter.streamComplete(context, false)) {
+            expect(chunk.finish_reason).toBe('tool_calls');
+            assistant.mergeChunk(chunk.content);
+        }
+        context.appendMessage(assistant);
+        const unrelated = ChatContext.assign(JSON.parse(JSON.stringify(context)));
+        const followup = createAdapterWithModelInstance(plainCompletionResponse, model);
+
+        await followup.complete(unrelated, false);
+        await followup.complete(context, false);
+        const [[unrelatedRequest], [request]] = (followup as any).client.chat.completions.create.mock.calls;
+        expect(unrelatedRequest.messages[1].tool_calls[0]).not.toHaveProperty('extra_content');
+        expect(request.messages[1].tool_calls[0].extra_content).toEqual(signature);
+        expect(JSON.stringify(context)).toContain('session-signature');
+    });
+
+    test('replays a streamed signature after restoring the task and renaming its provider', async () => {
         const model = new ModelInstance(
             'models/gemini-3.5-flash-lite',
             'https://generativelanguage.googleapis.com/v1beta/openai/',
             'test-key',
             true
         );
+        model.provider_name = 'Google';
         const signature = { google: { thought_signature: 'opaque-test-signature' } };
         const initialStream = (async function* () {
             yield {
@@ -131,23 +179,30 @@ describe('OpenAIAdapter Gemini tool-call signatures', () => {
         const adapter = createAdapterWithModelInstance(initialStream, model);
         const context = createChatContext();
         const assistant = new AssistantMessage();
-        for await (const chunk of adapter.streamComplete(context, false)) {
+        for await (const chunk of adapter.streamComplete(context, false, { responseMessage: assistant })) {
             expect(chunk.finish_reason).not.toBe('error');
             assistant.mergeChunk(chunk.content);
         }
         const tools = assistant.content.find((part) => part.type === 'tool_call');
         expect(tools?.toolcalls).toHaveLength(2);
+        expect(tools?.toolcalls[0]).not.toHaveProperty('google_thought_signature');
         for (const call of tools?.toolcalls ?? []) {
             call.status = 'success';
             call.result = 'blue';
         }
         context.appendMessage(assistant);
 
-        const restored = buildRequestChatContext(context);
+        const saved = JSON.stringify(context);
+        expect(saved).toContain('opaque-test-signature');
+        expect(saved).not.toContain(model.api_key);
+        expect(JSON.stringify(context.toRenderJSON())).not.toContain('opaque-test-signature');
+        const restored = buildRequestChatContext(ChatContext.assign(JSON.parse(saved)));
         const followupStream = (async function* () {
             yield { choices: [{ delta: { content: 'blue' }, finish_reason: 'stop' }] };
         })();
-        const followup = createAdapterWithModelInstance(followupStream, model);
+        const renamed = new ModelInstance(model.model_name, model.base_url, model.api_key, true);
+        renamed.provider_name = 'Gemini';
+        const followup = createAdapterWithModelInstance(followupStream, renamed);
         for await (const chunk of followup.streamComplete(restored, false)) {
             expect(chunk.finish_reason).toBe('stop');
         }
@@ -174,6 +229,21 @@ describe('OpenAIAdapter Gemini tool-call signatures', () => {
         await gateway.complete(restored, false);
         const [gatewayRequest] = (gateway as any).client.chat.completions.create.mock.calls[0];
         expect(gatewayRequest.messages[1].tool_calls[0]).not.toHaveProperty('extra_content');
+
+        const differentGoogleModel = new ModelInstance('gemini-3.6-flash', model.base_url, 'test-key', true);
+        differentGoogleModel.provider_name = model.provider_name;
+        const differentGoogle = createAdapterWithModelInstance(plainCompletionResponse, differentGoogleModel);
+        await differentGoogle.complete(restored, false);
+        const [differentRequest] = (differentGoogle as any).client.chat.completions.create.mock.calls[0];
+        expect(differentRequest.messages[1].tool_calls[0]).not.toHaveProperty('extra_content');
+
+        const differentCredential = new ModelInstance(model.model_name, model.base_url, 'different-test-key', true);
+        differentCredential.provider_name = model.provider_name;
+        const otherCredentialAdapter = createAdapterWithModelInstance(plainCompletionResponse, differentCredential);
+        await otherCredentialAdapter.complete(restored, false);
+        const [differentCredentialRequest] = (otherCredentialAdapter as any).client.chat.completions.create.mock
+            .calls[0];
+        expect(differentCredentialRequest.messages[1].tool_calls[0]).not.toHaveProperty('extra_content');
     });
 });
 
