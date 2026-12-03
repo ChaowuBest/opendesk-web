@@ -19,7 +19,10 @@ import { hasPowerPointClipboardText } from '../../common/clipboard.js';
 import { getChatImageMimeType } from '../../common/chat-image-attachment.js';
 import { NativeBridgeProxy } from '../../platforms/bridges/renderer.ts';
 import { createRendererTranslator, resolveRendererLocale } from '../locale.ts';
-import { createTranslatorForSkillMgr, getBuiltinSkillDescription } from '../../main/applications/skillmgr/locale/renderer.js';
+import {
+    createTranslatorForSkillMgr,
+    getBuiltinSkillDescription
+} from '../../main/applications/skillmgr/locale/renderer.js';
 import {
     getSlashCommands,
     filterSlashCommands,
@@ -1070,7 +1073,7 @@ class AgentInput extends HTMLElement {
                 (img, idx) => `
                 <div class="agent-input-image-thumb" data-img-idx="${idx}">
                     <img src="${escapeHtml(img.dataUrl)}" alt="${escapeHtml(img.name)}" class="agent-input-image-thumb-img" />
-                    <button class="agent-input-image-thumb-remove" data-img-idx="${idx}" title="删除图片">
+                    <button class="agent-input-image-thumb-remove" data-img-idx="${idx}" title="${escapeHtml(this._t('renderer.agentInput.removeImage'))}" aria-label="${escapeHtml(this._t('renderer.agentInput.removeImage'))}">
                         <i class="fas fa-times"></i>
                     </button>
                 </div>
@@ -1726,7 +1729,7 @@ class AgentInput extends HTMLElement {
      * 生成模型按钮的显示文字：模型名
      */
     getModelButtonLabel() {
-        return this.selectedModel || '模型';
+        return this.selectedModel || this._t('renderer.model.select');
     }
 
     /**
@@ -1900,8 +1903,13 @@ class AgentInput extends HTMLElement {
 
     _skillDescriptionForDisplay(skill) {
         // SkillMgr lists installed skills beside its own manage-skills command.
-        if (skill.bundleName === 'skillmgr' && skill.name === 'manage-skills' &&
-            this.availableSkills.some((entry) => entry !== skill && entry.bundleName === skill.bundleName && entry.name === skill.name)) {
+        if (
+            skill.bundleName === 'skillmgr' &&
+            skill.name === 'manage-skills' &&
+            this.availableSkills.some(
+                (entry) => entry !== skill && entry.bundleName === skill.bundleName && entry.name === skill.name
+            )
+        ) {
             return skill.description;
         }
         return getBuiltinSkillDescription(skill.bundleName, skill.name, skill.description, this._skillDescriptionT);

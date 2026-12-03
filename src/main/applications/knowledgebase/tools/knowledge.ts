@@ -81,7 +81,7 @@ export class ListKnowledgeBasesTool extends BaseTool<typeof ListKnowledgeBasesAr
             return `
             <div class="flex items-center gap-2 mt-1 mb-1 text-xs text-slate-500">
                 <span class="animate-pulse">📚</span>
-                <span>${escapeHtml(t('card.loading'))}</span>
+                <span>${escapeHtml(t('knowledgebase.list.loading'))}</span>
             </div>`;
         }
 
@@ -89,7 +89,7 @@ export class ListKnowledgeBasesTool extends BaseTool<typeof ListKnowledgeBasesAr
             return `
             <div class="flex items-center gap-2 mt-1 mb-1 text-xs text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
                 <span>❌</span>
-                <span>${toolcall.result || escapeHtml(t('card.failed'))}</span>
+                <span>${escapeHtml(toolcall.result || t('knowledgebase.list.failed'))}</span>
             </div>`;
         }
 
@@ -106,7 +106,7 @@ export class ListKnowledgeBasesTool extends BaseTool<typeof ListKnowledgeBasesAr
                     return `
                     <div class="flex items-center gap-2 mt-1 mb-1 text-xs text-slate-400">
                         <span>📚</span>
-                        <span>${escapeHtml(t('card.empty'))}</span>
+                        <span>${escapeHtml(t('knowledgebase.list.none'))}</span>
                     </div>`;
                 }
 
@@ -134,7 +134,7 @@ export class ListKnowledgeBasesTool extends BaseTool<typeof ListKnowledgeBasesAr
                 return `
                 <div class="flex items-center gap-2 mt-1 mb-1 text-xs text-slate-500">
                     <span>📚</span>
-                    <span>${escapeHtml(t('card.loaded'))}</span>
+                    <span>${escapeHtml(t('knowledgebase.list.loaded'))}</span>
                 </div>`;
             }
         }

@@ -181,7 +181,9 @@ export class WebFetchTool extends BaseTool<typeof WebFetchArgsSchema> {
             query: url,
             resultCountExtractor: (result) => {
                 const chars = result.length;
-                return t(chars === 1 ? 'search.card.character' : 'search.card.characters', { count: chars });
+                return t(chars === 1 ? 'search.webfetch.charCountOne' : 'search.webfetch.charCount', {
+                    count: chars.toLocaleString()
+                });
             }
         });
 
@@ -189,11 +191,25 @@ export class WebFetchTool extends BaseTool<typeof WebFetchArgsSchema> {
         if (toolcall.status === 'running' && toolcall.result) {
             return base.replace(
                 '</div>',
-                `<span class="truncate text-xs text-slate-500 ml-1">${escapeHtml(toolcall.result)}</span></div>`
+                `<span class="truncate text-xs text-slate-500 ml-1">${escapeHtml(this.formatProgress(toolcall.result))}</span></div>`
             );
         }
 
         return base;
+    }
+
+    private formatProgress(progress: string): string {
+        if (progress === '⏳ 正在直接获取页面…') return t('search.webfetch.direct');
+        if (progress === '⏳ 正在提取 Meta 标签信息…') return t('search.webfetch.extractMeta');
+        const fetching = /^⏳ 正在通过 (.+) 获取…$/.exec(progress);
+        if (fetching) return t('search.webfetch.fetchingVia', { name: fetching[1] });
+        const directRetry = /^⏳ 正在重试直接获取 \(第(\d+)次\)…$/.exec(progress);
+        if (directRetry) return t('search.webfetch.directRetry', { attempt: directRetry[1] });
+        const retry = /^⏳ 正在重试 (.+) \(第(\d+)次\)…$/.exec(progress);
+        if (!retry) return progress;
+        const [, name, attempt] = retry;
+        if (name === 'Meta 提取') return t('search.webfetch.retryMeta', { attempt });
+        return t('search.webfetch.retryVia', { name, attempt });
     }
 
     renderToolCallCli(toolcall: ToolCall, width: number): string[] | undefined {

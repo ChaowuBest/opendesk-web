@@ -346,7 +346,7 @@ function builtinSlashCommands(): SlashCommandDef[] {
     return [
         {
             name: 'new',
-            description: t('renderer.wizard.createTask'),
+            description: t('renderer.slash.new'),
             icon: 'fa-plus',
             iconBg: CMD_COLORS.bg,
             iconColor: CMD_COLORS.text
@@ -368,7 +368,7 @@ function builtinSlashCommands(): SlashCommandDef[] {
         },
         {
             name: 'exit',
-            description: t('exit.description'),
+            description: t('renderer.slash.exit'),
             icon: 'fa-right-from-bracket',
             iconBg: CMD_DANGER_COLORS.bg,
             iconColor: CMD_DANGER_COLORS.text,
@@ -376,7 +376,7 @@ function builtinSlashCommands(): SlashCommandDef[] {
         },
         {
             name: 'quit',
-            description: t('exit.description'),
+            description: t('renderer.slash.exit'),
             icon: 'fa-right-from-bracket',
             iconBg: CMD_DANGER_COLORS.bg,
             iconColor: CMD_DANGER_COLORS.text,
@@ -384,28 +384,28 @@ function builtinSlashCommands(): SlashCommandDef[] {
         },
         {
             name: 'cancel',
-            description: t('cancel.description'),
+            description: t('renderer.slash.cancel'),
             icon: 'fa-ban',
             iconBg: CMD_COLORS.bg,
             iconColor: CMD_COLORS.text
         },
         {
             name: 'fork',
-            description: t('renderer.slash.copy'),
+            description: t('renderer.slash.fork'),
             icon: 'fa-code-fork',
             iconBg: CMD_COLORS.bg,
             iconColor: CMD_COLORS.text
         },
         {
             name: 'compact',
-            description: t('compact.description'),
+            description: t('renderer.slash.compact'),
             icon: 'fa-compress',
             iconBg: CMD_COLORS.bg,
             iconColor: CMD_COLORS.text
         },
         {
             name: 'stop',
-            description: t('stop.description'),
+            description: t('renderer.slash.stop'),
             icon: 'fa-stop',
             iconBg: CMD_DANGER_COLORS.bg,
             iconColor: CMD_DANGER_COLORS.text,
@@ -413,7 +413,7 @@ function builtinSlashCommands(): SlashCommandDef[] {
         },
         {
             name: 'config',
-            description: t('renderer.slash.settings'),
+            description: t('renderer.slash.config'),
             icon: 'fa-gear',
             iconBg: CMD_COLORS.bg,
             iconColor: CMD_COLORS.text
@@ -572,9 +572,10 @@ export async function executeSlashCommand(
                 icon: 'fa-right-from-bracket',
                 iconBg: '#FEF2F2',
                 iconColor: '#DC2626',
-                title: '退出 OpenDesk',
-                message: '确定要退出 OpenDesk 吗？',
-                confirmText: '退出',
+                title: t('renderer.slash.exit'),
+                message: t('renderer.slash.quitConfirm'),
+                confirmText: t('renderer.slash.quit'),
+                cancelText: escapeModalText(t('common.cancel')) || undefined,
                 danger: true
             });
             if (confirmed) {

@@ -10,6 +10,10 @@
  */
 
 export const enUs: Record<string, string> = {
+    'knowledgebase.list.loading': 'Loading knowledge bases…',
+    'knowledgebase.list.none': 'No knowledge bases',
+    'knowledgebase.list.failed': 'Loading failed',
+    'knowledgebase.list.loaded': 'Knowledge base list retrieved',
     'card.results': 'Results: ${count}',
     'card.loading': 'Loading knowledge bases…',
     'card.failed': 'Failed to load',

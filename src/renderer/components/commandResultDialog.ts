@@ -21,9 +21,11 @@ export interface CommandResultDialogOptions {
 
 let t = createRendererTranslator();
 let closeActiveDialog: (() => void) | undefined;
+let refreshActiveLabels: (() => void) | undefined;
 
 function updateTranslator(setting: unknown): void {
     t = createRendererTranslator(setting as any);
+    refreshActiveLabels?.();
 }
 
 if (typeof window !== 'undefined') {
@@ -187,8 +189,6 @@ export function showCommandResultDialog(options: CommandResultDialogOptions): vo
 </div>`;
 
     const title = options.title || options.commandName;
-    const closeLabel = t('renderer.pluginCommand.close');
-    const copyLabel = t('renderer.pluginCommand.copy');
     const titleElement = overlay.querySelector('[data-command-result-title]')!;
     const commandElement = overlay.querySelector('[data-command-result-command]')!;
     const outputElement = overlay.querySelector('[data-command-result-output]')!;
@@ -200,19 +200,30 @@ export function showCommandResultDialog(options: CommandResultDialogOptions): vo
     titleElement.textContent = title;
     commandElement.textContent = `/${options.commandName}`;
     outputElement.textContent = options.output;
-    outputLabel.textContent = t('renderer.pluginCommand.output');
-    copyButton.title = copyLabel;
-    copyButton.setAttribute('aria-label', copyLabel);
+    const refreshLabels = () => {
+        const closeLabel = t('renderer.pluginCommand.close');
+        const copyLabel = t(
+            copyButton.dataset.copyState === 'copied' ? 'renderer.pluginCommand.copied' : 'renderer.pluginCommand.copy'
+        );
+        outputLabel.textContent = t('renderer.pluginCommand.output');
+        copyButton.title = copyLabel;
+        copyButton.setAttribute('aria-label', copyLabel);
+        headerCloseButton.setAttribute('aria-label', closeLabel);
+        overlay.querySelector('[data-command-result-close-label]')!.textContent = closeLabel;
+    };
     headerCloseButton.innerHTML = renderIcon('fa-xmark');
-    headerCloseButton.setAttribute('aria-label', closeLabel);
-    overlay.querySelector('[data-command-result-close-label]')!.textContent = closeLabel;
+    refreshActiveLabels = refreshLabels;
+    refreshLabels();
 
     let copyFeedbackTimer: ReturnType<typeof setTimeout> | undefined;
     const close = () => {
         if (copyFeedbackTimer) clearTimeout(copyFeedbackTimer);
         document.removeEventListener('keydown', keydownHandler);
         overlay.remove();
-        if (closeActiveDialog === close) closeActiveDialog = undefined;
+        if (closeActiveDialog === close) {
+            closeActiveDialog = undefined;
+            refreshActiveLabels = undefined;
+        }
     };
     const keydownHandler = (event: KeyboardEvent) => {
         if (event.key !== 'Escape') return;
@@ -230,14 +241,11 @@ export function showCommandResultDialog(options: CommandResultDialogOptions): vo
             .then(() => {
                 copyButton.dataset.copyState = 'copied';
                 copyButton.innerHTML = renderIcon('fa-check');
-                const copiedLabel = t('renderer.pluginCommand.copied');
-                copyButton.title = copiedLabel;
-                copyButton.setAttribute('aria-label', copiedLabel);
+                refreshLabels();
                 copyFeedbackTimer = setTimeout(() => {
                     copyButton.dataset.copyState = '';
                     copyButton.innerHTML = renderIcon('fa-copy');
-                    copyButton.title = copyLabel;
-                    copyButton.setAttribute('aria-label', copyLabel);
+                    refreshLabels();
                 }, 1600);
             })
             .catch(() => {});

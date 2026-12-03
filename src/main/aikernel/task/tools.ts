@@ -159,7 +159,9 @@ class ListRecentTasksTool extends BaseTool<typeof ListRecentTasksSchema> {
         let detail = escapeHtml(dateRange);
         if (toolcall.status === 'success' && toolcall.result) {
             const taskCount = (toolcall.result.match(/^## /gm) ?? []).length;
-            detail += t('taskCard.totalSuffix', { count: taskCount });
+            detail += escapeHtml(
+                t(taskCount === 1 ? 'tools.listTasks.countOne' : 'tools.listTasks.count', { count: taskCount })
+            );
         }
 
         return `<div class="od-inline-toolcall-container">

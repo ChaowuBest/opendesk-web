@@ -683,28 +683,28 @@ export class CreateSubTaskTool extends BaseTool<typeof CreateSubTaskArgsSchema> 
 
         let statusBadge = '';
         if (isRunning) {
-            statusBadge = `<span class="subtask-badge--info flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-notch fa-spin text-[8px]"></i>${escapeHtml(t('toolcall.status.running'))}</span>`;
+            statusBadge = `<span class="subtask-badge--info flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-notch fa-spin text-[8px]"></i>${escapeHtml(t('tools.subtask.status.running'))}</span>`;
         } else if (isError) {
-            statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>${escapeHtml(t('toolcall.status.error'))}</span>`;
+            statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>${escapeHtml(t('tools.subtask.status.failed'))}</span>`;
         } else if (toolcall.status === 'success' && toolcall.result) {
             try {
                 const parsed = JSON.parse(toolcall.result);
                 if (parsed.success !== undefined) {
                     if (parsed.success) {
-                        statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>${escapeHtml(t('taskCard.done'))}</span>`;
+                        statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>${escapeHtml(t('tools.subtask.status.complete'))}</span>`;
                     } else {
-                        statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>${escapeHtml(t('toolcall.status.error'))}</span>`;
+                        statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>${escapeHtml(t('tools.subtask.status.failed'))}</span>`;
                     }
                 } else if (parsed.subtask_id) {
-                    statusBadge = `<span class="subtask-badge--warn flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-clock text-[8px]"></i>${escapeHtml(t('taskCard.async'))}</span>`;
+                    statusBadge = `<span class="subtask-badge--warn flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-clock text-[8px]"></i>${escapeHtml(t('tools.subtask.status.async'))}</span>`;
                 }
             } catch {
-                statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>${escapeHtml(t('taskCard.done'))}</span>`;
+                statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>${escapeHtml(t('tools.subtask.status.complete'))}</span>`;
             }
         }
 
         const asyncTag = isAsync
-            ? `<span class="subtask-badge--info text-[10px] font-medium px-1.5 py-0.5 rounded">${escapeHtml(t('taskCard.async'))}</span>`
+            ? `<span class="subtask-badge--info text-[10px] font-medium px-1.5 py-0.5 rounded">${escapeHtml(t('tools.subtask.status.async'))}</span>`
             : '';
 
         const toolName = t('tools.createSubTask.name');
@@ -728,7 +728,7 @@ export class CreateSubTaskTool extends BaseTool<typeof CreateSubTaskArgsSchema> 
             if (progressHtml) {
                 bodyContent = `<div class="px-3.5 py-2.5">${progressHtml}</div>`;
             } else {
-                bodyContent = `<div class="px-3.5 py-2.5 flex items-center gap-2 text-[12px] text-gray-400"><i class="fa-solid fa-circle-notch fa-spin text-blue-400"></i>${escapeHtml(t('taskCard.starting'))}</div>`;
+                bodyContent = `<div class="px-3.5 py-2.5 flex items-center gap-2 text-[12px] text-gray-400"><i class="fa-solid fa-circle-notch fa-spin text-blue-400"></i>${escapeHtml(t('tools.subtask.status.starting'))}</div>`;
             }
         } else if (toolcall.status === 'success' && toolcall.result) {
             try {
@@ -961,17 +961,17 @@ export class WaitSubTaskTool extends BaseTool<typeof WaitSubTaskArgsSchema> {
         if (isRunning) {
             statusBadge = `<span class="subtask-badge--warn flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-notch fa-spin text-[8px]"></i>${escapeHtml(t('taskCard.waiting'))}</span>`;
         } else if (isError) {
-            statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>${escapeHtml(t('toolcall.status.error'))}</span>`;
+            statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>${escapeHtml(t('tools.subtask.status.failed'))}</span>`;
         } else if (toolcall.status === 'success' && toolcall.result) {
             try {
                 const parsed = JSON.parse(toolcall.result);
                 if (parsed.success) {
-                    statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>${escapeHtml(t('taskCard.done'))}</span>`;
+                    statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>${escapeHtml(t('tools.subtask.status.complete'))}</span>`;
                 } else {
-                    statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>${escapeHtml(t('toolcall.status.error'))}</span>`;
+                    statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>${escapeHtml(t('tools.subtask.status.failed'))}</span>`;
                 }
             } catch {
-                statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>${escapeHtml(t('taskCard.done'))}</span>`;
+                statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>${escapeHtml(t('tools.subtask.status.complete'))}</span>`;
             }
         }
 
@@ -1088,14 +1088,14 @@ export class AttachToSubTaskTool extends BaseTool<typeof AttachToSubTaskArgsSche
         const iconBg = isError ? 'subtask-icon--error' : 'subtask-icon--violet';
 
         const modeTag = args.isAsync
-            ? `<span class="subtask-badge--warn text-[10px] font-medium px-1.5 py-0.5 rounded">${escapeHtml(t('taskCard.async'))}</span>`
+            ? `<span class="subtask-badge--warn text-[10px] font-medium px-1.5 py-0.5 rounded">${escapeHtml(t('tools.subtask.status.async'))}</span>`
             : `<span class="subtask-badge--info text-[10px] font-medium px-1.5 py-0.5 rounded">${escapeHtml(t('taskCard.sync'))}</span>`;
 
         let statusBadge = '';
         if (isRunning) {
-            statusBadge = `<span class="subtask-badge--info flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-notch fa-spin text-[8px]"></i>${escapeHtml(t('toolcall.status.running'))}</span>`;
+            statusBadge = `<span class="subtask-badge--info flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-notch fa-spin text-[8px]"></i>${escapeHtml(t('tools.subtask.status.running'))}</span>`;
         } else if (isError) {
-            statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>${escapeHtml(t('toolcall.status.error'))}</span>`;
+            statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>${escapeHtml(t('tools.subtask.status.failed'))}</span>`;
         } else if (toolcall.status === 'success') {
             statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>${escapeHtml(t('taskCard.sent'))}</span>`;
         }
@@ -1242,7 +1242,7 @@ export class AttemptCompletionSubTaskTool extends BaseTool<typeof AttemptComplet
                     </div>
                     <div class="subtask-result-badge flex items-center gap-1 px-2 py-0.5 rounded">
                         <i class="fa-solid fa-circle-xmark text-[9px]"></i>
-                        <span class="text-[10px] font-medium">${escapeHtml(t('toolcall.status.error'))}</span>
+                        <span class="text-[10px] font-medium">${escapeHtml(t('tools.subtask.status.failed'))}</span>
                     </div>
                 </div>
                 ${messageHtml ? `<div class="subtask-result-message px-3.5 py-2.5 text-xs leading-relaxed markdown-body">${messageHtml}</div>` : ''}

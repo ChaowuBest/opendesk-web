@@ -10,6 +10,10 @@
  */
 
 export const zhCn: Record<string, string> = {
+    'knowledgebase.list.loading': '加载知识库列表...',
+    'knowledgebase.list.none': '暂无知识库',
+    'knowledgebase.list.failed': '加载失败',
+    'knowledgebase.list.loaded': '已获取知识库列表',
     'card.results': '${count} 条结果',
     'card.loading': '加载知识库列表...',
     'card.failed': '加载失败',
