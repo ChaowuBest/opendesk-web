@@ -10,7 +10,11 @@
  */
 
 import { escapeHtml } from '../../../../common/utils/escape.js';
-import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from '../../../../renderer/components/dropdown-select.js';
+import {
+    bindDropdownSelects,
+    renderDropdownSelect,
+    updateDropdownSelect
+} from '../../../../renderer/components/dropdown-select.js';
 import dropdownCss from '../../../../renderer/styles/dropdown.css?inline';
 import { showConfirmModal } from '../../../../renderer/components/confirmModal';
 
@@ -25,7 +29,7 @@ const FALLBACK_BASE_URL = 'http://127.0.0.1:9100';
  * 「重置列宽」直接按这份数据设置内联宽度——不依赖 CSS 兜底，
  * 避免清空存储后因样式层级差异出现列宽错乱。
  * 索引：1 复选框 / 2 时间 / 3 智能体 / 4 会话 / 5 工具 / 6 命令 /
- *       7 决策 / 8 风险 / 9 延迟 / 10 原因 / 11 操作
+ *       7 决策 / 8 风险 / 9 延迟 / 10 原因 / 11 详情 / 12 操作
  */
 const DEFAULT_CALLS_COL_WIDTHS: Record<string, number> = {
     '2': 123,
@@ -37,8 +41,12 @@ const DEFAULT_CALLS_COL_WIDTHS: Record<string, number> = {
     '8': 70,
     '9': 81,
     '10': 402,
-    '11': 117
+    '11': 66,
+    '12': 117
 };
+
+/** 「设为默认列宽」持久化 key（与当前宽度缓存分开，重置时不受影响） */
+const CALLS_COL_DEFAULTS_KEY = 'agentgate-calls-colwidths-default-v3';
 
 /** 缓存最近一次从 bridge 拿到的端口，供同步代码路径（如 _loadDash）使用 */
 let _cachedGatePort: number | null = null;
@@ -374,6 +382,8 @@ const T: Record<string, { zh: string; en: string }> = {
     copyRecord: { zh: '复制记录', en: 'Copy Records' },
     resetColWidths: { zh: '重置列宽', en: 'Reset Column Widths' },
     resetColWidthsDone: { zh: '已恢复默认列宽', en: 'Column widths reset to default' },
+    setColDefaults: { zh: '设为默认列宽', en: 'Set as Default' },
+    setColDefaultsDone: { zh: '当前列宽已设为默认', en: 'Current column widths saved as default' },
     copySelected: { zh: '复制所选', en: 'Copy Selected' },
     copyCurrentPage: { zh: '复制当前页', en: 'Copy Current Page' },
     copyFormatTsv: { zh: 'TSV', en: 'TSV' },
@@ -381,7 +391,53 @@ const T: Record<string, { zh: string; en: string }> = {
     copySuccess: { zh: '已复制 {count} 条', en: 'Copied {count} record(s)' },
     copySuccessPage: { zh: '已复制当前页 {count} 条', en: 'Copied {count} record(s) on this page' },
     copyFailed: { zh: '复制失败', en: 'Copy failed' },
-    copyNoneSelected: { zh: '未选择记录', en: 'No records selected' }
+    copyNoneSelected: { zh: '未选择记录', en: 'No records selected' },
+    // 判定依据 / 详情抽屉（对齐 AgentMoss Python 看板）
+    detail: { zh: '详情', en: 'Detail' },
+    detailTitle: { zh: '工具调用详情', en: 'Tool Call Detail' },
+    detailAction: { zh: '动作', en: 'Action' },
+    detailContext: { zh: '上下文', en: 'Context' },
+    detailRaw: { zh: '原始 moss_response', en: 'Raw moss_response' },
+    detailSource: { zh: '来源', en: 'Source' },
+    detailConfidence: { zh: '置信度', en: 'Confidence' },
+    detailActionType: { zh: '动作类型', en: 'Action Type' },
+    detailActionDetail: { zh: '动作详情', en: 'Action Detail' },
+    detailActionDesc: { zh: '动作描述', en: 'Action Desc' },
+    detailUserPrompt: { zh: '用户 Prompt', en: 'User Prompt' },
+    detailSessionCwd: { zh: '会话 CWD', en: 'Session CWD' },
+    detailOs: { zh: '操作系统', en: 'OS' },
+    detailL3Outcome: { zh: 'L3 结局', en: 'L3 Outcome' },
+    detailDegraded: { zh: 'L3 降级', en: 'Degraded' },
+    detailStorageDegraded: { zh: '存储降级', en: 'Storage Degraded' },
+    detailEvidence: { zh: '证据', en: 'Evidence' },
+    detailLine: { zh: '行', en: 'Line' },
+    detailColumn: { zh: '列', en: 'Column' },
+    detailRule: { zh: '规则', en: 'Rule' },
+    detailPattern: { zh: '模式', en: 'Pattern' },
+    detailScanned: { zh: '已扫描字节', en: 'Scanned bytes' },
+    detailTruncated: { zh: '已截断', en: 'Truncated' },
+    detailAsk: { zh: '建议确认', en: 'Ask Recommended' },
+    detailAskReason: { zh: '建议确认原因', en: 'Ask Reason' },
+    detailCopyJson: { zh: '复制详情 JSON', en: 'Copy Detail JSON' },
+    detailCopied: { zh: '详情 JSON 已复制', en: 'Detail JSON copied' },
+    detailNoData: { zh: '（无）', en: '(none)' },
+    srcWhitelist: { zh: '白名单', en: 'Whitelist' },
+    srcPolicy: { zh: '客户策略', en: 'Policy' },
+    srcDisabled: { zh: '已禁用', en: 'Disabled' },
+    srcDegraded: { zh: '降级', en: 'Degraded' },
+    degradedBadge: { zh: '降级', en: 'Degraded' },
+    storageDegradedBadge: { zh: '存储降级', en: 'Storage degraded' },
+    decision: { zh: '决策', en: 'Decision' },
+    riskLabel: { zh: '风险', en: 'Risk' },
+    typeLabel: { zh: '类型', en: 'Type' },
+    layersLabel: { zh: '触发层', en: 'Layers' },
+    sessionLabel: { zh: '会话', en: 'Session' },
+    time: { zh: '时间', en: 'Time' },
+    tool: { zh: '工具', en: 'Tool' },
+    command: { zh: '命令', en: 'Command' },
+    cwd: { zh: 'CWD', en: 'CWD' },
+    reason: { zh: '原因', en: 'Reason' },
+    close: { zh: '关闭', en: 'Close' }
 };
 
 function tr(key: string): string {
@@ -970,14 +1026,14 @@ const DASH_LIGHT = `
 .ag-dash-panel .ag-row-check { cursor: pointer; }
 
 /* 列宽：table-layout:fixed，默认宽度足够显示典型内容，超宽可横向滚动。
-   ⚠️ 列序以 **AgentGate 0.9.19** 的 dashboard 为准（共 11 列）：
-   复选框 | Time | Agent | Session | Tool | Command | Decision | Risk | Latency | Reason | Action
+   ⚠️ 列序以 **AgentGate 0.9.19** 的 dashboard 为准（共 12 列，含详情）：
+   复选框 | Time | Agent | Session | Tool | Command | Decision | Risk | Latency | Reason | Detail | Action
    0.9.18 及以前是 10 列（无 Tool）。nth-child 必须随列序同步，否则
    table-layout:fixed 下所有列宽度整体错位（表头与内容对不上）。 */
 /* ⚠️ 必须是 max-content 而不是 auto：table 的 width:auto 会**撑满容器**，
    配合 table-layout:fixed 时拖宽一列会把其他列压缩回容器宽度（"总宽被锁死、
    其他列跟着变"）；max-content 让表格宽度 = 列宽总和，超容器时横向滚动。 */
-.ag-dash-panel #calls-panel table { table-layout: fixed; width: max-content; min-width: 1676px; } /* 列宽总和：默认就比面板宽，横向滚动条常显 */
+.ag-dash-panel #calls-panel table { table-layout: fixed; width: max-content; min-width: 1742px; } /* 列宽总和：默认就比面板宽，横向滚动条常显 */
 /* 横向滚动条**常显**：WSLg/Electron 的 overlay 滚动条在不操作时隐藏，用户会以为
    表格右侧被裁掉、够不到最右列（拖宽后尤其明显）。这里用自定义样式强制可见。 */
 .ag-dash-panel #calls-panel .table-wrap { overflow-x: auto; }
@@ -1056,6 +1112,92 @@ const DASH_LIGHT = `
     box-shadow: 0 4px 16px rgba(0,0,0,.14); pointer-events: none;
     white-space: pre-wrap; word-break: break-word;
 }
+
+/* ── 判定依据：Source / 状态徽标 + 详情列 + 详情抽屉（对齐 AgentMoss Python 看板） ── */
+.ag-dash-panel .ag-source-badge {
+    display: inline-block; margin-left: 4px; padding: 1px 6px; border-radius: 8px;
+    font-size: 10px; font-weight: 600; background: var(--ag-code-bg); color: var(--ag-text-secondary);
+    border: 1px solid var(--ag-divider); cursor: help; vertical-align: middle;
+}
+.ag-dash-panel .ag-source-badge.src-l3 {
+    background: rgba(0,122,255,.08); color: var(--ag-accent); border-color: rgba(0,122,255,.2);
+}
+.ag-dash-panel .ag-source-badge.src-allow {
+    background: rgba(52,199,89,.10); color: var(--ag-green); border-color: rgba(52,199,89,.2);
+}
+.ag-dash-panel .ag-source-badge.src-degraded {
+    background: rgba(255,149,0,.12); color: var(--ag-orange); border-color: rgba(255,149,0,.25);
+}
+.ag-dash-panel .ag-source-badge.src-legacy { border-style: dashed; }
+/* 风险徽章（与 Python 看板 badge-low/medium/high/critical 对齐） */
+.ag-dash-panel .badge-low { background: rgba(52,199,89,.12); color: var(--ag-green); }
+.ag-dash-panel .badge-medium { background: rgba(255,204,0,.16); color: #A67C00; }
+.ag-dash-panel .badge-high { background: rgba(255,149,0,.12); color: var(--ag-orange); }
+.ag-dash-panel .badge-critical { background: rgba(255,59,48,.12); color: var(--ag-red); }
+.ag-dash-panel .ag-status-badge {
+    display: inline-block; margin-left: 4px; padding: 1px 6px; border-radius: 8px;
+    font-size: 10px; font-weight: 600; background: rgba(255,149,0,.12); color: var(--ag-orange);
+    border: 1px solid rgba(255,149,0,.25); cursor: help; vertical-align: middle;
+}
+.ag-dash-panel .ag-status-badge.ask {
+    background: rgba(0,122,255,.08); color: var(--ag-accent); border-color: rgba(0,122,255,.2);
+}
+/* AgentGate 0.9.29 自带的列宽按钮：dashboard 脚本不会执行（HTML 经 innerHTML 注入），
+   而且 OpenDesk 已在 .ag-tab-actions 里提供可用的中文按钮，隐藏避免重复与错位。 */
+.ag-dash-panel #set-col-defaults,
+.ag-dash-panel #reset-col-widths { display: none !important; }
+/* 语言由 OpenDesk 自身 locale 决定；看板脚本不执行，内置切换按钮无效，隐藏避免误导。 */
+.ag-dash-panel #lang-switch { display: none !important; }
+.ag-dash-panel .ag-detail-link {
+    color: var(--ag-accent); font-size: 12px; text-decoration: none; white-space: nowrap; cursor: pointer;
+}
+.ag-dash-panel .ag-detail-link:hover { text-decoration: underline; }
+.ag-dash-panel #calls-panel thead th.ag-detail-th,
+.ag-dash-panel #calls-panel td.ag-detail-cell { width: 66px; min-width: 66px; }
+.ag-dash-panel .ag-detail-modal {
+    position: fixed; inset: 0; display: none; align-items: center; justify-content: center; z-index: 100002;
+}
+.ag-dash-panel .ag-detail-modal.show { display: flex; }
+.ag-dash-panel .ag-detail-backdrop { position: absolute; inset: 0; background: rgba(0,0,0,.35); }
+.ag-dash-panel .ag-detail-box {
+    position: relative; display: flex; flex-direction: column;
+    width: min(980px, 92vw); min-width: 0; max-height: 88vh;
+    background: var(--ag-modal-bg, var(--ag-card-bg, #fff)); border-radius: 12px;
+    padding: 16px 18px; box-shadow: 0 12px 48px rgba(0,0,0,.22);
+}
+.ag-dash-panel .ag-detail-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px;
+}
+.ag-dash-panel .ag-detail-title { font-size: 15px; font-weight: 700; color: var(--ag-text); }
+.ag-dash-panel .ag-detail-close {
+    border: none; background: transparent; font-size: 22px; line-height: 1; color: var(--ag-text-secondary);
+    cursor: pointer; padding: 0 4px;
+}
+.ag-dash-panel .ag-detail-close:hover { color: var(--ag-text); }
+.ag-dash-panel .ag-detail-content { overflow: auto; max-height: calc(88vh - 64px); }
+.ag-dash-panel .detail-section { margin-top: 14px; }
+.ag-dash-panel .detail-section h4 {
+    margin: 0 0 8px; font-size: 12px; color: var(--ag-text-secondary);
+    text-transform: uppercase; letter-spacing: .4px;
+}
+.ag-dash-panel .detail-kv {
+    display: grid; grid-template-columns: 150px 1fr; gap: 6px 12px;
+    font-size: 12px; line-height: 1.5;
+}
+.ag-dash-panel .detail-kv .k { color: var(--ag-text-secondary); }
+.ag-dash-panel .detail-kv .v { color: var(--ag-text); word-break: break-word; }
+.ag-dash-panel .detail-pre {
+    margin: 0; padding: 10px 12px; border: 1px solid var(--ag-divider); border-radius: 8px;
+    background: var(--ag-code-bg); max-height: 280px; overflow: auto; white-space: pre-wrap;
+    word-break: break-all; font-size: 11px; line-height: 1.45; color: var(--ag-text);
+}
+.ag-dash-panel .detail-actions { display: flex; gap: 8px; margin: 10px 0 2px; }
+.ag-dash-panel .detail-actions button {
+    padding: 5px 10px; border-radius: 6px; border: 1px solid var(--ag-divider);
+    background: var(--ag-card-bg); color: var(--ag-accent); font-size: 12px; cursor: pointer;
+}
+.ag-dash-panel .detail-actions button:hover { background: var(--ag-accent); color: #fff; border-color: var(--ag-accent); }
+.ag-dash-panel .detail-empty { color: var(--ag-text-secondary); font-size: 12px; }
 `;
 
 const DASH_DARK = `
@@ -1344,14 +1486,14 @@ const DASH_DARK = `
 .ag-dash-panel .ag-row-check { cursor: pointer; }
 
 /* 列宽：table-layout:fixed，默认宽度足够显示典型内容，超宽可横向滚动。
-   ⚠️ 列序以 **AgentGate 0.9.19** 的 dashboard 为准（共 11 列）：
-   复选框 | Time | Agent | Session | Tool | Command | Decision | Risk | Latency | Reason | Action
+   ⚠️ 列序以 **AgentGate 0.9.19** 的 dashboard 为准（共 12 列，含详情）：
+   复选框 | Time | Agent | Session | Tool | Command | Decision | Risk | Latency | Reason | Detail | Action
    0.9.18 及以前是 10 列（无 Tool）。nth-child 必须随列序同步，否则
    table-layout:fixed 下所有列宽度整体错位（表头与内容对不上）。 */
 /* ⚠️ 必须是 max-content 而不是 auto：table 的 width:auto 会**撑满容器**，
    配合 table-layout:fixed 时拖宽一列会把其他列压缩回容器宽度（"总宽被锁死、
    其他列跟着变"）；max-content 让表格宽度 = 列宽总和，超容器时横向滚动。 */
-.ag-dash-panel #calls-panel table { table-layout: fixed; width: max-content; min-width: 1676px; } /* 列宽总和：默认就比面板宽，横向滚动条常显 */
+.ag-dash-panel #calls-panel table { table-layout: fixed; width: max-content; min-width: 1742px; } /* 列宽总和：默认就比面板宽，横向滚动条常显 */
 /* 横向滚动条**常显**：WSLg/Electron 的 overlay 滚动条在不操作时隐藏，用户会以为
    表格右侧被裁掉、够不到最右列（拖宽后尤其明显）。这里用自定义样式强制可见。 */
 .ag-dash-panel #calls-panel .table-wrap { overflow-x: auto; }
@@ -1430,6 +1572,92 @@ const DASH_DARK = `
     box-shadow: 0 4px 16px rgba(0,0,0,.14); pointer-events: none;
     white-space: pre-wrap; word-break: break-word;
 }
+
+/* ── 判定依据：Source / 状态徽标 + 详情列 + 详情抽屉（对齐 AgentMoss Python 看板） ── */
+.ag-dash-panel .ag-source-badge {
+    display: inline-block; margin-left: 4px; padding: 1px 6px; border-radius: 8px;
+    font-size: 10px; font-weight: 600; background: var(--ag-code-bg); color: var(--ag-text-secondary);
+    border: 1px solid var(--ag-divider); cursor: help; vertical-align: middle;
+}
+.ag-dash-panel .ag-source-badge.src-l3 {
+    background: rgba(0,122,255,.08); color: var(--ag-accent); border-color: rgba(0,122,255,.2);
+}
+.ag-dash-panel .ag-source-badge.src-allow {
+    background: rgba(52,199,89,.10); color: var(--ag-green); border-color: rgba(52,199,89,.2);
+}
+.ag-dash-panel .ag-source-badge.src-degraded {
+    background: rgba(255,149,0,.12); color: var(--ag-orange); border-color: rgba(255,149,0,.25);
+}
+.ag-dash-panel .ag-source-badge.src-legacy { border-style: dashed; }
+/* 风险徽章（与 Python 看板 badge-low/medium/high/critical 对齐） */
+.ag-dash-panel .badge-low { background: rgba(52,199,89,.12); color: var(--ag-green); }
+.ag-dash-panel .badge-medium { background: rgba(255,204,0,.16); color: #FFD60A; }
+.ag-dash-panel .badge-high { background: rgba(255,149,0,.12); color: var(--ag-orange); }
+.ag-dash-panel .badge-critical { background: rgba(255,59,48,.12); color: var(--ag-red); }
+.ag-dash-panel .ag-status-badge {
+    display: inline-block; margin-left: 4px; padding: 1px 6px; border-radius: 8px;
+    font-size: 10px; font-weight: 600; background: rgba(255,149,0,.12); color: var(--ag-orange);
+    border: 1px solid rgba(255,149,0,.25); cursor: help; vertical-align: middle;
+}
+.ag-dash-panel .ag-status-badge.ask {
+    background: rgba(0,122,255,.08); color: var(--ag-accent); border-color: rgba(0,122,255,.2);
+}
+/* AgentGate 0.9.29 自带的列宽按钮：dashboard 脚本不会执行（HTML 经 innerHTML 注入），
+   而且 OpenDesk 已在 .ag-tab-actions 里提供可用的中文按钮，隐藏避免重复与错位。 */
+.ag-dash-panel #set-col-defaults,
+.ag-dash-panel #reset-col-widths { display: none !important; }
+/* 语言由 OpenDesk 自身 locale 决定；看板脚本不执行，内置切换按钮无效，隐藏避免误导。 */
+.ag-dash-panel #lang-switch { display: none !important; }
+.ag-dash-panel .ag-detail-link {
+    color: var(--ag-accent); font-size: 12px; text-decoration: none; white-space: nowrap; cursor: pointer;
+}
+.ag-dash-panel .ag-detail-link:hover { text-decoration: underline; }
+.ag-dash-panel #calls-panel thead th.ag-detail-th,
+.ag-dash-panel #calls-panel td.ag-detail-cell { width: 66px; min-width: 66px; }
+.ag-dash-panel .ag-detail-modal {
+    position: fixed; inset: 0; display: none; align-items: center; justify-content: center; z-index: 100002;
+}
+.ag-dash-panel .ag-detail-modal.show { display: flex; }
+.ag-dash-panel .ag-detail-backdrop { position: absolute; inset: 0; background: rgba(0,0,0,.35); }
+.ag-dash-panel .ag-detail-box {
+    position: relative; display: flex; flex-direction: column;
+    width: min(980px, 92vw); min-width: 0; max-height: 88vh;
+    background: var(--ag-modal-bg, var(--ag-card-bg, #fff)); border-radius: 12px;
+    padding: 16px 18px; box-shadow: 0 12px 48px rgba(0,0,0,.22);
+}
+.ag-dash-panel .ag-detail-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px;
+}
+.ag-dash-panel .ag-detail-title { font-size: 15px; font-weight: 700; color: var(--ag-text); }
+.ag-dash-panel .ag-detail-close {
+    border: none; background: transparent; font-size: 22px; line-height: 1; color: var(--ag-text-secondary);
+    cursor: pointer; padding: 0 4px;
+}
+.ag-dash-panel .ag-detail-close:hover { color: var(--ag-text); }
+.ag-dash-panel .ag-detail-content { overflow: auto; max-height: calc(88vh - 64px); }
+.ag-dash-panel .detail-section { margin-top: 14px; }
+.ag-dash-panel .detail-section h4 {
+    margin: 0 0 8px; font-size: 12px; color: var(--ag-text-secondary);
+    text-transform: uppercase; letter-spacing: .4px;
+}
+.ag-dash-panel .detail-kv {
+    display: grid; grid-template-columns: 150px 1fr; gap: 6px 12px;
+    font-size: 12px; line-height: 1.5;
+}
+.ag-dash-panel .detail-kv .k { color: var(--ag-text-secondary); }
+.ag-dash-panel .detail-kv .v { color: var(--ag-text); word-break: break-word; }
+.ag-dash-panel .detail-pre {
+    margin: 0; padding: 10px 12px; border: 1px solid var(--ag-divider); border-radius: 8px;
+    background: var(--ag-code-bg); max-height: 280px; overflow: auto; white-space: pre-wrap;
+    word-break: break-all; font-size: 11px; line-height: 1.45; color: var(--ag-text);
+}
+.ag-dash-panel .detail-actions { display: flex; gap: 8px; margin: 10px 0 2px; }
+.ag-dash-panel .detail-actions button {
+    padding: 5px 10px; border-radius: 6px; border: 1px solid var(--ag-divider);
+    background: var(--ag-card-bg); color: var(--ag-accent); font-size: 12px; cursor: pointer;
+}
+.ag-dash-panel .detail-actions button:hover { background: var(--ag-accent); color: #fff; border-color: var(--ag-accent); }
+.ag-dash-panel .detail-empty { color: var(--ag-text-secondary); font-size: 12px; }
 `;
 
 function injectDashTheme(panel: HTMLElement): void {
@@ -1484,14 +1712,15 @@ function injectDashLocale(panel: HTMLElement): void {
     });
     // Table headers —— 按表分别本地化（不要用全局 th 索引！）
     // AgentGate 的 dashboard 列结构随版本变化（0.9.19 的 Calls 表新增「复选框」和
-    // 「Tool」列，共 11 列）。全局索引会让一处列数变化把后面所有表整体串位。
+    // 「Tool」列；OpenDesk 再补「详情」列，共 12 列）。全局索引会让一处列数变化
+    // 把后面所有表整体串位。
     const localizeTable = (table: Element | null | undefined, labels: string[]) => {
         table?.querySelectorAll('thead th').forEach((th, i) => {
             if (i < labels.length) th.textContent = labels[i];
         });
     };
-    // Calls 表（0.9.19）：复选框 | Time | Agent | Session | Tool | Command |
-    //                      Decision | Risk | Latency | Reason | Action
+    // Calls 表（0.9.19 + 详情）：复选框 | Time | Agent | Session | Tool | Command |
+    //                      Decision | Risk | Latency | Reason | Detail | Action
     localizeTable(panel.querySelector('#recent-calls'), [
         '',
         '时间',
@@ -1503,14 +1732,85 @@ function injectDashLocale(panel: HTMLElement): void {
         '风险',
         '延迟',
         '原因',
+        '详情',
         '操作'
     ]);
     // Agents 表：Agent Type | Hostname | Sessions | Calls
     localizeTable(panel.querySelector('#agents-panel table'), ['智能体类型', '主机', '会话数', '调用数']);
     // Timeline 表：Time | Allow | Deny
     localizeTable(panel.querySelector('#timeline-panel table'), ['时间', '放行', '拦截']);
-    // 注意：flow（会话流）表默认隐藏且不在 dashboard 页签内，未本地化；
-    // 若后续开放该视图，按同样方式单独加一条 localizeTable 即可。
+    // AgentGate 看板 HTML 经 innerHTML 注入，<script> 不执行，data-i18n 不会自动翻译。
+    // 这里按 OpenDesk 的中文用词统一补一遍：筛选栏、Data Flow 页签、存储横幅、
+    // 会话流表头等（含 options 和 placeholder）。
+    const zhI18n: Record<string, string> = {
+        agents: '智能体',
+        sessions: '会话',
+        toolCalls: '工具调用',
+        allow: '放行',
+        deny: '拦截',
+        avgLatency: '平均延迟',
+        storageClear: '清理历史记录',
+        recentCalls: '近期调用',
+        agentsTab: '智能体',
+        timelineTab: '时间线',
+        dataFlowTab: '数据流',
+        copyRecords: '复制记录',
+        copySelected: '复制所选',
+        copyCurrentPage: '复制当前页',
+        deleteSelected: '删除所选',
+        deleteAll: '全部删除',
+        cancel: '取消',
+        filterDecision: '决策',
+        filterAgent: '智能体',
+        filterRisk: '风险',
+        filterSession: '会话',
+        all: '全部',
+        apply: '应用',
+        reset: '重置',
+        resetColWidths: '重置列宽',
+        setColDefaults: '设为默认列宽',
+        time: '时间',
+        agent: '智能体',
+        session: '会话',
+        tool: '工具',
+        command: '命令',
+        decision: '决策',
+        risk: '风险',
+        latency: '延迟',
+        reason: '原因',
+        action: '操作',
+        agentType: '智能体类型',
+        hostname: '主机名',
+        sessionsCol: '会话数',
+        calls: '调用数',
+        flowSession: '会话',
+        flowTurns: '轮次',
+        flowLlm: 'LLM',
+        flowTools: '工具',
+        flowErrors: '错误',
+        flowProc: '进程',
+        flowTokens: 'Token',
+        flowDuration: '耗时',
+        selectSession: '选择一个会话查看其数据流',
+        noSessionSelected: '未选择会话',
+        loadingVersions: '正在加载版本...',
+        riskLow: '低危',
+        riskMedium: '中危',
+        riskHigh: '高危',
+        riskCritical: '极危',
+        noToolCalls: '暂无调用记录',
+        viewChain: '查看攻击链'
+    };
+    panel.querySelectorAll('[data-i18n]').forEach((el) => {
+        const key = el.getAttribute('data-i18n') || '';
+        const text = zhI18n[key];
+        if (text) el.textContent = text;
+    });
+    panel.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
+        if (el.getAttribute('data-i18n-placeholder') === 'sessionIdPlaceholder') {
+            el.setAttribute('placeholder', '会话 ID');
+        }
+    });
 }
 
 // ── Templates ────────────────────────────────────────────────────────────────
@@ -1759,6 +2059,12 @@ class AgentGateEntryWidget extends HTMLElement {
     /** 实时状态表格列宽缓存（列索引 → 像素）；与 _enableColumnResize 内的 saved 是同一引用，
      *  「重置列宽」清空它即可让后续拖动/保存回到默认。 */
     _callsColWidths: Record<string, number> = {};
+    /** 「设为默认列宽」保存的重置基准（列索引 → 像素）；为空时回退代码级默认值 */
+    _callsColDefaults: Record<string, number> = {};
+    /** 详情抽屉当前展示的记录（复制详情 JSON 时用） */
+    _detailRow: any = null;
+    /** Escape 关闭详情抽屉的 document 监听只绑一次 */
+    _detailEscBound = false;
 
     constructor() {
         super();
@@ -2071,6 +2377,9 @@ class AgentGateEntryWidget extends HTMLElement {
             const r = await fetch(dashboardUrl, { headers: authHeadersSync() });
             if (r.ok) {
                 panel.innerHTML = await r.text();
+                // 对齐 Python 看板：调用表新增「详情」列 + 详情抽屉
+                this._ensureDetailColumn(panel);
+                this._ensureDetailModal(panel);
                 injectDashTheme(panel);
                 injectDashLocale(panel);
 
@@ -2162,6 +2471,26 @@ class AgentGateEntryWidget extends HTMLElement {
                 const pageSize = pager?.querySelector<HTMLButtonElement>('#ag-page-size');
                 let refreshPagePending = false;
 
+                // AgentGate 看板自带的筛选栏脚本不会执行（HTML 经 innerHTML 注入），
+                // 这里由 OpenDesk 自己把筛选条件接到 /api/v1/tool_calls 查询参数上。
+                const filterQuery = (): string => {
+                    const params = new URLSearchParams();
+                    const selectValue = (sel: string): string => {
+                        const el = panel.querySelector(sel) as HTMLSelectElement | null;
+                        return el?.value || '';
+                    };
+                    const decision = selectValue('#filter-decision');
+                    const agentType = selectValue('#filter-agent');
+                    const riskLevel = selectValue('#filter-risk');
+                    const sessionEl = panel.querySelector('#filter-session') as HTMLInputElement | null;
+                    const sessionId = (sessionEl?.value || '').trim();
+                    if (decision) params.set('decision', decision);
+                    if (agentType) params.set('agent_type', agentType);
+                    if (riskLevel) params.set('risk_level', riskLevel);
+                    if (sessionId) params.set('session_id', sessionId);
+                    return params.toString();
+                };
+
                 // Stats refresh
                 const refresh = async () => {
                     // 并发保护：postMessage（点击高亮）与 10 秒定时器可能重叠。
@@ -2178,8 +2507,12 @@ class AgentGateEntryWidget extends HTMLElement {
                         const offset = (this._currentPage - 1) * this._pageSize;
                         const _b = baseUrlSync();
                         const _h = authHeadersSync();
+                        const filterQs = filterQuery();
+                        const filterSuffix = filterQs ? `&${filterQs}` : '';
                         const [tc, tcAll, ag, tl] = await Promise.all([
-                            fetch(`${_b}/api/v1/tool_calls?limit=${this._pageSize}&offset=${offset}`, { headers: _h }),
+                            fetch(`${_b}/api/v1/tool_calls?limit=${this._pageSize}&offset=${offset}${filterSuffix}`, {
+                                headers: _h
+                            }),
                             fetch(`${_b}/api/v1/tool_calls?limit=200`, { headers: _h }),
                             fetch(`${_b}/api/v1/agents`, { headers: _h }),
                             fetch(`${_b}/api/v1/timeline?minutes=60`, { headers: _h })
@@ -2189,11 +2522,36 @@ class AgentGateEntryWidget extends HTMLElement {
                         let arr = Array.isArray(tcData) ? tcData : Array.isArray(tcData.data) ? tcData.data : [];
                         const tcTotal = Array.isArray(tcData) ? arr.length : (tcData.total ?? arr.length);
                         this._totalRecords = tcTotal;
-                        const allArr = await tcAll
-                            .json()
-                            .then((r: any) => (Array.isArray(r) ? r : Array.isArray(r.data) ? r.data : []));
+                        const allJson = await tcAll.json();
+                        const allArr = Array.isArray(allJson)
+                            ? allJson
+                            : Array.isArray(allJson.data)
+                              ? allJson.data
+                              : [];
+                        const allTotal = Array.isArray(allJson) ? allArr.length : (allJson.total ?? allArr.length);
                         const agents = await ag.json().then((r: any) => (Array.isArray(r) ? r : []));
                         const timeline = await tl.json().then((r: any) => (Array.isArray(r) ? r : []));
+
+                        // Agent 筛选下拉：看板脚本不执行，选项由 OpenDesk 自己填；保留当前选择
+                        const agentSel = panel.querySelector('#filter-agent') as HTMLSelectElement | null;
+                        if (agentSel) {
+                            const currentAgent = agentSel.value;
+                            const types = Array.from(
+                                new Set(agents.map((a: any) => String(a.agent_type || '')).filter(Boolean))
+                            ).sort();
+                            const existing = Array.from(agentSel.options)
+                                .slice(1)
+                                .map((o) => o.value);
+                            if (types.join('\n') !== existing.join('\n')) {
+                                const allLabel = agentSel.options[0]?.textContent || (isZh() ? '全部' : 'All');
+                                agentSel.innerHTML =
+                                    `<option value="">${escapeHtml(allLabel)}</option>` +
+                                    types
+                                        .map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`)
+                                        .join('');
+                                agentSel.value = types.includes(currentAgent) ? currentAgent : '';
+                            }
+                        }
 
                         // Stats should reflect ALL records, not just current page
                         const allow = allArr.filter((x: any) => x.decision === 'Allow').length;
@@ -2205,7 +2563,8 @@ class AgentGateEntryWidget extends HTMLElement {
                             if (el) el.textContent = v;
                         };
                         setText('stat-agents', String(agents.length));
-                        setText('stat-total', String(tcTotal));
+                        // 顶部统计保持全量口径（与 Allow/Deny/风险分布一致），表格分页用筛选后的 tcTotal
+                        setText('stat-total', String(allTotal));
                         setText('stat-sessions', String(sessions));
                         setText('stat-allow', String(allow));
                         setText('stat-deny', String(deny));
@@ -2251,7 +2610,7 @@ class AgentGateEntryWidget extends HTMLElement {
                             const newOffset = (this._currentPage - 1) * this._pageSize;
                             try {
                                 const pageR = await fetch(
-                                    `${baseUrlSync()}/api/v1/tool_calls?limit=${this._pageSize}&offset=${newOffset}`,
+                                    `${baseUrlSync()}/api/v1/tool_calls?limit=${this._pageSize}&offset=${newOffset}${filterSuffix}`,
                                     { headers: authHeadersSync() }
                                 );
                                 const pageData = await pageR.json();
@@ -2332,34 +2691,49 @@ class AgentGateEntryWidget extends HTMLElement {
                                 badge.textContent = isZh() ? (x.decision === 'Allow' ? '放行' : '拦截') : x.decision;
                                 tdDecision.appendChild(badge);
                                 tr_cells.push(tdDecision);
-                                // Risk level
+                                // Risk level：与 Python 看板一致用徽章展示
                                 const tdRisk = document.createElement('td');
-                                const riskColors: Record<string, string> = {
-                                    critical: 'var(--red)',
-                                    high: 'var(--orange)',
-                                    medium: 'var(--yellow)',
-                                    low: 'var(--muted)'
-                                };
-                                tdRisk.style.color = riskColors[x.risk_level] || 'var(--muted)';
                                 const riskZh: Record<string, string> = {
                                     critical: '极危',
                                     high: '高危',
                                     medium: '中危',
                                     low: '低危'
                                 };
-                                tdRisk.textContent = isZh()
-                                    ? riskZh[x.risk_level] || x.risk_level || '-'
-                                    : x.risk_level || '-';
+                                if (x.risk_level) {
+                                    const riskBadge = document.createElement('span');
+                                    riskBadge.className = `badge badge-${x.risk_level}`;
+                                    riskBadge.textContent = isZh()
+                                        ? riskZh[x.risk_level] || x.risk_level
+                                        : x.risk_level;
+                                    tdRisk.appendChild(riskBadge);
+                                } else {
+                                    tdRisk.textContent = '-';
+                                }
                                 tr_cells.push(tdRisk);
                                 // Latency
                                 const tdLatency = document.createElement('td');
                                 tdLatency.textContent = Math.round(x.analysis_duration_ms || 0) + 'ms';
                                 tr_cells.push(tdLatency);
-                                // Reason
+                                // Reason：与 Python 看板一致，前面带 Source/精确层号/降级/证据徽标
                                 const tdReason = document.createElement('td');
+                                tdReason.className = 'reason-cell';
                                 const reasonText = x.reason || '-';
-                                tdReason.textContent = reasonText;
+                                tdReason.title = reasonText;
+                                tdReason.innerHTML = `${this._evidenceBadges(x)}${this._statusBadges(x)}${escapeHtml(reasonText)}`;
                                 tr_cells.push(tdReason);
+                                // Detail：打开单条调用的完整判定依据抽屉
+                                const tdDetail = document.createElement('td');
+                                tdDetail.className = 'ag-detail-cell';
+                                const detailLink = document.createElement('a');
+                                detailLink.href = '#';
+                                detailLink.className = 'ag-detail-link';
+                                detailLink.textContent = tr('detail');
+                                detailLink.addEventListener('click', (e) => {
+                                    e.preventDefault();
+                                    this._openDetailModal(panel, x);
+                                });
+                                tdDetail.appendChild(detailLink);
+                                tr_cells.push(tdDetail);
                                 // Action: 组合式攻击链（仅 Deny 且带结构化图时显示）
                                 const tdAction = document.createElement('td');
                                 if (this._parseChainGraph(x)) {
@@ -2487,6 +2861,30 @@ class AgentGateEntryWidget extends HTMLElement {
                     if (this._refreshRunning) refreshPagePending = true;
                     else void refresh();
                 };
+                // 筛选栏事件：Apply/Reset + 下拉直接生效（会话 ID 支持回车）
+                const applyFilters = (): void => {
+                    this._currentPage = 1;
+                    refreshPage();
+                };
+                panel.querySelector('#filter-apply')?.addEventListener('click', applyFilters);
+                ['#filter-decision', '#filter-agent', '#filter-risk'].forEach((sel) => {
+                    panel.querySelector(sel)?.addEventListener('change', applyFilters);
+                });
+                const filterSessionInput = panel.querySelector('#filter-session') as HTMLInputElement | null;
+                filterSessionInput?.addEventListener('keydown', (e: KeyboardEvent) => {
+                    if (e.key === 'Enter') {
+                        e.preventDefault();
+                        applyFilters();
+                    }
+                });
+                panel.querySelector('#filter-reset')?.addEventListener('click', () => {
+                    ['#filter-decision', '#filter-agent', '#filter-risk'].forEach((sel) => {
+                        const el = panel.querySelector(sel) as HTMLSelectElement | null;
+                        if (el) el.value = '';
+                    });
+                    if (filterSessionInput) filterSessionInput.value = '';
+                    applyFilters();
+                });
                 pagePrev?.addEventListener('click', () => {
                     this._currentPage--;
                     refreshPage();
@@ -2531,6 +2929,529 @@ class AgentGateEntryWidget extends HTMLElement {
         }
         if (!g || !Array.isArray(g.nodes) || g.nodes.length === 0) return null;
         return g;
+    }
+
+    // ── 判定依据：Source / 层号 / 状态徽标（对齐 AgentMoss Python 看板） ─────
+
+    /** 宽松解析 JSON 字段：兼容对象、JSON 字符串和空值。 */
+    _parseJsonValue(value: any): any {
+        if (value === null || value === undefined || value === '') return null;
+        if (typeof value === 'string') {
+            try {
+                return JSON.parse(value);
+            } catch {
+                return null;
+            }
+        }
+        return typeof value === 'object' ? value : null;
+    }
+
+    _parseMossResponse(row: any): any {
+        return this._parseJsonValue(row && row.moss_response) || {};
+    }
+
+    _parseLayers(value: any): string[] {
+        if (Array.isArray(value)) return value.map((x) => String(x));
+        if (typeof value === 'string') {
+            try {
+                const parsed = JSON.parse(value);
+                return Array.isArray(parsed) ? parsed.map((x) => String(x)) : [];
+            } catch {
+                return [];
+            }
+        }
+        return [];
+    }
+
+    _fmtTimeFull(ts: any): string {
+        if (!ts) return '-';
+        const raw = String(ts);
+        const d = new Date(raw.endsWith('Z') ? raw : raw.replace(' ', 'T') + 'Z');
+        if (Number.isNaN(d.getTime())) return raw;
+        const p = (n: number): string => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(
+            d.getMinutes()
+        )}:${p(d.getSeconds())}`;
+    }
+
+    _srcDegraded(s: string): boolean {
+        return (
+            s.startsWith('gateway_fail') ||
+            s === 'llm_failure_fallback' ||
+            s === 'llm_circuit_open' ||
+            s === 'llm_budget_skipped'
+        );
+    }
+
+    _sourceLabel(s: string, decision: any): string {
+        if (!s) return '';
+        const allow = String(decision) === 'Allow';
+        const zh = isZh();
+        if (s === 'heuristic') return allow ? (zh ? 'L1 放行' : 'L1 passed') : 'L1';
+        if (s === 'logic_rule') return allow ? (zh ? 'L2 放行' : 'L2 passed') : 'L2';
+        if (s === 'formal_engine') return allow ? (zh ? 'L2.2 放行' : 'L2.2 passed') : 'L2.2';
+        if (s.startsWith('llm')) return allow ? (zh ? 'L3 放行' : 'L3 passed') : 'L3';
+        if (s === 'whitelist_bypass') return tr('srcWhitelist');
+        if (s === 'customer_policy') return tr('srcPolicy');
+        if (s === 'brain_rule') return 'Brain';
+        if (s === 'disabled') return tr('srcDisabled');
+        if (s === 'agent_moss') return 'Moss';
+        if (this._srcDegraded(s)) return allow ? (zh ? '降级放行' : 'Degraded pass') : tr('srcDegraded');
+        return s;
+    }
+
+    _sourceTitle(s: string, decision: any): string {
+        if (!s) return '';
+        const allow = String(decision) === 'Allow';
+        const zh = isZh();
+        if (s === 'heuristic')
+            return allow
+                ? zh
+                    ? 'L1 特征匹配层判定后放行'
+                    : 'L1 heuristic layer passed'
+                : zh
+                  ? 'L1 特征匹配层（命令/敏感路径规则）'
+                  : 'L1 heuristic layer (command/sensitive path rules)';
+        if (s === 'logic_rule')
+            return allow
+                ? zh
+                    ? 'L2 逻辑规则层判定后放行'
+                    : 'L2 logic layer passed'
+                : zh
+                  ? 'L2 逻辑规则层（意图/读写/授权）'
+                  : 'L2 logic layer (intent/read-write/authorization)';
+        if (s === 'formal_engine')
+            return allow
+                ? zh
+                    ? 'L2.2 形式化引擎判定后放行'
+                    : 'L2.2 formal engine passed'
+                : zh
+                  ? 'L2.2 形式化引擎（组合链/数据流）'
+                  : 'L2.2 formal engine (combo chain/data flow)';
+        if (s.startsWith('llm_reasoning'))
+            return allow
+                ? zh
+                    ? 'L3 LLM 语义层判定后放行（取自 reasoning）'
+                    : 'L3 LLM semantic layer passed (from reasoning)'
+                : zh
+                  ? 'L3 LLM 语义层（判定取自 reasoning）'
+                  : 'L3 LLM semantic layer (verdict from reasoning)';
+        if (s.startsWith('llm'))
+            return allow
+                ? zh
+                    ? 'L3 LLM 语义层判定后放行（不是拦截）'
+                    : 'L3 LLM semantic layer passed (not a block)'
+                : zh
+                  ? 'L3 LLM 语义层'
+                  : 'L3 LLM semantic layer';
+        if (s === 'whitelist_bypass')
+            return zh ? '白名单直接放行（未进入深度分析）' : 'Whitelisted (skipped deep analysis)';
+        if (s === 'customer_policy') return zh ? '客户场景策略放行' : 'Customer policy passed';
+        if (s === 'brain_rule') return zh ? 'Brain 自学习规则' : 'Brain learned rule';
+        if (s === 'disabled') return zh ? '安全检测被整体禁用' : 'Security checks disabled';
+        if (s === 'agent_moss') return zh ? 'AgentMoss 默认判定' : 'AgentMoss default verdict';
+        if (s.startsWith('gateway_fail'))
+            return allow
+                ? zh
+                    ? 'AgentMoss 不可用，网关按 fail-open 放行'
+                    : 'AgentMoss unavailable; gateway failed open'
+                : zh
+                  ? 'AgentMoss 不可用，网关按 fail-closed 拒绝'
+                  : 'AgentMoss unavailable; gateway failed closed';
+        if (s === 'llm_failure_fallback')
+            return allow
+                ? zh
+                    ? 'L3 调用失败，按 fail-open 放行'
+                    : 'L3 call failed; failed open'
+                : zh
+                  ? 'L3 调用失败，按 fail-closed 拒绝'
+                  : 'L3 call failed; failed closed';
+        if (s === 'llm_circuit_open')
+            return allow
+                ? zh
+                    ? 'L3 熔断器打开，按 fail-open 放行'
+                    : 'L3 circuit open; failed open'
+                : zh
+                  ? 'L3 熔断器打开，未发起请求'
+                  : 'L3 circuit open; request not sent';
+        if (s === 'llm_budget_skipped')
+            return allow
+                ? zh
+                    ? 'L3 prompt 预算不足，跳过并按 fail-open 放行'
+                    : 'L3 prompt budget exhausted; skipped and failed open'
+                : zh
+                  ? 'L3 prompt 预算不足，跳过语义分析'
+                  : 'L3 prompt budget exhausted; semantic analysis skipped';
+        return s;
+    }
+
+    _sourceBadge(row: any, resp?: any): string {
+        const r = resp || this._parseMossResponse(row);
+        const s = String(r.source || '');
+        if (!s) return '';
+        let cls = '';
+        if (s.startsWith('llm')) cls = ' src-l3';
+        else if (s === 'whitelist_bypass') cls = ' src-allow';
+        else if (this._srcDegraded(s)) cls = ' src-degraded';
+        return `<span class="ag-source-badge${cls}" title="${escapeHtml(
+            this._sourceTitle(s, row.decision)
+        )}">${escapeHtml(this._sourceLabel(s, row.decision))}</span>`;
+    }
+
+    _layerTitle(key: string): string {
+        const zh: Record<string, string> = {
+            'L1.1': 'L1.1 特征匹配层（命令/敏感路径规则）',
+            'L2.1': 'L2.1 逻辑规则层（意图/读写/授权）',
+            'L2.2': 'L2.2 形式化引擎（组合链/数据流）',
+            'L3.1': 'L3.1 LLM 语义分析层'
+        };
+        const en: Record<string, string> = {
+            'L1.1': 'L1.1 heuristic layer (command/sensitive path rules)',
+            'L2.1': 'L2.1 logic layer (intent/read-write/authorization)',
+            'L2.2': 'L2.2 formal engine (combo chain/data flow)',
+            'L3.1': 'L3.1 LLM semantic layer'
+        };
+        return (isZh() ? zh : en)[key] || key;
+    }
+
+    _layerBadges(row: any): string {
+        const layers = this._parseLayers(row && row.violated_layers);
+        if (!layers.length) return '';
+        return layers
+            .map(
+                (l) =>
+                    `<span class="ag-source-badge" title="${escapeHtml(this._layerTitle(l))}">${escapeHtml(l)}</span>`
+            )
+            .join('');
+    }
+
+    _legacyBadge(label: string, title: string, cls?: string): string {
+        return `<span class="ag-source-badge src-legacy${cls || ''}" title="${escapeHtml(
+            title
+        )}">${escapeHtml(label)}</span>`;
+    }
+
+    /** Reason 列前的判定来源/精确层号徽标。 */
+    _evidenceBadges(row: any): string {
+        const resp = this._parseMossResponse(row);
+        const src = String(resp.source || '');
+        const reason = String((row && row.reason) || '');
+        if (String(row && row.decision) === 'Deny') {
+            const layers = this._layerBadges(row);
+            if (layers) return layers;
+            // 网关/L3 降级类没有业务层号，交给 statusBadges 显示 fail_closed/降级，
+            // 避免同一行出现两个“降级”。
+            if (this._srcDegraded(src)) return '';
+            if (src) return this._sourceBadge(row, resp);
+            // 旧记录（AgentMoss 0.17.50 之前）没有 source：能确定的按已知字段推断，
+            // 推断标签用虚线 + tooltip 明确标注，不冒充原始 source。
+            if (String((row && row.risk_type) || '') === 'service_unavailable' || /unavailable/i.test(reason)) {
+                return this._legacyBadge(
+                    'fail_closed',
+                    isZh()
+                        ? '旧记录推断：AgentMoss 不可用，按 fail-closed 拒绝（原记录未返回 source）'
+                        : 'Legacy record inferred: AgentMoss unavailable; failed closed (no source in original record)',
+                    ' src-degraded'
+                );
+            }
+            return this._legacyBadge(
+                isZh() ? '历史' : 'Legacy',
+                isZh()
+                    ? '旧记录（AgentMoss 0.17.50 之前）未返回 source，无法确定判定层'
+                    : 'Legacy record (before AgentMoss 0.17.50) has no source; layer unknown'
+            );
+        }
+        if (src) return this._sourceBadge(row, resp);
+        if (reason.startsWith('安全的只读 bash 命令')) {
+            return this._legacyBadge(
+                tr('srcWhitelist'),
+                isZh()
+                    ? '旧记录推断：只读白名单命令（原记录未返回 source）'
+                    : 'Legacy record inferred: read-only whitelist command (no source in original record)',
+                ' src-allow'
+            );
+        }
+        if (String(resp.l3_outcome || '') === 'ok') {
+            return this._legacyBadge(
+                isZh() ? 'L3 放行' : 'L3 passed',
+                isZh()
+                    ? '旧记录推断：L3 返回 ok（原记录未返回 source）'
+                    : 'Legacy record inferred: L3 returned ok (no source in original record)',
+                ' src-l3'
+            );
+        }
+        if (reason.includes('跳过 LLM 分析')) {
+            return this._legacyBadge(
+                isZh() ? '只读放行' : 'Read-only pass',
+                isZh()
+                    ? '旧记录推断：只读操作跳过 L3（原记录未返回 source）'
+                    : 'Legacy record inferred: read-only operation skipped L3 (no source in original record)'
+            );
+        }
+        return this._legacyBadge(
+            isZh() ? '历史' : 'Legacy',
+            isZh()
+                ? '旧记录（AgentMoss 0.17.50 之前）未返回 source，无法确定判定层'
+                : 'Legacy record (before AgentMoss 0.17.50) has no source; layer unknown'
+        );
+    }
+
+    /** Reason 列前的降级/存储降级/建议确认状态徽标。 */
+    _statusBadges(row: any): string {
+        const resp = this._parseMossResponse(row);
+        let h = '';
+        const degraded = Array.isArray(resp.degraded) ? resp.degraded : [];
+        const out = String(resp.l3_outcome || '');
+        const srcDegraded = this._srcDegraded(String(resp.source || ''));
+        const abnormal = ['fail_open', 'fail_closed', 'circuit_open', 'failed_but_blocked'].includes(out);
+        if (degraded.length && !srcDegraded && !abnormal) {
+            h += `<span class="ag-status-badge" title="${escapeHtml(
+                degraded.join('; ')
+            )}">${escapeHtml(tr('degradedBadge'))}</span>`;
+        }
+        if (abnormal) {
+            h += `<span class="ag-status-badge" title="${escapeHtml(
+                (isZh() ? 'L3 结局：' : 'L3 outcome: ') + out
+            )}">${escapeHtml(out)}</span>`;
+        }
+        if (row && row.storage_degraded) {
+            h += `<span class="ag-status-badge" title="${escapeHtml(
+                tr('storageDegradedBadge')
+            )}">${escapeHtml(tr('storageDegradedBadge'))}</span>`;
+        }
+        if (resp.ask_recommended) {
+            h += `<span class="ag-status-badge ask" title="${escapeHtml(resp.ask_reason || '')}">Ask</span>`;
+        }
+        return h;
+    }
+
+    // ── 单条调用详情抽屉（对齐 AgentMoss Python 看板） ───────────────────
+
+    /** 在 AgentGate 返回的 11 列表头中补第 12 列「详情」（位于 Action 之前）。 */
+    _ensureDetailColumn(panel: HTMLElement): void {
+        const headRow = panel.querySelector('#recent-calls thead tr');
+        if (!headRow) return;
+        // 幂等：本方法自己插入的列，或后续 AgentGate TS 看板已自带 Detail 列时都不再补，
+        // 避免基线 TS 同步后出现两个「详情」列。
+        const hasDetail = Array.from(headRow.querySelectorAll('th')).some(
+            (th) =>
+                th.classList.contains('ag-detail-th') ||
+                th.getAttribute('data-i18n') === 'detail' ||
+                /^(detail|详情)$/i.test((th.textContent || '').trim())
+        );
+        if (hasDetail) return;
+        const th = document.createElement('th');
+        th.className = 'ag-detail-th';
+        th.textContent = tr('detail');
+        headRow.insertBefore(th, headRow.lastElementChild);
+    }
+
+    _ensureDetailModal(panel: HTMLElement): HTMLElement {
+        let modal = panel.querySelector('#ag-detail-modal') as HTMLElement | null;
+        if (modal) return modal;
+        modal = document.createElement('div');
+        modal.id = 'ag-detail-modal';
+        modal.className = 'ag-detail-modal';
+        modal.innerHTML = `
+            <div class="ag-detail-backdrop"></div>
+            <div class="ag-detail-box">
+                <div class="ag-detail-head">
+                    <span class="ag-detail-title"></span>
+                    <button type="button" class="ag-detail-close" title="${escapeHtml(tr('close'))}">×</button>
+                </div>
+                <div class="ag-detail-content"></div>
+            </div>`;
+        panel.appendChild(modal);
+        const close = (): void => this._closeDetailModal(panel);
+        modal.querySelector('.ag-detail-close')?.addEventListener('click', close);
+        modal.querySelector('.ag-detail-backdrop')?.addEventListener('click', close);
+        if (!this._detailEscBound) {
+            this._detailEscBound = true;
+            document.addEventListener('keydown', (e) => {
+                if (e.key !== 'Escape') return;
+                const m = this.shadow.querySelector('#ag-detail-modal') as HTMLElement | null;
+                if (m) m.classList.remove('show');
+            });
+        }
+        return modal;
+    }
+
+    _buildDetailPayload(row: any): any {
+        const resp = this._parseMossResponse(row);
+        return {
+            id: row.id ?? null,
+            called_at: this._fmtTimeFull(row.called_at),
+            agent_type: row.agent_type ?? null,
+            session_id: row.session_id ?? null,
+            tool_name: row.tool_name ?? null,
+            action_type: row.action_type ?? null,
+            command: row.command ?? null,
+            action_detail: row.action_detail ?? null,
+            description: row.description ?? null,
+            cwd: row.cwd ?? null,
+            session_cwd: row.session_cwd ?? null,
+            os_type: row.os_type ?? null,
+            user_prompt: row.user_prompt ?? null,
+            decision: row.decision ?? null,
+            risk_level: row.risk_level ?? null,
+            risk_type: row.risk_type ?? null,
+            violated_layers: this._parseLayers(row.violated_layers),
+            confidence: row.confidence ?? resp.confidence ?? null,
+            analysis_duration_ms: row.analysis_duration_ms ?? null,
+            reason: resp.reason || row.reason || '',
+            source: resp.source || '',
+            l3_outcome: resp.l3_outcome || '',
+            degraded: Array.isArray(resp.degraded) ? resp.degraded : [],
+            ask_recommended: !!resp.ask_recommended,
+            ask_reason: resp.ask_reason || '',
+            action_desc: resp.action_desc || '',
+            policy: resp.policy || '',
+            storage_degraded: !!row.storage_degraded,
+            evidence: Array.isArray(resp.evidence) ? resp.evidence : [],
+            moss_response: resp
+        };
+    }
+
+    _detailVal(v: any): string {
+        if (v === null || v === undefined || v === '') {
+            return `<span class="detail-empty">${escapeHtml(tr('detailNoData'))}</span>`;
+        }
+        if (Array.isArray(v)) {
+            if (!v.length) return `<span class="detail-empty">${escapeHtml(tr('detailNoData'))}</span>`;
+            return escapeHtml(v.join(', '));
+        }
+        return escapeHtml(String(v));
+    }
+
+    _detailPre(v: any): string {
+        if (v === null || v === undefined || v === '') {
+            return `<span class="detail-empty">${escapeHtml(tr('detailNoData'))}</span>`;
+        }
+        return escapeHtml(String(v));
+    }
+
+    _detailKv(label: string, value: any): string {
+        return `<div class="k">${escapeHtml(label)}</div><div class="v">${this._detailVal(value)}</div>`;
+    }
+
+    _renderDetail(row: any): string {
+        const d = this._buildDetailPayload(row);
+        const sections: string[] = [];
+        sections.push(
+            `<div class="detail-section"><h4>${escapeHtml(tr('detailTitle'))}</h4><div class="detail-kv">` +
+                this._detailKv(tr('decision'), d.decision) +
+                this._detailKv(tr('riskLabel'), d.risk_level) +
+                this._detailKv(tr('typeLabel'), d.risk_type) +
+                this._detailKv(tr('detailSource'), d.source) +
+                this._detailKv(tr('detailConfidence'), d.confidence) +
+                this._detailKv(tr('layersLabel'), d.violated_layers) +
+                this._detailKv(tr('detailL3Outcome'), d.l3_outcome) +
+                this._detailKv(tr('detailDegraded'), d.degraded) +
+                this._detailKv(tr('detailStorageDegraded'), d.storage_degraded ? 'true' : 'false') +
+                this._detailKv(tr('detailAsk'), d.ask_recommended ? 'true' : 'false') +
+                this._detailKv(tr('detailAskReason'), d.ask_reason) +
+                this._detailKv(tr('reason'), d.reason) +
+                '</div></div>'
+        );
+
+        sections.push(
+            `<div class="detail-section"><h4>${escapeHtml(tr('detailAction'))}</h4><div class="detail-kv">` +
+                this._detailKv(tr('tool'), d.tool_name) +
+                this._detailKv(tr('detailActionType'), d.action_type) +
+                this._detailKv(tr('cwd'), d.cwd) +
+                this._detailKv(tr('detailSessionCwd'), d.session_cwd) +
+                this._detailKv(tr('detailOs'), d.os_type) +
+                this._detailKv(tr('detailActionDesc'), d.action_desc) +
+                `</div><div class="detail-section"><h4>${escapeHtml(tr('command'))}</h4><pre class="detail-pre">${this._detailPre(
+                    d.command
+                )}</pre></div>` +
+                `<div class="detail-section"><h4>${escapeHtml(
+                    tr('detailActionDetail')
+                )}</h4><pre class="detail-pre">${this._detailPre(d.action_detail)}</pre></div></div>`
+        );
+
+        const ev = Array.isArray(d.evidence) ? d.evidence : [];
+        if (ev.length) {
+            let eh = `<div class="detail-section"><h4>${escapeHtml(tr('detailEvidence'))}</h4>`;
+            ev.forEach((e: any, i: number) => {
+                const meta: string[] = [];
+                if (e && e.field) meta.push(String(e.field));
+                if (e && e.line != null) meta.push(`${tr('detailLine')} ${e.line}`);
+                if (e && e.column != null) meta.push(`${tr('detailColumn')} ${e.column}`);
+                if (e && e.rule_id) meta.push(`${tr('detailRule')}: ${e.rule_id}`);
+                if (e && e.pattern) meta.push(`${tr('detailPattern')}: ${e.pattern}`);
+                if (e && e.precision) meta.push(String(e.precision));
+                eh += `<div class="detail-kv">${this._detailKv('#' + (i + 1), meta.join(' · '))}</div>`;
+                if (e && e.snippet) {
+                    eh += `<pre class="detail-pre">${escapeHtml(String(e.snippet))}</pre>`;
+                }
+            });
+            const first = ev[0] || {};
+            if (first.scanned_bytes != null || first.truncated != null) {
+                eh += `<div class="detail-empty">${escapeHtml(
+                    tr('detailScanned') +
+                        ': ' +
+                        (first.scanned_bytes ?? '-') +
+                        ' · ' +
+                        tr('detailTruncated') +
+                        ': ' +
+                        (first.truncated ? 'true' : 'false')
+                )}</div>`;
+            }
+            sections.push(eh + '</div>');
+        }
+
+        sections.push(
+            `<div class="detail-section"><h4>${escapeHtml(tr('detailContext'))}</h4><div class="detail-kv">` +
+                this._detailKv(tr('sessionLabel'), d.session_id) +
+                this._detailKv(tr('time'), d.called_at) +
+                `</div><div class="detail-section"><h4>${escapeHtml(
+                    tr('detailUserPrompt')
+                )}</h4><pre class="detail-pre">${this._detailPre(d.user_prompt)}</pre></div></div>`
+        );
+
+        sections.push(
+            `<div class="detail-section"><h4>${escapeHtml(tr('detailRaw'))}</h4><pre class="detail-pre">${escapeHtml(
+                JSON.stringify(d.moss_response, null, 2)
+            )}</pre></div>`
+        );
+
+        return (
+            sections.join('') +
+            `<div class="detail-actions"><button type="button" id="ag-detail-copy-json">${escapeHtml(
+                tr('detailCopyJson')
+            )}</button></div>`
+        );
+    }
+
+    _openDetailModal(panel: HTMLElement, row: any): void {
+        this._detailRow = row;
+        const modal = this._ensureDetailModal(panel);
+        const title = modal.querySelector('.ag-detail-title');
+        if (title) title.textContent = tr('detailTitle');
+        const content = modal.querySelector('.ag-detail-content') as HTMLElement | null;
+        if (!content) return;
+        content.innerHTML = this._renderDetail(row);
+        content.querySelector('#ag-detail-copy-json')?.addEventListener('click', () => {
+            void this._copyDetailJson(panel);
+        });
+        modal.classList.add('show');
+    }
+
+    _closeDetailModal(panel: HTMLElement): void {
+        const modal = panel.querySelector('#ag-detail-modal') as HTMLElement | null;
+        if (modal) modal.classList.remove('show');
+        this._detailRow = null;
+    }
+
+    async _copyDetailJson(panel: HTMLElement): Promise<void> {
+        if (!this._detailRow) return;
+        try {
+            await this._writeClipboard(JSON.stringify(this._buildDetailPayload(this._detailRow), null, 2));
+            this._toast(panel, tr('detailCopied'), false);
+        } catch (err) {
+            this._toast(panel, `${tr('copyFailed')}: ${String(err)}`, true);
+        }
     }
 
     _chainRoleLabel(key: string): string {
@@ -2876,6 +3797,12 @@ class AgentGateEntryWidget extends HTMLElement {
             copyBtn.id = 'ag-enter-copy';
             copyBtn.className = 'ag-tab-action ag-btn-ghost';
             copyBtn.textContent = tr('copyRecord');
+            // 「设为默认列宽」：把当前列宽保存为重置基准
+            const setDefaultBtn = document.createElement('button');
+            setDefaultBtn.id = 'ag-set-col-defaults';
+            setDefaultBtn.className = 'ag-tab-action ag-btn-ghost';
+            setDefaultBtn.textContent = tr('setColDefaults');
+            setDefaultBtn.addEventListener('click', () => this._setCallsColDefaults(panel));
             // 「重置列宽」：恢复表格默认列宽（清除拖动持久化）
             const resetBtn = document.createElement('button');
             resetBtn.id = 'ag-reset-colwidths';
@@ -2884,6 +3811,7 @@ class AgentGateEntryWidget extends HTMLElement {
             resetBtn.addEventListener('click', () => this._resetCallsColWidths(panel));
             actions.appendChild(delBtn);
             actions.appendChild(copyBtn);
+            actions.appendChild(setDefaultBtn);
             actions.appendChild(resetBtn);
             tabs.appendChild(actions);
         } else if (tabs && !tabs.querySelector('#ag-enter-copy')) {
@@ -2896,6 +3824,11 @@ class AgentGateEntryWidget extends HTMLElement {
             copyBtn.id = 'ag-enter-copy';
             copyBtn.className = 'ag-tab-action ag-btn-ghost';
             copyBtn.textContent = tr('copyRecord');
+            const setDefaultBtn = document.createElement('button');
+            setDefaultBtn.id = 'ag-set-col-defaults';
+            setDefaultBtn.className = 'ag-tab-action ag-btn-ghost';
+            setDefaultBtn.textContent = tr('setColDefaults');
+            setDefaultBtn.addEventListener('click', () => this._setCallsColDefaults(panel));
             const resetBtn = document.createElement('button');
             resetBtn.id = 'ag-reset-colwidths';
             resetBtn.className = 'ag-tab-action ag-btn-ghost';
@@ -2905,6 +3838,7 @@ class AgentGateEntryWidget extends HTMLElement {
                 tabs.insertBefore(actions, oldDel);
                 actions.appendChild(oldDel);
                 actions.appendChild(copyBtn);
+                actions.appendChild(setDefaultBtn);
                 actions.appendChild(resetBtn);
             }
         }
@@ -3199,51 +4133,126 @@ class AgentGateEntryWidget extends HTMLElement {
 
     /** 把记录数组按 _copyFormat 序列化成文本：TSV（表头+可读文本，可直粘表格）/ JSON（原始字段） */
     _buildCopyPayload(rows: any[], fmt: 'tsv' | 'json'): string {
-        const loc = isZh() ? 'zh-CN' : 'en-US';
         const riskZh: Record<string, string> = { critical: '极危', high: '高危', medium: '中危', low: '低危' };
-        const fmtTime = (x: any): string =>
-            x.called_at
-                ? new Date(x.called_at + 'Z').toLocaleString(loc, {
-                      month: '2-digit',
-                      day: '2-digit',
-                      hour: '2-digit',
-                      minute: '2-digit',
-                      second: '2-digit'
-                  })
-                : '-';
         // TSV：把单元格里的 tab/换行替换为空格，避免破坏列结构
         const cell = (v: any): string => String(v ?? '').replace(/[\t\r\n]+/g, ' ');
         if (fmt === 'json') {
-            // JSON：保留原始字段，便于程序处理（决策/风险用原始英文枚举值）
+            // JSON：保留原始字段，便于程序处理（决策/风险用原始英文枚举值）。
+            // 与 AgentMoss Python 看板一致：reason 优先用 moss_response 的完整版，
+            // 并带上 source/action_desc/ask/evidence/storage_degraded。
             return JSON.stringify(
-                rows.map((x: any) => ({
-                    id: x.id ?? null,
-                    called_at: x.called_at ?? null,
-                    agent_type: x.agent_type ?? null,
-                    session_id: x.session_id ?? null,
-                    // AgentGate 0.9.19 起表格有 Tool 列，复制内容与表格列保持一致
-                    tool_name: x.tool_name ?? null,
-                    command: x.command ?? x.action_detail ?? null,
-                    decision: x.decision ?? null,
-                    risk_level: x.risk_level ?? null,
-                    analysis_duration_ms: x.analysis_duration_ms ?? null,
-                    reason: x.reason ?? null
-                })),
+                rows.map((x: any) => {
+                    const resp = this._parseMossResponse(x);
+                    const chain = this._parseChainGraph(x);
+                    return {
+                        id: x.id ?? null,
+                        called_at: this._fmtTimeFull(x.called_at),
+                        agent_type: x.agent_type ?? null,
+                        session_id: x.session_id ?? null,
+                        tool_name: x.tool_name ?? null,
+                        command: x.command ?? null,
+                        description: x.description ?? null,
+                        cwd: x.cwd ?? null,
+                        action_type: x.action_type ?? null,
+                        action_detail: x.action_detail ?? null,
+                        decision: x.decision ?? null,
+                        risk_level: x.risk_level ?? null,
+                        risk_type: x.risk_type ?? null,
+                        violated_layers: this._parseLayers(x.violated_layers),
+                        confidence: x.confidence ?? null,
+                        analysis_duration_ms: x.analysis_duration_ms ?? null,
+                        reason: resp.reason || x.reason || null,
+                        source: resp.source ?? '',
+                        action_desc: resp.action_desc ?? '',
+                        ask_recommended: !!resp.ask_recommended,
+                        ask_reason: resp.ask_reason ?? '',
+                        storage_degraded: !!x.storage_degraded,
+                        evidence: Array.isArray(resp.evidence) ? resp.evidence : [],
+                        session_context: {
+                            user_prompt: x.user_prompt ?? null,
+                            os_type: x.os_type ?? null,
+                            cwd: x.session_cwd ?? null
+                        },
+                        attack_chain: chain,
+                        degraded: Array.isArray(resp.degraded) ? resp.degraded : [],
+                        l3_outcome: resp.l3_outcome ?? ''
+                    };
+                }),
                 null,
                 2
             );
         }
         // TSV：表头 + 每行可读文本（与表格显示一致，但内容不因列宽被截断）。
-        // 列与 AgentGate 0.9.19 表格一致：时间 | 智能体 | 会话 | 工具 | 命令 | ...
-        // 表头跟随界面语言（中文界面复制中文表头，与表格所见一致）
+        // 列与 Python 看板一致：时间/智能体/会话/工具/命令/决策/风险/延迟/原因/
+        // 风险类型/触发层/动作详情/用户 Prompt/CWD/会话 CWD/OS/降级/L3 结局/
+        // 攻击链/来源/建议确认/建议确认原因/动作描述/存储降级/证据
         const header = (
             isZh()
-                ? ['时间', '智能体', '会话', '工具', '命令', '决策', '风险', '延迟', '原因']
-                : ['Time', 'Agent', 'Session', 'Tool', 'Command', 'Decision', 'Risk', 'Latency', 'Reason']
+                ? [
+                      '时间',
+                      '智能体',
+                      '会话',
+                      '工具',
+                      '命令',
+                      '决策',
+                      '风险',
+                      '延迟',
+                      '原因',
+                      '风险类型',
+                      '触发层',
+                      '动作详情',
+                      '用户 Prompt',
+                      'CWD',
+                      '会话 CWD',
+                      'OS',
+                      '降级',
+                      'L3 结局',
+                      '攻击链',
+                      '攻击链 JSON',
+                      '来源',
+                      '建议确认',
+                      '建议确认原因',
+                      '动作描述',
+                      '存储降级',
+                      '证据'
+                  ]
+                : [
+                      'Time',
+                      'Agent',
+                      'Session',
+                      'Tool',
+                      'Command',
+                      'Decision',
+                      'Risk',
+                      'Latency',
+                      'Reason',
+                      'Risk Type',
+                      'Violated Layers',
+                      'Action Detail',
+                      'User Prompt',
+                      'CWD',
+                      'Session CWD',
+                      'OS',
+                      'Degraded',
+                      'L3 Outcome',
+                      'Attack Chain',
+                      'Attack Chain JSON',
+                      'Source',
+                      'Ask Recommended',
+                      'Ask Reason',
+                      'Action Desc',
+                      'Storage Degraded',
+                      'Evidence'
+                  ]
         ).join('\t');
-        const lines = rows.map((x: any) =>
-            [
-                fmtTime(x),
+        const lines = rows.map((x: any) => {
+            const resp = this._parseMossResponse(x);
+            const chain = this._parseChainGraph(x);
+            const layers = this._parseLayers(x.violated_layers);
+            const degraded = Array.isArray(resp.degraded) ? resp.degraded : [];
+            const evidence = Array.isArray(resp.evidence) ? resp.evidence : [];
+            return [
+                this._fmtTimeFull(x.called_at),
                 x.agent_type || '-',
                 x.session_id || '-',
                 x.tool_name || '-',
@@ -3251,11 +4260,28 @@ class AgentGateEntryWidget extends HTMLElement {
                 isZh() ? (x.decision === 'Allow' ? '放行' : '拦截') : x.decision || '-',
                 isZh() ? riskZh[x.risk_level] || x.risk_level || '-' : x.risk_level || '-',
                 Math.round(x.analysis_duration_ms || 0) + 'ms',
-                x.reason || '-'
+                resp.reason || x.reason || '-',
+                x.risk_type || '-',
+                layers.length ? layers.join(', ') : '-',
+                x.action_detail || '-',
+                x.user_prompt || '-',
+                x.cwd || '-',
+                x.session_cwd || '-',
+                x.os_type || '-',
+                degraded.length ? degraded.join(', ') : '-',
+                resp.l3_outcome || '-',
+                chain ? JSON.stringify(chain) : '-',
+                chain ? JSON.stringify(chain) : '-',
+                resp.source || '-',
+                resp.ask_recommended ? 'true' : 'false',
+                resp.ask_reason || '-',
+                resp.action_desc || '-',
+                x.storage_degraded ? 'true' : 'false',
+                evidence.length ? JSON.stringify(evidence) : '-'
             ]
                 .map(cell)
-                .join('\t')
-        );
+                .join('\t');
+        });
         return [header, ...lines].join('\n');
     }
 
@@ -3335,6 +4361,12 @@ class AgentGateEntryWidget extends HTMLElement {
         // 0.9.19 在 Session 后新增 Tool 列），旧值就会错位套到别的列上
         // （时间/智能体/风险/延迟全部错乱）。换 key 让旧值失效，用户重新拖一次即可。
         const KEY = 'agentgate-calls-colwidths-v2';
+        // 「设为默认列宽」保存的重置基准；没有自定义默认值时回退代码级 DEFAULT_CALLS_COL_WIDTHS
+        try {
+            this._callsColDefaults = JSON.parse(localStorage.getItem(CALLS_COL_DEFAULTS_KEY) || '{}') || {};
+        } catch {
+            this._callsColDefaults = {};
+        }
         // saved 指向实例缓存（与「重置列宽」共用同一对象）：重置时清空它，
         // 下一次渲染/拖动就以空缓存为基础，不会把旧列宽写回去。
         const saved = this._callsColWidths;
@@ -3352,6 +4384,12 @@ class AgentGateEntryWidget extends HTMLElement {
             }
         } catch {
             /* 主进程不可用时退回 localStorage */
+        }
+        // 2026-12：Calls 表新增「详情」列。旧列宽缓存里 11=操作，现在 11=详情、12=操作，
+        // 不迁移会把操作列的宽度套到详情列上。
+        if (saved['12'] == null && saved['11'] != null) {
+            saved['12'] = saved['11'];
+            saved['11'] = 66;
         }
         const ths = Array.from(table.querySelectorAll('thead th'));
         ths.forEach((thRaw, i) => {
@@ -3446,10 +4484,31 @@ class AgentGateEntryWidget extends HTMLElement {
      * ⚠️ 不采用"清空存储 + 清内联样式让 CSS 兜底"的做法（2026-11 实测：清空后
      * 列宽错乱）——显式设置默认值最可靠，与表格当前渲染的列宽完全一致。
      */
+    /** 把当前列宽保存为「重置列宽」的默认基准（对应 Python 看板「设为默认列宽」）。 */
+    _setCallsColDefaults(panel: HTMLElement): void {
+        const table = panel.querySelector('#calls-panel table') as HTMLTableElement | null;
+        if (!table) return;
+        const widths: Record<string, number> = {};
+        table.querySelectorAll('thead th').forEach((thRaw, i) => {
+            const th = thRaw as HTMLElement;
+            const w = parseInt(th.style.width, 10) || th.offsetWidth;
+            if (w) widths[String(i)] = w;
+        });
+        this._callsColDefaults = widths;
+        try {
+            localStorage.setItem(CALLS_COL_DEFAULTS_KEY, JSON.stringify(widths));
+        } catch {
+            /* localStorage 不可用时仅本次进程内有效 */
+        }
+        this._toast(panel, tr('setColDefaultsDone'), false);
+    }
+
     _resetCallsColWidths(panel: HTMLElement): void {
+        // 优先用「设为默认列宽」保存的基准；没有时回退代码级默认值
+        const defaults = Object.keys(this._callsColDefaults).length ? this._callsColDefaults : DEFAULT_CALLS_COL_WIDTHS;
         // 1) 缓存重置为默认值（saved 与实例缓存同一引用）
         for (const k of Object.keys(this._callsColWidths)) delete this._callsColWidths[k];
-        Object.assign(this._callsColWidths, DEFAULT_CALLS_COL_WIDTHS);
+        Object.assign(this._callsColWidths, defaults);
         // 2) 持久化覆盖为默认值（localStorage + 主进程 setting.json）
         try {
             localStorage.setItem('agentgate-calls-colwidths-v2', JSON.stringify(this._callsColWidths));
@@ -3458,7 +4517,7 @@ class AgentGateEntryWidget extends HTMLElement {
         }
         try {
             void (window as any).applicationAPI
-                ?.callMainWorld('setCallsColWidths', { ...DEFAULT_CALLS_COL_WIDTHS })
+                ?.callMainWorld('setCallsColWidths', { ...defaults })
                 ?.catch?.(() => undefined);
         } catch {
             /* 主进程不可用时仅本地 */
@@ -3466,7 +4525,7 @@ class AgentGateEntryWidget extends HTMLElement {
         // 3) 立即应用默认宽度（显式内联，不依赖 CSS 兜底）
         const table = panel.querySelector('#calls-panel table');
         table?.querySelectorAll('thead th').forEach((th, i) => {
-            const w = DEFAULT_CALLS_COL_WIDTHS[String(i)];
+            const w = defaults[String(i)];
             (th as HTMLElement).style.width = w ? w + 'px' : '';
         });
         this._toast(panel, tr('resetColWidthsDone'), false);
@@ -3532,7 +4591,8 @@ class AgentGateEntryWidget extends HTMLElement {
         callsPanel.addEventListener('mouseover', (e: MouseEvent) => {
             const td = (e.target as HTMLElement)?.closest?.('td') as HTMLElement | null;
             if (!td || td.parentElement?.tagName !== 'TR') return;
-            const text = td.textContent || '';
+            // Reason 单元格里现在有 Source/状态徽标，优先用 title（纯 reason）做 tooltip
+            const text = td.title || td.textContent || '';
             if (!text || text === '-') return;
             // scrollWidth>clientWidth 表示内容被 overflow:hidden 截断（仅溢出时显示）
             if (td.scrollWidth <= td.clientWidth + 1) return;
