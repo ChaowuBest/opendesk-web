@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { createRequire, registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { after, before, type TestContext } from 'node:test';
+import { after, before, mock, type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { localOfficeDocumentStorage, type OfficeDocumentStorage } from '../../../../main/office/documentStorage.js';
 import { contents, handlers, ipcMain, settings } from './electron-fixture.mjs';
@@ -29,7 +29,7 @@ export function storageFixture<K extends Kind>(kind: K) {
     let host: Host<K>;
     let directory: string;
     let nextId = 0;
-    before(async (t) => {
+    before(async () => {
         directory = await mkdtemp(path.join(tmpdir(), 'office-' + kind + '-'));
         settings.root = directory;
         await Promise.all(['userData', 'home', 'documents', 'temp'].map((dir) => mkdir(path.join(directory, dir))));
@@ -50,7 +50,7 @@ export function storageFixture<K extends Kind>(kind: K) {
         // The packaged editor starts background autosave at module load. Keep those
         // application-lifetime intervals outside the test process's lifetime.
         const interval = globalThis.setInterval;
-        const timer = t.mock.method(globalThis, 'setInterval', (...args: Parameters<typeof interval>) =>
+        const timer = mock.method(globalThis, 'setInterval', (...args: Parameters<typeof interval>) =>
             interval(...args).unref()
         );
         try {
