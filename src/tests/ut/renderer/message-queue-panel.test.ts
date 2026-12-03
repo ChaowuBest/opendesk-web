@@ -162,6 +162,39 @@ describe('message queue reorder handle', () => {
         expect(pendingHints[0].textContent).toContain('即将发送');
     });
 
+    test('image pills show attachment counts on queued and pending items', () => {
+        const panel = document.createElement('message-queue-panel') as QueuePanel;
+        panel.setQueue(
+            [
+                {
+                    id: 'p1',
+                    message: 'steer with image',
+                    attachedImages: ['data:image/png;base64,AA=='],
+                    pendingInputId: 'p1'
+                },
+                {
+                    id: 'q1',
+                    message: 'queued with two images',
+                    attachedImages: ['data:image/png;base64,AA==', 'data:image/png;base64,BB==']
+                }
+            ],
+            { running: true }
+        );
+        const pills = panel.querySelectorAll('.message-queue-image-pill');
+        expect(pills).toHaveLength(2);
+        expect(pills[0].textContent).toContain('1');
+        expect(pills[0].querySelector('i')).not.toBeNull();
+        expect(pills[1].textContent).toContain('2');
+        // 悬停提示走本地化文案
+        expect(pills[0].getAttribute('title')).toContain('1 张图片');
+    });
+
+    test('items without images render no image pill', () => {
+        const panel = document.createElement('message-queue-panel') as QueuePanel;
+        panel.setQueue([{ id: 'plain', message: 'text only' }], { running: true });
+        expect(panel.querySelector('.message-queue-image-pill')).toBeNull();
+    });
+
     test('pin-to-top button shows only for non-first group items and triggers the callback', () => {
         const panel = document.createElement('message-queue-panel') as QueuePanel;
         const pinTop = jest.fn();

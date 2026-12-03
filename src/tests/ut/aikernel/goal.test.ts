@@ -27,6 +27,7 @@ import {
 import { deleteTaskTodos, getTaskTodosForDisplay, setTaskTodos } from '../../../main/aikernel/todos/task-todos.js';
 import { setRuntimeLocale, t } from '../../../locale/index.js';
 import { getTaskArtifactDirectory, setCustomOpendeskDirectory, Setting } from '../../../main/utils/setting.js';
+import { escapeGlobLiteralPath } from '../../../main/aikernel/security/permission.js';
 import { getGoalElapsedMs } from '../../../common/goal/format.js';
 
 let tempRootDir: string | undefined;
@@ -507,6 +508,66 @@ describe('goal controller and scheduler', () => {
         });
         const summary = GoalController.getStatus(task).summary as any;
         expect(summary.recentEvents.map((event: any) => event.type)).not.toContain('supplement_materialized');
+    });
+
+    test('goal supplement attachments are saved, permitted, and referenced in the injected prompt', async () => {
+        const task = createTask();
+        GoalController.create(task, { objective: 'ship fix', source: 'gui' });
+        task.task_status = 'running';
+        const addedRules: { resourceType: string; action: string; pathPattern: string; effect: string }[] = [];
+        (task as any).harnessContext = {
+            ...(task as any).harnessContext,
+            permission: {
+                addRule: async (rule: {
+                    resourceType: string;
+                    action: string;
+                    pathPattern: string;
+                    effect: string;
+                }) => {
+                    addedRules.push(rule);
+                }
+            }
+        };
+        jest.spyOn(task, 'savePastedImageToArtifacts').mockReturnValue('/artifacts/supplement.png');
+        const filePath = '/workspace/report.txt';
+
+        await GoalService.addSupplement(task, {
+            content: 'Use the attached report.',
+            source: 'gui',
+            imageDataUris: ['data:image/png;base64,AAAA'],
+            attachedFilePaths: [filePath]
+        });
+        await (task as any).materializePendingGoalSupplements();
+
+        expect(task.goal_state?.pendingSupplements).toHaveLength(0);
+        const delivered = task.chat_context.messages[0] as UserMessage;
+        const text = delivered.getPlainText();
+        expect(text).toContain('/artifacts/supplement.png');
+        expect(text).toContain('readImage');
+        expect(text).toContain(filePath);
+        expect(addedRules).toEqual([
+            { resourceType: 'file', action: 'read', pathPattern: escapeGlobLiteralPath(filePath), effect: 'allow' }
+        ]);
+        // 用户可见回显同样带上附件引用，便于确认附件已被投递
+        expect(delivered.rawText).toContain(filePath);
+        expect(delivered.rawText).toContain('/artifacts/supplement.png');
+    });
+
+    test('goal supplement rejects unsupported attachment file types without queuing', async () => {
+        const task = createTask();
+        GoalController.create(task, { objective: 'ship fix', source: 'gui' });
+        task.task_status = 'running';
+
+        const result = await GoalService.addSupplement(task, {
+            content: 'Look at this.',
+            source: 'gui',
+            attachedFilePaths: ['/tmp/notes.html']
+        });
+
+        expect(result.ok).toBe(false);
+        expect(result.messageKey).toBe('renderer.agentInput.unsupportedFile.message');
+        expect(result.errorCode).toBe('unsupported_attachment');
+        expect(task.goal_state?.pendingSupplements).toHaveLength(0);
     });
 
     test('materializes pending supplemental context before finish hooks when no tool call is produced', async () => {

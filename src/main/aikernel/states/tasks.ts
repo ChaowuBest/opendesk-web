@@ -95,7 +95,7 @@ import { TelemetryOperation, TelemetryOperationRegistry } from '../../telemetry/
 import { getPlatform } from '../../../platforms/base.js';
 import { type AgentDecl, type ModeDecl, type TaskSkillExposure } from '../agents/common.js';
 import { AgentRegistry } from '../agents/registry.js';
-import { assertAttachmentFilePathsSupported } from '../attachment-support.js';
+import { assertAttachmentFilePathsSupported, UnsupportedAttachmentFileTypeError } from '../attachment-support.js';
 import { TaskExtensionManager } from '../task-extension.js';
 import type { TaskManagerState } from '../task/manager.js';
 import {
@@ -2176,8 +2176,9 @@ export class TaskState {
     /**
      * 将粘贴/拖入的图片 data URI 保存为文件到任务 artifacts 目录。
      * 保存后返回文件绝对路径，供模型通过 readImage / askImage 工具按需读取。
+     * 普通提交、引导入队与 goal 补充共用此落盘入口。
      */
-    private savePastedImageToArtifacts(dataUri: string): string {
+    savePastedImageToArtifacts(dataUri: string): string {
         const match = dataUri.match(/^data:([^;]+);base64,(.+)$/);
         if (!match) {
             throw new Error('invalid data URI format');
@@ -2195,13 +2196,45 @@ export class TaskState {
     steerUserMessage(message: string, options: SteerUserMessageOptions) {
         this.ensureLoaded();
         const inputId = options?.inputId ?? crypto.randomUUID();
+        const invalidLists = (raw: unknown) =>
+            raw !== undefined &&
+            (!Array.isArray(raw) || raw.some((item) => typeof item !== 'string' || item.length === 0));
         if (
             typeof message !== 'string' ||
             !message.trim() ||
             message.length > 64_000 ||
-            !/^[A-Za-z0-9_-]{1,128}$/.test(inputId)
+            !/^[A-Za-z0-9_-]{1,128}$/.test(inputId) ||
+            invalidLists(options?.imageDataUris) ||
+            invalidLists(options?.attachedFilePaths)
         ) {
             return { status: 'error' as const, code: 'invalid_input', messageKey: 'chat.steer.invalid' };
+        }
+        // 校验通过后列表必为数组且元素为非空字符串，只需拷贝
+        const imageDataUris = options?.imageDataUris ? [...options.imageDataUris] : undefined;
+        const attachedFilePaths = options?.attachedFilePaths ? [...options.attachedFilePaths] : undefined;
+        try {
+            assertAttachmentFilePathsSupported(attachedFilePaths ?? []);
+        } catch (error) {
+            if (error instanceof UnsupportedAttachmentFileTypeError) {
+                return {
+                    status: 'error' as const,
+                    code: 'unsupported_file',
+                    messageKey: 'renderer.agentInput.unsupportedFile.message',
+                    messageArgs: {
+                        extensions: [
+                            ...new Set(
+                                error.unsupportedFiles.map((file) =>
+                                    file.extension
+                                        ? `.${file.extension}`
+                                        : t('renderer.agentInput.unsupportedFile.noExtension')
+                                )
+                            )
+                        ].join(', '),
+                        supportedExtensions: error.supportedExtensions.map((extension) => `.${extension}`).join(', ')
+                    }
+                };
+            }
+            throw error;
         }
         if (this.task_status !== 'running') {
             return { status: 'error' as const, code: 'not_running', messageKey: 'chat.steer.notRunning' };
@@ -2223,7 +2256,12 @@ export class TaskState {
         if (pending.length >= 50) {
             return { status: 'error' as const, code: 'queue_full', messageKey: 'chat.steer.full' };
         }
-        this.inputQueue.enqueue({ id: inputId, text: message });
+        this.inputQueue.enqueue({
+            id: inputId,
+            text: message,
+            ...(imageDataUris && imageDataUris.length > 0 ? { imageDataUris } : {}),
+            ...(attachedFilePaths && attachedFilePaths.length > 0 ? { attachedFilePaths } : {})
+        });
         this.inputQueue.removeReturned(inputId);
         this.recordTaskInteraction();
         this.persistLater();
@@ -2289,9 +2327,44 @@ export class TaskState {
             if (!isCurrent()) break;
             // await 期间该输入可能已从面板撤回（removePendingUserInput），注入前需复核
             if (!this.inputQueue.has(input.id)) continue;
+            // 与 attachFiles 相同的授权语义：附件文件对 Agent 工具自动可读
+            if (input.attachedFilePaths && input.attachedFilePaths.length > 0 && this.harnessContext.permission) {
+                for (const filePath of input.attachedFilePaths) {
+                    await this.harnessContext.permission.addRule({
+                        resourceType: 'file',
+                        action: 'read',
+                        pathPattern: escapeGlobLiteralPath(filePath),
+                        effect: 'allow'
+                    });
+                }
+                // addRule 的 await 期间输入可能已被撤回，注入前需再次复核
+                if (!this.inputQueue.has(input.id)) continue;
+            }
             const message = new UserMessage(text);
             message.message_id = input.id;
             if (text !== input.text) message.rawText = input.text;
+            for (const filePath of input.attachedFilePaths ?? []) {
+                let size: number | undefined;
+                let modifiedTime: number | undefined;
+                try {
+                    const stat = fs.statSync(filePath);
+                    size = stat.size;
+                    modifiedTime = stat.mtimeMs;
+                } catch {
+                    // 无法获取 stat 信息时按 attachFiles 的行为忽略，文件卡片不显示大小与时间
+                }
+                message.content.push(new FileMessagePart(filePath, size, modifiedTime));
+            }
+            // 与 submitUserMessage 的粘贴图片同路径：先落盘 artifacts，失败时退回直接发送 data URI
+            for (const dataUri of input.imageDataUris ?? []) {
+                try {
+                    const filePath = this.savePastedImageToArtifacts(dataUri);
+                    message.content.push(new ImageMessagePart(dataUri, filePath));
+                } catch (err) {
+                    message.content.push(new ImageMessagePart(dataUri));
+                    logger.warn(`failed to save steered image to artifacts, sending data URI directly: ${err}`);
+                }
+            }
             message.metadata = {
                 origin: { source: 'user', reason: 'steer' },
                 execution: { generation, turnId: this.getTurnId(generation) }

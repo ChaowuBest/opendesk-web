@@ -324,8 +324,8 @@ function exposeTaskManagerAPI() {
             }
             return result.data;
         },
-        addGoalSupplement: async (taskId, content) => {
-            const result = await ipcRenderer.invoke('taskManager:addGoalSupplement', taskId, content);
+        addGoalSupplement: async (taskId, details) => {
+            const result = await ipcRenderer.invoke('taskManager:addGoalSupplement', taskId, details);
             if (result.status !== 'ok') {
                 throw new Error(result.message);
             }

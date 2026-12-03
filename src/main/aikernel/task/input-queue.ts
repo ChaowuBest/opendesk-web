@@ -12,11 +12,27 @@
 export interface PendingUserInput {
     id: string;
     text: string;
+    /** 与输入一起引导注入的图片 data URI 列表；仅在非空时携带。 */
+    imageDataUris?: string[];
+    /** 与输入一起引导注入的文件附件路径列表；仅在非空时携带。 */
+    attachedFilePaths?: string[];
+}
+
+/** 序列化恢复时清洗字符串数组字段：非数组/全空时不产生字段。 */
+function pickNonEmptyStrings<T extends 'imageDataUris' | 'attachedFilePaths'>(
+    raw: unknown,
+    key: T
+): Partial<Pick<PendingUserInput, T>> {
+    if (!Array.isArray(raw)) return {};
+    const values = raw.filter((item): item is string => typeof item === 'string' && item.length > 0);
+    return values.length > 0 ? ({ [key]: values } as Partial<Pick<PendingUserInput, T>>) : {};
 }
 
 export interface SteerUserMessageOptions {
     expectedTurnId: string;
     inputId?: string;
+    imageDataUris?: string[];
+    attachedFilePaths?: string[];
 }
 
 /** Inputs accepted for the next model request, separate from the in-flight history. */
@@ -91,7 +107,12 @@ export class TaskInputQueue {
                           typeof input?.text === 'string' &&
                           input.text.trim().length > 0
                   )
-                  .map(({ id, text }) => ({ id, text }))
+                  .map(({ id, text, imageDataUris, attachedFilePaths }) => ({
+                      id,
+                      text,
+                      ...pickNonEmptyStrings(imageDataUris, 'imageDataUris'),
+                      ...pickNonEmptyStrings(attachedFilePaths, 'attachedFilePaths')
+                  }))
             : [];
     }
 }

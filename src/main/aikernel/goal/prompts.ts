@@ -22,6 +22,8 @@ export interface GoalRevisionPromptData {
 export interface GoalSupplementPromptData {
     source: string;
     content: string;
+    /** 附件描述行（图片/文件的人工可读引用），随补充内容一起进入模型上下文。 */
+    attachments?: readonly string[];
 }
 
 export interface GoalEvaluatorPromptInput {

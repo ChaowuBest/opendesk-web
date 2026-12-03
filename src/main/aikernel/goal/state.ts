@@ -89,6 +89,10 @@ export interface GoalSupplement {
     createdAt: string;
     consumedAt?: string;
     consumedByTurnGeneration?: number;
+    /** 与补充信息一起注入的图片 data URI 列表；仅在非空时携带。 */
+    imageDataUris?: string[];
+    /** 与补充信息一起注入的文件附件路径列表；仅在非空时携带。 */
+    attachedFilePaths?: string[];
 }
 
 // 挂在 TaskState 上的持久化 goal 快照。执行循环、runner 中断等运行态只存引用信息，
@@ -201,6 +205,8 @@ export interface ResumeGoalOptions {
 export interface AddGoalSupplementInput {
     content: string;
     source?: GoalEvent['source'];
+    imageDataUris?: string[];
+    attachedFilePaths?: string[];
 }
 
 // UI/TUI 可直接消费的安全摘要。这里不暴露原始 event payload，也不暴露 artifactPath。
@@ -296,6 +302,16 @@ function isoNow(): string {
 
 function isObject(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** 附件列表清洗：非数组/全空时不产生字段（序列化恢复时宽容处理历史数据）。 */
+function pickNonEmptyStringArray<T extends 'imageDataUris' | 'attachedFilePaths'>(
+    raw: unknown,
+    key: T
+): Partial<Pick<GoalSupplement, T>> {
+    if (!Array.isArray(raw)) return {};
+    const values = raw.filter((item): item is string => typeof item === 'string' && item.length > 0);
+    return values.length > 0 ? ({ [key]: values } as Partial<Pick<GoalSupplement, T>>) : {};
 }
 
 function cloneJson<T>(value: T): T {
@@ -510,7 +526,9 @@ function normalizeSupplement(raw: unknown): GoalSupplement | undefined {
         ...(typeof raw.consumedAt === 'string' ? { consumedAt: raw.consumedAt } : {}),
         ...(typeof raw.consumedByTurnGeneration === 'number'
             ? { consumedByTurnGeneration: raw.consumedByTurnGeneration }
-            : {})
+            : {}),
+        ...pickNonEmptyStringArray(raw.imageDataUris, 'imageDataUris'),
+        ...pickNonEmptyStringArray(raw.attachedFilePaths, 'attachedFilePaths')
     };
 }
 
@@ -849,7 +867,9 @@ export const GoalStates = {
             goalRevision: goal.revision,
             content: input.content.trim().slice(0, GOAL_SUPPLEMENT_CONTENT_LIMIT),
             source: input.source ?? 'api',
-            createdAt: isoNow()
+            createdAt: isoNow(),
+            ...pickNonEmptyStringArray(input.imageDataUris, 'imageDataUris'),
+            ...pickNonEmptyStringArray(input.attachedFilePaths, 'attachedFilePaths')
         };
     },
 

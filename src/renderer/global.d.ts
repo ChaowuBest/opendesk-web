@@ -215,7 +215,13 @@ declare global {
             renameTask: (taskId: string, newName: string) => Promise<any>;
             steerMessage: (
                 taskId: string,
-                request: { message: string; inputId: string; expectedTurnId: string }
+                request: {
+                    message: string;
+                    inputId: string;
+                    expectedTurnId: string;
+                    attachedImages?: string[];
+                    attachedFilePaths?: string[];
+                }
             ) => Promise<any>;
             removeReturnedInput: (taskId: string, inputId: string) => Promise<void>;
             removePendingUserInput: (taskId: string, inputId: string) => Promise<void>;

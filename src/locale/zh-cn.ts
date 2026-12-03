@@ -26,7 +26,6 @@ export const zhCn: Record<string, string> = {
     'chat.steer.settling': '当前任务正在收尾，消息将保留在队列中。',
     'chat.steer.full': '待处理补充信息已达上限，请稍后再试。',
     'chat.steer.pending': '已接收补充信息，等待下一次模型调用：',
-    'chat.steer.textOnly': '运行中引导目前支持纯文本；含附件的消息已加入排队列表。',
     'chat.steer.failed': '补充信息未提交',
     'chat.steer.savedToQueue': '消息已保留在排队列表中，可重试或编辑。',
 
@@ -2116,6 +2115,7 @@ export const zhCn: Record<string, string> = {
     'renderer.messageQueue.title': '消息队列 (${count})',
     'renderer.messageQueue.empty': '(空消息)',
     'renderer.messageQueue.reorder': '拖动调整顺序，也可用方向键移动',
+    'renderer.messageQueue.imageCount': '包含 ${count} 张图片',
     'renderer.messageQueue.pinTop': '置顶',
     'renderer.messageQueue.sendNow': '立即发送',
     'renderer.messageQueue.steer': '补充',
@@ -3172,7 +3172,6 @@ export const zhCn: Record<string, string> = {
     'goal.supplement.added': '已添加 goal 补充信息。',
     'goal.supplement.empty': 'Goal 补充信息不能为空。',
     'goal.supplement.inactive': '无法为状态为 ${status} 的 goal 添加补充信息。',
-    'goal.supplement.images_unsupported': 'Goal 补充信息当前仅支持文本。',
     'goal.panel.title': '跟进目标',
     'goal.panel.cleared_title': '目标已清除',
     'goal.panel.objective': '目标',

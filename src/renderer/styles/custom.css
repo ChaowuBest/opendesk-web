@@ -5338,6 +5338,25 @@ html[data-theme='dark'] .message-queue-list::-webkit-scrollbar-thumb:hover {
     text-overflow: ellipsis;
 }
 
+/* 排队/引导消息附带的图片数量胶囊 */
+.message-queue-image-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: 18px;
+    padding: 0 7px;
+    border-radius: 9999px;
+    background: rgba(59, 130, 246, 0.1);
+    color: #2563eb;
+    font-size: var(--fs-xs);
+    line-height: 1;
+    flex-shrink: 0;
+}
+
+.message-queue-image-pill i {
+    font-size: 10px;
+}
+
 .message-queue-item-actions {
     display: flex;
     align-items: center;

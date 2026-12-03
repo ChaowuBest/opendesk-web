@@ -2570,6 +2570,11 @@ html[data-theme='dark'] message-queue-panel .message-queue-item-text {
     color: var(--od-text) !important;
 }
 
+html[data-theme='dark'] message-queue-panel .message-queue-image-pill {
+    background: rgba(96, 165, 250, 0.18) !important;
+    color: #93c5fd !important;
+}
+
 html[data-theme='dark'] message-queue-panel .message-queue-action-btn {
     background: rgba(255, 255, 255, 0.08) !important;
     color: var(--od-text-muted) !important;
