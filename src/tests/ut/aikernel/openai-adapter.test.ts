@@ -46,6 +46,7 @@ const plainCompletionResponse = {
 };
 
 describe('OpenAIAdapter Gemini tool-call signatures', () => {
+    const migrationSignature = { google: { thought_signature: 'skip_thought_signature_validator' } };
     test('replays only locally preloaded skills as context for Google', async () => {
         const context = createChatContext();
         const calls = new ToolCallMessagePart();
@@ -140,9 +141,42 @@ describe('OpenAIAdapter Gemini tool-call signatures', () => {
         await followup.complete(unrelated, false);
         await followup.complete(context, false);
         const [[unrelatedRequest], [request]] = (followup as any).client.chat.completions.create.mock.calls;
-        expect(unrelatedRequest.messages[1].tool_calls[0]).not.toHaveProperty('extra_content');
+        expect(unrelatedRequest.messages[1].tool_calls[0].extra_content).toEqual(migrationSignature);
         expect(request.messages[1].tool_calls[0].extra_content).toEqual(signature);
         expect(JSON.stringify(context)).toContain('session-signature');
+    });
+
+    test('fills only the first missing signature in each parallel batch after the last user message', () => {
+        const model = new ModelInstance(
+            'gemini-flash-latest',
+            'https://generativelanguage.googleapis.com/v1beta/openai/',
+            'key',
+            true
+        );
+        const context = createChatContext();
+        const addBatch = (id: string) => {
+            const calls = new ToolCallMessagePart();
+            for (const index of [0, 1]) {
+                const call = new ToolCall(index, id + index, 'lookup', '{}');
+                call.status = 'success';
+                call.result = 'ok';
+                calls.push(call);
+            }
+            context.appendMessage(new AssistantMessage([calls]));
+        };
+        addBatch('past');
+        context.appendMessage(new UserMessage('continue'));
+        addBatch('step1');
+        addBatch('step2');
+        const messages = OpenAIAdapter.buildMessages(context, false, {}, model) as Array<{
+            tool_calls?: Array<{ extra_content?: unknown }>;
+        }>;
+        expect(messages.filter((m) => m.tool_calls).map((m) => m.tool_calls!.map((c) => c.extra_content))).toEqual([
+            [undefined, undefined],
+            [migrationSignature, undefined],
+            [migrationSignature, undefined]
+        ]);
+        expect(JSON.stringify(context)).not.toContain('skip_thought_signature_validator');
     });
 
     test('retains the signature of an accepted call when a task hook closes the stream', async () => {
@@ -240,7 +274,7 @@ describe('OpenAIAdapter Gemini tool-call signatures', () => {
         const followupStream = (async function* () {
             yield { choices: [{ delta: { content: 'blue' }, finish_reason: 'stop' }] };
         })();
-        const renamed = new ModelInstance(model.model_name, model.base_url, model.api_key, true);
+        const renamed = new ModelInstance('gemini-3.5-flash-lite', model.base_url, model.api_key, true);
         renamed.provider_name = 'Gemini';
         const followup = createAdapterWithModelInstance(followupStream, renamed);
         for await (const chunk of followup.streamComplete(restored, false)) {
@@ -275,7 +309,7 @@ describe('OpenAIAdapter Gemini tool-call signatures', () => {
         const differentGoogle = createAdapterWithModelInstance(plainCompletionResponse, differentGoogleModel);
         await differentGoogle.complete(restored, false);
         const [differentRequest] = (differentGoogle as any).client.chat.completions.create.mock.calls[0];
-        expect(differentRequest.messages[1].tool_calls[0]).not.toHaveProperty('extra_content');
+        expect(differentRequest.messages[1].tool_calls[0].extra_content).toEqual(migrationSignature);
 
         const differentCredential = new ModelInstance(model.model_name, model.base_url, 'different-test-key', true);
         differentCredential.provider_name = model.provider_name;
@@ -283,7 +317,7 @@ describe('OpenAIAdapter Gemini tool-call signatures', () => {
         await otherCredentialAdapter.complete(restored, false);
         const [differentCredentialRequest] = (otherCredentialAdapter as any).client.chat.completions.create.mock
             .calls[0];
-        expect(differentCredentialRequest.messages[1].tool_calls[0]).not.toHaveProperty('extra_content');
+        expect(differentCredentialRequest.messages[1].tool_calls[0].extra_content).toEqual(migrationSignature);
     });
 });
 

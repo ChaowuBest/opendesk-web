@@ -33,6 +33,7 @@ export const REASONING_EFFORT_LEVELS = REASONING_EFFORT_VALUES.filter(
     (value): value is ReasoningEffortLevel => value !== ''
 );
 
+/** Direct Google AI Studio OpenAI compatibility only. Vertex AI and third-party gateways use their own contracts. */
 export function isGoogleOpenAIEndpoint(provider?: { base_url?: string; provider_type?: string }): boolean {
     if (!provider?.base_url || provider.provider_type === 'anthropic') {
         return false;

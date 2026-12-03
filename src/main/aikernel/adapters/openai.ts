@@ -34,7 +34,8 @@ import { StreamIdleTimeoutError, withStreamIdleTimeout } from '../../utils/strea
 import {
     classifyModelRequestError,
     normalizeModelRequestError,
-    parseModelErrorResponse
+    parseModelErrorResponse,
+    readModelErrorEnvelope
 } from '../../utils/model-request-error.js';
 import { t } from '../../../locale/index.js';
 import {
@@ -220,39 +221,35 @@ function buildRuntimeExtraHeaders(extraHeaders?: Record<string, string>): Record
  */
 async function normalizeErrorResponse(response: Response): Promise<Response> {
     const rawText = await response.text().catch(() => '');
-    const message = extractErrorMessage(response.status, response.statusText, rawText);
-    let errorBody: Record<string, unknown> = { message };
-    try {
-        const parsed = JSON.parse(rawText) as unknown;
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            const record = parsed as Record<string, unknown>;
-            const nested = record.error;
-            errorBody =
-                nested && typeof nested === 'object' && !Array.isArray(nested)
-                    ? { ...(nested as Record<string, unknown>), message }
-                    : { ...record, message };
-        }
-    } catch {
-        // 非 JSON 错误仍包装为 OpenAI SDK 可识别的 error.message。
-    }
+    const envelope = readModelErrorEnvelope(rawText);
+    const message = extractErrorMessage(response.status, response.statusText, rawText, envelope);
+    const errorBody = { ...envelope.body, message };
 
     const headers = new Headers(response.headers);
-    const requestError = parseModelErrorResponse({
-        provider: 'openai',
-        status: response.status,
-        statusText: response.statusText,
-        headers,
-        rawText
-    });
+    const requestError = parseModelErrorResponse(
+        {
+            provider: 'openai',
+            status: response.status,
+            statusText: response.statusText,
+            headers,
+            rawText
+        },
+        envelope
+    );
     if (classifyModelRequestError(requestError) === 'non_retryable') {
         headers.set('x-should-retry', 'false');
     }
 
-    return new Response(JSON.stringify({ error: errorBody }), {
-        status: response.status,
-        statusText: response.statusText,
-        headers
-    });
+    headers.delete('content-length');
+    headers.delete('content-encoding');
+    return new Response(
+        JSON.stringify({ ...(envelope.root !== envelope.body ? envelope.root : {}), error: errorBody }),
+        {
+            status: response.status,
+            statusText: response.statusText,
+            headers
+        }
+    );
 }
 
 function separateGoogleThought(message: Record<string, unknown>, state: { open: boolean }): Record<string, unknown> {
@@ -303,18 +300,25 @@ function messageSignatureIndex(message: AssistantWithGoogleSignatures): GoogleSi
     return (message.googleToolSignatures ??= {});
 }
 
-function googleSignatureScope(model: GoogleModel): string {
+function googleSignatureScope(model: GoogleModel, modelName: string): string {
     const endpoint = new URL(model.base_url);
     const path = endpoint.pathname.replace(/\/$/, '');
     // Persist a connection fingerprint that survives a display-name change without storing credentials.
     return crypto
         .createHash('sha256')
-        .update(JSON.stringify([endpoint.origin, path, endpoint.search, model.api_key, model.model_name]))
+        .update(JSON.stringify([endpoint.origin, path, endpoint.search, model.api_key, modelName]))
         .digest('hex');
 }
 
 function googleSignatureKey(scope: string, id: string): string {
     return JSON.stringify([scope, id]);
+}
+
+function normalizedGoogleModelName(model: GoogleModel): string {
+    return model.model_name
+        .trim()
+        .toLowerCase()
+        .replace(/^models\//, '');
 }
 
 class GoogleToolCallSignatures {
@@ -365,7 +369,7 @@ class GoogleToolCallSignatures {
         } else {
             signatures = messageSignatureIndex(destination);
         }
-        const scope = googleSignatureScope(model);
+        const scope = googleSignatureScope(model, normalizedGoogleModelName(model));
         for (const [id, signature] of this.signatures) {
             signatures[googleSignatureKey(scope, id)] = signature;
         }
@@ -375,7 +379,7 @@ class GoogleToolCallSignatures {
 function replayGoogleToolCalls(
     messages: object[],
     source: AssistantWithGoogleSignatures,
-    scope: string,
+    scopes: string[],
     pending?: GoogleSignatureIndex
 ): object[] {
     const toolResults = new Map<string, string>();
@@ -412,15 +416,17 @@ function replayGoogleToolCalls(
                 return false;
             }
 
-            const key = googleSignatureKey(scope, call.id);
-            const signature = source.googleToolSignatures?.[key] ?? pending?.[key];
-            if (typeof signature === 'string' && signature.length > 0) {
+            for (const scope of scopes) {
+                const key = googleSignatureKey(scope, call.id);
+                const signature = source.googleToolSignatures?.[key] ?? pending?.[key];
+                if (typeof signature !== 'string' || signature.length === 0) continue;
                 call.extra_content = { google: { thought_signature: signature } };
                 if (pending?.[key] !== undefined) {
                     // Plain stream consumers append their own assistant message after the stream.
                     messageSignatureIndex(source)[key] = signature;
                     delete pending[key];
                 }
+                break;
             }
             return true;
         });
@@ -428,6 +434,20 @@ function replayGoogleToolCalls(
         else delete item.tool_calls;
         return true;
     });
+}
+
+// Google AI Studio validates the first function call of each step after the latest user
+// input. Only use its documented history-migration marker when the original is unavailable.
+function fillMissingGoogleSignatures(messages: object[]): void {
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const item = asRecord(messages[i]);
+        if (item?.role === 'user') break;
+        if (item?.role !== 'assistant' || !Array.isArray(item.tool_calls)) continue;
+        const first = asRecord(item.tool_calls[0]);
+        if (first && !readGoogleToolSignature(first)) {
+            first.extra_content = { google: { thought_signature: 'skip_thought_signature_validator' } };
+        }
+    }
 }
 
 /**
@@ -475,10 +495,7 @@ export class OpenAIAdapter {
                 include_thoughts: true
             };
             if (level && level !== 'none') {
-                const model = this.modelInstance.model_name
-                    .trim()
-                    .toLowerCase()
-                    .replace(/^models\//, '');
+                const model = normalizedGoogleModelName(this.modelInstance);
                 if (model === 'gemini-2.5-flash-lite' && level !== 'xhigh') {
                     thinkingConfig.thinking_budget = GOOGLE_FLASH_LITE_THINKING_BUDGET[level];
                 } else {
@@ -586,8 +603,15 @@ export class OpenAIAdapter {
         options: AdapterMessageBuildOptions = {},
         model?: GoogleModel
     ): object[] {
-        const signatureScope = model && isGoogleOpenAIEndpoint(model) ? googleSignatureScope(model) : undefined;
-        const pending = signatureScope ? pendingGoogleSignatures.get(chatContext) : undefined;
+        const googleModelName = model && isGoogleOpenAIEndpoint(model) ? normalizedGoogleModelName(model) : undefined;
+        // Older tasks fingerprinted the original spelling, commonly including the models/ prefix.
+        const signatureScopes =
+            model && googleModelName
+                ? [...new Set([googleModelName, model.model_name, 'models/' + googleModelName])].map((name) =>
+                      googleSignatureScope(model, name)
+                  )
+                : undefined;
+        const pending = signatureScopes ? pendingGoogleSignatures.get(chatContext) : undefined;
         const projection = buildContextProjection(chatContext, options);
         const messages: object[] = [];
 
@@ -610,7 +634,7 @@ export class OpenAIAdapter {
                       ? message.toOpenAIMessagesFromPartIndex(instruction.startPartIndex, ...args)
                       : message.toOpenAIMessages(...args);
                 messages.push(
-                    ...(signatureScope ? replayGoogleToolCalls(replay, message, signatureScope, pending) : replay)
+                    ...(signatureScopes ? replayGoogleToolCalls(replay, message, signatureScopes, pending) : replay)
                 );
             } else if (message instanceof UserMessage) {
                 messages.push(message.toOpenAIMessage(supportsVision));
@@ -619,6 +643,9 @@ export class OpenAIAdapter {
             }
         }
 
+        if (googleModelName && /^gemini-(?:[34](?:[.-]|$)|(?:flash(?:-lite)?|pro)-latest$)/.test(googleModelName)) {
+            fillMissingGoogleSignatures(messages);
+        }
         return messages;
     }
 

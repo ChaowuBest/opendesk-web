@@ -345,6 +345,24 @@ describe('model network configuration', () => {
             expectedRequests: 1
         },
         {
+            limit: 'paid daily requests',
+            quotaId: 'GenerateRequestsPerDayPerProjectPerModel',
+            expectedFinish: 'error',
+            expectedRequests: 1
+        },
+        {
+            limit: 'daily input tokens',
+            quotaId: 'GenerateContentInputTokensPerModelPerDay-FreeTier',
+            expectedFinish: 'error',
+            expectedRequests: 1
+        },
+        {
+            limit: 'reworded monthly spend cap',
+            message: 'Quota exhausted: the monthly spending limit for this billing account has been reached.',
+            expectedFinish: 'error',
+            expectedRequests: 1
+        },
+        {
             limit: 'monthly billing account spend',
             message:
                 'Your billing account has exceeded its monthly spending cap. Please go to AI Studio to manage your billing.',
@@ -368,7 +386,7 @@ describe('model network configuration', () => {
                 ? [
                       {
                           '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
-                          violations: [{ quotaId }]
+                          violations: [{ quotaId: 'GenerateRequestsPerMinutePerProjectPerModel' }, { quotaId }]
                       }
                   ]
                 : undefined
@@ -398,6 +416,15 @@ describe('model network configuration', () => {
         if (expectedFinish === 'error') {
             const error = chunks.at(-1)?.request_error;
             expect(error?.metadata.status).toBe(429);
+            expect(error?.cause).toMatchObject({
+                error: {
+                    code: 429,
+                    status: 'RESOURCE_EXHAUSTED',
+                    message: errorBody.message,
+                    ...(quotaId ? { details: errorBody.details } : {})
+                }
+            });
+            expect(error?.message).not.toContain('QuotaFailure');
             expect(classifyModelRequestError(error)).toBe('non_retryable');
         }
     });

@@ -9,6 +9,8 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { readModelErrorEnvelope } from '../../utils/model-request-error.js';
+
 /**
  * 模型 API 错误 body 的收敛。
  *
@@ -29,7 +31,12 @@ function isHtmlBody(text: string): boolean {
     return /^<(!doctype|html)/i.test(text);
 }
 
-export function extractErrorMessage(status: number, statusText: string, rawText: string): string {
+export function extractErrorMessage(
+    status: number,
+    statusText: string,
+    rawText: string,
+    envelope = readModelErrorEnvelope(rawText)
+): string {
     const text = (rawText || '').trim();
 
     if (isHtmlBody(text)) {
@@ -39,21 +46,5 @@ export function extractErrorMessage(status: number, statusText: string, rawText:
         return text;
     }
 
-    try {
-        const body = JSON.parse(text) as Record<string, unknown>;
-        const error = body.error;
-        const nestedMessage =
-            error && typeof error === 'object' ? (error as Record<string, unknown>).message : undefined;
-        const message =
-            (typeof nestedMessage === 'string' ? nestedMessage : undefined) ??
-            (typeof body.message === 'string' ? body.message : undefined);
-
-        if (message?.trim()) {
-            return message;
-        }
-    } catch {
-        // 非合法 JSON，按纯文本处理
-    }
-
-    return text || statusText || 'request failed';
+    return envelope.message ?? (text || statusText || 'request failed');
 }

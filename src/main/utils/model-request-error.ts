@@ -146,7 +146,7 @@ function parseRetryAfterMs(headers: Headers | undefined): number | undefined {
     return undefined;
 }
 
-function hasGeminiDailyQuotaViolation(details: unknown): boolean {
+function hasGeminiLongTermQuotaViolation(details: unknown): boolean {
     if (!Array.isArray(details)) return false;
 
     return details.some((detail) => {
@@ -154,18 +154,21 @@ function hasGeminiDailyQuotaViolation(details: unknown): boolean {
         return (
             quotaFailure?.['@type'] === 'type.googleapis.com/google.rpc.QuotaFailure' &&
             Array.isArray(quotaFailure.violations) &&
-            quotaFailure.violations.some(
-                (violation) => asRecord(violation)?.quotaId === 'GenerateRequestsPerDayPerProjectPerModel-FreeTier'
+            quotaFailure.violations.some((violation) =>
+                /PerDay|Daily|PerMonth|Monthly/i.test(nonEmptyString(asRecord(violation)?.quotaId) ?? '')
             )
         );
     });
 }
 
-function isGeminiMonthlyBillingSpendCap(errorBody: Record<string, unknown> | undefined): boolean {
+function isGeminiMonthlyBillingSpendCap(message: string): boolean {
+    // Billing errors without QuotaFailure may describe the exhausted limit in either order.
     return (
-        errorBody?.status === 'RESOURCE_EXHAUSTED' &&
-        /^your billing account has exceeded its monthly spending cap\b/i.test(
-            nonEmptyString(errorBody.message)?.trimStart() ?? ''
+        /\b(?:exceeded|reached|exhausted|hit) (?:its |your |the |their |our )?monthly spend(?:ing)? (?:cap|limit|budget)\b/i.test(
+            message
+        ) ||
+        /\bmonthly spend(?:ing)? (?:cap|limit|budget)(?: for (?:this|your|the) billing account)? (?:has been |was |is )?(?:exceeded|reached|exhausted|hit)\b/i.test(
+            message
         )
     );
 }
@@ -179,7 +182,9 @@ function parseShouldRetry(
     if (normalizeIdentifier(limitSource) === 'openrouter_free_tier_daily') return false;
     if (
         status === 429 &&
-        (hasGeminiDailyQuotaViolation(errorBody?.details) || isGeminiMonthlyBillingSpendCap(errorBody))
+        errorBody?.status === 'RESOURCE_EXHAUSTED' &&
+        (hasGeminiLongTermQuotaViolation(errorBody.details) ||
+            isGeminiMonthlyBillingSpendCap(nonEmptyString(errorBody.message) ?? ''))
     ) {
         return false;
     }
@@ -190,14 +195,18 @@ function parseShouldRetry(
     return undefined;
 }
 
-function parseJsonRecord(rawText: string): Record<string, unknown> | undefined {
-    try {
-        const parsed: unknown = JSON.parse(rawText);
-        // Gemini's OpenAI-compatible endpoint can wrap the error envelope in a single-element array.
-        return asRecord(Array.isArray(parsed) && parsed.length === 1 ? parsed[0] : parsed);
-    } catch {
-        return undefined;
+export function readModelErrorEnvelope(value: unknown) {
+    if (typeof value === 'string') {
+        try {
+            value = JSON.parse(value);
+        } catch {
+            value = undefined;
+        }
     }
+    // Gemini can wrap its OpenAI-compatible error envelope in a single-element array.
+    const root = asRecord(Array.isArray(value) && value.length === 1 ? value[0] : value);
+    const body = asRecord(root?.error) ?? root;
+    return { root, body, message: nonEmptyString(body?.message) ?? nonEmptyString(root?.message) };
 }
 
 export interface ParseModelErrorResponseOptions {
@@ -208,15 +217,13 @@ export interface ParseModelErrorResponseOptions {
     rawText: string;
 }
 
-export function parseModelErrorResponse(options: ParseModelErrorResponseOptions): ModelRequestError {
-    const body = parseJsonRecord(options.rawText);
-    const nestedError = asRecord(body?.error);
-    const errorBody = nestedError ?? body;
+export function parseModelErrorResponse(
+    options: ParseModelErrorResponseOptions,
+    envelope = readModelErrorEnvelope(options.rawText)
+): ModelRequestError {
+    const errorBody = envelope.body;
     const details = asRecord(errorBody?.details);
-    const message =
-        nonEmptyString(errorBody?.message) ??
-        nonEmptyString(body?.message) ??
-        (options.rawText.trim() || options.statusText || 'request failed');
+    const message = envelope.message ?? (options.rawText.trim() || options.statusText || 'request failed');
 
     return new ModelRequestError({
         provider: options.provider,
@@ -227,7 +234,7 @@ export function parseModelErrorResponse(options: ParseModelErrorResponseOptions)
         detailsCode: nonEmptyString(details?.error_code),
         message,
         requestId:
-            nonEmptyString(body?.request_id) ??
+            nonEmptyString(envelope.root?.request_id) ??
             headerValue(options.headers, 'request-id') ??
             headerValue(options.headers, 'x-request-id'),
         retryAfterMs: parseRetryAfterMs(options.headers),
@@ -247,7 +254,8 @@ export function normalizeModelRequestError(
     }
 
     const candidate = asRecord(error);
-    const errorBody = asRecord(candidate?.error);
+    const envelope = readModelErrorEnvelope(candidate?.error);
+    const errorBody = envelope.body;
     const details = asRecord(errorBody?.details);
     const headers = candidate?.headers instanceof Headers ? candidate.headers : undefined;
     const status = typeof candidate?.status === 'number' ? candidate.status : undefined;
@@ -265,6 +273,7 @@ export function normalizeModelRequestError(
             requestId:
                 nonEmptyString(candidate?.requestID) ??
                 nonEmptyString(candidate?.request_id) ??
+                nonEmptyString(envelope.root?.request_id) ??
                 headerValue(headers, 'request-id') ??
                 headerValue(headers, 'x-request-id'),
             retryAfterMs: parseRetryAfterMs(headers),
