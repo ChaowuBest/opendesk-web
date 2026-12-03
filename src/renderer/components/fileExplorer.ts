@@ -1289,6 +1289,7 @@ export class FileExplorer {
     };
     private _browserFullscreen = false;
     private _previewFullscreen = false;
+    private _officeLocaleDispose: (() => void) | null = null;
     private _officeClosePending = false;
     private _officeCloseApproved = false;
     private _taskId: string | null = null;
@@ -1301,6 +1302,8 @@ export class FileExplorer {
 
     /** Also called when the containing panel is detached, even if Office cannot close. */
     stopWatchingFile(): void {
+        this._officeLocaleDispose?.();
+        this._officeLocaleDispose = null;
         this._fileWatchVersion += 1;
         this._watchedFilePath = null;
         this._fileWatchDispose?.();
@@ -1394,6 +1397,7 @@ export class FileExplorer {
         if (this._selectedFile && this._watchedFilePath !== this._selectedFile) {
             this._watchSelectedFile(this._selectedFile);
         }
+        this._watchOfficePreviewLocale();
     }
 
     setDirectoryBrowserVisible(visible: boolean): void {
@@ -3056,6 +3060,8 @@ export class FileExplorer {
         if (!rn) return;
         const el = rn.querySelector<HTMLElement>('[data-preview-root]');
         if (!el) return;
+        this._officeLocaleDispose?.();
+        this._officeLocaleDispose = null;
         el.innerHTML = this._renderPreviewHtml();
         el.classList.toggle('ws-preview--collapsed', !this._selectedFile);
         el.classList.toggle('ws-preview--unsupported', this._isPreviewUnsupported());
@@ -3080,6 +3086,20 @@ export class FileExplorer {
             this._attachSvgPreview(el);
             this._attachImagePreview(el);
         }
+    }
+
+    private _watchOfficePreviewLocale(): void {
+        const config = this._selectedFile && getOfficeEditorConfig(this._selectedFile);
+        const webview = this._rootNode?.querySelector('.ws-office-editor-frame');
+        if (!config || !webview || this._officeLocaleDispose) return;
+        const update = () => {
+            if (!webview.isConnected) return;
+            webview.setAttribute('title', t(config.titleKey));
+            const loadingText = this._rootNode?.querySelector('.ws-office-editor-loading-text');
+            if (loadingText) loadingText.textContent = t('renderer.fileExplorer.preview.loadingEditor');
+        };
+        update();
+        this._officeLocaleDispose = window.settingAPI?.onSettingChanged?.(update) ?? null;
     }
 
     private _mountOfficeEditor(filePath: string, editorConfig: OfficeEditorConfig): void {
@@ -3143,6 +3163,7 @@ export class FileExplorer {
         host.classList.add('ws-office-editor-loading');
         host.innerHTML = renderOfficeEditorLoadingIndicator();
         host.prepend(webview);
+        this._watchOfficePreviewLocale();
     }
 
     private _isPreviewUnsupported(): boolean {

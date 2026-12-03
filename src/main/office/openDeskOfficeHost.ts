@@ -9,7 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import { app, ipcMain, session } from 'electron';
+import { app, ipcMain, session, webContents } from 'electron';
 import type { BrowserWindow, WebPreferences, WebContents } from 'electron';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -40,6 +40,7 @@ export type OpenDeskOfficeEditorKind = OfficeTaskSessionKind;
 interface OpenDeskOfficeHost {
     configureWebPreferences(preferences: WebPreferences): void;
     register(): void;
+    setLocale(locale: string): string;
     attachWindow(window: BrowserWindow): void;
     activateContents(contents: WebContents): void;
     runPresentationProgram?(
@@ -155,6 +156,7 @@ const editorRuntimes: readonly OfficeEditorRuntime[] = editorDefinitions.map((de
 
 let attachedWindow: BrowserWindow | undefined;
 let prepareHandlerRegistered = false;
+let lastOfficeLocale: string | undefined;
 const officeTaskSessions = new OfficeTaskSessionRegistry<WebContents>();
 const OPEN_OFFICE_TASK_FILE_CHANNEL = 'office-host:open-task-file';
 const OPEN_OFFICE_TASK_FILE_RESULT_CHANNEL = 'office-host:open-task-file-result';
@@ -376,6 +378,7 @@ async function loadEditorHost(runtime: OfficeEditorRuntime): Promise<OpenDeskOff
         )
         .then((host) => {
             host.register();
+            host.setLocale(getLocale());
             if (attachedWindow && !attachedWindow.isDestroyed()) host.attachWindow(attachedWindow);
             runtime.host = host;
             return host;
@@ -419,12 +422,39 @@ export function configureOpenDeskOfficeWebPreferences(
     return true;
 }
 
+function resolveSlidesExtensionLabels() {
+    return {
+        groupLabel: t('renderer.fileExplorer.pptx.ai.groupLabel'),
+        selectionLabel: t('renderer.fileExplorer.pptx.ai.selectionAction'),
+        selectionTitle: t('renderer.fileExplorer.pptx.ai.selectionActionTitle')
+    };
+}
+
+export function updateEmbeddedOpenDeskOfficeLocale(locale: string): void {
+    if (locale === lastOfficeLocale) return;
+    lastOfficeLocale = locale;
+    for (const runtime of editorRuntimes) {
+        runtime.host?.setLocale(locale);
+    }
+    if (!getEditorRuntime('slides').host) return;
+    const labels = resolveSlidesExtensionLabels();
+    for (const contents of webContents.getAllWebContents()) {
+        if (contents.isDestroyed() || contents.getType() !== 'webview') continue;
+        if (getEmbeddedOpenDeskOfficeContentsKind(contents) !== 'slides') continue;
+        safeSendToWebContents(contents, 'office-host:slides:extension-labels-changed', labels);
+    }
+}
+
 export function registerEmbeddedOpenDeskOffice(): void {
     if (prepareHandlerRegistered) return;
     prepareHandlerRegistered = true;
     ipcMain.handle('office-host:prepare', async (_event, kind: OpenDeskOfficeEditorKind) => {
         await loadEditorHost(getEditorRuntime(kind));
         return true;
+    });
+    ipcMain.handle('office-host:slides:extension-labels', ({ sender, senderFrame }) => {
+        if (senderFrame !== sender.mainFrame || getEmbeddedOpenDeskOfficeContentsKind(sender) !== 'slides') return;
+        return resolveSlidesExtensionLabels();
     });
     registerOpenDeskOfficePreferences(ipcMain, (sender: WebContents) =>
         Boolean(getEmbeddedOpenDeskOfficeContentsKind(sender))
