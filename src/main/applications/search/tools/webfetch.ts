@@ -9,6 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { MIMEType } from 'node:util';
 import { BaseTool, ToolResult } from '../../../aikernel/tool';
 import { ToolCall } from '../../../aikernel/messages';
 import { Card } from '../../../tui/components/card';
@@ -22,11 +23,13 @@ import { getPlatform } from '../../../../platforms/base.js';
 import { Readability } from '@mozilla/readability';
 import { parseHTML } from 'linkedom';
 import TurndownService from 'turndown';
+import iconv from 'iconv-lite';
 import type { ApiAdapter, ApiAdapterContext, FetchResult } from './adapters/apiAdapter.js';
 import { GitCodeAdapter } from './adapters/gitCodeAdapter.js';
 import { GitHubAdapter } from './adapters/gitHubAdapter.js';
 
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+const HTML_CHARSET_SCAN_BYTES = 1024;
 const MAX_OUTPUT_CHARS = 50000;
 const FETCH_TIMEOUT_BACKOFF_MS = [2000, 5000, 15000];
 const BODY_READ_TIMEOUT_MS = 15000;
@@ -62,16 +65,93 @@ const WebFetchArgsSchema = z.object({
     url: z.string().describe('要获取内容的网页URL地址')
 });
 
+interface OriginResponse {
+    status: number;
+    mediaType: string;
+    body?: string;
+}
+
+type HtmlResult = FetchResult | { errorTitle: string };
+
+function parseContentType(value: string | null): MIMEType | undefined {
+    if (!value) return undefined;
+    try {
+        return new MIMEType(value);
+    } catch {
+        return undefined;
+    }
+}
+
+function isHtmlType(mediaType: string): boolean {
+    return mediaType === 'text/html' || mediaType === 'application/xhtml+xml';
+}
+
+function isTextType(mediaType: string): boolean {
+    return (
+        mediaType.startsWith('text/') ||
+        mediaType.startsWith('application/json') ||
+        mediaType.startsWith('application/xml')
+    );
+}
+
+function decodeHtmlCharset(bytes: Buffer, charset: string | null | undefined, fromMeta = false): string | undefined {
+    const label = charset?.trim().toLowerCase();
+    if (!label) return undefined;
+
+    try {
+        const decoder = new TextDecoder(label);
+        // HTML 中的 UTF-16 meta 声明按 UTF-8 处理，真正的 UTF-16 由 BOM 或 HTTP 头声明。
+        return fromMeta && decoder.encoding.startsWith('utf-16')
+            ? new TextDecoder().decode(bytes)
+            : decoder.decode(bytes);
+    } catch (error) {
+        if (!(error instanceof RangeError)) throw error;
+        // 小 ICU 的 Node 运行时也需要能读取这三类中文网页编码。
+        if (label === 'gbk' || label === 'gb2312' || label === 'gb18030') {
+            return iconv.decode(bytes, label);
+        }
+        return undefined;
+    }
+}
+
+function decodeHtml(bytes: Buffer, headerCharset?: string | null): string {
+    if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes);
+    if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder('utf-16be').decode(bytes);
+    if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return new TextDecoder().decode(bytes);
+
+    const headerText = decodeHtmlCharset(bytes, headerCharset);
+    if (headerText !== undefined) return headerText;
+
+    // 编码声明使用 ASCII。只探测页首，避免扫描正文或为其他文本类型解析 HTML。
+    const { document } = parseHTML(bytes.toString('latin1', 0, HTML_CHARSET_SCAN_BYTES));
+    for (const meta of document.querySelectorAll('meta')) {
+        const attrs = new Map(Array.from(meta.attributes, ({ name, value }) => [name.toLowerCase(), value]));
+        const charset =
+            attrs.get('charset') ??
+            (attrs.get('http-equiv')?.trim().toLowerCase() === 'content-type'
+                ? parseContentType(attrs.get('content') ?? null)?.params.get('charset')
+                : undefined);
+        const text = decodeHtmlCharset(bytes, charset, true);
+        if (text !== undefined) return text;
+    }
+    return new TextDecoder().decode(bytes);
+}
+
+function getErrorPageTitle(title?: string): string | undefined {
+    // 某些站点以 HTTP 200 返回错误模板。只匹配常见错误标题或站名后的错误页标记。
+    if (title && /(?:^|[-–—|_])\s*(?:403\s+Forbidden|404\s*(?:Not Found|页面))$/i.test(title)) return title;
+    return undefined;
+}
+
 export class WebFetchTool extends BaseTool<typeof WebFetchArgsSchema> {
     private turndownService: TurndownService;
-    private lastHttpStatus: number | undefined;
     private readonly apiAdapters: ApiAdapter[] = [new GitCodeAdapter(), new GitHubAdapter()];
     private readonly adapterContext: ApiAdapterContext;
     /** 当纯 HTTP 请求无法抓取完整内容时，根据平台给出下一步建议 */
     private get contentUnavailableHint(): string {
         return getPlatform().getName() === 'electron'
-            ? '需要使用 use-browser 技能打开内置浏览器获取网页完整内容。'
-            : '页面的完整内容无法通过纯 HTTP 请求获取。';
+            ? t('search.webfetch.useBrowser')
+            : t('search.webfetch.httpOnlyUnavailable');
     }
 
     constructor() {
@@ -217,8 +297,6 @@ export class WebFetchTool extends BaseTool<typeof WebFetchArgsSchema> {
             );
         }
 
-        let lastHttpStatus: number | undefined;
-
         // 策略0: API 适配器（针对纯 SPA 站点，通过 REST API 获取结构化数据）
         for (const adapter of this.apiAdapters) {
             if (!adapter.canHandle(url)) continue;
@@ -234,121 +312,116 @@ export class WebFetchTool extends BaseTool<typeof WebFetchArgsSchema> {
 
         // 策略1: 直接获取 + Readability 提取
         result.updateResult('⏳ 正在直接获取页面…');
-        const directResult = await this.tryDirectFetch(url, (attempt) => {
+        const origin = await this.tryFetchOrigin(url, (attempt) => {
             result.updateResult(`⏳ 正在重试直接获取 (第${attempt}次)…`);
         });
-        if (directResult) {
+        const directResult = this.extractDirectResult(origin);
+        if (directResult && 'content' in directResult) {
             result.updateResult(this.formatOutput(url, directResult));
             return;
         }
-        lastHttpStatus = this.lastHttpStatus;
-
         // 策略2: 通过 Jina Reader 获取（免费无需 Key 的在线解析服务，可处理 SPA 和部分反爬页面）
         result.updateResult('⏳ 正在通过 Jina Reader 获取…');
         const jinaResult = await this.tryJinaReader(url, (attempt) => {
             result.updateResult(`⏳ 正在重试 Jina Reader (第${attempt}次)…`);
         });
-        if (jinaResult) {
+        if (jinaResult && 'content' in jinaResult) {
             result.updateResult(this.formatOutput(url, jinaResult));
             return;
         }
 
         // 策略3: 回退到直接获取的 meta 标签信息
         result.updateResult('⏳ 正在提取 Meta 标签信息…');
-        const metaResult = await this.tryMetaExtraction(url, (attempt) => {
-            result.updateResult(`⏳ 正在重试 Meta 提取 (第${attempt}次)…`);
-        });
-        if (metaResult) {
+        // 重新请求仅用于首次未读到内容的情况。已知的 HTTP 错误交由 Jina 恢复或明确报错。
+        const metaPage =
+            !origin || (!origin.body && origin.status < 400)
+                ? await this.tryFetchOrigin(url, (attempt) => {
+                      result.updateResult(t('search.webfetch.retryMeta', { attempt }));
+                  })
+                : origin;
+        const metaResult =
+            directResult ??
+            (metaPage?.body && isHtmlType(metaPage.mediaType) ? this.tryMetaExtraction(metaPage.body) : null);
+        if (metaResult && 'content' in metaResult) {
             result.updateResult(this.formatOutput(url, metaResult));
             return;
         }
 
         const reasons: string[] = [];
-        if (lastHttpStatus && lastHttpStatus >= 400) {
-            reasons.push(`服务器返回了 HTTP ${lastHttpStatus} 错误`);
+        const httpErrorStatus = [metaPage?.status, jinaResult?.httpStatus].find(
+            (status) => status !== undefined && status >= 400
+        );
+        if (httpErrorStatus !== undefined) {
+            reasons.push(t('search.webfetch.httpError', { status: httpErrorStatus }));
+        }
+        if (metaResult && 'errorTitle' in metaResult) {
+            reasons.push(t('search.webfetch.errorPageTitle', { title: metaResult.errorTitle }));
         }
         reasons.push(
-            '网站可能使用了反爬虫保护（如 Cloudflare JS 验证）',
-            '页面内容可能完全由 JavaScript 动态渲染',
-            '网站可能需要登录或特殊授权'
+            t('search.webfetch.possibleBotProtection'),
+            t('search.webfetch.possibleDynamicPage'),
+            t('search.webfetch.possibleLogin')
         );
         if (getPlatform().getName() === 'electron') {
-            reasons.push(`💡 ${this.contentUnavailableHint.replace(/。$/, '')}`);
+            reasons.push(`💡 ${this.contentUnavailableHint}`);
         }
 
         throw new Error(
-            `无法获取 ${url} 的有效内容。可能的原因：\n` + reasons.map((r, i) => `${i + 1}. ${r}`).join('\n')
+            [t('search.webfetch.unavailable', { url }), ...reasons.map((reason, i) => `${i + 1}. ${reason}`)].join('\n')
         );
     }
 
     // ───────────────────── 策略1: 直接获取 ─────────────────────
 
-    private async tryDirectFetch(
+    private async tryFetchOrigin(
         url: string,
         onRetry?: (attempt: number, reason: string) => void
-    ): Promise<FetchResult | null> {
+    ): Promise<OriginResponse | undefined> {
+        let origin: OriginResponse | undefined;
         try {
             const response = await this.doFetch(url, BROWSER_HEADERS, onRetry);
-            this.lastHttpStatus = response.status;
-
-            const contentType = response.headers.get('content-type') || '';
-            const isTextLike =
-                contentType.includes('text/') ||
-                contentType.includes('application/json') ||
-                contentType.includes('application/xml');
-            const isHtml = contentType.includes('text/html') || contentType.includes('application/xhtml');
+            const contentType = parseContentType(response.headers.get('content-type'));
+            const mediaType = contentType?.essence ?? '';
+            origin = { status: response.status, mediaType };
 
             // 对于非 HTML 的文本类型（JSON/XML/plain text），不要求 200 状态码，
             // 因为 API 端点常用 4xx/5xx 返回有意义的错误信息（如错误 JSON）
-            if (!response.ok && !isTextLike) {
-                return null;
+            if (!response.ok && (isHtmlType(mediaType) || !isTextType(mediaType))) {
+                void response.body?.cancel().catch(() => {});
+                return origin;
             }
 
-            const body = await this.readResponseBody(response);
+            origin.body = await this.readResponseBody(response, contentType);
+        } catch {
+            // 即使响应体读取失败，也保留响应头已经给出的 HTTP 状态。
+        }
+        return origin;
+    }
 
-            // 非 HTML 文本类型（API 响应）使用宽松的门槛：只要有内容就返回
-            if (!isHtml && isTextLike) {
-                if (!body || body.trim().length === 0) {
-                    return null;
-                }
-
-                if (contentType.includes('text/markdown')) {
-                    return {
-                        content: this.truncate(body),
-                        strategy: 'Markdown by server',
-                        httpStatus: response.status
-                    };
-                }
-
-                const strategy = response.ok ? '文本内容' : `文本内容 (HTTP ${response.status})`;
-                return { content: this.truncate(body), strategy, httpStatus: response.status };
+    private extractDirectResult(origin: OriginResponse | undefined): HtmlResult | null {
+        if (!origin?.body) return null;
+        const { body, mediaType, status } = origin;
+        if (!isHtmlType(mediaType)) {
+            if (body.trim().length === 0) return null;
+            if (mediaType === 'text/markdown') {
+                return { content: this.truncate(body), strategy: 'Markdown by server', httpStatus: status };
             }
+            const strategy = !isTextType(mediaType)
+                ? '纯文本'
+                : status < 400
+                  ? '文本内容'
+                  : `文本内容 (HTTP ${status})`;
+            return { content: this.truncate(body), strategy, httpStatus: status };
+        }
 
-            // 其他非 HTML 响应（如 application/x-shellscript、application/javascript
-            // 等脚本或配置文件），作为纯文本返回
-            if (!isHtml && response.ok) {
-                if (body && body.trim().length > 0) {
-                    return { content: this.truncate(body), strategy: '纯文本', httpStatus: response.status };
-                }
-                return null;
-            }
-
-            // HTML 响应：要求 200 且有足够内容
-            if (!response.ok) {
-                return null;
-            }
-
-            if (!body || body.length < 50) {
-                return null;
-            }
-
-            // 检测反爬虫挑战页面
-            if (this.isAntiBot(body)) {
-                return null;
-            }
+        if (body.length < 50 || this.isAntiBot(body)) return null;
+        try {
+            const { document } = parseHTML(body);
+            const errorTitle = getErrorPageTitle(document.querySelector('title')?.textContent?.trim());
+            if (errorTitle) return { errorTitle };
 
             // HTML → Readability → Markdown
-            const markdown = this.htmlToMarkdown(body, url);
+            const markdown = this.htmlToMarkdown(body, document);
             if (!markdown || markdown.length < MIN_CONTENT_LENGTH) {
                 return null;
             }
@@ -361,7 +434,7 @@ export class WebFetchTool extends BaseTool<typeof WebFetchArgsSchema> {
                 return null;
             }
 
-            return { content: markdown, strategy: '直接获取', httpStatus: response.status };
+            return { content: markdown, strategy: '直接获取', httpStatus: status };
         } catch {
             return null;
         }
@@ -372,7 +445,7 @@ export class WebFetchTool extends BaseTool<typeof WebFetchArgsSchema> {
     private async tryJinaReader(
         url: string,
         onRetry?: (attempt: number, reason: string) => void
-    ): Promise<FetchResult | null> {
+    ): Promise<FetchResult | { httpStatus: number } | null> {
         try {
             const jinaUrl = `https://r.jina.ai/${url}`;
             const response = await this.doFetch(
@@ -385,6 +458,7 @@ export class WebFetchTool extends BaseTool<typeof WebFetchArgsSchema> {
             );
 
             if (!response.ok) {
+                void response.body?.cancel().catch(() => {});
                 return null;
             }
 
@@ -393,24 +467,15 @@ export class WebFetchTool extends BaseTool<typeof WebFetchArgsSchema> {
                 return null;
             }
 
-            // Jina Reader 在遇到反爬时会返回 Warning + 挑战页内容，检测并丢弃
-            if (text.includes('Target URL returned error 403') || text.includes('requiring CAPTCHA')) {
-                return null;
-            }
-
-            // Jina Reader 检测到目标站 HTTP 错误（如 404），提取并报告
-            const httpErrorMatch = text.match(/Target URL returned error (\d+)/);
+            // Jina 自身可能返回 200，但正文前的警告行报告的是目标页面的状态。
+            const markdownStart = text.search(/^Markdown Content:/im);
+            const metadata = markdownStart < 0 ? text : text.slice(0, markdownStart);
+            const httpErrorMatch = metadata.match(/^(?:Warning:[ \t]*)?Target URL returned error ([45]\d{2})\b/im);
             if (httpErrorMatch) {
-                const status = parseInt(httpErrorMatch[1], 10);
-                const markdownMatch = text.match(/Markdown Content:\s*([\s\S]*)/);
-                const content = markdownMatch ? markdownMatch[1].trim() : text;
-                if (content.length > 0) {
-                    return {
-                        content: this.truncate(content),
-                        strategy: `Jina Reader (HTTP ${status})`,
-                        httpStatus: status
-                    };
-                }
+                return { httpStatus: Number(httpErrorMatch[1]) };
+            }
+            // Jina Reader 在遇到反爬时会返回 Warning + 挑战页内容，检测并丢弃
+            if (metadata.includes('requiring CAPTCHA')) {
                 return null;
             }
 
@@ -426,23 +491,18 @@ export class WebFetchTool extends BaseTool<typeof WebFetchArgsSchema> {
 
     // ───────────────────── 策略3: Meta 标签提取 ─────────────────────
 
-    private async tryMetaExtraction(
-        url: string,
-        onRetry?: (attempt: number, reason: string) => void
-    ): Promise<FetchResult | null> {
+    private tryMetaExtraction(body: string): HtmlResult | null {
         try {
-            const response = await this.doFetch(url, BROWSER_HEADERS, onRetry);
-            this.lastHttpStatus = response.status;
-            const body = await this.readResponseBody(response);
-            if (!body) return null;
-
             // 如果整个页面都是反爬虫挑战，meta 信息也没有价值
             if (this.isAntiBot(body)) return null;
 
             const { document } = parseHTML(body);
             const info: string[] = [];
 
-            const title = this.getMeta(document, 'og:title') || document.querySelector('title')?.textContent?.trim();
+            const pageTitle = document.querySelector('title')?.textContent?.trim();
+            const errorTitle = getErrorPageTitle(pageTitle);
+            if (errorTitle) return { errorTitle };
+            const title = this.getMeta(document, 'og:title') || pageTitle;
             if (title && !this.isAntiBotTitle(title)) info.push(`# ${title}`);
 
             const desc = this.getMeta(document, 'og:description') || this.getMetaByName(document, 'description');
@@ -461,7 +521,7 @@ export class WebFetchTool extends BaseTool<typeof WebFetchArgsSchema> {
 
             const content =
                 info.join('\n\n') +
-                `\n\n---\n_注意：仅从页面 meta 标签中提取到上述有限信息，${this.contentUnavailableHint}_`;
+                `\n\n---\n_${t('search.webfetch.metaOnly', { hint: this.contentUnavailableHint })}_`;
             return { content, strategy: 'Meta 标签提取' };
         } catch {
             return null;
@@ -486,6 +546,7 @@ export class WebFetchTool extends BaseTool<typeof WebFetchArgsSchema> {
 
             const controller = new AbortController();
             const timer = setTimeout(() => controller.abort(), timeoutMs);
+            let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
 
             try {
                 // 独立超时兜底：即使 net.fetch() 因内部状态异常忽略 signal，
@@ -496,15 +557,14 @@ export class WebFetchTool extends BaseTool<typeof WebFetchArgsSchema> {
                     headers,
                     signal: controller.signal
                 });
-                const timeoutPromise = new Promise<never>((_, reject) =>
-                    setTimeout(() => {
+                const timeoutPromise = new Promise<never>((_, reject) => {
+                    fallbackTimer = setTimeout(() => {
                         controller.abort();
                         reject(new DOMException('Request timed out', 'AbortError'));
-                    }, timeoutMs + 500)
-                );
+                    }, timeoutMs + 500);
+                });
                 return await Promise.race([fetchPromise, timeoutPromise]);
             } catch (err: any) {
-                clearTimeout(timer);
                 if (err.name === 'AbortError') {
                     lastError = new Error(`请求超时 (${timeoutMs / 1000}秒)`);
                 } else {
@@ -522,17 +582,16 @@ export class WebFetchTool extends BaseTool<typeof WebFetchArgsSchema> {
                 }
             } finally {
                 clearTimeout(timer);
+                clearTimeout(fallbackTimer);
             }
         }
 
         throw lastError!;
     }
 
-    private async readResponseBody(response: Response): Promise<string> {
+    private async readResponseBody(response: Response, contentType?: MIMEType): Promise<string> {
         const reader = response.body?.getReader();
         if (!reader) return '';
-
-        const decoder = new TextDecoder('utf-8', { fatal: false });
 
         // 用 Promise.race 给 body 读取加超时保护。
         // fetch() 返回的 Response 只保证响应头已就绪，body 流可能在之后任意时刻
@@ -540,39 +599,44 @@ export class WebFetchTool extends BaseTool<typeof WebFetchArgsSchema> {
         let bodyTimer: ReturnType<typeof setTimeout> | undefined;
         const bodyTimeout = new Promise<never>((_, reject) => {
             bodyTimer = setTimeout(() => {
-                reader.cancel().catch(() => {});
                 reject(new DOMException('Response body read timed out', 'TimeoutError'));
+                void reader.cancel().catch(() => {});
             }, BODY_READ_TIMEOUT_MS);
         });
 
-        const readBody = async (): Promise<string> => {
+        const readBody = async (): Promise<Buffer> => {
             try {
-                let result = '';
-                let totalBytes = 0;
-                while (true) {
+                let bytes = Buffer.alloc(0);
+                let size = 0;
+                while (size < MAX_RESPONSE_BYTES) {
                     const { done, value } = await reader.read();
                     if (done) break;
-                    totalBytes += value.byteLength;
-                    if (totalBytes > MAX_RESPONSE_BYTES) {
-                        const remaining = MAX_RESPONSE_BYTES - (totalBytes - value.byteLength);
-                        if (remaining > 0) {
-                            result += decoder.decode(value.slice(0, remaining), { stream: false });
-                        }
-                        break;
+                    const length = Math.min(value.byteLength, MAX_RESPONSE_BYTES - size);
+                    if (size + length > bytes.length) {
+                        const capacity = Math.min(MAX_RESPONSE_BYTES, Math.max(8192, bytes.length * 2, size + length));
+                        const expanded = Buffer.allocUnsafe(capacity);
+                        bytes.copy(expanded, 0, 0, size);
+                        bytes = expanded;
                     }
-                    result += decoder.decode(value, { stream: true });
+                    bytes.set(value.subarray(0, length), size);
+                    size += length;
                 }
-                return result;
+                if (size === MAX_RESPONSE_BYTES) void reader.cancel().catch(() => {});
+                return bytes.subarray(0, size);
             } finally {
                 reader.releaseLock();
             }
         };
 
         try {
-            return await Promise.race([readBody(), bodyTimeout]);
-        } catch (err: any) {
+            const bytes = await Promise.race([readBody(), bodyTimeout]);
+            if (contentType && isHtmlType(contentType.essence)) {
+                return decodeHtml(bytes, contentType.params.get('charset'));
+            }
+            return new TextDecoder().decode(bytes);
+        } catch (err) {
             if (err instanceof DOMException && err.name === 'TimeoutError') {
-                throw new Error(`读取响应体超时 (${BODY_READ_TIMEOUT_MS / 1000}秒)`);
+                throw new Error(t('search.webfetch.bodyTimeout', { seconds: BODY_READ_TIMEOUT_MS / 1000 }));
             }
             throw err;
         } finally {
@@ -627,9 +691,7 @@ export class WebFetchTool extends BaseTool<typeof WebFetchArgsSchema> {
 
     // ───────────────────── HTML → Markdown ─────────────────────
 
-    private htmlToMarkdown(html: string, _url: string): string {
-        const { document } = parseHTML(html);
-
+    private htmlToMarkdown(html: string, document: ReturnType<typeof parseHTML>['document']): string {
         // 仅移除不可见元素，让 Readability 自行决定如何处理 nav/header/footer
         for (const tag of ['script', 'style', 'noscript', 'iframe']) {
             document.querySelectorAll(tag).forEach((el: Element) => el.remove());
