@@ -2116,12 +2116,6 @@ export class EditFileTool extends BaseTool<typeof editFileSchema> {
     ): Promise<string> {
         const filePath = sanitizeLocalPath(args.filePath, getWorkingDirectory(taskState));
         const { oldString, newString, expectedReplacements = 1 } = args;
-        // 精确替换不丢内容：只要求读过，不要求全量读（大文件分段读也可编辑）。
-        const validation = validateFileWasReadForWriteIfEnabled(taskState, filePath, undefined, false);
-        if (validation.ok === false) {
-            return validation.message;
-        }
-
         let content: string;
         try {
             content = await fs.promises.readFile(filePath, 'utf8');
@@ -2353,12 +2347,6 @@ export class SearchReplaceTool extends BaseTool<typeof searchReplaceSchema> {
     ): Promise<string> {
         const filePath = sanitizeLocalPath(args.filePath, getWorkingDirectory(taskState));
         const { oldString, newString } = args;
-        // 精确替换不丢内容：只要求读过，不要求全量读（大文件分段读也可编辑）。
-        const validation = validateFileWasReadForWriteIfEnabled(taskState, filePath, undefined, false);
-        if (validation.ok === false) {
-            return validation.message;
-        }
-
         let content: string;
         try {
             content = await fs.promises.readFile(filePath, 'utf8');
