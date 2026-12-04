@@ -2198,6 +2198,9 @@ export const enUs: Record<string, string> = {
     'renderer.messageQueue.empty': '(empty message)',
     'renderer.messageQueue.reorder': 'Drag to reorder; use arrow keys to move',
     'renderer.messageQueue.imageCount': 'Contains ${count} image(s)',
+    'renderer.messageQueue.fileCount': 'Contains ${count} file(s)',
+    'renderer.messageQueue.attachmentSummary':
+        'Contains ${images} image(s) and ${files} file(s), ${count} attachment(s) in total',
     'renderer.messageQueue.pinTop': 'Pin to top',
     'renderer.messageQueue.sendNow': 'Send now',
     'renderer.messageQueue.steer': 'Steer',

@@ -2119,6 +2119,8 @@ export const zhCn: Record<string, string> = {
     'renderer.messageQueue.empty': '(空消息)',
     'renderer.messageQueue.reorder': '拖动调整顺序，也可用方向键移动',
     'renderer.messageQueue.imageCount': '包含 ${count} 张图片',
+    'renderer.messageQueue.fileCount': '包含 ${count} 个文件',
+    'renderer.messageQueue.attachmentSummary': '包含 ${images} 张图片、${files} 个文件，共 ${count} 项',
     'renderer.messageQueue.pinTop': '置顶',
     'renderer.messageQueue.sendNow': '立即发送',
     'renderer.messageQueue.steer': '补充',
