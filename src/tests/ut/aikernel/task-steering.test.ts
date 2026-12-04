@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, jest, test } from '@jest/globals';
-import { AssistantMessage, UserMessage } from '../../../main/aikernel/messages.js';
+import { AssistantMessage, TextMessagePart, UserMessage } from '../../../main/aikernel/messages.js';
 import { TaskManagerState, TaskState } from '../../../main/aikernel/states/tasks.js';
 import { GlobalHooks } from '../../../main/aikernel/hooks.js';
 import { SkillRegistry } from '../../../main/aikernel/skill.js';
 import { deserializeTaskData, serializeTaskForRender } from '../../../main/aikernel/task/serializer.js';
+import { escapeGlobLiteralPath } from '../../../main/aikernel/security/permission.js';
 
 function deferred() {
     let resolve!: () => void;
@@ -606,4 +607,192 @@ test('concurrent explicit sends of the same returned ID append it once', async (
     ]);
     expect(visibleUserTexts(task)).toEqual(['original task', 'one']);
     expect(task.inputQueue.returnedSnapshot()).toEqual([{ id: 'two', text: 'two' }]);
+});
+
+const STEER_IMAGE_URI = 'data:image/png;base64,AAAA';
+
+test('steered images queue with the input and materialize into the injected user message', async () => {
+    const task = createTask();
+    task.inputQueue.accepting = true;
+    jest.spyOn(task as any, 'savePastedImageToArtifacts').mockImplementation(
+        (dataUri: string) => `/artifacts/${dataUri.length}.png`
+    );
+    expect(
+        task.steerUserMessage('annotate this', {
+            inputId: 'img-1',
+            expectedTurnId: task.getSteeringTurnId()!,
+            imageDataUris: [STEER_IMAGE_URI]
+        }).status
+    ).toBe('ok');
+    expect(task.inputQueue.snapshot()).toEqual([
+        { id: 'img-1', text: 'annotate this', imageDataUris: [STEER_IMAGE_URI] }
+    ]);
+    jest.spyOn(task, 'processCompletion').mockResolvedValue(false);
+    jest.spyOn(task, 'processToolCalls').mockResolvedValue(false);
+    await task.processTaskTurn();
+    const injected = task.chat_context.messages.find((m) => m.message_id === 'img-1') as UserMessage;
+    expect((injected.content.find((part) => part.type === 'text') as TextMessagePart).text).toBe('annotate this');
+    const imageParts = injected.content.filter((part) => part.type === 'image_url');
+    expect(imageParts).toHaveLength(1);
+    expect((imageParts[0] as any).file_path).toBe(`/artifacts/${STEER_IMAGE_URI.length}.png`);
+});
+
+test('failed artifact persistence still injects steered images as raw data URIs', async () => {
+    const task = createTask();
+    task.inputQueue.accepting = true;
+    jest.spyOn(task as any, 'savePastedImageToArtifacts').mockImplementation(() => {
+        throw new Error('disk full');
+    });
+    task.steerUserMessage('look at this', {
+        inputId: 'img-2',
+        expectedTurnId: task.getSteeringTurnId()!,
+        imageDataUris: [STEER_IMAGE_URI]
+    });
+    jest.spyOn(task, 'processCompletion').mockResolvedValue(false);
+    jest.spyOn(task, 'processToolCalls').mockResolvedValue(false);
+    await task.processTaskTurn();
+    const injected = task.chat_context.messages.find((m) => m.message_id === 'img-2') as UserMessage;
+    const imageParts = injected.content.filter((part) => part.type === 'image_url');
+    expect(imageParts).toHaveLength(1);
+    expect((imageParts[0] as any).file_path).toBeUndefined();
+    expect((imageParts[0] as any).image_url.url).toBe(STEER_IMAGE_URI);
+});
+
+test('steered images survive stop, return-to-queue, and serialization round-trips', () => {
+    const task = createTask();
+    task.inputQueue.accepting = true;
+    // 空字符串 URI 属于脏输入，连同正常列表一起被整体拒绝（fail fast）
+    expect(
+        task.steerUserMessage('keep this image', {
+            inputId: 'img-3',
+            expectedTurnId: task.getSteeringTurnId()!,
+            imageDataUris: ['', STEER_IMAGE_URI]
+        })
+    ).toMatchObject({ status: 'error', code: 'invalid_input' });
+    expect(
+        task.steerUserMessage('keep this image', {
+            inputId: 'img-3',
+            expectedTurnId: task.getSteeringTurnId()!,
+            imageDataUris: [STEER_IMAGE_URI]
+        }).status
+    ).toBe('ok');
+    expect(task.inputQueue.snapshot()).toEqual([
+        { id: 'img-3', text: 'keep this image', imageDataUris: [STEER_IMAGE_URI] }
+    ]);
+    task.stop();
+    expect(task.inputQueue.returnedSnapshot()).toEqual([
+        { id: 'img-3', text: 'keep this image', imageDataUris: [STEER_IMAGE_URI] }
+    ]);
+    const restored = deserializeTaskData(task.toJSON() as Record<string, unknown>, task.task_manager_state);
+    expect(restored.inputQueue.returnedSnapshot()).toEqual([
+        { id: 'img-3', text: 'keep this image', imageDataUris: [STEER_IMAGE_URI] }
+    ]);
+});
+
+test('non-array steering images are rejected as invalid input', () => {
+    const task = createTask();
+    task.inputQueue.accepting = true;
+    expect(
+        task.steerUserMessage('bad images', {
+            inputId: 'img-4',
+            expectedTurnId: task.getSteeringTurnId()!,
+            imageDataUris: 'data:image/png;base64,AAAA' as unknown as string[]
+        })
+    ).toMatchObject({ status: 'error', code: 'invalid_input' });
+    expect(task.inputQueue.snapshot()).toEqual([]);
+});
+
+test('steering with an empty image list queues plain text without the field', () => {
+    const task = createTask();
+    task.inputQueue.accepting = true;
+    expect(
+        task.steerUserMessage('no images', {
+            inputId: 'img-5',
+            expectedTurnId: task.getSteeringTurnId()!,
+            imageDataUris: []
+        }).status
+    ).toBe('ok');
+    expect(task.inputQueue.snapshot()).toEqual([{ id: 'img-5', text: 'no images' }]);
+});
+
+test('steered file attachments queue with the input and materialize with read permission', async () => {
+    const task = createTask();
+    task.inputQueue.accepting = true;
+    const addedRules: { resourceType: string; action: string; pathPattern: string; effect: string }[] = [];
+    (task as any).harnessContext = {
+        ...(task as any).harnessContext,
+        permission: {
+            addRule: async (rule: { resourceType: string; action: string; pathPattern: string; effect: string }) => {
+                addedRules.push(rule);
+            }
+        }
+    };
+    const filePath = '/workspace/notes.txt';
+    expect(
+        task.steerUserMessage('review this file', {
+            inputId: 'file-1',
+            expectedTurnId: task.getSteeringTurnId()!,
+            attachedFilePaths: [filePath]
+        }).status
+    ).toBe('ok');
+    expect(task.inputQueue.snapshot()).toEqual([
+        { id: 'file-1', text: 'review this file', attachedFilePaths: [filePath] }
+    ]);
+    jest.spyOn(task, 'processCompletion').mockResolvedValue(false);
+    jest.spyOn(task, 'processToolCalls').mockResolvedValue(false);
+    await task.processTaskTurn();
+    const injected = task.chat_context.messages.find((m) => m.message_id === 'file-1') as UserMessage;
+    expect((injected.content.find((part) => part.type === 'text') as TextMessagePart).text).toBe('review this file');
+    const fileParts = injected.content.filter((part) => part.type === 'file');
+    expect(fileParts).toHaveLength(1);
+    expect((fileParts[0] as any).path).toBe(filePath);
+    expect(addedRules).toEqual([
+        { resourceType: 'file', action: 'read', pathPattern: escapeGlobLiteralPath(filePath), effect: 'allow' }
+    ]);
+});
+
+test('unsupported steered attachments are rejected without queuing', () => {
+    const task = createTask();
+    task.inputQueue.accepting = true;
+    const result = task.steerUserMessage('look at this', {
+        inputId: 'file-2',
+        expectedTurnId: task.getSteeringTurnId()!,
+        attachedFilePaths: ['/tmp/notes.html']
+    });
+    expect(result).toMatchObject({ status: 'error', code: 'unsupported_file' });
+    expect(task.inputQueue.snapshot()).toEqual([]);
+    expect((result as any).messageKey).toBe('renderer.agentInput.unsupportedFile.message');
+    expect((result as any).messageArgs).toMatchObject({ extensions: '.html' });
+});
+
+test('steered file attachments survive stop, return-to-queue, and serialization round-trips', () => {
+    const task = createTask();
+    task.inputQueue.accepting = true;
+    const filePath = '/workspace/report.md';
+    expect(
+        task.steerUserMessage('keep this file', {
+            inputId: 'file-3',
+            expectedTurnId: task.getSteeringTurnId()!,
+            attachedFilePaths: [filePath]
+        }).status
+    ).toBe('ok');
+    // 空字符串路径属于脏输入，整体拒绝（fail fast）
+    expect(
+        task.steerUserMessage('dirty path', {
+            inputId: 'file-4',
+            expectedTurnId: task.getSteeringTurnId()!,
+            attachedFilePaths: [filePath, '']
+        })
+    ).toMatchObject({ status: 'error', code: 'invalid_input' });
+    expect(task.inputQueue.snapshot()).toEqual([
+        { id: 'file-3', text: 'keep this file', attachedFilePaths: [filePath] }
+    ]);
+    task.stop();
+    expect(task.inputQueue.returnedSnapshot()).toEqual([
+        { id: 'file-3', text: 'keep this file', attachedFilePaths: [filePath] }
+    ]);
+    const restored = deserializeTaskData(task.toJSON() as Record<string, unknown>, task.task_manager_state);
+    expect(restored.inputQueue.returnedSnapshot()).toEqual([
+        { id: 'file-3', text: 'keep this file', attachedFilePaths: [filePath] }
+    ]);
 });

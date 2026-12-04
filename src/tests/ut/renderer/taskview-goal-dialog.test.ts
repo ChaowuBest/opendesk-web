@@ -79,12 +79,13 @@ describe('task view goal controller dialog (issue #265 unified fix)', () => {
         expect((globalThis as any).window.alert).not.toHaveBeenCalled();
     });
 
-    test('unsupported goal supplement shows the in-page dialog and reports unsupported', async () => {
+    test('goal supplement without text shows the in-page dialog and reports unsupported', async () => {
         const { controller } = createController();
         controller.currentGoal = { id: 'goal-1', status: 'active', revision: 1 };
 
+        // 附件允许携带，但补充信息必须带非空文本
         const outcome = await controller.handleActiveGoalInput(
-            { message: 'see attachment', attachedFilePaths: [], attachedImages: [{ id: 'img-1' }] },
+            { message: '   ', attachedFilePaths: [], attachedImages: ['data:image/png;base64,AA=='] },
             { alertUnsupported: true }
         );
 

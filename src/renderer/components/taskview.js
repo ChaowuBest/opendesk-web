@@ -5272,8 +5272,10 @@ class TaskView extends HTMLElement {
             this.messageQueue.unshift({
                 id,
                 message: pendingInput.text,
-                attachedFilePaths: [],
-                attachedImages: []
+                attachedFilePaths: Array.isArray(pendingInput.attachedFilePaths)
+                    ? [...pendingInput.attachedFilePaths]
+                    : [],
+                attachedImages: Array.isArray(pendingInput.imageDataUris) ? [...pendingInput.imageDataUris] : []
             });
             this._updateMessageQueuePanel();
             return this.sendQueueMessageImmediately(id);
@@ -5522,9 +5524,15 @@ class TaskView extends HTMLElement {
             this.messageQueue = this.messageQueue.filter((item) => !item.returnedInputId || returned.has(item.id));
             for (const input of returned.values()) {
                 const existing = this.messageQueue.find((item) => item.id === input.id);
-                const fields = { id: input.id, message: input.text, returnedInputId: input.id };
+                const fields = {
+                    id: input.id,
+                    message: input.text,
+                    attachedImages: Array.isArray(input.imageDataUris) ? input.imageDataUris : [],
+                    attachedFilePaths: Array.isArray(input.attachedFilePaths) ? input.attachedFilePaths : [],
+                    returnedInputId: input.id
+                };
                 if (existing) Object.assign(existing, fields);
-                else this.messageQueue.push({ ...fields, attachedFilePaths: [], attachedImages: [] });
+                else this.messageQueue.push({ ...fields });
             }
         }
         if (Array.isArray(state.pending_user_inputs)) this.pendingUserInputs = state.pending_user_inputs;
@@ -5536,9 +5544,6 @@ class TaskView extends HTMLElement {
         const expectedTurnId = this._steeringTurnId;
         const retainInput = () => this.addToMessageQueue(detail);
         try {
-            if ((detail.attachedFilePaths?.length || 0) + (detail.attachedImages?.length || 0) > 0) {
-                throw new Error(taskViewT('chat.steer.textOnly'));
-            }
             const goalResult = await this._handleRunningGoalInput(detail, { alertUnsupported: true });
             if (goalResult === 'submitted') return { status: 'ok' };
             if (goalResult === 'failed' || goalResult === 'unsupported') {
@@ -5553,7 +5558,9 @@ class TaskView extends HTMLElement {
             const result = await window.taskManagerAPI.steerMessage(this.task_id, {
                 message: detail.message,
                 inputId,
-                expectedTurnId
+                expectedTurnId,
+                attachedImages: detail.attachedImages || [],
+                attachedFilePaths: detail.attachedFilePaths || []
             });
             if (result.status !== 'ok') {
                 if (result.code === 'not_running' || result.code === 'settling' || result.code === 'turn_mismatch') {
@@ -5563,7 +5570,7 @@ class TaskView extends HTMLElement {
                     if (result.code === 'not_running' && this.task_status !== 'running') this._autoSendQueueMessages();
                     return result;
                 }
-                throw new Error(taskViewT(result.messageKey));
+                throw new Error(taskViewT(result.messageKey, result.messageArgs));
             }
             // The backend publishes the queue snapshot; never append to the active history here.
             return result;
@@ -5594,8 +5601,8 @@ class TaskView extends HTMLElement {
         const pendingItems = this.pendingUserInputs.map((input, index) => ({
             id: input.id,
             message: input.text,
-            attachedFilePaths: [],
-            attachedImages: [],
+            attachedFilePaths: Array.isArray(input.attachedFilePaths) ? input.attachedFilePaths : [],
+            attachedImages: Array.isArray(input.imageDataUris) ? input.imageDataUris : [],
             pendingInputId: input.id,
             groupIndex: index
         }));

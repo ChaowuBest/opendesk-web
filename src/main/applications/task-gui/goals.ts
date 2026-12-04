@@ -78,13 +78,26 @@ export function createGuiGoalOperations(manager: Pick<TaskManagerState, 'getTask
                     ...(ifMatch ? { ifMatch } : {})
                 });
             }),
-        addGoalSupplement: (taskId: string, content: unknown) =>
-            run(taskId, (task) =>
-                GoalService.addSupplement(task, {
-                    content: String(content ?? ''),
-                    source: 'gui'
-                })
-            ),
+        addGoalSupplement: (taskId: string, details: unknown) =>
+            run(taskId, (task) => {
+                // details 可为字符串（旧签名/TUI 文本路径）或 { content, imageDataUris?, attachedFilePaths? }
+                const payload =
+                    typeof details === 'string' || details == null
+                        ? { content: details }
+                        : (details as Record<string, unknown>);
+                const imageDataUris = Array.isArray(payload.imageDataUris)
+                    ? (payload.imageDataUris as string[])
+                    : undefined;
+                const attachedFilePaths = Array.isArray(payload.attachedFilePaths)
+                    ? (payload.attachedFilePaths as string[])
+                    : undefined;
+                return GoalService.addSupplement(task, {
+                    content: String(payload.content ?? ''),
+                    source: 'gui',
+                    ...(imageDataUris && imageDataUris.length > 0 ? { imageDataUris } : {}),
+                    ...(attachedFilePaths && attachedFilePaths.length > 0 ? { attachedFilePaths } : {})
+                });
+            }),
         pauseGoal: (taskId: string) => run(taskId, (task) => GoalService.pause(task, 'gui')),
         resumeGoal: (taskId: string) => run(taskId, (task) => GoalService.resume(task, { source: 'gui' })),
         clearGoal: (taskId: string) =>

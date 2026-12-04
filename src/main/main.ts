@@ -1839,8 +1839,8 @@ const registerTaskManagerAPIHandlers = () => {
     ipcMain.handle('taskManager:editGoal', async (_event, taskId, objective, options) => {
         return guiGoalOperations.editGoal(taskId, objective, options);
     });
-    ipcMain.handle('taskManager:addGoalSupplement', async (_event, taskId, content) => {
-        return guiGoalOperations.addGoalSupplement(taskId, content);
+    ipcMain.handle('taskManager:addGoalSupplement', async (_event, taskId, details) => {
+        return guiGoalOperations.addGoalSupplement(taskId, details);
     });
     ipcMain.handle('taskManager:pauseGoal', async (_event, taskId) => {
         return guiGoalOperations.pauseGoal(taskId);
@@ -1996,7 +1996,9 @@ const registerTaskManagerAPIHandlers = () => {
         }
         return task.steerUserMessage(details.message, {
             inputId: details.inputId,
-            expectedTurnId: details.expectedTurnId
+            expectedTurnId: details.expectedTurnId,
+            ...(Array.isArray(details.attachedImages) ? { imageDataUris: details.attachedImages } : {}),
+            ...(Array.isArray(details.attachedFilePaths) ? { attachedFilePaths: details.attachedFilePaths } : {})
         });
     });
     ipcMain.handle('taskManager:removeReturnedInput', (_event, taskId, inputId) => {

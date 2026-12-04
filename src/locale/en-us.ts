@@ -26,7 +26,6 @@ export const enUs: Record<string, string> = {
     'chat.steer.settling': 'The task is settling; the message will remain queued.',
     'chat.steer.full': 'There are too many pending inputs. Try again shortly.',
     'chat.steer.pending': 'Supplemental input received; awaiting the next model request:',
-    'chat.steer.textOnly': 'Steering currently supports text only. The message with attachments has been queued.',
     'chat.steer.failed': 'Supplemental input was not submitted',
     'chat.steer.savedToQueue': 'Your message is saved in the queue for retrying or editing.',
 
@@ -2195,6 +2194,7 @@ export const enUs: Record<string, string> = {
     'renderer.messageQueue.title': 'Message Queue (${count})',
     'renderer.messageQueue.empty': '(empty message)',
     'renderer.messageQueue.reorder': 'Drag to reorder; use arrow keys to move',
+    'renderer.messageQueue.imageCount': 'Contains ${count} image(s)',
     'renderer.messageQueue.pinTop': 'Pin to top',
     'renderer.messageQueue.sendNow': 'Send now',
     'renderer.messageQueue.steer': 'Steer',
@@ -3288,7 +3288,6 @@ export const enUs: Record<string, string> = {
     'goal.supplement.added': 'Supplemental goal context added.',
     'goal.supplement.empty': 'Supplemental goal context cannot be empty.',
     'goal.supplement.inactive': 'Cannot add supplemental context to a goal in status ${status}.',
-    'goal.supplement.images_unsupported': 'Goal supplemental context currently supports text only.',
     'goal.panel.title': 'Follow-up Goal',
     'goal.panel.cleared_title': 'Goal cleared',
     'goal.panel.objective': 'Objective',

@@ -3807,7 +3807,17 @@ class MessageQueuePanel extends HTMLElement {
                             </button>`
                                     : ''
                             }
-                            <span class="message-queue-item-text">${this._truncateText(item.message, 60)}</span>
+                            <span class="message-queue-item-text">${this._truncateText(item.message, 60)}</span>${
+                                (item.attachedImages?.length || 0) > 0
+                                    ? `<span class="message-queue-image-pill" title="${escapeHtml(
+                                          this.t('renderer.messageQueue.imageCount', {
+                                              count: item.attachedImages.length
+                                          })
+                                      )}">
+                                <i class="fas fa-image" aria-hidden="true"></i>${item.attachedImages.length}
+                            </span>`
+                                    : ''
+                            }
                         </div>
                         <div class="message-queue-item-actions">
                             ${

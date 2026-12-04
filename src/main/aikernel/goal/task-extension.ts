@@ -20,6 +20,7 @@ import {
     type TaskExtensionUserMessageOptions
 } from '../task-extension.js';
 import { TaskState, type TaskUpdateGoalEvalChunk } from '../states/tasks.js';
+import { escapeGlobLiteralPath } from '../security/permission.js';
 import { GoalController } from './controller.js';
 import { buildGoalRecoveryPrompt, buildGoalSupplementPrompt } from './prompts.js';
 import { GoalRuntimeAdapter } from './runtime-adapter.js';
@@ -128,10 +129,12 @@ export class GoalTaskExtension implements TaskExtension {
         // 内部提交（GUI"从这里继续对话"）是用户主动发起的新回合，不能改写成用户可见的补充消息
         if (options?.internal === true) return undefined;
         if (this.state?.status !== 'active' || this.task.task_status !== 'running') return undefined;
-        if (imageDataUris && imageDataUris.length > 0) {
-            return { status: 'error', messageKey: 'goal.supplement.images_unsupported' };
-        }
-        const supplement = GoalController.addSupplement(this.task, { content: message, source: 'user_message' });
+        // 图片随补充信息暂存，注入时落盘为附件引用，与普通消息的图片语义一致
+        const supplement = GoalController.addSupplement(this.task, {
+            content: message,
+            source: 'user_message',
+            ...(imageDataUris && imageDataUris.length > 0 ? { imageDataUris } : {})
+        });
         if (!supplement.ok) {
             return {
                 status: 'error',
@@ -218,7 +221,13 @@ export class GoalTaskExtension implements TaskExtension {
         const supplements = GoalController.consumePendingSupplements(this.task, turnGeneration);
         if (supplements.length === 0) return false;
 
-        const { prompt, rawText, metadata } = this.buildSupplementTurn(goal, supplements, turnGeneration);
+        const attachmentNotes = await this.prepareSupplementAttachments(supplements);
+        const { prompt, rawText, metadata } = this.buildSupplementTurn(
+            goal,
+            supplements,
+            turnGeneration,
+            attachmentNotes
+        );
         await this.task.materializeExtensionPromptTurn(prompt, metadata, rawText);
         this.recordSupplementDelivery(goal, supplements, turnGeneration);
         return true;
@@ -248,7 +257,13 @@ export class GoalTaskExtension implements TaskExtension {
             const supplements = GoalController.consumePendingSupplements(this.task, turnGeneration);
             if (supplements.length === 0) return false;
 
-            const { prompt, rawText, metadata } = this.buildSupplementTurn(goal, supplements, turnGeneration);
+            const attachmentNotes = await this.prepareSupplementAttachments(supplements);
+            const { prompt, rawText, metadata } = this.buildSupplementTurn(
+                goal,
+                supplements,
+                turnGeneration,
+                attachmentNotes
+            );
             await this.task.startInternalTurn({ prompt, rawText, source: 'goal_supplement', metadata });
             this.recordSupplementDelivery(goal, supplements, turnGeneration);
             return true;
@@ -269,10 +284,51 @@ export class GoalTaskExtension implements TaskExtension {
         this.task.persistLater();
     }
 
+    /**
+     * 注入前准备补充信息的附件：文件附件按 attachFiles 语义授予 read 权限，
+     * 图片 data URI 落盘 artifacts 后转为工具引用（保存失败时给出可重发的提示，不静默丢图）。
+     */
+    private async prepareSupplementAttachments(supplements: readonly GoalSupplement[]): Promise<Map<string, string[]>> {
+        const notes = new Map<string, string[]>();
+        for (const supplement of supplements) {
+            const supplementNotes: string[] = [];
+            for (const filePath of supplement.attachedFilePaths ?? []) {
+                if (this.task.harnessContext.permission) {
+                    try {
+                        await this.task.harnessContext.permission.addRule({
+                            resourceType: 'file',
+                            action: 'read',
+                            pathPattern: escapeGlobLiteralPath(filePath),
+                            effect: 'allow'
+                        });
+                    } catch (err) {
+                        // 授权失败不应让整条补充信息丢失：内容照常注入，读取时由权限弹窗兜底
+                        logger.warn(`failed to grant read permission for goal supplement file ${filePath}: ${err}`);
+                    }
+                }
+                supplementNotes.push(`用户附加了文件: ${filePath}`);
+            }
+            for (const dataUri of supplement.imageDataUris ?? []) {
+                try {
+                    const filePath = this.task.savePastedImageToArtifacts(dataUri);
+                    supplementNotes.push(
+                        `用户添加了图片附件: ${filePath}，你可以使用 readImage 工具或 askImage 工具分析该图片内容`
+                    );
+                } catch (err) {
+                    supplementNotes.push('用户添加了一张图片附件，但保存到任务目录失败，请告知用户重新发送该图片。');
+                    logger.warn(`failed to save goal supplement image to artifacts: ${err}`);
+                }
+            }
+            if (supplementNotes.length > 0) notes.set(supplement.id, supplementNotes);
+        }
+        return notes;
+    }
+
     private buildSupplementTurn(
         goal: GoalState,
         supplements: GoalSupplement[],
-        turnGeneration: number
+        turnGeneration: number,
+        attachmentNotes?: ReadonlyMap<string, string[]>
     ): { prompt: string; rawText: string; metadata: RuntimeMetadata } {
         const metadata: RuntimeMetadata = {
             scope: 'goal',
@@ -288,10 +344,18 @@ export class GoalTaskExtension implements TaskExtension {
         const prompt = buildGoalSupplementPrompt(
             supplements.map((supplement) => ({
                 source: supplement.source,
-                content: supplement.content
+                content: supplement.content,
+                ...(attachmentNotes?.get(supplement.id)?.length
+                    ? { attachments: attachmentNotes.get(supplement.id)! }
+                    : {})
             }))
         );
-        const rawText = supplements.map((supplement) => supplement.content).join('\n\n');
+        const rawText = supplements
+            .map((supplement) => {
+                const notes = attachmentNotes?.get(supplement.id);
+                return notes?.length ? `${supplement.content}\n\n${notes.join('\n')}` : supplement.content;
+            })
+            .join('\n\n');
         return { prompt, rawText, metadata };
     }
 

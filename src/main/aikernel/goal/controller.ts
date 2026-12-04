@@ -35,6 +35,8 @@ import {
     type ResumeGoalOptions
 } from './state.js';
 import { buildGoalEvaluationContinuationPrompt, buildGoalObjectiveEditContinuationPrompt } from './prompts.js';
+import { assertAttachmentFilePathsSupported, UnsupportedAttachmentFileTypeError } from '../attachment-support.js';
+import { t } from '../../../locale/index.js';
 import './task-extension.js';
 
 function nowIso(): string {
@@ -418,6 +420,31 @@ export class GoalController {
         const content = input.content.trim();
         if (!content) {
             return { ok: false, messageKey: 'goal.supplement.empty', errorCode: 'empty_supplement' };
+        }
+        // 附件文件类型与普通消息/引导入队同一条校验：不支持的类型不能静默丢弃
+        try {
+            assertAttachmentFilePathsSupported(input.attachedFilePaths ?? []);
+        } catch (error) {
+            if (error instanceof UnsupportedAttachmentFileTypeError) {
+                return {
+                    ok: false,
+                    messageKey: 'renderer.agentInput.unsupportedFile.message',
+                    messageArgs: {
+                        extensions: [
+                            ...new Set(
+                                error.unsupportedFiles.map((file) =>
+                                    file.extension
+                                        ? `.${file.extension}`
+                                        : t('renderer.agentInput.unsupportedFile.noExtension')
+                                )
+                            )
+                        ].join(', '),
+                        supportedExtensions: error.supportedExtensions.map((extension) => `.${extension}`).join(', ')
+                    },
+                    errorCode: 'unsupported_attachment'
+                };
+            }
+            throw error;
         }
 
         const goal = ensureExistingGoal(task);

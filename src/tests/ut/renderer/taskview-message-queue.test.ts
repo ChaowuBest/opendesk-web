@@ -168,7 +168,9 @@ describe('task-view message queue', () => {
         expect(steerMessage).toHaveBeenCalledWith('steer-task', {
             message: 'new requirement',
             expectedTurnId: 'turn-a',
-            inputId: expect.any(String)
+            inputId: expect.any(String),
+            attachedImages: [],
+            attachedFilePaths: []
         });
         expect(interruptForNewMessage).not.toHaveBeenCalled();
         expect(submitMessage).not.toHaveBeenCalled();
@@ -224,19 +226,75 @@ describe('task-view message queue', () => {
         }
     );
 
-    test('unknown target and unsupported attachments retain the full input without an unbound steer', async () => {
+    test('steered images are forwarded to the backend without queueing', async () => {
+        const steerMessage = jest.fn(async () => ({ status: 'ok' }));
+        window.taskManagerAPI = { steerMessage };
+        const view = document.createElement('task-view') as any;
+        view.task_id = 'steer-task';
+        view.task_status = 'running';
+        view._steeringTurnId = 'turn-a';
+        view._handleRunningGoalInput = jest.fn(async () => 'not-goal');
+        await view._submitSteeringInput({
+            message: 'with image',
+            attachedImages: ['data:image/png;base64,AA==']
+        });
+        expect(steerMessage).toHaveBeenCalledWith('steer-task', {
+            message: 'with image',
+            inputId: expect.any(String),
+            expectedTurnId: 'turn-a',
+            attachedImages: ['data:image/png;base64,AA=='],
+            attachedFilePaths: []
+        });
+        expect(view.messageQueue).toEqual([]);
+    });
+
+    test('steered files are forwarded to the backend and unsupported types fall back to the queue', async () => {
+        const steerMessage = jest.fn(async (_taskId, request) => {
+            if (request.attachedFilePaths?.some((filePath) => filePath.endsWith('.html')))
+                return {
+                    status: 'error',
+                    code: 'unsupported_file',
+                    messageKey: 'renderer.agentInput.unsupportedFile.message',
+                    messageArgs: { extensions: '.html', supportedExtensions: '.txt' }
+                };
+            return { status: 'ok' };
+        });
+        window.taskManagerAPI = { steerMessage };
+        const view = document.createElement('task-view') as any;
+        view.task_id = 'steer-task';
+        view.task_status = 'running';
+        view._steeringTurnId = 'turn-a';
+        view._handleRunningGoalInput = jest.fn(async () => 'not-goal');
+        view._autoSendQueueMessages = jest.fn();
+        await view._submitSteeringInput({ message: 'supported file', attachedFilePaths: ['/tmp/notes.txt'] });
+        expect(steerMessage).toHaveBeenCalledWith(
+            'steer-task',
+            expect.objectContaining({ message: 'supported file', attachedFilePaths: ['/tmp/notes.txt'] })
+        );
+        expect(view.messageQueue).toEqual([]);
+        await view._submitSteeringInput({ message: 'bad file', attachedFilePaths: ['/tmp/notes.html'] });
+        // 不支持的类型保留在排队列表，等待用户编辑后重试
+        expect(view.messageQueue).toEqual([
+            expect.objectContaining({
+                message: 'bad file',
+                attachedFilePaths: ['/tmp/notes.html'],
+                attachedImages: []
+            })
+        ]);
+    });
+
+    test('steered images keep the queue fallback when no turn is known yet', async () => {
         const steerMessage = jest.fn();
         window.taskManagerAPI = { steerMessage };
         const view = document.createElement('task-view') as any;
         view.task_id = 'steer-task';
         view.task_status = 'running';
         view._handleRunningGoalInput = jest.fn(async () => 'not-goal');
-        await view._submitSteeringInput({ message: 'no target yet' });
-        view._steeringTurnId = 'turn-a';
-        await view._submitSteeringInput({ message: 'with image', attachedImages: ['data:image/png;base64,AA=='] });
+        await view._submitSteeringInput({ message: 'no target yet', attachedImages: ['data:image/png;base64,AA=='] });
         expect(steerMessage).not.toHaveBeenCalled();
-        expect(view.messageQueue.map((item) => item.message)).toEqual(['no target yet', 'with image']);
-        expect(view.messageQueue[1].attachedImages).toEqual(['data:image/png;base64,AA==']);
+        expect(view.messageQueue).toEqual([
+            expect.objectContaining({ message: 'no target yet', attachedImages: ['data:image/png;base64,AA=='] })
+        ]);
     });
 
     test('pending steering renders in the shared queue panel with a pending marker', () => {
@@ -299,6 +357,55 @@ describe('task-view message queue', () => {
         expect(view.pendingUserInputs).toEqual([]);
     });
 
+    test('pending steering with images lists them in the shared queue panel', () => {
+        const view = document.createElement('task-view') as any;
+        view.innerHTML = '<message-queue-panel id="message-queue-panel"></message-queue-panel>';
+        view.task_status = 'running';
+        view.messageQueue = [];
+        view.pendingUserInputs = [{ id: 'img', text: 'see this', imageDataUris: ['data:image/png;base64,AA=='] }];
+        view._updateMessageQueuePanel();
+        expect(view.querySelector('#message-queue-panel').setQueue).toHaveBeenLastCalledWith(
+            [
+                expect.objectContaining({
+                    id: 'img',
+                    message: 'see this',
+                    attachedImages: ['data:image/png;base64,AA=='],
+                    pendingInputId: 'img'
+                })
+            ],
+            { activeGoalRunning: false, running: true }
+        );
+    });
+
+    test('returned inputs mirror steered attachments into the editable queue', () => {
+        const view = document.createElement('task-view') as any;
+        view.innerHTML = '<message-queue-panel id="message-queue-panel"></message-queue-panel>';
+        view.task_status = 'stopped';
+        view.messageQueue = [];
+        view._applyInputQueueState({
+            stop_requested_by_user: true,
+            steering_turn_id: null,
+            returned_user_inputs: [
+                {
+                    id: 'r1',
+                    text: 'kept attachments',
+                    imageDataUris: ['data:image/png;base64,AA=='],
+                    attachedFilePaths: ['/tmp/notes.txt']
+                }
+            ],
+            pending_user_inputs: []
+        });
+        expect(view.messageQueue).toEqual([
+            expect.objectContaining({
+                id: 'r1',
+                message: 'kept attachments',
+                attachedImages: ['data:image/png;base64,AA=='],
+                attachedFilePaths: ['/tmp/notes.txt'],
+                returnedInputId: 'r1'
+            })
+        ]);
+    });
+
     test('sending a pending steering item immediately withdraws and submits it as an ordinary message', async () => {
         const view = queuedSteeringView();
         view.innerHTML = '<message-queue-panel id="message-queue-panel"></message-queue-panel>';
@@ -310,6 +417,24 @@ describe('task-view message queue', () => {
         await view.sendQueueMessageImmediately('pending-1');
         expect(removePendingUserInput).toHaveBeenCalledWith('queue-steer', 'pending-1');
         expect(submitMessage).toHaveBeenCalledWith('queue-steer', expect.objectContaining({ message: 'steer text' }));
+        expect(view.messageQueue).toEqual([]);
+    });
+
+    test('sending a pending steering item with images submits the images along', async () => {
+        const view = queuedSteeringView();
+        view.innerHTML = '<message-queue-panel id="message-queue-panel"></message-queue-panel>';
+        const removePendingUserInput = jest.fn(async () => undefined);
+        const interruptForNewMessage = jest.fn(async () => undefined);
+        window.taskManagerAPI = { submitMessage, removePendingUserInput, interruptForNewMessage };
+        view.messageQueue = [];
+        view.pendingUserInputs = [
+            { id: 'pending-img', text: 'steer image', imageDataUris: ['data:image/png;base64,AA=='] }
+        ];
+        await view.sendQueueMessageImmediately('pending-img');
+        expect(submitMessage).toHaveBeenCalledWith(
+            'queue-steer',
+            expect.objectContaining({ message: 'steer image', attachedImages: ['data:image/png;base64,AA=='] })
+        );
         expect(view.messageQueue).toEqual([]);
     });
 
@@ -4563,7 +4688,11 @@ describe('task-view message queue', () => {
 
         const taskView = document.createElement('task-view') as HTMLElement & {
             task_id: string;
-            _submitGoalSupplement: (detail: { message: string }) => Promise<boolean>;
+            _submitGoalSupplement: (detail: {
+                message: string;
+                attachedImages?: string[];
+                attachedFilePaths?: string[];
+            }) => Promise<boolean>;
             _renderUserProgress: (progress: Record<string, unknown>, historyContainer: HTMLElement) => boolean;
             _pendingGoalSupplementMessages: unknown[];
         };
@@ -4572,11 +4701,19 @@ describe('task-view message queue', () => {
         const history = taskView.querySelector('#taskview-chat-history') as HTMLElement & { scroll?: jest.Mock };
         history.scroll = jest.fn();
 
-        await expect(taskView._submitGoalSupplement({ message: 'Use packages/appsdk as the target.' })).resolves.toBe(
-            true
-        );
+        await expect(
+            taskView._submitGoalSupplement({
+                message: 'Use packages/appsdk as the target.',
+                attachedImages: ['data:image/png;base64,AA=='],
+                attachedFilePaths: ['/tmp/notes.txt']
+            })
+        ).resolves.toBe(true);
 
-        expect(addGoalSupplement).toHaveBeenCalledWith('task-1', 'Use packages/appsdk as the target.');
+        expect(addGoalSupplement).toHaveBeenCalledWith('task-1', {
+            content: 'Use packages/appsdk as the target.',
+            imageDataUris: ['data:image/png;base64,AA=='],
+            attachedFilePaths: ['/tmp/notes.txt']
+        });
         expect(taskView._pendingGoalSupplementMessages).toHaveLength(1);
         expect(history.querySelector('.od-pending-context-entry')?.textContent).toContain(
             'Use packages/appsdk as the target.'
