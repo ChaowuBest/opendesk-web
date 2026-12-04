@@ -119,7 +119,8 @@ import {
     getEmbeddedOpenDeskOfficeEditorKind,
     isEmbeddedOpenDeskOfficeContents,
     registerEmbeddedOpenDeskOffice,
-    requestCloseOpenDeskOfficeContents
+    requestCloseOpenDeskOfficeContents,
+    updateEmbeddedOpenDeskOfficeLocale
 } from './office/openDeskOfficeHost.js';
 import { isOpenDeskOfficePartition } from '../common/officeWebview.js';
 import { ChannelMgrApplication } from './applications/channelmgr/app.js';
@@ -2506,6 +2507,7 @@ function scheduleLocalePackSnapshotPush(): void {
     localePackPushTimer = setTimeout(() => {
         localePackPushTimer = null;
         pushLocalePackSnapshotToAllWindows();
+        updateEmbeddedOpenDeskOfficeLocale(getLocale());
     }, 50);
 }
 
@@ -2522,6 +2524,7 @@ let lastBroadcastResolvedLocale: string | null = null;
  */
 function broadcastSettingChangedToAllWindows(): void {
     const updatedData = withResolvedLocale(Setting.getInstance().getData());
+    updateEmbeddedOpenDeskOfficeLocale(updatedData.resolved_locale);
     if (lastBroadcastResolvedLocale !== updatedData.resolved_locale) {
         lastBroadcastResolvedLocale = updatedData.resolved_locale;
         pushLocalePackSnapshotToAllWindows();

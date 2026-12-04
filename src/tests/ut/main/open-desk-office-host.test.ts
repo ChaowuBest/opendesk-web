@@ -19,6 +19,7 @@ const ipcHandlers = new Map<string, (...args: any[]) => unknown>();
 const officeSession = {};
 const browserSession = {};
 let webContentsById: unknown;
+let allWebContents: unknown[] = [];
 
 jest.unstable_mockModule('@bitclub.ai/opendesk-office/host-security', () => ({
     createTrustedRendererUrlMatcher: (options: MatcherOptions) => {
@@ -56,7 +57,8 @@ jest.unstable_mockModule('electron', () => ({
         )
     },
     webContents: {
-        fromId: jest.fn(() => webContentsById)
+        fromId: jest.fn(() => webContentsById),
+        getAllWebContents: jest.fn(() => allWebContents)
     }
 }));
 
@@ -66,6 +68,7 @@ const officeHost = {
     refreshFile: jest.fn(async () => {}),
     register: jest.fn(),
     attachWindow: jest.fn(),
+    setLocale: jest.fn((locale: string) => locale.split('-')[0]),
     activateContents: jest.fn(),
     requestCloseAll: jest.fn(async () => true),
     runHeadlessPresentationProgram: jest.fn(nativeAutomation.runPresentationProgram),
@@ -92,12 +95,14 @@ Object.defineProperty(globalThis, '__dirname', {
     configurable: true
 });
 
+const { safeSendToWebContents } = await import('../../../main/utils/electron-ipc.js');
 const {
     configureOpenDeskOfficeWebPreferences,
     getEmbeddedOpenDeskOfficeEditorKind,
     getOpenDeskOfficeEditorKind,
     registerEmbeddedOpenDeskOffice,
-    runOpenDeskPresentationProgram
+    runOpenDeskPresentationProgram,
+    updateEmbeddedOpenDeskOfficeLocale
 } = await import('../../../main/office/openDeskOfficeHost.js');
 afterAll(() => {
     Reflect.deleteProperty(globalThis, '__dirname');
@@ -140,6 +145,42 @@ describe('OpenDesk Office webview ownership', () => {
             mainOutputDir: fileURLToPath(new URL('../../../main/', import.meta.url)),
             editorSession: officeSession
         });
+    });
+
+    it('updates each Office host and sends OpenDesk labels only to trusted Slides guests', () => {
+        const guests = matcherOptions.map(({ rendererFilePath }, id) => ({
+            id,
+            session: officeSession,
+            getURL: () => pathToFileURL(rendererFilePath).href,
+            getType: () => 'webview',
+            isDestroyed: () => false
+        }));
+        const unrelated = [
+            { ...guests[0], id: 91, session: browserSession },
+            { ...guests[0], id: 92, getURL: () => 'https://example.com/' },
+            { ...guests[0], id: 93, isDestroyed: () => true }
+        ];
+        allWebContents = [...guests, ...unrelated];
+        const prepareCount = createOpenDeskOfficeHost.mock.calls.length;
+        officeHost.setLocale.mockClear();
+        jest.mocked(safeSendToWebContents).mockClear();
+        try {
+            updateEmbeddedOpenDeskOfficeLocale('de-DE');
+            expect(officeHost.setLocale).toHaveBeenCalledTimes(4);
+            const deliveries = jest.mocked(safeSendToWebContents).mock.calls;
+            expect(deliveries.map(([guest, channel]) => [guest, channel])).toEqual([
+                [guests[0], 'office-host:slides:extension-labels-changed']
+            ]);
+            expect(deliveries[0][2]).toMatchObject({
+                selectionLabel: 'renderer.fileExplorer.pptx.ai.selectionAction',
+                selectionTitle: 'renderer.fileExplorer.pptx.ai.selectionActionTitle'
+            });
+            expect(createOpenDeskOfficeHost).toHaveBeenCalledTimes(prepareCount);
+        } finally {
+            allWebContents = [];
+            officeHost.setLocale.mockClear();
+            jest.mocked(safeSendToWebContents).mockClear();
+        }
     });
 
     it('delegates guest configuration to the prepared PDF host', async () => {

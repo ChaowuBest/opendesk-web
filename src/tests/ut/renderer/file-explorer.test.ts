@@ -1,11 +1,14 @@
 import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
 import { enUs } from '../../../locale/en-us.js';
+import { zhCn } from '../../../locale/zh-cn.js';
+
+let messages = enUs;
 
 // 锁定 en-US locale，使测试不依赖运行环境的 navigator.language
 jest.unstable_mockModule('../../../renderer/locale.js', () => {
     const translate = (key: string, params?: Record<string, string | number>): string => {
-        let text: string = enUs[key] ?? key;
+        let text: string = messages[key] ?? key;
         if (params) {
             for (const [k, v] of Object.entries(params)) {
                 text = text.replace(new RegExp(`\\$\\{${k}\\}`, 'g'), String(v));
@@ -50,6 +53,8 @@ describe('file explorer', () => {
 
     beforeEach(() => {
         document.body.innerHTML = '';
+        messages = enUs;
+        delete (window as any).settingAPI;
         renderMermaidBlocks.mockClear();
         delete (window as any).officeHostAPI;
         delete (window as any).fsAPI;
@@ -452,6 +457,31 @@ describe('file explorer', () => {
             })
         );
         explorer.closeEditor();
+    });
+
+    test('updates the mounted Office preview labels without replacing the editor', async () => {
+        let settingChanged: (() => void) | undefined;
+        const unsubscribe = jest.fn();
+        (window as any).settingAPI = {
+            onSettingChanged: (callback: () => void) => {
+                settingChanged = callback;
+                return unsubscribe;
+            }
+        };
+        const { explorer, container, editor } = await openWatchedOffice('docx');
+        const label = 'renderer.fileExplorer.word.editor';
+        expect(editor.getAttribute('title')).toBe(enUs[label]);
+
+        messages = zhCn;
+        settingChanged?.();
+
+        expect(officeFrame(container)).toBe(editor);
+        expect(editor.getAttribute('title')).toBe(zhCn[label]);
+        expect(container.querySelector('.ws-office-editor-loading-text')?.textContent).toBe(
+            zhCn['renderer.fileExplorer.preview.loadingEditor']
+        );
+        explorer.stopWatchingFile();
+        expect(unsubscribe).toHaveBeenCalledTimes(1);
     });
 
     test('refreshes stale Office size without remounting the editor', async () => {
