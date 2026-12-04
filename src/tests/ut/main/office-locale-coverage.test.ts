@@ -10,6 +10,10 @@ const packedLocales = readdirSync(packs)
     .map((name) => name.slice(0, -5));
 
 describe('OpenDesk Office locale coverage', () => {
+    it.each(['es-419', 'ro-RO'])('preserves the Office locale for an installed %s language pack', (locale) => {
+        expect(resolveOpenDeskOfficeLocale(locale)).toBe(locale);
+    });
+
     it.each([...BUILTIN_LOCALES, ...packedLocales])('matches the packaged OpenDesk locale %s', (locale) => {
         expect(resolveOpenDeskOfficeLocale(locale)).toBe(locale);
     });
