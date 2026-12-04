@@ -23,6 +23,17 @@ export const zhCn: Record<string, string> = {
     'search.doubao.name': '搜索 (豆包)',
     'search.baidu.name': '搜索 (百度)',
     'search.webfetch.name': '网页获取',
+    'search.webfetch.retryMeta': '⏳ 正在重试 Meta 提取 (第${attempt}次)…',
+    'search.webfetch.httpError': '服务器返回了 HTTP ${status} 错误',
+    'search.webfetch.errorPageTitle': '站点返回了错误页面：${title}',
+    'search.webfetch.bodyTimeout': '读取响应体超时 (${seconds}秒)',
+    'search.webfetch.unavailable': '无法获取 ${url} 的有效内容。可能的原因：',
+    'search.webfetch.possibleBotProtection': '网站可能使用了反爬虫保护（如 Cloudflare JS 验证）',
+    'search.webfetch.possibleDynamicPage': '页面内容可能完全由 JavaScript 动态渲染',
+    'search.webfetch.possibleLogin': '网站可能需要登录或特殊授权',
+    'search.webfetch.useBrowser': '需要使用 use-browser 技能打开内置浏览器获取网页完整内容。',
+    'search.webfetch.httpOnlyUnavailable': '页面的完整内容无法通过纯 HTTP 请求获取。',
+    'search.webfetch.metaOnly': '注意：仅从页面 meta 标签中提取到上述有限信息，${hint}',
 
     // Settings panel: 搜索设置
     'sp.search.webTitle': '网页搜索引擎',
