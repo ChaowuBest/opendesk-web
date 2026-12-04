@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
 import { enUs } from '../../../locale/en-us.js';
 import { zhCn } from '../../../locale/zh-cn.js';
@@ -77,6 +77,11 @@ describe('FileSelector column animation', () => {
 
     beforeEach(() => {
         document.body.innerHTML = '';
+    });
+
+    // 横向滚动条相关用例按平台门控，用例间不共享 platform 状态
+    afterEach(() => {
+        delete (window as any).systemInfo;
     });
 
     function createSelector(): FileSelectorModule['FileSelector'] {
@@ -177,6 +182,187 @@ describe('FileSelector column animation', () => {
         const emptyEl = lastCol.querySelector('.od-fscol-empty') as HTMLElement;
         expect(emptyEl).not.toBeNull();
         expect(NO_SUBDIR_TEXTS).toContain(emptyEl.textContent);
+    });
+
+    describe('横向滚动条', () => {
+        /** 与 .od-fsel::-webkit-scrollbar 的 height 一致：classic 滚动条占布局，落在内容区之下 */
+        const SCROLLBAR_H = 6;
+        const BORDER = 1;
+        const CONTENT_H = 300;
+
+        /**
+         * 构造一个「有横向溢出」的 selector 并暴露可控的滚动几何量。
+         *
+         * 几何关系按真实 Windows 布局复原：设置 ::-webkit-scrollbar 后滚动条变为
+         * classic 并占布局，clientHeight(=CONTENT_H) 不含它，因此
+         * rect.bottom = top + clientTop + clientHeight + SCROLLBAR_H + border。
+         */
+        function createScrollableSelector(
+            opts: { scrollWidth?: number; clientWidth?: number; isWindows?: boolean } = {}
+        ) {
+            const selector = createSelector();
+            const el = selector.element;
+            const scrollWidth = opts.scrollWidth ?? 1000;
+            const clientWidth = opts.clientWidth ?? 400;
+            const top = 0;
+            const clientTop = BORDER;
+            const contentBottom = top + clientTop + CONTENT_H;
+            const bottom = contentBottom + SCROLLBAR_H + BORDER;
+            let scrollLeft = 0;
+            (window as any).systemInfo = { isWindows: opts.isWindows ?? true };
+            Object.defineProperty(el, 'scrollWidth', { configurable: true, get: () => scrollWidth });
+            Object.defineProperty(el, 'clientWidth', { configurable: true, get: () => clientWidth });
+            Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => CONTENT_H });
+            Object.defineProperty(el, 'clientTop', { configurable: true, get: () => clientTop });
+            Object.defineProperty(el, 'scrollLeft', {
+                configurable: true,
+                get: () => scrollLeft,
+                set: (v: number) => {
+                    scrollLeft = Math.max(0, Math.min(scrollWidth - clientWidth, v));
+                }
+            });
+            (el as any).getBoundingClientRect = () => ({
+                top,
+                bottom,
+                left: 0,
+                right: clientWidth,
+                width: clientWidth,
+                height: bottom - top
+            });
+            document.body.appendChild(el);
+            return { selector, el, contentBottom, scrollbarY: contentBottom + 3 };
+        }
+
+        /** 构造并派发一个 wheel 事件；clientY 用于命中判定，deltaY/deltaX 为滚动量 */
+        function dispatchWheel(target: EventTarget, init: { clientY: number; deltaX?: number; deltaY?: number }) {
+            const ev = new window.Event('wheel', { bubbles: true, cancelable: true }) as any;
+            Object.defineProperty(ev, 'clientY', { value: init.clientY });
+            Object.defineProperty(ev, 'deltaX', { value: init.deltaX ?? 0 });
+            Object.defineProperty(ev, 'deltaY', { value: init.deltaY ?? 0 });
+            Object.defineProperty(ev, 'deltaMode', { value: 0 });
+            target.dispatchEvent(ev);
+            return ev as { defaultPrevented: boolean };
+        }
+
+        test('不挂 scroll-behavior: smooth（拖拽滚动条会因平滑动画而抖动/粘滞）', () => {
+            createSelector();
+            const css = (document.querySelector('#od-fsel-style')?.textContent ?? '').replace(/\/\*[\s\S]*?\*\//g, '');
+            expect(css).not.toMatch(/\.od-fsel\s*\{[^}]*scroll-behavior:\s*smooth/);
+        });
+
+        test('滚轮落在底部滚动条条带上时转为横向滚动', () => {
+            const { el, scrollbarY } = createScrollableSelector();
+            // scrollbarY = 0 + 1(clientTop) + 300(clientHeight) + 3 = 304，落在滚动条 6px 条带内
+            const ev = dispatchWheel(el, { clientY: scrollbarY, deltaY: 120 });
+            expect(el.scrollLeft).toBe(120);
+            expect(ev.defaultPrevented).toBe(true);
+        });
+
+        test('滚轮落在内容区时保持原生纵向行为，不拦截', () => {
+            const { el } = createScrollableSelector();
+            const child = document.createElement('div');
+            el.appendChild(child);
+            const ev = dispatchWheel(child, { clientY: 150, deltaY: 120 });
+            expect(el.scrollLeft).toBe(0);
+            expect(ev.defaultPrevented).toBe(false);
+        });
+
+        test('滚轮落在列内条目（含底部滚动条同高度的区域）时不抢走该列的纵向滚动', () => {
+            const { el, contentBottom, scrollbarY } = createScrollableSelector();
+            const col = document.createElement('div');
+            col.className = 'od-fscol';
+            const item = document.createElement('button');
+            item.className = 'od-fsitem';
+            col.appendChild(item);
+            el.appendChild(col);
+
+            // 列铺满内容区：鼠标停在滚动条条带内，事件目标仍是列内条目
+            const ev = dispatchWheel(item, { clientY: scrollbarY, deltaY: 120 });
+            expect(el.scrollLeft).toBe(0);
+            expect(ev.defaultPrevented).toBe(false);
+
+            // 内容区最底部（紧邻滚动条之上）的列空白区同样放行
+            const ev2 = dispatchWheel(col, { clientY: contentBottom - 1, deltaY: 120 });
+            expect(el.scrollLeft).toBe(0);
+            expect(ev2.defaultPrevented).toBe(false);
+        });
+
+        test('容器内空白处（未命中滚动条条带）不拦截', () => {
+            const { el } = createScrollableSelector();
+            const ev = dispatchWheel(el, { clientY: 150, deltaY: 120 });
+            expect(el.scrollLeft).toBe(0);
+            expect(ev.defaultPrevented).toBe(false);
+        });
+
+        test('非 Windows 平台不启用滚轮横向滚动', () => {
+            const { el, scrollbarY } = createScrollableSelector({ isWindows: false });
+            const originalPlatform = navigator.platform;
+            Object.defineProperty(navigator, 'platform', { configurable: true, get: () => 'MacIntel' });
+            try {
+                const ev = dispatchWheel(el, { clientY: scrollbarY, deltaY: 120 });
+                expect(el.scrollLeft).toBe(0);
+                expect(ev.defaultPrevented).toBe(false);
+            } finally {
+                Object.defineProperty(navigator, 'platform', { configurable: true, get: () => originalPlatform });
+            }
+        });
+
+        test('应用 iframe 中 window.systemInfo 缺失时，按 navigator.platform 兜底仍启用', () => {
+            // 应用渲染页运行在 application.html 的 iframe 中，preload 不注入 systemInfo
+            const { el, scrollbarY } = createScrollableSelector({ isWindows: false });
+            delete (window as any).systemInfo;
+            const originalPlatform = navigator.platform;
+            Object.defineProperty(navigator, 'platform', { configurable: true, get: () => 'Win32' });
+            try {
+                const ev = dispatchWheel(el, { clientY: scrollbarY, deltaY: 120 });
+                expect(el.scrollLeft).toBe(120);
+                expect(ev.defaultPrevented).toBe(true);
+            } finally {
+                Object.defineProperty(navigator, 'platform', { configurable: true, get: () => originalPlatform });
+            }
+        });
+
+        test('systemInfo 缺失且非 Windows 时不启用', () => {
+            const { el, scrollbarY } = createScrollableSelector({ isWindows: false });
+            delete (window as any).systemInfo;
+            const originalPlatform = navigator.platform;
+            Object.defineProperty(navigator, 'platform', { configurable: true, get: () => 'Linux x86_64' });
+            try {
+                const ev = dispatchWheel(el, { clientY: scrollbarY, deltaY: 120 });
+                expect(el.scrollLeft).toBe(0);
+                expect(ev.defaultPrevented).toBe(false);
+            } finally {
+                Object.defineProperty(navigator, 'platform', { configurable: true, get: () => originalPlatform });
+            }
+        });
+
+        test('滚动条区域内的触控板横向手势不拦截', () => {
+            const { el, scrollbarY } = createScrollableSelector();
+            const ev = dispatchWheel(el, { clientY: scrollbarY, deltaX: 100, deltaY: 10 });
+            expect(el.scrollLeft).toBe(0);
+            expect(ev.defaultPrevented).toBe(false);
+        });
+
+        test('无横向溢出时不拦截滚轮', () => {
+            const { el, scrollbarY } = createScrollableSelector({ scrollWidth: 400, clientWidth: 400 });
+            const ev = dispatchWheel(el, { clientY: scrollbarY, deltaY: 120 });
+            expect(el.scrollLeft).toBe(0);
+            expect(ev.defaultPrevented).toBe(false);
+        });
+
+        test('连续滚动受最大滚动距离约束，不会越过内容边界', () => {
+            const { el, scrollbarY } = createScrollableSelector();
+            for (let i = 0; i < 10; i++) dispatchWheel(el, { clientY: scrollbarY, deltaY: 100 });
+            expect(el.scrollLeft).toBe(600); // scrollWidth - clientWidth
+        });
+
+        test('destroy 后不再拦截滚轮', () => {
+            const { selector, el, scrollbarY } = createScrollableSelector();
+            selector.destroy();
+            const ev = dispatchWheel(el, { clientY: scrollbarY, deltaY: 120 });
+            expect(el.scrollLeft).toBe(0);
+            expect(ev.defaultPrevented).toBe(false);
+        });
     });
 
     describe('new folder scroll reveal（新建文件夹后自动滚动到可见区域）', () => {
