@@ -124,6 +124,34 @@ describe('personal center cache usage rendering', () => {
         return (element as any).shadowRoot as ShadowRoot;
     }
 
+    test('排行榜默认查看近 30 天，模型榜可单独切换到近 7 天', async () => {
+        const shadowRoot = await renderWithSummary({
+            today: periodSummary({}),
+            week: periodSummary({}),
+            daily_trend: [],
+            hourly_trend: [],
+            month_top_tasks: [],
+            month_top_models: []
+        });
+        const { getDashboardSummary, getRankings } = (globalThis as any).window.usageAPI;
+        expect(getDashboardSummary).toHaveBeenCalledWith({ rankPeriod: 'last30Days' });
+        expect(getRankings.mock.calls).toEqual([[{ rankPeriod: 'last30Days' }], [{ rankPeriod: 'last30Days' }]]);
+
+        const modelDropdown = shadowRoot.querySelector<HTMLButtonElement>('[data-rank-kind="model"]')!;
+        const taskDropdown = shadowRoot.querySelector<HTMLButtonElement>('[data-rank-kind="task"]')!;
+        expect(modelDropdown.getAttribute('value')).toBe('last30Days');
+        expect(taskDropdown.getAttribute('value')).toBe('last30Days');
+        expect(shadowRoot.innerHTML).toContain('近 30 天');
+        expect(shadowRoot.innerHTML).toContain('近 7 天');
+
+        modelDropdown.value = 'last7Days';
+        modelDropdown.dispatchEvent(new Event('change'));
+        expect(getRankings.mock.calls.slice(2)).toEqual([
+            [{ rankPeriod: 'last30Days' }],
+            [{ rankPeriod: 'last7Days' }]
+        ]);
+    });
+
     test('命中/未命中与命中率并入输入行', async () => {
         const shadowRoot = await renderWithSummary({
             today: periodSummary({ input_tokens: 400, cache_read_input_tokens: 100, cache_miss_input_tokens: 300 }),

@@ -16,6 +16,10 @@ import { createRendererTranslator } from '../locale.ts';
 import { formatPercent } from '../utils/format.js';
 import personalCenterCss from '../styles/personal-center.css?inline';
 
+type PersonalRankPeriod = 'today' | 'last7Days' | 'last30Days';
+
+const DEFAULT_RANK_PERIOD = 'last30Days';
+
 interface UsagePeriodSummary {
     task_count: number;
     request_count: number;
@@ -163,8 +167,8 @@ class PersonalCenter extends HTMLElement {
     private error: string | null = null;
     private settingUnsubscribe: (() => void) | null = null;
     private t = createRendererTranslator();
-    private taskRankPeriod: 'today' | 'week' | 'month' = 'month';
-    private modelRankPeriod: 'today' | 'week' | 'month' = 'month';
+    private taskRankPeriod: PersonalRankPeriod = DEFAULT_RANK_PERIOD;
+    private modelRankPeriod: PersonalRankPeriod = DEFAULT_RANK_PERIOD;
     private taskRankings: UsageTaskRankItem[] | null = null;
     private modelRankings: UsageModelRankItem[] | null = null;
     private chartCounter = 0;
@@ -224,7 +228,9 @@ class PersonalCenter extends HTMLElement {
             if (!usageAPI?.getDashboardSummary) {
                 throw new Error(this.t('renderer.personal.usageUnavailable'));
             }
-            this.summary = (await usageAPI.getDashboardSummary()) as UsageDashboardSummary;
+            this.summary = (await usageAPI.getDashboardSummary({
+                rankPeriod: DEFAULT_RANK_PERIOD
+            })) as UsageDashboardSummary;
             await this.loadRankings();
         } catch (error) {
             this.error = error instanceof Error ? error.message : String(error);
@@ -252,13 +258,13 @@ class PersonalCenter extends HTMLElement {
         }
     }
 
-    private async changeTaskRankPeriod(period: 'today' | 'week' | 'month'): Promise<void> {
+    private async changeTaskRankPeriod(period: PersonalRankPeriod): Promise<void> {
         this.taskRankPeriod = period;
         await this.loadRankings();
         this.render();
     }
 
-    private async changeModelRankPeriod(period: 'today' | 'week' | 'month'): Promise<void> {
+    private async changeModelRankPeriod(period: PersonalRankPeriod): Promise<void> {
         this.modelRankPeriod = period;
         await this.loadRankings();
         this.render();
@@ -494,10 +500,10 @@ class PersonalCenter extends HTMLElement {
         return `<span>${escapeHtml(this.t('renderer.personal.updatedAt', { time: label }))}</span>`;
     }
 
-    private renderRankPeriodDropdown(kind: 'task' | 'model', current: string): string {
+    private renderRankPeriodDropdown(kind: 'task' | 'model', current: PersonalRankPeriod): string {
         const options = [
-            { value: 'month', label: this.t('renderer.personal.rankPeriodMonth') },
-            { value: 'week', label: this.t('renderer.personal.rankPeriodWeek') },
+            { value: 'last30Days', label: this.t('renderer.personal.rankPeriodLast30Days') },
+            { value: 'last7Days', label: this.t('renderer.personal.rankPeriodLast7Days') },
             { value: 'today', label: this.t('renderer.personal.rankPeriodToday') }
         ];
         return renderDropdownSelect({
@@ -666,7 +672,7 @@ class PersonalCenter extends HTMLElement {
         this.root.querySelectorAll<HTMLButtonElement>('[data-rank-kind]').forEach((sel) => {
             sel.addEventListener('change', () => {
                 const kind = sel.dataset.rankKind;
-                const period = sel.value as 'today' | 'week' | 'month';
+                const period = sel.value as PersonalRankPeriod;
                 if (kind === 'task') {
                     void this.changeTaskRankPeriod(period);
                 } else if (kind === 'model') {
@@ -738,7 +744,10 @@ class PersonalCenter extends HTMLElement {
                                 </div>
                                 ${this.renderRankPeriodDropdown('task', this.taskRankPeriod)}
                             </div>
-                            ${this.renderRanking(this.taskRankings ?? summary.month_top_tasks)}
+                            ${this.renderRanking(
+                                this.taskRankings ??
+                                    (this.taskRankPeriod === DEFAULT_RANK_PERIOD ? summary.month_top_tasks : [])
+                            )}
                         </section>
                         <section class="panel rank-panel">
                             <div class="panel-header">
@@ -748,7 +757,10 @@ class PersonalCenter extends HTMLElement {
                                 </div>
                                 ${this.renderRankPeriodDropdown('model', this.modelRankPeriod)}
                             </div>
-                            ${this.renderModelRanking(this.modelRankings ?? summary.month_top_models)}
+                            ${this.renderModelRanking(
+                                this.modelRankings ??
+                                    (this.modelRankPeriod === DEFAULT_RANK_PERIOD ? summary.month_top_models : [])
+                            )}
                         </section>
                     </div>
                 `;

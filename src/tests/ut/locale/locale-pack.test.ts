@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import {
     LocalePackParseError,
     applyLocaleParams,
@@ -10,6 +11,18 @@ import {
     resolveLocaleText,
     tagFromPackFileName
 } from '../../../common/locale/pack.js';
+
+test('内置语言包包含两个滚动日期的排行榜文案', () => {
+    const localeDir = new URL('../../../../resources/plugins/language-packs/locales/', import.meta.url);
+    for (const file of readdirSync(localeDir).filter((name) => name.endsWith('.json'))) {
+        const { entries } = parseLocalePackJson(JSON.parse(readFileSync(new URL(file, localeDir), 'utf8')), file);
+        expect([file, entries['renderer.personal.rankPeriodLast7Days']]).toEqual([file, expect.stringContaining('7')]);
+        expect([file, entries['renderer.personal.rankPeriodLast30Days']]).toEqual([
+            file,
+            expect.stringContaining('30')
+        ]);
+    }
+});
 
 describe('normalizeLocaleTag', () => {
     test('规范化大小写与下划线分隔符', () => {
