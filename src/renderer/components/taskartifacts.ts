@@ -26,6 +26,11 @@
 
 import { FileExplorer, getFileExplorerCSS, isHtmlFile } from './fileExplorer';
 import { WORKSPACE_FOCUS_LAYOUT_CHANGE_EVENT, type WorkspaceFocusLayoutState } from './workspaceFocusLayout.js';
+import {
+    PANEL_FULLSCREEN_BUTTON,
+    PANEL_FULLSCREEN_CHANGE_EVENT,
+    updatePanelFullscreenButton
+} from './panelFullscreen.js';
 import { EmbeddedBrowser, type BrowserRestoreState } from '../browser';
 import { syncShadowHostTheme } from '../theme/theme-shadow-overrides';
 import { createRendererTranslator } from '../locale';
@@ -249,7 +254,12 @@ class TaskArtifacts extends HTMLElement {
 
     constructor() {
         super();
-        this.attachShadow({ mode: 'open' });
+        const root = this.attachShadow({ mode: 'open' });
+        root.addEventListener('click', (event) => {
+            const button = (event.target as Element | null)?.closest(PANEL_FULLSCREEN_BUTTON);
+            if (button?.closest<HTMLElement>('.tab-content')?.dataset.tab !== this._activeTab) return;
+            this._setPanelFullscreen(!this.hasAttribute('data-panel-fullscreen'));
+        });
         this._goalController = new TaskArtifactsGoalController({
             element: this,
             getShadowRoot: () => this.shadowRoot,
@@ -266,8 +276,10 @@ class TaskArtifacts extends HTMLElement {
         };
         this._fileExplorer.onWorkspaceFocusLayoutChange = (state) => {
             this._workspaceFocusLayoutState = state;
+            if (this._activeTab === 'workspace' && !state.active) this.exitPanelFullscreen();
             this._syncWorkspaceFocusLayout();
         };
+        this._fileExplorer.isPanelFullscreen = () => this.hasAttribute('data-panel-fullscreen');
         this._fileExplorer.onAgentInputRequest = (request) => {
             dispatchAgentInputRequest(this, request);
         };
@@ -429,6 +441,7 @@ class TaskArtifacts extends HTMLElement {
             const label = this.shadowRoot?.querySelector<HTMLElement>(`.tab-btn[data-tab="${tab.id}"] span`);
             if (label) label.textContent = this._getTabLabel(tab);
         }
+        this._updatePanelFullscreenButtons();
         this._updateSlider();
         if (this._activeTab === 'changes') {
             this._renderChangesPanel();
@@ -546,6 +559,7 @@ class TaskArtifacts extends HTMLElement {
 
     setWorkspaceSidebarVisible(visible: boolean): void {
         this._workspaceSidebarVisible = visible;
+        if (!visible) this.exitPanelFullscreen();
         this._syncWorkspaceDirectoryVisibility();
     }
 
@@ -578,6 +592,7 @@ class TaskArtifacts extends HTMLElement {
 
     /** Leave the enlarged preview layout without changing the user's selected tab. */
     suspendPreviewLayout(): void {
+        this.exitPanelFullscreen();
         this.closeEditor();
         if (!this._browserFocusLayoutActive) return;
         this._browserFocusLayoutActive = false;
@@ -967,6 +982,7 @@ class TaskArtifacts extends HTMLElement {
     // ----- Tab switching -----
 
     private _switchTab(tabId: TabSpec['id']): void {
+        if (tabId !== this._activeTab) this.exitPanelFullscreen();
         // 离开工作空间 tab 时自动关闭并保存编辑器
         if (tabId !== 'workspace' && this._fileExplorer.isEditorOpen()) {
             this._fileExplorer.closeEditor();
@@ -1003,6 +1019,25 @@ class TaskArtifacts extends HTMLElement {
             }
         }
         this._syncWorkspaceFocusLayout();
+    }
+
+    exitPanelFullscreen(): void {
+        if (this.hasAttribute('data-panel-fullscreen')) this._setPanelFullscreen(false);
+    }
+
+    private _setPanelFullscreen(fullscreen: boolean): void {
+        this.toggleAttribute('data-panel-fullscreen', fullscreen);
+        this._updatePanelFullscreenButtons();
+        this.dispatchEvent(
+            new CustomEvent<boolean>(PANEL_FULLSCREEN_CHANGE_EVENT, { detail: fullscreen, bubbles: true })
+        );
+    }
+
+    private _updatePanelFullscreenButtons(): void {
+        const fullscreen = this.hasAttribute('data-panel-fullscreen');
+        this.shadowRoot?.querySelectorAll<HTMLButtonElement>(PANEL_FULLSCREEN_BUTTON).forEach((button) => {
+            updatePanelFullscreenButton(button, fullscreen, t);
+        });
     }
 
     private _syncWorkspaceFocusLayout(): void {
@@ -1063,6 +1098,7 @@ class TaskArtifacts extends HTMLElement {
         // Initialize browser with taskId so it can be identified by BrowserController
         this._browser = new EmbeddedBrowser(panel, this._taskId || '', this._browserRestoreState ?? undefined);
         this._browserRestoreState = null;
+        this._updatePanelFullscreenButtons();
 
         // Register with the preload bridge so main process IPC can reach this instance
         const browserAPI = (window as any).browserAPI;
@@ -1709,7 +1745,8 @@ class TaskArtifacts extends HTMLElement {
                     padding 240ms cubic-bezier(0.4, 0, 0.2, 1);
             }
 
-            :host([data-workspace-focus-fullscreen]) .tab-header {
+            :host([data-workspace-focus-fullscreen]) .tab-header,
+            :host([data-panel-fullscreen]) .tab-header {
                 max-height: 0;
                 margin-top: 0;
                 margin-bottom: 0;
@@ -1717,6 +1754,10 @@ class TaskArtifacts extends HTMLElement {
                 padding-bottom: 0;
                 opacity: 0;
                 pointer-events: none;
+            }
+
+            :host([data-panel-fullscreen]) .bw-exit-preview-btn {
+                display: none;
             }
 
             @media (prefers-reduced-motion: reduce) {
@@ -1836,11 +1877,11 @@ class TaskArtifacts extends HTMLElement {
                宽度由宿主的 --od-artifacts-frozen-width 提供，.tab-header 左右各 16px 外边距。
                显式声明 border-box：shadow 内不继承外部的 box-sizing，默认 content-box 会把
                .tab-header 的 8px padding 叠加到宽度上，内容比可用宽度宽出 8px 被裁掉。 */
-            :host([data-frozen-width]) .tab-header {
+            :host([data-frozen-width]:not([data-panel-fullscreen])) .tab-header {
                 box-sizing: border-box;
                 width: calc(var(--od-artifacts-frozen-width) - 32px);
             }
-            :host([data-frozen-width]) .tab-content-wrapper {
+            :host([data-frozen-width]:not([data-panel-fullscreen])) .tab-content-wrapper {
                 box-sizing: border-box;
                 width: var(--od-artifacts-frozen-width);
             }
@@ -1873,6 +1914,9 @@ class TaskArtifacts extends HTMLElement {
                 flex: 0 0 auto;
                 min-width: 0;
                 padding: 0 8px 12px;
+            }
+            :host([data-panel-fullscreen]) .tab-content[data-tab="workspace"] > task-terminal-panel {
+                display: none;
             }
 
             .placeholder-content {

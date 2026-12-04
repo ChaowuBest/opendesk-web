@@ -24,6 +24,7 @@ import {
     loadWebviewUrlQuietly
 } from './webviewScripts';
 import { createRendererTranslator } from './locale.js';
+import { renderPanelFullscreenButton } from './components/panelFullscreen.js';
 import { showConfirmModal, showInfoModal, escapeModalText } from './components/confirmModal.js';
 import {
     createBrowserHintPanel,
@@ -629,6 +630,7 @@ export class EmbeddedBrowser extends BrowserInstance {
                 <div class="bw-hint-slot"></div>
                 <div class="bw-sep"></div>
                 <div class="bw-toolbar-right">
+                    ${renderPanelFullscreenButton('bw-btn', false, browserT)}
                     <button class="bw-btn bw-menu-btn" title="工具菜单"><i class="fas fa-ellipsis"></i></button>
                     <div class="bw-tool-menu"></div>
                 </div>

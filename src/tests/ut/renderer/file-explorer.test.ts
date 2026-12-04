@@ -387,6 +387,9 @@ describe('file explorer', () => {
         explorer._renderPanel();
 
         expect(container.querySelector('.ws-browser')?.classList.contains('ws-browser--hidden')).toBe(true);
+        const fullscreen = container.querySelector('[data-panel-fullscreen-toggle]');
+        expect(fullscreen?.nextElementSibling?.hasAttribute('data-preview-close')).toBe(true);
+        expect(fullscreen?.getAttribute('aria-label')).toBe('Fullscreen');
 
         container.querySelector<HTMLButtonElement>('[data-preview-close]')?.click();
 
@@ -678,6 +681,11 @@ describe('file explorer', () => {
         const preview = officeFrame(container) as HTMLElement & { getWebContentsId: () => number };
         expect(prepare).toHaveBeenCalledWith('pdf');
         expect(preview?.getAttribute('partition')).toBe('persist:opendesk-office');
+        expect(
+            container
+                .querySelector('[data-panel-fullscreen-toggle]')
+                ?.nextElementSibling?.hasAttribute('data-preview-close')
+        ).toBe(true);
         const url = new URL(preview.getAttribute('src')!, 'http://localhost');
         expect(url.pathname).toBe('/pdf_editor.html');
         expect(url.searchParams.get('file')).toBe(filePath);

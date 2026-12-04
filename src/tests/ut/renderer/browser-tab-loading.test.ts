@@ -62,6 +62,14 @@ describe('embedded browser (task-level tab) loading feedback', () => {
         return event;
     }
 
+    test('places the fullscreen toggle immediately before the browser menu', () => {
+        createBrowser();
+        const toggle = document.querySelector('[data-panel-fullscreen-toggle]');
+
+        expect(toggle?.nextElementSibling?.classList.contains('bw-menu-btn')).toBe(true);
+        expect(toggle?.getAttribute('aria-label')).toBe('全屏');
+    });
+
     /** 子框架导航（iframe 加载）：不应触发遮罩 */
     function subFrameNav(): Event {
         const event = new window.Event('did-start-navigation');

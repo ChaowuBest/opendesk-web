@@ -53,6 +53,7 @@ export class WorkspaceFocusLayoutController {
     private _active = false;
     private _previousPanelWidth: string | null = null;
     private _navigationWasCollapsed: boolean | null = null;
+    private _navigationWasCollapsedBeforeFullscreen: boolean | null = null;
     private _transitionTimer: number | null = null;
     private _transitionActive = false;
 
@@ -66,6 +67,21 @@ export class WorkspaceFocusLayoutController {
         const state = (event as CustomEvent<WorkspaceFocusLayoutState>).detail;
         this.setActive(state?.active === true);
     };
+
+    setPanelFullscreen(fullscreen: boolean): void {
+        if (fullscreen) {
+            if (this._navigationWasCollapsedBeforeFullscreen !== null) return;
+            this._navigationWasCollapsedBeforeFullscreen = this._options.isNavigationCollapsed();
+            if (!this._navigationWasCollapsedBeforeFullscreen) this._options.collapseNavigation();
+            return;
+        }
+
+        const wasCollapsed = this._navigationWasCollapsedBeforeFullscreen;
+        this._navigationWasCollapsedBeforeFullscreen = null;
+        if (wasCollapsed === null || wasCollapsed === this._options.isNavigationCollapsed()) return;
+        if (wasCollapsed) this._options.collapseNavigation();
+        else this._options.expandNavigation();
+    }
 
     setActive(active: boolean): void {
         if (active === this._active) return;
