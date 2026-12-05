@@ -3300,6 +3300,16 @@ class SkillMgrEntryWidget extends HTMLElement {
         return description === key ? tool.description : description;
     }
 
+    _toolParamDescription(bundleName, toolName, param) {
+        // Built-in schemas supply the original text. Keep provider descriptions for plugin and MCP tools.
+        if (bundleName) {
+            const key = `renderer.skill.toolParam.${bundleName}/${toolName}/${param.name}`;
+            const translated = this._t(key, { description: param.description });
+            if (translated !== key) return translated;
+        }
+        return param.description || '-';
+    }
+
     /**
      * 独立的工具列表渲染组件，可在任何需要展示工具列表的地方复用。
      *
@@ -3335,7 +3345,7 @@ class SkillMgrEntryWidget extends HTMLElement {
                                  <span class="param-name">${escapeHtml(p.name)}</span>
                                  <span class="param-type">${escapeHtml(p.type)}</span>
                                  <span class="param-required ${p.required ? 'is-required' : 'is-optional'}">${p.required ? this._t('renderer.skill.detail.required') : this._t('renderer.skill.detail.optional')}</span>
-                                 <span class="param-desc">${escapeHtml(p.description || '-')}</span>
+                                 <span class="param-desc">${escapeHtml(this._toolParamDescription(bundleName, t.name, p))}</span>
                                </div>`
                                  )
                                  .join('')}

@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { readFileSync } from 'node:fs';
 import { parseHTML } from 'linkedom';
 
 describe('记忆面板交互', () => {
@@ -83,6 +84,7 @@ describe('记忆面板交互', () => {
             '## 角色设定',
             '## 关注方向与偏好',
             '## 协作偏好',
+            '## 协作与操作约束',
             '## 我自己的小节',
             '```md',
             '## 基本信息',
@@ -99,6 +101,7 @@ describe('记忆面板交互', () => {
             'Role Definition',
             'Interests and Preferences',
             'Collaboration Preferences',
+            'Collaboration and Operating Constraints',
             '我自己的小节'
         ]);
         expect(root.querySelector('.markdown-body li')?.textContent).toBe('基本信息');
@@ -106,6 +109,37 @@ describe('记忆面板交互', () => {
         root.querySelector<HTMLButtonElement>('[data-action="edit-portrait"]')!.click();
         await flush();
         expect(root.querySelector<HTMLTextAreaElement>('#portrait-editor')?.value).toBe(raw);
+    });
+
+    test.each([
+        ['de-DE', 'Zusammenarbeit und Arbeitsvorgaben'],
+        ['fr-FR', 'Collaboration et contraintes opérationnelles'],
+        ['id-ID', 'Kolaborasi dan batasan operasional'],
+        ['ja-JP', '協働と作業上の制約'],
+        ['ko-KR', '협업 및 작업 제약 사항'],
+        ['ru-RU', 'Совместная работа и рабочие ограничения'],
+        ['tr-TR', 'İş birliği ve çalışma kısıtlamaları']
+    ])('renders the collaboration constraints heading from the active %s pack', async (locale, heading) => {
+        const file = new URL(`../../../../resources/plugins/language-packs/locales/${locale}.json`, import.meta.url);
+        const entries = JSON.parse(readFileSync(file, 'utf8'));
+        const api = (window as any).localeAPI;
+        (window as any).localeAPI = {
+            getLocalePacks: () => ({
+                availableLocales: ['en-US', 'zh-CN', locale],
+                incrementsByTag: { [locale]: entries }
+            })
+        };
+        try {
+            (window as any).settingAPI.loadSettingObject = async () => ({ locale });
+            (window as any).memoryAPI.getUserPortrait = async () => ({ raw: '## 协作与操作约束\n\n- 协作与操作约束' });
+            const panel = document.createElement('memory-panel');
+            document.body.appendChild(panel);
+            await flush();
+            expect(panel.shadowRoot!.querySelector('.markdown-body h2')?.textContent).toBe(heading);
+            expect(panel.shadowRoot!.querySelector('.markdown-body li')?.textContent).toBe('协作与操作约束');
+        } finally {
+            (window as any).localeAPI = api;
+        }
     });
 
     test('下划线 Tab 切换，并可编辑保存用户画像', async () => {

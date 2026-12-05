@@ -55,6 +55,7 @@ function renderPortraitMarkdown(source: string, translate: (key: string) => stri
         'renderer.memory.portraitSection.interests',
         'renderer.memory.portraitSection.background',
         'renderer.memory.portraitSection.collaboration',
+        'renderer.memory.portraitSection.constraints',
         'renderer.memory.portraitSection.context',
         'renderer.memory.portraitSection.avoid'
     ]) {

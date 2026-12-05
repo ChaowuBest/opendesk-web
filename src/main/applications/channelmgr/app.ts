@@ -95,8 +95,6 @@ export interface ChannelRuntimeState {
 }
 
 const CHANNEL_DISPLAY_NAMES: Record<string, string> = {
-    weixin: '微信',
-    feishu: '飞书',
     whatsapp: 'WhatsApp',
     zalouser: 'Zalo',
     telegram: 'Telegram',
@@ -106,6 +104,9 @@ const CHANNEL_DISPLAY_NAMES: Record<string, string> = {
 };
 
 export function resolveChannelDisplayName(channelId: string, fallbackLabel?: string): string {
+    if (channelId === 'weixin' || channelId === 'feishu') {
+        return tLocal(`channelmgr.provider.${channelId}.label`);
+    }
     return CHANNEL_DISPLAY_NAMES[channelId] ?? fallbackLabel ?? channelId;
 }
 
@@ -602,8 +603,8 @@ export class ChannelMgrApplication extends BaseApplication {
                 channelId,
                 pluginId: entry.id,
                 accountId,
-                status: { online: false, statusText: '启动中' },
-                label: resolveChannelDisplayName(channelId, cp.meta.label)
+                status: { online: false, statusKey: 'channel.status.starting' },
+                label: cp.meta.label
             };
             this.channelStates.set(stateKey, state);
 
@@ -618,7 +619,7 @@ export class ChannelMgrApplication extends BaseApplication {
                     startPromise.catch((err: any) => {
                         const s = this.channelStates.get(stateKey);
                         if (s && s.status.online) {
-                            s.status = { online: false, statusText: '断开', error: err?.message };
+                            s.status = { online: false, statusKey: 'channel.status.disconnected', error: err?.message };
                             this.notifyStateChange();
                             this.emitEvent('channel:error', {
                                 channelId,
@@ -637,7 +638,7 @@ export class ChannelMgrApplication extends BaseApplication {
                     });
                     await Promise.race([startPromise, startupProbe]);
 
-                    state.status = { online: true, statusText: t('channel.status.connected') };
+                    state.status = { online: true, statusKey: 'channel.status.connected' };
                     this.notifyStateChange();
                     this.emitEvent('channel:connected', { channelId, accountId });
                     NotificationManager.getInstance().info(
@@ -649,13 +650,13 @@ export class ChannelMgrApplication extends BaseApplication {
                         )} ${t('channel.ready')}`
                     );
                 } catch (err: any) {
-                    state.status = { online: false, statusText: t('channel.status.error'), error: err?.message };
+                    state.status = { online: false, statusKey: 'channel.status.error', error: err?.message };
                     this.notifyStateChange();
                     this.emitEvent('channel:error', { channelId, accountId, error: err?.message });
                     logger.error(`消息插件 ${channelId}:${accountId} 启动失败: ${err?.message || err}`);
                 }
             } else {
-                state.status = { online: true, statusText: t('channel.status.ready') };
+                state.status = { online: true, statusKey: 'channel.status.ready' };
                 this.notifyStateChange();
             }
         }
@@ -709,6 +710,9 @@ export class ChannelMgrApplication extends BaseApplication {
                 if (state) {
                     state.status = {
                         ...state.status,
+                        ...(status.statusText !== undefined || status.statusKey !== undefined
+                            ? { statusText: undefined, statusKey: undefined, statusParams: undefined }
+                            : {}),
                         ...status,
                         online: status.online ?? state.status.online
                     };
@@ -1159,7 +1163,17 @@ export class ChannelMgrApplication extends BaseApplication {
     // ── 查询方法 ─────────────────────────────────────────────────────────────
 
     getChannelStates(): ChannelRuntimeState[] {
-        return Array.from(this.channelStates.values());
+        return Array.from(this.channelStates.values(), (state) => {
+            const { statusKey, statusParams } = state.status;
+            const label = resolveChannelDisplayName(state.channelId, state.label);
+            if (!statusKey) return { ...state, label };
+            const translated = t(statusKey, statusParams);
+            return {
+                ...state,
+                label,
+                status: { ...state.status, statusText: translated === statusKey ? state.status.statusText : translated }
+            };
+        });
     }
 
     getChannelPlugins(): { id: string; label: string; description?: string }[] {

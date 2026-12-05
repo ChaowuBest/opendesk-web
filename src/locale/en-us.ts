@@ -1234,6 +1234,15 @@ export const enUs: Record<string, string> = {
 
     // Channel Status
     'channel.status.connected': 'Connected',
+    'channel.status.starting': 'Starting',
+    'channel.status.connecting': 'Connecting',
+    'channel.status.reconnecting': 'Reconnecting',
+    'channel.status.disconnected': 'Disconnected',
+    'channel.status.authenticationFailed': 'Authentication failed',
+    'channel.status.connectionError': 'Connection error',
+    'channel.status.connectionFailed': 'Connection failed',
+    'channel.status.reconnectFailed': 'Reconnection failed',
+    'channel.status.retryIn': 'Disconnected. Reconnecting in ${seconds} s.',
     'channel.status.ready': 'Ready',
     'channel.status.error': 'Error',
 
@@ -1888,6 +1897,7 @@ export const enUs: Record<string, string> = {
     'sp.channel.agent': 'Message Receiver',
     'sp.channel.model': 'Model',
     'sp.channel.mode': 'Mode',
+    'sp.channel.runtimeField': '${label}: ${value}',
     'sp.channel.pickWorkspace': 'Pick',
     'sp.channel.defaultModel': 'Default Chat Model',
     'sp.channel.modelPlaceholder': 'Leave empty to use default model',
@@ -3042,6 +3052,7 @@ export const enUs: Record<string, string> = {
     'renderer.memory.portraitSection.interests': 'Interests and Preferences',
     'renderer.memory.portraitSection.background': 'Identity and Background',
     'renderer.memory.portraitSection.collaboration': 'Collaboration Preferences',
+    'renderer.memory.portraitSection.constraints': 'Collaboration and Operating Constraints',
     'renderer.memory.portraitSection.context': 'Long-Term Context',
     'renderer.memory.portraitSection.avoid': 'Things to Avoid',
     'renderer.memory.userPortrait': 'User Profile',

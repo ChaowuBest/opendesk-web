@@ -1271,7 +1271,17 @@ export interface ChannelRuntimeContext {
      * 多账号场景下 channel 持有的是最后一次注入的 ctx，上报时应显式传入
      * 所属 accountId，避免状态串线到其他账号；不传则使用注入该 ctx 时的账号。
      */
-    setStatus(status: { online: boolean; statusText?: string; error?: string }, accountId?: string): void;
+    setStatus(
+        status: {
+            online: boolean;
+            statusText?: string;
+            /** 可选的语言包键，在显示账号状态时按当前语言解析。 */
+            statusKey?: string;
+            statusParams?: Record<string, string | number>;
+            error?: string;
+        },
+        accountId?: string
+    ): void;
     /**
      * 向 OpenDesk 发送扩展事件（如扫码过期、需要重新授权）。
      * 多账号场景下建议显式传入 accountId（理由同 setStatus）。

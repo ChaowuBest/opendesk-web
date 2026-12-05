@@ -63,8 +63,11 @@ test.each(fullPacks)('%s localizes tool cards and profile controls without Engli
                     'filemgr.card.',
                     'renderer.personal.',
                     'renderer.taskview.output.',
+                    'channel.status.',
                     'permission.prompt.'
-                ].some((prefix) => key.startsWith(prefix)) || key === 'renderer.wizard.createTask'
+                ].some((prefix) => key.startsWith(prefix)) ||
+                key === 'renderer.wizard.createTask' ||
+                key === 'sp.channel.runtimeField'
         ),
         ...Object.entries({ builtin, channelmgr, knowledgebase, mailbox }).flatMap(([app, dictionary]) =>
             Object.entries(dictionary)

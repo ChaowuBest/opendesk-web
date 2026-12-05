@@ -1,5 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
+import { flattenSchemaParams } from '../../../common/utils/schema-params.js';
+import { CreateNoteTool } from '../../../main/applications/notes/tools.js';
 import { zhCn } from '../../../main/applications/skillmgr/locale/zh-cn.js';
 import { enUs } from '../../../main/applications/skillmgr/locale/en-us.js';
 
@@ -112,6 +114,44 @@ describe('skill center registry search error state', () => {
         widget.render();
         return widget;
     }
+
+    test('renders built-in parameter descriptions in the selected language and preserves plugin descriptions', () => {
+        const widget = createWidget({});
+        const createNote = new CreateNoteTool(undefined);
+        const tool = {
+            name: createNote.name,
+            description: createNote.description,
+            params: flattenSchemaParams(createNote.getJsonSchema())
+        };
+        const descriptions = (bundle?: string) => {
+            const panel = document.createElement('div');
+            panel.innerHTML = widget._renderToolsList([tool], bundle);
+            return Array.from(panel.querySelectorAll('.param-desc'), (cell) => cell.textContent);
+        };
+        widget._applyLocaleSetting('en-US');
+        expect(descriptions('notes')).toEqual([
+            'Note title',
+            'Note content in HTML format',
+            'List of tags',
+            'Whether to pin the note'
+        ]);
+        expect(descriptions()).toEqual(tool.params.map((param) => param.description));
+        widget._applyLocaleSetting('zh-CN');
+        expect(descriptions('notes')).toEqual(tool.params.map((param) => param.description));
+    });
+
+    test.each([
+        ['soul', 'getSoul', 'uid', '人设的唯一标识符(uid)', 'Unique persona ID (uid).'],
+        ['pluginmgr', 'getPluginDetails', 'id', 'Plugin ID', '插件 ID']
+    ])('renders both languages for %s/%s parameters', (bundle, tool, field, source, translation) => {
+        const widget = createWidget({});
+        const param = { name: field, description: source };
+        const sourceIsChinese = bundle === 'soul';
+        widget._applyLocaleSetting('zh-CN');
+        expect(widget._toolParamDescription(bundle, tool, param)).toBe(sourceIsChinese ? source : translation);
+        widget._applyLocaleSetting('en-US');
+        expect(widget._toolParamDescription(bundle, tool, param)).toBe(sourceIsChinese ? translation : source);
+    });
 
     const body = (widget: any) => widget.shadowRoot.querySelector('#panel-skillhub .registry-body') as HTMLElement;
 

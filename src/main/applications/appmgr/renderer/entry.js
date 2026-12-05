@@ -624,7 +624,7 @@ class AppMgrEntryWidget extends HTMLElement {
         super();
         this.attachShadow({ mode: 'open' });
         this.api = getAppMgrAPI();
-        this._t = createTranslator(translations, undefined, 'appmgr');
+        this._t = createTranslator(translations, document.documentElement.lang || undefined, 'appmgr');
         this.activeTab = 'installed';
         this.userApps = [];
         this.builtinApps = [];
@@ -638,7 +638,7 @@ class AppMgrEntryWidget extends HTMLElement {
         };
         this.status = '';
         this.modifyRequirements = '';
-        this.modifyStatus = '';
+        this.modifyStatus = null;
         this.previewZoom = 75;
     }
 
@@ -674,7 +674,7 @@ class AppMgrEntryWidget extends HTMLElement {
                     // eslint-disable-next-line no-self-assign
                     frame.src = frame.src;
                 }
-                this.modifyStatus = '';
+                this.modifyStatus = null;
                 this.render();
             }
         };
@@ -856,17 +856,17 @@ class AppMgrEntryWidget extends HTMLElement {
                         <div class="card-title">${escapeHtml(app.name)}</div>
                         <div class="card-sub">${escapeHtml(app.bundleName)}</div>
                     </div>
-                    <label class="toggle" title="激活应用">
+                    <label class="toggle" data-appmgr-label="renderer.appmgr.activate" data-appmgr-attribute="title">
                         <input type="checkbox" data-action="toggle-active" ${app.active ? 'checked' : ''}>
                         <span class="toggle-slider"></span>
                     </label>
                 </div>
-                <div class="card-desc">${escapeHtml(app.description || '无描述')}</div>
+                <div class="card-desc">${escapeHtml(app.description || this._t('renderer.appmgr.noDescription'))}</div>
                 <div class="card-footer">
-                    <span class="pill">${escapeHtml(current?.versionName || app.currentVersionId || '未命名版本')}</span>
+                    <span class="pill">${escapeHtml(current?.versionName || app.currentVersionId || this._t('renderer.appmgr.unnamedVersion'))}</span>
                     <div class="card-actions">
-                        <button class="mini-btn" data-action="edit" title="编辑">${icon('edit')}</button>
-                        <button class="mini-btn danger" data-action="delete" title="删除">${icon('trash')}</button>
+                        <button class="mini-btn" data-action="edit" data-appmgr-label="renderer.appmgr.edit" data-appmgr-attribute="title">${icon('edit')}</button>
+                        <button class="mini-btn danger" data-action="delete" data-appmgr-label="renderer.appmgr.delete" data-appmgr-attribute="title">${icon('trash')}</button>
                     </div>
                 </div>
             </div>
@@ -883,8 +883,8 @@ class AppMgrEntryWidget extends HTMLElement {
                         <div class="card-sub">${escapeHtml(app.bundleName)}</div>
                     </div>
                 </div>
-                <div class="card-desc">OpenDesk 内置系统应用，随主体一起安装和更新。</div>
-                <div class="card-footer"><span class="pill">系统应用</span></div>
+                <div class="card-desc" data-appmgr-label="renderer.appmgr.builtinDescription"></div>
+                <div class="card-footer"><span class="pill" data-appmgr-label="renderer.appmgr.systemApp"></span></div>
             </div>
         `;
     }
@@ -897,14 +897,14 @@ class AppMgrEntryWidget extends HTMLElement {
             <splitter-widget class="editor" initial-width="360">
                 <div slot="left" class="editor-left">
                     <div class="form-section">
-                        <button class="mini-btn" data-action="back">${icon('arrowLeft')} 返回</button>
+                        <button class="mini-btn" data-action="back">${icon('arrowLeft')} <span data-appmgr-label="renderer.appmgr.back"></span></button>
                     </div>
                     <div class="form-section">
-                        <div class="section-title">基本信息</div>
+                        <div class="section-title" data-appmgr-label="renderer.appmgr.basicInfo"></div>
                         <div class="icon-edit-row">
                             <div class="card-icon">${this.renderIcon(app)}</div>
                             <label class="mini-btn">
-                                ${icon('upload')} 上传图标
+                                ${icon('upload')} <span data-appmgr-label="renderer.appmgr.uploadIcon"></span>
                                 <input type="file" accept="image/*" data-action="upload-icon" style="display:none">
                             </label>
                         </div>
@@ -922,10 +922,10 @@ class AppMgrEntryWidget extends HTMLElement {
                             <label data-appmgr-label="renderer.appmgr.description"></label>
                             <textarea id="descriptionInput">${escapeHtml(app.description || '')}</textarea>
                         </div>
-                        <button class="btn primary" data-action="save-metadata">保存信息</button>
+                        <button class="btn primary" data-action="save-metadata" data-appmgr-label="renderer.appmgr.saveInfo"></button>
                     </div>
                     <div class="form-section">
-                        <div class="section-title" id="versionSelectLabel">当前版本</div>
+                        <div class="section-title" id="versionSelectLabel" data-appmgr-label="renderer.appmgr.currentVersion"></div>
                         <div class="field">
                             ${renderDropdownSelect({
                                 id: 'versionSelect',
@@ -939,7 +939,7 @@ class AppMgrEntryWidget extends HTMLElement {
                         </div>
                     </div>
                     <div class="form-section">
-                        <div class="section-title">版本树</div>
+                        <div class="section-title" data-appmgr-label="renderer.appmgr.versionTree"></div>
                         <div class="version-list">
                             ${versions.map((version) => this.renderVersionItem(version, app.currentVersionId)).join('')}
                         </div>
@@ -963,10 +963,10 @@ class AppMgrEntryWidget extends HTMLElement {
                     </div>
                     <div class="modify-panel">
                         <div class="modify-input-row">
-                            <textarea id="modifyInput" class="modify-input" placeholder="描述你对当前应用的修改需求，AI 将帮你完成修改…" rows="2">${escapeHtml(this.modifyRequirements)}</textarea>
-                            <button class="modify-btn" data-action="request-modify" title="提交修改需求">${icon('send')}</button>
+                            <textarea id="modifyInput" class="modify-input" data-appmgr-label="renderer.appmgr.modifyHint" data-appmgr-attribute="placeholder" rows="2">${escapeHtml(this.modifyRequirements)}</textarea>
+                            <button class="modify-btn" data-action="request-modify" data-appmgr-label="renderer.appmgr.submitModify" data-appmgr-attribute="title">${icon('send')}</button>
                         </div>
-                        <div class="modify-status-line">${escapeHtml(this.modifyStatus)}</div>
+                        <div class="modify-status-line">${this.modifyStatus ? escapeHtml(this._t(this.modifyStatus.key, this.modifyStatus.params)) : ''}</div>
                     </div>
                 </div>
             </splitter-widget>
@@ -977,7 +977,7 @@ class AppMgrEntryWidget extends HTMLElement {
         return `
             <div class="version-item ${version.versionId === currentVersionId ? 'current' : ''}">
                 <div class="version-name">${escapeHtml(version.versionName)}</div>
-                <div class="version-meta">ID ${escapeHtml(version.versionId)} · 父版本 ${escapeHtml(version.parentVersionId || '无')}</div>
+                <div class="version-meta">${escapeHtml(this._t('renderer.appmgr.versionMeta', { id: version.versionId, parent: version.parentVersionId || this._t('renderer.appmgr.none') }))}</div>
             </div>
         `;
     }
@@ -1280,7 +1280,7 @@ class AppMgrEntryWidget extends HTMLElement {
     }
 
     async deleteApp(bundleName) {
-        if (!confirm(`删除应用 ${bundleName}？`)) {
+        if (!confirm(this._t('renderer.appmgr.confirmDelete', { bundleName }))) {
             return;
         }
         try {
@@ -1354,7 +1354,7 @@ class AppMgrEntryWidget extends HTMLElement {
         const input = this.shadowRoot.querySelector('#modifyInput');
         const requirements = (input?.value || '').trim();
         if (!requirements) {
-            this.modifyStatus = '请输入修改需求';
+            this.modifyStatus = { key: 'renderer.appmgr.modifyRequired' };
             this.render();
             return;
         }
@@ -1362,7 +1362,7 @@ class AppMgrEntryWidget extends HTMLElement {
         if (btn) btn.disabled = true;
 
         try {
-            this.modifyStatus = '正在创建修改任务…';
+            this.modifyStatus = { key: 'renderer.appmgr.modifyPending' };
             this.modifyRequirements = '';
             this.render();
 
@@ -1370,16 +1370,19 @@ class AppMgrEntryWidget extends HTMLElement {
 
             // 立即刷新应用数据，显示新版本信息
             await this.load();
-            this.modifyStatus = `修改任务已创建 (${result.versionId})，Agent 正在处理中…完成后将自动刷新预览。`;
+            this.modifyStatus = { key: 'renderer.appmgr.modifyCreated', params: { versionId: result.versionId } };
         } catch (error) {
-            this.modifyStatus = `创建修改任务失败: ${formatUserError(error, this._t)}`;
+            this.modifyStatus = {
+                key: 'renderer.appmgr.modifyFailed',
+                params: { error: formatUserError(error, this._t) }
+            };
         } finally {
             this.render();
             // 5 分钟后清除状态提示
             setTimeout(
                 () => {
-                    if (this.modifyStatus && !this.modifyStatus.includes('失败')) {
-                        this.modifyStatus = '';
+                    if (this.modifyStatus && this.modifyStatus.key !== 'renderer.appmgr.modifyFailed') {
+                        this.modifyStatus = null;
                         this.render();
                     }
                 },

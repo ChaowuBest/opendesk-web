@@ -231,14 +231,24 @@ class ChannelSettingsPanel extends HTMLElement {
                         const dot = online ? 'sp-dot-online' : 'sp-dot-offline';
                         const runtimeParts = [];
                         if (account.runtime.workspace)
-                            runtimeParts.push(`workspace: ${escapeHtml(account.runtime.workspace)}`);
+                            runtimeParts.push(
+                                t('sp.channel.runtimeField', {
+                                    label: t('sp.channel.workspace'),
+                                    value: account.runtime.workspace
+                                })
+                            );
                         // 仅 OpenDesk 主 agent（含未设置时默认主 agent）显示运行模式（只读/标准/效率）
                         const isMain = !account.runtime.agentId || account.runtime.agentId === 'main';
                         if (isMain && account.runtime.modeId) {
-                            runtimeParts.push(`模式: ${escapeHtml(t('mode.' + account.runtime.modeId + '.name'))}`);
+                            runtimeParts.push(
+                                t('sp.channel.runtimeField', {
+                                    label: t('sp.channel.mode'),
+                                    value: t('mode.' + account.runtime.modeId + '.name')
+                                })
+                            );
                         }
                         const runtime = runtimeParts.length
-                            ? `<span class="sp-account-runtime">${runtimeParts.join(' · ')}</span>`
+                            ? `<span class="sp-account-runtime">${escapeHtml(runtimeParts.join(' · '))}</span>`
                             : '';
                         return `
                             <div class="sp-channel-account">
@@ -651,10 +661,13 @@ class ChannelSettingsPanel extends HTMLElement {
                 modes = [];
             }
             if (agentSelect.value !== agentId || !modeSelect.isConnected) return;
-            const options = [{ value: '', label: '' }, ...modes.map((mode) => ({
-                value: mode.id || '',
-                label: mode.name || ''
-            }))];
+            const options = [
+                { value: '', label: '' },
+                ...modes.map((mode) => ({
+                    value: mode.id || '',
+                    label: mode.name || ''
+                }))
+            ];
             updateDropdownSelect(modeSelect, '', options);
             modeField.style.display = '';
         };

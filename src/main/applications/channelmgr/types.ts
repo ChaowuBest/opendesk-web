@@ -94,6 +94,8 @@ export interface InboundChannelMessage {
 export interface ChannelAccountStatus {
     online: boolean;
     statusText?: string;
+    statusKey?: string;
+    statusParams?: Record<string, string | number>;
     error?: string;
     lastSeen?: Date;
 }

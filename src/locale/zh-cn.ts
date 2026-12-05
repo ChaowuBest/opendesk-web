@@ -1202,6 +1202,15 @@ export const zhCn: Record<string, string> = {
 
     // Channel Status
     'channel.status.connected': '已连接',
+    'channel.status.starting': '启动中',
+    'channel.status.connecting': '连接中',
+    'channel.status.reconnecting': '重连中',
+    'channel.status.disconnected': '连接断开',
+    'channel.status.authenticationFailed': '认证失败',
+    'channel.status.connectionError': '连接异常',
+    'channel.status.connectionFailed': '连接失败',
+    'channel.status.reconnectFailed': '重连失败',
+    'channel.status.retryIn': '连接断开，${seconds}s 后重连',
     'channel.status.ready': '就绪',
     'channel.status.error': '错误',
 
@@ -1844,6 +1853,7 @@ export const zhCn: Record<string, string> = {
     'sp.channel.agent': '消息接收方',
     'sp.channel.model': '模型',
     'sp.channel.mode': '模式',
+    'sp.channel.runtimeField': '${label}：${value}',
     'sp.channel.pickWorkspace': '选择',
     'sp.channel.defaultModel': '默认对话模型',
     'sp.channel.modelPlaceholder': '留空使用默认模型',
@@ -2940,6 +2950,7 @@ export const zhCn: Record<string, string> = {
     'renderer.memory.portraitSection.interests': '关注方向与偏好',
     'renderer.memory.portraitSection.background': '身份与背景',
     'renderer.memory.portraitSection.collaboration': '协作偏好',
+    'renderer.memory.portraitSection.constraints': '协作与操作约束',
     'renderer.memory.portraitSection.context': '长期上下文',
     'renderer.memory.portraitSection.avoid': '需避免',
     'renderer.memory.userPortrait': '用户画像',
