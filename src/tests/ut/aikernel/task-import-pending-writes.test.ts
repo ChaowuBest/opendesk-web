@@ -44,10 +44,12 @@ describe('import waits for all in-progress saves', () => {
             existing._dirty = true;
             const entered = deferred();
             const release = deferred();
+            const taskDirectory = path.join(directory, 'tasks');
+            const indexPath = path.join(taskDirectory, 'task_list.json');
             const rename = fs.promises.rename;
             let holdFirstIndex = true;
             jest.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
-                if (holdFirstIndex && String(to).endsWith('task_list.json')) {
+                if (holdFirstIndex && to === indexPath) {
                     holdFirstIndex = false;
                     entered.resolve();
                     await release.promise;
@@ -74,20 +76,19 @@ describe('import waits for all in-progress saves', () => {
                 }
                 const imported = new TaskState(manager);
                 imported.task_name = 'imported';
-                let completed = false;
-                importing = manager.commitImportedTasks([imported]).then(() => {
-                    completed = true;
-                });
-                // release 未释放时，正确实现被在途写入硬阻塞、不可能完成，
-                // 多轮泵送不会误报；而未等待旧写入的错误实现必然在此期间完成。
-                // 单次 setImmediate 依赖调度时机，在慢速 CI 上可能漏检。
-                for (let i = 0; i < 20; i++) {
-                    await setImmediate();
+                const staged = deferred();
+                async function* importedTasks() {
+                    yield imported;
+                    staged.resolve();
                 }
-                expect(completed).toBe(false);
+                importing = manager.commitImportedTasks(importedTasks());
+                await Promise.race([staged.promise, importing]);
+                // 暂存完成后只需让提交前的微任务执行。检查实际文件发布，避免等待异步暂存清理。
+                await setImmediate();
+                expect(fs.existsSync(path.join(taskDirectory, `${imported.task_id}.json`))).toBe(false);
                 release.resolve();
                 await Promise.all([background, importing]);
-                const index = JSON.parse(fs.readFileSync(path.join(directory, 'tasks', 'task_list.json'), 'utf8'));
+                const index = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
                 expect(index.map((item: any) => item.task_name)).toEqual([
                     source === 'timer' ? 'updated' : 'original',
                     'imported'
@@ -95,7 +96,9 @@ describe('import waits for all in-progress saves', () => {
             } finally {
                 release.resolve();
                 await Promise.allSettled([background, ...(importing ? [importing] : [])]);
-                jest.clearAllTimers();
+                if (source === 'timer') {
+                    jest.clearAllTimers();
+                }
             }
         }
     );
