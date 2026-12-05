@@ -113,10 +113,6 @@ export class NativeChannelAdapter implements ChannelPlugin {
     readonly id: string;
     readonly capabilities: ChannelCapabilities;
 
-    /** 渠道原始 label（string 或本地化映射），meta.label 按读取时的界面语言动态解析 */
-    private readonly rawLabel: string | Record<string, string>;
-    private readonly rawMetaDescription: string | undefined;
-
     /** recipientId → 会话形态，入站时记录，出站时推断 chatType */
     private readonly targetTypes = new Map<string, { chatType: 'direct' | 'group'; groupId?: string }>();
     private cachedAccounts: CachedAccount[] = [];
@@ -128,8 +124,6 @@ export class NativeChannelAdapter implements ChannelPlugin {
         private readonly deps: NativeChannelHostDeps
     ) {
         this.id = channel.meta.id;
-        this.rawLabel = channel.meta.label;
-        this.rawMetaDescription = channel.meta.description;
         this.capabilities = {
             chatTypes: channel.capabilities.chatTypes,
             media: channel.capabilities.media,
@@ -140,10 +134,11 @@ export class NativeChannelAdapter implements ChannelPlugin {
 
     /** 每次访问按当前界面语言重新解析 label，语言切换后展示随之更新 */
     get meta(): ChannelMeta {
+        const { label, description, aliases } = this.channel.meta;
         return {
-            label: resolveDisplayLabel(this.rawLabel, this.id),
-            description: this.rawMetaDescription,
-            aliases: this.channel.meta.aliases
+            label: resolveDisplayLabel(label, this.id),
+            description,
+            aliases
         };
     }
 
@@ -429,7 +424,6 @@ export class NativeChannelAdapter implements ChannelPlugin {
                 this.deps.setStatus(channelId, resolvedAccountId, {
                     online: status.online,
                     statusText: status.statusText,
-                    statusParams: status.statusParams,
                     error: status.error
                 });
             },

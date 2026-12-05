@@ -19,9 +19,7 @@
  */
 
 import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from './dropdown-select.js';
-import { createRendererTranslator, createTranslator } from '../locale.ts';
-import { enUs as channelEn } from '../../main/applications/channelmgr/locale/en-us.js';
-import { zhCn as channelZh } from '../../main/applications/channelmgr/locale/zh-cn.js';
+import { createRendererTranslator } from '../locale.ts';
 import { showConfirmModal, showInfoModal, MODAL_CSS, detectDarkMode } from './confirmModal.ts';
 import { showWorkspacePicker } from './workspacePicker.ts';
 import QRCode from 'qrcode';
@@ -111,13 +109,10 @@ const CHANNEL_SETTINGS_STYLE = `
 .od-sp-fl { display: block; font-size: 11.5px; font-weight: 600; color: var(--mc-ink2); margin-bottom: 5px; }
 `;
 
-const channelTranslations = { 'en-US': channelEn, 'zh-CN': channelZh };
-
 class ChannelSettingsPanel extends HTMLElement {
     constructor() {
         super();
         this._t = createRendererTranslator();
-        this._channelT = createTranslator(channelTranslations, undefined, 'channelmgr');
         this._channels = [];
         this._states = [];
         this._accounts = {};
@@ -148,7 +143,6 @@ class ChannelSettingsPanel extends HTMLElement {
             const settings = await window.top?.settingAPI?.loadSettingObject?.();
             if (settings) {
                 this._t = createRendererTranslator(settings);
-                this._channelT = createTranslator(channelTranslations, settings, 'channelmgr');
             }
         } catch {
             /* fallback */
@@ -214,12 +208,7 @@ class ChannelSettingsPanel extends HTMLElement {
         }
         const cards = this._channels
             .map((channel) => {
-                const builtIn = channel.id === 'feishu' || channel.id === 'weixin';
-                const name = builtIn ? this._channelT(`channelmgr.provider.${channel.id}.label`) : channel.label;
-                const description =
-                    builtIn && channel.description === channelEn[`channelmgr.provider.${channel.id}.description`]
-                        ? this._channelT(`channelmgr.provider.${channel.id}.description`)
-                        : channel.description;
+                const { label: name, description } = channel;
                 const accounts = this._accounts[channel.id] || [];
                 const modes = this._loginModesCache?.[channel.id] || { qr: false, params: false };
                 const accountRows = accounts

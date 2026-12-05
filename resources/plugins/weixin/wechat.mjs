@@ -19,6 +19,7 @@ const CHANNEL_VERSION = '2.4.6';
 const CLIENT_VERSION = ((2 & 0xff) << 16) | ((4 & 0xff) << 8) | (6 & 0xff);
 const DEFAULT_BOT_AGENT = 'OpenDesk';
 
+import { channelMessages } from './locale.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createDecipheriv } from 'node:crypto';
@@ -54,12 +55,11 @@ function buildHeaders(token) {
 }
 
 export class WechatChannel {
-    meta = {
-        id: 'weixin',
-        label: { en: 'WeChat', zh: '微信' },
-        description: 'WeChat channel (getUpdates long-poll + sendMessage)',
-        aliases: ['wechat']
-    };
+    get meta() {
+        const { label, description } = channelMessages(this._ctx?.locale);
+        return { id: 'weixin', label, description, aliases: ['wechat'] };
+    }
+
     capabilities = { chatTypes: ['direct', 'group'], media: false, interactive: true };
     supportLoginWithQr = true;
 
@@ -215,7 +215,7 @@ export class WechatChannel {
 
         const controller = new AbortController();
         this._controllers.set(accountId, controller);
-        ctx.setStatus({ online: true, statusText: 'channel.status.connecting' }, accountId);
+        ctx.setStatus({ online: true, statusText: channelMessages(ctx.locale).connecting }, accountId);
 
         const runLoop = async () => {
             let getUpdatesBuf = this._updatesBuf.get(accountId) || '';
@@ -244,21 +244,25 @@ export class WechatChannel {
                             await this._handleIncoming(accountId, data, msg);
                         }
                     }
-                    ctx.setStatus({ online: true, statusText: 'channel.status.connected' }, accountId);
+                    ctx.setStatus({ online: true, statusText: channelMessages(ctx.locale).connected }, accountId);
                 } catch (err) {
                     if (controller.signal.aborted) break;
                     if (err?.name === 'AbortError') break;
                     const message = err?.message || String(err);
                     if (/401|unauthorized|token/i.test(message)) {
                         ctx.setStatus(
-                            { online: false, statusText: 'channel.status.authenticationFailed', error: message },
+                            {
+                                online: false,
+                                statusText: channelMessages(ctx.locale).authenticationFailed,
+                                error: message
+                            },
                             accountId
                         );
                         this._controllers.delete(accountId);
                         return;
                     }
                     ctx.setStatus(
-                        { online: false, statusText: 'channel.status.reconnecting', error: message },
+                        { online: false, statusText: channelMessages(ctx.locale).reconnecting, error: message },
                         accountId
                     );
                     await sleep(2000);
@@ -268,7 +272,11 @@ export class WechatChannel {
         };
         runLoop().catch((err) => {
             ctx.setStatus(
-                { online: false, statusText: 'channel.status.connectionError', error: err?.message || String(err) },
+                {
+                    online: false,
+                    statusText: channelMessages(ctx.locale).connectionError,
+                    error: err?.message || String(err)
+                },
                 accountId
             );
             this._controllers.delete(accountId);

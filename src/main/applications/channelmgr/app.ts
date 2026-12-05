@@ -104,10 +104,17 @@ const CHANNEL_DISPLAY_NAMES: Record<string, string> = {
 };
 
 export function resolveChannelDisplayName(channelId: string, fallbackLabel?: string): string {
-    if (channelId === 'weixin' || channelId === 'feishu') {
-        return tLocal(`channelmgr.provider.${channelId}.label`);
-    }
     return CHANNEL_DISPLAY_NAMES[channelId] ?? fallbackLabel ?? channelId;
+}
+
+function hostChannelStatus(online: boolean, key: string, error?: string): ChannelAccountStatus {
+    return {
+        online,
+        get statusText() {
+            return t(key);
+        },
+        error
+    };
 }
 
 /** 解析账号显示名：优先 accountName，缺失时回退 accountId。 */
@@ -603,7 +610,7 @@ export class ChannelMgrApplication extends BaseApplication {
                 channelId,
                 pluginId: entry.id,
                 accountId,
-                status: { online: false, statusText: 'channel.status.starting' },
+                status: hostChannelStatus(false, 'channel.status.starting'),
                 label: cp.meta.label
             };
             this.channelStates.set(stateKey, state);
@@ -613,17 +620,14 @@ export class ChannelMgrApplication extends BaseApplication {
                     const account = cp.config.resolveAccount(config, accountId);
                     const ctx = this.createGatewayContext(cp, accountId, account, config);
 
+                    const startingStatus = state.status;
                     const startPromise = cp.gateway.startAccount(ctx);
 
                     // Monitor for late runtime errors (plugin crash, connection lost, etc.)
                     startPromise.catch((err: any) => {
                         const s = this.channelStates.get(stateKey);
                         if (s && s.status.online) {
-                            s.status = {
-                                online: false,
-                                statusText: 'channel.status.disconnected',
-                                error: err?.message
-                            };
+                            s.status = hostChannelStatus(false, 'channel.status.disconnected', err?.message);
                             this.notifyStateChange();
                             this.emitEvent('channel:error', {
                                 channelId,
@@ -642,8 +646,11 @@ export class ChannelMgrApplication extends BaseApplication {
                     });
                     await Promise.race([startPromise, startupProbe]);
 
-                    state.status = { online: true, statusText: 'channel.status.connected' };
+                    if (state.status === startingStatus) {
+                        state.status = hostChannelStatus(true, 'channel.status.connected');
+                    }
                     this.notifyStateChange();
+                    if (!state.status.online) continue;
                     this.emitEvent('channel:connected', { channelId, accountId });
                     NotificationManager.getInstance().info(
                         t('plugin.system'),
@@ -654,13 +661,13 @@ export class ChannelMgrApplication extends BaseApplication {
                         )} ${t('channel.ready')}`
                     );
                 } catch (err: any) {
-                    state.status = { online: false, statusText: 'channel.status.error', error: err?.message };
+                    state.status = hostChannelStatus(false, 'channel.status.error', err?.message);
                     this.notifyStateChange();
                     this.emitEvent('channel:error', { channelId, accountId, error: err?.message });
                     logger.error(`消息插件 ${channelId}:${accountId} 启动失败: ${err?.message || err}`);
                 }
             } else {
-                state.status = { online: true, statusText: 'channel.status.ready' };
+                state.status = hostChannelStatus(true, 'channel.status.ready');
                 this.notifyStateChange();
             }
         }
@@ -714,7 +721,6 @@ export class ChannelMgrApplication extends BaseApplication {
                 if (state) {
                     state.status = {
                         ...state.status,
-                        ...(status.statusText === undefined ? {} : { statusParams: undefined }),
                         ...status,
                         online: status.online ?? state.status.online
                     };
@@ -1070,7 +1076,7 @@ export class ChannelMgrApplication extends BaseApplication {
         } catch (err: any) {
             logger.error('[loginChannel] 登录成功但重启渠道失败: ' + (err?.message || err));
         }
-        return { phase: 'success', message: resolveChannelDisplayName(channelId) + ' 登录成功' };
+        return { phase: 'success', message: this.getChannelDisplayName(channelId) + ' 登录成功' };
     }
 
     /**
@@ -1108,7 +1114,7 @@ export class ChannelMgrApplication extends BaseApplication {
                 timeoutMs: 480_000
             });
             if (waitResult?.connected) {
-                push({ phase: 'success', message: resolveChannelDisplayName(channelId) + ' 登录成功' });
+                push({ phase: 'success', message: this.getChannelDisplayName(channelId) + ' 登录成功' });
                 // 立即重启连接，使消息收发与状态无需手动刷新即生效
                 try {
                     await this.restartChannelPlugin(channelId);
@@ -1165,16 +1171,15 @@ export class ChannelMgrApplication extends BaseApplication {
     // ── 查询方法 ─────────────────────────────────────────────────────────────
 
     getChannelStates(): ChannelRuntimeState[] {
-        return Array.from(this.channelStates.values(), (state) => {
-            const { statusText, statusParams } = state.status;
-            const label = resolveChannelDisplayName(state.channelId, state.label);
-            if (!statusText?.startsWith('channel.status.')) return { ...state, label };
-            return {
-                ...state,
-                label,
-                status: { ...state.status, statusText: t(statusText, statusParams) }
-            };
-        });
+        return Array.from(this.channelStates.values(), (state) => ({
+            ...state,
+            label: this.getChannelDisplayName(state.channelId, state.label)
+        }));
+    }
+
+    getChannelDisplayName(channelId: string, fallbackLabel?: string): string {
+        const pluginLabel = this.findChannelPlugin(channelId)?.channelPlugin.meta.label;
+        return resolveChannelDisplayName(channelId, pluginLabel ?? fallbackLabel);
     }
 
     getChannelPlugins(): { id: string; label: string; description?: string }[] {
@@ -1565,7 +1570,7 @@ export class ChannelMgrApplication extends BaseApplication {
         });
 
         if (waitResult.connected) {
-            const dn = resolveChannelDisplayName(channelId);
+            const dn = this.getChannelDisplayName(channelId);
             updateState({
                 phase: 'success',
                 message: `${dn} 登录成功！`
@@ -1573,7 +1578,7 @@ export class ChannelMgrApplication extends BaseApplication {
             return { phase: 'success', message: `${dn} 登录成功` };
         }
 
-        return { phase: 'error', error: waitResult.message || `${resolveChannelDisplayName(channelId)} 登录失败` };
+        return { phase: 'error', error: waitResult.message || `${this.getChannelDisplayName(channelId)} 登录失败` };
     }
 
     /**

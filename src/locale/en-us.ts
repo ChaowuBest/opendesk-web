@@ -1235,14 +1235,7 @@ export const enUs: Record<string, string> = {
     // Channel Status
     'channel.status.connected': 'Connected',
     'channel.status.starting': 'Starting',
-    'channel.status.connecting': 'Connecting',
-    'channel.status.reconnecting': 'Reconnecting',
     'channel.status.disconnected': 'Disconnected',
-    'channel.status.authenticationFailed': 'Authentication failed',
-    'channel.status.connectionError': 'Connection error',
-    'channel.status.connectionFailed': 'Connection failed',
-    'channel.status.reconnectFailed': 'Reconnection failed',
-    'channel.status.retryIn': 'Disconnected. Reconnecting in ${seconds} s.',
     'channel.status.ready': 'Ready',
     'channel.status.error': 'Error',
 

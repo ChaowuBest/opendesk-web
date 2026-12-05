@@ -15,7 +15,6 @@ import { z } from 'zod';
 import fs from 'fs';
 import pathLib from 'path';
 import type { ChannelMgrApplication } from './app.js';
-import { resolveChannelDisplayName } from './app.js';
 import {
     installPlugin,
     uninstallPlugin,
@@ -326,7 +325,7 @@ export class LoginChannelTool extends BaseTool<typeof LoginChannelSchema> {
         if (!state) return undefined;
 
         if (state.phase === 'generating_qr' || state.phase === 'polling') {
-            const channelLabel = resolveChannelDisplayName(state.channelId || '');
+            const channelLabel = this.app.getChannelDisplayName(state.channelId || '');
             const escUrl = escapeHtml(state.verification_url || '');
             const qrImageUrl = state.verification_url
                 ? `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(state.verification_url)}`
@@ -358,7 +357,7 @@ export class LoginChannelTool extends BaseTool<typeof LoginChannelSchema> {
 
         if (state.phase === 'success') {
             const lines: string[] = [];
-            lines.push(t('card.channelSignedIn', { channel: resolveChannelDisplayName(state.channelId || '') }));
+            lines.push(t('card.channelSignedIn', { channel: this.app.getChannelDisplayName(state.channelId || '') }));
             if (state.message) lines.push(state.message);
             if (state.appId) lines.push(`App ID: ${state.appId}`);
             if (state.appSecret) lines.push(`App Secret: ${state.appSecret.slice(0, 6)}****`);
@@ -390,7 +389,7 @@ export class LoginChannelTool extends BaseTool<typeof LoginChannelSchema> {
         const state = toolcall.result_object as LoginChannelState | undefined;
         if (!state) return undefined;
 
-        const displayName = resolveChannelDisplayName(state.channelId || '');
+        const displayName = this.app.getChannelDisplayName(state.channelId || '');
 
         if (state.phase === 'init' || state.phase === 'generating_qr') {
             return [`  ⏳ 正在启动 ${displayName} 登录流程...`];
