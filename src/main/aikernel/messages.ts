@@ -16,6 +16,7 @@ import { BaseTool, BaseToolset } from './tool.js';
 import { escapeHtml } from '../../common/utils/escape.js';
 import { levenshteinDistance } from '../../utils/string.js';
 import markedKatex from 'marked-katex-extension';
+import { latexMath } from '../../common/markdown/latex-math.js';
 import path from 'path';
 
 import fs from 'fs';
@@ -145,7 +146,8 @@ marked.use(
         throwOnError: false,
         displayMode: true,
         nonStandard: true
-    })
+    }),
+    latexMath
 );
 
 // 围栏语言标识 -> header 显示名映射已抽至 src/common/markdown/code-block-render.ts，
@@ -213,7 +215,7 @@ marked.use(doubleTildeStrikethrough);
  * 内联正则回溯变成主进程的同步长阻塞；所有渲染"模型产生的文本"的
  * 调用点都应当走本入口，而不是直接调用 marked.parse。
  */
-export const parseMarkdownSafe = createSafeMarkdownParser((src) => marked.parse(src));
+export const parseMarkdownSafe = createSafeMarkdownParser((src, options) => marked.parse(src, options));
 
 /**
  * This is NOT an OpenAI message part, but a message part for our own message system.

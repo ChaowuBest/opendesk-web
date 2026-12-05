@@ -34,7 +34,7 @@ import { escapeHtml } from '../../common/utils/escape.js';
 import { getSafeWebUrl } from '../../common/web-link.js';
 import { normalizeDriveRootPath } from '../../common/utils/path.js';
 import { createRendererTranslator } from '../locale.ts';
-import { renderSafeMarkdown } from '../utils/markdown.ts';
+import { renderReasoningMarkdown, renderSafeMarkdown } from '../utils/markdown.ts';
 import { DeferredTaskUpdateQueue } from '../utils/deferred-task-updates.ts';
 import { shouldReleaseTaskView, TASK_VIEW_BACKGROUND_RELEASE_MS } from '../utils/task-view-release.ts';
 import { buildTaskExportHtml } from '../utils/task-export.ts';
@@ -1290,6 +1290,9 @@ class TaskView extends HTMLElement {
             }
             el._reasoningFullStale = false;
         }
+        const reasoningContent = el.querySelector('.reasoning-content, .reasoning-bubble-content');
+        const reasoningHtml = renderReasoningMarkdown(reasoningContent?.textContent || '');
+        if (reasoningHtml !== undefined) reasoningContent.innerHTML = reasoningHtml;
 
         // Clear the per-second time interval
         if (el._reasoningTimeInterval) {
@@ -1365,7 +1368,9 @@ class TaskView extends HTMLElement {
         expandedOverride,
         disclosureKey = ''
     ) {
-        const escaped = escapeHtml(rendered || '');
+        const text = rendered || '';
+        const escaped = escapeHtml(text);
+        const completedHtml = isStreaming ? escaped : (renderReasoningMarkdown(text) ?? escaped);
         const title = escapeHtml(taskViewT('reasoning.card.title'));
         const stateClass = isStreaming ? 'reasoning-active' : 'reasoning-completed';
         const iconBreathClass = isStreaming ? ' reasoning-icon-breathing' : '';
@@ -1393,7 +1398,7 @@ class TaskView extends HTMLElement {
                         <span class="reasoning-time text-xs text-slate-400 shrink-0">${timeText}</span>
                     </div>
                     <div class="reasoning-bubble compact-scroll${bubbleHiddenClass}">
-                        <div class="reasoning-bubble-content text-[11px] leading-relaxed whitespace-pre-wrap"${streamingAttribute}>${escapeHtml(isStreaming ? sliceReasoningPreviewTail(rendered) : rendered || '')}</div>
+                        <div class="reasoning-bubble-content text-[11px] leading-relaxed whitespace-pre-wrap"${streamingAttribute}>${isStreaming ? escapeHtml(sliceReasoningPreviewTail(text)) : completedHtml}</div>
                     </div>
                 </div>`;
         }
@@ -1406,7 +1411,7 @@ class TaskView extends HTMLElement {
         const wrapperExpandedClass = expanded ? ' reasoning-expanded reasoning-content-visible' : '';
         // 详细模式展开的全文区是用户唯一可见的思考窗口，流式时必须直接携带
         // 初始快照文本；折叠态仍保持空白，等 finalize 一次性回填（长历史性能优化）。
-        const fullText = isStreaming ? (expanded ? escaped : '') : escaped;
+        const fullText = isStreaming ? (expanded ? escaped : '') : completedHtml;
         return `
             <div class="reasoning-block-od od-inline-toolcall-container ${stateClass}${wrapperExpandedClass}"${timingAttribute}${disclosureAttribute}>
                 <div class="reasoning-header flex items-center gap-1.5 min-w-0 cursor-pointer select-none py-0.5">

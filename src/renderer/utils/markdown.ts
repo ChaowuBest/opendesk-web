@@ -15,6 +15,12 @@ import { renderCodeBlockHtml } from '../../common/markdown/code-block-render.js'
 import { escapeHtml } from '../../common/utils/escape.js';
 import { cjkAutolinkFix } from '../../common/markdown/cjk-autolink-fix.js';
 import { doubleTildeStrikethrough } from '../../common/markdown/double-tilde-strikethrough.js';
+import {
+    hasLatexMathDelimiters,
+    latexMath,
+    MAX_LATEX_EXPRESSION_LENGTH,
+    MAX_LATEX_EXPRESSIONS_PER_PARSE
+} from '../../common/markdown/latex-math.js';
 
 /** 前端预览和搜索共用的 DOM 标识，避免两处各写一份 class 名后发生偏差。 */
 export const MARKDOWN_DOM = {
@@ -98,8 +104,16 @@ safeMarked.use(
         throwOnError: false,
         displayMode: true,
         nonStandard: true
-    })
+    }),
+    latexMath
 );
+
+const reasoningRenderer = new Renderer();
+reasoningRenderer.html = renderer.html;
+reasoningRenderer.link = function ({ tokens }: Tokens.Link): string {
+    return this.parser.parseInline(tokens);
+};
+reasoningRenderer.image = ({ raw }: Tokens.Image) => escapeHtml(raw);
 
 function safeMarkdownUrl(value: string, image: boolean): string | null {
     const trimmed = value.trim();
@@ -117,4 +131,31 @@ function safeMarkdownUrl(value: string, image: boolean): string | null {
 
 export function renderSafeMarkdown(markdown: string): string {
     return safeMarked.parse(markdown, { async: false }) as string;
+}
+
+export function renderReasoningMarkdown(text: string): string | undefined {
+    // Reasoning can be long and is formatted synchronously by the task view.
+    if (text.length > 16_384 || !hasLatexMathDelimiters(text)) return;
+    // Bound the number of Markdown token candidates before entering marked's synchronous lexer.
+    if ((text.match(/[!*_[\]<>`~$\\]/g)?.length ?? 0) > 512) return;
+    try {
+        const tokens = safeMarked.lexer(text);
+        let latexCount = 0;
+        let dollarCount = 0;
+        let dollarLength = 0;
+        safeMarked.walkTokens(tokens, (token) => {
+            if (token.type === 'inlineLatexMath' || token.type === 'blockLatexMath') latexCount++;
+            if (token.type === 'inlineKatex' || token.type === 'blockKatex') {
+                dollarCount++;
+                dollarLength += token.raw.length;
+            }
+        });
+        return latexCount > 0 &&
+            latexCount + dollarCount <= MAX_LATEX_EXPRESSIONS_PER_PARSE &&
+            dollarLength <= MAX_LATEX_EXPRESSION_LENGTH
+            ? safeMarked.parser(tokens, { ...safeMarked.defaults, renderer: reasoningRenderer })
+            : undefined;
+    } catch {
+        return;
+    }
 }
