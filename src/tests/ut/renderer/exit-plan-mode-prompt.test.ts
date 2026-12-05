@@ -1,5 +1,7 @@
 import { describe, expect, jest, test, beforeAll, beforeEach, afterEach } from '@jest/globals';
 import { parseHTML } from 'linkedom';
+import { readFileSync, readdirSync } from 'node:fs';
+import type { RendererLocalePackSnapshot } from '../../../renderer/locale.js';
 
 type ExitPlanModeRequestData = {
     planContent: string;
@@ -102,6 +104,60 @@ describe('exit-plan-mode-prompt component', () => {
             window.settingAPI = previous;
         }
     });
+
+    const packDirectory = new URL('../../../../resources/plugins/language-packs/locales/', import.meta.url);
+    test.each(readdirSync(packDirectory).filter((file) => file.endsWith('.json')))(
+        'applies %s when the language pack arrives while a plan is awaiting approval',
+        (file) => {
+            const locale = file.slice(0, -5);
+            const entries = JSON.parse(readFileSync(new URL(file, packDirectory), 'utf8'));
+            let snapshot: RendererLocalePackSnapshot = { availableLocales: [], incrementsByTag: {}, fallbackByTag: {} };
+            let packChanged: (() => void) | undefined;
+            let changeSetting: ((setting: { locale: string }) => void) | undefined;
+            const previousSettings = window.settingAPI;
+            const previousLocale = window.localeAPI;
+            Object.assign(window, {
+                settingAPI: {
+                    onSettingChanged(callback: typeof changeSetting) {
+                        changeSetting = callback;
+                        return () => {
+                            changeSetting = undefined;
+                        };
+                    }
+                },
+                localeAPI: {
+                    getLocalePacks: () => snapshot,
+                    onLocalePacksChanged(callback: () => void) {
+                        packChanged = callback;
+                        return () => {
+                            packChanged = undefined;
+                        };
+                    }
+                }
+            });
+            try {
+                const prompt: HTMLElement = mount('task-parent-exit-plan');
+                dispatch('review', { planContent: '# Review', planFilePath: '/tmp/plan.md' });
+                const approve = prompt.querySelector<HTMLButtonElement>('#exit-plan-btn-standard')!;
+                changeSetting!({ locale });
+                snapshot = { availableLocales: [locale], incrementsByTag: { [locale]: entries }, fallbackByTag: {} };
+                packChanged?.();
+                const labels = prompt.querySelectorAll<HTMLElement>('[data-prompt-label]');
+                expect(labels.length).toBe(6);
+                for (const label of labels) {
+                    const expected = entries[label.dataset.promptLabel!];
+                    expect(expected).toBeTruthy();
+                    expect(label.textContent).toBe(expected);
+                }
+                expect(prompt.querySelector('#exit-plan-btn-standard')).toBe(approve);
+                approve.click();
+                expect(respondExitPlanMode).toHaveBeenCalledWith('review', { action: 'execute-standard' });
+            } finally {
+                window.settingAPI = previousSettings;
+                window.localeAPI = previousLocale;
+            }
+        }
+    );
 
     test('standard mode button responds with execute-standard action', () => {
         const prompt = mount('task-parent-exit-plan');

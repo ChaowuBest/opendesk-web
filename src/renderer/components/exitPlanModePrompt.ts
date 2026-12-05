@@ -41,12 +41,12 @@ declare global {
 }
 
 import { escapeHtml } from '../../common/utils/escape.js';
-import { createRendererTranslator, resolveRendererLocale } from '../locale.js';
+import { createRendererTranslator, onLocalePacksChanged } from '../locale.js';
 
 class ExitPlanModePrompt extends HTMLElement {
     private _visible = false;
     private t = createRendererTranslator();
-    private locale = resolveRendererLocale();
+    private unsubscribePacks?: () => void;
     private unsubscribeLocale: (() => void) | null = null;
     private _requestId: string | null = null;
     private _data: ExitPlanModeRequestData | null = null;
@@ -66,12 +66,10 @@ class ExitPlanModePrompt extends HTMLElement {
         this.renderContent();
         const applyLocale = (setting: Parameters<typeof createRendererTranslator>[0]) => {
             if (!this.isConnected) return;
-            const locale = resolveRendererLocale(setting);
-            if (locale === this.locale) return;
-            this.locale = locale;
             this.t = createRendererTranslator(setting);
             if (this._visible) this.refreshLabels();
         };
+        this.unsubscribePacks = onLocalePacksChanged(() => this.refreshLabels());
         this.unsubscribeLocale = window.settingAPI?.onSettingChanged?.(applyLocale) ?? null;
         void window.settingAPI
             ?.loadSettingObject?.()
@@ -85,6 +83,7 @@ class ExitPlanModePrompt extends HTMLElement {
     }
 
     disconnectedCallback(): void {
+        this.unsubscribePacks?.();
         this.unsubscribeLocale?.();
         this.unsubscribeLocale = null;
         // 组件被销毁（任务视图切换/重建）时兜底清除「等待用户输入」标记，
