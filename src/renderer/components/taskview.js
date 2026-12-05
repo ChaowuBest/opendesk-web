@@ -36,6 +36,7 @@ import { normalizeDriveRootPath } from '../../common/utils/path.js';
 import { createRendererTranslator } from '../locale.ts';
 import { renderReasoningMarkdown, renderSafeMarkdown } from '../utils/markdown.ts';
 import { DeferredTaskUpdateQueue } from '../utils/deferred-task-updates.ts';
+import { taskInitialSubmissions } from '../utils/task-initial-submissions.js';
 import { shouldReleaseTaskView, TASK_VIEW_BACKGROUND_RELEASE_MS } from '../utils/task-view-release.ts';
 import { buildTaskExportHtml } from '../utils/task-export.ts';
 import { createWebLinkContextMenuItems } from '../utils/web-link-context-menu.ts';
@@ -530,6 +531,7 @@ class TaskView extends HTMLElement {
         this._reloadVersion = 0;
         /** reload 重建 DOM 期间到达、待重放的任务更新（流式快照按 key 去重，防积压）。 */
         this._deferredTaskUpdates = new DeferredTaskUpdateQueue();
+        this._replayingTaskUpdates = false;
         /** @type {((progress: object) => void) | null} 当前订阅的统一更新处理器。 */
         this._taskUpdateHandler = null;
         /** @type {Array<object>} 当前任务的完整持久化消息列表，DOM 只渲染其中的尾部窗口。 */
@@ -4403,6 +4405,11 @@ class TaskView extends HTMLElement {
         this._goalController.handleMessageAnchor(event);
     };
 
+    _syncInputLoading() {
+        const loading = this._reloading || taskInitialSubmissions.has(this.task_id);
+        this.querySelector(`#task-${this.task_id}-input`)?.setTaskLoading?.(loading);
+    }
+
     async reload() {
         const inputQueueRevision = this._inputQueueRevision;
         const compactRevision = this._compactProgressRevision || 0;
@@ -4418,13 +4425,12 @@ class TaskView extends HTMLElement {
         // 加载期间锁定输入框（与 finally 中的解锁成对）：
         // 1) 确保 taskId 赋值（草稿恢复）必然发生在用户输入之前，消除恢复竞态；
         // 2) 加载中的 task_status 等状态尚未就绪，此时也不应允许编辑/发送。
-        this.querySelector(`#task-${this.task_id}-input`)?.setTaskLoading?.(true);
-        let shouldAutoSendQueuedMessage = false;
+        this._syncInputLoading();
+        let loadedSnapshot = false;
         try {
             const task_state = await window.taskManagerAPI.getFullTask(this.task_id);
             // 如果在 await 期间有更新的 reload() 被触发，丢弃本次操作
             if (version !== this._reloadVersion) return;
-
             if (inputQueueRevision === this._inputQueueRevision) this._applyInputQueueState(task_state);
             const previousStatus = this.task_status;
             this.task_status = task_state.task_status || 'waiting';
@@ -4557,9 +4563,8 @@ class TaskView extends HTMLElement {
                 sidebar.refreshChanges();
             }
 
-            if (this.task_status !== 'running' && this.messageQueue.length > 0 && !this._immediateQueueSending) {
-                shouldAutoSendQueuedMessage = true;
-            }
+            this._snapshotTaskUpdateSequence = task_state.task_update_sequence;
+            loadedSnapshot = true;
         } catch (error) {
             if (error.code === 'TASK_CORRUPTED') {
                 await showConfirmModal({
@@ -4582,9 +4587,9 @@ class TaskView extends HTMLElement {
             // 只有最新的 reload 才能重置标志，避免过期 reload 提前解除守卫
             if (version === this._reloadVersion) {
                 this._reloading = false;
-                this.querySelector(`#task-${this.task_id}-input`)?.setTaskLoading?.(false);
-                this._flushDeferredTaskUpdates();
-                if (shouldAutoSendQueuedMessage) {
+                this._syncInputLoading();
+                const replayedUpdates = this._flushDeferredTaskUpdates();
+                if ((loadedSnapshot || replayedUpdates) && this.task_status !== 'running' && this.messageQueue.length) {
                     this._autoSendQueueMessages();
                 }
             }
@@ -5397,6 +5402,7 @@ class TaskView extends HTMLElement {
      */
     _autoSendQueueMessages() {
         if (this.messageQueue.length === 0 || this._queueAutoSendPaused || this._manualStopPending) return;
+        if (this._replayingTaskUpdates || taskInitialSubmissions.has(this.task_id)) return;
         if (this.messageQueue[0].returnedInputId) return;
         if (this.task_status === 'running') return;
         // "立即发送"流程进行中（stopTask → submitMessage），跳过
@@ -5508,16 +5514,21 @@ class TaskView extends HTMLElement {
     _flushDeferredTaskUpdates() {
         if (
             this._reloading ||
-            this.style.display === 'none' ||
-            this.hasAttribute('data-background') ||
             typeof this._taskUpdateHandler !== 'function' ||
             this._deferredTaskUpdates.length === 0
         ) {
-            return;
+            return false;
         }
 
         const updates = this._deferredTaskUpdates.drain();
-        updates.forEach((progress) => this._taskUpdateHandler(progress));
+        // 期间的 stopped 更新可能紧跟着另一个回合的 running 更新。
+        this._replayingTaskUpdates = true;
+        try {
+            updates.forEach((progress) => this._taskUpdateHandler(progress));
+        } finally {
+            this._replayingTaskUpdates = false;
+        }
+        return true;
     }
 
     _applyInputQueueState(state) {
@@ -8036,25 +8047,43 @@ class TaskView extends HTMLElement {
         window.addEventListener('openDesk:visibilityChanged', this._windowVisibilityHandler);
         document.addEventListener('visibilitychange', this._windowVisibilityHandler);
 
-        void this.reload()
+        this._reloading = true;
+        this._syncInputLoading();
+        const initialSubmission = taskInitialSubmissions.get(task_id);
+        if (initialSubmission) {
+            const onSettled = () => {
+                if (!this.isConnected || connectionEpoch !== this._connectionEpoch) return;
+                this._syncInputLoading();
+                if (!this._reloading) this._autoSendQueueMessages();
+            };
+            void initialSubmission.then(onSettled, onSettled);
+        }
+        void Promise.resolve()
             .then(async () => {
                 if (!this.isConnected || connectionEpoch !== this._connectionEpoch) {
                     return;
                 }
-                // 首页"创建目标"按钮引导创建的任务：自动展开右侧栏目标编辑框
-                const pendingGoalTaskId = sessionStorage.getItem('opendesk:pendingGoalCreation');
-                if (pendingGoalTaskId && pendingGoalTaskId === this.task_id) {
-                    sessionStorage.removeItem('opendesk:pendingGoalCreation');
-                    const artifacts = this.querySelector(`#task-${this.task_id}-artifacts`);
-                    const resizer = this.querySelector(`#task-${this.task_id}-resizer`);
-                    if (artifacts && typeof artifacts.showGoalCreationForm === 'function') {
-                        artifacts.showGoalCreationForm();
-                        this._expandRightSidebar(artifacts, resizer);
-                    }
-                }
                 const handleTaskUpdate = (progress) => {
                     if (!this.isConnected || connectionEpoch !== this._connectionEpoch) {
                         return;
+                    }
+                    if (Number.isSafeInteger(progress.task_update_sequence)) {
+                        if (this._reloading) {
+                            this._deferTaskUpdateDuringReload(progress);
+                            return;
+                        }
+                        if (progress.task_update_sequence <= this._snapshotTaskUpdateSequence) {
+                            // 快照未包含正在进行的重试和评估事件。这两类事件仍可更新各自的 UI，
+                            // 但它们携带的旧任务状态不能覆盖快照。
+                            if (
+                                progress.type === 'goal_eval' ||
+                                (progress.type === 'retry' && this.task_status === 'running')
+                            ) {
+                                progress = { ...progress, task_status: this.task_status };
+                            } else {
+                                return;
+                            }
+                        }
                     }
                     if (progress.type === 'input_queue') {
                         this._inputQueueRevision++;
@@ -8192,12 +8221,38 @@ class TaskView extends HTMLElement {
                     this.tryScrollToEnd();
                 };
                 this._taskUpdateHandler = handleTaskUpdate;
-                const subscriptionId = await window.taskManagerAPI.subscribeTaskUpdate(this.task_id, handleTaskUpdate);
+                // 先建立实时订阅，首屏快照请求期间的更新由 reload() 收尾时重放。
+                // 订阅失败时仍尝试展示历史，例如 getFullTask 会处理损坏任务的提示。
+                try {
+                    const subscriptionId = await window.taskManagerAPI.subscribeTaskUpdate(task_id, handleTaskUpdate);
+                    if (!this.isConnected || connectionEpoch !== this._connectionEpoch) {
+                        await window.taskManagerAPI.unsubscribeTaskUpdate(task_id, subscriptionId);
+                        return;
+                    }
+                    this.subscription_id = subscriptionId;
+                } catch (error) {
+                    if (this.isConnected && connectionEpoch === this._connectionEpoch) {
+                        console.error('Failed to subscribe to task updates:', error);
+                    }
+                }
                 if (!this.isConnected || connectionEpoch !== this._connectionEpoch) {
-                    await window.taskManagerAPI.unsubscribeTaskUpdate(this.task_id, subscriptionId);
                     return;
                 }
-                this.subscription_id = subscriptionId;
+                await this.reload();
+                if (!this.isConnected || connectionEpoch !== this._connectionEpoch) {
+                    return;
+                }
+                // 首页"创建目标"按钮引导创建的任务：自动展开右侧栏目标编辑框
+                const pendingGoalTaskId = sessionStorage.getItem('opendesk:pendingGoalCreation');
+                if (pendingGoalTaskId && pendingGoalTaskId === this.task_id) {
+                    sessionStorage.removeItem('opendesk:pendingGoalCreation');
+                    const artifacts = this.querySelector(`#task-${this.task_id}-artifacts`);
+                    const resizer = this.querySelector(`#task-${this.task_id}-resizer`);
+                    if (artifacts && typeof artifacts.showGoalCreationForm === 'function') {
+                        artifacts.showGoalCreationForm();
+                        this._expandRightSidebar(artifacts, resizer);
+                    }
+                }
             })
             .catch((error) => {
                 if (this.isConnected && connectionEpoch === this._connectionEpoch) {
@@ -8218,6 +8273,7 @@ class TaskView extends HTMLElement {
         this._connectionEpoch += 1;
         this._reloadVersion += 1;
         this._reloading = false;
+        this._snapshotTaskUpdateSequence = undefined;
         this._deferredTaskUpdates.clear();
         this._taskUpdateHandler = null;
         clearTimeout(this._msgMenuSuppressTimer);
@@ -8567,6 +8623,7 @@ class TaskView extends HTMLElement {
             }
         });
         input_widget.addEventListener('submit', async (event) => {
+            if (taskInitialSubmissions.has(this.task_id)) return;
             const message = event.detail.message;
 
             if (window.quickpassAPI && message.trim().startsWith('[[Opendesk')) {

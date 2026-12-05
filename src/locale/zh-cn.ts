@@ -2196,6 +2196,8 @@ export const zhCn: Record<string, string> = {
     'renderer.filemgr.source.ring.vector': '向量索引 ${done}/${total}',
     'filemgr.status.fullText.summary': '全文索引: 已完成 ${done} / ${total} · 待建 ${pending} · 失败 ${failed}',
     'filemgr.status.fullText.resetting': '全文索引: 重建中 · 已完成 ${done} / ${total}',
+    'renderer.homepage.sendFailed.title': '发送失败',
+    'renderer.homepage.sendFailed.message': '消息未能提交到任务',
     'renderer.homepage.search.embedUnavailable': '智能内容搜索未开启，当前只搜索文件名',
     'renderer.homepage.search.embedUnavailableFullText': '智能内容搜索未开启，当前按文件名和文件内容关键词搜索',
     'renderer.filemgr.source.scan.withCounts': '扫描中 · ${embedded} / ${total} 文件',

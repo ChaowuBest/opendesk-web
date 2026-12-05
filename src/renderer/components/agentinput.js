@@ -2786,7 +2786,7 @@ class AgentInput extends HTMLElement {
 
         // 提交消息的函数
         const handleSubmit = async (opposite = false) => {
-            if (this.speechRecording) {
+            if (this.speechRecording || this._taskLoadingLocked) {
                 return;
             }
 
@@ -2802,6 +2802,7 @@ class AgentInput extends HTMLElement {
             }
 
             const unsupported = await this.getUnsupportedFilePaths(this.attachedFilePaths);
+            if (this._taskLoadingLocked) return;
             if (unsupported.length > 0) {
                 const cursorPos = textarea.selectionStart;
                 this.attachedFilePaths = this.attachedFilePaths.filter((p) => !unsupported.includes(p));

@@ -2282,6 +2282,8 @@ export const enUs: Record<string, string> = {
     'filemgr.status.fullText.summary':
         'Full-text index: ${done} / ${total} done · ${pending} pending · ${failed} failed',
     'filemgr.status.fullText.resetting': 'Full-text index: rebuilding · ${done} / ${total} done',
+    'renderer.homepage.sendFailed.title': 'Send failed',
+    'renderer.homepage.sendFailed.message': 'Could not send the message to the task',
     'renderer.homepage.search.embedUnavailable': 'Smart content search is off. Only file names are searched.',
     'renderer.homepage.search.embedUnavailableFullText':
         'Smart content search is off. Searching file names and content keywords.',

@@ -12,6 +12,7 @@
 import { showWorkspacePicker } from './workspacePicker.ts';
 import { createRendererTranslator } from '../locale.ts';
 import { initFeatureState, isApplicationDisabledByFeature, isFeatureDisabled } from '../features.js';
+import { taskInitialSubmissions } from '../utils/task-initial-submissions.js';
 
 const HOME_SEARCH_DEBOUNCE_MS = 800;
 const HOME_SEARCH_TOP_K = 50;
@@ -273,8 +274,24 @@ class HomePage extends HTMLElement {
             const task = await window.taskManagerAPI.createTask({
                 selectedExecutionNodeId: event.detail.selectedExecutionNodeId ?? null
             });
-            await window.taskManagerAPI.submitMessage(task, event.detail);
-            window.globalControlAPI.openTask(task);
+            const submission = Promise.resolve()
+                .then(() => window.taskManagerAPI.submitMessage(task, event.detail))
+                .finally(() => taskInitialSubmissions.delete(task));
+            taskInitialSubmissions.set(task, submission);
+            // 先显示任务页的加载反馈，提交消息与任务页初始化并行。
+            void window.globalControlAPI.openTask(task);
+            try {
+                await submission;
+            } catch (err) {
+                // 任务已创建并打开，但首条消息没能提交：必须让用户看到失败，
+                // 否则界面会停在一个永远不会有回复的空对话上。
+                await window.notificationAPI?.sendNotification?.(
+                    'error',
+                    this.t('renderer.homepage.sendFailed.title'),
+                    this.t('renderer.homepage.sendFailed.message'),
+                    err?.message || String(err)
+                );
+            }
         });
         agentInput.addEventListener('contentChanged', (event) => {
             if (!this.__searchMode) return;

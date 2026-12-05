@@ -204,6 +204,7 @@ export function serializeTaskForIndex(task: TaskState): SimplifiedTaskSnapshot {
  */
 export function serializeTaskForRender(task: TaskState): object {
     return {
+        task_update_sequence: task.taskUpdateSequence,
         compact_progress: task.compactProgress,
         task_id: task.task_id,
         steering_turn_id: task.getSteeringTurnId(),

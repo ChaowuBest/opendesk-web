@@ -218,7 +218,7 @@ export class BaseTaskUpdateSubscriber {
         return true;
     }
 
-    send(_chunkUpdate: TaskUpdateChunk) {
+    send(_chunkUpdate: TaskUpdateChunk, _sequence?: number) {
         throw new Error('send not implemented');
     }
 }
@@ -923,10 +923,17 @@ export class TaskState {
         return this.subscribers.some((subscriber) => subscriber.wantsHtmlRender);
     }
 
+    private _taskUpdateSequence = 0;
+
+    get taskUpdateSequence(): number {
+        return this._taskUpdateSequence;
+    }
+
     private publishChunkUpdate(chunkUpdate: TaskUpdateChunk, context: string): void {
+        const sequence = ++this._taskUpdateSequence;
         for (const subscriber of this.subscribers) {
             try {
-                subscriber.send(chunkUpdate);
+                subscriber.send(chunkUpdate, sequence);
             } catch (err) {
                 logger.error(
                     `failed to publish ${context} to subscriber ${subscriber.subscription_id}: ${errorToMessage(err)}`
@@ -3560,6 +3567,7 @@ export class TaskState {
             // 非增长替换意味着 parts 内容可能已变化（tool result、error 追加、回滚），
             // 用长度无法证明前缀未变，必须全量。
             const REPLACE_DELTA_MIN_TAIL = 8;
+            const sequence = ++this._taskUpdateSequence;
             for (const subscriber of this.subscribers) {
                 if (!subscriber.isAvailable()) continue;
                 const perSubscriber: TaskUpdateAssistantReplaceChunk = { ...chunkUpdate };
@@ -3581,7 +3589,7 @@ export class TaskState {
                     });
                 }
                 try {
-                    subscriber.send(perSubscriber);
+                    subscriber.send(perSubscriber, sequence);
                 } catch (err) {
                     logger.error(
                         `failed to publish assistant message replace to subscriber ${subscriber.subscription_id}: ${errorToMessage(err)}`
