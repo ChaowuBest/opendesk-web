@@ -69,6 +69,13 @@ describe('tool display names', () => {
         expect(tool.getResolvedDisplayName('en-US')).toBe('Glob');
     });
 
+    test('a keyed tool exposes its bilingual name before registration and after serialization', () => {
+        const tool = new BaseTool('updateUserPortrait', 'desc', z.object({}), 'tools.memory.updateUserPortrait.name');
+        const names = { 'zh-CN': '更新用户画像', 'en-US': 'Update User Profile' };
+        expect(tool.getDisplayName()).toEqual(names);
+        expect(BaseTool.fromJSON(tool.toJSON()).getDisplayName()).toEqual(names);
+    });
+
     test('registration builds a bilingual display name from an explicit locale key', () => {
         const tool = new BaseTool('globFiles', 'desc', z.object({}), 'filemgr.glob.name');
         new BaseToolset('filemgr').addTool(tool);

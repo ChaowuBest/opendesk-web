@@ -303,7 +303,7 @@ export class BaseTool<T extends z.ZodType> {
     constructor(name: string, description: string, params: T, displayNameKey?: string, displayName?: ToolDisplayName) {
         this.name = name;
         this.displayNameKey = displayNameKey;
-        this.displayName = displayName;
+        this.displayName = displayName ?? buildDisplayNameFromKey(displayNameKey);
         this.description = description;
         this.params = params;
         this.executor = undefined;

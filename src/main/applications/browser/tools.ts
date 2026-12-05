@@ -191,8 +191,7 @@ export class BrowserNavigateTool extends BaseTool<typeof BrowserNavigateArgsSche
             'navigate',
             '在当前任务的嵌入式浏览器中打开指定的网页。支持在当前标签页或新标签页中打开。当前可见任务首次使用时可自动展示；后续及后台任务保持静默，不改变用户当前布局或标签。',
             BrowserNavigateArgsSchema,
-            'tools.navigate.name',
-            { 'zh-CN': '打开网页', 'en-US': 'Open Page' }
+            'tools.navigate.name'
         );
         this.browserApp = browserApp;
         this.setExecutor(this.handleExecute.bind(this));
@@ -269,8 +268,7 @@ export class BrowserSnapshotTool extends BaseTool<typeof BrowserSnapshotArgsSche
             'snapshot',
             '获取当前页面的无障碍（Accessibility）快照，以 YAML 格式返回完整的 ARIA 树结构。每个可交互元素标注 ref（如 e0、e3），用于后续 click / type 等操作的 target 定位。这是与页面交互前的必要步骤。噪声区域（iframe、页脚、深层装饰）默认折叠为一行摘要，可用 explore(ref) 展开。',
             BrowserSnapshotArgsSchema,
-            'tools.snapshot.name',
-            { 'zh-CN': '页面快照', 'en-US': 'Page Snapshot' }
+            'tools.snapshot.name'
         );
         this.browserApp = browserApp;
         this.setExecutor(this.handleExecute.bind(this));
@@ -342,8 +340,7 @@ export class BrowserExploreTool extends BaseTool<typeof BrowserExploreArgsSchema
             'explore',
             '展开快照中某个 ref 折叠的子树，返回其完整 ARIA 内容。默认快照会把 iframe、页脚、深层装饰等噪声区域折叠为一行摘要；当你需要查看其中具体内容（如页脚链接、某个 iframe 的内部结构）时，用 explore(ref) 按需展开，避免每次快照都把整页内容塞进上下文。',
             BrowserExploreArgsSchema,
-            'tools.explore.name',
-            { 'zh-CN': '探索页面', 'en-US': 'Explore Page' }
+            'tools.explore.name'
         );
         this.browserApp = browserApp;
         this.setExecutor(this.handleExecute.bind(this));
@@ -405,8 +402,7 @@ export class BrowserClickTool extends BaseTool<typeof BrowserClickArgsSchema> {
             'click',
             '点击页面元素。使用 ref（从 snapshot 获取，如 e3）或 CSS 选择器定位。通过 CDP 发送真实鼠标事件，兼容 React/Vue 等所有前端框架。',
             BrowserClickArgsSchema,
-            'tools.click.name',
-            { 'zh-CN': '点击元素', 'en-US': 'Click Element' }
+            'tools.click.name'
         );
         this.browserApp = browserApp;
         this.setExecutor(this.handleExecute.bind(this));
@@ -469,8 +465,7 @@ export class BrowserTypeTool extends BaseTool<typeof BrowserTypeArgsSchema> {
             'type',
             '在页面输入框中输入文本。使用 ref 或 CSS 选择器定位元素，通过 CDP 发送真实键盘事件。支持清空已有内容和输入后按 Enter 提交。',
             BrowserTypeArgsSchema,
-            'tools.type.name',
-            { 'zh-CN': '输入文本', 'en-US': 'Type Text' }
+            'tools.type.name'
         );
         this.browserApp = browserApp;
         this.setExecutor(this.handleExecute.bind(this));
@@ -538,8 +533,7 @@ export class BrowserUploadFileTool extends BaseTool<typeof BrowserUploadFileArgs
             'uploadFile',
             '向网页上传本地文件。使用 snapshot 得到上传控件 ref 后调用本工具，直接设置关联的 input[type=file]，不会弹出系统文件选择窗口。适用于图片上传、附件上传等控件。',
             BrowserUploadFileArgsSchema,
-            'tools.uploadFile.name',
-            { 'zh-CN': '上传文件', 'en-US': 'Upload File' }
+            'tools.uploadFile.name'
         );
         this.browserApp = browserApp;
         this.setExecutor(this.handleExecute.bind(this));
@@ -627,8 +621,7 @@ export class BrowserHoverTool extends BaseTool<typeof BrowserHoverArgsSchema> {
             'hover',
             '将鼠标悬停在指定元素上。用于触发 hover 效果、显示 tooltip、展开下拉菜单等。',
             BrowserHoverArgsSchema,
-            'tools.hover.name',
-            { 'zh-CN': '悬停', 'en-US': 'Hover' }
+            'tools.hover.name'
         );
         this.browserApp = browserApp;
         this.setExecutor(this.handleExecute.bind(this));
@@ -687,8 +680,7 @@ export class BrowserPressKeyTool extends BaseTool<typeof BrowserPressKeyArgsSche
             'pressKey',
             '在当前焦点元素上按下指定按键。支持功能键（Enter、Tab、Escape、方向键等）和修饰键组合。',
             BrowserPressKeyArgsSchema,
-            'tools.pressKey.name',
-            { 'zh-CN': '按键', 'en-US': 'Press Key' }
+            'tools.pressKey.name'
         );
         this.browserApp = browserApp;
         this.setExecutor(this.handleExecute.bind(this));
@@ -742,8 +734,7 @@ export class BrowserSelectOptionTool extends BaseTool<typeof BrowserSelectOption
             'selectOption',
             '在下拉选择框（<select>）中选择指定选项。通过 value 值匹配要选中的选项。',
             BrowserSelectOptionArgsSchema,
-            'tools.selectOption.name',
-            { 'zh-CN': '选择选项', 'en-US': 'Select Option' }
+            'tools.selectOption.name'
         );
         this.browserApp = browserApp;
         this.setExecutor(this.handleExecute.bind(this));
@@ -804,8 +795,7 @@ export class BrowserScrollToTool extends BaseTool<typeof BrowserScrollToArgsSche
             'scrollTo',
             '滚动到指定元素。自动处理页面内和 iframe 内的可滚动容器。',
             BrowserScrollToArgsSchema,
-            'tools.scrollTo.name',
-            { 'zh-CN': '滚动', 'en-US': 'Scroll' }
+            'tools.scrollTo.name'
         );
         this.browserApp = browserApp;
         this.setExecutor(this.handleExecute.bind(this));
@@ -857,10 +847,7 @@ export class BrowserGoBackTool extends BaseTool<typeof BrowserGoBackArgsSchema> 
     private browserApp: BrowserApplication;
 
     constructor(browserApp: BrowserApplication) {
-        super('goBack', '在浏览器中后退到上一个页面', BrowserGoBackArgsSchema, 'tools.goBack.name', {
-            'zh-CN': '后退',
-            'en-US': 'Go Back'
-        });
+        super('goBack', '在浏览器中后退到上一个页面', BrowserGoBackArgsSchema, 'tools.goBack.name');
         this.browserApp = browserApp;
         this.setExecutor(this.handleExecute.bind(this));
     }
@@ -906,10 +893,7 @@ export class BrowserGoForwardTool extends BaseTool<typeof BrowserGoForwardArgsSc
     private browserApp: BrowserApplication;
 
     constructor(browserApp: BrowserApplication) {
-        super('goForward', '在浏览器中前进到下一个页面', BrowserGoForwardArgsSchema, 'tools.goForward.name', {
-            'zh-CN': '前进',
-            'en-US': 'Go Forward'
-        });
+        super('goForward', '在浏览器中前进到下一个页面', BrowserGoForwardArgsSchema, 'tools.goForward.name');
         this.browserApp = browserApp;
         this.setExecutor(this.handleExecute.bind(this));
     }
@@ -956,10 +940,7 @@ export class BrowserReloadTool extends BaseTool<typeof BrowserReloadArgsSchema> 
     private browserApp: BrowserApplication;
 
     constructor(browserApp: BrowserApplication) {
-        super('reload', '刷新当前浏览器页面', BrowserReloadArgsSchema, 'tools.reload.name', {
-            'zh-CN': '刷新页面',
-            'en-US': 'Reload Page'
-        });
+        super('reload', '刷新当前浏览器页面', BrowserReloadArgsSchema, 'tools.reload.name');
         this.browserApp = browserApp;
         this.setExecutor(this.handleExecute.bind(this));
     }
@@ -1015,8 +996,7 @@ export class BrowserEvaluateTool extends BaseTool<typeof BrowserEvaluateArgsSche
             'evaluate',
             '在当前页面执行任意 JavaScript 并返回结果。适用于其他工具无法满足需求时的高级操作或数据提取。',
             BrowserEvaluateArgsSchema,
-            'tools.evaluate.name',
-            { 'zh-CN': '执行脚本', 'en-US': 'Execute Script' }
+            'tools.evaluate.name'
         );
         this.browserApp = browserApp;
         this.setExecutor(this.handleExecute.bind(this));
@@ -1079,8 +1059,7 @@ export class BrowserTriggerTool extends BaseTool<typeof BrowserTriggerArgsSchema
             'trigger',
             '触发当前页面的 Action Hint（由插件为该站点注册的快捷动作）。动作列表见 snapshot 返回的 Browser Hints / Action Hints 小节，动作只在匹配的页面上可用。',
             BrowserTriggerArgsSchema,
-            'tools.trigger.name',
-            { 'zh-CN': '触发事件', 'en-US': 'Trigger Action' }
+            'tools.trigger.name'
         );
         this.browserApp = browserApp;
         this.setExecutor(this.handleExecute.bind(this));
@@ -1154,8 +1133,7 @@ export class BrowserTabsTool extends BaseTool<typeof BrowserTabsArgsSchema> {
             'tabs',
             '管理浏览器标签页：列出 (list)、新建 (new)、关闭 (close)、切换 (switch)。',
             BrowserTabsArgsSchema,
-            'tools.tabs.name',
-            { 'zh-CN': '标签页管理', 'en-US': 'Manage Tabs' }
+            'tools.tabs.name'
         );
         this.browserApp = browserApp;
         this.setExecutor(this.handleExecute.bind(this));
@@ -1222,8 +1200,7 @@ export class BrowserScreenshotTool extends BaseTool<typeof BrowserScreenshotArgs
             'screenshot',
             '将浏览器标签页当前视口的内容截图为 PNG，保存到当前任务的 artifacts 目录并返回文件路径。可通过 tabId 指定标签页（会先切换到该标签页），默认截取当前活动标签页。',
             BrowserScreenshotArgsSchema,
-            'tools.screenshot.name',
-            { 'zh-CN': '页面截图', 'en-US': 'Page Screenshot' }
+            'tools.screenshot.name'
         );
         this.browserApp = browserApp;
         this.setExecutor(this.handleExecute.bind(this));
@@ -1318,8 +1295,7 @@ export class BrowserDownloadTool extends BaseTool<typeof BrowserDownloadArgsSche
             'download',
             '将远端 URL 的文件下载并保存到本地指定路径。经由浏览器共享会话发起请求，自动携带登录 Cookie（包括 HttpOnly），可用于下载需要登录态的站点附件。path 必须是包含文件名的完整路径。',
             BrowserDownloadArgsSchema,
-            'tools.download.name',
-            { 'zh-CN': '下载文件', 'en-US': 'Download File' }
+            'tools.download.name'
         );
         this.browserApp = browserApp;
         this.setExecutor(this.handleExecute.bind(this));
@@ -1421,8 +1397,7 @@ export class BrowserWaitForTool extends BaseTool<typeof BrowserWaitForArgsSchema
             'waitFor',
             '等待页面满足指定条件：出现指定文本 (text) 或文本消失 (textGone)。用于等待页面加载、动态内容渲染等。',
             BrowserWaitForArgsSchema,
-            'tools.waitFor.name',
-            { 'zh-CN': '等待', 'en-US': 'Wait' }
+            'tools.waitFor.name'
         );
         this.browserApp = browserApp;
         this.setExecutor(this.handleExecute.bind(this));
@@ -1486,8 +1461,7 @@ export class BrowserDropHistoryTool extends BaseTool<typeof BrowserDropHistoryAr
             'dropHistory',
             '按条件批量删除浏览器历史记录。支持按时间范围和/或域名筛选，可同时指定多个条件（AND 逻辑）。至少需要指定一个筛选条件。',
             BrowserDropHistoryArgsSchema,
-            'tools.dropHistory.name',
-            { 'zh-CN': '清除历史', 'en-US': 'Clear History' }
+            'tools.dropHistory.name'
         );
         this.setExecutor(this.handleExecute.bind(this));
     }

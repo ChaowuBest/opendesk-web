@@ -29,8 +29,7 @@ export class ListSoulsTool extends BaseTool<typeof ListSoulsArgsSchema> {
             'listSouls',
             '列出所有可用的人设及当前激活的人设。返回每个人设的 uid、昵称、描述和激活状态。',
             ListSoulsArgsSchema,
-            'tools.listSouls.name',
-            { 'zh-CN': '列出人设', 'en-US': 'List Souls' }
+            'tools.listSouls.name'
         );
         this.setExecutor(this.execute_impl.bind(this));
     }
@@ -53,10 +52,7 @@ const GetSoulArgsSchema = z.object({
 
 export class GetSoulTool extends BaseTool<typeof GetSoulArgsSchema> {
     constructor() {
-        super('getSoul', '获取指定人设的完整内容（通过 uid 查找）', GetSoulArgsSchema, 'tools.getSoul.name', {
-            'zh-CN': '获取人设',
-            'en-US': 'Get Soul'
-        });
+        super('getSoul', '获取指定人设的完整内容（通过 uid 查找）', GetSoulArgsSchema, 'tools.getSoul.name');
         this.setExecutor(this.execute_impl.bind(this));
     }
 
@@ -91,8 +87,7 @@ export class CreateSoulTool extends BaseTool<typeof CreateSoulArgsSchema> {
             'createSoul',
             '创建一个全新的人设。注意：如果用户只是想修改现有人设，应该使用 updateSoul 而非本工具。',
             CreateSoulArgsSchema,
-            'tools.createSoul.name',
-            { 'zh-CN': '创建人设', 'en-US': 'Create Soul' }
+            'tools.createSoul.name'
         );
         this.setExecutor(this.execute_impl.bind(this));
     }
@@ -117,8 +112,7 @@ export class UpdateSoulTool extends BaseTool<typeof UpdateSoulArgsSchema> {
             'updateSoul',
             '修改一个已有的人设。可以更新昵称、描述或内容。这是修改人设的首选方式。',
             UpdateSoulArgsSchema,
-            'tools.updateSoul.name',
-            { 'zh-CN': '修改人设', 'en-US': 'Update Soul' }
+            'tools.updateSoul.name'
         );
         this.setExecutor(this.execute_impl.bind(this));
     }
@@ -140,10 +134,7 @@ const DeleteSoulArgsSchema = z.object({
 
 export class DeleteSoulTool extends BaseTool<typeof DeleteSoulArgsSchema> {
     constructor() {
-        super('deleteSoul', '删除一个人设（不能删除默认人设）', DeleteSoulArgsSchema, 'tools.deleteSoul.name', {
-            'zh-CN': '删除人设',
-            'en-US': 'Delete Soul'
-        });
+        super('deleteSoul', '删除一个人设（不能删除默认人设）', DeleteSoulArgsSchema, 'tools.deleteSoul.name');
         this.setExecutor(this.execute_impl.bind(this));
     }
 
@@ -164,11 +155,7 @@ export class SwitchSoulTool extends BaseTool<typeof SwitchSoulArgsSchema> {
             'switchSoul',
             '切换当前激活的人设。切换后在新会话中生效。',
             SwitchSoulArgsSchema,
-            'tools.switchSoul.name',
-            {
-                'zh-CN': '切换人设',
-                'en-US': 'Switch Soul'
-            }
+            'tools.switchSoul.name'
         );
         this.setExecutor(this.execute_impl.bind(this));
     }
@@ -188,8 +175,7 @@ export class ResetDefaultSoulTool extends BaseTool<typeof ResetDefaultSoulArgsSc
             'resetDefaultSoul',
             '重置系统默认人设（uid=default）到初始状态。会覆盖用户对默认人设的任何修改。',
             ResetDefaultSoulArgsSchema,
-            'tools.resetDefaultSoul.name',
-            { 'zh-CN': '重置默认人设', 'en-US': 'Reset Default Soul' }
+            'tools.resetDefaultSoul.name'
         );
         this.setExecutor(this.execute_impl.bind(this));
     }

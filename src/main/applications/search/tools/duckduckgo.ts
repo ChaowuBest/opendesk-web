@@ -14,7 +14,7 @@ import { ToolCall } from '../../../aikernel/messages';
 import { Card } from '../../../tui/components/card';
 import { statusDisplay, truncText } from '../../../tui/components/toolcall';
 import { renderSearchToolCall, extractResultCount } from './render';
-import { t } from '../locale/index.js';
+import { displayNameArgs, t } from '../locale/index.js';
 import chalk from 'chalk';
 import { z } from 'zod';
 import { getPlatform } from '../../../../platforms/base.js';
@@ -66,8 +66,7 @@ export class DuckDuckGoSearchTool extends BaseTool<typeof DuckDuckGoSearchArgsSc
             'duckduckgoSearch',
             '使用DuckDuckGo搜索引擎搜索网页信息，返回搜索结果的标题、URL和摘要。无需API密钥，注重隐私保护，适合作为后备搜索方案',
             DuckDuckGoSearchArgsSchema,
-            'search.duckduckgo.name',
-            { 'zh-CN': '搜索 (DuckDuckGo)', 'en-US': 'Search (DuckDuckGo)' }
+            ...displayNameArgs('search.duckduckgo.name')
         );
 
         this.setExecutor(this.search.bind(this));

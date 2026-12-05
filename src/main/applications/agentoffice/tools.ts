@@ -75,11 +75,7 @@ class SendReplyTool extends BaseTool<ReturnType<typeof createSendReplySchema>> {
             'sendReply',
             t(flowReply ? 'agentoffice.flow.tool.sendReplyDescription' : 'agentoffice.tool.sendReply.description'),
             createSendReplySchema(flowReply),
-            'tools.sendReply.name',
-            {
-                'zh-CN': '发送回复',
-                'en-US': 'Send Reply'
-            }
+            'tools.sendReply.name'
         );
         this.setExecutor(async (args, taskState) => {
             await this.sendReply(
@@ -110,11 +106,7 @@ class GetHistoryMessagesTool extends BaseTool<typeof GetHistoryMessagesSchema> {
             'getHistoryMessages',
             t(flowReply ? 'agentoffice.flow.tool.historyDescription' : 'agentoffice.tool.getHistory.description'),
             GetHistoryMessagesSchema,
-            'tools.getHistoryMessages.name',
-            {
-                'zh-CN': '历史消息',
-                'en-US': 'History Messages'
-            }
+            'tools.getHistoryMessages.name'
         );
         this.setExecutor(async (args) => {
             const cursor = args.cursor ? { cursor: args.cursor } : {};

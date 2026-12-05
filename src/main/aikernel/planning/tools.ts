@@ -524,16 +524,7 @@ const CreateSubTaskArgsSchema = z.object({
 
 export class CreateSubTaskTool extends BaseTool<typeof CreateSubTaskArgsSchema> {
     constructor() {
-        super(
-            'createSubTask',
-            '创建并执行一个上下文隔离的子任务',
-            CreateSubTaskArgsSchema,
-            'tools.createSubTask.name',
-            {
-                'zh-CN': '子任务',
-                'en-US': 'Sub-task'
-            }
-        );
+        super('createSubTask', '创建并执行一个上下文隔离的子任务', CreateSubTaskArgsSchema, 'tools.createSubTask.name');
         this.setUniversalExecutor(this.handleExecute.bind(this));
     }
 
@@ -888,8 +879,7 @@ export class WaitSubTaskTool extends BaseTool<typeof WaitSubTaskArgsSchema> {
             'waitSubTask',
             '等待一个异步子任务完成并返回其结果。输入是 createSubTask 异步模式返回的 subtask_id。',
             WaitSubTaskArgsSchema,
-            'tools.waitSubTask.name',
-            { 'zh-CN': '等待子任务', 'en-US': 'Await Sub-task' }
+            'tools.waitSubTask.name'
         );
         this.setUniversalExecutor(this.handleExecute.bind(this));
     }
@@ -1054,8 +1044,7 @@ export class AttachToSubTaskTool extends BaseTool<typeof AttachToSubTaskArgsSche
             'attachToSubTask',
             '向已存在的子任务追加新消息，用于在子任务需要补充信息时向其追加内容',
             AttachToSubTaskArgsSchema,
-            'tools.attachToSubTask.name',
-            { 'zh-CN': '追加消息到子任务', 'en-US': 'Append to Sub-task' }
+            'tools.attachToSubTask.name'
         );
         this.setUniversalExecutor(this.handleExecute.bind(this));
     }
@@ -1166,11 +1155,7 @@ export class AttemptCompletionSubTaskTool extends BaseTool<typeof AttemptComplet
             'attemptCompletion',
             '完成子任务并返回结果',
             AttemptCompletionSubTaskArgsSchema,
-            'tools.attemptCompletion.name',
-            {
-                'zh-CN': '完成子任务',
-                'en-US': 'Attempt Completion'
-            }
+            'tools.attemptCompletion.name'
         );
         this.setUniversalExecutor(this.handleExecute.bind(this));
     }

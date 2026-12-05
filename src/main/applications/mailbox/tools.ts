@@ -21,6 +21,7 @@ import { z } from 'zod';
 import fs from 'fs';
 import nodePath from 'path';
 import type { MailboxApplication } from './app';
+import { currentTimeToolDisplayName } from '../../../common/locale/tool-names.js';
 import { t } from './locale/index.js';
 
 // ============================================================
@@ -207,8 +208,7 @@ export class AddMailAccountTool extends BaseTool<typeof AddMailAccountArgsSchema
             'addMailAccount',
             '添加邮箱账号。内置常见邮箱服务商（QQ、163、126、Outlook、Gmail等）的服务器预设，只需提供邮箱地址、密码/授权码和收信协议（imap或pop3）即可完成配置。对于不在预设列表中的邮箱（如企业邮箱、自建邮箱），需要额外提供收信服务器地址（imapHost/pop3Host）和SMTP发信服务器地址（smtpHost），端口和TLS可选（有合理默认值）。',
             AddMailAccountArgsSchema,
-            'tools.addMailAccount.name',
-            { 'zh-CN': '添加邮箱账号', 'en-US': 'Add Mail Account' }
+            'tools.addMailAccount.name'
         );
         this.mailApp = mailApp;
         this.executor = this.addAccount.bind(this);
@@ -561,11 +561,7 @@ export class ListMailAccountsTool extends BaseTool<typeof ListMailAccountsArgsSc
             'listMailAccounts',
             '列出当前已配置的所有邮箱账号',
             ListMailAccountsArgsSchema,
-            'tools.listMailAccounts.name',
-            {
-                'zh-CN': '邮箱账号列表',
-                'en-US': 'List Mail Accounts'
-            }
+            'tools.listMailAccounts.name'
         );
         this.mailApp = mailApp;
         this.executor = this.listAccounts.bind(this);
@@ -665,16 +661,7 @@ export class RemoveMailAccountTool extends BaseTool<typeof RemoveMailAccountArgs
     private mailApp: MailboxApplication;
 
     constructor(mailApp: MailboxApplication) {
-        super(
-            'removeMailAccount',
-            '删除已配置的邮箱账号',
-            RemoveMailAccountArgsSchema,
-            'tools.removeMailAccount.name',
-            {
-                'zh-CN': '删除邮箱账号',
-                'en-US': 'Remove Mail Account'
-            }
-        );
+        super('removeMailAccount', '删除已配置的邮箱账号', RemoveMailAccountArgsSchema, 'tools.removeMailAccount.name');
         this.mailApp = mailApp;
         this.executor = this.removeAccount.bind(this);
     }
@@ -780,8 +767,7 @@ export class SwitchMailAccountTool extends BaseTool<typeof SwitchMailAccountArgs
             'switchMailAccount',
             '切换当前使用的邮箱账号。切换后，后续的邮件收发操作将使用该账号。',
             SwitchMailAccountArgsSchema,
-            'tools.switchMailAccount.name',
-            { 'zh-CN': '切换邮箱账号', 'en-US': 'Switch Mail Account' }
+            'tools.switchMailAccount.name'
         );
         this.mailApp = mailApp;
         this.executor = this.switchAccount.bind(this);
@@ -1176,8 +1162,7 @@ export class GetEmailListTool extends BaseTool<typeof GetEmailListSchema> {
             'getEmailList',
             '获取当前邮箱的邮件列表，返回 uid、主题、发件人、日期、已读状态等。',
             GetEmailListSchema,
-            'tools.getEmailList.name',
-            { 'zh-CN': '邮件列表', 'en-US': 'Email List' }
+            'tools.getEmailList.name'
         );
         this.setExecutor(async (args) => {
             const data = await callMailWorker('getEmailHeaderList', args.offset ?? 0, args.limit ?? 20);
@@ -1226,8 +1211,7 @@ export class GetEmailContentTool extends BaseTool<typeof GetEmailContentSchema> 
             'getEmailContent',
             '获取指定 uid 邮件的完整正文（纯文本），用于查看详情或摘要。',
             GetEmailContentSchema,
-            'tools.getEmailContent.name',
-            { 'zh-CN': '邮件内容', 'en-US': 'Email Content' }
+            'tools.getEmailContent.name'
         );
         this.setExecutor(async (args) => {
             const content = await callMailWorker('getEmailContent', args.uid);
@@ -1269,8 +1253,7 @@ export class SearchEmailsTool extends BaseTool<typeof SearchEmailsSchema> {
             'searchEmails',
             '按条件搜索邮件，支持主题/发件人/收件人/正文/日期/已读/收藏/附件名等组合搜索。',
             SearchEmailsSchema,
-            'tools.searchEmails.name',
-            { 'zh-CN': '搜索邮件', 'en-US': 'Search Emails' }
+            'tools.searchEmails.name'
         );
 
         this.setExecutor(async (args) => {
@@ -1332,11 +1315,7 @@ export class SendEmailTool extends BaseTool<typeof SendEmailSchema> {
             'sendEmail',
             '发送邮件，需提供收件人、主题和内容，可选抄送、密送和附件。',
             SendEmailSchema,
-            'tools.sendEmail.name',
-            {
-                'zh-CN': '发送邮件',
-                'en-US': 'Send Email'
-            }
+            'tools.sendEmail.name'
         );
         this.setExecutor(async (args) => {
             try {
@@ -1408,8 +1387,7 @@ export class SaveDraftTool extends BaseTool<typeof SaveDraftSchema> {
             'saveDraft',
             '把邮件保存到草稿箱，可选提供收件人、抄送、密送、主题、正文和附件。草稿允许信息不完整，可先保存稍后继续编辑；传入 uid 时更新已有草稿。',
             SaveDraftSchema,
-            'tools.saveDraft.name',
-            { 'zh-CN': '保存草稿', 'en-US': 'Save Draft' }
+            'tools.saveDraft.name'
         );
         this.setExecutor(async (args) => {
             try {
@@ -1481,10 +1459,7 @@ export class SaveDraftTool extends BaseTool<typeof SaveDraftSchema> {
 
 export class ReplyEmailTool extends BaseTool<typeof ReplyEmailSchema> {
     constructor() {
-        super('replyEmail', '回复邮件，需提供原邮件 uid 和回复内容。', ReplyEmailSchema, 'tools.replyEmail.name', {
-            'zh-CN': '回复邮件',
-            'en-US': 'Reply Email'
-        });
+        super('replyEmail', '回复邮件，需提供原邮件 uid 和回复内容。', ReplyEmailSchema, 'tools.replyEmail.name');
         this.setExecutor(async (args) => {
             try {
                 const emailMeta = await callMailWorker('getEmailMeta', args.uid);
@@ -1561,10 +1536,7 @@ export class ReplyEmailTool extends BaseTool<typeof ReplyEmailSchema> {
 
 export class MarkEmailReadTool extends BaseTool<typeof MarkEmailReadSchema> {
     constructor() {
-        super('markEmailReadStatus', '标记邮件已读/未读。', MarkEmailReadSchema, 'tools.markEmailReadStatus.name', {
-            'zh-CN': '标记已读',
-            'en-US': 'Mark Read'
-        });
+        super('markEmailReadStatus', '标记邮件已读/未读。', MarkEmailReadSchema, 'tools.markEmailReadStatus.name');
         this.setExecutor(async (args) => {
             try {
                 if (args.read) await callMailWorker('markEmailAsRead', args.uid);
@@ -1607,10 +1579,7 @@ export class MarkEmailReadTool extends BaseTool<typeof MarkEmailReadSchema> {
 
 export class StarEmailTool extends BaseTool<typeof StarEmailSchema> {
     constructor() {
-        super('starEmail', '收藏或取消收藏邮件。', StarEmailSchema, 'tools.starEmail.name', {
-            'zh-CN': '收藏邮件',
-            'en-US': 'Star Email'
-        });
+        super('starEmail', '收藏或取消收藏邮件。', StarEmailSchema, 'tools.starEmail.name');
         this.setExecutor(async (args) => {
             try {
                 await callMailWorker('starEmail', { uid: args.uid, starred: args.starred });
@@ -1652,10 +1621,7 @@ export class StarEmailTool extends BaseTool<typeof StarEmailSchema> {
 
 export class DeleteEmailTool extends BaseTool<typeof DeleteEmailSchema> {
     constructor() {
-        super('deleteEmail', '删除指定邮件。', DeleteEmailSchema, 'tools.deleteEmail.name', {
-            'zh-CN': '删除邮件',
-            'en-US': 'Delete Email'
-        });
+        super('deleteEmail', '删除指定邮件。', DeleteEmailSchema, 'tools.deleteEmail.name');
         this.setExecutor(async (args) => {
             try {
                 await callMailWorker('deleteEmail', args.uid);
@@ -1699,8 +1665,7 @@ export class GetMailSyncStatusTool extends BaseTool<typeof GetMailSyncStatusSche
             'getMailSyncStatus',
             '查询邮件同步状态。在配置邮箱账号后，用于检查同步是否完成、当前正在同步哪个账号、上次同步时间及结果。',
             GetMailSyncStatusSchema,
-            'tools.getMailSyncStatus.name',
-            { 'zh-CN': '同步状态', 'en-US': 'Sync Status' }
+            'tools.getMailSyncStatus.name'
         );
         this.setExecutor(async () => {
             const status = await callMailWorker('getSyncStatus');
@@ -1744,8 +1709,7 @@ export class GetCalendarItemsTool extends BaseTool<typeof GetCalendarItemsSchema
             'getCalendarItems',
             '获取指定日期的日程/会议列表。当用户想查看某天的安排、检查时间冲突，或需要将邮件中的会议信息与日历比对时使用。',
             GetCalendarItemsSchema,
-            'tools.getCalendarItems.name',
-            { 'zh-CN': '日程列表', 'en-US': 'Calendar Items' }
+            'tools.getCalendarItems.name'
         );
         this.setExecutor(async (args) => {
             const result = await ApplicationRegistry.callWorker('calendar', 'getCalendarItems', args.dateString);
@@ -1784,8 +1748,7 @@ export class AddCalendarItemTool extends BaseTool<typeof AddCalendarItemSchema> 
             'addCalendarItem',
             '添加新日程/会议。当用户要求根据邮件内容创建日程、安排会议、或设置提醒时使用。',
             AddCalendarItemSchema,
-            'tools.addCalendarItem.name',
-            { 'zh-CN': '添加日程', 'en-US': 'Add Calendar Item' }
+            'tools.addCalendarItem.name'
         );
         this.setExecutor(async (args) => {
             const { subject, dateString, startTime, endTime, location, isAllDay } = args;
@@ -1864,8 +1827,7 @@ export class DeleteCalendarItemTool extends BaseTool<typeof DeleteCalendarItemSc
             'deleteCalendarItem',
             '删除指定的日程项。当用户要求取消某个日程、会议时使用。',
             DeleteCalendarItemSchema,
-            'tools.deleteCalendarItem.name',
-            { 'zh-CN': '删除日程', 'en-US': 'Delete Calendar Item' }
+            'tools.deleteCalendarItem.name'
         );
         this.setExecutor(async (args) => {
             const result = await ApplicationRegistry.callWorker('calendar', 'deleteCalendarItem', args.uid);
@@ -1884,8 +1846,7 @@ export class GetCurrentTimeTool extends BaseTool<typeof GetCurrentTimeSchema> {
             'getCurrentTime',
             '获取当前精确的日期和时间。在需要知道"今天"、"明天"等相对日期时使用。',
             GetCurrentTimeSchema,
-            'tools.getCurrentTime.name',
-            { 'zh-CN': '当前时间', 'en-US': 'Current Time' }
+            ...currentTimeToolDisplayName
         );
         this.setExecutor(async () => {
             const now = new Date();

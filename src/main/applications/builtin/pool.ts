@@ -179,8 +179,7 @@ export class CreateSubTaskPoolTool extends BaseTool<typeof CreateSubTaskPoolArgs
             'CreateSubTaskPool',
             '创建子任务池，批量并发执行结构相似的子任务，支持自动重试和进度追踪',
             CreateSubTaskPoolArgsSchema,
-            'tools.CreateSubTaskPool.name',
-            { 'zh-CN': '创建子任务（池）', 'en-US': 'Create Sub-task' }
+            'tools.CreateSubTaskPool.name'
         );
         this.setUniversalExecutor(this.handleExecute.bind(this));
     }

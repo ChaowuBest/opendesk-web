@@ -429,7 +429,6 @@ export class NativeChannelAdapter implements ChannelPlugin {
                 this.deps.setStatus(channelId, resolvedAccountId, {
                     online: status.online,
                     statusText: status.statusText,
-                    statusKey: status.statusKey,
                     statusParams: status.statusParams,
                     error: status.error
                 });

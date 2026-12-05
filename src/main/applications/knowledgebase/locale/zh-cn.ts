@@ -9,6 +9,8 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { zhCn as toolNames } from '../../../../locale/zh-cn.js';
+
 export const zhCn: Record<string, string> = {
     'knowledgebase.list.loading': '加载知识库列表...',
     'knowledgebase.list.none': '暂无知识库',
@@ -20,6 +22,6 @@ export const zhCn: Record<string, string> = {
     'card.empty': '暂无知识库',
     'card.loaded': '已获取知识库列表',
     'app.name': '知识库',
-    'kb.retrieve.name': '知识库检索',
-    'kb.ask.name': '知识库问答'
+    'kb.retrieve.name': toolNames['tools.retrieveFromKnowledgeBase.name'],
+    'kb.ask.name': toolNames['tools.askKnowledgeBase.name']
 };

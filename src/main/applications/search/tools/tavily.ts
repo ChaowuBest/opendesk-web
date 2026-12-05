@@ -14,7 +14,7 @@ import { ToolCall } from '../../../aikernel/messages';
 import { Card } from '../../../tui/components/card';
 import { statusDisplay, truncText } from '../../../tui/components/toolcall';
 import { renderSearchToolCall, extractResultCount } from './render';
-import { t } from '../locale/index.js';
+import { displayNameArgs, t } from '../locale/index.js';
 import chalk from 'chalk';
 import { z } from 'zod';
 import { getPlatform } from '../../../../platforms/base.js';
@@ -60,8 +60,7 @@ export class TavilySearchTool extends BaseTool<typeof TavilySearchArgsSchema> {
             'tavilySearch',
             '使用Tavily搜索引擎搜索网页信息，专为AI设计的搜索API，返回优化过的搜索结果。支持深度搜索和答案生成功能',
             TavilySearchArgsSchema,
-            'search.tavily.name',
-            { 'zh-CN': '搜索 (Tavily)', 'en-US': 'Search (Tavily)' }
+            ...displayNameArgs('search.tavily.name')
         );
         this.apiKey = apiKey;
         this.setExecutor(this.search.bind(this));

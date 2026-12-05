@@ -15,15 +15,8 @@ import type { TaskState } from '../../aikernel/states/tasks.js';
 import type { PermissionRequest } from '../../aikernel/security/permission.js';
 import { sanitizeLocalPath } from '../../utils/path.js';
 import { Setting } from '../../utils/setting.js';
-import { t } from './locale/index.js';
-import { zhCn } from './locale/zh-cn.js';
-import { enUs } from './locale/en-us.js';
+import { displayNameArgs, t } from './locale/index.js';
 import type { AdminConsoleApplication } from './app.js';
-
-/** 用两套 locale 词典构造双语显示名，供 UI 按当前语言解析 */
-function displayName(nameKey: string): Record<string, string> {
-    return { 'zh-CN': zhCn[nameKey] ?? nameKey, 'en-US': enUs[nameKey] ?? nameKey };
-}
 
 const ListRecentArgsSchema = z.object({
     limit: z.number().int().min(1).max(100).optional().describe('返回条数，默认 20，最大 100'),
@@ -66,8 +59,7 @@ export class ListRecentRequirementsTool extends BaseTool<typeof ListRecentArgsSc
             'listRecentRequirements',
             t('tool.listRecentRequirements.desc'),
             ListRecentArgsSchema,
-            'tool.listRecentRequirements.name',
-            displayName('tool.listRecentRequirements.name')
+            ...displayNameArgs('tool.listRecentRequirements.name')
         );
         this.setExecutor(async (args) =>
             unwrapAdminResult(await this.app.listFeedbackByType('feature', args.limit ?? 20, args.offset ?? 0))
@@ -81,8 +73,7 @@ export class GetRequirementDetailsTool extends BaseTool<typeof DetailsArgsSchema
             'getRequirementDetails',
             t('tool.getRequirementDetails.desc'),
             DetailsArgsSchema,
-            'tool.getRequirementDetails.name',
-            displayName('tool.getRequirementDetails.name')
+            ...displayNameArgs('tool.getRequirementDetails.name')
         );
         this.setExecutor(async (args) => unwrapAdminResult(await this.app.getFeedbackDetail('feature', args.id)));
     }
@@ -94,8 +85,7 @@ export class ListRecentBugsTool extends BaseTool<typeof ListRecentArgsSchema> {
             'listRecentBugs',
             t('tool.listRecentBugs.desc'),
             ListRecentArgsSchema,
-            'tool.listRecentBugs.name',
-            displayName('tool.listRecentBugs.name')
+            ...displayNameArgs('tool.listRecentBugs.name')
         );
         this.setExecutor(async (args) =>
             unwrapAdminResult(await this.app.listFeedbackByType('bug', args.limit ?? 20, args.offset ?? 0))
@@ -109,8 +99,7 @@ export class GetBugDetailsTool extends BaseTool<typeof DetailsArgsSchema> {
             'getBugDetails',
             t('tool.getBugDetails.desc'),
             DetailsArgsSchema,
-            'tool.getBugDetails.name',
-            displayName('tool.getBugDetails.name')
+            ...displayNameArgs('tool.getBugDetails.name')
         );
         this.setExecutor(async (args) => unwrapAdminResult(await this.app.getFeedbackDetail('bug', args.id)));
     }
@@ -122,8 +111,7 @@ export class DownloadAttachmentTool extends BaseTool<typeof DownloadAttachmentAr
             'downloadAttachment',
             t('tool.downloadAttachment.desc'),
             DownloadAttachmentArgsSchema,
-            'tool.downloadAttachment.name',
-            displayName('tool.downloadAttachment.name')
+            ...displayNameArgs('tool.downloadAttachment.name')
         );
         this.serialExecution = true;
         this.setExecutor(async (args, taskState) =>

@@ -123,8 +123,7 @@ export class AskUserTool extends InteractiveTool<typeof AskUserArgsSchema> {
             '向用户提出多选问题以收集信息、澄清需求或让用户在多个方案中做出选择。' +
                 '问题、标签和选项使用当前对话的回复语言。工具会阻塞直到用户回答。仅在主任务中可用，子任务不可调用此工具。',
             AskUserArgsSchema,
-            'tools.askUser.name',
-            { 'zh-CN': '询问用户', 'en-US': 'Ask User' }
+            'tools.askUser.name'
         );
         this.setUniversalExecutor(this.handleExecute.bind(this));
     }

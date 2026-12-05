@@ -11,9 +11,10 @@ test('reads cached account statuses in the current locale and preserves plugin m
         ['weixin:one', { status: { online: false } }],
         [
             'feishu:two',
-            { status: { online: false, statusKey: 'channel.status.retryIn', statusParams: { seconds: 7 } } }
+            { status: { online: false, statusText: 'channel.status.retryIn', statusParams: { seconds: 7 } } }
         ],
-        ['custom:three', { status: { online: false, statusText: 'Provider detail' } }]
+        ['custom:three', { status: { online: false, statusText: 'Provider detail' } }],
+        ['custom:four', { status: { online: false, statusText: 'channel.status.providerSpecific' } }]
     ]);
     const channel = new WechatChannel();
     channel.loadAccounts = () => ({ one: { token: 'test' } });
@@ -37,7 +38,8 @@ test('reads cached account statuses in the current locale and preserves plugin m
             expect(app.getChannelStates().map((s: { status: { statusText: string } }) => s.status.statusText)).toEqual([
                 connected,
                 retry,
-                'Provider detail'
+                'Provider detail',
+                'channel.status.providerSpecific'
             ]);
         }
     } finally {

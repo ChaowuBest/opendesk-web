@@ -14,7 +14,7 @@ import { ToolCall } from '../../../aikernel/messages';
 import { Card } from '../../../tui/components/card';
 import { statusDisplay, truncText } from '../../../tui/components/toolcall';
 import { renderSearchToolCall, extractResultCount } from './render';
-import { t } from '../locale/index.js';
+import { displayNameArgs, t } from '../locale/index.js';
 import chalk from 'chalk';
 import { z } from 'zod';
 import { getPlatform } from '../../../../platforms/base.js';
@@ -57,8 +57,7 @@ export class DoubaoSearchTool extends BaseTool<typeof DoubaoSearchArgsSchema> {
             'doubaoSearch',
             '使用豆包搜索引擎搜索网页信息，由字节跳动豆包搜索提供，返回结构化的搜索结果',
             DoubaoSearchArgsSchema,
-            'search.doubao.name',
-            { 'zh-CN': '搜索 (豆包)', 'en-US': 'Search (Doubao)' }
+            ...displayNameArgs('search.doubao.name')
         );
         this.apiKey = apiKey;
         this.setExecutor(this.search.bind(this));

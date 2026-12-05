@@ -9,6 +9,8 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { enUs as toolNames } from '../../../../locale/en-us.js';
+
 export const enUs: Record<string, string> = {
     'knowledgebase.list.loading': 'Loading knowledge bases…',
     'knowledgebase.list.none': 'No knowledge bases',
@@ -20,6 +22,6 @@ export const enUs: Record<string, string> = {
     'card.empty': 'No knowledge bases',
     'card.loaded': 'Knowledge bases loaded',
     'app.name': 'Knowledge Base',
-    'kb.retrieve.name': 'KB Retrieve',
-    'kb.ask.name': 'KB Q&A'
+    'kb.retrieve.name': toolNames['tools.retrieveFromKnowledgeBase.name'],
+    'kb.ask.name': toolNames['tools.askKnowledgeBase.name']
 };

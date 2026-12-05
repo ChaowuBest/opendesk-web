@@ -14,7 +14,7 @@ import { ToolCall } from '../../../aikernel/messages';
 import { Card } from '../../../tui/components/card';
 import { statusDisplay, truncText } from '../../../tui/components/toolcall';
 import { renderSearchToolCall, extractResultCount } from './render';
-import { t } from '../locale/index.js';
+import { displayNameArgs, t } from '../locale/index.js';
 import chalk from 'chalk';
 import { z } from 'zod';
 import { getPlatform } from '../../../../platforms/base.js';
@@ -68,8 +68,7 @@ export class BaiduSearchTool extends BaseTool<typeof BaiduSearchArgsSchema> {
             'baiduSearch',
             '使用百度搜索引擎搜索网页信息，返回搜索结果的标题、URL和摘要。无需API密钥，自动过滤广告结果',
             BaiduSearchArgsSchema,
-            'search.baidu.name',
-            { 'zh-CN': '搜索 (百度)', 'en-US': 'Search (Baidu)' }
+            ...displayNameArgs('search.baidu.name')
         );
         this.setExecutor(this.search.bind(this));
     }

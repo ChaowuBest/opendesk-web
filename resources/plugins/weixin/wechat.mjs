@@ -215,7 +215,7 @@ export class WechatChannel {
 
         const controller = new AbortController();
         this._controllers.set(accountId, controller);
-        ctx.setStatus({ online: true, statusKey: 'channel.status.connecting' }, accountId);
+        ctx.setStatus({ online: true, statusText: 'channel.status.connecting' }, accountId);
 
         const runLoop = async () => {
             let getUpdatesBuf = this._updatesBuf.get(accountId) || '';
@@ -244,21 +244,21 @@ export class WechatChannel {
                             await this._handleIncoming(accountId, data, msg);
                         }
                     }
-                    ctx.setStatus({ online: true, statusKey: 'channel.status.connected' }, accountId);
+                    ctx.setStatus({ online: true, statusText: 'channel.status.connected' }, accountId);
                 } catch (err) {
                     if (controller.signal.aborted) break;
                     if (err?.name === 'AbortError') break;
                     const message = err?.message || String(err);
                     if (/401|unauthorized|token/i.test(message)) {
                         ctx.setStatus(
-                            { online: false, statusKey: 'channel.status.authenticationFailed', error: message },
+                            { online: false, statusText: 'channel.status.authenticationFailed', error: message },
                             accountId
                         );
                         this._controllers.delete(accountId);
                         return;
                     }
                     ctx.setStatus(
-                        { online: false, statusKey: 'channel.status.reconnecting', error: message },
+                        { online: false, statusText: 'channel.status.reconnecting', error: message },
                         accountId
                     );
                     await sleep(2000);
@@ -268,7 +268,7 @@ export class WechatChannel {
         };
         runLoop().catch((err) => {
             ctx.setStatus(
-                { online: false, statusKey: 'channel.status.connectionError', error: err?.message || String(err) },
+                { online: false, statusText: 'channel.status.connectionError', error: err?.message || String(err) },
                 accountId
             );
             this._controllers.delete(accountId);

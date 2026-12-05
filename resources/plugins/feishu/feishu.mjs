@@ -311,7 +311,7 @@ export class FeishuChannel {
 
         this._runningAccounts.add(accountId);
         const ctx = this._ctx;
-        ctx.setStatus({ online: true, statusKey: 'channel.status.connecting' }, accountId);
+        ctx.setStatus({ online: true, statusText: 'channel.status.connecting' }, accountId);
         ctx.logger.info(`feishu: start ws (accountId=${accountId})`);
 
         try {
@@ -319,7 +319,7 @@ export class FeishuChannel {
         } catch (err) {
             ctx.logger.error(`feishu: ws start failed: ${err?.message || err}`);
             ctx.setStatus(
-                { online: false, statusKey: 'channel.status.connectionFailed', error: err?.message || String(err) },
+                { online: false, statusText: 'channel.status.connectionFailed', error: err?.message || String(err) },
                 accountId
             );
             this._ws.delete(accountId);
@@ -356,7 +356,11 @@ export class FeishuChannel {
         const delay = Math.min(5000 * 2 ** Math.min(attempt, 4), 80_000);
         this._reconnectAttempts.set(accountId, attempt + 1);
         this._ctx?.setStatus(
-            { online: false, statusKey: 'channel.status.retryIn', statusParams: { seconds: Math.round(delay / 1000) } },
+            {
+                online: false,
+                statusText: 'channel.status.retryIn',
+                statusParams: { seconds: Math.round(delay / 1000) }
+            },
             accountId
         );
         this._reconnectTimers.set(
@@ -391,7 +395,7 @@ export class FeishuChannel {
         } catch (err) {
             ctx.logger.error(`feishu: reconnect failed: ${err?.message || err}`);
             ctx.setStatus(
-                { online: false, statusKey: 'channel.status.reconnectFailed', error: err?.message || String(err) },
+                { online: false, statusText: 'channel.status.reconnectFailed', error: err?.message || String(err) },
                 accountId
             );
             this._ws.delete(accountId);
@@ -478,7 +482,7 @@ export class FeishuChannel {
             const current = this._ws.get(accountId);
             if (current === ws) this._ws.delete(accountId);
             ctx.logger.info(`feishu: ws closed (${accountId})`);
-            ctx.setStatus({ online: false, statusKey: 'channel.status.disconnected' }, accountId);
+            ctx.setStatus({ online: false, statusText: 'channel.status.disconnected' }, accountId);
             // 非主动 stop 的断开进入自动重连
             this._scheduleReconnect(accountId);
         };
@@ -506,7 +510,7 @@ export class FeishuChannel {
                     reject(new Error('feishu: connection cancelled (account stopped)'));
                     return;
                 }
-                ctx.setStatus({ online: true, statusKey: 'channel.status.connected' }, accountId);
+                ctx.setStatus({ online: true, statusText: 'channel.status.connected' }, accountId);
                 ctx.logger.info(`feishu: ws connected (${accountId})`);
                 pingLoop();
                 resolve();

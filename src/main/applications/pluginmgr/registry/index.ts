@@ -17,6 +17,8 @@
  * 每个启用的仓库在「插件中心 → 插件市场」里是一个独立的插件市场，互不影响。
  */
 
+import { enUs } from '../locale/en-us.js';
+import { zhCn } from '../locale/zh-cn.js';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { logger } from '../../../utils/logger.js';
@@ -65,8 +67,8 @@ export const OFFICIAL_REGISTRY_NAME = OFFICIAL_PLUGIN_CHANNEL_ID;
 
 /** 内置官方仓库的显示名（系统默认仓库按语言显示） */
 export const OFFICIAL_REGISTRY_DISPLAY_NAME: PluginRegistryDisplayName = {
-    'zh-CN': '官方插件市场',
-    'en-US': 'Official Marketplace'
+    'zh-CN': zhCn['market.officialName'],
+    'en-US': enUs['market.officialName']
 };
 
 export interface CreatePluginRegistriesOptions {

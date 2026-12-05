@@ -73,8 +73,7 @@ export class WebSearchTool extends BaseTool<typeof WebSearchArgsSchema> {
             'WebSearch',
             '使用搜索引擎搜索网页信息。返回搜索结果的标题、URL和摘要。当前使用的搜索引擎由用户配置决定。',
             WebSearchArgsSchema,
-            'tools.WebSearch.name',
-            { 'zh-CN': '网页搜索', 'en-US': 'Web Search' }
+            'tools.WebSearch.name'
         );
         this.appConfig = appConfig;
         this.channel = appConfig.getEffectiveWebSearchChannel();

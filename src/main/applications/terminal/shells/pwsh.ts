@@ -75,8 +75,7 @@ export class ExecutePwshTool extends BaseTool<PwshArgsSchema> {
             'executePwsh',
             t(sandboxed ? 'sandbox.description' : 'pwsh.description'),
             createPwshArgsSchema(sandboxed),
-            'tools.executePwsh.name',
-            { 'zh-CN': '执行 PowerShell 命令', 'en-US': 'Run PowerShell Command' }
+            'tools.executePwsh.name'
         );
         this.serialExecution = sandboxed;
         this.setUniversalExecutor(this.executeCommand.bind(this));

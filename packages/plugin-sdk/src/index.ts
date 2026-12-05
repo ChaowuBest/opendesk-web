@@ -1274,9 +1274,8 @@ export interface ChannelRuntimeContext {
     setStatus(
         status: {
             online: boolean;
+            /** 状态文案，或显示时按当前语言解析的 channel.status.* 词条。 */
             statusText?: string;
-            /** 可选的语言包键，在显示账号状态时按当前语言解析。 */
-            statusKey?: string;
             statusParams?: Record<string, string | number>;
             error?: string;
         },

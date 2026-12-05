@@ -156,8 +156,7 @@ class RunPresentationProgramTool extends BaseTool<typeof PresentationProgramSche
             'run_presentation_program',
             '创建、生成、读取或编辑 PPT/PPTX 的首选工具；首次提交完整 program，后续编辑返回的同一 main.mjs 并用 programPath 重跑',
             PresentationProgramSchema,
-            'tools.run_presentation_program.name',
-            { 'zh-CN': '运行演示文稿程序', 'en-US': 'Run Presentation Program' }
+            'tools.run_presentation_program.name'
         );
         this.serialExecution = true;
         this.setExecutor(async (args, taskState) => {
@@ -216,8 +215,7 @@ class OpenPresentationTool extends BaseTool<typeof OpenPresentationSchema> {
             'open_presentation',
             '打开或编辑已有 PPT/PPTX、PowerPoint 和演示文稿时使用：在当前任务中安全打开或切换明确文件，并等待编辑器就绪',
             OpenPresentationSchema,
-            'tools.open_presentation.name',
-            { 'zh-CN': '打开演示文稿', 'en-US': 'Open Presentation' }
+            'tools.open_presentation.name'
         );
         this.serialExecution = true;
         this.setExecutor(async ({ filePath }, taskState) => {
@@ -245,8 +243,7 @@ class GetPresentationCapabilitiesTool extends BaseTool<typeof PresentationCapabi
             'get_presentation_capabilities',
             '按主题读取 presentation/v1 的精确字段、枚举、清除语义和最小示例；只读且不需要打开 PPT',
             PresentationCapabilitiesSchema,
-            'tools.get_presentation_capabilities.name',
-            { 'zh-CN': '演示文稿能力', 'en-US': 'Presentation Capabilities' }
+            'tools.get_presentation_capabilities.name'
         );
         this.setExecutor(async (args) => JSON.stringify(getPresentationAutomationCapabilities(args), null, 2));
     }

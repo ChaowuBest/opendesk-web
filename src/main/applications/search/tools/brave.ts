@@ -14,7 +14,7 @@ import { ToolCall } from '../../../aikernel/messages';
 import { Card } from '../../../tui/components/card';
 import { statusDisplay, truncText } from '../../../tui/components/toolcall';
 import { renderSearchToolCall, extractResultCount } from './render';
-import { t } from '../locale/index.js';
+import { displayNameArgs, t } from '../locale/index.js';
 import chalk from 'chalk';
 import { z } from 'zod';
 import { getPlatform } from '../../../../platforms/base.js';
@@ -61,8 +61,7 @@ export class BraveSearchTool extends BaseTool<typeof BraveSearchArgsSchema> {
             'braveSearch',
             '使用Brave搜索引擎搜索网页信息，返回搜索结果的标题、URL和摘要。基于Brave独立网络索引，覆盖超过300亿个网页',
             BraveSearchArgsSchema,
-            'search.brave.name',
-            { 'zh-CN': '搜索 (Brave)', 'en-US': 'Search (Brave)' }
+            ...displayNameArgs('search.brave.name')
         );
         this.apiKey = apiKey;
         this.setExecutor(this.search.bind(this));

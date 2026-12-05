@@ -46,8 +46,7 @@ export class ListChannelStatusTool extends BaseTool<typeof ListChannelStatusSche
             'listChannelStatus',
             'List all channel plugins and their current connection status.',
             ListChannelStatusSchema,
-            'tools.listChannelStatus.name',
-            { 'zh-CN': '渠道状态', 'en-US': 'Channel Status' }
+            'tools.listChannelStatus.name'
         );
         this.app = app;
         this.setExecutor(this.run.bind(this));
@@ -82,8 +81,7 @@ export class InstallChannelPluginTool extends BaseTool<typeof InstallChannelPlug
             'installChannelPlugin',
             'Install an OpenDesk channel plugin by local directory, .tgz file, URL or npm package name.',
             InstallChannelPluginSchema,
-            'tools.installChannelPlugin.name',
-            { 'zh-CN': '安装渠道插件', 'en-US': 'Install Plugin' }
+            'tools.installChannelPlugin.name'
         );
         this.app = app;
         this.setExecutor(this.run.bind(this));
@@ -118,8 +116,7 @@ export class UninstallChannelPluginTool extends BaseTool<typeof UninstallChannel
             'uninstallChannelPlugin',
             'Uninstall a previously installed channel plugin by its ID.',
             UninstallChannelPluginSchema,
-            'tools.uninstallChannelPlugin.name',
-            { 'zh-CN': '卸载渠道插件', 'en-US': 'Uninstall Plugin' }
+            'tools.uninstallChannelPlugin.name'
         );
         this.app = app;
         this.setExecutor(this.run.bind(this));
@@ -145,8 +142,7 @@ export class ListChannelPluginsTool extends BaseTool<typeof ListChannelPluginsSc
             'listChannelPlugins',
             'List all installed channel plugins with their status (enabled/disabled).',
             ListChannelPluginsSchema,
-            'tools.listChannelPlugins.name',
-            { 'zh-CN': '渠道插件列表', 'en-US': 'List Plugins' }
+            'tools.listChannelPlugins.name'
         );
         this.setExecutor(this.run.bind(this));
     }
@@ -180,8 +176,7 @@ export class ToggleChannelPluginTool extends BaseTool<typeof ToggleChannelPlugin
             'toggleChannelPlugin',
             'Enable or disable a channel plugin. Takes effect immediately.',
             ToggleChannelPluginSchema,
-            'tools.toggleChannelPlugin.name',
-            { 'zh-CN': '启用/停用插件', 'en-US': 'Toggle Plugin' }
+            'tools.toggleChannelPlugin.name'
         );
         this.app = app;
         this.setExecutor(this.run.bind(this));
@@ -223,8 +218,7 @@ export class SetChannelConfigTool extends BaseTool<typeof SetChannelConfigSchema
             'setChannelConfig',
             'Set the configuration for a channel plugin. The config will be saved to settings.json under applications.channelmgr.<channelId>.',
             SetChannelConfigSchema,
-            'tools.setChannelConfig.name',
-            { 'zh-CN': '设置渠道配置', 'en-US': 'Set Config' }
+            'tools.setChannelConfig.name'
         );
         this.app = app;
         this.setExecutor(this.run.bind(this));
@@ -265,8 +259,7 @@ export class GetChannelConfigTool extends BaseTool<typeof GetChannelConfigSchema
             'getChannelConfig',
             'Get the configuration JSON for a specific channel plugin. Useful for debugging.',
             GetChannelConfigSchema,
-            'tools.getChannelConfig.name',
-            { 'zh-CN': '获取渠道配置', 'en-US': 'Get Config' }
+            'tools.getChannelConfig.name'
         );
         this.app = app;
         this.setExecutor(this.run.bind(this));
@@ -317,8 +310,7 @@ export class LoginChannelTool extends BaseTool<typeof LoginChannelSchema> {
             'loginChannel',
             '触发消息渠道的登录流程。支持的 channelId：\n  - "weixin"：微信登录（扫码）\n  - "feishu"：飞书登录（扫码创建机器人）\n  - "whatsapp"：WhatsApp 登录（扫码）\n  - "zalouser"：Zalo 登录（扫码）\n登录成功后会返回结果。',
             LoginChannelSchema,
-            'tools.loginChannel.name',
-            { 'zh-CN': '渠道登录', 'en-US': 'Channel Login' }
+            'tools.loginChannel.name'
         );
         this.app = app;
         this.setUniversalExecutor(this.run.bind(this));
@@ -501,8 +493,7 @@ export class CreateFeishuBotTool extends BaseTool<typeof CreateFeishuBotSchema> 
             'createFeishuBot',
             '通过手机扫码一键创建飞书机器人。会在界面上生成二维码供用户使用飞书 App 扫描，扫码完成后自动创建飞书应用并返回 App ID、App Secret 和用户 Open ID。',
             CreateFeishuBotSchema,
-            'tools.createFeishuBot.name',
-            { 'zh-CN': '创建飞书机器人', 'en-US': 'Create Feishu Bot' }
+            'tools.createFeishuBot.name'
         );
         this.setUniversalExecutor(this.run.bind(this));
     }
@@ -769,8 +760,7 @@ export class SendFileTool extends BaseTool<typeof SendFileSchema> {
             'SendFile',
             '发送文件给用户。在消息渠道中该文件会作为附件发送，而非以文本形式发送文件内容。',
             SendFileSchema,
-            'tools.SendFile.name',
-            { 'zh-CN': '发送文件', 'en-US': 'Send File' }
+            'tools.SendFile.name'
         );
         this.setExecutor(this.run.bind(this));
     }

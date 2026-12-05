@@ -115,8 +115,7 @@ class ListRecentTasksTool extends BaseTool<typeof ListRecentTasksSchema> {
             'listRecentTasks',
             '按照指定的起止日期列出日期范围内所有任务的信息摘要，包含任务ID、名称、时间和消息摘要',
             ListRecentTasksSchema,
-            'tools.listRecentTasks.name',
-            { 'zh-CN': '列出任务', 'en-US': 'List Tasks' }
+            'tools.listRecentTasks.name'
         );
         this.taskManagerState = taskManagerState;
         this.setExecutor(this.handleExecute.bind(this));
@@ -258,8 +257,7 @@ class AskFromTaskTool extends BaseTool<typeof AskFromTaskSchema> {
             'askFromTask',
             '给定任务ID和一个问题，由大模型根据该任务的完整对话记录回答问题',
             AskFromTaskSchema,
-            'tools.askFromTask.name',
-            { 'zh-CN': '任务追问', 'en-US': 'Ask Task' }
+            'tools.askFromTask.name'
         );
         this.taskManagerState = taskManagerState;
         this.setExecutor(this.handleExecute.bind(this));
@@ -401,8 +399,7 @@ class GetTaskHistoryTool extends BaseTool<typeof GetTaskHistorySchema> {
             'getTaskHistory',
             '获取指定任务的最近N条消息历史，可选择是否包含完整的工具调用细节',
             GetTaskHistorySchema,
-            'tools.getTaskHistory.name',
-            { 'zh-CN': '获取历史', 'en-US': 'Task History' }
+            'tools.getTaskHistory.name'
         );
         this.taskManagerState = taskManagerState;
         this.setExecutor(this.handleExecute.bind(this));
@@ -542,8 +539,7 @@ class DeleteTasksTool extends BaseTool<typeof DeleteTasksSchema> {
             'deleteTasks',
             '删除指定的一个或多个任务（含子任务）。删除后自动通知前端刷新任务列表',
             DeleteTasksSchema,
-            'tools.deleteTasks.name',
-            { 'zh-CN': '删除任务', 'en-US': 'Delete Tasks' }
+            'tools.deleteTasks.name'
         );
         this.taskManagerState = taskManagerState;
         this.setExecutor(this.handleExecute.bind(this));
