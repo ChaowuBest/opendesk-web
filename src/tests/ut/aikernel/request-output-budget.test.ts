@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import { AnthropicAdapter } from '../../../main/aikernel/adapters/anthropic.js';
 import { OpenAIAdapter } from '../../../main/aikernel/adapters/openai.js';
+import { OpenAIResponseAdapter } from '../../../main/aikernel/adapters/openai-response.js';
 import { ChatContext, UserMessage } from '../../../main/aikernel/messages.js';
 import { estimateRequestPayloadTokens } from '../../../main/aikernel/compaction/request-budget.js';
 import { ModelInstance } from '../../../main/utils/setting.js';
@@ -100,5 +101,98 @@ describe.each(['openai', 'anthropic'] as const)('%s final output budget', (provi
         const { stream, send } = createRequest(502000);
         await expect(stream[Symbol.asyncIterator]().next()).rejects.toMatchObject({ code: 'context_limit' });
         expect(send).not.toHaveBeenCalled();
+    });
+});
+
+describe('Responses 请求预算', () => {
+    const model = () => new ModelInstance('budget-test-model', 'https://example.invalid', 'key', true);
+
+    test('超窗时不发送请求，也不触发校验成功回调', async () => {
+        const adapter = new OpenAIResponseAdapter(model());
+        const create = jest.fn();
+        (adapter as any).client = { responses: { create } };
+        const onBudgetValidated = jest.fn();
+        const options = { contextBudget: { window: 1000, inputEstimate: 960 }, onBudgetValidated };
+        await expect(
+            adapter.streamComplete(new ChatContext(), false, {}, options)[Symbol.asyncIterator]().next()
+        ).rejects.toMatchObject({ code: 'context_limit' });
+        await expect(adapter.completeTextWithMetadata(new ChatContext(), false, {}, options)).rejects.toMatchObject({
+            code: 'context_limit'
+        });
+        expect(create).not.toHaveBeenCalled();
+        expect(onBudgetValidated).not.toHaveBeenCalled();
+    });
+
+    test('按剩余窗口裁剪输出额度，并传递取消信号与禁用重试设置', async () => {
+        const adapter = new OpenAIResponseAdapter(model());
+        const create = jest.fn(async function* () {
+            yield { type: 'response.completed', response: { status: 'completed' } };
+        });
+        (adapter as any).client = { responses: { create } };
+        const signal = new AbortController().signal;
+        for await (const _ of adapter.streamComplete(
+            new ChatContext(),
+            false,
+            {},
+            {
+                contextBudget: { window: 1000, inputEstimate: 600 },
+                signal,
+                disableInternalRetry: true
+            }
+        )) {
+            /* 消耗完整事件流。 */
+        }
+        expect(create).toHaveBeenCalledWith(
+            expect.objectContaining({ max_output_tokens: 350 }),
+            expect.objectContaining({ signal, maxRetries: 0 })
+        );
+    });
+
+    test('按图片而不是 base64 文本估算 Responses 图片输入', () => {
+        const image = 'data:image/png;base64,' + 'A'.repeat(100000);
+        expect(estimateRequestPayloadTokens({ type: 'input_image', image_url: image })).toBe(
+            estimateRequestPayloadTokens({ type: 'image_url', image_url: { url: image } })
+        );
+    });
+
+    test('does not count Responses ciphertext as prompt text', async () => {
+        const adapter = new OpenAIResponseAdapter(model());
+        const body = {
+            status: 'completed',
+            output: [
+                {
+                    type: 'reasoning',
+                    id: 'rs_1',
+                    encrypted_content: 'x'.repeat(110000),
+                    summary: [{ type: 'summary_text', text: 'summary' }]
+                }
+            ]
+        };
+        const create = jest.fn(async function* () {
+            yield { type: 'response.completed', response: { status: 'completed' } };
+        });
+        (adapter as any).client = { responses: { create } };
+        const context = new ChatContext();
+        const scope = (adapter as any).replayScope();
+        context.appendMessage(OpenAIResponseAdapter.parseResponseBody(body, scope).content);
+        const stream = adapter.streamComplete(
+            context,
+            false,
+            {},
+            {
+                maxCompletionTokens: 4096,
+                contextBudget: { window: 32000, inputEstimate: 1500, requireBelowTrigger: true }
+            }
+        );
+        for await (const _ of stream) {
+            /* drain */
+        }
+        expect(create).toHaveBeenCalledWith(
+            expect.objectContaining({
+                max_output_tokens: 4096,
+                input: [expect.objectContaining({ encrypted_content: body.output[0].encrypted_content })]
+            }),
+            undefined
+        );
     });
 });

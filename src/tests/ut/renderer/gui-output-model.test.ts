@@ -44,6 +44,15 @@ function text(label: string) {
 }
 
 describe('GUI assistant output model', () => {
+    test('ignores an empty reasoning part after the answer without changing part indices', () => {
+        const parts = [reasoning('分析'), text('答案'), { type: 'reasoning', rendered: '', contentLength: 0 }];
+        const items = buildAssistantOutputItems(parts, { isRunning: false });
+        expect(items.map((item) => item.type)).toEqual(['process', 'final']);
+        expect(items[1]).toMatchObject({ partIndex: 1 });
+        const running = buildAssistantOutputItems(parts, { isRunning: true });
+        expect(getVisibleAssistantOutputItems(running, { mode: 'minimal', isRunning: true, parts })).toEqual(running);
+    });
+
     test('uses only canonical minimal and verbose output modes', () => {
         expect(normalizeGuiOutputMode('minimal')).toBe('minimal');
         expect(normalizeGuiOutputMode('verbose')).toBe('verbose');

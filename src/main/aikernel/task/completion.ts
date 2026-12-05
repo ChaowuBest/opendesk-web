@@ -773,7 +773,10 @@ export async function processTaskCompletion(
                                     task,
                                     assistantMessage: assistant_message,
                                     chunkHasNewToolCall,
-                                    requestToolCalls
+                                    requestToolCalls,
+                                    ...(chunk_resp.confirmedToolCalls && {
+                                        confirmedToolCalls: collectToolCalls(chunk_resp.content)
+                                    })
                                 });
                                 if (!isCurrentTurn()) return false;
                                 if (feedback.operation === 'reject') {

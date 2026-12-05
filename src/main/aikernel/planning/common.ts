@@ -45,4 +45,5 @@ export interface SubTaskProgressInfo {
 export interface PendingSubTask {
     promise: Promise<SubTaskResult>;
     taskState?: TaskState;
+    generation?: number;
 }

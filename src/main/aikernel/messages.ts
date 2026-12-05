@@ -16,6 +16,7 @@ import { BaseTool, BaseToolset } from './tool.js';
 import { escapeHtml } from '../../common/utils/escape.js';
 import { levenshteinDistance } from '../../utils/string.js';
 import markedKatex from 'marked-katex-extension';
+import { latexMath } from '../../common/markdown/latex-math.js';
 import path from 'path';
 
 import fs from 'fs';
@@ -36,6 +37,7 @@ import type {
     BaseAssistantMessage,
     ChatContextSnapshot,
     BaseChatToolCall,
+    ToolCallProtocolMetadata,
     CompactBoundaryMetadata,
     CompactBoundaryStrategy,
     CompactBoundaryTrigger,
@@ -143,7 +145,8 @@ marked.use(
         throwOnError: false,
         displayMode: true,
         nonStandard: true
-    })
+    }),
+    latexMath
 );
 
 // 围栏语言标识 -> header 显示名映射已抽至 src/common/markdown/code-block-render.ts，
@@ -211,16 +214,36 @@ marked.use(doubleTildeStrikethrough);
  * 内联正则回溯变成主进程的同步长阻塞；所有渲染"模型产生的文本"的
  * 调用点都应当走本入口，而不是直接调用 marked.parse。
  */
-export const parseMarkdownSafe = createSafeMarkdownParser((src) => marked.parse(src));
+export const parseMarkdownSafe = createSafeMarkdownParser((src, options) => marked.parse(src, options));
 
 /**
  * This is NOT an OpenAI message part, but a message part for our own message system.
  */
+export interface ResponsesReasoningReplay {
+    scope: string;
+    item: {
+        type: 'reasoning';
+        id: string;
+        encrypted_content: string;
+        summary: { type: 'summary_text'; text: string }[];
+    };
+}
+
+/**
+ * Native output kept in task history for stateless Responses requests。
+ * TailCard 只在单次请求内有效，不随历史回放，因此这里不保存它。
+ */
+export interface ResponsesOutputReplay {
+    scope: string;
+    items: Record<string, unknown>[];
+}
+
 export class ReasoningMessagePart implements BaseReasoningMessagePart {
     type: 'reasoning' = 'reasoning';
+    responsesReplay?: ResponsesReasoningReplay[];
     content: string;
-    /** 来源：'reasoning_content' 表示来自 API 的 reasoning_content 字段，'think_tag' 表示从 <think> 标签解析 */
-    source: 'reasoning_content' | 'think_tag';
+    /** 区分原始 API 推理、从 <think> 标签提取的文本和 Responses 的可见摘要。 */
+    source: BaseReasoningMessagePart['source'];
     /** cached render result of the reasoning */
     rendered?: string;
     /** 思考耗时（秒），在思考结束时计算并持久化 */
@@ -229,7 +252,7 @@ export class ReasoningMessagePart implements BaseReasoningMessagePart {
     /** 思考开始时间戳（非枚举，不持久化），仅用于实时计算 elapsedSeconds */
     private _startedAt?: number;
 
-    constructor(content: string, source: 'reasoning_content' | 'think_tag') {
+    constructor(content: string, source: BaseReasoningMessagePart['source']) {
         this.content = content;
         this.source = source;
         Object.defineProperty(this, '_frozen', { value: false, writable: true, enumerable: false });
@@ -356,6 +379,7 @@ function inferRequiresUserAttention(toolCall: ToolCall): boolean {
 const MAX_PENDING_OUTPUT_DELTA_CHARS = 256 * 1024;
 
 export class ToolCall implements BaseChatToolCall {
+    protocolMetadata?: ToolCallProtocolMetadata;
     index: number;
     id: string;
     tool_name: string;
@@ -396,6 +420,10 @@ export class ToolCall implements BaseChatToolCall {
             enumerable: false,
             configurable: true
         });
+    }
+
+    static normalizeOpenAIArguments(args: unknown): string {
+        return typeof args === 'string' && args !== 'null' ? args : '';
     }
 
     getResultImages(): Array<{ image_url: string; media_type?: string; source?: string }> {
@@ -673,6 +701,26 @@ export class ToolCall implements BaseChatToolCall {
         return `{"compressed":"工具参数已被压缩，数据ID为 ${this.compress_id}"}`;
     }
 
+    getReplayArguments(): string | undefined {
+        if (this.shouldUseLegacyCompressedArgsPlaceholder()) return this.getLegacyCompressedArgsText();
+        if (!isValidToolCallArgs(this.args_string)) {
+            const recovered = tryExtractFirstJson(this.args_string);
+            if (!recovered) {
+                logger.warn(
+                    `Dropping tool call "${this.tool_name}" (id=${this.id}) from OpenAI context: ` +
+                        `args_string is not valid JSON. Raw args: ${this.args_string?.substring(0, 200)}`
+                );
+                return undefined;
+            }
+            logger.info(
+                `Recovered partial JSON for tool call "${this.tool_name}" (id=${this.id}) in OpenAI context: ` +
+                    'extracted valid prefix from malformed args_string'
+            );
+            this.args_string = recovered;
+        }
+        return this.args_string || '{}';
+    }
+
     setTool(tool: BaseTool<any>) {
         this.tool = tool;
     }
@@ -828,6 +876,11 @@ export class ToolCall implements BaseChatToolCall {
         </div>`;
     }
 
+    static fromOpenAI(raw: any): ToolCall {
+        // Some providers return the literal string "null" instead of JSON null.
+        return new ToolCall(raw.index, raw.id, raw.function.name, ToolCall.normalizeOpenAIArguments(raw.function.arguments));
+    }
+
     static assign(tool_call_obj: object): ToolCall {
         Object.setPrototypeOf(tool_call_obj, ToolCall.prototype);
         const tc = tool_call_obj as ToolCall;
@@ -858,6 +911,19 @@ export class ToolCallMessagePart implements BaseToolCallMessagePart {
      */
     constructor() {}
 
+    findByIdentity(id?: string, index?: number): ToolCall | undefined {
+        if (id) {
+            const exact = this.toolcalls.find((call) => call.id === id);
+            if (exact) return exact;
+        }
+        if (!Number.isInteger(index)) return undefined;
+        for (let i = this.toolcalls.length - 1; i >= 0; i--) {
+            const call = this.toolcalls[i];
+            if (call.index === index && (!id || typeof call.id !== 'string' || !call.id.trim())) return call;
+        }
+        return undefined;
+    }
+
     push(toolcall: ToolCall) {
         const hasValidId = typeof toolcall.id === 'string' && toolcall.id.trim().length > 0;
         const hasValidIndex = typeof toolcall.index === 'number' && Number.isInteger(toolcall.index);
@@ -866,21 +932,7 @@ export class ToolCallMessagePart implements BaseToolCallMessagePart {
             typeof toolcall.tool_name === 'string' &&
             toolcall.tool_name.trim().length > 0 &&
             toolcall.tool_name !== 'unknown';
-        let target = hasValidId ? this.toolcalls.find((tc) => tc.id === toolcall.id) : undefined;
-        if (target === undefined && hasValidIndex) {
-            for (let i = this.toolcalls.length - 1; i >= 0; i--) {
-                const candidate = this.toolcalls[i];
-                if (candidate.index !== toolcall.index) {
-                    continue;
-                }
-
-                const candidateHasValidId = typeof candidate.id === 'string' && candidate.id.trim().length > 0;
-                if (!hasValidId || !candidateHasValidId) {
-                    target = candidate;
-                    break;
-                }
-            }
-        }
+        let target = this.findByIdentity(hasValidId ? toolcall.id : undefined, toolcall.index);
         // 无 id、无 index、无 name 的分片只能是最新调用的参数续传：部分 OpenAI 兼容网关
         // 只在首片带 index/id，续传参数分片三者皆无。若在此新建调用，会凭空产生一个
         // tool_name 为空（且参数被劈开）的孤儿调用，进而让渲染层拿到 undefined 名称。
@@ -890,6 +942,7 @@ export class ToolCallMessagePart implements BaseToolCallMessagePart {
         if (target === undefined) {
             this.toolcalls.push(toolcall);
         } else {
+            target.protocolMetadata ??= toolcall.protocolMetadata;
             // Handle the case where args_string might be the string "null" instead of proper JSON.
             const args_to_append = toolcall.args_string === 'null' ? '' : (toolcall.args_string ?? '');
             target.args_string = (target.args_string ?? '') + args_to_append;
@@ -1266,7 +1319,7 @@ export class ErrorMessagePart implements BaseErrorMessagePart {
 
 export class ImageMessagePart implements BaseImageMessagePart {
     type: 'image_url' = 'image_url';
-    image_url: { url: string };
+    image_url: { url: string; detail?: 'auto' | 'low' | 'high' };
     rendered?: string;
     /**
      * 当设置此字段时，图片已保存到本地文件，发送给模型的是文本引用
@@ -1673,7 +1726,10 @@ export class UserMessage implements BaseUserMessage {
     }
 }
 
-export type AssistantMessagePart = TextMessagePart | ReasoningMessagePart | ToolCallMessagePart | ErrorMessagePart;
+export type AssistantMessagePart = (TextMessagePart | ReasoningMessagePart | ToolCallMessagePart | ErrorMessagePart) & {
+    responsesRound?: ResponsesOutputReplay;
+    responsesRoundEnd?: true;
+};
 
 export interface CompletionUsageCheckpoint {
     startPartIndex: number;
@@ -1809,10 +1865,39 @@ export class AssistantMessage implements BaseAssistantMessage {
      * Merges the give message to this message and returns itself
      */
     mergeChunk(chunk: AssistantMessage): AssistantMessage {
+        if (chunk instanceof ToolCallUpdateChunk) {
+            for (const update of chunk.updates) this.applyToolCallUpdate(update);
+            return this;
+        }
+        const replay = chunk.content[0]?.responsesRound;
         for (const part of chunk.content) {
+            if (part.responsesRound && part.type === 'reasoning' && !part.content && !part.responsesReplay) continue;
             this.appendPart(part);
         }
+        if (replay) this.recordResponsesOutput(replay);
         return this;
+    }
+
+    private applyToolCallUpdate(update: ToolCallUpdate): void {
+        for (let i = this.content.length - 1; i >= this._thinkRoundStartPartIndex; i--) {
+            const part = this.content[i];
+            if (part.type !== 'tool_call') continue;
+            const call = part.findByIdentity(update.id, update.index);
+            if (call) {
+                if (update.id && !call.id) call.id = update.id;
+                call.protocolMetadata ??= update.protocolMetadata;
+                return;
+            }
+        }
+    }
+
+    recordResponsesOutput(replay: ResponsesOutputReplay): void {
+        if (!replay.items.length) return;
+        const start = this._thinkRoundStartPartIndex;
+        if (this.content.length === start) this.appendReasoningContent('');
+        // Keep both anchors with the parts so a trimmed or rolled-back round cannot replay its full output.
+        this.content[start].responsesRound = replay;
+        this.content[this.content.length - 1].responsesRoundEnd = true;
     }
 
     /**
@@ -1841,7 +1926,7 @@ export class AssistantMessage implements BaseAssistantMessage {
         if (part.type === 'text') {
             this.appendText(part.text);
         } else if (part.type === 'reasoning') {
-            this.appendReasoningContent(part.content, part.source);
+            this.appendReasoningContent(part.content, part.source, part.responsesReplay);
         } else if (part.type === 'tool_call') {
             this.appendToolCallPart(part);
         } else if (part.type === 'error') {
@@ -1905,7 +1990,8 @@ export class AssistantMessage implements BaseAssistantMessage {
 
     appendReasoningContent(
         content: string,
-        source: 'reasoning_content' | 'think_tag' = 'reasoning_content'
+        source: BaseReasoningMessagePart['source'] = 'reasoning_content',
+        replay?: ResponsesReasoningReplay[]
     ): AssistantMessage {
         this._allowThinkTagParsing = false;
         this._allowImplicitThinkClose = false;
@@ -1924,6 +2010,10 @@ export class AssistantMessage implements BaseAssistantMessage {
         } else {
             this._finalizeLastReasoning();
             this.content.push(new ReasoningMessagePart(content, source));
+        }
+        if (replay?.length) {
+            const part = this.content[this.content.length - 1] as ReasoningMessagePart;
+            (part.responsesReplay ??= []).push(...replay);
         }
         return this;
     }
@@ -2291,11 +2381,12 @@ export class AssistantMessage implements BaseAssistantMessage {
         );
     }
 
-    private buildOpenAIMessagesFromParts(
+    buildOpenAIMessagesFromParts(
         parts: ReadonlyArray<AssistantMessagePart>,
         toolResultOverrides?: Map<string, string>,
         supportsVision: boolean = true,
-        hydratedToolImages?: ReadonlyMap<string, ToolResultImage[]>
+        hydratedToolImages?: ReadonlyMap<string, ToolResultImage[]>,
+        toolCallExtraContent?: (call: ToolCall) => object | undefined
     ): object[] {
         const messages: object[] = [];
 
@@ -2329,53 +2420,28 @@ export class AssistantMessage implements BaseAssistantMessage {
                     break;
                 }
                 case 'tool_call': {
-                    const validToolcalls: ToolCall[] = [];
-                    for (const tc of part.toolcalls) {
-                        const argsToCheck = tc.shouldUseLegacyCompressedArgsPlaceholder()
-                            ? `{"compressed":"placeholder"}`
-                            : tc.args_string || '';
-                        if (!isValidToolCallArgs(argsToCheck)) {
-                            const extracted = tryExtractFirstJson(tc.args_string);
-                            if (extracted) {
-                                logger.info(
-                                    `Recovered partial JSON for tool call "${tc.tool_name}" (id=${tc.id}) in OpenAI context: ` +
-                                        `extracted valid prefix from malformed args_string`
-                                );
-                                tc.args_string = extracted;
-                                validToolcalls.push(tc);
-                            } else {
-                                logger.warn(
-                                    `Dropping tool call "${tc.tool_name}" (id=${tc.id}) from OpenAI context: ` +
-                                        `args_string is not valid JSON. Raw args: ${tc.args_string?.substring(0, 200)}`
-                                );
-                            }
-                            continue;
-                        }
-                        validToolcalls.push(tc);
-                    }
-
-                    if (validToolcalls.length === 0) {
+                    const calls = part.toolcalls.flatMap((call) => {
+                        const args = call.getReplayArguments();
+                        return args === undefined ? [] : [{ call, args }];
+                    });
+                    if (calls.length === 0) {
                         /* 如果当前没有有效的 toolcall，则直接处理下一个 message part 即可,
                          * 连 processCurrentMessage 都不需要调用 */
                         break;
                     }
 
-                    const toolCallObjects = validToolcalls.map((tc) => {
-                        const shouldCompressArgs = tc.shouldUseLegacyCompressedArgsPlaceholder();
+                    const toolCallObjects = calls.map(({ call, args }) => {
+                        const extraContent = toolCallExtraContent?.(call);
                         return {
-                            id: tc.id,
+                            ...(extraContent && { extra_content: extraContent }),
+                            id: call.id,
                             type: 'function',
-                            function: {
-                                name: tc.tool_name,
-                                arguments: shouldCompressArgs
-                                    ? tc.getLegacyCompressedArgsText()
-                                    : tc.args_string || '{}'
-                            }
+                            function: { name: call.tool_name, arguments: args }
                         };
                     });
 
                     processCurrentMessage({ tool_calls: toolCallObjects });
-                    for (const toolcall of validToolcalls) {
+                    for (const { call: toolcall } of calls) {
                         const toolCallMsg: any = { role: 'tool', tool_call_id: toolcall.id };
                         toolCallMsg.content = AssistantMessage.buildOpenAIToolResultContent(
                             toolcall,
@@ -2384,7 +2450,7 @@ export class AssistantMessage implements BaseAssistantMessage {
                         messages.push(toolCallMsg);
                     }
                     if (supportsVision) {
-                        const imageContent = validToolcalls.flatMap((toolcall) =>
+                        const imageContent = calls.flatMap(({ call: toolcall }) =>
                             // 外置图片优先用请求前回灌的完整原图；未回灌时退回内联缩略图
                             (hydratedToolImages?.get(toolcall.id) ?? toolcall.getResultImages()).flatMap((image) => [
                                 {
@@ -2506,7 +2572,10 @@ export class AssistantMessage implements BaseAssistantMessage {
         return messages;
     }
 
-    static parseOpenAIMessage(openai_message: any): AssistantMessage {
+    static parseOpenAIMessage(
+        openai_message: any,
+        parseToolCall: (raw: any) => ToolCall | undefined = ToolCall.fromOpenAI
+    ): AssistantMessage {
         const message = new AssistantMessage();
 
         // 兼容不同 API 提供商的思考内容字段：优先 reasoning_content，其次 reasoning
@@ -2527,30 +2596,36 @@ export class AssistantMessage implements BaseAssistantMessage {
         if (tool_calls) {
             const part = new ToolCallMessagePart();
             for (const tool_call of tool_calls) {
-                const args = tool_call['function']['arguments'];
-                // Some providers return the literal string "null" instead of JSON null
-                const args_string = args === 'null' ? '' : (args ?? '');
-                const tc = new ToolCall(
-                    tool_call['index'],
-                    tool_call['id'],
-                    tool_call['function']['name'],
-                    args_string
-                );
-                part.push(tc);
+                const tc = parseToolCall(tool_call);
+                if (tc) part.push(tc);
             }
-            message.content.push(part);
+            if (part.toolcalls.length) message.content.push(part);
         }
         return message;
     }
 }
 
+export interface ToolCallUpdate {
+    id?: string;
+    index?: number;
+    protocolMetadata?: ToolCallProtocolMetadata;
+}
+
+/** Stream-only updates for calls already declared. They carry no assistant content. */
+export class ToolCallUpdateChunk extends AssistantMessage {
+    constructor(readonly updates: readonly ToolCallUpdate[]) {
+        super();
+    }
+}
+
 export class AssistantResponse {
     content: AssistantMessage;
-    finish_reason: 'stop' | 'error' | 'tool_calls' | null;
+    finish_reason: 'stop' | 'error' | 'tool_calls' | 'length' | 'content_filter' | null;
+    confirmedToolCalls?: true;
     usage?: Usage;
     request_error?: Error;
 
-    constructor(content: AssistantMessage, finish_reason: 'stop' | 'error' | 'tool_calls' | null = null) {
+    constructor(content: AssistantMessage, finish_reason: AssistantResponse['finish_reason'] = null) {
         this.content = content;
         this.finish_reason = finish_reason;
     }
@@ -2759,16 +2834,12 @@ export class CompactSeparatorMessage implements BaseCompactSeparatorMessage {
         return obj as CompactSeparatorMessage;
     }
 
+    toModelText(): string {
+        return `[上下文压缩通知] 以下是对之前对话历史的结构化总结。此前的消息已被压缩并省略，请基于以下总结继续对话：\n\n${this.summary}`;
+    }
+
     toOpenAIMessage(): object {
-        return {
-            role: 'user',
-            content: [
-                {
-                    type: 'text',
-                    text: `[上下文压缩通知] 以下是对之前对话历史的结构化总结。此前的消息已被压缩并省略，请基于以下总结继续对话：\n\n${this.summary}`
-                }
-            ]
-        };
+        return { role: 'user', content: [{ type: 'text', text: this.toModelText() }] };
     }
 
     async render(): Promise<void> {

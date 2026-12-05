@@ -1,11 +1,18 @@
 import { jest } from '@jest/globals';
 import * as http from 'http';
 import * as net from 'net';
+import { OpenAIAdapter } from '../../../main/aikernel/adapters/openai.js';
 import { LLM } from '../../../main/aikernel/llm.js';
 import { ChatContext, UserMessage } from '../../../main/aikernel/messages.js';
-import { fetchVisionSupportFromAPI, resolveModelVisionSupport } from '../../../main/utils/model-context.js';
+import {
+    fetchContextSizeFromAPI,
+    fetchVisionSupportFromAPI,
+    resolveModelReasoningEfforts,
+    resolveModelVisionSupport
+} from '../../../main/utils/model-context.js';
 import { fetchModelUrl } from '../../../main/utils/model-network.js';
-import { Setting, isLogRawLlmRequestEnabled, DebugModeSchema } from '../../../main/utils/setting.js';
+import { classifyModelRequestError } from '../../../main/utils/model-request-error.js';
+import { Setting, isLogRawLlmRequestEnabled, DebugModeSchema, ModelInstance } from '../../../main/utils/setting.js';
 import { logger } from '../../../main/utils/logger.js';
 import { AbstractPlatform, setPlatform, type PlatformFetchOptions } from '../../../platforms/base.js';
 import { CliPlatform } from '../../../platforms/cli.js';
@@ -47,6 +54,13 @@ class RecordingPlatform extends AbstractPlatform {
         if (url.endsWith('/models')) {
             return jsonResponse({
                 data: [{ id: 'mock-unknown-vision', capabilities: { vision: true }, context_length: 8192 }]
+            });
+        }
+
+        if (url.endsWith('/responses')) {
+            return jsonResponse({
+                status: 'completed',
+                output: [{ type: 'message', content: [{ type: 'output_text', text: 'responses-ok' }] }]
             });
         }
 
@@ -155,7 +169,7 @@ function streamResponse(chunks: object[]): Response {
 function configureSettings(
     noProxy: boolean,
     noSSL: boolean,
-    providerType: 'openai' | 'anthropic' = 'openai',
+    providerType: 'openai' | 'anthropic' | 'openai-response' = 'openai',
     baseUrl = 'https://model.local/v1',
     chatModelName = 'gpt-4o'
 ): void {
@@ -335,6 +349,132 @@ describe('model network configuration', () => {
         }
     });
 
+    test.each([
+        {
+            limit: 'daily requests',
+            quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier',
+            expectedFinish: 'error',
+            expectedRequests: 1
+        },
+        {
+            limit: 'paid daily requests',
+            quotaId: 'GenerateRequestsPerDayPerProjectPerModel',
+            expectedFinish: 'error',
+            expectedRequests: 1
+        },
+        {
+            limit: 'daily input tokens',
+            quotaId: 'GenerateContentInputTokensPerModelPerDay-FreeTier',
+            expectedFinish: 'error',
+            expectedRequests: 1
+        },
+        {
+            limit: 'reworded monthly spend cap',
+            message: 'Quota exhausted: the monthly spending limit for this billing account has been reached.',
+            expectedFinish: 'error',
+            expectedRequests: 1
+        },
+        {
+            limit: 'monthly billing account spend',
+            message:
+                'Your billing account has exceeded its monthly spending cap. Please go to AI Studio to manage your billing.',
+            expectedFinish: 'error',
+            expectedRequests: 1
+        },
+        {
+            limit: 'requests per minute',
+            quotaId: 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier',
+            expectedFinish: 'stop',
+            expectedRequests: 2
+        }
+    ])('handles a Gemini 429 for $limit', async ({ quotaId, message, expectedFinish, expectedRequests }) => {
+        const platform = new RecordingPlatform();
+        setPlatform(platform);
+        const errorBody = {
+            code: 429,
+            message: message ?? 'Quota exceeded',
+            status: 'RESOURCE_EXHAUSTED',
+            details: quotaId
+                ? [
+                      {
+                          '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+                          violations: [{ quotaId: 'GenerateRequestsPerMinutePerProjectPerModel' }, { quotaId }]
+                      }
+                  ]
+                : undefined
+        };
+        const envelope = { error: errorBody };
+        const response = new Response(JSON.stringify(quotaId ? [envelope] : envelope), {
+            status: 429,
+            headers: { 'content-type': 'application/json', 'retry-after-ms': '1', 'x-should-retry': 'true' }
+        });
+        const fetch = jest.spyOn(platform, 'fetch').mockResolvedValueOnce(response);
+        const adapter = new OpenAIAdapter(
+            new ModelInstance(
+                'gemini-3.6-flash',
+                'https://generativelanguage.googleapis.com/v1beta/openai/',
+                'test-key',
+                true
+            )
+        );
+
+        const chunks = [];
+        for await (const chunk of adapter.streamComplete(userContext(), false)) {
+            chunks.push(chunk);
+        }
+
+        expect(fetch).toHaveBeenCalledTimes(expectedRequests);
+        expect(chunks.at(-1)?.finish_reason).toBe(expectedFinish);
+        if (expectedFinish === 'error') {
+            const error = chunks.at(-1)?.request_error;
+            expect(error?.metadata.status).toBe(429);
+            expect(error?.cause).toMatchObject({
+                error: {
+                    code: 429,
+                    status: 'RESOURCE_EXHAUSTED',
+                    message: errorBody.message,
+                    ...(quotaId ? { details: errorBody.details } : {})
+                }
+            });
+            expect(error?.message).not.toContain('QuotaFailure');
+            expect(classifyModelRequestError(error)).toBe('non_retryable');
+        }
+    });
+
+    test('推理档位优先使用 Google 直连接口策略，再使用 OpenAI 型号策略', () => {
+        const googleUrl = 'https://generativelanguage.googleapis.com/v1beta/openai/';
+        expect(resolveModelReasoningEfforts({ model_name: 'gemini-3-pro', base_url: googleUrl })).toEqual([
+            '',
+            'low',
+            'high'
+        ]);
+        expect(resolveModelReasoningEfforts({ model_name: 'gpt-5', base_url: googleUrl })).toEqual(['']);
+        expect(resolveModelReasoningEfforts({ model_name: 'gpt-5', provider_type: 'openai-response' })).toEqual([
+            '',
+            'low',
+            'medium',
+            'high'
+        ]);
+        expect(resolveModelReasoningEfforts({ model_name: 'gpt-4o', provider_type: 'openai-response' })).toEqual(['']);
+    });
+
+    test('切换同名模型的协议后，验证和聊天改走 Responses，但向量请求仍走 embeddings', async () => {
+        const platform = new RecordingPlatform();
+        setPlatform(platform);
+        configureSettings(false, false);
+        await LLM.complete(userContext(), 'chat');
+        configureSettings(false, false, 'openai-response');
+        await LLM.verifyModel(Setting.getInstance().getModelInstance('chat', 'chat')!);
+        expect(await LLM.ask('hello', 'chat')).toBe('responses-ok');
+        expect(await LLM.embed('query')).toEqual([0.1, 0.2, 0.3]);
+        expect(platform.records.map((record) => new URL(record.url).pathname)).toEqual([
+            '/v1/chat/completions',
+            '/v1/responses',
+            '/v1/responses',
+            '/v1/embeddings'
+        ]);
+    });
+
     test('no_ssl 不通过进程级环境变量关闭其它请求的 TLS 校验', async () => {
         const platform = new RecordingPlatform();
         setPlatform(platform);
@@ -447,6 +587,23 @@ describe('model network configuration', () => {
             skipTlsVerification: true
         });
         expect(process.env.NO_PROXY).toBe('existing.local');
+    });
+
+    test('model metadata API trims the trailing slash of the Google AI Studio template base URL', async () => {
+        const platform = new RecordingPlatform();
+        setPlatform(platform);
+
+        const contextSize = await fetchContextSizeFromAPI({
+            base_url: 'https://generativelanguage.googleapis.com/v1beta/openai/',
+            api_key: 'test-key',
+            model_name: 'gemini-3-pro'
+        });
+
+        expect(contextSize).toBe(8192);
+        expect(platform.records).toHaveLength(1);
+        expect(platform.records[0].url).toBe(
+            'https://generativelanguage.googleapis.com/v1beta/openai/models/gemini-3-pro'
+        );
     });
 
     test('resolveModelVisionSupport prefers manual vision config over the builtin table', () => {

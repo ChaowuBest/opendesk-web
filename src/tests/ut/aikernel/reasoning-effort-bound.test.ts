@@ -27,7 +27,10 @@ describe('LLM reasoning effort bounds', () => {
 
     test.each([
         ['glm-5.3', 'low'],
-        ['gpt-5', 'none']
+        ['gpt-5', 'low'],
+        ['openai/GPT-5-nano-2025-08-07', 'medium'],
+        ['gpt-6-astra', 'low'],
+        ['unknown-model', 'none']
     ])('摘要元数据请求使用 %s 支持的最低档位 %s', async (modelName, effort) => {
         configureModel('summary-model', modelName);
         jest.spyOn(LLM, 'supportsVision').mockResolvedValue(false);
@@ -50,10 +53,14 @@ describe('LLM reasoning effort bounds', () => {
         expect(LLM.getMaximalReasoningEffort('glm53')).toBe('max');
     });
 
-    test('gpt-5 支持 none 但不支持 max：最低为 none、最高为 high', () => {
+    test('档位边界只由 model-context 决定，与网关协议无关', () => {
+        // 第三方 Chat Completions 网关与原生端点使用同一份档位表
         configureModel('gpt5', 'gpt-5');
-        expect(LLM.getMinimalReasoningEffort('gpt5')).toBe('none');
+        expect(LLM.getMinimalReasoningEffort('gpt5')).toBe('low');
         expect(LLM.getMaximalReasoningEffort('gpt5')).toBe('high');
+        configureModel('gpt52', 'gpt-5.2');
+        expect(LLM.getMinimalReasoningEffort('gpt52')).toBe('none');
+        expect(LLM.getMaximalReasoningEffort('gpt52')).toBe('max');
     });
 
     test('未匹配 model-context 的模型沿用系统默认边界 none / max', () => {

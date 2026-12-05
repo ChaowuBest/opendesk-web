@@ -76,6 +76,26 @@ describe('task subscription feedback', () => {
         jest.restoreAllMocks();
     });
 
+    test('shares an update sequence between rendered snapshots and all published frames', async () => {
+        const task = createTaskWithUserMessage();
+        const send = jest.fn<BaseTaskUpdateSubscriber['send']>();
+        const subscriber = new BaseTaskUpdateSubscriber();
+        subscriber.send = send;
+        task.addSubscriber(subscriber);
+
+        expect(task.toRenderJSON()).toMatchObject({ task_update_sequence: 0 });
+        await task.sendSubscriptionFeedback(0);
+        expect(send).toHaveBeenNthCalledWith(1, expect.objectContaining({ type: 'user' }), 1);
+        expect(task.toRenderJSON()).toMatchObject({ task_update_sequence: 1 });
+
+        const reply = new AssistantMessage();
+        reply.content.push(new TextMessagePart('answer'));
+        task.chat_context.appendMessage(reply);
+        await task.sendAssistantMessageReplace(reply);
+        expect(send).toHaveBeenNthCalledWith(2, expect.objectContaining({ type: 'assistant_replace' }), 2);
+        expect(task.toRenderJSON()).toMatchObject({ task_update_sequence: 2 });
+    });
+
     test('skips user chunks with an out-of-bounds part index', async () => {
         const task = createTaskWithUserMessage();
         const chunks: TaskUpdateChunk[] = [];

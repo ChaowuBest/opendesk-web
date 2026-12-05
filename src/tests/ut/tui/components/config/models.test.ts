@@ -178,21 +178,26 @@ describe('ModelConfigPage', () => {
         expect(effortField.options).toEqual(['', 'none', 'low', 'medium', 'high', 'max']);
     });
 
-    test('filters reasoning effort options by the model-context table', () => {
-        // gpt-5 在 model-context 中限制为 none/low/medium/high（无 max）
-        const page = openEditForm({
-            alias: '',
-            provider_name: 'provider-a',
-            model_name: 'gpt-5',
-            model_type: 'chat'
-        });
+    test.each(['openai', 'openai-response', 'anthropic'] as const)(
+        'reasoning effort options depend only on the model, not on %s',
+        (provider_type) => {
+            Setting.updateInstanceData({
+                providers: [{ name: 'provider-a', provider_type, base_url: 'https://gateway.test/v1' }]
+            });
+            const page = openEditForm({
+                alias: '',
+                provider_name: 'provider-a',
+                model_name: 'gpt-5',
+                model_type: 'chat'
+            });
 
-        const items = getFormItems(page);
-        const effortField = items.find((item) => item.key === 'reasoning_effort');
+            const items = getFormItems(page);
+            const effortField = items.find((item) => item.key === 'reasoning_effort');
 
-        expect(effortField.options).toEqual(['', 'none', 'low', 'medium', 'high']);
-        expect(effortField.options).not.toContain('max');
-    });
+            // 档位由 model-context 决定，与协议类型无关
+            expect(effortField.options).toEqual(['', 'low', 'medium', 'high']);
+        }
+    );
 
     test.each(['1.5', '9007199254740992'])('rejects non-integer max_output_tokens %s', (value) => {
         const page = openEditForm({ alias: '', provider_name: 'provider-a', model_name: '', model_type: 'chat' });

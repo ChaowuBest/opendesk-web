@@ -27,6 +27,16 @@ describe('model request error classification', () => {
         expect(classifyModelRequestError(new ModelRequestError({ message: 'failed', status }))).toBe(expected);
     });
 
+    test.each([
+        ['openai', 'retryable'],
+        ['openai-response', 'retryable'],
+        ['anthropic', 'unknown'],
+        [undefined, 'unknown']
+    ] as const)('classifies a bare 429 rate_limit_error from %s as %s', (provider, expected) => {
+        const error = new ModelRequestError({ provider, status: 429, type: 'rate_limit_error', message: 'limited' });
+        expect(classifyModelRequestError(error)).toBe(expected);
+    });
+
     test('distinguishes OpenAI rate limiting from exhausted credit although both use 429', () => {
         const transient = new ModelRequestError({
             provider: 'openai',

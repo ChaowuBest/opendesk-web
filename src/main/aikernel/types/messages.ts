@@ -46,7 +46,7 @@ export interface BaseTextMessagePart {
 export interface BaseReasoningMessagePart {
     type: 'reasoning';
     content: string;
-    source: 'reasoning_content' | 'think_tag';
+    source: 'reasoning_content' | 'think_tag' | 'responses_summary';
     rendered?: string;
     elapsedSeconds?: number;
 }
@@ -105,7 +105,12 @@ export interface ToolCallMicrocompactMetadata {
     replacement_text?: string;
 }
 
+export interface ToolCallProtocolMetadata {
+    google: { scope: string; thoughtSignature: string };
+}
+
 export interface BaseChatToolCall {
+    protocolMetadata?: ToolCallProtocolMetadata;
     index: number;
     id: string;
     tool_name: string;

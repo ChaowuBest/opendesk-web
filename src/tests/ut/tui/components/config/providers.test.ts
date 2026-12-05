@@ -3,7 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { Setting, setCustomOpendeskDirectory } from '../../../../../main/utils/setting.js';
-import { ProviderConfigPage } from '../../../../../main/tui/components/config/providers.js';
+import { ProviderConfigPage, PROVIDER_TEMPLATES } from '../../../../../main/tui/components/config/providers.js';
 import { setRuntimeLocale } from '../../../../../locale/index.js';
 
 function createTuiMock() {
@@ -57,6 +57,25 @@ describe('ProviderConfigPage', () => {
     function saveProvider(page: ProviderConfigPage, values: Record<string, any>) {
         (page as unknown as { saveProvider: (v: Record<string, any>) => void }).saveProvider(values);
     }
+
+    test('new OpenAI template uses Responses without migrating an existing OpenAI provider', () => {
+        const template = PROVIDER_TEMPLATES.find((item) => item.name === 'openai');
+        expect(template?.provider_type).toBe('openai-response');
+        saveProvider(openPage(), { ...template, name: 'new-openai' });
+        expect(
+            Setting.getInstance()
+                .getData()
+                .providers.map((item) => item.provider_type)
+        ).toEqual(['openai', 'openai-response']);
+    });
+
+    test('Google AI Studio template targets the OpenAI-compatible endpoint', () => {
+        const template = PROVIDER_TEMPLATES.find((item) => item.name === 'google-ai-studio');
+        expect(template?.displayName).toBe('Google AI Studio');
+        expect(template?.base_url).toBe('https://generativelanguage.googleapis.com/v1beta/openai/');
+        // 未声明 provider_type 即沿用默认的 Chat Completions 协议
+        expect(template?.provider_type).toBeUndefined();
+    });
 
     test('rejects a duplicate provider name without saving', () => {
         const page = openPage();

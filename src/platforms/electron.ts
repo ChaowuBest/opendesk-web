@@ -132,12 +132,11 @@ export class ElectronTaskUpdateSubscriber extends BaseTaskUpdateSubscriber {
      * Send a message to the subscriber
      * @param chunkUpdate the chunk update to send
      */
-    send(chunkUpdate: TaskUpdateChunk) {
-        safeSendToWebFrame(
-            this.senderFrame,
-            `taskManager:taskUpdate:${this.subscription_id}`,
-            serializeTaskUpdateForRender(chunkUpdate)
-        );
+    send(chunkUpdate: TaskUpdateChunk, sequence?: number) {
+        safeSendToWebFrame(this.senderFrame, `taskManager:taskUpdate:${this.subscription_id}`, {
+            ...serializeTaskUpdateForRender(chunkUpdate),
+            task_update_sequence: sequence
+        });
     }
 }
 

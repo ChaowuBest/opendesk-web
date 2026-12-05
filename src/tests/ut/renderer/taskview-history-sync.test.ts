@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, afterEach, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
+import { taskInitialSubmissions } from '../../../renderer/utils/task-initial-submissions.js';
 
 const realTimerGlobals = {
     setTimeout: globalThis.setTimeout,
@@ -28,6 +29,18 @@ describe('task-view streaming history sync (copy/export source)', () => {
     let receive: (progress: Record<string, unknown>) => void;
     let view: any;
     let writeText: ReturnType<typeof jest.fn>;
+
+    async function mountView(taskId: string, background = false) {
+        view = document.createElement('task-view');
+        view.setAttribute('task_id', taskId);
+        view.setAttribute('embedded', '');
+        if (background) view.setAttribute('data-background', '');
+        const ready = new Promise<void>((resolve) => {
+            view.addEventListener('task-view-content-ready', () => resolve(), { once: true });
+        });
+        document.body.appendChild(view);
+        await ready;
+    }
 
     beforeAll(async () => {
         const { window } = parseHTML('<!doctype html><html><body></body></html>');
@@ -105,6 +118,9 @@ describe('task-view streaming history sync (copy/export source)', () => {
                 setReasoningEffort() {}
                 setStopMode() {}
                 setSlashCommandContext() {}
+                setTaskLoading(loading: boolean) {
+                    this.toggleAttribute('data-test-loading', loading);
+                }
             }
         );
         customElements.define(
@@ -130,11 +146,7 @@ describe('task-view streaming history sync (copy/export source)', () => {
             }),
             unsubscribeTaskUpdate: jest.fn(async () => undefined)
         };
-        view = document.createElement('task-view') as any;
-        view.setAttribute('task_id', 'history-sync-task');
-        view.setAttribute('embedded', '');
-        document.body.appendChild(view);
-        for (let i = 0; i < 10 && !receive; i++) await Promise.resolve();
+        await mountView('history-sync-task');
 
         writeText = jest.fn(async () => undefined);
         Object.defineProperty(globalThis, 'navigator', {
@@ -152,6 +164,208 @@ describe('task-view streaming history sync (copy/export source)', () => {
         type: 'text',
         text,
         rendered: `<p>${text}</p>`
+    });
+
+    test('loads the first message if it arrives while the live subscription is being registered', async () => {
+        view.remove();
+        const part = textPart('first message');
+        const firstMessage = { role: 'user', message_id: 'first-user', content: [part] };
+        const messages: (typeof firstMessage)[] = [];
+        window.taskManagerAPI.getFullTask = jest.fn(async () => ({
+            task_status: 'running',
+            chat_context: { messages: [...messages] }
+        }));
+        window.taskManagerAPI.subscribeTaskUpdate = jest.fn(async () => {
+            messages.push(firstMessage);
+            return 'history-sync-first-message';
+        });
+
+        await mountView('first-message-task');
+
+        expect(view.querySelector('#user-msg-first-user')?.textContent).toContain(part.text);
+    });
+
+    test.each([false, true])(
+        'renders a first message received during reload once (in snapshot: %s)',
+        async (inSnapshot) => {
+            view.remove();
+            const part = textPart('first message');
+            window.taskManagerAPI.getFullTask = jest.fn(async () => {
+                receive?.({
+                    type: 'user',
+                    task_status: 'running',
+                    message_id: 'first-user',
+                    last_part: part,
+                    task_update_sequence: 1
+                });
+                return {
+                    task_status: inSnapshot ? 'running' : 'waiting',
+                    task_update_sequence: inSnapshot ? 1 : 0,
+                    chat_context: {
+                        messages: inSnapshot ? [{ role: 'user', message_id: 'first-user', content: [part] }] : []
+                    }
+                };
+            });
+            receive = undefined as unknown as typeof receive;
+            await mountView('first-message-task');
+
+            expect(view.querySelectorAll('#user-msg-first-user')).toHaveLength(1);
+            expect(
+                view._historyMessages.find((message: any) => message.message_id === 'first-user')?.content
+            ).toHaveLength(1);
+        }
+    );
+
+    test('ignores assistant frames already covered by the first snapshot and replays newer frames', async () => {
+        view.remove();
+        const frame = (text: string, sequence: number) => ({
+            type: 'assistant',
+            task_status: 'running',
+            message_id: 'first-reply',
+            last_part_index: 0,
+            last_part: textPart(text),
+            streaming: true,
+            task_update_sequence: sequence
+        });
+        window.taskManagerAPI.getFullTask = jest.fn(async () => {
+            receive(frame('old reply', 1));
+            return {
+                task_status: 'running',
+                task_update_sequence: 2,
+                chat_context: {
+                    messages: [{ role: 'assistant', message_id: 'first-reply', content: [textPart('full snapshot')] }]
+                }
+            };
+        });
+
+        await mountView('first-message-task');
+        receive(frame('late old reply', 2));
+        view._assistantProgressBuffer.flush();
+        expect(view.querySelector('#message-container-first-reply')?.textContent).toContain('full snapshot');
+
+        receive(frame('new reply', 3));
+        view._assistantProgressBuffer.flush();
+        expect(view.querySelector('#message-container-first-reply')?.textContent).toContain('new reply');
+    });
+
+    test('does not revive a stopped task when its first user event predates the snapshot', async () => {
+        view.remove();
+        const part = textPart('first message');
+        window.taskManagerAPI.getFullTask = jest.fn(async () => {
+            receive({
+                type: 'user',
+                task_status: 'running',
+                message_id: 'first-user',
+                last_part: part,
+                task_update_sequence: 1
+            });
+            return {
+                task_status: 'stopped',
+                task_update_sequence: 1,
+                chat_context: { messages: [{ role: 'user', message_id: 'first-user', content: [part] }] }
+            };
+        });
+
+        await mountView('first-message-task');
+        expect(view.task_status).toBe('stopped');
+        expect(view.querySelector('#user-msg-first-user')?.textContent).toContain(part.text);
+    });
+
+    test('replays the buffered first message if initial history cannot be rendered', async () => {
+        view.remove();
+        const part = textPart('first message');
+        window.taskManagerAPI.getFullTask = jest.fn(async () => {
+            jest.spyOn(view, '_renderInitialHistoryWindow').mockImplementationOnce(() => {
+                throw new Error('render failed');
+            });
+            receive({
+                type: 'user',
+                task_status: 'running',
+                message_id: 'first-user',
+                last_part: part,
+                task_update_sequence: 1
+            });
+            return { task_status: 'running', task_update_sequence: 1, chat_context: { messages: [] } };
+        });
+
+        await mountView('first-message-task');
+        expect(view.querySelector('#user-msg-first-user')?.textContent).toContain(part.text);
+    });
+
+    test('applies a queue update newer than the snapshot in a background view', async () => {
+        view.remove();
+        window.taskManagerAPI.getFullTask = jest.fn(async () => {
+            receive({
+                type: 'input_queue',
+                task_status: 'running',
+                steering_turn_id: 'live-turn',
+                inputs: [],
+                returned_user_inputs: [],
+                task_update_sequence: 2
+            });
+            return {
+                task_status: 'running',
+                steering_turn_id: 'snapshot-turn',
+                task_update_sequence: 1,
+                chat_context: { messages: [] }
+            };
+        });
+
+        await mountView('background-task', true);
+        expect(view._steeringTurnId).toBe('live-turn');
+    });
+
+    test.each([false, true])(
+        'waits for the final replayed status before sending queued input (running: %s)',
+        async (running) => {
+            view.remove();
+            const submitMessage = jest.fn(async () => undefined);
+            window.taskManagerAPI.submitMessage = submitMessage;
+            window.taskManagerAPI.getFullTask = jest.fn(async () => {
+                view.messageQueue.push({ id: 'queued', message: 'queued input' });
+                receive({ type: 'user', task_status: 'stopped', task_update_sequence: 1 });
+                if (running) receive({ type: 'user', task_status: 'running', task_update_sequence: 2 });
+                return { task_status: 'running', task_update_sequence: 0, chat_context: { messages: [] } };
+            });
+
+            await mountView('replaying-task');
+            expect(submitMessage).toHaveBeenCalledTimes(running ? 0 : 1);
+        }
+    );
+
+    test('keeps the input locked until the initial homepage submission settles', async () => {
+        view.remove();
+        const taskId = 'pending-homepage-send';
+        let finish!: () => void;
+        const submission = new Promise<void>((resolve) => {
+            finish = resolve;
+        }).finally(() => taskInitialSubmissions.delete(taskId));
+        taskInitialSubmissions.set(taskId, submission);
+        const submitMessage = jest.fn(async () => undefined);
+        window.taskManagerAPI.submitMessage = submitMessage;
+        window.taskManagerAPI.getFullTask = jest.fn(async () => ({
+            task_status: 'waiting',
+            chat_context: { messages: [] }
+        }));
+
+        try {
+            await mountView(taskId);
+            const input = view.querySelector('agent-input');
+            expect(input.hasAttribute('data-test-loading')).toBe(true);
+            input.dispatchEvent(new CustomEvent('submit', { detail: { message: 'second' } }));
+            await Promise.resolve();
+            expect(submitMessage).not.toHaveBeenCalled();
+
+            finish();
+            await submission;
+            expect(input.hasAttribute('data-test-loading')).toBe(false);
+            input.dispatchEvent(new CustomEvent('submit', { detail: { message: 'second' } }));
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(submitMessage).toHaveBeenCalledWith(taskId, { message: 'second' });
+        } finally {
+            finish();
+            await submission;
+        }
     });
 
     test('assistant streaming frames sync the message into _historyMessages', () => {

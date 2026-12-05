@@ -502,6 +502,54 @@ describe('readScriptLogTail 编码回退', () => {
         const { readScriptLogTail } = await import('../../../main/applications/benchmark/script-runtime.js');
         expect(readScriptLogTail('Z:/nonexistent/dir/run.log')).toBe('');
     });
+
+    maybeWindows('wsl.exe 的 UTF-16LE 警告行不乱码，也不污染同批次的 UTF-8 行', async () => {
+        const { readScriptLogTail } = await import('../../../main/applications/benchmark/script-runtime.js');
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-runtime-'));
+        const logPath = path.join(dir, 'run.log');
+        // 真实场景：脚本内部调用 wsl.exe 探测环境，wsl.exe 用 UTF-16LE 写警告，
+        // 脚本自身输出仍是 UTF-8，两者混进同一份合并日志
+        const warning = 'wsl: 检测到 localhost 代理配置，但未镜像到 WSL。NAT 模式下的 WSL 不支持 localhost 代理。\r\n';
+        fs.writeFileSync(
+            logPath,
+            Buffer.concat([
+                Buffer.from('$ bash C:/tools/bash.exe run-prepare.sh\n', 'utf8'),
+                Buffer.from(warning, 'utf16le'),
+                Buffer.from('准备脚本失败\n第二行\n', 'utf8')
+            ])
+        );
+
+        const text = readScriptLogTail(logPath);
+        expect(text).toContain('检测到 localhost 代理配置');
+        expect(text).toContain('准备脚本失败');
+        expect(text).not.toContain('\uFFFD');
+        expect(text).not.toContain('\u0000');
+    });
+
+    /**
+     * 截断点是「按字节数算出来的任意位置」，必然落在某行中间。对 UTF-16LE 行，
+     * 按 0A 找下一个行首会踩到 `0A 00` 的高字节，若停在 `00` 上，整段高低字节
+     * 互换，后面所有内容都变成「-N噀」这类乱码。这里让日志尾部全是 UTF-16LE
+     * 且含大量低字节为 0A 的汉字（「上」U+4E0A），逼出这个错位。
+     */
+    maybeWindows('截断点落在 UTF-16LE 行内时不错位（含低字节为 0A 的汉字）', async () => {
+        const { readScriptLogTail } = await import('../../../main/applications/benchmark/script-runtime.js');
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-tail-utf16-'));
+        const logPath = path.join(dir, 'run.log');
+        const filler = Buffer.from('x\n'.repeat(4200), 'utf8');
+        // 「上」= U+4E0A，UTF-16LE 字节为 `0A 4E`：按 0A 找换行会被它骗到
+        const warning = 'wsl: 上下上下的警告文本'.repeat(300);
+        fs.writeFileSync(
+            logPath,
+            Buffer.concat([filler, Buffer.from(`${warning}\r\n`, 'utf16le'), Buffer.from('准备脚本失败\n', 'utf8')])
+        );
+
+        const text = readScriptLogTail(logPath);
+        // 截断后仍必须能正确解出末尾的 UTF-8 行，且不残留 NUL / 替换符
+        expect(text).toContain('准备脚本失败');
+        expect(text).not.toContain('\u0000');
+        expect(text).not.toContain('\uFFFD');
+    });
 });
 
 describe('readScriptLogTail 大日志截断', () => {

@@ -1854,9 +1854,12 @@ const registerTaskManagerAPIHandlers = () => {
         return guiGoalOperations.clearGoal(taskId);
     });
     ipcMain.handle('taskManager:subscribeTaskUpdate', (event, taskId) => {
-        const task = globalState.taskManagerState.getTask(taskId);
+        const { task, corrupted } = globalState.taskManagerState.getTaskLoadResult(taskId);
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
+        }
+        if (corrupted) {
+            return { status: 'error', code: 'TASK_CORRUPTED', message: t('task.corrupted.detail', { taskId }) };
         }
 
         if (!event.senderFrame) {
@@ -2586,10 +2589,16 @@ const registerSettingAPIHandlers = () => {
         if (!Array.isArray(models)) {
             return {};
         }
+        const providers = Setting.getInstance().getData().providers;
         const result: Record<string, string[]> = {};
         for (const m of models) {
             if (m.alias && m.model_name) {
-                result[m.alias] = resolveModelReasoningEfforts(m);
+                const provider = providers.find((item) => item.name === m.provider_name);
+                result[m.alias] = resolveModelReasoningEfforts({
+                    model_name: m.model_name,
+                    base_url: provider?.base_url,
+                    provider_type: provider?.provider_type
+                });
             }
         }
         return result;

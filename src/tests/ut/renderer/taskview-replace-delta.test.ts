@@ -120,8 +120,11 @@ describe('task-view incremental assistant_replace', () => {
         view = document.createElement('task-view') as any;
         view.setAttribute('task_id', 'delta-task');
         view.setAttribute('embedded', '');
+        const ready = new Promise<void>((resolve) => {
+            view.addEventListener('task-view-content-ready', () => resolve(), { once: true });
+        });
         document.body.appendChild(view);
-        for (let i = 0; i < 10 && !receive; i++) await Promise.resolve();
+        await ready;
     });
 
     afterEach(() => {

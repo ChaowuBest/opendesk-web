@@ -28,7 +28,9 @@ import {
     resolveModelReasoningEfforts
 } from '../utils/model-context.js';
 import { OpenAIAdapter } from './adapters/openai.js';
+import { OpenAIResponseAdapter } from './adapters/openai-response.js';
 import { AnthropicAdapter } from './adapters/anthropic.js';
+import type { ChatAdapter } from './adapters/base.js';
 import type { AdapterMessageBuildOptions } from './adapters/context.js';
 import { t } from '../../locale/index.js';
 import { fetchModelUrl } from '../utils/model-network.js';
@@ -111,7 +113,7 @@ interface RerankApiResponse {
 
 class LLM {
     private static __visionCache = new Map<string, boolean>();
-    private static __adapterCache = new Map<string, OpenAIAdapter | AnthropicAdapter>();
+    private static __adapterCache = new Map<string, ChatAdapter>();
 
     /**
      * Clear the adapter cache. Should be called when model provider settings change
@@ -204,7 +206,7 @@ class LLM {
     private static __resolveReasoningEffortBound(model: ModelParam, bound: 'min' | 'max'): ReasoningEffort {
         try {
             const modelInstance = LLM.__getModelInstance(model, 'chat');
-            const levels = resolveModelReasoningEfforts({ model_name: modelInstance.model_name }).filter(
+            const levels = resolveModelReasoningEfforts(modelInstance).filter(
                 (value): value is ReasoningEffort => value !== ''
             );
             if (bound === 'min') {
@@ -265,7 +267,7 @@ class LLM {
         }
     }
 
-    private static __getAdapter(modelInstance: ModelInstance): OpenAIAdapter | AnthropicAdapter {
+    private static __getAdapter(modelInstance: ModelInstance): ChatAdapter {
         const headersKey = modelInstance.custom_headers ? JSON.stringify(modelInstance.custom_headers) : '';
         const cacheKey = [
             modelInstance.getProviderType(),
@@ -280,11 +282,16 @@ class LLM {
         if (cached) {
             return cached;
         }
-        let adapter: OpenAIAdapter | AnthropicAdapter;
-        if (modelInstance.getProviderType() === 'anthropic') {
-            adapter = new AnthropicAdapter(modelInstance);
-        } else {
-            adapter = new OpenAIAdapter(modelInstance);
+        let adapter: ChatAdapter;
+        switch (modelInstance.getProviderType()) {
+            case 'anthropic':
+                adapter = new AnthropicAdapter(modelInstance);
+                break;
+            case 'openai-response':
+                adapter = new OpenAIResponseAdapter(modelInstance);
+                break;
+            default:
+                adapter = new OpenAIAdapter(modelInstance);
         }
         this.__adapterCache.set(cacheKey, adapter);
         return adapter;

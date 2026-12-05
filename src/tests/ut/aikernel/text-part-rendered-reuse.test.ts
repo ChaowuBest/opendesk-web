@@ -11,6 +11,36 @@ function revive(part: TextMessagePart): TextMessagePart {
 }
 
 describe('TextMessagePart rendered reuse across persistence', () => {
+    test('preserves cached Markdown from before LaTeX delimiters were supported', async () => {
+        await runWithRenderWorkspace('/ws-a', async () => {
+            const text = String.raw`若 \(a\) 为实数，则 \[a^2-a-1<0\]`;
+            const cachedHtml = '<p>若 (a) 为实数，则 [a^2-a-1&lt;0]</p>';
+            const restored = TextMessagePart.assign({
+                type: 'text',
+                text,
+                rendered: cachedHtml,
+                renderedWorkspace: '/ws-a'
+            });
+            const parseSpy = jest.spyOn(marked, 'parse');
+            expect(await restored.render()).toBe(cachedHtml);
+            expect(parseSpy).not.toHaveBeenCalled();
+
+            const html = await new TextMessagePart(text).render();
+            expect(html.match(/class="katex"/g)).toHaveLength(2);
+            expect(html).toContain('katex-display');
+        });
+    });
+
+    test('uses one LaTeX rendering budget across a long message', async () => {
+        const symbols = ['x', 'y'];
+        const parts = symbols.map((symbol) => new TextMessagePart(`\\[${symbol}\\]\n\n`.repeat(2500)));
+        const rendered = await Promise.all(parts.map((part) => part.render()));
+        for (const [index, html] of rendered.entries()) {
+            expect(html.match(/class="katex"/g)?.length).toBe(128);
+            expect(html.includes(`\\[${symbols[index]}\\]`)).toBe(true);
+        }
+    });
+
     afterEach(() => {
         jest.restoreAllMocks();
         setRenderWorkspace(null);

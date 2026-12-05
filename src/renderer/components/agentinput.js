@@ -9,7 +9,6 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import { REASONING_EFFORT_UI_OPTIONS as REASONING_EFFORT_OPTIONS } from '../../common/reasoning-effort.ts';
 import { ENTER_KEY_ICON_SVG, SHIFT_KEY_ICON_SVG, CTRL_KEY_ICON_SVG } from '../../common/utils/keys.ts';
 import { showImageLightbox } from './imageLightbox.js';
 import { subscribePluginSlashCommands } from '../pluginCommandsSubscription.js';
@@ -507,7 +506,7 @@ class AgentInput extends HTMLElement {
 
     /**
      * 加载每个模型支持的推理档位（alias → 存储值列表，含 '' 默认项）。
-     * 查不到时保持为空，由消费方回退到系统全部档位。
+     * 没有查询结果时仅提供默认档位。
      */
     async loadReasoningEffortSupport() {
         if (!this.availableModels.length || !window.settingAPI?.checkReasoningEfforts) return;
@@ -518,19 +517,15 @@ class AgentInput extends HTMLElement {
         }
     }
 
-    /**
-     * 获取指定模型的可用推理档位值列表（含 '' 默认项）。
-     * model-context 未匹配到时回退到系统全部档位。
-     */
     getSupportedEffortValues(modelAlias) {
-        const model = this.availableModels.find((m) => m.alias === modelAlias);
-        if (!model) return REASONING_EFFORT_OPTIONS.map((o) => o.value);
-        const supported = this.modelEffortsMap[modelAlias];
-        if (Array.isArray(supported) && supported.length > 0) {
-            return supported;
-        }
-        // 回退：系统全部档位
-        return REASONING_EFFORT_OPTIONS.map((o) => o.value);
+        const values = this.modelEffortsMap?.[modelAlias];
+        return Array.isArray(values) && values.length ? values : [''];
+    }
+
+    getEffectiveReasoningEffort() {
+        return this.getSupportedEffortValues(this.selectedModel).includes(this.selectedReasoningEffort)
+            ? this.selectedReasoningEffort
+            : '';
     }
 
     async loadCtrlEnterSend() {
@@ -1455,18 +1450,12 @@ class AgentInput extends HTMLElement {
         this._updateSendStopVisibility();
     }
 
-    render() {
-        const prevTextarea = this.querySelector('#agent-input-textarea');
-        const savedValue = prevTextarea ? prevTextarea.value : this.hasAttribute('hide-goal') ? _homeDraft.text : '';
-        const savedSelStart = prevTextarea ? prevTextarea.selectionStart : 0;
-        const savedSelEnd = prevTextarea ? prevTextarea.selectionEnd : 0;
-
-        const fileTags =
-            this.attachedFilePaths.length > 0
-                ? this.attachedFilePaths
-                      .map((filePath) => {
-                          const fileName = getFileName(filePath);
-                          return `
+    /** 生成文件胶囊的 HTML（render 与局部刷新共用） */
+    _buildFileTagsHTML() {
+        return this._getAttachedFilePaths()
+            .map((filePath) => {
+                const fileName = getFileName(filePath);
+                return `
                 <div class="agent-input-file-tag">
                     <i class="fas fa-paperclip"></i>
                     <span class="agent-input-file-tag-name">${escapeHtml(fileName)}</span>
@@ -1474,9 +1463,47 @@ class AgentInput extends HTMLElement {
                         <i class="fas fa-times"></i>
                     </button>
                 </div>`;
-                      })
-                      .join('')
-                : '';
+            })
+            .join('');
+    }
+
+    /**
+     * 局部刷新文件胶囊区域，不重建整个输入框。
+     * 队列投递等只清空附件、不重渲染的场景必须调用，否则旧胶囊会残留在 DOM 中。
+     * 显隐由 inline display 单独控制（不依赖 :empty），保证空态与有附件态只有一套判定逻辑。
+     */
+    _renderFileTags() {
+        const container = this.querySelector('#agent-input-file-tags');
+        if (!container) return;
+        container.innerHTML = this._buildFileTagsHTML();
+        container.style.display = this._getAttachedFilePaths().length > 0 ? '' : 'none';
+        this._bindRemoveFileButtons();
+        this._scheduleAutoResizeTextarea();
+    }
+
+    /** 当前附件路径列表（宿主可能直接赋非数组值，统一按空列表兜底） */
+    _getAttachedFilePaths() {
+        return Array.isArray(this.attachedFilePaths) ? this.attachedFilePaths : [];
+    }
+
+    /** 绑定（或重新绑定）文件胶囊上的移除按钮，仅作用于附件容器内部 */
+    _bindRemoveFileButtons() {
+        const container = this.querySelector('#agent-input-file-tags');
+        if (!container) return;
+        container.querySelectorAll('.agent-input-remove-file-btn').forEach((btn) => {
+            btn.addEventListener('click', (_e) => {
+                this.removeFilePath(btn.dataset.file_path);
+            });
+        });
+    }
+
+    render() {
+        const prevTextarea = this.querySelector('#agent-input-textarea');
+        const savedValue = prevTextarea ? prevTextarea.value : this.hasAttribute('hide-goal') ? _homeDraft.text : '';
+        const savedSelStart = prevTextarea ? prevTextarea.selectionStart : 0;
+        const savedSelEnd = prevTextarea ? prevTextarea.selectionEnd : 0;
+
+        const fileTags = this._buildFileTagsHTML();
 
         const currentModelButtonHTML = this._renderModelButtonContent();
         const inputPlaceholder = this.getInputPlaceholder();
@@ -1530,7 +1557,7 @@ class AgentInput extends HTMLElement {
                 </div>
                 <!-- 主要输入区域 -->
                 <div class="px-3.5 pt-2.5 pb-1">
-                    ${this.attachedFilePaths.length > 0 ? `<div class="agent-input-file-tags">${fileTags}</div>` : ''}
+                    <div id="agent-input-file-tags" class="agent-input-file-tags" style="${this._getAttachedFilePaths().length > 0 ? '' : 'display:none;'}">${fileTags}</div>
                     <div class="relative">
                         <textarea
                             id="agent-input-textarea"
@@ -1738,9 +1765,8 @@ class AgentInput extends HTMLElement {
      */
     _renderModelButtonContent() {
         const hasVision = this.visionMap[this.selectedModel] === true;
-        const effortIcon = this.selectedReasoningEffort
-            ? `<span class="agent-effort-icon">${getEffortIconSVG(this.selectedReasoningEffort)}</span>`
-            : '';
+        const effort = this.getEffectiveReasoningEffort();
+        const effortIcon = effort ? `<span class="agent-effort-icon">${getEffortIconSVG(effort)}</span>` : '';
         return `${getModelIconTile(hasVision)}${effortIcon}<span>${escapeHtml(this.getModelButtonLabel())}</span>`;
     }
 
@@ -1815,23 +1841,15 @@ class AgentInput extends HTMLElement {
             trigger,
             effortMenuWidth: 200,
             getModels: () =>
-                this.availableModels.map((model) => {
-                    const efforts = this.getSupportedEffortValues(model.alias);
-                    const current = this.selectedReasoningEffort;
-                    return {
-                        value: model.alias,
-                        label: model.alias,
-                        modelName: model.model_name,
-                        providerName: model.provider_name,
-                        vision: this.visionMap[model.alias] === true,
-                        // 已保存的档位即使不再受支持，也保留在当前模型的菜单里。
-                        efforts: REASONING_EFFORT_OPTIONS.filter(
-                            ({ value }) =>
-                                efforts.includes(value) || (model.alias === this.selectedModel && value === current)
-                        ).map(({ value }) => value)
-                    };
-                }),
-            getValue: () => ({ model: this.selectedModel, effort: this.selectedReasoningEffort }),
+                this.availableModels.map((model) => ({
+                    value: model.alias,
+                    label: model.alias,
+                    modelName: model.model_name,
+                    providerName: model.provider_name,
+                    vision: this.visionMap[model.alias] === true,
+                    efforts: this.getSupportedEffortValues(model.alias)
+                })),
+            getValue: () => ({ model: this.selectedModel, effort: this.getEffectiveReasoningEffort() }),
             t: (key) => this.t(key),
             // 悬停已展开档位菜单：点模型名即选中该模型（默认档位），选具体档位走右侧箭头
             selectDefaultOnClick: true,
@@ -2679,7 +2697,6 @@ class AgentInput extends HTMLElement {
         const textarea = this.querySelector('#agent-input-textarea');
         const submitBtn = this.querySelector('#agent-input-submit-btn');
         const stopBtn = this.querySelector('#agent-input-stop-btn');
-        const removeFileBtns = this.querySelectorAll('.agent-input-remove-file-btn');
         const fileAddBtn = this.querySelector('#agent-input-file-add-btn');
 
         // 模型选择面板
@@ -2791,7 +2808,7 @@ class AgentInput extends HTMLElement {
 
         // 提交消息的函数
         const handleSubmit = async (opposite = false) => {
-            if (this.speechRecording) {
+            if (this.speechRecording || this._taskLoadingLocked) {
                 return;
             }
 
@@ -2807,6 +2824,7 @@ class AgentInput extends HTMLElement {
             }
 
             const unsupported = await this.getUnsupportedFilePaths(this.attachedFilePaths);
+            if (this._taskLoadingLocked) return;
             if (unsupported.length > 0) {
                 const cursorPos = textarea.selectionStart;
                 this.attachedFilePaths = this.attachedFilePaths.filter((p) => !unsupported.includes(p));
@@ -2829,7 +2847,7 @@ class AgentInput extends HTMLElement {
                         attachedFilePaths: [...this.attachedFilePaths],
                         attachedImages: this.attachedImages.map((img) => img.dataUrl),
                         selectedModel: this.selectedModel || undefined,
-                        reasoningEffort: this.selectedReasoningEffort,
+                        reasoningEffort: this.getEffectiveReasoningEffort(),
                         selectedExecutionNodeId: this.selectedExecutionNodeId || null
                     },
                     bubbles: true
@@ -2838,6 +2856,9 @@ class AgentInput extends HTMLElement {
                 textarea.value = '';
                 this.attachedFilePaths = [];
                 this.attachedImages = [];
+                // 队列投递不重建整块 UI（避免焦点/光标丢失），
+                // 但文件胶囊与图片预览必须一并局部刷新，否则已发出的附件会残留在输入框
+                this._renderFileTags();
                 this._renderImagePreviews();
                 this.updateSendButtonState();
                 this._clearPersistedDraft();
@@ -2852,7 +2873,7 @@ class AgentInput extends HTMLElement {
                     attachedFilePaths: this.attachedFilePaths,
                     attachedImages: this.attachedImages.map((img) => img.dataUrl),
                     selectedModel: this.selectedModel || undefined,
-                    reasoningEffort: this.selectedReasoningEffort,
+                    reasoningEffort: this.getEffectiveReasoningEffort(),
                     selectedExecutionNodeId: this.selectedExecutionNodeId || null
                 },
                 bubbles: true
@@ -2903,11 +2924,7 @@ class AgentInput extends HTMLElement {
             });
         }
 
-        removeFileBtns.forEach((btn) => {
-            btn.addEventListener('click', (_e) => {
-                this.removeFilePath(btn.dataset.file_path);
-            });
-        });
+        this._bindRemoveFileButtons();
 
         if (fileAddBtn) {
             fileAddBtn.addEventListener('click', async () => {
@@ -3829,17 +3846,7 @@ class MessageQueuePanel extends HTMLElement {
                             </button>`
                                     : ''
                             }
-                            <span class="message-queue-item-text">${this._truncateText(item.message, 60)}</span>${
-                                (item.attachedImages?.length || 0) > 0
-                                    ? `<span class="message-queue-image-pill" title="${escapeHtml(
-                                          this.t('renderer.messageQueue.imageCount', {
-                                              count: item.attachedImages.length
-                                          })
-                                      )}">
-                                <i class="fas fa-image" aria-hidden="true"></i>${item.attachedImages.length}
-                            </span>`
-                                    : ''
-                            }
+                            <span class="message-queue-item-text">${this._truncateText(item.message, 60)}</span>${this._renderAttachmentPill(item)}
                         </div>
                         <div class="message-queue-item-actions">
                             ${
@@ -3876,6 +3883,34 @@ class MessageQueuePanel extends HTMLElement {
         const escaped = escapeHtml(text);
         if (escaped.length <= maxLength) return escaped;
         return escaped.substring(0, maxLength) + '...';
+    }
+
+    /**
+     * 生成消息附件数量胶囊：图片与文件合并计数（2 张图 + 1 个文件 → 显示 3 个）。
+     * 纯图片沿用图片图标与文案，含文件附件时改用回形针图标与文件/混合文案。
+     * @param {{attachedImages?: string[], attachedFilePaths?: string[]}} item
+     */
+    _renderAttachmentPill(item) {
+        const imageCount = item.attachedImages?.length || 0;
+        const fileCount = item.attachedFilePaths?.length || 0;
+        const total = imageCount + fileCount;
+        if (total === 0) return '';
+
+        const onlyImages = fileCount === 0;
+        const onlyFiles = imageCount === 0;
+        const title = onlyImages
+            ? this.t('renderer.messageQueue.imageCount', { count: total })
+            : onlyFiles
+              ? this.t('renderer.messageQueue.fileCount', { count: total })
+              : this.t('renderer.messageQueue.attachmentSummary', {
+                    count: total,
+                    images: imageCount,
+                    files: fileCount
+                });
+        // 单行输出：pill 是 inline-flex 容器，多行缩进会引入纯空白文本节点，
+        // 与相邻的 message-queue-item-text 之间产生额外的匿名 flex item
+        const icon = onlyImages ? 'fa-image' : 'fa-paperclip';
+        return `<span class="message-queue-attachment-pill" title="${escapeHtml(title)}"><i class="fas ${icon}" aria-hidden="true"></i>${total}</span>`;
     }
 
     _bindEvents() {

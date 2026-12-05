@@ -237,3 +237,14 @@ test('测试结束后清理环境变量，避免影响其他用例', () => {
         assert.equal(process.env[key], undefined);
     }
 });
+
+test('环境变量协议覆盖保留 Responses，未知值回退到 Chat Completions', () => {
+    for (const [input, expected] of [
+        [' openai-response ', 'openai-response'],
+        ['unknown', 'openai']
+    ]) {
+        withEnv({ [ENV_DEFAULT_MODEL_NAME]: 'm', [ENV_DEFAULT_PROVIDER_TYPE]: input }, () => {
+            assert.equal(getEnvDefaultModelInstance()?.getProviderType(), expected);
+        });
+    }
+});

@@ -28,9 +28,10 @@ import { formatLocaleDisplayName, orderLocaleOptions } from '../../common/locale
 import { createTranslatorForSearch } from '../../main/applications/search/locale/renderer.ts';
 import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from './dropdown-select.js';
 import { createModelSelect } from '../utils/model-select.js';
+
+import { normalizeProviderType, providerTypeLabel, providerTypeOptions } from '../../common/provider-protocol.js';
 import { notifySettingSideEffectFailures } from '../utils/setting-side-effect-notice.ts';
 import { selectSupportedShell } from '../../common/shells.js';
-import { REASONING_EFFORT_LEVELS } from '../../common/reasoning-effort.ts';
 import { ACP_AGENT_PRESETS, createAcpAgentPresetDraft } from '../../common/acp/agentPresets.ts';
 import { AcpAgentFormError, buildAcpAgentProfile } from './acpAgentSettings.ts';
 import {
@@ -708,6 +709,22 @@ class SettingPanel extends HTMLElement {
                 box-sizing: border-box;
                 min-width: 0;
                 max-width: 100%;
+            }
+            .sp-provider-heading {
+                display: flex;
+                flex-direction: column;
+                align-items: flex-start;
+                gap: 3px;
+            }
+            .sp-provider-heading h3 {
+                margin: 0;
+                font-size: 14px;
+                font-weight: 600;
+                color: var(--sp-color-text);
+            }
+            .sp-provider-heading > .sp-tag {
+                max-width: 100%;
+                white-space: normal;
             }
             .sp-acp-agent-card-body { min-width: 0; }
             .sp-acp-agent-summary {
@@ -3873,15 +3890,15 @@ class SettingPanel extends HTMLElement {
 
     renderProviderCard(provider, index) {
         const maskedKey = this.maskApiKey(provider.api_key);
-        const providerType = provider.provider_type || 'openai';
-        const providerTypeLabel = providerType === 'anthropic' ? 'Anthropic' : 'OpenAI';
+        const providerType = normalizeProviderType(provider.provider_type);
+        const label = providerTypeLabel(providerType, this._t);
         return `
         <div class="sp-card" data-provider-index="${index}">
             <div class="flex items-start justify-between">
                 <div class="flex-1 min-w-0">
-                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                        <h3 style="font-size:14px;font-weight:600;color:var(--sp-color-text)">${escapeHtml(provider.name)}</h3>
-                        <span class="sp-tag ${providerType === 'anthropic' ? 'sp-tag-teal' : 'sp-tag-blue'}">${providerTypeLabel}</span>
+                    <div class="sp-provider-heading">
+                        <h3>${escapeHtml(provider.name)}</h3>
+                        <span class="sp-tag ${providerType === 'anthropic' ? 'sp-tag-teal' : 'sp-tag-blue'}">${escapeHtml(label)}</span>
                     </div>
                     <p style="font-size:13px;color:var(--sp-color-text-secondary);margin-top:4px">${escapeHtml(provider.base_url)}</p>
                     <p style="font-size:13px;color:var(--sp-color-text-secondary)">${maskedKey}</p>
@@ -4598,7 +4615,7 @@ class SettingPanel extends HTMLElement {
             <button class="provider-template-btn od-sp-template-card" data-index="${i}">
                 <span class="name">${escapeHtml(t.displayName)}</span>
                 <span class="url">${escapeHtml(t.base_url)}</span>
-                ${t.provider_type === 'anthropic' ? '<span class="badge">Anthropic</span>' : ''}
+                ${t.provider_type === 'anthropic' || t.provider_type === 'openai-response' ? `<span class="badge">${escapeHtml(providerTypeLabel(t.provider_type, this._t))}</span>` : ''}
             </button>
         `
             )
@@ -4660,7 +4677,7 @@ class SettingPanel extends HTMLElement {
                   no_proxy: false,
                   no_ssl: false
               };
-        const providerType = provider.provider_type === 'anthropic' ? 'anthropic' : 'openai';
+        const providerType = normalizeProviderType(provider.provider_type);
         this._editingProviderIndex = index;
 
         this.showModal(`
@@ -4683,10 +4700,7 @@ class SettingPanel extends HTMLElement {
                             id: 'provider-type-input',
                             label: this._t('sp.providers.field.type'),
                             value: providerType,
-                            options: [
-                                { value: 'openai', label: 'OpenAI' },
-                                { value: 'anthropic', label: 'Anthropic' }
-                            ]
+                            options: providerTypeOptions(this._t)
                         })}
                     </div>
                     <div class="od-sp-fg">
@@ -4744,8 +4758,7 @@ class SettingPanel extends HTMLElement {
 
     saveProvider() {
         const name = this.querySelector('#provider-name-input')?.value?.trim();
-        const provider_type =
-            this.querySelector('#provider-type-input')?.getAttribute('value') === 'anthropic' ? 'anthropic' : 'openai';
+        const provider_type = normalizeProviderType(this.querySelector('#provider-type-input')?.getAttribute('value'));
         const base_url = this.querySelector('#provider-url-input')?.value?.trim();
         const api_key = this.querySelector('#provider-key-input')?.value || '';
         const no_proxy = this.querySelector('#provider-no-proxy-input')?.checked || false;
@@ -4967,7 +4980,8 @@ class SettingPanel extends HTMLElement {
                             id: 'model-effort-input',
                             label: this._t('config.model.field.reasoning_effort'),
                             value: model.reasoning_effort || '',
-                            options: this.buildEffortOptions(this.getAllEffortValues())
+                            options: this.buildEffortOptions([model.reasoning_effort || '']),
+                            disabled: true
                         })}
                     </div>
                     <div class="chat-model-field od-sp-fg">
@@ -5073,6 +5087,12 @@ class SettingPanel extends HTMLElement {
         const nameInput = this.querySelector('#model-name-input');
         const providerSelect = this.querySelector('#model-provider-input');
         const modelTypeSelect = this.querySelector('#model-type-input');
+        const refreshModelEffort = () =>
+            this.refreshEffortOptions(
+                nameInput?.value,
+                providerSelect.getAttribute('value'),
+                this.querySelector('#model-effort-input')
+            );
 
         // 模型名变化时，实时估算上下文大小并更新 placeholder
         const contextLengthInput = this.querySelector('#model-context-length-input');
@@ -5120,7 +5140,7 @@ class SettingPanel extends HTMLElement {
         nameInput?.addEventListener('change', () => {
             updateContextPlaceholder(nameInput.value);
             updateMaxOutputTokensPlaceholder(nameInput.value);
-            this.refreshEffortOptions(nameInput.value, this.querySelector('#model-effort-input'));
+            refreshModelEffort();
         });
         const syncModelTypeFields = () => {
             const isEmbedding = modelTypeSelect?.getAttribute('value') === 'embedding';
@@ -5156,7 +5176,7 @@ class SettingPanel extends HTMLElement {
                 window.settingAPI.fetchProviderModels({
                     base_url: provider.base_url,
                     api_key: provider.api_key || '',
-                    provider_type: provider.provider_type === 'anthropic' ? 'anthropic' : 'openai',
+                    provider_type: normalizeProviderType(provider.provider_type),
                     no_proxy: !!provider.no_proxy,
                     no_ssl: !!provider.no_ssl
                 })
@@ -5166,7 +5186,7 @@ class SettingPanel extends HTMLElement {
             fetchModelsForProvider(providerSelect.getAttribute('value'));
             updateContextPlaceholder('');
             updateMaxOutputTokensPlaceholder('');
-            this.refreshEffortOptions('', this.querySelector('#model-effort-input'));
+            refreshModelEffort();
         });
 
         // 初始加载时立即估算，保留已保存的模型名称；切换提供方时不能沿用旧提供方的名称。
@@ -5174,7 +5194,7 @@ class SettingPanel extends HTMLElement {
             fetchModelsForProvider(providerSelect.getAttribute('value'), model.model_name);
             updateContextPlaceholder(model.model_name);
             updateMaxOutputTokensPlaceholder(model.model_name);
-            this.refreshEffortOptions(model.model_name, this.querySelector('#model-effort-input'));
+            refreshModelEffort();
         }
     }
 
@@ -5263,7 +5283,7 @@ class SettingPanel extends HTMLElement {
             await window.settingAPI.verifyModel({
                 base_url: provider.base_url,
                 api_key: provider.api_key,
-                provider_type: provider.provider_type === 'anthropic' ? 'anthropic' : 'openai',
+                provider_type: normalizeProviderType(provider.provider_type),
                 model_name: model_name,
                 model_type,
                 custom_headers: this._parsedCustomHeaders,
@@ -6002,11 +6022,6 @@ class SettingPanel extends HTMLElement {
         return labels[effort] || '';
     }
 
-    /** 系统全部推理档位值（含 '' 默认项） */
-    getAllEffortValues() {
-        return ['', ...REASONING_EFFORT_LEVELS];
-    }
-
     buildEffortOptions(values) {
         return values.map((value) => ({
             value,
@@ -6016,34 +6031,36 @@ class SettingPanel extends HTMLElement {
 
     /**
      * 查询指定模型名支持的推理档位值（含 '' 默认项）。
-     * model-context 未匹配时回退到系统全部档位。
+     * 查询不可用时仅提供默认档位。
      */
-    async fetchModelEffortValues(modelName) {
+    async fetchModelEffortValues(modelName, providerName) {
         const trimmed = (modelName || '').trim();
         if (!trimmed || !window.settingAPI?.checkReasoningEfforts) {
-            return this.getAllEffortValues();
+            return [''];
         }
         try {
-            const map = await window.settingAPI.checkReasoningEfforts([{ alias: '__edit__', model_name: trimmed }]);
+            const map = await window.settingAPI.checkReasoningEfforts([
+                { alias: '__edit__', model_name: trimmed, provider_name: providerName }
+            ]);
             if (Array.isArray(map.__edit__) && map.__edit__.length > 0) {
                 return map.__edit__;
             }
         } catch {
-            /* 忽略查询失败，回退到系统全部档位 */
+            /* 查询失败时仅提供默认档位。 */
         }
-        return this.getAllEffortValues();
+        return [''];
     }
 
     /** 按模型名刷新推理档位下拉框选项（保留当前选中值） */
-    async refreshEffortOptions(modelName, selectEl) {
+    async refreshEffortOptions(modelName, providerName, selectEl) {
         if (!selectEl) return;
         const request = (this._effortRequest || 0) + 1;
         this._effortRequest = request;
-        const values = await this.fetchModelEffortValues(modelName);
+        const values = await this.fetchModelEffortValues(modelName, providerName);
         if (!selectEl.isConnected || this._effortRequest !== request) return;
         const currentValue = selectEl.getAttribute('value') || '';
         const stillCurrent = values.includes(currentValue) ? currentValue : '';
-        updateDropdownSelect(selectEl, stillCurrent, this.buildEffortOptions(values));
+        updateDropdownSelect(selectEl, stillCurrent, this.buildEffortOptions(values), false);
     }
 }
 

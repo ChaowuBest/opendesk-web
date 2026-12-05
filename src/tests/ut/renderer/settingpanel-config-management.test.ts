@@ -80,10 +80,43 @@ describe('setting-panel config management', () => {
 
     async function selectModel(panel: any) {
         const provider = panel.querySelector('#model-provider-input');
-        choose(provider, dropdownOptions(provider).find((option) => option.getAttribute('value'))!.getAttribute('value')!);
+        choose(
+            provider,
+            dropdownOptions(provider)
+                .find((option) => option.getAttribute('value'))!
+                .getAttribute('value')!
+        );
         await settle();
         choose(panel.querySelector('#model-name-input'), 'gpt-4o');
     }
+
+    test('offers only the reported reasoning efforts and falls back to default if the lookup fails', async () => {
+        const panel = createPanel();
+        const lookup = jest.fn(async () => ({ __edit__: ['', 'low'] }));
+        window.settingAPI.checkReasoningEfforts = lookup;
+        const form = document.createElement('div');
+        form.innerHTML = renderDropdownSelect({
+            id: 'effort',
+            value: 'low',
+            options: panel.buildEffortOptions(['low']),
+            disabled: true
+        });
+        document.body.appendChild(form);
+        try {
+            bindDropdownSelects(form);
+            const select = form.querySelector<HTMLButtonElement>('#effort')!;
+            await panel.refreshEffortOptions('chat', 'provider', select);
+            expect(select.disabled).toBe(false);
+            expect(select.getAttribute('value')).toBe('low');
+            expect(dropdownOptions(select).map((option) => option.getAttribute('value'))).toEqual(['', 'low']);
+            lookup.mockRejectedValueOnce(new Error('IPC unavailable'));
+            await panel.refreshEffortOptions('chat', 'provider', select);
+            expect(select.getAttribute('value')).toBe('');
+            expect(dropdownOptions(select).map((option) => option.getAttribute('value'))).toEqual(['']);
+        } finally {
+            form.remove();
+        }
+    });
 
     test('uses the settings input background for the gateway host select', () => {
         const panel = createPanel();
@@ -234,9 +267,7 @@ describe('setting-panel config management', () => {
         panel.innerHTML = panel.renderGeneralSection();
 
         const outputMode = panel.querySelector('#gui-output-mode-select');
-        const values = dropdownOptions(outputMode).map((option: Element) =>
-            option.getAttribute('value')
-        );
+        const values = dropdownOptions(outputMode).map((option: Element) => option.getAttribute('value'));
 
         expect(outputMode).not.toBeNull();
         expect(values).toEqual(['minimal', 'verbose']);
@@ -457,7 +488,9 @@ describe('setting-panel config management', () => {
         expect(panel.querySelector('.sp-acp-agent-card')?.textContent).toContain('Agent 主机');
 
         panel.showAcpAgentEditModal(0);
-        expect((panel.querySelector('#acp-agent-execution-location') as HTMLButtonElement).getAttribute('value')).toBe('agent');
+        expect((panel.querySelector('#acp-agent-execution-location') as HTMLButtonElement).getAttribute('value')).toBe(
+            'agent'
+        );
         expect((panel.querySelector('#acp-agent-remote-cwd') as HTMLInputElement).value).toBe('/workspace/project');
         const next = panel._readAcpAgentForm(profile.id);
         expect(next.execution).toEqual(profile.execution);
@@ -588,7 +621,9 @@ describe('setting-panel config management', () => {
             'Client-hosted 运行模式依赖'
         );
         expect((panel.querySelector('#acp-agent-client-runtime-warning') as HTMLElement).hidden).toBe(false);
-        expect((panel.querySelector('#acp-agent-auth-method') as HTMLButtonElement).getAttribute('value')).toBe('agent-login');
+        expect((panel.querySelector('#acp-agent-auth-method') as HTMLButtonElement).getAttribute('value')).toBe(
+            'agent-login'
+        );
         expect((panel.querySelector('#acp-agent-connect-timeout') as HTMLInputElement).value).toBe('15000');
         expect((panel.querySelector('#acp-agent-prompt-timeout') as HTMLInputElement).value).toBe('600000');
         const selectedMcp = panel.querySelector('[data-acp-mcp-server-id="filesystem"]') as HTMLInputElement;
@@ -597,7 +632,9 @@ describe('setting-panel config management', () => {
 
         const transport = panel.querySelector('#acp-agent-transport') as HTMLButtonElement;
         choose(transport, 'streamableHttp');
-        expect((panel.querySelector('#acp-agent-execution-location') as HTMLButtonElement).getAttribute('value')).toBe('client');
+        expect((panel.querySelector('#acp-agent-execution-location') as HTMLButtonElement).getAttribute('value')).toBe(
+            'client'
+        );
 
         const executionLocation = panel.querySelector('#acp-agent-execution-location') as HTMLButtonElement;
         choose(executionLocation, 'agent');
@@ -683,8 +720,12 @@ describe('setting-panel config management', () => {
         });
         expect(panel.querySelector('#acp-agent-test-result')?.textContent).toContain('OpenCode');
         const authOptions = dropdownOptions(panel.querySelector('#acp-agent-auth-method'));
-        expect(authOptions.find((option) => option.getAttribute('value') === 'login')?.hasAttribute('disabled')).toBe(false);
-        expect(authOptions.find((option) => option.getAttribute('value') === 'terminal-login')?.hasAttribute('disabled')).toBe(true);
+        expect(authOptions.find((option) => option.getAttribute('value') === 'login')?.hasAttribute('disabled')).toBe(
+            false
+        );
+        expect(
+            authOptions.find((option) => option.getAttribute('value') === 'terminal-login')?.hasAttribute('disabled')
+        ).toBe(true);
     });
 
     test.each(['1.5', '9007199254740992'])('rejects non-integer max output tokens %s', async (value) => {
@@ -929,12 +970,37 @@ describe('setting-panel config management', () => {
         expect(panel.currentData.providers).toHaveLength(2);
     });
 
-    test('editing provider name to same value does not trigger duplicate error', () => {
+    test('uses the same short protocol labels under provider names and in the edit dropdown', () => {
+        const panel = createPanel();
+        panel.currentData.providers = [
+            { name: 'custom', provider_type: 'openai', base_url: 'https://example.com/v1', api_key: '' },
+            { name: 'openai', provider_type: 'openai-response', base_url: 'https://api.openai.com/v1', api_key: '' },
+            { name: 'anthropic', provider_type: 'anthropic', base_url: 'https://api.anthropic.com', api_key: '' }
+        ];
+        panel.render();
+
+        const headings = Array.from(
+            panel.querySelectorAll('#providers-section .sp-provider-heading') as NodeListOf<HTMLElement>
+        );
+        expect(headings.map((heading) => Array.from(heading.children, (child) => child.textContent))).toEqual([
+            ['custom', 'OpenAI Compatible (兼容协议)'],
+            ['openai', 'OpenAI Responses'],
+            ['anthropic', 'Anthropic Messages API']
+        ]);
+
+        panel.showProviderEditModal(0);
+        const options = dropdownOptions(panel.querySelector('#provider-type-input'));
+        expect(options.map((option) => option.textContent?.trim())).toEqual(
+            headings.map((heading) => heading.lastElementChild?.textContent)
+        );
+    });
+
+    test.each(['openai', 'openai-response'])('editing a %s provider keeps its protocol and name', (protocol) => {
         const panel = createPanel();
         panel.currentData.providers = [
             {
                 name: 'openai',
-                provider_type: 'openai',
+                provider_type: protocol,
                 base_url: 'https://api.openai.com/v1',
                 api_key: 'sk-1',
                 no_proxy: false,
@@ -952,6 +1018,7 @@ describe('setting-panel config management', () => {
         panel.saveProvider();
 
         expect(panel.querySelector('.od-sp-field-error')).toBeNull();
+        expect(panel.currentData.providers[0].provider_type).toBe(protocol);
         expect(panel.currentData.providers[0].base_url).toBe('https://api.openai.com/v1/new');
         expect(panel.scheduleSave).toHaveBeenCalledTimes(1);
     });
