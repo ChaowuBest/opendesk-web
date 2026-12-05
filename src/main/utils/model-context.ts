@@ -708,11 +708,20 @@ const KNOWN_MODELS: Record<string, ModelInfo> = {
     // ═══════════════════════════════════════════════
     // MiniMax
     // ═══════════════════════════════════════════════
-    // M3.1-Flash（2026-10-19 发布）：1M 上下文 / 524,288 输出，支持图像与视频输入
-    'minimax-m3-1-flash': { contextSize: 1048576, maxOutputTokens: 524288, vision: true },
-    // M3：上下文取 Vercel 与 LiteLLM（Azure/Fireworks）一致的 512,000（OpenRouter/models.dev 报 1M，存疑）；
-    // 输出上限 OpenRouter 512,000、models.dev 524,288、Vercel 512,000，取 512,000
-    'minimax-m3': { contextSize: 512000, maxOutputTokens: 512000, vision: true },
+    // 上下文、输出上限与推理能力以 MiniMax 官方 API 为准：https://platform.minimax.io/docs/guides/text-generation
+    'minimax-m4': {
+        contextSize: 1000000,
+        maxOutputTokens: 262144,
+        vision: true,
+        reasoningEfforts: ['low', 'medium', 'high', 'max']
+    },
+    'minimax-m3-1-flash': {
+        contextSize: 1000000,
+        maxOutputTokens: 524288,
+        vision: true,
+        reasoningEfforts: ['low', 'medium', 'high', 'max']
+    },
+    'minimax-m3': { contextSize: 1000000, maxOutputTokens: 524288, vision: true, reasoningEfforts: [] },
     'minimax-m2-7': { contextSize: 204800, maxOutputTokens: 131072, vision: false },
     'minimax-m2-5': { contextSize: 204800, maxOutputTokens: 131072, vision: false },
     'minimax-m2-5-highspeed': { contextSize: 204800, maxOutputTokens: 131072, vision: false },
