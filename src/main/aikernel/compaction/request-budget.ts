@@ -16,7 +16,7 @@ import { IMAGE_TOKEN_ESTIMATE } from './image-tokens.js';
 export function estimateRequestPayloadTokens(payload: unknown): number {
     let imageTokens = 0;
     const text = JSON.stringify(payload, (_key, value) => {
-        if (value && value.type === 'image_url' && value.image_url) {
+        if (value && (value.type === 'image_url' || value.type === 'input_image') && value.image_url) {
             imageTokens += IMAGE_TOKEN_ESTIMATE;
             return { type: 'image' };
         }
@@ -100,7 +100,7 @@ export interface RequestBudgetPayload {
 
 /** Fit business output after hooks and projection; summary requests retain their fixed output budget. */
 export function fitRequestOutputTokens(
-    payload: RequestBudgetPayload,
+    payload: RequestBudgetPayload | { input: object[]; instructions?: string; tools?: object[] },
     output: number,
     window: number,
     usageEstimate = 0,

@@ -46,7 +46,7 @@ export interface BaseTextMessagePart {
 export interface BaseReasoningMessagePart {
     type: 'reasoning';
     content: string;
-    source: 'reasoning_content' | 'think_tag';
+    source: 'reasoning_content' | 'think_tag' | 'responses_summary';
     rendered?: string;
     elapsedSeconds?: number;
 }

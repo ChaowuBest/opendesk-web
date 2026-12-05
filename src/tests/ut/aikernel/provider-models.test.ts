@@ -13,6 +13,20 @@ test('returns more than twenty models, with duplicates and malformed names remov
     expect(fetch.mock.calls[0][0].no_proxy).toBe(true);
 });
 
+test('Responses uses the OpenAI models endpoint and bearer authentication', async () => {
+    await fetchProviderModelNames(
+        { base_url: 'https://example.test/v1/', api_key: 'key', provider_type: 'openai-response' },
+        async (config, url, init) => {
+            expect(config.provider_type).toBe('openai-response');
+            expect(url).toBe('https://example.test/v1/models');
+            const headers = new Headers(init.headers);
+            expect(headers.get('authorization')).toBe('Bearer key');
+            expect(headers.has('x-api-key')).toBe(false);
+            return Response.json({ data: [] });
+        }
+    );
+});
+
 test('uses the Anthropic endpoint and authentication headers', async () => {
     const fetch = jest.fn(async () => new Response(JSON.stringify({ data: [{ id: 'claude' }] })));
     await fetchProviderModelNames(

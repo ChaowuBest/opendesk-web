@@ -9,6 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { normalizeProviderType, PROVIDER_TYPES, type ProviderType } from '../../common/provider-protocol.js';
 import { z } from 'zod';
 import path from 'path';
 import fs from 'fs';
@@ -79,7 +80,7 @@ const ProviderSchema = z.object({
     provider_type: z
         .preprocess(
             (value) => (value === '' || value === undefined || value === null ? 'openai' : value),
-            z.enum(['openai', 'anthropic'])
+            z.enum(PROVIDER_TYPES)
         )
         .default('openai')
         .describe('模型提供商协议类型，旧配置留空时按 OpenAI 兼容格式处理'),
@@ -163,12 +164,7 @@ const ModelSchema = z.preprocess(
 type ModelType = z.infer<typeof ModelTypeSchema>;
 export type ChatModel = z.infer<typeof ChatModelSchema>;
 export type EmbeddingModel = z.infer<typeof EmbeddingModelSchema>;
-type ProviderType = 'openai' | 'anthropic';
 type NormalizedProviderType = ProviderType;
-
-function normalizeProviderType(providerType: ProviderType | '' | undefined): NormalizedProviderType {
-    return providerType === 'anthropic' ? 'anthropic' : 'openai';
-}
 
 function normalizeModelType(modelType: ModelType | 'embed' | '' | undefined): ModelType {
     return modelType === 'embedding' || modelType === 'embed' ? 'embedding' : 'chat';
@@ -682,7 +678,7 @@ export function getEnvDefaultModelInstance(): ModelInstance | null {
     if (!modelName) {
         return null;
     }
-    const providerType = process.env[ENV_DEFAULT_PROVIDER_TYPE]?.trim() === 'anthropic' ? 'anthropic' : 'openai';
+    const providerType = normalizeProviderType(process.env[ENV_DEFAULT_PROVIDER_TYPE]?.trim());
     return new ModelInstance(
         modelName,
         process.env[ENV_DEFAULT_PROVIDER_BASE_URL]?.trim() ?? '',

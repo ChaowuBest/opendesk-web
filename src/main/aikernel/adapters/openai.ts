@@ -9,10 +9,12 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import crypto from 'crypto';
+import { isNativeOpenAIEndpoint } from '../../utils/model-context.js';
 import { assertRequestBudget, fitRequestOutputTokens } from '../compaction/request-budget.js';
 import { type TextCompletionResult } from '../compaction/compact-error.js';
-import crypto from 'crypto';
 import { OpenAI } from 'openai';
+import iconv from 'iconv-lite';
 import {
     AssistantMessage,
     AssistantResponse,
@@ -24,69 +26,34 @@ import {
     Usage,
     isCompactBoundaryMessage
 } from '../messages.js';
-import { ModelInstance, ReasoningEffort } from '../../utils/setting.js';
+import { ModelInstance } from '../../utils/setting.js';
 import { logger } from '../../utils/logger.js';
 import { fetchModelUrl } from '../../utils/model-network.js';
 import { extractErrorMessage } from './http-error.js';
-import {
-    isGoogleOpenAIEndpoint,
-    lookupKnownMaxOutputTokens,
-    resolveGoogleOpenAIReasoning
-} from '../../utils/model-context.js';
-import iconv from 'iconv-lite';
-import { RateLimitDetector, withRateLimitRetry } from '../../utils/rate-limit-retry.js';
+import { isGoogleOpenAIEndpoint, resolveGoogleOpenAIReasoning } from '../../utils/model-context.js';
 import { withHydratedToolImages } from '../task/image-externalization.js';
-import { StreamIdleTimeoutError, withStreamIdleTimeout } from '../../utils/stream-timeout.js';
+import { withStreamIdleTimeout } from '../../utils/stream-timeout.js';
 import {
     classifyModelRequestError,
-    normalizeModelRequestError,
     parseModelErrorResponse,
     readModelErrorEnvelope
 } from '../../utils/model-request-error.js';
-import { t } from '../../../locale/index.js';
 import {
     buildContextProjection,
     buildToolDefinitions,
     resolveAssistantMessageParts,
     type AdapterMessageBuildOptions
 } from './context.js';
+import {
+    BaseChatAdapter,
+    asRecord,
+    normalizedTotal,
+    readTokenCount,
+    type BaseAdapterRequestOptions,
+    type ChatAdapter
+} from './base.js';
 
-export interface OpenAIAdapterRequestOptions {
-    contextBudget?: { window: number; inputEstimate?: number; requireBelowTrigger?: boolean };
-    onBudgetValidated?: () => void;
-    signal?: AbortSignal;
-    reasoningEffort?: ReasoningEffort;
-    maxCompletionTokens?: number;
-    extraHeaders?: Record<string, string>;
-    onRetry?: (attempt: number, delayMs: number, err: unknown) => void;
-    onUsage?: (
-        usage: Usage,
-        context: { requestType: 'completeText' | 'complete' | 'streamComplete'; model?: string; provider?: string }
-    ) => void | Promise<void>;
-    disableInternalRetry?: boolean;
-}
-
-function normalizeMaxCompletionTokens(value: number | undefined): number | undefined {
-    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-        return undefined;
-    }
-    return Math.floor(value);
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-        return value as Record<string, unknown>;
-    }
-    return undefined;
-}
-
-function readTokenCount(candidate: Record<string, unknown>, key: string): number | undefined {
-    const value = candidate[key];
-    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-        return undefined;
-    }
-    return Math.floor(value);
-}
+export type OpenAIAdapterRequestOptions = BaseAdapterRequestOptions;
 
 /**
  * 读取命中缓存的输入 tokens。
@@ -98,16 +65,6 @@ function readCacheReadInputTokens(rawUsage: Record<string, unknown>): number | u
         readTokenCount(rawUsage, 'prompt_cache_hit_tokens') ??
         (details ? readTokenCount(details, 'cached_tokens') : undefined)
     );
-}
-
-function normalizedTotal(promptTokens?: number, completionTokens?: number, totalTokens?: number): number | undefined {
-    if (totalTokens !== undefined) {
-        return totalTokens;
-    }
-    if (promptTokens === undefined || completionTokens === undefined) {
-        return undefined;
-    }
-    return promptTokens + completionTokens;
 }
 
 function tryParseJson(value: string): unknown | undefined {
@@ -206,18 +163,6 @@ function parseSseCompletionText(response: unknown): string | undefined {
     }
 
     return sawFrame && sawContent ? content : undefined;
-}
-
-function buildRuntimeExtraHeaders(extraHeaders?: Record<string, string>): Record<string, string> {
-    if (!extraHeaders) {
-        return {};
-    }
-    return {
-        ...Object.fromEntries(
-            Object.entries(extraHeaders).map(([k, v]) => [k, iconv.encode(v, 'latin1').toString('latin1')])
-        ),
-        span_id: extraHeaders.span_id ?? crypto.randomBytes(8).toString('hex')
-    };
 }
 
 /**
@@ -475,12 +420,11 @@ function fillMissingGoogleSignatures(messages: object[]): void {
 /**
  * OpenAI-compatible chat/embedding protocol adapter.
  */
-export class OpenAIAdapter {
-    private readonly modelInstance: ModelInstance;
+export class OpenAIAdapter extends BaseChatAdapter implements ChatAdapter {
     private readonly client: OpenAI;
 
     constructor(modelInstance: ModelInstance) {
-        this.modelInstance = modelInstance;
+        super(modelInstance);
         this.client = new OpenAI({
             apiKey: modelInstance.api_key,
             baseURL: modelInstance.base_url,
@@ -525,65 +469,26 @@ export class OpenAIAdapter {
             }
             return { extra_body: { google: { thinking_config: thinkingConfig } } };
         }
-        const reasonOptions: Record<string, unknown> = {};
-        if (reasoningEffort === 'none') {
-            reasonOptions.thinking = { type: 'disabled' };
-        } else if (reasoningEffort) {
-            reasonOptions.thinking = { type: 'enabled' };
-            reasonOptions.reasoning_effort = reasoningEffort;
+        const effort = reasoningEffort;
+        const mapped = this.resolveReasoningEffort(effort);
+        if (!mapped) return {};
+        if (isNativeOpenAIEndpoint(this.modelInstance.base_url)) {
+            return { reasoning_effort: mapped };
         }
-        return reasonOptions;
+        if (effort === 'none') {
+            return { thinking: { type: 'disabled' } };
+        }
+        return { thinking: { type: 'enabled' }, reasoning_effort: mapped };
     }
 
-    private requestMaxCompletionTokens(requestOptions?: OpenAIAdapterRequestOptions): number {
-        return (
-            normalizeMaxCompletionTokens(requestOptions?.maxCompletionTokens) ??
-            this.modelInstance.max_output_tokens ??
-            (lookupKnownMaxOutputTokens(this.modelInstance.model_name) || 16384)
-        );
-    }
-
-    private requestHeaders(requestOptions?: OpenAIAdapterRequestOptions): Record<string, string> | undefined {
-        const headers: Record<string, string> = buildRuntimeExtraHeaders(requestOptions?.extraHeaders);
-        return Object.keys(headers).length > 0 ? headers : undefined;
-    }
-
-    private requestTransportOptions(
-        requestOptions?: OpenAIAdapterRequestOptions
-    ): { headers?: Record<string, string> } | undefined {
+    private requestTransportOptions(requestOptions?: OpenAIAdapterRequestOptions): OpenAI.RequestOptions | undefined {
         const headers = this.requestHeaders(requestOptions);
-        return headers ? { headers } : undefined;
-    }
-
-    private async runCompletionRequest<T>(
-        fn: () => Promise<T>,
-        requestOptions?: OpenAIAdapterRequestOptions
-    ): Promise<T> {
-        if (requestOptions?.disableInternalRetry) {
-            return await fn();
-        }
-        return await withRateLimitRetry(fn, {
-            onRetry: requestOptions?.onRetry
-        });
-    }
-
-    private async notifyUsage(
-        requestOptions: OpenAIAdapterRequestOptions | undefined,
-        usage: Usage | undefined,
-        requestType: 'completeText' | 'complete' | 'streamComplete'
-    ): Promise<void> {
-        if (!usage || !requestOptions?.onUsage) {
-            return;
-        }
-        try {
-            await requestOptions.onUsage(usage, {
-                requestType,
-                model: this.modelInstance.model_name,
-                provider: this.modelInstance.getProviderName()
-            });
-        } catch (error) {
-            logger.warn(`OpenAI usage callback failed: ${error instanceof Error ? error.message : error}`);
-        }
+        if (!headers && !requestOptions?.signal && !requestOptions?.disableInternalRetry) return undefined;
+        return {
+            headers,
+            signal: requestOptions?.signal,
+            ...(requestOptions?.disableInternalRetry && { maxRetries: 0 })
+        };
     }
 
     static parseUsage(rawUsage: unknown): Usage | undefined {
@@ -594,15 +499,15 @@ export class OpenAIAdapter {
 
         const candidate = asRecord(rawUsage);
         const cacheReadInputTokens =
-            (candidate ? readCacheReadInputTokens(candidate) : undefined) ?? usage.cache_read_input_tokens ?? 0;
-        const cacheCreationInputTokens = usage.cache_creation_input_tokens ?? 0;
+            (candidate ? readCacheReadInputTokens(candidate) : undefined) ?? usage.cache_read_input_tokens;
+        const cacheCreationInputTokens = usage.cache_creation_input_tokens;
 
         // 统一语义：input_tokens 只统计未命中缓存的输入，命中与写入缓存分别通过 cache_* 字段表达。
         // 兼容接口通常不返回 input_tokens，此处在缺少该字段时从 prompt_tokens 中扣除缓存部分。
         const inputTokens =
             usage.input_tokens ??
             (usage.prompt_tokens !== undefined
-                ? Math.max(0, usage.prompt_tokens - cacheReadInputTokens - cacheCreationInputTokens)
+                ? Math.max(0, usage.prompt_tokens - (cacheReadInputTokens ?? 0) - (cacheCreationInputTokens ?? 0))
                 : undefined);
 
         return new Usage(
@@ -611,7 +516,9 @@ export class OpenAIAdapter {
             normalizedTotal(usage.prompt_tokens, usage.completion_tokens, usage.total_tokens),
             {
                 input_tokens: inputTokens,
-                output_tokens: usage.output_tokens,
+                // 兼容接口通常只返回 completion_tokens；与 Anthropic 一致地回填 output_tokens，
+                // 使上下文估算的 input + cache + output 求和口径在三条协议下完全相同。
+                output_tokens: usage.output_tokens ?? usage.completion_tokens,
                 cache_creation_input_tokens: cacheCreationInputTokens,
                 cache_read_input_tokens: cacheReadInputTokens
             }
@@ -742,7 +649,7 @@ export class OpenAIAdapter {
                 max_completion_tokens: output,
                 ...this.requestReasonOptions(requestOptions)
             },
-            { ...this.requestTransportOptions(requestOptions), maxRetries: 0, signal: requestOptions?.signal }
+            { ...this.requestTransportOptions(requestOptions), maxRetries: 0 }
         );
         // Some compatible providers return SSE even for a non-streaming request.
         if (typeof response === 'string' && response.includes('data:')) {
@@ -801,7 +708,7 @@ export class OpenAIAdapter {
     ): Promise<string> {
         const messages = await this.buildRequestMessages(chatContext, supportsVision, options);
         const maxCompletionTokens = this.requestMaxCompletionTokens(requestOptions);
-        const response = await this.runCompletionRequest(
+        const response = await this.runRequest(
             () =>
                 this.client.chat.completions.create(
                     {
@@ -894,7 +801,7 @@ export class OpenAIAdapter {
         const messages = await this.buildRequestMessages(chatContext, supportsVision, options);
         const toolOptions = OpenAIAdapter.buildToolOptions(chatContext);
         const maxCompletionTokens = this.requestMaxCompletionTokens(requestOptions);
-        const response = await this.runCompletionRequest(
+        const response = await this.runRequest(
             () =>
                 this.client.chat.completions.create(
                     {
@@ -951,7 +858,7 @@ export class OpenAIAdapter {
             const googleDecoder = isGoogleOpenAIEndpoint(this.modelInstance)
                 ? new GoogleResponseDecoder(this.modelInstance)
                 : undefined;
-            const stream = await this.runCompletionRequest(
+            const stream = await this.runRequest(
                 () =>
                     this.client.chat.completions.create(
                         {
@@ -986,27 +893,12 @@ export class OpenAIAdapter {
             }
             await this.notifyUsage(requestOptions, finalUsage, 'streamComplete');
         } catch (err) {
-            if (RateLimitDetector.isRateLimitError(err)) {
-                logger.warn('Rate limit error during stream reading, will be caught by outer retry logic', String(err));
-            }
-            const errorMessage =
-                err instanceof StreamIdleTimeoutError
-                    ? t('error.model.stream_idle_timeout', { timeoutMs: err.timeoutMs })
-                    : String(err);
-            const response = AssistantResponse.richError(
-                'Stream Completion Failed',
-                errorMessage,
-                JSON.stringify(messages, undefined, 2)
-            );
-            const displayMessage =
-                response.content.content.find((part) => part.type === 'error')?.message ?? errorMessage;
-            response.request_error = normalizeModelRequestError(err, 'openai', displayMessage);
-            yield response;
+            yield this.streamErrorResponse(err, messages, 'openai', 'OpenAI');
         }
     }
 
     async verify(extraHeaders?: Record<string, string>): Promise<void> {
-        const { data, response }: any = await withRateLimitRetry(() =>
+        const { data, response }: any = await this.runRequest(() =>
             this.client.chat.completions
                 .create(
                     {

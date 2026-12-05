@@ -9,10 +9,12 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import type { ProviderType } from '../../common/provider-protocol.js';
+
 interface ProviderModelConfig {
     base_url: string;
     api_key: string;
-    provider_type?: 'openai' | 'anthropic';
+    provider_type?: ProviderType;
     no_proxy?: boolean;
     no_ssl?: boolean;
 }

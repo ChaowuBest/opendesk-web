@@ -14,10 +14,21 @@ describe('model-context reasoning efforts', () => {
     });
 
     test('内置表中配置了限制档位的模型只返回其子集', () => {
-        // GPT-5 系列无 max 档位
-        expect(lookupKnownReasoningEfforts('gpt-5')).toEqual(['none', 'low', 'medium', 'high']);
-        expect(lookupKnownReasoningEfforts('GPT-5.2')).toEqual(['none', 'low', 'medium', 'high']);
-        expect(resolveModelReasoningEfforts({ model_name: 'gpt-5' })).toEqual(['', 'none', 'low', 'medium', 'high']);
+        // gpt-5 实测仅接受 minimal/low/medium/high：无 none、无 xhigh（max）
+        expect(lookupKnownReasoningEfforts('gpt-5')).toEqual(['low', 'medium', 'high']);
+        expect(resolveModelReasoningEfforts({ model_name: 'gpt-5' })).toEqual(['', 'low', 'medium', 'high']);
+        // gpt-5.2 起支持 none 与 xhigh（对外映射为 max）
+        expect(lookupKnownReasoningEfforts('GPT-5.2')).toEqual(['none', 'low', 'medium', 'high', 'max']);
+    });
+
+    test('GPT-6 中不支持关闭推理的变体（astra / 6.1-sol / 6.2-*）不含 none 档位', () => {
+        expect(lookupKnownReasoningEfforts('gpt-6-astra')).toEqual(['low', 'medium', 'high', 'max']);
+        expect(lookupKnownReasoningEfforts('gpt-6.1-sol')).toEqual(['low', 'medium', 'high', 'max']);
+        expect(lookupKnownReasoningEfforts('gpt-6.2-astra')).toEqual(['low', 'medium', 'high', 'max']);
+        // sol / luna / 6.1-terra 仍可关闭推理
+        expect(lookupKnownReasoningEfforts('gpt-6-sol')).toEqual(['none', 'low', 'medium', 'high', 'max']);
+        expect(lookupKnownReasoningEfforts('gpt-6-luna')).toEqual(['none', 'low', 'medium', 'high', 'max']);
+        expect(lookupKnownReasoningEfforts('gpt-6.1-terra')).toEqual(['none', 'low', 'medium', 'high', 'max']);
     });
 
     test('deepseek-v4.1-flash（flash 系列）不支持 medium', () => {

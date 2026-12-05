@@ -139,7 +139,7 @@ export interface PluginProviderInfo {
     /** 服务商 API 端点（即模型配置的 base_url） */
     baseUrl?: string;
     /** 服务商协议类型 */
-    providerType?: 'openai' | 'anthropic';
+    providerType?: 'openai' | 'openai-response' | 'anthropic';
     /** 服务商名称（如 "openrouter"、"deepseek"，用于展示） */
     providerName?: string;
 }

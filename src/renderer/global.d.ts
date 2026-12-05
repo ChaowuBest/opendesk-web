@@ -27,6 +27,8 @@ declare module '*.jsonl?raw' {
     export default content;
 }
 
+import type { ProviderType } from '../common/provider-protocol.js';
+
 declare global {
     /**
      * 保存设置后「已落盘、但未能立即生效」的步骤。
@@ -60,7 +62,7 @@ declare global {
         };
         providers?: Array<{
             name: string;
-            provider_type?: 'openai' | 'anthropic';
+            provider_type?: ProviderType;
             base_url: string;
             api_key: string;
             no_proxy?: boolean;
@@ -183,19 +185,24 @@ declare global {
             onSettingChanged?: (callback: (settingObject: LoadedSettingObject) => void) => () => void;
             submitFeedback: (submission: unknown) => Promise<any>;
             getProviderTemplates: () => Promise<
-                Array<{ name: string; displayName: string; base_url: string; provider_type?: 'openai' | 'anthropic' }>
+                Array<{
+                    name: string;
+                    displayName: string;
+                    base_url: string;
+                    provider_type?: ProviderType;
+                }>
             >;
             fetchProviderModels: (params: {
                 base_url: string;
                 api_key: string;
-                provider_type?: 'openai' | 'anthropic';
+                provider_type?: ProviderType;
                 no_proxy?: boolean;
                 no_ssl?: boolean;
             }) => Promise<string[]>;
             verifyModel: (params: {
                 base_url: string;
                 api_key: string;
-                provider_type?: 'openai' | 'anthropic';
+                provider_type?: ProviderType;
                 model_name: string;
                 model_type?: 'chat' | 'embedding';
                 custom_headers?: Record<string, string>;

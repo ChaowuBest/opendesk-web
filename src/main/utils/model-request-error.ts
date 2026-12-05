@@ -9,7 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
-export type ModelProviderProtocol = 'openai' | 'anthropic';
+export type ModelProviderProtocol = 'openai' | 'openai-response' | 'anthropic';
 export type ModelErrorDisposition = 'non_retryable' | 'retryable' | 'unknown';
 
 export interface ModelRequestErrorMetadata {
@@ -399,7 +399,10 @@ export function classifyModelRequestError(error: unknown): ModelErrorDisposition
         if (metadata.retryAfterMs !== undefined) {
             return 'retryable';
         }
-        if (metadata.provider === 'openai' && type === 'rate_limit_error') {
+        if (
+            (metadata.provider === 'openai' || metadata.provider === 'openai-response') &&
+            type === 'rate_limit_error'
+        ) {
             return 'retryable';
         }
         return 'unknown';
