@@ -5,6 +5,7 @@ import { OpenAIAdapter } from '../../../main/aikernel/adapters/openai.js';
 import { LLM } from '../../../main/aikernel/llm.js';
 import { ChatContext, UserMessage } from '../../../main/aikernel/messages.js';
 import {
+    fetchContextSizeFromAPI,
     fetchVisionSupportFromAPI,
     resolveModelReasoningEfforts,
     resolveModelVisionSupport
@@ -586,6 +587,23 @@ describe('model network configuration', () => {
             skipTlsVerification: true
         });
         expect(process.env.NO_PROXY).toBe('existing.local');
+    });
+
+    test('model metadata API trims the trailing slash of the Google AI Studio template base URL', async () => {
+        const platform = new RecordingPlatform();
+        setPlatform(platform);
+
+        const contextSize = await fetchContextSizeFromAPI({
+            base_url: 'https://generativelanguage.googleapis.com/v1beta/openai/',
+            api_key: 'test-key',
+            model_name: 'gemini-3-pro'
+        });
+
+        expect(contextSize).toBe(8192);
+        expect(platform.records).toHaveLength(1);
+        expect(platform.records[0].url).toBe(
+            'https://generativelanguage.googleapis.com/v1beta/openai/models/gemini-3-pro'
+        );
     });
 
     test('resolveModelVisionSupport prefers manual vision config over the builtin table', () => {

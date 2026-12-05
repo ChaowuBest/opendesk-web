@@ -36,6 +36,11 @@ export const PROVIDER_TEMPLATES: ProviderTemplate[] = [
         base_url: 'https://api.openai.com/v1',
         provider_type: 'openai-response'
     },
+    {
+        name: 'google-ai-studio',
+        displayName: 'Google AI Studio',
+        base_url: 'https://generativelanguage.googleapis.com/v1beta/openai/'
+    },
     { name: 'openrouter', displayName: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1' },
     { name: 'cerebras', displayName: 'Cerebras AI', base_url: 'https://api.cerebras.ai/v1' },
     { name: 'siliconflow', displayName: '硅基流动', base_url: 'https://api.siliconflow.cn/v1' },

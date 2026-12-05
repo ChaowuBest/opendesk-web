@@ -69,6 +69,14 @@ describe('ProviderConfigPage', () => {
         ).toEqual(['openai', 'openai-response']);
     });
 
+    test('Google AI Studio template targets the OpenAI-compatible endpoint', () => {
+        const template = PROVIDER_TEMPLATES.find((item) => item.name === 'google-ai-studio');
+        expect(template?.displayName).toBe('Google AI Studio');
+        expect(template?.base_url).toBe('https://generativelanguage.googleapis.com/v1beta/openai/');
+        // 未声明 provider_type 即沿用默认的 Chat Completions 协议
+        expect(template?.provider_type).toBeUndefined();
+    });
+
     test('rejects a duplicate provider name without saving', () => {
         const page = openPage();
 

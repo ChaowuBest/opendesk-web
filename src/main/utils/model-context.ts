@@ -1050,6 +1050,14 @@ function findModelInList(models: any[], modelName: string): any | undefined {
 // ═══════════════════════════════════════════════
 
 /**
+ * 去掉 base_url 尾部斜杠。Google AI Studio 模板的地址以 `/openai/` 结尾，
+ * 直接拼接会得到 `//models` 这样的非法路径。
+ */
+function trimTrailingSlashes(baseUrl: string): string {
+    return baseUrl.trim().replace(/\/+$/, '');
+}
+
+/**
  * 尝试通过 OpenAI 兼容 API 的 /models 端点获取模型的上下文窗口大小。
  * 失败时返回 0 表示未知。
  */
@@ -1061,7 +1069,8 @@ export async function fetchContextSizeFromAPI(
     } & ModelNetworkConfig
 ): Promise<number> {
     return TelemetryOperationRegistry.aroundOperation(new TelemetryOperation('llm.metadata_query'), async () => {
-        const { base_url: baseUrl, api_key: apiKey, model_name: modelName } = modelInstance;
+        const { api_key: apiKey, model_name: modelName } = modelInstance;
+        const baseUrl = trimTrailingSlashes(modelInstance.base_url);
         const headers: Record<string, string> = {
             Authorization: `Bearer ${apiKey}`,
             'Content-Type': 'application/json'
@@ -1114,7 +1123,8 @@ export async function fetchMaxOutputTokensFromAPI(
     } & ModelNetworkConfig
 ): Promise<number> {
     return TelemetryOperationRegistry.aroundOperation(new TelemetryOperation('llm.metadata_query'), async () => {
-        const { base_url: baseUrl, api_key: apiKey, model_name: modelName } = modelInstance;
+        const { api_key: apiKey, model_name: modelName } = modelInstance;
+        const baseUrl = trimTrailingSlashes(modelInstance.base_url);
         const headers: Record<string, string> = {
             Authorization: `Bearer ${apiKey}`,
             'Content-Type': 'application/json'
@@ -1167,7 +1177,8 @@ export async function fetchVisionSupportFromAPI(
     } & ModelNetworkConfig
 ): Promise<boolean | undefined> {
     return TelemetryOperationRegistry.aroundOperation(new TelemetryOperation('llm.metadata_query'), async () => {
-        const { base_url: baseUrl, api_key: apiKey, model_name: modelName } = modelInstance;
+        const { api_key: apiKey, model_name: modelName } = modelInstance;
+        const baseUrl = trimTrailingSlashes(modelInstance.base_url);
         const headers: Record<string, string> = {
             Authorization: `Bearer ${apiKey}`,
             'Content-Type': 'application/json'
