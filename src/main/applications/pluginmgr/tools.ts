@@ -132,7 +132,7 @@ export class ListPluginsTool extends BaseTool<typeof ListPluginsArgsSchema> {
             'listPlugins',
             'List discovered OpenDesk plugins with their source, version, enabled state and runtime status.',
             ListPluginsArgsSchema,
-            undefined,
+            'tools.listPlugins.name',
             { 'zh-CN': '插件列表', 'en-US': 'List Plugins' }
         );
         this.setExecutor(this.list.bind(this));
@@ -161,7 +161,7 @@ export class GetPluginDetailsTool extends BaseTool<typeof GetPluginDetailsArgsSc
             'getPluginDetails',
             'Get one OpenDesk plugin including its manifest, Skills, MCP servers, capabilities and verification state.',
             GetPluginDetailsArgsSchema,
-            undefined,
+            'tools.getPluginDetails.name',
             { 'zh-CN': '插件详情', 'en-US': 'Plugin Details' }
         );
         this.setExecutor(this.get.bind(this));
@@ -192,7 +192,7 @@ export class InstallPluginTool extends BaseTool<typeof InstallPluginArgsSchema> 
             'installPlugin',
             'Install an OpenDesk plugin into the plugins directory from a local directory, TGZ, URL or npm package spec.',
             InstallPluginArgsSchema,
-            undefined,
+            'tools.installPlugin.name',
             { 'zh-CN': '安装插件', 'en-US': 'Install Plugin' }
         );
         this.serialExecution = true;
@@ -229,7 +229,7 @@ export class UninstallPluginTool extends BaseTool<typeof UninstallPluginArgsSche
             'uninstallPlugin',
             'Uninstall an OpenDesk plugin by ID. Builtin plugins (including those from additional plugin directories) cannot be uninstalled.',
             UninstallPluginArgsSchema,
-            undefined,
+            'tools.uninstallPlugin.name',
             { 'zh-CN': '卸载插件', 'en-US': 'Uninstall Plugin' }
         );
         this.serialExecution = true;
@@ -256,7 +256,7 @@ export class SetPluginEnabledTool extends BaseTool<typeof SetPluginEnabledArgsSc
             'setPluginEnabled',
             'Enable or disable a discovered OpenDesk plugin. Plugins whose enabled state is fixed by their manifest (system plugins) cannot be toggled.',
             SetPluginEnabledArgsSchema,
-            undefined,
+            'tools.setPluginEnabled.name',
             {
                 'zh-CN': '启用/停用插件',
                 'en-US': 'Enable Plugin'
@@ -288,7 +288,7 @@ export class ReloadPluginsTool extends BaseTool<typeof ReloadPluginsArgsSchema> 
             'reloadPlugins',
             'Rediscover and reload all OpenDesk plugins, including additional plugin directories.',
             ReloadPluginsArgsSchema,
-            undefined,
+            'tools.reloadPlugins.name',
             { 'zh-CN': '重载插件', 'en-US': 'Reload Plugins' }
         );
         this.serialExecution = true;

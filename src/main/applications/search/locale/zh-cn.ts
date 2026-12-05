@@ -10,6 +10,13 @@
  */
 
 export const zhCn: Record<string, string> = {
+    'search.card.character': '${count} 字符',
+    'search.card.characters': '${count} 字符',
+    'search.card.results': '${count} 条结果',
+    'search.card.result': '${count} 条结果',
+    'search.card.academic': '学术搜索 (${engine})',
+    'search.card.papers': '${count} 篇论文',
+    'search.card.paper': '${count} 篇论文',
     'app.name': '融合搜索',
 
     // Search Tools

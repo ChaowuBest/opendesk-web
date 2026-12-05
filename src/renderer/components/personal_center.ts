@@ -12,7 +12,7 @@
 import dropdownCss from '../styles/dropdown.css?inline';
 import { bindDropdownSelects, renderDropdownSelect } from './dropdown-select.js';
 import { escapeHtml } from '../../common/utils/escape.js';
-import { createRendererTranslator } from '../locale.ts';
+import { displayTaskName, createRendererTranslator, resolveRendererLocale } from '../locale.ts';
 import { formatPercent } from '../utils/format.js';
 import personalCenterCss from '../styles/personal-center.css?inline';
 
@@ -90,19 +90,6 @@ interface TrendPoint {
     cache_miss_input_tokens?: number;
 }
 
-function compactNumber(value: number): string {
-    if (!Number.isFinite(value) || value <= 0) {
-        return '0';
-    }
-    if (value < 1000) {
-        return new Intl.NumberFormat().format(Math.floor(value));
-    }
-    return new Intl.NumberFormat(undefined, {
-        notation: 'compact',
-        maximumFractionDigits: value < 10_000 ? 1 : 0
-    }).format(Math.floor(value));
-}
-
 /**
  * 将趋势图 tooltip 夹取在图表容器内：默认显示在数据点上方，空间不足时翻转
  * 到点下方，仍放不下时贴边。tooltip 一旦溢出图表容器就会让趋势面板出现
@@ -166,6 +153,20 @@ class PersonalCenter extends HTMLElement {
     private loading = false;
     private error: string | null = null;
     private settingUnsubscribe: (() => void) | null = null;
+    private locale = resolveRendererLocale();
+    private compactNumber(value: number): string {
+        if (!Number.isFinite(value) || value <= 0) {
+            return new Intl.NumberFormat(this.locale).format(0);
+        }
+        if (value < 1000) {
+            return new Intl.NumberFormat(this.locale).format(Math.floor(value));
+        }
+        return new Intl.NumberFormat(this.locale, {
+            notation: 'compact',
+            maximumFractionDigits: value < 10_000 ? 1 : 0
+        }).format(Math.floor(value));
+    }
+
     private t = createRendererTranslator();
     private taskRankPeriod: PersonalRankPeriod = DEFAULT_RANK_PERIOD;
     private modelRankPeriod: PersonalRankPeriod = DEFAULT_RANK_PERIOD;
@@ -205,11 +206,13 @@ class PersonalCenter extends HTMLElement {
             const api = (window as any).settingAPI;
             if (api?.loadSettingObject) {
                 const setting = await api.loadSettingObject();
+                this.locale = resolveRendererLocale(setting);
                 this.t = createRendererTranslator(setting);
                 this.render();
             }
             if (api?.onSettingChanged && !this.settingUnsubscribe) {
                 this.settingUnsubscribe = api.onSettingChanged((setting: any) => {
+                    this.locale = resolveRendererLocale(setting);
                     this.t = createRendererTranslator(setting);
                     this.render();
                 });
@@ -277,7 +280,7 @@ class PersonalCenter extends HTMLElement {
         const cacheMiss = summary.cache_miss_input_tokens ?? 0;
         const hasCacheBreakdown = cacheRead > 0 || cacheMiss > 0;
         const cacheBreakdown = hasCacheBreakdown
-            ? `<span class="cache-breakdown">（${escapeHtml(this.t('renderer.personal.cacheHit'))} ${escapeHtml(compactNumber(cacheRead))} / ${escapeHtml(this.t('renderer.personal.cacheHitRateShort', { rate: formatPercent(cacheRead, cacheRead + cacheMiss) }))} / ${escapeHtml(this.t('renderer.personal.cacheMiss'))} ${escapeHtml(compactNumber(cacheMiss))}）</span>`
+            ? `<span class="cache-breakdown">（${escapeHtml(this.t('renderer.personal.cacheHit'))} ${escapeHtml(this.compactNumber(cacheRead))} / ${escapeHtml(this.t('renderer.personal.cacheHitRateShort', { rate: formatPercent(cacheRead, cacheRead + cacheMiss) }))} / ${escapeHtml(this.t('renderer.personal.cacheMiss'))} ${escapeHtml(this.compactNumber(cacheMiss))}）</span>`
             : '';
         return `
             <section class="metric-card ${accentClass}">
@@ -287,17 +290,17 @@ class PersonalCenter extends HTMLElement {
                 </div>
                 <div class="metric-main">
                     <div>
-                        <div class="metric-value">${escapeHtml(compactNumber(summary.task_count))}</div>
+                        <div class="metric-value">${escapeHtml(this.compactNumber(summary.task_count))}</div>
                         <div class="metric-label">${escapeHtml(this.t('renderer.personal.startedTasks'))}</div>
                     </div>
                     <div class="metric-token">
-                        <div class="metric-value">${escapeHtml(compactNumber(summary.total_tokens))}</div>
+                        <div class="metric-value">${escapeHtml(this.compactNumber(summary.total_tokens))}</div>
                         <div class="metric-label">${escapeHtml(this.t('renderer.personal.tokens'))}</div>
                     </div>
                 </div>
                 <div class="metric-split">
-                    <span>${escapeHtml(this.t('renderer.personal.inputTokens'))}: ${escapeHtml(compactNumber(summary.input_tokens))}${cacheBreakdown}</span>
-                    <span>${escapeHtml(this.t('renderer.personal.outputTokens'))}: ${escapeHtml(compactNumber(summary.output_tokens))}</span>
+                    <span>${escapeHtml(this.t('renderer.personal.inputTokens'))}: ${escapeHtml(this.compactNumber(summary.input_tokens))}${cacheBreakdown}</span>
+                    <span>${escapeHtml(this.t('renderer.personal.outputTokens'))}: ${escapeHtml(this.compactNumber(summary.output_tokens))}</span>
                 </div>
             </section>
         `;
@@ -428,7 +431,7 @@ class PersonalCenter extends HTMLElement {
                             <button class="rank-row" type="button" data-task-id="${escapeHtml(task.task_id)}" title="${escapeHtml(this.t('renderer.personal.openTask'))}">
                                 <span class="rank-index">${index + 1}</span>
                                 <span class="rank-main">
-                                    <span class="rank-title">${escapeHtml(task.task_name || this.t('renderer.personal.untitledTask'))}</span>
+                                    <span class="rank-title">${escapeHtml(displayTaskName(task.task_name, this.t))}</span>
                                     ${subtitleHtml}
                                     <span class="rank-bar">
                                         <span class="rank-bar-input" style="width:${inputPct.toFixed(1)}%"></span>
@@ -437,8 +440,8 @@ class PersonalCenter extends HTMLElement {
                                 </span>
                                 <span class="rank-meta">
                                     <span class="rank-detail">
-                                        <span class="rank-detail-input"><span class="rank-arrow">↓</span>${escapeHtml(compactNumber(task.input_tokens))}</span>
-                                        <span class="rank-detail-output"><span class="rank-arrow">↑</span>${escapeHtml(compactNumber(task.output_tokens))}</span>
+                                        <span class="rank-detail-input"><span class="rank-arrow">↓</span>${escapeHtml(this.compactNumber(task.input_tokens))}</span>
+                                        <span class="rank-detail-output"><span class="rank-arrow">↑</span>${escapeHtml(this.compactNumber(task.output_tokens))}</span>
                                         ${this.rankCacheDetail(cacheRead, task.input_tokens)}
                                     </span>
                                 </span>
@@ -478,8 +481,8 @@ class PersonalCenter extends HTMLElement {
                                 </span>
                                 <span class="rank-meta">
                                     <span class="rank-detail">
-                                        <span class="rank-detail-input"><span class="rank-arrow">↓</span>${escapeHtml(compactNumber(model.input_tokens))}</span>
-                                        <span class="rank-detail-output"><span class="rank-arrow">↑</span>${escapeHtml(compactNumber(model.output_tokens))}</span>
+                                        <span class="rank-detail-input"><span class="rank-arrow">↓</span>${escapeHtml(this.compactNumber(model.input_tokens))}</span>
+                                        <span class="rank-detail-output"><span class="rank-arrow">↑</span>${escapeHtml(this.compactNumber(model.output_tokens))}</span>
                                         ${this.rankCacheDetail(cacheRead, model.input_tokens)}
                                     </span>
                                 </span>
@@ -496,7 +499,7 @@ class PersonalCenter extends HTMLElement {
             return '';
         }
         const date = new Date(summary.updated_at);
-        const label = Number.isNaN(date.getTime()) ? summary.updated_at : date.toLocaleString();
+        const label = Number.isNaN(date.getTime()) ? summary.updated_at : date.toLocaleString(this.locale);
         return `<span>${escapeHtml(this.t('renderer.personal.updatedAt', { time: label }))}</span>`;
     }
 
@@ -608,8 +611,10 @@ class PersonalCenter extends HTMLElement {
                 // Tooltip content
                 const p = points[nearestIdx];
                 tooltip.querySelector('.chart-tooltip-time')!.textContent = p.label;
-                tooltip.querySelector('.chart-tooltip-input .tooltip-val')!.textContent = compactNumber(p.input_tokens);
-                tooltip.querySelector('.chart-tooltip-output .tooltip-val')!.textContent = compactNumber(
+                tooltip.querySelector('.chart-tooltip-input .tooltip-val')!.textContent = this.compactNumber(
+                    p.input_tokens
+                );
+                tooltip.querySelector('.chart-tooltip-output .tooltip-val')!.textContent = this.compactNumber(
                     p.output_tokens
                 );
                 const cacheRead = p.cache_read_input_tokens ?? 0;
@@ -618,7 +623,7 @@ class PersonalCenter extends HTMLElement {
                 if (cacheRead > 0 || cacheMiss > 0) {
                     cacheRow.hidden = false;
                     cacheRow.querySelector('.tooltip-val')!.textContent =
-                        `${compactNumber(cacheRead)} / ${compactNumber(cacheMiss)}`;
+                        `${this.compactNumber(cacheRead)} / ${this.compactNumber(cacheMiss)}`;
                 } else {
                     cacheRow.hidden = true;
                 }

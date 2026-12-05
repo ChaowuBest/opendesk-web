@@ -26,10 +26,16 @@ export class CreateNoteTool extends BaseTool<typeof CreateNoteArgsSchema> {
     private notesApp: any;
 
     constructor(notesApp: any) {
-        super('createNote', '创建一条新笔记，可指定标题、内容、标签和置顶状态', CreateNoteArgsSchema, undefined, {
-            'zh-CN': '创建笔记',
-            'en-US': 'Create Note'
-        });
+        super(
+            'createNote',
+            '创建一条新笔记，可指定标题、内容、标签和置顶状态',
+            CreateNoteArgsSchema,
+            'tools.createNote.name',
+            {
+                'zh-CN': '创建笔记',
+                'en-US': 'Create Note'
+            }
+        );
         this.notesApp = notesApp;
         this.setExecutor(this.handleExecute.bind(this));
     }
@@ -59,7 +65,7 @@ export class EditNoteTool extends BaseTool<typeof EditNoteArgsSchema> {
             'editNote',
             '编辑已有笔记的标题、内容、标签或置顶状态，仅需提供要修改的字段',
             EditNoteArgsSchema,
-            undefined,
+            'tools.editNote.name',
             {
                 'zh-CN': '编辑笔记',
                 'en-US': 'Edit Note'
@@ -103,7 +109,7 @@ export class ReadNoteTool extends BaseTool<typeof ReadNoteArgsSchema> {
     private notesApp: any;
 
     constructor(notesApp: any) {
-        super('readNote', '读取指定笔记的完整内容，包括元数据和HTML内容', ReadNoteArgsSchema, undefined, {
+        super('readNote', '读取指定笔记的完整内容，包括元数据和HTML内容', ReadNoteArgsSchema, 'tools.readNote.name', {
             'zh-CN': '阅读笔记',
             'en-US': 'Read Note'
         });
@@ -146,7 +152,7 @@ export class ListNotesTool extends BaseTool<typeof ListNotesArgsSchema> {
             'listNotes',
             '获取笔记列表，支持按关键词搜索、按标签过滤、按日期范围筛选和排序',
             ListNotesArgsSchema,
-            undefined,
+            'tools.listNotes.name',
             {
                 'zh-CN': '笔记列表',
                 'en-US': 'List Notes'
@@ -171,7 +177,7 @@ export class ListTagsTool extends BaseTool<typeof ListTagsArgsSchema> {
     private notesApp: any;
 
     constructor(notesApp: any) {
-        super('listTags', '获取所有标签列表', ListTagsArgsSchema, undefined, {
+        super('listTags', '获取所有标签列表', ListTagsArgsSchema, 'tools.listTags.name', {
             'zh-CN': '标签列表',
             'en-US': 'List Tags'
         });
@@ -200,7 +206,7 @@ export class DeleteNotesTool extends BaseTool<typeof DeleteNotesArgsSchema> {
             'deleteNotes',
             '删除一条或多条笔记，删除后笔记将移入回收站，10天内可恢复',
             DeleteNotesArgsSchema,
-            undefined,
+            'tools.deleteNotes.name',
             {
                 'zh-CN': '删除笔记',
                 'en-US': 'Delete Notes'

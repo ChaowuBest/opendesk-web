@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { getLocalePackStore } from '../../../locale/packs.js';
+import { AskUserTool } from '../../../main/aikernel/interaction/tools.js';
 import { z } from 'zod';
 import { ToolCall } from '../../../main/aikernel/messages.js';
 import { BaseTool, BaseToolset } from '../../../main/aikernel/tool.js';
@@ -24,6 +27,24 @@ describe('tool display names', () => {
         expect(tool.getResolvedDisplayName('en-US')).toBe('Read File');
         expect(await call.render()).toContain('读取文件');
         expect(stripAnsi(new DefaultToolCallView(call).render(80).join('\n'))).toContain('读取文件');
+    });
+
+    test('summaries use the active pack for bilingual tools', () => {
+        const store = getLocalePackStore();
+        const sourceFile = 'resources/plugins/language-packs/locales/ja-JP.json';
+        store.replacePluginPacks('test', [
+            { tag: 'ja-JP', priority: 1, sourceFile, entries: JSON.parse(readFileSync(sourceFile, 'utf8')) }
+        ]);
+        try {
+            setRuntimeLocale('ja-JP');
+            const call = new ToolCall(0, 'ask', 'askUser', '{}');
+            const tool = new AskUserTool();
+            call.setTool(tool);
+            expect(call.toRenderJSON()).toMatchObject({ display_name: 'ユーザーに質問' });
+        } finally {
+            store.removePluginPacks('test');
+            setRuntimeLocale('zh-CN');
+        }
     });
 
     test('keeps custom tool rendering authoritative', async () => {

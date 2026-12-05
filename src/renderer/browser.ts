@@ -23,8 +23,13 @@ import {
     resolveSignalOrigin,
     loadWebviewUrlQuietly
 } from './webviewScripts';
-import { createRendererTranslator } from './locale.js';
 import { renderPanelFullscreenButton } from './components/panelFullscreen.js';
+import {
+    createRendererTranslator,
+    getLocalePackSnapshot,
+    onLocalePacksChanged,
+    resolveRendererLocale
+} from './locale.js';
 import { escapeHtml } from '../common/utils/escape.js';
 import { showConfirmModal, showInfoModal, escapeModalText } from './components/confirmModal.js';
 import {
@@ -58,6 +63,13 @@ const LOADING_OVERLAY_DELAY_MS = 300;
 function browserT(key: string, params?: Record<string, string | number>): string {
     const runtimeTranslator = (window as any).__odT;
     return typeof runtimeTranslator === 'function' ? runtimeTranslator(key, params) : fallbackT(key, params);
+}
+
+function isDefaultBlankTabTitle(title: string): boolean {
+    const key = 'renderer.browser.task.untitled';
+    if (title === createRendererTranslator('zh-CN')(key) || title === createRendererTranslator('en-US')(key))
+        return true;
+    return Object.values(getLocalePackSnapshot()?.incrementsByTag ?? {}).some((entries) => entries[key] === title);
 }
 
 let nextTabId = 1;
@@ -96,6 +108,8 @@ export class EmbeddedBrowser extends BrowserInstance {
     private tabs: BrowserTab[] = [];
     private activeTabId: number = -1;
     private _currentZoomFactor: number = 1;
+    private readonly _removePackListener?: () => void;
+    private readonly _removeLocaleListener?: () => void;
     private _removeZoomListener: (() => void) | null = null;
     private readonly _removeCertificateListener: (() => void) | undefined;
     private _resizeObserver: ResizeObserver | null = null;
@@ -143,6 +157,34 @@ export class EmbeddedBrowser extends BrowserInstance {
             () => this.syncUrlBar()
         );
         this.init();
+        let blankTitle = browserT('renderer.browser.task.untitled');
+        const refreshLabels = (settings?: { locale?: string; resolved_locale?: string }) => {
+            const translate = createRendererTranslator(settings);
+            const nextBlankTitle = translate('renderer.browser.task.untitled');
+            for (const tab of this.tabs) {
+                if (tab.url === HOME_PAGE && (tab.title === blankTitle || isDefaultBlankTabTitle(tab.title))) {
+                    tab.title = nextBlankTitle;
+                }
+            }
+            blankTitle = nextBlankTitle;
+            container.querySelectorAll<HTMLElement>('[data-browser-title]').forEach((button) => {
+                button.title = translate(button.dataset.browserTitle!);
+            });
+            if (this.urlInput) this.urlInput.placeholder = translate('renderer.browser.task.address');
+            const label = container.querySelector('.bw-exit-preview-label');
+            if (label) label.textContent = translate('renderer.browser.exitPreview');
+            container.querySelectorAll('content-loading-view').forEach((view) => {
+                view.setAttribute('data-message', translate('renderer.browser.loadingPage'));
+            });
+            this.renderTabBar();
+        };
+        let locale = resolveRendererLocale();
+        this._removeLocaleListener = window.settingAPI?.onSettingChanged?.((settings) => {
+            const next = resolveRendererLocale(settings);
+            if (next !== locale) refreshLabels(settings);
+            locale = next;
+        });
+        this._removePackListener = onLocalePacksChanged(() => refreshLabels());
         this.container.addEventListener('keydown', this._focusTrapKeydown);
     }
 
@@ -617,12 +659,12 @@ export class EmbeddedBrowser extends BrowserInstance {
         <div class="bw">
             <div class="bw-tabbar">
                 <div class="bw-tabbar-inner"></div>
-                <button class="bw-tab-add-btn" title="${escapeHtml(browserT('renderer.browser.task.new'))}"><i class="fas fa-plus"></i></button>
+                <button class="bw-tab-add-btn" data-browser-title="renderer.browser.task.new" title="${escapeHtml(browserT('renderer.browser.task.new'))}"><i class="fas fa-plus"></i></button>
             </div>
             <div class="bw-toolbar">
-                <button class="bw-btn bw-back-btn" title="${escapeHtml(browserT('renderer.browser.task.back'))}"><i class="fas fa-chevron-left"></i></button>
-                <button class="bw-btn bw-forward-btn" title="${escapeHtml(browserT('renderer.browser.task.forward'))}"><i class="fas fa-chevron-right"></i></button>
-                <button class="bw-btn bw-refresh-btn" title="${escapeHtml(browserT('renderer.browser.task.reload'))}"><i class="fas fa-rotate-right"></i></button>
+                <button class="bw-btn bw-back-btn" data-browser-title="renderer.browser.task.back" title="${escapeHtml(browserT('renderer.browser.task.back'))}"><i class="fas fa-chevron-left"></i></button>
+                <button class="bw-btn bw-forward-btn" data-browser-title="renderer.browser.task.forward" title="${escapeHtml(browserT('renderer.browser.task.forward'))}"><i class="fas fa-chevron-right"></i></button>
+                <button class="bw-btn bw-refresh-btn" data-browser-title="renderer.browser.task.reload" title="${escapeHtml(browserT('renderer.browser.task.reload'))}"><i class="fas fa-rotate-right"></i></button>
                 <div class="bw-sep"></div>
                 <div class="bw-url-wrap">
                     <i class="fas fa-lock bw-lock"></i>
@@ -632,10 +674,10 @@ export class EmbeddedBrowser extends BrowserInstance {
                 <div class="bw-sep"></div>
                 <div class="bw-toolbar-right">
                     ${renderPanelFullscreenButton('bw-btn', false, browserT)}
-                    <button class="bw-btn bw-menu-btn" title="${escapeHtml(browserT('renderer.browser.task.tools'))}"><i class="fas fa-ellipsis"></i></button>
+                    <button class="bw-btn bw-menu-btn" data-browser-title="renderer.browser.task.tools" title="${escapeHtml(browserT('renderer.browser.task.tools'))}"><i class="fas fa-ellipsis"></i></button>
                     <div class="bw-tool-menu"></div>
                 </div>
-                <button class="bw-btn bw-exit-preview-btn" title="${browserT('renderer.browser.exitPreview')}" style="display:none;"><i class="fas fa-compress"></i><span class="bw-exit-preview-label">${browserT('renderer.browser.exitPreview')}</span></button>
+                <button class="bw-btn bw-exit-preview-btn" data-browser-title="renderer.browser.exitPreview" title="${browserT('renderer.browser.exitPreview')}" style="display:none;"><i class="fas fa-compress"></i><span class="bw-exit-preview-label">${browserT('renderer.browser.exitPreview')}</span></button>
             </div>
             <div class="bw-webview-container"></div>
         </div>`;
@@ -671,7 +713,9 @@ export class EmbeddedBrowser extends BrowserInstance {
         const restoredIds = restorableTabs.map((restoredTab) => {
             const tabId = this.addTab(restoredTab.url);
             const tab = this.tabs.find((candidate) => candidate.id === tabId);
-            if (tab && restoredTab.title) tab.title = restoredTab.title;
+            if (tab && restoredTab.title && !(tab.url === HOME_PAGE && isDefaultBlankTabTitle(restoredTab.title))) {
+                tab.title = restoredTab.title;
+            }
             return tabId;
         });
         const activeIndex = Math.min(Math.max(this._restoreState?.activeIndex ?? 0, 0), restoredIds.length - 1);
@@ -1098,7 +1142,7 @@ export class EmbeddedBrowser extends BrowserInstance {
                 onlyTab.webview.setAttribute('src', HOME_PAGE);
             }
             onlyTab.url = HOME_PAGE;
-            onlyTab.title = '新标签页';
+            onlyTab.title = browserT('renderer.browser.task.untitled');
             this.renderTabBar();
             this.syncUrlBar();
             this.onTabsChanged?.();
@@ -1449,7 +1493,7 @@ export class EmbeddedBrowser extends BrowserInstance {
             const certificateError = isBrowserCertificateError(errorDescription);
             tab.title = certificateError
                 ? getBrowserCertificateWarningTitle()
-                : this.extractTitle(validatedURL || tab.url) + ' - 加载失败';
+                : browserT('renderer.browser.failedTitle', { title: this.extractTitle(validatedURL || tab.url) });
             this.renderTabBar();
 
             // 将自定义错误页面注入 webview 内部，CDP snapshot 可直接读取
@@ -1583,7 +1627,7 @@ export class EmbeddedBrowser extends BrowserInstance {
     }
 
     private extractTitle(url: string): string {
-        if (!url || url === 'about:blank') return '新标签页';
+        if (!url || url === 'about:blank') return browserT('renderer.browser.task.untitled');
         try {
             const u = new URL(url);
             return u.hostname || url;
@@ -1928,6 +1972,8 @@ export class EmbeddedBrowser extends BrowserInstance {
     }
 
     public destroy(): void {
+        this._removePackListener?.();
+        this._removeLocaleListener?.();
         this._removeCertificateListener?.();
         this.container?.removeAttribute('data-od-browser-focus-scope');
         this.container?.removeEventListener('keydown', this._focusTrapKeydown);

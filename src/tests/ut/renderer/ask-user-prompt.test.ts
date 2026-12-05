@@ -1,4 +1,6 @@
 import { describe, expect, jest, test, beforeAll, beforeEach, afterEach } from '@jest/globals';
+import { notifyRendererSettingChanged } from '../../../renderer/locale.js';
+import { readFileSync } from 'node:fs';
 import { parseHTML } from 'linkedom';
 
 type AskUserRequestData = {
@@ -82,7 +84,11 @@ describe('ask-user-prompt component', () => {
         };
     }
 
-    test('multi-select flow responds with selected labels', () => {
+    test.each([
+        ['zh-CN', '1 项'],
+        ['en-US', 'Confirm selection (1)']
+    ])('multi-select keeps the original answer in %s', (locale, label) => {
+        notifyRendererSettingChanged({ locale });
         const prompt = document.createElement('ask-user-prompt');
         prompt.setAttribute('data-task-id', 'task-parent');
         document.body.appendChild(prompt);
@@ -97,13 +103,71 @@ describe('ask-user-prompt component', () => {
 
         const confirmBtn = prompt.querySelector<HTMLButtonElement>('#ask-confirm-btn');
         expect(confirmBtn).not.toBeNull();
-        expect(confirmBtn!.textContent).toContain('1 项');
+        expect(confirmBtn!.textContent).toContain(label);
         confirmBtn!.click();
 
         expect(respondAskUser).toHaveBeenCalledWith('ask-1', {
             answers: { 0: ['方案 A'] },
             cancelled: false
         });
+    });
+
+    test('switches a visible question to English without losing the custom answer draft', () => {
+        notifyRendererSettingChanged({ locale: 'zh-CN' });
+        let change: (setting: { locale: string }) => void;
+        window.settingAPI = {
+            onSettingChanged: (callback: typeof change) => {
+                change = callback;
+                return () => {};
+            }
+        } as any;
+        try {
+            const prompt = document.createElement('ask-user-prompt');
+            prompt.setAttribute('data-task-id', 'task-parent');
+            document.body.appendChild(prompt);
+            for (const callback of requestCallbacks) callback('ask-live', buildRequest());
+            prompt.querySelector<HTMLButtonElement>('#ask-custom-toggle')!.click();
+            const input = prompt.querySelector<HTMLInputElement>('#ask-custom-input')!;
+            input.value = '我的回答';
+            change!({ locale: 'en-US' });
+            expect(prompt.textContent).toContain('Confirmation needed');
+            expect(prompt.textContent).toContain('选择一个方案');
+            expect(prompt.querySelector('#ask-custom-input')).toBe(input);
+            expect(input.value).toBe('我的回答');
+        } finally {
+            delete (window as any).settingAPI;
+        }
+    });
+
+    test('applies a late Japanese pack to an open prompt and keeps the typed answer', () => {
+        notifyRendererSettingChanged({ locale: 'ja-JP' });
+        let snapshot: unknown = null;
+        let arrived: (() => void) | undefined;
+        (window as any).localeAPI = {
+            getLocalePacks: () => snapshot,
+            onLocalePacksChanged: (callback: () => void) => {
+                arrived = callback;
+                return () => {};
+            }
+        };
+        try {
+            const prompt = document.createElement('ask-user-prompt');
+            prompt.setAttribute('data-task-id', 'task-parent');
+            document.body.appendChild(prompt);
+            for (const callback of requestCallbacks) callback('late-pack', buildRequest());
+            prompt.querySelector<HTMLButtonElement>('#ask-custom-toggle')!.click();
+            const input = prompt.querySelector<HTMLInputElement>('#ask-custom-input')!;
+            input.value = '回答';
+            const ja = JSON.parse(readFileSync('resources/plugins/language-packs/locales/ja-JP.json', 'utf8'));
+            snapshot = { availableLocales: ['ja-JP'], incrementsByTag: { 'ja-JP': ja }, fallbackByTag: {} };
+            arrived?.();
+            expect(prompt.textContent).toContain('確認が必要です');
+            expect(prompt.querySelector('#ask-custom-input')).toBe(input);
+            expect(input.value).toBe('回答');
+        } finally {
+            delete (window as any).localeAPI;
+            notifyRendererSettingChanged({ locale: 'zh-CN' });
+        }
     });
 
     test('renders theme tokens instead of light-only palette classes so dark mode adapts', () => {

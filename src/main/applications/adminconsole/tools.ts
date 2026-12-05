@@ -66,7 +66,7 @@ export class ListRecentRequirementsTool extends BaseTool<typeof ListRecentArgsSc
             'listRecentRequirements',
             t('tool.listRecentRequirements.desc'),
             ListRecentArgsSchema,
-            undefined,
+            'tool.listRecentRequirements.name',
             displayName('tool.listRecentRequirements.name')
         );
         this.setExecutor(async (args) =>
@@ -81,7 +81,7 @@ export class GetRequirementDetailsTool extends BaseTool<typeof DetailsArgsSchema
             'getRequirementDetails',
             t('tool.getRequirementDetails.desc'),
             DetailsArgsSchema,
-            undefined,
+            'tool.getRequirementDetails.name',
             displayName('tool.getRequirementDetails.name')
         );
         this.setExecutor(async (args) => unwrapAdminResult(await this.app.getFeedbackDetail('feature', args.id)));
@@ -94,7 +94,7 @@ export class ListRecentBugsTool extends BaseTool<typeof ListRecentArgsSchema> {
             'listRecentBugs',
             t('tool.listRecentBugs.desc'),
             ListRecentArgsSchema,
-            undefined,
+            'tool.listRecentBugs.name',
             displayName('tool.listRecentBugs.name')
         );
         this.setExecutor(async (args) =>
@@ -109,7 +109,7 @@ export class GetBugDetailsTool extends BaseTool<typeof DetailsArgsSchema> {
             'getBugDetails',
             t('tool.getBugDetails.desc'),
             DetailsArgsSchema,
-            undefined,
+            'tool.getBugDetails.name',
             displayName('tool.getBugDetails.name')
         );
         this.setExecutor(async (args) => unwrapAdminResult(await this.app.getFeedbackDetail('bug', args.id)));
@@ -122,7 +122,7 @@ export class DownloadAttachmentTool extends BaseTool<typeof DownloadAttachmentAr
             'downloadAttachment',
             t('tool.downloadAttachment.desc'),
             DownloadAttachmentArgsSchema,
-            undefined,
+            'tool.downloadAttachment.name',
             displayName('tool.downloadAttachment.name')
         );
         this.serialExecution = true;

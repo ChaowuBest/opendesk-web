@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import { BaseTool, BaseToolset } from '../../../main/aikernel/tool.js';
+import { t } from '../../../locale/index.js';
 import { ToolCall } from '../../../main/aikernel/messages.js';
 import { TaskManagerState, TaskState } from '../../../main/aikernel/states/tasks.js';
 import type { DeviceMgrApplication } from '../../../main/applications/devicemgr/app.js';
@@ -598,10 +599,12 @@ describe('devicemgr node tools', () => {
         const grepCli = grepTool.renderToolCallCli(grepCall, 100)?.join('\n') ?? '';
 
         expect(globHtml).toContain('>node</span>');
-        expect(globHtml).toContain('2 个文件');
+        expect(globHtml).toContain(t('filemgr.card.files', { count: 2 }));
         expect(globHtml).not.toContain('(node)');
         expect(grepHtml).toContain('>node</span>');
-        expect(grepHtml).toContain('1 文件 / 2 处匹配');
+        expect(grepHtml).toContain(
+            `${t('filemgr.card.file', { count: 1 })} / ${t('filemgr.card.matches', { count: 2 })}`
+        );
         expect(grepHtml).not.toContain('(node)');
         expect(globCli).toContain('node');
         expect(grepCli).toContain('node');

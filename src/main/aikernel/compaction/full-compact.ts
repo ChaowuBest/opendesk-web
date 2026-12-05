@@ -1311,6 +1311,7 @@ function serializeCompactSnapshotMessage(message: ChatMessage): string {
                 ? {
                       toolcalls: part.toolcalls.map((toolCall) => ({
                           ...toolCall.toJSON(),
+                          renderedLocale: undefined,
                           rendered: undefined
                       }))
                   }

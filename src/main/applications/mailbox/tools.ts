@@ -207,7 +207,7 @@ export class AddMailAccountTool extends BaseTool<typeof AddMailAccountArgsSchema
             'addMailAccount',
             '添加邮箱账号。内置常见邮箱服务商（QQ、163、126、Outlook、Gmail等）的服务器预设，只需提供邮箱地址、密码/授权码和收信协议（imap或pop3）即可完成配置。对于不在预设列表中的邮箱（如企业邮箱、自建邮箱），需要额外提供收信服务器地址（imapHost/pop3Host）和SMTP发信服务器地址（smtpHost），端口和TLS可选（有合理默认值）。',
             AddMailAccountArgsSchema,
-            undefined,
+            'tools.addMailAccount.name',
             { 'zh-CN': '添加邮箱账号', 'en-US': 'Add Mail Account' }
         );
         this.mailApp = mailApp;
@@ -223,11 +223,11 @@ export class AddMailAccountTool extends BaseTool<typeof AddMailAccountArgsSchema
         if (protocol) detailParts.push(protocol.toUpperCase());
         if (toolcall.status === 'success') {
             const r = parseMailboxResult(toolcall.result);
-            detailParts.push(r.success ? '配置成功' : r.message || '');
+            detailParts.push(r.success ? t('card.configured') : r.message || '');
         }
         return renderMailboxInlineTool({
             icon: 'fas fa-plus-circle',
-            title: '添加邮箱账号',
+            title: t('card.addAccount'),
             status: toolcall.status,
             detail: detailParts.join(' · ') || undefined
         });
@@ -557,10 +557,16 @@ export class ListMailAccountsTool extends BaseTool<typeof ListMailAccountsArgsSc
     private mailApp: MailboxApplication;
 
     constructor(mailApp: MailboxApplication) {
-        super('listMailAccounts', '列出当前已配置的所有邮箱账号', ListMailAccountsArgsSchema, undefined, {
-            'zh-CN': '邮箱账号列表',
-            'en-US': 'List Mail Accounts'
-        });
+        super(
+            'listMailAccounts',
+            '列出当前已配置的所有邮箱账号',
+            ListMailAccountsArgsSchema,
+            'tools.listMailAccounts.name',
+            {
+                'zh-CN': '邮箱账号列表',
+                'en-US': 'List Mail Accounts'
+            }
+        );
         this.mailApp = mailApp;
         this.executor = this.listAccounts.bind(this);
     }
@@ -571,7 +577,9 @@ export class ListMailAccountsTool extends BaseTool<typeof ListMailAccountsArgsSc
             const r = parseMailboxResult(toolcall.result);
             if (r.total !== undefined) {
                 const count = r.total;
-                detailParts.push(t(count === 1 ? 'mailbox.accounts.cardCountOne' : 'mailbox.accounts.cardCount', { count }));
+                detailParts.push(
+                    t(count === 1 ? 'mailbox.accounts.cardCountOne' : 'mailbox.accounts.cardCount', { count })
+                );
             }
         }
         return renderMailboxInlineTool({
@@ -657,10 +665,16 @@ export class RemoveMailAccountTool extends BaseTool<typeof RemoveMailAccountArgs
     private mailApp: MailboxApplication;
 
     constructor(mailApp: MailboxApplication) {
-        super('removeMailAccount', '删除已配置的邮箱账号', RemoveMailAccountArgsSchema, undefined, {
-            'zh-CN': '删除邮箱账号',
-            'en-US': 'Remove Mail Account'
-        });
+        super(
+            'removeMailAccount',
+            '删除已配置的邮箱账号',
+            RemoveMailAccountArgsSchema,
+            'tools.removeMailAccount.name',
+            {
+                'zh-CN': '删除邮箱账号',
+                'en-US': 'Remove Mail Account'
+            }
+        );
         this.mailApp = mailApp;
         this.executor = this.removeAccount.bind(this);
     }
@@ -669,7 +683,7 @@ export class RemoveMailAccountTool extends BaseTool<typeof RemoveMailAccountArgs
         const args = toolcall.args_object as any;
         return renderMailboxInlineTool({
             icon: 'fas fa-user-minus',
-            title: '删除邮箱账号',
+            title: t('card.removeAccount'),
             status: toolcall.status,
             detail: args?.email ? args.email : undefined
         });
@@ -766,7 +780,7 @@ export class SwitchMailAccountTool extends BaseTool<typeof SwitchMailAccountArgs
             'switchMailAccount',
             '切换当前使用的邮箱账号。切换后，后续的邮件收发操作将使用该账号。',
             SwitchMailAccountArgsSchema,
-            undefined,
+            'tools.switchMailAccount.name',
             { 'zh-CN': '切换邮箱账号', 'en-US': 'Switch Mail Account' }
         );
         this.mailApp = mailApp;
@@ -777,7 +791,7 @@ export class SwitchMailAccountTool extends BaseTool<typeof SwitchMailAccountArgs
         const args = toolcall.args_object as any;
         return renderMailboxInlineTool({
             icon: 'fas fa-exchange-alt',
-            title: '切换邮箱账号',
+            title: t('card.switchAccount'),
             status: toolcall.status,
             detail: args?.email ? args.email : undefined
         });
@@ -1016,10 +1030,7 @@ const SendEmailSchema = z.object({
 });
 
 const SaveDraftSchema = z.object({
-    uid: z
-        .string()
-        .optional()
-        .describe('草稿 uid。传入时更新该草稿，不传则新建草稿；可从草稿箱中的已有草稿获取'),
+    uid: z.string().optional().describe('草稿 uid。传入时更新该草稿，不传则新建草稿；可从草稿箱中的已有草稿获取'),
     to: z
         .union([
             z.string().describe('收件人邮箱地址'),
@@ -1165,7 +1176,7 @@ export class GetEmailListTool extends BaseTool<typeof GetEmailListSchema> {
             'getEmailList',
             '获取当前邮箱的邮件列表，返回 uid、主题、发件人、日期、已读状态等。',
             GetEmailListSchema,
-            undefined,
+            'tools.getEmailList.name',
             { 'zh-CN': '邮件列表', 'en-US': 'Email List' }
         );
         this.setExecutor(async (args) => {
@@ -1179,14 +1190,14 @@ export class GetEmailListTool extends BaseTool<typeof GetEmailListSchema> {
     async renderToolCall(toolcall: ToolCall): Promise<string | undefined> {
         const args = toolcall.args_object as any;
         const detailParts: string[] = [];
-        if (args?.limit) detailParts.push(`最多 ${args.limit} 封`);
+        if (args?.limit) detailParts.push(t('card.limit', { count: args.limit }));
         if (toolcall.status === 'success' && toolcall.result) {
             const r = parseMailboxResult(toolcall.result);
-            detailParts.push(`${r.total ?? 0} 封邮件`);
+            detailParts.push(t('card.count', { count: r.total ?? 0 }));
         }
         return renderMailboxInlineTool({
             icon: 'fas fa-inbox',
-            title: '获取邮件列表',
+            title: t('card.listMail'),
             status: toolcall.status,
             detail: detailParts.join(' · ') || undefined
         });
@@ -1215,7 +1226,7 @@ export class GetEmailContentTool extends BaseTool<typeof GetEmailContentSchema> 
             'getEmailContent',
             '获取指定 uid 邮件的完整正文（纯文本），用于查看详情或摘要。',
             GetEmailContentSchema,
-            undefined,
+            'tools.getEmailContent.name',
             { 'zh-CN': '邮件内容', 'en-US': 'Email Content' }
         );
         this.setExecutor(async (args) => {
@@ -1235,9 +1246,9 @@ export class GetEmailContentTool extends BaseTool<typeof GetEmailContentSchema> 
         const uid = args?.uid || '';
         return renderMailboxInlineTool({
             icon: 'fas fa-envelope-open-text',
-            title: '获取邮件内容',
+            title: t('card.readMail'),
             status: toolcall.status,
-            detail: uid ? `邮件 ID: ${uid}` : undefined
+            detail: uid ? t('card.id', { id: uid }) : undefined
         });
     }
 
@@ -1258,7 +1269,7 @@ export class SearchEmailsTool extends BaseTool<typeof SearchEmailsSchema> {
             'searchEmails',
             '按条件搜索邮件，支持主题/发件人/收件人/正文/日期/已读/收藏/附件名等组合搜索。',
             SearchEmailsSchema,
-            undefined,
+            'tools.searchEmails.name',
             { 'zh-CN': '搜索邮件', 'en-US': 'Search Emails' }
         );
 
@@ -1287,11 +1298,11 @@ export class SearchEmailsTool extends BaseTool<typeof SearchEmailsSchema> {
         if (query) detailParts.push(`"${String(query)}"`);
         if (toolcall.status === 'success' && toolcall.result) {
             const r = parseMailboxResult(toolcall.result);
-            if (r.total !== undefined) detailParts.push(`${r.total} 条结果`);
+            if (r.total !== undefined) detailParts.push(t('card.results', { count: r.total }));
         }
         return renderMailboxInlineTool({
             icon: 'fas fa-search',
-            title: '搜索邮件',
+            title: t('card.searchMail'),
             status: toolcall.status,
             detail: detailParts.join(' · ') || undefined
         });
@@ -1317,10 +1328,16 @@ export class SearchEmailsTool extends BaseTool<typeof SearchEmailsSchema> {
 
 export class SendEmailTool extends BaseTool<typeof SendEmailSchema> {
     constructor() {
-        super('sendEmail', '发送邮件，需提供收件人、主题和内容，可选抄送、密送和附件。', SendEmailSchema, undefined, {
-            'zh-CN': '发送邮件',
-            'en-US': 'Send Email'
-        });
+        super(
+            'sendEmail',
+            '发送邮件，需提供收件人、主题和内容，可选抄送、密送和附件。',
+            SendEmailSchema,
+            'tools.sendEmail.name',
+            {
+                'zh-CN': '发送邮件',
+                'en-US': 'Send Email'
+            }
+        );
         this.setExecutor(async (args) => {
             try {
                 const to = normalizeRecipients(args.to);
@@ -1358,15 +1375,15 @@ export class SendEmailTool extends BaseTool<typeof SendEmailSchema> {
         const args = toolcall.args_object as any;
         const detailParts: string[] = [];
         const recipients = [args?.to, args?.cc].filter(Boolean).join(', ');
-        if (recipients) detailParts.push(`收件人: ${recipients}`);
-        if (args?.subject) detailParts.push(`主题: ${args.subject}`);
+        if (recipients) detailParts.push(t('card.recipient', { recipients }));
+        if (args?.subject) detailParts.push(t('card.subject', { subject: args.subject }));
         if (toolcall.status === 'success') {
             const r = parseMailboxResult(toolcall.result);
-            detailParts.push(r.success ? '发送成功' : '发送失败');
+            detailParts.push(r.success ? t('card.sent') : t('card.sendFailed'));
         }
         return renderMailboxInlineTool({
             icon: 'fas fa-paper-plane',
-            title: '发送邮件',
+            title: t('card.sendMail'),
             status: toolcall.status,
             detail: detailParts.join(' · ') || undefined
         });
@@ -1391,7 +1408,7 @@ export class SaveDraftTool extends BaseTool<typeof SaveDraftSchema> {
             'saveDraft',
             '把邮件保存到草稿箱，可选提供收件人、抄送、密送、主题、正文和附件。草稿允许信息不完整，可先保存稍后继续编辑；传入 uid 时更新已有草稿。',
             SaveDraftSchema,
-            undefined,
+            'tools.saveDraft.name',
             { 'zh-CN': '保存草稿', 'en-US': 'Save Draft' }
         );
         this.setExecutor(async (args) => {
@@ -1433,16 +1450,16 @@ export class SaveDraftTool extends BaseTool<typeof SaveDraftSchema> {
         const args = toolcall.args_object as any;
         const detailParts: string[] = [];
         const recipients = [args?.to, args?.cc].filter(Boolean).join(', ');
-        if (args?.uid) detailParts.push(`草稿 ID: ${args.uid}`);
-        if (recipients) detailParts.push(`收件人: ${recipients}`);
-        if (args?.subject) detailParts.push(`主题: ${args.subject}`);
+        if (args?.uid) detailParts.push(t('card.draftId', { id: args.uid }));
+        if (recipients) detailParts.push(t('card.recipient', { recipients }));
+        if (args?.subject) detailParts.push(t('card.subject', { subject: args.subject }));
         if (toolcall.status === 'success') {
             const r = parseMailboxResult(toolcall.result);
-            detailParts.push(r.success ? '保存成功' : '保存失败');
+            detailParts.push(r.success ? t('card.saved') : t('card.saveFailed'));
         }
         return renderMailboxInlineTool({
             icon: 'fas fa-file-pen',
-            title: '保存草稿',
+            title: t('card.draft'),
             status: toolcall.status,
             detail: detailParts.join(' · ') || undefined
         });
@@ -1464,7 +1481,7 @@ export class SaveDraftTool extends BaseTool<typeof SaveDraftSchema> {
 
 export class ReplyEmailTool extends BaseTool<typeof ReplyEmailSchema> {
     constructor() {
-        super('replyEmail', '回复邮件，需提供原邮件 uid 和回复内容。', ReplyEmailSchema, undefined, {
+        super('replyEmail', '回复邮件，需提供原邮件 uid 和回复内容。', ReplyEmailSchema, 'tools.replyEmail.name', {
             'zh-CN': '回复邮件',
             'en-US': 'Reply Email'
         });
@@ -1516,15 +1533,15 @@ export class ReplyEmailTool extends BaseTool<typeof ReplyEmailSchema> {
     async renderToolCall(toolcall: ToolCall): Promise<string | undefined> {
         const args = toolcall.args_object as any;
         const detailParts: string[] = [];
-        if (args?.uid) detailParts.push(`原邮件 ID: ${args.uid}`);
-        if (args?.replyAll) detailParts.push('回复所有人');
+        if (args?.uid) detailParts.push(t('card.sourceId', { id: args.uid }));
+        if (args?.replyAll) detailParts.push(t('card.replyAll'));
         if (toolcall.status === 'success') {
             const r = parseMailboxResult(toolcall.result);
-            detailParts.push(r.success ? '回复成功' : '回复失败');
+            detailParts.push(r.success ? t('card.replied') : t('card.replyFailed'));
         }
         return renderMailboxInlineTool({
             icon: 'fas fa-reply',
-            title: '回复邮件',
+            title: t('card.reply'),
             status: toolcall.status,
             detail: detailParts.join(' · ') || undefined
         });
@@ -1544,7 +1561,7 @@ export class ReplyEmailTool extends BaseTool<typeof ReplyEmailSchema> {
 
 export class MarkEmailReadTool extends BaseTool<typeof MarkEmailReadSchema> {
     constructor() {
-        super('markEmailReadStatus', '标记邮件已读/未读。', MarkEmailReadSchema, undefined, {
+        super('markEmailReadStatus', '标记邮件已读/未读。', MarkEmailReadSchema, 'tools.markEmailReadStatus.name', {
             'zh-CN': '标记已读',
             'en-US': 'Mark Read'
         });
@@ -1567,12 +1584,12 @@ export class MarkEmailReadTool extends BaseTool<typeof MarkEmailReadSchema> {
 
     async renderToolCall(toolcall: ToolCall): Promise<string | undefined> {
         const args = toolcall.args_object as any;
-        const status = args?.read === false ? '标记为未读' : '标记为已读';
+        const status = args?.read === false ? t('card.unread') : t('card.read');
         return renderMailboxInlineTool({
             icon: 'fas fa-envelope-open',
-            title: '标记邮件状态',
+            title: t('card.mark'),
             status: toolcall.status,
-            detail: args?.uid ? `邮件 ID: ${args.uid} · ${status}` : undefined
+            detail: args?.uid ? `${t('card.id', { id: args.uid })} · ${status}` : undefined
         });
     }
 
@@ -1590,7 +1607,7 @@ export class MarkEmailReadTool extends BaseTool<typeof MarkEmailReadSchema> {
 
 export class StarEmailTool extends BaseTool<typeof StarEmailSchema> {
     constructor() {
-        super('starEmail', '收藏或取消收藏邮件。', StarEmailSchema, undefined, {
+        super('starEmail', '收藏或取消收藏邮件。', StarEmailSchema, 'tools.starEmail.name', {
             'zh-CN': '收藏邮件',
             'en-US': 'Star Email'
         });
@@ -1612,12 +1629,12 @@ export class StarEmailTool extends BaseTool<typeof StarEmailSchema> {
 
     async renderToolCall(toolcall: ToolCall): Promise<string | undefined> {
         const args = toolcall.args_object as any;
-        const action = args?.starred === false ? '取消收藏' : '收藏';
+        const action = args?.starred === false ? t('card.unstar') : t('card.star');
         return renderMailboxInlineTool({
             icon: 'fas fa-star',
-            title: '收藏邮件',
+            title: t('card.starMail'),
             status: toolcall.status,
-            detail: args?.uid ? `邮件 ID: ${args.uid} · ${action}` : undefined
+            detail: args?.uid ? `${t('card.id', { id: args.uid })} · ${action}` : undefined
         });
     }
 
@@ -1635,7 +1652,7 @@ export class StarEmailTool extends BaseTool<typeof StarEmailSchema> {
 
 export class DeleteEmailTool extends BaseTool<typeof DeleteEmailSchema> {
     constructor() {
-        super('deleteEmail', '删除指定邮件。', DeleteEmailSchema, undefined, {
+        super('deleteEmail', '删除指定邮件。', DeleteEmailSchema, 'tools.deleteEmail.name', {
             'zh-CN': '删除邮件',
             'en-US': 'Delete Email'
         });
@@ -1653,9 +1670,9 @@ export class DeleteEmailTool extends BaseTool<typeof DeleteEmailSchema> {
         const args = toolcall.args_object as any;
         return renderMailboxInlineTool({
             icon: 'fas fa-trash',
-            title: '删除邮件',
+            title: t('card.deleteMail'),
             status: toolcall.status,
-            detail: args?.uid ? `邮件 ID: ${args.uid}` : undefined
+            detail: args?.uid ? t('card.id', { id: args.uid }) : undefined
         });
     }
 
@@ -1682,7 +1699,7 @@ export class GetMailSyncStatusTool extends BaseTool<typeof GetMailSyncStatusSche
             'getMailSyncStatus',
             '查询邮件同步状态。在配置邮箱账号后，用于检查同步是否完成、当前正在同步哪个账号、上次同步时间及结果。',
             GetMailSyncStatusSchema,
-            undefined,
+            'tools.getMailSyncStatus.name',
             { 'zh-CN': '同步状态', 'en-US': 'Sync Status' }
         );
         this.setExecutor(async () => {
@@ -1727,7 +1744,7 @@ export class GetCalendarItemsTool extends BaseTool<typeof GetCalendarItemsSchema
             'getCalendarItems',
             '获取指定日期的日程/会议列表。当用户想查看某天的安排、检查时间冲突，或需要将邮件中的会议信息与日历比对时使用。',
             GetCalendarItemsSchema,
-            undefined,
+            'tools.getCalendarItems.name',
             { 'zh-CN': '日程列表', 'en-US': 'Calendar Items' }
         );
         this.setExecutor(async (args) => {
@@ -1767,7 +1784,7 @@ export class AddCalendarItemTool extends BaseTool<typeof AddCalendarItemSchema> 
             'addCalendarItem',
             '添加新日程/会议。当用户要求根据邮件内容创建日程、安排会议、或设置提醒时使用。',
             AddCalendarItemSchema,
-            undefined,
+            'tools.addCalendarItem.name',
             { 'zh-CN': '添加日程', 'en-US': 'Add Calendar Item' }
         );
         this.setExecutor(async (args) => {
@@ -1847,7 +1864,7 @@ export class DeleteCalendarItemTool extends BaseTool<typeof DeleteCalendarItemSc
             'deleteCalendarItem',
             '删除指定的日程项。当用户要求取消某个日程、会议时使用。',
             DeleteCalendarItemSchema,
-            undefined,
+            'tools.deleteCalendarItem.name',
             { 'zh-CN': '删除日程', 'en-US': 'Delete Calendar Item' }
         );
         this.setExecutor(async (args) => {
@@ -1867,7 +1884,7 @@ export class GetCurrentTimeTool extends BaseTool<typeof GetCurrentTimeSchema> {
             'getCurrentTime',
             '获取当前精确的日期和时间。在需要知道"今天"、"明天"等相对日期时使用。',
             GetCurrentTimeSchema,
-            undefined,
+            'tools.getCurrentTime.name',
             { 'zh-CN': '当前时间', 'en-US': 'Current Time' }
         );
         this.setExecutor(async () => {

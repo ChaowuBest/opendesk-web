@@ -10,6 +10,11 @@
  */
 
 export const enUs: Record<string, string> = {
+    'card.results': 'Results: ${count}',
+    'card.loading': 'Loading knowledge bases…',
+    'card.failed': 'Failed to load',
+    'card.empty': 'No knowledge bases',
+    'card.loaded': 'Knowledge bases loaded',
     'app.name': 'Knowledge Base',
     'kb.retrieve.name': 'KB Retrieve',
     'kb.ask.name': 'KB Q&A'

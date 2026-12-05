@@ -186,6 +186,16 @@ describe('skill center registry search error state', () => {
         expect(body(widget).querySelector('.registry-error-state')).toBeNull();
     });
 
+    test('localizes the SkillHub count in both the label and tooltip', () => {
+        const widget = createWidget({ message: { text: '显示 3 / 10 个结果', isError: false } });
+        widget._t = (key: string, args: any) =>
+            key === 'renderer.skill.search.resultCount' ? `${args.total} 件中 ${args.count} 件を表示` : key;
+        widget.render();
+        const count = widget.shadowRoot.querySelector('#panel-skillhub .search-count');
+        expect(count.textContent).toBe('10 件中 3 件を表示');
+        expect(count.title).toBe(count.textContent);
+    });
+
     test('新增错误态词条在 zh-CN 与 en-US 中一一对应', () => {
         for (const key of [
             'renderer.skill.error.networkTitle',

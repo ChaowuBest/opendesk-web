@@ -14,7 +14,7 @@ import { escapeHtml } from '../../common/utils/escape.js';
 import recommendationYaml from '../../../resources/main/applications/recommendation.yaml?raw';
 import recommendationCss from '../styles/recommendation.css?raw';
 import { CHEVRON_RIGHT_SVG } from '../../common/ui-icons.js';
-import { resolveRendererLocale, createRendererTranslator } from '../locale.js';
+import { resolveRendererLocale, createRendererTranslator, onLocalePacksChanged } from '../locale.js';
 
 let t = createRendererTranslator();
 
@@ -87,22 +87,27 @@ type LocalizedRecommendationCategory = Omit<RecommendationCategory, 'items'> & {
 };
 
 function loadRecommendationData(raw: string, locale = resolveRendererLocale()): RecommendationData {
+    const translate = createRendererTranslator(locale);
+    const localize = (id: string, field: string, chinese: string, english?: string): string => {
+        const key = `renderer.recommendation.${id}.${field}`;
+        const value = translate(key);
+        return value === key ? (locale === 'zh-CN' ? chinese : english || chinese) : value;
+    };
     const parsed = parseYaml(raw);
     const categories: RecommendationCategory[] = [];
     if (Array.isArray(parsed)) {
         for (const cat of parsed) {
             if (cat && cat.id && cat.label && Array.isArray(cat.items)) {
                 const localizedCategory = cat as LocalizedRecommendationCategory;
-                const useEnglish = locale === 'en-US';
                 categories.push({
                     id: localizedCategory.id,
-                    label: useEnglish ? localizedCategory.label_en || localizedCategory.label : localizedCategory.label,
+                    label: localize(localizedCategory.id, 'label', localizedCategory.label, localizedCategory.label_en),
                     icon: localizedCategory.icon,
                     items: localizedCategory.items.map((item) => ({
                         id: item.id,
-                        title: useEnglish ? item.title_en || item.title : item.title,
-                        description: useEnglish ? item.description_en || item.description : item.description,
-                        prompt: useEnglish ? item.prompt_en || item.prompt : item.prompt,
+                        title: localize(item.id, 'title', item.title, item.title_en),
+                        description: localize(item.id, 'description', item.description, item.description_en),
+                        prompt: localize(item.id, 'prompt', item.prompt, item.prompt_en),
                         icon: item.icon
                     }))
                 });
@@ -125,6 +130,7 @@ class RecommendationPanel extends HTMLElement {
     private _temporarySearch: SearchTabState | null = null;
     private _previousActiveCategoryId: string | null = null;
     private _userLeftSearchTabExplicitly = false;
+    private _packUnsubscribe?: () => void;
     private _settingUnsubscribe?: () => void;
 
     constructor() {
@@ -140,12 +146,14 @@ class RecommendationPanel extends HTMLElement {
             ?.loadSettingObject?.()
             .then((setting) => this._applyDefaultLocale(resolveRendererLocale(setting)))
             .catch(() => undefined);
+        this._packUnsubscribe = onLocalePacksChanged(() => this._applyDefaultLocale(resolveRendererLocale()));
         this._settingUnsubscribe = window.settingAPI?.onSettingChanged?.((setting) => {
             this._applyDefaultLocale(resolveRendererLocale(setting));
         });
     }
 
     disconnectedCallback(): void {
+        this._packUnsubscribe?.();
         this._settingUnsubscribe?.();
         this._settingUnsubscribe = undefined;
     }

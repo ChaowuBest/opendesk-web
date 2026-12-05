@@ -52,7 +52,7 @@ export class DeepSeekSearchTool extends BaseTool<typeof DeepSeekSearchArgsSchema
             'deepseekSearch',
             '使用DeepSeek搜索引擎搜索网页信息，由DeepSeek自研搜索引擎提供，返回结构化的搜索结果。支持site:、"精确短语"、lang:、after:/before:等搜索语法',
             DeepSeekSearchArgsSchema,
-            undefined,
+            'search.deepseek.name',
             { 'zh-CN': '搜索 (DeepSeek)', 'en-US': 'Search (DeepSeek)' }
         );
         this.apiKey = apiKey;

@@ -27,7 +27,7 @@ export class AddSkillFromDirectoryTool extends BaseTool<typeof AddSkillFromDirec
             'addSkillFromDirectory',
             '从本地目录添加一个Skill。目录必须包含SKILL.md文件。添加成功后需要刷新才能生效。',
             AddSkillFromDirectoryArgsSchema,
-            undefined,
+            'tools.addSkillFromDirectory.name',
             { 'zh-CN': '从目录添加技能', 'en-US': 'Add Skill From Directory' }
         );
         this.skillApp = skillApp;
@@ -52,7 +52,7 @@ export class AddSkillFromUrlTool extends BaseTool<typeof AddSkillFromUrlArgsSche
             'addSkillFromUrl',
             '从URL下载并添加一个Skill。URL指向的文件可以是.zip等压缩包格式。添加成功后需要刷新才能生效。',
             AddSkillFromUrlArgsSchema,
-            undefined,
+            'tools.addSkillFromUrl.name',
             { 'zh-CN': '从 URL 添加技能', 'en-US': 'Add Skill From URL' }
         );
         this.skillApp = skillApp;
@@ -77,7 +77,7 @@ export class SearchSkillFromRegistryTool extends BaseTool<typeof SearchSkillFrom
             'searchSkillFromRegistry',
             '按技能名称关键字从所有Skill Registry中搜索可安装技能，返回技能全名、安装量和Registry名称等信息。',
             SearchSkillFromRegistryArgsSchema,
-            undefined,
+            'tools.searchSkillFromRegistry.name',
             { 'zh-CN': '搜索技能注册表', 'en-US': 'Search Skill Registry' }
         );
         this.skillApp = skillApp;
@@ -104,7 +104,7 @@ export class AddSkillFromRegistryTool extends BaseTool<typeof AddSkillFromRegist
             'addSkillFromRegistry',
             '指定技能名称和Registry名称，从该Registry安装一个Skill。添加成功后需要刷新才能生效。',
             AddSkillFromRegistryArgsSchema,
-            undefined,
+            'tools.addSkillFromRegistry.name',
             { 'zh-CN': '从注册表安装技能', 'en-US': 'Install Skill From Registry' }
         );
         this.skillApp = skillApp;
@@ -127,7 +127,7 @@ export class ListSkillsTool extends BaseTool<typeof ListSkillsArgsSchema> {
             'listSkills',
             '列出所有已安装的Skills及其详细信息（含 enabled 字段标记启用状态；enabled=false 的技能已被禁用，无法被加载或调用）',
             ListSkillsArgsSchema,
-            undefined,
+            'tools.listSkills.name',
             {
                 'zh-CN': '技能列表',
                 'en-US': 'List Skills'
@@ -159,10 +159,16 @@ export class DeleteSkillsTool extends BaseTool<typeof DeleteSkillsArgsSchema> {
     private skillApp: any;
 
     constructor(skillApp: any) {
-        super('deleteSkills', '批量删除指定的Skill。删除后需要刷新才能生效。', DeleteSkillsArgsSchema, undefined, {
-            'zh-CN': '卸载技能',
-            'en-US': 'Uninstall Skills'
-        });
+        super(
+            'deleteSkills',
+            '批量删除指定的Skill。删除后需要刷新才能生效。',
+            DeleteSkillsArgsSchema,
+            'tools.deleteSkills.name',
+            {
+                'zh-CN': '卸载技能',
+                'en-US': 'Uninstall Skills'
+            }
+        );
         this.skillApp = skillApp;
         this.executor = this.delete.bind(this);
     }
@@ -196,7 +202,7 @@ export class RefreshSkillsTool extends BaseTool<typeof RefreshSkillsArgsSchema> 
             'refreshSkills',
             '刷新所有Skills，重新加载并注册到AI内核。在添加或删除Skill后调用此工具。',
             RefreshSkillsArgsSchema,
-            undefined,
+            'tools.refreshSkills.name',
             { 'zh-CN': '刷新技能', 'en-US': 'Refresh Skills' }
         );
         this.skillApp = skillApp;
@@ -215,10 +221,16 @@ export class GetSkillsDirectoryTool extends BaseTool<typeof GetSkillsDirectoryAr
     private skillApp: any;
 
     constructor(skillApp: any) {
-        super('getSkillsDirectory', '获取当前Skills的存储目录路径', GetSkillsDirectoryArgsSchema, undefined, {
-            'zh-CN': '技能目录',
-            'en-US': 'Skills Directory'
-        });
+        super(
+            'getSkillsDirectory',
+            '获取当前Skills的存储目录路径',
+            GetSkillsDirectoryArgsSchema,
+            'tools.getSkillsDirectory.name',
+            {
+                'zh-CN': '技能目录',
+                'en-US': 'Skills Directory'
+            }
+        );
         this.skillApp = skillApp;
         this.executor = this.get.bind(this);
     }

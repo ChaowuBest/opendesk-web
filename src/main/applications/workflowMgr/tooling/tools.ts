@@ -136,7 +136,7 @@ export class LoadWorkflowToolsTool extends BaseTool<typeof LoadWorkflowToolsSche
             LOAD_WORKFLOW_TOOLS_TOOL_NAME,
             '当用户要创建、查找、运行或停止工作流时，为当前 Task 加载对应的 Workflow 操作工具。',
             LoadWorkflowToolsSchema,
-            undefined,
+            'tools.LoadWorkflowTools.name',
             { 'zh-CN': '加载工作流工具', 'en-US': 'Load Workflow Tools' }
         );
         this.setUniversalExecutor(async (_args, result, taskState) => {
@@ -161,7 +161,7 @@ export class AuthorWorkflowTool extends BaseTool<typeof AuthorWorkflowSchema> {
             'AuthorWorkflow',
             '读取当前 Task 中按时间顺序保留的用户真实原始输入，设计、生成并校验一个临时 JavaScript Workflow Definition。',
             AuthorWorkflowSchema,
-            undefined,
+            'tools.AuthorWorkflow.name',
             { 'zh-CN': '编写工作流', 'en-US': 'Author Workflow' }
         );
         this.setUniversalExecutor(async (_args, result, taskState) => {
@@ -275,7 +275,7 @@ export class ListWorkflowsTool extends BaseTool<typeof ListWorkflowsSchema> {
             'ListWorkflows',
             '列出当前 Task 临时、已保存和内置的 Workflow Definition，并返回来源、输入结构和准确调用方式。',
             ListWorkflowsSchema,
-            undefined,
+            'tools.ListWorkflows.name',
             { 'zh-CN': '工作流列表', 'en-US': 'List Workflows' }
         );
         this.setUniversalExecutor(async (_args, result, taskState) => {
@@ -303,7 +303,7 @@ export class RunWorkflowTool extends BaseTool<typeof RunWorkflowSchema> {
             'RunWorkflow',
             '根据准确 reference 和符合 inputSchema 的 input 对象创建一次异步 Workflow run，并返回启动回执。',
             RunWorkflowSchema,
-            undefined,
+            'tools.RunWorkflow.name',
             { 'zh-CN': '运行工作流', 'en-US': 'Run Workflow' }
         );
         this.setUniversalExecutor(async (args, result, taskState) => {
@@ -442,10 +442,16 @@ function toWorkflowListEntry(
 
 export class StopWorkflowTool extends BaseTool<typeof StopWorkflowSchema> {
     constructor(private readonly host: WorkflowToolHost) {
-        super('StopWorkflow', '使用稳定的 run id 停止正在运行的 Workflow。', StopWorkflowSchema, undefined, {
-            'zh-CN': '停止工作流',
-            'en-US': 'Stop Workflow'
-        });
+        super(
+            'StopWorkflow',
+            '使用稳定的 run id 停止正在运行的 Workflow。',
+            StopWorkflowSchema,
+            'tools.StopWorkflow.name',
+            {
+                'zh-CN': '停止工作流',
+                'en-US': 'Stop Workflow'
+            }
+        );
         this.setUniversalExecutor(async (args, result, taskState) => {
             if (!taskState) {
                 throw new Error('StopWorkflow 需要宿主 Task。');

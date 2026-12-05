@@ -27,7 +27,7 @@ export class ListLibraryProvidersTool extends BaseTool<typeof ListLibraryProvide
             'listLibraryProviders',
             '列出所有知识库服务商及其启用状态和配置信息',
             ListLibraryProvidersArgsSchema,
-            undefined,
+            'tools.listLibraryProviders.name',
             {
                 'zh-CN': '服务商列表',
                 'en-US': 'List Providers'
@@ -85,7 +85,7 @@ export class ConfigureLibraryProviderTool extends BaseTool<typeof ConfigureLibra
             'configureLibraryProvider',
             '配置知识库服务商，包括设置API密钥和启用/禁用',
             ConfigureLibraryProviderArgsSchema,
-            undefined,
+            'tools.configureLibraryProvider.name',
             { 'zh-CN': '配置服务商', 'en-US': 'Configure Provider' }
         );
         this.app = app;
@@ -140,10 +140,16 @@ export class ToggleLibraryProviderTool extends BaseTool<typeof ToggleLibraryProv
     private app: KnowledgeBaseApplication;
 
     constructor(app: KnowledgeBaseApplication) {
-        super('toggleLibraryProvider', '快速启用或禁用知识库服务商', ToggleLibraryProviderArgsSchema, undefined, {
-            'zh-CN': '启用/停用服务商',
-            'en-US': 'Toggle Provider'
-        });
+        super(
+            'toggleLibraryProvider',
+            '快速启用或禁用知识库服务商',
+            ToggleLibraryProviderArgsSchema,
+            'tools.toggleLibraryProvider.name',
+            {
+                'zh-CN': '启用/停用服务商',
+                'en-US': 'Toggle Provider'
+            }
+        );
         this.app = app;
         this.setExecutor(this.toggle.bind(this));
     }
@@ -191,10 +197,16 @@ export class CreateKnowledgeBaseTool extends BaseTool<typeof CreateKnowledgeBase
     private app: KnowledgeBaseApplication;
 
     constructor(app: KnowledgeBaseApplication) {
-        super('createKnowledgeBase', '在指定服务商下创建新的知识库', CreateKnowledgeBaseArgsSchema, undefined, {
-            'zh-CN': '创建知识库',
-            'en-US': 'Create Knowledge Base'
-        });
+        super(
+            'createKnowledgeBase',
+            '在指定服务商下创建新的知识库',
+            CreateKnowledgeBaseArgsSchema,
+            'tools.createKnowledgeBase.name',
+            {
+                'zh-CN': '创建知识库',
+                'en-US': 'Create Knowledge Base'
+            }
+        );
         this.app = app;
         this.setExecutor(this.create.bind(this));
     }
@@ -249,10 +261,16 @@ export class DeleteKnowledgeBaseTool extends BaseTool<typeof DeleteKnowledgeBase
     private app: KnowledgeBaseApplication;
 
     constructor(app: KnowledgeBaseApplication) {
-        super('deleteKnowledgeBase', '删除指定服务商下的知识库', DeleteKnowledgeBaseArgsSchema, undefined, {
-            'zh-CN': '删除知识库',
-            'en-US': 'Delete Knowledge Base'
-        });
+        super(
+            'deleteKnowledgeBase',
+            '删除指定服务商下的知识库',
+            DeleteKnowledgeBaseArgsSchema,
+            'tools.deleteKnowledgeBase.name',
+            {
+                'zh-CN': '删除知识库',
+                'en-US': 'Delete Knowledge Base'
+            }
+        );
         this.app = app;
         this.setExecutor(this.delete.bind(this));
     }

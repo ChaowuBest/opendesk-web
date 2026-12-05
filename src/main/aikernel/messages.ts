@@ -25,7 +25,6 @@ import { doubleTildeStrikethrough } from '../../common/markdown/double-tilde-str
 import { renderCodeBlockHtml } from '../../common/markdown/code-block-render.js';
 import { neutralizeMarkdownHtml } from '../../common/markdown/markdown-html-safety.js';
 import { createSafeMarkdownParser } from '../../common/markdown/safe-render.js';
-import type { SupportedLocale } from '../../common/locale.js';
 import { getLocale, t } from '../../locale/index.js';
 import {
     canStripCompressedToolResultOriginal,
@@ -370,6 +369,7 @@ export class ToolCall implements BaseChatToolCall {
     /** true 时 outputDelta 携带全量文本（缓冲截断/重置），渲染端需整体重写输出区。 */
     outputReset?: boolean;
     rendered?: string;
+    renderedLocale?: string;
     tool?: BaseTool<any>;
     /**
      * @deprecated Legacy L1 compact marker.
@@ -684,7 +684,7 @@ export class ToolCall implements BaseChatToolCall {
      */
     getResolvedToolDisplayName(): string {
         if (this.tool !== undefined && typeof (this.tool as any).getResolvedDisplayName === 'function') {
-            const resolved = (this.tool as BaseTool<any>).getResolvedDisplayName(getLocale() as SupportedLocale);
+            const resolved = (this.tool as BaseTool<any>).getResolvedDisplayName(getLocale());
             if (typeof resolved === 'string' && resolved.trim().length > 0) return resolved;
         }
         if (typeof this.tool_name === 'string' && this.tool_name.trim().length > 0) return this.tool_name;
@@ -704,7 +704,9 @@ export class ToolCall implements BaseChatToolCall {
     }
 
     async freezeRenderResult() {
+        const locale = getLocale();
         this.rendered = await this.render();
+        this.renderedLocale = locale;
     }
 
     /**
@@ -726,10 +728,23 @@ export class ToolCall implements BaseChatToolCall {
     /** 渲染工具调用 */
     async render(): Promise<string> {
         if (this.rendered !== undefined) {
-            /* 如果已经确认冻结了渲染结果，则直接返回 */
+            const locale = getLocale();
+            // Archived tools and compacted results can retain details only in the frozen card.
+            if (
+                this.renderedLocale !== locale &&
+                this.tool &&
+                !(this.result === undefined && (this.result_storage || this.microcompact))
+            ) {
+                this.rendered = await this.renderCurrentLocale();
+                this.renderedLocale = locale;
+            }
             return this.rendered;
         }
 
+        return this.renderCurrentLocale();
+    }
+
+    private async renderCurrentLocale(): Promise<string> {
         /* 默认统一渲染错误；少数工具可选择保留自身身份信息并负责展示错误内容。 */
         if (this.status === 'error' && this.tool?.renderToolCallOnError !== true) {
             return this.stampToolCallId(this.renderError());
@@ -800,7 +815,7 @@ export class ToolCall implements BaseChatToolCall {
                     <i class="fas fa-wrench shrink-0 text-slate-400 text-xs"></i>
                     <span class="shrink-0 text-slate-500 text-xs">${escapeHtml(displayName)}</span>
                     <span class="inline-block w-1.5 h-1.5 rounded-full bg-rose-500"></span>
-                    <label for="${errId}" class="text-xs text-rose-500 cursor-pointer select-none hover:text-rose-600 transition-colors">失败</label>
+                    <label for="${errId}" class="text-xs text-rose-500 cursor-pointer select-none hover:text-rose-600 transition-colors">${escapeHtml(t('toolcall.status.error'))}</label>
                 </div>
                 <div class="grid grid-rows-[0fr] peer-checked:grid-rows-[1fr] transition-[grid-template-rows] duration-300 ease-out">
                     <div class="overflow-hidden">

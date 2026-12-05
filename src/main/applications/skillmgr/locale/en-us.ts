@@ -10,15 +10,145 @@
  */
 
 export const enUs: Record<string, string> = {
+    'renderer.skill.toolDescription.builtin/CreateSubTaskPool':
+        'Run similar subtasks concurrently with automatic retries and progress tracking.',
+    'renderer.skill.toolDescription.browser/navigate': 'Open a URL in the current browser tab or a new tab.',
+    'renderer.skill.toolDescription.browser/snapshot':
+        'Read the current page as a YAML accessibility tree. Use element references for subsequent actions and expand collapsed sections with explore.',
+    'renderer.skill.toolDescription.browser/explore': 'Expand a collapsed section of the page snapshot.',
+    'renderer.skill.toolDescription.browser/click': 'Click the specified element on the page.',
+    'renderer.skill.toolDescription.browser/type': 'Enter text into a page element.',
+    'renderer.skill.toolDescription.browser/uploadFile':
+        'Upload local files through a file input identified by its snapshot reference.',
+    'renderer.skill.toolDescription.browser/hover': 'Move the pointer over an element.',
+    'renderer.skill.toolDescription.browser/pressKey': 'Send a key or keyboard shortcut to the page.',
+    'renderer.skill.toolDescription.browser/selectOption': 'Select an option in a drop-down menu.',
+    'renderer.skill.toolDescription.browser/scrollTo': 'Scroll the page to the specified target.',
+    'renderer.skill.toolDescription.browser/goBack': 'Return to the previous page in browser history.',
+    'renderer.skill.toolDescription.browser/goForward': 'Go forward in browser history.',
+    'renderer.skill.toolDescription.browser/reload': 'Reload the current page.',
+    'renderer.skill.toolDescription.browser/evaluate': 'Evaluate JavaScript on the current page.',
+    'renderer.skill.toolDescription.browser/trigger':
+        'Run a plugin-provided Action Hint registered for the current page.',
+    'renderer.skill.toolDescription.browser/tabs': 'List, open, select, or close browser tabs.',
+    'renderer.skill.toolDescription.browser/screenshot':
+        'Save a PNG of the current viewport to the task artifacts and return its path.',
+    'renderer.skill.toolDescription.browser/download':
+        'Download a URL to a local file using the browser session and its login cookies.',
+    'renderer.skill.toolDescription.browser/waitFor': 'Wait for a page condition to be met.',
+    'renderer.skill.toolDescription.browser/dropHistory':
+        'Delete browser history matching a time range, domain, or both.',
+    'renderer.skill.toolDescription.notes/createNote': 'Create a note with a title, content, tags, and pin status.',
+    'renderer.skill.toolDescription.notes/editNote': 'Update the specified fields of an existing note.',
+    'renderer.skill.toolDescription.notes/readNote': 'Read the full contents of a note.',
+    'renderer.skill.toolDescription.notes/listNotes': 'List notes and their summaries.',
+    'renderer.skill.toolDescription.notes/listTags': 'List the available note tags.',
+    'renderer.skill.toolDescription.notes/deleteNotes': 'Delete the selected notes.',
+    'renderer.skill.toolDescription.search/configureSearchTool':
+        'Configure provider API keys and default search engines.',
+    'renderer.skill.toolDescription.search/listSearchTools':
+        'List the available search providers and their configuration status.',
+    'renderer.skill.toolDescription.search/toggleSearchTool': 'Select or reset the default search engine.',
+    'renderer.skill.toolDescription.mailbox/addMailAccount': 'Add an email account.',
+    'renderer.skill.toolDescription.mailbox/listMailAccounts': 'List configured email accounts.',
+    'renderer.skill.toolDescription.mailbox/removeMailAccount': 'Remove an email account.',
+    'renderer.skill.toolDescription.mailbox/switchMailAccount': 'Select the active email account.',
+    'renderer.skill.toolDescription.mailbox/getEmailList': 'List messages in a mailbox folder.',
+    'renderer.skill.toolDescription.mailbox/getEmailContent': 'Read the contents of an email.',
+    'renderer.skill.toolDescription.mailbox/searchEmails': 'Search the mailbox for matching messages.',
+    'renderer.skill.toolDescription.mailbox/sendEmail': 'Compose and send an email.',
+    'renderer.skill.toolDescription.mailbox/saveDraft': 'Save a message in the drafts folder.',
+    'renderer.skill.toolDescription.mailbox/replyEmail': 'Reply to an existing email.',
+    'renderer.skill.toolDescription.mailbox/markEmailReadStatus': 'Mark messages as read or unread.',
+    'renderer.skill.toolDescription.mailbox/starEmail': 'Set or clear the star on a message.',
+    'renderer.skill.toolDescription.mailbox/deleteEmail': 'Delete email messages.',
+    'renderer.skill.toolDescription.mailbox/getMailSyncStatus': 'Check the mailbox synchronization status.',
+    'renderer.skill.toolDescription.calendar/getCalendarItems': 'List calendar events in a date range.',
+    'renderer.skill.toolDescription.calendar/addCalendarItem': 'Create a calendar event or meeting.',
+    'renderer.skill.toolDescription.calendar/deleteCalendarItem': 'Delete a calendar event.',
+    'renderer.skill.toolDescription.calendar/editCalendarItem': 'Update an existing calendar event.',
+    'renderer.skill.toolDescription.knowledgebase/listKnowledgeBases':
+        'List knowledge bases with their IDs, descriptions, and document counts.',
+    'renderer.skill.toolDescription.knowledgebase/retrieveFromKnowledgeBase':
+        'Retrieve relevant passages ranked by similarity.',
+    'renderer.skill.toolDescription.knowledgebase/askKnowledgeBase':
+        'Answer a question using content from a knowledge base.',
+    'renderer.skill.toolDescription.knowledgebase/addFilesToKnowledgeBase':
+        'Add supported files from a file or directory to a knowledge base.',
+    'renderer.skill.toolDescription.knowledgebase/listLibraryProviders': 'List configured knowledge base providers.',
+    'renderer.skill.toolDescription.knowledgebase/configureLibraryProvider': 'Configure a knowledge base provider.',
+    'renderer.skill.toolDescription.knowledgebase/toggleLibraryProvider': 'Enable or disable a provider.',
+    'renderer.skill.toolDescription.knowledgebase/createKnowledgeBase': 'Create a knowledge base.',
+    'renderer.skill.toolDescription.knowledgebase/deleteKnowledgeBase': 'Delete a knowledge base.',
+    'renderer.skill.toolDescription.appmgr/installApp': 'Install an OpenDesk app from a local ZIP file.',
+    'renderer.skill.toolDescription.appmgr/listApps': 'List installed and built-in OpenDesk apps.',
+    'renderer.skill.toolDescription.appmgr/getAppInfo': 'Inspect an app and its available versions.',
+    'renderer.skill.toolDescription.todomgr/addGlobalTodo': 'Create a global to-do item.',
+    'renderer.skill.toolDescription.todomgr/updateGlobalTodo': 'Update a global to-do item.',
+    'renderer.skill.toolDescription.todomgr/listGlobalTodoDeliverTargets':
+        'List available delivery targets for scheduled tasks.',
+    'renderer.skill.toolDescription.todomgr/listGlobalTodos': 'List global to-do items.',
+    'renderer.skill.toolDescription.todomgr/deleteGlobalTodo': 'Delete a global to-do item.',
+    'renderer.skill.toolDescription.todomgr/getSupportedEvents': 'List supported scheduling events.',
+    'renderer.skill.toolDescription.workflowMgr/AuthorWorkflow': 'Create or edit a reusable JavaScript workflow.',
+    'renderer.skill.toolDescription.workflowMgr/ListWorkflows': 'List saved workflows.',
+    'renderer.skill.toolDescription.workflowMgr/RunWorkflow': 'Start a workflow with the supplied inputs.',
+    'renderer.skill.toolDescription.workflowMgr/StopWorkflow': 'Stop a running workflow.',
+    'renderer.skill.toolDescription.channelmgr/loginChannel': 'Sign in to a channel.',
+    'renderer.skill.toolDescription.channelmgr/createFeishuBot': 'Create a Feishu bot.',
+    'renderer.skill.toolDescription.builtin/listDevices': 'List available HarmonyOS devices.',
+    'renderer.skill.toolDescription.builtin/listApps': 'List apps on the device.',
+    'renderer.skill.toolDescription.builtin/openApp': 'Launch an app by its bundle name.',
+    'renderer.skill.toolDescription.builtin/appLifecycle': 'Manage the lifecycle of a device app.',
+    'renderer.skill.toolDescription.builtin/listWindows': 'List open device windows.',
+    'renderer.skill.toolDescription.builtin/snapshot': 'Inspect the UI hierarchy and element references.',
+    'renderer.skill.toolDescription.builtin/clickRef': 'Tap an element by its snapshot reference.',
+    'renderer.skill.toolDescription.builtin/selectOption': 'Select an option from a list.',
+    'renderer.skill.toolDescription.builtin/handlePermission': 'Respond to a permission dialog.',
+    'renderer.skill.toolDescription.builtin/click': 'Tap a point on the screen.',
+    'renderer.skill.toolDescription.builtin/doubleClick': 'Double-tap a point on the screen.',
+    'renderer.skill.toolDescription.builtin/drag': 'Drag between two screen positions.',
+    'renderer.skill.toolDescription.builtin/longClick': 'Touch and hold a point on the screen.',
+    'renderer.skill.toolDescription.builtin/scroll': 'Scroll the current view.',
+    'renderer.skill.toolDescription.builtin/scrollTo': 'Scroll to a target element.',
+    'renderer.skill.toolDescription.builtin/scrollInScrollable': 'Scroll inside a specific container.',
+    'renderer.skill.toolDescription.builtin/input': 'Enter text in the focused field.',
+    'renderer.skill.toolDescription.builtin/chooseFile': 'Select a file in the device file picker.',
+    'renderer.skill.toolDescription.builtin/dropFixture': 'Drop a test fixture onto the target.',
+    'renderer.skill.toolDescription.builtin/goBack': 'Navigate back.',
+    'renderer.skill.toolDescription.builtin/goForward': 'Navigate forward.',
+    'renderer.skill.toolDescription.builtin/pressKey': 'Send a key or key combination.',
+    'renderer.skill.toolDescription.builtin/waitFor': 'Wait for the specified UI state.',
+    'renderer.skill.toolDescription.builtin/screenshot': 'Capture the device screen.',
+    'renderer.skill.toolDescription.builtin/visualAssert': 'Check whether the screen matches a visual expectation.',
+    'renderer.skill.toolDescription.builtin/hover': 'Move the pointer over a target.',
+    'renderer.skill.toolDescription.builtin/findElement': 'Find a UI element matching the given criteria.',
+    'renderer.skill.toolDescription.builtin/getElementState': 'Read the state of a UI element.',
+    'renderer.skill.toolDescription.builtin/systemDialog': 'Interact with a system dialog.',
+    'renderer.skill.toolDescription.builtin/shell': 'Run a shell command on the device.',
+    'renderer.skill.toolDescription.builtin/getDeviceInfo': 'Read device information.',
+    'renderer.skill.toolDescription.builtin/pushFile': 'Copy a file to the device.',
+    'renderer.skill.toolDescription.builtin/pullFile': 'Copy a file from the device.',
+    'renderer.skill.toolDescription.builtin/installApp': 'Install an app on the device.',
+    'renderer.skill.toolDescription.builtin/uninstallApp': 'Uninstall an app from the device.',
+    'renderer.skill.builtinDescription.skillmgr/find-skills':
+        'Find skills by describing a task or entering keywords. Search built-in and installed skills, SkillHub, Xiaping, GitHub, and ClawHub, then install a recommended skill in one click.',
     'renderer.skill.builtinDescription.soul/manage-souls': 'View, create, edit, delete, and switch agent personas.',
     'renderer.skill.builtinDescription.skillmgr/manage-skills': 'Add, remove, list, and refresh skills.',
-    'renderer.skill.builtinDescription.appmgr/appmgr-appguide': 'Develop OpenDesk apps using the AppSDK and existing UI design conventions.',
-    'renderer.skill.builtinDescription.builtin/pool': 'Run groups of similar subtasks concurrently with retries and progress tracking.',
-    'renderer.skill.builtinDescription.builtin/use-harmony': 'Manage HarmonyOS apps and interact with device screens using hdc.',
-    'renderer.skill.builtinDescription.builtin/analysis-result-visualizer': 'Present complex analysis, processes, or relationships as Mermaid or SVG diagrams.',
-    'renderer.skill.builtinDescription.workflowMgr/workflow': 'Create, find, run, and stop reusable JavaScript workflows.',
-    'renderer.skill.builtinDescription.workflowMgr/deep-research': 'Research a topic by breaking down questions, reviewing sources, and citing findings.',
-    'renderer.skill.builtinDescription.slides/automate-presentation': 'Create, inspect, and edit presentations with the native presentation tools.',
+    'renderer.skill.builtinDescription.appmgr/appmgr-appguide':
+        'Develop OpenDesk apps using the AppSDK and existing UI design conventions.',
+    'renderer.skill.builtinDescription.builtin/pool':
+        'Run groups of similar subtasks concurrently with retries and progress tracking.',
+    'renderer.skill.builtinDescription.builtin/use-harmony':
+        'Manage HarmonyOS apps and interact with device screens using hdc.',
+    'renderer.skill.builtinDescription.builtin/analysis-result-visualizer':
+        'Present complex analysis, processes, or relationships as Mermaid or SVG diagrams.',
+    'renderer.skill.builtinDescription.workflowMgr/workflow':
+        'Create, find, run, and stop reusable JavaScript workflows.',
+    'renderer.skill.builtinDescription.workflowMgr/deep-research':
+        'Research a topic by breaking down questions, reviewing sources, and citing findings.',
+    'renderer.skill.builtinDescription.slides/automate-presentation':
+        'Create, inspect, and edit presentations with the native presentation tools.',
     'renderer.skill.report.reason.misconfigured': 'Misconfigured',
     'renderer.skill.report.reasonHint.misconfigured': 'Required environment configuration is missing.',
     'renderer.skill.report.reason.dependency_runtime': 'Dependency or runtime problem',
@@ -28,7 +158,8 @@ export const enUs: Record<string, string> = {
     'renderer.skill.report.reason.external_service': 'External service problem',
     'renderer.skill.report.reasonHint.external_service': 'An external network or model service was unavailable.',
     'renderer.skill.report.reason.skill_implementation': 'Skill implementation problem',
-    'renderer.skill.report.reasonHint.skill_implementation': 'Prerequisites were met, but the skill implementation failed.',
+    'renderer.skill.report.reasonHint.skill_implementation':
+        'Prerequisites were met, but the skill implementation failed.',
     'renderer.skill.report.reason.uncategorized': 'Uncategorized',
     'renderer.skill.report.reasonHint.uncategorized': 'This failure has not been categorized.',
     'renderer.skill.report.noData': 'No data',
@@ -48,7 +179,8 @@ export const enUs: Record<string, string> = {
     'renderer.skill.report.skippedOnly': '${skipped} skipped',
     'renderer.skill.report.skippedPending': '${skipped} skipped / ${pending} not run',
     'renderer.skill.report.noneSkipped': 'No skipped or unrun tests',
-    'renderer.skill.report.subtitle': 'Selected skills (${selected}) include ${run} with run results and ${unrun} with unrun tests. Skipped and unrun tests are excluded.',
+    'renderer.skill.report.subtitle':
+        'Selected skills (${selected}) include ${run} with run results and ${unrun} with unrun tests. Skipped and unrun tests are excluded.',
     'renderer.skill.report.selection': 'Skills with run results',
     'renderer.skill.report.tests': 'Tests run',
     'renderer.skill.report.overall': 'Overall pass rate',
@@ -58,22 +190,34 @@ export const enUs: Record<string, string> = {
     'renderer.skill.report.bandRate': 'Pass rate ${label}',
     'renderer.skill.report.noRuns': 'No test runs',
     'renderer.skill.report.summary': 'Overall test summary',
-    'renderer.skill.builtinDescription.browser/manage-browser': 'Manage the embedded browser, including its browsing history.',
-    'renderer.skill.builtinDescription.browser/use-browser': 'Use the embedded browser to navigate, interact with pages, extract content, and manage tabs.',
-    'renderer.skill.builtinDescription.calendar/calendar': 'View, create, edit, and delete calendar events and meetings.',
-    'renderer.skill.builtinDescription.devicemgr/manage-devices': 'Manage device nodes, their online status, pairing, and remote commands.',
+    'renderer.skill.builtinDescription.browser/manage-browser':
+        'Manage the embedded browser, including its browsing history.',
+    'renderer.skill.builtinDescription.browser/use-browser':
+        'Use the embedded browser to navigate, interact with pages, extract content, and manage tabs.',
+    'renderer.skill.builtinDescription.calendar/calendar':
+        'View, create, edit, and delete calendar events and meetings.',
+    'renderer.skill.builtinDescription.devicemgr/manage-devices':
+        'Manage device nodes, their online status, pairing, and remote commands.',
     'renderer.skill.builtinDescription.mailbox/manage-mailbox': 'Add, display, switch, and remove email accounts.',
-    'renderer.skill.builtinDescription.mailbox/operate-mailbox': 'Search, read, send, and organize email, including replies and drafts.',
-    'renderer.skill.builtinDescription.knowledgebase/manage-knowledgebase': 'Configure knowledge base providers and create or delete knowledge bases.',
-    'renderer.skill.builtinDescription.knowledgebase/operate-knowledgebase': 'List and search knowledge bases, answer questions, and add files.',
-    'renderer.skill.builtinDescription.channelmgr/manage-channels': 'Install and configure messaging channels and check their connection status.',
-    'renderer.skill.builtinDescription.pluginmgr/manage-plugins': 'Develop, validate, install, enable, disable, and remove OpenDesk plugins.',
-    'renderer.skill.builtinDescription.search/manage-search-tools': 'Configure API keys and enable or disable search tools.',
+    'renderer.skill.builtinDescription.mailbox/operate-mailbox':
+        'Search, read, send, and organize email, including replies and drafts.',
+    'renderer.skill.builtinDescription.knowledgebase/manage-knowledgebase':
+        'Configure knowledge base providers and create or delete knowledge bases.',
+    'renderer.skill.builtinDescription.knowledgebase/operate-knowledgebase':
+        'List and search knowledge bases, answer questions, and add files.',
+    'renderer.skill.builtinDescription.channelmgr/manage-channels':
+        'Install and configure messaging channels and check their connection status.',
+    'renderer.skill.builtinDescription.pluginmgr/manage-plugins':
+        'Develop, validate, install, enable, disable, and remove OpenDesk plugins.',
+    'renderer.skill.builtinDescription.search/manage-search-tools':
+        'Configure API keys and enable or disable search tools.',
     'renderer.skill.builtinDescription.appmgr/manage-apps': 'Install and list OpenDesk apps and inspect app versions.',
-    'renderer.skill.builtinDescription.notes/manage-notes': 'Create, edit, read, and search notes, manage tags, and restore deleted notes.',
+    'renderer.skill.builtinDescription.notes/manage-notes':
+        'Create, edit, read, and search notes, manage tags, and restore deleted notes.',
     'renderer.skill.builtinDescription.mcpmgr/manage-mcp': 'Install, remove, and inspect MCP servers.',
     'renderer.skill.builtinDescription.todomgr/manage-global-todos': 'Manage your global to-do list.',
-    'renderer.skill.builtinDescription.adminconsole/admin': 'Review OpenDesk feedback, inspect details, and download attachments.',
+    'renderer.skill.builtinDescription.adminconsole/admin':
+        'Review OpenDesk feedback, inspect details, and download attachments.',
     'renderer.skill.duplicate.title': 'Skill already installed',
     'renderer.skill.duplicate.message': 'The skill “${name}” is already installed. Choose how to proceed.',
     'renderer.skill.duplicate.name': 'New skill name',
@@ -137,6 +281,9 @@ export const enUs: Record<string, string> = {
     'renderer.skill.slogan.modelscope': 'Community skill components, unlimited possibilities for your models',
 
     // ========== Renderer：列表 / 搜索 ==========
+    'renderer.skill.search.resultCount': 'Showing ${count} of ${total}',
+    'renderer.skill.search.totalResults': 'Results: ${count}',
+    'renderer.skill.search.noResultsFor': 'No skills match "${query}"',
     'renderer.skill.search.placeholder': 'Search skills in ${label}...',
     'renderer.skill.search.placeholder.installed': 'Search installed skills...',
     'renderer.skill.search.placeholder.external': 'Search external skills...',

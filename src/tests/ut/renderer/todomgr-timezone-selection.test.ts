@@ -79,6 +79,19 @@ describe('automation task timezone selection', () => {
         widget.querySelector(`#tm-edit-timezone-options [role="option"][value="${value}"]`).click();
     }
 
+    test('Japanese timezone labels distinguish cities while preserving IANA option values', () => {
+        const widget = widgetFor();
+        widget._locale = 'ja-JP';
+        const options = widget._getTimezoneOptions();
+        for (const value of ['Africa/Abidjan', 'Africa/Accra']) {
+            const name = new Intl.DateTimeFormat('ja-JP', { timeZone: value, timeZoneName: 'longGeneric' })
+                .formatToParts()
+                .find((part) => part.type === 'timeZoneName')!.value;
+            expect(options.find((entry: { value: string }) => entry.value === value)?.label).toContain(name);
+            expect(options.find((entry: { value: string }) => entry.value === value)?.label).toContain(value);
+        }
+    });
+
     test('cards and details show recurring wall time and its IANA timezone', () => {
         const widget = widgetFor(todo({ type: 'cron', cronExpression: '30 9 * * *', timezone: 'Asia/Kolkata' }));
 

@@ -57,7 +57,7 @@ export class DoubaoSearchTool extends BaseTool<typeof DoubaoSearchArgsSchema> {
             'doubaoSearch',
             '使用豆包搜索引擎搜索网页信息，由字节跳动豆包搜索提供，返回结构化的搜索结果',
             DoubaoSearchArgsSchema,
-            undefined,
+            'search.doubao.name',
             { 'zh-CN': '搜索 (豆包)', 'en-US': 'Search (Doubao)' }
         );
         this.apiKey = apiKey;

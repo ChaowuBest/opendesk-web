@@ -51,7 +51,13 @@ declare global {
 
 import { escapeHtml } from '../../common/utils/escape.js';
 
+import { createRendererTranslator, onLocalePacksChanged } from '../locale.js';
+
+const t = createRendererTranslator();
+
 class AskUserPrompt extends HTMLElement {
+    private unsubscribePacks?: () => void;
+    private unsubscribeLocale?: () => void;
     private _visible = false;
     private _requestId: string | null = null;
     private _data: AskUserRequestData | null = null;
@@ -75,11 +81,28 @@ class AskUserPrompt extends HTMLElement {
 
     connectedCallback(): void {
         this.renderContent();
+        const refreshLabels = (setting?: { locale?: string; resolved_locale?: string }) => {
+            if (!this._visible) return;
+            const translate = createRendererTranslator(setting);
+            this.querySelectorAll<HTMLElement>('[data-ask-label]').forEach((label) => {
+                label.textContent = translate(label.dataset.askLabel!, {
+                    current: this._currentQuestionIndex + 1,
+                    total: this._data?.questions.length ?? 0,
+                    count: this._selectedValues.size
+                });
+            });
+            const input = this.querySelector<HTMLInputElement>('#ask-custom-input');
+            if (input) input.placeholder = translate('renderer.askUser.customHint');
+        };
+        this.unsubscribeLocale = window.settingAPI?.onSettingChanged?.(refreshLabels);
+        this.unsubscribePacks = onLocalePacksChanged(() => refreshLabels());
         window.askUserAPI?.onAskUserRequest(this._onRequest);
         window.askUserAPI?.onAskUserDismiss(this._onDismiss);
     }
 
     disconnectedCallback(): void {
+        this.unsubscribePacks?.();
+        this.unsubscribeLocale?.();
         // 组件被销毁（任务视图切换/重建）时兜底清除「等待用户输入」标记，
         // 避免 renderer 侧标记残留导致浮窗一直显示「需要操作」。
         if (this._visible) {
@@ -292,7 +315,9 @@ class AskUserPrompt extends HTMLElement {
 
         const totalQuestions = questions.length;
         const hasMultiple = totalQuestions > 1;
-        const progressText = hasMultiple ? `问题 ${this._currentQuestionIndex + 1} / ${totalQuestions}` : '';
+        const progressText = hasMultiple
+            ? t('renderer.askUser.progress', { current: this._currentQuestionIndex + 1, total: totalQuestions })
+            : '';
         const isFirst = this._currentQuestionIndex === 0;
         const isLast = this._currentQuestionIndex >= totalQuestions - 1;
         const hasCurrentAnswer = !!this._answers[this._currentQuestionIndex];
@@ -348,13 +373,13 @@ class AskUserPrompt extends HTMLElement {
                            transition-colors duration-150 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                     ${this._selectedValues.size === 0 ? 'disabled' : ''}>
                     <i class="fa-solid fa-check text-[10px]"></i>
-                    确认选择 (${this._selectedValues.size} 项)
+                    <span data-ask-label="renderer.askUser.confirm">${escapeHtml(t('renderer.askUser.confirm', { count: this._selectedValues.size }))}</span>
                </button>`
             : '';
 
         const customInputHtml = this._customInputOpen
             ? `<div class="px-4 pb-3 flex items-center gap-2">
-                    <input id="ask-custom-input" type="text" placeholder="输入自定义回答后按 Enter 确认"
+                    <input id="ask-custom-input" type="text" placeholder="${escapeHtml(t('renderer.askUser.customHint'))}"
                            class="flex-1 px-3 py-1.5 rounded-lg text-[12px] border border-[color-mix(in_srgb,var(--chat-blue)_55%,transparent)] bg-[var(--od-bg-elevated)]
                                   focus:outline-none focus:ring-1 focus:ring-[color-mix(in_srgb,var(--chat-blue)_40%,transparent)] text-[var(--chat-ink2)] placeholder:text-[var(--od-placeholder)]" />
                     <button id="ask-custom-submit"
@@ -362,7 +387,7 @@ class AskUserPrompt extends HTMLElement {
                                    bg-[var(--chat-blue)] text-white hover:bg-[color-mix(in_srgb,var(--chat-blue)_85%,var(--chat-ink))] border border-[var(--chat-blue)]
                                    transition-colors duration-150 cursor-pointer">
                         <i class="fa-solid fa-paper-plane text-[10px]"></i>
-                        发送
+                    <span data-ask-label="renderer.agentInput.submit.sendLabel">${escapeHtml(t('renderer.agentInput.submit.sendLabel'))}</span>
                     </button>
                </div>`
             : '';
@@ -377,8 +402,8 @@ class AskUserPrompt extends HTMLElement {
                 <span class="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-[color-mix(in_srgb,var(--chat-blue)_16%,transparent)] text-[var(--chat-blue)]">
                     <i class="fa-solid fa-circle-question text-[12px]"></i>
                 </span>
-                <span class="text-[13px] font-medium text-[var(--chat-ink2)]">需要确认</span>
-                ${progressText ? `<span class="text-[11px] text-[color-mix(in_srgb,var(--chat-blue)_75%,transparent)] ml-1">${escapeHtml(progressText)}</span>` : ''}
+                <span class="text-[13px] font-medium text-[var(--chat-ink2)]" data-ask-label="renderer.askUser.heading">${escapeHtml(t('renderer.askUser.heading'))}</span>
+                ${progressText ? `<span class="text-[11px] text-[color-mix(in_srgb,var(--chat-blue)_75%,transparent)] ml-1" data-ask-label="renderer.askUser.progress">${escapeHtml(progressText)}</span>` : ''}
                 ${navButtonsHtml}
                 <div class="flex-1"></div>
                 <button id="ask-cancel-btn"
@@ -390,7 +415,7 @@ class AskUserPrompt extends HTMLElement {
             <!-- 问题文本 -->
             <div class="px-4 py-2 border-b border-[var(--chat-line-soft)]">
                 <p class="text-[12px] text-[var(--chat-ink2)] leading-snug">${escapeHtml(q.question)}</p>
-                ${q.multiple ? '<p class="text-[11px] text-[var(--chat-ink4)] mt-1">可多选</p>' : ''}
+                ${q.multiple ? `<p class="text-[11px] text-[var(--chat-ink4)] mt-1" data-ask-label="renderer.askUser.multiple">${escapeHtml(t('renderer.askUser.multiple'))}</p>` : ''}
             </div>
 
             <!-- 选项列表 -->
@@ -403,7 +428,7 @@ class AskUserPrompt extends HTMLElement {
                                hover:bg-[var(--od-bg-muted)] hover:border-[var(--chat-ink3)] hover:text-[var(--chat-ink2)]
                                transition-colors duration-150 cursor-pointer">
                     <i class="fa-solid fa-pen-to-square text-[10px]"></i>
-                    自定义
+                    <span data-ask-label="renderer.askUser.custom">${escapeHtml(t('renderer.askUser.custom'))}</span>
                 </button>
             </div>
 

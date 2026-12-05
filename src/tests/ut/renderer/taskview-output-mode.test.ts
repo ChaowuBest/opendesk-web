@@ -171,6 +171,77 @@ describe('task-view GUI output modes', () => {
         };
     }
 
+    test('changing language updates completed cards without replaying task or queue state', async () => {
+        notifySettingChanged({ locale: 'en-US' });
+        const completed = toolPart(1, 1);
+        const live = toolPart(2, 1);
+        live.toolcalls[0].status = 'running';
+        live.rendered = '正在执行';
+        const localized = [1, 2].map((id) => ({
+            type: 'tool_call',
+            toolcalls: [{ id: `call-${id}`, status: 'success', rendered: 'Read File', display_name: 'Read File' }]
+        }));
+        (window.taskManagerAPI.getFullTask as jest.Mock).mockResolvedValue({
+            chat_context: { messages: [{ content: localized }] }
+        } as never);
+        const view = {
+            isConnected: true,
+            task_id: 'task',
+            _historyMessages: [{ content: [completed, live] }],
+            _assistantPartsByMessage: new Map(),
+            _rerenderAssistantOutputsForModeChange: jest.fn()
+        };
+        await TaskViewClass.prototype._refreshLocalizedToolCards.call(view, 'en-US');
+        expect(completed.rendered).toBe('Read File');
+        expect(live.rendered).toBe('正在执行');
+        expect(view._rerenderAssistantOutputsForModeChange).toHaveBeenCalledTimes(1);
+    });
+
+    test('switches the running tool label and mixed batch of cards from Japanese to Turkish', async () => {
+        (window as any).localeAPI = {
+            getLocalePacks: () => ({
+                availableLocales: ['ja-JP', 'tr-TR'],
+                incrementsByTag: {},
+                fallbackByTag: {}
+            })
+        };
+        try {
+            notifySettingChanged({ locale: 'ja-JP' });
+            const part = {
+                type: 'tool_call',
+                rendered: 'スキルを呼び出す',
+                toolcalls: [
+                    { id: 'skill', status: 'success', display_name: '读取技能' },
+                    { id: 'ask', status: 'running', display_name: '询问用户' }
+                ]
+            };
+            const translated = {
+                type: 'tool_call',
+                rendered: 'Beceri çağır',
+                toolcalls: [
+                    { id: 'skill', status: 'success', display_name: 'Beceri yükle', rendered: 'Beceri çağır' },
+                    { id: 'ask', status: 'running', display_name: 'Kullanıcıya sor' }
+                ]
+            };
+            (window.taskManagerAPI.getFullTask as jest.Mock).mockResolvedValue({
+                chat_context: { messages: [{ content: [translated] }] }
+            } as never);
+            const view = {
+                isConnected: true,
+                task_id: 'task',
+                _historyMessages: [{ content: [part] }],
+                _assistantPartsByMessage: new Map(),
+                _rerenderAssistantOutputsForModeChange: jest.fn()
+            };
+            notifySettingChanged({ locale: 'tr-TR' });
+            await TaskViewClass.prototype._refreshLocalizedToolCards.call(view, 'tr-TR');
+            expect(part.rendered).toBe('Beceri çağır');
+            expect(part.toolcalls.map((call) => call.display_name)).toEqual(['Beceri yükle', 'Kullanıcıya sor']);
+        } finally {
+            delete (window as any).localeAPI;
+        }
+    });
+
     function transcript() {
         return [
             { type: 'reasoning', rendered: '分析现有结构' },
@@ -1169,6 +1240,14 @@ describe('task-view GUI output modes', () => {
         expect(label?.textContent?.trim()).toBe('正在');
         expect(target?.textContent?.trim()).toBe('读取文件');
         expect(done?.textContent?.trim()).toBe('已调用 2 个工具');
+
+        notifySettingChanged({ locale: 'en-US' });
+        runningTool.toolcalls[0].display_name = 'Read File';
+        view.innerHTML = view._renderAssistantOutputHtml([doneTools, runningTool], {
+            isRunning: true,
+            messageId: 'message-status-segments'
+        });
+        expect(view.querySelector('.od-running-status')?.textContent).toContain('Read File, Called 2 tool calls');
     });
 
     test('running status highlights verb and tool name as inline code', () => {

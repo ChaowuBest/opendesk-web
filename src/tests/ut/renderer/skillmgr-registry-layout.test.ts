@@ -18,7 +18,7 @@ describe('skill center registry panel layout', () => {
         // 注册源用非错误 message 回传「显示 x / y 个结果」，此前单独占一行、与输入框之间留下大块空白
         expect(panelBody).toContain("${countHtml ? 'has-count' : ''}");
         expect(panelBody).toContain('class="search-count');
-        expect(panelBody).toContain('_registryCountHtml(state)');
+        expect(panelBody).toContain('escapeHtml(countText)');
         // 计数不得再进 info bar
         expect(panelBody).not.toContain('registry-info-bar');
         expect(panelBody).not.toContain('${msgHtml}');
@@ -76,7 +76,7 @@ describe('skill center registry panel layout', () => {
     });
 
     test('the count slot carries the refreshing spinner while a search is in flight', () => {
-        const fnStart = source.indexOf('_registryCountHtml(state) {');
+        const fnStart = source.indexOf('_registryCountHtml(state, countText) {');
         expect(fnStart).toBeGreaterThan(-1);
         const fnBody = source.slice(fnStart, source.indexOf('\n    }', fnStart));
         expect(fnBody).toContain('state.searching');

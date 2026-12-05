@@ -49,6 +49,32 @@ describe('embedded browser (task-level tab) loading feedback', () => {
         return new EmbeddedBrowser(container, 'task-1');
     }
 
+    test('restores a Japanese blank-tab title in Turkish and preserves website titles', () => {
+        const key = 'renderer.browser.task.untitled';
+        (window as any).localeAPI = {
+            getLocalePacks: () => ({
+                availableLocales: ['ja-JP', 'tr-TR'],
+                fallbackByTag: {},
+                incrementsByTag: { 'ja-JP': { [key]: '新しいタブ' }, 'tr-TR': { [key]: 'Yeni Sekme' } }
+            })
+        };
+        try {
+            notifyRendererSettingChanged({ locale: 'tr-TR' });
+            const browser = new EmbeddedBrowser(document.createElement('div'), 'task-1', {
+                tabs: [
+                    { url: 'about:blank', title: '新しいタブ' },
+                    { url: 'https://example.test/', title: '新しいタブ' }
+                ],
+                activeIndex: 0
+            });
+            expect(browser.tabs.map((tab: { title: string }) => tab.title)).toEqual(['Yeni Sekme', '新しいタブ']);
+            browser.destroy();
+        } finally {
+            delete (window as any).localeAPI;
+            notifyRendererSettingChanged({ locale: 'zh-CN' });
+        }
+    });
+
     function stubWebview(wv: any): void {
         wv.executeJavaScript = () => Promise.resolve();
         wv.loadURL = jest.fn();

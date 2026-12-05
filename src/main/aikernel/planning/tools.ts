@@ -524,10 +524,16 @@ const CreateSubTaskArgsSchema = z.object({
 
 export class CreateSubTaskTool extends BaseTool<typeof CreateSubTaskArgsSchema> {
     constructor() {
-        super('createSubTask', '创建并执行一个上下文隔离的子任务', CreateSubTaskArgsSchema, undefined, {
-            'zh-CN': '子任务',
-            'en-US': 'Sub-task'
-        });
+        super(
+            'createSubTask',
+            '创建并执行一个上下文隔离的子任务',
+            CreateSubTaskArgsSchema,
+            'tools.createSubTask.name',
+            {
+                'zh-CN': '子任务',
+                'en-US': 'Sub-task'
+            }
+        );
         this.setUniversalExecutor(this.handleExecute.bind(this));
     }
 
@@ -667,7 +673,7 @@ export class CreateSubTaskTool extends BaseTool<typeof CreateSubTaskArgsSchema> 
 
     async renderToolCall(toolcall: ToolCall): Promise<string | undefined> {
         const args = toolcall.args_object as z.output<typeof CreateSubTaskArgsSchema> | undefined;
-        const title = args?.title || '子任务';
+        const title = args?.title || t('taskCard.subtask');
         const isAsync = args?.isAsync;
         const isRunning = toolcall.status === 'running';
         const isError = toolcall.status === 'error';
@@ -677,28 +683,28 @@ export class CreateSubTaskTool extends BaseTool<typeof CreateSubTaskArgsSchema> 
 
         let statusBadge = '';
         if (isRunning) {
-            statusBadge = `<span class="subtask-badge--info flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-notch fa-spin text-[8px]"></i>执行中</span>`;
+            statusBadge = `<span class="subtask-badge--info flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-notch fa-spin text-[8px]"></i>${escapeHtml(t('toolcall.status.running'))}</span>`;
         } else if (isError) {
-            statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>失败</span>`;
+            statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>${escapeHtml(t('toolcall.status.error'))}</span>`;
         } else if (toolcall.status === 'success' && toolcall.result) {
             try {
                 const parsed = JSON.parse(toolcall.result);
                 if (parsed.success !== undefined) {
                     if (parsed.success) {
-                        statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>完成</span>`;
+                        statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>${escapeHtml(t('taskCard.done'))}</span>`;
                     } else {
-                        statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>失败</span>`;
+                        statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>${escapeHtml(t('toolcall.status.error'))}</span>`;
                     }
                 } else if (parsed.subtask_id) {
-                    statusBadge = `<span class="subtask-badge--warn flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-clock text-[8px]"></i>异步</span>`;
+                    statusBadge = `<span class="subtask-badge--warn flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-clock text-[8px]"></i>${escapeHtml(t('taskCard.async'))}</span>`;
                 }
             } catch {
-                statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>完成</span>`;
+                statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>${escapeHtml(t('taskCard.done'))}</span>`;
             }
         }
 
         const asyncTag = isAsync
-            ? `<span class="subtask-badge--info text-[10px] font-medium px-1.5 py-0.5 rounded">异步</span>`
+            ? `<span class="subtask-badge--info text-[10px] font-medium px-1.5 py-0.5 rounded">${escapeHtml(t('taskCard.async'))}</span>`
             : '';
 
         const toolName = t('tools.createSubTask.name');
@@ -722,7 +728,7 @@ export class CreateSubTaskTool extends BaseTool<typeof CreateSubTaskArgsSchema> 
             if (progressHtml) {
                 bodyContent = `<div class="px-3.5 py-2.5">${progressHtml}</div>`;
             } else {
-                bodyContent = `<div class="px-3.5 py-2.5 flex items-center gap-2 text-[12px] text-gray-400"><i class="fa-solid fa-circle-notch fa-spin text-blue-400"></i>子任务启动中…</div>`;
+                bodyContent = `<div class="px-3.5 py-2.5 flex items-center gap-2 text-[12px] text-gray-400"><i class="fa-solid fa-circle-notch fa-spin text-blue-400"></i>${escapeHtml(t('taskCard.starting'))}</div>`;
             }
         } else if (toolcall.status === 'success' && toolcall.result) {
             try {
@@ -882,7 +888,7 @@ export class WaitSubTaskTool extends BaseTool<typeof WaitSubTaskArgsSchema> {
             'waitSubTask',
             '等待一个异步子任务完成并返回其结果。输入是 createSubTask 异步模式返回的 subtask_id。',
             WaitSubTaskArgsSchema,
-            undefined,
+            'tools.waitSubTask.name',
             { 'zh-CN': '等待子任务', 'en-US': 'Await Sub-task' }
         );
         this.setUniversalExecutor(this.handleExecute.bind(this));
@@ -953,19 +959,19 @@ export class WaitSubTaskTool extends BaseTool<typeof WaitSubTaskArgsSchema> {
 
         let statusBadge = '';
         if (isRunning) {
-            statusBadge = `<span class="subtask-badge--warn flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-notch fa-spin text-[8px]"></i>等待中</span>`;
+            statusBadge = `<span class="subtask-badge--warn flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-notch fa-spin text-[8px]"></i>${escapeHtml(t('taskCard.waiting'))}</span>`;
         } else if (isError) {
-            statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>失败</span>`;
+            statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>${escapeHtml(t('toolcall.status.error'))}</span>`;
         } else if (toolcall.status === 'success' && toolcall.result) {
             try {
                 const parsed = JSON.parse(toolcall.result);
                 if (parsed.success) {
-                    statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>完成</span>`;
+                    statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>${escapeHtml(t('taskCard.done'))}</span>`;
                 } else {
-                    statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>失败</span>`;
+                    statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>${escapeHtml(t('toolcall.status.error'))}</span>`;
                 }
             } catch {
-                statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>完成</span>`;
+                statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>${escapeHtml(t('taskCard.done'))}</span>`;
             }
         }
 
@@ -978,7 +984,7 @@ export class WaitSubTaskTool extends BaseTool<typeof WaitSubTaskArgsSchema> {
             if (progressHtml) {
                 bodyContent = `<div class="px-3.5 py-2.5">${progressHtml}</div>`;
             } else {
-                bodyContent = `<div class="px-3.5 py-2.5 flex items-center gap-2 text-[12px] text-gray-400"><i class="fa-solid fa-circle-notch fa-spin text-amber-400"></i>正在等待子任务完成…</div>`;
+                bodyContent = `<div class="px-3.5 py-2.5 flex items-center gap-2 text-[12px] text-gray-400"><i class="fa-solid fa-circle-notch fa-spin text-amber-400"></i>${escapeHtml(t('taskCard.waitingSubtask'))}</div>`;
             }
         } else if (toolcall.status === 'success' && toolcall.result) {
             try {
@@ -1048,7 +1054,7 @@ export class AttachToSubTaskTool extends BaseTool<typeof AttachToSubTaskArgsSche
             'attachToSubTask',
             '向已存在的子任务追加新消息，用于在子任务需要补充信息时向其追加内容',
             AttachToSubTaskArgsSchema,
-            undefined,
+            'tools.attachToSubTask.name',
             { 'zh-CN': '追加消息到子任务', 'en-US': 'Append to Sub-task' }
         );
         this.setUniversalExecutor(this.handleExecute.bind(this));
@@ -1082,16 +1088,16 @@ export class AttachToSubTaskTool extends BaseTool<typeof AttachToSubTaskArgsSche
         const iconBg = isError ? 'subtask-icon--error' : 'subtask-icon--violet';
 
         const modeTag = args.isAsync
-            ? `<span class="subtask-badge--warn text-[10px] font-medium px-1.5 py-0.5 rounded">异步</span>`
-            : `<span class="subtask-badge--info text-[10px] font-medium px-1.5 py-0.5 rounded">同步</span>`;
+            ? `<span class="subtask-badge--warn text-[10px] font-medium px-1.5 py-0.5 rounded">${escapeHtml(t('taskCard.async'))}</span>`
+            : `<span class="subtask-badge--info text-[10px] font-medium px-1.5 py-0.5 rounded">${escapeHtml(t('taskCard.sync'))}</span>`;
 
         let statusBadge = '';
         if (isRunning) {
-            statusBadge = `<span class="subtask-badge--info flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-notch fa-spin text-[8px]"></i>执行中</span>`;
+            statusBadge = `<span class="subtask-badge--info flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-notch fa-spin text-[8px]"></i>${escapeHtml(t('toolcall.status.running'))}</span>`;
         } else if (isError) {
-            statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>失败</span>`;
+            statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>${escapeHtml(t('toolcall.status.error'))}</span>`;
         } else if (toolcall.status === 'success') {
-            statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>已发送</span>`;
+            statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>${escapeHtml(t('taskCard.sent'))}</span>`;
         }
 
         const bodyContent = `
@@ -1156,10 +1162,16 @@ const AttemptCompletionSubTaskArgsSchema = z.object({
 
 export class AttemptCompletionSubTaskTool extends BaseTool<typeof AttemptCompletionSubTaskArgsSchema> {
     constructor() {
-        super('attemptCompletion', '完成子任务并返回结果', AttemptCompletionSubTaskArgsSchema, undefined, {
-            'zh-CN': '完成子任务',
-            'en-US': 'Attempt Completion'
-        });
+        super(
+            'attemptCompletion',
+            '完成子任务并返回结果',
+            AttemptCompletionSubTaskArgsSchema,
+            'tools.attemptCompletion.name',
+            {
+                'zh-CN': '完成子任务',
+                'en-US': 'Attempt Completion'
+            }
+        );
         this.setUniversalExecutor(this.handleExecute.bind(this));
     }
 
@@ -1225,12 +1237,12 @@ export class AttemptCompletionSubTaskTool extends BaseTool<typeof AttemptComplet
                         <span class="subtask-result-icon inline-flex items-center justify-center w-4 h-4 rounded">
                             <i class="fa-solid fa-xmark text-[9px]"></i>
                         </span>
-                        <span class="subtask-result-title text-[11px] font-semibold">子任务报告</span>
+                        <span class="subtask-result-title text-[11px] font-semibold">${escapeHtml(t('taskCard.report'))}</span>
                         <span class="subtask-result-taskid text-[10px] font-mono">#${taskId}</span>
                     </div>
                     <div class="subtask-result-badge flex items-center gap-1 px-2 py-0.5 rounded">
                         <i class="fa-solid fa-circle-xmark text-[9px]"></i>
-                        <span class="text-[10px] font-medium">失败</span>
+                        <span class="text-[10px] font-medium">${escapeHtml(t('toolcall.status.error'))}</span>
                     </div>
                 </div>
                 ${messageHtml ? `<div class="subtask-result-message px-3.5 py-2.5 text-xs leading-relaxed markdown-body">${messageHtml}</div>` : ''}
@@ -1246,12 +1258,12 @@ export class AttemptCompletionSubTaskTool extends BaseTool<typeof AttemptComplet
                         <span class="subtask-result-icon inline-flex items-center justify-center w-4 h-4 rounded">
                             <i class="fa-solid fa-question text-[9px]"></i>
                         </span>
-                        <span class="subtask-result-title text-[11px] font-semibold">子任务报告</span>
+                        <span class="subtask-result-title text-[11px] font-semibold">${escapeHtml(t('taskCard.report'))}</span>
                         <span class="subtask-result-taskid text-[10px] font-mono">#${taskId}</span>
                     </div>
                     <div class="subtask-result-badge flex items-center gap-1 px-2 py-0.5 rounded">
                         <i class="fa-solid fa-circle-question text-[9px]"></i>
-                        <span class="text-[10px] font-medium">等待补充</span>
+                        <span class="text-[10px] font-medium">${escapeHtml(t('taskCard.needsInput'))}</span>
                     </div>
                 </div>
                 ${messageHtml ? `<div class="subtask-result-message px-3.5 py-2.5 text-xs leading-relaxed markdown-body">${messageHtml}</div>` : ''}
@@ -1267,12 +1279,12 @@ export class AttemptCompletionSubTaskTool extends BaseTool<typeof AttemptComplet
                     <span class="subtask-result-icon inline-flex items-center justify-center w-4 h-4 rounded">
                         <i class="fa-solid fa-check text-[9px]"></i>
                     </span>
-                    <span class="subtask-result-title text-[11px] font-semibold">子任务报告</span>
+                    <span class="subtask-result-title text-[11px] font-semibold">${escapeHtml(t('taskCard.report'))}</span>
                     <span class="subtask-result-taskid text-[10px] font-mono">#${taskId}</span>
                 </div>
                 <div class="subtask-result-badge flex items-center gap-1 px-2 py-0.5 rounded">
                     <i class="fa-solid fa-circle-check text-[9px]"></i>
-                    <span class="text-[10px] font-medium">已完成</span>
+                    <span class="text-[10px] font-medium">${escapeHtml(t('renderer.sidebar.subtask.success'))}</span>
                 </div>
             </div>${messageHtml ? `<div class="subtask-result-message px-3.5 py-2.5 text-xs leading-relaxed markdown-body">${messageHtml}</div>` : ''}
         </div>`;

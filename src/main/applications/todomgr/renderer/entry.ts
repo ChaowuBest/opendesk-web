@@ -13,7 +13,11 @@ import { AgentOperableHTMLElement } from '../../widget_utils.js';
 import { escapeHtml } from '../../../../common/utils/escape.js';
 import { showWorkspacePicker } from '../../../../renderer/components/workspacePicker.js';
 import { showConfirmModal } from '../../../../renderer/components/confirmModal.js';
-import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from '../../../../renderer/components/dropdown-select.js';
+import {
+    bindDropdownSelects,
+    renderDropdownSelect,
+    updateDropdownSelect
+} from '../../../../renderer/components/dropdown-select.js';
 import { createRendererTranslator, onLocalePacksChanged, resolveRendererLocale } from '../../../../renderer/locale.js';
 import { createTranslatorForTodoMgr } from '../locale/renderer.js';
 import type { TodoTemplate } from '../templates.js';
@@ -1104,6 +1108,8 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
     private _dtViewYear = 0;
     private _dtViewMonth = 0;
     private _dtPanelOpen = false;
+    private _timezoneLabelLocale?: string;
+    private readonly _timezoneLabels = new Map<string, string>();
     private _editTimezone = getSystemTimezone();
     private _timeSchedulePicker: TimeSchedulePicker | null = null;
     private _initialTimePeriod: 'once' | 'daily' = 'once';
@@ -2015,10 +2021,32 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
     private _getTimezoneOptions() {
         const systemTimezone = getSystemTimezone();
         const values = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [];
+        if (this._timezoneLabelLocale !== this._locale) {
+            this._timezoneLabels.clear();
+            this._timezoneLabelLocale = this._locale;
+        }
         const zones = new Set(['UTC', systemTimezone, this._editTimezone, ...values]);
         return Array.from(zones, (timezone) => {
-            let label =
-                timezone === 'Asia/Shanghai' ? this._t('renderer.todo.timezone.beijing', { timezone }) : timezone;
+            let label = this._timezoneLabels.get(timezone);
+            if (label === undefined) {
+                label = timezone;
+                if (timezone === 'Asia/Shanghai') {
+                    label = this._t('renderer.todo.timezone.beijing', { timezone });
+                } else if (timezone !== 'UTC') {
+                    try {
+                        const name = new Intl.DateTimeFormat(this._locale, {
+                            timeZone: timezone,
+                            timeZoneName: 'longGeneric'
+                        })
+                            .formatToParts()
+                            .find((part) => part.type === 'timeZoneName')?.value;
+                        if (name && name !== timezone) label = `${name} (${timezone})`;
+                    } catch {
+                        // Keep a saved zone selectable when this runtime lacks its localized name.
+                    }
+                }
+                this._timezoneLabels.set(timezone, label);
+            }
             if (timezone === systemTimezone) label = this._t('renderer.todo.timezone.system', { timezone: label });
             return { value: timezone, label };
         });
@@ -2120,7 +2148,8 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
             <div class="tm-model-picker" id="tm-edit-model-picker" data-selected-model="${escapeHtml(model)}" data-selected-effort="${escapeHtml(effort)}">
                 ${renderDropdownButton({
                     className: 'tm-model-trigger',
-                    attributes: 'id="tm-edit-model-trigger" aria-haspopup="dialog" aria-labelledby="tm-edit-model-label tm-edit-model-summary" aria-expanded="false" aria-controls="tm-edit-model-panel"',
+                    attributes:
+                        'id="tm-edit-model-trigger" aria-haspopup="dialog" aria-labelledby="tm-edit-model-label tm-edit-model-summary" aria-expanded="false" aria-controls="tm-edit-model-panel"',
                     value: `<span class="tm-model-trigger-summary" id="tm-edit-model-summary">${this._renderModelSummary(model, effort)}</span>`
                 })}
             </div>
@@ -2154,7 +2183,10 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
                 effort: mount.dataset.selectedEffort || ''
             }),
             getModels: () => {
-                const models = [{ alias: '', provider_name: '', model_name: this._defaultModelAlias }, ...this._chatModels];
+                const models = [
+                    { alias: '', provider_name: '', model_name: this._defaultModelAlias },
+                    ...this._chatModels
+                ];
                 const selected = mount.dataset.selectedModel || '';
                 if (selected && !this._getModelByAlias(selected)) {
                     models.push({ alias: selected, provider_name: '', model_name: '' });
@@ -2191,7 +2223,10 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         return [
             { value: WORKSPACE_SELECT_DEFAULT, label: this._t('renderer.todo.workspace.default') },
             { value: WORKSPACE_SELECT_ISOLATED, label: this._t('renderer.todo.workspace.isolated') },
-            ...recent.map((path) => ({ ...this._workspacePathChoice(path), group: this._t('renderer.todo.workspace.recent') })),
+            ...recent.map((path) => ({
+                ...this._workspacePathChoice(path),
+                group: this._t('renderer.todo.workspace.recent')
+            })),
             ...(selectedPath && !recent.includes(selectedPath) ? [this._workspacePathChoice(selectedPath)] : []),
             { value: WORKSPACE_SELECT_OTHER, label: this._t('renderer.todo.workspace.other') }
         ];
@@ -2728,8 +2763,12 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
                 break;
             }
             case 'event': {
-                const bundleName = (this.querySelector('#tm-edit-event-bundle') as HTMLButtonElement)?.getAttribute('value');
-                const eventName = (this.querySelector('#tm-edit-event-name') as HTMLButtonElement)?.getAttribute('value');
+                const bundleName = (this.querySelector('#tm-edit-event-bundle') as HTMLButtonElement)?.getAttribute(
+                    'value'
+                );
+                const eventName = (this.querySelector('#tm-edit-event-name') as HTMLButtonElement)?.getAttribute(
+                    'value'
+                );
                 if (!bundleName || !eventName) {
                     // 类型已切到事件但未选完整事件时阻止保存：静默保留旧触发器会让
                     // 用户看到的类型与实际持久化结果不一致。
@@ -2742,7 +2781,8 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         }
 
         // 解析投递目标（格式: channelId:accountId:recipientId）
-        const deliverTargetValue = (this.querySelector('#tm-edit-deliver-target') as HTMLButtonElement)?.getAttribute('value') || '';
+        const deliverTargetValue =
+            (this.querySelector('#tm-edit-deliver-target') as HTMLButtonElement)?.getAttribute('value') || '';
         let deliver: any = undefined;
         if (deliverTargetValue) {
             const parts = deliverTargetValue.split(':');
@@ -2754,7 +2794,8 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
             }
         }
         const workspaceValue =
-            (this.querySelector('#tm-edit-workspace') as HTMLButtonElement)?.getAttribute('value') || WORKSPACE_SELECT_DEFAULT;
+            (this.querySelector('#tm-edit-workspace') as HTMLButtonElement)?.getAttribute('value') ||
+            WORKSPACE_SELECT_DEFAULT;
         const workspace = parseTodoWorkspaceSelectValue(workspaceValue) || null;
         const modelPicker = this.querySelector('#tm-edit-model-picker') as HTMLElement | null;
         const selectedModel = modelPicker?.dataset.selectedModel || '';

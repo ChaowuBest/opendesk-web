@@ -41,5 +41,6 @@ export function getBuiltinSkillDescription(
     translate: (key: string) => string
 ): string {
     const key = `renderer.skill.builtinDescription.${bundleName}/${skillName}`;
+    if (bundleName === 'skillmgr' && skillName === 'find-skills' && description !== zhCn[key]) return description;
     return Object.hasOwn(enUs, key) ? translate(key) : description;
 }

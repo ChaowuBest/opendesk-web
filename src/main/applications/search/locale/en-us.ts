@@ -10,6 +10,13 @@
  */
 
 export const enUs: Record<string, string> = {
+    'search.card.character': '${count} character',
+    'search.card.characters': '${count} characters',
+    'search.card.results': '${count} results',
+    'search.card.result': '${count} result',
+    'search.card.academic': 'Academic search (${engine})',
+    'search.card.papers': '${count} papers',
+    'search.card.paper': '${count} paper',
     'app.name': 'Fusion Search',
 
     // Search Tools

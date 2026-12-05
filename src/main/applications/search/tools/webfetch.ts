@@ -159,7 +159,7 @@ export class WebFetchTool extends BaseTool<typeof WebFetchArgsSchema> {
             'webFetch',
             '从指定URL获取网页内容，并将其转换为结构化的Markdown格式返回。适用于阅读网页文章、文档、博客等场景',
             WebFetchArgsSchema,
-            undefined,
+            'search.webfetch.name',
             { 'zh-CN': '网页获取', 'en-US': 'Web Fetch' }
         );
 
@@ -181,7 +181,7 @@ export class WebFetchTool extends BaseTool<typeof WebFetchArgsSchema> {
             query: url,
             resultCountExtractor: (result) => {
                 const chars = result.length;
-                return `${chars.toLocaleString()} 字符`;
+                return t(chars === 1 ? 'search.card.character' : 'search.card.characters', { count: chars });
             }
         });
 

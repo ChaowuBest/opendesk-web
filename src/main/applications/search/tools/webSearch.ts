@@ -9,11 +9,12 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { t } from '../locale/index.js';
 import { BaseTool } from '../../../aikernel/tool';
 import { ToolCall } from '../../../aikernel/messages';
 import { Card } from '../../../tui/components/card';
 import { statusDisplay, truncText } from '../../../tui/components/toolcall';
-import { renderSearchToolCall, extractResultCount } from './render';
+import { renderSearchToolCall, extractResultCount, extractExaResultCount } from './render';
 import chalk from 'chalk';
 import { z } from 'zod';
 import { BingSearchTool } from './bing';
@@ -72,7 +73,7 @@ export class WebSearchTool extends BaseTool<typeof WebSearchArgsSchema> {
             'WebSearch',
             '使用搜索引擎搜索网页信息。返回搜索结果的标题、URL和摘要。当前使用的搜索引擎由用户配置决定。',
             WebSearchArgsSchema,
-            undefined,
+            'tools.WebSearch.name',
             { 'zh-CN': '网页搜索', 'en-US': 'Web Search' }
         );
         this.appConfig = appConfig;
@@ -113,12 +114,18 @@ export class WebSearchTool extends BaseTool<typeof WebSearchArgsSchema> {
 
     async renderToolCall(toolcall: ToolCall): Promise<string | undefined> {
         const query = toolcall.args_object?.['query'] as string | undefined;
+        // Restored tasks may have run with a different default search engine.
+        const result = toolcall.result ?? '';
+        const recordedChannel = WEB_CHANNELS.find(
+            ({ name }) => result.startsWith(`## ${name} 搜索结果`) || result.startsWith(`## ${name}搜索结果`)
+        );
+        const channel = result.startsWith('总计找到') ? 'exa' : (recordedChannel?.id ?? this.channel);
         return renderSearchToolCall({
             icon: 'fas fa-magnifying-glass',
-            title: `搜索 (${this.getChannelLabel()})`,
+            title: t(`search.${channel}.name`),
             toolcall,
             query,
-            resultCountExtractor: extractResultCount
+            resultCountExtractor: channel === 'exa' ? extractExaResultCount : extractResultCount
         });
     }
 
@@ -144,7 +151,7 @@ export class WebSearchTool extends BaseTool<typeof WebSearchArgsSchema> {
 
         return new Card({
             icon: '🔍',
-            title: `搜索 (${this.getChannelLabel()})`,
+            title: t(`search.${this.channel}.name`),
             status: statusDisplay(toolcall.status),
             body
         }).render(width);

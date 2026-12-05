@@ -75,7 +75,7 @@ class SendReplyTool extends BaseTool<ReturnType<typeof createSendReplySchema>> {
             'sendReply',
             t(flowReply ? 'agentoffice.flow.tool.sendReplyDescription' : 'agentoffice.tool.sendReply.description'),
             createSendReplySchema(flowReply),
-            undefined,
+            'tools.sendReply.name',
             {
                 'zh-CN': '发送回复',
                 'en-US': 'Send Reply'
@@ -110,7 +110,7 @@ class GetHistoryMessagesTool extends BaseTool<typeof GetHistoryMessagesSchema> {
             'getHistoryMessages',
             t(flowReply ? 'agentoffice.flow.tool.historyDescription' : 'agentoffice.tool.getHistory.description'),
             GetHistoryMessagesSchema,
-            undefined,
+            'tools.getHistoryMessages.name',
             {
                 'zh-CN': '历史消息',
                 'en-US': 'History Messages'

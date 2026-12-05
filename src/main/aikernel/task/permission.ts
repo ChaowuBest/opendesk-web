@@ -80,7 +80,7 @@ export async function handleToolPermissionsForTask(
         // 计算所有请求路径的共同前缀选项
         const prefixOptions = computePrefixOptions(task, requests);
 
-        const response = await promptPermissionBatchForTask(task, requests, tool.name, prefixOptions, tool_call);
+        const response = await promptPermissionBatchForTask(task, requests, tool.name, prefixOptions, tool_call, tool);
 
         if (response.decision === 'deny') {
             const paths = requests.map((r) => r.resourcePath).join(', ');
@@ -203,7 +203,8 @@ export async function promptPermissionBatchForTask(
     requests: PermissionRequest[],
     toolName: string,
     prefixOptions: { label: string; pattern: string }[],
-    toolCall: ToolCall
+    toolCall: ToolCall,
+    tool = toolCall.tool
 ): Promise<PermissionUserResponse> {
     const pluginDecision = await task.hooks.checkBeforePermissionAsk(task, toolCall, requests);
     if (pluginDecision === 'allow') {
@@ -248,6 +249,8 @@ export async function promptPermissionBatchForTask(
         parentTaskId: parentTask?.task_id ?? null
     };
     const promptContext: PermissionPromptContext = {
+        toolDisplayNameKey: tool?.displayNameKey,
+        toolDisplayName: tool?.displayName,
         toolCallId: toolCall.id,
         messageId: findMessageIdForToolCallForTask(task, toolCall),
         input: toolCall.args_object

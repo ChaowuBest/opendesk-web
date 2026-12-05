@@ -417,7 +417,7 @@ const LoadSkillSchema = z.object({
 
 class LoadSkillTool extends BaseTool<typeof LoadSkillSchema> {
     constructor() {
-        super('LoadSkill', '读取指定技能(Skill)的内容', LoadSkillSchema, undefined, {
+        super('LoadSkill', '读取指定技能(Skill)的内容', LoadSkillSchema, 'tools.skill.loadGUI', {
             'zh-CN': '读取技能',
             'en-US': 'Load Skill'
         });
@@ -606,7 +606,7 @@ class CallSkillTool extends BaseTool<typeof CallSkillToolSchema> {
             'CallSkillTool',
             '调用Skill提供的内部工具, 只有先调用LoadSkillTool加载了Skill, 才能调用它的内部工具',
             CallSkillToolSchema,
-            undefined,
+            'tools.skill.callGUI',
             { 'zh-CN': '调用技能', 'en-US': 'Call Skill' }
         );
         this.setUniversalExecutor(this.callSkillToolUniversal.bind(this));

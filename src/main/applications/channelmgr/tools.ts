@@ -31,6 +31,7 @@ import { feishuAuthInit, feishuAuthBegin, feishuAuthPoll } from './feishu-auth.j
 import { logger } from '../../utils/logger.js';
 import chalk from 'chalk';
 import qrcodeTerminal from 'qrcode-terminal';
+import { t } from './locale/index.js';
 import { escapeHtml } from '../../../common/utils/escape.js';
 
 // ── List Channel Status ─────────────────────────────────────────────────────
@@ -45,7 +46,7 @@ export class ListChannelStatusTool extends BaseTool<typeof ListChannelStatusSche
             'listChannelStatus',
             'List all channel plugins and their current connection status.',
             ListChannelStatusSchema,
-            undefined,
+            'tools.listChannelStatus.name',
             { 'zh-CN': '渠道状态', 'en-US': 'Channel Status' }
         );
         this.app = app;
@@ -81,7 +82,7 @@ export class InstallChannelPluginTool extends BaseTool<typeof InstallChannelPlug
             'installChannelPlugin',
             'Install an OpenDesk channel plugin by local directory, .tgz file, URL or npm package name.',
             InstallChannelPluginSchema,
-            undefined,
+            'tools.installChannelPlugin.name',
             { 'zh-CN': '安装渠道插件', 'en-US': 'Install Plugin' }
         );
         this.app = app;
@@ -117,7 +118,7 @@ export class UninstallChannelPluginTool extends BaseTool<typeof UninstallChannel
             'uninstallChannelPlugin',
             'Uninstall a previously installed channel plugin by its ID.',
             UninstallChannelPluginSchema,
-            undefined,
+            'tools.uninstallChannelPlugin.name',
             { 'zh-CN': '卸载渠道插件', 'en-US': 'Uninstall Plugin' }
         );
         this.app = app;
@@ -144,7 +145,7 @@ export class ListChannelPluginsTool extends BaseTool<typeof ListChannelPluginsSc
             'listChannelPlugins',
             'List all installed channel plugins with their status (enabled/disabled).',
             ListChannelPluginsSchema,
-            undefined,
+            'tools.listChannelPlugins.name',
             { 'zh-CN': '渠道插件列表', 'en-US': 'List Plugins' }
         );
         this.setExecutor(this.run.bind(this));
@@ -179,7 +180,7 @@ export class ToggleChannelPluginTool extends BaseTool<typeof ToggleChannelPlugin
             'toggleChannelPlugin',
             'Enable or disable a channel plugin. Takes effect immediately.',
             ToggleChannelPluginSchema,
-            undefined,
+            'tools.toggleChannelPlugin.name',
             { 'zh-CN': '启用/停用插件', 'en-US': 'Toggle Plugin' }
         );
         this.app = app;
@@ -222,7 +223,7 @@ export class SetChannelConfigTool extends BaseTool<typeof SetChannelConfigSchema
             'setChannelConfig',
             'Set the configuration for a channel plugin. The config will be saved to settings.json under applications.channelmgr.<channelId>.',
             SetChannelConfigSchema,
-            undefined,
+            'tools.setChannelConfig.name',
             { 'zh-CN': '设置渠道配置', 'en-US': 'Set Config' }
         );
         this.app = app;
@@ -264,7 +265,7 @@ export class GetChannelConfigTool extends BaseTool<typeof GetChannelConfigSchema
             'getChannelConfig',
             'Get the configuration JSON for a specific channel plugin. Useful for debugging.',
             GetChannelConfigSchema,
-            undefined,
+            'tools.getChannelConfig.name',
             { 'zh-CN': '获取渠道配置', 'en-US': 'Get Config' }
         );
         this.app = app;
@@ -316,7 +317,7 @@ export class LoginChannelTool extends BaseTool<typeof LoginChannelSchema> {
             'loginChannel',
             '触发消息渠道的登录流程。支持的 channelId：\n  - "weixin"：微信登录（扫码）\n  - "feishu"：飞书登录（扫码创建机器人）\n  - "whatsapp"：WhatsApp 登录（扫码）\n  - "zalouser"：Zalo 登录（扫码）\n登录成功后会返回结果。',
             LoginChannelSchema,
-            undefined,
+            'tools.loginChannel.name',
             { 'zh-CN': '渠道登录', 'en-US': 'Channel Login' }
         );
         this.app = app;
@@ -343,29 +344,29 @@ export class LoginChannelTool extends BaseTool<typeof LoginChannelSchema> {
             <div class="mt-3 mb-3 p-5 bg-white/90 backdrop-blur-md border border-slate-200 rounded-2xl shadow-sm" style="max-width: 320px;">
                 <div class="text-sm font-semibold text-slate-700 mb-3 flex items-center gap-2">
                     <div class="h-2 w-2 rounded-full bg-blue-500 animate-pulse ring-4 ring-blue-100/50"></div>
-                    ${channelLabel} 扫码登录
+                    ${escapeHtml(t('card.scanTitle', { channel: channelLabel }))}
                 </div>
                 ${
                     qrImageUrl
                         ? `<div class="flex justify-center p-3 bg-white rounded-xl border border-slate-100">
-                    <img src="${qrImageUrl}" alt="${channelLabel} 二维码" width="200" height="200" style="display: block;" />
+                    <img src="${qrImageUrl}" alt="${escapeHtml(t('card.qr', { channel: channelLabel }))}" width="200" height="200" style="display: block;" />
                 </div>`
                         : ''
                 }
-                <p class="text-xs text-slate-500 mt-3 text-center">请使用对应 App 扫描上方二维码</p>
+                <p class="text-xs text-slate-500 mt-3 text-center">${escapeHtml(t('card.scan'))}</p>
                 ${escUrl ? `<a href="${escUrl}" target="_blank" class="block mt-2 text-xs text-blue-500 hover:text-blue-600 text-center break-all">${escUrl}</a>` : ''}
                 <div class="flex items-center justify-center gap-1.5 mt-3">
                     <div class="h-1.5 w-1.5 rounded-full bg-blue-400 animate-bounce" style="animation-delay: 0ms;"></div>
                     <div class="h-1.5 w-1.5 rounded-full bg-blue-400 animate-bounce" style="animation-delay: 150ms;"></div>
                     <div class="h-1.5 w-1.5 rounded-full bg-blue-400 animate-bounce" style="animation-delay: 300ms;"></div>
-                    <span class="ml-1 text-xs text-slate-400">等待扫码中...</span>
+                    <span class="ml-1 text-xs text-slate-400">${escapeHtml(t('card.waiting'))}</span>
                 </div>
             </div>`;
         }
 
         if (state.phase === 'success') {
             const lines: string[] = [];
-            lines.push(`渠道 ${resolveChannelDisplayName(state.channelId || '')} 登录成功！`);
+            lines.push(t('card.channelSignedIn', { channel: resolveChannelDisplayName(state.channelId || '') }));
             if (state.message) lines.push(state.message);
             if (state.appId) lines.push(`App ID: ${state.appId}`);
             if (state.appSecret) lines.push(`App Secret: ${state.appSecret.slice(0, 6)}****`);
@@ -373,7 +374,7 @@ export class LoginChannelTool extends BaseTool<typeof LoginChannelSchema> {
             <div class="mt-3 mb-3 p-5 bg-white/90 backdrop-blur-md border border-emerald-200 rounded-2xl shadow-sm" style="max-width: 320px;">
                 <div class="text-sm font-semibold text-emerald-700 mb-3 flex items-center gap-2">
                     <div class="h-2.5 w-2.5 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.6)]"></div>
-                    登录成功
+                    ${escapeHtml(t('card.signedIn'))}
                 </div>
                 <div class="text-xs text-slate-600 space-y-1">${lines.map((l) => `<p>${escapeHtml(l)}</p>`).join('')}</div>
             </div>`;
@@ -384,9 +385,9 @@ export class LoginChannelTool extends BaseTool<typeof LoginChannelSchema> {
             <div class="mt-3 mb-3 p-4 bg-white/90 backdrop-blur-md border border-rose-200 rounded-2xl shadow-sm" style="max-width: 320px;">
                 <div class="text-sm font-semibold text-rose-600 flex items-center gap-2">
                     <div class="h-2.5 w-2.5 rounded-full bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.5)]"></div>
-                    登录失败
+                    ${escapeHtml(t('card.loginFailed'))}
                 </div>
-                <p class="text-xs text-rose-500 mt-2">${escapeHtml(state.error || '未知错误')}</p>
+                <p class="text-xs text-rose-500 mt-2">${escapeHtml(state.error || t('card.unknown'))}</p>
             </div>`;
         }
 
@@ -500,7 +501,7 @@ export class CreateFeishuBotTool extends BaseTool<typeof CreateFeishuBotSchema> 
             'createFeishuBot',
             '通过手机扫码一键创建飞书机器人。会在界面上生成二维码供用户使用飞书 App 扫描，扫码完成后自动创建飞书应用并返回 App ID、App Secret 和用户 Open ID。',
             CreateFeishuBotSchema,
-            undefined,
+            'tools.createFeishuBot.name',
             { 'zh-CN': '创建飞书机器人', 'en-US': 'Create Feishu Bot' }
         );
         this.setUniversalExecutor(this.run.bind(this));
@@ -525,18 +526,18 @@ export class CreateFeishuBotTool extends BaseTool<typeof CreateFeishuBotSchema> 
             <div class="mt-3 mb-3 p-5 bg-white/90 backdrop-blur-md border border-slate-200 rounded-2xl shadow-sm" style="max-width: 320px;">
                 <div class="text-sm font-semibold text-slate-700 mb-3 flex items-center gap-2">
                     <div class="h-2 w-2 rounded-full bg-blue-500 animate-pulse ring-4 ring-blue-100/50"></div>
-                    飞书机器人扫码创建
+                    ${escapeHtml(t('card.create'))}
                 </div>
                 <div class="flex justify-center p-3 bg-white rounded-xl border border-slate-100">
-                    <img src="${qrImageUrl}" alt="飞书机器人二维码" width="200" height="200" style="display: block;" />
+                    <img src="${qrImageUrl}" alt="${escapeHtml(t('card.botQr'))}" width="200" height="200" style="display: block;" />
                 </div>
-                <p class="text-xs text-slate-500 mt-3 text-center">请使用飞书 App 扫描上方二维码</p>
+                <p class="text-xs text-slate-500 mt-3 text-center">${escapeHtml(t('card.scanFeishu'))}</p>
                 <a href="${escUrl}" target="_blank" class="block mt-2 text-xs text-blue-500 hover:text-blue-600 text-center break-all">${escUrl}</a>
                 <div class="flex items-center justify-center gap-1.5 mt-3">
                     <div class="h-1.5 w-1.5 rounded-full bg-blue-400 animate-bounce" style="animation-delay: 0ms;"></div>
                     <div class="h-1.5 w-1.5 rounded-full bg-blue-400 animate-bounce" style="animation-delay: 150ms;"></div>
                     <div class="h-1.5 w-1.5 rounded-full bg-blue-400 animate-bounce" style="animation-delay: 300ms;"></div>
-                    <span class="ml-1 text-xs text-slate-400">等待扫码中</span>
+                    <span class="ml-1 text-xs text-slate-400">${escapeHtml(t('card.waitScan'))}</span>
                 </div>
             </div>`;
         }
@@ -547,7 +548,7 @@ export class CreateFeishuBotTool extends BaseTool<typeof CreateFeishuBotSchema> 
             <div class="mt-3 mb-3 p-5 bg-white/90 backdrop-blur-md border border-emerald-200 rounded-2xl shadow-sm" style="max-width: 320px;">
                 <div class="text-sm font-semibold text-emerald-700 mb-3 flex items-center gap-2">
                     <div class="h-2.5 w-2.5 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.6)]"></div>
-                    飞书机器人创建成功
+                    ${escapeHtml(t('card.created'))}
                 </div>
                 <div class="text-xs text-slate-600 space-y-1.5 bg-slate-50 p-3 rounded-lg font-mono">
                     <p><span class="text-slate-400">App ID:&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</span>${escapeHtml(state.appId || '')}</p>
@@ -562,7 +563,7 @@ export class CreateFeishuBotTool extends BaseTool<typeof CreateFeishuBotSchema> 
             <div class="mt-3 mb-3 p-4 bg-white/90 backdrop-blur-md border border-rose-200 rounded-2xl shadow-sm" style="max-width: 320px;">
                 <div class="text-sm font-semibold text-rose-600 flex items-center gap-2">
                     <div class="h-2.5 w-2.5 rounded-full bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.5)]"></div>
-                    ${escapeHtml(state.error || '创建失败')}
+                    ${escapeHtml(state.error || t('card.createFailed'))}
                 </div>
             </div>`;
         }
@@ -768,7 +769,7 @@ export class SendFileTool extends BaseTool<typeof SendFileSchema> {
             'SendFile',
             '发送文件给用户。在消息渠道中该文件会作为附件发送，而非以文本形式发送文件内容。',
             SendFileSchema,
-            undefined,
+            'tools.SendFile.name',
             { 'zh-CN': '发送文件', 'en-US': 'Send File' }
         );
         this.setExecutor(this.run.bind(this));
@@ -778,7 +779,7 @@ export class SendFileTool extends BaseTool<typeof SendFileSchema> {
         const args = toolcall.args_object as z.output<typeof SendFileSchema> | undefined;
         if (!args?.filePath) return undefined;
         const name = args.fileName || pathLib.basename(args.filePath);
-        const ext = pathLib.extname(name).toUpperCase().slice(1) || '文件';
+        const ext = pathLib.extname(name).toUpperCase().slice(1) || t('card.file');
 
         if (toolcall.status === 'success') {
             return `
@@ -791,7 +792,7 @@ export class SendFileTool extends BaseTool<typeof SendFileSchema> {
                 </div>
                 <div class="flex flex-col min-w-0 flex-1 overflow-hidden">
                     <span class="text-[13px] font-medium text-gray-900 truncate">${escapeHtml(name)}</span>
-                    <span class="text-[11px] text-emerald-600">📤 ${ext} 文件已发送</span>
+                    <span class="text-[11px] text-emerald-600">📤 ${escapeHtml(t('card.fileSent', { type: ext }))}</span>
                 </div>
             </div>`;
         }
@@ -800,7 +801,7 @@ export class SendFileTool extends BaseTool<typeof SendFileSchema> {
             <div class="file-tool-card flex items-center w-fit min-w-[280px] max-w-sm
                 bg-rose-50 backdrop-blur-xl rounded-xl px-3.5 py-2.5 mt-2 mb-2
                 border border-rose-200 shadow-sm select-none">
-                <span class="text-[13px] text-rose-600">❌ 文件发送失败: ${escapeHtml(toolcall.result || '')}</span>
+                <span class="text-[13px] text-rose-600">❌ ${escapeHtml(t('card.fileFailed', { error: toolcall.result || '' }))}</span>
             </div>`;
         }
         return undefined;

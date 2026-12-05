@@ -34,6 +34,7 @@ export const enUs: Record<string, string> = {
     'market.rateLimited':
         'The plugin marketplace is rate limiting requests right now, so catalog ${url} cannot be loaded. Please retry in a moment.',
     'market.catalogFileReadFailed': 'Failed to read plugin catalog ${path}: ${message}',
+    'market.officialName': 'Official Marketplace',
     'market.registryNotFound': 'Plugin marketplace not found: ${name}',
     'market.entryNotFound': 'Plugin ${id} is not in this marketplace',
     'market.entryIdMismatch':

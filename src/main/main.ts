@@ -692,6 +692,7 @@ async function initBrowserSession() {
         initializeBrowserCredentials();
         const ses = await BrowserManager.initSession('persist:opendesk-browser');
         if (ses) {
+            ses.setUserAgent(ses.getUserAgent(), getLocale());
             logger.info(
                 `Browser session initialized (partition: persist:opendesk-browser), storage: ${ses.storagePath || (ses as any).getStoragePath?.() || 'default'}`
             );
@@ -2527,6 +2528,8 @@ function broadcastSettingChangedToAllWindows(): void {
     updateEmbeddedOpenDeskOfficeLocale(updatedData.resolved_locale);
     if (lastBroadcastResolvedLocale !== updatedData.resolved_locale) {
         lastBroadcastResolvedLocale = updatedData.resolved_locale;
+        const browserSession = BrowserManager.browserSession;
+        browserSession?.setUserAgent(browserSession.getUserAgent(), updatedData.resolved_locale);
         pushLocalePackSnapshotToAllWindows();
         globalTray?.setContextMenu(buildTrayMenu());
     }

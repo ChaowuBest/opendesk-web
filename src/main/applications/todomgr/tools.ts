@@ -36,7 +36,7 @@ export class GetCurrentTimeTool extends BaseTool<typeof GetCurrentTimeArgsSchema
             'getCurrentTime',
             '获取当前精确的日期和时间，返回 UTC 绝对时间、本地时间、系统 IANA 时区和 UTC 偏移。创建 scheduled 触发器时使用 UTC triggerAt；重复任务使用 recurrence，周期 time 按目标 IANA timezone 的当地时间填写，间隔 anchorAt 使用 UTC。',
             GetCurrentTimeArgsSchema,
-            undefined,
+            'tools.getCurrentTime.name',
             { 'zh-CN': '当前时间', 'en-US': 'Current Time' }
         );
         this.setExecutor(this.handleExecute.bind(this));
@@ -408,7 +408,7 @@ export class TodoWriteTool extends BaseTool<typeof TodoWriteArgsSchema> {
             'TodoWrite',
             '管理任务级待办事项。每次调用传入完整的待办列表来替换当前所有待办。任务级待办仅在当前任务会话中有效，严格按列表顺序执行',
             TodoWriteArgsSchema,
-            undefined,
+            'tools.TodoWrite.name',
             { 'zh-CN': '任务规划', 'en-US': 'Plan Tasks' }
         );
         this.todoMgrApp = todoMgrApp;
@@ -656,7 +656,7 @@ export class AddGlobalTodoTool extends BaseTool<typeof AddGlobalTodoArgsSchema> 
             'addGlobalTodo',
             '添加全局待办事项，跨所有任务持久保存。可选配置触发器实现自动执行：event(事件触发)、scheduled(单次)、cron(用 recurrence 设置周期或间隔)。向用户用自然语言说明执行频率，不展示内部表达式。可通过 workspace 指定触发任务的工作空间，通过 deliver 指定最终回复发送到哪个渠道联系人。注意：content 是发送给 Agent 执行的详细指令，Agent 有能力调用工具访问文件、执行命令等，因此具体需求应明确写在 content 中。',
             AddGlobalTodoArgsSchema,
-            undefined,
+            'tools.addGlobalTodo.name',
             { 'zh-CN': '添加全局待办', 'en-US': 'Add Global Todo' }
         );
         this.todoMgrApp = todoMgrApp;
@@ -779,7 +779,7 @@ export class UpdateGlobalTodoTool extends BaseTool<typeof UpdateGlobalTodoArgsSc
             'updateGlobalTodo',
             '更新全局待办事项的标题、内容、启用状态、触发器、工作空间或回复投递目标。设 removeTrigger/removeDeliver/removeWorkspace 为 true 可移除对应配置。注意：scheduled.triggerAt 是 UTC 绝对时间，timezone 仅用于展示；重复任务通过 recurrence 更新频率，time 是所选时区当地时间。hour 间隔累计真实小时，新 day/week/month/year 间隔通过 time 及星期/日期/月份指定当地执行时间；修改其他信息时保留原频率和时区。向用户使用自然语言说明频率，不展示内部表达式。content 是发送给 Agent 执行的详细指令。',
             UpdateGlobalTodoArgsSchema,
-            undefined,
+            'tools.updateGlobalTodo.name',
             { 'zh-CN': '更新全局待办', 'en-US': 'Update Global Todo' }
         );
         this.todoMgrApp = todoMgrApp;
@@ -886,7 +886,7 @@ export class ListGlobalTodoDeliverTargetsTool extends BaseTool<typeof ListGlobal
             'listGlobalTodoDeliverTargets',
             '列出自动化任务可用的渠道投递目标。创建或更新全局待办时，可将返回的 deliver 对象传给 addGlobalTodo/updateGlobalTodo。',
             ListGlobalTodoDeliverTargetsArgsSchema,
-            undefined,
+            'tools.listGlobalTodoDeliverTargets.name',
             { 'zh-CN': '待办触发目标', 'en-US': 'Todo Targets' }
         );
         this.todoMgrApp = todoMgrApp;
@@ -944,7 +944,7 @@ export class ListGlobalTodosTool extends BaseTool<typeof ListGlobalTodosArgsSche
             'listGlobalTodos',
             '列出所有全局待办事项，支持按启用状态、分类和优先级筛选。',
             ListGlobalTodosArgsSchema,
-            undefined,
+            'tools.listGlobalTodos.name',
             {
                 'zh-CN': '全局待办列表',
                 'en-US': 'List Global Todos'
@@ -1016,10 +1016,16 @@ export class DeleteGlobalTodoTool extends BaseTool<typeof DeleteGlobalTodoArgsSc
     private todoMgrApp: TodoMgrApplication;
 
     constructor(todoMgrApp: TodoMgrApplication) {
-        super('deleteGlobalTodo', '删除指定的全局待办事项。', DeleteGlobalTodoArgsSchema, undefined, {
-            'zh-CN': '删除全局待办',
-            'en-US': 'Delete Global Todo'
-        });
+        super(
+            'deleteGlobalTodo',
+            '删除指定的全局待办事项。',
+            DeleteGlobalTodoArgsSchema,
+            'tools.deleteGlobalTodo.name',
+            {
+                'zh-CN': '删除全局待办',
+                'en-US': 'Delete Global Todo'
+            }
+        );
         this.todoMgrApp = todoMgrApp;
         this.setExecutor(this.handleExecute.bind(this));
     }
@@ -1066,7 +1072,7 @@ export class GetSupportedEventsTool extends BaseTool<typeof GetSupportedEventsAr
             'getSupportedEvents',
             '获取所有应用已注册的事件清单。返回一个列表，包含每个应用声明的事件名称和描述，用于创建事件触发型待办事项时选择合适的触发事件。',
             GetSupportedEventsArgsSchema,
-            undefined,
+            'tools.getSupportedEvents.name',
             { 'zh-CN': '支持的事件', 'en-US': 'Supported Events' }
         );
         this.setExecutor(this.handleExecute.bind(this));

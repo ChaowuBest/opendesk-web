@@ -61,7 +61,7 @@ export class BraveSearchTool extends BaseTool<typeof BraveSearchArgsSchema> {
             'braveSearch',
             '使用Brave搜索引擎搜索网页信息，返回搜索结果的标题、URL和摘要。基于Brave独立网络索引，覆盖超过300亿个网页',
             BraveSearchArgsSchema,
-            undefined,
+            'search.brave.name',
             { 'zh-CN': '搜索 (Brave)', 'en-US': 'Search (Brave)' }
         );
         this.apiKey = apiKey;

@@ -20,6 +20,7 @@ import type { TaskState } from '../../aikernel/states/tasks.js';
 import type { ToolCall } from '../../aikernel/messages.js';
 import { logger } from '../../utils/logger.js';
 import chalk from 'chalk';
+import { t } from './locale/index.js';
 import { escapeHtml } from '../../../common/utils/escape.js';
 
 // ─── Skill Definition ──────────────────────────────────────────────────────────
@@ -178,7 +179,7 @@ export class CreateSubTaskPoolTool extends BaseTool<typeof CreateSubTaskPoolArgs
             'CreateSubTaskPool',
             '创建子任务池，批量并发执行结构相似的子任务，支持自动重试和进度追踪',
             CreateSubTaskPoolArgsSchema,
-            undefined,
+            'tools.CreateSubTaskPool.name',
             { 'zh-CN': '创建子任务（池）', 'en-US': 'Create Sub-task' }
         );
         this.setUniversalExecutor(this.handleExecute.bind(this));
@@ -304,11 +305,11 @@ export class CreateSubTaskPoolTool extends BaseTool<typeof CreateSubTaskPoolArgs
 
     private static renderTaskRow(task: PoolTaskEntry): string {
         const statusMap: Record<PoolTaskStatus, { label: string; color: string; dot: string }> = {
-            pending: { label: '待执行', color: '#94a3b8', dot: '#cbd5e1' },
-            running: { label: '执行中', color: '#64748b', dot: '#64748b' },
-            retrying: { label: '重试中', color: '#92400e', dot: '#d97706' },
-            success: { label: '已完成', color: '#166534', dot: '#4ade80' },
-            fail: { label: '失败', color: '#b91c1c', dot: '#f87171' }
+            pending: { label: t('card.pending'), color: '#94a3b8', dot: '#cbd5e1' },
+            running: { label: t('card.running'), color: '#64748b', dot: '#64748b' },
+            retrying: { label: t('card.retrying'), color: '#92400e', dot: '#d97706' },
+            success: { label: t('card.completed'), color: '#166534', dot: '#4ade80' },
+            fail: { label: t('card.failed'), color: '#b91c1c', dot: '#f87171' }
         };
         const s = statusMap[task.status] || statusMap.pending;
         const label = task.itemPrompt.length > 50 ? task.itemPrompt.slice(0, 47) + '…' : task.itemPrompt;
@@ -324,7 +325,7 @@ export class CreateSubTaskPoolTool extends BaseTool<typeof CreateSubTaskPoolArgs
             <div class="flex-1 min-w-0">
                 <span class="text-[11px] text-[#334155] truncate block">#${task.index + 1} ${escapeHtml(label)}</span>
             </div>
-            <span class="text-[10px] shrink-0 ml-2" style="color:${s.color}">${s.label}</span>${retryBadge}
+            <span class="text-[10px] shrink-0 ml-2" style="color:${s.color}">${escapeHtml(s.label)}</span>${retryBadge}
         </div>`;
     }
 
@@ -344,16 +345,16 @@ export class CreateSubTaskPoolTool extends BaseTool<typeof CreateSubTaskPoolArgs
 
         // Segmented control 标签（macOS 风格滑块）
         const tabs = [
-            { id: 'all', label: '全部', count: totalCount },
-            { id: 'running', label: '执行中', count: runningCount },
-            { id: 'success', label: '已完成', count: successCount },
-            { id: 'fail', label: '失败', count: failCount }
+            { id: 'all', label: t('card.all'), count: totalCount },
+            { id: 'running', label: t('card.running'), count: runningCount },
+            { id: 'success', label: t('card.completed'), count: successCount },
+            { id: 'fail', label: t('card.failed'), count: failCount }
         ];
 
         const tabsHtml = tabs
             .map(
                 (tab) =>
-                    `<button class="pool-seg-btn ${tab.id === 'all' ? 'active' : ''}${tab.count === 0 && tab.id !== 'all' ? ' disabled' : ''}" data-pool-filter="${tab.id}">${tab.label} ${tab.count}</button>`
+                    `<button class="pool-seg-btn ${tab.id === 'all' ? 'active' : ''}${tab.count === 0 && tab.id !== 'all' ? ' disabled' : ''}" data-pool-filter="${tab.id}">${escapeHtml(tab.label)} ${tab.count}</button>`
             )
             .join('');
 
@@ -372,16 +373,16 @@ export class CreateSubTaskPoolTool extends BaseTool<typeof CreateSubTaskPoolArgs
             progressHtml = `
                 <div class="flex items-center gap-1 text-[#166534]">
                     <i class="fa-solid fa-circle-check text-[10px]"></i>
-                    <span class="text-[10px] font-medium">全部完成</span>
+                    <span class="text-[10px] font-medium">${escapeHtml(t('card.allDone'))}</span>
                 </div>`;
         } else if (isComplete && failCount > 0) {
             progressHtml = `
                 <div class="flex items-center gap-1 text-[#b91c1c]">
                     <i class="fa-solid fa-triangle-exclamation text-[10px]"></i>
-                    <span class="text-[10px] font-medium">${successCount} 成功 · ${failCount} 失败</span>
+                    <span class="text-[10px] font-medium">${escapeHtml(t('card.summary', { successCount, failCount }))}</span>
                 </div>`;
         } else {
-            progressHtml = `<span class="text-[10px] text-[#94a3b8]">等待启动</span>`;
+            progressHtml = `<span class="text-[10px] text-[#94a3b8]">${escapeHtml(t('card.waiting'))}</span>`;
         }
 
         // 任务列表
@@ -391,7 +392,7 @@ export class CreateSubTaskPoolTool extends BaseTool<typeof CreateSubTaskPoolArgs
         const taskRowsHtml = displayTasks.map((t) => CreateSubTaskPoolTool.renderTaskRow(t)).join('');
         const moreHtml =
             tasks.length > maxDisplay
-                ? `<div class="text-center text-[10px] text-[#94a3b8] py-1.5">… 还有 ${tasks.length - maxDisplay} 个任务</div>`
+                ? `<div class="text-center text-[10px] text-[#94a3b8] py-1.5">${escapeHtml(t('card.more', { count: tasks.length - maxDisplay }))}</div>`
                 : '';
 
         return `
@@ -402,8 +403,8 @@ export class CreateSubTaskPoolTool extends BaseTool<typeof CreateSubTaskPoolArgs
                     <svg class="w-3.5 h-3.5 text-[#64748b] shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
                         <path d="M4 6h16M4 12h16M4 18h16"/>
                     </svg>
-                    <span class="text-[11px] font-semibold text-[#475569]">子任务池</span>
-                    <span class="text-[10px] text-[#94a3b8]">${totalCount} 个 · 并发 ${args?.concurrency ?? 3}</span>
+                    <span class="text-[11px] font-semibold text-[#475569]">${escapeHtml(t('card.pool'))}</span>
+                    <span class="text-[10px] text-[#94a3b8]">${escapeHtml(t('card.concurrency', { count: totalCount, concurrency: args?.concurrency ?? 3 }))}</span>
                 </div>
                 ${progressHtml}
             </div>
@@ -420,7 +421,7 @@ export class CreateSubTaskPoolTool extends BaseTool<typeof CreateSubTaskPoolArgs
             <div class="pool-task-list max-h-[220px] overflow-y-auto">
                 ${taskRowsHtml}
                 ${moreHtml}
-                ${tasks.length === 0 ? '<div class="text-center text-[11px] text-[#94a3b8] py-3">等待任务启动…</div>' : ''}
+                ${tasks.length === 0 ? `<div class="text-center text-[11px] text-[#94a3b8] py-3">${escapeHtml(t('card.waitingTasks'))}</div>` : ''}
             </div>
         </div>`;
     }

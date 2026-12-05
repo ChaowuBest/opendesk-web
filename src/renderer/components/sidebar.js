@@ -23,7 +23,7 @@ import {
 } from './confirmModal.ts';
 import { showFeedbackModal } from './feedbackModal.ts';
 import { showContextUsageModal } from './contextUsageModal.ts';
-import { createRendererTranslator, resolveRendererLocale } from '../locale.ts';
+import { displayTaskName, createRendererTranslator, resolveRendererLocale } from '../locale.ts';
 import { escapeHtml } from '../../common/utils/escape.js';
 import { CHEVRON_RIGHT_SVG } from '../../common/ui-icons.js';
 import { isApplicationVisibleInMenu } from '../utils/application-visibility.ts';
@@ -279,7 +279,7 @@ class SideBar extends HTMLElement {
                 this._developerMode = !!setting?.debug?.developer_mode;
                 this._experimentalFeatures = setting?.debug?.experimental_features || {};
                 this._t = createRendererTranslator(setting);
-                    this._locale = resolveRendererLocale(setting);
+                this._locale = resolveRendererLocale(setting);
                 this._updateLocalizedChrome();
                 this.reloadTaskList();
                 this.reloadApplicationList();
@@ -1051,7 +1051,7 @@ class SideBar extends HTMLElement {
                         : `<span class="sb-task-result${failed ? ' is-failed' : ''}" aria-hidden="true">${
                               failed ? '×' : '✓'
                           }</span>`;
-                    const name = escapeHtml(task.task_name || this._t('renderer.sidebar.unnamedTask'));
+                    const name = escapeHtml(displayTaskName(task.task_name, this._t));
                     return `<button class="ctx-item" data-task-id="${escapeHtml(task.task_id)}">
                         <span class="ctx-icon-sm">${resultIcon}</span>
                         <span class="ctx-label">${name}</span>
@@ -1240,6 +1240,8 @@ class SideBar extends HTMLElement {
             const label = this._t('renderer.sidebar.collapse');
             collapseButton.setAttribute('title', label);
             collapseButton.setAttribute('aria-label', label);
+            const hoverLabel = collapseButton.querySelector('.sb-hover-label');
+            if (hoverLabel) hoverLabel.textContent = label;
         }
         this._updateThemeToggleIcon();
         const subtitle = this.querySelector('[data-sidebar-subtitle]');
@@ -1919,13 +1921,23 @@ class SideBar extends HTMLElement {
         menu.style.minWidth = '180px';
 
         const isUserApp = appSource === 'user';
-        const items = [{ id: 'open', icon: 'fa-solid fa-arrow-right', label: escapeHtml(this._t('renderer.sidebar.appMenu.open')) }];
+        const items = [
+            { id: 'open', icon: 'fa-solid fa-arrow-right', label: escapeHtml(this._t('renderer.sidebar.appMenu.open')) }
+        ];
         // 浏览器应用依赖 webview（iframe 内不可用），只能内联挂载在主窗口，不提供独立窗口入口
         if (bundleName !== 'browser') {
-            items.push({ id: 'new-window', icon: 'fa-solid fa-external-link-alt', label: escapeHtml(this._t('renderer.sidebar.appMenu.newWindow')) });
+            items.push({
+                id: 'new-window',
+                icon: 'fa-solid fa-external-link-alt',
+                label: escapeHtml(this._t('renderer.sidebar.appMenu.newWindow'))
+            });
         }
         if (isUserApp) {
-            items.push({ id: 'edit', icon: 'fa-solid fa-pen-to-square', label: escapeHtml(this._t('renderer.sidebar.appMenu.edit')) });
+            items.push({
+                id: 'edit',
+                icon: 'fa-solid fa-pen-to-square',
+                label: escapeHtml(this._t('renderer.sidebar.appMenu.edit'))
+            });
         }
 
         menu.innerHTML = items
@@ -2011,7 +2023,7 @@ class SideBar extends HTMLElement {
      */
     async _confirmAndDeleteTask(taskId) {
         const task = this.taskList.find((item) => item.task_id === taskId);
-        const taskName = escapeHtml(task?.task_name || this._t('renderer.sidebar.unnamedTask'));
+        const taskName = escapeHtml(displayTaskName(task?.task_name, this._t));
         const confirmed = await showConfirmModal({
             icon: 'fa-trash-can',
             iconBg: '#FEF2F2',
@@ -2727,7 +2739,10 @@ class SideBar extends HTMLElement {
             date.getMonth() === now.getMonth() &&
             date.getDate() === now.getDate();
         if (sameDay) {
-            return date.toLocaleTimeString(this._locale ?? resolveRendererLocale(), { hour: '2-digit', minute: '2-digit' });
+            return date.toLocaleTimeString(this._locale ?? resolveRendererLocale(), {
+                hour: '2-digit',
+                minute: '2-digit'
+            });
         }
         return date.toLocaleDateString(this._locale ?? resolveRendererLocale(), { month: 'short', day: 'numeric' });
     }
@@ -2740,7 +2755,7 @@ class SideBar extends HTMLElement {
         const taskName = escapeHtml(
             task.internal && task.task_name === '[记忆更新] 长期记忆'
                 ? this._t('renderer.sidebar.memoryReview')
-                : task.task_name || this._t('renderer.sidebar.unnamedTask')
+                : displayTaskName(task.task_name, this._t)
         );
         const time = escapeHtml(this._formatTaskTime(task));
         const waitingTag = SideBar.buildWaitingTag(task.task_id, this._waitingTaskIds, isCurrentTask, this._t);
@@ -2818,9 +2833,7 @@ class SideBar extends HTMLElement {
                         ? `<i class="sb-completed-dot${recentlyFailed ? ' is-failed' : ''}" aria-hidden="true"></i>`
                         : ''
                 }
-                <span class="sb-running-title">${escapeHtml(
-                    task.task_name || this._t('renderer.sidebar.unnamedTask')
-                )}</span>
+                <span class="sb-running-title">${escapeHtml(displayTaskName(task.task_name, this._t))}</span>
                 ${SideBar.buildWaitingTag(task.task_id, this._waitingTaskIds, false, this._t)}
                 ${this._browserActiveTaskIds.has(task.task_id) ? '<i class="fas fa-globe sidebar-browser-icon"></i>' : ''}
                 ${

@@ -10,6 +10,23 @@
  */
 
 export const enUs: Record<string, string> = {
+    'card.channelSignedIn': 'Signed in to ${channel}',
+    'card.fileSent': '${type} file sent',
+    'card.fileFailed': 'Failed to send file: ${error}',
+    'card.scanTitle': 'Scan to sign in to ${channel}',
+    'card.qr': '${channel} QR code',
+    'card.scan': 'Scan the QR code with the corresponding app',
+    'card.waiting': 'Waiting for scan…',
+    'card.signedIn': 'Signed in',
+    'card.loginFailed': 'Sign-in failed',
+    'card.unknown': 'Unknown error',
+    'card.scanFeishu': 'Scan the QR code with the Feishu app',
+    'card.create': 'Scan to create a Feishu bot',
+    'card.created': 'Feishu bot created',
+    'card.botQr': 'Feishu bot QR code',
+    'card.waitScan': 'Waiting for scan',
+    'card.createFailed': 'Creation failed',
+    'card.file': 'File',
     'channelmgr.provider.feishu.label': 'Feishu',
     'channelmgr.provider.weixin.label': 'WeChat',
     'channelmgr.provider.feishu.description': 'Feishu/Lark channel (WebSocket long connection)',

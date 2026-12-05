@@ -75,6 +75,39 @@ describe('记忆面板交互', () => {
         document.body.replaceChildren();
     });
 
+    test('localizes known portrait headings while keeping prose, code, custom headings and the editor verbatim', async () => {
+        const raw = [
+            '# 用户画像',
+            '## 基本信息',
+            '- 基本信息',
+            '## 角色设定',
+            '## 关注方向与偏好',
+            '## 协作偏好',
+            '## 我自己的小节',
+            '```md',
+            '## 基本信息',
+            '```'
+        ].join('\n');
+        (window as any).memoryAPI.getUserPortrait = async () => ({ raw });
+        (window as any).settingAPI.loadSettingObject = async () => ({ locale: 'en-US' });
+        const panel = document.createElement('memory-panel');
+        document.body.appendChild(panel);
+        await flush();
+        const root = panel.shadowRoot!;
+        expect([...root.querySelectorAll('.markdown-body h2')].map((h) => h.textContent)).toEqual([
+            'Basic Information',
+            'Role Definition',
+            'Interests and Preferences',
+            'Collaboration Preferences',
+            '我自己的小节'
+        ]);
+        expect(root.querySelector('.markdown-body li')?.textContent).toBe('基本信息');
+        expect(root.querySelector('.markdown-body code')?.textContent?.trim()).toBe('## 基本信息');
+        root.querySelector<HTMLButtonElement>('[data-action="edit-portrait"]')!.click();
+        await flush();
+        expect(root.querySelector<HTMLTextAreaElement>('#portrait-editor')?.value).toBe(raw);
+    });
+
     test('下划线 Tab 切换，并可编辑保存用户画像', async () => {
         const panel = document.createElement('memory-panel');
         document.body.appendChild(panel);
