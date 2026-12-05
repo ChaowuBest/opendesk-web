@@ -1202,7 +1202,7 @@ describe('task-view message queue', () => {
         expect(statuses).toEqual(['stopped']);
     });
 
-    test('does not subscribe after an embedded view is removed during reload', async () => {
+    test('unsubscribes when an embedded view is removed during its first reload', async () => {
         let resolveTask!: (task: Record<string, unknown>) => void;
         const taskState = new Promise<Record<string, unknown>>((resolve) => {
             resolveTask = resolve;
@@ -1220,6 +1220,8 @@ describe('task-view message queue', () => {
         taskView.setAttribute('task_id', 'embedded-task');
         taskView.setAttribute('embedded', '');
         document.body.appendChild(taskView);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(window.taskManagerAPI.getFullTask).toHaveBeenCalledWith('embedded-task');
 
         taskView.remove();
         resolveTask({
@@ -1229,8 +1231,8 @@ describe('task-view message queue', () => {
         await Promise.resolve();
         await Promise.resolve();
 
-        expect(subscribeTaskUpdate).not.toHaveBeenCalled();
-        expect(unsubscribeTaskUpdate).not.toHaveBeenCalled();
+        expect(subscribeTaskUpdate).toHaveBeenCalledTimes(1);
+        expect(unsubscribeTaskUpdate).toHaveBeenCalledWith('embedded-task', 'subscription-1');
     });
 
     test('unsubscribes when removal races with subscription setup', async () => {
@@ -1282,8 +1284,11 @@ describe('task-view message queue', () => {
         const view = document.createElement('task-view') as any;
         view.setAttribute('task_id', 'stream-task');
         view.setAttribute('embedded', '');
+        const ready = new Promise<void>((resolve) => {
+            view.addEventListener('task-view-content-ready', () => resolve(), { once: true });
+        });
         document.body.appendChild(view);
-        for (let i = 0; i < 10 && !receive; i++) await Promise.resolve();
+        await ready;
         expect(receive).toBeDefined();
         return { view, receive };
     }

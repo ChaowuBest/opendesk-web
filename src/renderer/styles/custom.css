@@ -1551,10 +1551,6 @@ pre.terminal-tool-output {
     gap: 4px;
     margin-bottom: 6px;
 }
-.agent-input-file-tags:empty {
-    display: none;
-    margin-bottom: 0;
-}
 .agent-input-file-tag {
     display: inline-flex;
     align-items: center;
@@ -5347,8 +5343,8 @@ html[data-theme='dark'] .message-queue-list::-webkit-scrollbar-thumb:hover {
     text-overflow: ellipsis;
 }
 
-/* 排队/引导消息附带的图片数量胶囊 */
-.message-queue-image-pill {
+/* 排队/引导消息附带的附件数量胶囊（图片与文件合并计数） */
+.message-queue-attachment-pill {
     display: inline-flex;
     align-items: center;
     gap: 3px;
@@ -5362,7 +5358,7 @@ html[data-theme='dark'] .message-queue-list::-webkit-scrollbar-thumb:hover {
     flex-shrink: 0;
 }
 
-.message-queue-image-pill i {
+.message-queue-attachment-pill i {
     font-size: 10px;
 }
 

@@ -22,37 +22,43 @@ export function registerDeadloopHarness(): void {
     if (registered) return;
     registered = true;
 
-    GlobalHooks.beforeToolcallChunkMerge(async ({ task, chunkHasNewToolCall, requestToolCalls }) => {
-        // 1. 工具调用数量限制：当前已有 >= MAX 个，且即将追加新工具调用时拒绝
-        if (chunkHasNewToolCall && requestToolCalls.length >= MAX_TOOLCALLS_PER_REQUEST) {
-            logger.warn(
-                `task ${task.task_id}: tool call limit (${MAX_TOOLCALLS_PER_REQUEST}) reached, ` +
-                    `rejecting new tool call from this request`
-            );
-            return {
-                operation: 'reject',
-                message: `tool call limit (${MAX_TOOLCALLS_PER_REQUEST}) reached`
-            };
-        }
-
-        // 2. 重复工具调用检测：已解析的工具调用中是否存在 tool_name + args_string 完全相同的
-        if (requestToolCalls.length >= 2) {
-            const dupIndex = findDuplicateToolCallIndex(requestToolCalls);
-            if (dupIndex >= 0) {
-                const dup = requestToolCalls[dupIndex];
+    GlobalHooks.beforeToolcallChunkMerge(
+        async ({ task, chunkHasNewToolCall, requestToolCalls, confirmedToolCalls }) => {
+            // 1. 工具调用数量限制：当前已有 >= MAX 个，且即将追加新工具调用时拒绝
+            if (
+                chunkHasNewToolCall &&
+                requestToolCalls.length + (confirmedToolCalls?.length ?? 1) > MAX_TOOLCALLS_PER_REQUEST
+            ) {
                 logger.warn(
-                    `task ${task.task_id}: duplicate tool call detected ` +
-                        `(tool="${dup.tool_name}", index=${dupIndex})`
+                    `task ${task.task_id}: tool call limit (${MAX_TOOLCALLS_PER_REQUEST}) reached, ` +
+                        `rejecting new tool call from this request`
                 );
                 return {
                     operation: 'reject',
-                    message: `duplicate tool call detected (tool="${dup.tool_name}")`
+                    message: `tool call limit (${MAX_TOOLCALLS_PER_REQUEST}) reached`
                 };
             }
-        }
 
-        return { operation: 'accept' };
-    });
+            // 2. 重复工具调用检测：已解析的工具调用中是否存在 tool_name + args_string 完全相同的
+            const calls = confirmedToolCalls ? [...requestToolCalls, ...confirmedToolCalls] : requestToolCalls;
+            if (calls.length >= 2) {
+                const dupIndex = findDuplicateToolCallIndex(calls);
+                if (dupIndex >= 0) {
+                    const dup = calls[dupIndex];
+                    logger.warn(
+                        `task ${task.task_id}: duplicate tool call detected ` +
+                            `(tool="${dup.tool_name}", index=${dupIndex})`
+                    );
+                    return {
+                        operation: 'reject',
+                        message: `duplicate tool call detected (tool="${dup.tool_name}")`
+                    };
+                }
+            }
+
+            return { operation: 'accept' };
+        }
+    );
 }
 
 function findDuplicateToolCallIndex(calls: readonly ToolCall[]): number {

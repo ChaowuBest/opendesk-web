@@ -238,7 +238,12 @@ export class ReasoningMessagePartView implements Component {
         return this.outputDisplayProvider() === 'verbose' && isReasoningDisplayFullConfigured();
     }
 
+    hasContent(): boolean {
+        return this._content.length > 0;
+    }
+
     render(width: number): string[] {
+        if (!this.hasContent()) return [];
         if (!this.invalidated && this.lastWidth === width && this.cachedOutput) {
             return this.cachedOutput;
         }
@@ -1022,14 +1027,15 @@ export class AssistantMessageView implements Component {
         const finalTextPartIndex = isTerminal ? textPartIndexes[textPartIndexes.length - 1] : undefined;
         const bodyCount = isTerminal ? Math.max(0, textPartIndexes.length - 1) : textPartIndexes.length;
         const showPhaseSummaries = !isTerminal || bodyCount > 1;
-        const hasReasoning = this.parts.some((part) => part instanceof ReasoningMessagePartView);
+        const hasReasoning = this.parts.some((part) => part instanceof ReasoningMessagePartView && part.hasContent());
         const hasError = this.parts.some((part) => part instanceof ErrorMessagePartView);
         const hasActiveToolCall = allToolCalls.some(
             (toolCall) => toolCall.status === 'pending' || toolCall.status === 'running'
         );
         const hasAttentionToolCall = allToolCalls.some((toolCall) => toolCall.requiresUserAttention());
         const isStreamingText = this.parts[this.parts.length - 1] instanceof TextMessagePartView;
-        const isStreamingReasoning = this.parts[this.parts.length - 1] instanceof ReasoningMessagePartView;
+        const lastPart = this.parts[this.parts.length - 1];
+        const isStreamingReasoning = lastPart instanceof ReasoningMessagePartView && lastPart.hasContent();
         let pendingToolCalls: ToolCall[] = [];
         let completionRendered = false;
 

@@ -1853,9 +1853,12 @@ const registerTaskManagerAPIHandlers = () => {
         return guiGoalOperations.clearGoal(taskId);
     });
     ipcMain.handle('taskManager:subscribeTaskUpdate', (event, taskId) => {
-        const task = globalState.taskManagerState.getTask(taskId);
+        const { task, corrupted } = globalState.taskManagerState.getTaskLoadResult(taskId);
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
+        }
+        if (corrupted) {
+            return { status: 'error', code: 'TASK_CORRUPTED', message: t('task.corrupted.detail', { taskId }) };
         }
 
         if (!event.senderFrame) {

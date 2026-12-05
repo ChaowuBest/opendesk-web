@@ -9,6 +9,51 @@ const taskViewStyles = readFileSync(new URL('../../../renderer/styles/custom.css
     .replace(/\s+/g, '');
 
 describe('task-view GUI output modes', () => {
+    test('renders formulas in a completed reasoning summary', () => {
+        const root = document.createElement('div');
+        root.innerHTML = TaskViewClass.createReasoningPartHtml(String.raw`**分析**，设 \(a\) 为实数。`);
+        expect(root.querySelector('.reasoning-content .katex')).not.toBeNull();
+        expect(root.querySelector('.reasoning-content strong')?.textContent).toBe('分析');
+    });
+
+    test('keeps reasoning with code-only or unclosed delimiters in plain text', () => {
+        const root = document.createElement('div');
+        const summary = '**outline** `\\(code\\)` then \\(unfinished';
+        root.innerHTML = TaskViewClass.createReasoningPartHtml(summary);
+        expect(root.querySelector('.reasoning-content')?.textContent).toBe(summary);
+        expect(root.querySelector('strong, .katex')).toBeNull();
+    });
+
+    test('keeps very long reasoning available without synchronous Markdown rendering', () => {
+        const root = document.createElement('div');
+        const summary = 'reasoning '.repeat(2000) + String.raw`\(x\)`;
+        root.innerHTML = TaskViewClass.createReasoningPartHtml(summary);
+        expect(root.querySelector('.reasoning-content')?.textContent).toBe(summary);
+        expect(root.querySelector('.katex')).toBeNull();
+    });
+
+    test('preserves complex reasoning as plain text when Markdown parsing is skipped', () => {
+        const root = document.createElement('div');
+        const summary = String.raw`\(x\) ` + '*a'.repeat(8000);
+        root.innerHTML = TaskViewClass.createReasoningPartHtml(summary);
+        expect(root.querySelector('.reasoning-content')?.textContent).toBe(summary);
+        expect(root.querySelector('.katex')).toBeNull();
+    });
+
+    test('renders reasoning formulas without creating links, images or interactive previews', () => {
+        const root = document.createElement('div');
+        const summary =
+            String.raw`分析 \(x\) [资料](https://example.test) ![示意图](https://example.test/image.png)` +
+            '\n\n```mermaid\nflowchart LR\n```';
+        root.innerHTML = TaskViewClass.createReasoningPartHtml(summary);
+        const content = root.querySelector('.reasoning-content');
+        expect(content?.querySelector('.katex')).not.toBeNull();
+        expect(content?.querySelector('a, img, [data-mermaid-code]')).toBeNull();
+        expect(content?.textContent).toContain('资料');
+        expect(content?.textContent).toContain('示意图');
+        expect(content?.querySelector('code')?.textContent).toContain('flowchart LR');
+    });
+
     // 生产 preload 的 setting:changed 是共享分发（settingChangedDispatcher 多播），
     // 桩需保存全部订阅者（taskview 与 locale.ts 都会订阅）并保留触发入口
     const settingChangedSubscribers: Array<(setting: Record<string, any>) => void> = [];

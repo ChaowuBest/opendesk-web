@@ -46,54 +46,162 @@ const KNOWN_MODELS: Record<string, ModelInfo> = {
     // ═══════════════════════════════════════════════
     // OpenAI / GPT
     // ═══════════════════════════════════════════════
-    // GPT-6 / GPT-6.1 系列（2026-09 ~ 2026-10）：1,050,000 上下文 / 128,000 输出，支持图像与 PDF 输入。
+    // GPT-6 / GPT-6.1 / GPT-6.2 系列（2026-09 ~ 2026-12）：1,050,000 上下文 / 128,000 输出，支持图像输入。
     // 注：Azure、ChatGPT 后端报告的 922,000 是「上下文窗口 - 最大输出」后的可用输入量，不是窗口本身。
+    // 档位差异（2026-12 实测 /v1/responses 与 /v1/chat/completions）：
+    //   - sol / luna / 6.1-terra 支持 `none`（可关闭推理）；
+    //   - astra / 6.1-sol / 6.2-* / 各 healthcare 变体不支持 `none`，仅 low/medium/high/xhigh；
+    //   - 全系列支持 `xhigh`（对外映射为 OpenDesk 的 max 档），都不接受 `minimal`。
     // 参数与基座完全一致的 `-pro` 变体不单列：lookupModelInfo 的前缀匹配会命中基座条目（取最长 key）。
     // 只有上下文/输出上限确实不同时才需要单列，例如 gpt-5-pro（输出 272,000）与 gpt-5（128,000）。
-    'gpt-6-1-terra': {
+    'gpt-6-2-astra-healthcare': {
         contextSize: 1050000,
         maxOutputTokens: 128000,
         vision: true,
-        reasoningEfforts: ['none', 'low', 'medium', 'high']
+        reasoningEfforts: ['low', 'medium', 'high', 'max']
+    },
+    'gpt-6-2-sol-healthcare': {
+        contextSize: 1050000,
+        maxOutputTokens: 128000,
+        vision: true,
+        reasoningEfforts: ['low', 'medium', 'high', 'max']
+    },
+    'gpt-6-2-astra': {
+        contextSize: 1050000,
+        maxOutputTokens: 128000,
+        vision: true,
+        reasoningEfforts: ['low', 'medium', 'high', 'max']
+    },
+    'gpt-6-2-sol': {
+        contextSize: 1050000,
+        maxOutputTokens: 128000,
+        vision: true,
+        reasoningEfforts: ['low', 'medium', 'high', 'max']
+    },
+    'gpt-6-1-sol-healthcare': {
+        contextSize: 1050000,
+        maxOutputTokens: 128000,
+        vision: true,
+        reasoningEfforts: ['low', 'medium', 'high', 'max']
     },
     'gpt-6-1-sol': {
         contextSize: 1050000,
         maxOutputTokens: 128000,
         vision: true,
-        reasoningEfforts: ['none', 'low', 'medium', 'high']
+        reasoningEfforts: ['low', 'medium', 'high', 'max']
+    },
+    'gpt-6-1-terra': {
+        contextSize: 1050000,
+        maxOutputTokens: 128000,
+        vision: true,
+        reasoningEfforts: ['none', 'low', 'medium', 'high', 'max']
+    },
+    'gpt-6-astra-healthcare': {
+        contextSize: 1050000,
+        maxOutputTokens: 128000,
+        vision: true,
+        reasoningEfforts: ['low', 'medium', 'high', 'max']
     },
     'gpt-6-astra': {
         contextSize: 1050000,
         maxOutputTokens: 128000,
         vision: true,
-        reasoningEfforts: ['none', 'low', 'medium', 'high']
+        reasoningEfforts: ['low', 'medium', 'high', 'max']
     },
     'gpt-6-luna': {
         contextSize: 1050000,
         maxOutputTokens: 128000,
         vision: true,
-        reasoningEfforts: ['none', 'low', 'medium', 'high']
+        reasoningEfforts: ['none', 'low', 'medium', 'high', 'max']
     },
     'gpt-6-sol': {
         contextSize: 1050000,
         maxOutputTokens: 128000,
         vision: true,
-        reasoningEfforts: ['none', 'low', 'medium', 'high']
+        reasoningEfforts: ['none', 'low', 'medium', 'high', 'max']
     },
-    // GPT-5 / o 系列官方 reasoning_effort 仅支持 minimal/low/medium/high，无 max 档位
+    // GPT-5.6（2026-08）：chat/completions 起禁止 tools 与 reasoning 并存，档位与 GPT-6 同源
+    'gpt-5-6-sol': {
+        contextSize: 1050000,
+        maxOutputTokens: 128000,
+        vision: true,
+        reasoningEfforts: ['none', 'low', 'medium', 'high', 'max']
+    },
+    'gpt-5-6-terra': {
+        contextSize: 1050000,
+        maxOutputTokens: 128000,
+        vision: true,
+        reasoningEfforts: ['none', 'low', 'medium', 'high', 'max']
+    },
+    'gpt-5-6-luna': {
+        contextSize: 1050000,
+        maxOutputTokens: 128000,
+        vision: true,
+        reasoningEfforts: ['none', 'low', 'medium', 'high', 'max']
+    },
+    'gpt-5-6': {
+        contextSize: 1050000,
+        maxOutputTokens: 128000,
+        vision: true,
+        reasoningEfforts: ['none', 'low', 'medium', 'high', 'max']
+    },
+    'gpt-5-5': {
+        contextSize: 1050000,
+        maxOutputTokens: 128000,
+        vision: true,
+        reasoningEfforts: ['none', 'low', 'medium', 'high', 'max']
+    },
+    'gpt-5-5-instant': {
+        contextSize: 400000,
+        maxOutputTokens: 128000,
+        vision: true,
+        reasoningEfforts: ['none', 'low', 'medium', 'high', 'max']
+    },
+    // GPT-5 / o 系列官方 reasoning_effort 仅支持 none/minimal/low/medium/high/xhigh
+    'gpt-5-4': {
+        contextSize: 1050000,
+        maxOutputTokens: 128000,
+        vision: true,
+        reasoningEfforts: ['none', 'low', 'medium', 'high', 'max']
+    },
+    'gpt-5-4-mini': {
+        contextSize: 400000,
+        maxOutputTokens: 128000,
+        vision: true,
+        reasoningEfforts: ['none', 'low', 'medium', 'high', 'max']
+    },
+    'gpt-5-4-nano': {
+        contextSize: 400000,
+        maxOutputTokens: 128000,
+        vision: true,
+        reasoningEfforts: ['none', 'low', 'medium', 'high', 'max']
+    },
+    'gpt-5-3': {
+        contextSize: 400000,
+        maxOutputTokens: 128000,
+        vision: true,
+        reasoningEfforts: ['none', 'low', 'medium', 'high', 'max']
+    },
+    'gpt-5-3-codex': {
+        contextSize: 400000,
+        maxOutputTokens: 128000,
+        vision: true,
+        reasoningEfforts: ['none', 'low', 'medium', 'high', 'max']
+    },
+    // GPT-5 / o 系列（按 2026-12 实测 chat/completions 结果逐档核实）：
+    //   gpt-5 / gpt-5-mini : minimal/low/medium/high（无 none、无 xhigh）
+    //   gpt-5-nano        : minimal/medium/high（low 也不被接受）
+    //   gpt-5.1           : none/low/medium/high
+    //   gpt-5.2 及之后     : none/low/medium/high/xhigh（xhigh 对外映射为 max）
+    //   o3               : low/medium/high/xhigh（不可关闭推理）
+    // minimal 未进入 OpenDesk 档位体系，因此不在此列出。
     'gpt-5-2': {
         contextSize: 400000,
         maxOutputTokens: 128000,
         vision: true,
-        reasoningEfforts: ['none', 'low', 'medium', 'high']
+        reasoningEfforts: ['none', 'low', 'medium', 'high', 'max']
     },
     'gpt-5-1': {
-        contextSize: 400000,
-        maxOutputTokens: 128000,
-        vision: true,
-        reasoningEfforts: ['none', 'low', 'medium', 'high']
-    },
-    'gpt-5': {
         contextSize: 400000,
         maxOutputTokens: 128000,
         vision: true,
@@ -103,81 +211,27 @@ const KNOWN_MODELS: Record<string, ModelInfo> = {
         contextSize: 400000,
         maxOutputTokens: 128000,
         vision: true,
-        reasoningEfforts: ['none', 'low', 'medium', 'high']
+        reasoningEfforts: ['low', 'medium', 'high']
+    },
+    'gpt-5-nano': {
+        contextSize: 400000,
+        maxOutputTokens: 128000,
+        vision: true,
+        reasoningEfforts: ['medium', 'high']
+    },
+    'gpt-5': {
+        contextSize: 400000,
+        maxOutputTokens: 128000,
+        vision: true,
+        reasoningEfforts: ['low', 'medium', 'high']
     },
     'gpt-5-pro': {
         contextSize: 400000,
         maxOutputTokens: 272000,
         vision: true,
-        reasoningEfforts: ['none', 'low', 'medium', 'high']
+        reasoningEfforts: ['low', 'medium', 'high']
     },
     'gpt-5-thinking': {
-        contextSize: 400000,
-        maxOutputTokens: 128000,
-        vision: true,
-        reasoningEfforts: ['none', 'low', 'medium', 'high']
-    },
-    'gpt-5-5': {
-        contextSize: 1050000,
-        maxOutputTokens: 128000,
-        vision: true,
-        reasoningEfforts: ['none', 'low', 'medium', 'high']
-    },
-    'gpt-5-5-instant': {
-        contextSize: 400000,
-        maxOutputTokens: 128000,
-        vision: true,
-        reasoningEfforts: ['none', 'low', 'medium', 'high']
-    },
-    'gpt-5-6': {
-        contextSize: 1050000,
-        maxOutputTokens: 128000,
-        vision: true,
-        reasoningEfforts: ['none', 'low', 'medium', 'high']
-    },
-    'gpt-5-6-sol': {
-        contextSize: 1050000,
-        maxOutputTokens: 128000,
-        vision: true,
-        reasoningEfforts: ['none', 'low', 'medium', 'high']
-    },
-    'gpt-5-6-terra': {
-        contextSize: 1050000,
-        maxOutputTokens: 128000,
-        vision: true,
-        reasoningEfforts: ['none', 'low', 'medium', 'high']
-    },
-    'gpt-5-6-luna': {
-        contextSize: 1050000,
-        maxOutputTokens: 128000,
-        vision: true,
-        reasoningEfforts: ['none', 'low', 'medium', 'high']
-    },
-    'gpt-5-4': {
-        contextSize: 1050000,
-        maxOutputTokens: 128000,
-        vision: true,
-        reasoningEfforts: ['none', 'low', 'medium', 'high']
-    },
-    'gpt-5-4-mini': {
-        contextSize: 400000,
-        maxOutputTokens: 128000,
-        vision: true,
-        reasoningEfforts: ['none', 'low', 'medium', 'high']
-    },
-    'gpt-5-4-nano': {
-        contextSize: 400000,
-        maxOutputTokens: 128000,
-        vision: true,
-        reasoningEfforts: ['none', 'low', 'medium', 'high']
-    },
-    'gpt-5-3': {
-        contextSize: 400000,
-        maxOutputTokens: 128000,
-        vision: true,
-        reasoningEfforts: ['none', 'low', 'medium', 'high']
-    },
-    'gpt-5-3-codex': {
         contextSize: 400000,
         maxOutputTokens: 128000,
         vision: true,
@@ -215,7 +269,7 @@ const KNOWN_MODELS: Record<string, ModelInfo> = {
         contextSize: 200000,
         maxOutputTokens: 100000,
         vision: true,
-        reasoningEfforts: ['none', 'low', 'medium', 'high']
+        reasoningEfforts: ['low', 'medium', 'high', 'max']
     },
     'o3-mini': {
         contextSize: 200000,
@@ -654,11 +708,20 @@ const KNOWN_MODELS: Record<string, ModelInfo> = {
     // ═══════════════════════════════════════════════
     // MiniMax
     // ═══════════════════════════════════════════════
-    // M3.1-Flash（2026-10-19 发布）：1M 上下文 / 524,288 输出，支持图像与视频输入
-    'minimax-m3-1-flash': { contextSize: 1048576, maxOutputTokens: 524288, vision: true },
-    // M3：上下文取 Vercel 与 LiteLLM（Azure/Fireworks）一致的 512,000（OpenRouter/models.dev 报 1M，存疑）；
-    // 输出上限 OpenRouter 512,000、models.dev 524,288、Vercel 512,000，取 512,000
-    'minimax-m3': { contextSize: 512000, maxOutputTokens: 512000, vision: true },
+    // 上下文、输出上限与推理能力以 MiniMax 官方 API 为准：https://platform.minimax.io/docs/guides/text-generation
+    'minimax-m4': {
+        contextSize: 1000000,
+        maxOutputTokens: 262144,
+        vision: true,
+        reasoningEfforts: ['low', 'medium', 'high', 'max']
+    },
+    'minimax-m3-1-flash': {
+        contextSize: 1000000,
+        maxOutputTokens: 524288,
+        vision: true,
+        reasoningEfforts: ['low', 'medium', 'high', 'max']
+    },
+    'minimax-m3': { contextSize: 1000000, maxOutputTokens: 524288, vision: true, reasoningEfforts: [] },
     'minimax-m2-7': { contextSize: 204800, maxOutputTokens: 131072, vision: false },
     'minimax-m2-5': { contextSize: 204800, maxOutputTokens: 131072, vision: false },
     'minimax-m2-5-highspeed': { contextSize: 204800, maxOutputTokens: 131072, vision: false },
@@ -987,6 +1050,14 @@ function findModelInList(models: any[], modelName: string): any | undefined {
 // ═══════════════════════════════════════════════
 
 /**
+ * 去掉 base_url 尾部斜杠。Google AI Studio 模板的地址以 `/openai/` 结尾，
+ * 直接拼接会得到 `//models` 这样的非法路径。
+ */
+function trimTrailingSlashes(baseUrl: string): string {
+    return baseUrl.trim().replace(/\/+$/, '');
+}
+
+/**
  * 尝试通过 OpenAI 兼容 API 的 /models 端点获取模型的上下文窗口大小。
  * 失败时返回 0 表示未知。
  */
@@ -998,7 +1069,8 @@ export async function fetchContextSizeFromAPI(
     } & ModelNetworkConfig
 ): Promise<number> {
     return TelemetryOperationRegistry.aroundOperation(new TelemetryOperation('llm.metadata_query'), async () => {
-        const { base_url: baseUrl, api_key: apiKey, model_name: modelName } = modelInstance;
+        const { api_key: apiKey, model_name: modelName } = modelInstance;
+        const baseUrl = trimTrailingSlashes(modelInstance.base_url);
         const headers: Record<string, string> = {
             Authorization: `Bearer ${apiKey}`,
             'Content-Type': 'application/json'
@@ -1051,7 +1123,8 @@ export async function fetchMaxOutputTokensFromAPI(
     } & ModelNetworkConfig
 ): Promise<number> {
     return TelemetryOperationRegistry.aroundOperation(new TelemetryOperation('llm.metadata_query'), async () => {
-        const { base_url: baseUrl, api_key: apiKey, model_name: modelName } = modelInstance;
+        const { api_key: apiKey, model_name: modelName } = modelInstance;
+        const baseUrl = trimTrailingSlashes(modelInstance.base_url);
         const headers: Record<string, string> = {
             Authorization: `Bearer ${apiKey}`,
             'Content-Type': 'application/json'
@@ -1104,7 +1177,8 @@ export async function fetchVisionSupportFromAPI(
     } & ModelNetworkConfig
 ): Promise<boolean | undefined> {
     return TelemetryOperationRegistry.aroundOperation(new TelemetryOperation('llm.metadata_query'), async () => {
-        const { base_url: baseUrl, api_key: apiKey, model_name: modelName } = modelInstance;
+        const { api_key: apiKey, model_name: modelName } = modelInstance;
+        const baseUrl = trimTrailingSlashes(modelInstance.base_url);
         const headers: Record<string, string> = {
             Authorization: `Bearer ${apiKey}`,
             'Content-Type': 'application/json'
@@ -1211,6 +1285,7 @@ function stripSuffixes(name: string): string[] {
  */
 function lookupModelInfo(rawModelName: string): ModelInfo | undefined {
     const base = normalize(stripProviderPrefix(rawModelName));
+    if (!base) return undefined;
     const candidates = stripSuffixes(base);
 
     for (const c of candidates) {
@@ -1234,7 +1309,7 @@ function lookupModelInfo(rawModelName: string): ModelInfo | undefined {
         let rBestInfo: ModelInfo | undefined = undefined;
         let rBestSize = Infinity;
         for (const [key, info] of Object.entries(KNOWN_MODELS)) {
-            if (key.startsWith(c) && info.contextSize > 0 && info.contextSize < rBestSize) {
+            if (c && key.startsWith(c) && info.contextSize > 0 && info.contextSize < rBestSize) {
                 rBestSize = info.contextSize;
                 rBestInfo = info;
             }
@@ -1251,6 +1326,30 @@ function lookupModelInfo(rawModelName: string): ModelInfo | undefined {
  */
 export function lookupKnownContextSize(rawModelName: string): number {
     return lookupModelInfo(rawModelName)?.contextSize ?? 0;
+}
+
+export function isNativeOpenAIEndpoint(baseUrl: string | undefined): boolean {
+    return !!baseUrl && URL.canParse(baseUrl) && new URL(baseUrl).origin === 'https://api.openai.com';
+}
+
+/**
+ * 精确查内置 GPT / o 系列的档位声明（不做上下文预算的模糊前缀匹配，避免把
+ * `gpt-4` 之类的别名误判成 `gpt-4o`）。
+ *
+ * 返回值语义：
+ * - `undefined`：不是内置 OpenAI 型号，调用方应沿用「未知 → 全部档位」的保守策略；
+ * - `[]`：是内置型号但表中未声明任何档位（如 gpt-4o），即明确不支持推理档位。
+ */
+function lookupOpenAIFamilyEfforts(modelName: string): ReasoningEffortLevel[] | undefined {
+    let key = normalize(stripProviderPrefix(modelName));
+    if (!/^(?:gpt-\d|o\d+(?:-|$))/.test(key)) return undefined;
+    while (key) {
+        if (Object.hasOwn(KNOWN_MODELS, key)) return KNOWN_MODELS[key].reasoningEfforts ?? [];
+        const separator = key.lastIndexOf('-');
+        if (separator < 0) break;
+        key = key.slice(0, separator);
+    }
+    return undefined;
 }
 
 /**
@@ -1353,14 +1452,22 @@ export function resolveGoogleOpenAIReasoning(model: ReasoningModel): GoogleReaso
 /**
  * 解析模型支持的推理档位值列表（始终以 '' 默认项开头）。
  *
+ * 这是 OpenDesk 判断「某模型支持哪些档位」的唯一入口：返回的是 OpenDesk 自己的档位体系
+ * （''/none/low/medium/high/max），与具体协议、网关能力无关。协议侧如何把这些档位翻译成
+ * 服务端参数，由各 adapter 自己的映射负责（见 BaseChatAdapter.resolveReasoningEffort）。
+ *
  * 匹配顺序：
  *   1. Google 官方 OpenAI 兼容接口的模型档位；
- *   2. model-context 内置表中该模型配置的 reasoningEfforts（系统档位的子集）；
- *   3. 未匹配到时沿用系统全部档位。
+ *   2. OpenAI 内置型号精确匹配的档位；
+ *   3. model-context 内置表中该模型配置的 reasoningEfforts（系统档位的子集）；
+ *   4. 未匹配到时沿用系统全部档位。
  * 返回的列表可直接用于 TUI/GUI 的推理档位选择器。
  */
 export function resolveModelReasoningEfforts(model: ReasoningModel): ReasoningEffort[] {
-    const levels = resolveGoogleOpenAIReasoning(model)?.efforts ?? lookupKnownReasoningEfforts(model.model_name);
+    const levels =
+        resolveGoogleOpenAIReasoning(model)?.efforts ??
+        lookupOpenAIFamilyEfforts(model.model_name) ??
+        lookupKnownReasoningEfforts(model.model_name);
     const result: ReasoningEffort[] = [''];
     for (const level of REASONING_EFFORT_LEVELS) {
         if (!levels || levels.includes(level)) {

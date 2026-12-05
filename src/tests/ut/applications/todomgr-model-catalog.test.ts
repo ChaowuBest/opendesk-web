@@ -113,21 +113,22 @@ describe('TodoMgr chat model catalog', () => {
                 provider_name: '',
                 model_name: 'gpt-5',
                 vision: true,
-                reasoningEfforts: ['', 'none', 'low', 'medium', 'high']
+                reasoningEfforts: ['', 'low', 'medium', 'high']
             },
             {
                 alias: 'gpt-5',
                 provider_name: '',
                 model_name: 'gpt-5',
                 vision: true,
-                reasoningEfforts: ['', 'none', 'low', 'medium', 'high']
+                reasoningEfforts: ['', 'low', 'medium', 'high']
             },
             {
                 alias: 'vision-disabled',
                 provider_name: '',
                 model_name: 'gpt-4o',
                 vision: false,
-                reasoningEfforts: ['', 'none', 'low', 'medium', 'high', 'max']
+                // gpt-4o 在内置表中已知但不支持推理档位
+                reasoningEfforts: ['']
             },
             {
                 alias: 'vision-enabled',
@@ -192,7 +193,7 @@ describe('TodoMgr chat model catalog', () => {
                     provider_name: 'provider-label',
                     model_name: 'gpt-5',
                     vision: true,
-                    reasoningEfforts: ['', 'none', 'low', 'medium', 'high']
+                    reasoningEfforts: ['', 'low', 'medium', 'high']
                 }
             ]
         });
@@ -222,7 +223,7 @@ describe('TodoMgr chat model catalog', () => {
                     provider_name: '',
                     model_name: 'gpt-5',
                     vision: false,
-                    reasoningEfforts: ['', 'none', 'low', 'medium', 'high']
+                    reasoningEfforts: ['', 'low', 'medium', 'high']
                 }
             ]
         });

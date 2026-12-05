@@ -36,6 +36,6 @@ export const OPENDESK_ENV_VAR_DOCS: OpendeskEnvVarDoc[] = [
     { name: ENV_DEFAULT_MODEL_NAME, description: 'override default chat model name' },
     { name: ENV_DEFAULT_MODEL_CONTEXT_LENGTH, description: 'override default model context length (tokens)' },
     { name: ENV_DEFAULT_PROVIDER_BASE_URL, description: 'override provider base URL' },
-    { name: ENV_DEFAULT_PROVIDER_TYPE, description: 'override provider type (openai | anthropic)' },
+    { name: ENV_DEFAULT_PROVIDER_TYPE, description: 'override provider type (openai | openai-response | anthropic)' },
     { name: ENV_DEFAULT_PROVIDER_API_KEY, description: 'override provider API key' }
 ];

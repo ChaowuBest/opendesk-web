@@ -23,6 +23,7 @@ import fs from 'fs';
 import { Setting } from '../../utils/setting.js';
 import { logger } from '../../utils/logger.js';
 import { decodeShellOutput, filterShellEnvironmentWarnings } from '../../utils/shellExec.js';
+import { findDecodableStart } from '../../utils/shell-output-decoder.js';
 import { toMsysPath } from '../../../utils/path.js';
 import { t } from './locale/index.js';
 import { normalizeShellPath } from '../../../common/shells.js';
@@ -107,7 +108,8 @@ export function prepareScriptEnv(shellKind: SupportedShell['kind'], env: NodeJS.
 
 /**
  * 读取脚本日志尾部（合并 stdout/stderr 的完整日志），截取末尾用于错误展示。
- * 解码复用 shellExec 的同一套策略（UTF-8，Windows 上出现替换符时回退 GBK）。
+ * 解码复用 shellExec 的同一套策略（UTF-8，Windows 上出现替换符时回退 GBK，
+ * 逐行识别 wsl.exe 写出的 UTF-16LE 警告行）。
  */
 export function readScriptLogTail(logPath: string): string {
     try {
@@ -116,10 +118,11 @@ export function readScriptLogTail(logPath: string): string {
         if (buffer.length === 0) return '';
         // 截断点必须落在换行符上：直接按字节切 8KB 可能切在三字节汉字的中间，半个字符
         // 会被解码成替换符并误触发 GBK 回退，整段中文变乱码。\n 在 UTF-8 与 GBK 里都只
-        // 作为单字节 ASCII 出现，是安全的切分点；找不到换行（单行超长）时才退回字节切分
-        const cut = Math.max(0, buffer.length - LOG_TAIL_LIMIT);
-        const newline = cut > 0 ? buffer.indexOf(0x0a, cut) : -1;
-        const tail = buffer.subarray(newline >= 0 ? newline + 1 : cut);
+        // 作为单字节 ASCII 出现，是安全的切分点；找不到换行（单行超长）时才退回字节切分。
+        // 混了 UTF-16LE 行（wsl.exe 警告）时还要跳过行尾的高字节 NUL，并保证 2 字节对齐，
+        // 否则整段高低字节互换——这部分交给 findDecodableStart 统一处理。
+        const tailStart = findDecodableStart(buffer, Math.max(0, buffer.length - LOG_TAIL_LIMIT));
+        const tail = buffer.subarray(tailStart);
         // bash -i 无 tty 的 job control 启动警告是启动噪音，不进错误信息展示
         const text = filterShellEnvironmentWarnings(decodeShellOutput(tail));
         // 掐头去尾：去掉脚本执行前写入的 `$ <shell> <path> <script>` 标记行与末尾多余空行

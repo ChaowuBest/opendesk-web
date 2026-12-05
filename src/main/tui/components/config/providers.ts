@@ -11,6 +11,12 @@
 
 import { type Component, SelectList, type TUI } from '@earendil-works/pi-tui';
 import { defaultSelectListTheme } from '../../theme.js';
+import {
+    normalizeProviderType,
+    providerTypeLabel,
+    providerTypeOptions,
+    type ProviderType
+} from '../../../../common/provider-protocol.js';
 import { Setting } from '../../../utils/setting.js';
 import { ConfigForm, type FieldDef, type ActionDef } from './form';
 import chalk from 'chalk';
@@ -20,11 +26,21 @@ export interface ProviderTemplate {
     name: string;
     displayName: string;
     base_url: string;
-    provider_type?: 'openai' | 'anthropic';
+    provider_type?: ProviderType;
 }
 
 export const PROVIDER_TEMPLATES: ProviderTemplate[] = [
-    { name: 'openai', displayName: 'OpenAI', base_url: 'https://api.openai.com/v1' },
+    {
+        name: 'openai',
+        displayName: 'OpenAI',
+        base_url: 'https://api.openai.com/v1',
+        provider_type: 'openai-response'
+    },
+    {
+        name: 'google-ai-studio',
+        displayName: 'Google AI Studio',
+        base_url: 'https://generativelanguage.googleapis.com/v1beta/openai/'
+    },
     { name: 'openrouter', displayName: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1' },
     { name: 'cerebras', displayName: 'Cerebras AI', base_url: 'https://api.cerebras.ai/v1' },
     { name: 'siliconflow', displayName: '硅基流动', base_url: 'https://api.siliconflow.cn/v1' },
@@ -93,18 +109,12 @@ export const PROVIDER_TEMPLATES: ProviderTemplate[] = [
 
 interface ProviderData {
     name: string;
-    provider_type?: 'openai' | 'anthropic';
+    provider_type?: ProviderType;
     base_url: string;
     api_key: string;
     no_proxy: boolean;
     no_ssl: boolean;
 }
-
-const PROVIDER_TYPE_OPTIONS = ['openai', 'anthropic'];
-const PROVIDER_TYPE_LABELS: Record<string, string> = {
-    openai: 'OpenAI',
-    anthropic: 'Anthropic'
-};
 
 /**
  * 模型服务商配置页面。
@@ -141,7 +151,7 @@ export class ProviderConfigPage implements Component {
             { value: '__add__', label: chalk.green(t('config.provider.add')) },
             ...providers.map((p: ProviderData, i: number) => ({
                 value: String(i),
-                label: `${p.name}  ${chalk.cyan(PROVIDER_TYPE_LABELS[p.provider_type ?? 'openai'])}  ${chalk.dim(p.base_url)}`
+                label: `${p.name}  ${chalk.cyan(providerTypeLabel(normalizeProviderType(p.provider_type), t))}  ${chalk.dim(p.base_url)}`
             }))
         ];
 
@@ -199,6 +209,7 @@ export class ProviderConfigPage implements Component {
         this.list = undefined;
         this.templateList = undefined;
 
+        const protocols = providerTypeOptions(t);
         const fields: FieldDef[] = [
             { type: 'text', key: 'name', label: t('config.provider.field.name'), value: provider.name },
             {
@@ -206,8 +217,8 @@ export class ProviderConfigPage implements Component {
                 key: 'provider_type',
                 label: t('config.provider.field.provider_type'),
                 value: provider.provider_type ?? 'openai',
-                options: PROVIDER_TYPE_OPTIONS,
-                optionLabels: PROVIDER_TYPE_LABELS
+                options: protocols.map(({ value }) => value),
+                optionLabels: Object.fromEntries(protocols.map(({ value, label }) => [value, label]))
             },
             { type: 'text', key: 'base_url', label: t('config.provider.field.base_url'), value: provider.base_url },
             { type: 'text', key: 'api_key', label: t('config.provider.field.api_key'), value: provider.api_key },
@@ -265,7 +276,7 @@ export class ProviderConfigPage implements Component {
 
         const provider: ProviderData = {
             name,
-            provider_type: values.provider_type === 'anthropic' ? 'anthropic' : 'openai',
+            provider_type: normalizeProviderType(values.provider_type),
             base_url: values.base_url ?? '',
             api_key: values.api_key ?? '',
             no_proxy: !!values.no_proxy,

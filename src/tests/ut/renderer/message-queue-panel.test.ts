@@ -4,7 +4,7 @@ import { confirmModalMockShim } from '../../confirmModalMock.js';
 
 type QueuePanel = HTMLElement & {
     setQueue: (
-        queue: Array<{ id: string; message: string; attachedImages?: string[] }>,
+        queue: Array<{ id: string; message: string; attachedImages?: string[]; attachedFilePaths?: string[] }>,
         options?: Record<string, unknown>
     ) => void;
     setCallbacks: (send: jest.Mock, edit: jest.Mock, remove: jest.Mock, reorder: jest.Mock) => void;
@@ -162,7 +162,7 @@ describe('message queue reorder handle', () => {
         expect(pendingHints[0].textContent).toContain('即将发送');
     });
 
-    test('image pills show attachment counts on queued and pending items', () => {
+    test('attachment pills show counts on queued and pending items', () => {
         const panel = document.createElement('message-queue-panel') as QueuePanel;
         panel.setQueue(
             [
@@ -180,7 +180,7 @@ describe('message queue reorder handle', () => {
             ],
             { running: true }
         );
-        const pills = panel.querySelectorAll('.message-queue-image-pill');
+        const pills = panel.querySelectorAll('.message-queue-attachment-pill');
         expect(pills).toHaveLength(2);
         expect(pills[0].textContent).toContain('1');
         expect(pills[0].querySelector('i')).not.toBeNull();
@@ -189,10 +189,65 @@ describe('message queue reorder handle', () => {
         expect(pills[0].getAttribute('title')).toContain('1 张图片');
     });
 
-    test('items without images render no image pill', () => {
+    test('file-only attachments render a file pill with a paperclip icon', () => {
+        const panel = document.createElement('message-queue-panel') as QueuePanel;
+        panel.setQueue(
+            [
+                {
+                    id: 'q1',
+                    message: 'queued with a file',
+                    attachedFilePaths: ['/tmp/report.docx']
+                },
+                {
+                    id: 'q2',
+                    message: 'queued with two files',
+                    attachedFilePaths: ['/tmp/a.pdf', '/tmp/b.txt']
+                }
+            ],
+            { running: true }
+        );
+        const pills = panel.querySelectorAll('.message-queue-attachment-pill');
+        expect(pills).toHaveLength(2);
+        expect(pills[0].textContent).toContain('1');
+        expect(pills[0].querySelector('i')?.className).toContain('fa-paperclip');
+        expect(pills[0].getAttribute('title')).toContain('1 个文件');
+        expect(pills[1].textContent).toContain('2');
+        expect(pills[1].getAttribute('title')).toContain('2 个文件');
+    });
+
+    test('images and files are counted together in one pill', () => {
+        const panel = document.createElement('message-queue-panel') as QueuePanel;
+        panel.setQueue(
+            [
+                {
+                    id: 'q1',
+                    message: 'two images and one file',
+                    attachedImages: ['data:image/png;base64,AA==', 'data:image/png;base64,BB=='],
+                    attachedFilePaths: ['/tmp/report.docx']
+                }
+            ],
+            { running: true }
+        );
+        const pill = panel.querySelector('.message-queue-attachment-pill') as HTMLElement;
+        expect(pill).not.toBeNull();
+        expect(pill.textContent).toContain('3');
+        expect(pill.querySelector('i')?.className).toContain('fa-paperclip');
+        const title = pill.getAttribute('title') ?? '';
+        expect(title).toContain('2 张图片');
+        expect(title).toContain('1 个文件');
+        expect(title).toContain('3 项');
+        // 胶囊模板必须单行输出：多行缩进会在 inline-flex 内产生纯空白文本节点
+        expect(pill.textContent).toBe('3');
+        const blankNodes = Array.from(pill.childNodes).filter(
+            (node) => node.nodeType === 3 && (node.textContent ?? '').trim() === ''
+        );
+        expect(blankNodes).toHaveLength(0);
+    });
+
+    test('items without images render no attachment pill', () => {
         const panel = document.createElement('message-queue-panel') as QueuePanel;
         panel.setQueue([{ id: 'plain', message: 'text only' }], { running: true });
-        expect(panel.querySelector('.message-queue-image-pill')).toBeNull();
+        expect(panel.querySelector('.message-queue-attachment-pill')).toBeNull();
     });
 
     test('pin-to-top button shows only for non-first group items and triggers the callback', () => {

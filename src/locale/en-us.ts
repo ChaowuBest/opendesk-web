@@ -1071,6 +1071,9 @@ export const enUs: Record<string, string> = {
     'config.provider.edit.title.add': 'Add Model Provider',
     'config.provider.edit.title.edit': 'Edit Model Provider',
     'config.provider.field.name': 'Name',
+    'config.provider.protocol.openai': 'OpenAI Compatible',
+    'config.provider.protocol.openai-response': 'OpenAI Responses',
+    'config.provider.protocol.anthropic': 'Anthropic Messages API',
     'config.provider.field.provider_type': 'Protocol Type',
     'config.provider.field.base_url': 'API Address',
     'config.provider.field.api_key': 'API Key',
@@ -2198,6 +2201,9 @@ export const enUs: Record<string, string> = {
     'renderer.messageQueue.empty': '(empty message)',
     'renderer.messageQueue.reorder': 'Drag to reorder; use arrow keys to move',
     'renderer.messageQueue.imageCount': 'Contains ${count} image(s)',
+    'renderer.messageQueue.fileCount': 'Contains ${count} file(s)',
+    'renderer.messageQueue.attachmentSummary':
+        'Contains ${images} image(s) and ${files} file(s), ${count} attachment(s) in total',
     'renderer.messageQueue.pinTop': 'Pin to top',
     'renderer.messageQueue.sendNow': 'Send now',
     'renderer.messageQueue.steer': 'Steer',
@@ -2229,6 +2235,8 @@ export const enUs: Record<string, string> = {
     'error.model.default': 'default model',
     'error.model.invalid_embedding_response': 'Invalid embedding response: expected ${shape}',
     'error.model.stream_idle_timeout': 'Model stream idle timeout: no data was received for ${timeoutMs} ms',
+    'error.model.output_token_limit': 'The model reached its output token limit before it could finish the response.',
+    'error.model.output_content_filtered': 'The model provider stopped the response because of a content filter.',
     'error.model.chat_alias_not_found': "Chat model alias '${alias}' not found",
     'error.completion.model_service': 'Model Service Error',
     'error.completion.network_connection': 'Network Connection Error',
@@ -2274,6 +2282,8 @@ export const enUs: Record<string, string> = {
     'filemgr.status.fullText.summary':
         'Full-text index: ${done} / ${total} done · ${pending} pending · ${failed} failed',
     'filemgr.status.fullText.resetting': 'Full-text index: rebuilding · ${done} / ${total} done',
+    'renderer.homepage.sendFailed.title': 'Send failed',
+    'renderer.homepage.sendFailed.message': 'Could not send the message to the task',
     'renderer.homepage.search.embedUnavailable': 'Smart content search is off. Only file names are searched.',
     'renderer.homepage.search.embedUnavailableFullText':
         'Smart content search is off. Searching file names and content keywords.',

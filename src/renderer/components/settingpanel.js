@@ -28,6 +28,8 @@ import { formatLocaleDisplayName, orderLocaleOptions } from '../../common/locale
 import { createTranslatorForSearch } from '../../main/applications/search/locale/renderer.ts';
 import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from './dropdown-select.js';
 import { createModelSelect } from '../utils/model-select.js';
+
+import { normalizeProviderType, providerTypeLabel, providerTypeOptions } from '../../common/provider-protocol.js';
 import { notifySettingSideEffectFailures } from '../utils/setting-side-effect-notice.ts';
 import { selectSupportedShell } from '../../common/shells.js';
 import { ACP_AGENT_PRESETS, createAcpAgentPresetDraft } from '../../common/acp/agentPresets.ts';
@@ -708,6 +710,22 @@ class SettingPanel extends HTMLElement {
                 box-sizing: border-box;
                 min-width: 0;
                 max-width: 100%;
+            }
+            .sp-provider-heading {
+                display: flex;
+                flex-direction: column;
+                align-items: flex-start;
+                gap: 3px;
+            }
+            .sp-provider-heading h3 {
+                margin: 0;
+                font-size: 14px;
+                font-weight: 600;
+                color: var(--sp-color-text);
+            }
+            .sp-provider-heading > .sp-tag {
+                max-width: 100%;
+                white-space: normal;
             }
             .sp-acp-agent-card-body { min-width: 0; }
             .sp-acp-agent-summary {
@@ -3868,15 +3886,15 @@ class SettingPanel extends HTMLElement {
 
     renderProviderCard(provider, index) {
         const maskedKey = this.maskApiKey(provider.api_key);
-        const providerType = provider.provider_type || 'openai';
-        const providerTypeLabel = providerType === 'anthropic' ? 'Anthropic' : 'OpenAI';
+        const providerType = normalizeProviderType(provider.provider_type);
+        const label = providerTypeLabel(providerType, this._t);
         return `
         <div class="sp-card" data-provider-index="${index}">
             <div class="flex items-start justify-between">
                 <div class="flex-1 min-w-0">
-                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                        <h3 style="font-size:14px;font-weight:600;color:var(--sp-color-text)">${escapeHtml(provider.name)}</h3>
-                        <span class="sp-tag ${providerType === 'anthropic' ? 'sp-tag-teal' : 'sp-tag-blue'}">${providerTypeLabel}</span>
+                    <div class="sp-provider-heading">
+                        <h3>${escapeHtml(provider.name)}</h3>
+                        <span class="sp-tag ${providerType === 'anthropic' ? 'sp-tag-teal' : 'sp-tag-blue'}">${escapeHtml(label)}</span>
                     </div>
                     <p style="font-size:13px;color:var(--sp-color-text-secondary);margin-top:4px">${escapeHtml(provider.base_url)}</p>
                     <p style="font-size:13px;color:var(--sp-color-text-secondary)">${maskedKey}</p>
@@ -4593,7 +4611,7 @@ class SettingPanel extends HTMLElement {
             <button class="provider-template-btn od-sp-template-card" data-index="${i}">
                 <span class="name">${escapeHtml(t.displayName)}</span>
                 <span class="url">${escapeHtml(t.base_url)}</span>
-                ${t.provider_type === 'anthropic' ? '<span class="badge">Anthropic</span>' : ''}
+                ${t.provider_type === 'anthropic' || t.provider_type === 'openai-response' ? `<span class="badge">${escapeHtml(providerTypeLabel(t.provider_type, this._t))}</span>` : ''}
             </button>
         `
             )
@@ -4655,7 +4673,7 @@ class SettingPanel extends HTMLElement {
                   no_proxy: false,
                   no_ssl: false
               };
-        const providerType = provider.provider_type === 'anthropic' ? 'anthropic' : 'openai';
+        const providerType = normalizeProviderType(provider.provider_type);
         this._editingProviderIndex = index;
 
         this.showModal(`
@@ -4678,10 +4696,7 @@ class SettingPanel extends HTMLElement {
                             id: 'provider-type-input',
                             label: this._t('sp.providers.field.type'),
                             value: providerType,
-                            options: [
-                                { value: 'openai', label: 'OpenAI' },
-                                { value: 'anthropic', label: 'Anthropic' }
-                            ]
+                            options: providerTypeOptions(this._t)
                         })}
                     </div>
                     <div class="od-sp-fg">
@@ -4739,8 +4754,7 @@ class SettingPanel extends HTMLElement {
 
     saveProvider() {
         const name = this.querySelector('#provider-name-input')?.value?.trim();
-        const provider_type =
-            this.querySelector('#provider-type-input')?.getAttribute('value') === 'anthropic' ? 'anthropic' : 'openai';
+        const provider_type = normalizeProviderType(this.querySelector('#provider-type-input')?.getAttribute('value'));
         const base_url = this.querySelector('#provider-url-input')?.value?.trim();
         const api_key = this.querySelector('#provider-key-input')?.value || '';
         const no_proxy = this.querySelector('#provider-no-proxy-input')?.checked || false;
@@ -5158,7 +5172,7 @@ class SettingPanel extends HTMLElement {
                 window.settingAPI.fetchProviderModels({
                     base_url: provider.base_url,
                     api_key: provider.api_key || '',
-                    provider_type: provider.provider_type === 'anthropic' ? 'anthropic' : 'openai',
+                    provider_type: normalizeProviderType(provider.provider_type),
                     no_proxy: !!provider.no_proxy,
                     no_ssl: !!provider.no_ssl
                 })
@@ -5265,7 +5279,7 @@ class SettingPanel extends HTMLElement {
             await window.settingAPI.verifyModel({
                 base_url: provider.base_url,
                 api_key: provider.api_key,
-                provider_type: provider.provider_type === 'anthropic' ? 'anthropic' : 'openai',
+                provider_type: normalizeProviderType(provider.provider_type),
                 model_name: model_name,
                 model_type,
                 custom_headers: this._parsedCustomHeaders,

@@ -10,6 +10,7 @@ import {
     ToolCallMessagePart,
     UserMessage
 } from '../../../main/aikernel/messages.js';
+import { getContextTokensFromUsage } from '../../../main/aikernel/compaction/token-estimation.js';
 import { ModelInstance } from '../../../main/utils/setting';
 import type { ReasoningEffort } from '../../../main/aikernel/types/reasoning.js';
 
@@ -309,6 +310,36 @@ describe('OpenAIAdapter Gemini tool-call signatures', () => {
         expect(JSON.stringify(context)).not.toContain('skip_thought_signature_validator');
     });
 
+    test('replays an unsigned tool result from a failed saved Gemini task using the configured model path', async () => {
+        const model = new ModelInstance(
+            'models/gemini-3.5-flash',
+            'https://generativelanguage.googleapis.com/v1beta/openai/',
+            'test-key',
+            true
+        );
+        const context = createChatContext();
+        const call = new ToolCall(0, 'function-call-1', 'todomgr-getCurrentTime', '{}');
+        call.status = 'success';
+        call.result = '12:00 UTC';
+        const calls = new ToolCallMessagePart();
+        calls.push(call);
+        context.appendMessage(
+            new AssistantMessage([calls]).appendError('Stream Completion Failed', 'Missing thought_signature')
+        );
+        const restored = ChatContext.assign(JSON.parse(JSON.stringify(context)));
+        const adapter = createAdapterWithModelInstance(plainCompletionResponse, model);
+
+        await adapter.complete(buildRequestChatContext(restored), false);
+
+        const [request] = (adapter as any).client.chat.completions.create.mock.calls[0];
+        expect(request.model).toBe('models/gemini-3.5-flash');
+        expect(request.messages.slice(1, 3)).toMatchObject([
+            { role: 'assistant', tool_calls: [{ id: call.id, extra_content: migrationSignature }] },
+            { role: 'tool', tool_call_id: call.id, content: call.result }
+        ]);
+        expect(JSON.stringify(restored)).not.toContain('skip_thought_signature_validator');
+    });
+
     test('retains the signature of an accepted call when a task hook closes the stream', async () => {
         const model = new ModelInstance(
             'gemini-3-flash-preview',
@@ -596,6 +627,31 @@ describe('OpenAIAdapter Google direct reasoning parameters', () => {
     });
 });
 
+describe('Chat Completions request transport', () => {
+    test.each(['complete', 'completeText', 'completeTextWithMetadata', 'streamComplete'] as const)(
+        '%s forwards cancellation and disables SDK retries when requested',
+        async (method) => {
+            const adapter = createAdapterWithCompletionResponse(plainCompletionResponse);
+            const create = (adapter as any).client.chat.completions.create;
+            const signal = new AbortController().signal;
+            const options = { signal, disableInternalRetry: true };
+            if (method === 'streamComplete') {
+                create.mockResolvedValueOnce(
+                    (async function* () {
+                        yield plainCompletionResponse;
+                    })()
+                );
+                for await (const _chunk of adapter.streamComplete(createChatContext(), false, {}, options)) {
+                    // Consume the stream so the SDK request starts.
+                }
+            } else {
+                await adapter[method](createChatContext(), false, {}, options);
+            }
+            expect(create).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ signal, maxRetries: 0 }));
+        }
+    );
+});
+
 describe('OpenAIAdapter.completeText', () => {
     test('兼容非流式请求返回 SSE data 帧的网关响应', async () => {
         const adapter = createAdapterWithCompletionResponse(
@@ -615,6 +671,55 @@ describe('OpenAIAdapter.completeText', () => {
         await expect(adapter.completeText(createChatContext(), false)).rejects.toThrow(
             'ERROR_PARAMETER: trace_id|span_id|model_code入参异常'
         );
+    });
+});
+
+describe('Chat Completions reasoning fields', () => {
+    // adapter 只做 OpenDesk 档位 → 协议字段的映射，不自行判断模型能力；
+    // 「某模型支持哪些档位」的唯一事实来源是 model-context 的 resolveModelReasoningEfforts。
+    test.each([
+        ['openai/GPT-5.2-2026-01-01', 'max', { reasoning_effort: 'max' }],
+        ['gpt-6-sol', 'none', { reasoning_effort: 'none' }],
+        ['o3', 'low', { reasoning_effort: 'low' }],
+        // gpt-5-nano 表里只有 medium/high，low 不受支持 → 不下发
+        ['gpt-5-nano', 'low', {}],
+        // gpt-4o 表里没有任何推理档位 → 不下发
+        ['gpt-4o', 'max', {}]
+    ] as const)('%s sends only supported fields for %s', async (name, reasoningEffort, expected) => {
+        const model = new ModelInstance(name, 'https://api.openai.com/v1', 'test-key', true);
+        const adapter = createAdapterWithModelInstance(plainCompletionResponse, model);
+        await adapter.completeText(createChatContext(), false, {}, { reasoningEffort });
+        const body = (adapter as any).client.chat.completions.create.mock.calls[0][0];
+        expect(
+            Object.fromEntries(Object.entries(body).filter(([key]) => ['reasoning_effort', 'thinking'].includes(key)))
+        ).toEqual(expected);
+    });
+
+    test.each([
+        ['none', { thinking: { type: 'disabled' } }],
+        ['max', { reasoning_effort: 'max', thinking: { type: 'enabled' } }]
+    ] as const)(
+        'preserves gateway reasoning fields for a GPT model with effort %s',
+        async (reasoningEffort, expected) => {
+            const model = new ModelInstance(
+                'openai/gpt-5.2',
+                'https://api.openai.com.gateway.test/v1',
+                'test-key',
+                true
+            );
+            const adapter = createAdapterWithModelInstance(plainCompletionResponse, model);
+            await adapter.completeText(createChatContext(), false, {}, { reasoningEffort });
+            expect((adapter as any).client.chat.completions.create.mock.calls[0][0]).toMatchObject(expected);
+        }
+    );
+
+    test('Chat Completions 端点保留 max 档位', async () => {
+        for (const baseURL of ['https://api.openai.com/v1', 'https://gateway.test/v1']) {
+            const model = new ModelInstance('gpt-6-sol', baseURL, 'test-key', true);
+            const adapter = createAdapterWithModelInstance(plainCompletionResponse, model);
+            await adapter.completeText(createChatContext(), false, {}, { reasoningEffort: 'max' });
+            expect((adapter as any).client.chat.completions.create.mock.calls[0][0].reasoning_effort).toBe('max');
+        }
     });
 });
 
@@ -757,8 +862,12 @@ describe('OpenAIAdapter.parseUsage 缓存用量', () => {
             total_tokens: 310
         });
 
-        expect(usage?.cache_read_input_tokens).toBe(0);
+        expect(usage?.cache_read_input_tokens).toBeUndefined();
         expect(usage?.input_tokens).toBe(300);
+    });
+
+    test('只返回总用量时保留上下文估算', () => {
+        expect(getContextTokensFromUsage(OpenAIAdapter.parseUsage({ total_tokens: 120 }))).toBe(120);
     });
 
     test('显式提供 input_tokens 时不重复扣除缓存', () => {

@@ -204,6 +204,8 @@ export interface BeforeToolcallChunkMergeContext {
     chunkHasNewToolCall: boolean;
     /** 本次 processCompletion 中已合并的工具调用 */
     requestToolCalls: readonly ToolCall[];
+    /** 服务端已确认、尚未合并的完整工具调用。 */
+    confirmedToolCalls?: readonly ToolCall[];
 }
 
 type BeforeToolcallChunkMergeCallback = (
