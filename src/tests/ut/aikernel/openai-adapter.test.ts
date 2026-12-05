@@ -5,6 +5,7 @@ import { buildRequestChatContext } from '../../../main/aikernel/adapters/context
 import {
     AssistantMessage,
     ChatContext,
+    ReasoningMessagePart,
     ToolCall,
     ToolCallMessagePart,
     UserMessage
@@ -48,6 +49,32 @@ const plainCompletionResponse = {
 
 describe('OpenAIAdapter Gemini tool-call signatures', () => {
     const migrationSignature = { google: { thought_signature: 'skip_thought_signature_validator' } };
+    test('sends a slash skill preload with the triggering user message on the first Gemini request', () => {
+        const context = new ChatContext();
+        context.appendMessage(new UserMessage('/use-browser 打开百度'));
+        const skill = new ToolCall(0, 'preload_browser', 'skill-manager-LoadSkill', '{"skillName":"use-browser"}');
+        skill.status = 'success';
+        skill.result = 'Browser instructions.';
+        const calls = new ToolCallMessagePart();
+        calls.push(skill);
+        context.appendMessage(
+            new AssistantMessage([
+                new ReasoningMessagePart('User requested skill "use-browser", loading it now.', 'reasoning_content'),
+                calls
+            ])
+        );
+        const model = new ModelInstance(
+            'gemini-3.6-flash',
+            'https://generativelanguage.googleapis.com/v1beta/openai/',
+            'test-key',
+            true
+        );
+
+        expect(OpenAIAdapter.buildMessages(context, false, {}, model)).toEqual([
+            { role: 'user', content: '/use-browser 打开百度\n\nPreloaded skill instructions:\nBrowser instructions.' }
+        ]);
+    });
+
     test('replays only locally preloaded skills as context for Google', async () => {
         const context = createChatContext();
         const calls = new ToolCallMessagePart();
@@ -77,7 +104,7 @@ describe('OpenAIAdapter Gemini tool-call signatures', () => {
             expect(request.messages[1].tool_calls.map((call: { id: string }) => call.id)).toEqual(
                 isGoogle ? ['call_skill'] : ['preload_fixture', 'call_skill']
             );
-            expect(request.messages[isGoogle ? 1 : 2].content).toContain(skill.result);
+            expect(request.messages[isGoogle ? 0 : 2].content).toContain(skill.result);
             expect(request.messages.at(-1).content).toBe(requestedSkill.result);
         }
         expect(calls.toolcalls[0]).toBe(skill);

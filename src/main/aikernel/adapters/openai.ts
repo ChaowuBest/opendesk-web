@@ -403,9 +403,9 @@ function replayGoogleSignature(call: ToolCall, scopes: string[], source: Assista
     return undefined;
 }
 
-function inlinePreloadedGoogleSkills(messages: object[]): object[] {
+function appendGoogleAssistantReplay(messages: object[], replay: object[]): void {
     const toolResults = new Map<string, string>();
-    for (const message of messages) {
+    for (const message of replay) {
         const tool = asRecord(message);
         if (tool?.role === 'tool' && typeof tool.tool_call_id === 'string' && typeof tool.content === 'string') {
             toolResults.set(tool.tool_call_id, tool.content);
@@ -413,12 +413,15 @@ function inlinePreloadedGoogleSkills(messages: object[]): object[] {
     }
 
     const preloadedIds = new Set<string>();
-    return messages.filter((message) => {
+    for (const message of replay) {
         const item = asRecord(message);
-        if (item?.role === 'tool' && typeof item.tool_call_id === 'string') {
-            return !preloadedIds.has(item.tool_call_id);
+        if (item?.role === 'tool' && typeof item.tool_call_id === 'string' && preloadedIds.has(item.tool_call_id)) {
+            continue;
         }
-        if (item?.role !== 'assistant' || !Array.isArray(item.tool_calls)) return true;
+        if (item?.role !== 'assistant' || !Array.isArray(item.tool_calls)) {
+            messages.push(message);
+            continue;
+        }
 
         const remainingCalls = item.tool_calls.filter((rawCall) => {
             const call = asRecord(rawCall);
@@ -431,19 +434,28 @@ function inlinePreloadedGoogleSkills(messages: object[]): object[] {
             ) {
                 preloadedIds.add(call.id);
                 const instructions = 'Preloaded skill instructions:\n' + result;
-                item.content =
-                    typeof item.content === 'string' && item.content.length > 0
-                        ? item.content + '\n\n' + instructions
-                        : instructions;
+                // Slash skills load before the model responds. Keep their instructions on the input turn.
+                const user = asRecord(messages.at(-1));
+                if (user?.role === 'user' && typeof user.content === 'string') {
+                    user.content += '\n\n' + instructions;
+                } else if (user?.role === 'user' && Array.isArray(user.content)) {
+                    user.content.push({ type: 'text', text: instructions });
+                } else {
+                    // A compacted projection can start after the original user message.
+                    messages.push({ role: 'user', content: instructions });
+                }
                 return false;
             }
 
             return true;
         });
         if (remainingCalls.length > 0) item.tool_calls = remainingCalls;
-        else delete item.tool_calls;
-        return true;
-    });
+        else {
+            if (!item.content) continue;
+            delete item.tool_calls;
+        }
+        messages.push(message);
+    }
 }
 
 // Google AI Studio validates the first function call of each step after the latest user
@@ -641,7 +653,8 @@ export class OpenAIAdapter {
                     projection.hydratedToolImages,
                     signatureScopes ? (call) => replayGoogleSignature(call, signatureScopes, message) : undefined
                 );
-                messages.push(...(signatureScopes ? inlinePreloadedGoogleSkills(replay) : replay));
+                if (signatureScopes) appendGoogleAssistantReplay(messages, replay);
+                else messages.push(...replay);
             } else if (message instanceof UserMessage) {
                 messages.push(message.toOpenAIMessage(supportsVision));
             } else {
