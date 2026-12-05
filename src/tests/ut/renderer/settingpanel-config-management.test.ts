@@ -85,6 +85,34 @@ describe('setting-panel config management', () => {
         choose(panel.querySelector('#model-name-input'), 'gpt-4o');
     }
 
+    test('offers only the reported reasoning efforts and falls back to default if the lookup fails', async () => {
+        const panel = createPanel();
+        const lookup = jest.fn(async () => ({ __edit__: ['', 'low'] }));
+        window.settingAPI.checkReasoningEfforts = lookup;
+        const form = document.createElement('div');
+        form.innerHTML = renderDropdownSelect({
+            id: 'effort',
+            value: 'low',
+            options: panel.buildEffortOptions(['low']),
+            disabled: true
+        });
+        document.body.appendChild(form);
+        try {
+            bindDropdownSelects(form);
+            const select = form.querySelector<HTMLButtonElement>('#effort')!;
+            await panel.refreshEffortOptions('chat', 'provider', select);
+            expect(select.disabled).toBe(false);
+            expect(select.getAttribute('value')).toBe('low');
+            expect(dropdownOptions(select).map((option) => option.getAttribute('value'))).toEqual(['', 'low']);
+            lookup.mockRejectedValueOnce(new Error('IPC unavailable'));
+            await panel.refreshEffortOptions('chat', 'provider', select);
+            expect(select.getAttribute('value')).toBe('');
+            expect(dropdownOptions(select).map((option) => option.getAttribute('value'))).toEqual(['']);
+        } finally {
+            form.remove();
+        }
+    });
+
     test('uses the settings input background for the gateway host select', () => {
         const panel = createPanel();
         panel.innerHTML = panel.renderGeneralSection();

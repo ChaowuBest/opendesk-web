@@ -37,6 +37,7 @@ import type {
     BaseAssistantMessage,
     ChatContextSnapshot,
     BaseChatToolCall,
+    ToolCallProtocolMetadata,
     CompactBoundaryMetadata,
     CompactBoundaryStrategy,
     CompactBoundaryTrigger,
@@ -357,6 +358,7 @@ function inferRequiresUserAttention(toolCall: ToolCall): boolean {
 const MAX_PENDING_OUTPUT_DELTA_CHARS = 256 * 1024;
 
 export class ToolCall implements BaseChatToolCall {
+    protocolMetadata?: ToolCallProtocolMetadata;
     index: number;
     id: string;
     tool_name: string;
@@ -813,6 +815,12 @@ export class ToolCall implements BaseChatToolCall {
         </div>`;
     }
 
+    static fromOpenAI(raw: any): ToolCall {
+        const args = raw.function.arguments;
+        // Some providers return the literal string "null" instead of JSON null.
+        return new ToolCall(raw.index, raw.id, raw.function.name, args === 'null' ? '' : (args ?? ''));
+    }
+
     static assign(tool_call_obj: object): ToolCall {
         Object.setPrototypeOf(tool_call_obj, ToolCall.prototype);
         const tc = tool_call_obj as ToolCall;
@@ -843,6 +851,19 @@ export class ToolCallMessagePart implements BaseToolCallMessagePart {
      */
     constructor() {}
 
+    findByIdentity(id?: string, index?: number): ToolCall | undefined {
+        if (id) {
+            const exact = this.toolcalls.find((call) => call.id === id);
+            if (exact) return exact;
+        }
+        if (!Number.isInteger(index)) return undefined;
+        for (let i = this.toolcalls.length - 1; i >= 0; i--) {
+            const call = this.toolcalls[i];
+            if (call.index === index && (!id || typeof call.id !== 'string' || !call.id.trim())) return call;
+        }
+        return undefined;
+    }
+
     push(toolcall: ToolCall) {
         const hasValidId = typeof toolcall.id === 'string' && toolcall.id.trim().length > 0;
         const hasValidIndex = typeof toolcall.index === 'number' && Number.isInteger(toolcall.index);
@@ -851,21 +872,7 @@ export class ToolCallMessagePart implements BaseToolCallMessagePart {
             typeof toolcall.tool_name === 'string' &&
             toolcall.tool_name.trim().length > 0 &&
             toolcall.tool_name !== 'unknown';
-        let target = hasValidId ? this.toolcalls.find((tc) => tc.id === toolcall.id) : undefined;
-        if (target === undefined && hasValidIndex) {
-            for (let i = this.toolcalls.length - 1; i >= 0; i--) {
-                const candidate = this.toolcalls[i];
-                if (candidate.index !== toolcall.index) {
-                    continue;
-                }
-
-                const candidateHasValidId = typeof candidate.id === 'string' && candidate.id.trim().length > 0;
-                if (!hasValidId || !candidateHasValidId) {
-                    target = candidate;
-                    break;
-                }
-            }
-        }
+        let target = this.findByIdentity(hasValidId ? toolcall.id : undefined, toolcall.index);
         // 无 id、无 index、无 name 的分片只能是最新调用的参数续传：部分 OpenAI 兼容网关
         // 只在首片带 index/id，续传参数分片三者皆无。若在此新建调用，会凭空产生一个
         // tool_name 为空（且参数被劈开）的孤儿调用，进而让渲染层拿到 undefined 名称。
@@ -875,6 +882,7 @@ export class ToolCallMessagePart implements BaseToolCallMessagePart {
         if (target === undefined) {
             this.toolcalls.push(toolcall);
         } else {
+            target.protocolMetadata ??= toolcall.protocolMetadata;
             // Handle the case where args_string might be the string "null" instead of proper JSON.
             const args_to_append = toolcall.args_string === 'null' ? '' : (toolcall.args_string ?? '');
             target.args_string = (target.args_string ?? '') + args_to_append;
@@ -1794,10 +1802,27 @@ export class AssistantMessage implements BaseAssistantMessage {
      * Merges the give message to this message and returns itself
      */
     mergeChunk(chunk: AssistantMessage): AssistantMessage {
+        if (chunk instanceof ToolCallUpdateChunk) {
+            for (const update of chunk.updates) this.applyToolCallUpdate(update);
+            return this;
+        }
         for (const part of chunk.content) {
             this.appendPart(part);
         }
         return this;
+    }
+
+    private applyToolCallUpdate(update: ToolCallUpdate): void {
+        for (let i = this.content.length - 1; i >= this._thinkRoundStartPartIndex; i--) {
+            const part = this.content[i];
+            if (part.type !== 'tool_call') continue;
+            const call = part.findByIdentity(update.id, update.index);
+            if (call) {
+                if (update.id && !call.id) call.id = update.id;
+                call.protocolMetadata ??= update.protocolMetadata;
+                return;
+            }
+        }
     }
 
     /**
@@ -2276,11 +2301,12 @@ export class AssistantMessage implements BaseAssistantMessage {
         );
     }
 
-    private buildOpenAIMessagesFromParts(
+    buildOpenAIMessagesFromParts(
         parts: ReadonlyArray<AssistantMessagePart>,
         toolResultOverrides?: Map<string, string>,
         supportsVision: boolean = true,
-        hydratedToolImages?: ReadonlyMap<string, ToolResultImage[]>
+        hydratedToolImages?: ReadonlyMap<string, ToolResultImage[]>,
+        toolCallExtraContent?: (call: ToolCall) => object | undefined
     ): object[] {
         const messages: object[] = [];
 
@@ -2347,7 +2373,9 @@ export class AssistantMessage implements BaseAssistantMessage {
 
                     const toolCallObjects = validToolcalls.map((tc) => {
                         const shouldCompressArgs = tc.shouldUseLegacyCompressedArgsPlaceholder();
+                        const extraContent = toolCallExtraContent?.(tc);
                         return {
+                            ...(extraContent && { extra_content: extraContent }),
                             id: tc.id,
                             type: 'function',
                             function: {
@@ -2491,7 +2519,10 @@ export class AssistantMessage implements BaseAssistantMessage {
         return messages;
     }
 
-    static parseOpenAIMessage(openai_message: any): AssistantMessage {
+    static parseOpenAIMessage(
+        openai_message: any,
+        parseToolCall: (raw: any) => ToolCall | undefined = ToolCall.fromOpenAI
+    ): AssistantMessage {
         const message = new AssistantMessage();
 
         // 兼容不同 API 提供商的思考内容字段：优先 reasoning_content，其次 reasoning
@@ -2512,20 +2543,25 @@ export class AssistantMessage implements BaseAssistantMessage {
         if (tool_calls) {
             const part = new ToolCallMessagePart();
             for (const tool_call of tool_calls) {
-                const args = tool_call['function']['arguments'];
-                // Some providers return the literal string "null" instead of JSON null
-                const args_string = args === 'null' ? '' : (args ?? '');
-                const tc = new ToolCall(
-                    tool_call['index'],
-                    tool_call['id'],
-                    tool_call['function']['name'],
-                    args_string
-                );
-                part.push(tc);
+                const tc = parseToolCall(tool_call);
+                if (tc) part.push(tc);
             }
-            message.content.push(part);
+            if (part.toolcalls.length) message.content.push(part);
         }
         return message;
+    }
+}
+
+export interface ToolCallUpdate {
+    id?: string;
+    index?: number;
+    protocolMetadata?: ToolCallProtocolMetadata;
+}
+
+/** Stream-only updates for calls already declared. They carry no assistant content. */
+export class ToolCallUpdateChunk extends AssistantMessage {
+    constructor(readonly updates: readonly ToolCallUpdate[]) {
+        super();
     }
 }
 

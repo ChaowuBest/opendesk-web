@@ -1,11 +1,13 @@
 import { jest } from '@jest/globals';
 import * as http from 'http';
 import * as net from 'net';
+import { OpenAIAdapter } from '../../../main/aikernel/adapters/openai.js';
 import { LLM } from '../../../main/aikernel/llm.js';
 import { ChatContext, UserMessage } from '../../../main/aikernel/messages.js';
 import { fetchVisionSupportFromAPI, resolveModelVisionSupport } from '../../../main/utils/model-context.js';
 import { fetchModelUrl } from '../../../main/utils/model-network.js';
-import { Setting, isLogRawLlmRequestEnabled, DebugModeSchema } from '../../../main/utils/setting.js';
+import { classifyModelRequestError } from '../../../main/utils/model-request-error.js';
+import { Setting, isLogRawLlmRequestEnabled, DebugModeSchema, ModelInstance } from '../../../main/utils/setting.js';
 import { logger } from '../../../main/utils/logger.js';
 import { AbstractPlatform, setPlatform, type PlatformFetchOptions } from '../../../platforms/base.js';
 import { CliPlatform } from '../../../platforms/cli.js';
@@ -332,6 +334,98 @@ describe('model network configuration', () => {
             expect(process.env.NODE_TLS_REJECT_UNAUTHORIZED).toBeUndefined();
         } finally {
             infoSpy.mockRestore();
+        }
+    });
+
+    test.each([
+        {
+            limit: 'daily requests',
+            quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier',
+            expectedFinish: 'error',
+            expectedRequests: 1
+        },
+        {
+            limit: 'paid daily requests',
+            quotaId: 'GenerateRequestsPerDayPerProjectPerModel',
+            expectedFinish: 'error',
+            expectedRequests: 1
+        },
+        {
+            limit: 'daily input tokens',
+            quotaId: 'GenerateContentInputTokensPerModelPerDay-FreeTier',
+            expectedFinish: 'error',
+            expectedRequests: 1
+        },
+        {
+            limit: 'reworded monthly spend cap',
+            message: 'Quota exhausted: the monthly spending limit for this billing account has been reached.',
+            expectedFinish: 'error',
+            expectedRequests: 1
+        },
+        {
+            limit: 'monthly billing account spend',
+            message:
+                'Your billing account has exceeded its monthly spending cap. Please go to AI Studio to manage your billing.',
+            expectedFinish: 'error',
+            expectedRequests: 1
+        },
+        {
+            limit: 'requests per minute',
+            quotaId: 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier',
+            expectedFinish: 'stop',
+            expectedRequests: 2
+        }
+    ])('handles a Gemini 429 for $limit', async ({ quotaId, message, expectedFinish, expectedRequests }) => {
+        const platform = new RecordingPlatform();
+        setPlatform(platform);
+        const errorBody = {
+            code: 429,
+            message: message ?? 'Quota exceeded',
+            status: 'RESOURCE_EXHAUSTED',
+            details: quotaId
+                ? [
+                      {
+                          '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+                          violations: [{ quotaId: 'GenerateRequestsPerMinutePerProjectPerModel' }, { quotaId }]
+                      }
+                  ]
+                : undefined
+        };
+        const envelope = { error: errorBody };
+        const response = new Response(JSON.stringify(quotaId ? [envelope] : envelope), {
+            status: 429,
+            headers: { 'content-type': 'application/json', 'retry-after-ms': '1', 'x-should-retry': 'true' }
+        });
+        const fetch = jest.spyOn(platform, 'fetch').mockResolvedValueOnce(response);
+        const adapter = new OpenAIAdapter(
+            new ModelInstance(
+                'gemini-3.6-flash',
+                'https://generativelanguage.googleapis.com/v1beta/openai/',
+                'test-key',
+                true
+            )
+        );
+
+        const chunks = [];
+        for await (const chunk of adapter.streamComplete(userContext(), false)) {
+            chunks.push(chunk);
+        }
+
+        expect(fetch).toHaveBeenCalledTimes(expectedRequests);
+        expect(chunks.at(-1)?.finish_reason).toBe(expectedFinish);
+        if (expectedFinish === 'error') {
+            const error = chunks.at(-1)?.request_error;
+            expect(error?.metadata.status).toBe(429);
+            expect(error?.cause).toMatchObject({
+                error: {
+                    code: 429,
+                    status: 'RESOURCE_EXHAUSTED',
+                    message: errorBody.message,
+                    ...(quotaId ? { details: errorBody.details } : {})
+                }
+            });
+            expect(error?.message).not.toContain('QuotaFailure');
+            expect(classifyModelRequestError(error)).toBe('non_retryable');
         }
     });
 

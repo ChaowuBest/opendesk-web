@@ -52,6 +52,38 @@ describe('model-context reasoning efforts', () => {
         expect(resolveModelReasoningEfforts({ model_name: '' })).toEqual(['', 'none', 'low', 'medium', 'high', 'max']);
     });
 
+    test.each([
+        ['models/gemini-3.5-flash-lite', ['', 'low', 'medium', 'high']],
+        ['gemini-2.5-flash', ['', 'low', 'medium', 'high']],
+        ['gemini-2.5-flash-001', ['', 'low', 'medium', 'high']],
+        ['gemini-2.5-flash-preview-04-17', ['', 'low', 'medium', 'high']],
+        ['gemini-2.5-flash-lite', ['', 'none', 'low', 'medium', 'high']],
+        ['models/GEMINI-2.5-FLASH-LITE-001', ['', 'none', 'low', 'medium', 'high']],
+        ['gemini-3-pro-preview-06-05', ['', 'low', 'high']],
+        ['gemini-4-hydrogen', ['', 'low', 'medium', 'high', 'max']],
+        ['gemini-4-neon-001', ['', 'low', 'medium', 'high', 'max']],
+        ['gemini-2.5-flash-native-audio-preview-12-2025', ['']],
+        ['gemini-3.1-flash-lite-image-001', ['']],
+        ['gemini-9-flash-001', ['']],
+        ['gemini-3.8-flash-tts', ['']]
+    ])('按 Google 直连模型 %s 提供已知档位', (model_name, expected) => {
+        expect(
+            resolveModelReasoningEfforts({
+                model_name,
+                base_url: 'https://generativelanguage.googleapis.com/v1beta/openai/'
+            })
+        ).toEqual(expected);
+    });
+
+    test('同名 Gemini 模型经第三方提供方时保留原有档位', () => {
+        expect(
+            resolveModelReasoningEfforts({
+                model_name: 'gemini-3.5-flash-lite',
+                base_url: 'https://gateway.example/v1'
+            })
+        ).toEqual(['', 'none', 'low', 'medium', 'high', 'max']);
+    });
+
     test('buildSupportedEffortValues 过滤非法值并始终以默认项开头', () => {
         expect(buildSupportedEffortValues(undefined)).toEqual(['', 'none', 'low', 'medium', 'high', 'max']);
         expect(buildSupportedEffortValues(['none', 'low', 'medium', 'high'])).toEqual([

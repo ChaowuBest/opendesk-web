@@ -165,10 +165,9 @@ export function resolveAssistantMessageParts(
                 `assistant replay roundRef message mismatch: expected ${message.message_id}, got ${roundRef.assistantMessageId}`
             );
         }
-        return message.content.slice(roundRef.startPartIndex);
     }
 
-    const startPartIndex = replayInstruction?.startPartIndex;
+    const startPartIndex = roundRef?.startPartIndex ?? replayInstruction?.startPartIndex;
     if (startPartIndex === undefined) {
         return message.content;
     }

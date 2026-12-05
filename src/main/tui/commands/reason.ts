@@ -38,7 +38,12 @@ function getSupportedEffortTokens(): string[] {
     if (!model) {
         return [...REASONING_EFFORT_CLI_TOKENS];
     }
-    const supportedValues = resolveModelReasoningEfforts(model);
+    const provider = setting.data.providers?.find((item) => item.name === model.provider_name);
+    const supportedValues = resolveModelReasoningEfforts({
+        model_name: model.model_name,
+        base_url: provider?.base_url,
+        provider_type: provider?.provider_type
+    });
     return REASONING_EFFORT_CLI_TOKENS.filter((opt) =>
         supportedValues.includes(REASONING_EFFORT_CLI_TO_STORAGE[opt]! as ReasoningEffort)
     );

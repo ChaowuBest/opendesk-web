@@ -105,7 +105,12 @@ export interface ToolCallMicrocompactMetadata {
     replacement_text?: string;
 }
 
+export interface ToolCallProtocolMetadata {
+    google: { scope: string; thoughtSignature: string };
+}
+
 export interface BaseChatToolCall {
+    protocolMetadata?: ToolCallProtocolMetadata;
     index: number;
     id: string;
     tool_name: string;
