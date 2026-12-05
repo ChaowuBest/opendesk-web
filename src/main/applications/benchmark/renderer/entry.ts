@@ -1555,7 +1555,7 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
                 <div class="card-info">
                     <div class="card-title">${escapeHtml(entry.name)}</div>
                     <div class="card-subtitle">
-                        ${escapeHtml(this._t('benchmark.datasets.tracks', { count: entry.tracks.length }))} ·
+                        ${escapeHtml(this._t(this._locale === 'en-US' && entry.tracks.length === 1 ? 'benchmark.datasets.trackOne' : 'benchmark.datasets.tracks', { count: entry.tracks.length }))} ·
                         ${escapeHtml(this._t('benchmark.catalog.version', { version: entry.version }))}
                     </div>
                 </div>
@@ -1630,7 +1630,7 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
                 <div class="card-info">
                     <div class="card-title">${escapeHtml(dataset.name)}</div>
                     <div class="card-subtitle">
-                        ${escapeHtml(this._t('benchmark.datasets.tracks', { count: dataset.tracks.length }))} ·
+                        ${escapeHtml(this._t(this._locale === 'en-US' && dataset.tracks.length === 1 ? 'benchmark.datasets.trackOne' : 'benchmark.datasets.tracks', { count: dataset.tracks.length }))} ·
                         ${escapeHtml(this._t('benchmark.datasets.cases', { count: dataset.caseCount }))} ·
                         ${version ? `${escapeHtml(version)} · ` : ''}${escapeHtml(formatTime(dataset.importedAt))}
                     </div>
@@ -2201,7 +2201,7 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
                     <div class="modal-banner-text">
                         <h3 class="modal-banner-title">${escapeHtml(dataset.name)}</h3>
                         <div class="modal-banner-sub">
-                            ${escapeHtml(this._t('benchmark.datasets.tracks', { count: dataset.tracks.length }))} ·
+                            ${escapeHtml(this._t(this._locale === 'en-US' && dataset.tracks.length === 1 ? 'benchmark.datasets.trackOne' : 'benchmark.datasets.tracks', { count: dataset.tracks.length }))} ·
                             ${escapeHtml(this._t('benchmark.datasets.cases', { count: dataset.caseCount }))} ·
                             ${version ? `${escapeHtml(version)} · ` : ''}
                             ${escapeHtml(this._t('benchmark.datasets.importedAt', { time: formatTime(dataset.importedAt) }))}
@@ -2309,7 +2309,7 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
                     <div class="modal-banner-text">
                         <h3 class="modal-banner-title">${escapeHtml(entry.name)}</h3>
                         <div class="modal-banner-sub">
-                            ${escapeHtml(this._t('benchmark.datasets.tracks', { count: entry.tracks.length }))} ·
+                            ${escapeHtml(this._t(this._locale === 'en-US' && entry.tracks.length === 1 ? 'benchmark.datasets.trackOne' : 'benchmark.datasets.tracks', { count: entry.tracks.length }))} ·
                             ${escapeHtml(this._t('benchmark.catalog.version', { version: entry.version }))}${localVersionSuffix}
                         </div>
                     </div>

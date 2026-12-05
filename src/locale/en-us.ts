@@ -29,6 +29,9 @@ export const enUs: Record<string, string> = {
     'chat.steer.failed': 'Supplemental input was not submitted',
     'chat.steer.savedToQueue': 'Your message is saved in the queue for retrying or editing.',
 
+    'plugin.center.market.category.integrations': 'Integrations',
+    'plugin.center.market.category.developerTools': 'Developer tools',
+    'plugin.center.market.category.officeDocuments': 'Office documents',
     'credentials.oldPassword': 'Old password',
     'credentials.clear': 'Clear passwords',
     'credentials.clearConfirm':

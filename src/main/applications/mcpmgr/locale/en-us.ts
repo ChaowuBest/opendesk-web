@@ -10,6 +10,7 @@
  */
 
 export const enUs: Record<string, string> = {
+    'renderer.mcp.search.resultCount': 'Showing ${count} of ${total}',
     'app.name': 'MCP',
     'tool.label': 'MCP Tool',
     'discovery.activate.description':

@@ -10,6 +10,7 @@
  */
 
 export const zhCn: Record<string, string> = {
+    'renderer.note.count.notesOne': '${count} 条笔记',
     'app.name': '笔记',
 
     // ========== 应用事件描述 ==========

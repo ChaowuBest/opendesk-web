@@ -3802,7 +3802,8 @@ class NotesEntryWidget extends AgentOperableHTMLElement {
             }
         }
         if (count) {
-            count.textContent = this._t('renderer.note.count.notes', { count: this.deletedNotes.length });
+            const key = this._locale === 'en-US' && this.deletedNotes.length === 1 ? 'renderer.note.count.notesOne' : 'renderer.note.count.notes';
+            count.textContent = this._t(key, { count: this.deletedNotes.length });
         }
     }
 
