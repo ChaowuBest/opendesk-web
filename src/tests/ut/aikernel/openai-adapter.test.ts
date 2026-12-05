@@ -310,6 +310,36 @@ describe('OpenAIAdapter Gemini tool-call signatures', () => {
         expect(JSON.stringify(context)).not.toContain('skip_thought_signature_validator');
     });
 
+    test('replays an unsigned tool result from a failed saved Gemini task using the configured model path', async () => {
+        const model = new ModelInstance(
+            'models/gemini-3.5-flash',
+            'https://generativelanguage.googleapis.com/v1beta/openai/',
+            'test-key',
+            true
+        );
+        const context = createChatContext();
+        const call = new ToolCall(0, 'function-call-1', 'todomgr-getCurrentTime', '{}');
+        call.status = 'success';
+        call.result = '12:00 UTC';
+        const calls = new ToolCallMessagePart();
+        calls.push(call);
+        context.appendMessage(
+            new AssistantMessage([calls]).appendError('Stream Completion Failed', 'Missing thought_signature')
+        );
+        const restored = ChatContext.assign(JSON.parse(JSON.stringify(context)));
+        const adapter = createAdapterWithModelInstance(plainCompletionResponse, model);
+
+        await adapter.complete(buildRequestChatContext(restored), false);
+
+        const [request] = (adapter as any).client.chat.completions.create.mock.calls[0];
+        expect(request.model).toBe('models/gemini-3.5-flash');
+        expect(request.messages.slice(1, 3)).toMatchObject([
+            { role: 'assistant', tool_calls: [{ id: call.id, extra_content: migrationSignature }] },
+            { role: 'tool', tool_call_id: call.id, content: call.result }
+        ]);
+        expect(JSON.stringify(restored)).not.toContain('skip_thought_signature_validator');
+    });
+
     test('retains the signature of an accepted call when a task hook closes the stream', async () => {
         const model = new ModelInstance(
             'gemini-3-flash-preview',

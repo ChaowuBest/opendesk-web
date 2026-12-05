@@ -712,6 +712,11 @@ export class TaskState {
         }
         this._unbindChatContextMessageAppend?.();
         this._chat_context = chatContext;
+        // 加载历史消息后，新 turn 的代次不能与已保存的消息重叠。
+        for (const message of chatContext.messages) {
+            if (!(message instanceof UserMessage || message instanceof AssistantMessage)) continue;
+            this._turnGeneration = Math.max(this._turnGeneration, message.metadata?.execution?.generation ?? 0);
+        }
         this.bindChatContextMessageAppend();
         if (this._taskReviewActive) {
             this.recordTaskMessageActivityForReview();
