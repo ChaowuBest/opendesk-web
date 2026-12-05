@@ -99,6 +99,7 @@ test('the ready notification uses the localized provider name and the original a
         for (const [id, label, expected] of [
             ['weixin', '微信', 'WeChat'],
             ['feishu', '飞书', 'Feishu'],
+            ['telegram', 'Telegram Bot', 'Telegram Bot'],
             ['custom-channel', 'Custom channel', 'Custom channel']
         ]) {
             const channel = id === 'feishu' ? new FeishuChannel() : id === 'weixin' ? new WechatChannel() : undefined;
@@ -131,6 +132,7 @@ test('the ready notification uses the localized provider name and the original a
         expect(app.getChannelStates().map((state: { label: string }) => state.label)).toEqual([
             '微信',
             '飞书',
+            'Telegram Bot',
             'Custom channel'
         ]);
     } finally {

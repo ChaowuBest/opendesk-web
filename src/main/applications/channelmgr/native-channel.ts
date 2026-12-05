@@ -46,6 +46,21 @@ import { getOpendeskDirectory } from '../../utils/setting.js';
 import { getPlatform } from '../../../platforms/base.js';
 import { getLocale } from '../../../locale/index.js';
 
+const builtinChannelNames = new Map<string, string>([
+    ['weixin', '微信'],
+    ['feishu', '飞书'],
+    ['whatsapp', 'WhatsApp'],
+    ['zalouser', 'Zalo'],
+    ['telegram', 'Telegram'],
+    ['discord', 'Discord'],
+    ['slack', 'Slack'],
+    ['signal', 'Signal']
+]);
+
+export function resolveChannelDisplayName(channelId: string, pluginLabel?: string): string {
+    return pluginLabel?.trim() || builtinChannelNames.get(channelId) || channelId;
+}
+
 export interface NativeChannelHostDeps {
     /** 返回指定 channel 的 OpenDesk 侧配置（applications.channelmgr.<channelId>） */
     getConfig: (channelId: string) => any;
@@ -74,11 +89,6 @@ export interface NativeChannelEntry {
 /** 缓存的账号条目 */
 interface CachedAccount {
     account: ChannelAccount;
-}
-
-function resolveDisplayLabel(label: string | Record<string, string>, fallback: string): string {
-    // 按当前界面语言解析（字符串原样；对象按 BCP-47 主标签匹配，无匹配回退第一个条目）
-    return resolvePluginLocalizedText(label, getLocale()) ?? fallback;
 }
 
 /** 将原生入站消息映射为内部 InboundChannelMessage，并记录 target → chatType。 */
@@ -136,7 +146,7 @@ export class NativeChannelAdapter implements ChannelPlugin {
     get meta(): ChannelMeta {
         const { label, description, aliases } = this.channel.meta;
         return {
-            label: resolveDisplayLabel(label, this.id),
+            label: resolveChannelDisplayName(this.id, resolvePluginLocalizedText(label, getLocale())),
             description,
             aliases
         };

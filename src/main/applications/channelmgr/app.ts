@@ -65,7 +65,12 @@ import { AgentRegistry } from '../../aikernel/agents/registry.js';
 import { ApplicationRegistry } from '../registry.js';
 import { getModeDisplayName } from '../../aikernel/agents/common.js';
 import { Setting } from '../../utils/setting.js';
-import { createNativeChannelPluginEntry, isNativeChannelEntry, type NativeChannelEntry } from './native-channel.js';
+import {
+    createNativeChannelPluginEntry,
+    isNativeChannelEntry,
+    resolveChannelDisplayName,
+    type NativeChannelEntry
+} from './native-channel.js';
 import type { NativeChannelAdapter } from './native-channel.js';
 import type { ChannelAccountLoginParam } from '../../../../packages/plugin-sdk/src/index.js';
 import { ChannelInteractionService } from './interactions.js';
@@ -94,19 +99,6 @@ export interface ChannelRuntimeState {
     label: string;
 }
 
-const CHANNEL_DISPLAY_NAMES: Record<string, string> = {
-    whatsapp: 'WhatsApp',
-    zalouser: 'Zalo',
-    telegram: 'Telegram',
-    discord: 'Discord',
-    slack: 'Slack',
-    signal: 'Signal'
-};
-
-export function resolveChannelDisplayName(channelId: string, fallbackLabel?: string): string {
-    return CHANNEL_DISPLAY_NAMES[channelId] ?? fallbackLabel ?? channelId;
-}
-
 function hostChannelStatus(online: boolean, key: string, error?: string): ChannelAccountStatus {
     return {
         online,
@@ -125,6 +117,7 @@ export function resolveAccountDisplayName(
     return account?.accountName || accountId;
 }
 
+export { resolveChannelDisplayName };
 export { extractChannelReply } from './router.js';
 
 /** 会话引用的集合键：与激活任务注册表的绑定键同构 */

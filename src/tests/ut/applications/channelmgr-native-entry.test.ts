@@ -84,6 +84,17 @@ describe('渠道 label 按界面语言解析', () => {
         expect(createNativeChannelPluginEntry(partialMap, deps).channelPlugin.meta.label).toBe('Démo');
     });
 
+    test.each([
+        ['telegram', 'Telegram Bot', 'Telegram Bot'],
+        ['telegram', 'telegram', 'telegram'],
+        ['weixin', {}, '微信'],
+        ['feishu', '  ', '飞书'],
+        ['telegram', {}, 'Telegram']
+    ])('渠道 %s 优先使用插件名称，缺失时使用内置名 (%p)', (id, label, expected) => {
+        const channel = { ...makeChannel(), meta: { id, label } } as unknown as Channel;
+        expect(createNativeChannelPluginEntry(channel, deps).channelPlugin.meta.label).toBe(expected);
+    });
+
     test('无法解析时回退渠道 id', () => {
         const emptyMap = {
             meta: { id: 'demo', label: {} },
