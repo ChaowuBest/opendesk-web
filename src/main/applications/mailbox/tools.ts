@@ -21,7 +21,6 @@ import { z } from 'zod';
 import fs from 'fs';
 import nodePath from 'path';
 import type { MailboxApplication } from './app';
-import { currentTimeToolDisplayName } from '../../../common/locale/tool-names.js';
 import { t } from './locale/index.js';
 
 // ============================================================
@@ -1846,7 +1845,7 @@ export class GetCurrentTimeTool extends BaseTool<typeof GetCurrentTimeSchema> {
             'getCurrentTime',
             '获取当前精确的日期和时间。在需要知道"今天"、"明天"等相对日期时使用。',
             GetCurrentTimeSchema,
-            ...currentTimeToolDisplayName
+            'tools.getCurrentTime.name'
         );
         this.setExecutor(async () => {
             const now = new Date();

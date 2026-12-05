@@ -1572,6 +1572,7 @@ export const zhCn: Record<string, string> = {
     'tools.getAppInfo.name': '应用信息',
     'tools.getCalendarItems.name': '日程列表',
     'tools.getChannelConfig.name': '获取渠道配置',
+    'tools.getCurrentTime.name': '当前时间',
     'tools.getDeviceGatewayStatus.name': '网关状态',
     'tools.getEmailContent.name': '邮件内容',
     'tools.getEmailList.name': '邮件列表',

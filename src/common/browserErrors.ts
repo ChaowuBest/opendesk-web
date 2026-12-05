@@ -11,14 +11,15 @@
 
 import { escapeHtmlInsideJsTemplate } from './utils/escape.js';
 
-import { zhCn } from '../locale/zh-cn.js';
-import { applyLocaleParams } from './locale/pack.js';
-
 type BrowserErrorTranslator = (key: string, params?: Record<string, string | number>) => string;
 
-export function getErrorMessage(description: string): string {
-    const known = description.startsWith('ERR_') && zhCn[`renderer.browser.error.${description}`];
-    return known || applyLocaleParams(zhCn['renderer.browser.error.default'], { error: description });
+function getErrorMessage(description: string, t: BrowserErrorTranslator): string {
+    if (description.startsWith('ERR_')) {
+        const key = `renderer.browser.error.${description}`;
+        const message = t(key);
+        if (message !== key) return message;
+    }
+    return t('renderer.browser.error.default', { error: description });
 }
 
 /**
@@ -43,7 +44,6 @@ export interface ErrorInfo {
     code: number;
     description: string;
     url: string;
-    userMessage: string;
 }
 
 /**
@@ -60,15 +60,14 @@ export interface ErrorInfo {
  * 关键：使用 Chromium 错误页面的标准 DOM id/class，使得 embedBrowserUse 的
  * readPageInfo() 无需任何修改即可读取到错误信息。
  */
-export function buildErrorPageScript(errorInfo: ErrorInfo, title?: string, t?: BrowserErrorTranslator): string {
-    const defaultTitle = zhCn['renderer.browser.error.title'];
-    const reload = escapeHtmlInsideJsTemplate(t ? t('renderer.browser.error.reload') : zhCn['renderer.browser.error.reload']);
+export function buildErrorPageScript(errorInfo: ErrorInfo, t: BrowserErrorTranslator, title?: string): string {
+    const reload = escapeHtmlInsideJsTemplate(t('renderer.browser.error.reload'));
     const iconClass = getErrorIconClass(errorInfo.description);
     // 输出最终被包进 document.write(`...`) 的模板字面量，必须消解 ` $ \ 的逃逸
     const escUrl = escapeHtmlInsideJsTemplate(errorInfo.url);
-    const escMsg = escapeHtmlInsideJsTemplate(errorInfo.userMessage);
+    const escMsg = escapeHtmlInsideJsTemplate(getErrorMessage(errorInfo.description, t));
     const escCode = escapeHtmlInsideJsTemplate(errorInfo.description);
-    const escTitle = escapeHtmlInsideJsTemplate(title ?? (t ? t('renderer.browser.error.title') : defaultTitle));
+    const escTitle = escapeHtmlInsideJsTemplate(title ?? t('renderer.browser.error.title'));
     // 将原始 URL 编码后嵌入 data 属性，供重新加载时使用
     const encodedUrl = encodeURIComponent(errorInfo.url);
     return `document.open(); document.write(\`<!DOCTYPE html>
@@ -77,7 +76,7 @@ export function buildErrorPageScript(errorInfo: ErrorInfo, title?: string, t?: B
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-<title>${escapeHtmlInsideJsTemplate(title ?? defaultTitle)}</title>
+<title>${escTitle}</title>
 <style>
 body { margin:0; padding:0; background:#fafafa; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; }
 .error-container { display:flex; flex-direction:column; align-items:center; justify-content:center; height:100vh; padding:20px 16px; box-sizing:border-box; overflow:hidden; }

@@ -12,7 +12,7 @@
 import type { WebviewTag } from 'electron';
 import { BrowserInstance } from '../common/embedBrowserUse/renderer';
 import type { BrowserState, TabInfo } from '../common/embedBrowserUse/protocol';
-import { getErrorMessage, buildErrorPageScript, type ErrorInfo } from '../common/browserErrors';
+import { buildErrorPageScript, type ErrorInfo } from '../common/browserErrors';
 import {
     createWebviewSignalTokenStore,
     makeOpenerBridgeScript,
@@ -1481,12 +1481,10 @@ export class EmbeddedBrowser extends BrowserInstance {
             this.hideTabLoading(tab);
             if (errorCode === -3) return; // ERR_ABORTED：用户主动导航中断
 
-            const userMessage = getErrorMessage(errorDescription);
             tab.errorInfo = {
                 code: errorCode,
                 description: errorDescription,
-                url: validatedURL || tab.url,
-                userMessage
+                url: validatedURL || tab.url
             };
 
             // 更新 tab 标题显示错误
@@ -1729,7 +1727,7 @@ export class EmbeddedBrowser extends BrowserInstance {
         const title = isBrowserCertificateError(tab.errorInfo.description)
             ? getBrowserCertificateWarningTitle()
             : undefined;
-        const script = buildErrorPageScript(tab.errorInfo, title, browserT);
+        const script = buildErrorPageScript(tab.errorInfo, browserT, title);
         try {
             tab.webview.executeJavaScript(script);
         } catch {

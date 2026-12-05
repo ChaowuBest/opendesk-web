@@ -11,7 +11,7 @@
 
 import type { WebviewTag } from 'electron';
 import type { CertInfo } from '../app.js';
-import { getErrorMessage, buildErrorPageScript, type ErrorInfo } from '../../../../common/browserErrors';
+import { buildErrorPageScript, type ErrorInfo } from '../../../../common/browserErrors';
 import { showConfirmModal, escapeModalText } from '../../../../renderer/components/confirmModal.js';
 import {
     createBrowserHintPanel,
@@ -3329,12 +3329,10 @@ class BrowserEntryWidget extends HTMLElement {
             this.hideTabLoading(tab);
             if (errorCode === -3) return; // ERR_ABORTED：用户主动导航中断
 
-            const userMessage = getErrorMessage(errorDescription);
             tab.errorInfo = {
                 code: errorCode,
                 description: errorDescription,
-                url: validatedURL || tab.url,
-                userMessage
+                url: validatedURL || tab.url
             };
 
             // 更新 tab 标题显示错误
@@ -4166,11 +4164,14 @@ class BrowserEntryWidget extends HTMLElement {
         } else {
             const locale = this._locale ?? resolveRendererLocale();
             for (const [dateLabel, items] of groups) {
-                const displayDate = locale === 'zh-CN'
-                    ? dateLabel
-                    : new Date(items[0].timestamp).toLocaleDateString(locale, {
-                          year: 'numeric', month: 'long', day: 'numeric'
-                      });
+                const displayDate =
+                    locale === 'zh-CN'
+                        ? dateLabel
+                        : new Date(items[0].timestamp).toLocaleDateString(locale, {
+                              year: 'numeric',
+                              month: 'long',
+                              day: 'numeric'
+                          });
                 groupsHtml += `<div class="wb-hist-date-group">
                     <div class="wb-hist-date-label">${escapeHtml(displayDate)}</div>
                     ${items
@@ -4260,7 +4261,7 @@ class BrowserEntryWidget extends HTMLElement {
         const title = isBrowserCertificateError(tab.errorInfo.description)
             ? getBrowserCertificateWarningTitle()
             : undefined;
-        const script = buildErrorPageScript(tab.errorInfo, title, createRendererTranslator(this._locale));
+        const script = buildErrorPageScript(tab.errorInfo, createRendererTranslator(this._locale), title);
         try {
             tab.webview.executeJavaScript(script);
         } catch {

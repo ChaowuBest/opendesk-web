@@ -17,7 +17,6 @@ import { z } from 'zod';
 import { getTaskTodosForDisplay, setTaskTodos, type TaskTodo } from '../../aikernel/todos/task-todos';
 import type { TaskState } from '../../aikernel/states/tasks';
 import { escapeHtml } from '../../../common/utils/escape.js';
-import { currentTimeToolDisplayName } from '../../../common/locale/tool-names.js';
 import { t } from './locale/index.js';
 import { type TodoMgrApplication } from './app';
 import { describeLegacyRecurrence, describeTodoRecurrence } from './recurrence-description.js';
@@ -37,7 +36,7 @@ export class GetCurrentTimeTool extends BaseTool<typeof GetCurrentTimeArgsSchema
             'getCurrentTime',
             '获取当前精确的日期和时间，返回 UTC 绝对时间、本地时间、系统 IANA 时区和 UTC 偏移。创建 scheduled 触发器时使用 UTC triggerAt；重复任务使用 recurrence，周期 time 按目标 IANA timezone 的当地时间填写，间隔 anchorAt 使用 UTC。',
             GetCurrentTimeArgsSchema,
-            ...currentTimeToolDisplayName
+            'tools.getCurrentTime.name'
         );
         this.setExecutor(this.handleExecute.bind(this));
     }

@@ -1,12 +1,8 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { parse } from 'yaml';
 import { parseLocalePackJson } from '../../../common/locale/pack.js';
 import { enUs as skills } from '../../../main/applications/skillmgr/locale/en-us.js';
 import { enUs as core } from '../../../locale/en-us.js';
-import { enUs as builtin } from '../../../main/applications/builtin/locale/en-us.js';
-import { enUs as channelmgr } from '../../../main/applications/channelmgr/locale/en-us.js';
-import { enUs as knowledgebase } from '../../../main/applications/knowledgebase/locale/en-us.js';
-import { enUs as mailbox } from '../../../main/applications/mailbox/locale/en-us.js';
 
 const packs = new URL('../../../../resources/plugins/language-packs/locales/', import.meta.url);
 const categories = parse(
@@ -51,33 +47,45 @@ test.each(readdirSync(packs).filter((name) => name.endsWith('.json')))(
 
 const fullPacks = ['de-DE', 'fr-FR', 'id-ID', 'ja-JP', 'ko-KR', 'ru-RU', 'tr-TR'].map((tag) => tag + '.json');
 
-test.each(fullPacks)('%s localizes tool cards and profile controls without English fallback', (file) => {
-    const { entries } = parseLocalePackJson(JSON.parse(readFileSync(new URL(file, packs), 'utf8')), file);
-    const expected = Object.fromEntries([
-        ...Object.entries(core).filter(
-            ([key]) =>
-                [
-                    'nodeCard.',
-                    'taskCard.',
-                    'planCard.',
-                    'filemgr.card.',
-                    'renderer.personal.',
-                    'renderer.taskview.output.',
-                    'channel.status.',
-                    'permission.prompt.'
-                ].some((prefix) => key.startsWith(prefix)) ||
-                key === 'renderer.wizard.createTask' ||
-                key === 'sp.channel.runtimeField'
-        ),
-        ...Object.entries({ builtin, channelmgr, knowledgebase, mailbox }).flatMap(([app, dictionary]) =>
-            Object.entries(dictionary)
-                .filter(([key]) => key.startsWith('card.'))
-                .map(([key, value]) => [app + '.' + key, value])
-        )
-    ]);
-    const placeholders = (value: string) => [...new Set(value.match(/\$\{\w+\}/g))].sort();
-    expect(Object.keys(expected).filter((key) => !entries[key]?.trim())).toEqual([]);
-    for (const [key, value] of Object.entries(expected)) {
-        expect({ [key]: placeholders(entries[key]) }).toEqual({ [key]: placeholders(value) });
+const domains = new Map<string, Record<string, string>>([['', core]]);
+
+beforeAll(async () => {
+    const applications = new URL('../../../main/applications/', import.meta.url);
+    for (const app of readdirSync(applications)) {
+        const dictionary = new URL(app + '/locale/en-us.ts', applications);
+        if (existsSync(dictionary)) {
+            const { enUs } = await import(`../../../main/applications/${app}/locale/en-us.js`);
+            domains.set(app, enUs);
+        }
     }
+});
+
+test.each(fullPacks)('%s covers core and application dictionaries with matching placeholders', (file) => {
+    const { entries } = parseLocalePackJson(JSON.parse(readFileSync(new URL(file, packs), 'utf8')), file);
+    const placeholders = (value: string) => [...new Set(value.match(/\$\{\w+\}/g))].sort().join(',');
+    const missing = [];
+    const invalidPlaceholders = [];
+    for (const [domain, dictionary] of domains) {
+        for (const [key, source] of Object.entries(dictionary)) {
+            const qualified = domain ? domain + '.' + key : key;
+            const translated = entries[qualified] ?? entries[key];
+            if (!translated?.trim()) {
+                if (source.trim()) missing.push(qualified);
+            } else if (key.startsWith('renderer.skill.toolParam.') && source === '${description}') {
+                // English uses the schema's original English description. Other languages supply their own.
+                if (!translated.trim() || placeholders(translated)) invalidPlaceholders.push(qualified);
+            } else if (placeholders(translated) !== placeholders(source)) {
+                invalidPlaceholders.push(qualified);
+            }
+        }
+    }
+    expect(missing).toEqual([]);
+    expect(invalidPlaceholders).toEqual([]);
+});
+
+test('the Turkish sidebar uses localized action labels', () => {
+    const entries = JSON.parse(readFileSync(new URL('tr-TR.json', packs), 'utf8'));
+    expect(entries['renderer.sidebar.newTask']).toBe('Yeni görev');
+    expect(entries['renderer.sidebar.apps']).toBe('Uygulamalar');
+    expect(entries['renderer.sidebar.skills']).toBe('Beceriler');
 });

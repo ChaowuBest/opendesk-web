@@ -1613,6 +1613,7 @@ export const enUs: Record<string, string> = {
     'tools.getAppInfo.name': 'App Info',
     'tools.getCalendarItems.name': 'Calendar Items',
     'tools.getChannelConfig.name': 'Get Config',
+    'tools.getCurrentTime.name': 'Current Time',
     'tools.getDeviceGatewayStatus.name': 'Gateway Status',
     'tools.getEmailContent.name': 'Email Content',
     'tools.getEmailList.name': 'Email List',
