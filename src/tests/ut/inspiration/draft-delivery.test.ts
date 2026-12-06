@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { parseHTML } from 'linkedom';
 import {
     getAttachmentFileSupport,
-    assertAttachmentFilePathsSupported
+    assertAttachmentFilePathsSupported,
+    isAttachmentFilePathSupported
 } from '../../../main/aikernel/attachment-support.js';
 import { InspirationService } from '../../../main/applications/inspiration/prepare.js';
 import { translateInspiration } from '../../../main/applications/inspiration/locale/index.js';
@@ -111,7 +112,10 @@ test.each(['weekly-insight', 'meeting-follow-up', 'landing-page'])(
             expect((await fs.stat(filePath)).isFile()).toBe(true);
             expect(persisted.filePaths.includes(filePath) || persisted.text.includes(filePath)).toBe(true);
         }
-        expect(input.attachedFilePaths.length).toBe(caseId === 'weekly-insight' ? 1 : 0);
+        // 附件走真实输入组件策略：受支持扩展名的样例输入进附件列表，其余留作文本引用。
+        expect(input.attachedFilePaths).toEqual(
+            prepared.filePaths.filter((filePath) => isAttachmentFilePathSupported(filePath))
+        );
     }
 );
 
@@ -136,7 +140,9 @@ test('replacing successive case drafts clears old attachments and images using t
         await replaceDraft(input, prepared);
         expect(input.getCurrentText()).toBe(prepared.prompt);
         expect(input.attachedImages).toEqual([]);
-        expect(input.attachedFilePaths).toEqual(caseId === 'weekly-insight' ? prepared.filePaths : []);
+        expect(input.attachedFilePaths).toEqual(
+            prepared.filePaths.filter((filePath) => isAttachmentFilePathSupported(filePath))
+        );
         const persisted = JSON.parse(storage.get('opendesk:task-draft:delivery-task')!);
         expect(persisted.text).toBe(prepared.prompt);
         expect(persisted.images).toEqual([]);
