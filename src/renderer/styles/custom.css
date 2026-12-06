@@ -2838,12 +2838,19 @@ html[data-theme='dark'] .sb-chat-badge-failed {
 .sb-workspace-path-prefix {
     flex: 0 1 auto;
     overflow: hidden;
+    /* rtl 仅用于把省略号放到左侧；前缀内容必须包在 <bdi dir="ltr"> 里隔离方向，
+       否则 bidi 会把前缀末尾的 "/" 搬到行首（/D:/Projects）。dir="ltr" 是必须的：
+       路径语义恒为 LTR，只靠 bdi 会让 RTL 目录名把整段前缀反转 */
     direction: rtl;
     text-align: left;
     text-overflow: ellipsis;
 }
 .sb-workspace-path-tail {
     flex: 0 0 auto;
+    /* 末级目录名超长时不能撑破容器：prefix 已收缩到 0 后，tail 必须自行截断 */
+    overflow: hidden;
+    max-width: 100%;
+    text-overflow: ellipsis;
 }
 .sb-load-more {
     display: flex;
