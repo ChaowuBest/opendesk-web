@@ -177,6 +177,19 @@ export function resolveAssistantMessageParts(
     return message.content.slice(startPartIndex);
 }
 
+export function resolvePreloadedSkillCallIds(parts: ReadonlyArray<AssistantMessagePart>): ReadonlySet<string> {
+    const ids = new Set<string>();
+    for (const part of parts) {
+        if (part.type !== 'tool_call') continue;
+        for (const call of part.toolcalls) {
+            if (call.tool_name === 'skill-manager-LoadSkill' && call.id.startsWith('preload_')) {
+                ids.add(call.id);
+            }
+        }
+    }
+    return ids;
+}
+
 export function buildToolDefinitions(chatContext: ChatContext): AdapterToolDefinition[] {
     return Array.from(chatContext.getTools().entries()).map(([toolId, tool]) => ({
         name: toolId,

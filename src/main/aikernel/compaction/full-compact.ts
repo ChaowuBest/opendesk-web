@@ -1433,6 +1433,7 @@ export async function compactFullContext(
         candidate.system_prompt = chatContext.system_prompt;
         candidate.attachToolsets(...chatContext.toolsets.values());
         applyFullCompactResult(candidate, result);
+        // 压缩验收沿用通用消息口径，传输预算由实际发送请求的适配器校验。
         const payload = {
             messages: OpenAIAdapter.buildMessages(candidate, true, {
                 toolResultOverrides: options.toolResultOverrides

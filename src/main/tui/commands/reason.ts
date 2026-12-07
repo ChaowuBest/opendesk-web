@@ -21,7 +21,7 @@ import {
     labelForStoredReasoningEffort,
     type ReasoningEffort
 } from '../../../common/reasoning-effort.js';
-import { resolveModelReasoningEfforts } from '../../utils/model-context.js';
+import { resolveModelReasoningEfforts } from '../../aikernel/adapters/model-reasoning.js';
 import { t } from '../../../locale/index.js';
 
 const DISPLAY_OPTIONS = ['full', 'partial'];

@@ -12,7 +12,7 @@
 import type { ModeDecl } from '../../../../../aikernel/agents/common.js';
 import type { ExecutionHost, ExecutionNodeSummary } from '../../../../../aikernel/security/harness.js';
 import { REASONING_EFFORT_VALUES, type ReasoningEffort } from '../../../../../aikernel/types/reasoning.js';
-import { resolveModelReasoningEfforts } from '../../../../../utils/model-context.js';
+import { resolveModelReasoningEfforts } from '../../../../../aikernel/adapters/model-reasoning.js';
 import type { RemoteTaskManagerSubscriber, RemoteTaskUpdateSubscriber } from './public-session-sync.js';
 import type { LoadedPublicSessionTask, RemoteSessionTaskEntry } from './session-projector.js';
 
