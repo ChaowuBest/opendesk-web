@@ -847,10 +847,12 @@ export class Setting {
      * 与 setData 的区别：改动直接落在现有配置的 JSON 副本上，不用 schema 的规范化结果替换它
      * （不会 strip 未注册应用的配置、不会清理失效的 default_*_model 引用、不会填充默认值），
      * 也不触发需要新旧差异对比的应用级回调。落盘前只做一次 schema 校验，拒绝写出下次启动
-     * 无法解析的配置。提交后与 setData 一样通知全局订阅者（renderer 广播等），避免
-     * 「配置已落盘、界面却还在用旧值」。写盘失败时抛错，内存配置保持旧值。
+     * 无法解析的配置。提交后默认与 setData 一样通知全局订阅者（renderer 广播等），避免
+     * 「配置已落盘、界面却还在用旧值」；`notify:false` 用于列宽这类高频、无需广播的
+     * 纯展示配置，避免拖动列宽触发设置面板整体重渲染/子进程重启。
+     * 写盘失败时抛错，内存配置保持旧值。
      */
-    updateAndSave(mutator: (draft: SettingData) => void): void {
+    updateAndSave(mutator: (draft: SettingData) => void, options: { notify?: boolean } = {}): void {
         // 按 JSON 形状克隆；save 会排除仅当前运行有效的原始响应日志开关。
         const draft = JSON.parse(JSON.stringify(this.data)) as SettingData;
         mutator(draft);
@@ -862,7 +864,7 @@ export class Setting {
         const previousData = this.data;
         this.save(draft);
         this.data = draft;
-        Setting.notifyDataCommitted(previousData, this.data);
+        if (options.notify !== false) Setting.notifyDataCommitted(previousData, this.data);
     }
 
     /**

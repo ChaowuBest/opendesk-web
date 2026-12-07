@@ -275,10 +275,9 @@ class AgentGateApplication extends BaseApplication {
      *
      * 存全局 `gui_config.callsColWidths`（setting.json）。
      *
-     * ⚠️ 读写都**直接操作 setting.json 文件**，不走 `Setting.setData`：
-     * setData 会广播 `setting:changed`（设置面板整体重渲染）并可能触发应用
-     * 配置回调（onConfigChanged → 重启 AgentGate 子进程）—— 拖动列宽每次
-     * 都这样会让安全中心 iframe 重建、整页刷新（2026-11 实测）。
+     * 写走 `Setting.updateAndSave(..., { notify:false })`：统一走 schema 校验和
+     * 原子落盘，但不广播 `setting:changed`/不触发应用配置回调——否则拖动列宽会让
+     * 设置面板整体重渲染、AgentGate 子进程重启、安全中心 iframe 重建（2026-11 实测）。
      */
     getCallsColWidths(): Record<string, number> {
         // 先读内存（本次会话最新），再读文件（跨会话持久化）
@@ -301,29 +300,16 @@ class AgentGateApplication extends BaseApplication {
         }
     }
 
-    /** 保存实时状态表格列宽（直接写文件，不广播、不重启） */
+    /** 保存实时状态表格列宽（统一落盘，但不广播、不重启） */
     setCallsColWidths(widths: Record<string, number>): void {
         if (!widths || typeof widths !== 'object') return;
-        // 同步内存：后续其它设置走 Setting.setData 落盘时会带上，
-        // 否则会用不含 callsColWidths 的内存数据覆盖掉本文件写入。
         try {
-            const mem = Setting.getInstance().getData() as any;
-            if (mem?.gui_config) mem.gui_config.callsColWidths = widths;
-        } catch {
-            /* ignore */
-        }
-        try {
-            const file = path.join(getOpendeskDirectory(), 'setting.json');
-            const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-            raw.gui_config = { ...(raw.gui_config || {}), callsColWidths: widths };
-            // 与 Setting.save 相同的原子替换 + 0600（setting.json 含 API Key）
-            const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-            fs.writeFileSync(tmp, JSON.stringify(raw, null, 4), {
-                encoding: 'utf8',
-                flush: true,
-                mode: 0o600
-            });
-            fs.renameSync(tmp, file);
+            Setting.getInstance().updateAndSave(
+                (draft) => {
+                    draft.gui_config.callsColWidths = widths;
+                },
+                { notify: false }
+            );
         } catch {
             /* 保存失败不影响拖动本身 */
         }
