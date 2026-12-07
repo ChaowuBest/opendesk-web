@@ -3008,10 +3008,21 @@ class SettingPanel extends HTMLElement {
             this.updateState = await window.updateAPI.check();
             this.refreshUpdateSection();
         });
-        this.querySelector('#update-auto-download-toggle')?.addEventListener('change', (e) => {
+        this.querySelector('#update-auto-download-toggle')?.addEventListener('change', async (e) => {
+            // 事件对象在分发结束后会被复用，跨 await 前先同步捕获勾选值
+            const enabled = e.target.checked;
             if (!this.currentData.gui_config) this.currentData.gui_config = {};
-            this.currentData.gui_config.update_auto_download = e.target.checked;
-            this.saveImmediately();
+            this.currentData.gui_config.update_auto_download = enabled;
+            await this.saveImmediately();
+            if (!enabled) return;
+            // 勾选从关到开：等配置落盘后立即检查一次（主进程会现读开关并自动下载），免受最长 4 小时的周期等待；
+            // ready/installed 已有结果或 checking/downloading/installing 进行中时跳过，避免重复请求
+            const status = this.updateState?.status;
+            if (status !== 'idle' && status !== 'available' && status !== 'error') return;
+            this.updateState = { status: 'checking' };
+            this.refreshUpdateSection();
+            this.updateState = await window.updateAPI.check();
+            this.refreshUpdateSection();
         });
         // 设置页"查看版本说明"：仅展示更新内容，不调用 dismissReleaseNotes 落账
         this.querySelector('#view-current-release-notes')?.addEventListener('click', () => {

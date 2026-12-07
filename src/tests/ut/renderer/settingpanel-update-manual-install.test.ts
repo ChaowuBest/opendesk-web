@@ -184,6 +184,69 @@ describe('setting-panel update section manual install rendering', () => {
         expect(saveSettingObjectDetailed).toHaveBeenCalledWith(panel.currentData);
     });
 
+    test('turning on the auto-download toggle triggers an immediate update check after saving', async () => {
+        const panel = createPanel('zh-CN');
+        panel.currentData.gui_config.update_auto_download = false;
+        panel.updateState = { status: 'idle' };
+        panel.innerHTML = panel.renderUpdateSection();
+        panel._bindUpdateEvent();
+        const saveSettingObjectDetailed = jest.fn(async () => ({ data: {}, sideEffectFailures: [] }));
+        const check = jest.fn(async () => ({ status: 'ready', version: '0.3.8' }));
+        (window as unknown as { settingAPI: unknown }).settingAPI = {
+            loadSettingObject: jest.fn(async () => ({ data: {} })),
+            saveSettingObjectDetailed
+        };
+        (window as unknown as { updateAPI: unknown }).updateAPI = {
+            check,
+            download: jest.fn(),
+            applyManual: jest.fn()
+        };
+
+        const toggle = panel.querySelector('#update-auto-download-toggle') as HTMLInputElement;
+        toggle.checked = true;
+        toggle.dispatchEvent(new window.Event('change', { bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        await Promise.resolve();
+
+        expect(saveSettingObjectDetailed).toHaveBeenCalledTimes(1);
+        // 检查必须发生在配置落盘之后：主进程 check 会现读开关，顺序颠倒会读到旧值
+        expect(check.mock.invocationCallOrder[0]).toBeGreaterThan(
+            saveSettingObjectDetailed.mock.invocationCallOrder[0]
+        );
+        expect(check).toHaveBeenCalledTimes(1);
+        expect(panel.currentData.gui_config.update_auto_download).toBe(true);
+        expect(panel.updateState).toMatchObject({ status: 'ready' });
+    });
+
+    test('turning on the toggle while an update is ready skips the redundant check', async () => {
+        const panel = createPanel('zh-CN');
+        panel.currentData.gui_config.update_auto_download = false;
+        panel.updateState = { status: 'ready', version: '0.3.8', activeTaskCount: 0 };
+        panel.innerHTML = panel.renderUpdateSection();
+        panel._bindUpdateEvent();
+        const saveSettingObjectDetailed = jest.fn(async () => ({ data: {}, sideEffectFailures: [] }));
+        const check = jest.fn(async () => ({ status: 'idle' }));
+        (window as unknown as { settingAPI: unknown }).settingAPI = {
+            loadSettingObject: jest.fn(async () => ({ data: {} })),
+            saveSettingObjectDetailed
+        };
+        (window as unknown as { updateAPI: unknown }).updateAPI = {
+            check,
+            download: jest.fn(),
+            applyManual: jest.fn()
+        };
+
+        const toggle = panel.querySelector('#update-auto-download-toggle') as HTMLInputElement;
+        toggle.checked = true;
+        toggle.dispatchEvent(new window.Event('change', { bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        await Promise.resolve();
+
+        // ready 态（含 installed/busy 各态）：安装包已就绪或流程进行中，无需重新检查
+        expect(check).not.toHaveBeenCalled();
+        expect(panel.currentData.gui_config.update_auto_download).toBe(true);
+    });
+
     test('the manual install guidance renders in the English locale', () => {
         const panel = createPanel('en-US');
         const { statusText, action } = renderReadySection(panel);
