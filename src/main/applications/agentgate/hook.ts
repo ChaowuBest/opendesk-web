@@ -48,8 +48,9 @@ const AGENT_VERSION = '0.4.3';
  *
  * AgentGate 0.8.0 起默认开鉴权（auto 生成 token），不带就会 401 —— 而这里的
  * 失败分支是 **fail-open**（放行），等于安全网关静默失效。
- * worker 线程与主进程共享 process.env（bridge 注入 OPENDESK_AGENT_AUTH_TOKEN），
- * 若 hook 早于 bridge 初始化，退回读主进程落的 0600 文件。
+ * worker 线程通过 bridge 落盘的 0600 文件读取同一份 token；bridge 不再把 token
+ * 写进 process.env，避免工具 shell / MCP / 插件子进程继承。OPENDESK_AGENT_AUTH_TOKEN
+ * 仅作为显式覆盖保留（正常启动不会设置）。
  */
 function resolveAuthToken(): string {
     const fromEnv = process.env.OPENDESK_AGENT_AUTH_TOKEN || '';

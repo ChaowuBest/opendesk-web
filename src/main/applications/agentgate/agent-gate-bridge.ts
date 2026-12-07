@@ -31,6 +31,8 @@ import { getOpendeskDirectory } from '../../utils/setting.js';
 import { findExecutableInPath, mergeGlobalEnviron, asyncShellExec } from '../../utils/shellExec.js';
 import { getOpenDeskAppHost } from '../../../../packages/app-sdk/src/index.js';
 import { logger } from '../../utils/logger.js';
+import { redactUrlSecrets } from '../../utils/log-redaction.js';
+import { shouldInjectAuthHeader } from './auth-injection-scope.js';
 import { electron } from '../../../utils/electron.js';
 import { t } from '../../../locale/index.js';
 import {
@@ -93,8 +95,6 @@ interface BridgeStatus {
     mossRunning: boolean;
     gateRunning: boolean;
     llmAvailable: boolean;
-    /** 调用 AgentGate/AgentMoss 的 Bearer token（renderer 轮询用；不落日志） */
-    authToken: string;
 }
 
 function getLocalRuntimeUnavailableMessage(availability: HarmonyLocalRuntimeFeatureAvailability): string {
@@ -185,6 +185,8 @@ class AgentGateBridge {
      * webRequest 层统一处理，对界面完全透明，也不会漏。
      *
      * 只对**当前由本 bridge 拉起的两个端口**生效，其他本地服务不受影响。
+     * 端口之外还按发起请求的 frame 收紧：只允许应用顶层窗口和两个内部
+     * dashboard/console iframe，外部 iframe / webview 不再自动带 token。
      */
     private _installAuthHeaderInjector(): void {
         if (this._authInjectorInstalled) return;
@@ -201,21 +203,30 @@ class AgentGateBridge {
                 { urls: ['http://127.0.0.1/*', 'http://localhost/*', 'http://[::1]/*'] },
                 (details, callback) => {
                     try {
-                        const port = Number(new URL(details.url).port);
                         const token = this._authToken;
-                        const hit = !!token && !!port && (port === this.gateState.port || port === this.mossState.port);
+                        const frame = details.frame;
+                        const hit =
+                            !!token &&
+                            shouldInjectAuthHeader({
+                                url: details.url,
+                                frameUrl: frame?.url ?? null,
+                                frameIsTopLevel: frame?.parent === null,
+                                webContentsType: details.webContents?.getType() ?? null,
+                                gatePort: this.gateState.port,
+                                mossPort: this.mossState.port
+                            });
                         if (!this._authInjectLogged) {
                             this._authInjectLogged = true;
                             logger.info(
-                                `[AgentGateBridge] 注入器首个请求: ${details.url} port=${port} ` +
-                                    `gate=${this.gateState.port} moss=${this.mossState.port} token=${token ? token.length : 0} hit=${hit}`
+                                `[AgentGateBridge] 注入器首个请求: ${redactUrlSecrets(details.url)} ` +
+                                    `gate=${this.gateState.port} moss=${this.mossState.port} hit=${hit}`
                             );
                         }
                         if (hit) {
                             details.requestHeaders['Authorization'] = `Bearer ${token}`;
                         }
                     } catch {
-                        /* URL 解析失败：原样放行 */
+                        /* URL 解析失败 / frame 已销毁：原样放行 */
                     }
                     callback({ requestHeaders: details.requestHeaders });
                 }
@@ -257,8 +268,7 @@ class AgentGateBridge {
             gatePort: this.gateState.port,
             mossRunning,
             gateRunning,
-            llmAvailable,
-            authToken: this.getAuthToken()
+            llmAvailable
         };
     }
 
@@ -768,8 +778,9 @@ class AgentGateBridge {
             // 表现就是"任何 prompt 都提示 AgentMoss returned 401"。
             extraEnv['AGENT_MOSS_AUTH_TOKEN'] = authToken;
         }
-        // worker_threads 与主进程共享 process.env：hook 直接读这个变量即可。
-        process.env.OPENDESK_AGENT_AUTH_TOKEN = authToken;
+        // 不要把 token 写进主进程 process.env：工具 shell、MCP、插件子进程都会继承
+        // process.env，一句 `env` 就能把 AgentGate 全局 token 交给模型。hook 通过
+        // _authTokenPath() 的 0600 文件读取同一份 token（见 hook.ts resolveAuthToken）。
         // 主进程的 skillAttribution 等也按同一数据目录读 token 统计，保持与子进程一致。
         process.env.AGENT_MOSS_DATA_DIR = mossDataDir;
         // 跨源白名单：界面（renderer）调 127.0.0.1 是**跨源**——dev 下页面是

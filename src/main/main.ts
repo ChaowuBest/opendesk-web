@@ -77,6 +77,7 @@ import {
 } from './utils/recoverable-errors.js';
 import { createMainWindowCloseHandler, bringMainWindowToForeground } from './utils/window-close.js';
 import { registerNotificationMainWindowResolver } from './utils/system-notification.js';
+import { redactUrlSecrets } from './utils/log-redaction.js';
 import { installMainWindowNavigationGuard } from './utils/main-window-navigation.js';
 import { createReloadBudget, createWindowRecoveryController, freezeRecoveryProfile } from './utils/window-recovery.js';
 import { skillRegistry } from './applications/skillmgr/utils/skill-registry.js';
@@ -1226,11 +1227,13 @@ const createWindow = () => {
         url.startsWith('http://127.0.0.1') ||
         inAppSchemePrefixes.some((p) => url.startsWith(p));
     const openExternalLink = (url: string) => {
-        logger.info(`openLink: ${url}`);
+        // dashboard 的 ?token= 引导参数不能进日志：日志会被打包进反馈/诊断材料。
+        const safeUrl = redactUrlSecrets(url);
+        logger.info(`openLink: ${safeUrl}`);
         void getPlatform()
             .openExternal(url)
             .catch((error) => {
-                logger.warn(`openExternal failed for ${url}: ${error}`);
+                logger.warn(`openExternal failed for ${safeUrl}: ${error}`);
             });
     };
 

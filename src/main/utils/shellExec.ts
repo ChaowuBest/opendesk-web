@@ -698,6 +698,15 @@ export function buildChildProcessEnv(explicitEnv?: NodeJS.ProcessEnv): NodeJS.Pr
         const proxyEnv = getCachedProxyEnvVars();
         if (proxyEnv) Object.assign(env, proxyEnv);
     }
+
+    // 安全网关 token 只给 hook / AgentGate / AgentMoss 服务进程用，不能进入
+    // 工具 shell、MCP、插件、构建脚本等子进程——否则模型执行一句 `env` 就能
+    // 拿到 AgentGate 全局管理员 token。服务进程走 mergeGlobalEnviron + extraEnv
+    // 单独注入，不经过这里。
+    delete env.OPENDESK_AGENT_AUTH_TOKEN;
+    delete env.AGENT_GATE_AUTH_TOKEN;
+    delete env.AGENT_MOSS_AUTH_TOKEN;
+
     return getHostRuntime().transformProcessEnvironment?.(env, explicitEnv) ?? env;
 }
 

@@ -50,24 +50,24 @@ const CALLS_COL_DEFAULTS_KEY = 'agentgate-calls-colwidths-default-v3';
 
 /** 缓存最近一次从 bridge 拿到的端口，供同步代码路径（如 _loadDash）使用 */
 let _cachedGatePort: number | null = null;
-/** 缓存 Bearer token（AgentGate 0.8.0 / AgentMoss 0.16.14 起默认开鉴权） */
-let _cachedAuthToken: string | null = null;
 
-/** 同步取 Bearer 头；token 尚未拿到时不带（服务端会 401，调用方照常走错误分支）。 */
+/**
+ * 主进程 webRequest 注入器会按「顶层应用窗口 / 内部 dashboard·console iframe」
+ * 统一补 Authorization，renderer 不再持有 token，也不再把 token 拼进 URL。
+ * 保留空实现是为了让调用点的 headers 形状不变。
+ */
 function authHeadersSync(): Record<string, string> {
-    return _cachedAuthToken ? { Authorization: `Bearer ${_cachedAuthToken}` } : {};
+    return {};
 }
 
 /**
- * 取一次 bridge 状态并缓存 token / 端口。
+ * 取一次 bridge 状态并缓存端口。
  * callMainWorld 不同封装层可能返回 `{status,data}` 或已解包的对象，两种都兼容。
  */
 async function readBridgeStatus(): Promise<any> {
     try {
         const raw = await (window as any).applicationAPI?.callMainWorld('getBridgeStatus');
-        const status = raw?.data ?? raw;
-        if (status?.authToken) _cachedAuthToken = String(status.authToken);
-        return status;
+        return raw?.data ?? raw;
     } catch {
         return undefined;
     }
@@ -106,15 +106,13 @@ function consoleLangQuery(): string {
 /** 同步版：用缓存的 moss 端口拼 URL（端口未知时兜底 9090）；英文 locale 时追加 ?lang=en */
 function mossConsoleUrlSync(): string {
     const lang = consoleLangQuery();
-    // AgentMoss 0.16.14 起默认开鉴权：console 页面本身是公开的，但页面内的
-    // /console/api 请求要 Bearer。iframe 与父页面不同源，localStorage 不共享，
-    // 只能走 URL token（console 前端读取后落 localStorage 并清掉地址栏参数）。
-    const token = _cachedAuthToken ? `${lang ? '&' : '?'}token=${encodeURIComponent(_cachedAuthToken)}` : '';
+    // console 页面本身是公开的，/console/api 的 Bearer 由主进程注入器按
+    // 「frame 是 /console 内部页面」补上；不再把 token 拼进 iframe URL。
     if (typeof process !== 'undefined' && process.env?.AGENT_MOSS_CONSOLE_URL) {
-        return process.env.AGENT_MOSS_CONSOLE_URL.replace(/\/+$/, '') + '/console' + lang + token;
+        return process.env.AGENT_MOSS_CONSOLE_URL.replace(/\/+$/, '') + '/console' + lang;
     }
-    if (_cachedMossPort && _cachedMossPort > 0) return `http://127.0.0.1:${_cachedMossPort}/console${lang}${token}`;
-    return `http://127.0.0.1:${FALLBACK_MOSS_PORT}/console${lang}${token}`;
+    if (_cachedMossPort && _cachedMossPort > 0) return `http://127.0.0.1:${_cachedMossPort}/console${lang}`;
+    return `http://127.0.0.1:${FALLBACK_MOSS_PORT}/console${lang}`;
 }
 
 // ── Theme & Locale Helpers ───────────────────────────────────────────────────
@@ -2229,7 +2227,6 @@ class AgentGateEntryWidget extends HTMLElement {
         try {
             const status = await (window as any).applicationAPI?.callMainWorld('getBridgeStatus');
             port = status?.mossPort || 0;
-            if (status?.authToken) _cachedAuthToken = String(status.authToken);
             // 用 bridge 实际分配的 moss 端口拼 iframe URL，并缓存供同步路径使用。
             // 修复：此前 _renderConsole 用 mossConsoleUrlSync()，而 _cachedMossPort 从未被
             // resolveMossConsoleUrl() 赋值（该函数无调用点），导致恒走 FALLBACK_MOSS_PORT(9090)，
@@ -2369,10 +2366,8 @@ class AgentGateEntryWidget extends HTMLElement {
     async _loadDash(panel: HTMLElement, healthData?: any) {
         try {
             const base = await resolveBaseUrl();
-            // 看板需要全局 token。这里用裸 URL + Authorization 头（主进程拦截器会补上）：
-            // AgentGate 0.8.1 起看板路由接受 Bearer；走 ?token= 会 302，而跨源请求
-            // 跟随重定向时 SameSite=Strict 的 Cookie 不会带上，仍然 401。
-            if (!_cachedAuthToken) await readBridgeStatus();
+            // 看板需要全局 token。这里用裸 URL，Authorization 由主进程 webRequest
+            // 注入器按「顶层应用窗口」补上；不走 ?token= 302（跨源时 Cookie 带不上）。
             const dashboardUrl = `${base}/dashboard/`;
             const r = await fetch(dashboardUrl, { headers: authHeadersSync() });
             if (r.ok) {
