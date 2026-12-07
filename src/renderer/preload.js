@@ -1310,6 +1310,12 @@ if (shouldExposeMainWindowAPIs()) {
             if (result.status !== 'ok') throw new Error(result.message);
             return result.data;
         },
+        // 关闭自动下载后：available 态由用户显式下载安装包
+        download: async () => {
+            const result = await ipcRenderer.invoke('updater:download');
+            if (result.status !== 'ok') throw new Error(result.message);
+            return result.data;
+        },
         restart: async () => {
             const result = await ipcRenderer.invoke('updater:restart');
             if (result.status !== 'ok') throw new Error(result.message);

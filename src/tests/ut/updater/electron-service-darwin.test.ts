@@ -71,6 +71,12 @@ jest.unstable_mockModule('../../../main/utils/electron-ipc.js', () => ({
     safeSendToWebContents: jest.fn()
 }));
 
+jest.unstable_mockModule('../../../main/utils/setting.js', () => ({
+    Setting: {
+        getInstance: () => ({ getData: () => ({ gui_config: { update_auto_download: true } }) })
+    }
+}));
+
 const submitUpdateToService = jest.fn(async () => ({
     protocolVersion: 1,
     requestId: 'request-id',

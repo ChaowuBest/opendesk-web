@@ -14,6 +14,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { app, ipcMain } from 'electron';
 import { GlobalState } from '../aikernel/states/global.js';
+import { Setting } from '../utils/setting.js';
 import { safeSendToWebContents } from '../utils/electron-ipc.js';
 import { getPlatform } from '../../platforms/base.js';
 import { isValidVersion } from '../utils/version.js';
@@ -155,13 +156,24 @@ export function registerElectronUpdateService(options: ElectronUpdateServiceOpti
             status: 'ok',
             data: { status: 'unsupported' } satisfies UpdateState
         }));
+        ipcMain.handle('updater:download', () => ({
+            status: 'ok',
+            data: { status: 'unsupported' } satisfies UpdateState
+        }));
         ipcMain.handle('updater:restart', () => ({ status: 'ok', data: false }));
         ipcMain.handle('updater:applyManual', () => ({ status: 'ok', data: false }));
         return undefined;
     }
 
-    const manualInstall = process.platform === 'darwin';
-    const installerExtension = manualInstall ? '.dmg' : '.exe';
+    // 软件更新统一走「用户确认安装」：下载校验完成停在 ready，
+    // macOS 由本地替换 .app（installManually），Windows 由系统更新服务（applyManualUpdate 内提交），
+    // 未确认时即使重启应用也保持当前版本
+    const manualInstall = true;
+    const darwin = process.platform === 'darwin';
+    const installerExtension = darwin ? '.dmg' : '.exe';
+    // 读取用户设置里的自动下载开关（默认开启）；关闭后所有自动检查与下载都停
+    const isAutoUpdateDownloadEnabled = () =>
+        Setting.getInstance().getData().gui_config?.update_auto_download !== false;
     const allowUnverified = process.env.OPENDESK_UPDATE_ALLOW_UNVERIFIED === '1';
     const localTestInstaller = process.env.OPENDESK_UPDATE_TEST_INSTALLER;
     const localTestVersion = process.env.OPENDESK_UPDATE_TEST_VERSION;
@@ -175,7 +187,11 @@ export function registerElectronUpdateService(options: ElectronUpdateServiceOpti
         stateDirectory,
         manualInstall,
         installerExtension,
-        installManually: manualInstall ? installReadyDmg : undefined,
+        // 仅 macOS 有本地安装实现（挂载 DMG 替换 .app bundle）；Windows 交由系统更新服务
+        installManually: darwin ? installReadyDmg : undefined,
+        // 用户关闭自动下载（update_auto_download）后：自动检查不再执行，
+        // 手动「检查更新」也只进入 available 提示，安装包由用户显式下载
+        autoDownload: isAutoUpdateDownloadEnabled,
         fetchRelease: async () => {
             if (!localTestInstaller)
                 return fetchLatestRelease(
@@ -226,7 +242,7 @@ export function registerElectronUpdateService(options: ElectronUpdateServiceOpti
         flushState: () => GlobalState.getInstance().taskManagerState.flushAllPendingSaves(),
         prepareWindowsForQuit: options.prepareWindowsForQuit,
         relaunch: () => {
-            if (manualInstall) {
+            if (darwin) {
                 // macOS 二期：.app 已原位替换，重启同一路径即新版本
                 app.relaunch();
                 return;
@@ -260,18 +276,23 @@ export function registerElectronUpdateService(options: ElectronUpdateServiceOpti
 
     ipcMain.handle('updater:getState', () => ({ status: 'ok', data: coordinator.getState() }));
     ipcMain.handle('updater:check', async () => ({ status: 'ok', data: await coordinator.checkForUpdates() }));
+    // available 态下用户显式请求下载（不受自动下载开关限制）
+    ipcMain.handle('updater:download', async () => ({
+        status: 'ok',
+        data: await coordinator.downloadUpdate()
+    }));
     ipcMain.handle('updater:restart', async () => ({
         status: 'ok',
         data: await coordinator.restartToApplyUpdate()
     }));
-    // macOS 手动安装：ready 后由用户触发挂载 DMG 替换 .app，成功后进入 installed 等待重启
+    // 用户确认安装：macOS 挂载 DMG 替换 .app，Windows 提交系统更新服务，成功后进入 installed 等待重启
     ipcMain.handle('updater:applyManual', async () => ({
         status: 'ok',
         data: await coordinator.applyManualUpdate()
     }));
 
     const reportHealthy = () => {
-        if (manualInstall) return; // macOS 无 Windows 更新系统服务可上报
+        if (darwin) return; // macOS 无 Windows 更新系统服务可上报
         void reportUpdateHealthToService(app.getVersion(), process.pid)
             .then((response) => {
                 if (response.code === 'health_recorded' || response.code === 'cleanup_completed') {
@@ -290,14 +311,18 @@ export function registerElectronUpdateService(options: ElectronUpdateServiceOpti
         else reportHealthy();
     }
 
-    void coordinator.restore().then(async (state) => {
+    void coordinator.restore().then((state) => {
         if (state.status === 'ready') {
+            // 恢复就绪包后停在 ready 等用户确认：未点「立即安装」时即使重启也保持当前版本
             options.logInfo(`[updater] Restored downloaded update ${state.version}`);
-            await coordinator.submitPendingUpdate();
             return;
         }
+        if (!isAutoUpdateDownloadEnabled()) return; // 用户关闭自动下载：不做任何自动检查
         void coordinator.checkForUpdates();
     });
-    setInterval(() => void coordinator.checkForUpdates(), UPDATE_CHECK_INTERVAL_MS).unref();
+    setInterval(() => {
+        if (!isAutoUpdateDownloadEnabled()) return; // 用户关闭自动下载：周期检查直接跳过
+        void coordinator.checkForUpdates();
+    }, UPDATE_CHECK_INTERVAL_MS).unref();
     return coordinator;
 }
