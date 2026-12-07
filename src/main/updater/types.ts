@@ -23,6 +23,7 @@ export type UpdateState =
     | { status: 'unsupported' }
     | { status: 'checking' }
     | { status: 'upToDate'; checkedAt: string }
+    | { status: 'available'; version: string; notes?: string }
     | { status: 'downloading'; version: string; receivedBytes: number; totalBytes?: number }
     | { status: 'ready'; version: string; installerPath: string; notes?: string; activeTaskCount: number }
     | { status: 'installing'; version: string }

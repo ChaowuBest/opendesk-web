@@ -32,12 +32,17 @@ export interface UpdateCoordinatorDependencies {
     prepareWindowsForQuit: () => Promise<boolean>;
     relaunch: () => void;
     quit: () => void;
-    // 手动安装模式（macOS）：下载校验完成后停在 ready，安装由 applyManualUpdate 本地完成
+    // 手动安装模式：下载校验完成后停在 ready，安装由 applyManualUpdate 触发
+    // （macOS 本地替换 .app bundle；Windows 经系统更新服务）
     manualInstall?: boolean;
     // 安装包扩展名校验：Windows 为 .exe（默认），macOS 为 .dmg
     installerExtension?: string;
-    // 手动安装模式的本地安装实现（macOS：挂载 DMG 替换 .app bundle），成功即视为 installed
+    // 手动安装模式的本地安装实现（macOS：挂载 DMG 替换 .app bundle），成功即视为 installed；
+    // 未提供时（Windows）applyManualUpdate 转为把就绪包提交系统更新服务
     installManually?: (record: ReadyUpdateRecord) => Promise<void>;
+    // 自动下载开关（读取用户设置）：返回 false 时检测到新版本只进入 available 提示，
+    // 安装包由用户通过 downloadUpdate 显式拉取；未提供视为开启
+    autoDownload?: () => boolean;
     onStateChanged?: (state: UpdateState) => void;
 }
 
@@ -104,7 +109,7 @@ export class UpdateCoordinator {
         }
     }
 
-    async checkForUpdates(): Promise<UpdateState> {
+    async checkForUpdates(download = false): Promise<UpdateState> {
         if (
             this.state.status === 'installed' ||
             this.state.status === 'restarting' ||
@@ -123,13 +128,18 @@ export class UpdateCoordinator {
             });
             return this.operation;
         }
-        this.operation = this.performCheck().finally(() => {
+        this.operation = this.performCheck(download).finally(() => {
             this.operation = undefined;
         });
         return this.operation;
     }
 
-    private async performCheck(): Promise<UpdateState> {
+    // available 态下用户显式请求下载：等价于一次强制下载的检查（不受 autoDownload 设置影响）
+    async downloadUpdate(): Promise<UpdateState> {
+        return this.checkForUpdates(true);
+    }
+
+    private async performCheck(download: boolean): Promise<UpdateState> {
         this.setState({ status: 'checking' });
         try {
             const release = await this.dependencies.fetchRelease();
@@ -142,6 +152,10 @@ export class UpdateCoordinator {
                 !safeName.toLowerCase().endsWith(this.expectedInstallerExtension)
             ) {
                 throw new Error('Release contains an invalid installer filename');
+            }
+            if (!download && this.dependencies.autoDownload?.() === false) {
+                // 用户关闭了自动下载：只记录「有新版本」，安装包不落盘
+                return this.setState({ status: 'available', version: release.version, notes: release.notes });
             }
             await fs.promises.mkdir(this.dependencies.stateDirectory, { recursive: true });
             const installerPath = path.join(this.dependencies.stateDirectory, safeName);
@@ -167,7 +181,7 @@ export class UpdateCoordinator {
             await fs.promises.rename(`${this.readyRecordPath}.tmp`, this.readyRecordPath);
             this.pendingRecord = record;
             const readyState = this.setState({ ...record, status: 'ready', activeTaskCount: 0 });
-            // 手动安装模式：包就绪即停在 ready，等用户触发 applyManualUpdate 本地安装
+            // 手动安装模式：包就绪即停在 ready，等用户触发 applyManualUpdate 安装
             if (this.dependencies.manualInstall) return readyState;
             return await this.submitRecord(record);
         } catch (error) {
@@ -191,16 +205,21 @@ export class UpdateCoordinator {
         return (this.state as UpdateState).status === 'installed';
     }
 
-    // 手动安装模式（macOS 二期）：ready 后由用户触发的本地安装，
-    // 成功后与 Windows 服务安装一样进入 installed，再由 restartToApplyUpdate 重启
+    // 手动安装模式：ready 后由用户触发的安装，
+    // macOS 走本地替换（installManually 挂载 DMG 替换 .app bundle），
+    // Windows 无本地实现，转为把就绪包提交系统更新服务，成功后进入 installed，
+    // 再由 restartToApplyUpdate 重启
     async applyManualUpdate(): Promise<boolean> {
-        if (!this.dependencies.manualInstall || !this.dependencies.installManually) return false;
+        if (!this.dependencies.manualInstall) return false;
         const record = this.pendingRecord;
         if (!record || this.state.status !== 'ready') return false;
-        this.operation = this.performManualInstall(record).finally(() => {
+        const operation = this.dependencies.installManually
+            ? this.performManualInstall(record)
+            : this.submitRecord(record);
+        this.operation = operation.finally(() => {
             this.operation = undefined;
         });
-        const state = await this.operation;
+        const state = await operation;
         return state.status === 'installed';
     }
 
