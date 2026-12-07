@@ -2019,8 +2019,9 @@ export const enUs: Record<string, string> = {
     'sp.update.installing': 'Installing',
     'sp.update.installNow': 'Install Now',
     'sp.update.restart': 'Restart Now',
-    'sp.update.autoDownload': 'Automatically download update installers',
-    'sp.update.autoDownload.desc': 'When off, new versions are only found by manual checks and downloaded on demand',
+    'sp.update.autoDownload': 'Automatically Check for Updates',
+    'sp.update.autoDownload.desc':
+        'When enabled, OpenDesk automatically checks for updates, downloads installers, and prompts you to install them manually. When disabled, check for updates manually.',
     'sp.update.viewCurrentNotes': 'Current Version Notes',
     'sp.update.viewLatestNotes': 'Latest Version Notes',
     'update.installed.title': 'Update Installed',
