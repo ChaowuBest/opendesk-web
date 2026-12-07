@@ -161,9 +161,9 @@ import { buildTaskContextDiagnostics } from './aikernel/context/task-diagnostics
 import {
     lookupKnownContextSize,
     lookupKnownMaxOutputTokens,
-    resolveModelVisionSupport,
-    resolveModelReasoningEfforts
+    resolveModelVisionSupport
 } from './utils/model-context.js';
+import { resolveModelReasoningEfforts } from './aikernel/adapters/model-reasoning.js';
 import { fetchModelUrl } from './utils/model-network.js';
 import { fetchProviderModelNames } from './utils/provider-models.js';
 import { LLM } from './aikernel/llm.js';

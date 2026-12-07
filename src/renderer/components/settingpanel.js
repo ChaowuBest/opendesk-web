@@ -2748,11 +2748,11 @@ class SettingPanel extends HTMLElement {
                 <div class="sp-form-group" style="margin-bottom:0">
                     <label class="sp-form-label" for="scale-factor-input">${this._t('sp.general.displaySize')}</label>
                     <div style="display:flex;align-items:center;gap:8px">
-                        <div style="display:flex;align-items:center;gap:4px;flex-shrink:0">
-                            <input type="number" id="scale-factor-input" value="${Math.round(scaleFactor * 100)}" min="50" max="200" step="5" style="width:52px;text-align:right" class="sp-form-input">
+                        <div style="display:flex;align-items:center;gap:4px;flex:1;min-width:0;overflow:hidden">
+                            <input type="number" id="scale-factor-input" value="${Math.round(scaleFactor * 100)}" min="50" max="200" step="5" style="flex:0 1 64px;min-width:60px;text-align:right" class="sp-form-input">
                             <span style="font-size:13px;color:var(--sp-color-text-tertiary);flex-shrink:0">%</span>
                         </div>
-                        <span style="margin-left:auto;font-size:11px;color:var(--sp-color-text-tertiary);display:flex;align-items:center;gap:3px;white-space:nowrap">
+                        <span style="margin-left:auto;flex-shrink:0;font-size:11px;color:var(--sp-color-text-tertiary);display:flex;align-items:center;gap:3px;white-space:nowrap">
                             ${navigator.platform?.includes('Mac') ? '⌘' : 'Ctrl'} + <kbd style="padding:1px 4px;background:var(--sp-color-border-light);border-radius:3px;font-size:11px;color:var(--sp-color-text-secondary)">+</kbd> / <kbd style="padding:1px 4px;background:var(--sp-color-border-light);border-radius:3px;font-size:11px;color:var(--sp-color-text-secondary)">-</kbd>
                         </span>
                     </div>

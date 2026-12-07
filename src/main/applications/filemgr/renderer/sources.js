@@ -1556,7 +1556,13 @@ function createSourceCard(doc, initialSource, mode, options) {
     row1.className = 'row1';
     const path = doc.createElement('span');
     path.className = 'path';
-    path.textContent = formatDisplayPath(source.path);
+    // .path 的 unicode-bidi:plaintext 会按首强字符推断段落方向，RTL 目录名
+    // 会让路径整体反转（…/مشروع → عورشم/…）。路径语义恒为 LTR，用显式
+    // dir="ltr" 的 bdi 隔离，使反转只作用于目录名内部而不影响分隔符顺序
+    const pathText = doc.createElement('bdi');
+    pathText.dir = 'ltr';
+    pathText.textContent = formatDisplayPath(source.path);
+    path.append(pathText);
     path.title = source.path || '未命名数据源';
     const actions = createSourceActionsMenu(doc, getSource, options);
     row1.append(path, actions.element);

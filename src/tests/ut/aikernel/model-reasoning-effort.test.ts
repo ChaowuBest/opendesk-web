@@ -4,7 +4,8 @@ import {
     buildSupportedEffortValues
 } from '../../../common/reasoning-effort.js';
 import { REASONING_EFFORT_VALUES } from '../../../main/aikernel/types/reasoning.js';
-import { lookupKnownReasoningEfforts, resolveModelReasoningEfforts } from '../../../main/utils/model-context.js';
+import { lookupKnownReasoningEfforts } from '../../../main/utils/model-context.js';
+import { resolveModelReasoningEfforts } from '../../../main/aikernel/adapters/dialect/index.js';
 
 describe('model-context reasoning efforts', () => {
     test('系统档位包含 none/low/medium/high/max', () => {

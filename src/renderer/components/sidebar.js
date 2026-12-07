@@ -2841,8 +2841,8 @@ class SideBar extends HTMLElement {
         const workspace = group.workspace || '';
         const normalizedWorkspace = workspace.replace(/\\/g, '/');
         const pathSeparatorIndex = normalizedWorkspace.lastIndexOf('/');
-        const pathPrefix =
-            pathSeparatorIndex >= 0 ? normalizedWorkspace.slice(0, pathSeparatorIndex + 1) : normalizedWorkspace;
+        // 无分隔符的相对工作空间只渲染一次：若 prefix 也取整段路径，会显示成 OpenDeskOpenDesk
+        const pathPrefix = pathSeparatorIndex >= 0 ? normalizedWorkspace.slice(0, pathSeparatorIndex + 1) : '';
         const pathTail =
             pathSeparatorIndex >= 0 ? normalizedWorkspace.slice(pathSeparatorIndex + 1) : normalizedWorkspace;
         const initial = escapeHtml((group.label || this._t('renderer.sidebar.defaultWorkspace')).charAt(0));
@@ -2862,9 +2862,9 @@ class SideBar extends HTMLElement {
                 )}">
                     ${
                         workspace
-                            ? `<span class="sb-workspace-path-prefix">${escapeHtml(
+                            ? `<span class="sb-workspace-path-prefix"><bdi dir="ltr">${escapeHtml(
                                   pathPrefix
-                              )}</span><span class="sb-workspace-path-tail">${escapeHtml(pathTail)}</span>`
+                              )}</bdi></span><span class="sb-workspace-path-tail">${escapeHtml(pathTail)}</span>`
                             : escapeHtml(this._t('renderer.sidebar.defaultWorkspace'))
                     }
                 </span>

@@ -11,11 +11,7 @@
 
 import { fetchModelUrl, type ModelNetworkConfig } from './model-network.js';
 import { TelemetryOperation, TelemetryOperationRegistry } from '../telemetry/operation.js';
-import {
-    REASONING_EFFORT_LEVELS,
-    type ReasoningEffort,
-    type ReasoningEffortLevel
-} from '../../common/reasoning-effort.js';
+import { type ReasoningEffortLevel } from '../../common/reasoning-effort.js';
 
 /**
  * 已知模型的信息记录，合并了上下文窗口大小、最大输出 token、视觉支持和推理档位。
@@ -1340,7 +1336,7 @@ export function isNativeOpenAIEndpoint(baseUrl: string | undefined): boolean {
  * - `undefined`：不是内置 OpenAI 型号，调用方应沿用「未知 → 全部档位」的保守策略；
  * - `[]`：是内置型号但表中未声明任何档位（如 gpt-4o），即明确不支持推理档位。
  */
-function lookupOpenAIFamilyEfforts(modelName: string): ReasoningEffortLevel[] | undefined {
+export function lookupOpenAIFamilyEfforts(modelName: string): ReasoningEffortLevel[] | undefined {
     let key = normalize(stripProviderPrefix(modelName));
     if (!/^(?:gpt-\d|o\d+(?:-|$))/.test(key)) return undefined;
     while (key) {
@@ -1388,91 +1384,4 @@ export function resolveModelVisionSupport(model: { model_name: string; vision?: 
  */
 export function lookupKnownReasoningEfforts(rawModelName: string): ReasoningEffortLevel[] | undefined {
     return lookupModelInfo(rawModelName)?.reasoningEfforts;
-}
-
-/** Direct Google AI Studio OpenAI compatibility only. Vertex AI and third-party gateways use their own contracts. */
-export function isGoogleOpenAIEndpoint(provider?: { base_url?: string; provider_type?: string }): boolean {
-    if (!provider?.base_url || provider.provider_type === 'anthropic') {
-        return false;
-    }
-    try {
-        const endpoint = new URL(provider.base_url);
-        return (
-            endpoint.protocol === 'https:' &&
-            endpoint.hostname === 'generativelanguage.googleapis.com' &&
-            /^\/v1beta\/openai\/?$/.test(endpoint.pathname)
-        );
-    } catch {
-        return false;
-    }
-}
-
-type ReasoningModel = { model_name: string; base_url?: string; provider_type?: string };
-
-interface GoogleReasoningPolicy {
-    efforts: readonly ReasoningEffortLevel[];
-    usesThinkingBudget?: boolean;
-}
-
-const GOOGLE_STANDARD_EFFORTS = ['low', 'medium', 'high'] as const;
-
-/** Undefined delegates to the provider's usual policy. Unknown direct models use Google's default effort. */
-export function resolveGoogleOpenAIReasoning(model: ReasoningModel): GoogleReasoningPolicy | undefined {
-    if (!isGoogleOpenAIEndpoint(model)) return undefined;
-    const name = model.model_name
-        .trim()
-        .toLowerCase()
-        .replace(/^models\//, '');
-    // Rolling aliases expose only the levels shared by their targets.
-    if (name === 'gemini-pro-latest') return { efforts: ['low', 'high'] };
-    if (name === 'gemini-flash-latest' || name === 'gemini-flash-lite-latest')
-        return { efforts: GOOGLE_STANDARD_EFFORTS };
-
-    // Strip release suffixes only. Keep modality and variant names (e.g. image, native-audio, lite).
-    const family = name.replace(/-\d{3}$/, '').replace(/-preview(?:-\d{2}-(?:\d{2}|\d{4}))?$/, '');
-    if (family === 'gemini-2.5-flash-lite')
-        return { efforts: ['none', ...GOOGLE_STANDARD_EFFORTS], usesThinkingBudget: true };
-    if (family === 'gemini-2.5-flash' || family === 'gemini-2.5-pro') {
-        // Google redirects the bare 2.5 aliases to newer models. Pinned 2.5 releases use token budgets.
-        return { efforts: GOOGLE_STANDARD_EFFORTS, usesThinkingBudget: family !== name };
-    }
-    if (family === 'gemini-3-pro') return { efforts: ['low', 'high'] };
-    if (/^gemini-4-(hydrogen|neon)$/.test(family)) return { efforts: [...GOOGLE_STANDARD_EFFORTS, 'max'] };
-    if (
-        /^gemini-3(?:\.[568])?-flash$/.test(family) ||
-        /^gemini-3\.(1|5)-flash-lite$/.test(family) ||
-        family === 'gemini-3.1-pro' ||
-        /^gemini-4-(argon|carbon)$/.test(family)
-    ) {
-        return { efforts: GOOGLE_STANDARD_EFFORTS };
-    }
-    return { efforts: [] };
-}
-
-/**
- * 解析模型支持的推理档位值列表（始终以 '' 默认项开头）。
- *
- * 这是 OpenDesk 判断「某模型支持哪些档位」的唯一入口：返回的是 OpenDesk 自己的档位体系
- * （''/none/low/medium/high/max），与具体协议、网关能力无关。协议侧如何把这些档位翻译成
- * 服务端参数，由各 adapter 自己的映射负责（见 BaseChatAdapter.resolveReasoningEffort）。
- *
- * 匹配顺序：
- *   1. Google 官方 OpenAI 兼容接口的模型档位；
- *   2. OpenAI 内置型号精确匹配的档位；
- *   3. model-context 内置表中该模型配置的 reasoningEfforts（系统档位的子集）；
- *   4. 未匹配到时沿用系统全部档位。
- * 返回的列表可直接用于 TUI/GUI 的推理档位选择器。
- */
-export function resolveModelReasoningEfforts(model: ReasoningModel): ReasoningEffort[] {
-    const levels =
-        resolveGoogleOpenAIReasoning(model)?.efforts ??
-        lookupOpenAIFamilyEfforts(model.model_name) ??
-        lookupKnownReasoningEfforts(model.model_name);
-    const result: ReasoningEffort[] = [''];
-    for (const level of REASONING_EFFORT_LEVELS) {
-        if (!levels || levels.includes(level)) {
-            result.push(level);
-        }
-    }
-    return result;
 }
