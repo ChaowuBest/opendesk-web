@@ -145,6 +145,7 @@ declare global {
             getState: () => Promise<
                 | { status: 'idle' | 'checking' | 'unsupported' }
                 | { status: 'upToDate'; checkedAt: string }
+                | { status: 'available'; version: string; notes?: string }
                 | { status: 'downloading'; version: string; receivedBytes: number; totalBytes?: number }
                 | { status: 'ready'; version: string; notes?: string; activeTaskCount: number }
                 | { status: 'installing'; version: string }
@@ -153,8 +154,10 @@ declare global {
                 | { status: 'error'; code: string; message: string }
             >;
             check: () => Promise<unknown>;
+            /** 关闭自动下载后：available 态由用户显式下载安装包 */
+            download: () => Promise<unknown>;
             restart: () => Promise<boolean>;
-            /** macOS 手动安装模式：本地安装已下载校验的安装包（仅 ready 态有效） */
+            /** 手动安装模式：安装已下载校验的安装包（macOS 挂载 DMG，Windows 提交系统更新服务；仅 ready 态有效） */
             applyManual: () => Promise<boolean>;
             /** What's New：当前版本未预览过更新内容时返回 { version, notes? }，否则 undefined */
             getPendingReleaseNotes: () => Promise<{ version: string; notes?: string } | undefined>;
