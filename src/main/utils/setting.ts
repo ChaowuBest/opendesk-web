@@ -242,6 +242,12 @@ const GUIConfigSchema = z.object({
         .optional()
         .default(true)
         .describe('长期记忆开关: false 时以 user-setting 身份禁用 memory 特性, 未设置时视为开启'),
+    update_auto_download: z
+        .boolean()
+        .optional()
+        .describe(
+            '软件更新自动下载开关: false=不自动检查/下载安装包（仅手动「检查更新」发现新版本）, 未设置时视为开启'
+        ),
     on_mainwindow_close: z
         .enum(['quit', 'minimize'])
         .optional()
