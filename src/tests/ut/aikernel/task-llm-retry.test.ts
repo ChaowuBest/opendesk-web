@@ -2,6 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { jest } from '@jest/globals';
+import { OpenAIAdapter } from '../../../main/aikernel/adapters/openai.js';
 import { LLM, type LLMRequestOptions } from '../../../main/aikernel/llm.js';
 import {
     AssistantMessage,
@@ -539,7 +540,10 @@ describe('task LLM auto retry', () => {
             }
         });
 
-        await expect(task.processCompletion()).resolves.toBe(true);
+        await expect(task.processCompletion()).resolves.toEqual({
+            operation: 'reject',
+            message: 'tool call limit (10) reached'
+        });
 
         const assistant = task.chat_context.lastMessage() as AssistantMessage;
         const toolCalls = assistant.content.flatMap((part) => (part.type === 'tool_call' ? part.toolcalls : []));
@@ -548,12 +552,36 @@ describe('task LLM auto retry', () => {
         expect(toolCalls.some((toolCall) => toolCall.id === 'request-call-10')).toBe(false);
     });
 
+    test.each([
+        ['request-tool-0 has empty args', 'request-tool-0 has empty args'],
+        ['   ', 'The previous tool call was rejected. Check the tool name and arguments before retrying.']
+    ])('sends nonempty tool rejection feedback in the retry request (%j)', async (reason, expected) => {
+        const { task, chunks } = createRunningTask(false);
+        task.parent_id = 'parent-task';
+        task.hooks.afterToolcallParse(async () => ({ operation: 'reject', message: reason }));
+        const requests: object[][] = [];
+        jest.spyOn(LLM, 'streamComplete').mockImplementation(async function* (context) {
+            requests.push(OpenAIAdapter.buildMessages(context));
+            if (requests.length === 1) yield toolCallResponse(0);
+            else yield textResponse('done', 'stop');
+        });
+
+        const turn = task.processTaskTurn();
+        await waitForCondition(() => chunks.some((chunk) => chunk.type === 'assistant_replace' && chunk.finalized));
+        await jest.advanceTimersByTimeAsync(5_000);
+        await turn;
+
+        expect(requests).toHaveLength(2);
+        expect(requests[1]).toContainEqual({ role: 'user', content: expected });
+        expect(requests[1]).not.toContainEqual({ role: 'user', content: [] });
+    });
+
     test('executes the accepted tool batch and continues after the tool call cap stops a stream', async () => {
         const { task } = createRunningTask(false);
         task.parent_id = 'parent-task';
         const processCompletionSpy = jest
             .spyOn(task, 'processCompletion')
-            .mockResolvedValueOnce(true)
+            .mockResolvedValueOnce({ operation: 'reject', message: 'tool call limit (10) reached' })
             .mockResolvedValueOnce(false);
         const processToolCallsSpy = jest
             .spyOn(task, 'processToolCalls')

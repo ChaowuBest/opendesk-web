@@ -47,6 +47,7 @@ import {
     resolveStreamingToolCallsForTask
 } from '../task/tool-resolver.js';
 import { migrateInlineToolResultImages } from '../task/image-externalization.js';
+import type { ToolcallHookRejection } from '../hooks.js';
 import type { TaskState } from '../states/tasks.js';
 import type { TaskStatus } from './types.js';
 import {
@@ -241,12 +242,12 @@ export async function clearLLMRetryFeedbackForTask(
 }
 
 /**
- * @returns true 表示流被 tool call 解析/创建钩子主动中断
+ * @returns 工具调用钩子的拒绝反馈；未被钩子中断时返回 false
  */
 export async function processTaskCompletion(
     task: TaskState,
     modelRequestOptions?: TaskModelRequestOptions
-): Promise<boolean> {
+): Promise<ToolcallHookRejection | false> {
     const assistant_message = task.chat_context.lastMessage();
     if (assistant_message === undefined || !(assistant_message instanceof AssistantMessage)) {
         return false;
@@ -580,7 +581,7 @@ export async function processTaskCompletion(
         collectToolCalls(assistant_message).filter((toolCall) => !toolCallsBeforeCompletion.has(toolCall));
     // 记录上次合并后是否已有本次请求的工具调用，用于检测新工具调用到达
     let hadRequestToolCall = false;
-    let abortedByToolcallHook = false;
+    let toolcallRejection: ToolcallHookRejection | false = false;
     // 已通过 afterToolcallParse 校验的调用：每个调用只校验一次。
     // 原有设计假定「下一个调用 id 到达」即前一个调用收口，但并行交错流式打破了这个前提
     // （call_01 的 id 先到、call_00 的参数后收口），因此流结束时必须补齐校验所有未校验的调用，
@@ -759,7 +760,7 @@ export async function processTaskCompletion(
                                             `task ${task.task_id}: afterToolcallParse rejected ` +
                                                 `"${lastExisting.tool_name}" (id=${lastExisting.id}): ${feedback.message}`
                                         );
-                                        abortedByToolcallHook = true;
+                                        toolcallRejection = feedback;
                                         await task.sendSubscriptionFeedback();
                                         break;
                                     }
@@ -786,7 +787,7 @@ export async function processTaskCompletion(
                                     if (chunk_resp.usage) {
                                         assistant_message.usage = chunk_resp.usage;
                                     }
-                                    abortedByToolcallHook = true;
+                                    toolcallRejection = feedback;
                                     await task.sendSubscriptionFeedback();
                                     break;
                                 }
@@ -1013,7 +1014,7 @@ export async function processTaskCompletion(
         // 不能只校验「最后一个」：流式途中的校验由「新调用 id 到达」触发，而并行交错流式下
         // 前一个调用真正收口的 chunk 并不携带新 id（call_01 的 id 早已到过），它就会被跳过。
         // 并发 N 个调用时会漏掉 N-1 个，因此这里必须补齐。
-        if (!abortedByToolcallHook) {
+        if (!toolcallRejection) {
             const finalToolCalls = collectToolCalls(assistant_message);
             for (let i = 0; i < finalToolCalls.length; i++) {
                 const tc = finalToolCalls[i];
@@ -1036,7 +1037,7 @@ export async function processTaskCompletion(
                         `task ${task.task_id}: afterToolcallParse rejected tool call ` +
                             `"${tc.tool_name}" (id=${tc.id}) after stream: ${feedback.message}`
                     );
-                    abortedByToolcallHook = true;
+                    toolcallRejection = feedback;
                     await task.sendSubscriptionFeedback();
                     if (!isCurrentTurn()) return false;
                     break;
@@ -1046,7 +1047,7 @@ export async function processTaskCompletion(
 
         // After streaming ends, finalize all reasoning timing
         assistant_message.finalizeReasoningTiming();
-        if (completionSucceeded && receivedUsage && !abortedByToolcallHook && task.task_status !== 'stopped') {
+        if (completionSucceeded && receivedUsage && !toolcallRejection && task.task_status !== 'stopped') {
             assistant_message.recordCompletionUsage(requestModel, successfulRequestBoundaryId);
             if (requestModelInstance) ModelContextBudgets.recordSuccess(requestModelInstance, assistant_message.usage);
         }
@@ -1095,7 +1096,7 @@ export async function processTaskCompletion(
 
     // Successful usage is checked before the next request, after any new input or tool results.
     task.persistLater();
-    return abortedByToolcallHook;
+    return toolcallRejection;
 }
 
 /**

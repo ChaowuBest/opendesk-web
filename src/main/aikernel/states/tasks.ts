@@ -78,7 +78,7 @@ import path from 'path';
 import fs from 'fs';
 import { SkillRegistry, makeSkillDirectoryReadable } from '../skill.js';
 import { FileReadStateCache } from './read-state.js';
-import { GlobalHooks, type Hooks } from '../hooks.js';
+import { GlobalHooks, type Hooks, type ToolcallHookRejection } from '../hooks.js';
 import type { Participant } from '../types/index.js';
 import { HarnessContext, type ExecutionHost } from '../security/harness.js';
 import { escapeGlobLiteralPath, type PermissionPromptProvider } from '../security/permission.js';
@@ -3713,9 +3713,9 @@ export class TaskState {
     }
 
     /**
-     * @returns true 表示流被 tool call 解析/创建钩子主动中断
+     * @returns 工具调用钩子的拒绝反馈；未被钩子中断时返回 false
      */
-    async processCompletion(modelRequestOptions?: TaskModelRequestOptions): Promise<boolean> {
+    async processCompletion(modelRequestOptions?: TaskModelRequestOptions): Promise<ToolcallHookRejection | false> {
         return processTaskCompletion(this, modelRequestOptions);
     }
 
@@ -4132,7 +4132,7 @@ export class TaskState {
                             await this.materializePendingUserInputs(myGeneration);
                             if (this._turnGeneration !== myGeneration) return;
                             if ((this.task_status as TaskStatus) === 'stopped') break;
-                            const abortedByToolcallHook = await this.processCompletion(modelRequestOptions);
+                            const toolcallRejection = await this.processCompletion(modelRequestOptions);
                             if (this._turnGeneration !== myGeneration) return;
                             // @ts-expect-error 这里的task_status可能通过前端的请求被随时中止
                             if (this.task_status === 'stopped') {
@@ -4202,9 +4202,11 @@ export class TaskState {
                             let turnRejected: boolean;
                             let turnRejectedReason: string = '';
 
-                            if (abortedByToolcallHook) {
+                            if (toolcallRejection) {
                                 turnRejected = true;
-                                turnRejectedReason = '';
+                                turnRejectedReason =
+                                    toolcallRejection.message.trim() ||
+                                    'The previous tool call was rejected. Check the tool name and arguments before retrying.';
                             } else {
                                 const checkHooks = await TelemetryOperationRegistry.aroundOperation(
                                     new TelemetryOperation('hook.before_finish_turn'),
