@@ -245,7 +245,7 @@ OpenDesk 支持浅色（light）和深色（dark）两种主题，用户可随�
 \`\`\`css
 /* 使用 OpenDesk 语义化 CSS 变量 */
 .my-page {
-    background: var(--od-bg, #f5f5f5);
+    background: var(--od-bg, #f8f8f8);
     color: var(--od-text, #1f2937);
 }
 
@@ -283,7 +283,7 @@ OpenDesk 支持浅色（light）和深色（dark）两种主题，用户可随�
 
 | 变量 | 浅色默认值 | 深色默认值 | 用途 |
 |------|-----------|-----------|------|
-| \`--od-bg\` | \`#f5f5f5\` | \`#1e1e1e\` | 页面背景 |
+| \`--od-bg\` | \`#f8f8f8\` | \`#1e1e1e\` | 页面背景 |
 | \`--od-bg-elevated\` | \`#ffffff\` | \`#252526\` | 卡片/弹窗背景 |
 | \`--od-bg-muted\` | \`#fafafa\` | \`#2d2d30\` | 次要背景（hover 等） |
 | \`--od-bg-subtle\` | \`#f3f4f6\` | \`#333333\` | 输入框/控件背景 |

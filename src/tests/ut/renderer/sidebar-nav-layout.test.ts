@@ -4,6 +4,8 @@ import { declaration, ruleBodiesIncluding, ruleBody } from './cssRules.js';
 
 const CSS_URL = new URL('../../../renderer/styles/custom.css', import.meta.url);
 const css = fs.readFileSync(CSS_URL, 'utf8');
+const CONTEXT_MENU_CSS_URL = new URL('../../../renderer/styles/context-menu.css', import.meta.url);
+const contextMenuCss = fs.readFileSync(CONTEXT_MENU_CSS_URL, 'utf8');
 
 describe('侧边栏顶部菜单', () => {
     it('竖排导航按钮，窄侧栏按单行省略长文案', () => {
@@ -100,6 +102,76 @@ describe('任务历史标题与切换', () => {
         const task = ruleBody(css, '.sb-task-row .sb-history-task-icon');
         expect(declaration(folder, 'width')).toBe(declaration(task, 'width'));
         expect(declaration(folder, 'height')).toBe(declaration(task, 'height'));
+    });
+
+    it('运行中转圈的视觉尺寸小于线性图标槽，避免圆环比消息图标大一圈', () => {
+        const slot = ruleBody(css, '.sb-task-row .sb-history-task-icon');
+        const spinner = ruleBody(css, '.sb-running-spinner');
+        const slotSize = Number(declaration(slot, 'width').replace('px', ''));
+        const spinnerSize = Number(declaration(spinner, 'width').replace('px', ''));
+        expect(spinnerSize).toBeLessThan(slotSize);
+        expect(declaration(spinner, 'width')).toBe(declaration(spinner, 'height'));
+        // 圆环是实心描边，不能被 15px 图标槽的宽高选择器拉大：
+        // 任何命中任务行内圆环的规则都不许再写 width/height
+        for (const body of ruleBodiesIncluding(css, '.sb-task-row .sb-running-spinner')) {
+            expect(declaration(body, 'width')).toBeUndefined();
+            expect(declaration(body, 'height')).toBeUndefined();
+        }
+    });
+
+    it('运行中转圈的描边走主题色变量，深色主题只换轨道', () => {
+        const spinner = ruleBody(css, '.sb-running-spinner');
+        // 旋转弧取品牌强调色，不写字面量，深色主题才能自动跟随
+        expect(declaration(spinner, 'border-top-color')).toBe('var(--chat-accent)');
+        expect(declaration(spinner, 'border')).toContain('var(--sb-spinner-track)');
+        const dark = ruleBody(css, "html[data-theme='dark'] .sb-running-spinner");
+        expect(declaration(dark, '--sb-spinner-track')).toBe('color-mix(in srgb, var(--od-text) 18%, transparent)');
+        // 深色下不再覆写弧色，避免两套红色并存
+        expect(declaration(dark, 'border-top-color')).toBeUndefined();
+    });
+
+    it('动效敏感用户下侧边栏转圈停转，与终端卡片转圈同一降级', () => {
+        // cssRules 的规则遍历会丢掉 at-rule 前置条件，这里直接在原文里定位媒体块
+        const blocks = css.match(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\n\}/g) ?? [];
+        const target = blocks.find((block) => block.includes('.sb-running-spinner'));
+        expect(target).toBeDefined();
+        // 只在该媒体块内的 .sb-running-spinner 规则里断言，别被基础规则的 animation 干扰
+        const rule = target!.match(/\.sb-running-spinner\s*\{([^}]*)\}/);
+        expect(rule).not.toBeNull();
+        expect(rule![1]).toContain('animation: none');
+    });
+
+    it('状态色不跟位置走：任务历史行与收起态菜单共用同一套语义色', () => {
+        // 同一个状态在两个入口必须同色，否则菜单里的「需补充信息」会变灰
+        const cases = [
+            { state: 'is-question', color: 'var(--chat-accent)' },
+            { state: 'is-failed', color: 'var(--chat-accent)' },
+            { state: 'is-unread', color: 'var(--chat-green)' }
+        ];
+        for (const { state, color } of cases) {
+            for (const scope of ['.sb-task-row', '.ctx-icon-sm']) {
+                const selector = `${scope} .sb-task-result.${state}`;
+                const bodies = ruleBodiesIncluding(css, selector).filter(
+                    (body) => declaration(body, 'color') !== undefined
+                );
+                expect(bodies.length).toBeGreaterThan(0);
+                expect(declaration(bodies[0], 'color')).toBe(color);
+            }
+        }
+    });
+
+    it('收起态菜单图标不超出 14px 图标槽', () => {
+        // .ctx-icon-sm 在 context-menu.css 里是 14px，状态图标不能比槽还大
+        const slot = ruleBody(contextMenuCss, '.ctx-icon-sm');
+        const result = ruleBody(css, '.ctx-icon-sm .sb-task-result');
+        expect(declaration(slot, 'width')).toBe('14px');
+        expect(declaration(result, 'width')).toBe(declaration(slot, 'width'));
+        expect(declaration(result, 'height')).toBe(declaration(slot, 'height'));
+        // 圆环再小一档，闭环的墨迹才不会比线性图标显得更重
+        const spinner = ruleBody(css, '.ctx-icon-sm .sb-running-spinner');
+        expect(Number(declaration(spinner, 'width').replace('px', ''))).toBeLessThan(
+            Number(declaration(result, 'width').replace('px', ''))
+        );
     });
 
     it('工作空间标题沿分组左边缘对齐，悬停不绘制背景', () => {

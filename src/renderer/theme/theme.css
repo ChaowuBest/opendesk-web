@@ -9,7 +9,7 @@ html[data-theme='light'],
 html:not([data-theme]) {
     /* 保持 light，避免 WebView 自动深色化页面内 Tailwind 浅色组件 */
     color-scheme: light;
-    --od-bg: #f5f5f5;
+    --od-bg: #f8f8f8;
     --od-bg-elevated: #ffffff;
     --od-bg-muted: #fafafa;
     --od-bg-subtle: #f3f4f6;

@@ -1068,7 +1068,7 @@ details.terminal-tool .terminal-tool-path {
     color: #b45309;
 }
 /* 终端卡片「执行中」转圈：与侧边栏 sb-running-spinner 同款品牌红描边与旋转动画，
-   尺寸缩到 12px（侧边栏 15px）以便和 12px 标题文本同高，不撑高 summary 行 */
+   尺寸缩到 12px 以便和 12px 标题文本同高，不撑高 summary 行 */
 .terminal-tool-running {
     width: 12px;
     height: 12px;
@@ -2214,14 +2214,39 @@ html[data-theme='dark'] .sb-task-container {
     --sb-history-muted: #a7b1a9;
     --sb-history-current-text: var(--od-text);
 }
+/* 运行中任务的转圈：单个圆环（浅色轨道 + 品牌红旋转弧）。任务历史行、
+   收起态最近任务菜单、子任务分支共用，图标不自带内圈，避免叠出两个圈。
+   闭合圆环的墨迹占满外径，而 15px 线性图标（气泡）的实际墨迹只有约 11px，
+   所以圆环取 12px 才能和同列的消息图标看起来一样大。
+   旋转弧直接取 --chat-accent，与侧栏其它状态色同源；深色主题只换中性轨道
+   （淡红轨道混进深底几乎看不见，只剩半截弧在闪）。 */
 .sb-running-spinner {
-    width: 15px;
-    height: 15px;
+    --sb-spinner-track: color-mix(in srgb, var(--chat-accent) 18%, transparent);
+
+    box-sizing: border-box;
+    display: block;
+    width: 12px;
+    height: 12px;
     flex: none;
-    border: 2px solid rgba(201, 76, 64, 0.18);
-    border-top-color: #c94c40;
+    border: 1.7px solid var(--sb-spinner-track);
+    border-top-color: var(--chat-accent);
     border-radius: 50%;
     animation: sb-spinner 0.9s linear infinite;
+}
+html[data-theme='dark'] .sb-running-spinner {
+    --sb-spinner-track: color-mix(in srgb, var(--od-text) 18%, transparent);
+}
+/* 选中行的底色是 --chat-accent-soft，18% 的淡红轨道贴上去几乎看不出圆环，
+   抬亮轨道保住环的形状；旋转弧本身已是强调色，无需跟随选中态换色 */
+.sb-task-row.is-current .sb-running-spinner,
+.sb-history-subtask.is-current .sb-running-spinner {
+    --sb-spinner-track: color-mix(in srgb, var(--chat-accent) 30%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+    /* 动效敏感用户：停在固定的缺口圆环上，不做无限旋转（与 .terminal-tool-running 同一降级） */
+    .sb-running-spinner {
+        animation: none;
+    }
 }
 .sb-task-list-header {
     display: flex;
@@ -2237,22 +2262,6 @@ html[data-theme='dark'] .sb-task-container {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-}
-.sb-running-task-shortcut {
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-    gap: 3px;
-    padding: 3px 5px;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--chat-accent);
-    font-size: var(--fs-xs);
-    cursor: pointer;
-}
-.sb-running-task-shortcut:hover {
-    background: var(--chat-accent-soft);
 }
 .sb-history-heading,
 .sb-date-title,
@@ -2404,38 +2413,48 @@ html[data-theme='dark'] .sb-task-container {
 }
 .ctx-icon-sm .sb-task-result {
     display: grid;
-    width: 15px;
-    height: 15px;
+    width: 14px;
+    height: 14px;
     flex: none;
     place-items: center;
     color: var(--od-text-muted);
     font-size: var(--icon-xs);
 }
-.ctx-icon-sm .sb-task-result.is-failed {
-    color: var(--chat-accent);
-    font-weight: 700;
+/* 收起态菜单图标槽 14px：圆环按比例再收一档 */
+.ctx-icon-sm .sb-running-spinner {
+    width: 11px;
+    height: 11px;
 }
 .sb-history-icon {
     flex: none;
 }
 .sb-workspace-icon,
 .sb-task-row .sb-history-task-icon,
-.sb-task-row .sb-task-result,
-.sb-task-row .sb-running-spinner {
+.sb-task-row .sb-task-result {
     display: grid;
     width: 15px;
     height: 15px;
     color: var(--sb-history-muted);
 }
-.sb-task-row .sb-running-spinner {
-    border: 0;
-}
-.sb-task-row .sb-task-result.is-failed {
+/* 状态色不跟位置走：任务历史行与收起态菜单共用同一套语义色，
+   否则同一个「需补充信息」在列表里是强调色、在菜单里却是灰色 */
+.sb-task-row .sb-task-result.is-failed,
+.ctx-icon-sm .sb-task-result.is-failed {
     color: var(--chat-accent);
 }
-.sb-task-row .sb-task-result.is-unread {
+.sb-task-row .sb-task-result.is-unread,
+.ctx-icon-sm .sb-task-result.is-unread {
     color: var(--chat-green);
 }
+.sb-task-row .sb-task-result.is-question,
+.ctx-icon-sm .sb-task-result.is-question {
+    color: var(--chat-accent);
+}
+.ctx-icon-sm .sb-task-result.is-failed {
+    font-weight: 700;
+}
+/* 圆环不参与 15px 图标槽：尺寸与配色都走 .sb-running-spinner 自身，
+   这里不能再写 width/height（会被放大一圈），也不能用 color（描边色不跟随 currentColor） */
 .sb-task-row .sb-history-icon.sidebar-browser-icon {
     color: var(--sb-history-muted);
 }
@@ -2541,14 +2560,18 @@ html[data-theme='dark'] .sb-task-container {
 .sb-history-subtask.is-current .sb-subtask-name {
     color: var(--sb-history-current-text);
 }
-.sb-task-row.is-current .sb-history-task-icon,
-.sb-task-row .sb-task-result.is-question {
+.sb-task-row.is-current .sb-history-task-icon {
     color: var(--chat-accent);
 }
 .sb-history-subtask > .sb-history-icon {
     width: 12px;
     height: 12px;
     color: var(--sb-history-muted);
+}
+/* 圆环按视觉尺寸收一档，与 12px 线性图标同观感（描边色由 .sb-running-spinner 自身决定） */
+.sb-history-subtask > .sb-running-spinner {
+    width: 10px;
+    height: 10px;
 }
 .sb-history-subtask[data-subtask-status='success'] > .sb-history-icon {
     color: var(--chat-green);

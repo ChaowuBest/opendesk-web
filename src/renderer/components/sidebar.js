@@ -49,6 +49,8 @@ import { TaskSearchDialog } from './taskSearchDialog.js';
 
 const TASK_PAGE_SIZE = 30;
 const HISTORY_SUBTASK_PREVIEW_SIZE = 3;
+/** 收起态最近任务菜单的条目上限：运行中任务优先占位，剩余额度补最近任务 */
+const RECENT_TASKS_MENU_LIMIT = 10;
 const TASK_VIEW_STORAGE_KEY = 'opendesk-sidebar-task-view';
 // Keep the existing storage key so saved favorites become pins automatically.
 const PINNED_TASKS_STORAGE_KEY = 'od_favorited_tasks';
@@ -74,7 +76,6 @@ const HISTORY_ICON_PATHS = {
     pin: '<g transform="rotate(42 12 12)"><path class="sb-history-pin-head" d="M8.5 3.5h7a1 1 0 0 1 1 1v1.3l-1.7 1.5v4.1l1.5 2.1V15H7.7v-1.5l1.5-2.1V7.3L7.5 5.8V4.5a1 1 0 0 1 1-1Z"/><path d="M12 15v6"/></g>',
     trash: '<path d="M4.5 7h15m-10-2V3.8h5V5M6.5 7l.9 11.4a2 2 0 0 0 2 1.8h5.2a2 2 0 0 0 2-1.8L17.5 7m-7.3 3.5v6m3.6-6v6"/>',
     globe: '<circle cx="12" cy="12" r="8.5"/><ellipse cx="12" cy="12" rx="3.5" ry="8.5"/><path d="M3.5 12h17"/>',
-    spinning: '<circle cx="12" cy="12" r="8" opacity=".25"/><path d="M12 4a8 8 0 0 1 8 8"/>',
     running: '<circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 1.8"/>',
     fail: '<path d="m7.5 7.5 9 9m0-9-9 9"/>',
     ask: '<circle cx="12" cy="12" r="8"/><path d="M9.7 9.3a2.4 2.4 0 1 1 3.6 2.1c-.8.5-1.3 1-1.3 1.8m0 2.7h.01"/>',
@@ -90,6 +91,34 @@ function historyIcon(name, className = '', label = '') {
         ${accessibility} focusable="false">${HISTORY_ICON_PATHS[name]}</svg>`;
 }
 
+/** 运行中的转圈：单个圆环（浅色轨道 + 红色旋转弧），由 CSS 绘制，不再叠加图标自带的圆圈 */
+function spinnerIcon(label = '') {
+    const accessibility = label ? `role="img" aria-label="${escapeHtml(label)}"` : 'aria-hidden="true"';
+    return `<span class="sb-running-spinner" ${accessibility}></span>`;
+}
+
+/**
+ * 任务状态图标：任务历史行、子任务分支与收起态最近任务菜单共用同一套视觉语言。
+ * 运行中为单圈转环；等待确认/需补充信息（未读）/失败/未读完成各有专属图标。
+ *
+ * `showSettledStatus` 区分两种已定型状态的画法：
+ * - 任务历史行与菜单是结果流，只有未读结果才值得强调，已读完成回落气泡图标；
+ * - 子任务行右侧本来就有状态文案，图标始终表达当前状态（完成对勾 / 停止 / 未开始）。
+ */
+function taskStatusIcon(status, { unread = false, label = '', unreadLabel = '', showSettledStatus = false } = {}) {
+    if (status === 'running') return spinnerIcon(label);
+    if (status === 'waiting') return historyIcon('running', 'sb-task-result', label);
+    if (status === 'blocked' || (status === 'ask' && (unread || showSettledStatus))) {
+        return historyIcon('ask', 'sb-task-result is-question', label);
+    }
+    if (status === 'fail') return historyIcon('fail', 'sb-task-result is-failed', label);
+    if (unread) return historyIcon('success', 'sb-task-result is-unread', unreadLabel || label);
+    if (showSettledStatus && (status === 'success' || status === 'stopped' || status === 'pending')) {
+        return historyIcon(status, 'sb-task-result', label);
+    }
+    return historyIcon('task', 'sb-history-task-icon');
+}
+
 const TASK_STATUS_LABELS = {
     running: 'renderer.sidebar.running',
     waiting: 'renderer.sidebar.waiting',
@@ -100,8 +129,6 @@ const TASK_STATUS_LABELS = {
     pending: 'renderer.sidebar.historyStatusPending',
     blocked: 'goal.label.status.blocked'
 };
-
-const TASK_STATUS_ICON_OVERRIDES = { running: 'spinning', waiting: 'running', blocked: 'ask' };
 
 const THEME_SUN_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`;
 const THEME_MOON_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
@@ -1063,16 +1090,16 @@ class SideBar extends HTMLElement {
         );
     }
 
-    _toggleRecentTasksMenu(anchorBtn = this.querySelector('#sb-collapsed-chat'), runningTasks) {
+    _toggleRecentTasksMenu(anchorBtn = this.querySelector('#sb-collapsed-chat')) {
         if (!anchorBtn) return;
         if (this.querySelector('#recent-tasks-menu')) {
             this._dismissRecentTasksMenu();
         } else {
-            this._showRecentTasksMenu(anchorBtn, runningTasks);
+            this._showRecentTasksMenu(anchorBtn);
         }
     }
 
-    _showRecentTasksMenu(anchorBtn, runningTasks) {
+    _showRecentTasksMenu(anchorBtn) {
         this._dismissRecentTasksMenu();
 
         const menu = document.createElement('div');
@@ -1080,9 +1107,23 @@ class SideBar extends HTMLElement {
         menu.className = 'ctx-menu';
         menu.style.minWidth = '220px';
 
-        const recentTasks = runningTasks ?? this._getRecentTasks(10);
+        // 运行中任务置顶：它们可能因长时间未更新而落到最近 10 条之外，
+        // 收起态没有其它入口，菜单必须保证能直接跳到正在跑的任务。
+        // 运行中任务有多少显示多少、不截断；最近任务只在有余量时补足到 10 条。
+        // 多取 running.length 条是为了抵消「最近任务里本身也含运行中任务」被过滤掉的空位。
+        const running = getSidebarRunningTasks(this.taskList)
+            .filter((item) => !item.recentlyCompleted)
+            .map((item) => item.task);
+        const runningIds = new Set(running.map((task) => task.task_id));
+        const recentSlots = Math.max(0, RECENT_TASKS_MENU_LIMIT - running.length);
+        const recentTasks = [
+            ...running,
+            ...this._getRecentTasks(RECENT_TASKS_MENU_LIMIT + running.length)
+                .filter((task) => !runningIds.has(task.task_id))
+                .slice(0, recentSlots)
+        ];
         // 与菜单列表口径一致：仅根任务（子任务不单独出现）、排除自动化（internal）任务
-        const hasMore = !runningTasks && countSidebarVisibleRootTasks(this.taskList) > recentTasks.length;
+        const hasMore = countSidebarVisibleRootTasks(this.taskList) > recentTasks.length;
 
         if (recentTasks.length === 0) {
             menu.innerHTML = `<div class="ctx-empty">${this._t('renderer.sidebar.noTasks')}</div>`;
@@ -1090,14 +1131,10 @@ class SideBar extends HTMLElement {
             const rows = recentTasks
                 .map((task) => {
                     const status = getSidebarTaskStatus(task);
-                    const icon = TASK_STATUS_ICON_OVERRIDES[status] || status;
-                    const resultClass =
-                        status === 'running'
-                            ? 'sb-running-spinner'
-                            : status === 'fail'
-                              ? 'sb-task-result is-failed'
-                              : 'sb-task-result';
-                    const resultIcon = historyIcon(icon, resultClass, this._t(TASK_STATUS_LABELS[status]));
+                    const resultIcon = taskStatusIcon(status, {
+                        unread: this._getUnreadResultStamp(task) !== undefined,
+                        label: this._t(TASK_STATUS_LABELS[status])
+                    });
                     const name = escapeHtml(displayTaskName(task.task_name, this._t));
                     return `<button class="ctx-item" data-task-id="${escapeHtml(task.task_id)}">
                         <span class="ctx-icon-sm">${resultIcon}</span>
@@ -1416,17 +1453,57 @@ class SideBar extends HTMLElement {
         const container = this.querySelector('#task-list-container');
         if (!container) return false;
 
+        const markedRead = this._markResultRead(taskId, options?.openedAt);
+        const highlightChanged = previousTaskId !== this.currentTaskId;
+        // 纯选中态变化优先就地同步：整树重建会把所有运行中任务的圆环节点换掉，
+        // CSS 动画从头开始，表现为点任一任务时全部转圈同时「重新转一次」
+        const syncedInPlace = highlightChanged && !markedRead && this._syncTaskHighlightInPlace(this.currentTaskId);
+
         // 定位旧任务时可能跳过前几页，离开时恢复这些分组的最新任务。
-        if (previousTaskId && previousTaskId !== this.currentTaskId) {
+        // 就地同步没有重建列表、DOM 仍停在原分页，不能提前清空分页状态，
+        // 否则会出现「界面在深分页、内部状态已归零」的不一致
+        if (!syncedInPlace && previousTaskId && previousTaskId !== this.currentTaskId) {
             for (const [groupId, page] of this._groupPages) {
                 if (page.start > 0) this._groupPages.delete(groupId);
             }
         }
-        const markedRead = this._markResultRead(taskId, options?.openedAt);
-        const shouldRender = previousTaskId !== this.currentTaskId || markedRead;
+        const shouldRender = (highlightChanged || markedRead) && !syncedInPlace;
         if (shouldRender) this.reloadTaskList();
         if (!options?.revealCurrentTask) return undefined;
         return this._revealCurrentTask(container, shouldRender);
+    }
+
+    /**
+     * 就地同步选中态：只改 is-current / aria-current / is-current-branch，不重建 DOM。
+     * 返回 false 表示这次变化没法就地表达（需要换页或增删子任务分支），调用方退回整树重渲染。
+     */
+    _syncTaskHighlightInPlace(taskId) {
+        const container = this.querySelector('#task-list-container');
+        if (!container || !taskId) return false;
+        // 已渲染子任务分支时，切换选中任务要整段增删分支，只能重建
+        if (container.querySelector('.sb-history-branch')) return false;
+
+        const rows = [...container.querySelectorAll('.task-item')];
+        const target = rows.find((row) => row.dataset.task_id === taskId && !row.closest('[inert]'));
+        // 目标行不在当前分页内：需要换页后重建
+        if (!target) return false;
+        // 选中带子任务的根任务需要展开它的分支，同样只能重建
+        const item = this._getTaskHistoryGroups()
+            .flatMap((group) => group.items)
+            .find((candidate) => candidate.task.task_id === taskId);
+        if (item?.children?.length) return false;
+
+        for (const row of rows) {
+            const current = row === target;
+            row.classList.toggle('is-current', current);
+            if (current) row.setAttribute('aria-current', 'true');
+            else row.removeAttribute('aria-current');
+        }
+        for (const card of container.querySelectorAll('.sb-history-card.is-current-branch')) {
+            card.classList.remove('is-current-branch');
+        }
+        target.closest('.sb-history-card')?.classList.add('is-current-branch');
+        return true;
     }
 
     static getTaskResultStamp(task) {
@@ -2689,19 +2766,11 @@ class SideBar extends HTMLElement {
         const showPin = !this._multiSelect;
         const resultIcon = this._multiSelect
             ? `<span class="sb-multi-checkbox${this._multiSelectIds.has(task.task_id) ? ' is-checked' : ''}" aria-hidden="true">${historyIcon('success')}</span>`
-            : status === 'running'
-              ? historyIcon('spinning', 'sb-running-spinner')
-              : (status === 'ask' && unread) || status === 'blocked'
-                ? historyIcon('ask', 'sb-task-result is-question', this._t(TASK_STATUS_LABELS[status]))
-                : status === 'fail'
-                  ? historyIcon('fail', 'sb-task-result is-failed', this._t(TASK_STATUS_LABELS.fail))
-                  : unread
-                    ? historyIcon(
-                          'success',
-                          'sb-task-result is-unread',
-                          this._t('renderer.sidebar.historyCompletedUnread')
-                      )
-                    : historyIcon('task', 'sb-history-task-icon');
+            : taskStatusIcon(status, {
+                  unread,
+                  label: this._t(TASK_STATUS_LABELS[status]),
+                  unreadLabel: this._t('renderer.sidebar.historyCompletedUnread')
+              });
         return `
         <div class="sb-history-card${isCurrentBranch ? ' is-current-branch' : ''}">
             <div class="task-item sb-task-row${isCurrentTask ? ' is-current' : ''}" data-task_id="${taskId}" tabindex="-1"
@@ -2757,7 +2826,7 @@ class SideBar extends HTMLElement {
         return `<div role="button" tabindex="0" class="task-item sb-history-subtask${current ? ' is-current' : ''}"
             data-task_id="${escapeHtml(task.task_id)}" data-parent_id="${escapeHtml(task.parent_id || '')}"
             data-depth="1" data-subtask-status="${status}"${current ? ' aria-current="true"' : ''}>
-            ${historyIcon(status === 'running' ? status : TASK_STATUS_ICON_OVERRIDES[status] || status)}
+            ${taskStatusIcon(status, { showSettledStatus: true })}
             <span class="sb-subtask-name">${escapeHtml(task.task_name || this._t('renderer.sidebar.unnamedSubtask'))}</span>
             <span class="sb-subtask-status">${escapeHtml(this._t(statusLabel))}</span>
         </div>`;
@@ -2867,10 +2936,7 @@ class SideBar extends HTMLElement {
         }
     }
 
-    _bindSidebarTaskControls(container, runningTasks) {
-        container.querySelector('[data-running-task-shortcut]')?.addEventListener('click', (event) => {
-            this._toggleRecentTasksMenu(event.currentTarget, runningTasks);
-        });
+    _bindSidebarTaskControls(container) {
         container.querySelector('[data-expand-history-subtasks]')?.addEventListener('click', (event) => {
             this._expandedHistorySubtasksFor = event.currentTarget.dataset.expandHistorySubtasks;
             this.reloadTaskList({ animateSubtaskExpansion: true });
@@ -3023,8 +3089,6 @@ class SideBar extends HTMLElement {
             }
         }
         const title = escapeHtml(this._t('renderer.sidebar.taskHistory'));
-        const runningZone = getSidebarRunningTasks(this.taskList);
-        const runningTasks = runningZone.filter((item) => !item.recentlyCompleted).map((item) => item.task);
         const modes = ['workspace', 'time'].map((mode) => {
             const label = this._t(
                 mode === 'time' ? 'renderer.sidebar.viewByTimeShort' : 'renderer.sidebar.viewByWorkspaceShort'
@@ -3033,14 +3097,6 @@ class SideBar extends HTMLElement {
         });
         listHeader.innerHTML = `
             <span class="sb-history-heading">${title}</span>
-            ${
-                runningTasks.length
-                    ? `<button type="button" class="sb-running-task-shortcut" data-running-task-shortcut
-                aria-label="${escapeHtml(`${this._t('renderer.sidebar.running')}: ${runningTasks.length}`)}">
-                ${historyIcon('spinning')}<span>${runningTasks.length}</span>
-            </button>`
-                    : ''
-            }
             <div class="sb-history-modes" role="group" aria-label="${this._t('renderer.sidebar.taskViewLabel')}">${modes.join('')}</div>`;
 
         if (this._pinnedTaskIds.size) {
@@ -3070,7 +3126,7 @@ class SideBar extends HTMLElement {
         }
 
         this._bindTaskItemEvents(taskListContainer);
-        this._bindSidebarTaskControls(taskListContainer, runningTasks);
+        this._bindSidebarTaskControls(taskListContainer);
         if (focused?.dataset.taskView) {
             listHeader.querySelector(`[data-task-view="${focused.dataset.taskView}"]`)?.focus();
         } else {
@@ -3089,7 +3145,7 @@ class SideBar extends HTMLElement {
             nextFocus?.focus({ preventScroll: true });
         }
         if (sameView) this._transitionHistoryBranches(groupsContainer, previousBranches, animateSubtaskExpansion);
-        this._updateChatBadge(runningZone);
+        this._updateChatBadge();
         // 多选态在重渲染后保持：行节点被重建，需重新标注选中行
         this._multiSelectController?.syncAfterRender();
         // 行是 innerHTML 重建的，把左滑展开态迁移到新节点，避免刷新把删除按钮收走；

@@ -188,7 +188,9 @@ export class MainThemeService {
     }
 
     private broadcast(resolved: ResolvedTheme): void {
-        const bgColor = resolved.effective === 'dark' ? '#1e1e1e' : '#f5f5f5';
+        // 与 theme.css 的 --od-bg 保持一致：窗口底色要和页面底色同色，
+        // 否则加载/resize 暴露窗口底色的瞬间会出现一档可见灰差
+        const bgColor = resolved.effective === 'dark' ? '#1e1e1e' : '#f8f8f8';
         for (const win of BrowserWindow.getAllWindows()) {
             if (win.isDestroyed()) {
                 continue;
