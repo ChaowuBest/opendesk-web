@@ -1920,8 +1920,7 @@ class FSStorage {
                 (itemId) => !scannedPaths.has(itemId) && !isProtected(itemId),
                 {
                     deleteEmptyRefs: true,
-                    keepEmptyRefsIf: (itemPath) => otherRoots.some((root) => isSameOrAncestor(root, itemPath)),
-                    betweenDeleteBatches: yieldToEventLoop
+                    keepEmptyRefsIf: (itemPath) => otherRoots.some((root) => isSameOrAncestor(root, itemPath))
                 }
             );
             logger.info(

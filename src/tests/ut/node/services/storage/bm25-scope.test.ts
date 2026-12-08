@@ -346,6 +346,25 @@ for (const backend of ['native', 'wasm'] as const) {
             assert.deepEqual(rows(indexer.db, 'SELECT * FROM terms'), []);
         });
     });
+    test(`${backend} deletion yields to queued callbacks after every batch`, async (t) => {
+        await holderFixture(backend, async (owner, indexer) => {
+            const ids = Array.from({ length: 501 }, (_, i) => String(i));
+            await owner.upsert(ids.map((id) => item(id, 'shared')));
+
+            const events: string[] = [];
+            const deleteBatch = indexer.delete.bind(indexer);
+            t.mock.method(indexer, 'delete', (batch: string[]) => {
+                const first = batch[0];
+                events.push(`delete ${first}`);
+                setImmediate(() => events.push(`callback ${first}`));
+                return deleteBatch(batch);
+            });
+
+            await owner.delete(ids);
+            assert.deepEqual(events, ['delete 0', 'callback 0', 'delete 500', 'callback 500']);
+            assert.equal(indexer.db.count(), 0);
+        });
+    });
     test(`B10 ${backend} 1201-ID deletion keeps first group, rolls back second and waits siblings`, async () => {
         await holderFixture(backend, async (owner, indexer) => {
             const ids = Array.from({ length: 1201 }, (_, i) => String(i));

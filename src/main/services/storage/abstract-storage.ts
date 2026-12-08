@@ -43,6 +43,7 @@
 import { retryArkdataStoreReleases } from './arkdata-bridge.js';
 import type { BaseCountGroup } from './grouped-count.js';
 import path from 'path';
+import { setImmediate } from 'node:timers/promises';
 import { Indexer, type IndexerSearchCandidate } from './indexer.js';
 import { BM25Indexer, resolveBM25Access } from './bm25-indexer.js';
 import type { BM25SearchOptions, BM25RecordHit, BM25StoreProbeResult } from './bm25-indexer.js';
@@ -1058,6 +1059,8 @@ export class BaseStorage {
                 () => (this.tagIndexer ? this.tagIndexer.delete(batch) : Promise.resolve()),
                 () => (this.chunkIndexer ? this.chunkIndexer.delete(batch) : Promise.resolve())
             ]);
+            // Synchronous indexers can finish in microtasks. Give queued worker messages a turn.
+            await setImmediate();
             if (betweenBatches && i + DELETE_BATCH_SIZE < itemIds.length) {
                 await betweenBatches();
             }
