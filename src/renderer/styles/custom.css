@@ -1961,7 +1961,7 @@ main-sidebar[data-collapsed] .sb-collapsed-wrapper {
 .sb-collapsed-logo-btn:active {
     transform: scale(0.92);
 }
-.sb-collapsed-logo-btn img {
+.sb-collapsed-logo-btn img:not([hidden]) {
     width: 32px;
     height: 32px;
     border-radius: 8px;

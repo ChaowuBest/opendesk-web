@@ -35,9 +35,9 @@ function isPathInside(root: string, target: string): boolean {
     return normalizedTarget === normalizedRoot || normalizedTarget.startsWith(`${normalizedRoot}${path.sep}`);
 }
 
-/** 主题变体 Logo 的解析结果：渲染进程直接使用的 data URL 集合 */
+/** Logo 的解析结果：渲染进程直接使用的 data URL，或表示隐藏的 null */
 export interface AppearanceLogoValues {
-    appLogoUrl?: string;
+    appLogoUrl?: string | null;
     appLogoDarkUrl?: string;
     appLogoLightUrl?: string;
 }
@@ -48,10 +48,10 @@ export interface AppearanceLogoValues {
  * 字符串形式解析出单一 data URL；`{ dark, light }` 对象形式按主题分别解析，
  * 缺省一侧复用另一侧，保证任何主题下都使用自定义 Logo。
  */
-export function resolveAppearanceLogoValues(
-    pluginDir: string,
-    logoPath: string | { dark?: unknown; light?: unknown }
-): AppearanceLogoValues {
+export function resolveAppearanceLogoValues(pluginDir: string, logoPath: unknown): AppearanceLogoValues {
+    if (logoPath === undefined) {
+        return { appLogoUrl: null };
+    }
     if (typeof logoPath === 'string') {
         return { appLogoUrl: resolvePluginLogoDataUrl(pluginDir, logoPath) };
     }

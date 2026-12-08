@@ -488,18 +488,18 @@ class SideBar extends HTMLElement {
     _updateBannerForTheme() {
         const isDark = document.documentElement.dataset.theme === 'dark';
         const themedVariant = isDark ? this._appearance?.appLogoDarkUrl : this._appearance?.appLogoLightUrl;
+        const hideLogo = this._appearance?.appLogoUrl === null;
         const logoSrc =
             themedVariant ||
             this._appearance?.appLogoUrl ||
             (isDark ? './images/icon_round_dark.png' : './images/icon_round.png');
-        const iconEl = this.querySelector('#sidebar-icon');
-        if (iconEl) {
-            iconEl.src = logoSrc;
+        for (const icon of this.querySelectorAll('#sidebar-icon, #sidebar-icon-collapsed')) {
+            icon.hidden = hideLogo;
+            if (hideLogo) icon.removeAttribute('src');
+            else icon.src = logoSrc;
         }
-        const collapsedIconEl = this.querySelector('#sidebar-icon-collapsed');
-        if (collapsedIconEl) {
-            collapsedIconEl.src = logoSrc;
-        }
+        const expandIcon = this.querySelector('#sidebar-expand-icon');
+        if (expandIcon) expandIcon.hidden = !hideLogo;
     }
 
     _updateThemeToggleIcon() {
@@ -694,7 +694,7 @@ class SideBar extends HTMLElement {
         <!-- 完整侧边栏 -->
         <div class="sb-full-wrapper h-full flex flex-col">
             <header class="sb-header flex flex-row items-center flex-shrink-0">
-                <img id="sidebar-icon" src="./images/icon_round.png" alt="${escapeHtml(this._appTitle())}" class="sb-header-logo"/>
+                <img id="sidebar-icon" alt="${escapeHtml(this._appTitle())}" class="sb-header-logo"/>
                 <div class="sb-header-title flex flex-col items-start justify-center flex-1 min-w-0">
                     <span id="sidebar-banner" class="font-bold" style="color: var(--od-text);">${escapeHtml(this._appTitle())}</span>
                     <p data-sidebar-subtitle class="whitespace-nowrap">${escapeHtml(this._appDescription())}</p>
@@ -780,8 +780,11 @@ class SideBar extends HTMLElement {
         <!-- 折叠窄条 -->
         <div class="sb-collapsed-wrapper h-full flex flex-col items-center">
             <div class="sb-collapsed-top flex flex-col items-center gap-3 flex-1 pt-4">
-                <button id="sb-collapsed-logo" class="sb-collapsed-logo-btn" title="${this._t('renderer.sidebar.expand')}">
-                    <img id="sidebar-icon-collapsed" src="./images/icon_round.png" alt="${escapeHtml(this._appTitle())}" />
+                <button id="sb-collapsed-logo" class="sb-collapsed-logo-btn" title="${this._t('renderer.sidebar.expand')}" aria-label="${this._t('renderer.sidebar.expand')}">
+                    <img id="sidebar-icon-collapsed" alt="${escapeHtml(this._appTitle())}" />
+                    <span id="sidebar-expand-icon" aria-hidden="true" hidden>
+                        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M6.5 3v10"/></svg>
+                    </span>
                 </button>
                 <button id="sb-collapsed-new-task" class="sb-collapsed-btn" title="${this._t('renderer.sidebar.newTask')}">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10.5 12 3.5l8 7V20a1 1 0 0 1-1 1h-4v-6a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v6H5a1 1 0 0 1-1-1z"/></svg>
@@ -2821,9 +2824,8 @@ class SideBar extends HTMLElement {
         container.querySelector('[data-expand-history-subtasks]')?.addEventListener('click', (event) => {
             this._expandedHistorySubtasksFor = event.currentTarget.dataset.expandHistorySubtasks;
             this.reloadTaskList({ animateSubtaskExpansion: true });
-            container
-                .querySelectorAll('.is-current-branch .sb-history-subtask')
-                [HISTORY_SUBTASK_PREVIEW_SIZE]?.focus({ preventScroll: true });
+            const subtasks = container.querySelectorAll('.is-current-branch .sb-history-subtask');
+            subtasks[HISTORY_SUBTASK_PREVIEW_SIZE]?.focus({ preventScroll: true });
         });
         container.querySelectorAll('[data-task-view]').forEach((button) => {
             button.addEventListener('click', () => {
