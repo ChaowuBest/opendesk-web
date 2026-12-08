@@ -98,13 +98,6 @@ class AgentGateApplication extends BaseApplication {
                 .boolean()
                 .default(true)
                 .describe('历史归档：开启后超过上限自动归档最旧记录；关闭则历史全部保留，不做归档'),
-            // 实时状态表格列宽（按列索引 → 像素）：由列宽拖动自动保存到全局 gui_config，
-            // 不放 localStorage（iframe 内 localStorage 在部分环境写入失败，拖了不保存）。
-            callsColWidths: z
-                .record(z.string(), z.number())
-                .optional()
-                .default({})
-                .describe('实时状态表格列宽（列索引 → 像素），由列宽拖动自动保存'),
             historyMaxRecords: z
                 .number()
                 .int()
@@ -284,7 +277,8 @@ class AgentGateApplication extends BaseApplication {
         try {
             const mem = Setting.getInstance().getData() as any;
             const memV = mem?.gui_config?.callsColWidths;
-            if (memV && typeof memV === 'object' && Object.keys(memV).length > 0) {
+            // 空对象也是显式值（用户重置列宽后的状态），不再当成"未初始化"回落读文件。
+            if (memV && typeof memV === 'object') {
                 return memV;
             }
         } catch {
