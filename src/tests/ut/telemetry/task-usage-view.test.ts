@@ -38,8 +38,8 @@ function summary(ranks: UsageTaskRankItem[] = []): UsageDashboardSummary {
         week: { ...period },
         daily_trend: [],
         hourly_trend: [],
-        month_top_tasks: ranks,
-        month_top_models: []
+        rank_top_tasks: ranks,
+        rank_top_models: []
     };
 }
 
@@ -118,7 +118,7 @@ describe('shared GUI task usage projection', () => {
         // Preserve desktop behavior: creation counts include internal tasks, while public ranks filter them.
         expect(projected.today.task_count).toBe(2);
         expect(projected.week.task_count).toBe(3);
-        expect(projected.month_top_tasks.map((item) => [item.task_id, item.task_name])).toEqual([
+        expect(projected.rank_top_tasks.map((item) => [item.task_id, item.task_name])).toEqual([
             ['visible', 'Current name'],
             ['unnamed', 'Recorded unnamed']
         ]);
@@ -218,7 +218,7 @@ describe('shared GUI task usage projection', () => {
                  const results = [];
                  for (const [year, month, day] of cases) {
                      const tasks = [new Date(year, month, day, 12), new Date(year, month, day, 23, 30), new Date(year, month, day + 1, 0, 30)].map(created_at => ({ created_at }));
-                     const service = createTaskUsageViewService({ listTasks: () => tasks, getTask: () => null, isDeveloperMode: () => false, isTaskVisible: () => true, now: () => new Date(year, month, day, 12), readDashboard: async () => ({ today: {}, week: {}, month_top_tasks: [] }) });
+                     const service = createTaskUsageViewService({ listTasks: () => tasks, getTask: () => null, isDeveloperMode: () => false, isTaskVisible: () => true, now: () => new Date(year, month, day, 12), readDashboard: async () => ({ today: {}, week: {}, rank_top_tasks: [] }) });
                      const dayHours = (new Date(year, month, day + 1) - new Date(year, month, day)) / 3600000;
                      results.push({ taskCount: (await service.getDashboardSummary()).today.task_count, dayHours });
                  }
