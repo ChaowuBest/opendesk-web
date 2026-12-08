@@ -23,7 +23,7 @@ import { InfoOverlay } from '../notice.js';
 import type { OpenDeskTUI } from '../../entry.js';
 import chalk from 'chalk';
 import { getReasoningEffortLabels } from '../../../../common/reasoning-effort.js';
-import { resolveModelReasoningEfforts } from '../../../utils/model-context.js';
+import { resolveModelReasoningEfforts } from '../../../aikernel/adapters/model-reasoning.js';
 import { t } from '../../../../locale/index.js';
 
 interface ModelData {

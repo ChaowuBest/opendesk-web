@@ -16,6 +16,11 @@ import {
 } from '../../../main/aikernel/compaction/context-view';
 import { compactContext } from '../../../main/aikernel/compact';
 import { CompactError } from '../../../main/aikernel/compaction/compact-error';
+import {
+    calculateCompactionBudget,
+    estimateRequestPayloadTokens
+} from '../../../main/aikernel/compaction/request-budget.js';
+import { resolveOpenAIDialect } from '../../../main/aikernel/adapters/dialect/index.js';
 import { OpenAIAdapter } from '../../../main/aikernel/adapters/openai';
 import { LLM } from '../../../main/aikernel/llm';
 import {
@@ -1007,6 +1012,62 @@ describe('full compact planning', () => {
         });
     });
 
+    test('Gemini 压缩按原预算口径验收保留的工具历史', async () => {
+        const model = new ModelInstance(
+            'gemini-3.6-flash',
+            'https://generativelanguage.googleapis.com/v1beta/openai',
+            'test'
+        );
+        jest.spyOn(Setting.prototype, 'getModelInstance').mockReturnValue(model);
+        const factory = createMessageFactory();
+        const context = new ChatContext();
+        const retained = resolveOpenAIDialect(model)
+            .createDecoder(model)!
+            .parseRawMessage({
+                tool_calls: [
+                    {
+                        id: 'kept',
+                        index: 0,
+                        function: { name: 'demo_tool', arguments: '{}' },
+                        extra_content: { google: { thought_signature: 'ABCDEFGHIJKL0123456789+'.repeat(250) } }
+                    }
+                ]
+            });
+        const call = (retained.content[0] as ToolCallMessagePart).toolcalls[0];
+        call.status = 'success';
+        call.result = 'kept result';
+        appendMessages(context, [
+            factory.user('u1'),
+            factory.assistant('a1'),
+            factory.user('u2'),
+            factory.assistant('a2'),
+            factory.user('u3'),
+            factory.assistant('a3'),
+            factory.user('kept-u'),
+            retained
+        ]);
+
+        const plan = buildFullCompactPlan(context, {
+            tailMessageCount: 2,
+            tailAssistantToolMessageCount: 0,
+            tailAssistantErrorMessageCount: 0,
+            tailPlanMessageCount: 0
+        });
+        expect(plan).toBeDefined();
+
+        const budget = calculateCompactionBudget(800);
+        await expect(
+            compactFullContext(context, 'gemini', {
+                usageRecovery: { attempts: 0, plans: [plan!] },
+                budget,
+                requestedOutputTokens: 64,
+                generateSummary: async () => '<state_snapshot><overall_goal>demo</overall_goal></state_snapshot>'
+            })
+        ).resolves.toMatchObject({ compacted: true });
+        const wireMessages = OpenAIAdapter.buildMessages(context, true, {}, model);
+        expect(estimateRequestPayloadTokens({ messages: wireMessages })).toBeGreaterThanOrEqual(budget.triggerTokens);
+    });
+
     test('compactFullContext 在消息太少时返回 no-op，且不会调用 summary 生成器', async () => {
         const factory = createMessageFactory();
         const chatContext = new ChatContext();
@@ -1777,7 +1838,8 @@ describe('full compact planning', () => {
             for (let index = 0; index < 5; index++) {
                 appendMessages(context, [factory.user('u' + index), factory.assistant('a' + index)]);
             }
-            const generateSummary = jest.fn<() => Promise<string>>()
+            const generateSummary = jest
+                .fn<() => Promise<string>>()
                 .mockRejectedValueOnce(new CompactError('empty_content'))
                 .mockRejectedValueOnce(new CompactError('empty_content'));
             const canRetryEmpty = jest.fn(() => {
@@ -1785,20 +1847,21 @@ describe('full compact planning', () => {
                 return mode !== 'denied' && mode !== 'superseded and denied';
             });
 
-            await expect(compactFullContext(context, undefined, {
-                tailMessageCount: 2,
-                tailAssistantToolMessageCount: 0,
-                tailAssistantErrorMessageCount: 0,
-                tailPlanMessageCount: 0,
-                halfOpen: mode === 'half-open',
-                canRetryEmpty,
-                generateSummary
-            })).rejects.toMatchObject({ code: mode.startsWith('superseded') ? 'cancelled' : 'empty_content' });
+            await expect(
+                compactFullContext(context, undefined, {
+                    tailMessageCount: 2,
+                    tailAssistantToolMessageCount: 0,
+                    tailAssistantErrorMessageCount: 0,
+                    tailPlanMessageCount: 0,
+                    halfOpen: mode === 'half-open',
+                    canRetryEmpty,
+                    generateSummary
+                })
+            ).rejects.toMatchObject({ code: mode.startsWith('superseded') ? 'cancelled' : 'empty_content' });
 
             expect(generateSummary).toHaveBeenCalledTimes(mode === 'allowed' ? 2 : 1);
             expect(canRetryEmpty).toHaveBeenCalledTimes(mode === 'half-open' ? 0 : 1);
             expect(context.findCompactBoundary()).toBeUndefined();
         }
     );
-
 });

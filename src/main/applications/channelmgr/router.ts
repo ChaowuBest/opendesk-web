@@ -742,6 +742,8 @@ export class ChannelMessageRouter {
         task.recordTaskInteraction();
         task.started_at = new Date();
         task.finished_at = undefined;
+        task.finished_successfully = false;
+        task.waiting_for_reply = false;
         task.task_manager_state.publishTaskListUpdate();
 
         try {
@@ -811,6 +813,8 @@ export class ChannelMessageRouter {
         } catch (err) {
             task.task_status = 'stopped';
             task.finished_at = new Date();
+            task.finished_successfully = false;
+            task.waiting_for_reply = false;
             task.task_manager_state.publishTaskListUpdate();
             throw err;
         }

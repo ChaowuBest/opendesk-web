@@ -46,14 +46,14 @@ describe('skillmgr locale', () => {
         expect(keyDiff(skillZhCn, skillEnUs)).toEqual([]);
     });
 
-    test('app name is 技能中心 in zh-CN and Skills in en-US', () => {
-        expect(skillZhCn['app.name']).toBe('技能中心');
+    test('app name is 技能 in zh-CN and Skills in en-US', () => {
+        expect(skillZhCn['app.name']).toBe('技能');
         expect(skillEnUs['app.name']).toBe('Skills');
     });
 
     test('main-process t() follows the active locale and interpolates params', () => {
         setRuntimeLocale('zh-CN');
-        expect(skillT('app.name')).toBe('技能中心');
+        expect(skillT('app.name')).toBe('技能');
         expect(skillT('skill.install.denied')).toBe('插件已阻止本次 Skill 安装。');
 
         setRuntimeLocale('en-US');

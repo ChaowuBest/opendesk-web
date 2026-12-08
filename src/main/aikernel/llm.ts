@@ -22,11 +22,8 @@ import {
 import { Setting, ModelInstance, ReasoningEffort, type ModelType } from '../utils/setting.js';
 import { z } from 'zod';
 import { logger } from '../utils/logger.js';
-import {
-    lookupKnownVisionSupport,
-    fetchVisionSupportFromAPI,
-    resolveModelReasoningEfforts
-} from '../utils/model-context.js';
+import { lookupKnownVisionSupport, fetchVisionSupportFromAPI } from '../utils/model-context.js';
+import { resolveModelReasoningEfforts } from './adapters/model-reasoning.js';
 import { OpenAIAdapter } from './adapters/openai.js';
 import { OpenAIResponseAdapter } from './adapters/openai-response.js';
 import { AnthropicAdapter } from './adapters/anthropic.js';
@@ -269,7 +266,7 @@ class LLM {
 
     private static __getAdapter(modelInstance: ModelInstance): ChatAdapter {
         const headersKey = modelInstance.custom_headers ? JSON.stringify(modelInstance.custom_headers) : '';
-        const cacheKey = [
+        const cacheKey = JSON.stringify([
             modelInstance.getProviderType(),
             modelInstance.base_url,
             modelInstance.api_key,
@@ -277,7 +274,7 @@ class LLM {
             modelInstance.no_proxy ? 'no_proxy' : 'proxy',
             modelInstance.no_ssl ? 'no_ssl' : 'ssl',
             headersKey
-        ].join('::');
+        ]);
         const cached = this.__adapterCache.get(cacheKey);
         if (cached) {
             return cached;
@@ -791,7 +788,7 @@ class LLM {
         requestOptions?: LLMRequestOptions
     ): AsyncIterable<AssistantResponse> {
         const modelInstance = this.__getModelInstance(model, 'chat');
-        const visionSupported = await this.supportsVision(model);
+        const visionSupported = await this.supportsVision(modelInstance);
         this.sanitizeOutboundMessage(chatContext);
 
         const operation = new TelemetryOperation('llm.streamComplete', {

@@ -169,8 +169,8 @@ function exposeTaskManagerAPI() {
                 throw new Error(result.message);
             }
         },
-        removeTask: async (taskId) => {
-            const result = await ipcRenderer.invoke('taskManager:removeTask', taskId);
+        removeTask: async (taskId, includeRemovedIds = false) => {
+            const result = await ipcRenderer.invoke('taskManager:removeTask', taskId, includeRemovedIds);
             if (result.status === 'ok') {
                 return result.data;
             } else {
@@ -1307,6 +1307,12 @@ if (shouldExposeMainWindowAPIs()) {
         },
         check: async () => {
             const result = await ipcRenderer.invoke('updater:check');
+            if (result.status !== 'ok') throw new Error(result.message);
+            return result.data;
+        },
+        // 关闭自动下载后：available 态由用户显式下载安装包
+        download: async () => {
+            const result = await ipcRenderer.invoke('updater:download');
             if (result.status !== 'ok') throw new Error(result.message);
             return result.data;
         },

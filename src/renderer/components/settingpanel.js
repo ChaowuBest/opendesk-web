@@ -602,6 +602,15 @@ class SettingPanel extends HTMLElement {
             }
             .sp-toggle-row:last-child { border-bottom: none; }
             .sp-toggle-info { flex: 1; min-width: 0; }
+            .sp-update-row { flex-wrap: wrap; }
+            .sp-update-row .sp-toggle-info { flex-basis: 140px; }
+            .sp-update-actions {
+                display: flex;
+                flex-wrap: wrap;
+                justify-content: flex-end;
+                gap: 8px;
+                margin-left: auto;
+            }
             .sp-toggle-label {
                 font-size: 13px;
                 font-weight: 500;
@@ -2752,11 +2761,11 @@ class SettingPanel extends HTMLElement {
                 <div class="sp-form-group" style="margin-bottom:0">
                     <label class="sp-form-label" for="scale-factor-input">${this._t('sp.general.displaySize')}</label>
                     <div style="display:flex;align-items:center;gap:8px">
-                        <div style="display:flex;align-items:center;gap:4px;flex-shrink:0">
-                            <input type="number" id="scale-factor-input" value="${Math.round(scaleFactor * 100)}" min="50" max="200" step="5" style="width:52px;text-align:right" class="sp-form-input">
+                        <div style="display:flex;align-items:center;gap:4px;flex:1;min-width:0;overflow:hidden">
+                            <input type="number" id="scale-factor-input" value="${Math.round(scaleFactor * 100)}" min="50" max="200" step="5" style="flex:0 1 64px;min-width:60px;text-align:right" class="sp-form-input">
                             <span style="font-size:13px;color:var(--sp-color-text-tertiary);flex-shrink:0">%</span>
                         </div>
-                        <span style="margin-left:auto;font-size:11px;color:var(--sp-color-text-tertiary);display:flex;align-items:center;gap:3px;white-space:nowrap">
+                        <span style="margin-left:auto;flex-shrink:0;font-size:11px;color:var(--sp-color-text-tertiary);display:flex;align-items:center;gap:3px;white-space:nowrap">
                             ${navigator.platform?.includes('Mac') ? '⌘' : 'Ctrl'} + <kbd style="padding:1px 4px;background:var(--sp-color-border-light);border-radius:3px;font-size:11px;color:var(--sp-color-text-secondary)">+</kbd> / <kbd style="padding:1px 4px;background:var(--sp-color-border-light);border-radius:3px;font-size:11px;color:var(--sp-color-text-secondary)">-</kbd>
                         </span>
                     </div>
@@ -2869,6 +2878,8 @@ class SettingPanel extends HTMLElement {
     renderUpdateSection() {
         const state = this.updateState || { status: 'idle' };
         if (state.status === 'unsupported') return '';
+        // 未设置视为开启；关闭后启动/周期检查全部跳过，新版本仅手动「检查更新」发现
+        const autoDownload = this.currentData?.gui_config?.update_auto_download !== false;
         let statusText = this._t('sp.update.status.idle');
         let disabled = false;
         let actionText = this._t('sp.update.check');
@@ -2884,21 +2895,16 @@ class SettingPanel extends HTMLElement {
                 : '';
             statusText = this._t('sp.update.status.downloading', { version: state.version, progress: percent });
             disabled = true;
+        } else if (state.status === 'available') {
+            // 关闭自动下载后：检测到新版本只提示，由用户点「立即下载」显式拉取安装包
+            statusText = this._t('sp.update.status.available', { version: state.version });
+            actionText = this._t('sp.update.download');
         } else if (state.status === 'ready') {
-            // macOS：安装包下载校验完成后停在 ready，由用户触发本地安装（挂载 DMG 替换 .app）
-            if (this._isManualUpdateInstall()) {
-                statusText = this._t('sp.update.status.manualReady', { version: state.version });
-                actionText = this._t('sp.update.installNow');
-            } else {
-                statusText = this._t('sp.update.status.ready', { version: state.version });
-                actionText = this._t('sp.update.installing');
-                disabled = true;
-            }
+            // 安装包下载校验完成后停在 ready，由用户确认安装（macOS 挂载 DMG 替换 .app，Windows 提交系统更新服务）
+            statusText = this._t('sp.update.status.manualReady', { version: state.version });
+            actionText = this._t('sp.update.installNow');
         } else if (state.status === 'installing') {
-            statusText = this._t(
-                this._isManualUpdateInstall() ? 'sp.update.status.manualInstalling' : 'sp.update.status.installing',
-                { version: state.version }
-            );
+            statusText = this._t('sp.update.status.manualInstalling', { version: state.version });
             actionText = this._t('sp.update.installing');
             disabled = true;
         } else if (state.status === 'installed') {
@@ -2924,30 +2930,40 @@ class SettingPanel extends HTMLElement {
         <section class="sp-section" id="software-update-section">
             <h2 class="sp-section-title">${this._t('sp.update.title')}</h2>
             <div class="sp-section-card">
-                <div class="sp-toggle-row">
+                <div class="sp-toggle-row sp-update-row">
                     <div class="sp-toggle-info">
                         <div class="sp-toggle-label">${this._t('sp.update.currentVersion', { version: this.appVersion || '...' })}</div>
                         <div class="sp-toggle-desc">${statusText}</div>
                     </div>
-                    <button id="software-update-action" class="sp-btn ${primary ? 'sp-btn-primary sp-update-primary' : 'sp-btn-secondary'}" ${disabled ? 'disabled' : ''}>
-                        <i class="fas ${primary ? 'fa-power-off' : 'fa-arrows-rotate'}"></i>
-                        ${actionText}
-                    </button>
+                    <div class="sp-update-actions">
+                        <button id="software-update-action" class="sp-btn ${primary ? 'sp-btn-primary sp-update-primary' : 'sp-btn-secondary'}" ${disabled ? 'disabled' : ''}>
+                            <i class="fas ${primary ? 'fa-power-off' : 'fa-arrows-rotate'}"></i>
+                            ${actionText}
+                        </button>
+                        <button id="view-current-release-notes" class="sp-btn sp-btn-secondary">
+                            <i class="fas fa-file-lines"></i>
+                            ${this._t('sp.update.viewCurrentNotes')}
+                        </button>
+                        ${
+                            'version' in state
+                                ? `
+                        <button id="view-latest-release-notes" class="sp-btn sp-btn-secondary">
+                            <i class="fas fa-arrow-up"></i>
+                            ${this._t('sp.update.viewLatestNotes')}
+                        </button>`
+                                : ''
+                        }
+                    </div>
                 </div>
                 <div class="sp-toggle-row">
-                    <button id="view-current-release-notes" class="sp-btn sp-btn-secondary">
-                        <i class="fas fa-file-lines"></i>
-                        ${this._t('sp.update.viewCurrentNotes')}
-                    </button>
-                    ${
-                        'version' in state
-                            ? `
-                    <button id="view-latest-release-notes" class="sp-btn sp-btn-secondary">
-                        <i class="fas fa-arrow-up"></i>
-                        ${this._t('sp.update.viewLatestNotes')}
-                    </button>`
-                            : ''
-                    }
+                    <div class="sp-toggle-info">
+                        <div class="sp-toggle-label">${this._t('sp.update.autoDownload')}</div>
+                        <div class="sp-toggle-desc">${this._t('sp.update.autoDownload.desc')}</div>
+                    </div>
+                    <label class="sp-toggle-switch">
+                        <input id="update-auto-download-toggle" type="checkbox" ${autoDownload ? 'checked' : ''}>
+                        <span class="sp-toggle-track"></span>
+                    </label>
                 </div>
             </div>
         </section>`;
@@ -2965,11 +2981,6 @@ class SettingPanel extends HTMLElement {
             this.querySelector('#tab-general')?.insertAdjacentHTML('afterbegin', html);
         }
         this._bindUpdateEvent();
-    }
-
-    _isManualUpdateInstall() {
-        // renderer 拿不到 process.platform，用 UA 判定 macOS（Electron UA 恒含 Macintosh）
-        return typeof navigator !== 'undefined' && !!navigator.userAgent?.includes('Macintosh');
     }
 
     _bindUpdateEvent() {
@@ -2992,11 +3003,35 @@ class SettingPanel extends HTMLElement {
                 if (confirmed) await window.updateAPI.restart();
                 return;
             }
-            if (this.updateState?.status === 'ready' && this._isManualUpdateInstall()) {
-                // macOS 手动安装：挂载已下载的 DMG 替换 .app，进度与结果经 onStateChanged 刷新
+            if (this.updateState?.status === 'ready') {
+                // 手动安装：macOS 挂载已下载的 DMG 替换 .app，Windows 提交系统更新服务，进度与结果经 onStateChanged 刷新
                 await window.updateAPI.applyManual();
                 return;
             }
+            if (this.updateState?.status === 'available') {
+                // 关闭自动下载后：用户显式下载安装包
+                this.updateState = { status: 'checking' };
+                this.refreshUpdateSection();
+                this.updateState = await window.updateAPI.download();
+                this.refreshUpdateSection();
+                return;
+            }
+            this.updateState = { status: 'checking' };
+            this.refreshUpdateSection();
+            this.updateState = await window.updateAPI.check();
+            this.refreshUpdateSection();
+        });
+        this.querySelector('#update-auto-download-toggle')?.addEventListener('change', async (e) => {
+            // 事件对象在分发结束后会被复用，跨 await 前先同步捕获勾选值
+            const enabled = e.target.checked;
+            if (!this.currentData.gui_config) this.currentData.gui_config = {};
+            this.currentData.gui_config.update_auto_download = enabled;
+            await this.saveImmediately();
+            if (!enabled) return;
+            // 勾选从关到开：等配置落盘后立即检查一次（主进程会现读开关并自动下载），免受最长 4 小时的周期等待；
+            // ready/installed 已有结果或 checking/downloading/installing 进行中时跳过，避免重复请求
+            const status = this.updateState?.status;
+            if (status !== 'idle' && status !== 'available' && status !== 'error') return;
             this.updateState = { status: 'checking' };
             this.refreshUpdateSection();
             this.updateState = await window.updateAPI.check();

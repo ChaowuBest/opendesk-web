@@ -30,15 +30,14 @@ describe('installed update titlebar entry', () => {
         expect(rendererEntry).not.toMatch(/onStateChanged\([^)]*showConfirmModal/);
     });
 
-    test('macOS manual-install ready phase also surfaces the titlebar entry', () => {
-        // macOS 手动安装模式：下载校验完成停在 ready，标题栏入口引导用户到设置页安装
-        expect(rendererEntry).toContain('_isMacManualUpdateInstall()');
-        expect(rendererEntry).toContain("state?.status === 'ready' && _isMacManualUpdateInstall()");
+    test('manual-install ready phase also surfaces the titlebar entry on every platform', () => {
+        // 手动安装模式（macOS/Windows 统一）：下载校验完成停在 ready，标题栏入口引导用户到设置页安装
+        expect(rendererEntry).toContain("state?.status === 'ready'");
         // ready 态使用独立的提示文案（三元选择），short 标签复用 update.available.short
         expect(rendererEntry).toContain("'update.ready.button'");
         expect(rendererEntry).toContain("t('update.available.short')");
-        // 非 macOS 平台 ready 是自动安装的中间态，不得点亮标题栏入口
-        expect(rendererEntry).toContain("'ready' && _isMacManualUpdateInstall()");
+        // 平台差异判断已移除：ready 在所有平台都是用户待确认安装的终态
+        expect(rendererEntry).not.toContain('_isMacManualUpdateInstall');
     });
 
     test('ready-phase copy is localized in zh-cn and en-us', () => {
@@ -64,8 +63,8 @@ describe('installed update titlebar entry', () => {
         expect(settingPanel).toContain("state.status === 'installed'");
         expect(settingPanel).toContain('window.updateAPI.restart()');
         expect(settingPanel).not.toContain('window.updateAPI.install()');
-        // ready 态只允许 macOS 手动安装分支出现（挂载 DMG 原位替换 .app），禁止回到旧的后台安装入口
-        expect(settingPanel).toContain("this.updateState?.status === 'ready' && this._isManualUpdateInstall()");
+        // ready 态由用户确认安装（macOS 挂载 DMG 原位替换 .app，Windows 提交系统更新服务），全平台统一
+        expect(settingPanel).toContain("this.updateState?.status === 'ready'");
         expect(settingPanel).toContain('window.updateAPI.applyManual()');
     });
 });

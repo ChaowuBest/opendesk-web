@@ -7,9 +7,9 @@ import { ChatContext, UserMessage } from '../../../main/aikernel/messages.js';
 import {
     fetchContextSizeFromAPI,
     fetchVisionSupportFromAPI,
-    resolveModelReasoningEfforts,
     resolveModelVisionSupport
 } from '../../../main/utils/model-context.js';
+import { resolveModelReasoningEfforts } from '../../../main/aikernel/adapters/dialect/index.js';
 import { fetchModelUrl } from '../../../main/utils/model-network.js';
 import { classifyModelRequestError } from '../../../main/utils/model-request-error.js';
 import { Setting, isLogRawLlmRequestEnabled, DebugModeSchema, ModelInstance } from '../../../main/utils/setting.js';

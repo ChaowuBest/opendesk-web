@@ -176,9 +176,10 @@ async function extractPluginArchive(
     return findExtractedPluginRoot(destinationRoot);
 }
 
-function copyPluginContents(sourceDirectory: string, destinationDirectory: string): void {
+async function copyPluginContents(sourceDirectory: string, destinationDirectory: string): Promise<void> {
     for (const entry of fs.readdirSync(sourceDirectory)) {
-        fs.cpSync(path.join(sourceDirectory, entry), path.join(destinationDirectory, entry), {
+        // Windows 上的 cpSync 原生递归复制遇到非 ASCII 路径时可能直接终止进程。
+        await fs.promises.cp(path.join(sourceDirectory, entry), path.join(destinationDirectory, entry), {
             recursive: true,
             force: false,
             errorOnExist: true
@@ -576,7 +577,7 @@ export async function installPlugin(spec: string, options: PluginInstallOptions 
             validateOpenDeskPluginDirectory(extractedDirectory);
             stage = 'commit';
             pluginDirectory = stagingDirectory;
-            copyPluginContents(extractedDirectory, pluginDirectory);
+            await copyPluginContents(extractedDirectory, pluginDirectory);
             stage = 'validate';
             validated = validateOpenDeskPluginDirectory(pluginDirectory);
             stage = 'install';

@@ -735,8 +735,8 @@ export interface PluginAppearanceState {
     readonly appTitle?: string;
     /** 自定义应用描述，已按当前界面语言解析（当前作用于 GUI 左上角标题下方文案） */
     readonly appDescription?: string;
-    /** 自定义应用 Logo 的 data URL（单图形式，不区分主题） */
-    readonly appLogoUrl?: string;
+    /** 自定义应用 Logo 的 data URL（单图形式，不区分主题）；null 表示隐藏 Logo */
+    readonly appLogoUrl?: string | null;
     /** 暗色主题下的自定义 Logo data URL（主题变体形式） */
     readonly appLogoDarkUrl?: string;
     /** 亮色主题下的自定义 Logo data URL（主题变体形式） */
@@ -784,14 +784,15 @@ export interface AppearanceCapability {
     /**
      * 修改应用 Logo（当前作用于 GUI 左上角侧边栏品牌区）。
      *
-     * 支持两种形式：
+     * 支持三种形式：
      * - 相对路径字符串：所有主题使用同一 Logo；
-     * - 主题变体对象 `{ dark, light }`：按当前主题选用，缺省一侧复用另一侧。
+     * - 主题变体对象 `{ dark, light }`：按当前主题选用，缺省一侧复用另一侧；
+     * - `undefined`：在所有主题下隐藏 Logo。
      *
      * @param logoPath 相对插件根目录（manifest 所在目录）的图片路径，
      *   支持 png/jpg/jpeg/svg/webp/gif/ico，文件不超过 2MB。
      */
-    setAppLogo(logoPath: string | PluginAppLogoThemeVariants): PluginRegistration;
+    setAppLogo(logoPath: string | PluginAppLogoThemeVariants | undefined): PluginRegistration;
 }
 
 /**

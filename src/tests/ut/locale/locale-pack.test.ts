@@ -24,6 +24,16 @@ test('内置语言包包含两个滚动日期的排行榜文案', () => {
     }
 });
 
+test('内置语言包提供软件更新开关和当前版本说明的文案', () => {
+    const localeDir = new URL('../../../../resources/plugins/language-packs/locales/', import.meta.url);
+    for (const file of readdirSync(localeDir).filter((name) => name.endsWith('.json'))) {
+        const { entries } = parseLocalePackJson(JSON.parse(readFileSync(new URL(file, localeDir), 'utf8')), file);
+        for (const key of ['sp.update.autoDownload', 'sp.update.autoDownload.desc', 'sp.update.viewCurrentNotes']) {
+            expect([file, key, entries[key]]).toEqual([file, key, expect.stringMatching(/\S/)]);
+        }
+    }
+});
+
 describe('normalizeLocaleTag', () => {
     test('规范化大小写与下划线分隔符', () => {
         expect(normalizeLocaleTag('tr-tr')).toBe('tr-TR');

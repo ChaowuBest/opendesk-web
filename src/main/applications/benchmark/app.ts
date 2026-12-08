@@ -45,7 +45,8 @@ import {
     type RunRecord
 } from './common.js';
 import { Setting } from '../../utils/setting.js';
-import { resolveModelReasoningEfforts, resolveModelVisionSupport } from '../../utils/model-context.js';
+import { resolveModelVisionSupport } from '../../utils/model-context.js';
+import { resolveModelReasoningEfforts } from '../../aikernel/adapters/model-reasoning.js';
 import { REASONING_EFFORT_STORAGE_VALUES } from '../../../common/reasoning-effort.js';
 import { getPlatform } from '../../../platforms/base.js';
 import { logger } from '../../utils/logger.js';

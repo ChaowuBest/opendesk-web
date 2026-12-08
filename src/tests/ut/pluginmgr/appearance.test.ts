@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { jest } from '@jest/globals';
 import { PluginHost } from '../../../main/applications/pluginmgr/runtime/host.js';
 import { parsePluginManifest } from '../../../main/applications/pluginmgr/discovery/manifest.js';
 import { definePlugin } from '../../../../packages/plugin-sdk/src/index.js';
@@ -237,6 +238,33 @@ describe('appearance capability', () => {
         expect(entry.status).toBe('active');
         const appearance = host.listAppearance();
         expect(appearance.appLogoUrl).toMatch(/^data:image\/svg\+xml;base64,/);
+        await host.dispose();
+    });
+
+    test('setAppLogo(undefined) 覆盖主题 Logo，停用后回退到默认 Logo', async () => {
+        fs.writeFileSync(path.join(pluginDir, 'dark.png'), PNG_BYTES);
+        const host = new PluginHost();
+        await activateAppearancePlugin(host, 'appearance-logo-themed', pluginDir, (ctx) => {
+            ctx.appearance.setAppLogo({ dark: 'dark.png' });
+        });
+        const onChange = jest.fn();
+        host.onAppearanceChanged(onChange);
+
+        const entry = await activateAppearancePlugin(host, 'appearance-logo-hidden', pluginDir, (ctx) => {
+            ctx.appearance.setAppLogo(undefined);
+        });
+
+        expect(entry.status).toBe('active');
+        expect(host.listAppearance().appLogoUrl).toBeNull();
+        expect(host.listAppearance().appLogoDarkUrl).toBeUndefined();
+        expect(host.listAppearance().appLogoLightUrl).toBeUndefined();
+
+        await host.deactivate('appearance-logo-themed');
+        expect(host.listAppearance().appLogoUrl).toBeNull();
+
+        await host.deactivate('appearance-logo-hidden');
+        expect(host.listAppearance().appLogoUrl).toBeUndefined();
+        expect(onChange).toHaveBeenCalledTimes(2);
         await host.dispose();
     });
 

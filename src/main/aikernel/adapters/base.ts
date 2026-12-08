@@ -14,7 +14,8 @@ import iconv from 'iconv-lite';
 import { AssistantResponse, ChatContext, Usage } from '../messages.js';
 import { ModelInstance, ReasoningEffort } from '../../utils/setting.js';
 import { logger } from '../../utils/logger.js';
-import { lookupKnownMaxOutputTokens, resolveModelReasoningEfforts } from '../../utils/model-context.js';
+import { lookupKnownMaxOutputTokens } from '../../utils/model-context.js';
+import { resolveModelReasoningEfforts } from './model-reasoning.js';
 import { RateLimitDetector, withRateLimitRetry } from '../../utils/rate-limit-retry.js';
 import { StreamIdleTimeoutError } from '../../utils/stream-timeout.js';
 import {

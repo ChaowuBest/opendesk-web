@@ -10,7 +10,7 @@ import { collectToolCalls } from '../../../main/aikernel/task/tool-resolver.js';
 import { OpenAIResponseAdapter } from '../../../main/aikernel/adapters/openai-response.js';
 import { OpenAIAdapter } from '../../../main/aikernel/adapters/openai.js';
 import { getContextTokensFromUsage } from '../../../main/aikernel/compaction/token-estimation.js';
-import { resolveModelReasoningEfforts } from '../../../main/utils/model-context.js';
+import { resolveModelReasoningEfforts } from '../../../main/aikernel/adapters/model-reasoning.js';
 import { AbstractPlatform, setPlatform, type PlatformFetchOptions } from '../../../platforms/base.js';
 
 class FixedResponsePlatform extends AbstractPlatform {

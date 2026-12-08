@@ -4,6 +4,8 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 
 const applications = [
+    ['skillmgr', 'SkillMgrApplication'],
+    ['pluginmgr', 'PluginMgrApplication'],
     ['mailbox', 'MailboxApplication'],
     ['filemgr', 'FileMgrApplication'],
     ['calendar', 'CalendarApplication'],
@@ -11,8 +13,6 @@ const applications = [
     ['browser', 'BrowserApplication'],
     ['search', 'SearchApplication'],
     ['terminal', 'TerminalApplication'],
-    ['skillmgr', 'SkillMgrApplication'],
-    ['pluginmgr', 'PluginMgrApplication'],
     ['appmgr', 'AppMgrApplication'],
     ['mcpmgr', 'McpMgrApplication'],
     ['acpmgr', 'AcpMgrApplication'],

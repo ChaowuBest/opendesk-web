@@ -57,6 +57,13 @@ jest.unstable_mockModule('../../../main/utils/electron-ipc.js', () => ({
     safeSendToWebContents: jest.fn()
 }));
 
+const settingData = { gui_config: { update_auto_download: true } };
+jest.unstable_mockModule('../../../main/utils/setting.js', () => ({
+    Setting: {
+        getInstance: () => ({ getData: () => settingData })
+    }
+}));
+
 const submitUpdateToService = jest.fn(async () => ({
     protocolVersion: 1,
     requestId: crypto.randomUUID(),
@@ -94,12 +101,18 @@ async function waitForStatus(coordinator: { getState: () => { status: string } }
 
 beforeEach(() => {
     platformFetch.mockReset();
+    submitUpdateToService.mockClear();
+    reportUpdateHealthToService.mockClear();
+    // 默认视为开启自动下载；需要关闭的用例自行覆盖
+    settingData.gui_config.update_auto_download = true;
+    // 清理上一个用例留下的缓存态，保证用例间互不影响
+    fs.rmSync(path.join(userDataDir, 'Cache'), { recursive: true, force: true });
     process.env.OPENDESK_UPDATE_FORCE_ENABLE = '1';
     process.env.OPENDESK_UPDATE_FEED_URL = 'https://updates.example.test/news/';
     delete process.env.OPENDESK_UPDATE_TEST_INSTALLER;
 });
 
-test('updater performs feed check and installer download through the platform proxy fetch', async () => {
+function mockReleaseResponses(): void {
     platformFetch.mockImplementation(async (input) => {
         const url = input instanceof URL ? input.href : String(input);
         if (url.endsWith('/news/')) {
@@ -109,6 +122,10 @@ test('updater performs feed check and installer download through the platform pr
             headers: { 'content-type': 'application/octet-stream', 'content-length': String(installerBytes.length) }
         });
     });
+}
+
+test('updater downloads through the platform proxy fetch and installs only after user confirmation', async () => {
+    mockReleaseResponses();
 
     const coordinator = registerElectronUpdateService({
         getMainWindow: () => null,
@@ -119,8 +136,9 @@ test('updater performs feed check and installer download through the platform pr
     });
     expect(coordinator).toBeDefined();
 
-    // 注册时触发的 restore → checkForUpdates 链路即完整更新流程
-    await waitForStatus(coordinator!, 'installed');
+    // 注册链路只到 ready：下载校验完成后停在 ready 等用户点「立即安装」
+    await waitForStatus(coordinator!, 'ready');
+    expect(submitUpdateToService).not.toHaveBeenCalled();
 
     const fetchedUrls = platformFetch.mock.calls.map((call) =>
         call[0] instanceof URL ? call[0].href : String(call[0])
@@ -130,19 +148,80 @@ test('updater performs feed check and installer download through the platform pr
         'https://updates.example.test/opendesk-win-x86-0.3.8.exe'
     ]);
 
-    // 修复后的下载链路真实落盘：提交给更新服务的记录指向缓存目录中的安装包，
-    // 且 sha256 与 mock 下载内容一致（证明写入磁盘的字节正确）
-    const submittedRecord = jest.mocked(submitUpdateToService).mock.calls[0][0];
+    // 下载链路真实落盘：ready 记录指向缓存目录中的安装包，且 sha256 与 mock 下载内容一致
     const expectedInstallerPath = path.join(userDataDir, 'Cache', 'opendesk-win-x86-0.3.8.exe');
+    expect(coordinator!.getState()).toMatchObject({ status: 'ready', version: '0.3.8' });
+    expect(fs.existsSync(expectedInstallerPath)).toBe(true);
+    expect(fs.existsSync(path.join(userDataDir, 'Cache', 'ready.json'))).toBe(true);
+
+    // 用户确认后才提交系统更新服务，成功进入 installed
+    expect(await coordinator!.applyManualUpdate()).toBe(true);
+    expect(submitUpdateToService).toHaveBeenCalledTimes(1);
+    const submittedRecord = jest.mocked(submitUpdateToService).mock.calls[0][0];
     expect(submittedRecord.installerPath).toBe(expectedInstallerPath);
     expect(submittedRecord.version).toBe('0.3.8');
     expect(submittedRecord.sha256).toBe(crypto.createHash('sha256').update(installerBytes).digest('hex'));
 
-    const state = coordinator!.getState();
-    expect(state).toMatchObject({ status: 'installed', version: '0.3.8' });
     // 应用更新后安装包与 ready 记录按设计被消费
     expect(fs.existsSync(expectedInstallerPath)).toBe(false);
     expect(fs.existsSync(path.join(userDataDir, 'Cache', 'ready.json'))).toBe(false);
+    expect(coordinator!.getState().status).toBe('installed');
+}, 15000);
+
+test('restarting the app keeps the downloaded package waiting for user confirmation', async () => {
+    mockReleaseResponses();
+    const registrationOptions = {
+        getMainWindow: () => null,
+        prepareWindowsForQuit: async () => true,
+        quitForRestart: () => undefined,
+        logInfo: () => undefined,
+        logError: (message: string) => throwOnErrorLog(message)
+    };
+
+    const first = registerElectronUpdateService(registrationOptions);
+    await waitForStatus(first!, 'ready');
+
+    // 模拟重启：同一缓存目录上重新注册，restore 只恢复 ready，不会自动提交服务
+    const second = registerElectronUpdateService(registrationOptions);
+    await waitForStatus(second!, 'ready');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(submitUpdateToService).not.toHaveBeenCalled();
+    expect(second!.getState()).toMatchObject({ status: 'ready', version: '0.3.8' });
+
+    // 用户确认后安装继续可用
+    expect(await second!.applyManualUpdate()).toBe(true);
+    expect(submitUpdateToService).toHaveBeenCalledTimes(1);
+    expect(second!.getState().status).toBe('installed');
+}, 15000);
+
+test('disabling auto download skips automatic checks and downloads on demand', async () => {
+    settingData.gui_config.update_auto_download = false;
+    mockReleaseResponses();
+
+    const coordinator = registerElectronUpdateService({
+        getMainWindow: () => null,
+        prepareWindowsForQuit: async () => true,
+        quitForRestart: () => undefined,
+        logInfo: () => undefined,
+        logError: (message) => throwOnErrorLog(message)
+    });
+    expect(coordinator).toBeDefined();
+
+    // 关闭自动下载后启动不做任何自动检查
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(coordinator!.getState().status).toBe('idle');
+    expect(platformFetch).not.toHaveBeenCalled();
+
+    // 手动「检查更新」只提示新版本（available），不拉安装包
+    expect((await coordinator!.checkForUpdates()).status).toBe('available');
+    expect(coordinator!.getState()).toMatchObject({ status: 'available', version: '0.3.8' });
+    expect(fs.existsSync(path.join(userDataDir, 'Cache', 'opendesk-win-x86-0.3.8.exe'))).toBe(false);
+
+    // 用户显式下载后进入 ready，确认安装后完成升级
+    expect((await coordinator!.downloadUpdate()).status).toBe('ready');
+    expect(coordinator!.getState()).toMatchObject({ status: 'ready', version: '0.3.8' });
+    expect(await coordinator!.applyManualUpdate()).toBe(true);
+    expect(submitUpdateToService).toHaveBeenCalledTimes(1);
 }, 15000);
 
 function throwOnErrorLog(message: string): void {

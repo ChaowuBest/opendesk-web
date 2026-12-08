@@ -107,13 +107,23 @@ describe('setting-panel update section download progress', () => {
         return api;
     }
 
-    test('idle state renders only the current-notes button', () => {
+    test('idle state shows current version notes beside the update action in a two-row card', () => {
         const panel = createPanel('zh-CN');
         panel.updateState = { status: 'idle' };
         panel.innerHTML = panel.renderUpdateSection();
 
-        expect(panel.querySelector('#view-current-release-notes')).not.toBeNull();
+        const rows = panel.querySelectorAll('#software-update-section .sp-toggle-row');
+        expect(rows).toHaveLength(2);
+        const action = rows[0].querySelector('#software-update-action');
+        const currentNotes = rows[0].querySelector('#view-current-release-notes');
+        expect(action?.textContent?.trim()).toBe('检查更新');
+        expect(action?.nextElementSibling).toBe(currentNotes);
+        expect(currentNotes?.textContent?.trim()).toBe('当前版本说明');
         expect(panel.querySelector('#view-latest-release-notes')).toBeNull();
+        expect(rows[1].querySelector('.sp-toggle-label')?.textContent).toBe('自动检查更新');
+        expect(rows[1].querySelector('.sp-toggle-desc')?.textContent).toBe(
+            '开启后会自动检查更新、下载更新安装包，并提示你手动安装。关闭后需手动检查更新。'
+        );
     });
 
     test('a state with a pending version renders both notes buttons', () => {

@@ -57,7 +57,7 @@ import { getFeatureManager } from '../../../../common/features/manager.js';
 import { ApplicationRegistry } from '../../registry.js';
 import { AGENT_RUNTIME_ERROR_CODES, loadAgentsFromDirectory } from '../discovery/agent-resource.js';
 import { compileHintPattern, validateBrowserHint } from './browser-hints.js';
-import { resolveAppearanceLogoValues } from './appearance.js';
+import { type AppearanceLogoValues, resolveAppearanceLogoValues } from './appearance.js';
 import { getPlatform } from '../../../../platforms/base.js';
 import type { CompiledHintPattern } from './browser-hints.js';
 import { qualifyPluginToolName, sanitizeModelToolName } from './tool-names.js';
@@ -158,12 +158,9 @@ interface ChannelRecord {
 type AppearanceField = 'appTitle' | 'appDescription' | 'appLogo';
 
 /** 单个外观字段的贡献值：文案存原始输入（读取时按语言解析），Logo 存注册期解析出的 data URL */
-interface AppearanceValues {
+interface AppearanceValues extends AppearanceLogoValues {
     appTitle?: string | PluginLocalizedTextMap;
     appDescription?: string | PluginLocalizedTextMap;
-    appLogoUrl?: string;
-    appLogoDarkUrl?: string;
-    appLogoLightUrl?: string;
 }
 
 interface AppearanceRecord {
@@ -1245,7 +1242,7 @@ export class PluginHost {
                     const values: AppearanceValues = { appDescription: normalizeAppearanceTextInput(description) };
                     return this.registerAppearanceOverride(entry, 'appDescription', values, track);
                 },
-                setAppLogo: (logoPath: string | { dark?: unknown; light?: unknown }) => {
+                setAppLogo: (logoPath) => {
                     addCapability('appearance');
                     // 注册时一次性完成路径解析与文件校验（存在性/格式/大小），
                     // 渲染进程拿到的直接是可用的 data URL，无需再访问插件目录

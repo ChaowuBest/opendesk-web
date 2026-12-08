@@ -48,6 +48,33 @@ const plainCompletionResponse = {
     choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }]
 };
 
+describe('OpenAIAdapter terminal stream frames', () => {
+    test.each([
+        ['https://api.openai.com/v1', { delta: null }],
+        ['https://api.openai.com/v1', {}],
+        ['https://generativelanguage.googleapis.com/v1beta/openai/', { delta: null }],
+        ['https://generativelanguage.googleapis.com/v1beta/openai/', {}]
+    ])('preserves finish reason and usage when %s omits the terminal delta (%j)', async (baseUrl, frame) => {
+        const stream = (async function* () {
+            yield { choices: [{ delta: { content: '42' } }] };
+            yield {
+                choices: [{ ...frame, finish_reason: 'stop' }],
+                usage: { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 }
+            };
+        })();
+        const adapter = createAdapterWithModelInstance(stream, new ModelInstance('gemini-3.6-flash', baseUrl, 'test'));
+        const chunks = [];
+        for await (const chunk of adapter.streamComplete(createChatContext(), false)) chunks.push(chunk);
+
+        expect(chunks[0].content.content).toMatchObject([{ type: 'text', text: '42' }]);
+        expect(chunks.at(-1)).toMatchObject({ finish_reason: 'stop', usage: { total_tokens: 6 } });
+    });
+
+    test('rejects a choice with neither a message nor a finish reason', () => {
+        expect(() => OpenAIAdapter.parseResponse({ choices: [{ delta: null }] })).toThrow('invalid openai response');
+    });
+});
+
 describe('OpenAIAdapter Gemini tool-call signatures', () => {
     const migrationSignature = { google: { thought_signature: 'skip_thought_signature_validator' } };
     test('sends a slash skill preload with the triggering user message on the first Gemini request', () => {

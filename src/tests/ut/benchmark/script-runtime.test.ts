@@ -26,6 +26,7 @@ type SupportedShell = { kind: 'powershell' | 'bash' | 'zsh'; path: string; sandb
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { setRuntimeLocale } from '../../../locale/index.js';
 
 /**
@@ -355,14 +356,11 @@ describe('Windows Git Bash 真实脚本复现（tar 盘符问题）', () => {
         const workspace = path.join(dir, 'workspace');
         fs.mkdirSync(path.join(caseDir, 'assets'), { recursive: true });
         fs.mkdirSync(workspace, { recursive: true });
-        // 用 Git Bash 自带的 tar 打一个真实 tar.gz，复现「Cannot connect to C:」场景
-        const tarExe = 'C:\\Program Files\\Git\\usr\\bin\\tar.exe';
         fs.writeFileSync(path.join(caseDir, 'assets', 'hello.txt'), 'workspace-file');
-        const { execFileSync } = await import('node:child_process');
-        // 准备步骤本身也避开盘符冒号（tar 会把 C: 当远程主机），用 cwd + 相对路径
-        execFileSync(tarExe, ['-czf', 'assets/workspace.tar.gz', 'assets/hello.txt'], {
+        // 由 Git Bash 提供 tar 和 gzip 的搜索路径，归档输入和输出均使用相对路径。
+        execFileSync(bashPath, ['--noprofile', '--norc', '-c', 'tar -czf assets/workspace.tar.gz assets/hello.txt'], {
             cwd: caseDir,
-            stdio: 'ignore'
+            env: scriptEnv(dir)
         });
 
         const scriptPath = path.join(caseDir, 'prepare.sh');
@@ -392,6 +390,7 @@ describe('Windows Git Bash 真实脚本复现（tar 盘符问题）', () => {
         });
 
         expect(result.ok).toBe(true);
+        expect(fs.readFileSync(path.join(workspace, 'assets', 'hello.txt'), 'utf8')).toBe('workspace-file');
         expect(fs.readFileSync(path.join(workspace, 'copied.txt'), 'utf8')).toContain('workspace-file');
     });
 });

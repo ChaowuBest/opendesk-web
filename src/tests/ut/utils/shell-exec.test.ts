@@ -57,9 +57,25 @@ const {
     findOpenHarmonyZsh,
     findExecutablesInPath,
     getDefaultShell,
+    mergeGlobalEnviron,
     shellExec,
     clearDefaultShellCache
 } = await import('../../../main/utils/shellExec.js');
+
+test('Windows 的显式 PATH 覆盖系统 Path，并且只保留一个键', () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const env = jest.replaceProperty(process, 'env', { Path: 'C:\\system' });
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+        expect(mergeGlobalEnviron()?.PATH).toBe('C:\\system');
+        const merged = mergeGlobalEnviron({ PATH: 'C:\\override' });
+        expect(merged?.PATH).toBe('C:\\override');
+        expect(merged).not.toHaveProperty('Path');
+    } finally {
+        Object.defineProperty(process, 'platform', platform);
+        env.restore();
+    }
+});
 
 describe('shell inventory paths', () => {
     const originalPlatform = process.platform;

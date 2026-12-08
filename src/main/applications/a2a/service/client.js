@@ -20,15 +20,51 @@ import fs from 'fs';
 import { getPlatform } from '../../../../platforms/base.js';
 
 // 默认配置
-const DEFAULT_GATEWAY_URL = 'http://localhost:8080';
+export const DEFAULT_GATEWAY_URL = 'http://127.0.0.1:8080';
 const DEFAULT_PARENT = 'registries/default';
+
+/**
+ * 规范化 A2A Gateway 地址。
+ *
+ * - 空值回退到本机默认地址，避免把请求发往硬编码公网 IP；
+ * - 只允许 http/https，且非 loopback 的 http 地址直接拒绝，防止明文外发；
+ * - 禁止把用户名/密码写进 URL，凭证应通过专门的认证配置传递。
+ */
+export function normalizeGatewayUrl(raw) {
+    const value = typeof raw === 'string' ? raw.trim() : '';
+    if (!value) return DEFAULT_GATEWAY_URL;
+
+    let parsed;
+    try {
+        parsed = new URL(value);
+    } catch {
+        throw new Error('A2A Gateway 地址不是合法 URL。');
+    }
+
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error('A2A Gateway 只支持 http/https。');
+    }
+    if (parsed.username || parsed.password) {
+        throw new Error('A2A Gateway 地址不能包含用户名或密码。');
+    }
+    const loopback =
+        parsed.hostname === 'localhost' ||
+        parsed.hostname === '127.0.0.1' ||
+        parsed.hostname === '::1' ||
+        parsed.hostname === '[::1]';
+    if (parsed.protocol === 'http:' && !loopback) {
+        throw new Error('非本机 A2A Gateway 必须使用 https。');
+    }
+
+    return parsed.toString().replace(/\/$/, '');
+}
 
 /**
  * 通用 A2A Registry 客户端
  */
 export class A2ARegistryClient {
     constructor(gatewayUrl = DEFAULT_GATEWAY_URL) {
-        this.gatewayUrl = gatewayUrl;
+        this.gatewayUrl = normalizeGatewayUrl(gatewayUrl);
     }
 
     /**

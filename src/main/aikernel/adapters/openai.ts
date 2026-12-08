@@ -9,8 +9,6 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import crypto from 'crypto';
-import { isNativeOpenAIEndpoint } from '../../utils/model-context.js';
 import { assertRequestBudget, fitRequestOutputTokens } from '../compaction/request-budget.js';
 import { type TextCompletionResult } from '../compaction/compact-error.js';
 import { OpenAI } from 'openai';
@@ -19,18 +17,14 @@ import {
     AssistantMessage,
     AssistantResponse,
     ChatContext,
-    ToolCall,
-    type ToolCallUpdate,
     ToolCallUpdateChunk,
-    UserMessage,
-    Usage,
-    isCompactBoundaryMessage
+    type ToolCallUpdate,
+    Usage
 } from '../messages.js';
 import { ModelInstance } from '../../utils/setting.js';
 import { logger } from '../../utils/logger.js';
 import { fetchModelUrl } from '../../utils/model-network.js';
 import { extractErrorMessage } from './http-error.js';
-import { isGoogleOpenAIEndpoint, resolveGoogleOpenAIReasoning } from '../../utils/model-context.js';
 import { withHydratedToolImages } from '../task/image-externalization.js';
 import { withStreamIdleTimeout } from '../../utils/stream-timeout.js';
 import {
@@ -38,12 +32,7 @@ import {
     parseModelErrorResponse,
     readModelErrorEnvelope
 } from '../../utils/model-request-error.js';
-import {
-    buildContextProjection,
-    buildToolDefinitions,
-    resolveAssistantMessageParts,
-    type AdapterMessageBuildOptions
-} from './context.js';
+import { type AdapterMessageBuildOptions } from './context.js';
 import {
     BaseChatAdapter,
     asRecord,
@@ -52,6 +41,13 @@ import {
     type BaseAdapterRequestOptions,
     type ChatAdapter
 } from './base.js';
+import {
+    resolveOpenAIDialect,
+    OpenAIRequestBuilder,
+    type DialectModel,
+    type OpenAIDialect,
+    type OpenAIDialectDecoder
+} from './dialect/index.js';
 
 export type OpenAIAdapterRequestOptions = BaseAdapterRequestOptions;
 
@@ -203,228 +199,21 @@ async function normalizeErrorResponse(response: Response): Promise<Response> {
     );
 }
 
-function separateGoogleThought(message: Record<string, unknown>, state: { open: boolean }): Record<string, unknown> {
-    const content = message.content;
-    if (typeof content !== 'string' || !content) {
-        return message;
-    }
-
-    const endTag = '</thought>';
-    const google = asRecord(asRecord(message.extra_content)?.google);
-    if (google?.thought !== true) {
-        // Google can put the closing tag at the start of the first unmarked answer delta.
-        if (state.open && content.startsWith(endTag)) {
-            state.open = false;
-            return { ...message, content: content.slice(endTag.length) };
-        }
-        return message;
-    }
-
-    const startTag = '<thought>';
-    const thought = content.startsWith(startTag) ? content.slice(startTag.length) : content;
-    const end = thought.indexOf(endTag);
-    state.open = end === -1;
-    return {
-        ...message,
-        reasoning_content: state.open ? thought : thought.slice(0, end),
-        content: state.open ? '' : thought.slice(end + endTag.length)
-    };
-}
-
-const GOOGLE_25_THINKING_BUDGET = { low: 1024, medium: 8192, high: 24576 };
-
-function readGoogleToolSignature(toolCall: unknown): string | undefined {
-    const extraContent = asRecord(asRecord(toolCall)?.extra_content);
-    const signature = asRecord(extraContent?.google)?.thought_signature;
-    return typeof signature === 'string' && signature.length > 0 ? signature : undefined;
-}
-
-type GoogleModel = Pick<ModelInstance, 'base_url' | 'provider_type' | 'api_key' | 'model_name'>;
-
-function googleSignatureScope(model: GoogleModel, modelName: string): string {
-    const endpoint = new URL(model.base_url);
-    const path = endpoint.pathname.replace(/\/$/, '');
-    // Persist a connection fingerprint that survives a display-name change without storing credentials.
-    return crypto
-        .createHash('sha256')
-        .update(JSON.stringify([endpoint.origin, path, endpoint.search, model.api_key, modelName]))
-        .digest('hex');
-}
-
-function normalizedGoogleModelName(model: GoogleModel): string {
-    return model.model_name
-        .trim()
-        .toLowerCase()
-        .replace(/^models\//, '');
-}
-
-interface GoogleCallFragments {
-    id?: string;
-    hasFunction?: boolean;
-    signature?: string;
-}
-
-class GoogleResponseDecoder {
-    private readonly thoughtState = { open: false };
-    private readonly calls = new Map<number | string, GoogleCallFragments>();
-    private readonly scope: string;
-
-    constructor(model: GoogleModel) {
-        this.scope = googleSignatureScope(model, normalizedGoogleModelName(model));
-    }
-
-    parse(message: any, earlierCallUpdates?: ToolCallUpdate[]): AssistantMessage {
-        const declarations = new Map<GoogleCallFragments, ToolCall>();
-        return AssistantMessage.parseOpenAIMessage(separateGoogleThought(message, this.thoughtState), (raw) =>
-            this.parseCall(raw, declarations, earlierCallUpdates)
-        );
-    }
-
-    private parseCall(
-        raw: any,
-        declarations: Map<GoogleCallFragments, ToolCall>,
-        earlierCallUpdates?: ToolCallUpdate[]
-    ): ToolCall | undefined {
-        if (!asRecord(raw)) return undefined;
-        const id = typeof raw.id === 'string' && raw.id ? raw.id : undefined;
-        const index = Number.isInteger(raw.index) ? raw.index : undefined;
-        const indexed = index === undefined ? undefined : this.calls.get(index);
-        // A reused index with a different ID starts a new call.
-        const byId = id ? this.calls.get(id) : undefined;
-        const byIndex = id && indexed?.id && indexed.id !== id ? undefined : indexed;
-        // A later fragment can link an ID-only declaration to an index-only signature (or vice versa).
-        const state: GoogleCallFragments = byIndex?.hasFunction ? byIndex : (byId ?? byIndex ?? {});
-        const newId = id && !state.id;
-        const hadSignature = !!state.signature;
-        if (id) {
-            state.id = id;
-            this.calls.set(id, state);
-        }
-        if (index !== undefined) this.calls.set(index, state);
-        state.signature ??= readGoogleToolSignature(raw) ?? byId?.signature ?? byIndex?.signature;
-        const fn = asRecord(raw.function);
-        const metadata = state.signature
-            ? { google: { scope: this.scope, thoughtSignature: state.signature } }
-            : undefined;
-        if (state.hasFunction && (newId || (!hadSignature && metadata))) {
-            const declaration = declarations.get(state);
-            if (declaration) {
-                if (id) declaration.id = id;
-                declaration.protocolMetadata ??= metadata;
-            } else {
-                earlierCallUpdates?.push({ id: state.id, index, protocolMetadata: metadata });
-            }
-        }
-        if (!fn?.name && !fn?.arguments) return undefined;
-
-        const call = ToolCall.fromOpenAI(raw);
-        if (state.id) call.id = state.id;
-        if (!state.hasFunction) {
-            call.protocolMetadata = metadata;
-            declarations.set(state, call);
-            state.hasFunction = true;
-        }
-        return call;
-    }
-}
-
-function replayGoogleSignature(call: ToolCall, scopes: string[], source: AssistantMessage): object | undefined {
-    const google = call.protocolMetadata?.google;
-    if (google) {
-        if (scopes.includes(google.scope) && typeof google.thoughtSignature === 'string' && google.thoughtSignature) {
-            return { google: { thought_signature: google.thoughtSignature } };
-        }
-        return undefined;
-    }
-    // Read-only compatibility with older task files that indexed signatures on the assistant message.
-    const legacy = (source as AssistantMessage & { googleToolSignatures?: Record<string, unknown> })
-        .googleToolSignatures;
-    if (legacy) {
-        for (const scope of scopes) {
-            const signature = legacy[JSON.stringify([scope, call.id])];
-            if (typeof signature === 'string' && signature) return { google: { thought_signature: signature } };
-        }
-    }
-    return undefined;
-}
-
-function appendGoogleAssistantReplay(messages: object[], replay: object[]): void {
-    const toolResults = new Map<string, string>();
-    for (const message of replay) {
-        const tool = asRecord(message);
-        if (tool?.role === 'tool' && typeof tool.tool_call_id === 'string' && typeof tool.content === 'string') {
-            toolResults.set(tool.tool_call_id, tool.content);
-        }
-    }
-
-    const preloadedIds = new Set<string>();
-    for (const message of replay) {
-        const item = asRecord(message);
-        if (item?.role === 'tool' && typeof item.tool_call_id === 'string' && preloadedIds.has(item.tool_call_id)) {
-            continue;
-        }
-        if (item?.role !== 'assistant' || !Array.isArray(item.tool_calls)) {
-            messages.push(message);
-            continue;
-        }
-
-        const remainingCalls = item.tool_calls.filter((rawCall) => {
-            const call = asRecord(rawCall);
-            if (typeof call?.id !== 'string') return true;
-            const result = toolResults.get(call.id);
-            if (
-                asRecord(call.function)?.name === 'skill-manager-LoadSkill' &&
-                call.id.startsWith('preload_') &&
-                result !== undefined
-            ) {
-                preloadedIds.add(call.id);
-                const instructions = 'Preloaded skill instructions:\n' + result;
-                // Slash skills load before the model responds. Keep their instructions on the input turn.
-                const user = asRecord(messages.at(-1));
-                if (user?.role === 'user' && typeof user.content === 'string') {
-                    user.content += '\n\n' + instructions;
-                } else if (user?.role === 'user' && Array.isArray(user.content)) {
-                    user.content.push({ type: 'text', text: instructions });
-                } else {
-                    // A compacted projection can start after the original user message.
-                    messages.push({ role: 'user', content: instructions });
-                }
-                return false;
-            }
-
-            return true;
-        });
-        if (remainingCalls.length > 0) item.tool_calls = remainingCalls;
-        else {
-            if (!item.content) continue;
-            delete item.tool_calls;
-        }
-        messages.push(message);
-    }
-}
-
-// Google AI Studio validates the first function call of each step after the latest user
-// input. Only use its documented history-migration marker when the original is unavailable.
-function fillMissingGoogleSignatures(messages: object[]): void {
-    for (let i = messages.length - 1; i >= 0; i--) {
-        const item = asRecord(messages[i]);
-        if (item?.role === 'user') break;
-        if (item?.role !== 'assistant' || !Array.isArray(item.tool_calls)) continue;
-        const first = asRecord(item.tool_calls[0]);
-        if (first && !readGoogleToolSignature(first)) {
-            first.extra_content = { google: { thought_signature: 'skip_thought_signature_validator' } };
-        }
-    }
-}
-
 /**
  * OpenAI-compatible chat/embedding protocol adapter.
+ *
+ * 厂商方言（如 Google AI Studio 的 thought signature / thinking_config）全部由
+ * adapters/dialect 的 wire dialect 承担：本类只做请求编排，不再出现端点分支。
  */
 export class OpenAIAdapter extends BaseChatAdapter implements ChatAdapter {
     private readonly client: OpenAI;
+    private readonly dialect: OpenAIDialect;
+    private readonly builder: OpenAIRequestBuilder;
 
     constructor(modelInstance: ModelInstance) {
         super(modelInstance);
+        this.dialect = resolveOpenAIDialect(modelInstance);
+        this.builder = this.dialect.createRequestBuilder(modelInstance);
         this.client = new OpenAI({
             apiKey: modelInstance.api_key,
             baseURL: modelInstance.base_url,
@@ -443,42 +232,17 @@ export class OpenAIAdapter extends BaseChatAdapter implements ChatAdapter {
         });
     }
 
+    /**
+     * 推理相关请求参数完全由方言产出：default 方言承担标准 OpenAI 兼容行为，
+     * adapter 不再持有任何厂商分支。
+     */
     private requestReasonOptions(
         requestOptions?: OpenAIAdapterRequestOptions,
-        includeGoogleThoughts = false
+        includeThoughts = false
     ): Record<string, unknown> {
         const reasoningEffort = requestOptions?.reasoningEffort ?? this.modelInstance.reasoning_effort;
-        const google = resolveGoogleOpenAIReasoning(this.modelInstance);
-        if (google) {
-            const effort = reasoningEffort && google.efforts.includes(reasoningEffort) ? reasoningEffort : undefined;
-            const level = effort === 'max' ? 'xhigh' : effort;
-            if (!includeGoogleThoughts || google.efforts.length === 0 || reasoningEffort === 'none') {
-                return level ? { reasoning_effort: level } : {};
-            }
-
-            // Google rejects reasoning_effort alongside a custom thinking_config.
-            const thinkingConfig: { include_thoughts: boolean; thinking_level?: string; thinking_budget?: number } = {
-                include_thoughts: true
-            };
-            if (level && level !== 'none') {
-                if (google.usesThinkingBudget && level !== 'xhigh') {
-                    thinkingConfig.thinking_budget = GOOGLE_25_THINKING_BUDGET[level];
-                } else {
-                    thinkingConfig.thinking_level = level;
-                }
-            }
-            return { extra_body: { google: { thinking_config: thinkingConfig } } };
-        }
-        const effort = reasoningEffort;
-        const mapped = this.resolveReasoningEffort(effort);
-        if (!mapped) return {};
-        if (isNativeOpenAIEndpoint(this.modelInstance.base_url)) {
-            return { reasoning_effort: mapped };
-        }
-        if (effort === 'none') {
-            return { thinking: { type: 'disabled' } };
-        }
-        return { thinking: { type: 'enabled' }, reasoning_effort: mapped };
+        const policy = this.dialect.policy;
+        return policy.reasoningParams?.(this.modelInstance, reasoningEffort, { includeThoughts }) ?? {};
     }
 
     private requestTransportOptions(requestOptions?: OpenAIAdapterRequestOptions): OpenAI.RequestOptions | undefined {
@@ -491,6 +255,10 @@ export class OpenAIAdapter extends BaseChatAdapter implements ChatAdapter {
         };
     }
 
+    /**
+     * 解析用量。
+     * 统一语义：input_tokens 只统计未命中缓存的输入，命中与写入缓存分别通过 cache_* 字段表达。
+     */
     static parseUsage(rawUsage: unknown): Usage | undefined {
         const usage = Usage.fromRaw(rawUsage);
         if (!usage) {
@@ -502,7 +270,6 @@ export class OpenAIAdapter extends BaseChatAdapter implements ChatAdapter {
             (candidate ? readCacheReadInputTokens(candidate) : undefined) ?? usage.cache_read_input_tokens;
         const cacheCreationInputTokens = usage.cache_creation_input_tokens;
 
-        // 统一语义：input_tokens 只统计未命中缓存的输入，命中与写入缓存分别通过 cache_* 字段表达。
         // 兼容接口通常不返回 input_tokens，此处在缺少该字段时从 prompt_tokens 中扣除缓存部分。
         const inputTokens =
             usage.input_tokens ??
@@ -525,102 +292,44 @@ export class OpenAIAdapter extends BaseChatAdapter implements ChatAdapter {
         );
     }
 
+    /**
+     * 构建请求消息。
+     *
+     * @param model 决定方言判定；省略时按标准 OpenAI 兼容行为序列化。
+     */
     static buildMessages(
         chatContext: ChatContext,
         supportsVision: boolean = true,
         options: AdapterMessageBuildOptions = {},
-        model?: GoogleModel
+        model?: DialectModel
     ): object[] {
-        const googleModelName = model && isGoogleOpenAIEndpoint(model) ? normalizedGoogleModelName(model) : undefined;
-        // Older tasks fingerprinted the original spelling, commonly including the models/ prefix.
-        const signatureScopes =
-            model && googleModelName
-                ? [...new Set([googleModelName, model.model_name, 'models/' + googleModelName])].map((name) =>
-                      googleSignatureScope(model, name)
-                  )
-                : undefined;
-        const projection = buildContextProjection(chatContext, options);
-        const messages: object[] = [];
-
-        if (projection.systemPrompt !== undefined) {
-            messages.push(projection.systemPrompt.toOpenAIMessage());
-        }
-
-        for (const message of projection.messages) {
-            if (isCompactBoundaryMessage(message)) {
-                messages.push(message.toOpenAIMessage());
-            } else if (message instanceof AssistantMessage) {
-                if (message.content.length === 0) {
-                    continue;
-                }
-                const replay = message.buildOpenAIMessagesFromParts(
-                    resolveAssistantMessageParts(projection, message),
-                    projection.toolResultOverrides,
-                    supportsVision,
-                    projection.hydratedToolImages,
-                    signatureScopes ? (call) => replayGoogleSignature(call, signatureScopes, message) : undefined
-                );
-                if (signatureScopes) appendGoogleAssistantReplay(messages, replay);
-                else messages.push(...replay);
-            } else if (message instanceof UserMessage) {
-                messages.push(message.toOpenAIMessage(supportsVision));
-            } else {
-                messages.push((message as any).toOpenAIMessage());
-            }
-        }
-
-        if (googleModelName && /^gemini-(?:[34](?:[.-]|$)|(?:flash(?:-lite)?|pro)-latest$)/.test(googleModelName)) {
-            fillMissingGoogleSignatures(messages);
-        }
-        return messages;
-    }
-
-    private async buildRequestMessages(
-        chatContext: ChatContext,
-        supportsVision: boolean,
-        options: AdapterMessageBuildOptions
-    ): Promise<object[]> {
-        return OpenAIAdapter.buildMessages(
-            chatContext,
-            supportsVision,
-            await withHydratedToolImages(chatContext, supportsVision, options),
-            this.modelInstance
-        );
+        return resolveOpenAIDialect(model)
+            .createRequestBuilder(model)
+            .buildMessages(chatContext, supportsVision, options);
     }
 
     static buildToolOptions(chatContext: ChatContext): object {
-        const tools = buildToolDefinitions(chatContext);
-        if (tools.length === 0) {
-            return {};
-        }
-        return {
-            tool_choice: 'auto',
-            tools: tools.map((tool) => ({
-                type: 'function',
-                function: {
-                    name: tool.name,
-                    description: tool.description,
-                    parameters: tool.parameters
-                }
-            }))
-        };
+        return new OpenAIRequestBuilder().buildToolOptions(chatContext);
     }
 
     static parseResponse(
         openaiResponse: any,
-        googleDecoder?: GoogleResponseDecoder,
+        decoder?: OpenAIDialectDecoder,
         earlierCallUpdates?: ToolCallUpdate[]
     ): AssistantResponse {
         const choices = openaiResponse['choices'];
         const choice = choices && choices.length > 0 ? choices[0] : undefined;
+        const raw = choice?.delta ?? choice?.message;
         let response: AssistantResponse;
 
         if (choice === undefined) {
             response = new AssistantResponse(new AssistantMessage(), null);
-        } else if (choice.delta !== undefined || choice.message !== undefined) {
-            const raw = choice.delta ?? choice.message;
-            const message = googleDecoder?.parse(raw, earlierCallUpdates) ?? AssistantMessage.parseOpenAIMessage(raw);
+        } else if (raw != null) {
+            const message =
+                decoder?.parseRawMessage(raw, earlierCallUpdates) ?? AssistantMessage.parseOpenAIMessage(raw);
             response = new AssistantResponse(message, choice.finish_reason ?? null);
+        } else if (typeof choice?.finish_reason === 'string' && choice.finish_reason.length > 0) {
+            response = new AssistantResponse(new AssistantMessage(), choice.finish_reason);
         } else {
             logger.error('invalid openai response', choice);
             throw new Error('invalid openai response');
@@ -631,6 +340,22 @@ export class OpenAIAdapter extends BaseChatAdapter implements ChatAdapter {
             response.usage = usage;
         }
         return response;
+    }
+
+    private createDecoder() {
+        return this.dialect.createDecoder(this.modelInstance);
+    }
+
+    private async buildRequestMessages(
+        chatContext: ChatContext,
+        supportsVision: boolean,
+        options: AdapterMessageBuildOptions
+    ): Promise<object[]> {
+        return this.builder.buildMessages(
+            chatContext,
+            supportsVision,
+            await withHydratedToolImages(chatContext, supportsVision, options)
+        );
     }
 
     async completeTextWithMetadata(
@@ -799,7 +524,7 @@ export class OpenAIAdapter extends BaseChatAdapter implements ChatAdapter {
         requestOptions?: OpenAIAdapterRequestOptions
     ): Promise<AssistantResponse> {
         const messages = await this.buildRequestMessages(chatContext, supportsVision, options);
-        const toolOptions = OpenAIAdapter.buildToolOptions(chatContext);
+        const toolOptions = this.builder.buildToolOptions(chatContext);
         const maxCompletionTokens = this.requestMaxCompletionTokens(requestOptions);
         const response = await this.runRequest(
             () =>
@@ -815,10 +540,7 @@ export class OpenAIAdapter extends BaseChatAdapter implements ChatAdapter {
                 ),
             requestOptions
         );
-        const googleDecoder = isGoogleOpenAIEndpoint(this.modelInstance)
-            ? new GoogleResponseDecoder(this.modelInstance)
-            : undefined;
-        const parsed = OpenAIAdapter.parseResponse(response, googleDecoder);
+        const parsed = OpenAIAdapter.parseResponse(response, this.createDecoder());
         await this.notifyUsage(requestOptions, parsed.usage, 'complete');
         return parsed;
     }
@@ -830,7 +552,7 @@ export class OpenAIAdapter extends BaseChatAdapter implements ChatAdapter {
         requestOptions?: OpenAIAdapterRequestOptions
     ): AsyncIterable<AssistantResponse> {
         const messages = await this.buildRequestMessages(chatContext, supportsVision, options);
-        const toolOptions = OpenAIAdapter.buildToolOptions(chatContext);
+        const toolOptions = this.builder.buildToolOptions(chatContext);
         let maxCompletionTokens = this.requestMaxCompletionTokens(requestOptions);
         if (requestOptions?.contextBudget)
             maxCompletionTokens = fitRequestOutputTokens(
@@ -855,9 +577,7 @@ export class OpenAIAdapter extends BaseChatAdapter implements ChatAdapter {
         requestOptions?.onBudgetValidated?.();
         try {
             let finalUsage: Usage | undefined;
-            const googleDecoder = isGoogleOpenAIEndpoint(this.modelInstance)
-                ? new GoogleResponseDecoder(this.modelInstance)
-                : undefined;
+            const decoder = this.createDecoder();
             const stream = await this.runRequest(
                 () =>
                     this.client.chat.completions.create(
@@ -879,7 +599,7 @@ export class OpenAIAdapter extends BaseChatAdapter implements ChatAdapter {
                 stream.controller?.abort()
             )) {
                 const earlierCallUpdates: ToolCallUpdate[] = [];
-                const parsed = OpenAIAdapter.parseResponse(chunk, googleDecoder, earlierCallUpdates);
+                const parsed = OpenAIAdapter.parseResponse(chunk, decoder, earlierCallUpdates);
                 if (earlierCallUpdates.length) {
                     const update = new ToolCallUpdateChunk(earlierCallUpdates);
                     // A hook can stop at a new declaration in the same SSE event. Deliver updates to accepted calls first.
