@@ -33,7 +33,7 @@ async function getBatchEmbedFn() {
  * @param {string} filePath
  * @returns {'prose'|'markdown'|'slides'|'code'|'csv'|'xlsx'|'filename'|null}
  */
-function resolveFormat(filePath) {
+export function resolveFormat(filePath) {
     const ext = path.extname(filePath).slice(1).toLowerCase();
     if (['pdf', 'doc', 'docx', 'odt', 'ods', 'txt'].includes(ext)) return 'prose';
     if (ext === 'md') return 'markdown';

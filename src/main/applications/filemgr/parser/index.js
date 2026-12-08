@@ -15,7 +15,7 @@
  */
 
 import { extractText } from './extract.js';
-import { chunkBasic, chunkStructured, chunkSemantic } from './chunk.js';
+import { chunkBasic, chunkStructured, chunkSemantic, resolveFormat } from './chunk.js';
 
 /**
  * 解析文件内容并分块
@@ -30,6 +30,11 @@ import { chunkBasic, chunkStructured, chunkSemantic } from './chunk.js';
  */
 export async function parseAndChunk(filePath, options = {}, embedFn) {
     const { isChunk = true, level = 'structured', ...chunkOptions } = options;
+
+    const format = isChunk && level !== 'basic' ? resolveFormat(filePath) : undefined;
+    if (format === null || format === 'filename') {
+        return { filePath, ...chunkStructured(null, filePath, chunkOptions) };
+    }
 
     const text = await extractText(filePath);
 
