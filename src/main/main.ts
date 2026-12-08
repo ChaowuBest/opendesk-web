@@ -17,6 +17,7 @@ import {
     Tray,
     globalShortcut,
     nativeImage,
+    nativeTheme,
     ipcMain,
     Menu,
     dialog,
@@ -840,7 +841,17 @@ const createWindow = () => {
         transparent: process.platform === 'linux',
         roundedCorners: true,
         // 透明窗口必须显式透明底色，否则 Electron 默认白色画布会垫在圆角缺口下
-        backgroundColor: process.platform === 'linux' ? '#00000000' : undefined,
+        // OpenHarmony：登录卡片关闭后工作台才完成首次绘制，默认白色画布会在
+        // 首帧前露出白底；用与 renderer 启动骨架一致的主题底色垫底（见 index.html
+        // #startup-shell 的 --startup-shell-bg）
+        backgroundColor:
+            process.platform === 'linux'
+                ? '#00000000'
+                : (process.platform as string) === 'openharmony'
+                  ? nativeTheme.shouldUseDarkColors
+                      ? '#1e1e1e'
+                      : '#f5f5f5'
+                  : undefined,
         icon: getWindowIcon(),
         show: false, // 等 ready-to-show 后再显示，避免白屏闪烁
         paintWhenInitiallyHidden: true, // 允许在隐藏状态下预先渲染首帧
