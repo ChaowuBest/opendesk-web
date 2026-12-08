@@ -65,19 +65,21 @@ describe('appearance capability', () => {
         const notify = jest.spyOn(ApplicationRegistry, 'notifyApplicationListChanged');
         try {
             const first = await activateAppearancePlugin(host, 'order-first', pluginDir, (ctx) => {
-                ctx.appearance.setApplicationOrder(['later', 'd', 'd', 'c']);
+                ctx.appearance.sortApplications((names: string[]) => names.reverse());
             });
             expect(first.status).toBe('active');
-            expect(names()).toEqual(['d', 'c', 'a', 'b']);
+            expect(names()).toEqual(['d', 'c', 'b', 'a']);
             expect(list()[1].showIcon).toBe(false);
             expect(ApplicationRegistry.getApplicationList().map((app) => app.bundleName)).toEqual(['a', 'b', 'c', 'd']);
             ApplicationRegistry.applications.set('later', new App('later'));
             await activateAppearancePlugin(host, 'order-second', pluginDir, (ctx) => {
-                ctx.appearance.setApplicationOrder(['b']);
+                ctx.appearance.sortApplications((names: string[]) =>
+                    names.sort((a, b) => Number(b === 'b') - Number(a === 'b'))
+                );
             });
             expect(names()).toEqual(['b', 'a', 'c', 'd', 'later']);
             await host.deactivate('order-second');
-            expect(names()).toEqual(['later', 'd', 'c', 'a', 'b']);
+            expect(names()).toEqual(['later', 'd', 'c', 'b', 'a']);
             await host.deactivate('order-first');
             expect(names()).toEqual(['a', 'b', 'c', 'd', 'later']);
             expect(notify).toHaveBeenCalledTimes(4);
@@ -88,14 +90,55 @@ describe('appearance capability', () => {
         }
     });
 
-    test('拒绝无效的应用排序参数', async () => {
+    test.each([
+        ['非函数', ['a', 'b']],
+        ['非数组', () => undefined],
+        [
+            '原地删项',
+            (names: string[]) => {
+                names.pop();
+                return names;
+            }
+        ],
+        ['新增', (names: string[]) => [...names, 'other']],
+        ['替换', () => ['a', 'other']],
+        ['重复', () => ['a', 'a']],
+        ['稀疏数组', () => Array(2)]
+    ])('拒绝无效排序：%s', async (_label, sorter) => {
         const host = new PluginHost();
-        const entry = await activateAppearancePlugin(host, 'order-invalid', pluginDir, (ctx) => {
-            ctx.appearance.setApplicationOrder(['mailbox', ' ']);
-        });
-        expect(entry.status).toBe('error');
-        expect(entry.diagnostics[0]?.detail).toBe('plugin.appearance_application_order_invalid');
-        await host.dispose();
+        const original = ApplicationRegistry.applications;
+        ApplicationRegistry.applications = new Map(['a', 'b'].map((name) => [name, new App(name)]));
+        try {
+            const entry = await activateAppearancePlugin(host, 'order-invalid', pluginDir, (ctx) => {
+                ctx.appearance.sortApplications(sorter);
+            });
+            expect(entry.status).toBe('error');
+            expect(entry.diagnostics[0]?.detail).toBe('plugin.appearance_application_order_invalid');
+            expect(ApplicationRegistry.getApplicationMenuList().map((app) => app.bundleName)).toEqual(['a', 'b']);
+        } finally {
+            await host.dispose();
+            ApplicationRegistry.applications = original;
+        }
+    });
+
+    test.each(['删项', '异常'])('注册后应用变化，回调%s时仍展示完整菜单', async (failure) => {
+        const host = new PluginHost();
+        const original = ApplicationRegistry.applications;
+        ApplicationRegistry.applications = new Map([['a', new App('a')]]);
+        try {
+            const entry = await activateAppearancePlugin(host, 'order-stale', pluginDir, (ctx) => {
+                ctx.appearance.sortApplications((names: string[]) => {
+                    if (names.includes('b') && failure === '异常') throw new Error('unexpected app');
+                    return names.filter((name) => name !== 'b');
+                });
+            });
+            expect(entry.status).toBe('active');
+            ApplicationRegistry.applications.set('b', new App('b'));
+            expect(ApplicationRegistry.getApplicationMenuList().map((app) => app.bundleName)).toEqual(['a', 'b']);
+        } finally {
+            await host.dispose();
+            ApplicationRegistry.applications = original;
+        }
     });
 
     test('manifest 接受 appearance 能力', () => {

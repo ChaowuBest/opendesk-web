@@ -78,7 +78,7 @@ describe('应用命令的启用状态同步', () => {
             tui.registerApplicationCommandHandlers();
             expect(tui.commandRegistry.get('shared').execute('')).toBe('a');
 
-            release = ApplicationRegistry.registerApplicationOrder(['b']);
+            release = ApplicationRegistry.registerApplicationSorter((names) => names.reverse());
             tui.resyncApplicationCommands();
             expect(tui.commandRegistry.get('shared').execute('')).toBe('a');
 

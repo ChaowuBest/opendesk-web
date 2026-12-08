@@ -792,10 +792,10 @@ export interface AppearanceCapability {
      */
     setAppLogo(logoPath: string | PluginAppLogoThemeVariants | undefined): PluginRegistration;
     /**
-     * 按 bundleName 指定排在应用列表前面的应用，其余应用保留原顺序。可传空数组使用默认顺序。
-     * 重复项以首次出现为准，尚未注册的应用在注册后参与排序。释放后恢复上一份有效排序或默认顺序。
+     * 回调接收当前 GUI 应用列表的所有包名（含隐藏项），可原地排序或返回新数组。
+     * 结果必须是输入的完整重排。后注册者优先，释放后恢复之前的排序。
      */
-    setApplicationOrder(bundleNames: readonly string[]): PluginRegistration;
+    sortApplications(sortFunc: (bundleNames: string[]) => string[]): PluginRegistration;
 }
 
 /**

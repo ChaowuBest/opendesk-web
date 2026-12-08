@@ -1288,7 +1288,8 @@ class SettingPanel extends HTMLElement {
         const tab = this.querySelector('#tab-registries');
         if (!tab) return;
         const disabled = isFeatureDisabled('repository_settings');
-        this.querySelector('.sp-nav-item[data-tab="registries"]').hidden = disabled;
+        const navItem = this.querySelector('.sp-nav-item[data-tab="registries"]');
+        if (navItem) navItem.hidden = disabled;
         if (disabled) {
             if (this._activeTab === 'registries') this._switchTab('general');
             tab.replaceChildren();

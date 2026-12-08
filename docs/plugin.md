@@ -1256,10 +1256,15 @@ GUI 中通过“插件中心”应用安装和管理插件；TUI 中通过“设
 
 ## 通过 appearance 调整应用显示顺序
 
-在插件 manifest 中声明 `appearance` 能力后，可以在 `setup(ctx)` 中调用
-`ctx.appearance.setApplicationOrder(['mailbox', 'calendar'])`，让邮箱和日历依次排在应用列表前面。
-其余应用保持原顺序，已有的隐藏规则仍然生效。尚未注册的应用会在注册后进入指定位置。
-多次设置时以最后一次为准。释放返回的注册对象或停用插件后，恢复上一份仍有效的排序，全部释放后恢复默认顺序。
+在 manifest 中声明 `appearance` 能力后，可以在 `setup(ctx)` 中把邮箱移到最前，其余应用保持原有顺序：
+
+```js
+ctx.appearance.sortApplications((names) => names.sort((a, b) => Number(b === 'mailbox') - Number(a === 'mailbox')));
+```
+
+同步回调收到当前 GUI 应用列表的全部包名（含隐藏项），可以原地排序，也可以返回新数组。返回值必须恰好包含每个输入包名一次。
+注册时校验失败会拒绝注册。后续读取菜单时会按最新应用列表重新执行和校验；如果回调抛错或结果无效，本次菜单使用完整的注册顺序。
+多次注册时最后一次生效，释放后恢复上一份排序。应用显隐仍由原有规则决定。
 
 ## features capability：禁用 OpenDesk 内置特性、停用或隐藏应用
 

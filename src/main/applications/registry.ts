@@ -97,7 +97,7 @@ export class ApplicationRegistry {
     static activeFetchReaders: Map<string, ReadableStreamDefaultReader<Uint8Array>> = new Map();
     static globalWorker: Worker | null = null;
     private static applicationListChangedCallbacks: Array<() => void> = [];
-    private static readonly applicationOrders: Map<string, number>[] = [];
+    private static readonly applicationSorters: Array<(bundleNames: string[]) => string[]> = [];
 
     /** 应用注册表是否已就绪 */
     private static isReady: boolean = false;
@@ -265,6 +265,7 @@ export class ApplicationRegistry {
     }
 
     static notifyApplicationListChanged(): void {
+        // 应用订阅者收到注册顺序，GUI 菜单的查询和广播通过 getApplicationMenuList() 应用插件排序。
         const list = this.getApplicationList();
         for (const application of this.applications.values()) {
             application.sendEventToSubscribers('applicationListChanged', list);
@@ -298,26 +299,35 @@ export class ApplicationRegistry {
         return entries;
     }
 
-    static registerApplicationOrder(bundleNames: readonly string[]): () => void {
-        if (!Array.isArray(bundleNames)) throw new Error('plugin.appearance_application_order_invalid');
-        const order = new Map<string, number>();
-        for (const value of bundleNames) {
-            const name = typeof value === 'string' ? value.trim() : '';
-            if (!name) throw new Error('plugin.appearance_application_order_invalid');
-            if (!order.has(name)) order.set(name, order.size);
-        }
-        this.applicationOrders.push(order);
+    static registerApplicationSorter(sortFunc: (bundleNames: string[]) => string[]): () => void {
+        if (typeof sortFunc !== 'function') throw new Error('plugin.appearance_application_order_invalid');
+        const sort = (names: string[]) => {
+            const remaining = new Set(names);
+            const result: unknown = sortFunc([...names]);
+            if (!Array.isArray(result)) {
+                // JS 插件误传 async 回调时，拒绝异步结果并消费可能出现的 rejection。
+                if (result instanceof Promise) void result.catch(() => {});
+                throw new Error('plugin.appearance_application_order_invalid');
+            }
+            const sorted: string[] = [...result];
+            if (sorted.length !== names.length || !sorted.every((name) => remaining.delete(name))) {
+                throw new Error('plugin.appearance_application_order_invalid');
+            }
+            return sorted;
+        };
+        sort([...this.applications.keys()]);
+        this.applicationSorters.push(sort);
         try {
             this.notifyApplicationListChanged();
         } catch (error) {
-            this.applicationOrders.splice(this.applicationOrders.indexOf(order), 1);
+            this.applicationSorters.splice(this.applicationSorters.indexOf(sort), 1);
             throw error;
         }
         return () => {
-            const index = this.applicationOrders.indexOf(order);
+            const index = this.applicationSorters.indexOf(sort);
             if (index < 0) return;
-            const wasActive = index === this.applicationOrders.length - 1;
-            this.applicationOrders.splice(index, 1);
+            const wasActive = index === this.applicationSorters.length - 1;
+            this.applicationSorters.splice(index, 1);
             if (wasActive) this.notifyApplicationListChanged();
         };
     }
@@ -340,12 +350,15 @@ export class ApplicationRegistry {
 
     static getApplicationMenuList() {
         const list = this.getApplicationList();
-        const order = this.applicationOrders.at(-1);
-        if (order?.size) {
-            const rank = (bundleName: string) => order.get(bundleName) ?? order.size;
-            list.sort((a, b) => rank(a.bundleName) - rank(b.bundleName));
+        const sort = this.applicationSorters.at(-1);
+        if (!sort) return list;
+        const byName = new Map(list.map((app) => [app.bundleName, app]));
+        try {
+            return sort([...byName.keys()]).map((name) => byName.get(name)!);
+        } catch (error) {
+            logger.warn('Plugin application sorter failed, using registration order:', error);
+            return list;
         }
-        return list;
     }
 
     static getApplication(bundleName: string): BaseApplication | undefined {

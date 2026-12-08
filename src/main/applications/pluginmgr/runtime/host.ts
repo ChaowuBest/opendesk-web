@@ -1249,9 +1249,9 @@ export class PluginHost {
                     const values = resolveAppearanceLogoValues(pluginDir, logoPath);
                     return this.registerAppearanceOverride(entry, 'appLogo', values, track);
                 },
-                setApplicationOrder: (bundleNames: readonly string[]) => {
+                sortApplications: (sortFunc) => {
                     addCapability('appearance');
-                    return track(new HostRegistration(ApplicationRegistry.registerApplicationOrder(bundleNames)));
+                    return track(new HostRegistration(ApplicationRegistry.registerApplicationSorter(sortFunc)));
                 }
             },
             features: {

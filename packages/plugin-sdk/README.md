@@ -42,7 +42,8 @@ export default definePlugin({
         // A plain string, or a localized map keyed by BCP 47 language tags
         ctx.appearance.setAppTitle({ zh: '我的桌面', en: 'MyDesk' });
         ctx.appearance.setAppDescription({ zh: '一站式工作台', en: 'All-in-one workbench' });
-        ctx.appearance.setApplicationOrder(['mailbox', 'calendar']);
+        // Put Mail first and keep the relative order of all other apps.
+        ctx.appearance.sortApplications((names) => names.sort((a, b) => Number(b === 'mailbox') - Number(a === 'mailbox')));
 
         // A single path for all themes...
         ctx.appearance.setAppLogo('./assets/logo.png');
@@ -63,7 +64,7 @@ export default definePlugin({
 For the title, description, and logo, the most recent setting wins. Disposing its `PluginRegistration` or
 deactivating the plugin restores the default for that field.
 
-`setApplicationOrder(bundleNames)` places the listed apps first and preserves the relative order of the rest.
-Duplicate names use their first position. Apps registered later take their requested position when they appear.
-The latest order takes precedence, including an empty list for the default order. Disposing it restores the
-previous active order, or the default if none remains. Existing app visibility rules still apply.
+`sortApplications(sortFunc)` receives a fresh array of all current GUI application bundle names, including hidden
+entries. Return every name exactly once, in the desired order. The latest registration wins. Disposing it restores
+the previous sorter or the default registration order. Invalid results are rejected at registration. If the callback
+later throws or returns an invalid list, the menu uses registration order for that read. Visibility is unchanged.

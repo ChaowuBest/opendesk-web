@@ -184,6 +184,7 @@ describe('setting-panel config management', () => {
         expect(panel.querySelector('benchmark-channel-settings')).not.toBeNull();
         expect(panel.querySelector('plugin-channel-settings')).not.toBeNull();
 
+        button.remove();
         setDisabled(true);
         expect(panel._activeTab).toBe('general');
         expect(general.classList.contains('hidden')).toBe(false);
