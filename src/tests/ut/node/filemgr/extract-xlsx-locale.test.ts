@@ -274,3 +274,18 @@ test('unsupported formats fall back without losing other cells or cached formula
     );
     assert.equal(await extractText(filePath, { locale: 'tr-TR' }), '1\t12.5\t6,00\tTRUE\t#DIV/0!');
 });
+
+for (const extension of ['xls', 'xlsx'] as const) {
+    test(`sparse ${extension} keeps row numbers, gaps and trailing columns`, async () => {
+        const filePath = writeWorkbook(
+            {
+                F5000: { t: 's', v: 'last' },
+                B3: { t: 's', v: 'first' },
+                D3: { t: 'n', v: 0 }
+            },
+            'B3:F5000',
+            { extension }
+        );
+        assert.equal(await extractText(filePath), '3\tfirst\t\t0\t\t\n5000\t\t\t\t\tlast');
+    });
+}

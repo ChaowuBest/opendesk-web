@@ -321,23 +321,29 @@ async function extractSpreadsheetText(buffer, locale) {
 function sheetToRowNumberedLines(XLSX, sheet, locale, date1904) {
     if (!sheet['!ref']) return [];
     const range = XLSX.utils.decode_range(sheet['!ref']);
-    const lines = [];
-    for (let rowIndex = range.s.r; rowIndex <= range.e.r; rowIndex++) {
-        const values = [];
-        let hasValue = false;
-        for (let columnIndex = range.s.c; columnIndex <= range.e.c; columnIndex++) {
-            const cell = sheet[XLSX.utils.encode_cell({ r: rowIndex, c: columnIndex })];
-            const value = cell ? formatCellValue(XLSX, cell, locale, date1904) : '';
-            if (value !== '') {
-                hasValue = true;
-            }
-            values.push(String(value ?? ''));
+    // SheetJS stores cells by address. A sparse sheet can declare millions of empty rows in !ref.
+    const rows = new Map();
+    for (const address of Object.keys(sheet)) {
+        if (address.startsWith('!')) continue;
+        const { r, c } = XLSX.utils.decode_cell(address);
+        if (r < range.s.r || r > range.e.r || c < range.s.c || c > range.e.c) continue;
+        const value = formatCellValue(XLSX, sheet[address], locale, date1904);
+        if (value === '') continue;
+        let row = rows.get(r);
+        if (!row) {
+            row = [];
+            rows.set(r, row);
         }
-        if (hasValue) {
-            lines.push([String(rowIndex + 1), ...values].join('\t'));
-        }
+        row[c - range.s.c] = value;
     }
-    return lines;
+
+    const width = range.e.c - range.s.c + 1;
+    return [...rows.keys()]
+        .sort((a, b) => a - b)
+        .map((r) => {
+            const row = rows.get(r);
+            return String(r + 1) + '\t' + row.join('\t') + '\t'.repeat(width - row.length);
+        });
 }
 
 function selectFormatSection(tokens, value) {
