@@ -2636,6 +2636,16 @@ html[data-theme='dark'] .sb-task-container {
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+button.sb-task-name {
+    padding: 0;
+    border: 0;
+    border-radius: 2px;
+    background: none;
+    text-align: start;
+}
+button.sb-task-name:focus-visible {
+    outline: 2px solid var(--chat-accent);
+}
 .sb-task-meta {
     display: flex;
     flex: none;

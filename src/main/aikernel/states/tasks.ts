@@ -4346,9 +4346,11 @@ export class TaskState {
                         // 先行置 stopped，不会进入此分支。
                         const failed = this.lastAssistantMessageEndsWithError();
                         this.task_status = failed ? 'failed' : 'stopped';
+                        const goalStatus = this.goal_state?.status;
                         this.finished_successfully =
                             acceptedTurn &&
                             !failed &&
+                            (!goalStatus || goalStatus === 'complete' || goalStatus === 'cleared') &&
                             (this.lastTerminationState === null || this.lastTerminationState === 'finished');
                         this.waiting_for_reply = acceptedTurn && !failed && this.lastTerminationState === 'question';
                     }

@@ -35,7 +35,7 @@ import {
     getTaskActivityTimestamp,
     getSidebarRecentRootTasks,
     getSidebarRunningTasks,
-    isSidebarTaskFailed,
+    getSidebarTaskStatus,
     isSidebarTaskVisible,
     normalizeWorkspace
 } from '../sidebarTaskGroups.js';
@@ -89,6 +89,19 @@ function historyIcon(name, className = '', label = '') {
         fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"
         ${accessibility} focusable="false">${HISTORY_ICON_PATHS[name]}</svg>`;
 }
+
+const TASK_STATUS_LABELS = {
+    running: 'renderer.sidebar.running',
+    waiting: 'renderer.sidebar.waiting',
+    fail: 'renderer.sidebar.historyStatusFailed',
+    ask: 'renderer.sidebar.historyStatusNeedsInput',
+    success: 'renderer.sidebar.historyStatusCompleted',
+    stopped: 'renderer.sidebar.historyStatusStopped',
+    pending: 'renderer.sidebar.historyStatusPending',
+    blocked: 'goal.label.status.blocked'
+};
+
+const TASK_STATUS_ICON_OVERRIDES = { running: 'spinning', waiting: 'running', blocked: 'ask' };
 
 const THEME_SUN_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`;
 const THEME_MOON_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
@@ -366,7 +379,9 @@ class SideBar extends HTMLElement {
 
         // 监听视图切换，更新底部导航栏激活态
         this._viewChangedHandler = (e) => {
-            this._updateNavActive(e.detail?.view, e.detail?.appBundle);
+            const view = e.detail?.view;
+            if (typeof view === 'string' && !view.startsWith('task:')) this._updateTaskHighlight(null);
+            this._updateNavActive(view, e.detail?.appBundle);
         };
         window.addEventListener('od-view-changed', this._viewChangedHandler);
     }
@@ -982,11 +997,16 @@ class SideBar extends HTMLElement {
         if (!badge) return;
         const runningCount = runningZone.filter((item) => !item.recentlyCompleted).length;
         const recentCompleted = runningZone.filter((item) => item.recentlyCompleted);
+        const recentStatuses = new Set(recentCompleted.map(({ task }) => getSidebarTaskStatus(task)));
 
         if (runningCount > 0) {
             this._setChatBadge(badge, runningCount > 99 ? '99+' : String(runningCount));
-        } else if (recentCompleted.length > 0) {
-            this._setChatBadge(badge, recentCompleted.some((item) => isSidebarTaskFailed(item.task)) ? '×' : '✓');
+        } else if (recentStatuses.has('fail')) {
+            this._setChatBadge(badge, '×');
+        } else if (recentStatuses.has('ask') || recentStatuses.has('blocked')) {
+            this._setChatBadge(badge, '?');
+        } else if (recentStatuses.has('success')) {
+            this._setChatBadge(badge, '✓');
         } else {
             this._hideChatBadge(badge);
         }
@@ -1067,14 +1087,15 @@ class SideBar extends HTMLElement {
         } else {
             const rows = recentTasks
                 .map((task) => {
-                    const isRunning = task.task_status === 'running';
-                    const failed = task.task_status === 'failed' || ['fail', 'ask'].includes(task.completion_status);
-                    // 状态图标与完整侧边栏任务列表中的单个任务保持一致
-                    const resultIcon = isRunning
-                        ? '<span class="sb-running-spinner" aria-hidden="true"></span>'
-                        : `<span class="sb-task-result${failed ? ' is-failed' : ''}" aria-hidden="true">${
-                              failed ? '×' : '✓'
-                          }</span>`;
+                    const status = getSidebarTaskStatus(task);
+                    const icon = TASK_STATUS_ICON_OVERRIDES[status] || status;
+                    const resultClass =
+                        status === 'running'
+                            ? 'sb-running-spinner'
+                            : status === 'fail'
+                              ? 'sb-task-result is-failed'
+                              : 'sb-task-result';
+                    const resultIcon = historyIcon(icon, resultClass, this._t(TASK_STATUS_LABELS[status]));
                     const name = escapeHtml(task.task_name || this._t('renderer.sidebar.unnamedTask'));
                     return `<button class="ctx-item" data-task-id="${escapeHtml(task.task_id)}">
                         <span class="ctx-icon-sm">${resultIcon}</span>
@@ -1124,9 +1145,10 @@ class SideBar extends HTMLElement {
         menu.querySelectorAll('[data-task-id]').forEach((item) => {
             item.addEventListener('click', () => {
                 const taskId = item.dataset.taskId;
+                this._dismissRecentTasksMenu();
+                if (!this.taskList.some((task) => task.task_id === taskId)) return;
                 window.globalControlAPI.openTask(taskId);
                 this._updateTaskHighlight(taskId);
-                this._dismissRecentTasksMenu();
             });
         });
 
@@ -1313,15 +1335,6 @@ class SideBar extends HTMLElement {
         return isSidebarTaskVisible(task);
     }
 
-    static getSubTaskStatusKey(task) {
-        if (task.task_status === 'running' || task.task_status === 'waiting') return task.task_status;
-        if (task.task_status === 'failed' || task.completion_status === 'fail') return 'fail';
-        if (task.completion_status === 'ask') return 'ask';
-        if (task.completion_status === 'success' || task.task_status === 'completed') return 'success';
-        if (task.task_status === 'stopped') return 'stopped';
-        return 'pending';
-    }
-
     _refreshWaitingTags() {
         this.reloadTaskList();
     }
@@ -1399,11 +1412,9 @@ class SideBar extends HTMLElement {
     }
 
     static getTaskResultStamp(task) {
-        if (!task || task.stop_requested_by_user) return undefined;
-        if (task.task_status === 'running' || task.task_status === 'waiting') return undefined;
-        if (task.task_status === 'stopped' && task.waiting_for_reply === true) return task.finished_at;
-        if (isSidebarTaskFailed(task)) return undefined;
-        if (task.finished_successfully ?? SideBar.getSubTaskStatusKey(task) === 'success') return task.finished_at;
+        if (!task) return undefined;
+        const status = getSidebarTaskStatus(task);
+        if (status === 'success' || status === 'ask') return task.finished_at;
     }
 
     _getUnreadResultStamp(task) {
@@ -2635,20 +2646,19 @@ class SideBar extends HTMLElement {
         const isCurrentBranch = isCurrentTask || children.some((child) => child.task_id === this.currentTaskId);
         const taskId = escapeHtml(task.task_id);
         const taskTime = escapeHtml(this._formatTaskTime(task));
-        const needsReply = task.task_status === 'stopped' && task.waiting_for_reply === true;
-        const failed = !needsReply && isSidebarTaskFailed(task);
+        const status = getSidebarTaskStatus(task);
         const unread = this._getUnreadResultStamp(task) !== undefined;
         const pinned = this._pinnedTaskIds.has(task.task_id);
         const pinLabel = escapeHtml(this._t(pinned ? 'renderer.sidebar.unpinTask' : 'renderer.sidebar.pinTask'));
         const showPin = !this._multiSelect;
         const resultIcon = this._multiSelect
             ? `<span class="sb-multi-checkbox${this._multiSelectIds.has(task.task_id) ? ' is-checked' : ''}" aria-hidden="true">${historyIcon('success')}</span>`
-            : task.task_status === 'running'
+            : status === 'running'
               ? historyIcon('spinning', 'sb-running-spinner')
-              : needsReply && unread
-                ? historyIcon('ask', 'sb-task-result is-question', this._t('renderer.sidebar.historyStatusNeedsInput'))
-                : failed
-                  ? historyIcon('fail', 'sb-task-result is-failed')
+              : (status === 'ask' && unread) || status === 'blocked'
+                ? historyIcon('ask', 'sb-task-result is-question', this._t(TASK_STATUS_LABELS[status]))
+                : status === 'fail'
+                  ? historyIcon('fail', 'sb-task-result is-failed', this._t(TASK_STATUS_LABELS.fail))
                   : unread
                     ? historyIcon(
                           'success',
@@ -2664,7 +2674,7 @@ class SideBar extends HTMLElement {
                     aria-label="${this._t('renderer.sidebar.deleteTask')}">${historyIcon('trash')}</button>
                 <div class="sb-task-row-main">
                     ${resultIcon}
-                    <span class="sb-task-name">${escapeHtml(task.task_name || this._t('renderer.sidebar.unnamedTask'))}</span>
+                    <button type="button" class="sb-task-name">${escapeHtml(task.task_name || this._t('renderer.sidebar.unnamedTask'))}</button>
                     ${SideBar.buildWaitingTag(task.task_id, this._waitingTaskIds, this._t)}
                     ${this._browserActiveTaskIds.has(task.task_id) ? historyIcon('globe', 'sidebar-browser-icon') : ''}
                     <div class="sb-task-meta">
@@ -2703,22 +2713,15 @@ class SideBar extends HTMLElement {
 
     _buildHistorySubtaskRow(task) {
         const awaitingConfirmation = this._waitingTaskIds.has(task.task_id);
-        const status = awaitingConfirmation ? 'waiting' : SideBar.getSubTaskStatusKey(task);
-        const statusLabels = {
-            running: 'renderer.sidebar.running',
-            waiting: 'renderer.sidebar.waiting',
-            fail: 'renderer.sidebar.historyStatusFailed',
-            ask: 'renderer.sidebar.historyStatusNeedsInput',
-            success: 'renderer.sidebar.historyStatusCompleted',
-            stopped: 'renderer.sidebar.historyStatusStopped',
-            pending: 'renderer.sidebar.historyStatusPending'
-        };
-        const statusLabel = awaitingConfirmation ? 'renderer.sidebar.historyWaitingConfirmation' : statusLabels[status];
+        const status = awaitingConfirmation ? 'waiting' : getSidebarTaskStatus(task);
+        const statusLabel = awaitingConfirmation
+            ? 'renderer.sidebar.historyWaitingConfirmation'
+            : TASK_STATUS_LABELS[status];
         const current = task.task_id === this.currentTaskId;
         return `<div role="button" tabindex="0" class="task-item sb-history-subtask${current ? ' is-current' : ''}"
             data-task_id="${escapeHtml(task.task_id)}" data-parent_id="${escapeHtml(task.parent_id || '')}"
             data-depth="1" data-subtask-status="${status}"${current ? ' aria-current="true"' : ''}>
-            ${historyIcon(status === 'waiting' ? 'running' : status)}
+            ${historyIcon(status === 'running' ? status : TASK_STATUS_ICON_OVERRIDES[status] || status)}
             <span class="sb-subtask-name">${escapeHtml(task.task_name || this._t('renderer.sidebar.unnamedSubtask'))}</span>
             <span class="sb-subtask-status">${escapeHtml(this._t(statusLabel))}</span>
         </div>`;
@@ -2756,7 +2759,18 @@ class SideBar extends HTMLElement {
 
     _buildTaskGroupBody(group, id) {
         let page = this._getGroupPage(group.id);
-        if (page.start >= group.items.length) {
+        const currentIndex = this.currentTaskId
+            ? group.items.findIndex(
+                  ({ task, children }) =>
+                      task.task_id === this.currentTaskId ||
+                      children.some((child) => child.task_id === this.currentTaskId)
+              )
+            : -1;
+        if (currentIndex >= 0 && (currentIndex < page.start || currentIndex >= page.end)) {
+            const start = Math.floor(currentIndex / TASK_PAGE_SIZE) * TASK_PAGE_SIZE;
+            page = { start, end: start + TASK_PAGE_SIZE };
+            this._groupPages.set(group.id, page);
+        } else if (page.start >= group.items.length) {
             const start = Math.floor((group.items.length - 1) / TASK_PAGE_SIZE) * TASK_PAGE_SIZE;
             page = { start, end: start + TASK_PAGE_SIZE };
             this._groupPages.set(group.id, page);
@@ -3023,10 +3037,20 @@ class SideBar extends HTMLElement {
         this._bindSidebarTaskControls(taskListContainer, runningTasks);
         if (focused?.dataset.taskView) {
             listHeader.querySelector(`[data-task-view="${focused.dataset.taskView}"]`)?.focus();
-        } else if (focused?.classList.contains('task-item')) {
-            [...groupsContainer.querySelectorAll('.task-item')]
-                .find((row) => row.dataset.task_id === focused.dataset.task_id)
-                ?.focus({ preventScroll: true });
+        } else {
+            const previousRow = focused?.closest?.('.task-item');
+            const row =
+                previousRow &&
+                [...groupsContainer.querySelectorAll('.task-item')].find(
+                    (item) => item.dataset.task_id === previousRow.dataset.task_id
+                );
+            const control = focused?.matches?.('button.sb-task-name, [data-pin-task]');
+            const nextFocus = control
+                ? row?.querySelector(focused.matches('[data-pin-task]') ? '[data-pin-task]' : 'button.sb-task-name')
+                : focused === previousRow
+                  ? row
+                  : null;
+            nextFocus?.focus({ preventScroll: true });
         }
         if (sameView) this._transitionHistoryBranches(groupsContainer, previousBranches, animateSubtaskExpansion);
         this._updateChatBadge(runningZone);

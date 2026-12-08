@@ -24,6 +24,8 @@ export interface SidebarTask {
     finished_at?: string;
     finished_successfully?: boolean;
     waiting_for_reply?: boolean;
+    stop_requested_by_user?: boolean;
+    goal?: { status?: string };
     workspace?: string;
     [key: string]: unknown;
 }
@@ -47,16 +49,21 @@ export function isSidebarTaskVisible(task: SidebarTask | null | undefined): task
     );
 }
 
-/**
- * 侧栏任务的失败判定：覆盖两条失败路径——
- * 1. task_status 'failed'（运行期模型错误终止，或应用崩溃恢复时由 running 改写）；
- * 2. attempt_completion 的 fail / ask 完成态。
- */
-export function isSidebarTaskFailed(task: SidebarTask): boolean {
-    return (
-        task.task_status === 'failed' ||
-        (task.finished_successfully !== true && (task.completion_status === 'fail' || task.completion_status === 'ask'))
-    );
+export function getSidebarTaskStatus(task: SidebarTask) {
+    if (task.task_status === 'running' || task.task_status === 'waiting') return task.task_status;
+    if (task.task_status === 'failed') return 'fail';
+    if (task.goal?.status === 'blocked') return 'blocked';
+    if (task.stop_requested_by_user) return 'stopped';
+    if (task.waiting_for_reply === true) return 'ask';
+    if (task.finished_successfully === true) return 'success';
+    if (task.completion_status === 'ask' || task.completion_status === 'fail') return task.completion_status;
+    if (
+        task.finished_successfully !== false &&
+        (task.completion_status === 'success' || task.task_status === 'completed')
+    ) {
+        return 'success';
+    }
+    return task.task_status === 'stopped' ? 'stopped' : 'pending';
 }
 
 /**
@@ -171,7 +178,9 @@ export function getSidebarRunningTasks(tasks: SidebarTask[], now: Date = new Dat
     const nowTimestamp = now.getTime();
     const recentlyCompletedItems = rootItems
         .filter((item) => {
-            if (item.task.internal === true || item.task.task_status === 'running') return false;
+            if (item.task.internal === true) return false;
+            const status = getSidebarTaskStatus(item.task);
+            if (status !== 'success' && status !== 'fail' && status !== 'ask' && status !== 'blocked') return false;
             const finishedAt = timestamp(item.task.finished_at);
             const elapsed = nowTimestamp - finishedAt;
             return finishedAt > 0 && elapsed >= 0 && elapsed <= 5 * 60 * 1000;

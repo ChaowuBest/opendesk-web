@@ -55,11 +55,11 @@ describe('sidebar task history', () => {
             subscribeTaskListUpdate: async () => () => undefined,
             getTaskInfo: async () => ({})
         };
-        (window as any).globalControlAPI = { openTask: jest.fn() };
         await import('../../../renderer/components/sidebar.js');
     });
 
     beforeEach(() => {
+        (window as any).globalControlAPI = { openTask: jest.fn() };
         jest.setSystemTime(FIXED_NOW);
         storage.clear();
         storage.set('od_favorited_tasks', JSON.stringify(['pinned']));
@@ -449,6 +449,82 @@ describe('sidebar task history', () => {
         publishWaiting(false);
         expect(childRow().textContent).not.toContain('等待确认');
         expect(childRow().textContent).toContain('运行中');
+    });
+
+    test('opens a root task from an independent native button beside the pin control', () => {
+        setupHistory();
+        const row = sidebar.querySelector('.sb-task-row[data-task_id="root"]');
+        const open = row.querySelector('button.sb-task-name');
+        const pin = row.querySelector('button[data-pin-task]');
+        expect(open.type).toBe('button');
+        expect(open.hasAttribute('tabindex')).toBe(false);
+        open.click();
+        expect((window as any).globalControlAPI.openTask).toHaveBeenCalledWith('root');
+        pin.click();
+        expect((window as any).globalControlAPI.openTask).toHaveBeenCalledTimes(1);
+    });
+
+    test('clears the selected task when navigation opens a built-in non-task page', () => {
+        setupHistory();
+        sidebar._updateTaskHighlight('root');
+        window.dispatchEvent(new CustomEvent('od-view-changed', { detail: { view: 'setting' } }));
+        expect(sidebar.currentTaskId).toBeNull();
+        expect(sidebar.querySelector('.sb-task-row[aria-current]')).toBeNull();
+    });
+
+    test('does not reopen a task deleted while the recent menu was open', () => {
+        setupHistory();
+        sidebar.querySelector('#sb-collapsed-chat').click();
+        const item = sidebar.querySelector('#recent-tasks-menu [data-task-id="root"]');
+        expect(item).not.toBeNull();
+        sidebar.taskList = sidebar.taskList.filter((task: any) => task.task_id !== 'root' && task.parent_id !== 'root');
+        sidebar.reloadTaskList();
+        item.click();
+        expect((window as any).globalControlAPI.openTask).not.toHaveBeenCalled();
+    });
+
+    test('shows the reply and stop states consistently in the collapsed menu and badge', () => {
+        sidebar.taskList = [
+            {
+                task_id: 'question',
+                task_name: 'Need clarification',
+                task_status: 'stopped',
+                waiting_for_reply: true,
+                finished_successfully: false,
+                finished_at: ts(1)
+            },
+            {
+                task_id: 'stopped',
+                task_name: 'Stopped',
+                task_status: 'stopped',
+                stop_requested_by_user: true,
+                completion_status: 'success',
+                finished_at: ts(0)
+            }
+        ];
+        sidebar.reloadTaskList();
+        const chat = sidebar.querySelector('#sb-collapsed-chat');
+        expect(chat.querySelector('.sb-chat-badge').textContent).toBe('?');
+        chat.click();
+        const menu = sidebar.querySelector('#recent-tasks-menu');
+        expect(menu.querySelector('[data-task-id="question"] [aria-label="需补充信息"]')).not.toBeNull();
+        expect(menu.querySelector('[data-task-id="stopped"] [aria-label="已停止"]')).not.toBeNull();
+    });
+
+    test('keeps the current branch rendered when it crosses a pagination boundary on refresh', () => {
+        sidebar.taskList = Array.from({ length: 100 }, (_, i) => ({
+            task_id: 'item-' + i,
+            task_name: 'Task ' + i,
+            updated_at: ts(i)
+        }));
+        sidebar.taskList.push({ task_id: 'child', task_name: 'Child', parent_id: 'item-89' });
+        const currentRow = () => sidebar.querySelector('.sb-history-subtask[data-task_id="child"]');
+
+        sidebar._updateTaskHighlight('child', { revealCurrentTask: true });
+        expect(currentRow()).not.toBeNull();
+        sidebar.taskList.unshift({ task_id: 'new', task_name: 'New task', updated_at: ts(-1) });
+        sidebar.reloadTaskList();
+        expect(currentRow()?.getAttribute('aria-current')).toBe('true');
     });
 
     test('restores the newest tasks after leaving a task that was revealed on a deep page', () => {

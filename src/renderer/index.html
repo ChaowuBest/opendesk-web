@@ -619,15 +619,9 @@
 
             /**
              * 等待指定应用自身就绪（不再等全局屏障：遥测、其它应用的延迟加载都在后台跑）。
-             * 失败时撤掉启动占位并把错误抛给调用方。
              */
             async function ensureApplicationReady(bundleName) {
-                try {
-                    await window.applicationRegistryAPI.ensureApplicationLoaded(bundleName);
-                } catch (err) {
-                    finishAppLaunchLoading(bundleName);
-                    throw err;
-                }
+                await window.applicationRegistryAPI.ensureApplicationLoaded(bundleName);
             }
 
             /** 只广播前台视图，避免隐藏容器保留的页面状态影响导航激活态。 */
@@ -818,6 +812,14 @@
 
             var pendingTaskOpen = null;
             var pendingBackgroundTaskViews = new Map();
+            var foregroundNavigationId = 0;
+
+            function beginForegroundNavigation() {
+                foregroundNavigationId++;
+                cancelPendingTaskOpen();
+                finishAppLaunchLoading();
+                return foregroundNavigationId;
+            }
 
             function cancelPendingTaskOpen(taskId) {
                 if (!pendingTaskOpen || (taskId !== undefined && pendingTaskOpen.taskId !== taskId)) return false;
@@ -858,7 +860,7 @@
                     taskId = null;
                 }
                 if (pendingTaskOpen && pendingTaskOpen.taskId === taskId) return pendingTaskOpen.promise;
-                cancelPendingTaskOpen();
+                beginForegroundNavigation();
                 if (taskId === null) return showTaskOrHome(null);
 
                 var request = { taskId: taskId, controller: new AbortController(), promise: null };
@@ -1035,8 +1037,17 @@
                 }
             }
 
+            function checkWizardForCurrentNavigation() {
+                var navigationId = foregroundNavigationId;
+                needsWizard().then(function (needs) {
+                    if (needs && navigationId === foregroundNavigationId) {
+                        window.globalControlAPI.openWizard();
+                    }
+                });
+            }
+
             function openHomePage(skipWizard) {
-                cancelPendingTaskOpen();
+                beginForegroundNavigation();
                 ensureSlots();
                 closeAllEditorOverlays();
                 window.applicationRegistryAPI.call('mailbox', 'notifyMailboxClosed');
@@ -1050,13 +1061,7 @@
                 currentNonAppContent = 'home';
                 currentOpenAppBundleName = null;
                 showNonApp();
-                if (!skipWizard) {
-                    needsWizard().then(function (needs) {
-                        if (needs) {
-                            window.globalControlAPI.openWizard();
-                        }
-                    });
-                }
+                if (!skipWizard) checkWizardForCurrentNavigation();
             }
 
             function getWizardReturnLabel() {
@@ -1379,7 +1384,7 @@
                     window.openDeskDesktop?.close?.();
                 },
                 openWizard: function () {
-                    cancelPendingTaskOpen();
+                    beginForegroundNavigation();
                     ensureSlots();
                     closeAllEditorOverlays();
                     hideAllNonAppChildren();
@@ -1393,7 +1398,7 @@
                 returnFromWizard: returnFromWizard,
                 getWizardReturnLabel: getWizardReturnLabel,
                 openSettingEditor: function (options) {
-                    cancelPendingTaskOpen();
+                    beginForegroundNavigation();
                     ensureSlots();
                     closeAllEditorOverlays();
                     hideAllNonAppChildren();
@@ -1414,7 +1419,7 @@
                     showNonApp();
                 },
                 openAdvancedSettingEditor: function () {
-                    cancelPendingTaskOpen();
+                    beginForegroundNavigation();
                     ensureSlots();
                     closeAllEditorOverlays();
                     hideAllNonAppChildren();
@@ -1426,7 +1431,7 @@
                     showNonApp();
                 },
                 openLogView: function () {
-                    cancelPendingTaskOpen();
+                    beginForegroundNavigation();
                     ensureSlots();
                     closeAllEditorOverlays();
                     hideAllNonAppChildren();
@@ -1438,7 +1443,7 @@
                     showNonApp();
                 },
                 openPersonalCenter: function () {
-                    cancelPendingTaskOpen();
+                    beginForegroundNavigation();
                     ensureSlots();
                     closeAllEditorOverlays();
                     hideAllNonAppChildren();
@@ -1455,7 +1460,7 @@
                         openHomePage(true);
                         return;
                     }
-                    cancelPendingTaskOpen();
+                    beginForegroundNavigation();
                     ensureSlots();
                     closeAllEditorOverlays();
                     hideAllNonAppChildren();
@@ -1472,23 +1477,32 @@
                 removeTaskViewCache: removeTaskViewCache,
                 clearAllTaskViewCache: clearAllTaskViewCache,
                 openApplication: async function (bundleName, options) {
-                    cancelPendingTaskOpen();
+                    var navigationId = beginForegroundNavigation();
                     ensureSlots();
                     closeAllEditorOverlays();
                     // 首屏已就绪的驻留 iframe 切回来是瞬时的；浏览器应用是内联挂载；两者都不需要占位
                     if (bundleName !== 'browser' && !isAppFrameReady(appFrameCache[bundleName])) {
                         startAppLaunchLoading(bundleName);
                     }
-                    await ensureApplicationReady(bundleName);
+                    try {
+                        await ensureApplicationReady(bundleName);
+                    } catch (err) {
+                        if (navigationId !== foregroundNavigationId) return;
+                        finishAppLaunchLoading(bundleName);
+                        throw err;
+                    }
+                    if (navigationId !== foregroundNavigationId) return;
                     var appGuiConfig = null;
                     try {
                         appGuiConfig = await window.applicationRegistryAPI.getApplicationGUIConfig(bundleName);
                     } catch (err) {
                         console.warn('Failed to get application GUI config', bundleName, err);
                     }
+                    if (navigationId !== foregroundNavigationId) return;
                     if (appGuiConfig && appGuiConfig.isExperimental) {
                         try {
                             var setting = await window.settingAPI.loadSettingObject();
+                            if (navigationId !== foregroundNavigationId) return;
                             if (
                                 !isExperimentalApplicationEnabled(
                                     appGuiConfig,
@@ -1499,6 +1513,7 @@
                                 return;
                             }
                         } catch (err) {
+                            if (navigationId !== foregroundNavigationId) return;
                             console.warn('Failed to check experimental application access', bundleName, err);
                             finishAppLaunchLoading(bundleName);
                             return;
@@ -1635,9 +1650,16 @@
                     if (!bundleName) return;
                     // 浏览器应用不使用 iframe 缓存机制，无需处理
                     if (bundleName === 'browser') return;
+                    var navigationId = foregroundNavigationId;
                     try {
                         var appGuiConfig = await window.applicationRegistryAPI.getApplicationGUIConfig(bundleName);
-                        if (!appGuiConfig) return;
+                        if (
+                            !appGuiConfig ||
+                            navigationId !== foregroundNavigationId ||
+                            currentOpenAppBundleName !== bundleName
+                        ) {
+                            return;
+                        }
                         var frameSrc = resolveAppFrameSrc(bundleName, appGuiConfig);
                         var cachedFrame = appFrameCache[bundleName];
                         if (cachedFrame && cachedFrame.getAttribute('data-entry-url') !== frameSrc) {
@@ -1646,7 +1668,7 @@
                             delete appFrameCache[bundleName];
                             // 重新触发 openApplication 以加载新版本
                             currentOpenAppBundleName = null;
-                            window.globalControlAPI.openApplication(bundleName);
+                            await window.globalControlAPI.openApplication(bundleName);
                         }
                     } catch (err) {
                         console.warn('[app-update] failed to check app version update:', err);
@@ -1795,20 +1817,22 @@
                         });
                     }
                     if (currentOpenAppBundleName) {
+                        var bundleName = currentOpenAppBundleName;
+                        var navigationId = foregroundNavigationId;
                         try {
-                            var openAppConfig =
-                                await window.applicationRegistryAPI.getApplicationGUIConfig(currentOpenAppBundleName);
+                            var openAppConfig = await window.applicationRegistryAPI.getApplicationGUIConfig(bundleName);
                             if (
+                                navigationId === foregroundNavigationId &&
+                                currentOpenAppBundleName === bundleName &&
                                 openAppConfig &&
                                 !isExperimentalApplicationEnabled(
                                     openAppConfig,
                                     data && data.debug && data.debug.experimental_features
                                 )
                             ) {
-                                var hiddenBundleName = currentOpenAppBundleName;
-                                if (appFrameCache[hiddenBundleName]) {
-                                    appFrameCache[hiddenBundleName].remove();
-                                    delete appFrameCache[hiddenBundleName];
+                                if (appFrameCache[bundleName]) {
+                                    appFrameCache[bundleName].remove();
+                                    delete appFrameCache[bundleName];
                                 }
                                 openHomePage(true);
                             }
@@ -1832,11 +1856,7 @@
             }
 
             // 初始化时检查是否需要引导
-            needsWizard().then(function (needs) {
-                if (needs) {
-                    window.globalControlAPI.openWizard();
-                }
-            });
+            checkWizardForCurrentNavigation();
         })();
     </script>
 </html>

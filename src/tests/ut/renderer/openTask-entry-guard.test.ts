@@ -142,6 +142,7 @@ function makeShell(
         function hideAllNonAppChildren() {}
         function clearNonTaskContent() {}
         function closeAllEditorOverlays() {}
+        function finishAppLaunchLoading() {}
         function showNonApp() {}
         function sweepExcessTaskViews() {}
         function openHomePage() {}
@@ -380,6 +381,140 @@ describe('index.html openTask entry guard', () => {
         expect(shell.mainSidebarStub.currentTaskId).toBeNull();
         expect(shell.taskViewCache['deleted-child']).toBeUndefined();
         expect(timers.pendingDelays()).not.toContain(10000);
+    });
+
+    test('a delayed application open cannot replace the more recently opened task', async () => {
+        const shell = makeShell([], []);
+        const entry = sourceBetween(
+            rendererHtml,
+            '                openApplication: async function',
+            '            // 监听应用列表变更'
+        );
+        vm.runInContext(
+            `
+            var appFrameCache = {};
+            var appLaunchLoadingEl = null;
+            function isAppFrameReady() { return false; }
+            function startAppLaunchLoading() {}
+            function isExternalApplication() { return false; }
+            function resolveAppFrameSrc() { return 'app.html'; }
+            function syncThemeToAppFrame() {}
+            function showAppFrames() { currentNonAppContent = null; }
+            appFramesContainer.appendChild = function () {};
+            var navigation = {${entry}
+            `,
+            shell
+        );
+        let finishApplication!: () => void;
+        shell.ensureApplicationReady = () =>
+            new Promise<void>((resolve) => {
+                finishApplication = resolve;
+            });
+        shell.window.applicationRegistryAPI.getApplicationGUIConfig = async () => null;
+
+        const app = shell.navigation.openApplication('skillmgr');
+        await shell.openTask('newer-task');
+        finishApplication();
+        await app;
+
+        expect(shell.currentNonAppContent).toBe('task:newer-task');
+        expect(shell.appFrameCache.skillmgr).toBeUndefined();
+    });
+
+    test('an application update check does not reopen an app after the user leaves it', async () => {
+        const shell = makeShell([], []);
+        let onApplicationListChanged!: () => Promise<void>;
+        let resolveConfig!: (config: object) => void;
+        const reopened: string[] = [];
+        const openApplication = (bundleName: string) => reopened.push(bundleName);
+        shell.window.globalControlAPI = { openApplication };
+        shell.window.applicationRegistryAPI.onApplicationListChanged = (callback: () => Promise<void>) => {
+            onApplicationListChanged = callback;
+        };
+        shell.window.applicationRegistryAPI.getApplicationGUIConfig = () =>
+            new Promise<object>((resolve) => {
+                resolveConfig = resolve;
+            });
+        vm.runInContext(
+            `
+            var appFrameCache = { skillmgr: document.createElement('iframe') };
+            currentOpenAppBundleName = 'skillmgr';
+            function resolveAppFrameSrc() { return 'app-v2.html'; }
+            ` +
+                sourceBetween(
+                    rendererHtml,
+                    '            // 监听应用列表变更',
+                    '            function closeDisabledApplicationFrames'
+                ),
+            shell
+        );
+
+        const check = onApplicationListChanged();
+        await shell.openTask('newer-task');
+        resolveConfig({});
+        await check;
+
+        expect(shell.currentNonAppContent).toBe('task:newer-task');
+        expect(shell.appFrameCache.skillmgr).toBeDefined();
+        expect(reopened).toEqual([]);
+    });
+
+    test('an experimental app settings check cannot take the user away from a newer task', async () => {
+        const shell = makeShell([], []);
+        let onSettingChanged!: (settings: object) => Promise<void>;
+        let resolveConfig!: (config: object) => void;
+        shell.window.settingAPI = {
+            onSettingChanged(callback: (settings: object) => Promise<void>) {
+                onSettingChanged = callback;
+            }
+        };
+        shell.window.applicationRegistryAPI.getApplicationGUIConfig = () =>
+            new Promise<object>((resolve) => {
+                resolveConfig = resolve;
+            });
+        vm.runInContext(
+            `
+            var appFrameCache = { agentoffice: document.createElement('iframe') };
+            var appLocaleRefresher = { recordLocale() {} };
+            currentOpenAppBundleName = 'agentoffice';
+            function isExperimentalApplicationEnabled() { return false; }
+            openHomePage = function () { currentNonAppContent = 'home'; };
+            ` + sourceBetween(rendererHtml, '            // 监听 setting locale', '            // 语言包安装'),
+            shell
+        );
+
+        const check = onSettingChanged({});
+        await shell.openTask('newer-task');
+        resolveConfig({ isExperimental: true });
+        await check;
+
+        expect(shell.currentNonAppContent).toBe('task:newer-task');
+    });
+
+    test('a late startup wizard check does not replace a task opened in the meantime', async () => {
+        const shell = makeShell([], []);
+        let resolveWizard!: (needs: boolean) => void;
+        const opened: string[] = [];
+        shell.window.globalControlAPI = { openWizard: () => opened.push('wizard') };
+        shell.needsWizard = () =>
+            new Promise<boolean>((resolve) => {
+                resolveWizard = resolve;
+            });
+        vm.runInContext(
+            sourceBetween(
+                rendererHtml,
+                '            function checkWizardForCurrentNavigation(',
+                '            function openHomePage('
+            ),
+            shell
+        );
+        vm.runInContext(sourceBetween(rendererHtml, '            // 初始化时检查是否需要引导', '        })();'), shell);
+
+        await shell.openTask('newer-task');
+        resolveWizard(true);
+        await Promise.resolve();
+
+        expect(opened).toEqual([]);
     });
 
     test('删除任务会作废尚未挂载的后台视图请求', async () => {
