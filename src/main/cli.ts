@@ -449,6 +449,11 @@ async function startAgentGateRuntimeForCli(): Promise<void> {
             { startRuntime?: () => void; stopRuntime?: () => void } | undefined;
         agApp?.startRuntime?.();
 
+        // 网关未启用（默认）或本机不可用：_syncBridgeState 不会调用 bridge.start()，
+        // gateState.port 恒为 0，下面的等待循环只会空转满 15s（默认配置下每次 CLI
+        // 启动都固定多等 15 秒）。没有端口可等，直接返回。
+        if (!bridge.isRunning()) return;
+
         // CLI 进程退出时必须回收 bridge 子进程（agent-moss / agent-gate）。
         // GUI 在 app.will-quit 里调 stopRuntime；CLI 没有那个生命周期，
         // 不显式清理会留下孤儿进程占用 909x/9100 端口。
