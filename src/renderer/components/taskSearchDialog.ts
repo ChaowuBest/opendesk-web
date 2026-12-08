@@ -30,6 +30,7 @@ import { getTaskActivityTimestamp, type SidebarTask } from '../sidebarTaskGroups
  * 不加保护会让浮层闪开即关。
  */
 const BACKDROP_GUARD_MS = 400;
+const CLOSE_FALLBACK_MS = 220;
 
 interface Options {
     getTasks(): SidebarTask[];
@@ -59,11 +60,12 @@ export class TaskSearchDialog {
     private origin?: HTMLElement;
     private visible = false;
     private openGuard?: ReturnType<typeof setTimeout>;
+    private closeTimer?: ReturnType<typeof setTimeout>;
     /**
      * 伴生遮罩：原生 dialog 的 ::backdrop 恒铺满视口，Linux 自绘圆角窗口下会盖住
      * 四周透明阴影边距（遮罩超出窗口外框），故暗色与模糊由它承担并内缩到内容矩形。
      */
-    private scrim?: { dispose(): void };
+    private scrim?: ReturnType<typeof createOverlay>;
 
     constructor(private readonly options: Options) {
         const t = (key: string) => options.translate('renderer.taskSearch.' + key);
@@ -115,8 +117,7 @@ export class TaskSearchDialog {
             if (!this.composing) this.changed();
         });
         // No new search keyboard shortcuts in this iteration.
-        // Esc 关闭浮层：cancel 是原生关闭的前置事件，这里 preventDefault 后走 hide()，
-        // 保证退订、清计时器和 DOM 移除都同步完成。
+        // 拦截原生关闭，让 dialog 保持在顶层直到退场结束。
         this.dialog.addEventListener('cancel', (event) => {
             event.preventDefault();
             this.hide();
@@ -124,7 +125,14 @@ export class TaskSearchDialog {
         // 兜底同步状态：原生关闭路径（如 Chromium 对连续 Esc 的强制关闭）不经过 hide()，
         // 若不同步 visible，show() 会一直走 early-return 分支导致浮层再也打不开。
         this.dialog.addEventListener('close', () => {
+            if (this.dialog.hasAttribute('open')) return;
             if (this.visible) this.hide();
+            else this.finishClose();
+        });
+        this.dialog.addEventListener('transitionend', (event) => {
+            if (!this.visible && event.target === this.dialog && event.propertyName === 'opacity') {
+                this.finishClose();
+            }
         });
         this.dialog.addEventListener('click', (event) => {
             if (event.target !== this.dialog) return;
@@ -151,12 +159,23 @@ export class TaskSearchDialog {
             this.input.focus();
             return;
         }
-        this.origin = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
-        this.scrim = createOverlay();
-        document.body.append(this.dialog);
+        clearTimeout(this.closeTimer);
+        this.closeTimer = undefined;
+        if (!this.scrim) {
+            this.origin = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+            this.scrim = createOverlay({ className: 'od-task-search-scrim' });
+            document.body.append(this.dialog);
+        }
         this.visible = true;
+        this.dialog.removeAttribute('inert');
         this.unsubscribe = this.options.subscribe(this.indexChanged);
-        this.dialog.showModal();
+        if (!this.dialog.hasAttribute('open')) {
+            this.dialog.showModal();
+            // 提交初始布局，让刚挂载的浮窗和遮罩能从透明状态开始过渡。
+            this.dialog.getBoundingClientRect();
+        }
+        this.dialog.classList.add('is-visible');
+        this.scrim.element.classList.add('is-visible');
         clearTimeout(this.openGuard);
         this.openGuard = setTimeout(() => {
             this.openGuard = undefined;
@@ -165,6 +184,7 @@ export class TaskSearchDialog {
         this.changed();
     }
     hide(): void {
+        if (!this.visible) return;
         this.visible = false;
         this.generation++;
         clearTimeout(this.timer);
@@ -172,16 +192,32 @@ export class TaskSearchDialog {
         clearTimeout(this.openGuard);
         this.openGuard = undefined;
         this.refreshRequested = false;
+        this.composing = false;
         this.unsubscribe?.();
         this.unsubscribe = undefined;
+        this.dialog.setAttribute('inert', '');
+        this.dialog.classList.remove('is-visible');
+        this.scrim?.element.classList.remove('is-visible');
+        if (!this.dialog.hasAttribute('open') || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+            this.finishClose();
+        } else {
+            this.closeTimer = setTimeout(() => this.finishClose(), CLOSE_FALLBACK_MS);
+        }
+    }
+    private finishClose(): void {
+        if (!this.scrim) return;
+        clearTimeout(this.closeTimer);
+        this.closeTimer = undefined;
+        this.scrim.dispose();
+        this.scrim = undefined;
         this.dialog.close();
         this.dialog.remove();
-        this.scrim?.dispose();
-        this.scrim = undefined;
         this.origin?.focus();
+        this.origin = undefined;
     }
     destroy(): void {
         this.hide();
+        this.finishClose();
         this.cache.clear();
         document.removeEventListener('task-list-updated', this.invalidate);
     }
@@ -239,6 +275,7 @@ export class TaskSearchDialog {
             .map(({ hit }) => hit);
     }
     private changed(): void {
+        if (!this.visible) return;
         clearTimeout(this.timer);
         this.timer = undefined;
         this.refreshRequested = false;
@@ -391,7 +428,7 @@ export class TaskSearchDialog {
         element.append(document.createTextNode(value.slice(position)));
     }
     private async select(hit: TaskSearchHit): Promise<void> {
-        if (this.opening) return;
+        if (!this.visible || this.opening) return;
         this.opening = true;
         clearTimeout(this.timer);
         this.timer = undefined;
