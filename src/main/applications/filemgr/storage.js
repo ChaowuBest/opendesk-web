@@ -1133,8 +1133,8 @@ class FSStorage {
             const refs = this._parseRootRefs(item.root_refs);
             for (const root of orderedRoots) {
                 if (refs.includes(root)) {
-                    if (!buckets.has(root)) buckets.set(root, []);
-                    buckets.get(root).push(item);
+                    if (!buckets.has(root)) buckets.set(root, { items: [], next: 0 });
+                    buckets.get(root).items.push(item);
                     break;
                 }
             }
@@ -1147,10 +1147,11 @@ class FSStorage {
             let progressed = false;
             for (const root of orderedRoots) {
                 const weight = root === normalizedWorkspace ? WORKSPACE_EMBEDDING_PRIORITY_WEIGHT : 1;
-                const bucket = buckets.get(root) ?? [];
+                const bucket = buckets.get(root);
+                if (!bucket) continue;
                 for (let i = 0; i < weight && selected.length < batchEnd; i++) {
-                    const next = bucket.shift();
-                    if (!next) break;
+                    if (bucket.next >= bucket.items.length) break;
+                    const next = bucket.items[bucket.next++];
                     if (seen.has(next.item_id)) continue;
                     seen.add(next.item_id);
                     selected.push(next);
@@ -1166,16 +1167,18 @@ class FSStorage {
         if (!Number.isSafeInteger(prefetchLimit) || prefetchLimit <= 0)
             throw new RangeError('Invalid build prefetch capacity');
         const seen = new Set();
-        const queue = { buffer: [], next: null };
+        const queue = { buffer: [], cursor: 0, next: null };
         const batchLimit = Math.min(QUERY_LIMIT, Math.max(0, Math.floor(limit)));
         let group = 0;
         const discard = () => {
             queue.buffer.length = 0;
+            queue.cursor = 0;
             return [];
         };
         queue.next = async () => {
             if (!batchLimit || !current()) return discard();
-            while (queue.buffer.length === 0 && group < groups.length && current()) {
+            while (queue.cursor >= queue.buffer.length && group < groups.length && current()) {
+                discard();
                 // R01 is withdrawn: fetch the complete priority group once per cache refill.
                 const { items } = await holder.search(groups[group]);
                 if (!current()) return discard();
@@ -1191,13 +1194,8 @@ class FSStorage {
                 group++;
             }
             if (!current()) return discard();
-            const selected = this._selectPendingEmbeddingCandidates(queue.buffer, {
-                activeRoots,
-                currentWorkspace,
-                limit: batchLimit
-            });
-            const selectedIds = new Set(selected.map((item) => item.item_id));
-            queue.buffer = queue.buffer.filter((item) => !selectedIds.has(item.item_id));
+            const selected = queue.buffer.slice(queue.cursor, queue.cursor + batchLimit);
+            queue.cursor += selected.length;
             for (const item of selected) seen.add(item.item_id);
             return selected;
         };

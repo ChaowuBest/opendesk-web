@@ -93,7 +93,7 @@ for (const algorithm of ['bm25', 'embedding'] as const) {
             const next = queue.next;
             queue.next = async () => {
                 const rows = await next();
-                assert.ok(queue.buffer.length + rows.length <= prefetchLimit);
+                assert.ok(queue.buffer.length - queue.cursor + rows.length <= prefetchLimit);
                 assert.ok(rows.length <= 50);
                 return rows;
             };
@@ -196,7 +196,7 @@ for (const algorithm of ['bm25', 'embedding'] as const) {
                 queue.next = async () => {
                     const rows = await next();
                     assert.ok(rows.length <= 10);
-                    assert.ok(rows.length + queue.buffer.length <= 73);
+                    assert.ok(rows.length + queue.buffer.length - queue.cursor <= 73);
                     if (rows.length) batchSizes.push(rows.length);
                     return rows;
                 };
@@ -274,7 +274,7 @@ test('R02 BM25 entry retains at most 10000 candidates across ten sources', async
             queue.next = async () => {
                 const selected = await next();
                 assert.equal(selected.length, 50);
-                retained = selected.length + queue.buffer.length;
+                retained = selected.length + queue.buffer.length - queue.cursor;
                 stop = true;
                 return selected;
             };
@@ -289,8 +289,10 @@ test('R02 BM25 entry retains at most 10000 candidates across ten sources', async
 for (const algorithm of ['bm25', 'embedding'] as const) {
     test(`R02 ${algorithm}: every fifty-file batch preserves workspace weights throughout one cache`, async (t) => {
         const f = await fixture(t, algorithm, 1100, 10);
+        const group = t.mock.method(f.owner as any, '_selectPendingEmbeddingCandidates');
         await f.run(() => f.built.length >= 500, { currentWorkspace: f.roots[1] });
         assert.equal(f.built.length, 500);
+        assert.equal(group.mock.callCount(), 1, 'group the page only once');
         assert.equal(f.queries.length, 1, 'the complete priority group is fetched once for all ten batches');
         for (let offset = 0; offset < 500; offset += 50) {
             const counts = new Map(f.roots.map((root) => [root, 0]));
