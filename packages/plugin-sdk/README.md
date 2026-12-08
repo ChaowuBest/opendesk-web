@@ -57,6 +57,7 @@ export default definePlugin({
   languages.
 - `setAppLogo(logoPath)` overrides the logo shown next to the title. Paths must be relative to the plugin root
   directory (where the manifest lives), be one of png/jpg/jpeg/svg/webp/gif/ico, and not exceed 2MB.
+- `setAppLogo(undefined)` hides the brand logo in both the expanded and collapsed sidebar, across all themes.
 
 All calls return a `PluginRegistration`; disposing it (or deactivating the plugin) reverts to the default
 appearance. When several plugins set the same field, the most recent activation wins until that registration is

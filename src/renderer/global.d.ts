@@ -218,7 +218,10 @@ declare global {
         };
         taskManagerAPI: {
             createTask: (options?: unknown) => Promise<any>;
-            removeTask: (taskId: string) => Promise<any>;
+            removeTask: {
+                (taskId: string): Promise<string>;
+                (taskId: string, includeRemovedIds: true): Promise<string[]>;
+            };
             releaseTaskMemory: (taskId: string) => Promise<any>;
             forkTask: (taskId: string, upToMessageId?: string) => Promise<any>;
             compactTask: (taskId: string) => Promise<any>;

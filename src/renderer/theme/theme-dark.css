@@ -440,39 +440,6 @@ html[data-theme='dark'] [class*='from-slate-50'][class*='to-blue-50'] {
 
 /* 主窗口文字色见 theme.css 变量与上文语义映射 */
 
-html[data-theme='dark'] .sb-nav-btn {
-    background: var(--od-bg-elevated) !important;
-    border: 1px solid var(--od-border-strong) !important;
-    color: var(--od-text) !important;
-}
-html[data-theme='dark'] .sb-search-v2 {
-    background: var(--od-bg-elevated) !important;
-    border-color: var(--od-border-strong) !important;
-}
-html[data-theme='dark'] .sb-search-v2:focus-within {
-    border-color: var(--od-border-strong) !important;
-    box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.06) !important;
-}
-html[data-theme='dark'] .sb-search-v2-icon {
-    color: var(--od-text-muted) !important;
-}
-html[data-theme='dark'] .sb-search-v2-input {
-    background: transparent !important;
-    border: none !important;
-    color: var(--od-text) !important;
-}
-html[data-theme='dark'] .sb-search-v2-input::placeholder {
-    color: var(--od-text-muted) !important;
-    opacity: 1;
-}
-html[data-theme='dark'] .sb-search-v2-clear {
-    background: rgba(255, 255, 255, 0.12) !important;
-    color: var(--od-text-muted) !important;
-}
-html[data-theme='dark'] .sb-nav-btn:hover,
-html[data-theme='dark'] .sb-nav-btn-active {
-    background: var(--od-bg-muted) !important;
-}
 html[data-theme='dark'] .sidebar-collapse-btn:hover {
     background: var(--od-bg-elevated) !important;
     border-color: var(--od-border-strong) !important;
@@ -509,9 +476,6 @@ html[data-theme='dark'] #task-list-container > .task-item[class*='bg-[#C94C40]']
     border-color: transparent !important;
     color: #fff !important;
 }
-html[data-theme='dark'] #task-list-container .task-item[data-depth='1']:hover {
-    background: var(--od-bg-muted) !important;
-}
 html[data-theme='dark']
     #task-list-container
     > .task-item[class*='hover:bg-[#f9fafb]']:hover:not([class*='bg-[#C94C40]']) {
@@ -525,12 +489,6 @@ html[data-theme='dark'] #task-list-container .fav-task-item:not([class*='bg-[#C9
 html[data-theme='dark'] #task-list-container .task-item p,
 html[data-theme='dark'] #task-list-container .task-card-group p {
     color: inherit;
-}
-html[data-theme='dark'] #task-list-container .delete-task-btn[class*='text-[#'] {
-    color: var(--od-text-muted) !important;
-}
-html[data-theme='dark'] #task-list-container [class*='bg-[#C94C40]'] .delete-task-btn {
-    color: rgba(255, 255, 255, 0.65) !important;
 }
 html[data-theme='dark'] #task-list-container #task-list-sentinel {
     color: var(--od-text-muted) !important;

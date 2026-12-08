@@ -603,6 +603,15 @@ class SettingPanel extends HTMLElement {
             }
             .sp-toggle-row:last-child { border-bottom: none; }
             .sp-toggle-info { flex: 1; min-width: 0; }
+            .sp-update-row { flex-wrap: wrap; }
+            .sp-update-row .sp-toggle-info { flex-basis: 140px; }
+            .sp-update-actions {
+                display: flex;
+                flex-wrap: wrap;
+                justify-content: flex-end;
+                gap: 8px;
+                margin-left: auto;
+            }
             .sp-toggle-label {
                 font-size: 13px;
                 font-weight: 500;
@@ -2917,30 +2926,30 @@ class SettingPanel extends HTMLElement {
         <section class="sp-section" id="software-update-section">
             <h2 class="sp-section-title">${this._t('sp.update.title')}</h2>
             <div class="sp-section-card">
-                <div class="sp-toggle-row">
+                <div class="sp-toggle-row sp-update-row">
                     <div class="sp-toggle-info">
                         <div class="sp-toggle-label">${this._t('sp.update.currentVersion', { version: this.appVersion || '...' })}</div>
                         <div class="sp-toggle-desc">${statusText}</div>
                     </div>
-                    <button id="software-update-action" class="sp-btn ${primary ? 'sp-btn-primary sp-update-primary' : 'sp-btn-secondary'}" ${disabled ? 'disabled' : ''}>
-                        <i class="fas ${primary ? 'fa-power-off' : 'fa-arrows-rotate'}"></i>
-                        ${actionText}
-                    </button>
-                </div>
-                <div class="sp-toggle-row">
-                    <button id="view-current-release-notes" class="sp-btn sp-btn-secondary">
-                        <i class="fas fa-file-lines"></i>
-                        ${this._t('sp.update.viewCurrentNotes')}
-                    </button>
-                    ${
-                        'version' in state
-                            ? `
-                    <button id="view-latest-release-notes" class="sp-btn sp-btn-secondary">
-                        <i class="fas fa-arrow-up"></i>
-                        ${this._t('sp.update.viewLatestNotes')}
-                    </button>`
-                            : ''
-                    }
+                    <div class="sp-update-actions">
+                        <button id="software-update-action" class="sp-btn ${primary ? 'sp-btn-primary sp-update-primary' : 'sp-btn-secondary'}" ${disabled ? 'disabled' : ''}>
+                            <i class="fas ${primary ? 'fa-power-off' : 'fa-arrows-rotate'}"></i>
+                            ${actionText}
+                        </button>
+                        <button id="view-current-release-notes" class="sp-btn sp-btn-secondary">
+                            <i class="fas fa-file-lines"></i>
+                            ${this._t('sp.update.viewCurrentNotes')}
+                        </button>
+                        ${
+                            'version' in state
+                                ? `
+                        <button id="view-latest-release-notes" class="sp-btn sp-btn-secondary">
+                            <i class="fas fa-arrow-up"></i>
+                            ${this._t('sp.update.viewLatestNotes')}
+                        </button>`
+                                : ''
+                        }
+                    </div>
                 </div>
                 <div class="sp-toggle-row">
                     <div class="sp-toggle-info">

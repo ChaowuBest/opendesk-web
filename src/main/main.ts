@@ -1691,7 +1691,7 @@ const registerTaskManagerAPIHandlers = () => {
             return { status: 'error', message: error?.message || String(error) };
         }
     });
-    ipcMain.handle('taskManager:removeTask', (event, taskId) => {
+    ipcMain.handle('taskManager:removeTask', (_event, taskId, includeRemovedIds = false) => {
         const removedTaskIds = globalState.taskManagerState.removeTask(taskId);
         if (removedTaskIds.length === 0) {
             return { status: 'error', message: `task ${taskId} not found` };
@@ -1701,7 +1701,7 @@ const registerTaskManagerAPIHandlers = () => {
             sessionMemoryRenderCache.delete(removedId);
         }
         publishTaskTodosCleared(removedTaskIds);
-        return { status: 'ok', data: taskId };
+        return { status: 'ok', data: includeRemovedIds ? removedTaskIds : taskId };
     });
     /**
      * 前台关闭/驱逐任务视图时，回收该任务在 main 进程中的重量级内存

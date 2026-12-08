@@ -573,6 +573,9 @@ export class TaskState {
     memoryMaintenance?: boolean;
 
     stop_requested_by_user: boolean = false;
+    /** 最近一轮是否确实完成，用于历史列表；旧任务没有这个字段。 */
+    finished_successfully?: boolean;
+    waiting_for_reply?: boolean;
     /**
      * 最近一次 beforeFinishTurn 计算出的终止状态（finished/interrupted/question）。
      * 运行时状态，不持久化——会话重启后之前的终止状态无意义。
@@ -1499,6 +1502,8 @@ export class TaskState {
         this.updated_at = new Date();
         this.stop_requested_by_user = false;
         this.finished_at = undefined;
+        this.finished_successfully = false;
+        this.waiting_for_reply = false;
         this.clearRuntimeInterruptForNewTurn();
         this.publishInputQueue();
         this.task_manager_state.moveTaskToEnd(this);
@@ -1622,6 +1627,8 @@ export class TaskState {
         this.task_status = 'stopped';
         this.stop_requested_by_user = false;
         this.finished_at = new Date();
+        this.finished_successfully = false;
+        this.waiting_for_reply = false;
         this.persistLater();
         this.task_manager_state.publishTaskListUpdate();
         // 触发 onTaskRevert 钩子
@@ -2149,6 +2156,8 @@ export class TaskState {
         const reason = error instanceof CompactError ? error.code : 'request_failed';
         this.task_status = 'stopped';
         this.finished_at = new Date();
+        this.finished_successfully = false;
+        this.waiting_for_reply = false;
         const message = this.chat_context.lastMessage();
         if (message instanceof AssistantMessage) {
             message.appendError(
@@ -2490,6 +2499,8 @@ export class TaskState {
         this.started_at = new Date();
         this.updated_at = new Date();
         this.finished_at = undefined;
+        this.finished_successfully = false;
+        this.waiting_for_reply = false;
         this.task_manager_state.moveTaskToEnd(this);
         this.persistLater();
         this.task_manager_state.publishTaskListUpdate();
@@ -2705,7 +2716,7 @@ export class TaskState {
         }
     }
 
-    stop(reason: 'user' | 'system' = 'user') {
+    stop(reason: 'user' | 'system' = 'user', finishedSuccessfully = false) {
         // 确保任务已完全加载，否则 markInterruptedToolCalls 会访问空的 chat_context。
         // stop() 可能从 clearAllTasks() 直接遍历 this.tasks 调用（绕过 getTask()），
         // 此时任务可能处于懒加载状态。
@@ -2722,6 +2733,8 @@ export class TaskState {
             this._pluginAbortController.abort();
             this.stop_requested_by_user = reason === 'user';
             this.finished_at = new Date();
+            this.finished_successfully = finishedSuccessfully;
+            this.waiting_for_reply = false;
             logger.info(`task ${this.task_id} stopped (reason=${reason})`);
             this.getActivePermissionPrompt()?.cancelTaskPrompts?.([this.task_id]);
             // 取消 askUser / exitPlanMode 等阻塞式交互提示，避免任务停止后 GUI 中残留无响应的提示窗口
@@ -2892,6 +2905,8 @@ export class TaskState {
             this.task_status = 'stopped';
             this.stop_requested_by_user = true;
             this.finished_at = new Date();
+            this.finished_successfully = false;
+            this.waiting_for_reply = false;
             logger.info(`task ${this.task_id} interrupted for new message`);
             this.getActivePermissionPrompt()?.cancelTaskPrompts?.([this.task_id]);
             // 取消 askUser / exitPlanMode 等阻塞式交互提示，避免任务中断后 GUI 中残留无响应的提示窗口
@@ -2979,6 +2994,8 @@ export class TaskState {
             this.task_status = 'stopped';
             this.stop_requested_by_user = options.userInitiated === true;
             this.finished_at = new Date();
+            this.finished_successfully = false;
+            this.waiting_for_reply = false;
             this.markInterruptedToolCalls(options.reason, options.reason);
         }
 
@@ -4063,6 +4080,7 @@ export class TaskState {
     async processTaskTurn(options: ProcessTaskTurnOptions = {}) {
         const myGeneration = options.generation ?? ++this._turnGeneration;
         const modelRequestOptions = options.modelRequestOptions;
+        this.lastTerminationState = null;
         this._turnRunning = true;
         this.inputQueue.accepting = true;
         this.publishInputQueue();
@@ -4122,6 +4140,7 @@ export class TaskState {
                     this.hooks.noticeBeforeTurnStart({ task: this })
                 );
                 let shouldScheduleSessionMemoryUpdate = false;
+                let acceptedTurn = false;
                 let pendingToolcallFeedback: string | undefined;
                 const removeToolcallFeedback = this.hooks.onTailcardGenerate(({ task }) => {
                     if (task === this && this._turnGeneration === myGeneration && pendingToolcallFeedback) {
@@ -4249,6 +4268,7 @@ export class TaskState {
                             if (this.inputQueue.hasPending) continue;
                             if (turnRejected === false) {
                                 if (!this.inputQueue.closeIfEmpty()) continue;
+                                acceptedTurn = true;
                                 shouldScheduleSessionMemoryUpdate = true;
                                 break;
                             } else {
@@ -4324,7 +4344,15 @@ export class TaskState {
                         // turn 自然终止：以错误 part 收尾（模型服务错误等不可恢复错误）时标记
                         // failed，供侧栏/任务列表区分失败与正常完成。用户停止与压缩暂停已
                         // 先行置 stopped，不会进入此分支。
-                        this.task_status = this.lastAssistantMessageEndsWithError() ? 'failed' : 'stopped';
+                        const failed = this.lastAssistantMessageEndsWithError();
+                        this.task_status = failed ? 'failed' : 'stopped';
+                        const goalStatus = this.goal_state?.status;
+                        this.finished_successfully =
+                            acceptedTurn &&
+                            !failed &&
+                            (!goalStatus || goalStatus === 'complete' || goalStatus === 'cleared') &&
+                            (this.lastTerminationState === null || this.lastTerminationState === 'finished');
+                        this.waiting_for_reply = acceptedTurn && !failed && this.lastTerminationState === 'question';
                     }
                     if (!skipInterruptedTurnHooks) {
                         try {

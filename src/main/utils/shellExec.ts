@@ -599,43 +599,36 @@ export function buildInterpretersEnv(
  * 自动注入非交互式防御变量（用户显式设置优先）。
  */
 export function mergeGlobalEnviron(explicitEnv?: NodeJS.ProcessEnv): NodeJS.ProcessEnv | undefined {
-    // 合并平台注入的环境变量
-    let baseEnv: NodeJS.ProcessEnv = { ...process.env };
+    const sources: NodeJS.ProcessEnv[] = [process.env];
     try {
         const platformEnviron = getPlatform().getInjectedEnviron();
         if (platformEnviron.size > 0) {
-            baseEnv = { ...baseEnv, ...Object.fromEntries(platformEnviron) };
+            sources.push(Object.fromEntries(platformEnviron));
         }
     } catch (error) {
         if (!(error instanceof Error) || error.message !== 'Platform is not set') throw error;
         // 平台尚未初始化时仅使用进程环境；测试与早期启动阶段可能进入这里
     }
 
-    let globalEnviron: Record<string, string> | undefined;
     try {
-        globalEnviron = Setting.getInstance().getData().environ;
+        const globalEnviron = Setting.getInstance().getData().environ;
+        if (globalEnviron) sources.push(globalEnviron);
     } catch {
         // Setting 未初始化时回退
     }
 
-    let result: NodeJS.ProcessEnv;
-    if (!globalEnviron || Object.keys(globalEnviron).length === 0) {
-        result = explicitEnv ? { ...baseEnv, ...explicitEnv } : baseEnv;
-    } else if (explicitEnv) {
-        result = { ...baseEnv, ...globalEnviron, ...explicitEnv };
-    } else {
-        result = { ...baseEnv, ...globalEnviron };
-    }
+    if (explicitEnv) sources.push(explicitEnv);
 
-    // Windows 上系统 PATH 变量注册为 "Path"（混合大小写），{ ...process.env } 展开为
-    // plain object 后 process.env 的大小写不敏感代理失效，下游 result.PATH 会返回
-    // undefined，导致 spawn 时丢失系统 PATH，子进程找不到 npx/uvx/node 等命令。
-    // 在统一入口处归一化为 "PATH"，所有调用方（asyncShellExec/shellExec/mcpmgr 等）都自动受益。
-    const pathKey = Object.keys(result).find((k) => k.toLowerCase() === 'path');
-    if (pathKey && pathKey !== 'PATH') {
-        result.PATH = result[pathKey];
-        delete result[pathKey];
-    }
+    // Windows 的 Path/PATH 是同一个变量。逐层归一化，避免系统 Path 覆盖用户或调用方的 PATH。
+    const isWindows = process.platform === 'win32';
+    const result = Object.fromEntries(
+        sources.flatMap((source) =>
+            Object.entries(source).map(([key, value]) => [
+                isWindows && key.toUpperCase() === 'PATH' ? 'PATH' : key,
+                value
+            ])
+        )
+    );
 
     injectNonInteractiveEnv(result);
     return result;
