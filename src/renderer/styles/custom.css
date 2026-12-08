@@ -2708,15 +2708,18 @@ button.sb-task-name:focus-visible {
     align-items: center;
     gap: 2px;
 }
+/* 时间列：宽度按当前 locale 的日期/时间格式实测（见 sidebarTimeColumn.ts），
+   各行内容长短不一时置顶按钮才能共线、又不会离时间太远。
+   兜底 2.8em 只覆盖 10px 字号下 zh-CN/ja-JP/fr-FR/tr-TR/ru-RU 这类 24 小时制内容
+   （实测「11/30」27.7px、「22:15」25.9px，de-DE「30.11.」28.3px 略超）；en-US/ko-KR 的
+   12 小时制约 45px，靠 --sb-task-time-column 覆盖。量不出时（无布局环境）才会用到兜底值。 */
 .sb-task-time {
     flex: none;
-    inline-size: 4.5em;
-    overflow: hidden;
+    min-inline-size: var(--sb-task-time-column, 2.8em);
     color: var(--sb-history-muted);
     font-size: var(--fs-xs);
     font-variant-numeric: tabular-nums;
     text-align: end;
-    text-overflow: ellipsis;
     white-space: nowrap;
 }
 .sb-workspace-name {

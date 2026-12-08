@@ -23,7 +23,8 @@ import {
 } from './confirmModal.ts';
 import { showFeedbackModal } from './feedbackModal.ts';
 import { showContextUsageModal } from './contextUsageModal.ts';
-import { displayTaskName, createRendererTranslator, resolveRendererLocale } from '../locale.ts';
+import { displayTaskName, createRendererTranslator, onLocalePacksChanged, resolveRendererLocale } from '../locale.ts';
+import { formatSidebarTaskDate, measureTimeColumnWidth, usableIntlLocale } from '../sidebarTimeColumn.js';
 import { escapeHtml } from '../../common/utils/escape.js';
 import { CHEVRON_RIGHT_SVG } from '../../common/ui-icons.js';
 import { isApplicationVisibleInMenu } from '../utils/application-visibility.ts';
@@ -177,7 +178,20 @@ class SideBar extends HTMLElement {
         this._developerMode = false;
         this._experimentalFeatures = {};
         this._bottomToolbar = null;
-        this._t = createRendererTranslator();
+        this._localeSetting = undefined;
+        this._t = createRendererTranslator(this._localeSetting);
+        /**
+         * 时间列渲染与测量共用的 locale（唯一来源，由 reloadTaskList 每次重渲染时刷新）。
+         *
+         * 不走系统 locale：Intl 在 locale 为 [] / undefined 时取 navigator.language，
+         * app 语言切换不会改变它，于是「界面 en-US + 系统 zh-CN」会按 en-US 量宽度、
+         * 却渲染 zh-CN 的时间。这里统一用 app locale；但它必须是 Chromium 的 Intl 认识
+         * 的 tag，否则 toLocaleTimeString 直接抛 RangeError（语言包是可安装的，
+         * 例如 pack 装了一个 Intl 不支持的方言 tag），因此先用 supportedLocalesOf 过一遍。
+         */
+        this._timeLocale = usableIntlLocale(resolveRendererLocale());
+        /** {locale, width}：已实测的列宽，按 locale 命中可跳过强制布局的测量 */
+        this._timeColumnCache = null;
         this._collapsed = false;
         this._taskView = localStorage.getItem(TASK_VIEW_STORAGE_KEY) === 'workspace' ? 'workspace' : 'time';
         this._openWorkspaceGroupIds = new Set();
@@ -240,12 +254,19 @@ class SideBar extends HTMLElement {
                 this._dismissAppPopover();
                 // 收起/展开状态切换时关闭最近任务菜单
                 this._dismissRecentTasksMenu();
+                // 折叠时 .sb-full-wrapper 是 display:none，容器量不出宽度，缓存只能保持空值；
+                // 冷启动即为折叠态（折叠状态持久化在 localStorage）时，首次渲染拿不到任何列宽，
+                // 展开后就会退回兜底 2.8em、置顶按钮不再共线。因此展开后必须补测一次。
+                if (!collapsed) {
+                    this._syncTimeColumnWidth(this.querySelector('#task-list-container'), { force: true });
+                }
             }
         }
     }
 
     connectedCallback() {
         this.render();
+        this._timeColumnFontsUnsubscribe = this._observeTimeColumnFonts();
         this._initTaskSwipeDelete();
         this._initMultiSelect();
 
@@ -343,33 +364,7 @@ class SideBar extends HTMLElement {
                 this.reloadApplicationList();
             });
         }
-        if (window.settingAPI?.loadSettingObject) {
-            window.settingAPI
-                .loadSettingObject()
-                .then((setting) => {
-                    this._developerMode = !!setting?.debug?.developer_mode;
-                    this._experimentalFeatures = setting?.debug?.experimental_features || {};
-                    this._t = createRendererTranslator(setting);
-                    this._locale = resolveRendererLocale(setting);
-                    this._updateLocalizedChrome();
-                    this.reloadTaskList();
-                    this.reloadApplicationList();
-                })
-                .catch((err) => {
-                    console.warn('Failed to load developer mode setting:', err);
-                });
-        }
-        if (window.settingAPI?.onSettingChanged) {
-            this._settingUnsubscribe = window.settingAPI.onSettingChanged((setting) => {
-                this._developerMode = !!setting?.debug?.developer_mode;
-                this._experimentalFeatures = setting?.debug?.experimental_features || {};
-                this._t = createRendererTranslator(setting);
-                this._locale = resolveRendererLocale(setting);
-                this._updateLocalizedChrome();
-                this.reloadTaskList();
-                this.reloadApplicationList();
-            });
-        }
+        this._settingUnsubscribe = this._subscribeSidebarSettings();
 
         // 加载插件外观覆盖（自定义应用名/Logo），并订阅后续变化。
         // 先建立订阅再拉取当前值，避免拉取返回与订阅建立之间的变更被漏掉；
@@ -447,6 +442,9 @@ class SideBar extends HTMLElement {
             this._settingUnsubscribe();
             this._settingUnsubscribe = null;
         }
+        this._timeColumnFontsUnsubscribe?.();
+        this._timeColumnFontsUnsubscribe = null;
+        this._timeColumnCache = null;
         if (this._taskListUnsubscribe) {
             this._taskListUnsubscribe();
             this._taskListUnsubscribe = null;
@@ -1230,6 +1228,43 @@ class SideBar extends HTMLElement {
             document.removeEventListener('keydown', this._recentTasksMenuEscHandler);
             this._recentTasksMenuEscHandler = null;
         }
+    }
+
+    _subscribeSidebarSettings() {
+        let revision = 0;
+        const refresh = async () => {
+            const pendingRevision = ++revision;
+            let setting;
+            try {
+                setting = await window.settingAPI?.loadSettingObject?.();
+            } catch (err) {
+                console.warn('Failed to load developer mode setting:', err);
+            }
+            if (pendingRevision === revision) this._applySidebarSettings(setting ?? this._localeSetting);
+        };
+        const unsubscribeSetting = window.settingAPI?.onSettingChanged?.((setting) => {
+            revision++;
+            this._applySidebarSettings(setting);
+        });
+        // 语言包变更会重新解析 auto，但只推快照，不推设置广播。
+        const unsubscribePacks = onLocalePacksChanged(refresh);
+        if (window.settingAPI?.loadSettingObject) void refresh();
+
+        return () => {
+            revision++;
+            unsubscribeSetting?.();
+            unsubscribePacks();
+        };
+    }
+
+    _applySidebarSettings(setting) {
+        this._developerMode = !!setting?.debug?.developer_mode;
+        this._experimentalFeatures = setting?.debug?.experimental_features || {};
+        this._localeSetting = setting;
+        this._t = createRendererTranslator(this._localeSetting);
+        this._updateLocalizedChrome();
+        this.reloadTaskList();
+        this.reloadApplicationList();
     }
 
     _updateLocalizedChrome() {
@@ -2739,13 +2774,17 @@ class SideBar extends HTMLElement {
             date.getFullYear() === now.getFullYear() &&
             date.getMonth() === now.getMonth() &&
             date.getDate() === now.getDate();
+        // locale 必须显式传入并与列宽测量（_syncTimeColumnWidth）保持一致：
+        // 传 [] / undefined 时 Intl 取的是系统 locale（Electron 实测 = navigator.language，
+        // 不受 <html lang> 影响），app 语言与系统语言不同（如界面切到 en-US、系统是 zh-CN）
+        // 就会出现「按 en-US 量 46px、实际渲染 zh-CN 的 22:15」这种宽度与内容对不上的情况。
+        // 传入的 locale 只影响日期/时间的数字与顺序，文案本身仍走 this._t。
         if (sameDay) {
-            return date.toLocaleTimeString(this._locale ?? resolveRendererLocale(), {
-                hour: '2-digit',
-                minute: '2-digit'
-            });
+            return date.toLocaleTimeString(this._timeLocale, { hour: '2-digit', minute: '2-digit' });
         }
-        return date.toLocaleDateString(this._locale ?? resolveRendererLocale(), { month: 'short', day: 'numeric' });
+        // 数字日期而非「12月5日」：位置有限，且要与「时:分」放进同一列宽里
+        // （见 custom.css 的 .sb-task-time），中文月份标记会让日期比时间宽 40% 以上
+        return formatSidebarTaskDate(date, this._timeLocale);
     }
 
     _buildSidebarTaskRow(item) {
@@ -2781,8 +2820,8 @@ class SideBar extends HTMLElement {
                     ${resultIcon}
                     <button type="button" class="sb-task-name">${taskName}</button>
                     ${SideBar.buildWaitingTag(task.task_id, this._waitingTaskIds, this._t)}
-                    ${this._browserActiveTaskIds.has(task.task_id) ? historyIcon('globe', 'sidebar-browser-icon') : ''}
                     <div class="sb-task-meta">
+                        ${this._browserActiveTaskIds.has(task.task_id) ? historyIcon('globe', 'sidebar-browser-icon') : ''}
                         ${
                             showPin
                                 ? `<button type="button" class="sb-history-pin" data-pin-task="${taskId}" aria-pressed="${pinned}"
@@ -3063,6 +3102,8 @@ class SideBar extends HTMLElement {
     reloadTaskList({ animateSubtaskExpansion = false } = {}) {
         const taskListContainer = this.querySelector('#task-list-container');
         if (!taskListContainer) return;
+        // 和翻译器共用侧边栏已加载的设置，并按最新语言包快照解析。
+        this._timeLocale = usableIntlLocale(resolveRendererLocale(this._localeSetting));
         const scrollState = captureSidebarScrollState(taskListContainer);
         this._disconnectGroupScrollObservers();
         taskListContainer.classList.toggle('is-multi-select', this._multiSelect);
@@ -3145,6 +3186,8 @@ class SideBar extends HTMLElement {
             nextFocus?.focus({ preventScroll: true });
         }
         if (sameView) this._transitionHistoryBranches(groupsContainer, previousBranches, animateSubtaskExpansion);
+        // 重渲染后按当前语言和字体实测，字体就绪后由 loadingdone 补测。
+        this._syncTimeColumnWidth(taskListContainer);
         this._updateChatBadge();
         // 多选态在重渲染后保持：行节点被重建，需重新标注选中行
         this._multiSelectController?.syncAfterRender();
@@ -3154,6 +3197,51 @@ class SideBar extends HTMLElement {
             this._swipeDeleteController?.restoreOpenRow();
         }
         restoreSidebarScrollState(taskListContainer, scrollState);
+    }
+
+    /**
+     * 按当前 locale 实测时间列宽度并写到容器上，供 `.sb-task-time` 的 min-inline-size 使用。
+     *
+     * 固定 em 宽度在 en-US（「12:00 AM」约 46px，原先的 4.5em 还会把它截成省略号）
+     * 与 ko-KR、bn-IN 等 locale 下都不够，硬编码只能取最宽者、又会让 zh-CN 留着大段空白。
+     *
+     * 量不出宽度时保留上一次的有效值，不能清掉变量：
+     * `_syncTimeColumnWidth` 位于 reloadTaskList 里，而侧边栏折叠后 `.sb-full-wrapper` 是
+     * display:none，此刻测量恒为 0。若把 0 当成有效结果清掉变量，折叠再展开就会退回兜底
+     * 2.8em，en-US/ko-KR 下各行时间宽度不一，置顶按钮不再共线（实测 pin 左边缘从统一的
+     * 174px 变成 175.29/180.23/192px 三种）。
+     */
+    _syncTimeColumnWidth(taskListContainer, { force = false } = {}) {
+        if (!taskListContainer || this._collapsed) return;
+        const cached = this._timeColumnCache;
+        if (!force && cached && cached.locale === this._timeLocale) {
+            taskListContainer.style.setProperty('--sb-task-time-column', `${cached.width}px`);
+            return;
+        }
+        // 与 _formatTaskTime 共用 _timeLocale：渲染用什么格式，就按什么格式量宽度
+        const width = measureTimeColumnWidth(taskListContainer, this._timeLocale);
+        if (width > 0) {
+            this._timeColumnCache = { locale: this._timeLocale, width };
+        }
+        // 容器量不出宽度时沿用上一次有效值，缓存为空时交给 CSS 兜底。
+        if (this._timeColumnCache) {
+            taskListContainer.style.setProperty('--sb-task-time-column', `${this._timeColumnCache.width}px`);
+        }
+    }
+
+    _observeTimeColumnFonts() {
+        const { documentElement, fonts } = this.ownerDocument;
+        const remeasure = () => {
+            this._syncTimeColumnWidth(this.querySelector('#task-list-container'), { force: true });
+        };
+        // 切到已加载的字体时不会触发 loadingdone，需同时观察预设切换。
+        const observer = new MutationObserver(remeasure);
+        observer.observe(documentElement, { attributes: true, attributeFilter: ['data-font-preset'] });
+        fonts?.addEventListener('loadingdone', remeasure);
+        return () => {
+            observer.disconnect();
+            fonts?.removeEventListener('loadingdone', remeasure);
+        };
     }
 
     _startInlineRename(taskId) {

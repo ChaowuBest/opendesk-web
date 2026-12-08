@@ -274,12 +274,27 @@ describe('任务历史子任务分支', () => {
         expect(declaration(subtask, 'padding-inline')).toBe('7px var(--sb-task-inline-padding)');
     });
 
-    it('时间列固定宽度并靠右对齐，保持置顶按钮位置一致', () => {
+    it('时间列贴合内容并靠右对齐，置顶按钮紧跟在时间左侧', () => {
         const meta = ruleBody(css, '.sb-task-meta');
         expect(declaration(meta, 'gap')).toBe('2px');
         const time = ruleBody(css, '.sb-task-time');
-        expect(declaration(time, 'inline-size')).toBe('4.5em');
+        // 宽度改为按 locale 实测（sidebarTimeColumn.ts 写 --sb-task-time-column），
+        // CSS 只保留量不出来时的兜底值，因此这里断言的是变量而非写死的 em
+        expect(declaration(time, 'inline-size')).toBeUndefined();
+        expect(declaration(time, 'min-inline-size')).toBe('var(--sb-task-time-column, 2.8em)');
         expect(declaration(time, 'text-align')).toBe('end');
+        expect(declaration(time, 'font-variant-numeric')).toBe('tabular-nums');
+        // 测量探针复用该类来取得真实字号，字号一旦变化两侧都会跟着失准
+        expect(declaration(time, 'font-size')).toBe('var(--fs-xs)');
+    });
+
+    it('时间列不再依赖 overflow 裁切，12 小时制 locale 的长内容不会被截断', () => {
+        const time = ruleBody(css, '.sb-task-time');
+        // 原先 inline-size:4.5em 配 overflow:hidden + ellipsis 会把 en-US 的「09:05 AM」(45.6px)
+        // 截成省略号；现在列宽按 locale 实测撑开，这两条都得消失
+        expect(declaration(time, 'overflow')).toBeUndefined();
+        expect(declaration(time, 'text-overflow')).toBeUndefined();
+        expect(declaration(time, 'white-space')).toBe('nowrap');
     });
 
     it('直接在父任务下缩进展开，分支线在末项结束', () => {
