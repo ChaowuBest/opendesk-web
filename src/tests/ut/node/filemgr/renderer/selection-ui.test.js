@@ -113,7 +113,15 @@ async function widgetFixture(overrides = {}) {
         },
         unsubscribe: async () => {}
     };
-    window.workspaceAPI = { listDirectory: async () => [], listDrives: async () => [] };
+    if (overrides.hostSystemInfo) {
+        const previousTop = window.top;
+        window.top = { systemInfo: overrides.hostSystemInfo };
+        cleanup.push(() => {
+            if (previousTop === undefined) delete window.top;
+            else window.top = previousTop;
+        });
+    }
+    window.workspaceAPI = overrides.workspaceAPI ?? { listDirectory: async () => [], listDrives: async () => [] };
     await import(
         new URL('../../../../../main/applications/filemgr/renderer/entry.js?ui=' + Math.random(), import.meta.url)
     );
@@ -332,6 +340,93 @@ test('U09 settings listener precedes initial read and null backend snapshot is n
     assert.deepEqual(state.getEntries(), [E('/latest')]);
     assert.equal(state.getDefaultWorkspace(), '/latest');
     assert.equal(state.getSnapshot(), null);
+});
+
+test('Windows iframe browses drives while the status query and subscription remain silent', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const timer = t.mock.method(globalThis, 'setTimeout');
+    const listed = [];
+    const root = 'C:/projects';
+    const h = await widgetFixture({
+        hostSystemInfo: { platform: 'win32', isOpenHarmony: false, homePath: 'C:/Users/test' },
+        load: async () => settings([E(root)], root),
+        call: () => new Promise(() => {}),
+        workspaceAPI: {
+            listDrives: async () => [{ name: 'C:', path: 'C:', isDrive: true, isDirectory: true }],
+            listDirectory: async (path) => {
+                listed.push(path);
+                return path === 'C:/' ? [{ name: 'projects', path: root, isDirectory: true }] : [];
+            }
+        }
+    });
+    assert.equal(h.window.systemInfo, undefined);
+    assert.ok(h.calls.some(([method]) => method === 'getFileSystemStatus'));
+    assert.equal(h.widget.querySelector('.status-text')?.textContent, '等待扫描');
+    assert.equal(state.getSnapshot(), null);
+    const drive = h.widget.querySelector('.fs-tree-row[data-path="C:"]');
+    assert.ok(drive, 'the host platform makes the drive available without a snapshot');
+    drive.click();
+    await flush();
+    assert.deepEqual(listed, ['C:/']);
+    h.widget.querySelector('.fs-tree-row[data-path="C:/projects"]').click();
+    await flush();
+    assert.deepEqual(listed, ['C:/', root]);
+    assert.ok(!timer.mock.calls.some(({ arguments: args }) => args[1] === 5000));
+    t.mock.timers.tick(5001);
+    await flush();
+    assert.equal(h.widget.querySelector('.fs-tree-overlay'), null);
+    assert.equal(state.getSnapshot(), null);
+});
+
+test('home directory stays expanded when real scan progress arrives after browsing', async () => {
+    const pending = deferred();
+    const home = '/Users/test';
+    const root = home + '/project';
+    const listed = [];
+    const h = await widgetFixture({
+        hostSystemInfo: { platform: 'darwin', isOpenHarmony: false, homePath: home },
+        load: async () => settings([E(root)], '/Volumes/other/workspace'),
+        call: () => pending.promise,
+        workspaceAPI: {
+            listDirectory: async (dir) => {
+                listed.push(dir);
+                return [
+                    {
+                        name: dir === home ? 'project' : 'child',
+                        path: dir === home ? root : root + '/child',
+                        isDirectory: true
+                    }
+                ];
+            }
+        }
+    });
+    assert.deepEqual(listed, [home]);
+    assert.equal(h.widget.querySelector('.status-text')?.textContent, '等待扫描');
+    const project = h.widget.querySelector('.fs-tree-row[data-path="/Users/test/project"]');
+    project.click();
+    await flush();
+    const navigation = h.widget._treeView.getNavigationState();
+    assert.equal(navigation.selectedPath, root);
+    const source = {
+        root,
+        state: 'scanning',
+        total_files: 20,
+        last_scan_at: 1,
+        full_text: { done: 7, excluded: 0, pending: 13 }
+    };
+    pending.resolve({ status: 'running', mode: 'base-only', full_text: { available: true }, sources: [source] });
+    await flush();
+    assert.equal(h.widget.querySelector('.status-text')?.textContent, '关键词索引 · 7/20');
+    h.status({ status: 'running', sources: [{ ...source, paused: true, state: 'paused' }] });
+    await flush();
+    assert.equal(h.widget.querySelector('.status-text')?.textContent, '已暂停 · 20 个文件');
+    assert.deepEqual(h.widget._treeView.getNavigationState(), navigation);
+    assert.ok(h.widget.querySelector('.fs-tree-row[data-path="/Users/test/project/child"]'));
+    assert.deepEqual(listed, [home, root]);
+    [...h.widget.querySelectorAll('.fs-quick-btn')].find((button) => button.textContent.includes('家目录')).click();
+    await flush();
+    assert.equal(h.widget._treeView.selectedPath, home);
+    assert.deepEqual(listed, [home, root, home]);
 });
 
 test('U09 actual entry accepts idle settings workspace change without a write and keeps locale updates', async () => {

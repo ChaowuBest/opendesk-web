@@ -9,7 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import { listDirectory, listDrives } from './adapter.js';
+import { getHostSystemInfo, listDirectory, listDrives } from './adapter.js';
 import {
     COMMIT_DEBOUNCE_MS,
     commitEntriesNow,
@@ -302,7 +302,7 @@ export function createFileTree(container, options = {}) {
     async function initializeRoot() {
         const defaultWorkspace = normalizePath(getDefaultWorkspace());
 
-        if (snapshotHasPlatform(getSnapshot())) {
+        if (getHostSystemInfo() || snapshotHasPlatform(getSnapshot())) {
             await renderInitialRoot(defaultWorkspace);
             return;
         }
