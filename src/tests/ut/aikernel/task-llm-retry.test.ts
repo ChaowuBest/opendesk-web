@@ -576,25 +576,39 @@ describe('task LLM auto retry', () => {
         expect(requests[1]).not.toContainEqual({ role: 'user', content: [] });
     });
 
-    test('executes the accepted tool batch and continues after the tool call cap stops a stream', async () => {
+    test('sends the tool call cap reason once alongside the accepted tool results', async () => {
         const { task } = createRunningTask(false);
         task.parent_id = 'parent-task';
-        const processCompletionSpy = jest
-            .spyOn(task, 'processCompletion')
-            .mockResolvedValueOnce({ operation: 'reject', message: 'tool call limit (10) reached' })
-            .mockResolvedValueOnce(false);
-        const processToolCallsSpy = jest
-            .spyOn(task, 'processToolCalls')
-            .mockResolvedValueOnce(true)
-            .mockResolvedValueOnce(false);
-        const beforeFinishSpy = jest.fn(async () => ({ operation: 'finish' as const }));
-        task.hooks.beforeFinishTurn(beforeFinishSpy);
+        const beforeFinish = jest.fn(async () => ({ operation: 'finish' as const }));
+        task.hooks.beforeFinishTurn(beforeFinish);
+        const execute = jest.spyOn(task, 'processToolCall').mockImplementation(async (call) => {
+            call.status = 'success';
+            call.result = call.id;
+        });
+        const requests: object[][] = [];
+        jest.spyOn(LLM, 'streamComplete').mockImplementation(async function* (context, _model, options) {
+            requests.push(OpenAIAdapter.buildMessages(context, true, options));
+            if (requests.length === 1) {
+                for (let index = 0; index < 11; index++) yield toolCallResponse(index);
+            } else if (requests.length === 2) {
+                yield toolCallResponse(0, 'next');
+            } else {
+                yield textResponse('done', 'stop');
+            }
+        });
 
         await task.processTaskTurn();
 
-        expect(processCompletionSpy).toHaveBeenCalledTimes(2);
-        expect(processToolCallsSpy).toHaveBeenCalledTimes(2);
-        expect(beforeFinishSpy).toHaveBeenCalledTimes(1);
+        const acceptedIds = Array.from({ length: 10 }, (_, index) => `request-call-${index}`);
+        expect(execute.mock.calls.map(([call]) => call.id)).toEqual([...acceptedIds, 'next-call-0']);
+        expect(beforeFinish).toHaveBeenCalledTimes(1);
+        expect(requests).toHaveLength(3);
+        for (const id of acceptedIds) {
+            expect(requests[1]).toContainEqual({ role: 'tool', tool_call_id: id, content: id });
+        }
+        const reason = 'tool call limit (10) reached';
+        expect(requests[1].at(-1)).toEqual({ role: 'user', content: expect.stringContaining(reason) });
+        expect(JSON.stringify(requests[2])).not.toContain(reason);
     });
 
     test.each(['text', 'reasoning'] as const)(
