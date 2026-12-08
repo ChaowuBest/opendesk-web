@@ -29,6 +29,47 @@ describe('侧边栏顶部菜单', () => {
     });
 });
 
+describe('收起态窄条', () => {
+    it('间距只由 custom.css 决定，模板不再重复声明', () => {
+        const source = fs.readFileSync(new URL('../../../renderer/components/sidebar.js', import.meta.url), 'utf8');
+        // custom.css 是 unlayered，Tailwind 工具类在 @layer utilities 内，层叠优先级永远更低：
+        // 模板里的 gap-*/pt-*/pb-* 其实从未生效过，删掉只是让间距只有一个来源，不是修样式失效
+        for (const className of ['sb-collapsed-top', 'sb-collapsed-bottom']) {
+            const markup = source.match(new RegExp(`class="${className}[^"]*"`))?.[0] ?? '';
+            expect(markup).not.toBe('');
+            expect(markup).not.toContain('gap-');
+            expect(markup).not.toContain('pt-');
+            expect(markup).not.toContain('pb-');
+        }
+    });
+
+    it('窄条按钮行距收紧到 4px，gap 与 row-gap 两种等价写法都算数', () => {
+        for (const selector of ['.sb-collapsed-top', '.sb-collapsed-bottom']) {
+            const gap = ruleBodiesIncluding(css, selector)
+                .map((body) => declaration(body, 'gap') ?? declaration(body, 'row-gap'))
+                .find((value) => value !== undefined);
+            expect(gap).toBe('4px');
+        }
+    });
+
+    it('32px 按钮块完整落在收起态窄条内', () => {
+        // 窄条宽度以 splitter 的 :host([collapsed]) #leftPanel 为唯一来源：
+        // 硬写 50 会在窄条改宽度后变成一条永远成立的假断言
+        const splitter = fs.readFileSync(new URL('../../../renderer/components/splitter.js', import.meta.url), 'utf8');
+        const collapsedWidth = Number(
+            splitter.match(/:host\(\[collapsed\]\) #leftPanel\s*\{[^}]*?width:\s*(\d+)px/)?.[1]
+        );
+        expect(collapsedWidth).toBeGreaterThan(0);
+        const button = ruleBody(css, '.sb-collapsed-btn');
+        const buttonWidth = Number(declaration(button, 'width').replace('px', ''));
+        // 尺寸要钉死：只断言 height === width 的话，按钮放大到 34px 依然能过
+        expect(buttonWidth).toBe(32);
+        expect(declaration(button, 'height')).toBe(declaration(button, 'width'));
+        // items-center 下左右各余 (窄条 - 按钮) / 2，必须为正才算完整落在窄条内
+        expect((collapsedWidth - buttonWidth) / 2).toBeGreaterThan(0);
+    });
+});
+
 describe('任务历史标题与切换', () => {
     it('使用胶囊切换并保证标题可收缩', () => {
         expect(declaration(ruleBody(css, '.sb-history-modes'), 'border-radius')).toBe('999px');

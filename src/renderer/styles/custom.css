@@ -1904,11 +1904,11 @@ main-sidebar[data-collapsed] .sb-collapsed-wrapper {
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 36px;
-    height: 36px;
+    width: 32px;
+    height: 32px;
     padding: 0;
     border: none;
-    border-radius: 10px;
+    border-radius: 9px;
     background: transparent;
     color: var(--od-text-muted);
     font-size: var(--fs-lg);
@@ -2007,11 +2007,15 @@ html[data-theme='dark'] .sb-chat-badge-failed {
     color: #fff;
 }
 
+/* 收起窄条只有 50px 宽，按钮行距按窄条自己的节奏收紧：
+   32px 悬停块 + 4px 间隙 = 36px 中心距，比展开态的 28px 行距略松，但不再像 36+12 那样空旷 */
 .sb-collapsed-top {
     padding-top: 12px;
+    gap: 4px;
 }
 .sb-collapsed-bottom {
     padding-bottom: 12px;
+    gap: 4px;
 }
 
 .sidebar-expand-rail {
