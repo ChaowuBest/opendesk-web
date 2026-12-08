@@ -3,6 +3,7 @@ import { test, type TestContext } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { buildFullTextBatch } from '../../../../main/applications/filemgr/document-retrieval/common/full-text-build.js';
 import { FSStorage } from '../../../../main/applications/filemgr/storage.js';
 
 async function fixture(t: TestContext, count: number, content = '') {
@@ -37,17 +38,20 @@ async function fixture(t: TestContext, count: number, content = '') {
     return { owner, files, directory, batches, run, rows };
 }
 for (const count of [0, 1, 49, 50, 51]) {
-    test(`R03 BM25 ${count} files use complete batches of at most 50`, async (t) => {
+    test(`R03 BM25 ${count} files use write groups of at most ten`, async (t) => {
         const f = await fixture(t, count);
         assert.deepEqual(await f.run(), { outcome: 'completed', processed: count });
-        assert.deepEqual(f.batches, count ? (count > 50 ? [50, 1] : [count]) : []);
+        assert.deepEqual(
+            f.batches,
+            Array.from({ length: Math.ceil(count / 10) }, (_, i) => Math.min(10, count - i * 10))
+        );
         assert.ok((await f.rows()).every((row: any) => row.bm25 === 1));
     });
 }
-test('R03 accumulated text above 128 Ki characters does not split a business batch', async (t) => {
+test('R03 texts above the combined 100000 character limit are written separately', async (t) => {
     const f = await fixture(t, 2, 'batchtoken '.repeat(8_000));
     assert.equal((await f.run()).processed, 2);
-    assert.deepEqual(f.batches, [2]);
+    assert.deepEqual(f.batches, [1, 1]);
     assert.equal((await f.owner.searchFullText('batchtoken')).length, 2);
 });
 for (const phase of ['prepare', 'write', 'publish']) {
@@ -69,7 +73,7 @@ for (const phase of ['prepare', 'write', 'publish']) {
             });
         }
         assert.deepEqual(await f.run(() => pause), { outcome: 'yielded', processed: 50 });
-        assert.deepEqual(f.batches, [50]);
+        assert.deepEqual(f.batches, [10, 10, 10, 10, 10]);
         assert.equal((await f.rows()).filter((row: any) => row.bm25 === 1).length, 50);
     });
 }
@@ -139,4 +143,19 @@ test('R03 a failed later group keeps earlier groups and leaves the rest pending'
         f.files.map((file) => rows.find((row: any) => row.item_id === file.path)!.bm25),
         [1, 0, 0]
     );
+});
+
+test('BM25 yields to queued callbacks after publishing even its final group', async (t) => {
+    const f = await fixture(t, 1, 'content');
+    let serviced = false;
+    const update = f.owner.storage.update.bind(f.owner.storage);
+    t.mock.method(f.owner.storage, 'update', async (...args: any[]) => {
+        await update(...args);
+        setImmediate(() => {
+            serviced = true;
+        });
+    });
+    const result = await buildFullTextBatch(f.owner.storage, await f.rows(), f.owner.scannerState.bm25_generation);
+    assert.deepEqual(result, [{ kind: 'completed' }]);
+    assert.equal(serviced, true);
 });

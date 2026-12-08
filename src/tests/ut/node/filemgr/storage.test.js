@@ -5639,19 +5639,24 @@ async function testFullTextQueueSelectionAndOutcomes() {
         fs.writeFileSync(broken, 'not an office document');
         files.push(makeFileEntry(broken));
         await fss.saveFiles(files, directory);
-        const select = fss._selectPendingEmbeddingCandidates.bind(fss);
+        const createQueue = fss._createBuildCandidateQueue.bind(fss);
         const sizes = [];
-        // Cache refills pass batchLimit; only the per-batch selection is recorded.
-        fss._selectPendingEmbeddingCandidates = (items, options) => {
-            const batch = select(items, options);
-            if (options.batchLimit === undefined) sizes.push(batch.length);
-            return batch;
+        // Observe the outer batches independently of the smaller BM25 write groups.
+        fss._createBuildCandidateQueue = (...args) => {
+            const queue = createQueue(...args);
+            const next = queue.next;
+            queue.next = async () => {
+                const rows = await next();
+                if (rows.length) sizes.push(rows.length);
+                return rows;
+            };
+            return queue;
         };
         assert.deepEqual(await fss.processFullTextQueue(() => false, { activeRoots: [directory] }), {
             outcome: 'completed',
             processed: 53
         });
-        assert.equal(sizes[0], 50);
+        assert.deepEqual(sizes, [50, 4]);
         const row = async () =>
             (await fss.storage.search([{ indexer: 'BaseIndexer', field: 'item_id', operator: '=', value: broken }]))
                 .items[0].item;
