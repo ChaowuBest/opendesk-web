@@ -5,6 +5,17 @@
 
 @import './theme-dark.css';
 
+/* 窄滚动条尺寸：与主题无关，放在 :root 保证浅色/深色都能拿到。
+   若只在浅色主题块里定义，深色下 var(--od-scrollbar-size) 会变成无效值，
+   width 整条声明被丢弃，滚动条会回退到系统默认粗样式。
+   - --od-scrollbar-size：侧边栏任务历史等紧凑列表（一级 4px）
+   - --od-scrollbar-size-roomy：TaskView 主对话区。聊天区宽度大、内容长，
+     同样的 4px 在宽容器里显得过于纤细，规范允许这类主内容区取 6px。 */
+:root {
+    --od-scrollbar-size: 4px;
+    --od-scrollbar-size-roomy: 6px;
+}
+
 html[data-theme='light'],
 html:not([data-theme]) {
     /* 保持 light，避免 WebView 自动深色化页面内 Tailwind 浅色组件 */
@@ -47,6 +58,14 @@ html:not([data-theme]) {
     --chat-bubble-hover-bg: #f4f3f1;
     --chat-bubble-hover-border: #df4436;
     --chat-bubble-code-bg: rgba(0, 0, 0, 0.06);
+
+    /* ===== 窄滚动条令牌 · 浅色 =====
+       侧边栏任务列表与 taskview 对话历史共用，保证两处滚动条粗细与配色一致。
+       只给 ::-webkit-scrollbar 用。注意不要给容器补 scrollbar-width（非 auto）或 scrollbar-color：
+       实测这两者任意一个生效就会让 ::-webkit-scrollbar 的 width 整条失效、退回系统样式。
+       尺寸(--od-scrollbar-size)定义在 :root，这里只给滑块色。 */
+    --od-scrollbar-thumb: rgba(0, 0, 0, 0.14);
+    --od-scrollbar-thumb-hover: rgba(0, 0, 0, 0.24);
 
     /* 提示面板（permission/exitPlan/askUser）底色：浅色沿用旧版 Tailwind 渐变观感
        （amber-50/amber-200/amber-100、blue-50/blue-200/blue-100 原值） */
@@ -99,6 +118,10 @@ html[data-theme='dark'] {
     --chat-bubble-hover-bg: rgba(255, 255, 255, 0.08);
     --chat-bubble-hover-border: #4a4642;
     --chat-bubble-code-bg: rgba(255, 255, 255, 0.1);
+
+    /* 窄滚动条令牌 · 深色（与浅色同名，只换滑块色） */
+    --od-scrollbar-thumb: rgba(255, 255, 255, 0.18);
+    --od-scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
 
     /* 提示面板底色：深色保持旧版观感（深底 + 低透明度色晕，theme-dark.css 原本就是这么画的） */
     --panel-amber-bg: linear-gradient(to bottom, rgba(251, 191, 36, 0.12), rgba(37, 37, 38, 0.95));

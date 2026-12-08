@@ -831,4 +831,22 @@ describe('sidebar task history', () => {
             true
         );
     });
+
+    test('任务历史的滚动容器是 #task-list-container 内的 .sb-task-groups', () => {
+        // 滚动条规则写的是 `#task-list-container .sb-task-groups::-webkit-scrollbar`（见 custom.css
+        // 「窄滚动条」块）。.sb-task-groups 是 reloadTaskList 动态生成的，一旦被移到容器外或改 class，
+        // 规则就静默失效、滚动条回退成系统默认粗样式（带上下箭头），而纯 CSS 文本断言抓不到这种漂移。
+        setupHistory();
+        const container = sidebar.querySelector('#task-list-container');
+        expect(container).not.toBeNull();
+
+        const scoped = sidebar.querySelectorAll('#task-list-container .sb-task-groups');
+        expect(scoped).toHaveLength(1);
+        // 容器自身不滚动，滚动交给 .sb-task-groups；全页面也不该出现容器外的第二个 .sb-task-groups
+        expect(container.querySelectorAll('.sb-task-groups')).toHaveLength(1);
+        expect(sidebar.querySelectorAll('.sb-task-groups')).toHaveLength(1);
+        // 标题栏与滚动区是同级兄弟：滚动条只挂在滚动区上，标题区不该跟着出现滚动条
+        expect(container.querySelector('.sb-task-list-header')?.parentElement).toBe(container);
+        expect(scoped[0].parentElement).toBe(container);
+    });
 });

@@ -1610,20 +1610,9 @@ pre.terminal-tool-output {
 
 /* =========================================
    Sidebar task list scrollbar
+   实际滚动的是 .sb-task-groups（#task-list-container 自身是 overflow:hidden），
+   规则已并入上方「窄滚动条」共用块，这里不再重复定义。
    ========================================= */
-#task-list-container::-webkit-scrollbar {
-    width: 4px;
-}
-#task-list-container::-webkit-scrollbar-track {
-    background: transparent;
-}
-#task-list-container::-webkit-scrollbar-thumb {
-    background: rgba(0, 0, 0, 0.12);
-    border-radius: 4px;
-}
-#task-list-container::-webkit-scrollbar-thumb:hover {
-    background: rgba(0, 0, 0, 0.22);
-}
 
 /* 邮件：紧凑双栏布局 */
 mailbox-entry-widget {
@@ -2196,7 +2185,15 @@ html[data-theme='dark'] .sb-chat-badge-failed {
     white-space: nowrap;
 }
 .sb-task-container {
-    --sb-history-end-inset: 12px;
+    /* 滚动条收窄后右侧留白同步从 12px 收到 6px（+6px 给滚动条腾位置，时间列整体右移 12px）。
+       实测数据（Electron 39.8.10 / Chromium 142 / win32，见 docs 的同名规范）：
+       - 改动前 .sb-task-groups 上写着 scrollbar-width:thin → 实测宽 10px，且带上下箭头；
+       - 改动后只走 ::-webkit-scrollbar 4px → 实测宽 4px，无箭头；
+       即滚动条省下 6px，而非按「系统默认 15px」估算的 11px。若改用系统默认宽度作基线，
+       此处的 6px 会偏小、时间列会缩进过头。
+       注意这是 Windows 的实测值：macOS 是覆盖式滚动条、不占布局宽度，OHOS 走 ArkWeb，
+       两处的实际位移都与此不同，调整时请按目标平台重新量。 */
+    --sb-history-end-inset: 6px;
     --sb-task-start-padding: 6px;
     --sb-task-inline-padding: 10px;
     --sb-history-text: #434d47;
@@ -2301,14 +2298,46 @@ html[data-theme='dark'] .sb-running-spinner {
     background: var(--od-bg-subtle);
     box-shadow: 0 1px 2px var(--od-border);
 }
+/* =========================================
+   窄滚动条（侧边栏任务历史 / taskview 对话历史）
+   =========================================
+   统一只走 ::-webkit-scrollbar 一套口径，两条硬约束（Electron 39.8 / Chromium 142 / win32 实测）：
+   - 不要给容器写 `scrollbar-width`（非 auto）或 `scrollbar-color`。实测这两者任意一个在元素自身
+     或祖先上生效，同元素的 `::-webkit-scrollbar { width }` 就会被整个忽略、退回系统样式。
+     二者互不覆盖，最终宽度看 scrollbar-width：留着 thin 量到 10px、否则 15px，且都带箭头。
+     改动前 .sb-task-groups 上的 scrollbar-color 就是 4px 一直没生效的真因，而不是选择器没命中。
+   - width 约束纵向、height 约束横向，缺一都会让对应方向回退到系统默认粗细。
+   `::-webkit-scrollbar` 生效后浏览器不再画系统原生滚动条，上下箭头一并消失（`scrollbar-width:thin`
+   实测 10px 且箭头仍在，故不采用）。
+   尺寸分两档：侧边栏紧凑列表 4px；TaskView 主对话区宽、内容长，取 6px。 */
+#task-list-container .sb-task-groups::-webkit-scrollbar {
+    width: var(--od-scrollbar-size);
+    height: var(--od-scrollbar-size);
+}
+#taskview-chat-history::-webkit-scrollbar {
+    width: var(--od-scrollbar-size-roomy);
+    height: var(--od-scrollbar-size-roomy);
+}
+#task-list-container .sb-task-groups::-webkit-scrollbar-track,
+#taskview-chat-history::-webkit-scrollbar-track {
+    background: transparent;
+}
+#task-list-container .sb-task-groups::-webkit-scrollbar-thumb,
+#taskview-chat-history::-webkit-scrollbar-thumb {
+    background: var(--od-scrollbar-thumb);
+    border-radius: 999px;
+}
+#task-list-container .sb-task-groups::-webkit-scrollbar-thumb:hover,
+#taskview-chat-history::-webkit-scrollbar-thumb:hover {
+    background: var(--od-scrollbar-thumb-hover);
+}
+
 .sb-task-groups {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
     padding-block-end: 8px;
     padding-inline: var(--sb-content-start-inset) var(--sb-history-end-inset);
-    scrollbar-width: thin;
-    scrollbar-color: color-mix(in srgb, var(--od-text) 18%, transparent) transparent;
 }
 .sb-history-empty {
     padding: 8px 5px;
@@ -3596,23 +3625,7 @@ agent-input[hide-disclaimer] .agent-input-footer {
     flex-direction: column;
     gap: 20px;
 }
-/* 历史区域浅色主题滚动条：深色主题在 theme-dark.css 中定义了 6px 细滚动条，
-   浅色主题此前没有对应规则，一旦历史内容溢出就会回退到系统默认宽度的粗滚动条。
-   width 约束纵向、height 约束横向，缺一都会回退到系统默认粗细。 */
-#taskview-chat-history::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
-}
-#taskview-chat-history::-webkit-scrollbar-track {
-    background: transparent;
-}
-#taskview-chat-history::-webkit-scrollbar-thumb {
-    background: rgba(0, 0, 0, 0.14);
-    border-radius: 3px;
-}
-#taskview-chat-history::-webkit-scrollbar-thumb:hover {
-    background: rgba(0, 0, 0, 0.24);
-}
+/* 历史区域滚动条：具体样式见上方「窄滚动条」共用块（与侧边栏任务历史同款） */
 #taskview-chat-history > * {
     overflow-anchor: none;
     /* flex column 子项默认 min-width:auto，内容（宽图片/长文本/表格）超宽时

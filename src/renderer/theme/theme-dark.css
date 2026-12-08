@@ -2322,13 +2322,11 @@ html[data-theme='dark'] .tm-btn-primary:hover {
 }
 
 /* ========== 滚动条深色模式 ========== */
-/* 侧边栏任务列表滚动条 */
-html[data-theme='dark'] #task-list-container::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.18) !important;
-}
-html[data-theme='dark'] #task-list-container::-webkit-scrollbar-thumb:hover {
-    background: rgba(255, 255, 255, 0.28) !important;
-}
+/* 侧边栏任务列表滚动条：配色已由 theme.css 的 --od-scrollbar-thumb* 令牌统一，
+   见 custom.css「窄滚动条」块。注意真正滚动的是 .sb-task-groups，
+   #task-list-container 自身 overflow:hidden，给它写滚动条规则不会生效。
+   另外不要在这里或 .sb-task-groups 上补 scrollbar-color：实测它会压制
+   ::-webkit-scrollbar 的 width，让 4px 退回 15px 系统样式。 */
 
 /* AgentInput 悬停预览卡（技能/补全简介）：与侧边栏任务列表同色，结构样式见 context-menu.css */
 html[data-theme='dark'] .ctx-preview-card::-webkit-scrollbar-thumb {
@@ -2437,21 +2435,8 @@ html[data-theme='dark'] .plugin-code-block::-webkit-scrollbar-thumb:hover {
     background: rgba(255, 255, 255, 0.28) !important;
 }
 
-/* TaskView 聊天历史滚动条（width 约束纵向、height 约束横向，保持两向同粗） */
-html[data-theme='dark'] #taskview-chat-history::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
-}
-html[data-theme='dark'] #taskview-chat-history::-webkit-scrollbar-track {
-    background: transparent;
-}
-html[data-theme='dark'] #taskview-chat-history::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.18);
-    border-radius: 3px;
-}
-html[data-theme='dark'] #taskview-chat-history::-webkit-scrollbar-thumb:hover {
-    background: rgba(255, 255, 255, 0.28);
-}
+/* TaskView 聊天历史滚动条：粗细与配色已由 theme.css 的 --od-scrollbar-* 令牌统一，
+   浅色/深色共用 custom.css「窄滚动条」块，此处不再重复定义。 */
 
 /* ========== 通知浮窗 ========== */
 html[data-theme='dark'] .notification-toast {

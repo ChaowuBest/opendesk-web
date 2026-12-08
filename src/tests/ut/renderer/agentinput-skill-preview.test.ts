@@ -365,17 +365,17 @@ describe('AgentInput skill hover preview card', () => {
         };
 
         const menus = readCss('../../../renderer/styles/context-menu.css');
-        const custom = readCss('../../../renderer/styles/custom.css');
         const dark = readCss('../../../renderer/theme/theme-dark.css');
 
         test('浅色模式与侧边栏任务列表使用同一套滚动条参数', () => {
             expect(ruleBody(menus, '.ctx-preview-card::-webkit-scrollbar')).toBe('width:4px;');
             expect(ruleBody(menus, '.ctx-preview-card::-webkit-scrollbar-track')).toBe('background:transparent;');
+            // 侧边栏任务历史已统一到 --od-scrollbar-* 令牌，预览卡沿用同一组 rgba 取值
+            const theme = readCss('../../../renderer/theme/theme.css');
+            expect(theme).toContain('--od-scrollbar-thumb:rgba(0,0,0,0.14);');
+            expect(theme).toContain('--od-scrollbar-thumb-hover:rgba(0,0,0,0.24);');
             expect(ruleBody(menus, '.ctx-preview-card::-webkit-scrollbar-thumb')).toBe(
-                ruleBody(custom, '#task-list-container::-webkit-scrollbar-thumb')
-            );
-            expect(ruleBody(menus, '.ctx-preview-card::-webkit-scrollbar-thumb:hover')).toBe(
-                ruleBody(custom, '#task-list-container::-webkit-scrollbar-thumb:hover')
+                'background:rgba(0,0,0,0.12);border-radius:4px;'
             );
         });
 
@@ -384,14 +384,12 @@ describe('AgentInput skill hover preview card', () => {
                 "html[data-theme='dark'].ctx-preview-card::-webkit-scrollbar-thumb{background:rgba(255,255,255,0.18)!important;}"
             );
             expect(dark).toContain(
-                "html[data-theme='dark']#task-list-container::-webkit-scrollbar-thumb{background:rgba(255,255,255,0.18)!important;}"
-            );
-            expect(dark).toContain(
                 "html[data-theme='dark'].ctx-preview-card::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,0.28)!important;}"
             );
-            expect(dark).toContain(
-                "html[data-theme='dark']#task-list-container::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,0.28)!important;}"
-            );
+            // 侧边栏深色 thumb 由令牌驱动，取值与预览卡一致
+            const theme = readCss('../../../renderer/theme/theme.css');
+            expect(theme).toContain('--od-scrollbar-thumb:rgba(255,255,255,0.18);');
+            expect(theme).toContain('--od-scrollbar-thumb-hover:rgba(255,255,255,0.28);');
         });
     });
 });

@@ -6,6 +6,8 @@ const CSS_URL = new URL('../../../renderer/styles/custom.css', import.meta.url);
 const css = fs.readFileSync(CSS_URL, 'utf8');
 const CONTEXT_MENU_CSS_URL = new URL('../../../renderer/styles/context-menu.css', import.meta.url);
 const contextMenuCss = fs.readFileSync(CONTEXT_MENU_CSS_URL, 'utf8');
+const THEME_CSS_URL = new URL('../../../renderer/theme/theme.css', import.meta.url);
+const themeCss = fs.readFileSync(THEME_CSS_URL, 'utf8');
 
 describe('侧边栏顶部菜单', () => {
     it('竖排导航按钮，窄侧栏按单行省略长文案', () => {
@@ -80,7 +82,7 @@ describe('任务历史标题与切换', () => {
         expect(navPadding).toContain('var(--sb-content-start-inset)');
         expect(navPadding).toContain('var(--sb-content-end-inset)');
         const history = ruleBody(css, '.sb-task-container');
-        expect(declaration(history, '--sb-history-end-inset')).toBe('12px');
+        expect(declaration(history, '--sb-history-end-inset')).toBe('6px');
         for (const selector of ['.sb-task-list-header', '.sb-task-groups']) {
             const padding = declaration(ruleBody(css, selector), 'padding-inline');
             expect(padding).toBe('var(--sb-content-start-inset) var(--sb-history-end-inset)');
@@ -172,6 +174,40 @@ describe('任务历史标题与切换', () => {
         expect(Number(declaration(spinner, 'width').replace('px', ''))).toBeLessThan(
             Number(declaration(result, 'width').replace('px', ''))
         );
+    });
+
+    it('收纳窄滚动条：不用 scrollbar-width，且两处滚动区共用同一套令牌', () => {
+        // scrollbar-width:thin 在 Windows 上回退到带箭头的系统经典滚动条，必须避免
+        for (const selector of ['.sb-task-groups', '#taskview-chat-history']) {
+            for (const body of ruleBodiesIncluding(css, selector)) {
+                expect(declaration(body, 'scrollbar-width')).toBeUndefined();
+            }
+        }
+        // 两处滚动区共用同一组颜色令牌；尺寸分档：侧边栏 4px、TaskView 主对话区 6px
+        const scopes = [
+            { scope: '#task-list-container .sb-task-groups', size: 'var(--od-scrollbar-size)' },
+            { scope: '#taskview-chat-history', size: 'var(--od-scrollbar-size-roomy)' }
+        ];
+        for (const { scope, size } of scopes) {
+            const bar = ruleBody(css, `${scope}::-webkit-scrollbar`);
+            expect(declaration(bar, 'width')).toBe(size);
+            // 横向也要约束，否则横向溢出时回退到系统粗滚动条
+            expect(declaration(bar, 'height')).toBe(size);
+            const thumb = ruleBody(css, `${scope}::-webkit-scrollbar-thumb`);
+            expect(declaration(thumb, 'background')).toBe('var(--od-scrollbar-thumb)');
+            const hover = ruleBody(css, `${scope}::-webkit-scrollbar-thumb:hover`);
+            expect(declaration(hover, 'background')).toBe('var(--od-scrollbar-thumb-hover)');
+        }
+        // 令牌在 :root 定义（与主题无关），保证深色下也能解析；
+        // theme.css 顶部有 @import（无花括号），cssRules 会把它并进首个规则前缀并跳过该块声明，
+        // 所以这里按原文正则断言。
+        expect(themeCss).toMatch(/:root\s*\{[^}]*--od-scrollbar-size:\s*4px;/);
+        expect(themeCss).toMatch(/--od-scrollbar-thumb:\s*rgba\(0, 0, 0, 0\.14\);/);
+        const dark = ruleBody(themeCss, "html[data-theme='dark']");
+        expect(declaration(dark, '--od-scrollbar-thumb')).toBe('rgba(255, 255, 255, 0.18)');
+        expect(declaration(dark, '--od-scrollbar-thumb-hover')).toBe('rgba(255, 255, 255, 0.28)');
+        // 尺寸不能只写在浅色主题块里：深色下变量缺失会让 width 整条声明失效并回退系统粗滚动条
+        expect(declaration(dark, '--od-scrollbar-size')).toBeUndefined();
     });
 
     it('工作空间标题沿分组左边缘对齐，悬停不绘制背景', () => {
