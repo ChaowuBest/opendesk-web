@@ -164,10 +164,7 @@ describe('设置 schema', () => {
         });
 
         expect(setting.debug.experimental_features).toEqual({
-            applications: {
-                appmgr: false,
-                agentoffice: false
-            },
+            applications: {},
             account: true,
             immersive_desktop: false,
             builtin_terminal: false
@@ -183,7 +180,13 @@ describe('设置 schema', () => {
             }
         });
 
-        expect(setting.debug.experimental_features?.applications).toEqual({ appmgr: false, agentoffice: false });
+        expect(setting.debug.experimental_features?.applications).toEqual({});
+    });
+
+    test('保留新注册应用和已有应用的独立实验开关', () => {
+        const applications = { 'future.app': true, appmgr: false, agentoffice: true };
+        const setting = Setting.getSettingSchema().parse({ debug: { experimental_features: { applications } } });
+        expect(setting.debug.experimental_features?.applications).toEqual(applications);
     });
 
     test('旧版试验性功能总开关会被丢弃且不影响新开关', () => {

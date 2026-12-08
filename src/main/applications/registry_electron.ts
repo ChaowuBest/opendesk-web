@@ -181,14 +181,14 @@ export function registerApplicationRegistryHandlers(
         ApplicationRegistry.ensureApplicationLoaded(bundleName)
 ) {
     ApplicationRegistry.onApplicationListChanged(() => {
-        const apps = ApplicationRegistry.getApplicationList();
+        const apps = ApplicationRegistry.getApplicationMenuList();
         for (const win of BrowserWindow.getAllWindows()) {
             safeSendToWebContents(win.webContents, 'applicationRegistry:changed', apps);
         }
     });
 
     ipcMain.handle('applicationRegistry:getApplicationList', async (_event) => {
-        return { status: 'ok', data: ApplicationRegistry.getApplicationList() };
+        return { status: 'ok', data: ApplicationRegistry.getApplicationMenuList() };
     });
     ipcMain.handle('applicationRegistry:ensureFullyLoaded', async () => {
         try {

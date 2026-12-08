@@ -1248,6 +1248,10 @@ export class PluginHost {
                     // 渲染进程拿到的直接是可用的 data URL，无需再访问插件目录
                     const values = resolveAppearanceLogoValues(pluginDir, logoPath);
                     return this.registerAppearanceOverride(entry, 'appLogo', values, track);
+                },
+                sortApplications: (sortFunc) => {
+                    addCapability('appearance');
+                    return track(new HostRegistration(ApplicationRegistry.registerApplicationSorter(sortFunc)));
                 }
             },
             features: {

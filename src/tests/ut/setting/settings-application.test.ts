@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import { getSettingsForSave } from '../../../main/applications/settings/renderer-snapshot.js';
 import { Setting } from '../../../main/utils/setting.js';
 import { QuickPassHelper } from '../../../main/utils/quickpass.js';
 
@@ -297,13 +298,15 @@ test('Electron adds resolved locale to the shared save result and supplies the t
     const source = readFileSync(new URL('../../../main/main.ts', import.meta.url), 'utf8');
     const start = source.indexOf("ipcMain.handle('setting:saveSettingObject'");
     const end = source.indexOf('ipcMain.handle(', start + 1);
+    const stored = { debug: { experimental_features: { account: true } } };
     const handle = jest.fn();
     const applyTheme = jest.fn();
     const save = jest.fn(
         async (
-            _data: unknown,
+            data: unknown,
             options: { applyTheme: () => unknown; getPreferredSystemLanguages?: () => readonly string[] }
         ) => {
+            expect(data).toEqual({ default_workspace: workspace, debug: stored.debug });
             await options.applyTheme();
             expect(options.getPreferredSystemLanguages?.()).toEqual(['zh-CN']);
             return { status: 'ok', data: { default_workspace: workspace }, sideEffectFailures: [] };
@@ -314,15 +317,22 @@ test('Electron adds resolved locale to the shared save result and supplies the t
             .outputText,
         {
             ipcMain: { handle },
+            Setting: { getInstance: () => ({ getData: () => stored }) },
+            getSettingsForSave,
             saveSettingObject: save,
             getPreferredSystemLanguagesForLocale: () => ['zh-CN'],
             getMainThemeService: () => ({ applyFromSettings: applyTheme }),
-            withResolvedLocale: (data: object) => ({ ...data, resolved_locale: 'zh-cn' })
+            rendererSettingsSnapshot: (data: object) => ({ ...data, resolved_locale: 'zh-cn' })
         }
     );
     const handler = handle.mock.calls[0][1] as (...args: unknown[]) => Promise<unknown>;
 
-    expect(await handler({}, { default_workspace: workspace })).toMatchObject({
+    const input = {
+        default_workspace: workspace,
+        experimental_features_masked: true,
+        debug: { experimental_features: { account: false } }
+    };
+    expect(await handler({}, input)).toMatchObject({
         status: 'ok',
         data: { resolved_locale: 'zh-cn' }
     });

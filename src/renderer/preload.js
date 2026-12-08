@@ -1521,8 +1521,8 @@ if (shouldExposeMainWindowAPIs()) {
             return result.data;
         },
         listShells: () => ipcRenderer.invoke('setting:listShells'),
-        loadSettingObject: async () => {
-            const result = await ipcRenderer.invoke('setting:loadSettingObject');
+        loadSettingObject: async (view) => {
+            const result = await ipcRenderer.invoke('setting:loadSettingObject', view);
             if (result.status !== 'ok') {
                 console.error('loading setting object failed', result.message);
                 throw new Error(result.message);

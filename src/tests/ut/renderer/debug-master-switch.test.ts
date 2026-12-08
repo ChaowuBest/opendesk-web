@@ -64,7 +64,7 @@ test('turning off development and debugging disables its previously enabled chil
     expect(saved.debug.developer_mode).toBe(false);
     expect(panel.querySelector('#debug-mode-settings').style.display).toBe('none');
     expect(saved.debug.experimental_features).toEqual({
-        applications: { appmgr: false, agentoffice: false },
+        applications: {},
         account: false,
         immersive_desktop: false,
         builtin_terminal: false
@@ -96,7 +96,7 @@ test('turning off development and debugging disables its previously enabled chil
     const childToggles = Array.from(
         panel.querySelectorAll('#debug-mode-settings input[type="checkbox"]')
     ) as HTMLInputElement[];
-    expect(childToggles).toHaveLength(7);
+    expect(childToggles).toHaveLength(5);
     expect(childToggles.every((input) => !input.checked)).toBe(true);
     expect(Setting.getInstance().getData().debug).toEqual({ ...saved.debug, developer_mode: true });
 });
@@ -115,6 +115,21 @@ function rawLoggingPanel() {
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test('a newly discovered experimental application can be enabled and persisted', async () => {
+    const app = { bundleName: 'sample.notes', name: 'Notes', isExperimental: true };
+    window.applicationRegistryAPI = { getApplicationList: async () => [app] } as never;
+    const { panel } = rawLoggingPanel();
+    panel.saveImmediately = () => Setting.updateInstanceData(panel.currentData);
+    await settle();
+    const toggle = panel.querySelector('[data-experimental-application="sample.notes"]') as HTMLInputElement;
+    expect(toggle.hasAttribute('checked')).toBe(false);
+    showConfirmModal.mockResolvedValueOnce(true);
+    toggle.checked = true;
+    toggle.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect(isApplicationVisibleInMenu(app, Setting.getInstance().getData().debug.experimental_features)).toBe(true);
+});
 
 test('raw logging label is short and risks are explained before any logging is enabled', async () => {
     const { panel, save, notify, toggle } = rawLoggingPanel();
