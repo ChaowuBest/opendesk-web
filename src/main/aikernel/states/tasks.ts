@@ -78,7 +78,7 @@ import path from 'path';
 import fs from 'fs';
 import { SkillRegistry, makeSkillDirectoryReadable } from '../skill.js';
 import { FileReadStateCache } from './read-state.js';
-import { GlobalHooks, type Hooks } from '../hooks.js';
+import { GlobalHooks, type Hooks, type ToolcallHookRejection } from '../hooks.js';
 import type { Participant } from '../types/index.js';
 import { HarnessContext, type ExecutionHost } from '../security/harness.js';
 import { escapeGlobLiteralPath, type PermissionPromptProvider } from '../security/permission.js';
@@ -3713,9 +3713,9 @@ export class TaskState {
     }
 
     /**
-     * @returns true 表示流被 tool call 解析/创建钩子主动中断
+     * @returns 工具调用钩子的拒绝反馈；未被钩子中断时返回 false
      */
-    async processCompletion(modelRequestOptions?: TaskModelRequestOptions): Promise<boolean> {
+    async processCompletion(modelRequestOptions?: TaskModelRequestOptions): Promise<ToolcallHookRejection | false> {
         return processTaskCompletion(this, modelRequestOptions);
     }
 
@@ -4122,6 +4122,13 @@ export class TaskState {
                     this.hooks.noticeBeforeTurnStart({ task: this })
                 );
                 let shouldScheduleSessionMemoryUpdate = false;
+                let pendingToolcallFeedback: string | undefined;
+                const removeToolcallFeedback = this.hooks.onTailcardGenerate(({ task }) => {
+                    if (task === this && this._turnGeneration === myGeneration && pendingToolcallFeedback) {
+                        return { id: 'tool-call-rejection', content: pendingToolcallFeedback };
+                    }
+                    return undefined;
+                });
 
                 try {
                     while (this.task_status !== 'stopped') {
@@ -4132,13 +4139,19 @@ export class TaskState {
                             await this.materializePendingUserInputs(myGeneration);
                             if (this._turnGeneration !== myGeneration) return;
                             if ((this.task_status as TaskStatus) === 'stopped') break;
-                            const abortedByToolcallHook = await this.processCompletion(modelRequestOptions);
+                            const toolcallRejection = await this.processCompletion(modelRequestOptions);
+                            pendingToolcallFeedback = undefined;
                             if (this._turnGeneration !== myGeneration) return;
                             // @ts-expect-error 这里的task_status可能通过前端的请求被随时中止
                             if (this.task_status === 'stopped') {
                                 break;
                             }
 
+                            // 拒绝原因是给模型的协议文本，不参与本地化。
+                            const rejectionReason = toolcallRejection
+                                ? (typeof toolcallRejection.message === 'string' && toolcallRejection.message.trim()) ||
+                                  'The previous tool call was rejected. Check the tool name and arguments before retrying.'
+                                : undefined;
                             const materializedExtensionEvents = await this.extensions.checkpoint('after_completion', {
                                 includeSupplements: false
                             });
@@ -4156,6 +4169,8 @@ export class TaskState {
                             const hasToolCalls = await this.processToolCalls();
                             if (this._turnGeneration !== myGeneration) return;
                             if (hasToolCalls) {
+                                // 工具结果沿用当前 assistant 消息，只在下一次请求的 TailCard 中附带拒绝原因。
+                                pendingToolcallFeedback = rejectionReason;
                                 const materializedExtensionEventsAfterTools = await this.extensions.checkpoint(
                                     'after_tools',
                                     {
@@ -4202,9 +4217,9 @@ export class TaskState {
                             let turnRejected: boolean;
                             let turnRejectedReason: string = '';
 
-                            if (abortedByToolcallHook) {
+                            if (rejectionReason) {
                                 turnRejected = true;
-                                turnRejectedReason = '';
+                                turnRejectedReason = rejectionReason;
                             } else {
                                 const checkHooks = await TelemetryOperationRegistry.aroundOperation(
                                     new TelemetryOperation('hook.before_finish_turn'),
@@ -4347,6 +4362,7 @@ export class TaskState {
                     }
                     throw turnSettleErr;
                 } finally {
+                    removeToolcallFeedback();
                     if (this._turnGeneration === myGeneration) {
                         this.inputQueue.accepting = false;
                         this._turnRunning = false;
