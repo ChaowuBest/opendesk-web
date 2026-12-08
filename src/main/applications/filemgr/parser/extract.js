@@ -295,7 +295,7 @@ function isXmlEntryReadable(filePath, ext) {
     });
 }
 
-async function extractSpreadsheetText(buffer, { locale, spreadsheetIndex }) {
+async function extractSpreadsheetText(buffer, { locale, spreadsheetIndex }, filePath) {
     const XLSX = await xlsxLoader.ensure();
     // Keep raw values and Excel format codes for explicitly localized tool reads.
     // Other callers, including indexing, retain the existing SheetJS behavior.
@@ -307,19 +307,38 @@ async function extractSpreadsheetText(buffer, { locale, spreadsheetIndex }) {
     );
     const resolvedLocale = locale === undefined ? undefined : resolveSpreadsheetLocale(locale);
     const date1904 = Boolean(workbook.Workbook?.WBProps?.date1904);
-    const sheets = [];
+    const parts = [];
+    let remaining = spreadsheetIndex?.maxChars ?? Infinity;
     for (const sheetName of workbook.SheetNames) {
-        const sheet = workbook.Sheets[sheetName];
-        const lines = sheetToRowNumberedLines(XLSX, sheet, resolvedLocale, date1904, spreadsheetIndex);
-        if (lines.length === 0) continue;
-        const text = lines.join('\n');
-        sheets.push(workbook.SheetNames.length > 1 ? `[${sheetName}]\n${text}` : text);
+        const title = workbook.SheetNames.length > 1 ? `[${sheetName}]\n` : '';
+        const header = parts.length ? '\n\n' + title : title;
+        for (const part of sheetTextParts(
+            XLSX,
+            workbook.Sheets[sheetName],
+            header,
+            resolvedLocale,
+            date1904,
+            spreadsheetIndex
+        )) {
+            if (part.length >= remaining) {
+                let end = remaining;
+                const last = part.charCodeAt(end - 1);
+                if (end < part.length && last >= 0xd800 && last <= 0xdbff) end--;
+                parts.push(part.slice(0, end));
+                getLogger().warn(
+                    `[filemgr] spreadsheet index text reached limit file=${filePath} limit=${spreadsheetIndex.maxChars}`
+                );
+                return parts.join('');
+            }
+            parts.push(part);
+            remaining -= part.length;
+        }
     }
-    return sheets.join('\n\n');
+    return parts.join('');
 }
 
-function sheetToRowNumberedLines(XLSX, sheet, locale, date1904, spreadsheetIndex) {
-    if (!sheet['!ref']) return [];
+function* sheetTextParts(XLSX, sheet, header, locale, date1904, spreadsheetIndex) {
+    if (!sheet['!ref']) return;
     const range = XLSX.utils.decode_range(sheet['!ref']);
     // SheetJS stores cells by address. A sparse sheet can declare millions of empty rows in !ref.
     const rows = new Map();
@@ -327,24 +346,34 @@ function sheetToRowNumberedLines(XLSX, sheet, locale, date1904, spreadsheetIndex
         if (address.startsWith('!')) continue;
         const { r, c } = XLSX.utils.decode_cell(address);
         if (r < range.s.r || r > range.e.r || c < range.s.c || c > range.e.c) continue;
-        const value = formatCellValue(XLSX, sheet[address], locale, date1904);
-        if (value === '') continue;
         let row = rows.get(r);
         if (!row) {
             row = [];
             rows.set(r, row);
         }
-        row[c - range.s.c] = value;
+        row.push({ c, cell: sheet[address] });
     }
 
-    const width = range.e.c - range.s.c + 1;
-    return [...rows.keys()]
-        .sort((a, b) => a - b)
-        .map((r) => {
-            const row = rows.get(r);
-            const padding = spreadsheetIndex ? '' : '\t'.repeat(width - row.length);
-            return String(r + 1) + '\t' + row.join('\t') + padding;
-        });
+    // SheetJS does not require cells to be stored in display order.
+    let writtenRows = 0;
+    for (const r of [...rows.keys()].sort((a, b) => a - b)) {
+        let previousColumn = range.s.c - 1;
+        for (const { c, cell } of rows.get(r).sort((a, b) => a.c - b.c)) {
+            const value = formatCellValue(XLSX, cell, locale, date1904);
+            if (value === '') continue;
+            if (previousColumn < range.s.c) {
+                yield writtenRows ? '\n' : header;
+                yield String(r + 1);
+            }
+            yield '\t'.repeat(c - previousColumn);
+            yield value;
+            previousColumn = c;
+        }
+        if (previousColumn < range.s.c) continue;
+        if (!spreadsheetIndex) yield '\t'.repeat(range.e.c - previousColumn);
+        writtenRows++;
+        if (writtenRows >= (spreadsheetIndex?.maxRowsPerSheet ?? Infinity)) break;
+    }
 }
 
 function selectFormatSection(tokens, value) {
@@ -425,7 +454,7 @@ function formatLocalizedNumber(XLSX, format, value, locale, date1904) {
 }
 
 function formatCellValue(XLSX, cell, locale, date1904) {
-    if (locale === undefined) return XLSX.utils.format_cell(cell);
+    if (locale === undefined) return String(XLSX.utils.format_cell(cell) ?? '');
     if (cell.f && (cell.t === 'z' || cell.v === undefined || cell.v === null)) return `=${cell.f}`;
     if (cell.t === 'n' && typeof cell.v === 'number') {
         const format = cell.z ?? 'General';
@@ -562,7 +591,7 @@ async function extractOfdTextFromFile(filePath) {
 /**
  * 从文件中提取原始文本
  * @param {string} filePath
- * @param {{ locale?: string, spreadsheetIndex?: object }} [options]
+ * @param {{ locale?: string, spreadsheetIndex?: { maxChars?: number, maxRowsPerSheet?: number } }} [options]
  *   locale is supplied by the extractText tool; omitted callers retain existing formatting.
  *   Spreadsheet index reads omit empty columns after the last value in each row.
  * @returns {Promise<string | null>}
@@ -621,7 +650,7 @@ export async function extractText(filePath, options = {}) {
 
         if (SPREADSHEET_EXTS.has(ext)) {
             const buffer = await fs.promises.readFile(filePath);
-            return await extractSpreadsheetText(buffer, options);
+            return await extractSpreadsheetText(buffer, options, filePath);
         }
 
         if (ext === 'pptx') {

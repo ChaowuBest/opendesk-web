@@ -22,6 +22,11 @@ const TABLE_ABSTRACT_MAX_COLUMNS = 80;
 const TABLE_ABSTRACT_MAX_CELL_CHARS = 80;
 const TABLE_ABSTRACT_TRUNCATED_MARKER = '\n...[已截断]';
 
+export function tableSampleLineCount(options = {}) {
+    const count = options.maxAbstractLines;
+    return typeof count === 'number' && count > 0 ? Math.floor(count) : 10;
+}
+
 async function getBatchEmbedFn() {
     return LLM.batchEmbed.bind(LLM);
 }
@@ -417,8 +422,7 @@ function truncateTableAbstract(text, maxChars = TABLE_ABSTRACT_MAX_CHARS) {
  */
 function summarizeCsv(text, options = {}) {
     const normalized = normalize(text);
-    const maxAbstractLines =
-        typeof options.maxAbstractLines === 'number' && options.maxAbstractLines > 0 ? options.maxAbstractLines : 10;
+    const maxAbstractLines = tableSampleLineCount(options);
 
     const lines = normalized.split('\n').filter((l) => l.trim());
     if (lines.length === 0) return [];
@@ -445,8 +449,7 @@ function summarizeCsv(text, options = {}) {
  */
 function summarizeXlsx(text, options = {}) {
     const normalized = normalize(text);
-    const maxAbstractLines =
-        typeof options.maxAbstractLines === 'number' && options.maxAbstractLines > 0 ? options.maxAbstractLines : 10;
+    const maxAbstractLines = tableSampleLineCount(options);
 
     const lines = normalized.split('\n').filter((l) => l.trim());
     if (lines.length === 0) return [];

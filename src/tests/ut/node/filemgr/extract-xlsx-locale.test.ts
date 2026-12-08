@@ -4,11 +4,20 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import * as XLSX from 'xlsx';
+import { xlsxLoader } from '../../../../main/loader/xlsx.js';
 import { setRuntimeLocale } from '../../../../locale/index.js';
 import { extractText } from '../../../../main/applications/filemgr/parser/extract.js';
 import { parseAndChunk } from '../../../../main/applications/filemgr/parser/index.js';
 
 const directories: string[] = [];
+
+function saveWorkbook(workbook: XLSX.WorkBook, extension = 'xlsx'): string {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'opendesk-xlsx-locale-'));
+    directories.push(directory);
+    const filePath = path.join(directory, `sample.${extension}`);
+    XLSX.writeFile(workbook, filePath, { cellNF: true });
+    return filePath;
+}
 
 function writeWorkbook(
     cells: Record<string, Record<string, unknown>>,
@@ -19,11 +28,7 @@ function writeWorkbook(
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, sheet, 'Sheet1');
     workbook.Workbook = { WBProps: { date1904: options.date1904 ?? false } };
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'opendesk-xlsx-locale-'));
-    directories.push(directory);
-    const filePath = path.join(directory, `sample.${options.extension ?? 'xlsx'}`);
-    XLSX.writeFile(workbook, filePath, { cellNF: true });
-    return filePath;
+    return saveWorkbook(workbook, options.extension);
 }
 
 test.after(() => {
@@ -291,3 +296,34 @@ for (const extension of ['xls', 'xlsx'] as const) {
         assert.equal(chunks?.[0].text, '列名: [行号, first, , 0]\n样本:\n5000 |  |  |  |  | last');
     });
 }
+
+test('spreadsheet index budget counts sheet names, row numbers and gaps without splitting emoji', async () => {
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([]), 'Empty');
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([['ab😀'], [], [null, null, 'z']]), 'One');
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([['last']]), 'Two');
+    const filePath = saveWorkbook(workbook);
+
+    const expected = '[One]\n1\tab😀\n3\t\t\tz\n\n[Two]\n1\tlast';
+    for (let maxChars = 0; maxChars <= expected.length + 1; maxChars++) {
+        const prefix = expected.slice(0, maxChars).replace(/[\uD800-\uDBFF]$/, '');
+        assert.equal(await extractText(filePath, { spreadsheetIndex: { maxChars } }), prefix, `budget ${maxChars}`);
+    }
+});
+
+test('spreadsheet summaries format only the header and requested nonempty sample rows per sheet', async (t) => {
+    const workbook = XLSX.utils.book_new();
+    for (const name of ['One', 'Two']) {
+        const rows = [[], ['header'], [], ['sample'], ['outside sample']];
+        XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), name);
+    }
+    const filePath = saveWorkbook(workbook);
+    const xlsx = await xlsxLoader.ensure();
+    const format = t.mock.method(xlsx.utils, 'format_cell');
+    const { chunks } = await parseAndChunk(filePath, { level: 'structured', maxAbstractLines: 1 });
+    assert.match(chunks?.[0].text ?? '', /工作表: One[\s\S]*工作表: Two/);
+    assert.deepEqual(
+        format.mock.calls.map((call) => call.arguments[0].v),
+        ['header', 'sample', 'header', 'sample']
+    );
+});
