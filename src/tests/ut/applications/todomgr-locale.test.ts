@@ -166,9 +166,12 @@ describe('todomgr locale', () => {
         }
     });
 
+    test('the tool name shared by TodoMgr and Mailbox is in the core dictionaries', () => {
+        expect(appZhCn['tools.getCurrentTime.name']).toBe('当前时间');
+        expect(appEnUs['tools.getCurrentTime.name']).toBe('Current Time');
+    });
+
     test('todomgr-specific keys stay out of the OpenDesk core locale (no pollution)', () => {
-        expect('tools.getCurrentTime.name' in appZhCn).toBe(false);
-        expect('tools.getCurrentTime.name' in appEnUs).toBe(false);
         for (const key of Object.keys(todoZhCn)) {
             // app.name 是各应用共用的通用键，主 locale 中指向 OpenDesk 本身
             if (key === 'app.name') continue;

@@ -19,6 +19,10 @@ import { getChatImageMimeType } from '../../common/chat-image-attachment.js';
 import { NativeBridgeProxy } from '../../platforms/bridges/renderer.ts';
 import { createRendererTranslator, resolveRendererLocale } from '../locale.ts';
 import {
+    createTranslatorForSkillMgr,
+    getBuiltinSkillDescription
+} from '../../main/applications/skillmgr/locale/renderer.js';
+import {
     getSlashCommands,
     filterSlashCommands,
     executeSlashCommand,
@@ -299,6 +303,7 @@ class AgentInput extends HTMLElement {
         this._handleSpeechButtonPointerDown = this.handleSpeechButtonPointerDown.bind(this);
         this.searchMode = false;
         this._t = createRendererTranslator();
+        this._skillDescriptionT = createTranslatorForSkillMgr();
     }
 
     /** 关联任务 ID；赋值时恢复该任务持久化的草稿（控件由宿主在挂载后赋值） */
@@ -417,6 +422,7 @@ class AgentInput extends HTMLElement {
         // 监听设置变更（如模型列表修改），自动刷新模型下拉列表
         this._unsubSettingChanged = window.settingAPI?.onSettingChanged?.(async (newData) => {
             this._t = createRendererTranslator(newData);
+            this._skillDescriptionT = createTranslatorForSkillMgr(newData);
             // 发送快捷键设置变化时实时同步 placeholder 与提交按钮提示
             this.applySendShortcutSetting(newData);
             const newModels = mergeBuiltinModels(newData);
@@ -455,6 +461,7 @@ class AgentInput extends HTMLElement {
             if (!window.settingAPI?.loadSettingObject) return;
             const settingObj = await window.settingAPI.loadSettingObject();
             this._t = createRendererTranslator(settingObj);
+            this._skillDescriptionT = createTranslatorForSkillMgr(settingObj);
             // 加载模型列表
             this.availableModels = mergeBuiltinModels(settingObj);
             this.defaultModelAlias = this.availableModels.some((m) => m.alias === settingObj.default_model)
@@ -1061,7 +1068,7 @@ class AgentInput extends HTMLElement {
                 (img, idx) => `
                 <div class="agent-input-image-thumb" data-img-idx="${idx}">
                     <img src="${escapeHtml(img.dataUrl)}" alt="${escapeHtml(img.name)}" class="agent-input-image-thumb-img" />
-                    <button class="agent-input-image-thumb-remove" data-img-idx="${idx}" title="删除图片">
+                    <button class="agent-input-image-thumb-remove" data-img-idx="${idx}" title="${escapeHtml(this._t('renderer.agentInput.removeImage'))}" aria-label="${escapeHtml(this._t('renderer.agentInput.removeImage'))}">
                         <i class="fas fa-times"></i>
                     </button>
                 </div>
@@ -1749,7 +1756,7 @@ class AgentInput extends HTMLElement {
      * 生成模型按钮的显示文字：模型名
      */
     getModelButtonLabel() {
-        return this.selectedModel || '模型';
+        return this.selectedModel || this._t('renderer.model.select');
     }
 
     /**
@@ -1912,6 +1919,20 @@ class AgentInput extends HTMLElement {
         }
     }
 
+    _skillDescriptionForDisplay(skill) {
+        // SkillMgr lists installed skills beside its own manage-skills command.
+        if (
+            skill.bundleName === 'skillmgr' &&
+            skill.name === 'manage-skills' &&
+            this.availableSkills.some(
+                (entry) => entry !== skill && entry.bundleName === skill.bundleName && entry.name === skill.name
+            )
+        ) {
+            return skill.description;
+        }
+        return getBuiltinSkillDescription(skill.bundleName, skill.name, skill.description, this._skillDescriptionT);
+    }
+
     renderSkillList(filter = '') {
         const listEl = this.querySelector('#agent-input-skill-list');
         if (!listEl) return;
@@ -1936,7 +1957,7 @@ class AgentInput extends HTMLElement {
                     </span>
                     <span class="ctx-rich-body">
                         <span class="ctx-rich-label">${s.name}</span>
-                        <span class="ctx-rich-desc">${s.description}</span>
+                        <span class="ctx-rich-desc">${escapeHtml(this._skillDescriptionForDisplay(s))}</span>
                     </span>
                 </button>
             `;
@@ -1986,7 +2007,7 @@ class AgentInput extends HTMLElement {
                 id: 'agent-input-skill-preview',
                 label: skillData.name,
                 subtitle: skillData.bundleName,
-                description: skillData.description,
+                description: this._skillDescriptionForDisplay(skillData),
                 iconHtml: escapeHtml(getSkillInitial(skillData.name)),
                 iconBg: color.bg,
                 iconText: color.text
@@ -2221,13 +2242,14 @@ class AgentInput extends HTMLElement {
 
             // 先放技能（带 skill 柔和色图标）
             for (const s of filteredSkills) {
+                const description = this._skillDescriptionForDisplay(s);
                 const color = getSkillPastel(s.name);
                 const initial = getSkillInitial(s.name);
                 items.push({
                     value: s.name,
                     label: s.name,
-                    description: s.description.slice(0, 80),
-                    fullDescription: s.description,
+                    description: escapeHtml(description.slice(0, 80)),
+                    fullDescription: description,
                     bundleName: s.bundleName,
                     icon: null,
                     iconClass: 'skill-icon',

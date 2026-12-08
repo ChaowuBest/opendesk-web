@@ -1,6 +1,8 @@
 import { describe, expect, jest, test, beforeAll, beforeEach, afterEach } from '@jest/globals';
+import { readFileSync } from 'node:fs';
 import { parseHTML } from 'linkedom';
 import { FileResourcePath } from '../../../main/aikernel/security/permission.js';
+import { notifyRendererSettingChanged } from '../../../renderer/locale.js';
 
 type PermissionRequestData = {
     requests: { resourceType: string; action: string; resourcePath: string }[];
@@ -49,6 +51,7 @@ describe('permission-prompt component', () => {
 
     beforeEach(() => {
         jest.useFakeTimers();
+        notifyRendererSettingChanged({ locale: 'zh-CN' });
         requestCallbacks.clear();
         dismissCallbacks.clear();
         respondPermission = jest.fn();
@@ -74,6 +77,61 @@ describe('permission-prompt component', () => {
         document.body.innerHTML = '';
         jest.useRealTimers();
     });
+
+    test.each(['de-DE', 'fr-FR', 'id-ID', 'ja-JP', 'ko-KR', 'ru-RU', 'tr-TR'])(
+        'updates a pending permission in place when switching to %s',
+        (locale) => {
+            const listeners = new Set<(setting: { locale: string }) => void>();
+            (window as any).settingAPI = {
+                onSettingChanged: (callback: (setting: { locale: string }) => void) => {
+                    listeners.add(callback);
+                    return () => listeners.delete(callback);
+                }
+            };
+            const pack = JSON.parse(readFileSync(`resources/plugins/language-packs/locales/${locale}.json`, 'utf8'));
+            (window as any).localeAPI = {
+                getLocalePacks: () => ({
+                    availableLocales: [locale, 'en-US', 'zh-CN'],
+                    incrementsByTag: { [locale]: pack },
+                    fallbackByTag: {}
+                })
+            };
+            try {
+                notifyRendererSettingChanged({ locale: 'en-US' });
+                const prompt = document.createElement('permission-prompt');
+                prompt.setAttribute('data-task-id', 'task-parent');
+                document.body.appendChild(prompt);
+                const data = {
+                    ...buildRequest('task-parent', '/docs/说明.md'),
+                    toolDisplayNameKey: 'filemgr.readFile.name'
+                };
+                for (const callback of requestCallbacks) callback('live', data);
+                const button = prompt.querySelector<HTMLButtonElement>('[data-action="prefix"]')!;
+                expect(prompt.textContent).toContain('Read File');
+                expect(button.textContent).toContain('Always allow');
+                jest.advanceTimersByTime(1000);
+                expect(prompt.querySelector('#permission-countdown')?.textContent).toBe('Auto-deny in 299s');
+                for (const listener of listeners) listener({ locale });
+                expect(prompt.textContent).toContain(pack['filemgr.readFile.name']);
+                expect(prompt.querySelector('#permission-countdown')?.textContent).toBe(
+                    pack['permission.prompt.countdown'].replace('${seconds}', '299')
+                );
+                expect(button.textContent).toContain(
+                    pack['permission.prompt.always'].replace('${action}', pack['permission.action.read'])
+                );
+                expect(prompt.querySelector('[data-action="prefix"]')).toBe(button);
+                button.click();
+                expect(respondPermission).toHaveBeenCalledWith('live', {
+                    decision: 'allow',
+                    rememberScope: 'prefix',
+                    selectedPrefixPattern: '/docs/说明.md'
+                });
+            } finally {
+                delete (window as any).settingAPI;
+                delete (window as any).localeAPI;
+            }
+        }
+    );
 
     test.each([
         ['D:/应用快照/需求SEG评审/动作说明.txt', '动作说明.txt'],
@@ -130,6 +188,39 @@ describe('permission-prompt component', () => {
 
         const text = prompt.querySelector('[data-action="allow"]')?.textContent?.replace(/\s+/g, ' ').trim();
         expect(text).toBe(`允许访问 ${shortName}`);
+    });
+
+    test('keeps the current response button and its request when switching language', () => {
+        const listeners = new Set<(setting: { locale: string }) => void>();
+        const change = (locale: string) => listeners.forEach((listener) => listener({ locale }));
+        const previous = window.settingAPI;
+        Object.defineProperty(window, 'settingAPI', {
+            configurable: true,
+            writable: true,
+            value: {
+                onSettingChanged: (listener: (setting: { locale: string }) => void) => {
+                    listeners.add(listener);
+                    return () => listeners.delete(listener);
+                }
+            }
+        });
+        try {
+            const prompt = document.createElement('permission-prompt');
+            prompt.setAttribute('data-task-id', 'task-parent');
+            document.body.appendChild(prompt);
+            for (const callback of requestCallbacks)
+                callback('switch-perm', buildRequest('task-parent', '/tmp/local-note.txt'));
+            const button = prompt.querySelector<HTMLButtonElement>('[data-action="allow"]')!;
+            change('zh-CN');
+            const label = button.textContent;
+            change('en-US');
+            expect(prompt.querySelector('[data-action="allow"]')).toBe(button);
+            expect(button.textContent).not.toEqual(label);
+            button.click();
+            expect(respondPermission).toHaveBeenCalledWith('switch-perm', { decision: 'allow', rememberScope: 'none' });
+        } finally {
+            window.settingAPI = previous;
+        }
     });
 
     test('does not let a previous hide animation clear the next queued request', () => {

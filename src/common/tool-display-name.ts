@@ -18,3 +18,8 @@
  * 字符串后推送给前端；identifier（tool_name）是持久化真源，显示名不落盘。
  */
 export type ToolDisplayName = string | Record<string, string>;
+
+/** Bind a tool name to its application dictionary while retaining the key for installed language packs. */
+export function createToolDisplayNameArgs(zhCn: Record<string, string>, enUs: Record<string, string>) {
+    return (key: string): [string, Record<string, string>] => [key, { 'zh-CN': zhCn[key], 'en-US': enUs[key] }];
+}

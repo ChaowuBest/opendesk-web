@@ -333,7 +333,6 @@ class SettingPanel extends HTMLElement {
         try {
             const info = await window.settingAPI.getBuildTime();
             if (info) {
-                const label = info.dev ? this._t('sp.build.dev') : this._t('sp.build.time');
                 const formatted = new Date(info.time).toLocaleString(undefined, {
                     year: 'numeric',
                     month: '2-digit',
@@ -341,7 +340,7 @@ class SettingPanel extends HTMLElement {
                     hour: '2-digit',
                     minute: '2-digit'
                 });
-                this.buildTime = `${label} ${formatted}`;
+                this.buildTime = { dev: info.dev, formatted };
             }
         } catch (e) {
             console.warn('Failed to load build time:', e);
@@ -1145,7 +1144,7 @@ class SettingPanel extends HTMLElement {
 
                 <!-- 底部版本信息栏 -->
                 <div class="sp-footer">
-                    <span class="sp-footer-text">OpenDesk v${this.appVersion || '...'} · ${this.buildTime || ''}</span>
+                    <span class="sp-footer-text">OpenDesk v${this.appVersion || '...'} · ${this.buildTime ? `${this._t(this.buildTime.dev ? 'sp.build.dev' : 'sp.build.time')} ${this.buildTime.formatted}` : ''}</span>
                     <a class="sp-footer-link" id="privacy-link">${this._t('sp.privacy')}</a>
                 </div>
             </div>
@@ -2591,14 +2590,19 @@ class SettingPanel extends HTMLElement {
     }
 
     _getGatewayHostOptions(currentHost) {
-        const options =
-            Array.isArray(this.gatewayHostOptions) && this.gatewayHostOptions.length > 0
-                ? [...this.gatewayHostOptions]
-                : [
-                      { value: 'none', label: this._t('sp.gateway.host.none') },
-                      { value: '127.0.0.1', label: this._t('sp.gateway.host.localhost') },
-                      { value: '0.0.0.0', label: this._t('sp.gateway.host.all') }
-                  ];
+        const fixed = new Map([
+            ['none', 'sp.gateway.host.none'],
+            ['127.0.0.1', 'sp.gateway.host.localhost'],
+            ['0.0.0.0', 'sp.gateway.host.all']
+        ]);
+        const hostOptions = Array.isArray(this.gatewayHostOptions) && this.gatewayHostOptions.length
+            ? this.gatewayHostOptions
+            : Array.from(fixed.keys(), (value) => ({ value }));
+        const options = hostOptions.map((option) => {
+            const key = fixed.get(option.value);
+            if (key) return { ...option, label: this._t(key) };
+            return option;
+        });
 
         if (!options.some((option) => option.value === currentHost)) {
             options.push({ value: currentHost, label: this._t('sp.gateway.host.custom', { host: currentHost }) });

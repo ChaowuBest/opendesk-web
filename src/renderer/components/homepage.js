@@ -27,9 +27,9 @@ const SEARCH_CODES = {
     SEARCH_FAILED: 'SEARCH_FAILED'
 };
 const SEARCH_WARNING_TEXT = {
-    [SEARCH_CODES.INDEX_NOT_READY]: '文件搜索正在准备中',
-    [SEARCH_CODES.SEMANTIC_PARTIAL]: '部分智能内容搜索暂不可用，已显示可用结果',
-    [SEARCH_CODES.SEARCH_FAILED]: '文件搜索暂不可用，请稍后重试'
+    [SEARCH_CODES.INDEX_NOT_READY]: 'renderer.homeSearch.index',
+    [SEARCH_CODES.SEMANTIC_PARTIAL]: 'renderer.homeSearch.partial',
+    [SEARCH_CODES.SEARCH_FAILED]: 'renderer.homeSearch.failed'
 };
 const EMPTY_HOME_SEARCH_STATE = Object.freeze({
     enabled: false,
@@ -425,7 +425,7 @@ class HomePage extends HTMLElement {
                 query,
                 results: fastResults,
                 loading: true,
-                loadingText: '正在搜索文件内容...',
+                loadingText: this._t('renderer.homeSearch.searching'),
                 warning: fastWarning,
                 error: null
             });
@@ -436,14 +436,14 @@ class HomePage extends HTMLElement {
                 query,
                 results: this.__lastSearchResults,
                 warning: null,
-                error: '文件搜索暂不可用，请稍后重试'
+                error: this._t('renderer.homeSearch.failed')
             };
             recommendation?.updateSearchTab?.({
                 query,
                 results: this.__lastSearchResults,
                 loading: false,
                 warning: null,
-                error: '文件搜索暂不可用，请稍后重试'
+                error: this._t('renderer.homeSearch.failed')
             });
             return;
         }
@@ -474,7 +474,7 @@ class HomePage extends HTMLElement {
             });
         } catch {
             if (!this.__searchMode || requestId !== this.__searchRequestId) return;
-            const warning = SEARCH_WARNING_TEXT[SEARCH_CODES.SEMANTIC_PARTIAL] ?? fastWarning;
+            const warning = this._mapSearchWarning({ code: SEARCH_CODES.SEMANTIC_PARTIAL }) ?? fastWarning;
             homeSearchState = {
                 ...homeSearchState,
                 query,
@@ -500,7 +500,7 @@ class HomePage extends HTMLElement {
                     ? 'renderer.homepage.search.embedUnavailableFullText'
                     : 'renderer.homepage.search.embedUnavailable'
             );
-        if (code && SEARCH_WARNING_TEXT[code]) return SEARCH_WARNING_TEXT[code];
+        if (code && SEARCH_WARNING_TEXT[code]) return this._t(SEARCH_WARNING_TEXT[code]);
         return null;
     }
 

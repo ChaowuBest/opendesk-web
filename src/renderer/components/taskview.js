@@ -33,7 +33,11 @@ import {
 import { escapeHtml } from '../../common/utils/escape.js';
 import { getSafeWebUrl } from '../../common/web-link.js';
 import { normalizeDriveRootPath } from '../../common/utils/path.js';
-import { createRendererTranslator } from '../locale.ts';
+import { displayTaskName, createRendererTranslator, onLocalePacksChanged, resolveRendererLocale } from '../locale.ts';
+import {
+    createTranslatorForSkillMgr,
+    getBuiltinSkillDescription
+} from '../../main/applications/skillmgr/locale/renderer.js';
 import { renderReasoningMarkdown, renderSafeMarkdown } from '../utils/markdown.ts';
 import { DeferredTaskUpdateQueue } from '../utils/deferred-task-updates.ts';
 import { taskInitialSubmissions } from '../utils/task-initial-submissions.js';
@@ -152,11 +156,30 @@ const MSG_MENU_SUPPRESSING_ACTIONS = new Set(['regenerate', 'continue', 'resubmi
 // 是长任务下渲染进程 CPU 飙高的主因之一。
 const TASKVIEW_REASONING_PREVIEW_TAIL_CHARS = 2000;
 let taskViewT = createRendererTranslator();
+let skillDescriptionT = createTranslatorForSkillMgr();
+let taskViewLocale;
+let taskViewSetting;
 let guiOutputMode = 'minimal';
 let guiReasonDisplayMode = 'inline';
 
 function updateTaskViewTranslator(setting) {
+    taskViewSetting = setting;
+    const locale = resolveRendererLocale(setting);
+    const localeChanged = taskViewLocale !== undefined && taskViewLocale !== locale;
+    taskViewLocale = locale;
     taskViewT = createRendererTranslator(setting);
+    skillDescriptionT = createTranslatorForSkillMgr(setting);
+    document.querySelectorAll('task-view').forEach((view) => {
+        const toolbar = view._toolbar;
+        if (localeChanged && view.isConnected && view.task_id) {
+            void view
+                ._refreshLocalizedToolCards(locale)
+                .catch((error) => console.warn('Failed to refresh localized tool cards:', error));
+        }
+        if (!toolbar) return;
+        if (view._taskName) toolbar.setToolbarTitle(displayTaskName(view._taskName, taskViewT));
+        for (const { id, label } of view._getTaskToolbarButtons()) toolbar.setButtonLabel(id, label);
+    });
     const nextOutputMode = normalizeGuiOutputMode(setting?.gui_config?.output_mode);
     const nextReasonDisplayMode = normalizeGuiReasonDisplayMode(setting?.gui_config?.gui_reason_display);
     const outputModeChanged = nextOutputMode !== guiOutputMode;
@@ -173,6 +196,7 @@ void window.settingAPI
     .then(updateTaskViewTranslator)
     .catch(() => {});
 window.settingAPI?.onSettingChanged?.(updateTaskViewTranslator);
+onLocalePacksChanged(() => updateTaskViewTranslator(taskViewSetting));
 
 function removeDangerousNodes(root) {
     root.querySelectorAll(Array.from(DANGEROUS_TAGS).join(',')).forEach((el) => el.remove());
@@ -4461,7 +4485,7 @@ class TaskView extends HTMLElement {
 
             if (this._toolbar && task_state.task_name) {
                 this._taskName = task_state.task_name;
-                this._toolbar.setToolbarTitle(task_state.task_name);
+                this._toolbar.setToolbarTitle(displayTaskName(task_state.task_name, taskViewT));
             }
             if (this._toolbar && typeof task_state.workspace === 'string' && task_state.workspace.length > 0) {
                 this._taskWorkspace = task_state.workspace;
@@ -6242,11 +6266,20 @@ class TaskView extends HTMLElement {
         const card = document.createElement('skill-detail-card');
         card.id = 'taskview-skill-detail';
         card.dataset.theme = document.documentElement.dataset.theme || 'light';
+        const description =
+            skillBundle === 'skillmgr' && detail.directory && detail.name !== 'find-skills'
+                ? detail.description
+                : getBuiltinSkillDescription(
+                      skillBundle,
+                      detail.name || skillName,
+                      detail.description,
+                      skillDescriptionT
+                  );
         card.model = {
             id: detail.id,
             name: detail.name || skillName,
             closeLabel: taskViewT('renderer.taskview.skillTag.close'),
-            description: detail.description,
+            description,
             descriptionLabel: taskViewT('renderer.taskview.skillTag.description'),
             bodyHtml: detail.body ? renderSafeMarkdown(detail.body) : undefined,
             bodyLabel: taskViewT('renderer.taskview.skillTag.content'),
@@ -6539,6 +6572,53 @@ class TaskView extends HTMLElement {
         if (historyContainer) {
             historyContainer.scrollTop = wasAtBottom ? historyContainer.scrollHeight : previousScrollTop;
         }
+    }
+
+    async _refreshLocalizedToolCards(locale) {
+        const taskId = this.task_id;
+        const parts = new Set(this._historyMessages.flatMap((message) => message.content ?? []));
+        for (const visible of this._assistantPartsByMessage.values()) {
+            for (const part of visible) parts.add(part);
+        }
+        const previousHtml = new Map();
+        for (const part of parts) {
+            if (part.type === 'tool_call' && part.toolcalls?.length) previousHtml.set(part, part.rendered);
+        }
+        const snapshot = await window.taskManagerAPI.getFullTask(taskId);
+        if (!this.isConnected || this.task_id !== taskId || taskViewLocale !== locale) return;
+
+        // A running call has no frozen HTML of its own. The batch contains its rendered card.
+        const batches = new Map();
+        for (const message of snapshot.chat_context?.messages ?? []) {
+            for (const part of message.content ?? []) {
+                if (part.type === 'tool_call' && part.toolcalls?.[0]?.id) {
+                    batches.set(part.toolcalls[0].id, part);
+                }
+            }
+        }
+        for (const [part, before] of previousHtml) {
+            const batch = batches.get(part.toolcalls[0]?.id);
+            if (!batch || batch.toolcalls.length !== part.toolcalls.length) continue;
+            if (
+                !part.toolcalls.every(
+                    (call, i) => call.id === batch.toolcalls[i].id && call.status === batch.toolcalls[i].status
+                )
+            )
+                continue;
+            for (const [i, call] of part.toolcalls.entries()) {
+                call.display_name = batch.toolcalls[i].display_name;
+            }
+            // Keep newer streaming output that arrived while the snapshot was being rendered.
+            if (part.rendered !== before) continue;
+            part.toolcalls.forEach((call, i) => {
+                if (typeof batch.toolcalls[i].rendered === 'string') call.rendered = batch.toolcalls[i].rendered;
+            });
+            if (typeof batch.rendered === 'string') part.rendered = batch.rendered;
+            else if (batch.toolcalls.every((call) => typeof call.rendered === 'string')) {
+                part.rendered = batch.toolcalls.map((call) => call.rendered).join('');
+            }
+        }
+        this._rerenderAssistantOutputsForModeChange();
     }
 
     _handleGuiDisplaySettingsChanged() {
@@ -7130,6 +7210,29 @@ class TaskView extends HTMLElement {
         const btn = this.querySelector(`[id^="taskview-sidebar-toggle-btn"]`);
         if (!btn) return;
         btn.classList.toggle('toolbar-spread-btn-on', isExpanded);
+    }
+
+    _getTaskToolbarButtons() {
+        return [
+            {
+                id: 'taskview-export-btn',
+                iconSvg: EXPORT_OPEN_SVG,
+                label: taskViewT('renderer.taskview.toolbar.export'),
+                expandLabel: true,
+                action: (event) => {
+                    this._openExportMenu(event?.currentTarget);
+                }
+            },
+            {
+                id: 'taskview-sidebar-toggle-btn',
+                iconSvg: SIDEBAR_TOGGLE_SVG,
+                label: taskViewT('renderer.taskview.toolbar.panel'),
+                expandLabel: true,
+                action: () => {
+                    this._toggleRightSidebar();
+                }
+            }
+        ];
     }
 
     async _initToolbarWorkspace() {
@@ -7870,26 +7973,7 @@ class TaskView extends HTMLElement {
         const toolbarContainer = this.querySelector('#taskview-toolbar');
         if (toolbarContainer) {
             const toolbar = new ElasticToolbarWidget(
-                [
-                    {
-                        id: 'taskview-export-btn',
-                        iconSvg: EXPORT_OPEN_SVG,
-                        label: taskViewT('renderer.taskview.toolbar.export'),
-                        expandLabel: true,
-                        action: (event) => {
-                            this._openExportMenu(event?.currentTarget);
-                        }
-                    },
-                    {
-                        id: 'taskview-sidebar-toggle-btn',
-                        iconSvg: SIDEBAR_TOGGLE_SVG,
-                        label: taskViewT('renderer.taskview.toolbar.panel'),
-                        expandLabel: true,
-                        action: () => {
-                            this._toggleRightSidebar();
-                        }
-                    }
-                ],
+                this._getTaskToolbarButtons(),
                 taskViewT('renderer.taskview.toolbar.title'),
                 'spread'
             );
@@ -8003,7 +8087,7 @@ class TaskView extends HTMLElement {
             }
             if (myTask && myTask.task_name) {
                 this._taskName = myTask.task_name;
-                this._toolbar.setToolbarTitle(myTask.task_name);
+                this._toolbar.setToolbarTitle(displayTaskName(myTask.task_name, taskViewT));
             }
             if (myTask && Object.prototype.hasOwnProperty.call(myTask, 'goal')) {
                 this._currentGoal = mergeGoalSummary(this._currentGoal, myTask.goal || null);

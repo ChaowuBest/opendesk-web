@@ -13,7 +13,9 @@ import { Marked, Renderer } from 'marked';
 import markdownCSS from '../styles/print-markdown.css?inline';
 import { escapeHtml } from '../../common/utils/escape.js';
 import { cjkAutolinkFix } from '../../common/markdown/cjk-autolink-fix.js';
-import { createRendererTranslator, resolveRendererLocale } from '../locale.ts';
+import { zhCn } from '../../locale/zh-cn.js';
+import { enUs } from '../../locale/en-us.js';
+import { createRendererTranslator, getLocalePackSnapshot, resolveRendererLocale } from '../locale.ts';
 import { groupMemoriesByUpdatedAt, type MemoryListItem, type MemoryTimeGroupId } from './memory_view_model.js';
 
 type MemoryTab = 'portrait' | 'facts';
@@ -42,6 +44,35 @@ renderer.html = (token) => {
 };
 const marked = new Marked({ renderer });
 marked.use(cjkAutolinkFix);
+
+function renderPortraitMarkdown(source: string, translate: (key: string) => string): string {
+    const dictionaries = [zhCn, enUs, ...Object.values(getLocalePackSnapshot()?.incrementsByTag ?? {})];
+    const headings = new Map<string, string>([['User Portrait', translate('renderer.memory.userPortrait')]]);
+    for (const key of [
+        'renderer.memory.userPortrait',
+        'renderer.memory.portraitSection.basic',
+        'renderer.memory.portraitSection.role',
+        'renderer.memory.portraitSection.interests',
+        'renderer.memory.portraitSection.background',
+        'renderer.memory.portraitSection.collaboration',
+        'renderer.memory.portraitSection.constraints',
+        'renderer.memory.portraitSection.context',
+        'renderer.memory.portraitSection.avoid'
+    ]) {
+        const label = translate(key);
+        for (const dictionary of dictionaries) {
+            if (dictionary[key]) headings.set(dictionary[key], label);
+        }
+    }
+
+    const tokens = marked.lexer(source);
+    for (const token of tokens) {
+        if (token.type !== 'heading') continue;
+        const label = headings.get(token.text);
+        if (label) token.tokens = [{ type: 'text', raw: label, text: label }];
+    }
+    return marked.parser(tokens);
+}
 
 function icon(name: 'edit' | 'refresh' | 'cleanup' | 'save' | 'close' | 'check' | 'trash'): string {
     const paths = {
@@ -244,7 +275,7 @@ class MemoryPanel extends HTMLElement {
         } else if (this.editingPortrait) {
             content = this.renderPortraitEditor();
         } else if (this.portrait.trim()) {
-            content = `<div class="markdown-body">${await marked.parse(this.portrait)}</div>`;
+            content = `<div class="markdown-body">${renderPortraitMarkdown(this.portrait, this.t)}</div>`;
         } else {
             content = this.renderState(
                 this.t('renderer.memory.emptyPortrait'),

@@ -124,6 +124,29 @@ describe('personal center cache usage rendering', () => {
         return (element as any).shadowRoot as ShadowRoot;
     }
 
+    test('compact token units follow the app language when the system language is Chinese', async () => {
+        let changeLocale: (setting: { locale: string }) => void;
+        window.settingAPI = {
+            loadSettingObject: async () => ({ locale: 'zh-CN' }),
+            onSettingChanged: (callback: typeof changeLocale) => {
+                changeLocale = callback;
+            }
+        } as any;
+        const summary = periodSummary({ total_tokens: 120000 });
+        const root = await renderWithSummary({
+            today: summary,
+            week: summary,
+            daily_trend: [],
+            hourly_trend: [],
+            month_top_tasks: [],
+            month_top_models: []
+        });
+        expect(root.innerHTML).toContain('12万');
+        changeLocale!({ locale: 'en-US' });
+        expect(root.innerHTML).toContain('120K');
+        expect(root.innerHTML).not.toContain('12万');
+    });
+
     test('排行榜默认查看近 30 天，模型榜可单独切换到近 7 天', async () => {
         const shadowRoot = await renderWithSummary({
             today: periodSummary({}),

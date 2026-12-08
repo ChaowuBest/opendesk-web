@@ -1,4 +1,5 @@
-import { jest } from '@jest/globals';
+import { afterAll, beforeAll, jest } from '@jest/globals';
+import { getRuntimeLocale, setRuntimeLocale } from '../../../locale/index.js';
 import { enUs } from '../../../main/applications/terminal/locale/en-us.js';
 
 const getStatus = jest.fn();
@@ -15,9 +16,9 @@ jest.unstable_mockModule('../../../main/applications/terminal/background.js', ()
     SILENT_OUTPUT_HINT_ELAPSED_MS: 5 * 60 * 1000,
     silentBackgroundHint: (command: string) => `silent hint for ${command}`
 }));
-jest.unstable_mockModule('../../../main/applications/terminal/locale/index.js', () => ({
-    t: (key: string) => enUs[key] ?? key
-}));
+const previousLocale = getRuntimeLocale();
+beforeAll(() => setRuntimeLocale('en-US'));
+afterAll(() => setRuntimeLocale(previousLocale));
 
 const { CheckShellStatusTool } = await import('../../../main/applications/terminal/shells/status.js');
 

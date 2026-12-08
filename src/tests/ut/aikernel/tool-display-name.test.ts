@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { getLocalePackStore } from '../../../locale/packs.js';
+import { AskUserTool } from '../../../main/aikernel/interaction/tools.js';
 import { z } from 'zod';
 import { ToolCall } from '../../../main/aikernel/messages.js';
 import { BaseTool, BaseToolset } from '../../../main/aikernel/tool.js';
@@ -26,6 +29,24 @@ describe('tool display names', () => {
         expect(stripAnsi(new DefaultToolCallView(call).render(80).join('\n'))).toContain('读取文件');
     });
 
+    test('summaries use the active pack for bilingual tools', () => {
+        const store = getLocalePackStore();
+        const sourceFile = 'resources/plugins/language-packs/locales/ja-JP.json';
+        store.replacePluginPacks('test', [
+            { tag: 'ja-JP', priority: 1, sourceFile, entries: JSON.parse(readFileSync(sourceFile, 'utf8')) }
+        ]);
+        try {
+            setRuntimeLocale('ja-JP');
+            const call = new ToolCall(0, 'ask', 'askUser', '{}');
+            const tool = new AskUserTool();
+            call.setTool(tool);
+            expect(call.toRenderJSON()).toMatchObject({ display_name: 'ユーザーに質問' });
+        } finally {
+            store.removePluginPacks('test');
+            setRuntimeLocale('zh-CN');
+        }
+    });
+
     test('keeps custom tool rendering authoritative', async () => {
         const tool = new BaseTool('custom-tool', 'Custom tool', z.object({}), undefined, '自定义');
         tool.renderToolCall = async () => '<div>Custom title</div>';
@@ -46,6 +67,13 @@ describe('tool display names', () => {
         const tool = new BaseTool('globFiles', 'desc', z.object({}), 'filemgr.glob.name');
         expect(tool.getResolvedDisplayName('zh-CN')).toBe('模式匹配');
         expect(tool.getResolvedDisplayName('en-US')).toBe('Glob');
+    });
+
+    test('a keyed tool exposes its bilingual name before registration and after serialization', () => {
+        const tool = new BaseTool('updateUserPortrait', 'desc', z.object({}), 'tools.memory.updateUserPortrait.name');
+        const names = { 'zh-CN': '更新用户画像', 'en-US': 'Update User Profile' };
+        expect(tool.getDisplayName()).toEqual(names);
+        expect(BaseTool.fromJSON(tool.toJSON()).getDisplayName()).toEqual(names);
     });
 
     test('registration builds a bilingual display name from an explicit locale key', () => {

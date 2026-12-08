@@ -9,6 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { t } from '../locale/index.js';
 import { escapeHtml } from '../../../../common/utils/escape.js';
 import type { ToolCall } from '../../../aikernel/messages';
 
@@ -34,7 +35,7 @@ export function renderSearchToolCall(opts: {
     if (opts.toolcall.status === 'success' && opts.toolcall.result && opts.resultCountExtractor) {
         const count = opts.resultCountExtractor(opts.toolcall.result);
         if (count) {
-            detailParts.push(count);
+            detailParts.push(escapeHtml(count));
         }
     }
     const detail = detailParts.join(' · ');
@@ -53,11 +54,11 @@ export function renderSearchToolCall(opts: {
 /** 从 **结果数量**: N 格式的文本中提取结果数 */
 export function extractResultCount(result: string): string | null {
     const match = result.match(/\*\*结果数量\*\*:\s*(\d+)/);
-    return match ? `${match[1]} 条结果` : null;
+    return match ? t(match[1] === '1' ? 'search.card.result' : 'search.card.results', { count: match[1] }) : null;
 }
 
 /** 从 "总计找到 N 条结果" 格式提取 */
 export function extractExaResultCount(result: string): string | null {
     const match = result.match(/总计找到\s*(\d+)\s*条结果/);
-    return match ? `${match[1]} 条结果` : null;
+    return match ? t(match[1] === '1' ? 'search.card.result' : 'search.card.results', { count: match[1] }) : null;
 }

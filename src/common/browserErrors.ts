@@ -11,46 +11,15 @@
 
 import { escapeHtmlInsideJsTemplate } from './utils/escape.js';
 
-/** Chromium error description → 用户友好的中文提示 */
-const ERROR_MESSAGES: Record<string, string> = {
-    ERR_CONNECTION_REFUSED: '连接被拒绝，服务器可能未运行',
-    ERR_CONNECTION_CLOSED: '连接意外关闭',
-    ERR_CONNECTION_RESET: '连接被重置',
-    ERR_CONNECTION_TIMED_OUT: '连接超时，请检查网络',
-    ERR_NAME_NOT_RESOLVED: '无法解析域名，请检查网址是否正确',
-    ERR_TIMED_OUT: '请求超时，请稍后重试',
-    ERR_ADDRESS_UNREACHABLE: '无法访问目标地址',
-    ERR_NETWORK_CHANGED: '网络连接已变化，请重试',
-    ERR_INTERNET_DISCONNECTED: '网络已断开连接',
-    ERR_SSL_PROTOCOL_ERROR: 'SSL协议错误，无法建立安全连接',
-    ERR_CERT_COMMON_NAME_INVALID: '证书域名不匹配',
-    ERR_CERT_DATE_INVALID: '证书已过期或尚未生效',
-    ERR_CERT_AUTHORITY_INVALID: '证书不受信任',
-    ERR_CERT_REVOKED: '证书已被吊销',
-    ERR_CERT_WEAK_SIGNATURE_ALGORITHM: '证书使用了不安全的签名算法',
-    ERR_CERT_WEAK_KEY: '证书密钥强度不足',
-    ERR_CERT_INVALID: '证书无效',
-    ERR_CERT_DATABASE_CHANGED: '证书数据库已变更',
-    ERR_PROXY_CONNECTION_FAILED: '代理服务器连接失败',
-    ERR_PROXY_AUTH_UNSUPPORTED: '代理服务器需要不支持的认证方式',
-    ERR_TOO_MANY_REDIRECTS: '重定向次数过多',
-    ERR_EMPTY_RESPONSE: '服务器返回了空响应',
-    ERR_SSL_VERSION_OR_CIPHER_MISMATCH: 'SSL版本或加密套件不匹配',
-    ERR_BLOCKED_BY_CLIENT: '请求被浏览器扩展阻止',
-    ERR_ACCESS_DENIED: '访问被拒绝',
-    ERR_FILE_NOT_FOUND: '文件未找到',
-    ERR_CACHE_MISS: '缓存未命中',
-    ERR_ABORTED: '请求已中止',
-    ERR_SOCKET_NOT_CONNECTED: '套接字未连接',
-    ERR_INSUFFICIENT_RESOURCES: '系统资源不足'
-};
+type BrowserErrorTranslator = (key: string, params?: Record<string, string | number>) => string;
 
-/**
- * 根据 Chromium 错误描述返回中文友好提示。
- * 未知错误码返回 "页面加载失败（{errorDescription}）"。
- */
-export function getErrorMessage(errorDescription: string): string {
-    return ERROR_MESSAGES[errorDescription] || `页面加载失败（${errorDescription}）`;
+function getErrorMessage(description: string, t: BrowserErrorTranslator): string {
+    if (description.startsWith('ERR_')) {
+        const key = `renderer.browser.error.${description}`;
+        const message = t(key);
+        if (message !== key) return message;
+    }
+    return t('renderer.browser.error.default', { error: description });
 }
 
 /**
@@ -75,30 +44,30 @@ export interface ErrorInfo {
     code: number;
     description: string;
     url: string;
-    userMessage: string;
 }
 
 /**
  * 生成用于通过 executeJavaScript 注入 webview 的错误页面脚本。
- * 替换 chrome-error:// 页面的 DOM 内容为自定义中文错误页面。
+ * 替换 chrome-error:// 页面的 DOM 内容为本地化的错误页面。
  *
  * 页面包含：
  * - 标题 "无法访问此页面"
- * - 中文错误描述（放在 id="main-message" 的元素中，与 embedBrowserUse 的 readPageInfo 兼容）
+ * - 错误描述（放在 id="main-message" 的元素中，与 embedBrowserUse 的 readPageInfo 兼容）
  * - 失败的 URL
  * - 错误码（放在 class="error-code" 的元素中，与 embedBrowserUse 的 readPageInfo 兼容）
  * - 重新加载按钮（导航回原始 URL）
  *
  * 关键：使用 Chromium 错误页面的标准 DOM id/class，使得 embedBrowserUse 的
- * readPageInfo() 无需任何修改即可读取到中文错误信息。
+ * readPageInfo() 无需任何修改即可读取到错误信息。
  */
-export function buildErrorPageScript(errorInfo: ErrorInfo, title = '无法访问此页面'): string {
+export function buildErrorPageScript(errorInfo: ErrorInfo, t: BrowserErrorTranslator, title?: string): string {
+    const reload = escapeHtmlInsideJsTemplate(t('renderer.browser.error.reload'));
     const iconClass = getErrorIconClass(errorInfo.description);
     // 输出最终被包进 document.write(`...`) 的模板字面量，必须消解 ` $ \ 的逃逸
     const escUrl = escapeHtmlInsideJsTemplate(errorInfo.url);
-    const escMsg = escapeHtmlInsideJsTemplate(errorInfo.userMessage);
+    const escMsg = escapeHtmlInsideJsTemplate(getErrorMessage(errorInfo.description, t));
     const escCode = escapeHtmlInsideJsTemplate(errorInfo.description);
-    const escTitle = escapeHtmlInsideJsTemplate(title);
+    const escTitle = escapeHtmlInsideJsTemplate(title ?? t('renderer.browser.error.title'));
     // 将原始 URL 编码后嵌入 data 属性，供重新加载时使用
     const encodedUrl = encodeURIComponent(errorInfo.url);
     return `document.open(); document.write(\`<!DOCTYPE html>
@@ -127,7 +96,7 @@ body { margin:0; padding:0; background:#fafafa; font-family:-apple-system,BlinkM
     <p id="main-message" class="error-message">${escMsg}</p>
     <p class="error-url">${escUrl}</p>
     <p class="error-code">${escCode}</p>
-    <button class="retry-btn" onclick="location.href=decodeURIComponent(this.parentElement.getAttribute('data-original-url'))"><i class="fa-solid fa-rotate-right"></i> 重新加载</button>
+    <button class="retry-btn" onclick="location.href=decodeURIComponent(this.parentElement.getAttribute('data-original-url'))"><i class="fa-solid fa-rotate-right"></i> ${reload}</button>
 </div>
 </body>
 </html>\`); document.close();`;

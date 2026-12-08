@@ -24,6 +24,7 @@ export interface FSEntry {
 
 export interface FileTreeChecksOptions {
     listDirectory: (dirPath: string, opts?: { includeFiles?: boolean }) => Promise<FSEntry[]>;
+    getEntryLabel?: (entry: FSEntry) => string;
     onSelect?: (path: string | null) => void;
     getEntries?: () => unknown[];
     getVisualContext?: () => Record<string, unknown>;
@@ -662,7 +663,7 @@ export class FileTreeChecks {
 
         const name = document.createElement('span');
         name.className = 'fs-tree-name';
-        name.textContent = entry.name;
+        name.textContent = this._opts.getEntryLabel?.(entry) ?? entry.name;
 
         const chevron = document.createElement('i');
         chevron.className = 'fa-solid fa-chevron-right fs-tree-chevron';

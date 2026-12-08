@@ -11,7 +11,6 @@
 
 import { OVERLAY_CSS } from '../../../../common/overlay-styles.js';
 import { escapeHtml } from '../../../../common/utils/escape.js';
-import { isSupportedLocale } from '../../../../common/locale.js';
 import { createRendererTranslator, resolveRendererLocale } from '../../../../renderer/locale.js';
 import { adoptDeferredSubscription } from '../../../../renderer/deferredSubscription.js';
 import {
@@ -1116,7 +1115,8 @@ export class PluginMgrEntryWidget extends HTMLElement {
     }
 
     private applyLocale(locale: string): void {
-        if (!isSupportedLocale(locale) || locale === this.locale) return;
+        locale = resolveRendererLocale(locale);
+        if (locale === this.locale) return;
         this.locale = locale;
         this.t = createRendererTranslator(locale);
         this.render();
@@ -2346,7 +2346,10 @@ export class PluginMgrEntryWidget extends HTMLElement {
         const installing = progress !== undefined;
         const percent = progressPercent(progress);
         const categoryPills = (entry.category ?? [])
-            .map((category) => `<span class="tag-pill tag-category">${escapeHtml(this.marketCategoryLabel(category))}</span>`)
+            .map(
+                (category) =>
+                    `<span class="tag-pill tag-category">${escapeHtml(this.marketCategoryLabel(category))}</span>`
+            )
             .join('');
         // 已是最新（且未在安装中）时禁用主按钮，与详情弹窗的动作保持同一口径
         const disabled = installing || Boolean(state.blockedReason) || state.installState === 'installed';

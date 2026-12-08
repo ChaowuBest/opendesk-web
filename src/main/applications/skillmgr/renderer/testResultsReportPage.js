@@ -7,23 +7,8 @@ import { escapeHtml } from '../../../../common/utils/escape.js';
 
 export const TEST_RESULTS_REPORT_MODAL_CLASS = 'test-report-modal-dialog';
 
-const FAILURE_REASON_LABELS = {
-    misconfigured: '未正确配置',
-    dependency_runtime: '依赖与运行时问题',
-    input_data: '输入数据问题',
-    external_service: '外部服务问题',
-    skill_implementation: 'Skill 实现问题',
-    uncategorized: '未分类'
-};
-
-const FAILURE_REASON_DESCRIPTIONS = {
-    misconfigured: '运行环境不满足前置条件，如缺少环境变量',
-    dependency_runtime: '需要的库、命令或运行时不可用',
-    input_data: '测试输入、样例数据或前置数据不符合预期',
-    external_service: '外部服务问题，如网络、模型服务不可用',
-    skill_implementation: '满足测试运行的前置条件，失败来自 skill 能力实现缺陷，如边界情况未处理',
-    uncategorized: '未分类。'
-};
+import { createTranslatorForSkillMgr } from '../locale/renderer.js';
+import { enUs } from '../locale/en-us.js';
 
 const PASS_RATE_BUCKETS = [
     { id: 'eq0', label: '0%', test: (rate) => rate === 0 },
@@ -239,7 +224,7 @@ function getRateTagClass(passRate) {
     return 'test-report-tag-error';
 }
 
-function renderPieCard({ title, centerValue, centerLabel, items }) {
+function renderPieCard({ title, centerValue, centerLabel, items, t }) {
     const visibleItems = items.filter((item) => item.value > 0);
     const totalValue = visibleItems.reduce((sum, item) => sum + item.value, 0);
     let cursor = 0;
@@ -258,7 +243,7 @@ function renderPieCard({ title, centerValue, centerLabel, items }) {
         <div class="test-report-pie-card">
             <div class="test-report-pie-title">
                 <span>${escapeHtml(title)}</span>
-                <strong>${totalValue} 个</strong>
+                <strong>${escapeHtml(t('renderer.skill.report.chartTotal', { count: totalValue }))}</strong>
             </div>
             <div class="test-report-pie-content">
                 <div class="test-report-pie-chart" style="background: conic-gradient(${gradient});">
@@ -285,7 +270,7 @@ function renderPieCard({ title, centerValue, centerLabel, items }) {
                                       `;
                                   })
                                   .join('')
-                            : '<span class="test-report-muted">暂无数据</span>'
+                            : `<span class="test-report-muted">${escapeHtml(t('renderer.skill.report.noData'))}</span>`
                     }
                 </div>
             </div>
@@ -336,26 +321,26 @@ function buildReportModel({ skillIds, skills, results }) {
     };
 }
 
-function renderSelectedExtra(model) {
+function renderSelectedExtra(model, t) {
     if (
         model.selectedCount === model.skillRows.length &&
         model.unrunSkillCount === 0 &&
         model.excludedSkillCount === 0
     ) {
-        return '全部已纳入本次统计';
+        return t('renderer.skill.report.allSelected');
     }
 
-    const parts = [`从 ${model.selectedCount} 个选中项中筛选有运行结果项`];
+    const parts = [t('renderer.skill.report.selected', { count: model.selectedCount })];
     if (model.unrunSkillCount > 0) {
-        parts.push(`${model.unrunSkillCount} 个已生成未运行`);
+        parts.push(t('renderer.skill.report.notRunSkill', { count: model.unrunSkillCount }));
     }
     if (model.excludedSkillCount > 0) {
-        parts.push(`${model.excludedSkillCount} 个无测试信息已排除`);
+        parts.push(t('renderer.skill.report.excluded', { count: model.excludedSkillCount }));
     }
-    return parts.join('，');
+    return parts.join(t('renderer.skill.report.selectedSeparator'));
 }
 
-function renderReport(model) {
+function renderReport(model, t) {
     const { skillRows } = model;
     const total = skillRows.reduce((sum, skill) => sum + skill.stats.total, 0);
     const passed = skillRows.reduce((sum, skill) => sum + skill.stats.passed, 0);
@@ -379,54 +364,64 @@ function renderReport(model) {
     })).filter((row) => row.matched.length > 0);
     const failureRows = Object.entries(failureBuckets)
         .sort((a, b) => b[1] - a[1])
-        .map(([key, count]) => ({
-            key,
-            label: FAILURE_REASON_LABELS[key] || key,
-            count
-        }));
+        .map(([key, count]) => {
+            const labelKey = 'renderer.skill.report.reason.' + key;
+            const known = Object.hasOwn(enUs, labelKey);
+            return {
+                key,
+                label: known ? t(labelKey) : key,
+                description: t(known ? 'renderer.skill.report.reasonHint.' + key : 'renderer.skill.report.noReason'),
+                count
+            };
+        });
     const resultPieHtml = renderPieCard({
-        title: '运行结果分布',
+        t,
+        title: t('renderer.skill.report.resultDist'),
         centerValue: `${passRate}%`,
-        centerLabel: '成功率',
+        centerLabel: t('renderer.skill.report.rate'),
         items: [
-            { label: '通过', value: passed, color: '#52c41a' },
-            { label: '失败', value: failed, color: '#ff4d4f' }
+            { label: t('renderer.skill.report.pass'), value: passed, color: '#52c41a' },
+            { label: t('renderer.skill.report.fail'), value: failed, color: '#ff4d4f' }
         ]
     });
     const failurePieHtml = renderPieCard({
-        title: '失败原因分布',
+        t,
+        title: t('renderer.skill.report.failureDist'),
         centerValue: failed,
-        centerLabel: '失败用例',
+        centerLabel: t('renderer.skill.report.failedCases'),
         items: failureRows.map((row, index) => ({
             label: row.label,
-            description: FAILURE_REASON_DESCRIPTIONS[row.key] || '未提供该失败原因分类的说明。',
+            description: row.description,
             value: row.count,
             color: row.key === 'uncategorized' ? '#8c8c8c' : FAILURE_COLORS[index % FAILURE_COLORS.length]
         }))
     });
     const skippedPendingText =
         skipped > 0 || pending > 0
-            ? `另有 ${skipped} 条 skipped${pending > 0 ? ` / ${pending} 条未运行` : ''}`
-            : '无 skipped / 未运行用例';
+            ? t(
+                  pending > 0 ? 'renderer.skill.report.skippedPending' : 'renderer.skill.report.skippedOnly',
+                  { skipped, pending }
+              )
+            : t('renderer.skill.report.noneSkipped');
 
     return `
         <div class="test-report-content">
-            <p class="test-report-subtitle">当前选中 ${model.selectedCount} 个 skills，其中 ${skillRows.length} 个有测试运行结果，${model.unrunSkillCount} 个有测试信息但未运行；统计口径不包含 skipped 和未运行用例。</p>
+            <p class="test-report-subtitle">${escapeHtml(t('renderer.skill.report.subtitle', { selected: model.selectedCount, run: skillRows.length, unrun: model.unrunSkillCount }))}</p>
             <div class="test-report-stat-grid">
                 <div class="test-report-card test-report-stat-card">
-                    <div class="test-report-stat-label">选中 Skills</div>
+                    <div class="test-report-stat-label">${escapeHtml(t('renderer.skill.report.selection'))}</div>
                     <div class="test-report-stat-value">${skillRows.length}</div>
-                    <div class="test-report-stat-extra">${escapeHtml(renderSelectedExtra(model))}</div>
+                    <div class="test-report-stat-extra">${escapeHtml(renderSelectedExtra(model, t))}</div>
                 </div>
                 <div class="test-report-card test-report-stat-card">
-                    <div class="test-report-stat-label">运行测试用例</div>
+                    <div class="test-report-stat-label">${escapeHtml(t('renderer.skill.report.tests'))}</div>
                     <div class="test-report-stat-value">${total}</div>
                     <div class="test-report-stat-extra">${escapeHtml(skippedPendingText)}</div>
                 </div>
                 <div class="test-report-card test-report-stat-card">
-                    <div class="test-report-stat-label">整体成功率</div>
+                    <div class="test-report-stat-label">${escapeHtml(t('renderer.skill.report.overall'))}</div>
                     <div class="test-report-stat-value">${passRate}%</div>
-                    <div class="test-report-stat-extra">${passed} 通过 / ${failed} 失败</div>
+                    <div class="test-report-stat-extra">${escapeHtml(t('renderer.skill.report.passedFailed', { passed, failed }))}</div>
                 </div>
             </div>
 
@@ -434,8 +429,8 @@ function renderReport(model) {
                 <section class="test-report-card test-report-section">
                     <div class="test-report-section-header">
                         <div>
-                            <div class="test-report-section-title">通过率分层</div>
-                            <div class="test-report-section-subtitle">仅显示有 skill 命中的互斥区间；每层最多显示 3 个</div>
+                            <div class="test-report-section-title">${escapeHtml(t('renderer.skill.report.bands'))}</div>
+                            <div class="test-report-section-subtitle">${escapeHtml(t('renderer.skill.report.bandHint'))}</div>
                         </div>
                     </div>
                     <div class="test-report-section-body">
@@ -447,7 +442,7 @@ function renderReport(model) {
                                               (row) => `
                                                   <div class="test-report-threshold-item">
                                                       <div class="test-report-threshold-head">
-                                                          <span class="test-report-threshold-title">通过率 ${escapeHtml(row.label)}</span>
+                                                          <span class="test-report-threshold-title">${escapeHtml(t('renderer.skill.report.bandRate', { label: row.label }))}</span>
                                                           <span class="test-report-threshold-count">${row.matched.length}</span>
                                                       </div>
                                                       <div class="test-report-threshold-names">
@@ -464,7 +459,7 @@ function renderReport(model) {
                                               `
                                           )
                                           .join('')
-                                    : '<div class="test-report-empty">暂无运行结果</div>'
+                                    : `<div class="test-report-empty">${escapeHtml(t('renderer.skill.report.noRuns'))}</div>`
                             }
                         </div>
                     </div>
@@ -473,7 +468,7 @@ function renderReport(model) {
                 <section class="test-report-card test-report-section">
                     <div class="test-report-section-header">
                         <div>
-                            <div class="test-report-section-title">整体测试用例统计</div>
+                            <div class="test-report-section-title">${escapeHtml(t('renderer.skill.report.summary'))}</div>
                         </div>
                     </div>
                     <div class="test-report-section-body">
@@ -488,11 +483,11 @@ function renderReport(model) {
     `;
 }
 
-export function buildSelectedSkillTestReportPage({ skillIds, skills, results }) {
+export function buildSelectedSkillTestReportPage({ skillIds, skills, results, t = createTranslatorForSkillMgr('zh-CN') }) {
     const model = buildReportModel({ skillIds, skills, results });
     return {
         hasTestInfo: model.hasTestInfo,
         hasRunResults: model.hasRunResults,
-        html: model.hasTestInfo ? renderReport(model) : ''
+        html: model.hasTestInfo ? renderReport(model, t) : ''
     };
 }

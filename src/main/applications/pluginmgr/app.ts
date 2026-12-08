@@ -73,8 +73,8 @@ import {
     createPluginRegistries,
     customPluginChannelCacheFile,
     filterCatalogByQuery,
-    OFFICIAL_REGISTRY_DISPLAY_NAME,
     PluginMarketError,
+    OFFICIAL_REGISTRY_DISPLAY_NAME,
     resolvePluginRegistryDisplayName,
     type BasePluginRegistry,
     type PluginCatalogEntry
@@ -663,7 +663,10 @@ export class PluginMgrApplication extends BaseApplication {
         const locale = getLocale();
         return this.ensureRegistries().map((registry) => ({
             name: registry.name,
-            displayName: resolvePluginRegistryDisplayName(registry.displayName, locale)
+            displayName:
+                registry.displayName === OFFICIAL_REGISTRY_DISPLAY_NAME
+                    ? this.officialChannelName()
+                    : resolvePluginRegistryDisplayName(registry.displayName, locale)
         }));
     }
 
@@ -999,7 +1002,7 @@ export class PluginMgrApplication extends BaseApplication {
 
     /** 系统默认仓库按当前语言取显示名 */
     private officialChannelName(): string {
-        return resolvePluginRegistryDisplayName(OFFICIAL_REGISTRY_DISPLAY_NAME, getLocale());
+        return t('market.officialName');
     }
 
     private toChannelView(channel: PluginChannel): PluginChannelView {

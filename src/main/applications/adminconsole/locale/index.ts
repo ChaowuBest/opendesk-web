@@ -9,9 +9,12 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { createToolDisplayNameArgs } from '../../../../common/tool-display-name.js';
 import { translateWithDomain } from '../../../../locale/index.js';
 import { zhCn } from './zh-cn.js';
 import { enUs } from './en-us.js';
+
+export const displayNameArgs = createToolDisplayNameArgs(zhCn, enUs);
 
 const translations: Record<string, Record<string, string>> = {
     'zh-CN': zhCn,

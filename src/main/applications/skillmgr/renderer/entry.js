@@ -4,14 +4,19 @@
  */
 
 import dropdownCss from '../../../../renderer/styles/dropdown.css?inline';
-import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from '../../../../renderer/components/dropdown-select.js';
+import {
+    bindDropdownSelects,
+    renderDropdownSelect,
+    updateDropdownSelect
+} from '../../../../renderer/components/dropdown-select.js';
 import { OVERLAY_CSS } from '../../../../common/overlay-styles.js';
 import { classifyErrorText } from '../../../../utils/error-beautify.js';
 import { neutralizeMarkdownHtml } from '../../../../common/markdown/markdown-html-safety.js';
 import { showConfirmModal, renderIcon, bindOverlayDismiss } from '../../../../renderer/components/confirmModal';
 import { onLocalePacksChanged, resolveRendererLocale } from '../../../../renderer/locale.js';
 import { adoptDeferredSubscription } from '../../../../renderer/deferredSubscription.js';
-import { createTranslatorForSkillMgr } from '../locale/renderer.js';
+import { createTranslatorForSkillMgr, getBuiltinSkillDescription } from '../locale/renderer.js';
+import { zhCn } from '../locale/zh-cn.js';
 import { showDuplicateInstallModal } from './duplicateInstallModal.js';
 import { getSkillInitial, getSkillPastel } from '../../../../renderer/components/skills/skill-detail-card.ts';
 import { OPENDESK_THEME_CHANGED } from '../../../../renderer/theme/theme-iframe-bridge.ts';
@@ -2643,6 +2648,7 @@ class SkillMgrEntryWidget extends HTMLElement {
 
     async _resolveRegistryInstallConflict(skillName) {
         const result = await showDuplicateInstallModal({
+            t: this._t,
             skillName,
             mountTarget: this.shadowRoot
         });
@@ -3231,7 +3237,9 @@ class SkillMgrEntryWidget extends HTMLElement {
         const detail = {
             id: skill.id,
             name: skill.name,
-            description: skill.description,
+            description: skill.pluginId
+                ? skill.description
+                : getBuiltinSkillDescription(skill.bundleName, skill.name, skill.description, this._t),
             bundleName: skill.bundleName,
             pluginId: skill.pluginId,
             pluginName: skill.pluginName,
@@ -3281,6 +3289,27 @@ class SkillMgrEntryWidget extends HTMLElement {
         await this._openPluginSkillDetail(skill);
     }
 
+    _installedSkillDescription(skill) {
+        if (skill.pluginId || skill.name !== 'find-skills') return skill.description;
+        return getBuiltinSkillDescription('skillmgr', skill.name, skill.description, this._t);
+    }
+
+    _toolDescription(bundleName, tool) {
+        const key = `renderer.skill.toolDescription.${bundleName}/${tool.name}`;
+        const description = this._t(key, { description: tool.description });
+        return description === key ? tool.description : description;
+    }
+
+    _toolParamDescription(bundleName, toolName, param) {
+        // Built-in schemas supply the original text. Keep provider descriptions for plugin and MCP tools.
+        if (bundleName) {
+            const key = `renderer.skill.toolParam.${bundleName}/${toolName}/${param.name}`;
+            const translated = this._t(key, { description: param.description });
+            if (translated !== key) return translated;
+        }
+        return param.description || '-';
+    }
+
     /**
      * 独立的工具列表渲染组件，可在任何需要展示工具列表的地方复用。
      *
@@ -3291,7 +3320,7 @@ class SkillMgrEntryWidget extends HTMLElement {
      * @param {Array<{name:string, description:string, params?:Array<{name:string, type:string, description:string, required:boolean}>}>} tools
      * @returns {string} HTML 字符串
      */
-    _renderToolsList(tools) {
+    _renderToolsList(tools, bundleName) {
         if (!tools || tools.length === 0) return '';
         return `<div class="detail-section">
             <div class="detail-section-label">${this._t('renderer.skill.detail.builtinTools', { count: tools.length })}</div>
@@ -3301,7 +3330,7 @@ class SkillMgrEntryWidget extends HTMLElement {
                 <div class="detail-tool-item">
                     <div class="detail-tool-header">
                         <div class="detail-tool-name"><span class="detail-tool-icon">${WRENCH_SVG}</span>${escapeHtml(t.name)}</div>
-                        <div class="detail-tool-desc">${escapeHtml(t.description)}</div>
+                        <div class="detail-tool-desc">${escapeHtml(this._toolDescription(bundleName, t))}</div>
                     </div>
                     ${
                         t.params && t.params.length > 0
@@ -3316,7 +3345,7 @@ class SkillMgrEntryWidget extends HTMLElement {
                                  <span class="param-name">${escapeHtml(p.name)}</span>
                                  <span class="param-type">${escapeHtml(p.type)}</span>
                                  <span class="param-required ${p.required ? 'is-required' : 'is-optional'}">${p.required ? this._t('renderer.skill.detail.required') : this._t('renderer.skill.detail.optional')}</span>
-                                 <span class="param-desc">${escapeHtml(p.description || '-')}</span>
+                                 <span class="param-desc">${escapeHtml(this._toolParamDescription(bundleName, t.name, p))}</span>
                                </div>`
                                  )
                                  .join('')}
@@ -3401,7 +3430,9 @@ class SkillMgrEntryWidget extends HTMLElement {
         // 内置技能的工具列表；懒加载中的插件技能在末尾追加加载提示行，
         // 让内部 MCP 工具就绪后的补充看起来是有意的加载过程，而非内容跳变
         const toolsHtml =
-            opts.isBuiltin && detail.tools && detail.tools.length > 0 ? this._renderToolsList(detail.tools) : '';
+            opts.isBuiltin && detail.tools && detail.tools.length > 0
+                ? this._renderToolsList(detail.tools, detail.pluginId ? undefined : detail.bundleName)
+                : '';
         const loadingToolsHtml = opts.loadingTools
             ? `<div class="detail-section"><div class="mcp-tools-loading"><span class="mini-spinner"></span> ${escapeHtml(this._t('renderer.skill.detail.loadingTools'))}</div></div>`
             : '';
@@ -3456,7 +3487,7 @@ class SkillMgrEntryWidget extends HTMLElement {
             name: detail.name || detail.id,
             subtitleHtml: pluginManagedHtml || undefined,
             closeLabel: this._t('renderer.skill.detail.close'),
-            description: detail.description,
+            description: opts.isInstalled ? this._installedSkillDescription(detail) : detail.description,
             descriptionLabel: this._t('renderer.skill.detail.descLabel'),
             // 技能正文可能来自 skillhub 等第三方源：marked 默认放行原始 HTML，
             // 渲染后剥掉可执行能力，良性标签保持原样显示。
@@ -4244,15 +4275,25 @@ class SkillMgrEntryWidget extends HTMLElement {
             .join('');
     }
 
+    _registryCountText(tabId, state) {
+        if (state.searching || state.message?.isError) return '';
+        const text = state.message?.text || '';
+        if (!['matrix', 'modelscope', 'skillhub', 'clawhub'].includes(tabId)) return text;
+        const range = /^显示 (\d+) \/ (\d+) 个结果$/.exec(text);
+        if (range) return this._t('renderer.skill.search.resultCount', { count: range[1], total: range[2] });
+        const total = /^共 (\d+) 个(?:搜索)?结果$/.exec(text);
+        if (total) return this._t('renderer.skill.search.totalResults', { count: total[1] });
+        const empty = /^未找到匹配"([\s\S]*)"的技能$/.exec(text);
+        return empty ? this._t('renderer.skill.search.noResultsFor', { query: empty[1] }) : text;
+    }
+
     _renderRegistryPanel(tabId) {
         const state = this.registryStates[tabId];
         if (!state) return '';
         const tabInfo = REGISTRY_TABS.find((t) => t.id === tabId);
-        const countHtml = this._registryCountHtml(state);
-        const countTitle =
-            state.message && !state.message.isError && !state.searching
-                ? ` title="${escapeHtml(state.message.text)}"`
-                : '';
+        const countText = this._registryCountText(tabId, state);
+        const countHtml = this._registryCountHtml(state, countText);
+        const countTitle = countText ? ` title="${escapeHtml(countText)}"` : '';
 
         return `
         <div class="registry-panel">
@@ -4273,12 +4314,12 @@ class SkillMgrEntryWidget extends HTMLElement {
     }
 
     /* 搜索框右端的结果计数：搜索中就地显示转圈提示，避免整块内容区被 loading 取代 */
-    _registryCountHtml(state) {
+    _registryCountHtml(state, countText) {
         if (state.searching) {
             return `<span class="mini-spinner"></span>${this._t('renderer.skill.search.refreshing')}`;
         }
         // 非错误提示（注册源常用来回传「显示 x / y 个结果」）内嵌到搜索框右端，不再单独占一行
-        return state.message && !state.message.isError ? escapeHtml(state.message.text) : '';
+        return escapeHtml(countText);
     }
 
     /* registry 面板搜索结果区（信息条 + 结果列表）；单独成函数以便搜索完成后局部替换 */
@@ -4391,8 +4432,9 @@ class SkillMgrEntryWidget extends HTMLElement {
         }
         const wrap = panel.querySelector('.search-input-wrap');
         if (!wrap) return;
-        const countHtml = this._registryCountHtml(state);
-        const countTitle = !state.searching && state.message && !state.message.isError ? state.message.text : '';
+        const countText = this._registryCountText(tabId, state);
+        const countHtml = this._registryCountHtml(state, countText);
+        const countTitle = countText;
         const count = wrap.querySelector('.search-count');
         if (!countHtml) {
             count?.remove();
@@ -4655,7 +4697,7 @@ class SkillMgrEntryWidget extends HTMLElement {
                       <div class="card-title">${escapeHtml(s.name || s.id || '')}</div>
                     </div>
                   </div>
-                  ${s.description ? `<div class="card-desc">${escapeHtml(s.description)}</div>` : ''}
+                  ${s.description ? `<div class="card-desc">${escapeHtml(this._installedSkillDescription(s))}</div>` : ''}
                   <div class="card-footer">
                     ${this._renderPluginOwnerPill(s)}
                   </div>
@@ -4681,7 +4723,7 @@ class SkillMgrEntryWidget extends HTMLElement {
                       </div>
                     </div>
                   </div>
-                  ${s.description ? `<div class="card-desc">${escapeHtml(s.description)}</div>` : ''}
+                  ${s.description ? `<div class="card-desc">${escapeHtml(this._installedSkillDescription(s))}</div>` : ''}
                   ${isBlacklisted && s.blacklistEvidence ? `<div style="font-size:11px;color:#DC2626;background:#FEF2F2;border-radius:6px;padding:6px 8px;margin-top:2px;line-height:1.4;border:1px solid #FECACA;">${escapeHtml(s.blacklistEvidence).slice(0, 200)}</div>` : ''}
                   <div class="card-footer">
                     <label class="skill-toggle" title="${isBlacklisted ? this._t('renderer.skill.toggle.blacklistHint') : isEnabled ? this._t('renderer.skill.toggle.enableHint') : this._t('renderer.skill.toggle.disableHint')}">
@@ -4755,7 +4797,7 @@ class SkillMgrEntryWidget extends HTMLElement {
                       <div class="card-title">${escapeHtml(s.name || s.id || '')}</div>
                     </div>
                   </div>
-                  ${s.description ? `<div class="card-desc">${escapeHtml(s.description)}</div>` : ''}
+                  ${s.description ? `<div class="card-desc">${escapeHtml(this._installedSkillDescription(s))}</div>` : ''}
                   <div class="card-footer">
                     <div class="card-meta">
                       <span class="tag-pill tag-score">${this._t('renderer.skill.analyze.tag.external')}</span>
@@ -4814,6 +4856,9 @@ class SkillMgrEntryWidget extends HTMLElement {
                         const toolCount = (s.tools && s.tools.length) || 0;
                         const isEnabled = s.enabled !== false;
                         const skillOwner = s.pluginName || s.pluginId || s.bundleName || '';
+                        const description = s.pluginId
+                            ? s.description
+                            : getBuiltinSkillDescription(s.bundleName, s.name, s.description, this._t);
                         // 插件注册的 skill：左下角显示「由插件 xxx 注册和管理」（高亮归属 pill）；
                         // 宿主内置技能保持原有 bundleName 灰 pill
                         const scopeControl = s.readOnly
@@ -4834,7 +4879,7 @@ class SkillMgrEntryWidget extends HTMLElement {
                   ${skillOwner ? `<div class="card-author">${escapeHtml(skillOwner)}${toolCount > 0 ? ' · ' + this._t('renderer.skill.analyze.toolCount', { count: toolCount }) : ''}</div>` : ''}
                 </div>
               </div>
-              ${s.description ? `<div class="card-desc">${escapeHtml(s.description)}</div>` : ''}
+              ${description ? `<div class="card-desc">${escapeHtml(description)}</div>` : ''}
               <div class="card-footer">
                 ${scopeControl}
                 <span class="tag-pill tag-score">${this._t('renderer.skill.analyze.tag.builtin')}</span>
@@ -6312,11 +6357,12 @@ class SkillMgrEntryWidget extends HTMLElement {
             this.analyzeState.workerStatus = { ...status, results: { ...existing, ...status.results } };
         } catch (err) {
             console.error(`[SkillMgr] ${unpassedOnly ? 'runUnpassedSkillTests' : 'runSkillTests'} failed:`, err);
-            this._showNotification(
-                this._t('renderer.skill.analyze.testStartFailed', {
-                    message: err?.message || this._t('renderer.skill.common.unknownError')
-                })
-            );
+            const key = 'renderer.skill.analyze.noRunnableCases';
+            const message =
+                err?.message === zhCn[key]
+                    ? this._t(key)
+                    : err?.message || this._t('renderer.skill.common.unknownError');
+            this._showNotification(this._t('renderer.skill.analyze.testStartFailed', { message }));
         }
         this.render();
     }
@@ -6893,6 +6939,7 @@ class SkillMgrEntryWidget extends HTMLElement {
 
         await this._loadExistingMetadatas();
         const report = buildSelectedSkillTestReportPage({
+            t: this._t,
             skillIds,
             skills: this.skills,
             results: this.analyzeState.workerStatus?.results || {}

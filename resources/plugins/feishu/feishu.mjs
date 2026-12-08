@@ -12,6 +12,7 @@
  * 凭证自管：appId/appSecret 持久化到 ctx.dataDir/accounts.json。
  */
 
+import { channelMessages } from './locale.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 // 不使用 Node 全局 WebSocket：它由 undici 提供，而 OpenHarmony 版 Electron 主进程无法加载
@@ -89,12 +90,11 @@ function encodeFrame(frame) {
 // ── Channel 实现 ─────────────────────────────────────────────────────────────
 
 export class FeishuChannel {
-    meta = {
-        id: 'feishu',
-        label: { en: 'Feishu', zh: '飞书' },
-        description: 'Feishu/Lark channel (WebSocket long connection)',
-        aliases: ['lark']
-    };
+    get meta() {
+        const { label, description } = channelMessages(this._ctx?.locale);
+        return { id: 'feishu', label, description, aliases: ['lark'] };
+    }
+
     capabilities = { chatTypes: ['direct', 'group'], media: true, interactive: true };
     supportLoginWithQr = true;
 
@@ -311,14 +311,21 @@ export class FeishuChannel {
 
         this._runningAccounts.add(accountId);
         const ctx = this._ctx;
-        ctx.setStatus({ online: true, statusText: '连接中' }, accountId);
+        ctx.setStatus({ online: true, statusText: channelMessages(ctx.locale).connecting }, accountId);
         ctx.logger.info(`feishu: start ws (accountId=${accountId})`);
 
         try {
             await this._runWebSocket(accountId, data);
         } catch (err) {
             ctx.logger.error(`feishu: ws start failed: ${err?.message || err}`);
-            ctx.setStatus({ online: false, statusText: '连接失败', error: err?.message || String(err) }, accountId);
+            ctx.setStatus(
+                {
+                    online: false,
+                    statusText: channelMessages(ctx.locale).connectionFailed,
+                    error: err?.message || String(err)
+                },
+                accountId
+            );
             this._ws.delete(accountId);
             // 启动失败（如服务端暂时不可用）也进入自动重连
             this._scheduleReconnect(accountId);
@@ -352,7 +359,13 @@ export class FeishuChannel {
         const attempt = this._reconnectAttempts.get(accountId) || 0;
         const delay = Math.min(5000 * 2 ** Math.min(attempt, 4), 80_000);
         this._reconnectAttempts.set(accountId, attempt + 1);
-        this._ctx?.setStatus({ online: false, statusText: `连接断开，${Math.round(delay / 1000)}s 后重连` }, accountId);
+        this._ctx?.setStatus(
+            {
+                online: false,
+                statusText: channelMessages(this._ctx.locale).retryIn(Math.round(delay / 1000))
+            },
+            accountId
+        );
         this._reconnectTimers.set(
             accountId,
             setTimeout(() => {
@@ -384,7 +397,14 @@ export class FeishuChannel {
             this._reconnectAttempts.delete(accountId);
         } catch (err) {
             ctx.logger.error(`feishu: reconnect failed: ${err?.message || err}`);
-            ctx.setStatus({ online: false, statusText: '重连失败', error: err?.message || String(err) }, accountId);
+            ctx.setStatus(
+                {
+                    online: false,
+                    statusText: channelMessages(ctx.locale).reconnectFailed,
+                    error: err?.message || String(err)
+                },
+                accountId
+            );
             this._ws.delete(accountId);
             this._scheduleReconnect(accountId);
         }
@@ -469,7 +489,7 @@ export class FeishuChannel {
             const current = this._ws.get(accountId);
             if (current === ws) this._ws.delete(accountId);
             ctx.logger.info(`feishu: ws closed (${accountId})`);
-            ctx.setStatus({ online: false, statusText: '连接断开' }, accountId);
+            ctx.setStatus({ online: false, statusText: channelMessages(ctx.locale).disconnected }, accountId);
             // 非主动 stop 的断开进入自动重连
             this._scheduleReconnect(accountId);
         };
@@ -497,7 +517,7 @@ export class FeishuChannel {
                     reject(new Error('feishu: connection cancelled (account stopped)'));
                     return;
                 }
-                ctx.setStatus({ online: true, statusText: '已连接' }, accountId);
+                ctx.setStatus({ online: true, statusText: channelMessages(ctx.locale).connected }, accountId);
                 ctx.logger.info(`feishu: ws connected (${accountId})`);
                 pingLoop();
                 resolve();

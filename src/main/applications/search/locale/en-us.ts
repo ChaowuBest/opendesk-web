@@ -10,6 +10,20 @@
  */
 
 export const enUs: Record<string, string> = {
+    'search.webfetch.charCount': '${count} characters',
+    'search.webfetch.charCountOne': '${count} character',
+    'search.webfetch.fetchingVia': '⏳ Fetching via ${name}…',
+    'search.webfetch.retryVia': '⏳ Retrying ${name} (attempt ${attempt})…',
+    'search.webfetch.direct': '⏳ Fetching the page directly…',
+    'search.webfetch.directRetry': '⏳ Retrying direct fetch (attempt ${attempt})…',
+    'search.webfetch.extractMeta': '⏳ Extracting meta tags…',
+    'search.card.character': '${count} character',
+    'search.card.characters': '${count} characters',
+    'search.card.results': '${count} results',
+    'search.card.result': '${count} result',
+    'search.card.academic': 'Academic search (${engine})',
+    'search.card.papers': '${count} papers',
+    'search.card.paper': '${count} paper',
     'app.name': 'Fusion Search',
 
     // Search Tools
@@ -23,7 +37,7 @@ export const enUs: Record<string, string> = {
     'search.doubao.name': 'Search (Doubao)',
     'search.baidu.name': 'Search (Baidu)',
     'search.webfetch.name': 'Web Fetch',
-    'search.webfetch.retryMeta': '⏳ Retrying metadata extraction (attempt ${attempt})…',
+    'search.webfetch.retryMeta': '⏳ Retrying meta tag extraction (attempt ${attempt})…',
     'search.webfetch.httpError': 'The server returned HTTP ${status}',
     'search.webfetch.errorPageTitle': 'The site returned an error page: ${title}',
     'search.webfetch.bodyTimeout': 'Reading the response body timed out after ${seconds}s',

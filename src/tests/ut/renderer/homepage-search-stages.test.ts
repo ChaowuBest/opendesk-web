@@ -1,5 +1,6 @@
 import { beforeAll, expect, jest, test } from '@jest/globals';
 import { createRendererTranslator } from '../../../renderer/locale.ts';
+import { readFileSync } from 'node:fs';
 import { parseHTML } from 'linkedom';
 
 beforeAll(async () => {
@@ -16,7 +17,7 @@ beforeAll(async () => {
         configurable: true
     });
     jest.unstable_mockModule('../../../../resources/main/applications/recommendation.yaml', () => ({
-        default: 'categories: []'
+        default: readFileSync('resources/main/applications/recommendation.yaml', 'utf8')
     }));
     await import('../../../renderer/components/recommendation.ts');
     jest.unstable_mockModule('../../../renderer/components/workspacePicker.ts', () => ({
@@ -138,5 +139,31 @@ test('homepage requests keyword plus BM25 first and discards stale responses in 
         release({ results: [{ path: '/stale' }] });
         await pending;
         expect(updates).toHaveLength(before);
+    }
+});
+
+test('Japanese recommendations provide the same localized prompt on selection as on screen', () => {
+    const ja = JSON.parse(readFileSync('resources/plugins/language-packs/locales/ja-JP.json', 'utf8'));
+    (window as any).localeAPI = {
+        getLocalePacks: () => ({
+            availableLocales: ['ja-JP'],
+            incrementsByTag: { 'ja-JP': ja },
+            fallbackByTag: {}
+        })
+    };
+    try {
+        const panel = document.createElement('recommendation-panel') as any;
+        panel._applyDefaultLocale('ja-JP');
+        const tab = panel.querySelector('[data-category-id="analysis"]');
+        expect(tab.textContent).toContain('分析・調査');
+        tab.click();
+        const selected = jest.fn();
+        panel.addEventListener('select', (event: CustomEvent) => selected(event.detail.item.prompt));
+        const row = panel.querySelector('[data-item-id="data-analysis"]');
+        row.click();
+        expect(selected).toHaveBeenCalledWith(ja['renderer.recommendation.data-analysis.prompt']);
+        expect(row.textContent).toContain(ja['renderer.recommendation.data-analysis.prompt']);
+    } finally {
+        delete (window as any).localeAPI;
     }
 });

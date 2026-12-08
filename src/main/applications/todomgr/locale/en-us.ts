@@ -9,6 +9,8 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { enUs as toolNames } from '../../../../locale/en-us.js';
+
 export const enUs: Record<string, string> = {
     'app.name': 'Automation',
 
@@ -284,7 +286,7 @@ export const enUs: Record<string, string> = {
     'tool.cli.add.successWithId': 'Todo added, ID: ',
     'tool.cli.add.deliveredTo': 'Delivered to: ',
     'tool.cli.add.success': 'Todo added!',
-    'tool.cli.add.cardTitle': 'Add Global Todo',
+    'tool.cli.add.cardTitle': toolNames['tools.addGlobalTodo.name'],
     'tool.cli.update.field.title': 'Title',
     'tool.cli.update.field.content': 'Content',
     'tool.cli.update.field.enabled': 'Enabled state',
@@ -294,7 +296,7 @@ export const enUs: Record<string, string> = {
     'tool.cli.update.field.removeTrigger': 'Remove trigger',
     'tool.cli.update.updated': 'Updated: ',
     'tool.cli.update.success': 'Todo updated!',
-    'tool.cli.update.cardTitle': 'Update Global Todo',
+    'tool.cli.update.cardTitle': toolNames['tools.updateGlobalTodo.name'],
     'tool.cli.list.loading': 'Loading...',
     'tool.cli.list.empty': 'No global todos',
     'tool.cli.list.found': 'Found ${count} global todos:',
@@ -302,7 +304,7 @@ export const enUs: Record<string, string> = {
     'tool.cli.list.success': 'Todo list fetched',
     'tool.cli.list.cardTitle': 'Global Todo List',
     'tool.cli.delete.success': 'Todo deleted!',
-    'tool.cli.delete.cardTitle': 'Delete Global Todo',
+    'tool.cli.delete.cardTitle': toolNames['tools.deleteGlobalTodo.name'],
     'tool.cli.events.cardTitle': 'Fetch App Event List',
     'tool.deliverTargets.empty': 'No message channels available. Connect a channel plugin first.',
     'tool.deliverTargets.online': 'online',

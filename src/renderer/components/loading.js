@@ -11,6 +11,10 @@
 
 import { escapeHtml } from '../../common/utils/escape.js';
 
+import { createRendererTranslator } from '../locale.js';
+
+const t = createRendererTranslator();
+
 class LoadingView extends HTMLElement {
     constructor() {
         super();
@@ -52,7 +56,7 @@ class LoadingView extends HTMLElement {
             <div class="fixed bottom-6 right-6 bg-blue-500 text-white px-4 py-2 rounded-lg shadow-lg">
                 <div class="flex items-center space-x-2">
                     <div class="animate-spin rounded-full h-4 w-4 border-2 border-white border-t-transparent"></div>
-                    <span class="text-sm">加载中...</span>
+                    <span class="text-sm">${escapeHtml(t('usage.loading'))}</span>
                 </div>
             </div>
         </div>

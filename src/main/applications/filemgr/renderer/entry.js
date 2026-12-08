@@ -304,6 +304,7 @@ class FileMgrEntryWidget extends AgentOperableHTMLElement {
         upper.appendChild(sources.element);
 
         this._treeView = createFileTree(treeMount, {
+            t: this._t,
             onShowModal: (payload) => {
                 void this._showDeleteRootModal(payload.path);
             },
@@ -316,6 +317,7 @@ class FileMgrEntryWidget extends AgentOperableHTMLElement {
         });
 
         const actions = createActions(lower, {
+            t: this._t,
             tree: this._treeView,
             onShowModal: () => this._showResetModal()
         });
@@ -403,6 +405,7 @@ class FileMgrEntryWidget extends AgentOperableHTMLElement {
 
     async _showProtectedWorkspaceModal() {
         return showProtectedWorkspaceModal({
+            t: this._t,
             mountTarget: this
         });
     }
@@ -410,6 +413,7 @@ class FileMgrEntryWidget extends AgentOperableHTMLElement {
     async _showResetModal() {
         const token = this._lifecycleToken;
         return showResetModal({
+            t: this._t,
             mountTarget: this,
             onConfirm: () => (this.isConnected && token === this._lifecycleToken ? resetFileSystemStorage() : false)
         });

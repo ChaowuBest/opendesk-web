@@ -9,6 +9,8 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { zhCn as toolNames } from '../../../../locale/zh-cn.js';
+
 export const zhCn: Record<string, string> = {
     'app.name': '自动化任务',
 
@@ -279,7 +281,7 @@ export const zhCn: Record<string, string> = {
     'tool.cli.add.successWithId': '待办已添加，ID: ',
     'tool.cli.add.deliveredTo': '投递到: ',
     'tool.cli.add.success': '待办已添加!',
-    'tool.cli.add.cardTitle': '添加全局待办',
+    'tool.cli.add.cardTitle': toolNames['tools.addGlobalTodo.name'],
     'tool.cli.update.field.title': '标题',
     'tool.cli.update.field.content': '内容',
     'tool.cli.update.field.enabled': '启用状态',
@@ -289,7 +291,7 @@ export const zhCn: Record<string, string> = {
     'tool.cli.update.field.removeTrigger': '移除触发器',
     'tool.cli.update.updated': '更新: ',
     'tool.cli.update.success': '待办已更新!',
-    'tool.cli.update.cardTitle': '更新全局待办',
+    'tool.cli.update.cardTitle': toolNames['tools.updateGlobalTodo.name'],
     'tool.cli.list.loading': '加载中…',
     'tool.cli.list.empty': '暂无全局待办',
     'tool.cli.list.found': '找到 ${count} 个全局待办:',
@@ -297,7 +299,7 @@ export const zhCn: Record<string, string> = {
     'tool.cli.list.success': '已获取待办列表',
     'tool.cli.list.cardTitle': '全局待办列表',
     'tool.cli.delete.success': '待办已删除!',
-    'tool.cli.delete.cardTitle': '删除全局待办',
+    'tool.cli.delete.cardTitle': toolNames['tools.deleteGlobalTodo.name'],
     'tool.cli.events.cardTitle': '获取应用事件清单',
     'tool.deliverTargets.empty': '当前没有可用的消息渠道。请先连接渠道插件。',
     'tool.deliverTargets.online': '在线',

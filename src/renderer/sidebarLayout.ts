@@ -293,7 +293,6 @@ export function initializeSidebarLayout(root: Document = document): SidebarLayou
         if (expandButton) {
             expandButton.hidden = !collapsed;
             expandButton.setAttribute('aria-expanded', String(!collapsed));
-            expandButton.setAttribute('title', '展开侧边栏');
         }
         if (persist) {
             storeCollapsedState(collapsed);

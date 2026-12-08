@@ -25,7 +25,7 @@
  *   每次 show() 都会按当前布局重新计算，保证收起面板后位置正确
  */
 
-import { createRendererTranslator } from '../locale';
+import { createRendererTranslator, resolveRendererLocale } from '../locale';
 
 const t = createRendererTranslator();
 
@@ -545,7 +545,7 @@ export class BrowserPip {
         }
         this._statusEl.innerHTML = `
             <i class="fas fa-layer-group" style="font-size: var(--fs-xs);"></i>
-            <span>${t('renderer.browserPip.tabCount', { count: tabCount })}</span>
+            <span>${t(tabCount === 1 && resolveRendererLocale().split('-')[0] === 'en' ? 'renderer.browserPip.tabCountOne' : 'renderer.browserPip.tabCount', { count: tabCount })}</span>
             ${urlDisplay ? `<span style="margin-left: auto; opacity: 0.7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${urlDisplay}</span>` : ''}
         `;
 

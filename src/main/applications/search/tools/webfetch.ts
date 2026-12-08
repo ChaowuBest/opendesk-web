@@ -16,7 +16,7 @@ import { Card } from '../../../tui/components/card';
 import { statusDisplay, truncText } from '../../../tui/components/toolcall';
 import { renderSearchToolCall } from './render';
 import { escapeHtml } from '../../../../common/utils/escape.js';
-import { t } from '../locale/index.js';
+import { displayNameArgs, t } from '../locale/index.js';
 import chalk from 'chalk';
 import { z } from 'zod';
 import { getPlatform } from '../../../../platforms/base.js';
@@ -159,8 +159,7 @@ export class WebFetchTool extends BaseTool<typeof WebFetchArgsSchema> {
             'webFetch',
             '从指定URL获取网页内容，并将其转换为结构化的Markdown格式返回。适用于阅读网页文章、文档、博客等场景',
             WebFetchArgsSchema,
-            undefined,
-            { 'zh-CN': '网页获取', 'en-US': 'Web Fetch' }
+            ...displayNameArgs('search.webfetch.name')
         );
 
         this.turndownService = this.createTurndownService();
@@ -181,7 +180,9 @@ export class WebFetchTool extends BaseTool<typeof WebFetchArgsSchema> {
             query: url,
             resultCountExtractor: (result) => {
                 const chars = result.length;
-                return `${chars.toLocaleString()} 字符`;
+                return t(chars === 1 ? 'search.webfetch.charCountOne' : 'search.webfetch.charCount', {
+                    count: chars.toLocaleString()
+                });
             }
         });
 
@@ -189,11 +190,25 @@ export class WebFetchTool extends BaseTool<typeof WebFetchArgsSchema> {
         if (toolcall.status === 'running' && toolcall.result) {
             return base.replace(
                 '</div>',
-                `<span class="truncate text-xs text-slate-500 ml-1">${escapeHtml(toolcall.result)}</span></div>`
+                `<span class="truncate text-xs text-slate-500 ml-1">${escapeHtml(this.formatProgress(toolcall.result))}</span></div>`
             );
         }
 
         return base;
+    }
+
+    private formatProgress(progress: string): string {
+        if (progress === '⏳ 正在直接获取页面…') return t('search.webfetch.direct');
+        if (progress === '⏳ 正在提取 Meta 标签信息…') return t('search.webfetch.extractMeta');
+        const fetching = /^⏳ 正在通过 (.+) 获取…$/.exec(progress);
+        if (fetching) return t('search.webfetch.fetchingVia', { name: fetching[1] });
+        const directRetry = /^⏳ 正在重试直接获取 \(第(\d+)次\)…$/.exec(progress);
+        if (directRetry) return t('search.webfetch.directRetry', { attempt: directRetry[1] });
+        const retry = /^⏳ 正在重试 (.+) \(第(\d+)次\)…$/.exec(progress);
+        if (!retry) return progress;
+        const [, name, attempt] = retry;
+        if (name === 'Meta 提取') return t('search.webfetch.retryMeta', { attempt });
+        return t('search.webfetch.retryVia', { name, attempt });
     }
 
     renderToolCallCli(toolcall: ToolCall, width: number): string[] | undefined {

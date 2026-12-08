@@ -545,6 +545,14 @@ function getFileExtBadge(filePath: string): string {
  */
 const replacementStartLines = new WeakMap<ToolCall, number>();
 
+function replacementStartLineForRender(toolcall: ToolCall): number | undefined {
+    const recorded = replacementStartLines.get(toolcall);
+    if (recorded !== undefined) return recorded;
+    // A restored diff has the original line number in its frozen rows.
+    const firstLine = toolcall.rendered?.match(/<td class="diff-ln [^"]*">(\d+)<\/td>/);
+    return firstLine ? Number(firstLine[1]) : undefined;
+}
+
 /**
  * 渲染 Cursor 风格的文件编辑 diff 卡片
  * @param startLine 替换发生在原文件中的起始行号（1-based）；未提供时退化为从 1 开始的相对行号
@@ -857,8 +865,7 @@ export class ReadFileTool extends BaseTool<typeof readFileSchema> {
             'readFile',
             '读取本地文件系统中的文件。你可以使用此工具直接访问任意文件。\n\n使用方法：\n- file_path 参数支持绝对路径或相对路径\n- 默认从文件开头读取全部内容\n- 可以通过 offset（起始行号）和 limit（行数）指定读取范围，适用于大文件分段读取\n- 返回结果为多行可读文本，首行是 [文件] 开头的元信息（路径 / 总行数 / 显示范围），正文使用 cat -n 风格的行号标注\n- 此工具只能读取文件，不能读取目录。要读取目录内容请使用 shell 工具的 ls 命令\n- 如果读取的文件存在但内容为空，你会收到空文件提示',
             readFileSchema,
-            undefined,
-            { 'zh-CN': '读取文件', 'en-US': 'Read File' }
+            'filemgr.readFile.name'
         );
 
         this.setExecutor(this.executeCommand);
@@ -879,7 +886,7 @@ export class ReadFileTool extends BaseTool<typeof readFileSchema> {
         let detail = filePath ? escapeHtml(filePath) : '';
 
         if (offset != null || limit != null) {
-            const rangeStr = formatLineRange(offset, limit);
+            const rangeStr = formatLineRange(offset, limit, t);
             if (rangeStr) {
                 detail += ` · ${escapeHtml(rangeStr)}`;
             }
@@ -888,12 +895,13 @@ export class ReadFileTool extends BaseTool<typeof readFileSchema> {
         if (toolcall.status === 'success' && typeof toolcall.result === 'string') {
             // 结果为多行可读文本（[文件] / [文件未变化] 固定首行标记），行数信息只在首行
             if (toolcall.result.startsWith('[文件未变化] ')) {
-                detail += ' · 未变化，复用上次读取内容';
+                detail += ` · ${escapeHtml(t('filemgr.card.cached'))}`;
             } else if (toolcall.result.startsWith('[文件] ')) {
                 const firstLine = toolcall.result.split('\n')[0];
                 const m = firstLine.match(/ · 共 (\d+) 行/) ?? firstLine.match(/空文件（(\d+) 行）/);
                 if (m) {
-                    detail += ` · ${m[1]} 行`;
+                    const count = Number(m[1]);
+                    detail += ` · ${escapeHtml(t(count === 1 ? 'filemgr.card.line' : 'filemgr.card.lines', { count }))}`;
                 }
             }
         }
@@ -1213,8 +1221,7 @@ export class ReadImageTool extends BaseTool<typeof readImageSchema> {
             'readImage',
             '读取本地路径或在线 URL 指向的 JPEG、PNG、WebP、BMP、GIF 或 TIFF 图片，并将图片内容返回给当前任务模型进行视觉理解。GIF 按首帧处理；当前任务模型不支持视觉输入时会返回错误。',
             readImageSchema,
-            undefined,
-            { 'zh-CN': '读取图片', 'en-US': 'Read Image' }
+            'filemgr.readImage.name'
         );
         this.setUniversalExecutor(this.executeCommand);
     }
@@ -1286,8 +1293,7 @@ export class AskImageTool extends BaseTool<typeof askImageSchema> {
             'askImage',
             '使用系统设置中的默认视觉模型分析本地路径或在线 URL 指向的 JPEG、PNG、WebP、BMP、GIF 或 TIFF 图片，并直接返回该视觉模型对 question 的回答。GIF 按首帧处理。',
             askImageSchema,
-            undefined,
-            { 'zh-CN': '询问图片', 'en-US': 'Ask Image' }
+            'filemgr.askImage.name'
         );
         this.setExecutor(this.executeCommand);
     }
@@ -1351,7 +1357,23 @@ export class AskImageTool extends BaseTool<typeof askImageSchema> {
     }
 }
 
-function formatLineRange(offset?: number, limit?: number): string {
+function formatWriteCardStats(info: { lineCount: number; contentLen: number }): string {
+    const lines = t(info.lineCount === 1 ? 'filemgr.card.line' : 'filemgr.card.lines', { count: info.lineCount });
+    const characters = t(info.contentLen === 1 ? 'filemgr.card.char' : 'filemgr.card.chars', {
+        count: info.contentLen.toLocaleString()
+    });
+    return t('filemgr.card.writeStats', { lines, characters });
+}
+
+function formatLineRange(offset?: number, limit?: number, translate?: typeof t): string {
+    if (translate) {
+        if (offset != null && limit != null)
+            return translate('filemgr.card.range', { first: offset, last: offset + limit - 1 });
+        if (offset != null) return translate('filemgr.card.fromLine', { first: offset });
+        if (limit != null)
+            return translate(limit === 1 ? 'filemgr.card.firstLine' : 'filemgr.card.firstLines', { count: limit });
+        return '';
+    }
     if (offset != null && limit != null) {
         return `第 ${offset}~${offset + limit - 1} 行`;
     } else if (offset != null) {
@@ -1450,8 +1472,7 @@ export class ExtractTextTool extends BaseTool<typeof extractTextSchema> {
             'extractText',
             `将本地文件提取为纯文本读取，仅适用于读取复杂结构化文档内容，如 pdf/doc/docx/pptx/xls/xlsx/odt/odp/ods 等。纯文本文件请使用 readFile 工具读取。`,
             extractTextSchema,
-            undefined,
-            { 'zh-CN': '提取文本', 'en-US': 'Extract Text' }
+            'filemgr.extractText.name'
         );
 
         this.extractDelegate = extractDelegate;
@@ -1733,8 +1754,7 @@ export class WriteFileTool extends BaseTool<typeof writeFileSchema> {
             'writeFile',
             '将文件内容写入给定的文件路径中，支持覆盖模式与追加模式, 默认为覆盖模式',
             writeFileSchema,
-            undefined,
-            { 'zh-CN': '写入文件', 'en-US': 'Write File' }
+            'filemgr.writeFile.name'
         );
 
         this.setExecutor(this.executeCommand);
@@ -1775,7 +1795,7 @@ export class WriteFileTool extends BaseTool<typeof writeFileSchema> {
                 });
             }
             const info = getWriteFileInfo(toolcall, content);
-            const stat = `${info.lineCount} 行, ${info.contentLen.toLocaleString()} 字符`;
+            const stat = formatWriteCardStats(info);
             return renderPreviewCard({
                 icon: 'fas fa-pen-to-square',
                 title,
@@ -1788,10 +1808,13 @@ export class WriteFileTool extends BaseTool<typeof writeFileSchema> {
         let detail = filePath ? escapeHtml(filePath) : '';
         if (toolcall.status === 'running' && content && content.length > 0) {
             const info = getWriteFileInfo(toolcall, content);
-            detail += ` · 正在写入 ${info.lineCount} 行`;
+            const lines = t(info.lineCount === 1 ? 'filemgr.card.line' : 'filemgr.card.lines', {
+                count: info.lineCount
+            });
+            detail += ` · ${escapeHtml(t('filemgr.card.writing', { lines }))}`;
         } else if (toolcall.status === 'success' && content && content.length > 0) {
             const info = getWriteFileInfo(toolcall, content);
-            detail += ` · ${info.lineCount} 行, ${info.contentLen.toLocaleString()} 字符`;
+            detail += ` · ${escapeHtml(formatWriteCardStats(info))}`;
         }
 
         // 网页文件不就地预览：点路径直接看渲染结果，右键弹文件胶囊菜单，「编辑」徽标进编辑器
@@ -1916,8 +1939,7 @@ export class EditFileTool extends BaseTool<typeof editFileSchema> {
             'editFile',
             '在现有文件中进行文本替换操作，支持字面字符串替换，可处理多次出现的替换。这是对文件进行精确、针对性修改的首选工具。创建新文件请使用 writeFile 工具',
             editFileSchema,
-            undefined,
-            { 'zh-CN': '编辑文件', 'en-US': 'Edit File' }
+            'filemgr.editFile.name'
         );
 
         this.setExecutor(this.executeCommand);
@@ -1948,7 +1970,7 @@ export class EditFileTool extends BaseTool<typeof editFileSchema> {
                     newString,
                     toolcall.status,
                     12,
-                    replacementStartLines.get(toolcall)
+                    replacementStartLineForRender(toolcall)
                 );
             }
         }
@@ -1956,7 +1978,7 @@ export class EditFileTool extends BaseTool<typeof editFileSchema> {
         let detail = filePath ? escapeHtml(filePath) : '';
         if (oldString && newString !== undefined) {
             const expectedReplacements = toolcall.args_object?.['expectedReplacements'] || 1;
-            detail += ` · ${expectedReplacements} 处替换`;
+            detail += ` · ${escapeHtml(t(expectedReplacements === 1 ? 'filemgr.card.replacement' : 'filemgr.card.replacements', { count: expectedReplacements }))}`;
         }
 
         return renderInlineTool({
@@ -1993,7 +2015,7 @@ export class EditFileTool extends BaseTool<typeof editFileSchema> {
                         oldString,
                         newString,
                         width,
-                        replacementStartLines.get(toolcall)
+                        replacementStartLineForRender(toolcall)
                     );
                     if (diffLines.length > 0) {
                         body.push(chalk.dim('─'.repeat(Math.min(40, Math.max(4, width - 8)))));
@@ -2148,8 +2170,7 @@ export class SearchReplaceTool extends BaseTool<typeof searchReplaceSchema> {
             'searchReplace',
             '在指定文件中执行单次搜索和替换操作。这是对文件进行简单文本替换的便捷工具',
             searchReplaceSchema,
-            undefined,
-            { 'zh-CN': '搜索替换', 'en-US': 'Search & Replace' }
+            'filemgr.searchReplace.name'
         );
 
         this.setExecutor(this.executeCommand);
@@ -2185,7 +2206,7 @@ export class SearchReplaceTool extends BaseTool<typeof searchReplaceSchema> {
                     newString,
                     toolcall.status,
                     12,
-                    replacementStartLines.get(toolcall)
+                    replacementStartLineForRender(toolcall)
                 );
             }
         }
@@ -2229,7 +2250,7 @@ export class SearchReplaceTool extends BaseTool<typeof searchReplaceSchema> {
                         oldString,
                         newString,
                         width,
-                        replacementStartLines.get(toolcall)
+                        replacementStartLineForRender(toolcall)
                     );
                     if (diffLines.length > 0) {
                         body.push(chalk.dim('─'.repeat(Math.min(40, Math.max(4, width - 8)))));
@@ -2482,8 +2503,7 @@ export class ApplyPatchTool extends BaseTool<typeof applyPatchSchema> {
             'applyPatch',
             '将 patch 补丁内容应用到代码库。支持 unified diff 格式，可以包含多个文件操作（添加、删除、更新）',
             applyPatchSchema,
-            undefined,
-            { 'zh-CN': '应用补丁', 'en-US': 'Apply Patch' }
+            'filemgr.applyPatch.name'
         );
 
         this.setExecutor(this.executeCommand);
@@ -2524,7 +2544,9 @@ export class ApplyPatchTool extends BaseTool<typeof applyPatchSchema> {
             const fileCount = (patch.match(/^--- /gm) || []).length;
             const addedLines = (patch.match(/^\+[^+]/gm) || []).length;
             const removedLines = (patch.match(/^-[^-]/gm) || []).length;
-            detail = `${fileCount} 个文件 · -${removedLines}/+${addedLines} 行`;
+            const files = t(fileCount === 1 ? 'filemgr.card.file' : 'filemgr.card.files', { count: fileCount });
+            const lines = t('filemgr.card.patchLines', { removed: removedLines, added: addedLines });
+            detail = `${escapeHtml(files)} · ${escapeHtml(lines)}`;
 
             const fileMatches = patch.match(/^\+\+\+ .+$/gm) || [];
             fileList = fileMatches.slice(0, 12).map((l) =>
@@ -2567,7 +2589,7 @@ export class ApplyPatchTool extends BaseTool<typeof applyPatchSchema> {
         }
 
         if (toolcall.status === 'success') {
-            detail += ' · 已应用';
+            detail += ` · ${escapeHtml(t('filemgr.card.applied'))}`;
         }
 
         return renderInlineTool({
@@ -2722,8 +2744,7 @@ export class GlobFilesTool extends BaseTool<typeof globSchema> {
             'globFiles',
             '使用 glob 模式搜索文件。支持通配符如 *、**、? 等。例如：**/*.ts 搜索所有 TypeScript 文件，src/**/*.js 搜索 src 目录下所有 JS 文件。不以 **/ 开头的简单模式（如 *.ts）会自动递归搜索',
             globSchema,
-            undefined,
-            { 'zh-CN': '模式匹配', 'en-US': 'Glob' }
+            'filemgr.glob.name'
         );
 
         this.setExecutor(this.executeCommand);
@@ -2802,7 +2823,8 @@ export class GlobFilesTool extends BaseTool<typeof globSchema> {
         if (toolcall.status === 'success' && toolcall.result) {
             const foundMatch = toolcall.result.match(/找到 (\d+) 个文件/);
             if (foundMatch) {
-                detail += ` · ${foundMatch[1]} 个文件`;
+                const count = Number(foundMatch[1]);
+                detail += ` · ${escapeHtml(t(count === 1 ? 'filemgr.card.file' : 'filemgr.card.files', { count }))}`;
             }
         }
 
@@ -3623,8 +3645,7 @@ export class GrepFilesTool extends BaseTool<typeof grepSchema> {
             'grepFiles',
             '在文件内容中搜索文本模式。支持正则表达式。例如：搜索 "TODO" 查找所有待办事项，搜索 "function\\s+\\w+" 查找所有函数定义',
             grepSchema,
-            undefined,
-            { 'zh-CN': '内容搜索', 'en-US': 'Grep' }
+            'filemgr.grep.name'
         );
 
         this.setExecutor(this.executeCommand);
@@ -3714,7 +3735,11 @@ export class GrepFilesTool extends BaseTool<typeof grepSchema> {
         if (toolcall.status === 'success' && toolcall.result) {
             const summaryMatch = toolcall.result.match(/在 (\d+) 个文件中找到 (\d+) 处匹配/);
             if (summaryMatch) {
-                detail += ` · ${summaryMatch[1]} 文件 / ${summaryMatch[2]} 处匹配`;
+                const fileCount = Number(summaryMatch[1]);
+                const count = Number(summaryMatch[2]);
+                const files = t(fileCount === 1 ? 'filemgr.card.file' : 'filemgr.card.files', { count: fileCount });
+                const matches = t(count === 1 ? 'filemgr.card.match' : 'filemgr.card.matches', { count });
+                detail += ` · ${escapeHtml(files)} / ${escapeHtml(matches)}`;
             }
         }
 
@@ -4297,8 +4322,7 @@ export class SemanticSearchTool extends BaseTool<typeof semanticSearchSchema> {
             '在纳入智能文件系统的目录中按语义进行模糊搜索，并返回最相关的文件片段。在搜索时给定一句话描述即可。' +
                 '不要使用大量类似的关键词，也不要一次性搜索不同的主题，搜索多个主题可以多次调用',
             semanticSearchSchema,
-            undefined,
-            { 'zh-CN': '语义搜索', 'en-US': 'Semantic Search' }
+            'filemgr.semanticSearch.name'
         );
         this.searchIndexedFiles = searchIndexedFiles;
         this.setExecutor(this.executeCommand);

@@ -22,6 +22,8 @@
  * 改造为 OpenDesk 的 Web Component + Shadow DOM 模式。
  */
 
+import { createRendererTranslator } from '../locale.ts';
+
 // ── i18n ──────────────────────────────────────────────────────────────────
 const T = {
     floatingTitle: { zh: '安全网关', en: 'AgentGate' },
@@ -48,7 +50,12 @@ const T = {
 };
 
 // 当前 locale 状态（从 setting 同步）
-let _floatingLocale = null; // 'zh-CN' | 'en-US' | null
+let _floatingLocale = null;
+const translateHealth = createRendererTranslator({
+    get locale() {
+        return _floatingLocale ?? 'zh-CN';
+    }
+});
 
 async function resolveFloatingLocale() {
     try {
@@ -1056,6 +1063,7 @@ class AgentGateFloatingWindow extends HTMLElement {
 
     /** locale 变化时重新渲染所有翻译文本 */
     _reRenderAll() {
+        if (this._mossDot && this._mossHealthKey) this._mossDot.title = translateHealth(this._mossHealthKey);
         this._updateHeader();
         this._renderRecords();
         // 标题（无论设置面板是否打开都要同步，元素始终在 DOM 中）
@@ -1469,19 +1477,23 @@ class AgentGateFloatingWindow extends HTMLElement {
             if (!dot) return;
             if (status?.mossRunning === true && status?.llmAvailable !== false) {
                 dot.className = 'moss-health-dot ok';
-                dot.title = '安全网关正常';
+                this._mossHealthKey = 'agentgate.health.ok';
+                dot.title = translateHealth(this._mossHealthKey);
             } else if (status?.mossRunning === true && status?.llmAvailable === false) {
                 dot.className = 'moss-health-dot warn';
-                dot.title = 'AgentMoss 服务不可用';
+                this._mossHealthKey = 'agentgate.health.noService';
+                dot.title = translateHealth(this._mossHealthKey);
             } else {
                 dot.className = 'moss-health-dot err';
-                dot.title = '安全网关不可达';
+                this._mossHealthKey = 'agentgate.health.unreachable';
+                dot.title = translateHealth(this._mossHealthKey);
             }
         } catch {
             const dot = this._mossDot;
             if (dot) {
                 dot.className = 'moss-health-dot err';
-                dot.title = 'AgentMoss 不可达';
+                this._mossHealthKey = 'agentgate.health.mossUnreachable';
+                dot.title = translateHealth(this._mossHealthKey);
             }
         }
     }

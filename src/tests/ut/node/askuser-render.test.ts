@@ -12,6 +12,7 @@ import assert from 'node:assert';
 
 // 延迟加载，因为模块顶层有副作用
 const { AskUserTool } = await import('../../../main/aikernel/interaction/tools.js');
+const { ToolCall } = await import('../../../main/aikernel/messages.js');
 const { setRuntimeLocale } = await import('../../../locale/index.js');
 
 // 固定测试语言，避免断言依赖运行时系统语言
@@ -141,4 +142,35 @@ describe('AskUserTool renderToolCall (GUI)', () => {
         assert.ok(html.includes('A'), '应包含第一题答案');
         assert.ok(html.includes('B'), '应包含第二题答案');
     });
+});
+
+it('renders frozen and legacy cards in the new locale, preserving the original answers', async () => {
+    const tool = new AskUserTool();
+    const call = new ToolCall(0, 'history', 'askUser', '{}');
+    Object.assign(
+        call,
+        makeToolCall({
+            status: 'success',
+            result: JSON.stringify({ answers: { '0': ['方案A'] } })
+        })
+    );
+    call.setTool(tool);
+    try {
+        setRuntimeLocale('zh-CN');
+        await call.freezeRenderResult();
+        assert.match(call.rendered ?? '', /已回答/);
+        const saved = JSON.parse(JSON.stringify(call));
+        setRuntimeLocale('en-US');
+        for (const json of [saved, { ...saved, renderedLocale: undefined }]) {
+            const restored = ToolCall.assign(json);
+            restored.setTool(tool);
+            const html = await restored.render();
+            assert.match(html, /Answered/);
+            assert.match(html, /你想用哪个方案/);
+            assert.match(html, /方案A/);
+            assert.equal((restored.toRenderJSON() as { rendered: string }).rendered, html);
+        }
+    } finally {
+        setRuntimeLocale(null);
+    }
 });

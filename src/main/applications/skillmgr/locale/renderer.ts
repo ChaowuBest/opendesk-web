@@ -33,3 +33,14 @@ export function createTranslatorForSkillMgr(
 ): (key: string, params?: Record<string, string | number>) => string {
     return createTranslator(translations, localeSetting, 'skillmgr');
 }
+
+export function getBuiltinSkillDescription(
+    bundleName: string,
+    skillName: string,
+    description: string,
+    translate: (key: string) => string
+): string {
+    const key = `renderer.skill.builtinDescription.${bundleName}/${skillName}`;
+    if (bundleName === 'skillmgr' && skillName === 'find-skills' && description !== zhCn[key]) return description;
+    return Object.hasOwn(enUs, key) ? translate(key) : description;
+}

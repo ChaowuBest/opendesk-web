@@ -649,7 +649,8 @@ class SetupWizard extends HTMLElement {
     private _renderNav(): string {
         const step = this.stepKey;
         const hasPrev = this.currentStep > 1;
-        const returnLabel = window.globalControlAPI?.getWizardReturnLabel?.() || this.t('renderer.wizard.back');
+        const hostLabel = window.globalControlAPI?.getWizardReturnLabel?.();
+        const returnLabel = hostLabel === '返回设置' ? this.t('renderer.wizard.returnToSettings') : hostLabel || this.t('renderer.wizard.back');
 
         const prevButton = hasPrev
             ? `<button id="wizard-prev-btn" class="wiz-btn-ghost" type="button"><i class="fas fa-arrow-left"></i>${escapeHtml(

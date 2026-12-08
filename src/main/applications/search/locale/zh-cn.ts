@@ -10,6 +10,20 @@
  */
 
 export const zhCn: Record<string, string> = {
+    'search.webfetch.charCount': '${count} 字符',
+    'search.webfetch.charCountOne': '${count} 字符',
+    'search.webfetch.fetchingVia': '⏳ 正在通过 ${name} 获取…',
+    'search.webfetch.retryVia': '⏳ 正在重试 ${name} (第${attempt}次)…',
+    'search.webfetch.direct': '⏳ 正在直接获取页面…',
+    'search.webfetch.directRetry': '⏳ 正在重试直接获取 (第${attempt}次)…',
+    'search.webfetch.extractMeta': '⏳ 正在提取 Meta 标签信息…',
+    'search.card.character': '${count} 字符',
+    'search.card.characters': '${count} 字符',
+    'search.card.results': '${count} 条结果',
+    'search.card.result': '${count} 条结果',
+    'search.card.academic': '学术搜索 (${engine})',
+    'search.card.papers': '${count} 篇论文',
+    'search.card.paper': '${count} 篇论文',
     'app.name': '融合搜索',
 
     // Search Tools
