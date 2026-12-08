@@ -9,6 +9,8 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import fs from 'node:fs';
+
 /**
  * 将路径中的反斜杠统一为正斜杠，并剥离换行符以防注入。
  * picomatch ** 不匹配含 Unicode 行/段分隔符 U+2028/U+2029 的路径，这里一并截断。
@@ -101,4 +103,51 @@ export function cleanPathInput(rawPath: string): string {
         .replace(/\u00AD/g, '') // 软连字符
         .replace(/\p{Cf}/gu, '') // 所有 Unicode Format 类别的控制字符
         .trim();
+}
+
+/** 与 `fs.cp` 同名的选项；不传则沿用 Node 自身默认值（force: true、errorOnExist: false、dereference: false）。 */
+export interface CopyTreeOptions {
+    /** 目标已存在时是否覆盖 */
+    force?: boolean;
+    /** 目标已存在时是否抛错（`force: false` 时才有意义） */
+    errorOnExist?: boolean;
+    /** 是否解引用符号链接 */
+    dereference?: boolean;
+}
+
+/**
+ * 递归复制文件或目录树。
+ *
+ * **必须用它代替同步的 `fs.cpSync` 做递归复制。** 实测（Windows 11 + Node 22 /
+ * Electron 39），`cpSync` 递归复制在非 ASCII 路径上有两种失效方式，**源和目标都不能
+ * 含非 ASCII 字符**（中文、emoji、拉丁扩展字母都算）：
+ *
+ * 1. **源路径含非 ASCII：进程直接在原生层终止。** 退出码 `0xC0000409`
+ *    （`__fastfail`）或 `0xC0000005`，伴随 libc++ 的
+ *    `length_error was thrown in -fno-exceptions mode`，POSIX 侧表现为 SIGSEGV。
+ *    这不是 JS 异常，`try/catch` 抓不住，表现为主进程闪退。
+ * 2. **目标路径含非 ASCII：静默写到乱码位置。** `cpSync` 正常返回，但内容是落到
+ *    按 GBK 误解码出来的路径上（如 `中文目标` → `涓枃鐩爣`），真正的目标目录并不
+ *    存在，调用方拿到的是「成功」。比崩溃更隐蔽，排查时优先怀疑这一条。
+ *
+ * 两种都源于原生层 `CpSyncCheckPaths` 的宽窄字符串转换；异步版本走逐项的 JS 侧实现，
+ * 不经过该路径。异步 `cp` 的四种组合（unicode→ascii、ascii→unicode、unicode→unicode、
+ * 目标已存在且含同名子目录）均已实测正常，因此本函数同时解决正确性与闪退。
+ *
+ * 选型的核心是**主进程不冻结**：`cpSync` 复制 2 万文件总耗时约 11s，但其中主进程完全
+ * 冻结约 11s（窗口无响应、所有 IPC 停止）；本实现同样的目录最长一次事件循环停顿只有
+ * 十几毫秒，代价是总耗时约翻倍（`cp` 逐文件串行 `await`）。这是有意接受的取舍——卡住
+ * 界面比慢一点严重得多。
+ *
+ * 与 `cpSync` 的其余语义差异：目标已存在且 `force` 为 false + `errorOnExist` 为 true
+ * 时，`cpSync` 在「顶层目标本身是已存在空目录」时会静默通过，而 `cp` 抛
+ * `ERR_FS_CP_EEXIST`。要往已存在的目录里叠加内容，按条目逐个调用本函数（每个条目
+ * 的目标此时不存在，等价于 cpSync 的顶层语义），或显式给 `force: true`——注意逐条目
+ * 调用并不等于 `cpSync`：子目录层级上若已存在同名空目录，`cp` 仍会抛
+ * `ERR_FS_CP_EEXIST`，`cpSync` 则静默通过。`force: true` 的覆盖与合并语义两者一致
+ * （目标独有文件保留、同名文件被覆盖），目录复制到已存在文件上两者都抛
+ * `ERR_FS_CP_DIR_TO_NON_DIR`。
+ */
+export async function copyTree(source: string, destination: string, options: CopyTreeOptions = {}): Promise<void> {
+    await fs.promises.cp(source, destination, { recursive: true, ...options });
 }

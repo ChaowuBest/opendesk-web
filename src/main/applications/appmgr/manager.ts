@@ -16,6 +16,7 @@ import crypto from 'crypto';
 import { z } from 'zod';
 import { getOpendeskDirectory } from '../../utils/setting.js';
 import { logger } from '../../utils/logger.js';
+import { copyTree } from '../../../utils/path.js';
 import type { OpenDeskAppManifest } from '../base.js';
 import { escapeHtmlInsideJsTemplate } from '../../../common/utils/escape.js';
 
@@ -190,17 +191,21 @@ function extractZipSafely(zip: AdmZip, targetDir: string): void {
     }
 }
 
-function copyDirectory(sourceDir: string, targetDir: string): void {
-    fs.mkdirSync(targetDir, { recursive: true });
-    for (const entry of fs.readdirSync(sourceDir, { withFileTypes: true })) {
-        const sourcePath = path.join(sourceDir, entry.name);
-        const targetPath = path.join(targetDir, entry.name);
-        if (entry.isDirectory()) {
-            copyDirectory(sourcePath, targetPath);
-        } else if (entry.isFile()) {
-            fs.copyFileSync(sourcePath, targetPath);
-        }
-    }
+function copyDirectory(sourceDir: string, targetDir: string): Promise<void> {
+    // 同步递归复制会把主进程冻住（2 万文件实测约 11.6s，期间窗口无响应、IPC 全停）。
+    // copyTree 的选型与跨平台注意事项见其注释。
+    //
+    // ⚠ 必须 dereference: true。copyTree 默认「重建链接」，而 Windows 上非管理员/非
+    // 开发者模式无权创建符号链接，源目录里只要有一个目录链接（pnpm 风格的
+    // node_modules、用户自建的软链）整个安装就会抛 EPERM 失败。实测这里与 skillmgr
+    // 的 copyDirRecursive 情况不同：旧实现的写法是 `isDirectory / else if isFile`，
+    // 链接两者都不是，会被**静默跳过**（装出的应用因此缺文件）；改成实体化是修正该缺陷。
+    //
+    // 能力的边界：实体化意味着链接目标的内容会被复制进来，源目录里若存在指向自身之外
+    // 的链接（打包产物、恶意应用包），外部内容会被一并装进应用目录。这是从「静默跳过」
+    // 换来的必要代价——否则链接型依赖无法安装。悬空链接则会让安装显式失败（ENOENT），
+    // 而旧实现是静默跳过；这里选择报错，因为装出一个缺文件的应用更难排查。
+    return copyTree(sourceDir, targetDir, { force: true, dereference: true });
 }
 
 function removeDirectoryIfExists(dirPath: string): void {
@@ -379,14 +384,12 @@ export class AppManagerStore {
         }
     }
 
-    static installFromDirectory(sourceDir: string): InstallAppResult {
+    static async installFromDirectory(sourceDir: string): Promise<InstallAppResult> {
         ensureDirectories();
         const manifest = readManifestFromDirectory(sourceDir);
         assertSafeRelativePath(manifest.entry);
         if (manifest.icon) assertSafeRelativePath(manifest.icon);
 
-        const state = this.loadState();
-        const existing = state.apps.find((app) => app.bundleName === manifest.bundleName);
         const appDir = path.join(getManagedAppsDirectory(), manifest.bundleName);
         const versionId = createVersionId();
         const tmpDir = path.join(appDir, `.install-${versionId}`);
@@ -395,7 +398,11 @@ export class AppManagerStore {
         removeDirectoryIfExists(versionDir);
 
         try {
-            copyDirectory(sourceDir, tmpDir);
+            await copyDirectory(sourceDir, tmpDir);
+            // 复制期间会让出事件循环，状态必须在这之后重新读取：否则会用复制开始前的
+            // 快照 saveState，覆盖掉窗口内其他写入（并发安装、setActive 等）。
+            const state = this.loadState();
+            const existing = state.apps.find((app) => app.bundleName === manifest.bundleName);
             const entryPath = path.join(tmpDir, manifest.entry);
             assertPathInside(tmpDir, entryPath);
             if (!fs.existsSync(entryPath)) {
@@ -440,16 +447,29 @@ export class AppManagerStore {
             this.saveState(state);
             return { app, version };
         } catch (error) {
-            removeDirectoryIfExists(tmpDir);
-            removeDirectoryIfExists(versionDir);
-            if (!existing) {
+            // 失败路径同样异步删除：复制到一半的目录可能很大，同步 rm 会冻住主进程。
+            // 清理失败不能让 catch 抛出别的异常——那会掩盖真正的失败原因（例如入口文件
+            // 缺失被替换成一个 EPERM），残留目录下次安装时会先被 removeDirectoryIfExists 清掉。
+            try {
+                await fs.promises.rm(tmpDir, { recursive: true, force: true });
+                await fs.promises.rm(versionDir, { recursive: true, force: true });
+            } catch (cleanupError) {
+                logger.warn(`[appmgr] 清理安装残留失败（忽略）: ${manifest.bundleName} ${cleanupError}`);
+            }
+            // 用重新读取的状态判断是否需要收敛空目录：复制窗口内可能有别的安装
+            // 刚创建了同一个 appDir，此时不能把它删掉。
+            if (!this.getApp(manifest.bundleName)) {
                 removeDirectoryIfEmpty(appDir);
             }
             throw error;
         }
     }
 
-    static createApp(input: { bundleName: string; displayName: string; description?: string }): InstallAppResult {
+    static async createApp(input: {
+        bundleName: string;
+        displayName: string;
+        description?: string;
+    }): Promise<InstallAppResult> {
         validateBundleName(input.bundleName);
         if (this.getApp(input.bundleName)) {
             throw new Error(`application ${input.bundleName} already exists`);
@@ -519,9 +539,19 @@ export class AppManagerStore {
         );
 
         try {
-            return this.installFromDirectory(sourceDir);
+            return await this.installFromDirectory(sourceDir);
         } finally {
-            removeDirectoryIfExists(sourceDir);
+            // 必须等复制落盘再删模板目录：installFromDirectory 是异步的，同步删会把
+            // 正在读取的源目录抽走（表现为 ENOENT lstat 到 .templates 下的中间目录）。
+            //
+            // 删除失败不能让 finally 抛出去：那会覆盖 installFromDirectory 的原始错误，
+            // 用户看到的是一个与本因无关的 ENOENT/EPERM。模板目录删不掉只是留点垃圾，
+            // 下次同名安装会先 removeDirectoryIfExists 清掉，因此这里只记日志。
+            try {
+                await fs.promises.rm(sourceDir, { recursive: true, force: true });
+            } catch (error) {
+                logger.warn(`[appmgr] 清理应用模板目录失败（忽略）: ${sourceDir} ${error}`);
+            }
         }
     }
 
@@ -590,19 +620,21 @@ export class AppManagerStore {
         return app;
     }
 
-    static createNewVersion(
+    static async createNewVersion(
         bundleName: string,
         options: { versionName?: string; displayName?: string; description?: string } = {}
-    ): InstallAppResult {
+    ): Promise<InstallAppResult> {
         ensureDirectories();
-        const state = this.loadState();
-        const app = state.apps.find((item) => item.bundleName === bundleName);
-        if (!app) {
+        // 复制前先确认应用与当前版本存在（拿到复制源）；复制会让出事件循环，
+        // 落盘前必须重新读取状态，否则会用旧快照覆盖窗口内的其他写入。
+        const snapshot = this.loadState();
+        const snapshotApp = snapshot.apps.find((item) => item.bundleName === bundleName);
+        if (!snapshotApp) {
             throw new Error(`application ${bundleName} not found`);
         }
-        const currentVersion = app.versions.find((v) => v.versionId === app.currentVersionId);
+        const currentVersion = snapshotApp.versions.find((v) => v.versionId === snapshotApp.currentVersionId);
         if (!currentVersion) {
-            throw new Error(`current version ${app.currentVersionId} not found for ${bundleName}`);
+            throw new Error(`current version ${snapshotApp.currentVersionId} not found for ${bundleName}`);
         }
 
         const versionId = createVersionId();
@@ -610,30 +642,46 @@ export class AppManagerStore {
         const versionName = options.versionName || `AI 修改 (${versionId})`;
 
         // 复制当前版本代码到新版本目录
-        copyDirectory(currentVersion.codePath, versionDir);
+        await copyDirectory(currentVersion.codePath, versionDir);
 
-        const manifest = { ...currentVersion.manifest };
-        if (options.displayName) manifest.displayName = options.displayName;
-        if (options.description) manifest.description = options.description;
+        try {
+            const state = this.loadState();
+            const app = state.apps.find((item) => item.bundleName === bundleName);
+            if (!app) {
+                throw new Error(`application ${bundleName} not found`);
+            }
+            const manifest = { ...currentVersion.manifest };
+            if (options.displayName) manifest.displayName = options.displayName;
+            if (options.description) manifest.description = options.description;
 
-        const now = new Date().toISOString();
-        const version: UserAppVersionRecord = {
-            versionId,
-            versionName,
-            parentVersionId: app.currentVersionId,
-            codePath: versionDir,
-            manifest,
-            createdAt: now
-        };
+            const now = new Date().toISOString();
+            const version: UserAppVersionRecord = {
+                versionId,
+                versionName,
+                parentVersionId: app.currentVersionId,
+                codePath: versionDir,
+                manifest,
+                createdAt: now
+            };
 
-        app.currentVersionId = versionId;
-        app.versions.push(version);
-        app.updatedAt = now;
-        if (options.displayName) app.displayName = options.displayName;
-        if (options.description) app.description = options.description;
+            app.currentVersionId = versionId;
+            app.versions.push(version);
+            app.updatedAt = now;
+            if (options.displayName) app.displayName = options.displayName;
+            if (options.description) app.description = options.description;
 
-        this.saveState(state);
-        return { app, version };
+            this.saveState(state);
+            return { app, version };
+        } catch (error) {
+            // 落盘失败时清掉刚复制出来的版本目录，避免留下无法被状态引用的孤儿版本。
+            // 清理本身失败时只记日志，不能覆盖真正的失败原因。
+            try {
+                await fs.promises.rm(versionDir, { recursive: true, force: true });
+            } catch (cleanupError) {
+                logger.warn(`[appmgr] 清理新版本目录失败（忽略）: ${versionDir} ${cleanupError}`);
+            }
+            throw error;
+        }
     }
 
     static deleteApp(bundleName: string): { success: true } {

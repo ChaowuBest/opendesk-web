@@ -88,9 +88,9 @@ export class AppMgrApplication extends BaseApplication {
         };
     }
 
-    createApp(input: { bundleName: string; displayName: string; description?: string }) {
+    async createApp(input: { bundleName: string; displayName: string; description?: string }) {
         this.assertNotSystemBundle(input.bundleName);
-        const result = AppManagerStore.createApp(input);
+        const result = await AppManagerStore.createApp(input);
         this.refreshExternalApplications();
         return {
             app: toPublicUserApp(result.app),
@@ -189,7 +189,7 @@ export class AppMgrApplication extends BaseApplication {
 
         // 1. 创建新版本（当前版本作为父版本）
         const versionName = options.displayName || requirements.slice(0, 50).replace(/\n/g, ' ');
-        const result = AppManagerStore.createNewVersion(bundleName, {
+        const result = await AppManagerStore.createNewVersion(bundleName, {
             versionName: `AI 修改: ${versionName}`,
             displayName: options.displayName,
             description: options.description

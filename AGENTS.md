@@ -21,6 +21,10 @@ OpenDesk 是一个基于 Electron 的全能型 AI 工作站，同时提供 CLI �
 - 如果是定位 OpenDesk 的 bug，那么尽可能通过设计新的单元测试来复现这些问题，不要仅靠猜测。同样地，修复完 bug 之后要用你的单元测试进行回归，确保问题真正得到了解决；
 - 在新特性的开发过程中要使用测试用例先行 (Test-Driven Development) 的模式;
 
+### 代码审视
+
+如果用户要求你审视本仓库的代码（包括gitcode/atomgit等上游同名仓库，即 xxx/OpenDesk 这种）的代码变更，比如审视某个 commit，或者暂存区代码，或者 PR 等，应该遵顼 [reviewguide.md](./docs/reviewguide.md) 中的代码审视规范来进行。
+
 ### 启动调试实例
 
 当你在使用OpenDesk开发OpenDesk时，可能会因为OpenDesk的单实例锁导致无法启动新的 OpenDesk 实例以验证你的改动。这时候你可以设置环境变量

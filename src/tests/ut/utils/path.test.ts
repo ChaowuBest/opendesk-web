@@ -1,6 +1,7 @@
+import fs from 'node:fs';
 import os from 'os';
 import path from 'path';
-import { expandTilde, fromMsysPath, getHomePath, toMsysPath } from '../../../utils/path.js';
+import { copyTree, expandTilde, fromMsysPath, getHomePath, toMsysPath } from '../../../utils/path.js';
 
 describe('expandTilde', () => {
     const fakeHome = path.join(os.tmpdir(), 'opendesk-expand-tilde-home');
@@ -109,4 +110,133 @@ describe('toMsysPath / fromMsysPath', () => {
         const roundTrip = fromMsysPath(toMsysPath(windowsPath));
         expect(roundTrip.toLowerCase()).toBe('c:/users/liyif/appdata');
     });
+});
+
+describe('copyTree', () => {
+    let root: string;
+
+    beforeEach(() => {
+        root = fs.mkdtempSync(path.join(os.tmpdir(), 'opendesk-copytree-'));
+    });
+
+    afterEach(() => {
+        fs.rmSync(root, { recursive: true, force: true });
+    });
+
+    function writeTree(directory: string): void {
+        fs.mkdirSync(path.join(directory, 'sub', 'deep'), { recursive: true });
+        fs.mkdirSync(path.join(directory, 'empty-dir'), { recursive: true });
+        fs.writeFileSync(path.join(directory, 'a.txt'), 'A', 'utf8');
+        fs.writeFileSync(path.join(directory, '中文文件.txt'), '中文内容', 'utf8');
+        fs.writeFileSync(path.join(directory, 'sub', 'b.txt'), 'B', 'utf8');
+        fs.writeFileSync(path.join(directory, 'sub', 'deep', 'c.bin'), Buffer.from([0, 1, 2, 255]));
+    }
+
+    test('递归复制整棵目录树（含空目录与二进制内容）', async () => {
+        const source = path.join(root, 'source');
+        writeTree(source);
+        const destination = path.join(root, 'destination');
+
+        await copyTree(source, destination);
+
+        expect(fs.readFileSync(path.join(destination, 'a.txt'), 'utf8')).toBe('A');
+        expect(fs.readFileSync(path.join(destination, '中文文件.txt'), 'utf8')).toBe('中文内容');
+        expect(fs.readFileSync(path.join(destination, 'sub', 'deep', 'c.bin'))).toEqual(Buffer.from([0, 1, 2, 255]));
+        expect(fs.existsSync(path.join(destination, 'empty-dir'))).toBe(true);
+    });
+
+    test('非 ASCII 源路径可复制（cpSync 在 Windows 上会直接终止进程）', async () => {
+        // 回归核心：源路径任意一段含非 ASCII 时，cpSync 递归复制会在原生层
+        // __fastfail（0xC0000409 / 0xC0000005，POSIX 侧 SIGSEGV），进程直接退出，
+        // try/catch 抓不住。这里用中文 + emoji 覆盖目录名与文件名两个来源。
+        //
+        // 注意守卫形式：这类崩溃不是断言失败，而是整个测试进程消失（Jest 侧表现为
+        // worker crash）。所以本用例若因实现被改回 cpSync 而失效，看到的是 suite 崩溃
+        // 而非一条红色断言——别把「这里有测试」当成「已被断言守住」。
+        const source = path.join(root, '中文源目录 🎉');
+        writeTree(source);
+        const destination = path.join(root, '目标');
+
+        await copyTree(source, destination);
+
+        expect(fs.readFileSync(path.join(destination, '中文文件.txt'), 'utf8')).toBe('中文内容');
+        expect(fs.readFileSync(path.join(destination, 'sub', 'deep', 'c.bin'))).toEqual(Buffer.from([0, 1, 2, 255]));
+    });
+
+    test('目标已存在时空目录不抛错（保留 cpSync 的宽松语义需逐条目调用）', async () => {
+        const source = path.join(root, 'source');
+        writeTree(source);
+        const destination = path.join(root, 'destination');
+        fs.mkdirSync(destination, { recursive: true });
+
+        // cpSync 在「顶层目标本身是已存在空目录」时静默通过；cp 会抛 EEXIST。
+        // 逐条目复制可往已存在的目标目录上叠加内容，等价于 cpSync 的这一层语义。
+        // 边界：仅在子目录层级也都不存在时才等价——若 destination/sub 已存在，
+        // 逐条目的 cp 会抛 ERR_FS_CP_EEXIST，而 cpSync 仍静默通过。
+        for (const entry of fs.readdirSync(source)) {
+            await copyTree(path.join(source, entry), path.join(destination, entry), {
+                force: false,
+                errorOnExist: true
+            });
+        }
+
+        expect(fs.readFileSync(path.join(destination, 'a.txt'), 'utf8')).toBe('A');
+        expect(fs.readFileSync(path.join(destination, 'sub', 'b.txt'), 'utf8')).toBe('B');
+    });
+
+    test('force:false + errorOnExist:true 时目标已存在则抛错（不静默覆盖）', async () => {
+        const source = path.join(root, 'source');
+        writeTree(source);
+        const destination = path.join(root, 'destination');
+        fs.mkdirSync(destination, { recursive: true });
+        fs.writeFileSync(path.join(destination, 'a.txt'), 'EXISTING', 'utf8');
+
+        await expect(copyTree(source, destination, { force: false, errorOnExist: true })).rejects.toMatchObject({
+            code: 'ERR_FS_CP_EEXIST'
+        });
+        expect(fs.readFileSync(path.join(destination, 'a.txt'), 'utf8')).toBe('EXISTING');
+    });
+
+    test('force:true 时覆盖已有内容', async () => {
+        const source = path.join(root, 'source');
+        writeTree(source);
+        const destination = path.join(root, 'destination');
+        fs.mkdirSync(destination, { recursive: true });
+        fs.writeFileSync(path.join(destination, 'a.txt'), 'EXISTING', 'utf8');
+
+        await copyTree(source, destination, { force: true });
+
+        expect(fs.readFileSync(path.join(destination, 'a.txt'), 'utf8')).toBe('A');
+    });
+
+    // 全量并行跑测试时磁盘 IO 被其他用例抢满，准备+复制的绝对耗时不确定，
+    // 这里显式放宽超时；用例本身验证的是「定时器能否在复制期间触发」，与耗时无关。
+    test('复制期间不阻塞事件循环（选异步的核心理由）', async () => {
+        // 回归：copyTree 存在的意义就是「不冻结主进程」。cpSync 复制大目录时整段
+        // 卡死（2 万文件实测约 11s，窗口无响应、IPC 全停），这里用可观的目录量确认
+        // 异步实现期间定时器仍能正常触发。
+        const source = path.join(root, 'many');
+        const files = 400;
+        for (let index = 0; index < 20; index += 1) {
+            fs.mkdirSync(path.join(source, `dir-${index}`), { recursive: true });
+        }
+        for (let index = 0; index < files; index += 1) {
+            const directory = path.join(source, `dir-${index % 20}`);
+            fs.writeFileSync(path.join(directory, `f-${index}.txt`), 'x'.repeat(4096), 'utf8');
+        }
+
+        let ticks = 0;
+        const timer = setInterval(() => {
+            ticks += 1;
+        }, 1);
+        try {
+            await copyTree(source, path.join(root, 'many-copy'));
+        } finally {
+            clearInterval(timer);
+        }
+
+        expect(fs.readdirSync(path.join(root, 'many-copy'))).toHaveLength(20);
+        // 同步实现下这些定时器一次都跑不到（事件循环整段被占用）
+        expect(ticks).toBeGreaterThan(0);
+    }, 30000);
 });

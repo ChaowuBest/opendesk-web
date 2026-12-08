@@ -515,8 +515,8 @@ export default class AgentOfficeWorker extends BaseWorker {
         return this.repository.scanSkillSources(rootDirectory);
     }
 
-    addSkill(staffId: string, sourcePath: string) {
-        const skill = this.repository.addSkill(staffId, sourcePath);
+    async addSkill(staffId: string, sourcePath: string) {
+        const skill = await this.repository.addSkill(staffId, sourcePath);
         void this.emitEvent('staffsChanged');
         return skill;
     }

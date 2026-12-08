@@ -27,6 +27,7 @@ import { getHarmonyHomeDirectory, getHarmonyRuntimeEnvironment } from '../../pla
 import { getTaskTrashDirectory, getTrashRootDirectory } from './setting.js';
 import { getTempDir } from './temp.js';
 import { logger } from './logger.js';
+import { copyTree } from '../../utils/path.js';
 
 /** summary.json 中的单条删除记录（字段名与各沙箱原生层写入的 JSON 保持一致）。 */
 export interface TrashEntry {
@@ -295,7 +296,7 @@ function ensureParentDirectory(parent: string): void {
  * （UI 提示无需找回）；不同返回 `exists: true` + 现有文件修改时间
  * （UI 弹覆盖确认），`overwrite: true` 时执行覆盖。
  */
-export function restoreTrashEntry(options: TrashRestoreOptions): TrashRestoreResult {
+export async function restoreTrashEntry(options: TrashRestoreOptions): Promise<TrashRestoreResult> {
     const { taskId, uuid, overwrite } = options;
     if (!UUID_PATTERN.test(uuid)) {
         return { restored: false, message: 'invalid trash uuid', code: 'invalid_uuid' };
@@ -350,7 +351,7 @@ export function restoreTrashEntry(options: TrashRestoreOptions): TrashRestoreRes
     }
     try {
         // 目录条目递归复制；已存在目标（overwrite=true）直接覆盖
-        fs.cpSync(backPath, target, { recursive: true, force: overwrite, errorOnExist: !overwrite });
+        await copyTree(backPath, target, { force: overwrite, errorOnExist: !overwrite });
         return { restored: true, target };
     } catch (error) {
         logger.warn(`[trash] 恢复失败: ${backPath} -> ${target} ${error}`);
@@ -384,11 +385,11 @@ export function getTrashPreviewRoot(): string {
  * 正确的程序。.back 落盘后内容不可变，副本已存在时直接复用（临时目录由系统
  * 或应用退出清理）。返回副本路径；失败返回 message（技术信息）与 code（供 UI 本地化）。
  */
-export function prepareTrashPreviewCopy(options: TrashPreviewOptions): {
+export async function prepareTrashPreviewCopy(options: TrashPreviewOptions): Promise<{
     path?: string;
     message?: string;
     code?: TrashFailureCode;
-} {
+}> {
     const { taskId, uuid } = options;
     if (!UUID_PATTERN.test(uuid)) {
         return { message: 'invalid trash uuid', code: 'invalid_uuid' };
@@ -419,7 +420,7 @@ export function prepareTrashPreviewCopy(options: TrashPreviewOptions): {
         try {
             fs.mkdirSync(path.dirname(previewPath), { recursive: true });
             // 目录条目递归复制（openPath 打开目录时呈现文件管理器视图）
-            fs.cpSync(backPath, previewPath, { recursive: true });
+            await copyTree(backPath, previewPath);
         } catch (error) {
             logger.warn(`[trash] 创建预览副本失败: ${backPath} -> ${previewPath} ${error}`);
             return { message: `cannot create preview copy: ${error}`, code: 'copy_failed' };
@@ -442,7 +443,7 @@ export interface TrashPreviewCleanupOptions {
  * （Windows 上跳过留待下次，POSIX 上查看器仍持有 fd 可继续查看）。
  * 返回删除的副本数量。
  */
-export function cleanupTrashPreviewCopies(options?: TrashPreviewCleanupOptions): number {
+export async function cleanupTrashPreviewCopies(options?: TrashPreviewCleanupOptions): Promise<number> {
     const previewRoot = options?.previewRoot ?? getTrashPreviewRoot();
     const now = options?.now ?? Date.now();
     const maxAgeMs = options?.maxAgeMs ?? TRASH_PREVIEW_RETENTION_MS;
@@ -455,10 +456,12 @@ export function cleanupTrashPreviewCopies(options?: TrashPreviewCleanupOptions):
             return false; // stat 失败（已消失/无权限）时保守保留
         }
     };
-    const removeIfExpired = (p: string): void => {
+    const removeIfExpired = async (p: string): Promise<void> => {
         if (!isExpired(p)) return;
         try {
-            fs.rmSync(p, { recursive: true, force: true });
+            // 异步删除：预览副本可能是一整个目录（"打开"目录条目时生成），同步
+            // rmSync 会把主进程冻住
+            await fs.promises.rm(p, { recursive: true, force: true });
             removed++;
         } catch (error) {
             // 被查看器占用等：跳过留待下次清扫
@@ -491,7 +494,7 @@ export function cleanupTrashPreviewCopies(options?: TrashPreviewCleanupOptions):
             uuidDirs = fs.readdirSync(taskDir);
         } catch {
             // 顶层散落文件（防御）：按年龄清理
-            removeIfExpired(taskDir);
+            await removeIfExpired(taskDir);
             continue;
         }
         for (const uuidEntry of uuidDirs) {
@@ -500,11 +503,11 @@ export function cleanupTrashPreviewCopies(options?: TrashPreviewCleanupOptions):
             try {
                 names = fs.readdirSync(uuidDir);
             } catch {
-                removeIfExpired(uuidDir);
+                await removeIfExpired(uuidDir);
                 continue;
             }
             for (const name of names) {
-                removeIfExpired(path.join(uuidDir, name));
+                await removeIfExpired(path.join(uuidDir, name));
             }
             // 副本清空后收敛空的 uuid 目录
             removeEmptyDirectory(uuidDir);
@@ -518,11 +521,9 @@ export function cleanupTrashPreviewCopies(options?: TrashPreviewCleanupOptions):
 /** 预览副本周期清扫（运行期每 2 小时一次；启动时的首次清扫由 initializeTrash 完成）。 */
 export function startTrashPreviewCleanupScheduler(): () => void {
     const timer = setInterval(() => {
-        try {
-            cleanupTrashPreviewCopies();
-        } catch (error) {
+        void cleanupTrashPreviewCopies().catch((error: unknown) => {
             logger.warn(`[trash] 预览副本周期清扫失败（忽略）: ${error}`);
-        }
+        });
     }, TRASH_PREVIEW_CLEANUP_INTERVAL_MS);
     timer.unref?.();
     return () => clearInterval(timer);
@@ -543,7 +544,7 @@ export interface TrashCleanupOptions {
 }
 
 /** 清理过期回收站目录，返回被清理的任务 ID 列表。失败逐目录容忍，不抛出。 */
-export function cleanupExpiredTrash(options: TrashCleanupOptions): string[] {
+export async function cleanupExpiredTrash(options: TrashCleanupOptions): Promise<string[]> {
     const trashRoot = options.trashRoot ?? getTrashRootDirectory();
     const now = options.now ?? Date.now();
     const maxAgeMs = options.maxAgeMs ?? TRASH_RETENTION_MS;
@@ -564,7 +565,8 @@ export function cleanupExpiredTrash(options: TrashCleanupOptions): string[] {
         const effectiveActiveMs = Number.isFinite(lastActiveMs) && lastActiveMs > 0 ? lastActiveMs : dirMtime;
         if (now - effectiveActiveMs < maxAgeMs) continue;
         try {
-            fs.rmSync(taskDir, { recursive: true, force: true });
+            // 任务回收站可能包含整棵被删目录，异步删除避免冻结主进程
+            await fs.promises.rm(taskDir, { recursive: true, force: true });
             removed.push(taskId);
         } catch (error) {
             logger.warn(`[trash] 清理回收站目录失败（跳过）: ${taskDir} ${error}`);
@@ -581,12 +583,17 @@ export function cleanupExpiredTrash(options: TrashCleanupOptions): string[] {
  * "最后一次用户交互超过 7 天"的任务的回收站（未知任务的孤儿目录按目录修改
  * 时间兜底）。taskProvider 由调用方传入任务管理器的交互时间快照；异常只记日志
  * 不阻塞启动。
+ *
+ * options 仅供测试注入目录：不传时分别取 getTrashPreviewRoot / getTrashRootDirectory。
  */
-export function initializeTrash(taskProvider?: () => Map<string, Date | number | string | undefined>): string[] {
+export async function initializeTrash(
+    taskProvider?: () => Map<string, Date | number | string | undefined>,
+    options: { previewRoot?: string; trashRoot?: string; now?: number } = {}
+): Promise<string[]> {
     ensureTrashRootDirectory();
     // 预览副本清扫（上次会话残留；运行期由 startTrashPreviewCleanupScheduler 周期执行）
     try {
-        cleanupTrashPreviewCopies();
+        await cleanupTrashPreviewCopies({ previewRoot: options.previewRoot, now: options.now });
     } catch (error) {
         logger.warn(`[trash] 清扫预览副本失败（忽略）: ${error}`);
     }
@@ -598,5 +605,5 @@ export function initializeTrash(taskProvider?: () => Map<string, Date | number |
             logger.warn(`[trash] 获取任务交互时间失败（仅按目录时间清理）: ${error}`);
         }
     }
-    return cleanupExpiredTrash({ retained });
+    return await cleanupExpiredTrash({ retained, trashRoot: options.trashRoot, now: options.now });
 }

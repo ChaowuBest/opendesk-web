@@ -475,7 +475,7 @@ async function main(args: CommandLineArgs) {
         GlobalState.initialize();
         initializeRegistry();
         // 统一回收站：确保 trash/ 根目录存在，并清理超过 7 天无交互任务的回收站
-        initializeTrash(() => {
+        await initializeTrash(() => {
             const state = GlobalState.getInstance().taskManagerState;
             const tasks = state.getTaskList();
             return new Map(tasks.map((task) => [task.task_id, task.updated_at] as const));
@@ -514,7 +514,7 @@ async function main(args: CommandLineArgs) {
         initializeHarnesses();
 
         // 统一回收站：确保 trash/ 根目录存在，并清理超过 7 天无交互任务的回收站
-        initializeTrash(() => {
+        await initializeTrash(() => {
             const state = GlobalState.getInstance().taskManagerState;
             const tasks = state.getTaskList();
             return new Map(tasks.map((task) => [task.task_id, task.updated_at] as const));

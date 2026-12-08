@@ -4184,15 +4184,13 @@ async function startApplication(): Promise<void> {
         dropDeprecatedLogs().catch(() => {});
 
         // 统一回收站：确保 trash/ 根目录存在，并清理最后一次用户交互超过 7 天
-        // 的任务的回收站（不阻塞主流程，失败仅记日志）
-        try {
-            initializeTrash(() => {
-                const state = GlobalState.getInstance().taskManagerState;
-                return new Map(state.getTaskList().map((task) => [task.task_id, task.updated_at] as const));
-            });
-        } catch (error) {
+        // 的任务的回收站（异步执行，不阻塞主流程，失败仅记日志）
+        void initializeTrash(() => {
+            const state = GlobalState.getInstance().taskManagerState;
+            return new Map(state.getTaskList().map((task) => [task.task_id, task.updated_at] as const));
+        }).catch((error: unknown) => {
             logger.warn(`初始化统一回收站失败（忽略）: ${error}`);
-        }
+        });
         // 运行期周期清扫"打开"生成的预览副本（保留期 24 小时）
         startTrashPreviewCleanupScheduler();
     });

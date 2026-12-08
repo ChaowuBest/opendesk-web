@@ -178,6 +178,54 @@ describe('pluginmgr managed installation', () => {
         );
     });
 
+    test('从非 ASCII 路径安装插件目录（cpSync 在 Windows 上会直接终止进程）', async () => {
+        // 回归：Windows 上 cpSync 递归复制时只要源路径含非 ASCII 字符，进程会在原生层
+        // 直接终止（0xC0000409 / 0xC0000005，POSIX 侧 SIGSEGV），不是可捕获的异常。
+        // 用中文用户名目录 + 中文插件目录名 + 中文资源目录复现这条路径，确保安装能正常完成。
+        // 这里源路径全为 unicode、安装目标（configDirectory 派生的暂存目录）为 ASCII，
+        // 正是真实环境下「用户在中文目录里选中插件、装进自己的配置目录」的形态。
+        //
+        // 守卫形式提醒：这类崩溃不是断言失败，而是整个测试进程消失（worker crash）。
+        // 实现被改回 cpSync 时看到的是 suite 崩溃，别把「有测试」当成「被断言守住」。
+        const unicodeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'opendesk-plugin-中文-'));
+        const sourceDirectory = path.join(unicodeRoot, '桌面', '我的插件');
+        const skillDirectory = path.join(sourceDirectory, 'skills', '代码评审');
+        try {
+            fs.mkdirSync(skillDirectory, { recursive: true });
+            fs.writeFileSync(path.join(sourceDirectory, 'index.mjs'), 'export default {};');
+            fs.writeFileSync(path.join(skillDirectory, 'SKILL.md'), '# 评审');
+            fs.writeFileSync(
+                path.join(sourceDirectory, 'opendesk.plugin.json'),
+                JSON.stringify({
+                    id: 'unicode-path-plugin',
+                    version: '1.0.0',
+                    entry: './index.mjs',
+                    apiVersion: 1,
+                    capabilities: ['skill'],
+                    resources: { skills: ['./skills/代码评审'] }
+                })
+            );
+
+            const result = await installPlugin(sourceDirectory, { configDirectory, runNpm: async () => {} });
+
+            expect(result).toEqual({ success: true, id: 'unicode-path-plugin' });
+            // 内容必须完整落盘，而不是“不崩但少文件”
+            expect(
+                fs.existsSync(
+                    path.join(
+                        getPluginsDirectory(configDirectory),
+                        'unicode-path-plugin',
+                        'skills',
+                        '代码评审',
+                        'SKILL.md'
+                    )
+                )
+            ).toBe(true);
+        } finally {
+            fs.rmSync(unicodeRoot, { recursive: true, force: true });
+        }
+    });
+
     test('直接安装带运行时依赖的插件目录会安装依赖', async () => {
         const sourceDirectory = path.join(configDirectory, 'local-package-plugin');
         let npmCalled = false;
