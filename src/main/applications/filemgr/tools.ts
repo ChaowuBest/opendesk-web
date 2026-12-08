@@ -842,14 +842,7 @@ function recordWriteReadState(
 export function validateFileWasReadForWrite(
     taskState: TaskState | undefined,
     filePath: string,
-    _currentContent?: string,
-    /**
-     * 是否要求「全量读」。
-     * - 全文覆盖（writeFile overwrite）→ true：读了一半就重写会丢掉未读内容；
-     * - 精确编辑（editFile/searchReplace）→ false：只改 oldString，不会丢内容，
-     *   部分读（或大文件分段读）即可；否则大文件永远无法通过全量读 → 死锁。
-     */
-    requireFullRead = true
+    _currentContent?: string
 ): FileReadValidationResult {
     if (!taskState) {
         return { ok: true };
@@ -876,7 +869,7 @@ export function validateFileWasReadForWrite(
         };
     }
 
-    if (state.isPartialView === true && requireFullRead) {
+    if (state.isPartialView === true) {
         return {
             ok: false,
             reason: 'partial_view',
@@ -898,14 +891,13 @@ export function validateFileWasReadForWrite(
 function validateFileWasReadForWriteIfEnabled(
     taskState: TaskState | undefined,
     filePath: string,
-    currentContent?: string,
-    requireFullRead = true
+    currentContent?: string
 ): FileReadValidationResult {
     if (!isEnforceFileReadBeforeWriteEnabled()) {
         return { ok: true };
     }
 
-    return validateFileWasReadForWrite(taskState, filePath, currentContent, requireFullRead);
+    return validateFileWasReadForWrite(taskState, filePath, currentContent);
 }
 
 export class ReadFileTool extends BaseTool<typeof readFileSchema> {
