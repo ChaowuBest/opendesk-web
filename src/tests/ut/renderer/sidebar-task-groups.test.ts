@@ -1,5 +1,4 @@
 import {
-    buildSidebarFavoritesResults,
     buildSidebarTaskGroups,
     countSidebarVisibleRootTasks,
     getSidebarRecentRootTasks,
@@ -24,6 +23,41 @@ function task(task_id: string, created_at: string, overrides: Partial<SidebarTas
 }
 
 describe('sidebar task grouping', () => {
+    test('shows pinned roots once above today and earlier, excluding automatic tasks even when pinned', () => {
+        const tasks = [
+            task('today-task', '2026-07-29T09:00:00'),
+            task('older-task', '2026-07-28T09:00:00'),
+            task('pinned-task', '2026-07-27T09:00:00'),
+            task('auto', '2026-07-29T10:00:00', { internal: true }),
+            task('child', '2026-07-29T10:01:00', { parent_id: 'pinned-task' })
+        ];
+        const groups = buildSidebarTaskGroups(tasks, 'time', now, new Set(['pinned-task', 'auto', 'child']));
+        expect(groups.map(({ id, items }) => [id, items.map(({ task }) => task.task_id)])).toEqual([
+            ['pinned', ['pinned-task']],
+            ['today', ['today-task']],
+            ['earlier', ['older-task']]
+        ]);
+        expect(groups[0].items[0].children.map(({ task_id }) => task_id)).toEqual(['child']);
+    });
+
+    test('moves pinned roots and their children out of workspace groups into the leading pinned group', () => {
+        const groups = buildSidebarTaskGroups(
+            [
+                task('pinned', '2026-07-29T09:00:00'),
+                task('child', '2026-07-29T09:01:00', { parent_id: 'pinned' }),
+                task('other', '2026-07-29T08:00:00', { workspace: '/work/Other' })
+            ],
+            'workspace',
+            now,
+            new Set(['pinned'])
+        );
+        expect(groups.map(({ id, items }) => [id, items.map(({ task }) => task.task_id)])).toEqual([
+            ['pinned', ['pinned']],
+            ['workspace:/work/Other', ['other']]
+        ]);
+        expect(groups[0].items[0].children.map(({ task_id }) => task_id)).toEqual(['child']);
+    });
+
     describe('isRootTask', () => {
         test('无 parent_id 视为根任务', () => {
             expect(isRootTask(task('root', '2026-07-29T10:00:00'), [])).toBe(true);
@@ -125,7 +159,7 @@ describe('sidebar task grouping', () => {
         expect(running.map((item) => item.recentlyCompleted)).toEqual([false, true, true]);
     });
 
-    test('groups history into today, this week, earlier and automatic tasks', () => {
+    test('groups regular history into pinned, today and earlier', () => {
         const tasks = [
             task('today', '2026-07-29T09:00:00'),
             task('this-week', '2026-07-27T09:00:00'),
@@ -136,12 +170,11 @@ describe('sidebar task grouping', () => {
 
         const groups = buildSidebarTaskGroups(tasks, 'time', now);
 
-        expect(groups.map((group) => group.id)).toEqual(['today', 'this-week', 'earlier', 'automatic']);
+        expect(groups.map((group) => group.id)).toEqual(['pinned', 'today', 'earlier']);
         expect(groups.map((group) => group.items.map((item) => item.task.task_id))).toEqual([
+            [],
             ['running', 'today'],
-            ['this-week'],
-            ['earlier'],
-            ['automatic']
+            ['this-week', 'earlier']
         ]);
     });
 
@@ -155,13 +188,13 @@ describe('sidebar task grouping', () => {
         const groups = buildSidebarTaskGroups(tasks, 'time', now);
 
         const todayIds = groups.find((g) => g.id === 'today')!.items.map((i) => i.task.task_id);
-        const thisWeekIds = groups.find((g) => g.id === 'this-week')!.items.map((i) => i.task.task_id);
+        const earlierIds = groups.find((g) => g.id === 'earlier')!.items.map((i) => i.task.task_id);
         expect(todayIds).toContain('running-today');
         expect(todayIds).toContain('stopped-today');
-        expect(thisWeekIds).toContain('running-this-week');
+        expect(earlierIds).toContain('running-this-week');
     });
 
-    test('groups history by normalized workspace and keeps automatic tasks separate', () => {
+    test('groups regular history by normalized workspace', () => {
         const tasks = [
             task('open-desk-a', '2026-07-29T09:00:00'),
             task('open-desk-b', '2026-07-28T09:00:00', { workspace: '/work/OpenDesk/' }),
@@ -175,18 +208,16 @@ describe('sidebar task grouping', () => {
         expect(groups.map((group) => group.id)).toEqual([
             'workspace:/work/OpenDesk',
             'workspace:/work/notes',
-            'workspace:',
-            'automatic'
+            'workspace:'
         ]);
         expect(groups[0]).toMatchObject({
             label: 'OpenDesk',
             workspace: '/work/OpenDesk'
         });
         expect(groups[0].items.map((item) => item.task.task_id)).toEqual(['open-desk-a', 'open-desk-b']);
-        expect(groups[3].items.map((item) => item.task.task_id)).toEqual(['automatic']);
     });
 
-    test('orders workspaces by latest activity and folds all but the latest three into other', () => {
+    test('keeps each workspace as a folder and sorts by latest activity', () => {
         const groups = buildSidebarTaskGroups(
             [
                 task('alpha-older', '2026-07-20T09:00:00', {
@@ -230,12 +261,12 @@ describe('sidebar task grouping', () => {
             'workspace:/work/alpha',
             'workspace:/work/bravo',
             'workspace:/work/charlie',
-            'other-workspaces',
-            'automatic'
+            'workspace:/work/delta',
+            'workspace:/work/echo',
+            'workspace:/work/foxtrot'
         ]);
         expect(groups[0].items.map((item) => item.task.task_id)).toEqual(['alpha-latest', 'alpha-older']);
-        expect(groups[3].items.map((item) => item.task.task_id)).toEqual(['delta', 'echo', 'foxtrot']);
-        expect(groups[4].items.map((item) => item.task.task_id)).toEqual(['automatic-running']);
+        expect(groups.slice(3).map(({ items }) => items[0].task.task_id)).toEqual(['delta', 'echo', 'foxtrot']);
     });
 
     test('orders tasks by their latest available activity timestamp', () => {
@@ -250,7 +281,7 @@ describe('sidebar task grouping', () => {
             now
         );
 
-        expect(groups[0].items.map((item) => item.task.task_id)).toEqual([
+        expect(groups.find(({ id }) => id === 'today')!.items.map((item) => item.task.task_id)).toEqual([
             'older-created-but-updated',
             'newer-created'
         ]);
@@ -270,56 +301,6 @@ describe('sidebar task grouping', () => {
         const earlierIds = groups.find((g) => g.id === 'earlier')!.items.map((i) => i.task.task_id);
         expect(todayIds).toContain('old-task');
         expect(earlierIds).not.toContain('old-task');
-    });
-
-    test('moves earlier task to this-week group when updated_at is this week', () => {
-        const tasks = [
-            task('old-task', '2026-07-10T09:00:00', {
-                updated_at: '2026-07-28T10:00:00'
-            })
-        ];
-
-        const groups = buildSidebarTaskGroups(tasks, 'time', now);
-
-        const thisWeekIds = groups.find((g) => g.id === 'this-week')!.items.map((i) => i.task.task_id);
-        const earlierIds = groups.find((g) => g.id === 'earlier')!.items.map((i) => i.task.task_id);
-        expect(thisWeekIds).toContain('old-task');
-        expect(earlierIds).not.toContain('old-task');
-    });
-});
-
-describe('sidebar favorites results', () => {
-    test('includes running tasks', () => {
-        const tasks = [
-            task('stopped', '2026-07-29T09:00:00'),
-            task('running', '2026-07-29T11:00:00', { task_status: 'running' })
-        ];
-
-        const results = buildSidebarFavoritesResults(tasks);
-
-        expect(results.map((item) => item.task.task_id)).toEqual(['running', 'stopped']);
-    });
-
-    test('returns results sorted by activity timestamp', () => {
-        const tasks = [
-            task('old-updated', '2026-07-19T09:00:00', { updated_at: '2026-07-29T11:00:00' }),
-            task('recent', '2026-07-29T09:00:00')
-        ];
-
-        const results = buildSidebarFavoritesResults(tasks);
-
-        expect(results.map((item) => item.task.task_id)).toEqual(['old-updated', 'recent']);
-    });
-
-    test('includes running tasks even when all are running', () => {
-        const tasks = [
-            task('running-1', '2026-07-29T10:00:00', { task_status: 'running' }),
-            task('running-2', '2026-07-29T11:00:00', { task_status: 'running' })
-        ];
-
-        const results = buildSidebarFavoritesResults(tasks);
-
-        expect(results.map((item) => item.task.task_id)).toEqual(['running-2', 'running-1']);
     });
 });
 

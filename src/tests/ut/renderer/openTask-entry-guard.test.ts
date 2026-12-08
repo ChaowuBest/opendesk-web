@@ -46,6 +46,7 @@ function makeElementStub(tag: string, createdViews: any[]): any {
         remove() {}
     };
     if (tag === 'task-view') {
+        el.isConnected = true;
         el.markViewShown = () => undefined;
         el.reloadCount = 0;
         el.reload = () => {
@@ -110,6 +111,7 @@ function makeShell(
         clearTimeout: timers.clearTimeout,
         Date,
         Promise,
+        AbortController,
         Object,
         CustomEvent,
         window: {
@@ -143,11 +145,20 @@ function makeShell(
         function showNonApp() {}
         function sweepExcessTaskViews() {}
         function openHomePage() {}
+        var disabledFeatureIds = {};
         `,
         shell
     );
     vm.runInContext(
         sourceBetween(rendererHtml, 'function isTaskViewVisibleInForeground(', 'async function needsWizard() {'),
+        shell
+    );
+    vm.runInContext(
+        sourceBetween(rendererHtml, 'function removeTaskViewCache(', 'function clearAllTaskViewCache('),
+        shell
+    );
+    vm.runInContext(
+        sourceBetween(rendererHtml, 'async function ensureTaskViewExists(', 'window.globalControlAPI ='),
         shell
     );
     // 高亮桩必须在脚本执行后才接上，否则会被上面注入的同名变量初始化覆盖
@@ -236,8 +247,21 @@ describe('index.html openTask entry guard', () => {
         // 高亮仍要同步到位，短路不能把侧边栏活跃态丢掉
         const sidebarStub = vm.runInContext('mainSidebarStub', shell) as any;
         expect(sidebarStub.currentTaskId).toBe('task_same_1');
-        expect(sidebarStub.revealOptions).toEqual({ revealCurrentTask: true });
+        expect(sidebarStub.revealOptions).toEqual({ revealCurrentTask: true, openedAt: expect.any(Number) });
         expect(errors).toHaveLength(0);
+    });
+
+    test('only supplies a completion read timestamp for a visible foreground task view', async () => {
+        const createdViews: any[] = [];
+        const shell = makeShell(createdViews, []);
+        await shell.openTask('cached');
+        await shell.openTask('other');
+        createdViews[0].style.display = 'none';
+        expect(createdViews[0].isConnected).toBe(true);
+        shell.syncSidebarTaskHighlight('cached', Date.now());
+        expect(shell.mainSidebarStub.revealOptions.openedAt).toBeUndefined();
+        await shell.openTask('cached');
+        expect(shell.mainSidebarStub.revealOptions.openedAt).toEqual(expect.any(Number));
     });
 
     test('重复点击当前已打开的任务仍刷新最近访问时间', async () => {
@@ -273,5 +297,106 @@ describe('index.html openTask entry guard', () => {
         expect(createdViews[0].reloadCount).toBe(1);
         const loadingCount = createdElements.filter((el) => el.tagName === 'content-loading-view').length;
         expect(loadingCount).toBe(3);
+    });
+
+    test('回首页后，等待应用加载的子任务请求不能重新挂载页面', async () => {
+        const createdViews: any[] = [];
+        const shell = makeShell(createdViews, []);
+        let finishLoading!: () => void;
+        shell.window.applicationRegistryAPI.ensureFullyLoaded = () =>
+            new Promise<void>((resolve) => {
+                finishLoading = resolve;
+            });
+        const opening = shell.openTask('deleted-child');
+        await shell.openTask(null);
+        shell.removeTaskViewCache('deleted-child', true);
+        finishLoading();
+        await opening;
+
+        expect(createdViews).toHaveLength(0);
+        expect(shell.currentNonAppContent).toBe('home');
+        expect(shell.mainSidebarStub.currentTaskId).toBeNull();
+    });
+
+    test.each([
+        ['openWizard', 'wizard'],
+        ['openSettingEditor', 'setting'],
+        ['openAdvancedSettingEditor', 'setting'],
+        ['openLogView', 'logview'],
+        ['openPersonalCenter', 'personal-center'],
+        ['openMemory', 'memory']
+    ])('%s cancels a pending task navigation', async (method, destination) => {
+        const createdViews: any[] = [];
+        const shell = makeShell(createdViews, []);
+        const entry = sourceBetween(
+            rendererHtml,
+            '                openWizard: function',
+            '                openTask: openTask'
+        );
+        vm.runInContext('var returnFromWizard, getWizardReturnLabel; var navigation = {' + entry + '};', shell);
+        let finishLoading!: () => void;
+        shell.window.applicationRegistryAPI.ensureFullyLoaded = () =>
+            new Promise<void>((resolve) => {
+                finishLoading = resolve;
+            });
+
+        const opening = shell.openTask('pending');
+        shell.navigation[method]();
+        finishLoading();
+        await opening;
+
+        expect(createdViews).toHaveLength(0);
+        expect(shell.currentNonAppContent).toBe(destination);
+    });
+
+    test('驱逐仍在等待首屏就绪的子任务会回首页并释放等待计时器', async () => {
+        const timers = createTimerTracker();
+        const shell = makeShell([], [], timers);
+        const createElement = shell.document.createElement;
+        let ready!: () => void;
+        let signalMounted!: () => void;
+        const mounted = new Promise<void>((resolve) => {
+            signalMounted = resolve;
+        });
+        shell.document.createElement = (tag: string) => {
+            const el = createElement(tag);
+            if (tag === 'task-view') {
+                el.addEventListener = (name: string, callback: () => void) => {
+                    if (name === 'task-view-content-ready') {
+                        ready = callback;
+                        signalMounted();
+                    }
+                };
+            }
+            return el;
+        };
+        const opening = shell.openTask('deleted-child');
+        await mounted;
+        shell.removeTaskViewCache('deleted-child', true);
+        ready();
+        await opening;
+
+        expect(shell.currentNonAppContent).toBe('home');
+        expect(shell.mainSidebarStub.currentTaskId).toBeNull();
+        expect(shell.taskViewCache['deleted-child']).toBeUndefined();
+        expect(timers.pendingDelays()).not.toContain(10000);
+    });
+
+    test('删除任务会作废尚未挂载的后台视图请求', async () => {
+        const createdViews: any[] = [];
+        const shell = makeShell(createdViews, []);
+        let finishLoading!: () => void;
+        shell.window.applicationRegistryAPI.ensureFullyLoaded = () =>
+            new Promise<void>((resolve) => {
+                finishLoading = resolve;
+            });
+        const opening = shell.ensureTaskViewExists('deleted-child');
+        const duplicate = shell.ensureTaskViewExists('deleted-child');
+        shell.removeTaskViewCache('deleted-child', true);
+        finishLoading();
+        await Promise.all([opening, duplicate]);
+
+        expect(createdViews).toHaveLength(0);
+        expect(shell.taskViewCache['deleted-child']).toBeUndefined();
     });
 });

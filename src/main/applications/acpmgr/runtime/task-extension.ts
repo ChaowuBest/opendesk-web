@@ -209,6 +209,8 @@ export class AcpTaskExtension implements TaskExtension {
         this.task.updated_at = new Date();
         this.task.stop_requested_by_user = false;
         this.task.finished_at = undefined;
+        this.task.finished_successfully = false;
+        this.task.waiting_for_reply = false;
         this.task.runtimeInterrupt = undefined;
         this.task.task_manager_state.moveTaskToEnd(this.task);
         if (this.task.task_name === null) {
@@ -266,6 +268,7 @@ export class AcpTaskExtension implements TaskExtension {
                 this.activeTurn = undefined;
                 this.task.task_status = 'stopped';
                 this.task.finished_at = new Date();
+                this.task.finished_successfully = this.lastTurnStopReason === 'completed';
                 this.task.persistLater();
                 await this.task.sendSubscriptionFeedback();
                 this.task.task_manager_state.publishTaskListUpdate();

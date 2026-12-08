@@ -5,8 +5,15 @@ import { jest } from '@jest/globals';
 import { GlobalHooks } from '../../../main/aikernel/hooks.js';
 import { LLM } from '../../../main/aikernel/llm.js';
 import { AssistantMessage, AssistantResponse } from '../../../main/aikernel/messages.js';
+import { registerMainTaskTerminationHook } from '../../../main/aikernel/planning/harness.js';
 import { TaskManagerState, TaskState } from '../../../main/aikernel/states/tasks.js';
-import { serializeTaskSimplified } from '../../../main/aikernel/task/serializer.js';
+import {
+    deserializeTaskData,
+    deserializeTaskFromIndex,
+    serializeTask,
+    serializeTaskForIndex,
+    serializeTaskSimplified
+} from '../../../main/aikernel/task/serializer.js';
 import { Setting, setCustomOpendeskDirectory } from '../../../main/utils/setting.js';
 import { ModelRequestError } from '../../../main/utils/model-request-error.js';
 import { AbstractPlatform, setPlatform } from '../../../platforms/base.js';
@@ -144,6 +151,7 @@ describe('task failed status on model error termination', () => {
         expect(task.finished_at).toBeDefined();
         // 简化快照直接携带 failed 状态，无需额外字段
         expect(serializeTaskSimplified(task).task_status).toBe('failed');
+        expect(serializeTaskSimplified(task).finished_successfully).toBe(false);
         await finished;
     });
 
@@ -161,6 +169,58 @@ describe('task failed status on model error termination', () => {
         const assistant = task.chat_context.lastMessage() as AssistantMessage;
         expect(assistant.content.some((part) => part.type === 'error')).toBe(false);
         expect(task.task_status).toBe('stopped');
+        expect(serializeTaskSimplified(task).finished_successfully).toBe(true);
+        const full = deserializeTaskData(JSON.parse(JSON.stringify(serializeTask(task))), task.task_manager_state);
+        const lazy = deserializeTaskFromIndex(serializeTaskForIndex(task), 'unused.json', task.task_manager_state);
+        expect(full.toSimplifiedJSON().finished_successfully).toBe(true);
+        expect(lazy.toSimplifiedJSON().finished_successfully).toBe(true);
+    });
+
+    test('a system stop has a finish time without a successful outcome', () => {
+        const task = createTask();
+        mockTurnInfrastructure(task);
+        task.task_status = 'running';
+        task.stop('system');
+        expect(serializeTaskSimplified(task)).toMatchObject({
+            task_status: 'stopped',
+            finished_at: expect.any(String),
+            finished_successfully: false
+        });
+    });
+
+    test('publishes and persists that the final reply asks a follow-up question', async () => {
+        const task = createTask();
+        const processSpy = mockTurnInfrastructure(task);
+        jest.mocked(task.hooks.checkBeforeFinishTurn).mockRestore();
+        registerMainTaskTerminationHook();
+        jest.mocked(LLM.ask).mockResolvedValue('question');
+        const published: ReturnType<typeof serializeTaskSimplified>[] = [];
+        jest.mocked(task.task_manager_state.publishTaskListUpdate).mockImplementation(() => {
+            published.push(...task.task_manager_state.getTaskList());
+        });
+        jest.spyOn(LLM, 'streamComplete').mockImplementation(async function* () {
+            yield textResponse('The draft is ready. Would you like another version?');
+        });
+        await task.submitUserMessage('do work');
+        await (processSpy.mock.results[0]?.value as Promise<void>);
+
+        expect(task.lastTerminationState).toBe('question');
+        expect(published.at(-1)).toMatchObject({
+            task_status: 'stopped',
+            finished_at: expect.any(String),
+            finished_successfully: false,
+            waiting_for_reply: true
+        });
+        const full = deserializeTaskData(JSON.parse(JSON.stringify(serializeTask(task))), task.task_manager_state);
+        const lazy = deserializeTaskFromIndex(serializeTaskForIndex(task), 'unused.json', task.task_manager_state);
+        expect(full.toSimplifiedJSON().waiting_for_reply).toBe(true);
+        expect(lazy.toSimplifiedJSON().waiting_for_reply).toBe(true);
+
+        jest.mocked(LLM.ask).mockResolvedValue('finished');
+        await task.submitUserMessage('Use the first version.');
+        expect(serializeTaskSimplified(task).waiting_for_reply).toBe(false);
+        await (processSpy.mock.results[1]?.value as Promise<void>);
+        expect(published.at(-1)).toMatchObject({ finished_successfully: true, waiting_for_reply: false });
     });
 
     test('a recovered round after hook rejection ends as stopped, not failed', async () => {

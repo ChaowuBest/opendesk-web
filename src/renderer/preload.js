@@ -169,8 +169,8 @@ function exposeTaskManagerAPI() {
                 throw new Error(result.message);
             }
         },
-        removeTask: async (taskId) => {
-            const result = await ipcRenderer.invoke('taskManager:removeTask', taskId);
+        removeTask: async (taskId, includeRemovedIds = false) => {
+            const result = await ipcRenderer.invoke('taskManager:removeTask', taskId, includeRemovedIds);
             if (result.status === 'ok') {
                 return result.data;
             } else {

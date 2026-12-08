@@ -204,7 +204,7 @@ describe('sidebarMultiSelect 纯逻辑', () => {
             controller.destroy();
         });
 
-        test('光标拖到列表下边缘时自动滚动展开分组的内层滚动容器', async () => {
+        test('光标拖到列表下边缘时自动滚动任务历史', async () => {
             jest.useFakeTimers();
             try {
                 const { harness, controller, state } = await setupMouseHarness(false, 4);
@@ -216,25 +216,6 @@ describe('sidebarMultiSelect 纯逻辑', () => {
                 // 光标（y=195）在 .group-body（20..190）之外、外层 .groups（0..200）之内：
                 // 内层已到视觉边界，自动滚动应作用在外层容器上
                 expect(harness.outerScrollTop).toBeGreaterThan(0);
-                expect(state.multi).toBe(false);
-                controller.destroy();
-            } finally {
-                jest.useRealTimers();
-            }
-        });
-
-        test('光标拖进展开分组内部时自动滚动内层 body 而不是外层', async () => {
-            jest.useFakeTimers();
-            try {
-                const { harness, controller, state } = await setupMouseHarness(false, 4);
-                const row1 = harness.container.querySelector('.row[data-task_id="t1"]') as HTMLElement;
-                harness.mouseDown(row1, 100, 100);
-                // 光标落在内层 body（20..190）内且接近其下边缘 → 滚内层
-                harness.mouseMove(100, 185);
-                await jest.advanceTimersByTimeAsync(50);
-
-                expect(harness.innerScrollTop).toBeGreaterThan(0);
-                expect(harness.outerScrollTop).toBe(0);
                 expect(state.multi).toBe(false);
                 controller.destroy();
             } finally {

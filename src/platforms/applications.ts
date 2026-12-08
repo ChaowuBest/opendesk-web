@@ -48,6 +48,8 @@ export type ApplicationClass = Omit<typeof BaseApplication, 'prototype'> & (new 
 /** Common GUI applications; native-only providers may append their own applications. */
 export function getGuiApplicationClasses(): ApplicationClass[] {
     return [
+        SkillMgrApplication,
+        PluginMgrApplication,
         MailboxApplication,
         FileMgrApplication,
         CalendarApplication,
@@ -55,8 +57,6 @@ export function getGuiApplicationClasses(): ApplicationClass[] {
         BrowserApplication,
         SearchApplication,
         TerminalApplication,
-        SkillMgrApplication,
-        PluginMgrApplication,
         AppMgrApplication,
         McpMgrApplication,
         AcpMgrApplication,

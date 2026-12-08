@@ -38,14 +38,20 @@ describe('application menu visibility', () => {
     });
 
     test('hides applications that have no standalone entry', () => {
-        // agentgate 已并入「设置 → 安全中心」；skillmgr 由侧边栏「技能」直达。
-        // 两者都还带 showIcon=true（主进程侧仍在运行），但不应出现在应用列表里。
+        // 安全网关只在设置中打开，技能中心只加入侧边栏「更多」。
         expect(
             isApplicationVisibleInMenu({ bundleName: 'agentgate', showIcon: true, isExperimental: false }, undefined)
         ).toBe(false);
         expect(
             isApplicationVisibleInMenu({ bundleName: 'skillmgr', showIcon: true, isExperimental: false }, undefined)
         ).toBe(false);
+        expect(isApplicationVisibleInMenu({ bundleName: 'skillmgr', showIcon: true }, undefined, 'sidebar')).toBe(true);
+        expect(isApplicationVisibleInMenu({ bundleName: 'skillmgr', showIcon: false }, undefined, 'sidebar')).toBe(
+            false
+        );
+        expect(isApplicationVisibleInMenu({ bundleName: 'agentgate', showIcon: true }, undefined, 'sidebar')).toBe(
+            false
+        );
         // 与实验性开关无关：即使显式打开也不回到列表
         expect(
             isApplicationVisibleInMenu(

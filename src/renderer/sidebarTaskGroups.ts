@@ -22,6 +22,8 @@ export interface SidebarTask {
     created_at?: string;
     updated_at?: string;
     finished_at?: string;
+    finished_successfully?: boolean;
+    waiting_for_reply?: boolean;
     workspace?: string;
     [key: string]: unknown;
 }
@@ -51,7 +53,10 @@ export function isSidebarTaskVisible(task: SidebarTask | null | undefined): task
  * 2. attempt_completion 的 fail / ask 完成态。
  */
 export function isSidebarTaskFailed(task: SidebarTask): boolean {
-    return task.task_status === 'failed' || task.completion_status === 'fail' || task.completion_status === 'ask';
+    return (
+        task.task_status === 'failed' ||
+        (task.finished_successfully !== true && (task.completion_status === 'fail' || task.completion_status === 'ask'))
+    );
 }
 
 /**
@@ -123,10 +128,11 @@ function sortTreeItems(items: SidebarTaskTreeItem[]): SidebarTaskTreeItem[] {
 function buildRootItems(tasks: SidebarTask[]): SidebarTaskTreeItem[] {
     const childrenByParent = new Map<string, SidebarTask[]>();
     const roots: SidebarTask[] = [];
+    const taskIds = new Set(tasks.map((task) => task.task_id));
 
     for (const task of tasks) {
-        if (!isRootTask(task, tasks)) {
-            const parentId = task.parent_id ?? '';
+        const parentId = task.parent_id;
+        if (parentId && taskIds.has(parentId)) {
             const children = childrenByParent.get(parentId) ?? [];
             children.push(task);
             childrenByParent.set(parentId, children);
@@ -177,19 +183,21 @@ export function getSidebarRunningTasks(tasks: SidebarTask[], now: Date = new Dat
     return [...runningItems, ...recentlyCompletedItems];
 }
 
-export function buildSidebarFavoritesResults(tasks: SidebarTask[]): SidebarTaskTreeItem[] {
-    const rootItems = buildRootItems(tasks);
-    return sortTreeItems(rootItems);
-}
-
 export function buildSidebarTaskGroups(
     tasks: SidebarTask[],
     view: SidebarTaskView,
-    now: Date = new Date()
+    now: Date = new Date(),
+    pinnedTaskIds: ReadonlySet<string> = new Set()
 ): SidebarTaskGroup[] {
-    const rootItems = buildRootItems(tasks);
-    const automaticItems = rootItems.filter((item) => item.task.internal === true);
-    const regularItems = rootItems.filter((item) => item.task.internal !== true);
+    const visibleItems = buildRootItems(tasks)
+        .filter(({ task }) => task.internal !== true)
+        .map((item) => ({ ...item, children: item.children.filter((child) => child.internal !== true) }));
+    const pinnedGroup: SidebarTaskGroup = { id: 'pinned', label: 'pinned', items: [] };
+    const regularItems: SidebarTaskTreeItem[] = [];
+    for (const item of visibleItems) {
+        const items = pinnedTaskIds.has(item.task.task_id) ? pinnedGroup.items : regularItems;
+        items.push(item);
+    }
 
     if (view === 'workspace') {
         const workspaceGroups = new Map<string, SidebarTaskTreeItem[]>();
@@ -199,7 +207,7 @@ export function buildSidebarTaskGroups(
             items.push(item);
             workspaceGroups.set(workspace, items);
         }
-        const sortedWorkspaceGroups = [...workspaceGroups.entries()]
+        const groups = [...workspaceGroups.entries()]
             .map(([workspace, items]) => ({
                 id: `workspace:${workspace}`,
                 label: workspaceName(workspace),
@@ -210,48 +218,24 @@ export function buildSidebarTaskGroups(
                 (left, right) =>
                     getTaskActivityTimestamp(right.items[0].task) - getTaskActivityTimestamp(left.items[0].task)
             );
-        const visibleWorkspaceGroups = sortedWorkspaceGroups.slice(0, 3);
-        const otherWorkspaceItems = sortTreeItems(sortedWorkspaceGroups.slice(3).flatMap((group) => group.items));
-        return [
-            ...visibleWorkspaceGroups,
-            ...(otherWorkspaceItems.length > 0
-                ? [
-                      {
-                          id: 'other-workspaces',
-                          label: 'other-workspaces',
-                          items: otherWorkspaceItems
-                      }
-                  ]
-                : []),
-            {
-                id: 'automatic',
-                label: 'automatic',
-                items: automaticItems
-            }
-        ];
+        return pinnedGroup.items.length ? [pinnedGroup, ...groups] : groups;
     }
 
     const todayStart = startOfLocalDay(now).getTime();
-    const sevenDaysAgo = todayStart - 7 * 24 * 60 * 60 * 1000;
     const today: SidebarTaskTreeItem[] = [];
-    const thisWeek: SidebarTaskTreeItem[] = [];
     const earlier: SidebarTaskTreeItem[] = [];
 
     for (const item of regularItems) {
-        const activityAt = getTaskActivityTimestamp(item.task);
-        if (activityAt >= todayStart) {
+        if (getTaskActivityTimestamp(item.task) >= todayStart) {
             today.push(item);
-        } else if (activityAt >= sevenDaysAgo) {
-            thisWeek.push(item);
         } else {
             earlier.push(item);
         }
     }
 
     return [
+        pinnedGroup,
         { id: 'today', label: 'today', items: today },
-        { id: 'this-week', label: 'this-week', items: thisWeek },
-        { id: 'earlier', label: 'earlier', items: earlier },
-        { id: 'automatic', label: 'automatic', items: automaticItems }
+        { id: 'earlier', label: 'earlier', items: earlier }
     ];
 }

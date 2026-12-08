@@ -1207,7 +1207,7 @@ export class AttemptCompletionSubTaskTool extends BaseTool<typeof AttemptComplet
         // stop() 同步唤醒等待者，并将仍在执行的调用标为中断。
         if (toolCall) toolCall.status = 'success';
         toolResult.attachResult(JSON.stringify({ accepted: true, type: args.type }));
-        taskState?.stop('system');
+        taskState?.stop('system', args.type === 'success');
     }
 }
 

@@ -1888,6 +1888,9 @@ mailbox-entry-widget #email-body-content {
 }
 
 main-sidebar .sb-full-wrapper {
+    --sb-content-start-inset: 19px;
+    --sb-content-end-inset: 24px;
+
     display: flex;
     min-height: 0;
     overflow: hidden;
@@ -2096,129 +2099,57 @@ html[data-theme='dark'] .sb-chat-badge-failed {
     }
 }
 
-/* ---- Search bar v2 ---- */
-.sb-search-v2 {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin: 0 14px 10px;
-    padding: 8px 12px;
-    background: var(--od-bg-elevated);
-    border: 1px solid var(--od-border);
-    border-radius: 10px;
-    flex-shrink: 0;
-    transition: all 0.2s ease;
-}
-.sb-search-v2:focus-within {
-    border-color: var(--od-border-strong);
-    box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.04);
-}
-.sb-search-v2-icon {
-    color: #9ca3af;
-    font-size: var(--icon-lg);
-    flex-shrink: 0;
-}
-.sb-search-v2-input {
-    flex: 1;
-    border: none;
-    outline: none;
-    background: transparent;
-    font-family: inherit;
-    font-size: var(--fs-base);
-    color: var(--od-text);
-    min-width: 0;
-}
-.sb-search-v2-input::placeholder {
-    color: var(--od-text-disabled);
-}
-.sb-search-v2-clear {
-    width: 18px;
-    height: 18px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: 50%;
-    border: none;
-    background: rgba(0, 0, 0, 0.08);
-    color: #6b7280;
-    font-size: var(--icon-xs);
-    cursor: pointer;
-    transition: all 0.15s ease;
-    flex-shrink: 0;
-    padding: 0;
-}
-.sb-search-v2-clear:hover {
-    background: rgba(0, 0, 0, 0.15);
-    color: #374151;
-}
-.sb-search-v2-kbd {
-    font-size: var(--fs-xs);
-    color: #b0b5bf;
-    background: #f3f4f6;
-    border: 1px solid #e5e7eb;
-    border-radius: 4px;
-    padding: 1px 5px;
-    font-family: 'Maple Mono', 'Cascadia Code', 'SF Mono', monospace;
-    flex-shrink: 0;
-    line-height: 1.4;
-}
-
-/* ---- Sidebar nav button row ---- */
+/* ---- Sidebar top navigation ---- */
 .sb-nav-row {
-    position: relative;
-    gap: 8px !important;
-    padding: 0 14px 12px;
+    --sb-nav-button-inset: 6px;
+
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 0;
+    padding-block-end: 6px;
+    padding-inline: calc(var(--sb-content-start-inset) - var(--sb-nav-button-inset))
+        calc(var(--sb-content-end-inset) - var(--sb-nav-button-inset));
 }
 .sb-nav-btn {
-    flex: 1;
     display: flex;
     align-items: center;
-    justify-content: center;
-    gap: 5px;
-    /* 左右内边距保证文案不贴边：否则三个按钮并排时相邻文案几乎连在一起，
-       视觉上像挤成一团。内边距会被 _updateNavLabelsFit 的内容宽度实测计入，
-       所以空间不足时文案会更早收起，而不是先挤成贴边状态 */
-    padding: 8px 10px;
-    white-space: nowrap;
-    background: var(--od-bg-elevated);
-    border: 1px solid var(--od-border);
-    border-radius: 10px;
+    gap: 9px;
+    min-height: 28px;
+    padding-block: 2px;
+    padding-inline: var(--sb-nav-button-inset);
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
     color: var(--od-text);
-    font-family: inherit;
+    font: inherit;
     font-size: var(--fs-base);
-    font-weight: 400;
+    text-align: start;
     cursor: pointer;
-    /* 过渡只作用于颜色类属性：按钮宽度/高度不参与过渡。
-       导航文案显隐自适应会临时切换测量类，若布局属性在过渡白名单内，
-       每次测量后的恢复都会被动画化，拖拽侧边栏时按钮宽度会间歇性插值抖动 */
-    transition:
-        background 0.15s ease,
-        border-color 0.15s ease,
-        box-shadow 0.15s ease;
+    transition: background 0.15s ease;
 }
-.sb-nav-btn:hover {
-    background: var(--od-bg-muted);
-    border-color: var(--od-border-strong);
+.sb-nav-btn > svg {
+    flex: none;
+    color: var(--od-text-muted);
 }
+.sb-nav-btn > [data-sidebar-label] {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.sb-nav-btn:hover,
 .sb-nav-btn-active {
-    background: #f3f4f6;
-    border-color: #c4c8d0;
-    box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.04);
+    background: color-mix(in srgb, var(--od-text) 7%, transparent);
 }
-/*
- * 文案显隐由 sidebar.js 按真实宽度自适应：实测三个按钮（图标 + 间距 + 文案）所需宽度，
- * 超出导航行可用宽度时给导航行加 sb-nav-labels-hidden 收起全部文案只留图标（按钮语义由 title 承载）。
- * 判定跟随界面语言文本与字体的真实度量，不设固定像素断点，避免长文本语言（如德语）在默认宽度下溢出。
- */
-.sb-nav-row.sb-nav-labels-hidden .sb-nav-btn > [data-sidebar-label] {
+.sb-nav-btn[hidden],
+.sb-collapsed-btn[hidden] {
     display: none;
 }
-/* 测量所需宽度时临时让按钮按内容宽度排布，得到含文案的真实宽度。
-   必须同时禁用过渡：.sb-nav-btn 的 transition:all 会把测量用的临时类变化动画化，
-   每次测量都启停一次宽度动画，且实测宽度读到过渡中间值导致判定翻转、文案显隐闪烁 */
-.sb-nav-row.sb-nav-measure .sb-nav-btn {
-    flex: none !important;
-    transition: none !important;
+.sb-nav-btn:focus-visible,
+.sb-app-popover-item:focus-visible {
+    outline: 2px solid var(--od-accent);
+    outline-offset: -2px;
 }
 
 /* ---- Sidebar final task layout ---- */
@@ -2265,89 +2196,23 @@ html[data-theme='dark'] .sb-chat-badge-failed {
     white-space: nowrap;
 }
 .sb-task-container {
+    --sb-history-end-inset: 12px;
+    --sb-task-start-padding: 6px;
+    --sb-task-inline-padding: 10px;
+    --sb-history-text: #434d47;
+    --sb-history-muted: #606c64;
+    --sb-history-current-text: #000;
+
     display: flex;
     flex: 1;
     flex-direction: column;
     min-height: 0;
     overflow: hidden;
 }
-.sb-section-label {
-    padding: 4px 2px 7px;
-    color: var(--od-text-disabled);
-    font-size: var(--fs-xs);
-    font-weight: 600;
-    letter-spacing: 1.5px;
-}
-.sb-running-zone {
-    display: flex;
-    flex: none;
-    flex-direction: column;
-    max-height: 45%;
-    min-height: 0;
-    overflow: hidden;
-    opacity: 1;
-    padding: 0 14px 4px;
-    transition:
-        max-height 200ms cubic-bezier(0.2, 0.75, 0.3, 1),
-        opacity 160ms ease,
-        padding-bottom 200ms ease;
-}
-.sb-running-zone.is-empty {
-    max-height: 0;
-    opacity: 0;
-    padding-bottom: 0;
-    pointer-events: none;
-}
-.sb-running-list {
-    min-height: 0;
-    overflow-y: auto;
-}
-.sb-running-card {
-    margin-bottom: 6px;
-    overflow: hidden;
-    background: var(--od-bg-elevated);
-    border: 1px solid var(--od-border);
-    border-radius: 12px;
-}
-.sb-running-card.is-current {
-    border-color: rgba(201, 76, 64, 0.48);
-    box-shadow: 0 0 0 1px rgba(201, 76, 64, 0.12);
-}
-.sb-running-header {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 11px 12px 10px;
-    cursor: pointer;
-}
-.sb-live-dot {
-    width: 7px;
-    height: 7px;
-    flex: none;
-    background: #c94c40;
-    border-radius: 50%;
-    animation: sb-live-pulse 1.6s infinite;
-}
-.sb-completed-dot {
-    width: 7px;
-    height: 7px;
-    flex: none;
-    background: #4ade80;
-    border-radius: 50%;
-}
-/* 最近完成卡片内的失败变体：模型错误等终止的任务显示红点 */
-.sb-completed-dot.is-failed {
-    background: #f87171;
-}
-.sb-running-title {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    font-size: var(--fs-md);
-    font-weight: 600;
-    line-height: 1.4;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+html[data-theme='dark'] .sb-task-container {
+    --sb-history-text: #ccd4ce;
+    --sb-history-muted: #a7b1a9;
+    --sb-history-current-text: var(--od-text);
 }
 .sb-running-spinner {
     width: 15px;
@@ -2358,287 +2223,119 @@ html[data-theme='dark'] .sb-chat-badge-failed {
     border-radius: 50%;
     animation: sb-spinner 0.9s linear infinite;
 }
-.sb-running-completed-status {
-    flex: none;
-    color: #15803d;
-    font-size: var(--fs-2xs);
-    font-weight: 500;
-}
-/* 最近完成卡片内的失败变体：文案"刚刚失败"用红色 */
-.sb-running-completed-status.is-failed {
-    color: #ef4444;
-}
-.sb-running-subtasks > summary {
+.sb-task-list-header {
     display: flex;
-    align-items: center;
-    gap: 7px;
-    padding: 7px 12px;
-    color: var(--od-text-disabled);
-    font-size: var(--fs-2xs);
-    cursor: pointer;
-    border-top: 1px solid color-mix(in srgb, var(--od-border) 55%, transparent);
-}
-.sb-running-subtasks > summary:hover {
-    background: var(--od-bg-muted);
-}
-.sb-running-chevron {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    transition: transform 0.15s;
-}
-.sb-running-subtasks[open] .sb-running-chevron {
-    transform: rotate(90deg);
-}
-.sb-running-progress-text {
-    margin-left: auto;
-    color: var(--od-text-muted);
-    font-weight: 600;
-}
-.sb-mini-progress {
-    width: 52px;
-    height: 4px;
-    overflow: hidden;
-    background: var(--od-bg-subtle);
-    border-radius: 99px;
-}
-.sb-mini-progress i {
-    display: block;
-    height: 100%;
-    background: #c94c40;
-    border-radius: inherit;
-}
-.sb-running-subtask-list {
-    padding: 2px 8px 8px;
-}
-.sb-running-subtask-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 5px 8px;
-    color: var(--od-text-muted);
-    font-size: var(--fs-sm);
-    cursor: pointer;
-    border-radius: 7px;
-}
-.sb-running-subtask-row:hover {
-    background: var(--od-bg-muted);
-}
-.sb-running-subtask-row.is-current {
-    color: #c94c40;
-    background: rgba(201, 76, 64, 0.09);
-}
-.sb-running-subtask-row.is-running {
-    color: var(--od-text);
-    font-weight: 550;
-}
-.sb-subtask-dot {
-    width: 6px;
-    height: 6px;
     flex: none;
-    background: #cbd5e1;
-    border-radius: 50%;
+    align-items: center;
+    gap: 4px;
+    padding-block: 8px;
+    padding-inline: var(--sb-content-start-inset) var(--sb-history-end-inset);
 }
-.sb-subtask-dot.is-success {
-    background: #4ade80;
-}
-.sb-subtask-dot.is-fail,
-.sb-subtask-dot.is-ask {
-    background: #f87171;
-}
-.sb-subtask-dot.is-running {
-    background: #64748b;
-    animation: sb-subtask-pulse 1.4s infinite;
-}
-.sb-subtask-dot.is-stopped {
-    background: #94a3b8;
-}
-.sb-subtask-name {
+.sb-history-heading {
     flex: 1;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
-.sb-subtask-status {
-    flex: none;
-    margin-left: auto;
-    color: var(--od-text-disabled);
-    font-size: var(--fs-2xs);
-    font-weight: 400;
-}
-.sb-task-list-header {
-    --sb-header-control-height: 25px;
-    --sb-header-control-bg: var(--od-bg-elevated);
-
-    position: relative;
-    z-index: 20;
-    display: flex;
+.sb-running-task-shortcut {
+    display: inline-flex;
     flex: none;
     align-items: center;
-    padding: 8px 16px;
-}
-.sb-task-list-header > span {
-    flex: 1;
-    color: var(--od-text-muted);
-    font-size: var(--fs-sm);
-    font-weight: 700;
-    letter-spacing: 1px;
-}
-.sb-task-list-header .od-dropdown {
-    width: auto;
-    flex: none;
-    --od-dropdown-control-height: var(--sb-header-control-height);
-    --od-dropdown-panel-padding: 5px;
-}
-.sb-task-list-header .od-dropdown-control {
-    --od-dropdown-icon-size: var(--icon-xs);
-    gap: 5px;
+    gap: 3px;
+    padding: 3px 5px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--chat-accent);
     font-size: var(--fs-xs);
-    line-height: 1;
-}
-.sb-task-list-header .od-dropdown-option {
-    font-size: var(--fs-md);
-}
-.sb-task-list-header .od-dropdown-option[aria-selected='true'] {
-    color: var(--od-dropdown-accent);
-    font-weight: 600;
-}
-.sb-fav-toggle {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    box-sizing: border-box;
-    width: var(--sb-header-control-height);
-    height: var(--sb-header-control-height);
-    flex: none;
-    padding: 0;
-    margin-right: 2px;
-    color: var(--od-text-muted);
-    font-size: var(--fs-sm);
-    line-height: 1;
     cursor: pointer;
-    background: var(--sb-header-control-bg);
+}
+.sb-running-task-shortcut:hover {
+    background: var(--chat-accent-soft);
+}
+.sb-history-heading,
+.sb-date-title,
+.sb-workspace-name {
+    color: var(--od-text-muted);
+    font-size: var(--fs-md);
+    font-weight: 500;
+    /* 内置 HarmonyOS Sans 只有常规字重，用细描边让 500 字重可辨。 */
+    -webkit-text-stroke-width: 0.2px;
+}
+.sb-history-modes {
+    display: inline-flex;
+    min-width: 0;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
     border: 1px solid var(--od-border);
-    border-radius: 8px;
-    transition:
-        color 0.15s,
-        background 0.15s;
+    border-radius: 999px;
+    background: var(--od-bg-elevated);
 }
-.sb-fav-toggle:hover {
-    color: var(--od-text);
+.sb-history-modes button {
+    min-width: 0;
+    overflow: hidden;
+    padding: 4px 7px;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--sb-history-muted);
+    font-size: var(--fs-xs);
+    line-height: 1.2;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
 }
-.sb-fav-toggle.is-active {
-    color: #f59e0b;
-    border-color: rgba(245, 158, 11, 0.3);
+.sb-history-modes button[aria-pressed='true'] {
+    color: var(--sb-history-text);
+    background: var(--od-bg-subtle);
+    box-shadow: 0 1px 2px var(--od-border);
 }
 .sb-task-groups {
-    display: flex;
     flex: 1;
-    flex-direction: column;
-    gap: 5px;
     min-height: 0;
     overflow-y: auto;
-    padding: 0 10px 8px;
+    padding-block-end: 8px;
+    padding-inline: var(--sb-content-start-inset) var(--sb-history-end-inset);
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--od-text) 18%, transparent) transparent;
 }
-.sb-task-group {
-    --sb-group-summary-height: 35px;
-
-    display: flex;
-    flex: none;
-    flex-direction: column;
-    min-height: 0;
+.sb-history-empty {
+    padding: 8px 5px;
+    color: var(--sb-history-muted);
+    font-size: var(--fs-xs);
 }
 .sb-task-group > summary {
     display: flex;
-    flex: none;
+    min-height: 29px;
     align-items: center;
-    gap: 8px;
-    padding: 9px 12px;
-    font-size: var(--fs-md);
-    font-weight: 600;
+    gap: 5px;
+    padding: 4px 0;
     cursor: pointer;
-    background: var(--od-bg-elevated);
-    border: 1px solid var(--od-border);
-    border-radius: 11px;
 }
-.sb-task-group[open] {
-    position: relative;
-    flex: 1;
-    min-height: 120px;
-    overflow: hidden;
-}
-.sb-task-group.is-workspace {
-    --sb-group-summary-height: 48px;
-}
-.sb-group-count {
-    padding: 1.5px 7px;
-    color: var(--od-text-disabled);
-    font-size: var(--fs-2xs);
-    font-weight: 600;
-    background: var(--od-bg-subtle);
-    border-radius: 99px;
-}
-.sb-group-caret {
-    margin-left: auto;
-    color: var(--od-text-disabled);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    transition: transform 0.15s;
-}
-.sb-task-group[open] .sb-group-caret {
-    transform: rotate(90deg);
-}
-.sb-task-group-body {
+.sb-task-group.is-workspace:not([open]) > .sb-task-group-body {
     display: none;
 }
-.sb-task-group[open] .sb-task-group-body {
-    position: absolute;
-    inset: var(--sb-group-summary-height) 0 0;
-    display: block;
-    height: auto;
-    min-height: 0;
-    padding: 0px 2px 0;
-    margin-top: 5px;
-    overflow-y: auto;
+.sb-task-group.is-workspace > .sb-task-group-body {
+    margin-block-end: 4px;
 }
-.sb-task-group.is-search {
-    flex: 1;
-    min-height: 0;
-    overflow: hidden;
+.sb-task-group.is-workspace:not([open]) > summary .sb-folder-open,
+.sb-task-group.is-workspace[open] > summary .sb-folder-closed {
+    display: none;
 }
-.sb-task-group.is-search .sb-task-group-body {
-    display: block;
-    position: relative;
-    inset: auto;
-    height: 100%;
-    min-height: 0;
-    padding: 0px 2px 0;
-    overflow-y: auto;
+.sb-date-title {
+    margin: 4px 0 5px;
 }
-.sb-task-group.is-opening .sb-task-group-body {
-    animation: sb-group-expand 180ms cubic-bezier(0.2, 0.75, 0.3, 1);
+.sb-task-group.is-date-group + .sb-task-group {
+    margin-top: 7px;
 }
-.sb-task-group.is-closing .sb-task-group-body {
-    animation: sb-group-collapse 160ms ease-in forwards;
-    pointer-events: none;
-}
-.sb-task-groups::-webkit-scrollbar,
-.sb-task-group-body::-webkit-scrollbar,
-.sb-running-list::-webkit-scrollbar {
-    width: 5px;
-}
-.sb-task-groups::-webkit-scrollbar-thumb,
-.sb-task-group-body::-webkit-scrollbar-thumb,
-.sb-running-list::-webkit-scrollbar-thumb {
-    background: color-mix(in srgb, var(--od-text) 14%, transparent);
-    border-radius: 99px;
-}
+
 /* 触摸左滑删除：行本身是裁剪容器，内容层跟随手指平移，右侧露出圆形删除按钮 */
 .sb-task-row {
     position: relative;
     overflow: hidden;
+    margin-inline-start: calc(-1 * var(--sb-task-start-padding));
     cursor: pointer;
     border-radius: 9px;
     /* 只放行竖向滚动：横向拖动交给左滑手势，浏览器不会把它判为滚动而派发 touchcancel */
@@ -2646,9 +2343,11 @@ html[data-theme='dark'] .sb-chat-badge-failed {
 }
 .sb-task-row-main {
     display: flex;
+    min-height: 27px;
     align-items: center;
     gap: 9px;
-    padding: 7px 10px;
+    padding-block: 5px;
+    padding-inline: var(--sb-task-start-padding) var(--sb-task-inline-padding);
     border-radius: 9px;
     transition: transform 0.16s ease;
 }
@@ -2696,39 +2395,184 @@ html[data-theme='dark'] .sb-chat-badge-failed {
 .sb-task-row.is-swipe-open .sb-swipe-delete {
     pointer-events: auto;
 }
-/* 选中任务行本身是红底，删除按钮反过来用白底红图标，避免红底上再压一个红圆 */
-.sb-task-row.is-current .sb-swipe-delete {
-    color: #c94c40;
-    background: #fff;
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+.sb-task-row:hover,
+.sb-history-subtask:hover {
+    background: color-mix(in srgb, var(--chat-accent-soft) 50%, transparent);
 }
-.sb-task-row:hover {
-    background: color-mix(in srgb, var(--od-bg-elevated) 90%, transparent);
+.sb-history-card + .sb-history-card {
+    margin-top: 1px;
 }
-.sb-task-row.is-current {
-    color: #fff;
-    background: #c94c40;
-}
-.sb-task-row.is-current .sb-running-spinner {
-    border-color: rgba(255, 255, 255, 0.3);
-    border-top-color: #fff;
-}
-.sb-task-result {
+.ctx-icon-sm .sb-task-result {
     display: grid;
     width: 15px;
     height: 15px;
     flex: none;
     place-items: center;
-    color: #166534;
-    font-size: var(--fs-2xs);
+    color: var(--od-text-muted);
+    font-size: var(--icon-xs);
+}
+.ctx-icon-sm .sb-task-result.is-failed {
+    color: var(--chat-accent);
     font-weight: 700;
-    background: #e2f4e9;
-    border-radius: 50%;
 }
-.sb-task-result.is-failed {
-    color: #b91c1c;
-    background: #fdeaea;
+.sb-history-icon {
+    flex: none;
 }
+.sb-workspace-icon,
+.sb-task-row .sb-history-task-icon,
+.sb-task-row .sb-task-result,
+.sb-task-row .sb-running-spinner {
+    display: grid;
+    width: 15px;
+    height: 15px;
+    color: var(--sb-history-muted);
+}
+.sb-task-row .sb-running-spinner {
+    border: 0;
+}
+.sb-task-row .sb-task-result.is-failed {
+    color: var(--chat-accent);
+}
+.sb-task-row .sb-task-result.is-unread {
+    color: var(--chat-green);
+}
+.sb-task-row .sb-history-icon.sidebar-browser-icon {
+    color: var(--sb-history-muted);
+}
+.sb-history-pin {
+    display: grid;
+    width: 18px;
+    height: 18px;
+    flex: none;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--sb-history-muted);
+    opacity: 0;
+    cursor: pointer;
+}
+.sb-task-row:hover .sb-history-pin,
+.sb-task-row:focus-within .sb-history-pin,
+.sb-history-pin[aria-pressed='true'] {
+    opacity: 1;
+}
+.sb-history-pin:hover {
+    background: var(--od-border);
+}
+.sb-history-pin[aria-pressed='true'] .sb-history-pin-head {
+    fill: currentColor;
+}
+@media (hover: none) {
+    .sb-history-pin {
+        opacity: 1;
+    }
+}
+.sb-history-branch.is-animating {
+    overflow: clip;
+    transition: height 180ms ease;
+}
+@media (prefers-reduced-motion: reduce) {
+    .sb-history-branch.is-animating {
+        transition: none;
+    }
+}
+.sb-history-subtasks {
+    --sb-subtask-connector-width: 11px;
+
+    padding-block: 2px 4px;
+    padding-inline-start: 18px;
+}
+.sb-history-subtask {
+    position: relative;
+    display: flex;
+    width: 100%;
+    min-height: 25px;
+    align-items: center;
+    gap: 6px;
+    padding-block: 2px;
+    padding-inline: 7px var(--sb-task-inline-padding);
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--sb-history-muted);
+    font-size: var(--fs-md);
+    text-align: start;
+    cursor: pointer;
+}
+.sb-history-subtask:not(:last-of-type)::before,
+.sb-history-subtask::after {
+    content: '';
+    position: absolute;
+    inset-inline-start: calc(-1 * var(--sb-subtask-connector-width));
+    border-inline-start: 1px solid var(--od-border-strong);
+    pointer-events: none;
+}
+.sb-history-subtask:not(:last-of-type)::before {
+    inset-block: 0;
+}
+.sb-history-subtask::after {
+    inset-block-start: 0;
+    inline-size: var(--sb-subtask-connector-width);
+    block-size: 50%;
+    border-block-end: 1px solid var(--od-border-strong);
+    border-end-start-radius: 5px;
+}
+.sb-history-subtasks-more {
+    min-height: 25px;
+    padding: 2px 7px;
+    border: 0;
+    background: transparent;
+    color: var(--sb-history-muted);
+    font: inherit;
+    font-size: var(--fs-xs);
+    text-align: start;
+    cursor: pointer;
+}
+.sb-history-subtasks-more:hover {
+    text-decoration: underline;
+}
+.sb-task-row.is-current,
+.sb-history-subtask.is-current {
+    background: var(--chat-accent-soft);
+}
+.sb-task-row.is-current .sb-task-name,
+.sb-history-subtask.is-current .sb-subtask-name {
+    color: var(--sb-history-current-text);
+}
+.sb-task-row.is-current .sb-history-task-icon,
+.sb-task-row .sb-task-result.is-question {
+    color: var(--chat-accent);
+}
+.sb-history-subtask > .sb-history-icon {
+    width: 12px;
+    height: 12px;
+    color: var(--sb-history-muted);
+}
+.sb-history-subtask[data-subtask-status='success'] > .sb-history-icon {
+    color: var(--chat-green);
+}
+.sb-history-subtask[data-subtask-status='fail'] > .sb-history-icon {
+    color: var(--chat-accent);
+}
+.sb-subtask-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.sb-subtask-status {
+    flex: none;
+    max-inline-size: 40%;
+    overflow: hidden;
+    color: var(--sb-history-muted);
+    font-size: var(--fs-xs);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 /* ===== 任务列表多选模式 ===== */
 /* 框选拖动会划过任务名，拖动期间临时禁掉原生文本选择避免选区高亮与编辑菜单抢行为。
    注意任务行是框选起点：按住任务名拖动 ≥6px 会进入框选而非文本选择，
@@ -2757,6 +2601,10 @@ html[data-theme='dark'] .sb-chat-badge-failed {
     background: #c94c40;
     border-color: #c94c40;
 }
+.sb-multi-checkbox > .sb-history-icon {
+    width: 9px;
+    height: 9px;
+}
 /* 多选形态下选中行用淡红底标识 */
 .sb-task-row.is-multi-selected .sb-task-row-main {
     background: color-mix(in srgb, #c94c40 12%, transparent);
@@ -2782,76 +2630,46 @@ html[data-theme='dark'] .sb-chat-badge-failed {
     flex: 1;
     min-width: 0;
     overflow: hidden;
-    color: var(--od-text-muted);
+    color: var(--sb-history-text);
     font-size: var(--fs-md);
+    line-height: 1.3;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
-.sb-task-row.is-current .sb-task-name,
-.sb-task-row.is-current .sb-task-time {
-    color: #fff;
+.sb-task-meta {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 2px;
 }
 .sb-task-time {
     flex: none;
-    color: var(--od-text-disabled);
-    font-size: var(--fs-2xs);
-}
-.sb-task-favorite {
-    flex: none;
-    color: #f59e0b;
-    font-size: var(--icon-sm);
-}
-.sb-workspace-icon {
-    display: grid;
-    width: 26px;
-    height: 26px;
-    flex: none;
-    place-items: center;
-    color: #4f46e5;
-    font-size: var(--fs-sm);
-    font-weight: 700;
-    background: #eef2ff;
-    border-radius: 8px;
-}
-.sb-workspace-info {
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    min-width: 0;
+    inline-size: 4.5em;
+    overflow: hidden;
+    color: var(--sb-history-muted);
+    font-size: var(--fs-xs);
+    font-variant-numeric: tabular-nums;
+    text-align: end;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 .sb-workspace-name {
+    min-width: 0;
     overflow: hidden;
-    font-size: var(--fs-md);
-    font-weight: 600;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 .sb-workspace-path {
-    display: flex;
+    min-width: 0;
+    max-width: 57%;
     overflow: hidden;
-    margin-top: 2px;
-    color: var(--od-text-disabled);
-    font-size: var(--fs-2xs);
-    font-weight: 400;
+    margin-inline-start: auto;
+    color: var(--sb-history-muted);
+    font-size: var(--fs-xs);
+    text-overflow: ellipsis;
     white-space: nowrap;
 }
-.sb-workspace-path-prefix {
-    flex: 0 1 auto;
-    overflow: hidden;
-    /* rtl 仅用于把省略号放到左侧；前缀内容必须包在 <bdi dir="ltr"> 里隔离方向，
-       否则 bidi 会把前缀末尾的 "/" 搬到行首（/D:/Projects）。dir="ltr" 是必须的：
-       路径语义恒为 LTR，只靠 bdi 会让 RTL 目录名把整段前缀反转 */
-    direction: rtl;
-    text-align: left;
-    text-overflow: ellipsis;
-}
-.sb-workspace-path-tail {
-    flex: 0 0 auto;
-    /* 末级目录名超长时不能撑破容器：prefix 已收缩到 0 后，tail 必须自行截断 */
-    overflow: hidden;
-    max-width: 100%;
-    text-overflow: ellipsis;
-}
+
 .sb-load-more {
     display: flex;
     align-items: center;
@@ -2859,18 +2677,10 @@ html[data-theme='dark'] .sb-chat-badge-failed {
     gap: 8px;
     width: 100%;
     padding: 10px 0 8px;
-    color: var(--od-text-disabled);
+    color: var(--sb-history-muted);
     font-size: var(--fs-xs);
     background: transparent;
     border: 0;
-}
-.sb-load-more i {
-    width: 11px;
-    height: 11px;
-    border: 2px solid #e2e4e8;
-    border-top-color: #c94c40;
-    border-radius: 50%;
-    animation: sb-spinner 0.8s linear infinite;
 }
 main-sidebar details > summary {
     list-style: none;
@@ -2878,52 +2688,11 @@ main-sidebar details > summary {
 main-sidebar details > summary::-webkit-details-marker {
     display: none;
 }
-@keyframes sb-live-pulse {
-    0%,
-    100% {
-        box-shadow: 0 0 0 0 rgba(201, 76, 64, 0.4);
-    }
-    60% {
-        box-shadow: 0 0 0 5px rgba(201, 76, 64, 0);
-    }
-}
 @keyframes sb-spinner {
     to {
         transform: rotate(360deg);
     }
 }
-@keyframes sb-subtask-pulse {
-    0%,
-    100% {
-        opacity: 1;
-    }
-    50% {
-        opacity: 0.35;
-    }
-}
-@keyframes sb-group-expand {
-    from {
-        opacity: 0;
-        transform: translateY(-4px);
-    }
-    to {
-        opacity: 1;
-        transform: translateY(0);
-    }
-}
-@keyframes sb-group-collapse {
-    to {
-        opacity: 0;
-        transform: translateY(-4px);
-    }
-}
-@media (prefers-reduced-motion: reduce) {
-    .sb-task-group.is-opening .sb-task-group-body,
-    .sb-task-group.is-closing .sb-task-group-body {
-        animation: none;
-    }
-}
-
 /* ---- App popover (floating menu) ---- */
 .sb-app-popover-hidden {
     display: none !important;
@@ -2980,7 +2749,10 @@ html[data-theme='dark'] .sb-app-popover-visible::-webkit-scrollbar-thumb:hover {
     gap: 10px;
     cursor: pointer;
     padding: 7px 8px;
+    border: 0;
     border-radius: 8px;
+    background: transparent;
+    font: inherit;
     transition: background 0.12s ease;
 }
 .sb-app-popover-item:hover {
@@ -4988,23 +4760,6 @@ agent-input[hide-disclaimer] .agent-input-footer {
 .subtask-group-scroll::-webkit-scrollbar-track {
     background: transparent;
 }
-/* Show delete button on hover; slide channel tag left to make room */
-.task-item .delete-task-btn {
-    opacity: 0;
-    width: 0;
-    overflow: hidden;
-    transition:
-        opacity 0.2s ease,
-        width 0.2s ease,
-        margin 0.2s ease;
-    margin-left: 0;
-}
-.task-item:hover .delete-task-btn {
-    opacity: 1;
-    width: 1rem;
-    margin-left: 0.375rem;
-}
-
 /* 任务列表中的浏览器活跃指示图标 */
 @keyframes sidebar-browser-pulse {
     0%,
