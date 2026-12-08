@@ -968,7 +968,7 @@ class FileManagerWorker extends BaseWorker {
         });
     }
 
-    _startStatusTick(intervalMs = 30_000) {
+    _startStatusTick(intervalMs = 60_000) {
         if (this._statusTickHandle) return;
         this._statusTickHandle = setInterval(() => {
             if (!this.storage) return;

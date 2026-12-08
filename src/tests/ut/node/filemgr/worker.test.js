@@ -10,6 +10,7 @@ import iconv from 'iconv-lite';
  */
 
 import assert from 'node:assert/strict';
+import { mock } from 'node:test';
 import path from 'path';
 import os from 'os';
 import fs from 'fs';
@@ -2455,6 +2456,7 @@ async function testTask15StatusPushLayers() {
     console.log('  testTask15StatusPushLayers...');
     const appDir = tmpDir('app-task15-push');
     let worker;
+    mock.timers.enable({ apis: ['setInterval'] });
     try {
         worker = new FileManagerWorker('com.test.filemgr', appDir);
         const pushes = [];
@@ -2475,9 +2477,9 @@ async function testTask15StatusPushLayers() {
             'task completion should publish'
         );
 
-        worker._startStatusTick(5);
-        await new Promise((r) => setTimeout(r, 20));
-        worker._clearStatusTick();
+        worker._startStatusTick();
+        mock.timers.tick(60_000);
+        await new Promise((resolve) => setImmediate(resolve));
         assert.equal(
             pushes.some((payload) => payload.reason === 'tick'),
             false,
@@ -2498,15 +2500,16 @@ async function testTask15StatusPushLayers() {
             deferredReason: null,
             storage: { close: () => {} }
         });
-        worker._startStatusTick(5);
-        await new Promise((r) => setTimeout(r, 20));
-        worker._clearStatusTick();
-        assert.ok(
-            pushes.some((payload) => payload.reason === 'tick'),
-            'status tick should publish while storage is active'
-        );
+        mock.timers.tick(59_999);
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(pushes.some((payload) => payload.reason === 'tick'), false);
+        mock.timers.tick(1);
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(pushes.filter((payload) => payload.reason === 'tick').length, 1);
         worker.storage = null;
     } finally {
+        worker?._clearStatusTick();
+        mock.timers.reset();
         if (worker) await worker.finalize();
         cleanup(appDir);
     }
@@ -2524,18 +2527,18 @@ async function testScannerIntervalUsesWorkspaceAndEmbeddingState() {
         worker._currentWorkspace = '/workspace';
 
         worker.storage = withMemoryStateWriter({ mode: 'base-only' });
-        assert.equal(worker._getScanIntervalForRoot('/workspace'), 60 * 1000);
+        assert.equal(worker._getScanIntervalForRoot('/workspace'), 2 * 60 * 1000);
         worker._embeddingQueueScheduled = true;
-        assert.equal(worker._getScanIntervalForRoot('/workspace'), 60 * 1000);
-        assert.equal(worker._getScanIntervalForRoot('/docs'), 5 * 60 * 1000);
+        assert.equal(worker._getScanIntervalForRoot('/workspace'), 2 * 60 * 1000);
+        assert.equal(worker._getScanIntervalForRoot('/docs'), 10 * 60 * 1000);
 
         worker.storage = withMemoryStateWriter({ mode: 'full' });
         worker._embeddingQueueScheduled = true;
-        assert.equal(worker._getScanIntervalForRoot('/workspace'), 180 * 1000);
+        assert.equal(worker._getScanIntervalForRoot('/workspace'), 6 * 60 * 1000);
         worker._embeddingQueueScheduled = false;
         worker._embeddingQueueActive = true;
-        assert.equal(worker._getScanIntervalForRoot('/workspace'), 180 * 1000);
-        assert.equal(worker._getScanIntervalForRoot('/docs'), 5 * 60 * 1000);
+        assert.equal(worker._getScanIntervalForRoot('/workspace'), 6 * 60 * 1000);
+        assert.equal(worker._getScanIntervalForRoot('/docs'), 10 * 60 * 1000);
     } finally {
         if (worker) await worker.finalize();
         cleanup(appDir);
@@ -5421,7 +5424,7 @@ async function testFullTextQueueHolderChanges() {
             assert.equal(worker._fullTextQueueScheduled, true);
             worker._currentWorkspace = appDir;
             storage.mode = 'base-only';
-            assert.equal(worker._getScanIntervalForRoot(appDir), 180_000);
+            assert.equal(worker._getScanIntervalForRoot(appDir), 6 * 60 * 1000);
             storage.mode = 'full';
             if (change === 'queued-holder') storage.storage = second;
             if (change === 'unavailable') available = false;

@@ -46,9 +46,9 @@ import fs from 'fs';
 import { t } from '../../../locale/index.js';
 import { buildIndexedFilePreconditions, normalizeFilemgrSearchScope } from './search/indexed.js';
 // ── Code constants (not in config schema) ──────────────────────────
-const NORMAL_SCAN_INTERVAL_MS = 5 * 60 * 1000;
-const WORKSPACE_SCAN_INTERVAL_MS = 60 * 1000;
-const WORKSPACE_SCAN_INTERVAL_WHILE_EMBEDDING_MS = 180 * 1000;
+const NORMAL_SCAN_INTERVAL_MS = 10 * 60 * 1000;
+const WORKSPACE_SCAN_INTERVAL_MS = 2 * 60 * 1000;
+const WORKSPACE_SCAN_INTERVAL_WHILE_EMBEDDING_MS = 6 * 60 * 1000;
 const QUERY_LIMIT = 50;
 // Each algorithm shares one candidate cache across all sources.
 const BM25_BUILD_PREFETCH_LIMIT = 10000;
