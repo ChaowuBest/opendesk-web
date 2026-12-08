@@ -31,12 +31,13 @@ import { chunkBasic, chunkStructured, chunkSemantic, resolveFormat } from './chu
 export async function parseAndChunk(filePath, options = {}, embedFn) {
     const { isChunk = true, level = 'structured', ...chunkOptions } = options;
 
-    const format = isChunk && level !== 'basic' ? resolveFormat(filePath) : undefined;
+    const structured = isChunk && level !== 'basic';
+    const format = structured ? resolveFormat(filePath) : undefined;
     if (format === null || format === 'filename') {
         return { filePath, ...chunkStructured(null, filePath, chunkOptions) };
     }
 
-    const text = await extractText(filePath);
+    const text = await extractText(filePath, { spreadsheetIndex: structured ? {} : undefined });
 
     if (!isChunk) {
         return { filePath, text };

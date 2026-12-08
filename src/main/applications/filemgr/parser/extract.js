@@ -295,7 +295,7 @@ function isXmlEntryReadable(filePath, ext) {
     });
 }
 
-async function extractSpreadsheetText(buffer, locale) {
+async function extractSpreadsheetText(buffer, { locale, spreadsheetIndex }) {
     const XLSX = await xlsxLoader.ensure();
     // Keep raw values and Excel format codes for explicitly localized tool reads.
     // Other callers, including indexing, retain the existing SheetJS behavior.
@@ -310,7 +310,7 @@ async function extractSpreadsheetText(buffer, locale) {
     const sheets = [];
     for (const sheetName of workbook.SheetNames) {
         const sheet = workbook.Sheets[sheetName];
-        const lines = sheetToRowNumberedLines(XLSX, sheet, resolvedLocale, date1904);
+        const lines = sheetToRowNumberedLines(XLSX, sheet, resolvedLocale, date1904, spreadsheetIndex);
         if (lines.length === 0) continue;
         const text = lines.join('\n');
         sheets.push(workbook.SheetNames.length > 1 ? `[${sheetName}]\n${text}` : text);
@@ -318,7 +318,7 @@ async function extractSpreadsheetText(buffer, locale) {
     return sheets.join('\n\n');
 }
 
-function sheetToRowNumberedLines(XLSX, sheet, locale, date1904) {
+function sheetToRowNumberedLines(XLSX, sheet, locale, date1904, spreadsheetIndex) {
     if (!sheet['!ref']) return [];
     const range = XLSX.utils.decode_range(sheet['!ref']);
     // SheetJS stores cells by address. A sparse sheet can declare millions of empty rows in !ref.
@@ -342,7 +342,8 @@ function sheetToRowNumberedLines(XLSX, sheet, locale, date1904) {
         .sort((a, b) => a - b)
         .map((r) => {
             const row = rows.get(r);
-            return String(r + 1) + '\t' + row.join('\t') + '\t'.repeat(width - row.length);
+            const padding = spreadsheetIndex ? '' : '\t'.repeat(width - row.length);
+            return String(r + 1) + '\t' + row.join('\t') + padding;
         });
 }
 
@@ -561,8 +562,9 @@ async function extractOfdTextFromFile(filePath) {
 /**
  * 从文件中提取原始文本
  * @param {string} filePath
- * @param {{ locale?: string }} [options]
+ * @param {{ locale?: string, spreadsheetIndex?: object }} [options]
  *   locale is supplied by the extractText tool; omitted callers retain existing formatting.
+ *   Spreadsheet index reads omit empty columns after the last value in each row.
  * @returns {Promise<string | null>}
  *   不支持的格式或解析失败返回 null；
  *   合法文件解析为空内容时返回 ''（空字符串）
@@ -619,7 +621,7 @@ export async function extractText(filePath, options = {}) {
 
         if (SPREADSHEET_EXTS.has(ext)) {
             const buffer = await fs.promises.readFile(filePath);
-            return await extractSpreadsheetText(buffer, options.locale);
+            return await extractSpreadsheetText(buffer, options);
         }
 
         if (ext === 'pptx') {

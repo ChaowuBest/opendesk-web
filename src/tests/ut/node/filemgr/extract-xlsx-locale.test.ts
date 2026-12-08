@@ -287,5 +287,7 @@ for (const extension of ['xls', 'xlsx'] as const) {
             { extension }
         );
         assert.equal(await extractText(filePath), '3\tfirst\t\t0\t\t\n5000\t\t\t\t\tlast');
+        const { chunks } = await parseAndChunk(filePath, { level: 'structured' });
+        assert.equal(chunks?.[0].text, '列名: [行号, first, , 0]\n样本:\n5000 |  |  |  |  | last');
     });
 }

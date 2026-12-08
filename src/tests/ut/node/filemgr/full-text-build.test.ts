@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import AdmZip from 'adm-zip';
+import * as XLSX from 'xlsx';
 import { FSStorage } from '../../../../main/applications/filemgr/storage.js';
 import {
     buildFullTextFile,
@@ -83,6 +84,25 @@ for (const extension of ['txt', 'md', 'docx']) {
         );
     });
 }
+
+test('BM25 finds late rows in a spreadsheet with an inflated width', async (t) => {
+    const f = await fixture(t, 'xlsx');
+    const rows = Array.from({ length: 700 }, () => ['sample']);
+    rows.push(['wf2spreadsheettail']);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), 'Data');
+    const zip = new AdmZip(XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }));
+    const sheet = 'xl/worksheets/sheet1.xml';
+    zip.updateFile(sheet, Buffer.from(zip.readAsText(sheet).replace('ref="A1:A701"', 'ref="A1:XFD701"')));
+    zip.writeZip(f.file);
+    await f.save();
+
+    assert.equal((await f.build()).kind, 'completed');
+    assert.deepEqual(
+        (await f.search('wf2spreadsheettail')).map((hit) => hit.item_id),
+        [f.file]
+    );
+});
 
 test('non-indexable formats complete without a BM25 record', async (t) => {
     const f = await fixture(t, 'json');

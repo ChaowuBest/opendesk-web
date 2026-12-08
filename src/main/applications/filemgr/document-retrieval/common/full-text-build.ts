@@ -54,7 +54,7 @@ async function prepareFullTextFile(row: Item, generation: number): Promise<Prepa
     if (!isFullTextIndexable(row.item_id)) return { row, kind: 'completed', state: 1, observed: before };
     let text: string | null;
     try {
-        text = await extractText(row.item_id);
+        text = await extractText(row.item_id, { spreadsheetIndex: {} });
     } catch {
         text = null;
     }
