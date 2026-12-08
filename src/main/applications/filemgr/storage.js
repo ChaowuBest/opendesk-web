@@ -1163,13 +1163,19 @@ class FSStorage {
         return selected;
     }
 
-    _createBuildCandidateQueue(holder, groups, { activeRoots, currentWorkspace, limit, prefetchLimit }, current) {
+    _createBuildCandidateQueue(
+        holder,
+        groups,
+        { activeRoots, currentWorkspace, limit, prefetchLimit, pageByItemId = false },
+        current
+    ) {
         if (!Number.isSafeInteger(prefetchLimit) || prefetchLimit <= 0)
             throw new RangeError('Invalid build prefetch capacity');
         const seen = new Set();
         const queue = { buffer: [], cursor: 0, next: null };
         const batchLimit = Math.min(QUERY_LIMIT, Math.max(0, Math.floor(limit)));
         let group = 0;
+        let afterItemId;
         const discard = () => {
             queue.buffer.length = 0;
             queue.cursor = 0;
@@ -1179,8 +1185,18 @@ class FSStorage {
             if (!batchLimit || !current()) return discard();
             while (queue.cursor >= queue.buffer.length && group < groups.length && current()) {
                 discard();
-                // R01 is withdrawn: fetch the complete priority group once per cache refill.
-                const { items } = await holder.search(groups[group]);
+                const conditions = groups[group];
+                const { items } = pageByItemId
+                    ? await holder.search(
+                          afterItemId === undefined
+                              ? conditions
+                              : [
+                                    ...conditions,
+                                    { indexer: 'BaseIndexer', field: 'item_id', operator: '>', value: afterItemId }
+                                ],
+                          { orderBy: { field: 'item_id', direction: 'ASC' }, limit: prefetchLimit }
+                      )
+                    : await holder.search(conditions);
                 if (!current()) return discard();
                 const pending = items.map(({ item }) => item).filter((item) => !seen.has(item.item_id));
                 // Apply root_refs ownership, deduplication and the original per-batch schedule before retaining.
@@ -1190,8 +1206,15 @@ class FSStorage {
                     limit: prefetchLimit,
                     batchLimit
                 });
+                if (pageByItemId && items.length === prefetchLimit) {
+                    // Advance by the raw page even if every row belongs to an inactive root.
+                    afterItemId = items[items.length - 1].item.item_id;
+                } else if (pageByItemId || !queue.buffer.length) {
+                    group++;
+                    afterItemId = undefined;
+                }
                 if (queue.buffer.length) break;
-                group++;
+                if (pageByItemId && group < groups.length) await new Promise((resolve) => setImmediate(resolve));
             }
             if (!current()) return discard();
             const selected = queue.buffer.slice(queue.cursor, queue.cursor + batchLimit);
@@ -1557,7 +1580,13 @@ class FSStorage {
             this.storage === holder &&
             this.scannerState.bm25_generation === generation &&
             this.getFullTextState().available;
-        const selection = { activeRoots, currentWorkspace, limit, prefetchLimit: BM25_BUILD_PREFETCH_LIMIT };
+        const selection = {
+            activeRoots,
+            currentWorkspace,
+            limit,
+            prefetchLimit: BM25_BUILD_PREFETCH_LIMIT,
+            pageByItemId: true
+        };
         const queue = this._createBuildCandidateQueue(
             holder,
             ['new', 'old', 'retry'].map((group) => fullTextPendingConditions(generation, group)),

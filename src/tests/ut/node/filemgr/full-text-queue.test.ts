@@ -63,7 +63,12 @@ async function fixture(t: TestContext, algorithm: 'bm25' | 'embedding', count: n
     const search = owner.storage.search.bind(owner.storage);
     t.mock.method(owner.storage, 'search', async (conditions: any[], options: any) => {
         if (conditions.some((c) => ['bm25', 'bm25_generation', 'embedded'].includes(c.field))) {
-            assert.equal(options?.limit, undefined, 'R01 rollback must fetch the complete priority group');
+            if (algorithm === 'bm25') {
+                assert.deepEqual(options?.orderBy, { field: 'item_id', direction: 'ASC' });
+                assert.ok(options.limit > 0 && options.limit <= 10000);
+            } else {
+                assert.equal(options?.limit, undefined);
+            }
             assert.equal(options?.offset, undefined);
             queries.push({ conditions, options });
         }
@@ -78,7 +83,7 @@ async function fixture(t: TestContext, algorithm: 'bm25' | 'embedding', count: n
 
 for (const algorithm of ['bm25', 'embedding'] as const) {
     const prefetchLimit = algorithm === 'bm25' ? 10000 : 500;
-    test(`R01/R02 ${algorithm}: full group queries retain a shared bounded cache and drain all files`, async (t) => {
+    test(`R01/R02 ${algorithm}: candidate queries retain a shared bounded cache and drain all files`, async (t) => {
         const f = await fixture(t, algorithm, 613);
         await f.run();
         assert.equal(f.built.length, 613);
@@ -209,17 +214,17 @@ for (const algorithm of ['bm25', 'embedding'] as const) {
         assert.ok(f.queries.length < batchSizes.length, 'consume retained cache before fetching again');
     });
 
-    test(`R02 ${algorithm}: source-clustered input is scheduled before retaining the cache`, async (t) => {
+    test(`R02 ${algorithm}: source-clustered input follows the algorithm’s scheduling scope`, async (t) => {
         const f = await fixture(t, algorithm, 140, 2);
         // The first seventy returned records all belong to source0. Both sources must still be selected.
-        const search = f.owner.storage.search.bind(f.owner.storage);
-        t.mock.method(f.owner.storage, 'search', async (...args: any[]) => {
-            const result = await search(...args);
-            result.items.sort((a: any, b: any) =>
-                JSON.parse(a.item.root_refs)[0].localeCompare(JSON.parse(b.item.root_refs)[0])
-            );
-            return result;
-        });
+        if (algorithm === 'embedding') {
+            const search = f.owner.storage.search.bind(f.owner.storage);
+            t.mock.method(f.owner.storage, 'search', async (...args: any[]) => {
+                const result = await search(...args);
+                result.items.sort((a: any, b: any) => a.item.item_id.localeCompare(b.item.item_id));
+                return result;
+            });
+        }
         const create = (f.owner as any)._createBuildCandidateQueue.bind(f.owner);
         t.mock.method(
             f.owner as any,
@@ -231,11 +236,11 @@ for (const algorithm of ['bm25', 'embedding'] as const) {
         const first = f.built.slice(0, 50);
         assert.equal(
             first.filter((id) => JSON.parse(f.rows.find((r) => r.item_id === id)!.root_refs)[0] === f.roots[0]).length,
-            25
+            algorithm === 'bm25' ? 50 : 25
         );
         assert.equal(
             first.filter((id) => JSON.parse(f.rows.find((r) => r.item_id === id)!.root_refs)[0] === f.roots[1]).length,
-            25
+            algorithm === 'bm25' ? 0 : 25
         );
         assert.equal(new Set(f.built).size, 140);
     });
@@ -261,9 +266,9 @@ test('R02 BM25 entry retains at most 10000 candidates across ten sources', async
             const queue = create(
                 {
                     search: async (_conditions: any, sqlOptions?: any) => {
-                        assert.equal(sqlOptions, undefined);
+                        assert.deepEqual(sqlOptions, { orderBy: { field: 'item_id', direction: 'ASC' }, limit: 10000 });
                         reads++;
-                        return { items };
+                        return { items: items.slice(0, sqlOptions.limit) };
                     }
                 },
                 groups,
@@ -307,3 +312,31 @@ for (const algorithm of ['bm25', 'embedding'] as const) {
         }
     });
 }
+
+test('BM25 keyset paging advances past inactive pages and restarts each priority group at the first ID', async (t) => {
+    const f = await fixture(t, 'bm25', 24, 2);
+    const generation = f.owner.scannerState.bm25_generation;
+    const runnable = f.rows.filter((r) => r.item_id.startsWith(f.roots[1] + '/'));
+    await f.owner.storage.update(
+        [
+            { ...runnable[0], bm25: 1, bm25_generation: generation - 1 },
+            { ...runnable[1], bm25: -1, bm25_generation: generation }
+        ],
+        { indexers: ['BaseIndexer'] }
+    );
+    f.built.length = 0;
+    const create = (f.owner as any)._createBuildCandidateQueue.bind(f.owner);
+    t.mock.method(
+        f.owner as any,
+        '_createBuildCandidateQueue',
+        (holder: any, groups: any, options: any, current: any) =>
+            create(holder, groups, { ...options, prefetchLimit: 3 }, current)
+    );
+    assert.equal((await f.run(() => false, { activeRoots: [f.roots[1]] })).processed, runnable.length);
+    assert.deepEqual(
+        f.built,
+        [...runnable.slice(2), runnable[0], runnable[1]].map((r) => r.item_id)
+    );
+    const cursor = f.queries[1].conditions.find((c: any) => c.field === 'item_id' && c.operator === '>');
+    assert.equal(cursor.value, f.rows[4].item_id);
+});
