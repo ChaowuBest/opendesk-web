@@ -48,6 +48,7 @@ import {
     isDebugLogEnabled,
     isOpendeskDebugMode
 } from './utils/setting.js';
+import { getRendererSettings, getSettingsForSave } from './applications/settings/renderer-snapshot.js';
 import { saveSettingObject, importQuickPassConfiguration } from './applications/settings/service.js';
 import { QuickPassHelper } from './utils/quickpass.js';
 import { getWindowsDrives } from './utils/drives.js';
@@ -1506,10 +1507,17 @@ const registerFeaturesAPIHandlers = () => {
         return { status: 'ok', data: getFeatureStatePayload() };
     });
     const broadcast = () => broadcastToAllWindows('features:changed', getFeatureStatePayload());
+    let experimentsDisabled = getFeatureManager().isFeatureDisabled('experimental_features');
     // 特性级与应用级禁用都在同一份快照里，两类变化都要推送，否则渲染端的
     // disabledApplications 会停留在启动时的快照（应用入口/iframe/搜索按钮不跟着更新）
     featuresBroadcastSubscriptions = [
-        getFeatureManager().onFeaturesChanged(broadcast),
+        getFeatureManager().onFeaturesChanged(() => {
+            broadcast();
+            const disabled = getFeatureManager().isFeatureDisabled('experimental_features');
+            if (disabled === experimentsDisabled) return;
+            experimentsDisabled = disabled;
+            broadcastRendererSettings();
+        }),
         getFeatureManager().onApplicationsChanged(broadcast)
     ];
 };
@@ -2517,6 +2525,15 @@ function scheduleLocalePackSnapshotPush(): void {
 // 上次随 setting:changed 下发的生效语言；null 表示尚未广播过（首播必带快照基线）
 let lastBroadcastResolvedLocale: string | null = null;
 
+function rendererSettingsSnapshot(data = Setting.getInstance().getData(), view?: 'stored') {
+    const disabled = view !== 'stored' && getFeatureManager().isFeatureDisabled('experimental_features');
+    return withResolvedLocale(getRendererSettings(data, disabled));
+}
+
+function broadcastRendererSettings(): void {
+    broadcastToAllWindows('setting:changed', rendererSettingsSnapshot());
+}
+
 /**
  * 广播 setting:changed 到所有 renderer 窗口（含 resolved_locale）。
  * Setting.setData 的 afterSetDataCallbacks 与主窗口 focus 的系统语言刷新共用
@@ -2526,17 +2543,13 @@ let lastBroadcastResolvedLocale: string | null = null;
  * setting:changed 后立刻按新语言查增量，快照先行保证新语言词条已就位。
  */
 function broadcastSettingChangedToAllWindows(): void {
-    const updatedData = withResolvedLocale(Setting.getInstance().getData());
+    const updatedData = rendererSettingsSnapshot();
     updateEmbeddedOpenDeskOfficeLocale(updatedData.resolved_locale);
     if (lastBroadcastResolvedLocale !== updatedData.resolved_locale) {
         lastBroadcastResolvedLocale = updatedData.resolved_locale;
         pushLocalePackSnapshotToAllWindows();
     }
-    for (const win of BrowserWindow.getAllWindows()) {
-        if (!win.isDestroyed()) {
-            safeSendToWebContents(win.webContents, 'setting:changed', updatedData);
-        }
-    }
+    broadcastToAllWindows('setting:changed', updatedData);
 }
 
 const registerSettingAPIHandlers = () => {
@@ -2553,8 +2566,8 @@ const registerSettingAPIHandlers = () => {
         }
     });
     ipcMain.handle('setting:listShells', () => scanSupportedShells());
-    ipcMain.handle('setting:loadSettingObject', () => {
-        return { status: 'ok', data: withResolvedLocale(Setting.getInstance().getData()) };
+    ipcMain.handle('setting:loadSettingObject', (_event, view?: 'stored') => {
+        return { status: 'ok', data: rendererSettingsSnapshot(Setting.getInstance().getData(), view) };
     });
     // 语言包快照（与激活语言解耦，按 tag 组织）：preload 启动时拉取，
     // 之后由 packsChanged 推送刷新。下发瘦身快照（仅生效语言 + 回退语言增量），
@@ -2601,13 +2614,14 @@ const registerSettingAPIHandlers = () => {
     });
 
     ipcMain.handle('setting:saveSettingObject', async (_event, settingObject) => {
-        const result = await saveSettingObject(settingObject, {
+        const data = getSettingsForSave(settingObject, Setting.getInstance().getData());
+        const result = await saveSettingObject(data, {
             getPreferredSystemLanguages: getPreferredSystemLanguagesForLocale,
             applyTheme: () => getMainThemeService().applyFromSettings()
         });
         // setting:changed 广播由 Setting.afterSetDataCallbacks 统一负责（含 resolved_locale），
         // 这里不再重复广播，避免每个 renderer 窗口每次保存收到两遍。
-        return result.status === 'ok' ? { ...result, data: withResolvedLocale(result.data) } : result;
+        return result.status === 'ok' ? { ...result, data: rendererSettingsSnapshot(result.data) } : result;
     });
     ipcMain.handle('quickpass:import', async (_event, quickpass) => {
         return importQuickPassConfiguration(quickpass, {
@@ -3675,7 +3689,7 @@ async function startApplication(): Promise<void> {
         // taskManager handler 会在本回调首次让出事件循环前完成注册。
         registerSettingAPIHandlers();
         registerInteractiveTerminalHandlers();
-        registerElectronAccountIntegration();
+        registerElectronAccountIntegration(broadcastRendererSettings);
         registerApplicationRegistryHandlers(ipcMain, ensureElectronFullyLoaded, ensureElectronApplicationLoaded);
         registerNotificationAPIHandlers();
         registerRendererLogHandler();

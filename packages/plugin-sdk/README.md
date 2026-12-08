@@ -42,6 +42,7 @@ export default definePlugin({
         // A plain string, or a localized map keyed by BCP 47 language tags
         ctx.appearance.setAppTitle({ zh: '我的桌面', en: 'MyDesk' });
         ctx.appearance.setAppDescription({ zh: '一站式工作台', en: 'All-in-one workbench' });
+        ctx.appearance.setApplicationOrder(['mailbox', 'calendar']);
 
         // A single path for all themes...
         ctx.appearance.setAppLogo('./assets/logo.png');
@@ -59,6 +60,10 @@ export default definePlugin({
   directory (where the manifest lives), be one of png/jpg/jpeg/svg/webp/gif/ico, and not exceed 2MB.
 - `setAppLogo(undefined)` hides the brand logo in both the expanded and collapsed sidebar, across all themes.
 
-All calls return a `PluginRegistration`; disposing it (or deactivating the plugin) reverts to the default
-appearance. When several plugins set the same field, the most recent activation wins until that registration is
-disposed.
+For the title, description, and logo, the most recent setting wins. Disposing its `PluginRegistration` or
+deactivating the plugin restores the default for that field.
+
+`setApplicationOrder(bundleNames)` places the listed apps first and preserves the relative order of the rest.
+Duplicate names use their first position. Apps registered later take their requested position when they appear.
+The latest order takes precedence, including an empty list for the default order. Disposing it restores the
+previous active order, or the default if none remains. Existing app visibility rules still apply.

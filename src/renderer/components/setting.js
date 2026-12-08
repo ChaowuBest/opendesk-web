@@ -33,7 +33,7 @@ class SettingEditor extends HTMLElement {
     }
 
     async loadSettingData() {
-        const data = await window.settingAPI.loadSettingObject();
+        const data = await window.settingAPI.loadSettingObject('stored');
         console.info('load setting data', data);
         this.querySelector('#setting-schema-editor').setValue(data);
     }

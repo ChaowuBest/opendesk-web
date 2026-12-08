@@ -6,9 +6,9 @@ import {
 } from '../../../common/features/registry.js';
 
 describe('feature registry', () => {
-    test('内置特性列表包含 memory / filesystem / telemetry 且文案完整', () => {
+    test('内置特性列表包含实验性功能等可禁用特性且文案完整', () => {
         const ids = OPENDESK_FEATURES.map((feature) => feature.id);
-        expect(ids).toEqual(expect.arrayContaining(['memory', 'filesystem', 'telemetry']));
+        expect(ids).toEqual(expect.arrayContaining(['memory', 'filesystem', 'telemetry', 'experimental_features']));
         // 浏览器能力不通过特性门控（use-browser / manage-browser 不受影响），只由 hideApplication 收起入口
         expect(ids).not.toContain('browser');
         for (const feature of OPENDESK_FEATURES) {

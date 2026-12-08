@@ -97,6 +97,7 @@ export class ApplicationRegistry {
     static activeFetchReaders: Map<string, ReadableStreamDefaultReader<Uint8Array>> = new Map();
     static globalWorker: Worker | null = null;
     private static applicationListChangedCallbacks: Array<() => void> = [];
+    private static readonly applicationOrders: Map<string, number>[] = [];
 
     /** 应用注册表是否已就绪 */
     private static isReady: boolean = false;
@@ -264,8 +265,9 @@ export class ApplicationRegistry {
     }
 
     static notifyApplicationListChanged(): void {
+        const list = this.getApplicationList();
         for (const application of this.applications.values()) {
-            application.sendEventToSubscribers('applicationListChanged', this.getApplicationList());
+            application.sendEventToSubscribers('applicationListChanged', list);
         }
         for (const callback of this.applicationListChangedCallbacks) {
             try {
@@ -296,10 +298,35 @@ export class ApplicationRegistry {
         return entries;
     }
 
-    static getApplicationList(): object[] {
+    static registerApplicationOrder(bundleNames: readonly string[]): () => void {
+        if (!Array.isArray(bundleNames)) throw new Error('plugin.appearance_application_order_invalid');
+        const order = new Map<string, number>();
+        for (const value of bundleNames) {
+            const name = typeof value === 'string' ? value.trim() : '';
+            if (!name) throw new Error('plugin.appearance_application_order_invalid');
+            if (!order.has(name)) order.set(name, order.size);
+        }
+        this.applicationOrders.push(order);
+        try {
+            this.notifyApplicationListChanged();
+        } catch (error) {
+            this.applicationOrders.splice(this.applicationOrders.indexOf(order), 1);
+            throw error;
+        }
+        return () => {
+            const index = this.applicationOrders.indexOf(order);
+            if (index < 0) return;
+            const wasActive = index === this.applicationOrders.length - 1;
+            this.applicationOrders.splice(index, 1);
+            if (wasActive) this.notifyApplicationListChanged();
+        };
+    }
+
+    /** 保留注册顺序，TUI 按此顺序决定同名命令的归属。 */
+    static getApplicationList() {
         const featureManager = getFeatureManager();
-        return Array.from(this.applications.values()).map((application) => {
-            const json = application.toJSON() as { bundleName: string; showIcon?: boolean };
+        return Array.from(this.applications.values(), (application) => {
+            const json = application.toJSON();
             // 被插件禁用/隐藏的应用对渲染进程表现为不显示图标（菜单/侧栏弹层、桌面图标据此隐藏）。
             // 只有禁用会停掉工具集与事件，故单独给一个 disabledByPlugin 标记：桌面据此关掉已打开
             // 的浮动窗口，而仅隐藏入口的应用（hideApplication）仍在后台运行，窗口保持不变
@@ -309,6 +336,16 @@ export class ApplicationRegistry {
             }
             return json;
         });
+    }
+
+    static getApplicationMenuList() {
+        const list = this.getApplicationList();
+        const order = this.applicationOrders.at(-1);
+        if (order?.size) {
+            const rank = (bundleName: string) => order.get(bundleName) ?? order.size;
+            list.sort((a, b) => rank(a.bundleName) - rank(b.bundleName));
+        }
+        return list;
     }
 
     static getApplication(bundleName: string): BaseApplication | undefined {

@@ -4,6 +4,9 @@
 // 的 task-view，getFullTask 报 "task undefined not found"，界面卡在 loading 白屏。
 import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
+import { EventEmitter } from 'node:events';
+import { getRendererSettings } from '../../../main/applications/settings/renderer-snapshot.js';
+import { createSettingChangedDispatcher } from '../../../renderer/settingChangedSubscription.js';
 import { taskInitialSubmissions } from '../../../renderer/utils/task-initial-submissions.js';
 
 const newTaskId = 'task_new_123';
@@ -48,7 +51,7 @@ describe('homepage first-message creates and opens task', () => {
         (window as any).matchMedia = () => ({ matches: true });
         (window as any).settingAPI = {
             loadSettingObject: async () => ({ locale: 'en-US' }),
-            onSettingChanged: async () => () => undefined
+            onSettingChanged: () => () => undefined
         };
         (window as any).workspaceAPI = {
             getEffectiveWorkspace: async () => '/tmp/ws',
@@ -86,6 +89,36 @@ describe('homepage first-message creates and opens task', () => {
         submitMessageMock.mockReset();
         submitMessageMock.mockImplementation(async () => undefined);
         createTaskMock.mockClear();
+    });
+
+    test('主页在裁剪后首次加载、解除裁剪和手动关闭时按生效设置显示入口', async () => {
+        const originalAPI = window.settingAPI;
+        const ipc = new EventEmitter();
+        const dispatcher = createSettingChangedDispatcher(ipc);
+        const data = { debug: { experimental_features: { immersive_desktop: true } } };
+        window.settingAPI = {
+            ...originalAPI,
+            loadSettingObject: async () => getRendererSettings(data, true),
+            onSettingChanged: (callback) => dispatcher.subscribe((value) => callback(value as LoadedSettingObject))
+        };
+        const page = document.createElement('home-page');
+        try {
+            document.body.appendChild(page);
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            const entry = page.querySelector<HTMLElement>('#hp-immersive-entry')!;
+            expect(entry.hidden).toBe(true);
+            ipc.emit('setting:changed', {}, getRendererSettings(data, false));
+            expect(entry.hidden).toBe(false);
+            ipc.emit('setting:changed', {}, getRendererSettings(data, true));
+            expect(entry.hidden).toBe(true);
+            data.debug.experimental_features.immersive_desktop = false;
+            ipc.emit('setting:changed', {}, getRendererSettings(data, true));
+            ipc.emit('setting:changed', {}, getRendererSettings(data, false));
+            expect(entry.hidden).toBe(true);
+        } finally {
+            page.remove();
+            window.settingAPI = originalAPI;
+        }
     });
 
     test('发送首条消息后 openTask 收到 createTask 返回的 taskId 本身', async () => {

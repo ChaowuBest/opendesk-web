@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
+import { getRendererSettings } from '../../../main/applications/settings/renderer-snapshot.js';
 
 /**
  * 内置终端实验性功能门禁（debug.experimental_features.builtin_terminal）：
@@ -190,14 +191,16 @@ describe('task-terminal-panel 实验性功能门禁（builtin_terminal）', () =
         expect(startCalls).toBe(1);
     });
 
-    test('运行中关闭开关：隐藏面板并关闭已有会话', async () => {
+    test.each(['手动关闭', '插件裁剪'])('%s：隐藏面板并关闭已有会话', async (operation) => {
         builtinTerminalEnabled = true;
         const panel = createPanel(300);
         await flushMicrotasks();
         clickToggle(panel);
         await flushMicrotasks();
         expect(createCalls).toBe(1);
-        emitSettingChanged(false);
+        const stored = { debug: { experimental_features: { builtin_terminal: operation === '插件裁剪' } } };
+        const setting = getRendererSettings(stored, operation === '插件裁剪');
+        for (const callback of settingCallbacks) callback(setting);
         await flushMicrotasks();
         expect(panel.style.display).toBe('none');
         // 已有会话必须关闭，否则后台 PTY 进程泄漏

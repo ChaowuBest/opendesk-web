@@ -339,7 +339,7 @@ export class RegistryChannelSettings extends HTMLElement {
             confirmText: this._t(this._k('delete')),
             cancelText: this._t('common.cancel')
         });
-        if (!confirmed) return;
+        if (!confirmed || !this.isConnected) return;
         try {
             const channels = await this.callMainWorld(this.config.api.remove, id);
             this._applyChannels(channels);

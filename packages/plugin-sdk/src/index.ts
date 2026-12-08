@@ -757,9 +757,7 @@ export interface PluginAppLogoThemeVariants {
 /**
  * 外观能力：插件自定义应用外观。
  *
- * 当前逐步开放中，暂提供 setAppTitle / setAppDescription / setAppLogo；
- * 后续会开放更多自定义项。每个字段按「后设置者生效」，
- * 释放返回的 PluginRegistration 后回退到默认外观。
+ * 每个字段按「后设置者生效」，通过返回的 PluginRegistration 释放设置。
  */
 export interface AppearanceCapability {
     /**
@@ -793,6 +791,11 @@ export interface AppearanceCapability {
      *   支持 png/jpg/jpeg/svg/webp/gif/ico，文件不超过 2MB。
      */
     setAppLogo(logoPath: string | PluginAppLogoThemeVariants | undefined): PluginRegistration;
+    /**
+     * 按 bundleName 指定排在应用列表前面的应用，其余应用保留原顺序。可传空数组使用默认顺序。
+     * 重复项以首次出现为准，尚未注册的应用在注册后参与排序。释放后恢复上一份有效排序或默认顺序。
+     */
+    setApplicationOrder(bundleNames: readonly string[]): PluginRegistration;
 }
 
 /**

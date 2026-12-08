@@ -29,11 +29,29 @@ export interface FeatureDefinition {
 
 /**
  * 当前支持禁用的 OpenDesk 内置特性：
+ * - repository_settings：设置中的测评集仓库与插件仓库管理入口
+ * - experimental_features：实验性功能设置与各实验入口
  * - memory：长期记忆与用户画像（记忆图标、任务回顾钩子、记忆工具与提示词段落）
  * - filesystem：AI 文件系统（索引/语义搜索相关；纯文件读写、grep 与 @ 添加文件不受影响）
  * - telemetry：全部远程遥测（OTLP / Langfuse 上报与设备心跳）；用户主动提交的反馈不受影响
  */
 export const OPENDESK_FEATURES: readonly FeatureDefinition[] = [
+    {
+        id: 'repository_settings',
+        displayName: { 'zh-CN': '仓库设置', 'en-US': 'Repository settings' },
+        description: {
+            'zh-CN': '设置中用于管理测评集仓库和插件仓库的页签。',
+            'en-US': 'The settings tab for managing benchmark and plugin repositories.'
+        }
+    },
+    {
+        id: 'experimental_features',
+        displayName: { 'zh-CN': '实验性功能', 'en-US': 'Experimental features' },
+        description: {
+            'zh-CN': '开发与调试中的实验性功能设置及对应的功能入口。',
+            'en-US': 'Experimental settings under Development and Debugging and the features they control.'
+        }
+    },
     {
         id: 'memory',
         displayName: { 'zh-CN': '记忆', 'en-US': 'Memory' },

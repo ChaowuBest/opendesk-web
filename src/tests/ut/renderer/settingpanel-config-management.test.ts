@@ -50,6 +50,13 @@ describe('setting-panel config management', () => {
     beforeEach(async () => {
         document.body.innerHTML = '';
         delete window.showSaveFilePicker;
+        window.applicationRegistryAPI = {
+            getApplicationList: async () => [
+                { bundleName: 'future.app', name: '未来应用', isExperimental: true },
+                { bundleName: 'agentoffice', name: '办公室', isExperimental: true },
+                { bundleName: 'mailbox', name: '邮箱', isExperimental: false }
+            ]
+        } as never;
         window.settingAPI = mockModelAPI() as any;
         window.notificationAPI = {
             sendNotification: jest.fn(async () => undefined)
@@ -147,6 +154,43 @@ describe('setting-panel config management', () => {
         expect(panel.querySelector('#export-quickpass-btn')).toBeNull();
     });
 
+    test('仓库设置禁用时拦截初始页和切换，插件释放后恢复两个面板', async () => {
+        const setDisabled = (disabled: boolean) => {
+            featuresState.disabledFeatures = disabled ? ['repository_settings'] : [];
+            pushFeatureState();
+        };
+        window.applicationRegistryAPI = {
+            subscribeEvent: async () => () => {},
+            callMainWorld: async () => []
+        } as never;
+        setDisabled(true);
+        const panel = createPanel();
+        panel.loadData = async () => {};
+        panel.setAttribute('initial-tab', 'registries');
+        document.body.appendChild(panel);
+        await settle();
+        const button = panel.querySelector('[data-tab="registries"]');
+        expect(button.hidden).toBe(true);
+        expect(panel._activeTab).toBe('general');
+        panel._switchTab('registries');
+        expect(panel._activeTab).toBe('general');
+        expect(panel.querySelector('benchmark-channel-settings, plugin-channel-settings')).toBeNull();
+
+        const general = panel.querySelector('#tab-general');
+        setDisabled(false);
+        expect(button.hidden).toBe(false);
+        button.click();
+        expect(panel._activeTab).toBe('registries');
+        expect(panel.querySelector('benchmark-channel-settings')).not.toBeNull();
+        expect(panel.querySelector('plugin-channel-settings')).not.toBeNull();
+
+        setDisabled(true);
+        expect(panel._activeTab).toBe('general');
+        expect(general.classList.contains('hidden')).toBe(false);
+        expect(panel.querySelector('#tab-general')).toBe(general);
+        expect(panel.querySelector('benchmark-channel-settings, plugin-channel-settings')).toBeNull();
+    });
+
     test('renders development and debugging after telemetry as the final general section', () => {
         const panel = createPanel();
         panel.innerHTML = panel.renderGeneralSection();
@@ -189,19 +233,22 @@ describe('setting-panel config management', () => {
         expect(telemetrySection?.nextElementSibling?.id).toBe('debug-mode-section');
     });
 
-    test('renders development and debugging as a gated panel with independent experimental features', () => {
+    test('renders development and debugging as a gated panel with independent experimental features', async () => {
         const panel = createPanel();
         panel.currentData.debug = {
             developer_mode: true,
             debug_log: true,
             experimental_features: {
-                applications: { appmgr: true, agentoffice: false },
+                applications: { 'future.app': true, agentoffice: false },
                 account: false,
                 immersive_desktop: true
             }
         };
         panel.innerHTML = panel.renderDebugModeSection();
 
+        panel._bindDebugModeEvents();
+        await settle();
+        expect(panel.querySelector('#experimental-features-section')?.textContent).toContain('未来应用');
         expect(panel.querySelector('h2')?.textContent).toContain('开发与调试');
         expect(panel.querySelector('#debug-mode-settings')?.getAttribute('style')).toBe('');
         expect(panel.querySelector('#debug-mode-settings #debug-mode-toggle-hidden')).toBeNull();
@@ -209,13 +256,13 @@ describe('setting-panel config management', () => {
         expect(experimentalSection?.textContent).toContain('实验性功能');
         expect(experimentalSection?.querySelector('h4')).toBeNull();
         expect(experimentalSection?.getAttribute('style')).not.toContain('border-top');
-        expect(panel.querySelector('#experimental-appmgr-toggle-hidden')?.hasAttribute('checked')).toBe(true);
-        expect(panel.querySelector('#experimental-agentoffice-toggle-hidden')?.hasAttribute('checked')).toBe(false);
+        expect(panel.querySelector('[data-experimental-application="future.app"]')?.hasAttribute('checked')).toBe(true);
+        expect(panel.querySelector('[data-experimental-application="agentoffice"]')?.hasAttribute('checked')).toBe(false);
         expect(panel.querySelector('#experimental-account-toggle-hidden')?.hasAttribute('checked')).toBe(false);
         expect(panel.querySelector('#experimental-immersive-desktop-toggle-hidden')?.hasAttribute('checked')).toBe(
             true
         );
-        expect(panel.querySelector('#experimental-agentgate-toggle-hidden')).toBeNull();
+        expect(panel.querySelector('[data-experimental-application="mailbox"]')).toBeNull();
         expect(panel.querySelector('#experimental-feature-toggle-hidden')).toBeNull();
 
         panel.currentData.debug.developer_mode = false;
@@ -223,11 +270,58 @@ describe('setting-panel config management', () => {
         expect((panel.querySelector('#debug-mode-settings') as HTMLElement).style.display).toBe('none');
     });
 
-    test('stores experimental application switches by bundle name', () => {
+    test('插件可隐藏实验设置并按用户原配置恢复，调试开关仍可用', async () => {
+        const panel = createPanel();
+        const options = { applications: { 'future.app': true }, builtin_terminal: true };
+        panel.currentData.debug = { developer_mode: true, experimental_features: options };
+        panel.loadData = async () => {};
+        panel.render = () => {
+            panel.innerHTML = panel.renderDebugModeSection();
+        };
+        panel.setUpEventListeners = () => panel._bindDebugModeEvents();
+        document.body.appendChild(panel);
+        await settle();
+        for (const disabled of [true, false]) {
+            featuresState.disabledFeatures = disabled ? ['experimental_features'] : [];
+            pushFeatureState();
+            await settle();
+            expect(!!panel.querySelector('#experimental-features-section')).toBe(!disabled);
+            const toggle = panel.querySelector('[data-experimental-application="future.app"]');
+            expect(toggle?.hasAttribute('checked') ?? false).toBe(!disabled);
+            expect(panel.querySelector('#debug-log-toggle-hidden')).not.toBeNull();
+            expect(panel.currentData.debug.experimental_features).toEqual(options);
+        }
+    });
+
+    test('注册表推送新实验应用后，较早发起的列表读取不能移除它', async () => {
+        let finishRead!: (apps: unknown[]) => void;
+        let pushApps!: (apps: unknown[]) => void;
+        window.applicationRegistryAPI = {
+            getApplicationList: () => new Promise((resolve) => { finishRead = resolve; }),
+            onApplicationListChanged: (listener: typeof pushApps) => {
+                pushApps = listener;
+                return () => {};
+            }
+        } as never;
+        const panel = createPanel();
+        panel.loadData = async () => {};
+        panel.render = () => { panel.innerHTML = panel.renderDebugModeSection(); };
+        panel.setUpEventListeners = () => panel._bindDebugModeEvents();
+        document.body.appendChild(panel);
+        await settle();
+        pushApps([{ name: '笔记', bundleName: 'notes', isExperimental: true }]);
+        finishRead([]);
+        await settle();
+        expect(panel.querySelector('[data-experimental-application="notes"]')).not.toBeNull();
+        pushApps([]);
+        expect(panel.querySelector('[data-experimental-application="notes"]')).toBeNull();
+    });
+
+    test('stores experimental application switches by bundle name', async () => {
         const panel = createPanel();
         panel.currentData.debug = {
             experimental_features: {
-                applications: { appmgr: true, agentoffice: true },
+                applications: { 'future.app': true, agentoffice: true },
                 account: false
             }
         };
@@ -235,12 +329,13 @@ describe('setting-panel config management', () => {
         panel.saveImmediately = jest.fn(async () => undefined);
         panel._bindDebugModeEvents();
 
-        const toggle = panel.querySelector('#experimental-appmgr-toggle-hidden') as HTMLInputElement;
+        await settle();
+        const toggle = panel.querySelector('[data-experimental-application="future.app"]') as HTMLInputElement;
         toggle.checked = false;
-        toggle.dispatchEvent(new Event('change'));
+        toggle.dispatchEvent(new Event('change', { bubbles: true }));
 
         expect(panel.currentData.debug.experimental_features).toEqual({
-            applications: { appmgr: false, agentoffice: true },
+            applications: { 'future.app': false, agentoffice: true },
             account: false
         });
         expect(panel.saveImmediately).toHaveBeenCalled();

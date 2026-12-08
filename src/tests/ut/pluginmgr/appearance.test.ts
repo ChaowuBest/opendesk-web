@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { jest } from '@jest/globals';
+import { BaseApplication } from '../../../main/applications/base.js';
+import { ApplicationRegistry } from '../../../main/applications/registry.js';
 import { PluginHost } from '../../../main/applications/pluginmgr/runtime/host.js';
 import { parsePluginManifest } from '../../../main/applications/pluginmgr/discovery/manifest.js';
 import { definePlugin } from '../../../../packages/plugin-sdk/src/index.js';
@@ -13,6 +15,12 @@ const PNG_BYTES = Buffer.from([
 
 function createTempPluginDir(): string {
     return fs.mkdtempSync(path.join(os.tmpdir(), 'opendesk-appearance-'));
+}
+
+class App extends BaseApplication {
+    getName() {
+        return this.bundleName;
+    }
 }
 
 async function activateAppearancePlugin(
@@ -45,6 +53,49 @@ describe('appearance capability', () => {
 
     afterEach(() => {
         fs.rmSync(pluginDir, { recursive: true, force: true });
+    });
+
+    test('显示顺序只影响列表，后设置者优先，停用后恢复', async () => {
+        const host = new PluginHost();
+        const original = ApplicationRegistry.applications;
+        const apps = [new App('a'), new App('b'), new App('c', false), new App('d')];
+        ApplicationRegistry.applications = new Map(apps.map((app) => [app.bundleName, app]));
+        const list = () => ApplicationRegistry.getApplicationMenuList();
+        const names = () => list().map((app) => app.bundleName);
+        const notify = jest.spyOn(ApplicationRegistry, 'notifyApplicationListChanged');
+        try {
+            const first = await activateAppearancePlugin(host, 'order-first', pluginDir, (ctx) => {
+                ctx.appearance.setApplicationOrder(['later', 'd', 'd', 'c']);
+            });
+            expect(first.status).toBe('active');
+            expect(names()).toEqual(['d', 'c', 'a', 'b']);
+            expect(list()[1].showIcon).toBe(false);
+            expect(ApplicationRegistry.getApplicationList().map((app) => app.bundleName)).toEqual(['a', 'b', 'c', 'd']);
+            ApplicationRegistry.applications.set('later', new App('later'));
+            await activateAppearancePlugin(host, 'order-second', pluginDir, (ctx) => {
+                ctx.appearance.setApplicationOrder(['b']);
+            });
+            expect(names()).toEqual(['b', 'a', 'c', 'd', 'later']);
+            await host.deactivate('order-second');
+            expect(names()).toEqual(['later', 'd', 'c', 'a', 'b']);
+            await host.deactivate('order-first');
+            expect(names()).toEqual(['a', 'b', 'c', 'd', 'later']);
+            expect(notify).toHaveBeenCalledTimes(4);
+        } finally {
+            await host.dispose();
+            notify.mockRestore();
+            ApplicationRegistry.applications = original;
+        }
+    });
+
+    test('拒绝无效的应用排序参数', async () => {
+        const host = new PluginHost();
+        const entry = await activateAppearancePlugin(host, 'order-invalid', pluginDir, (ctx) => {
+            ctx.appearance.setApplicationOrder(['mailbox', ' ']);
+        });
+        expect(entry.status).toBe('error');
+        expect(entry.diagnostics[0]?.detail).toBe('plugin.appearance_application_order_invalid');
+        await host.dispose();
     });
 
     test('manifest 接受 appearance 能力', () => {

@@ -186,6 +186,9 @@ class SettingPanel extends HTMLElement {
             // 否则 onStateChanged 订阅将因 disconnectedCallback 已执行而永不退订
             if (!this.isConnected) return;
             this.render();
+            this._applicationListUnsubscribe = window.applicationRegistryAPI?.onApplicationListChanged?.((apps) =>
+                this._refreshExperimentalApplicationRows(apps)
+            );
             this.setUpEventListeners();
             this._updateStateUnsubscribe = window.updateAPI?.onStateChanged((state) => {
                 this.updateState = state;
@@ -196,7 +199,17 @@ class SettingPanel extends HTMLElement {
             // 遥测特性门控：插件启用/停用 telemetry 时整块遥测设置入口跟随显隐
             this._featuresUnsubscribe = onFeaturesChanged(() => {
                 if (!this.isConnected) return;
+                this._syncRepositorySettingsTab();
                 this.refreshTelemetrySection();
+                const debugSection = this.querySelector('#debug-mode-section');
+                const shouldShowExperiments = !isFeatureDisabled('experimental_features');
+                if (
+                    debugSection &&
+                    !!debugSection.querySelector('#experimental-features-section') !== shouldShowExperiments
+                ) {
+                    debugSection.outerHTML = this.renderDebugModeSection();
+                    this._bindDebugModeEvents();
+                }
             });
         })();
     }
@@ -279,6 +292,8 @@ class SettingPanel extends HTMLElement {
 
     disconnectedCallback() {
         this._clearStartupListeners();
+        this._applicationListUnsubscribe?.();
+        this._applicationListUnsubscribe = null;
         this._securityResizeUnsub?.();
         this._securityResizeUnsub = null;
         this._securityThemeUnsub?.();
@@ -300,7 +315,7 @@ class SettingPanel extends HTMLElement {
     }
 
     async loadData() {
-        this.currentData = await window.settingAPI.loadSettingObject();
+        this.currentData = await window.settingAPI.loadSettingObject('stored');
         this._t = createRendererTranslator(this.currentData);
         try {
             this.supportedShells = await window.settingAPI.listShells();
@@ -350,6 +365,7 @@ class SettingPanel extends HTMLElement {
 
     render() {
         if (this._hasRendered) {
+            this._syncRepositorySettingsTab();
             this._switchTab(this._activeTab);
             return;
         }
@@ -497,6 +513,7 @@ class SettingPanel extends HTMLElement {
                 width: auto; min-width: 164px; max-width: 220px; flex: none;
                 display: flex; flex-direction: column; gap: 2px;
             }
+            .sp-nav-item[hidden] { display: none; }
             .sp-nav-item {
                 width: 100%; justify-content: flex-start;
                 background: none; border: 0; border-radius: 8px;
@@ -1133,10 +1150,7 @@ class SettingPanel extends HTMLElement {
                         <div id="tab-search" class="${this._activeTab === 'search' ? '' : 'hidden'} space-y-5">
                             ${this.renderSearchSection()}
                         </div>
-                        <div id="tab-registries" class="${this._activeTab === 'registries' ? '' : 'hidden'} space-y-5">
-                            <benchmark-channel-settings style="display:block"></benchmark-channel-settings>
-                            <plugin-channel-settings style="display:block"></plugin-channel-settings>
-                        </div>
+                        <div id="tab-registries" class="${this._activeTab === 'registries' ? '' : 'hidden'} space-y-5"></div>
                         <div id="tab-wizard" class="${this._activeTab === 'wizard' ? '' : 'hidden'} space-y-5">
                             ${this.renderWizardSection()}
                         </div>
@@ -1153,6 +1167,7 @@ class SettingPanel extends HTMLElement {
 
         `;
 
+        this._syncRepositorySettingsTab();
         this._createSettingPanelToolbar();
         this._hasRendered = true;
         // 直接以「安全中心」作为初始页签时（initial-tab）也要挂上内嵌页
@@ -1269,7 +1284,23 @@ class SettingPanel extends HTMLElement {
         }, 300);
     }
 
+    _syncRepositorySettingsTab() {
+        const tab = this.querySelector('#tab-registries');
+        if (!tab) return;
+        const disabled = isFeatureDisabled('repository_settings');
+        this.querySelector('.sp-nav-item[data-tab="registries"]').hidden = disabled;
+        if (disabled) {
+            if (this._activeTab === 'registries') this._switchTab('general');
+            tab.replaceChildren();
+        } else if (!tab.firstElementChild) {
+            tab.innerHTML = `
+                <benchmark-channel-settings style="display:block"></benchmark-channel-settings>
+                <plugin-channel-settings style="display:block"></plugin-channel-settings>`;
+        }
+    }
+
     _switchTab(tab) {
+        if (tab === 'registries' && isFeatureDisabled('repository_settings')) tab = 'general';
         this._activeTab = tab;
         this.querySelectorAll('.sp-nav-item[data-tab]').forEach((btn) => {
             btn.classList.toggle('active', btn.dataset.tab === tab);
@@ -3089,13 +3120,6 @@ class SettingPanel extends HTMLElement {
     renderDebugModeSection() {
         const debugConfig = this.currentData?.debug || {};
         const debugDevMode = !!debugConfig.developer_mode;
-        const experimentalFeatures = debugConfig.experimental_features || {};
-        const experimentalApplications = experimentalFeatures.applications || {};
-        const experimentalAppMgr = !!experimentalApplications.appmgr;
-        const experimentalAgentOffice = !!experimentalApplications.agentoffice;
-        const experimentalAccount = !!experimentalFeatures.account;
-        const experimentalImmersiveDesktop = !!experimentalFeatures.immersive_desktop;
-        const experimentalBuiltinTerminal = !!experimentalFeatures.builtin_terminal;
         const debugLogRawLlm = !!debugConfig.log_raw_llm_request;
         const debugLogEnabled = !!debugConfig.debug_log;
 
@@ -3127,32 +3151,27 @@ class SettingPanel extends HTMLElement {
                         <span id="log-raw-llm-toggle" class="sp-toggle-track" style="cursor:pointer" data-key="log_raw_llm_request"></span>
                     </label>
                 </div>
-                <div id="experimental-features-section" style="margin-top:8px;padding-top:12px">
+                ${this.renderExperimentalFeaturesSection(debugConfig)}
+            </div>
+        </section>
+        `;
+    }
+
+    renderExperimentalFeaturesSection(debugConfig) {
+        if (isFeatureDisabled('experimental_features')) return '';
+        const experimentalFeatures = debugConfig.experimental_features || {};
+        const experimentalAccount = !!experimentalFeatures.account;
+        const experimentalImmersiveDesktop = !!experimentalFeatures.immersive_desktop;
+        const experimentalBuiltinTerminal = !!experimentalFeatures.builtin_terminal;
+        return `<div id="experimental-features-section" style="margin-top:8px;padding-top:12px">
                     <h3 class="sp-section-subtitle" style="display:block;margin:0 0 4px">${this._t('renderer.settings.experimentalFeatures')}</h3>
-                    <div class="sp-toggle-row">
-                        <div class="sp-toggle-info">
-                            <div class="sp-toggle-label">${this._t('renderer.settings.experimentalApplicationAppMgr')}</div>
-                        </div>
-                        <label class="sp-toggle-switch">
-                            <input type="checkbox" ${experimentalAppMgr ? 'checked' : ''} id="experimental-appmgr-toggle-hidden">
-                            <span id="experimental-appmgr-toggle" class="sp-toggle-track" style="cursor:pointer" data-key="appmgr"></span>
-                        </label>
-                    </div>
-                    <div class="sp-toggle-row">
-                        <div class="sp-toggle-info">
-                            <div class="sp-toggle-label">${this._t('renderer.settings.experimentalApplicationAgentOffice')}</div>
-                        </div>
-                        <label class="sp-toggle-switch">
-                            <input type="checkbox" ${experimentalAgentOffice ? 'checked' : ''} id="experimental-agentoffice-toggle-hidden">
-                            <span id="experimental-agentoffice-toggle" class="sp-toggle-track" style="cursor:pointer" data-key="agentoffice"></span>
-                        </label>
-                    </div>
+                    <div data-experimental-applications></div>
                     <div class="sp-toggle-row">
                         <div class="sp-toggle-info">
                             <div class="sp-toggle-label">${this._t('renderer.settings.experimentalAccount')}</div>
                         </div>
                         <label class="sp-toggle-switch">
-                            <input type="checkbox" ${experimentalAccount ? 'checked' : ''} id="experimental-account-toggle-hidden">
+                            <input type="checkbox" ${experimentalAccount ? 'checked' : ''} id="experimental-account-toggle-hidden" data-experimental-feature="account">
                             <span id="experimental-account-toggle" class="sp-toggle-track" style="cursor:pointer" data-key="account"></span>
                         </label>
                     </div>
@@ -3161,7 +3180,7 @@ class SettingPanel extends HTMLElement {
                             <div class="sp-toggle-label">${this._t('renderer.settings.experimentalImmersiveDesktop')}</div>
                         </div>
                         <label class="sp-toggle-switch">
-                            <input type="checkbox" ${experimentalImmersiveDesktop ? 'checked' : ''} id="experimental-immersive-desktop-toggle-hidden">
+                            <input type="checkbox" ${experimentalImmersiveDesktop ? 'checked' : ''} id="experimental-immersive-desktop-toggle-hidden" data-experimental-feature="immersive_desktop">
                             <span id="experimental-immersive-desktop-toggle" class="sp-toggle-track" style="cursor:pointer" data-key="immersive_desktop"></span>
                         </label>
                     </div>
@@ -3170,14 +3189,41 @@ class SettingPanel extends HTMLElement {
                             <div class="sp-toggle-label">${this._t('renderer.settings.experimentalBuiltinTerminal')}</div>
                         </div>
                         <label class="sp-toggle-switch">
-                            <input type="checkbox" ${experimentalBuiltinTerminal ? 'checked' : ''} id="experimental-builtin-terminal-toggle-hidden">
+                            <input type="checkbox" ${experimentalBuiltinTerminal ? 'checked' : ''} id="experimental-builtin-terminal-toggle-hidden" data-experimental-feature="builtin_terminal">
                             <span id="experimental-builtin-terminal-toggle" class="sp-toggle-track" style="cursor:pointer" data-key="builtin_terminal"></span>
                         </label>
                     </div>
-                </div>
-            </div>
-        </section>
-        `;
+                </div>`;
+    }
+
+    async _refreshExperimentalApplicationRows(apps) {
+        const container = this.querySelector('[data-experimental-applications]');
+        if (!container) return;
+        // 注册表推送可能早于首次 IPC 返回，以最近一次刷新为准。
+        const request = Symbol();
+        this._experimentalApplicationsRequest = request;
+        try {
+            apps ??= await window.applicationRegistryAPI?.getApplicationList?.();
+        } catch (error) {
+            console.warn('Failed to load experimental applications:', error);
+            return;
+        }
+        if (this._experimentalApplicationsRequest !== request || !Array.isArray(apps)) return;
+        const enabled = this.currentData?.debug?.experimental_features?.applications;
+        container.innerHTML = apps
+            .filter((app) => app.isExperimental === true)
+            .map(({ bundleName, name }) => {
+                const label = escapeHtml(name || bundleName);
+                return `<div class="sp-toggle-row">
+                    <div class="sp-toggle-info"><div class="sp-toggle-label">${label}</div></div>
+                    <label class="sp-toggle-switch">
+                        <input type="checkbox" data-experimental-application="${escapeHtml(bundleName)}"
+                            aria-label="${label}" ${enabled?.[bundleName] === true ? 'checked' : ''}>
+                        <span class="sp-toggle-track"></span>
+                    </label>
+                </div>`;
+            })
+            .join('');
     }
 
     _clearStartupListeners() {
@@ -3414,7 +3460,7 @@ class SettingPanel extends HTMLElement {
                 this.currentData.debug.debug_log = false;
                 this.currentData.debug.log_raw_llm_request = false;
                 this.currentData.debug.experimental_features = {
-                    applications: { appmgr: false, agentoffice: false },
+                    applications: {},
                     account: false,
                     immersive_desktop: false,
                     builtin_terminal: false
@@ -3474,46 +3520,43 @@ class SettingPanel extends HTMLElement {
             this.saveImmediately();
         });
 
-        const bindExperimentalToggle = (selector, key, applicationKey = null) => {
-            this.querySelector(selector)?.addEventListener('change', async (e) => {
-                if (this._suppressExperimentalToggle) return;
-                if (e.target.checked) {
-                    const confirmed = await showConfirmModal({
-                        icon: 'fa-triangle-exclamation',
-                        iconBg: '#FFFBEB',
-                        iconColor: '#D97706',
-                        title: this._t('sp.experimental.title'),
-                        message: this._t('sp.experimental.message'),
-                        confirmText: this._t('sp.experimental.confirm'),
-                        cancelText: this._t('sp.experimental.cancel')
-                    });
-                    if (!confirmed) {
-                        this._suppressExperimentalToggle = true;
-                        e.target.checked = false;
-                        this._suppressExperimentalToggle = false;
-                        return;
-                    }
+        const onExperimentalChange = async (e) => {
+            const toggle = e.target;
+            const applicationKey = toggle.dataset.experimentalApplication;
+            const key = toggle.dataset.experimentalFeature;
+            if (!applicationKey && !key) return;
+            if (toggle.checked) {
+                const confirmed = await showConfirmModal({
+                    icon: 'fa-triangle-exclamation',
+                    iconBg: '#FFFBEB',
+                    iconColor: '#D97706',
+                    title: this._t('sp.experimental.title'),
+                    message: this._t('sp.experimental.message'),
+                    confirmText: this._t('sp.experimental.confirm'),
+                    cancelText: this._t('sp.experimental.cancel')
+                });
+                if (!confirmed || !this.currentData.debug?.developer_mode) {
+                    toggle.checked = false;
+                    return;
                 }
-                if (!this.currentData.debug) this.currentData.debug = {};
-                const currentExperimentalFeatures = this.currentData.debug.experimental_features || {};
-                this.currentData.debug.experimental_features = applicationKey
-                    ? {
-                          ...currentExperimentalFeatures,
-                          applications: {
-                              ...(currentExperimentalFeatures.applications || {}),
-                              [applicationKey]: e.target.checked
-                          }
+            }
+            if (isFeatureDisabled('experimental_features') || !this.contains(toggle)) return;
+            if (!this.currentData.debug) this.currentData.debug = {};
+            const currentExperimentalFeatures = this.currentData.debug.experimental_features || {};
+            this.currentData.debug.experimental_features = applicationKey
+                ? {
+                      ...currentExperimentalFeatures,
+                      applications: {
+                          ...(currentExperimentalFeatures.applications || {}),
+                          [applicationKey]: toggle.checked
                       }
-                    : { ...currentExperimentalFeatures, [key]: e.target.checked };
-                this.saveImmediately();
-            });
+                  }
+                : { ...currentExperimentalFeatures, [key]: toggle.checked };
+            this.saveImmediately();
         };
 
-        bindExperimentalToggle('#experimental-appmgr-toggle-hidden', 'applications', 'appmgr');
-        bindExperimentalToggle('#experimental-agentoffice-toggle-hidden', 'applications', 'agentoffice');
-        bindExperimentalToggle('#experimental-account-toggle-hidden', 'account');
-        bindExperimentalToggle('#experimental-immersive-desktop-toggle-hidden', 'immersive_desktop');
-        bindExperimentalToggle('#experimental-builtin-terminal-toggle-hidden', 'builtin_terminal');
+        this.querySelector('#experimental-features-section')?.addEventListener('change', onExperimentalChange);
+        void this._refreshExperimentalApplicationRows();
     }
 
     renderTelemetrySection() {

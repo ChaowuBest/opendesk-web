@@ -336,12 +336,7 @@ export type Model = z.infer<typeof ModelSchema>;
 
 const ExperimentalApplicationsSchema = z.preprocess(
     (value) => (value && typeof value === 'object' && !Array.isArray(value) ? value : {}),
-    z
-        .object({
-            appmgr: z.boolean().default(false).describe('是否启用应用工坊'),
-            agentoffice: z.boolean().default(false).describe('是否启用办公室')
-        })
-        .describe('实验性应用开关')
+    z.record(z.string(), z.boolean()).describe('实验性应用开关')
 );
 
 const ExperimentalFeaturesSchema = z

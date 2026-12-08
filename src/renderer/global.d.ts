@@ -178,7 +178,8 @@ declare global {
         };
         settingAPI: {
             listShells: () => Promise<import('../common/shells.js').SupportedShell[]>;
-            loadSettingObject: () => Promise<LoadedSettingObject>;
+            /** 默认读取生效设置；配置编辑器读取 stored 视图。 */
+            loadSettingObject: (view?: 'stored') => Promise<LoadedSettingObject>;
             saveSettingObject: (settingObject: unknown) => Promise<LoadedSettingObject | undefined>;
             /** 同 saveSettingObject，但额外带回本次保存未能立即生效的步骤（错误信息随调用返回，不跨调用共享） */
             saveSettingObjectDetailed: (settingObject: unknown) => Promise<{
