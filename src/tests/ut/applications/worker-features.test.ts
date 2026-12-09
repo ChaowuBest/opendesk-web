@@ -3,6 +3,7 @@ import { ApplicationRegistry, notifyWorkerFeatureUpdate } from '../../../main/ap
 import { applyDisabledFeatures, handleWorkerRequest } from '../../../main/applications/worker.js';
 import { getFeatureManager, resetFeatureManagerForTests } from '../../../common/features/manager.js';
 import type { BaseWorker } from '../../../main/applications/base.js';
+import { logger } from '../../../main/utils/logger.js';
 
 /**
  * worker 线程的 FeatureManager 只镜像主进程推送的特性级禁用状态：
@@ -22,6 +23,35 @@ type RecordedFrame = {
 function makeWorker(overrides: Record<string, unknown> = {}): BaseWorker {
     return overrides as unknown as BaseWorker;
 }
+
+test('slow worker diagnostics distinguish time in the queue from initialization and handling', async () => {
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+    jest.useFakeTimers({ now: 4000 });
+    try {
+        const worker = makeWorker({
+            handleMessage: async () => {
+                jest.setSystemTime(4600);
+                return ['staff'];
+            }
+        });
+        const responses = jest.fn();
+        const pending = handleWorkerRequest(
+            { bundleName: 'agentoffice', methodName: 'listStaffStartupInfo', requestId: 'slow', sentAtMs: 500 },
+            new Map([['agentoffice', worker]]),
+            new Map([['agentoffice', Promise.resolve()]]),
+            responses
+        );
+        jest.setSystemTime(4100);
+        await pending;
+        expect(warn).toHaveBeenCalledWith(
+            '[worker] slow request agentoffice.listStaffStartupInfo: queueMs=3500 initMs=100 handlerMs=500'
+        );
+        expect(responses).toHaveBeenCalledWith({ type: 'response', id: 'slow', status: 'ok', data: ['staff'] });
+    } finally {
+        jest.useRealTimers();
+        warn.mockRestore();
+    }
+});
 
 describe('worker 特性门控镜像', () => {
     beforeEach(() => {

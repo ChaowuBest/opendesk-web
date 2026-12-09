@@ -911,7 +911,7 @@
                         );
                     });
                     try {
-                        await Promise.race([window.applicationRegistryAPI.ensureFullyLoaded(), cancelled]);
+                        await Promise.race([window.applicationRegistryAPI.ensureFullyLoaded(true), cancelled]);
                     } catch (err) {
                         loadingEl.remove();
                         throw err;

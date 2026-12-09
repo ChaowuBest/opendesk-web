@@ -2092,8 +2092,8 @@ if (shouldExposeMainWindowAPIs()) {
     });
 
     safeExposeInMainWorld('applicationRegistryAPI', {
-        ensureFullyLoaded: async () => {
-            const result = await ipcRenderer.invoke('applicationRegistry:ensureFullyLoaded');
+        ensureFullyLoaded: async (forTaskView = false) => {
+            const result = await ipcRenderer.invoke('applicationRegistry:ensureFullyLoaded', forTaskView);
             if (result.status !== 'ok') {
                 throw new Error(result.message);
             }

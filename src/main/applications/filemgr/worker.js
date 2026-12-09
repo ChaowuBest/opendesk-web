@@ -65,7 +65,7 @@ import {
 } from './search/indexed.js';
 import { extractText as extractFileTextFromParser } from './parser/extract.js';
 import { FSEntrySchema } from './setting.js';
-import { resolveDriveRootPath } from './utils.js';
+import { resolveDriveRootPath, yieldToEventLoop } from './utils.js';
 
 export const FILE_ATTRIBUTE_CONCURRENCY = 64;
 export const DIRECTORY_READ_CONCURRENCY = 8;
@@ -609,6 +609,8 @@ class FSScanner {
                     failedCount += result.failed;
                     this._collectFailures(result.failures);
                     batch = [];
+                    // 同步索引写入完成后，让排队的请求有机会执行。
+                    await yieldToEventLoop();
                     if (this._stopped || this._shouldYield()) {
                         logger.info(`[filemgr] scan ${this.root}: yielding after batch`);
                         return;
@@ -671,6 +673,10 @@ class FSScanner {
                         return true;
                     }
                 }
+                // 先处理已排队的请求，尤其是可能取消本次扫描的控制请求。
+                await yieldToEventLoop();
+                if (this._stopped || this._shouldYield()) return;
+                // 已开始的清理跑完所有批次，随后再决定是否提交本轮扫描状态。
                 await this.storage.removeDeletedFiles(this.root, scannedPaths, {
                     activeRoots: this._getActiveRoots(),
                     failedDirectories

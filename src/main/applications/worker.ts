@@ -34,6 +34,7 @@ import path from 'path';
 const appWorkers: Map<string, BaseWorker> = new Map();
 // 记录各个worker的初始化状态
 const workerInitPromises: Map<string, Promise<void>> = new Map();
+const SLOW_WORKER_REQUEST_MS = 3_000;
 
 /* 这里我们不直接使用Setting类，而是传object进来，因为Setting类的Schema中ApplicationSchema
  * 在worker线程中无法使用 */
@@ -169,6 +170,7 @@ export async function handleWorkerRequest(
         methodName?: string;
         args?: any[];
         stream?: boolean;
+        sentAtMs?: number;
     },
     appWorkers: Map<string, BaseWorker>,
     workerInitPromises: Map<string, Promise<void>>,
@@ -231,6 +233,8 @@ export async function handleWorkerRequest(
     const targetMethodName = methodName ?? '';
 
     if (appWorker) {
+        const receivedAtMs = Date.now();
+        let handlerStartedAtMs: number | undefined;
         try {
             // 等待worker初始化完成
             const initPromise = workerInitPromises.get(bundleName);
@@ -238,6 +242,7 @@ export async function handleWorkerRequest(
                 await initPromise;
             }
 
+            handlerStartedAtMs = Date.now();
             if (stream) {
                 for await (const chunk of appWorker.handleStreamMessage(targetMethodName, ...args)) {
                     postMessage({
@@ -277,6 +282,19 @@ export async function handleWorkerRequest(
                     ...serializeAppError(error),
                     message: toErrorMessage(error)
                 });
+            }
+        } finally {
+            if (typeof message.sentAtMs === 'number' && Number.isFinite(message.sentAtMs)) {
+                const completedAtMs = Date.now();
+                const queueMs = Math.max(0, receivedAtMs - message.sentAtMs);
+                const initMs = Math.max(0, (handlerStartedAtMs ?? completedAtMs) - receivedAtMs);
+                const handlerMs = Math.max(0, completedAtMs - (handlerStartedAtMs ?? completedAtMs));
+                if (queueMs + initMs + handlerMs >= SLOW_WORKER_REQUEST_MS) {
+                    logger.warn(
+                        `[worker] slow request ${bundleName}.${targetMethodName}: ` +
+                            `queueMs=${queueMs} initMs=${initMs} handlerMs=${handlerMs}`
+                    );
+                }
             }
         }
     } else {

@@ -22,7 +22,7 @@ describe('renderer fully-loaded guards', () => {
         expect(rendererHtml).toContain('src="./scripts/index.js"');
         expect(rendererHtml).not.toContain('bootstrap.ts');
         expect(registryElectronSource).toContain("ipcMain.handle('applicationRegistry:ensureFullyLoaded'");
-        expect(preloadSource).toContain('ensureFullyLoaded: async () =>');
+        expect(preloadSource).toContain('ensureFullyLoaded: async (forTaskView = false) =>');
         expect(registryElectronSource).toContain("ipcMain.handle('applicationRegistry:ensureApplicationLoaded'");
         expect(preloadSource).toContain('ensureApplicationLoaded: async (bundleName) =>');
 
@@ -76,6 +76,7 @@ describe('renderer fully-loaded guards', () => {
             '// 先注册 renderer 首屏会调用的无状态 IPC'
         );
         expect(fullLoadingBarrier).toContain('ApplicationRegistry.ensureFullyLoaded()');
+        expect(fullLoadingBarrier).toContain('forTaskView ? ApplicationRegistry.waitForTaskViewResources()');
         expect(fullLoadingBarrier).toContain('initializePluginHost()');
         expect(fullLoadingBarrier).toContain('ensureBrowserReady()');
         expect(fullLoadingBarrier).toContain('registryWorkerReady');
@@ -125,9 +126,9 @@ describe('renderer fully-loaded guards', () => {
             'async function needsWizard'
         );
         expect(openTaskSource).toContain('if (taskId !== null)');
-        expect(openTaskSource.indexOf('await window.applicationRegistryAPI.ensureFullyLoaded()')).toBeLessThan(
-            openTaskSource.indexOf("document.createElement('task-view')")
-        );
+        const waitIndex = openTaskSource.indexOf('window.applicationRegistryAPI.ensureFullyLoaded(true)');
+        expect(waitIndex).toBeGreaterThanOrEqual(0);
+        expect(waitIndex).toBeLessThan(openTaskSource.indexOf("document.createElement('task-view')"));
 
         const backgroundTaskSource = sourceBetween(
             rendererHtml,

@@ -107,6 +107,7 @@ export class ApplicationRegistry {
 
     /** 所有应用延迟资源完成加载后 resolved；所有调用方共享同一个启动屏障。 */
     private static fullyLoadedPromise?: Promise<void>;
+    private static pendingFullLoadApplications = new Set<string>();
 
     /** 单个应用的延迟资源加载状态（bundleName -> 加载 Promise），供按应用加载复用。 */
     private static applicationLoadPromises = new Map<string, Promise<void>>();
@@ -150,10 +151,31 @@ export class ApplicationRegistry {
      * 首个调用方触发加载，后续调用方复用同一个 Promise。
      */
     static ensureFullyLoaded(): Promise<void> {
-        if (!this.fullyLoadedPromise) {
-            this.fullyLoadedPromise = this.loadAllApplicationResources();
+        return (this.fullyLoadedPromise ??= this.loadAllApplicationResources());
+    }
+
+    /** 打开现有任务时限时等待首屏资源，应用注册与其他就绪调用仍等待真实加载结果。 */
+    static async waitForTaskViewResources(): Promise<void> {
+        const ready = this.ensureFullyLoaded();
+        const pending = this.pendingFullLoadApplications;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            await Promise.race([
+                ready,
+                new Promise<void>((resolve) => {
+                    timer = setTimeout(() => {
+                        logger.warn(
+                            `[registry] task view stopped waiting after ${TASK_VIEW_LOAD_TIMEOUT_MS}ms; ` +
+                                `pending applications: [${Array.from(pending).join(', ')}]`
+                        );
+                        resolve();
+                    }, TASK_VIEW_LOAD_TIMEOUT_MS);
+                    timer.unref?.();
+                })
+            ]);
+        } finally {
+            clearTimeout(timer);
         }
-        return this.fullyLoadedPromise;
     }
 
     /**
@@ -183,6 +205,16 @@ export class ApplicationRegistry {
             }
         })();
         this.applicationLoadPromises.set(bundleName, promise);
+        const timer = setTimeout(() => {
+            if (this.applicationLoadPromises.get(bundleName) === promise) {
+                logger.warn(`[registry] application ${bundleName} still loading after ${SLOW_APPLICATION_LOAD_MS}ms`);
+            }
+        }, SLOW_APPLICATION_LOAD_MS);
+        timer.unref?.();
+        void promise.then(
+            () => clearTimeout(timer),
+            () => clearTimeout(timer)
+        );
         return promise;
     }
 
@@ -190,8 +222,18 @@ export class ApplicationRegistry {
         // 这里不整体卸载应用 Agent：应用只在各自 ensureLoaded() 里用 replaceApplicationAgent
         // 覆盖注册，而 ensureLoaded() 是记忆化的。卸载若晚于某个应用的个体加载（打开应用的
         // 窄屏障会先加载目标应用），就会把它刚注册的 Agent 抹掉且不会重新注册。
+        const pending = new Set<string>();
+        this.pendingFullLoadApplications = pending;
         await Promise.all(
-            Array.from(this.applications.keys()).map((bundleName) => this.ensureApplicationLoaded(bundleName))
+            Array.from(this.applications.keys()).map(async (bundleName) => {
+                if (getFeatureManager().isApplicationDisabled(bundleName)) return;
+                pending.add(bundleName);
+                try {
+                    await this.ensureApplicationLoaded(bundleName);
+                } finally {
+                    pending.delete(bundleName);
+                }
+            })
         );
     }
 
@@ -505,7 +547,8 @@ export class ApplicationRegistry {
                 bundleName: bundleName,
                 requestId: requestId,
                 methodName: methodName,
-                args: args
+                args: args,
+                sentAtMs: Date.now()
             });
 
             const data = await promise;
@@ -523,6 +566,9 @@ export class ApplicationRegistry {
  * 进而把设置面板的保存队列一起卡住，因此这里必须有兜底。
  */
 const WORKER_SYNC_TIMEOUT_MS = 10_000;
+
+const TASK_VIEW_LOAD_TIMEOUT_MS = 5_000;
+const SLOW_APPLICATION_LOAD_MS = 3_000;
 
 /** 发送一条系统级（bundleName='__system'）Worker 消息并等待回执 */
 async function requestSystemWorker(methodName: string, args: unknown[], timeoutMessage: string): Promise<void> {
