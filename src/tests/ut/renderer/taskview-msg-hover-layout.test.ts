@@ -56,19 +56,28 @@ describe('消息悬停标签', () => {
     });
 
     test('编辑态标签回到按钮内布局，并撤掉居中位移', () => {
-        const pinned = ruleBlock(
-            customCss(),
-            '.od-msg-hover-menu--pinned .od-msg-action-btn--send-again .od-msg-action-label'
-        );
+        const pinned = ruleBlock(customCss(), '.od-msg-hover-menu--pinned .od-msg-action-btn .od-msg-action-label');
 
         expect(pinned).toMatch(/position:\s*static/);
         // 回到 flex 流后如果还留着 -50% 位移，文案会被整体左移出按钮
         expect(pinned).toMatch(/translate:\s*none/);
         // 浮出层的揭示裁切对静态标签没有意义，留着会把文字裁掉
         expect(pinned).toMatch(/clip-path:\s*none/);
-        // 回到按钮内就得自己裁剪：超长文案不能溢出按钮右缘（消息悬停时菜单的
-        // overflow 会放开，溢出会直接变成聊天区的横向滚动条）
-        expect(pinned).toMatch(/overflow:\s*hidden/);
+        expect(pinned).toMatch(/white-space:\s*normal/);
+        expect(pinned).toMatch(/overflow-wrap:\s*anywhere/);
+    });
+
+    test('编辑态的"取消编辑"也是带文字按钮，与"发送并重新执行"并排常驻', () => {
+        const css = customCss();
+        // 正文未改动时它被 hidden 收起：没有改动就没有可丢弃的东西
+        const hiddenRule = ruleBlock(css, '.od-msg-hover-menu--pinned .od-msg-action-btn--cancel-edit[hidden]');
+        expect(hiddenRule).toMatch(/display:\s*none/);
+
+        // 常驻展开宽度要容得下两个带文字按钮
+        const menu = ruleBlock(css, '.od-msg-hover-menu--pinned');
+        expect(menu).toMatch(/flex-wrap:\s*wrap/);
+        expect(menu).toMatch(/max-width:\s*100%/);
+        expect(css).toContain('.od-user-msg-container:hover .od-msg-hover-menu:not(.od-msg-hover-menu--pinned)');
     });
 
     test('工具栏给浮出的标签留出高度，标签不会压住下方内容', () => {
