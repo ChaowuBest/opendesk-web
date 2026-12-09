@@ -71,7 +71,16 @@ export function shouldInjectAuthHeader(request: AuthInjectionRequest): boolean {
     // 和 sandbox iframe 都是 "null"），直接看 frame URL 的端口 + 路径。
     if (!request.frameUrl) return false;
     const frame = parseUrl(request.frameUrl);
-    if (!frame || !isLoopbackHost(frame.hostname)) return false;
+    if (!frame) return false;
+    // OpenDesk 内部应用壳 iframe（`application.html?applicationBundleName=agentgate`）：
+    // 安全中心/侧边栏应用都通过它加载 AgentGate/AgentMoss 界面。dev 下是
+    // http://localhost:5173/application.html，打包后是 file://.../application.html。
+    // 它的 fetch 既不是顶层 window，frame URL 也不以 /dashboard、/console 开头，
+    // 必须单独放行（2026-12 回归：收紧 token 分发时漏掉，实时状态全部 401）。
+    if (frame.pathname === '/application.html' || frame.pathname.endsWith('/application.html')) {
+        return frame.protocol === 'file:' || isLoopbackHost(frame.hostname);
+    }
+    if (!isLoopbackHost(frame.hostname)) return false;
     if (portOf(frame) !== targetPort) return false;
     if (isGate && frame.pathname.startsWith('/dashboard')) return true;
     if (isMoss && frame.pathname.startsWith('/console')) return true;

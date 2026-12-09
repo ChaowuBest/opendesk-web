@@ -119,4 +119,28 @@ describe('shouldInjectAuthHeader', () => {
             })
         ).toBe(false);
     });
+
+    test('内部应用壳 iframe（dev application.html）请求 Gate 端口时注入', () => {
+        expect(
+            shouldInjectAuthHeader({
+                ...base(),
+                url: 'http://127.0.0.1:9100/dashboard/',
+                frameUrl: 'http://localhost:5173/application.html?applicationBundleName=agentgate',
+                frameIsTopLevel: false,
+                webContentsType: 'iframe'
+            })
+        ).toBe(true);
+    });
+
+    test('内部应用壳 iframe（打包 file:// application.html）请求 Gate 端口时注入', () => {
+        expect(
+            shouldInjectAuthHeader({
+                ...base(),
+                url: 'http://127.0.0.1:9100/dashboard/',
+                frameUrl: 'file:///opt/opendesk/application.html?applicationBundleName=agentgate',
+                frameIsTopLevel: false,
+                webContentsType: 'iframe'
+            })
+        ).toBe(true);
+    });
 });
