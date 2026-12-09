@@ -989,6 +989,10 @@ export class BaseIndexDBArkdata implements IBaseIndexDB {
             const { field, operator, value } = condition;
             const op = operator.toLowerCase() as BaseQueryOperator;
             this.validateField(field);
+            if (op === '=' && value === null) {
+                clauses.push(`${field} IS NULL`);
+                continue;
+            }
             if (op === 'path_descendant_or_self') {
                 const pathClauses = normalizePathDescendantOrSelfValues(value).map((pathValue) => {
                     const [normalizedPath, descendantPattern] = pathDescendantOrSelfSqlValues(pathValue);

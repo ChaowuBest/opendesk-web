@@ -9,18 +9,18 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import type { ColumnSchema, FilterCondition, Item } from '../../../../services/storage/abstract-storage.js';
+import type { ColumnSchema, Item, SearchCondition } from '../../../../services/storage/abstract-storage.js';
 import { classifyBM25Failure } from '../../../../services/storage/bm25-indexer.js';
 import { getStorageInitializationFailure } from '../../../../services/storage/platform.js';
 import { chunkStructured } from '../../parser/chunk.js';
-import { EXTRACT_TEXT_SUPPORTED_EXTENSIONS } from '../../parser/extract.js';
+import { EXTRACT_TEXT_SUPPORTED_EXTENSIONS, MAX_EXTRACT_FILE_SIZE } from '../../parser/extract.js';
 
 export function isFullTextPlatformSupported(): boolean {
     return true;
 }
 
 export const FULL_TEXT_RULE_VERSION = 1;
-export const FULL_TEXT_MAX_CHARS = 10_000_000;
+export const FULL_TEXT_MAX_CHARS = 1_000_000;
 export const FULL_TEXT_FIELD = 'full_text';
 export interface FullTextState {
     bm25_generation: number | null;
@@ -61,16 +61,26 @@ export function nextFailureState(row: Item, generation: number): number {
 export function fullTextScanPatch(row: Item, modified: number): { bm25?: number } {
     return (row.bm25 === 1 || row.bm25 === -2) && timestamp(row.bm25_modified) !== modified ? { bm25: 0 } : {};
 }
-export function fullTextPendingConditions(generation: number, group: 'new' | 'old' | 'retry'): FilterCondition[] {
-    const conditions: FilterCondition[] = [
+export function fullTextPendingConditions(generation: number, group: 'new' | 'old' | 'retry'): SearchCondition[] {
+    const conditions: SearchCondition[] = [
         { indexer: 'BaseIndexer', field: 'type', operator: '=', value: 'file' },
         { indexer: 'BaseIndexer', field: 'ref_count', operator: '>', value: 0 },
         { indexer: 'BaseIndexer', field: 'ext', operator: 'in', value: FULL_TEXT_INDEXABLE_EXTENSIONS }
     ];
     if (group === 'new') conditions.push({ indexer: 'BaseIndexer', field: 'bm25', operator: '=', value: 0 });
-    else if (group === 'old')
-        conditions.push({ indexer: 'BaseIndexer', field: 'bm25_generation', operator: '!=', value: generation });
-    else
+    else if (group === 'old') {
+        // Pending files were visited above. Older builds may leave postings even on terminal oversized rows.
+        conditions.push(
+            { indexer: 'BaseIndexer', field: 'bm25', operator: '!=', value: 0 },
+            {
+                indexer: 'BaseIndexer',
+                or: [
+                    { indexer: 'BaseIndexer', field: 'bm25_generation', operator: '!=', value: generation },
+                    { indexer: 'BaseIndexer', field: 'size', operator: '>', value: MAX_EXTRACT_FILE_SIZE }
+                ]
+            }
+        );
+    } else
         conditions.push(
             { indexer: 'BaseIndexer', field: 'bm25', operator: '=', value: -1 },
             { indexer: 'BaseIndexer', field: 'bm25_generation', operator: '=', value: generation }

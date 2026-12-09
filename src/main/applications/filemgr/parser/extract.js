@@ -45,8 +45,8 @@ function getLogger() {
     return staticLogger;
 }
 
-export const RAW_TEXT_MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB
-export const RAW_CONTAINER_MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB
+export const MAX_EXTRACT_FILE_SIZE = 100 * 1024 * 1024;
+export { MAX_EXTRACT_FILE_SIZE as RAW_TEXT_MAX_FILE_SIZE, MAX_EXTRACT_FILE_SIZE as RAW_CONTAINER_MAX_FILE_SIZE };
 
 const PLAIN_TEXT_EXTS = new Set([
     'txt',
@@ -85,10 +85,10 @@ export function isExtractTextSupported(filePath) {
     return EXTRACT_TEXT_SUPPORTED_EXTENSIONS.includes(ext);
 }
 
-function getMaxFileSizeForExt(ext) {
-    if (PLAIN_TEXT_EXTS.has(ext) || RTF_EXTS.has(ext)) return RAW_TEXT_MAX_FILE_SIZE;
-    if (CONTAINER_EXTS.has(ext)) return RAW_CONTAINER_MAX_FILE_SIZE;
-    return RAW_TEXT_MAX_FILE_SIZE;
+/** A scanned size avoids another filesystem read; path-only callers use the live size. */
+export function isFileTooLarge(filePath, sizeBytes) {
+    if (sizeBytes != null) return sizeBytes > MAX_EXTRACT_FILE_SIZE;
+    return fs.promises.stat(filePath).then((stat) => stat.size > MAX_EXTRACT_FILE_SIZE);
 }
 
 function isRtfContent(buffer) {
@@ -602,10 +602,9 @@ export async function extractText(filePath, options = {}) {
     const ext = path.extname(filePath).slice(1).toLowerCase();
     try {
         const stat = await fs.promises.stat(filePath);
-        const maxFileSize = getMaxFileSizeForExt(ext);
-        if (stat.size > maxFileSize) {
+        if (isFileTooLarge(filePath, stat.size)) {
             (await getLogger()).warn(
-                `[parser] skipping content for ${filePath}: file size ${stat.size} exceeds ${maxFileSize}; ` +
+                `[parser] skipping content for ${filePath}: file size ${stat.size} exceeds the parser size limit; ` +
                     'filename-only embedding will still be used'
             );
             return null;

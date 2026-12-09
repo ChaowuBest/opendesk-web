@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { FSStorage } from '../../../../main/applications/filemgr/storage.js';
+import { MAX_EXTRACT_FILE_SIZE } from '../../../../main/applications/filemgr/parser/extract.js';
 
 async function fixture(t: TestContext, algorithm: 'bm25' | 'embedding', count: number, sources = 1) {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bounded-build-'));
@@ -339,4 +340,169 @@ test('BM25 keyset paging advances past inactive pages and restarts each priority
     );
     const cursor = f.queries[1].conditions.find((c: any) => c.field === 'item_id' && c.operator === '>');
     assert.equal(cursor.value, f.rows[4].item_id);
+});
+
+test('oversized files are excluded from BM25 progress and become buildable after shrinking', async (t) => {
+    const f = await fixture(t, 'bm25', 2);
+    const row = f.rows[0];
+    const largeSize = MAX_EXTRACT_FILE_SIZE + 1;
+    const modifiedAt = new Date(1700000000000);
+    fs.truncateSync(row.item_id, largeSize);
+    fs.utimesSync(row.item_id, modifiedAt, modifiedAt);
+    await f.owner.storage.update([{ ...row, size: largeSize, modified: Math.floor(fs.statSync(row.item_id).mtimeMs) }], {
+        indexers: ['BaseIndexer']
+    });
+    await f.run();
+    assert.deepEqual(f.built, [f.rows[1].item_id]);
+    const found = await f.owner.storage.search([{ indexer: 'BaseIndexer', field: 'item_id', operator: '=', value: row.item_id }]);
+    assert.equal(found.items[0].item.bm25, 0);
+    const progress = async () => (await f.owner.getPerRootCounts(f.roots)).get(f.roots[0]);
+    const counts = await progress();
+    assert.equal(counts.total_files, 2);
+    assert.deepEqual(counts.full_text, { indexable: 1, done: 1, pending: 0, failed: 0 });
+
+    fs.writeFileSync(row.item_id, 'small again');
+    fs.utimesSync(row.item_id, modifiedAt, modifiedAt);
+    const stat = fs.statSync(row.item_id);
+    await f.owner.saveFiles(
+        [
+            { path: row.item_id, filename: row.filename, type: 'file', size: stat.size, modified: Math.floor(stat.mtimeMs) }
+        ],
+        f.roots[0]
+    );
+    assert.deepEqual((await progress()).full_text, { indexable: 2, done: 1, pending: 1, failed: 0 });
+    await f.run();
+    assert.deepEqual((await progress()).full_text, { indexable: 2, done: 2, pending: 0, failed: 0 });
+});
+
+test('BM25 progress includes the exact size limit and keeps legacy files eligible until their size is scanned', async (t) => {
+    const f = await fixture(t, 'bm25', 2);
+    const [boundary, legacy] = f.rows;
+    await f.owner.storage.update(
+        [{ ...boundary, size: MAX_EXTRACT_FILE_SIZE }, { ...legacy, size: null }],
+        { indexers: ['BaseIndexer'] }
+    );
+    const progress = async () => (await f.owner.getPerRootCounts(f.roots)).get(f.roots[0]).full_text;
+    assert.deepEqual(await progress(), { indexable: 2, done: 0, pending: 2, failed: 0 });
+    await f.owner.saveFiles(
+        [
+            {
+                path: legacy.item_id,
+                filename: legacy.filename,
+                type: 'file',
+                size: MAX_EXTRACT_FILE_SIZE + 1,
+                modified: legacy.modified
+            }
+        ],
+        f.roots[0]
+    );
+    assert.deepEqual(await progress(), { indexable: 1, done: 0, pending: 1, failed: 0 });
+});
+
+test('oversized former BM25 hits cannot crowd a valid file out of unscoped search', async (t) => {
+    const f = await fixture(t, 'bm25', 3);
+    const files = f.rows.map((row) => row.item_id);
+    const save = async (paths: string[]) => {
+        const entries = paths.map((file) => {
+            const stat = fs.statSync(file);
+            return {
+                path: file,
+                filename: path.basename(file),
+                type: 'file',
+                size: stat.size,
+                modified: Math.floor(stat.mtimeMs)
+            };
+        });
+        assert.equal((await f.owner.saveFiles(entries, f.roots[0])).failed, 0);
+    };
+    const query = 'orchard';
+    const rawHits = async () =>
+        (await f.owner.storage.searchBM25(query, { field: 'full_text', topK: 3 })).map((hit) => hit.item_id);
+    const topHit = async () => (await f.owner.searchFullText(query, { topK: 1 })).map((hit) => hit.item_id);
+    for (const [i, file] of files.entries()) {
+        fs.writeFileSync(file, query + (i === 2 ? ' meadow'.repeat(150) : ' orchard'.repeat(5 - i)));
+    }
+    await save(files);
+    await f.run();
+    assert.deepEqual(await rawHits(), files);
+
+    for (const file of files.slice(0, 2)) fs.truncateSync(file, MAX_EXTRACT_FILE_SIZE + 1);
+    await save(files.slice(0, 2));
+    assert.deepEqual(await topHit(), []);
+    const clear = t.mock.method(f.owner.storage, 'clearIndexerForItem');
+    await f.run();
+    assert.deepEqual(await topHit(), [files[2]]);
+    assert.deepEqual(await rawHits(), [files[2]]);
+    const rows = (
+        await f.owner.storage.search([
+            { indexer: 'BaseIndexer', field: 'item_id', operator: 'in', value: files.slice(0, 2) }
+        ])
+    ).items;
+    assert.equal(rows.length, 2);
+    for (const { item } of rows) {
+        assert.equal(item.bm25, 0);
+        assert.equal(item.bm25_modified, null);
+    }
+    await f.run();
+    assert.deepEqual(
+        clear.mock.calls.map((call) => call.arguments),
+        files.slice(0, 2).map((id) => [id, 'BM25Indexer'])
+    );
+});
+
+test('oversized cleanup respects active sources, retries failures, and yields after each cleared marker', async (t) => {
+    const f = await fixture(t, 'bm25', 5, 2);
+    const activeRoot = f.roots[0];
+    const active = f.rows.filter((row) => path.dirname(row.item_id) === activeRoot);
+    for (const row of f.rows) {
+        fs.truncateSync(row.item_id, MAX_EXTRACT_FILE_SIZE + 1);
+    }
+    // A terminal failure from the old build is also eligible; zero is a valid recorded timestamp.
+    await f.owner.storage.update(
+        f.rows.map((row) => ({ ...row, size: MAX_EXTRACT_FILE_SIZE + 1, bm25: -2, bm25_modified: 0 })),
+        { indexers: ['BaseIndexer'] }
+    );
+    const run = (pause = () => false) => f.run(pause, { activeRoots: [activeRoot] });
+    const holder = f.owner.storage;
+    const clear = t.mock.method(holder, 'clearIndexerForItem');
+    clear.mock.mockImplementationOnce(async () => {
+        throw new Error('injected cleanup failure');
+    });
+    assert.equal((await run()).outcome, 'stopped');
+    const read = async (id: string) =>
+        (await holder.search([{ indexer: 'BaseIndexer', field: 'item_id', operator: '=', value: id }])).items[0].item;
+    assert.equal((await read(active[0].item_id)).bm25_modified, 0);
+
+    const failWriteback = t.mock.method(holder, 'update');
+    failWriteback.mock.mockImplementationOnce(async () => {
+        throw new Error('injected marker write failure');
+    });
+    assert.equal((await run()).outcome, 'stopped');
+    assert.equal((await read(active[0].item_id)).bm25_modified, 0);
+    failWriteback.mock.restore();
+
+    let pauseRequested = false;
+    const update = holder.update.bind(holder);
+    const observe = t.mock.method(holder, 'update', async (...args: Parameters<typeof update>) => {
+        await update(...args);
+        setImmediate(() => {
+            pauseRequested = true;
+        });
+    });
+    assert.equal((await run(() => pauseRequested)).outcome, 'yielded');
+    assert.equal(observe.mock.callCount(), 1);
+    assert.equal((await read(active[0].item_id)).bm25_modified, null);
+    assert.equal((await read(active[1].item_id)).bm25_modified, 0);
+    observe.mock.restore();
+    await run();
+    assert.deepEqual(
+        clear.mock.calls.map((call) => call.arguments[0]),
+        [active[0].item_id, active[0].item_id, ...active.map((row) => row.item_id)]
+    );
+    for (const row of f.rows) {
+        const stored = await read(row.item_id);
+        const wasActive = active.includes(row);
+        assert.equal(stored.bm25, wasActive ? 0 : -2);
+        assert.equal(stored.bm25_modified, wasActive ? null : 0);
+    }
 });

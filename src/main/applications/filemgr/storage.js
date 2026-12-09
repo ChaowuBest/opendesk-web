@@ -35,6 +35,7 @@ import {
     isFullTextContextCurrent
 } from './document-retrieval/common/full-text-search.js';
 import { buildFullTextBatch, FULL_TEXT_BATCH_LIMIT } from './document-retrieval/common/full-text-build.js';
+import { isFileTooLarge, MAX_EXTRACT_FILE_SIZE } from './parser/extract.js';
 import { CODES } from './document-retrieval/contract.js';
 import { resolveDriveRootPath, yieldToEventLoop } from './utils.js';
 import { getOpendeskDirectory, Setting } from '../../utils/setting.js';
@@ -208,6 +209,10 @@ function makeSchema(dim, { mode = 'full', fullTextColumns = isFullTextPlatformSu
             ...(fullTextColumns && fullText ? { full_text: [{ indexer: 'BM25Indexer' }] } : {})
         }
     };
+}
+
+function exceedsFullTextSizeLimit(file) {
+    return file.size == null ? isFileTooLarge(file.item_id).catch(() => false) : isFileTooLarge(file.item_id, file.size);
 }
 
 // ── Default scanner state ──────────────────────────────────────────
@@ -1023,7 +1028,15 @@ class FSStorage {
                 { indexer: 'BaseIndexer', field: 'type', operator: '=', value: 'file' },
                 { indexer: 'BaseIndexer', field: 'item_id', operator: '>=', value: prefix },
                 { indexer: 'BaseIndexer', field: 'item_id', operator: '<', value: nextLexicographicPrefix(prefix) },
-                { indexer: 'BaseIndexer', field: 'ext', operator: 'in', value: FULL_TEXT_INDEXABLE_EXTENSIONS }
+                { indexer: 'BaseIndexer', field: 'ext', operator: 'in', value: FULL_TEXT_INDEXABLE_EXTENSIONS },
+                // A legacy row with unknown size stays eligible until a scan supplies it.
+                {
+                    indexer: 'BaseIndexer',
+                    or: [
+                        { indexer: 'BaseIndexer', field: 'size', operator: '<=', value: MAX_EXTRACT_FILE_SIZE },
+                        { indexer: 'BaseIndexer', field: 'size', operator: '=', value: null }
+                    ]
+                }
             ]
         );
         let indexable = 0,
@@ -1166,7 +1179,7 @@ class FSStorage {
     _createBuildCandidateQueue(
         holder,
         groups,
-        { activeRoots, currentWorkspace, limit, prefetchLimit, pageByItemId = false },
+        { activeRoots, currentWorkspace, limit, prefetchLimit, pageByItemId = false, skipCandidate },
         current
     ) {
         if (!Number.isSafeInteger(prefetchLimit) || prefetchLimit <= 0)
@@ -1198,7 +1211,13 @@ class FSStorage {
                       )
                     : await holder.search(conditions);
                 if (!current()) return discard();
-                const pending = items.map(({ item }) => item).filter((item) => !seen.has(item.item_id));
+                const pending = [];
+                for (const { item } of items) {
+                    if (seen.has(item.item_id)) continue;
+                    const skip = skipCandidate?.(item);
+                    if (skip === true || (skip instanceof Promise && await skip)) continue;
+                    pending.push(item);
+                }
                 // Apply root_refs ownership, deduplication and the original per-batch schedule before retaining.
                 queue.buffer = this._selectPendingEmbeddingCandidates(pending, {
                     activeRoots,
@@ -1506,8 +1525,9 @@ class FSStorage {
             const existingRefs = this._parseRootRefs(ex.root_refs);
             const needsRefAdd = !existingRefs.includes(scannerRoot);
             const fullTextPatch = fullTextSupported ? fullTextScanPatch(ex, f.modified) : {};
-            if (modifiedChanged) toFullProcess.push(f);
-            else if (needsRefAdd || fullTextPatch.bm25 === 0)
+            const sizeChanged = ex.size != null && f.size != null && ex.size !== f.size;
+            if (modifiedChanged || sizeChanged) toFullProcess.push(f);
+            else if (needsRefAdd || fullTextPatch.bm25 === 0 || (ex.size == null && f.size != null))
                 toRefUpdateOnly.push({ file: f, existingRefs, fullTextPatch });
         }
 
@@ -1553,6 +1573,7 @@ class FSStorage {
                 return {
                     item_id: file.path,
                     item_type: 'file',
+                    size: file.size,
                     root_refs: this._serializeRootRefs(rootRefs),
                     ref_count: this._refCountForRootRefs(rootRefs),
                     ...fullTextPatch
@@ -1564,6 +1585,26 @@ class FSStorage {
         }
 
         return { saved, failed, failures };
+    }
+
+    async _clearOversizedFullTextFiles(holder, files, current, shouldYield) {
+        const buildable = [];
+        for (const file of files) {
+            // Unmarked files already passed the size filter during prefetch.
+            if (file.bm25_modified == null || !(await exceedsFullTextSizeLimit(file))) {
+                buildable.push(file);
+                continue;
+            }
+            if (!current() || shouldYield()) break;
+            await holder.clearIndexerForItem(file.item_id, 'BM25Indexer');
+            if (!current()) break;
+            await holder.update([{ item_id: file.item_id, item_type: 'file', bm25: 0, bm25_modified: null }], {
+                indexers: ['BaseIndexer']
+            });
+            await yieldToEventLoop();
+            if (!current() || shouldYield()) break;
+        }
+        return buildable;
     }
 
     async processFullTextQueue(
@@ -1585,7 +1626,9 @@ class FSStorage {
             currentWorkspace,
             limit,
             prefetchLimit: BM25_BUILD_PREFETCH_LIMIT,
-            pageByItemId: true
+            pageByItemId: true,
+            // Keep marked files for cleanup only after their source has been selected.
+            skipCandidate: (item) => item.bm25_modified == null && exceedsFullTextSizeLimit(item)
         };
         const queue = this._createBuildCandidateQueue(
             holder,
@@ -1604,16 +1647,11 @@ class FSStorage {
                     outcome = 'yielded';
                     break;
                 }
-                const candidates = await queue.next();
-                if (!current()) {
-                    outcome = 'stale';
-                    break;
-                }
-                if (shouldYield()) {
-                    outcome = 'yielded';
-                    break;
-                }
-                if (candidates.length === 0) break;
+                const batch = await queue.next();
+                if (!current() || shouldYield()) continue;
+                if (batch.length === 0) break;
+                const candidates = await this._clearOversizedFullTextFiles(holder, batch, current, shouldYield);
+                if (!current() || shouldYield() || candidates.length === 0) continue;
                 for (const file of candidates) skippedFiles.add(file.item_id);
                 const results = await buildFullTextBatch(holder, candidates, generation, current);
                 if (!current()) {

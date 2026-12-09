@@ -516,7 +516,7 @@ class FSScanner {
                 followSymbolicLinks: false,
                 absolute: true,
                 caseSensitiveMatch: false,
-                ignore: this.entry.exclude_patterns
+                ignore: [...(this.entry.exclude_patterns ?? []), '**/~$*.{doc,docx,xls,xlsx,ppt,pptx}']
             },
             {
                 shouldStop: () => this._stopped || this._shouldYield(),

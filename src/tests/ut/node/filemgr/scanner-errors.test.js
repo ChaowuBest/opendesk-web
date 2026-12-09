@@ -568,3 +568,12 @@ test('workspace filename completion continues to use its existing fast-glob entr
         [path.join(root, 'nested/needle.txt')]
     );
 });
+
+test('scan ignores Office lock files for existing sources and removes stale references', async (t) => {
+    const { scanner, root, rows, addRow } = await fixture(t, ['~$locked.XLSX', 'live.xlsx', '~$notes.txt']);
+    const stale = addRow('~$locked.XLSX', [root]);
+    await scanner.scan();
+    assert.equal(rows.has(stale), false);
+    assert.equal(rows.has(scanPath(path.join(root, 'live.xlsx'))), true);
+    assert.equal(rows.has(scanPath(path.join(root, '~$notes.txt'))), true);
+});
