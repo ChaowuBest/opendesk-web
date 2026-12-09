@@ -103,11 +103,11 @@ export class FileTrashApplication extends BaseApplication {
     }
 
     /** 找回：复制回原始路径（回收站内容保留，可重复找回） */
-    restoreEntry(taskId: string, uuid: string, overwrite: boolean): TrashRestoreResult {
+    async restoreEntry(taskId: string, uuid: string, overwrite: boolean): Promise<TrashRestoreResult> {
         if (typeof taskId !== 'string' || !taskId || typeof uuid !== 'string' || !uuid) {
             return { restored: false, message: t('error.missing_identifiers') };
         }
-        const result = restoreTrashEntry({ taskId, uuid, overwrite: overwrite === true });
+        const result = await restoreTrashEntry({ taskId, uuid, overwrite: overwrite === true });
         const localized = localizeFailureCode(result.code);
         return localized ? { ...result, message: localized } : result;
     }
@@ -117,7 +117,7 @@ export class FileTrashApplication extends BaseApplication {
      * 应用关联，按原名命名系统才能选中正确程序）。属于预览语义，不改动回收站。
      */
     async openEntry(taskId: string, uuid: string): Promise<{ path: string }> {
-        const preview = prepareTrashPreviewCopy({
+        const preview = await prepareTrashPreviewCopy({
             taskId: typeof taskId === 'string' ? taskId : '',
             uuid: typeof uuid === 'string' ? uuid : ''
         });

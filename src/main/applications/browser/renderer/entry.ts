@@ -317,7 +317,7 @@ class BrowserEntryWidget extends HTMLElement {
             .wb-drag-pad {
                 flex-shrink: 0;
                 height: 32px;
-                background: #f5f5f5;
+                background: #f8f8f8;
             }
 
             /* ---- Tab bar (macOS pill style) ---- */

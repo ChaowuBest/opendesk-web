@@ -80,6 +80,7 @@ describe('sidebar reveal current task on highlight sync', () => {
             // 永不 resolve：屏蔽 connectedCallback 的异步初始加载链，
             // 避免其延迟 reload 与测试的同步渲染管线竞态（生产环境中打开任务时初始化早已完成）
             getTaskList: () => new Promise(() => {}),
+            getTaskView: async () => ({ favorited_tasks: [], legacy_favorites_migrated: true }),
             subscribeTaskListUpdate: async () => () => undefined,
             getTaskInfo: async () => ({})
         } as any;
@@ -275,6 +276,7 @@ describe('sidebar reveal current task on highlight sync', () => {
                 created_at: ts(10 - i)
             }))
         );
+        await sidebar._pinnedTasksLoadPromise;
         expect(sidebar.querySelectorAll('.sb-task-row')).toHaveLength(30);
         expect(sidebar._updateTaskHighlight('deep-4', { revealCurrentTask: true })).toBe(true);
         await flushRaf();

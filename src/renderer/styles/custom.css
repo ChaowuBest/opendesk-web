@@ -1068,7 +1068,7 @@ details.terminal-tool .terminal-tool-path {
     color: #b45309;
 }
 /* 终端卡片「执行中」转圈：与侧边栏 sb-running-spinner 同款品牌红描边与旋转动画，
-   尺寸缩到 12px（侧边栏 15px）以便和 12px 标题文本同高，不撑高 summary 行 */
+   尺寸缩到 12px 以便和 12px 标题文本同高，不撑高 summary 行 */
 .terminal-tool-running {
     width: 12px;
     height: 12px;
@@ -1610,20 +1610,9 @@ pre.terminal-tool-output {
 
 /* =========================================
    Sidebar task list scrollbar
+   实际滚动的是 .sb-task-groups（#task-list-container 自身是 overflow:hidden），
+   规则已并入上方「窄滚动条」共用块，这里不再重复定义。
    ========================================= */
-#task-list-container::-webkit-scrollbar {
-    width: 4px;
-}
-#task-list-container::-webkit-scrollbar-track {
-    background: transparent;
-}
-#task-list-container::-webkit-scrollbar-thumb {
-    background: rgba(0, 0, 0, 0.12);
-    border-radius: 4px;
-}
-#task-list-container::-webkit-scrollbar-thumb:hover {
-    background: rgba(0, 0, 0, 0.22);
-}
 
 /* 邮件：紧凑双栏布局 */
 mailbox-entry-widget {
@@ -1915,11 +1904,11 @@ main-sidebar[data-collapsed] .sb-collapsed-wrapper {
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 36px;
-    height: 36px;
+    width: 32px;
+    height: 32px;
     padding: 0;
     border: none;
-    border-radius: 10px;
+    border-radius: 9px;
     background: transparent;
     color: var(--od-text-muted);
     font-size: var(--fs-lg);
@@ -2018,11 +2007,15 @@ html[data-theme='dark'] .sb-chat-badge-failed {
     color: #fff;
 }
 
+/* 收起窄条只有 50px 宽，按钮行距按窄条自己的节奏收紧：
+   32px 悬停块 + 4px 间隙 = 36px 中心距，比展开态的 28px 行距略松，但不再像 36+12 那样空旷 */
 .sb-collapsed-top {
     padding-top: 12px;
+    gap: 4px;
 }
 .sb-collapsed-bottom {
     padding-bottom: 12px;
+    gap: 4px;
 }
 
 .sidebar-expand-rail {
@@ -2196,7 +2189,15 @@ html[data-theme='dark'] .sb-chat-badge-failed {
     white-space: nowrap;
 }
 .sb-task-container {
-    --sb-history-end-inset: 12px;
+    /* 滚动条收窄后右侧留白同步从 12px 收到 6px（+6px 给滚动条腾位置，时间列整体右移 12px）。
+       实测数据（Electron 39.8.10 / Chromium 142 / win32，见 docs 的同名规范）：
+       - 改动前 .sb-task-groups 上写着 scrollbar-width:thin → 实测宽 10px，且带上下箭头；
+       - 改动后只走 ::-webkit-scrollbar 4px → 实测宽 4px，无箭头；
+       即滚动条省下 6px，而非按「系统默认 15px」估算的 11px。若改用系统默认宽度作基线，
+       此处的 6px 会偏小、时间列会缩进过头。
+       注意这是 Windows 的实测值：macOS 是覆盖式滚动条、不占布局宽度，OHOS 走 ArkWeb，
+       两处的实际位移都与此不同，调整时请按目标平台重新量。 */
+    --sb-history-end-inset: 6px;
     --sb-task-start-padding: 6px;
     --sb-task-inline-padding: 10px;
     --sb-history-text: #434d47;
@@ -2214,14 +2215,39 @@ html[data-theme='dark'] .sb-task-container {
     --sb-history-muted: #a7b1a9;
     --sb-history-current-text: var(--od-text);
 }
+/* 运行中任务的转圈：单个圆环（浅色轨道 + 品牌红旋转弧）。任务历史行、
+   收起态最近任务菜单、子任务分支共用，图标不自带内圈，避免叠出两个圈。
+   闭合圆环的墨迹占满外径，而 15px 线性图标（气泡）的实际墨迹只有约 11px，
+   所以圆环取 12px 才能和同列的消息图标看起来一样大。
+   旋转弧直接取 --chat-accent，与侧栏其它状态色同源；深色主题只换中性轨道
+   （淡红轨道混进深底几乎看不见，只剩半截弧在闪）。 */
 .sb-running-spinner {
-    width: 15px;
-    height: 15px;
+    --sb-spinner-track: color-mix(in srgb, var(--chat-accent) 18%, transparent);
+
+    box-sizing: border-box;
+    display: block;
+    width: 12px;
+    height: 12px;
     flex: none;
-    border: 2px solid rgba(201, 76, 64, 0.18);
-    border-top-color: #c94c40;
+    border: 1.7px solid var(--sb-spinner-track);
+    border-top-color: var(--chat-accent);
     border-radius: 50%;
     animation: sb-spinner 0.9s linear infinite;
+}
+html[data-theme='dark'] .sb-running-spinner {
+    --sb-spinner-track: color-mix(in srgb, var(--od-text) 18%, transparent);
+}
+/* 选中行的底色是 --chat-accent-soft，18% 的淡红轨道贴上去几乎看不出圆环，
+   抬亮轨道保住环的形状；旋转弧本身已是强调色，无需跟随选中态换色 */
+.sb-task-row.is-current .sb-running-spinner,
+.sb-history-subtask.is-current .sb-running-spinner {
+    --sb-spinner-track: color-mix(in srgb, var(--chat-accent) 30%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+    /* 动效敏感用户：停在固定的缺口圆环上，不做无限旋转（与 .terminal-tool-running 同一降级） */
+    .sb-running-spinner {
+        animation: none;
+    }
 }
 .sb-task-list-header {
     display: flex;
@@ -2237,22 +2263,6 @@ html[data-theme='dark'] .sb-task-container {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-}
-.sb-running-task-shortcut {
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-    gap: 3px;
-    padding: 3px 5px;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--chat-accent);
-    font-size: var(--fs-xs);
-    cursor: pointer;
-}
-.sb-running-task-shortcut:hover {
-    background: var(--chat-accent-soft);
 }
 .sb-history-heading,
 .sb-date-title,
@@ -2292,14 +2302,46 @@ html[data-theme='dark'] .sb-task-container {
     background: var(--od-bg-subtle);
     box-shadow: 0 1px 2px var(--od-border);
 }
+/* =========================================
+   窄滚动条（侧边栏任务历史 / taskview 对话历史）
+   =========================================
+   统一只走 ::-webkit-scrollbar 一套口径，两条硬约束（Electron 39.8 / Chromium 142 / win32 实测）：
+   - 不要给容器写 `scrollbar-width`（非 auto）或 `scrollbar-color`。实测这两者任意一个在元素自身
+     或祖先上生效，同元素的 `::-webkit-scrollbar { width }` 就会被整个忽略、退回系统样式。
+     二者互不覆盖，最终宽度看 scrollbar-width：留着 thin 量到 10px、否则 15px，且都带箭头。
+     改动前 .sb-task-groups 上的 scrollbar-color 就是 4px 一直没生效的真因，而不是选择器没命中。
+   - width 约束纵向、height 约束横向，缺一都会让对应方向回退到系统默认粗细。
+   `::-webkit-scrollbar` 生效后浏览器不再画系统原生滚动条，上下箭头一并消失（`scrollbar-width:thin`
+   实测 10px 且箭头仍在，故不采用）。
+   尺寸分两档：侧边栏紧凑列表 4px；TaskView 主对话区宽、内容长，取 6px。 */
+#task-list-container .sb-task-groups::-webkit-scrollbar {
+    width: var(--od-scrollbar-size);
+    height: var(--od-scrollbar-size);
+}
+#taskview-chat-history::-webkit-scrollbar {
+    width: var(--od-scrollbar-size-roomy);
+    height: var(--od-scrollbar-size-roomy);
+}
+#task-list-container .sb-task-groups::-webkit-scrollbar-track,
+#taskview-chat-history::-webkit-scrollbar-track {
+    background: transparent;
+}
+#task-list-container .sb-task-groups::-webkit-scrollbar-thumb,
+#taskview-chat-history::-webkit-scrollbar-thumb {
+    background: var(--od-scrollbar-thumb);
+    border-radius: 999px;
+}
+#task-list-container .sb-task-groups::-webkit-scrollbar-thumb:hover,
+#taskview-chat-history::-webkit-scrollbar-thumb:hover {
+    background: var(--od-scrollbar-thumb-hover);
+}
+
 .sb-task-groups {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
     padding-block-end: 8px;
     padding-inline: var(--sb-content-start-inset) var(--sb-history-end-inset);
-    scrollbar-width: thin;
-    scrollbar-color: color-mix(in srgb, var(--od-text) 18%, transparent) transparent;
 }
 .sb-history-empty {
     padding: 8px 5px;
@@ -2404,38 +2446,48 @@ html[data-theme='dark'] .sb-task-container {
 }
 .ctx-icon-sm .sb-task-result {
     display: grid;
-    width: 15px;
-    height: 15px;
+    width: 14px;
+    height: 14px;
     flex: none;
     place-items: center;
     color: var(--od-text-muted);
     font-size: var(--icon-xs);
 }
-.ctx-icon-sm .sb-task-result.is-failed {
-    color: var(--chat-accent);
-    font-weight: 700;
+/* 收起态菜单图标槽 14px：圆环按比例再收一档 */
+.ctx-icon-sm .sb-running-spinner {
+    width: 11px;
+    height: 11px;
 }
 .sb-history-icon {
     flex: none;
 }
 .sb-workspace-icon,
 .sb-task-row .sb-history-task-icon,
-.sb-task-row .sb-task-result,
-.sb-task-row .sb-running-spinner {
+.sb-task-row .sb-task-result {
     display: grid;
     width: 15px;
     height: 15px;
     color: var(--sb-history-muted);
 }
-.sb-task-row .sb-running-spinner {
-    border: 0;
-}
-.sb-task-row .sb-task-result.is-failed {
+/* 状态色不跟位置走：任务历史行与收起态菜单共用同一套语义色，
+   否则同一个「需补充信息」在列表里是强调色、在菜单里却是灰色 */
+.sb-task-row .sb-task-result.is-failed,
+.ctx-icon-sm .sb-task-result.is-failed {
     color: var(--chat-accent);
 }
-.sb-task-row .sb-task-result.is-unread {
+.sb-task-row .sb-task-result.is-unread,
+.ctx-icon-sm .sb-task-result.is-unread {
     color: var(--chat-green);
 }
+.sb-task-row .sb-task-result.is-question,
+.ctx-icon-sm .sb-task-result.is-question {
+    color: var(--chat-accent);
+}
+.ctx-icon-sm .sb-task-result.is-failed {
+    font-weight: 700;
+}
+/* 圆环不参与 15px 图标槽：尺寸与配色都走 .sb-running-spinner 自身，
+   这里不能再写 width/height（会被放大一圈），也不能用 color（描边色不跟随 currentColor） */
 .sb-task-row .sb-history-icon.sidebar-browser-icon {
     color: var(--sb-history-muted);
 }
@@ -2541,14 +2593,18 @@ html[data-theme='dark'] .sb-task-container {
 .sb-history-subtask.is-current .sb-subtask-name {
     color: var(--sb-history-current-text);
 }
-.sb-task-row.is-current .sb-history-task-icon,
-.sb-task-row .sb-task-result.is-question {
+.sb-task-row.is-current .sb-history-task-icon {
     color: var(--chat-accent);
 }
 .sb-history-subtask > .sb-history-icon {
     width: 12px;
     height: 12px;
     color: var(--sb-history-muted);
+}
+/* 圆环按视觉尺寸收一档，与 12px 线性图标同观感（描边色由 .sb-running-spinner 自身决定） */
+.sb-history-subtask > .sb-running-spinner {
+    width: 10px;
+    height: 10px;
 }
 .sb-history-subtask[data-subtask-status='success'] > .sb-history-icon {
     color: var(--chat-green);
@@ -2652,15 +2708,18 @@ button.sb-task-name:focus-visible {
     align-items: center;
     gap: 2px;
 }
+/* 时间列：宽度按当前 locale 的日期/时间格式实测（见 sidebarTimeColumn.ts），
+   各行内容长短不一时置顶按钮才能共线、又不会离时间太远。
+   兜底 2.8em 只覆盖 10px 字号下 zh-CN/ja-JP/fr-FR/tr-TR/ru-RU 这类 24 小时制内容
+   （实测「11/30」27.7px、「22:15」25.9px，de-DE「30.11.」28.3px 略超）；en-US/ko-KR 的
+   12 小时制约 45px，靠 --sb-task-time-column 覆盖。量不出时（无布局环境）才会用到兜底值。 */
 .sb-task-time {
     flex: none;
-    inline-size: 4.5em;
-    overflow: hidden;
+    min-inline-size: var(--sb-task-time-column, 2.8em);
     color: var(--sb-history-muted);
     font-size: var(--fs-xs);
     font-variant-numeric: tabular-nums;
     text-align: end;
-    text-overflow: ellipsis;
     white-space: nowrap;
 }
 .sb-workspace-name {
@@ -3573,23 +3632,7 @@ agent-input[hide-disclaimer] .agent-input-footer {
     flex-direction: column;
     gap: 20px;
 }
-/* 历史区域浅色主题滚动条：深色主题在 theme-dark.css 中定义了 6px 细滚动条，
-   浅色主题此前没有对应规则，一旦历史内容溢出就会回退到系统默认宽度的粗滚动条。
-   width 约束纵向、height 约束横向，缺一都会回退到系统默认粗细。 */
-#taskview-chat-history::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
-}
-#taskview-chat-history::-webkit-scrollbar-track {
-    background: transparent;
-}
-#taskview-chat-history::-webkit-scrollbar-thumb {
-    background: rgba(0, 0, 0, 0.14);
-    border-radius: 3px;
-}
-#taskview-chat-history::-webkit-scrollbar-thumb:hover {
-    background: rgba(0, 0, 0, 0.24);
-}
+/* 历史区域滚动条：具体样式见上方「窄滚动条」共用块（与侧边栏任务历史同款） */
 #taskview-chat-history > * {
     overflow-anchor: none;
     /* flex column 子项默认 min-width:auto，内容（宽图片/长文本/表格）超宽时

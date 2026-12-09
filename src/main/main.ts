@@ -105,6 +105,7 @@ import { registerTaskTransferHandlers } from './utils/task-transfer-ipc.js';
 import { refreshRuntimePreferredSystemLanguages } from './utils/system-language-refresh.js';
 import * as taskTransfer from './aikernel/task/transfer.js';
 import { releaseTaskMemory } from './aikernel/task/memory.js';
+import { TaskView } from './aikernel/task/view.js';
 import { readExternalizedImageFile } from './aikernel/task/image-externalization.js';
 import { saveTaskExportHtml } from './utils/export-html-writer.js';
 import { exportLogEntries } from './utils/export-log.js';
@@ -1753,6 +1754,61 @@ const registerTaskManagerAPIHandlers = () => {
         }
         task.rename(newName);
         return { status: 'ok' };
+    });
+    const legacyFavoritesOrigin = (frameUrl: string | undefined): string | undefined => {
+        if (!frameUrl || !URL.canParse(frameUrl)) return undefined;
+        const url = new URL(frameUrl);
+        if (url.protocol === 'file:') return 'file:';
+        if (url.protocol === 'http:' || url.protocol === 'https:') return url.origin;
+        return undefined;
+    };
+    const getTaskView = (origin: string | undefined) => {
+        const taskView = globalState.taskManagerState.taskView;
+        if (!taskView.isAvailable) return { status: 'error', message: 'task view unavailable' };
+        return {
+            status: 'ok',
+            data: {
+                favorited_tasks: taskView.favoritedTasks,
+                legacy_favorites_migrated: origin !== undefined && taskView.hasMigratedLegacyFavorites(origin)
+            }
+        };
+    };
+    /** 从主进程读取置顶列表及当前来源的迁移状态。 */
+    ipcMain.handle('taskManager:getTaskView', (event) => {
+        return getTaskView(legacyFavoritesOrigin(event.senderFrame?.url));
+    });
+    /** 切换置顶状态，返回切换后的完整置顶列表，避免渲染进程自行推导。 */
+    ipcMain.handle('taskManager:toggleFavoriteTask', async (_event, taskId) => {
+        if (typeof taskId !== 'string' || !taskId) {
+            return { status: 'error', message: 'invalid task id' };
+        }
+        const taskView = globalState.taskManagerState.taskView;
+        // 用主进程的完整任务表归一化：渲染进程只有分页后的可见任务，不能作为校正依据
+        const parentById = new Map(
+            globalState.taskManagerState.tasks.map((task) => [task.task_id, task.parent_id] as const)
+        );
+        const favorited = await taskView.toggleFavorite(taskId, parentById);
+        if (favorited === undefined) {
+            return { status: 'error', message: 'failed to update favorite task' };
+        }
+        return { status: 'ok', data: { favorited_tasks: taskView.favoritedTasks } };
+    });
+    /**
+     * 旧版本把置顶存在渲染进程 localStorage（键 od_favorited_tasks）里，
+     * 主进程按发送窗口的 origin 记录迁移。只有该来源确认落盘后，渲染进程才清除旧键。
+     */
+    ipcMain.handle('taskManager:migrateLegacyFavorites', async (event, legacyTaskIds) => {
+        const origin = legacyFavoritesOrigin(event.senderFrame?.url);
+        if (!origin) return { status: 'error', message: 'invalid legacy favorites origin' };
+        const ids = Array.isArray(legacyTaskIds)
+            ? legacyTaskIds.filter((id): id is string => typeof id === 'string')
+            : [];
+        const taskView = globalState.taskManagerState.taskView;
+        const parentById = new Map(
+            globalState.taskManagerState.tasks.map((task) => [task.task_id, task.parent_id] as const)
+        );
+        await taskView.migrateLegacyFavorites(origin, ids, parentById);
+        return getTaskView(origin);
     });
     ipcMain.handle('taskManager:updateTaskWorkspace', async (_event, taskId, newWorkspace) => {
         const task = globalState.taskManagerState.getTask(taskId);
@@ -3595,7 +3651,13 @@ async function startApplication(): Promise<void> {
 
     const mobileAccess = ApplicationRegistry.getApplication('mobileaccess') as MobileAccessApplication;
     const deferQuitForMobileAccess = createMobileQuitBarrier(
-        () => mobileAccess.beforeExit(),
+        async () => {
+            try {
+                await mobileAccess.beforeExit();
+            } finally {
+                await TaskView.flushPendingWrites();
+            }
+        },
         () => app.quit()
     );
     app.on('before-quit', (event) => {
@@ -4184,15 +4246,13 @@ async function startApplication(): Promise<void> {
         dropDeprecatedLogs().catch(() => {});
 
         // 统一回收站：确保 trash/ 根目录存在，并清理最后一次用户交互超过 7 天
-        // 的任务的回收站（不阻塞主流程，失败仅记日志）
-        try {
-            initializeTrash(() => {
-                const state = GlobalState.getInstance().taskManagerState;
-                return new Map(state.getTaskList().map((task) => [task.task_id, task.updated_at] as const));
-            });
-        } catch (error) {
+        // 的任务的回收站（异步执行，不阻塞主流程，失败仅记日志）
+        void initializeTrash(() => {
+            const state = GlobalState.getInstance().taskManagerState;
+            return new Map(state.getTaskList().map((task) => [task.task_id, task.updated_at] as const));
+        }).catch((error: unknown) => {
             logger.warn(`初始化统一回收站失败（忽略）: ${error}`);
-        }
+        });
         // 运行期周期清扫"打开"生成的预览副本（保留期 24 小时）
         startTrashPreviewCleanupScheduler();
     });

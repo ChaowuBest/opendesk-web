@@ -32,10 +32,10 @@ jest.unstable_mockModule('node:fs', () => {
 });
 
 const trash = (await import('../../../main/utils/trash.js')) as {
-    restoreTrashEntry: (options: { trashRoot?: string; taskId: string; uuid: string; overwrite: boolean }) => {
+    restoreTrashEntry: (options: { trashRoot?: string; taskId: string; uuid: string; overwrite: boolean }) => Promise<{
         restored: boolean;
         message?: string;
-    };
+    }>;
     TRASH_BACK_SUFFIX: string;
     TRASH_SUMMARY_FILENAME: string;
 };
@@ -67,36 +67,36 @@ afterEach(() => {
     fs.rmSync(trashRoot, { recursive: true, force: true });
 });
 
-test('父目录已存在时跳过 mkdir（盘符根场景等价），找回成功', () => {
+test('父目录已存在时跳过 mkdir（盘符根场景等价），找回成功', async () => {
     failMkdir = true;
     // 目标直接位于 trashRoot（已存在）下：dirname 即已存在目录，
     // 与 D:\xxx.txt 的 dirname === 'D:\' 同构
     const target = path.join(trashRoot, 'root-file.txt');
     setupEntry(target, 'restored data');
 
-    const result = restoreTrashEntry({ trashRoot, taskId: 'task_root', uuid: UUID, overwrite: false });
+    const result = await restoreTrashEntry({ trashRoot, taskId: 'task_root', uuid: UUID, overwrite: false });
     expect(result.restored).toBe(true);
     expect(result.message).toBeUndefined();
     expect(fs.readFileSync(target, 'utf8')).toBe('restored data');
 });
 
-test('mkdir 失败但目录实际已存在时容忍（并发创建竞态）', () => {
+test('mkdir 失败但目录实际已存在时容忍（并发创建竞态）', async () => {
     failMkdir = true;
     createThenThrow = true;
     const target = path.join(trashRoot, 'made-anyway', 'file.txt');
     setupEntry(target, 'restored data');
 
-    const result = restoreTrashEntry({ trashRoot, taskId: 'task_root', uuid: UUID, overwrite: false });
+    const result = await restoreTrashEntry({ trashRoot, taskId: 'task_root', uuid: UUID, overwrite: false });
     expect(result.restored).toBe(true);
     expect(fs.readFileSync(target, 'utf8')).toBe('restored data');
 });
 
-test('父目录缺失且 mkdir 失败时返回明确的失败原因', () => {
+test('父目录缺失且 mkdir 失败时返回明确的失败原因', async () => {
     failMkdir = true;
     const target = path.join(trashRoot, 'missing-sub', 'file.txt');
     setupEntry(target, 'restored data');
 
-    const result = restoreTrashEntry({ trashRoot, taskId: 'task_root', uuid: UUID, overwrite: false });
+    const result = await restoreTrashEntry({ trashRoot, taskId: 'task_root', uuid: UUID, overwrite: false });
     expect(result.restored).toBe(false);
     expect(result.message).toContain('cannot create parent directory');
     expect(result.message).toContain('EPERM');

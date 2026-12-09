@@ -50,9 +50,64 @@ html[data-theme='dark'] .primary-scroll::-webkit-scrollbar-thumb:hover {
 }
 ```
 
-**已有参考**：`#task-list-container`（侧边栏）、`#taskview-chat-history`（TaskView）
+**已有参考**：`#task-list-container .sb-task-groups`（侧边栏任务历史）、`#taskview-chat-history`（TaskView）
 
-> **注意**：当内容区宽度达到 6px 以上的视觉需求时（如 TaskView 主聊天区），可将 `width` 调整为 4px 或 6px，同时 `border-radius` 随之调整为宽度的一半。
+> **注意**：当内容区宽度达到 6px 以上的视觉需求时（如 TaskView 主聊天区），可将 `width` 调整为 4px 或 6px。
+> 圆角统一写 `999px`（两端全圆），不要按「宽度的一半」逐档折算——宽度改档时不必同步改圆角，
+> 也就不会出现某项忘了跟着改、画成方头的情况。
+
+#### 窄滚动条令牌（推荐写法）
+
+侧边栏任务历史与 TaskView 对话历史共用同一组颜色令牌，避免两处各写一份 rgba 而走样：
+
+| 令牌                         | 定义位置                             | 浅色                  | 深色                        |
+| ---------------------------- | ------------------------------------ | --------------------- | --------------------------- |
+| `--od-scrollbar-size`        | `theme.css` 的 `:root`（与主题无关） | `4px`                 | 同左                        |
+| `--od-scrollbar-size-roomy`  | `theme.css` 的 `:root`（与主题无关） | `6px`                 | 同左                        |
+| `--od-scrollbar-thumb`       | `theme.css` 对应主题块               | `rgba(0, 0, 0, 0.14)` | `rgba(255, 255, 255, 0.18)` |
+| `--od-scrollbar-thumb-hover` | `theme.css` 对应主题块               | `rgba(0, 0, 0, 0.24)` | `rgba(255, 255, 255, 0.28)` |
+
+尺寸分两档的原因：侧边栏是紧凑列表，4px 足够；TaskView 主对话区宽度大、内容长，
+同样的 4px 在宽容器里显得过于纤细（曾被反馈「右侧面板收起后滚动条特别窄」），
+取 6px 更协调。颜色两档共用。
+
+```css
+/* custom.css —— 颜色共用一份声明（浅色/深色通吃），尺寸按区域分档 */
+#task-list-container .sb-task-groups::-webkit-scrollbar {
+    width: var(--od-scrollbar-size);
+    height: var(--od-scrollbar-size);
+}
+#taskview-chat-history::-webkit-scrollbar {
+    width: var(--od-scrollbar-size-roomy);
+    height: var(--od-scrollbar-size-roomy);
+}
+#task-list-container .sb-task-groups::-webkit-scrollbar-thumb,
+#taskview-chat-history::-webkit-scrollbar-thumb {
+    background: var(--od-scrollbar-thumb);
+    border-radius: 999px;
+}
+```
+
+> **两个坑**（均为 Electron 39.8 / Chromium 142 / Windows 实测）：
+>
+> 1. 尺寸令牌必须定义在 `:root`。只写在 `html[data-theme='light']` 里，
+>    深色主题下变量无值 → `width: var(...)` 整条声明失效 → 滚动条回退成 15px 系统样式。
+> 2. **不要给滚动容器写 `scrollbar-width`（非 `auto` 值）或 `scrollbar-color`。** 实测这两者
+>    任意一个在元素自身（或祖先）上生效，同元素的 `::-webkit-scrollbar { width }` 就会被整个忽略，
+>    退回系统样式。这是「明明写了 4px 却量到 10px / 15px」最常见的原因。二者互不覆盖、各自生效，
+>    最终宽度看 `scrollbar-width`：写了 `thin` 就是 10px，没写就是 15px。
+>
+> | 写法                          | 实测宽度           | 箭头 |
+> | ----------------------------- | ------------------ | ---- |
+> | 不写任何滚动条样式            | 15px               | 有   |
+> | 仅 `scrollbar-width: thin`    | 10px               | 有   |
+> | 仅 `scrollbar-color`          | 15px               | 有   |
+> | 仅 `::-webkit-scrollbar` 4px  | 4px                | 无   |
+> | `scrollbar-width: thin` + 4px | 10px（4px 被忽略） | 有   |
+> | `scrollbar-color` + 4px       | 15px（4px 被忽略） | 有   |
+>
+> `scrollbar-width: thin` 虽然比默认细，但仍带无法去除的上下箭头且宽出一倍多，
+> 因此本项目一律不采用，只走 `::-webkit-scrollbar`。
 
 ---
 
@@ -153,27 +208,33 @@ html[data-theme='dark'] .compact-scroll::-webkit-scrollbar-thumb:hover {
 
 ## 四、文件位置约定
 
-| 文件                                | 内容                     |
-| ----------------------------------- | ------------------------ |
-| `src/renderer/styles/custom.css`    | 浅色模式滚动条样式       |
-| `src/renderer/theme/theme-dark.css` | 深色模式滚动条覆盖样式   |
-| `src/renderer/theme/theme.css`      | CSS 变量定义（背景色等） |
+| 文件                                       | 内容                                                        |
+| ------------------------------------------ | ----------------------------------------------------------- |
+| `src/renderer/styles/custom.css`           | 浅色模式滚动条样式                                          |
+| `src/renderer/theme/theme-dark.css`        | 深色模式滚动条覆盖样式                                      |
+| `src/renderer/theme/theme.css`             | CSS 变量定义（含 `--od-scrollbar-*` 令牌）                  |
+| `src/renderer/components/taskartifacts.ts` | TaskArtifacts 组件样式（写在 shadow root 的内联 `<style>`） |
+
+> 组件内联样式里的滚动条规则同样引用 `--od-scrollbar-*`：自定义属性是可继承属性，
+> 会穿透 shadow 边界（实测 `--od-scrollbar-size-roomy` 在 shadow root 内解析为 6px）。
 
 ---
 
 ## 五、引用对照表
 
-| 组件                                                                        | 分级 | 宽度 | 浅色 thumb         | 深色 thumb               | 圆角 |
-| --------------------------------------------------------------------------- | ---- | ---- | ------------------ | ------------------------ | ---- |
-| `#task-list-container`（侧边栏）                                            | 一级 | 4px  | `rgba(0,0,0,0.12)` | `rgba(255,255,255,0.18)` | 4px  |
-| `#taskview-chat-history`（TaskView）                                        | 一级 | 6px  | 浏览器默认         | `rgba(255,255,255,0.18)` | 3px  |
-| `.skill-panel-list`                                                         | 二级 | 4px  | `#e5e7eb`          | `rgba(255,255,255,0.18)` | 2px  |
-| `.subtask-group-scroll`                                                     | 二级 | 3px  | `#e5e7eb`          | `rgba(255,255,255,0.18)` | 2px  |
-| `.sb-app-popover-visible`                                                   | 二级 | 4px  | `#d1d5db`          | —                        | 2px  |
-| `.code-block-body`                                                          | 二级 | 4px  | `#d1d5db`          | `rgba(255,255,255,0.18)` | 2px  |
-| `.compact-scroll`（可复用工具类）                                           | 二级 | 4px  | `#d1d5db`          | `rgba(255,255,255,0.18)` | 2px  |
-| `.od-sp-scroll`（设置面板系列弹窗）                                         | 二级 | 4px  | `#d1d5db`          | `rgba(255,255,255,0.18)` | 2px  |
-| `.pt-content`（记忆面板-画像内容区）                                        | 一级 | 8px  | `rgba(0,0,0,0.12)` | `rgba(255,255,255,0.18)` | 8px  |
-| `.facts-body`（记忆面板-事实时间线）                                        | 一级 | 8px  | `rgba(0,0,0,0.12)` | `rgba(255,255,255,0.18)` | 8px  |
-| `.ed-area`（记忆面板-编辑框）                                               | 二级 | 8px  | `#d1d5db`          | `rgba(255,255,255,0.18)` | 4px  |
-| `details [class*='overflow-y-auto']`（工具调用详情卡片，如子任务/终端卡片） | 二级 | 4px  | `#d1d5db`          | `rgba(255,255,255,0.18)` | 2px  |
+| 组件                                                                        | 分级 | 宽度 | 浅色 thumb             | 深色 thumb               | 圆角  |
+| --------------------------------------------------------------------------- | ---- | ---- | ---------------------- | ------------------------ | ----- |
+| `#task-list-container .sb-task-groups`（侧边栏任务历史）                    | 一级 | 4px  | `--od-scrollbar-thumb` | `--od-scrollbar-thumb`   | 999px |
+| `#taskview-chat-history`（TaskView 主对话区）                               | 一级 | 6px  | `--od-scrollbar-thumb` | `--od-scrollbar-thumb`   | 999px |
+| `.tab-content`（TaskArtifacts 右侧面板标签页）                              | 一级 | 6px  | `--od-scrollbar-thumb` | `--od-scrollbar-thumb`   | 999px |
+| `.changes-file-list`（TaskArtifacts 变更文件列表）                          | 一级 | 6px  | `--od-scrollbar-thumb` | `--od-scrollbar-thumb`   | 999px |
+| `.skill-panel-list`                                                         | 二级 | 4px  | `#e5e7eb`              | `rgba(255,255,255,0.18)` | 2px   |
+| `.subtask-group-scroll`                                                     | 二级 | 3px  | `#e5e7eb`              | `rgba(255,255,255,0.18)` | 2px   |
+| `.sb-app-popover-visible`                                                   | 二级 | 4px  | `#d1d5db`              | —                        | 2px   |
+| `.code-block-body`                                                          | 二级 | 4px  | `#d1d5db`              | `rgba(255,255,255,0.18)` | 2px   |
+| `.compact-scroll`（可复用工具类）                                           | 二级 | 4px  | `#d1d5db`              | `rgba(255,255,255,0.18)` | 2px   |
+| `.od-sp-scroll`（设置面板系列弹窗）                                         | 二级 | 4px  | `#d1d5db`              | `rgba(255,255,255,0.18)` | 2px   |
+| `.pt-content`（记忆面板-画像内容区）                                        | 一级 | 8px  | `rgba(0,0,0,0.12)`     | `rgba(255,255,255,0.18)` | 8px   |
+| `.facts-body`（记忆面板-事实时间线）                                        | 一级 | 8px  | `rgba(0,0,0,0.12)`     | `rgba(255,255,255,0.18)` | 8px   |
+| `.ed-area`（记忆面板-编辑框）                                               | 二级 | 8px  | `#d1d5db`              | `rgba(255,255,255,0.18)` | 4px   |
+| `details [class*='overflow-y-auto']`（工具调用详情卡片，如子任务/终端卡片） | 二级 | 4px  | `#d1d5db`              | `rgba(255,255,255,0.18)` | 2px   |

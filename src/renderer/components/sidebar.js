@@ -23,7 +23,8 @@ import {
 } from './confirmModal.ts';
 import { showFeedbackModal } from './feedbackModal.ts';
 import { showContextUsageModal } from './contextUsageModal.ts';
-import { displayTaskName, createRendererTranslator, resolveRendererLocale } from '../locale.ts';
+import { displayTaskName, createRendererTranslator, onLocalePacksChanged, resolveRendererLocale } from '../locale.ts';
+import { formatSidebarTaskDate, measureTimeColumnWidth, usableIntlLocale } from '../sidebarTimeColumn.js';
 import { escapeHtml } from '../../common/utils/escape.js';
 import { CHEVRON_RIGHT_SVG } from '../../common/ui-icons.js';
 import { isApplicationVisibleInMenu } from '../utils/application-visibility.ts';
@@ -49,6 +50,8 @@ import { TaskSearchDialog } from './taskSearchDialog.js';
 
 const TASK_PAGE_SIZE = 30;
 const HISTORY_SUBTASK_PREVIEW_SIZE = 3;
+/** 收起态最近任务菜单的条目上限：运行中任务优先占位，剩余额度补最近任务 */
+const RECENT_TASKS_MENU_LIMIT = 10;
 const TASK_VIEW_STORAGE_KEY = 'opendesk-sidebar-task-view';
 // Keep the existing storage key so saved favorites become pins automatically.
 const PINNED_TASKS_STORAGE_KEY = 'od_favorited_tasks';
@@ -74,7 +77,6 @@ const HISTORY_ICON_PATHS = {
     pin: '<g transform="rotate(42 12 12)"><path class="sb-history-pin-head" d="M8.5 3.5h7a1 1 0 0 1 1 1v1.3l-1.7 1.5v4.1l1.5 2.1V15H7.7v-1.5l1.5-2.1V7.3L7.5 5.8V4.5a1 1 0 0 1 1-1Z"/><path d="M12 15v6"/></g>',
     trash: '<path d="M4.5 7h15m-10-2V3.8h5V5M6.5 7l.9 11.4a2 2 0 0 0 2 1.8h5.2a2 2 0 0 0 2-1.8L17.5 7m-7.3 3.5v6m3.6-6v6"/>',
     globe: '<circle cx="12" cy="12" r="8.5"/><ellipse cx="12" cy="12" rx="3.5" ry="8.5"/><path d="M3.5 12h17"/>',
-    spinning: '<circle cx="12" cy="12" r="8" opacity=".25"/><path d="M12 4a8 8 0 0 1 8 8"/>',
     running: '<circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 1.8"/>',
     fail: '<path d="m7.5 7.5 9 9m0-9-9 9"/>',
     ask: '<circle cx="12" cy="12" r="8"/><path d="M9.7 9.3a2.4 2.4 0 1 1 3.6 2.1c-.8.5-1.3 1-1.3 1.8m0 2.7h.01"/>',
@@ -90,6 +92,34 @@ function historyIcon(name, className = '', label = '') {
         ${accessibility} focusable="false">${HISTORY_ICON_PATHS[name]}</svg>`;
 }
 
+/** 运行中的转圈：单个圆环（浅色轨道 + 红色旋转弧），由 CSS 绘制，不再叠加图标自带的圆圈 */
+function spinnerIcon(label = '') {
+    const accessibility = label ? `role="img" aria-label="${escapeHtml(label)}"` : 'aria-hidden="true"';
+    return `<span class="sb-running-spinner" ${accessibility}></span>`;
+}
+
+/**
+ * 任务状态图标：任务历史行、子任务分支与收起态最近任务菜单共用同一套视觉语言。
+ * 运行中为单圈转环；等待确认/需补充信息（未读）/失败/未读完成各有专属图标。
+ *
+ * `showSettledStatus` 区分两种已定型状态的画法：
+ * - 任务历史行与菜单是结果流，只有未读结果才值得强调，已读完成回落气泡图标；
+ * - 子任务行右侧本来就有状态文案，图标始终表达当前状态（完成对勾 / 停止 / 未开始）。
+ */
+function taskStatusIcon(status, { unread = false, label = '', unreadLabel = '', showSettledStatus = false } = {}) {
+    if (status === 'running') return spinnerIcon(label);
+    if (status === 'waiting') return historyIcon('running', 'sb-task-result', label);
+    if (status === 'blocked' || (status === 'ask' && (unread || showSettledStatus))) {
+        return historyIcon('ask', 'sb-task-result is-question', label);
+    }
+    if (status === 'fail') return historyIcon('fail', 'sb-task-result is-failed', label);
+    if (unread) return historyIcon('success', 'sb-task-result is-unread', unreadLabel || label);
+    if (showSettledStatus && (status === 'success' || status === 'stopped' || status === 'pending')) {
+        return historyIcon(status, 'sb-task-result', label);
+    }
+    return historyIcon('task', 'sb-history-task-icon');
+}
+
 const TASK_STATUS_LABELS = {
     running: 'renderer.sidebar.running',
     waiting: 'renderer.sidebar.waiting',
@@ -100,8 +130,6 @@ const TASK_STATUS_LABELS = {
     pending: 'renderer.sidebar.historyStatusPending',
     blocked: 'goal.label.status.blocked'
 };
-
-const TASK_STATUS_ICON_OVERRIDES = { running: 'spinning', waiting: 'running', blocked: 'ask' };
 
 const THEME_SUN_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`;
 const THEME_MOON_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
@@ -150,20 +178,31 @@ class SideBar extends HTMLElement {
         this._developerMode = false;
         this._experimentalFeatures = {};
         this._bottomToolbar = null;
-        this._t = createRendererTranslator();
+        this._localeSetting = undefined;
+        this._t = createRendererTranslator(this._localeSetting);
+        /**
+         * 时间列渲染与测量共用的 locale（唯一来源，由 reloadTaskList 每次重渲染时刷新）。
+         *
+         * 不走系统 locale：Intl 在 locale 为 [] / undefined 时取 navigator.language，
+         * app 语言切换不会改变它，于是「界面 en-US + 系统 zh-CN」会按 en-US 量宽度、
+         * 却渲染 zh-CN 的时间。这里统一用 app locale；但它必须是 Chromium 的 Intl 认识
+         * 的 tag，否则 toLocaleTimeString 直接抛 RangeError（语言包是可安装的，
+         * 例如 pack 装了一个 Intl 不支持的方言 tag），因此先用 supportedLocalesOf 过一遍。
+         */
+        this._timeLocale = usableIntlLocale(resolveRendererLocale());
+        /** {locale, width}：已实测的列宽，按 locale 命中可跳过强制布局的测量 */
+        this._timeColumnCache = null;
         this._collapsed = false;
         this._taskView = localStorage.getItem(TASK_VIEW_STORAGE_KEY) === 'workspace' ? 'workspace' : 'time';
         this._openWorkspaceGroupIds = new Set();
         this._initializedWorkspaceGroups = false;
         this._pinnedTaskIds = new Set();
-        try {
-            const stored = JSON.parse(localStorage.getItem(PINNED_TASKS_STORAGE_KEY) || '[]');
-            if (Array.isArray(stored)) {
-                this._pinnedTaskIds = new Set(stored.filter((id) => typeof id === 'string'));
-            }
-        } catch {
-            // Ignore invalid data in the local pin preference.
-        }
+        this._pinnedTasksLoading = true;
+        /** 批量删除和置顶切换需等待启动时加载置顶列表 */
+        this._pinnedTasksLoadPromise = null;
+        /** 最近排队的置顶切换 */
+        this._pinnedTogglePromise = null;
+        // 置顶以主进程 task_view.json 为单一来源，启动后异步载入（见 _loadPinnedTasks）
         this._readCompletions = new Map();
         this._trackCompletionsSince = Date.now();
         try {
@@ -213,14 +252,26 @@ class SideBar extends HTMLElement {
                 this._dismissAppPopover();
                 // 收起/展开状态切换时关闭最近任务菜单
                 this._dismissRecentTasksMenu();
+                // 折叠时 .sb-full-wrapper 是 display:none，容器量不出宽度，缓存只能保持空值；
+                // 冷启动即为折叠态（折叠状态持久化在 localStorage）时，首次渲染拿不到任何列宽，
+                // 展开后就会退回兜底 2.8em、置顶按钮不再共线。因此展开后必须补测一次。
+                if (!collapsed) {
+                    this._syncTimeColumnWidth(this.querySelector('#task-list-container'), { force: true });
+                }
             }
         }
     }
 
     connectedCallback() {
         this.render();
+        this._timeColumnFontsUnsubscribe = this._observeTimeColumnFonts();
         this._initTaskSwipeDelete();
         this._initMultiSelect();
+        this._pinnedTasksLoading = true;
+        this._pinnedTasksLoadPromise = this._loadPinnedTasks().finally(() => {
+            this._pinnedTasksLoading = false;
+            if (this.isConnected) this.reloadTaskList();
+        });
 
         // 插件禁用记忆/文件系统特性时同步隐藏底部工具栏对应入口
         initFeatureState();
@@ -316,33 +367,7 @@ class SideBar extends HTMLElement {
                 this.reloadApplicationList();
             });
         }
-        if (window.settingAPI?.loadSettingObject) {
-            window.settingAPI
-                .loadSettingObject()
-                .then((setting) => {
-                    this._developerMode = !!setting?.debug?.developer_mode;
-                    this._experimentalFeatures = setting?.debug?.experimental_features || {};
-                    this._t = createRendererTranslator(setting);
-                    this._locale = resolveRendererLocale(setting);
-                    this._updateLocalizedChrome();
-                    this.reloadTaskList();
-                    this.reloadApplicationList();
-                })
-                .catch((err) => {
-                    console.warn('Failed to load developer mode setting:', err);
-                });
-        }
-        if (window.settingAPI?.onSettingChanged) {
-            this._settingUnsubscribe = window.settingAPI.onSettingChanged((setting) => {
-                this._developerMode = !!setting?.debug?.developer_mode;
-                this._experimentalFeatures = setting?.debug?.experimental_features || {};
-                this._t = createRendererTranslator(setting);
-                this._locale = resolveRendererLocale(setting);
-                this._updateLocalizedChrome();
-                this.reloadTaskList();
-                this.reloadApplicationList();
-            });
-        }
+        this._settingUnsubscribe = this._subscribeSidebarSettings();
 
         // 加载插件外观覆盖（自定义应用名/Logo），并订阅后续变化。
         // 先建立订阅再拉取当前值，避免拉取返回与订阅建立之间的变更被漏掉；
@@ -420,6 +445,9 @@ class SideBar extends HTMLElement {
             this._settingUnsubscribe();
             this._settingUnsubscribe = null;
         }
+        this._timeColumnFontsUnsubscribe?.();
+        this._timeColumnFontsUnsubscribe = null;
+        this._timeColumnCache = null;
         if (this._taskListUnsubscribe) {
             this._taskListUnsubscribe();
             this._taskListUnsubscribe = null;
@@ -796,7 +824,7 @@ class SideBar extends HTMLElement {
 
         <!-- 折叠窄条 -->
         <div class="sb-collapsed-wrapper h-full flex flex-col items-center">
-            <div class="sb-collapsed-top flex flex-col items-center gap-3 flex-1 pt-4">
+            <div class="sb-collapsed-top flex flex-col items-center flex-1">
                 <button id="sb-collapsed-logo" class="sb-collapsed-logo-btn" title="${this._t('renderer.sidebar.expand')}" aria-label="${this._t('renderer.sidebar.expand')}">
                     <img id="sidebar-icon-collapsed" alt="${escapeHtml(this._appTitle())}" />
                     <span id="sidebar-expand-icon" aria-hidden="true" hidden>
@@ -818,7 +846,7 @@ class SideBar extends HTMLElement {
                     ${APPS_NAV_ICON}
                 </button>
             </div>
-            <div class="sb-collapsed-bottom flex flex-col items-center gap-3 pb-4">
+            <div class="sb-collapsed-bottom flex flex-col items-center">
                 <button id="sb-collapsed-settings" class="sb-collapsed-btn" title="${this._t('renderer.toolbar.settings')}">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
                 </button>
@@ -1063,16 +1091,16 @@ class SideBar extends HTMLElement {
         );
     }
 
-    _toggleRecentTasksMenu(anchorBtn = this.querySelector('#sb-collapsed-chat'), runningTasks) {
+    _toggleRecentTasksMenu(anchorBtn = this.querySelector('#sb-collapsed-chat')) {
         if (!anchorBtn) return;
         if (this.querySelector('#recent-tasks-menu')) {
             this._dismissRecentTasksMenu();
         } else {
-            this._showRecentTasksMenu(anchorBtn, runningTasks);
+            this._showRecentTasksMenu(anchorBtn);
         }
     }
 
-    _showRecentTasksMenu(anchorBtn, runningTasks) {
+    _showRecentTasksMenu(anchorBtn) {
         this._dismissRecentTasksMenu();
 
         const menu = document.createElement('div');
@@ -1080,9 +1108,23 @@ class SideBar extends HTMLElement {
         menu.className = 'ctx-menu';
         menu.style.minWidth = '220px';
 
-        const recentTasks = runningTasks ?? this._getRecentTasks(10);
+        // 运行中任务置顶：它们可能因长时间未更新而落到最近 10 条之外，
+        // 收起态没有其它入口，菜单必须保证能直接跳到正在跑的任务。
+        // 运行中任务有多少显示多少、不截断；最近任务只在有余量时补足到 10 条。
+        // 多取 running.length 条是为了抵消「最近任务里本身也含运行中任务」被过滤掉的空位。
+        const running = getSidebarRunningTasks(this.taskList)
+            .filter((item) => !item.recentlyCompleted)
+            .map((item) => item.task);
+        const runningIds = new Set(running.map((task) => task.task_id));
+        const recentSlots = Math.max(0, RECENT_TASKS_MENU_LIMIT - running.length);
+        const recentTasks = [
+            ...running,
+            ...this._getRecentTasks(RECENT_TASKS_MENU_LIMIT + running.length)
+                .filter((task) => !runningIds.has(task.task_id))
+                .slice(0, recentSlots)
+        ];
         // 与菜单列表口径一致：仅根任务（子任务不单独出现）、排除自动化（internal）任务
-        const hasMore = !runningTasks && countSidebarVisibleRootTasks(this.taskList) > recentTasks.length;
+        const hasMore = countSidebarVisibleRootTasks(this.taskList) > recentTasks.length;
 
         if (recentTasks.length === 0) {
             menu.innerHTML = `<div class="ctx-empty">${this._t('renderer.sidebar.noTasks')}</div>`;
@@ -1090,14 +1132,10 @@ class SideBar extends HTMLElement {
             const rows = recentTasks
                 .map((task) => {
                     const status = getSidebarTaskStatus(task);
-                    const icon = TASK_STATUS_ICON_OVERRIDES[status] || status;
-                    const resultClass =
-                        status === 'running'
-                            ? 'sb-running-spinner'
-                            : status === 'fail'
-                              ? 'sb-task-result is-failed'
-                              : 'sb-task-result';
-                    const resultIcon = historyIcon(icon, resultClass, this._t(TASK_STATUS_LABELS[status]));
+                    const resultIcon = taskStatusIcon(status, {
+                        unread: this._getUnreadResultStamp(task) !== undefined,
+                        label: this._t(TASK_STATUS_LABELS[status])
+                    });
                     const name = escapeHtml(displayTaskName(task.task_name, this._t));
                     return `<button class="ctx-item" data-task-id="${escapeHtml(task.task_id)}">
                         <span class="ctx-icon-sm">${resultIcon}</span>
@@ -1193,6 +1231,43 @@ class SideBar extends HTMLElement {
             document.removeEventListener('keydown', this._recentTasksMenuEscHandler);
             this._recentTasksMenuEscHandler = null;
         }
+    }
+
+    _subscribeSidebarSettings() {
+        let revision = 0;
+        const refresh = async () => {
+            const pendingRevision = ++revision;
+            let setting;
+            try {
+                setting = await window.settingAPI?.loadSettingObject?.();
+            } catch (err) {
+                console.warn('Failed to load developer mode setting:', err);
+            }
+            if (pendingRevision === revision) this._applySidebarSettings(setting ?? this._localeSetting);
+        };
+        const unsubscribeSetting = window.settingAPI?.onSettingChanged?.((setting) => {
+            revision++;
+            this._applySidebarSettings(setting);
+        });
+        // 语言包变更会重新解析 auto，但只推快照，不推设置广播。
+        const unsubscribePacks = onLocalePacksChanged(refresh);
+        if (window.settingAPI?.loadSettingObject) void refresh();
+
+        return () => {
+            revision++;
+            unsubscribeSetting?.();
+            unsubscribePacks();
+        };
+    }
+
+    _applySidebarSettings(setting) {
+        this._developerMode = !!setting?.debug?.developer_mode;
+        this._experimentalFeatures = setting?.debug?.experimental_features || {};
+        this._localeSetting = setting;
+        this._t = createRendererTranslator(this._localeSetting);
+        this._updateLocalizedChrome();
+        this.reloadTaskList();
+        this.reloadApplicationList();
     }
 
     _updateLocalizedChrome() {
@@ -1416,17 +1491,57 @@ class SideBar extends HTMLElement {
         const container = this.querySelector('#task-list-container');
         if (!container) return false;
 
+        const markedRead = this._markResultRead(taskId, options?.openedAt);
+        const highlightChanged = previousTaskId !== this.currentTaskId;
+        // 纯选中态变化优先就地同步：整树重建会把所有运行中任务的圆环节点换掉，
+        // CSS 动画从头开始，表现为点任一任务时全部转圈同时「重新转一次」
+        const syncedInPlace = highlightChanged && !markedRead && this._syncTaskHighlightInPlace(this.currentTaskId);
+
         // 定位旧任务时可能跳过前几页，离开时恢复这些分组的最新任务。
-        if (previousTaskId && previousTaskId !== this.currentTaskId) {
+        // 就地同步没有重建列表、DOM 仍停在原分页，不能提前清空分页状态，
+        // 否则会出现「界面在深分页、内部状态已归零」的不一致
+        if (!syncedInPlace && previousTaskId && previousTaskId !== this.currentTaskId) {
             for (const [groupId, page] of this._groupPages) {
                 if (page.start > 0) this._groupPages.delete(groupId);
             }
         }
-        const markedRead = this._markResultRead(taskId, options?.openedAt);
-        const shouldRender = previousTaskId !== this.currentTaskId || markedRead;
+        const shouldRender = (highlightChanged || markedRead) && !syncedInPlace;
         if (shouldRender) this.reloadTaskList();
         if (!options?.revealCurrentTask) return undefined;
         return this._revealCurrentTask(container, shouldRender);
+    }
+
+    /**
+     * 就地同步选中态：只改 is-current / aria-current / is-current-branch，不重建 DOM。
+     * 返回 false 表示这次变化没法就地表达（需要换页或增删子任务分支），调用方退回整树重渲染。
+     */
+    _syncTaskHighlightInPlace(taskId) {
+        const container = this.querySelector('#task-list-container');
+        if (!container || !taskId) return false;
+        // 已渲染子任务分支时，切换选中任务要整段增删分支，只能重建
+        if (container.querySelector('.sb-history-branch')) return false;
+
+        const rows = [...container.querySelectorAll('.task-item')];
+        const target = rows.find((row) => row.dataset.task_id === taskId && !row.closest('[inert]'));
+        // 目标行不在当前分页内：需要换页后重建
+        if (!target) return false;
+        // 选中带子任务的根任务需要展开它的分支，同样只能重建
+        const item = this._getTaskHistoryGroups()
+            .flatMap((group) => group.items)
+            .find((candidate) => candidate.task.task_id === taskId);
+        if (item?.children?.length) return false;
+
+        for (const row of rows) {
+            const current = row === target;
+            row.classList.toggle('is-current', current);
+            if (current) row.setAttribute('aria-current', 'true');
+            else row.removeAttribute('aria-current');
+        }
+        for (const card of container.querySelectorAll('.sb-history-card.is-current-branch')) {
+            card.classList.remove('is-current-branch');
+        }
+        target.closest('.sb-history-card')?.classList.add('is-current-branch');
+        return true;
     }
 
     static getTaskResultStamp(task) {
@@ -1939,16 +2054,90 @@ class SideBar extends HTMLElement {
         return taskId;
     }
 
-    _savePinnedTasks() {
-        localStorage.setItem(PINNED_TASKS_STORAGE_KEY, JSON.stringify([...this._pinnedTaskIds]));
+    /**
+     * 从主进程读取置顶任务，并在首次启动时把旧版 localStorage 里的置顶数据迁移过去。
+     *
+     * 旧版本（od_favorited_tasks）把置顶存在渲染进程 localStorage 里，会随 origin 变化
+     * 丢失（dev server 的 http://localhost:5173 与构建产物的 file:// 是两套隔离存储）。
+     * 现在以主进程 task_view.json 为单一来源。主进程分别确认每个 origin 的迁移，
+     * 确认后渲染进程才清掉当前 origin 的旧键。
+     */
+    async _loadPinnedTasks() {
+        const api = window.taskManagerAPI;
+        if (!api?.getTaskView) return false;
+        try {
+            let data = await api.getTaskView();
+            // 仅在主进程尚未迁移过时读取旧键，避免每次启动都做一次无效上报
+            const legacyIds = data.legacy_favorites_migrated ? [] : this._readLegacyPinnedTasks();
+            if (legacyIds.length > 0) {
+                data = await api.migrateLegacyFavorites(legacyIds);
+                // IPC 回包丢失时旧键仍可保留；已提交的来源不会重复并入。
+                if (data.legacy_favorites_migrated) this._clearLegacyPinnedTasks();
+            }
+            this._pinnedTaskIds = new Set(data.favorited_tasks);
+            return legacyIds.length === 0 || data.legacy_favorites_migrated;
+        } catch (error) {
+            // 拉取失败时保留旧 localStorage 数据不动，避免既读不到也没有备份
+            console.warn('[sidebar] Failed to load pinned tasks', error);
+            return false;
+        }
+    }
+
+    _readLegacyPinnedTasks() {
+        try {
+            const stored = JSON.parse(localStorage.getItem(PINNED_TASKS_STORAGE_KEY) || '[]');
+            return Array.isArray(stored) ? stored.filter((id) => typeof id === 'string' && id) : [];
+        } catch {
+            return [];
+        }
+    }
+
+    _clearLegacyPinnedTasks() {
+        try {
+            localStorage.removeItem(PINNED_TASKS_STORAGE_KEY);
+        } catch {
+            // 清理失败只意味着旧键残留，主进程已有闸门，不会重复迁移
+        }
     }
 
     _togglePinnedTask(taskId) {
         const id = this._getPinTarget(taskId);
-        if (this._pinnedTaskIds.has(id)) this._pinnedTaskIds.delete(id);
-        else this._pinnedTaskIds.add(id);
-        this._savePinnedTasks();
-        if (!this._ensureTaskRowRendered(id)) this.reloadTaskList();
+        const previous = this._pinnedTogglePromise ?? this._pinnedTasksLoadPromise ?? Promise.resolve();
+        this._pinnedTogglePromise = previous.then(async () => {
+            try {
+                const result = await window.taskManagerAPI.toggleFavoriteTask(id);
+                this._pinnedTaskIds = new Set(result.favorited_tasks);
+                if (!this._ensureTaskRowRendered(id)) this.reloadTaskList();
+            } catch (error) {
+                console.warn('[sidebar] Failed to save pinned tasks', error);
+                window.notificationAPI?.sendNotification(
+                    'error',
+                    this._t('renderer.sidebar.pinTask'),
+                    this._t('renderer.sidebar.pinTaskSaveFailed'),
+                    ''
+                );
+            }
+        });
+        return this._pinnedTogglePromise;
+    }
+
+    /** 等待最近一次置顶切换完成（主进程回写 + 重渲染），供测试与串行化调用使用。 */
+    _pinnedTasksToggleSettled() {
+        return this._pinnedTogglePromise ?? Promise.resolve();
+    }
+
+    async _waitForPinnedTasksBeforeDelete() {
+        if (await this._pinnedTasksLoadPromise) {
+            await this._pinnedTogglePromise;
+            return true;
+        }
+        window.notificationAPI?.sendNotification(
+            'error',
+            this._t('common.delete'),
+            this._t('renderer.sidebar.pinTaskLoadFailed'),
+            ''
+        );
+        return false;
     }
 
     async _deleteTasks(taskIds) {
@@ -2006,6 +2195,7 @@ class SideBar extends HTMLElement {
      * 置顶任务不参与批量删除，与分组删除的口径一致；全部被滤除时不弹确认。
      */
     async _confirmAndDeleteTasks(taskIds) {
+        if (!(await this._waitForPinnedTasksBeforeDelete())) return false;
         const deletableIds = taskIds.filter((taskId) => !this._pinnedTaskIds.has(taskId));
         if (deletableIds.length === 0) {
             // 所选任务全部是置顶任务：无可删项，明确反馈而非静默
@@ -2511,6 +2701,7 @@ class SideBar extends HTMLElement {
     }
 
     async _deleteTasksInWorkspace(workspacePath) {
+        if (!(await this._waitForPinnedTasksBeforeDelete())) return;
         const targetWs = normalizeWorkspace(workspacePath);
         const tasksToDelete = this.taskList.filter((task) => {
             if (task.internal) return false;
@@ -2566,6 +2757,7 @@ class SideBar extends HTMLElement {
      * 时间视图：今天或更早；工作空间视图：对应工作空间。
      */
     async _deleteTasksInGroup(group) {
+        if (!(await this._waitForPinnedTasksBeforeDelete())) return;
         const taskIds = group.items.map((item) => item.task.task_id).filter((id) => !this._pinnedTaskIds.has(id));
         if (taskIds.length === 0) {
             // 分组内全部是置顶任务：无可删项，明确反馈而非静默
@@ -2662,13 +2854,17 @@ class SideBar extends HTMLElement {
             date.getFullYear() === now.getFullYear() &&
             date.getMonth() === now.getMonth() &&
             date.getDate() === now.getDate();
+        // locale 必须显式传入并与列宽测量（_syncTimeColumnWidth）保持一致：
+        // 传 [] / undefined 时 Intl 取的是系统 locale（Electron 实测 = navigator.language，
+        // 不受 <html lang> 影响），app 语言与系统语言不同（如界面切到 en-US、系统是 zh-CN）
+        // 就会出现「按 en-US 量 46px、实际渲染 zh-CN 的 22:15」这种宽度与内容对不上的情况。
+        // 传入的 locale 只影响日期/时间的数字与顺序，文案本身仍走 this._t。
         if (sameDay) {
-            return date.toLocaleTimeString(this._locale ?? resolveRendererLocale(), {
-                hour: '2-digit',
-                minute: '2-digit'
-            });
+            return date.toLocaleTimeString(this._timeLocale, { hour: '2-digit', minute: '2-digit' });
         }
-        return date.toLocaleDateString(this._locale ?? resolveRendererLocale(), { month: 'short', day: 'numeric' });
+        // 数字日期而非「12月5日」：位置有限，且要与「时:分」放进同一列宽里
+        // （见 custom.css 的 .sb-task-time），中文月份标记会让日期比时间宽 40% 以上
+        return formatSidebarTaskDate(date, this._timeLocale);
     }
 
     _buildSidebarTaskRow(item) {
@@ -2689,19 +2885,11 @@ class SideBar extends HTMLElement {
         const showPin = !this._multiSelect;
         const resultIcon = this._multiSelect
             ? `<span class="sb-multi-checkbox${this._multiSelectIds.has(task.task_id) ? ' is-checked' : ''}" aria-hidden="true">${historyIcon('success')}</span>`
-            : status === 'running'
-              ? historyIcon('spinning', 'sb-running-spinner')
-              : (status === 'ask' && unread) || status === 'blocked'
-                ? historyIcon('ask', 'sb-task-result is-question', this._t(TASK_STATUS_LABELS[status]))
-                : status === 'fail'
-                  ? historyIcon('fail', 'sb-task-result is-failed', this._t(TASK_STATUS_LABELS.fail))
-                  : unread
-                    ? historyIcon(
-                          'success',
-                          'sb-task-result is-unread',
-                          this._t('renderer.sidebar.historyCompletedUnread')
-                      )
-                    : historyIcon('task', 'sb-history-task-icon');
+            : taskStatusIcon(status, {
+                  unread,
+                  label: this._t(TASK_STATUS_LABELS[status]),
+                  unreadLabel: this._t('renderer.sidebar.historyCompletedUnread')
+              });
         return `
         <div class="sb-history-card${isCurrentBranch ? ' is-current-branch' : ''}">
             <div class="task-item sb-task-row${isCurrentTask ? ' is-current' : ''}" data-task_id="${taskId}" tabindex="-1"
@@ -2712,8 +2900,8 @@ class SideBar extends HTMLElement {
                     ${resultIcon}
                     <button type="button" class="sb-task-name">${taskName}</button>
                     ${SideBar.buildWaitingTag(task.task_id, this._waitingTaskIds, this._t)}
-                    ${this._browserActiveTaskIds.has(task.task_id) ? historyIcon('globe', 'sidebar-browser-icon') : ''}
                     <div class="sb-task-meta">
+                        ${this._browserActiveTaskIds.has(task.task_id) ? historyIcon('globe', 'sidebar-browser-icon') : ''}
                         ${
                             showPin
                                 ? `<button type="button" class="sb-history-pin" data-pin-task="${taskId}" aria-pressed="${pinned}"
@@ -2757,7 +2945,7 @@ class SideBar extends HTMLElement {
         return `<div role="button" tabindex="0" class="task-item sb-history-subtask${current ? ' is-current' : ''}"
             data-task_id="${escapeHtml(task.task_id)}" data-parent_id="${escapeHtml(task.parent_id || '')}"
             data-depth="1" data-subtask-status="${status}"${current ? ' aria-current="true"' : ''}>
-            ${historyIcon(status === 'running' ? status : TASK_STATUS_ICON_OVERRIDES[status] || status)}
+            ${taskStatusIcon(status, { showSettledStatus: true })}
             <span class="sb-subtask-name">${escapeHtml(task.task_name || this._t('renderer.sidebar.unnamedSubtask'))}</span>
             <span class="sb-subtask-status">${escapeHtml(this._t(statusLabel))}</span>
         </div>`;
@@ -2837,6 +3025,7 @@ class SideBar extends HTMLElement {
     }
 
     _setWorkspaceGroupOpen(id, open) {
+        this._initializedWorkspaceGroups = true;
         if (open) this._openWorkspaceGroupIds.add(id);
         else this._openWorkspaceGroupIds.delete(id);
         this.reloadTaskList();
@@ -2867,10 +3056,7 @@ class SideBar extends HTMLElement {
         }
     }
 
-    _bindSidebarTaskControls(container, runningTasks) {
-        container.querySelector('[data-running-task-shortcut]')?.addEventListener('click', (event) => {
-            this._toggleRecentTasksMenu(event.currentTarget, runningTasks);
-        });
+    _bindSidebarTaskControls(container) {
         container.querySelector('[data-expand-history-subtasks]')?.addEventListener('click', (event) => {
             this._expandedHistorySubtasksFor = event.currentTarget.dataset.expandHistorySubtasks;
             this.reloadTaskList({ animateSubtaskExpansion: true });
@@ -2896,18 +3082,7 @@ class SideBar extends HTMLElement {
         container.querySelectorAll('[data-pin-task]').forEach((button) => {
             button.addEventListener('click', (event) => {
                 event.stopPropagation();
-                const id = button.dataset.pinTask;
-                this._togglePinnedTask(id);
-                const movedButton = [...container.querySelectorAll('[data-pin-task]')].find(
-                    (item) => item.dataset.pinTask === id
-                );
-                if (movedButton) {
-                    const showButton = () => {
-                        if (movedButton.isConnected) movedButton.focus();
-                    };
-                    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(showButton);
-                    else showButton();
-                }
+                void this._togglePinnedTask(button.dataset.pinTask);
             });
         });
         container.querySelectorAll('.sb-task-group.is-workspace').forEach((details) => {
@@ -2997,6 +3172,8 @@ class SideBar extends HTMLElement {
     reloadTaskList({ animateSubtaskExpansion = false } = {}) {
         const taskListContainer = this.querySelector('#task-list-container');
         if (!taskListContainer) return;
+        // 和翻译器共用侧边栏已加载的设置，并按最新语言包快照解析。
+        this._timeLocale = usableIntlLocale(resolveRendererLocale(this._localeSetting));
         const scrollState = captureSidebarScrollState(taskListContainer);
         this._disconnectGroupScrollObservers();
         taskListContainer.classList.toggle('is-multi-select', this._multiSelect);
@@ -3023,8 +3200,6 @@ class SideBar extends HTMLElement {
             }
         }
         const title = escapeHtml(this._t('renderer.sidebar.taskHistory'));
-        const runningZone = getSidebarRunningTasks(this.taskList);
-        const runningTasks = runningZone.filter((item) => !item.recentlyCompleted).map((item) => item.task);
         const modes = ['workspace', 'time'].map((mode) => {
             const label = this._t(
                 mode === 'time' ? 'renderer.sidebar.viewByTimeShort' : 'renderer.sidebar.viewByWorkspaceShort'
@@ -3033,26 +3208,12 @@ class SideBar extends HTMLElement {
         });
         listHeader.innerHTML = `
             <span class="sb-history-heading">${title}</span>
-            ${
-                runningTasks.length
-                    ? `<button type="button" class="sb-running-task-shortcut" data-running-task-shortcut
-                aria-label="${escapeHtml(`${this._t('renderer.sidebar.running')}: ${runningTasks.length}`)}">
-                ${historyIcon('spinning')}<span>${runningTasks.length}</span>
-            </button>`
-                    : ''
-            }
             <div class="sb-history-modes" role="group" aria-label="${this._t('renderer.sidebar.taskViewLabel')}">${modes.join('')}</div>`;
 
-        if (this._pinnedTaskIds.size) {
-            const byId = new Map(this._getFilteredTaskList().map((task) => [task.task_id, task]));
-            const targets = new Set([...this._pinnedTaskIds].map((id) => this._getPinTarget(id, byId)));
-            if (targets.size !== this._pinnedTaskIds.size || [...targets].some((id) => !this._pinnedTaskIds.has(id))) {
-                this._pinnedTaskIds = targets;
-                this._savePinnedTasks();
-            }
-        }
+        // 置顶集合的校正（子任务收敛到根任务、清理已删除任务）由主进程负责：
+        // 渲染进程这里只有分页后的可见任务，用它校正会把不在当前页的置顶误删。
         const groups = this._getTaskHistoryGroups().filter((group) => group.items.length > 0);
-        if (!viewIsTime && !this._initializedWorkspaceGroups) {
+        if (!viewIsTime && !this._pinnedTasksLoading && !this._initializedWorkspaceGroups) {
             const firstWorkspace = groups.find((group) => group.id.startsWith('workspace:'));
             if (firstWorkspace) {
                 if (this._openWorkspaceGroupIds.size === 0) this._openWorkspaceGroupIds.add(firstWorkspace.id);
@@ -3070,7 +3231,7 @@ class SideBar extends HTMLElement {
         }
 
         this._bindTaskItemEvents(taskListContainer);
-        this._bindSidebarTaskControls(taskListContainer, runningTasks);
+        this._bindSidebarTaskControls(taskListContainer);
         if (focused?.dataset.taskView) {
             listHeader.querySelector(`[data-task-view="${focused.dataset.taskView}"]`)?.focus();
         } else {
@@ -3089,7 +3250,9 @@ class SideBar extends HTMLElement {
             nextFocus?.focus({ preventScroll: true });
         }
         if (sameView) this._transitionHistoryBranches(groupsContainer, previousBranches, animateSubtaskExpansion);
-        this._updateChatBadge(runningZone);
+        // 重渲染后按当前语言和字体实测，字体就绪后由 loadingdone 补测。
+        this._syncTimeColumnWidth(taskListContainer);
+        this._updateChatBadge();
         // 多选态在重渲染后保持：行节点被重建，需重新标注选中行
         this._multiSelectController?.syncAfterRender();
         // 行是 innerHTML 重建的，把左滑展开态迁移到新节点，避免刷新把删除按钮收走；
@@ -3098,6 +3261,51 @@ class SideBar extends HTMLElement {
             this._swipeDeleteController?.restoreOpenRow();
         }
         restoreSidebarScrollState(taskListContainer, scrollState);
+    }
+
+    /**
+     * 按当前 locale 实测时间列宽度并写到容器上，供 `.sb-task-time` 的 min-inline-size 使用。
+     *
+     * 固定 em 宽度在 en-US（「12:00 AM」约 46px，原先的 4.5em 还会把它截成省略号）
+     * 与 ko-KR、bn-IN 等 locale 下都不够，硬编码只能取最宽者、又会让 zh-CN 留着大段空白。
+     *
+     * 量不出宽度时保留上一次的有效值，不能清掉变量：
+     * `_syncTimeColumnWidth` 位于 reloadTaskList 里，而侧边栏折叠后 `.sb-full-wrapper` 是
+     * display:none，此刻测量恒为 0。若把 0 当成有效结果清掉变量，折叠再展开就会退回兜底
+     * 2.8em，en-US/ko-KR 下各行时间宽度不一，置顶按钮不再共线（实测 pin 左边缘从统一的
+     * 174px 变成 175.29/180.23/192px 三种）。
+     */
+    _syncTimeColumnWidth(taskListContainer, { force = false } = {}) {
+        if (!taskListContainer || this._collapsed) return;
+        const cached = this._timeColumnCache;
+        if (!force && cached && cached.locale === this._timeLocale) {
+            taskListContainer.style.setProperty('--sb-task-time-column', `${cached.width}px`);
+            return;
+        }
+        // 与 _formatTaskTime 共用 _timeLocale：渲染用什么格式，就按什么格式量宽度
+        const width = measureTimeColumnWidth(taskListContainer, this._timeLocale);
+        if (width > 0) {
+            this._timeColumnCache = { locale: this._timeLocale, width };
+        }
+        // 容器量不出宽度时沿用上一次有效值，缓存为空时交给 CSS 兜底。
+        if (this._timeColumnCache) {
+            taskListContainer.style.setProperty('--sb-task-time-column', `${this._timeColumnCache.width}px`);
+        }
+    }
+
+    _observeTimeColumnFonts() {
+        const { documentElement, fonts } = this.ownerDocument;
+        const remeasure = () => {
+            this._syncTimeColumnWidth(this.querySelector('#task-list-container'), { force: true });
+        };
+        // 切到已加载的字体时不会触发 loadingdone，需同时观察预设切换。
+        const observer = new MutationObserver(remeasure);
+        observer.observe(documentElement, { attributes: true, attributeFilter: ['data-font-preset'] });
+        fonts?.addEventListener('loadingdone', remeasure);
+        return () => {
+            observer.disconnect();
+            fonts?.removeEventListener('loadingdone', remeasure);
+        };
     }
 
     _startInlineRename(taskId) {

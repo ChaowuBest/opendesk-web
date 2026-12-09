@@ -142,6 +142,25 @@ function toCandidate(
     };
 }
 
+/**
+ * 解析插件的真实路径；条目在扫描后消失时返回 undefined。
+ *
+ * `scanDirectory` 先 readdir 出条目、随后才由调用方 realpath，这中间目录可能被删掉
+ * （构建脚本重新生成 dist/plugins、并发测试清理临时插件目录等）。这种竞态不该让整次
+ * 插件发现失败——消失的条目等价于「不是插件」，与 `probePluginDirectory` 的处理口径一致。
+ *
+ * 注意容错范围只覆盖本文件的 `discoverPlugins`（下方三处调用点）。pluginmgr 其它模块
+ * 仍在直接调用 `fs.realpathSync`（manifest.ts 的 loadLocalePacks、agent-resource.ts、
+ * runtime/appearance.ts、runtime/host.ts 等），那里遇到同一竞态仍会抛错。
+ */
+function realPathIfPresent(spec: string): string | undefined {
+    try {
+        return fs.realpathSync(spec);
+    } catch {
+        return undefined;
+    }
+}
+
 function scanDirectory(
     directory: string,
     source: PluginSourceKind,
@@ -295,13 +314,15 @@ export function discoverPlugins(
         const candidate = toCandidate(spec, record.source, origin, record);
         if (!candidate) continue;
         if (!candidate.enabled) continue;
-        const realPath = fs.realpathSync(spec);
+        const realPath = realPathIfPresent(spec);
+        if (!realPath) continue;
         knownPaths.add(realPath);
         candidates.push(candidate);
     }
 
     for (const candidate of builtinCandidates) {
-        const realPath = fs.realpathSync(candidate.spec);
+        const realPath = realPathIfPresent(candidate.spec);
+        if (!realPath) continue;
         if (knownPaths.has(realPath)) continue;
         const policy = records.find((record) => record.id === candidate.id && record.source === 'builtin');
         // 清单固定启停时以清单为准，忽略用户开关留下的注册表记录。
@@ -322,7 +343,8 @@ export function discoverPlugins(
     for (const candidate of scanDirectory(root, 'local')) {
         if (containerNames.has(path.basename(candidate.spec))) continue;
         if (builtinIds.has(candidate.id)) continue;
-        const realPath = fs.realpathSync(candidate.spec);
+        const realPath = realPathIfPresent(candidate.spec);
+        if (!realPath) continue;
         if (knownPaths.has(realPath)) continue;
         knownPaths.add(realPath);
         const policy = records.find((record) => record.id === candidate.id);

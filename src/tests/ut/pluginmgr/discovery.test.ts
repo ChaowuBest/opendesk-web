@@ -1,3 +1,4 @@
+import { jest } from '@jest/globals';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -156,5 +157,38 @@ describe('pluginmgr discovery', () => {
             integrityStatus: 'mismatch',
             allowed: false
         });
+    });
+
+    test('内置目录条目在扫描后被移除时不抛错，等价于该插件不存在', () => {
+        // 回归：scanDirectory 先 readdir、调用方随后 realpath，这中间条目可能被删掉
+        // （构建脚本重新生成 dist/plugins、并发测试清理临时插件目录）。修复前 realpathSync
+        // 会抛出未捕获的 ENOENT，让整次插件发现失败（表现为 npm test 偶发红）。
+        const builtinDirectory = path.join(configDirectory, 'builtin-racing');
+        writePlugin(path.join(builtinDirectory, 'survivor'), 'survivor');
+        writePlugin(path.join(builtinDirectory, 'vanishing'), 'vanishing');
+
+        // 精确复现 TOCTOU：只让 vanishing 的 realpath 抛 ENOENT，
+        // 其余路径走真实实现（不能真的删目录，否则 survivor 也会消失）
+        const actualRealpath = fs.realpathSync;
+        const realpathSpy = jest.spyOn(fs, 'realpathSync').mockImplementation(((target: fs.PathLike) => {
+            if (String(target).includes('vanishing')) {
+                const error = new Error(
+                    `ENOENT: no such file or directory, lstat '${String(target)}'`
+                ) as NodeJS.ErrnoException;
+                error.code = 'ENOENT';
+                throw error;
+            }
+            return actualRealpath(target);
+        }) as typeof fs.realpathSync);
+
+        try {
+            expect(() => discoverPlugins({ configDirectory, builtinDirectories: [builtinDirectory] })).not.toThrow();
+            const result = discoverPlugins({ configDirectory, builtinDirectories: [builtinDirectory] });
+            // 失效条目被跳过，其余插件照常发现，且不产生冲突误报
+            expect(result.candidates.map((candidate) => candidate.id)).toEqual(['survivor']);
+            expect(result.conflicts).toEqual([]);
+        } finally {
+            realpathSpy.mockRestore();
+        }
     });
 });

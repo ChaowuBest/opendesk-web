@@ -2591,17 +2591,28 @@ class TaskArtifacts extends HTMLElement {
             :host([data-theme="dark"]) .diff-row-gap .diff-code {
                 color: #4b4b4b !important;
             }
-            :host([data-theme="dark"]) .tab-content::-webkit-scrollbar-thumb {
-                background: rgba(255, 255, 255, 0.18) !important;
+            /* 滚动条：与 TaskView 主对话区同档（--od-scrollbar-size-roomy）。
+               尺寸与颜色都走 theme.css 的 --od-scrollbar-* 令牌（自定义属性会穿透 shadow DOM），
+               浅色/深色由令牌自身切换，这里不再写 :host([data-theme="dark"]) 覆盖——
+               同一个 var(--od-scrollbar-thumb) 在两套主题下取值本就不同，深色覆盖块是纯冗余。
+               此前这里只定义了深色 thumb、从未定义 width，实际显示的是系统默认粗滚动条。 */
+            .tab-content::-webkit-scrollbar,
+            .changes-file-list::-webkit-scrollbar {
+                width: var(--od-scrollbar-size-roomy);
+                height: var(--od-scrollbar-size-roomy);
             }
-            :host([data-theme="dark"]) .tab-content::-webkit-scrollbar-thumb:hover {
-                background: rgba(255, 255, 255, 0.28) !important;
+            .tab-content::-webkit-scrollbar-track,
+            .changes-file-list::-webkit-scrollbar-track {
+                background: transparent;
             }
-            :host([data-theme="dark"]) .changes-file-list::-webkit-scrollbar-thumb {
-                background: rgba(255, 255, 255, 0.18) !important;
+            .tab-content::-webkit-scrollbar-thumb,
+            .changes-file-list::-webkit-scrollbar-thumb {
+                background: var(--od-scrollbar-thumb);
+                border-radius: 999px;
             }
-            :host([data-theme="dark"]) .changes-file-list::-webkit-scrollbar-thumb:hover {
-                background: rgba(255, 255, 255, 0.28) !important;
+            .tab-content::-webkit-scrollbar-thumb:hover,
+            .changes-file-list::-webkit-scrollbar-thumb:hover {
+                background: var(--od-scrollbar-thumb-hover);
             }
         </style>
 

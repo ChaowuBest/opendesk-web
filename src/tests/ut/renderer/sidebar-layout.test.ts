@@ -112,7 +112,7 @@ describe('desktop sidebar layout', () => {
         const defaultLeftPanel = defaultSplitter.shadowRoot.getElementById('leftPanel') as HTMLElement;
         expect(defaultLeftPanel.style.width).toBe('316px');
         expect(defaultSplitter.shadowRoot.querySelector('style')?.textContent).toContain(
-            'background: var(--od-bg, #f5f5f5);'
+            'background: var(--od-bg, #f8f8f8);'
         );
     });
 

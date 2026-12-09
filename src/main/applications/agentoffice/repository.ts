@@ -15,6 +15,7 @@ import crypto from 'crypto';
 import AdmZip from 'adm-zip';
 import { t } from './locale/index.js';
 import { getTempDir } from '../../utils/temp.js';
+import { copyTree } from '../../../utils/path.js';
 import { parseAndValidateSkillMd } from '../skillmgr/skill-schema.js';
 import {
     StaffDefinitionSchema,
@@ -879,7 +880,7 @@ export class AgentOfficeRepository {
         return candidates;
     }
 
-    addSkill(staffId: string, sourcePath: string): { name: string; path: string } {
+    async addSkill(staffId: string, sourcePath: string): Promise<{ name: string; path: string }> {
         const skillsDirectory = path.join(this.staffDirectory(staffId), 'agent', 'skills');
         fs.mkdirSync(skillsDirectory, { recursive: true });
         let sourceDirectory = sourcePath;
@@ -927,7 +928,7 @@ export class AgentOfficeRepository {
             if (!/^[a-zA-Z0-9._-]+$/.test(name)) throw new Error(t('agentoffice.error.invalidSkillName'));
             const target = path.join(skillsDirectory, name);
             if (fs.existsSync(target)) throw new Error(t('agentoffice.error.skillExists', { name }));
-            fs.cpSync(sourceDirectory, target, { recursive: true, dereference: false });
+            await copyTree(sourceDirectory, target, { dereference: false });
             return { name, path: `agent/skills/${name}` };
         } finally {
             if (temporaryDirectory) fs.rmSync(temporaryDirectory, { recursive: true, force: true });

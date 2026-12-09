@@ -140,6 +140,12 @@ export const TASKVIEW_HISTORY_BATCH_MESSAGE_LIMIT = 20;
 export const TASKVIEW_HISTORY_BATCH_HTML_CHAR_LIMIT = 200000;
 const TASKVIEW_HISTORY_TOP_LOAD_THRESHOLD_PX = 96;
 const TASKVIEW_HISTORY_VIEWPORT_FILL_GUARD = 8;
+// 「滚动到底部」/「下一条」无下一条时走平滑滚动，动画期间必须挂起瞬间跟随：
+// tryScrollToEnd 在流式 token 与 ResizeObserver 回调里被高频调用，一旦直接写
+// scrollTop 就会打断原生平滑滚动，用户看到的仍是瞬移。此处兜底时长用于动画结束
+// 事件缺失（浏览器不派发 scrollend 或目标本就不可滚）时恢复跟随，并为动画期间
+// 新增的内容做一次补位。
+const TASKVIEW_SMOOTH_SCROLL_FALLBACK_MS = 800;
 // 锁定底部时滚动跟随使用 rAF 合并（每帧最多执行一次）：scrollHeight 读取会强制
 // 同步布局，高频流式输出下把同一帧内多次 DOM 更新合并为一次读取与滚动，避免在
 // 巨大会话 DOM 上反复全量重排。相比时间节流（旧 150ms），每次快照后下一帧即跟随
@@ -649,6 +655,12 @@ class TaskView extends HTMLElement {
 
     _programmaticScrolling = false;
 
+    /**
+     * @type {{ container: HTMLElement, timer: ReturnType<typeof setTimeout> } | null}
+     * 平滑滚动到「滚动到底部」的在途动画状态：非 null 表示跟随被挂起。
+     */
+    _smoothScroll = null;
+
     /** @type {number} 最近一次用户主动滚动输入的时间戳，用于区分缩放等引起的被动 scroll。 */
     _lastUserScrollTs = 0;
 
@@ -691,6 +703,8 @@ class TaskView extends HTMLElement {
         this._conversationJumpInProgress = false;
         this._lastUserScrollTs = Date.now();
         this._lastUserScrollDirection = direction;
+        // 用户开始自己滚动 → 放弃在途的平滑滚动动画，避免动画继续拽向底部
+        this._abortSmoothScrollOnUserIntent();
     }
 
     /** 判断最近是否刚发生过用户主动滚动，避免把缩放引起的被动 scroll 当作手动离开底部。 */
@@ -4167,6 +4181,11 @@ class TaskView extends HTMLElement {
         if (!this.auto_scrolling_to_bottom) {
             return;
         }
+        // 平滑滚动动画进行中：直接写 scrollTop 会打断原生动画（表现为瞬移），
+        // 此时让动画自己走完，动画结束回调里会再补一次跟随以覆盖期间新增的内容。
+        if (this._smoothScroll) {
+            return;
+        }
         // 同一帧（或 rAF 尚未消费）内已排队的跟随请求直接合并，避免重复读取
         // scrollHeight（该读取会强制同步布局，是高频流式输出下主要的布局成本）。
         if (this._scrollRafId !== null) {
@@ -4205,6 +4224,9 @@ class TaskView extends HTMLElement {
      */
     forceScrollToEnd() {
         this._chatFind?.hide();
+        // 立即跟随与平滑滚动动画互斥：动画在途时直接写 scrollTop 会打断它，
+        // 这里先结束挂起，确保瞬间跟随即时生效。
+        this._endSmoothScrollFollowSuspension();
         this.setAutoScrollingToBottom(true);
         // 组件可能尚未渲染历史容器（如仅存在于 model 层的最小 task-view），此时仅锁定状态
         if (this.getHistoryContainer()) {
@@ -4212,6 +4234,72 @@ class TaskView extends HTMLElement {
             this._cancelPendingScrollFollow();
             this.tryScrollToEnd();
         }
+    }
+
+    /**
+     * 带动画地滚动到底部并重新锁定跟随。
+     * 与 forceScrollToEnd 的区别只在于滚动方式：后者供消息流产生时立即跟随（瞬间到位），
+     * 这里供用户主动点「滚动到底部」/「下一条消息」已无下一条可跳的场景（需要可见的滚动过程）。
+     */
+    smoothScrollToEnd() {
+        this._chatFind?.hide();
+        this.setAutoScrollingToBottom(true);
+        const container = this.getHistoryContainer();
+        if (!container) return;
+        const target = container.scrollHeight - container.clientHeight;
+        // 已经在底部（或容器不支持 scrollTo）时不产生动画，直接复用瞬间跟随的逻辑
+        if (target <= container.scrollTop + 0.5 || typeof container.scrollTo !== 'function') {
+            this.tryScrollToEnd();
+            return;
+        }
+        this._beginSmoothScrollFollowSuspension(container);
+        container.scrollTo({
+            top: target,
+            behavior: 'smooth'
+        });
+    }
+
+    /**
+     * 进入平滑滚动的跟随挂起状态，动画结束时恢复。
+     * 挂起期间 tryScrollToEnd 直接返回：它在流式 token 与 ResizeObserver 回调里被高频调用，
+     * 一旦写入 scrollTop 就会打断原生平滑滚动，用户看到的仍是瞬移。
+     * 恢复时先 cancel 在途 rAF —— 动画期间排队的跟随回调会在恢复后立刻执行，若那一帧内容
+     * 又增高就会把刚滚到位的视图再瞬移一次。
+     */
+    _beginSmoothScrollFollowSuspension(container) {
+        this._endSmoothScrollFollowSuspension();
+        const state = { container, timer: null };
+        this._smoothScroll = state;
+        container.addEventListener('scrollend', this._resumeSmoothScrollFollow, { once: true });
+        state.timer = setTimeout(this._resumeSmoothScrollFollow, TASKVIEW_SMOOTH_SCROLL_FALLBACK_MS);
+    }
+
+    /** 平滑滚动动画结束（scrollend 或兜底定时器）：恢复跟随并补位动画期间新增的内容。 */
+    _resumeSmoothScrollFollow = () => {
+        if (!this._smoothScroll) return;
+        this._endSmoothScrollFollowSuspension();
+        this.tryScrollToEnd();
+    };
+
+    /** 结束跟随挂起状态（清理定时器/监听并取消在途跟随）；未挂起时为空操作。 */
+    _endSmoothScrollFollowSuspension() {
+        const state = this._smoothScroll;
+        if (!state) return;
+        this._smoothScroll = null;
+        clearTimeout(state.timer);
+        state.container.removeEventListener('scrollend', this._resumeSmoothScrollFollow);
+        this._cancelPendingScrollFollow();
+    }
+
+    /**
+     * 用户主动滚动时放弃在途的平滑滚动动画，避免动画继续把视图拽向底部、与用户操作拉扯。
+     * 原生平滑滚动无法直接取消，用一次 instant 归位到当前偏移打断它。
+     */
+    _abortSmoothScrollOnUserIntent() {
+        const state = this._smoothScroll;
+        if (!state) return;
+        this._endSmoothScrollFollowSuspension();
+        state.container.scrollTo({ top: state.container.scrollTop, behavior: 'instant' });
     }
 
     _findGoalMessageTarget(messageId) {
@@ -4384,10 +4472,20 @@ class TaskView extends HTMLElement {
             return;
         }
 
-        if (!target) return;
+        if (!target) {
+            // 已经处于最后一条用户消息（或全部已渲染消息都在视口上方）：再往下没有用户消息可跳，
+            // 此时「下一条」等价于「滚动到底部」，跟随最新回复，而不是点了没反应。
+            if (direction === 'next') {
+                this.smoothScrollToEnd();
+            }
+            return;
+        }
 
         const targetRect = target.getBoundingClientRect();
         const scrollDelta = targetRect.top - containerRect.top - 20;
+        // 新的消息级跳转接管滚动：结束可能在途的「滚到底部」动画，避免两条平滑滚动
+        // 互相抢目标，也避免挂起态一直等到对方动画的 scrollend 才解除。
+        this._endSmoothScrollFollowSuspension();
         this.setAutoScrollingToBottom(false);
         container.scrollTo({
             top: container.scrollTop + scrollDelta,
@@ -8366,6 +8464,9 @@ class TaskView extends HTMLElement {
             cancelAnimationFrame(this._processScrollFollowRafId);
         }
         this._processScrollFollowRafId = null;
+        // 平滑滚动挂起态持有定时器与 scrollend 监听，销毁时必须释放，否则回调会在
+        // 已断开的视图上跑
+        this._endSmoothScrollFollowSuspension();
         this._cancelPendingScrollFollow();
         this._pendingProcessScrollFollowTargets.clear();
         const artifacts = this.querySelector(`#task-${this.task_id}-artifacts`);
@@ -8519,6 +8620,9 @@ class TaskView extends HTMLElement {
         // render 会重建整棵子树，缓存的对话历史容器随旧节点一起失效；
         // 不重置的话重挂载后会继续引用已经脱离文档的节点（宽度恒为 0）
         this.history_container = null;
+        // 平滑滚动的 scrollend 监听挂在即将被丢弃的旧容器上，重建后永远等不到，
+        // 会让跟随一直挂起到兜底定时器；这里随子树重建一并结束。
+        this._endSmoothScrollFollowSuspension();
         this._chatFind?.destroy();
         this._chatFind = null;
         this._chatNavigation?.destroy();
@@ -8815,6 +8919,10 @@ class TaskView extends HTMLElement {
             if (this._programmaticScrolling) return;
             // Keep streamed output detached until the navigation scroll has completed.
             if (this._conversationJumpInProgress) return;
+            // 平滑滚动动画自身产生的 scroll 不是用户意图，跳过锚点加载与 detach 判定：
+            // 动画刚锁定了底部跟随，若被这里的 else 分支当成「手动离开底部」而解掉，
+            // 控制条会在动画过程中闪现，锁定也白设了。
+            if (this._smoothScroll) return;
             if (chatHistory.scrollTop <= TASKVIEW_HISTORY_TOP_LOAD_THRESHOLD_PX) {
                 this._loadOlderHistoryFromScroll();
             }
@@ -8997,7 +9105,7 @@ class TaskView extends HTMLElement {
 
         const scrollButton = this.querySelector('#taskview-scroll-to-bottom-button');
         scrollButton.addEventListener('click', () => {
-            this.forceScrollToEnd();
+            this.smoothScrollToEnd();
         });
 
         const prevUserMsgButton = this.querySelector('#taskview-prev-user-msg-button');

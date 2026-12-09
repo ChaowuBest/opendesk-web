@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
+import { notifyRendererSettingChanged } from '../../../renderer/locale.js';
 
 const FIXED_NOW = new Date(2026, 6, 29, 12, 0, 0);
 
@@ -7,9 +8,73 @@ function ts(offsetMinutes: number): string {
     return new Date(FIXED_NOW.getTime() - offsetMinutes * 60_000).toISOString();
 }
 
+/**
+ * document.createElement 的原始实现，beforeAll 里首次捕获。
+ *
+ * 不能在模块顶层取：套件 setup 阶段还没有 document（DOM 由 beforeAll 里的 linkedom 建立）。
+ * beforeEach 用它兜底复位，避免某个用例漏恢复后污染后续用例。
+ */
+let nativeCreateElement: typeof document.createElement | undefined;
+
+/**
+ * 让时间列测量探针返回固定宽度，模拟真实布局。
+ *
+ * 直接替换被测元素上的 getBoundingClientRect：实现里探针是用 `className = 'sb-task-time'`
+ * 标记的（赋值语法，不经过 classList.add），所以不能靠 hook classList 来识别探针。
+ *
+ * 不叠加在既有 spy 上：`jest.spyOn` 嵌套时内层会捕获已被外层包装过的 createElement，
+ * 两个 stub 交替使用就会互相穿透、计数串味（表现为「换了 locale 却没重新测量」）。
+ * 这里直接替换属性并保存原值，恢复时原样写回。返回恢复函数。
+ */
+function stubTimeProbe(width: () => number): () => void {
+    const original = nativeCreateElement ?? document.createElement;
+    const stub = ((tagName: string) => {
+        const element = original.call(document, tagName);
+        element.getBoundingClientRect = () => ({ width: width() }) as DOMRect;
+        return element;
+    }) as typeof document.createElement;
+    (document as unknown as { createElement: typeof document.createElement }).createElement = stub;
+    return () => {
+        (document as unknown as { createElement: typeof document.createElement }).createElement = original;
+    };
+}
+
 describe('sidebar task history', () => {
     let sidebar: any;
+    let notifyFontPresetChanged: MutationCallback | undefined;
     const storage = new Map<string, string>();
+    /**
+     * 主进程置顶状态的替身。
+     *
+     * 置顶已从渲染进程 localStorage 迁到主进程 task_view.json，侧栏启动时通过
+     * taskManagerAPI.getTaskView / migrateLegacyFavorites 拉取。这里用一个内存版
+     * 复刻 TaskView 的语义（含子任务归一化、一次性迁移闸门），使断言落在"用户实际
+     * 观测到的持久化状态"上，而不是某个存储实现细节。
+     */
+    const mainProcessView = {
+        favorited_tasks: [] as string[],
+        legacy_favorites_migrated: false,
+        /**
+         * 主进程侧的任务树（id -> parent_id）。主进程启动时任务表已完整，
+         * 迁移不依赖渲染进程是否已收到任务列表，所以这里与 sidebar.taskList 分开维护。
+         */
+        parentById: new Map<string, string | undefined>(),
+        reset(initial: string[] = []) {
+            this.favorited_tasks = [...initial];
+            this.legacy_favorites_migrated = false;
+            this.parentById = new Map();
+        }
+    };
+
+    function resolveRoot(taskId: string): string {
+        let current = taskId;
+        while (mainProcessView.parentById.get(current)) {
+            const parentId = mainProcessView.parentById.get(current)!;
+            if (!mainProcessView.parentById.has(parentId)) break;
+            current = parentId;
+        }
+        return current;
+    }
 
     beforeAll(async () => {
         jest.useFakeTimers({ now: FIXED_NOW, doNotFake: ['nextTick', 'queueMicrotask'] });
@@ -24,7 +89,10 @@ describe('sidebar task history', () => {
             customElements: window.customElements,
             requestAnimationFrame: (fn: FrameRequestCallback) => setTimeout(() => fn(0), 0),
             MutationObserver: class {
-                observe() {}
+                constructor(private readonly callback: MutationCallback) {}
+                observe(_target: Node, options?: MutationObserverInit) {
+                    if (options?.attributeFilter?.includes('data-font-preset')) notifyFontPresetChanged = this.callback;
+                }
                 disconnect() {}
             },
             ResizeObserver: class {
@@ -53,18 +121,57 @@ describe('sidebar task history', () => {
         (window as any).taskManagerAPI = {
             getTaskList: () => new Promise(() => {}),
             subscribeTaskListUpdate: async () => () => undefined,
-            getTaskInfo: async () => ({})
+            getTaskInfo: async () => ({}),
+            getTaskView: async () => ({
+                favorited_tasks: [...mainProcessView.favorited_tasks],
+                legacy_favorites_migrated: mainProcessView.legacy_favorites_migrated
+            }),
+            toggleFavoriteTask: async (taskId: string) => {
+                const id = resolveRoot(taskId);
+                const index = mainProcessView.favorited_tasks.indexOf(id);
+                if (index < 0) mainProcessView.favorited_tasks.push(id);
+                else mainProcessView.favorited_tasks.splice(index, 1);
+                return { favorited_tasks: [...mainProcessView.favorited_tasks] };
+            },
+            migrateLegacyFavorites: async (taskIds: string[]) => {
+                if (!mainProcessView.legacy_favorites_migrated) {
+                    for (const id of taskIds) {
+                        // 主进程会按任务树把子任务 id 收敛到根任务
+                        const resolved = resolveRoot(id);
+                        if (!mainProcessView.favorited_tasks.includes(resolved)) {
+                            mainProcessView.favorited_tasks.push(resolved);
+                        }
+                    }
+                    mainProcessView.legacy_favorites_migrated = true;
+                }
+                return {
+                    favorited_tasks: [...mainProcessView.favorited_tasks],
+                    legacy_favorites_migrated: mainProcessView.legacy_favorites_migrated
+                };
+            }
         };
+        // 在 linkedom 装好 document 之后再捕获原始 createElement
+        nativeCreateElement ??= document.createElement;
         await import('../../../renderer/components/sidebar.js');
     });
 
     beforeEach(() => {
+        // 兜底复位：某个用例若异常退出、没走到 restore()，残留的 stub 会让后续用例
+        // 静默拿到别的宽度（表现为「换了 locale 却没重新测量」）
+        if (nativeCreateElement) {
+            (document as unknown as { createElement: typeof document.createElement }).createElement =
+                nativeCreateElement;
+        }
         (window as any).globalControlAPI = { openTask: jest.fn() };
+        notifyRendererSettingChanged({ locale: 'zh-CN' });
         jest.setSystemTime(FIXED_NOW);
         storage.clear();
+        mainProcessView.reset();
         storage.set('od_favorited_tasks', JSON.stringify(['pinned']));
         document.body.innerHTML = '';
         document.documentElement.dataset.theme = 'light';
+        document.documentElement.removeAttribute('data-font-preset');
+        notifyFontPresetChanged = undefined;
         sidebar = document.createElement('main-sidebar');
         document.body.appendChild(sidebar);
     });
@@ -83,24 +190,107 @@ describe('sidebar task history', () => {
             { task_id: 'older', task_name: 'Older', workspace: '/projects/Other', updated_at: ts(2_100) },
             { task_id: 'automatic', task_name: 'Automatic', internal: true, updated_at: ts(0) }
         ];
+        mainProcessView.parentById = new Map(sidebar.taskList.map((task: any) => [task.task_id, task.parent_id]));
         sidebar.reloadTaskList();
     }
 
-    test('migrates the saved favorite IDs to the sole pinned group and unpins without opening the task', () => {
+    test('migrates the saved favorite IDs to the sole pinned group and unpins without opening the task', async () => {
         setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
         const ids = [...sidebar.querySelectorAll('.is-date-group')].map((group: HTMLElement) => group.dataset.groupId);
         expect(ids).toEqual(['pinned', 'today', 'earlier']);
         expect(sidebar.querySelectorAll('.sb-task-row[data-task_id="pinned"]')).toHaveLength(1);
         expect(sidebar.querySelector('[data-group-id="pinned"] [data-pin-task="pinned"]')).not.toBeNull();
         expect(sidebar.querySelector('[data-task_id="automatic"]')).toBeNull();
         expect(sidebar.querySelector('[data-favorites-toggle]')).toBeNull();
+        // 旧 localStorage 置顶已迁到主进程，并清掉旧键
+        expect(mainProcessView.favorited_tasks).toEqual(['pinned']);
+        expect(storage.get('od_favorited_tasks')).toBeUndefined();
 
         sidebar.querySelector('[data-pin-task="pinned"]').click();
+        await sidebar._pinnedTasksToggleSettled();
         expect(sidebar.querySelector('[data-group-id="earlier"] [data-task_id="pinned"]')).not.toBeNull();
-        expect(JSON.parse(storage.get('od_favorited_tasks')!)).toEqual([]);
+        expect(mainProcessView.favorited_tasks).toEqual([]);
         expect(sidebar.currentTaskId).not.toBe('pinned');
         sidebar.querySelector('[data-pin-task="pinned"]').click();
-        expect(JSON.parse(storage.get('od_favorited_tasks')!)).toEqual(['pinned']);
+        await sidebar._pinnedTasksToggleSettled();
+        expect(mainProcessView.favorited_tasks).toEqual(['pinned']);
+    });
+
+    test('waits for the pinned preferences before toggling a pin', async () => {
+        setupHistory();
+        const toggle = jest.spyOn(window.taskManagerAPI, 'toggleFavoriteTask');
+        try {
+            const pending = sidebar._togglePinnedTask('pinned');
+            expect(toggle).not.toHaveBeenCalled();
+            await pending;
+            expect(toggle).toHaveBeenCalledWith('pinned');
+            expect(sidebar.querySelector('[data-group-id="pinned"] [data-task_id="pinned"]')).toBeNull();
+        } finally {
+            toggle.mockRestore();
+        }
+    });
+
+    test('preserves the user’s new focus when a pin change finishes', async () => {
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        const focus = jest.spyOn(HTMLElement.prototype, 'focus');
+        const activeElement = Object.getOwnPropertyDescriptor(document, 'activeElement');
+        try {
+            sidebar.querySelector('[data-pin-task="pinned"]').click();
+            const viewButton = sidebar.querySelector('[data-task-view="workspace"]');
+            Object.defineProperty(document, 'activeElement', { configurable: true, value: viewButton });
+            await sidebar._pinnedTasksToggleSettled();
+            jest.advanceTimersByTime(1);
+
+            expect(focus.mock.contexts.at(-1)).toBe(sidebar.querySelector('[data-task-view="workspace"]'));
+        } finally {
+            if (activeElement) Object.defineProperty(document, 'activeElement', activeElement);
+            else Reflect.deleteProperty(document, 'activeElement');
+            focus.mockRestore();
+        }
+    });
+
+    test('does not include a saved pin in bulk deletion while preferences load', async () => {
+        setupHistory();
+        const notificationAPI = window.notificationAPI;
+        window.notificationAPI = { sendNotification: jest.fn() } as unknown as typeof notificationAPI;
+        try {
+            const deletion = sidebar._confirmAndDeleteTasks(['pinned']);
+            await expect(deletion).resolves.toBe(false);
+            expect(window.notificationAPI.sendNotification).toHaveBeenCalledWith(
+                'info',
+                expect.any(String),
+                sidebar._t('renderer.sidebar.deleteSelectedTasksAllPinned'),
+                ''
+            );
+        } finally {
+            window.notificationAPI = notificationAPI;
+        }
+    });
+
+    test('blocks bulk deletion when the main process cannot read pinned preferences', async () => {
+        const getTaskView = jest.spyOn(window.taskManagerAPI, 'getTaskView');
+        getTaskView.mockRejectedValueOnce(new Error('task view unavailable'));
+        const originalNotificationAPI = window.notificationAPI;
+        window.notificationAPI = { sendNotification: jest.fn() } as unknown as typeof originalNotificationAPI;
+        try {
+            sidebar.remove();
+            sidebar = document.createElement('main-sidebar');
+            document.body.appendChild(sidebar);
+            setupHistory();
+
+            await expect(sidebar._confirmAndDeleteTasks(['older'])).resolves.toBe(false);
+            expect(window.notificationAPI.sendNotification).toHaveBeenCalledWith(
+                'error',
+                sidebar._t('common.delete'),
+                sidebar._t('renderer.sidebar.pinTaskLoadFailed'),
+                ''
+            );
+        } finally {
+            getTaskView.mockRestore();
+            window.notificationAPI = originalNotificationAPI;
+        }
     });
 
     test('shows completed subtasks only on the selected branch and retains them on view changes', () => {
@@ -120,8 +310,9 @@ describe('sidebar task history', () => {
         expect(sidebar.querySelector('.sb-history-subtask')).toBeNull();
     });
 
-    test('places pinned tasks above workspaces and moves them back when unpinned', () => {
+    test('places pinned tasks above workspaces and moves them back when unpinned', async () => {
         setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
         sidebar.querySelector('[data-task-view="workspace"]').click();
         const groups = () => sidebar.querySelector('.sb-task-groups');
         expect(groups().firstElementChild.dataset.groupId).toBe('pinned');
@@ -129,14 +320,30 @@ describe('sidebar task history', () => {
         expect(sidebar.querySelectorAll('.sb-task-row[data-task_id="pinned"]')).toHaveLength(1);
 
         sidebar.querySelector('[data-group-id="pinned"] [data-pin-task="pinned"]').click();
+        await sidebar._pinnedTasksToggleSettled();
         expect(sidebar.querySelector('[data-group-id="pinned"]')).toBeNull();
         const workspace = sidebar.querySelector('[data-group-id="workspace:/projects/Other"]');
         expect(workspace.hasAttribute('open')).toBe(true);
         workspace.querySelector('[data-pin-task="pinned"]').click();
+        await sidebar._pinnedTasksToggleSettled();
 
         sidebar.querySelector('[data-task-view="time"]').click();
         expect(groups().firstElementChild.dataset.groupId).toBe('pinned');
         expect(groups().firstElementChild.querySelector('[data-pin-task="pinned"]')).not.toBeNull();
+    });
+
+    test('opens the first remaining workspace after loading pins', async () => {
+        await sidebar._pinnedTasksLoadPromise;
+        mainProcessView.favorited_tasks = ['root'];
+        sidebar.remove();
+        sidebar = document.createElement('main-sidebar');
+        document.body.appendChild(sidebar);
+        setupHistory();
+        sidebar.querySelector('[data-task-view="workspace"]').click();
+        await sidebar._pinnedTasksLoadPromise;
+
+        expect(sidebar.querySelector('[data-group-id="workspace:/projects/OpenDesk"]')).toBeNull();
+        expect(sidebar.querySelector('[data-group-id="workspace:/projects/Other"]').hasAttribute('open')).toBe(true);
     });
 
     test('previews three subtasks, expands the rest, and resets the preview after leaving the branch', () => {
@@ -236,8 +443,8 @@ describe('sidebar task history', () => {
     test('shows the same activity time or date in both views', () => {
         setupHistory();
         const stamp = (id: string) => sidebar.querySelector(`[data-task_id="${id}"] .sb-task-time`)?.textContent;
-        const today = new Date(ts(1)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        const earlier = new Date(ts(2_100)).toLocaleDateString([], { month: 'short', day: 'numeric' });
+        const today = new Date(ts(1)).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+        const earlier = new Date(ts(2_100)).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
 
         expect(stamp('root')).toBe(today);
         expect(stamp('older')).toBe(earlier);
@@ -257,6 +464,22 @@ describe('sidebar task history', () => {
             expect(timestamp?.classList.contains('sb-task-time')).toBe(true);
             if (id === 'older') expect(timestamp.textContent).toBe('');
         }
+    });
+
+    test('groups the browser indicator with the pin and timestamp so it uses the tighter meta gap', () => {
+        setupHistory();
+        sidebar._browserActiveTaskIds.add('root');
+        sidebar.reloadTaskList();
+        const row = sidebar.querySelector('.sb-task-row[data-task_id="root"]');
+        const meta = row.querySelector('.sb-task-meta');
+        const globe = meta.querySelector('.sidebar-browser-icon');
+        expect(globe).not.toBeNull();
+        // 留在 .sb-task-row-main 里就会吃到行内 9px gap，图标之间显得空旷
+        expect(globe.parentElement).toBe(meta);
+        // 多选态下 showPin 为 false、置顶按钮整个不渲染，直接 previousElementSibling 会 null 解引用
+        const pin = meta.querySelector('[data-pin-task]');
+        expect(pin).not.toBeNull();
+        expect(pin.previousElementSibling).toBe(globe);
     });
 
     test('keeps completion unread until opened, persists the read state, and shows a new completion as unread', () => {
@@ -423,15 +646,25 @@ describe('sidebar task history', () => {
         expect(icon('.is-unread')).toBeNull();
     });
 
-    test('keeps a previously saved subtask accessible by pinning its workspace task', () => {
+    test('keeps a previously saved subtask accessible by pinning its workspace task', async () => {
+        // 主进程启动时任务表已完整，迁移时即可把子任务收敛到根任务。
+        // 重置替身状态：beforeEach 里创建的首个 sidebar 已跑过一次迁移。
+        mainProcessView.reset();
+        mainProcessView.parentById = new Map([
+            ['root', undefined],
+            ['child', 'root']
+        ]);
         storage.set('od_favorited_tasks', JSON.stringify(['child']));
         sidebar.remove();
         sidebar = document.createElement('main-sidebar');
         document.body.appendChild(sidebar);
         setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
 
         expect(sidebar.querySelector('[data-group-id="pinned"] [data-task_id="root"]')).not.toBeNull();
-        expect(JSON.parse(storage.get('od_favorited_tasks')!)).toEqual(['root']);
+        // 旧数据里的子任务 id 已收敛为根任务，且旧键被清除
+        expect(mainProcessView.favorited_tasks).toEqual(['root']);
+        expect(storage.get('od_favorited_tasks')).toBeUndefined();
         sidebar._updateTaskHighlight('root');
         expect(sidebar.querySelector('[data-task_id="child"].sb-history-subtask')).not.toBeNull();
     });
@@ -502,13 +735,69 @@ describe('sidebar task history', () => {
                 finished_at: ts(0)
             }
         ];
+        // 把「已读到」的水位线推到这两个任务完成之前，两个任务都算未读结果
+        sidebar._trackCompletionsSince = Date.parse(ts(2));
         sidebar.reloadTaskList();
         const chat = sidebar.querySelector('#sb-collapsed-chat');
         expect(chat.querySelector('.sb-chat-badge').textContent).toBe('?');
         chat.click();
         const menu = sidebar.querySelector('#recent-tasks-menu');
         expect(menu.querySelector('[data-task-id="question"] [aria-label="需补充信息"]')).not.toBeNull();
-        expect(menu.querySelector('[data-task-id="stopped"] [aria-label="已停止"]')).not.toBeNull();
+        // 已停止在任务历史里回落普通气泡图标，菜单保持同一套视觉语言
+        expect(menu.querySelector('[data-task-id="stopped"] .sb-history-icon.sb-history-task-icon')).not.toBeNull();
+        expect(menu.querySelector('[data-task-id="stopped"] [aria-label]')).toBeNull();
+    });
+
+    test('collapsed menu renders the same status icon as the task history row', () => {
+        sidebar.taskList = [
+            { task_id: 'running', task_name: 'Running', task_status: 'running', finished_at: ts(1) },
+            {
+                task_id: 'question',
+                task_name: 'Question',
+                task_status: 'stopped',
+                waiting_for_reply: true,
+                finished_successfully: false,
+                finished_at: ts(2)
+            },
+            { task_id: 'failed', task_name: 'Failed', task_status: 'failed', finished_at: ts(3) },
+            { task_id: 'done', task_name: 'Done', completion_status: 'success', finished_at: ts(4) }
+        ];
+        sidebar._trackCompletionsSince = Date.parse(ts(5));
+        sidebar.reloadTaskList();
+        sidebar.querySelector('#sb-collapsed-chat').click();
+        const menu = sidebar.querySelector('#recent-tasks-menu');
+        const iconOf = (container: any, id: string) =>
+            container.querySelector(
+                `[data-task_id="${id}"] .sb-task-result, [data-task_id="${id}"] .sb-running-spinner`
+            );
+        const menuIconOf = (root: any, id: string) =>
+            root.querySelector(`[data-task-id="${id}"] .sb-task-result, [data-task-id="${id}"] .sb-running-spinner`);
+
+        for (const id of ['running', 'question', 'failed', 'done']) {
+            const rowIcon = iconOf(sidebar, id);
+            const menuIcon = menuIconOf(menu, id);
+            expect(rowIcon).not.toBeNull();
+            expect(menuIcon).not.toBeNull();
+            // 同一个状态在两个入口使用相同图标：同一元素类型 + 同一组状态类
+            expect(menuIcon.tagName).toBe(rowIcon.tagName);
+            expect(menuIcon.classList.contains('sb-running-spinner')).toBe(
+                rowIcon.classList.contains('sb-running-spinner')
+            );
+            for (const stateClass of ['is-question', 'is-failed', 'is-unread']) {
+                expect(menuIcon.classList.contains(stateClass)).toBe(rowIcon.classList.contains(stateClass));
+            }
+        }
+        // 运行中只画一个圆环：不再嵌一层 SVG 圆圈
+        expect(menu.querySelector('[data-task-id="running"] .sb-running-spinner svg')).toBeNull();
+        expect(sidebar.querySelector('.sb-task-row[data-task_id="running"] .sb-running-spinner svg')).toBeNull();
+    });
+
+    test('the task history header no longer shows the running-count badge', () => {
+        sidebar.taskList = [{ task_id: 'running', task_name: 'Running', task_status: 'running', finished_at: ts(1) }];
+        sidebar.reloadTaskList();
+        expect(sidebar.querySelector('.sb-task-list-header .sb-running-spinner')).toBeNull();
+        expect(sidebar.querySelector('[data-running-task-shortcut]')).toBeNull();
+        expect(sidebar.querySelector('.sb-running-task-shortcut')).toBeNull();
     });
 
     test('keeps the current branch rendered when it crosses a pagination boundary on refresh', () => {
@@ -604,7 +893,7 @@ describe('sidebar task history', () => {
         expect(group().querySelectorAll('.sb-task-row')).toHaveLength(60);
     });
 
-    test('offers a shortcut to ordinary running tasks outside the loaded history page', () => {
+    test('collapsed menu still reaches ordinary running tasks outside the loaded history page', () => {
         setupHistory();
         sidebar.taskList.push(
             ...Array.from({ length: 36 }, (_, i) => ({
@@ -616,10 +905,478 @@ describe('sidebar task history', () => {
         );
         sidebar.reloadTaskList();
         expect(sidebar.querySelector('.sb-task-row[data-task_id="running"]')).toBeNull();
-        sidebar.querySelector('[data-running-task-shortcut]').click();
+        sidebar.querySelector('#sb-collapsed-chat').click();
         const running = sidebar.querySelector('#recent-tasks-menu [data-task-id="running"]');
         expect(running).not.toBeNull();
         running.click();
         expect(sidebar.currentTaskId).toBe('running');
+    });
+
+    test('collapsed menu lists every running task without truncating, then fills up to ten', () => {
+        setupHistory();
+        sidebar.taskList.push(
+            ...Array.from({ length: 12 }, (_, i) => ({
+                task_id: `running-${i}`,
+                task_name: `Running ${i}`,
+                task_status: 'running',
+                updated_at: ts(2_200 + i)
+            }))
+        );
+        sidebar.reloadTaskList();
+        sidebar.querySelector('#sb-collapsed-chat').click();
+        const rows = [...sidebar.querySelectorAll('#recent-tasks-menu [data-task-id]')];
+        // 运行中任务多于菜单上限时全部列出，不按 10 条截断
+        expect(rows).toHaveLength(12);
+        expect(rows.every((row) => row.getAttribute('data-task-id')!.startsWith('running-'))).toBe(true);
+
+        // 运行中任务不足上限时，用最近任务补足到 10 条且不重复
+        sidebar._dismissRecentTasksMenu();
+        sidebar.taskList = sidebar.taskList.filter(
+            (task: any) => task.task_status === 'running' && task.task_id === 'running-0'
+        );
+        sidebar.taskList.push(
+            ...Array.from({ length: 20 }, (_, i) => ({
+                task_id: `recent-${i}`,
+                task_name: `Recent ${i}`,
+                updated_at: ts(1_000 + i)
+            }))
+        );
+        sidebar.reloadTaskList();
+        sidebar.querySelector('#sb-collapsed-chat').click();
+        const filled = [...sidebar.querySelectorAll('#recent-tasks-menu [data-task-id]')];
+        expect(filled).toHaveLength(10);
+        expect(filled[0].getAttribute('data-task-id')).toBe('running-0');
+        expect(new Set(filled.map((row) => row.getAttribute('data-task-id'))).size).toBe(10);
+    });
+
+    test('collapsed menu refills from further history when recent tasks are themselves running', () => {
+        // 运行中任务恰好是最新的 2 条：按 10-2=8 条去取最近任务时，前 2 条正是这两个
+        // 运行中任务、被过滤后只剩 6 条普通任务。补位必须多取，才能凑满 10 条。
+        sidebar.taskList = [
+            { task_id: 'running-new', task_name: 'New', task_status: 'running', updated_at: ts(0) },
+            { task_id: 'running-old', task_name: 'Old', task_status: 'running', updated_at: ts(1) },
+            ...Array.from({ length: 20 }, (_, i) => ({
+                task_id: `older-${i}`,
+                task_name: `Older ${i}`,
+                updated_at: ts(100 + i)
+            }))
+        ];
+        sidebar.reloadTaskList();
+        sidebar.querySelector('#sb-collapsed-chat').click();
+        const rows = [...sidebar.querySelectorAll('#recent-tasks-menu [data-task-id]')];
+        // 2 条运行中 + 8 条补位，凑满上限
+        expect(rows).toHaveLength(10);
+        expect(rows.slice(0, 2).map((row) => row.getAttribute('data-task-id'))).toEqual(['running-new', 'running-old']);
+        expect(rows.filter((row) => row.getAttribute('data-task-id')!.startsWith('older-'))).toHaveLength(8);
+    });
+
+    test('subtask rows keep their own settled status icon instead of falling back to the bubble', () => {
+        sidebar.taskList = [
+            { task_id: 'root', task_name: 'Root', task_status: 'running', updated_at: ts(0) },
+            { task_id: 'done', parent_id: 'root', task_name: 'Done', completion_status: 'success' },
+            { task_id: 'halted', parent_id: 'root', task_name: 'Halted', task_status: 'stopped' },
+            { task_id: 'pending', parent_id: 'root', task_name: 'Pending' }
+        ];
+        sidebar.currentTaskId = 'root';
+        sidebar._trackCompletionsSince = Date.parse(ts(5));
+        sidebar.reloadTaskList();
+        const iconOf = (id: string) =>
+            sidebar.querySelector(`.sb-history-subtask[data-task_id="${id}"] > svg.sb-history-icon`)!;
+        // 子任务右侧已有状态文案，图标始终表达当前状态：完成对勾 / 停止方块 / 未开始空心圆
+        for (const id of ['done', 'halted', 'pending']) {
+            expect(iconOf(id)).not.toBeNull();
+            expect(iconOf(id).classList.contains('sb-history-task-icon')).toBe(false);
+        }
+        expect(iconOf('done').querySelector('path[d="m5.5 12.5 4.2 4.2 8.8-9.4"]')).not.toBeNull();
+        expect(iconOf('halted').querySelector('rect')).not.toBeNull();
+        expect(iconOf('pending').querySelector('circle')).not.toBeNull();
+    });
+
+    test('selecting a task keeps the running spinners mounted so their animation never restarts', () => {
+        sidebar.taskList = [
+            { task_id: 'a', task_name: 'A', updated_at: ts(0) },
+            { task_id: 'b', task_name: 'B', updated_at: ts(1) },
+            { task_id: 'run', task_name: 'Run', task_status: 'running', updated_at: ts(2) }
+        ];
+        sidebar.reloadTaskList();
+        const spinnerOf = () => sidebar.querySelector('.sb-task-row[data-task_id="run"] .sb-running-spinner');
+        const before = spinnerOf();
+        expect(before).not.toBeNull();
+
+        sidebar._updateTaskHighlight('a');
+        // 整树重建会换掉圆环节点，CSS 动画随之从头开始；就地同步必须复用同一节点
+        expect(spinnerOf()).toBe(before);
+        expect(sidebar.querySelector('.sb-task-row[data-task_id="a"]').classList.contains('is-current')).toBe(true);
+        expect(sidebar.querySelector('.sb-task-row[data-task_id="a"]').getAttribute('aria-current')).toBe('true');
+        expect(sidebar.querySelector('.sb-task-row[data-task_id="run"]').classList.contains('is-current')).toBe(false);
+        expect(sidebar.querySelector('.sb-task-row[data-task_id="run"]').hasAttribute('aria-current')).toBe(false);
+
+        // 再点第三个任务，仍复用同一个圆环节点
+        sidebar._updateTaskHighlight('b');
+        expect(spinnerOf()).toBe(before);
+        expect(sidebar.querySelector('.sb-task-row[data-task_id="b"]').classList.contains('is-current')).toBe(true);
+        expect(sidebar.querySelectorAll('.sb-history-card.is-current-branch')).toHaveLength(1);
+        expect(
+            sidebar
+                .querySelector('.sb-task-row[data-task_id="b"]')
+                .closest('.sb-history-card')
+                .classList.contains('is-current-branch')
+        ).toBe(true);
+    });
+
+    test('falls back to a full render when the selected task needs a new subtask branch', () => {
+        sidebar.taskList = [
+            { task_id: 'plain', task_name: 'Plain', updated_at: ts(0) },
+            { task_id: 'parent', task_name: 'Parent', updated_at: ts(1) },
+            { task_id: 'child', parent_id: 'parent', task_name: 'Child', completion_status: 'success' }
+        ];
+        sidebar.reloadTaskList();
+        expect(sidebar.querySelector('.sb-history-subtask')).toBeNull();
+
+        // 选中带子任务的根任务必须展开分支，此时不能走就地同步
+        sidebar._updateTaskHighlight('parent');
+        expect(sidebar.querySelector('.sb-history-subtask[data-task_id="child"]')).not.toBeNull();
+        expect(sidebar.querySelector('.sb-task-row[data-task_id="parent"]').classList.contains('is-current')).toBe(
+            true
+        );
+    });
+
+    test('keeps page state consistent when the highlight is synced in place', () => {
+        // 100 条任务：先定位到第 90 条，让它落到第 4 页
+        sidebar.taskList = Array.from({ length: 100 }, (_, i) => ({
+            task_id: 'item-' + i,
+            task_name: 'Task ' + i,
+            updated_at: ts(i)
+        }));
+        sidebar.taskList.push({ task_id: 'running', task_name: 'Running', task_status: 'running', updated_at: ts(-1) });
+        sidebar._updateTaskHighlight('item-90', { revealCurrentTask: true });
+        const pageBefore = sidebar._groupPages.get('earlier') ?? sidebar._groupPages.get('today');
+        expect(pageBefore.start).toBeGreaterThan(0);
+        expect(sidebar.querySelector('.sb-task-row[data-task_id="item-90"]')).not.toBeNull();
+
+        // 就地同步选中另一条已渲染的任务：DOM 不重建，分页状态必须保持
+        const spinnerBefore = sidebar.querySelector('.sb-task-row[data-task_id="running"] .sb-running-spinner');
+        sidebar._updateTaskHighlight('item-95');
+        expect(sidebar.querySelector('.sb-task-row[data-task_id="running"] .sb-running-spinner')).toBe(spinnerBefore);
+        const pageAfter = sidebar._groupPages.get('earlier') ?? sidebar._groupPages.get('today');
+        expect(pageAfter.start).toBe(pageBefore.start);
+        expect(sidebar.querySelector('.sb-task-row[data-task_id="item-95"]').classList.contains('is-current')).toBe(
+            true
+        );
+    });
+
+    test('任务历史的滚动容器是 #task-list-container 内的 .sb-task-groups', () => {
+        // 滚动条规则写的是 `#task-list-container .sb-task-groups::-webkit-scrollbar`（见 custom.css
+        // 「窄滚动条」块）。.sb-task-groups 是 reloadTaskList 动态生成的，一旦被移到容器外或改 class，
+        // 规则就静默失效、滚动条回退成系统默认粗样式（带上下箭头），而纯 CSS 文本断言抓不到这种漂移。
+        setupHistory();
+        const container = sidebar.querySelector('#task-list-container');
+        expect(container).not.toBeNull();
+
+        const scoped = sidebar.querySelectorAll('#task-list-container .sb-task-groups');
+        expect(scoped).toHaveLength(1);
+        // 容器自身不滚动，滚动交给 .sb-task-groups；全页面也不该出现容器外的第二个 .sb-task-groups
+        expect(container.querySelectorAll('.sb-task-groups')).toHaveLength(1);
+        expect(sidebar.querySelectorAll('.sb-task-groups')).toHaveLength(1);
+        // 标题栏与滚动区是同级兄弟：滚动条只挂在滚动区上，标题区不该跟着出现滚动条
+        expect(container.querySelector('.sb-task-list-header')?.parentElement).toBe(container);
+        expect(scoped[0].parentElement).toBe(container);
+    });
+
+    test('冷启动即折叠时缓存为空，展开后必须补测出列宽', () => {
+        // 折叠状态持久化在 localStorage 里，若关掉 App 时侧边栏是收起的，重启后
+        // 首次渲染就发生在 display:none 的容器里，测量恒为 0、缓存始终为空。
+        // 展开时若不补测，就会一直用兜底 2.8em，置顶按钮不再共线（Electron 实测
+        // pin 左边缘散成 174.37/180.23/192）。
+        setupHistory();
+        const container = sidebar.querySelector('#task-list-container');
+
+        // 冷启动折叠：量不出宽度，缓存保持为空、变量也不写
+        const restoreCollapsed = stubTimeProbe(() => 0);
+        try {
+            sidebar.setAttribute('data-collapsed', '');
+            sidebar.reloadTaskList();
+            expect(sidebar._timeColumnCache).toBeNull();
+            // 部分 LinkeDOM 版本对未设置的 CSS 属性返回 undefined。
+            expect(container.style.getPropertyValue('--sb-task-time-column') ?? '').toBe('');
+        } finally {
+            restoreCollapsed();
+        }
+
+        // 展开：attributeChangedCallback 必须补测一次
+        const restoreExpanded = stubTimeProbe(() => 46.2);
+        try {
+            sidebar.removeAttribute('data-collapsed');
+            expect(container.style.getPropertyValue('--sb-task-time-column')).toBe('47px');
+            expect(sidebar._timeColumnCache).toEqual({ locale: sidebar._timeLocale, width: 47 });
+        } finally {
+            restoreExpanded();
+        }
+    });
+
+    test.each([
+        ['zh-CN', 'en-US'],
+        ['en-US', 'zh-CN']
+    ])('renders and measures app locale %s with an Intl default of %s', (appLocale, systemLocale) => {
+        const nativeFormat = Date.prototype.toLocaleTimeString;
+        const format = jest.spyOn(Date.prototype, 'toLocaleTimeString').mockImplementation(function (
+            this: Date,
+            locales,
+            options
+        ) {
+            const locale = !locales || (Array.isArray(locales) && !locales.length) ? systemLocale : locales;
+            return nativeFormat.call(this, locale, options);
+        });
+        const restore = stubTimeProbe(() => 46.2);
+        try {
+            notifyRendererSettingChanged({ locale: appLocale });
+            setupHistory();
+
+            const date = new Date(ts(1));
+            const options = { hour: '2-digit', minute: '2-digit' } as const;
+            const today = sidebar.querySelector('[data-task_id="root"] .sb-task-time').textContent;
+            expect(today).toBe(date.toLocaleTimeString(appLocale, options));
+            expect(today).not.toBe(date.toLocaleTimeString(undefined, options));
+            expect(sidebar._timeColumnCache?.locale).toBe(appLocale);
+        } finally {
+            restore();
+            format.mockRestore();
+        }
+    });
+
+    test('uses the loaded sidebar language before the shared setting is initialized', async () => {
+        notifyRendererSettingChanged({});
+        const setting = Promise.resolve({ locale: 'en-US', resolved_locale: 'en-US' });
+        (window as any).settingAPI = { loadSettingObject: () => setting };
+        const restore = stubTimeProbe(() => 46.2);
+        try {
+            sidebar = document.createElement('main-sidebar');
+            document.body.replaceChildren(sidebar);
+            setupHistory();
+            await setting;
+
+            expect(sidebar.querySelector('.sb-history-heading').textContent).toBe('Task history');
+            expect(sidebar.querySelector('[data-task_id="root"] .sb-task-time').textContent).toBe(
+                new Date(ts(1)).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
+            );
+            expect(sidebar._timeColumnCache?.locale).toBe('en-US');
+        } finally {
+            delete (window as any).settingAPI;
+            restore();
+        }
+    });
+
+    test('keeps historical dates numeric when a language pack requests a named-month calendar', () => {
+        const locale = 'en-US-u-ca-hebrew';
+        (window as any).localeAPI = {
+            getLocalePacks: () => ({ availableLocales: [locale], incrementsByTag: {}, fallbackByTag: {} })
+        };
+        try {
+            notifyRendererSettingChanged({ locale });
+            setupHistory();
+
+            expect(sidebar.querySelector('[data-task_id="older"] .sb-task-time').textContent).toBe(
+                new Date(ts(2_100)).toLocaleDateString(locale, {
+                    calendar: 'gregory',
+                    month: 'numeric',
+                    day: 'numeric'
+                })
+            );
+        } finally {
+            delete (window as any).localeAPI;
+        }
+    });
+
+    test('measures the Intl fallback when the sidebar starts with an unsupported pack locale', () => {
+        const locale = 'xx-YY';
+        (window as any).localeAPI = {
+            getLocalePacks: () => ({ availableLocales: [locale], incrementsByTag: {}, fallbackByTag: {} })
+        };
+        const restore = stubTimeProbe(() => 42.3);
+        try {
+            notifyRendererSettingChanged({ locale });
+            setupHistory();
+
+            expect(sidebar.querySelector('[data-task_id="root"] .sb-task-time').textContent).toBe(
+                new Date(ts(1)).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+            );
+            expect(sidebar.querySelector('#task-list-container').style.getPropertyValue('--sb-task-time-column')).toBe(
+                '43px'
+            );
+        } finally {
+            delete (window as any).localeAPI;
+            restore();
+        }
+    });
+
+    test('reloads the effective locale after pack changes and unsubscribes when removed', async () => {
+        let availableLocales = ['zh-CN', 'en-US', 'en-GB'];
+        let resolvedLocale = 'zh-CN';
+        const listeners = new Set<() => void>();
+        const unsubscribe = jest.fn((callback: () => void) => listeners.delete(callback));
+        const loadSettingObject = jest.fn(async () => ({ locale: 'auto', resolved_locale: resolvedLocale }));
+        let notifySettingChanged: (setting: { locale: string }) => void = () => undefined;
+        (window as any).settingAPI = {
+            loadSettingObject,
+            onSettingChanged: (callback: typeof notifySettingChanged) => {
+                notifySettingChanged = callback;
+                return () => undefined;
+            }
+        };
+        (window as any).localeAPI = {
+            getLocalePacks: () => ({ availableLocales, incrementsByTag: {}, fallbackByTag: {} }),
+            onLocalePacksChanged: (callback: () => void) => {
+                listeners.add(callback);
+                return () => unsubscribe(callback);
+            }
+        };
+        const restore = stubTimeProbe(() => 42.3);
+        try {
+            sidebar = document.createElement('main-sidebar');
+            document.body.replaceChildren(sidebar);
+            setupHistory();
+            await Promise.resolve();
+            const heading = () => sidebar.querySelector('.sb-history-heading').textContent;
+            expect(heading()).toBe('任务历史');
+
+            resolvedLocale = 'en-GB';
+            for (const listener of listeners) listener();
+            await Promise.resolve();
+            expect(heading()).toBe('Task history');
+            expect(sidebar._timeColumnCache?.locale).toBe('en-GB');
+
+            availableLocales = ['zh-CN', 'en-US'];
+            resolvedLocale = 'zh-CN';
+            for (const listener of listeners) listener();
+            await Promise.resolve();
+            expect(heading()).toBe('任务历史');
+            expect(sidebar._timeColumnCache?.locale).toBe('zh-CN');
+
+            for (const listener of listeners) listener();
+            notifySettingChanged({ locale: 'en-US' });
+            await Promise.resolve();
+            expect(heading()).toBe('Task history');
+            expect(sidebar._timeColumnCache?.locale).toBe('en-US');
+
+            sidebar.remove();
+            expect(unsubscribe).toHaveBeenCalledTimes(1);
+            expect(listeners.size).toBe(0);
+        } finally {
+            delete (window as any).settingAPI;
+            delete (window as any).localeAPI;
+            restore();
+        }
+    });
+
+    test('remeasures after a font preset change and after the new font finishes loading', async () => {
+        const fonts = Object.assign(document.createElement('div'), { ready: Promise.resolve() });
+        Object.defineProperty(document, 'fonts', { value: fonts, configurable: true });
+        let width = 44;
+        const restore = stubTimeProbe(() => width);
+        try {
+            sidebar = document.createElement('main-sidebar');
+            document.body.replaceChildren(sidebar);
+            setupHistory();
+            await fonts.ready;
+            const column = () =>
+                sidebar.querySelector('#task-list-container').style.getPropertyValue('--sb-task-time-column');
+            expect(column()).toBe('44px');
+
+            width = 45;
+            document.documentElement.setAttribute('data-font-preset', 'lxgwwenkai');
+            notifyFontPresetChanged?.([], {} as MutationObserver);
+            expect(column()).toBe('45px');
+
+            width = 47;
+            fonts.dispatchEvent(new Event('loadingdone'));
+            expect(column()).toBe('47px');
+
+            width = 49;
+            sidebar.remove();
+            fonts.dispatchEvent(new Event('loadingdone'));
+            expect(column()).toBe('47px');
+        } finally {
+            Reflect.deleteProperty(document, 'fonts');
+            restore();
+        }
+    });
+
+    test('时间列宽写在被测的 #task-list-container 上', () => {
+        // CSS 用 min-inline-size: var(--sb-task-time-column, 2.8em) 消费该变量，
+        // 写到别的节点上规则就读不到、静默退回兜底宽度
+        setupHistory();
+        const container = sidebar.querySelector('#task-list-container');
+        const restore = stubTimeProbe(() => 46.2);
+        try {
+            sidebar.reloadTaskList();
+            expect(container.style.getPropertyValue('--sb-task-time-column')).toBe('47px');
+        } finally {
+            restore();
+        }
+    });
+
+    test('折叠态量不出宽度时保留上一次的有效值，展开后置顶按钮仍共线', () => {
+        // 侧边栏折叠后 .sb-full-wrapper 是 display:none，子元素 rect 恒为 0（Electron 实测）。
+        // 若把 0 当成有效结果清掉变量，展开后会退回兜底 2.8em：en-US/ko-KR 下各行时间宽度
+        // 不一，置顶按钮左边缘从统一值散成 175/180/192 三种（实测）
+        setupHistory();
+        const container = sidebar.querySelector('#task-list-container');
+
+        const restore = stubTimeProbe(() => 46.2);
+        try {
+            sidebar.reloadTaskList();
+            expect(container.style.getPropertyValue('--sb-task-time-column')).toBe('47px');
+        } finally {
+            restore();
+        }
+
+        // 模拟折叠：探针 rect 恒为 0；换 locale 让缓存失效以确保真的走了测量分支
+        const restoreCollapsed = stubTimeProbe(() => 0);
+        try {
+            // 换 locale：reloadTaskList 每次都会重新解析生效 locale 并在变化时写回，
+            // 这里直接验证「locale 变了 → 缓存失效 → 重算」这条链路
+            // 内置语言只有 zh-CN / en-US，未安装语言包时其他 tag 会被判定不可用、
+            // 解析回 navigator 探测的 zh-CN，因此这里用内置的 en-US 来触发 locale 变化
+            notifyRendererSettingChanged({ locale: 'en-US', resolved_locale: 'en-US' });
+            sidebar.reloadTaskList();
+            // 关键断言：不能被清成空串，否则展开后会退回兜底宽度
+            expect(container.style.getPropertyValue('--sb-task-time-column')).toBe('47px');
+        } finally {
+            restoreCollapsed();
+        }
+    });
+
+    test('列宽按 locale 缓存，任务列表频繁刷新时不重复强制布局', () => {
+        // reloadTaskList 由任务列表更新订阅驱动，触发频繁；getBoundingClientRect 会强制
+        // 同步布局，若不缓存就会在每次刷新时重复测量（10 次数字 + 3 次模板）
+        setupHistory();
+        const container = sidebar.querySelector('#task-list-container');
+        let rectCalls = 0;
+        const restore = stubTimeProbe(() => {
+            rectCalls += 1;
+            return 46.2;
+        });
+        try {
+            sidebar.reloadTaskList();
+            const afterFirst = rectCalls;
+            expect(afterFirst).toBeGreaterThan(0);
+            expect(container.style.getPropertyValue('--sb-task-time-column')).toBe('47px');
+
+            // 同一 locale 连续刷新：走缓存，不再测量，但变量仍然写到容器上
+            sidebar.reloadTaskList();
+            sidebar.reloadTaskList();
+            expect(rectCalls).toBe(afterFirst);
+            expect(container.style.getPropertyValue('--sb-task-time-column')).toBe('47px');
+
+            // 切换到另一种内置语言，验证缓存失效并重算。
+            const beforeSwitch = rectCalls;
+            notifyRendererSettingChanged({ locale: 'en-US' });
+            sidebar.reloadTaskList();
+            expect(sidebar._timeLocale).toBe('en-US');
+            // 只比较本次切换的增量：绝对值受其他用例留下的调用次数影响
+            expect(rectCalls - beforeSwitch).toBe(afterFirst);
+        } finally {
+            restore();
+        }
     });
 });
