@@ -956,6 +956,7 @@ class FileManagerWorker extends BaseWorker {
                     return;
                 if (
                     previous &&
+                    previous.context.completeProgress !== false &&
                     Date.now() - previous.generatedAt < 60_000 &&
                     this._isStatusCountsContextCurrent(previous.context, true)
                 ) {
@@ -1930,8 +1931,8 @@ class FileManagerWorker extends BaseWorker {
                 if (!this._isStatusCountsContextCurrent(context)) throw new PerRootCountsInvalidatedError();
                 this._statusCountsContexts ??= new WeakMap();
                 this._statusCountsContexts.set(snapshot, context);
-                if (sequence === this._statusReadSequence)
-                    this._lastStatusRead = { snapshot, context, generatedAt: Date.now() };
+                if (sequence > (this._lastStatusRead?.sequence ?? 0))
+                    this._lastStatusRead = { snapshot, context, sequence, generatedAt: Date.now() };
                 return snapshot;
             } catch (error) {
                 const failure = this._isStatusCountsContextCurrent(context)
@@ -1981,7 +1982,12 @@ class FileManagerWorker extends BaseWorker {
         if (missing.length) {
             for (const [root, counts] of await owner.getPerRootCounts(missing)) perRootCounts.set(root, counts);
         }
-        if (context) context.countsByRoot = perRootCounts;
+        if (context) {
+            context.countsByRoot = isOpenHarmony
+                ? new Map([...perRootCounts].filter(([, counts]) => !counts.estimated))
+                : perRootCounts;
+            context.completeProgress = context.countsByRoot.size === perRootCounts.size;
+        }
         const defaultWorkspace = this._getDefaultWorkspace();
         const workspaceRoot = this._findWorkspaceRoot(
             defaultWorkspace,

@@ -1647,6 +1647,7 @@ async function testHarmonyPerRootCountsFallbackToScannerStateOnError() {
 
         const counts = await fss.getPerRootCounts(['/Documents']);
         assert.deepEqual(counts.get('/Documents'), {
+            estimated: true,
             total_files: 123,
             embedded_count: 0,
             pending_count: 123,

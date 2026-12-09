@@ -1084,3 +1084,68 @@ test('periodic refresh reuses successful snapshots and previously measured pause
         assert.deepEqual(reads.at(-1), ['/Docs', '/Other']);
     });
 });
+
+test('a failed first count for a paused Harmony source is retried on the next tick', async () => {
+    await fixture((fss) =>
+        withHarmony(async () => {
+            const worker = statusWorker(fss);
+            worker.config.entries.push({ root: '/Paused', include_patterns: ['**/*'], exclude_patterns: [] });
+            fss.scannerState.roots['/Paused'] = { paused: true, last_file_count: 3 };
+            fss.getFullTextState = () => ({ available: false, reason: 'unsupported' });
+            const aggregate = fss._aggregateRootCounts.bind(fss);
+            let attempts = 0;
+            fss._aggregateRootCounts = async (root: string, holder: any) => {
+                if (root === '/Paused' && ++attempts === 1) throw new Error('first count unavailable');
+                return aggregate(root, holder);
+            };
+            const counts = [];
+            worker.callApp = (_method, payload) =>
+                counts.push(payload.snapshot.sources.find((s) => s.root === '/Paused').total_files);
+            await worker._emitStatusChanged('tick');
+            await worker._emitStatusChanged('tick');
+            await worker._emitStatusChanged('tick');
+            assert.deepEqual(counts, [3, 0, 0]);
+            assert.equal(attempts, 2);
+        })
+    );
+});
+
+test('a concurrent measured Harmony count cannot make a scanner estimate reusable', async () => {
+    await fixture((fss) =>
+        withHarmony(async () => {
+            const worker = statusWorker(fss);
+            worker.config.entries.unshift({ root: '/Paused', include_patterns: ['**/*'], exclude_patterns: [] });
+            fss.scannerState.roots['/Paused'] = { paused: true, last_file_count: 3 };
+            fss.getFullTextState = () => ({ available: false, reason: 'unsupported' });
+            const readingDocs = countGate();
+            const finishDocs = countGate();
+            const aggregate = fss._aggregateRootCounts.bind(fss);
+            let pausedReads = 0;
+            fss._aggregateRootCounts = async (root: string, holder: any) => {
+                if (root === '/Paused' && ++pausedReads === 1) throw new Error('first count unavailable');
+                if (root === '/Docs') {
+                    readingDocs.resolve();
+                    await finishDocs.promise;
+                }
+                return aggregate(root, holder);
+            };
+            const displayed: number[] = [];
+            worker.callApp = (_method, { snapshot }) =>
+                displayed.push(snapshot.sources.find((s) => s.root === '/Paused').total_files);
+            const refresh = worker._emitStatusChanged('task-done');
+            await readingDocs.promise;
+            try {
+                const measured = await fss.getPerRootCounts(['/Paused']);
+                assert.equal(measured.get('/Paused').total_files, 0);
+            } finally {
+                finishDocs.resolve();
+                await refresh;
+            }
+            await worker._emitStatusChanged('tick');
+            worker._lastStatusRead.generatedAt -= 60_001;
+            await worker._emitStatusChanged('tick');
+            assert.deepEqual(displayed, [3, 0, 0]);
+            assert.equal(pausedReads, 2);
+        })
+    );
+});

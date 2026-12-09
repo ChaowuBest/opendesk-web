@@ -984,6 +984,7 @@ class FSStorage {
         const rootState = this.scannerState.roots[root] ?? {};
         const totalFiles = rootState.total_files ?? rootState.last_file_count ?? 0;
         return {
+            estimated: true,
             total_files: totalFiles,
             embedded_count: 0,
             pending_count: totalFiles,
