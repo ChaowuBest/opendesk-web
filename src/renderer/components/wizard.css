@@ -108,7 +108,12 @@ setup-wizard .wiz-inner {
     width: 100%;
     max-width: 1060px;
     height: 100%;
-    max-height: 660px;
+    max-height: 720px;
+}
+
+/* hidden 属性要压过组件内的 display 规则（.wiz-btn 的 inline-flex 会覆盖 UA 的 [hidden]） */
+setup-wizard [hidden] {
+    display: none !important;
 }
 
 /* ---- 左侧步骤导航 ---- */
@@ -274,11 +279,217 @@ setup-wizard .wiz-fine-print {
 /* ---- 卡片与表单 ---- */
 setup-wizard .wiz-card {
     max-width: 640px;
-    padding: 20px 20px 22px;
+    padding: 18px 20px 14px;
     background: var(--wiz-card);
     border: 1px solid var(--wiz-line);
     border-radius: var(--wiz-r-card);
     box-shadow: var(--wiz-card-shadow);
+}
+
+setup-wizard .wiz-model-auth-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    /* 只有正在登录的卡片会展开，其余卡片保持自身高度 */
+    align-items: start;
+    gap: 10px;
+    margin-top: 10px;
+}
+
+setup-wizard .wiz-model-auth-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    background: var(--wiz-input-bg);
+    border: 1px solid var(--wiz-input-line);
+    border-radius: 11px;
+    transition:
+        border-color 0.15s ease,
+        box-shadow 0.15s ease;
+}
+
+setup-wizard .wiz-model-auth-card.is-logged-in {
+    border-color: color-mix(in srgb, var(--wiz-green) 45%, var(--wiz-input-line));
+    cursor: pointer;
+}
+
+setup-wizard .wiz-model-auth-card.is-on {
+    border-color: var(--wiz-accent);
+    box-shadow: 0 0 0 1px var(--wiz-accent);
+}
+
+setup-wizard .wiz-model-auth-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+setup-wizard .wiz-model-auth-icon {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    border-radius: 5px;
+    object-fit: contain;
+}
+
+setup-wizard .wiz-model-auth-name {
+    flex: 0 1 auto;
+    min-width: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--wiz-ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* 登录 / 退出常驻占位但默认透明，悬浮时才显示，位置与样式保持一致 */
+setup-wizard .wiz-model-auth-actions {
+    flex: none;
+    margin-left: auto;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.15s ease;
+}
+
+setup-wizard .wiz-model-auth-card:hover .wiz-model-auth-actions,
+setup-wizard .wiz-model-auth-card:focus-within .wiz-model-auth-actions {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+setup-wizard .wiz-model-auth-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 26px;
+    padding: 0 10px;
+    border: 1px solid var(--wiz-input-line);
+    border-radius: 7px;
+    background: transparent;
+    color: var(--wiz-ink-2);
+    font-family: inherit;
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+    transition:
+        color 0.15s ease,
+        border-color 0.15s ease,
+        background 0.15s ease;
+}
+
+setup-wizard .wiz-model-auth-btn:hover:not(:disabled) {
+    color: var(--wiz-accent);
+    border-color: var(--wiz-accent);
+}
+
+setup-wizard .wiz-model-auth-btn:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+
+setup-wizard .wiz-model-auth-account {
+    margin: 0;
+    min-width: 0;
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: var(--wiz-ink-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+setup-wizard .wiz-model-auth-account::before {
+    content: '';
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-right: 5px;
+    vertical-align: 1px;
+    border-radius: 50%;
+    background: var(--wiz-green);
+}
+
+setup-wizard .wiz-model-auth-account.is-off::before {
+    background: var(--wiz-ink-3);
+}
+
+setup-wizard .wiz-model-auth-status {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--wiz-input-line);
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--wiz-ink-2);
+}
+
+setup-wizard .wiz-model-auth-status.is-error {
+    color: var(--wiz-accent);
+    border-top-color: color-mix(in srgb, var(--wiz-accent) 30%, transparent);
+}
+
+setup-wizard .wiz-model-auth-hint {
+    margin: 0;
+    font-size: 11.5px;
+    line-height: 1.5;
+    color: var(--wiz-ink-3);
+}
+
+setup-wizard .wiz-model-auth-wait {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    font-size: 11.5px;
+    color: var(--wiz-ink-3);
+}
+
+setup-wizard .wiz-model-auth-code {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+}
+
+setup-wizard .wiz-model-auth-code code {
+    flex: 1;
+    min-width: 0;
+    padding: 5px 8px;
+    font-family: 'SF Mono', 'Fira Code', 'Consolas', monospace;
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: 2px;
+    color: var(--wiz-ink);
+    background: var(--wiz-card);
+    border: 1px solid var(--wiz-input-line);
+    border-radius: 7px;
+}
+
+setup-wizard .wiz-model-auth-mini {
+    flex: none;
+    height: 26px;
+    padding: 0 9px;
+    border: 1px solid var(--wiz-input-line);
+    border-radius: 7px;
+    background: var(--wiz-card);
+    color: var(--wiz-ink-2);
+    font-family: inherit;
+    font-size: 11.5px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+setup-wizard .wiz-model-auth-mini:hover {
+    border-color: var(--wiz-ink-3);
+    color: var(--wiz-ink);
+}
+
+setup-wizard .wiz-model-auth-mini.is-copied {
+    color: var(--wiz-green);
+    border-color: color-mix(in srgb, var(--wiz-green) 40%, var(--wiz-input-line));
 }
 
 setup-wizard .wiz-field + .wiz-field {
@@ -534,6 +745,23 @@ setup-wizard .wiz-model-fetch-row {
     gap: 8px;
 }
 
+/* API Key 页签字段更多，收紧间距避免在常规窗口高度下出现滚动条 */
+setup-wizard #wizard-model-panel-apikey .wiz-field + .wiz-field,
+setup-wizard #wizard-model-panel-apikey .wiz-checks,
+setup-wizard #wizard-model-panel-apikey .wiz-checks + .wiz-field {
+    margin-top: 8px;
+}
+
+setup-wizard #wizard-model-panel-apikey .wiz-verify {
+    margin-top: 8px;
+    padding: 6px 10px;
+}
+
+/* 表单字段密度收紧：5 个字段各省 2px，给验证提示留出空间 */
+setup-wizard #wizard-model-panel-apikey .wiz-label {
+    margin-bottom: 4px;
+}
+
 setup-wizard .wiz-model-select {
     flex: 1;
     min-width: 0;
@@ -591,6 +819,35 @@ setup-wizard .wiz-block-desc {
     font-size: 11.5px;
     line-height: 1.6;
     color: var(--wiz-ink-3);
+}
+
+/* 模型配置卡片头：左侧标题 + 右侧页签，合占一行，避免页签单独一行把 API Key 表单顶出滚动条 */
+setup-wizard .wiz-model-config-head {
+    margin-bottom: 10px;
+}
+
+setup-wizard .wiz-model-config-head .wiz-block-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+setup-wizard .wiz-model-config-head .wiz-seg {
+    flex: none;
+    margin-bottom: 0;
+    padding: 3px;
+}
+
+setup-wizard .wiz-model-config-head .wiz-seg-btn {
+    flex: none;
+    height: 28px;
+    padding: 0 10px;
+    white-space: nowrap;
+}
+
+setup-wizard .wiz-model-auth-desc {
+    margin-top: 0;
 }
 
 /* 开关 */

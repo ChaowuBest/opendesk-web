@@ -135,6 +135,16 @@ const SP_MODAL_EXTRA_CSS = `
 .od-sp-verify-success { color: #1F9D66; background: #E7F5EE; border: 1px solid rgba(31,157,102,0.3); }
 .od-modal-dark .od-sp-verify-success { color: #3DBF82; background: rgba(61,191,130,0.12); border-color: rgba(61,191,130,0.3); }
 .od-sp-verify-error { color: var(--mc-red); background: rgba(220,38,38,0.08); border: 1px solid var(--mc-red); }
+.model-auth-device-code-box { display: flex; align-items: center; gap: 12px; margin: 14px 0 10px; padding: 12px 14px; border: 1px solid var(--mc-line); border-radius: 10px; background: var(--mc-bg); }
+.model-auth-device-code-value { flex: 1; min-width: 0; font-family: 'SF Mono', 'Fira Code', 'Consolas', monospace; font-size: 22px; font-weight: 600; letter-spacing: 3px; color: var(--mc-ink); overflow-wrap: anywhere; }
+.model-auth-copy-code { flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 6px 9px; border: none; border-radius: 6px; background: transparent; color: var(--mc-accent); font-family: inherit; font-size: 12px; font-weight: 600; cursor: pointer; transition: background 0.15s, color 0.15s; }
+.model-auth-copy-code:hover { background: var(--mc-hover); }
+.model-auth-copy-code.is-copied { color: #1F9D66; }
+.model-auth-copy-code.is-copied::before { content: '✓'; font-size: 11px; }
+.od-modal-dark .model-auth-copy-code.is-copied { color: #3DBF82; }
+.model-auth-verification-row { display: flex; align-items: flex-start; gap: 10px; }
+.model-auth-verification-url { flex: 1; min-width: 0; padding: 8px 10px; border-radius: 8px; background: var(--mc-hover); color: var(--mc-ink3); font-family: 'SF Mono', 'Fira Code', 'Consolas', monospace; font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.model-auth-verification-row .od-confirm-btn { flex-shrink: 0; }
 .od-sp-export-btns { display: flex; gap: 10px; margin-bottom: 14px; }
 .od-sp-export-opt { flex: 1; padding: 10px; font-size: 13px; font-weight: 500; color: var(--mc-ink2); background: var(--mc-card-bg); border: 1px solid var(--mc-line); border-radius: 8px; cursor: pointer; transition: border-color 0.15s, background 0.15s; font-family: inherit; }
 .od-sp-export-opt:hover { background: var(--mc-hover); }
@@ -154,6 +164,12 @@ class SettingPanel extends HTMLElement {
         super();
         this.currentData = null;
         this.providerTemplates = [];
+        this.modelAuthProviders = [];
+        this._modelAuthFlowId = null;
+        this._modelAuthPollTimer = null;
+        this._modelAuthCopiedCode = null;
+        this._modelAuthCopyPendingCode = null;
+        this._modelAuthRenderedStateKey = null;
         this._saveTimeout = null;
         this._saveDelay = 600;
         this._saving = false;
@@ -265,6 +281,33 @@ class SettingPanel extends HTMLElement {
                 this.currentData.resolved_locale = data.resolved_locale;
                 localeChanged = true;
             }
+            // OAuth 插件可能在后台刷新模型；没有弹窗时同步 provider/model 区，
+            // 避免用户必须重开设置页才能看到新模型。
+            if (!this._modalOverlay && (Array.isArray(data.providers) || Array.isArray(data.models))) {
+                const providersChanged =
+                    Array.isArray(data.providers) &&
+                    JSON.stringify(data.providers) !== JSON.stringify(this.currentData.providers);
+                const modelsChanged =
+                    Array.isArray(data.models) &&
+                    JSON.stringify(data.models) !== JSON.stringify(this.currentData.models);
+                if (providersChanged || modelsChanged) {
+                    if (Array.isArray(data.providers)) this.currentData.providers = data.providers;
+                    if (Array.isArray(data.models)) this.currentData.models = data.models;
+                    for (const field of [
+                        'default_model',
+                        'default_quick_model',
+                        'default_embedding_model',
+                        'default_reranker_model',
+                        'default_intent_parsing_model',
+                        'default_vision_model'
+                    ]) {
+                        if (data[field] !== undefined) this.currentData[field] = data[field];
+                    }
+                    this.refreshProvidersSection();
+                    this.refreshModelsSection();
+                    this.refreshDefaultModelsSection();
+                }
+            }
             if (!localeChanged) return;
             this._t = createRendererTranslator(this.currentData);
             this.refreshAll();
@@ -314,6 +357,14 @@ class SettingPanel extends HTMLElement {
         this._featuresUnsubscribe = null;
         this._scaleFactorChangeUnsub?.();
         this._scaleFactorChangeUnsub = null;
+        if (this._modelAuthPollTimer) {
+            clearTimeout(this._modelAuthPollTimer);
+            this._modelAuthPollTimer = null;
+        }
+        this._modelAuthFlowId = null;
+        this._modelAuthCopiedCode = null;
+        this._modelAuthCopyPendingCode = null;
+        this._modelAuthRenderedStateKey = null;
         if (this._modalEscHandler) {
             document.removeEventListener('keydown', this._modalEscHandler, true);
             this._modalEscHandler = null;
@@ -331,6 +382,16 @@ class SettingPanel extends HTMLElement {
         }
         await this.refreshVisionSupport();
         this.providerTemplates = await window.settingAPI.getProviderTemplates();
+        try {
+            this.modelAuthProviders = await window.settingAPI.listModelAuthProviders();
+            // 插件初始化时会把 OAuth provider/model 同步进设置；重新载入一次拿到合并结果。
+            this.currentData = await window.settingAPI.loadSettingObject();
+            this._t = createRendererTranslator(this.currentData);
+            await this.refreshVisionSupport();
+        } catch (error) {
+            console.warn('Failed to load model auth providers:', error);
+            this.modelAuthProviders = [];
+        }
         try {
             this.gatewayHostOptions = await window.settingAPI.getGatewayHostOptions();
         } catch (e) {
@@ -754,9 +815,22 @@ class SettingPanel extends HTMLElement {
                 font-weight: 600;
                 color: var(--sp-color-text);
             }
-            .sp-provider-heading > .sp-tag {
+            .sp-provider-tags {
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
+                gap: 4px;
+                min-width: 0;
+            }
+            .sp-provider-tags > .sp-tag {
                 max-width: 100%;
                 white-space: normal;
+            }
+            .sp-provider-title {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                min-width: 0;
             }
             .sp-acp-agent-card-body { min-width: 0; }
             .sp-acp-agent-summary {
@@ -770,6 +844,29 @@ class SettingPanel extends HTMLElement {
                 line-height: 1.4;
             }
             .sp-card-actions { display: flex; gap: 4px; }
+            .sp-oauth-btn {
+                display: inline-flex;
+                align-items: center;
+                gap: 5px;
+                margin-top: 8px;
+                padding: 4px 10px;
+                border: 1px solid var(--sp-color-border);
+                border-radius: 6px;
+                background: transparent;
+                color: var(--sp-color-text-secondary);
+                font-size: 12px;
+                font-weight: 500;
+                font-family: inherit;
+                cursor: pointer;
+                transition: color 0.15s, border-color 0.15s, background 0.15s;
+            }
+            .sp-oauth-btn:hover {
+                color: var(--sp-color-primary);
+                border-color: var(--sp-color-primary);
+                background: var(--sp-color-primary-light);
+            }
+            .sp-oauth-btn:active { transform: scale(0.98); }
+            .sp-card-actions .sp-oauth-btn { margin-top: 0; }
             .sp-card-action-btn {
                 width: 32px; height: 32px;
                 display: flex; align-items: center; justify-content: center;
@@ -3982,12 +4079,20 @@ class SettingPanel extends HTMLElement {
     }
 
     renderProvidersSection() {
-        const providers = this.currentData?.providers || [];
+        // 商用登录 Provider 优先，其次是插件注册的 ModelProvider，最后是用户手动配置。
+        const providers = (this.currentData?.providers || []).map((provider, index) => ({ provider, index }));
+        const authById = new Map(this.modelAuthProviders.map((auth) => [auth.id, auth]));
+        const rank = ({ provider }) => {
+            const auth = provider.auth_provider ? authById.get(provider.auth_provider) : null;
+            if (auth?.commercial) return 0;
+            return provider.auth_provider ? 1 : 2;
+        };
+        providers.sort((a, b) => rank(a) - rank(b) || a.index - b.index);
         return `
         <section class="sp-section" id="providers-section">
             <h2 class="sp-section-title">${this._t('sp.providers.title')}<span class="sp-section-subtitle">${this._t('sp.providers.configured', { count: providers.length })}</span></h2>
             <div id="provider-list" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px">
-                ${providers.map((p, i) => this.renderProviderCard(p, i)).join('')}
+                ${providers.map(({ provider, index }) => this.renderProviderCard(provider, index)).join('')}
             </div>
             <button id="add-provider-btn" class="sp-add-btn" style="margin-top:16px">
                 <i class="fas fa-plus" style="margin-right:8px"></i>${this._t('sp.providers.add')}
@@ -4000,19 +4105,38 @@ class SettingPanel extends HTMLElement {
         const maskedKey = this.maskApiKey(provider.api_key);
         const providerType = normalizeProviderType(provider.provider_type);
         const label = providerTypeLabel(providerType, this._t);
-        return `
-        <div class="sp-card" data-provider-index="${index}">
-            <div class="flex items-start justify-between">
-                <div class="flex-1 min-w-0">
-                    <div class="sp-provider-heading">
-                        <h3>${escapeHtml(provider.name)}</h3>
-                        <span class="sp-tag ${providerType === 'anthropic' ? 'sp-tag-teal' : 'sp-tag-blue'}">${escapeHtml(label)}</span>
-                    </div>
-                    <p style="font-size:13px;color:var(--sp-color-text-secondary);margin-top:4px">${escapeHtml(provider.base_url)}</p>
-                    <p style="font-size:13px;color:var(--sp-color-text-secondary)">${maskedKey}</p>
-                    ${provider.no_proxy ? `<span class="sp-tag sp-tag-amber" style="margin-top:4px">${this._t('sp.providers.tag.noProxy')}</span>` : ''}
-                    ${provider.no_ssl ? `<span class="sp-tag sp-tag-red" style="margin-top:4px">${this._t('sp.providers.tag.noSsl')}</span>` : ''}
-                </div>
+        const authProvider = provider.auth_provider
+            ? this.modelAuthProviders.find((candidate) => candidate.id === provider.auth_provider)
+            : null;
+        const commercial = Boolean(authProvider?.commercial);
+        const authStatus = authProvider?.status;
+        const accountName =
+            authStatus?.account?.displayName || authStatus?.account?.username || authStatus?.account?.email || '';
+        const accountLabel = accountName || authProvider?.displayName || authProvider?.id || '';
+        const authStatusText = commercial
+            ? authStatus?.loggedIn
+                ? this._t('sp.providers.oauth.loggedIn', { account: accountLabel })
+                : this._t('sp.providers.oauth.loggedOut')
+            : '';
+        const iconHtml = authProvider?.iconUrl
+            ? `<img src="${escapeHtml(authProvider.iconUrl)}" alt="" style="width:18px;height:18px;border-radius:4px;object-fit:contain">`
+            : '';
+        const actions = commercial
+            ? `
+                <div class="sp-card-actions" style="gap:8px">
+                    ${
+                        authStatus?.loggedIn
+                            ? `<button class="sp-oauth-btn model-auth-logout-btn" data-index="${index}" title="${this._t('sp.providers.oauth.logout')}">
+                                <i class="fas fa-right-from-bracket"></i>${this._t('sp.providers.oauth.logout')}
+                            </button>`
+                            : `<button class="sp-oauth-btn model-auth-login-btn" data-index="${index}">
+                                <i class="fas fa-right-to-bracket"></i>${this._t('sp.providers.oauth.login')}
+                            </button>`
+                    }
+                </div>`
+            : authProvider
+              ? ''
+              : `
                 <div class="sp-card-actions">
                     <button class="edit-provider-btn sp-card-action-btn" data-index="${index}">
                         <i class="fas fa-pen" style="font-size:12px"></i>
@@ -4020,19 +4144,46 @@ class SettingPanel extends HTMLElement {
                     <button class="delete-provider-btn sp-card-action-btn sp-delete-btn" data-index="${index}">
                         <i class="fas fa-trash" style="font-size:12px"></i>
                     </button>
+                </div>`;
+        return `
+        <div class="sp-card" data-provider-index="${index}">
+            <div class="flex items-start justify-between">
+                <div class="flex-1 min-w-0">
+                    <div class="sp-provider-heading">
+                        <div class="sp-provider-title">${iconHtml}<h3>${escapeHtml(authProvider?.displayName || provider.name)}</h3></div>
+                        <div class="sp-provider-tags"><span class="sp-tag ${providerType === 'anthropic' ? 'sp-tag-teal' : 'sp-tag-blue'}">${escapeHtml(label)}</span>${commercial ? `<span class="sp-tag sp-tag-purple">OAuth</span>` : ''}</div>
+                    </div>
+                    <p style="font-size:13px;color:var(--sp-color-text-secondary);margin-top:4px">${escapeHtml(provider.base_url)}</p>
+                    ${
+                        commercial
+                            ? `<p style="font-size:13px;color:var(--sp-color-text-secondary)">${escapeHtml(authStatusText)}</p>`
+                            : authProvider
+                              ? ''
+                              : `<p style="font-size:13px;color:var(--sp-color-text-secondary)">${maskedKey}</p>`
+                    }
+                    ${provider.no_proxy ? `<span class="sp-tag sp-tag-amber" style="margin-top:4px">${this._t('sp.providers.tag.noProxy')}</span>` : ''}
+                    ${provider.no_ssl ? `<span class="sp-tag sp-tag-red" style="margin-top:4px">${this._t('sp.providers.tag.noSsl')}</span>` : ''}
                 </div>
+                ${actions}
             </div>
         </div>
         `;
     }
 
     renderModelsSection() {
-        const models = this.currentData?.models || [];
+        const authProviderNames = new Set(
+            (this.currentData?.providers || [])
+                .filter((provider) => provider.auth_provider)
+                .map((provider) => provider.name)
+        );
+        const models = (this.currentData?.models || [])
+            .map((model, index) => ({ model, index }))
+            .filter(({ model }) => !authProviderNames.has(model.provider_name));
         return `
 	        <section class="sp-section" id="models-section">
 	            <h2 class="sp-section-title">${escapeHtml(this._t('config.model.title'))}<span class="sp-section-subtitle">${escapeHtml(this._t('config.model.configured_count', { count: models.length }))}</span></h2>
             <div id="model-list" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px">
-	                ${models.map((m, i) => this.renderModelCard(m, i)).join('')}
+	                ${models.map(({ model, index }) => this.renderModelCard(model, index)).join('')}
 	            </div>
 	            <button id="add-model-btn" class="sp-add-btn" style="margin-top:16px">
 	                <i class="fas fa-plus" style="margin-right:8px"></i>${escapeHtml(this._t('config.model.add.label'))}
@@ -4325,20 +4476,7 @@ class SettingPanel extends HTMLElement {
         this.querySelector('#add-provider-btn')?.addEventListener('click', () => {
             this.showProviderTemplateModal();
         });
-
-        // 编辑/删除提供方
-        this.querySelectorAll('.edit-provider-btn').forEach((btn) => {
-            btn.addEventListener('click', (e) => {
-                const index = parseInt(e.currentTarget.dataset.index);
-                this.showProviderEditModal(index);
-            });
-        });
-        this.querySelectorAll('.delete-provider-btn').forEach((btn) => {
-            btn.addEventListener('click', (e) => {
-                const index = parseInt(e.currentTarget.dataset.index);
-                this.deleteProvider(index);
-            });
-        });
+        this._bindProviderActions();
 
         // 添加模型按钮
         this.querySelector('#add-model-btn')?.addEventListener('click', () => {
@@ -4992,6 +5130,10 @@ class SettingPanel extends HTMLElement {
         this.querySelector('#add-provider-btn')?.addEventListener('click', () => {
             this.showProviderTemplateModal();
         });
+        this._bindProviderActions();
+    }
+
+    _bindProviderActions() {
         this.querySelectorAll('.edit-provider-btn').forEach((btn) => {
             btn.addEventListener('click', (e) => {
                 const index = parseInt(e.currentTarget.dataset.index);
@@ -5004,6 +5146,352 @@ class SettingPanel extends HTMLElement {
                 this.deleteProvider(index);
             });
         });
+        this.querySelectorAll('.model-auth-login-btn').forEach((btn) => {
+            btn.addEventListener('click', (e) => {
+                const index = parseInt(e.currentTarget.dataset.index);
+                void this.showModelAuthLoginModal(index);
+            });
+        });
+        this.querySelectorAll('.model-auth-logout-btn').forEach((btn) => {
+            btn.addEventListener('click', (e) => {
+                const index = parseInt(e.currentTarget.dataset.index);
+                void this.logoutModelAuthProvider(index);
+            });
+        });
+    }
+
+    // --- OAuth 模型账号 ---
+    async _refreshModelAuthProviders() {
+        try {
+            this.modelAuthProviders = await window.settingAPI.listModelAuthProviders();
+            const fresh = await window.settingAPI.loadSettingObject();
+            if (this.currentData && fresh && typeof fresh === 'object') {
+                // 只合并 OAuth 同步会改动的字段，避免冲掉其它 Tab 里尚未保存的输入。
+                this.currentData.providers = fresh.providers;
+                this.currentData.models = fresh.models;
+                for (const field of [
+                    'default_model',
+                    'default_quick_model',
+                    'default_embedding_model',
+                    'default_reranker_model',
+                    'default_intent_parsing_model',
+                    'default_vision_model'
+                ]) {
+                    this.currentData[field] = fresh[field];
+                }
+            } else {
+                this.currentData = fresh;
+            }
+            this._t = createRendererTranslator(this.currentData);
+        } catch (error) {
+            console.warn('Failed to refresh model auth providers:', error);
+        }
+        this.refreshProvidersSection();
+        this.refreshModelsSection();
+        this.refreshDefaultModelsSection();
+    }
+
+    _findModelAuthProvider(index) {
+        const provider = this.currentData?.providers?.[index];
+        if (!provider?.auth_provider) return null;
+        return {
+            provider,
+            auth: this.modelAuthProviders.find((candidate) => candidate.id === provider.auth_provider) || null
+        };
+    }
+
+    async showModelAuthLoginModal(index) {
+        const found = this._findModelAuthProvider(index);
+        if (!found?.auth?.commercial || found.auth.methods.length === 0) return;
+        const { provider, auth } = found;
+        if (auth.methods.length > 1) {
+            this.showModelAuthMethodPicker(provider, auth);
+            return;
+        }
+        await this._startModelAuthFlow(provider, auth, auth.methods[0]);
+    }
+
+    showModelAuthMethodPicker(provider, auth) {
+        this.showModal(`
+            <div class="od-confirm-modal-card od-sp-wide">
+                <div class="od-confirm-modal-banner info">
+                    <div class="od-confirm-modal-icon"><i class="fas fa-right-to-bracket"></i></div>
+                    <div class="od-confirm-modal-banner-text">
+                        <div class="od-confirm-modal-title">${escapeHtml(this._t('sp.providers.oauth.loginTitle', { name: auth.displayName }))}</div>
+                    </div>
+                    <button class="od-confirm-modal-close modal-close-btn">${CLOSE_SVG}</button>
+                </div>
+                <div class="od-confirm-modal-body od-sp-scroll">
+                    <div class="od-sp-template-grid">
+                        ${auth.methods
+                            .map(
+                                (method, methodIndex) => `
+                            <button class="model-auth-method-btn od-sp-template-card" data-method-index="${methodIndex}">
+                                <span class="name">${escapeHtml(method.displayName)}</span>
+                                <span class="url">${escapeHtml(method.type)}</span>
+                            </button>`
+                            )
+                            .join('')}
+                    </div>
+                </div>
+                <div class="od-confirm-modal-footer">
+                    <button class="od-confirm-btn od-confirm-btn-cancel modal-close-btn">${this._t('common.cancel')}</button>
+                </div>
+            </div>
+        `);
+        this.querySelectorAll('.model-auth-method-btn').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const method = auth.methods[Number(btn.dataset.methodIndex)];
+                this.closeModal();
+                if (method) void this._startModelAuthFlow(provider, auth, method);
+            });
+        });
+        this.querySelectorAll('.modal-close-btn').forEach((btn) => {
+            btn.addEventListener('click', () => this.closeModal());
+        });
+    }
+
+    async _startModelAuthFlow(provider, auth, method) {
+        this._modelAuthCopiedCode = null;
+        this._modelAuthCopyPendingCode = null;
+        this._modelAuthRenderedStateKey = null;
+        try {
+            const started = await window.settingAPI.startModelAuthLogin(auth.id, method.id);
+            this._modelAuthFlowId = started.flowId;
+            this._renderModelAuthFlowModal(auth, started.state);
+            this._scheduleModelAuthPoll(auth);
+        } catch (error) {
+            this.showModal(`
+                <div class="od-confirm-modal-card">
+                    <div class="od-confirm-modal-banner danger">
+                        <div class="od-confirm-modal-icon"><i class="fas fa-triangle-exclamation"></i></div>
+                        <div class="od-confirm-modal-banner-text">
+                            <div class="od-confirm-modal-title">${this._t('sp.providers.oauth.loginTitle', { name: auth.displayName })}</div>
+                        </div>
+                    </div>
+                    <div class="od-confirm-modal-body">
+                        <div>${escapeHtml(this._t('sp.providers.oauth.failed', { error: error?.message || String(error) }))}</div>
+                    </div>
+                    <div class="od-confirm-modal-footer">
+                        <button class="od-confirm-btn od-confirm-btn-cancel modal-close-btn">${this._t('common.close')}</button>
+                    </div>
+                </div>
+            `);
+            this.querySelectorAll('.modal-close-btn').forEach((btn) => {
+                btn.addEventListener('click', () => this.closeModal());
+            });
+        }
+    }
+
+    _modelAuthStateKey(state) {
+        switch (state?.status) {
+            case 'device-code':
+                return `device-code:${state.code}:${state.verificationUrl}`;
+            case 'opening-browser':
+                return `opening-browser:${state.url}`;
+            case 'completed': {
+                const account = state.account || {};
+                return `completed:${account.id || ''}:${account.username || ''}:${account.displayName || ''}`;
+            }
+            case 'failed':
+                return `failed:${state.errorCode || ''}`;
+            case 'waiting':
+                return 'waiting';
+            default:
+                return String(state?.status || 'unknown');
+        }
+    }
+
+    _renderModelAuthFlowModal(auth, state) {
+        const stateKey = this._modelAuthStateKey(state);
+        // 轮询每秒都会回到同一个 waiting/device-code 状态；复用已有弹窗，避免整页重建闪烁。
+        if (this._modalOverlay && this._modelAuthRenderedStateKey === stateKey) {
+            void this._autoCopyModelAuthDeviceCode(state);
+            return;
+        }
+        this._modelAuthRenderedStateKey = stateKey;
+
+        const statusHtml = (() => {
+            switch (state.status) {
+                case 'device-code': {
+                    const copied = this._modelAuthCopiedCode === String(state.code || '').trim();
+                    return `
+                        <p class="sp-section-desc">${this._t('sp.providers.oauth.deviceCodeHint')}</p>
+                        <div class="model-auth-device-code-box">
+                            <code class="model-auth-device-code-value">${escapeHtml(state.code)}</code>
+                            <button type="button" class="model-auth-copy-code${copied ? ' is-copied' : ''}" data-device-code="${escapeHtml(state.code)}">${this._t(copied ? 'sp.providers.oauth.deviceCodeCopied' : 'sp.providers.oauth.copyCode')}</button>
+                        </div>
+                        <div class="model-auth-verification-row">
+                            <span class="model-auth-verification-url">${escapeHtml(state.verificationUrl)}</span>
+                            <button type="button" class="od-confirm-btn od-confirm-btn-cancel model-auth-open-url" data-url="${escapeHtml(state.verificationUrl)}">${this._t('sp.providers.oauth.openUrl')}</button>
+                        </div>
+                    `;
+                }
+                case 'opening-browser':
+                    return `<p class="sp-section-desc">${this._t('sp.providers.oauth.browserHint')}</p>
+                        <p style="word-break:break-all;font-size:12px">${escapeHtml(state.url)}</p>`;
+                case 'waiting':
+                    return `<p class="sp-section-desc">${this._t('sp.providers.oauth.waiting')}</p>`;
+                case 'completed': {
+                    const account =
+                        state.account?.displayName ||
+                        state.account?.username ||
+                        state.account?.email ||
+                        auth.displayName ||
+                        auth.id ||
+                        '';
+                    return `<p class="sp-section-desc">${this._t('sp.providers.oauth.loggedIn', { account })}</p>`;
+                }
+                case 'failed':
+                    return `<p class="sp-section-desc">${escapeHtml(this._modelAuthErrorMessage(state))}</p>`;
+                default:
+                    return `<p class="sp-section-desc">${this._t('sp.providers.oauth.waiting')}</p>`;
+            }
+        })();
+
+        this.showModal(`
+            <div class="od-confirm-modal-card od-sp-wide">
+                <div class="od-confirm-modal-banner info">
+                    <div class="od-confirm-modal-icon"><i class="fas fa-right-to-bracket"></i></div>
+                    <div class="od-confirm-modal-banner-text">
+                        <div class="od-confirm-modal-title">${escapeHtml(this._t('sp.providers.oauth.loginTitle', { name: auth.displayName }))}</div>
+                    </div>
+                </div>
+                <div class="od-confirm-modal-body od-sp-scroll">${statusHtml}</div>
+                <div class="od-confirm-modal-footer">
+                    <button class="od-confirm-btn od-confirm-btn-primary model-auth-close-btn">${this._t('common.close')}</button>
+                </div>
+            </div>
+        `);
+        this.querySelector('.model-auth-copy-code')?.addEventListener('click', () => {
+            if (state.status === 'device-code') {
+                void this._copyModelAuthDeviceCode(state.code, { force: true });
+            }
+        });
+        this.querySelector('.model-auth-open-url')?.addEventListener('click', (event) => {
+            const url = event.currentTarget?.dataset?.url;
+            if (url) void window.settingAPI.openExternal(url).catch(() => undefined);
+        });
+        this.querySelector('.model-auth-close-btn')?.addEventListener('click', () => {
+            void this._cancelModelAuthFlow();
+        });
+        void this._autoCopyModelAuthDeviceCode(state);
+    }
+
+    /**
+     * 设备码出现时自动写入剪贴板。只按设备码去重，轮询重渲染不会反复覆盖剪贴板；
+     * 复制成功后在设备码旁显示「已复制」，不额外弹窗。
+     */
+    async _autoCopyModelAuthDeviceCode(state) {
+        if (state?.status !== 'device-code') return;
+        const code = String(state.code || '').trim();
+        if (!code || this._modelAuthCopiedCode === code || this._modelAuthCopyPendingCode === code) return;
+        await this._copyModelAuthDeviceCode(code);
+    }
+
+    async _copyModelAuthDeviceCode(code, { force = false } = {}) {
+        const text = String(code || '').trim();
+        if (!text) return;
+        if (!force && this._modelAuthCopiedCode === text) {
+            this._showModelAuthCopied(text);
+            return;
+        }
+        if (this._modelAuthCopyPendingCode === text) return;
+
+        this._modelAuthCopyPendingCode = text;
+        const copied = await this._writeClipboardText(text);
+        if (this._modelAuthCopyPendingCode === text) this._modelAuthCopyPendingCode = null;
+        if (!copied) return;
+
+        this._modelAuthCopiedCode = text;
+        this._showModelAuthCopied(text);
+    }
+
+    async _writeClipboardText(text) {
+        try {
+            if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(text);
+                return true;
+            }
+        } catch {
+            // navigator.clipboard 可能因权限或非用户手势失败，继续走 preload 桥
+        }
+        try {
+            window.dispatchEvent(new CustomEvent('od-clipboard-write', { detail: { text } }));
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    _showModelAuthCopied(code) {
+        const button = Array.from(this.querySelectorAll('.model-auth-copy-code')).find(
+            (node) => node.getAttribute('data-device-code') === code
+        );
+        if (!button) return;
+        button.textContent = this._t('sp.providers.oauth.deviceCodeCopied');
+        button.classList.add('is-copied');
+    }
+
+    _modelAuthErrorMessage(state) {
+        return this._t('sp.providers.oauth.failed', { error: state?.errorCode || '' });
+    }
+
+    _scheduleModelAuthPoll(auth) {
+        if (this._modelAuthPollTimer) clearTimeout(this._modelAuthPollTimer);
+        const flowId = this._modelAuthFlowId;
+        if (!flowId) return;
+        this._modelAuthPollTimer = setTimeout(async () => {
+            this._modelAuthPollTimer = null;
+            if (this._modelAuthFlowId !== flowId) return;
+            try {
+                const state = await window.settingAPI.pollModelAuthLogin(flowId);
+                if (this._modelAuthFlowId !== flowId) return;
+                this._renderModelAuthFlowModal(auth, state);
+                if (state.status === 'completed' || state.status === 'failed') {
+                    this._modelAuthFlowId = null;
+                    void this._refreshModelAuthProviders();
+                    return;
+                }
+                this._scheduleModelAuthPoll(auth);
+            } catch (error) {
+                this._modelAuthFlowId = null;
+                this._renderModelAuthFlowModal(auth, {
+                    status: 'failed',
+                    errorCode: error?.message || String(error)
+                });
+                void this._refreshModelAuthProviders();
+            }
+        }, 1000);
+    }
+
+    async _cancelModelAuthFlow() {
+        const flowId = this._modelAuthFlowId;
+        this._modelAuthFlowId = null;
+        this._modelAuthRenderedStateKey = null;
+        if (this._modelAuthPollTimer) {
+            clearTimeout(this._modelAuthPollTimer);
+            this._modelAuthPollTimer = null;
+        }
+        this.closeModal();
+        if (flowId) {
+            try {
+                await window.settingAPI.cancelModelAuthLogin(flowId);
+            } catch {
+                // 取消失败不阻塞界面关闭
+            }
+        }
+    }
+
+    async logoutModelAuthProvider(index) {
+        const found = this._findModelAuthProvider(index);
+        if (!found?.auth?.commercial) return;
+        try {
+            await window.settingAPI.logoutModelAuthProvider(found.auth.id);
+        } catch (error) {
+            console.warn('Failed to logout model auth provider:', error);
+        }
+        await this._refreshModelAuthProviders();
     }
 
     // --- 模型管理 ---

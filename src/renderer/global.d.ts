@@ -196,6 +196,43 @@ declare global {
                     provider_type?: ProviderType;
                 }>
             >;
+            openExternal: (url: string) => Promise<void>;
+            listModelAuthProviders: () => Promise<
+                Array<{
+                    id: string;
+                    displayName: string;
+                    protocol: 'openai' | 'anthropic';
+                    baseUrl: string;
+                    models: Array<{
+                        alias: string;
+                        modelName: string;
+                        modelType?: 'chat' | 'embedding';
+                        contextLength?: number;
+                        maxOutputTokens?: number;
+                        vision?: boolean;
+                        reasoningEffort?: string;
+                    }>;
+                    commercial: boolean;
+                    iconUrl?: string;
+                    methods: Array<{ id: string; type: 'browser' | 'device-code'; displayName: string }>;
+                    status: {
+                        loggedIn: boolean;
+                        account?: { id: string; username: string; email?: string; displayName?: string };
+                    };
+                }>
+            >;
+            startModelAuthLogin: (
+                providerId: string,
+                methodId: string
+            ) => Promise<{
+                flowId: string;
+                state: import('../../packages/plugin-sdk/src/index.js').PluginAuthLoginState;
+            }>;
+            pollModelAuthLogin: (
+                flowId: string
+            ) => Promise<import('../../packages/plugin-sdk/src/index.js').PluginAuthLoginState>;
+            cancelModelAuthLogin: (flowId: string) => Promise<void>;
+            logoutModelAuthProvider: (providerId: string) => Promise<void>;
             fetchProviderModels: (params: {
                 base_url: string;
                 api_key: string;

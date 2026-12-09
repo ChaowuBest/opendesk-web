@@ -533,6 +533,76 @@ export default definePlugin({
 插件之间互不可见。`network`、`auth`、`secrets` 和 `registerBackend` 的每次调用都会校验插件已声明并获授 `account`
 capability。
 
+### Model Provider（模型供应商）
+
+插件通过 `context.registry.registerModelProvider()` 注册模型供应商，注册即实例化。宿主负责：
+
+- 把 provider / model 同步进 `setting.json`（模型 alias 形如 `<providerId>/<alias>`）；
+- 在设置页按「商用登录 Provider → 插件 ModelProvider → 自定义 API-Key」排序展示；
+- 驱动商用 Provider 的 `browser` / `device-code` 登录流并轮询状态；
+- 插件停用后清理对应的 provider / model。
+
+只提供地址和模型的插件实现 `PluginModelProvider`；需要账号登录的商用供应商实现
+`PluginCommercialModelProvider`，额外提供 `loginMethods`、`createLoginFlow`、`getStatus`、
+`logout` 和可选的 `listModels`。凭据与 token 刷新由插件自己持有（建议使用
+`createPluginCredentialStore()` 写入 `context.dataDir`，权限 0600）。模型请求头仍通过
+`chat.headers` 注入，并对该 provider 使用 `{ failureMode: 'closed' }`，避免未登录时静默发出无凭据请求。
+
+设备码登录可以直接使用 SDK 的 `createDeviceCodeLoginFlow()`，插件只需负责请求设备码、轮询
+token、映射结果并写入凭据：
+
+```js
+import { createDeviceCodeLoginFlow, createPluginCredentialStore, definePlugin } from '@bitclub.ai/opendesk-plugin-sdk';
+
+export default definePlugin({
+    id: 'example-provider',
+    capabilities: ['auth', 'registry', 'hook'],
+    setup(context) {
+        const credentials = createPluginCredentialStore(context.dataDir, 'credential.json');
+
+        context.registry.registerModelProvider({
+            id: 'example-oauth',
+            displayName: { en: 'Example OAuth', zh: '示例 OAuth' },
+            protocol: 'openai',
+            baseUrl: 'https://api.example.com/v1',
+            models: [{ alias: 'chat', modelName: 'example-chat' }],
+            loginMethods: [{ id: 'device', type: 'device-code', displayName: { en: 'Device code', zh: '设备码登录' } }],
+            createLoginFlow() {
+                return createDeviceCodeLoginFlow({
+                    auth: context.auth,
+                    requestDeviceCode: () => requestDeviceCode(),
+                    pollToken: (deviceCode) => pollDeviceToken(deviceCode),
+                    onCompleted(token) {
+                        credentials.write({ accessToken: token.access_token });
+                        return { status: 'completed' };
+                    }
+                });
+            },
+            getStatus() {
+                return credentials.read() ? { loggedIn: true } : { loggedIn: false };
+            },
+            async logout() {
+                credentials.clear();
+            },
+            async listModels() {
+                return [];
+            }
+        });
+
+        context.hooks.on(
+            'chat.headers',
+            async (input, output) => {
+                if (input.model?.provider?.providerName !== 'example-oauth') return;
+                output.headers.Authorization = `Bearer ${credentials.read()?.accessToken}`;
+            },
+            { failureMode: 'closed' }
+        );
+    }
+});
+```
+
+随产品发布的 `provider-copilot` 和 `provider-kimi` 是可运行样例，演示 GitHub / Kimi device flow。
+
 随产品包发布的 `opendesk-account` 是当前内置实现，约定始终启用且不可卸载；这一状态目前靠产品约定维持
 （未在其清单里用 `system` 固定），用户仍可自行禁用。内置插件可以用清单里的 `system: true` 把启停状态
 真正固定下来（见下文「system 与 enabled」），但插件管理层没有提供 `required` 这类「必备插件」机制。
@@ -589,7 +659,7 @@ export default {
 
 manifest 中的 `id` 必须与入口导出的插件 `id` 一致。`capabilities` 可使用：
 `hook`、`tool`、`skill`、`mcp`、`command`、`event`、`agent`、`browser`、`channel`、`account`、
-`appearance`、`features`、`locale`、`registry`。声明静态 Skill、MCP、Agent 或语言包时，必须同时声明对应的
+`auth`、`appearance`、`features`、`locale`、`registry`。声明静态 Skill、MCP、Agent 或语言包时，必须同时声明对应的
 `skill`、`mcp`、`agent` 或 `locale` capability。
 
 清单里**没有** `schemaVersion` 字段：它不参与任何版本协商，写与不写解析结果一样

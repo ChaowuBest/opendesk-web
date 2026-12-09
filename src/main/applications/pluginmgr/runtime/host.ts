@@ -63,6 +63,7 @@ import type { CompiledHintPattern } from './browser-hints.js';
 import { qualifyPluginToolName, sanitizeModelToolName } from './tool-names.js';
 import { mcpSafeName } from '../../mcpmgr/mcp-tool.js';
 import { createAccountsContext } from './account-context.js';
+import { modelAuthRegistry } from '../../modelauth/registry.js';
 import { HostRegistration } from './registration.js';
 import { getLocalePackStore } from '../../../../locale/packs.js';
 import {
@@ -1302,6 +1303,29 @@ export class PluginHost {
                     );
                     if (collides) throw new Error(`Plugin registry already registered: ${normalized.id}`);
                     return this.registerContribution(this.mcpRegistries, entry, normalized, normalized.id, track);
+                },
+                registerModelProvider: (provider) => {
+                    addCapability('registry');
+                    const dispose = modelAuthRegistry.register(entry.id, provider);
+                    return track(new HostRegistration(dispose));
+                },
+                updateModelProviderModels: (providerId, models) => {
+                    addCapability('registry');
+                    modelAuthRegistry.updateModels(providerId, models);
+                }
+            },
+            auth: {
+                fetch: (input, init) => {
+                    addCapability('auth');
+                    return getPlatform().fetch(input, init);
+                },
+                openExternal: async (url: string) => {
+                    addCapability('auth');
+                    const parsed = new URL(url);
+                    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+                        throw new Error(`plugin.auth_invalid_external_url:${parsed.protocol}`);
+                    }
+                    await getPlatform().openExternal(parsed.toString());
                 }
             },
             accounts: createAccountsContext({

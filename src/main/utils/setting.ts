@@ -94,7 +94,11 @@ const ProviderSchema = z.object({
     api_key: z.string().default('').describe('模型提供商的 API 密钥'),
     no_proxy: z.boolean().default(false).describe('是否禁用代理'),
     no_ssl: z.boolean().default(false).describe('是否跳过SSL证书校验'),
-    enabled: z.boolean().optional().describe('是否启用该模型提供商；未配置时视为启用')
+    enabled: z.boolean().optional().describe('是否启用该模型提供商；未配置时视为启用'),
+    /** 由插件 OAuth 能力托管的提供方 id；存在时该 provider 由插件同步与维护 */
+    auth_provider: z.string().optional().describe('OAuth 认证提供方 id（插件托管）'),
+    /** 注册该 provider 的插件 id，用于插件停用时精确清理 */
+    auth_plugin_id: z.string().optional().describe('注册该 provider 的插件 id')
 });
 
 const ModelTypeSchema = z.preprocess(

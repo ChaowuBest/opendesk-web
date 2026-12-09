@@ -42,6 +42,7 @@ import {
 } from './mcp.js';
 import { disposePluginRegistryProvider, initializePluginRegistryProvider } from './registry-providers.js';
 import { ApplicationRegistry } from '../../registry.js';
+import { modelAuthRegistry } from '../../modelauth/registry.js';
 
 let initialization: Promise<void> | undefined;
 let disposeApplicationEventBridge: (() => void) | undefined;
@@ -297,6 +298,18 @@ async function initialize(): Promise<void> {
     await syncPluginSkillServers();
     await syncPluginAgentsWithRegistry();
     notifyPluginMcpServersChanged();
+    reconcileModelAuthProviders();
+}
+
+/** 按当前真正激活的插件集合清理已停用的 OAuth 模型 provider。 */
+function reconcileModelAuthProviders(): void {
+    const activeIds = new Set(
+        getPluginHost()
+            .list()
+            .filter((entry) => entry.status === 'active')
+            .map((entry) => entry.id)
+    );
+    modelAuthRegistry.reconcile(activeIds);
 }
 
 /**
@@ -510,6 +523,7 @@ async function syncPluginDerivedRegistriesSafely(operation: string): Promise<voi
     } catch (error) {
         logger.warn(`Plugin derived registry sync failed after ${operation}`, error);
     }
+    reconcileModelAuthProviders();
 }
 
 export interface PluginUninstallOutcome {
