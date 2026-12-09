@@ -49,6 +49,7 @@ const KNOWN_NON_SPEC_EVENTS = new Set(['session.aborted', 'server.heartbeat']);
 const TOOLS_MARKER = '[contract:tools]';
 const CONTRACT_FILE = 'contract-output.txt';
 const MOCK_REPLY = 'contract reply from the mock model';
+const STREAM_WORD_INTERVAL_MS = 80;
 
 function textOf(content) {
     if (typeof content === 'string') return content;
@@ -135,12 +136,21 @@ function startMockModel(listenPort) {
                     });
                     send({ tool_calls: [{ index, function: { arguments: call.function.arguments } }] });
                 });
-            } else {
-                send({ role: 'assistant', content: '' });
-                for (const word of reply.text.split(' ')) send({ content: `${word} ` });
+                send({}, finishReason, { usage });
+                res.end('data: [DONE]\n\n');
+                return;
             }
-            send({}, finishReason, { usage });
-            res.end('data: [DONE]\n\n');
+            // 文本按词间隔下发，像真实模型一样分多次到达：OpenDesk 会合并极短时间内到达的更新，
+            // 一次性写完的回复只会产生一次 message.part.updated，覆盖不到 message.part.delta
+            void (async () => {
+                send({ role: 'assistant', content: '' });
+                for (const word of reply.text.split(' ')) {
+                    send({ content: `${word} ` });
+                    await new Promise((resolve) => setTimeout(resolve, STREAM_WORD_INTERVAL_MS));
+                }
+                send({}, finishReason, { usage });
+                res.end('data: [DONE]\n\n');
+            })();
         });
     });
     return new Promise((resolve) =>
