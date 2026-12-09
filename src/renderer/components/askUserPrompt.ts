@@ -35,6 +35,8 @@ interface AskUserRequestData {
     questions: AskUserQuestion[];
     taskId: string;
     taskName: string | null;
+    /** 主进程算好的截止时间（毫秒时间戳），据此展示剩余等待时间 */
+    expiresAt?: number;
 }
 
 declare global {
@@ -44,7 +46,11 @@ declare global {
             offAskUserRequest: (callback: (requestId: string, data: AskUserRequestData) => void) => void;
             onAskUserDismiss: (callback: (requestId: string) => void) => void;
             offAskUserDismiss: (callback: (requestId: string) => void) => void;
+            onAskUserDeadline: (callback: (requestId: string, expiresAt: number) => void) => void;
+            offAskUserDeadline: (callback: (requestId: string, expiresAt: number) => void) => void;
             respondAskUser: (requestId: string, response: Record<string, unknown>) => void;
+            /** 用户开始操作面板时通知主进程重置等待时限 */
+            notifyAskUserActivity?: (requestId: string) => void;
         };
     }
 }
@@ -52,6 +58,7 @@ declare global {
 import { escapeHtml } from '../../common/utils/escape.js';
 
 import { createRendererTranslator, onLocalePacksChanged } from '../locale.js';
+import { DEFAULT_INTERACTION_TIMEOUT_SEC } from '../../common/interaction-timeout.js';
 
 class AskUserPrompt extends HTMLElement {
     private t = createRendererTranslator();
@@ -64,9 +71,15 @@ class AskUserPrompt extends HTMLElement {
     private _answers: Record<number, string[]> = {};
     private _selectedValues: Set<number> = new Set();
     private _customInputOpen = false;
+    private _countdownTimer: ReturnType<typeof setTimeout> | null = null;
+    private _remaining = 0;
+    private _expiresAt = 0;
     private _onRequest = (requestId: string, data: AskUserRequestData) => {
         if (data.taskId && data.taskId !== this._ownTaskId) return;
         this.showPrompt(requestId, data);
+    };
+    private _onDeadline = (requestId: string, expiresAt: number) => {
+        if (this._requestId === requestId && this._visible) this.refreshDeadline(expiresAt);
     };
     private _onDismiss = (requestId: string) => {
         if (this._requestId === requestId) {
@@ -91,6 +104,7 @@ class AskUserPrompt extends HTMLElement {
             });
             const input = this.querySelector<HTMLInputElement>('#ask-custom-input');
             if (input) input.placeholder = this.t('renderer.askUser.customHint');
+            this.updateCountdownLabel();
         };
         const applyLocale = (setting: Parameters<typeof createRendererTranslator>[0]) => {
             if (!this.isConnected) return;
@@ -105,6 +119,7 @@ class AskUserPrompt extends HTMLElement {
         this.unsubscribePacks = onLocalePacksChanged(() => refreshLabels());
         window.askUserAPI?.onAskUserRequest(this._onRequest);
         window.askUserAPI?.onAskUserDismiss(this._onDismiss);
+        window.askUserAPI?.onAskUserDeadline(this._onDeadline);
     }
 
     disconnectedCallback(): void {
@@ -117,6 +132,8 @@ class AskUserPrompt extends HTMLElement {
         }
         window.askUserAPI?.offAskUserRequest(this._onRequest);
         window.askUserAPI?.offAskUserDismiss(this._onDismiss);
+        window.askUserAPI?.offAskUserDeadline(this._onDeadline);
+        this.stopCountdown();
     }
 
     private showPrompt(requestId: string, data: AskUserRequestData): void {
@@ -145,9 +162,12 @@ class AskUserPrompt extends HTMLElement {
         this._answers = {};
         this._selectedValues = new Set();
         this._customInputOpen = false;
+        this._expiresAt = data.expiresAt ?? Date.now() + DEFAULT_INTERACTION_TIMEOUT_SEC * 1000;
+        this._remaining = Math.max(0, Math.ceil((this._expiresAt - Date.now()) / 1000));
         this.renderContent();
 
         this._notifyWaitingState(true);
+        this.startCountdown();
 
         requestAnimationFrame(() => {
             const panel = this.querySelector<HTMLElement>('#ask-user-panel');
@@ -159,6 +179,10 @@ class AskUserPrompt extends HTMLElement {
     }
 
     private hidePrompt(): void {
+        if (!this._requestId) return;
+        const dataAtHide = this._data;
+        this._requestId = null;
+        this.stopCountdown();
         const panel = this.querySelector<HTMLElement>('#ask-user-panel');
         if (panel) {
             panel.classList.add('translate-y-4', 'opacity-0');
@@ -167,12 +191,10 @@ class AskUserPrompt extends HTMLElement {
 
         this._notifyWaitingState(false);
 
-        const requestIdAtHide = this._requestId;
         setTimeout(() => {
             // 新请求已在 200ms 内接管面板时跳过清空，避免旧 hide 回调误杀新面板
-            if (this._requestId !== requestIdAtHide) return;
+            if (this._requestId || this._data !== dataAtHide) return;
             this._visible = false;
-            this._requestId = null;
             this._data = null;
             this.renderContent();
         }, 200);
@@ -185,10 +207,57 @@ class AskUserPrompt extends HTMLElement {
         }
     }
 
+    /**
+     * 用户开始操作面板（输入自定义回答、点选选项、切换问题）时通知主进程重置等待时限。
+     * 主进程会单独通知新的截止时间，倒计时随之由 refreshDeadline 刷新。
+     */
+    private notifyActivity(): void {
+        if (!this._requestId) return;
+        window.askUserAPI?.notifyAskUserActivity?.(this._requestId);
+    }
+
+    /** 主进程延长等待时限后刷新倒计时，不重建面板、不动用户已输入的内容。 */
+    private refreshDeadline(expiresAt: number): void {
+        this._expiresAt = expiresAt;
+        this._remaining = Math.max(0, Math.ceil((this._expiresAt - Date.now()) / 1000));
+        this.updateCountdownLabel();
+        this.stopCountdown();
+        this.startCountdown();
+    }
+
+    /**
+     * 主进程负责结算并关闭面板，避免旧倒计时抢在续期通知前取消请求。
+     */
+    private startCountdown(): void {
+        const remainingMs = Math.max(0, this._expiresAt - Date.now());
+        const delay = remainingMs % 1000 || Math.min(1000, remainingMs);
+        this._countdownTimer = setTimeout(() => {
+            this._countdownTimer = null;
+            this._remaining = Math.max(0, Math.ceil((this._expiresAt - Date.now()) / 1000));
+            this.updateCountdownLabel();
+            if (this._remaining > 0) this.startCountdown();
+        }, delay);
+    }
+
+    private updateCountdownLabel(): void {
+        const el = this.querySelector<HTMLElement>('#ask-user-countdown');
+        if (el) {
+            el.textContent = this.t('renderer.askUser.countdown', { seconds: this._remaining });
+        }
+    }
+
+    private stopCountdown(): void {
+        if (this._countdownTimer !== null) {
+            clearTimeout(this._countdownTimer);
+            this._countdownTimer = null;
+        }
+    }
+
     private selectOption(optionIndex: number): void {
         if (!this._data) return;
         const q = this._data.questions[this._currentQuestionIndex];
         if (!q) return;
+        this.notifyActivity();
 
         if (q.multiple) {
             if (this._selectedValues.has(optionIndex)) {
@@ -216,6 +285,7 @@ class AskUserPrompt extends HTMLElement {
         if (!this._data) return;
         const q = this._data.questions[this._currentQuestionIndex];
         if (!q || this._selectedValues.size === 0) return;
+        this.notifyActivity();
 
         this._answers[this._currentQuestionIndex] = Array.from(this._selectedValues).map((i) => q.options[i].label);
         this._selectedValues = new Set();
@@ -260,6 +330,7 @@ class AskUserPrompt extends HTMLElement {
 
     private goToPrevious(): void {
         if (!this._data || this._currentQuestionIndex <= 0) return;
+        this.notifyActivity();
         this._currentQuestionIndex--;
         this._restoreSelection();
         this.renderContent();
@@ -272,6 +343,7 @@ class AskUserPrompt extends HTMLElement {
         if (nextIndex >= this._data.questions.length) return;
         // 仅当前题已回答时才允许前进
         if (!this._answers[this._currentQuestionIndex]) return;
+        this.notifyActivity();
         this._currentQuestionIndex = nextIndex;
         this._restoreSelection();
         this.renderContent();
@@ -441,6 +513,11 @@ class AskUserPrompt extends HTMLElement {
 
             <!-- 自定义输入区域 -->
             ${customInputHtml}
+
+            <!-- 倒计时提示 -->
+            <div class="px-4 pb-3">
+                <span id="ask-user-countdown" class="text-[11px] text-[var(--chat-ink4)]">${escapeHtml(this.t('renderer.askUser.countdown', { seconds: this._remaining }))}</span>
+            </div>
         </div>
         `;
 
@@ -485,6 +562,7 @@ class AskUserPrompt extends HTMLElement {
         const customToggle = this.querySelector<HTMLButtonElement>('#ask-custom-toggle');
         if (customToggle) {
             customToggle.addEventListener('click', () => {
+                this.notifyActivity();
                 this._customInputOpen = !this._customInputOpen;
                 this.renderContent();
                 requestAnimationFrame(() => {
@@ -501,6 +579,8 @@ class AskUserPrompt extends HTMLElement {
 
         const customInput = this.querySelector<HTMLInputElement>('#ask-custom-input');
         if (customInput) {
+            // 用户正在输入自定义回答：每次内容变化都要续期，否则长文本写到一半会被超时打断
+            customInput.addEventListener('input', () => this.notifyActivity());
             customInput.addEventListener('keydown', (e) => {
                 if (e.key === 'Enter' && !e.isComposing) {
                     e.preventDefault();

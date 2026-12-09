@@ -3729,12 +3729,12 @@ async function startApplication(): Promise<void> {
             }
             return browserReadyPromise;
         };
-        const ensureElectronFullyLoaded = async (): Promise<void> => {
+        const ensureElectronFullyLoaded = async (forTaskView = false): Promise<void> => {
             await registryWorkerReady;
             await Promise.all([
                 ensureTelemetryReady(),
                 initializePluginHost(),
-                ApplicationRegistry.ensureFullyLoaded(),
+                forTaskView ? ApplicationRegistry.waitForTaskViewResources() : ApplicationRegistry.ensureFullyLoaded(),
                 ensureBrowserReady()
             ]);
         };

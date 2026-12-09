@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals';
-import { Key } from '@earendil-works/pi-tui';
+import { Key, visibleWidth } from '@earendil-works/pi-tui';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -72,6 +72,55 @@ describe('TaskConfigPage', () => {
         expect(text).toContain('Use EvidenceCard to save tokens: No');
     });
 
+    test('renders the interaction timeout right after EvidenceCard with the configured value', () => {
+        Setting.updateInstanceData({
+            task_config: { evidence_card: false, interaction_timeout_sec: 45 }
+        });
+        const page = new TaskConfigPage(createTuiMock(), jest.fn());
+        const labels = stripAnsi(page.render(80).join('\n'))
+            .split('\n')
+            .map((line) => line.trim())
+            .filter(Boolean);
+        const evidenceIndex = labels.findIndex((line) => line.startsWith('Use EvidenceCard to save tokens'));
+        const timeoutIndex = labels.findIndex((line) => line.startsWith('User interaction timeout'));
+
+        expect(evidenceIndex).toBeGreaterThanOrEqual(0);
+        expect(timeoutIndex).toBe(evidenceIndex + 1);
+        expect(labels[timeoutIndex + 1]).toBe('45');
+    });
+
+    test('defaults the interaction timeout field to 300 seconds when unset', () => {
+        const page = new TaskConfigPage(createTuiMock(), jest.fn());
+        const text = stripAnsi(page.render(80).join('\n'));
+
+        expect(text).toContain('User interaction timeout (seconds)');
+        expect(text).toContain('300');
+    });
+
+    test('saves a valid interaction timeout and rejects an out-of-range one', () => {
+        const onBack = jest.fn();
+        const page = new TaskConfigPage(createTuiMock(), onBack);
+
+        (page as unknown as { save: (values: Record<string, unknown>) => void }).save({
+            interaction_timeout_sec: '120'
+        });
+        expect(Setting.getInstance().getData().task_config.interaction_timeout_sec).toBe(120);
+        expect(onBack).toHaveBeenCalledTimes(1);
+
+        // 越界输入必须显式报错并保持表单，不能静默写回默认值
+        const rejecting = new TaskConfigPage(createTuiMock(), jest.fn());
+        (rejecting as unknown as { save: (values: Record<string, unknown>) => void }).save({
+            interaction_timeout_sec: '0'
+        });
+        expect(Setting.getInstance().getData().task_config.interaction_timeout_sec).toBe(120);
+        expect(stripAnsi(rejecting.render(80).join('\n'))).toContain(
+            'User interaction timeout must be an integer between 1 and 86400'
+        );
+        const narrowLines = rejecting.render(40);
+        expect(narrowLines.filter((line) => visibleWidth(line) > 40)).toEqual([]);
+        expect(stripAnsi(narrowLines.join('\n'))).toContain('User interaction timeout');
+    });
+
     test('task schema defaults shell selection and persists only the new shell fields', () => {
         const schema = Setting.getSettingSchema().shape.task_config;
         expect(schema.parse({})).toMatchObject({
@@ -97,7 +146,10 @@ describe('TaskConfigPage', () => {
         const page = new TaskConfigPage(createTuiMock(), jest.fn());
         const form = (page as any).form;
         expect(stripAnsi(page.render(120).join('\n'))).toContain('Enable sandbox');
-        for (let i = 0; i < 5; i++) form.handleKeyInput(Key.down);
+        // 按字段名定位而不是固定按键次数：新增字段不会让这条用例漂移到别的控件上
+        const shellIndex = (form as any).items.findIndex((item: any) => item.key === 'shell_path');
+        for (let i = (form as any).activeIndex; i < shellIndex; i++) form.handleKeyInput(Key.down);
+        expect((form as any).activeIndex).toBe(shellIndex);
         form.handleKeyInput(Key.right);
         expect(stripAnsi(page.render(120).join('\n'))).not.toContain('Enable sandbox');
         (page as any).save({ ...form.getValues(), shell_sandboxed: true });
@@ -109,7 +161,11 @@ describe('TaskConfigPage', () => {
 
     test('saves the selected pwsh path and sandbox flag', () => {
         const page = new TaskConfigPage(createTuiMock(), jest.fn());
-        (page as any).save({ shell_path: shells[0].path, shell_sandboxed: true });
+        (page as any).save({
+            shell_path: shells[0].path,
+            shell_sandboxed: true,
+            interaction_timeout_sec: '300'
+        });
         expect(Setting.getInstance().getData().task_config).toMatchObject({
             shell_path: shells[0].path,
             shell_sandboxed: true
@@ -138,14 +194,19 @@ describe('TaskConfigPage', () => {
         (page as any).save({
             shell_path: shells[0].path,
             shell_sandboxed: true,
-            shell_sandbox_del_to_trash: true
+            shell_sandbox_del_to_trash: true,
+            interaction_timeout_sec: '300'
         });
         expect(Setting.getInstance().getData().task_config).toMatchObject({
             shell_path: shells[0].path,
             shell_sandboxed: true,
             shell_sandbox_del_to_trash: true
         });
-        (page as any).save({ shell_path: shells[2].path, shell_sandboxed: false });
+        (page as any).save({
+            shell_path: shells[2].path,
+            shell_sandboxed: false,
+            interaction_timeout_sec: '300'
+        });
         expect(Setting.getInstance().getData().task_config).toMatchObject({
             shell_path: shells[2].path,
             shell_sandboxed: false,
@@ -172,7 +233,11 @@ describe('TaskConfigPage', () => {
             const page = new TaskConfigPage(createTuiMock(), jest.fn());
             expect(stripAnsi(page.render(120).join('\n'))).not.toContain('Enable sandbox');
             expect(stripAnsi(page.render(120).join('\n'))).not.toContain('Recycle Bin');
-            (page as any).save({ shell_path: 'C:/Windows/powershell.exe', shell_sandboxed: false });
+            (page as any).save({
+                shell_path: 'C:/Windows/powershell.exe',
+                shell_sandboxed: false,
+                interaction_timeout_sec: '300'
+            });
             expect(Setting.getInstance().getData().task_config).toMatchObject({
                 shell_path: 'C:/Windows/powershell.exe',
                 shell_sandboxed: true,
@@ -193,6 +258,7 @@ describe('TaskConfigPage', () => {
             generate_taskname: true,
             termination_check: true,
             evidence_card: true,
+            interaction_timeout_sec: '300',
             use_isolated_python: true,
             inherit_venv: true
         });

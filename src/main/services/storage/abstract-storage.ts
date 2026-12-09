@@ -1043,7 +1043,7 @@ export class BaseStorage {
     /**
      * 删除数据
      */
-    async delete(itemsOrIds: Item[] | string[]): Promise<void> {
+    async delete(itemsOrIds: Item[] | string[], betweenBatches?: () => Promise<void>): Promise<void> {
         this.ensureUsable();
         if (itemsOrIds.length === 0) return;
         const itemIds =
@@ -1058,6 +1058,9 @@ export class BaseStorage {
                 () => (this.tagIndexer ? this.tagIndexer.delete(batch) : Promise.resolve()),
                 () => (this.chunkIndexer ? this.chunkIndexer.delete(batch) : Promise.resolve())
             ]);
+            if (betweenBatches && i + DELETE_BATCH_SIZE < itemIds.length) {
+                await betweenBatches();
+            }
         }
     }
 

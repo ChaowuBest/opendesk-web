@@ -6,6 +6,7 @@ import { MAX_INTERACTION_BYTES } from '../../../../main/applications/mobileacces
 import { TUIAskUserProvider, AskUserWidget } from '../../../../main/tui/components/askUser.js';
 import { TUIExitPlanModeProvider, ExitPlanModeWidget } from '../../../../main/tui/components/exitPlanMode.js';
 import { TUIPermissionPromptProvider, PermissionPromptWidget } from '../../../../main/tui/components/permission.js';
+import { Setting } from '../../../../main/utils/setting.js';
 
 function fakeTui() {
     const widgets: unknown[] = [];
@@ -92,6 +93,8 @@ const questions = [
 
 afterEach(() => {
     jest.useRealTimers();
+    // 交互超时来自全局配置，逐个用例重置为默认值
+    Setting.updateInstanceData({ task_config: {} });
 });
 
 it('invalidates the AskUser next-question timer when mobile wins', async () => {
@@ -107,11 +110,142 @@ it('invalidates the AskUser next-question timer when mobile wins', async () => {
     });
     const widget = tui.widgets[0] as AskUserWidget;
     widget.onDone?.(['A']);
-    expect(jest.getTimerCount()).toBe(1);
+    // 入队时的超时定时器仍在；结算后必须只剩换题定时器，不能让超时再结算一次
+    expect(jest.getTimerCount()).toBe(2);
     expect(channel.ask.answer({ answers: { 0: ['A'], 1: ['C'] } })).toBe(true);
+    expect(jest.getTimerCount()).toBe(0);
     jest.advanceTimersByTime(50);
     expect(tui.inputArea.showPromptWidget).toHaveBeenCalledTimes(1);
     await expect(result).resolves.toEqual({ answers: { 0: ['A'], 1: ['C'] } });
+});
+
+it.each(['askUser', 'exitPlanMode', 'permission'] as const)(
+    'settles an unanswered TUI %s request once the configured interaction timeout elapses',
+    async (kind) => {
+        jest.useFakeTimers();
+        Setting.updateInstanceData({ task_config: { interaction_timeout_sec: 30 } });
+        const deadline = Date.now() + 30_000;
+        const tui = fakeTui();
+        const channel = fakeChannel();
+        const provider =
+            kind === 'askUser'
+                ? new TUIAskUserProvider(tui, channel)
+                : kind === 'exitPlanMode'
+                  ? new TUIExitPlanModeProvider(tui, channel)
+                  : new TUIPermissionPromptProvider(tui, channel);
+        const pending = (() => {
+            if (kind === 'askUser') {
+                return (provider as TUIAskUserProvider).prompt({
+                    requestId: 'ask-timeout',
+                    taskId: 'child',
+                    taskName: 'Task',
+                    questions: [questions[0]]
+                });
+            }
+            if (kind === 'exitPlanMode') {
+                return (provider as TUIExitPlanModeProvider).promptAndSwitch(
+                    '# Plan',
+                    '/work/.plan/ship.md',
+                    'child',
+                    'Task',
+                    { planRelativePath: '.plan/ship.md' }
+                );
+            }
+            return (provider as TUIPermissionPromptProvider).prompt(
+                [{ resourceType: 'file', action: 'read', resourcePath: '/work/a.txt' }],
+                'shell',
+                [],
+                { taskId: 'child', taskName: 'Task', sourceTaskId: 'child' }
+            );
+        })();
+        const delivery = kind === 'askUser' ? channel.ask : kind === 'exitPlanMode' ? channel.exit : channel.permission;
+        expect(delivery.request.expiresAt).toBe(deadline);
+
+        jest.advanceTimersByTime(29_000);
+        expect(tui.inputArea.hidePromptWidget).not.toHaveBeenCalled();
+        expect(tui.closeInputPrompt).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(1_000);
+
+        // 超时后必须关闭面板并按取消/拒绝结算，否则无人应答的交互会把 TUI 一直挂住。
+        expect(tui.closeInputPrompt).toHaveBeenCalledWith(tui.widgets[0]);
+        if (kind === 'askUser') await expect(pending).resolves.toEqual({ answers: {}, cancelled: true });
+        else if (kind === 'exitPlanMode') await expect(pending).resolves.toEqual({ action: 'continue-editing' });
+        else await expect(pending).resolves.toEqual({ decision: 'deny', rememberScope: 'none', denyReason: 'timeout' });
+
+        // 结算后 provider 必须回到空闲，且再推进时钟不会二次结算或误关别的面板
+        const internals = provider as unknown as Record<string, unknown>;
+        expect((internals.queue ?? internals._queue) as unknown[]).toHaveLength(0);
+        expect(internals.current ?? internals._activeItem ?? null).toBeNull();
+        jest.advanceTimersByTime(60_000);
+        expect(tui.inputArea.hidePromptWidget.mock.calls.length + tui.closeInputPrompt.mock.calls.length).toBe(1);
+    }
+);
+
+it('does not close another TUI prompt when AskUser expires between questions', async () => {
+    jest.useFakeTimers();
+    Setting.updateInstanceData({ task_config: { interaction_timeout_sec: 1 } });
+    const tui = fakeTui();
+    const provider = new TUIAskUserProvider(tui);
+    const pending = provider.prompt({ requestId: 'ask-between', taskId: 'child', taskName: 'Task', questions });
+    const questionWidget = tui.widgets[0] as AskUserWidget;
+    const otherWidget = {};
+    jest.advanceTimersByTime(990);
+    questionWidget.onDone?.(['A']);
+    tui.isInputBlocked.mockReturnValue(true);
+    tui.closeInputPrompt.mockReturnValue(otherWidget);
+    jest.advanceTimersByTime(10);
+
+    await expect(pending).resolves.toEqual({ answers: {}, cancelled: true });
+    expect(tui.inputArea.hidePromptWidget).not.toHaveBeenCalled();
+    expect(tui.closeInputPrompt.mock.calls).toEqual([[questionWidget]]);
+    expect(tui.focusAfterInputPromptClose).toHaveBeenCalledWith(otherWidget);
+    expect(tui.focusInputAreaIfAvailable).not.toHaveBeenCalled();
+});
+
+it.each(['askUser', 'exitPlanMode'] as const)(
+    'does not display or publish an expired queued %s request',
+    async (kind) => {
+        jest.useFakeTimers();
+        Setting.updateInstanceData({ task_config: { interaction_timeout_sec: 1 } });
+        const tui = fakeTui();
+        const channel = fakeChannel();
+        const ask = new TUIAskUserProvider(tui, channel);
+        const exit = new TUIExitPlanModeProvider(tui, channel);
+        const prompt = (requestId: string) =>
+            kind === 'askUser'
+                ? ask.prompt({ requestId, taskId: 'child', taskName: 'Task', questions })
+                : exit.promptAndSwitch('# Plan', '/work/.plan/ship.md', 'child', 'Task', {
+                      planRelativePath: '.plan/ship.md'
+                  });
+        const active = prompt('first');
+        const queued = prompt('second');
+        const firstDelivery = kind === 'askUser' ? channel.ask : channel.exit;
+        jest.advanceTimersByTime(1000);
+
+        const expectedResponse = kind === 'askUser' ? { answers: {}, cancelled: true } : { action: 'continue-editing' };
+        await expect(active).resolves.toEqual(expectedResponse);
+        await expect(queued).resolves.toEqual(expectedResponse);
+        expect(tui.widgets).toHaveLength(1);
+        expect(kind === 'askUser' ? channel.ask : channel.exit).toBe(firstDelivery);
+    }
+);
+
+it('accepts the last AskUser answer just before the deadline', async () => {
+    jest.useFakeTimers();
+    Setting.updateInstanceData({ task_config: { interaction_timeout_sec: 1 } });
+    const tui = fakeTui();
+    const provider = new TUIAskUserProvider(tui);
+    const pending = provider.prompt({
+        requestId: 'ask-last-answer',
+        taskId: 'child',
+        taskName: 'Task',
+        questions: [questions[0]]
+    });
+    jest.advanceTimersByTime(999);
+    (tui.widgets[0] as AskUserWidget).onDone?.(['A']);
+    jest.advanceTimersByTime(1);
+
+    await expect(pending).resolves.toEqual({ answers: { 0: ['A'] } });
 });
 
 it('latches ExitPlanMode before an asynchronous mode switch', async () => {
@@ -135,7 +269,29 @@ it('latches ExitPlanMode before an asynchronous mode switch', async () => {
     await expect(result).resolves.toEqual({ action: 'execute-standard' });
 });
 
+it('expires queued permissions before checking cached grants at the same deadline', async () => {
+    jest.useFakeTimers();
+    Setting.updateInstanceData({ task_config: { interaction_timeout_sec: 1 } });
+    const tui = fakeTui();
+    const provider = new TUIPermissionPromptProvider(tui);
+    const read = { resourceType: 'file', action: 'read', resourcePath: '/work/a.txt' } as const;
+    const granted = provider.prompt([read], 'readFile', []);
+    (tui.widgets[0] as PermissionPromptWidget).onDone?.({ decision: 'allow', rememberScope: 'type' });
+    await granted;
+
+    const active = provider.prompt([{ ...read, action: 'write' }], 'writeFile', []);
+    const queued = provider.prompt([read], 'readFile', []);
+    jest.advanceTimersByTime(1000);
+
+    await expect(active).resolves.toMatchObject({ decision: 'deny', denyReason: 'timeout' });
+    await expect(queued).resolves.toMatchObject({ decision: 'deny', denyReason: 'timeout' });
+    expect(tui.widgets).toHaveLength(2);
+});
+
 it('publishes Permission only after it becomes active and reuses the typed option responses', async () => {
+    jest.useFakeTimers();
+    Setting.updateInstanceData({ task_config: { interaction_timeout_sec: 10 } });
+    const deadline = Date.now() + 10_000;
     const tui = fakeTui();
     const channel = fakeChannel();
     const provider = new TUIPermissionPromptProvider(tui, channel);
@@ -146,7 +302,7 @@ it('publishes Permission only after it becomes active and reuses the typed optio
         { taskId: 'child', taskName: 'Task', sourceTaskId: 'child' }
     );
     expect(tui.widgets[0]).toBeInstanceOf(PermissionPromptWidget);
-    expect(channel.permission.request.expiresAt).toBeUndefined();
+    expect(channel.permission.request.expiresAt).toBe(deadline);
     expect(channel.permission.answer(channel.permission.request.options[0].response)).toBe(true);
     await expect(result).resolves.toEqual({ decision: 'allow', rememberScope: 'none' });
 });

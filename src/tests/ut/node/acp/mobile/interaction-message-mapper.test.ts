@@ -118,6 +118,17 @@ test('failed is part of the only strict closed schema and recovery siblings rema
     });
 });
 
+test('validates the optional ACP permission deadline', () => {
+    const request = interactionVectors.permission.request;
+    const withDeadline = (expiresAt: number) => ({
+        ...request,
+        _meta: { opendesk: { ...request._meta.opendesk, expiresAt } }
+    });
+    assert.equal(parsePermissionRequest(request)._meta.opendesk.expiresAt, undefined);
+    assert.equal(parsePermissionRequest(withDeadline(1234))._meta.opendesk.expiresAt, 1234);
+    assert.throws(() => parsePermissionRequest(withDeadline(-1)));
+});
+
 test('validates answers against their active request', () => {
     const ask = parseAskUserRequest(interactionVectors.ask.request);
     const exit = parseExitPlanModeRequest(interactionVectors.exit.request);

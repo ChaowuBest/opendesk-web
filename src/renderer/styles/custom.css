@@ -4153,7 +4153,7 @@ agent-input[hide-disclaimer] .agent-input-footer {
 
 /* 展开宽度上限按"四个仅图标按钮"估算：标签已浮到按钮下方，不再占用菜单宽度。
    overflow 必须放开，否则绝对定位的标签会被菜单裁剪 */
-.od-user-msg-container:hover .od-msg-hover-menu,
+.od-user-msg-container:hover .od-msg-hover-menu:not(.od-msg-hover-menu--pinned),
 .od-assistant-msg-container:hover .od-msg-hover-menu {
     max-width: 220px;
     opacity: 1;
@@ -4170,7 +4170,7 @@ agent-input[hide-disclaimer] .agent-input-footer {
    避免新回合真正开始前用户重复点击同一个按钮。抑制挂在 task-view 根上而不是
    单条消息上，是因为动作会触发 reload 重建整个历史 DOM，挂在消息上的状态会随之丢失。
    选择器比上面的 :hover 展开规则多一个类，命中时以收起值覆盖。 */
-.od-msg-menu-suppressed .od-user-msg-container:hover .od-msg-hover-menu,
+.od-msg-menu-suppressed .od-user-msg-container:hover .od-msg-hover-menu:not(.od-msg-hover-menu--pinned),
 .od-msg-menu-suppressed .od-assistant-msg-container:hover .od-msg-hover-menu {
     max-width: 0;
     opacity: 0;
@@ -4186,8 +4186,17 @@ agent-input[hide-disclaimer] .agent-input-footer {
 
 /* 消息编辑态：菜单常驻展开（不随鼠标移出折叠），按钮高亮提示可提交 */
 .od-msg-hover-menu--pinned {
-    max-width: 220px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    min-width: 0;
+    max-width: 100%;
     opacity: 1;
+}
+
+.od-msg-hover-menu--pinned .od-msg-action-btn {
+    min-width: 0;
+    min-height: 26px;
+    height: auto;
 }
 
 .od-msg-hover-menu--pinned .od-msg-action-btn--send-again {
@@ -4202,20 +4211,38 @@ agent-input[hide-disclaimer] .agent-input-footer {
     color: var(--chat-accent);
 }
 
-.od-msg-hover-menu--pinned .od-msg-action-btn--send-again .od-msg-action-label {
-    /* 编辑态只有这一个按钮，不存在推挤相邻按钮的问题，标签继续在按钮内展开：
-       向下浮出的长文案（"发送并重新执行"）会在消息右端撑出横向溢出 */
+.od-msg-hover-menu--pinned .od-msg-action-btn .od-msg-action-label {
+    /* 编辑动作的本地化标签参与布局，窄窗口中可换行。 */
     position: static;
-    /* 回到 flex 流布局，必须撤掉绝对定位那套居中位移 */
     translate: none;
-    max-width: 88px;
-    /* 回到按钮内就要自己负责裁剪：超长文案溢出按钮右缘，同样会把聊天区的横向
-       滚动条撑出来（编辑态下消息一被悬停，菜单的 overflow 就放开了） */
-    overflow: hidden;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
     clip-path: none;
     opacity: 1;
     padding-left: 4px;
+}
+
+.od-msg-hover-menu--pinned .od-msg-action-btn--send-again .od-msg-action-label {
     color: var(--chat-accent);
+}
+
+/* 编辑态的"取消编辑"与"发送并重新执行"同为带文字按钮：两者并排常驻显示，
+   文字整体放进按钮内（与 send-again 同一套流内标签规则），否则一侧有文字
+   一侧只有图标，看起来不像同一组动作 */
+.od-msg-hover-menu--pinned .od-msg-action-btn--cancel-edit .od-msg-action-label {
+    color: var(--chat-ink2);
+}
+
+/* 正文未改动时"取消编辑"不出现（hidden 属性）：此时既没有要丢弃的改动，
+   也没有可提交的内容，留一个按钮只会让人以为能撤销什么 */
+.od-msg-hover-menu--pinned .od-msg-action-btn--cancel-edit[hidden] {
+    display: none;
+}
+
+/* 取消是次要动作：悬停时文字加深，但不给 send-again 那样的强调底色 */
+.od-msg-hover-menu--pinned .od-msg-action-btn--cancel-edit:hover .od-msg-action-label {
+    color: var(--chat-ink);
 }
 
 /* 正文未改动时按钮 disabled：不呈现为可点的强调态（须排在 :hover 之后） */
@@ -4227,6 +4254,53 @@ agent-input[hide-disclaimer] .agent-input-footer {
 
 .od-msg-hover-menu--pinned .od-msg-action-btn--send-again:disabled .od-msg-action-label {
     color: var(--chat-ink3);
+}
+
+/* 用户消息的编辑草稿胶囊：编辑态因失焦退出后内容不丢弃，改为挂在操作菜单上方的胶囊，
+   点击（或点菜单里的"编辑"）即恢复草稿并删掉这个胶囊。
+   右对齐贴聊天区右缘，宽度随文案走而不是撑满整行；用 amber 而不是强调红，
+   因为它是"未完成"的提示而非错误。 */
+.od-user-msg-draft-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    align-self: flex-end;
+    max-width: 100%;
+    height: 24px;
+    margin-right: 4px;
+    padding: 0 10px;
+    border: none;
+    border-radius: 9999px;
+    background: var(--chat-amber-soft);
+    color: var(--chat-ink2);
+    font-size: var(--fs-xs);
+    line-height: 1;
+    cursor: pointer;
+    transition:
+        background 0.15s ease,
+        color 0.15s ease;
+}
+
+/* 悬停：保留 amber 底色只加深文字（浅/深色都够对比），指上去有明确的"可点击"反馈 */
+.od-user-msg-draft-pill:hover {
+    color: var(--chat-ink);
+}
+
+.od-user-msg-draft-pill:active {
+    transform: scale(0.98);
+}
+
+.od-user-msg-draft-pill svg {
+    flex-shrink: 0;
+    color: var(--chat-amber);
+    pointer-events: none;
+}
+
+.od-user-msg-draft-pill-label {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    pointer-events: none;
 }
 
 .od-msg-action-btn {

@@ -40,12 +40,14 @@ import type {
 } from '../../aikernel/security/permission';
 import { createPermissionDeliveryOptions } from '../../aikernel/security/permission-delivery-options.js';
 import { RemoteFinishBarrier } from '../../aikernel/interaction/remote-finish-barrier.js';
+import { getInteractionTimeoutMs } from '../../utils/setting.js';
 import type {
     InteractionDeliveryChannel,
     InteractionDeliveryHandle,
     InteractionRemoteSettlement
 } from '../../aikernel/interaction/delivery.js';
 import { takeItem } from './interactionLatch.js';
+import { startInteractionTimeout } from './interactionTimeout.js';
 import chalk from 'chalk';
 import { logger } from '../../utils/logger.js';
 import { t } from '../../../locale/index.js';
@@ -375,6 +377,9 @@ interface QueuedPermissionRequest {
     delivery?: InteractionDeliveryHandle;
     /** Endpoint generation this request was published to, so a re-offer never repeats. */
     deliveredGeneration?: number;
+    deadlineMs: number;
+    /** 用户交互超时定时器：入队即启动，排队等待不会延长等待时长。 */
+    timeoutTimer?: ReturnType<typeof setTimeout>;
 }
 
 /**
@@ -430,16 +435,21 @@ export class TUIPermissionPromptProvider implements PermissionPromptProvider {
         context?: PermissionPromptContext
     ): Promise<PermissionUserResponse> {
         return new Promise<PermissionUserResponse>((resolve) => {
-            this.queue.push({
+            const timeoutMs = getInteractionTimeoutMs();
+            const item: QueuedPermissionRequest = {
                 requestId: `perm-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
                 requests,
                 toolName,
                 prefixOptions,
                 taskInfo,
                 context,
+                deadlineMs: Date.now() + timeoutMs,
                 resolve,
                 settled: false
-            });
+            };
+            // 入队即启动超时：排队等待与远端重发都不会延长这条请求的等待时长
+            item.timeoutTimer = startInteractionTimeout(timeoutMs, () => this.settleTimedOut(item));
+            this.queue.push(item);
             // 标记有请求待处理，避免 taskview 在此期间渲染 tool card
             this.isPending = true;
             // 配置/overlay 模式下不入队显示，等退出后再处理
@@ -448,6 +458,23 @@ export class TUIPermissionPromptProvider implements PermissionPromptProvider {
             }
             this.processQueue();
         });
+    }
+
+    /**
+     * 用户交互超时：无论请求仍在排队还是已经显示，都按 timeout 拒绝并推进队列，
+     * 避免一条无人应答的授权请求把后续请求和 TUI 一直挂住。
+     */
+    private settleTimedOut(item: QueuedPermissionRequest): void {
+        if (item.settled) return;
+        const active = this.current === item;
+        if (!active) {
+            const queueIndex = this.queue.indexOf(item);
+            if (queueIndex >= 0) this.queue.splice(queueIndex, 1);
+        }
+        logger.warn(`TUI permission prompt timed out (request=${item.requestId}), denying`);
+        if (this.queue.length === 0) this.isPending = false;
+        this.settlePermissionItem(item, { decision: 'deny', rememberScope: 'none', denyReason: 'timeout' }, 'timeout');
+        if (!active) this.openDeskTUI.tui.requestRender();
     }
 
     /**
@@ -622,9 +649,16 @@ export class TUIPermissionPromptProvider implements PermissionPromptProvider {
 
         // 自动批准匹配已授权规则的请求，无需弹窗
         while (this.queue.length > 0) {
-            const autoResponse = this.tryAutoResolve(this.queue[0]);
+            const item = this.queue[0];
+            if (item.deadlineMs <= Date.now()) {
+                this.settleTimedOut(item);
+                continue;
+            }
+            const autoResponse = this.tryAutoResolve(item);
             if (!autoResponse) break;
             const autoItem = this.queue.shift()!;
+            if (autoItem.timeoutTimer) clearTimeout(autoItem.timeoutTimer);
+            autoItem.timeoutTimer = undefined;
             if (takeItem(autoItem)) autoItem.resolve(autoResponse);
         }
 
@@ -670,7 +704,7 @@ export class TUIPermissionPromptProvider implements PermissionPromptProvider {
      */
     private reofferCurrentToMobile(generation: number): void {
         const item = this.current;
-        if (!item || item.settled) return;
+        if (!item || item.settled || item.deadlineMs <= Date.now()) return;
         if (item.deliveredGeneration === generation) return;
         this.publishPermissionToMobile(item);
     }
@@ -685,6 +719,7 @@ export class TUIPermissionPromptProvider implements PermissionPromptProvider {
                 requestId: item.requestId,
                 sourceTaskId,
                 ...(item.taskInfo?.sourceTaskName ? { taskName: item.taskInfo.sourceTaskName } : {}),
+                expiresAt: item.deadlineMs,
                 toolName: item.toolName,
                 resources: item.requests.map((request) => request.resourcePath),
                 options
@@ -700,10 +735,17 @@ export class TUIPermissionPromptProvider implements PermissionPromptProvider {
     private settlePermissionItem(
         item: QueuedPermissionRequest,
         response: PermissionUserResponse,
-        source: 'local' | 'mobile' | 'rule' | 'cancel',
+        source: 'local' | 'mobile' | 'rule' | 'cancel' | 'timeout',
         settlement?: InteractionRemoteSettlement
     ): boolean {
+        if (item.settled) return false;
+        if (source !== 'timeout' && source !== 'cancel' && item.deadlineMs <= Date.now()) {
+            this.settleTimedOut(item);
+            return false;
+        }
         if (!takeItem(item)) return false;
+        if (item.timeoutTimer) clearTimeout(item.timeoutTimer);
+        item.timeoutTimer = undefined;
         const active = this.current === item;
         let restored: Component | null = null;
         if (active) {
@@ -717,6 +759,7 @@ export class TUIPermissionPromptProvider implements PermissionPromptProvider {
         }
         if (source === 'rule') item.delivery?.close('resolved');
         if (source === 'cancel') item.delivery?.close('cancelled');
+        if (source === 'timeout') item.delivery?.close('timeout');
         item.resolve(response);
         if (active) {
             this.openDeskTUI.focusAfterInputPromptClose(restored);

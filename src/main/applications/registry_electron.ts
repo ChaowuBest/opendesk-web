@@ -176,7 +176,8 @@ export function initializeRegistryProtocols() {
  */
 export function registerApplicationRegistryHandlers(
     ipcMain: Electron.IpcMain,
-    ensureFullyLoaded: () => Promise<void> = () => ApplicationRegistry.ensureFullyLoaded(),
+    ensureFullyLoaded: (forTaskView?: boolean) => Promise<void> = (forTaskView) =>
+        forTaskView ? ApplicationRegistry.waitForTaskViewResources() : ApplicationRegistry.ensureFullyLoaded(),
     ensureApplicationLoaded: (bundleName: string) => Promise<void> = (bundleName) =>
         ApplicationRegistry.ensureApplicationLoaded(bundleName)
 ) {
@@ -190,9 +191,9 @@ export function registerApplicationRegistryHandlers(
     ipcMain.handle('applicationRegistry:getApplicationList', async (_event) => {
         return { status: 'ok', data: ApplicationRegistry.getApplicationMenuList() };
     });
-    ipcMain.handle('applicationRegistry:ensureFullyLoaded', async () => {
+    ipcMain.handle('applicationRegistry:ensureFullyLoaded', async (_event, forTaskView: unknown) => {
         try {
-            await ensureFullyLoaded();
+            await ensureFullyLoaded(forTaskView === true);
             return { status: 'ok' };
         } catch (error) {
             return { status: 'error', message: formatIpcError(error) };

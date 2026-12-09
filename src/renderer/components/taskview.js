@@ -87,6 +87,9 @@ const EDIT_ICON_SVG =
     '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>';
 const RESEND_ICON_SVG =
     '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>';
+// 取消编辑：叉号与其它面板的关闭/取消图标一致
+const CANCEL_EDIT_ICON_SVG =
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 6-12 12"/><path d="M6 6l12 12"/></svg>';
 // "从这里继续对话"：圆框把动作收成一个"动作按钮"（与周围纯线条图标区分开），
 // 圆内箭头表示"从这里接着往前走"，不会和"重新生成"的回环箭头、"再次发送"的纸飞机混淆。
 // 圆环取 r=10（与重新生成的 r=9 弧线视觉外径相当），闭合圆看起来比开口弧小，需要略放大才等重。
@@ -545,6 +548,14 @@ class TaskView extends HTMLElement {
         this._inputQueueRevision = 0;
         /** @type {Map<string, Set<number>>} 跟踪已渲染的用户消息 part（message_id → part_index 集合），防止重复渲染 */
         this._renderedUserParts = new Map();
+        /**
+         * @type {Map<string, {value: string, rawText: string}>} 用户消息编辑草稿（按 message_id 索引）。
+         * 编辑态因失焦退出时内容不丢弃而是暂存于此，消息下方挂出「这里有你的编辑草稿」胶囊供恢复。
+         * 只存在于本视图实例内：任务视图被销毁（切换任务释放、关闭应用）时草稿随之丢弃。
+         */
+        this._userMessageEditDrafts = new Map();
+        this._activeUserMessageEdit = null;
+        this._userMessageEditInFlight = false;
         /** @type {Map<string, Array<object>>} 增量消息的完整 part 快照。 */
         this._assistantPartsByMessage = new Map();
         /** @type {Map<string, {isRunning: boolean}>} assistant 输出重绘所需的渲染状态。 */
@@ -2948,9 +2959,20 @@ class TaskView extends HTMLElement {
     }
 
     _renderInitialHistoryWindow(messages, options = {}) {
+        this._activeUserMessageEdit?.close(true);
         this._chatFind?.refresh();
         this._navigationHistorySource = null;
         this._historyMessages = Array.isArray(messages) ? messages : [];
+        if (this._userMessageEditDrafts.size > 0) {
+            const retainedIds = new Set(
+                this._historyMessages
+                    .filter((message) => message.role === 'user' && shouldRenderUserHistoryMessage(message))
+                    .map((message) => message.message_id)
+            );
+            for (const messageId of this._userMessageEditDrafts.keys()) {
+                if (!retainedIds.has(messageId)) this._userMessageEditDrafts.delete(messageId);
+            }
+        }
         this._historyGoalEvaluationRecords = getTaskGoalEvaluationRecords(options.goal, options.goalFinalSnapshots);
         this._historyRenderStartIndex = TaskView.findHistoryBatchStart(
             this._historyMessages,
@@ -3008,6 +3030,8 @@ class TaskView extends HTMLElement {
         }
 
         historyContainer.innerHTML = htmlParts.join('');
+        // 草稿表挂在视图实例上，整体重建 DOM 后要把胶囊补回对应消息下方
+        this._restoreUserMessageDraftPills();
         if (shouldRestorePendingGoalEdit) {
             this._showWaitingAssistantPlaceholder({ force: true });
         }
@@ -3048,6 +3072,8 @@ class TaskView extends HTMLElement {
                     enhanceToolPreviewCards(element);
                     renderMermaidBlocks(element);
                 }
+                // 补载的历史消息若持有草稿，胶囊要一并挂回
+                this._restoreUserMessageDraftPills();
             }
 
             if (preserveScrollPosition) {
@@ -7838,6 +7864,60 @@ class TaskView extends HTMLElement {
         }
     }
 
+    /**
+     * 消息下方「这里有你的编辑草稿」胶囊。编辑态因失焦退出后内容不再丢弃，
+     * 而是由这个胶囊承载，点击即恢复编辑（见 _handleDraftPillClick）。
+     */
+    static renderUserMessageDraftPill(messageId) {
+        return `<button class="od-user-msg-draft-pill" type="button" data-draft-pill-for="${escapeHtml(messageId)}" title="${escapeHtml(taskViewT('renderer.taskview.edit.draftPillHint'))}">${EDIT_ICON_SVG}<span class="od-user-msg-draft-pill-label">${escapeHtml(taskViewT('renderer.taskview.edit.draftPill'))}</span></button>`;
+    }
+
+    /** 让消息下方的草稿胶囊与草稿表保持一致：无草稿时移除，有草稿时插在 meta row（含操作菜单）上方。 */
+    _syncUserMessageDraftPill(messageId) {
+        const container = this.querySelector(`#user-msg-${CSS.escape(messageId)}`);
+        if (!container) return;
+        const existing = container.querySelector('.od-user-msg-draft-pill');
+        const draft = this._userMessageEditDrafts.get(messageId);
+        if (draft) {
+            const textBubble = container.querySelector('.od-user-msg .markdown-body');
+            if (!textBubble || draft.rawText !== TaskView.getUserMessageEditText(container, textBubble)) {
+                this._userMessageEditDrafts.delete(messageId);
+            }
+        }
+        if (!this._userMessageEditDrafts.has(messageId)) {
+            existing?.remove();
+            return;
+        }
+        // 已挂着就不重建：补载历史/多次同步时避免无谓的 DOM 抖动
+        if (existing) return;
+        const anchor = container.querySelector('.od-msg-meta-row');
+        const html = TaskView.renderUserMessageDraftPill(messageId);
+        if (anchor) anchor.insertAdjacentHTML('beforebegin', html);
+        else container.insertAdjacentHTML('beforeend', html);
+    }
+
+    /** 历史 DOM 整体重建后补挂草稿胶囊（草稿表挂在视图实例上，重建不影响其内容）。 */
+    _restoreUserMessageDraftPills() {
+        if (this._userMessageEditDrafts.size === 0) return;
+        for (const messageId of this._userMessageEditDrafts.keys()) {
+            this._syncUserMessageDraftPill(messageId);
+        }
+    }
+
+    static getUserMessageEditText(container, textBubble) {
+        return (container.dataset.rawText || textBubble.textContent || '').replace(/\r\n?/g, '\n').replace(/\n+$/, '');
+    }
+
+    _handleDraftPillClick(e) {
+        const pill = e.target.closest('.od-user-msg-draft-pill');
+        if (!pill) return;
+        const messageId = pill.dataset.draftPillFor;
+        if (!this._userMessageEditDrafts.has(messageId)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this._handleEditUserMessage(messageId);
+    }
+
     _handleEditUserMessage(messageId) {
         const container = this.querySelector(`#user-msg-${CSS.escape(messageId)}`);
         if (!container) return;
@@ -7849,72 +7929,88 @@ class TaskView extends HTMLElement {
         // 已在编辑态时忽略重复进入：否则下面捕获的 originalHtml / originalMenuHtml 都是编辑态
         // 快照，退出编辑后正文会被还原成一个没有监听器的 textarea，菜单也永久停在编辑态
         if (bubble.classList.contains('od-user-msg-editing')) return;
-        const rawText = (container.dataset.rawText || textBubble.textContent || '').replace(/\n+$/, '');
+        if (this._userMessageEditInFlight || this._activeUserMessageEdit?.isSubmitting()) return;
+        this._activeUserMessageEdit?.close(true);
+        const rawText = TaskView.getUserMessageEditText(container, textBubble);
+        // 存在未提交草稿时以草稿为初始内容：点击胶囊或"编辑"按钮都走这条路径，
+        // 取出即消费，胶囊随编辑态一起消失
+        const draft = this._userMessageEditDrafts.get(messageId);
+        this._userMessageEditDrafts.delete(messageId);
+        this._syncUserMessageDraftPill(messageId);
+        const initialText = draft?.rawText === rawText ? draft.value : rawText;
         const originalHtml = textBubble.innerHTML;
 
         bubble.classList.add('od-user-msg-editing');
 
         // 编辑态下底部菜单只保留常驻高亮的"发送并重新执行"，避免出现"复制/编辑"等对当前编辑无意义的动作。
-        // 初始内容与原文一致，按钮先置为禁用，由输入事件按 isUnchanged() 同步。
+        // "取消编辑"与它成对出现，初始状态由下方 syncMenuState 按内容同步。
+        // "取消编辑"与它成对出现：只要正文被改动过就给出口，用户不必点外部去丢掉改动
+        // （那条路径会把内容暂存成草稿并挂出胶囊，反而更绕）。
         const hoverMenu = container.querySelector('.od-msg-hover-menu');
         const originalMenuHtml = hoverMenu ? hoverMenu.innerHTML : '';
         let sendAgainBtn = null;
+        let cancelEditBtn = null;
         if (hoverMenu) {
             hoverMenu.classList.add('od-msg-hover-menu--pinned');
-            hoverMenu.innerHTML = `<button class="od-msg-action-btn od-msg-action-btn--send-again" type="button" disabled title="${escapeHtml(taskViewT('renderer.taskview.menu.sendAgainHint'))}">${RESEND_ICON_SVG}<span class="od-msg-action-label">${taskViewT('renderer.taskview.action.resubmit')}</span></button>`;
+            hoverMenu.innerHTML = `<button class="od-msg-action-btn od-msg-action-btn--cancel-edit" type="button" hidden title="${escapeHtml(taskViewT('renderer.taskview.edit.cancelEditHint'))}">${CANCEL_EDIT_ICON_SVG}<span class="od-msg-action-label">${escapeHtml(taskViewT('renderer.taskview.edit.cancelEdit'))}</span></button><button class="od-msg-action-btn od-msg-action-btn--send-again" type="button" disabled title="${escapeHtml(taskViewT('renderer.taskview.menu.sendAgainHint'))}">${RESEND_ICON_SVG}<span class="od-msg-action-label">${escapeHtml(taskViewT('renderer.taskview.action.resubmit'))}</span></button>`;
             sendAgainBtn = hoverMenu.querySelector('.od-msg-action-btn--send-again');
+            cancelEditBtn = hoverMenu.querySelector('.od-msg-action-btn--cancel-edit');
         }
 
         const textarea = document.createElement('textarea');
         textarea.className = 'od-user-msg-editor';
-        textarea.value = rawText;
+        textarea.value = initialText;
         textarea.rows = 1;
         textBubble.innerHTML = '';
         textBubble.appendChild(textarea);
 
-        textarea.focus();
-        textarea.setSelectionRange(rawText.length, rawText.length);
-
         let editing = true;
         let submitting = false;
+        let savedDraft;
 
         /**
-         * 正文被清空或与原文一致时提交没有意义，此时禁用"发送并重新执行"。
-         * 两侧都要 trim：rawText 取自 dataset.rawText，只裁过尾随换行，原文带首尾空格时
-         * 单侧 trim 会让"一字未改"被判成已改动，按钮一进编辑态就可点。
+         * 正文与原文一致（含只差首尾空白）或已被清空时不算改动：提交没有意义，
+         * "发送并重新执行"禁用、"取消编辑"也不出现——此时退出编辑只需点外部或按 Esc，
+         * 本来也不会留草稿。
          */
-        const isUnchanged = () => {
+        const isModified = () => {
             const value = textarea.value.trim();
-            return !value || value === rawText.trim();
+            return !!value && value !== rawText.trim();
         };
 
-        const syncSendAgainState = () => {
-            if (sendAgainBtn) sendAgainBtn.disabled = isUnchanged();
+        const syncMenuState = () => {
+            if (sendAgainBtn) sendAgainBtn.disabled = !isModified();
+            // 有改动才需要显式的"丢弃"出口；恢复成原文后又收回，避免留下一个无意义的按钮
+            if (cancelEditBtn) cancelEditBtn.hidden = !isModified();
         };
-        syncSendAgainState();
-        textarea.addEventListener('input', syncSendAgainState);
+        syncMenuState();
+        textarea.addEventListener('input', syncMenuState);
 
-        const cleanup = () => {
+        const close = (saveDraft = false) => {
+            if (!editing) return;
+            editing = false;
+            this._activeUserMessageEdit = null;
+            document.removeEventListener('mousedown', outsideInteractionHandler);
+            document.removeEventListener('focusin', outsideInteractionHandler);
             bubble.classList.remove('od-user-msg-editing');
             if (hoverMenu) {
                 hoverMenu.classList.remove('od-msg-hover-menu--pinned');
                 hoverMenu.innerHTML = originalMenuHtml;
             }
-            document.removeEventListener('mousedown', outsideClickHandler);
-        };
-
-        const restoreOriginal = () => {
-            if (!editing) return;
-            editing = false;
-            cleanup();
+            // 与原文一致（含只差首尾空白）或已被清空时不暂存。
+            if (saveDraft && isModified()) {
+                savedDraft = { value: textarea.value, rawText };
+                this._userMessageEditDrafts.set(messageId, savedDraft);
+            }
             textBubble.innerHTML = originalHtml;
+            this._syncUserMessageDraftPill(messageId);
         };
 
         /** 回车与"重新发送"按钮共用的提交路径。 */
         const submitEdit = async () => {
             if (!editing || submitting) return;
-            if (isUnchanged()) {
-                restoreOriginal();
+            if (!isModified()) {
+                close();
                 return;
             }
             const newText = textarea.value.trim();
@@ -7929,20 +8025,28 @@ class TaskView extends HTMLElement {
                 // 编辑消息场景：回车默认触发"继续对话"
                 enterToConfirm: true
             });
-            submitting = false;
+            if (!editing) return;
             if (!confirmed) {
+                submitting = false;
                 textarea.focus();
                 return;
             }
-            editing = false;
-            cleanup();
+            textarea.readOnly = true;
+            const connectionEpoch = this._connectionEpoch;
+            this._userMessageEditInFlight = true;
             try {
                 await window.taskManagerAPI.rewindToUserMessage(this.task_id, messageId, {
                     resubmit: true,
                     overrideMessageText: newText
                 });
-                await this.reload();
+                close();
+                if (savedDraft && this._userMessageEditDrafts.get(messageId) === savedDraft) {
+                    this._userMessageEditDrafts.delete(messageId);
+                    this._syncUserMessageDraftPill(messageId);
+                }
+                if (connectionEpoch === this._connectionEpoch) await this.reload();
             } catch (err) {
+                close(true);
                 console.error('Failed to edit and resubmit:', err);
                 window.notificationAPI?.sendNotification?.(
                     'error',
@@ -7950,16 +8054,18 @@ class TaskView extends HTMLElement {
                     taskViewT('renderer.taskview.menu.operationFailed'),
                     err?.message || String(err)
                 );
-                textBubble.innerHTML = originalHtml;
+            } finally {
+                this._userMessageEditInFlight = false;
             }
         };
 
-        const outsideClickHandler = (e) => {
+        const outsideInteractionHandler = (e) => {
             if (!editing || submitting) return;
             if (textBubble.contains(e.target)) return;
-            // 点"重新发送"按钮不算点到外部，否则编辑态先被撤销、按钮点击落空
+            // 点"重新发送"/"取消编辑"按钮不算点到外部，否则编辑态先被撤销、按钮点击落空
             if (sendAgainBtn && sendAgainBtn.contains(e.target)) return;
-            restoreOriginal();
+            if (cancelEditBtn && cancelEditBtn.contains(e.target)) return;
+            close(true);
         };
 
         /** 提交编排：showConfirmModal 抛错时不能让 submitting 卡死，否则按钮与回车都失效。 */
@@ -7967,6 +8073,7 @@ class TaskView extends HTMLElement {
             submitEdit().catch((err) => {
                 console.error('Failed to submit edited message:', err);
                 submitting = false;
+                if (editing) textarea.focus();
             });
         };
 
@@ -7978,8 +8085,17 @@ class TaskView extends HTMLElement {
             runSubmit();
         });
 
+        // "取消编辑"：显式丢弃当前改动并退出编辑态，不暂存草稿、不再挂出胶囊。
+        // 与点外部的区别就在这里——外部失焦是"先存着，晚点接着改"，这个是"不要了"。
+        cancelEditBtn?.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!editing || submitting) return;
+            close();
+        });
+
         textarea.addEventListener('keydown', (e) => {
-            if (!editing) return;
+            if (!editing || submitting) return;
             // 输入法（IME）组合期间不拦截按键，避免选词回车被误判为提交
             if (e.isComposing || e.keyCode === 229) return;
             if (e.key === 'Enter' && !e.shiftKey) {
@@ -7987,13 +8103,15 @@ class TaskView extends HTMLElement {
                 runSubmit();
             } else if (e.key === 'Escape') {
                 e.preventDefault();
-                restoreOriginal();
+                close();
             }
         });
 
-        setTimeout(() => {
-            document.addEventListener('mousedown', outsideClickHandler);
-        }, 0);
+        this._activeUserMessageEdit = { messageId, close, isSubmitting: () => submitting };
+        document.addEventListener('mousedown', outsideInteractionHandler);
+        document.addEventListener('focusin', outsideInteractionHandler);
+        textarea.focus();
+        textarea.setSelectionRange(initialText.length, initialText.length);
     }
 
     async _handleResubmitUserMessage(messageId) {
@@ -8124,6 +8242,10 @@ class TaskView extends HTMLElement {
         // 消息 hover 菜单按钮事件代理
         this._handleMsgActionClick = this._handleMsgActionClick.bind(this);
         this.addEventListener('click', this._handleMsgActionClick);
+
+        // 用户消息编辑草稿胶囊：点击恢复编辑
+        this._handleDraftPillClick = this._handleDraftPillClick.bind(this);
+        this.addEventListener('click', this._handleDraftPillClick);
 
         // Bubble mode hover handlers
         this._handleReasoningHoverEnter = this._handleReasoningHoverEnter.bind(this);
@@ -8279,6 +8401,13 @@ class TaskView extends HTMLElement {
                     }
                     if (progress.type === 'user') {
                         this._consumeGoalEditReminder(progress);
+                    } else if (progress.type === 'user_replace') {
+                        // 后台或历史窗口外的消息也可能持有针对旧正文的草稿。
+                        const activeEdit = this._activeUserMessageEdit;
+                        if (activeEdit?.messageId === progress.message_id) activeEdit.close();
+                        if (this._userMessageEditDrafts.delete(progress.message_id)) {
+                            this._syncUserMessageDraftPill(progress.message_id);
+                        }
                     }
                     // 后台任务或正在 reload 时跳过 DOM 操作，避免无效渲染。
                     // 用户切回时 openTask() 会调用 reload() 补齐所有跳过的更新。
@@ -8449,6 +8578,12 @@ class TaskView extends HTMLElement {
         this._chatFind = null;
         this._chatNavigation?.destroy();
         this._chatNavigation = null;
+        // 编辑草稿只随视图驻留：视图销毁（切换任务释放/关闭应用）时按预期丢弃
+        this._activeUserMessageEdit?.close();
+        for (const messageId of this._userMessageEditDrafts.keys()) {
+            this._userMessageEditDrafts.delete(messageId);
+            this._syncUserMessageDraftPill(messageId);
+        }
         // previewer 的容器注册表对历史/消息容器是强引用，销毁前显式解除，
         // 避免已销毁视图的整棵 DOM 驻留到下一次主题变更才被清理
         untrackPreviewerContainers(this);
@@ -8485,6 +8620,7 @@ class TaskView extends HTMLElement {
         this._dismissExportMenu();
         this.removeEventListener('click', this._handleProcessToggleClick);
         this.removeEventListener('click', this._handleReasoningToggleClick);
+        this.removeEventListener('click', this._handleDraftPillClick);
         this._disconnectAgentInputRequests?.();
         this._disconnectAgentInputRequests = null;
         this.removeEventListener('mouseover', this._handleReasoningHoverEnter);

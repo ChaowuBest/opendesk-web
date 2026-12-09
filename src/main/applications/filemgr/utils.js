@@ -16,3 +16,15 @@ export function resolveDriveRootPath(value, platform) {
     }
     return value;
 }
+
+/**
+ * 主动让出一轮宏任务。
+ *
+ * FileMgr 的索引写入依赖 better-sqlite3 同步引擎，await 只是回到同一段微任务队列，
+ * 不会把线程还给消息循环；只有 setImmediate 这样的宏任务边界才会让父端口上排队的
+ * 请求有机会执行。扫描、索引删除、全文索引的批次之间调用本函数，避免一次全量操作
+ * 独占 worker 线程几十秒、把其他应用（如 agentoffice 的 staff 列表）一起挂住。
+ */
+export function yieldToEventLoop() {
+    return new Promise((resolve) => setImmediate(resolve));
+}

@@ -36,7 +36,7 @@ import {
 } from './document-retrieval/common/full-text-search.js';
 import { buildFullTextBatch, FULL_TEXT_BATCH_LIMIT } from './document-retrieval/common/full-text-build.js';
 import { CODES } from './document-retrieval/contract.js';
-import { resolveDriveRootPath } from './utils.js';
+import { resolveDriveRootPath, yieldToEventLoop } from './utils.js';
 import { getOpendeskDirectory, Setting } from '../../utils/setting.js';
 import { z } from 'zod';
 import { logger } from '../../utils/logger.js';
@@ -1601,6 +1601,8 @@ class FSStorage {
                     }
                     counts[result.kind]++;
                 }
+                // 处理本批结果后再让出，下一轮会重新校验存储代次及待处理控制请求。
+                await yieldToEventLoop();
             }
         } catch (error) {
             outcome = current() ? 'stopped' : 'stale';
@@ -1795,7 +1797,7 @@ class FSStorage {
     async _removeRootFromItems(
         root,
         shouldRemove = () => true,
-        { deleteEmptyRefs = true, keepEmptyRefsIf = () => false } = {}
+        { deleteEmptyRefs = true, keepEmptyRefsIf = () => false, betweenDeleteBatches } = {}
     ) {
         const all = await this._searchItemsUnderRoot(root);
 
@@ -1830,7 +1832,7 @@ class FSStorage {
             }
         }
 
-        if (toDelete.length > 0) await this.storage.delete(toDelete);
+        if (toDelete.length > 0) await this.storage.delete(toDelete, betweenDeleteBatches);
         if (toUpdate.length > 0) await this.storage.update(toUpdate, { indexers: ['BaseIndexer'] });
 
         return { deleted: toDelete.length, detached: toUpdate.length };
@@ -1882,6 +1884,7 @@ class FSStorage {
      * @param {{ activeRoots?: string[], failedDirectories?: Set<string> }} [options]
      */
     async removeDeletedFiles(scannerRoot, scannedPaths, { activeRoots = [], failedDirectories = new Set() } = {}) {
+        const startedAt = performance.now();
         const isProtected = failedDirectoryMatcher(failedDirectories);
         const otherRoots = activeRoots.filter((root) => root !== scannerRoot);
         try {
@@ -1890,10 +1893,14 @@ class FSStorage {
                 (itemId) => !scannedPaths.has(itemId) && !isProtected(itemId),
                 {
                     deleteEmptyRefs: true,
-                    keepEmptyRefsIf: (itemPath) => otherRoots.some((root) => isSameOrAncestor(root, itemPath))
+                    keepEmptyRefsIf: (itemPath) => otherRoots.some((root) => isSameOrAncestor(root, itemPath)),
+                    betweenDeleteBatches: yieldToEventLoop
                 }
             );
-            logger.info(`[filemgr] root ${scannerRoot}: delete=${deleted}, detach=${detached}`);
+            logger.info(
+                `[filemgr] root ${scannerRoot}: delete=${deleted}, detach=${detached}, ` +
+                    `elapsedMs=${Math.round(performance.now() - startedAt)}`
+            );
         } finally {
             this._clearPerRootCountsCache(scannerRoot);
         }

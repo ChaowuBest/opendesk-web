@@ -3,8 +3,12 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { MessageChannel as WorkerMessageChannel } from 'node:worker_threads';
+import AgentOfficeWorker from '../../../../main/applications/agentoffice/worker.js';
 import FileManagerWorker from '../../../../main/applications/filemgr/worker.js';
 import { FSStorage } from '../../../../main/applications/filemgr/storage.js';
+import { handleWorkerRequest } from '../../../../main/applications/worker.js';
+import { BaseStorage } from '../../../../main/services/storage/abstract-storage.js';
 import { scanPath } from './fixture-paths.js';
 import { fixture as recoveryFixture, clone, deferred } from './recovery-fixture.js';
 import { resolveFilemgrSearchScopeForEntries } from '../../../../main/applications/filemgr/search/indexed.js';
@@ -133,6 +137,73 @@ function inject(t, target, name, replacement) {
 function ioError(code, target) {
     return Object.assign(new Error(`injected ${code}`), { code, path: target });
 }
+
+test('AgentOffice gets a worker reply between deletion batches of a running full scan', async (t) => {
+    const { root, scanner, storage, state, rows, addRow, worker } = await fixture(t, ['live.txt']);
+    const removed = Array.from({ length: 501 }, (_, i) => addRow(`deleted-${i}.txt`));
+    const order = [];
+    const { port1, port2 } = new WorkerMessageChannel();
+    t.after(() => {
+        port1.close();
+        port2.close();
+    });
+    const staff = [{ id: 'existing-staff' }];
+    const agentOffice = new AgentOfficeWorker('agentoffice', path.join(path.dirname(root), 'agentoffice'));
+    agentOffice.repository = { listStaffStartupInfo: () => staff };
+    const appWorkers = new Map([['agentoffice', agentOffice]]);
+    let reply;
+    port1.once('message', async (request) => {
+        await handleWorkerRequest(request, appWorkers, new Map(), (frame) => {
+            order.push('agentoffice');
+            worker._registerSourceControlIntent();
+            reply = frame;
+        });
+    });
+    const holder = Object.assign(Object.create(BaseStorage.prototype), storage.storage, {
+        ensureUsable() {},
+        delete: BaseStorage.prototype.delete,
+        baseIndexer: {
+            async delete(ids) {
+                order.push(ids.length);
+                if (ids.length === 500) {
+                    port2.postMessage({
+                        bundleName: 'agentoffice',
+                        requestId: 'staff-during-delete',
+                        methodName: 'listStaffStartupInfo'
+                    });
+                }
+                ids.forEach((id) => rows.delete(id));
+            }
+        }
+    });
+    storage.storage = holder;
+
+    await scanner.scan();
+    assert.deepEqual(order, [500, 'agentoffice', 1]);
+    assert.deepEqual(reply, {
+        type: 'response',
+        id: 'staff-during-delete',
+        status: 'ok',
+        data: staff
+    });
+    assert.ok(removed.every((id) => !rows.has(id)));
+    assert.equal(state.last_full_scan, 0);
+});
+
+test('a pause requested during the pre-delete yield prevents deletion and the scan checkpoint', async (t) => {
+    const { scanner, storage, state, rows, addRow, worker } = await fixture(t, ['live.txt']);
+    const deleted = addRow('deleted.txt');
+    const saveFiles = storage.saveFiles;
+    storage.saveFiles = async (...args) => {
+        const result = await saveFiles(...args);
+        setImmediate(() => worker._registerSourceControlIntent());
+        return result;
+    };
+
+    await scanner.scan();
+    assert.ok(rows.has(deleted));
+    assert.equal(state.last_full_scan, 0);
+});
 
 test('failed subtree and its source refs survive; healthy sibling and overlapping-source cleanup proceed', async (t) => {
     const { root, state, scanner, rows, addRow } = await fixture(t);

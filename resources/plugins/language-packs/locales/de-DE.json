@@ -34,6 +34,10 @@
     "renderer.slash.quit": "Beenden",
     "renderer.slash.quitConfirm": "Möchten Sie OpenDesk beenden?",
     "renderer.slash.stop": "Aktuelle Aufgabe stoppen",
+    "renderer.taskview.edit.cancelEdit": "Bearbeitung abbrechen",
+    "renderer.taskview.edit.cancelEditHint": "Diesen Entwurf verwerfen und Bearbeitung beenden",
+    "renderer.taskview.edit.draftPill": "Hier ist dein Bearbeitungsentwurf",
+    "renderer.taskview.edit.draftPillHint": "Klicken, um diese Nachricht weiter zu bearbeiten",
     "search.webfetch.charCount": "${count} Zeichen",
     "search.webfetch.charCountOne": "${count} Zeichen",
     "search.webfetch.direct": "⏳ Seite wird direkt abgerufen…",
@@ -6696,5 +6700,13 @@
     "update.whatsNew.communityLink": "OpenDesk Gemeinschaft",
     "update.whatsNew.confirm": "Verstanden",
     "update.whatsNew.noNotes": "Diese Aktualisierung umfasst Stabilität und Leistungsverbesserungen.",
-    "update.whatsNew.title": "Neues in OpenDesk ${version}"
+    "update.whatsNew.title": "Neues in OpenDesk ${version}",
+    "config.task.error.interaction_timeout_sec": "Zeitlimit für Benutzerinteraktion muss eine ganze Zahl zwischen 1 und 86400 (Sekunden) sein",
+    "config.task.field.interaction_timeout_sec": "Zeitlimit für Benutzerinteraktion (Sekunden)",
+    "renderer.askUser.countdown": "Automatische Ablehnung der Antwort in ${seconds} s",
+    "sp.task.interaction.title": "Interaktionseinstellungen",
+    "sp.task.interactionTimeout": "Zeitlimit für Benutzerinteraktion",
+    "sp.task.interactionTimeout.desc": "Wie lange Interaktionsfenster wie Nutzer fragen, Sicherheitsfreigabe und Plangenehmigung auf eine Antwort warten. Nach Ablauf werden sie als abgebrochen oder abgelehnt abgeschlossen.",
+    "sp.task.interactionTimeout.invalid": "Geben Sie eine ganze Zahl zwischen 1 und 86400 (Sekunden) ein",
+    "sp.task.interactionTimeout.unit": "s"
 }

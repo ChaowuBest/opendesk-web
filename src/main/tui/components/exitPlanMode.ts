@@ -30,7 +30,9 @@ import type {
     InteractionRemoteSettlement
 } from '../../aikernel/interaction/delivery.js';
 import { RemoteFinishBarrier } from '../../aikernel/interaction/remote-finish-barrier.js';
+import { getInteractionTimeoutMs } from '../../utils/setting.js';
 import { takeItem } from './interactionLatch.js';
+import { startInteractionTimeout } from './interactionTimeout.js';
 import { defaultMarkdownTheme } from '../theme.js';
 import { logger } from '../../utils/logger.js';
 import chalk from 'chalk';
@@ -307,6 +309,9 @@ interface QueuedExitPlanModeRequest {
     delivery?: InteractionDeliveryHandle;
     /** Endpoint generation this request was published to, so a re-offer never repeats. */
     deliveredGeneration?: number;
+    deadlineMs: number;
+    /** 用户交互超时定时器：入队即启动，排队等待不会延长等待时长。 */
+    timeoutTimer?: ReturnType<typeof setTimeout>;
 }
 
 export class TUIExitPlanModeProvider implements ExitPlanModeProvider {
@@ -332,6 +337,8 @@ export class TUIExitPlanModeProvider implements ExitPlanModeProvider {
 
     cancelCurrent(): void {
         for (const item of this._queue.splice(0)) {
+            if (item.timeoutTimer) clearTimeout(item.timeoutTimer);
+            item.timeoutTimer = undefined;
             if (takeItem(item)) item.resolve({ action: 'continue-editing' });
         }
         if (this._isPrompting && this._activeItem) {
@@ -349,8 +356,9 @@ export class TUIExitPlanModeProvider implements ExitPlanModeProvider {
         // Every advance entry point waits out a closing remote delivery, not just the deferred one.
         if (this.remoteFinish.blocked) return;
 
-        const item = this._queue.shift()!;
-        this._showWidget(item);
+        while (this._queue[0] && this._queue[0].deadlineMs <= Date.now()) this.settleTimedOut(this._queue[0]);
+        const item = this._queue.shift();
+        if (item) this._showWidget(item);
     }
 
     async promptAndSwitch(
@@ -363,7 +371,8 @@ export class TUIExitPlanModeProvider implements ExitPlanModeProvider {
         const effectiveTaskId = taskId || 'unknown';
 
         return new Promise<ExitPlanModeResponse>((resolve) => {
-            this._queue.push({
+            const timeoutMs = getInteractionTimeoutMs();
+            const item: QueuedExitPlanModeRequest = {
                 requestId: `exitPlan-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
                 planContent,
                 planFilePath,
@@ -372,9 +381,13 @@ export class TUIExitPlanModeProvider implements ExitPlanModeProvider {
                 planRelativePath: remoteContext?.planRelativePath,
                 taskName,
                 resolve,
+                deadlineMs: Date.now() + timeoutMs,
                 settled: false,
                 widget: null
-            });
+            };
+            // 入队即启动超时：排队等待与远端重发都不会延长这条审批的等待时长
+            item.timeoutTimer = startInteractionTimeout(timeoutMs, () => this.settleTimedOut(item));
+            this._queue.push(item);
 
             if (this.openDeskTUI.isInputBlocked()) return;
 
@@ -383,12 +396,32 @@ export class TUIExitPlanModeProvider implements ExitPlanModeProvider {
     }
 
     /**
+     * 用户交互超时：无论请求仍在排队还是已经显示，都按「继续编辑」结算并推进队列，
+     * 避免一条无人应答的计划审批把后续请求和 TUI 一直挂住。
+     */
+    private settleTimedOut(item: QueuedExitPlanModeRequest): void {
+        const response: ExitPlanModeResponse = { action: 'continue-editing' };
+        logger.warn(`TUI ExitPlanMode prompt timed out (request=${item.requestId}), continuing editing`);
+        if (this._activeItem === item) {
+            this.settleActiveExit(item, response, 'timeout');
+            return;
+        }
+        if (!takeItem(item)) return;
+        clearTimeout(item.timeoutTimer);
+        item.timeoutTimer = undefined;
+        const queueIndex = this._queue.indexOf(item);
+        if (queueIndex >= 0) this._queue.splice(queueIndex, 1);
+        item.resolve(response);
+        this.openDeskTUI.tui.requestRender();
+    }
+
+    /**
      * Re-offers the approval still being waited on to a newly ready endpoint. This Provider owns the
      * queue, the settle gate and the lifetime; nothing is revived and no answer is replayed.
      */
     private reofferActiveToMobile(generation: number): void {
         const item = this._activeItem;
-        if (!item || item.settled) return;
+        if (!item || item.settled || item.deadlineMs <= Date.now()) return;
         if (item.deliveredGeneration === generation) return;
         this.publishExitPlanModeToMobile(item);
     }
@@ -410,6 +443,7 @@ export class TUIExitPlanModeProvider implements ExitPlanModeProvider {
                 type: 'exitPlanMode',
                 requestId: item.requestId,
                 sourceTaskId,
+                expiresAt: item.deadlineMs,
                 ...(item.taskName === undefined ? {} : { taskName: item.taskName }),
                 planContent: item.planContent,
                 planRelativePath
@@ -458,16 +492,26 @@ export class TUIExitPlanModeProvider implements ExitPlanModeProvider {
     private settleActiveExit(
         item: QueuedExitPlanModeRequest,
         response: ExitPlanModeResponse,
-        source: 'local' | 'mobile' | 'cancel',
+        source: 'local' | 'mobile' | 'cancel' | 'timeout',
         settlement?: InteractionRemoteSettlement
     ): boolean {
-        if (this._activeItem !== item || !takeItem(item)) return false;
-        if (item.widget) this.openDeskTUI.inputArea.hidePromptWidget(item.widget);
-        item.widget = null;
-        this.openDeskTUI.focusInputAreaIfAvailable();
+        if (this._activeItem !== item || item.settled) return false;
+        if ((source === 'local' || source === 'mobile') && item.deadlineMs <= Date.now()) {
+            this.settleTimedOut(item);
+            return false;
+        }
+        if (!takeItem(item)) return false;
+        if (item.timeoutTimer) clearTimeout(item.timeoutTimer);
+        item.timeoutTimer = undefined;
+        if (item.widget) {
+            const restored = this.openDeskTUI.closeInputPrompt(item.widget);
+            item.widget = null;
+            this.openDeskTUI.focusAfterInputPromptClose(restored);
+        }
         this.openDeskTUI.tui.requestRender();
         if (source === 'local') item.delivery?.close('superseded');
         if (source === 'cancel') item.delivery?.close('cancelled');
+        if (source === 'timeout') item.delivery?.close('timeout');
         // The hold must be taken here, synchronously with accepting the answer: the mode switch below
         // is awaited, so registering the release only afterwards would leave the window unguarded.
         const release = settlement ? this.remoteFinish.hold() : undefined;

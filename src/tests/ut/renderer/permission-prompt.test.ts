@@ -9,6 +9,7 @@ type PermissionRequestData = {
     toolName: string;
     prefixOptions: { label: string; pattern: string }[];
     timeoutSec?: number;
+    expiresAt?: number;
     taskId?: string;
     input?: Record<string, unknown> | null;
 };
@@ -321,6 +322,27 @@ describe('permission-prompt component', () => {
 
         jest.advanceTimersByTime(1000);
 
+        expect(respondPermission).toHaveBeenCalledWith('perm-1', {
+            decision: 'deny',
+            rememberScope: 'none',
+            denyReason: 'timeout'
+        });
+    });
+
+    test('does not deny early when a refresh arrives just before a countdown tick', () => {
+        const prompt = document.createElement('permission-prompt');
+        prompt.setAttribute('data-task-id', 'task-parent');
+        document.body.appendChild(prompt);
+        const expiresAt = Date.now() + 2950;
+        const request = { ...buildRequest('task-parent', '/tmp/first.txt'), timeoutSec: 3, expiresAt };
+        for (const callback of requestCallbacks) callback('perm-1', request);
+
+        jest.advanceTimersByTime(1980);
+        for (const callback of requestCallbacks) callback('perm-1', { ...request, timeoutSec: 1 });
+        jest.advanceTimersByTime(969);
+        expect(respondPermission).not.toHaveBeenCalled();
+
+        jest.advanceTimersByTime(1);
         expect(respondPermission).toHaveBeenCalledWith('perm-1', {
             decision: 'deny',
             rememberScope: 'none',

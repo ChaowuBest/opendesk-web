@@ -34,6 +34,10 @@
     "renderer.slash.quit": "Выйти",
     "renderer.slash.quitConfirm": "Выйти из OpenDesk?",
     "renderer.slash.stop": "Остановить текущую задачу",
+    "renderer.taskview.edit.cancelEdit": "Отменить правку",
+    "renderer.taskview.edit.cancelEditHint": "Отменить этот черновик и выйти из режима правки",
+    "renderer.taskview.edit.draftPill": "Здесь ваш черновик правки",
+    "renderer.taskview.edit.draftPillHint": "Нажмите, чтобы продолжить редактирование этого сообщения",
     "search.webfetch.charCount": "Символов: ${count}",
     "search.webfetch.charCountOne": "Символов: ${count}",
     "search.webfetch.direct": "⏳ Получение страницы напрямую…",
@@ -6696,5 +6700,13 @@
     "update.whatsNew.communityLink": "OpenDesk Сообщество",
     "update.whatsNew.confirm": "Понятно",
     "update.whatsNew.noNotes": "Эта обновленная информация включает в себя улучшение стабильности и производительности.",
-    "update.whatsNew.title": "Что нового в OpenDesk ${version}"
+    "update.whatsNew.title": "Что нового в OpenDesk ${version}",
+    "config.task.error.interaction_timeout_sec": "Тайм-аут взаимодействия с пользователем должен быть целым числом от 1 до 86400 (секунд)",
+    "config.task.field.interaction_timeout_sec": "Тайм-аут взаимодействия с пользователем (секунды)",
+    "renderer.askUser.countdown": "Автоматический отказ от ответа через ${seconds} с",
+    "sp.task.interaction.title": "Настройки взаимодействия",
+    "sp.task.interactionTimeout": "Тайм-аут взаимодействия с пользователем",
+    "sp.task.interactionTimeout.desc": "Сколько времени панели взаимодействия (Спросить пользователя, подтверждение безопасности, утверждение плана) ждут ответа. По истечении тайм-аута они завершаются как отменённые или отклонённые.",
+    "sp.task.interactionTimeout.invalid": "Введите целое число от 1 до 86400 (секунд)",
+    "sp.task.interactionTimeout.unit": "с"
 }

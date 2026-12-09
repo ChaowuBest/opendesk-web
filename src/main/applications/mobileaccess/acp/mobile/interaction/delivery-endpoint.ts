@@ -121,7 +121,8 @@ export class MobileInteractionDeliveryEndpoint implements InteractionDeliveryEnd
         private readonly diagnose: (event: {
             type: 'interaction_closed_notification_failed';
             errorName: string;
-        }) => void
+        }) => void,
+        private readonly supportsPermissionDeadline = false
     ) {
         if (signal.aborted) this.disposed = true;
         else signal.addEventListener('abort', this.abortListener, { once: true });
@@ -176,6 +177,9 @@ export class MobileInteractionDeliveryEndpoint implements InteractionDeliveryEnd
                     interactionType: 'permission',
                     requestId: request.requestId,
                     taskId: request.sourceTaskId,
+                    ...(this.supportsPermissionDeadline && request.expiresAt !== undefined
+                        ? { expiresAt: request.expiresAt }
+                        : {}),
                     ...(request.taskName === undefined ? {} : { taskName: request.taskName })
                 }
             }

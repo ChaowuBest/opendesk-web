@@ -34,6 +34,10 @@
     "renderer.slash.quit": "終了",
     "renderer.slash.quitConfirm": "OpenDeskを終了しますか？",
     "renderer.slash.stop": "現在のタスクを停止",
+    "renderer.taskview.edit.cancelEdit": "編集をキャンセル",
+    "renderer.taskview.edit.cancelEditHint": "この草稿を破棄して編集を終了します",
+    "renderer.taskview.edit.draftPill": "編集途中の草稿があります",
+    "renderer.taskview.edit.draftPillHint": "クリックするとこのメッセージの編集を再開します",
     "search.webfetch.charCount": "${count}文字",
     "search.webfetch.charCountOne": "${count}文字",
     "search.webfetch.direct": "⏳ ページを直接取得中…",
@@ -6696,5 +6700,13 @@
     "update.whatsNew.communityLink": "OpenDesk 共同体",
     "update.whatsNew.confirm": "確認しました",
     "update.whatsNew.noNotes": "この更新には安定性とパフォーマンス改善が含まれています。",
-    "update.whatsNew.title": "OpenDesk ${version} の新機能"
+    "update.whatsNew.title": "OpenDesk ${version} の新機能",
+    "config.task.error.interaction_timeout_sec": "ユーザー操作のタイムアウトは 1 〜 86400 の整数（秒）で指定してください",
+    "config.task.field.interaction_timeout_sec": "ユーザー操作のタイムアウト（秒）",
+    "renderer.askUser.countdown": "${seconds} 秒後に回答を自動で拒否",
+    "sp.task.interaction.title": "操作設定",
+    "sp.task.interactionTimeout": "ユーザー操作のタイムアウト",
+    "sp.task.interactionTimeout.desc": "ユーザーに質問、セキュリティ承認、プラン承認などの操作パネルが応答を待つ時間です。タイムアウトするとキャンセルまたは拒否として処理されます。",
+    "sp.task.interactionTimeout.invalid": "1 〜 86400 の整数（秒）を入力してください",
+    "sp.task.interactionTimeout.unit": "秒"
 }

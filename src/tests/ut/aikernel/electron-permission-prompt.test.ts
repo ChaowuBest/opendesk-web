@@ -103,6 +103,7 @@ jest.unstable_mockModule('../../../main/utils/logger.js', () => ({
 }));
 
 const { ElectronPermissionPromptProvider } = await import('../../../main/aikernel/security/electronPrompt');
+const { Setting } = await import('../../../main/utils/setting.js');
 const { MAIN_AGENT_STANDARD_MODE } = await import('../../../main/aikernel/agents/main/modes/standard.js');
 const { MAIN_AGENT_SOLO_MODE } = await import('../../../main/aikernel/agents/main/modes/solo.js');
 const { MAIN_AGENT_UNLIMITED_MODE } = await import('../../../main/aikernel/agents/main/modes/unlimited.js');
@@ -112,8 +113,10 @@ const { TaskManagerState, TaskState } = await import('../../../main/aikernel/sta
 const { replaceTaskHarnessForMode } = await import('../../../main/aikernel/task/mode.js');
 const { logger } = await import('../../../main/utils/logger.js');
 const { InteractionDeliveryChannel } = await import('../../../main/aikernel/interaction/delivery.js');
-const { MobileInteractionDeliveryEndpoint } = await import('../../../main/applications/mobileaccess/acp/mobile/interaction/delivery-endpoint.js');
-const { MAX_INTERACTION_BYTES } = await import('../../../main/applications/mobileaccess/acp/mobile/interaction/message-mapper.js');
+const { MobileInteractionDeliveryEndpoint } =
+    await import('../../../main/applications/mobileaccess/acp/mobile/interaction/delivery-endpoint.js');
+const { MAX_INTERACTION_BYTES } =
+    await import('../../../main/applications/mobileaccess/acp/mobile/interaction/message-mapper.js');
 
 const providers: InstanceType<typeof ElectronPermissionPromptProvider>[] = [];
 
@@ -242,10 +245,54 @@ describe('ElectronPermissionPromptProvider queue', () => {
             provider.dispose();
         }
         jest.useRealTimers();
+        // 交互超时来自全局配置，逐个用例重置为默认值
+        Setting.updateInstanceData({ task_config: {} });
+    });
+
+    test('denies an unanswered prompt once the configured interaction timeout elapses', async () => {
+        jest.useFakeTimers();
+        Setting.updateInstanceData({ task_config: { interaction_timeout_sec: 20 } });
+        const provider = createProvider();
+        const deadline = Date.now() + 20_000;
+
+        const pending = provider.prompt([readRequest('/tmp/a.txt')], 'readFile', [], { taskId: 'root' });
+
+        // 下发给 renderer 的倒计时必须与配置一致，否则界面显示的剩余时间会骗人
+        expect(permissionRequests()[0].data.timeoutSec).toBe(20);
+        expect(permissionRequests()[0].data.expiresAt).toBe(deadline);
+        jest.advanceTimersByTime(19_000);
+        expect(ipcHandlers.get('permission:response')?.size ?? 0).toBeGreaterThan(0);
+        jest.advanceTimersByTime(1_000);
+
+        await expect(pending).resolves.toEqual({
+            decision: 'deny',
+            rememberScope: 'none',
+            denyReason: 'timeout'
+        });
+        // 超时结算后监听器必须摘掉，迟到的本地回答不能再改动已结算的结果
+        expect(ipcHandlers.get('permission:response')?.size ?? 0).toBe(0);
     });
 
     test('logger is mocked so the import chain never activates a real file transport', () => {
         expect(jest.isMockFunction(logger.info)).toBe(true);
+    });
+
+    test('expires a queued request while an earlier prompt keeps its longer timeout', async () => {
+        jest.useFakeTimers();
+        const provider = createProvider();
+        const info = { taskId: 'root' };
+        const first = provider.prompt([readRequest('/tmp/first.txt')], 'readFile', [], info);
+        const firstId = permissionRequests()[0].requestId;
+        Setting.updateInstanceData({ task_config: { interaction_timeout_sec: 1 } });
+        const second = provider.prompt([readRequest('/tmp/second.txt')], 'readFile', [], info);
+        const resolved = jest.fn();
+        void second.then(resolved);
+
+        await jest.advanceTimersByTimeAsync(1000);
+        expect(resolved).toHaveBeenCalledWith({ decision: 'deny', rememberScope: 'none', denyReason: 'timeout' });
+        expect(permissionRequests()).toHaveLength(1);
+        respond(firstId, { decision: 'allow', rememberScope: 'none' });
+        await expect(first).resolves.toMatchObject({ decision: 'allow' });
     });
 
     test('publishes all actual permission choices without internal prompt context', async () => {
@@ -479,6 +526,26 @@ describe('ElectronPermissionPromptProvider queue', () => {
                 (msg) => msg.channel === 'permission:dismiss' && msg.args[0] === permissionRequests()[0].requestId
             )
         ).toBe(true);
+    });
+
+    test.each([false, true])('a rule re-check cannot approve an expired prompt (queued=%s)', async (queued) => {
+        jest.useFakeTimers();
+        const provider = createProvider();
+        if (queued) {
+            void provider.prompt([readRequest('/tmp/first.txt')], 'readFile', [], { taskId: 'first', taskName: null });
+        }
+        Setting.updateInstanceData({ task_config: { interaction_timeout_sec: 1 } });
+        const enforcer = {
+            checkAllDetailed: jest.fn(async () => [])
+        } as unknown as PermissionEnforcer;
+        const start = Date.now();
+        const prompt = provider.prompt([readRequest('/tmp/a.txt')], 'readFile', [], {
+            taskId: 'task-1',
+            taskName: null
+        });
+        jest.setSystemTime(start + 1_000);
+        await provider.notifyPermissionRulesChanged(enforcer, ['task-1']);
+        await expect(prompt).resolves.toEqual({ decision: 'deny', rememberScope: 'none', denyReason: 'timeout' });
     });
 
     test('switching an Electron task to unlimited dismisses its current permission prompt', async () => {

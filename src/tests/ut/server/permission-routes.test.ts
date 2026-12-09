@@ -1,6 +1,7 @@
 import { jest } from '@jest/globals';
 import { PermissionRoutes } from '../../../main/server/opencode/routes/permission.js';
 import { ServerPermissionBroker } from '../../../main/server/opencode/permission-broker.js';
+import { Setting } from '../../../main/utils/setting.js';
 
 describe('opencode permission routes', () => {
     let broker: ServerPermissionBroker;
@@ -179,5 +180,62 @@ describe('opencode permission routes', () => {
 
         expect(response.status).toBe(400);
         expect(await response.json()).toEqual({ error: 'Invalid permission reply' });
+    });
+});
+
+describe('opencode permission broker 交互超时', () => {
+    afterEach(() => {
+        Setting.updateInstanceData({ task_config: {} });
+        jest.useRealTimers();
+    });
+
+    test('缺省时限时按「用户交互超时」配置拒绝并发布 replied 事件', async () => {
+        jest.useFakeTimers();
+        Setting.updateInstanceData({ task_config: { interaction_timeout_sec: 20 } });
+        const broker = new ServerPermissionBroker();
+        try {
+            const prompt = broker.prompt(
+                [{ resourceType: 'file', action: 'read', resourcePath: 'D:/repo/a.txt' }],
+                'readFile',
+                [],
+                { taskId: 'task_abc', taskName: null }
+            );
+
+            jest.advanceTimersByTime(19_000);
+            expect(broker.list()).toHaveLength(1);
+            jest.advanceTimersByTime(1_000);
+
+            await expect(prompt).resolves.toEqual({
+                decision: 'deny',
+                rememberScope: 'none',
+                denyReason: 'timeout'
+            });
+            expect(broker.list()).toEqual([]);
+        } finally {
+            broker.dispose();
+        }
+    });
+
+    test('到达截止时间但定时器尚未执行时拒绝审批', async () => {
+        jest.useFakeTimers();
+        const startedAt = Date.now();
+        const broker = new ServerPermissionBroker(1_000);
+        try {
+            const prompt = broker.prompt(
+                [{ resourceType: 'file', action: 'read', resourcePath: 'D:/repo/a.txt' }],
+                'readFile',
+                [],
+                { taskId: 'task_abc', taskName: null }
+            );
+            jest.setSystemTime(startedAt + 1_000);
+            expect(broker.reply(broker.list()[0].id, { reply: 'once' })).toBe(false);
+            await expect(prompt).resolves.toEqual({
+                decision: 'deny',
+                rememberScope: 'none',
+                denyReason: 'timeout'
+            });
+        } finally {
+            broker.dispose();
+        }
     });
 });
