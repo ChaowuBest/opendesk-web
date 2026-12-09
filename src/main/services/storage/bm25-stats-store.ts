@@ -300,6 +300,20 @@ export function validateBM25FieldStats(row: BM25Row | undefined): { n: number; s
     return { n: row.n, sum_len: row.sum_len };
 }
 
+// Bound both the SQLite bind count and the number of cached tail statement shapes.
+function* nativeBatches<T>(values: T[]): Generator<T[]> {
+    for (let start = 0; start < values.length; ) {
+        const remaining = values.length - start;
+        const size = remaining >= 4000 ? 4000 : 2 ** Math.floor(Math.log2(remaining));
+        yield values.slice(start, start + size);
+        start += size;
+    }
+}
+
+function placeholders(count: number, row = '?'): string {
+    return Array(count).fill(row).join(',');
+}
+
 export class BM25StatsStore {
     private statements = new Map<string, BM25Statement>();
     private initialized = false;
@@ -536,7 +550,57 @@ export class BM25StatsStore {
         this.run('DELETE FROM records WHERE id=?', [id]);
         this.adjustField(row.field, -1, -len);
     }
+    private writeNativePostings(id: number, terms: Map<string, number>, termIds: Map<string, number>): void {
+        for (const entries of nativeBatches([...terms])) {
+            const missing = entries.map(([term]) => term).filter((term) => !termIds.has(term));
+            for (const keys of nativeBatches(missing)) {
+                this.run(
+                    `INSERT INTO terms(term) VALUES ${placeholders(keys.length, '(?)')} ON CONFLICT(term) DO NOTHING`,
+                    keys
+                );
+                const found = this.all(`SELECT term,id FROM terms WHERE term IN (${placeholders(keys.length)})`, keys);
+                for (const row of found) termIds.set(String(row.term), this.integer(row.id, 1, 'term id'));
+            }
+            const values: BM25Value[] = [];
+            for (const [term, tf] of entries) values.push(this.integer(termIds.get(term), 1, 'term id'), id, tf);
+            this.run(
+                `INSERT INTO postings(term_id,rec_id,tf) VALUES ${placeholders(entries.length, '(?,?,?)')}`,
+                values
+            );
+        }
+    }
+
+    private deleteNativeRecords(itemIds: string[], affected: Set<number>): void {
+        for (const ids of nativeBatches(itemIds)) {
+            const filter = `WHERE item_id IN (${placeholders(ids.length)})`;
+            const fields = this.all(
+                `SELECT field,COUNT(*) AS n,SUM(len) AS len FROM records ${filter} GROUP BY field`,
+                ids
+            );
+            const refs = this.all(
+                `SELECT DISTINCT term_id FROM postings WHERE rec_id IN (SELECT id FROM records ${filter})`,
+                ids
+            );
+            for (const row of refs) affected.add(this.integer(row.term_id, 1, 'term id'));
+            // The records foreign key cascades to postings inside this transaction.
+            this.run(`DELETE FROM records ${filter}`, ids);
+            for (const row of fields) {
+                assertBM25Text(row.field, 'field');
+                this.adjustField(row.field, -this.integer(row.n, 1, 'n'), -this.integer(row.len, 1, 'len'));
+            }
+        }
+    }
+
     private cleanupTerms(affected: Set<number>): void {
+        if (this.backend === 'native') {
+            for (const ids of nativeBatches([...affected])) {
+                this.run(
+                    `DELETE FROM terms WHERE id IN (${placeholders(ids.length)}) AND NOT EXISTS (SELECT 1 FROM postings WHERE term_id=terms.id)`,
+                    ids
+                );
+            }
+            return;
+        }
         for (const id of affected)
             this.run('DELETE FROM terms WHERE id=? AND NOT EXISTS (SELECT 1 FROM postings WHERE term_id=?)', [id, id]);
     }
@@ -565,15 +629,23 @@ export class BM25StatsStore {
                     record.len
                 ]);
                 const id = this.integer(this.findRecord(record)?.id, 1, 'record id');
-                for (const [term, tf] of record.terms) {
-                    let termId = termIds.get(term);
-                    if (termId === undefined) {
-                        this.run('INSERT INTO terms(term) VALUES (?) ON CONFLICT(term) DO NOTHING', [term]);
-                        termId = this.integer(this.get('SELECT id FROM terms WHERE term=?', [term])?.id, 1, 'term id');
-                        termIds.set(term, termId);
+                if (this.backend === 'native') {
+                    this.writeNativePostings(id, record.terms, termIds);
+                } else {
+                    for (const [term, tf] of record.terms) {
+                        let termId = termIds.get(term);
+                        if (termId === undefined) {
+                            this.run('INSERT INTO terms(term) VALUES (?) ON CONFLICT(term) DO NOTHING', [term]);
+                            termId = this.integer(
+                                this.get('SELECT id FROM terms WHERE term=?', [term])?.id,
+                                1,
+                                'term id'
+                            );
+                            termIds.set(term, termId);
+                        }
+                        affected.add(termId);
+                        this.run('INSERT INTO postings(term_id,rec_id,tf) VALUES (?,?,?)', [termId, id, tf]);
                     }
-                    affected.add(termId);
-                    this.run('INSERT INTO postings(term_id,rec_id,tf) VALUES (?,?,?)', [termId, id, tf]);
                 }
                 this.adjustField(record.field, 1, record.len);
             }
@@ -595,9 +667,13 @@ export class BM25StatsStore {
         for (const id of itemIds) assertBM25Text(id, 'item_id', true);
         this.transaction(itemIds.length > 0, () => {
             const affected = new Set<number>();
-            for (const id of new Set(itemIds)) {
-                for (const row of this.all('SELECT id,field,len FROM records WHERE item_id=?', [id]))
-                    this.removeRecord(row, affected);
+            if (this.backend === 'native') {
+                this.deleteNativeRecords([...new Set(itemIds)], affected);
+            } else {
+                for (const id of new Set(itemIds)) {
+                    for (const row of this.all('SELECT id,field,len FROM records WHERE item_id=?', [id]))
+                        this.removeRecord(row, affected);
+                }
             }
             this.cleanupTerms(affected);
         });

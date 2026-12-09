@@ -140,7 +140,8 @@ function ioError(code, target) {
 
 test('AgentOffice gets a worker reply between deletion batches of a running full scan', async (t) => {
     const { root, scanner, storage, state, rows, addRow, worker } = await fixture(t, ['live.txt']);
-    const removed = Array.from({ length: 501 }, (_, i) => addRow(`deleted-${i}.txt`));
+    const batchSize = 100;
+    const removed = Array.from({ length: batchSize + 1 }, (_, i) => addRow(`deleted-${i}.txt`));
     const order = [];
     const { port1, port2 } = new WorkerMessageChannel();
     t.after(() => {
@@ -165,7 +166,7 @@ test('AgentOffice gets a worker reply between deletion batches of a running full
         baseIndexer: {
             async delete(ids) {
                 order.push(ids.length);
-                if (ids.length === 500) {
+                if (ids.length === batchSize) {
                     port2.postMessage({
                         bundleName: 'agentoffice',
                         requestId: 'staff-during-delete',
@@ -179,7 +180,7 @@ test('AgentOffice gets a worker reply between deletion batches of a running full
     storage.storage = holder;
 
     await scanner.scan();
-    assert.deepEqual(order, [500, 'agentoffice', 1]);
+    assert.deepEqual(order, [batchSize, 'agentoffice', 1]);
     assert.deepEqual(reply, {
         type: 'response',
         id: 'staff-during-delete',

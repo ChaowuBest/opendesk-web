@@ -56,7 +56,7 @@ import { BaseIndexer, type BaseIndexStoreProbeResult } from './base-indexer.js';
 import { ChunkIndexer, type ChunkSearchResult, type IChunkIndexDB } from './chunk-indexer.js';
 import { recordStorageInitializationFailure, recordStorageCleanupFailure } from './platform.js';
 
-const DELETE_BATCH_SIZE = 500;
+const DELETE_BATCH_SIZE = 100;
 export const ARKDATA_SCOPED_SEARCH_BATCH_SIZE = 5000;
 
 export type ItemType = 'file' | 'mail' | 'memory';
