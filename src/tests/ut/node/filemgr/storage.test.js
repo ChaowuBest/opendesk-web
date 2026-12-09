@@ -754,7 +754,7 @@ async function testDetachRootForConfigChangeBatchesLargeDeletes() {
         const originalDelete = fss.storage.baseIndexer.delete.bind(fss.storage.baseIndexer);
         fss.storage.baseIndexer.delete = async (itemIds) => {
             batchSizes.push(itemIds.length);
-            assert.ok(itemIds.length <= 500, `delete batch too large: ${itemIds.length}`);
+            assert.ok(itemIds.length <= 100, `delete batch too large: ${itemIds.length}`);
             return originalDelete(itemIds);
         };
 

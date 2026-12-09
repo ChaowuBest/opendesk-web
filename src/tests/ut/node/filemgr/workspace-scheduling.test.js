@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import fs from 'node:fs';
+import { WORKSPACE_SCAN_INTERVAL_MS, NORMAL_SCAN_INTERVAL_MS } from '../../../../main/applications/filemgr/storage.js';
 import path from 'node:path';
 import { fixture, deferred, flush, failRename, setFileMtimeAfterCheckpoint } from './recovery-fixture.js';
 import { scanPath } from './fixture-paths.js';
@@ -17,7 +18,7 @@ test('B101 workspace control actually queues a scan and retains the normal perio
     fs.writeFileSync(path.join(A, 'next.txt'), 'next');
     const checkpoint = f.storage.scannerState.roots[A].last_full_scan;
     assert.ok(setFileMtimeAfterCheckpoint(path.join(A, 'next.txt'), checkpoint) > checkpoint);
-    t.mock.timers.tick(60000);
+    t.mock.timers.tick(WORKSPACE_SCAN_INTERVAL_MS);
     await f.worker.taskQueue.onIdle();
     assert.ok(f.rows.has(scanPath(path.join(A, 'next.txt'))));
     assert.ok(f.worker.scanners.get(A)._scheduledTimeout);
@@ -79,7 +80,7 @@ test('B104 another control permits queueing but still yields I/O and keeps the n
     assert.equal(f.rows.has(scanPath(path.join(A, 'later.txt'))), false);
     assert.ok(f.worker.scanners.get(A)._scheduledTimeout);
     f.worker._consumeSourceControlIntent(token);
-    t.mock.timers.tick(60000);
+    t.mock.timers.tick(WORKSPACE_SCAN_INTERVAL_MS);
     await f.worker.taskQueue.onIdle();
     assert.ok(f.rows.has(scanPath(path.join(A, 'later.txt'))));
     assert.equal(f.worker._scanPending, false);
@@ -113,7 +114,7 @@ test('B104 a request queued during a running scan leaves exactly one normal time
         cancel = globalThis.clearTimeout;
     t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
         const handle = schedule(fn, ms, ...args);
-        if (ms === 300000) active.add(handle);
+        if (ms === NORMAL_SCAN_INTERVAL_MS) active.add(handle);
         return handle;
     });
     t.mock.method(globalThis, 'clearTimeout', (handle) => {
