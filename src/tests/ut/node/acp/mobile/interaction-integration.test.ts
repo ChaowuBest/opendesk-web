@@ -12,7 +12,8 @@ import { MobileAcpConnectionHost } from '../../../../../main/applications/mobile
 import {
     ASK_USER_METHOD,
     EXIT_PLAN_MODE_METHOD,
-    INTERACTION_CLOSED_METHOD
+    INTERACTION_CLOSED_METHOD,
+    parsePermissionRequest
 } from '../../../../../main/applications/mobileaccess/acp/mobile/interaction/message-mapper.js';
 import type { RemoteSessionService } from '../../../../../main/applications/mobileaccess/acp/mobile/remote-session-service/service.js';
 import type { PublicSessionSyncHandle } from '../../../../../main/applications/mobileaccess/acp/mobile/remote-session-service/public-session-sync.js';
@@ -122,7 +123,7 @@ class InteractionClient implements Client {
     }
 }
 
-async function openHarness() {
+async function openHarness(permissionDeadline = false) {
     const [clientPort, serverPort] = createTestChannelPair();
     const channel = new InteractionDeliveryChannel((sourceTaskId) =>
         sourceTaskId === 'child-1' ? 'root-1' : undefined
@@ -144,12 +145,19 @@ async function openHarness() {
     const handler = new InteractionClient();
     const binding = createAcpMessageStream(clientPort, new AbortController());
     const client = new acp.ClientSideConnection(() => handler, binding.stream);
-    await client.initialize({
+    const initialized = await client.initialize({
         protocolVersion: acp.PROTOCOL_VERSION,
-        clientCapabilities: { _meta: { opendesk: { interaction: capability } } }
+        clientCapabilities: {
+            _meta: {
+                opendesk: {
+                    interaction: capability,
+                    ...(permissionDeadline ? { permissionDeadline: { schemaVersion: 1 } } : {})
+                }
+            }
+        }
     });
     await client.loadSession({ sessionId: 'root-1', cwd: '/workspace', mcpServers: [] });
-    return { channel, clientPort, serverPort, host, hosted, handler, authorizations };
+    return { channel, clientPort, serverPort, host, hosted, handler, authorizations, initialized };
 }
 
 const askRequest = (): AskUserDeliveryRequest => ({
@@ -320,6 +328,24 @@ test('real SDK preserves all formal Permission outcomes and request-scoped toolC
             assert.equal(typeof toolCallId, 'string');
             assert.notEqual(toolCallId, requestId);
             assert.equal(JSON.stringify(harness.handler.permissionRequests).includes('rawInput'), false);
+        } finally {
+            await harness.hosted.close();
+        }
+    }
+});
+
+test('real SDK sends the permission deadline only to a client that advertises support', async () => {
+    for (const supported of [false, true]) {
+        const harness = await openHarness(supported);
+        try {
+            const expiresAt = Date.now() + 10_000;
+            const request = { ...permissionRequest('permission-deadline'), expiresAt };
+            assert.ok(harness.channel.publishPermission(request, () => true));
+            await eventually(() => harness.handler.permissionRequests.length === 1);
+            const wire = parsePermissionRequest(harness.handler.permissionRequests[0]);
+            assert.equal(wire._meta.opendesk.expiresAt, supported ? expiresAt : undefined);
+            const meta = harness.initialized.agentCapabilities?._meta?.opendesk as Record<string, unknown>;
+            assert.deepEqual(meta.permissionDeadline, supported ? { schemaVersion: 1 } : undefined);
         } finally {
             await harness.hosted.close();
         }

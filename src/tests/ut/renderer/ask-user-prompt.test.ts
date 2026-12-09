@@ -19,6 +19,7 @@ type AskUserRequestCallback = (requestId: string, data: AskUserRequestData) => v
 describe('ask-user-prompt component', () => {
     const requestCallbacks = new Set<AskUserRequestCallback>();
     const dismissCallbacks = new Set<(requestId: string) => void>();
+    const deadlineCallbacks = new Set<(requestId: string, expiresAt: number) => void>();
     let respondAskUser: jest.Mock;
 
     beforeAll(async () => {
@@ -42,6 +43,7 @@ describe('ask-user-prompt component', () => {
     beforeEach(() => {
         requestCallbacks.clear();
         dismissCallbacks.clear();
+        deadlineCallbacks.clear();
         respondAskUser = jest.fn();
         document.body.innerHTML = '';
         window.askUserAPI = {
@@ -56,6 +58,12 @@ describe('ask-user-prompt component', () => {
             },
             offAskUserDismiss: (callback) => {
                 dismissCallbacks.delete(callback);
+            },
+            onAskUserDeadline: (callback: (requestId: string, expiresAt: number) => void) => {
+                deadlineCallbacks.add(callback);
+            },
+            offAskUserDeadline: (callback: (requestId: string, expiresAt: number) => void) => {
+                deadlineCallbacks.delete(callback);
             },
             respondAskUser
         };
@@ -246,5 +254,126 @@ describe('ask-user-prompt component', () => {
         for (const callback of dismissCallbacks) callback('ask-2');
         jest.advanceTimersByTime(200);
         expect(prompt.querySelector('#ask-user-panel')).toBeNull();
+    });
+
+    describe('倒计时提示', () => {
+        test('按主进程下发的 expiresAt 逐秒显示剩余等待时间', () => {
+            jest.useFakeTimers();
+            notifyRendererSettingChanged({ locale: 'zh-CN' });
+            const prompt = document.createElement('ask-user-prompt');
+            prompt.setAttribute('data-task-id', 'task-parent');
+            document.body.appendChild(prompt);
+
+            const request = { ...buildRequest(), expiresAt: Date.now() + 30_000 };
+            for (const callback of requestCallbacks) callback('ask-countdown', request);
+
+            expect(prompt.querySelector('#ask-user-countdown')!.textContent).toBe('30s 后自动拒绝回答');
+            jest.advanceTimersByTime(10_000);
+            expect(prompt.querySelector('#ask-user-countdown')!.textContent).toBe('20s 后自动拒绝回答');
+        });
+
+        test('旧倒计时到期时等待主进程结算，续期到达后可继续作答', () => {
+            jest.useFakeTimers();
+            const prompt = document.createElement('ask-user-prompt');
+            prompt.setAttribute('data-task-id', 'task-parent');
+            document.body.appendChild(prompt);
+
+            const request = { ...buildRequest(), expiresAt: Date.now() + 5_000 };
+            for (const callback of requestCallbacks) callback('ask-expire', request);
+
+            jest.advanceTimersByTime(5_000);
+            expect(respondAskUser).not.toHaveBeenCalled();
+            for (const callback of deadlineCallbacks) callback('ask-expire', Date.now() + 5_000);
+            expect(prompt.querySelector('#ask-user-panel')).not.toBeNull();
+            for (const callback of dismissCallbacks) callback('ask-expire');
+            jest.advanceTimersByTime(200);
+            expect(prompt.querySelector('#ask-user-panel')).toBeNull();
+        });
+
+        test('已作答后倒计时停止，不会再触发第二次结算', () => {
+            jest.useFakeTimers();
+            const prompt = document.createElement('ask-user-prompt');
+            prompt.setAttribute('data-task-id', 'task-parent');
+            document.body.appendChild(prompt);
+
+            const request = { ...buildRequest(), expiresAt: Date.now() + 5_000 };
+            for (const callback of requestCallbacks) callback('ask-answered', request);
+            prompt.querySelector<HTMLButtonElement>('[data-option-index="0"]')!.click();
+            prompt.querySelector<HTMLButtonElement>('#ask-confirm-btn')!.click();
+            respondAskUser.mockClear();
+
+            jest.advanceTimersByTime(10_000);
+            expect(respondAskUser).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('用户操作重置等待时限', () => {
+        let notifyAskUserActivity: jest.Mock;
+
+        beforeEach(() => {
+            notifyAskUserActivity = jest.fn();
+            (window.askUserAPI as any).notifyAskUserActivity = notifyAskUserActivity;
+        });
+
+        test('在自定义输入框里逐字输入会通知主进程续期', () => {
+            const prompt = document.createElement('ask-user-prompt');
+            prompt.setAttribute('data-task-id', 'task-parent');
+            document.body.appendChild(prompt);
+            for (const callback of requestCallbacks) callback('ask-typing', buildRequest());
+
+            prompt.querySelector<HTMLButtonElement>('#ask-custom-toggle')!.click();
+            expect(notifyAskUserActivity).toHaveBeenCalledWith('ask-typing');
+
+            notifyAskUserActivity.mockClear();
+            const input = prompt.querySelector<HTMLInputElement>('#ask-custom-input')!;
+            const InputEvent = (window as any).Event;
+            input.value = '我';
+            input.dispatchEvent(new InputEvent('input'));
+            input.value = '我的';
+            input.dispatchEvent(new InputEvent('input'));
+
+            expect(notifyAskUserActivity).toHaveBeenCalledTimes(2);
+            expect(notifyAskUserActivity).toHaveBeenLastCalledWith('ask-typing');
+        });
+
+        test('点选选项与切换问题同样通知主进程', () => {
+            const prompt = document.createElement('ask-user-prompt');
+            prompt.setAttribute('data-task-id', 'task-parent');
+            document.body.appendChild(prompt);
+            for (const callback of requestCallbacks) callback('ask-select', buildRequest());
+
+            prompt.querySelector<HTMLButtonElement>('[data-option-index="0"]')!.click();
+            expect(notifyAskUserActivity).toHaveBeenCalledWith('ask-select');
+
+            notifyAskUserActivity.mockClear();
+            prompt.querySelector<HTMLButtonElement>('#ask-confirm-btn')!.click();
+            expect(notifyAskUserActivity).toHaveBeenCalledWith('ask-select');
+        });
+
+        test('续期只刷新当前面板的倒计时，保留已输入内容', () => {
+            jest.useFakeTimers();
+            notifyRendererSettingChanged({ locale: 'zh-CN' });
+            const prompt = document.createElement('ask-user-prompt');
+            prompt.setAttribute('data-task-id', 'task-parent');
+            document.body.appendChild(prompt);
+            for (const callback of requestCallbacks)
+                callback('ask-refresh', { ...buildRequest(), expiresAt: Date.now() + 30_000 });
+
+            prompt.querySelector<HTMLButtonElement>('#ask-custom-toggle')!.click();
+            const input = prompt.querySelector<HTMLInputElement>('#ask-custom-input')!;
+            input.value = '写了一半的回答';
+            jest.advanceTimersByTime(10_000);
+            expect(prompt.querySelector('#ask-user-countdown')!.textContent).toBe('20s 后自动拒绝回答');
+
+            for (const callback of deadlineCallbacks) callback('ask-other', Date.now() + 60_000);
+            expect(prompt.querySelector('#ask-user-countdown')!.textContent).toBe('20s 后自动拒绝回答');
+            for (const callback of deadlineCallbacks) callback('ask-refresh', Date.now() + 30_000);
+
+            expect(prompt.querySelector<HTMLInputElement>('#ask-custom-input')!.value).toBe('写了一半的回答');
+            expect(prompt.querySelector('#ask-user-countdown')!.textContent).toBe('30s 后自动拒绝回答');
+            // 倒计时没有被重置成两套并行定时器
+            jest.advanceTimersByTime(1_000);
+            expect(prompt.querySelector('#ask-user-countdown')!.textContent).toBe('29s 后自动拒绝回答');
+        });
     });
 });

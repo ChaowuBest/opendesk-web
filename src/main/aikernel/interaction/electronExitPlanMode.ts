@@ -31,6 +31,7 @@ import type {
 } from './contracts.js';
 import type { InteractionDeliveryChannel, InteractionDeliveryHandle, InteractionRemoteSettlement } from './delivery.js';
 import { logger } from '../../utils/logger.js';
+import { getInteractionTimeoutMs } from '../../utils/setting.js';
 import { broadcastToAllWindows } from '../../utils/electron-ipc.js';
 import { showTaskNotification, clearPendingOpenTasks } from '../../utils/system-notification.js';
 import { electron } from '../../../utils/electron.js';
@@ -59,8 +60,6 @@ interface PendingPrompt extends PendingRequest {
     /** True once a local window was actually asked, so the phone is not the only answer path. */
     localPrompted?: boolean;
 }
-
-const EXIT_PLAN_MODE_TIMEOUT_MS = 600_000;
 
 let _ipcHandleRegistered = false;
 // 按 taskId 维护当前活跃的审批请求，供 renderer 通过 exitPlanMode:getPending 恢复面板。
@@ -162,6 +161,10 @@ export class ElectronExitPlanModeProvider implements ExitPlanModeProvider {
         settlement?: InteractionRemoteSettlement
     ): boolean {
         if (pending.settled) return false;
+        if ((source === 'local' || source === 'mobile') && pending.deadlineMs <= Date.now()) {
+            this.timeoutPrompt(pending);
+            return false;
+        }
         pending.settled = true;
         // 已审批或已超时，通知的待打开记录一并作废，避免之后聚焦窗口时误跳
         clearPendingOpenTasks(pending.taskId);
@@ -199,6 +202,12 @@ export class ElectronExitPlanModeProvider implements ExitPlanModeProvider {
         }
         this.resolveAfterModeSwitch(pending, response);
         return true;
+    }
+
+    private timeoutPrompt(pending: PendingPrompt): void {
+        if (pending.settled) return;
+        logger.warn(`ExitPlanMode prompt timed out for request ${pending.requestId}`);
+        this.settle(pending, { action: 'continue-editing' }, 'timeout');
     }
 
     private resolveAfterModeSwitch(pending: PendingPrompt, response: ExitPlanModeResponse): void {
@@ -265,23 +274,21 @@ export class ElectronExitPlanModeProvider implements ExitPlanModeProvider {
             const pendingTaskId = validTaskId ?? requestId;
 
             return await new Promise<ExitPlanModeResponse>((resolve) => {
+                // 入队即定死截止时间：重发到手机端不会延长这条审批的等待时长
+                const timeoutMs = getInteractionTimeoutMs();
                 const pending: PendingPrompt = {
                     requestId,
                     planContent,
                     planFilePath,
                     taskId: pendingTaskId,
-                    deadlineMs: Date.now() + EXIT_PLAN_MODE_TIMEOUT_MS,
+                    deadlineMs: Date.now() + timeoutMs,
                     resolve,
                     timer: null,
                     handler: null,
                     settled: false
                 };
 
-                const timer = setTimeout(() => {
-                    if (pending.settled) return;
-                    logger.warn(`ExitPlanMode prompt timed out for request ${requestId}`);
-                    this.settle(pending, { action: 'continue-editing' }, 'timeout');
-                }, EXIT_PLAN_MODE_TIMEOUT_MS);
+                const timer = setTimeout(() => this.timeoutPrompt(pending), timeoutMs);
 
                 const handler = (_event: unknown, respRequestId: string, respData: unknown) => {
                     if (respRequestId !== requestId) return;

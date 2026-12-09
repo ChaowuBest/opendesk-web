@@ -94,6 +94,7 @@ export const zhCn: Record<string, string> = {
     'renderer.askUser.customHint': '输入自定义回答后按 Enter 确认',
     'renderer.askUser.confirm': '确认选择 (${count} 项)',
     'renderer.askUser.progress': '问题 ${current} / ${total}',
+    'renderer.askUser.countdown': '${seconds}s 后自动拒绝回答',
     'tools.askUser.answered': '已回答',
     'tools.askUser.cancelled': '用户取消了本次询问',
     'renderer.browser.failedTitle': '${title} - 加载失败',
@@ -1344,6 +1345,8 @@ export const zhCn: Record<string, string> = {
     'config.task.field.generate_taskname': '自动生成任务名称',
     'config.task.field.termination_check': '自动恢复异常中断任务',
     'config.task.field.evidence_card': '使用 EvidenceCard 节省 Tokens',
+    'config.task.field.interaction_timeout_sec': '用户交互超时（秒）',
+    'config.task.error.interaction_timeout_sec': '用户交互超时必须是 1 ~ 86400 之间的整数（秒）',
     'config.task.field.use_isolated_python': '使用隔离的 Python 环境',
     'config.task.field.inherit_venv': '继承当前虚拟环境',
 
@@ -2088,6 +2091,12 @@ export const zhCn: Record<string, string> = {
     'sp.task.evidenceCard': '使用 EvidenceCard 节省 Tokens',
     'sp.task.evidenceCard.desc':
         '节省约80%输入 Token，同时显著降低工具调用次数，在控制成本的同时任务完成率基本不下降。',
+    'sp.task.interaction.title': '交互设置',
+    'sp.task.interactionTimeout': '用户交互超时',
+    'sp.task.interactionTimeout.desc':
+        '向用户询问、安全授权、计划审批等交互面板等待用户响应的时长，超时后自动按取消或拒绝结算。',
+    'sp.task.interactionTimeout.unit': '秒',
+    'sp.task.interactionTimeout.invalid': '请输入 1 ~ 86400 之间的整数（秒）',
     'sp.task.terminal.title': '终端设置',
     'tool.nodeShell.description':
         '在指定或默认 node 上执行 shell 命令。通过 nodeId 参数选择目标节点，未指定时使用默认节点。该工具访问 node 端环境；OpenDesk 本机 shell 请使用选定的 executeBash、executePwsh 或 executeZsh 工具。',

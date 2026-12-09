@@ -40,9 +40,71 @@ test('deduplicates paths and displays the fallback shell with an unchecked sandb
     expect(panel.querySelector('#task-shell-path').getAttribute('value')).toBe(shells[0].path);
     expect(panel.querySelector('#task-shell-sandboxed').hasAttribute('checked')).toBe(false);
     expect(panel.textContent).not.toContain('sp.task.terminal.');
-    expect(panel.querySelectorAll('.sp-section')).toHaveLength(2);
-    expect(panel.querySelectorAll('.sp-section > h2.sp-section-title')[0].textContent).toContain('Harness');
-    expect(panel.querySelectorAll('.sp-section > h2.sp-section-title')[1].textContent).toContain('Terminal');
+    expect(panel.querySelectorAll('.sp-section')).toHaveLength(3);
+    const titles = Array.from(panel.querySelectorAll('.sp-section > h2.sp-section-title')).map((h: any) =>
+        h.textContent.trim()
+    );
+    expect(titles).toEqual(['Harness Settings', 'Interaction Settings', 'Terminal Settings']);
+});
+
+test('interaction section holds task naming and the interaction timeout', () => {
+    const panel = createPanel({ generate_taskname: false, interaction_timeout_sec: 45 });
+    const section = panel.querySelectorAll('.sp-section')[1];
+
+    // 新 section 只放两项：任务自动命名（从 Harness 设置挪下来）与用户交互超时
+    expect(section.textContent).toContain('Auto-generate task names');
+    expect(section.textContent).toContain('User interaction timeout');
+    expect(section.textContent).not.toContain('Auto-retry on LLM request failure');
+    expect(section.querySelector('#task-generate-taskname-toggle').hasAttribute('checked')).toBe(false);
+
+    const timeout = section.querySelector('#task-interaction-timeout-input');
+    expect(timeout.getAttribute('value')).toBe('45');
+    expect(timeout.getAttribute('min')).toBe('1');
+    expect(timeout.getAttribute('max')).toBe('86400');
+
+    // Harness 设置里不再保留任务自动命名
+    expect(panel.querySelectorAll('.sp-section')[0].querySelector('#task-generate-taskname-toggle')).toBeNull();
+});
+
+test('interaction timeout falls back to 300 seconds and keeps out-of-range values out of the field', () => {
+    expect(createPanel().querySelector('#task-interaction-timeout-input').getAttribute('value')).toBe('300');
+
+    // 手工改坏的配置不能让输入框显示越界值：回显时按合法范围归一
+    expect(
+        createPanel({ interaction_timeout_sec: 0 })
+            .querySelector('#task-interaction-timeout-input')
+            .getAttribute('value')
+    ).toBe('300');
+    expect(
+        createPanel({ interaction_timeout_sec: 1.5 })
+            .querySelector('#task-interaction-timeout-input')
+            .getAttribute('value')
+    ).toBe('300');
+    expect(
+        createPanel({ interaction_timeout_sec: 86400 })
+            .querySelector('#task-interaction-timeout-input')
+            .getAttribute('value')
+    ).toBe('86400');
+});
+
+test('keeps the validation message visible after consecutive invalid timeout edits', () => {
+    const panel = createPanel({ interaction_timeout_sec: 45 });
+    panel.setUpEventListeners();
+    const timeout = panel.querySelector('#task-interaction-timeout-input');
+    for (const value of ['0', '86401']) {
+        timeout.value = value;
+        timeout.dispatchEvent(new Event('input'));
+        timeout.dispatchEvent(new Event('change'));
+        expect(panel.querySelector('.od-sp-field-error')?.textContent).toContain('Enter an integer');
+        expect(timeout.value).toBe('45');
+    }
+    expect(panel.saveImmediately).not.toHaveBeenCalled();
+    timeout.value = '120';
+    timeout.dispatchEvent(new Event('input'));
+    timeout.dispatchEvent(new Event('change'));
+    expect(panel.querySelector('.od-sp-field-error')).toBeNull();
+    expect(panel.currentData.task_config.interaction_timeout_sec).toBe(120);
+    expect(panel.saveImmediately).toHaveBeenCalledTimes(1);
 });
 
 test('saves both path and sandbox flag, then hides sandbox when switching to bash', () => {

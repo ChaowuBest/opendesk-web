@@ -94,6 +94,7 @@ export const enUs: Record<string, string> = {
     'renderer.askUser.customHint': 'Enter a custom answer and press Enter',
     'renderer.askUser.confirm': 'Confirm selection (${count})',
     'renderer.askUser.progress': 'Question ${current} of ${total}',
+    'renderer.askUser.countdown': 'Auto-decline the answer in ${seconds}s',
     'tools.askUser.answered': 'Answered',
     'tools.askUser.cancelled': 'The user cancelled this question',
     'renderer.browser.failedTitle': '${title} - Failed to load',
@@ -1377,6 +1378,9 @@ export const enUs: Record<string, string> = {
     'config.task.field.generate_taskname': 'Auto generate task name',
     'config.task.field.termination_check': 'Auto recover interrupted tasks',
     'config.task.field.evidence_card': 'Use EvidenceCard to save tokens',
+    'config.task.field.interaction_timeout_sec': 'User interaction timeout (seconds)',
+    'config.task.error.interaction_timeout_sec':
+        'User interaction timeout must be an integer between 1 and 86400 (seconds)',
     'config.task.field.use_isolated_python': 'Use isolated Python environment',
     'config.task.field.inherit_venv': 'Auto Inherit Virtual Environment',
 
@@ -2145,6 +2149,12 @@ export const enUs: Record<string, string> = {
     'sp.task.evidenceCard': 'Use EvidenceCard to save tokens',
     'sp.task.evidenceCard.desc':
         'Saves ~80% input tokens and significantly reduces tool calls, while task completion rate remains essentially unchanged.',
+    'sp.task.interaction.title': 'Interaction Settings',
+    'sp.task.interactionTimeout': 'User interaction timeout',
+    'sp.task.interactionTimeout.desc':
+        'How long interaction panels such as asking the user, security approval and plan approval wait for a response. On timeout they settle as cancelled or denied.',
+    'sp.task.interactionTimeout.unit': 's',
+    'sp.task.interactionTimeout.invalid': 'Enter an integer between 1 and 86400 (seconds)',
     'sp.task.terminal.title': 'Terminal Settings',
     'tool.nodeShell.description':
         'Execute a shell command on the specified or default node. Choose the node with nodeId. This tool accesses the node environment; use the selected executeBash, executePwsh or executeZsh tool for the local OpenDesk environment.',

@@ -40,7 +40,10 @@ import type {
     InteractionRemoteSettlement
 } from '../../aikernel/interaction/delivery.js';
 import { RemoteFinishBarrier } from '../../aikernel/interaction/remote-finish-barrier.js';
+import { getInteractionTimeoutMs } from '../../utils/setting.js';
+import { logger } from '../../utils/logger.js';
 import { takeItem } from './interactionLatch.js';
+import { startInteractionTimeout } from './interactionTimeout.js';
 import chalk from 'chalk';
 
 // ─── 配色 ─────────────────────────────────────────────────────────────────────
@@ -352,9 +355,13 @@ interface QueuedAskRequest {
     delivery?: InteractionDeliveryHandle;
     /** Endpoint generation this request was published to, so a re-offer never repeats. */
     deliveredGeneration?: number;
+    deadlineMs: number;
     answers: Record<number, string[]>;
     questionIndex: number;
+    widget?: AskUserWidget;
     nextQuestionTimer?: ReturnType<typeof setTimeout>;
+    /** 用户交互超时定时器：入队即启动，排队等待不会延长等待时长。 */
+    timeoutTimer?: ReturnType<typeof setTimeout>;
 }
 
 /**
@@ -393,6 +400,8 @@ export class TUIAskUserProvider implements AskUserProvider {
     cancelCurrent(): void {
         // 清空排队中的请求，resolve 为 cancelled
         for (const item of this.queue.splice(0)) {
+            if (item.timeoutTimer) clearTimeout(item.timeoutTimer);
+            item.timeoutTimer = undefined;
             if (takeItem(item)) item.resolve({ answers: {}, cancelled: true });
         }
         this.isPending = false;
@@ -404,7 +413,18 @@ export class TUIAskUserProvider implements AskUserProvider {
 
     async prompt(request: AskUserRequest): Promise<AskUserResponse> {
         return new Promise<AskUserResponse>((resolve) => {
-            this.queue.push({ request, resolve, settled: false, answers: {}, questionIndex: 0 });
+            const timeoutMs = getInteractionTimeoutMs();
+            const item: QueuedAskRequest = {
+                request,
+                resolve,
+                settled: false,
+                answers: {},
+                questionIndex: 0,
+                deadlineMs: Date.now() + timeoutMs
+            };
+            // 入队即启动超时：排队等待与远端重发都不会延长这条提问的等待时长
+            item.timeoutTimer = startInteractionTimeout(timeoutMs, () => this.settleTimedOut(item));
+            this.queue.push(item);
             // 标记有请求待处理，避免 taskview 在此期间渲染 tool card
             this.isPending = true;
             // 配置/overlay 模式下不入队显示，等退出后再处理
@@ -413,6 +433,27 @@ export class TUIAskUserProvider implements AskUserProvider {
             }
             this.processQueue();
         });
+    }
+
+    /**
+     * 用户交互超时：无论请求仍在排队还是已经显示，都按取消结算并推进队列，
+     * 避免一条无人应答的提问把后续请求和 TUI 一直挂住。
+     */
+    private settleTimedOut(item: QueuedAskRequest): void {
+        const response = { answers: {}, cancelled: true };
+        logger.warn(`TUI AskUser prompt timed out for request ${item.request.requestId}`);
+        if (this.current === item) {
+            this.settleCurrent(item, response, 'timeout');
+            return;
+        }
+        if (!takeItem(item)) return;
+        clearTimeout(item.timeoutTimer);
+        item.timeoutTimer = undefined;
+        const queueIndex = this.queue.indexOf(item);
+        if (queueIndex >= 0) this.queue.splice(queueIndex, 1);
+        item.resolve(response);
+        if (this.queue.length === 0) this.isPending = false;
+        this.openDeskTUI.tui.requestRender();
     }
 
     /**
@@ -433,9 +474,11 @@ export class TUIAskUserProvider implements AskUserProvider {
             return;
         }
 
+        while (this.queue[0] && this.queue[0].deadlineMs <= Date.now()) this.settleTimedOut(this.queue[0]);
+        const item = this.queue.shift();
+        if (!item) return;
         this.isShowing = true;
         this.isPending = false;
-        const item = this.queue.shift()!;
         this.current = item;
         this.publishAskUserToMobile(item);
         this.promptSequential(item);
@@ -457,18 +500,24 @@ export class TUIAskUserProvider implements AskUserProvider {
 
             const q = questions[index];
             const widget = new AskUserWidget(q, index, questions.length, item.request.taskName);
+            item.widget = widget;
 
             widget.setRenderCallback(() => {
                 this.openDeskTUI.tui.requestRender();
             });
 
             widget.onDone = (selected) => {
-                if (this.current !== item || item.settled) return;
+                if (this.current !== item || item.settled || item.nextQuestionTimer !== undefined) return;
                 item.answers[index] = selected;
-                this.openDeskTUI.inputArea.hidePromptWidget(widget);
+                if (index + 1 === questions.length) {
+                    this.settleCurrent(item, { answers: item.answers }, 'local');
+                    return;
+                }
                 item.nextQuestionTimer = setTimeout(() => {
                     item.nextQuestionTimer = undefined;
                     if (this.current !== item || item.settled) return;
+                    // The widget holds the prompt slot until the next question replaces it.
+                    this.openDeskTUI.closeInputPrompt(widget);
                     askQuestion(index + 1);
                 }, 50);
             };
@@ -491,7 +540,7 @@ export class TUIAskUserProvider implements AskUserProvider {
      */
     private reofferCurrentToMobile(generation: number): void {
         const item = this.current;
-        if (!item || item.settled) return;
+        if (!item || item.settled || item.deadlineMs <= Date.now()) return;
         if (item.deliveredGeneration === generation) return;
         this.publishAskUserToMobile(item);
     }
@@ -504,6 +553,7 @@ export class TUIAskUserProvider implements AskUserProvider {
                 type: 'askUser',
                 requestId: item.request.requestId,
                 sourceTaskId,
+                expiresAt: item.deadlineMs,
                 ...(item.request.taskName === null ? {} : { taskName: item.request.taskName }),
                 request: item.request
             },
@@ -518,24 +568,32 @@ export class TUIAskUserProvider implements AskUserProvider {
     private settleCurrent(
         item: QueuedAskRequest,
         response: AskUserResponse,
-        source: 'local' | 'mobile' | 'cancel',
+        source: 'local' | 'mobile' | 'cancel' | 'timeout',
         settlement?: InteractionRemoteSettlement
     ): boolean {
-        if (this.current !== item || !takeItem(item)) return false;
+        if (this.current !== item || item.settled) return false;
+        if ((source === 'local' || source === 'mobile') && item.deadlineMs <= Date.now()) {
+            this.settleTimedOut(item);
+            return false;
+        }
+        if (!takeItem(item)) return false;
         if (item.nextQuestionTimer) clearTimeout(item.nextQuestionTimer);
         item.nextQuestionTimer = undefined;
-        this.openDeskTUI.inputArea.hidePromptWidget();
+        if (item.timeoutTimer) clearTimeout(item.timeoutTimer);
+        item.timeoutTimer = undefined;
+        if (item.widget) {
+            const restored = this.openDeskTUI.closeInputPrompt(item.widget);
+            item.widget = undefined;
+            this.openDeskTUI.focusAfterInputPromptClose(restored);
+        }
         this.current = null;
         this.isShowing = false;
         if (source === 'local') item.delivery?.close('superseded');
         if (source === 'cancel') item.delivery?.close('cancelled');
+        if (source === 'timeout') item.delivery?.close('timeout');
         item.resolve(response);
         const advance = (): void => {
-            if (this.queue.length > 0) {
-                this.processQueue();
-            } else {
-                this.openDeskTUI.focusInputAreaIfAvailable();
-            }
+            this.processQueue();
             this.openDeskTUI.tui.requestRender();
         };
         // A remote answer must release the remote exit before the next item is published.

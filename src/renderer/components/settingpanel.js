@@ -32,6 +32,12 @@ import { createModelSelect } from '../utils/model-select.js';
 import { normalizeProviderType, providerTypeLabel, providerTypeOptions } from '../../common/provider-protocol.js';
 import { notifySettingSideEffectFailures } from '../utils/setting-side-effect-notice.ts';
 import { selectSupportedShell } from '../../common/shells.js';
+import {
+    DEFAULT_INTERACTION_TIMEOUT_SEC,
+    MAX_INTERACTION_TIMEOUT_SEC,
+    MIN_INTERACTION_TIMEOUT_SEC,
+    parseInteractionTimeoutSec
+} from '../../common/interaction-timeout.js';
 import { ACP_AGENT_PRESETS, createAcpAgentPresetDraft } from '../../common/acp/agentPresets.ts';
 import { AcpAgentFormError, buildAcpAgentProfile } from './acpAgentSettings.ts';
 import {
@@ -2233,6 +2239,8 @@ class SettingPanel extends HTMLElement {
         const generateTaskname = taskConfig.generate_taskname !== false;
         const terminationCheck = taskConfig.termination_check !== false;
         const evidenceCardEnabled = taskConfig.evidence_card === true;
+        const interactionTimeoutSec =
+            parseInteractionTimeoutSec(taskConfig.interaction_timeout_sec) ?? DEFAULT_INTERACTION_TIMEOUT_SEC;
 
         return `
         <section class="sp-section">
@@ -2245,16 +2253,6 @@ class SettingPanel extends HTMLElement {
                 </div>
                 <label class="sp-toggle-switch">
                     <input id="task-auto-retry-toggle" type="checkbox" ${autoRetry ? 'checked' : ''}>
-                    <span class="sp-toggle-track"></span>
-                </label>
-            </div>
-            <div class="sp-toggle-row">
-                <div class="sp-toggle-info">
-                    <div class="sp-toggle-label">${this._t('sp.task.autoTaskname')}</div>
-                    <div class="sp-toggle-desc">${this._t('sp.task.autoTaskname.desc')}</div>
-                </div>
-                <label class="sp-toggle-switch">
-                    <input id="task-generate-taskname-toggle" type="checkbox" ${generateTaskname ? 'checked' : ''}>
                     <span class="sp-toggle-track"></span>
                 </label>
             </div>
@@ -2277,6 +2275,36 @@ class SettingPanel extends HTMLElement {
                     <input id="task-evidence-card-toggle" type="checkbox" ${evidenceCardEnabled ? 'checked' : ''}>
                     <span class="sp-toggle-track"></span>
                 </label>
+            </div>
+            </div>
+        </section>
+        <section class="sp-section">
+            <h2 class="sp-section-title">${this._t('sp.task.interaction.title')}</h2>
+            <div class="sp-section-card">
+            <div class="sp-toggle-row">
+                <div class="sp-toggle-info">
+                    <div class="sp-toggle-label">${this._t('sp.task.autoTaskname')}</div>
+                    <div class="sp-toggle-desc">${this._t('sp.task.autoTaskname.desc')}</div>
+                </div>
+                <label class="sp-toggle-switch">
+                    <input id="task-generate-taskname-toggle" type="checkbox" ${generateTaskname ? 'checked' : ''}>
+                    <span class="sp-toggle-track"></span>
+                </label>
+            </div>
+            <div class="sp-toggle-row">
+                <div class="sp-toggle-info">
+                    <label class="sp-toggle-label" for="task-interaction-timeout-input">${this._t('sp.task.interactionTimeout')}</label>
+                    <div class="sp-toggle-desc" id="task-interaction-timeout-desc">${this._t('sp.task.interactionTimeout.desc')}</div>
+                </div>
+                <div class="sp-form-group" style="margin-bottom:0;flex-shrink:0">
+                    <div style="display:flex;align-items:center;gap:6px">
+                        <input id="task-interaction-timeout-input" type="number" class="sp-form-input" style="width:96px;text-align:right"
+                            aria-describedby="task-interaction-timeout-desc"
+                            min="${MIN_INTERACTION_TIMEOUT_SEC}" max="${MAX_INTERACTION_TIMEOUT_SEC}" step="1"
+                            value="${interactionTimeoutSec}">
+                        <span style="font-size:13px;color:var(--sp-color-text-tertiary)">${this._t('sp.task.interactionTimeout.unit')}</span>
+                    </div>
+                </div>
             </div>
             </div>
             <h3 class="sp-section-title" style="margin-top:24px">${this._t('taskTransfer.title')}</h3>
@@ -2627,9 +2655,10 @@ class SettingPanel extends HTMLElement {
             ['127.0.0.1', 'sp.gateway.host.localhost'],
             ['0.0.0.0', 'sp.gateway.host.all']
         ]);
-        const hostOptions = Array.isArray(this.gatewayHostOptions) && this.gatewayHostOptions.length
-            ? this.gatewayHostOptions
-            : Array.from(fixed.keys(), (value) => ({ value }));
+        const hostOptions =
+            Array.isArray(this.gatewayHostOptions) && this.gatewayHostOptions.length
+                ? this.gatewayHostOptions
+                : Array.from(fixed.keys(), (value) => ({ value }));
         const options = hostOptions.map((option) => {
             const key = fixed.get(option.value);
             if (key) return { ...option, label: this._t(key) };
@@ -4204,6 +4233,25 @@ class SettingPanel extends HTMLElement {
         this.querySelector('#task-generate-taskname-toggle')?.addEventListener('change', (e) => {
             if (!this.currentData.task_config) this.currentData.task_config = {};
             this.currentData.task_config.generate_taskname = e.target.checked;
+            this.saveImmediately();
+        });
+
+        const interactionTimeoutInput = this.querySelector('#task-interaction-timeout-input');
+        interactionTimeoutInput?.addEventListener('input', () => this.clearFieldError(interactionTimeoutInput));
+        interactionTimeoutInput?.addEventListener('change', (e) => {
+            // 非法输入不落盘：回显当前已保存值并给出错误提示，避免把越界值写进 setting.json
+            const seconds = parseInteractionTimeoutSec(e.target.value);
+            if (seconds === null) {
+                this.showFieldError(e.target, this._t('sp.task.interactionTimeout.invalid'), false);
+                e.target.value = String(
+                    parseInteractionTimeoutSec(this.currentData.task_config?.interaction_timeout_sec) ??
+                        DEFAULT_INTERACTION_TIMEOUT_SEC
+                );
+                return;
+            }
+            this.clearFieldError(e.target);
+            if (!this.currentData.task_config) this.currentData.task_config = {};
+            this.currentData.task_config.interaction_timeout_sec = seconds;
             this.saveImmediately();
         });
 
@@ -6049,7 +6097,7 @@ class SettingPanel extends HTMLElement {
     }
 
     // --- 表单校验错误提示 ---
-    showFieldError(inputEl, message) {
+    showFieldError(inputEl, message, clearOnEdit = true) {
         if (!inputEl) return;
         if (inputEl.classList.contains('sp-form-input')) {
             inputEl.classList.add('sp-form-input-error');
@@ -6065,6 +6113,7 @@ class SettingPanel extends HTMLElement {
             group.appendChild(errEl);
         }
         errEl.textContent = message;
+        if (!clearOnEdit) return;
         const clear = () => this.clearFieldError(inputEl);
         inputEl.addEventListener('input', clear, { once: true });
         inputEl.addEventListener('change', clear, { once: true });

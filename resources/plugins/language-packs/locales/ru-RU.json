@@ -6700,5 +6700,13 @@
     "update.whatsNew.communityLink": "OpenDesk Сообщество",
     "update.whatsNew.confirm": "Понятно",
     "update.whatsNew.noNotes": "Эта обновленная информация включает в себя улучшение стабильности и производительности.",
-    "update.whatsNew.title": "Что нового в OpenDesk ${version}"
+    "update.whatsNew.title": "Что нового в OpenDesk ${version}",
+    "config.task.error.interaction_timeout_sec": "Тайм-аут взаимодействия с пользователем должен быть целым числом от 1 до 86400 (секунд)",
+    "config.task.field.interaction_timeout_sec": "Тайм-аут взаимодействия с пользователем (секунды)",
+    "renderer.askUser.countdown": "Автоматический отказ от ответа через ${seconds} с",
+    "sp.task.interaction.title": "Настройки взаимодействия",
+    "sp.task.interactionTimeout": "Тайм-аут взаимодействия с пользователем",
+    "sp.task.interactionTimeout.desc": "Сколько времени панели взаимодействия (Спросить пользователя, подтверждение безопасности, утверждение плана) ждут ответа. По истечении тайм-аута они завершаются как отменённые или отклонённые.",
+    "sp.task.interactionTimeout.invalid": "Введите целое число от 1 до 86400 (секунд)",
+    "sp.task.interactionTimeout.unit": "с"
 }

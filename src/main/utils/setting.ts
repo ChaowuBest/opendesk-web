@@ -19,6 +19,12 @@ import type { BaseApplication } from '../applications/base.js';
 import { REASONING_EFFORT_VALUES, type ReasoningEffort } from '../aikernel/types/reasoning.js';
 import { parseTokenCount, DEFAULT_MODEL_TIMEOUT_SECONDS } from '../../utils/model.js';
 import { OUTPUT_DISPLAY_LEVELS } from '../../common/output-display.js';
+import {
+    DEFAULT_INTERACTION_TIMEOUT_SEC,
+    MAX_INTERACTION_TIMEOUT_SEC,
+    MIN_INTERACTION_TIMEOUT_SEC,
+    parseInteractionTimeoutSec
+} from '../../common/interaction-timeout.js';
 import { getHostRuntime } from '../../platforms/runtime.js';
 import {
     getHarmonyHomeDirectory,
@@ -312,6 +318,13 @@ const TaskSettingSchema = z.object({
     generate_taskname: z.boolean().default(true).describe('创建任务时是否自动生成任务名称'),
     termination_check: z.boolean().default(true).describe('是否自动检测并恢复异常中断的任务'),
     evidence_card: z.boolean().default(false).describe('是否启用 EvidenceCard 节省 Token 功能'),
+    interaction_timeout_sec: z
+        .number()
+        .int()
+        .min(MIN_INTERACTION_TIMEOUT_SEC)
+        .max(MAX_INTERACTION_TIMEOUT_SEC)
+        .default(DEFAULT_INTERACTION_TIMEOUT_SEC)
+        .describe('用户交互超时（秒）：askUser / 安全授权 / 计划审批等交互面板等待用户响应的时长'),
     shell_path: z.string().default(''),
     shell_sandboxed: z.boolean().default(false),
     // Windows 仅 PowerShell 提供沙箱；Linux 上 bash/zsh 提供（LD_PRELOAD 版 dynobox）。
@@ -524,6 +537,7 @@ function getSettingSchema() {
             generate_taskname: true,
             termination_check: true,
             evidence_card: false,
+            interaction_timeout_sec: DEFAULT_INTERACTION_TIMEOUT_SEC,
             shell_path: '',
             shell_sandboxed: false,
             shell_sandbox_del_to_trash: false
@@ -1478,6 +1492,17 @@ function getShortcuts(): ShortcutsConfig {
 
 function isDeveloperModeEnabled(): boolean {
     return !!Setting.getInstance().getData().debug?.developer_mode;
+}
+
+/**
+ * 用户交互超时（毫秒）：askUser / 安全授权 / 计划审批等交互面板等待用户响应的时长。
+ *
+ * 每次发起点交互时实时读取，因此设置改动后新弹出的面板立即生效（已在等待中的面板保持原时限）。
+ * 配置缺失或越界时回退到默认值，避免交互面板因读不到配置而永久悬挂。
+ */
+export function getInteractionTimeoutMs(): number {
+    const seconds = parseInteractionTimeoutSec(Setting.getInstance().getData().task_config?.interaction_timeout_sec);
+    return (seconds ?? DEFAULT_INTERACTION_TIMEOUT_SEC) * 1000;
 }
 
 function isLogRawLlmRequestEnabled(): boolean {

@@ -6700,5 +6700,13 @@
     "update.whatsNew.communityLink": "OpenDesk Topluluğu",
     "update.whatsNew.confirm": "Anladım",
     "update.whatsNew.noNotes": "Bu güncelleme kararlılık ve performans iyileştirmeleri içerir.",
-    "update.whatsNew.title": "OpenDesk ${version} sürümündeki yenilikler"
+    "update.whatsNew.title": "OpenDesk ${version} sürümündeki yenilikler",
+    "config.task.error.interaction_timeout_sec": "Kullanıcı etkileşimi zaman aşımı 1 ile 86400 arasında bir tam sayı (saniye) olmalıdır",
+    "config.task.field.interaction_timeout_sec": "Kullanıcı etkileşimi zaman aşımı (saniye)",
+    "renderer.askUser.countdown": "${seconds} sn sonra yanıt otomatik reddedilir",
+    "sp.task.interaction.title": "Etkileşim Ayarları",
+    "sp.task.interactionTimeout": "Kullanıcı etkileşimi zaman aşımı",
+    "sp.task.interactionTimeout.desc": "Kullanıcıya Sor, güvenlik onayı ve plan onayı gibi etkileşim panellerinin yanıtı bekleme süresi. Süre dolduğunda iptal edilmiş veya reddedilmiş olarak sonuçlanır.",
+    "sp.task.interactionTimeout.invalid": "1 ile 86400 arasında bir tam sayı (saniye) girin",
+    "sp.task.interactionTimeout.unit": "sn"
 }

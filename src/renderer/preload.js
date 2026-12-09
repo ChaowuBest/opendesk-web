@@ -635,11 +635,15 @@ function exposeTaskManagerAPI() {
     // askUser 使用事件广播模式，每个 task-view 中的组件都可以按 taskId 过滤
     const askUserRequestCallbacks = new Set();
     const askUserDismissCallbacks = new Set();
+    const askUserDeadlineCallbacks = new Set();
     ipcRenderer.on('askUser:request', (_event, requestId, data) => {
         for (const cb of askUserRequestCallbacks) cb(requestId, data);
     });
     ipcRenderer.on('askUser:dismiss', (_event, requestId) => {
         for (const cb of askUserDismissCallbacks) cb(requestId);
+    });
+    ipcRenderer.on('askUser:deadline', (_event, requestId, expiresAt) => {
+        for (const cb of askUserDeadlineCallbacks) cb(requestId, expiresAt);
     });
     safeExposeInMainWorld('askUserAPI', {
         onAskUserRequest: (callback) => {
@@ -654,8 +658,18 @@ function exposeTaskManagerAPI() {
         offAskUserDismiss: (callback) => {
             askUserDismissCallbacks.delete(callback);
         },
+        onAskUserDeadline: (callback) => {
+            askUserDeadlineCallbacks.add(callback);
+        },
+        offAskUserDeadline: (callback) => {
+            askUserDeadlineCallbacks.delete(callback);
+        },
         respondAskUser: (requestId, response) => {
             ipcRenderer.send('askUser:response', requestId, response);
+        },
+        // 用户在面板上开始操作（输入、点选、切换问题）：主进程据此重置等待时限
+        notifyAskUserActivity: (requestId) => {
+            ipcRenderer.send('askUser:activity', requestId);
         }
     });
 

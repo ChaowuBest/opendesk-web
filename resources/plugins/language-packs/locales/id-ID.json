@@ -6700,5 +6700,13 @@
     "update.whatsNew.communityLink": "OpenDesk Komunitas",
     "update.whatsNew.confirm": "Mengerti",
     "update.whatsNew.noNotes": "Pembaruan ini mencakup stabilitas dan peningkatan kinerja.",
-    "update.whatsNew.title": "Yang baru di OpenDesk ${version}"
+    "update.whatsNew.title": "Yang baru di OpenDesk ${version}",
+    "config.task.error.interaction_timeout_sec": "Batas waktu interaksi pengguna harus bilangan bulat antara 1 dan 86400 (detik)",
+    "config.task.field.interaction_timeout_sec": "Batas waktu interaksi pengguna (detik)",
+    "renderer.askUser.countdown": "Jawaban ditolak otomatis dalam ${seconds} dtk",
+    "sp.task.interaction.title": "Pengaturan Interaksi",
+    "sp.task.interactionTimeout": "Batas waktu interaksi pengguna",
+    "sp.task.interactionTimeout.desc": "Berapa lama panel interaksi seperti Tanya Pengguna, otorisasi keamanan, dan persetujuan rencana menunggu respons. Saat batas waktu habis, panel diselesaikan sebagai dibatalkan atau ditolak.",
+    "sp.task.interactionTimeout.invalid": "Masukkan bilangan bulat antara 1 dan 86400 (detik)",
+    "sp.task.interactionTimeout.unit": "dtk"
 }

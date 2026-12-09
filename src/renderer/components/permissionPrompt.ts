@@ -19,6 +19,7 @@
 import { escapeHtml } from '../../common/utils/escape.js';
 import type { ToolDisplayName } from '../../common/tool-display-name.js';
 import { createRendererTranslator, onLocalePacksChanged, resolveRendererLocale } from '../locale.js';
+import { DEFAULT_INTERACTION_TIMEOUT_SEC } from '../../common/interaction-timeout.js';
 
 interface PermissionRequestData {
     toolDisplayNameKey?: string;
@@ -27,6 +28,7 @@ interface PermissionRequestData {
     toolName: string;
     prefixOptions: { label: string; pattern: string }[];
     timeoutSec?: number;
+    expiresAt?: number;
     taskId?: string;
     taskName?: string | null;
     sourceTaskId?: string;
@@ -77,15 +79,14 @@ class PermissionPrompt extends HTMLElement {
     private _visible = false;
     private _requestId: string | null = null;
     private _data: PermissionRequestData | null = null;
-    private _countdownTimer: ReturnType<typeof setInterval> | null = null;
+    private _countdownTimer: ReturnType<typeof setTimeout> | null = null;
     private _hideTimer: ReturnType<typeof setTimeout> | null = null;
     private _remaining = 0;
+    private _expiresAt = 0;
     private _onRequest = (requestId: string, data: PermissionRequestData) => {
         if (data.taskId && data.taskId !== this._ownTaskId) return;
         if (this._visible && this._requestId === requestId) {
             this._data = data;
-            this._remaining = data.timeoutSec ?? this._remaining;
-            this.updateCountdownLabel();
             return;
         }
         if (this._visible && this._requestId) {
@@ -142,11 +143,12 @@ class PermissionPrompt extends HTMLElement {
         this._requestId = requestId;
         this._data = data;
         this._visible = true;
-        this._remaining = data.timeoutSec ?? 300;
+        this._expiresAt = data.expiresAt ?? Date.now() + (data.timeoutSec ?? DEFAULT_INTERACTION_TIMEOUT_SEC) * 1000;
+        this._remaining = Math.max(0, Math.ceil((this._expiresAt - Date.now()) / 1000));
         this.renderContent();
-        this.startCountdown();
 
         this._notifyWaitingState(true);
+        this.startCountdown();
 
         requestAnimationFrame(() => {
             const panel = this.querySelector<HTMLElement>('#permission-prompt-panel');
@@ -188,14 +190,18 @@ class PermissionPrompt extends HTMLElement {
     }
 
     private startCountdown(): void {
-        this._countdownTimer = setInterval(() => {
-            this._remaining--;
+        const remainingMs = Math.max(0, this._expiresAt - Date.now());
+        const delay = remainingMs % 1000 || Math.min(1000, remainingMs);
+        this._countdownTimer = setTimeout(() => {
+            this._countdownTimer = null;
+            this._remaining = Math.max(0, Math.ceil((this._expiresAt - Date.now()) / 1000));
             this.updateCountdownLabel();
             if (this._remaining <= 0) {
-                this.stopCountdown();
                 this.respond('deny', 'none', undefined, 'timeout');
+            } else {
+                this.startCountdown();
             }
-        }, 1000);
+        }, delay);
     }
 
     private updateCountdownLabel(): void {
@@ -207,7 +213,7 @@ class PermissionPrompt extends HTMLElement {
 
     private stopCountdown(): void {
         if (this._countdownTimer !== null) {
-            clearInterval(this._countdownTimer);
+            clearTimeout(this._countdownTimer);
             this._countdownTimer = null;
         }
     }
