@@ -45,6 +45,7 @@ describe('sidebar multi-select', () => {
         } as any;
         window.taskManagerAPI = {
             getTaskList: async () => [],
+            getTaskView: async () => ({ favorited_tasks: [], legacy_favorites_migrated: true }),
             subscribeTaskListUpdate: jest.fn(async () => () => undefined),
             getTaskInfo: async () => ({}),
             removeTask: jest.fn(async (id: string) => [id])
@@ -260,6 +261,7 @@ describe('sidebar multi-select', () => {
             { task_id: 'fav', task_name: 'F', created_at: Date.now(), updated_at: Date.now() },
             { task_id: 'plain', task_name: 'P', created_at: Date.now(), updated_at: Date.now() }
         ];
+        await sidebar._pinnedTasksLoadPromise;
         sidebar._pinnedTaskIds = new Set(['fav']);
         sidebar._enterMultiSelect(new Set(['fav', 'plain']));
         showConfirmModal.mockClear();
@@ -278,6 +280,7 @@ describe('sidebar multi-select', () => {
     test('多选删除路径全部命中置顶任务时不弹确认直接跳过', async () => {
         const sidebar = createSidebar();
         sidebar.taskList = [{ task_id: 'fav', task_name: 'F', created_at: Date.now(), updated_at: Date.now() }];
+        await sidebar._pinnedTasksLoadPromise;
         sidebar._pinnedTaskIds = new Set(['fav']);
         sidebar._enterMultiSelect(new Set(['fav']));
         showConfirmModal.mockClear();

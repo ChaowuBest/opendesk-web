@@ -36,6 +36,7 @@ import { TaskTransferError, type TaskTransferStage } from '../../utils/task-tran
 import { atomicWriteFile, atomicWriteFileSync } from '../../utils/temp.js';
 import { atomicWriteJsonFile, atomicWriteJsonFileSync, writeJsonChunksToFile } from '../../utils/json-stream-write.js';
 import { deserializeTaskFromIndex, indexEntryHasMetadata, normalizeTaskIndexEntry } from './serializer.js';
+import { TaskView } from './view.js';
 import { BrowserManager } from '../../../common/embedBrowserUse/main.js';
 
 function isTransientIndexRenameError(error: unknown): boolean {
@@ -58,6 +59,11 @@ export class BaseTaskManagerUpdateSubscriber {
 export class TaskManagerState {
     tasks: TaskState[] = [];
     subscribers: BaseTaskManagerUpdateSubscriber[] = [];
+    /**
+     * 任务列表的视图偏好（目前是置顶任务），与任务自身数据分开持久化到 task_view.json。
+     * 每个进程通过自己的 manager 读取同一配置目录的偏好，只有 GUI 会写入。
+     */
+    readonly taskView = new TaskView();
     toolsetProvider: ToolsetProvider = new EmptyToolsetProvider();
     private _sharedHarnessBaseEnforcers: Set<GlobPermissionEnforcer> = new Set();
     private _activeSharedHarnessBaseEnforcers: Set<GlobPermissionEnforcer> = new Set();
@@ -266,6 +272,19 @@ export class TaskManagerState {
      * @returns the task manager state, or null if the files does not exist
      */
     static load(): TaskManagerState | null {
+        const loaded = TaskManagerState.loadTasks();
+        const manager = loaded ?? new TaskManagerState();
+        const hasView = manager.taskView.load();
+        if (!loaded && !hasView) return null;
+        if (manager.taskView.favoritedTasks.length > 0) {
+            // 启动时任务表完整，可以据此校正视图偏好：子任务收敛到根任务，删掉的置顶移除。
+            const parentById = new Map(manager.tasks.map((task) => [task.task_id, task.parent_id] as const));
+            manager.taskView.reconcile(parentById);
+        }
+        return manager;
+    }
+
+    private static loadTasks(): TaskManagerState | null {
         const taskDirectory = getTaskDirectory();
         const taskListFile = path.join(taskDirectory, 'task_list.json');
         if (!fs.existsSync(taskListFile)) {

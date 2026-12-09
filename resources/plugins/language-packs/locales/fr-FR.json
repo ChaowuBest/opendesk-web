@@ -23,6 +23,8 @@
     "renderer.sidebar.pinned": "Épinglées",
     "renderer.sidebar.taskHistory": "Historique des tâches",
     "renderer.sidebar.unpinTask": "Désépingler la tâche",
+    "renderer.sidebar.pinTaskSaveFailed": "Impossible d’enregistrer la modification des tâches épinglées.",
+    "renderer.sidebar.pinTaskLoadFailed": "Impossible de charger les tâches épinglées. Rouvrez l’application avant de supprimer plusieurs tâches.",
     "renderer.slash.cancel": "Annuler les messages en file d’attente",
     "renderer.slash.compact": "Compacter le contexte de la tâche actuelle",
     "renderer.slash.config": "Ouvrir les paramètres",

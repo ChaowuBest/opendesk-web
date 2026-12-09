@@ -227,6 +227,11 @@ declare global {
             forkTask: (taskId: string, upToMessageId?: string) => Promise<any>;
             compactTask: (taskId: string) => Promise<any>;
             renameTask: (taskId: string, newName: string) => Promise<any>;
+            getTaskView: () => Promise<{ favorited_tasks: string[]; legacy_favorites_migrated: boolean }>;
+            toggleFavoriteTask: (taskId: string) => Promise<{ favorited_tasks: string[] }>;
+            migrateLegacyFavorites: (
+                taskIds: string[]
+            ) => Promise<{ favorited_tasks: string[]; legacy_favorites_migrated: boolean }>;
             steerMessage: (
                 taskId: string,
                 request: {

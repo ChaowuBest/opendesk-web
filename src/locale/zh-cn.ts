@@ -2667,6 +2667,8 @@ export const zhCn: Record<string, string> = {
     'renderer.sidebar.pinned': '置顶',
     'renderer.sidebar.pinTask': '置顶任务',
     'renderer.sidebar.unpinTask': '取消置顶',
+    'renderer.sidebar.pinTaskSaveFailed': '无法保存置顶变更。',
+    'renderer.sidebar.pinTaskLoadFailed': '无法加载置顶任务。请重新打开应用后再批量删除。',
     'renderer.sidebar.historySubtasks': '子任务',
     'renderer.sidebar.expandRemainingSubtasks': '展开其他的 ${count} 个子任务',
     'renderer.sidebar.historyStatusFailed': '失败',

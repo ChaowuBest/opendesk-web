@@ -23,6 +23,8 @@
     "renderer.sidebar.pinned": "Disematkan",
     "renderer.sidebar.taskHistory": "Riwayat tugas",
     "renderer.sidebar.unpinTask": "Lepas sematan tugas",
+    "renderer.sidebar.pinTaskSaveFailed": "Perubahan pada tugas yang disematkan tidak dapat disimpan.",
+    "renderer.sidebar.pinTaskLoadFailed": "Tugas yang disematkan tidak dapat dimuat. Buka kembali aplikasi sebelum menghapus beberapa tugas sekaligus.",
     "renderer.slash.cancel": "Batalkan pesan dalam antrean",
     "renderer.slash.compact": "Kompres konteks tugas saat ini",
     "renderer.slash.config": "Buka pengaturan",

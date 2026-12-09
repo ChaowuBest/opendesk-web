@@ -23,6 +23,8 @@
     "renderer.sidebar.pinned": "Angeheftet",
     "renderer.sidebar.taskHistory": "Aufgabenverlauf",
     "renderer.sidebar.unpinTask": "Aufgabe lösen",
+    "renderer.sidebar.pinTaskSaveFailed": "Die Änderung an den angehefteten Aufgaben konnte nicht gespeichert werden.",
+    "renderer.sidebar.pinTaskLoadFailed": "Angeheftete Aufgaben konnten nicht geladen werden. Öffnen Sie die App erneut, bevor Sie mehrere Aufgaben löschen.",
     "renderer.slash.cancel": "Nachrichten in der Warteschlange abbrechen",
     "renderer.slash.compact": "Kontext der aktuellen Aufgabe komprimieren",
     "renderer.slash.config": "Einstellungen öffnen",

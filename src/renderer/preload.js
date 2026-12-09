@@ -212,6 +212,30 @@ function exposeTaskManagerAPI() {
                 throw new Error(result.message);
             }
         },
+        getTaskView: async () => {
+            const result = await ipcRenderer.invoke('taskManager:getTaskView');
+            if (result.status !== 'ok') {
+                console.error('get task view failed', result.message);
+                throw new Error(result.message);
+            }
+            return result.data;
+        },
+        toggleFavoriteTask: async (taskId) => {
+            const result = await ipcRenderer.invoke('taskManager:toggleFavoriteTask', taskId);
+            if (result.status !== 'ok') {
+                console.error('toggle favorite task failed', result.message);
+                throw new Error(result.message);
+            }
+            return result.data;
+        },
+        migrateLegacyFavorites: async (taskIds) => {
+            const result = await ipcRenderer.invoke('taskManager:migrateLegacyFavorites', taskIds);
+            if (result.status !== 'ok') {
+                console.error('migrate legacy favorites failed', result.message);
+                throw new Error(result.message);
+            }
+            return result.data;
+        },
         updateTaskWorkspace: async (taskId, newWorkspace) => {
             const result = await ipcRenderer.invoke('taskManager:updateTaskWorkspace', taskId, newWorkspace);
             if (result.status !== 'ok') {

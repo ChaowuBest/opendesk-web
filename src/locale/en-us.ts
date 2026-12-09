@@ -2758,6 +2758,8 @@ export const enUs: Record<string, string> = {
     'renderer.sidebar.pinned': 'Pinned',
     'renderer.sidebar.pinTask': 'Pin task',
     'renderer.sidebar.unpinTask': 'Unpin task',
+    'renderer.sidebar.pinTaskSaveFailed': 'Could not save the change to pinned tasks.',
+    'renderer.sidebar.pinTaskLoadFailed': 'Could not load pinned tasks. Reopen the app before deleting tasks in bulk.',
     'renderer.sidebar.historySubtasks': 'Subtasks',
     'renderer.sidebar.expandRemainingSubtasks': 'Show more subtasks (${count})',
     'renderer.sidebar.historyStatusFailed': 'Failed',

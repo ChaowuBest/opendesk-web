@@ -23,6 +23,8 @@
     "renderer.sidebar.pinned": "Sabitlenenler",
     "renderer.sidebar.taskHistory": "Görev geçmişi",
     "renderer.sidebar.unpinTask": "Görevin sabitlemesini kaldır",
+    "renderer.sidebar.pinTaskSaveFailed": "Sabitlenen görevlerdeki değişiklik kaydedilemedi.",
+    "renderer.sidebar.pinTaskLoadFailed": "Sabitlenen görevler yüklenemedi. Görevleri toplu olarak silmeden önce uygulamayı yeniden açın.",
     "renderer.slash.cancel": "Kuyruktaki mesajları iptal et",
     "renderer.slash.compact": "Geçerli görevin bağlamını sıkıştır",
     "renderer.slash.config": "Ayarları aç",

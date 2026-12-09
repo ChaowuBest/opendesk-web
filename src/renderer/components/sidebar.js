@@ -197,14 +197,12 @@ class SideBar extends HTMLElement {
         this._openWorkspaceGroupIds = new Set();
         this._initializedWorkspaceGroups = false;
         this._pinnedTaskIds = new Set();
-        try {
-            const stored = JSON.parse(localStorage.getItem(PINNED_TASKS_STORAGE_KEY) || '[]');
-            if (Array.isArray(stored)) {
-                this._pinnedTaskIds = new Set(stored.filter((id) => typeof id === 'string'));
-            }
-        } catch {
-            // Ignore invalid data in the local pin preference.
-        }
+        this._pinnedTasksLoading = true;
+        /** 批量删除和置顶切换需等待启动时加载置顶列表 */
+        this._pinnedTasksLoadPromise = null;
+        /** 最近排队的置顶切换 */
+        this._pinnedTogglePromise = null;
+        // 置顶以主进程 task_view.json 为单一来源，启动后异步载入（见 _loadPinnedTasks）
         this._readCompletions = new Map();
         this._trackCompletionsSince = Date.now();
         try {
@@ -269,6 +267,11 @@ class SideBar extends HTMLElement {
         this._timeColumnFontsUnsubscribe = this._observeTimeColumnFonts();
         this._initTaskSwipeDelete();
         this._initMultiSelect();
+        this._pinnedTasksLoading = true;
+        this._pinnedTasksLoadPromise = this._loadPinnedTasks().finally(() => {
+            this._pinnedTasksLoading = false;
+            if (this.isConnected) this.reloadTaskList();
+        });
 
         // 插件禁用记忆/文件系统特性时同步隐藏底部工具栏对应入口
         initFeatureState();
@@ -2051,16 +2054,90 @@ class SideBar extends HTMLElement {
         return taskId;
     }
 
-    _savePinnedTasks() {
-        localStorage.setItem(PINNED_TASKS_STORAGE_KEY, JSON.stringify([...this._pinnedTaskIds]));
+    /**
+     * 从主进程读取置顶任务，并在首次启动时把旧版 localStorage 里的置顶数据迁移过去。
+     *
+     * 旧版本（od_favorited_tasks）把置顶存在渲染进程 localStorage 里，会随 origin 变化
+     * 丢失（dev server 的 http://localhost:5173 与构建产物的 file:// 是两套隔离存储）。
+     * 现在以主进程 task_view.json 为单一来源。主进程分别确认每个 origin 的迁移，
+     * 确认后渲染进程才清掉当前 origin 的旧键。
+     */
+    async _loadPinnedTasks() {
+        const api = window.taskManagerAPI;
+        if (!api?.getTaskView) return false;
+        try {
+            let data = await api.getTaskView();
+            // 仅在主进程尚未迁移过时读取旧键，避免每次启动都做一次无效上报
+            const legacyIds = data.legacy_favorites_migrated ? [] : this._readLegacyPinnedTasks();
+            if (legacyIds.length > 0) {
+                data = await api.migrateLegacyFavorites(legacyIds);
+                // IPC 回包丢失时旧键仍可保留；已提交的来源不会重复并入。
+                if (data.legacy_favorites_migrated) this._clearLegacyPinnedTasks();
+            }
+            this._pinnedTaskIds = new Set(data.favorited_tasks);
+            return legacyIds.length === 0 || data.legacy_favorites_migrated;
+        } catch (error) {
+            // 拉取失败时保留旧 localStorage 数据不动，避免既读不到也没有备份
+            console.warn('[sidebar] Failed to load pinned tasks', error);
+            return false;
+        }
+    }
+
+    _readLegacyPinnedTasks() {
+        try {
+            const stored = JSON.parse(localStorage.getItem(PINNED_TASKS_STORAGE_KEY) || '[]');
+            return Array.isArray(stored) ? stored.filter((id) => typeof id === 'string' && id) : [];
+        } catch {
+            return [];
+        }
+    }
+
+    _clearLegacyPinnedTasks() {
+        try {
+            localStorage.removeItem(PINNED_TASKS_STORAGE_KEY);
+        } catch {
+            // 清理失败只意味着旧键残留，主进程已有闸门，不会重复迁移
+        }
     }
 
     _togglePinnedTask(taskId) {
         const id = this._getPinTarget(taskId);
-        if (this._pinnedTaskIds.has(id)) this._pinnedTaskIds.delete(id);
-        else this._pinnedTaskIds.add(id);
-        this._savePinnedTasks();
-        if (!this._ensureTaskRowRendered(id)) this.reloadTaskList();
+        const previous = this._pinnedTogglePromise ?? this._pinnedTasksLoadPromise ?? Promise.resolve();
+        this._pinnedTogglePromise = previous.then(async () => {
+            try {
+                const result = await window.taskManagerAPI.toggleFavoriteTask(id);
+                this._pinnedTaskIds = new Set(result.favorited_tasks);
+                if (!this._ensureTaskRowRendered(id)) this.reloadTaskList();
+            } catch (error) {
+                console.warn('[sidebar] Failed to save pinned tasks', error);
+                window.notificationAPI?.sendNotification(
+                    'error',
+                    this._t('renderer.sidebar.pinTask'),
+                    this._t('renderer.sidebar.pinTaskSaveFailed'),
+                    ''
+                );
+            }
+        });
+        return this._pinnedTogglePromise;
+    }
+
+    /** 等待最近一次置顶切换完成（主进程回写 + 重渲染），供测试与串行化调用使用。 */
+    _pinnedTasksToggleSettled() {
+        return this._pinnedTogglePromise ?? Promise.resolve();
+    }
+
+    async _waitForPinnedTasksBeforeDelete() {
+        if (await this._pinnedTasksLoadPromise) {
+            await this._pinnedTogglePromise;
+            return true;
+        }
+        window.notificationAPI?.sendNotification(
+            'error',
+            this._t('common.delete'),
+            this._t('renderer.sidebar.pinTaskLoadFailed'),
+            ''
+        );
+        return false;
     }
 
     async _deleteTasks(taskIds) {
@@ -2118,6 +2195,7 @@ class SideBar extends HTMLElement {
      * 置顶任务不参与批量删除，与分组删除的口径一致；全部被滤除时不弹确认。
      */
     async _confirmAndDeleteTasks(taskIds) {
+        if (!(await this._waitForPinnedTasksBeforeDelete())) return false;
         const deletableIds = taskIds.filter((taskId) => !this._pinnedTaskIds.has(taskId));
         if (deletableIds.length === 0) {
             // 所选任务全部是置顶任务：无可删项，明确反馈而非静默
@@ -2623,6 +2701,7 @@ class SideBar extends HTMLElement {
     }
 
     async _deleteTasksInWorkspace(workspacePath) {
+        if (!(await this._waitForPinnedTasksBeforeDelete())) return;
         const targetWs = normalizeWorkspace(workspacePath);
         const tasksToDelete = this.taskList.filter((task) => {
             if (task.internal) return false;
@@ -2678,6 +2757,7 @@ class SideBar extends HTMLElement {
      * 时间视图：今天或更早；工作空间视图：对应工作空间。
      */
     async _deleteTasksInGroup(group) {
+        if (!(await this._waitForPinnedTasksBeforeDelete())) return;
         const taskIds = group.items.map((item) => item.task.task_id).filter((id) => !this._pinnedTaskIds.has(id));
         if (taskIds.length === 0) {
             // 分组内全部是置顶任务：无可删项，明确反馈而非静默
@@ -2945,6 +3025,7 @@ class SideBar extends HTMLElement {
     }
 
     _setWorkspaceGroupOpen(id, open) {
+        this._initializedWorkspaceGroups = true;
         if (open) this._openWorkspaceGroupIds.add(id);
         else this._openWorkspaceGroupIds.delete(id);
         this.reloadTaskList();
@@ -3001,18 +3082,7 @@ class SideBar extends HTMLElement {
         container.querySelectorAll('[data-pin-task]').forEach((button) => {
             button.addEventListener('click', (event) => {
                 event.stopPropagation();
-                const id = button.dataset.pinTask;
-                this._togglePinnedTask(id);
-                const movedButton = [...container.querySelectorAll('[data-pin-task]')].find(
-                    (item) => item.dataset.pinTask === id
-                );
-                if (movedButton) {
-                    const showButton = () => {
-                        if (movedButton.isConnected) movedButton.focus();
-                    };
-                    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(showButton);
-                    else showButton();
-                }
+                void this._togglePinnedTask(button.dataset.pinTask);
             });
         });
         container.querySelectorAll('.sb-task-group.is-workspace').forEach((details) => {
@@ -3140,16 +3210,10 @@ class SideBar extends HTMLElement {
             <span class="sb-history-heading">${title}</span>
             <div class="sb-history-modes" role="group" aria-label="${this._t('renderer.sidebar.taskViewLabel')}">${modes.join('')}</div>`;
 
-        if (this._pinnedTaskIds.size) {
-            const byId = new Map(this._getFilteredTaskList().map((task) => [task.task_id, task]));
-            const targets = new Set([...this._pinnedTaskIds].map((id) => this._getPinTarget(id, byId)));
-            if (targets.size !== this._pinnedTaskIds.size || [...targets].some((id) => !this._pinnedTaskIds.has(id))) {
-                this._pinnedTaskIds = targets;
-                this._savePinnedTasks();
-            }
-        }
+        // 置顶集合的校正（子任务收敛到根任务、清理已删除任务）由主进程负责：
+        // 渲染进程这里只有分页后的可见任务，用它校正会把不在当前页的置顶误删。
         const groups = this._getTaskHistoryGroups().filter((group) => group.items.length > 0);
-        if (!viewIsTime && !this._initializedWorkspaceGroups) {
+        if (!viewIsTime && !this._pinnedTasksLoading && !this._initializedWorkspaceGroups) {
             const firstWorkspace = groups.find((group) => group.id.startsWith('workspace:'));
             if (firstWorkspace) {
                 if (this._openWorkspaceGroupIds.size === 0) this._openWorkspaceGroupIds.add(firstWorkspace.id);

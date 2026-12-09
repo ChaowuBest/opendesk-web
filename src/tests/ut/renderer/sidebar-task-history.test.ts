@@ -43,6 +43,38 @@ describe('sidebar task history', () => {
     let sidebar: any;
     let notifyFontPresetChanged: MutationCallback | undefined;
     const storage = new Map<string, string>();
+    /**
+     * 主进程置顶状态的替身。
+     *
+     * 置顶已从渲染进程 localStorage 迁到主进程 task_view.json，侧栏启动时通过
+     * taskManagerAPI.getTaskView / migrateLegacyFavorites 拉取。这里用一个内存版
+     * 复刻 TaskView 的语义（含子任务归一化、一次性迁移闸门），使断言落在"用户实际
+     * 观测到的持久化状态"上，而不是某个存储实现细节。
+     */
+    const mainProcessView = {
+        favorited_tasks: [] as string[],
+        legacy_favorites_migrated: false,
+        /**
+         * 主进程侧的任务树（id -> parent_id）。主进程启动时任务表已完整，
+         * 迁移不依赖渲染进程是否已收到任务列表，所以这里与 sidebar.taskList 分开维护。
+         */
+        parentById: new Map<string, string | undefined>(),
+        reset(initial: string[] = []) {
+            this.favorited_tasks = [...initial];
+            this.legacy_favorites_migrated = false;
+            this.parentById = new Map();
+        }
+    };
+
+    function resolveRoot(taskId: string): string {
+        let current = taskId;
+        while (mainProcessView.parentById.get(current)) {
+            const parentId = mainProcessView.parentById.get(current)!;
+            if (!mainProcessView.parentById.has(parentId)) break;
+            current = parentId;
+        }
+        return current;
+    }
 
     beforeAll(async () => {
         jest.useFakeTimers({ now: FIXED_NOW, doNotFake: ['nextTick', 'queueMicrotask'] });
@@ -89,7 +121,34 @@ describe('sidebar task history', () => {
         (window as any).taskManagerAPI = {
             getTaskList: () => new Promise(() => {}),
             subscribeTaskListUpdate: async () => () => undefined,
-            getTaskInfo: async () => ({})
+            getTaskInfo: async () => ({}),
+            getTaskView: async () => ({
+                favorited_tasks: [...mainProcessView.favorited_tasks],
+                legacy_favorites_migrated: mainProcessView.legacy_favorites_migrated
+            }),
+            toggleFavoriteTask: async (taskId: string) => {
+                const id = resolveRoot(taskId);
+                const index = mainProcessView.favorited_tasks.indexOf(id);
+                if (index < 0) mainProcessView.favorited_tasks.push(id);
+                else mainProcessView.favorited_tasks.splice(index, 1);
+                return { favorited_tasks: [...mainProcessView.favorited_tasks] };
+            },
+            migrateLegacyFavorites: async (taskIds: string[]) => {
+                if (!mainProcessView.legacy_favorites_migrated) {
+                    for (const id of taskIds) {
+                        // 主进程会按任务树把子任务 id 收敛到根任务
+                        const resolved = resolveRoot(id);
+                        if (!mainProcessView.favorited_tasks.includes(resolved)) {
+                            mainProcessView.favorited_tasks.push(resolved);
+                        }
+                    }
+                    mainProcessView.legacy_favorites_migrated = true;
+                }
+                return {
+                    favorited_tasks: [...mainProcessView.favorited_tasks],
+                    legacy_favorites_migrated: mainProcessView.legacy_favorites_migrated
+                };
+            }
         };
         // 在 linkedom 装好 document 之后再捕获原始 createElement
         nativeCreateElement ??= document.createElement;
@@ -107,6 +166,7 @@ describe('sidebar task history', () => {
         notifyRendererSettingChanged({ locale: 'zh-CN' });
         jest.setSystemTime(FIXED_NOW);
         storage.clear();
+        mainProcessView.reset();
         storage.set('od_favorited_tasks', JSON.stringify(['pinned']));
         document.body.innerHTML = '';
         document.documentElement.dataset.theme = 'light';
@@ -130,24 +190,107 @@ describe('sidebar task history', () => {
             { task_id: 'older', task_name: 'Older', workspace: '/projects/Other', updated_at: ts(2_100) },
             { task_id: 'automatic', task_name: 'Automatic', internal: true, updated_at: ts(0) }
         ];
+        mainProcessView.parentById = new Map(sidebar.taskList.map((task: any) => [task.task_id, task.parent_id]));
         sidebar.reloadTaskList();
     }
 
-    test('migrates the saved favorite IDs to the sole pinned group and unpins without opening the task', () => {
+    test('migrates the saved favorite IDs to the sole pinned group and unpins without opening the task', async () => {
         setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
         const ids = [...sidebar.querySelectorAll('.is-date-group')].map((group: HTMLElement) => group.dataset.groupId);
         expect(ids).toEqual(['pinned', 'today', 'earlier']);
         expect(sidebar.querySelectorAll('.sb-task-row[data-task_id="pinned"]')).toHaveLength(1);
         expect(sidebar.querySelector('[data-group-id="pinned"] [data-pin-task="pinned"]')).not.toBeNull();
         expect(sidebar.querySelector('[data-task_id="automatic"]')).toBeNull();
         expect(sidebar.querySelector('[data-favorites-toggle]')).toBeNull();
+        // 旧 localStorage 置顶已迁到主进程，并清掉旧键
+        expect(mainProcessView.favorited_tasks).toEqual(['pinned']);
+        expect(storage.get('od_favorited_tasks')).toBeUndefined();
 
         sidebar.querySelector('[data-pin-task="pinned"]').click();
+        await sidebar._pinnedTasksToggleSettled();
         expect(sidebar.querySelector('[data-group-id="earlier"] [data-task_id="pinned"]')).not.toBeNull();
-        expect(JSON.parse(storage.get('od_favorited_tasks')!)).toEqual([]);
+        expect(mainProcessView.favorited_tasks).toEqual([]);
         expect(sidebar.currentTaskId).not.toBe('pinned');
         sidebar.querySelector('[data-pin-task="pinned"]').click();
-        expect(JSON.parse(storage.get('od_favorited_tasks')!)).toEqual(['pinned']);
+        await sidebar._pinnedTasksToggleSettled();
+        expect(mainProcessView.favorited_tasks).toEqual(['pinned']);
+    });
+
+    test('waits for the pinned preferences before toggling a pin', async () => {
+        setupHistory();
+        const toggle = jest.spyOn(window.taskManagerAPI, 'toggleFavoriteTask');
+        try {
+            const pending = sidebar._togglePinnedTask('pinned');
+            expect(toggle).not.toHaveBeenCalled();
+            await pending;
+            expect(toggle).toHaveBeenCalledWith('pinned');
+            expect(sidebar.querySelector('[data-group-id="pinned"] [data-task_id="pinned"]')).toBeNull();
+        } finally {
+            toggle.mockRestore();
+        }
+    });
+
+    test('preserves the user’s new focus when a pin change finishes', async () => {
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        const focus = jest.spyOn(HTMLElement.prototype, 'focus');
+        const activeElement = Object.getOwnPropertyDescriptor(document, 'activeElement');
+        try {
+            sidebar.querySelector('[data-pin-task="pinned"]').click();
+            const viewButton = sidebar.querySelector('[data-task-view="workspace"]');
+            Object.defineProperty(document, 'activeElement', { configurable: true, value: viewButton });
+            await sidebar._pinnedTasksToggleSettled();
+            jest.advanceTimersByTime(1);
+
+            expect(focus.mock.contexts.at(-1)).toBe(sidebar.querySelector('[data-task-view="workspace"]'));
+        } finally {
+            if (activeElement) Object.defineProperty(document, 'activeElement', activeElement);
+            else Reflect.deleteProperty(document, 'activeElement');
+            focus.mockRestore();
+        }
+    });
+
+    test('does not include a saved pin in bulk deletion while preferences load', async () => {
+        setupHistory();
+        const notificationAPI = window.notificationAPI;
+        window.notificationAPI = { sendNotification: jest.fn() } as unknown as typeof notificationAPI;
+        try {
+            const deletion = sidebar._confirmAndDeleteTasks(['pinned']);
+            await expect(deletion).resolves.toBe(false);
+            expect(window.notificationAPI.sendNotification).toHaveBeenCalledWith(
+                'info',
+                expect.any(String),
+                sidebar._t('renderer.sidebar.deleteSelectedTasksAllPinned'),
+                ''
+            );
+        } finally {
+            window.notificationAPI = notificationAPI;
+        }
+    });
+
+    test('blocks bulk deletion when the main process cannot read pinned preferences', async () => {
+        const getTaskView = jest.spyOn(window.taskManagerAPI, 'getTaskView');
+        getTaskView.mockRejectedValueOnce(new Error('task view unavailable'));
+        const originalNotificationAPI = window.notificationAPI;
+        window.notificationAPI = { sendNotification: jest.fn() } as unknown as typeof originalNotificationAPI;
+        try {
+            sidebar.remove();
+            sidebar = document.createElement('main-sidebar');
+            document.body.appendChild(sidebar);
+            setupHistory();
+
+            await expect(sidebar._confirmAndDeleteTasks(['older'])).resolves.toBe(false);
+            expect(window.notificationAPI.sendNotification).toHaveBeenCalledWith(
+                'error',
+                sidebar._t('common.delete'),
+                sidebar._t('renderer.sidebar.pinTaskLoadFailed'),
+                ''
+            );
+        } finally {
+            getTaskView.mockRestore();
+            window.notificationAPI = originalNotificationAPI;
+        }
     });
 
     test('shows completed subtasks only on the selected branch and retains them on view changes', () => {
@@ -167,8 +310,9 @@ describe('sidebar task history', () => {
         expect(sidebar.querySelector('.sb-history-subtask')).toBeNull();
     });
 
-    test('places pinned tasks above workspaces and moves them back when unpinned', () => {
+    test('places pinned tasks above workspaces and moves them back when unpinned', async () => {
         setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
         sidebar.querySelector('[data-task-view="workspace"]').click();
         const groups = () => sidebar.querySelector('.sb-task-groups');
         expect(groups().firstElementChild.dataset.groupId).toBe('pinned');
@@ -176,14 +320,30 @@ describe('sidebar task history', () => {
         expect(sidebar.querySelectorAll('.sb-task-row[data-task_id="pinned"]')).toHaveLength(1);
 
         sidebar.querySelector('[data-group-id="pinned"] [data-pin-task="pinned"]').click();
+        await sidebar._pinnedTasksToggleSettled();
         expect(sidebar.querySelector('[data-group-id="pinned"]')).toBeNull();
         const workspace = sidebar.querySelector('[data-group-id="workspace:/projects/Other"]');
         expect(workspace.hasAttribute('open')).toBe(true);
         workspace.querySelector('[data-pin-task="pinned"]').click();
+        await sidebar._pinnedTasksToggleSettled();
 
         sidebar.querySelector('[data-task-view="time"]').click();
         expect(groups().firstElementChild.dataset.groupId).toBe('pinned');
         expect(groups().firstElementChild.querySelector('[data-pin-task="pinned"]')).not.toBeNull();
+    });
+
+    test('opens the first remaining workspace after loading pins', async () => {
+        await sidebar._pinnedTasksLoadPromise;
+        mainProcessView.favorited_tasks = ['root'];
+        sidebar.remove();
+        sidebar = document.createElement('main-sidebar');
+        document.body.appendChild(sidebar);
+        setupHistory();
+        sidebar.querySelector('[data-task-view="workspace"]').click();
+        await sidebar._pinnedTasksLoadPromise;
+
+        expect(sidebar.querySelector('[data-group-id="workspace:/projects/OpenDesk"]')).toBeNull();
+        expect(sidebar.querySelector('[data-group-id="workspace:/projects/Other"]').hasAttribute('open')).toBe(true);
     });
 
     test('previews three subtasks, expands the rest, and resets the preview after leaving the branch', () => {
@@ -486,15 +646,25 @@ describe('sidebar task history', () => {
         expect(icon('.is-unread')).toBeNull();
     });
 
-    test('keeps a previously saved subtask accessible by pinning its workspace task', () => {
+    test('keeps a previously saved subtask accessible by pinning its workspace task', async () => {
+        // 主进程启动时任务表已完整，迁移时即可把子任务收敛到根任务。
+        // 重置替身状态：beforeEach 里创建的首个 sidebar 已跑过一次迁移。
+        mainProcessView.reset();
+        mainProcessView.parentById = new Map([
+            ['root', undefined],
+            ['child', 'root']
+        ]);
         storage.set('od_favorited_tasks', JSON.stringify(['child']));
         sidebar.remove();
         sidebar = document.createElement('main-sidebar');
         document.body.appendChild(sidebar);
         setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
 
         expect(sidebar.querySelector('[data-group-id="pinned"] [data-task_id="root"]')).not.toBeNull();
-        expect(JSON.parse(storage.get('od_favorited_tasks')!)).toEqual(['root']);
+        // 旧数据里的子任务 id 已收敛为根任务，且旧键被清除
+        expect(mainProcessView.favorited_tasks).toEqual(['root']);
+        expect(storage.get('od_favorited_tasks')).toBeUndefined();
         sidebar._updateTaskHighlight('root');
         expect(sidebar.querySelector('[data-task_id="child"].sb-history-subtask')).not.toBeNull();
     });
@@ -927,7 +1097,8 @@ describe('sidebar task history', () => {
             sidebar.setAttribute('data-collapsed', '');
             sidebar.reloadTaskList();
             expect(sidebar._timeColumnCache).toBeNull();
-            expect(container.style.getPropertyValue('--sb-task-time-column')).toBe('');
+            // 部分 LinkeDOM 版本对未设置的 CSS 属性返回 undefined。
+            expect(container.style.getPropertyValue('--sb-task-time-column') ?? '').toBe('');
         } finally {
             restoreCollapsed();
         }
