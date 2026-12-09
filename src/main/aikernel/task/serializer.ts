@@ -88,6 +88,8 @@ export function serializeTask(task: TaskState): object {
     return {
         ...task.extensions.serialize(),
         task_id: task.task_id,
+        pending_user_inputs: task.inputQueue.snapshot(),
+        returned_user_inputs: task.inputQueue.returnedSnapshot(),
         parent_id: task.parent_id,
         task_name: task.task_name,
         task_status: task.task_status,
@@ -107,6 +109,8 @@ export function serializeTask(task: TaskState): object {
         created_at: task.created_at.toISOString(),
         started_at: task.started_at?.toISOString(),
         finished_at: task.finished_at?.toISOString(),
+        finished_successfully: task.finished_successfully,
+        waiting_for_reply: task.waiting_for_reply,
         updated_at: task.updated_at?.toISOString(),
         total_elapsed_ms: task.total_elapsed_ms,
         bookmark_path: task.bookmark_path,
@@ -135,6 +139,8 @@ export interface SimplifiedTaskSnapshot {
     created_at: string;
     started_at?: string;
     finished_at?: string;
+    finished_successfully?: boolean;
+    waiting_for_reply?: boolean;
     updated_at?: string;
     total_elapsed_ms?: number;
     [key: string]: unknown;
@@ -157,6 +163,8 @@ export function serializeTaskSimplified(task: TaskState): SimplifiedTaskSnapshot
         created_at: task.created_at.toISOString(),
         started_at: task.started_at?.toISOString(),
         finished_at: task.finished_at?.toISOString(),
+        finished_successfully: task.finished_successfully,
+        waiting_for_reply: task.waiting_for_reply,
         updated_at: task.updated_at?.toISOString(),
         total_elapsed_ms: task.total_elapsed_ms,
         bookmark_path: task.bookmark_path,
@@ -202,8 +210,13 @@ export function serializeTaskForIndex(task: TaskState): SimplifiedTaskSnapshot {
  */
 export function serializeTaskForRender(task: TaskState): object {
     return {
+        task_update_sequence: task.taskUpdateSequence,
         compact_progress: task.compactProgress,
         task_id: task.task_id,
+        steering_turn_id: task.getSteeringTurnId(),
+        stop_requested_by_user: task.stop_requested_by_user,
+        pending_user_inputs: task.inputQueue.snapshot(),
+        returned_user_inputs: task.inputQueue.returnedSnapshot(),
         task_name: task.task_name,
         task_status: task.task_status,
         ...(task.internal === true ? { internal: true } : {}),
@@ -244,6 +257,9 @@ function applyTaskJson(task: TaskState, task_json: any): void {
               ? undefined
               : AgentRegistry.getMainAgent().agentId;
     task.chat_context = ChatContext.assign(task_json.chat_context);
+    task.inputQueue.restore(task_json.pending_user_inputs, task_json.returned_user_inputs);
+    // A persisted in-flight request cannot resume after restart. Recover its unconsumed inputs as drafts.
+    if (task.task_status !== 'running') task.inputQueue.returnPending();
     task.restoreSystemPromptState(task_json.custom_system_prompt);
     // ⚠️ 顺序依赖：chat_context 赋值必须在 extensions.restore() 之前。
     // ensureLoaded() → loadFullTaskData() → applyTaskJson() 中 _loading=true，
@@ -271,6 +287,9 @@ function applyTaskJson(task: TaskState, task_json: any): void {
     task.created_at = coerceDate(task_json.created_at) ?? inferCreatedAt(task_json, task.chat_context);
     task.started_at = coerceDate(task_json.started_at);
     task.finished_at = coerceDate(task_json.finished_at);
+    task.finished_successfully =
+        typeof task_json.finished_successfully === 'boolean' ? task_json.finished_successfully : undefined;
+    task.waiting_for_reply = typeof task_json.waiting_for_reply === 'boolean' ? task_json.waiting_for_reply : undefined;
     task.updated_at = coerceDate(task_json.updated_at);
     task.total_elapsed_ms = typeof task_json.total_elapsed_ms === 'number' ? task_json.total_elapsed_ms : 0;
     task.bookmark_path = typeof task_json.bookmark_path === 'string' ? task_json.bookmark_path : undefined;
@@ -351,6 +370,12 @@ export function deserializeTaskFromIndex(
     }
     if (indexEntry.finished_at) {
         task.finished_at = new Date(indexEntry.finished_at as string);
+    }
+    if (typeof indexEntry.finished_successfully === 'boolean') {
+        task.finished_successfully = indexEntry.finished_successfully;
+    }
+    if (typeof indexEntry.waiting_for_reply === 'boolean') {
+        task.waiting_for_reply = indexEntry.waiting_for_reply;
     }
     if (indexEntry.updated_at) {
         task.updated_at = new Date(indexEntry.updated_at as string);
@@ -470,11 +495,14 @@ export function forkTask(task: TaskState, upToMessageId?: string): TaskState {
         forkedTask.task_status = 'stopped';
         forkedTask.started_at = undefined;
         forkedTask.finished_at = new Date();
+        forkedTask.finished_successfully = false;
         forkedTask.total_elapsed_ms = 0;
     } else {
         forkedTask.task_status = task.task_status;
         forkedTask.started_at = task.started_at;
         forkedTask.finished_at = task.finished_at;
+        forkedTask.finished_successfully = task.finished_successfully;
+        forkedTask.waiting_for_reply = task.waiting_for_reply;
         forkedTask.total_elapsed_ms = task.total_elapsed_ms;
     }
     forkedTask.internal = task.internal;

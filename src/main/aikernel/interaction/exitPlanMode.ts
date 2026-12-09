@@ -17,6 +17,7 @@
  */
 
 import { z } from 'zod';
+import { t } from '../../../locale/index.js';
 import { InteractiveTool, ToolResult } from '../tool.js';
 import { Card } from '../../tui/components/card.js';
 import { statusDisplay, truncText } from '../../tui/components/toolcall.js';
@@ -55,8 +56,7 @@ export class ExitPlanModeTool extends InteractiveTool<typeof ExitPlanModeArgsSch
                 '系统将向用户展示该文件内容，用户可以选择切换到 Standard 模式（需确认操作）或 Solo 模式（全自动）来执行计划，' +
                 '也可以选择继续编辑计划。此工具仅在 Plan Mode 中可用。',
             ExitPlanModeArgsSchema,
-            undefined,
-            { 'zh-CN': '退出规划模式', 'en-US': 'Exit Plan Mode' }
+            'tools.exitPlanMode.name'
         );
         this.setUniversalExecutor(this.handleExecute.bind(this));
     }
@@ -136,10 +136,10 @@ export class ExitPlanModeTool extends InteractiveTool<typeof ExitPlanModeArgsSch
         let bodyContent = '';
 
         if (isRunning) {
-            statusBadge = `<span class="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-50 text-amber-600"><i class="fa-solid fa-circle-notch fa-spin text-[8px]"></i>等待审批</span>`;
-            bodyContent = `<div class="px-3.5 py-2.5 flex items-center gap-2 text-[12px] text-gray-400"><i class="fa-solid fa-circle-notch fa-spin text-amber-400"></i>请在下方面板中审批计划…</div>`;
+            statusBadge = `<span class="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-50 text-amber-600"><i class="fa-solid fa-circle-notch fa-spin text-[8px]"></i>${escapeHtml(t('planCard.waiting'))}</span>`;
+            bodyContent = `<div class="px-3.5 py-2.5 flex items-center gap-2 text-[12px] text-gray-400"><i class="fa-solid fa-circle-notch fa-spin text-amber-400"></i>${escapeHtml(t('planCard.review'))}</div>`;
         } else if (isError) {
-            statusBadge = `<span class="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-red-50 text-red-500"><i class="fa-solid fa-circle-xmark text-[8px]"></i>失败</span>`;
+            statusBadge = `<span class="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-red-50 text-red-500"><i class="fa-solid fa-circle-xmark text-[8px]"></i>${escapeHtml(t('toolcall.status.error'))}</span>`;
             if (toolcall.result) {
                 bodyContent = `<div class="px-3.5 py-2.5 text-[12px] text-red-600">${escapeHtml(String(toolcall.result).slice(0, 200))}</div>`;
             }
@@ -147,19 +147,19 @@ export class ExitPlanModeTool extends InteractiveTool<typeof ExitPlanModeArgsSch
             try {
                 const parsed = JSON.parse(toolcall.result);
                 if (parsed.action === 'continue-editing') {
-                    statusBadge = `<span class="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-yellow-50 text-yellow-600"><i class="fa-solid fa-pen text-[8px]"></i>继续编辑</span>`;
-                    bodyContent = `<div class="px-3.5 py-2.5 text-[12px] text-gray-500">用户选择继续编辑计划</div>`;
+                    statusBadge = `<span class="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-yellow-50 text-yellow-600"><i class="fa-solid fa-pen text-[8px]"></i>${escapeHtml(t('planCard.edit'))}</span>`;
+                    bodyContent = `<div class="px-3.5 py-2.5 text-[12px] text-gray-500">${escapeHtml(t('planCard.editing'))}</div>`;
                 } else {
-                    const modeName = parsed.action === 'execute-standard' ? '标准' : '效率';
-                    statusBadge = `<span class="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-600"><i class="fa-solid fa-circle-check text-[8px]"></i>已审批</span>`;
-                    bodyContent = `<div class="px-3.5 py-2.5 text-[12px] text-emerald-600">计划已审批，已切换到${escapeHtml(modeName)}模式</div>`;
+                    const modeName = parsed.action === 'execute-standard' ? t('planCard.standard') : t('planCard.solo');
+                    statusBadge = `<span class="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-600"><i class="fa-solid fa-circle-check text-[8px]"></i>${escapeHtml(t('planCard.approved'))}</span>`;
+                    bodyContent = `<div class="px-3.5 py-2.5 text-[12px] text-emerald-600">${escapeHtml(t('planCard.switched', { mode: modeName }))}</div>`;
                 }
                 if (parsed.planFile) {
                     const planFilePath = escapeHtml(parsed.planFile);
-                    bodyContent += `<div class="px-3.5 pb-2 text-[11px] text-gray-400 font-mono truncate flex items-center gap-1.5"><i class="fa-solid fa-file-lines text-[9px] text-gray-300"></i><a class="text-blue-600 hover:text-blue-800 hover:underline cursor-pointer" data-open-preview="${planFilePath}" title="点击预览计划文件">${planFilePath}</a></div>`;
+                    bodyContent += `<div class="px-3.5 pb-2 text-[11px] text-gray-400 font-mono truncate flex items-center gap-1.5"><i class="fa-solid fa-file-lines text-[9px] text-gray-300"></i><a class="text-blue-600 hover:text-blue-800 hover:underline cursor-pointer" data-open-preview="${planFilePath}" title="${escapeHtml(t('planCard.preview'))}">${planFilePath}</a></div>`;
                 }
             } catch {
-                statusBadge = `<span class="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-600"><i class="fa-solid fa-circle-check text-[8px]"></i>完成</span>`;
+                statusBadge = `<span class="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-600"><i class="fa-solid fa-circle-check text-[8px]"></i>${escapeHtml(t('toolcall.status.success'))}</span>`;
             }
         }
 
@@ -169,8 +169,8 @@ export class ExitPlanModeTool extends InteractiveTool<typeof ExitPlanModeArgsSch
                 <span class="inline-flex items-center justify-center w-5 h-5 rounded ${iconBg}">
                     <i class="fa-solid fa-clipboard-check text-[10px]"></i>
                 </span>
-                <span class="text-[12px] text-gray-500 shrink-0">退出计划模式</span>
-                <span class="text-[12px] text-gray-600 truncate flex-1">提交计划供审批</span>
+                <span class="text-[12px] text-gray-500 shrink-0">${escapeHtml(t('planCard.exit'))}</span>
+                <span class="text-[12px] text-gray-600 truncate flex-1">${escapeHtml(t('planCard.submit'))}</span>
                 ${statusBadge}
                 <svg class="w-3 h-3 text-gray-400 shrink-0 transition-transform duration-200" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                     <path d="M6 9l6 6 6-6"/>

@@ -10,6 +10,7 @@
  */
 
 import './wizard.css';
+import { normalizeProviderType, providerTypeOptions, type ProviderType } from '../../common/provider-protocol.js';
 import { escapeHtml } from '../../common/utils/escape.js';
 import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from './dropdown-select.js';
 import { createModelSelect } from '../utils/model-select.js';
@@ -39,7 +40,7 @@ interface ProviderTemplate {
     name: string;
     displayName: string;
     base_url: string;
-    provider_type?: 'openai' | 'anthropic';
+    provider_type?: ProviderType;
 }
 
 declare global {
@@ -410,10 +411,7 @@ class SetupWizard extends HTMLElement {
                     id: 'wizard-provider-type',
                     label: this.t('renderer.wizard.fieldProviderType'),
                     value: 'openai',
-                    options: [
-                        { value: 'openai', label: 'OpenAI' },
-                        { value: 'anthropic', label: 'Anthropic' }
-                    ]
+                    options: providerTypeOptions(this.t)
                 })}
             </div>
             <div class="wiz-field">
@@ -651,7 +649,8 @@ class SetupWizard extends HTMLElement {
     private _renderNav(): string {
         const step = this.stepKey;
         const hasPrev = this.currentStep > 1;
-        const returnLabel = window.globalControlAPI?.getWizardReturnLabel?.() || this.t('renderer.wizard.back');
+        const hostLabel = window.globalControlAPI?.getWizardReturnLabel?.();
+        const returnLabel = hostLabel === '返回设置' ? this.t('renderer.wizard.returnToSettings') : hostLabel || this.t('renderer.wizard.back');
 
         const prevButton = hasPrev
             ? `<button id="wizard-prev-btn" class="wiz-btn-ghost" type="button"><i class="fas fa-arrow-left"></i>${escapeHtml(
@@ -996,6 +995,9 @@ class SetupWizard extends HTMLElement {
         const saveBtn = this.querySelector<HTMLButtonElement>('#wizard-save-btn');
 
         const modelSelect = this.querySelector<HTMLInputElement>('#wizard-model-name');
+        const apiKeyInput = this.querySelector<HTMLInputElement>('#wizard-api-key');
+        const noProxyInput = this.querySelector<HTMLInputElement>('#wizard-no-proxy');
+        const noSslInput = this.querySelector<HTMLInputElement>('#wizard-no-ssl');
         const loading = this.querySelector<HTMLElement>('#wizard-model-loading');
         const error = this.querySelector<HTMLElement>('#wizard-model-error');
         const fetchBtn = this.querySelector<HTMLButtonElement>('#wizard-fetch-models');
@@ -1028,7 +1030,9 @@ class SetupWizard extends HTMLElement {
             fetchGeneration++;
             clearVerifyResult();
             models.reset(
-                providerSelect.getAttribute('value') ? 'config.model.discovery.select' : 'config.model.discovery.providerFirst'
+                providerSelect.getAttribute('value')
+                    ? 'config.model.discovery.select'
+                    : 'config.model.discovery.providerFirst'
             );
             modelSelect.disabled = !providerSelect.getAttribute('value');
             fetchBtn.textContent = this.t('config.model.discovery.fetch');
@@ -1042,10 +1046,10 @@ class SetupWizard extends HTMLElement {
             await models.load(() =>
                 window.settingAPI.fetchProviderModels({
                     base_url: baseUrlInput.value.trim(),
-                    api_key: this.querySelector<HTMLInputElement>('#wizard-api-key')?.value || '',
-                    provider_type: providerTypeSelect?.getAttribute('value') === 'anthropic' ? 'anthropic' : 'openai',
-                    no_proxy: !!this.querySelector<HTMLInputElement>('#wizard-no-proxy')?.checked,
-                    no_ssl: !!this.querySelector<HTMLInputElement>('#wizard-no-ssl')?.checked
+                    api_key: apiKeyInput?.value || '',
+                    provider_type: this._selectedProviderType(),
+                    no_proxy: !!noProxyInput?.checked,
+                    no_ssl: !!noSslInput?.checked
                 })
             );
             if (request === fetchGeneration) {
@@ -1054,33 +1058,36 @@ class SetupWizard extends HTMLElement {
             }
         };
         fetchBtn.addEventListener('click', () => void fetchModels());
-        for (const input of [baseUrlInput, this.querySelector<HTMLInputElement>('#wizard-api-key')]) {
+        for (const input of [baseUrlInput, apiKeyInput]) {
             input?.addEventListener('input', resetModels);
             input?.addEventListener('change', resetModels);
         }
-        for (const input of [
-            providerTypeSelect,
-            this.querySelector('#wizard-no-proxy'),
-            this.querySelector('#wizard-no-ssl')
-        ]) {
+        for (const input of [providerTypeSelect, noProxyInput, noSslInput]) {
             input?.addEventListener('change', resetModels);
         }
 
         providerSelect.addEventListener('change', () => {
-            const provider = this.providerTemplates.find((template) => template.name === providerSelect.getAttribute('value'));
+            const selected = providerSelect.getAttribute('value');
+            const saved = this.currentData?.providers?.find(
+                (entry) => entry.name === (selected === '__custom__' ? 'custom' : selected)
+            );
+            const provider = saved ?? this.providerTemplates.find((template) => template.name === selected);
             baseUrlInput.value = provider?.base_url || '';
-            if (providerTypeSelect) updateDropdownSelect(providerTypeSelect, provider?.provider_type === 'anthropic' ? 'anthropic' : 'openai');
+            if (apiKeyInput) apiKeyInput.value = saved?.api_key || '';
+            if (noProxyInput) noProxyInput.checked = !!saved?.no_proxy;
+            if (noSslInput) noSslInput.checked = !!saved?.no_ssl;
+            if (providerTypeSelect)
+                updateDropdownSelect(providerTypeSelect, normalizeProviderType(provider?.provider_type));
             if (providerSelect.getAttribute('value') === '__custom__') baseUrlInput.focus();
             modelSelect.value = '';
             resetModels();
         });
 
         toggleKeyBtn?.addEventListener('click', () => {
-            const input = this.querySelector<HTMLInputElement>('#wizard-api-key');
             const icon = toggleKeyBtn.querySelector('i');
-            if (!input || !icon) return;
-            const show = input.type === 'password';
-            input.type = show ? 'text' : 'password';
+            if (!apiKeyInput || !icon) return;
+            const show = apiKeyInput.type === 'password';
+            apiKeyInput.type = show ? 'text' : 'password';
             icon.classList.replace(show ? 'fa-eye' : 'fa-eye-slash', show ? 'fa-eye-slash' : 'fa-eye');
         });
 
@@ -1106,6 +1113,13 @@ class SetupWizard extends HTMLElement {
         this._nextStep();
     }
 
+    /** 读取向导里当前选中的服务商协议类型。 */
+    private _selectedProviderType(): ProviderType {
+        return normalizeProviderType(
+            this.querySelector<HTMLButtonElement>('#wizard-provider-type')?.getAttribute('value')
+        );
+    }
+
     /**
      * 把向导里填的 provider / 模型写入设置。
      * @returns 是否已成功落盘。返回 false 时调用方必须中止后续步骤，
@@ -1115,10 +1129,7 @@ class SetupWizard extends HTMLElement {
         const baseUrl = this.querySelector<HTMLInputElement>('#wizard-base-url')?.value?.trim();
         if (!baseUrl) return false;
         const apiKey = this.querySelector<HTMLInputElement>('#wizard-api-key')?.value || '';
-        const providerType =
-            this.querySelector<HTMLButtonElement>('#wizard-provider-type')?.getAttribute('value') === 'anthropic'
-                ? 'anthropic'
-                : 'openai';
+        const providerType = this._selectedProviderType();
         const modelName = this.querySelector<HTMLInputElement>('#wizard-model-name')?.value?.trim();
         if (!modelName) return false;
         const noProxy = this.querySelector<HTMLInputElement>('#wizard-no-proxy')?.checked || false;
@@ -1233,10 +1244,7 @@ class SetupWizard extends HTMLElement {
 
         const baseUrl = this.querySelector<HTMLInputElement>('#wizard-base-url')?.value?.trim();
         const apiKey = this.querySelector<HTMLInputElement>('#wizard-api-key')?.value || '';
-        const providerType =
-            this.querySelector<HTMLButtonElement>('#wizard-provider-type')?.getAttribute('value') === 'anthropic'
-                ? 'anthropic'
-                : 'openai';
+        const providerType = this._selectedProviderType();
         const modelName = this.querySelector<HTMLInputElement>('#wizard-model-name')?.value?.trim();
         const noProxy = this.querySelector<HTMLInputElement>('#wizard-no-proxy')?.checked || false;
         const noSSL = this.querySelector<HTMLInputElement>('#wizard-no-ssl')?.checked || false;

@@ -10,6 +10,7 @@
  */
 
 import { registerDeadloopHarness } from './chat/deadloop.js';
+import { registerInteractivityHarness } from './chat/interactivity.js';
 
 let initialized = false;
 
@@ -18,4 +19,5 @@ export function initializeHarnesses(): void {
     initialized = true;
 
     registerDeadloopHarness();
+    registerInteractivityHarness();
 }

@@ -10,7 +10,7 @@
  */
 
 import { BaseWorker } from '../../base';
-import { A2ARegistryClient } from './client.js';
+import { A2ARegistryClient, DEFAULT_GATEWAY_URL } from './client.js';
 import fs from 'fs';
 import { LLM } from '../../../aikernel/llm.js';
 import { ChatContext, UserMessage, AssistantMessage, FileMessagePart } from '../../../aikernel/messages';
@@ -22,13 +22,10 @@ import { A2UIToHTMLConverter } from '../../../services/a2ui/a2ui-to-html.js';
 import { isJSON, jsonToHTML } from '../../../services/a2ui/json-to-html.js';
 import { Setting } from '../../../utils/setting.js';
 
-// 硬编码的服务器地址
-const GATEWAY_URL = 'http://1.92.70.52:8080';
-
 class A2AWorker extends BaseWorker {
     constructor(bundleName, appDataDirectory) {
         super(bundleName, appDataDirectory);
-        this.client = new A2ARegistryClient(GATEWAY_URL);
+        this.client = new A2ARegistryClient(DEFAULT_GATEWAY_URL);
         /** @type {Map<string, ChatContext>} */
         this.conversations = new Map();
     }
@@ -39,7 +36,12 @@ class A2AWorker extends BaseWorker {
 
     async applicationConfigChanged(config) {
         super.applicationConfigChanged(config);
+        this.client = new A2ARegistryClient(this.getGatewayUrl());
         logger.info(`A2A config updated: ${JSON.stringify(config)}`);
+    }
+
+    getGatewayUrl() {
+        return this.config?.gateway_url || DEFAULT_GATEWAY_URL;
     }
 
     async getA2AModelInstance() {

@@ -9,7 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import { getGoalSummaryFromStatusResult, isGoalRunningInput, isTextOnlyGoalSupplementDetail } from './input.js';
+import { getGoalSummaryFromStatusResult, isGoalRunningInput } from './input.js';
 import { showInfoModal, escapeModalText } from '../confirmModal.js';
 
 export function isGoalEditReminderMessage(message) {
@@ -440,8 +440,9 @@ export class GoalController {
     async handleActiveGoalInput(detail, options = {}) {
         const goal = this.currentGoal?.status === 'active' ? this.currentGoal : await this.refreshGoalSummary();
         if (goal?.status !== 'active') return 'not-goal';
-        if (!isTextOnlyGoalSupplementDetail(detail)) {
-            if (options.alertUnsupported) await this.showGoalInfoDialog(this.t('goal.supplement.images_unsupported'));
+        // 补充信息允许携带附件（图片/文件），仅要求文本非空
+        if (typeof detail?.message !== 'string' || detail.message.trim().length === 0) {
+            if (options.alertUnsupported) await this.showGoalInfoDialog(this.t('goal.supplement.empty'));
             return 'unsupported';
         }
         return (await this.submitGoalSupplement(detail)) ? 'submitted' : 'failed';
@@ -456,7 +457,11 @@ export class GoalController {
         if (!this.host.task_id || this._disposed) return false;
         const requestContext = this.captureRequestContext();
         try {
-            const result = await window.taskManagerAPI.addGoalSupplement(requestContext.taskId, detail.message);
+            const result = await window.taskManagerAPI.addGoalSupplement(requestContext.taskId, {
+                content: detail.message,
+                imageDataUris: detail.attachedImages || [],
+                attachedFilePaths: detail.attachedFilePaths || []
+            });
             if (result?.ok === false) {
                 await this.showGoalInfoDialog(
                     this.t(result.messageKey || 'goal.error.unknown', result.messageArgs || {})

@@ -788,6 +788,13 @@ test('projects normal append, overwrite and ignored private chunks through the p
     assert.equal(projectTaskChunk(task, { type: 'retry', task_id: 's1' }, identityPlan), undefined);
     assert.equal(projectTaskChunk(task, { type: 'goal_eval', task_id: 's1' }, identityPlan), undefined);
     assert.equal(projectTaskChunk(task, { type: 'compact', task_id: 's1' }, identityPlan), undefined);
+    const inputQueueUpdate = {
+        type: 'input_queue' as const,
+        task_id: 's1',
+        inputs: [{ id: 'pending', text: 'pending input' }],
+        returned_user_inputs: [{ id: 'returned', text: 'returned input' }]
+    };
+    assert.equal(projectTaskChunk(task, inputQueueUpdate, identityPlan), undefined);
 });
 
 test('atomically rebinds deterministic tool identities for a replacement reorder and append', () => {

@@ -10,6 +10,7 @@
  */
 
 import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from './dropdown-select.js';
+import dropdownStyles from '../styles/dropdown.css?inline';
 import xtermStyles from '@xterm/xterm/css/xterm.css?inline';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
@@ -44,9 +45,14 @@ function loadTerminalHeight(): number {
 // 面板常驻 taskartifacts 的 shadow 树内，document head 的样式无法穿透 shadow 边界：
 // xterm 基础样式必须以 ?inline 文本随面板 <style> 注入，否则 .xterm-viewport /
 // .xterm-screen canvas 失去绝对定位，canvas 层错位被裁剪，表现为输入命令后内容不显示。
+// 同理，下拉控件（dropdown.css）也必须内联：它本身是 document 级样式，在 shadow 树内
+// 不生效，弹层又是 popover（进 top layer），失去样式后只吃 UA 默认值
+// （inset: 0 + margin: auto + width/height: fit-content）——下拉面板被居中到视口正中，
+// 选项退化成默认按钮横排，position: fixed 的 left/top 也一并失效。
 // 组件自身是 light DOM，这里不能用 :host —— 它会错配外层宿主 taskartifacts，
 // 覆盖其 display:flex 布局；面板布局由 taskartifacts 的样式规则提供。
 const PANEL_CSS = `
+    ${dropdownStyles}
     ${xtermStyles}
     .task-terminal-resizer { position: relative; z-index: 5; height: 6px; margin-bottom: 3px; border-radius: 3px; background: transparent; cursor: row-resize; touch-action: none; }
     .task-terminal-resizer:hover, .task-terminal-resizer[dragging] { background: var(--od-accent, #4267b2); }
@@ -170,7 +176,40 @@ function ensureTerminalMenuStyle(): void {
  * 目录不提供手动选择：始终由主进程按任务工作区解析（回落全局工作区）。
  */
 export class TaskTerminalPanel extends HTMLElement {
-    private readonly t = createRendererTranslator();
+    private t = createRendererTranslator();
+    private statusTranslation: { key: string; params?: Record<string, string | number> } | null = {
+        key: 'renderer.taskTerminal.closed'
+    };
+
+    private refreshTranslations(setting: Parameters<typeof createRendererTranslator>[0]): void {
+        this.t = createRendererTranslator(setting);
+        const title = this.querySelector('.task-terminal-title span');
+        if (title) title.textContent = this.t('renderer.taskTerminal.title');
+        this.resizerElement?.setAttribute('aria-label', this.t('renderer.taskTerminal.resize'));
+        this.profileSelect?.setAttribute('aria-label', this.t('renderer.taskTerminal.profile'));
+        const selectedProfileLabel = this.profileSelect?.querySelector('.od-dropdown-value');
+        for (const option of this.querySelectorAll('#task-terminal-profile-options [role="option"]')) {
+            const profile = this.profiles.find((item) => item.id === option.getAttribute('value'));
+            const optionLabel = option.querySelector('.od-dropdown-option-label');
+            if (!profile || !optionLabel) continue;
+            const label = this.t(PROFILE_LABELS[profile.kind]);
+            optionLabel.textContent = label;
+            if (profile.id === this.profileId && selectedProfileLabel) selectedProfileLabel.textContent = label;
+        }
+        const toggle = this.querySelector<HTMLButtonElement>('[data-task-terminal-toggle]');
+        if (toggle) {
+            toggle.title = this.t(this.collapsed ? 'renderer.taskTerminal.expand' : 'renderer.taskTerminal.collapse');
+            toggle.setAttribute('aria-label', toggle.title);
+        }
+        if (this.statusElement && this.statusTranslation) {
+            this.statusElement.textContent = this.t(this.statusTranslation.key, this.statusTranslation.params);
+        }
+    }
+
+    private setTranslatedStatus(key: string, params?: Record<string, string | number>): void {
+        this.setStatus(this.t(key, params));
+        this.statusTranslation = { key, params };
+    }
     private readonly terminal = new Terminal({
         cursorBlink: true,
         fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
@@ -251,7 +290,7 @@ export class TaskTerminalPanel extends HTMLElement {
         this.exitUnsubscribe = window.terminalAPI.onExit((event) => {
             if (event.sessionId !== this.sessionId) return;
             this.sessionId = null;
-            this.setStatus(this.t('renderer.taskTerminal.exited', { code: event.exitCode }));
+            this.setTranslatedStatus('renderer.taskTerminal.exited', { code: event.exitCode });
         });
         this.terminal.onData((data) => {
             if (this.sessionId) {
@@ -307,6 +346,7 @@ export class TaskTerminalPanel extends HTMLElement {
         try {
             const setting = await window.settingAPI?.loadSettingObject?.();
             if (!this.isConnected) return;
+            this.refreshTranslations(setting);
             await this.applyExperimentalFeature(setting);
         } catch {
             // 读取设置失败时保持隐藏（默认关闭），不阻断面板其余初始化。
@@ -314,6 +354,7 @@ export class TaskTerminalPanel extends HTMLElement {
         try {
             this.settingUnsubscribe =
                 (await window.settingAPI?.onSettingChanged?.((setting) => {
+                    this.refreshTranslations(setting);
                     void this.applyExperimentalFeature(setting);
                 })) ?? null;
         } catch {
@@ -467,10 +508,14 @@ export class TaskTerminalPanel extends HTMLElement {
                 return;
             }
             this.profileId = this.profileId || this.profiles[0].id;
-            updateDropdownSelect(this.profileSelect!, this.profileId, this.profiles.map((profile) => ({
-                value: profile.id,
-                label: this.t(PROFILE_LABELS[profile.kind])
-            })));
+            updateDropdownSelect(
+                this.profileSelect!,
+                this.profileId,
+                this.profiles.map((profile) => ({
+                    value: profile.id,
+                    label: this.t(PROFILE_LABELS[profile.kind])
+                }))
+            );
             // 可见时立即拉起会话；不可见时等 ResizeObserver 在 tab 首次激活时拉起。
             if (this.isTerminalVisible()) await this.restartSession();
         } catch (error) {
@@ -558,7 +603,7 @@ export class TaskTerminalPanel extends HTMLElement {
         if (generation !== this.generation || !this.profileId) return;
         this.terminal.reset();
         this.hideMessage();
-        this.setStatus(this.t('renderer.taskTerminal.starting'));
+        this.setTranslatedStatus('renderer.taskTerminal.starting');
         try {
             this.openTerminal();
             this.resizeTerminal();
@@ -583,10 +628,8 @@ export class TaskTerminalPanel extends HTMLElement {
             this.sessionProfileId = this.profileId;
             this.sessionTaskId = this.taskId;
             this.sessionWorkspace = this.taskWorkspace;
-            this.setStatus(
-                session.backend === 'pty'
-                    ? this.t('renderer.taskTerminal.ready')
-                    : this.t('renderer.taskTerminal.compatibility')
+            this.setTranslatedStatus(
+                session.backend === 'pty' ? 'renderer.taskTerminal.ready' : 'renderer.taskTerminal.compatibility'
             );
         } catch (error) {
             this.showError(error);
@@ -769,6 +812,7 @@ export class TaskTerminalPanel extends HTMLElement {
     }
 
     private setStatus(text: string): void {
+        this.statusTranslation = null;
         if (this.statusElement) this.statusElement.textContent = text;
     }
 

@@ -9,6 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { normalizeProviderType, PROVIDER_TYPES, type ProviderType } from '../../common/provider-protocol.js';
 import { z } from 'zod';
 import path from 'path';
 import fs from 'fs';
@@ -79,7 +80,7 @@ const ProviderSchema = z.object({
     provider_type: z
         .preprocess(
             (value) => (value === '' || value === undefined || value === null ? 'openai' : value),
-            z.enum(['openai', 'anthropic'])
+            z.enum(PROVIDER_TYPES)
         )
         .default('openai')
         .describe('模型提供商协议类型，旧配置留空时按 OpenAI 兼容格式处理'),
@@ -163,12 +164,7 @@ const ModelSchema = z.preprocess(
 type ModelType = z.infer<typeof ModelTypeSchema>;
 export type ChatModel = z.infer<typeof ChatModelSchema>;
 export type EmbeddingModel = z.infer<typeof EmbeddingModelSchema>;
-type ProviderType = 'openai' | 'anthropic';
 type NormalizedProviderType = ProviderType;
-
-function normalizeProviderType(providerType: ProviderType | '' | undefined): NormalizedProviderType {
-    return providerType === 'anthropic' ? 'anthropic' : 'openai';
-}
 
 function normalizeModelType(modelType: ModelType | 'embed' | '' | undefined): ModelType {
     return modelType === 'embedding' || modelType === 'embed' ? 'embedding' : 'chat';
@@ -246,6 +242,12 @@ const GUIConfigSchema = z.object({
         .optional()
         .default(true)
         .describe('长期记忆开关: false 时以 user-setting 身份禁用 memory 特性, 未设置时视为开启'),
+    update_auto_download: z
+        .boolean()
+        .optional()
+        .describe(
+            '软件更新自动下载开关: false=不自动检查/下载安装包（仅手动「检查更新」发现新版本）, 未设置时视为开启'
+        ),
     on_mainwindow_close: z
         .enum(['quit', 'minimize'])
         .optional()
@@ -305,6 +307,7 @@ const TerminalCliSchema = z.object({
 });
 
 const TaskSettingSchema = z.object({
+    follow_up_behavior: z.enum(['queue', 'steer']).optional().describe('运行中后续消息处理方式，未设置时排队'),
     auto_retry: z.boolean().default(true).describe('LLM 请求失败时是否自动重试'),
     generate_taskname: z.boolean().default(true).describe('创建任务时是否自动生成任务名称'),
     termination_check: z.boolean().default(true).describe('是否自动检测并恢复异常中断的任务'),
@@ -333,12 +336,7 @@ export type Model = z.infer<typeof ModelSchema>;
 
 const ExperimentalApplicationsSchema = z.preprocess(
     (value) => (value && typeof value === 'object' && !Array.isArray(value) ? value : {}),
-    z
-        .object({
-            appmgr: z.boolean().default(false).describe('是否启用应用工坊'),
-            agentoffice: z.boolean().default(false).describe('是否启用办公室')
-        })
-        .describe('实验性应用开关')
+    z.record(z.string(), z.boolean()).describe('实验性应用开关')
 );
 
 const ExperimentalFeaturesSchema = z
@@ -681,7 +679,7 @@ export function getEnvDefaultModelInstance(): ModelInstance | null {
     if (!modelName) {
         return null;
     }
-    const providerType = process.env[ENV_DEFAULT_PROVIDER_TYPE]?.trim() === 'anthropic' ? 'anthropic' : 'openai';
+    const providerType = normalizeProviderType(process.env[ENV_DEFAULT_PROVIDER_TYPE]?.trim());
     return new ModelInstance(
         modelName,
         process.env[ENV_DEFAULT_PROVIDER_BASE_URL]?.trim() ?? '',

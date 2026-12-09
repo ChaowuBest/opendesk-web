@@ -78,7 +78,7 @@ export function createTaskUsageViewService(dependencies: TaskUsageViewDependenci
                 ...summary,
                 today: { ...summary.today, task_count: countBetween(todayStart, tomorrowStart) },
                 week: { ...summary.week, task_count: countBetween(weekStart, tomorrowStart) },
-                month_top_tasks: projectTaskRankings(summary.month_top_tasks)
+                rank_top_tasks: projectTaskRankings(summary.rank_top_tasks)
             };
         },
 

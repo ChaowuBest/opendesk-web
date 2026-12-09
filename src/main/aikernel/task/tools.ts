@@ -77,6 +77,36 @@ const ListRecentTasksSchema = z.object({
     endDate: z.string().describe('结束日期，格式为 YYYY-MM-DD')
 });
 
+/**
+ * 把 YYYY-MM-DD 解析为本地时区当天 [00:00:00.000, 23:59:59.999]。
+ *
+ * 不能直接 `new Date('YYYY-MM-DD')`：date-only ISO 字符串按 UTC 解析，再与
+ * `setHours`（本地时区）混用会得到错位的过滤窗口（正时区漏当天凌晨、负时区
+ * 整天漏掉）。这里统一用本地时区构造函数，并校验回读一致以拒绝 2026-02-31 这类
+ * 会被构造器滚动的非法日期。
+ */
+export function parseLocalDateRange(startDate: string, endDate: string): { start: Date; end: Date } {
+    const parseDay = (value: string): Date => {
+        const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+        if (!match) return new Date(Number.NaN);
+        const year = Number(match[1]);
+        const month = Number(match[2]);
+        const day = Number(match[3]);
+        const date = new Date(year, month - 1, day);
+        if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) {
+            return new Date(Number.NaN);
+        }
+        return date;
+    };
+
+    const start = parseDay(startDate);
+    const endDay = parseDay(endDate);
+    const end = Number.isNaN(endDay.getTime())
+        ? endDay
+        : new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate(), 23, 59, 59, 999);
+    return { start, end };
+}
+
 class ListRecentTasksTool extends BaseTool<typeof ListRecentTasksSchema> {
     private taskManagerState: TaskManagerState;
 
@@ -85,8 +115,7 @@ class ListRecentTasksTool extends BaseTool<typeof ListRecentTasksSchema> {
             'listRecentTasks',
             '按照指定的起止日期列出日期范围内所有任务的信息摘要，包含任务ID、名称、时间和消息摘要',
             ListRecentTasksSchema,
-            undefined,
-            { 'zh-CN': '列出任务', 'en-US': 'List Tasks' }
+            'tools.listRecentTasks.name'
         );
         this.taskManagerState = taskManagerState;
         this.setExecutor(this.handleExecute.bind(this));
@@ -129,7 +158,9 @@ class ListRecentTasksTool extends BaseTool<typeof ListRecentTasksSchema> {
         let detail = escapeHtml(dateRange);
         if (toolcall.status === 'success' && toolcall.result) {
             const taskCount = (toolcall.result.match(/^## /gm) ?? []).length;
-            detail += `，共 ${taskCount} 个任务`;
+            detail += escapeHtml(
+                t(taskCount === 1 ? 'tools.listTasks.countOne' : 'tools.listTasks.count', { count: taskCount })
+            );
         }
 
         return `<div class="od-inline-toolcall-container">
@@ -143,9 +174,7 @@ class ListRecentTasksTool extends BaseTool<typeof ListRecentTasksSchema> {
     }
 
     private async handleExecute(args: z.output<typeof ListRecentTasksSchema>): Promise<string> {
-        const start = new Date(args.startDate);
-        const end = new Date(args.endDate);
-        end.setHours(23, 59, 59, 999);
+        const { start, end } = parseLocalDateRange(args.startDate, args.endDate);
 
         if (isNaN(start.getTime()) || isNaN(end.getTime())) {
             throw new Error('日期格式无效，请使用 YYYY-MM-DD 格式');
@@ -228,8 +257,7 @@ class AskFromTaskTool extends BaseTool<typeof AskFromTaskSchema> {
             'askFromTask',
             '给定任务ID和一个问题，由大模型根据该任务的完整对话记录回答问题',
             AskFromTaskSchema,
-            undefined,
-            { 'zh-CN': '任务追问', 'en-US': 'Ask Task' }
+            'tools.askFromTask.name'
         );
         this.taskManagerState = taskManagerState;
         this.setExecutor(this.handleExecute.bind(this));
@@ -279,7 +307,7 @@ class AskFromTaskTool extends BaseTool<typeof AskFromTaskSchema> {
             bodyContent = `
                 <div class="px-4 py-3 flex items-center gap-2 text-blue-400 text-[12px]">
                     <i class="fa-solid fa-circle-notch fa-spin"></i>
-                    <span class="text-gray-400">正在分析任务对话记录…</span>
+                    <span class="text-gray-400">${escapeHtml(t('taskCard.analyzing'))}</span>
                 </div>`;
         } else if (toolcall.status === 'success' && toolcall.result) {
             const rendered = await parseMarkdownSafe(toolcall.result);
@@ -287,7 +315,7 @@ class AskFromTaskTool extends BaseTool<typeof AskFromTaskSchema> {
                 <div class="px-4 py-2.5 text-xs text-gray-700 leading-relaxed markdown-body max-h-[240px] overflow-y-auto">${rendered}</div>`;
         } else if (isError) {
             bodyContent = `
-                <div class="px-4 py-2.5 text-xs text-red-600">${escapeHtml(String(toolcall.result ?? '查询失败'))}</div>`;
+                <div class="px-4 py-2.5 text-xs text-red-600">${escapeHtml(String(toolcall.result ?? t('taskCard.queryFailed')))}</div>`;
         }
 
         return `
@@ -371,8 +399,7 @@ class GetTaskHistoryTool extends BaseTool<typeof GetTaskHistorySchema> {
             'getTaskHistory',
             '获取指定任务的最近N条消息历史，可选择是否包含完整的工具调用细节',
             GetTaskHistorySchema,
-            undefined,
-            { 'zh-CN': '获取历史', 'en-US': 'Task History' }
+            'tools.getTaskHistory.name'
         );
         this.taskManagerState = taskManagerState;
         this.setExecutor(this.handleExecute.bind(this));
@@ -417,10 +444,10 @@ class GetTaskHistoryTool extends BaseTool<typeof GetTaskHistorySchema> {
                   ? '<span class="inline-block w-1.5 h-1.5 rounded-full bg-rose-500"></span>'
                   : '';
 
-        let detail = `${escapeHtml(taskIdShort)} · 最近 ${limit} 条`;
+        let detail = `${escapeHtml(taskIdShort)} · ${escapeHtml(t('taskCard.recent', { count: limit }))}`;
         if (toolcall.status === 'success' && toolcall.result) {
             const msgCount = (toolcall.result.match(/^### /gm) ?? []).length;
-            detail += ` · 返回 ${msgCount} 条`;
+            detail += t('taskCard.returned', { count: msgCount });
         }
 
         return `<div class="od-inline-toolcall-container">
@@ -512,8 +539,7 @@ class DeleteTasksTool extends BaseTool<typeof DeleteTasksSchema> {
             'deleteTasks',
             '删除指定的一个或多个任务（含子任务）。删除后自动通知前端刷新任务列表',
             DeleteTasksSchema,
-            undefined,
-            { 'zh-CN': '删除任务', 'en-US': 'Delete Tasks' }
+            'tools.deleteTasks.name'
         );
         this.taskManagerState = taskManagerState;
         this.setExecutor(this.handleExecute.bind(this));
@@ -554,7 +580,7 @@ class DeleteTasksTool extends BaseTool<typeof DeleteTasksSchema> {
                   ? '<span class="inline-block w-1.5 h-1.5 rounded-full bg-rose-500"></span>'
                   : '';
 
-        let detail = `共 ${count} 个任务`;
+        let detail = t('taskCard.total', { count });
         if (toolcall.status === 'success' && toolcall.result) {
             detail += ` · ${escapeHtml(toolcall.result)}`;
         }

@@ -26,6 +26,11 @@
 
 import { FileExplorer, getFileExplorerCSS, isHtmlFile } from './fileExplorer';
 import { WORKSPACE_FOCUS_LAYOUT_CHANGE_EVENT, type WorkspaceFocusLayoutState } from './workspaceFocusLayout.js';
+import {
+    PANEL_FULLSCREEN_BUTTON,
+    PANEL_FULLSCREEN_CHANGE_EVENT,
+    updatePanelFullscreenButton
+} from './panelFullscreen.js';
 import { EmbeddedBrowser, type BrowserRestoreState } from '../browser';
 import { syncShadowHostTheme } from '../theme/theme-shadow-overrides';
 import { createRendererTranslator } from '../locale';
@@ -135,6 +140,20 @@ function statusIcon(status: TodoStatus): string {
     }
 }
 
+/**
+ * 由文件路径派生稳定的 DOM id 片段。
+ *
+ * 变更面板的折叠态按文件路径记录，元素 id 必须随之稳定：用递增计数或随机串会让
+ * 每次重建都产生全新 id，无法与上一次的折叠态对应。
+ */
+function _hashChangeFilePath(filePath: string): string {
+    let hash = 0;
+    for (let index = 0; index < filePath.length; index += 1) {
+        hash = (hash * 31 + filePath.charCodeAt(index)) | 0;
+    }
+    return (hash >>> 0).toString(36);
+}
+
 function computeDurationMs(todo: TaskTodoLike, nowMs: number): number | null {
     if (todo.status === 'completed') {
         const endIso = todo.completed_at || todo.updated_at;
@@ -220,10 +239,27 @@ class TaskArtifacts extends HTMLElement {
 
     // Changes panel
     private _changesData: any = null; // TaskChangesResult | null
+    /**
+     * 变更面板中每个文件的折叠态：filePath -> 是否折叠。
+     *
+     * 面板在每次数据刷新时整段 innerHTML 重建，折叠态原本只存在于 DOM 的
+     * style.display 上，重建即丢失。按文件路径（而不是随机 id）记录，用户折叠过的
+     * 文件在后续刷新里能保持折叠。
+     */
+    private _collapsedChangeFiles = new Set<string>();
+    /** 变更面板数据在非前台期间被跳过刷新，切回时需补拉一次 */
+    private _changesStale = false;
+    /** 变更面板请求序号：乱序返回时只认最后一次发出的请求 */
+    private _changesRequestVersion = 0;
 
     constructor() {
         super();
-        this.attachShadow({ mode: 'open' });
+        const root = this.attachShadow({ mode: 'open' });
+        root.addEventListener('click', (event) => {
+            const button = (event.target as Element | null)?.closest(PANEL_FULLSCREEN_BUTTON);
+            if (button?.closest<HTMLElement>('.tab-content')?.dataset.tab !== this._activeTab) return;
+            this._setPanelFullscreen(!this.hasAttribute('data-panel-fullscreen'));
+        });
         this._goalController = new TaskArtifactsGoalController({
             element: this,
             getShadowRoot: () => this.shadowRoot,
@@ -240,8 +276,10 @@ class TaskArtifacts extends HTMLElement {
         };
         this._fileExplorer.onWorkspaceFocusLayoutChange = (state) => {
             this._workspaceFocusLayoutState = state;
+            if (this._activeTab === 'workspace' && !state.active) this.exitPanelFullscreen();
             this._syncWorkspaceFocusLayout();
         };
+        this._fileExplorer.isPanelFullscreen = () => this.hasAttribute('data-panel-fullscreen');
         this._fileExplorer.onAgentInputRequest = (request) => {
             dispatchAgentInputRequest(this, request);
         };
@@ -403,6 +441,7 @@ class TaskArtifacts extends HTMLElement {
             const label = this.shadowRoot?.querySelector<HTMLElement>(`.tab-btn[data-tab="${tab.id}"] span`);
             if (label) label.textContent = this._getTabLabel(tab);
         }
+        this._updatePanelFullscreenButtons();
         this._updateSlider();
         if (this._activeTab === 'changes') {
             this._renderChangesPanel();
@@ -497,16 +536,30 @@ class TaskArtifacts extends HTMLElement {
     /**
      * 外部调用：当工作空间路径可能已变化时（如用户切换工作空间、切换任务），
      * 重新拉取 workspace 路径并刷新文件浏览器。
+     *
+     * 同一任务打开时 syncRightSidebarState() 与 reload() 会各调一次，路径没变时
+     * 第二次整轮刷新（含目录树重建与 IPC）纯属重复，这里直接跳过。
      * @param workspace 可选的任务级工作空间路径
      */
     refreshWorkspace(workspace?: string): void {
+        // 终端上下文的同步与文件浏览器刷新是两件事：它只依赖 _workspace 是否变化，
+        // 因此必须在下面的重复刷新短路之前做，否则同 workspace 的后续调用会连它一起跳过，
+        // 终端停在旧任务上下文上再也补不回来。_syncTaskTerminal 自身幂等。
         if (workspace) this._workspace = workspace;
-        this._fileExplorer.refresh(workspace);
         this._syncTaskTerminal();
+        // 实测的刷新目标就是本次入参：workspace 为空时 FileExplorer 会去取全局工作空间，
+        // 那与 _workspace（任务级路径）不是同一个目录，不能拿 _workspace 当标记。
+        if (workspace && this._workspaceRefreshedFor === workspace) return;
+        // 标记只在 refresh 真正落地后才记：Office 文档未关闭时 refresh 会被推迟并返回
+        // false，此刻并没有刷新。若提前记标记，用户取消关闭后所有刷新都会被永远跳过。
+        if (this._fileExplorer.refresh(workspace)) {
+            this._workspaceRefreshedFor = workspace ?? null;
+        }
     }
 
     setWorkspaceSidebarVisible(visible: boolean): void {
         this._workspaceSidebarVisible = visible;
+        if (!visible) this.exitPanelFullscreen();
         this._syncWorkspaceDirectoryVisibility();
     }
 
@@ -539,6 +592,7 @@ class TaskArtifacts extends HTMLElement {
 
     /** Leave the enlarged preview layout without changing the user's selected tab. */
     suspendPreviewLayout(): void {
+        this.exitPanelFullscreen();
         this.closeEditor();
         if (!this._browserFocusLayoutActive) return;
         this._browserFocusLayoutActive = false;
@@ -582,6 +636,8 @@ class TaskArtifacts extends HTMLElement {
     private _taskId: string | null = null;
     /** 最近一次 refreshWorkspace 同步过来的任务工作空间，供终端面板等子组件消费。 */
     private _workspace: string | null = null;
+    /** 已经按该 workspace 刷过文件浏览器；相同值时跳过重复刷新 */
+    private _workspaceRefreshedFor: string | null = null;
 
     /** 将当前任务/工作空间上下文同步给工作空间 tab 底部的内置终端。 */
     private _syncTaskTerminal(): void {
@@ -633,15 +689,31 @@ class TaskArtifacts extends HTMLElement {
 
     /**
      * 外部调用：刷新变更面板数据。
+     *
+     * 变更面板不在前台时不拉取也不渲染：宿主会在每次任务 reload、以及消息流里出现
+     * 文件类工具时调用，非 changes tab 下这些工作全是白跑。
      */
-    async refreshChanges(): Promise<void> {
+    async refreshChanges(options: { force?: boolean } = {}): Promise<void> {
         if (!this._taskId) return;
+        if (this._activeTab !== 'changes' && !options.force) {
+            // 标记数据已过期，切到 changes tab 时补一次
+            this._changesStale = true;
+            return;
+        }
+        // 请求序号：任务 reload 与文件类工具完成会各触发一次刷新，两次 IPC 可能乱序返回。
+        // 只认最后一次发出的请求，避免先发后至的旧结果把新数据覆盖掉。
+        const version = ++this._changesRequestVersion;
         try {
             const data = await (window as any).taskManagerAPI.getTaskChanges(this._taskId);
+            if (version !== this._changesRequestVersion) return;
             this._changesData = data;
+            // 只在真正拿到数据后才清除过期标记：拉取失败时保留它，
+            // 下次切回 changes tab 仍会重试，而不是一直显示旧数据。
+            this._changesStale = false;
             this._renderChangesPanel();
         } catch {
-            // ignore
+            if (version !== this._changesRequestVersion) return;
+            this._changesStale = true;
         }
     }
 
@@ -666,7 +738,10 @@ class TaskArtifacts extends HTMLElement {
             .map((file: any) => {
                 const fileName = file.filePath.replace(/^.*[\\/]/, '');
                 const dirPath = file.filePath.replace(/[\\/][^\\/]*$/, '') || file.filePath;
-                const collapseId = `changes-file-${Math.random().toString(36).slice(2, 8)}`;
+                // id 由文件路径稳定派生：面板重建后 id 不变，折叠态才能按路径回填；
+                // 随机 id 会让每次重建都变成一组全新的元素，折叠态必然丢失。
+                const collapseId = `changes-file-${_hashChangeFilePath(file.filePath)}`;
+                const collapsed = this._collapsedChangeFiles.has(file.filePath);
 
                 const diffsHtml = file.changes
                     .map((change: any) => {
@@ -720,8 +795,12 @@ class TaskArtifacts extends HTMLElement {
                     .join('');
 
                 return `<div class="changes-file-item">
-                <div class="changes-file-header" data-collapse-id="${collapseId}" role="button" tabindex="0">
-                    <svg class="changes-chevron" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+                <div class="changes-file-header" data-collapse-id="${collapseId}" data-file-path="${escapeHtml(
+                    file.filePath
+                )}" role="button" tabindex="0">
+                    <svg class="changes-chevron" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"${
+                        collapsed ? ' style="transform:rotate(-90deg)"' : ''
+                    }>
                         <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
                     </svg>
                     <span class="changes-file-name">${escapeHtml(fileName)}</span>
@@ -731,7 +810,7 @@ class TaskArtifacts extends HTMLElement {
                         <span class="diff-stat-remove">-${file.totalRemoved}</span>
                     </span>
                 </div>
-                <div class="changes-file-body" id="${collapseId}">
+                <div class="changes-file-body" id="${collapseId}"${collapsed ? ' style="display:none"' : ''}>
                     ${diffsHtml}
                 </div>
             </div>`;
@@ -775,12 +854,17 @@ class TaskArtifacts extends HTMLElement {
         if (toggleBtn) {
             toggleBtn.addEventListener('click', () => {
                 const shouldExpand = hasCollapsed();
-                panel.querySelectorAll('.changes-file-body').forEach((body) => {
-                    (body as HTMLElement).style.display = shouldExpand ? '' : 'none';
+                panel.querySelectorAll<HTMLElement>('.changes-file-body').forEach((body) => {
+                    body.style.display = shouldExpand ? '' : 'none';
                 });
                 panel.querySelectorAll('.changes-chevron').forEach((chevron) => {
                     (chevron as HTMLElement).style.transform = shouldExpand ? 'rotate(0deg)' : 'rotate(-90deg)';
                 });
+                // 「全部展开/全部折叠」也属于用户意图，同步记到折叠态里
+                this._collapsedChangeFiles.clear();
+                if (!shouldExpand) {
+                    for (const file of data.files) this._collapsedChangeFiles.add(file.filePath);
+                }
                 updateToggleBtn();
             });
         }
@@ -788,21 +872,33 @@ class TaskArtifacts extends HTMLElement {
         // Bind collapse/expand events
         panel.querySelectorAll('.changes-file-header').forEach((header) => {
             header.addEventListener('click', () => {
-                const collapseId = (header as HTMLElement).dataset.collapseId;
+                const element = header as HTMLElement;
+                const collapseId = element.dataset.collapseId;
+                const filePath = element.dataset.filePath;
                 if (!collapseId) return;
                 const body = panel.querySelector<HTMLElement>(`#${collapseId}`);
                 const chevron = header.querySelector('.changes-chevron') as HTMLElement;
                 if (!body) return;
-                if (body.style.display === 'none') {
+                const willExpand = body.style.display === 'none';
+                if (willExpand) {
                     body.style.display = '';
                     if (chevron) chevron.style.transform = 'rotate(0deg)';
                 } else {
                     body.style.display = 'none';
                     if (chevron) chevron.style.transform = 'rotate(-90deg)';
                 }
+                if (filePath) {
+                    if (willExpand) this._collapsedChangeFiles.delete(filePath);
+                    else this._collapsedChangeFiles.add(filePath);
+                }
                 updateToggleBtn();
             });
         });
+
+        // 折叠态会跨刷新回填，重建后的初始状态就可能已经是「有文件被折叠」。
+        // 模板里的按钮文案固定写的是「全部折叠」，这里必须按实际状态纠正一次，
+        // 否则用户折叠过任意文件后，按钮文字与点击后的动作正好相反。
+        updateToggleBtn();
     }
 
     private _renderSessionMemoryPanel(): void {
@@ -886,6 +982,7 @@ class TaskArtifacts extends HTMLElement {
     // ----- Tab switching -----
 
     private _switchTab(tabId: TabSpec['id']): void {
+        if (tabId !== this._activeTab) this.exitPanelFullscreen();
         // 离开工作空间 tab 时自动关闭并保存编辑器
         if (tabId !== 'workspace' && this._fileExplorer.isEditorOpen()) {
             this._fileExplorer.closeEditor();
@@ -916,9 +1013,31 @@ class TaskArtifacts extends HTMLElement {
                 this.consumeInitialBrowserAutoReveal();
             }
         } else if (tabId === 'changes') {
-            this.refreshChanges();
+            // 非前台期间被跳过的刷新在这里补齐一次
+            if (this._changesStale || !this._changesData) {
+                void this.refreshChanges({ force: true });
+            }
         }
         this._syncWorkspaceFocusLayout();
+    }
+
+    exitPanelFullscreen(): void {
+        if (this.hasAttribute('data-panel-fullscreen')) this._setPanelFullscreen(false);
+    }
+
+    private _setPanelFullscreen(fullscreen: boolean): void {
+        this.toggleAttribute('data-panel-fullscreen', fullscreen);
+        this._updatePanelFullscreenButtons();
+        this.dispatchEvent(
+            new CustomEvent<boolean>(PANEL_FULLSCREEN_CHANGE_EVENT, { detail: fullscreen, bubbles: true })
+        );
+    }
+
+    private _updatePanelFullscreenButtons(): void {
+        const fullscreen = this.hasAttribute('data-panel-fullscreen');
+        this.shadowRoot?.querySelectorAll<HTMLButtonElement>(PANEL_FULLSCREEN_BUTTON).forEach((button) => {
+            updatePanelFullscreenButton(button, fullscreen, t);
+        });
     }
 
     private _syncWorkspaceFocusLayout(): void {
@@ -979,6 +1098,7 @@ class TaskArtifacts extends HTMLElement {
         // Initialize browser with taskId so it can be identified by BrowserController
         this._browser = new EmbeddedBrowser(panel, this._taskId || '', this._browserRestoreState ?? undefined);
         this._browserRestoreState = null;
+        this._updatePanelFullscreenButtons();
 
         // Register with the preload bridge so main process IPC can reach this instance
         const browserAPI = (window as any).browserAPI;
@@ -1625,7 +1745,8 @@ class TaskArtifacts extends HTMLElement {
                     padding 240ms cubic-bezier(0.4, 0, 0.2, 1);
             }
 
-            :host([data-workspace-focus-fullscreen]) .tab-header {
+            :host([data-workspace-focus-fullscreen]) .tab-header,
+            :host([data-panel-fullscreen]) .tab-header {
                 max-height: 0;
                 margin-top: 0;
                 margin-bottom: 0;
@@ -1633,6 +1754,10 @@ class TaskArtifacts extends HTMLElement {
                 padding-bottom: 0;
                 opacity: 0;
                 pointer-events: none;
+            }
+
+            :host([data-panel-fullscreen]) .bw-exit-preview-btn {
+                display: none;
             }
 
             @media (prefers-reduced-motion: reduce) {
@@ -1752,11 +1877,11 @@ class TaskArtifacts extends HTMLElement {
                宽度由宿主的 --od-artifacts-frozen-width 提供，.tab-header 左右各 16px 外边距。
                显式声明 border-box：shadow 内不继承外部的 box-sizing，默认 content-box 会把
                .tab-header 的 8px padding 叠加到宽度上，内容比可用宽度宽出 8px 被裁掉。 */
-            :host([data-frozen-width]) .tab-header {
+            :host([data-frozen-width]:not([data-panel-fullscreen])) .tab-header {
                 box-sizing: border-box;
                 width: calc(var(--od-artifacts-frozen-width) - 32px);
             }
-            :host([data-frozen-width]) .tab-content-wrapper {
+            :host([data-frozen-width]:not([data-panel-fullscreen])) .tab-content-wrapper {
                 box-sizing: border-box;
                 width: var(--od-artifacts-frozen-width);
             }
@@ -1789,6 +1914,9 @@ class TaskArtifacts extends HTMLElement {
                 flex: 0 0 auto;
                 min-width: 0;
                 padding: 0 8px 12px;
+            }
+            :host([data-panel-fullscreen]) .tab-content[data-tab="workspace"] > task-terminal-panel {
+                display: none;
             }
 
             .placeholder-content {
@@ -2463,17 +2591,28 @@ class TaskArtifacts extends HTMLElement {
             :host([data-theme="dark"]) .diff-row-gap .diff-code {
                 color: #4b4b4b !important;
             }
-            :host([data-theme="dark"]) .tab-content::-webkit-scrollbar-thumb {
-                background: rgba(255, 255, 255, 0.18) !important;
+            /* 滚动条：与 TaskView 主对话区同档（--od-scrollbar-size-roomy）。
+               尺寸与颜色都走 theme.css 的 --od-scrollbar-* 令牌（自定义属性会穿透 shadow DOM），
+               浅色/深色由令牌自身切换，这里不再写 :host([data-theme="dark"]) 覆盖——
+               同一个 var(--od-scrollbar-thumb) 在两套主题下取值本就不同，深色覆盖块是纯冗余。
+               此前这里只定义了深色 thumb、从未定义 width，实际显示的是系统默认粗滚动条。 */
+            .tab-content::-webkit-scrollbar,
+            .changes-file-list::-webkit-scrollbar {
+                width: var(--od-scrollbar-size-roomy);
+                height: var(--od-scrollbar-size-roomy);
             }
-            :host([data-theme="dark"]) .tab-content::-webkit-scrollbar-thumb:hover {
-                background: rgba(255, 255, 255, 0.28) !important;
+            .tab-content::-webkit-scrollbar-track,
+            .changes-file-list::-webkit-scrollbar-track {
+                background: transparent;
             }
-            :host([data-theme="dark"]) .changes-file-list::-webkit-scrollbar-thumb {
-                background: rgba(255, 255, 255, 0.18) !important;
+            .tab-content::-webkit-scrollbar-thumb,
+            .changes-file-list::-webkit-scrollbar-thumb {
+                background: var(--od-scrollbar-thumb);
+                border-radius: 999px;
             }
-            :host([data-theme="dark"]) .changes-file-list::-webkit-scrollbar-thumb:hover {
-                background: rgba(255, 255, 255, 0.28) !important;
+            .tab-content::-webkit-scrollbar-thumb:hover,
+            .changes-file-list::-webkit-scrollbar-thumb:hover {
+                background: var(--od-scrollbar-thumb-hover);
             }
         </style>
 

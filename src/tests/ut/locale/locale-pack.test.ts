@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import {
     LocalePackParseError,
     applyLocaleParams,
@@ -10,6 +11,85 @@ import {
     resolveLocaleText,
     tagFromPackFileName
 } from '../../../common/locale/pack.js';
+
+/**
+ * 排行榜滚动周期与 TUI 周期 tab 的期望文案，按语言固定。
+ *
+ * 只断言“含数字 7 / 30”无法发现语义错翻（例如把 7 天写成 7 个月、30 天写成 30 年），
+ * 因此这里对每种语言锁定完整文案；新增语言包时必须同步补充，否则下方断言会失败。
+ */
+const PERIOD_LABELS: Record<string, { personal7: string; personal30: string; tui7: string; tui30: string }> = {
+    'de-DE.json': {
+        personal7: 'Letzte 7 Tage',
+        personal30: 'Letzte 30 Tage',
+        tui7: 'Letzte 7 Tage',
+        tui30: 'Letzte 30 Tage'
+    },
+    'fr-FR.json': {
+        personal7: '7 derniers jours',
+        personal30: '30 derniers jours',
+        tui7: '7 derniers jours',
+        tui30: '30 derniers jours'
+    },
+    'id-ID.json': {
+        personal7: '7 hari terakhir',
+        personal30: '30 hari terakhir',
+        tui7: '7 hari terakhir',
+        tui30: '30 hari terakhir'
+    },
+    'ja-JP.json': { personal7: '過去7日間', personal30: '過去30日間', tui7: '過去7日間', tui30: '過去30日間' },
+    'ko-KR.json': { personal7: '최근 7일', personal30: '최근 30일', tui7: '최근 7일', tui30: '최근 30일' },
+    'ru-RU.json': {
+        personal7: 'Последние 7 дней',
+        personal30: 'Последние 30 дней',
+        tui7: 'Последние 7 дней',
+        tui30: 'Последние 30 дней'
+    },
+    'tr-TR.json': { personal7: 'Son 7 gün', personal30: 'Son 30 gün', tui7: 'Son 7 gün', tui30: 'Son 30 gün' }
+};
+
+test('内置语言包的滚动周期文案与 TUI 周期 tab 文案按语言精确匹配', () => {
+    const localeDir = new URL('../../../../resources/plugins/language-packs/locales/', import.meta.url);
+    const files = readdirSync(localeDir).filter((name) => name.endsWith('.json'));
+    // 语言包增减时需要同步维护本表，避免新语言静默漏翻。这里拆成两条定向断言，
+    // 失败时能直接看出是多了包还是少了包，而不是只报“数组不相等”。
+    const known = Object.keys(PERIOD_LABELS).sort();
+    const actual = files.slice().sort();
+    const added = actual.filter((file) => !known.includes(file));
+    expect({ addedLocalePacks: added, hint: '新增语言包请在 PERIOD_LABELS 中补充滚动周期文案' }).toEqual({
+        addedLocalePacks: [],
+        hint: '新增语言包请在 PERIOD_LABELS 中补充滚动周期文案'
+    });
+    const removed = known.filter((file) => !actual.includes(file));
+    expect({ removedLocalePacks: removed, hint: '语言包已删除，请同步清理 PERIOD_LABELS' }).toEqual({
+        removedLocalePacks: [],
+        hint: '语言包已删除，请同步清理 PERIOD_LABELS'
+    });
+
+    for (const file of files) {
+        const { entries } = parseLocalePackJson(JSON.parse(readFileSync(new URL(file, localeDir), 'utf8')), file);
+        const expected = PERIOD_LABELS[file];
+        expect([file, entries['renderer.personal.rankPeriodLast7Days']]).toEqual([file, expected.personal7]);
+        expect([file, entries['renderer.personal.rankPeriodLast30Days']]).toEqual([file, expected.personal30]);
+        expect([file, entries['usage.period.last7Days']]).toEqual([file, expected.tui7]);
+        expect([file, entries['usage.period.last30Days']]).toEqual([file, expected.tui30]);
+        // 排行刷新失败提示：必须带 ${period} 占位符，否则界面无法说明是哪一榜/哪个周期失败了
+        expect([file, entries['renderer.personal.rankingLoadFailed']]).toEqual([
+            file,
+            expect.stringContaining('${period}')
+        ]);
+    }
+});
+
+test('内置语言包提供软件更新开关和当前版本说明的文案', () => {
+    const localeDir = new URL('../../../../resources/plugins/language-packs/locales/', import.meta.url);
+    for (const file of readdirSync(localeDir).filter((name) => name.endsWith('.json'))) {
+        const { entries } = parseLocalePackJson(JSON.parse(readFileSync(new URL(file, localeDir), 'utf8')), file);
+        for (const key of ['sp.update.autoDownload', 'sp.update.autoDownload.desc', 'sp.update.viewCurrentNotes']) {
+            expect([file, key, entries[key]]).toEqual([file, key, expect.stringMatching(/\S/)]);
+        }
+    }
+});
 
 describe('normalizeLocaleTag', () => {
     test('规范化大小写与下划线分隔符', () => {

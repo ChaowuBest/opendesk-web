@@ -18,6 +18,9 @@ import {
     subscribeSnapshot
 } from './state.js';
 import { normalizePath } from './tree/utils.js';
+import { createRendererTranslator } from '../../../../renderer/locale.js';
+
+const defaultLastScanTranslator = createRendererTranslator('zh-CN');
 
 const SOURCES_STYLE_ID = 'filemgr-sources-styles';
 const MINI_RING_CIRCUMFERENCE = 37.7;
@@ -1153,32 +1156,33 @@ function injectStyles(doc) {
     doc.head.appendChild(style);
 }
 
-export function formatLastScan(lastScanAt) {
+export function formatLastScan(lastScanAt, t = defaultLastScanTranslator) {
     if (!lastScanAt) {
-        return '等待首次扫描';
+        return t('renderer.filemgr.scan.never');
     }
 
     const timestamp = typeof lastScanAt === 'string' ? Date.parse(lastScanAt) : Number(lastScanAt);
     if (!Number.isFinite(timestamp) || timestamp <= 0) {
-        return '等待首次扫描';
+        return t('renderer.filemgr.scan.never');
     }
 
     const diffMs = Math.max(0, Date.now() - timestamp);
     const diffMinutes = Math.floor(diffMs / (60 * 1000));
     if (diffMinutes < 1) {
-        return '刚刚';
+        return t('renderer.filemgr.scan.now');
     }
 
     if (diffMinutes < 60) {
-        return `${diffMinutes} 分钟前`;
+        return t(diffMinutes === 1 ? 'renderer.filemgr.scan.minutesOne' : 'renderer.filemgr.scan.minutes', { count: diffMinutes });
     }
 
     const diffHours = Math.floor(diffMinutes / 60);
     if (diffHours < 24) {
-        return `${diffHours} 小时前`;
+        return t(diffHours === 1 ? 'renderer.filemgr.scan.hoursOne' : 'renderer.filemgr.scan.hours', { count: diffHours });
     }
 
-    return `${Math.floor(diffHours / 24)} 天前`;
+    const days = Math.floor(diffHours / 24);
+    return t(days === 1 ? 'renderer.filemgr.scan.daysOne' : 'renderer.filemgr.scan.days', { count: days });
 }
 
 function createMiniRing(doc, progress) {
@@ -1556,7 +1560,13 @@ function createSourceCard(doc, initialSource, mode, options) {
     row1.className = 'row1';
     const path = doc.createElement('span');
     path.className = 'path';
-    path.textContent = formatDisplayPath(source.path);
+    // .path 的 unicode-bidi:plaintext 会按首强字符推断段落方向，RTL 目录名
+    // 会让路径整体反转（…/مشروع → عورشم/…）。路径语义恒为 LTR，用显式
+    // dir="ltr" 的 bdi 隔离，使反转只作用于目录名内部而不影响分隔符顺序
+    const pathText = doc.createElement('bdi');
+    pathText.dir = 'ltr';
+    pathText.textContent = formatDisplayPath(source.path);
+    path.append(pathText);
     path.title = source.path || '未命名数据源';
     const actions = createSourceActionsMenu(doc, getSource, options);
     row1.append(path, actions.element);
@@ -1677,7 +1687,7 @@ function createSourceCard(doc, initialSource, mode, options) {
                 timeTag.className = 'time-tag';
                 row3.append(timeTag);
             }
-            const lastScan = formatLastScan(source.lastScanAt);
+            const lastScan = formatLastScan(source.lastScanAt, options.t);
             updateText(timeTag, lastScan);
             updateAttribute(timeTag, 'title', lastScan);
         } else if (timeTag) {
@@ -1816,10 +1826,10 @@ function renderCards(refs, doc, options) {
     }
 }
 
-function buildSourcesDom(doc) {
+function buildSourcesDom(doc, options) {
     const element = doc.createElement('section');
     element.className = 'fs-upper';
-    element.setAttribute('aria-label', '数据源');
+    element.setAttribute('aria-label', options.t?.('renderer.filemgr.sourcesAria') ?? '数据源');
 
     const grid = doc.createElement('div');
     grid.className = 'fs-sources';
@@ -1839,7 +1849,7 @@ export function createSources(options = {}) {
     const doc = resolveDocument(options.document);
     injectStyles(doc);
 
-    const refs = buildSourcesDom(doc);
+    const refs = buildSourcesDom(doc, options);
     const sourceMenuPortal = createSourceMenuPortal(doc);
     const pendingByRoot = new Map();
     const errorByRoot = new Map();

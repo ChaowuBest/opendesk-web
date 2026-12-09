@@ -442,4 +442,232 @@ describe('task-view _scrollToUserMessage with lazy-loaded history', () => {
 
         loadOlderSpy.mockRestore();
     });
+
+    function createNextTaskView(
+        taskId: string,
+        html: string,
+        containerTop: number,
+        containerBottom: number,
+        tops: number[]
+    ) {
+        const taskView = document.createElement('task-view') as any;
+        taskView.setAttribute('task_id', taskId);
+        taskView.task_id = taskId;
+        taskView.task_status = 'stopped';
+        taskView._historyMessages = [];
+        taskView._historyRenderStartIndex = 0;
+        taskView._renderedUserParts = new Map();
+        taskView.render();
+
+        const historyContainer = taskView.querySelector('#taskview-chat-history') as HTMLElement;
+        historyContainer.innerHTML = html;
+        mockRects(historyContainer, containerTop, containerBottom, tops);
+        (historyContainer as any).scrollTo = jest.fn();
+        (historyContainer as any).scrollTop = 0;
+        (historyContainer as any).scrollHeight = 1000;
+        return { taskView, historyContainer };
+    }
+
+    test('next 已到最后一条用户消息时以动画滚动到底部', () => {
+        const html = [createUserMessageHtml('msg-0', '消息 0'), createUserMessageHtml('msg-1', '消息 1')].join('');
+        // 两条用户消息都在视口内，最后一条已可见 → 再往下没有用户消息可跳
+        const { taskView, historyContainer } = createNextTaskView('task-next-end', html, 0, 500, [50, 200]);
+        // 当前位置离底部还有距离，才谈得上「有动画地滚过去」
+        (historyContainer as any).clientHeight = 500;
+        (historyContainer as any).scrollTop = 100;
+
+        const smoothScrollToEnd = jest.spyOn(taskView, 'smoothScrollToEnd');
+
+        taskView._scrollToUserMessage('next');
+
+        expect(smoothScrollToEnd).toHaveBeenCalledTimes(1);
+        // 走的是「滚到底部」的平滑滚动（1000-500=500），而不是消息级跳转的位置
+        expect(historyContainer.scrollTo).toHaveBeenCalledTimes(1);
+        expect(historyContainer.scrollTo).toHaveBeenCalledWith({ top: 500, behavior: 'smooth' });
+
+        smoothScrollToEnd.mockRestore();
+    });
+
+    test('next 仍有下一条用户消息时跳转而不触发滚动到底部', () => {
+        const html = [createUserMessageHtml('msg-0', '消息 0'), createUserMessageHtml('msg-1', '消息 1')].join('');
+        // 只有第一条可见，第二条在视口下方 → 应跳到第二条
+        const { taskView, historyContainer } = createNextTaskView('task-next-more', html, 0, 500, [50, 800]);
+
+        const smoothScrollToEnd = jest.spyOn(taskView, 'smoothScrollToEnd');
+
+        taskView._scrollToUserMessage('next');
+
+        expect(smoothScrollToEnd).not.toHaveBeenCalled();
+        expect(historyContainer.scrollTo).toHaveBeenCalledWith({ top: 780, behavior: 'smooth' });
+        expect(taskView.auto_scrolling_to_bottom).toBe(false);
+
+        smoothScrollToEnd.mockRestore();
+    });
+
+    describe('smoothScrollToEnd', () => {
+        function setupScrollableTaskView(taskId: string) {
+            const taskView = document.createElement('task-view') as any;
+            taskView.setAttribute('task_id', taskId);
+            taskView.task_id = taskId;
+            taskView.task_status = 'stopped';
+            taskView._historyMessages = [];
+            taskView._historyRenderStartIndex = 0;
+            taskView._renderedUserParts = new Map();
+            taskView.render();
+            const historyContainer = taskView.querySelector('#taskview-chat-history') as HTMLElement;
+            (historyContainer as any).scrollTo = jest.fn();
+            Object.defineProperty(historyContainer, 'scrollHeight', { value: 1000, configurable: true });
+            Object.defineProperty(historyContainer, 'clientHeight', { value: 500, configurable: true });
+            return { taskView, historyContainer };
+        }
+
+        test('离底部有距离时使用平滑滚动并重新锁定跟随', () => {
+            const { taskView, historyContainer } = setupScrollableTaskView('task-smooth-bottom');
+            (historyContainer as any).scrollTop = 100;
+            taskView.setAutoScrollingToBottom(false);
+
+            taskView.smoothScrollToEnd();
+
+            expect(historyContainer.scrollTo).toHaveBeenCalledWith({ top: 500, behavior: 'smooth' });
+            expect(taskView.auto_scrolling_to_bottom).toBe(true);
+            taskView._endSmoothScrollFollowSuspension();
+        });
+
+        test('已经在底部时不产生多余的平滑滚动', () => {
+            const { taskView, historyContainer } = setupScrollableTaskView('task-smooth-bottom-noop');
+            (historyContainer as any).scrollTop = 500;
+            taskView.setAutoScrollingToBottom(false);
+            const tryScrollToEnd = jest.spyOn(taskView, 'tryScrollToEnd');
+
+            taskView.smoothScrollToEnd();
+
+            expect(historyContainer.scrollTo).not.toHaveBeenCalled();
+            expect(tryScrollToEnd).toHaveBeenCalled();
+            expect(taskView.auto_scrolling_to_bottom).toBe(true);
+
+            tryScrollToEnd.mockRestore();
+        });
+
+        test('动画期间挂起瞬间跟随，否则流式输出会打断并退化成瞬移', () => {
+            const { taskView, historyContainer } = setupScrollableTaskView('task-smooth-suspend');
+            (historyContainer as any).scrollTop = 100;
+
+            taskView.smoothScrollToEnd();
+            // 模拟流式 token / ResizeObserver 在动画期间触发的跟随请求
+            taskView.tryScrollToEnd();
+
+            // tryScrollToEnd 通过 rAF 写 scrollTop；挂起期间不应排队
+            expect(taskView._scrollRafId).toBeNull();
+            expect(taskView._smoothScroll).not.toBeNull();
+
+            taskView._endSmoothScrollFollowSuspension();
+        });
+
+        test('scrollend 到来后恢复跟随并补位动画期间新增的内容', () => {
+            const { taskView, historyContainer } = setupScrollableTaskView('task-smooth-scrollend');
+            (historyContainer as any).scrollTop = 100;
+            taskView.smoothScrollToEnd();
+            const tryScrollToEnd = jest.spyOn(taskView, 'tryScrollToEnd');
+
+            historyContainer.dispatchEvent(new window.Event('scrollend'));
+
+            expect(tryScrollToEnd).toHaveBeenCalled();
+            // 恢复后不再挂起
+            expect(taskView._smoothScroll).toBeNull();
+        });
+
+        test('浏览器不派发 scrollend 时由兜底定时器恢复跟随，不会永久停摆', () => {
+            jest.useFakeTimers();
+            try {
+                const { taskView, historyContainer } = setupScrollableTaskView('task-smooth-fallback');
+                (historyContainer as any).scrollTop = 100;
+                taskView.smoothScrollToEnd();
+                expect(taskView._smoothScroll).not.toBeNull();
+
+                jest.advanceTimersByTime(800);
+
+                expect(taskView._smoothScroll).toBeNull();
+            } finally {
+                jest.useRealTimers();
+            }
+        });
+
+        test('用户主动滚动时放弃在途动画，不与用户操作拉扯', () => {
+            const { taskView, historyContainer } = setupScrollableTaskView('task-smooth-user-intent');
+            (historyContainer as any).scrollTop = 100;
+            taskView.smoothScrollToEnd();
+            (historyContainer.scrollTo as jest.Mock).mockClear();
+
+            // 用户上滚：应先打断动画（instant 归位到当前偏移），再按正常流程解锁
+            taskView._markUserScrollIntent(-1);
+
+            expect(historyContainer.scrollTo).toHaveBeenCalledWith({ top: 100, behavior: 'instant' });
+            expect(taskView._smoothScroll).toBeNull();
+        });
+
+        test('动画在途时调用 forceScrollToEnd 会结束挂起，保证瞬间跟随即时生效', () => {
+            const { taskView, historyContainer } = setupScrollableTaskView('task-smooth-force');
+            (historyContainer as any).scrollTop = 100;
+            taskView.smoothScrollToEnd();
+
+            taskView.forceScrollToEnd();
+
+            expect(taskView._smoothScroll).toBeNull();
+            expect(taskView.auto_scrolling_to_bottom).toBe(true);
+        });
+
+        test('动画自身产生的 scroll 不会解除刚锁定的底部跟随', () => {
+            const taskView = document.createElement('task-view') as any;
+            taskView.task_id = 'task-smooth-scroll-lock';
+            taskView.render();
+            taskView.setUpEventListeners();
+            const historyContainer = taskView.getHistoryContainer();
+            (historyContainer as any).scrollTo = jest.fn();
+            Object.defineProperty(historyContainer, 'scrollHeight', { value: 5000, configurable: true });
+            Object.defineProperty(historyContainer, 'clientHeight', { value: 500, configurable: true });
+            historyContainer.scrollTop = 100;
+
+            taskView.smoothScrollToEnd();
+            expect(taskView.auto_scrolling_to_bottom).toBe(true);
+
+            // 动画途中的一帧：视图仍远离底部，且用户滚动意图窗口是热的
+            // （只用时间戳模拟窗口，避免走 _markUserScrollIntent 打断动画）
+            historyContainer.scrollTop = 1000;
+            taskView._lastUserScrollTs = Date.now();
+            historyContainer.dispatchEvent(new window.Event('scroll'));
+
+            expect(taskView.auto_scrolling_to_bottom).toBe(true);
+
+            taskView._endSmoothScrollFollowSuspension();
+            taskView._chatFind?.destroy();
+            taskView._chatNavigation?.destroy();
+            taskView._poolSegObserver?.disconnect();
+            taskView._domSanitizer?.disconnect();
+            document.removeEventListener('keydown', taskView._historyScrollKeydownHandler);
+        });
+
+        test('滚到底部动画在途时点「下一条」消息跳转会接管滚动，不让两条动画互抢', () => {
+            const html = [createUserMessageHtml('msg-0', '消息 0'), createUserMessageHtml('msg-1', '消息 1')].join('');
+            // 只有第一条可见，第二条在视口下方 → 点 next 是真正的消息级跳转
+            const { taskView, historyContainer } = createNextTaskView('task-smooth-takeover', html, 0, 500, [50, 800]);
+            (historyContainer as any).clientHeight = 500;
+            (historyContainer as any).scrollHeight = 5000;
+            (historyContainer as any).scrollTop = 100;
+
+            // 先点「滚动到底部」，动画在途（跟随被挂起）
+            taskView.smoothScrollToEnd();
+            expect(taskView._smoothScroll).not.toBeNull();
+            (historyContainer.scrollTo as jest.Mock).mockClear();
+
+            // 再点「下一条」：应以消息跳转为准，并且挂起态被解除
+            taskView._scrollToUserMessage('next');
+
+            expect(taskView._smoothScroll).toBeNull();
+            // 当前 scrollTop=100，目标消息在视口下方 780px 处
+            expect(historyContainer.scrollTo).toHaveBeenCalledWith({ top: 880, behavior: 'smooth' });
+            expect(taskView.auto_scrolling_to_bottom).toBe(false);
+
+            taskView._endSmoothScrollFollowSuspension();
+        });
+    });
 });

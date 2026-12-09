@@ -243,16 +243,20 @@ describe('features capability', () => {
         });
     });
 
-    test('telemetry 特性可被插件禁用', async () => {
-        const host = new PluginHost();
-        const entry = await activateFeaturePlugin(host, 'features-telemetry', (ctx) => {
-            ctx.features.disableFeature('telemetry');
-        });
+    test.each(['telemetry', 'experimental_features', 'repository_settings'])(
+        '%s 特性可被插件禁用和恢复',
+        async (featureId) => {
+            const host = new PluginHost();
+            const entry = await activateFeaturePlugin(host, `features-${featureId}`, (ctx) => {
+                ctx.features.disableFeature(featureId);
+            });
 
-        expect(entry.status).toBe('active');
-        expect(getFeatureManager().isFeatureDisabled('telemetry')).toBe(true);
-        await host.dispose();
-    });
+            expect(entry.status).toBe('active');
+            expect(getFeatureManager().isFeatureDisabled(featureId)).toBe(true);
+            await host.dispose();
+            expect(getFeatureManager().isFeatureDisabled(featureId)).toBe(false);
+        }
+    );
 
     test('hideApplication 校验 bundleName 并只隐藏入口', async () => {
         const host = new PluginHost();

@@ -10,6 +10,7 @@
  */
 
 import type { TaskState } from '../states/tasks.js';
+import type { SubTaskResult } from './common.js';
 import type { TextMessagePart } from '../messages.js';
 import { AssistantMessage, UserMessage, ToolCall, ToolCallMessagePart, ErrorMessagePart } from '../messages.js';
 import { GlobalHooks } from '../hooks.js';
@@ -69,14 +70,11 @@ function extractLastMessages(task: TaskState, count: number): string {
  * 使子任务的结束方式在架构上与正常完成保持一致——始终通过 extractAttemptCompletionResult 提取结果。
  */
 export async function appendSubTaskStopCompletion(subTask: TaskState): Promise<void> {
+    if (extractAttemptCompletionResult(subTask)) return;
     const lastMessages = extractLastMessages(subTask, 5);
     const errorResult = `子任务被用户手动停止。\n\n子任务最后的消息记录:\n${lastMessages}`;
 
-    let lastMessage = subTask.chat_context.lastMessage();
-    if (!(lastMessage instanceof AssistantMessage)) {
-        lastMessage = new AssistantMessage();
-        subTask.chat_context.appendMessage(lastMessage);
-    }
+    const lastMessage = getCompletionAssistantMessage(subTask);
 
     const toolCall = new ToolCall(
         0,
@@ -91,73 +89,63 @@ export async function appendSubTaskStopCompletion(subTask: TaskState): Promise<v
     const tool = subTask.chat_context.getTool(ATTEMPT_COMPLETION_TOOL_NAME);
     if (tool) toolCall.setTool(tool);
 
+    const toolCallPart = new ToolCallMessagePart();
+    toolCallPart.push(toolCall);
+    lastMessage.content.push(toolCallPart);
+
     if (subTask.needsHtmlRender) {
         await toolCall.freezeRenderResult();
     }
-
-    const toolCallPart = new ToolCallMessagePart();
-    toolCallPart.push(toolCall);
-    (lastMessage as AssistantMessage).content.push(toolCallPart);
 
     logger.info(`[subtask] appended synthetic stop attemptCompletion for subtask=${subTask.task_id}`);
 }
 
 // ─── Extract attemptCompletion Result ──────────────────────────────────────────
 
-/**
- * 从任务的消息历史中提取 attemptCompletion 的结果（子任务专用）
- * 兼容新格式 (type/message) 和旧格式 (success/result)
- *
- * 注意：不检查 tc.status === 'success'，因为 stop() 在 handleExecute 内部被调用，
- * 会通过 _stopResolvers 立即唤醒父任务的 waitUntilFinished，而此时 processToolCall
- * 尚未将 tool_call.status 从 'running' 更新为 'success'（微任务排队顺序决定）。
- * args_object 在 tool.execute 之前就已被解析设置，因此可以安全使用。
- */
-export function extractAttemptCompletionResult(
-    task: TaskState
-): { success: boolean; result: string; status?: 'success' | 'fail' | 'ask' } | null {
-    const messages = task.chat_context.messages;
-    for (let i = messages.length - 1; i >= 0; i--) {
-        const message = messages[i];
-        if (!(message instanceof AssistantMessage)) continue;
-        for (const part of message.content) {
-            if (part.type !== 'tool_call') continue;
-            for (const tc of part.toolcalls) {
-                if (tc.tool_name === ATTEMPT_COMPLETION_TOOL_NAME && tc.args_object) {
-                    if ('type' in tc.args_object) {
-                        return {
-                            success: tc.args_object.type === 'success',
-                            result: tc.args_object.message || '',
-                            status: tc.args_object.type
-                        };
-                    }
-                    return {
-                        success: tc.args_object.success === true,
-                        result: tc.args_object.result || ''
-                    };
-                }
-            }
-        }
+function getCompletionAssistantMessage(task: TaskState): AssistantMessage {
+    const generation = task.getTurnGeneration();
+    const lastMessage = task.chat_context.lastMessage();
+    if (lastMessage instanceof AssistantMessage && (lastMessage.metadata?.execution?.generation ?? 0) === generation) {
+        return lastMessage;
     }
-    return task.extensions.getSubTaskCompletionResult() ?? null;
+    const message = new AssistantMessage();
+    message.metadata = { execution: { generation } };
+    task.chat_context.appendMessage(message);
+    return message;
 }
 
 /**
- * 检查任务的所有消息中是否调用过 attemptCompletion
+ * 从当前 turn 的消息中读取已接受的完成结果。
+ * 旧版执行器先 stop 再回写结果，已接受的调用可能保留 error 状态。
  */
-export function hasAttemptCompletion(task: TaskState): boolean {
-    for (const message of task.chat_context.messages) {
-        if (!(message instanceof AssistantMessage)) continue;
-        for (const part of message.content) {
+export function extractAttemptCompletionResult(
+    task: TaskState,
+    generation = task.getTurnGeneration()
+): Omit<SubTaskResult, 'subtask_id'> | null {
+    const messages = task.chat_context.messages;
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const message = messages[i];
+        if (!(message instanceof AssistantMessage) || (message.metadata?.execution?.generation ?? 0) !== generation) {
+            continue;
+        }
+        for (let j = message.content.length - 1; j >= 0; j--) {
+            const part = message.content[j];
             if (part.type !== 'tool_call') continue;
-            for (const tc of part.toolcalls) {
-                if (tc.tool_name === ATTEMPT_COMPLETION_TOOL_NAME) {
-                    return true;
+            for (let k = part.toolcalls.length - 1; k >= 0; k--) {
+                const call = part.toolcalls[k];
+                if (call.tool_name !== ATTEMPT_COMPLETION_TOOL_NAME || !call.args_object) continue;
+                const args = call.args_object;
+                const accepted =
+                    call.status === 'success' || call.result === JSON.stringify({ accepted: true, type: args.type });
+                if (!accepted) continue;
+                if ('type' in args) {
+                    return { success: args.type === 'success', result: args.message || '', status: args.type };
                 }
+                return { success: args.success === true, result: args.result || '' };
             }
         }
     }
-    return false;
+    return generation === task.getTurnGeneration() ? (task.extensions.getSubTaskCompletionResult() ?? null) : null;
 }
 
 /**
@@ -176,11 +164,12 @@ function getIncompleteTodoCount(task: TaskState): number | null {
 /**
  * 检查任务最后一条 AssistantMessage 中是否包含 ErrorMessagePart
  */
-function getLastMessageErrorPart(task: TaskState): ErrorMessagePart | null {
+function getLastMessageErrorPart(task: TaskState, generation?: number): ErrorMessagePart | null {
     const messages = task.chat_context.messages;
     for (let i = messages.length - 1; i >= 0; i--) {
         const message = messages[i];
         if (!(message instanceof AssistantMessage)) continue;
+        if (generation !== undefined && (message.metadata?.execution?.generation ?? 0) !== generation) continue;
         for (const part of message.content) {
             if (part.type === 'error') return part as ErrorMessagePart;
         }
@@ -194,11 +183,7 @@ function getLastMessageErrorPart(task: TaskState): ErrorMessagePart | null {
  * 避免钩子反复要求 LLM 输出 attemptCompletion 导致死循环。
  */
 async function appendSyntheticErrorAttemptCompletion(task: TaskState, errorPart: ErrorMessagePart): Promise<void> {
-    let lastMessage = task.chat_context.lastMessage();
-    if (!(lastMessage instanceof AssistantMessage)) {
-        lastMessage = new AssistantMessage();
-        task.chat_context.appendMessage(lastMessage);
-    }
+    const lastMessage = getCompletionAssistantMessage(task);
 
     const errorMessage = `${errorPart.title}: ${errorPart.message}`;
     const toolCall = new ToolCall(
@@ -220,7 +205,7 @@ async function appendSyntheticErrorAttemptCompletion(task: TaskState, errorPart:
 
     const toolCallPart = new ToolCallMessagePart();
     toolCallPart.push(toolCall);
-    (lastMessage as AssistantMessage).content.push(toolCallPart);
+    lastMessage.content.push(toolCallPart);
 
     logger.warn(`task ${task.task_id}: appended synthetic error attemptCompletion for error "${errorPart.title}"`);
 }
@@ -233,13 +218,13 @@ async function appendSyntheticErrorAttemptCompletion(task: TaskState, errorPart:
  */
 export function registerSubTaskAttemptCompletionHook(subTask: TaskState): void {
     subTask.hooks.beforeFinishTurn(async ({ task }) => {
-        if (hasAttemptCompletion(task)) {
+        if (extractAttemptCompletionResult(task)) {
             return { operation: 'finish' };
         }
         if (task.stop_requested_by_user) {
             return { operation: 'finish' };
         }
-        const errorPart = getLastMessageErrorPart(task);
+        const errorPart = getLastMessageErrorPart(task, task.getTurnGeneration());
         if (errorPart) {
             await appendSyntheticErrorAttemptCompletion(task, errorPart);
             return { operation: 'finish' };
@@ -248,7 +233,7 @@ export function registerSubTaskAttemptCompletionHook(subTask: TaskState): void {
     });
 
     subTask.hooks.afterFinishTurn(async ({ task }) => {
-        if (task.stop_requested_by_user && !hasAttemptCompletion(task)) {
+        if (task.stop_requested_by_user) {
             await appendSubTaskStopCompletion(task);
         }
     });

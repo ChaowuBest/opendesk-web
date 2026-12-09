@@ -16,7 +16,13 @@
  * 用户做出选择后通过 IPC 回传结果。
  */
 
+import { escapeHtml } from '../../common/utils/escape.js';
+import type { ToolDisplayName } from '../../common/tool-display-name.js';
+import { createRendererTranslator, onLocalePacksChanged, resolveRendererLocale } from '../locale.js';
+
 interface PermissionRequestData {
+    toolDisplayNameKey?: string;
+    toolDisplayName?: ToolDisplayName;
     requests: { resourceType: string; action: string; resourcePath: string }[];
     toolName: string;
     prefixOptions: { label: string; pattern: string }[];
@@ -42,19 +48,6 @@ declare global {
     }
 }
 
-const ACTION_LABELS: Record<string, string> = {
-    read: '读取',
-    write: '编辑',
-    execute: '执行',
-    access: '访问'
-};
-
-const RESOURCE_TYPE_LABELS: Record<string, string> = {
-    file: '文件',
-    network: '网络',
-    skill: '技能'
-};
-
 function getShortName(resourcePath: string, resourceType: string): string {
     if (!resourcePath) return resourcePath;
     const p = resourcePath.replace(/\\/g, '/');
@@ -76,9 +69,11 @@ function getShortName(resourcePath: string, resourceType: string): string {
     return parts.length > 0 ? parts[parts.length - 1] : p;
 }
 
-import { escapeHtml } from '../../common/utils/escape.js';
-
 class PermissionPrompt extends HTMLElement {
+    private t = createRendererTranslator();
+    private localeSetting?: { locale?: string; resolved_locale?: string };
+    private unsubscribeSettings?: () => void;
+    private unsubscribePacks?: () => void;
     private _visible = false;
     private _requestId: string | null = null;
     private _data: PermissionRequestData | null = null;
@@ -111,11 +106,25 @@ class PermissionPrompt extends HTMLElement {
 
     connectedCallback(): void {
         this.renderContent();
+        const applyLocale = (setting: typeof this.localeSetting) => {
+            if (!this.isConnected) return;
+            this.localeSetting = setting;
+            this.t = createRendererTranslator(setting);
+            this.refreshLabels();
+        };
+        this.unsubscribeSettings = window.settingAPI?.onSettingChanged?.(applyLocale);
+        void window.settingAPI
+            ?.loadSettingObject?.()
+            .then(applyLocale)
+            .catch(() => {});
+        this.unsubscribePacks = onLocalePacksChanged(() => this.refreshLabels());
         window.permissionAPI?.onPermissionDismiss(this._onDismiss);
         window.permissionAPI?.onPermissionRequest(this._onRequest);
     }
 
     disconnectedCallback(): void {
+        this.unsubscribeSettings?.();
+        this.unsubscribePacks?.();
         // 组件被销毁（任务视图切换/重建）时兜底清除「等待用户输入」标记，
         // 避免 renderer 侧标记残留导致浮窗一直显示「需要操作」。
         if (this._visible) {
@@ -192,7 +201,7 @@ class PermissionPrompt extends HTMLElement {
     private updateCountdownLabel(): void {
         const el = this.querySelector<HTMLElement>('#permission-countdown');
         if (el) {
-            el.textContent = `${this._remaining}s 后自动拒绝`;
+            el.textContent = this.t('permission.prompt.countdown', { seconds: this._remaining });
         }
     }
 
@@ -230,16 +239,46 @@ class PermissionPrompt extends HTMLElement {
         this.hidePrompt(requestId);
     }
 
+    private refreshLabels(): void {
+        if (!this._visible || !this._data) return;
+        const { requests, toolName, toolDisplayName, toolDisplayNameKey, sourceTaskName, sourceTaskId } = this._data;
+        const label = (key: string, fallback: string): string => {
+            const value = this.t(key);
+            return value === key ? fallback : value;
+        };
+        const first = requests[0];
+        const params = {
+            action: label(`permission.action.${first.action}`, first.action),
+            resource: label(`permission.resource.${first.resourceType}`, first.resourceType)
+        };
+        const locale = resolveRendererLocale(this.localeSetting);
+        const name =
+            typeof toolDisplayName === 'string'
+                ? toolDisplayName
+                : toolDisplayName?.[locale] || toolDisplayName?.['en-US'] || toolName;
+        const labels: Record<string, string> = {
+            tool: toolDisplayNameKey ? label(toolDisplayNameKey, name) : name,
+            request: this.t('permission.prompt.request', params),
+            once: this.t('permission.prompt.once', params),
+            always: this.t('permission.prompt.always', params),
+            all: this.t('permission.prompt.all', params),
+            deny: this.t('permission.option.deny'),
+            source: this.t('permission.prompt.source', { name: sourceTaskName || sourceTaskId || '' })
+        };
+        this.querySelectorAll<HTMLElement>('[data-permission-label]').forEach((el) => {
+            el.textContent = labels[el.dataset.permissionLabel!];
+        });
+        this.updateCountdownLabel();
+    }
+
     private renderContent(): void {
         if (!this._visible || !this._data) {
             this.innerHTML = '';
             return;
         }
 
-        const { requests, toolName, prefixOptions } = this._data;
+        const { requests, prefixOptions } = this._data;
         const first = requests[0];
-        const actionLabel = ACTION_LABELS[first.action] || first.action;
-        const typeLabel = RESOURCE_TYPE_LABELS[first.resourceType] || first.resourceType;
         const sourceLabel =
             this._data.sourceTaskId && this._data.sourceTaskId !== this._data.taskId
                 ? this._data.sourceTaskName || this._data.sourceTaskId
@@ -267,7 +306,7 @@ class PermissionPrompt extends HTMLElement {
                        bg-[var(--chat-blue-soft)] border border-[color-mix(in_srgb,var(--chat-blue)_30%,transparent)] text-[var(--chat-blue)]
                        hover:bg-[color-mix(in_srgb,var(--chat-blue)_22%,transparent)] hover:border-[color-mix(in_srgb,var(--chat-blue)_45%,transparent)]
                        transition-colors duration-150 cursor-pointer">
-                <span>始终允许${actionLabel}</span>
+                <span data-permission-label="always"></span>
                 <span class="text-[color-mix(in_srgb,var(--chat-blue)_78%,transparent)] font-mono text-[11px]">${escapeHtml(opt.label)}</span>
             </button>`
             )
@@ -284,12 +323,12 @@ class PermissionPrompt extends HTMLElement {
                     <i class="fa-solid fa-shield-halved text-[12px]"></i>
                 </span>
                 <span class="text-[13px] font-medium text-[var(--chat-ink2)]">
-                    <span class="font-semibold">${escapeHtml(toolName)}</span>
-                    <span class="text-[var(--chat-ink3)] ml-1">请求${actionLabel}${typeLabel}</span>
+                    <span class="font-semibold" data-permission-label="tool"></span>
+                    <span class="text-[var(--chat-ink3)] ml-1" data-permission-label="request"></span>
                 </span>
                 ${
                     sourceLabel
-                        ? `<span class="ml-auto min-w-0 max-w-[180px] truncate rounded bg-[color-mix(in_srgb,#a855f7_12%,transparent)] px-1.5 py-0.5 text-[11px] font-medium text-[color-mix(in_srgb,#a855f7_72%,var(--chat-ink))]" title="${escapeHtml(sourceLabel)}">来自 ${escapeHtml(sourceLabel)}</span>`
+                        ? `<span class="ml-auto min-w-0 max-w-[180px] truncate rounded bg-[color-mix(in_srgb,#a855f7_12%,transparent)] px-1.5 py-0.5 text-[11px] font-medium text-[color-mix(in_srgb,#a855f7_72%,var(--chat-ink))]" title="${escapeHtml(sourceLabel)}" data-permission-label="source"></span>`
                         : ''
                 }
             </div>
@@ -319,7 +358,7 @@ class PermissionPrompt extends HTMLElement {
                            hover:bg-[color-mix(in_srgb,var(--chat-green)_22%,transparent)] hover:border-[color-mix(in_srgb,var(--chat-green)_45%,transparent)]
                            transition-colors duration-150 cursor-pointer">
                     <i class="fa-solid fa-check text-[10px]"></i>
-                    允许${actionLabel} ${escapeHtml(shortName)}
+                    <span data-permission-label="once"></span> ${escapeHtml(shortName)}
                 </button>
                 ${
                     firstPrefix
@@ -332,7 +371,7 @@ class PermissionPrompt extends HTMLElement {
                            hover:bg-[color-mix(in_srgb,var(--chat-blue)_22%,transparent)] hover:border-[color-mix(in_srgb,var(--chat-blue)_45%,transparent)]
                            transition-colors duration-150 cursor-pointer">
                     <i class="fa-solid fa-folder-open text-[10px]"></i>
-                    始终允许${actionLabel} ${escapeHtml(shortName)}
+                    <span data-permission-label="always"></span> ${escapeHtml(shortName)}
                 </button>`
                         : ''
                 }
@@ -343,7 +382,7 @@ class PermissionPrompt extends HTMLElement {
                            hover:bg-[color-mix(in_srgb,var(--chat-accent)_22%,transparent)] hover:border-[color-mix(in_srgb,var(--chat-accent)_45%,transparent)]
                            transition-colors duration-150 cursor-pointer">
                     <i class="fa-solid fa-xmark text-[10px]"></i>
-                    拒绝
+                    <span data-permission-label="deny"></span>
                 </button>
                 ${restPrefixButtonsHtml}
                 <button
@@ -352,17 +391,18 @@ class PermissionPrompt extends HTMLElement {
                            bg-[var(--od-bg-elevated)] border border-[var(--od-border-strong)] text-[var(--od-text-muted)]
                            hover:bg-[var(--od-bg-muted)] hover:border-[var(--od-text-disabled)] transition-colors duration-150 cursor-pointer">
                     <i class="fa-solid fa-unlock text-[10px]"></i>
-                    始终允许所有${actionLabel}${typeLabel}操作
+                    <span data-permission-label="all"></span>
                 </button>
             </div>
 
             <!-- 倒计时提示 -->
             <div class="px-4 pb-3">
-                <span id="permission-countdown" class="text-[11px] text-[var(--chat-ink4)]">${this._remaining}s 后自动拒绝</span>
+                <span id="permission-countdown" class="text-[11px] text-[var(--chat-ink4)]"></span>
             </div>
         </div>
         `;
 
+        this.refreshLabels();
         this.querySelectorAll<HTMLButtonElement>('.permission-btn').forEach((btn) => {
             btn.addEventListener('click', () => {
                 const action = btn.dataset.action;

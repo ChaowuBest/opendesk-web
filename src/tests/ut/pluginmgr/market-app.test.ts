@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import AdmZip from 'adm-zip';
 import { AbstractPlatform, setPlatform } from '../../../platforms/base.js';
+import { getLocalePackStore } from '../../../locale/packs.js';
 import { setRuntimeLocale } from '../../../locale/index.js';
 import { OPENDESK_RUNTIME_VERSION } from '../../../main/utils/version.js';
 import { Setting, setCustomOpendeskDirectory } from '../../../main/utils/setting.js';
@@ -153,6 +154,18 @@ describe('plugin channels and marketplace (main process)', () => {
 
         setRuntimeLocale('en-US');
         expect((await app.listPluginRegistries())[0].displayName).toBe('Official Marketplace');
+
+        const sourceFile = 'resources/plugins/language-packs/locales/ja-JP.json';
+        getLocalePackStore().replacePluginPacks('test', [
+            { tag: 'ja-JP', priority: 1, sourceFile, entries: JSON.parse(fs.readFileSync(sourceFile, 'utf8')) }
+        ]);
+        try {
+            setRuntimeLocale('ja-JP');
+            expect((await app.listPluginRegistries())[0].displayName).toBe('公式プラグインマーケット');
+            expect((await app.listPluginChannels())[0].name).toBe('公式プラグインマーケット');
+        } finally {
+            getLocalePackStore().removePluginPacks('test');
+        }
     });
 
     test('the official channel is listed first and can only be toggled', async () => {

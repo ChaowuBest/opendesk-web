@@ -1,11 +1,14 @@
 import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
 import { enUs } from '../../../locale/en-us.js';
+import { zhCn } from '../../../locale/zh-cn.js';
+
+let messages = enUs;
 
 // 锁定 en-US locale，使测试不依赖运行环境的 navigator.language
 jest.unstable_mockModule('../../../renderer/locale.js', () => {
     const translate = (key: string, params?: Record<string, string | number>): string => {
-        let text: string = enUs[key] ?? key;
+        let text: string = messages[key] ?? key;
         if (params) {
             for (const [k, v] of Object.entries(params)) {
                 text = text.replace(new RegExp(`\\$\\{${k}\\}`, 'g'), String(v));
@@ -50,6 +53,8 @@ describe('file explorer', () => {
 
     beforeEach(() => {
         document.body.innerHTML = '';
+        messages = enUs;
+        delete (window as any).settingAPI;
         renderMermaidBlocks.mockClear();
         delete (window as any).officeHostAPI;
         delete (window as any).fsAPI;
@@ -382,6 +387,9 @@ describe('file explorer', () => {
         explorer._renderPanel();
 
         expect(container.querySelector('.ws-browser')?.classList.contains('ws-browser--hidden')).toBe(true);
+        const fullscreen = container.querySelector('[data-panel-fullscreen-toggle]');
+        expect(fullscreen?.nextElementSibling?.hasAttribute('data-preview-close')).toBe(true);
+        expect(fullscreen?.getAttribute('aria-label')).toBe('Fullscreen');
 
         container.querySelector<HTMLButtonElement>('[data-preview-close]')?.click();
 
@@ -452,6 +460,31 @@ describe('file explorer', () => {
             })
         );
         explorer.closeEditor();
+    });
+
+    test('updates the mounted Office preview labels without replacing the editor', async () => {
+        let settingChanged: (() => void) | undefined;
+        const unsubscribe = jest.fn();
+        (window as any).settingAPI = {
+            onSettingChanged: (callback: () => void) => {
+                settingChanged = callback;
+                return unsubscribe;
+            }
+        };
+        const { explorer, container, editor } = await openWatchedOffice('docx');
+        const label = 'renderer.fileExplorer.word.editor';
+        expect(editor.getAttribute('title')).toBe(enUs[label]);
+
+        messages = zhCn;
+        settingChanged?.();
+
+        expect(officeFrame(container)).toBe(editor);
+        expect(editor.getAttribute('title')).toBe(zhCn[label]);
+        expect(container.querySelector('.ws-office-editor-loading-text')?.textContent).toBe(
+            zhCn['renderer.fileExplorer.preview.loadingEditor']
+        );
+        explorer.stopWatchingFile();
+        expect(unsubscribe).toHaveBeenCalledTimes(1);
     });
 
     test('refreshes stale Office size without remounting the editor', async () => {
@@ -648,6 +681,11 @@ describe('file explorer', () => {
         const preview = officeFrame(container) as HTMLElement & { getWebContentsId: () => number };
         expect(prepare).toHaveBeenCalledWith('pdf');
         expect(preview?.getAttribute('partition')).toBe('persist:opendesk-office');
+        expect(
+            container
+                .querySelector('[data-panel-fullscreen-toggle]')
+                ?.nextElementSibling?.hasAttribute('data-preview-close')
+        ).toBe(true);
         const url = new URL(preview.getAttribute('src')!, 'http://localhost');
         expect(url.pathname).toBe('/pdf_editor.html');
         expect(url.searchParams.get('file')).toBe(filePath);
@@ -949,6 +987,156 @@ describe('file explorer', () => {
         document.dispatchEvent(new lw.CustomEvent('opendesk-theme-changed', { detail: { effective: 'dark' } }));
         await new Promise((resolve) => setTimeout(resolve, 0));
         expect(explorer._editorInstance.setTheme).not.toHaveBeenCalled();
+    });
+
+    test('图片经 selectFile 分派到图片预览（dataUri 挂 img），不进编辑器也不走 Office', async () => {
+        const prepare = jest.fn(async () => true);
+        const readTextFile = jest.fn(async () => ({
+            content: '',
+            size: 68,
+            binary: true,
+            tooLarge: false,
+            dataUri: 'data:image/png;base64,iVBORw0KGgo='
+        }));
+        (window as any).officeHostAPI = { prepare, requestClose: jest.fn(async () => true) };
+        (window as any).fsAPI = { readTextFile, getFileSize: jest.fn(async () => 68) };
+
+        const { container, explorer } = mountExplorer();
+        // 对话里的工具卡片点击最终都落到 selectFile
+        explorer.selectFile('/workspace/shot.png');
+        await settle();
+
+        const host = container.querySelector('.ws-preview-image-host');
+        expect(host).not.toBeNull();
+        const img = host?.querySelector('img');
+        expect(img?.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=');
+        // 图片不能被 Ace 只读预览或 Office 编辑器接管
+        expect(explorer._editorMode).toBe(false);
+        expect(prepare).not.toHaveBeenCalled();
+        expect(container.querySelector('.ws-office-editor-frame')).toBeNull();
+        explorer.closeEditor();
+    });
+
+    test.each(['docx', 'pptx', 'xlsx', 'pdf'] as const)('selectFile 把 %s 分派到内嵌 Office 编辑器', async (ext) => {
+        const prepare = jest.fn(async () => true);
+        (window as any).officeHostAPI = {
+            prepare,
+            requestClose: jest.fn<() => Promise<boolean>>().mockResolvedValue(true)
+        };
+        (window as any).fsAPI = { watchFile: jest.fn(async () => () => {}), getFileSize: jest.fn(async () => 1) };
+
+        const { container, explorer } = mountExplorer();
+        explorer.selectFile(`/workspace/report.${ext}`);
+        await settle();
+
+        expect(container.querySelector('.ws-office-editor-frame')).not.toBeNull();
+        expect(prepare).toHaveBeenCalledTimes(1);
+        explorer.closeEditor();
+    });
+
+    test('重复选中同一文件不重建预览（只有首次真正加载一次）', async () => {
+        const readTextFile = jest.fn(async () => ({
+            content: 'body',
+            size: 4,
+            binary: false,
+            tooLarge: false
+        }));
+        (window as any).fsAPI = {
+            watchFile: jest.fn(async () => () => {}),
+            readTextFile
+        };
+        const { explorer } = mountExplorer();
+        explorer.selectFile('/workspace/note.md');
+        await settle();
+        expect(readTextFile).toHaveBeenCalledTimes(1);
+        expect(explorer._previewState.status).toBe('idle');
+
+        // 第二次点击同一个文件：不应再走一遍加载（不闪 loading、不重复 IPC）
+        explorer.selectFile('/workspace/note.md');
+        await settle();
+        expect(readTextFile).toHaveBeenCalledTimes(1);
+        expect(explorer._previewState.status).toBe('idle');
+    });
+
+    test('编辑态下再次预览同一文件仍退出编辑态并重建只读预览', async () => {
+        const readTextFile = jest.fn(async () => ({
+            content: 'body',
+            size: 4,
+            binary: false,
+            tooLarge: false
+        }));
+        (window as any).fsAPI = {
+            watchFile: jest.fn(async () => () => {}),
+            readTextFile
+        };
+        const { explorer } = mountExplorer();
+        // 右键「打开」进入可编辑态（模拟上下文菜单 edit 分支的结果）
+        explorer._editorMode = true;
+        explorer._editorReadOnly = false;
+        explorer._editorFilePath = '/workspace/note.md';
+        explorer._selectedFile = '/workspace/note.md';
+        explorer._previewState = { status: 'idle', data: { content: 'body', size: 4, binary: false, tooLarge: false } };
+
+        // 右键「预览」/面包屑点当前文件：仍是 selectFile(同一路径)，必须真的退回预览。
+        // 同文件短路若只看 _selectedFile，会把这次操作吞掉，编辑器永久停在编辑态。
+        explorer.selectFile('/workspace/note.md');
+        await settle();
+
+        expect(explorer._editorMode).toBe(false);
+        expect(readTextFile).toHaveBeenCalledTimes(1);
+    });
+
+    test('只读 Ace 预览下重复选中同一文件不走重新加载', async () => {
+        const readTextFile = jest.fn(async () => ({
+            content: 'body',
+            size: 4,
+            binary: false,
+            tooLarge: false
+        }));
+        (window as any).fsAPI = {
+            watchFile: jest.fn(async () => () => {}),
+            readTextFile
+        };
+        const { explorer } = mountExplorer();
+        // 代码文件默认以只读 Ace 预览打开：_editorMode 为真但 _editorReadOnly 也为真，
+        // 这属于「已经是预览」，重复点击必须保持幂等，不能被可编辑态放行逻辑带偏。
+        explorer._editorMode = true;
+        explorer._editorReadOnly = true;
+        explorer._editorFilePath = '/workspace/main.ts';
+        explorer._selectedFile = '/workspace/main.ts';
+        explorer._previewState = { status: 'idle', data: { content: 'body', size: 4, binary: false, tooLarge: false } };
+
+        explorer.selectFile('/workspace/main.ts');
+        await settle();
+
+        expect(explorer._editorMode).toBe(true);
+        expect(explorer._editorReadOnly).toBe(true);
+        expect(readTextFile).not.toHaveBeenCalled();
+    });
+
+    test('切换任务时保留用户展开的目录树，换 workspace 才清空', async () => {
+        (window as any).fsAPI = {
+            listDirectory: jest.fn(async () => []),
+            watchFile: jest.fn(async () => () => {})
+        };
+        const { explorer } = mountExplorer();
+        explorer._taskWorkspace = '/workspace';
+        explorer._expandedPaths.add('/workspace/src');
+        explorer._expandedPaths.add('/workspace/src/main');
+        explorer._gridPath = '/workspace/src';
+
+        // 同一 workspace 的刷新（切回任务）必须保留展开态
+        explorer.refresh('/workspace');
+        await settle();
+        expect(explorer._expandedPaths.has('/workspace/src')).toBe(true);
+        expect(explorer._expandedPaths.has('/workspace/src/main')).toBe(true);
+
+        // 换 workspace 才清空（加载后只会重新加入新的根目录）
+        explorer.refresh('/another-workspace');
+        await settle();
+        expect(explorer._expandedPaths.has('/workspace/src')).toBe(false);
+        expect(explorer._expandedPaths.has('/workspace/src/main')).toBe(false);
+        expect(explorer._gridPath).not.toBe('/workspace/src');
     });
 
     test('无编辑器实例时主题切换事件不会报错或产生副作用', async () => {

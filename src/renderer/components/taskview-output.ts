@@ -25,6 +25,7 @@ export interface GuiToolCall {
 
 export interface GuiAssistantPart {
     type?: string;
+    contentLength?: number;
     rendered?: string;
     text?: string;
     streaming?: boolean;
@@ -123,6 +124,8 @@ export function buildAssistantOutputItems(
     parts.forEach((part, partIndex) => {
         if (!part) return;
         if (part.type === 'reasoning') {
+            // 无状态续轮的加密推理可以没有可见摘要。
+            if (part.contentLength === 0) return;
             processHasReasoning = true;
             entries.push({
                 type: 'reasoning',
@@ -194,6 +197,7 @@ function buildRunningStatus(parts: GuiAssistantPart[]): GuiStatusItem | undefine
             };
         }
         if (part.type === 'reasoning') {
+            if (part.contentLength === 0) continue;
             return { type: 'status', key: 'running-status', kind: 'reasoning' };
         }
     }

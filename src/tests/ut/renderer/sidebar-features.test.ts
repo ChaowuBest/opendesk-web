@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
+import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { parseHTML } from 'linkedom';
 
 /**
@@ -9,7 +9,8 @@ import { parseHTML } from 'linkedom';
  * 初始化时拉取一次 getState，之后的变更全部依赖主进程推送）。
  */
 describe('侧边栏底部工具栏特性门控', () => {
-    let sidebar: HTMLElement;
+    let sidebar: HTMLElement & { reloadApplicationList(): Promise<void> };
+    let apps: Array<{ bundleName: string; name: string; showIcon?: boolean }>;
 
     interface FeatureStateFixture {
         disabledFeatures: string[];
@@ -30,6 +31,7 @@ describe('侧边栏底部工具栏特性门控', () => {
             CustomEvent: window.CustomEvent,
             Event: window.Event,
             customElements: window.customElements,
+            requestAnimationFrame: () => 0,
             MutationObserver: class {
                 observe() {}
                 disconnect() {}
@@ -60,7 +62,7 @@ describe('侧边栏底部工具栏特性门控', () => {
             log: () => undefined
         } as never;
         window.applicationRegistryAPI = {
-            getApplicationList: async () => [],
+            getApplicationList: async () => apps,
             call: async () => undefined,
             callMainWorld: async () => undefined,
             subscribeEvent: async () => () => undefined,
@@ -81,6 +83,7 @@ describe('侧边栏底部工具栏特性门控', () => {
     beforeEach(() => {
         document.body.innerHTML = '';
         featuresState = { disabledFeatures: [], disabledApplications: [] };
+        apps = [];
         sidebar = document.createElement('main-sidebar') as typeof sidebar;
         document.body.appendChild(sidebar);
     });
@@ -122,5 +125,56 @@ describe('侧边栏底部工具栏特性门控', () => {
         expect(findToolbarButton('open-memory-btn')).not.toBeNull();
         expect(findToolbarButton('open-file-system-btn')).toBeNull();
         expect(findToolbarButton('open-setting-editor-btn')).not.toBeNull();
+    });
+
+    it('顶部按顺序呈现新任务、搜索、自动化任务和更多，更多菜单复用应用入口并包含技能', async () => {
+        apps = [
+            { bundleName: 'skillmgr', name: '技能' },
+            { bundleName: 'pluginmgr', name: '插件' },
+            { bundleName: 'todomgr', name: 'Automation' },
+            { bundleName: 'mailbox', name: 'Mailbox' },
+            { bundleName: 'agentgate', name: 'Security' }
+        ];
+        await sidebar.reloadApplicationList();
+        const openApplication = jest.spyOn(window.globalControlAPI, 'openApplication');
+        const top = [...sidebar.querySelectorAll<HTMLButtonElement>('.sb-nav-row button')];
+        expect(top.map((button) => button.id)).toEqual([
+            'create-task-btn',
+            'open-task-search-btn',
+            'open-automation-btn',
+            'open-apps-btn'
+        ]);
+        expect(sidebar.querySelector('#task-search-input')).toBeNull();
+        expect(top[1].getAttribute('aria-haspopup')).toBe('dialog');
+        expect(sidebar.querySelector('#sb-collapsed-skills')).toBeNull();
+        top[2].click();
+        expect(openApplication).toHaveBeenCalledWith('todomgr');
+
+        const more = top[3];
+        expect(more.querySelectorAll('svg rect')).toHaveLength(4);
+        expect(sidebar.querySelectorAll('#sb-collapsed-apps svg rect')).toHaveLength(4);
+        more.click();
+        const menu = sidebar.querySelector('#app-popover')!;
+        expect(more.getAttribute('aria-expanded')).toBe('true');
+        expect(menu.classList.contains('sb-app-popover-visible')).toBe(true);
+        expect(
+            [...menu.querySelectorAll('[data-app-source]')].map((item) => item.getAttribute('data-bundle-name'))
+        ).toEqual(['skillmgr', 'pluginmgr', 'todomgr', 'mailbox']);
+        expect(menu.querySelector('[data-bundle-name="skillmgr"] .sb-app-popover-label')?.textContent).toBe('技能');
+        menu.querySelector<HTMLButtonElement>('button[data-bundle-name="skillmgr"]')!.click();
+        expect(openApplication).toHaveBeenCalledWith('skillmgr');
+        expect(more.getAttribute('aria-expanded')).toBe('false');
+        openApplication.mockRestore();
+    });
+
+    it('隐藏由插件关闭的自动化和技能入口', async () => {
+        apps = [
+            { bundleName: 'todomgr', name: 'Automation', showIcon: false },
+            { bundleName: 'skillmgr', name: 'Skills', showIcon: false }
+        ];
+        await sidebar.reloadApplicationList();
+        expect(sidebar.querySelector('#open-automation-btn')?.hasAttribute('hidden')).toBe(true);
+        expect(sidebar.querySelector('#sb-collapsed-automation')?.hasAttribute('hidden')).toBe(true);
+        expect(sidebar.querySelector('#app-popover button[data-bundle-name="skillmgr"]')).toBeNull();
     });
 });

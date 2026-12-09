@@ -184,6 +184,21 @@ describe('setting-panel section refresh', () => {
         expect(panel.querySelectorAll('#software-update-section')).toHaveLength(1);
     });
 
+    test('follow-up control saves and survives refreshing general settings', () => {
+        const panel = createPanel({ status: 'idle' });
+        panel.saveImmediately = jest.fn();
+        renderTabGeneral(panel);
+        panel._bindGeneralSectionEvents();
+        expect(panel.querySelector('[data-follow-up="queue"]').getAttribute('aria-pressed')).toBe('true');
+        panel.querySelector('[data-follow-up="steer"]').click();
+        expect(panel.currentData.task_config.follow_up_behavior).toBe('steer');
+        expect(panel.saveImmediately).toHaveBeenCalledTimes(1);
+        panel.refreshGeneralSection();
+        expect(panel.querySelector('[data-follow-up="steer"]').getAttribute('aria-pressed')).toBe('true');
+        panel.querySelector('[data-follow-up="queue"]').click();
+        expect(panel.currentData.task_config.follow_up_behavior).toBe('queue');
+    });
+
     test('refreshGeneralSection keeps the update section alive', () => {
         const panel = createPanel({ status: 'idle' });
         renderTabGeneral(panel);

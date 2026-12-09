@@ -394,7 +394,7 @@ function renderNodeInlineTool(opts: {
                   .map((f) => `<div class="truncate" title="${escapeHtml(f)}">${escapeHtml(f)}</div>`)
                   .join(
                       ''
-                  )}${opts.fileList.length > 12 ? `<div class="text-slate-400">… 共 ${opts.fileList.length} 个结果</div>` : ''}</div>`
+                  )}${opts.fileList.length > 12 ? `<div class="text-slate-400">${escapeHtml(t('nodeCard.results', { count: opts.fileList.length }))}</div>` : ''}</div>`
             : '';
     const bodyHtml = opts.body ? `<div class="ml-5 mt-1">${opts.body}</div>` : '';
 
@@ -602,15 +602,15 @@ function renderNodeDiffCard(
         </div>
         <div class="diff-body text-[11px] font-mono leading-relaxed overflow-x-auto bg-white" style="white-space:pre">
             ${lines.join('')}
-            ${lineCount < totalLines ? `<div class="text-center py-1.5 text-[10px] text-slate-400 bg-slate-50 border-t border-slate-100">… 共 ${totalLines} 行变更</div>` : ''}
+            ${lineCount < totalLines ? `<div class="text-center py-1.5 text-[10px] text-slate-400 bg-slate-50 border-t border-slate-100">${escapeHtml(t('nodeCard.diffLines', { count: totalLines }))}</div>` : ''}
         </div>
     </div>`;
 }
 
 function formatLineRange(offset?: number, limit?: number): string {
-    if (offset != null && limit != null) return `第 ${offset}~${offset + limit - 1} 行`;
-    if (offset != null) return `从第 ${offset} 行`;
-    if (limit != null) return `前 ${limit} 行`;
+    if (offset != null && limit != null) return t('filemgr.card.range', { first: offset, last: offset + limit - 1 });
+    if (offset != null) return t('filemgr.card.fromLine', { first: offset });
+    if (limit != null) return t(limit === 1 ? 'filemgr.card.firstLine' : 'filemgr.card.firstLines', { count: limit });
     return '';
 }
 
@@ -881,11 +881,15 @@ export class ReadNodeFileTool extends NodeCommandTool<typeof NodeReadFileSchema>
         if (rangeStr) detailParts.push(rangeStr);
         const result = parseJsonResult(toolcall.result);
         if (toolcall.status === 'success' && result?.type === 'text' && result.file) {
-            detailParts.push(`${result.file.totalLines} 行`);
+            detailParts.push(
+                t(result.file.totalLines === 1 ? 'filemgr.card.line' : 'filemgr.card.lines', {
+                    count: result.file.totalLines
+                })
+            );
         }
         return renderNodeInlineTool({
             icon: 'fas fa-file-lines',
-            title: '读取文件',
+            title: t('filemgr.readFile.name'),
             status: toolcall.status,
             detail: detailParts.join(' · ') || undefined,
             detailTitle: filePath,
@@ -962,13 +966,17 @@ export class WriteNodeFileTool extends NodeCommandTool<typeof NodeWriteFileSchem
         const args = toolcall.args_object as z.output<typeof NodeWriteFileSchema> | undefined;
         const content = typeof args?.content === 'string' ? args.content : '';
         const info = getWriteContentInfo(content);
-        const title = args?.mode === 'append' ? '追加文件' : '写入文件';
+        const lines = t(info.lineCount === 1 ? 'filemgr.card.line' : 'filemgr.card.lines', { count: info.lineCount });
+        const title = t('filemgr.writeFile.name') + (args?.mode === 'append' ? t('filemgr.writeFile.append') : '');
         const detailParts = [];
         if (args?.path) detailParts.push(args.path);
         if (toolcall.status === 'running' && info.contentLen > 0) {
-            detailParts.push(`正在写入 ${info.lineCount} 行`);
+            detailParts.push(t('filemgr.card.writing', { lines }));
         } else if (toolcall.status === 'success' && info.contentLen > 0) {
-            detailParts.push(`${info.lineCount} 行, ${info.contentLen.toLocaleString()} 字符`);
+            const characters = t(info.contentLen === 1 ? 'filemgr.card.char' : 'filemgr.card.chars', {
+                count: info.contentLen
+            });
+            detailParts.push(t('filemgr.card.writeStats', { lines, characters }));
         }
         return renderNodeInlineTool({
             icon: 'fas fa-pen-to-square',
@@ -1103,11 +1111,11 @@ export class FetchNodeFileTool extends NodeCommandTool<typeof FetchNodeFileSchem
         const result = parseJsonResult(toolcall.result);
         const detailParts = [];
         if (args?.path) detailParts.push(args.path);
-        if (result?.localPath) detailParts.push(`保存到 ${result.localPath}`);
+        if (result?.localPath) detailParts.push(t('nodeCard.saved', { path: result.localPath }));
         if (typeof result?.size === 'number') detailParts.push(`${result.size.toLocaleString()} bytes`);
         return renderNodeInlineTool({
             icon: 'fas fa-file-import',
-            title: '拉取文件',
+            title: t('nodeCard.pull'),
             status: toolcall.status,
             detail: detailParts.join(' · ') || undefined,
             detailTitle: args?.path,
@@ -1233,7 +1241,7 @@ export class SendNodeFileTool extends NodeCommandTool<typeof SendNodeFileSchema>
         if (typeof result?.size === 'number') detailParts.push(`${result.size.toLocaleString()} bytes`);
         return renderNodeInlineTool({
             icon: 'fas fa-file-export',
-            title: '发送文件',
+            title: t('nodeCard.send'),
             status: toolcall.status,
             detail: detailParts.join(' · ') || undefined,
             detailTitle: args?.path,
@@ -1299,16 +1307,25 @@ export class EditNodeFileTool extends NodeCommandTool<typeof NodeEditFileSchema>
             filePath &&
             (toolcall.status === 'success' || toolcall.status === 'running')
         ) {
-            return renderNodeDiffCard('编辑文件', filePath, oldString, newString, toolcall.status, 12, args?.nodeId);
+            return renderNodeDiffCard(
+                t('filemgr.editFile.name'),
+                filePath,
+                oldString,
+                newString,
+                toolcall.status,
+                12,
+                args?.nodeId
+            );
         }
         const detailParts = [];
         if (filePath) detailParts.push(filePath);
         if (oldString && newString !== undefined) {
-            detailParts.push(`${args?.expectedReplacements || 1} 处替换`);
+            const count = args?.expectedReplacements || 1;
+            detailParts.push(t(count === 1 ? 'filemgr.card.replacement' : 'filemgr.card.replacements', { count }));
         }
         return renderNodeInlineTool({
             icon: 'fas fa-scissors',
-            title: '编辑文件',
+            title: t('filemgr.editFile.name'),
             status: toolcall.status,
             detail: detailParts.join(' · ') || undefined,
             detailTitle: filePath,
@@ -1377,7 +1394,7 @@ export class SearchReplaceNodeFileTool extends NodeCommandTool<typeof NodeSearch
             (toolcall.status === 'success' || toolcall.status === 'running')
         ) {
             return renderNodeDiffCard(
-                '替换文件',
+                t('filemgr.searchReplace.name'),
                 args.filePath,
                 args.oldString,
                 args.newString,
@@ -1388,7 +1405,7 @@ export class SearchReplaceNodeFileTool extends NodeCommandTool<typeof NodeSearch
         }
         return renderNodeInlineTool({
             icon: 'fas fa-right-left',
-            title: '替换文件',
+            title: t('filemgr.searchReplace.name'),
             status: toolcall.status,
             detail: args?.filePath,
             detailTitle: args?.filePath,
@@ -1458,13 +1475,16 @@ export class GlobNodeFilesTool extends NodeCommandTool<typeof NodeGlobSchema> {
         if (args?.pattern) detailParts.push(args.pattern);
         if (args?.path) detailParts.push(args.path);
         const foundMatch = toolcall.status === 'success' ? toolcall.result?.match(/找到 (\d+) 个文件/) : undefined;
-        if (foundMatch) detailParts.push(`${foundMatch[1]} 个文件`);
+        if (foundMatch)
+            detailParts.push(
+                t(foundMatch[1] === '1' ? 'filemgr.card.file' : 'filemgr.card.files', { count: foundMatch[1] })
+            );
         const files = toolcall.result
             ?.split('\n')
             .filter((line) => line.trim() && !line.startsWith('找到') && !line.startsWith('…'));
         return renderNodeInlineTool({
             icon: 'fas fa-magnifying-glass',
-            title: '搜索文件',
+            title: t('filemgr.glob.name'),
             status: toolcall.status,
             detail: detailParts.join(' · ') || undefined,
             fileList: files,
@@ -1543,11 +1563,19 @@ export class GrepNodeFilesTool extends NodeCommandTool<typeof NodeGrepSchema> {
         if (args?.path) detailParts.push(args.path);
         const summaryMatch =
             toolcall.status === 'success' ? toolcall.result?.match(/在 (\d+) 个文件中找到 (\d+) 处匹配/) : undefined;
-        if (summaryMatch) detailParts.push(`${summaryMatch[1]} 文件 / ${summaryMatch[2]} 处匹配`);
+        if (summaryMatch) {
+            const files = t(summaryMatch[1] === '1' ? 'filemgr.card.file' : 'filemgr.card.files', {
+                count: summaryMatch[1]
+            });
+            const matches = t(summaryMatch[2] === '1' ? 'filemgr.card.match' : 'filemgr.card.matches', {
+                count: summaryMatch[2]
+            });
+            detailParts.push(`${files} / ${matches}`);
+        }
         const matchLines = toolcall.result?.split('\n').filter((line) => line.startsWith('> '));
         return renderNodeInlineTool({
             icon: 'fas fa-code',
-            title: '检索内容',
+            title: t('filemgr.grep.name'),
             status: toolcall.status,
             detail: detailParts.join(' · ') || undefined,
             fileList: matchLines,

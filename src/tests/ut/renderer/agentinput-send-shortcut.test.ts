@@ -108,6 +108,33 @@ describe('agent-input send shortcut', () => {
         return { input, textarea };
     }
 
+    test.each([
+        ['queue', false, 'queue'],
+        ['queue', true, 'steer'],
+        ['steer', false, 'steer'],
+        ['steer', true, 'queue']
+    ])('running %s with Ctrl=%s dispatches %s without stopping', async (mode, ctrlKey, expected) => {
+        const { input, textarea } = setupInput();
+        (input as any).isRunning = true;
+        (input as any).followUpBehavior = mode;
+        const received: string[] = [];
+        input.addEventListener('queue', () => received.push('queue'));
+        input.addEventListener('steer', () => received.push('steer'));
+        input.addEventListener('stop', () => received.push('stop'));
+        textarea.value = 'additional requirement';
+        textarea.dispatchEvent(createKeydownEvent('Enter', { ctrlKey: ctrlKey as boolean }));
+        await flush();
+        expect(received).toEqual([expected]);
+    });
+
+    test('follow-up preference updates in an already open input', () => {
+        const { input } = setupInput();
+        input.applySendShortcutSetting({ task_config: { follow_up_behavior: 'steer' } });
+        expect((input as any).followUpBehavior).toBe('steer');
+        input.applySendShortcutSetting({ task_config: { follow_up_behavior: 'queue' } });
+        expect((input as any).followUpBehavior).toBe('queue');
+    });
+
     test('按 Enter 发送模式下，Ctrl+Enter 插入换行且不发送', async () => {
         const { input, textarea } = setupInput();
         textarea.value = 'hello';
@@ -248,5 +275,33 @@ describe('agent-input send shortcut', () => {
         const overlay = input.querySelector('#agent-input-placeholder');
         const html = (overlay as HTMLElement).innerHTML;
         expect(html).not.toContain('agent-input-ph-key');
+    });
+
+    test('运行中队列提示回退为简单文案（无键位组合与图标）', () => {
+        const { input } = setupInput();
+        (input as any).isRunning = true;
+        (input as any).followUpBehavior = 'steer';
+        input.updateInputState();
+        const hint = input.querySelector('#agent-input-queue-hint') as HTMLElement;
+        expect(hint.style.display).not.toBe('none');
+        const text = hint.querySelector('.agent-input-queue-hint-text') as HTMLElement;
+        expect(text.textContent).toContain('队列');
+        expect(text.textContent).not.toContain('Ctrl');
+        expect(text.innerHTML).not.toContain('agent-input-ph-key');
+        expect(text.innerHTML).not.toContain('{iconEnter}');
+    });
+
+    test('运行中 placeholder 与 tooltip 均为发送文案，不提示 Ctrl+Enter', () => {
+        const { input } = setupInput();
+        (input as any).isRunning = true;
+        (input as any).followUpBehavior = 'steer';
+        const plain = (input as any).getInputPlaceholder();
+        expect(plain).toContain('Enter 发送');
+        expect(plain).not.toContain('Ctrl');
+        // 引导模式下按钮 tooltip 仍为发送提示，不含反向操作提示
+        const title = (input as any).getSubmitTitle();
+        expect(title).toContain('发送');
+        expect(title).not.toContain('引导');
+        expect(title).not.toContain('{iconEnter}');
     });
 });

@@ -21,8 +21,7 @@ import { UserMessage, ToolCall, ToolCallMessagePart, parseMarkdownSafe } from '.
 import {
     registerSubTaskAttemptCompletionHook,
     appendSubTaskStopCompletion,
-    extractAttemptCompletionResult,
-    hasAttemptCompletion
+    extractAttemptCompletionResult
 } from './harness.js';
 import { AgentRegistry } from '../agents/registry.js';
 import { HarnessContext } from '../security/harness.js';
@@ -211,25 +210,19 @@ export async function startSubTask(options: StartSubTaskOptions): Promise<SubTas
             criteria: config.criteria
         });
         await subTask.submitUserMessage(userMessage, { modelRequestOptions });
+        const generation = subTask.getTurnGeneration();
+        const starting = pendingSubTasks.get(subTask.task_id);
+        if (starting) starting.generation = generation;
         await subTask.waitUntilFinished(progressCallback, true, true);
 
         // 如果子任务仍在运行（因父任务立即发送消息而被"分离"），转为后台异步子任务
-        if (subTask.task_status === 'running' || subTask.task_status === 'waiting') {
+        if (
+            generation === subTask.getTurnGeneration() &&
+            (subTask.task_status === 'running' || subTask.task_status === 'waiting')
+        ) {
             const resultPromise = (async (): Promise<SubTaskResult> => {
                 try {
-                    await waitForTaskWithProgress(subTask, undefined);
-                    if (subTask.stop_requested_by_user && !hasAttemptCompletion(subTask)) {
-                        await appendSubTaskStopCompletion(subTask);
-                    }
-                    const completionResult = extractAttemptCompletionResult(subTask);
-                    if (completionResult) {
-                        return { ...completionResult, subtask_id: subTask.task_id };
-                    }
-                    return {
-                        success: false,
-                        result: t('tools.createSubTask.endedWithoutResult'),
-                        subtask_id: subTask.task_id
-                    };
+                    return await waitForSubTaskCompletion(subTask);
                 } catch (err: any) {
                     const error = err?.message ?? String(err);
                     subTask.stop('system');
@@ -242,17 +235,18 @@ export async function startSubTask(options: StartSubTaskOptions): Promise<SubTas
                 }
             })();
 
-            pendingSubTasks.set(subTask.task_id, {
-                promise: resultPromise,
-                taskState: subTask
-            });
-            resultPromise
-                .then(() => {
+            if (starting && pendingSubTasks.get(subTask.task_id) === starting) {
+                // 已在等待的调用持有此条目，继续让它们读取脱离后的最终结果。
+                starting.promise = resultPromise;
+            } else {
+                pendingSubTasks.set(subTask.task_id, { promise: resultPromise, taskState: subTask, generation });
+            }
+            const removePendingResult = () => {
+                if (pendingSubTasks.get(subTask.task_id)?.promise === resultPromise) {
                     pendingSubTasks.delete(subTask.task_id);
-                })
-                .catch(() => {
-                    pendingSubTasks.delete(subTask.task_id);
-                });
+                }
+            };
+            void resultPromise.then(removePendingResult, removePendingResult);
 
             logger.info(
                 `[subtask] subtask=${subTask.task_id} detached to background (parent interrupted for new message)`
@@ -269,26 +263,7 @@ export async function startSubTask(options: StartSubTaskOptions): Promise<SubTas
         // 正常流程：等待 afterFinishTurn 钩子完成（如果需要追加 synthetic attemptCompletion）
         await new Promise((resolve) => setTimeout(resolve, 100));
 
-        // 兜底：afterFinishTurn 钩子通常已追加，此处防御钩子未触发的极端情况
-        if (subTask.stop_requested_by_user && !hasAttemptCompletion(subTask)) {
-            await appendSubTaskStopCompletion(subTask);
-        }
-
-        // 统一通过 extractAttemptCompletionResult 提取结果
-        const completionResult = extractAttemptCompletionResult(subTask);
-        if (completionResult) {
-            return {
-                ...completionResult,
-                subtask_id: subTask.task_id
-            };
-        }
-
-        // 理论上不应该到达这里，因为 hooks 会强制要求 attemptCompletion
-        return {
-            success: false,
-            result: t('tools.createSubTask.endedWithoutResult'),
-            subtask_id: subTask.task_id
-        };
+        return await collectSubTaskResult(subTask, generation);
     } catch (err: any) {
         const error = err?.message ?? String(err);
         subTask.stop('system');
@@ -321,7 +296,10 @@ export async function waitSubTaskResult(options: WaitSubTaskOptions): Promise<Su
 
     // 先检查 pending 列表
     const pending = pendingSubTasks.get(subtaskId);
-    if (pending) {
+    if (
+        pending &&
+        (pending.generation === undefined || pending.generation === pending.taskState?.getTurnGeneration())
+    ) {
         const subTask = pending.taskState;
 
         // 如果子任务还在运行，等待并报告进度
@@ -330,7 +308,7 @@ export async function waitSubTaskResult(options: WaitSubTaskOptions): Promise<Su
         }
 
         const result = await pending.promise;
-        pendingSubTasks.delete(subtaskId);
+        if (pendingSubTasks.get(subtaskId) === pending) pendingSubTasks.delete(subtaskId);
         return result;
     }
 
@@ -344,34 +322,28 @@ export async function waitSubTaskResult(options: WaitSubTaskOptions): Promise<Su
         };
     }
 
-    // 如果已经有结果，直接返回
-    const existingResult = extractAttemptCompletionResult(subTask);
-    if (existingResult) {
-        return {
-            ...existingResult,
-            subtask_id: subtaskId
-        };
-    }
+    return waitForSubTaskCompletion(subTask, onProgress);
+}
 
-    // 等待子任务完成
+async function waitForSubTaskCompletion(
+    subTask: TaskState,
+    onProgress?: (progress: SubTaskProgressInfo) => void
+): Promise<SubTaskResult> {
+    const generation = subTask.getTurnGeneration();
     await waitForTaskWithProgress(subTask, onProgress);
+    return collectSubTaskResult(subTask, generation);
+}
 
-    if (subTask.stop_requested_by_user && !hasAttemptCompletion(subTask)) {
+async function collectSubTaskResult(subTask: TaskState, generation: number): Promise<SubTaskResult> {
+    if (generation === subTask.getTurnGeneration() && subTask.stop_requested_by_user) {
         await appendSubTaskStopCompletion(subTask);
     }
-
-    const completionResult = extractAttemptCompletionResult(subTask);
-    if (completionResult) {
-        return {
-            ...completionResult,
-            subtask_id: subtaskId
-        };
-    }
-
+    const result = extractAttemptCompletionResult(subTask, generation);
+    if (result) return { ...result, subtask_id: subTask.task_id };
     return {
         success: false,
-        result: '子任务已结束但未调用 attemptCompletion 返回结果。',
-        subtask_id: subtaskId
+        result: t('tools.createSubTask.endedWithoutResult'),
+        subtask_id: subTask.task_id
     };
 }
 
@@ -440,7 +412,14 @@ export async function attachToSubTask(options: AttachToSubTaskOptions): Promise<
     // 如果子任务已结束，需要重新启动它
     if (wasFinished) {
         // submitUserMessage 会重置任务状态并重新启动任务
-        await subTask.submitUserMessage(message);
+        const submission = await subTask.submitUserMessage(message);
+        if (submission?.status === 'error') {
+            const messageArgs = Object.fromEntries(
+                Object.entries(submission.messageArgs ?? {}).map(([key, value]) => [key, String(value)])
+            );
+            return { success: false, result: t(submission.messageKey, messageArgs), subtask_id: subtaskId };
+        }
+        pendingSubTasks.delete(subtaskId);
     } else {
         // 子任务还在运行中，直接追加消息
         const userMessage = new UserMessage(message);
@@ -449,34 +428,7 @@ export async function attachToSubTask(options: AttachToSubTaskOptions): Promise<
     }
 
     if (isAsync) {
-        // 异步模式：立即返回，子任务在后台继续执行
-        // 创建一个 Promise，在子任务完成时 resolve
-        const resultPromise = new Promise<SubTaskResult>((resolve) => {
-            const checkCompletion = async () => {
-                await waitForTaskWithProgress(subTask, onProgress);
-                const completionResult = extractAttemptCompletionResult(subTask);
-                if (completionResult) {
-                    resolve({
-                        ...completionResult,
-                        subtask_id: subtaskId
-                    });
-                } else {
-                    resolve({
-                        success: false,
-                        result: '子任务已完成但未返回有效结果',
-                        subtask_id: subtaskId
-                    });
-                }
-            };
-            checkCompletion();
-        });
-
-        // 注册到 pending 列表
-        pendingSubTasks.set(subtaskId, {
-            promise: resultPromise,
-            taskState: subTask
-        });
-
+        // 子任务已在后台运行。waitSubTask 会按该 turn 的状态收集结果。
         return {
             success: true,
             result: `消息已追加到子任务 ${subtaskId}，子任务正在后台执行`,
@@ -485,21 +437,7 @@ export async function attachToSubTask(options: AttachToSubTaskOptions): Promise<
     }
 
     // 同步模式：等待子任务完成
-    await waitForTaskWithProgress(subTask, onProgress);
-
-    const completionResult = extractAttemptCompletionResult(subTask);
-    if (completionResult) {
-        return {
-            ...completionResult,
-            subtask_id: subtaskId
-        };
-    }
-
-    return {
-        success: false,
-        result: '子任务已完成但未返回有效结果',
-        subtask_id: subtaskId
-    };
+    return waitForSubTaskCompletion(subTask, onProgress);
 }
 
 // ─── Tool Classes ──────────────────────────────────────────────────────────────
@@ -514,10 +452,7 @@ const CreateSubTaskArgsSchema = z.object({
 
 export class CreateSubTaskTool extends BaseTool<typeof CreateSubTaskArgsSchema> {
     constructor() {
-        super('createSubTask', '创建并执行一个上下文隔离的子任务', CreateSubTaskArgsSchema, undefined, {
-            'zh-CN': '子任务',
-            'en-US': 'Sub-task'
-        });
+        super('createSubTask', '创建并执行一个上下文隔离的子任务', CreateSubTaskArgsSchema, 'tools.createSubTask.name');
         this.setUniversalExecutor(this.handleExecute.bind(this));
     }
 
@@ -657,7 +592,7 @@ export class CreateSubTaskTool extends BaseTool<typeof CreateSubTaskArgsSchema> 
 
     async renderToolCall(toolcall: ToolCall): Promise<string | undefined> {
         const args = toolcall.args_object as z.output<typeof CreateSubTaskArgsSchema> | undefined;
-        const title = args?.title || '子任务';
+        const title = args?.title || t('taskCard.subtask');
         const isAsync = args?.isAsync;
         const isRunning = toolcall.status === 'running';
         const isError = toolcall.status === 'error';
@@ -667,28 +602,28 @@ export class CreateSubTaskTool extends BaseTool<typeof CreateSubTaskArgsSchema> 
 
         let statusBadge = '';
         if (isRunning) {
-            statusBadge = `<span class="subtask-badge--info flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-notch fa-spin text-[8px]"></i>执行中</span>`;
+            statusBadge = `<span class="subtask-badge--info flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-notch fa-spin text-[8px]"></i>${escapeHtml(t('tools.subtask.status.running'))}</span>`;
         } else if (isError) {
-            statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>失败</span>`;
+            statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>${escapeHtml(t('tools.subtask.status.failed'))}</span>`;
         } else if (toolcall.status === 'success' && toolcall.result) {
             try {
                 const parsed = JSON.parse(toolcall.result);
                 if (parsed.success !== undefined) {
                     if (parsed.success) {
-                        statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>完成</span>`;
+                        statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>${escapeHtml(t('tools.subtask.status.complete'))}</span>`;
                     } else {
-                        statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>失败</span>`;
+                        statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>${escapeHtml(t('tools.subtask.status.failed'))}</span>`;
                     }
                 } else if (parsed.subtask_id) {
-                    statusBadge = `<span class="subtask-badge--warn flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-clock text-[8px]"></i>异步</span>`;
+                    statusBadge = `<span class="subtask-badge--warn flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-clock text-[8px]"></i>${escapeHtml(t('tools.subtask.status.async'))}</span>`;
                 }
             } catch {
-                statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>完成</span>`;
+                statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>${escapeHtml(t('tools.subtask.status.complete'))}</span>`;
             }
         }
 
         const asyncTag = isAsync
-            ? `<span class="subtask-badge--info text-[10px] font-medium px-1.5 py-0.5 rounded">异步</span>`
+            ? `<span class="subtask-badge--info text-[10px] font-medium px-1.5 py-0.5 rounded">${escapeHtml(t('tools.subtask.status.async'))}</span>`
             : '';
 
         const toolName = t('tools.createSubTask.name');
@@ -712,7 +647,7 @@ export class CreateSubTaskTool extends BaseTool<typeof CreateSubTaskArgsSchema> 
             if (progressHtml) {
                 bodyContent = `<div class="px-3.5 py-2.5">${progressHtml}</div>`;
             } else {
-                bodyContent = `<div class="px-3.5 py-2.5 flex items-center gap-2 text-[12px] text-gray-400"><i class="fa-solid fa-circle-notch fa-spin text-blue-400"></i>子任务启动中…</div>`;
+                bodyContent = `<div class="px-3.5 py-2.5 flex items-center gap-2 text-[12px] text-gray-400"><i class="fa-solid fa-circle-notch fa-spin text-blue-400"></i>${escapeHtml(t('tools.subtask.status.starting'))}</div>`;
             }
         } else if (toolcall.status === 'success' && toolcall.result) {
             try {
@@ -788,23 +723,14 @@ export class CreateSubTaskTool extends BaseTool<typeof CreateSubTaskArgsSchema> 
                 onCreated: (st) => {
                     asyncSubTaskState = st;
                     toolResult.updateResultObject({ subtask_id: st.task_id });
+                    // onCreated 在子任务完成初始化后调用，此时启动 Promise 已建立。
+                    pendingSubTasks.set(st.task_id, { promise, taskState: st });
+                    const removePendingResult = () => {
+                        if (pendingSubTasks.get(st.task_id)?.promise === promise) pendingSubTasks.delete(st.task_id);
+                    };
+                    void promise.then(removePendingResult, removePendingResult);
                 }
             });
-
-            // 注册到 pending 列表，使用真实的 task_id 作为 key
-            if (asyncSubTaskState) {
-                pendingSubTasks.set(asyncSubTaskState.task_id, {
-                    promise,
-                    taskState: asyncSubTaskState
-                });
-                promise
-                    .then((_result) => {
-                        pendingSubTasks.delete(asyncSubTaskState!.task_id);
-                    })
-                    .catch(() => {
-                        pendingSubTasks.delete(asyncSubTaskState!.task_id);
-                    });
-            }
 
             // 等待一小段时间，看任务是否能快速完成
             const earlyResult = await new Promise<SubTaskResult | string>((resolve) => {
@@ -872,8 +798,7 @@ export class WaitSubTaskTool extends BaseTool<typeof WaitSubTaskArgsSchema> {
             'waitSubTask',
             '等待一个异步子任务完成并返回其结果。输入是 createSubTask 异步模式返回的 subtask_id。',
             WaitSubTaskArgsSchema,
-            undefined,
-            { 'zh-CN': '等待子任务', 'en-US': 'Await Sub-task' }
+            'tools.waitSubTask.name'
         );
         this.setUniversalExecutor(this.handleExecute.bind(this));
     }
@@ -943,19 +868,19 @@ export class WaitSubTaskTool extends BaseTool<typeof WaitSubTaskArgsSchema> {
 
         let statusBadge = '';
         if (isRunning) {
-            statusBadge = `<span class="subtask-badge--warn flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-notch fa-spin text-[8px]"></i>等待中</span>`;
+            statusBadge = `<span class="subtask-badge--warn flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-notch fa-spin text-[8px]"></i>${escapeHtml(t('taskCard.waiting'))}</span>`;
         } else if (isError) {
-            statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>失败</span>`;
+            statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>${escapeHtml(t('tools.subtask.status.failed'))}</span>`;
         } else if (toolcall.status === 'success' && toolcall.result) {
             try {
                 const parsed = JSON.parse(toolcall.result);
                 if (parsed.success) {
-                    statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>完成</span>`;
+                    statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>${escapeHtml(t('tools.subtask.status.complete'))}</span>`;
                 } else {
-                    statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>失败</span>`;
+                    statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>${escapeHtml(t('tools.subtask.status.failed'))}</span>`;
                 }
             } catch {
-                statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>完成</span>`;
+                statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>${escapeHtml(t('tools.subtask.status.complete'))}</span>`;
             }
         }
 
@@ -968,7 +893,7 @@ export class WaitSubTaskTool extends BaseTool<typeof WaitSubTaskArgsSchema> {
             if (progressHtml) {
                 bodyContent = `<div class="px-3.5 py-2.5">${progressHtml}</div>`;
             } else {
-                bodyContent = `<div class="px-3.5 py-2.5 flex items-center gap-2 text-[12px] text-gray-400"><i class="fa-solid fa-circle-notch fa-spin text-amber-400"></i>正在等待子任务完成…</div>`;
+                bodyContent = `<div class="px-3.5 py-2.5 flex items-center gap-2 text-[12px] text-gray-400"><i class="fa-solid fa-circle-notch fa-spin text-amber-400"></i>${escapeHtml(t('taskCard.waitingSubtask'))}</div>`;
             }
         } else if (toolcall.status === 'success' && toolcall.result) {
             try {
@@ -1038,8 +963,7 @@ export class AttachToSubTaskTool extends BaseTool<typeof AttachToSubTaskArgsSche
             'attachToSubTask',
             '向已存在的子任务追加新消息，用于在子任务需要补充信息时向其追加内容',
             AttachToSubTaskArgsSchema,
-            undefined,
-            { 'zh-CN': '追加消息到子任务', 'en-US': 'Append to Sub-task' }
+            'tools.attachToSubTask.name'
         );
         this.setUniversalExecutor(this.handleExecute.bind(this));
     }
@@ -1072,16 +996,16 @@ export class AttachToSubTaskTool extends BaseTool<typeof AttachToSubTaskArgsSche
         const iconBg = isError ? 'subtask-icon--error' : 'subtask-icon--violet';
 
         const modeTag = args.isAsync
-            ? `<span class="subtask-badge--warn text-[10px] font-medium px-1.5 py-0.5 rounded">异步</span>`
-            : `<span class="subtask-badge--info text-[10px] font-medium px-1.5 py-0.5 rounded">同步</span>`;
+            ? `<span class="subtask-badge--warn text-[10px] font-medium px-1.5 py-0.5 rounded">${escapeHtml(t('tools.subtask.status.async'))}</span>`
+            : `<span class="subtask-badge--info text-[10px] font-medium px-1.5 py-0.5 rounded">${escapeHtml(t('taskCard.sync'))}</span>`;
 
         let statusBadge = '';
         if (isRunning) {
-            statusBadge = `<span class="subtask-badge--info flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-notch fa-spin text-[8px]"></i>执行中</span>`;
+            statusBadge = `<span class="subtask-badge--info flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-notch fa-spin text-[8px]"></i>${escapeHtml(t('tools.subtask.status.running'))}</span>`;
         } else if (isError) {
-            statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>失败</span>`;
+            statusBadge = `<span class="subtask-badge--error flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-xmark text-[8px]"></i>${escapeHtml(t('tools.subtask.status.failed'))}</span>`;
         } else if (toolcall.status === 'success') {
-            statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>已发送</span>`;
+            statusBadge = `<span class="subtask-badge--success flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"><i class="fa-solid fa-circle-check text-[8px]"></i>${escapeHtml(t('taskCard.sent'))}</span>`;
         }
 
         const bodyContent = `
@@ -1146,10 +1070,12 @@ const AttemptCompletionSubTaskArgsSchema = z.object({
 
 export class AttemptCompletionSubTaskTool extends BaseTool<typeof AttemptCompletionSubTaskArgsSchema> {
     constructor() {
-        super('attemptCompletion', '完成子任务并返回结果', AttemptCompletionSubTaskArgsSchema, undefined, {
-            'zh-CN': '完成子任务',
-            'en-US': 'Attempt Completion'
-        });
+        super(
+            'attemptCompletion',
+            '完成子任务并返回结果',
+            AttemptCompletionSubTaskArgsSchema,
+            'tools.attemptCompletion.name'
+        );
         this.setUniversalExecutor(this.handleExecute.bind(this));
     }
 
@@ -1215,12 +1141,12 @@ export class AttemptCompletionSubTaskTool extends BaseTool<typeof AttemptComplet
                         <span class="subtask-result-icon inline-flex items-center justify-center w-4 h-4 rounded">
                             <i class="fa-solid fa-xmark text-[9px]"></i>
                         </span>
-                        <span class="subtask-result-title text-[11px] font-semibold">子任务报告</span>
+                        <span class="subtask-result-title text-[11px] font-semibold">${escapeHtml(t('taskCard.report'))}</span>
                         <span class="subtask-result-taskid text-[10px] font-mono">#${taskId}</span>
                     </div>
                     <div class="subtask-result-badge flex items-center gap-1 px-2 py-0.5 rounded">
                         <i class="fa-solid fa-circle-xmark text-[9px]"></i>
-                        <span class="text-[10px] font-medium">失败</span>
+                        <span class="text-[10px] font-medium">${escapeHtml(t('tools.subtask.status.failed'))}</span>
                     </div>
                 </div>
                 ${messageHtml ? `<div class="subtask-result-message px-3.5 py-2.5 text-xs leading-relaxed markdown-body">${messageHtml}</div>` : ''}
@@ -1236,12 +1162,12 @@ export class AttemptCompletionSubTaskTool extends BaseTool<typeof AttemptComplet
                         <span class="subtask-result-icon inline-flex items-center justify-center w-4 h-4 rounded">
                             <i class="fa-solid fa-question text-[9px]"></i>
                         </span>
-                        <span class="subtask-result-title text-[11px] font-semibold">子任务报告</span>
+                        <span class="subtask-result-title text-[11px] font-semibold">${escapeHtml(t('taskCard.report'))}</span>
                         <span class="subtask-result-taskid text-[10px] font-mono">#${taskId}</span>
                     </div>
                     <div class="subtask-result-badge flex items-center gap-1 px-2 py-0.5 rounded">
                         <i class="fa-solid fa-circle-question text-[9px]"></i>
-                        <span class="text-[10px] font-medium">等待补充</span>
+                        <span class="text-[10px] font-medium">${escapeHtml(t('taskCard.needsInput'))}</span>
                     </div>
                 </div>
                 ${messageHtml ? `<div class="subtask-result-message px-3.5 py-2.5 text-xs leading-relaxed markdown-body">${messageHtml}</div>` : ''}
@@ -1257,12 +1183,12 @@ export class AttemptCompletionSubTaskTool extends BaseTool<typeof AttemptComplet
                     <span class="subtask-result-icon inline-flex items-center justify-center w-4 h-4 rounded">
                         <i class="fa-solid fa-check text-[9px]"></i>
                     </span>
-                    <span class="subtask-result-title text-[11px] font-semibold">子任务报告</span>
+                    <span class="subtask-result-title text-[11px] font-semibold">${escapeHtml(t('taskCard.report'))}</span>
                     <span class="subtask-result-taskid text-[10px] font-mono">#${taskId}</span>
                 </div>
                 <div class="subtask-result-badge flex items-center gap-1 px-2 py-0.5 rounded">
                     <i class="fa-solid fa-circle-check text-[9px]"></i>
-                    <span class="text-[10px] font-medium">已完成</span>
+                    <span class="text-[10px] font-medium">${escapeHtml(t('renderer.sidebar.subtask.success'))}</span>
                 </div>
             </div>${messageHtml ? `<div class="subtask-result-message px-3.5 py-2.5 text-xs leading-relaxed markdown-body">${messageHtml}</div>` : ''}
         </div>`;
@@ -1271,10 +1197,14 @@ export class AttemptCompletionSubTaskTool extends BaseTool<typeof AttemptComplet
     private async handleExecute(
         args: z.output<typeof AttemptCompletionSubTaskArgsSchema>,
         toolResult: ToolResult,
-        taskState?: TaskState
+        taskState?: TaskState,
+        toolCall?: ToolCall
     ): Promise<void> {
-        taskState?.stop('system');
+        if (taskState?.task_status === 'stopped' || toolCall?.status === 'error') return;
+        // stop() 同步唤醒等待者，并将仍在执行的调用标为中断。
+        if (toolCall) toolCall.status = 'success';
         toolResult.attachResult(JSON.stringify({ accepted: true, type: args.type }));
+        taskState?.stop('system', args.type === 'success');
     }
 }
 

@@ -9,11 +9,11 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import { createRendererTranslator } from '../locale.ts';
+import { createRendererTranslator, resolveRendererLocale } from '../locale.ts';
 import { normalizeFontPreset } from '../theme/font-preset.ts';
 import { showConfirmModal, escapeModalText } from './confirmModal.js';
 
-const t = createRendererTranslator();
+let t = createRendererTranslator();
 
 /**
  * 任务状态浮窗组件。
@@ -1054,6 +1054,7 @@ export class TaskStatusWidget extends HTMLElement {
         this._dataReady = false;
         this._listSignature = '';
         this._collapsedSignature = '';
+        this._locale = resolveRendererLocale();
         // Linux 上浮窗不用原生 drag 区（窗口管理器的移动循环会复位程序化落点），改走手动拖拽。
         this._linuxDrag = window.taskStatusWidgetAPI?.platform === 'linux';
         if (this._linuxDrag) {
@@ -1063,6 +1064,22 @@ export class TaskStatusWidget extends HTMLElement {
     }
 
     connectedCallback() {
+        const applyLocale = (setting) => {
+            if (!this.isConnected) return;
+            const locale = resolveRendererLocale(setting);
+            if (locale === this._locale) return;
+            this._locale = locale;
+            t = createRendererTranslator(setting);
+            this._updateFixedLabels();
+            this._updateListLabels();
+            this._collapsedSignature = '';
+            this._render();
+        };
+        void window.settingAPI
+            ?.loadSettingObject?.()
+            .then(applyLocale)
+            .catch(() => {});
+        this._unsubscribeLocale = window.settingAPI?.onSettingChanged?.(applyLocale);
         this._bindTheme();
         this._bindFontPreset();
         this._bindData();
@@ -1073,6 +1090,8 @@ export class TaskStatusWidget extends HTMLElement {
     }
 
     disconnectedCallback() {
+        this._unsubscribeLocale?.();
+        this._unsubscribeLocale = null;
         if (this._unsubscribeSummary) {
             this._unsubscribeSummary();
             this._unsubscribeSummary = null;
@@ -1210,7 +1229,26 @@ export class TaskStatusWidget extends HTMLElement {
         this.shadowRoot.appendChild(this._container);
 
         this._updateLogo();
+        this._updateFixedLabels();
         this._render();
+    }
+
+    _updateFixedLabels() {
+        const root = this.shadowRoot;
+        root.querySelector('.loading-msg').textContent = t('renderer.taskStatusWidget.loading');
+        root.querySelector('.lst-head .ht').textContent = t('renderer.taskStatusWidget.title');
+        root.querySelector('.lst-foot .lnk').textContent = t('renderer.taskStatusWidget.viewAll') + ' →';
+        root.querySelector('.back-link').lastChild.textContent = t('renderer.taskStatusWidget.backToList');
+        root.querySelector('.dt-foot .btn-p').textContent = t('renderer.taskStatusWidget.openSession');
+        for (const [view, key] of [
+            [this._listView, 'closeMenu'],
+            [this._detailView, 'backToList']
+        ]) {
+            const button = view.querySelector('.icon-btn');
+            button.title = t('renderer.taskStatusWidget.' + key);
+            button.setAttribute('aria-label', button.title);
+        }
+        for (const label of root.querySelectorAll('.w-close-item-label')) label.textContent = t(label.dataset.key);
     }
 
     _buildLoadingView() {
@@ -1227,7 +1265,6 @@ export class TaskStatusWidget extends HTMLElement {
 
         const msg = document.createElement('div');
         msg.className = 'loading-msg';
-        msg.textContent = t('renderer.taskStatusWidget.loading');
 
         view.appendChild(bars);
         view.appendChild(msg);
@@ -1271,7 +1308,6 @@ export class TaskStatusWidget extends HTMLElement {
 
         const title = document.createElement('div');
         title.className = 'ht';
-        title.textContent = t('renderer.taskStatusWidget.title');
 
         const subtitle = document.createElement('div');
         subtitle.className = 'hs';
@@ -1283,8 +1319,6 @@ export class TaskStatusWidget extends HTMLElement {
 
         const collapseBtn = document.createElement('button');
         collapseBtn.className = 'icon-btn';
-        collapseBtn.title = t('renderer.taskStatusWidget.closeMenu');
-        collapseBtn.setAttribute('aria-label', t('renderer.taskStatusWidget.closeMenu'));
         collapseBtn.innerHTML = CLOSE_SVG;
         collapseBtn.addEventListener('click', (e) => {
             e.stopPropagation();
@@ -1307,7 +1341,6 @@ export class TaskStatusWidget extends HTMLElement {
 
         const viewAll = document.createElement('button');
         viewAll.className = 'lnk';
-        viewAll.textContent = `${t('renderer.taskStatusWidget.viewAll')} →`;
         viewAll.addEventListener('click', (e) => {
             e.stopPropagation();
             window.taskStatusWidgetAPI?.restoreMainWindow();
@@ -1334,8 +1367,6 @@ export class TaskStatusWidget extends HTMLElement {
 
         const backBtn = document.createElement('button');
         backBtn.className = 'icon-btn ghost';
-        backBtn.title = t('renderer.taskStatusWidget.backToList');
-        backBtn.setAttribute('aria-label', t('renderer.taskStatusWidget.backToList'));
         backBtn.innerHTML = BACK_SVG;
         backBtn.addEventListener('click', () => this._showList());
 
@@ -1360,12 +1391,11 @@ export class TaskStatusWidget extends HTMLElement {
         const backLink = document.createElement('button');
         backLink.className = 'back-link';
         backLink.insertAdjacentHTML('beforeend', BACK_SVG);
-        backLink.appendChild(document.createTextNode(t('renderer.taskStatusWidget.backToList')));
+        backLink.appendChild(document.createTextNode(''));
         backLink.addEventListener('click', () => this._showList());
 
         const openBtn = document.createElement('button');
         openBtn.className = 'btn-p';
-        openBtn.textContent = t('renderer.taskStatusWidget.openSession');
         openBtn.addEventListener('click', () => {
             if (this._selectedTaskId) {
                 window.taskStatusWidgetAPI?.openTask(this._selectedTaskId);
@@ -1451,7 +1481,7 @@ export class TaskStatusWidget extends HTMLElement {
         menu.className = 'w-close-menu';
         menu.setAttribute('role', 'menu');
 
-        const buildItem = (label, iconSvg, action) => {
+        const buildItem = (key, iconSvg, action) => {
             const btn = document.createElement('button');
             btn.className = 'w-close-item';
             btn.setAttribute('role', 'menuitem');
@@ -1460,7 +1490,8 @@ export class TaskStatusWidget extends HTMLElement {
             icon.innerHTML = iconSvg;
             const labelEl = document.createElement('span');
             labelEl.className = 'w-close-item-label';
-            labelEl.textContent = label;
+            labelEl.dataset.key = key;
+            labelEl.textContent = t(key);
             btn.appendChild(icon);
             btn.appendChild(labelEl);
             btn.addEventListener('click', (e) => {
@@ -1472,7 +1503,7 @@ export class TaskStatusWidget extends HTMLElement {
         };
 
         menu.appendChild(
-            buildItem(t('renderer.taskStatusWidget.closeMenu.hide'), EYE_OFF_SVG, () => {
+            buildItem('renderer.taskStatusWidget.closeMenu.hide', EYE_OFF_SVG, () => {
                 window.taskStatusWidgetAPI?.hideWidget?.();
             })
         );
@@ -1480,12 +1511,12 @@ export class TaskStatusWidget extends HTMLElement {
         sep.className = 'w-close-sep';
         menu.appendChild(sep);
         menu.appendChild(
-            buildItem(t('renderer.taskStatusWidget.closeMenu.hideSession'), RESTART_SVG, () => {
+            buildItem('renderer.taskStatusWidget.closeMenu.hideSession', RESTART_SVG, () => {
                 window.taskStatusWidgetAPI?.disableForSession?.();
             })
         );
         menu.appendChild(
-            buildItem(t('renderer.taskStatusWidget.closeMenu.hidePermanent'), GEAR_SVG, () => {
+            buildItem('renderer.taskStatusWidget.closeMenu.hidePermanent', GEAR_SVG, () => {
                 void this._confirmPermanentClose();
             })
         );
@@ -1701,6 +1732,19 @@ export class TaskStatusWidget extends HTMLElement {
                 ].join('|')
             )
             .join('\n');
+    }
+
+    _updateListLabels() {
+        const tasks = this._summary?.tasks || [];
+        if (this._listSignature !== this._listSignatureOf(tasks)) return;
+        const active = tasks.filter((task) => task.task_status === 'running' || task.task_status === 'waiting').length;
+        this._subtitleText.textContent = t('renderer.taskStatusWidget.activeCount', { count: active });
+        const empty = this._list.querySelector('.widget__empty');
+        if (empty) empty.textContent = t('renderer.taskStatusWidget.empty');
+        this._list.querySelectorAll('.lst-item').forEach((row, index) => {
+            const tag = row.querySelector('.tag');
+            if (tag) tag.textContent = statusMeta(tasks[index].task_status, tasks[index].waiting_for_input).label;
+        });
     }
 
     _renderList() {

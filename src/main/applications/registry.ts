@@ -97,6 +97,7 @@ export class ApplicationRegistry {
     static activeFetchReaders: Map<string, ReadableStreamDefaultReader<Uint8Array>> = new Map();
     static globalWorker: Worker | null = null;
     private static applicationListChangedCallbacks: Array<() => void> = [];
+    private static readonly applicationSorters: Array<(bundleNames: string[]) => string[]> = [];
 
     /** 应用注册表是否已就绪 */
     private static isReady: boolean = false;
@@ -264,8 +265,10 @@ export class ApplicationRegistry {
     }
 
     static notifyApplicationListChanged(): void {
+        // 应用订阅者收到注册顺序，GUI 菜单的查询和广播通过 getApplicationMenuList() 应用插件排序。
+        const list = this.getApplicationList();
         for (const application of this.applications.values()) {
-            application.sendEventToSubscribers('applicationListChanged', this.getApplicationList());
+            application.sendEventToSubscribers('applicationListChanged', list);
         }
         for (const callback of this.applicationListChangedCallbacks) {
             try {
@@ -296,10 +299,44 @@ export class ApplicationRegistry {
         return entries;
     }
 
-    static getApplicationList(): object[] {
+    static registerApplicationSorter(sortFunc: (bundleNames: string[]) => string[]): () => void {
+        if (typeof sortFunc !== 'function') throw new Error('plugin.appearance_application_order_invalid');
+        const sort = (names: string[]) => {
+            const remaining = new Set(names);
+            const result: unknown = sortFunc([...names]);
+            if (!Array.isArray(result)) {
+                // JS 插件误传 async 回调时，拒绝异步结果并消费可能出现的 rejection。
+                if (result instanceof Promise) void result.catch(() => {});
+                throw new Error('plugin.appearance_application_order_invalid');
+            }
+            const sorted: string[] = [...result];
+            if (sorted.length !== names.length || !sorted.every((name) => remaining.delete(name))) {
+                throw new Error('plugin.appearance_application_order_invalid');
+            }
+            return sorted;
+        };
+        sort([...this.applications.keys()]);
+        this.applicationSorters.push(sort);
+        try {
+            this.notifyApplicationListChanged();
+        } catch (error) {
+            this.applicationSorters.splice(this.applicationSorters.indexOf(sort), 1);
+            throw error;
+        }
+        return () => {
+            const index = this.applicationSorters.indexOf(sort);
+            if (index < 0) return;
+            const wasActive = index === this.applicationSorters.length - 1;
+            this.applicationSorters.splice(index, 1);
+            if (wasActive) this.notifyApplicationListChanged();
+        };
+    }
+
+    /** 保留注册顺序，TUI 按此顺序决定同名命令的归属。 */
+    static getApplicationList() {
         const featureManager = getFeatureManager();
-        return Array.from(this.applications.values()).map((application) => {
-            const json = application.toJSON() as { bundleName: string; showIcon?: boolean };
+        return Array.from(this.applications.values(), (application) => {
+            const json = application.toJSON();
             // 被插件禁用/隐藏的应用对渲染进程表现为不显示图标（菜单/侧栏弹层、桌面图标据此隐藏）。
             // 只有禁用会停掉工具集与事件，故单独给一个 disabledByPlugin 标记：桌面据此关掉已打开
             // 的浮动窗口，而仅隐藏入口的应用（hideApplication）仍在后台运行，窗口保持不变
@@ -309,6 +346,19 @@ export class ApplicationRegistry {
             }
             return json;
         });
+    }
+
+    static getApplicationMenuList() {
+        const list = this.getApplicationList();
+        const sort = this.applicationSorters.at(-1);
+        if (!sort) return list;
+        const byName = new Map(list.map((app) => [app.bundleName, app]));
+        try {
+            return sort([...byName.keys()]).map((name) => byName.get(name)!);
+        } catch (error) {
+            logger.warn('Plugin application sorter failed, using registration order:', error);
+            return list;
+        }
     }
 
     static getApplication(bundleName: string): BaseApplication | undefined {

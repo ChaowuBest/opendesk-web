@@ -3,7 +3,10 @@ import { parseHTML } from 'linkedom';
 import { confirmModalMockShim } from '../../confirmModalMock.js';
 
 type QueuePanel = HTMLElement & {
-    setQueue: (queue: Array<{ id: string; message: string }>) => void;
+    setQueue: (
+        queue: Array<{ id: string; message: string; attachedImages?: string[]; attachedFilePaths?: string[] }>,
+        options?: Record<string, unknown>
+    ) => void;
     setCallbacks: (send: jest.Mock, edit: jest.Mock, remove: jest.Mock, reorder: jest.Mock) => void;
 };
 
@@ -60,14 +63,300 @@ describe('message queue reorder handle', () => {
         document.body.innerHTML = '';
     });
 
+    test('running queue exposes the jump-the-queue send action', () => {
+        const panel = document.createElement('message-queue-panel') as QueuePanel;
+        const send = jest.fn();
+        panel.setCallbacks(send, jest.fn(), jest.fn(), jest.fn());
+        const queue = [{ id: 'one', message: 'new constraint' }];
+        panel.setQueue(queue, { running: true });
+        // 运行中：send 按钮为"立即插队发送"，不再提供补充（引导）按钮
+        const button = panel.querySelector('[data-action="send"]') as HTMLButtonElement;
+        expect(button).not.toBeNull();
+        expect(button.textContent).toContain('立即插队发送');
+        expect(panel.querySelector('[data-action="steer"]')).toBeNull();
+        button.click();
+        expect(send).toHaveBeenCalledWith('one');
+
+        panel.setQueue(queue, { running: false });
+        expect(panel.querySelector('[data-action="send"]')?.textContent).toContain('立即发送');
+    });
+
+    test('Goal queue labels its existing non-interrupting action as a supplement', () => {
+        const panel = document.createElement('message-queue-panel') as QueuePanel;
+        panel.setQueue([{ id: 'goal', message: 'new constraint' }], { running: true, activeGoalRunning: true });
+        expect(panel.querySelector('[data-action="steer"]')).toBeNull();
+        expect(panel.querySelector('[data-action="send"]')?.textContent).toContain('补充');
+        expect(panel.textContent).not.toContain('插队');
+    });
+
+    test('attachments and in-flight handoffs cannot be submitted again', () => {
+        const panel = document.createElement('message-queue-panel') as QueuePanel;
+        panel.setQueue([{ id: 'image', message: 'image', attachedImages: ['data:image/png;base64,AA=='] }], {
+            running: true
+        });
+        // 附件消息不再提供补充（引导）操作
+        expect(panel.querySelector('[data-action="steer"]')).toBeNull();
+        panel.setQueue(
+            [
+                { id: 'one', message: 'pending' },
+                { id: 'two', message: 'next' }
+            ],
+            { running: true, submittingIds: ['one'] }
+        );
+        for (const button of panel.querySelectorAll('button'))
+            expect((button as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    test('accepted supplements share the queue card and support send/edit/delete', () => {
+        const panel = document.createElement('message-queue-panel') as QueuePanel;
+        // 待引导条目：与排队条目同卡展示，带 pendingInputId 标记
+        panel.setQueue([{ id: 'one', message: '<img src=x onerror=alert(1)>', pendingInputId: 'one' }], {
+            running: true
+        });
+        expect(panel.querySelector('.message-queue-container')).not.toBeNull();
+        expect(panel.querySelector('.message-queue-item-text')?.textContent).toContain('<img');
+        expect(panel.querySelector('img')).toBeNull();
+        // 标题与排队队列一致，第一条引导条目带"即将发送"标记
+        expect(panel.querySelector('.message-queue-title')?.textContent).toContain('消息队列');
+        expect(panel.textContent).toContain('即将发送');
+        // 待引导条目可插队发送/编辑/删除，但不显示 steer 与拖拽排序
+        expect(panel.querySelector('[data-action="steer"]')).toBeNull();
+        expect(
+            panel.querySelectorAll('[data-action="send"], [data-action="edit"], [data-action="delete"]')
+        ).toHaveLength(3);
+        expect(panel.querySelector('.message-queue-drag-handle')).toBeNull();
+
+        // 普通排队条目只显示 send/edit/delete 三个操作（无补充按钮），第一条带"将在对话完成后发送"
+        panel.setQueue([{ id: 'one', message: 'returned' }], { running: true });
+        expect(panel.textContent).not.toContain('即将发送');
+        expect(panel.textContent).toContain('将在对话完成后发送');
+        expect(panel.querySelectorAll('[data-action]')).toHaveLength(3);
+        panel.setQueue([], {});
+        expect(panel.style.display).toBe('none');
+    });
+
+    test('delivery hint shows only on the first queue item', () => {
+        const panel = document.createElement('message-queue-panel') as QueuePanel;
+        // 排队消息：只有第一条显示"将在对话完成后发送"
+        panel.setQueue(
+            [
+                { id: 'a', message: 'first' },
+                { id: 'b', message: 'second' }
+            ],
+            { running: true }
+        );
+        const hints = panel.querySelectorAll('.message-queue-item .message-queue-title');
+        expect(hints).toHaveLength(1);
+        expect(hints[0].textContent).toContain('将在对话完成后发送');
+
+        // 引导消息：只有第一条显示"即将发送"
+        panel.setQueue(
+            [
+                { id: 'p1', message: 'steer one', pendingInputId: 'p1' },
+                { id: 'p2', message: 'steer two', pendingInputId: 'p2' }
+            ],
+            { running: true }
+        );
+        const pendingHints = panel.querySelectorAll('.message-queue-item .message-queue-title');
+        expect(pendingHints).toHaveLength(1);
+        expect(pendingHints[0].textContent).toContain('即将发送');
+    });
+
+    test('attachment pills show counts on queued and pending items', () => {
+        const panel = document.createElement('message-queue-panel') as QueuePanel;
+        panel.setQueue(
+            [
+                {
+                    id: 'p1',
+                    message: 'steer with image',
+                    attachedImages: ['data:image/png;base64,AA=='],
+                    pendingInputId: 'p1'
+                },
+                {
+                    id: 'q1',
+                    message: 'queued with two images',
+                    attachedImages: ['data:image/png;base64,AA==', 'data:image/png;base64,BB==']
+                }
+            ],
+            { running: true }
+        );
+        const pills = panel.querySelectorAll('.message-queue-attachment-pill');
+        expect(pills).toHaveLength(2);
+        expect(pills[0].textContent).toContain('1');
+        expect(pills[0].querySelector('i')).not.toBeNull();
+        expect(pills[1].textContent).toContain('2');
+        // 悬停提示走本地化文案
+        expect(pills[0].getAttribute('title')).toContain('1 张图片');
+    });
+
+    test('file-only attachments render a file pill with a paperclip icon', () => {
+        const panel = document.createElement('message-queue-panel') as QueuePanel;
+        panel.setQueue(
+            [
+                {
+                    id: 'q1',
+                    message: 'queued with a file',
+                    attachedFilePaths: ['/tmp/report.docx']
+                },
+                {
+                    id: 'q2',
+                    message: 'queued with two files',
+                    attachedFilePaths: ['/tmp/a.pdf', '/tmp/b.txt']
+                }
+            ],
+            { running: true }
+        );
+        const pills = panel.querySelectorAll('.message-queue-attachment-pill');
+        expect(pills).toHaveLength(2);
+        expect(pills[0].textContent).toContain('1');
+        expect(pills[0].querySelector('i')?.className).toContain('fa-paperclip');
+        expect(pills[0].getAttribute('title')).toContain('1 个文件');
+        expect(pills[1].textContent).toContain('2');
+        expect(pills[1].getAttribute('title')).toContain('2 个文件');
+    });
+
+    test('images and files are counted together in one pill', () => {
+        const panel = document.createElement('message-queue-panel') as QueuePanel;
+        panel.setQueue(
+            [
+                {
+                    id: 'q1',
+                    message: 'two images and one file',
+                    attachedImages: ['data:image/png;base64,AA==', 'data:image/png;base64,BB=='],
+                    attachedFilePaths: ['/tmp/report.docx']
+                }
+            ],
+            { running: true }
+        );
+        const pill = panel.querySelector('.message-queue-attachment-pill') as HTMLElement;
+        expect(pill).not.toBeNull();
+        expect(pill.textContent).toContain('3');
+        expect(pill.querySelector('i')?.className).toContain('fa-paperclip');
+        const title = pill.getAttribute('title') ?? '';
+        expect(title).toContain('2 张图片');
+        expect(title).toContain('1 个文件');
+        expect(title).toContain('3 项');
+        // 胶囊模板必须单行输出：多行缩进会在 inline-flex 内产生纯空白文本节点
+        expect(pill.textContent).toBe('3');
+        const blankNodes = Array.from(pill.childNodes).filter(
+            (node) => node.nodeType === 3 && (node.textContent ?? '').trim() === ''
+        );
+        expect(blankNodes).toHaveLength(0);
+    });
+
+    test('items without images render no attachment pill', () => {
+        const panel = document.createElement('message-queue-panel') as QueuePanel;
+        panel.setQueue([{ id: 'plain', message: 'text only' }], { running: true });
+        expect(panel.querySelector('.message-queue-attachment-pill')).toBeNull();
+    });
+
+    test('pin-to-top button shows only for non-first group items and triggers the callback', () => {
+        const panel = document.createElement('message-queue-panel') as QueuePanel;
+        const pinTop = jest.fn();
+        panel.setCallbacks(jest.fn(), jest.fn(), jest.fn(), jest.fn(), pinTop);
+        panel.setQueue(
+            [
+                { id: 'a', message: 'first', groupIndex: 0 },
+                { id: 'b', message: 'second', groupIndex: 1 }
+            ],
+            { running: false }
+        );
+        const items = panel.querySelectorAll('.message-queue-item');
+        expect(items[0].querySelector('[data-action="pin-top"]')).toBeNull();
+        const pinButton = items[1].querySelector('[data-action="pin-top"]') as HTMLButtonElement;
+        expect(pinButton).not.toBeNull();
+        expect(pinButton.textContent).toContain('置顶');
+        pinButton.click();
+        expect(pinTop).toHaveBeenCalledWith('b');
+
+        // 混合列表按 taskview 构造顺序（pending 在前、queue 在后）展示：
+        // pending 组首条与 queue 组首条都不显示置顶（组内置顶无意义）
+        panel.setQueue(
+            [
+                { id: 'p1', message: 'steer one', pendingInputId: 'p1', groupIndex: 0 },
+                { id: 'p2', message: 'steer two', pendingInputId: 'p2', groupIndex: 1 },
+                { id: 'q', message: 'queued', groupIndex: 0 }
+            ],
+            { running: true }
+        );
+        const mixed = panel.querySelectorAll('.message-queue-item');
+        expect(mixed[0].querySelector('[data-action="pin-top"]')).toBeNull();
+        expect(mixed[1].querySelector('[data-action="pin-top"]')).not.toBeNull();
+        expect(mixed[2].querySelector('[data-action="pin-top"]')).toBeNull();
+    });
+
+    test('keyboard reorder operates on queue-group indices and ignores pending mirrors', () => {
+        const panel = document.createElement('message-queue-panel') as QueuePanel;
+        const reorder = jest.fn();
+        panel.setCallbacks(jest.fn(), jest.fn(), jest.fn(), reorder);
+        panel.setQueue(
+            [
+                { id: 'p1', message: 'steer one', pendingInputId: 'p1', groupIndex: 0 },
+                { id: 'q1', message: 'queued one', groupIndex: 0 },
+                { id: 'q2', message: 'queued two', groupIndex: 1 }
+            ],
+            { running: true }
+        );
+        const handles = panel.querySelectorAll('.message-queue-drag-handle');
+        expect(handles).toHaveLength(2);
+        const keyEvent = (key: string) => {
+            const event = new Event('keydown', { bubbles: true, cancelable: true });
+            Object.defineProperty(event, 'key', { value: key });
+            return event;
+        };
+
+        // q1 下移：按 queue 组内索引回调（目标组内位置 1），而非合并列表索引 2
+        (handles[0] as HTMLElement).dispatchEvent(keyEvent('ArrowDown'));
+        expect(reorder).toHaveBeenCalledWith('q1', 1);
+
+        // q2 下移越界：queue 组内已是最后一条，不再触发
+        reorder.mockClear();
+        (handles[1] as HTMLElement).dispatchEvent(keyEvent('ArrowDown'));
+        expect(reorder).not.toHaveBeenCalled();
+    });
+
+    test('drag drop index counts only queue items even with pending mirrors in the list', () => {
+        const panel = document.createElement('message-queue-panel') as QueuePanel;
+        const reorder = jest.fn();
+        panel.setCallbacks(jest.fn(), jest.fn(), jest.fn(), reorder);
+        panel.setQueue(
+            [
+                { id: 'p1', message: 'steer one', pendingInputId: 'p1', groupIndex: 0 },
+                { id: 'q1', message: 'queued one', groupIndex: 0 },
+                { id: 'q2', message: 'queued two', groupIndex: 1 },
+                { id: 'q3', message: 'queued three', groupIndex: 2 }
+            ],
+            { running: true }
+        );
+        document.body.append(panel);
+        panel.querySelectorAll('.message-queue-item').forEach((item) => {
+            item.getBoundingClientRect = () => {
+                const index = [...item.parentElement.children].indexOf(item);
+                const offset = Number.parseFloat(item.style.getPropertyValue('--queue-offset')) || 0;
+                const scale = Number.parseFloat(item.style.getPropertyValue('--queue-scale')) || 1;
+                const height = 40 * scale;
+                const top = index * 40 + offset + (40 - height) / 2;
+                return { top, bottom: top + height, height } as DOMRect;
+            };
+        });
+        const handle = panel.querySelector('[data-queue-id="q1"] .message-queue-drag-handle') as HTMLElement;
+
+        // 把 q1 拖到列表末尾：回调应传 queue 组内索引 2，而不是含 pending 的合并列表索引 3
+        handle.dispatchEvent(pointerEvent('pointerdown', 11, 60, 'mouse'));
+        window.dispatchEvent(pointerEvent('pointermove', 11, 155, 'mouse'));
+        window.dispatchEvent(pointerEvent('pointerup', 11, 155, 'mouse'));
+
+        expect(reorder).toHaveBeenCalledWith('q1', 2);
+    });
+
     function setup() {
         const panel = document.createElement('message-queue-panel') as QueuePanel;
         const reorder = jest.fn();
         panel.setCallbacks(jest.fn(), jest.fn(), jest.fn(), reorder);
         panel.setQueue([
-            { id: 'a', message: 'first' },
-            { id: 'b', message: 'second' },
-            { id: 'c', message: 'third' }
+            { id: 'a', message: 'first', groupIndex: 0 },
+            { id: 'b', message: 'second', groupIndex: 1 },
+            { id: 'c', message: 'third', groupIndex: 2 }
         ]);
         document.body.append(panel);
         panel.querySelectorAll('.message-queue-item').forEach((item) => {

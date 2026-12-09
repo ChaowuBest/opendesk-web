@@ -60,13 +60,30 @@ function readInstalledVersion(name) {
     }
 }
 
+/** rename 到目标位置；跨设备（EXDEV）时退化为复制后删除。 */
+function moveIntoPlace(src, dest) {
+    try {
+        fs.renameSync(src, dest);
+    } catch (error) {
+        if (error.code !== 'EXDEV') {
+            throw error;
+        }
+        fs.cpSync(src, dest, { recursive: true, dereference: true });
+        fs.rmSync(src, { recursive: true, force: true });
+    }
+}
+
 function extractTarball(tarball, destDir) {
-    const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'ohos-native-'));
+    // 解包暂存目录必须与目标同设备：OHOS 构建把 TMPDIR 指到 /data/storage/el2/base/temp，
+    // 而 node_modules 在 /storage（HMDFS）上，os.tmpdir() 与目标跨设备时 rename 会报
+    //   EXDEV: cross-device link not permitted
+    // 因此暂存在 node_modules 内（与目标同一文件系统），moveIntoPlace 另留跨设备兜底。
+    const staging = fs.mkdtempSync(path.join(nodeModules, '.ohos-native-extract-'));
     try {
         // npm 包的 tarball 顶层固定是 package/
         execFileSync('tar', ['-xzf', tarball, '-C', staging], { stdio: 'inherit' });
         fs.rmSync(destDir, { recursive: true, force: true });
-        fs.renameSync(path.join(staging, 'package'), destDir);
+        moveIntoPlace(path.join(staging, 'package'), destDir);
     } finally {
         fs.rmSync(staging, { recursive: true, force: true });
     }

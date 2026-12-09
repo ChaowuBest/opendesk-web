@@ -37,8 +37,7 @@ export class ConfigureSearchTool extends BaseTool<typeof ConfigureSearchToolArgs
             'configureSearchTool',
             '配置搜索工具，包括设置渠道API密钥和切换默认搜索引擎。使用此工具来配置Tavily、Brave、博查、Exa、DeepSeek、豆包等需要API的渠道，或切换默认网页搜索/学术搜索引擎。',
             ConfigureSearchToolArgsSchema,
-            undefined,
-            { 'zh-CN': '配置搜索工具', 'en-US': 'Configure Search Tool' }
+            'tools.configureSearchTool.name'
         );
         this.searchApp = searchApp;
         this.setExecutor(this.configure.bind(this));
@@ -146,10 +145,12 @@ export class ListSearchToolsTool extends BaseTool<typeof ListSearchToolsArgsSche
     private searchApp: SearchApplication;
 
     constructor(searchApp: SearchApplication) {
-        super('listSearchTools', '列出所有可用的搜索渠道及其配置状态', ListSearchToolsArgsSchema, undefined, {
-            'zh-CN': '搜索工具列表',
-            'en-US': 'List Search Tools'
-        });
+        super(
+            'listSearchTools',
+            '列出所有可用的搜索渠道及其配置状态',
+            ListSearchToolsArgsSchema,
+            'tools.listSearchTools.name'
+        );
         this.searchApp = searchApp;
         this.setExecutor(this.list.bind(this));
     }
@@ -262,8 +263,7 @@ export class ToggleSearchToolTool extends BaseTool<typeof ToggleSearchToolArgsSc
             'toggleSearchTool',
             '切换默认搜索引擎。传入渠道ID将其设为默认，传入空字符串将重置为默认。',
             ToggleSearchToolArgsSchema,
-            undefined,
-            { 'zh-CN': '启用/停用搜索工具', 'en-US': 'Toggle Search Tool' }
+            'tools.toggleSearchTool.name'
         );
         this.searchApp = searchApp;
         this.setExecutor(this.toggle.bind(this));

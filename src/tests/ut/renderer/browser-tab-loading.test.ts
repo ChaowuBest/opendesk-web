@@ -1,4 +1,6 @@
 import { beforeAll, describe, expect, jest, test } from '@jest/globals';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { parseHTML } from 'linkedom';
 import { notifyRendererSettingChanged } from '../../../renderer/locale.js';
 
@@ -49,6 +51,32 @@ describe('embedded browser (task-level tab) loading feedback', () => {
         return new EmbeddedBrowser(container, 'task-1');
     }
 
+    test('restores a Japanese blank-tab title in Turkish and preserves website titles', () => {
+        const key = 'renderer.browser.task.untitled';
+        (window as any).localeAPI = {
+            getLocalePacks: () => ({
+                availableLocales: ['ja-JP', 'tr-TR'],
+                fallbackByTag: {},
+                incrementsByTag: { 'ja-JP': { [key]: '新しいタブ' }, 'tr-TR': { [key]: 'Yeni Sekme' } }
+            })
+        };
+        try {
+            notifyRendererSettingChanged({ locale: 'tr-TR' });
+            const browser = new EmbeddedBrowser(document.createElement('div'), 'task-1', {
+                tabs: [
+                    { url: 'about:blank', title: '新しいタブ' },
+                    { url: 'https://example.test/', title: '新しいタブ' }
+                ],
+                activeIndex: 0
+            });
+            expect(browser.tabs.map((tab: { title: string }) => tab.title)).toEqual(['Yeni Sekme', '新しいタブ']);
+            browser.destroy();
+        } finally {
+            delete (window as any).localeAPI;
+            notifyRendererSettingChanged({ locale: 'zh-CN' });
+        }
+    });
+
     function stubWebview(wv: any): void {
         wv.executeJavaScript = () => Promise.resolve();
         wv.loadURL = jest.fn();
@@ -61,6 +89,14 @@ describe('embedded browser (task-level tab) loading feedback', () => {
         (event as any).isInPlace = false;
         return event;
     }
+
+    test('places the fullscreen toggle immediately before the browser menu', () => {
+        createBrowser();
+        const toggle = document.querySelector('[data-panel-fullscreen-toggle]');
+
+        expect(toggle?.nextElementSibling?.classList.contains('bw-menu-btn')).toBe(true);
+        expect(toggle?.getAttribute('aria-label')).toBe('全屏');
+    });
 
     /** 子框架导航（iframe 加载）：不应触发遮罩 */
     function subFrameNav(): Event {
@@ -157,6 +193,55 @@ describe('embedded browser (task-level tab) loading feedback', () => {
         (failEvent as any).isMainFrame = true;
         tab.webview.dispatchEvent(failEvent);
         expect(tab.wrapEl.querySelector('.bw-loading-overlay')).toBeNull();
+    });
+
+    test.each([
+        ['ERR_CONNECTION_CLOSED', 'Bağlantı beklenmedik şekilde kapatıldı.'],
+        ['ERR_UNKNOWN_TEST', 'Sayfa yüklenemedi (ERR_UNKNOWN_TEST)']
+    ])('renders the Turkish error page for %s', (errorDescription, message) => {
+        const pack = new URL('../../../../resources/plugins/language-packs/locales/tr-TR.json', import.meta.url);
+        const snapshot = {
+            availableLocales: ['tr-TR'],
+            fallbackByTag: {},
+            incrementsByTag: { 'tr-TR': JSON.parse(readFileSync(pack, 'utf8')) }
+        };
+        (window as any).localeAPI = { getLocalePacks: () => snapshot };
+        notifyRendererSettingChanged({ locale: 'tr-TR' });
+        const browser = createBrowser();
+        try {
+            const { webview } = browser.tabs[0];
+            let html = '';
+            webview.executeJavaScript = (script: string) => {
+                runInNewContext(script, {
+                    document: {
+                        open() {},
+                        write(value: string) {
+                            html = value;
+                        },
+                        close() {}
+                    }
+                });
+                return Promise.resolve();
+            };
+            webview.dispatchEvent(
+                Object.assign(new window.Event('did-fail-load'), {
+                    errorCode: -100,
+                    errorDescription,
+                    validatedURL: 'https://example.com/',
+                    isMainFrame: true
+                })
+            );
+            const { document: page } = parseHTML(html);
+            expect(page.querySelector('#main-message')?.textContent).toBe(message);
+            expect(page.title).toBe('Bu sayfaya ulaşılamıyor');
+            expect(page.querySelector('h1')?.textContent).toBe(page.title);
+            expect(page.querySelector('.error-code')?.textContent).toBe(errorDescription);
+            expect(page.querySelector('.retry-btn')?.textContent.trim()).toBe('Yeniden Yükle');
+        } finally {
+            browser.destroy();
+            delete (window as any).localeAPI;
+            notifyRendererSettingChanged({ locale: 'zh-CN' });
+        }
     });
 
     test('uses the application language for both the certificate warning and tab title', () => {

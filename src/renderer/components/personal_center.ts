@@ -12,9 +12,29 @@
 import dropdownCss from '../styles/dropdown.css?inline';
 import { bindDropdownSelects, renderDropdownSelect } from './dropdown-select.js';
 import { escapeHtml } from '../../common/utils/escape.js';
-import { createRendererTranslator } from '../locale.ts';
+import { displayTaskName, createRendererTranslator, resolveRendererLocale } from '../locale.ts';
 import { formatPercent } from '../utils/format.js';
 import personalCenterCss from '../styles/personal-center.css?inline';
+
+type PersonalRankPeriod = 'today' | 'last7Days' | 'last30Days';
+
+type RankKind = 'task' | 'model';
+
+/** 某一次排行请求失败：记录榜单类型与失败时请求的周期，供界面说明当前显示的是哪份旧数据 */
+interface RankingFailure {
+    kind: RankKind;
+    period: PersonalRankPeriod;
+    message: string;
+}
+
+const DEFAULT_RANK_PERIOD = 'last30Days';
+
+/** 周期 → 本地化 key。下拉框选项与失败提示共用，避免两处文案各写一份而漂移。 */
+const RANK_PERIOD_LABEL_KEYS: Record<PersonalRankPeriod, string> = {
+    last30Days: 'renderer.personal.rankPeriodLast30Days',
+    last7Days: 'renderer.personal.rankPeriodLast7Days',
+    today: 'renderer.personal.rankPeriodToday'
+};
 
 interface UsagePeriodSummary {
     task_count: number;
@@ -72,8 +92,8 @@ interface UsageDashboardSummary {
     week: UsagePeriodSummary;
     daily_trend: UsageDailyTrendPoint[];
     hourly_trend: UsageHourlyTrendPoint[];
-    month_top_tasks: UsageTaskRankItem[];
-    month_top_models: UsageModelRankItem[];
+    rank_top_tasks: UsageTaskRankItem[];
+    rank_top_models: UsageModelRankItem[];
     updated_at?: string;
 }
 
@@ -84,19 +104,6 @@ interface TrendPoint {
     total_tokens: number;
     cache_read_input_tokens?: number;
     cache_miss_input_tokens?: number;
-}
-
-function compactNumber(value: number): string {
-    if (!Number.isFinite(value) || value <= 0) {
-        return '0';
-    }
-    if (value < 1000) {
-        return new Intl.NumberFormat().format(Math.floor(value));
-    }
-    return new Intl.NumberFormat(undefined, {
-        notation: 'compact',
-        maximumFractionDigits: value < 10_000 ? 1 : 0
-    }).format(Math.floor(value));
 }
 
 /**
@@ -162,11 +169,27 @@ class PersonalCenter extends HTMLElement {
     private loading = false;
     private error: string | null = null;
     private settingUnsubscribe: (() => void) | null = null;
+    private locale = resolveRendererLocale();
+    private compactNumber(value: number): string {
+        if (!Number.isFinite(value) || value <= 0) {
+            return new Intl.NumberFormat(this.locale).format(0);
+        }
+        if (value < 1000) {
+            return new Intl.NumberFormat(this.locale).format(Math.floor(value));
+        }
+        return new Intl.NumberFormat(this.locale, {
+            notation: 'compact',
+            maximumFractionDigits: value < 10_000 ? 1 : 0
+        }).format(Math.floor(value));
+    }
+
     private t = createRendererTranslator();
-    private taskRankPeriod: 'today' | 'week' | 'month' = 'month';
-    private modelRankPeriod: 'today' | 'week' | 'month' = 'month';
+    private taskRankPeriod: PersonalRankPeriod = DEFAULT_RANK_PERIOD;
+    private modelRankPeriod: PersonalRankPeriod = DEFAULT_RANK_PERIOD;
     private taskRankings: UsageTaskRankItem[] | null = null;
     private modelRankings: UsageModelRankItem[] | null = null;
+    /** 排行请求失败的记录，按榜单分别保存，用于提示哪一榜的哪个周期是旧数据 */
+    private rankingErrors: RankingFailure[] = [];
     private chartCounter = 0;
     private chartPointsMap = new Map<
         number,
@@ -201,11 +224,13 @@ class PersonalCenter extends HTMLElement {
             const api = (window as any).settingAPI;
             if (api?.loadSettingObject) {
                 const setting = await api.loadSettingObject();
+                this.locale = resolveRendererLocale(setting);
                 this.t = createRendererTranslator(setting);
                 this.render();
             }
             if (api?.onSettingChanged && !this.settingUnsubscribe) {
                 this.settingUnsubscribe = api.onSettingChanged((setting: any) => {
+                    this.locale = resolveRendererLocale(setting);
                     this.t = createRendererTranslator(setting);
                     this.render();
                 });
@@ -224,7 +249,9 @@ class PersonalCenter extends HTMLElement {
             if (!usageAPI?.getDashboardSummary) {
                 throw new Error(this.t('renderer.personal.usageUnavailable'));
             }
-            this.summary = (await usageAPI.getDashboardSummary()) as UsageDashboardSummary;
+            this.summary = (await usageAPI.getDashboardSummary({
+                rankPeriod: DEFAULT_RANK_PERIOD
+            })) as UsageDashboardSummary;
             await this.loadRankings();
         } catch (error) {
             this.error = error instanceof Error ? error.message : String(error);
@@ -239,26 +266,34 @@ class PersonalCenter extends HTMLElement {
         if (!usageAPI?.getRankings) {
             return;
         }
-        try {
-            const [taskResult, modelResult] = await Promise.all([
-                usageAPI.getRankings({ rankPeriod: this.taskRankPeriod }),
-                usageAPI.getRankings({ rankPeriod: this.modelRankPeriod })
-            ]);
-            this.taskRankings = taskResult?.tasks ?? null;
-            this.modelRankings = modelResult?.models ?? null;
-        } catch {
-            this.taskRankings = null;
-            this.modelRankings = null;
+        // 两榜分别结算：任一榜失败不应丢弃另一榜本次成功的新数据。
+        const [taskResult, modelResult] = await Promise.allSettled([
+            usageAPI.getRankings({ rankPeriod: this.taskRankPeriod }),
+            usageAPI.getRankings({ rankPeriod: this.modelRankPeriod })
+        ]);
+        const failures: RankingFailure[] = [];
+        const describe = (reason: unknown): string => (reason instanceof Error ? reason.message : String(reason));
+        // 失败时保留上一次成功的榜单：清空会把“请求失败”显示成“这个周期没有记录”。
+        if (taskResult.status === 'fulfilled') {
+            this.taskRankings = taskResult.value?.tasks ?? null;
+        } else {
+            failures.push({ kind: 'task', period: this.taskRankPeriod, message: describe(taskResult.reason) });
         }
+        if (modelResult.status === 'fulfilled') {
+            this.modelRankings = modelResult.value?.models ?? null;
+        } else {
+            failures.push({ kind: 'model', period: this.modelRankPeriod, message: describe(modelResult.reason) });
+        }
+        this.rankingErrors = failures;
     }
 
-    private async changeTaskRankPeriod(period: 'today' | 'week' | 'month'): Promise<void> {
+    private async changeTaskRankPeriod(period: PersonalRankPeriod): Promise<void> {
         this.taskRankPeriod = period;
         await this.loadRankings();
         this.render();
     }
 
-    private async changeModelRankPeriod(period: 'today' | 'week' | 'month'): Promise<void> {
+    private async changeModelRankPeriod(period: PersonalRankPeriod): Promise<void> {
         this.modelRankPeriod = period;
         await this.loadRankings();
         this.render();
@@ -271,7 +306,7 @@ class PersonalCenter extends HTMLElement {
         const cacheMiss = summary.cache_miss_input_tokens ?? 0;
         const hasCacheBreakdown = cacheRead > 0 || cacheMiss > 0;
         const cacheBreakdown = hasCacheBreakdown
-            ? `<span class="cache-breakdown">（${escapeHtml(this.t('renderer.personal.cacheHit'))} ${escapeHtml(compactNumber(cacheRead))} / ${escapeHtml(this.t('renderer.personal.cacheHitRateShort', { rate: formatPercent(cacheRead, cacheRead + cacheMiss) }))} / ${escapeHtml(this.t('renderer.personal.cacheMiss'))} ${escapeHtml(compactNumber(cacheMiss))}）</span>`
+            ? `<span class="cache-breakdown">（${escapeHtml(this.t('renderer.personal.cacheHit'))} ${escapeHtml(this.compactNumber(cacheRead))} / ${escapeHtml(this.t('renderer.personal.cacheHitRateShort', { rate: formatPercent(cacheRead, cacheRead + cacheMiss) }))} / ${escapeHtml(this.t('renderer.personal.cacheMiss'))} ${escapeHtml(this.compactNumber(cacheMiss))}）</span>`
             : '';
         return `
             <section class="metric-card ${accentClass}">
@@ -281,17 +316,17 @@ class PersonalCenter extends HTMLElement {
                 </div>
                 <div class="metric-main">
                     <div>
-                        <div class="metric-value">${escapeHtml(compactNumber(summary.task_count))}</div>
+                        <div class="metric-value">${escapeHtml(this.compactNumber(summary.task_count))}</div>
                         <div class="metric-label">${escapeHtml(this.t('renderer.personal.startedTasks'))}</div>
                     </div>
                     <div class="metric-token">
-                        <div class="metric-value">${escapeHtml(compactNumber(summary.total_tokens))}</div>
+                        <div class="metric-value">${escapeHtml(this.compactNumber(summary.total_tokens))}</div>
                         <div class="metric-label">${escapeHtml(this.t('renderer.personal.tokens'))}</div>
                     </div>
                 </div>
                 <div class="metric-split">
-                    <span>${escapeHtml(this.t('renderer.personal.inputTokens'))}: ${escapeHtml(compactNumber(summary.input_tokens))}${cacheBreakdown}</span>
-                    <span>${escapeHtml(this.t('renderer.personal.outputTokens'))}: ${escapeHtml(compactNumber(summary.output_tokens))}</span>
+                    <span>${escapeHtml(this.t('renderer.personal.inputTokens'))}: ${escapeHtml(this.compactNumber(summary.input_tokens))}${cacheBreakdown}</span>
+                    <span>${escapeHtml(this.t('renderer.personal.outputTokens'))}: ${escapeHtml(this.compactNumber(summary.output_tokens))}</span>
                 </div>
             </section>
         `;
@@ -405,6 +440,22 @@ class PersonalCenter extends HTMLElement {
         return `<span class="rank-detail-cache" title="${title}">${label}</span>`;
     }
 
+    private rankPeriodLabel(period: PersonalRankPeriod): string {
+        return this.t(RANK_PERIOD_LABEL_KEYS[period]);
+    }
+
+    private renderRankingErrorNotice(kind: RankKind): string {
+        const failure = this.rankingErrors.find((item) => item.kind === kind);
+        if (!failure) {
+            return '';
+        }
+        // 提示里带上失败请求的周期：榜单内容仍是上一次成功的数据，周期可能与之不同。
+        const text = this.t('renderer.personal.rankingLoadFailed', {
+            period: this.rankPeriodLabel(failure.period)
+        });
+        return `<div class="rank-error-notice" title="${escapeHtml(failure.message)}">${escapeHtml(text)}</div>`;
+    }
+
     private renderRanking(tasks: UsageTaskRankItem[]): string {
         if (tasks.length === 0) {
             return `<div class="empty-state compact">${escapeHtml(this.t('renderer.personal.noRankedTasks'))}</div>`;
@@ -422,7 +473,7 @@ class PersonalCenter extends HTMLElement {
                             <button class="rank-row" type="button" data-task-id="${escapeHtml(task.task_id)}" title="${escapeHtml(this.t('renderer.personal.openTask'))}">
                                 <span class="rank-index">${index + 1}</span>
                                 <span class="rank-main">
-                                    <span class="rank-title">${escapeHtml(task.task_name || this.t('renderer.personal.untitledTask'))}</span>
+                                    <span class="rank-title">${escapeHtml(displayTaskName(task.task_name, this.t))}</span>
                                     ${subtitleHtml}
                                     <span class="rank-bar">
                                         <span class="rank-bar-input" style="width:${inputPct.toFixed(1)}%"></span>
@@ -431,8 +482,8 @@ class PersonalCenter extends HTMLElement {
                                 </span>
                                 <span class="rank-meta">
                                     <span class="rank-detail">
-                                        <span class="rank-detail-input"><span class="rank-arrow">↓</span>${escapeHtml(compactNumber(task.input_tokens))}</span>
-                                        <span class="rank-detail-output"><span class="rank-arrow">↑</span>${escapeHtml(compactNumber(task.output_tokens))}</span>
+                                        <span class="rank-detail-input"><span class="rank-arrow">↓</span>${escapeHtml(this.compactNumber(task.input_tokens))}</span>
+                                        <span class="rank-detail-output"><span class="rank-arrow">↑</span>${escapeHtml(this.compactNumber(task.output_tokens))}</span>
                                         ${this.rankCacheDetail(cacheRead, task.input_tokens)}
                                     </span>
                                 </span>
@@ -472,8 +523,8 @@ class PersonalCenter extends HTMLElement {
                                 </span>
                                 <span class="rank-meta">
                                     <span class="rank-detail">
-                                        <span class="rank-detail-input"><span class="rank-arrow">↓</span>${escapeHtml(compactNumber(model.input_tokens))}</span>
-                                        <span class="rank-detail-output"><span class="rank-arrow">↑</span>${escapeHtml(compactNumber(model.output_tokens))}</span>
+                                        <span class="rank-detail-input"><span class="rank-arrow">↓</span>${escapeHtml(this.compactNumber(model.input_tokens))}</span>
+                                        <span class="rank-detail-output"><span class="rank-arrow">↑</span>${escapeHtml(this.compactNumber(model.output_tokens))}</span>
                                         ${this.rankCacheDetail(cacheRead, model.input_tokens)}
                                     </span>
                                 </span>
@@ -490,26 +541,25 @@ class PersonalCenter extends HTMLElement {
             return '';
         }
         const date = new Date(summary.updated_at);
-        const label = Number.isNaN(date.getTime()) ? summary.updated_at : date.toLocaleString();
+        const label = Number.isNaN(date.getTime()) ? summary.updated_at : date.toLocaleString(this.locale);
         return `<span>${escapeHtml(this.t('renderer.personal.updatedAt', { time: label }))}</span>`;
     }
 
-    private renderRankPeriodDropdown(kind: 'task' | 'model', current: string): string {
-        const options = [
-            { value: 'month', label: this.t('renderer.personal.rankPeriodMonth') },
-            { value: 'week', label: this.t('renderer.personal.rankPeriodWeek') },
-            { value: 'today', label: this.t('renderer.personal.rankPeriodToday') }
-        ];
+    private renderRankPeriodDropdown(kind: RankKind, current: PersonalRankPeriod): string {
+        const options = (Object.keys(RANK_PERIOD_LABEL_KEYS) as PersonalRankPeriod[]).map((period) => ({
+            value: period,
+            label: this.t(RANK_PERIOD_LABEL_KEYS[period])
+        }));
         return renderDropdownSelect({
             id: `rank-period-${kind}`,
-            label: this.t(kind === 'task' ? 'renderer.personal.taskRanking' : 'renderer.personal.modelRanking'),
+            label: this.t(kind === 'task' ? 'renderer.personal.taskRanking' : 'renderer.personal.modelRankingTitle'),
             value: current,
             options,
             compact: true,
             matchTriggerWidth: false,
             minPanelWidth: 104,
             panelAlign: 'end',
-            style: 'width: 104px',
+            triggerClass: 'rank-period-select',
             attributes: `data-rank-kind="${kind}"`
         });
     }
@@ -602,8 +652,10 @@ class PersonalCenter extends HTMLElement {
                 // Tooltip content
                 const p = points[nearestIdx];
                 tooltip.querySelector('.chart-tooltip-time')!.textContent = p.label;
-                tooltip.querySelector('.chart-tooltip-input .tooltip-val')!.textContent = compactNumber(p.input_tokens);
-                tooltip.querySelector('.chart-tooltip-output .tooltip-val')!.textContent = compactNumber(
+                tooltip.querySelector('.chart-tooltip-input .tooltip-val')!.textContent = this.compactNumber(
+                    p.input_tokens
+                );
+                tooltip.querySelector('.chart-tooltip-output .tooltip-val')!.textContent = this.compactNumber(
                     p.output_tokens
                 );
                 const cacheRead = p.cache_read_input_tokens ?? 0;
@@ -612,7 +664,7 @@ class PersonalCenter extends HTMLElement {
                 if (cacheRead > 0 || cacheMiss > 0) {
                     cacheRow.hidden = false;
                     cacheRow.querySelector('.tooltip-val')!.textContent =
-                        `${compactNumber(cacheRead)} / ${compactNumber(cacheMiss)}`;
+                        `${this.compactNumber(cacheRead)} / ${this.compactNumber(cacheMiss)}`;
                 } else {
                     cacheRow.hidden = true;
                 }
@@ -666,7 +718,7 @@ class PersonalCenter extends HTMLElement {
         this.root.querySelectorAll<HTMLButtonElement>('[data-rank-kind]').forEach((sel) => {
             sel.addEventListener('change', () => {
                 const kind = sel.dataset.rankKind;
-                const period = sel.value as 'today' | 'week' | 'month';
+                const period = sel.value as PersonalRankPeriod;
                 if (kind === 'task') {
                     void this.changeTaskRankPeriod(period);
                 } else if (kind === 'model') {
@@ -738,7 +790,11 @@ class PersonalCenter extends HTMLElement {
                                 </div>
                                 ${this.renderRankPeriodDropdown('task', this.taskRankPeriod)}
                             </div>
-                            ${this.renderRanking(this.taskRankings ?? summary.month_top_tasks)}
+                            ${this.renderRankingErrorNotice('task')}
+                            ${this.renderRanking(
+                                this.taskRankings ??
+                                    (this.taskRankPeriod === DEFAULT_RANK_PERIOD ? summary.rank_top_tasks : [])
+                            )}
                         </section>
                         <section class="panel rank-panel">
                             <div class="panel-header">
@@ -748,7 +804,11 @@ class PersonalCenter extends HTMLElement {
                                 </div>
                                 ${this.renderRankPeriodDropdown('model', this.modelRankPeriod)}
                             </div>
-                            ${this.renderModelRanking(this.modelRankings ?? summary.month_top_models)}
+                            ${this.renderRankingErrorNotice('model')}
+                            ${this.renderModelRanking(
+                                this.modelRankings ??
+                                    (this.modelRankPeriod === DEFAULT_RANK_PERIOD ? summary.rank_top_models : [])
+                            )}
                         </section>
                     </div>
                 `;

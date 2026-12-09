@@ -21,6 +21,7 @@ import fs from 'fs';
 import AdmZip from 'adm-zip';
 import { getTempDir } from '../../../utils/temp.js';
 import { logger } from '../../../utils/logger.js';
+import { copyTree } from '../../../../utils/path.js';
 import { toErrorMessage } from '../../../../common/utils/error.js';
 import { getPlatform } from '../../../../platforms/base.js';
 import {
@@ -108,15 +109,23 @@ function validateCustomSkillName(name: string): string | undefined {
 
 // ── 文件工具 ─────────────────────────────────────────────────────────────
 
-/** 递归复制目录 */
-function copyDirRecursive(src: string, dest: string): void {
-    fs.mkdirSync(dest, { recursive: true });
-    for (const ent of fs.readdirSync(src, { withFileTypes: true })) {
-        const s = path.join(src, ent.name);
-        const d = path.join(dest, ent.name);
-        if (ent.isDirectory()) copyDirRecursive(s, d);
-        else fs.copyFileSync(s, d);
-    }
+// 递归复制目录
+//
+// 用 copyTree 而不是同步递归：同步版会把主进程冻住（大技能目录会卡界面）。选型与
+// 跨平台注意事项见 copyTree 注释。
+//
+// 必须 dereference: true，否则 copyTree 默认会「重建链接」，装出的技能以链接形式依赖
+// 外部目录，源一被移走技能即失效。
+//
+// 实体化也顺带修掉了旧实现的一个缺陷：旧写法是 `isDirectory / else copyFileSync`，
+// 链接既不算目录、又会被 copyFileSync 当文件复制，对目录型链接实测抛 EPERM——即
+// 含目录链接的技能目录**旧实现就装不上**（appmgr 的旧实现另有 isFile 判断，会静默
+// 跳过链接，两者并不对称）。改动后链接目标被正常复制进来。
+//
+// 取舍：链接目标的内容会随实体化一并复制，悬空链接会让安装失败（ENOENT，旧实现同样
+// 失败，只是错误码变成 EPERM）。报错优于装出一个缺文件的技能。
+async function copyDirRecursive(src: string, dest: string): Promise<void> {
+    await copyTree(src, dest, { dereference: true });
 }
 
 /** existsSync 会把悬空链接当作不存在；lstat 让它仍占用技能名称。 */
@@ -153,6 +162,15 @@ function rmRecursive(p: string): void {
     } catch {
         // ignore cleanup failures
     }
+}
+
+/** 异步版删除：优先 fs.promises.rm，缺失时（鸿蒙等）降级为同步实现 */
+async function removeDirRecursive(p: string): Promise<void> {
+    if (typeof fs.promises?.rm === 'function') {
+        await fs.promises.rm(p, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+        return;
+    }
+    rmRecursive(p);
 }
 
 function getZipUncompressedSize(zip: AdmZip): { total: number; error?: string } {
@@ -303,7 +321,7 @@ export abstract class SkillSourceInstaller {
         const cleanup: Array<() => void> = [];
         try {
             const skillDir = await this.resolveToLocalDir(cleanup);
-            return this._installFromLocalDir(skillDir, options);
+            return await this._installFromLocalDir(skillDir, options);
         } catch (e: any) {
             return { success: false, error: e?.message || '安装失败' };
         } finally {
@@ -312,10 +330,10 @@ export abstract class SkillSourceInstaller {
     }
 
     /** 统一落盘流程：校验 SKILL.md → 冲突处理 → 复制落盘 → 刷新缓存 */
-    protected _installFromLocalDir(
+    protected async _installFromLocalDir(
         skillDir: string,
         options: { refresh?: boolean; fallbackName?: string }
-    ): InstallSkillResult {
+    ): Promise<InstallSkillResult> {
         const refresh = options.refresh ?? true;
         const resolved = path.resolve(skillDir);
         if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
@@ -345,10 +363,9 @@ export abstract class SkillSourceInstaller {
                     // 覆盖链接时只移除链接，外部技能目录保持原样。
                     if (fs.lstatSync(destDir).isSymbolicLink()) {
                         fs.unlinkSync(destDir);
-                    } else if (typeof fs.rmSync === 'function') {
-                        fs.rmSync(destDir, { recursive: true, force: true });
                     } else {
-                        rmRecursive(destDir);
+                        // 旧技能目录可能很大，同步 rmSync 会把主进程冻住
+                        await removeDirRecursive(destDir);
                     }
                 } catch (e) {
                     return { success: false, error: `删除旧技能失败: ${toErrorMessage(e)}` };
@@ -371,7 +388,7 @@ export abstract class SkillSourceInstaller {
             // 仅在本次安装创建目录后清理复制失败的残留，避免删除已有路径。
             fs.mkdirSync(destDir);
             createdDestination = true;
-            copyDirRecursive(resolved, destDir);
+            await copyDirRecursive(resolved, destDir);
             // 从 metadata.json 合成的技能需要落盘 SKILL.md
             if (result._synthesized && result._synthesizedMd) {
                 fs.writeFileSync(path.join(destDir, CANONICAL_SKILL_FILENAME), result._synthesizedMd, 'utf8');
@@ -398,7 +415,8 @@ export abstract class SkillSourceInstaller {
             }
             return { success: true, name: result.name };
         } catch (e) {
-            if (createdDestination) rmRecursive(destDir);
+            // 复制到一半的目录可能很大，异步删除避免冻结主进程
+            if (createdDestination) await removeDirRecursive(destDir);
             return { success: false, error: `复制失败: ${toErrorMessage(e)}` };
         }
     }
@@ -996,7 +1014,7 @@ export class SkillInstallManager {
             return { success: false, error: '请指定要删除的技能' };
         }
         const safeName = path.basename(skillId).replace(/[/\\]/g, '');
-        if (!safeName) return { success: false, error: '无效的技能 id' };
+        if (!safeName || safeName === '.' || safeName === '..') return { success: false, error: '无效的技能 id' };
         const skillsDir = path.resolve(this.registry.getSkillsDirectory());
 
         // 优先从缓存中获取真实目录路径，解决 skillId 与实际目录名不一致的问题
@@ -1009,7 +1027,7 @@ export class SkillInstallManager {
         }
 
         const relative = path.relative(skillsDir, targetDir);
-        if (relative.startsWith('..') || path.isAbsolute(relative)) {
+        if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
             return { success: false, error: '无效的技能路径' };
         }
         if (!pathEntryExists(targetDir)) {

@@ -408,6 +408,8 @@ export class ElectronPermissionPromptProvider implements PermissionPromptProvide
                 resourcePath: r.resourcePath
             })),
             toolName: item.toolName,
+            toolDisplayNameKey: item.context?.toolDisplayNameKey,
+            toolDisplayName: item.context?.toolDisplayName,
             prefixOptions: item.prefixOptions,
             timeoutSec: Math.max(1, Math.ceil(remainingMs / 1000)),
             taskId: item.taskInfo?.taskId ?? '',

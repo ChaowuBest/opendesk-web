@@ -730,16 +730,17 @@ export class AgentOfficeEntryWidget extends AgentOperableHTMLElement {
         const view = this.flowReadingView;
         if (!view) return escapeHtml(this.tr('agentoffice.flow.reading.loading'));
         const editable = this.selectedFlow?.status === 'active' && !view.deleting;
+        const intervals = [5, 10, 15, 20, 30, 60].map((minutes) => ({
+            value: String(minutes),
+            label: this.formatText('agentoffice.flow.reading.minutes', { minutes })
+        }));
         return `<h3>${escapeHtml(this.tr('agentoffice.flow.reading.settings'))}</h3><p>${escapeHtml(this.tr(`agentoffice.flow.reading.${view.mode}`))}</p>${view.members.map((member) => `<div class="flow-reading-member"><b>${escapeHtml(member.name ?? this.tr('agentoffice.flow.memberMissing'))}</b><span>${escapeHtml(this.tr(`agentoffice.flow.reading.${member.availability}`))}</span>${editable && member.availability !== 'left' ? `<label>${escapeHtml(this.tr('agentoffice.flow.reading.period'))}${renderDropdownSelect({
             id: `flow-reading-interval-${member.staffId}`,
             label: this.tr('agentoffice.flow.reading.settings'),
             value: String(member.intervalMinutes),
-            options: [5, 10, 15, 20, 30, 60].map((minutes) => ({
-                value: String(minutes),
-                label: this.formatText('agentoffice.flow.reading.minutes', { minutes })
-            })),
+            options: intervals,
             matchTriggerWidth: false,
-            attributes: `data-flow-interval="${escapeHtml(member.staffId)}"`
+            attributes: `data-flow-interval="${escapeHtml(member.staffId)}" data-width-label="${escapeHtml(intervals.at(-1)!.label)}"`
         })}</label>` : `<span>${escapeHtml(this.formatText('agentoffice.flow.reading.minutes', { minutes: member.intervalMinutes }))}</span>`}<span data-reading-next="${escapeHtml(member.staffId)}">${this.renderNextReading(member)}</span>${editable && member.retryBatchId ? `<button class="secondary" data-reading-retry="${escapeHtml(member.staffId)}" data-batch-id="${escapeHtml(member.retryBatchId)}">${escapeHtml(this.tr('agentoffice.flow.reading.retry'))}</button>` : ''}</div>`).join('')}<p>${escapeHtml(this.tr('agentoffice.flow.reading.retryHint'))}</p>`;
     }
 
@@ -1055,7 +1056,7 @@ export class AgentOfficeEntryWidget extends AgentOperableHTMLElement {
             compact: true,
             matchTriggerWidth: false,
             panelAlign: 'end',
-            style: 'min-width: 96px; max-width: 240px'
+            style: 'max-width: 190px'
         })}</label>`;
     }
 

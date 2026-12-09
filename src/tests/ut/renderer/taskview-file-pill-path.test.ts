@@ -133,6 +133,13 @@ describe('task-view file pill path normalization', () => {
         }) => void;
         _openFileContextMenu: (filePath: string, x: number, y: number) => void;
         _dismissFilePillContextMenu: () => void;
+        _handleFilePillContextMenu: (e: {
+            target: Element;
+            preventDefault: () => void;
+            stopPropagation: () => void;
+            clientX: number;
+            clientY: number;
+        }) => void;
     } {
         // 不插入 document：connectedCallback 的完整初始化在 linkedom 下无法运行
         // （与 taskview-message-queue.test.ts 一致，仅创建元素并设置 task_id）
@@ -222,6 +229,34 @@ describe('task-view file pill path normalization', () => {
             ?.dispatchEvent(new window.CustomEvent('click', { bubbles: true }));
 
         expect(writeText).toHaveBeenCalledWith(NORMALIZED_PATH);
+        taskView._dismissFilePillContextMenu();
+    });
+
+    test('工具卡片里的网页文件路径右键弹出同一份文件菜单', () => {
+        // writeFile 写 HTML/HTM 的行内卡不预览，改为右键提供与文件胶囊一致的菜单
+        const taskView = createTaskView();
+        const sidebar = appendSidebar(taskView);
+
+        const pathLink = document.createElement('a');
+        pathLink.setAttribute('data-open-editor', NORMALIZED_PATH);
+        pathLink.setAttribute('data-file-context-path', NORMALIZED_PATH);
+        let prevented = 0;
+        taskView._handleFilePillContextMenu({
+            target: pathLink,
+            preventDefault: () => prevented++,
+            stopPropagation: () => undefined,
+            clientX: 20,
+            clientY: 30
+        });
+
+        expect(prevented).toBe(1);
+        const menu = document.getElementById('od-file-pill-ctx');
+        expect(menu).toBeTruthy();
+        (menu as HTMLElement)
+            .querySelector('[data-action="preview"]')
+            ?.dispatchEvent(new window.CustomEvent('click', { bubbles: true }));
+        expect(sidebar.openFilePreview).toHaveBeenCalledWith(NORMALIZED_PATH);
+
         taskView._dismissFilePillContextMenu();
     });
 });

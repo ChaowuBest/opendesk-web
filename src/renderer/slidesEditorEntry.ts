@@ -9,9 +9,23 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import { bootstrapOpenDeskOfficeSlidesEditor, type ExtensionActionContext } from '@bitclub.ai/opendesk-office/renderer';
+import {
+    bootstrapOpenDeskOfficeSlidesEditor,
+    type EmbeddedEditorOptions,
+    type ExtensionAction,
+    type ExtensionPlacement,
+    type ExtensionActionContext
+} from '@bitclub.ai/opendesk-office/renderer';
+
+interface SlidesExtensionLabels {
+    groupLabel: string;
+    selectionLabel: string;
+    selectionTitle: string;
+}
 
 interface SlidesHostBridge {
+    getExtensionLabels?(): Promise<SlidesExtensionLabels | undefined>;
+    onExtensionLabelsChanged?(callback: (labels: SlidesExtensionLabels) => void): () => void;
     notifyExtensionAction(payload: unknown): void;
 }
 
@@ -20,26 +34,50 @@ const extensionGroupLabel = params.get('extensionGroupLabel');
 const selectionActionLabel = params.get('selectionActionLabel');
 const selectionActionTitle = params.get('selectionActionTitle');
 
-void bootstrapOpenDeskOfficeSlidesEditor({
+const bridge = (window as unknown as { openDeskOfficeHostBridge?: SlidesHostBridge }).openDeskOfficeHostBridge;
+
+function extensionOptions(labels: SlidesExtensionLabels): Partial<EmbeddedEditorOptions> {
+    return {
+        extensionGroupLabel: labels.groupLabel,
+        extensionActions: [
+            {
+                id: 'opendesk-ai-selection',
+                label: labels.selectionLabel,
+                title: labels.selectionTitle,
+                icon: 'sparkles',
+                placements: ['canvas-toolbar'],
+                requiresSelection: true
+            }
+        ]
+    };
+}
+
+const slidesOptions = {
     editor: {
-        ...(extensionGroupLabel ? { extensionGroupLabel } : {}),
-        extensionActions:
-            selectionActionLabel && selectionActionTitle
-                ? [
-                      {
-                          id: 'opendesk-ai-selection',
-                          label: selectionActionLabel,
-                          title: selectionActionTitle,
-                          icon: 'sparkles',
-                          placements: ['canvas-toolbar'],
-                          requiresSelection: true
-                      }
-                  ]
-                : [],
-        onExtensionAction(action, placement, context: ExtensionActionContext) {
-            const bridge = (window as unknown as { openDeskOfficeHostBridge?: SlidesHostBridge })
-                .openDeskOfficeHostBridge;
+        ...(selectionActionLabel && selectionActionTitle
+            ? extensionOptions({
+                  groupLabel: extensionGroupLabel ?? '',
+                  selectionLabel: selectionActionLabel,
+                  selectionTitle: selectionActionTitle
+              })
+            : {}),
+        onExtensionAction(action: ExtensionAction, placement: ExtensionPlacement, context: ExtensionActionContext) {
             bridge?.notifyExtensionAction({ action, placement, context });
         }
+    },
+    onEditorOptionsChanged(apply: (labels: Partial<EmbeddedEditorOptions>) => void) {
+        let receivedUpdate = false;
+        const stop = bridge?.onExtensionLabelsChanged?.((labels) => {
+            receivedUpdate = true;
+            apply(extensionOptions(labels));
+        });
+        void bridge
+            ?.getExtensionLabels?.()
+            .then((labels) => {
+                if (!receivedUpdate && labels) apply(extensionOptions(labels));
+            })
+            .catch(() => undefined);
+        return stop;
     }
-});
+};
+void bootstrapOpenDeskOfficeSlidesEditor(slidesOptions);

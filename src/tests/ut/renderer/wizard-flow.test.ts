@@ -305,6 +305,57 @@ describe('setup wizard flow', () => {
             expect(select.value).toBe('');
         });
 
+        test('carries the Responses template through discovery, verification and saving', async () => {
+            const wizard = wizardForm();
+            wizard.providerTemplates[0].provider_type = 'openai-response';
+            const type = wizard.querySelector('#wizard-provider-type');
+            expect(type.getAttribute('value')).toBe('openai');
+            choose(wizard.querySelector('#wizard-provider-select'), 'preset');
+            expect(type.getAttribute('value')).toBe('openai-response');
+            const api = (window as any).settingAPI;
+            wizard.querySelector('#wizard-fetch-models').click();
+            await settle();
+            expect(api.fetchProviderModels).toHaveBeenCalledWith(
+                expect.objectContaining({ provider_type: 'openai-response' })
+            );
+            choose(wizard.querySelector('#wizard-model-name'), 'manual-model');
+            const saved = { providers: [], models: [] };
+            api.verifyModel = jest.fn(async () => undefined);
+            api.loadSettingObject = async () => saved;
+            api.saveSettingObjectDetailed = async () => ({ data: saved, sideEffectFailures: [] });
+            jest.useFakeTimers();
+            try {
+                await wizard._handleVerifyAndSave();
+                expect(api.verifyModel).toHaveBeenCalledWith(
+                    expect.objectContaining({ provider_type: 'openai-response' })
+                );
+                expect(saved.providers).toEqual([expect.objectContaining({ provider_type: 'openai-response' })]);
+            } finally {
+                jest.useRealTimers();
+            }
+        });
+
+        test('retains a saved Chat Completions protocol when the template defaults to Responses', async () => {
+            const wizard = wizardForm();
+            wizard.providerTemplates[0].provider_type = 'openai-response';
+            const saved = {
+                providers: [{ name: 'preset', base_url: 'https://gateway.test/v1', api_key: 'old', no_proxy: true }],
+                models: []
+            };
+            wizard.currentData = saved;
+            const api = (window as any).settingAPI;
+            api.loadSettingObject = async () => saved;
+            api.saveSettingObjectDetailed = async () => ({ data: saved, sideEffectFailures: [] });
+            choose(wizard.querySelector('#wizard-provider-select'), 'preset');
+            expect(wizard.querySelector('#wizard-provider-type').getAttribute('value')).toBe('openai');
+            expect(wizard.querySelector('#wizard-base-url').value).toBe('https://gateway.test/v1');
+            choose(wizard.querySelector('#wizard-model-name'), 'another-model');
+            expect(await wizard._doSave()).toBe(true);
+            expect(saved.providers).toEqual([
+                expect.objectContaining({ provider_type: 'openai', api_key: 'old', no_proxy: true })
+            ]);
+        });
+
         test('wizard accepts a manually entered model after discovery fails', async () => {
             const wizard = wizardForm();
             choose(wizard.querySelector('#wizard-provider-select'), '__custom__');

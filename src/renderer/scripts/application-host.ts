@@ -16,7 +16,7 @@
 import Alpine from 'alpinejs';
 import { installApplicationFrameProxies } from './application-frame-proxy.js';
 import { initApplicationThemeHost, initApplicationThemeFromAPI } from '../theme/theme-iframe-bridge.js';
-import { createRendererTranslator, onLocalePacksChanged } from '../locale.js';
+import { createRendererTranslator, onLocalePacksChanged, resolveRendererLocale } from '../locale.js';
 import { ApplicationTaskSession } from './application-task-session.js';
 
 /** 将 iframe 内键盘/鼠标事件转发给父窗口，使父窗口的输入监听在子应用中仍能生效 */
@@ -376,7 +376,7 @@ function notifyHostApplicationReady(bundleName: string): void {
     }
 }
 
-async function bootstrapApplication(): Promise<void> {
+async function bootstrapApplication(hasPreloadedSettings: boolean): Promise<void> {
     initApplicationThemeHost();
     await initApplicationThemeFromAPI();
 
@@ -387,6 +387,12 @@ async function bootstrapApplication(): Promise<void> {
     }
 
     installApplicationFrameProxies(applicationBundleName);
+    if (!hasPreloadedSettings) {
+        const hostRoot = window.frameElement?.ownerDocument.documentElement;
+        const hostLocale = hostRoot?.lang;
+        applicationHostT = createRendererTranslator(hostLocale || undefined);
+        document.documentElement.lang = resolveRendererLocale(hostLocale || undefined);
+    }
     if (!window.applicationAPI?.setApplicationBundleName) {
         throw new Error('applicationAPI 未注入。请完全退出后执行 npm run build 再启动；开发模式需重启 electron-vite。');
     }
@@ -423,13 +429,14 @@ async function bootstrapApplication(): Promise<void> {
 
 void (async () => {
     installParentInputForwarding();
-
+    const hasPreloadedSettings = Boolean(window.settingAPI?.loadSettingObject);
     try {
         if (window.settingAPI?.loadSettingObject) {
             const settings = await window.settingAPI.loadSettingObject();
             const fontPreset = settings.gui_config?.font_preset || 'default';
             document.documentElement.setAttribute('data-font-preset', fontPreset);
             applicationHostT = createRendererTranslator(settings);
+            document.documentElement.lang = resolveRendererLocale(settings);
         }
     } catch {
         /* optional */
@@ -443,6 +450,7 @@ void (async () => {
 
     window.settingAPI?.onSettingChanged?.((settings) => {
         applicationHostT = createRendererTranslator(settings);
+        document.documentElement.lang = resolveRendererLocale(settings);
         updateFloatingChatTranslations();
     });
 
@@ -452,13 +460,14 @@ void (async () => {
             ?.loadSettingObject?.()
             .then((settings) => {
                 applicationHostT = createRendererTranslator(settings);
+                document.documentElement.lang = resolveRendererLocale(settings);
                 updateFloatingChatTranslations();
             })
             .catch(() => {});
     });
 
     try {
-        await bootstrapApplication();
+        await bootstrapApplication(hasPreloadedSettings);
     } catch (err) {
         console.error('[application-host] bootstrap failed', err);
         showBootstrapError(err instanceof Error ? err.message : String(err));

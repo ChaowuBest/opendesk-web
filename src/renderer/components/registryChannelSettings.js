@@ -26,7 +26,7 @@
  * 都不重建整个面板——设置界面的其它 Tab 状态与滚动位置因此不会被搅乱。
  */
 
-import { createRendererTranslator } from '../locale.ts';
+import { createRendererTranslator, resolveRendererLocale } from '../locale.ts';
 import { showConfirmModal, MODAL_CSS, detectDarkMode } from './confirmModal.ts';
 import { escapeHtml } from '../../common/utils/escape.js';
 
@@ -139,7 +139,10 @@ export class RegistryChannelSettings extends HTMLElement {
     async initialize() {
         try {
             const settings = await window.settingAPI?.loadSettingObject?.();
-            if (settings) this._t = createRendererTranslator(settings);
+            if (settings) {
+                this._locale = resolveRendererLocale(settings);
+                this._t = createRendererTranslator(settings);
+            }
         } catch {
             /* 拿不到设置里的语言就用默认语言 */
         }
@@ -224,7 +227,7 @@ export class RegistryChannelSettings extends HTMLElement {
         if (count) {
             // 加载中 / 出错时不留一个「共 0 个仓库」的错数：空内容由 :empty 规则整块隐藏
             count.textContent =
-                this._loading || this._error ? '' : this._t(this._k('count'), { count: this._channels.length });
+                this._loading || this._error ? '' : this._t(this._k(this._channels.length === 1 && (this._locale ?? resolveRendererLocale()).split('-')[0] === 'en' ? 'countOne' : 'count'), { count: this._channels.length });
         }
         if (this._loading) {
             list.innerHTML = `<div class="${prefix}-empty">${escapeHtml(this._t(this._k('loading')))}</div>`;
@@ -339,7 +342,7 @@ export class RegistryChannelSettings extends HTMLElement {
             confirmText: this._t(this._k('delete')),
             cancelText: this._t('common.cancel')
         });
-        if (!confirmed) return;
+        if (!confirmed || !this.isConnected) return;
         try {
             const channels = await this.callMainWorld(this.config.api.remove, id);
             this._applyChannels(channels);

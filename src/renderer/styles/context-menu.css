@@ -344,7 +344,8 @@ html[data-theme='dark'] .bc-dropdown::-webkit-scrollbar-thumb,
     display: flex;
     flex-direction: column;
 }
-.ctx-rich-label {
+.ctx-rich-label,
+#agent-input-node-btn-options .od-dropdown-option-label {
     font-size: 12.5px;
     font-weight: 500;
     color: var(--ctx-ink2);
@@ -356,7 +357,8 @@ html[data-theme='dark'] .bc-dropdown::-webkit-scrollbar-thumb,
 .ctx-item-rich:hover .ctx-rich-label {
     color: var(--ctx-ink);
 }
-.ctx-rich-desc {
+.ctx-rich-desc,
+#agent-input-node-btn-options .od-dropdown-description {
     font-size: 11px;
     color: var(--ctx-ink3);
     margin-top: 3px;
@@ -694,9 +696,27 @@ html[data-theme='dark'] .ctx-menu-list::-webkit-scrollbar-thumb,
 .od-model-picker-back[hidden] {
     display: none;
 }
+#agent-input-model-panel .ctx-item.active,
+#agent-input-model-effort-submenu .ctx-item.active {
+    --od-dropdown-active: var(--ctx-accent-soft);
+}
 .od-model-picker-panel .ctx-item:focus-visible {
     outline: 1px solid var(--od-dropdown-accent);
     outline-offset: -1px;
+}
+/* 搜索框外沿与模型条目的图标左对齐：搜索框两侧留白加大，条目左侧内边距收小 */
+.od-model-picker-panel .ctx-search {
+    margin: 8px 12px 4px;
+}
+.od-model-picker-panel .ctx-menu-list .ctx-item {
+    padding-inline-start: 8px;
+}
+/* 选中勾紧跟模型名，右侧徽标保持右对齐，避免有勾的行走样 */
+.od-model-picker-option .ctx-label {
+    flex: 0 1 auto;
+}
+.od-model-picker-spacer {
+    flex: 1 1 auto;
 }
 .od-model-picker-expand {
     display: grid;
@@ -730,6 +750,17 @@ html[data-theme='dark'] .ctx-menu-list::-webkit-scrollbar-thumb,
 /* 面板宽度与 positionPanel 传参保持一致 */
 #agent-input-skill-panel {
     width: 312px;
+}
+/* 搜索框外沿与技能条目图标左对齐：与模型菜单同一规格 */
+#agent-input-skill-panel .ctx-search {
+    margin: 8px 12px 4px;
+}
+#agent-input-skill-panel .ctx-menu-list .ctx-item-rich {
+    padding-inline-start: 8px;
+}
+/* 底部「安装技能」虚线框跟随同一条左基线 */
+#agent-input-skill-panel .ctx-menu-footer {
+    padding-inline: 12px;
 }
 #agent-input-autocomplete {
     width: 300px;

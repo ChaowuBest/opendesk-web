@@ -11,6 +11,7 @@ import path from 'path';
 import { Marked } from 'marked';
 import markedKatex from 'marked-katex-extension';
 import { createSafeMarkdownParser, RAW_FALLBACK_CLASS } from '../../common/markdown/safe-render.js';
+import { latexMath } from '../../common/markdown/latex-math.js';
 
 function createParser(options?: Parameters<typeof createSafeMarkdownParser>[1]) {
     const marked = new Marked();
@@ -149,6 +150,68 @@ describe('parseMarkdownSafe 基础行为', () => {
 });
 
 describe('parseMarkdownSafe 与整体渲染的一致性', () => {
+    test('完整保留包含空行的 LaTeX 行间公式', async () => {
+        const { marked, parseMarkdownSafe } = createParser({ maxChunkLength: 256 });
+        marked.use(latexMath);
+        const math = '\\[\n' + 'x+'.repeat(90) + '\n\n' + 'y+'.repeat(90) + 'z\n\\]\n\n';
+        const src = paragraphFiller(4) + math + paragraphFiller(4);
+        const html = await parseMarkdownSafe(src);
+        expect(html).toContain('katex-display');
+        expect(html).toBe(await marked.parse(src));
+    });
+
+    test('并发渲染等待同一次 LaTeX 能力检测完成', async () => {
+        const marked = new Marked().use(latexMath);
+        const started = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const render = createSafeMarkdownParser(
+            async (src) => {
+                if (src === '\\[\nx\n\\]') {
+                    started.resolve();
+                    await release.promise;
+                }
+                return marked.parse(src);
+            },
+            { maxChunkLength: 256 }
+        );
+        const src = paragraphFiller(4) + '\\[\n' + 'x+'.repeat(90) + '\n\n' + 'y+'.repeat(90) + 'z\n\\]\n\n';
+        const first = render(src);
+        await started.promise;
+        const second = render(src);
+        release.resolve();
+        const expected = await marked.parse(src);
+        expect(await Promise.all([first, second])).toEqual([expected, expected]);
+    });
+
+    test('公式结束位置与整体解析一致，涵盖标题后的开栏、转义闭合符和 CRLF', async () => {
+        const { marked, parseMarkdownSafe } = createParser({ maxChunkLength: 256 });
+        marked.use(latexMath);
+        const math = [
+            '# 计算',
+            '  \\[',
+            '\\begin{aligned}',
+            'x=' + '1+'.repeat(70) + '2\\\\]',
+            '',
+            'y=' + '2+'.repeat(70) + '3',
+            '\\end{aligned}',
+            '\\]',
+            '',
+            ''
+        ].join('\r\n');
+        const src = paragraphFiller(4) + math + paragraphFiller(4);
+        const html = await parseMarkdownSafe(src);
+        expect(html).toContain('katex-display');
+        expect(html).toBe(await marked.parse(src));
+    });
+
+    test('公式后的超长段落仍受分块保护', async () => {
+        const { marked, parseMarkdownSafe } = createParser({ maxChunkLength: 256 });
+        marked.use(latexMath);
+        const html = await parseMarkdownSafe('\\[\nx\n\\]\n' + '[x](y '.repeat(600));
+        expect(html).toContain('katex-display');
+        expect(html).toContain(RAW_FALLBACK_CLASS);
+    });
+
     test('超限的正常长文档分块渲染后与整体渲染输出一致', async () => {
         const { marked, parseMarkdownSafe } = createParser({ maxChunkLength: 2048 });
         const src = buildLargeNormalDocument(16 * 1024);

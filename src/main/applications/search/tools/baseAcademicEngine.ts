@@ -9,6 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { t } from '../locale/index.js';
 import { BaseTool } from '../../../aikernel/tool';
 import { ToolCall } from '../../../aikernel/messages';
 import { Card } from '../../../tui/components/card';
@@ -78,12 +79,14 @@ export abstract class BaseAcademicSearchEngine extends BaseTool<typeof ACADEMIC_
         const query = toolcall.args_object?.['query'] as string | undefined;
         return renderSearchToolCall({
             icon: this.guiIcon,
-            title: `${this.engineName} 论文搜索`,
+            title: t('search.card.academic', { engine: this.engineName }),
             toolcall,
             query,
             resultCountExtractor: (result) => {
                 const match = result.match(/\*\*结果数量\*\*:\s*(\d+)/);
-                return match ? `${match[1]} 篇论文` : null;
+                return match
+                    ? t(match[1] === '1' ? 'search.card.paper' : 'search.card.papers', { count: match[1] })
+                    : null;
             }
         });
     }

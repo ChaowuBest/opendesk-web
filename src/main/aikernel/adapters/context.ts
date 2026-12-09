@@ -26,6 +26,9 @@ export interface AdapterMessageBuildOptions {
     activeContext?: ActiveContextView;
     toolResultOverrides?: Map<string, string>;
     assistantReplayByMessageId?: Map<string, AssistantReplayInstruction>;
+    /** 请求末尾的内部上下文（TailCards）。只作为适配器选项传入一次：投影层
+     * （buildContextProjection）负责把它变成请求的最后一条消息；若同时把同一份
+     * tail 拼进 chatContext，请求体里会出现两份 Tail。 */
     requestTailText?: string;
     /** 发起请求的任务 id：仅供外置图片回灌（withHydratedToolImages）做严格的
      * artifacts/<taskId>/images/ 目录校验，不参与消息投影与序列化。 */
@@ -162,10 +165,9 @@ export function resolveAssistantMessageParts(
                 `assistant replay roundRef message mismatch: expected ${message.message_id}, got ${roundRef.assistantMessageId}`
             );
         }
-        return message.content.slice(roundRef.startPartIndex);
     }
 
-    const startPartIndex = replayInstruction?.startPartIndex;
+    const startPartIndex = roundRef?.startPartIndex ?? replayInstruction?.startPartIndex;
     if (startPartIndex === undefined) {
         return message.content;
     }
@@ -173,6 +175,19 @@ export function resolveAssistantMessageParts(
         throw new Error(`invalid assistant replay startPartIndex: ${startPartIndex}`);
     }
     return message.content.slice(startPartIndex);
+}
+
+export function resolvePreloadedSkillCallIds(parts: ReadonlyArray<AssistantMessagePart>): ReadonlySet<string> {
+    const ids = new Set<string>();
+    for (const part of parts) {
+        if (part.type !== 'tool_call') continue;
+        for (const call of part.toolcalls) {
+            if (call.tool_name === 'skill-manager-LoadSkill' && call.id.startsWith('preload_')) {
+                ids.add(call.id);
+            }
+        }
+    }
+    return ids;
 }
 
 export function buildToolDefinitions(chatContext: ChatContext): AdapterToolDefinition[] {

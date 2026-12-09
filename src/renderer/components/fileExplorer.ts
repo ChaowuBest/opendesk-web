@@ -45,6 +45,7 @@ import {
     OPENDESK_OFFICE_EDITOR_VISIBLE_CHANNEL
 } from '@bitclub.ai/opendesk-office/host-events';
 import type { WorkspaceFocusLayoutState } from './workspaceFocusLayout.js';
+import { renderPanelFullscreenButton } from './panelFullscreen.js';
 import type { AgentInputRequest } from '../input/agentInputRequest.js';
 import { createSlidesSelectionInputRequest } from '../applications/office/slidesSelectionInput.js';
 import { OPENDESK_OFFICE_PARTITION, type OfficeEditorKind } from '../../common/officeWebview.js';
@@ -710,7 +711,7 @@ export function getFileExplorerCSS(): string {
 
         /* When browser is fullscreen, hide preview */
         .ws-browser--fullscreen { flex: 1 !important; }
-        .ws-browser--fullscreen ~ .ws-preview { display: none !important; }
+        .ws-browser--fullscreen:not(.ws-browser--hidden) ~ .ws-preview { display: none !important; }
 
         /* When preview is fullscreen, hide browser */
         .ws-preview--fullscreen { flex: 1 !important; min-height: 0 !important; }
@@ -1289,6 +1290,7 @@ export class FileExplorer {
     };
     private _browserFullscreen = false;
     private _previewFullscreen = false;
+    private _officeLocaleDispose: (() => void) | null = null;
     private _officeClosePending = false;
     private _officeCloseApproved = false;
     private _taskId: string | null = null;
@@ -1301,6 +1303,8 @@ export class FileExplorer {
 
     /** Also called when the containing panel is detached, even if Office cannot close. */
     stopWatchingFile(): void {
+        this._officeLocaleDispose?.();
+        this._officeLocaleDispose = null;
         this._fileWatchVersion += 1;
         this._watchedFilePath = null;
         this._fileWatchDispose?.();
@@ -1375,6 +1379,7 @@ export class FileExplorer {
     onOpenInBrowser: ((filePath: string) => void) | null = null;
     /** 聚焦内容的工作区布局变化回调（由 task-artifacts 协调外层布局） */
     onWorkspaceFocusLayoutChange: ((state: WorkspaceFocusLayoutState) => void) | null = null;
+    isPanelFullscreen: (() => boolean) | null = null;
     onAgentInputRequest: ((request: AgentInputRequest) => void) | null = null;
 
     setTaskId(taskId: string): void {
@@ -1395,6 +1400,7 @@ export class FileExplorer {
         if (this._selectedFile && this._watchedFilePath !== this._selectedFile) {
             this._watchSelectedFile(this._selectedFile);
         }
+        this._watchOfficePreviewLocale();
     }
 
     setDirectoryBrowserVisible(visible: boolean): void {
@@ -1460,10 +1466,16 @@ export class FileExplorer {
     /**
      * 重置所有状态并重新加载工作空间。
      * 切换任务 / 切换工作空间时调用。
+     *
+     * 用户展开的目录树按 workspace 记忆：切到别的任务再切回来（或同一任务重复刷新）
+     * 都保留原来的展开状态，只有真正换了一个 workspace 才清空。任务被关闭后
+     * 视图本身会被销毁，记忆随之丢失，这符合预期。
+     *
      * @param workspace 可选的任务级工作空间路径，传入后优先使用而非全局 default_workspace
+     * @returns 是否真正执行了刷新；Office 文档未关闭时会被推迟并返回 false
      */
-    refresh(workspace?: string): void {
-        if (this._deferUntilOfficeCanClose(() => this.refresh(workspace))) return;
+    refresh(workspace?: string): boolean {
+        if (this._deferUntilOfficeCanClose(() => this.refresh(workspace))) return false;
         this.stopWatchingFile();
         for (const [dir, watch] of this._directoryWatches) this._stopDirectoryWatch(dir, watch);
         this._directoryLoads.clear();
@@ -1481,19 +1493,25 @@ export class FileExplorer {
         this._editorDirty = false;
         this._editorStatus = 'idle';
         this._destroyEditorInstance();
-        this._taskWorkspace = workspace == null ? null : normalizeExplorerFilePath(workspace);
+        const nextWorkspace = workspace == null ? null : normalizeExplorerFilePath(workspace);
+        // 换了 workspace 才丢弃展开态与目录缓存；同一 workspace 刷新时保留，
+        // 否则切回任务会看到目录树整棵被收起来
+        if (this._taskWorkspace !== nextWorkspace) {
+            this._expandedPaths.clear();
+            this._childrenCache.clear();
+            this._gridPath = null;
+        }
+        this._taskWorkspace = nextWorkspace;
         this._workspaceRequested = false;
         this._workspaceRoot = null;
         this._workspaceError = null;
-        this._expandedPaths.clear();
-        this._childrenCache.clear();
-        this._gridPath = null;
         this._selectedFile = null;
         this._previewState = { status: 'idle' };
         this._notifyWorkspaceFocusLayoutChange();
         if (this._container) {
             void this._ensureWorkspaceLoaded();
         }
+        return true;
     }
 
     /**
@@ -1692,13 +1710,27 @@ export class FileExplorer {
     /**
      * 选中并预览指定文件。
      * 可由外部调用（如工具卡片中的"查看文件"按钮）。
+     * @param line 指定行号时即使文件已选中也重新定位（工具卡片跳行需要真正跳过去）
      */
     selectFile(filePath: string, line?: number, onSwitchBlocked?: () => void): void {
         // 从对话点击打开的文件可能是 Windows 反斜杠绝对路径，而树/网格条目与
         // workspaceRoot 均使用正斜杠。统一规范化后再存储/匹配，保证分级导航、
         // 树高亮与 listDirectory 传参一致（否则反斜杠文件路径会被误当目录扫描）。
         filePath = normalizeExplorerFilePath(filePath);
-        if (this._selectedFile === filePath && isOfficeDocument(filePath)) return;
+        // 已经选中同一个文件且不处于可编辑态：整条预览链路（停止文件监听、销毁编辑器、
+        // 置 loading、重建 Ace）走一遍毫无意义，界面还会闪一次加载。带行号时仍需跳行，
+        // 因此只在未指定行号时短路。
+        // 可编辑态必须放行：右键「预览」、面包屑里点当前文件都是 selectFile(同一路径)，
+        // 语义就是退出编辑态退回只读预览，短路会把这次操作吞掉。只读 Ace 预览同样
+        // 是 _editorMode，但它本就是「预览」，重复点击走短路才符合预期。
+        if (
+            this._selectedFile === filePath &&
+            (!this._editorMode || this._editorReadOnly) &&
+            this._previewState.status !== 'error' &&
+            (line == null || line <= 0)
+        ) {
+            return;
+        }
         if (this._deferUntilOfficeCanClose(() => this.selectFile(filePath, line, onSwitchBlocked), onSwitchBlocked)) {
             return;
         }
@@ -2263,6 +2295,8 @@ export class FileExplorer {
                         if (shouldUseAcePreview(this._selectedFile)) {
                             void this._toggleEditorReadOnly();
                         } else {
+                            // 从编辑器模式退回渲染预览：selectFile 在编辑态下不会短路，
+                            // 会走完整链路退出编辑态并重建预览
                             this.selectFile(this._selectedFile);
                         }
                     }
@@ -3030,6 +3064,8 @@ export class FileExplorer {
         if (!rn) return;
         const el = rn.querySelector<HTMLElement>('[data-preview-root]');
         if (!el) return;
+        this._officeLocaleDispose?.();
+        this._officeLocaleDispose = null;
         el.innerHTML = this._renderPreviewHtml();
         el.classList.toggle('ws-preview--collapsed', !this._selectedFile);
         el.classList.toggle('ws-preview--unsupported', this._isPreviewUnsupported());
@@ -3054,6 +3090,20 @@ export class FileExplorer {
             this._attachSvgPreview(el);
             this._attachImagePreview(el);
         }
+    }
+
+    private _watchOfficePreviewLocale(): void {
+        const config = this._selectedFile && getOfficeEditorConfig(this._selectedFile);
+        const webview = this._rootNode?.querySelector('.ws-office-editor-frame');
+        if (!config || !webview || this._officeLocaleDispose) return;
+        const update = () => {
+            if (!webview.isConnected) return;
+            webview.setAttribute('title', t(config.titleKey));
+            const loadingText = this._rootNode?.querySelector('.ws-office-editor-loading-text');
+            if (loadingText) loadingText.textContent = t('renderer.fileExplorer.preview.loadingEditor');
+        };
+        update();
+        this._officeLocaleDispose = window.settingAPI?.onSettingChanged?.(update) ?? null;
     }
 
     private _mountOfficeEditor(filePath: string, editorConfig: OfficeEditorConfig): void {
@@ -3117,6 +3167,7 @@ export class FileExplorer {
         host.classList.add('ws-office-editor-loading');
         host.innerHTML = renderOfficeEditorLoadingIndicator();
         host.prepend(webview);
+        this._watchOfficePreviewLocale();
     }
 
     private _isPreviewUnsupported(): boolean {
@@ -3393,6 +3444,9 @@ export class FileExplorer {
                 <span>${t('renderer.fileExplorer.preview.empty')}</span>
             </div>`;
         }
+        const fullscreenButton = this._previewFullscreen
+            ? renderPanelFullscreenButton('ws-fullscreen-btn', this.isPanelFullscreen?.() ?? false, t)
+            : '';
         if (this._editorMode) {
             // 只读预览模式：显示预览风格头部（编辑按钮 + 全屏 + 关闭）
             if (this._editorReadOnly) {
@@ -3402,6 +3456,7 @@ export class FileExplorer {
                     ${this._renderBreadcrumbHtml()}
                     <span class="ws-mode-tag ws-mode-readonly">${t('renderer.fileExplorer.preview.readonly')}</span>
                     <button class="ws-fullscreen-btn" data-action="open-editor"><i class="fas fa-pen-to-square"></i><span class="ws-btn-label">${t('renderer.fileExplorer.preview.btnEdit')}</span></button>
+                    ${fullscreenButton}
                     <button class="ws-preview-close" data-preview-close>
                         <i class="fas fa-xmark"></i><span class="ws-btn-label">${t('renderer.fileExplorer.preview.btnClose')}</span>
                     </button>
@@ -3428,6 +3483,7 @@ export class FileExplorer {
                 <button class="ws-fullscreen-btn" data-action="editor-preview">
                     <i class="fas fa-eye"></i><span class="ws-btn-label">${t('renderer.fileExplorer.preview.btnPreview')}</span>
                 </button>
+                ${fullscreenButton}
                 <button class="ws-preview-close" data-action="editor-close">
                     <i class="fas fa-xmark"></i><span class="ws-btn-label">${t('renderer.fileExplorer.preview.btnClose')}</span>
                 </button>
@@ -3460,6 +3516,7 @@ export class FileExplorer {
                     ? `<button class="ws-fullscreen-btn" data-action="open-editor"><i class="fas fa-pen-to-square"></i><span class="ws-btn-label">${t('renderer.fileExplorer.preview.btnEdit')}</span></button>`
                     : ''
             }
+            ${fullscreenButton}
             <button class="ws-preview-close" data-preview-close>
                 <i class="fas fa-xmark"></i><span class="ws-btn-label">${t('renderer.fileExplorer.preview.btnClose')}</span>
             </button>

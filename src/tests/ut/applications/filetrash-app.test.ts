@@ -41,14 +41,14 @@ describe('filetrash application registration', () => {
         expect(application.getName()).toBe('Trash');
     });
 
-    test('restoreEntry rejects missing identifiers instead of touching the trash root', () => {
+    test('restoreEntry rejects missing identifiers instead of touching the trash root', async () => {
         setRuntimeLocale('zh-CN');
         // 失败提示直接进用户可见的结果弹窗，必须走应用词典而不是英文技术信息
-        expect(application.restoreEntry('', '11111111-2222-4333-8444-555555555555', false)).toEqual({
+        await expect(application.restoreEntry('', '11111111-2222-4333-8444-555555555555', false)).resolves.toEqual({
             restored: false,
             message: '缺少任务或文件标识'
         });
-        expect(application.restoreEntry('task_a', '', false).restored).toBe(false);
+        expect((await application.restoreEntry('task_a', '', false)).restored).toBe(false);
     });
 
     test('exposes exactly the main-world methods the entry widget calls', () => {
@@ -65,7 +65,7 @@ describe('filetrash application registration', () => {
     test('失败原因走应用词典而不是英文技术信息', async () => {
         setRuntimeLocale('zh-CN');
         // 非法 uuid 在触碰文件系统前就被拒绝：这里验证的是文案本地化，不是文件操作
-        expect(application.restoreEntry('task_a', 'not-a-uuid', false)).toEqual({
+        await expect(application.restoreEntry('task_a', 'not-a-uuid', false)).resolves.toEqual({
             restored: false,
             message: '文件标识无效',
             code: 'invalid_uuid'

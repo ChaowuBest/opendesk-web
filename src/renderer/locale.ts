@@ -223,3 +223,7 @@ export function createRendererTranslator(
 ): (key: string, params?: Record<string, string | number>) => string {
     return createTranslator(translations, localeSetting);
 }
+
+export function displayTaskName(name: string | null | undefined, translate: (key: string) => string): string {
+    return !name || name === zhCn['renderer.sidebar.unnamedTask'] ? translate('renderer.sidebar.unnamedTask') : name;
+}

@@ -74,6 +74,32 @@ describe('sidebar appearance capability branding', () => {
         );
     });
 
+    test('隐藏 Logo 时展开和折叠状态都不显示品牌图标，恢复默认外观时重新显示', () => {
+        const sidebar = createSidebar();
+        document.documentElement.dataset.theme = 'light';
+        sidebar._applyAppearance({ appLogoUrl: null });
+
+        const icon = sidebar.querySelector('#sidebar-icon');
+        const collapsedIcon = sidebar.querySelector('#sidebar-icon-collapsed');
+        const expandIcon = sidebar.querySelector('#sidebar-expand-icon');
+        expect(icon.hidden).toBe(true);
+        expect(collapsedIcon.hidden).toBe(true);
+        expect(expandIcon.hidden).toBe(false);
+        expect(sidebar.querySelector('#sidebar-banner').textContent).toBe('OpenDesk');
+
+        document.documentElement.dataset.theme = 'dark';
+        sidebar._updateBannerForTheme();
+        expect(icon.hidden).toBe(true);
+        expect(collapsedIcon.hidden).toBe(true);
+
+        sidebar._applyAppearance({});
+        expect(icon.hidden).toBe(false);
+        expect(collapsedIcon.hidden).toBe(false);
+        expect(expandIcon.hidden).toBe(true);
+        expect(icon.getAttribute('src')).toBe('./images/icon_round_dark.png');
+        expect(collapsedIcon.getAttribute('src')).toBe('./images/icon_round_dark.png');
+    });
+
     test('描述覆盖生效后副标题显示自定义文案，未覆盖时回退默认标语', () => {
         const sidebar = createSidebar();
         sidebar._applyAppearance({

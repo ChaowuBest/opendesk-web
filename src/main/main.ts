@@ -48,6 +48,7 @@ import {
     isDebugLogEnabled,
     isOpendeskDebugMode
 } from './utils/setting.js';
+import { getRendererSettings, getSettingsForSave } from './applications/settings/renderer-snapshot.js';
 import { saveSettingObject, importQuickPassConfiguration } from './applications/settings/service.js';
 import { QuickPassHelper } from './utils/quickpass.js';
 import { getWindowsDrives } from './utils/drives.js';
@@ -107,6 +108,7 @@ import { registerTaskTransferHandlers } from './utils/task-transfer-ipc.js';
 import { refreshRuntimePreferredSystemLanguages } from './utils/system-language-refresh.js';
 import * as taskTransfer from './aikernel/task/transfer.js';
 import { releaseTaskMemory } from './aikernel/task/memory.js';
+import { TaskView } from './aikernel/task/view.js';
 import { readExternalizedImageFile } from './aikernel/task/image-externalization.js';
 import { saveTaskExportHtml } from './utils/export-html-writer.js';
 import { exportLogEntries } from './utils/export-log.js';
@@ -122,7 +124,8 @@ import {
     getEmbeddedOpenDeskOfficeEditorKind,
     isEmbeddedOpenDeskOfficeContents,
     registerEmbeddedOpenDeskOffice,
-    requestCloseOpenDeskOfficeContents
+    requestCloseOpenDeskOfficeContents,
+    updateEmbeddedOpenDeskOfficeLocale
 } from './office/openDeskOfficeHost.js';
 import { isOpenDeskOfficePartition } from '../common/officeWebview.js';
 import { ChannelMgrApplication } from './applications/channelmgr/app.js';
@@ -163,9 +166,9 @@ import { buildTaskContextDiagnostics } from './aikernel/context/task-diagnostics
 import {
     lookupKnownContextSize,
     lookupKnownMaxOutputTokens,
-    resolveModelVisionSupport,
-    resolveModelReasoningEfforts
+    resolveModelVisionSupport
 } from './utils/model-context.js';
+import { resolveModelReasoningEfforts } from './aikernel/adapters/model-reasoning.js';
 import { fetchModelUrl } from './utils/model-network.js';
 import { fetchProviderModelNames } from './utils/provider-models.js';
 import { LLM } from './aikernel/llm.js';
@@ -694,6 +697,7 @@ async function initBrowserSession() {
         initializeBrowserCredentials();
         const ses = await BrowserManager.initSession('persist:opendesk-browser');
         if (ses) {
+            ses.setUserAgent(ses.getUserAgent(), getLocale());
             logger.info(
                 `Browser session initialized (partition: persist:opendesk-browser), storage: ${ses.storagePath || (ses as any).getStoragePath?.() || 'default'}`
             );
@@ -1522,10 +1526,17 @@ const registerFeaturesAPIHandlers = () => {
         return { status: 'ok', data: getFeatureStatePayload() };
     });
     const broadcast = () => broadcastToAllWindows('features:changed', getFeatureStatePayload());
+    let experimentsDisabled = getFeatureManager().isFeatureDisabled('experimental_features');
     // 特性级与应用级禁用都在同一份快照里，两类变化都要推送，否则渲染端的
     // disabledApplications 会停留在启动时的快照（应用入口/iframe/搜索按钮不跟着更新）
     featuresBroadcastSubscriptions = [
-        getFeatureManager().onFeaturesChanged(broadcast),
+        getFeatureManager().onFeaturesChanged(() => {
+            broadcast();
+            const disabled = getFeatureManager().isFeatureDisabled('experimental_features');
+            if (disabled === experimentsDisabled) return;
+            experimentsDisabled = disabled;
+            broadcastRendererSettings();
+        }),
         getFeatureManager().onApplicationsChanged(broadcast)
     ];
 };
@@ -1707,7 +1718,7 @@ const registerTaskManagerAPIHandlers = () => {
             return { status: 'error', message: error?.message || String(error) };
         }
     });
-    ipcMain.handle('taskManager:removeTask', (event, taskId) => {
+    ipcMain.handle('taskManager:removeTask', (_event, taskId, includeRemovedIds = false) => {
         const removedTaskIds = globalState.taskManagerState.removeTask(taskId);
         if (removedTaskIds.length === 0) {
             return { status: 'error', message: `task ${taskId} not found` };
@@ -1717,7 +1728,7 @@ const registerTaskManagerAPIHandlers = () => {
             sessionMemoryRenderCache.delete(removedId);
         }
         publishTaskTodosCleared(removedTaskIds);
-        return { status: 'ok', data: taskId };
+        return { status: 'ok', data: includeRemovedIds ? removedTaskIds : taskId };
     });
     /**
      * 前台关闭/驱逐任务视图时，回收该任务在 main 进程中的重量级内存
@@ -1760,6 +1771,61 @@ const registerTaskManagerAPIHandlers = () => {
         }
         task.rename(newName);
         return { status: 'ok' };
+    });
+    const legacyFavoritesOrigin = (frameUrl: string | undefined): string | undefined => {
+        if (!frameUrl || !URL.canParse(frameUrl)) return undefined;
+        const url = new URL(frameUrl);
+        if (url.protocol === 'file:') return 'file:';
+        if (url.protocol === 'http:' || url.protocol === 'https:') return url.origin;
+        return undefined;
+    };
+    const getTaskView = (origin: string | undefined) => {
+        const taskView = globalState.taskManagerState.taskView;
+        if (!taskView.isAvailable) return { status: 'error', message: 'task view unavailable' };
+        return {
+            status: 'ok',
+            data: {
+                favorited_tasks: taskView.favoritedTasks,
+                legacy_favorites_migrated: origin !== undefined && taskView.hasMigratedLegacyFavorites(origin)
+            }
+        };
+    };
+    /** 从主进程读取置顶列表及当前来源的迁移状态。 */
+    ipcMain.handle('taskManager:getTaskView', (event) => {
+        return getTaskView(legacyFavoritesOrigin(event.senderFrame?.url));
+    });
+    /** 切换置顶状态，返回切换后的完整置顶列表，避免渲染进程自行推导。 */
+    ipcMain.handle('taskManager:toggleFavoriteTask', async (_event, taskId) => {
+        if (typeof taskId !== 'string' || !taskId) {
+            return { status: 'error', message: 'invalid task id' };
+        }
+        const taskView = globalState.taskManagerState.taskView;
+        // 用主进程的完整任务表归一化：渲染进程只有分页后的可见任务，不能作为校正依据
+        const parentById = new Map(
+            globalState.taskManagerState.tasks.map((task) => [task.task_id, task.parent_id] as const)
+        );
+        const favorited = await taskView.toggleFavorite(taskId, parentById);
+        if (favorited === undefined) {
+            return { status: 'error', message: 'failed to update favorite task' };
+        }
+        return { status: 'ok', data: { favorited_tasks: taskView.favoritedTasks } };
+    });
+    /**
+     * 旧版本把置顶存在渲染进程 localStorage（键 od_favorited_tasks）里，
+     * 主进程按发送窗口的 origin 记录迁移。只有该来源确认落盘后，渲染进程才清除旧键。
+     */
+    ipcMain.handle('taskManager:migrateLegacyFavorites', async (event, legacyTaskIds) => {
+        const origin = legacyFavoritesOrigin(event.senderFrame?.url);
+        if (!origin) return { status: 'error', message: 'invalid legacy favorites origin' };
+        const ids = Array.isArray(legacyTaskIds)
+            ? legacyTaskIds.filter((id): id is string => typeof id === 'string')
+            : [];
+        const taskView = globalState.taskManagerState.taskView;
+        const parentById = new Map(
+            globalState.taskManagerState.tasks.map((task) => [task.task_id, task.parent_id] as const)
+        );
+        await taskView.migrateLegacyFavorites(origin, ids, parentById);
+        return getTaskView(origin);
     });
     ipcMain.handle('taskManager:updateTaskWorkspace', async (_event, taskId, newWorkspace) => {
         const task = globalState.taskManagerState.getTask(taskId);
@@ -1856,8 +1922,8 @@ const registerTaskManagerAPIHandlers = () => {
     ipcMain.handle('taskManager:editGoal', async (_event, taskId, objective, options) => {
         return guiGoalOperations.editGoal(taskId, objective, options);
     });
-    ipcMain.handle('taskManager:addGoalSupplement', async (_event, taskId, content) => {
-        return guiGoalOperations.addGoalSupplement(taskId, content);
+    ipcMain.handle('taskManager:addGoalSupplement', async (_event, taskId, details) => {
+        return guiGoalOperations.addGoalSupplement(taskId, details);
     });
     ipcMain.handle('taskManager:pauseGoal', async (_event, taskId) => {
         return guiGoalOperations.pauseGoal(taskId);
@@ -1869,9 +1935,12 @@ const registerTaskManagerAPIHandlers = () => {
         return guiGoalOperations.clearGoal(taskId);
     });
     ipcMain.handle('taskManager:subscribeTaskUpdate', (event, taskId) => {
-        const task = globalState.taskManagerState.getTask(taskId);
+        const { task, corrupted } = globalState.taskManagerState.getTaskLoadResult(taskId);
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
+        }
+        if (corrupted) {
+            return { status: 'error', code: 'TASK_CORRUPTED', message: t('task.corrupted.detail', { taskId }) };
         }
 
         if (!event.senderFrame) {
@@ -2000,6 +2069,42 @@ const registerTaskManagerAPIHandlers = () => {
     });
     ipcMain.handle('taskManager:getAttachmentFileSupport', () => {
         return { status: 'ok', data: getAttachmentFileSupport() };
+    });
+    ipcMain.handle('taskManager:steerMessage', (_event, taskId, details) => {
+        const task = globalState.taskManagerState.getTask(taskId);
+        if (!task) return { status: 'error', code: 'not_found', messageKey: 'chat.steer.notFound' };
+        if (
+            typeof details?.message !== 'string' ||
+            typeof details?.inputId !== 'string' ||
+            typeof details?.expectedTurnId !== 'string'
+        ) {
+            return { status: 'error', code: 'invalid_input', messageKey: 'chat.steer.invalid' };
+        }
+        return task.steerUserMessage(details.message, {
+            inputId: details.inputId,
+            expectedTurnId: details.expectedTurnId,
+            ...(Array.isArray(details.attachedImages) ? { imageDataUris: details.attachedImages } : {}),
+            ...(Array.isArray(details.attachedFilePaths) ? { attachedFilePaths: details.attachedFilePaths } : {})
+        });
+    });
+    ipcMain.handle('taskManager:removeReturnedInput', (_event, taskId, inputId) => {
+        const task = globalState.taskManagerState.getTask(taskId);
+        if (!task || typeof inputId !== 'string') return { status: 'error', message: t('chat.steer.invalid') };
+        task.removeReturnedUserInput(inputId);
+        return { status: 'ok' };
+    });
+    ipcMain.handle('taskManager:removePendingUserInput', (_event, taskId, inputId) => {
+        const task = globalState.taskManagerState.getTask(taskId);
+        if (!task || typeof inputId !== 'string') return { status: 'error', message: t('chat.steer.invalid') };
+        // 已注入消费或不存在时返回 error，renderer 据此放弃本地乐观更新
+        if (!task.removePendingUserInput(inputId)) return { status: 'error', message: t('chat.steer.invalid') };
+        return { status: 'ok' };
+    });
+    ipcMain.handle('taskManager:movePendingUserInputToFront', (_event, taskId, inputId) => {
+        const task = globalState.taskManagerState.getTask(taskId);
+        if (!task || typeof inputId !== 'string') return { status: 'error', message: t('chat.steer.invalid') };
+        task.movePendingUserInputToFront(inputId);
+        return { status: 'ok' };
     });
     ipcMain.handle('taskManager:submitMessage', async (_event, taskId, details) => {
         return submitGuiTaskMessage(globalState.taskManagerState, taskId, details);
@@ -2487,11 +2592,21 @@ function scheduleLocalePackSnapshotPush(): void {
     localePackPushTimer = setTimeout(() => {
         localePackPushTimer = null;
         pushLocalePackSnapshotToAllWindows();
+        updateEmbeddedOpenDeskOfficeLocale(getLocale());
     }, 50);
 }
 
 // 上次随 setting:changed 下发的生效语言；null 表示尚未广播过（首播必带快照基线）
 let lastBroadcastResolvedLocale: string | null = null;
+
+function rendererSettingsSnapshot(data = Setting.getInstance().getData(), view?: 'stored') {
+    const disabled = view !== 'stored' && getFeatureManager().isFeatureDisabled('experimental_features');
+    return withResolvedLocale(getRendererSettings(data, disabled));
+}
+
+function broadcastRendererSettings(): void {
+    broadcastToAllWindows('setting:changed', rendererSettingsSnapshot());
+}
 
 /**
  * 广播 setting:changed 到所有 renderer 窗口（含 resolved_locale）。
@@ -2502,16 +2617,16 @@ let lastBroadcastResolvedLocale: string | null = null;
  * setting:changed 后立刻按新语言查增量，快照先行保证新语言词条已就位。
  */
 function broadcastSettingChangedToAllWindows(): void {
-    const updatedData = withResolvedLocale(Setting.getInstance().getData());
+    const updatedData = rendererSettingsSnapshot();
+    updateEmbeddedOpenDeskOfficeLocale(updatedData.resolved_locale);
     if (lastBroadcastResolvedLocale !== updatedData.resolved_locale) {
         lastBroadcastResolvedLocale = updatedData.resolved_locale;
+        const browserSession = BrowserManager.browserSession;
+        browserSession?.setUserAgent(browserSession.getUserAgent(), updatedData.resolved_locale);
         pushLocalePackSnapshotToAllWindows();
+        globalTray?.setContextMenu(buildTrayMenu());
     }
-    for (const win of BrowserWindow.getAllWindows()) {
-        if (!win.isDestroyed()) {
-            safeSendToWebContents(win.webContents, 'setting:changed', updatedData);
-        }
-    }
+    broadcastToAllWindows('setting:changed', updatedData);
 }
 
 const registerSettingAPIHandlers = () => {
@@ -2528,8 +2643,8 @@ const registerSettingAPIHandlers = () => {
         }
     });
     ipcMain.handle('setting:listShells', () => scanSupportedShells());
-    ipcMain.handle('setting:loadSettingObject', () => {
-        return { status: 'ok', data: withResolvedLocale(Setting.getInstance().getData()) };
+    ipcMain.handle('setting:loadSettingObject', (_event, view?: 'stored') => {
+        return { status: 'ok', data: rendererSettingsSnapshot(Setting.getInstance().getData(), view) };
     });
     // 语言包快照（与激活语言解耦，按 tag 组织）：preload 启动时拉取，
     // 之后由 packsChanged 推送刷新。下发瘦身快照（仅生效语言 + 回退语言增量），
@@ -2560,23 +2675,30 @@ const registerSettingAPIHandlers = () => {
         if (!Array.isArray(models)) {
             return {};
         }
+        const providers = Setting.getInstance().getData().providers;
         const result: Record<string, string[]> = {};
         for (const m of models) {
             if (m.alias && m.model_name) {
-                result[m.alias] = resolveModelReasoningEfforts(m);
+                const provider = providers.find((item) => item.name === m.provider_name);
+                result[m.alias] = resolveModelReasoningEfforts({
+                    model_name: m.model_name,
+                    base_url: provider?.base_url,
+                    provider_type: provider?.provider_type
+                });
             }
         }
         return result;
     });
 
     ipcMain.handle('setting:saveSettingObject', async (_event, settingObject) => {
-        const result = await saveSettingObject(settingObject, {
+        const data = getSettingsForSave(settingObject, Setting.getInstance().getData());
+        const result = await saveSettingObject(data, {
             getPreferredSystemLanguages: getPreferredSystemLanguagesForLocale,
             applyTheme: () => getMainThemeService().applyFromSettings()
         });
         // setting:changed 广播由 Setting.afterSetDataCallbacks 统一负责（含 resolved_locale），
         // 这里不再重复广播，避免每个 renderer 窗口每次保存收到两遍。
-        return result.status === 'ok' ? { ...result, data: withResolvedLocale(result.data) } : result;
+        return result.status === 'ok' ? { ...result, data: rendererSettingsSnapshot(result.data) } : result;
     });
     ipcMain.handle('quickpass:import', async (_event, quickpass) => {
         return importQuickPassConfiguration(quickpass, {
@@ -3546,7 +3668,13 @@ async function startApplication(): Promise<void> {
 
     const mobileAccess = ApplicationRegistry.getApplication('mobileaccess') as MobileAccessApplication;
     const deferQuitForMobileAccess = createMobileQuitBarrier(
-        () => mobileAccess.beforeExit(),
+        async () => {
+            try {
+                await mobileAccess.beforeExit();
+            } finally {
+                await TaskView.flushPendingWrites();
+            }
+        },
         () => app.quit()
     );
     app.on('before-quit', (event) => {
@@ -3644,7 +3772,7 @@ async function startApplication(): Promise<void> {
         // taskManager handler 会在本回调首次让出事件循环前完成注册。
         registerSettingAPIHandlers();
         registerInteractiveTerminalHandlers();
-        registerElectronAccountIntegration();
+        registerElectronAccountIntegration(broadcastRendererSettings);
         registerApplicationRegistryHandlers(ipcMain, ensureElectronFullyLoaded, ensureElectronApplicationLoaded);
         registerNotificationAPIHandlers();
         registerRendererLogHandler();
@@ -4158,15 +4286,13 @@ async function startApplication(): Promise<void> {
         dropDeprecatedLogs().catch(() => {});
 
         // 统一回收站：确保 trash/ 根目录存在，并清理最后一次用户交互超过 7 天
-        // 的任务的回收站（不阻塞主流程，失败仅记日志）
-        try {
-            initializeTrash(() => {
-                const state = GlobalState.getInstance().taskManagerState;
-                return new Map(state.getTaskList().map((task) => [task.task_id, task.updated_at] as const));
-            });
-        } catch (error) {
+        // 的任务的回收站（异步执行，不阻塞主流程，失败仅记日志）
+        void initializeTrash(() => {
+            const state = GlobalState.getInstance().taskManagerState;
+            return new Map(state.getTaskList().map((task) => [task.task_id, task.updated_at] as const));
+        }).catch((error: unknown) => {
             logger.warn(`初始化统一回收站失败（忽略）: ${error}`);
-        }
+        });
         // 运行期周期清扫"打开"生成的预览副本（保留期 24 小时）
         startTrashPreviewCleanupScheduler();
     });

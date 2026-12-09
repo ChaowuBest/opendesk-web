@@ -28,9 +28,10 @@ import { formatLocaleDisplayName, orderLocaleOptions } from '../../common/locale
 import { createTranslatorForSearch } from '../../main/applications/search/locale/renderer.ts';
 import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from './dropdown-select.js';
 import { createModelSelect } from '../utils/model-select.js';
+
+import { normalizeProviderType, providerTypeLabel, providerTypeOptions } from '../../common/provider-protocol.js';
 import { notifySettingSideEffectFailures } from '../utils/setting-side-effect-notice.ts';
 import { selectSupportedShell } from '../../common/shells.js';
-import { REASONING_EFFORT_LEVELS } from '../../common/reasoning-effort.ts';
 import { ACP_AGENT_PRESETS, createAcpAgentPresetDraft } from '../../common/acp/agentPresets.ts';
 import { AcpAgentFormError, buildAcpAgentProfile } from './acpAgentSettings.ts';
 import {
@@ -185,6 +186,9 @@ class SettingPanel extends HTMLElement {
             // 否则 onStateChanged 订阅将因 disconnectedCallback 已执行而永不退订
             if (!this.isConnected) return;
             this.render();
+            this._applicationListUnsubscribe = window.applicationRegistryAPI?.onApplicationListChanged?.((apps) =>
+                this._refreshExperimentalApplicationRows(apps)
+            );
             this.setUpEventListeners();
             this._updateStateUnsubscribe = window.updateAPI?.onStateChanged((state) => {
                 this.updateState = state;
@@ -195,7 +199,17 @@ class SettingPanel extends HTMLElement {
             // 遥测特性门控：插件启用/停用 telemetry 时整块遥测设置入口跟随显隐
             this._featuresUnsubscribe = onFeaturesChanged(() => {
                 if (!this.isConnected) return;
+                this._syncRepositorySettingsTab();
                 this.refreshTelemetrySection();
+                const debugSection = this.querySelector('#debug-mode-section');
+                const shouldShowExperiments = !isFeatureDisabled('experimental_features');
+                if (
+                    debugSection &&
+                    !!debugSection.querySelector('#experimental-features-section') !== shouldShowExperiments
+                ) {
+                    debugSection.outerHTML = this.renderDebugModeSection();
+                    this._bindDebugModeEvents();
+                }
             });
         })();
     }
@@ -278,6 +292,8 @@ class SettingPanel extends HTMLElement {
 
     disconnectedCallback() {
         this._clearStartupListeners();
+        this._applicationListUnsubscribe?.();
+        this._applicationListUnsubscribe = null;
         this._securityResizeUnsub?.();
         this._securityResizeUnsub = null;
         this._securityThemeUnsub?.();
@@ -299,7 +315,7 @@ class SettingPanel extends HTMLElement {
     }
 
     async loadData() {
-        this.currentData = await window.settingAPI.loadSettingObject();
+        this.currentData = await window.settingAPI.loadSettingObject('stored');
         this._t = createRendererTranslator(this.currentData);
         try {
             this.supportedShells = await window.settingAPI.listShells();
@@ -332,7 +348,6 @@ class SettingPanel extends HTMLElement {
         try {
             const info = await window.settingAPI.getBuildTime();
             if (info) {
-                const label = info.dev ? this._t('sp.build.dev') : this._t('sp.build.time');
                 const formatted = new Date(info.time).toLocaleString(undefined, {
                     year: 'numeric',
                     month: '2-digit',
@@ -340,7 +355,7 @@ class SettingPanel extends HTMLElement {
                     hour: '2-digit',
                     minute: '2-digit'
                 });
-                this.buildTime = `${label} ${formatted}`;
+                this.buildTime = { dev: info.dev, formatted };
             }
         } catch (e) {
             console.warn('Failed to load build time:', e);
@@ -349,6 +364,7 @@ class SettingPanel extends HTMLElement {
 
     render() {
         if (this._hasRendered) {
+            this._syncRepositorySettingsTab();
             this._switchTab(this._activeTab);
             return;
         }
@@ -496,6 +512,7 @@ class SettingPanel extends HTMLElement {
                 width: auto; min-width: 164px; max-width: 220px; flex: none;
                 display: flex; flex-direction: column; gap: 2px;
             }
+            .sp-nav-item[hidden] { display: none; }
             .sp-nav-item {
                 width: 100%; justify-content: flex-start;
                 background: none; border: 0; border-radius: 8px;
@@ -589,6 +606,10 @@ class SettingPanel extends HTMLElement {
             .sp-form-group .od-sp-field-error { margin-top: 5px; font-size: 11px; line-height: 1.4; color: var(--sp-color-danger); }
 
             /* ── Toggle Switch ── */
+            .sp-follow-up-options { display: flex; gap: 4px; padding: 3px; border-radius: 20px; background: var(--sp-color-border-light); flex-shrink: 0; }
+            .sp-follow-up-options button { border: none; border-radius: 16px; padding: 4px 16px; font-size: 13px; line-height: 1.4; background: transparent; color: var(--sp-color-text-secondary); cursor: pointer; }
+            .sp-follow-up-options button[aria-pressed="true"] { background: var(--sp-color-bg); color: var(--sp-color-text); box-shadow: 0 1px 4px #0002; }
+            .sp-follow-up-options button:focus-visible { outline: 2px solid var(--sp-color-text-secondary); outline-offset: 2px; }
             .sp-toggle-row {
                 display: flex;
                 align-items: center;
@@ -598,6 +619,15 @@ class SettingPanel extends HTMLElement {
             }
             .sp-toggle-row:last-child { border-bottom: none; }
             .sp-toggle-info { flex: 1; min-width: 0; }
+            .sp-update-row { flex-wrap: wrap; }
+            .sp-update-row .sp-toggle-info { flex-basis: 140px; }
+            .sp-update-actions {
+                display: flex;
+                flex-wrap: wrap;
+                justify-content: flex-end;
+                gap: 8px;
+                margin-left: auto;
+            }
             .sp-toggle-label {
                 font-size: 13px;
                 font-weight: 500;
@@ -705,6 +735,22 @@ class SettingPanel extends HTMLElement {
                 box-sizing: border-box;
                 min-width: 0;
                 max-width: 100%;
+            }
+            .sp-provider-heading {
+                display: flex;
+                flex-direction: column;
+                align-items: flex-start;
+                gap: 3px;
+            }
+            .sp-provider-heading h3 {
+                margin: 0;
+                font-size: 14px;
+                font-weight: 600;
+                color: var(--sp-color-text);
+            }
+            .sp-provider-heading > .sp-tag {
+                max-width: 100%;
+                white-space: normal;
             }
             .sp-acp-agent-card-body { min-width: 0; }
             .sp-acp-agent-summary {
@@ -1103,10 +1149,7 @@ class SettingPanel extends HTMLElement {
                         <div id="tab-search" class="${this._activeTab === 'search' ? '' : 'hidden'} space-y-5">
                             ${this.renderSearchSection()}
                         </div>
-                        <div id="tab-registries" class="${this._activeTab === 'registries' ? '' : 'hidden'} space-y-5">
-                            <benchmark-channel-settings style="display:block"></benchmark-channel-settings>
-                            <plugin-channel-settings style="display:block"></plugin-channel-settings>
-                        </div>
+                        <div id="tab-registries" class="${this._activeTab === 'registries' ? '' : 'hidden'} space-y-5"></div>
                         <div id="tab-wizard" class="${this._activeTab === 'wizard' ? '' : 'hidden'} space-y-5">
                             ${this.renderWizardSection()}
                         </div>
@@ -1115,7 +1158,7 @@ class SettingPanel extends HTMLElement {
 
                 <!-- 底部版本信息栏 -->
                 <div class="sp-footer">
-                    <span class="sp-footer-text">OpenDesk v${this.appVersion || '...'} · ${this.buildTime || ''}</span>
+                    <span class="sp-footer-text">OpenDesk v${this.appVersion || '...'} · ${this.buildTime ? `${this._t(this.buildTime.dev ? 'sp.build.dev' : 'sp.build.time')} ${this.buildTime.formatted}` : ''}</span>
                     <a class="sp-footer-link" id="privacy-link">${this._t('sp.privacy')}</a>
                 </div>
             </div>
@@ -1123,6 +1166,7 @@ class SettingPanel extends HTMLElement {
 
         `;
 
+        this._syncRepositorySettingsTab();
         this._createSettingPanelToolbar();
         this._hasRendered = true;
         // 直接以「安全中心」作为初始页签时（initial-tab）也要挂上内嵌页
@@ -1239,7 +1283,24 @@ class SettingPanel extends HTMLElement {
         }, 300);
     }
 
+    _syncRepositorySettingsTab() {
+        const tab = this.querySelector('#tab-registries');
+        if (!tab) return;
+        const disabled = isFeatureDisabled('repository_settings');
+        const navItem = this.querySelector('.sp-nav-item[data-tab="registries"]');
+        if (navItem) navItem.hidden = disabled;
+        if (disabled) {
+            if (this._activeTab === 'registries') this._switchTab('general');
+            tab.replaceChildren();
+        } else if (!tab.firstElementChild) {
+            tab.innerHTML = `
+                <benchmark-channel-settings style="display:block"></benchmark-channel-settings>
+                <plugin-channel-settings style="display:block"></plugin-channel-settings>`;
+        }
+    }
+
     _switchTab(tab) {
+        if (tab === 'registries' && isFeatureDisabled('repository_settings')) tab = 'general';
         this._activeTab = tab;
         this.querySelectorAll('.sp-nav-item[data-tab]').forEach((btn) => {
             btn.classList.toggle('active', btn.dataset.tab === tab);
@@ -1439,16 +1500,19 @@ class SettingPanel extends HTMLElement {
                       .join(',')
                 : this.querySelector('#acp-agent-mcp-servers')?.value || '',
             executionLocation: this.querySelector('#acp-agent-execution-location')?.getAttribute('value') || 'client',
-            agentWorkspaceStrategy: this.querySelector('#acp-agent-agent-workspace-strategy')?.getAttribute('value') || 'fixed',
+            agentWorkspaceStrategy:
+                this.querySelector('#acp-agent-agent-workspace-strategy')?.getAttribute('value') || 'fixed',
             remotePlatform: this.querySelector('#acp-agent-remote-platform')?.getAttribute('value') || 'posix',
             remoteCwd: this.querySelector('#acp-agent-remote-cwd')?.value || '',
             mappingLocalRoot: this.querySelector('#acp-agent-mapping-local-root')?.value || '',
             mappingRemoteRoot: this.querySelector('#acp-agent-mapping-remote-root')?.value || '',
-            clientWorkspaceStrategy: this.querySelector('#acp-agent-client-workspace-strategy')?.getAttribute('value') || 'task',
+            clientWorkspaceStrategy:
+                this.querySelector('#acp-agent-client-workspace-strategy')?.getAttribute('value') || 'task',
             clientFixedCwd: this.querySelector('#acp-agent-client-fixed-cwd')?.value || '',
             clientCompatibility: this.querySelector('#acp-agent-client-compatibility')?.value || 'preferred',
             clientAgentCwd: this.querySelector('#acp-agent-client-agent-cwd')?.value || '',
-            clientAgentPlatform: this.querySelector('#acp-agent-client-agent-platform')?.getAttribute('value') || 'posix',
+            clientAgentPlatform:
+                this.querySelector('#acp-agent-client-agent-platform')?.getAttribute('value') || 'posix',
             authMethodId: this.querySelector('#acp-agent-auth-method')?.getAttribute('value') || '',
             connectTimeoutMs: this.querySelector('#acp-agent-connect-timeout')?.value || '30000',
             promptTimeoutMs: this.querySelector('#acp-agent-prompt-timeout')?.value || '1800000',
@@ -1879,7 +1943,8 @@ class SettingPanel extends HTMLElement {
             if (clientRuntimeWarning) clientRuntimeWarning.hidden = agent;
         };
         const updateAgentWorkspaceFields = () => {
-            const mapped = this.querySelector('#acp-agent-agent-workspace-strategy')?.getAttribute('value') === 'mapped';
+            const mapped =
+                this.querySelector('#acp-agent-agent-workspace-strategy')?.getAttribute('value') === 'mapped';
             this.querySelector('#acp-agent-remote-cwd-field').hidden = mapped;
             this.querySelector('#acp-agent-mapping-fields').hidden = !mapped;
         };
@@ -1985,12 +2050,13 @@ class SettingPanel extends HTMLElement {
             title: option.description,
             group
         });
-        const describeOptions = (options) => (Array.isArray(options) ? options : []).flatMap((option) => {
-            if (Array.isArray(option?.options)) {
-                return option.options.map((entry) => describeOption(entry, option.name || option.group));
-            }
-            return typeof option?.value === 'string' ? [describeOption(option)] : [];
-        });
+        const describeOptions = (options) =>
+            (Array.isArray(options) ? options : []).flatMap((option) => {
+                if (Array.isArray(option?.options)) {
+                    return option.options.map((entry) => describeOption(entry, option.name || option.group));
+                }
+                return typeof option?.value === 'string' ? [describeOption(option)] : [];
+            });
 
         const rendered = configOptions
             .map((option, index) => {
@@ -2008,7 +2074,11 @@ class SettingPanel extends HTMLElement {
                 if (option.type !== 'select') return '';
                 const selectedValue = typeof configuredValue === 'string' ? configuredValue : option.currentValue;
                 const options = describeOptions(option.options);
-                if (typeof configuredValue === 'string' && configuredValue && !options.some((entry) => entry.value === selectedValue)) {
+                if (
+                    typeof configuredValue === 'string' &&
+                    configuredValue &&
+                    !options.some((entry) => entry.value === selectedValue)
+                ) {
                     options.unshift({
                         value: configuredValue,
                         label: `${this._t('sp.agents.config.savedUnavailable')}: ${configuredValue}`
@@ -2035,7 +2105,8 @@ class SettingPanel extends HTMLElement {
             control.addEventListener('change', () => {
                 const configId = control.dataset.acpConfigOptionId;
                 if (!configId) return;
-                const value = control.dataset.acpConfigOptionType === 'boolean' ? control.checked : control.getAttribute('value');
+                const value =
+                    control.dataset.acpConfigOptionType === 'boolean' ? control.checked : control.getAttribute('value');
                 this._setAcpConfigOptionValue(configId, value);
             });
         });
@@ -2313,7 +2384,10 @@ class SettingPanel extends HTMLElement {
             this.querySelector('#task-shell-path')?.focus();
         });
         this.querySelector('#task-shell-sandboxed')?.addEventListener('change', (event) => {
-            save({ shell_path: this.querySelector('#task-shell-path').getAttribute('value'), shell_sandboxed: event.target.checked });
+            save({
+                shell_path: this.querySelector('#task-shell-path').getAttribute('value'),
+                shell_sandboxed: event.target.checked
+            });
             rerender();
             this.querySelector('#task-shell-sandboxed')?.focus();
         });
@@ -2548,14 +2622,19 @@ class SettingPanel extends HTMLElement {
     }
 
     _getGatewayHostOptions(currentHost) {
-        const options =
-            Array.isArray(this.gatewayHostOptions) && this.gatewayHostOptions.length > 0
-                ? [...this.gatewayHostOptions]
-                : [
-                      { value: 'none', label: this._t('sp.gateway.host.none') },
-                      { value: '127.0.0.1', label: this._t('sp.gateway.host.localhost') },
-                      { value: '0.0.0.0', label: this._t('sp.gateway.host.all') }
-                  ];
+        const fixed = new Map([
+            ['none', 'sp.gateway.host.none'],
+            ['127.0.0.1', 'sp.gateway.host.localhost'],
+            ['0.0.0.0', 'sp.gateway.host.all']
+        ]);
+        const hostOptions = Array.isArray(this.gatewayHostOptions) && this.gatewayHostOptions.length
+            ? this.gatewayHostOptions
+            : Array.from(fixed.keys(), (value) => ({ value }));
+        const options = hostOptions.map((option) => {
+            const key = fixed.get(option.value);
+            if (key) return { ...option, label: this._t(key) };
+            return option;
+        });
 
         if (!options.some((option) => option.value === currentHost)) {
             options.push({ value: currentHost, label: this._t('sp.gateway.host.custom', { host: currentHost }) });
@@ -2705,38 +2784,62 @@ class SettingPanel extends HTMLElement {
             <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:16px">
                 ${generalSelect('locale-select', 'language', availableLocales.includes(currentLocale) ? currentLocale : 'auto', localeOptions)}
                 ${generalSelect('font-preset-select', 'font', fontPreset, [
-                    'default', { value: 'lxgwwenkai', label: this._t('sp.general.font.lxgw') }
+                    'default',
+                    { value: 'lxgwwenkai', label: this._t('sp.general.font.lxgw') }
                 ])}
                 ${generalSelect('theme-preference-select', 'theme', themePreference, ['system', 'light', 'dark'])}
                 ${generalSelect('gui-reason-display-select', 'reasoningDisplay', guiReasonDisplay, ['inline', 'bubble'])}
                 ${generalSelect('gui-output-mode-select', 'outputMode', guiOutputMode, ['minimal', 'verbose'])}
-            </div>
-            <hr class="sp-section-divider">
-            <div class="sp-form-group" style="margin-bottom:0">
-                <label class="sp-form-label">${this._t('sp.general.displaySize')}</label>
-                <div style="display:flex;align-items:center;gap:16px">
-                    <div style="display:flex;align-items:center;gap:4px">
-                        <input type="number" id="scale-factor-input" value="${Math.round(scaleFactor * 100)}" min="50" max="200" step="5" style="width:80px;text-align:right" class="sp-form-input">
-                        <span style="font-size:13px;color:var(--sp-color-text-tertiary);flex-shrink:0">%</span>
+                <div class="sp-form-group" style="margin-bottom:0">
+                    <label class="sp-form-label" for="scale-factor-input">${this._t('sp.general.displaySize')}</label>
+                    <div style="display:flex;align-items:center;gap:8px">
+                        <div style="display:flex;align-items:center;gap:4px;flex:1;min-width:0;overflow:hidden">
+                            <input type="number" id="scale-factor-input" value="${Math.round(scaleFactor * 100)}" min="50" max="200" step="5" style="flex:0 1 64px;min-width:60px;text-align:right" class="sp-form-input">
+                            <span style="font-size:13px;color:var(--sp-color-text-tertiary);flex-shrink:0">%</span>
+                        </div>
+                        <span style="margin-left:auto;flex-shrink:0;font-size:11px;color:var(--sp-color-text-tertiary);display:flex;align-items:center;gap:3px;white-space:nowrap">
+                            ${navigator.platform?.includes('Mac') ? '⌘' : 'Ctrl'} + <kbd style="padding:1px 4px;background:var(--sp-color-border-light);border-radius:3px;font-size:11px;color:var(--sp-color-text-secondary)">+</kbd> / <kbd style="padding:1px 4px;background:var(--sp-color-border-light);border-radius:3px;font-size:11px;color:var(--sp-color-text-secondary)">-</kbd>
+                        </span>
                     </div>
-                    <span style="margin-left:auto;font-size:12px;color:var(--sp-color-text-tertiary);display:flex;align-items:center;gap:4px">
-                        ${navigator.platform?.includes('Mac') ? '⌘' : 'Ctrl'} + <kbd style="padding:1px 5px;background:var(--sp-color-border-light);border-radius:3px;font-size:11px;color:var(--sp-color-text-secondary)">+</kbd> / <kbd style="padding:1px 5px;background:var(--sp-color-border-light);border-radius:3px;font-size:11px;color:var(--sp-color-text-secondary)">-</kbd>
-                    </span>
                 </div>
             </div>
-            <hr class="sp-section-divider">
-            <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:16px">
+            <hr class="sp-section-divider" style="margin:12px 0">
+            <div class="sp-toggle-row">
+                <div class="sp-toggle-info">
+                    <div id="follow-up-label" class="sp-toggle-label">${this._t('chat.followUp.title')}</div>
+                    <div id="follow-up-description" class="sp-toggle-desc">${this._t('chat.followUp.description')}</div>
+                </div>
+                <div class="sp-follow-up-options" role="group" aria-labelledby="follow-up-label" aria-describedby="follow-up-description">
+                    <button type="button" data-follow-up="queue" aria-pressed="${this.currentData?.task_config?.follow_up_behavior !== 'steer'}">${this._t('chat.followUp.queue')}</button>
+                    <button type="button" data-follow-up="steer" aria-pressed="${this.currentData?.task_config?.follow_up_behavior === 'steer'}">${this._t('chat.followUp.steer')}</button>
+                </div>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:16px;margin-top:12px">
                 ${generalSelect('send-shortcut-select', 'sendShortcut', ctrlEnterSend ? 'ctrl-enter' : 'enter', [
-                    'enter', { value: 'ctrl-enter', label: this._t('sp.general.sendShortcut.ctrlEnter') }
+                    'enter',
+                    { value: 'ctrl-enter', label: this._t('sp.general.sendShortcut.ctrlEnter') }
                 ])}
-                ${window.systemInfo?.isOpenHarmony || window.systemInfo?.isWindows
-                    ? generalSelect('quick-capture-select', 'quickCapture', quickCaptureEnabled ? 'on' : 'off', ['off', 'on'])
-                    : ''}
+                ${
+                    window.systemInfo?.isOpenHarmony || window.systemInfo?.isWindows
+                        ? generalSelect('quick-capture-select', 'quickCapture', quickCaptureEnabled ? 'on' : 'off', [
+                              'off',
+                              'on'
+                          ])
+                        : ''
+                }
                 ${generalSelect('on-mainwindow-close-select', 'closeWindowBehavior', onMainWindowClose || 'ask', ['ask', 'quit', 'minimize'])}
                 ${generalSelect('floating-window-mode-select', 'floatingWindow', floatingWindowMode, ['pill', 'card', 'off'])}
-                ${generalSelect('floating-window-position-select', 'floatingWindowPosition', floatingWindowPosition, [
-                    ['top-left', 'topLeft'], ['top-right', 'topRight'], ['bottom-left', 'bottomLeft'], ['bottom-right', 'bottomRight']
-                ].map(([value, label]) => ({ value, label: this._t(`sp.general.floatingWindowPosition.${label}`) })))}
+                ${generalSelect(
+                    'floating-window-position-select',
+                    'floatingWindowPosition',
+                    floatingWindowPosition,
+                    [
+                        ['top-left', 'topLeft'],
+                        ['top-right', 'topRight'],
+                        ['bottom-left', 'bottomLeft'],
+                        ['bottom-right', 'bottomRight']
+                    ].map(([value, label]) => ({ value, label: this._t(`sp.general.floatingWindowPosition.${label}`) }))
+                )}
             </div>
             </div>
         </section>
@@ -2807,6 +2910,8 @@ class SettingPanel extends HTMLElement {
     renderUpdateSection() {
         const state = this.updateState || { status: 'idle' };
         if (state.status === 'unsupported') return '';
+        // 未设置视为开启；关闭后启动/周期检查全部跳过，新版本仅手动「检查更新」发现
+        const autoDownload = this.currentData?.gui_config?.update_auto_download !== false;
         let statusText = this._t('sp.update.status.idle');
         let disabled = false;
         let actionText = this._t('sp.update.check');
@@ -2822,21 +2927,16 @@ class SettingPanel extends HTMLElement {
                 : '';
             statusText = this._t('sp.update.status.downloading', { version: state.version, progress: percent });
             disabled = true;
+        } else if (state.status === 'available') {
+            // 关闭自动下载后：检测到新版本只提示，由用户点「立即下载」显式拉取安装包
+            statusText = this._t('sp.update.status.available', { version: state.version });
+            actionText = this._t('sp.update.download');
         } else if (state.status === 'ready') {
-            // macOS：安装包下载校验完成后停在 ready，由用户触发本地安装（挂载 DMG 替换 .app）
-            if (this._isManualUpdateInstall()) {
-                statusText = this._t('sp.update.status.manualReady', { version: state.version });
-                actionText = this._t('sp.update.installNow');
-            } else {
-                statusText = this._t('sp.update.status.ready', { version: state.version });
-                actionText = this._t('sp.update.installing');
-                disabled = true;
-            }
+            // 安装包下载校验完成后停在 ready，由用户确认安装（macOS 挂载 DMG 替换 .app，Windows 提交系统更新服务）
+            statusText = this._t('sp.update.status.manualReady', { version: state.version });
+            actionText = this._t('sp.update.installNow');
         } else if (state.status === 'installing') {
-            statusText = this._t(
-                this._isManualUpdateInstall() ? 'sp.update.status.manualInstalling' : 'sp.update.status.installing',
-                { version: state.version }
-            );
+            statusText = this._t('sp.update.status.manualInstalling', { version: state.version });
             actionText = this._t('sp.update.installing');
             disabled = true;
         } else if (state.status === 'installed') {
@@ -2862,30 +2962,40 @@ class SettingPanel extends HTMLElement {
         <section class="sp-section" id="software-update-section">
             <h2 class="sp-section-title">${this._t('sp.update.title')}</h2>
             <div class="sp-section-card">
-                <div class="sp-toggle-row">
+                <div class="sp-toggle-row sp-update-row">
                     <div class="sp-toggle-info">
                         <div class="sp-toggle-label">${this._t('sp.update.currentVersion', { version: this.appVersion || '...' })}</div>
                         <div class="sp-toggle-desc">${statusText}</div>
                     </div>
-                    <button id="software-update-action" class="sp-btn ${primary ? 'sp-btn-primary sp-update-primary' : 'sp-btn-secondary'}" ${disabled ? 'disabled' : ''}>
-                        <i class="fas ${primary ? 'fa-power-off' : 'fa-arrows-rotate'}"></i>
-                        ${actionText}
-                    </button>
+                    <div class="sp-update-actions">
+                        <button id="software-update-action" class="sp-btn ${primary ? 'sp-btn-primary sp-update-primary' : 'sp-btn-secondary'}" ${disabled ? 'disabled' : ''}>
+                            <i class="fas ${primary ? 'fa-power-off' : 'fa-arrows-rotate'}"></i>
+                            ${actionText}
+                        </button>
+                        <button id="view-current-release-notes" class="sp-btn sp-btn-secondary">
+                            <i class="fas fa-file-lines"></i>
+                            ${this._t('sp.update.viewCurrentNotes')}
+                        </button>
+                        ${
+                            'version' in state
+                                ? `
+                        <button id="view-latest-release-notes" class="sp-btn sp-btn-secondary">
+                            <i class="fas fa-arrow-up"></i>
+                            ${this._t('sp.update.viewLatestNotes')}
+                        </button>`
+                                : ''
+                        }
+                    </div>
                 </div>
                 <div class="sp-toggle-row">
-                    <button id="view-current-release-notes" class="sp-btn sp-btn-secondary">
-                        <i class="fas fa-file-lines"></i>
-                        ${this._t('sp.update.viewCurrentNotes')}
-                    </button>
-                    ${
-                        'version' in state
-                            ? `
-                    <button id="view-latest-release-notes" class="sp-btn sp-btn-secondary">
-                        <i class="fas fa-arrow-up"></i>
-                        ${this._t('sp.update.viewLatestNotes')}
-                    </button>`
-                            : ''
-                    }
+                    <div class="sp-toggle-info">
+                        <div class="sp-toggle-label">${this._t('sp.update.autoDownload')}</div>
+                        <div class="sp-toggle-desc">${this._t('sp.update.autoDownload.desc')}</div>
+                    </div>
+                    <label class="sp-toggle-switch">
+                        <input id="update-auto-download-toggle" type="checkbox" ${autoDownload ? 'checked' : ''}>
+                        <span class="sp-toggle-track"></span>
+                    </label>
                 </div>
             </div>
         </section>`;
@@ -2903,11 +3013,6 @@ class SettingPanel extends HTMLElement {
             this.querySelector('#tab-general')?.insertAdjacentHTML('afterbegin', html);
         }
         this._bindUpdateEvent();
-    }
-
-    _isManualUpdateInstall() {
-        // renderer 拿不到 process.platform，用 UA 判定 macOS（Electron UA 恒含 Macintosh）
-        return typeof navigator !== 'undefined' && !!navigator.userAgent?.includes('Macintosh');
     }
 
     _bindUpdateEvent() {
@@ -2930,11 +3035,35 @@ class SettingPanel extends HTMLElement {
                 if (confirmed) await window.updateAPI.restart();
                 return;
             }
-            if (this.updateState?.status === 'ready' && this._isManualUpdateInstall()) {
-                // macOS 手动安装：挂载已下载的 DMG 替换 .app，进度与结果经 onStateChanged 刷新
+            if (this.updateState?.status === 'ready') {
+                // 手动安装：macOS 挂载已下载的 DMG 替换 .app，Windows 提交系统更新服务，进度与结果经 onStateChanged 刷新
                 await window.updateAPI.applyManual();
                 return;
             }
+            if (this.updateState?.status === 'available') {
+                // 关闭自动下载后：用户显式下载安装包
+                this.updateState = { status: 'checking' };
+                this.refreshUpdateSection();
+                this.updateState = await window.updateAPI.download();
+                this.refreshUpdateSection();
+                return;
+            }
+            this.updateState = { status: 'checking' };
+            this.refreshUpdateSection();
+            this.updateState = await window.updateAPI.check();
+            this.refreshUpdateSection();
+        });
+        this.querySelector('#update-auto-download-toggle')?.addEventListener('change', async (e) => {
+            // 事件对象在分发结束后会被复用，跨 await 前先同步捕获勾选值
+            const enabled = e.target.checked;
+            if (!this.currentData.gui_config) this.currentData.gui_config = {};
+            this.currentData.gui_config.update_auto_download = enabled;
+            await this.saveImmediately();
+            if (!enabled) return;
+            // 勾选从关到开：等配置落盘后立即检查一次（主进程会现读开关并自动下载），免受最长 4 小时的周期等待；
+            // ready/installed 已有结果或 checking/downloading/installing 进行中时跳过，避免重复请求
+            const status = this.updateState?.status;
+            if (status !== 'idle' && status !== 'available' && status !== 'error') return;
             this.updateState = { status: 'checking' };
             this.refreshUpdateSection();
             this.updateState = await window.updateAPI.check();
@@ -2996,13 +3125,6 @@ class SettingPanel extends HTMLElement {
     renderDebugModeSection() {
         const debugConfig = this.currentData?.debug || {};
         const debugDevMode = !!debugConfig.developer_mode;
-        const experimentalFeatures = debugConfig.experimental_features || {};
-        const experimentalApplications = experimentalFeatures.applications || {};
-        const experimentalAppMgr = !!experimentalApplications.appmgr;
-        const experimentalAgentOffice = !!experimentalApplications.agentoffice;
-        const experimentalAccount = !!experimentalFeatures.account;
-        const experimentalImmersiveDesktop = !!experimentalFeatures.immersive_desktop;
-        const experimentalBuiltinTerminal = !!experimentalFeatures.builtin_terminal;
         const debugLogRawLlm = !!debugConfig.log_raw_llm_request;
         const debugLogEnabled = !!debugConfig.debug_log;
 
@@ -3034,32 +3156,27 @@ class SettingPanel extends HTMLElement {
                         <span id="log-raw-llm-toggle" class="sp-toggle-track" style="cursor:pointer" data-key="log_raw_llm_request"></span>
                     </label>
                 </div>
-                <div id="experimental-features-section" style="margin-top:8px;padding-top:12px">
+                ${this.renderExperimentalFeaturesSection(debugConfig)}
+            </div>
+        </section>
+        `;
+    }
+
+    renderExperimentalFeaturesSection(debugConfig) {
+        if (isFeatureDisabled('experimental_features')) return '';
+        const experimentalFeatures = debugConfig.experimental_features || {};
+        const experimentalAccount = !!experimentalFeatures.account;
+        const experimentalImmersiveDesktop = !!experimentalFeatures.immersive_desktop;
+        const experimentalBuiltinTerminal = !!experimentalFeatures.builtin_terminal;
+        return `<div id="experimental-features-section" style="margin-top:8px;padding-top:12px">
                     <h3 class="sp-section-subtitle" style="display:block;margin:0 0 4px">${this._t('renderer.settings.experimentalFeatures')}</h3>
-                    <div class="sp-toggle-row">
-                        <div class="sp-toggle-info">
-                            <div class="sp-toggle-label">${this._t('renderer.settings.experimentalApplicationAppMgr')}</div>
-                        </div>
-                        <label class="sp-toggle-switch">
-                            <input type="checkbox" ${experimentalAppMgr ? 'checked' : ''} id="experimental-appmgr-toggle-hidden">
-                            <span id="experimental-appmgr-toggle" class="sp-toggle-track" style="cursor:pointer" data-key="appmgr"></span>
-                        </label>
-                    </div>
-                    <div class="sp-toggle-row">
-                        <div class="sp-toggle-info">
-                            <div class="sp-toggle-label">${this._t('renderer.settings.experimentalApplicationAgentOffice')}</div>
-                        </div>
-                        <label class="sp-toggle-switch">
-                            <input type="checkbox" ${experimentalAgentOffice ? 'checked' : ''} id="experimental-agentoffice-toggle-hidden">
-                            <span id="experimental-agentoffice-toggle" class="sp-toggle-track" style="cursor:pointer" data-key="agentoffice"></span>
-                        </label>
-                    </div>
+                    <div data-experimental-applications></div>
                     <div class="sp-toggle-row">
                         <div class="sp-toggle-info">
                             <div class="sp-toggle-label">${this._t('renderer.settings.experimentalAccount')}</div>
                         </div>
                         <label class="sp-toggle-switch">
-                            <input type="checkbox" ${experimentalAccount ? 'checked' : ''} id="experimental-account-toggle-hidden">
+                            <input type="checkbox" ${experimentalAccount ? 'checked' : ''} id="experimental-account-toggle-hidden" data-experimental-feature="account">
                             <span id="experimental-account-toggle" class="sp-toggle-track" style="cursor:pointer" data-key="account"></span>
                         </label>
                     </div>
@@ -3068,7 +3185,7 @@ class SettingPanel extends HTMLElement {
                             <div class="sp-toggle-label">${this._t('renderer.settings.experimentalImmersiveDesktop')}</div>
                         </div>
                         <label class="sp-toggle-switch">
-                            <input type="checkbox" ${experimentalImmersiveDesktop ? 'checked' : ''} id="experimental-immersive-desktop-toggle-hidden">
+                            <input type="checkbox" ${experimentalImmersiveDesktop ? 'checked' : ''} id="experimental-immersive-desktop-toggle-hidden" data-experimental-feature="immersive_desktop">
                             <span id="experimental-immersive-desktop-toggle" class="sp-toggle-track" style="cursor:pointer" data-key="immersive_desktop"></span>
                         </label>
                     </div>
@@ -3077,14 +3194,41 @@ class SettingPanel extends HTMLElement {
                             <div class="sp-toggle-label">${this._t('renderer.settings.experimentalBuiltinTerminal')}</div>
                         </div>
                         <label class="sp-toggle-switch">
-                            <input type="checkbox" ${experimentalBuiltinTerminal ? 'checked' : ''} id="experimental-builtin-terminal-toggle-hidden">
+                            <input type="checkbox" ${experimentalBuiltinTerminal ? 'checked' : ''} id="experimental-builtin-terminal-toggle-hidden" data-experimental-feature="builtin_terminal">
                             <span id="experimental-builtin-terminal-toggle" class="sp-toggle-track" style="cursor:pointer" data-key="builtin_terminal"></span>
                         </label>
                     </div>
-                </div>
-            </div>
-        </section>
-        `;
+                </div>`;
+    }
+
+    async _refreshExperimentalApplicationRows(apps) {
+        const container = this.querySelector('[data-experimental-applications]');
+        if (!container) return;
+        // 注册表推送可能早于首次 IPC 返回，以最近一次刷新为准。
+        const request = Symbol();
+        this._experimentalApplicationsRequest = request;
+        try {
+            apps ??= await window.applicationRegistryAPI?.getApplicationList?.();
+        } catch (error) {
+            console.warn('Failed to load experimental applications:', error);
+            return;
+        }
+        if (this._experimentalApplicationsRequest !== request || !Array.isArray(apps)) return;
+        const enabled = this.currentData?.debug?.experimental_features?.applications;
+        container.innerHTML = apps
+            .filter((app) => app.isExperimental === true)
+            .map(({ bundleName, name }) => {
+                const label = escapeHtml(name || bundleName);
+                return `<div class="sp-toggle-row">
+                    <div class="sp-toggle-info"><div class="sp-toggle-label">${label}</div></div>
+                    <label class="sp-toggle-switch">
+                        <input type="checkbox" data-experimental-application="${escapeHtml(bundleName)}"
+                            aria-label="${label}" ${enabled?.[bundleName] === true ? 'checked' : ''}>
+                        <span class="sp-toggle-track"></span>
+                    </label>
+                </div>`;
+            })
+            .join('');
     }
 
     _clearStartupListeners() {
@@ -3302,7 +3446,10 @@ class SettingPanel extends HTMLElement {
                 updateDropdownSelect(select, state.enabled ? 'on' : 'off');
                 this.saveImmediately();
             } catch {
-                updateDropdownSelect(select, this.currentData?.gui_config?.quick_capture_enabled !== false ? 'on' : 'off');
+                updateDropdownSelect(
+                    select,
+                    this.currentData?.gui_config?.quick_capture_enabled !== false ? 'on' : 'off'
+                );
             } finally {
                 busy = false;
             }
@@ -3318,7 +3465,7 @@ class SettingPanel extends HTMLElement {
                 this.currentData.debug.debug_log = false;
                 this.currentData.debug.log_raw_llm_request = false;
                 this.currentData.debug.experimental_features = {
-                    applications: { appmgr: false, agentoffice: false },
+                    applications: {},
                     account: false,
                     immersive_desktop: false,
                     builtin_terminal: false
@@ -3378,46 +3525,43 @@ class SettingPanel extends HTMLElement {
             this.saveImmediately();
         });
 
-        const bindExperimentalToggle = (selector, key, applicationKey = null) => {
-            this.querySelector(selector)?.addEventListener('change', async (e) => {
-                if (this._suppressExperimentalToggle) return;
-                if (e.target.checked) {
-                    const confirmed = await showConfirmModal({
-                        icon: 'fa-triangle-exclamation',
-                        iconBg: '#FFFBEB',
-                        iconColor: '#D97706',
-                        title: this._t('sp.experimental.title'),
-                        message: this._t('sp.experimental.message'),
-                        confirmText: this._t('sp.experimental.confirm'),
-                        cancelText: this._t('sp.experimental.cancel')
-                    });
-                    if (!confirmed) {
-                        this._suppressExperimentalToggle = true;
-                        e.target.checked = false;
-                        this._suppressExperimentalToggle = false;
-                        return;
-                    }
+        const onExperimentalChange = async (e) => {
+            const toggle = e.target;
+            const applicationKey = toggle.dataset.experimentalApplication;
+            const key = toggle.dataset.experimentalFeature;
+            if (!applicationKey && !key) return;
+            if (toggle.checked) {
+                const confirmed = await showConfirmModal({
+                    icon: 'fa-triangle-exclamation',
+                    iconBg: '#FFFBEB',
+                    iconColor: '#D97706',
+                    title: this._t('sp.experimental.title'),
+                    message: this._t('sp.experimental.message'),
+                    confirmText: this._t('sp.experimental.confirm'),
+                    cancelText: this._t('sp.experimental.cancel')
+                });
+                if (!confirmed || !this.currentData.debug?.developer_mode) {
+                    toggle.checked = false;
+                    return;
                 }
-                if (!this.currentData.debug) this.currentData.debug = {};
-                const currentExperimentalFeatures = this.currentData.debug.experimental_features || {};
-                this.currentData.debug.experimental_features = applicationKey
-                    ? {
-                          ...currentExperimentalFeatures,
-                          applications: {
-                              ...(currentExperimentalFeatures.applications || {}),
-                              [applicationKey]: e.target.checked
-                          }
+            }
+            if (isFeatureDisabled('experimental_features') || !this.contains(toggle)) return;
+            if (!this.currentData.debug) this.currentData.debug = {};
+            const currentExperimentalFeatures = this.currentData.debug.experimental_features || {};
+            this.currentData.debug.experimental_features = applicationKey
+                ? {
+                      ...currentExperimentalFeatures,
+                      applications: {
+                          ...(currentExperimentalFeatures.applications || {}),
+                          [applicationKey]: toggle.checked
                       }
-                    : { ...currentExperimentalFeatures, [key]: e.target.checked };
-                this.saveImmediately();
-            });
+                  }
+                : { ...currentExperimentalFeatures, [key]: toggle.checked };
+            this.saveImmediately();
         };
 
-        bindExperimentalToggle('#experimental-appmgr-toggle-hidden', 'applications', 'appmgr');
-        bindExperimentalToggle('#experimental-agentoffice-toggle-hidden', 'applications', 'agentoffice');
-        bindExperimentalToggle('#experimental-account-toggle-hidden', 'account');
-        bindExperimentalToggle('#experimental-immersive-desktop-toggle-hidden', 'immersive_desktop');
-        bindExperimentalToggle('#experimental-builtin-terminal-toggle-hidden', 'builtin_terminal');
+        this.querySelector('#experimental-features-section')?.addEventListener('change', onExperimentalChange);
+        void this._refreshExperimentalApplicationRows();
     }
 
     renderTelemetrySection() {
@@ -3655,7 +3799,9 @@ class SettingPanel extends HTMLElement {
     saveTelemetryEndpoint() {
         const name = this.querySelector('#telemetry-name-input')?.value?.trim() || '';
         const protocol =
-            this.querySelector('#telemetry-protocol-input')?.getAttribute('value') === 'langfuse' ? 'langfuse' : 'opentelemetry';
+            this.querySelector('#telemetry-protocol-input')?.getAttribute('value') === 'langfuse'
+                ? 'langfuse'
+                : 'opentelemetry';
         const enabled = this.querySelector('#telemetry-enabled-input')?.checked ?? true;
         const index = this._editingTelemetryIndex;
         const previousProtocol = this._editingTelemetryProtocol;
@@ -3823,15 +3969,15 @@ class SettingPanel extends HTMLElement {
 
     renderProviderCard(provider, index) {
         const maskedKey = this.maskApiKey(provider.api_key);
-        const providerType = provider.provider_type || 'openai';
-        const providerTypeLabel = providerType === 'anthropic' ? 'Anthropic' : 'OpenAI';
+        const providerType = normalizeProviderType(provider.provider_type);
+        const label = providerTypeLabel(providerType, this._t);
         return `
         <div class="sp-card" data-provider-index="${index}">
             <div class="flex items-start justify-between">
                 <div class="flex-1 min-w-0">
-                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                        <h3 style="font-size:14px;font-weight:600;color:var(--sp-color-text)">${escapeHtml(provider.name)}</h3>
-                        <span class="sp-tag ${providerType === 'anthropic' ? 'sp-tag-teal' : 'sp-tag-blue'}">${providerTypeLabel}</span>
+                    <div class="sp-provider-heading">
+                        <h3>${escapeHtml(provider.name)}</h3>
+                        <span class="sp-tag ${providerType === 'anthropic' ? 'sp-tag-teal' : 'sp-tag-blue'}">${escapeHtml(label)}</span>
                     </div>
                     <p style="font-size:13px;color:var(--sp-color-text-secondary);margin-top:4px">${escapeHtml(provider.base_url)}</p>
                     <p style="font-size:13px;color:var(--sp-color-text-secondary)">${maskedKey}</p>
@@ -4164,7 +4310,6 @@ class SettingPanel extends HTMLElement {
                 this.deleteModel(index);
             });
         });
-
     }
 
     _saveSearchChannelApiKey(channel, apiKey) {
@@ -4549,7 +4694,7 @@ class SettingPanel extends HTMLElement {
             <button class="provider-template-btn od-sp-template-card" data-index="${i}">
                 <span class="name">${escapeHtml(t.displayName)}</span>
                 <span class="url">${escapeHtml(t.base_url)}</span>
-                ${t.provider_type === 'anthropic' ? '<span class="badge">Anthropic</span>' : ''}
+                ${t.provider_type === 'anthropic' || t.provider_type === 'openai-response' ? `<span class="badge">${escapeHtml(providerTypeLabel(t.provider_type, this._t))}</span>` : ''}
             </button>
         `
             )
@@ -4611,7 +4756,7 @@ class SettingPanel extends HTMLElement {
                   no_proxy: false,
                   no_ssl: false
               };
-        const providerType = provider.provider_type === 'anthropic' ? 'anthropic' : 'openai';
+        const providerType = normalizeProviderType(provider.provider_type);
         this._editingProviderIndex = index;
 
         this.showModal(`
@@ -4634,10 +4779,7 @@ class SettingPanel extends HTMLElement {
                             id: 'provider-type-input',
                             label: this._t('sp.providers.field.type'),
                             value: providerType,
-                            options: [
-                                { value: 'openai', label: 'OpenAI' },
-                                { value: 'anthropic', label: 'Anthropic' }
-                            ]
+                            options: providerTypeOptions(this._t)
                         })}
                     </div>
                     <div class="od-sp-fg">
@@ -4695,8 +4837,7 @@ class SettingPanel extends HTMLElement {
 
     saveProvider() {
         const name = this.querySelector('#provider-name-input')?.value?.trim();
-        const provider_type =
-            this.querySelector('#provider-type-input')?.getAttribute('value') === 'anthropic' ? 'anthropic' : 'openai';
+        const provider_type = normalizeProviderType(this.querySelector('#provider-type-input')?.getAttribute('value'));
         const base_url = this.querySelector('#provider-url-input')?.value?.trim();
         const api_key = this.querySelector('#provider-key-input')?.value || '';
         const no_proxy = this.querySelector('#provider-no-proxy-input')?.checked || false;
@@ -4918,7 +5059,8 @@ class SettingPanel extends HTMLElement {
                             id: 'model-effort-input',
                             label: this._t('config.model.field.reasoning_effort'),
                             value: model.reasoning_effort || '',
-                            options: this.buildEffortOptions(this.getAllEffortValues())
+                            options: this.buildEffortOptions([model.reasoning_effort || '']),
+                            disabled: true
                         })}
                     </div>
                     <div class="chat-model-field od-sp-fg">
@@ -5024,6 +5166,12 @@ class SettingPanel extends HTMLElement {
         const nameInput = this.querySelector('#model-name-input');
         const providerSelect = this.querySelector('#model-provider-input');
         const modelTypeSelect = this.querySelector('#model-type-input');
+        const refreshModelEffort = () =>
+            this.refreshEffortOptions(
+                nameInput?.value,
+                providerSelect.getAttribute('value'),
+                this.querySelector('#model-effort-input')
+            );
 
         // 模型名变化时，实时估算上下文大小并更新 placeholder
         const contextLengthInput = this.querySelector('#model-context-length-input');
@@ -5071,7 +5219,7 @@ class SettingPanel extends HTMLElement {
         nameInput?.addEventListener('change', () => {
             updateContextPlaceholder(nameInput.value);
             updateMaxOutputTokensPlaceholder(nameInput.value);
-            this.refreshEffortOptions(nameInput.value, this.querySelector('#model-effort-input'));
+            refreshModelEffort();
         });
         const syncModelTypeFields = () => {
             const isEmbedding = modelTypeSelect?.getAttribute('value') === 'embedding';
@@ -5107,7 +5255,7 @@ class SettingPanel extends HTMLElement {
                 window.settingAPI.fetchProviderModels({
                     base_url: provider.base_url,
                     api_key: provider.api_key || '',
-                    provider_type: provider.provider_type === 'anthropic' ? 'anthropic' : 'openai',
+                    provider_type: normalizeProviderType(provider.provider_type),
                     no_proxy: !!provider.no_proxy,
                     no_ssl: !!provider.no_ssl
                 })
@@ -5117,7 +5265,7 @@ class SettingPanel extends HTMLElement {
             fetchModelsForProvider(providerSelect.getAttribute('value'));
             updateContextPlaceholder('');
             updateMaxOutputTokensPlaceholder('');
-            this.refreshEffortOptions('', this.querySelector('#model-effort-input'));
+            refreshModelEffort();
         });
 
         // 初始加载时立即估算，保留已保存的模型名称；切换提供方时不能沿用旧提供方的名称。
@@ -5125,7 +5273,7 @@ class SettingPanel extends HTMLElement {
             fetchModelsForProvider(providerSelect.getAttribute('value'), model.model_name);
             updateContextPlaceholder(model.model_name);
             updateMaxOutputTokensPlaceholder(model.model_name);
-            this.refreshEffortOptions(model.model_name, this.querySelector('#model-effort-input'));
+            refreshModelEffort();
         }
     }
 
@@ -5133,7 +5281,9 @@ class SettingPanel extends HTMLElement {
         const alias = this.querySelector('#model-alias-input')?.value?.trim();
         const provider_name = this.querySelector('#model-provider-input')?.getAttribute('value') || '';
         const model_name = this.querySelector('#model-name-input')?.value?.trim();
-        const model_type = this.normalizeModelType(this.querySelector('#model-type-input')?.getAttribute('value') || 'chat');
+        const model_type = this.normalizeModelType(
+            this.querySelector('#model-type-input')?.getAttribute('value') || 'chat'
+        );
         const resultDiv = this.querySelector('#model-verify-result');
         const saveBtn = this.querySelector('#save-model-btn');
 
@@ -5212,7 +5362,7 @@ class SettingPanel extends HTMLElement {
             await window.settingAPI.verifyModel({
                 base_url: provider.base_url,
                 api_key: provider.api_key,
-                provider_type: provider.provider_type === 'anthropic' ? 'anthropic' : 'openai',
+                provider_type: normalizeProviderType(provider.provider_type),
                 model_name: model_name,
                 model_type,
                 custom_headers: this._parsedCustomHeaders,
@@ -5241,7 +5391,9 @@ class SettingPanel extends HTMLElement {
         const alias = this.querySelector('#model-alias-input')?.value?.trim();
         const provider_name = this.querySelector('#model-provider-input')?.getAttribute('value') || '';
         const model_name = this.querySelector('#model-name-input')?.value?.trim();
-        const model_type = this.normalizeModelType(this.querySelector('#model-type-input')?.getAttribute('value') || 'chat');
+        const model_type = this.normalizeModelType(
+            this.querySelector('#model-type-input')?.getAttribute('value') || 'chat'
+        );
         const reasoning_effort = this.querySelector('#model-effort-input')?.getAttribute('value') || '';
         const contextLengthRaw = this.querySelector('#model-context-length-input')?.value?.trim();
         const contextLengthNum = parseTokenCount(contextLengthRaw);
@@ -5424,6 +5576,19 @@ class SettingPanel extends HTMLElement {
         this._bindGeneralSectionEvents();
     }
 
+    _bindFollowUpBehavior() {
+        this.querySelectorAll('[data-follow-up]').forEach((button) => {
+            button.onclick = () => {
+                this.currentData.task_config ??= {};
+                this.currentData.task_config.follow_up_behavior = button.dataset.followUp;
+                this.querySelectorAll('[data-follow-up]').forEach((option) => {
+                    option.setAttribute('aria-pressed', String(option === button));
+                });
+                this.saveImmediately();
+            };
+        });
+    }
+
     /** 绑定通用设置区块内的事件；区块被重建（refreshGeneralSection）后必须重绑一次 */
     _bindGeneralSectionEvents() {
         bindDropdownSelects(this);
@@ -5470,6 +5635,7 @@ class SettingPanel extends HTMLElement {
             this.currentData.gui_config.output_mode = e.target.value;
             this.saveImmediately();
         });
+        this._bindFollowUpBehavior();
         this.querySelector('#send-shortcut-select')?.addEventListener('change', (e) => {
             if (!this.currentData.gui_config) this.currentData.gui_config = {};
             this.currentData.gui_config.ctrl_enter_send = e.target.value === 'ctrl-enter';
@@ -5935,11 +6101,6 @@ class SettingPanel extends HTMLElement {
         return labels[effort] || '';
     }
 
-    /** 系统全部推理档位值（含 '' 默认项） */
-    getAllEffortValues() {
-        return ['', ...REASONING_EFFORT_LEVELS];
-    }
-
     buildEffortOptions(values) {
         return values.map((value) => ({
             value,
@@ -5949,34 +6110,36 @@ class SettingPanel extends HTMLElement {
 
     /**
      * 查询指定模型名支持的推理档位值（含 '' 默认项）。
-     * model-context 未匹配时回退到系统全部档位。
+     * 查询不可用时仅提供默认档位。
      */
-    async fetchModelEffortValues(modelName) {
+    async fetchModelEffortValues(modelName, providerName) {
         const trimmed = (modelName || '').trim();
         if (!trimmed || !window.settingAPI?.checkReasoningEfforts) {
-            return this.getAllEffortValues();
+            return [''];
         }
         try {
-            const map = await window.settingAPI.checkReasoningEfforts([{ alias: '__edit__', model_name: trimmed }]);
+            const map = await window.settingAPI.checkReasoningEfforts([
+                { alias: '__edit__', model_name: trimmed, provider_name: providerName }
+            ]);
             if (Array.isArray(map.__edit__) && map.__edit__.length > 0) {
                 return map.__edit__;
             }
         } catch {
-            /* 忽略查询失败，回退到系统全部档位 */
+            /* 查询失败时仅提供默认档位。 */
         }
-        return this.getAllEffortValues();
+        return [''];
     }
 
     /** 按模型名刷新推理档位下拉框选项（保留当前选中值） */
-    async refreshEffortOptions(modelName, selectEl) {
+    async refreshEffortOptions(modelName, providerName, selectEl) {
         if (!selectEl) return;
         const request = (this._effortRequest || 0) + 1;
         this._effortRequest = request;
-        const values = await this.fetchModelEffortValues(modelName);
+        const values = await this.fetchModelEffortValues(modelName, providerName);
         if (!selectEl.isConnected || this._effortRequest !== request) return;
         const currentValue = selectEl.getAttribute('value') || '';
         const stillCurrent = values.includes(currentValue) ? currentValue : '';
-        updateDropdownSelect(selectEl, stillCurrent, this.buildEffortOptions(values));
+        updateDropdownSelect(selectEl, stillCurrent, this.buildEffortOptions(values), false);
     }
 }
 

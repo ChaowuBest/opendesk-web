@@ -169,8 +169,10 @@ type OnTaskRevertCallback = (ctx: OnTaskRevertContext) => void | Promise<void>;
  * 3. 即使有工具调用被 reject，已经成功解析的前置工具调用仍会正常执行。
  ******************************************************************************/
 
+export type ToolcallHookRejection = { operation: 'reject'; message: string };
+
 /** afterToolcallParse 钩子的动作反馈：finish 保留该工具调用，reject 丢弃并终止流式解析 */
-export type AfterToolcallParseAction = { operation: 'finish' } | { operation: 'reject'; message: string };
+export type AfterToolcallParseAction = { operation: 'finish' } | ToolcallHookRejection;
 
 /** afterToolcallParse 钩子上下文 */
 export interface AfterToolcallParseContext {
@@ -193,7 +195,7 @@ type AfterToolcallParseCallback = (ctx: AfterToolcallParseContext) => Promise<Af
  ******************************************************************************/
 
 /** beforeToolcallChunkMerge 钩子的动作反馈：accept 继续合并 chunk，reject 终止流式解析并进入执行阶段 */
-export type BeforeToolcallChunkMergeAction = { operation: 'accept' } | { operation: 'reject'; message: string };
+export type BeforeToolcallChunkMergeAction = { operation: 'accept' } | ToolcallHookRejection;
 
 /** beforeToolcallChunkMerge 钩子上下文 */
 export interface BeforeToolcallChunkMergeContext {
@@ -204,6 +206,8 @@ export interface BeforeToolcallChunkMergeContext {
     chunkHasNewToolCall: boolean;
     /** 本次 processCompletion 中已合并的工具调用 */
     requestToolCalls: readonly ToolCall[];
+    /** 服务端已确认、尚未合并的完整工具调用。 */
+    confirmedToolCalls?: readonly ToolCall[];
 }
 
 type BeforeToolcallChunkMergeCallback = (

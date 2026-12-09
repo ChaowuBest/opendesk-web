@@ -10,6 +10,7 @@
  */
 
 export const zhCn: Record<string, string> = {
+    'renderer.mcp.search.resultCount': '显示 ${count} / ${total} 个结果',
     'app.name': 'MCP',
     'tool.label': 'MCP工具',
     'discovery.activate.description':

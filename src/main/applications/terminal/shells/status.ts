@@ -24,7 +24,7 @@ import {
     type BackgroundProcessStatus,
     type StatusPollGate
 } from '../background.js';
-import { t as terminalT } from '../locale/index.js';
+import { displayNameArgs, t as terminalT } from '../locale/index.js';
 import type { TaskState } from '../../../aikernel/states/tasks.js';
 import type { SupportedShellKind } from '../../../../common/shells.js';
 import { appendSandboxPathDiagnostic } from '../sandboxes/path-diagnostic.js';
@@ -214,8 +214,7 @@ export class CheckShellStatusTool extends BaseTool<CheckShellStatusArgsSchema> {
             'checkShellStatus',
             terminalT('status.description', { max: String(MAX_STATUS_WAIT_MS) }),
             createCheckShellStatusArgsSchema(),
-            undefined,
-            { 'zh-CN': '检查命令执行状态', 'en-US': 'Check Shell Status' }
+            ...displayNameArgs('checkShellStatus.name')
         );
         this.serialExecution = sandboxed;
 

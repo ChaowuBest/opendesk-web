@@ -50,6 +50,13 @@ describe('setting-panel config management', () => {
     beforeEach(async () => {
         document.body.innerHTML = '';
         delete window.showSaveFilePicker;
+        window.applicationRegistryAPI = {
+            getApplicationList: async () => [
+                { bundleName: 'future.app', name: '未来应用', isExperimental: true },
+                { bundleName: 'agentoffice', name: '办公室', isExperimental: true },
+                { bundleName: 'mailbox', name: '邮箱', isExperimental: false }
+            ]
+        } as never;
         window.settingAPI = mockModelAPI() as any;
         window.notificationAPI = {
             sendNotification: jest.fn(async () => undefined)
@@ -80,10 +87,43 @@ describe('setting-panel config management', () => {
 
     async function selectModel(panel: any) {
         const provider = panel.querySelector('#model-provider-input');
-        choose(provider, dropdownOptions(provider).find((option) => option.getAttribute('value'))!.getAttribute('value')!);
+        choose(
+            provider,
+            dropdownOptions(provider)
+                .find((option) => option.getAttribute('value'))!
+                .getAttribute('value')!
+        );
         await settle();
         choose(panel.querySelector('#model-name-input'), 'gpt-4o');
     }
+
+    test('offers only the reported reasoning efforts and falls back to default if the lookup fails', async () => {
+        const panel = createPanel();
+        const lookup = jest.fn(async () => ({ __edit__: ['', 'low'] }));
+        window.settingAPI.checkReasoningEfforts = lookup;
+        const form = document.createElement('div');
+        form.innerHTML = renderDropdownSelect({
+            id: 'effort',
+            value: 'low',
+            options: panel.buildEffortOptions(['low']),
+            disabled: true
+        });
+        document.body.appendChild(form);
+        try {
+            bindDropdownSelects(form);
+            const select = form.querySelector<HTMLButtonElement>('#effort')!;
+            await panel.refreshEffortOptions('chat', 'provider', select);
+            expect(select.disabled).toBe(false);
+            expect(select.getAttribute('value')).toBe('low');
+            expect(dropdownOptions(select).map((option) => option.getAttribute('value'))).toEqual(['', 'low']);
+            lookup.mockRejectedValueOnce(new Error('IPC unavailable'));
+            await panel.refreshEffortOptions('chat', 'provider', select);
+            expect(select.getAttribute('value')).toBe('');
+            expect(dropdownOptions(select).map((option) => option.getAttribute('value'))).toEqual(['']);
+        } finally {
+            form.remove();
+        }
+    });
 
     test('uses the settings input background for the gateway host select', () => {
         const panel = createPanel();
@@ -112,6 +152,44 @@ describe('setting-panel config management', () => {
         expect(panel.querySelector('#import-config-quickpass-btn')?.textContent).toContain('导入配置(口令)');
         expect(panel.querySelector('#import-quickpass-btn')).toBeNull();
         expect(panel.querySelector('#export-quickpass-btn')).toBeNull();
+    });
+
+    test('仓库设置禁用时拦截初始页和切换，插件释放后恢复两个面板', async () => {
+        const setDisabled = (disabled: boolean) => {
+            featuresState.disabledFeatures = disabled ? ['repository_settings'] : [];
+            pushFeatureState();
+        };
+        window.applicationRegistryAPI = {
+            subscribeEvent: async () => () => {},
+            callMainWorld: async () => []
+        } as never;
+        setDisabled(true);
+        const panel = createPanel();
+        panel.loadData = async () => {};
+        panel.setAttribute('initial-tab', 'registries');
+        document.body.appendChild(panel);
+        await settle();
+        const button = panel.querySelector('[data-tab="registries"]');
+        expect(button.hidden).toBe(true);
+        expect(panel._activeTab).toBe('general');
+        panel._switchTab('registries');
+        expect(panel._activeTab).toBe('general');
+        expect(panel.querySelector('benchmark-channel-settings, plugin-channel-settings')).toBeNull();
+
+        const general = panel.querySelector('#tab-general');
+        setDisabled(false);
+        expect(button.hidden).toBe(false);
+        button.click();
+        expect(panel._activeTab).toBe('registries');
+        expect(panel.querySelector('benchmark-channel-settings')).not.toBeNull();
+        expect(panel.querySelector('plugin-channel-settings')).not.toBeNull();
+
+        button.remove();
+        setDisabled(true);
+        expect(panel._activeTab).toBe('general');
+        expect(general.classList.contains('hidden')).toBe(false);
+        expect(panel.querySelector('#tab-general')).toBe(general);
+        expect(panel.querySelector('benchmark-channel-settings, plugin-channel-settings')).toBeNull();
     });
 
     test('renders development and debugging after telemetry as the final general section', () => {
@@ -156,19 +234,22 @@ describe('setting-panel config management', () => {
         expect(telemetrySection?.nextElementSibling?.id).toBe('debug-mode-section');
     });
 
-    test('renders development and debugging as a gated panel with independent experimental features', () => {
+    test('renders development and debugging as a gated panel with independent experimental features', async () => {
         const panel = createPanel();
         panel.currentData.debug = {
             developer_mode: true,
             debug_log: true,
             experimental_features: {
-                applications: { appmgr: true, agentoffice: false },
+                applications: { 'future.app': true, agentoffice: false },
                 account: false,
                 immersive_desktop: true
             }
         };
         panel.innerHTML = panel.renderDebugModeSection();
 
+        panel._bindDebugModeEvents();
+        await settle();
+        expect(panel.querySelector('#experimental-features-section')?.textContent).toContain('未来应用');
         expect(panel.querySelector('h2')?.textContent).toContain('开发与调试');
         expect(panel.querySelector('#debug-mode-settings')?.getAttribute('style')).toBe('');
         expect(panel.querySelector('#debug-mode-settings #debug-mode-toggle-hidden')).toBeNull();
@@ -176,13 +257,13 @@ describe('setting-panel config management', () => {
         expect(experimentalSection?.textContent).toContain('实验性功能');
         expect(experimentalSection?.querySelector('h4')).toBeNull();
         expect(experimentalSection?.getAttribute('style')).not.toContain('border-top');
-        expect(panel.querySelector('#experimental-appmgr-toggle-hidden')?.hasAttribute('checked')).toBe(true);
-        expect(panel.querySelector('#experimental-agentoffice-toggle-hidden')?.hasAttribute('checked')).toBe(false);
+        expect(panel.querySelector('[data-experimental-application="future.app"]')?.hasAttribute('checked')).toBe(true);
+        expect(panel.querySelector('[data-experimental-application="agentoffice"]')?.hasAttribute('checked')).toBe(false);
         expect(panel.querySelector('#experimental-account-toggle-hidden')?.hasAttribute('checked')).toBe(false);
         expect(panel.querySelector('#experimental-immersive-desktop-toggle-hidden')?.hasAttribute('checked')).toBe(
             true
         );
-        expect(panel.querySelector('#experimental-agentgate-toggle-hidden')).toBeNull();
+        expect(panel.querySelector('[data-experimental-application="mailbox"]')).toBeNull();
         expect(panel.querySelector('#experimental-feature-toggle-hidden')).toBeNull();
 
         panel.currentData.debug.developer_mode = false;
@@ -190,11 +271,58 @@ describe('setting-panel config management', () => {
         expect((panel.querySelector('#debug-mode-settings') as HTMLElement).style.display).toBe('none');
     });
 
-    test('stores experimental application switches by bundle name', () => {
+    test('插件可隐藏实验设置并按用户原配置恢复，调试开关仍可用', async () => {
+        const panel = createPanel();
+        const options = { applications: { 'future.app': true }, builtin_terminal: true };
+        panel.currentData.debug = { developer_mode: true, experimental_features: options };
+        panel.loadData = async () => {};
+        panel.render = () => {
+            panel.innerHTML = panel.renderDebugModeSection();
+        };
+        panel.setUpEventListeners = () => panel._bindDebugModeEvents();
+        document.body.appendChild(panel);
+        await settle();
+        for (const disabled of [true, false]) {
+            featuresState.disabledFeatures = disabled ? ['experimental_features'] : [];
+            pushFeatureState();
+            await settle();
+            expect(!!panel.querySelector('#experimental-features-section')).toBe(!disabled);
+            const toggle = panel.querySelector('[data-experimental-application="future.app"]');
+            expect(toggle?.hasAttribute('checked') ?? false).toBe(!disabled);
+            expect(panel.querySelector('#debug-log-toggle-hidden')).not.toBeNull();
+            expect(panel.currentData.debug.experimental_features).toEqual(options);
+        }
+    });
+
+    test('注册表推送新实验应用后，较早发起的列表读取不能移除它', async () => {
+        let finishRead!: (apps: unknown[]) => void;
+        let pushApps!: (apps: unknown[]) => void;
+        window.applicationRegistryAPI = {
+            getApplicationList: () => new Promise((resolve) => { finishRead = resolve; }),
+            onApplicationListChanged: (listener: typeof pushApps) => {
+                pushApps = listener;
+                return () => {};
+            }
+        } as never;
+        const panel = createPanel();
+        panel.loadData = async () => {};
+        panel.render = () => { panel.innerHTML = panel.renderDebugModeSection(); };
+        panel.setUpEventListeners = () => panel._bindDebugModeEvents();
+        document.body.appendChild(panel);
+        await settle();
+        pushApps([{ name: '笔记', bundleName: 'notes', isExperimental: true }]);
+        finishRead([]);
+        await settle();
+        expect(panel.querySelector('[data-experimental-application="notes"]')).not.toBeNull();
+        pushApps([]);
+        expect(panel.querySelector('[data-experimental-application="notes"]')).toBeNull();
+    });
+
+    test('stores experimental application switches by bundle name', async () => {
         const panel = createPanel();
         panel.currentData.debug = {
             experimental_features: {
-                applications: { appmgr: true, agentoffice: true },
+                applications: { 'future.app': true, agentoffice: true },
                 account: false
             }
         };
@@ -202,12 +330,13 @@ describe('setting-panel config management', () => {
         panel.saveImmediately = jest.fn(async () => undefined);
         panel._bindDebugModeEvents();
 
-        const toggle = panel.querySelector('#experimental-appmgr-toggle-hidden') as HTMLInputElement;
+        await settle();
+        const toggle = panel.querySelector('[data-experimental-application="future.app"]') as HTMLInputElement;
         toggle.checked = false;
-        toggle.dispatchEvent(new Event('change'));
+        toggle.dispatchEvent(new Event('change', { bubbles: true }));
 
         expect(panel.currentData.debug.experimental_features).toEqual({
-            applications: { appmgr: false, agentoffice: true },
+            applications: { 'future.app': false, agentoffice: true },
             account: false
         });
         expect(panel.saveImmediately).toHaveBeenCalled();
@@ -234,9 +363,7 @@ describe('setting-panel config management', () => {
         panel.innerHTML = panel.renderGeneralSection();
 
         const outputMode = panel.querySelector('#gui-output-mode-select');
-        const values = dropdownOptions(outputMode).map((option: Element) =>
-            option.getAttribute('value')
-        );
+        const values = dropdownOptions(outputMode).map((option: Element) => option.getAttribute('value'));
 
         expect(outputMode).not.toBeNull();
         expect(values).toEqual(['minimal', 'verbose']);
@@ -457,7 +584,9 @@ describe('setting-panel config management', () => {
         expect(panel.querySelector('.sp-acp-agent-card')?.textContent).toContain('Agent 主机');
 
         panel.showAcpAgentEditModal(0);
-        expect((panel.querySelector('#acp-agent-execution-location') as HTMLButtonElement).getAttribute('value')).toBe('agent');
+        expect((panel.querySelector('#acp-agent-execution-location') as HTMLButtonElement).getAttribute('value')).toBe(
+            'agent'
+        );
         expect((panel.querySelector('#acp-agent-remote-cwd') as HTMLInputElement).value).toBe('/workspace/project');
         const next = panel._readAcpAgentForm(profile.id);
         expect(next.execution).toEqual(profile.execution);
@@ -588,7 +717,9 @@ describe('setting-panel config management', () => {
             'Client-hosted 运行模式依赖'
         );
         expect((panel.querySelector('#acp-agent-client-runtime-warning') as HTMLElement).hidden).toBe(false);
-        expect((panel.querySelector('#acp-agent-auth-method') as HTMLButtonElement).getAttribute('value')).toBe('agent-login');
+        expect((panel.querySelector('#acp-agent-auth-method') as HTMLButtonElement).getAttribute('value')).toBe(
+            'agent-login'
+        );
         expect((panel.querySelector('#acp-agent-connect-timeout') as HTMLInputElement).value).toBe('15000');
         expect((panel.querySelector('#acp-agent-prompt-timeout') as HTMLInputElement).value).toBe('600000');
         const selectedMcp = panel.querySelector('[data-acp-mcp-server-id="filesystem"]') as HTMLInputElement;
@@ -597,7 +728,9 @@ describe('setting-panel config management', () => {
 
         const transport = panel.querySelector('#acp-agent-transport') as HTMLButtonElement;
         choose(transport, 'streamableHttp');
-        expect((panel.querySelector('#acp-agent-execution-location') as HTMLButtonElement).getAttribute('value')).toBe('client');
+        expect((panel.querySelector('#acp-agent-execution-location') as HTMLButtonElement).getAttribute('value')).toBe(
+            'client'
+        );
 
         const executionLocation = panel.querySelector('#acp-agent-execution-location') as HTMLButtonElement;
         choose(executionLocation, 'agent');
@@ -683,8 +816,12 @@ describe('setting-panel config management', () => {
         });
         expect(panel.querySelector('#acp-agent-test-result')?.textContent).toContain('OpenCode');
         const authOptions = dropdownOptions(panel.querySelector('#acp-agent-auth-method'));
-        expect(authOptions.find((option) => option.getAttribute('value') === 'login')?.hasAttribute('disabled')).toBe(false);
-        expect(authOptions.find((option) => option.getAttribute('value') === 'terminal-login')?.hasAttribute('disabled')).toBe(true);
+        expect(authOptions.find((option) => option.getAttribute('value') === 'login')?.hasAttribute('disabled')).toBe(
+            false
+        );
+        expect(
+            authOptions.find((option) => option.getAttribute('value') === 'terminal-login')?.hasAttribute('disabled')
+        ).toBe(true);
     });
 
     test.each(['1.5', '9007199254740992'])('rejects non-integer max output tokens %s', async (value) => {
@@ -929,12 +1066,37 @@ describe('setting-panel config management', () => {
         expect(panel.currentData.providers).toHaveLength(2);
     });
 
-    test('editing provider name to same value does not trigger duplicate error', () => {
+    test('uses the same short protocol labels under provider names and in the edit dropdown', () => {
+        const panel = createPanel();
+        panel.currentData.providers = [
+            { name: 'custom', provider_type: 'openai', base_url: 'https://example.com/v1', api_key: '' },
+            { name: 'openai', provider_type: 'openai-response', base_url: 'https://api.openai.com/v1', api_key: '' },
+            { name: 'anthropic', provider_type: 'anthropic', base_url: 'https://api.anthropic.com', api_key: '' }
+        ];
+        panel.render();
+
+        const headings = Array.from(
+            panel.querySelectorAll('#providers-section .sp-provider-heading') as NodeListOf<HTMLElement>
+        );
+        expect(headings.map((heading) => Array.from(heading.children, (child) => child.textContent))).toEqual([
+            ['custom', 'OpenAI Compatible (兼容协议)'],
+            ['openai', 'OpenAI Responses'],
+            ['anthropic', 'Anthropic Messages API']
+        ]);
+
+        panel.showProviderEditModal(0);
+        const options = dropdownOptions(panel.querySelector('#provider-type-input'));
+        expect(options.map((option) => option.textContent?.trim())).toEqual(
+            headings.map((heading) => heading.lastElementChild?.textContent)
+        );
+    });
+
+    test.each(['openai', 'openai-response'])('editing a %s provider keeps its protocol and name', (protocol) => {
         const panel = createPanel();
         panel.currentData.providers = [
             {
                 name: 'openai',
-                provider_type: 'openai',
+                provider_type: protocol,
                 base_url: 'https://api.openai.com/v1',
                 api_key: 'sk-1',
                 no_proxy: false,
@@ -952,6 +1114,7 @@ describe('setting-panel config management', () => {
         panel.saveProvider();
 
         expect(panel.querySelector('.od-sp-field-error')).toBeNull();
+        expect(panel.currentData.providers[0].provider_type).toBe(protocol);
         expect(panel.currentData.providers[0].base_url).toBe('https://api.openai.com/v1/new');
         expect(panel.scheduleSave).toHaveBeenCalledTimes(1);
     });

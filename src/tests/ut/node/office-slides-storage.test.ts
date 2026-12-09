@@ -1,506 +1,223 @@
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import { existsSync, mkdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import {
-    lstat,
-    mkdir,
-    mkdtemp,
-    readFile,
-    readdir,
-    readlink,
-    realpath,
-    rm,
-    stat,
-    symlink,
-    writeFile
-} from 'node:fs/promises';
-import { createHash, randomUUID } from 'node:crypto';
-import os from 'node:os';
+import { existsSync } from 'node:fs';
+import fs, { chmod, lstat, mkdir, readFile, readdir, readlink, stat, symlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { test } from 'node:test';
-import vm from 'node:vm';
-import ts from 'typescript';
-import { persistOfficeWorkingCopyAtomically } from '../../../main/office/atomicWorkingCopy.js';
-import { transformOfficeSlidesStorage } from '../../../../scripts/office-slides-storage-compat.mjs';
-import { createOfficeStorageEsbuildPlugin } from '../../../../scripts/office-storage-build-compat.mjs';
-import { build } from 'esbuild';
+import { localOfficeDocumentStorage } from '../../../main/office/documentStorage.js';
+import { storageFixture } from './office/storage-fixture.js';
 
-const require = createRequire(import.meta.url);
-const packagePath = require.resolve('@bitclub.ai/opendesk-office/main');
-const original = await readFile(packagePath, 'utf8');
-const patched = transformOfficeSlidesStorage(original);
-const parsed = ts.createSourceFile('slides-main.js', patched, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+const openEditor = storageFixture('slides');
 
-function extract(name: string, channel = false, method = false): string {
-    let result: string | undefined;
-    function visit(node: ts.Node) {
-        if (!channel && ts.isFunctionDeclaration(node) && node.name?.text === name) result = node.getText(parsed);
-        if (method && ts.isMethodDeclaration(node) && node.name.getText(parsed) === name) {
-            result = `({${node.getText(parsed)}}).${name}`;
-        }
-        if (
-            channel &&
-            ts.isCallExpression(node) &&
-            node.arguments.length > 1 &&
-            ts.isStringLiteral(node.arguments[0]) &&
-            node.arguments[0].text === name
-        ) {
-            result = `(${node.arguments[1].getText(parsed)})`;
-        }
-        ts.forEachChild(node, visit);
-    }
-    visit(parsed);
-    assert.ok(result, `Missing actual package entry ${name}`);
-    return result;
-}
-
-function createRuntime(root: string, session: any, storage: unknown, events: string[]) {
-    const resultBytes = Buffer.from('automation result');
-    const context = vm.createContext({
-        Buffer,
-        path,
-        runtime: { documentStorage: storage },
-        persistOpenDeskSlidesWorkingCopy: persistOfficeWorkingCopyAtomically,
-        savePptxToFile: async (_opened: unknown, destination: string) => writeFile(destination, 'presentation bytes'),
-        existsSync5: existsSync,
-        mkdirSync5: mkdirSync,
-        getDraftsDir: () => root,
-        pickDraftPath: () => path.join(root, 'new.pptx'),
-        tm: (key: string) => key,
-        pushRecent: async () => events.push('recent'),
-        slidesOpenedHook: () => events.push('opened'),
-        autosaveBackoff: new Map(),
-        rm,
-        autosavePathFor: () => path.join(root, 'recovery.pptx'),
-        dropUntitledRecovery: () => events.push('drop-recovery'),
-        commitSaved: () => events.push('commit-saved'),
-        readStableDiskSnapshot: async () => ({ state: 'saved-state' }),
-        buildAllRenderSlides: () => [],
-        deckDefaultFont: () => 'Arial',
-        sessions: new Map([[17, session]]),
-        sessions2: { has: () => true },
-        dialogParent: () => undefined,
-        dialog2: {},
-        showSaveDialogWithMemory: async () => ({ canceled: false, filePath: path.join(root, 'saved-as.pptx') }),
-        syncAttachedPaths: () => events.push('sync-paths'),
-        enterPresentationProgramStage: () => {},
-        requestSlidesRendererFlush: async () => true,
-        synchronizeSlidesSessionFromDisk: async () => 'unchanged',
-        slidesIsDirty: () => false,
-        savePptx: async () => Buffer.from('snapshot'),
-        presentationRevision: () => 'revision-1',
-        runPresentationProgram: async () => ({
-            ok: true,
-            bytes: resultBytes,
-            revision: { after: 'revision-2' },
-            diff: { slidesAdded: [1] }
-        }),
-        openPptx: async () => ({ deck: { size: { cx: 1, cy: 1 } } }),
-        mkdirSync6: mkdirSync,
-        randomUUID3: randomUUID,
-        writeFileSync5: writeFileSync,
-        existsSync6: existsSync,
-        unlinkSync2: unlinkSync,
-        renameSync2: renameSync,
-        pushHistory: () => events.push('history'),
-        statSync4: statSync,
-        createHash7: createHash,
-        PresentationProgramAbortedError: class extends Error {},
-        PRESENTATION_AUTOMATION_API_VERSION: 'test'
-    });
-    vm.runInContext(extract('commitOpenDeskSlidesDocument'), context);
-    vm.runInContext(extract('saveSessionToCurrentPath'), context);
-    vm.runInContext(extract('saveSlidesSessionForAutomation'), context);
-    return {
-        context,
-        handler: (name: string) =>
-            vm.runInContext(
-                name.startsWith('slides:') || name === 'runPresentationProgram'
-                    ? extract(name, name.startsWith('slides:'), name === 'runPresentationProgram')
-                    : name,
-                context
-            )
-    };
-}
-
-test('Slides patch rejects unreviewed packages without changing the installed bundle', async () => {
-    assert.throws(() => transformOfficeSlidesStorage(original + '\n'), /bundle changed/);
-    assert.equal(await readFile(packagePath, 'utf8'), original);
-});
-
-test('the shared esbuild plugin applies the same Word, Slides and Sheets storage ports to actual package inputs', async () => {
-    const result = await build({
-        entryPoints: [
-            packagePath,
-            require.resolve('@bitclub.ai/opendesk-office/word-main'),
-            require.resolve('@bitclub.ai/opendesk-office/sheets-main')
-        ],
-        bundle: false,
-        outdir: 'unused-office-test-output',
-        write: false,
-        platform: 'node',
-        plugins: [createOfficeStorageEsbuildPlugin()]
-    });
-    assert.equal(result.outputFiles.length, 3);
-    for (const output of result.outputFiles) {
-        assert.match(output.text, /Office document storage is not configured/);
-        assert.match(output.text, /documentStorage\.commit/);
-    }
-});
-
-for (const intent of ['save', 'save-as', 'save-new', 'automation-save'] as const) {
-    test(`actual Slides ${intent} keeps canceled selections silent and dirty`, async () => {
-        const root = await mkdtemp(path.join(os.tmpdir(), 'office-slides-cancel-'));
-        try {
-            const oldPath = intent === 'save-new' ? '' : path.join(root, 'original.pptx');
-            const session = { path: oldPath, opened: { deck: { size: {} } }, metaDirty: true };
-            const events: string[] = [];
-            const runtime = createRuntime(
-                root,
-                session,
-                {
-                    commit: async () => {
-                        throw Object.assign(new Error('picker canceled'), { code: 'canceled' });
-                    }
-                },
-                events
-            );
-            const contents = { id: 17, isDestroyed: () => false, send: (event: string) => events.push(event) };
-            const result =
-                intent === 'save-as'
-                    ? await runtime.handler('slides:save-as')({ sender: contents }, 'new.pptx')
-                    : intent === 'automation-save'
-                      ? await runtime.handler('saveSlidesSessionForAutomation')(contents)
-                      : await runtime.handler('slides:save')({ sender: contents });
-            assert.equal(intent === 'automation-save' ? result : result.ok, false);
-            if (intent !== 'automation-save') assert.equal(result.error, undefined);
-            assert.equal(session.metaDirty, true);
-            assert.equal(session.path, oldPath);
-            assert.deepEqual(events, []);
-        } finally {
-            await rm(root, { recursive: true, force: true });
-        }
-    });
-
-    test(`actual Slides ${intent} waits for provider commit before changing session or saved events`, async () => {
-        const root = await mkdtemp(path.join(os.tmpdir(), 'office-slides-'));
-        try {
-            const originalPath = path.join(root, 'original.pptx');
-            const session = {
-                path: intent === 'save-new' ? '' : originalPath,
-                opened: { deck: { size: { cx: 1, cy: 1 } } },
-                metaDirty: true
+for (const intent of ['save-new', 'save', 'save-as'] as const) {
+    for (const outcome of ['cancel', 'reject', 'accept'] as const) {
+        test(`Slides ${intent} with ${outcome} from document storage`, async (t) => {
+            const editor = await openEditor(t);
+            const deck = path.join(editor.root, 'deck.pptx');
+            assert.ok((await editor.invoke('slides:new-blank', 960)).slides.length);
+            if (intent !== 'save-new') {
+                editor.pick(deck);
+                assert.equal((await editor.invoke('slides:save-as', 'deck.pptx')).ok, true);
+            }
+            await editor.invoke('slides:add-slide', { sourceIndex: 0, fitWidthPx: 960 });
+            editor.pick(path.join(editor.root, 'copy.pptx'));
+            const baseline = intent === 'save' ? await readFile(deck) : undefined;
+            const save = () =>
+                intent === 'save-as' ? editor.invoke('slides:save-as', 'copy.pptx') : editor.invoke('slides:save');
+            let destination = '';
+            editor.storage.commit = async (request, persist) => {
+                assert.equal(request.kind, 'slides');
+                assert.equal(request.editorId, editor.sender.id);
+                assert.equal(request.intent, intent);
+                destination = request.localPath;
+                if (outcome === 'cancel') throw Object.assign(new Error('picker closed'), { code: 'canceled' });
+                if (outcome === 'reject') throw new Error('provider rejected');
+                await persist();
+                assert.equal((await readFile(destination)).subarray(0, 2).toString(), 'PK');
+                assert.equal(
+                    await editor.invoke('slides:is-dirty'),
+                    true,
+                    'the provider has not acknowledged the save'
+                );
             };
-            await writeFile(originalPath, 'previous');
-            const events: string[] = [];
-            let entered!: () => void, complete!: () => void;
-            const started = new Promise<void>((resolve) => (entered = resolve));
-            const finished = new Promise<void>((resolve) => (complete = resolve));
-            const runtime = createRuntime(
-                root,
-                session,
-                {
-                    async commit(request: any, persist: () => Promise<void>) {
-                        assert.equal(request.kind, 'slides');
-                        assert.equal(request.editorId, 17);
-                        assert.equal(request.intent, intent === 'automation-save' ? 'save' : intent);
-                        await persist();
-                        assert.equal(await readFile(request.localPath, 'utf8'), 'presentation bytes');
-                        entered();
-                        await finished;
-                    }
-                },
-                events
-            );
-            const contents = { id: 17, isDestroyed: () => false, send: (event: string) => events.push(event) };
-            const promise =
-                intent === 'save-as'
-                    ? runtime.handler('slides:save-as')({ sender: contents }, 'new.pptx')
-                    : intent === 'automation-save'
-                      ? runtime.handler('saveSlidesSessionForAutomation')(contents)
-                      : runtime.handler('slides:save')({ sender: contents });
-            await started;
-            assert.deepEqual(events, []);
-            assert.equal(session.metaDirty, true);
-            assert.equal(session.path, intent === 'save-new' ? '' : originalPath);
-            complete();
-            const result = await promise;
-            assert.equal(intent === 'automation-save' ? result : result.ok, true);
-            assert.equal(session.metaDirty, false);
-            assert.ok(events.includes('commit-saved'));
-            if (intent === 'automation-save') assert.ok(events.includes('slides:host-saved'));
-            assert.deepEqual(
-                (await readdir(root)).filter((name) => name.endsWith('.office-tmp')),
-                []
-            );
-        } finally {
-            await rm(root, { recursive: true, force: true });
-        }
-    });
+            const result = await save();
+            assert.ok(destination, JSON.stringify(result));
+            assert.equal(result.ok, outcome === 'accept', JSON.stringify(result));
+            assert.equal(await editor.invoke('slides:is-dirty'), !result.ok);
+            if (!result.ok) {
+                if (outcome === 'cancel') assert.equal(result.error, undefined);
+                else assert.match(result.error, /provider rejected/);
+                if (baseline) assert.deepEqual(await readFile(deck), baseline);
+                else assert.equal(existsSync(destination), false);
+                editor.storage.commit = localOfficeDocumentStorage.commit;
+                assert.ok((await save()).ok, 'session can retry the same save');
+            }
+            const reopened = await editor.invoke('slides:open-path', destination, 960);
+            assert.equal(reopened.slides.length, 2);
+        });
+    }
+}
 
-    test(`actual Slides ${intent} keeps dirty state and old identity when provider rejects`, async () => {
-        const root = await mkdtemp(path.join(os.tmpdir(), 'office-slides-reject-'));
-        try {
-            const oldPath = intent === 'save-new' ? '' : path.join(root, 'original.pptx');
-            const session = { path: oldPath, opened: { deck: { size: {} } }, metaDirty: true };
-            const events: string[] = [];
-            const runtime = createRuntime(
-                root,
-                session,
-                {
-                    commit: async () => {
-                        throw new Error('provider rejected');
-                    }
-                },
-                events
-            );
-            const contents = { id: 17, isDestroyed: () => false, send: (event: string) => events.push(event) };
-            const result =
-                intent === 'save-as'
-                    ? await runtime.handler('slides:save-as')({ sender: contents }, 'new.pptx')
-                    : intent === 'automation-save'
-                      ? await runtime.handler('saveSlidesSessionForAutomation')(contents)
-                      : await runtime.handler('slides:save')({ sender: contents });
-            assert.equal(intent === 'automation-save' ? result : result.ok, false);
-            assert.equal(session.metaDirty, true);
-            assert.equal(session.path, oldPath);
-            assert.deepEqual(events, []);
-        } finally {
-            await rm(root, { recursive: true, force: true });
+for (const scenario of [
+    'private',
+    'new',
+    'read-only',
+    'parent-link',
+    'dangling-chain',
+    'cycle',
+    'missing-parent'
+] as const) {
+    test(`Slides Save As honors filesystem target semantics for ${scenario}`, async (t) => {
+        if (process.platform === 'win32') return t.skip('POSIX permissions and links');
+        if (scenario === 'read-only' && process.getuid?.() === 0) return t.skip('root bypasses write permission');
+        const editor = await openEditor(t);
+        const dir = path.join(editor.root, 'actual');
+        await mkdir(dir);
+        const target = path.join(dir, 'working.pptx');
+        let selected = target;
+        const link = path.join(dir, 'linked.pptx');
+        if (scenario === 'private' || scenario === 'read-only' || scenario === 'parent-link') {
+            await writeFile(target, 'original');
+            await chmod(target, scenario === 'read-only' ? 0o400 : 0o600);
         }
+        if (scenario === 'parent-link') {
+            const parent = path.join(editor.root, 'alias');
+            await symlink(dir, parent);
+            await symlink('working.pptx', link);
+            selected = path.join(parent, 'linked.pptx');
+        } else if (scenario === 'dangling-chain' || scenario === 'cycle' || scenario === 'missing-parent') {
+            await symlink(scenario === 'missing-parent' ? './missing/working.pptx' : 'second.pptx', link);
+            if (scenario !== 'missing-parent')
+                await symlink(scenario === 'cycle' ? 'linked.pptx' : 'working.pptx', path.join(dir, 'second.pptx'));
+            selected = link;
+        }
+        await editor.invoke('slides:new-blank', 960);
+        editor.pick(selected);
+        const result = await editor.invoke('slides:save-as', 'deck.pptx');
+        const expected = !['read-only', 'cycle', 'missing-parent'].includes(scenario);
+        assert.equal(result.ok, expected, JSON.stringify(result));
+        if (expected) {
+            assert.equal((await readFile(target)).subarray(0, 2).toString(), 'PK');
+            const mode = (await stat(target)).mode & 0o777;
+            assert.equal(mode, scenario === 'new' || scenario === 'dangling-chain' ? 0o666 & ~process.umask() : 0o600);
+        } else if (scenario === 'read-only') {
+            assert.equal(await readFile(target, 'utf8'), 'original');
+            assert.equal((await stat(target)).mode & 0o777, 0o400);
+        } else {
+            assert.equal(existsSync(target), false);
+        }
+        if (selected !== target) assert.equal((await lstat(link)).isSymbolicLink(), true);
+        if (scenario === 'parent-link') {
+            assert.equal(await readlink(link), 'working.pptx');
+            assert.equal((await lstat(path.join(editor.root, 'alias'))).isSymbolicLink(), true);
+        }
+        if (scenario === 'cycle' || scenario === 'dangling-chain')
+            assert.equal((await lstat(path.join(dir, 'second.pptx'))).isSymbolicLink(), true);
+        assert.ok((await readdir(dir)).every((name) => !name.endsWith('.tmp')));
     });
 }
 
-test('actual presentation-program commit waits before replacing editor state and notifying renderer', async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), 'office-slides-program-'));
+test('Slides preserves original bytes and removes staged output after a failure during publication', async (t) => {
+    const editor = await openEditor(t);
+    const target = path.join(editor.root, 'original.pptx');
+    await writeFile(target, 'original presentation');
+    await editor.invoke('slides:new-blank', 960);
+    editor.pick(target);
+    const realOpen = fs.open;
+    const fault = t.mock.method(fs, 'open', async (...args: Parameters<typeof realOpen>) => {
+        if (typeof args[0] === 'string' && path.basename(args[0]).startsWith('original.pptx.') && args[1] === 'r+') {
+            throw Object.assign(new Error('failed to flush the staged presentation'), { code: 'EIO' });
+        }
+        return realOpen(...args);
+    });
+    syncBuiltinESMExports();
     try {
-        const target = path.join(root, 'deck.pptx');
-        const initialOpened = { deck: { size: {} } };
-        const session = { path: target, opened: initialOpened, metaDirty: false };
-        const events: string[] = [];
-        let entered!: () => void, complete!: () => void;
-        const started = new Promise<void>((resolve) => (entered = resolve));
-        const finished = new Promise<void>((resolve) => (complete = resolve));
-        const runtime = createRuntime(
-            root,
-            session,
-            {
-                async commit(_request: any, persist: () => Promise<void>) {
-                    await persist();
-                    entered();
-                    await finished;
-                }
-            },
-            events
-        );
-        const contents = { id: 17, send: (event: string) => events.push(event) };
-        const promise = runtime.handler('runPresentationProgram')(contents, { startFrom: 'blank' });
-        await started;
-        assert.equal(session.opened, initialOpened);
-        assert.deepEqual(events, []);
-        complete();
-        assert.equal((await promise).ok, true);
-        assert.notEqual(session.opened, initialOpened);
-        assert.ok(events.includes('opendesk-office:presentation-program-committed'));
-        assert.equal(await readFile(target, 'utf8'), 'automation result');
+        const result = await editor.invoke('slides:save-as', 'deck.pptx');
+        assert.equal(result.ok, false, JSON.stringify(result));
+        assert.match(result.error, /failed to flush/);
+        assert.equal(await readFile(target, 'utf8'), 'original presentation');
+        assert.deepEqual(await readdir(editor.root), ['original.pptx']);
     } finally {
-        await rm(root, { recursive: true, force: true });
+        fault.mock.restore();
+        syncBuiltinESMExports();
     }
 });
 
-test('streaming saves retain existing document permissions without changing new-file defaults', async (t) => {
-    if (process.platform === 'win32') return t.skip('POSIX file permission semantics');
-    const root = await mkdtemp(path.join(os.tmpdir(), 'office-stream-mode-'));
-    try {
-        const target = path.join(root, 'private.pptx');
-        await writeFile(target, 'original', { mode: 0o600 });
-        await persistOfficeWorkingCopyAtomically(target, (temporary) => writeFile(temporary, 'updated'));
-        assert.equal((await stat(target)).mode & 0o777, 0o600);
-        assert.equal(await readFile(target, 'utf8'), 'updated');
-
-        const newTarget = path.join(root, 'new.pptx');
-        let serializerMode = 0;
-        await persistOfficeWorkingCopyAtomically(newTarget, async (temporary) => {
-            await writeFile(temporary, 'created');
-            serializerMode = (await stat(temporary)).mode & 0o777;
+for (const outcome of ['accept', 'reject', 'session-replaced'] as const) {
+    test(`Slides automation commits against the live revision on ${outcome}`, async (t) => {
+        const editor = await openEditor(t);
+        await editor.invoke('slides:new-blank', 960);
+        editor.pick(path.join(editor.root, 'initial.pptx'));
+        assert.equal((await editor.invoke('slides:save-as', 'initial.pptx')).ok, true);
+        const outputPath = path.join(editor.root, 'result.pptx');
+        const before = await readFile(path.join(editor.root, 'initial.pptx'));
+        let called = false;
+        editor.events.length = 0;
+        editor.storage.commit = async (request, persist) => {
+            called = true;
+            assert.equal(request.intent, 'save-as');
+            assert.equal(request.localPath, outputPath);
+            assert.ok(!editor.events.includes('opendesk-office:presentation-program-committed'));
+            if (outcome === 'reject') throw new Error('external publication failed');
+            if (outcome === 'session-replaced') await editor.invoke('slides:new-blank', 960);
+            await persist();
+        };
+        const program = editor.host.runPresentationProgram(editor.sender, {
+            program: 'deck.addSlide()',
+            startFrom: 'blank',
+            outputPath
         });
-        assert.equal((await stat(newTarget)).mode & 0o777, serializerMode);
-        assert.deepEqual((await readdir(root)).sort(), ['new.pptx', 'private.pptx']);
-    } finally {
-        await rm(root, { recursive: true, force: true });
-    }
-});
-
-test('streaming saves preserve a read-only document instead of replacing it through directory permissions', async (t) => {
-    if (process.platform === 'win32' || process.getuid?.() === 0)
-        return t.skip('Unprivileged POSIX permission semantics');
-    const root = await mkdtemp(path.join(os.tmpdir(), 'office-stream-readonly-'));
-    try {
-        const target = path.join(root, 'readonly.pptx');
-        await writeFile(target, 'original', { mode: 0o400 });
-        await assert.rejects(
-            persistOfficeWorkingCopyAtomically(target, (temporary) => writeFile(temporary, 'must not publish')),
-            { code: 'EACCES' }
+        if (outcome === 'reject') await assert.rejects(program, /external publication failed/);
+        else {
+            const result = await program;
+            assert.equal(result.ok, outcome === 'accept', JSON.stringify(result));
+            if (!result.ok) assert.equal(result.error.code, 'REVISION_CONFLICT');
+        }
+        assert.ok(called);
+        assert.deepEqual(await readFile(path.join(editor.root, 'initial.pptx')), before);
+        assert.equal(existsSync(outputPath), outcome === 'accept');
+        assert.equal(editor.events.includes('opendesk-office:presentation-program-committed'), outcome === 'accept');
+        assert.deepEqual(
+            (await readdir(editor.root)).filter((name) => name.endsWith('.opendesk-tmp')),
+            []
         );
-        assert.equal(await readFile(target, 'utf8'), 'original');
-        assert.equal((await stat(target)).mode & 0o777, 0o400);
-        assert.deepEqual(await readdir(root), ['readonly.pptx']);
-    } finally {
-        await rm(root, { recursive: true, force: true });
-    }
-});
+    });
+}
 
-test('streaming saves follow document links through a linked parent and leave both links intact', async (t) => {
-    if (process.platform === 'win32') return t.skip('POSIX symbolic link semantics');
-    const root = await mkdtemp(path.join(os.tmpdir(), 'office-stream-links-'));
-    try {
-        const actual = path.join(root, 'actual', 'documents');
-        await mkdir(actual, { recursive: true });
-        const target = path.join(actual, 'original.pptx');
-        await writeFile(target, 'original', { mode: 0o600 });
-        const documentLink = path.join(actual, 'linked.pptx');
-        await symlink('./original.pptx', documentLink);
-        const parentLink = path.join(root, 'workspace');
-        await symlink(actual, parentLink);
-        await persistOfficeWorkingCopyAtomically(path.join(parentLink, 'linked.pptx'), async (temporary) => {
-            assert.equal(path.dirname(temporary), await realpath(actual));
-            await writeFile(temporary, 'updated');
+for (const outcome of ['accept', 'reject', 'cancel'] as const) {
+    test(`Slides automation saves dirty edits before running a program when storage returns ${outcome}`, async (t) => {
+        const editor = await openEditor(t);
+        const source = path.join(editor.root, 'source.pptx');
+        const outputPath = path.join(editor.root, 'program.pptx');
+        await editor.invoke('slides:new-blank', 960);
+        editor.pick(source);
+        assert.ok((await editor.invoke('slides:save-as', 'source.pptx')).ok);
+        const before = await readFile(source);
+        await editor.invoke('slides:add-slide', { sourceIndex: 0, fitWidthPx: 960 });
+        const intents: string[] = [];
+        editor.storage.commit = async (request, persist) => {
+            intents.push(request.intent);
+            if (request.intent === 'save') {
+                assert.equal(request.localPath, source);
+                assert.equal(await editor.invoke('slides:is-dirty'), true);
+                if (outcome === 'cancel') throw Object.assign(new Error('picker closed'), { code: 'canceled' });
+                if (outcome === 'reject') throw new Error('provider refused');
+            }
+            await persist();
+        };
+        const result = await editor.host.runPresentationProgram(editor.sender, {
+            program: 'deck.addSlide()',
+            startFrom: 'blank',
+            outputPath,
+            unsavedChanges: 'save'
         });
-        assert.equal((await lstat(documentLink)).isSymbolicLink(), true);
-        assert.equal((await lstat(parentLink)).isSymbolicLink(), true);
-        assert.equal(await readlink(documentLink), './original.pptx');
-        assert.equal(await readFile(target, 'utf8'), 'updated');
-        assert.equal((await stat(target)).mode & 0o777, 0o600);
-        assert.deepEqual((await readdir(actual)).sort(), ['linked.pptx', 'original.pptx']);
-    } finally {
-        await rm(root, { recursive: true, force: true });
-    }
-});
-
-test('streaming saves create a dangling link target without replacing the link chain', async (t) => {
-    if (process.platform === 'win32') return t.skip('POSIX symbolic link semantics');
-    const root = await mkdtemp(path.join(os.tmpdir(), 'office-stream-dangling-'));
-    try {
-        const first = path.join(root, 'first.pptx');
-        const second = path.join(root, 'second.pptx');
-        const target = path.join(root, 'created.pptx');
-        await symlink('./second.pptx', first);
-        await symlink('./created.pptx', second);
-        await persistOfficeWorkingCopyAtomically(first, (temporary) => writeFile(temporary, 'created'));
-        assert.equal((await lstat(first)).isSymbolicLink(), true);
-        assert.equal((await lstat(second)).isSymbolicLink(), true);
-        assert.equal(await readFile(target, 'utf8'), 'created');
-        assert.deepEqual((await readdir(root)).sort(), ['created.pptx', 'first.pptx', 'second.pptx']);
-    } finally {
-        await rm(root, { recursive: true, force: true });
-    }
-});
-
-test('streaming saves reject link cycles and missing target parents without replacing links', async (t) => {
-    if (process.platform === 'win32') return t.skip('POSIX symbolic link semantics');
-    const root = await mkdtemp(path.join(os.tmpdir(), 'office-stream-link-failure-'));
-    try {
-        const first = path.join(root, 'first.pptx');
-        const second = path.join(root, 'second.pptx');
-        await symlink('./second.pptx', first);
-        await symlink('./first.pptx', second);
-        await assert.rejects(
-            persistOfficeWorkingCopyAtomically(first, (temporary) => writeFile(temporary, 'must not publish')),
-            { code: 'ELOOP' }
-        );
-        const dangling = path.join(root, 'dangling.pptx');
-        await symlink('./missing/created.pptx', dangling);
-        await assert.rejects(
-            persistOfficeWorkingCopyAtomically(dangling, (temporary) => writeFile(temporary, 'must not publish')),
-            { code: 'ENOENT' }
-        );
-        for (const link of [first, second, dangling]) assert.equal((await lstat(link)).isSymbolicLink(), true);
-        assert.deepEqual((await readdir(root)).sort(), ['dangling.pptx', 'first.pptx', 'second.pptx']);
-    } finally {
-        await rm(root, { recursive: true, force: true });
-    }
-});
-
-test('streaming atomic working copies preserve original files and remove partial temp files on serializer failure', async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), 'office-stream-fail-'));
-    try {
-        const target = path.join(root, 'deck.pptx');
-        await writeFile(target, 'original');
-        await assert.rejects(
-            persistOfficeWorkingCopyAtomically(target, async (temporary) => {
-                await writeFile(temporary, 'partial');
-                throw new Error('serialization failed');
-            }),
-            /serialization failed/
-        );
-        assert.equal(await readFile(target, 'utf8'), 'original');
-        assert.deepEqual(await readdir(root), ['deck.pptx']);
-    } finally {
-        await rm(root, { recursive: true, force: true });
-    }
-});
-
-test('a rejected presentation-program storage commit leaves editor state intact and cleans the staged result', async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), 'office-slides-program-reject-'));
-    try {
-        const target = path.join(root, 'deck.pptx');
-        await writeFile(target, 'original');
-        const initialOpened = { deck: { size: {} } };
-        const session = { path: target, opened: initialOpened, metaDirty: false };
-        const events: string[] = [];
-        const runtime = createRuntime(
-            root,
-            session,
-            {
-                commit: async () => {
-                    throw new Error('provider rejected');
-                }
-            },
-            events
-        );
-        await assert.rejects(
-            runtime.handler('runPresentationProgram')(
-                { id: 17, send: (event: string) => events.push(event) },
-                { startFrom: 'blank' }
-            ),
-            /provider rejected/
-        );
-        assert.equal(session.opened, initialOpened);
-        assert.equal(await readFile(target, 'utf8'), 'original');
-        assert.deepEqual(await readdir(root), ['deck.pptx']);
-        assert.deepEqual(events, []);
-    } finally {
-        await rm(root, { recursive: true, force: true });
-    }
-});
-
-test('a presentation session replaced during an external commit does not receive a late program result', async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), 'office-slides-program-stale-'));
-    try {
-        const session = { path: path.join(root, 'deck.pptx'), opened: { deck: { size: {} } }, metaDirty: false };
-        const originalOpened = session.opened;
-        const events: string[] = [];
-        let runtime: ReturnType<typeof createRuntime>;
-        runtime = createRuntime(
-            root,
-            session,
-            {
-                async commit(_request: unknown, persist: () => Promise<void>) {
-                    await persist();
-                    (runtime.context.sessions as Map<number, unknown>).delete(17);
-                }
-            },
-            events
-        );
-        const result = await runtime.handler('runPresentationProgram')(
-            { id: 17, send: (event: string) => events.push(event) },
-            { startFrom: 'blank' }
-        );
-        assert.equal(result.ok, false);
-        assert.equal(result.error.code, 'REVISION_CONFLICT');
-        assert.equal(session.opened, originalOpened);
-        assert.deepEqual(events, []);
-    } finally {
-        await rm(root, { recursive: true, force: true });
-    }
-});
+        assert.equal(result.ok, outcome === 'accept', JSON.stringify(result));
+        assert.deepEqual(intents, result.ok ? ['save', 'save-as'] : ['save']);
+        assert.equal(existsSync(outputPath), result.ok);
+        if (!result.ok) {
+            assert.equal(result.error.code, 'UNSAVED_CHANGES_RESOLUTION_FAILED');
+            assert.equal(await editor.invoke('slides:is-dirty'), true);
+            assert.deepEqual(await readFile(source), before);
+        }
+    });
+}

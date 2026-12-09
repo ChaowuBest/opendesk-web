@@ -53,6 +53,8 @@ describe('AgentInput reasoning effort support loading', () => {
                 // gpt-5 在 model-context 中限制为 none/low/medium/high（无 max）
                 if (m.model_name === 'gpt-5') {
                     result[m.alias] = ['', 'none', 'low', 'medium', 'high'];
+                } else {
+                    result[m.alias] = ['', 'none', 'low', 'medium', 'high', 'max'];
                 }
             }
             return result;
@@ -106,17 +108,41 @@ describe('AgentInput reasoning effort support loading', () => {
 
         // 未匹配 model-context 的模型回退到系统全部档位
         expect(input.getSupportedEffortValues('deepseek')).toEqual(['', 'none', 'low', 'medium', 'high', 'max']);
-        // 未知模型同样回退系统全部档位
-        expect(input.getSupportedEffortValues('not-exist')).toEqual(['', 'none', 'low', 'medium', 'high', 'max']);
+        // 主进程没有返回该别名的能力
+        expect(input.getSupportedEffortValues('not-exist')).toEqual(['']);
     });
 
-    test('并发加载场景下 map 为空时仍回退到系统全部档位（不崩溃）', async () => {
+    test('档位查询失败时只提供默认值', async () => {
+        checkReasoningEfforts.mockRejectedValueOnce(new Error('IPC unavailable'));
         const input = new AgentInput();
-        // 模拟映射尚未加载完成（并发早期）
-        input.availableModels = [{ alias: 'gpt5', provider_name: 'p', model_name: 'gpt-5', model_type: 'chat' }];
-        input.modelEffortsMap = {};
+        await input.loadSettings();
+        expect(input.getSupportedEffortValues('gpt5')).toEqual(['']);
+    });
 
-        expect(input.getSupportedEffortValues('gpt5')).toEqual(['', 'none', 'low', 'medium', 'high', 'max']);
+    test('菜单、图标和发送事件都使用主进程提供的档位', async () => {
+        const input = new AgentInput();
+        await input.loadSettings();
+        input.setReasoningEffort('max');
+        input.render();
+        input.querySelector('#agent-input-model-btn').click();
+        input.querySelector('[data-model-alias="gpt5"] .od-model-picker-expand').click();
+        expect(input.querySelector('[data-effort-value="max"]')).toBeNull();
+        expect(input.querySelector('[data-effort-value="high"]')).not.toBeNull();
+        expect(input.querySelector('#agent-input-model-btn .agent-effort-icon')).toBeNull();
+
+        for (const eventName of ['submit', 'queue']) {
+            input.isRunning = eventName === 'queue';
+            const sent = jest.fn();
+            input.addEventListener(eventName, sent);
+            input.querySelector('#agent-input-textarea').value = 'hello';
+            input.querySelector('#agent-input-submit-btn').click();
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(sent).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    detail: expect.objectContaining({ reasoningEffort: '' })
+                })
+            );
+        }
     });
 
     test('选中非默认推理档位后，模型按钮能插入推理档位图标（Chromium 选择器兼容）', async () => {
@@ -124,6 +150,7 @@ describe('AgentInput reasoning effort support loading', () => {
         input.selectedModel = 'gpt5';
         input.selectedReasoningEffort = '';
         input.availableModels = [{ alias: 'gpt5', provider_name: 'p', model_name: 'gpt-5', model_type: 'chat' }];
+        input.modelEffortsMap = { gpt5: ['', 'low', 'max'] };
         input.render();
         // 初始为默认档位，按钮上无推理图标
         expect(input.querySelector('#agent-input-model-btn .agent-effort-icon')).toBeNull();
@@ -157,7 +184,8 @@ describe('AgentInput reasoning effort support loading', () => {
         input.setReasoningEffort('low');
         input.render();
         input.querySelector('#agent-input-model-btn').click();
-        input.querySelector('[data-model-alias="gpt5"]').click();
+        // 点模型名是快捷选默认档位，选具体档位要点开右侧箭头
+        input.querySelector('[data-model-alias="gpt5"] .od-model-picker-expand').click();
         const changed = jest.fn();
         input.addEventListener('model-changed', changed);
 
@@ -193,7 +221,7 @@ describe('AgentInput reasoning effort support loading', () => {
         await input.loadSettings();
         input.render();
         input.querySelector('#agent-input-model-btn').click();
-        input.querySelector('[data-model-alias="deepseek"]').click();
+        input.querySelector('[data-model-alias="deepseek"] .od-model-picker-expand').click();
 
         input.querySelector('[data-effort-value="high"]').click();
         await new Promise((resolve) => setTimeout(resolve, 0));

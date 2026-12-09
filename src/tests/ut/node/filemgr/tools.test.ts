@@ -382,7 +382,10 @@ test('extractText GUI render uses an inline summary without embedding extracted 
 
     assert.ok(html);
     assert.match(html, /class="od-inline-toolcall-container filemgr-extract-text-tool"/);
-    assert.match(html, /data-open-editor="\/workspace\/local\/report\.md"/);
+    // 动作属性是解析后的绝对路径：Windows 上 POSIX 风格绝对路径会被加上盘符，
+    // 因此只断言指向同一个文件（与 execute 时 sanitizeLocalPath 的口径一致）
+    assert.match(html, /data-open-preview="[^"]*report\.md"/);
+    assert.match(html, /data-file-context-path="[^"]*report\.md"/);
     assert.match(html, /2 lines/);
     assert.match(html, /45 chars/);
     assert.doesNotMatch(html, /<pre class=/);

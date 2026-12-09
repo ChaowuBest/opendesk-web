@@ -1,12 +1,17 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
-import { updateStreamingText } from '../../../renderer/utils/streaming-text.js';
-import { enhanceCodeBlocks } from '../../../renderer/components/previewer.js';
+
+// linkedom 下拿不到真实的 DOMPurify 实例，SVG 预览净化会给一个直通实现。
+// 净化行为本身由 previewer-svg-sanitize.test.ts 单独钉死，这里只关心流式渲染。
+jest.unstable_mockModule('dompurify', () => ({ default: { sanitize: (svg: string) => svg } }));
+
+const { updateStreamingText } = await import('../../../renderer/utils/streaming-text.js');
+const { enhanceCodeBlocks } = await import('../../../renderer/components/previewer.js');
 
 const clipboard = jest.fn(async (_text: string) => undefined);
 
 describe('streaming Markdown snapshots', () => {
-    beforeAll(() => {
+    beforeAll(async () => {
         const { window } = parseHTML('<!doctype html><html><body></body></html>');
         Object.assign(globalThis, { document: window.document, Node: window.Node });
         Object.defineProperty(globalThis, 'navigator', {

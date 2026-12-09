@@ -10,6 +10,23 @@
  */
 
 export const zhCn: Record<string, string> = {
+    'card.channelSignedIn': '渠道 ${channel} 登录成功！',
+    'card.fileSent': '${type} 文件已发送',
+    'card.fileFailed': '文件发送失败: ${error}',
+    'card.scanTitle': '${channel} 扫码登录',
+    'card.qr': '${channel} 二维码',
+    'card.scan': '请使用对应 App 扫描上方二维码',
+    'card.waiting': '等待扫码中...',
+    'card.signedIn': '登录成功',
+    'card.loginFailed': '登录失败',
+    'card.unknown': '未知错误',
+    'card.scanFeishu': '请使用飞书 App 扫描上方二维码',
+    'card.create': '飞书机器人扫码创建',
+    'card.created': '飞书机器人创建成功',
+    'card.botQr': '飞书机器人二维码',
+    'card.waitScan': '等待扫码中',
+    'card.createFailed': '创建失败',
+    'card.file': '文件',
     'app.name': '消息频道',
     'channel.event.connected': '渠道连接成功',
     'channel.event.disconnected': '渠道连接断开',

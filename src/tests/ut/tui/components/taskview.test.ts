@@ -1296,6 +1296,12 @@ describe('TaskView chunk handling', () => {
         expect(output).toContain('reason-12');
     });
 
+    test('an empty reasoning part does not render a card', () => {
+        const view = new ReasoningMessagePartView();
+        view.setContent('');
+        expect(view.render(100)).toEqual([]);
+    });
+
     test('legacy reason display full renders the complete reasoning card', () => {
         Setting.updateInstanceData({
             cli_config: {

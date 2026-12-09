@@ -52,6 +52,8 @@ $jsonOutput = $objects | ConvertTo-Json -Depth 2
 Write-Output $jsonOutput
 `;
 
+const OUTLOOK_COM_TIMEOUT_MS = 30_000;
+
 const OutlookCalendarItemSchema = z.object({
     entryID: z.string(),
     subject: z.string(),
@@ -77,7 +79,13 @@ export class OutlookUtils {
         // Outlook's COM automation is a Windows capability; other hosts keep their local calendar.
         if (process.platform !== 'win32') return [];
         const cmd = POWERSHELL_CMD_GET_OUTLOOK_CALENDAR_ITEMS(daysBefore, daysAfter);
-        const result = spawnSync('powershell.exe', ['-ExecutionPolicy', 'Bypass', '-Command', cmd]);
+        const result = spawnSync('powershell.exe', ['-ExecutionPolicy', 'Bypass', '-Command', cmd], {
+            timeout: OUTLOOK_COM_TIMEOUT_MS,
+            windowsHide: true
+        });
+        if (result.error) {
+            throw new Error(`failed to synchronize outlook: ${result.error.message}`);
+        }
         if (result.status !== 0) {
             throw new Error(`failed to synchronize outlook: ${result.stderr.toString()}`);
         }

@@ -133,12 +133,14 @@ export interface UsageDashboardSummary {
     week: UsagePeriodSummary;
     daily_trend: UsageDailyTrendPoint[];
     hourly_trend: UsageHourlyTrendPoint[];
-    month_top_tasks: UsageTaskRankItem[];
-    month_top_models: UsageModelRankItem[];
+    /** 任务排行。统计窗口由 SummarizeOptions.rankPeriod 决定，不固定为自然月 */
+    rank_top_tasks: UsageTaskRankItem[];
+    /** 模型排行。统计窗口由 SummarizeOptions.rankPeriod 决定，不固定为自然月 */
+    rank_top_models: UsageModelRankItem[];
     updated_at?: string;
 }
 
-export type RankPeriod = 'today' | 'week' | 'month';
+export type RankPeriod = 'today' | 'week' | 'month' | 'last7Days' | 'last30Days';
 
 interface SummarizeOptions {
     now?: Date;
@@ -423,6 +425,13 @@ function parseEvent(raw: unknown): UsageTelemetryEvent | undefined {
     };
 }
 
+/**
+ * 记录一条用量事件。
+ *
+ * 返回 `undefined` 表示事件没有落盘，调用方可据此判断是否需要重试或提示：
+ * - usage 无效（无法归一化出计数）；
+ * - 事件时间戳早于保留期（`USAGE_EVENTS_RETENTION_DAYS`），写入后会被清理，因此直接丢弃。
+ */
 export async function recordTaskUsage(input: RecordTaskUsageInput): Promise<UsageTelemetryEvent | undefined> {
     const usage = normalizeUsageCounters(input.usage);
     if (!usage) {
@@ -446,6 +455,16 @@ export async function recordTaskUsage(input: RecordTaskUsageInput): Promise<Usag
     };
 
     const todayKey = formatLocalDay(timestamp);
+    // 边界与 cleanupOldUsageEvents 的删除条件完全一致（按天比较，文件日期早于 cutoff 才删），
+    // 因此这里判定为过期的事件即使写盘也会被立刻清掉：直接丢弃并返回 undefined，
+    // 避免调用方拿到一个“成功”的返回值却查不到数据。
+    const retentionCutoff = addDays(startOfLocalDay(new Date()), -USAGE_EVENTS_RETENTION_DAYS);
+    if (startOfLocalDay(timestamp) < retentionCutoff) {
+        logger.warn(
+            `usage telemetry event for task ${input.taskId} is older than the ${USAGE_EVENTS_RETENTION_DAYS}-day retention window and was discarded: ${event.timestamp}`
+        );
+        return undefined;
+    }
     writeQueue = writeQueue
         .catch(() => {
             // Keep the queue usable after a previous telemetry write failure.
@@ -542,6 +561,11 @@ function missInputTokens(counters: TokenUsageCounters): number {
     return counters.input_tokens + counters.cache_creation_input_tokens;
 }
 
+export interface UsageRankings {
+    tasks: UsageTaskRankItem[];
+    models: UsageModelRankItem[];
+}
+
 function updateTaskFirstSeen(
     taskFirstSeen: Map<string, { firstSeen: Date; taskName?: string }>,
     event: UsageTelemetryEvent,
@@ -568,31 +592,14 @@ export function summarizeUsageEvents(
     const todayStart = startOfLocalDay(now);
     const tomorrowStart = addDays(todayStart, 1);
     const weekStart = startOfWeek(now);
-    const currentMonth = formatLocalMonth(now);
     const trendDays = Math.max(1, Math.floor(options.trendDays ?? DEFAULT_TREND_DAYS));
     const rankLimit = Math.max(1, Math.floor(options.rankLimit ?? DEFAULT_RANK_LIMIT));
     const rankPeriod = options.rankPeriod ?? 'month';
 
-    function isInRankPeriod(eventDate: Date): boolean {
-        switch (rankPeriod) {
-            case 'today':
-                return eventDate >= todayStart && eventDate < tomorrowStart;
-            case 'week':
-                return eventDate >= weekStart && eventDate < tomorrowStart;
-            case 'month':
-            default:
-                return formatLocalMonth(eventDate) === currentMonth;
-        }
-    }
     const today = emptyPeriodSummary();
     const week = emptyPeriodSummary();
     const dayTotals = new Map<string, TokenUsageCounters>();
     const taskFirstSeen = new Map<string, { firstSeen: Date; taskName?: string }>();
-    const monthTasks = new Map<string, UsageTaskRankItem>();
-    const monthModels = new Map<string, UsageModelRankItem>();
-    const taskModelCounts = new Map<string, Map<string, number>>();
-    const taskProviderCounts = new Map<string, Map<string, number>>();
-    const modelProviderCounts = new Map<string, Map<string, number>>();
     const hourTotals: TokenUsageCounters[] = Array.from({ length: 24 }, () => emptyCounters());
     let updatedAt: string | undefined;
 
@@ -623,87 +630,14 @@ export function summarizeUsageEvents(
         if (eventDate >= weekStart && eventDate < tomorrowStart) {
             addToPeriod(week, event.usage);
         }
-
-        if (isInRankPeriod(eventDate)) {
-            const existingTask =
-                monthTasks.get(event.task_id) ??
-                ({
-                    task_id: event.task_id,
-                    task_name: event.task_name,
-                    input_tokens: 0,
-                    output_tokens: 0,
-                    total_tokens: 0,
-                    cache_read_input_tokens: 0,
-                    request_count: 0,
-                    last_used_at: event.timestamp
-                } satisfies UsageTaskRankItem);
-            existingTask.task_name = event.task_name || existingTask.task_name;
-            existingTask.input_tokens += totalInputTokens(event.usage);
-            existingTask.output_tokens += event.usage.output_tokens;
-            existingTask.total_tokens += event.usage.total_tokens;
-            existingTask.cache_read_input_tokens += event.usage.cache_read_input_tokens;
-            existingTask.request_count += 1;
-            if (eventDate.getTime() > new Date(existingTask.last_used_at).getTime()) {
-                existingTask.last_used_at = event.timestamp;
-            }
-            monthTasks.set(event.task_id, existingTask);
-
-            if (event.model) {
-                const tmc = taskModelCounts.get(event.task_id) ?? new Map();
-                tmc.set(event.model, (tmc.get(event.model) ?? 0) + 1);
-                taskModelCounts.set(event.task_id, tmc);
-            }
-            if (event.provider) {
-                const tpc = taskProviderCounts.get(event.task_id) ?? new Map();
-                tpc.set(event.provider, (tpc.get(event.provider) ?? 0) + 1);
-                taskProviderCounts.set(event.task_id, tpc);
-            }
-
-            const modelKey = event.model || 'unknown';
-            const existingModel = monthModels.get(modelKey);
-            if (existingModel) {
-                existingModel.input_tokens += totalInputTokens(event.usage);
-                existingModel.output_tokens += event.usage.output_tokens;
-                existingModel.total_tokens += event.usage.total_tokens;
-                existingModel.cache_read_input_tokens += event.usage.cache_read_input_tokens;
-                existingModel.request_count += 1;
-            } else {
-                monthModels.set(modelKey, {
-                    model: modelKey,
-                    input_tokens: totalInputTokens(event.usage),
-                    output_tokens: event.usage.output_tokens,
-                    total_tokens: event.usage.total_tokens,
-                    cache_read_input_tokens: event.usage.cache_read_input_tokens,
-                    request_count: 1
-                });
-            }
-            if (event.provider) {
-                const mpc = modelProviderCounts.get(modelKey) ?? new Map();
-                mpc.set(event.provider, (mpc.get(event.provider) ?? 0) + 1);
-                modelProviderCounts.set(modelKey, mpc);
-            }
-        }
     }
 
-    // Assign most-used model/provider to task rank items
-    for (const [taskId, task] of monthTasks) {
-        const modelCounts = taskModelCounts.get(taskId);
-        if (modelCounts && modelCounts.size > 0) {
-            task.model = [...modelCounts.entries()].sort((a, b) => b[1] - a[1])[0][0];
-        }
-        const providerCounts = taskProviderCounts.get(taskId);
-        if (providerCounts && providerCounts.size > 0) {
-            task.provider = [...providerCounts.entries()].sort((a, b) => b[1] - a[1])[0][0];
-        }
-    }
-
-    // Assign most-used provider to model rank items
-    for (const [modelKey, modelItem] of monthModels) {
-        const providerCounts = modelProviderCounts.get(modelKey);
-        if (providerCounts && providerCounts.size > 0) {
-            modelItem.provider = [...providerCounts.entries()].sort((a, b) => b[1] - a[1])[0][0];
-        }
-    }
+    // 榜单统一走 computeRankings，避免与多周期接口各维护一套实现而漂移
+    const rankings = computeRankings(events, rankPeriod, rankLimit, now);
+    const rankTopTasks = rankings.tasks;
+    const rankTopModels = rankings.models;
+    // taskFirstSeen 里可能带出榜单未覆盖的任务名，补回已有条目
+    const rankingTaskNames = new Map(rankTopTasks.map((item) => [item.task_id, item]));
 
     for (const [taskId, taskInfo] of taskFirstSeen) {
         const firstSeen = taskInfo.firstSeen;
@@ -713,9 +647,9 @@ export function summarizeUsageEvents(
         if (firstSeen >= weekStart && firstSeen < tomorrowStart) {
             week.task_count += 1;
         }
-        const monthTask = monthTasks.get(taskId);
-        if (monthTask && taskInfo.taskName && !monthTask.task_name) {
-            monthTask.task_name = taskInfo.taskName;
+        const rankedTask = rankingTaskNames.get(taskId);
+        if (rankedTask && taskInfo.taskName && !rankedTask.task_name) {
+            rankedTask.task_name = taskInfo.taskName;
         }
     }
 
@@ -749,28 +683,179 @@ export function summarizeUsageEvents(
         week,
         daily_trend: dailyTrend,
         hourly_trend: hourlyTrend,
-        month_top_tasks: [...monthTasks.values()]
-            .sort((left, right) => right.total_tokens - left.total_tokens || right.request_count - left.request_count)
-            .slice(0, rankLimit),
-        month_top_models: [...monthModels.values()]
-            .sort((left, right) => right.total_tokens - left.total_tokens || right.request_count - left.request_count)
-            .slice(0, rankLimit),
+        rank_top_tasks: rankTopTasks,
+        rank_top_models: rankTopModels,
         updated_at: updatedAt
     };
 }
 
-export interface UsageRankings {
-    tasks: UsageTaskRankItem[];
-    models: UsageModelRankItem[];
+/**
+ * 只计算排行榜，不产出趋势/周期汇总。
+ *
+ * 多周期场景下各周期共用同一批事件，窗口过滤之外的成本（日期解析、趋势累计）与周期无关；
+ * 抽取本函数可让 getUsageRankingsForPeriods 跳过那些对榜单无用的计算。
+ */
+function computeRankings(
+    events: readonly UsageTelemetryEvent[],
+    rankPeriod: RankPeriod,
+    rankLimit: number,
+    now: Date = new Date()
+): UsageRankings {
+    const todayStart = startOfLocalDay(now);
+    const tomorrowStart = addDays(todayStart, 1);
+    const last7DaysStart = addDays(todayStart, -6);
+    const last30DaysStart = addDays(todayStart, -29);
+    const weekStart = startOfWeek(now);
+    const currentMonth = formatLocalMonth(now);
+
+    const isInPeriod = (eventDate: Date): boolean => {
+        switch (rankPeriod) {
+            case 'today':
+                return eventDate >= todayStart && eventDate < tomorrowStart;
+            case 'last7Days':
+                return eventDate >= last7DaysStart && eventDate < tomorrowStart;
+            case 'last30Days':
+                return eventDate >= last30DaysStart && eventDate < tomorrowStart;
+            case 'week':
+                return eventDate >= weekStart && eventDate < tomorrowStart;
+            case 'month':
+            default:
+                return formatLocalMonth(eventDate) === currentMonth;
+        }
+    };
+
+    const tasks = new Map<string, UsageTaskRankItem>();
+    const models = new Map<string, UsageModelRankItem>();
+    const taskModelCounts = new Map<string, Map<string, number>>();
+    const taskProviderCounts = new Map<string, Map<string, number>>();
+    const modelProviderCounts = new Map<string, Map<string, number>>();
+
+    for (const event of events) {
+        const eventDate = new Date(event.timestamp);
+        if (Number.isNaN(eventDate.getTime()) || !isInPeriod(eventDate)) {
+            continue;
+        }
+        const existingTask =
+            tasks.get(event.task_id) ??
+            ({
+                task_id: event.task_id,
+                task_name: event.task_name,
+                input_tokens: 0,
+                output_tokens: 0,
+                total_tokens: 0,
+                cache_read_input_tokens: 0,
+                request_count: 0,
+                last_used_at: event.timestamp
+            } satisfies UsageTaskRankItem);
+        existingTask.task_name = event.task_name || existingTask.task_name;
+        existingTask.input_tokens += totalInputTokens(event.usage);
+        existingTask.output_tokens += event.usage.output_tokens;
+        existingTask.total_tokens += event.usage.total_tokens;
+        existingTask.cache_read_input_tokens += event.usage.cache_read_input_tokens;
+        existingTask.request_count += 1;
+        if (eventDate.getTime() > new Date(existingTask.last_used_at).getTime()) {
+            existingTask.last_used_at = event.timestamp;
+        }
+        tasks.set(event.task_id, existingTask);
+
+        if (event.model) {
+            const tmc = taskModelCounts.get(event.task_id) ?? new Map();
+            tmc.set(event.model, (tmc.get(event.model) ?? 0) + 1);
+            taskModelCounts.set(event.task_id, tmc);
+        }
+        if (event.provider) {
+            const tpc = taskProviderCounts.get(event.task_id) ?? new Map();
+            tpc.set(event.provider, (tpc.get(event.provider) ?? 0) + 1);
+            taskProviderCounts.set(event.task_id, tpc);
+        }
+
+        const modelKey = event.model || 'unknown';
+        const existingModel = models.get(modelKey);
+        if (existingModel) {
+            existingModel.input_tokens += totalInputTokens(event.usage);
+            existingModel.output_tokens += event.usage.output_tokens;
+            existingModel.total_tokens += event.usage.total_tokens;
+            existingModel.cache_read_input_tokens += event.usage.cache_read_input_tokens;
+            existingModel.request_count += 1;
+        } else {
+            models.set(modelKey, {
+                model: modelKey,
+                input_tokens: totalInputTokens(event.usage),
+                output_tokens: event.usage.output_tokens,
+                total_tokens: event.usage.total_tokens,
+                cache_read_input_tokens: event.usage.cache_read_input_tokens,
+                request_count: 1
+            });
+        }
+        if (event.provider) {
+            const mpc = modelProviderCounts.get(modelKey) ?? new Map();
+            mpc.set(event.provider, (mpc.get(event.provider) ?? 0) + 1);
+            modelProviderCounts.set(modelKey, mpc);
+        }
+    }
+
+    // Assign most-used model/provider to task rank items
+    for (const [taskId, task] of tasks) {
+        const modelCounts = taskModelCounts.get(taskId);
+        if (modelCounts && modelCounts.size > 0) {
+            task.model = [...modelCounts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+        }
+        const providerCounts = taskProviderCounts.get(taskId);
+        if (providerCounts && providerCounts.size > 0) {
+            task.provider = [...providerCounts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+        }
+    }
+
+    // Assign most-used provider to model rank items
+    for (const [modelKey, modelItem] of models) {
+        const providerCounts = modelProviderCounts.get(modelKey);
+        if (providerCounts && providerCounts.size > 0) {
+            modelItem.provider = [...providerCounts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+        }
+    }
+
+    const byTotal = (left: number, right: number) => right - left;
+    return {
+        tasks: [...tasks.values()]
+            .sort(
+                (left, right) =>
+                    byTotal(left.total_tokens, right.total_tokens) || byTotal(left.request_count, right.request_count)
+            )
+            .slice(0, rankLimit),
+        models: [...models.values()]
+            .sort(
+                (left, right) =>
+                    byTotal(left.total_tokens, right.total_tokens) || byTotal(left.request_count, right.request_count)
+            )
+            .slice(0, rankLimit)
+    };
 }
 
 export async function getUsageRankings(rankPeriod: RankPeriod = 'month', rankLimit = 10): Promise<UsageRankings> {
     const events = await readUsageEvents();
-    const summary = summarizeUsageEvents(events, { rankPeriod, rankLimit });
-    return {
-        tasks: summary.month_top_tasks,
-        models: summary.month_top_models
-    };
+    return computeRankings(events, rankPeriod, rankLimit);
+}
+
+/**
+ * 一次读盘取出多个周期的排行榜。
+ *
+ * 每次 summarizeUsageEvents 都要遍历全部事件，而 readUsageEvents 是真正的磁盘与 JSON 解析开销。
+ * 需要多个周期时用本函数：读盘只发生一次，并且只做榜单所需的最小计算
+ * （不累计趋势、小时分布与周期汇总，那些对榜单无用）。
+ *
+ * 返回值只包含 rankPeriods 中请求过的周期，因此类型是 Partial（未请求的 key 不存在，
+ * 直接读会得到 undefined）。调用方需要自己判断 key 是否存在。
+ */
+export async function getUsageRankingsForPeriods(
+    rankPeriods: readonly RankPeriod[],
+    rankLimit = 10
+): Promise<Partial<Record<RankPeriod, UsageRankings>>> {
+    const events = await readUsageEvents();
+    const result: Partial<Record<RankPeriod, UsageRankings>> = {};
+    for (const rankPeriod of rankPeriods) {
+        result[rankPeriod] = computeRankings(events, rankPeriod, rankLimit);
+    }
+    return result;
 }
 
 export async function getUsageDashboardSummary(options: SummarizeOptions = {}): Promise<UsageDashboardSummary> {

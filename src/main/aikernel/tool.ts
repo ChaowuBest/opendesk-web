@@ -13,6 +13,8 @@ import { z } from 'zod';
 import type { ToolCall } from './messages.js';
 import type { TaskState } from './states/tasks';
 import type { PermissionRequest } from './security/permission';
+import { getLocalePackStore } from '../../locale/packs.js';
+import { resolveLocaleText } from '../../common/locale/pack.js';
 import { zhCn } from '../../locale/zh-cn.js';
 import { enUs } from '../../locale/en-us.js';
 import { isSupportedLocale, resolvePreferredLocale, type SupportedLocale } from '../../common/locale.js';
@@ -46,9 +48,16 @@ function translateToolValidation(key: string, params?: Record<string, string | n
     return text;
 }
 
-/** 按指定语言翻译工具显示名词条；词条缺失时回退 zh-CN，再回退 key 本身。 */
-function translateToolDisplayNameKey(key: string, locale: SupportedLocale): string {
-    return validationTranslations[locale]?.[key] ?? validationTranslations['zh-CN']?.[key] ?? key;
+/** 按界面语言和语言包声明的回退链解析工具显示名。 */
+function translateToolDisplayNameKey(key: string, locale: string): string {
+    const store = getLocalePackStore();
+    return resolveLocaleText(
+        key,
+        locale,
+        validationTranslations,
+        (tag) => store.getMergedPack(tag)?.entries,
+        (tag) => store.getPackFallback(tag)
+    );
 }
 
 /**
@@ -294,7 +303,7 @@ export class BaseTool<T extends z.ZodType> {
     constructor(name: string, description: string, params: T, displayNameKey?: string, displayName?: ToolDisplayName) {
         this.name = name;
         this.displayNameKey = displayNameKey;
-        this.displayName = displayName;
+        this.displayName = displayName ?? buildDisplayNameFromKey(displayNameKey);
         this.description = description;
         this.params = params;
         this.executor = undefined;
@@ -317,14 +326,20 @@ export class BaseTool<T extends z.ZodType> {
      *
      * @param locale 目标语言（'zh-CN' / 'en-US'）
      */
-    getResolvedDisplayName(locale?: SupportedLocale): string {
-        const resolvedLocale: SupportedLocale = locale ?? getToolValidationLocale();
+    getResolvedDisplayName(locale?: string): string {
+        const resolvedLocale = locale ?? getToolValidationLocale();
         if (typeof this.displayName === 'string') {
             const literal = this.displayName.trim();
             if (literal) return literal;
         } else if (this.displayName !== null && typeof this.displayName === 'object') {
             const map = this.displayName;
-            for (const candidate of [resolvedLocale, 'zh-CN', 'en-US']) {
+            const exact = map[resolvedLocale];
+            if (typeof exact === 'string' && exact.trim()) return exact.trim();
+            if (this.displayNameKey) {
+                const translated = translateToolDisplayNameKey(this.displayNameKey, resolvedLocale);
+                if (translated !== this.displayNameKey) return translated;
+            }
+            for (const candidate of ['en-US', 'zh-CN']) {
                 const value = map[candidate];
                 if (typeof value === 'string' && value.trim()) return value.trim();
             }

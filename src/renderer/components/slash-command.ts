@@ -342,82 +342,84 @@ async function executeGoalCommand(ctx: SlashCommandContext, args: string): Promi
 
 // ---- 命令定义 ----
 
-const SLASH_COMMANDS: SlashCommandDef[] = [
-    {
-        name: 'new',
-        description: '创建新任务',
-        icon: 'fa-plus',
-        iconBg: CMD_COLORS.bg,
-        iconColor: CMD_COLORS.text
-    },
-    {
-        name: 'help',
-        description: '打开帮助文档',
-        icon: 'fa-circle-question',
-        iconBg: CMD_COLORS.bg,
-        iconColor: CMD_COLORS.text
-    },
-    {
-        name: 'goal',
-        description: t('goal.description'),
-        icon: 'fa-bullseye',
-        iconBg: CMD_COLORS.bg,
-        iconColor: CMD_COLORS.text,
-        acceptsArgs: true
-    },
-    {
-        name: 'exit',
-        description: '退出 OpenDesk',
-        icon: 'fa-right-from-bracket',
-        iconBg: CMD_DANGER_COLORS.bg,
-        iconColor: CMD_DANGER_COLORS.text,
-        danger: true
-    },
-    {
-        name: 'quit',
-        description: '退出 OpenDesk',
-        icon: 'fa-right-from-bracket',
-        iconBg: CMD_DANGER_COLORS.bg,
-        iconColor: CMD_DANGER_COLORS.text,
-        danger: true
-    },
-    {
-        name: 'cancel',
-        description: '取消当前发送队列中的消息',
-        icon: 'fa-ban',
-        iconBg: CMD_COLORS.bg,
-        iconColor: CMD_COLORS.text
-    },
-    {
-        name: 'fork',
-        description: '复制当前任务为新任务',
-        icon: 'fa-code-fork',
-        iconBg: CMD_COLORS.bg,
-        iconColor: CMD_COLORS.text
-    },
-    {
-        name: 'compact',
-        description: '手动压缩当前任务上下文',
-        icon: 'fa-compress',
-        iconBg: CMD_COLORS.bg,
-        iconColor: CMD_COLORS.text
-    },
-    {
-        name: 'stop',
-        description: '停止当前正在运行的任务',
-        icon: 'fa-stop',
-        iconBg: CMD_DANGER_COLORS.bg,
-        iconColor: CMD_DANGER_COLORS.text,
-        danger: true
-    },
-    {
-        name: 'config',
-        description: '打开设置界面',
-        icon: 'fa-gear',
-        iconBg: CMD_COLORS.bg,
-        iconColor: CMD_COLORS.text
-    }
-];
+function builtinSlashCommands(): SlashCommandDef[] {
+    return [
+        {
+            name: 'new',
+            description: t('renderer.slash.new'),
+            icon: 'fa-plus',
+            iconBg: CMD_COLORS.bg,
+            iconColor: CMD_COLORS.text
+        },
+        {
+            name: 'help',
+            description: t('renderer.slash.help'),
+            icon: 'fa-circle-question',
+            iconBg: CMD_COLORS.bg,
+            iconColor: CMD_COLORS.text
+        },
+        {
+            name: 'goal',
+            description: t('goal.description'),
+            icon: 'fa-bullseye',
+            iconBg: CMD_COLORS.bg,
+            iconColor: CMD_COLORS.text,
+            acceptsArgs: true
+        },
+        {
+            name: 'exit',
+            description: t('renderer.slash.exit'),
+            icon: 'fa-right-from-bracket',
+            iconBg: CMD_DANGER_COLORS.bg,
+            iconColor: CMD_DANGER_COLORS.text,
+            danger: true
+        },
+        {
+            name: 'quit',
+            description: t('renderer.slash.exit'),
+            icon: 'fa-right-from-bracket',
+            iconBg: CMD_DANGER_COLORS.bg,
+            iconColor: CMD_DANGER_COLORS.text,
+            danger: true
+        },
+        {
+            name: 'cancel',
+            description: t('renderer.slash.cancel'),
+            icon: 'fa-ban',
+            iconBg: CMD_COLORS.bg,
+            iconColor: CMD_COLORS.text
+        },
+        {
+            name: 'fork',
+            description: t('renderer.slash.fork'),
+            icon: 'fa-code-fork',
+            iconBg: CMD_COLORS.bg,
+            iconColor: CMD_COLORS.text
+        },
+        {
+            name: 'compact',
+            description: t('renderer.slash.compact'),
+            icon: 'fa-compress',
+            iconBg: CMD_COLORS.bg,
+            iconColor: CMD_COLORS.text
+        },
+        {
+            name: 'stop',
+            description: t('renderer.slash.stop'),
+            icon: 'fa-stop',
+            iconBg: CMD_DANGER_COLORS.bg,
+            iconColor: CMD_DANGER_COLORS.text,
+            danger: true
+        },
+        {
+            name: 'config',
+            description: t('renderer.slash.config'),
+            icon: 'fa-gear',
+            iconBg: CMD_COLORS.bg,
+            iconColor: CMD_COLORS.text
+        }
+    ];
+}
 
 let pluginSlashCommands: SlashCommandDef[] = [];
 
@@ -452,7 +454,7 @@ export async function refreshPluginSlashCommands(): Promise<void> {
  * 获取所有 GUI slash command 的定义列表
  */
 export function getSlashCommands(): SlashCommandDef[] {
-    return [...SLASH_COMMANDS, ...pluginSlashCommands];
+    return [...builtinSlashCommands(), ...pluginSlashCommands];
 }
 
 /**
@@ -570,9 +572,10 @@ export async function executeSlashCommand(
                 icon: 'fa-right-from-bracket',
                 iconBg: '#FEF2F2',
                 iconColor: '#DC2626',
-                title: '退出 OpenDesk',
-                message: '确定要退出 OpenDesk 吗？',
-                confirmText: '退出',
+                title: t('renderer.slash.exit'),
+                message: t('renderer.slash.quitConfirm'),
+                confirmText: t('renderer.slash.quit'),
+                cancelText: escapeModalText(t('common.cancel')) || undefined,
                 danger: true
             });
             if (confirmed) {

@@ -4,8 +4,9 @@ import path from 'path';
 import { AutoCompactStates } from '../../../main/aikernel/compaction/auto-compact.js';
 import { ContextPreparationBlockedError } from '../../../main/aikernel/compaction/compact-error.js';
 import { jest } from '@jest/globals';
+import { ModelRequestError } from '../../../main/utils/model-request-error.js';
 import { LLM } from '../../../main/aikernel/llm';
-import { AssistantMessage, ChatContext, Usage, UserMessage } from '../../../main/aikernel/messages';
+import { AssistantMessage, AssistantResponse, ChatContext, Usage, UserMessage } from '../../../main/aikernel/messages';
 import { TaskManagerState, TaskState } from '../../../main/aikernel/states/tasks';
 import { writeTaskSessionMemory } from '../../../main/aikernel/compaction/session-memory-compact';
 import { ModelInstance, Setting, setCustomOpendeskDirectory } from '../../../main/utils/setting';
@@ -143,6 +144,73 @@ describe('file read state invalidation after context compaction', () => {
         managers.length = 0;
         jest.restoreAllMocks();
         cleanupTempAppDirectory();
+    });
+
+    test.each(['before', 'during'])(
+        'steering received %s compaction stays out of its summary and reaches the next model request',
+        async (arrival) => {
+            createTempAppDirectory();
+            const task = createTask();
+            task.parent_id = 'steering-parent';
+            task.task_status = 'running';
+            task.inputQueue.accepting = true;
+            task.chat_context = createCompactableChatContext();
+            const texts = ['steering first requirement', 'steering second requirement'];
+            const send = () =>
+                texts.forEach((text, i) =>
+                    task.steerUserMessage(text, {
+                        expectedTurnId: task.getSteeringTurnId()!,
+                        inputId: `compact-steer-${i}`
+                    })
+                );
+            if (arrival === 'before') send();
+            const summaries: string[] = [];
+            jest.spyOn(LLM, 'askWithMetadata').mockImplementation(async (...args) => {
+                summaries.push(JSON.stringify(args[0]));
+                if (arrival === 'during' && summaries.length === 1) send();
+                return { text: 'full compact summary', reasoningLength: 0, finishReason: 'stop' };
+            });
+            const requests: string[][] = [];
+            jest.spyOn(LLM, 'streamComplete').mockImplementation(async function* (context, _model, options) {
+                requests.push(
+                    (options?.activeContext?.messages ?? context.messages)
+                        .filter((message) => message instanceof UserMessage)
+                        .map((message) => message.getPlainText())
+                );
+                const response = new AssistantMessage();
+                response.appendText('updated answer');
+                yield new AssistantResponse(response, 'stop');
+            });
+            await task.processTaskTurn();
+            expect(summaries.length).toBeGreaterThan(0);
+            for (const text of texts) {
+                expect(summaries[0]).not.toContain(text);
+                expect(requests).toHaveLength(1);
+                expect(requests[0].filter((value) => value === text)).toHaveLength(1);
+            }
+            expect(task.inputQueue.snapshot()).toEqual([]);
+        }
+    );
+
+    test('steering accepted during failed compaction returns to the queue without an automatic retry', async () => {
+        createTempAppDirectory();
+        const task = createTask();
+        task.parent_id = 'steering-parent';
+        task.task_status = 'running';
+        task.chat_context = createCompactableChatContext();
+        jest.spyOn(LLM, 'askWithMetadata').mockImplementation(async () => {
+            task.steerUserMessage('keep this correction', {
+                expectedTurnId: task.getSteeringTurnId()!,
+                inputId: 'compact-failed'
+            });
+            throw new ModelRequestError({ status: 401, message: 'summary request failed', shouldRetry: false });
+        });
+        const stream = jest.spyOn(LLM, 'streamComplete');
+        await task.processTaskTurn();
+        expect(stream).not.toHaveBeenCalled();
+        expect(task.task_status).toBe('stopped');
+        expect(task.inputQueue.snapshot()).toEqual([]);
+        expect(task.inputQueue.returnedSnapshot()).toEqual([{ id: 'compact-failed', text: 'keep this correction' }]);
     });
 
     test('manual full compact clears task-local file read state', async () => {

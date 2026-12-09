@@ -40,9 +40,7 @@ const MARQUEE_AUTOSCROLL_SPEED = 8;
 /** 框选松手后拦截合成 click 的窗口（ms），与 sidebarSwipeDelete 的做法一致 */
 const CLICK_SUPPRESS_MS = 150;
 /** 组头/加载更多等非任务行区域：按住不进入框选（组头是开合语义） */
-const NON_ROW_SELECTOR = 'summary, .sb-load-more';
-/** 展开分组内的独立滚动容器：time/workspace 视图的任务行在内层 body 里滚动 */
-const GROUP_BODY_SELECTOR = '.sb-task-group[open] .sb-task-group-body';
+const NON_ROW_SELECTOR = 'summary, .sb-load-more, .sb-history-subtasks-more';
 
 interface MarqueeRect {
     left: number;
@@ -150,8 +148,6 @@ export function attachSidebarMultiSelect(
     }
     let rowRects: CachedRowRect[] | null = null;
     let cacheOuterScrollTop = 0;
-    let cacheInnerScrollTop = 0;
-    let cachedInnerScrollEl: HTMLElement | null = null;
     /** 拖动中列表重建后游离的旧行：hover 已标在它们身上，松手时需一并清理 */
     let detachedHoverRows: HTMLElement[] = [];
 
@@ -179,20 +175,12 @@ export function attachSidebarMultiSelect(
                 }
             }
         }
-        const inner = container.querySelector(GROUP_BODY_SELECTOR) as HTMLElement | null;
-        cachedInnerScrollEl = inner;
         cacheOuterScrollTop = (container.querySelector(groupsSelector) as HTMLElement | null)?.scrollTop ?? 0;
-        cacheInnerScrollTop = inner?.scrollTop ?? 0;
         rowRects = readRowRects();
     }
 
     function releaseRowRects(): void {
         rowRects = null;
-        cachedInnerScrollEl = null;
-    }
-    function innerScrollDelta(): number {
-        if (!cachedInnerScrollEl) return 0;
-        return cachedInnerScrollEl.scrollTop - cacheInnerScrollTop;
     }
 
     function outerScrollDelta(): number {
@@ -210,7 +198,7 @@ export function attachSidebarMultiSelect(
         if (!rowRects) {
             return readRowRects();
         }
-        const delta = innerScrollDelta() + outerScrollDelta();
+        const delta = outerScrollDelta();
         if (delta === 0) return rowRects;
         return rowRects.map((entry) => ({ ...entry, top: entry.top - delta, bottom: entry.bottom - delta }));
     }
@@ -282,21 +270,11 @@ export function attachSidebarMultiSelect(
                 stopAutoScroll();
                 return;
             }
-            // 光标落在展开分组的内层 body 内 → 滚内层；否则滚外层列表
-            const body = container.querySelector(GROUP_BODY_SELECTOR) as HTMLElement | null;
-            const bodyRect = body ? body.getBoundingClientRect() : null;
-            const cursorInBody =
-                !!bodyRect &&
-                marquee.lastX >= bodyRect.left &&
-                marquee.lastX <= bodyRect.right &&
-                marquee.lastY >= bodyRect.top &&
-                marquee.lastY <= bodyRect.bottom;
-            const scrollEl = cursorInBody && body ? body : outer;
-            const rect = scrollEl.getBoundingClientRect();
+            const rect = outer.getBoundingClientRect();
             if (marquee.lastY < rect.top + 24) {
-                scrollEl.scrollTop -= MARQUEE_AUTOSCROLL_SPEED;
+                outer.scrollTop -= MARQUEE_AUTOSCROLL_SPEED;
             } else if (marquee.lastY > rect.bottom - 24) {
-                scrollEl.scrollTop += MARQUEE_AUTOSCROLL_SPEED;
+                outer.scrollTop += MARQUEE_AUTOSCROLL_SPEED;
             }
             updateBox();
             scrollRaf = requestAnimationFrame(step);

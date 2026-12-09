@@ -1,6 +1,6 @@
 {
     "name": "opendesk",
-    "version": "0.4.2",
+    "version": "0.4.3",
     "description": "An all-in-one ai studio for productivity scenarios",
     "license": "MulanPSL-2.0",
     "author": "uv0xab",
@@ -49,6 +49,7 @@
         "build-cli-bun": "npm run build:plugins && bun build --compile --minify-whitespace --sourcemap src/main/cli.ts --outfile dist/cli/opendesk-bun --external node-screenshots --external esbuild",
         "cli": "npm run build-cli && node --no-warnings --enable-source-maps dist/cli/opendesk-debug",
         "postinstall": "node scripts/setup-native-modules.cjs",
+        "test:steering": "npm test -- --runInBand --runTestsByPath src/tests/ut/aikernel/task-steering.test.ts src/tests/ut/aikernel/task-llm-retry.test.ts src/tests/ut/aikernel/goal.test.ts src/tests/ut/applications/task-gui-operations.test.ts src/tests/ut/compact/file-read-state-compaction.test.ts src/tests/ut/renderer/agentinput-send-shortcut.test.ts src/tests/ut/renderer/message-queue-panel.test.ts src/tests/ut/renderer/settingpanel-refresh-sections.test.ts src/tests/ut/renderer/taskview-message-queue.test.ts src/tests/ut/tui/components/config/taskConfig.test.ts src/tests/ut/tui/components/input-statusbar.test.ts src/tests/ut/tui/entry.test.ts",
         "test": "node --import tsx scripts/run-tests.ts node --experimental-vm-modules --disable-warning=ExperimentalWarning node_modules/jest/bin/jest.js",
         "test:unit": "node --import tsx scripts/run-tests.ts node --experimental-vm-modules --disable-warning=ExperimentalWarning node_modules/jest/bin/jest.js --selectProjects unit",
         "test:search": "node --import tsx scripts/run-tests.ts node --experimental-vm-modules --disable-warning=ExperimentalWarning node_modules/jest/bin/jest.js --selectProjects search",
@@ -78,7 +79,7 @@
         ]
     },
     "devDependencies": {
-        "@bitclub.ai/opendesk-office": "0.3.9",
+        "@bitclub.ai/opendesk-office": "0.3.12",
         "@electron-forge/cli": "^7.10.2",
         "@electron-forge/maker-deb": "^7.10.2",
         "@electron-forge/maker-dmg": "^7.10.2",

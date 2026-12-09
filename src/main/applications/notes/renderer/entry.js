@@ -136,7 +136,8 @@ const NOTES_CSS = `
 .notes-filter-bar {
     display: flex; gap: 8px; margin-bottom: 12px;
 }
-.notes-filter-bar .od-dropdown { width: auto; }
+.notes-filter-bar .od-dropdown { width: auto; --od-dropdown-font: 500 var(--fs-md) / 1.5 var(--font-sans); --od-dropdown-chevron-display: none; }
+.notes-filter-bar .od-dropdown-control::before { font: var(--fa-font-solid); content: var(--fa); }
 .notes-filter-bar #notes-tag-filter-btn .od-dropdown-value { max-width: 12ch; }
 .notes-filter-tag-color { display: block; width: 8px; height: 8px; border-radius: 50%; }
 .notes-filter-btn {
@@ -146,7 +147,7 @@ const NOTES_CSS = `
     transition: all 0.15s; white-space: nowrap;
 }
 .notes-filter-btn:hover { background: #F5F5F7; border-color: #D1D1D6; color: #1d1d1f; }
-.notes-filter-btn.active { background: #FFF3E0; border-color: #FFA726; color: #E65100; }
+.notes-filter-btn.active, #notes-tag-filter-btn:not([value=""]) { background: #FFF3E0; border-color: #FFA726; color: #E65100; }
 
 /* ---- Note list ---- */
 .notes-group-header {
@@ -804,6 +805,7 @@ class NotesEntryWidget extends AgentOperableHTMLElement {
                             <div id="notes-filter-bar" class="notes-filter-bar">
                                 ${renderDropdownSelect({
                                     id: 'notes-sort-btn',
+                                    triggerClass: 'notes-filter-btn fa-arrow-down-short-wide',
                                     label: this._t('renderer.note.sort.label'),
                                     value: this.sortBy,
                                     options: Object.entries(SORT_LABELS).map(([value, key]) => ({ value, label: this._t(key) })),
@@ -812,6 +814,7 @@ class NotesEntryWidget extends AgentOperableHTMLElement {
                                 })}
                                 ${renderDropdownSelect({
                                     id: 'notes-tag-filter-btn',
+                                    triggerClass: 'notes-filter-btn fa-tag',
                                     label: this._t('renderer.note.tag.add'),
                                     value: this.tagFilter ?? '',
                                     options: this._tagFilterOptions(),
@@ -1491,7 +1494,7 @@ class NotesEntryWidget extends AgentOperableHTMLElement {
                        value="${escapeHtml(note.title)}" placeholder="${this._t('renderer.note.title.placeholder')}" />
                 <div id="notes-editor-tags" class="notes-editor-tags">
                     ${tagHtml}
-                    <button id="notes-add-tag-btn" type="button" class="od-dropdown-trigger notes-add-tag-btn" aria-controls="notes-tag-menu" aria-expanded="false">
+                    <button id="notes-add-tag-btn" type="button" class="notes-add-tag-btn" aria-controls="notes-tag-menu" aria-expanded="false">
                         <i class="fa-solid fa-plus" style="font-size:10px;"></i> ${this._t('renderer.note.tag.add')}
                     </button>
                 </div>
@@ -3616,9 +3619,12 @@ class NotesEntryWidget extends AgentOperableHTMLElement {
         this._tagMenuDismiss?.abort();
         this._tagMenuDismiss = new AbortController();
         const signal = this._tagMenuDismiss.signal;
-        document.addEventListener('click', (event) => {
-            if (!menu.contains(event.target) && !anchorEl.contains(event.target)) this._closeTagMenu();
-        }, { capture: true, signal });
+        const closeIfOutside = (event) => {
+            const path = event.composedPath();
+            if (!path.includes(menu) && !path.includes(anchorEl)) this._closeTagMenu();
+        };
+        document.addEventListener('click', closeIfOutside, { capture: true, signal });
+        document.addEventListener('scroll', closeIfOutside, { capture: true, signal });
         document.addEventListener('keydown', (event) => {
             if (event.key !== 'Escape') return;
             event.stopPropagation();
@@ -3696,7 +3702,7 @@ class NotesEntryWidget extends AgentOperableHTMLElement {
     _createAddTagBtn() {
         const btn = document.createElement('button');
         btn.id = 'notes-add-tag-btn';
-        btn.className = 'notes-add-tag-btn od-dropdown-trigger';
+        btn.className = 'notes-add-tag-btn';
         btn.setAttribute('aria-controls', 'notes-tag-menu');
         btn.setAttribute('aria-expanded', 'false');
         btn.innerHTML = `<i class="fa-solid fa-plus" style="font-size:10px;"></i> ${this._t('renderer.note.tag.add')}`;
@@ -3796,7 +3802,8 @@ class NotesEntryWidget extends AgentOperableHTMLElement {
             }
         }
         if (count) {
-            count.textContent = this._t('renderer.note.count.notes', { count: this.deletedNotes.length });
+            const key = this._locale === 'en-US' && this.deletedNotes.length === 1 ? 'renderer.note.count.notesOne' : 'renderer.note.count.notes';
+            count.textContent = this._t(key, { count: this.deletedNotes.length });
         }
     }
 

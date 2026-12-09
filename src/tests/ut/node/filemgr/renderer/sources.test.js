@@ -242,6 +242,30 @@ test('source card protects long path and status text while exposing full titles'
     sources.destroy();
 });
 
+test('source card isolates the path text with an explicit LTR bdi', () => {
+    const { document } = parseHTML('<!doctype html><html><head></head><body></body></html>');
+    setSnapshot({
+        status: 'running',
+        mode: 'full',
+        sources: [{ root: '/Users/liumingxing/Papers/مشروع', state: 'completed', last_scan_at: Date.now() }]
+    });
+
+    const sources = createSources({ document });
+    document.body.appendChild(sources.element);
+    const path = document.querySelector('.path');
+    const pathText = path?.querySelector('bdi');
+
+    // .path 的 unicode-bidi:plaintext 会按首强字符推断段落方向；没有显式 LTR
+    // 隔离时，RTL 目录名会让整段路径反转（…/مشروع → عورشم/…）
+    assert.equal(pathText?.getAttribute('dir'), 'ltr');
+    assert.equal(pathText?.textContent, '…/مشروع');
+    // 卡片仍暴露完整路径给 title，bdi 不改变可访问文本
+    assert.equal(path?.textContent, '…/مشروع');
+    assert.equal(path?.getAttribute('title'), '/Users/liumingxing/Papers/مشروع');
+
+    sources.destroy();
+});
+
 test('source card shows empty result when completed scan finds no scannable files', () => {
     const root = '/Users/example/empty-source';
     const { document } = parseHTML('<!doctype html><html><head></head><body></body></html>');

@@ -14,7 +14,7 @@ import { ToolCall } from '../../../aikernel/messages';
 import { Card } from '../../../tui/components/card';
 import { statusDisplay, truncText } from '../../../tui/components/toolcall';
 import { renderSearchToolCall, extractExaResultCount } from './render';
-import { t } from '../locale/index.js';
+import { displayNameArgs, t } from '../locale/index.js';
 import chalk from 'chalk';
 import { z } from 'zod';
 import { getPlatform } from '../../../../platforms/base.js';
@@ -45,8 +45,7 @@ export class ExaSearchTool extends BaseTool<typeof ExaSearchArgsSchema> {
             'ExaSearch',
             '使用Exa搜索引擎搜索网页信息，返回搜索结果的标题、URL和摘要',
             ExaSearchArgsSchema,
-            undefined,
-            { 'zh-CN': '搜索 (Exa)', 'en-US': 'Search (Exa)' }
+            ...displayNameArgs('search.exa.name')
         );
         this.apiKey = apiKey;
         this.setExecutor(this.search.bind(this));

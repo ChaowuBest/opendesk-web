@@ -92,7 +92,9 @@ describe('task-view 窗口隐藏期间的任务更新处理', () => {
                 availableModels: unknown[] = [];
                 setDisabled() {}
                 selectedModel = '';
-                setModel(alias: string) { this.selectedModel = alias; }
+                setModel(alias: string) {
+                    this.selectedModel = alias;
+                }
                 setReasoningEffort() {}
                 setStopMode() {}
                 setSlashCommandContext() {}
@@ -137,14 +139,16 @@ describe('task-view 窗口隐藏期间的任务更新处理', () => {
             subscribeTaskUpdate,
             unsubscribeTaskUpdate: jest.fn(async () => undefined)
         };
-        const reload = jest.fn(async () => undefined);
+        const reload = jest.fn(async () => {
+            taskView._reloading = false;
+        });
         taskView.reload = reload;
         // 不挂到 document（避免 linkedom 触发/不触发生命周期的歧义）：
         // connectedCallback 与 handleTaskUpdate 均检查 isConnected，覆盖为 true
         Object.defineProperty(taskView, 'isConnected', { value: true, configurable: true });
         window.__isWindowVisible = true;
         taskView.connectedCallback();
-        // reload stub resolve → then 链创建 handleTaskUpdate → await subscribeTaskUpdate
+        // 等待订阅与首次 reload 完成。
         await new Promise((resolve) => setTimeout(resolve, 0));
         const handleTaskUpdate = subscribeTaskUpdate.mock.calls[0][1];
         const renderAssistantProgress = jest.fn();
@@ -183,15 +187,18 @@ describe('task-view 窗口隐藏期间的任务更新处理', () => {
         input.setModel = jest.fn((alias: string) => {
             // 与 agent-input 一致，找不到别名时保留默认模型。
             input.selectedModel = input.availableModels.some((model: { alias: string }) => model.alias === alias)
-                ? alias : 'beta';
+                ? alias
+                : 'beta';
         });
         input.setReasoningEffort = jest.fn();
         taskView._refreshModelContextSize = jest.fn(async () => {});
         taskView._updateLastUsageRatio = jest.fn();
         const update = async (entry: object) => {
-            document.dispatchEvent(new CustomEvent('task-list-updated', {
-                detail: [{ task_id: taskView.task_id, ...entry }]
-            }));
+            document.dispatchEvent(
+                new CustomEvent('task-list-updated', {
+                    detail: [{ task_id: taskView.task_id, ...entry }]
+                })
+            );
             await Promise.resolve();
         };
         try {
@@ -238,20 +245,24 @@ describe('task-view 窗口隐藏期间的任务更新处理', () => {
             expect(usage.textContent).toContain('10.0%');
 
             let finish!: () => void;
-            const query = jest.fn(() => new Promise<number>((resolve, reject) => {
-                finish = () => outcome === 'resolve' ? resolve(20_000) : reject(new Error('late failure'));
-            }));
-            window.taskManagerAPI.getModelContextSize = query;
-            const update = (model: string, reasoningEffort?: string) => document.dispatchEvent(
-                new CustomEvent('task-list-updated', {
-                    detail: [{ task_id: taskView.task_id, modelConfiguration: { model, reasoningEffort } }]
-                })
+            const query = jest.fn(
+                () =>
+                    new Promise<number>((resolve, reject) => {
+                        finish = () => (outcome === 'resolve' ? resolve(20_000) : reject(new Error('late failure')));
+                    })
             );
+            window.taskManagerAPI.getModelContextSize = query;
+            const update = (model: string, reasoningEffort?: string) =>
+                document.dispatchEvent(
+                    new CustomEvent('task-list-updated', {
+                        detail: [{ task_id: taskView.task_id, modelConfiguration: { model, reasoningEffort } }]
+                    })
+                );
             update('B');
             update('A');
             update('A', 'high');
             finish();
-            await new Promise(resolve => setTimeout(resolve, 0));
+            await new Promise((resolve) => setTimeout(resolve, 0));
             expect(query.mock.calls).toEqual([['B']]);
             expect(input.selectedModel).toBe('A');
             expect(usage.textContent).toContain('10.0%');

@@ -26,7 +26,14 @@ import { findMessageIdForToolCallForTask } from '../task/permission.js';
 import { t } from '../../../locale/index.js';
 import chalk from 'chalk';
 import type { AskUserPromptContext, AskUserProvider, AskUserRequest } from './contracts.js';
-export type { AskUserOption, AskUserPromptContext, AskUserProvider, AskUserQuestion, AskUserRequest, AskUserResponse } from './contracts.js';
+export type {
+    AskUserOption,
+    AskUserPromptContext,
+    AskUserProvider,
+    AskUserQuestion,
+    AskUserRequest,
+    AskUserResponse
+} from './contracts.js';
 
 // ─── Provider 接口 ────────────────────────────────────────────────────────────
 
@@ -114,10 +121,9 @@ export class AskUserTool extends InteractiveTool<typeof AskUserArgsSchema> {
         super(
             'askUser',
             '向用户提出多选问题以收集信息、澄清需求或让用户在多个方案中做出选择。' +
-                '工具会阻塞直到用户回答。仅在主任务中可用，子任务不可调用此工具。',
+                '问题、标签和选项使用当前对话的回复语言。工具会阻塞直到用户回答。仅在主任务中可用，子任务不可调用此工具。',
             AskUserArgsSchema,
-            undefined,
-            { 'zh-CN': '询问用户', 'en-US': 'Ask User' }
+            'tools.askUser.name'
         );
         this.setUniversalExecutor(this.handleExecute.bind(this));
     }
@@ -188,7 +194,7 @@ export class AskUserTool extends InteractiveTool<typeof AskUserArgsSchema> {
 
         return new Card({
             icon: '❓',
-            title: '询问用户',
+            title: t('tools.askUser.name'),
             status: statusDisplay(toolcall.status),
             body
         }).render(width);
@@ -225,9 +231,9 @@ export class AskUserTool extends InteractiveTool<typeof AskUserArgsSchema> {
 
         let statusBadge = '';
         if (isError) {
-            statusBadge = `<span class="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-red-50 text-red-500"><i class="fa-solid fa-circle-xmark text-[8px]"></i>失败</span>`;
+            statusBadge = `<span class="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-red-50 text-red-500"><i class="fa-solid fa-circle-xmark text-[8px]"></i>${escapeHtml(t('toolcall.status.error'))}</span>`;
         } else {
-            statusBadge = `<span class="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-600"><i class="fa-solid fa-circle-check text-[8px]"></i>已回答</span>`;
+            statusBadge = `<span class="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-600"><i class="fa-solid fa-circle-check text-[8px]"></i>${escapeHtml(t('tools.askUser.answered'))}</span>`;
         }
 
         let bodyContent = '';
@@ -238,7 +244,7 @@ export class AskUserTool extends InteractiveTool<typeof AskUserArgsSchema> {
                     cancelled?: boolean;
                 };
                 if (parsed.cancelled) {
-                    bodyContent = `<div class="px-3.5 py-2.5 text-[12px] text-gray-400">用户取消了本次询问</div>`;
+                    bodyContent = `<div class="px-3.5 py-2.5 text-[12px] text-gray-400">${escapeHtml(t('tools.askUser.cancelled'))}</div>`;
                 } else if (parsed.answers && args?.questions) {
                     const answersHtml = Object.entries(parsed.answers)
                         .map(([idx, selected]) => {

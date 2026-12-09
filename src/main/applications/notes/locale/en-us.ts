@@ -10,6 +10,7 @@
  */
 
 export const enUs: Record<string, string> = {
+    'renderer.note.count.notesOne': '${count} note',
     'app.name': 'Notes',
 
     // ========== 应用事件描述 ==========

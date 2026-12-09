@@ -10,6 +10,20 @@
  */
 
 export const enUs: Record<string, string> = {
+    'search.webfetch.charCount': '${count} characters',
+    'search.webfetch.charCountOne': '${count} character',
+    'search.webfetch.fetchingVia': '⏳ Fetching via ${name}…',
+    'search.webfetch.retryVia': '⏳ Retrying ${name} (attempt ${attempt})…',
+    'search.webfetch.direct': '⏳ Fetching the page directly…',
+    'search.webfetch.directRetry': '⏳ Retrying direct fetch (attempt ${attempt})…',
+    'search.webfetch.extractMeta': '⏳ Extracting meta tags…',
+    'search.card.character': '${count} character',
+    'search.card.characters': '${count} characters',
+    'search.card.results': '${count} results',
+    'search.card.result': '${count} result',
+    'search.card.academic': 'Academic search (${engine})',
+    'search.card.papers': '${count} papers',
+    'search.card.paper': '${count} paper',
     'app.name': 'Fusion Search',
 
     // Search Tools
@@ -23,6 +37,19 @@ export const enUs: Record<string, string> = {
     'search.doubao.name': 'Search (Doubao)',
     'search.baidu.name': 'Search (Baidu)',
     'search.webfetch.name': 'Web Fetch',
+    'search.webfetch.retryMeta': '⏳ Retrying meta tag extraction (attempt ${attempt})…',
+    'search.webfetch.httpError': 'The server returned HTTP ${status}',
+    'search.webfetch.errorPageTitle': 'The site returned an error page: ${title}',
+    'search.webfetch.bodyTimeout': 'Reading the response body timed out after ${seconds}s',
+    'search.webfetch.unavailable': 'Could not retrieve usable content from ${url}. Possible reasons:',
+    'search.webfetch.possibleBotProtection':
+        'The site may use bot protection, such as a Cloudflare JavaScript challenge',
+    'search.webfetch.possibleDynamicPage': 'The page may rely on JavaScript to render its content',
+    'search.webfetch.possibleLogin': 'The site may require a sign-in or special permission',
+    'search.webfetch.useBrowser':
+        'Use the use-browser skill to open the page in the built-in browser and read its full content.',
+    'search.webfetch.httpOnlyUnavailable': 'The full page content could not be retrieved over HTTP alone.',
+    'search.webfetch.metaOnly': 'Only the information in the page metadata is shown above. ${hint}',
 
     // Settings panel: search
     'sp.search.webTitle': 'Web Search Engines',

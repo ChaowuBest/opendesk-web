@@ -45,14 +45,15 @@ describe('sidebar multi-select', () => {
         } as any;
         window.taskManagerAPI = {
             getTaskList: async () => [],
+            getTaskView: async () => ({ favorited_tasks: [], legacy_favorites_migrated: true }),
             subscribeTaskListUpdate: jest.fn(async () => () => undefined),
             getTaskInfo: async () => ({}),
-            removeTask: jest.fn(async () => [])
+            removeTask: jest.fn(async (id: string) => [id])
         } as any;
         window.globalControlAPI = {
             openTask: jest.fn(() => undefined),
             openHomePage: () => undefined,
-            removeTaskViewCache: () => undefined,
+            removeTaskViewCache: jest.fn(),
             clearAllTaskViewCache: () => undefined
         } as any;
         await jest.unstable_mockModule('../../../renderer/components/confirmModal.ts', () => ({
@@ -73,6 +74,7 @@ describe('sidebar multi-select', () => {
         document.documentElement.dataset.theme = 'light';
         (window.globalControlAPI.openTask as any).mockClear?.();
         (window.taskManagerAPI.removeTask as any).mockClear?.();
+        (window.globalControlAPI.removeTaskViewCache as any).mockClear?.();
     });
 
     function createSidebar() {
@@ -95,15 +97,15 @@ describe('sidebar multi-select', () => {
         expect(actions.indexOf('delete-group')).toBeLessThan(actions.indexOf('delete-all'));
     });
 
-    test('时间视图下分组删除项文案为「删除近7天的任务」这类形式', () => {
+    test('时间视图下分组删除项文案为「删除更早的任务」这类形式', () => {
         const sidebar = createSidebar();
-        // 构造一个活动时间在 3 天前的任务 → this-week（近7天）分组
+        // 构造一个活动时间在 3 天前的任务 → earlier 分组
         const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
         sidebar.taskList = [{ task_id: 'task_w', task_name: 'W', created_at: threeDaysAgo, updated_at: threeDaysAgo }];
         sidebar._showContextMenu(100, 100, 'task_w');
         const menu = document.querySelector('#task-context-menu') as HTMLElement;
         const label = menu.querySelector('[data-action="delete-group"] .ctx-label') as HTMLElement;
-        expect(label.textContent).toContain('近7天');
+        expect(label.textContent).toContain('更早');
     });
 
     test('进入多选后行内状态图标替换为圆形选择框，选中态有 is-checked', () => {
@@ -238,31 +240,29 @@ describe('sidebar multi-select', () => {
         expect(row.querySelector('.sb-multi-checkbox')).toBeNull();
     });
 
-    test('多选态点击运行区卡片不进入选择集合，普通点击打开任务', () => {
+    test('多选态点击当前任务的子任务会打开子任务', () => {
         const sidebar = createSidebar();
         sidebar.taskList = [
-            { task_id: 'run1', task_name: 'R', task_status: 'running', created_at: Date.now(), updated_at: Date.now() }
+            { task_id: 'root', task_name: 'R', task_status: 'running', updated_at: new Date().toISOString() },
+            { task_id: 'child', parent_id: 'root', task_name: 'C', task_status: 'running' }
         ];
+        sidebar.currentTaskId = 'root';
         sidebar._enterMultiSelect();
-        expect(sidebar._multiSelect).toBe(true);
-
-        const runningHeader = sidebar.querySelector('.sb-running-header') as HTMLElement;
-        expect(runningHeader).not.toBeNull();
-        const clickEvent: any = new (window as any).Event('click', { bubbles: true });
-        runningHeader.dispatchEvent(clickEvent);
+        const child = sidebar.querySelector('.sb-history-subtask') as HTMLElement;
+        child.dispatchEvent(new (window as any).Event('click', { bubbles: true }));
 
         expect(sidebar._multiSelectIds.size).toBe(0);
-        // 运行区卡片在多选态保留原有语义：打开任务
-        expect(window.globalControlAPI.openTask).toHaveBeenCalledWith('run1');
+        expect(window.globalControlAPI.openTask).toHaveBeenCalledWith('child');
     });
 
-    test('多选批量删除过滤收藏任务并在全部被滤除时不弹确认', async () => {
+    test('多选批量删除过滤置顶任务并在全部被滤除时不弹确认', async () => {
         const sidebar = createSidebar();
         sidebar.taskList = [
             { task_id: 'fav', task_name: 'F', created_at: Date.now(), updated_at: Date.now() },
             { task_id: 'plain', task_name: 'P', created_at: Date.now(), updated_at: Date.now() }
         ];
-        sidebar._favoritedTaskIds = new Set(['fav']);
+        await sidebar._pinnedTasksLoadPromise;
+        sidebar._pinnedTaskIds = new Set(['fav']);
         sidebar._enterMultiSelect(new Set(['fav', 'plain']));
         showConfirmModal.mockClear();
 
@@ -270,17 +270,18 @@ describe('sidebar multi-select', () => {
 
         expect(confirmed).toBe(true);
         expect(showConfirmModal).toHaveBeenCalledTimes(1);
-        // 确认弹窗数量 = 过滤后的待删数，收藏任务不被删除
+        // 确认弹窗数量 = 过滤后的待删数，置顶任务不被删除
         const call = showConfirmModal.mock.calls[0][0];
         expect(call.message).toContain('1');
-        expect(window.taskManagerAPI.removeTask).not.toHaveBeenCalledWith('fav');
-        expect(window.taskManagerAPI.removeTask).toHaveBeenCalledWith('plain');
+        expect(window.taskManagerAPI.removeTask).not.toHaveBeenCalledWith('fav', true);
+        expect(window.taskManagerAPI.removeTask).toHaveBeenCalledWith('plain', true);
     });
 
-    test('多选删除路径全部命中收藏任务时不弹确认直接跳过', async () => {
+    test('多选删除路径全部命中置顶任务时不弹确认直接跳过', async () => {
         const sidebar = createSidebar();
         sidebar.taskList = [{ task_id: 'fav', task_name: 'F', created_at: Date.now(), updated_at: Date.now() }];
-        sidebar._favoritedTaskIds = new Set(['fav']);
+        await sidebar._pinnedTasksLoadPromise;
+        sidebar._pinnedTaskIds = new Set(['fav']);
         sidebar._enterMultiSelect(new Set(['fav']));
         showConfirmModal.mockClear();
 
@@ -328,7 +329,44 @@ describe('sidebar multi-select', () => {
         expect(homeIndex2).toBeLessThan(removeIndex2);
     });
 
-    test('切换时间/工作空间视图与收藏夹时退出多选', () => {
+    test('删除父任务时清理主进程返回的所有缓存，当前打开的后代被删除则返回主页', async () => {
+        const sidebar = createSidebar();
+        sidebar.taskList = [
+            { task_id: 'parent', task_name: 'Parent' },
+            { task_id: 'child', task_name: 'Child', parent_id: 'parent' }
+        ];
+        sidebar.currentTaskId = 'grandchild';
+        const remove = jest.mocked(window.taskManagerAPI.removeTask);
+        remove.mockResolvedValueOnce(['parent', 'child', 'grandchild']);
+
+        await sidebar._confirmAndDeleteTask('parent');
+
+        expect(remove).toHaveBeenCalledWith('parent', true);
+        expect(window.globalControlAPI.removeTaskViewCache).toHaveBeenCalledWith('parent', true);
+        expect(window.globalControlAPI.removeTaskViewCache).toHaveBeenCalledWith('child', true);
+        expect(window.globalControlAPI.removeTaskViewCache).toHaveBeenCalledWith('grandchild', true);
+        expect(window.globalControlAPI.openTask).toHaveBeenCalledWith(null);
+        expect(sidebar.currentTaskId).toBeNull();
+    });
+
+    test('删除旧任务时不会把正在加载的另一任务切回主页', async () => {
+        const sidebar = createSidebar();
+        sidebar.taskList = [
+            { task_id: 'old', task_name: 'Old' },
+            { task_id: 'new', task_name: 'New' }
+        ];
+        sidebar.currentTaskId = 'old';
+        window.globalControlAPI.getActiveTaskId = () => 'new';
+        try {
+            await sidebar._confirmAndDeleteTask('old');
+            expect(window.globalControlAPI.removeTaskViewCache).toHaveBeenCalledWith('old', true);
+            expect(window.globalControlAPI.openTask).not.toHaveBeenCalled();
+        } finally {
+            delete window.globalControlAPI.getActiveTaskId;
+        }
+    });
+
+    test('切换时间和工作空间视图时退出多选', () => {
         const sidebar = createSidebar();
         sidebar.taskList = [
             { task_id: 'a', task_name: 'A', created_at: Date.now(), updated_at: Date.now() },
@@ -339,29 +377,10 @@ describe('sidebar multi-select', () => {
         sidebar._enterMultiSelect(new Set(['a']));
         expect(sidebar._multiSelect).toBe(true);
 
-        const viewSelect = sidebar.querySelector('#sidebar-task-view-menu') as HTMLElement;
-        const viewPanel = sidebar.querySelector('#sidebar-task-view-menu-options')!;
-        expect(viewSelect.parentElement?.style.getPropertyValue('--od-dropdown-control-bg')).toBe(
-            'var(--sb-header-control-bg)'
-        );
-        expect(viewPanel.getAttribute('data-match-trigger-width')).toBe('false');
-        expect(viewPanel.hasAttribute('data-align-end')).toBe(true);
-        viewSelect.click();
-        const viewButton = sidebar.querySelector('#sidebar-task-view-menu-options [value="time"]') as HTMLElement;
-        viewButton.dispatchEvent(new (window as any).Event('click', { bubbles: true }));
+        (sidebar.querySelector('[data-task-view="time"]') as HTMLElement).click();
         expect(sidebar._multiSelect).toBe(false);
-
-        // 收藏夹切换同样退出
-        sidebar._enterMultiSelect(new Set(['a']));
-        const favToggle = sidebar.querySelector('[data-favorites-toggle]') as HTMLElement;
-        favToggle.dispatchEvent(new (window as any).Event('click', { bubbles: true }));
-        expect(sidebar._multiSelect).toBe(false);
-        expect(sidebar._favoritesView).toBe(true);
-
-        (sidebar.querySelector('#sidebar-task-view-menu') as HTMLElement).click();
-        (sidebar.querySelector('#sidebar-task-view-menu-options [value="time"]') as HTMLElement).click();
-        expect(sidebar._favoritesView).toBe(false);
         expect(sidebar._taskView).toBe('time');
+        expect(sidebar.querySelector('[data-task-view="time"]').getAttribute('aria-pressed')).toBe('true');
     });
 
     test('侧边栏断开连接时清理多选菜单的 document dismiss 监听', async () => {
@@ -506,6 +525,6 @@ describe('sidebar multi-select', () => {
         await sidebar._deleteTasksInGroup(group);
 
         expect(sidebar._multiSelect).toBe(false);
-        expect(window.taskManagerAPI.removeTask).toHaveBeenCalledWith('a');
+        expect(window.taskManagerAPI.removeTask).toHaveBeenCalledWith('a', true);
     });
 });

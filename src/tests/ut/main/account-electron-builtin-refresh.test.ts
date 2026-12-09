@@ -2,6 +2,7 @@ import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globa
 
 const handlers = new Map<string, (event: unknown, ...args: any[]) => unknown>();
 const broadcasts: Array<[string, unknown]> = [];
+const broadcastSettings = (snapshot: unknown) => broadcasts.push(['setting:changed', snapshot]);
 const settingData: { builtin_models: Array<{ alias: string }> } = { builtin_models: [] };
 const session = {
     backendId: 'opendesk',
@@ -100,7 +101,7 @@ describe('account electron integration builtin model refresh', () => {
 
     test('broadcasts setting:changed after builtin models are refreshed on login completion', async () => {
         const { registerElectronAccountIntegration } = await import('../../../main/applications/account/electron.js');
-        registerElectronAccountIntegration();
+        registerElectronAccountIntegration(broadcastSettings);
 
         const poll = handlers.get('account:pollLogin');
         expect(poll).toBeDefined();
@@ -123,7 +124,7 @@ describe('account electron integration builtin model refresh', () => {
             broadcasts.push(['setting:changed', { ...settingData, resolved_locale: 'zh-CN' }]);
             return true;
         });
-        registerElectronAccountIntegration();
+        registerElectronAccountIntegration(broadcastSettings);
 
         await handlers.get('account:pollLogin')!({}, 'flow-1');
         await new Promise(setImmediate);
@@ -133,7 +134,7 @@ describe('account electron integration builtin model refresh', () => {
 
     test('backend activation publishes the current session before its refreshed settings', async () => {
         const { registerElectronAccountIntegration } = await import('../../../main/applications/account/electron.js');
-        registerElectronAccountIntegration();
+        registerElectronAccountIntegration(broadcastSettings);
 
         backendChanged();
         await new Promise(setImmediate);
@@ -147,7 +148,7 @@ describe('account electron integration builtin model refresh', () => {
 
     test('backend removal publishes null and refreshes the model availability', async () => {
         const { registerElectronAccountIntegration } = await import('../../../main/applications/account/electron.js');
-        registerElectronAccountIntegration();
+        registerElectronAccountIntegration(broadcastSettings);
         getSession.mockImplementationOnce(() => {
             throw new Error('backend removed');
         });

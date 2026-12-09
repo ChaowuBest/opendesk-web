@@ -9,6 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { t } from '../locale/index.js';
 import { BaseTool } from '../../../aikernel/tool';
 import { ToolCall } from '../../../aikernel/messages';
 import { Card } from '../../../tui/components/card';
@@ -81,8 +82,7 @@ export class AcademicSearchTool extends BaseTool<typeof AcademicSearchArgsSchema
             'AcademicSearch',
             '使用学术搜索引擎搜索学术论文。返回论文的标题、作者、摘要、发布日期等信息。支持arXiv和DBLP搜索。',
             AcademicSearchArgsSchema,
-            undefined,
-            { 'zh-CN': '学术搜索', 'en-US': 'Academic Search' }
+            'tools.AcademicSearch.name'
         );
         this.channel = channel;
         this.delegate = AcademicSearchTool.createDelegate(channel);
@@ -96,12 +96,14 @@ export class AcademicSearchTool extends BaseTool<typeof AcademicSearchArgsSchema
         const channelName = this.channel === 'dblp' ? 'DBLP' : 'arXiv';
         return renderSearchToolCall({
             icon: 'fas fa-graduation-cap',
-            title: `学术搜索 (${channelName})`,
+            title: t('search.card.academic', { engine: channelName }),
             toolcall,
             query,
             resultCountExtractor: (result) => {
                 const match = result.match(/\*\*结果数量\*\*:\s*(\d+)/);
-                return match ? `${match[1]} 篇论文` : null;
+                return match
+                    ? t(match[1] === '1' ? 'search.card.paper' : 'search.card.papers', { count: match[1] })
+                    : null;
             }
         });
     }

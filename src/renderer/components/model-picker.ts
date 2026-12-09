@@ -40,6 +40,7 @@ interface ModelPickerConfig {
     getValue: () => ModelPickerValue;
     onChange: (value: ModelPickerValue) => void;
     t: (key: string) => string;
+    effortMenuWidth?: number;
     selectDefaultOnClick?: boolean;
     onOpen?: () => void;
     focusAfterEscape?: () => void;
@@ -47,6 +48,7 @@ interface ModelPickerConfig {
 
 const optionSelector = '[data-model-alias]';
 const effortSelector = '[data-effort-value]';
+const submenuGap = 4;
 const checkmark = '<span class="od-dropdown-checkmark" aria-hidden="true"></span>';
 const chevron = (direction: 'right' | 'left') =>
     `<span class="od-dropdown-chevron" data-direction="${direction}" aria-hidden="true"></span>`;
@@ -59,6 +61,7 @@ export function bindModelPicker({
     getValue,
     onChange,
     t,
+    effortMenuWidth = 180,
     selectDefaultOnClick = false,
     onOpen,
     focusAfterEscape
@@ -112,18 +115,21 @@ export function bindModelPicker({
         panel.style.minWidth = `${Math.max(0, Math.min(200, viewport.right - viewport.left - 16))}px`;
         positionDropdown(trigger, panel, { matchTriggerWidth: false, minWidth: 200, maxHeight: 312, fixed: true });
         panelRect = panel.getBoundingClientRect();
-        compact = panelRect.right + 184 > viewport.right - 8 && panelRect.left - 184 < viewport.left + 8;
+        const sideSpace = effortMenuWidth + submenuGap;
+        compact = panelRect.right + sideSpace > viewport.right - 8 && panelRect.left - sideSpace < viewport.left + 8;
     }
 
     function positionEfforts(row: HTMLElement) {
         if (!panelRect) return;
         const viewport = visibleViewportRect();
         const origin = fixedLayerOrigin(submenu);
-        const width = Math.min(compact ? Math.max(180, panelRect.width) : 180, viewport.right - viewport.left - 16);
+        const preferredWidth = compact ? Math.max(effortMenuWidth, panelRect.width) : effortMenuWidth;
+        const width = Math.min(preferredWidth, viewport.right - viewport.left - 16);
         submenu.style.width = `${Math.max(0, width)}px`;
         submenu.style.maxHeight = `${Math.max(0, viewport.bottom - viewport.top - 16)}px`;
-        const opensLeft = !compact && panelRect.right + width + 4 > viewport.right - 8;
-        const left = compact ? panelRect.left : opensLeft ? panelRect.left - width - 4 : panelRect.right + 4;
+        const sideOffset = width + submenuGap;
+        const opensLeft = !compact && panelRect.right + sideOffset > viewport.right - 8;
+        const left = compact ? panelRect.left : opensLeft ? panelRect.left - sideOffset : panelRect.right + submenuGap;
         const top = compact ? panelRect.top : row.getBoundingClientRect().top;
         const height = submenu.getBoundingClientRect().height;
         submenu.classList.toggle('opens-left', opensLeft);
@@ -177,10 +183,10 @@ export function bindModelPicker({
                 data-model-alias="${escapeHtml(model.value)}" aria-haspopup="dialog" aria-controls="${escapeHtml(effortId)}" aria-expanded="false"
                 ${selected ? 'aria-current="true"' : ''}
                 ${model.description ? `title="${escapeHtml(model.description)}"` : ''}>
-                ${getModelIconTile(model.vision === true)}<span class="ctx-label">${label}</span>
+                ${getModelIconTile(model.vision === true)}<span class="ctx-label">${label}</span>${selected ? checkmark : ''}<span class="od-model-picker-spacer" aria-hidden="true"></span>
                 ${model.vision ? `<span class="ctx-badge blue">${escapeHtml(t('model.vision'))}</span>` : ''}
                 ${model.badge ? `<span class="ctx-badge">${escapeHtml(model.badge)}</span>` : ''}
-                ${selected ? checkmark : ''}<span class="od-model-picker-expand" title="${escapeHtml(t('model.picker.effort'))}">${chevron('right')}</span>
+                <span class="od-model-picker-expand" title="${escapeHtml(t('model.picker.effort'))}">${chevron('right')}</span>
             </button>`;
                 })
                 .join('') || `<div class="ctx-empty" role="status">${escapeHtml(t('model.picker.empty'))}</div>`;
@@ -231,19 +237,23 @@ export function bindModelPicker({
         onChange({ model: model.value, effort });
     }
 
+    function defaultEffortOf(model: ModelPickerOption) {
+        return model.defaultEffort && model.efforts.includes(model.defaultEffort) ? model.defaultEffort : '';
+    }
+
     function activateModel(event: Event) {
         const row = (event.target as Element).closest<HTMLButtonElement>(optionSelector);
         const model = row && options.get(row.dataset.modelAlias!);
         if (!row || !model) return;
-        if (selectDefaultOnClick && !(event.target as Element).closest('.od-model-picker-expand')) {
-            choose(
-                model,
-                model.defaultEffort && model.efforts.includes(model.defaultEffort) ? model.defaultEffort : ''
-            );
-        } else {
+        if (!selectDefaultOnClick || (event.target as Element).closest('.od-model-picker-expand')) {
             showEfforts(row);
             efforts.querySelector<HTMLButtonElement>(effortSelector)?.focus();
+            return;
         }
+        // 点当前模型时保留已选档位，避免误触把用户的档位静默降级成默认档位。
+        const current = getValue();
+        const keepEffort = current.model === model.value && model.efforts.includes(current.effort);
+        choose(model, keepEffort ? current.effort : defaultEffortOf(model));
     }
 
     function preview(event: Event) {

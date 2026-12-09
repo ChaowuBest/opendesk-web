@@ -12,6 +12,7 @@
 import { showWorkspacePicker } from './workspacePicker.ts';
 import { createRendererTranslator } from '../locale.ts';
 import { initFeatureState, isApplicationDisabledByFeature, isFeatureDisabled } from '../features.js';
+import { taskInitialSubmissions } from '../utils/task-initial-submissions.js';
 
 const HOME_SEARCH_DEBOUNCE_MS = 800;
 const HOME_SEARCH_TOP_K = 50;
@@ -26,9 +27,9 @@ const SEARCH_CODES = {
     SEARCH_FAILED: 'SEARCH_FAILED'
 };
 const SEARCH_WARNING_TEXT = {
-    [SEARCH_CODES.INDEX_NOT_READY]: '文件搜索正在准备中',
-    [SEARCH_CODES.SEMANTIC_PARTIAL]: '部分智能内容搜索暂不可用，已显示可用结果',
-    [SEARCH_CODES.SEARCH_FAILED]: '文件搜索暂不可用，请稍后重试'
+    [SEARCH_CODES.INDEX_NOT_READY]: 'renderer.homeSearch.index',
+    [SEARCH_CODES.SEMANTIC_PARTIAL]: 'renderer.homeSearch.partial',
+    [SEARCH_CODES.SEARCH_FAILED]: 'renderer.homeSearch.failed'
 };
 const EMPTY_HOME_SEARCH_STATE = Object.freeze({
     enabled: false,
@@ -273,8 +274,24 @@ class HomePage extends HTMLElement {
             const task = await window.taskManagerAPI.createTask({
                 selectedExecutionNodeId: event.detail.selectedExecutionNodeId ?? null
             });
-            await window.taskManagerAPI.submitMessage(task, event.detail);
-            window.globalControlAPI.openTask(task);
+            const submission = Promise.resolve()
+                .then(() => window.taskManagerAPI.submitMessage(task, event.detail))
+                .finally(() => taskInitialSubmissions.delete(task));
+            taskInitialSubmissions.set(task, submission);
+            // 先显示任务页的加载反馈，提交消息与任务页初始化并行。
+            void window.globalControlAPI.openTask(task);
+            try {
+                await submission;
+            } catch (err) {
+                // 任务已创建并打开，但首条消息没能提交：必须让用户看到失败，
+                // 否则界面会停在一个永远不会有回复的空对话上。
+                await window.notificationAPI?.sendNotification?.(
+                    'error',
+                    this.t('renderer.homepage.sendFailed.title'),
+                    this.t('renderer.homepage.sendFailed.message'),
+                    err?.message || String(err)
+                );
+            }
         });
         agentInput.addEventListener('contentChanged', (event) => {
             if (!this.__searchMode) return;
@@ -408,7 +425,7 @@ class HomePage extends HTMLElement {
                 query,
                 results: fastResults,
                 loading: true,
-                loadingText: '正在搜索文件内容...',
+                loadingText: this._t('renderer.homeSearch.searching'),
                 warning: fastWarning,
                 error: null
             });
@@ -419,14 +436,14 @@ class HomePage extends HTMLElement {
                 query,
                 results: this.__lastSearchResults,
                 warning: null,
-                error: '文件搜索暂不可用，请稍后重试'
+                error: this._t('renderer.homeSearch.failed')
             };
             recommendation?.updateSearchTab?.({
                 query,
                 results: this.__lastSearchResults,
                 loading: false,
                 warning: null,
-                error: '文件搜索暂不可用，请稍后重试'
+                error: this._t('renderer.homeSearch.failed')
             });
             return;
         }
@@ -457,7 +474,7 @@ class HomePage extends HTMLElement {
             });
         } catch {
             if (!this.__searchMode || requestId !== this.__searchRequestId) return;
-            const warning = SEARCH_WARNING_TEXT[SEARCH_CODES.SEMANTIC_PARTIAL] ?? fastWarning;
+            const warning = this._mapSearchWarning({ code: SEARCH_CODES.SEMANTIC_PARTIAL }) ?? fastWarning;
             homeSearchState = {
                 ...homeSearchState,
                 query,
@@ -483,7 +500,7 @@ class HomePage extends HTMLElement {
                     ? 'renderer.homepage.search.embedUnavailableFullText'
                     : 'renderer.homepage.search.embedUnavailable'
             );
-        if (code && SEARCH_WARNING_TEXT[code]) return SEARCH_WARNING_TEXT[code];
+        if (code && SEARCH_WARNING_TEXT[code]) return this._t(SEARCH_WARNING_TEXT[code]);
         return null;
     }
 

@@ -3,6 +3,7 @@ import os from 'os';
 import path from 'path';
 import { TaskManagerState, TaskState } from '../../../main/aikernel/states/tasks';
 import { ReadFileTool } from '../../../main/applications/filemgr/tools';
+import { setRuntimeLocale } from '../../../locale/index.js';
 
 let tempRootDir: string | undefined;
 
@@ -125,19 +126,26 @@ describe('ReadFileTool 可读文本格式（消除 JSON 包裹回显假象）', 
         expect(cli?.join('\n')).toContain('0 行');
     });
 
-    test('GUI 渲染空文件时保留文件总行数信息', async () => {
+    test.each([
+        ['zh-CN', '0 行'],
+        ['en-US', '0 lines']
+    ])('GUI renders the total line count for an empty file in %s', async (locale, expected) => {
         const tempDir = createTempDir();
         const filePath = path.join(tempDir, 'empty.txt').replace(/\\/g, '/');
         fs.writeFileSync(filePath, '', 'utf8');
         const tool = new ReadFileTool();
 
         const result = await tool.executeCommand({ file_path: filePath }, undefined);
-        const html = await tool.renderToolCall({
-            args_object: { file_path: filePath },
-            status: 'success',
-            result
-        } as any);
-
-        expect(html).toContain('0 行');
+        setRuntimeLocale(locale);
+        try {
+            const html = await tool.renderToolCall({
+                args_object: { file_path: filePath },
+                status: 'success',
+                result
+            } as any);
+            expect(html).toContain(expected);
+        } finally {
+            setRuntimeLocale(null);
+        }
     });
 });

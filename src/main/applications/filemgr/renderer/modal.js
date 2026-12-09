@@ -55,29 +55,29 @@ export async function showDeleteRootModal({ rootName, onConfirm, mountTarget, t 
     return runConfirmedAction(onConfirm);
 }
 
-export async function showProtectedWorkspaceModal({ mountTarget } = {}) {
+export async function showProtectedWorkspaceModal({ mountTarget, t } = {}) {
     await showConfirmModal({
         icon: 'fa-circle-info',
         iconBg: '#EFF6FF',
         iconColor: '#2563EB',
-        title: '当前工作空间不可删除',
-        message: '当前工作空间不能在这里移除。请回到主页面切换工作空间。',
-        confirmText: '知道了',
+        title: escapeHtml(modalText(t, 'renderer.filemgr.protected.title', null, '当前工作空间不可删除')),
+        message: escapeHtml(modalText(t, 'renderer.filemgr.protected.message', null, '当前工作空间不能在这里移除。请回到主页面切换工作空间。')).replaceAll('\n', '<br>'),
+        confirmText: escapeHtml(modalText(t, 'renderer.filemgr.protected.confirm', null, '知道了')),
         cancelText: null,
         mountTarget
     });
     return false;
 }
 
-export async function showResetModal({ onConfirm, mountTarget } = {}) {
+export async function showResetModal({ onConfirm, mountTarget, t } = {}) {
     const confirmed = await showConfirmModal({
         icon: 'fa-trash-can',
         iconBg: '#FEF2F2',
         iconColor: '#DC2626',
-        title: '重置智能文件系统',
-        message: '这会清除 AI 已建立的文件索引，之后会重新整理。<br>不会删除你的文件，也不会取消已选择的文件夹。',
-        confirmText: '重置',
-        cancelText: '取消',
+        title: escapeHtml(modalText(t, 'renderer.filemgr.reset.title', null, '重置智能文件系统')),
+        message: escapeHtml(modalText(t, 'renderer.filemgr.reset.message', null, '这会清除 AI 已建立的文件索引，之后会重新整理。\n不会删除你的文件，也不会取消已选择的文件夹。')).replaceAll('\n', '<br>'),
+        confirmText: escapeHtml(modalText(t, 'renderer.filemgr.reset.confirm', null, '重置')),
+        cancelText: escapeHtml(modalText(t, 'renderer.filemgr.reset.cancel', null, '取消')),
         danger: true,
         mountTarget
     });

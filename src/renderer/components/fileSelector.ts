@@ -70,6 +70,18 @@ interface Column {
 
 const COLUMN_SLIDE_MS = 220;
 
+/**
+ * 判断是否运行在 Windows。
+ *
+ * 不能只看 window.systemInfo：应用渲染页运行在 application.html 的 iframe 中，
+ * preload 的 shouldExposeMainWindowAPIs() 对应用帧与子帧返回 false，此时
+ * window.systemInfo 不存在。navigator.platform 在各 frame 中都可用，作为兜底。
+ */
+function isWindowsPlatform(): boolean {
+    if (window.systemInfo?.isWindows === true) return true;
+    return navigator.platform.toLowerCase().includes('win');
+}
+
 export class FileSelector {
     readonly element: HTMLDivElement;
     private readonly _t: (key: string, params?: Record<string, string | number>) => string;
@@ -100,6 +112,10 @@ export class FileSelector {
         this._injectStyle();
         this._render();
 
+        // 鼠标悬停在底部横向滚动条上时，纵向滚轮转为横向滚动
+        this._onWheel = this._onWheel.bind(this);
+        this.element.addEventListener('wheel', this._onWheel, { passive: false });
+
         // 点击其它区域关闭右键菜单
         this._onDocClick = this._onDocClick.bind(this);
         document.addEventListener('click', this._onDocClick, true);
@@ -126,6 +142,7 @@ export class FileSelector {
 
     destroy(): void {
         document.removeEventListener('click', this._onDocClick, true);
+        this.element.removeEventListener('wheel', this._onWheel);
         this._dismissMenu();
     }
 
@@ -256,6 +273,45 @@ export class FileSelector {
 
     /* ───────── helpers ───────── */
 
+    /**
+     * 鼠标悬停在底部横向滚动条上时，把滚轮转为横向滚动。
+     *
+     * 仅 Windows 生效：其它平台的横向滚动条要么常驻可见，要么系统本身支持触控板
+     * 横向手势，把纵向滚轮改写成横向只会干扰原有交互。
+     *
+     * 判定方式：事件必须直接命中容器本身，且落在内容区下边界之下（即滚动条条带）。
+     * 设置 ::-webkit-scrollbar 后滚动条由 overlay 变为 classic 并占布局，clientHeight
+     * 不含它，所以内容区底与 rect.bottom 之间就是滚动条。列元素铺满内容区高度，列内
+     * 的按键/空白事件目标是列或条目而非容器，天然被挡在 e.target 判断之外，不会抢走
+     * 该列的纵向滚动。
+     * 触控板横向手势（|deltaX| > |deltaY|）保持原生行为。
+     */
+    private _onWheel(e: WheelEvent): void {
+        if (!isWindowsPlatform()) return;
+
+        const el = this.element;
+        if (el.scrollWidth <= el.clientWidth) return;
+
+        // 列元素铺满内容区，只有滚动条条带处的事件才会命中容器本身
+        if (e.target !== el) return;
+
+        // 内容区下边界 = clientTop 之后再加上 clientHeight（不含边框与滚动条）
+        const rect = el.getBoundingClientRect();
+        const contentBottom = rect.top + el.clientTop + el.clientHeight;
+        if (e.clientY < contentBottom) return;
+
+        // 横向手势交给浏览器原生处理
+        if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+
+        let delta = e.deltaY;
+        // deltaMode: 0=像素 1=行 2=页
+        if (e.deltaMode === 1) delta *= 16;
+        else if (e.deltaMode === 2) delta *= el.clientWidth;
+
+        el.scrollLeft += delta;
+        e.preventDefault();
+    }
+
     private _notifySelect(): void {
         this._opts.onSelect?.(this._selectedPath);
     }
@@ -291,7 +347,8 @@ export class FileSelector {
     overflow-x: auto;
     overflow-y: hidden;
     background: var(--od-bg-muted, #fafafa);
-    scroll-behavior: smooth;
+    /* 这里不能设 scroll-behavior: smooth：拖动横向滚动条时浏览器每个 offset
+       变化都会重启平滑动画，指针与滚动位置不同步，表现为明显卡顿/粘滞。 */
     position: relative;
 }
 .od-fsel::-webkit-scrollbar { height: 6px; }

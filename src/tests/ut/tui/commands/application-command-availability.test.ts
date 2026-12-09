@@ -1,4 +1,5 @@
 import { jest } from '@jest/globals';
+import { BaseApplication } from '../../../../main/applications/base.js';
 import { OpenDeskTUI } from '../../../../main/tui/entry';
 import { SlashCommandRegistry, registerAllCommands } from '../../../../main/tui/commands/index';
 import { ApplicationRegistry } from '../../../../main/applications/registry';
@@ -53,6 +54,41 @@ describe('应用命令的启用状态同步', () => {
         getFeatureManager().setApplicationHidden('demo', DISABLE_OWNER, false);
         jest.restoreAllMocks();
         setRuntimeLocale(null);
+    });
+
+    test('菜单排序和释放后，重建命令表仍由先注册的应用处理同名命令', () => {
+        class CommandApp extends BaseApplication {
+            getName() {
+                return this.bundleName;
+            }
+
+            getCliSlashCommands() {
+                return [{ name: 'shared', description: 'shared command', execute: () => this.bundleName }];
+            }
+        }
+
+        const original = ApplicationRegistry.applications;
+        ApplicationRegistry.applications = new Map([
+            ['a', new CommandApp('a')],
+            ['b', new CommandApp('b')]
+        ]);
+        let release: (() => void) | undefined;
+        try {
+            const tui = createTui();
+            tui.registerApplicationCommandHandlers();
+            expect(tui.commandRegistry.get('shared').execute('')).toBe('a');
+
+            release = ApplicationRegistry.registerApplicationSorter((names) => names.reverse());
+            tui.resyncApplicationCommands();
+            expect(tui.commandRegistry.get('shared').execute('')).toBe('a');
+
+            release();
+            tui.resyncApplicationCommands();
+            expect(tui.commandRegistry.get('shared').execute('')).toBe('a');
+        } finally {
+            release?.();
+            ApplicationRegistry.applications = original;
+        }
     });
 
     test('disabling an application removes its commands immediately and re-enabling restores them', () => {

@@ -46,7 +46,7 @@ export interface BaseTextMessagePart {
 export interface BaseReasoningMessagePart {
     type: 'reasoning';
     content: string;
-    source: 'reasoning_content' | 'think_tag';
+    source: 'reasoning_content' | 'think_tag' | 'responses_summary';
     rendered?: string;
     elapsedSeconds?: number;
 }
@@ -105,7 +105,16 @@ export interface ToolCallMicrocompactMetadata {
     replacement_text?: string;
 }
 
+/**
+ * 各协议方言在 tool_call 上可持久化的私有元数据。
+ *
+ * 键为方言 id（如 `google`），值由该方言自行定义与解释；宿主侧只做透传，
+ * 不解释内容。新增方言无需修改此类型。
+ */
+export type ToolCallProtocolMetadata = Record<string, unknown>;
+
 export interface BaseChatToolCall {
+    protocolMetadata?: ToolCallProtocolMetadata;
     index: number;
     id: string;
     tool_name: string;

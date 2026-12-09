@@ -10,7 +10,7 @@
 
 import { assertRequestBudget, fitRequestOutputTokens } from '../compaction/request-budget.js';
 import { type TextCompletionResult } from '../compaction/compact-error.js';
-import crypto from 'crypto';
+import iconv from 'iconv-lite';
 import {
     AssistantMessage,
     AssistantResponse,
@@ -26,21 +26,14 @@ import {
     type AssistantMessagePart,
     type UserMessagePart
 } from '../messages.js';
-import { ModelInstance, ReasoningEffort } from '../../utils/setting.js';
+import { ModelInstance } from '../../utils/setting.js';
 import { logger } from '../../utils/logger.js';
 import { fetchModelUrl } from '../../utils/model-network.js';
 import { extractErrorMessage } from './http-error.js';
-import { lookupKnownMaxOutputTokens } from '../../utils/model-context.js';
-import iconv from 'iconv-lite';
-import { RateLimitDetector, withRateLimitRetry } from '../../utils/rate-limit-retry.js';
+import { withRateLimitRetry } from '../../utils/rate-limit-retry.js';
 import { withHydratedToolImages } from '../task/image-externalization.js';
-import { readWithIdleTimeout, resolveStreamIdleTimeoutMs, StreamIdleTimeoutError } from '../../utils/stream-timeout.js';
-import {
-    ModelRequestError,
-    normalizeModelRequestError,
-    parseModelErrorResponse
-} from '../../utils/model-request-error.js';
-import { t } from '../../../locale/index.js';
+import { readWithIdleTimeout, resolveStreamIdleTimeoutMs } from '../../utils/stream-timeout.js';
+import { ModelRequestError, parseModelErrorResponse } from '../../utils/model-request-error.js';
 import {
     buildContextProjection,
     buildToolDefinitions,
@@ -49,21 +42,16 @@ import {
     type AdapterContextProjection,
     type AdapterMessageBuildOptions
 } from './context.js';
+import {
+    BaseChatAdapter,
+    asRecord,
+    normalizedTotal,
+    readTokenCount,
+    type BaseAdapterRequestOptions,
+    type ChatAdapter
+} from './base.js';
 
-export interface AnthropicAdapterRequestOptions {
-    contextBudget?: { window: number; inputEstimate?: number; requireBelowTrigger?: boolean };
-    onBudgetValidated?: () => void;
-    signal?: AbortSignal;
-    reasoningEffort?: ReasoningEffort;
-    maxCompletionTokens?: number;
-    extraHeaders?: Record<string, string>;
-    onRetry?: (attempt: number, delayMs: number, err: unknown) => void;
-    onUsage?: (
-        usage: Usage,
-        context: { requestType: 'completeText' | 'complete' | 'streamComplete'; model?: string; provider?: string }
-    ) => void | Promise<void>;
-    disableInternalRetry?: boolean;
-}
+export type AnthropicAdapterRequestOptions = BaseAdapterRequestOptions;
 
 export interface AnthropicRequestMessages {
     system?: string;
@@ -75,42 +63,10 @@ interface AnthropicStreamState {
     usage: Record<string, unknown>;
 }
 
-function normalizeMaxCompletionTokens(value: number | undefined): number | undefined {
-    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-        return undefined;
-    }
-    return Math.floor(value);
-}
-
 function joinAnthropicApiPath(baseUrl: string, pathSegment: string): string {
     const trimmed = baseUrl.replace(/\/+$/, '');
     const normalizedPath = pathSegment.replace(/^\/+/, '');
     return trimmed.endsWith('/v1') ? `${trimmed}/${normalizedPath}` : `${trimmed}/v1/${normalizedPath}`;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-        return value as Record<string, unknown>;
-    }
-    return undefined;
-}
-
-function readTokenCount(candidate: Record<string, unknown>, key: string): number | undefined {
-    const value = candidate[key];
-    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-        return undefined;
-    }
-    return Math.floor(value);
-}
-
-function normalizedTotal(promptTokens?: number, completionTokens?: number, totalTokens?: number): number | undefined {
-    if (totalTokens !== undefined) {
-        return totalTokens;
-    }
-    if (promptTokens === undefined || completionTokens === undefined) {
-        return undefined;
-    }
-    return promptTokens + completionTokens;
 }
 
 function isValidToolCallArgs(argsString: string): boolean {
@@ -125,26 +81,12 @@ function isValidToolCallArgs(argsString: string): boolean {
     }
 }
 
-function buildRuntimeExtraHeaders(extraHeaders?: Record<string, string>): Record<string, string> {
-    if (!extraHeaders) {
-        return {};
-    }
-    return {
-        ...Object.fromEntries(
-            Object.entries(extraHeaders).map(([k, v]) => [k, iconv.encode(v, 'latin1').toString('latin1')])
-        ),
-        span_id: extraHeaders.span_id ?? crypto.randomBytes(8).toString('hex')
-    };
-}
-
 /**
  * Anthropic Messages API protocol adapter.
  */
-export class AnthropicAdapter {
-    private readonly modelInstance: ModelInstance;
-
+export class AnthropicAdapter extends BaseChatAdapter implements ChatAdapter {
     constructor(modelInstance: ModelInstance) {
-        this.modelInstance = modelInstance;
+        super(modelInstance);
     }
 
     private headers(extraHeaders?: Record<string, string>): Record<string, string> {
@@ -169,11 +111,6 @@ export class AnthropicAdapter {
             ...sanitizedCustom,
             ...sanitizedExtra
         };
-    }
-
-    private requestHeaders(requestOptions?: AnthropicAdapterRequestOptions): Record<string, string> | undefined {
-        const headers: Record<string, string> = buildRuntimeExtraHeaders(requestOptions?.extraHeaders);
-        return Object.keys(headers).length > 0 ? headers : undefined;
     }
 
     private async httpError(response: Response): Promise<ModelRequestError> {
@@ -210,14 +147,6 @@ export class AnthropicAdapter {
             throw await this.httpError(response);
         }
         return await response.json();
-    }
-
-    private requestMaxCompletionTokens(requestOptions: AnthropicAdapterRequestOptions | undefined): number {
-        return (
-            normalizeMaxCompletionTokens(requestOptions?.maxCompletionTokens) ??
-            this.modelInstance.max_output_tokens ??
-            (lookupKnownMaxOutputTokens(this.modelInstance.model_name) || 16384)
-        );
     }
 
     private static textBlock(text: string): object[] {
@@ -696,34 +625,6 @@ export class AnthropicAdapter {
         return responses;
     }
 
-    private async runRequest<T>(fn: () => Promise<T>, requestOptions?: AnthropicAdapterRequestOptions): Promise<T> {
-        if (requestOptions?.disableInternalRetry) {
-            return await fn();
-        }
-        return await withRateLimitRetry(fn, {
-            onRetry: requestOptions?.onRetry
-        });
-    }
-
-    private async notifyUsage(
-        requestOptions: AnthropicAdapterRequestOptions | undefined,
-        usage: Usage | undefined,
-        requestType: 'completeText' | 'complete' | 'streamComplete'
-    ): Promise<void> {
-        if (!usage || !requestOptions?.onUsage) {
-            return;
-        }
-        try {
-            await requestOptions.onUsage(usage, {
-                requestType,
-                model: this.modelInstance.model_name,
-                provider: this.modelInstance.getProviderName()
-            });
-        } catch (error) {
-            logger.warn(`Anthropic usage callback failed: ${error instanceof Error ? error.message : error}`);
-        }
-    }
-
     private async *streamMessages(
         body: object,
         requestOptions?: AnthropicAdapterRequestOptions
@@ -930,22 +831,7 @@ export class AnthropicAdapter {
             }
             await this.notifyUsage(requestOptions, finalUsage, 'streamComplete');
         } catch (err) {
-            if (RateLimitDetector.isRateLimitError(err)) {
-                logger.warn('Rate limit error during Anthropic stream reading', String(err));
-            }
-            const errorMessage =
-                err instanceof StreamIdleTimeoutError
-                    ? t('error.model.stream_idle_timeout', { timeoutMs: err.timeoutMs })
-                    : String(err);
-            const response = AssistantResponse.richError(
-                'Stream Completion Failed',
-                errorMessage,
-                JSON.stringify(anthropicMessages, undefined, 2)
-            );
-            const displayMessage =
-                response.content.content.find((part) => part.type === 'error')?.message ?? errorMessage;
-            response.request_error = normalizeModelRequestError(err, 'anthropic', displayMessage);
-            yield response;
+            yield this.streamErrorResponse(err, anthropicMessages, 'anthropic', 'Anthropic');
         }
     }
 

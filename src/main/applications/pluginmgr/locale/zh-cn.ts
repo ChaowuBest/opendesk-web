@@ -32,6 +32,7 @@ export const zhCn: Record<string, string> = {
     'market.fetchFailed': '无法拉取插件清单 ${url}：${message}',
     'market.rateLimited': '插件市场平台当前请求过于频繁（限流），暂时拉不到清单 ${url}，请稍后重试。',
     'market.catalogFileReadFailed': '无法读取插件清单 ${path}：${message}',
+    'market.officialName': '官方插件市场',
     'market.registryNotFound': '未找到插件市场：${name}',
     'market.entryNotFound': '插件市场里没有插件 ${id}',
     'market.entryIdMismatch': '市场条目声明的 id（${expected}）与插件包内的 id（${actual}）不一致，已按包内 id 安装',

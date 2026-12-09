@@ -1,6 +1,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { jest } from '@jest/globals';
+import { BaseApplication } from '../../../main/applications/base.js';
+import { ApplicationRegistry } from '../../../main/applications/registry.js';
 import { PluginHost } from '../../../main/applications/pluginmgr/runtime/host.js';
 import { parsePluginManifest } from '../../../main/applications/pluginmgr/discovery/manifest.js';
 import { definePlugin } from '../../../../packages/plugin-sdk/src/index.js';
@@ -12,6 +15,12 @@ const PNG_BYTES = Buffer.from([
 
 function createTempPluginDir(): string {
     return fs.mkdtempSync(path.join(os.tmpdir(), 'opendesk-appearance-'));
+}
+
+class App extends BaseApplication {
+    getName() {
+        return this.bundleName;
+    }
 }
 
 async function activateAppearancePlugin(
@@ -44,6 +53,92 @@ describe('appearance capability', () => {
 
     afterEach(() => {
         fs.rmSync(pluginDir, { recursive: true, force: true });
+    });
+
+    test('显示顺序只影响列表，后设置者优先，停用后恢复', async () => {
+        const host = new PluginHost();
+        const original = ApplicationRegistry.applications;
+        const apps = [new App('a'), new App('b'), new App('c', false), new App('d')];
+        ApplicationRegistry.applications = new Map(apps.map((app) => [app.bundleName, app]));
+        const list = () => ApplicationRegistry.getApplicationMenuList();
+        const names = () => list().map((app) => app.bundleName);
+        const notify = jest.spyOn(ApplicationRegistry, 'notifyApplicationListChanged');
+        try {
+            const first = await activateAppearancePlugin(host, 'order-first', pluginDir, (ctx) => {
+                ctx.appearance.sortApplications((names: string[]) => names.reverse());
+            });
+            expect(first.status).toBe('active');
+            expect(names()).toEqual(['d', 'c', 'b', 'a']);
+            expect(list()[1].showIcon).toBe(false);
+            expect(ApplicationRegistry.getApplicationList().map((app) => app.bundleName)).toEqual(['a', 'b', 'c', 'd']);
+            ApplicationRegistry.applications.set('later', new App('later'));
+            await activateAppearancePlugin(host, 'order-second', pluginDir, (ctx) => {
+                ctx.appearance.sortApplications((names: string[]) =>
+                    names.sort((a, b) => Number(b === 'b') - Number(a === 'b'))
+                );
+            });
+            expect(names()).toEqual(['b', 'a', 'c', 'd', 'later']);
+            await host.deactivate('order-second');
+            expect(names()).toEqual(['later', 'd', 'c', 'b', 'a']);
+            await host.deactivate('order-first');
+            expect(names()).toEqual(['a', 'b', 'c', 'd', 'later']);
+            expect(notify).toHaveBeenCalledTimes(4);
+        } finally {
+            await host.dispose();
+            notify.mockRestore();
+            ApplicationRegistry.applications = original;
+        }
+    });
+
+    test.each([
+        ['非函数', ['a', 'b']],
+        ['非数组', () => undefined],
+        [
+            '原地删项',
+            (names: string[]) => {
+                names.pop();
+                return names;
+            }
+        ],
+        ['新增', (names: string[]) => [...names, 'other']],
+        ['替换', () => ['a', 'other']],
+        ['重复', () => ['a', 'a']],
+        ['稀疏数组', () => Array(2)]
+    ])('拒绝无效排序：%s', async (_label, sorter) => {
+        const host = new PluginHost();
+        const original = ApplicationRegistry.applications;
+        ApplicationRegistry.applications = new Map(['a', 'b'].map((name) => [name, new App(name)]));
+        try {
+            const entry = await activateAppearancePlugin(host, 'order-invalid', pluginDir, (ctx) => {
+                ctx.appearance.sortApplications(sorter);
+            });
+            expect(entry.status).toBe('error');
+            expect(entry.diagnostics[0]?.detail).toBe('plugin.appearance_application_order_invalid');
+            expect(ApplicationRegistry.getApplicationMenuList().map((app) => app.bundleName)).toEqual(['a', 'b']);
+        } finally {
+            await host.dispose();
+            ApplicationRegistry.applications = original;
+        }
+    });
+
+    test.each(['删项', '异常'])('注册后应用变化，回调%s时仍展示完整菜单', async (failure) => {
+        const host = new PluginHost();
+        const original = ApplicationRegistry.applications;
+        ApplicationRegistry.applications = new Map([['a', new App('a')]]);
+        try {
+            const entry = await activateAppearancePlugin(host, 'order-stale', pluginDir, (ctx) => {
+                ctx.appearance.sortApplications((names: string[]) => {
+                    if (names.includes('b') && failure === '异常') throw new Error('unexpected app');
+                    return names.filter((name) => name !== 'b');
+                });
+            });
+            expect(entry.status).toBe('active');
+            ApplicationRegistry.applications.set('b', new App('b'));
+            expect(ApplicationRegistry.getApplicationMenuList().map((app) => app.bundleName)).toEqual(['a', 'b']);
+        } finally {
+            await host.dispose();
+            ApplicationRegistry.applications = original;
+        }
     });
 
     test('manifest 接受 appearance 能力', () => {
@@ -237,6 +332,33 @@ describe('appearance capability', () => {
         expect(entry.status).toBe('active');
         const appearance = host.listAppearance();
         expect(appearance.appLogoUrl).toMatch(/^data:image\/svg\+xml;base64,/);
+        await host.dispose();
+    });
+
+    test('setAppLogo(undefined) 覆盖主题 Logo，停用后回退到默认 Logo', async () => {
+        fs.writeFileSync(path.join(pluginDir, 'dark.png'), PNG_BYTES);
+        const host = new PluginHost();
+        await activateAppearancePlugin(host, 'appearance-logo-themed', pluginDir, (ctx) => {
+            ctx.appearance.setAppLogo({ dark: 'dark.png' });
+        });
+        const onChange = jest.fn();
+        host.onAppearanceChanged(onChange);
+
+        const entry = await activateAppearancePlugin(host, 'appearance-logo-hidden', pluginDir, (ctx) => {
+            ctx.appearance.setAppLogo(undefined);
+        });
+
+        expect(entry.status).toBe('active');
+        expect(host.listAppearance().appLogoUrl).toBeNull();
+        expect(host.listAppearance().appLogoDarkUrl).toBeUndefined();
+        expect(host.listAppearance().appLogoLightUrl).toBeUndefined();
+
+        await host.deactivate('appearance-logo-themed');
+        expect(host.listAppearance().appLogoUrl).toBeNull();
+
+        await host.deactivate('appearance-logo-hidden');
+        expect(host.listAppearance().appLogoUrl).toBeUndefined();
+        expect(onChange).toHaveBeenCalledTimes(2);
         await host.dispose();
     });
 

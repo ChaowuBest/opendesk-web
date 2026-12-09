@@ -23,7 +23,7 @@ import { InfoOverlay } from '../notice.js';
 import type { OpenDeskTUI } from '../../entry.js';
 import chalk from 'chalk';
 import { getReasoningEffortLabels } from '../../../../common/reasoning-effort.js';
-import { resolveModelReasoningEfforts } from '../../../utils/model-context.js';
+import { resolveModelReasoningEfforts } from '../../../aikernel/adapters/model-reasoning.js';
 import { t } from '../../../../locale/index.js';
 
 interface ModelData {
@@ -147,6 +147,7 @@ export class ModelConfigPage implements Component {
 
         const data = Setting.getInstance().getData() as any;
         const providerNames: string[] = (data.providers ?? []).map((p: any) => p.name);
+        const currentProvider = providerNames.includes(model.provider_name) ? model.provider_name : providerNames[0];
         const isEmbedding = model.model_type === 'embedding';
 
         const fields: FieldDef[] = [
@@ -154,9 +155,6 @@ export class ModelConfigPage implements Component {
         ];
 
         if (providerNames.length > 0) {
-            const currentProvider = providerNames.includes(model.provider_name)
-                ? model.provider_name
-                : providerNames[0];
             fields.push({
                 type: 'select',
                 key: 'provider_name',

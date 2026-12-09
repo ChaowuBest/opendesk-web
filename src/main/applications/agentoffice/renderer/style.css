@@ -176,7 +176,7 @@ p {
     /* 设计令牌：暖灰底 × 珊瑚红点缀 */
     --page: #eeedeb;
     --surface: #ffffff;
-    --sidebar: #f5f5f5;
+    --sidebar: #f8f8f8;
     --muted-surface: #fafafa;
     --ink: #1c1917;
     --ink2: #4a4642;
@@ -673,6 +673,13 @@ p {
     border-radius: 50%;
     background: var(--blue);
     flex: none;
+}
+.chat-model .od-dropdown {
+    width: auto;
+    --od-dropdown-control-border: 0;
+    --od-dropdown-padding: 0;
+    --od-dropdown-control-height: 1.5em;
+    --od-dropdown-font: var(--fs-sm) / 1.5 var(--font-sans);
 }
 .chat-model select {
     border: 0;
@@ -1838,6 +1845,10 @@ p {
     padding-right: 30px;
     cursor: pointer;
 }
+.field .od-dropdown {
+    --od-dropdown-control-height: 38px;
+    --od-dropdown-font: var(--fs-md) / 1.5 var(--font-sans);
+}
 .field textarea {
     min-height: 110px;
     resize: vertical;
@@ -2366,6 +2377,10 @@ p {
     font-size: var(--fs-sm);
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+.directory-row .od-dropdown {
+    --od-dropdown-control-height: 32px;
+    --od-dropdown-font: var(--fs-sm) / 1.5 var(--font-sans);
 }
 .directory-row select {
     width: 100%;
@@ -3479,6 +3494,26 @@ p {
     flex-wrap: wrap;
     gap: 12px;
     padding: 8px 0;
+}
+.flow-reading-member .od-dropdown {
+    width: auto;
+    --od-dropdown-control-height: 22px;
+}
+.flow-reading-member .od-dropdown-control {
+    --od-dropdown-padding: 2px;
+    --od-dropdown-gap: 0px;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    font-variant-numeric: tabular-nums;
+}
+.flow-reading-member .od-dropdown-control::before,
+.flow-reading-member .od-dropdown-value {
+    grid-area: 1 / 1;
+}
+.flow-reading-member .od-dropdown-control::before {
+    content: attr(data-width-label);
+    visibility: hidden;
+    white-space: nowrap;
 }
 .flow-reading-member label {
     display: flex;

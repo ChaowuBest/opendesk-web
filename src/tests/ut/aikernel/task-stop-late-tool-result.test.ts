@@ -46,4 +46,38 @@ describe('工具执行结果', () => {
         expect(toolCall.status).toBe('success');
         expect(toolCall.result).toBe('normal result');
     });
+
+    test('stop() preserves the interrupted status when a running tool settles late', async () => {
+        const task = makeTask();
+        let markStarted!: () => void;
+        const started = new Promise<void>((resolve) => {
+            markStarted = resolve;
+        });
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const tool = new BaseTool('slow', 'slow tool', z.object({})).setExecutor(async () => {
+            markStarted();
+            await gate;
+            return 'side effect done';
+        });
+        attachTool(task, tool);
+        const toolCall = new ToolCall(0, 'call-slow', 'slow', '{}');
+        attachRunningToolCall(task, toolCall);
+
+        const execution = task.processToolCall(toolCall, true);
+        await started;
+        expect(toolCall.status).toBe('running');
+
+        task.stop();
+        expect(toolCall.status).toBe('error');
+        expect(toolCall.result).toBe('任务已停止');
+
+        release();
+        await execution;
+
+        expect(toolCall.status).toBe('error');
+        expect(toolCall.result).toBe('任务已停止');
+    });
 });

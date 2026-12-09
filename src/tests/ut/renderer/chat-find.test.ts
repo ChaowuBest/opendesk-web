@@ -1,15 +1,15 @@
 import { afterEach, beforeAll, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
-import {
-    buildChatFindDocuments,
-    ChatFind,
-    findChatTextMatches,
-    readChatFindText,
-    registerChatFindShortcut
-} from '../../../renderer/components/chatFind.js';
-import { guiShortcutManager } from '../../../renderer/components/shortcutManager.js';
-import { enhanceCodeBlocks } from '../../../renderer/components/previewer.js';
-import { renderCodeBlockHtml } from '../../../common/markdown/code-block-render.js';
+
+// linkedom 下拿不到真实的 DOMPurify 实例，SVG 预览净化会给一个直通实现。
+// 净化行为本身由 previewer-svg-sanitize.test.ts 单独钉死，这里只关心搜索文本提取。
+jest.unstable_mockModule('dompurify', () => ({ default: { sanitize: (svg: string) => svg } }));
+
+const { buildChatFindDocuments, ChatFind, findChatTextMatches, readChatFindText, registerChatFindShortcut } =
+    await import('../../../renderer/components/chatFind.js');
+const { guiShortcutManager } = await import('../../../renderer/components/shortcutManager.js');
+const { enhanceCodeBlocks } = await import('../../../renderer/components/previewer.js');
+const { renderCodeBlockHtml } = await import('../../../common/markdown/code-block-render.js');
 
 beforeAll(() => {
     const { window } = parseHTML('<!doctype html><html><body></body></html>');

@@ -45,6 +45,10 @@ test('OpenDesk Office declares every HAP runtime dependency and asset', async ()
 
     assert.deepEqual(manifest.artifacts.sort(), [
         'dist/main/assets/opendesk-office-ironcalc.wasm',
+        'dist/main/assets/opendesk-office-pdf-viewer-bridge.mjs',
+        'dist/main/assets/opendesk-office-pdfjs-MPL-2.0.txt',
+        'dist/main/assets/opendesk-office-pdfjs-README.md',
+        'dist/main/assets/opendesk-office-pdfjs.zip',
         'dist/preload/pdfPreload.js',
         'dist/preload/sheetsPreload.js',
         'dist/preload/slidesPreload.js',

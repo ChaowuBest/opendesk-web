@@ -36,8 +36,7 @@ export class ListKnowledgeBasesTool extends BaseTool<typeof ListKnowledgeBasesAr
             'listKnowledgeBases',
             '列出所有知识库清单，包括各知识库的ID、名称、描述、文档数量等信息',
             ListKnowledgeBasesArgsSchema,
-            undefined,
-            { 'zh-CN': '知识库列表', 'en-US': 'List Knowledge Bases' }
+            'tools.listKnowledgeBases.name'
         );
         this.app = app;
         this.setExecutor(this.list.bind(this));
@@ -81,7 +80,7 @@ export class ListKnowledgeBasesTool extends BaseTool<typeof ListKnowledgeBasesAr
             return `
             <div class="flex items-center gap-2 mt-1 mb-1 text-xs text-slate-500">
                 <span class="animate-pulse">📚</span>
-                <span>加载知识库列表...</span>
+                <span>${escapeHtml(t('knowledgebase.list.loading'))}</span>
             </div>`;
         }
 
@@ -89,7 +88,7 @@ export class ListKnowledgeBasesTool extends BaseTool<typeof ListKnowledgeBasesAr
             return `
             <div class="flex items-center gap-2 mt-1 mb-1 text-xs text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
                 <span>❌</span>
-                <span>${toolcall.result || '加载失败'}</span>
+                <span>${escapeHtml(toolcall.result || t('knowledgebase.list.failed'))}</span>
             </div>`;
         }
 
@@ -106,7 +105,7 @@ export class ListKnowledgeBasesTool extends BaseTool<typeof ListKnowledgeBasesAr
                     return `
                     <div class="flex items-center gap-2 mt-1 mb-1 text-xs text-slate-400">
                         <span>📚</span>
-                        <span>暂无知识库</span>
+                        <span>${escapeHtml(t('knowledgebase.list.none'))}</span>
                     </div>`;
                 }
 
@@ -134,7 +133,7 @@ export class ListKnowledgeBasesTool extends BaseTool<typeof ListKnowledgeBasesAr
                 return `
                 <div class="flex items-center gap-2 mt-1 mb-1 text-xs text-slate-500">
                     <span>📚</span>
-                    <span>已获取知识库列表</span>
+                    <span>${escapeHtml(t('knowledgebase.list.loaded'))}</span>
                 </div>`;
             }
         }
@@ -183,8 +182,7 @@ export class RetrieveFromKnowledgeBaseTool extends BaseTool<typeof RetrieveFromK
             'retrieveFromKnowledgeBase',
             '从指定知识库中检索相关内容片段，返回按相似度排序的结果',
             RetrieveFromKnowledgeBaseArgsSchema,
-            undefined,
-            { 'zh-CN': '知识库检索', 'en-US': 'KB Retrieve' }
+            'tools.retrieveFromKnowledgeBase.name'
         );
         this.app = app;
         this.setExecutor(this.retrieve.bind(this));
@@ -204,7 +202,7 @@ export class RetrieveFromKnowledgeBaseTool extends BaseTool<typeof RetrieveFromK
         if (toolcall.status === 'success' && toolcall.result) {
             try {
                 const r = JSON.parse(toolcall.result);
-                detailParts.push(`${r.results?.length || 0} 条结果`);
+                detailParts.push(t('card.results', { count: r.results?.length || 0 }));
             } catch {}
         }
         const detail = detailParts.join(' · ');
@@ -271,8 +269,7 @@ export class AskKnowledgeBaseTool extends BaseTool<typeof AskKnowledgeBaseArgsSc
             'askKnowledgeBase',
             '在指定知识库上下文中提问，大模型会结合知识库内容生成回答',
             AskKnowledgeBaseArgsSchema,
-            undefined,
-            { 'zh-CN': '知识库问答', 'en-US': 'KB Q&A' }
+            'tools.askKnowledgeBase.name'
         );
         this.app = app;
         this.setExecutor(this.ask.bind(this));
@@ -354,8 +351,7 @@ export class AddFilesToKnowledgeBaseTool extends BaseTool<typeof AddFilesToKnowl
             'addFilesToKnowledgeBase',
             '将本地文件或目录下的文件添加到知识库中。支持递归添加目录中所有受支持格式的文件',
             AddFilesToKnowledgeBaseArgsSchema,
-            undefined,
-            { 'zh-CN': '添加文件到知识库', 'en-US': 'Add Files To KB' }
+            'tools.addFilesToKnowledgeBase.name'
         );
         this.app = app;
         this.setExecutor(this.addFiles.bind(this));

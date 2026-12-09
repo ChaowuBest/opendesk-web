@@ -11,6 +11,7 @@
 
 import { Lexer } from 'marked';
 import { escapeHtml } from '../utils/escape.js';
+import { findDisplayMathBlockEnd, type LatexMarkedOptions } from './latex-math.js';
 
 /**
  * 结构感知的安全 markdown 解析器。
@@ -203,7 +204,8 @@ function splitIntoChunks(
     paragraphRules: RegExp[],
     lazyParagraphRules: RegExp[],
     maxChunkLength: number,
-    displayMathBlocks: boolean
+    displayMathBlocks: boolean,
+    latexMathBlocks: boolean
 ): { chunks: MarkdownChunk[]; defs: string[] } {
     // 行分割与 marked 的归一化对齐（carriageReturn = /\r\n|\r/g）：\r\n、孤立 \r
     // 与 \n 都是行终止符。分块文本直接切片原文（含终止符），保证逐字节一致。
@@ -241,7 +243,8 @@ function splitIntoChunks(
     // 围栏/HTML 块状态（吸收模式）。HTML 块的结束方式：类型 1 闭合标签、
     // 类型 3/4/5 闭合序列、类型 6/7 空行。
     let fence: { marker: string; length: number } | null = null;
-    let inDisplayMath = false;
+    let mathBlockEnd: '$$' | number | undefined;
+    let lastDollarClose: number | undefined;
     let htmlTag: {
         name: string;
         end: { kind: 'blank' } | { kind: 'closeTag' } | { kind: 'terminator'; token: string };
@@ -375,12 +378,16 @@ function splitIntoChunks(
             }
             continue;
         }
-        if (inDisplayMath) {
+        const nextLineStart = lineStarts[idx + 1] ?? text.length;
+        if (mathBlockEnd !== undefined) {
             pushLine(idx);
-            if (line.trim().endsWith('$$')) {
-                inDisplayMath = false;
+            if (mathBlockEnd === '$$' && line.trim().endsWith('$$')) {
+                mathBlockEnd = undefined;
                 curInParagraph = false;
                 curExempt = true;
+            } else if (typeof mathBlockEnd === 'number' && nextLineStart >= mathBlockEnd) {
+                mathBlockEnd = undefined;
+                flush(true);
             }
             continue;
         }
@@ -466,13 +473,16 @@ function splitIntoChunks(
         // 公式都不是块开栏，误开会吞并后续全部内容）；且后续必须存在独占行
         // 的闭合 $$（行尾仅允许空白——'$$<br>x'、'$$x' 这类行中闭合不构成
         // 块公式，误开会吸收到文末）
-        const hasClosingMathDelimiter = lines.slice(idx + 1).some((later) => /^ *\$\$ *\r?$/.test(later));
-        const mathOpen =
+        const opensDollarMath =
             displayMathBlocks &&
             atFreshBlock &&
             trimmed.startsWith('$$') &&
             trimmed.indexOf('$$', 2) === -1 &&
-            hasClosingMathDelimiter;
+            idx < (lastDollarClose ??= lines.findLastIndex((later) => /^ *\$\$ *\r?$/.test(later)));
+        const latexBlockEnd =
+            latexMathBlocks && (atFreshBlock || !curInParagraph) && /^ {0,3}\\\[/.test(line)
+                ? findDisplayMathBlockEnd(text, lineStarts[idx])
+                : undefined;
         const blockOpenHit =
             fenceOpen !== null || htmlType1 !== null || commentOpen || htmlTerminator !== null || htmlBlankEnd;
         const interrupts = blockOpenHit && paragraphInterrupts(lines, idx, paragraphRules);
@@ -552,9 +562,18 @@ function splitIntoChunks(
             curInParagraph = false;
             continue;
         }
-        if (mathOpen) {
+        if (latexBlockEnd !== undefined) {
+            // Exempt the formula alone. Adjacent paragraphs must still pass the length check.
+            flush(false);
             pushLine(idx);
-            inDisplayMath = true;
+            if (nextLineStart >= latexBlockEnd) flush(true);
+            else mathBlockEnd = latexBlockEnd;
+            if (endsList) inList = false;
+            continue;
+        }
+        if (opensDollarMath) {
+            pushLine(idx);
+            mathBlockEnd = '$$';
             if (endsList) inList = false;
             curInParagraph = false;
             continue;
@@ -648,24 +667,29 @@ async function detectDisplayMathBlocks(parse: (src: string) => string | Promise<
  * 会随 await 链自然传播到每一块的解析中。
  */
 export function createSafeMarkdownParser(
-    parse: (src: string) => string | Promise<string>,
+    parse: (src: string, renderOptions?: LatexMarkedOptions) => string | Promise<string>,
     options?: SafeMarkdownParserOptions
 ): (src: string) => Promise<string> {
     const maxChunkLength = options?.maxChunkLength ?? DEFAULT_MAX_CHUNK_LENGTH;
     const defRules = getBlockDefRules();
     const paragraphRules = getParagraphRules();
     const lazyParagraphRules = getLazyParagraphRules();
-    let displayMathBlocks: boolean | undefined;
+    let mathBlocks: Promise<[boolean, boolean]> | undefined;
 
     return async function parseMarkdownSafe(text: string): Promise<string> {
         if (text.length <= maxChunkLength) {
             // 快路径：小输入直接整体解析，输出与 marked.parse 逐字节一致
             return await parse(text);
         }
-        if (displayMathBlocks === undefined) {
-            displayMathBlocks = await detectDisplayMathBlocks(parse);
-        }
-        const mathBlocksEnabled = displayMathBlocks;
+        const [displayMathBlocks, latexMathBlocks] = await (mathBlocks ??= detectDisplayMathBlocks(parse).then(
+            async (dollarMath) => {
+                try {
+                    return [dollarMath, (await parse('\\[\nx\n\\]')).includes('katex-display')];
+                } catch {
+                    return [dollarMath, false];
+                }
+            }
+        ));
 
         const { chunks, defs } = splitIntoChunks(
             text,
@@ -673,9 +697,11 @@ export function createSafeMarkdownParser(
             paragraphRules,
             lazyParagraphRules,
             maxChunkLength,
-            mathBlocksEnabled
+            displayMathBlocks,
+            latexMathBlocks
         );
         const defPrefix = defs.length > 0 ? `${defs.join('\n\n')}\n\n` : '';
+        const renderOptions: LatexMarkedOptions = { latexRenderBudget: { expressions: 0, htmlLength: 0 } };
         const parts: string[] = [];
         for (const chunk of chunks) {
             if (chunk.exempt || chunk.text.length <= maxChunkLength) {
@@ -683,7 +709,7 @@ export function createSafeMarkdownParser(
                 // 空串输出不变；保整列表块则必需，否则跨块引用失效
                 const src = defPrefix + chunk.text;
                 try {
-                    parts.push(await parse(src));
+                    parts.push(await parse(src, renderOptions));
                 } catch {
                     parts.push(degradeToRawBlock(chunk.text));
                 }

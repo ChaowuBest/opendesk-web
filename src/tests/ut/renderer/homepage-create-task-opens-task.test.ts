@@ -4,6 +4,10 @@
 // 的 task-view，getFullTask 报 "task undefined not found"，界面卡在 loading 白屏。
 import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
+import { EventEmitter } from 'node:events';
+import { getRendererSettings } from '../../../main/applications/settings/renderer-snapshot.js';
+import { createSettingChangedDispatcher } from '../../../renderer/settingChangedSubscription.js';
+import { taskInitialSubmissions } from '../../../renderer/utils/task-initial-submissions.js';
 
 const newTaskId = 'task_new_123';
 
@@ -46,8 +50,8 @@ describe('homepage first-message creates and opens task', () => {
         });
         (window as any).matchMedia = () => ({ matches: true });
         (window as any).settingAPI = {
-            loadSettingObject: async () => ({ locale: 'zh-CN' }),
-            onSettingChanged: async () => () => undefined
+            loadSettingObject: async () => ({ locale: 'en-US' }),
+            onSettingChanged: () => () => undefined
         };
         (window as any).workspaceAPI = {
             getEffectiveWorkspace: async () => '/tmp/ws',
@@ -81,9 +85,40 @@ describe('homepage first-message creates and opens task', () => {
 
     beforeEach(() => {
         document.body.innerHTML = '';
-        openTaskMock.mockClear();
-        submitMessageMock.mockClear();
+        openTaskMock.mockReset();
+        submitMessageMock.mockReset();
+        submitMessageMock.mockImplementation(async () => undefined);
         createTaskMock.mockClear();
+    });
+
+    test('主页在裁剪后首次加载、解除裁剪和手动关闭时按生效设置显示入口', async () => {
+        const originalAPI = window.settingAPI;
+        const ipc = new EventEmitter();
+        const dispatcher = createSettingChangedDispatcher(ipc);
+        const data = { debug: { experimental_features: { immersive_desktop: true } } };
+        window.settingAPI = {
+            ...originalAPI,
+            loadSettingObject: async () => getRendererSettings(data, true),
+            onSettingChanged: (callback) => dispatcher.subscribe((value) => callback(value as LoadedSettingObject))
+        };
+        const page = document.createElement('home-page');
+        try {
+            document.body.appendChild(page);
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            const entry = page.querySelector<HTMLElement>('#hp-immersive-entry')!;
+            expect(entry.hidden).toBe(true);
+            ipc.emit('setting:changed', {}, getRendererSettings(data, false));
+            expect(entry.hidden).toBe(false);
+            ipc.emit('setting:changed', {}, getRendererSettings(data, true));
+            expect(entry.hidden).toBe(true);
+            data.debug.experimental_features.immersive_desktop = false;
+            ipc.emit('setting:changed', {}, getRendererSettings(data, true));
+            ipc.emit('setting:changed', {}, getRendererSettings(data, false));
+            expect(entry.hidden).toBe(true);
+        } finally {
+            page.remove();
+            window.settingAPI = originalAPI;
+        }
     });
 
     test('发送首条消息后 openTask 收到 createTask 返回的 taskId 本身', async () => {
@@ -102,5 +137,69 @@ describe('homepage first-message creates and opens task', () => {
         expect(submitMessageMock).toHaveBeenCalledWith(newTaskId, submitDetail);
         expect(openTaskMock).toHaveBeenCalledTimes(1);
         expect(openTaskMock).toHaveBeenCalledWith(newTaskId);
+    });
+
+    test('先打开任务视图再提交消息，点击不再被 submitMessage 阻塞', async () => {
+        // submitMessage 在主进程要构建工具集与 system prompt，实测 100ms 以上。
+        // 若它排在 openTask 之前，点击后会出现一段没有任何界面反馈的空窗。
+        const callOrder: string[] = [];
+        let pendingWhenOpened = false;
+        openTaskMock.mockImplementationOnce(() => {
+            callOrder.push('openTask');
+            pendingWhenOpened = taskInitialSubmissions.has(newTaskId);
+        });
+        // 让 submitMessage 迟迟不返回：openTask 仍必须先发生
+        let resolveSubmit: (() => void) | undefined;
+        submitMessageMock.mockImplementationOnce(
+            () =>
+                new Promise<void>((resolve) => {
+                    callOrder.push('submitMessage');
+                    resolveSubmit = resolve;
+                })
+        );
+
+        const page = document.createElement('home-page');
+        document.body.appendChild(page);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        const agentInput = page.querySelector('#agent-input-main') as HTMLElement;
+        agentInput.dispatchEvent(new CustomEvent('submit', { detail: { message: '慢提交' } }));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        // 提交尚未完成，但任务视图已经打开
+        expect(callOrder).toEqual(['openTask', 'submitMessage']);
+        expect(resolveSubmit).toBeDefined();
+        expect(pendingWhenOpened).toBe(true);
+
+        resolveSubmit?.();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(taskInitialSubmissions.has(newTaskId)).toBe(false);
+    });
+
+    test('submitMessage 失败时给出用户可见的错误提示', async () => {
+        const sendNotificationMock = jest.fn(async () => undefined);
+        (window as any).notificationAPI = { sendNotification: sendNotificationMock };
+        submitMessageMock.mockImplementationOnce(async () => {
+            throw new Error('boom');
+        });
+
+        const page = document.createElement('home-page');
+        document.body.appendChild(page);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        const agentInput = page.querySelector('#agent-input-main') as HTMLElement;
+        agentInput.dispatchEvent(new CustomEvent('submit', { detail: { message: '会失败' } }));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        expect(sendNotificationMock).toHaveBeenCalledTimes(1);
+        expect(sendNotificationMock).toHaveBeenCalledWith(
+            'error',
+            'Send failed',
+            'Could not send the message to the task',
+            'boom'
+        );
+        // 失败也不能让任务视图停留在未打开状态
+        expect(openTaskMock).toHaveBeenCalledWith(newTaskId);
+        expect(taskInitialSubmissions.has(newTaskId)).toBe(false);
     });
 });

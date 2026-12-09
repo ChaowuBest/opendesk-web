@@ -141,7 +141,9 @@ class ChannelSettingsPanel extends HTMLElement {
     async initialize() {
         try {
             const settings = await window.top?.settingAPI?.loadSettingObject?.();
-            if (settings) this._t = createRendererTranslator(settings);
+            if (settings) {
+                this._t = createRendererTranslator(settings);
+            }
         } catch {
             /* fallback */
         }
@@ -206,6 +208,7 @@ class ChannelSettingsPanel extends HTMLElement {
         }
         const cards = this._channels
             .map((channel) => {
+                const { label: name, description } = channel;
                 const accounts = this._accounts[channel.id] || [];
                 const modes = this._loginModesCache?.[channel.id] || { qr: false, params: false };
                 const accountRows = accounts
@@ -217,14 +220,24 @@ class ChannelSettingsPanel extends HTMLElement {
                         const dot = online ? 'sp-dot-online' : 'sp-dot-offline';
                         const runtimeParts = [];
                         if (account.runtime.workspace)
-                            runtimeParts.push(`workspace: ${escapeHtml(account.runtime.workspace)}`);
+                            runtimeParts.push(
+                                t('sp.channel.runtimeField', {
+                                    label: t('sp.channel.workspace'),
+                                    value: account.runtime.workspace
+                                })
+                            );
                         // 仅 OpenDesk 主 agent（含未设置时默认主 agent）显示运行模式（只读/标准/效率）
                         const isMain = !account.runtime.agentId || account.runtime.agentId === 'main';
                         if (isMain && account.runtime.modeId) {
-                            runtimeParts.push(`模式: ${escapeHtml(t('mode.' + account.runtime.modeId + '.name'))}`);
+                            runtimeParts.push(
+                                t('sp.channel.runtimeField', {
+                                    label: t('sp.channel.mode'),
+                                    value: t('mode.' + account.runtime.modeId + '.name')
+                                })
+                            );
                         }
                         const runtime = runtimeParts.length
-                            ? `<span class="sp-account-runtime">${runtimeParts.join(' · ')}</span>`
+                            ? `<span class="sp-account-runtime">${escapeHtml(runtimeParts.join(' · '))}</span>`
                             : '';
                         return `
                             <div class="sp-channel-account">
@@ -251,8 +264,8 @@ class ChannelSettingsPanel extends HTMLElement {
                     <div class="sp-channel">
                         <div class="sp-channel-header">
                             <div>
-                                <div class="sp-channel-name">${escapeHtml(channel.label)}</div>
-                                ${channel.description ? `<div class="sp-channel-desc">${escapeHtml(channel.description)}</div>` : ''}
+                                <div class="sp-channel-name">${escapeHtml(name)}</div>
+                                ${description ? `<div class="sp-channel-desc">${escapeHtml(description)}</div>` : ''}
                             </div>
                             <div class="sp-channel-actions">
                                 ${qrBtn}${paramsBtn}
@@ -637,10 +650,13 @@ class ChannelSettingsPanel extends HTMLElement {
                 modes = [];
             }
             if (agentSelect.value !== agentId || !modeSelect.isConnected) return;
-            const options = [{ value: '', label: '' }, ...modes.map((mode) => ({
-                value: mode.id || '',
-                label: mode.name || ''
-            }))];
+            const options = [
+                { value: '', label: '' },
+                ...modes.map((mode) => ({
+                    value: mode.id || '',
+                    label: mode.name || ''
+                }))
+            ];
             updateDropdownSelect(modeSelect, '', options);
             modeField.style.display = '';
         };

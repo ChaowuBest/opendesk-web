@@ -437,6 +437,7 @@ const STYLE = `
 .ag-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 
 /* Inputs & Selects */
+.ag-form-row .od-dropdown { --od-dropdown-control-bg: var(--ag-input-bg); --od-dropdown-border: var(--ag-input-border); }
 .ag-input, .ag-select {
     width: 100%; padding: 8px 10px; font-size: var(--fs-base);
     border: 1px solid var(--ag-input-border); border-radius: 8px;
@@ -585,7 +586,9 @@ const STYLE = `
     gap: 4px;
 }
 .ag-pagination .od-dropdown {
-    width: 74px;
+    width: auto;
+    --od-dropdown-compact-height: 27px;
+    --od-dropdown-font: var(--fs-md) / 1.5 var(--font-sans);
 }
 `;
 

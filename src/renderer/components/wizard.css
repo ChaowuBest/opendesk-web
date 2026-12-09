@@ -326,14 +326,11 @@ setup-wizard .wiz-ctl:focus {
     box-shadow: 0 0 0 3px rgba(222, 68, 51, 0.12);
 }
 
-setup-wizard .wiz-select {
-    appearance: none;
-    -webkit-appearance: none;
-    cursor: pointer;
-    padding-right: 28px;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23A5A5AA' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
-    background-repeat: no-repeat;
-    background-position: right 10px center;
+setup-wizard .od-dropdown {
+    --od-dropdown-control-height: var(--wiz-ctl-h);
+    --od-dropdown-control-bg: var(--wiz-input-bg);
+    --od-dropdown-border: var(--wiz-input-line);
+    --od-dropdown-radius: var(--wiz-r-ctl);
 }
 
 setup-wizard .wiz-ctl-group {

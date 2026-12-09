@@ -54,6 +54,7 @@ import {
     type AssistantMessagePart,
     type RuntimeMetadata
 } from '../messages.js';
+import { TaskInputQueue, type SteerUserMessageOptions } from '../task/input-queue.js';
 import { runWithRenderWorkspace } from '../../utils/marked-file-link.js';
 import { logCompactInfo } from '../compaction/compact-trace.js';
 import type { MicrocompactTaskRole } from '../compaction/types.js';
@@ -77,7 +78,7 @@ import path from 'path';
 import fs from 'fs';
 import { SkillRegistry, makeSkillDirectoryReadable } from '../skill.js';
 import { FileReadStateCache } from './read-state.js';
-import { GlobalHooks, type Hooks } from '../hooks.js';
+import { GlobalHooks, type Hooks, type ToolcallHookRejection } from '../hooks.js';
 import type { Participant } from '../types/index.js';
 import { HarnessContext, type ExecutionHost } from '../security/harness.js';
 import { escapeGlobLiteralPath, type PermissionPromptProvider } from '../security/permission.js';
@@ -94,7 +95,7 @@ import { TelemetryOperation, TelemetryOperationRegistry } from '../../telemetry/
 import { getPlatform } from '../../../platforms/base.js';
 import { type AgentDecl, type ModeDecl, type TaskSkillExposure } from '../agents/common.js';
 import { AgentRegistry } from '../agents/registry.js';
-import { assertAttachmentFilePathsSupported } from '../attachment-support.js';
+import { assertAttachmentFilePathsSupported, UnsupportedAttachmentFileTypeError } from '../attachment-support.js';
 import { TaskExtensionManager } from '../task-extension.js';
 import type { TaskManagerState } from '../task/manager.js';
 import {
@@ -217,7 +218,7 @@ export class BaseTaskUpdateSubscriber {
         return true;
     }
 
-    send(_chunkUpdate: TaskUpdateChunk) {
+    send(_chunkUpdate: TaskUpdateChunk, _sequence?: number) {
         throw new Error('send not implemented');
     }
 }
@@ -389,6 +390,8 @@ export class TaskState {
     model?: string;
     reasoningEffort?: ReasoningEffort;
     message_queue: string[] = [];
+    readonly inputQueue = new TaskInputQueue();
+    private readonly steeringSessionId = crypto.randomUUID();
 
     /**
      * 工程框架上下文：包含环境变量、权限等非聊天信息的外部约束。
@@ -563,7 +566,16 @@ export class TaskState {
      */
     allowedTools?: string[];
 
+    /**
+     * 记忆维护任务标记。为 true 时 buildToolsetsForTask 会注入带 updateMemory 的
+     * 维护版记忆工具集。不参与序列化——仅长期记忆回顾等内部任务在运行时设置。
+     */
+    memoryMaintenance?: boolean;
+
     stop_requested_by_user: boolean = false;
+    /** 最近一轮是否确实完成，用于历史列表；旧任务没有这个字段。 */
+    finished_successfully?: boolean;
+    waiting_for_reply?: boolean;
     /**
      * 最近一次 beforeFinishTurn 计算出的终止状态（finished/interrupted/question）。
      * 运行时状态，不持久化——会话重启后之前的终止状态无意义。
@@ -703,6 +715,11 @@ export class TaskState {
         }
         this._unbindChatContextMessageAppend?.();
         this._chat_context = chatContext;
+        // 加载历史消息后，新 turn 的代次不能与已保存的消息重叠。
+        for (const message of chatContext.messages) {
+            if (!(message instanceof UserMessage || message instanceof AssistantMessage)) continue;
+            this._turnGeneration = Math.max(this._turnGeneration, message.metadata?.execution?.generation ?? 0);
+        }
         this.bindChatContextMessageAppend();
         if (this._taskReviewActive) {
             this.recordTaskMessageActivityForReview();
@@ -827,6 +844,13 @@ export class TaskState {
         return this._turnGeneration;
     }
 
+    /** Runtime admission token; a reload must not reuse a previous process's turn. */
+    getSteeringTurnId(): string | null {
+        return this.task_status === 'running' && this.inputQueue.accepting
+            ? `${this.steeringSessionId}:${this._turnGeneration}`
+            : null;
+    }
+
     isTurnRunning(): boolean {
         return this._turnRunning;
     }
@@ -907,10 +931,17 @@ export class TaskState {
         return this.subscribers.some((subscriber) => subscriber.wantsHtmlRender);
     }
 
+    private _taskUpdateSequence = 0;
+
+    get taskUpdateSequence(): number {
+        return this._taskUpdateSequence;
+    }
+
     private publishChunkUpdate(chunkUpdate: TaskUpdateChunk, context: string): void {
+        const sequence = ++this._taskUpdateSequence;
         for (const subscriber of this.subscribers) {
             try {
-                subscriber.send(chunkUpdate);
+                subscriber.send(chunkUpdate, sequence);
             } catch (err) {
                 logger.error(
                     `failed to publish ${context} to subscriber ${subscriber.subscription_id}: ${errorToMessage(err)}`
@@ -1150,6 +1181,7 @@ export class TaskState {
         // 3) 清理运行期资源与重量级字段。
         this.cancelPendingTaskReview();
         this.extensions.unload();
+        this.inputQueue.restore([]);
         this.chat_context = new ChatContext();
         this.file_read_state.clear();
         this.tool_result_replacement_state = ToolResultReplacementStates.create();
@@ -1457,6 +1489,7 @@ export class TaskState {
     async startInternalTurn(options: StartInternalTurnOptions): Promise<void> {
         await this.task_manager_state.refreshLazyTaskSystemPrompt(this);
         const generation = ++this._turnGeneration;
+        this.inputQueue.accepting = true;
         const metadata = this.withTurnGenerationMetadata(options.metadata, generation);
         this._activeTurnMetadata = metadata;
         // 内部 turn 不由任何用户入口发起，一律沿用任务默认 provider。
@@ -1469,7 +1502,10 @@ export class TaskState {
         this.updated_at = new Date();
         this.stop_requested_by_user = false;
         this.finished_at = undefined;
+        this.finished_successfully = false;
+        this.waiting_for_reply = false;
         this.clearRuntimeInterruptForNewTurn();
+        this.publishInputQueue();
         this.task_manager_state.moveTaskToEnd(this);
         this.persistLater();
         this.task_manager_state.publishTaskListUpdate();
@@ -1591,6 +1627,8 @@ export class TaskState {
         this.task_status = 'stopped';
         this.stop_requested_by_user = false;
         this.finished_at = new Date();
+        this.finished_successfully = false;
+        this.waiting_for_reply = false;
         this.persistLater();
         this.task_manager_state.publishTaskListUpdate();
         // 触发 onTaskRevert 钩子
@@ -2118,6 +2156,8 @@ export class TaskState {
         const reason = error instanceof CompactError ? error.code : 'request_failed';
         this.task_status = 'stopped';
         this.finished_at = new Date();
+        this.finished_successfully = false;
+        this.waiting_for_reply = false;
         const message = this.chat_context.lastMessage();
         if (message instanceof AssistantMessage) {
             message.appendError(
@@ -2157,8 +2197,9 @@ export class TaskState {
     /**
      * 将粘贴/拖入的图片 data URI 保存为文件到任务 artifacts 目录。
      * 保存后返回文件绝对路径，供模型通过 readImage / askImage 工具按需读取。
+     * 普通提交、引导入队与 goal 补充共用此落盘入口。
      */
-    private savePastedImageToArtifacts(dataUri: string): string {
+    savePastedImageToArtifacts(dataUri: string): string {
         const match = dataUri.match(/^data:([^;]+);base64,(.+)$/);
         if (!match) {
             throw new Error('invalid data URI format');
@@ -2173,6 +2214,214 @@ export class TaskState {
         return filePath;
     }
 
+    steerUserMessage(message: string, options: SteerUserMessageOptions) {
+        this.ensureLoaded();
+        const inputId = options?.inputId ?? crypto.randomUUID();
+        const invalidLists = (raw: unknown) =>
+            raw !== undefined &&
+            (!Array.isArray(raw) || raw.some((item) => typeof item !== 'string' || item.length === 0));
+        if (
+            typeof message !== 'string' ||
+            !message.trim() ||
+            message.length > 64_000 ||
+            !/^[A-Za-z0-9_-]{1,128}$/.test(inputId) ||
+            invalidLists(options?.imageDataUris) ||
+            invalidLists(options?.attachedFilePaths)
+        ) {
+            return { status: 'error' as const, code: 'invalid_input', messageKey: 'chat.steer.invalid' };
+        }
+        // 校验通过后列表必为数组且元素为非空字符串，只需拷贝
+        const imageDataUris = options?.imageDataUris ? [...options.imageDataUris] : undefined;
+        const attachedFilePaths = options?.attachedFilePaths ? [...options.attachedFilePaths] : undefined;
+        try {
+            assertAttachmentFilePathsSupported(attachedFilePaths ?? []);
+        } catch (error) {
+            if (error instanceof UnsupportedAttachmentFileTypeError) {
+                return {
+                    status: 'error' as const,
+                    code: 'unsupported_file',
+                    messageKey: 'renderer.agentInput.unsupportedFile.message',
+                    messageArgs: {
+                        extensions: [
+                            ...new Set(
+                                error.unsupportedFiles.map((file) =>
+                                    file.extension
+                                        ? `.${file.extension}`
+                                        : t('renderer.agentInput.unsupportedFile.noExtension')
+                                )
+                            )
+                        ].join(', '),
+                        supportedExtensions: error.supportedExtensions.map((extension) => `.${extension}`).join(', ')
+                    }
+                };
+            }
+            throw error;
+        }
+        if (this.task_status !== 'running') {
+            return { status: 'error' as const, code: 'not_running', messageKey: 'chat.steer.notRunning' };
+        }
+        if (!this.inputQueue.accepting || this.runtimeInterrupt?.requested) {
+            return { status: 'error' as const, code: 'settling', messageKey: 'chat.steer.settling' };
+        }
+        const turnId = this.getSteeringTurnId()!;
+        if (!options?.expectedTurnId || options.expectedTurnId !== turnId) {
+            return { status: 'error' as const, code: 'turn_mismatch', messageKey: 'chat.steer.turnMismatch' };
+        }
+        const pending = this.inputQueue.snapshot();
+        if (
+            pending.some((input) => input.id === inputId) ||
+            this.chat_context.messages.some((input) => input instanceof UserMessage && input.message_id === inputId)
+        ) {
+            return { status: 'ok' as const, inputId, turnId };
+        }
+        if (pending.length >= 50) {
+            return { status: 'error' as const, code: 'queue_full', messageKey: 'chat.steer.full' };
+        }
+        this.inputQueue.enqueue({
+            id: inputId,
+            text: message,
+            ...(imageDataUris && imageDataUris.length > 0 ? { imageDataUris } : {}),
+            ...(attachedFilePaths && attachedFilePaths.length > 0 ? { attachedFilePaths } : {})
+        });
+        this.inputQueue.removeReturned(inputId);
+        this.recordTaskInteraction();
+        this.persistLater();
+        this.publishInputQueue();
+        return { status: 'ok' as const, inputId, turnId };
+    }
+
+    removeReturnedUserInput(inputId: string): void {
+        this.ensureLoaded();
+        this.inputQueue.removeReturned(inputId);
+        this.persistLater();
+        this.publishInputQueue();
+    }
+
+    /** 撤回一条已接受、尚未注入模型请求的引导输入（排队面板删除/编辑/立即发送待引导消息）。 */
+    removePendingUserInput(inputId: string): boolean {
+        this.ensureLoaded();
+        const existed = this.inputQueue.has(inputId);
+        if (!existed) return existed;
+        this.inputQueue.remove(inputId);
+        this.persistLater();
+        this.publishInputQueue();
+        return existed;
+    }
+
+    /** 将一条待引导输入移到主进程 pending 队首，使其成为下一个注入模型请求的消息。 */
+    movePendingUserInputToFront(inputId: string): void {
+        this.ensureLoaded();
+        this.inputQueue.moveToFront(inputId);
+        this.persistLater();
+        this.publishInputQueue();
+    }
+
+    private publishInputQueue(): void {
+        this.publishTaskUpdate(
+            {
+                type: 'input_queue',
+                task_id: this.task_id,
+                task_status: this.task_status,
+                steering_turn_id: this.getSteeringTurnId(),
+                inputs: this.inputQueue.snapshot(),
+                returned_user_inputs: this.inputQueue.returnedSnapshot(),
+                stop_requested_by_user: this.stop_requested_by_user
+            },
+            'pending user input'
+        );
+    }
+
+    private async materializePendingUserInputs(generation: number, inputIds?: ReadonlySet<string>): Promise<boolean> {
+        const isCurrent = () => this.getTurnGeneration() === generation && this.task_status === 'running';
+        if (!this.inputQueue.hasPending || this.task_status !== 'running') return false;
+        const inputs = this.inputQueue.snapshot().filter((input) => !inputIds || inputIds.has(input.id));
+        if (inputs.length === 0) return false;
+        const previous = this.chat_context.lastMessage();
+        if (previous instanceof AssistantMessage) await this.sendFinalizedAssistantSnapshot(previous);
+        if (!isCurrent()) return false;
+        let materialized = false;
+        const skillInputs: string[] = [];
+        for (const input of inputs) {
+            if (!isCurrent()) break;
+            if (!this.inputQueue.has(input.id)) continue;
+            const text = await this.replaceSlashSkillsInText(input.text);
+            if (!isCurrent()) break;
+            // await 期间该输入可能已从面板撤回（removePendingUserInput），注入前需复核
+            if (!this.inputQueue.has(input.id)) continue;
+            // 与 attachFiles 相同的授权语义：附件文件对 Agent 工具自动可读
+            if (input.attachedFilePaths && input.attachedFilePaths.length > 0 && this.harnessContext.permission) {
+                for (const filePath of input.attachedFilePaths) {
+                    await this.harnessContext.permission.addRule({
+                        resourceType: 'file',
+                        action: 'read',
+                        pathPattern: escapeGlobLiteralPath(filePath),
+                        effect: 'allow'
+                    });
+                }
+                // addRule 的 await 期间输入可能已被撤回，注入前需再次复核
+                if (!this.inputQueue.has(input.id)) continue;
+            }
+            const message = new UserMessage(text);
+            message.message_id = input.id;
+            if (text !== input.text) message.rawText = input.text;
+            for (const filePath of input.attachedFilePaths ?? []) {
+                let size: number | undefined;
+                let modifiedTime: number | undefined;
+                try {
+                    const stat = fs.statSync(filePath);
+                    size = stat.size;
+                    modifiedTime = stat.mtimeMs;
+                } catch {
+                    // 无法获取 stat 信息时按 attachFiles 的行为忽略，文件卡片不显示大小与时间
+                }
+                message.content.push(new FileMessagePart(filePath, size, modifiedTime));
+            }
+            // 与 submitUserMessage 的粘贴图片同路径：先落盘 artifacts，失败时退回直接发送 data URI
+            for (const dataUri of input.imageDataUris ?? []) {
+                try {
+                    const filePath = this.savePastedImageToArtifacts(dataUri);
+                    message.content.push(new ImageMessagePart(dataUri, filePath));
+                } catch (err) {
+                    message.content.push(new ImageMessagePart(dataUri));
+                    logger.warn(`failed to save steered image to artifacts, sending data URI directly: ${err}`);
+                }
+            }
+            message.metadata = {
+                origin: { source: 'user', reason: 'steer' },
+                execution: { generation, turnId: this.getTurnId(generation) }
+            };
+            this.chat_context.appendMessage(message);
+            // Remove only after appending; failures before this point leave the input recoverable.
+            this.inputQueue.remove(input.id);
+            this.persistLater();
+            materialized = true;
+            skillInputs.push(input.text);
+            await this.sendSubscriptionFeedback();
+        }
+        if (materialized && isCurrent()) {
+            const assistant = new AssistantMessage();
+            assistant.metadata = this.withAssistantTurnExecutionMetadata(
+                this._activeTurnMetadata?.execution?.generation === generation
+                    ? this._activeTurnMetadata
+                    : { execution: { generation, turnId: this.getTurnId(generation) } }
+            );
+            this.chat_context.appendMessage(assistant);
+            for (const input of skillInputs) {
+                await this.preloadSlashSkills(input, assistant, isCurrent);
+                if (!isCurrent()) break;
+            }
+            if (isCurrent()) {
+                for (let i = 0; i < assistant.content.length; i++) {
+                    if (!isCurrent()) break;
+                    await this.sendSubscriptionFeedback(i);
+                }
+            }
+            this.persistLater();
+        }
+        this.publishInputQueue();
+        return materialized;
+    }
+
     /**
      * Submit a message to the task
      */
@@ -2183,6 +2432,26 @@ export class TaskState {
         | { status: 'ok'; supplementId?: string }
         | { status: 'error'; messageKey: string; messageArgs?: Record<string, unknown> }
     > {
+        this.ensureLoaded();
+        const checkReturnedInput = () => {
+            if (!options.returnedInputId) return undefined;
+            if (
+                this.chat_context.messages.some(
+                    (input) => input instanceof UserMessage && input.message_id === options.returnedInputId
+                )
+            ) {
+                return { status: 'ok' as const };
+            }
+            if (!this.inputQueue.returnedSnapshot().some((input) => input.id === options.returnedInputId)) {
+                return { status: 'error' as const, messageKey: 'chat.steer.invalid' };
+            }
+            return undefined;
+        };
+        const alreadySubmitted = checkReturnedInput();
+        if (alreadySubmitted) return alreadySubmitted;
+        // Only inputs already pending at submission precede the new message. Steering
+        // arriving during asynchronous preparation belongs after that new message.
+        const retainedInputIds = new Set(this.inputQueue.snapshot().map((input) => input.id));
         const instrumentationContext = normalizeTurnContext(options.instrumentationContext);
         const pendingCompact = this._compactPromise;
         if (pendingCompact) {
@@ -2209,6 +2478,9 @@ export class TaskState {
         this._turnInteractionBinding = options.interactive === true ? { interactive: true } : null;
         const allToolsets = await this.buildToolsets();
         await this.rebuildSystemPrompt(allToolsets);
+        // Preparation can yield to a second send or a queue deletion.
+        const changedWhilePreparing = checkReturnedInput();
+        if (changedWhilePreparing) return changedWhilePreparing;
         // 此时懒加载已确保完成（rebuildSystemPrompt 触发 ensureLoaded），可安全读取
         // 磁盘恢复的 currentLocale；早于下方 persistLater，字段变更随本次落盘。
         this.maybeInjectLocaleChangeReminder();
@@ -2218,16 +2490,34 @@ export class TaskState {
         // generation 变化后立即退出，避免旧 turn 与新 turn 并发运行造成竞态。
         const generation = ++this._turnGeneration;
         const isCurrent = () => generation === this._turnGeneration && this.task_status !== 'stopped';
+        this.inputQueue.accepting = true;
         this._activeModelRequestOptions = options.modelRequestOptions;
         this.clearRuntimeInterruptForNewTurn();
+        this.stop_requested_by_user = false;
+        this.publishInputQueue();
         this.recordTaskInteraction();
         this.started_at = new Date();
         this.updated_at = new Date();
-        this.stop_requested_by_user = false;
         this.finished_at = undefined;
+        this.finished_successfully = false;
+        this.waiting_for_reply = false;
         this.task_manager_state.moveTaskToEnd(this);
         this.persistLater();
         this.task_manager_state.publishTaskListUpdate();
+
+        // 本轮不挂载的受控工具集（如交互工具）要从 chat_context 里移除，避免上一个
+        // 交互 turn 挂载的 askUser / exitPlanMode 残留到本轮
+        this.syncManagedToolsets(allToolsets);
+
+        if (retainedInputIds.size > 0) await this.materializePendingUserInputs(generation, retainedInputIds);
+        if (this.getTurnGeneration() !== generation || this.task_status !== 'running') {
+            return { status: 'error', messageKey: 'chat.steer.notRunning' };
+        }
+        const changedBeforeAppend = checkReturnedInput();
+        if (changedBeforeAppend) {
+            if (changedBeforeAppend.status === 'error') this.stop('system');
+            return changedBeforeAppend;
+        }
 
         // 先构建用户消息并立即推送到前端，避免后续的 prepareContextForModel / replaceSlashSkills
         // 等耗时异步操作阻塞用户消息的显示
@@ -2279,11 +2569,17 @@ export class TaskState {
             }
         }
 
+        if (options.returnedInputId) user_message.message_id = options.returnedInputId;
         this.chat_context.appendMessage(user_message);
         try {
             options.onUserMessageCommitted?.(user_message.message_id);
         } catch {
             // A delivery observer cannot interrupt a committed user turn.
+        }
+        if (options.returnedInputId) {
+            this.inputQueue.removeReturned(options.returnedInputId);
+            this.persistLater();
+            this.publishInputQueue();
         }
         for (let i = 0; i < user_message.content.length; i++) {
             if (!isCurrent()) return { status: 'ok' };
@@ -2339,10 +2635,6 @@ export class TaskState {
         });
         this.chat_context.appendMessage(assistant_message);
 
-        // 本轮不挂载的受控工具集（如交互工具）要从 chat_context 里移除，避免上一个
-        // 交互 turn 挂载的 askUser / exitPlanMode 残留到本轮
-        this.syncManagedToolsets(allToolsets);
-
         // 检测用户消息中的 /skillname 引用并预加载到 assistant message
         await this.preloadSlashSkills(message, assistant_message, isCurrent);
 
@@ -2397,15 +2689,43 @@ export class TaskState {
         }
         removeTaskFilesById(this.task_id);
     }
+    private isTaskStopped(): boolean {
+        return this.task_status === 'stopped';
+    }
+
     /**
-     * Stop the task execution
+     * 通知当前仍在执行的工具停止（不等待返回）。stop() 是同步 API，底层工具
+     * （shell / 浏览器 / 网络请求等）的终止是异步的，因此这里 fire-and-forget；
+     * 工具结果晚到时由 processToolCall 保留“任务已停止”标记。
      */
-    stop(reason: 'user' | 'system' = 'user') {
+    private requestRunningToolStops(): void {
+        for (const message of this.chat_context.messages) {
+            if (!(message instanceof AssistantMessage)) continue;
+            for (const part of message.content) {
+                if (part.type !== 'tool_call') continue;
+                for (const toolCall of part.toolcalls) {
+                    if (toolCall.tool && toolCall.status === 'running' && typeof toolCall.tool.stop === 'function') {
+                        void Promise.resolve()
+                            .then(() => toolCall.tool?.stop())
+                            .catch((error) => {
+                                logger.warn(`Failed to stop tool ${toolCall.tool_name}: ${error}`);
+                            });
+                    }
+                }
+            }
+        }
+    }
+
+    stop(reason: 'user' | 'system' = 'user', finishedSuccessfully = false) {
         // 确保任务已完全加载，否则 markInterruptedToolCalls 会访问空的 chat_context。
         // stop() 可能从 clearAllTasks() 直接遍历 this.tasks 调用（绕过 getTask()），
         // 此时任务可能处于懒加载状态。
         this.ensureLoaded();
         const alreadyStopped = this.task_status === 'stopped';
+        this.inputQueue.returnPending();
+        if (!alreadyStopped || reason === 'user') this.stop_requested_by_user = reason === 'user';
+        this.publishInputQueue();
+        this.persistLater();
 
         if (!alreadyStopped) {
             this.extensions.notifyLifecycle({ type: 'stop', reason });
@@ -2413,10 +2733,15 @@ export class TaskState {
             this._pluginAbortController.abort();
             this.stop_requested_by_user = reason === 'user';
             this.finished_at = new Date();
+            this.finished_successfully = finishedSuccessfully;
+            this.waiting_for_reply = false;
             logger.info(`task ${this.task_id} stopped (reason=${reason})`);
             this.getActivePermissionPrompt()?.cancelTaskPrompts?.([this.task_id]);
             // 取消 askUser / exitPlanMode 等阻塞式交互提示，避免任务停止后 GUI 中残留无响应的提示窗口
             this.cancelInteractionPrompts();
+            // 通知仍在执行的工具终止底层进程；不能等它们返回后再改状态，
+            // 否则 processToolCall 的晚到结果会覆盖下面的“任务已停止”标记。
+            this.requestRunningToolStops();
             // turn 结束，清空交互绑定，避免模式切换时读到上一个 turn 的残留值
             this._turnInteractionBinding = null;
             this.markInterruptedToolCalls('任务已停止');
@@ -2580,6 +2905,8 @@ export class TaskState {
             this.task_status = 'stopped';
             this.stop_requested_by_user = true;
             this.finished_at = new Date();
+            this.finished_successfully = false;
+            this.waiting_for_reply = false;
             logger.info(`task ${this.task_id} interrupted for new message`);
             this.getActivePermissionPrompt()?.cancelTaskPrompts?.([this.task_id]);
             // 取消 askUser / exitPlanMode 等阻塞式交互提示，避免任务中断后 GUI 中残留无响应的提示窗口
@@ -2667,6 +2994,8 @@ export class TaskState {
             this.task_status = 'stopped';
             this.stop_requested_by_user = options.userInitiated === true;
             this.finished_at = new Date();
+            this.finished_successfully = false;
+            this.waiting_for_reply = false;
             this.markInterruptedToolCalls(options.reason, options.reason);
         }
 
@@ -3260,6 +3589,7 @@ export class TaskState {
             // 非增长替换意味着 parts 内容可能已变化（tool result、error 追加、回滚），
             // 用长度无法证明前缀未变，必须全量。
             const REPLACE_DELTA_MIN_TAIL = 8;
+            const sequence = ++this._taskUpdateSequence;
             for (const subscriber of this.subscribers) {
                 if (!subscriber.isAvailable()) continue;
                 const perSubscriber: TaskUpdateAssistantReplaceChunk = { ...chunkUpdate };
@@ -3281,7 +3611,7 @@ export class TaskState {
                     });
                 }
                 try {
-                    subscriber.send(perSubscriber);
+                    subscriber.send(perSubscriber, sequence);
                 } catch (err) {
                     logger.error(
                         `failed to publish assistant message replace to subscriber ${subscriber.subscription_id}: ${errorToMessage(err)}`
@@ -3400,9 +3730,9 @@ export class TaskState {
     }
 
     /**
-     * @returns true 表示流被 tool call 解析/创建钩子主动中断
+     * @returns 工具调用钩子的拒绝反馈；未被钩子中断时返回 false
      */
-    async processCompletion(modelRequestOptions?: TaskModelRequestOptions): Promise<boolean> {
+    async processCompletion(modelRequestOptions?: TaskModelRequestOptions): Promise<ToolcallHookRejection | false> {
         return processTaskCompletion(this, modelRequestOptions);
     }
 
@@ -3551,15 +3881,26 @@ export class TaskState {
                 toolOperation.setAttribute('tool.status', r.status);
                 return r;
             });
-            tool_call.status = result.status;
-            tool_call.result = result.result;
-            tool_call.result_object = result.result_object;
+            // stop() 可能已在工具执行期间把该调用标记为 interrupted；
+            // 晚到的真实结果不能覆盖“任务已停止”，否则用户会看到工具“成功”，
+            // 但中断标记和副作用语义已经不一致。
+            const interrupted =
+                (tool_call.result_object as { interrupted?: boolean } | undefined)?.interrupted === true;
+            if (!interrupted && !this.isTaskStopped()) {
+                tool_call.status = result.status;
+                tool_call.result = result.result;
+                tool_call.result_object = result.result_object;
+            }
             // 终态渲染走全量 rendered，live 增量字段不再有意义，避免持久化残留。
             tool_call.clearOutputDelta();
         } catch (err) {
-            logger.error(err);
-            tool_call.status = 'error';
-            tool_call.result = `工具运行错误: ${err}`;
+            const interrupted =
+                (tool_call.result_object as { interrupted?: boolean } | undefined)?.interrupted === true;
+            if (!interrupted) {
+                logger.error(err);
+                tool_call.status = 'error';
+                tool_call.result = `工具运行错误: ${err}`;
+            }
         } finally {
             if (profilerToken !== undefined) {
                 this.profiler?.endTool(profilerToken, { status: tool_call.status });
@@ -3739,7 +4080,10 @@ export class TaskState {
     async processTaskTurn(options: ProcessTaskTurnOptions = {}) {
         const myGeneration = options.generation ?? ++this._turnGeneration;
         const modelRequestOptions = options.modelRequestOptions;
+        this.lastTerminationState = null;
         this._turnRunning = true;
+        this.inputQueue.accepting = true;
+        this.publishInputQueue();
         const modelInfo = this.resolveBenchmarkUsageModelInfo();
         const instrumentationContext = options.instrumentationContext;
         let turnFailure: unknown;
@@ -3796,6 +4140,14 @@ export class TaskState {
                     this.hooks.noticeBeforeTurnStart({ task: this })
                 );
                 let shouldScheduleSessionMemoryUpdate = false;
+                let acceptedTurn = false;
+                let pendingToolcallFeedback: string | undefined;
+                const removeToolcallFeedback = this.hooks.onTailcardGenerate(({ task }) => {
+                    if (task === this && this._turnGeneration === myGeneration && pendingToolcallFeedback) {
+                        return { id: 'tool-call-rejection', content: pendingToolcallFeedback };
+                    }
+                    return undefined;
+                });
 
                 try {
                     while (this.task_status !== 'stopped') {
@@ -3803,13 +4155,22 @@ export class TaskState {
                         if (this._turnGeneration !== myGeneration) return;
 
                         try {
-                            const abortedByToolcallHook = await this.processCompletion(modelRequestOptions);
+                            await this.materializePendingUserInputs(myGeneration);
+                            if (this._turnGeneration !== myGeneration) return;
+                            if ((this.task_status as TaskStatus) === 'stopped') break;
+                            const toolcallRejection = await this.processCompletion(modelRequestOptions);
+                            pendingToolcallFeedback = undefined;
                             if (this._turnGeneration !== myGeneration) return;
                             // @ts-expect-error 这里的task_status可能通过前端的请求被随时中止
                             if (this.task_status === 'stopped') {
                                 break;
                             }
 
+                            // 拒绝原因是给模型的协议文本，不参与本地化。
+                            const rejectionReason = toolcallRejection
+                                ? (typeof toolcallRejection.message === 'string' && toolcallRejection.message.trim()) ||
+                                  'The previous tool call was rejected. Check the tool name and arguments before retrying.'
+                                : undefined;
                             const materializedExtensionEvents = await this.extensions.checkpoint('after_completion', {
                                 includeSupplements: false
                             });
@@ -3827,6 +4188,8 @@ export class TaskState {
                             const hasToolCalls = await this.processToolCalls();
                             if (this._turnGeneration !== myGeneration) return;
                             if (hasToolCalls) {
+                                // 工具结果沿用当前 assistant 消息，只在下一次请求的 TailCard 中附带拒绝原因。
+                                pendingToolcallFeedback = rejectionReason;
                                 const materializedExtensionEventsAfterTools = await this.extensions.checkpoint(
                                     'after_tools',
                                     {
@@ -3855,6 +4218,7 @@ export class TaskState {
                                 continue;
                             }
 
+                            if (await this.materializePendingUserInputs(myGeneration)) continue;
                             const materializedExtensionEventsBeforeFinish =
                                 await this.extensions.checkpoint('before_finish');
                             if (this._turnGeneration !== myGeneration) return;
@@ -3872,9 +4236,9 @@ export class TaskState {
                             let turnRejected: boolean;
                             let turnRejectedReason: string = '';
 
-                            if (abortedByToolcallHook) {
+                            if (rejectionReason) {
                                 turnRejected = true;
-                                turnRejectedReason = '';
+                                turnRejectedReason = rejectionReason;
                             } else {
                                 const checkHooks = await TelemetryOperationRegistry.aroundOperation(
                                     new TelemetryOperation('hook.before_finish_turn'),
@@ -3901,7 +4265,10 @@ export class TaskState {
                                 }
                             }
 
+                            if (this.inputQueue.hasPending) continue;
                             if (turnRejected === false) {
+                                if (!this.inputQueue.closeIfEmpty()) continue;
+                                acceptedTurn = true;
                                 shouldScheduleSessionMemoryUpdate = true;
                                 break;
                             } else {
@@ -3977,7 +4344,15 @@ export class TaskState {
                         // turn 自然终止：以错误 part 收尾（模型服务错误等不可恢复错误）时标记
                         // failed，供侧栏/任务列表区分失败与正常完成。用户停止与压缩暂停已
                         // 先行置 stopped，不会进入此分支。
-                        this.task_status = this.lastAssistantMessageEndsWithError() ? 'failed' : 'stopped';
+                        const failed = this.lastAssistantMessageEndsWithError();
+                        this.task_status = failed ? 'failed' : 'stopped';
+                        const goalStatus = this.goal_state?.status;
+                        this.finished_successfully =
+                            acceptedTurn &&
+                            !failed &&
+                            (!goalStatus || goalStatus === 'complete' || goalStatus === 'cleared') &&
+                            (this.lastTerminationState === null || this.lastTerminationState === 'finished');
+                        this.waiting_for_reply = acceptedTurn && !failed && this.lastTerminationState === 'question';
                     }
                     if (!skipInterruptedTurnHooks) {
                         try {
@@ -3998,6 +4373,8 @@ export class TaskState {
                         this.recordMicrocompactAssistantCompleted(completedAt);
                     }
                     this.extensions.onTurnSettled();
+                    this.inputQueue.returnPending();
+                    this.publishInputQueue();
                     this.persistLater();
                     this.sendSubscriptionFeedback();
                     this.task_manager_state.publishTaskListUpdate();
@@ -4013,7 +4390,9 @@ export class TaskState {
                     }
                     throw turnSettleErr;
                 } finally {
+                    removeToolcallFeedback();
                     if (this._turnGeneration === myGeneration) {
+                        this.inputQueue.accepting = false;
                         this._turnRunning = false;
                         this._activeTurnMetadata = undefined;
                         this._activeModelRequestOptions = undefined;

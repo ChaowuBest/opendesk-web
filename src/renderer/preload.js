@@ -169,8 +169,8 @@ function exposeTaskManagerAPI() {
                 throw new Error(result.message);
             }
         },
-        removeTask: async (taskId) => {
-            const result = await ipcRenderer.invoke('taskManager:removeTask', taskId);
+        removeTask: async (taskId, includeRemovedIds = false) => {
+            const result = await ipcRenderer.invoke('taskManager:removeTask', taskId, includeRemovedIds);
             if (result.status === 'ok') {
                 return result.data;
             } else {
@@ -211,6 +211,30 @@ function exposeTaskManagerAPI() {
                 console.error('rename task failed', result.message);
                 throw new Error(result.message);
             }
+        },
+        getTaskView: async () => {
+            const result = await ipcRenderer.invoke('taskManager:getTaskView');
+            if (result.status !== 'ok') {
+                console.error('get task view failed', result.message);
+                throw new Error(result.message);
+            }
+            return result.data;
+        },
+        toggleFavoriteTask: async (taskId) => {
+            const result = await ipcRenderer.invoke('taskManager:toggleFavoriteTask', taskId);
+            if (result.status !== 'ok') {
+                console.error('toggle favorite task failed', result.message);
+                throw new Error(result.message);
+            }
+            return result.data;
+        },
+        migrateLegacyFavorites: async (taskIds) => {
+            const result = await ipcRenderer.invoke('taskManager:migrateLegacyFavorites', taskIds);
+            if (result.status !== 'ok') {
+                console.error('migrate legacy favorites failed', result.message);
+                throw new Error(result.message);
+            }
+            return result.data;
         },
         updateTaskWorkspace: async (taskId, newWorkspace) => {
             const result = await ipcRenderer.invoke('taskManager:updateTaskWorkspace', taskId, newWorkspace);
@@ -324,8 +348,8 @@ function exposeTaskManagerAPI() {
             }
             return result.data;
         },
-        addGoalSupplement: async (taskId, content) => {
-            const result = await ipcRenderer.invoke('taskManager:addGoalSupplement', taskId, content);
+        addGoalSupplement: async (taskId, details) => {
+            const result = await ipcRenderer.invoke('taskManager:addGoalSupplement', taskId, details);
             if (result.status !== 'ok') {
                 throw new Error(result.message);
             }
@@ -470,6 +494,19 @@ function exposeTaskManagerAPI() {
                 throw new Error(result.message);
             }
             return result.data;
+        },
+        steerMessage: (taskId, details) => ipcRenderer.invoke('taskManager:steerMessage', taskId, details),
+        removeReturnedInput: async (taskId, inputId) => {
+            const result = await ipcRenderer.invoke('taskManager:removeReturnedInput', taskId, inputId);
+            if (result.status !== 'ok') throw new Error(result.message);
+        },
+        removePendingUserInput: async (taskId, inputId) => {
+            const result = await ipcRenderer.invoke('taskManager:removePendingUserInput', taskId, inputId);
+            if (result.status !== 'ok') throw new Error(result.message);
+        },
+        movePendingUserInputToFront: async (taskId, inputId) => {
+            const result = await ipcRenderer.invoke('taskManager:movePendingUserInputToFront', taskId, inputId);
+            if (result.status !== 'ok') throw new Error(result.message);
         },
         submitMessage: async (taskId, message) => {
             const result = await ipcRenderer.invoke('taskManager:submitMessage', taskId, message);
@@ -1302,6 +1339,12 @@ if (shouldExposeMainWindowAPIs()) {
             if (result.status !== 'ok') throw new Error(result.message);
             return result.data;
         },
+        // 关闭自动下载后：available 态由用户显式下载安装包
+        download: async () => {
+            const result = await ipcRenderer.invoke('updater:download');
+            if (result.status !== 'ok') throw new Error(result.message);
+            return result.data;
+        },
         restart: async () => {
             const result = await ipcRenderer.invoke('updater:restart');
             if (result.status !== 'ok') throw new Error(result.message);
@@ -1507,8 +1550,8 @@ if (shouldExposeMainWindowAPIs()) {
             return result.data;
         },
         listShells: () => ipcRenderer.invoke('setting:listShells'),
-        loadSettingObject: async () => {
-            const result = await ipcRenderer.invoke('setting:loadSettingObject');
+        loadSettingObject: async (view) => {
+            const result = await ipcRenderer.invoke('setting:loadSettingObject', view);
             if (result.status !== 'ok') {
                 console.error('loading setting object failed', result.message);
                 throw new Error(result.message);

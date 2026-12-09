@@ -34,6 +34,9 @@ describe('task artifacts goal dialog (issue #265 unified fix)', () => {
             window,
             document: window.document,
             HTMLElement: window.HTMLElement,
+            HTMLButtonElement: window.HTMLButtonElement,
+            Element: window.Element,
+            Event: window.Event,
             CustomEvent: window.CustomEvent
         });
         (globalThis as any).window.alert = jest.fn();
@@ -103,5 +106,67 @@ describe('task artifacts goal dialog (issue #265 unified fix)', () => {
 
         expect(showInfoModal).not.toHaveBeenCalled();
         expect(host.switchToTaskPlan).toHaveBeenCalledTimes(1);
+    });
+
+    test('reopening an already visible creation form keeps the draft and does not rebuild the panel', async () => {
+        const { controller, host } = createController();
+        controller.setGoalState(null);
+        host.renderTaskPlanPanel.mockClear();
+
+        await controller.showGoalCreationForm();
+        expect(host.renderTaskPlanPanel).toHaveBeenCalledTimes(1);
+
+        // 用户在表单里写下目标后，又点了一次 agentinput 的「创建目标」
+        const draft = '把导出流程改成流式';
+        (controller as any)._goalCreationObjectiveDraft = draft;
+        host.switchToTaskPlan.mockClear();
+        host.renderTaskPlanPanel.mockClear();
+
+        await controller.showGoalCreationForm();
+
+        // 面板可见性要保证，但草稿不能被清空、面板不能重建（重建会连输入框内容一起丢）
+        expect(host.switchToTaskPlan).toHaveBeenCalledTimes(1);
+        expect(host.renderTaskPlanPanel).not.toHaveBeenCalled();
+        expect((controller as any)._goalCreationObjectiveDraft).toBe(draft);
+    });
+
+    test('goal action 回包直接赋值时会同步失效签名缓存', async () => {
+        const activeGoal = { id: 'goal-sig', status: 'active', revision: 1, objective: '原始目标' };
+        const paused = { ...activeGoal, status: 'paused', revision: 2 };
+        (window as any).taskManagerAPI = { pauseGoal: async () => ({ ok: true, summary: paused }) };
+
+        // 真实按钮路径：点击 pause 后回包 summary 会被直接赋给 _goalState
+        const root = document.createElement('div');
+        root.attachShadow({ mode: 'open' });
+        const button = document.createElement('button');
+        button.setAttribute('data-goal-action', 'pause');
+        root.shadowRoot!.appendChild(button);
+
+        const host = {
+            element: root,
+            getShadowRoot: () => root.shadowRoot,
+            getTaskId: () => 'task-1',
+            isTaskRunning: () => false,
+            switchToTaskPlan: jest.fn(),
+            syncTaskPlanVisibility: jest.fn(),
+            renderTaskPlanPanel: jest.fn(),
+            translate: createTranslate()
+        };
+        const { TaskArtifactsGoalController } =
+            await import('../../../renderer/components/taskartifacts-goal/controller.js');
+        const ctrl: any = new TaskArtifactsGoalController(host as any);
+        ctrl.setGoalState(activeGoal);
+        expect(ctrl._lastGoalSignature).toBe(JSON.stringify(activeGoal));
+
+        const clickEvent: any = new window.Event('click', { bubbles: true });
+        Object.defineProperty(clickEvent, 'target', { value: button });
+        await ctrl._onGoalSectionClick(clickEvent);
+
+        expect(ctrl._goalState.status).toBe('paused');
+        // 关键：签名必须失效，否则后续下发与首次相同的内容会被整轮吞掉
+        expect(ctrl._lastGoalSignature).toBeUndefined();
+
+        ctrl.setGoalState(activeGoal);
+        expect(ctrl._goalState.status).toBe('active');
     });
 });

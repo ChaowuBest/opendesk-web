@@ -46,6 +46,21 @@ import { getOpendeskDirectory } from '../../utils/setting.js';
 import { getPlatform } from '../../../platforms/base.js';
 import { getLocale } from '../../../locale/index.js';
 
+const builtinChannelNames = new Map<string, string>([
+    ['weixin', '微信'],
+    ['feishu', '飞书'],
+    ['whatsapp', 'WhatsApp'],
+    ['zalouser', 'Zalo'],
+    ['telegram', 'Telegram'],
+    ['discord', 'Discord'],
+    ['slack', 'Slack'],
+    ['signal', 'Signal']
+]);
+
+export function resolveChannelDisplayName(channelId: string, pluginLabel?: string): string {
+    return pluginLabel?.trim() || builtinChannelNames.get(channelId) || channelId;
+}
+
 export interface NativeChannelHostDeps {
     /** 返回指定 channel 的 OpenDesk 侧配置（applications.channelmgr.<channelId>） */
     getConfig: (channelId: string) => any;
@@ -74,11 +89,6 @@ export interface NativeChannelEntry {
 /** 缓存的账号条目 */
 interface CachedAccount {
     account: ChannelAccount;
-}
-
-function resolveDisplayLabel(label: string | Record<string, string>, fallback: string): string {
-    // 按当前界面语言解析（字符串原样；对象按 BCP-47 主标签匹配，无匹配回退第一个条目）
-    return resolvePluginLocalizedText(label, getLocale()) ?? fallback;
 }
 
 /** 将原生入站消息映射为内部 InboundChannelMessage，并记录 target → chatType。 */
@@ -113,10 +123,6 @@ export class NativeChannelAdapter implements ChannelPlugin {
     readonly id: string;
     readonly capabilities: ChannelCapabilities;
 
-    /** 渠道原始 label（string 或本地化映射），meta.label 按读取时的界面语言动态解析 */
-    private readonly rawLabel: string | Record<string, string>;
-    private readonly rawMetaDescription: string | undefined;
-
     /** recipientId → 会话形态，入站时记录，出站时推断 chatType */
     private readonly targetTypes = new Map<string, { chatType: 'direct' | 'group'; groupId?: string }>();
     private cachedAccounts: CachedAccount[] = [];
@@ -128,8 +134,6 @@ export class NativeChannelAdapter implements ChannelPlugin {
         private readonly deps: NativeChannelHostDeps
     ) {
         this.id = channel.meta.id;
-        this.rawLabel = channel.meta.label;
-        this.rawMetaDescription = channel.meta.description;
         this.capabilities = {
             chatTypes: channel.capabilities.chatTypes,
             media: channel.capabilities.media,
@@ -140,10 +144,11 @@ export class NativeChannelAdapter implements ChannelPlugin {
 
     /** 每次访问按当前界面语言重新解析 label，语言切换后展示随之更新 */
     get meta(): ChannelMeta {
+        const { label, description, aliases } = this.channel.meta;
         return {
-            label: resolveDisplayLabel(this.rawLabel, this.id),
-            description: this.rawMetaDescription,
-            aliases: this.channel.meta.aliases
+            label: resolveChannelDisplayName(this.id, resolvePluginLocalizedText(label, getLocale())),
+            description,
+            aliases
         };
     }
 

@@ -9,6 +9,51 @@ const taskViewStyles = readFileSync(new URL('../../../renderer/styles/custom.css
     .replace(/\s+/g, '');
 
 describe('task-view GUI output modes', () => {
+    test('renders formulas in a completed reasoning summary', () => {
+        const root = document.createElement('div');
+        root.innerHTML = TaskViewClass.createReasoningPartHtml(String.raw`**分析**，设 \(a\) 为实数。`);
+        expect(root.querySelector('.reasoning-content .katex')).not.toBeNull();
+        expect(root.querySelector('.reasoning-content strong')?.textContent).toBe('分析');
+    });
+
+    test('keeps reasoning with code-only or unclosed delimiters in plain text', () => {
+        const root = document.createElement('div');
+        const summary = '**outline** `\\(code\\)` then \\(unfinished';
+        root.innerHTML = TaskViewClass.createReasoningPartHtml(summary);
+        expect(root.querySelector('.reasoning-content')?.textContent).toBe(summary);
+        expect(root.querySelector('strong, .katex')).toBeNull();
+    });
+
+    test('keeps very long reasoning available without synchronous Markdown rendering', () => {
+        const root = document.createElement('div');
+        const summary = 'reasoning '.repeat(2000) + String.raw`\(x\)`;
+        root.innerHTML = TaskViewClass.createReasoningPartHtml(summary);
+        expect(root.querySelector('.reasoning-content')?.textContent).toBe(summary);
+        expect(root.querySelector('.katex')).toBeNull();
+    });
+
+    test('preserves complex reasoning as plain text when Markdown parsing is skipped', () => {
+        const root = document.createElement('div');
+        const summary = String.raw`\(x\) ` + '*a'.repeat(8000);
+        root.innerHTML = TaskViewClass.createReasoningPartHtml(summary);
+        expect(root.querySelector('.reasoning-content')?.textContent).toBe(summary);
+        expect(root.querySelector('.katex')).toBeNull();
+    });
+
+    test('renders reasoning formulas without creating links, images or interactive previews', () => {
+        const root = document.createElement('div');
+        const summary =
+            String.raw`分析 \(x\) [资料](https://example.test) ![示意图](https://example.test/image.png)` +
+            '\n\n```mermaid\nflowchart LR\n```';
+        root.innerHTML = TaskViewClass.createReasoningPartHtml(summary);
+        const content = root.querySelector('.reasoning-content');
+        expect(content?.querySelector('.katex')).not.toBeNull();
+        expect(content?.querySelector('a, img, [data-mermaid-code]')).toBeNull();
+        expect(content?.textContent).toContain('资料');
+        expect(content?.textContent).toContain('示意图');
+        expect(content?.querySelector('code')?.textContent).toContain('flowchart LR');
+    });
+
     // 生产 preload 的 setting:changed 是共享分发（settingChangedDispatcher 多播），
     // 桩需保存全部订阅者（taskview 与 locale.ts 都会订阅）并保留触发入口
     const settingChangedSubscribers: Array<(setting: Record<string, any>) => void> = [];
@@ -171,6 +216,77 @@ describe('task-view GUI output modes', () => {
         };
     }
 
+    test('changing language updates completed cards without replaying task or queue state', async () => {
+        notifySettingChanged({ locale: 'en-US' });
+        const completed = toolPart(1, 1);
+        const live = toolPart(2, 1);
+        live.toolcalls[0].status = 'running';
+        live.rendered = '正在执行';
+        const localized = [1, 2].map((id) => ({
+            type: 'tool_call',
+            toolcalls: [{ id: `call-${id}`, status: 'success', rendered: 'Read File', display_name: 'Read File' }]
+        }));
+        (window.taskManagerAPI.getFullTask as jest.Mock).mockResolvedValue({
+            chat_context: { messages: [{ content: localized }] }
+        } as never);
+        const view = {
+            isConnected: true,
+            task_id: 'task',
+            _historyMessages: [{ content: [completed, live] }],
+            _assistantPartsByMessage: new Map(),
+            _rerenderAssistantOutputsForModeChange: jest.fn()
+        };
+        await TaskViewClass.prototype._refreshLocalizedToolCards.call(view, 'en-US');
+        expect(completed.rendered).toBe('Read File');
+        expect(live.rendered).toBe('正在执行');
+        expect(view._rerenderAssistantOutputsForModeChange).toHaveBeenCalledTimes(1);
+    });
+
+    test('switches the running tool label and mixed batch of cards from Japanese to Turkish', async () => {
+        (window as any).localeAPI = {
+            getLocalePacks: () => ({
+                availableLocales: ['ja-JP', 'tr-TR'],
+                incrementsByTag: {},
+                fallbackByTag: {}
+            })
+        };
+        try {
+            notifySettingChanged({ locale: 'ja-JP' });
+            const part = {
+                type: 'tool_call',
+                rendered: 'スキルを呼び出す',
+                toolcalls: [
+                    { id: 'skill', status: 'success', display_name: '读取技能' },
+                    { id: 'ask', status: 'running', display_name: '询问用户' }
+                ]
+            };
+            const translated = {
+                type: 'tool_call',
+                rendered: 'Beceri çağır',
+                toolcalls: [
+                    { id: 'skill', status: 'success', display_name: 'Beceri yükle', rendered: 'Beceri çağır' },
+                    { id: 'ask', status: 'running', display_name: 'Kullanıcıya sor' }
+                ]
+            };
+            (window.taskManagerAPI.getFullTask as jest.Mock).mockResolvedValue({
+                chat_context: { messages: [{ content: [translated] }] }
+            } as never);
+            const view = {
+                isConnected: true,
+                task_id: 'task',
+                _historyMessages: [{ content: [part] }],
+                _assistantPartsByMessage: new Map(),
+                _rerenderAssistantOutputsForModeChange: jest.fn()
+            };
+            notifySettingChanged({ locale: 'tr-TR' });
+            await TaskViewClass.prototype._refreshLocalizedToolCards.call(view, 'tr-TR');
+            expect(part.rendered).toBe('Beceri çağır');
+            expect(part.toolcalls.map((call) => call.display_name)).toEqual(['Beceri yükle', 'Kullanıcıya sor']);
+        } finally {
+            delete (window as any).localeAPI;
+        }
+    });
+
     function transcript() {
         return [
             { type: 'reasoning', rendered: '分析现有结构' },
@@ -232,6 +348,73 @@ describe('task-view GUI output modes', () => {
         expect(completedToggle.getAttribute('aria-expanded')).toBe('true');
         expect(view.querySelector('.od-completed-process-detail')?.classList.contains('is-open')).toBe(true);
         expect(view.querySelectorAll('.mainline-tool-card')).toHaveLength(30);
+    });
+
+    test('turn ending with an error keeps the error bubble visible after the final text', () => {
+        const view = createView();
+        view.innerHTML = view.renderAssistantMessage({
+            message_id: 'message-error-tail',
+            content: [
+                { type: 'reasoning', rendered: '分析过程' },
+                { type: 'text', text: '最终回复', rendered: '<p>最终回复</p>' },
+                { type: 'error', rendered: '<p>模型服务错误：403</p>' }
+            ],
+            timestamp: Date.now()
+        });
+
+        // 错误气泡不折叠进「查看过程」：渲染在折叠区外、最终结果正文之后
+        const errorBody = view.querySelector('.od-stage-error') as HTMLElement;
+        expect(errorBody).not.toBeNull();
+        expect(errorBody.textContent).toContain('模型服务错误');
+        const completedProcess = view.querySelector('.od-completed-process') as HTMLElement;
+        expect(completedProcess).not.toBeNull();
+        expect(completedProcess.contains(errorBody)).toBe(false);
+        const finalResult = view.querySelector('.od-final-result') as HTMLElement;
+        expect(finalResult).not.toBeNull();
+        expect(finalResult.textContent).toContain('最终回复');
+        const flow = view.querySelector('.od-assistant-output-flow') as HTMLElement;
+        const flowChildren = Array.from(flow.children);
+        expect(flowChildren.indexOf(errorBody)).toBeGreaterThan(flowChildren.indexOf(finalResult));
+
+        // 展开折叠区后错误也不应出现在过程内容里
+        const completedToggle = view.querySelector('[data-completed-process-toggle]') as HTMLElement;
+        view._handleProcessToggleClick({ target: completedToggle, preventDefault() {}, stopPropagation() {} });
+        expect(view.querySelector('.od-completed-process-detail')?.contains(errorBody)).toBe(false);
+    });
+
+    test('multiple trailing errors stay visible and ordered after the final text', () => {
+        const view = createView();
+        view.innerHTML = view.renderAssistantMessage({
+            message_id: 'message-error-tail-multi',
+            content: [
+                { type: 'reasoning', rendered: '分析过程' },
+                { type: 'text', text: '最终回复', rendered: '<p>最终回复</p>' },
+                { type: 'error', rendered: '<p>模型服务错误：403</p>' },
+                { type: 'error', rendered: '<p>重试仍失败：请求超时</p>' }
+            ],
+            timestamp: Date.now()
+        });
+
+        const flow = view.querySelector('.od-assistant-output-flow') as HTMLElement;
+        const flowChildren = Array.from(flow.children);
+        const finalResult = view.querySelector('.od-final-result') as HTMLElement;
+        const completedProcess = view.querySelector('.od-completed-process') as HTMLElement;
+        const errorBodies = Array.from(view.querySelectorAll('.od-stage-error')) as HTMLElement[];
+        expect(errorBodies).toHaveLength(2);
+        for (const errorBody of errorBodies) {
+            expect(completedProcess.contains(errorBody)).toBe(false);
+            expect(flowChildren.indexOf(errorBody)).toBeGreaterThan(flowChildren.indexOf(finalResult));
+        }
+        // 两个错误保持原始 part 顺序，且内容未串位
+        expect(flowChildren.indexOf(errorBodies[0])).toBeLessThan(flowChildren.indexOf(errorBodies[1]));
+        expect(errorBodies[0].textContent).toContain('403');
+        expect(errorBodies[1].textContent).toContain('超时');
+    });
+
+    test('trailing error bubbles keep spacing and follow the theme danger color', () => {
+        expect(taskViewStyles).toMatch(/\.od-final-result\+\.od-stage-error\{[^}]*margin-top:8px;/);
+        expect(taskViewStyles).toMatch(/\.od-stage-error\+\.od-stage-error\{[^}]*margin-top:6px;/);
+        expect(taskViewStyles).toMatch(/\.od-stage-error\{[^}]*color:var\(--ctx-danger,#c2413a\);/);
     });
 
     test('completed output safely renders Markdown text when rendered HTML is missing', () => {
@@ -1102,6 +1285,14 @@ describe('task-view GUI output modes', () => {
         expect(label?.textContent?.trim()).toBe('正在');
         expect(target?.textContent?.trim()).toBe('读取文件');
         expect(done?.textContent?.trim()).toBe('已调用 2 个工具');
+
+        notifySettingChanged({ locale: 'en-US' });
+        runningTool.toolcalls[0].display_name = 'Read File';
+        view.innerHTML = view._renderAssistantOutputHtml([doneTools, runningTool], {
+            isRunning: true,
+            messageId: 'message-status-segments'
+        });
+        expect(view.querySelector('.od-running-status')?.textContent).toContain('Read File, Called 2 tool calls');
     });
 
     test('running status highlights verb and tool name as inline code', () => {

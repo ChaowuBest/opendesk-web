@@ -141,7 +141,7 @@ describe('task-view message queue', () => {
             'message-queue-panel',
             class extends HTMLElement {
                 setCallbacks() {}
-                setQueue() {}
+                setQueue = jest.fn();
             }
         );
 
@@ -153,6 +153,507 @@ describe('task-view message queue', () => {
         window.taskManagerAPI = {
             submitMessage
         };
+    });
+
+    test('steering sends input without stopping or submitting a replacement turn', async () => {
+        const steerMessage = jest.fn(async () => ({ status: 'ok' }));
+        const interruptForNewMessage = jest.fn();
+        window.taskManagerAPI = { steerMessage, interruptForNewMessage, submitMessage };
+        const view = document.createElement('task-view') as any;
+        view.task_id = 'steer-task';
+        view._steeringTurnId = 'turn-a';
+        view.task_status = 'running';
+        view._handleRunningGoalInput = jest.fn(async () => 'not-goal');
+        await view._submitSteeringInput({ message: 'new requirement' });
+        expect(steerMessage).toHaveBeenCalledWith('steer-task', {
+            message: 'new requirement',
+            expectedTurnId: 'turn-a',
+            inputId: expect.any(String),
+            attachedImages: [],
+            attachedFilePaths: []
+        });
+        expect(interruptForNewMessage).not.toHaveBeenCalled();
+        expect(submitMessage).not.toHaveBeenCalled();
+        expect(view.task_status).toBe('running');
+    });
+
+    test('rejected steering retains the message in the queue', async () => {
+        window.taskManagerAPI = { steerMessage: jest.fn(async () => ({ status: 'error', code: 'settling' })) };
+        const view = document.createElement('task-view') as any;
+        view.task_id = 'steer-task';
+        view._steeringTurnId = 'turn-a';
+        view.task_status = 'running';
+        view._handleRunningGoalInput = jest.fn(async () => 'not-goal');
+        await view._submitSteeringInput({ message: 'keep this input' });
+        expect(view.messageQueue).toEqual([expect.objectContaining({ message: 'keep this input' })]);
+    });
+
+    test('a steer keeps the turn observed at submission even when asynchronous routing sees a newer turn', async () => {
+        const steerMessage = jest.fn(async () => ({ status: 'error', code: 'turn_mismatch' }));
+        window.taskManagerAPI = { steerMessage, submitMessage };
+        const view = document.createElement('task-view') as any;
+        view.task_id = 'steer-task';
+        view.task_status = 'running';
+        view._steeringTurnId = 'turn-a';
+        view._handleRunningGoalInput = jest.fn(async () => {
+            view._steeringTurnId = 'turn-b';
+            return 'not-goal';
+        });
+        await view._submitSteeringInput({ message: 'for turn a' });
+        expect(steerMessage).toHaveBeenCalledWith('steer-task', expect.objectContaining({ expectedTurnId: 'turn-a' }));
+        expect(view.messageQueue).toEqual([expect.objectContaining({ message: 'for turn a' })]);
+        expect(submitMessage).not.toHaveBeenCalled();
+    });
+
+    test.each(['turn_mismatch', 'settling'])(
+        'a rejected steer never auto-starts over a backend turn when the view is stale (%s)',
+        async (code) => {
+            window.taskManagerAPI = { steerMessage: jest.fn(async () => ({ status: 'error', code })) };
+            const view = document.createElement('task-view') as any;
+            view.task_id = 'steer-task';
+            view.task_status = 'running';
+            view._steeringTurnId = 'turn-a';
+            view._handleRunningGoalInput = jest.fn(async () => {
+                view.task_status = 'stopped';
+                return 'not-goal';
+            });
+            view._autoSendQueueMessages = jest.fn();
+            await view._submitSteeringInput({ message: 'preserve without replacing turn b' });
+            expect(view.messageQueue).toEqual([
+                expect.objectContaining({ message: 'preserve without replacing turn b' })
+            ]);
+            expect(view._autoSendQueueMessages).not.toHaveBeenCalled();
+        }
+    );
+
+    test('steered images are forwarded to the backend without queueing', async () => {
+        const steerMessage = jest.fn(async () => ({ status: 'ok' }));
+        window.taskManagerAPI = { steerMessage };
+        const view = document.createElement('task-view') as any;
+        view.task_id = 'steer-task';
+        view.task_status = 'running';
+        view._steeringTurnId = 'turn-a';
+        view._handleRunningGoalInput = jest.fn(async () => 'not-goal');
+        await view._submitSteeringInput({
+            message: 'with image',
+            attachedImages: ['data:image/png;base64,AA==']
+        });
+        expect(steerMessage).toHaveBeenCalledWith('steer-task', {
+            message: 'with image',
+            inputId: expect.any(String),
+            expectedTurnId: 'turn-a',
+            attachedImages: ['data:image/png;base64,AA=='],
+            attachedFilePaths: []
+        });
+        expect(view.messageQueue).toEqual([]);
+    });
+
+    test('steered files are forwarded to the backend and unsupported types fall back to the queue', async () => {
+        const steerMessage = jest.fn(async (_taskId, request) => {
+            if (request.attachedFilePaths?.some((filePath) => filePath.endsWith('.html')))
+                return {
+                    status: 'error',
+                    code: 'unsupported_file',
+                    messageKey: 'renderer.agentInput.unsupportedFile.message',
+                    messageArgs: { extensions: '.html', supportedExtensions: '.txt' }
+                };
+            return { status: 'ok' };
+        });
+        window.taskManagerAPI = { steerMessage };
+        const view = document.createElement('task-view') as any;
+        view.task_id = 'steer-task';
+        view.task_status = 'running';
+        view._steeringTurnId = 'turn-a';
+        view._handleRunningGoalInput = jest.fn(async () => 'not-goal');
+        view._autoSendQueueMessages = jest.fn();
+        await view._submitSteeringInput({ message: 'supported file', attachedFilePaths: ['/tmp/notes.txt'] });
+        expect(steerMessage).toHaveBeenCalledWith(
+            'steer-task',
+            expect.objectContaining({ message: 'supported file', attachedFilePaths: ['/tmp/notes.txt'] })
+        );
+        expect(view.messageQueue).toEqual([]);
+        await view._submitSteeringInput({ message: 'bad file', attachedFilePaths: ['/tmp/notes.html'] });
+        // 不支持的类型保留在排队列表，等待用户编辑后重试
+        expect(view.messageQueue).toEqual([
+            expect.objectContaining({
+                message: 'bad file',
+                attachedFilePaths: ['/tmp/notes.html'],
+                attachedImages: []
+            })
+        ]);
+    });
+
+    test('steered images keep the queue fallback when no turn is known yet', async () => {
+        const steerMessage = jest.fn();
+        window.taskManagerAPI = { steerMessage };
+        const view = document.createElement('task-view') as any;
+        view.task_id = 'steer-task';
+        view.task_status = 'running';
+        view._handleRunningGoalInput = jest.fn(async () => 'not-goal');
+        await view._submitSteeringInput({ message: 'no target yet', attachedImages: ['data:image/png;base64,AA=='] });
+        expect(steerMessage).not.toHaveBeenCalled();
+        expect(view.messageQueue).toEqual([
+            expect.objectContaining({ message: 'no target yet', attachedImages: ['data:image/png;base64,AA=='] })
+        ]);
+    });
+
+    test('pending steering renders in the shared queue panel with a pending marker', () => {
+        const view = document.createElement('task-view') as any;
+        view.innerHTML = '<message-queue-panel id="message-queue-panel"></message-queue-panel>';
+        view.task_status = 'running';
+        view.messageQueue = [];
+        view.pendingUserInputs = [{ id: 'one', text: '<img src=x onerror=alert(1)>' }];
+        view._updateMessageQueuePanel();
+        const panel = view.querySelector('#message-queue-panel');
+        // 引导消息与排队消息合并到同一面板，带 pendingInputId 标记供操作路由
+        expect(panel.setQueue).toHaveBeenLastCalledWith(
+            [
+                {
+                    id: 'one',
+                    message: '<img src=x onerror=alert(1)>',
+                    attachedFilePaths: [],
+                    attachedImages: [],
+                    pendingInputId: 'one',
+                    groupIndex: 0
+                }
+            ],
+            { activeGoalRunning: false, running: true }
+        );
+        // 不再创建独立的只读 pending 面板
+        expect(view.querySelector('#pending-user-inputs')).toBeNull();
+    });
+
+    test('queue panel lists pending inputs ahead of queued messages', () => {
+        const view = document.createElement('task-view') as any;
+        view.innerHTML = '<message-queue-panel id="message-queue-panel"></message-queue-panel>';
+        view.task_status = 'running';
+        view.messageQueue = [{ id: 'q1', message: 'queued', attachedFilePaths: [], attachedImages: [] }];
+        view.pendingUserInputs = [{ id: 'p1', text: 'steer' }];
+        view._updateMessageQueuePanel();
+        const panel = view.querySelector('#message-queue-panel');
+        // pending 在下一次模型调用注入，先于排队消息发送，面板顺序应与执行顺序一致
+        expect(panel.setQueue).toHaveBeenLastCalledWith(
+            [
+                expect.objectContaining({ id: 'p1', pendingInputId: 'p1', groupIndex: 0 }),
+                expect.objectContaining({ id: 'q1', groupIndex: 0 })
+            ],
+            { activeGoalRunning: false, running: true }
+        );
+    });
+
+    test('pending steering item can be deleted from the shared queue panel', async () => {
+        const view = queuedSteeringView();
+        view.innerHTML = '<message-queue-panel id="message-queue-panel"></message-queue-panel>';
+        const removePendingUserInput = jest.fn(async () => undefined);
+        window.taskManagerAPI = {
+            submitMessage,
+            removePendingUserInput,
+            removeReturnedInput: jest.fn(async () => undefined)
+        };
+        view.messageQueue = [];
+        view.pendingUserInputs = [{ id: 'pending-1', text: 'steer text' }];
+        expect(await view.removeFromMessageQueue('pending-1')).toBe(true);
+        expect(removePendingUserInput).toHaveBeenCalledWith('queue-steer', 'pending-1');
+        expect(view.pendingUserInputs).toEqual([]);
+    });
+
+    test('pending steering with images lists them in the shared queue panel', () => {
+        const view = document.createElement('task-view') as any;
+        view.innerHTML = '<message-queue-panel id="message-queue-panel"></message-queue-panel>';
+        view.task_status = 'running';
+        view.messageQueue = [];
+        view.pendingUserInputs = [{ id: 'img', text: 'see this', imageDataUris: ['data:image/png;base64,AA=='] }];
+        view._updateMessageQueuePanel();
+        expect(view.querySelector('#message-queue-panel').setQueue).toHaveBeenLastCalledWith(
+            [
+                expect.objectContaining({
+                    id: 'img',
+                    message: 'see this',
+                    attachedImages: ['data:image/png;base64,AA=='],
+                    pendingInputId: 'img'
+                })
+            ],
+            { activeGoalRunning: false, running: true }
+        );
+    });
+
+    test('returned inputs mirror steered attachments into the editable queue', () => {
+        const view = document.createElement('task-view') as any;
+        view.innerHTML = '<message-queue-panel id="message-queue-panel"></message-queue-panel>';
+        view.task_status = 'stopped';
+        view.messageQueue = [];
+        view._applyInputQueueState({
+            stop_requested_by_user: true,
+            steering_turn_id: null,
+            returned_user_inputs: [
+                {
+                    id: 'r1',
+                    text: 'kept attachments',
+                    imageDataUris: ['data:image/png;base64,AA=='],
+                    attachedFilePaths: ['/tmp/notes.txt']
+                }
+            ],
+            pending_user_inputs: []
+        });
+        expect(view.messageQueue).toEqual([
+            expect.objectContaining({
+                id: 'r1',
+                message: 'kept attachments',
+                attachedImages: ['data:image/png;base64,AA=='],
+                attachedFilePaths: ['/tmp/notes.txt'],
+                returnedInputId: 'r1'
+            })
+        ]);
+    });
+
+    test('sending a pending steering item immediately withdraws and submits it as an ordinary message', async () => {
+        const view = queuedSteeringView();
+        view.innerHTML = '<message-queue-panel id="message-queue-panel"></message-queue-panel>';
+        const removePendingUserInput = jest.fn(async () => undefined);
+        const interruptForNewMessage = jest.fn(async () => undefined);
+        window.taskManagerAPI = { submitMessage, removePendingUserInput, interruptForNewMessage };
+        view.messageQueue = [];
+        view.pendingUserInputs = [{ id: 'pending-1', text: 'steer text' }];
+        await view.sendQueueMessageImmediately('pending-1');
+        expect(removePendingUserInput).toHaveBeenCalledWith('queue-steer', 'pending-1');
+        expect(submitMessage).toHaveBeenCalledWith('queue-steer', expect.objectContaining({ message: 'steer text' }));
+        expect(view.messageQueue).toEqual([]);
+    });
+
+    test('sending a pending steering item with images submits the images along', async () => {
+        const view = queuedSteeringView();
+        view.innerHTML = '<message-queue-panel id="message-queue-panel"></message-queue-panel>';
+        const removePendingUserInput = jest.fn(async () => undefined);
+        const interruptForNewMessage = jest.fn(async () => undefined);
+        window.taskManagerAPI = { submitMessage, removePendingUserInput, interruptForNewMessage };
+        view.messageQueue = [];
+        view.pendingUserInputs = [
+            { id: 'pending-img', text: 'steer image', imageDataUris: ['data:image/png;base64,AA=='] }
+        ];
+        await view.sendQueueMessageImmediately('pending-img');
+        expect(submitMessage).toHaveBeenCalledWith(
+            'queue-steer',
+            expect.objectContaining({ message: 'steer image', attachedImages: ['data:image/png;base64,AA=='] })
+        );
+        expect(view.messageQueue).toEqual([]);
+    });
+
+    test('pinning a queued message moves it to the front of the local queue', () => {
+        const view = queuedSteeringView();
+        view.pinTopQueueMessage('second');
+        expect(view.messageQueue.map((item: any) => item.id)).toEqual(['second', 'first', 'third']);
+    });
+
+    test('pinning a pending steering input reorders it locally and in the backend queue', async () => {
+        const view = queuedSteeringView();
+        view.messageQueue = [];
+        const movePendingUserInputToFront = jest.fn(async () => undefined);
+        window.taskManagerAPI = { submitMessage, movePendingUserInputToFront };
+        view.pendingUserInputs = [
+            { id: 'p1', text: 'one' },
+            { id: 'p2', text: 'two' }
+        ];
+        view.pinTopQueueMessage('p2');
+        expect(view.pendingUserInputs.map((input: any) => input.id)).toEqual(['p2', 'p1']);
+        expect(movePendingUserInputToFront).toHaveBeenCalledWith('queue-steer', 'p2');
+        await Promise.resolve();
+    });
+
+    function queuedSteeringView() {
+        const view = document.createElement('task-view') as any;
+        view.task_id = 'queue-steer';
+        view.task_status = 'running';
+        view._steeringTurnId = 'turn-a';
+        view._handleRunningGoalInput = jest.fn(async () => 'not-goal');
+        view.messageQueue = ['first', 'second', 'third'].map((id) => ({
+            id,
+            message: id,
+            attachedImages: [],
+            attachedFilePaths: []
+        }));
+        return view;
+    }
+
+    test('returned input snapshots deduplicate and only explicit sending can consume them', async () => {
+        const view = queuedSteeringView();
+        view.messageQueue = [];
+        view.task_status = 'stopped';
+        const state = {
+            returned_user_inputs: [
+                { id: 'candidate', text: 'candidate' },
+                { id: 'other', text: 'other' }
+            ],
+            stop_requested_by_user: true
+        };
+        view._applyInputQueueState(state);
+        view._applyInputQueueState(state);
+        view._autoSendQueueMessages();
+        expect(view.messageQueue).toHaveLength(2);
+        expect(submitMessage).not.toHaveBeenCalled();
+        await view.sendQueueMessageImmediately('candidate');
+        expect(submitMessage).toHaveBeenCalledWith(
+            'queue-steer',
+            expect.objectContaining({ message: 'candidate', returnedInputId: 'candidate' })
+        );
+        expect(view.messageQueue.map((item) => item.id)).toEqual(['other']);
+        view._queueAutoSendPaused = false;
+        view._autoSendQueueMessages();
+        expect(submitMessage).toHaveBeenCalledTimes(1);
+    });
+
+    test('failed explicit sending keeps the returned queue item available', async () => {
+        const view = queuedSteeringView();
+        view.messageQueue = [];
+        view.task_status = 'stopped';
+        view._applyInputQueueState({
+            returned_user_inputs: [{ id: 'candidate', text: 'candidate' }],
+            stop_requested_by_user: true
+        });
+        submitMessage.mockRejectedValueOnce(new Error('unavailable'));
+        await view.sendQueueMessageImmediately('candidate');
+        expect(view.messageQueue.map((item) => item.id)).toEqual(['candidate']);
+        expect(view._queueAutoSendPaused).toBe(true);
+    });
+
+    test.each(['edit', 'delete'])(
+        'returned input can be %s without leaving backend ownership behind',
+        async (action) => {
+            const view = queuedSteeringView();
+            view.messageQueue = [];
+            view.innerHTML = '<agent-input id="task-queue-steer-input"></agent-input>';
+            const input = view.querySelector('agent-input');
+            input.setText = jest.fn();
+            input.focus = jest.fn();
+            const removeReturnedInput = jest.fn(async () => undefined);
+            window.taskManagerAPI.removeReturnedInput = removeReturnedInput;
+            view._applyInputQueueState({
+                returned_user_inputs: [{ id: 'candidate', text: 'candidate' }],
+                stop_requested_by_user: true
+            });
+            if (action === 'edit') await view.editQueueMessage(view.messageQueue[0]);
+            else await view.removeFromMessageQueue('candidate');
+            expect(removeReturnedInput).toHaveBeenCalledWith('queue-steer', 'candidate');
+            expect(view.messageQueue).toEqual([]);
+            expect(submitMessage).not.toHaveBeenCalled();
+            if (action === 'edit') expect(input.setText).toHaveBeenCalledWith('candidate');
+        }
+    );
+
+    test('a failed backend removal keeps the returned item editable', async () => {
+        const view = queuedSteeringView();
+        view.messageQueue = [];
+        window.taskManagerAPI.removeReturnedInput = jest.fn(async () => {
+            throw new Error('unavailable');
+        });
+        view._applyInputQueueState({
+            returned_user_inputs: [{ id: 'candidate', text: 'candidate' }],
+            stop_requested_by_user: true
+        });
+        expect(await view.removeFromMessageQueue('candidate')).toBe(false);
+        expect(view.messageQueue).toHaveLength(1);
+    });
+
+    test('reload restores stopped candidates and pauses ordinary queued messages', async () => {
+        const view = queuedSteeringView();
+        view.innerHTML = '<div id="taskview-chat-history"></div>';
+        window.taskManagerAPI = {
+            submitMessage,
+            getFullTask: jest.fn(async () => ({
+                task_status: 'stopped',
+                stop_requested_by_user: true,
+                pending_user_inputs: [],
+                returned_user_inputs: [{ id: 'candidate', text: 'candidate' }],
+                chat_context: { messages: [] }
+            })),
+            getModelContextSize: jest.fn(async () => 0),
+            getTaskTodos: jest.fn(async () => [])
+        };
+        await view.reload();
+        await view.reload();
+        expect(view.messageQueue.map((item) => item.id)).toEqual(['first', 'second', 'third', 'candidate']);
+        expect(view.pendingUserInputs).toEqual([]);
+        expect(submitMessage).not.toHaveBeenCalled();
+    });
+
+    test.each(['hidden', 'reloading'])('a remote stop pauses the queue while the view is %s', async (mode) => {
+        const { view, receive } = await createStreamingSubscription();
+        try {
+            view.messageQueue = [{ id: 'ordinary', message: 'ordinary' }];
+            if (mode === 'hidden') view.style.display = 'none';
+            else view._reloading = true;
+            receive({
+                type: 'input_queue',
+                task_status: 'stopped',
+                stop_requested_by_user: true,
+                inputs: [],
+                returned_user_inputs: [{ id: 'candidate', text: 'candidate' }],
+                steering_turn_id: null
+            });
+            receive({ ...streamedText('stopped'), task_status: 'stopped' });
+            expect(view.messageQueue.map((item) => item.id)).toEqual(['ordinary', 'candidate']);
+            expect(view._queueAutoSendPaused).toBe(true);
+            expect(submitMessage).not.toHaveBeenCalled();
+        } finally {
+            view.remove();
+        }
+    });
+
+    test('a stale reload snapshot cannot overwrite a stop event received in a hidden view', async () => {
+        const { view, receive } = await createStreamingSubscription();
+        try {
+            view.messageQueue = [{ id: 'ordinary', message: 'ordinary' }];
+            view.style.display = 'none';
+            let resolveSnapshot!: (value: object) => void;
+            window.taskManagerAPI.getFullTask = jest.fn(
+                () =>
+                    new Promise((resolve) => {
+                        resolveSnapshot = resolve;
+                    })
+            );
+            const reloading = view.reload();
+            receive({
+                type: 'input_queue',
+                task_status: 'stopped',
+                stop_requested_by_user: true,
+                inputs: [],
+                returned_user_inputs: [{ id: 'candidate', text: 'candidate' }],
+                steering_turn_id: null
+            });
+            resolveSnapshot({
+                task_status: 'stopped',
+                stop_requested_by_user: false,
+                pending_user_inputs: [],
+                returned_user_inputs: [],
+                chat_context: { messages: [] }
+            });
+            await reloading;
+            expect(view.messageQueue.map((item) => item.id)).toEqual(['ordinary', 'candidate']);
+            expect(view._queueAutoSendPaused).toBe(true);
+            expect(submitMessage).not.toHaveBeenCalled();
+        } finally {
+            view.remove();
+        }
+    });
+
+    test('a late explicit-send acknowledgement cannot undo a subsequent manual stop', async () => {
+        const view = queuedSteeringView();
+        view.task_status = 'stopped';
+        let acknowledge!: () => void;
+        submitMessage.mockImplementationOnce(
+            () =>
+                new Promise<void>((resolve) => {
+                    acknowledge = resolve;
+                })
+        );
+        const sending = view.sendQueueMessageImmediately('first');
+        await Promise.resolve();
+        await Promise.resolve();
+        view._applyInputQueueState({ stop_requested_by_user: true, task_status: 'stopped' });
+        acknowledge();
+        await sending;
+        view._autoSendQueueMessages();
+        expect(submitMessage).toHaveBeenCalledTimes(1);
+        expect(view._queueAutoSendPaused).toBe(true);
     });
 
     test('reordered queued messages are auto-sent in the new order', () => {
@@ -510,6 +1011,52 @@ describe('task-view message queue', () => {
         document.removeEventListener('sidebar-collapse-request', onCollapseRequest);
     });
 
+    test.each([false, true])('fullscreen collapses navigation and restores its previous state (%s)', (wasCollapsed) => {
+        const taskView = document.createElement('task-view') as HTMLElement & {
+            task_id: string;
+            render: () => void;
+        };
+        taskView.task_id = 'task-fullscreen';
+        taskView.render();
+        const artifacts = taskView.querySelector('task-artifacts')!;
+        const splitter = document.createElement('splitter-widget');
+        document.body.append(splitter);
+        const collapseRequests: Array<{ collapsed: boolean; persist: boolean }> = [];
+        const onCollapseRequest = (event: Event) => {
+            const detail = (event as CustomEvent<{ collapsed: boolean; persist: boolean }>).detail;
+            collapseRequests.push(detail);
+            splitter.toggleAttribute('collapsed', detail.collapsed);
+        };
+        document.addEventListener('sidebar-collapse-request', onCollapseRequest);
+
+        try {
+            taskView.dispatchEvent(
+                new CustomEvent('workspace-focus-layout-change', { detail: { active: true, fullscreen: true } })
+            );
+            splitter.toggleAttribute('collapsed', wasCollapsed);
+            collapseRequests.length = 0;
+
+            artifacts.dispatchEvent(new CustomEvent('panel-fullscreen-change', { detail: true, bubbles: true }));
+
+            expect(splitter.hasAttribute('collapsed')).toBe(true);
+
+            artifacts.dispatchEvent(new CustomEvent('panel-fullscreen-change', { detail: false, bubbles: true }));
+
+            expect(splitter.hasAttribute('collapsed')).toBe(wasCollapsed);
+            expect(collapseRequests).toEqual(
+                wasCollapsed
+                    ? []
+                    : [
+                          { collapsed: true, persist: false },
+                          { collapsed: false, persist: false }
+                      ]
+            );
+        } finally {
+            document.removeEventListener('sidebar-collapse-request', onCollapseRequest);
+            splitter.remove();
+        }
+    });
+
     test('suspends preview layout without changing the selected tab when the right sidebar is collapsed', () => {
         const taskView = document.createElement('task-view') as HTMLElement & {
             task_id: string;
@@ -655,7 +1202,7 @@ describe('task-view message queue', () => {
         expect(statuses).toEqual(['stopped']);
     });
 
-    test('does not subscribe after an embedded view is removed during reload', async () => {
+    test('unsubscribes when an embedded view is removed during its first reload', async () => {
         let resolveTask!: (task: Record<string, unknown>) => void;
         const taskState = new Promise<Record<string, unknown>>((resolve) => {
             resolveTask = resolve;
@@ -673,6 +1220,8 @@ describe('task-view message queue', () => {
         taskView.setAttribute('task_id', 'embedded-task');
         taskView.setAttribute('embedded', '');
         document.body.appendChild(taskView);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(window.taskManagerAPI.getFullTask).toHaveBeenCalledWith('embedded-task');
 
         taskView.remove();
         resolveTask({
@@ -682,8 +1231,8 @@ describe('task-view message queue', () => {
         await Promise.resolve();
         await Promise.resolve();
 
-        expect(subscribeTaskUpdate).not.toHaveBeenCalled();
-        expect(unsubscribeTaskUpdate).not.toHaveBeenCalled();
+        expect(subscribeTaskUpdate).toHaveBeenCalledTimes(1);
+        expect(unsubscribeTaskUpdate).toHaveBeenCalledWith('embedded-task', 'subscription-1');
     });
 
     test('unsubscribes when removal races with subscription setup', async () => {
@@ -735,8 +1284,11 @@ describe('task-view message queue', () => {
         const view = document.createElement('task-view') as any;
         view.setAttribute('task_id', 'stream-task');
         view.setAttribute('embedded', '');
+        const ready = new Promise<void>((resolve) => {
+            view.addEventListener('task-view-content-ready', () => resolve(), { once: true });
+        });
         document.body.appendChild(view);
-        for (let i = 0; i < 10 && !receive; i++) await Promise.resolve();
+        await ready;
         expect(receive).toBeDefined();
         return { view, receive };
     }
@@ -4187,7 +4739,11 @@ describe('task-view message queue', () => {
 
         const taskView = document.createElement('task-view') as HTMLElement & {
             task_id: string;
-            _submitGoalSupplement: (detail: { message: string }) => Promise<boolean>;
+            _submitGoalSupplement: (detail: {
+                message: string;
+                attachedImages?: string[];
+                attachedFilePaths?: string[];
+            }) => Promise<boolean>;
             _renderUserProgress: (progress: Record<string, unknown>, historyContainer: HTMLElement) => boolean;
             _pendingGoalSupplementMessages: unknown[];
         };
@@ -4196,11 +4752,19 @@ describe('task-view message queue', () => {
         const history = taskView.querySelector('#taskview-chat-history') as HTMLElement & { scroll?: jest.Mock };
         history.scroll = jest.fn();
 
-        await expect(taskView._submitGoalSupplement({ message: 'Use packages/appsdk as the target.' })).resolves.toBe(
-            true
-        );
+        await expect(
+            taskView._submitGoalSupplement({
+                message: 'Use packages/appsdk as the target.',
+                attachedImages: ['data:image/png;base64,AA=='],
+                attachedFilePaths: ['/tmp/notes.txt']
+            })
+        ).resolves.toBe(true);
 
-        expect(addGoalSupplement).toHaveBeenCalledWith('task-1', 'Use packages/appsdk as the target.');
+        expect(addGoalSupplement).toHaveBeenCalledWith('task-1', {
+            content: 'Use packages/appsdk as the target.',
+            imageDataUris: ['data:image/png;base64,AA=='],
+            attachedFilePaths: ['/tmp/notes.txt']
+        });
         expect(taskView._pendingGoalSupplementMessages).toHaveLength(1);
         expect(history.querySelector('.od-pending-context-entry')?.textContent).toContain(
             'Use packages/appsdk as the target.'
@@ -4424,10 +4988,14 @@ describe('task-view message queue', () => {
         );
     });
 
-    test('scrolls to the user message referenced by a goal timeline anchor', () => {
+    test.each([
+        { options: undefined, behavior: 'smooth' },
+        { options: { behavior: 'instant' }, behavior: 'instant' }
+    ])('locates a Goal user message with $behavior scrolling', async ({ options, behavior }) => {
         jest.useFakeTimers();
         const taskView = document.createElement('task-view') as HTMLElement & {
-            _scrollToGoalMessage: (messageId: string) => boolean;
+            scrollToMessage: (messageId: string, options?: { behavior: string }) => Promise<boolean>;
+            _chatNavigation: { deferRailCentering: () => void };
             setAutoScrollingToBottom: jest.Mock;
         };
         taskView.innerHTML = `
@@ -4440,14 +5008,17 @@ describe('task-view message queue', () => {
         const target = taskView.querySelector('#user-msg-goal-message-1') as HTMLElement & {
             scrollIntoView: jest.Mock;
         };
-        target.scrollIntoView = jest.fn();
+        const calls: string[] = [];
+        taskView._chatNavigation = { deferRailCentering: () => calls.push('defer') };
+        target.scrollIntoView = jest.fn(() => calls.push('scroll'));
         taskView.setAutoScrollingToBottom = jest.fn();
 
         try {
-            expect(taskView._scrollToGoalMessage('goal-message-1')).toBe(true);
+            expect(await taskView.scrollToMessage('goal-message-1', options)).toBe(true);
 
+            expect(calls).toEqual(behavior === 'smooth' ? ['defer', 'scroll'] : ['scroll']);
             expect(taskView.setAutoScrollingToBottom).toHaveBeenCalledWith(false);
-            expect(target.scrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' });
+            expect(target.scrollIntoView).toHaveBeenCalledWith({ behavior, block: 'center' });
             expect((target.querySelector('.od-user-msg') as HTMLElement).style.outline).toContain('124, 77, 255');
             jest.runOnlyPendingTimers();
         } finally {

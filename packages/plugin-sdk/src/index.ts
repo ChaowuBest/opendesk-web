@@ -139,7 +139,7 @@ export interface PluginProviderInfo {
     /** 服务商 API 端点（即模型配置的 base_url） */
     baseUrl?: string;
     /** 服务商协议类型 */
-    providerType?: 'openai' | 'anthropic';
+    providerType?: 'openai' | 'openai-response' | 'anthropic';
     /** 服务商名称（如 "openrouter"、"deepseek"，用于展示） */
     providerName?: string;
 }
@@ -735,8 +735,8 @@ export interface PluginAppearanceState {
     readonly appTitle?: string;
     /** 自定义应用描述，已按当前界面语言解析（当前作用于 GUI 左上角标题下方文案） */
     readonly appDescription?: string;
-    /** 自定义应用 Logo 的 data URL（单图形式，不区分主题） */
-    readonly appLogoUrl?: string;
+    /** 自定义应用 Logo 的 data URL（单图形式，不区分主题）；null 表示隐藏 Logo */
+    readonly appLogoUrl?: string | null;
     /** 暗色主题下的自定义 Logo data URL（主题变体形式） */
     readonly appLogoDarkUrl?: string;
     /** 亮色主题下的自定义 Logo data URL（主题变体形式） */
@@ -757,9 +757,7 @@ export interface PluginAppLogoThemeVariants {
 /**
  * 外观能力：插件自定义应用外观。
  *
- * 当前逐步开放中，暂提供 setAppTitle / setAppDescription / setAppLogo；
- * 后续会开放更多自定义项。每个字段按「后设置者生效」，
- * 释放返回的 PluginRegistration 后回退到默认外观。
+ * 每个字段按「后设置者生效」，通过返回的 PluginRegistration 释放设置。
  */
 export interface AppearanceCapability {
     /**
@@ -784,14 +782,20 @@ export interface AppearanceCapability {
     /**
      * 修改应用 Logo（当前作用于 GUI 左上角侧边栏品牌区）。
      *
-     * 支持两种形式：
+     * 支持三种形式：
      * - 相对路径字符串：所有主题使用同一 Logo；
-     * - 主题变体对象 `{ dark, light }`：按当前主题选用，缺省一侧复用另一侧。
+     * - 主题变体对象 `{ dark, light }`：按当前主题选用，缺省一侧复用另一侧；
+     * - `undefined`：在所有主题下隐藏 Logo。
      *
      * @param logoPath 相对插件根目录（manifest 所在目录）的图片路径，
      *   支持 png/jpg/jpeg/svg/webp/gif/ico，文件不超过 2MB。
      */
-    setAppLogo(logoPath: string | PluginAppLogoThemeVariants): PluginRegistration;
+    setAppLogo(logoPath: string | PluginAppLogoThemeVariants | undefined): PluginRegistration;
+    /**
+     * 回调接收当前 GUI 应用列表的所有包名（含隐藏项），可原地排序或返回新数组。
+     * 结果必须是输入的完整重排。后注册者优先，释放后恢复之前的排序。
+     */
+    sortApplications(sortFunc: (bundleNames: string[]) => string[]): PluginRegistration;
 }
 
 /**
@@ -1271,7 +1275,15 @@ export interface ChannelRuntimeContext {
      * 多账号场景下 channel 持有的是最后一次注入的 ctx，上报时应显式传入
      * 所属 accountId，避免状态串线到其他账号；不传则使用注入该 ctx 时的账号。
      */
-    setStatus(status: { online: boolean; statusText?: string; error?: string }, accountId?: string): void;
+    setStatus(
+        status: {
+            online: boolean;
+            /** 插件按当前 ctx.locale 生成的展示文案。 */
+            statusText?: string;
+            error?: string;
+        },
+        accountId?: string
+    ): void;
     /**
      * 向 OpenDesk 发送扩展事件（如扫码过期、需要重新授权）。
      * 多账号场景下建议显式传入 accountId（理由同 setStatus）。

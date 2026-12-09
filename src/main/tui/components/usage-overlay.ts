@@ -9,27 +9,23 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import { type Component, Box, Text, Key, matchesKey, truncateToWidth } from '@earendil-works/pi-tui';
+import { type Component, Box, Text, Key, matchesKey, truncateToWidth, visibleWidth } from '@earendil-works/pi-tui';
 import { getOverlayColors } from '../theme';
 import { OpenDeskTUI } from '../entry';
 import chalk from 'chalk';
 import { t } from '../../../locale/index.js';
 import {
-    getUsageDashboardSummary,
-    getUsageRankings,
-    type RankPeriod,
-    type UsageDashboardSummary,
-    type UsagePeriodSummary,
+    getUsageRankingsForPeriods,
     type UsageRankings,
     type UsageModelRankItem,
     type UsageTaskRankItem
 } from '../../telemetry/index.js';
 import { logger } from '../../utils/logger.js';
 
-type UsageTab = 'task' | 'today' | 'week' | 'month';
+type UsageTab = 'task' | 'today' | 'last7Days' | 'last30Days';
 
 // Box padding(2) + header(1) + separator(1) + tabbar(1) + separator(1) + close(1) = 7
-// 内容区：摘要(2) + 模型排行(5) + 任务排行(5) = 12，合计 19
+// 内容区：模型排行(6) + 任务排行(6) = 12，合计 19
 const MAX_HEIGHT = 20;
 const FIXED_LINES = 7;
 const MAX_CONTENT_LINES = MAX_HEIGHT - FIXED_LINES;
@@ -60,17 +56,16 @@ export class UsageOverlay implements Component {
 
     private loaded = false;
     private loadError: string | null = null;
-    private dashboardSummary: UsageDashboardSummary | null = null;
     private todayRankings: UsageRankings | null = null;
-    private weekRankings: UsageRankings | null = null;
-    private monthRankings: UsageRankings | null = null;
+    private last7DaysRankings: UsageRankings | null = null;
+    private last30DaysRankings: UsageRankings | null = null;
 
     private get tabOrder(): UsageTab[] {
         const task = this.openDeskTUI.getActiveTask();
         if (task && this.openDeskTUI.isTaskStarted(task)) {
-            return ['task', 'today', 'week', 'month'];
+            return ['task', 'today', 'last7Days', 'last30Days'];
         }
-        return ['today', 'week', 'month'];
+        return ['today', 'last7Days', 'last30Days'];
     }
 
     constructor(openDeskTUI: OpenDeskTUI) {
@@ -83,38 +78,42 @@ export class UsageOverlay implements Component {
     }
 
     private async loadData(): Promise<void> {
+        // 各周期 tab 一次读盘全部取回：readUsageEvents 的磁盘读取与 JSON 解析才是主要开销，
+        // 分开调用会让它重复执行。
         try {
-            const [summary, todayR, weekR, monthR] = await Promise.all([
-                getUsageDashboardSummary({ rankPeriod: 'month', rankLimit: 30 }),
-                getUsageRankings('today', 10),
-                getUsageRankings('week', 10),
-                getUsageRankings('month', 10)
-            ]);
-            this.dashboardSummary = summary;
-            this.todayRankings = todayR;
-            this.weekRankings = weekR;
-            this.monthRankings = monthR;
+            const rankings = await getUsageRankingsForPeriods(['today', 'last7Days', 'last30Days'], 10);
+            // 三个周期都请求了，因此这里三个 key 必定存在（undefined 只是类型上的可能）
+            this.todayRankings = rankings.today ?? null;
+            this.last7DaysRankings = rankings.last7Days ?? null;
+            this.last30DaysRankings = rankings.last30Days ?? null;
             this.loaded = true;
         } catch (err) {
+            // 只有一次请求：失败即为整体失败
             this.loadError = String(err);
             logger.error(`UsageOverlay: failed to load data: ${err}`);
         }
         this.openDeskTUI.tui.requestRender();
     }
 
-    private buildTabBar(): string {
+    private buildTabBar(contentWidth: number): string {
         const allTabs: { key: UsageTab; label: string }[] = [
             { key: 'task', label: t('usage.tab.task') },
             { key: 'today', label: t('usage.period.today') },
-            { key: 'week', label: t('usage.period.week') },
-            { key: 'month', label: t('usage.period.month') }
+            { key: 'last7Days', label: t('usage.period.last7Days') },
+            { key: 'last30Days', label: t('usage.period.last30Days') }
         ];
         const visible = allTabs.filter((tab) => this.tabOrder.includes(tab.key));
         const parts = visible.map((tab) => {
             const text = ` ${tab.label} `;
             return this.activeTab === tab.key ? chalk.bold.underline(text) : chalk.dim(text);
         });
-        return `${parts.join('  ')}  ${chalk.dim(t('usage.tab.switch'))}`;
+        const tabs = parts.join('  ');
+        const switchHint = chalk.dim(t('usage.tab.switch'));
+        // tab 增多后窄终端会挤掉切换提示：放不下时优先丢弃提示，而不是让 tab 栏被截断
+        if (visibleWidth(`${tabs}  ${switchHint}`) > contentWidth) {
+            return tabs;
+        }
+        return `${tabs}  ${switchHint}`;
     }
 
     private renderTaskTab(): string[] {
@@ -166,35 +165,9 @@ export class UsageOverlay implements Component {
         return lines;
     }
 
-    private computeMonthSummary(rankings: UsageRankings): UsagePeriodSummary {
-        const summary: UsagePeriodSummary = {
-            task_count: rankings.tasks.length,
-            request_count: 0,
-            input_tokens: 0,
-            output_tokens: 0,
-            total_tokens: 0,
-            // 模型榜单未聚合缓存明细，置 0（falsy）以维持原有的缓存行隐藏行为
-            cache_read_input_tokens: 0,
-            cache_miss_input_tokens: 0
-        };
-        for (const m of rankings.models) {
-            summary.request_count += m.request_count;
-            summary.input_tokens += m.input_tokens;
-            summary.output_tokens += m.output_tokens;
-            summary.total_tokens += m.total_tokens;
-        }
-        return summary;
-    }
-
-    private renderPeriodTab(period: RankPeriod, summary: UsagePeriodSummary, rankings: UsageRankings): string[] {
+    /** 周期 tab：只渲染模型/任务榜单，与个人中心保持一致（不显示周期聚合数字）。 */
+    private renderPeriodTab(rankings: UsageRankings): string[] {
         const lines: string[] = [];
-
-        lines.push(
-            `${t('usage.tasks')}: ${chalk.cyan(summary.task_count)}  ${t('usage.requests')}: ${chalk.cyan(summary.request_count)}  ${t('usage.total')}: ${chalk.yellow(formatTokens(summary.total_tokens))}`
-        );
-        lines.push(
-            `${t('usage.input')}: ${chalk.green(formatTokens(summary.input_tokens))}  ${t('usage.output')}: ${chalk.green(formatTokens(summary.output_tokens))}`
-        );
 
         const models = rankings.models.slice(0, TOP_RANK_LIMIT);
         if (models.length > 0) {
@@ -236,17 +209,16 @@ export class UsageOverlay implements Component {
             return this.renderTaskTab();
         }
 
-        if (this.activeTab === 'today' && this.dashboardSummary && this.todayRankings) {
-            return this.renderPeriodTab('today', this.dashboardSummary.today, this.todayRankings);
+        if (this.activeTab === 'today' && this.todayRankings) {
+            return this.renderPeriodTab(this.todayRankings);
         }
 
-        if (this.activeTab === 'week' && this.dashboardSummary && this.weekRankings) {
-            return this.renderPeriodTab('week', this.dashboardSummary.week, this.weekRankings);
+        if (this.activeTab === 'last7Days' && this.last7DaysRankings) {
+            return this.renderPeriodTab(this.last7DaysRankings);
         }
 
-        if (this.activeTab === 'month' && this.monthRankings) {
-            const monthSummary = this.computeMonthSummary(this.monthRankings);
-            return this.renderPeriodTab('month', monthSummary, this.monthRankings);
+        if (this.activeTab === 'last30Days' && this.last30DaysRankings) {
+            return this.renderPeriodTab(this.last30DaysRankings);
         }
 
         return [chalk.gray(t('usage.no.data'))];
@@ -274,7 +246,7 @@ export class UsageOverlay implements Component {
 
         this.box.addChild(new Text(truncate(chalk.bold('📊 ' + t('usage.title'))), 0, 0));
         this.box.addChild(new Text(this.buildSeparator(contentWidth), 0, 0));
-        this.box.addChild(new Text(truncate(this.buildTabBar()), 0, 0));
+        this.box.addChild(new Text(truncate(this.buildTabBar(contentWidth)), 0, 0));
         this.box.addChild(new Text(this.buildSeparator(contentWidth), 0, 0));
 
         const lines = this.renderContent().slice(0, MAX_CONTENT_LINES);

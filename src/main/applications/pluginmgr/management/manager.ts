@@ -17,6 +17,7 @@ import {
 } from '../../../../../packages/plugin-sdk/src/package.js';
 import { getOpendeskDirectory } from '../../../utils/setting.js';
 import { logger } from '../../../utils/logger.js';
+import { copyTree } from '../../../../utils/path.js';
 import { getPlatform } from '../../../../platforms/base.js';
 import type { PluginPlatform } from '../../../../../packages/plugin-sdk/src/index.js';
 import {
@@ -176,10 +177,12 @@ async function extractPluginArchive(
     return findExtractedPluginRoot(destinationRoot);
 }
 
-function copyPluginContents(sourceDirectory: string, destinationDirectory: string): void {
+async function copyPluginContents(sourceDirectory: string, destinationDirectory: string): Promise<void> {
     for (const entry of fs.readdirSync(sourceDirectory)) {
-        fs.cpSync(path.join(sourceDirectory, entry), path.join(destinationDirectory, entry), {
-            recursive: true,
+        // 逐条目复制以保留 cpSync 的「顶层目标可已存在」语义（stagingDirectory 是已建好的
+        // 空目录）；copyTree 的选型原因见其注释。子目录层级上若已存在同名空目录，这里会抛
+        // ERR_FS_CP_EEXIST 而 cpSync 会静默通过——本函数只在全新暂存目录上用，不涉及该情况。
+        await copyTree(path.join(sourceDirectory, entry), path.join(destinationDirectory, entry), {
             force: false,
             errorOnExist: true
         });
@@ -576,7 +579,7 @@ export async function installPlugin(spec: string, options: PluginInstallOptions 
             validateOpenDeskPluginDirectory(extractedDirectory);
             stage = 'commit';
             pluginDirectory = stagingDirectory;
-            copyPluginContents(extractedDirectory, pluginDirectory);
+            await copyPluginContents(extractedDirectory, pluginDirectory);
             stage = 'validate';
             validated = validateOpenDeskPluginDirectory(pluginDirectory);
             stage = 'install';

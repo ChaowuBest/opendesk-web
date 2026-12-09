@@ -13,8 +13,12 @@ import { BrowserWindow, ipcMain } from 'electron';
 import { safeSendToWebContents } from '../../utils/electron-ipc.js';
 import { registerAccountIntegration } from './integration.js';
 
-export function registerElectronAccountIntegration(): void {
+export function registerElectronAccountIntegration(broadcastSettings: (snapshot: unknown) => void): void {
     registerAccountIntegration(ipcMain, (channel, payload) => {
+        if (channel === 'setting:changed') {
+            broadcastSettings(payload);
+            return;
+        }
         for (const win of BrowserWindow.getAllWindows()) {
             if (!win.isDestroyed()) {
                 safeSendToWebContents(win.webContents, channel, payload);

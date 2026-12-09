@@ -178,6 +178,7 @@ describe('task model reasoning effort IPC', () => {
             ensureValidModelOrFallback: jest.fn(),
             submitUserMessage: jest.fn(async () => {
                 expect(task.reasoningEffort).toBe(effort);
+                return { status: 'ok' };
             })
         };
         await loadHandler('taskManager:submitMessage', task)({}, 'task-1', {

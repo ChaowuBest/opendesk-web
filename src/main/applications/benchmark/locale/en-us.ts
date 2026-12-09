@@ -10,6 +10,7 @@
  */
 
 export const enUs: Record<string, string> = {
+    'benchmark.datasets.trackOne': '${count} track',
     'app.name': 'Benchmarks',
     'error.runStillRunning': 'The benchmark is still running; stop it before deleting',
     'error.datasetInUse': 'This dataset has a running benchmark; stop it first',

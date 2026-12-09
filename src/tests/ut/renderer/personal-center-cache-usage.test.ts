@@ -124,14 +124,196 @@ describe('personal center cache usage rendering', () => {
         return (element as any).shadowRoot as ShadowRoot;
     }
 
+    test('compact token units follow the app language when the system language is Chinese', async () => {
+        let changeLocale: (setting: { locale: string }) => void;
+        window.settingAPI = {
+            loadSettingObject: async () => ({ locale: 'zh-CN' }),
+            onSettingChanged: (callback: typeof changeLocale) => {
+                changeLocale = callback;
+            }
+        } as any;
+        const summary = periodSummary({ total_tokens: 120000 });
+        const root = await renderWithSummary({
+            today: summary,
+            week: summary,
+            daily_trend: [],
+            hourly_trend: [],
+            month_top_tasks: [],
+            month_top_models: []
+        });
+        expect(root.innerHTML).toContain('12万');
+        changeLocale!({ locale: 'en-US' });
+        expect(root.innerHTML).toContain('120K');
+        expect(root.innerHTML).not.toContain('12万');
+    });
+
+    test('排行榜默认查看近 30 天，模型榜可单独切换到近 7 天', async () => {
+        const shadowRoot = await renderWithSummary({
+            today: periodSummary({}),
+            week: periodSummary({}),
+            daily_trend: [],
+            hourly_trend: [],
+            rank_top_tasks: [],
+            rank_top_models: []
+        });
+        const { getDashboardSummary, getRankings } = (globalThis as any).window.usageAPI;
+        expect(getDashboardSummary).toHaveBeenCalledWith({ rankPeriod: 'last30Days' });
+        expect(getRankings.mock.calls).toEqual([[{ rankPeriod: 'last30Days' }], [{ rankPeriod: 'last30Days' }]]);
+
+        const modelDropdown = shadowRoot.querySelector<HTMLButtonElement>('[data-rank-kind="model"]')!;
+        const taskDropdown = shadowRoot.querySelector<HTMLButtonElement>('[data-rank-kind="task"]')!;
+        expect(modelDropdown.getAttribute('value')).toBe('last30Days');
+        expect(taskDropdown.getAttribute('value')).toBe('last30Days');
+        expect(shadowRoot.innerHTML).toContain('近 30 天');
+        expect(shadowRoot.innerHTML).toContain('近 7 天');
+
+        modelDropdown.value = 'last7Days';
+        modelDropdown.dispatchEvent(new Event('change'));
+        expect(getRankings.mock.calls.slice(2)).toEqual([
+            [{ rankPeriod: 'last30Days' }],
+            [{ rankPeriod: 'last7Days' }]
+        ]);
+    });
+
+    test('切换周期时排行请求失败：保留上次成功的数据并在对应榜单内提示', async () => {
+        const taskItem = {
+            task_id: 'task-keep',
+            task_name: 'KEEP_ME',
+            input_tokens: 100,
+            output_tokens: 50,
+            total_tokens: 150,
+            cache_read_input_tokens: 0,
+            request_count: 2,
+            last_used_at: '2026-12-01T00:00:00.000Z'
+        };
+        let calls = 0;
+        (globalThis as any).window.usageAPI = {
+            getDashboardSummary: jest.fn(async () => ({
+                today: periodSummary({}),
+                week: periodSummary({}),
+                daily_trend: [],
+                hourly_trend: [],
+                rank_top_tasks: [],
+                rank_top_models: []
+            })),
+            getRankings: jest.fn(async () => {
+                calls += 1;
+                // 首次两榜成功，切换后一律失败
+                if (calls <= 2) {
+                    return { tasks: [taskItem], models: [] };
+                }
+                throw new Error('ranking request failed');
+            })
+        };
+
+        const element = document.createElement('personal-center');
+        document.body.appendChild(element);
+        for (let i = 0; i < 8; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+        const shadowRoot = (element as any).shadowRoot as ShadowRoot;
+        expect(shadowRoot.innerHTML).toContain('KEEP_ME');
+
+        const taskDropdown = shadowRoot.querySelector<HTMLButtonElement>('[data-rank-kind="task"]')!;
+        taskDropdown.value = 'last7Days';
+        taskDropdown.dispatchEvent(new Event('change'));
+        for (let i = 0; i < 8; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+
+        // 旧数据仍在（不能被静默清空）
+        expect(shadowRoot.innerHTML).toContain('KEEP_ME');
+        expect(shadowRoot.innerHTML).not.toContain('暂无任务消耗');
+        // 两榜都失败 -> 各自在所属榜单内提示一次，不会串到别的面板
+        const notices = shadowRoot.querySelectorAll('.rank-error-notice');
+        expect(notices.length).toBe(2);
+        for (const notice of notices) {
+            expect(notice.closest('.rank-panel')).not.toBeNull();
+        }
+        // 提示必须点名失败的周期，避免下拉框显示近 7 天而列表是上一次的旧数据时产生误解
+        expect(notices[0].textContent).toContain('近 7 天');
+        expect(notices[1].textContent).toContain('近 30 天');
+        // 提示块不能作为 dashboard-grid 的直接子元素（会挤掉三列布局）
+        expect(shadowRoot.querySelectorAll('.dashboard-grid > .rank-error-notice').length).toBe(0);
+        expect(shadowRoot.querySelectorAll('.dashboard-grid > *').length).toBe(3);
+    });
+
+    test('单榜失败不影响另一榜的新数据，且只提示失败的那一榜', async () => {
+        const taskItem = {
+            task_id: 'task-keep',
+            task_name: 'KEEP_ME',
+            input_tokens: 100,
+            output_tokens: 50,
+            total_tokens: 150,
+            cache_read_input_tokens: 0,
+            request_count: 2,
+            last_used_at: '2026-12-01T00:00:00.000Z'
+        };
+        const modelItem = {
+            model: 'model-old',
+            provider: 'openai',
+            input_tokens: 10,
+            output_tokens: 5,
+            total_tokens: 15,
+            cache_read_input_tokens: 0,
+            request_count: 1
+        };
+        let modelCalls = 0;
+        (globalThis as any).window.usageAPI = {
+            getDashboardSummary: jest.fn(async () => ({
+                today: periodSummary({}),
+                week: periodSummary({}),
+                daily_trend: [],
+                hourly_trend: [],
+                rank_top_tasks: [],
+                rank_top_models: []
+            })),
+            getRankings: jest.fn(async ({ rankPeriod }: { rankPeriod: string }) => {
+                // 只有任务榜切到近 7 天时失败；模型榜仍停在近 30 天，应当照常刷新
+                if (rankPeriod === 'last7Days') {
+                    throw new Error('task ranking failed');
+                }
+                modelCalls += 1;
+                return {
+                    tasks: [taskItem],
+                    models: [{ ...modelItem, model: modelCalls === 1 ? 'model-old' : 'model-new' }]
+                };
+            })
+        };
+
+        const element = document.createElement('personal-center');
+        document.body.appendChild(element);
+        for (let i = 0; i < 8; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+        const shadowRoot = (element as any).shadowRoot as ShadowRoot;
+
+        const taskDropdown = shadowRoot.querySelector<HTMLButtonElement>('[data-rank-kind="task"]')!;
+        taskDropdown.value = 'last7Days';
+        taskDropdown.dispatchEvent(new Event('change'));
+        for (let i = 0; i < 8; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+
+        // 任务榜失败：保留旧数据并只在该榜提示
+        expect(shadowRoot.innerHTML).toContain('KEEP_ME');
+        const notices = shadowRoot.querySelectorAll('.rank-error-notice');
+        expect(notices.length).toBe(1);
+        expect(notices[0].closest('.rank-panel')).not.toBeNull();
+        expect(notices[0].textContent).toContain('近 7 天');
+        // 模型榜本次请求成功：必须显示刷新后的新数据，不能被任务榜的失败连带丢弃
+        expect(shadowRoot.innerHTML).toContain('model-new');
+        expect(shadowRoot.innerHTML).not.toContain('model-old');
+    });
+
     test('命中/未命中与命中率并入输入行', async () => {
         const shadowRoot = await renderWithSummary({
             today: periodSummary({ input_tokens: 400, cache_read_input_tokens: 100, cache_miss_input_tokens: 300 }),
             week: periodSummary({ input_tokens: 300, cache_read_input_tokens: 200, cache_miss_input_tokens: 100 }),
             daily_trend: [],
             hourly_trend: [],
-            month_top_tasks: [],
-            month_top_models: []
+            rank_top_tasks: [],
+            rank_top_models: []
         });
 
         const html = shadowRoot.innerHTML;
@@ -151,8 +333,8 @@ describe('personal center cache usage rendering', () => {
             week: periodSummary({ input_tokens: 0 }),
             daily_trend: [],
             hourly_trend: [],
-            month_top_tasks: [],
-            month_top_models: []
+            rank_top_tasks: [],
+            rank_top_models: []
         });
 
         const html = shadowRoot.innerHTML;
@@ -177,8 +359,8 @@ describe('personal center cache usage rendering', () => {
                     }
                 ],
                 hourly_trend: [],
-                month_top_tasks: [],
-                month_top_models: []
+                rank_top_tasks: [],
+                rank_top_models: []
             },
             {
                 tasks: [

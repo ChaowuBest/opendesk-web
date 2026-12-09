@@ -440,39 +440,6 @@ html[data-theme='dark'] [class*='from-slate-50'][class*='to-blue-50'] {
 
 /* 主窗口文字色见 theme.css 变量与上文语义映射 */
 
-html[data-theme='dark'] .sb-nav-btn {
-    background: var(--od-bg-elevated) !important;
-    border: 1px solid var(--od-border-strong) !important;
-    color: var(--od-text) !important;
-}
-html[data-theme='dark'] .sb-search-v2 {
-    background: var(--od-bg-elevated) !important;
-    border-color: var(--od-border-strong) !important;
-}
-html[data-theme='dark'] .sb-search-v2:focus-within {
-    border-color: var(--od-border-strong) !important;
-    box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.06) !important;
-}
-html[data-theme='dark'] .sb-search-v2-icon {
-    color: var(--od-text-muted) !important;
-}
-html[data-theme='dark'] .sb-search-v2-input {
-    background: transparent !important;
-    border: none !important;
-    color: var(--od-text) !important;
-}
-html[data-theme='dark'] .sb-search-v2-input::placeholder {
-    color: var(--od-text-muted) !important;
-    opacity: 1;
-}
-html[data-theme='dark'] .sb-search-v2-clear {
-    background: rgba(255, 255, 255, 0.12) !important;
-    color: var(--od-text-muted) !important;
-}
-html[data-theme='dark'] .sb-nav-btn:hover,
-html[data-theme='dark'] .sb-nav-btn-active {
-    background: var(--od-bg-muted) !important;
-}
 html[data-theme='dark'] .sidebar-collapse-btn:hover {
     background: var(--od-bg-elevated) !important;
     border-color: var(--od-border-strong) !important;
@@ -509,9 +476,6 @@ html[data-theme='dark'] #task-list-container > .task-item[class*='bg-[#C94C40]']
     border-color: transparent !important;
     color: #fff !important;
 }
-html[data-theme='dark'] #task-list-container .task-item[data-depth='1']:hover {
-    background: var(--od-bg-muted) !important;
-}
 html[data-theme='dark']
     #task-list-container
     > .task-item[class*='hover:bg-[#f9fafb]']:hover:not([class*='bg-[#C94C40]']) {
@@ -525,12 +489,6 @@ html[data-theme='dark'] #task-list-container .fav-task-item:not([class*='bg-[#C9
 html[data-theme='dark'] #task-list-container .task-item p,
 html[data-theme='dark'] #task-list-container .task-card-group p {
     color: inherit;
-}
-html[data-theme='dark'] #task-list-container .delete-task-btn[class*='text-[#'] {
-    color: var(--od-text-muted) !important;
-}
-html[data-theme='dark'] #task-list-container [class*='bg-[#C94C40]'] .delete-task-btn {
-    color: rgba(255, 255, 255, 0.65) !important;
 }
 html[data-theme='dark'] #task-list-container #task-list-sentinel {
     color: var(--od-text-muted) !important;
@@ -2364,13 +2322,11 @@ html[data-theme='dark'] .tm-btn-primary:hover {
 }
 
 /* ========== 滚动条深色模式 ========== */
-/* 侧边栏任务列表滚动条 */
-html[data-theme='dark'] #task-list-container::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.18) !important;
-}
-html[data-theme='dark'] #task-list-container::-webkit-scrollbar-thumb:hover {
-    background: rgba(255, 255, 255, 0.28) !important;
-}
+/* 侧边栏任务列表滚动条：配色已由 theme.css 的 --od-scrollbar-thumb* 令牌统一，
+   见 custom.css「窄滚动条」块。注意真正滚动的是 .sb-task-groups，
+   #task-list-container 自身 overflow:hidden，给它写滚动条规则不会生效。
+   另外不要在这里或 .sb-task-groups 上补 scrollbar-color：实测它会压制
+   ::-webkit-scrollbar 的 width，让 4px 退回 15px 系统样式。 */
 
 /* AgentInput 悬停预览卡（技能/补全简介）：与侧边栏任务列表同色，结构样式见 context-menu.css */
 html[data-theme='dark'] .ctx-preview-card::-webkit-scrollbar-thumb {
@@ -2479,21 +2435,8 @@ html[data-theme='dark'] .plugin-code-block::-webkit-scrollbar-thumb:hover {
     background: rgba(255, 255, 255, 0.28) !important;
 }
 
-/* TaskView 聊天历史滚动条（width 约束纵向、height 约束横向，保持两向同粗） */
-html[data-theme='dark'] #taskview-chat-history::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
-}
-html[data-theme='dark'] #taskview-chat-history::-webkit-scrollbar-track {
-    background: transparent;
-}
-html[data-theme='dark'] #taskview-chat-history::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.18);
-    border-radius: 3px;
-}
-html[data-theme='dark'] #taskview-chat-history::-webkit-scrollbar-thumb:hover {
-    background: rgba(255, 255, 255, 0.28);
-}
+/* TaskView 聊天历史滚动条：粗细与配色已由 theme.css 的 --od-scrollbar-* 令牌统一，
+   浅色/深色共用 custom.css「窄滚动条」块，此处不再重复定义。 */
 
 /* ========== 通知浮窗 ========== */
 html[data-theme='dark'] .notification-toast {
@@ -2570,6 +2513,11 @@ html[data-theme='dark'] message-queue-panel .message-queue-item-text {
     color: var(--od-text) !important;
 }
 
+html[data-theme='dark'] message-queue-panel .message-queue-attachment-pill {
+    background: rgba(96, 165, 250, 0.18) !important;
+    color: #93c5fd !important;
+}
+
 html[data-theme='dark'] message-queue-panel .message-queue-action-btn {
     background: rgba(255, 255, 255, 0.08) !important;
     color: var(--od-text-muted) !important;
@@ -2580,7 +2528,8 @@ html[data-theme='dark'] message-queue-panel .message-queue-action-btn:hover {
     color: var(--od-text) !important;
 }
 
-html[data-theme='dark'] message-queue-panel .message-queue-action-btn[data-action='send']:hover {
+html[data-theme='dark'] message-queue-panel .message-queue-action-btn[data-action='send']:hover,
+html[data-theme='dark'] message-queue-panel .message-queue-action-btn[data-action='steer']:hover {
     background: rgba(96, 165, 250, 0.2) !important;
     color: #93c5fd !important;
 }

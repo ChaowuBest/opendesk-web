@@ -63,3 +63,16 @@ test('channel account changes save real selected values and preserve a custom ti
     );
     overlay.remove();
 });
+
+test('channel account rows render the mode and workspace labels in English', async () => {
+    const { createRendererTranslator } = await import('../../../renderer/locale.js');
+    const panel = document.createElement('channel-settings-panel') as any;
+    panel._t = createRendererTranslator('en-US');
+    panel._channels = [{ id: 'weixin' }, { id: 'feishu' }];
+    for (const { id } of panel._channels) {
+        panel._accounts[id] = [{ accountId: 'one', runtime: { workspace: '/a&b', modeId: 'readonly' } }];
+    }
+    panel.render();
+    const rows = Array.from(panel.querySelectorAll('.sp-account-runtime'), (el: Element) => el.textContent);
+    expect(rows).toEqual(Array(2).fill('Workspace: /a&b · Mode: Readonly'));
+});

@@ -217,6 +217,21 @@ h2 {
     font-size: var(--fs-md);
 }
 
+.panel-header .od-dropdown {
+    flex-shrink: 0;
+    width: max-content;
+}
+
+.rank-period-select {
+    min-height: 22px;
+    padding: 2px 6px 2px 8px;
+    border-color: var(--pc-border, rgba(138, 133, 128, 0.28));
+    border-radius: 6px;
+    background: var(--pc-button-bg, rgba(255, 255, 255, 0.78));
+    color: var(--pc-muted, #8a8580);
+    font-size: var(--fs-md, 12px);
+}
+
 .chart-wrap {
     width: 100%;
     flex: 1 1 auto;
@@ -537,6 +552,19 @@ h2 {
     min-height: 140px;
 }
 
+/* 排行刷新失败提示：不清空榜单，仅在对应榜单上方告知当前内容是上次成功的数据 */
+.rank-error-notice {
+    flex-shrink: 0;
+    margin-bottom: 8px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--pc-danger-border, rgba(220, 38, 38, 0.28));
+    background: var(--pc-danger-bg, rgba(220, 38, 38, 0.08));
+    color: var(--pc-danger, #dc2626);
+    font-size: var(--fs-xs);
+    line-height: 1.5;
+}
+
 .state-title {
     color: var(--pc-heading, #1c1917);
     font-size: var(--fs-lg);
@@ -592,6 +620,10 @@ h2 {
     --pc-tooltip-text: #efedea;
     --pc-tooltip-head: #efedea;
     --pc-tooltip-muted: #9b968f;
+    /* 深色底上 #dc2626 对比度仅 3.32:1，改用浅红以保住可读性（5.80:1） */
+    --pc-danger: #f87171;
+    --pc-danger-border: rgba(248, 113, 113, 0.34);
+    --pc-danger-bg: rgba(248, 113, 113, 0.1);
 }
 
 :host-context(html[data-theme='dark']) .personal-center {

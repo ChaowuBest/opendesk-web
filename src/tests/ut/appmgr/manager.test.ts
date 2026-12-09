@@ -101,8 +101,8 @@ describe('AppManagerStore', () => {
         Setting.clearCache();
     });
 
-    test('createApp creates an active app with an initial version and preview URL', () => {
-        const { app, version } = AppManagerStore.createApp({
+    test('createApp creates an active app with an initial version and preview URL', async () => {
+        const { app, version } = await AppManagerStore.createApp({
             bundleName: 'created.app',
             displayName: 'Created App',
             description: 'created from template'
@@ -119,8 +119,8 @@ describe('AppManagerStore', () => {
         expect(appEntryUrl(app)).toContain(`opendesk-app://created.app/${version.versionId}/renderer/index.html`);
     });
 
-    test('createApp keeps template-literal injection payloads in displayName inert', () => {
-        const { version } = AppManagerStore.createApp({
+    test('createApp keeps template-literal injection payloads in displayName inert', async () => {
+        const { version } = await AppManagerStore.createApp({
             bundleName: 'inject.app',
             displayName: 'X${alert(1)}Y'
         });
@@ -134,8 +134,8 @@ describe('AppManagerStore', () => {
         expect(html).toContain('X&#36;{alert(1)}Y');
     });
 
-    test('createApp keeps backtick injection payloads in displayName inert', () => {
-        const { version } = AppManagerStore.createApp({
+    test('createApp keeps backtick injection payloads in displayName inert', async () => {
+        const { version } = await AppManagerStore.createApp({
             bundleName: 'inject2.app',
             displayName: 'A`</h1><img src=x onerror=alert(1)>'
         });
@@ -146,8 +146,8 @@ describe('AppManagerStore', () => {
         expect(html).not.toContain('<img');
     });
 
-    test('createApp escapes HTML metacharacters in the generated page title', () => {
-        const { version } = AppManagerStore.createApp({
+    test('createApp escapes HTML metacharacters in the generated page title', async () => {
+        const { version } = await AppManagerStore.createApp({
             bundleName: 'inject3.app',
             displayName: '</title><script>alert(1)</script>'
         });
@@ -161,21 +161,21 @@ describe('AppManagerStore', () => {
     // 不消解会让 main.js 语法错误（C:\Users\x）或静默吞掉反斜杠（我的\应用）。
     test.each(['C:\\Users\\x', '我的\\应用', 'path\\'])(
         'createApp keeps backslash in displayName intact: %s',
-        (displayName) => {
-            const { version } = AppManagerStore.createApp({ bundleName: 'inject4.app', displayName });
+        async (displayName) => {
+            const { version } = await AppManagerStore.createApp({ bundleName: 'inject4.app', displayName });
 
             const { html } = evaluateGeneratedRenderer(version.codePath);
             expect(html).toContain('&#92;');
         }
     );
 
-    test('createApp reports a readable error for invalid bundle names', () => {
-        expect(() =>
+    test('createApp reports a readable error for invalid bundle names', async () => {
+        await expect(
             AppManagerStore.createApp({
                 bundleName: 'Bad Bundle',
                 displayName: 'Bad App'
             })
-        ).toThrow(/包名只能包含小写字母、数字、点号和连字符/);
+        ).rejects.toThrow(/包名只能包含小写字母、数字、点号和连字符/);
     });
 
     test('installFromZip installs a valid app and records additional versions as children of current version', () => {
@@ -208,8 +208,8 @@ describe('AppManagerStore', () => {
         });
     });
 
-    test('setActive, setCurrentVersion, updateMetadata, and deleteApp persist expected changes', () => {
-        const first = AppManagerStore.createApp({ bundleName: 'managed-app', displayName: 'Managed App' });
+    test('setActive, setCurrentVersion, updateMetadata, and deleteApp persist expected changes', async () => {
+        const first = await AppManagerStore.createApp({ bundleName: 'managed-app', displayName: 'Managed App' });
         const sourceV2 = path.join(workDir, 'source-v2');
         fs.mkdirSync(sourceV2, { recursive: true });
         writeAppPackage(sourceV2, {
@@ -217,7 +217,7 @@ describe('AppManagerStore', () => {
             displayName: 'Managed App',
             versionName: 'Second Version'
         });
-        const second = AppManagerStore.installFromDirectory(sourceV2);
+        const second = await AppManagerStore.installFromDirectory(sourceV2);
         const iconSourcePath = path.join(workDir, 'new-icon.png');
         fs.writeFileSync(iconSourcePath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1]));
 
@@ -241,6 +241,19 @@ describe('AppManagerStore', () => {
         expect(AppManagerStore.deleteApp('managed-app')).toEqual({ success: true });
         expect(AppManagerStore.getApp('managed-app')).toBeUndefined();
         expect(fs.existsSync(path.join(getManagedAppsDirectory(), 'managed-app'))).toBe(false);
+    });
+
+    // 回归：installFromDirectory 的 catch 与 createApp 的 finally 都会异步删目录。若清理
+    // 自身失败还继续向上抛，就会把真正的失败原因（如入口文件缺失）换成清理时的 EPERM/ENOENT，
+    // 排查时看到的错误与根因无关。
+    test('安装失败时保留原始错误，不被清理阶段的异常覆盖', async () => {
+        const source = path.join(workDir, 'bad-entry');
+        writeAppPackage(source, { bundleName: 'bad-entry.app', entry: 'renderer/missing.html' });
+
+        await expect(AppManagerStore.installFromDirectory(source)).rejects.toThrow(/entry file not found/);
+        expect(AppManagerStore.getApp('bad-entry.app')).toBeUndefined();
+        // 失败后不留半成品版本目录
+        expect(fs.existsSync(path.join(getManagedAppsDirectory(), 'bad-entry.app', 'icon.png'))).toBe(false);
     });
 
     test('installFromZip rejects unsafe zip entries and cleans failed extraction directories', () => {
@@ -278,7 +291,7 @@ describe('AppManagerStore', () => {
             displayName: 'Skill App',
             skills: ['skills/manage.md']
         });
-        const { app } = AppManagerStore.installFromDirectory(source);
+        const { app } = await AppManagerStore.installFromDirectory(source);
         const externalApp = new ExternalManifestApplication(app);
 
         expect(externalApp.toJSON()).toMatchObject({
@@ -297,13 +310,13 @@ describe('AppManagerStore', () => {
         expect(skills[0].frontmatter.name).toBe('sample-skill');
     });
 
-    test('ApplicationRegistry reloadExternalApplications registers active apps and removes inactive apps', () => {
+    test('ApplicationRegistry reloadExternalApplications registers active apps and removes inactive apps', async () => {
         const originalApplications = new Map(ApplicationRegistry.applications);
         const originalExternalBundles = new Set(ApplicationRegistry.externalApplicationBundles);
         try {
             ApplicationRegistry.applications.clear();
             ApplicationRegistry.externalApplicationBundles.clear();
-            AppManagerStore.createApp({ bundleName: 'registry-app', displayName: 'Registry App' });
+            await AppManagerStore.createApp({ bundleName: 'registry-app', displayName: 'Registry App' });
 
             ApplicationRegistry.reloadExternalApplications();
             const registered = ApplicationRegistry.getApplication('registry-app');
@@ -323,5 +336,72 @@ describe('AppManagerStore', () => {
             ApplicationRegistry.applications = originalApplications;
             ApplicationRegistry.externalApplicationBundles = originalExternalBundles;
         }
+    });
+
+    // 回归：installFromDirectory 改成异步复制后会中间让出事件循环，若在复制前取状态快照、
+    // 复制后直接 saveState，会把窗口内的其他状态写入整体覆盖掉（表现为丢应用、开关被回滚）。
+    test('installFromDirectory 不覆盖复制窗口内的其他状态写入', async () => {
+        const first = path.join(workDir, 'race-first');
+        fs.mkdirSync(first, { recursive: true });
+        writeAppPackage(first, { bundleName: 'race.first', displayName: 'Race First' });
+        await AppManagerStore.installFromDirectory(first);
+
+        const second = path.join(workDir, 'race-second');
+        fs.mkdirSync(second, { recursive: true });
+        writeAppPackage(second, { bundleName: 'race.second', displayName: 'Race Second' });
+
+        const pending = AppManagerStore.installFromDirectory(second);
+        // 在复制窗口内禁用已安装的应用
+        AppManagerStore.setActive('race.first', false);
+        await pending;
+
+        expect(AppManagerStore.getApp('race.first')?.active).toBe(false);
+        expect(AppManagerStore.getApp('race.second')).toBeDefined();
+    });
+
+    test('并发 installFromDirectory 不丢失彼此的安装结果', async () => {
+        const sourceA = path.join(workDir, 'concurrent-a');
+        const sourceB = path.join(workDir, 'concurrent-b');
+        fs.mkdirSync(sourceA, { recursive: true });
+        fs.mkdirSync(sourceB, { recursive: true });
+        writeAppPackage(sourceA, { bundleName: 'concurrent.a', displayName: 'Concurrent A' });
+        writeAppPackage(sourceB, { bundleName: 'concurrent.b', displayName: 'Concurrent B' });
+
+        await Promise.all([
+            AppManagerStore.installFromDirectory(sourceA),
+            AppManagerStore.installFromDirectory(sourceB)
+        ]);
+
+        expect(
+            AppManagerStore.listApps()
+                .map((app) => app.bundleName)
+                .sort()
+        ).toEqual(['concurrent.a', 'concurrent.b']);
+    });
+
+    // 回归：installFromDirectory 改用 copyTree 后，它的默认 dereference:false 会「重建链接」，
+    // 而 Windows 非管理员/非开发者模式无权创建符号链接——源目录里只要有一个目录链接
+    // （pnpm 风格的 node_modules 很常见）整个安装就抛 EPERM。旧实现是跳过链接才没暴露。
+    test('installFromDirectory 把源目录里的目录链接实体化而不是重建链接', async () => {
+        const source = path.join(workDir, 'linked-source');
+        writeAppPackage(source, { bundleName: 'linked.app', displayName: 'Linked App' });
+        const externalDeps = path.join(workDir, 'external-deps');
+        fs.mkdirSync(externalDeps, { recursive: true });
+        fs.writeFileSync(path.join(externalDeps, 'dep.js'), 'module.exports = 1;', 'utf-8');
+        try {
+            fs.symlinkSync(externalDeps, path.join(source, 'node_modules'), 'junction');
+        } catch {
+            // 容器/受限文件系统连 junction 都不允许：跳过而不是误报失败
+            return;
+        }
+
+        const result = await AppManagerStore.installFromDirectory(source);
+
+        const installedLink = path.join(result.version.codePath, 'node_modules');
+        expect(fs.lstatSync(installedLink).isSymbolicLink()).toBe(false);
+        expect(fs.readFileSync(path.join(installedLink, 'dep.js'), 'utf-8')).toBe('module.exports = 1;');
+        // 实体化后与源解耦：删掉外部目录，已安装内容仍可读
+        fs.rmSync(externalDeps, { recursive: true, force: true });
+        expect(fs.readFileSync(path.join(installedLink, 'dep.js'), 'utf-8')).toBe('module.exports = 1;');
     });
 });

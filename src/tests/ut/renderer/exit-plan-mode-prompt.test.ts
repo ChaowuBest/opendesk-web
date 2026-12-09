@@ -1,5 +1,7 @@
 import { describe, expect, jest, test, beforeAll, beforeEach, afterEach } from '@jest/globals';
 import { parseHTML } from 'linkedom';
+import { readFileSync, readdirSync } from 'node:fs';
+import type { RendererLocalePackSnapshot } from '../../../renderer/locale.js';
 
 type ExitPlanModeRequestData = {
     planContent: string;
@@ -69,6 +71,93 @@ describe('exit-plan-mode-prompt component', () => {
     function dispatch(requestId: string, data: ExitPlanModeRequestData): void {
         for (const callback of [...requestCallbacks]) callback(requestId, data);
     }
+
+    test('keeps the current response button and its request when switching language', () => {
+        const listeners = new Set<(setting: { locale: string }) => void>();
+        const change = (locale: string) => listeners.forEach((listener) => listener({ locale }));
+        const previous = window.settingAPI;
+        Object.defineProperty(window, 'settingAPI', {
+            configurable: true,
+            writable: true,
+            value: {
+                onSettingChanged: (listener: (setting: { locale: string }) => void) => {
+                    listeners.add(listener);
+                    return () => listeners.delete(listener);
+                }
+            }
+        });
+        try {
+            const prompt = document.createElement('exit-plan-mode-prompt');
+            prompt.id = 'task-parent-exit-plan';
+            document.body.appendChild(prompt);
+            for (const callback of requestCallbacks)
+                callback('switch-plan', { planContent: '# Review', planFilePath: '/tmp/plan.md' });
+            const button = prompt.querySelector<HTMLButtonElement>('#exit-plan-btn-standard')!;
+            change('zh-CN');
+            const label = button.textContent;
+            change('en-US');
+            expect(prompt.querySelector('#exit-plan-btn-standard')).toBe(button);
+            expect(button.textContent).not.toEqual(label);
+            button.click();
+            expect(respondExitPlanMode).toHaveBeenCalledWith('switch-plan', { action: 'execute-standard' });
+        } finally {
+            window.settingAPI = previous;
+        }
+    });
+
+    const packDirectory = new URL('../../../../resources/plugins/language-packs/locales/', import.meta.url);
+    test.each(readdirSync(packDirectory).filter((file) => file.endsWith('.json')))(
+        'applies %s when the language pack arrives while a plan is awaiting approval',
+        (file) => {
+            const locale = file.slice(0, -5);
+            const entries = JSON.parse(readFileSync(new URL(file, packDirectory), 'utf8'));
+            let snapshot: RendererLocalePackSnapshot = { availableLocales: [], incrementsByTag: {}, fallbackByTag: {} };
+            let packChanged: (() => void) | undefined;
+            let changeSetting: ((setting: { locale: string }) => void) | undefined;
+            const previousSettings = window.settingAPI;
+            const previousLocale = window.localeAPI;
+            Object.assign(window, {
+                settingAPI: {
+                    onSettingChanged(callback: typeof changeSetting) {
+                        changeSetting = callback;
+                        return () => {
+                            changeSetting = undefined;
+                        };
+                    }
+                },
+                localeAPI: {
+                    getLocalePacks: () => snapshot,
+                    onLocalePacksChanged(callback: () => void) {
+                        packChanged = callback;
+                        return () => {
+                            packChanged = undefined;
+                        };
+                    }
+                }
+            });
+            try {
+                const prompt: HTMLElement = mount('task-parent-exit-plan');
+                dispatch('review', { planContent: '# Review', planFilePath: '/tmp/plan.md' });
+                const approve = prompt.querySelector<HTMLButtonElement>('#exit-plan-btn-standard')!;
+                changeSetting!({ locale });
+                snapshot = { availableLocales: [locale], incrementsByTag: { [locale]: entries }, fallbackByTag: {} };
+                packChanged?.();
+                const labels = prompt.querySelectorAll<HTMLElement>('[data-prompt-label]');
+                expect(labels.length).toBe(6);
+                for (const label of labels) {
+                    const expected = entries[label.dataset.promptLabel!];
+                    expect(expected).toBeTruthy();
+                    expect(label.textContent).toBe(expected);
+                }
+                expect(prompt.querySelector('#exit-plan-btn-standard')).toBe(approve);
+                approve.click();
+                expect(respondExitPlanMode).toHaveBeenCalledWith('review', { action: 'execute-standard' });
+            } finally {
+                window.settingAPI = previousSettings;
+                window.localeAPI = previousLocale;
+            }
+        }
+    );
 
     test('standard mode button responds with execute-standard action', () => {
         const prompt = mount('task-parent-exit-plan');

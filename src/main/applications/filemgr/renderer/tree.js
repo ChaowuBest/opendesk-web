@@ -121,12 +121,12 @@ function injectFileTreeFooterStyle() {
     document.head.appendChild(style);
 }
 
-function createFooter() {
+function createFooter(t) {
     const footer = document.createElement('div');
     footer.className = 'fs-tree-footer';
 
     const prefix = document.createElement('span');
-    prefix.textContent = '已选择 ';
+    prefix.textContent = t?.('renderer.filemgr.selectedPrefix') ?? '已选择 ';
 
     const count = document.createElement('span');
     count.className = 'count-badge';
@@ -136,7 +136,7 @@ function createFooter() {
 
     footer.append(prefix, count, suffix);
 
-    return { footer, count };
+    return { footer, count, suffix };
 }
 
 function notifyHook(callback, payload) {
@@ -175,6 +175,10 @@ export function createFileTree(container, options = {}) {
     const tree = new FileTreeChecks({
         height: options.height ?? '100%',
         listDirectory: listTreeDirectory,
+        getEntryLabel: (entry) =>
+            entry.isDrive && entry.driveLetter
+                ? options.t?.('renderer.filemgr.localDisk', { drive: entry.driveLetter }) ?? entry.name
+                : entry.name,
         getEntries,
         getVisualContext: () => getTreeContext(options),
         onCommit: (payload) => {
@@ -197,10 +201,13 @@ export function createFileTree(container, options = {}) {
         element.classList.add('fs-tree-shell-fill');
     }
 
-    const footer = createFooter();
+    const footer = createFooter(options.t);
 
     function refreshFooter() {
-        footer.count.textContent = String(getEntries().length);
+        const count = getEntries().length;
+        footer.count.textContent = String(count);
+        const suffixKey = count === 1 ? 'renderer.filemgr.selectedSuffixOne' : 'renderer.filemgr.selectedSuffix';
+        footer.suffix.textContent = options.t?.(suffixKey) ?? ' 条扫描路径';
     }
 
     const overlay = document.createElement('div');

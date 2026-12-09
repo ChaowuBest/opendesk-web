@@ -223,13 +223,52 @@ test('list updates cannot postpone a query and index changes refresh without pol
     expect(search).toHaveBeenCalledTimes(2);
 });
 
-test('closes on the first Esc instead of swallowing the cancel event', () => {
+test('the first Esc starts the exit transition and removes the dialog and scrim when it ends', () => {
     const search = jest.fn<any>().mockResolvedValue(response('one'));
     setup(search);
     const element = document.querySelector('dialog')!;
+    const scrim = document.querySelector('.od-task-search-scrim')!;
+    expect(element.classList.contains('is-visible')).toBe(true);
+    expect(scrim.classList.contains('is-visible')).toBe(true);
     element.dispatchEvent(new window.Event('cancel', { cancelable: true }));
+    expect(element.classList.contains('is-visible')).toBe(false);
+    expect(scrim.classList.contains('is-visible')).toBe(false);
+    expect(element.hasAttribute('open')).toBe(true);
+    const transition = () =>
+        Object.assign(new window.Event('transitionend', { bubbles: true }), { propertyName: 'opacity' });
+    element.querySelector('input')!.dispatchEvent(transition());
+    expect(element.isConnected).toBe(true);
+    element.dispatchEvent(transition());
     expect(element.hasAttribute('open')).toBe(false);
     expect(element.isConnected).toBe(false);
+    expect(scrim.isConnected).toBe(false);
+});
+
+test('reopening during the exit transition keeps the same dialog and scrim', () => {
+    jest.useFakeTimers({ legacyFakeTimers: true });
+    setup(jest.fn());
+    const element = document.querySelector('dialog')!;
+    const scrim = document.querySelector('.od-task-search-scrim');
+    dialog.hide();
+    dialog.show();
+    jest.advanceTimersByTime(500);
+    expect(document.querySelector('dialog')).toBe(element);
+    expect(element.hasAttribute('open')).toBe(true);
+    expect(element.classList.contains('is-visible')).toBe(true);
+    expect(document.querySelectorAll('.od-task-search-scrim')).toHaveLength(1);
+    expect(document.querySelector('.od-task-search-scrim')).toBe(scrim);
+});
+
+test('closes immediately when reduced motion is requested', () => {
+    Object.defineProperty(window, 'matchMedia', { configurable: true, value: () => ({ matches: true }) });
+    try {
+        setup(jest.fn());
+        dialog.hide();
+        expect(document.querySelector('dialog')).toBeNull();
+        expect(document.querySelector('.od-task-search-scrim')).toBeNull();
+    } finally {
+        Reflect.deleteProperty(window, 'matchMedia');
+    }
 });
 
 test('reopens after the dialog was closed natively without hide()', () => {
@@ -259,5 +298,9 @@ test('ignores backdrop clicks within the opening guard window', () => {
     expect(element.hasAttribute('open')).toBe(true);
     jest.advanceTimersByTime(400);
     clickOutside();
+    expect(element.classList.contains('is-visible')).toBe(false);
+    expect(element.hasAttribute('open')).toBe(true);
+    jest.runOnlyPendingTimers();
     expect(element.hasAttribute('open')).toBe(false);
+    expect(element.isConnected).toBe(false);
 });

@@ -38,7 +38,7 @@ OpenDesk 使用一套集中式的配置管理系统，用于管理 AI 模型提�
 ```javascript
 const ProviderSchema = z.object({
     name: z.string().default('openrouter'), // 模型提供商名称
-    provider_type: z.enum(['openai', 'anthropic']).default('openai'), // 协议类型，旧配置留空等同 OpenAI
+    provider_type: z.enum(['openai', 'openai-response', 'anthropic']).default('openai'), // openai 为 Chat Completions（旧配置默认），openai-response 为 Responses API
     base_url: z.string().default('https://openrouter.ai/api/v1'), // API 地址
     api_key: z.string().default(''), // API 密钥
     no_proxy: z.boolean().default(false) // 是否禁用代理

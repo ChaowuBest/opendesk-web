@@ -1217,7 +1217,7 @@ class McpMgrEntryWidget extends AgentOperableHTMLElement {
         const label = registry?.label || registryId;
         const state = this.registryState;
         const countHtml = this.registryCountHtml();
-        const countTitle = !state.searching && state.message && !state.message.isError ? state.message.text : '';
+        const countTitle = this.registryCountText();
 
         return `
         <div class="registry-panel">
@@ -1240,7 +1240,19 @@ class McpMgrEntryWidget extends AgentOperableHTMLElement {
             return `<span class="mini-spinner"></span>${escapeHtml(this._t('renderer.mcp.search.refreshing'))}`;
         }
         // 非错误提示（注册源常用来回传结果计数）内嵌到搜索框右端，不再单独占一行
-        return state.message && !state.message.isError ? escapeHtml(state.message.text) : '';
+        return escapeHtml(this.registryCountText());
+    }
+
+    private registryCountText(): string {
+        const state = this.registryState;
+        if (state.searching || state.message?.isError) return '';
+        const text = state.message?.text ?? '';
+        const isBundledRegistry = this.activeTab === 'matrix' || this.activeTab === 'modelscope-mcp';
+        if (!isBundledRegistry) return text;
+        const match = /^显示 (\d+) \/ (\d+) 个结果$/.exec(text);
+        if (!match) return text;
+        const [, count, total] = match;
+        return this._t('renderer.mcp.search.resultCount', { count, total });
     }
 
     /** 注册源结果区（错误提示 + 结果网格）；单独成函数以便搜索完成后局部替换 */
@@ -1999,7 +2011,7 @@ class McpMgrEntryWidget extends AgentOperableHTMLElement {
         const wrap = panel.querySelector('.search-input-wrap');
         if (!wrap) return;
         const countHtml = this.registryCountHtml();
-        const countTitle = !state.searching && state.message && !state.message.isError ? state.message.text : '';
+        const countTitle = this.registryCountText();
         const count = wrap.querySelector('.search-count');
         if (!countHtml) {
             count?.remove();

@@ -487,3 +487,130 @@ test('manual apply is rejected outside the ready state or the manual install mod
     assert.equal(await manual.coordinator.applyManualUpdate(), false);
     assert.equal(manual.coordinator.getState().status, 'idle');
 });
+
+// Windows 手动确认安装：下载校验完成后停在 ready，安装由用户确认后经系统服务完成
+function createWindowsManualInstallCoordinator(overrides: Record<string, unknown> = {}) {
+    return createCoordinator({ manualInstall: true, ...overrides });
+}
+
+test('windows manual install keeps a verified exe package ready without contacting the service', async (t) => {
+    const { coordinator, calls, root, installerPath } = createWindowsManualInstallCoordinator();
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+    const state = await coordinator.checkForUpdates();
+
+    assert.equal(state.status, 'ready');
+    assert.equal(state.version, '0.3.7');
+    // 用户确认前不提交系统服务，安装包与 ready 记录保留
+    assert.deepEqual(calls, []);
+    assert.equal(fs.existsSync(installerPath), true);
+    assert.equal(fs.existsSync(path.join(root, 'ready.json')), true);
+});
+
+test('windows manual install submits to the service only after the user confirms', async (t) => {
+    const { coordinator, calls, root } = createWindowsManualInstallCoordinator();
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+    await coordinator.checkForUpdates();
+    assert.deepEqual(calls, []);
+    assert.equal(await coordinator.applyManualUpdate(), true);
+
+    assert.equal(coordinator.getState().status, 'installed');
+    assert.equal(coordinator.getState().version, '0.3.7');
+    assert.deepEqual(calls, ['service']);
+    assert.equal(fs.existsSync(path.join(root, 'ready.json')), false);
+});
+
+test('windows manual install retries through the service after a busy response', async (t) => {
+    let submitCount = 0;
+    const { coordinator, root, installerPath } = createWindowsManualInstallCoordinator({
+        submitToService: async () => {
+            submitCount += 1;
+            if (submitCount === 1) {
+                return {
+                    protocolVersion: 1,
+                    requestId: '00000000-0000-4000-8000-000000000001',
+                    status: 'busy',
+                    code: 'install_in_progress',
+                    updatedAtUtc: new Date().toISOString()
+                };
+            }
+            return {
+                protocolVersion: 1,
+                requestId: '00000000-0000-4000-8000-000000000001',
+                status: 'installed',
+                code: 'installed',
+                targetVersion: '0.3.7',
+                installerExitCode: 0,
+                updatedAtUtc: new Date().toISOString()
+            };
+        }
+    });
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+    await coordinator.checkForUpdates();
+    // 服务 busy：安装失败但包与记录保留
+    assert.equal(await coordinator.applyManualUpdate(), false);
+    assert.equal(coordinator.getState().code, 'update_service_busy');
+    assert.equal(fs.existsSync(installerPath), true);
+
+    // 用户再点「检查更新」恢复 ready，再次确认后安装成功
+    assert.equal((await coordinator.checkForUpdates()).status, 'ready');
+    assert.equal(await coordinator.applyManualUpdate(), true);
+    assert.equal(coordinator.getState().status, 'installed');
+});
+
+test('restored exe package stays ready until the user confirms on windows manual install', async (t) => {
+    const first = createWindowsManualInstallCoordinator();
+    t.after(() => fs.rmSync(first.root, { recursive: true, force: true }));
+    await first.coordinator.checkForUpdates();
+
+    const restored = new UpdateCoordinator({
+        ...(first.coordinator.dependenciesForTesting as any),
+        stateDirectory: first.root
+    });
+    const state = await restored.restore();
+
+    // 重启只恢复 ready 态：未经用户确认不提交系统服务，应用保持当前版本
+    assert.equal(state.status, 'ready');
+    assert.equal(state.version, '0.3.7');
+    assert.deepEqual(first.calls, []);
+    assert.equal(fs.existsSync(path.join(first.root, 'OpenDesk-0.3.7-Setup.exe')), true);
+
+    assert.equal(await restored.applyManualUpdate(), true);
+    assert.equal(restored.getState().status, 'installed');
+    assert.deepEqual(first.calls, ['service']);
+});
+
+test('check with auto-download disabled reports the release without fetching the installer', async (t) => {
+    const { coordinator, calls, root, installerPath } = createCoordinator({
+        autoDownload: () => false
+    });
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+    const state = await coordinator.checkForUpdates();
+
+    assert.equal(state.status, 'available');
+    assert.equal(state.version, '0.3.7');
+    // 不拉安装包、不落 ready.json、不碰系统服务
+    assert.equal(fs.existsSync(installerPath), false);
+    assert.equal(fs.existsSync(path.join(root, 'ready.json')), false);
+    assert.deepEqual(calls, []);
+});
+
+test('downloadUpdate fetches and stages the installer the user explicitly requested', async (t) => {
+    const { coordinator, calls, root, installerPath } = createCoordinator({
+        autoDownload: () => false,
+        manualInstall: true
+    });
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+    assert.equal((await coordinator.checkForUpdates()).status, 'available');
+    const state = await coordinator.downloadUpdate();
+
+    assert.equal(state.status, 'ready');
+    assert.equal(state.version, '0.3.7');
+    assert.equal(fs.existsSync(installerPath), true);
+    assert.equal(fs.existsSync(path.join(root, 'ready.json')), true);
+    assert.deepEqual(calls, []);
+});

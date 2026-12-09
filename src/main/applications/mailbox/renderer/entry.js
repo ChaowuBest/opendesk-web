@@ -21,8 +21,9 @@ import {
     setDropdownExpanded
 } from '../../../../renderer/utils/dropdown-list.js';
 import { escapeHtml } from '../../../../common/utils/escape.js';
+import { renderEmailBody } from './email-body.js';
 import { sanitizeEmailHtml } from './email-html-sanitizer.js';
-import { createRendererTranslator } from '../../../../renderer/locale.js';
+import { createRendererTranslator, resolveRendererLocale } from '../../../../renderer/locale.js';
 import { z } from 'zod';
 import { RendererToolset, RendererTool, AgentOperableHTMLElement } from '../../widget_utils.js';
 import { ElasticToolbarWidget } from '../../../../renderer/components/toolbar.ts';
@@ -71,9 +72,26 @@ import 'tinymce/skins/ui/oxide/skin.css';
 import contentCss from 'tinymce/skins/content/default/content.css?inline';
 import contentUiCss from 'tinymce/skins/ui/oxide/content.css?inline';
 
-// 5. 引入中文语言包
+// 5. 引入编辑器语言包
 import 'tinymce-i18n/langs7/zh_CN.js';
+import 'tinymce-i18n/langs7/de.js';
+import 'tinymce-i18n/langs7/fr_FR.js';
+import 'tinymce-i18n/langs7/id.js';
+import 'tinymce-i18n/langs7/ja.js';
+import 'tinymce-i18n/langs7/ko_KR.js';
+import 'tinymce-i18n/langs7/ru.js';
+import 'tinymce-i18n/langs7/tr.js';
 // ========== TinyMCE 7.x 导入结束 ==========
+
+const TINYMCE_LANGUAGES = Object.freeze({
+    'de-DE': 'de',
+    'fr-FR': 'fr_FR',
+    'id-ID': 'id',
+    'ja-JP': 'ja',
+    'ko-KR': 'ko_KR',
+    'ru-RU': 'ru',
+    'tr-TR': 'tr'
+});
 
 const MailOperations = Object.freeze({
     SEND: 'send',
@@ -292,9 +310,12 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
             this.lifecycleAbortController = new AbortController();
         }
         try {
-            this._t = createRendererTranslator(await window.settingAPI?.loadSettingObject?.());
+            const setting = await window.settingAPI?.loadSettingObject?.();
+            this._t = createRendererTranslator(setting);
+            this._locale = resolveRendererLocale(setting);
         } catch {
             this._t = createRendererTranslator();
+            this._locale = resolveRendererLocale();
         }
         this.render();
         this.setupAccountSelectorListeners();
@@ -313,7 +334,7 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
             } else {
                 const list = this.querySelector('#email-list');
                 if (list) {
-                    list.innerHTML = '<div class="text-gray-500 text-center py-4">请先在配置文件中配置邮箱账号</div>';
+                    list.innerHTML = '<div data-mail-label="renderer.mailbox.configure" class="text-gray-500 text-center py-4">' + escapeHtml(this._t('renderer.mailbox.configure')) + '</div>';
                 }
             }
         } catch (error) {
@@ -348,7 +369,7 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
             } else {
                 // 如果配置全删了，没账号了，清空列表显示提示
                 const list = this.querySelector('#email-list');
-                if (list) list.innerHTML = '<div class="text-gray-500 text-center py-4">暂无可用账号</div>';
+                if (list) list.innerHTML = '<div data-mail-label="renderer.mailbox.accountsEmpty" class="text-gray-500 text-center py-4">' + escapeHtml(this._t('renderer.mailbox.accountsEmpty')) + '</div>';
                 this.emailHeaderList.clear();
             }
         });
@@ -979,7 +1000,7 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
 
         if (emailsToShow.length === 0) {
             if (forceFullReload || emailListContainer.children.length === 0) {
-                emailListContainer.innerHTML = '<div class="text-gray-500 text-center py-4">暂无符合条件的邮件</div>';
+                emailListContainer.innerHTML = '<div data-mail-label="renderer.mailbox.searchEmpty" class="text-gray-500 text-center py-4">' + escapeHtml(this._t('renderer.mailbox.searchEmpty')) + '</div>';
             }
             return;
         }
@@ -1047,7 +1068,7 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
         if (this.isLoading) {
             content = `
                 <div class="text-gray-500 text-center py-4 animate-pulse">
-                    加载中...
+                    ${escapeHtml(this._t('renderer.mailbox.loading'))}
                 </div>
             `;
         } else if (!this.hasMoreEmails && this.emailHeaderList.size > 0) {
@@ -1146,11 +1167,11 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
         if (this.selectedEmailHeader.unread) {
             readUnreadButton.id = newId;
             if (icon) icon.className = 'fa-solid fa-envelope-open';
-            if (label) label.textContent = '标为已读';
+            if (label) label.textContent = this._t('renderer.mailbox.markRead');
         } else {
             readUnreadButton.id = newId;
             if (icon) icon.className = 'fa-solid fa-envelope';
-            if (label) label.textContent = '标为未读';
+            if (label) label.textContent = this._t('renderer.mailbox.markUnread');
         }
 
         const newButton = readUnreadButton.cloneNode(true);
@@ -1314,7 +1335,7 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
                 expandButton = `
                 <button class="email-expand-toggle bg-white border border-gray-300 rounded px-1.5 py-0.5 text-xs text-gray-600 hover:bg-gray-50 focus:outline-none focus:ring-1 focus:ring-gray-300 ml-2"
                         data-expanded="${this.isHeadersExpanded}">
-                    ${this.isHeadersExpanded ? '收起' : '展开'}
+                    ${escapeHtml(this.isHeadersExpanded ? this._t('renderer.mailbox.collapse') : this._t('renderer.mailbox.expand'))}
                 </button>
                 `;
             }
@@ -1322,7 +1343,7 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
             addresses += `
             <!-- 发件人行 -->
             <div class="mailbox-header-row group flex items-start px-1 py-1 hover:bg-gray-50 transition-colors">
-                <label class="mailbox-header-label w-12 text-xs text-gray-400 font-medium pt-0.5">发件人</label>
+                <label class="mailbox-header-label w-12 text-xs text-gray-400 font-medium pt-0.5">${escapeHtml(this._t('renderer.mailbox.from'))}</label>
                 <div class="flex-1 flex flex-wrap gap-2 items-center">
                     ${senderHtml}
                     ${expandButton}
@@ -1357,7 +1378,7 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
             addresses += `
             <!-- 收件人行 -->
             <div class="mailbox-header-row group flex items-start px-1 py-1 hover:bg-gray-50 transition-colors">
-                <label class="mailbox-header-label w-12 text-xs text-gray-400 font-medium pt-0.5">收件人</label>
+                <label class="mailbox-header-label w-12 text-xs text-gray-400 font-medium pt-0.5">${escapeHtml(this._t('renderer.mailbox.to'))}</label>
                 <div class="flex-1 flex flex-wrap gap-2">
                     ${toHtml}
                 </div>
@@ -1387,7 +1408,7 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
             if (ccHtml) {
                 addresses += ` <!-- 抄送行 -->
                 <div class="mailbox-header-row group flex items-start px-1 py-1 hover:bg-gray-50 transition-colors">
-                    <label class="mailbox-header-label w-12 text-xs text-gray-400 font-medium pt-0.5">抄送</label>
+                    <label class="mailbox-header-label w-12 text-xs text-gray-400 font-medium pt-0.5">${escapeHtml(this._t('renderer.mailbox.cc'))}</label>
                     <div class="flex-1 flex flex-wrap gap-2">
                         ${ccHtml}
                     </div>
@@ -1401,7 +1422,7 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
             const bccHtml = this.selectedEmailHeader.bcc.map((addr) => renderEmailAddress(addr, 'bcc')).join('');
             addresses += ` <!-- 密送行 -->
                 <div class="mailbox-header-row group flex items-start px-1 py-1 hover:bg-gray-50 transition-colors">
-                <label class="mailbox-header-label w-12 text-xs text-gray-400 font-medium pt-0.5">密送</label>
+                <label class="mailbox-header-label w-12 text-xs text-gray-400 font-medium pt-0.5">${escapeHtml(this._t('renderer.mailbox.bcc'))}</label>
                 <div class="flex-1 flex flex-wrap gap-2">
                     ${bccHtml}
                 </div>
@@ -1431,7 +1452,7 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
         if (attachments) {
             attachments = `
             <div class="mailbox-header-row group flex items-center px-1 py-1 hover:bg-gray-50 transition-colors">
-                <label class="mailbox-header-label w-12 text-xs text-gray-400 font-medium">附件</label>
+                <label class="mailbox-header-label w-12 text-xs text-gray-400 font-medium">${escapeHtml(this._t('renderer.mailbox.attachment'))}</label>
                 <div class="flex-1 flex flex-wrap gap-2 items-center">
                     ${attachments}
                 </div>
@@ -1469,6 +1490,7 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
         const emailContent = this.querySelector('#email-content');
         const editor = new MailEditorWidget();
         editor._t = this._t;
+        editor._locale = this._locale;
         // 与阅读界面一致：flex flex-col 让工具栏固定顶部、内容区单独滚动；min-h-0 使内部 overflow 生效；不加 overflow-y-auto 避免整块（含工具栏）一起滚动
         editor.classList.add('flex-1', 'flex', 'flex-col', 'min-h-0', 'bg-white', 'w-full');
         editor.id = 'editor';
@@ -1485,10 +1507,7 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
             await this.sendEmail(mailSchema);
         });
 
-        editor.addEventListener('saveDraft', async () => {
-            const mailSchema = await editor.getMailContent();
-            await this.saveDraft(mailSchema);
-        });
+        editor.addEventListener('saveDraft', async () => this.saveDraft(await editor.getMailContent()));
         editor.setMailContent(operation, mailHeader, mailContent, replyContent, this.currentAccount);
     }
 
@@ -1496,8 +1515,8 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
         try {
             const uid = await window.applicationAPI.call('saveDraft', draftSchema);
             Swal.fire({
-                title: '保存成功',
-                text: '草稿已保存',
+                title: this._t('renderer.mailbox.saved'),
+                text: this._t('renderer.mailbox.draftSaved'),
                 icon: 'success',
                 timer: 1500,
                 showConfirmButton: false
@@ -1510,8 +1529,8 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
         } catch (error) {
             console.error('保存草稿失败:', error);
             Swal.fire({
-                title: '保存失败',
-                text: error.message || '保存草稿时发生错误',
+                title: this._t('renderer.mailbox.saveFailed'),
+                text: error.message || this._t('renderer.mailbox.saveError'),
                 icon: 'error'
             });
         }
@@ -1553,7 +1572,7 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
         }
 
         this.querySelector('#email-content').innerHTML = `
-        <content-loading-view class="w-full h-full" data-message="正在加载邮件内容..."></content-loading-view>
+        <content-loading-view class="w-full h-full" data-message="${escapeHtml(this._t('renderer.mailbox.reading'))}"></content-loading-view>
         `;
         this.selectedEmailHeader = this.emailHeaderList.get(this.selectedEmailUid);
 
@@ -1582,13 +1601,13 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
                 {
                     id: 'mailbox-edit-draft-button',
                     icon: 'fa-edit',
-                    label: '编辑',
+                    label: this._t('renderer.mailbox.edit'),
                     action: () => this.editDraft(this.selectedEmailUid)
                 },
                 {
                     id: 'mailbox-delete-draft-button',
                     icon: 'fa-trash-alt',
-                    label: '删除',
+                    label: this._t('renderer.mailbox.delete'),
                     action: () => this.handleDeleteDraft(this.selectedEmailUid)
                 }
             ];
@@ -1598,20 +1617,20 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
                 {
                     id: 'mailbox-forward-button',
                     icon: 'fa-share',
-                    label: '转发',
+                    label: this._t('renderer.mailbox.forward'),
                     action: () =>
                         this.createNewEmail(MailOperations.FORWARD, this.selectedEmailHeader, this.selectedEmailContent)
                 },
                 {
                     id: 'mailbox-trash-button',
                     icon: 'fa-trash-alt',
-                    label: '删除',
+                    label: this._t('renderer.mailbox.delete'),
                     action: () => this.handleDelete(this.selectedEmailUid)
                 },
                 {
                     id: 'mailbox-star-button',
                     icon: 'fa-star',
-                    label: '收藏',
+                    label: this._t('renderer.mailbox.star'),
                     action: () => this.starEmail(this.selectedEmailUid, !this.selectedEmailHeader.starred)
                 }
             ];
@@ -1621,13 +1640,13 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
                 ? {
                       id: 'mailbox-mark-read-button',
                       icon: 'fa-envelope-open',
-                      label: '标为已读',
+                      label: this._t('renderer.mailbox.markRead'),
                       action: () => this.markEmailAsRead(this.selectedEmailUid)
                   }
                 : {
                       id: 'mailbox-mark-unread-button',
                       icon: 'fa-envelope',
-                      label: '标为未读',
+                      label: this._t('renderer.mailbox.markUnread'),
                       action: () => this.markEmailAsUnread(this.selectedEmailUid)
                   };
 
@@ -1635,14 +1654,14 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
                 {
                     id: 'mailbox-reply-button',
                     icon: 'fa-reply',
-                    label: '回复',
+                    label: this._t('renderer.mailbox.reply'),
                     action: () =>
                         this.createNewEmail(MailOperations.REPLY, this.selectedEmailHeader, this.selectedEmailContent)
                 },
                 {
                     id: 'mailbox-reply-all-button',
                     icon: 'fa-reply-all',
-                    label: '回复全部',
+                    label: this._t('renderer.mailbox.replyAll'),
                     action: () =>
                         this.createNewEmail(
                             MailOperations.REPLYALL,
@@ -1653,26 +1672,26 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
                 {
                     id: 'mailbox-forward-button',
                     icon: 'fa-share',
-                    label: '转发',
+                    label: this._t('renderer.mailbox.forward'),
                     action: () =>
                         this.createNewEmail(MailOperations.FORWARD, this.selectedEmailHeader, this.selectedEmailContent)
                 },
                 {
                     id: 'mailbox-reload-button',
                     icon: 'fa-redo-alt',
-                    label: '重新下载',
+                    label: this._t('renderer.mailbox.downloadAgain'),
                     action: () => this.openEmailByUid(this.selectedEmailUid, true)
                 },
                 {
                     id: 'mailbox-trash-button',
                     icon: 'fa-trash-alt',
-                    label: '删除',
+                    label: this._t('renderer.mailbox.delete'),
                     action: () => this.handleDelete(this.selectedEmailUid)
                 },
                 {
                     id: 'mailbox-star-button',
                     icon: 'fa-star',
-                    label: '收藏',
+                    label: this._t('renderer.mailbox.star'),
                     action: () => this.starEmail(this.selectedEmailUid, !this.selectedEmailHeader.starred)
                 },
                 readUnreadButton
@@ -1702,19 +1721,7 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
         `
         );
 
-        document.querySelector('#email-body-content').attachShadow({ mode: 'open' });
-        const bodyShadowRoot = document.querySelector('#email-body-content').shadowRoot;
-        if (this.selectedEmailContent.htmlContent) {
-            // 邮件正文来自外部服务器，注入前必须净化事件属性/脚本
-            bodyShadowRoot.innerHTML = sanitizeEmailHtml(this.selectedEmailContent.htmlContent);
-        } else if (this.selectedEmailContent.textContent) {
-            const textContainer = document.createElement('div');
-            textContainer.style.whiteSpace = 'pre-wrap';
-            textContainer.textContent = this.selectedEmailContent.textContent;
-            bodyShadowRoot.replaceChildren(textContainer);
-        } else {
-            bodyShadowRoot.replaceChildren();
-        }
+        renderEmailBody(this.querySelector('#email-body-content'), this.selectedEmailContent);
 
         this.querySelectorAll('.mailbox-open-attachment-item').forEach((item) => {
             const attachmentIndex = Number(item.dataset.attachmentIndex);
@@ -1772,6 +1779,8 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
         // 打开编辑器，传入草稿的 uid
         const emailContent = this.querySelector('#email-content');
         const editor = new MailEditorWidget();
+        editor._t = this._t;
+        editor._locale = this._locale;
         editor.classList.add('flex-1', 'overflow-y-auto', 'bg-white');
         editor.id = 'editor';
         editor.draftUid = uid; // 保存草稿 uid
@@ -1795,7 +1804,7 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
         editor.addEventListener('saveDraft', async () => {
             const mailSchema = await editor.getMailContent();
             mailSchema.uid = uid; // 更新现有草稿
-            await this.saveDraft(mailSchema);
+            return this.saveDraft(mailSchema);
         });
 
         // 设置编辑器内容
@@ -1804,14 +1813,14 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
 
     async handleDeleteDraft(uid) {
         const result = await Swal.fire({
-            title: '确定要删除这个草稿吗？',
-            text: '此操作无法撤销',
+            title: this._t('renderer.mailbox.deleteDraft'),
+            text: this._t('renderer.mailbox.irreversible'),
             icon: 'warning',
             showCancelButton: true,
             confirmButtonColor: '#d33',
             cancelButtonColor: '#3085d6',
-            confirmButtonText: '确定',
-            cancelButtonText: '取消',
+            confirmButtonText: this._t('renderer.mailbox.confirm'),
+            cancelButtonText: this._t('common.cancel'),
             didOpen: (popup) => {
                 popup.style.fontSize = '0.8rem';
             }
@@ -1871,14 +1880,14 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
     async handleDelete(uid, redownload = false) {
         // 1. 弹出询问框（UI 逻辑）
         const result = await Swal.fire({
-            title: '确定要删除这封邮件吗？',
-            text: '此操作无法撤销',
+            title: this._t('renderer.mailbox.deleteMail'),
+            text: this._t('renderer.mailbox.irreversible'),
             icon: 'warning',
             showCancelButton: true,
             confirmButtonColor: '#d33',
             cancelButtonColor: '#3085d6',
-            confirmButtonText: '确定',
-            cancelButtonText: '取消',
+            confirmButtonText: this._t('renderer.mailbox.confirm'),
+            cancelButtonText: this._t('common.cancel'),
             didOpen: (popup) => {
                 popup.style.fontSize = '0.8rem'; // 设置为原大小的 80%
             }
@@ -1934,18 +1943,19 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
                     <div class="flex items-center justify-between">
                         <div class="relative z-30">
                             ${renderDropdownButton({
-                                attributes: 'id="account-selector-btn" aria-controls="account-selector-menu" aria-expanded="false"',
-                                value: `<span id="mailbox-account-name" class="block truncate max-w-[190px]">${escapeHtml(accountName)}</span>`
+                                className: 'hover:bg-gray-100',
+                                attributes: 'style="--od-dropdown-control-height: 28px; --od-dropdown-control-border: 0; --od-dropdown-padding: 8px" id="account-selector-btn" aria-controls="account-selector-menu" aria-expanded="false"',
+                                value: `<span id="mailbox-account-name" class="block text-sm font-semibold truncate max-w-[190px]">${escapeHtml(accountName)}</span>`
                             })}
                             ${renderDropdownPanel({
                                 id: 'account-selector-menu',
                                 className: 'z-30',
                                 attributes: `role="group" aria-label="${escapeHtml(this._t('renderer.mailbox.account.switch'))}"`,
-                                header: `<div class="od-dropdown-group">${escapeHtml(this._t('renderer.mailbox.account.switch'))}</div>`,
+                                header: `<div class="od-dropdown-group" data-mail-label="renderer.mailbox.account.switch">${escapeHtml(this._t('renderer.mailbox.account.switch'))}</div>`,
                                 content: `<div id="mailbox-account-options">${this.renderAccountOptions()}</div>`,
                                 footer: `<button id="add-new-mailbox-btn" type="button" class="od-dropdown-option">
                                     <i class="fa-solid fa-plus" aria-hidden="true"></i>
-                                    <span class="od-dropdown-option-label">${escapeHtml(this._t('renderer.mailbox.account.add'))}</span>
+                                    <span class="od-dropdown-option-label" data-mail-label="renderer.mailbox.account.add">${escapeHtml(this._t('renderer.mailbox.account.add'))}</span>
                                 </button>`
                             })}
                         </div>
@@ -1957,19 +1967,16 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
                         <!-- 搜索框 -->
                         <div class="relative flex-1 min-w-0">
                             <i class="fas fa-search absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400 text-[11px]"></i>
-                            <input type="text" id="mailbox-search-input" placeholder="搜索邮件..." class="w-full bg-gray-100 border border-transparent rounded-lg pl-8 pr-3 py-1.5 text-xs focus:ring-1 focus:ring-indigo-500 focus:border-indigo-400 outline-none">
+                            <input type="text" id="mailbox-search-input" placeholder="${escapeHtml(this._t('renderer.mailbox.search'))}" class="w-full bg-gray-100 border border-transparent rounded-lg pl-8 pr-3 py-1.5 text-xs focus:ring-1 focus:ring-indigo-500 focus:border-indigo-400 outline-none">
                         </div>
                         <!-- 邮件分类 -->
                         <div class="relative flex-none min-w-[88px]" id="mailbox-filter-selector">
                             ${renderDropdownSelect({
                                 id: 'mailbox-filter-button',
+                                style: '--od-dropdown-compact-height: 32px; --od-dropdown-font: 500 var(--fs-md) / 1.5 var(--font-sans)',
                                 label: this._t('renderer.mailbox.filter.label'),
                                 value: this.currentFilter,
-                                options: Object.entries(MailboxFilters).map(([value, { icon, labelKey }]) => ({
-                                    value,
-                                    label: this._t(labelKey),
-                                    leading: `<i class="fa-solid ${icon}"></i>`
-                                })),
+                                options: this.getFilterOptions(),
                                 compact: true,
                                 matchTriggerWidth: false,
                                 panelAlign: 'end',
@@ -1996,13 +2003,13 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
             {
                 id: 'mailbox-sync-email-button',
                 icon: 'fa-sync-alt',
-                label: '同步',
+                label: this._t('renderer.mailbox.sync'),
                 action: () => this.syncEmails()
             },
             {
                 id: 'mailbox-new-email-button',
                 icon: 'fa-plus',
-                label: '写邮件',
+                label: this._t('renderer.mailbox.compose'),
                 action: () => this.createNewEmail(MailOperations.SEND)
             }
         ]);
@@ -2023,15 +2030,14 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
             setDropdownExpanded(btn, menu, menu.hidden);
             if (!menu.hidden) positionDropdown(btn, menu, { fixed: true, minWidth: 256 });
         });
-        document.addEventListener(
-            'click',
-            (event) => {
-                if (!menu.hidden && !btn.contains(event.target) && !menu.contains(event.target)) {
-                    setDropdownExpanded(btn, menu, false);
-                }
-            },
-            { signal: this.lifecycleAbortController.signal }
-        );
+        const closeIfOutside = (event) => {
+            if (menu.hidden) return;
+            const path = event.composedPath();
+            if (!path.includes(btn) && !path.includes(menu)) setDropdownExpanded(btn, menu, false);
+        };
+        const signal = this.lifecycleAbortController.signal;
+        document.addEventListener('click', closeIfOutside, { signal });
+        document.addEventListener('scroll', closeIfOutside, { capture: true, signal });
         btn.parentElement.addEventListener('keydown', (event) => {
             if (event.key !== 'Escape' || menu.hidden) return;
             event.stopPropagation();
@@ -2078,7 +2084,7 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
                 </span>
                 ${selected ? '<span class="od-dropdown-checkmark" aria-hidden="true"></span>' : ''}
             </button>`;
-        }).join('') || `<div class="od-dropdown-group">${escapeHtml(this._t('renderer.mailbox.account.empty'))}</div>`;
+        }).join('') || `<div class="od-dropdown-group" data-mail-label="renderer.mailbox.account.empty">${escapeHtml(this._t('renderer.mailbox.account.empty'))}</div>`;
     }
 
     updateAccountSelectorUI() {
@@ -2086,6 +2092,14 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
         if (title) title.textContent = this.currentAccount?.name || this.currentAccount?.email || this._t('renderer.mailbox.account.unconfigured');
         const options = this.querySelector('#mailbox-account-options');
         if (options) options.innerHTML = this.renderAccountOptions();
+    }
+
+    getFilterOptions() {
+        return Object.entries(MailboxFilters).map(([value, { icon, labelKey }]) => ({
+            value,
+            label: this._t(labelKey),
+            leading: `<i class="fa-solid ${icon}"></i>`
+        }));
     }
 
     setupFilterMenuListeners() {
@@ -2405,35 +2419,28 @@ class MailEditorWidget extends AgentOperableHTMLElement {
     }
 
     async cancel() {
-        console.info('cancel');
+        const result = await this.showDraftExitConfirmation();
+        if (result.isConfirmed) await this.saveDraft();
+        if (result.isConfirmed || result.isDenied) this.dispatchEvent(new CustomEvent('cancel'));
+    }
 
-        // 弹出确认对话框，询问是否保存草稿
-        const result = await Swal.fire({
-            title: '是否保存草稿？',
-            text: '您可以选择保存草稿或直接退出',
+    showDraftExitConfirmation() {
+        return Swal.fire({
+            title: this._t('renderer.mailbox.draftConfirm'),
+            text: this._t('renderer.mailbox.draftConfirmDetail'),
             icon: 'question',
             showCancelButton: true,
             showDenyButton: true,
             confirmButtonColor: '#3085d6',
             denyButtonColor: '#6c757d',
             cancelButtonColor: '#d33',
-            confirmButtonText: '保存草稿',
-            denyButtonText: '不保存',
-            cancelButtonText: '继续编辑',
+            confirmButtonText: this._t('renderer.mailbox.saveDraft'),
+            denyButtonText: this._t('renderer.mailbox.discardDraft'),
+            cancelButtonText: this._t('renderer.mailbox.continueEditing'),
             didOpen: (popup) => {
                 popup.style.fontSize = '0.9rem';
             }
         });
-
-        if (result.isConfirmed) {
-            // 用户选择保存草稿
-            await this.saveDraft();
-            this.dispatchEvent(new CustomEvent('cancel'), { bubbles: true });
-        } else if (result.isDenied) {
-            // 用户选择不保存，直接退出
-            this.dispatchEvent(new CustomEvent('cancel'), { bubbles: true });
-        }
-        // 如果用户点击"继续编辑"或关闭对话框，则什么都不做
     }
 
     send() {
@@ -2605,29 +2612,30 @@ class MailEditorWidget extends AgentOperableHTMLElement {
             {
                 id: 'send-email-cancel-button',
                 icon: 'fa-circle-arrow-left',
-                label: '取消',
+                label: this._t('common.cancel'),
                 action: () => this.cancel()
             },
             {
                 id: 'send-email-save-draft-button',
                 icon: 'fa-save',
-                label: '保存草稿',
+                label: this._t('renderer.mailbox.saveDraft'),
                 action: () => this.saveDraft()
             },
             {
                 id: 'send-email-send-button',
                 icon: 'fa-paper-plane',
-                label: '发送',
+                label: this._t('renderer.mailbox.send'),
                 action: () => this.send()
             },
             {
                 id: 'send-email-magic-write-button',
                 icon: 'fa-wand-sparkles',
-                label: '帮我写',
+                label: this._t('renderer.mailbox.magicWrite'),
                 labelStayVisible: true,
                 action: () => this.magicWrite()
             }
         ];
+        const composeDate = new Date();
         const headerToolbar = new ElasticToolbarWidget(buttons);
         headerToolbar.classList.add('align-left', 'mailbox-header', 'mailbox-compose-toolbar');
 
@@ -2643,54 +2651,54 @@ class MailEditorWidget extends AgentOperableHTMLElement {
                 <div class="mailbox-compose-fields w-full bg-white rounded-lg shadow-sm border border-gray-200 overflow-hidden font-sans mb-3">
 
                     <div class="mailbox-compose-field-row flex items-center px-4 border-b border-gray-100 min-h-[46px]">
-                        <span class="mailbox-compose-field-label text-sm text-gray-600 font-medium w-14 flex-shrink-0 cursor-default">收件人</span>
+                        <span class="mailbox-compose-field-label text-sm text-gray-600 font-medium w-14 flex-shrink-0 cursor-default" data-mail-label="renderer.mailbox.to">${escapeHtml(this._t('renderer.mailbox.to'))}</span>
 
                         <div class="flex-1 ml-2 mr-4">
                             <input id="to" value="" class="w-full" placeholder="">
                         </div>
 
                         <div class="mailbox-compose-recipient-actions text-xs text-gray-400 space-x-2 flex-shrink-0 select-none">
-                            <span id="btn-cc" onclick="toggleRow('cc')" class="cursor-pointer hover:text-gray-800 transition-colors">抄送</span>
-                            <span id="btn-bcc" onclick="toggleRow('bcc')" class="cursor-pointer hover:text-gray-800 transition-colors">密送</span>
+                            <span id="btn-cc" onclick="toggleRow('cc')" class="cursor-pointer hover:text-gray-800 transition-colors" data-mail-label="renderer.mailbox.cc">${escapeHtml(this._t('renderer.mailbox.cc'))}</span>
+                            <span id="btn-bcc" onclick="toggleRow('bcc')" class="cursor-pointer hover:text-gray-800 transition-colors" data-mail-label="renderer.mailbox.bcc">${escapeHtml(this._t('renderer.mailbox.bcc'))}</span>
                         </div>
                     </div>
 
                     <div id="row-cc" class="mailbox-compose-field-row hidden flex items-center px-4 border-b border-gray-100 min-h-[46px]">
-                        <span class="mailbox-compose-field-label text-sm text-gray-600 font-medium w-14 flex-shrink-0 cursor-default">抄送</span>
+                        <span class="mailbox-compose-field-label text-sm text-gray-600 font-medium w-14 flex-shrink-0 cursor-default" data-mail-label="renderer.mailbox.cc">${escapeHtml(this._t('renderer.mailbox.cc'))}</span>
                         <div class="flex-1 ml-2 mr-4">
                             <input id="cc" value="" class="w-full" placeholder="">
                         </div>
                         <button id="close-cc" onclick="closeRow('cc')"
                                 class="w-5 h-5 flex items-center justify-center rounded-full
                                        hover:bg-gray-200 transition-colors mr-2 flex-shrink-0"
-                                title="关闭抄送">
+                                data-mail-title="renderer.mailbox.closeCc" title="${escapeHtml(this._t('renderer.mailbox.closeCc'))}">
                             <i class="fas fa-times text-gray-400 hover:text-gray-600 text-xs"></i>
                         </button>
                     </div>
 
                     <div id="row-bcc" class="mailbox-compose-field-row hidden flex items-center px-4 border-b border-gray-100 min-h-[46px]">
-                        <span class="mailbox-compose-field-label text-sm text-gray-600 font-medium w-14 flex-shrink-0 cursor-default">密送</span>
+                        <span class="mailbox-compose-field-label text-sm text-gray-600 font-medium w-14 flex-shrink-0 cursor-default" data-mail-label="renderer.mailbox.bcc">${escapeHtml(this._t('renderer.mailbox.bcc'))}</span>
                         <div class="flex-1 ml-2 mr-4">
                             <input id="bcc" value="" class="w-full" placeholder="">
                         </div>
                         <button id="close-bcc" onclick="closeRow('bcc')"
                                 class="w-5 h-5 flex items-center justify-center rounded-full
                                        hover:bg-gray-200 transition-colors mr-2 flex-shrink-0"
-                                title="关闭密送">
+                                data-mail-title="renderer.mailbox.closeBcc" title="${escapeHtml(this._t('renderer.mailbox.closeBcc'))}">
                             <i class="fas fa-times text-gray-400 hover:text-gray-600 text-xs"></i>
                         </button>
                     </div>
 
                     <div class="mailbox-compose-field-row flex items-center px-4 min-h-[50px]">
                         <div class="mailbox-compose-field-label text-sm text-gray-600 font-medium w-14 flex justify-between cursor-default mr-2">
-                            <span>主&nbsp题</span>
+                            <span data-mail-label="renderer.mailbox.subject">${escapeHtml(this._t('renderer.mailbox.subject'))}</span>
                         </div>
                         <input type="text" id="subject"
                             class="flex-1 bg-transparent outline-none text-sm font-medium text-gray-900 h-9 placeholder-gray-400"
                             placeholder="" value="">
-                        <span class="mailbox-compose-date text-xs text-gray-300 font-light ml-2 whitespace-nowrap">
-                            ${new Date().toLocaleString()}
-                        </span>
+                        <time datetime="${composeDate.toISOString()}" class="mailbox-compose-date text-xs text-gray-300 font-light ml-2 whitespace-nowrap">
+                            ${composeDate.toLocaleString(this._locale)}
+                        </time>
                     </div>
 
                 </div>
@@ -2782,7 +2790,7 @@ class MailEditorWidget extends AgentOperableHTMLElement {
             branding: false,
             statusbar: false,
             resize: true,
-            language: 'zh_CN', // 设置中文语言
+            language: this._locale.startsWith('zh') ? 'zh_CN' : (TINYMCE_LANGUAGES[this._locale] ?? 'en'),
 
             // 【关键配置】TinyMCE 7.x 需要的配置
             skin: false, // 不动态加载皮肤（已在顶部 import）
@@ -2824,7 +2832,7 @@ class MailEditorWidget extends AgentOperableHTMLElement {
                 const self = this;
                 editor.ui.registry.addButton('addAttachment', {
                     icon: 'paperclip',
-                    tooltip: '添加附件',
+                    tooltip: this._t('renderer.mailbox.addAttachment'),
                     onAction: async () => {
                         try {
                             const paths = await window.fsAPI.selectFile();

@@ -77,7 +77,7 @@ class SplitterWidget extends HTMLElement {
                 /* 压住两侧面板：面板里常见 position: relative 的卡片，不给层级时
                  * 下面扩展出来的触摸命中区会被相邻面板的定位内容盖掉 */
                 z-index: 1;
-                background: var(--od-bg, #f5f5f5);
+                background: var(--od-bg, #f8f8f8);
                 width: 6px;
                 min-width: 6px;
                 cursor: col-resize;

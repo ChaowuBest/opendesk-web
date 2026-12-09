@@ -17,6 +17,7 @@
  * - 所有需要权限检查的模块只需引用本文件即可，无需感知引擎实现细节
  */
 
+import type { ToolDisplayName } from '../../../common/tool-display-name.js';
 import { normalizePath } from '../../../utils/path.js';
 import type {
     PermissionAction,
@@ -332,6 +333,8 @@ export interface PermissionTaskInfo {
 }
 
 export interface PermissionPromptContext {
+    toolDisplayNameKey?: string;
+    toolDisplayName?: ToolDisplayName;
     toolCallId?: string;
     messageId?: string;
     input?: Record<string, unknown>;

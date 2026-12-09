@@ -15,7 +15,7 @@ export default {
     async setup(ctx) {
         // 宿主通过「入口 URL + 时间戳 query」重载插件，静态相对 import 的子模块
         // 不带 query，会命中 Node ESM 缓存导致热重载拿到旧代码；这里给子模块
-        // 同样附加时间戳 query，保证 shopping/ 下的实现随入口一起刷新。
+        // 同样附加时间戳 query，保证各分类目录下的实现随入口一起刷新。
         const ts = Date.now();
         const [
             { registerJdHints },
@@ -28,7 +28,8 @@ export default {
             { registerZhihuHints },
             { registerXiaohongshuHints },
             { registerEastmoneyHints },
-            { registerThsHints }
+            { registerThsHints },
+            { registerGitcodeHints }
         ] = await Promise.all([
             import(`./shopping/jd.mjs?opendesk=${ts}`),
             import(`./shopping/taobao.mjs?opendesk=${ts}`),
@@ -40,7 +41,8 @@ export default {
             import(`./media/zhihu.mjs?opendesk=${ts}`),
             import(`./media/xiaohongshu.mjs?opendesk=${ts}`),
             import(`./finance/eastmoney.mjs?opendesk=${ts}`),
-            import(`./finance/ths.mjs?opendesk=${ts}`)
+            import(`./finance/ths.mjs?opendesk=${ts}`),
+            import(`./code/gitcode.mjs?opendesk=${ts}`)
         ]);
         registerJdHints(ctx);
         registerTaobaoHints(ctx);
@@ -53,5 +55,6 @@ export default {
         registerXiaohongshuHints(ctx);
         registerEastmoneyHints(ctx);
         registerThsHints(ctx);
+        registerGitcodeHints(ctx);
     }
 };

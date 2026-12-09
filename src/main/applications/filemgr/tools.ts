@@ -27,6 +27,7 @@ import { getFeatureManager } from '../../../common/features/manager.js';
 import { getTempDir } from '../../utils/temp.js';
 import { normalizeLineEndings } from '../../../utils/string.js';
 import { sanitizeLocalPath } from '../../utils/path.js';
+import { getRenderWorkspace } from '../../utils/marked-file-link.js';
 import { EXTRACT_TEXT_SUPPORTED_EXTENSIONS, isExtractTextSupported } from './parser/extract.js';
 import { ImageSourceError, isOnlineImageSource, loadImageSource } from './image.js';
 import { FILEMGR_SEARCH_MAX_PATHS } from './search/indexed.js';
@@ -265,9 +266,40 @@ function detectLineEnding(content: string): '\r\n' | '\n' {
 
 // ==================== Electron 渲染辅助 ====================
 
+/**
+ * 卡片上动作属性（打开 / 编辑 / 预览 / 显示位置）用的路径必须是绝对路径。
+ *
+ * 模型常传工作区相对路径，而 `shell.openPath` / `showItemInFolder` 按主进程 cwd
+ * 解析，会直接报「Windows 找不到文件」。这里与工具执行时用同一套
+ * sanitizeLocalPath + 工作区口径解析，保证卡片点开的文件和实际读写的是同一个。
+ * 显示文本仍由调用方决定是否用原始路径。
+ *
+ * 工作区必须优先取渲染上下文里的任务工作区：工具执行时用的是 taskState.getWorkspace()，
+ * 而 renderToolCall 拿不到 taskState；任务工作区与全局默认工作区不一致时，退回全局设置
+ * 会把相对路径解析到另一个目录——那里若存在同名文件，卡片会静默指向错误的文件。
+ * 渲染链路已由 TaskState.render() 包在 runWithRenderWorkspace 里，这里直接读该上下文。
+ */
+function resolveActionPath(filePath: string): string {
+    return sanitizeLocalPath(filePath, getRenderWorkspace() || getWorkingDirectory()) || filePath;
+}
+
 /** Badge that opens the file with the system default application (data-open-file). */
 function openFileBadge(filePath: string): string {
     return `<span class="bg-blue-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded leading-none cursor-pointer hover:bg-blue-600 transition-colors" data-open-file="${escapeHtml(filePath)}">${escapeHtml(t('filemgr.openWithDefault'))}</span>`;
+}
+
+/**
+ * Badge that opens the file in the sidebar editor (data-open-editor)。
+ * 四种卡片共用：色调随所在卡片，行内工具卡与同行的「默认打开」徽标一样用蓝色，
+ * 文件详情卡 / diff 卡 / 预览卡用灰色。
+ */
+function editorBadge(filePath: string, opts: { tone?: 'blue' | 'slate'; line?: number } = {}): string {
+    const color =
+        opts.tone === 'blue'
+            ? 'bg-blue-500 text-white hover:bg-blue-600'
+            : 'bg-slate-400 text-white hover:bg-slate-500';
+    const lineAttr = opts.line != null ? ` data-editor-line="${opts.line}"` : '';
+    return `<span class="${color} text-[10px] font-bold px-1.5 py-0.5 rounded leading-none cursor-pointer transition-colors" data-open-editor="${escapeHtml(filePath)}"${lineAttr}>${escapeHtml(t('filemgr.openInEditor'))}</span>`;
 }
 
 function statusDot(status: string): string {
@@ -314,10 +346,15 @@ function renderInlineTool(opts: {
     detailTitle?: string;
     fileList?: string[];
     body?: string;
-    /** 如果提供，detail 中的文件路径部分会渲染为可点击链接 */
-    editorFilePath?: string;
-    /** 点击跳转到的行号 */
-    editorLine?: number;
+    /**
+     * 卡片对应的单个文件：detail 渲染为可点击链接，左键打开侧边栏预览，
+     * 右键弹出与文件胶囊一致的文件菜单。
+     */
+    filePath?: string;
+    /** 预览时跳转到的行号 */
+    line?: number;
+    /** 是否在 detail 后追加蓝色「编辑」徽标（文件不提供就地预览时补的显式入口） */
+    showEditorBadge?: boolean;
 }): string {
     const statusIcon =
         opts.status === 'running'
@@ -326,13 +363,19 @@ function renderInlineTool(opts: {
               ? '<span class="inline-block w-1.5 h-1.5 rounded-full bg-rose-500"></span>'
               : '';
 
+    // 动作属性一律用绝对路径：模型常传工作区相对路径，shell.openPath 按主进程 cwd 解析会找不到文件
+    const actionPath = opts.filePath ? resolveActionPath(opts.filePath) : undefined;
+    const ctxPathAttr = actionPath ? ` data-file-context-path="${escapeHtml(actionPath)}"` : '';
+    const detailTitleAttr = opts.detailTitle ? ` title="${escapeHtml(opts.detailTitle)}"` : '';
+    // min-w-0 让超长路径真正走 truncate 收缩，从而把后面的徽标挤到行尾而不是顶出卡片
+    const detailClass = 'truncate min-w-0 text-xs text-slate-600';
     let detailHtml = '';
     if (opts.detail) {
-        if (opts.editorFilePath) {
-            const lineAttr = opts.editorLine != null ? ` data-editor-line="${opts.editorLine}"` : '';
-            detailHtml = `<span class="truncate text-xs text-slate-600" ${opts.detailTitle ? `title="${escapeHtml(opts.detailTitle)}"` : ''}><a class="text-slate-600 hover:text-slate-800 hover:underline cursor-pointer" data-open-editor="${escapeHtml(opts.editorFilePath)}"${lineAttr}>${opts.detail}</a></span>`;
+        if (actionPath) {
+            const lineAttr = opts.line != null && opts.line > 0 ? ` data-preview-line="${opts.line}"` : '';
+            detailHtml = `<span class="${detailClass}"${detailTitleAttr}><a class="text-slate-600 hover:text-slate-800 hover:underline cursor-pointer" data-open-preview="${escapeHtml(actionPath)}"${lineAttr}${ctxPathAttr}>${opts.detail}</a></span>`;
         } else {
-            detailHtml = `<span class="truncate text-xs text-slate-600" ${opts.detailTitle ? `title="${escapeHtml(opts.detailTitle)}"` : ''}>${opts.detail}</span>`;
+            detailHtml = `<span class="${detailClass}"${detailTitleAttr}>${opts.detail}</span>`;
         }
     }
 
@@ -347,6 +390,10 @@ function renderInlineTool(opts: {
             : '';
 
     const bodyHtml = opts.body ? `<div class="ml-5 mt-1">${opts.body}</div>` : '';
+    const badgeHtml =
+        opts.showEditorBadge && actionPath
+            ? `<span class="shrink-0">${editorBadge(actionPath, { tone: 'blue' })}</span>`
+            : '';
     const className = opts.className ? ` ${escapeHtml(opts.className)}` : '';
 
     return `<div class="od-inline-toolcall-container${className}">
@@ -355,100 +402,90 @@ function renderInlineTool(opts: {
             <span class="shrink-0 text-slate-500 text-xs">${escapeHtml(opts.title)}</span>
             ${statusIcon}
             ${detailHtml}
+            ${badgeHtml}
         </div>
         ${fileListHtml}
         ${bodyHtml}
     </div>`;
 }
 
-/** File extensions whose content can be live-previewed in the renderer via shadow DOM */
-const PREVIEW_FILE_EXTS = new Set(['.html', '.htm', '.svg']);
-
 /**
- * Check whether a file path has a previewable extension.
+ * 写入时就地预览的文件类型：只有 SVG。
+ *
+ * HTML/HTM 不再就地预览：预览是一个会重新加载整份文档的 iframe，流式快照下反复
+ * 重建会明显闪烁，因此 HTML 写入选跟普通文本文件一致的紧凑行内卡片（右键可弹出
+ * 与文件胶囊一致的菜单，文件树里仍可用浏览器打开）。
+ *
+ * SVG 预览会在 renderer 侧过一次 DOMPurify（模型输出不可信，且这条路径没有
+ * iframe sandbox 兜底）。净化成本随节点数线性增长，实测 0.6KB≈0.5ms、5KB≈2.8ms、
+ * 27KB≈14ms、109KB≈54ms；因此调用方必须保证只在写入完成后渲染一次，不能逐帧渲染。
  */
-function isPreviewableFile(filePath: string): boolean {
-    const ext = path.extname(filePath).toLowerCase();
-    return PREVIEW_FILE_EXTS.has(ext);
+function isSvgFile(filePath: string): boolean {
+    return path.extname(filePath).toLowerCase() === '.svg';
 }
 
-/**
- * Map file extension to the preview language identifier used by the renderer.
- */
-function getPreviewLang(filePath: string): string {
-    const ext = path.extname(filePath).toLowerCase().slice(1);
-    if (ext === 'htm') return 'html';
-    return ext;
+/** 网页类文件：行内卡提供文件上下文菜单（预览 / 复制路径 / 默认打开 / 显示位置） */
+function isWebPageFile(filePath: string): boolean {
+    const ext = path.extname(filePath).toLowerCase();
+    return ext === '.html' || ext === '.htm';
 }
 
 /**
  * Render a detailed-card-style tool call with an embedded live preview.
- * The actual shadow DOM rendering happens in the renderer's previewer.ts;
- * here we output the card HTML with base64-encoded content in a data attribute.
+ * The shadow DOM rendering happens in the renderer's previewer.ts; here we output
+ * the card HTML with base64-encoded content in a data attribute.
  */
 function renderPreviewCard(opts: {
     icon: string;
     title: string;
-    status: string;
     filePath: string;
     content: string;
     detail?: string;
 }): string {
     const fileName = path.basename(opts.filePath);
-    const lang = getPreviewLang(opts.filePath);
     const rawB64 = Buffer.from(opts.content).toString('base64');
-    const baseDir = path.dirname(path.resolve(opts.filePath));
-    const statusBadge =
-        opts.status === 'running'
-            ? `<span class="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-blue-50 text-blue-500"><i class="fa-solid fa-circle-notch fa-spin text-[8px]"></i>执行中</span>`
-            : opts.status === 'error'
-              ? `<span class="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-red-50 text-red-500"><i class="fa-solid fa-circle-xmark text-[8px]"></i>失败</span>`
-              : '';
-    const borderColor = opts.status === 'error' ? 'border-red-200' : 'border-gray-200';
+    const actionPath = resolveActionPath(opts.filePath);
     const detailHtml = opts.detail ? ` · ${escapeHtml(opts.detail)}` : '';
-    const editorBadge = `<span class="bg-slate-400 text-white text-[10px] font-bold px-1.5 py-0.5 rounded leading-none cursor-pointer hover:bg-slate-500 transition-colors" data-open-editor="${escapeHtml(opts.filePath)}">${escapeHtml(t('filemgr.openInEditor'))}</span>`;
-    const openBadge = openFileBadge(opts.filePath);
+    const editBadge = editorBadge(actionPath);
+    const openBadge = openFileBadge(actionPath);
 
-    return `<details class="file-tool-card od-card-shadow my-2 rounded-[14px] border ${borderColor} bg-white overflow-hidden w-full" open>
-        <summary class="flex items-center gap-2 px-3.5 py-2.5 cursor-pointer select-none hover:bg-gray-50/60 transition-colors duration-150 font-medium">
+    return `<details class="file-tool-card od-card-shadow my-2 rounded-[14px] border border-gray-200 bg-white overflow-hidden w-full" open>
+        <summary class="flex items-center gap-2 px-3.5 py-2.5 cursor-pointer select-none hover:bg-gray-50/60 transition-colors duration-150 font-medium" data-file-context-path="${escapeHtml(actionPath)}">
             <span class="inline-flex items-center justify-center w-5 h-5 rounded bg-blue-50 text-blue-400">
                 <i class="${opts.icon} text-[10px]"></i>
             </span>
             <span class="text-[12px] text-gray-500 shrink-0">${escapeHtml(opts.title)}</span>
             <span class="text-[12px] text-gray-600 truncate flex-1" title="${escapeHtml(opts.filePath)}">${escapeHtml(fileName)}${detailHtml}</span>
-            ${statusBadge}
-            ${editorBadge}
+            ${editBadge}
             ${openBadge}
             <svg class="w-3 h-3 text-gray-400 shrink-0 transition-transform duration-200" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
         </summary>
         <div class="border-t border-gray-200 bg-gray-50/40">
-            <div class="tool-preview-card" data-preview-lang="${lang}" data-raw-code="${rawB64}" data-base-dir="${escapeHtml(baseDir)}"></div>
+            <div class="tool-preview-card" data-preview-lang="svg" data-raw-code="${rawB64}"></div>
         </div>
     </details>`;
 }
 
 /**
  * Render a placeholder card shown while a previewable file is being written.
- * Unlike renderPreviewCard, this does NOT include base64-encoded content or
- * data-preview-lang/data-raw-code attributes, so the renderer will skip
- * creating a shadow DOM preview and simply show the "generating" indicator.
- * Once the file write completes (status === 'success'), renderPreviewCard
- * replaces this placeholder with the full preview.
+ * Unlike renderPreviewCard, it carries no content attributes, so the renderer
+ * creates no shadow DOM preview and only shows the "generating" indicator.
  */
 function renderPreviewPlaceholder(opts: { icon: string; title: string; filePath: string }): string {
     const fileName = path.basename(opts.filePath);
-    const editorBadge = `<span class="bg-slate-400 text-white text-[10px] font-bold px-1.5 py-0.5 rounded leading-none cursor-pointer hover:bg-slate-500 transition-colors" data-open-editor="${escapeHtml(opts.filePath)}">${escapeHtml(t('filemgr.openInEditor'))}</span>`;
-    const openBadge = openFileBadge(opts.filePath);
+    const actionPath = resolveActionPath(opts.filePath);
+    const editBadge = editorBadge(actionPath);
+    const openBadge = openFileBadge(actionPath);
 
     return `<details class="file-tool-card od-card-shadow my-2 rounded-[14px] border border-gray-200 bg-white overflow-hidden w-full" open>
-        <summary class="flex items-center gap-2 px-3.5 py-2.5 cursor-pointer select-none hover:bg-gray-50/60 transition-colors duration-150 font-medium">
+        <summary class="flex items-center gap-2 px-3.5 py-2.5 cursor-pointer select-none hover:bg-gray-50/60 transition-colors duration-150 font-medium" data-file-context-path="${escapeHtml(actionPath)}">
             <span class="inline-flex items-center justify-center w-5 h-5 rounded bg-blue-50 text-blue-400">
                 <i class="${opts.icon} text-[10px]"></i>
             </span>
             <span class="text-[12px] text-gray-500 shrink-0">${escapeHtml(opts.title)}</span>
             <span class="text-[12px] text-gray-600 truncate flex-1" title="${escapeHtml(opts.filePath)}">${escapeHtml(fileName)}</span>
             <span class="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-blue-50 text-blue-500"><i class="fa-solid fa-circle-notch fa-spin text-[8px]"></i>${escapeHtml(t('filemgr.generating'))}</span>
-            ${editorBadge}
+            ${editBadge}
             ${openBadge}
             <svg class="w-3 h-3 text-gray-400 shrink-0 transition-transform duration-200" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
         </summary>
@@ -507,6 +544,14 @@ function getFileExtBadge(filePath: string): string {
  * 并随任务持久化，之后不再有消费者，因此不需要进入任何持久化契约。
  */
 const replacementStartLines = new WeakMap<ToolCall, number>();
+
+function replacementStartLineForRender(toolcall: ToolCall): number | undefined {
+    const recorded = replacementStartLines.get(toolcall);
+    if (recorded !== undefined) return recorded;
+    // A restored diff has the original line number in its frozen rows.
+    const firstLine = toolcall.rendered?.match(/<td class="diff-ln [^"]*">(\d+)<\/td>/);
+    return firstLine ? Number(firstLine[1]) : undefined;
+}
 
 /**
  * 渲染 Cursor 风格的文件编辑 diff 卡片
@@ -570,8 +615,9 @@ function renderDiffCard(
     const expandLabel = t('filemgr.diff.expand', { count: totalLines });
     const collapseLabel = t('filemgr.diff.collapse');
     const fileName = path.basename(filePath);
-    const editBadge = `<span class="bg-slate-400 text-white text-[10px] font-bold px-1.5 py-0.5 rounded leading-none cursor-pointer hover:bg-slate-500 transition-colors" data-open-editor="${escapeHtml(filePath)}">${escapeHtml(t('filemgr.openInEditor'))}</span>`;
-    const openBadge = openFileBadge(filePath);
+    const actionPath = resolveActionPath(filePath);
+    const editBadge = editorBadge(actionPath);
+    const openBadge = openFileBadge(actionPath);
     const statsHtml = `<span class="text-emerald-600 font-medium">+${addedCount}</span> <span class="text-rose-500 font-medium">-${removedCount}</span>`;
 
     const statusDot =
@@ -580,7 +626,7 @@ function renderDiffCard(
             : '';
 
     return `<div class="diff-card od-card-shadow my-2 rounded-[14px] border border-slate-200 overflow-hidden w-full">
-        <div class="flex items-center gap-2 px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 cursor-pointer select-none font-medium" onclick="(function(el,ev){if(ev.target.closest('[data-open-editor]')||ev.target.closest('[data-open-file]'))return;var body=el.parentElement.querySelector('.diff-body');var chevron=el.querySelector('.diff-chevron');if(body.style.display==='none'){body.style.display='';chevron.style.transform='rotate(0deg)';}else{body.style.display='none';chevron.style.transform='rotate(-90deg)';}})(this,event)">
+        <div class="flex items-center gap-2 px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 cursor-pointer select-none font-medium" data-file-context-path="${escapeHtml(actionPath)}" onclick="(function(el,ev){if(ev.target.closest('[data-open-editor]')||ev.target.closest('[data-open-file]'))return;var body=el.parentElement.querySelector('.diff-body');var chevron=el.querySelector('.diff-chevron');if(body.style.display==='none'){body.style.display='';chevron.style.transform='rotate(0deg)';}else{body.style.display='none';chevron.style.transform='rotate(-90deg)';}})(this,event)">
             <span class="text-xs text-slate-500 shrink-0">${escapeHtml(t('filemgr.editFile.name'))}</span>
             <span class="text-xs font-medium text-slate-700 truncate">${escapeHtml(fileName)}</span>
             ${statusDot}
@@ -671,6 +717,8 @@ export function getTempDirectory(): string {
 // ==================== ReadFile 工具 ====================
 
 const READ_FILE_MAX_BYTES = 160 * 1024;
+// 即使调用方分段读取，也不能为此把任意大的文件整体读进内存；超过该上限直接拒绝。
+const READ_FILE_MAX_INPUT_BYTES = 16 * 1024 * 1024;
 
 const readFileSchema = z.object({
     file_path: z.string().describe('文件的绝对路径或相对于工作目录的路径'),
@@ -817,8 +865,7 @@ export class ReadFileTool extends BaseTool<typeof readFileSchema> {
             'readFile',
             '读取本地文件系统中的文件。你可以使用此工具直接访问任意文件。\n\n使用方法：\n- file_path 参数支持绝对路径或相对路径\n- 默认从文件开头读取全部内容\n- 可以通过 offset（起始行号）和 limit（行数）指定读取范围，适用于大文件分段读取\n- 返回结果为多行可读文本，首行是 [文件] 开头的元信息（路径 / 总行数 / 显示范围），正文使用 cat -n 风格的行号标注\n- 此工具只能读取文件，不能读取目录。要读取目录内容请使用 shell 工具的 ls 命令\n- 如果读取的文件存在但内容为空，你会收到空文件提示',
             readFileSchema,
-            undefined,
-            { 'zh-CN': '读取文件', 'en-US': 'Read File' }
+            'filemgr.readFile.name'
         );
 
         this.setExecutor(this.executeCommand);
@@ -839,7 +886,7 @@ export class ReadFileTool extends BaseTool<typeof readFileSchema> {
         let detail = filePath ? escapeHtml(filePath) : '';
 
         if (offset != null || limit != null) {
-            const rangeStr = formatLineRange(offset, limit);
+            const rangeStr = formatLineRange(offset, limit, t);
             if (rangeStr) {
                 detail += ` · ${escapeHtml(rangeStr)}`;
             }
@@ -848,12 +895,13 @@ export class ReadFileTool extends BaseTool<typeof readFileSchema> {
         if (toolcall.status === 'success' && typeof toolcall.result === 'string') {
             // 结果为多行可读文本（[文件] / [文件未变化] 固定首行标记），行数信息只在首行
             if (toolcall.result.startsWith('[文件未变化] ')) {
-                detail += ' · 未变化，复用上次读取内容';
+                detail += ` · ${escapeHtml(t('filemgr.card.cached'))}`;
             } else if (toolcall.result.startsWith('[文件] ')) {
                 const firstLine = toolcall.result.split('\n')[0];
                 const m = firstLine.match(/ · 共 (\d+) 行/) ?? firstLine.match(/空文件（(\d+) 行）/);
                 if (m) {
-                    detail += ` · ${m[1]} 行`;
+                    const count = Number(m[1]);
+                    detail += ` · ${escapeHtml(t(count === 1 ? 'filemgr.card.line' : 'filemgr.card.lines', { count }))}`;
                 }
             }
         }
@@ -864,8 +912,8 @@ export class ReadFileTool extends BaseTool<typeof readFileSchema> {
             status: toolcall.status,
             detail,
             detailTitle: filePath || undefined,
-            editorFilePath: filePath || undefined,
-            editorLine: offset != null ? offset : undefined
+            filePath: filePath || undefined,
+            line: offset != null ? offset : undefined
         });
     }
 
@@ -948,6 +996,20 @@ export class ReadFileTool extends BaseTool<typeof readFileSchema> {
             if (size === 0) {
                 recordReadFileState(taskState, filePath, stat, '', 1);
                 return `[文件] ${filePath} · 空文件（0 行）`;
+            }
+
+            // 先按 stat 拦截，避免把超大文件整体读入内存后才由输出上限报错。
+            if (offset == null && limit == null && size > READ_FILE_MAX_BYTES) {
+                throw new Error(
+                    `文件过大（${Math.ceil(size / 1024)} KB，超过 ${READ_FILE_MAX_BYTES / 1024} KB 限制），` +
+                        `请使用 offset 和 limit 参数分段读取。`
+                );
+            }
+            if (size > READ_FILE_MAX_INPUT_BYTES) {
+                throw new Error(
+                    `文件过大（${Math.ceil(size / 1024 / 1024)} MB，超过 ${READ_FILE_MAX_INPUT_BYTES / 1024 / 1024} MB 安全读取上限），` +
+                        `请改用 shell / grep 等工具分段处理。`
+                );
             }
 
             const rawBuf = await fs.promises.readFile(filePath);
@@ -1128,7 +1190,7 @@ function renderImageTool(
         className: options.className,
         detail,
         detailTitle: source || undefined,
-        editorFilePath: source && !isUrl ? source : undefined
+        filePath: source && !isUrl ? source : undefined
     });
 }
 
@@ -1159,8 +1221,7 @@ export class ReadImageTool extends BaseTool<typeof readImageSchema> {
             'readImage',
             '读取本地路径或在线 URL 指向的 JPEG、PNG、WebP、BMP、GIF 或 TIFF 图片，并将图片内容返回给当前任务模型进行视觉理解。GIF 按首帧处理；当前任务模型不支持视觉输入时会返回错误。',
             readImageSchema,
-            undefined,
-            { 'zh-CN': '读取图片', 'en-US': 'Read Image' }
+            'filemgr.readImage.name'
         );
         this.setUniversalExecutor(this.executeCommand);
     }
@@ -1232,8 +1293,7 @@ export class AskImageTool extends BaseTool<typeof askImageSchema> {
             'askImage',
             '使用系统设置中的默认视觉模型分析本地路径或在线 URL 指向的 JPEG、PNG、WebP、BMP、GIF 或 TIFF 图片，并直接返回该视觉模型对 question 的回答。GIF 按首帧处理。',
             askImageSchema,
-            undefined,
-            { 'zh-CN': '询问图片', 'en-US': 'Ask Image' }
+            'filemgr.askImage.name'
         );
         this.setExecutor(this.executeCommand);
     }
@@ -1297,7 +1357,23 @@ export class AskImageTool extends BaseTool<typeof askImageSchema> {
     }
 }
 
-function formatLineRange(offset?: number, limit?: number): string {
+function formatWriteCardStats(info: { lineCount: number; contentLen: number }): string {
+    const lines = t(info.lineCount === 1 ? 'filemgr.card.line' : 'filemgr.card.lines', { count: info.lineCount });
+    const characters = t(info.contentLen === 1 ? 'filemgr.card.char' : 'filemgr.card.chars', {
+        count: info.contentLen.toLocaleString()
+    });
+    return t('filemgr.card.writeStats', { lines, characters });
+}
+
+function formatLineRange(offset?: number, limit?: number, translate?: typeof t): string {
+    if (translate) {
+        if (offset != null && limit != null)
+            return translate('filemgr.card.range', { first: offset, last: offset + limit - 1 });
+        if (offset != null) return translate('filemgr.card.fromLine', { first: offset });
+        if (limit != null)
+            return translate(limit === 1 ? 'filemgr.card.firstLine' : 'filemgr.card.firstLines', { count: limit });
+        return '';
+    }
     if (offset != null && limit != null) {
         return `第 ${offset}~${offset + limit - 1} 行`;
     } else if (offset != null) {
@@ -1348,11 +1424,9 @@ function renderFileToolDetailsCard(opts: {
     const tone = fileToolTone(opts.status);
     const className = escapeHtml(opts.className);
     const summaryTitle = opts.summaryTitle ? ` title="${escapeHtml(opts.summaryTitle)}"` : '';
-    const editorLine = opts.editorLine != null ? ` data-editor-line="${opts.editorLine}"` : '';
-    const editorBadge = opts.editorFilePath
-        ? `<span class="bg-slate-400 text-white text-[10px] font-bold px-1.5 py-0.5 rounded leading-none cursor-pointer hover:bg-slate-500 transition-colors" data-open-editor="${escapeHtml(opts.editorFilePath)}"${editorLine}>${escapeHtml(t('filemgr.openInEditor'))}</span>`
-        : '';
-    const openBadge = opts.editorFilePath ? openFileBadge(opts.editorFilePath) : '';
+    const actionPath = opts.editorFilePath ? resolveActionPath(opts.editorFilePath) : undefined;
+    const editBadge = actionPath ? editorBadge(actionPath, { line: opts.editorLine }) : '';
+    const openBadge = actionPath ? openFileBadge(actionPath) : '';
 
     return `<details class="file-tool-card ${className} od-card-shadow my-2 rounded-[14px] border ${tone.borderColor} bg-white overflow-hidden w-full" open>
         <summary class="flex items-center gap-2 px-3.5 py-2.5 cursor-pointer select-none hover:bg-gray-50/60 transition-colors duration-150 font-medium">
@@ -1362,7 +1436,7 @@ function renderFileToolDetailsCard(opts: {
             <span class="text-[12px] text-gray-500 shrink-0">${escapeHtml(opts.title)}</span>
             <span class="text-[12px] text-gray-600 truncate flex-1"${summaryTitle}>${escapeHtml(opts.summary)}</span>
             ${renderFileToolStatusBadge(opts.status)}
-            ${editorBadge}
+            ${editBadge}
             ${openBadge}
             <svg class="w-3 h-3 text-gray-400 shrink-0 transition-transform duration-200" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
         </summary>
@@ -1398,8 +1472,7 @@ export class ExtractTextTool extends BaseTool<typeof extractTextSchema> {
             'extractText',
             `将本地文件提取为纯文本读取，仅适用于读取复杂结构化文档内容，如 pdf/doc/docx/pptx/xls/xlsx/odt/odp/ods 等。纯文本文件请使用 readFile 工具读取。`,
             extractTextSchema,
-            undefined,
-            { 'zh-CN': '提取文本', 'en-US': 'Extract Text' }
+            'filemgr.extractText.name'
         );
 
         this.extractDelegate = extractDelegate;
@@ -1445,7 +1518,7 @@ export class ExtractTextTool extends BaseTool<typeof extractTextSchema> {
             className: 'filemgr-extract-text-tool',
             detail,
             detailTitle: filePath || undefined,
-            editorFilePath: filePath || undefined
+            filePath: filePath || undefined
         });
     }
 
@@ -1681,8 +1754,7 @@ export class WriteFileTool extends BaseTool<typeof writeFileSchema> {
             'writeFile',
             '将文件内容写入给定的文件路径中，支持覆盖模式与追加模式, 默认为覆盖模式',
             writeFileSchema,
-            undefined,
-            { 'zh-CN': '写入文件', 'en-US': 'Write File' }
+            'filemgr.writeFile.name'
         );
 
         this.setExecutor(this.executeCommand);
@@ -1696,6 +1768,8 @@ export class WriteFileTool extends BaseTool<typeof writeFileSchema> {
     }
 
     async renderToolCall(toolcall: ToolCall): Promise<string | undefined> {
+        // 显示与类型判断都用模型给的原始路径（相对路径更短），动作属性由渲染函数
+        // 统一解析成绝对路径（见 resolveActionPath）
         const filePath = toolcall.args_object?.['path'] as string | undefined;
         const rawContent = toolcall.args_object?.['content'];
         const content =
@@ -1703,11 +1777,17 @@ export class WriteFileTool extends BaseTool<typeof writeFileSchema> {
         const mode = toolcall.args_object?.['mode'] as string | undefined;
         const title = t('filemgr.writeFile.name') + (mode === 'append' ? t('filemgr.writeFile.append') : '');
 
-        if (filePath && content && isPreviewableFile(filePath) && toolcall.status !== 'error') {
+        // 追加写入后文件内容并不等于本次 content，预览会画出半截图形，因此只预览覆盖写入
+        const previewable = filePath ? isSvgFile(filePath) && mode !== 'append' : false;
+        if (filePath && content && previewable && toolcall.status !== 'error') {
             if (toolcall.status !== 'success') {
-                // Show a placeholder during pending (streaming params) and running
-                // (writing file) states to avoid preview flickering caused by
-                // premature shadow DOM rendering.
+                // 预览只在写入完成后（success）渲染。pending 是参数流式下来、running 是
+                // 正在落盘，这两个阶段内容每帧都在变，提前渲染会让预览反复重建。
+                //
+                // 这个「只在 success 渲染一次」的约束同时也是性能护栏：renderer 每次挂载
+                // 预览都会跑一遍 SVG 净化（DOMPurify 按节点数线性增长，实测 0.6KB≈0.5ms、
+                // 26KB≈14ms、109KB≈54ms）。若改成随流式逐帧渲染，大 SVG 会直接卡住主线程。
+                // 放宽这个时机前请先确认净化开销可接受。
                 return renderPreviewPlaceholder({
                     icon: 'fas fa-pen-to-square',
                     title,
@@ -1715,11 +1795,10 @@ export class WriteFileTool extends BaseTool<typeof writeFileSchema> {
                 });
             }
             const info = getWriteFileInfo(toolcall, content);
-            const stat = `${info.lineCount} 行, ${info.contentLen.toLocaleString()} 字符`;
+            const stat = formatWriteCardStats(info);
             return renderPreviewCard({
                 icon: 'fas fa-pen-to-square',
                 title,
-                status: toolcall.status,
                 filePath,
                 content,
                 detail: stat
@@ -1729,18 +1808,24 @@ export class WriteFileTool extends BaseTool<typeof writeFileSchema> {
         let detail = filePath ? escapeHtml(filePath) : '';
         if (toolcall.status === 'running' && content && content.length > 0) {
             const info = getWriteFileInfo(toolcall, content);
-            detail += ` · 正在写入 ${info.lineCount} 行`;
+            const lines = t(info.lineCount === 1 ? 'filemgr.card.line' : 'filemgr.card.lines', {
+                count: info.lineCount
+            });
+            detail += ` · ${escapeHtml(t('filemgr.card.writing', { lines }))}`;
         } else if (toolcall.status === 'success' && content && content.length > 0) {
             const info = getWriteFileInfo(toolcall, content);
-            detail += ` · ${info.lineCount} 行, ${info.contentLen.toLocaleString()} 字符`;
+            detail += ` · ${escapeHtml(formatWriteCardStats(info))}`;
         }
 
+        // 网页文件不就地预览：点路径直接看渲染结果，右键弹文件胶囊菜单，「编辑」徽标进编辑器
+        const isWebPage = filePath ? isWebPageFile(filePath) : false;
         return renderInlineTool({
             icon: 'fas fa-pen-to-square',
             title,
             status: toolcall.status,
             detail,
-            editorFilePath: filePath || undefined
+            filePath: filePath || undefined,
+            showEditorBadge: isWebPage && toolcall.status === 'success'
         });
     }
 
@@ -1854,8 +1939,7 @@ export class EditFileTool extends BaseTool<typeof editFileSchema> {
             'editFile',
             '在现有文件中进行文本替换操作，支持字面字符串替换，可处理多次出现的替换。这是对文件进行精确、针对性修改的首选工具。创建新文件请使用 writeFile 工具',
             editFileSchema,
-            undefined,
-            { 'zh-CN': '编辑文件', 'en-US': 'Edit File' }
+            'filemgr.editFile.name'
         );
 
         this.setExecutor(this.executeCommand);
@@ -1886,7 +1970,7 @@ export class EditFileTool extends BaseTool<typeof editFileSchema> {
                     newString,
                     toolcall.status,
                     12,
-                    replacementStartLines.get(toolcall)
+                    replacementStartLineForRender(toolcall)
                 );
             }
         }
@@ -1894,7 +1978,7 @@ export class EditFileTool extends BaseTool<typeof editFileSchema> {
         let detail = filePath ? escapeHtml(filePath) : '';
         if (oldString && newString !== undefined) {
             const expectedReplacements = toolcall.args_object?.['expectedReplacements'] || 1;
-            detail += ` · ${expectedReplacements} 处替换`;
+            detail += ` · ${escapeHtml(t(expectedReplacements === 1 ? 'filemgr.card.replacement' : 'filemgr.card.replacements', { count: expectedReplacements }))}`;
         }
 
         return renderInlineTool({
@@ -1902,7 +1986,7 @@ export class EditFileTool extends BaseTool<typeof editFileSchema> {
             title: t('filemgr.editFile.name'),
             status: toolcall.status,
             detail,
-            editorFilePath: filePath || undefined
+            filePath: filePath || undefined
         });
     }
 
@@ -1931,7 +2015,7 @@ export class EditFileTool extends BaseTool<typeof editFileSchema> {
                         oldString,
                         newString,
                         width,
-                        replacementStartLines.get(toolcall)
+                        replacementStartLineForRender(toolcall)
                     );
                     if (diffLines.length > 0) {
                         body.push(chalk.dim('─'.repeat(Math.min(40, Math.max(4, width - 8)))));
@@ -2086,8 +2170,7 @@ export class SearchReplaceTool extends BaseTool<typeof searchReplaceSchema> {
             'searchReplace',
             '在指定文件中执行单次搜索和替换操作。这是对文件进行简单文本替换的便捷工具',
             searchReplaceSchema,
-            undefined,
-            { 'zh-CN': '搜索替换', 'en-US': 'Search & Replace' }
+            'filemgr.searchReplace.name'
         );
 
         this.setExecutor(this.executeCommand);
@@ -2123,7 +2206,7 @@ export class SearchReplaceTool extends BaseTool<typeof searchReplaceSchema> {
                     newString,
                     toolcall.status,
                     12,
-                    replacementStartLines.get(toolcall)
+                    replacementStartLineForRender(toolcall)
                 );
             }
         }
@@ -2133,7 +2216,8 @@ export class SearchReplaceTool extends BaseTool<typeof searchReplaceSchema> {
             icon: 'fas fa-right-left',
             title: t('filemgr.searchReplace.name'),
             status: toolcall.status,
-            detail
+            detail,
+            filePath: filePath || undefined
         });
     }
 
@@ -2166,7 +2250,7 @@ export class SearchReplaceTool extends BaseTool<typeof searchReplaceSchema> {
                         oldString,
                         newString,
                         width,
-                        replacementStartLines.get(toolcall)
+                        replacementStartLineForRender(toolcall)
                     );
                     if (diffLines.length > 0) {
                         body.push(chalk.dim('─'.repeat(Math.min(40, Math.max(4, width - 8)))));
@@ -2419,8 +2503,7 @@ export class ApplyPatchTool extends BaseTool<typeof applyPatchSchema> {
             'applyPatch',
             '将 patch 补丁内容应用到代码库。支持 unified diff 格式，可以包含多个文件操作（添加、删除、更新）',
             applyPatchSchema,
-            undefined,
-            { 'zh-CN': '应用补丁', 'en-US': 'Apply Patch' }
+            'filemgr.applyPatch.name'
         );
 
         this.setExecutor(this.executeCommand);
@@ -2461,7 +2544,9 @@ export class ApplyPatchTool extends BaseTool<typeof applyPatchSchema> {
             const fileCount = (patch.match(/^--- /gm) || []).length;
             const addedLines = (patch.match(/^\+[^+]/gm) || []).length;
             const removedLines = (patch.match(/^-[^-]/gm) || []).length;
-            detail = `${fileCount} 个文件 · -${removedLines}/+${addedLines} 行`;
+            const files = t(fileCount === 1 ? 'filemgr.card.file' : 'filemgr.card.files', { count: fileCount });
+            const lines = t('filemgr.card.patchLines', { removed: removedLines, added: addedLines });
+            detail = `${escapeHtml(files)} · ${escapeHtml(lines)}`;
 
             const fileMatches = patch.match(/^\+\+\+ .+$/gm) || [];
             fileList = fileMatches.slice(0, 12).map((l) =>
@@ -2504,7 +2589,7 @@ export class ApplyPatchTool extends BaseTool<typeof applyPatchSchema> {
         }
 
         if (toolcall.status === 'success') {
-            detail += ' · 已应用';
+            detail += ` · ${escapeHtml(t('filemgr.card.applied'))}`;
         }
 
         return renderInlineTool({
@@ -2659,8 +2744,7 @@ export class GlobFilesTool extends BaseTool<typeof globSchema> {
             'globFiles',
             '使用 glob 模式搜索文件。支持通配符如 *、**、? 等。例如：**/*.ts 搜索所有 TypeScript 文件，src/**/*.js 搜索 src 目录下所有 JS 文件。不以 **/ 开头的简单模式（如 *.ts）会自动递归搜索',
             globSchema,
-            undefined,
-            { 'zh-CN': '模式匹配', 'en-US': 'Glob' }
+            'filemgr.glob.name'
         );
 
         this.setExecutor(this.executeCommand);
@@ -2739,7 +2823,8 @@ export class GlobFilesTool extends BaseTool<typeof globSchema> {
         if (toolcall.status === 'success' && toolcall.result) {
             const foundMatch = toolcall.result.match(/找到 (\d+) 个文件/);
             if (foundMatch) {
-                detail += ` · ${foundMatch[1]} 个文件`;
+                const count = Number(foundMatch[1]);
+                detail += ` · ${escapeHtml(t(count === 1 ? 'filemgr.card.file' : 'filemgr.card.files', { count }))}`;
             }
         }
 
@@ -3560,8 +3645,7 @@ export class GrepFilesTool extends BaseTool<typeof grepSchema> {
             'grepFiles',
             '在文件内容中搜索文本模式。支持正则表达式。例如：搜索 "TODO" 查找所有待办事项，搜索 "function\\s+\\w+" 查找所有函数定义',
             grepSchema,
-            undefined,
-            { 'zh-CN': '内容搜索', 'en-US': 'Grep' }
+            'filemgr.grep.name'
         );
 
         this.setExecutor(this.executeCommand);
@@ -3651,7 +3735,11 @@ export class GrepFilesTool extends BaseTool<typeof grepSchema> {
         if (toolcall.status === 'success' && toolcall.result) {
             const summaryMatch = toolcall.result.match(/在 (\d+) 个文件中找到 (\d+) 处匹配/);
             if (summaryMatch) {
-                detail += ` · ${summaryMatch[1]} 文件 / ${summaryMatch[2]} 处匹配`;
+                const fileCount = Number(summaryMatch[1]);
+                const count = Number(summaryMatch[2]);
+                const files = t(fileCount === 1 ? 'filemgr.card.file' : 'filemgr.card.files', { count: fileCount });
+                const matches = t(count === 1 ? 'filemgr.card.match' : 'filemgr.card.matches', { count });
+                detail += ` · ${escapeHtml(files)} / ${escapeHtml(matches)}`;
             }
         }
 
@@ -4234,8 +4322,7 @@ export class SemanticSearchTool extends BaseTool<typeof semanticSearchSchema> {
             '在纳入智能文件系统的目录中按语义进行模糊搜索，并返回最相关的文件片段。在搜索时给定一句话描述即可。' +
                 '不要使用大量类似的关键词，也不要一次性搜索不同的主题，搜索多个主题可以多次调用',
             semanticSearchSchema,
-            undefined,
-            { 'zh-CN': '语义搜索', 'en-US': 'Semantic Search' }
+            'filemgr.semanticSearch.name'
         );
         this.searchIndexedFiles = searchIndexedFiles;
         this.setExecutor(this.executeCommand);

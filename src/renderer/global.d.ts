@@ -27,6 +27,8 @@ declare module '*.jsonl?raw' {
     export default content;
 }
 
+import type { ProviderType } from '../common/provider-protocol.js';
+
 declare global {
     /**
      * 保存设置后「已落盘、但未能立即生效」的步骤。
@@ -60,7 +62,7 @@ declare global {
         };
         providers?: Array<{
             name: string;
-            provider_type?: 'openai' | 'anthropic';
+            provider_type?: ProviderType;
             base_url: string;
             api_key: string;
             no_proxy?: boolean;
@@ -150,6 +152,7 @@ declare global {
             getState: () => Promise<
                 | { status: 'idle' | 'checking' | 'unsupported' }
                 | { status: 'upToDate'; checkedAt: string }
+                | { status: 'available'; version: string; notes?: string }
                 | { status: 'downloading'; version: string; receivedBytes: number; totalBytes?: number }
                 | { status: 'ready'; version: string; notes?: string; activeTaskCount: number }
                 | { status: 'installing'; version: string }
@@ -158,8 +161,10 @@ declare global {
                 | { status: 'error'; code: string; message: string }
             >;
             check: () => Promise<unknown>;
+            /** 关闭自动下载后：available 态由用户显式下载安装包 */
+            download: () => Promise<unknown>;
             restart: () => Promise<boolean>;
-            /** macOS 手动安装模式：本地安装已下载校验的安装包（仅 ready 态有效） */
+            /** 手动安装模式：安装已下载校验的安装包（macOS 挂载 DMG，Windows 提交系统更新服务；仅 ready 态有效） */
             applyManual: () => Promise<boolean>;
             /** What's New：当前版本未预览过更新内容时返回 { version, notes? }，否则 undefined */
             getPendingReleaseNotes: () => Promise<{ version: string; notes?: string } | undefined>;
@@ -180,7 +185,8 @@ declare global {
         };
         settingAPI: {
             listShells: () => Promise<import('../common/shells.js').SupportedShell[]>;
-            loadSettingObject: () => Promise<LoadedSettingObject>;
+            /** 默认读取生效设置；配置编辑器读取 stored 视图。 */
+            loadSettingObject: (view?: 'stored') => Promise<LoadedSettingObject>;
             saveSettingObject: (settingObject: unknown) => Promise<LoadedSettingObject | undefined>;
             /** 同 saveSettingObject，但额外带回本次保存未能立即生效的步骤（错误信息随调用返回，不跨调用共享） */
             saveSettingObjectDetailed: (settingObject: unknown) => Promise<{
@@ -190,19 +196,24 @@ declare global {
             onSettingChanged?: (callback: (settingObject: LoadedSettingObject) => void) => () => void;
             submitFeedback: (submission: unknown) => Promise<any>;
             getProviderTemplates: () => Promise<
-                Array<{ name: string; displayName: string; base_url: string; provider_type?: 'openai' | 'anthropic' }>
+                Array<{
+                    name: string;
+                    displayName: string;
+                    base_url: string;
+                    provider_type?: ProviderType;
+                }>
             >;
             fetchProviderModels: (params: {
                 base_url: string;
                 api_key: string;
-                provider_type?: 'openai' | 'anthropic';
+                provider_type?: ProviderType;
                 no_proxy?: boolean;
                 no_ssl?: boolean;
             }) => Promise<string[]>;
             verifyModel: (params: {
                 base_url: string;
                 api_key: string;
-                provider_type?: 'openai' | 'anthropic';
+                provider_type?: ProviderType;
                 model_name: string;
                 model_type?: 'chat' | 'embedding';
                 custom_headers?: Record<string, string>;
@@ -215,11 +226,32 @@ declare global {
         };
         taskManagerAPI: {
             createTask: (options?: unknown) => Promise<any>;
-            removeTask: (taskId: string) => Promise<any>;
+            removeTask: {
+                (taskId: string): Promise<string>;
+                (taskId: string, includeRemovedIds: true): Promise<string[]>;
+            };
             releaseTaskMemory: (taskId: string) => Promise<any>;
             forkTask: (taskId: string, upToMessageId?: string) => Promise<any>;
             compactTask: (taskId: string) => Promise<any>;
             renameTask: (taskId: string, newName: string) => Promise<any>;
+            getTaskView: () => Promise<{ favorited_tasks: string[]; legacy_favorites_migrated: boolean }>;
+            toggleFavoriteTask: (taskId: string) => Promise<{ favorited_tasks: string[] }>;
+            migrateLegacyFavorites: (
+                taskIds: string[]
+            ) => Promise<{ favorited_tasks: string[]; legacy_favorites_migrated: boolean }>;
+            steerMessage: (
+                taskId: string,
+                request: {
+                    message: string;
+                    inputId: string;
+                    expectedTurnId: string;
+                    attachedImages?: string[];
+                    attachedFilePaths?: string[];
+                }
+            ) => Promise<any>;
+            removeReturnedInput: (taskId: string, inputId: string) => Promise<void>;
+            removePendingUserInput: (taskId: string, inputId: string) => Promise<void>;
+            movePendingUserInputToFront: (taskId: string, inputId: string) => Promise<void>;
             submitMessage: (taskId: string, request: unknown) => Promise<any>;
             continueFromMessage: (taskId: string, messageId: string) => Promise<any>;
             attachToolset: (
