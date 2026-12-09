@@ -905,6 +905,8 @@ class FSStorage {
         const state = this.scannerState;
         const fullText = this.getFullTextState();
         const unavailable = state.unavailable_roots?.[root];
+        this._rootProgressTokens ??= new Map();
+        if (!this._rootProgressTokens.has(root)) this._rootProgressTokens.set(root, Symbol());
         return [
             this.storage,
             this.mode,
@@ -918,11 +920,12 @@ class FSStorage {
             fullText.availability,
             Boolean(state.roots?.[root]),
             Boolean(unavailable),
-            unavailable?.last_count
+            unavailable?.last_count,
+            this._rootProgressTokens.get(root)
         ];
     }
 
-    _isPerRootCountsContextCurrent(root, context) {
+    isPerRootCountsContextCurrent(root, context) {
         const current = this._capturePerRootCountsContext(root);
         return Boolean(context && current.every((value, index) => Object.is(value, context[index])));
     }
@@ -937,20 +940,20 @@ class FSStorage {
     isPerRootCountsSnapshotCurrent(snapshot) {
         return (
             snapshot.generation === (this._perRootCountsCacheGeneration ?? 0) &&
-            snapshot.contexts.every(([root, context]) => this._isPerRootCountsContextCurrent(root, context))
+            snapshot.contexts.every(([root, context]) => this.isPerRootCountsContextCurrent(root, context))
         );
     }
 
     _getFreshCachedPerRootCount(root) {
         const entry = this._perRootCountsCache?.get(root);
-        if (!entry?.counts || !this._isPerRootCountsContextCurrent(root, entry.context)) return null;
+        if (!entry?.counts || !this.isPerRootCountsContextCurrent(root, entry.context)) return null;
         if (Date.now() - entry.computedAt > HARMONY_PER_ROOT_COUNT_CACHE_TTL_MS) return null;
         return entry.counts;
     }
 
     _getAnyCachedPerRootCount(root) {
         const entry = this._perRootCountsCache?.get(root);
-        return this._isPerRootCountsContextCurrent(root, entry?.context) ? (entry.counts ?? null) : null;
+        return this.isPerRootCountsContextCurrent(root, entry?.context) ? (entry.counts ?? null) : null;
     }
 
     _setCachedPerRootCount(root, counts, context = this._capturePerRootCountsContext(root)) {
@@ -966,10 +969,11 @@ class FSStorage {
     }
 
     _clearPerRootCountsCache(root = null) {
-        if (!this._perRootCountsCache) return;
+        if (root) this._rootProgressTokens?.delete(root);
+        else this._rootProgressTokens?.clear();
         this._perRootCountsCacheGeneration = (this._perRootCountsCacheGeneration ?? 0) + 1;
-        if (root) this._perRootCountsCache.delete(root);
-        else this._perRootCountsCache.clear();
+        if (root) this._perRootCountsCache?.delete(root);
+        else this._perRootCountsCache?.clear();
     }
 
     _clearPerRootCountsCacheForModeTransition() {
@@ -1068,14 +1072,14 @@ class FSStorage {
         const generation = this._perRootCountsCacheGeneration ?? 0;
         const current = () =>
             generation === (this._perRootCountsCacheGeneration ?? 0) &&
-            this._isPerRootCountsContextCurrent(root, context);
+            this.isPerRootCountsContextCurrent(root, context);
         const existing = this._perRootCountsCache.get(root);
         const counts = this._getAnyCachedPerRootCount(root);
         let refresh = existing?.inFlight;
         if (
             !refresh ||
             existing.generation !== generation ||
-            !this._isPerRootCountsContextCurrent(root, existing.context)
+            !this.isPerRootCountsContextCurrent(root, existing.context)
         ) {
             const operation = this._trackStatusRead(context[0], async () => {
                 try {
@@ -1215,7 +1219,7 @@ class FSStorage {
                 for (const { item } of items) {
                     if (seen.has(item.item_id)) continue;
                     const skip = skipCandidate?.(item);
-                    if (skip === true || (skip instanceof Promise && await skip)) continue;
+                    if (skip === true || (skip instanceof Promise && (await skip))) continue;
                     pending.push(item);
                 }
                 // Apply root_refs ownership, deduplication and the original per-batch schedule before retaining.
@@ -2074,17 +2078,13 @@ class FSStorage {
 
     async getStatus() {
         if (!this.isStatusReadAvailable()) return null;
-        return await this._trackStatusRead(this.storage, async (holder) => {
-            const status = await holder.getStatus();
+        return await this._trackStatusRead(this.storage, async () => {
             const semanticWriteState =
                 this.mode === 'full' ? await this.retrieval.getFileRules().semanticWriteState() : null;
 
             return {
                 mode: this.mode,
                 last_embedding_task_at: this.retrieval.getRuntimeState().lastEmbeddingTaskAt,
-                db_size: status.BaseIndexer?.size ?? 0,
-                vecdb_size: status.VectorIndexer?.size ?? 0,
-                chunk_size: status.ChunkIndexer?.size ?? 0,
                 semantic_write_state: semanticWriteState
             };
         });

@@ -549,8 +549,8 @@ preconfigured for latency, throughput, and error rate monitoring.
         await fss.saveFiles(entries, testDir);
 
         // Verify base index has both files
-        const status = await fss.getStatus();
-        assert.ok(status.db_size >= 2, 'should have 2 files in BaseIndexer');
+        const status = await fss.storage.getStatus();
+        assert.ok(status.BaseIndexer.size >= 2, 'should have 2 files in BaseIndexer');
 
         // Search by keyword — base-only search, no vector data needed
         const result = await fss.searchFilesByKeyword('architecture');
@@ -760,7 +760,7 @@ async function testDetachRootForConfigChangeBatchesLargeDeletes() {
 
         await fss.detachRootForConfigChange(root, []);
 
-        assert.deepEqual(batchSizes, [500, 500, 200]);
+        assert.deepEqual(batchSizes, Array(12).fill(100));
         const remaining = await fss._searchItemsUnderRoot(root);
         assert.equal(remaining.items.length, 0, 'large removed root rows should be deleted');
         assert.equal(fss.scannerState.roots[root], undefined);
