@@ -27,6 +27,14 @@ import { escapeHtml } from '../../common/utils/escape.js';
 
 const CHANNEL_MGR = 'channelmgr';
 
+function displayChannelLoginError(channelId, message, t) {
+    if (channelId === 'feishu') {
+        if (message === 'feishu: appId and appSecret are required') return t('sp.channel.feishuCredentialsRequired');
+        if (message === 'feishu: 等待扫码超时，二维码已过期') return t('sp.channel.feishuQrTimeout');
+    }
+    return message;
+}
+
 function appCall(method, ...args) {
     return window.applicationRegistryAPI.callMainWorld(CHANNEL_MGR, method, ...args);
 }
@@ -412,7 +420,8 @@ class ChannelSettingsPanel extends HTMLElement {
         } else if (state.phase === 'success') {
             body.innerHTML = `<div class="sp-qr-success">✓ ${escapeHtml(state.message || t('sp.channel.loginSuccess'))}</div>`;
         } else if (state.phase === 'error') {
-            body.innerHTML = `<div class="sp-qr-error">✗ ${escapeHtml(state.error || t('sp.channel.loginFailed'))}</div>`;
+            const message = displayChannelLoginError(state.channelId, state.error, t);
+            body.innerHTML = `<div class="sp-qr-error">✗ ${escapeHtml(message || t('sp.channel.loginFailed'))}</div>`;
         } else if (state.phase === 'init') {
             body.innerHTML = `<div class="sp-qr-status">${escapeHtml(t('sp.channel.qrPreparing'))}</div>`;
         }
@@ -471,7 +480,8 @@ class ChannelSettingsPanel extends HTMLElement {
                     submitBtn.textContent = t('sp.channel.login');
                     const err = document.createElement('div');
                     err.className = 'sp-qr-error';
-                    err.textContent = result?.error || t('sp.channel.loginFailed');
+                    err.textContent =
+                        displayChannelLoginError(channelId, result?.error, t) || t('sp.channel.loginFailed');
                     overlay.querySelector('[data-params-form]').appendChild(err);
                 }
             } catch (err) {
@@ -479,7 +489,7 @@ class ChannelSettingsPanel extends HTMLElement {
                 submitBtn.textContent = t('sp.channel.login');
                 const errEl = document.createElement('div');
                 errEl.className = 'sp-qr-error';
-                errEl.textContent = err?.message || String(err);
+                errEl.textContent = displayChannelLoginError(channelId, err?.message || String(err), t);
                 overlay.querySelector('[data-params-form]').appendChild(errEl);
             }
             await this.reload();

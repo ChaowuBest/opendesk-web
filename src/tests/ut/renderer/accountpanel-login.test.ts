@@ -254,4 +254,20 @@ describe('个人中心账号面板重新登录', () => {
         await flush();
         expect(panel.shadowRoot?.querySelector('.trigger')?.textContent).toContain('Alice');
     });
+
+    test('登录字段和提供方按应用语言显示', async () => {
+        (win as any).settingAPI.loadSettingObject = async () => ({
+            locale: 'en-US',
+            debug: { experimental_features: { account: true } }
+        });
+        accountAPI.getLoginMethods.mockResolvedValue([
+            ...loginMethods,
+            { id: 'sso', type: 'browser', displayName: { en: 'SSO', zh: '单点登录' } }
+        ]);
+
+        const root = await openLoginPopover();
+        expect(root.querySelector('label[for="ap-field-username"]')?.textContent).toBe('Username');
+        expect(root.querySelector('[data-browser-method="sso"]')?.textContent).toContain('SSO');
+        expect(accountAPI.getLoginMethods).toHaveBeenCalledWith('enterprise');
+    });
 });

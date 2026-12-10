@@ -11,6 +11,10 @@
 
 export const zhCn: Record<string, string> = {
     'card.channelSignedIn': '渠道 ${channel} 登录成功！',
+    'card.feishuBotDetails': '飞书机器人创建成功（App ID: ${appId}， Open ID: ${openId}）',
+    'card.feishuBotAppId': '飞书机器人创建成功，App ID: ${appId}',
+    'card.signInResult': '${channel} 登录成功',
+    'card.signInResultWithExclamation': '${channel} 登录成功！',
     'card.fileSent': '${type} 文件已发送',
     'card.fileFailed': '文件发送失败: ${error}',
     'card.scanTitle': '${channel} 扫码登录',

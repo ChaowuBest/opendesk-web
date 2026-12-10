@@ -1929,7 +1929,9 @@ export const enUs: Record<string, string> = {
     'renderer.settings.importSuccess': 'Import Success',
     'renderer.settings.importFailed': 'Import Failed',
     'renderer.settings.importJsonSuccess': 'Configuration imported from a JSON file',
+    'renderer.settings.importPermissionDenied': 'Could not write the configuration file (EPERM). Check file permissions or whether the file is in use.',
     'renderer.settings.invalidJson': 'The file is not valid JSON: ${message}',
+    'renderer.settings.invalidJsonHint': 'Check the JSON syntax and try again.',
 
     // Renderer - Settings Panel
     'sp.title': 'Settings',
@@ -1943,6 +1945,7 @@ export const enUs: Record<string, string> = {
     'sp.channel.logout': 'Logout',
     'sp.channel.logoutConfirm': 'Logout this account?',
     'sp.channel.qrLogin': 'QR Login',
+    'channelmgr.card.unknownChannel': 'Tool call failed: Channel not found: ${channel}. Loaded channels: [${channels}]',
     'sp.channel.paramsLogin': 'Credential Login',
     'sp.channel.refresh': 'Refresh',
     'sp.channel.noAccount': 'No accounts yet, please login first',
@@ -1955,6 +1958,8 @@ export const enUs: Record<string, string> = {
     'sp.channel.loginSuccess': 'Login succeeded',
     'sp.channel.loginFailed': 'Login failed',
     'sp.channel.workspace': 'Workspace',
+    'sp.channel.feishuCredentialsRequired': 'feishu: App ID and App Secret are required.',
+    'sp.channel.feishuQrTimeout': 'feishu: Scan timed out. The QR code has expired.',
     'sp.channel.workspacePlaceholder': 'Leave empty to use default workspace',
     'sp.channel.agent': 'Message Receiver',
     'sp.channel.model': 'Model',
@@ -2279,7 +2284,8 @@ export const enUs: Record<string, string> = {
     'sp.agents.error.reconnectInvalid': 'A reconnect value is outside its valid range.',
     'sp.agents.error.unknown': 'Unable to read the ACP agent settings.',
     'sp.agents.test.running': 'Connecting, creating a session, and discovering ACP options…',
-    'sp.agents.test.success': 'ACP session ready: ${name}; discovered ${count} session option(s).',
+    'sp.agents.test.successOne': 'ACP session ready: ${name}; discovered ${count} session option.',
+    'sp.agents.test.success': 'ACP session ready: ${name}; discovered ${count} session options.',
     'sp.agents.test.noOptions': 'ACP session created, but this Agent advertised no configurable session options.',
     'sp.agents.test.authMethods': 'Authentication methods advertised by the Agent: ${methods}',
     'sp.agents.test.authenticationRequired':
@@ -2482,6 +2488,7 @@ export const enUs: Record<string, string> = {
     'sp.providers.nameRequired': 'Please enter a provider name',
     'sp.providers.nameExists': 'Provider name already exists',
     'sp.providers.delete.title': 'Delete provider',
+    'sp.providers.delete.confirmWithOneModel': 'Provider "${name}" has ${count} associated model. Deleting the provider will also delete this model.',
     'sp.providers.delete.confirmWithModels':
         'Provider "${name}" has ${count} associated models. Deleting the provider will also delete these models.',
     'sp.providers.delete.confirm': 'Are you sure you want to delete provider "${name}"?',
@@ -3110,6 +3117,7 @@ export const enUs: Record<string, string> = {
     'renderer.wizard.verifying': 'Verifying…',
     'renderer.wizard.verifyRunning': 'Verifying the model configuration, please wait…',
     'renderer.wizard.verifySuccess': 'Verified! Saving the configuration…',
+    'renderer.wizard.verifyConnectionFailed': 'Could not connect to the model service.',
     'renderer.wizard.verifyFailed': 'Verification failed: ${message}',
     'renderer.wizard.baseUrlRequired': 'Please enter the API base URL',
     'renderer.wizard.personalizeTitle': 'Let OpenDesk learn your habits',

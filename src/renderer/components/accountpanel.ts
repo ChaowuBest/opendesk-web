@@ -10,9 +10,10 @@
  */
 
 import { escapeHtml } from '../../common/utils/escape.js';
-import { createRendererTranslator } from '../locale.ts';
+import { createRendererTranslator, resolveRendererLocale } from '../locale.ts';
 import { isAccountFeatureEnabled } from '../utils/account-feature-visibility.ts';
 import {
+    describeAccountError,
     formatAccountLoginError,
     getAccountApi,
     runAccountLoginFlow,
@@ -52,6 +53,7 @@ class AccountPanel extends HTMLElement {
     private loginStatusText: string | null = null;
     private loginBrowserUrl: string | null = null;
     private displayNameDraft = '';
+    private locale = resolveRendererLocale();
     private t = createRendererTranslator();
     private unsubscribeSession: (() => void) | null = null;
 
@@ -98,6 +100,7 @@ class AccountPanel extends HTMLElement {
             const settingAPI = (window as any).settingAPI;
             if (settingAPI?.loadSettingObject) {
                 const setting = await settingAPI.loadSettingObject();
+                this.locale = resolveRendererLocale(setting);
                 this.t = createRendererTranslator(setting);
                 this.featureEnabled = isAccountFeatureEnabled(setting);
             }
@@ -199,7 +202,7 @@ class AccountPanel extends HTMLElement {
     }
 
     private renderProviderButton(method: AccountLoginMethod): string {
-        const provider = resolveLocalizedText(method.displayName);
+        const provider = resolveLocalizedText(method.displayName, this.locale);
         const label = this.t('renderer.account.loginWithProvider', { provider });
         return `<button class="btn btn-provider" type="button" data-browser-method="${escapeHtml(method.id)}" ${this.busy ? 'disabled' : ''}>${escapeHtml(label)}</button>`;
     }
@@ -223,7 +226,7 @@ class AccountPanel extends HTMLElement {
                 : input;
         return `
             <div class="field">
-                <label for="${inputId}">${escapeHtml(resolveLocalizedText(field.label))}</label>
+                <label for="${inputId}">${escapeHtml(resolveLocalizedText(field.label, this.locale))}</label>
                 ${control}
             </div>
         `;
@@ -429,7 +432,12 @@ class AccountPanel extends HTMLElement {
             ];
         } catch (error) {
             this.loginMethods = null;
-            this.error = error instanceof Error ? error.message : String(error);
+            const translatedMessage = describeAccountError(error, this.t);
+            this.error = translatedMessage.trim()
+                ? translatedMessage
+                : error instanceof Error
+                  ? error.message
+                  : String(error);
         } finally {
             this.loginMethodLoading = false;
             this.render();
@@ -536,7 +544,12 @@ class AccountPanel extends HTMLElement {
             this.editing = false;
             this.success = this.t('renderer.account.saved');
         } catch (error) {
-            this.error = error instanceof Error ? error.message : String(error);
+            const translatedMessage = describeAccountError(error, this.t);
+            this.error = translatedMessage.trim()
+                ? translatedMessage
+                : error instanceof Error
+                  ? error.message
+                  : String(error);
         } finally {
             this.busy = false;
             this.render();

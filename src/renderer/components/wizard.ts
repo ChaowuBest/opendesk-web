@@ -14,7 +14,7 @@ import { normalizeProviderType, providerTypeOptions, type ProviderType } from '.
 import { escapeHtml } from '../../common/utils/escape.js';
 import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from './dropdown-select.js';
 import { createModelSelect } from '../utils/model-select.js';
-import { createRendererTranslator } from '../locale.ts';
+import { createRendererTranslator, resolveRendererLocale } from '../locale.ts';
 import { showInfoModal } from './confirmModal.ts';
 import { notifySettingSideEffectFailures } from '../utils/setting-side-effect-notice.ts';
 import { isAccountFeatureEnabled } from '../utils/account-feature-visibility.js';
@@ -105,6 +105,7 @@ class SetupWizard extends HTMLElement {
     private modelAuthCopyPendingCode: string | null = null;
     private currentData: LoadedSettingObject | null = null;
     private _verifying = false;
+    private locale = resolveRendererLocale();
     private t = createRendererTranslator();
     // 企业账号：先输入服务器地址，再进入登录表单
     private enterpriseBaseUrlStep = true;
@@ -134,6 +135,7 @@ class SetupWizard extends HTMLElement {
             const settingAPI = (window as any).settingAPI;
             if (settingAPI?.loadSettingObject) {
                 const setting = await settingAPI.loadSettingObject();
+                this.locale = resolveRendererLocale(setting);
                 this.t = createRendererTranslator(setting);
             }
         } catch {
@@ -349,7 +351,7 @@ class SetupWizard extends HTMLElement {
                               field.type === 'password' ? 'wiz-ctl-input' : 'wiz-ctl'
                           }" autocomplete="${escapeHtml(field.autocomplete || 'off')}" ${
                               field.placeholder
-                                  ? `placeholder="${escapeHtml(resolveLocalizedText(field.placeholder))}"`
+                                  ? `placeholder="${escapeHtml(resolveLocalizedText(field.placeholder, this.locale))}"`
                                   : ''
                           } value="${escapeHtml(value)}">`;
                           const control =
@@ -361,7 +363,7 @@ class SetupWizard extends HTMLElement {
                                     )}"><i class="fas fa-eye"></i></button></div>`
                                   : input;
                           return `<div class="wiz-field"><label class="wiz-label">${escapeHtml(
-                              resolveLocalizedText(field.label)
+                              resolveLocalizedText(field.label, this.locale)
                           )}</label>${control}</div>`;
                       })
                       .join('')
@@ -390,7 +392,7 @@ class SetupWizard extends HTMLElement {
         const providers = providerMethods.length
             ? `<div class="wiz-inline-actions">${providerMethods
                   .map((providerMethod) => {
-                      const provider = resolveLocalizedText(providerMethod.displayName);
+                      const provider = resolveLocalizedText(providerMethod.displayName, this.locale);
                       const label = this.t('renderer.account.loginWithProvider', { provider });
                       return `<button class="wiz-btn wiz-btn-secondary" type="button" data-browser-method="${escapeHtml(
                           providerMethod.id
@@ -1806,7 +1808,15 @@ class SetupWizard extends HTMLElement {
             }, 600);
         } catch (error: unknown) {
             const msg = error instanceof Error ? error.message : String(error);
-            this._showResult(resultDiv, 'error', this.t('renderer.wizard.verifyFailed', { message: msg }));
+            const connectionFailed = msg === 'Connection error.';
+            const translatedMessage = connectionFailed ? this.t('renderer.wizard.verifyConnectionFailed') : '';
+            this._showResult(
+                resultDiv,
+                'error',
+                this.t('renderer.wizard.verifyFailed', {
+                    message: translatedMessage.trim() ? translatedMessage : msg
+                })
+            );
         } finally {
             this._verifying = false;
             if (verifyBtn) {

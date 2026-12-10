@@ -1482,7 +1482,17 @@ class SettingPanel extends HTMLElement {
             const messages = [
                 response?.authenticationRequired
                     ? this._t('sp.agents.test.authenticationRequired', { name: agentName })
-                    : this._t('sp.agents.test.success', { name: agentName, count: configOptions.length })
+                    : this._t(
+                          configOptions.length === 1 &&
+                              resolveRendererLocale(this.currentData) === 'en-US' &&
+                              this._t('sp.agents.test.successOne', {
+                                  name: agentName,
+                                  count: configOptions.length
+                              }).trim()
+                              ? 'sp.agents.test.successOne'
+                              : 'sp.agents.test.success',
+                          { name: agentName, count: configOptions.length }
+                      )
             ];
             if (configOptions.length === 0) messages.push(this._t('sp.agents.test.noOptions'));
             if (authMethods.length > 0) {
@@ -4054,11 +4064,15 @@ class SettingPanel extends HTMLElement {
             notifySettingSideEffectFailures(sideEffectFailures, this._t);
         } catch (error) {
             if (error?.name === 'AbortError') return;
+            const message = error?.message || String(error);
+            const permissionDenied = /^EPERM: operation not permitted, rename '.+' -> '.*[\\/]setting\.json'$/.test(
+                message
+            );
             window.notificationAPI.sendNotification(
                 'error',
                 this._t('renderer.settings.notificationTitle'),
                 this._t('renderer.settings.importFailed'),
-                error?.message || String(error)
+                permissionDenied ? this._t('renderer.settings.importPermissionDenied') : message
             );
         }
     }
@@ -4313,9 +4327,15 @@ class SettingPanel extends HTMLElement {
         const modelsUsingProvider = this.currentData.models?.filter((m) => m.provider_name === provider.name) || [];
 
         const modelCount = modelsUsingProvider.length;
+        const modelMessageKey =
+            modelCount === 1 &&
+            resolveRendererLocale(this.currentData) === 'en-US' &&
+            this._t('sp.providers.delete.confirmWithOneModel', { name: provider.name, count: modelCount }).trim()
+                ? 'sp.providers.delete.confirmWithOneModel'
+                : 'sp.providers.delete.confirmWithModels';
         const message =
             modelCount > 0
-                ? this._t('sp.providers.delete.confirmWithModels', { name: provider.name, count: modelCount })
+                ? this._t(modelMessageKey, { name: provider.name, count: modelCount })
                 : this._t('sp.providers.delete.confirm', { name: provider.name });
 
         this.showModal(`
