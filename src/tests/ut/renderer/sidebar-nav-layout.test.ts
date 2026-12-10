@@ -124,10 +124,35 @@ describe('任务历史标题与切换', () => {
         expect(navPadding).toContain('var(--sb-content-end-inset)');
         const history = ruleBody(css, '.sb-task-container');
         expect(declaration(history, '--sb-history-end-inset')).toBe('6px');
-        for (const selector of ['.sb-task-list-header', '.sb-task-groups']) {
-            const padding = declaration(ruleBody(css, selector), 'padding-inline');
-            expect(padding).toBe('var(--sb-content-start-inset) var(--sb-history-end-inset)');
-        }
+        const groupsPadding = declaration(ruleBody(css, '.sb-task-groups'), 'padding-inline');
+        expect(groupsPadding).toBe('var(--sb-content-start-inset) var(--sb-history-end-inset)');
+        // 标题行要多让出滚动条常驻槽位，右边缘才与列表内容对齐：
+        // 列表的 scrollbar-gutter:stable 让内容收在 inset + 槽位 处，标题行的切换胶囊
+        // 若只留 inset，展开工作空间冒出滚动条时就比任务行右探一个滚动条宽度。
+        // 取值前先压掉换行与多余空白：这条 padding 的计算式较长，可能被格式化工具折行。
+        const headerPadding = declaration(ruleBody(css, '.sb-task-list-header'), 'padding-inline')
+            ?.replace(/\s+/g, ' ')
+            .trim();
+        expect(headerPadding).toBe(
+            'var(--sb-content-start-inset) calc(var(--sb-history-end-inset) + var(--sb-history-scroll-rail))'
+        );
+    });
+
+    it('任务历史常驻预留滚动条槽位，有/无滚动条两态内容宽度一致', () => {
+        const groups = ruleBody(css, '.sb-task-groups');
+        // overflow-y:auto 时滚动条只在实际溢出后占布局宽度，列表内容会横向左移一个滚动条宽度。
+        // 改成常驻槽位（scrollbar-gutter:stable）后两态内容宽度一致，视觉不跳。
+        // 注意这是 CSS 契约断言：两态等宽本身由 Chromium 实现保证，见
+        // docs/specifications/scrollbar_specification.md 的实测表。
+        expect(declaration(groups, 'overflow-y')).toBe('auto');
+        expect(declaration(groups, 'scrollbar-gutter')).toBe('stable');
+        // 槽位宽必须与滚动条实际宽度同源：写死 4px 之类会在滚动条改档后留下几像素差值
+        expect(declaration(ruleBody(css, '.sb-task-container'), '--sb-history-scroll-rail')).toBe(
+            'var(--od-scrollbar-size)'
+        );
+        // 「容器自身不得出现 scrollbar-width/color」不在这里重复断言：
+        // chat-history-scrollbar.test.ts 已用 ruleBodiesIncluding 覆盖全部规则，
+        // 此处用 ruleBody 只取首条命中规则，覆盖范围更弱。
     });
 
     it('两种视图的历史标题、分组标题和目录名共用字号、字重与颜色', () => {

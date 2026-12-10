@@ -2198,6 +2198,14 @@ html[data-theme='dark'] .sb-chat-badge-failed {
        注意这是 Windows 的实测值：macOS 是覆盖式滚动条、不占布局宽度，OHOS 走 ArkWeb，
        两处的实际位移都与此不同，调整时请按目标平台重新量。 */
     --sb-history-end-inset: 6px;
+    /* 滚动条常驻预留的槽位宽度（.sb-task-groups 的 scrollbar-gutter:stable）。
+       展开工作空间会让列表变长、上下冒出滚动条，而滚动条要占 4px 布局宽度：
+       不预留时整块内容（任务名、时间列、置顶按钮）会横向左移 4px 抖一下。
+       槽位宽必须与滚动条实际宽度同源，否则「无滚动条」与「有滚动条」两态仍差几像素。
+       注意这条补偿是无条件的：它假设 .sb-task-groups 真的预留了槽位。若目标平台不支持
+       scrollbar-gutter、或滚动条是覆盖式的（macOS，槽位为 0），列表不预留而标题行照加，
+       就会反过来内缩一个槽位宽。同上一条 inset，跨平台时请按目标平台重新量。 */
+    --sb-history-scroll-rail: var(--od-scrollbar-size);
     --sb-task-start-padding: 6px;
     --sb-task-inline-padding: 10px;
     --sb-history-text: #434d47;
@@ -2255,7 +2263,12 @@ html[data-theme='dark'] .sb-running-spinner {
     align-items: center;
     gap: 4px;
     padding-block: 8px;
-    padding-inline: var(--sb-content-start-inset) var(--sb-history-end-inset);
+    /* 右边界与下方列表的内容右边界取同一个值：列表常驻预留了滚动条槽位，
+       所以内容实际收在 inset + 槽位 处，标题行的切换胶囊跟着同一条线，
+       否则胶囊会比任务行右探 4px（展开工作空间冒出滚动条时原本就对不齐）。
+       三个变量（start-inset / end-inset / scroll-rail）都靠从 .sb-task-container 继承，
+       同生共死；因此不需要给 rail 单独加 fallback 兜底。 */
+    padding-inline: var(--sb-content-start-inset) calc(var(--sb-history-end-inset) + var(--sb-history-scroll-rail));
 }
 .sb-history-heading {
     flex: 1;
@@ -2340,6 +2353,16 @@ html[data-theme='dark'] .sb-running-spinner {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    /* 常驻预留滚动条槽位：展开/收起工作空间、增删任务都会让列表在「有滚动条」与
+       「无滚动条」之间来回切，而滚动条占的是布局宽度（4px），不预留时整块内容会
+       横向左移 4px 抖一下。实测（Electron 39.8.10 / Chromium 142 / win32）：
+       scrollbar-gutter:stable 与 ::-webkit-scrollbar 自定义宽度可以共存，
+       layout 槽位宽度等于 ::-webkit-scrollbar 的 width（4px），两态内容宽度一致。
+       不要改用 overflow-y:scroll 换同样效果：它让滚动条和轨道永久可见，
+       空列表也画一条无意义的空轨。
+       槽位宽度由平台决定（覆盖式滚动条平台为 0），标题行的同宽补偿见 .sb-task-container
+       的 --sb-history-scroll-rail。 */
+    scrollbar-gutter: stable;
     padding-block-end: 8px;
     padding-inline: var(--sb-content-start-inset) var(--sb-history-end-inset);
 }
