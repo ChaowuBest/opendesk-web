@@ -376,8 +376,8 @@ function exposeTaskManagerAPI() {
             }
             return result.data;
         },
-        subscribeTaskUpdate: async (taskId, callback) => {
-            const result = await ipcRenderer.invoke('taskManager:subscribeTaskUpdate', taskId);
+        subscribeTaskUpdate: async (taskId, callback, fromTaskView = false) => {
+            const result = await ipcRenderer.invoke('taskManager:subscribeTaskUpdate', taskId, fromTaskView);
             if (result.status !== 'ok') {
                 console.error('subscribing task update failed', result.message);
                 throw new Error(result.message);

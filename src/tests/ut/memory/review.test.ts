@@ -202,12 +202,15 @@ describe('联合长期记忆回顾', () => {
 
         expect(startReviewTask).toHaveBeenCalledTimes(1);
         expect(executionOrder).toEqual(['start-a', 'wait-a']);
+        expect(sourceTaskA.hasPendingTaskReview).toBe(false);
+        expect(sourceTaskB.hasPendingTaskReview).toBe(true);
 
         reviewTaskAFinished.resolve();
         await queue.waitUntilIdle();
 
         expect(startReviewTask).toHaveBeenCalledTimes(2);
         expect(executionOrder).toEqual(['start-a', 'wait-a', 'start-b', 'wait-b']);
+        expect(sourceTaskB.hasPendingTaskReview).toBe(false);
     });
 
     test('同一任务尚未执行的回顾请求合并 start 和 end 范围', async () => {

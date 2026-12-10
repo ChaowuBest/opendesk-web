@@ -197,12 +197,12 @@ export async function startMemoryReviewTask(
     }
 
     const transcript = formatConversationForMemoryReview(sourceTask, startMessageIndex, endMessageIndex);
-    const currentPortrait = await readUserPortrait();
     const workspace = sourceTask.getWorkspace();
+    const currentPortrait = await readUserPortrait();
     const registry = FactorialMemoryStore.getInstance(workspace || undefined);
     const memoryIndex = formatMemoryIndexForReview(await registry.listAllMemories());
 
-    const reviewTask = options.taskManagerState.createTask(undefined, { internal: true });
+    const reviewTask = options.taskManagerState.createTask(undefined, { internal: true, background: true });
     reviewTask.markAsInternal();
     await options.initializeReviewTask(reviewTask);
     reviewTask.rename(MEMORY_REVIEW_TASK_NAME);
@@ -267,6 +267,7 @@ export class MemoryReviewQueue {
             startMessageIndex,
             endMessageIndex
         };
+        sourceTask.memoryReviewQueued = true;
         this.pendingRequests.push(request);
         this.pendingRequestsByTaskId.set(sourceTask.task_id, request);
         this.ensureProcessing();
@@ -281,6 +282,9 @@ export class MemoryReviewQueue {
 
     /** 清空待处理的回顾请求；已开始执行的回顾任务正常跑完（特性禁用时由 unregisterMemoryReviewHook 调用） */
     cancelAll(): void {
+        for (const request of this.pendingRequests) {
+            request.sourceTask.memoryReviewQueued = false;
+        }
         this.pendingRequests.length = 0;
         this.pendingRequestsByTaskId.clear();
     }
@@ -301,6 +305,8 @@ export class MemoryReviewQueue {
         while (this.pendingRequests.length > 0) {
             const request = this.pendingRequests.shift()!;
             this.pendingRequestsByTaskId.delete(request.sourceTask.task_id);
+            // The starter copies the source transcript before its first await.
+            request.sourceTask.memoryReviewQueued = false;
 
             try {
                 const reviewTask = await this.startReviewTask(

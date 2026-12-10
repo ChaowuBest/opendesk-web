@@ -684,6 +684,8 @@ export class TaskState {
     private _taskReviewMessageCount: number = 0;
     private _taskReviewStartMessageIndex: number = 0;
     private _taskReviewActive: boolean = false;
+    private _taskReviewHooksRunning = 0;
+    memoryReviewQueued = false;
     static TASK_REVIEW_IDLE_MS = 10 * 60 * 1000;
     /**
      * 单次工具移交的超时（毫秒）。
@@ -981,7 +983,16 @@ export class TaskState {
 
         this._taskReviewActive = false;
         this._taskReviewGeneration++;
-        await this.hooks.noticeOnTaskReview({ task: this, startMessageIndex: this._taskReviewStartMessageIndex });
+        this._taskReviewHooksRunning++;
+        try {
+            await this.hooks.noticeOnTaskReview({ task: this, startMessageIndex: this._taskReviewStartMessageIndex });
+        } finally {
+            this._taskReviewHooksRunning--;
+        }
+    }
+
+    get hasPendingTaskReview(): boolean {
+        return this._taskReviewActive || this._taskReviewHooksRunning > 0 || this.memoryReviewQueued;
     }
 
     cancelPendingTaskReview(): void {

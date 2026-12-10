@@ -39,6 +39,9 @@ import { deserializeTaskFromIndex, indexEntryHasMetadata, normalizeTaskIndexEntr
 import { TaskView } from './view.js';
 import { BrowserManager } from '../../../common/embedBrowserUse/main.js';
 
+const BACKGROUND_TASK_RELEASE_MS = 10 * 60_000;
+const BACKGROUND_TASK_SWEEP_MS = 60_000;
+
 function isTransientIndexRenameError(error: unknown): boolean {
     const fileError = error as NodeJS.ErrnoException;
     return fileError?.syscall === 'rename' && ['EPERM', 'EACCES', 'EBUSY'].includes(fileError.code ?? '');
@@ -59,6 +62,8 @@ export class BaseTaskManagerUpdateSubscriber {
 export class TaskManagerState {
     tasks: TaskState[] = [];
     subscribers: BaseTaskManagerUpdateSubscriber[] = [];
+    private readonly _backgroundTaskReleaseAt = new Map<TaskState, number>();
+    private _backgroundTaskSweepTimer?: ReturnType<typeof setInterval>;
     /**
      * 任务列表的视图偏好（目前是置顶任务），与任务自身数据分开持久化到 task_view.json。
      * 每个进程通过自己的 manager 读取同一配置目录的偏好，只有 GUI 会写入。
@@ -778,7 +783,10 @@ export class TaskManagerState {
     }
 
     /** Create a task from user request. */
-    createTask(model?: string, options: { internal?: boolean; taskName?: string } = {}): TaskState {
+    createTask(
+        model?: string,
+        options: { internal?: boolean; taskName?: string; background?: boolean } = {}
+    ): TaskState {
         const task = new TaskState(this);
         task.name_pending = options.taskName === undefined;
         if (model) {
@@ -796,9 +804,51 @@ export class TaskManagerState {
         }
         logger.info('task created', task.task_id);
         this.tasks.push(task);
+        if (options.background) {
+            this.scheduleBackgroundTaskMemoryRelease(task);
+        }
         this.save();
         this.publishTaskListUpdate();
         return task;
+    }
+
+    scheduleBackgroundTaskMemoryRelease(task: TaskState): void {
+        if (this._backgroundTaskReleaseAt.has(task)) return;
+        this._backgroundTaskReleaseAt.set(task, Date.now() + BACKGROUND_TASK_RELEASE_MS);
+        this._backgroundTaskSweepTimer ??= setInterval(
+            () => this.sweepBackgroundTaskMemory(),
+            BACKGROUND_TASK_SWEEP_MS
+        ).unref();
+    }
+
+    /** Stop tracking a task when its view takes over or the task is removed. */
+    cancelBackgroundTaskMemoryRelease(task: TaskState): void {
+        if (this._backgroundTaskReleaseAt.delete(task) && this._backgroundTaskReleaseAt.size === 0) {
+            clearInterval(this._backgroundTaskSweepTimer);
+            this._backgroundTaskSweepTimer = undefined;
+        }
+    }
+
+    private sweepBackgroundTaskMemory(): void {
+        const now = Date.now();
+        for (const [task, releaseAt] of this._backgroundTaskReleaseAt) {
+            if (!task._fullyLoaded || task._corrupted) {
+                this.cancelBackgroundTaskMemoryRelease(task);
+                continue;
+            }
+            if (now < releaseAt || task.hasPendingTaskReview || this._pendingWrites.size > 0) continue;
+            if (task.task_status !== 'stopped' && task.task_status !== 'failed') continue;
+            // An async save clears _dirty before the file is committed. Wait for both conditions.
+            if (task._dirty) {
+                this.save();
+                continue;
+            }
+            try {
+                if (task.unload()) this.cancelBackgroundTaskMemoryRelease(task);
+            } catch (error) {
+                logger.warn(`Failed to unload background task ${task.task_id}: ${error}`);
+            }
+        }
     }
 
     /**
@@ -868,7 +918,7 @@ export class TaskManagerState {
         const workspace = options?.workspace || getPlatform().getEffectiveWorkspace();
 
         // 创建任务
-        const task = this.createTask(options?.model, { taskName: options?.taskName });
+        const task = this.createTask(options?.model, { taskName: options?.taskName, background: true });
         if (options?.reasoningEffort !== undefined) {
             task.reasoningEffort = options.reasoningEffort;
         }
@@ -947,6 +997,7 @@ export class TaskManagerState {
         }
 
         this.tasks = this.tasks.filter((candidate) => candidate.task_id !== taskId);
+        this.cancelBackgroundTaskMemoryRelease(task);
         this.publishTaskListUpdate();
         BrowserManager.removeController(taskId);
         // 损坏任务的 .json 文件仍保留在磁盘上（供 /recover 恢复），因此本次合并必须
@@ -959,6 +1010,7 @@ export class TaskManagerState {
         const task = this.tasks.find((candidate) => candidate.task_id === taskId);
         if (!task || removedIds.has(taskId)) return;
 
+        this.cancelBackgroundTaskMemoryRelease(task);
         task.ensureLoaded();
         if (!task._corrupted) {
             task.stop('system');
@@ -982,6 +1034,7 @@ export class TaskManagerState {
     clearAllTasks(): string[] {
         const removedIds = this.tasks.map((task) => task.task_id);
         for (const task of this.tasks) {
+            this.cancelBackgroundTaskMemoryRelease(task);
             // 懒加载任务并未实际运行（status 已转为 failed），跳过 stop()
             // 以避免不必要的 ensureLoaded() 触发全量磁盘读取。
             // cleanup() 和 deleteTaskTodos() 仍会正常清理磁盘文件。
@@ -1018,6 +1071,10 @@ export class TaskManagerState {
             }
         }
         return { task, corrupted: task?._corrupted === true };
+    }
+
+    getTaskStatus(taskId: string): TaskState['task_status'] | undefined {
+        return this.tasks.find((task) => task.task_id === taskId)?.task_status;
     }
 
     getTask(taskId: string): TaskState | undefined {

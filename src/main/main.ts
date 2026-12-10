@@ -1917,7 +1917,7 @@ const registerTaskManagerAPIHandlers = () => {
     ipcMain.handle('taskManager:clearGoal', async (_event, taskId) => {
         return guiGoalOperations.clearGoal(taskId);
     });
-    ipcMain.handle('taskManager:subscribeTaskUpdate', (event, taskId) => {
+    ipcMain.handle('taskManager:subscribeTaskUpdate', (event, taskId, fromTaskView = false) => {
         const { task, corrupted } = globalState.taskManagerState.getTaskLoadResult(taskId);
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
@@ -1931,6 +1931,9 @@ const registerTaskManagerAPIHandlers = () => {
         }
 
         const subscriber = new ElectronTaskUpdateSubscriber(event.senderFrame);
+        if (fromTaskView === true) {
+            globalState.taskManagerState.cancelBackgroundTaskMemoryRelease(task);
+        }
         return { status: 'ok', data: task.addSubscriber(subscriber) };
     });
     ipcMain.handle('taskManager:unsubscribeTaskUpdate', (event, taskId, subscriptionId) => {

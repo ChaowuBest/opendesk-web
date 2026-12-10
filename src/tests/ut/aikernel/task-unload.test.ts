@@ -1,6 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { jest } from '@jest/globals';
 import { ChatContext, UserMessage } from '../../../main/aikernel/messages';
 import { registerTaskExtension } from '../../../main/aikernel/task-extension';
 import { TaskManagerState, TaskState } from '../../../main/aikernel/states/tasks';
@@ -44,6 +45,91 @@ function rawMessages(task: TaskState): unknown[] {
 function rawExtensions(task: TaskState): { restoredRaw?: unknown } {
     return (task as unknown as { _extensions: { restoredRaw?: unknown } })._extensions;
 }
+
+describe('background task memory release', () => {
+    const releaseDelay = 10 * 60_000;
+    const retryDelay = 60_000;
+    let manager: TaskManagerState;
+
+    beforeEach(() => {
+        createTempTaskDirectory();
+        jest.useFakeTimers();
+        manager = new TaskManagerState();
+        jest.spyOn(manager, 'save').mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+        jest.useRealTimers();
+        jest.restoreAllMocks();
+        cleanupTempTaskDirectory();
+    });
+
+    test('unloads a completed background task after ten minutes and keeps its saved history', () => {
+        const background = manager.createTask(undefined, { background: true });
+        const ordinary = manager.createTask();
+        background.task_status = ordinary.task_status = 'stopped';
+        background.chat_context.appendMessage(new UserMessage('scheduled result'));
+        manager.saveSync();
+
+        jest.advanceTimersByTime(releaseDelay - 1);
+        expect(background._fullyLoaded).toBe(true);
+        jest.advanceTimersByTime(1);
+        expect(background._fullyLoaded).toBe(false);
+        expect(ordinary._fullyLoaded).toBe(true);
+        expect(manager.getTaskStatus(background.task_id)).toBe('stopped');
+        expect(background._fullyLoaded).toBe(false);
+        background.ensureLoaded();
+        expect(background.chat_context.messages).toHaveLength(1);
+    });
+
+    test('retries once the task has finished and its changes have been saved', () => {
+        const task = manager.createTask(undefined, { background: true });
+        task.task_status = 'running';
+        manager.saveSync();
+
+        jest.advanceTimersByTime(releaseDelay);
+        expect(task._fullyLoaded).toBe(true);
+
+        task.task_status = 'stopped';
+        task.persistLater();
+        jest.advanceTimersByTime(retryDelay);
+        expect(task._fullyLoaded).toBe(true);
+        expect(task._dirty).toBe(true);
+
+        manager.saveSync();
+        jest.advanceTimersByTime(retryDelay);
+        expect(task._fullyLoaded).toBe(false);
+    });
+
+    test('stops the background timer when a task view takes over', () => {
+        const task = manager.createTask(undefined, { background: true });
+        task.task_status = 'stopped';
+        manager.saveSync();
+
+        manager.cancelBackgroundTaskMemoryRelease(task);
+        jest.advanceTimersByTime(releaseDelay + retryDelay);
+        expect(task._fullyLoaded).toBe(true);
+    });
+
+    test('lets the task review run before releasing its source task', async () => {
+        const task = manager.createTask(undefined, { background: true });
+        task.task_status = 'stopped';
+        const onReview = jest.fn(() => rawMessages(task).length);
+        task.hooks.onTaskReview(onReview);
+        jest.advanceTimersByTime(retryDelay);
+        task.recordTaskInteraction();
+        task.chat_context.appendMessage(new UserMessage('review input'));
+        manager.saveSync();
+
+        await jest.advanceTimersByTimeAsync(releaseDelay - retryDelay);
+        expect(onReview).not.toHaveBeenCalled();
+        expect(task._fullyLoaded).toBe(true);
+        await jest.advanceTimersByTimeAsync(2 * retryDelay);
+        expect(onReview).toHaveBeenCalledTimes(1);
+        expect(onReview).toHaveReturnedWith(1);
+        expect(task._fullyLoaded).toBe(false);
+    });
+});
 
 describe('TaskState.unload', () => {
     afterEach(() => {
