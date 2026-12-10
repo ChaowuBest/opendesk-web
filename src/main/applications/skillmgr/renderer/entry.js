@@ -3863,6 +3863,7 @@ class SkillMgrEntryWidget extends HTMLElement {
 
             let detailsHtml = '';
             if (r.details && r.details.length > 0) {
+                const imported = this._t('renderer.skill.metaImport.itemSuccess');
                 detailsHtml = `
                     <div class="bi-skill-list" style="max-height:240px;">
                         ${r.details
@@ -3871,7 +3872,7 @@ class SkillMgrEntryWidget extends HTMLElement {
                             <div class="bi-skill-item">
                                 <span class="bi-skill-type" style="background:${d.status === 'success' ? '#EBF9EE' : d.status === 'skipped' ? '#FFF8E6' : '#FDEBEB'};color:${d.status === 'success' ? '#4CAF6E' : d.status === 'skipped' ? '#E8935A' : '#E06060'};">${d.status === 'success' ? '✓' : d.status === 'skipped' ? '⊘' : '✕'}</span>
                                 <span class="bi-skill-name">${escapeHtml(d.skillName)}</span>
-                                <span class="bi-skill-path" style="color:${d.status === 'success' ? '#4CAF6E' : '#999'};">${escapeHtml(d.message)}</span>
+                                <span class="bi-skill-path" style="color:${d.status === 'success' ? '#4CAF6E' : '#999'};">${escapeHtml(d.status === 'success' && imported.trim() ? imported : d.message)}</span>
                             </div>`
                             )
                             .join('')}
@@ -6427,9 +6428,15 @@ class SkillMgrEntryWidget extends HTMLElement {
         if (result.success) {
             this.analyzeState.modalVisible = true;
             this.analyzeState.modalTitle = this._t('renderer.skill.export.success.title');
+            const count = result.successCount;
+            const singular =
+                count === 1 && (this._locale ?? resolveRendererLocale()) === 'en-US'
+                    ? this._t('renderer.skill.export.success.messageOne', { count })
+                    : '';
+            const message = singular.trim() ? singular : this._t('renderer.skill.export.success.message', { count });
             this.analyzeState.modalContent = `
                 <div style="padding:16px 0;">
-                    <div style="font-size:15px;color:#1d1d1f;font-weight:600;">${this._t('renderer.skill.export.success.message', { count: result.successCount })}</div>
+                    <div style="font-size:15px;color:#1d1d1f;font-weight:600;">${message}</div>
                     ${result.errorCount > 0 ? `<div style="font-size:12px;color:#E06060;margin-top:8px;">${this._t('renderer.skill.export.success.failedSuffix', { count: result.errorCount })}</div>` : ''}
                 </div>`;
         } else {

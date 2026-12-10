@@ -4064,15 +4064,11 @@ class SettingPanel extends HTMLElement {
             notifySettingSideEffectFailures(sideEffectFailures, this._t);
         } catch (error) {
             if (error?.name === 'AbortError') return;
-            const message = error?.message || String(error);
-            const permissionDenied = /^EPERM: operation not permitted, rename '.+' -> '.*[\\/]setting\.json'$/.test(
-                message
-            );
             window.notificationAPI.sendNotification(
                 'error',
                 this._t('renderer.settings.notificationTitle'),
                 this._t('renderer.settings.importFailed'),
-                permissionDenied ? this._t('renderer.settings.importPermissionDenied') : message
+                error?.message || String(error)
             );
         }
     }

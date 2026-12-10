@@ -505,13 +505,15 @@ export class SkillAnalyzer {
         try {
             zip = new AdmZip(zipFilePath);
         } catch (e) {
+            const message = String((e as Error).message);
+            const translated = t('renderer.skill.metaImport.zipReadFailed', { message });
             return {
                 success: false,
                 successCount: 0,
                 failedCount: 0,
                 skippedCount: 0,
                 details: [],
-                error: `无法读取 zip 文件: ${(e as Error).message}`
+                error: translated.trim() ? translated : `无法读取 zip 文件: ${message}`
             };
         }
 

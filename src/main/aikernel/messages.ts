@@ -854,29 +854,7 @@ export class ToolCall implements BaseChatToolCall {
         const errId = `tc-err-${this.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
         // 已压缩错误结果重载后 result 可能被剥离（issue #341）：错误体经 resolver
         // 显示替代文本；未压缩条目 resolver 返回 undefined，保持原有 result 文案
-        const message = resolveToolResultReplacement(this) ?? this.result ?? '';
-        const isChannelLogin =
-            this.tool_name === 'skill-manager-CallSkillTool' &&
-            this.args_object?.bundleName === 'channelmgr' &&
-            this.args_object?.skillName === 'manage-channels' &&
-            this.args_object?.toolName === 'loginChannel';
-        const errorDetails = isChannelLogin ? /^工具调用失败: 未找到渠道: ([\s\S]*)\]$/u.exec(message)?.[1] : undefined;
-        let translatedMessage = '';
-        if (errorDetails !== undefined) {
-            const separator = '。已加载的渠道: [';
-            const channelId = (this.result_object as { channelId?: unknown } | undefined)?.channelId;
-            const [channel, channels, extra] =
-                typeof channelId === 'string' && errorDetails.startsWith(channelId + separator)
-                    ? [channelId, errorDetails.slice(channelId.length + separator.length)]
-                    : errorDetails.split(separator, 3);
-            if (channels !== undefined && extra === undefined) {
-                translatedMessage = t('channelmgr.card.unknownChannel').replace(
-                    /\$\{(channel|channels)\}/g,
-                    (_, name) => (name === 'channel' ? channel : channels)
-                );
-            }
-        }
-        const errText = escapeHtml(translatedMessage.trim() ? translatedMessage : message);
+        const errText = escapeHtml(resolveToolResultReplacement(this) ?? this.result ?? '');
         const displayName = this.getResolvedToolDisplayName();
         return `<div class="od-inline-toolcall-container">
             <div class="flex flex-col min-w-0">

@@ -58,7 +58,7 @@ export const zhCn: Record<string, string> = {
     // ========== 错误 ==========
     'error.toolCallFailed': 'MCP 工具调用失败',
     'error.serverNotFound': '未找到 MCP Server',
-    'error.serverDuplicate': '已存在配置相同的 MCP Server "${name}"',
+    'error.serverDuplicate': '已存在配置相同的 MCP 服务器 "${name}"',
     'error.unknownRegistry': '未知 MCP Registry: ${id}',
     'error.mcpMissingCommand': 'MCP "${name}" 缺少 command',
     'error.mcpMissingUrl': 'MCP "${name}" 缺少 url',
@@ -139,7 +139,7 @@ export const zhCn: Record<string, string> = {
     // ========== Renderer：广场（Registry） ==========
     'renderer.mcp.registry.empty.searched': '未找到 MCP',
     'renderer.mcp.registry.empty.default': '暂无 MCP',
-    'renderer.mcp.registry.empty.hint': '可以搜索 ${label} 中的 MCP server',
+    'renderer.mcp.registry.empty.hint': '可以搜索 ${label} 中的 MCP 服务器',
     'renderer.mcp.registry.install': '安装',
     'renderer.mcp.registry.installing': '安装中…',
     'renderer.mcp.error.networkTitle': '网络连接失败',
@@ -213,6 +213,8 @@ export const zhCn: Record<string, string> = {
     'renderer.mcp.detail.meta.source': '来源',
     'renderer.mcp.detail.meta.skill': '所属技能',
     'renderer.mcp.detail.meta.author': '作者',
+    'renderer.mcp.deploy.local': '本地',
+    'renderer.mcp.deploy.hosted': '托管',
     'renderer.mcp.detail.meta.deployType': '部署类型',
     'renderer.mcp.detail.meta.repository': '仓库',
     'renderer.mcp.detail.meta.downloads': '下载',
@@ -237,7 +239,7 @@ export const zhCn: Record<string, string> = {
     // ========== Renderer：添加 / 编辑表单 ==========
     'renderer.mcp.form.addTitle': '添加 MCP',
     'renderer.mcp.form.editTitle': '编辑 MCP',
-    'renderer.mcp.form.addSubtitle': '手动配置 MCP server',
+    'renderer.mcp.form.addSubtitle': '手动配置 MCP 服务器',
     'renderer.mcp.form.name': '名称',
     'renderer.mcp.form.name.placeholder': '例如 filesystem',
     'renderer.mcp.form.transport': '传输方式',

@@ -156,6 +156,10 @@ export class NativeChannelAdapter implements ChannelPlugin {
         return this.channel;
     }
 
+    getLoginErrorDetails(code: unknown): { errorCode?: string } {
+        return typeof code === 'string' && code ? { errorCode: `${this.id}:${code}` } : {};
+    }
+
     /** 该 channel 是否真正支持扫码登录（适配层 gateway 方法恒存在，需按能力判断）。 */
     supportQrLogin(): boolean {
         return (
@@ -252,7 +256,11 @@ export class NativeChannelAdapter implements ChannelPlugin {
                     params?.onProgress?.(progress);
                 });
             } catch (err: any) {
-                return { connected: false, message: err?.message || String(err) };
+                return {
+                    connected: false,
+                    message: err?.message || String(err),
+                    ...this.getLoginErrorDetails(err?.loginErrorCode)
+                };
             }
             await this.syncAccounts();
             return { connected: true };

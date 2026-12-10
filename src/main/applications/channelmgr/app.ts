@@ -130,9 +130,11 @@ export type ChannelStateChangeCallback = (states: ChannelRuntimeState[]) => void
 export interface LoginResult {
     phase: 'success' | 'error';
     message?: string;
+    isStandardSignInMessage?: boolean;
     appId?: string;
     appSecret?: string;
     error?: string;
+    errorCode?: string;
 }
 
 export class ChannelMgrApplication extends BaseApplication {
@@ -1077,7 +1079,11 @@ export class ChannelMgrApplication extends BaseApplication {
             logger.info('[loginChannel:' + channelId + '] 参数登录成功: ' + account.accountId);
         } catch (err: any) {
             logger.error('[loginChannel:' + channelId + '] 参数登录失败: ' + (err?.message || err));
-            return { phase: 'error', error: err?.message || String(err) };
+            return {
+                phase: 'error',
+                error: err?.message || String(err),
+                ...adapter.getLoginErrorDetails(err?.loginErrorCode)
+            };
         }
         try {
             await this.restartChannelPlugin(channelId);
@@ -1132,7 +1138,8 @@ export class ChannelMgrApplication extends BaseApplication {
                 return { phase: 'success', message: '登录成功' };
             }
             const message = waitResult?.message || '登录失败';
-            push({ phase: 'error', error: message });
+            const errorCode = waitResult?.errorCode;
+            push({ phase: 'error', error: message, ...(errorCode ? { errorCode } : {}) });
             return { phase: 'error', error: message };
         } catch (err: any) {
             const message = err?.message || String(err);
@@ -1581,9 +1588,10 @@ export class ChannelMgrApplication extends BaseApplication {
             const dn = this.getChannelDisplayName(channelId);
             updateState({
                 phase: 'success',
-                message: `${dn} 登录成功！`
+                message: `${dn} 登录成功！`,
+                isStandardSignInMessage: true
             });
-            return { phase: 'success', message: `${dn} 登录成功` };
+            return { phase: 'success', message: `${dn} 登录成功`, isStandardSignInMessage: true };
         }
 
         return { phase: 'error', error: waitResult.message || `${this.getChannelDisplayName(channelId)} 登录失败` };

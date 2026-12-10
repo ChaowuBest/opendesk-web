@@ -21,6 +21,7 @@ import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/typ
 import type { McpServerConfig, McpToolInfo } from './common.js';
 import { getPlatform } from '../../../platforms/base.js';
 import { buildChildProcessEnv } from '../../utils/shellExec.js';
+import { decodeShellOutput } from '../../utils/shell-output-decoder.js';
 import { prepareHostProcess, resolveHostProcessCommand } from '../../../platforms/runtime.js';
 import { t } from './locale/index.js';
 // platformT：读取主 locale 中跨应用共享的平台词条（harmony.localRuntime.*）
@@ -431,7 +432,7 @@ export default class McpMgrWorker extends BaseWorker {
         await this.emitEvent('serversUpdated');
 
         // 收集 stdio 子进程的 stderr，用于诊断连接失败原因
-        const stderrChunks: string[] = [];
+        const stderrChunks: Buffer[] = [];
 
         try {
             if (server.transport === 'stdio') await prepareHostProcess('stdio');
@@ -439,7 +440,7 @@ export default class McpMgrWorker extends BaseWorker {
 
             if (transport.stderr) {
                 transport.stderr.on('data', (chunk: Buffer) => {
-                    stderrChunks.push(chunk.toString());
+                    stderrChunks.push(chunk);
                 });
             }
 
@@ -485,7 +486,7 @@ export default class McpMgrWorker extends BaseWorker {
      * - 检测 ENOENT（命令未找到）给出明确的路径提示
      * - 附加上子进程 stderr 中的关键诊断信息
      */
-    private buildConnectionError(server: McpServerConfig, err: any, stderrChunks: string[]): string {
+    private buildConnectionError(server: McpServerConfig, err: any, stderrChunks: Buffer[]): string {
         const parts: string[] = [];
 
         // 检测命令未找到 (ENOENT)
@@ -497,7 +498,7 @@ export default class McpMgrWorker extends BaseWorker {
         }
 
         // 附加 stderr 中的关键信息（过滤掉空行和纯空白行）
-        const stderrText = stderrChunks.join('').trim();
+        const stderrText = decodeShellOutput(Buffer.concat(stderrChunks)).trim();
         if (stderrText) {
             // 截取前 500 字符，避免日志过长
             const truncated = stderrText.length > 500 ? stderrText.slice(0, 500) + '…' : stderrText;

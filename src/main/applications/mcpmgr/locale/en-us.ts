@@ -221,6 +221,8 @@ export const enUs: Record<string, string> = {
     'renderer.mcp.detail.meta.source': 'Source',
     'renderer.mcp.detail.meta.skill': 'Skill',
     'renderer.mcp.detail.meta.author': 'Author',
+    'renderer.mcp.deploy.local': 'Local',
+    'renderer.mcp.deploy.hosted': 'Hosted',
     'renderer.mcp.detail.meta.deployType': 'Deployment',
     'renderer.mcp.detail.meta.repository': 'Repository',
     'renderer.mcp.detail.meta.downloads': 'Downloads',

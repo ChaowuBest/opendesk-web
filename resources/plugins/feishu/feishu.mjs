@@ -174,7 +174,11 @@ export class FeishuChannel {
     async loginAccountWithParams(values) {
         const appId = (values.appId || '').trim();
         const appSecret = (values.appSecret || '').trim();
-        if (!appId || !appSecret) throw new Error('feishu: appId and appSecret are required');
+        if (!appId || !appSecret) {
+            throw Object.assign(new Error('feishu: appId and appSecret are required'), {
+                loginErrorCode: 'credentials-required'
+            });
+        }
         // 校验凭证：尝试获取 tenant_access_token
         await this._getTenantToken(appId, appSecret);
         const accountId = appId;
@@ -259,7 +263,9 @@ export class FeishuChannel {
                 );
             }
         }
-        throw new Error('feishu: 等待扫码超时，二维码已过期');
+        throw Object.assign(new Error('feishu: 等待扫码超时，二维码已过期'), {
+            loginErrorCode: 'qr-timeout'
+        });
     }
 
     // ── 设备授权 REST 辅助（POST https://accounts.feishu.cn/oauth/v1/app/registration） ──

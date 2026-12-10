@@ -83,6 +83,7 @@ export const zhCn: Record<string, string> = {
     'benchmark.catalog.downloadingNoTotal': '下载中…',
     'benchmark.catalog.installing': '正在安装…',
     'benchmark.catalog.downloadFailed': '下载失败',
+    'benchmark.catalog.proxyConnectionFailed': '无法连接到代理服务器（net::ERR_PROXY_CONNECTION_FAILED）。',
     'benchmark.catalog.downloadError': '下载失败：${message}',
     'benchmark.catalog.progressDetail': '${received} / ${total}',
     'benchmark.download.notifyTitle': '测评集下载',
@@ -187,6 +188,7 @@ export const zhCn: Record<string, string> = {
     'benchmark.caseStatus.running': '任务执行中',
     'benchmark.caseStatus.verifying': '验证中',
     'benchmark.caseStatus.done': '已完成',
+    'benchmark.caseStatus.failedShort': '失败',
     'benchmark.caseStatus.failed': '失败',
     'benchmark.caseStatus.stopped': '已停止',
 

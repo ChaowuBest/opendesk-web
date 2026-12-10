@@ -289,7 +289,9 @@ export interface LoginChannelState {
     appId?: string;
     appSecret?: string;
     message?: string;
+    isStandardSignInMessage?: boolean;
     error?: string;
+    errorCode?: string;
 }
 
 const LoginChannelSchema = z.object({
@@ -357,26 +359,10 @@ export class LoginChannelTool extends BaseTool<typeof LoginChannelSchema> {
 
         if (state.phase === 'success') {
             const channel = this.app.getChannelDisplayName(state.channelId || '');
-            const lines = [t('card.channelSignedIn', { channel })];
-            if (state.message) {
-                let translatedMessage = '';
-                const botDetails =
-                    state.channelId === 'feishu'
-                        ? /^飞书机器人创建成功（App ID: (.*)，Open ID: (.*)）$/.exec(state.message)
-                        : null;
-                if (botDetails) {
-                    translatedMessage = t('card.feishuBotDetails', {
-                        appId: botDetails[1],
-                        openId: botDetails[2]
-                    });
-                } else if (state.channelId === 'feishu' && state.message === `飞书机器人创建成功，App ID: ${state.appId}`) {
-                    translatedMessage = t('card.feishuBotAppId', { appId: state.appId || '' });
-                } else if (state.message === `${channel} 登录成功！`) {
-                    translatedMessage = t('card.signInResultWithExclamation', { channel });
-                } else if (state.message === `${channel} 登录成功`) {
-                    translatedMessage = t('card.signInResult', { channel });
-                }
-                lines.push(translatedMessage.trim() ? translatedMessage : state.message);
+            const signedInText = t('card.channelSignedIn', { channel });
+            const lines = [signedInText];
+            if (state.message && (!state.isStandardSignInMessage || !signedInText.trim())) {
+                lines.push(state.message);
             }
             if (state.appId) lines.push(`App ID: ${state.appId}`);
             if (state.appSecret) lines.push(`App Secret: ${state.appSecret.slice(0, 6)}****`);
@@ -465,7 +451,8 @@ export class LoginChannelTool extends BaseTool<typeof LoginChannelSchema> {
                     accountId,
                     message: loginResult.message,
                     appId: loginResult.appId,
-                    appSecret: loginResult.appSecret
+                    appSecret: loginResult.appSecret,
+                    ...(loginResult.isStandardSignInMessage ? { isStandardSignInMessage: true } : {})
                 } satisfies LoginChannelState);
                 result.updateResult(loginResult.message || `${channelId} 登录成功`);
             } else if (loginResult.phase === 'error') {

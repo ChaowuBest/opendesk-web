@@ -11,10 +11,6 @@
 
 export const enUs: Record<string, string> = {
     'card.channelSignedIn': 'Signed in to ${channel}',
-    'card.feishuBotDetails': 'Feishu bot created (App ID: ${appId}, Open ID: ${openId})',
-    'card.feishuBotAppId': 'Feishu bot created, App ID: ${appId}',
-    'card.signInResult': '${channel} login succeeded',
-    'card.signInResultWithExclamation': '${channel} login succeeded!',
     'card.fileSent': '${type} file sent',
     'card.fileFailed': 'Failed to send file: ${error}',
     'card.scanTitle': 'Scan to sign in to ${channel}',

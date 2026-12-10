@@ -85,6 +85,7 @@ export const enUs: Record<string, string> = {
     'benchmark.catalog.downloadingNoTotal': 'Downloading…',
     'benchmark.catalog.installing': 'Installing…',
     'benchmark.catalog.downloadFailed': 'Download failed',
+    'benchmark.catalog.proxyConnectionFailed': 'Could not connect to the proxy server (net::ERR_PROXY_CONNECTION_FAILED).',
     'benchmark.catalog.downloadError': 'Download failed: ${message}',
     'benchmark.catalog.progressDetail': '${received} / ${total}',
     'benchmark.download.notifyTitle': 'Dataset download',
@@ -190,6 +191,7 @@ export const enUs: Record<string, string> = {
     'benchmark.caseStatus.running': 'Running task',
     'benchmark.caseStatus.verifying': 'Verifying',
     'benchmark.caseStatus.done': 'Done',
+    'benchmark.caseStatus.failedShort': 'Err',
     'benchmark.caseStatus.failed': 'Failed',
     'benchmark.caseStatus.stopped': 'Stopped',
 

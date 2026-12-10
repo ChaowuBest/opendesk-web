@@ -1808,15 +1808,7 @@ class SetupWizard extends HTMLElement {
             }, 600);
         } catch (error: unknown) {
             const msg = error instanceof Error ? error.message : String(error);
-            const connectionFailed = msg === 'Connection error.';
-            const translatedMessage = connectionFailed ? this.t('renderer.wizard.verifyConnectionFailed') : '';
-            this._showResult(
-                resultDiv,
-                'error',
-                this.t('renderer.wizard.verifyFailed', {
-                    message: translatedMessage.trim() ? translatedMessage : msg
-                })
-            );
+            this._showResult(resultDiv, 'error', this.t('renderer.wizard.verifyFailed', { message: msg }));
         } finally {
             this._verifying = false;
             if (verifyBtn) {
