@@ -310,6 +310,47 @@ describe('sidebar task history', () => {
         expect(sidebar.querySelector('.sb-history-subtask')).toBeNull();
     });
 
+    test('clicking the selected parent toggles subtasks without reopening its conversation', () => {
+        setupHistory();
+        const parent = () => sidebar.querySelector('.sb-task-row[data-task_id="root"] .sb-task-name');
+        const branch = () => sidebar.querySelector('.sb-history-branch:not([inert])');
+
+        expect(parent().getAttribute('aria-expanded')).toBe('false');
+        parent().click();
+        expect(parent().getAttribute('aria-expanded')).toBe('true');
+        expect(branch()).not.toBeNull();
+
+        parent().click();
+        expect(parent().getAttribute('aria-expanded')).toBe('false');
+        expect(branch()).toBeNull();
+        expect(parent().closest('.sb-task-row').getAttribute('aria-current')).toBe('true');
+
+        sidebar.reloadTaskList();
+        sidebar.querySelector('[data-task-view="workspace"]').click();
+        expect(branch()).toBeNull();
+
+        parent().closest('.sb-task-row').click();
+        expect(parent().getAttribute('aria-expanded')).toBe('true');
+        expect(branch()).not.toBeNull();
+        expect(window.globalControlAPI.openTask).toHaveBeenCalledTimes(1);
+        expect(window.globalControlAPI.openTask).toHaveBeenCalledWith('root');
+    });
+
+    test('clicking the parent from a child opens the parent and folds the branch until the child is revealed again', () => {
+        setupHistory();
+        sidebar._updateTaskHighlight('child', { revealCurrentTask: true });
+        const child = () => sidebar.querySelector('.sb-history-subtask:not([inert] *)');
+        expect(child()?.getAttribute('aria-current')).toBe('true');
+
+        sidebar.querySelector('.sb-task-row[data-task_id="root"] .sb-task-name').click();
+        expect(window.globalControlAPI.openTask).toHaveBeenCalledWith('root');
+        expect(child()).toBeNull();
+        expect(sidebar.querySelector('.sb-task-row[aria-current="true"]').dataset.task_id).toBe('root');
+
+        expect(sidebar._updateTaskHighlight('child', { revealCurrentTask: true })).toBe(true);
+        expect(child()?.getAttribute('aria-current')).toBe('true');
+    });
+
     test('places pinned tasks above workspaces and moves them back when unpinned', async () => {
         setupHistory();
         await sidebar._pinnedTasksLoadPromise;

@@ -223,6 +223,7 @@ class SideBar extends HTMLElement {
             // Without local storage, keep the cutoff for this session.
         }
         this._groupPages = new Map();
+        this._collapsedHistoryBranch = null;
         this._expandedHistorySubtasksFor = null;
         this._groupScrollObservers = [];
         /** 任务列表触摸左滑删除手势控制器 */
@@ -1493,6 +1494,9 @@ class SideBar extends HTMLElement {
 
         const markedRead = this._markResultRead(taskId, options?.openedAt);
         const highlightChanged = previousTaskId !== this.currentTaskId;
+        if (highlightChanged && this._collapsedHistoryBranch !== this.currentTaskId) {
+            this._collapsedHistoryBranch = null;
+        }
         // 纯选中态变化优先就地同步：整树重建会把所有运行中任务的圆环节点换掉，
         // CSS 动画从头开始，表现为点任一任务时全部转圈同时「重新转一次」
         const syncedInPlace = highlightChanged && !markedRead && this._syncTaskHighlightInPlace(this.currentTaskId);
@@ -2805,6 +2809,14 @@ class SideBar extends HTMLElement {
                     this._handleMultiSelectRowClick(event, taskId);
                     return;
                 }
+                const disclosure = item.querySelector('.sb-task-name[aria-expanded]');
+                if (disclosure && item.closest('.is-current-branch')) {
+                    this._collapsedHistoryBranch = disclosure.getAttribute('aria-expanded') === 'true' ? taskId : null;
+                    if (taskId === this.currentTaskId) {
+                        this.reloadTaskList();
+                        return;
+                    }
+                }
                 window.globalControlAPI.openTask(taskId);
                 this._updateTaskHighlight(taskId);
             });
@@ -2871,6 +2883,8 @@ class SideBar extends HTMLElement {
         const { task, children } = item;
         const isCurrentTask = task.task_id === this.currentTaskId;
         const isCurrentBranch = isCurrentTask || children.some((child) => child.task_id === this.currentTaskId);
+        const branchExpanded = isCurrentBranch && children.length > 0 && this._collapsedHistoryBranch !== task.task_id;
+        const showDisclosure = children.length > 0 && !this._multiSelect;
         const taskId = escapeHtml(task.task_id);
         const taskName = escapeHtml(
             task.internal && task.task_name === '[记忆更新] 长期记忆'
@@ -2898,7 +2912,7 @@ class SideBar extends HTMLElement {
                     aria-label="${this._t('renderer.sidebar.deleteTask')}">${historyIcon('trash')}</button>
                 <div class="sb-task-row-main">
                     ${resultIcon}
-                    <button type="button" class="sb-task-name">${taskName}</button>
+                    <button type="button" class="sb-task-name"${showDisclosure ? ` aria-expanded="${branchExpanded}"` : ''}>${taskName}${showDisclosure ? `<span class="sb-history-branch-chevron">${CHEVRON_RIGHT_SVG}</span>` : ''}</button>
                     ${SideBar.buildWaitingTag(task.task_id, this._waitingTaskIds, this._t)}
                     <div class="sb-task-meta">
                         ${this._browserActiveTaskIds.has(task.task_id) ? historyIcon('globe', 'sidebar-browser-icon') : ''}
@@ -2912,7 +2926,7 @@ class SideBar extends HTMLElement {
                     </div>
                 </div>
             </div>
-            ${isCurrentBranch && children.length ? this._buildHistoryBranch(task.task_id, children) : ''}
+            ${branchExpanded ? this._buildHistoryBranch(task.task_id, children) : ''}
         </div>`;
     }
 
