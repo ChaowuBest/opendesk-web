@@ -80,9 +80,9 @@ if (backend) {
         ]);
         assert.equal(rows.items.length, 2, 'startup must scan deep unchanged files despite the old checkpoint');
         assert.ok(rows.items.every(({ item }: any) => item.embedded === 1 && item.ref_count === 1));
-        const status = await worker.storage.getStatus();
-        assert.equal(status.vecdb_size, 2);
-        assert.ok(status.chunk_size >= 2);
+        const status = await worker.storage.storage.getStatus();
+        assert.equal(status.VectorIndexer.size, 2);
+        assert.ok(status.ChunkIndexer.size >= 2);
         const search = await worker.storage.retrieval.searchNames('fixture');
         assert.equal(search.results.length, 2, 'base rows must join to the current vector store');
         const chunks = await worker.storage.retrieval.searchContent('fixture', { topK: 10 });

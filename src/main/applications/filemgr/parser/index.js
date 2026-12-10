@@ -15,7 +15,7 @@
  */
 
 import { extractText } from './extract.js';
-import { chunkBasic, chunkStructured, chunkSemantic } from './chunk.js';
+import { chunkBasic, chunkStructured, chunkSemantic, resolveFormat, tableSampleLineCount } from './chunk.js';
 
 /**
  * 解析文件内容并分块
@@ -31,7 +31,13 @@ import { chunkBasic, chunkStructured, chunkSemantic } from './chunk.js';
 export async function parseAndChunk(filePath, options = {}, embedFn) {
     const { isChunk = true, level = 'structured', ...chunkOptions } = options;
 
-    const text = await extractText(filePath);
+    const format = isChunk && level !== 'basic' ? resolveFormat(filePath) : undefined;
+    if (format === null || format === 'filename') {
+        return { filePath, ...chunkStructured(null, filePath, chunkOptions) };
+    }
+
+    const indexLimits = format === 'xlsx' ? { maxRowsPerSheet: 1 + tableSampleLineCount(chunkOptions) } : undefined;
+    const text = await extractText(filePath, { indexLimits });
 
     if (!isChunk) {
         return { filePath, text };

@@ -9,6 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { getHostSystemInfo } from '../adapter.js';
 import { getIsOpenHarmony, getPlatform, getSystemHomePath } from '../state.js';
 
 export const DRIVE_ROOT_PATH = '{DRIVE_ROOT}';
@@ -225,9 +226,15 @@ function deriveHomeFromWorkspace(workspace) {
 }
 
 export function getHomeRoot(defaultWorkspace) {
-    const platform = getPlatform();
-    const isOH = getIsOpenHarmony();
-    const systemHomePath = getSystemHomePath();
+    const {
+        platform,
+        isOpenHarmony: isOH,
+        homePath: systemHomePath
+    } = getHostSystemInfo() ?? {
+        platform: getPlatform(),
+        isOpenHarmony: getIsOpenHarmony(),
+        homePath: getSystemHomePath()
+    };
     let result;
 
     if (platform === 'win32') {

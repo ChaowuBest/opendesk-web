@@ -306,15 +306,6 @@ class FileMgrApplication extends BaseApplication {
                 }
             }
 
-            const storageStats = data.storage_stats;
-            if (storageStats) {
-                lines.push(
-                    `存储: 元数据 ${(storageStats.db_size ?? 0).toLocaleString()} | ` +
-                        `向量 ${(storageStats.vecdb_size ?? 0).toLocaleString()} | ` +
-                        `分片 ${(storageStats.chunk_size ?? 0).toLocaleString()}`
-                );
-            }
-
             const visibleRebuildEvent = getVisibleRebuildEvent(data);
             if (visibleRebuildEvent) {
                 const evtType = visibleRebuildEvent.type === 'full' ? '文件索引' : '向量索引';
@@ -383,11 +374,6 @@ class FileMgrApplication extends BaseApplication {
             const sources = data.sources ?? [];
             const totalFiles = data.totals?.total_files ?? sources.reduce((sum, s) => sum + (s.total_files ?? 0), 0);
             lines.push(`  sources: ${sources.length} 个 | 总文件数: ${totalFiles}`);
-
-            const storage = data.storage_stats ?? data.storage ?? {};
-            lines.push(
-                `  storage: db=${storage.db_size ?? 0}, vec=${storage.vecdb_size ?? 0}, chunks=${storage.chunk_size ?? 0}`
-            );
 
             return lines.join('\n');
         }

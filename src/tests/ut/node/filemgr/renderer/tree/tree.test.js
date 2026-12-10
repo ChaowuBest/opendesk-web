@@ -384,7 +384,7 @@ test('file tree uses the application sandbox as tablet home', () => {
     assert.equal(getHomeRoot('/data/storage/el2/base/files/workspace'), '/data/storage/el2/base/files');
 });
 
-test('file tree shows overlay until worker snapshot arrives, then renders', async () => {
+test('file tree renders the local preload home before any worker snapshot', async () => {
     __resetForTesting();
     const { document, window } = parseHTML('<!doctype html><html><head></head><body><main></main></body></html>');
     const previousDocument = globalThis.document;
@@ -420,26 +420,19 @@ test('file tree shows overlay until worker snapshot arrives, then renders', asyn
         }
     };
 
+    const previousInfo = window.systemInfo;
+    window.systemInfo = { platform: 'darwin', isOpenHarmony: false, homePath: '/Users/liumingxing' };
     try {
         const { createFileTree } = await import('../../../../../../main/applications/filemgr/renderer/tree.js');
-        const tree = createFileTree(document.querySelector('main'), { overlayTimeoutMs: 50 });
-
-        // Allow initializeRoot to finish loadDefaultWorkspace and subscribe.
+        const tree = createFileTree(document.querySelector('main'));
         await new Promise((resolve) => setTimeout(resolve, 0));
-
-        const overlay = document.querySelector('.fs-tree-overlay');
-        assert.ok(overlay, 'overlay should be mounted before snapshot arrives');
-        assert.equal(overlay.textContent, '加载中...');
-        assert.deepEqual(listedPaths, [], 'no listing should happen before platform is known');
-
-        primeDesktopPlatformSnapshot('/Users/liumingxing');
-        await tree.ready;
-
-        assert.equal(document.querySelector('.fs-tree-overlay'), null, 'overlay should be gone after render');
         assert.deepEqual(listedPaths, ['/Users/liumingxing']);
-
+        await tree.ready;
+        assert.equal(document.querySelector('.fs-tree-overlay'), null);
         tree.destroy();
     } finally {
+        if (previousInfo === undefined) delete window.systemInfo;
+        else window.systemInfo = previousInfo;
         globalThis.document = previousDocument;
         globalThis.window = previousWindow;
         globalThis.ResizeObserver = previousResizeObserver;
@@ -448,7 +441,7 @@ test('file tree shows overlay until worker snapshot arrives, then renders', asyn
     }
 });
 
-test('overlay swaps to error text on timeout, then recovers when snapshot finally arrives', async () => {
+test('without host platform metadata the snapshot fallback times out and can recover', async () => {
     __resetForTesting();
     const { document, window } = parseHTML('<!doctype html><html><head></head><body><main></main></body></html>');
     const previousDocument = globalThis.document;

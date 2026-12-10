@@ -246,6 +246,10 @@ export class BaseIndexDBWasm implements IBaseIndexDB {
                 );
             }
 
+            if (op === '=' && value === null) {
+                clauses.push(`${field} IS NULL`);
+                continue;
+            }
             if (op === 'path_descendant_or_self') {
                 const pathClauses = normalizePathDescendantOrSelfValues(value).map((pathValue) => {
                     const [normalizedPath, descendantPattern] = pathDescendantOrSelfSqlValues(pathValue);
