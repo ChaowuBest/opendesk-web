@@ -60,11 +60,15 @@ export class ElectronMainChannel extends ServerChannel {
         handler: (event: ChannelEvent, ...args: unknown[]) => unknown | Promise<unknown>
     ): () => void {
         const ipcHandler = (event: IpcMainInvokeEvent, ...args: unknown[]) => {
+            const senderFrameId =
+                typeof event.senderFrame?.processId === 'number' && typeof event.senderFrame?.routingId === 'number'
+                    ? `${event.senderFrame.processId}:${event.senderFrame.routingId}`
+                    : undefined;
+            const senderFrameUrl = event.senderFrame?.url;
             const channelEvent: ChannelEvent = {
                 senderId: String(event.sender.id),
-                ...(event.senderFrame
-                    ? { senderFrameId: `${event.senderFrame.processId}:${event.senderFrame.routingId}` }
-                    : {})
+                ...(senderFrameId !== undefined ? { senderFrameId } : {}),
+                ...(senderFrameUrl !== undefined ? { senderFrameUrl } : {})
             };
             return handler(channelEvent, ...args);
         };
@@ -74,11 +78,15 @@ export class ElectronMainChannel extends ServerChannel {
 
     protected attachSend(channel: string, listener: (event: ChannelEvent, ...args: unknown[]) => void): () => void {
         const ipcListener = (event: IpcMainEvent, ...args: unknown[]) => {
+            const senderFrameId =
+                typeof event.senderFrame?.processId === 'number' && typeof event.senderFrame?.routingId === 'number'
+                    ? `${event.senderFrame.processId}:${event.senderFrame.routingId}`
+                    : undefined;
+            const senderFrameUrl = event.senderFrame?.url;
             const channelEvent: ChannelEvent = {
                 senderId: String(event.sender.id),
-                ...(event.senderFrame
-                    ? { senderFrameId: `${event.senderFrame.processId}:${event.senderFrame.routingId}` }
-                    : {})
+                ...(senderFrameId !== undefined ? { senderFrameId } : {}),
+                ...(senderFrameUrl !== undefined ? { senderFrameUrl } : {})
             };
             listener(channelEvent, ...args);
         };

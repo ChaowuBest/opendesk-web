@@ -59,7 +59,8 @@ export function registerWebHandlers(channel: ServerChannel, options: WebHandlers
         }),
         registerTaskManagerHandlers(channel, {
             getCurrentModeId: () => currentModeId,
-            getPermissionPromptProvider: options.getPermissionPromptProvider
+            getPermissionPromptProvider: options.getPermissionPromptProvider,
+            resolveLegacyFavoritesOrigin: () => 'web:'
         }),
         registerWebTaskSubscriptionHandlers(channel),
         registerWebFileWatchHandlers(channel),

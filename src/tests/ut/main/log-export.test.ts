@@ -10,8 +10,10 @@ import { createLocalExportDestinationHost } from '../../../main/utils/export-loc
 import { LogStream } from '../../../main/utils/logger.js';
 
 function loadHandler(directory: string, canceled = false) {
-    const source = readFileSync(new URL('../../../main/main.ts', import.meta.url), 'utf8');
-    const parsed = ts.createSourceFile('main.ts', source, ts.ScriptTarget.ES2022, true);
+    const mainSource = readFileSync(new URL('../../../main/main.ts', import.meta.url), 'utf8');
+    expect(mainSource).toContain('registerElectronSettingHandlers(ipcMain');
+    const source = readFileSync(new URL('../../../main/handlers/electron/setting.ts', import.meta.url), 'utf8');
+    const parsed = ts.createSourceFile('setting.ts', source, ts.ScriptTarget.ES2022, true);
     let handlerSource = '';
     const visit = (node: ts.Node) => {
         if (
@@ -35,7 +37,7 @@ function loadHandler(directory: string, canceled = false) {
             app: { getPath: () => directory },
             path,
             t: (key: string) => key,
-            globalMainWindow: null,
+            handlerOptions: { getMainWindow: () => null, openLogViewFromTray: jest.fn() },
             dialog: { showSaveDialog: async () => ({ canceled, filePath: path.join(directory, 'logs.txt') }) },
             createLocalExportDestinationHost,
             exportLogEntries,

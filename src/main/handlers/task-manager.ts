@@ -49,10 +49,19 @@ function publishTaskTodosCleared(taskIds: Iterable<string>): void {
     }
 }
 
+function legacyFavoritesOrigin(frameUrl: string | undefined): string | undefined {
+    if (!frameUrl || !URL.canParse(frameUrl)) return undefined;
+    const url = new URL(frameUrl);
+    if (url.protocol === 'file:') return 'file:';
+    if (url.protocol === 'http:' || url.protocol === 'https:') return url.origin;
+    return undefined;
+}
+
 export interface TaskManagerHandlerOptions {
     getCurrentModeId: () => string | null;
     getPermissionPromptProvider: () => PermissionPromptProvider;
     sessionMemoryRenderCache?: Map<string, { content: string; rendered: string }>;
+    resolveLegacyFavoritesOrigin?: (event: ChannelEvent) => string | undefined;
     renewTaskViewHeartbeat?: (task: TaskState, event: ChannelEvent, subscriptionId: string) => boolean;
 }
 
@@ -508,6 +517,94 @@ export function registerTaskManagerHandlers(
         } catch (error: any) {
             return { status: 'error', message: error?.message || String(error) };
         }
+    });
+
+    const resolveOrigin =
+        handlerOptions.resolveLegacyFavoritesOrigin ??
+        ((event: ChannelEvent) => legacyFavoritesOrigin(event.senderFrameUrl));
+    const getTaskView = (origin: string | undefined) => {
+        const taskView = globalState.taskManagerState.taskView;
+        if (!taskView.isAvailable) return { status: 'error', message: 'task view unavailable' };
+        return {
+            status: 'ok',
+            data: {
+                favorited_tasks: taskView.favoritedTasks,
+                legacy_favorites_migrated: origin !== undefined && taskView.hasMigratedLegacyFavorites(origin),
+                // 侧栏工作空间视图里被用户收起的分组；缺省表示没有记录，侧栏默认只展开第一个
+                collapsed_workspace_groups: taskView.collapsedWorkspaceGroups,
+                // 时间视图里"置顶"分组是否收起（今天/更早不落盘）
+                collapsed_pinned: taskView.collapsedPinned,
+                // 上次选的分组口径：缺省表示没有记录，侧栏按历史默认（按时间）启动
+                default_view: taskView.defaultView
+            }
+        };
+    };
+
+    /** 从主进程读取置顶列表及当前来源的迁移状态。 */
+    register('taskManager:getTaskView', (event) => {
+        return getTaskView(resolveOrigin(event));
+    });
+
+    /** 保存侧栏分组的折叠状态：工作空间分组收起集合 + 置顶分组是否收起。 */
+    register('taskManager:saveCollapsedGroups', async (_event, state) => {
+        const workspaceGroups = state?.collapsed_workspace_groups;
+        if (typeof state?.collapsed_pinned !== 'boolean') {
+            return { status: 'error', message: 'invalid collapsed groups' };
+        }
+        // 缺省表示还没有工作空间折叠记录，落盘时保持字段缺失
+        if (workspaceGroups !== undefined && !Array.isArray(workspaceGroups)) {
+            return { status: 'error', message: 'invalid collapsed groups' };
+        }
+        // 非字符串、重复项和空串由 TaskView 统一清洗，这里只挡掉结构不合法
+        const saved = await globalState.taskManagerState.taskView.saveCollapsedGroups({
+            collapsedWorkspaceGroups: workspaceGroups,
+            collapsedPinned: state.collapsed_pinned
+        });
+        return saved ? { status: 'ok' } : { status: 'error', message: 'failed to save collapsed groups' };
+    });
+
+    /** 保存侧栏的分组口径（按工作空间 / 按时间）。 */
+    register('taskManager:saveDefaultView', async (_event, view) => {
+        if (view !== 'time' && view !== 'workspace') {
+            return { status: 'error', message: 'invalid default view' };
+        }
+        const saved = await globalState.taskManagerState.taskView.saveDefaultView(view);
+        return saved ? { status: 'ok' } : { status: 'error', message: 'failed to save default view' };
+    });
+
+    /** 切换置顶状态，返回切换后的完整置顶列表，避免渲染进程自行推导。 */
+    register('taskManager:toggleFavoriteTask', async (_event, taskId) => {
+        if (typeof taskId !== 'string' || !taskId) {
+            return { status: 'error', message: 'invalid task id' };
+        }
+        const taskView = globalState.taskManagerState.taskView;
+        // 用主进程的完整任务表归一化：渲染进程只有分页后的可见任务，不能作为校正依据
+        const parentById = new Map(
+            globalState.taskManagerState.tasks.map((task) => [task.task_id, task.parent_id] as const)
+        );
+        const favorited = await taskView.toggleFavorite(taskId, parentById);
+        if (favorited === undefined) {
+            return { status: 'error', message: 'failed to update favorite task' };
+        }
+        return { status: 'ok', data: { favorited_tasks: taskView.favoritedTasks } };
+    });
+
+    /**
+     * 旧版本把置顶存在渲染进程 localStorage（键 od_favorited_tasks）里，
+     * 主进程按发送窗口的 origin 记录迁移。只有该来源确认落盘后，渲染进程才清除旧键。
+     */
+    register('taskManager:migrateLegacyFavorites', async (event, legacyTaskIds) => {
+        const origin = resolveOrigin(event);
+        if (!origin) return { status: 'error', message: 'invalid legacy favorites origin' };
+        const ids = Array.isArray(legacyTaskIds)
+            ? legacyTaskIds.filter((id): id is string => typeof id === 'string')
+            : [];
+        const taskView = globalState.taskManagerState.taskView;
+        const parentById = new Map(
+            globalState.taskManagerState.tasks.map((task) => [task.task_id, task.parent_id] as const)
+        );
+        await taskView.migrateLegacyFavorites(origin, ids, parentById);
+        return getTaskView(origin);
     });
 
     return () => {

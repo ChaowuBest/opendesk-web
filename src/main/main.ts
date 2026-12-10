@@ -9,10 +9,6 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import { FileWatchService, type FileWatchSubscription } from './services/file-watch/service.js';
-import { TaskSearchService, searchVisibleTasks } from './services/task-search/service.js';
-import { TASK_SEARCH_MAX_QUERY, TASK_SEARCH_MAX_RESULTS } from '../common/task-search.js';
-import { getChatImageMimeType } from '../common/chat-image-attachment.js';
 import { createRequire } from 'module';
 
 import {
@@ -27,8 +23,7 @@ import {
     screen,
     session,
     powerMonitor,
-    powerSaveBlocker,
-    clipboard
+    powerSaveBlocker
 } from 'electron';
 import type { WebContents } from 'electron';
 import { installBrowserCertificates } from './applications/browser/certificateElectron.js';
@@ -37,12 +32,9 @@ import { initializeBrowserCredentials } from './services/browser-credentials/run
 import {
     Setting,
     getOpendeskDirectory,
-    getTaskDirectory,
     getTaskArtifactDirectory,
-    isDeveloperModeEnabled,
     isOpendeskDebugMode
 } from './utils/setting.js';
-import { readImageDimensions } from './utils/image-dimensions.js';
 import { GlobalState } from './aikernel/states/global.js';
 import { is } from '@electron-toolkit/utils';
 import { NotificationManager } from './utils/notificationmgr.js';
@@ -62,9 +54,25 @@ import { registerInteractiveTerminalHandlers } from './applications/terminal/int
 import { initializeRegistry, ApplicationRegistry, notifyWorkerSettingUpdate } from './applications/registry';
 import { createKernelRuntime } from './runtime/index.js';
 import { initializeRegistryProtocols, initializeProtocolHandlers } from './applications/registry_electron.js';
-import { registerApplicationRegistryHandlers } from './handlers/electron/application-registry.js';
-import { createElectronMainChannel } from './handlers/electron/channel.js';
-import { registerElectronTaskSubscriptionHandlers } from './handlers/electron/task-subscriptions.js';
+import {
+    createElectronMainChannel,
+    registerApplicationRegistryHandlers,
+    registerElectronAuthHandlers,
+    registerElectronDisplayHandlers,
+    registerElectronExportHandlers,
+    registerElectronFSHandlers,
+    registerElectronNotificationHandlers,
+    registerElectronRendererHeartbeatHandler,
+    registerElectronScreenHandlers,
+    registerElectronSettingHandlers,
+    registerElectronShadowResizeHandlers,
+    registerElectronSystemFSHandlers,
+    registerElectronTaskSearchHandlers,
+    registerElectronTaskSubscriptionHandlers,
+    registerElectronWindowControlHandlers,
+    registerElectronWindowDragHandlers,
+    registerElectronWorkspaceHandlers
+} from './handlers/electron/index.js';
 import {
     registerAgentGateHandlers,
     registerFeaturesHandlers,
@@ -80,14 +88,10 @@ import {
 } from './handlers/index.js';
 import { setPlatform, getPlatform } from '../platforms/base.js';
 import { ElectronPlatform } from '../platforms/electron.js';
-import { exportTaskJsonToFile, exportTaskToHtml } from './utils/export.js';
 import { registerTaskTransferHandlers } from './utils/task-transfer-ipc.js';
 import { refreshRuntimePreferredSystemLanguages } from './utils/system-language-refresh.js';
 import * as taskTransfer from './aikernel/task/transfer.js';
 import { TaskView } from './aikernel/task/view.js';
-import { saveTaskExportHtml } from './utils/export-html-writer.js';
-import { exportLogEntries } from './utils/export-log.js';
-import { createLocalExportDestinationHost } from './utils/export-local-destination.js';
 import { getMainThemeService, registerThemeHandlers } from '../renderer/theme/main-theme-service.js';
 import { AgentRegistry } from './aikernel/agents/registry.js';
 import { ElectronExitPlanModeProvider } from './aikernel/interaction/electronExitPlanMode.js';
@@ -123,28 +127,13 @@ import { registerNativeBridge, resolveNativeBridge } from '../platforms/bridges/
 import { QUICK_CAPTURE_BRING_MAIN_TO_FRONT_EVENT } from '../platforms/bridges/common.js';
 import { getHuaweiAuthService } from '../platforms/bridges/harmonyos/auth/huawei-auth.js';
 import { registerElectronAccountIntegration } from './applications/account/electron.js';
-import { type TaskState, isTaskVisibleForDeveloperMode } from './aikernel/states/tasks.js';
 import { getLocale, getRuntimePreferredSystemLanguages, t } from '../locale/index.js';
 import { getLocalePackStore } from '../locale/packs.js';
-import { applyWorkspaceSelection } from './applications/settings/workspace.js';
 import {
     expandVisualBounds,
     LINUX_WINDOW_SHADOW_MARGIN,
-    normalizeShadowResizeDirection,
     shrinkWindowBounds
 } from './windows/linux-window-shadow.js';
-import {
-    endShadowResizeSession,
-    startShadowResizeSession,
-    updateShadowResizeSession,
-    type ShadowResizeDriver
-} from './windows/shadow-resize.js';
-import {
-    endWindowDragSession,
-    startWindowDragSession,
-    updateWindowDragSession,
-    type WindowDragDriver
-} from './windows/window-drag.js';
 import { attachNormalBoundsTracker } from './utils/normal-bounds-tracker.js';
 import { suppressWmSystemMenuOnLinux } from './windows/linux-context-menu.js';
 import { installTouchLongPress } from './windows/touch-long-press.js';
@@ -204,16 +193,13 @@ function syncTelemetryFeatureState(): void {
 
 import fs from 'fs';
 import path from 'path';
-import { openSystemTrash } from './utils/trash.js';
-import fsPromises from 'fs/promises';
 
 import { getAppIconPath, getWindowIcon } from './utils/app-icon.js';
 import { initTempDir } from './utils/temp.js';
 import { initializeHarmonyRuntimeEnvironment } from '../platforms/bridges/harmonyos/runtime.js';
 import { initializeHarmonyLocalRuntimeState } from '../platforms/bridges/harmonyos/local-runtime.js';
 
-// TODO: FSService 和 recallApplication 当前未接入，保留 ipcMain handler 以兼容旧前端
-declare const FSService: any;
+// TODO: recallApplication 当前未接入，保留 declare 以兼容旧引用
 declare const recallApplication: any;
 
 const electronPlatform = new ElectronPlatform(app);
@@ -1095,12 +1081,9 @@ const registerRendererLogHandler = () => {
 // renderer 心跳上报，主进程据此判断 renderer 是否冻结（详见 window-recovery.ts）。
 // 心跳不携带内容，仅证明 renderer 主线程仍在执行 JS。
 const registerRendererHeartbeatHandler = () => {
-    ipcMain.on('renderer:heartbeat', (event) => {
-        // 所有窗口共用同一份 preload，只有主窗口的心跳参与冻结判定：
-        // 悬浮窗或应用窗口存活时不应掩盖主窗口自身的冻结。
-        if (!globalMainWindow || globalMainWindow.isDestroyed()) return;
-        if (event.sender.id !== globalMainWindow.webContents.id) return;
-        windowRecovery.onHeartbeat();
+    registerElectronRendererHeartbeatHandler(ipcMain, {
+        getMainWindow: () => globalMainWindow,
+        onHeartbeat: () => windowRecovery.onHeartbeat()
     });
 };
 
@@ -1156,44 +1139,9 @@ const registerUsageAPIHandlers = () => {
 const registerTaskManagerAPIHandlers = () => {
     const globalState = GlobalState.getInstance();
     registerTaskTransferHandlers(globalState.taskManagerState, () => globalMainWindow, taskTransfer);
-    const taskSearch = new TaskSearchService(
-        getTaskDirectory(),
-        path.join(getOpendeskDirectory(), 'task-search-v3.sqlite'),
-        {
-            onChange: (unavailable) => broadcastToAllWindows('taskManager:searchChanged', unavailable === true),
-            onError: (error) => logger.warn(`Task search worker failed: ${error.stack || error.message}`)
-        }
-    );
-    try {
-        taskSearch.start();
-    } catch (error) {
-        logger.warn(`Task search initialization failed: ${error}`);
-    }
-    app.once('will-quit', () => void taskSearch.dispose());
+    registerElectronTaskSearchHandlers(ipcMain);
     // 退出前释放所有 BrowserController（CDP 会话与 debugger listener），确保干净卸载
     app.once('will-quit', () => BrowserManager.removeAllControllers());
-    ipcMain.on('taskManager:refreshSearchIndex', () => {
-        try {
-            taskSearch.refresh();
-        } catch (error) {
-            logger.warn(`Task search refresh failed: ${error}`);
-        }
-    });
-    ipcMain.handle('taskManager:searchTasks', async (_event, query: unknown, limit: unknown) => {
-        try {
-            const data = await searchVisibleTasks(
-                taskSearch,
-                () => globalState.taskManagerState.tasks,
-                query,
-                limit,
-                _event.sender.id
-            );
-            return { status: 'ok', data };
-        } catch (error) {
-            logger.warn(`Task search failed: ${error}`);
-            return { status: 'error' };
-        }
-    });
 
     function queueDraftUpdate(update: () => Promise<void>): Promise<void> {
         const result = pendingTaskDraftUpdates.then(update);
@@ -1212,335 +1160,14 @@ const registerTaskManagerAPIHandlers = () => {
         renewTaskViewHeartbeat: taskSubscriptions.renewTaskViewHeartbeat
     });
     app.once('will-quit', disposeTaskManagerHandlers);
-    const legacyFavoritesOrigin = (frameUrl: string | undefined): string | undefined => {
-        if (!frameUrl || !URL.canParse(frameUrl)) return undefined;
-        const url = new URL(frameUrl);
-        if (url.protocol === 'file:') return 'file:';
-        if (url.protocol === 'http:' || url.protocol === 'https:') return url.origin;
-        return undefined;
-    };
-    const getTaskView = (origin: string | undefined) => {
-        const taskView = globalState.taskManagerState.taskView;
-        if (!taskView.isAvailable) return { status: 'error', message: 'task view unavailable' };
-        return {
-            status: 'ok',
-            data: {
-                favorited_tasks: taskView.favoritedTasks,
-                legacy_favorites_migrated: origin !== undefined && taskView.hasMigratedLegacyFavorites(origin),
-                // 侧栏工作空间视图里被用户收起的分组；缺省表示没有记录，侧栏默认只展开第一个
-                collapsed_workspace_groups: taskView.collapsedWorkspaceGroups,
-                // 时间视图里"置顶"分组是否收起（今天/更早不落盘）
-                collapsed_pinned: taskView.collapsedPinned,
-                // 上次选的分组口径：缺省表示没有记录，侧栏按历史默认（按时间）启动
-                default_view: taskView.defaultView
-            }
-        };
-    };
-    /** 从主进程读取置顶列表及当前来源的迁移状态。 */
-    ipcMain.handle('taskManager:getTaskView', (event) => {
-        return getTaskView(legacyFavoritesOrigin(event.senderFrame?.url));
-    });
-    /** 保存侧栏分组的折叠状态：工作空间分组收起集合 + 置顶分组是否收起。 */
-    ipcMain.handle('taskManager:saveCollapsedGroups', async (_event, state) => {
-        const workspaceGroups = state?.collapsed_workspace_groups;
-        if (typeof state?.collapsed_pinned !== 'boolean') {
-            return { status: 'error', message: 'invalid collapsed groups' };
-        }
-        // 缺省表示还没有工作空间折叠记录，落盘时保持字段缺失
-        if (workspaceGroups !== undefined && !Array.isArray(workspaceGroups)) {
-            return { status: 'error', message: 'invalid collapsed groups' };
-        }
-        // 非字符串、重复项和空串由 TaskView 统一清洗，这里只挡掉结构不合法
-        const saved = await globalState.taskManagerState.taskView.saveCollapsedGroups({
-            collapsedWorkspaceGroups: workspaceGroups,
-            collapsedPinned: state.collapsed_pinned
-        });
-        return saved ? { status: 'ok' } : { status: 'error', message: 'failed to save collapsed groups' };
-    });
-    /** 保存侧栏的分组口径（按工作空间 / 按时间）。 */
-    ipcMain.handle('taskManager:saveDefaultView', async (_event, view) => {
-        if (view !== 'time' && view !== 'workspace') {
-            return { status: 'error', message: 'invalid default view' };
-        }
-        const saved = await globalState.taskManagerState.taskView.saveDefaultView(view);
-        return saved ? { status: 'ok' } : { status: 'error', message: 'failed to save default view' };
-    });
-    /** 切换置顶状态，返回切换后的完整置顶列表，避免渲染进程自行推导。 */
-    ipcMain.handle('taskManager:toggleFavoriteTask', async (_event, taskId) => {
-        if (typeof taskId !== 'string' || !taskId) {
-            return { status: 'error', message: 'invalid task id' };
-        }
-        const taskView = globalState.taskManagerState.taskView;
-        // 用主进程的完整任务表归一化：渲染进程只有分页后的可见任务，不能作为校正依据
-        const parentById = new Map(
-            globalState.taskManagerState.tasks.map((task) => [task.task_id, task.parent_id] as const)
-        );
-        const favorited = await taskView.toggleFavorite(taskId, parentById);
-        if (favorited === undefined) {
-            return { status: 'error', message: 'failed to update favorite task' };
-        }
-        return { status: 'ok', data: { favorited_tasks: taskView.favoritedTasks } };
-    });
-    /**
-     * 旧版本把置顶存在渲染进程 localStorage（键 od_favorited_tasks）里，
-     * 主进程按发送窗口的 origin 记录迁移。只有该来源确认落盘后，渲染进程才清除旧键。
-     */
-    ipcMain.handle('taskManager:migrateLegacyFavorites', async (event, legacyTaskIds) => {
-        const origin = legacyFavoritesOrigin(event.senderFrame?.url);
-        if (!origin) return { status: 'error', message: 'invalid legacy favorites origin' };
-        const ids = Array.isArray(legacyTaskIds)
-            ? legacyTaskIds.filter((id): id is string => typeof id === 'string')
-            : [];
-        const taskView = globalState.taskManagerState.taskView;
-        const parentById = new Map(
-            globalState.taskManagerState.tasks.map((task) => [task.task_id, task.parent_id] as const)
-        );
-        await taskView.migrateLegacyFavorites(origin, ids, parentById);
-        return getTaskView(origin);
-    });
-    ipcMain.handle('fs:trashItem', async (event, itemPath) => {
-        try {
-            await getPlatform().trashItem(path.resolve(itemPath));
-            return { status: 'ok', data: true };
-        } catch (error: any) {
-            logger.error('trashing item failed', error);
-            return { status: 'error', message: error.message };
-        }
-    });
-    ipcMain.handle('fs:showItemInFolder', async (_event, filePath) => {
-        try {
-            await getPlatform().showItemInFolder(filePath);
-            return { status: 'ok' };
-        } catch (error: any) {
-            logger.error('showing item in folder failed', error);
-            return { status: 'error', message: error.message };
-        }
-    });
-    // 打开各平台的回收站（Windows 系统回收站窗口；macOS/Linux/OpenHarmony 打开回收站目录）
-    ipcMain.handle('fs:openTrash', async () => {
-        try {
-            await openSystemTrash();
-            return { status: 'ok' };
-        } catch (error: any) {
-            logger.error('opening trash failed', error);
-            return { status: 'error', message: error.message };
-        }
-    });
-    // 显示保存文件对话框
-    ipcMain.handle('dialog:saveFile', async (event, options) => {
-        try {
-            const result = await dialog.showSaveDialog(globalMainWindow!, options);
-            return { status: 'ok', data: result };
-        } catch (error: any) {
-            logger.error('showing save dialog failed', error);
-            return { status: 'error', message: error.message };
-        }
-    });
-    ipcMain.handle('taskManager:exportTask', async (event, taskId, filePath) => {
-        const task = globalState.taskManagerState.getTask(taskId);
-        if (task === undefined) {
-            return { status: 'error', message: `task ${taskId} not found` };
-        }
-        try {
-            await task.withTaskMemoryRetained(() => exportTaskToHtml(task, filePath));
-            return { status: 'ok', data: filePath };
-        } catch (error: any) {
-            logger.error('exporting task failed', error);
-            return { status: 'error', message: error.message };
-        }
-    });
-    // 保存 renderer 侧生成的任务导出 HTML（内联字体后写盘）
-    ipcMain.handle('taskManager:saveExportHtml', async (event, filePath, html, fontUrls) => {
-        try {
-            await saveTaskExportHtml(filePath, html, fontUrls);
-            return { status: 'ok', data: filePath };
-        } catch (error: any) {
-            logger.error('saving export html failed', error);
-            return { status: 'error', message: error.message };
-        }
-    });
-    // 将任务的 .task.json 导出到用户选择的路径
-    ipcMain.handle('taskManager:exportTaskJson', async (event, taskId, filePath) => {
-        const task = globalState.taskManagerState.getTask(taskId);
-        if (task === undefined) {
-            return { status: 'error', message: `task ${taskId} not found` };
-        }
-        try {
-            await task.withTaskMemoryRetained(() => exportTaskJsonToFile(task, filePath));
-            return { status: 'ok', data: filePath };
-        } catch (error: any) {
-            logger.error('exporting task json failed', error);
-            return { status: 'error', message: error.message };
-        }
+    registerElectronSystemFSHandlers(ipcMain);
+    registerElectronExportHandlers(ipcMain, {
+        getMainWindow: () => globalMainWindow
     });
 };
 
-async function readChatImage(filePath: string, mimeType: string): Promise<string | undefined> {
-    const file = await fsPromises.open(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
-    try {
-        const stat = await file.stat();
-        if (!stat.isFile() || stat.size > 20 * 1024 * 1024) return;
-
-        // Read one extra byte to detect a file growing after the size check.
-        const bytes = Buffer.allocUnsafe(stat.size + 1);
-        let offset = 0;
-        while (offset < bytes.length) {
-            const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
-            if (!bytesRead) break;
-            offset += bytesRead;
-        }
-        if (offset !== stat.size) return;
-
-        const image = bytes.subarray(0, offset);
-        const dimensions = readImageDimensions(image, mimeType);
-        if (!dimensions?.width || !dimensions.height || dimensions.width * dimensions.height > 100_000_000) return;
-        return `data:${mimeType};base64,${image.toString('base64')}`;
-    } finally {
-        await file.close();
-    }
-}
-
 const registerFSAPIHandlers = () => {
-    const fileWatchService = new FileWatchService();
-    type WatchedFile = { subscription?: Pick<FileWatchSubscription, 'dispose'> };
-    // 每个窗口保存自己的订阅，最后一个订阅关闭时一并移除窗口清理回调。
-    const fileWatchOwners = new Map<WebContents, { files: Map<string, WatchedFile>; dispose: () => void }>();
-
-    const stopFileWatch = (sender: WebContents, id: string): void => {
-        const owner = fileWatchOwners.get(sender);
-        if (!owner) return;
-        owner.files.get(id)?.subscription?.dispose();
-        owner.files.delete(id);
-        if (owner.files.size === 0) owner.dispose();
-    };
-
-    ipcMain.handle('fs:watchFile', async (event, id: string, filePath: string, directory = false) => {
-        const sender = event.sender;
-        if (sender.isDestroyed() || event.senderFrame !== sender.mainFrame) {
-            throw new Error('File watch requires the main frame');
-        }
-        if (typeof id !== 'string' || !id || typeof filePath !== 'string' || !filePath) {
-            throw new Error('Invalid file watch request');
-        }
-        stopFileWatch(sender, id);
-        let owner = fileWatchOwners.get(sender);
-        if (!owner) {
-            const files = new Map<string, WatchedFile>();
-            const dispose = (): void => {
-                for (const file of files.values()) file.subscription?.dispose();
-                files.clear();
-                fileWatchOwners.delete(sender);
-                sender.removeListener('destroyed', dispose);
-                sender.removeListener('did-start-navigation', onNavigation);
-            };
-            const onNavigation = (_event: unknown, _url: string, inPlace: boolean, isMainFrame: boolean): void => {
-                if (isMainFrame && !inPlace) dispose();
-            };
-            owner = { files, dispose };
-            fileWatchOwners.set(sender, owner);
-            sender.once('destroyed', dispose);
-            sender.on('did-start-navigation', onNavigation);
-        }
-
-        // 先登记再等待注册：关闭文件/窗口后才返回的句柄，也必须立即释放。
-        const files = owner.files;
-        const file: WatchedFile = {};
-        files.set(id, file);
-        try {
-            const notify = (change?: unknown): void => {
-                if (files.get(id) === file) safeSendToWebContents(sender, 'fs:fileChanged', id, change);
-            };
-            if (directory === true) {
-                const watcher = fs.watch(path.resolve(filePath), () => notify());
-                file.subscription = { dispose: () => watcher.close() };
-                watcher.on('error', () => {
-                    notify();
-                    if (files.get(id) === file) stopFileWatch(sender, id);
-                });
-            } else {
-                file.subscription = await fileWatchService.watch(filePath, notify);
-            }
-            if (files.get(id) !== file) file.subscription.dispose();
-        } catch (error) {
-            if (files.get(id) === file) stopFileWatch(sender, id);
-            throw error;
-        }
-    });
-    ipcMain.on('fs:unwatchFile', (event, id: string) => {
-        if (!event.sender.isDestroyed() && event.senderFrame === event.sender.mainFrame) {
-            stopFileWatch(event.sender, id);
-        }
-    });
-    app.once('will-quit', () => {
-        for (const owner of fileWatchOwners.values()) owner.dispose();
-        fileWatchService.dispose();
-    });
-    (ipcMain.handle('fs:searchFilesByKeyword', async (event, keyword) => {
-        try {
-            const result = await FSService.searchFilesByKeyword(keyword);
-            return { status: 'ok', data: result };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    }),
-        ipcMain.handle('fs:openFile', async (event, filePath) => {
-            if (!filePath) {
-                return { status: 'error', message: `file path is required, ${filePath} given` };
-            }
-            await getPlatform().openPath(filePath);
-            return { status: 'ok' };
-        }));
-    const selectFiles = async () => {
-        const { canceled, filePaths } = await dialog.showOpenDialog({
-            title: t('main.dialog.openFile'),
-            properties: ['openFile', 'multiSelections'] // 允许选文件、允许多选
-        });
-        return canceled ? [] : filePaths;
-    };
-    // 将 Windows 路径的反斜杠统一替换为正斜杠，保持前后端一致
-    const toRendererPath = (filePath: string) => filePath.replace(/\\/g, '/');
-    ipcMain.handle('fs:dialog-open', async () => (await selectFiles()).map(toRendererPath));
-    ipcMain.handle('fs:dialog-open-chat-attachments', async (event) => {
-        if (event.sender.isDestroyed() || event.senderFrame !== event.sender.mainFrame) {
-            throw new Error('Chat attachment selection requires the main frame');
-        }
-
-        const filePaths: string[] = [];
-        const images: { name: string; dataUrl: string }[] = [];
-        const failedImageNames: string[] = [];
-        for (const filePath of await selectFiles()) {
-            const mimeType = getChatImageMimeType(path.extname(filePath).slice(1));
-            if (!mimeType) {
-                filePaths.push(toRendererPath(filePath));
-                continue;
-            }
-
-            const name = path.basename(filePath);
-            try {
-                const dataUrl = await readChatImage(filePath, mimeType);
-                if (dataUrl) {
-                    images.push({ name, dataUrl });
-                } else {
-                    failedImageNames.push(name);
-                }
-            } catch {
-                failedImageNames.push(name);
-            }
-        }
-        return { filePaths, images, failedImageNames };
-    });
-    ipcMain.handle('fs:dialog-open-directory', async () => {
-        const { canceled, filePaths } = await dialog.showOpenDialog({
-            title: t('main.dialog.openDirectory'),
-            properties: ['openDirectory']
-        });
-
-        if (canceled) {
-            return null;
-        } else {
-            return (filePaths[0] || '').replace(/\\/g, '/');
-        }
-    });
+    registerElectronFSHandlers(ipcMain);
 };
 
 /**
@@ -1606,151 +1233,14 @@ const registerSettingAPIHandlers = () => {
     registerWorkspaceHandlers(electronChannel, {
         getPreferredSystemLanguages: getPreferredSystemLanguagesForLocale
     });
-    ipcMain.handle('workspace:openWorkspaceDirectory', async () => {
-        try {
-            const workspace = Setting.getInstance().getEffectiveWorkspace();
-            await getPlatform().openPath(workspace);
-            return { status: 'ok' };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
+    registerElectronWorkspaceHandlers(ipcMain, {
+        getMainWindow: () => globalMainWindow,
+        getPreferredSystemLanguages: getPreferredSystemLanguagesForLocale
     });
-    ipcMain.handle('workspace:selectWorkspaceDirectory', async () => {
-        try {
-            const result = await dialog.showOpenDialog(globalMainWindow!, {
-                title: t('main.dialog.selectWorkspaceDirectory'),
-                properties: ['openDirectory']
-            });
-            if (result.canceled || result.filePaths.length === 0) {
-                return { status: 'ok', data: null };
-            }
-            const selectedPath = result.filePaths[0].replace(/\\/g, '/');
-            await applyWorkspaceSelection(selectedPath, {
-                getPreferredSystemLanguages: getPreferredSystemLanguagesForLocale
-            });
-            return { status: 'ok', data: selectedPath };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
+    registerElectronSettingHandlers(ipcMain, {
+        getMainWindow: () => globalMainWindow,
+        openLogViewFromTray
     });
-    ipcMain.handle('workspace:pickDirectoryDialog', async (_event, currentPath?: string) => {
-        try {
-            const initialPath =
-                typeof currentPath === 'string' && path.isAbsolute(currentPath)
-                    ? path.normalize(currentPath)
-                    : undefined;
-            const stat = initialPath ? await fsPromises.stat(initialPath).catch(() => undefined) : undefined;
-            const result = await dialog.showOpenDialog(globalMainWindow!, {
-                title: t('main.dialog.selectWorkspaceDirectory'),
-                defaultPath: stat?.isDirectory() ? initialPath : undefined,
-                properties: ['openDirectory', 'createDirectory']
-            });
-            if (result.canceled || result.filePaths.length === 0) {
-                return { status: 'ok', data: null };
-            }
-            const selectedPath = result.filePaths[0].replace(/\\/g, '/');
-            return { status: 'ok', data: selectedPath };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    });
-    (ipcMain.handle('setting:openDevTools', () => {
-        if (globalMainWindow === null) {
-            return { status: 'error', message: 'main window not found' };
-        }
-        globalMainWindow.webContents.openDevTools();
-        return { status: 'ok' };
-    }),
-        ipcMain.handle('setting:isFullscreen', () => {
-            if (globalMainWindow === null) {
-                return { status: 'error', message: 'main window not found' };
-            }
-            return { status: 'ok', data: globalMainWindow.isFullScreen() };
-        }),
-        ipcMain.handle('setting:setFullscreen', (_event, fullscreen: boolean) => {
-            if (globalMainWindow === null) {
-                return { status: 'error', message: 'main window not found' };
-            }
-            globalMainWindow.setFullScreen(!!fullscreen);
-            return { status: 'ok', data: globalMainWindow.isFullScreen() };
-        }),
-        ipcMain.handle('setting:openConfigDirectory', async () => {
-            try {
-                const configDir = getOpendeskDirectory();
-                await getPlatform().openPath(configDir);
-                return { status: 'ok' };
-            } catch (error: any) {
-                return { status: 'error', message: error.message };
-            }
-        }),
-        ipcMain.handle('setting:openLogWindow', () => {
-            openLogViewFromTray();
-            return { status: 'ok' };
-        }));
-    ipcMain.handle('setting:exportLogEntries', async (_event: any, options: any) => {
-        try {
-            const host = createLocalExportDestinationHost(async (request) => {
-                const dialogOptions: Electron.SaveDialogOptions = {
-                    title: request.title,
-                    defaultPath: path.join(app.getPath('desktop'), request.suggestedName),
-                    filters: [{ name: t('main.log.export.textFiles'), extensions: [...request.extensions] }]
-                };
-                const selected =
-                    globalMainWindow === null
-                        ? await dialog.showSaveDialog(dialogOptions)
-                        : await dialog.showSaveDialog(globalMainWindow, dialogOptions);
-                return selected.canceled || !selected.filePath ? null : selected.filePath;
-            });
-            const result = await exportLogEntries(options, host);
-            return {
-                status: 'ok',
-                data: result.canceled ? { canceled: true } : { canceled: false, filePath: result.receipt.localPath }
-            };
-        } catch (error: any) {
-            logger.error('exporting log entries failed', error);
-            return { status: 'error', message: error.message };
-        }
-    });
-    (ipcMain.handle('setting:closeMainWindow', () => {
-        if (globalMainWindow === null) {
-            return { status: 'error', message: 'main window not found' };
-        }
-        globalMainWindow.close();
-        return { status: 'ok' };
-    }),
-        ipcMain.handle('setting:minimizeMainWindow', () => {
-            if (globalMainWindow === null) {
-                return { status: 'error', message: 'main window not found' };
-            }
-            globalMainWindow.minimize();
-            return { status: 'ok' };
-        }),
-        ipcMain.handle('setting:maximizeMainWindow', () => {
-            if (globalMainWindow === null) {
-                return { status: 'error', message: 'main window not found' };
-            }
-            if (globalMainWindow.isMaximized()) {
-                globalMainWindow.unmaximize();
-            } else {
-                globalMainWindow.maximize();
-            }
-            return { status: 'ok' };
-        }),
-        ipcMain.handle('setting:isMaximized', () => {
-            if (globalMainWindow === null) {
-                return { status: 'error', message: 'main window not found' };
-            }
-            return { status: 'ok', data: globalMainWindow.isMaximized() };
-        }),
-        ipcMain.handle('setting:isFullScreen', () => {
-            if (globalMainWindow === null) {
-                return { status: 'error', message: 'main window not found' };
-            }
-            return { status: 'ok', data: globalMainWindow.isFullScreen() };
-        }),
-        ipcMain.handle('setting:getAppVersion', () => {
-            return { status: 'ok', data: app.getVersion() };
-        }));
 };
 
 // === 屏幕缩放适配 ===
@@ -1794,189 +1284,26 @@ const applyEffectiveZoomToWindow = () => {
 };
 
 const registerDisplayZoomHandlers = () => {
-    ipcMain.handle('display:getScaleFactor', () => {
-        try {
-            return { status: 'ok', data: readUserScaleFactor() };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    });
-
-    ipcMain.handle('display:setScaleFactor', (event, factor) => {
-        try {
-            if (!Number.isFinite(factor)) factor = 1;
-            const clamped = Math.max(0.5, Math.min(2.0, factor));
-            const rounded = Math.round(clamped * 10) / 10;
-            const currentData = Setting.getInstance().getData();
-            Setting.getInstance().setData({
-                ...currentData,
-                gui_config: { ...(currentData.gui_config || {}), scale_factor: rounded }
-            });
-            applyEffectiveZoomToWindow();
-            return { status: 'ok', data: rounded };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    });
-
-    ipcMain.handle('display:adjustScaleFactor', (event, delta) => {
-        try {
-            const current = readUserScaleFactor();
-            const next = Math.round((current + delta) * 10) / 10;
-            const clamped = Math.max(0.5, Math.min(2.0, next));
-            const currentData = Setting.getInstance().getData();
-            Setting.getInstance().setData({
-                ...currentData,
-                gui_config: { ...(currentData.gui_config || {}), scale_factor: clamped }
-            });
-            applyEffectiveZoomToWindow();
-            return { status: 'ok', data: clamped };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
+    registerElectronDisplayHandlers(ipcMain, {
+        readUserScaleFactor,
+        applyEffectiveZoomToWindow
     });
 };
 
 const registerNotificationAPIHandlers = () => {
-    (ipcMain.handle('notification:sendNotification', (event, ...args) => {
-        try {
-            NotificationManager.getInstance().sendNotification(...args);
-            return { status: 'ok' };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    }),
-        ipcMain.handle('notification:subscribeNotification', (event) => {
-            NotificationManager.getInstance().addSubscriber(event.sender);
-            return { status: 'ok' };
-        }));
+    registerElectronNotificationHandlers(ipcMain);
 };
 
 const registerScreenAPIHandlers = () => {
-    ipcMain.handle('screen:getDisplayScaleFactors', () => {
-        try {
-            const displays = screen.getAllDisplays();
-            const scaleFactors = displays.map((display) => ({
-                id: display.id,
-                scaleFactor: display.scaleFactor,
-                bounds: display.bounds,
-                workArea: display.workArea,
-                rotation: display.rotation,
-                internal: display.internal,
-                touchSupport: display.touchSupport
-            }));
-            return { status: 'ok', data: scaleFactors };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    });
+    registerElectronScreenHandlers(ipcMain);
 };
 
-/**
- * Linux 阴影窗口的内容边缘 resize：renderer 感应条（贴内容边缘）发起/结束拖动
- * 会话，鼠标由主进程轮询光标位置实时 setBounds，触摸屏/手写笔由 renderer 上报
- * 窗口内坐标驱动（详见 windows/shadow-resize.ts）。
- */
 const registerShadowResizeHandlers = () => {
-    if (process.platform !== 'linux') {
-        return;
-    }
-    // 触摸排障用：end 时输出本次会话收到的坐标更新条数，0 条说明 renderer 的
-    // pointer 事件根本没到达（被原生 resize 边框拦截或手势被浏览器接管）
-    let resizeMoveCount = 0;
-    let resizeSessionDriver: ShadowResizeDriver | null = null;
-    ipcMain.on('window:shadowResizeStart', (event, direction: unknown, options: unknown) => {
-        const normalized = normalizeShadowResizeDirection(direction);
-        if (normalized === null) {
-            return;
-        }
-        const win = BrowserWindow.fromWebContents(event.sender);
-        if (!win || win.isDestroyed()) {
-            return;
-        }
-        const [minWidth, minHeight] = win.getMinimumSize();
-        const o = options as { driver?: unknown; clientX?: unknown; clientY?: unknown } | null | undefined;
-        const driver: ShadowResizeDriver = o?.driver === 'pointer' ? 'pointer' : 'cursor';
-        // NaN/Infinity 会污染 bounds 换算，坐标必须是有限数值
-        const startClient =
-            typeof o?.clientX === 'number' &&
-            Number.isFinite(o.clientX) &&
-            typeof o.clientY === 'number' &&
-            Number.isFinite(o.clientY)
-                ? { x: o.clientX, y: o.clientY }
-                : undefined;
-        resizeMoveCount = 0;
-        resizeSessionDriver = driver;
-        if (driver === 'pointer') {
-            // info 级：不启用 debug 模式也能确认触摸事件是否到达 renderer
-            logger.info(
-                `[shadow-resize] pointer start direction=${normalized} startClient=${JSON.stringify(startClient ?? null)}`
-            );
-        }
-        startShadowResizeSession(win, normalized, minWidth, minHeight, driver, startClient);
-    });
-    ipcMain.on('window:shadowResizeMove', (_event, point: unknown) => {
-        const p = point as { x?: unknown; y?: unknown } | null | undefined;
-        const x = p?.x;
-        const y = p?.y;
-        if (typeof x !== 'number' || !Number.isFinite(x) || typeof y !== 'number' || !Number.isFinite(y)) {
-            return;
-        }
-        resizeMoveCount += 1;
-        updateShadowResizeSession({ x, y });
-    });
-    ipcMain.on('window:shadowResizeEnd', () => {
-        if (resizeSessionDriver === 'pointer') {
-            logger.info(`[shadow-resize] pointer end moves=${resizeMoveCount}`);
-        }
-        resizeMoveCount = 0;
-        resizeSessionDriver = null;
-        endShadowResizeSession();
-    });
-    app.on('before-quit', () => {
-        endShadowResizeSession();
-    });
+    registerElectronShadowResizeHandlers(ipcMain);
 };
 
-/**
- * 主窗口顶部拖拽层的手动拖动（Linux only）：renderer 通知开始/结束，鼠标由本进程
- * 轮询光标驱动整窗移动，触摸屏/手写笔由 renderer 上报窗口内坐标驱动。背景与
- * bounds 换算见 windows/window-drag.ts。
- */
 const registerWindowDragHandlers = () => {
-    if (process.platform !== 'linux') {
-        return;
-    }
-    ipcMain.on('window:dragStart', (event, grab: unknown) => {
-        const win = BrowserWindow.fromWebContents(event.sender);
-        if (!win || win.isDestroyed()) {
-            return;
-        }
-        const p = grab as { x?: unknown; y?: unknown; driver?: unknown } | null | undefined;
-        const x = p?.x;
-        const y = p?.y;
-        const grabPoint =
-            typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y)
-                ? { x, y }
-                : undefined;
-        const driver: WindowDragDriver = p?.driver === 'pointer' ? 'pointer' : 'cursor';
-        startWindowDragSession(win, grabPoint, driver);
-    });
-    ipcMain.on('window:dragMove', (_event, point: unknown) => {
-        const p = point as { x?: unknown; y?: unknown } | null | undefined;
-        const x = p?.x;
-        const y = p?.y;
-        if (typeof x !== 'number' || !Number.isFinite(x) || typeof y !== 'number' || !Number.isFinite(y)) {
-            return;
-        }
-        updateWindowDragSession({ x, y });
-    });
-    ipcMain.on('window:dragEnd', () => {
-        endWindowDragSession();
-    });
-    app.on('before-quit', () => {
-        endWindowDragSession();
-    });
+    registerElectronWindowDragHandlers(ipcMain);
 };
 
 /**
@@ -2052,50 +1379,7 @@ async function ensureHuaweiAuthOnStartup(): Promise<void> {
 }
 
 const registerAuthAPIHandlers = () => {
-    ipcMain.handle('auth:isAvailable', async () => {
-        try {
-            const available = await getHuaweiAuthService().isAvailable();
-            return { status: 'ok', data: { available } };
-        } catch (error: any) {
-            return { status: 'error', message: error?.message || String(error) };
-        }
-    });
-
-    ipcMain.handle('auth:login', async () => {
-        try {
-            const session = await getHuaweiAuthService().login();
-            return { status: 'ok', data: session };
-        } catch (error: any) {
-            return { status: 'error', message: error?.message || String(error) };
-        }
-    });
-
-    ipcMain.handle('auth:getSession', () => {
-        try {
-            const session = getHuaweiAuthService().getSession();
-            return { status: 'ok', data: session };
-        } catch (error: any) {
-            return { status: 'error', message: error?.message || String(error) };
-        }
-    });
-
-    ipcMain.handle('auth:refreshToken', async () => {
-        try {
-            const session = await getHuaweiAuthService().refreshToken();
-            return { status: 'ok', data: session };
-        } catch (error: any) {
-            return { status: 'error', message: error?.message || String(error) };
-        }
-    });
-
-    ipcMain.handle('auth:logout', async () => {
-        try {
-            await getHuaweiAuthService().logout();
-            return { status: 'ok' };
-        } catch (error: any) {
-            return { status: 'error', message: error?.message || String(error) };
-        }
-    });
+    registerElectronAuthHandlers(ipcMain);
 };
 
 const registerHotKeys = () => {
@@ -2655,115 +1939,14 @@ async function startApplication(): Promise<void> {
         // registerApplicationRegistryHandlers(ipcMain) 已在 createWindow 之前提前注册，
         // 鸿蒙登录校验期间 renderer 的 sidebar 需调用 applicationRegistry:getApplicationList
 
-        // 通用窗口控制 IPC（通过 event.sender 定位当前窗口）
-        ipcMain.handle('window:close', async (event) => {
-            BrowserWindow.fromWebContents(event.sender)?.close();
-        });
-        ipcMain.handle('window:minimize', async (event) => {
-            BrowserWindow.fromWebContents(event.sender)?.minimize();
-        });
-        ipcMain.handle('window:maximize', async (event) => {
-            const win = BrowserWindow.fromWebContents(event.sender);
-            if (win) {
-                if (win.isMaximized()) {
-                    win.unmaximize();
-                } else {
-                    win.maximize();
-                }
-            }
-        });
-        ipcMain.handle('window:isMaximized', async (event) => {
-            const win = BrowserWindow.fromWebContents(event.sender);
-            return { status: 'ok', data: win?.isMaximized() ?? false };
-        });
-        ipcMain.handle('app:quit', async () => {
-            app.quit();
-        });
-
-        // 剪贴板：渲染器默认沙箱化，preload 无法使用 electron clipboard 模块，
-        // 由主进程代执行（自绘编辑菜单的复制/粘贴、工作空间路径复制等）
-        ipcMain.handle('clipboard:writeText', (_event, text: unknown) => {
-            if (typeof text !== 'string') return;
-            clipboard.writeText(text);
-        });
-        ipcMain.handle('clipboard:readText', () => {
-            try {
-                return clipboard.readText();
-            } catch {
-                return '';
-            }
-        });
-
-        // 在新窗口中打开应用
-        ipcMain.handle('application:openInNewWindow', async (_event, bundleName: string) => {
-            try {
-                // 浏览器应用依赖 webview（iframe 内不可用），只能内联挂载在主窗口；
-                // 这里直接拒绝，避免开出一个只会白屏/报错的独立窗口
-                if (bundleName === 'browser') {
-                    return { status: 'error', message: 'browser application does not support separate window' };
-                }
-                const appConfig = ApplicationRegistry.getApplicationGUIConfig(bundleName) as
-                    Record<string, unknown> | undefined;
-                const appName = (appConfig?.name as string) || bundleName;
-
-                const appWindow = new BrowserWindow({
-                    width: 1100,
-                    height: 680,
-                    minWidth: 480,
-                    minHeight: 320,
-                    frame: false,
-                    icon: getWindowIcon(),
-                    title: appName,
-                    show: false,
-                    paintWhenInitiallyHidden: true,
-                    backgroundColor: '#1e1e1e', // 防止深色模式缩放窗口时露出原生白底
-                    webPreferences: {
-                        nodeIntegration: false,
-                        nodeIntegrationInSubFrames: true,
-                        contextIsolation: true,
-                        webviewTag: true,
-                        allowRunningInsecureContent: true,
-                        backgroundThrottling: true,
-                        preload: getRendererPreloadPath(),
-                        // zoom 按 webContents 独立存储，新窗口不会自动继承主窗口的缩放，
-                        // 必须显式给出初始值（后续变更由 displayZoomSync 广播）
-                        zoomFactor: computeEffectiveZoom()
-                    }
-                });
-
-                // 独立应用窗口也跟随缩放偏好：窗口内的 Ctrl+{+,-,0} 与主窗口一致
-                applicationWindowContents.add(appWindow.webContents);
-                displayZoomSync.add(appWindow);
-                appWindow.once('closed', () => displayZoomSync.remove(appWindow));
-
-                installWebviewHostHandlers(appWindow);
-                appWindow.setMenu(null);
-                appWindow.once('ready-to-show', () => {
-                    appWindow.show();
-                    // 应用的延迟加载（如 AgentOffice 自定义 agent 磁盘扫描 + MCP 同步）
-                    // 不阻塞窗口显示，窗口展示后在后台补齐 AgentRegistry 注册；
-                    // 子应用 UI 依赖的 worker 数据本身不依赖该注册。
-                    void ApplicationRegistry.ensureApplicationLoaded(bundleName);
-                });
-
-                // 统一加载壳页面，由壳页面根据 app 类型决定 iframe 内容
-                if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-                    const baseUrl = process.env['ELECTRON_RENDERER_URL'];
-                    const appUrl = new URL('application_window.html', baseUrl);
-                    appUrl.searchParams.set('applicationBundleName', bundleName);
-                    await appWindow.loadURL(appUrl.toString());
-                } else {
-                    const baseDir = path.join(__dirname, '..', 'renderer');
-                    await appWindow.loadFile(path.join(baseDir, 'application_window.html'), {
-                        query: { applicationBundleName: bundleName }
-                    });
-                }
-
-                return { status: 'ok' };
-            } catch (error) {
-                logger.error(`Failed to open app in new window: ${error}`);
-                return { status: 'error', message: String(error) };
-            }
+        registerElectronWindowControlHandlers(ipcMain, {
+            getWindowIcon,
+            getRendererPreloadPath,
+            computeEffectiveZoom,
+            displayZoomSync,
+            installWebviewHostHandlers,
+            rendererDir: path.join(__dirname, '..', 'renderer'),
+            applicationWindowContents
         });
 
         // registerNotificationAPIHandlers() 已在 createWindow 之前提前注册，

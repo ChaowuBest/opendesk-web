@@ -8,6 +8,7 @@ const sharedAppRegistrySource = readFileSync(
 );
 const rendererHtml = readFileSync(new URL('../../../renderer/index.html', import.meta.url), 'utf8');
 const mainSource = readFileSync(new URL('../../../main/main.ts', import.meta.url), 'utf8');
+const taskHandlerSource = readFileSync(new URL('../../../main/handlers/task-manager.ts', import.meta.url), 'utf8');
 
 function sourceBetween(source: string, start: string, end: string): string {
     const startIndex = source.indexOf(start);
@@ -132,10 +133,11 @@ describe('renderer fully-loaded guards', () => {
     });
 
     test('serves sidebar view preferences without waiting for workspace directory probes', () => {
+        expect(mainSource).toContain('registerTaskManagerHandlers(electronChannel');
         const handler = sourceBetween(
-            mainSource,
-            "ipcMain.handle('taskManager:getTaskView'",
-            "ipcMain.handle('taskManager:saveCollapsedGroups'"
+            taskHandlerSource,
+            "register('taskManager:getTaskView'",
+            "register('taskManager:saveCollapsedGroups'"
         );
         expect(handler).toContain('return getTaskView(');
         expect(handler).not.toMatch(/\bawait\b/);

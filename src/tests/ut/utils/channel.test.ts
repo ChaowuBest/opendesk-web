@@ -203,6 +203,62 @@ describe('ElectronMainChannel', () => {
         expect(ipcMain.listeners.has('value:set')).toBe(false);
         main.dispose();
     });
+
+    test('forwards senderFrameUrl when senderFrame is present', async () => {
+        const ipcMain = new FakeIpcMain();
+        const main = new ElectronMainChannel(ipcMain as unknown as IpcMain, {
+            sendTo: jest.fn(),
+            broadcast: jest.fn()
+        });
+        const event = { sender: { id: 7 }, senderFrame: { url: 'file:///app/index.html' } } as FakeIpcEvent & {
+            senderFrame: { url: string };
+        };
+        const received = jest.fn();
+
+        main.handle('frame:get', (channelEvent) => channelEvent);
+        main.on('frame:send', received);
+
+        expect(await ipcMain.invoke('frame:get', event)).toEqual({
+            senderId: '7',
+            senderFrameUrl: 'file:///app/index.html'
+        });
+        ipcMain.send('frame:send', event, 'ping');
+        expect(received).toHaveBeenCalledWith(
+            { senderId: '7', senderFrameUrl: 'file:///app/index.html' },
+            'ping'
+        );
+        main.dispose();
+    });
+
+    test('forwards senderFrameId alongside senderFrameUrl when frame identifiers are present', async () => {
+        const ipcMain = new FakeIpcMain();
+        const main = new ElectronMainChannel(ipcMain as unknown as IpcMain, {
+            sendTo: jest.fn(),
+            broadcast: jest.fn()
+        });
+        const event = {
+            sender: { id: 9 },
+            senderFrame: { url: 'file:///app/index.html', processId: 12, routingId: 34 }
+        } as FakeIpcEvent & {
+            senderFrame: { url: string; processId: number; routingId: number };
+        };
+        const received = jest.fn();
+
+        main.handle('frame:get', (channelEvent) => channelEvent);
+        main.on('frame:send', received);
+
+        expect(await ipcMain.invoke('frame:get', event)).toEqual({
+            senderId: '9',
+            senderFrameId: '12:34',
+            senderFrameUrl: 'file:///app/index.html'
+        });
+        ipcMain.send('frame:send', event, 'ping');
+        expect(received).toHaveBeenCalledWith(
+            { senderId: '9', senderFrameId: '12:34', senderFrameUrl: 'file:///app/index.html' },
+            'ping'
+        );
+        main.dispose();
+    });
 });
 
 describe('PlatformOptions', () => {

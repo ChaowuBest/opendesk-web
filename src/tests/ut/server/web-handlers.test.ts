@@ -286,6 +286,34 @@ describe('WebServerChannel disconnect & web core handlers', () => {
         const invalidSearch = await clientChannel.invoke<{ status: string }>('taskManager:searchTasks', 'ok', 0);
         expect(invalidSearch).toEqual({ status: 'error' });
 
+        // Shared taskView / favorite handlers via registerTaskManagerHandlers with web: origin
+        const initialTaskView = await clientChannel.invoke<{
+            status: string;
+            data: { favorited_tasks: string[]; legacy_favorites_migrated: boolean };
+        }>('taskManager:getTaskView');
+        expect(initialTaskView.status).toBe('ok');
+        expect(Array.isArray(initialTaskView.data.favorited_tasks)).toBe(true);
+
+        const toggledFav = await clientChannel.invoke<{
+            status: string;
+            data: { favorited_tasks: string[] };
+        }>('taskManager:toggleFavoriteTask', taskId);
+        expect(toggledFav).toEqual({ status: 'ok', data: { favorited_tasks: [taskId] } });
+
+        const unpinnedFav = await clientChannel.invoke<{
+            status: string;
+            data: { favorited_tasks: string[] };
+        }>('taskManager:toggleFavoriteTask', taskId);
+        expect(unpinnedFav).toEqual({ status: 'ok', data: { favorited_tasks: [] } });
+
+        const migratedFav = await clientChannel.invoke<{
+            status: string;
+            data: { favorited_tasks: string[]; legacy_favorites_migrated: boolean };
+        }>('taskManager:migrateLegacyFavorites', [taskId]);
+        expect(migratedFav.status).toBe('ok');
+        expect(migratedFav.data.legacy_favorites_migrated).toBe(true);
+        expect(migratedFav.data.favorited_tasks).toEqual([]);
+
         // Test export handlers in web mode
         const exportLogRes = await clientChannel.invoke<{
             status: string;
