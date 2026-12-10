@@ -185,4 +185,28 @@ describe('buildChildProcessEnv proxy injection', () => {
         const env = buildChildProcessEnv({ npm_config_strict_ssl: 'false' });
         expect(env.npm_config_strict_ssl).toBe('false');
     });
+
+    test('strips AgentGate/AgentMoss auth tokens from child process env', async () => {
+        const previous = {
+            OPENDESK_AGENT_AUTH_TOKEN: process.env.OPENDESK_AGENT_AUTH_TOKEN,
+            AGENT_GATE_AUTH_TOKEN: process.env.AGENT_GATE_AUTH_TOKEN,
+            AGENT_MOSS_AUTH_TOKEN: process.env.AGENT_MOSS_AUTH_TOKEN
+        };
+        process.env.OPENDESK_AGENT_AUTH_TOKEN = 'opendesk-secret';
+        process.env.AGENT_GATE_AUTH_TOKEN = 'gate-secret';
+        process.env.AGENT_MOSS_AUTH_TOKEN = 'moss-secret';
+        try {
+            const buildChildProcessEnv = await loadModule();
+            const env = buildChildProcessEnv();
+            // 模型执行 `env` / `printenv` 不能拿到安全网关的全局 token
+            expect(env.OPENDESK_AGENT_AUTH_TOKEN).toBeUndefined();
+            expect(env.AGENT_GATE_AUTH_TOKEN).toBeUndefined();
+            expect(env.AGENT_MOSS_AUTH_TOKEN).toBeUndefined();
+        } finally {
+            for (const [key, value] of Object.entries(previous)) {
+                if (value === undefined) delete process.env[key];
+                else process.env[key] = value;
+            }
+        }
+    });
 });

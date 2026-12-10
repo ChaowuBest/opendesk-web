@@ -7196,11 +7196,23 @@ class TaskView extends HTMLElement {
                 historyContainer.appendChild(el);
                 historyContainer.scrollTop = historyContainer.scrollHeight;
             }
+
+            // 兜底：主进程若因异常/事件丢失没发 attributionEnd，最多显示 90 秒后
+            // 自动移除。主进程侧已有 try/finally + 60s LLM 超时，这里是最后一道
+            // 保险（2026-11 鸿蒙实测：主进程漏发 end，界面「正在分析」挂了 5 分钟+）。
+            this._clearAttributionFallbackTimer();
+            this._attributionFallbackTimer = setTimeout(() => {
+                this._attributionFallbackTimer = null;
+                const container = this.getHistoryContainer();
+                const statusEl = container?.querySelector('[data-attribution-status="active"]');
+                if (statusEl) statusEl.remove();
+            }, 90000);
         };
 
         this._handleAttributionEnd = (data) => {
             // Only handle events for the current task
             if (data?.taskId !== this.task_id) return;
+            this._clearAttributionFallbackTimer();
             const historyContainer = this.getHistoryContainer();
             if (!historyContainer) return;
 
@@ -7220,8 +7232,17 @@ class TaskView extends HTMLElement {
         ].filter((unsubscribe) => typeof unsubscribe === 'function');
     }
 
+    /** 清理归因状态兜底定时器（end 事件 / 退订 / 重新订阅时调用） */
+    _clearAttributionFallbackTimer() {
+        if (this._attributionFallbackTimer) {
+            clearTimeout(this._attributionFallbackTimer);
+            this._attributionFallbackTimer = null;
+        }
+    }
+
     /** 只退订本视图自己的归因订阅，不影响同 renderer 中其他 task-view 的订阅 */
     _unsubscribeAttributionStatus() {
+        this._clearAttributionFallbackTimer();
         if (!this._attributionUnsubscribes) return;
         for (const unsubscribe of this._attributionUnsubscribes) {
             try {

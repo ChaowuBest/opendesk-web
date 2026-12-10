@@ -207,6 +207,13 @@ const GUIConfigSchema = z.object({
         .default('system')
         .describe('界面主题: system=跟随系统, light=浅色, dark=深色'),
     scale_factor: z.number().min(0.5).max(2.0).optional().default(1).describe('GUI 缩放系数 (0.5 ~ 2.0)'),
+    // 实时状态表格列宽（列索引 → 像素），由列宽拖动自动保存。
+    // ⚠️ 必须列进 schema：zod 对未知字段默认 strip，缺了它 setData 会把写入静默丢弃。
+    callsColWidths: z
+        .record(z.string(), z.number())
+        .optional()
+        .default({})
+        .describe('实时状态表格列宽（列索引 → 像素），由列宽拖动自动保存'),
     font_preset: z
         .enum(['default', 'lxgwwenkai'])
         .optional()
@@ -331,7 +338,14 @@ const TaskSettingSchema = z.object({
     // 删除送回收站在所有平台沙箱生效（Windows Detours / Linux LD_PRELOAD /
     // OH dynobox / macOS DYLD），统一回收站目录 <opendesk>/trash/<taskId>
     // 由宿主每次拉起传入。
-    shell_sandbox_del_to_trash: z.boolean().default(false)
+    shell_sandbox_del_to_trash: z.boolean().default(false),
+    // 覆盖已有文件前必须全量读过；大文件（>160KB）禁止整文件覆盖，引导精确编辑。
+    // 默认开（防止"只读了开头就重写"静默丢内容）。可用环境变量
+    // OPENDESK_ENFORCE_FILE_READ_BEFORE_WRITE=0 或本项关闭。
+    enforce_file_read_before_write: z
+        .boolean()
+        .default(true)
+        .describe('覆盖已有文件前必须全量读过；大文件禁止整文件覆盖（改用精确编辑）')
 });
 
 const NetworkConfigSchema = z.object({
@@ -505,6 +519,7 @@ function getSettingSchema() {
         gui_config: GUIConfigSchema.describe('桌面 GUI 设置').default({
             theme_preference: 'system',
             scale_factor: 1,
+            callsColWidths: {},
             font_preset: 'default',
             ctrl_enter_send: false,
             recent_workspaces: [],
@@ -540,7 +555,8 @@ function getSettingSchema() {
             interaction_timeout_sec: DEFAULT_INTERACTION_TIMEOUT_SEC,
             shell_path: '',
             shell_sandboxed: false,
-            shell_sandbox_del_to_trash: false
+            shell_sandbox_del_to_trash: false,
+            enforce_file_read_before_write: true
         }),
         network_config: NetworkConfigSchema.describe('网络设置').default({
             no_ssl: false,
@@ -845,10 +861,12 @@ export class Setting {
      * 与 setData 的区别：改动直接落在现有配置的 JSON 副本上，不用 schema 的规范化结果替换它
      * （不会 strip 未注册应用的配置、不会清理失效的 default_*_model 引用、不会填充默认值），
      * 也不触发需要新旧差异对比的应用级回调。落盘前只做一次 schema 校验，拒绝写出下次启动
-     * 无法解析的配置。提交后与 setData 一样通知全局订阅者（renderer 广播等），避免
-     * 「配置已落盘、界面却还在用旧值」。写盘失败时抛错，内存配置保持旧值。
+     * 无法解析的配置。提交后默认与 setData 一样通知全局订阅者（renderer 广播等），避免
+     * 「配置已落盘、界面却还在用旧值」；`notify:false` 用于列宽这类高频、无需广播的
+     * 纯展示配置，避免拖动列宽触发设置面板整体重渲染/子进程重启。
+     * 写盘失败时抛错，内存配置保持旧值。
      */
-    updateAndSave(mutator: (draft: SettingData) => void): void {
+    updateAndSave(mutator: (draft: SettingData) => void, options: { notify?: boolean } = {}): void {
         // 按 JSON 形状克隆；save 会排除仅当前运行有效的原始响应日志开关。
         const draft = JSON.parse(JSON.stringify(this.data)) as SettingData;
         mutator(draft);
@@ -860,7 +878,7 @@ export class Setting {
         const previousData = this.data;
         this.save(draft);
         this.data = draft;
-        Setting.notifyDataCommitted(previousData, this.data);
+        if (options.notify !== false) Setting.notifyDataCommitted(previousData, this.data);
     }
 
     /**

@@ -44,7 +44,30 @@ const RENDER_CONTENT_MAX_CHARS = 4000;
 const RENDER_CONTENT_MAX_LINES = 80;
 const DIFF_CONTEXT_LINES = 3;
 
-export const ENFORCE_FILE_READ_BEFORE_WRITE = false;
+/**
+ * 是否强制「覆盖已有文件前必须全量读过」。
+ *
+ * 运行时开关，默认**开**：
+ *   - 环境变量 `OPENDESK_ENFORCE_FILE_READ_BEFORE_WRITE=0/false/off/no` 关闭；
+ *   - setting.json 的 `task_config.enforce_file_read_before_write`。
+ *
+ * 历史：这里曾是编译期常量 false，partial read guard 写了但从未启用；且
+ * `recordReadFileState` 把 `isPartialView` 固定为 false，等于双重未生效
+ * （2026-11 实测：只读 10 行就能覆盖 3000 行文件，后 2990 行被静默丢掉）。
+ */
+export function isEnforceFileReadBeforeWriteEnabled(): boolean {
+    const env = process.env.OPENDESK_ENFORCE_FILE_READ_BEFORE_WRITE;
+    if (env !== undefined && env.trim() !== '') {
+        return !['0', 'false', 'off', 'no'].includes(env.trim().toLowerCase());
+    }
+    try {
+        const value = (Setting.getInstance().getData() as any)?.task_config?.enforce_file_read_before_write;
+        if (typeof value === 'boolean') return value;
+    } catch {
+        /* Setting 不可用（worker 早期/测试）→ 默认开 */
+    }
+    return true;
+}
 
 export type FileReadValidationFailureReason = 'not_read' | 'partial_view' | 'modified_since_read';
 
@@ -761,14 +784,15 @@ function recordReadFileState(
     stat: fs.Stats,
     content: string,
     offset: number,
-    limit?: number
+    limit: number | undefined,
+    isPartialView: boolean
 ): void {
     taskState?.getFileReadState().set(filePath, {
         content,
         timestamp: Math.floor(stat.mtimeMs),
         offset,
         limit,
-        isPartialView: false
+        isPartialView
     });
 }
 
@@ -800,6 +824,21 @@ function clearReadFileState(taskState: TaskState | undefined, filePath: string):
     taskState?.getFileReadState().delete(filePath);
 }
 
+function recordWriteReadState(
+    taskState: TaskState | undefined,
+    filePath: string,
+    content: string,
+    isPartialView = false
+): void {
+    if (!taskState) return;
+    try {
+        const stat = fs.statSync(filePath);
+        recordReadFileState(taskState, filePath, stat, content, 1, undefined, isPartialView);
+    } catch {
+        clearReadFileState(taskState, filePath);
+    }
+}
+
 export function validateFileWasReadForWrite(
     taskState: TaskState | undefined,
     filePath: string,
@@ -807,6 +846,18 @@ export function validateFileWasReadForWrite(
 ): FileReadValidationResult {
     if (!taskState) {
         return { ok: true };
+    }
+
+    // 新建文件不需要先读：必须先看文件是否存在，再查读状态。
+    // （顺序反了会把"写新文件"误判成 not_read。）
+    let stat: fs.Stats;
+    try {
+        stat = fs.statSync(filePath);
+    } catch (err: any) {
+        if (err?.code === 'ENOENT') {
+            return { ok: true };
+        }
+        throw err;
     }
 
     const state = taskState.getFileReadState().get(filePath);
@@ -822,18 +873,8 @@ export function validateFileWasReadForWrite(
         return {
             ok: false,
             reason: 'partial_view',
-            message: 'File has only been partially read. Read the full file with readFile before writing to it.'
+            message: 'File has only been partially read. Read the full file with readFile before overwriting it.'
         };
-    }
-
-    let stat: fs.Stats;
-    try {
-        stat = fs.statSync(filePath);
-    } catch (err: any) {
-        if (err?.code === 'ENOENT') {
-            return { ok: true };
-        }
-        throw err;
     }
 
     if (Math.floor(stat.mtimeMs) > state.timestamp) {
@@ -852,7 +893,7 @@ function validateFileWasReadForWriteIfEnabled(
     filePath: string,
     currentContent?: string
 ): FileReadValidationResult {
-    if (!ENFORCE_FILE_READ_BEFORE_WRITE) {
+    if (!isEnforceFileReadBeforeWriteEnabled()) {
         return { ok: true };
     }
 
@@ -994,7 +1035,7 @@ export class ReadFileTool extends BaseTool<typeof readFileSchema> {
             const size = stat.size;
 
             if (size === 0) {
-                recordReadFileState(taskState, filePath, stat, '', 1);
+                recordReadFileState(taskState, filePath, stat, '', 1, undefined, false);
                 return `[文件] ${filePath} · 空文件（0 行）`;
             }
 
@@ -1058,7 +1099,10 @@ export class ReadFileTool extends BaseTool<typeof readFileSchema> {
                 );
             }
 
-            recordReadFileState(taskState, filePath, stat, numberedContent, startLine, limit);
+            // 全量读 = 从第 1 行开始且读到文件末尾；否则标记部分读，
+            // 覆盖写入时要求重新全量读（partial read guard）。
+            const isPartialView = !(startLine === 1 && endIdx >= totalLines);
+            recordReadFileState(taskState, filePath, stat, numberedContent, startLine, limit, isPartialView);
             // 多行可读文本：正文保留真实换行与原文引号，不经过 JSON 转义包裹，
             // 首行元信息（固定 [文件] 标记）供 circuit-breaker / 渲染层识别
             const endLine = startLine + selectedLines.length - 1;
@@ -1875,7 +1919,27 @@ export class WriteFileTool extends BaseTool<typeof writeFileSchema> {
 
     async executeCommand(args: z.output<typeof writeFileSchema>, taskState?: TaskState): Promise<string> {
         const filePath = sanitizeLocalPath(args.path, getWorkingDirectory(taskState));
-        const validation = validateFileWasReadForWriteIfEnabled(taskState, filePath);
+
+        // 大文件检查必须**先于**读状态校验：超过 160KB 的文件根本读不了全量，
+        // 若先返回 partial_view「去完整读一遍」，模型会陷入无法满足的要求。
+        // 这里直接给准确出路：改用精确编辑。
+        if (args.mode !== 'append' && isEnforceFileReadBeforeWriteEnabled() && fs.existsSync(filePath)) {
+            try {
+                const stat = fs.statSync(filePath);
+                if (stat.size > READ_FILE_MAX_BYTES) {
+                    return `错误: 目标文件 ${filePath} 有 ${Math.ceil(stat.size / 1024)} KB，超过读取上限 ${READ_FILE_MAX_BYTES / 1024} KB，无法通过全量读取确认内容，禁止整文件覆盖。请改用 editFile 或 searchReplace 做精确替换（不会丢失未修改内容）。`;
+                }
+            } catch {
+                /* stat 失败交给后续写入逻辑报错 */
+            }
+        }
+
+        // 追加不破坏原内容，不要求先读（与 AgentMoss 的 append 豁免语义一致）；
+        // 整文件覆盖要求全量读。
+        const validation =
+            args.mode === 'append'
+                ? ({ ok: true } as FileReadValidationResult)
+                : validateFileWasReadForWriteIfEnabled(taskState, filePath);
         if (validation.ok === false) {
             return validation.message;
         }
@@ -1889,12 +1953,16 @@ export class WriteFileTool extends BaseTool<typeof writeFileSchema> {
             if (args.mode === 'append') {
                 const cleanContent = trimTrailingWhitespace(args.content);
                 await fs.promises.appendFile(filePath, cleanContent, 'utf8');
-                clearReadFileState(taskState, filePath);
+                // 追加只掌握了文件尾部；标记为部分读：允许后续精确编辑，
+                // 但整文件覆盖仍要求先全量读（避免静默丢掉未读内容）。
+                const fullContent = await fs.promises.readFile(filePath, 'utf8');
+                recordWriteReadState(taskState, filePath, fullContent, true);
                 return await buildWriteDiskEcho(filePath, '文件内容追加成功');
             } else {
                 const cleanContent = trimTrailingWhitespace(args.content);
                 await fs.promises.writeFile(filePath, cleanContent, 'utf8');
-                clearReadFileState(taskState, filePath);
+                // 整文件覆盖后内容由本工具写入，视为全量已读。
+                recordWriteReadState(taskState, filePath, cleanContent, false);
                 return await buildWriteDiskEcho(filePath, '文件内容写入成功');
             }
         } catch (err: any) {
@@ -2040,11 +2108,6 @@ export class EditFileTool extends BaseTool<typeof editFileSchema> {
     ): Promise<string> {
         const filePath = sanitizeLocalPath(args.filePath, getWorkingDirectory(taskState));
         const { oldString, newString, expectedReplacements = 1 } = args;
-        const validation = validateFileWasReadForWriteIfEnabled(taskState, filePath);
-        if (validation.ok === false) {
-            return validation.message;
-        }
-
         let content: string;
         try {
             content = await fs.promises.readFile(filePath, 'utf8');
@@ -2147,7 +2210,8 @@ export class EditFileTool extends BaseTool<typeof editFileSchema> {
         }
 
         await fs.promises.writeFile(filePath, result, 'utf8');
-        clearReadFileState(taskState, filePath);
+        // 精确编辑只改局部，编辑前已读取全文；写后更新状态，连续编辑无需重读。
+        recordWriteReadState(taskState, filePath, result, false);
         return await buildWriteDiskEcho(
             filePath,
             `成功替换 ${count} 处（首处位于原文件第 ${firstReplaceLine} 行）`,
@@ -2275,11 +2339,6 @@ export class SearchReplaceTool extends BaseTool<typeof searchReplaceSchema> {
     ): Promise<string> {
         const filePath = sanitizeLocalPath(args.filePath, getWorkingDirectory(taskState));
         const { oldString, newString } = args;
-        const validation = validateFileWasReadForWriteIfEnabled(taskState, filePath);
-        if (validation.ok === false) {
-            return validation.message;
-        }
-
         let content: string;
         try {
             content = await fs.promises.readFile(filePath, 'utf8');
@@ -2329,7 +2388,8 @@ export class SearchReplaceTool extends BaseTool<typeof searchReplaceSchema> {
         }
 
         await fs.promises.writeFile(filePath, result, 'utf8');
-        clearReadFileState(taskState, filePath);
+        // 精确替换只改局部；写后更新状态，连续编辑/替换无需重读。
+        recordWriteReadState(taskState, filePath, result, false);
         return await buildWriteDiskEcho(filePath, `成功替换 1 处（替换位于原文件第 ${replaceLine} 行）`, false);
     }
 }

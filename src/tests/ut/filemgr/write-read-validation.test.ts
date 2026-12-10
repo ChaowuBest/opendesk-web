@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import { TaskManagerState, TaskState } from '../../../main/aikernel/states/tasks';
 import {
-    ENFORCE_FILE_READ_BEFORE_WRITE,
+    isEnforceFileReadBeforeWriteEnabled,
     WriteFileTool,
     validateFileWasReadForWrite
 } from '../../../main/applications/filemgr/tools';
@@ -120,23 +120,29 @@ describe('write read-state validation helper', () => {
         expect(validateFileWasReadForWrite(undefined, filePath)).toEqual({ ok: true });
     });
 
-    test('keeps write tools non-enforcing while the soft switch is off', async () => {
+    test('write tools enforce by default; env var is the escape hatch', async () => {
         const tempDir = createTempDir();
         const filePath = path.join(tempDir, 'soft-switch.txt');
         fs.writeFileSync(filePath, 'before', 'utf8');
         const task = createTask(tempDir);
         const tool = new WriteFileTool();
 
-        const result = await tool.executeCommand(
-            {
-                path: filePath,
-                content: 'after'
-            },
-            task
-        );
+        // 默认开启 → 未读覆盖被拒
+        expect(isEnforceFileReadBeforeWriteEnabled()).toBe(true);
+        const denied = await tool.executeCommand({ path: filePath, content: 'after' }, task);
+        expect(denied).toContain('has not been read yet');
+        expect(fs.readFileSync(filePath, 'utf8')).toBe('before');
 
-        expect(ENFORCE_FILE_READ_BEFORE_WRITE).toBe(false);
-        expect(result).toContain('文件内容写入成功');
-        expect(fs.readFileSync(filePath, 'utf8')).toBe('after');
+        // 环境变量逃生门 → 放行
+        const prev = process.env.OPENDESK_ENFORCE_FILE_READ_BEFORE_WRITE;
+        process.env.OPENDESK_ENFORCE_FILE_READ_BEFORE_WRITE = '0';
+        try {
+            const allowed = await tool.executeCommand({ path: filePath, content: 'after' }, task);
+            expect(allowed).toContain('文件内容写入成功');
+            expect(fs.readFileSync(filePath, 'utf8')).toBe('after');
+        } finally {
+            if (prev === undefined) delete process.env.OPENDESK_ENFORCE_FILE_READ_BEFORE_WRITE;
+            else process.env.OPENDESK_ENFORCE_FILE_READ_BEFORE_WRITE = prev;
+        }
     });
 });

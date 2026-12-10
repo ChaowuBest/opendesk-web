@@ -22,13 +22,17 @@
 import { getHostRuntime } from '../../../platforms/runtime.js';
 import { spawn, execSync, type ChildProcess } from 'child_process';
 import { createServer } from 'net';
+import { randomBytes } from 'crypto';
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
 import type { Setting } from '../../utils/setting';
 import { getOpendeskDirectory } from '../../utils/setting.js';
 import { findExecutableInPath, mergeGlobalEnviron, asyncShellExec } from '../../utils/shellExec.js';
 import { getOpenDeskAppHost } from '../../../../packages/app-sdk/src/index.js';
 import { logger } from '../../utils/logger.js';
+import { redactUrlSecrets } from '../../utils/log-redaction.js';
+import { shouldInjectAuthHeader } from './auth-injection-scope.js';
 import { electron } from '../../../utils/electron.js';
 import { t } from '../../../locale/index.js';
 import {
@@ -128,6 +132,111 @@ class AgentGateBridge {
     /** agent-moss HTTP 健康状态缓存（运行时实时探测） */
     private _mossHealthy: boolean | null = null;
     private _lastMossHealthCheck = 0;
+    /** 与 AgentGate/AgentMoss 子进程共用的访问 token（首启生成后 0600 落盘） */
+    private _authToken: string | null = null;
+    /** webRequest 拦截器只注册一次（重复注册会覆盖旧监听器） */
+    private _authInjectorInstalled = false;
+    /** 诊断：只打印一次首个经过拦截器的请求 */
+    private _authInjectLogged = false;
+
+    /** token 落盘路径：hook（worker 线程）与主进程读同一份。 */
+    private _authTokenPath(): string {
+        return path.join(getOpendeskDirectory(), 'agentgate', 'auth_token');
+    }
+
+    /**
+     * 读取或生成访问 token。
+     *
+     * AgentGate 0.8.0 / AgentMoss 0.16.14 起默认开启鉴权，且各自 auto 生成 token——
+     * 两者互不认识，OpenDesk 作为唯一调用方统一注入同一份：
+     *   - 不注入的话，hook 调 /api/v1/analyze 会 401（worker 线程拿不到 gate 自动生成的 token）；
+     *   - AgentGate 调 AgentMoss 同理。
+     * 文件 0600，只有当前用户可读；生成失败时退回进程内 token（功能不受影响，重启后轮换）。
+     */
+    getAuthToken(): string {
+        if (this._authToken) return this._authToken;
+        const file = this._authTokenPath();
+        try {
+            const cached = fs.readFileSync(file, 'utf8').trim();
+            if (cached) {
+                this._authToken = cached;
+                return cached;
+            }
+        } catch {
+            /* 文件不存在 → 下面生成 */
+        }
+        const token = randomBytes(32).toString('hex');
+        try {
+            fs.mkdirSync(path.dirname(file), { recursive: true });
+            fs.writeFileSync(file, token, { mode: 0o600 });
+        } catch (err) {
+            logger.warn(`[AgentGateBridge] token 落盘失败（仅本次进程内有效）: ${err}`);
+        }
+        this._authToken = token;
+        return token;
+    }
+
+    /**
+     * 给界面发往 AgentGate / AgentMoss 的请求自动补 `Authorization: Bearer`。
+     *
+     * 为什么不在 renderer 里逐处加头：界面是跨源的（dev 下 http://localhost:5173，
+     * 打包后 file://），拿 token 要经 IPC，任何一处漏带就是 401；且 dashboard 被
+     * innerHTML 注入后，其内部相对路径的 fetch 也不受我们控制。放在主进程的
+     * webRequest 层统一处理，对界面完全透明，也不会漏。
+     *
+     * 只对**当前由本 bridge 拉起的两个端口**生效，其他本地服务不受影响。
+     * 端口之外还按发起请求的 frame 收紧：只允许应用顶层窗口和两个内部
+     * dashboard/console iframe，外部 iframe / webview 不再自动带 token。
+     */
+    private _installAuthHeaderInjector(): void {
+        if (this._authInjectorInstalled) return;
+        try {
+            const { session } = electron();
+            if (!session?.defaultSession) {
+                // 非 Electron 环境（CLI/headless）：没有渲染进程，不存在需要注入头的
+                // 界面请求（hook 自己带 Bearer）。此前直接解引用 undefined →
+                // 每次 CLI 启动刷一条「安装注入器失败」误导性 warn（2026-11 实测）。
+                this._authInjectorInstalled = true;
+                return;
+            }
+            session.defaultSession.webRequest.onBeforeSendHeaders(
+                { urls: ['http://127.0.0.1/*', 'http://localhost/*', 'http://[::1]/*'] },
+                (details, callback) => {
+                    try {
+                        const token = this._authToken;
+                        const frame = details.frame;
+                        const hit =
+                            !!token &&
+                            shouldInjectAuthHeader({
+                                url: details.url,
+                                frameUrl: frame?.url ?? null,
+                                frameIsTopLevel: frame?.parent === null,
+                                webContentsType: details.webContents?.getType() ?? null,
+                                gatePort: this.gateState.port,
+                                mossPort: this.mossState.port
+                            });
+                        if (!this._authInjectLogged) {
+                            this._authInjectLogged = true;
+                            logger.info(
+                                `[AgentGateBridge] 注入器首个请求: ${redactUrlSecrets(details.url)} ` +
+                                    `gate=${this.gateState.port} moss=${this.mossState.port} hit=${hit}`
+                            );
+                        }
+                        if (hit) {
+                            details.requestHeaders['Authorization'] = `Bearer ${token}`;
+                        }
+                    } catch {
+                        /* URL 解析失败 / frame 已销毁：原样放行 */
+                    }
+                    callback({ requestHeaders: details.requestHeaders });
+                }
+            );
+            this._authInjectorInstalled = true;
+            logger.info('[AgentGateBridge] 已安装 Authorization 自动注入（AgentGate/AgentMoss 端口）');
+        } catch (err) {
+            logger.warn(`[AgentGateBridge] 安装 Authorization 注入器失败: ${err}`);
+        }
+    }
 
     static getInstance(): AgentGateBridge {
         if (!AgentGateBridge.instance) {
@@ -218,17 +327,46 @@ class AgentGateBridge {
         } catch {
             /* CLI 模式或 worker 线程中 electron 不可用 */
         }
-        // 2. import.meta.dirname 回退：编译产物位于 dist/main/ 下，
-        //    上溯 1 级即 app 根目录（打包和 CLI 开发模式均适用）
+        // 2. 从自身模块目录向上查找含预装包的祖先。
+        //    CLI 产物是 dist/cli/opendesk（单文件 bundle），只上溯 1 级到 dist/ 没有
+        //    node_modules → 此前回退到 process.cwd()。从非项目目录启动 CLI 时，
+        //    cwd 里找不到 @kenhkl/agent-gate，网关**静默 fail-open**（2026-11 实测：
+        //    在项目根之外跑压测，所有工具调用未经审查且只有一条 warn）。
+        //    改为按「可执行文件位置」定位，最多上溯 6 级，命中 node_modules/@kenhkl 即停。
         try {
-            const rootFromDirname = toSubprocessRunnableRoot(path.resolve(import.meta.dirname, '..'));
-            if (fs.existsSync(path.join(rootFromDirname, 'node_modules'))) {
-                return rootFromDirname;
+            let dir = path.resolve(import.meta.dirname);
+            for (let i = 0; i < 6; i++) {
+                const candidate = toSubprocessRunnableRoot(dir);
+                if (fs.existsSync(path.join(candidate, 'node_modules', '@kenhkl', 'agent-gate', 'package.json'))) {
+                    return candidate;
+                }
+                const parent = path.dirname(dir);
+                if (parent === dir) break;
+                dir = parent;
             }
         } catch {
             /* import.meta.dirname 不可用 */
         }
-        // 3. CLI 模式：process.cwd() 是项目根目录
+        // 2b. 兜底：按 CLI 入口文件（process.argv[1]）向上查找。
+        //    打包格式变化（CJS）时 import.meta.dirname 不可用，但入口文件位置始终可靠。
+        try {
+            const entry = process.argv[1] ? path.resolve(process.argv[1]) : '';
+            if (entry) {
+                let dir = path.dirname(entry);
+                for (let i = 0; i < 6; i++) {
+                    const candidate = toSubprocessRunnableRoot(dir);
+                    if (fs.existsSync(path.join(candidate, 'node_modules', '@kenhkl', 'agent-gate', 'package.json'))) {
+                        return candidate;
+                    }
+                    const parent = path.dirname(dir);
+                    if (parent === dir) break;
+                    dir = parent;
+                }
+            }
+        } catch {
+            /* argv 不可用 */
+        }
+        // 3. 最后回退：process.cwd()
         return path.resolve(process.cwd());
     }
 
@@ -457,6 +595,9 @@ class AgentGateBridge {
         this._lastError = null;
         // 保存当前配置，供崩溃/退出后的自动重启（exit/spawn error 回调）读取 enabled 状态
         this._currentSetting = settingInstance;
+        // 界面请求自动带 Bearer：先确保 token 已生成，再装拦截器
+        this.getAuthToken();
+        this._installAuthHeaderInjector();
 
         // 包已作为 OpenDesk 的 dependencies 预装到 node_modules（离线 npm install 一次即就绪），
         // 不再运行时 npm install 到 extensions 目录。仅做存在性校验。
@@ -603,13 +744,61 @@ class AgentGateBridge {
 
         // Build env: LLM + custom rules for AgentMoss
         const extraEnv: Record<string, string> = { NODE_ENV: 'production' };
+        // AgentMoss 0.17.22 起 root 启动不再猜测「真实用户」，数据目录固定为当前
+        // 用户的 ~/.config/agentmoss（root 下即 /root）。这里显式指定，避免默认
+        // 逻辑变化导致 config/runtime/token 路径漂移；普通用户下与旧版一致。
+        const mossDataDir = path.join(os.homedir(), '.config', 'agentmoss');
+        extraEnv['AGENT_MOSS_DATA_DIR'] = mossDataDir;
         // 归属实例标识：health 端点返回 instance 字段。同机多套 agentmoss 并存时，
         // 第三方探测（如 xiaoO install.sh / bridge.py 扫 9090-9095）按 instance 过滤，
         // 避免把 OpenDesk 的 agent-moss 当成自己的服务误停/误连。xiaoO 期望 xiaoo，
         // 这里注入 opendesk 使两者区分。
         if (state.name === 'agent-moss') {
             extraEnv['AGENT_MOSS_INSTANCE'] = 'opendesk';
+            // 链状态按实例隔离：不与 xiaoO 共用 ~/.agentmoss/stateful_chains.db
+            extraEnv['AGENT_MOSS_STATE_DIR'] = path.join(getOpendeskDirectory(), 'agentmoss-state');
+        } else if (state.name === 'agent-gate') {
+            // AgentGate 的 Moss 客户端会读 AgentMoss 端口文件并覆盖 MOSS_URL；
+            // 给独立数据目录，避免读到共享目录里别的实例（xiaoO）的端口文件。
+            extraEnv['AGENT_MOSS_DATA_DIR'] = path.join(getOpendeskDirectory(), 'agentmoss-gate');
+            extraEnv['AGENT_MOSS_INSTANCE'] = 'opendesk';
         }
+        // 鉴权：AgentGate 0.8.0 / AgentMoss 0.16.14 起默认开启，且各自 auto 生成 token。
+        // 这里统一注入同一份，保证 hook（worker 线程）、看板、console 都能通过；
+        // 不注入的话 hook 调 /api/v1/analyze 会 401。
+        const authToken = this.getAuthToken();
+        if (state.name === 'agent-moss') {
+            extraEnv['AGENT_MOSS_AUTH_TOKEN'] = authToken;
+        } else {
+            extraEnv['AGENT_GATE_AUTH_TOKEN'] = authToken;
+            // agent-gate 要替界面去调 agent-moss（MOSS_URL 指向本机那个子进程），
+            // 所以它同样需要 AgentMoss 的 token。不传的话它会退到默认路径
+            // ~/.config/agentmoss/auth_token —— 那可能属于同机另一个（Python 版）
+            // AgentMoss，两者 token 不同 → 每次 analyze 都 401 → fail-closed，
+            // 表现就是"任何 prompt 都提示 AgentMoss returned 401"。
+            extraEnv['AGENT_MOSS_AUTH_TOKEN'] = authToken;
+        }
+        // 不要把 token 写进主进程 process.env：工具 shell、MCP、插件子进程都会继承
+        // process.env，一句 `env` 就能把 AgentGate 全局 token 交给模型。hook 通过
+        // _authTokenPath() 的 0600 文件读取同一份 token（见 hook.ts resolveAuthToken）。
+        // 主进程的 skillAttribution 等也按同一数据目录读 token 统计，保持与子进程一致。
+        process.env.AGENT_MOSS_DATA_DIR = mossDataDir;
+        // 跨源白名单：界面（renderer）调 127.0.0.1 是**跨源**——dev 下页面是
+        // http://localhost:5173，打包后是 file://（浏览器发 `Origin: null`）。
+        // AgentGate 0.8.0 / AgentMoss 0.16.14 默认开跨源拦截，不放行的话连
+        // /api/v1/health 都 403，表现就是"图标绿灯但面板显示未连接"。
+        // 这里只放行界面自己的来源，不关拦截（其他网页仍然进不来）。
+        const rendererOrigin = (() => {
+            const url = process.env.ELECTRON_RENDERER_URL || '';
+            try {
+                return url ? new URL(url).origin : 'null';
+            } catch {
+                return 'null';
+            }
+        })();
+        const corsOrigins = Array.from(new Set([rendererOrigin, 'null', 'file://'])).join(',');
+        extraEnv['AGENT_MOSS_CORS_ORIGINS'] = corsOrigins;
+        extraEnv['AGENT_GATE_CORS_ORIGINS'] = corsOrigins;
         const gateArgs: string[] = ['server', '--port', String(state.port), '--host', '127.0.0.1'];
         if (settingInstance) {
             extraEnv['AGENT_MOSS_LLM_BASE_URL'] = '';
@@ -647,6 +836,32 @@ class AgentGateBridge {
                     if (appCfg.customRules && Array.isArray(appCfg.customRules)) {
                         extraEnv['AGENT_MOSS_CUSTOM_RULES'] = JSON.stringify(appCfg.customRules);
                     }
+                    // 历史保留策略（AgentGate 原始账本 + AgentMoss 派生缓存）。
+                    // 界面只暴露：归档开关 + 开始归档条数 + 删除老归档 MB。
+                    // 关闭归档：阈值置 0，AgentGate 视为 disabled，历史全部保留。
+                    const archiveEnabled = appCfg.historyArchiveEnabled !== false;
+                    const maxRecords = Number(appCfg.historyMaxRecords) || 100000;
+                    const maxMb = Number(appCfg.historyMaxMb) || 512;
+                    const archiveMb = Number(appCfg.archiveMaxMb) || 512;
+                    extraEnv['AGENT_GATE_ARCHIVE_THRESHOLD'] = archiveEnabled ? String(maxRecords) : '0';
+                    extraEnv['AGENT_GATE_ARCHIVE_KEEP'] = archiveEnabled
+                        ? String(Math.max(1, Math.floor(maxRecords / 2)))
+                        : '0';
+                    extraEnv['AGENT_GATE_ARCHIVE_THRESHOLD_MB'] = archiveEnabled ? String(maxMb) : '0';
+                    extraEnv['AGENT_GATE_ARCHIVE_KEEP_MB'] = archiveEnabled
+                        ? String(Math.max(1, Math.floor(maxMb / 2)))
+                        : '0';
+                    extraEnv['AGENT_GATE_ARCHIVE_MAX_MB'] = archiveEnabled ? String(archiveMb) : '0';
+                    extraEnv['AGENT_MOSS_CHAIN_MAX_NODES'] = String(maxRecords);
+                    extraEnv['AGENT_MOSS_CHAIN_RETAIN_NODES'] = String(Math.max(1, Math.floor(maxRecords / 2)));
+                    // AgentMoss review 白名单：归档后刷新派生状态要读 AgentGate 的存储路径。
+                    // Moss 是独立进程，拿不到 gate 的 AGENT_GATE_DATA_DIR / --db-path，必须显式告知；
+                    // 否则 review 返回 403，归档后旧动作会一直留在组合分析缓存里（2026-11 修）。
+                    const reviewPaths: string[] = [this.getAgentGateDataDir()];
+                    if (appCfg.jsonDataDir) reviewPaths.push(appCfg.jsonDataDir);
+                    if (appCfg.dbPath) reviewPaths.push(path.dirname(appCfg.dbPath));
+                    const prevReviewPaths = extraEnv['AGENT_MOSS_REVIEW_PATHS'] || '';
+                    extraEnv['AGENT_MOSS_REVIEW_PATHS'] = [...reviewPaths, prevReviewPaths].filter(Boolean).join(',');
                     // 存储类型：sqlite 时传 --db-path，json 时传环境变量
                     // 未配置时：鸿蒙默认 json，其他默认 sqlite
                     const storageType =
@@ -707,10 +922,9 @@ class AgentGateBridge {
                       // --db-path 已在上方的 gateArgs 中添加
                       // 多 session 分析开关：agent-gate 据此组装跨会话 session_history
                       // 并控制 stateful_incremental 注入（见 AgentGate ts/src/shared/normalizer.ts）。
-                      // 关闭时不传（缺省单 session），开启时设 1。
-                      if (appCfg?.multiSessionAnalysis === true) {
-                          gateEnv['AGENT_GATE_MULTI_SESSION'] = '1';
-                      }
+                      // 必须显式传 0/1：AgentGate 的缺省值是「开启」，不传 0 会导致
+                      // OpenDesk 设置页关闭后实际仍在分析（2026-11 修复）。
+                      gateEnv['AGENT_GATE_MULTI_SESSION'] = appCfg?.multiSessionAnalysis === true ? '1' : '0';
                       logger.info(
                           `[AgentGateBridge] Storage: ${storageType}, data dir: ${gateEnv['AGENT_GATE_DATA_DIR'] || '(sqlite default)'}, multiSession: ${appCfg?.multiSessionAnalysis === true ? 'on' : 'off'}`
                       );

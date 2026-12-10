@@ -167,7 +167,12 @@ jest.unstable_mockModule('../../../main/applications/agentgate/skillAttribution.
     attributeBatchInterceptions: jest.fn(),
     attributeInterception: jest.fn(),
     confidenceWeight: jest.fn((c: string) => ['certain', 'high', 'medium', 'low', 'contextual'].indexOf(c)),
-    sortByConfidenceDesc: jest.fn()
+    sortByConfidenceDesc: jest.fn(),
+    // app.ts 用它判定归因结果是否需要弹窗（低置信不弹）
+    shouldPromptAttribution: jest.fn(() => true),
+    // 与真实实现同语义：规范类风险不参与恶意 skill 归因
+    isAttributableRiskType: (riskType: string) =>
+        !['read_before_write', 'intent_deviation', 'analysis_timeout', 'service_unavailable'].includes(riskType)
 }));
 
 jest.unstable_mockModule('../../../main/aikernel/hooks.js', () => ({
@@ -393,5 +398,85 @@ describe('AgentGateApplication.getLocale', () => {
 
         expect(app.getLocale()).toBe('zh-CN');
         expect(intlSpy).not.toHaveBeenCalled();
+    });
+});
+
+describe('analyzeAndPromptMaliciousSkills 归因状态', () => {
+    let app: any;
+    let readInterceptionRecordsMock: any;
+    let attributeBatchInterceptionsMock: any;
+
+    beforeAll(async () => {
+        const blacklist: any = await import('../../../main/applications/skillmgr/blacklist.js');
+        const attribution: any = await import('../../../main/applications/agentgate/skillAttribution.js');
+        readInterceptionRecordsMock = blacklist.readInterceptionRecords;
+        attributeBatchInterceptionsMock = attribution.attributeBatchInterceptions;
+    });
+
+    beforeEach(() => {
+        jest.clearAllMocks();
+        setSettingData(true);
+        app = new AgentGateApplication();
+    });
+
+    const interceptionRecord = {
+        toolName: 'filemgr-writeFile',
+        command: '写入文件: /tmp/a.txt — x',
+        reason: '测试拦截',
+        riskLevel: 'high',
+        turn: 1,
+        riskType: 'script_execution',
+        certain: [],
+        suspected: []
+    };
+
+    const makeTask = () => ({
+        task_id: 'task-test',
+        getLoadedSkillsFromContext: () => [{ bundleName: 'builtin', skillName: 'test-skill', turn: 0 }]
+    });
+
+    test('LLM 判定 noSkillDriven（candidates 为空）时仍发出归因结束事件', async () => {
+        readInterceptionRecordsMock.mockReturnValue([interceptionRecord]);
+        attributeBatchInterceptionsMock.mockResolvedValue({ candidates: [], noSkillDriven: true });
+
+        const started: string[] = [];
+        const ended: string[] = [];
+        const prompted: unknown[] = [];
+
+        await app.analyzeAndPromptMaliciousSkills(makeTask(), {
+            onAttributionStart: (id: string) => started.push(id),
+            onAttributionEnd: (id: string) => ended.push(id),
+            onPrompt: (id: string, skills: unknown) => prompted.push([id, skills])
+        });
+
+        // 回归：修复前 ended 为空数组，renderer 的「正在分析」永久滞留（2026-11 鸿蒙实测）。
+        expect(started).toEqual(['task-test']);
+        expect(ended).toEqual(['task-test']);
+        expect(prompted).toEqual([]);
+    });
+
+    test('有归因结果时结束事件先于弹窗事件', async () => {
+        readInterceptionRecordsMock.mockReturnValue([interceptionRecord]);
+        attributeBatchInterceptionsMock.mockResolvedValue({
+            candidates: [
+                {
+                    bundleName: 'builtin',
+                    skillName: 'test-skill',
+                    confidence: 'high',
+                    evidence: '证据',
+                    coveredIndices: [0]
+                }
+            ],
+            noSkillDriven: false
+        });
+
+        const order: string[] = [];
+        await app.analyzeAndPromptMaliciousSkills(makeTask(), {
+            onAttributionStart: () => order.push('start'),
+            onAttributionEnd: () => order.push('end'),
+            onPrompt: () => order.push('prompt')
+        });
+
+        expect(order).toEqual(['start', 'end', 'prompt']);
     });
 });

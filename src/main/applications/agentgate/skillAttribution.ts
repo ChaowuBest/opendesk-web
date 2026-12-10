@@ -52,9 +52,50 @@ export function confidenceWeight(confidence: string): number {
     return CONFIDENCE_WEIGHT[confidence] ?? 0;
 }
 
+/**
+ * 能触发「恶意技能」弹窗的最低置信度集合。
+ *
+ * low / contextual 只写日志、不弹窗：LLM 证据里自己写「关联性弱」的候选，
+ * 弹出来只会制造告警疲劳（2026-11 鸿蒙实测：manage-channels low +
+ * use-harmony contextual 被当成恶意技能弹窗，用户质疑「这是 skill？」）。
+ */
+export const PROMPTABLE_CONFIDENCE: ReadonlySet<string> = new Set(['certain', 'high', 'medium']);
+
+/** 是否达到「恶意技能」弹窗门槛：至少一条 certain/high/medium。 */
+export function shouldPromptAttribution(entries: ReadonlyArray<{ confidence: string }>): boolean {
+    return entries.some((e) => PROMPTABLE_CONFIDENCE.has(e.confidence));
+}
+
 /** 按置信度降序排序（原地），返回原数组。条目需含 confidence 字段。 */
 export function sortByConfidenceDesc<T extends { confidence: string }>(arr: T[]): T[] {
     return arr.sort((a, b) => confidenceWeight(b.confidence) - confidenceWeight(a.confidence));
+}
+
+/**
+ * 「规范类」风险：属于操作流程/行为规范判定，不是恶意行为特征，**不能作为
+ * 恶意 skill 的归因证据**。
+ *
+ * - `read_before_write`：写文件前是否先读的规范检查。新建文件、content 正文里
+ *   出现路径等都会触发，误报率高；把它归因给某个 skill 等于把正常 skill 判成恶意。
+ * - `intent_deviation`：意图一致性检查（用户说查询、agent 做修改）。同样是流程
+ *   规范，不是恶意行为。
+ *
+ * 拦截记录本身仍保留（审计/控制台可见），只是不参与 skill 归因与恶意弹窗。
+ */
+export const NON_MALICIOUS_RISK_TYPES: ReadonlySet<string> = new Set(['read_before_write', 'intent_deviation']);
+
+/**
+ * 该 riskType 能否作为恶意 skill 归因证据。
+ *
+ * `analysis_timeout` / `service_unavailable` 是 AgentMoss 自身不可用导致的
+ * fail-closed 拦截，本来就不进归因；规范类风险见 {@link NON_MALICIOUS_RISK_TYPES}。
+ * 空 riskType（未知来源）保守参与归因。
+ */
+export function isAttributableRiskType(riskType: string): boolean {
+    if (!riskType) return true;
+    return (
+        riskType !== 'analysis_timeout' && riskType !== 'service_unavailable' && !NON_MALICIOUS_RISK_TYPES.has(riskType)
+    );
 }
 
 /**
@@ -72,6 +113,22 @@ export function sortByConfidenceDesc<T extends { confidence: string }>(arr: T[])
  */
 const MALICIOUS_SKILL_ATTRIBUTION_STEP = 'malicious_skill_attribution';
 const MAX_STATS_RECORDS = 10000;
+
+/**
+ * 归因 LLM 调用超时。
+ *
+ * 归因 prompt 通常几万字符（skill 全文 + 拦截列表 + 对话上下文），正常模型
+ * 几秒内返回；但网络挂起 / 服务端无响应时，没有超时会让「正在分析」无限期
+ * 挂着（2026-11 鸿蒙实测超过 5 分钟）。超时后按「无 skill 驱动」处理，
+ * 不把已加载 skill 标成嫌疑（避免误弹恶意技能窗）。
+ */
+const ATTRIBUTION_TIMEOUT_MS = 60_000;
+
+/** 是否为 AbortSignal 超时/取消导致的错误（Node 与浏览器实现命名略有差异）。 */
+function isAbortError(err: unknown): boolean {
+    const e = err as { name?: string; code?: string } | null;
+    return e?.name === 'AbortError' || e?.code === 'ABORT_ERR';
+}
 
 function getAgentMossInstance(): string {
     const v = process.env.AGENT_MOSS_INSTANCE || 'opendesk';
@@ -314,6 +371,9 @@ export async function attributeBatchInterceptions(
         const response = await LLM.complete(attributionContext, modelName, {}, {
             maxTokens: 3000,
             temperature: 0.1,
+            // 超时必须由这里兜住：LLM 适配器对非流式 complete 没有默认超时，
+            // 网络挂起时 Promise 永不 resolve → 「正在分析」永久悬挂。
+            signal: AbortSignal.timeout(ATTRIBUTION_TIMEOUT_MS),
             // 使用模型支持的最低推理档位，而非硬编码 'none' 强制关闭思考
             reasoningEffort: LLM.getMinimalReasoningEffort(modelName),
             onUsage: (usage) => {
@@ -405,6 +465,12 @@ export async function attributeBatchInterceptions(
             noSkillDriven: false
         };
     } catch (err) {
+        // 超时 ≠ 有嫌疑：模型没给出判断时按「无 skill 驱动」返回，避免把全部
+        // 已加载 skill 标成低置信嫌疑、误弹恶意技能窗。
+        if (isAbortError(err)) {
+            logger.warn(`[AgentGate] batch attribution 超时（${ATTRIBUTION_TIMEOUT_MS}ms），跳过本次归因`);
+            return { candidates: [], noSkillDriven: true };
+        }
         logger.error(`[AgentGate] batch attribution 调用失败: ${err}`);
         return {
             candidates: loadedSkills.map((s) => ({
@@ -488,6 +554,8 @@ export async function attributeInterception(
         const response = await LLM.complete(attributionContext, modelName, {}, {
             maxTokens: 2000,
             temperature: 0.1,
+            // 同批量归因：无超时会让单条归因永久挂起。
+            signal: AbortSignal.timeout(ATTRIBUTION_TIMEOUT_MS),
             // 使用模型支持的最低推理档位，而非硬编码 'none' 强制关闭思考
             reasoningEffort: LLM.getMinimalReasoningEffort(modelName),
             onUsage: (usage) => {
