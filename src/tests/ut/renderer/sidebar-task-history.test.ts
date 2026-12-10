@@ -1420,4 +1420,235 @@ describe('sidebar task history', () => {
             restore();
         }
     });
+
+    test('日期分组标题带右向箭头且箭头随文字渲染', () => {
+        // 箭头必须放在分类名称的后边（紧跟文字），不能游离到行尾固定列
+        setupHistory();
+        const chevrons = sidebar.querySelectorAll('.sb-date-title .sb-date-chevron');
+        expect(chevrons).toHaveLength(3);
+        for (const chevron of chevrons) {
+            // 文字是 title 的第一个子节点，箭头紧随其后
+            expect(chevron.previousSibling?.nodeType).toBe(3);
+            expect((chevron.previousSibling as Text).textContent?.trim()).not.toBe('');
+            expect(chevron.querySelector('svg')).not.toBeNull();
+        }
+    });
+
+    test('日期分组默认展开，点击标题收起后重渲染仍保持收起', () => {
+        setupHistory();
+        const group = sidebar.querySelector('[data-group-id="today"]');
+        expect(group.hasAttribute('data-collapsed')).toBe(false);
+
+        group.querySelector('.sb-date-title').click();
+        expect(group.hasAttribute('data-collapsed')).toBe(true);
+        expect(sidebar._collapsedDateGroupIds.has('today')).toBe(true);
+
+        // 收起状态存内存集合：任务列表更新驱动整树重渲染后必须保持
+        sidebar.reloadTaskList();
+        const rerendered = sidebar.querySelector('[data-group-id="today"]');
+        expect(rerendered.hasAttribute('data-collapsed')).toBe(true);
+        // 其他分组不受影响
+        expect(sidebar.querySelector('[data-group-id="pinned"]').hasAttribute('data-collapsed')).toBe(false);
+    });
+
+    test('收起的日期分组重渲染后仍收起，点击标题重新展开', () => {
+        setupHistory();
+        sidebar._collapsedDateGroupIds.add('today');
+        sidebar.reloadTaskList();
+        const group = sidebar.querySelector('[data-group-id="today"]');
+        expect(group.hasAttribute('data-collapsed')).toBe(true);
+
+        group.querySelector('.sb-date-title').click();
+        expect(group.hasAttribute('data-collapsed')).toBe(false);
+        expect(sidebar._collapsedDateGroupIds.has('today')).toBe(false);
+        expect(group.querySelector('.sb-task-row[data-task_id="root"]')).not.toBeNull();
+    });
+
+    test('收起的日期分组任务行保留在 DOM 上且带 inert，隐藏交给 CSS', () => {
+        // display:none 直接由 data-collapsed 属性驱动，不写内联样式：
+        // 展开动画需要面板先以目标高度参与布局再过渡
+        setupHistory();
+        sidebar._collapsedDateGroupIds.add('today');
+        sidebar.reloadTaskList();
+        const group = sidebar.querySelector('[data-group-id="today"]');
+        const body = group.querySelector('.sb-task-group-body');
+        expect(body.hasAttribute('inert')).toBe(true);
+        expect(group.querySelector('.sb-task-row[data-task_id="root"]')).not.toBeNull();
+        expect(body.getAttribute('style') ?? '').not.toContain('display');
+        // inert 必须在 body 模板源头输出，不靠事后字符串 replace 注入：
+        // replace 依赖模板字面量，模板一改就静默丢 inert（隐藏行对键盘/AT 可达）
+        expect(sidebar._buildTaskGroupBody({ id: 'today', items: [] }, 'today', true)).toContain(
+            '<div class="sb-task-group-body" inert>'
+        );
+    });
+
+    test('点击收起的分组标题重新展开并触发高度过渡动画', async () => {
+        // 用 observe 劫持 style.height 的写入：高度过渡是先提交起始高度再过渡到目标高度
+        setupHistory();
+        sidebar._collapsedDateGroupIds.add('today');
+        sidebar.reloadTaskList();
+        const group = sidebar.querySelector('[data-group-id="today"]');
+        const body = group.querySelector('.sb-task-group-body');
+        const heights: string[] = [];
+        const observer = new Proxy(body.style, {
+            set(target, property, value) {
+                if (property === 'height') heights.push(String(value));
+                return Reflect.set(target, property, value);
+            }
+        });
+        Object.defineProperty(body, 'style', { configurable: true, value: observer });
+        // linkedom 没有布局：探针 rect 直接给目标高度，让起始/目标高度可断言
+        body.getBoundingClientRect = () => ({ height: 29 }) as DOMRect;
+        // linkedom 没有 Web Animations：stub 一个 running 状态的 finished 让过渡中间态可断言；
+        // 前置一条 finished 动画，守卫实现按 running 过滤而不是取 [0]
+        // （finished 动画的 finished 是已 resolve 的 promise，reject 会变成未处理拒绝）
+        let resolveFinished: (() => void) | undefined;
+        (body as any).getAnimations = () => [
+            { playState: 'finished', finished: Promise.resolve() },
+            { playState: 'running', finished: new Promise<void>((resolve) => (resolveFinished = resolve)) }
+        ];
+
+        group.querySelector('.sb-date-title').click();
+        expect(group.hasAttribute('data-collapsed')).toBe(false);
+        expect(heights).toEqual(['0px', '29px']);
+        expect(body.classList.contains('is-animating')).toBe(true);
+        expect(body.hasAttribute('inert')).toBe(false);
+
+        resolveFinished?.();
+        await Promise.resolve();
+        expect(body.classList.contains('is-animating')).toBe(false);
+        expect(body.getAttribute('style') ?? '').not.toContain('height');
+    });
+    test('点击展开的分组标题收起并触发高度过渡动画', async () => {
+        setupHistory();
+        const group = sidebar.querySelector('[data-group-id="today"]');
+        const body = group.querySelector('.sb-task-group-body');
+        const heights: string[] = [];
+        const observer = new Proxy(body.style, {
+            set(target, property, value) {
+                if (property === 'height') heights.push(String(value));
+                return Reflect.set(target, property, value);
+            }
+        });
+        Object.defineProperty(body, 'style', { configurable: true, value: observer });
+        body.getBoundingClientRect = () => ({ height: 29 }) as DOMRect;
+        let resolveFinished: (() => void) | undefined;
+        (body as any).getAnimations = () => [
+            { playState: 'finished', finished: Promise.resolve() },
+            { playState: 'running', finished: new Promise<void>((resolve) => (resolveFinished = resolve)) }
+        ];
+
+        group.querySelector('.sb-date-title').click();
+        // 状态立即提交（重渲染不会打断动画），高度过渡在 body 本体上播完
+        expect(group.hasAttribute('data-collapsed')).toBe(true);
+        expect(heights).toEqual(['29px', '0px']);
+        expect(body.classList.contains('is-animating')).toBe(true);
+        expect(body.hasAttribute('inert')).toBe(true);
+
+        resolveFinished?.();
+        await Promise.resolve();
+        // 动画结束清理过渡态；body 留在 DOM 上（CSS display:none 隐藏），再展开无需重建
+        expect(body.classList.contains('is-animating')).toBe(false);
+        expect(body.getAttribute('style') ?? '').not.toContain('height');
+    });
+
+    test('打开收起分组内的任务自动展开该分组', () => {
+        setupHistory();
+        sidebar._collapsedDateGroupIds.add('today');
+        sidebar.reloadTaskList();
+        // 行虽然保留在 DOM，但 inert 的分支对键盘/AT 不可达，currentTaskId 也未指向它
+        expect(sidebar.querySelector('[data-task_id="root"]').closest('[inert]')).not.toBeNull();
+        expect(sidebar.currentTaskId).toBeNull();
+
+        sidebar.currentTaskId = 'root';
+        expect(sidebar._ensureTaskRowRendered('root')).toBe(true);
+        expect(sidebar._collapsedDateGroupIds.has('today')).toBe(false);
+        expect(sidebar.querySelector('[data-group-id="today"] [data-task_id="root"]')).not.toBeNull();
+        expect(sidebar.querySelector('[data-task_id="root"]').closest('[inert]')).toBeNull();
+    });
+
+    test('打开收起分组内的子任务自动展开该分组', () => {
+        // reveal 链路对子任务命中同一分组（children 匹配），分组必须一并展开
+        setupHistory();
+        sidebar._collapsedDateGroupIds.add('today');
+        sidebar.reloadTaskList();
+
+        sidebar.currentTaskId = 'child';
+        expect(sidebar._ensureTaskRowRendered('child')).toBe(true);
+        expect(sidebar._collapsedDateGroupIds.has('today')).toBe(false);
+        expect(sidebar.querySelector('[data-group-id="today"] [data-task_id="child"]')).not.toBeNull();
+    });
+
+    test('动画中快速反向点击，旧动画的取消回调不清理新过渡', async () => {
+        // 同一 body 节点上反向点击会取消上一条 height 过渡：finished 的 reject 分支
+        // 在 microtask 里晚于新过渡启动执行，无代际守卫时会把新过渡的
+        // is-animating/height 剥掉，表现为动画直接跳变
+        setupHistory();
+        const group = sidebar.querySelector('[data-group-id="today"]');
+        const body = group.querySelector('.sb-task-group-body');
+        body.getBoundingClientRect = () => ({ height: 29 }) as DOMRect;
+        let rejectFirst: ((reason?: unknown) => void) | undefined;
+        let resolveSecond: (() => void) | undefined;
+        const first = {
+            playState: 'running',
+            finished: new Promise<void>((_, reject) => (rejectFirst = reject))
+        };
+        const second = {
+            playState: 'running',
+            finished: new Promise<void>((resolve) => (resolveSecond = resolve))
+        };
+        let phase = 1;
+        (body as any).getAnimations = () => [phase === 1 ? first : second];
+
+        group.querySelector('.sb-date-title').click();
+        expect(group.hasAttribute('data-collapsed')).toBe(true);
+        phase = 2;
+        group.querySelector('.sb-date-title').click();
+        expect(group.hasAttribute('data-collapsed')).toBe(false);
+        // 模拟浏览器取消旧过渡时 reject 其 finished；回调不得清理新过渡
+        rejectFirst?.(new Error('cancelled'));
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(body.classList.contains('is-animating')).toBe(true);
+        expect(body.style.height).toBe('29px');
+        // 新过渡正常播完才清理
+        resolveSecond?.();
+        await Promise.resolve();
+        expect(body.classList.contains('is-animating')).toBe(false);
+        expect(body.getAttribute('style') ?? '').not.toContain('height');
+    });
+
+    test('焦点停在分组标题上时，重渲染后按分组恢复焦点', () => {
+        // 标题是可聚焦按钮，运行中任务的状态更新会频繁触发整树重渲染；
+        // 焦点恢复若不认标题，键盘用户的焦点会被甩回 body
+        setupHistory();
+        const activeElement = Object.getOwnPropertyDescriptor(document, 'activeElement');
+        const focus = jest.spyOn(HTMLElement.prototype, 'focus');
+        try {
+            const title = sidebar.querySelector('[data-group-id="today"] > .sb-date-title');
+            Object.defineProperty(document, 'activeElement', { configurable: true, value: title });
+            sidebar.reloadTaskList();
+            // linkedom 的 focus 不更新 activeElement，按既有范式断言 focus 的接收者
+            expect(focus.mock.contexts.at(-1)).toBe(sidebar.querySelector('[data-group-id="today"] > .sb-date-title'));
+        } finally {
+            if (activeElement) Object.defineProperty(document, 'activeElement', activeElement);
+            else Reflect.deleteProperty(document, 'activeElement');
+            focus.mockRestore();
+        }
+    });
+
+    test('多选可见行与区间选跳过收起分组里的行', () => {
+        // Shift 区间选以渲染顺序取连续区间：收起分组若不排除，锚点/target 落在
+        // 隐藏行上时区间会被隐藏行撑爆
+        setupHistory();
+        sidebar._collapsedDateGroupIds.add('pinned');
+        sidebar.reloadTaskList();
+
+        const visible = sidebar._visibleRowTaskIds();
+        expect(visible).not.toContain('pinned');
+        expect(visible).toContain('root');
+        const row = sidebar.querySelector('.sb-task-row[data-task_id="pinned"]');
+        expect(row.closest('[inert]')).not.toBeNull();
+        expect(row.closest('.sb-task-group[data-collapsed]')).not.toBeNull();
+    });
 });

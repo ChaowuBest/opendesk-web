@@ -2202,8 +2202,8 @@ html[data-theme='dark'] .sb-chat-badge-failed {
        展开工作空间会让列表变长、上下冒出滚动条，而滚动条要占 4px 布局宽度：
        不预留时整块内容（任务名、时间列、置顶按钮）会横向左移 4px 抖一下。
        槽位宽必须与滚动条实际宽度同源，否则「无滚动条」与「有滚动条」两态仍差几像素。
-       注意这条补偿是无条件的：它假设 .sb-task-groups 真的预留了槽位。若目标平台不支持
-       scrollbar-gutter、或滚动条是覆盖式的（macOS，槽位为 0），列表不预留而标题行照加，
+       注意这条补偿是无条件的：它假设 .sb-task-groups 真的预留了槽位。若槽位实际为 0
+       （覆盖式滚动条不占布局宽度，或该平台不支持 scrollbar-gutter），列表不预留而标题行照加，
        就会反过来内缩一个槽位宽。同上一条 inset，跨平台时请按目标平台重新量。 */
     --sb-history-scroll-rail: var(--od-scrollbar-size);
     --sb-task-start-padding: 6px;
@@ -2389,8 +2389,82 @@ html[data-theme='dark'] .sb-running-spinner {
 .sb-task-group.is-workspace[open] > summary .sb-folder-closed {
     display: none;
 }
-.sb-date-title {
-    margin: 4px 0 5px;
+/* 日期分组标题：整行按钮承载点击收起，箭头紧跟文字（不用绝对定位钉在行尾）。
+   行盒（min-height / padding / gap / align-items）与上方文件夹行 summary 保持同一组数值：
+   两边都是 border-box（Tailwind preflight 给所有元素设了 box-sizing:border-box），
+   同一条 min-height:29px + padding:4px 0 就会得到同样的行高和同样的文字上下留白。
+   缺少这一组数值时按钮只有约 22.6px 高，分类名会明显比文件夹行贴顶。
+   字号字重颜色仍由上面的共享排版规则统一给出——写 font/color 会以更高特异性覆盖它（回归过） */
+button.sb-date-title {
+    display: flex;
+    width: 100%;
+    min-height: 29px;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 0;
+    border: 0;
+    background: transparent;
+    font-family: inherit;
+    line-height: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+.sb-date-title .sb-date-chevron {
+    display: inline-block;
+    /* 与分类名称拉开一档间距，箭头不是文字的一部分 */
+    margin-inline-start: 5px;
+    inline-size: 1em;
+    color: var(--od-text-disabled);
+    opacity: 0;
+    /* 收起态箭头朝右（可展开），展开态旋成朝下（可收起） */
+    transform: rotate(0deg);
+    transition:
+        opacity 120ms ease,
+        transform 180ms ease;
+}
+/* 展开态：hover 标题行才显示箭头，旋成朝下 */
+.sb-date-title:hover .sb-date-chevron,
+.sb-date-title:focus-visible .sb-date-chevron {
+    opacity: 1;
+    transform: rotate(90deg);
+}
+/* 收起态：箭头常显（朝右），否则收起后无从发现分组可以点开。
+   整体后置：同特异性下覆盖 hover 规则的角度，收起+hover 仍保持朝右 */
+.sb-task-group[data-collapsed] .sb-date-chevron {
+    opacity: 1;
+    transform: rotate(0deg);
+}
+/* 共享 chevron 的 2.5 线宽是为输入区菜单箭头设计的，13px 下偏重；这里收细一档 */
+.sb-date-title .sb-date-chevron svg {
+    stroke-width: 2;
+}
+/* 触摸设备没有 hover，箭头一律常显（沿 .sb-history-pin 的先例）；
+   展开态还要补上 hover 路径缺失的旋转，否则展开/收起箭头同为朝右无从区分。
+   选择器特异性必须压过上面的收起规则（0,3,0），否则收起态会被旋成朝下 */
+@media (hover: none) {
+    .sb-date-title .sb-date-chevron {
+        opacity: 1;
+    }
+    .sb-task-group.is-date-group:not([data-collapsed]) > .sb-date-title .sb-date-chevron {
+        transform: rotate(90deg);
+    }
+}
+/* 收起态隐藏 body；动画期间豁免，height 过渡播完才真正消失 */
+.sb-task-group.is-date-group[data-collapsed] > .sb-task-group-body {
+    display: none;
+}
+.sb-task-group.is-date-group[data-collapsed] > .sb-task-group-body.is-animating {
+    display: block;
+}
+/* 收起态只剩一行标题，组间距取「工作空间视图里相邻文件夹行」那一档：两者都是一行标题，
+   呼吸位必须一致。文件夹行之间没有额外间距（高度全由 29px 行盒的上下 padding 提供）。
+   判定只看「前一个分组是否收起」，与后一个分组展开/收起无关：
+   7px 组间距的语义是分隔「上一组的内容行」与「下一组的标题」，
+   前一组已收起就没有内容行要隔开，此时它只是一行标题。
+   （曾按「后一组也收起」收窄条件，导致「置顶收起 + 今天展开」时又冒出 7px，
+   表现为同一个分类的上下边距随展开/收起变化。） */
+.sb-task-group.is-date-group[data-collapsed] + .sb-task-group {
+    margin-top: 0;
 }
 .sb-task-group.is-date-group + .sb-task-group {
     margin-top: 7px;
@@ -2544,12 +2618,16 @@ html[data-theme='dark'] .sb-running-spinner {
         opacity: 1;
     }
 }
-.sb-history-branch.is-animating {
+/* 高度过渡由 JS 写 height 驱动（.is-animating 才挂 transition，避免布局期意外过渡）；
+   子任务分支与日期分组 body 共用同一条曲线 */
+.sb-history-branch.is-animating,
+.sb-task-group-body.is-animating {
     overflow: clip;
     transition: height 180ms ease;
 }
 @media (prefers-reduced-motion: reduce) {
-    .sb-history-branch.is-animating {
+    .sb-history-branch.is-animating,
+    .sb-task-group-body.is-animating {
         transition: none;
     }
 }
