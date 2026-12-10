@@ -29,7 +29,8 @@ jest.unstable_mockModule('../../../main/aikernel/task/update-render.js', () => (
 }));
 
 jest.unstable_mockModule('../../../platforms/applications.js', () => ({
-    getGuiApplicationClasses: () => []
+    getGuiApplicationClasses: () => [],
+    getWebApplicationClasses: () => []
 }));
 
 jest.unstable_mockModule('../../../main/applications/mobileaccess/app.js', () => ({

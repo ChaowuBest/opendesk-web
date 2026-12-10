@@ -352,10 +352,35 @@ export class WebClientChannel extends ClientChannel {
  */
 export class WebServerChannel extends ServerChannel {
     private readonly clients = new Map<string, WebChannelClient>();
+    private readonly disconnectListeners = new Set<(clientId: string) => void>();
 
     constructor(private readonly server: WebSocketServer) {
         super();
         this.server.on('connection', this.handleConnection);
+    }
+
+    onClientDisconnect(listener: (clientId: string) => void): () => void {
+        this.disconnectListeners.add(listener);
+        return () => {
+            this.disconnectListeners.delete(listener);
+        };
+    }
+
+    subscribeClient(clientId: string, channel: string): void {
+        this.clients.get(clientId)?.subscriptions.add(channel);
+    }
+
+    unsubscribeClient(clientId: string, channel: string): void {
+        this.clients.get(clientId)?.subscriptions.delete(channel);
+    }
+
+    hasSubscribers(channel: string): boolean {
+        for (const client of this.clients.values()) {
+            if (client.subscriptions.has(channel)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     protected attachInvoke(
@@ -387,6 +412,7 @@ export class WebServerChannel extends ServerChannel {
 
     protected onDispose(): void {
         this.server.removeListener('connection', this.handleConnection);
+        const clientIds = [...this.clients.keys()];
         for (const client of this.clients.values()) {
             client.socket.removeListener('message', client.onMessage);
             client.socket.removeListener('close', client.onClose);
@@ -396,6 +422,10 @@ export class WebServerChannel extends ServerChannel {
             }
         }
         this.clients.clear();
+        for (const clientId of clientIds) {
+            this.notifyClientDisconnect(clientId);
+        }
+        this.disconnectListeners.clear();
     }
 
     private handleConnection = (socket: ServerWebSocket): void => {
@@ -518,5 +548,16 @@ export class WebServerChannel extends ServerChannel {
         client.socket.removeListener('message', client.onMessage);
         client.socket.removeListener('close', client.onClose);
         client.socket.removeListener('error', client.onError);
+        this.notifyClientDisconnect(client.id);
+    }
+
+    private notifyClientDisconnect(clientId: string): void {
+        for (const listener of [...this.disconnectListeners]) {
+            try {
+                listener(clientId);
+            } catch (error) {
+                console.error(`[WebServerChannel] disconnect listener failed (${clientId})`, error);
+            }
+        }
     }
 }

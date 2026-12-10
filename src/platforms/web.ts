@@ -19,7 +19,7 @@ import type { PermissionPromptProvider } from '../main/aikernel/security/permiss
 import { Setting } from '../main/utils/setting.js';
 import { isHostInNoProxyList } from '../main/utils/proxy.js';
 import { MobileAccessApplication } from '../main/applications/mobileaccess/app.js';
-import { getGuiApplicationClasses } from './applications.js';
+import { getWebApplicationClasses } from './applications.js';
 import { AbstractPlatform, type PlatformFetchOptions, type PlatformNetworkConfig } from './base.js';
 import { fetchWithResolvedProxy } from './proxy-fetch.js';
 import type { ServerChannel } from '../utils/channel.js';
@@ -46,6 +46,10 @@ export interface WebPlatformOptions {
     permissionPromptProvider: PermissionPromptProvider;
     askUserProvider: AskUserProvider;
     exitPlanModeProvider?: ExitPlanModeProvider;
+    createTaskInteractionProviders?: (taskId: string) => {
+        askUserProvider: AskUserProvider;
+        exitPlanModeProvider?: ExitPlanModeProvider;
+    };
     getNetworkConfig?(): PlatformNetworkConfig;
     getWorkerPath?(): string;
 }
@@ -113,7 +117,7 @@ export class WebPlatform extends AbstractPlatform {
     }
 
     getApplicationClasses() {
-        return [...getGuiApplicationClasses(), MobileAccessApplication];
+        return [...getWebApplicationClasses(), MobileAccessApplication];
     }
 
     async fetch(input: string | URL, init?: RequestInit, options?: PlatformFetchOptions): Promise<Response> {
@@ -143,7 +147,11 @@ export class WebPlatform extends AbstractPlatform {
         task.interactionToolset = this.createInteractionToolset(task);
     }
 
-    createInteractionToolset(_task: TaskState): InteractiveToolset {
+    createInteractionToolset(task: TaskState): InteractiveToolset {
+        if (this.options.createTaskInteractionProviders) {
+            const scoped = this.options.createTaskInteractionProviders(task.task_id);
+            return createInteractionToolset(scoped.askUserProvider, scoped.exitPlanModeProvider);
+        }
         return createInteractionToolset(this.options.askUserProvider, this.options.exitPlanModeProvider);
     }
 

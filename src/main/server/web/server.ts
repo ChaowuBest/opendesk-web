@@ -10,6 +10,7 @@
  */
 
 import { createAdaptorServer } from '@hono/node-server';
+import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import fs from 'node:fs/promises';
@@ -30,6 +31,7 @@ export interface WebServerOptions {
     corsOrigins?: string[];
     authenticateUpgrade?: WebUpgradeAuthenticator;
     pages?: Record<string, string> | Map<string, string>;
+    staticDir?: string;
 }
 
 export interface WebServer {
@@ -93,6 +95,42 @@ function formatHostForUrl(hostname: string): string {
     return hostname.includes(':') && !hostname.startsWith('[') ? `[${hostname}]` : hostname;
 }
 
+export function isOriginAllowedForRequest(
+    originHeader: string | undefined,
+    requestHost: string | undefined,
+    corsOrigins: readonly string[] = []
+): boolean {
+    if (originHeader === undefined) return true;
+    if (corsOrigins.includes('*')) return true;
+    if (!originHeader || originHeader === 'null') return false;
+    let parsedOrigin: URL;
+    try {
+        parsedOrigin = new URL(originHeader);
+    } catch {
+        return false;
+    }
+    if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') {
+        return false;
+    }
+    if (requestHost && parsedOrigin.host.toLowerCase() === requestHost.trim().toLowerCase()) {
+        return true;
+    }
+    if (corsOrigins.length > 0) {
+        return corsOrigins.includes(originHeader);
+    }
+    return false;
+}
+
+function injectWsPathMeta(html: string, wsPath: string): string {
+    const escaped = wsPath.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+    const metaTag = `<meta name="opendesk-ws-path" content="${escaped}">`;
+    const headCloseMatch = /<\/head>/i.exec(html);
+    if (headCloseMatch) {
+        return `${html.slice(0, headCloseMatch.index)}${metaTag}${html.slice(headCloseMatch.index)}`;
+    }
+    return `${metaTag}${html}`;
+}
+
 function rejectUpgrade(socket: Duplex, status: number, reason: string): void {
     if (socket.writable) {
         socket.write(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
@@ -122,6 +160,22 @@ export function createWebServer(options: WebServerOptions = {}): WebServer {
         return c.json({ error: message }, 500);
     });
 
+    const isOriginAllowed = (originHeader: string | undefined, requestHost: string | undefined): boolean => {
+        const fallbackHost = `${formatHostForUrl(hostname)}:${boundPort ?? configuredPort}`;
+        return isOriginAllowedForRequest(originHeader, requestHost?.trim() || fallbackHost, corsOrigins);
+    };
+
+    const UNSAFE_HTTP_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+    app.use('*', async (c, next) => {
+        if (UNSAFE_HTTP_METHODS.has(c.req.method.toUpperCase())) {
+            const origin = c.req.header('origin');
+            if (!isOriginAllowed(origin, c.req.header('host'))) {
+                return c.json({ status: 'error', message: 'Forbidden origin' }, 403);
+            }
+        }
+        return next();
+    });
+
     if (corsOrigins.length > 0) {
         app.use(
             '*',
@@ -129,7 +183,7 @@ export function createWebServer(options: WebServerOptions = {}): WebServer {
                 origin: corsOrigins,
                 allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
                 allowHeaders: ['Content-Type', 'Authorization'],
-                credentials: true
+                credentials: !corsOrigins.includes('*')
             })
         );
     }
@@ -145,7 +199,7 @@ export function createWebServer(options: WebServerOptions = {}): WebServer {
         }
         try {
             const html = await fs.readFile(filePath, 'utf8');
-            return c.html(html);
+            return c.html(wsPath !== DEFAULT_WS_PATH ? injectWsPathMeta(html, wsPath) : html);
         } catch (error) {
             if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
                 return c.text('Not Found', 404);
@@ -153,6 +207,12 @@ export function createWebServer(options: WebServerOptions = {}): WebServer {
             throw error;
         }
     });
+
+    const staticDir = options.staticDir?.trim();
+    if (staticDir) {
+        const resolvedStaticDir = path.resolve(staticDir);
+        app.use('*', serveStatic({ root: resolvedStaticDir }));
+    }
 
     const httpServer = createAdaptorServer({ fetch: app.fetch }) as HttpServer;
     const wss = new WebSocketServer({ noServer: true });
@@ -168,12 +228,6 @@ export function createWebServer(options: WebServerOptions = {}): WebServer {
         if (stopping || stopped) {
             throw new Error('WebServer has already been stopped');
         }
-    };
-
-    const isOriginAllowed = (originHeader: string | undefined): boolean => {
-        if (corsOrigins.length === 0 || corsOrigins.includes('*')) return true;
-        if (originHeader === undefined) return true;
-        return corsOrigins.includes(originHeader);
     };
 
     const handleUpgrade = async (req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> => {
@@ -195,7 +249,7 @@ export function createWebServer(options: WebServerOptions = {}): WebServer {
             return;
         }
 
-        if (!isOriginAllowed(req.headers.origin)) {
+        if (!isOriginAllowed(req.headers.origin, req.headers.host)) {
             rejectUpgrade(socket, 403, 'Forbidden');
             return;
         }

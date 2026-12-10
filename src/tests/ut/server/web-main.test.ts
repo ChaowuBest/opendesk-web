@@ -35,6 +35,7 @@ describe('web-main', () => {
             OPENDESK_WEB_WORKSPACE: '/env-workspace',
             OPENDESK_WEB_CONFIG_DIR: '/env-config',
             OPENDESK_WEB_CORS: 'https://a.test, https://b.test',
+            OPENDESK_WEB_STATIC_DIR: '/env/static',
             OPENDESK_WEB_PAGES: '/=/env/index.html, /app=/env/app.html'
         });
 
@@ -45,6 +46,7 @@ describe('web-main', () => {
             workspace: '/env-workspace',
             configDirectory: '/env-config',
             corsOrigins: ['https://a.test', 'https://b.test'],
+            staticDir: '/env/static',
             pages: new Map([
                 ['/', '/env/index.html'],
                 ['/app', '/env/app.html']
@@ -61,6 +63,7 @@ describe('web-main', () => {
                 '/cli-workspace',
                 '--config-directory=/cli-config',
                 '--cors=https://c.test',
+                '--static-dir=/cli/static',
                 '--page',
                 '/=/cli/index.html',
                 '--page=/extra=/cli/extra.html'
@@ -68,6 +71,7 @@ describe('web-main', () => {
             {
                 OPENDESK_WEB_HOST: '0.0.0.0',
                 OPENDESK_WEB_PORT: '8080',
+                OPENDESK_WEB_STATIC_DIR: '/env/static',
                 OPENDESK_WEB_PAGES: '/=/env/index.html, /app=/env/app.html'
             }
         );
@@ -79,6 +83,7 @@ describe('web-main', () => {
             workspace: '/cli-workspace',
             configDirectory: '/cli-config',
             corsOrigins: ['https://c.test'],
+            staticDir: '/cli/static',
             pages: new Map([
                 ['/', '/cli/index.html'],
                 ['/app', '/env/app.html'],
@@ -94,12 +99,31 @@ describe('web-main', () => {
     test('boots WebPlatform, binds PlatformOptions, invokes registered handlers, and cleans up on stop', async () => {
         const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'opendesk-web-main-'));
         const extraPagePath = path.join(tempDir, 'extra.html');
+        const staticDir = path.join(tempDir, 'renderer');
+        await fs.mkdir(path.join(staticDir, 'assets'), { recursive: true });
         await fs.writeFile(extraPagePath, '<!doctype html><html><body>Extra Page</body></html>', 'utf8');
+        await fs.writeFile(
+            path.join(staticDir, 'index.html'),
+            '<!doctype html><html><title>OpenDesk</title></html>',
+            'utf8'
+        );
+        await fs.writeFile(
+            path.join(staticDir, 'logview_window.html'),
+            '<!doctype html><html><title>Logs</title></html>',
+            'utf8'
+        );
+        await fs.writeFile(
+            path.join(staticDir, 'application_window.html'),
+            '<!doctype html><html><title>Application</title></html>',
+            'utf8'
+        );
+        await fs.writeFile(path.join(staticDir, 'assets', 'main.js'), 'console.log("web");', 'utf8');
 
         try {
             const handle = await startWebApplication({
                 port: 0,
                 workspace: '/tmp/opendesk-web-test',
+                staticDir,
                 pages: { '/extra': extraPagePath },
                 registerHandlers: (channel) => {
                     channel.handle('echo:say', (_event, message) => `echo:${String(message)}`);
@@ -113,6 +137,9 @@ describe('web-main', () => {
             expect(handle.platform.getEffectiveWorkspace()).toBe('/tmp/opendesk-web-test');
             expect(PlatformOptions.getServerChannel('web')).toBe(handle.server.channel);
             expect(handle.server.pages.has('/')).toBe(true);
+            expect(handle.server.pages.has('/pilot')).toBe(true);
+            expect(handle.server.pages.has('/logs')).toBe(true);
+            expect(handle.server.pages.has('/application')).toBe(true);
             expect(handle.server.pages.has('/extra')).toBe(true);
 
             const client = new WebClientChannel(handle.server.wsUrl);
@@ -126,11 +153,29 @@ describe('web-main', () => {
             const indexResponse = await fetch(new URL('/', handle.server.url));
             expect(indexResponse.status).toBe(200);
             expect(indexResponse.headers.get('content-type')).toContain('text/html');
-            await expect(indexResponse.text()).resolves.toContain('OpenDesk Web');
+            await expect(indexResponse.text()).resolves.toContain('<title>OpenDesk</title>');
+
+            const pilotResponse = await fetch(new URL('/pilot', handle.server.url));
+            expect(pilotResponse.status).toBe(200);
+            await expect(pilotResponse.text()).resolves.toContain('OpenDesk Web');
+
+            const assetResponse = await fetch(new URL('/assets/main.js', handle.server.url));
+            expect(assetResponse.status).toBe(200);
+            await expect(assetResponse.text()).resolves.toBe('console.log("web");');
 
             const extraResponse = await fetch(new URL('/extra', handle.server.url));
             expect(extraResponse.status).toBe(200);
             await expect(extraResponse.text()).resolves.toContain('Extra Page');
+
+            const logsResponse = await fetch(new URL('/logs', handle.server.url));
+            expect(logsResponse.status).toBe(200);
+            await expect(logsResponse.text()).resolves.toContain('<title>Logs</title>');
+
+            const appWindowResponse = await fetch(
+                new URL('/application?applicationBundleName=demo', handle.server.url)
+            );
+            expect(appWindowResponse.status).toBe(200);
+            await expect(appWindowResponse.text()).resolves.toContain('<title>Application</title>');
 
             // Default placeholder interaction providers fail closed without throwing
             const task = { harnessContext: {} } as unknown as TaskState;
@@ -155,16 +200,20 @@ describe('web-main', () => {
                 'WebSocketServer must be configured before creating the server channel'
             );
 
-            // Subsequent startup works cleanly without leaking stale channel singletons
+            // Subsequent startup without staticDir falls back to pilot web_index.html at /
             const secondHandle = await startWebApplication({
                 port: 0,
                 workspace: '/tmp/opendesk-web-test-2',
+                staticDir: '',
                 registerHandlers: (channel) => {
                     channel.handle('ping', () => 'pong');
                 }
             });
             activeHandles.push(secondHandle);
             expect(PlatformOptions.getServerChannel('web')).toBe(secondHandle.server.channel);
+            const fallbackIndexRes = await fetch(new URL('/', secondHandle.server.url));
+            expect(fallbackIndexRes.status).toBe(200);
+            await expect(fallbackIndexRes.text()).resolves.toContain('OpenDesk Web');
             const secondClient = new WebClientChannel(secondHandle.server.wsUrl);
             activeClients.push(secondClient);
             await expect(secondClient.invoke<string>('ping')).resolves.toBe('pong');

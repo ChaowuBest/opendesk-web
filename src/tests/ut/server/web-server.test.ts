@@ -203,6 +203,47 @@ describe('createWebServer', () => {
         }
     });
 
+    test('serves staticDir assets with pages taking precedence and blocks path traversal', async () => {
+        const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'opendesk-web-static-'));
+        try {
+            const staticRoot = path.join(tempDir, 'dist');
+            const assetsDir = path.join(staticRoot, 'assets');
+            await fs.mkdir(assetsDir, { recursive: true });
+            const overridePath = path.join(tempDir, 'override.html');
+            await fs.writeFile(overridePath, '<!doctype html><html><body>Page Override</body></html>', 'utf8');
+            await fs.writeFile(path.join(staticRoot, 'index.html'), '<html><body>Static Index</body></html>', 'utf8');
+            await fs.writeFile(path.join(assetsDir, 'app.js'), 'console.log("ok");', 'utf8');
+            await fs.writeFile(path.join(assetsDir, 'style.css'), 'body { color: #000; }', 'utf8');
+            await fs.writeFile(path.join(tempDir, 'secret.txt'), 'secret-outside-root', 'utf8');
+
+            const server = createWebServer({
+                port: 0,
+                staticDir: staticRoot,
+                pages: { '/': overridePath }
+            });
+            activeServers.push(server);
+            await server.start();
+
+            const rootRes = await fetch(new URL('/', server.url));
+            expect(rootRes.status).toBe(200);
+            await expect(rootRes.text()).resolves.toContain('Page Override');
+
+            const jsRes = await fetch(new URL('/assets/app.js', server.url));
+            expect(jsRes.status).toBe(200);
+            expect(jsRes.headers.get('content-type')).toContain('javascript');
+            await expect(jsRes.text()).resolves.toBe('console.log("ok");');
+
+            const cssRes = await fetch(new URL('/assets/style.css', server.url));
+            expect(cssRes.status).toBe(200);
+            expect(cssRes.headers.get('content-type')).toContain('text/css');
+
+            const traversalRes = await fetch(`${server.url.origin}/../secret.txt`);
+            expect(traversalRes.status).toBe(404);
+        } finally {
+            await fs.rm(tempDir, { recursive: true, force: true });
+        }
+    });
+
     test('enforces wsPath, CORS origin check, and authenticateUpgrade on WebSocket handshake', async () => {
         const authenticateUpgrade = jest.fn((req) => req.headers['x-auth'] === 'secret');
         const server = createWebServer({
@@ -249,5 +290,107 @@ describe('createWebServer', () => {
         expect(() => createWebServer({ port: -1 })).toThrow(RangeError);
         expect(() => createWebServer({ port: 65536 })).toThrow(RangeError);
         expect(() => createWebServer({ port: 1.5 })).toThrow(RangeError);
+    });
+
+    test('rejects cross-origin WebSocket upgrades and unsafe HTTP requests by default (same-origin enforcement)', async () => {
+        const server = createWebServer({ port: 0 });
+        server.app.post('/api/mutate', (c) => c.json({ ok: true }));
+        activeServers.push(server);
+        await server.start();
+
+        // Cross-origin and null-origin WS handshakes must be rejected with 403
+        await expect(
+            connectWsExpectingStatus(server.wsUrl, {
+                Origin: 'https://evil.example.test'
+            })
+        ).resolves.toBe(403);
+
+        await expect(
+            connectWsExpectingStatus(server.wsUrl, {
+                Origin: 'null'
+            })
+        ).resolves.toBe(403);
+
+        // Same-origin WS handshake is allowed
+        const sameOriginWs = await new Promise<WsClient>((resolve, reject) => {
+            const ws = new WsClient(server.wsUrl, {
+                headers: {
+                    Origin: server.url.origin
+                }
+            });
+            ws.once('open', () => resolve(ws));
+            ws.once('error', reject);
+        });
+        sameOriginWs.close();
+
+        // Cross-origin POST request is rejected with 403, while same-origin POST succeeds
+        const crossOriginPost = await fetch(new URL('/api/mutate', server.url), {
+            method: 'POST',
+            headers: { Origin: 'https://evil.example.test' }
+        });
+        expect(crossOriginPost.status).toBe(403);
+
+        const sameOriginPost = await fetch(new URL('/api/mutate', server.url), {
+            method: 'POST',
+            headers: { Origin: server.url.origin }
+        });
+        expect(sameOriginPost.status).toBe(200);
+        await expect(sameOriginPost.json()).resolves.toEqual({ ok: true });
+    });
+
+    test('allows same-origin requests even when corsOrigins is configured and injects custom wsPath meta', async () => {
+        const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'opendesk-web-wspath-'));
+        try {
+            const indexPath = path.join(tempDir, 'index.html');
+            const rawHtml = '<!doctype html><html><head><title>App</title></head><body>Hi</body></html>';
+            await fs.writeFile(indexPath, rawHtml, 'utf8');
+
+            const server = createWebServer({
+                port: 0,
+                wsPath: '/custom-ws',
+                corsOrigins: ['https://allowed.example.test'],
+                pages: { '/': indexPath }
+            });
+            server.app.post('/api/action', (c) => c.json({ ok: true }));
+            activeServers.push(server);
+            await server.start();
+
+            // Same-origin WS and HTTP POST must remain allowed alongside explicit corsOrigins
+            const sameOriginWs = await new Promise<WsClient>((resolve, reject) => {
+                const ws = new WsClient(server.wsUrl, {
+                    headers: { Origin: server.url.origin }
+                });
+                ws.once('open', () => resolve(ws));
+                ws.once('error', reject);
+            });
+            sameOriginWs.close();
+
+            const sameOriginPost = await fetch(new URL('/api/action', server.url), {
+                method: 'POST',
+                headers: { Origin: server.url.origin }
+            });
+            expect(sameOriginPost.status).toBe(200);
+
+            const crossAllowedPost = await fetch(new URL('/api/action', server.url), {
+                method: 'POST',
+                headers: { Origin: 'https://allowed.example.test' }
+            });
+            expect(crossAllowedPost.status).toBe(200);
+
+            const evilPost = await fetch(new URL('/api/action', server.url), {
+                method: 'POST',
+                headers: { Origin: 'https://evil.example.test' }
+            });
+            expect(evilPost.status).toBe(403);
+
+            // Custom wsPath injects <meta name="opendesk-ws-path">
+            const htmlRes = await fetch(new URL('/', server.url));
+            expect(htmlRes.status).toBe(200);
+            const html = await htmlRes.text();
+            expect(html).toContain('<meta name="opendesk-ws-path" content="/custom-ws">');
+            expect(html).toContain('<title>App</title>');
+        } finally {
+            await fs.rm(tempDir, { recursive: true, force: true });
+        }
     });
 });

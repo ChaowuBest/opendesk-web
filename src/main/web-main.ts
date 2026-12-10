@@ -10,6 +10,7 @@
  */
 
 import fs from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isMainThread } from 'node:worker_threads';
 import { setPlatform } from '../platforms/base.js';
@@ -20,11 +21,12 @@ import type { AskUserProvider, ExitPlanModeProvider } from './aikernel/interacti
 import type { PermissionPromptProvider } from './aikernel/security/permission.js';
 import { createWebServer, type WebServer, type WebServerOptions } from './server/web/server.js';
 import { reloadLoggerFileTransport, useConsoleTransport } from './utils/logger.js';
-import { Setting, setCustomOpendeskDirectory } from './utils/setting.js';
+import { Setting, getOpendeskDirectory, setCustomOpendeskDirectory } from './utils/setting.js';
 
 export interface WebMainOptions extends WebServerOptions {
     workspace?: string;
     configDirectory?: string;
+    initRuntime?: boolean;
     getWorkerPath?: () => string;
     permissionPromptProvider?: PermissionPromptProvider;
     askUserProvider?: AskUserProvider;
@@ -39,8 +41,10 @@ export interface WebApplicationHandle {
 }
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+const DEFAULT_PILOT_HTML_PATH = fileURLToPath(new URL('../renderer/web_index.html', import.meta.url));
+const DEFAULT_STATIC_DIR = fileURLToPath(new URL('../../dist/renderer', import.meta.url));
 const DEFAULT_PAGES: Readonly<Record<string, string>> = {
-    '/': fileURLToPath(new URL('../renderer/web_index.html', import.meta.url))
+    '/': DEFAULT_PILOT_HTML_PATH
 };
 
 function createDefaultPermissionPromptProvider(): PermissionPromptProvider {
@@ -102,8 +106,28 @@ function parsePageEntry(raw: string, source: string): [string, string] {
     return [route, filePath];
 }
 
-function resolveInitialPages(pages?: WebServerOptions['pages']): Map<string, string> {
-    const merged = new Map<string, string>(Object.entries(DEFAULT_PAGES));
+function resolveInitialPages(pages?: WebServerOptions['pages'], staticDir?: string): Map<string, string> {
+    const resolvedStaticDir = staticDir ? path.resolve(staticDir) : undefined;
+    const builtIndexHtml = resolvedStaticDir ? path.join(resolvedStaticDir, 'index.html') : undefined;
+    const hasBuiltIndex = builtIndexHtml !== undefined && fs.existsSync(builtIndexHtml);
+    const merged = new Map<string, string>(
+        hasBuiltIndex
+            ? [
+                  ['/', builtIndexHtml],
+                  ['/pilot', DEFAULT_PILOT_HTML_PATH]
+              ]
+            : Object.entries(DEFAULT_PAGES)
+    );
+    if (resolvedStaticDir) {
+        const logsHtml = path.join(resolvedStaticDir, 'logview_window.html');
+        if (fs.existsSync(logsHtml)) {
+            merged.set('/logs', logsHtml);
+        }
+        const applicationHtml = path.join(resolvedStaticDir, 'application_window.html');
+        if (fs.existsSync(applicationHtml)) {
+            merged.set('/application', applicationHtml);
+        }
+    }
     if (!pages) return merged;
     const entries = pages instanceof Map ? pages.entries() : Object.entries(pages);
     for (const [route, filePath] of entries) {
@@ -124,6 +148,7 @@ export function parseWebMainArgs(argv: string[], env: NodeJS.ProcessEnv = proces
     if (env.OPENDESK_WEB_WORKSPACE) options.workspace = env.OPENDESK_WEB_WORKSPACE;
     if (env.OPENDESK_WEB_CONFIG_DIR) options.configDirectory = env.OPENDESK_WEB_CONFIG_DIR;
     if (env.OPENDESK_WEB_CORS) options.corsOrigins = parseCorsOrigins(env.OPENDESK_WEB_CORS);
+    if (env.OPENDESK_WEB_STATIC_DIR) options.staticDir = env.OPENDESK_WEB_STATIC_DIR;
     if (env.OPENDESK_WEB_PAGES) {
         parsedPages = new Map<string, string>();
         for (const item of env.OPENDESK_WEB_PAGES.split(',')) {
@@ -197,6 +222,12 @@ export function parseWebMainArgs(argv: string[], env: NodeJS.ProcessEnv = proces
                 i = nextIndex;
                 break;
             }
+            case '--static-dir': {
+                const { value, nextIndex } = readValue(i, flag, inlineValue);
+                options.staticDir = value;
+                i = nextIndex;
+                break;
+            }
             default:
                 break;
         }
@@ -209,19 +240,51 @@ export function parseWebMainArgs(argv: string[], env: NodeJS.ProcessEnv = proces
     return options;
 }
 
+async function initializeWebRuntime(
+    getWorkspace: () => string,
+    getPermissionPromptProvider: () => PermissionPromptProvider,
+    onAgentGateEvent: (channel: string, payload: object) => void
+): Promise<() => Promise<void>> {
+    const [{ createKernelRuntime }, { ApplicationRegistry }] = await Promise.all([
+        import('./runtime/index.js'),
+        import('./applications/registry.js')
+    ]);
+
+    const kernelRuntime = createKernelRuntime({
+        serverMode: true,
+        getWorkspace,
+        getPermissionPromptProvider,
+        onAgentGateEvent
+    });
+
+    kernelRuntime.prepareCore();
+    kernelRuntime.initState();
+    await kernelRuntime.initPluginsAndHooks();
+    await kernelRuntime.startWorkerAndAgents({ awaitSkillServers: true });
+    await ApplicationRegistry.ensureFullyLoaded();
+    await kernelRuntime.installBundledSkills();
+    kernelRuntime.migrateWorkspaceSettingsOnStartup();
+    kernelRuntime.runMaintenanceTasks();
+
+    return () => kernelRuntime.shutdown();
+}
+
 export async function startWebApplication(options: WebMainOptions = {}): Promise<WebApplicationHandle> {
     if (options.configDirectory) {
         setCustomOpendeskDirectory(options.configDirectory);
         reloadLoggerFileTransport();
     }
 
+    const effectiveStaticDir =
+        options.staticDir ?? (fs.existsSync(DEFAULT_STATIC_DIR) ? DEFAULT_STATIC_DIR : undefined);
     const server = createWebServer({
         hostname: options.hostname,
         port: options.port,
         wsPath: options.wsPath,
         corsOrigins: options.corsOrigins,
         authenticateUpgrade: options.authenticateUpgrade,
-        pages: resolveInitialPages(options.pages)
+        staticDir: effectiveStaticDir,
+        pages: resolveInitialPages(options.pages, effectiveStaticDir)
     });
 
     const resetBoundChannel = () => {
@@ -233,23 +296,95 @@ export async function startWebApplication(options: WebMainOptions = {}): Promise
     PlatformOptions.webSocketServer = server.wss;
     PlatformOptions.setServerChannel(server.channel);
 
-    const platform = new WebPlatform({
-        getEffectiveWorkspace: () => options.workspace ?? Setting.getInstance().getEffectiveWorkspace(),
-        permissionPromptProvider: options.permissionPromptProvider ?? createDefaultPermissionPromptProvider(),
-        askUserProvider: options.askUserProvider ?? createDefaultAskUserProvider(),
-        exitPlanModeProvider: options.exitPlanModeProvider ?? createDefaultExitPlanModeProvider(),
-        getWorkerPath: options.getWorkerPath
-    });
-    setPlatform(platform);
+    let platform: WebPlatform;
+    let disposeRuntime: (() => Promise<void>) | undefined;
+    let disposeCoreHandlers: (() => void) | undefined;
+    let disposeInteractionRuntime: (() => void) | undefined;
 
     try {
+        let activePermissionPromptProvider = options.permissionPromptProvider;
+        let activeAskUserProvider = options.askUserProvider;
+        let activeExitPlanModeProvider = options.exitPlanModeProvider;
+        let createTaskInteractionProviders: WebPlatform['options']['createTaskInteractionProviders'];
+
+        let webHandlersModule: typeof import('./handlers/web/index.js') | undefined;
+        if (options.initRuntime) {
+            webHandlersModule = await import('./handlers/web/index.js');
+            const interactionRuntime = webHandlersModule.createWebInteractionRuntime(server.channel);
+            disposeInteractionRuntime = () => interactionRuntime.dispose();
+
+            activePermissionPromptProvider ??= interactionRuntime.permissionPromptProvider;
+            activeAskUserProvider ??= interactionRuntime.askUserProvider;
+            activeExitPlanModeProvider ??= interactionRuntime.exitPlanModeProvider;
+            createTaskInteractionProviders = (taskId: string) => {
+                const scoped = interactionRuntime.forTask(taskId);
+                return {
+                    askUserProvider: options.askUserProvider ?? scoped.askUserProvider,
+                    exitPlanModeProvider: options.exitPlanModeProvider ?? scoped.exitPlanModeProvider
+                };
+            };
+        }
+
+        const resolvedPermissionPromptProvider =
+            activePermissionPromptProvider ?? createDefaultPermissionPromptProvider();
+        platform = new WebPlatform({
+            getEffectiveWorkspace: () => options.workspace ?? Setting.getInstance().getEffectiveWorkspace(),
+            permissionPromptProvider: resolvedPermissionPromptProvider,
+            askUserProvider: activeAskUserProvider ?? createDefaultAskUserProvider(),
+            exitPlanModeProvider: activeExitPlanModeProvider ?? createDefaultExitPlanModeProvider(),
+            createTaskInteractionProviders,
+            getWorkerPath: options.getWorkerPath
+        });
+        setPlatform(platform);
+
+        if (webHandlersModule) {
+            let serverActive = true;
+            const disposeWebRuntime = await initializeWebRuntime(
+                () => platform.getEffectiveWorkspace(),
+                () => resolvedPermissionPromptProvider,
+                (channelName, payload) => {
+                    if (!serverActive) return;
+                    try {
+                        server.channel.broadcast(channelName, payload);
+                    } catch {
+                        // channel already disposed
+                    }
+                }
+            );
+            disposeRuntime = async () => {
+                serverActive = false;
+                await disposeWebRuntime();
+            };
+            webHandlersModule.registerWebUploadRoutes(server.app, {
+                getUploadDir: () => path.join(getOpendeskDirectory(), 'web-uploads'),
+                corsOrigins: options.corsOrigins
+            });
+            disposeCoreHandlers = webHandlersModule.registerWebHandlers(server.channel, {
+                getPermissionPromptProvider: () => resolvedPermissionPromptProvider
+            });
+        }
         await options.registerHandlers?.(server.channel);
         await server.start();
     } catch (error) {
         try {
+            disposeInteractionRuntime?.();
+        } catch {
+            // best-effort interaction cleanup
+        }
+        try {
+            disposeCoreHandlers?.();
+        } catch {
+            // best-effort handler dispose
+        }
+        try {
             await server.stop();
         } catch {
             // best-effort rollback
+        }
+        try {
+            await disposeRuntime?.();
+        } catch {
+            // best-effort runtime cleanup
         }
         resetBoundChannel();
         throw error;
@@ -263,9 +398,15 @@ export async function startWebApplication(options: WebMainOptions = {}): Promise
             if (stopPromise) return stopPromise;
             stopPromise = (async () => {
                 try {
+                    disposeInteractionRuntime?.();
+                    disposeCoreHandlers?.();
                     await server.stop();
                 } finally {
-                    resetBoundChannel();
+                    try {
+                        await disposeRuntime?.();
+                    } finally {
+                        resetBoundChannel();
+                    }
                 }
             })();
             return stopPromise;
@@ -301,8 +442,14 @@ async function runDirectEntrypoint(): Promise<void> {
 
     useConsoleTransport();
     const options = parseWebMainArgs(process.argv.slice(2), process.env);
-    const handle = await startWebApplication(options);
+    const handle = await startWebApplication({ ...options, initRuntime: true });
 
+    const rootPagePath = handle.server.pages.get('/');
+    if (rootPagePath && path.basename(rootPagePath) === 'web_index.html') {
+        console.log(
+            '[web-main] Built dist/renderer/index.html not found; serving pilot web_index.html at / (run "npm run build" for full UI)'
+        );
+    }
     if (!LOOPBACK_HOSTS.has(handle.server.hostname.toLowerCase()) && !options.authenticateUpgrade) {
         console.warn(
             `[web-main] Warning: listening on non-loopback host "${handle.server.hostname}" without authenticateUpgrade configured`
