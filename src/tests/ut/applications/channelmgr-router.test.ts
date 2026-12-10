@@ -98,6 +98,39 @@ describe('ChannelMessageRouter 账号运行模式同步', () => {
 });
 
 describe('ChannelMessageRouter 消息分发策略', () => {
+    test('复用历史任务时，首次运行中列表更新就包含本轮活动时间', async () => {
+        const manager = new TaskManagerState();
+        manager.save = jest.fn();
+        const task = manager.createTask(undefined, { taskName: '历史会话' });
+        const message = makeMessage('接着聊');
+        task.origin = {
+            type: 'channel',
+            channel: message.channelId,
+            accountId: message.accountId,
+            recipientId: message.senderId,
+            chatType: message.chatType
+        };
+        const yesterday = new Date();
+        yesterday.setDate(yesterday.getDate() - 1);
+        task.created_at = task.updated_at = task.finished_at = yesterday;
+        const router = new ChannelMessageRouter(manager, '/workspace');
+        router.bindSessionTask(message.channelId, message.accountId, message.senderId, task.task_id);
+        const publish = jest.fn(() => manager.getTaskList());
+        manager.publishTaskListUpdate = publish;
+        jest.spyOn(task, 'buildToolsets').mockResolvedValue([]);
+        jest.spyOn(task, 'rebuildSystemPrompt').mockResolvedValue(undefined);
+        jest.spyOn(task, 'processTaskTurn').mockImplementation(async () => {
+            task.task_status = 'stopped';
+        });
+
+        await router.routeInboundMessage(message);
+
+        const [snapshot] = publish.mock.results[0].value;
+        expect(snapshot).toMatchObject({ task_id: task.task_id, task_status: 'running', finished_at: undefined });
+        expect(snapshot.started_at).toEqual(expect.any(String));
+        expect(snapshot.updated_at).toBe(snapshot.started_at);
+    });
+
     test('默认策略（未配置 dispatchPolicy）下连续消息复用同一任务', async () => {
         const { router, manager } = createRouter();
 

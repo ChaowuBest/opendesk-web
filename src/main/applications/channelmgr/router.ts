@@ -741,6 +741,7 @@ export class ChannelMessageRouter {
         task.task_status = 'running';
         task.recordTaskInteraction();
         task.started_at = new Date();
+        task.updated_at = task.started_at;
         task.finished_at = undefined;
         task.finished_successfully = false;
         task.waiting_for_reply = false;
