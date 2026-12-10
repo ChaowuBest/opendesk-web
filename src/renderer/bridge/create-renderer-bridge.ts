@@ -364,6 +364,9 @@ export function createRendererBridge(
             invokeOk(channel, 'taskManager:forkTask', taskId, upToMessageId),
         compactTask: (taskId: string) => invokeOk(channel, 'taskManager:compactTask', taskId),
         renameTask: (taskId: string, newName: string) => invokeOk(channel, 'taskManager:renameTask', taskId, newName),
+        getTaskView: () => invokeOk(channel, 'taskManager:getTaskView'),
+        toggleFavoriteTask: (taskId: string) => invokeOk(channel, 'taskManager:toggleFavoriteTask', taskId),
+        migrateLegacyFavorites: (taskIds: string[]) => invokeOk(channel, 'taskManager:migrateLegacyFavorites', taskIds),
         updateTaskWorkspace: (taskId: string, newWorkspace: string) =>
             invokeOk(channel, 'taskManager:updateTaskWorkspace', taskId, newWorkspace),
         clearAllTasks: () => invokeOk(channel, 'taskManager:clearAllTasks'),
@@ -676,7 +679,8 @@ export function createRendererBridge(
         };
 
     const applicationRegistryAPI = {
-        ensureFullyLoaded: () => invokeOk(channel, 'applicationRegistry:ensureFullyLoaded'),
+        ensureFullyLoaded: (forTaskView = false) =>
+            invokeOk(channel, 'applicationRegistry:ensureFullyLoaded', forTaskView),
         ensureApplicationLoaded: (bundleName: string) =>
             invokeOk(channel, 'applicationRegistry:ensureApplicationLoaded', bundleName),
         getApplicationGUIConfig: (bundleName: string) =>
@@ -739,6 +743,7 @@ export function createRendererBridge(
 
     const askUserRequestCallbacks = new Set<(requestId: unknown, data: unknown) => void>();
     const askUserDismissCallbacks = new Set<(requestId: unknown) => void>();
+    const askUserDeadlineCallbacks = new Set<(requestId: unknown, expiresAt: unknown) => void>();
     channel.on('askUser:request', (_event, requestId, data) => {
         for (const cb of [...askUserRequestCallbacks]) {
             cb(requestId, data);
@@ -747,6 +752,11 @@ export function createRendererBridge(
     channel.on('askUser:dismiss', (_event, requestId) => {
         for (const cb of [...askUserDismissCallbacks]) {
             cb(requestId);
+        }
+    });
+    channel.on('askUser:deadline', (_event, requestId, expiresAt) => {
+        for (const cb of [...askUserDeadlineCallbacks]) {
+            cb(requestId, expiresAt);
         }
     });
 
@@ -927,8 +937,17 @@ export function createRendererBridge(
             offAskUserDismiss: (callback: (requestId: unknown) => void) => {
                 askUserDismissCallbacks.delete(callback);
             },
+            onAskUserDeadline: (callback: (requestId: unknown, expiresAt: unknown) => void) => {
+                askUserDeadlineCallbacks.add(callback);
+            },
+            offAskUserDeadline: (callback: (requestId: unknown, expiresAt: unknown) => void) => {
+                askUserDeadlineCallbacks.delete(callback);
+            },
             respondAskUser: (requestId: unknown, response: unknown) => {
                 channel.send('askUser:response', requestId, response);
+            },
+            notifyAskUserActivity: (requestId: unknown) => {
+                channel.send('askUser:activity', requestId);
             }
         },
         exitPlanModeAPI: {

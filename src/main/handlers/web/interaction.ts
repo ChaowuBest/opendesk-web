@@ -300,8 +300,24 @@ export function createWebInteractionRuntime(
         })();
     };
 
+    const onAskUserActivity = (_event: unknown, requestId: unknown) => {
+        if (typeof requestId !== 'string' || disposed) return;
+        const entry = pendingAskUsers.get(requestId);
+        if (!entry) return;
+        clearTimeout(entry.timer);
+        entry.timer = setTimeout(() => {
+            settleEntry(pendingAskUsers, requestId, entry.fallback);
+        }, timeoutMs);
+        try {
+            channel.broadcast('askUser:deadline', requestId, Date.now() + timeoutMs);
+        } catch {
+            // ignore broadcast errors
+        }
+    };
+
     channel.on('permission:response', onPermissionResponse);
     channel.on('askUser:response', onAskUserResponse);
+    channel.on('askUser:activity', onAskUserActivity);
     channel.on('exitPlanMode:response', onExitPlanModeResponse);
 
     const unsubscribeDisconnect =
@@ -379,6 +395,7 @@ export function createWebInteractionRuntime(
                     taskId: effectiveTaskId,
                     taskName: request.taskName
                 });
+                channel.broadcast('askUser:deadline', requestId, Date.now() + timeoutMs);
             });
         },
 
@@ -469,6 +486,7 @@ export function createWebInteractionRuntime(
         }
         channel.removeListener('permission:response', onPermissionResponse);
         channel.removeListener('askUser:response', onAskUserResponse);
+        channel.removeListener('askUser:activity', onAskUserActivity);
         channel.removeListener('exitPlanMode:response', onExitPlanModeResponse);
         channel.removeHandler('exitPlanMode:getPending');
     };

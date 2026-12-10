@@ -98,6 +98,43 @@ export function registerWebTaskSubscriptionHandlers(channel: ServerChannel): () 
         return { status: 'ok', data };
     });
 
+    const getTaskView = (origin: string) => {
+        const taskView = taskManagerState.taskView;
+        if (!taskView.isAvailable) return { status: 'error', message: 'task view unavailable' };
+        return {
+            status: 'ok',
+            data: {
+                favorited_tasks: taskView.favoritedTasks,
+                legacy_favorites_migrated: taskView.hasMigratedLegacyFavorites(origin)
+            }
+        };
+    };
+
+    register('taskManager:getTaskView', () => getTaskView('web:'));
+
+    register('taskManager:toggleFavoriteTask', async (_event, taskId) => {
+        if (typeof taskId !== 'string' || !taskId) {
+            return { status: 'error', message: 'invalid task id' };
+        }
+        const taskView = taskManagerState.taskView;
+        const parentById = new Map(taskManagerState.tasks.map((task) => [task.task_id, task.parent_id] as const));
+        const favorited = await taskView.toggleFavorite(taskId, parentById);
+        if (favorited === undefined) {
+            return { status: 'error', message: 'failed to update favorite task' };
+        }
+        return { status: 'ok', data: { favorited_tasks: taskView.favoritedTasks } };
+    });
+
+    register('taskManager:migrateLegacyFavorites', async (_event, legacyTaskIds) => {
+        const ids = Array.isArray(legacyTaskIds)
+            ? legacyTaskIds.filter((id): id is string => typeof id === 'string')
+            : [];
+        const taskView = taskManagerState.taskView;
+        const parentById = new Map(taskManagerState.tasks.map((task) => [task.task_id, task.parent_id] as const));
+        await taskView.migrateLegacyFavorites('web:', ids, parentById);
+        return getTaskView('web:');
+    });
+
     register('taskManager:subscribeTaskUpdate', (event, taskId) => {
         const id = String(taskId ?? '');
         const { task, corrupted } = taskManagerState.getTaskLoadResult(id);
