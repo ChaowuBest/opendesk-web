@@ -80,6 +80,8 @@ declare global {
     interface Window {
         /** 由 preload 注入的平台信息。 */
         systemInfo?: {
+            /** 是否运行在 Web 端。 */
+            isWeb?: boolean;
             /** 是否运行在 HarmonyOS（process.platform === 'openharmony'）。 */
             isOpenHarmony?: boolean;
             /** 是否运行在 Windows（process.platform === 'win32'）。 */

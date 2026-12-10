@@ -322,3 +322,19 @@ html[data-theme='dark'] .drag-overlay .update-ready-btn:hover {
 .markdown-body {
     font-family: var(--font-sans);
 }
+
+html[data-platform='web'] .drag-overlay {
+    -webkit-app-region: no-drag;
+    pointer-events: none;
+}
+
+html[data-platform='web'] #shortcut-help-btn {
+    pointer-events: auto;
+}
+
+html[data-platform='web'] #minimize-btn,
+html[data-platform='web'] #maximize-btn,
+html[data-platform='web'] #close-drag-overlay-btn,
+html[data-platform='web'] #update-ready-btn {
+    display: none;
+}

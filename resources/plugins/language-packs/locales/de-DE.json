@@ -6737,5 +6737,22 @@
     "sp.task.interactionTimeout": "Zeitlimit für Benutzerinteraktion",
     "sp.task.interactionTimeout.desc": "Wie lange Interaktionsfenster wie Nutzer fragen, Sicherheitsfreigabe und Plangenehmigung auf eine Antwort warten. Nach Ablauf werden sie als abgebrochen oder abgelehnt abgeschlossen.",
     "sp.task.interactionTimeout.invalid": "Geben Sie eine ganze Zahl zwischen 1 und 86400 (Sekunden) ein",
-    "sp.task.interactionTimeout.unit": "s"
+    "sp.task.interactionTimeout.unit": "s",
+    "web.unsupported.source": "Web",
+    "web.unsupported.title": "Im Web-Modus nicht verfügbar",
+    "web.unsupported.message": "„${feature}“ wird im Web-Modus noch nicht unterstützt. Bitte verwenden Sie die Desktop-App.",
+    "web.unsupported.feature.openPath": "Mit Standard-App öffnen",
+    "web.unsupported.feature.showItemInFolder": "Im Ordner anzeigen",
+    "web.unsupported.feature.openWorkspaceDirectory": "Arbeitsbereich im Dateimanager öffnen",
+    "web.unsupported.feature.openTrash": "Systempapierkorb öffnen",
+    "web.unsupported.feature.trashItem": "In den Papierkorb verschieben",
+    "web.unsupported.feature.openDevTools": "Entwicklertools öffnen",
+    "web.unsupported.feature.openConfigDirectory": "Konfigurationsverzeichnis öffnen",
+    "web.unsupported.feature.displayScale": "Anzeigeskalierung",
+    "web.unsupported.feature.fullscreen": "Vollbild umschalten",
+    "web.unsupported.feature.quitApp": "App beenden",
+    "web.unsupported.feature.builtinTerminal": "Integriertes Terminal",
+    "web.unsupported.feature.account": "Kontoanmeldung",
+    "web.unsupported.feature.update": "App-Updates",
+    "web.unsupported.feature.generic": "Diese"
 }

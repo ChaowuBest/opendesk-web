@@ -6737,5 +6737,22 @@
     "sp.task.interactionTimeout": "Délai d'interaction utilisateur",
     "sp.task.interactionTimeout.desc": "Durée pendant laquelle les panneaux d'interaction tels que Demander à l'utilisateur, l'autorisation de sécurité et l'approbation de plan attendent une réponse. À l'expiration, ils sont réglés comme annulés ou refusés.",
     "sp.task.interactionTimeout.invalid": "Saisissez un entier compris entre 1 et 86400 (secondes)",
-    "sp.task.interactionTimeout.unit": "s"
+    "sp.task.interactionTimeout.unit": "s",
+    "web.unsupported.source": "Web",
+    "web.unsupported.title": "Indisponible en mode Web",
+    "web.unsupported.message": "La fonctionnalité « ${feature} » n’est pas encore prise en charge en mode Web. Veuillez utiliser l’application de bureau.",
+    "web.unsupported.feature.openPath": "Ouvrir avec l’application par défaut",
+    "web.unsupported.feature.showItemInFolder": "Afficher dans le dossier",
+    "web.unsupported.feature.openWorkspaceDirectory": "Ouvrir l’espace de travail dans le gestionnaire de fichiers",
+    "web.unsupported.feature.openTrash": "Ouvrir la corbeille système",
+    "web.unsupported.feature.trashItem": "Déplacer vers la corbeille",
+    "web.unsupported.feature.openDevTools": "Ouvrir les outils de développement",
+    "web.unsupported.feature.openConfigDirectory": "Ouvrir le dossier de configuration",
+    "web.unsupported.feature.displayScale": "Paramètres d’échelle d’affichage",
+    "web.unsupported.feature.fullscreen": "Basculer en plein écran",
+    "web.unsupported.feature.quitApp": "Quitter l’application",
+    "web.unsupported.feature.builtinTerminal": "Terminal intégré",
+    "web.unsupported.feature.account": "Connexion au compte",
+    "web.unsupported.feature.update": "Mises à jour de l’application",
+    "web.unsupported.feature.generic": "Cette"
 }

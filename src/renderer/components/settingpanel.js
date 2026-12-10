@@ -2910,8 +2910,12 @@ class SettingPanel extends HTMLElement {
             </div>`;
         };
 
+        const isWeb = Boolean(window.systemInfo?.isWeb);
         return `
-        <section class="sp-section">
+        ${
+            isWeb
+                ? ''
+                : `<section class="sp-section">
             <h2 class="sp-section-title">${this._t('sp.general.startup')}</h2>
             <div class="sp-section-card">
             <div class="sp-toggle-row" style="padding:0">
@@ -2927,7 +2931,8 @@ class SettingPanel extends HTMLElement {
                 </label>
             </div>
             </div>
-        </section>
+        </section>`
+        }
         <section class="sp-section">
             <h2 class="sp-section-title">${this._t('sp.general.display')}</h2>
             <div class="sp-section-card">
@@ -3566,6 +3571,7 @@ class SettingPanel extends HTMLElement {
     }
 
     _bindLaunchAtLoginEvents() {
+        if (window.systemInfo?.isWeb) return;
         const input = this.querySelector('#launch-at-login');
         const manage = this.querySelector('#launch-at-login-manage');
         if (!input || !manage) return;

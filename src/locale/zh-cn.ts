@@ -3947,6 +3947,23 @@ export const zhCn: Record<string, string> = {
     'main.task.continueFromHerePrompt': '接着上一条回复继续往下写，不要重复已经说过的内容。',
     'chat.interactivity.tool_call_checkpoint':
         '你已经连续执行了 ${count} 次工具调用，还没有向用户输出任何文字。请用一句话解释当前状态和接下来要做的事，然后再开展后续工作。',
+    'web.unsupported.source': 'Web',
+    'web.unsupported.title': 'Web 端暂不支持',
+    'web.unsupported.message': '「${feature}」功能尚未在 Web 端实现，请在桌面端使用。',
+    'web.unsupported.feature.openPath': '使用系统默认应用打开',
+    'web.unsupported.feature.showItemInFolder': '在文件夹中显示',
+    'web.unsupported.feature.openWorkspaceDirectory': '在文件管理器中打开工作空间',
+    'web.unsupported.feature.openTrash': '打开系统回收站',
+    'web.unsupported.feature.trashItem': '移到系统回收站',
+    'web.unsupported.feature.openDevTools': '打开开发者工具',
+    'web.unsupported.feature.openConfigDirectory': '打开配置目录',
+    'web.unsupported.feature.displayScale': '界面缩放设置',
+    'web.unsupported.feature.fullscreen': '全屏切换',
+    'web.unsupported.feature.quitApp': '退出应用',
+    'web.unsupported.feature.builtinTerminal': '内置终端',
+    'web.unsupported.feature.account': '账号登录',
+    'web.unsupported.feature.update': '应用更新',
+    'web.unsupported.feature.generic': '当前',
 
     ...modelZhCn
 };
