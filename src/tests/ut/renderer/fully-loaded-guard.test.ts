@@ -2,8 +2,8 @@ import { describe, expect, test } from '@jest/globals';
 import { readFileSync } from 'node:fs';
 
 const preloadSource = readFileSync(new URL('../../../renderer/preload.js', import.meta.url), 'utf8');
-const registryElectronSource = readFileSync(
-    new URL('../../../main/applications/registry_electron.ts', import.meta.url),
+const sharedAppRegistrySource = readFileSync(
+    new URL('../../../main/handlers/application-registry.ts', import.meta.url),
     'utf8'
 );
 const rendererHtml = readFileSync(new URL('../../../renderer/index.html', import.meta.url), 'utf8');
@@ -21,17 +21,29 @@ describe('renderer fully-loaded guards', () => {
     test('starts the renderer immediately while exposing an early full-loading barrier', () => {
         expect(rendererHtml).toContain('src="./scripts/index.js"');
         expect(rendererHtml).not.toContain('bootstrap.ts');
-        expect(registryElectronSource).toContain("ipcMain.handle('applicationRegistry:ensureFullyLoaded'");
+        expect(sharedAppRegistrySource).toContain("register('applicationRegistry:ensureFullyLoaded'");
         expect(preloadSource).toContain('ensureFullyLoaded: async (forTaskView = false) =>');
-        expect(registryElectronSource).toContain("ipcMain.handle('applicationRegistry:ensureApplicationLoaded'");
+        expect(sharedAppRegistrySource).toContain("register('applicationRegistry:ensureApplicationLoaded'");
         expect(preloadSource).toContain('ensureApplicationLoaded: async (bundleName) =>');
 
         const startupSource = mainSource.slice(mainSource.indexOf('async function startApplication'));
         expect(
             startupSource.indexOf(
-                'registerApplicationRegistryHandlers(ipcMain, ensureElectronFullyLoaded, ensureElectronApplicationLoaded)'
+                'registerApplicationRegistryHandlers(\n            ipcMain,\n            ensureElectronFullyLoaded,\n            ensureElectronApplicationLoaded'
+            ) >= 0 ||
+                startupSource.indexOf(
+                    'registerApplicationRegistryHandlers(ipcMain, ensureElectronFullyLoaded, ensureElectronApplicationLoaded'
+                ) >= 0
+        ).toBe(true);
+        const regIndex = Math.max(
+            startupSource.indexOf(
+                'registerApplicationRegistryHandlers(\n            ipcMain,\n            ensureElectronFullyLoaded,\n            ensureElectronApplicationLoaded'
+            ),
+            startupSource.indexOf(
+                'registerApplicationRegistryHandlers(ipcMain, ensureElectronFullyLoaded, ensureElectronApplicationLoaded'
             )
-        ).toBeLessThan(startupSource.indexOf('createWindow();'));
+        );
+        expect(regIndex).toBeLessThan(startupSource.indexOf('createWindow();'));
     });
 
     test('opening one application only waits for that application', () => {

@@ -64,8 +64,11 @@ test('the quit barrier reports a rejected close before retrying quit', async () 
 });
 
 function registerTaskIpc(manager: TaskManagerState, draftContents?: object, applicationContents?: object) {
-    const source = readFileSync(new URL('../../../main/main.ts', import.meta.url), 'utf8');
-    const parsed = ts.createSourceFile('main.ts', source, ts.ScriptTarget.ES2022, true);
+    const electronSubSource = readFileSync(
+        new URL('../../../main/handlers/electron/task-subscriptions.ts', import.meta.url),
+        'utf8'
+    );
+    const sharedTaskSource = readFileSync(new URL('../../../main/handlers/task-manager.ts', import.meta.url), 'utf8');
     const channels = new Set([
         'taskManager:subscribeTaskUpdate',
         'taskManager:unsubscribeTaskUpdate',
@@ -78,8 +81,10 @@ function registerTaskIpc(manager: TaskManagerState, draftContents?: object, appl
         'taskManager:setTaskDraftPresence'
     ]);
     const handlers = new Map<string, (event: object, ...args: any[]) => any>();
-    const context = {
+    let pendingTaskDraftUpdates = Promise.resolve();
+    const context: Record<string, any> = {
         ipcMain: { handle: handlers.set.bind(handlers), on: handlers.set.bind(handlers) },
+        register: handlers.set.bind(handlers),
         ElectronTaskUpdateSubscriber: TestViewSubscriber,
         generateTaskHtml: async (task: TaskState) => {
             await task.render();
@@ -88,33 +93,51 @@ function registerTaskIpc(manager: TaskManagerState, draftContents?: object, appl
         globalState: { taskManagerState: manager },
         getFeatureManager: () => ({ isFeatureDisabled: () => false }),
         t: (key: string) => key,
-        globalMainWindow: { webContents: draftContents },
-        applicationWindowContents: new WeakSet(applicationContents ? [applicationContents] : []),
-        pendingTaskDraftUpdates: Promise.resolve(),
+        logger: { warn: jest.fn() },
+        options: {
+            getMainWindow: () => ({ webContents: draftContents }),
+            applicationWindowContents: new WeakSet(applicationContents ? [applicationContents] : []),
+            queueDraftUpdate: (update: () => Promise<void>) => {
+                const result = pendingTaskDraftUpdates.then(update);
+                pendingTaskDraftUpdates = result.catch(() => {});
+                return result;
+            }
+        },
+        handlerOptions: {
+            renewTaskViewHeartbeat: (
+                task: TaskState,
+                event: { senderFrame?: { processId: number; routingId: number } },
+                subscriptionId: string
+            ) => (event?.senderFrame ? context.renewTaskViewHeartbeats(task, event.senderFrame, subscriptionId) : false)
+        },
         URL
     };
     const snippets: string[] = [];
-    const visit = (node: ts.Node) => {
-        if (
-            (ts.isFunctionDeclaration(node) &&
-                [
-                    'renewTaskViewHeartbeats',
-                    'queueDraftUpdate',
-                    'isTaskWindowSender',
-                    'isTaskSubscriberFrame',
-                    'isTaskDraftSender'
-                ].includes(node.name?.text ?? '')) ||
-            (ts.isCallExpression(node) &&
-                ['ipcMain.handle', 'ipcMain.on'].includes(node.expression.getText(parsed)) &&
-                node.arguments.length > 0 &&
-                ts.isStringLiteral(node.arguments[0]) &&
-                channels.has(node.arguments[0].text))
-        ) {
-            snippets.push(node.getText(parsed));
-        }
-        ts.forEachChild(node, visit);
+    const collectSnippets = (fileName: string, source: string, registrars: string[]) => {
+        const parsed = ts.createSourceFile(fileName, source, ts.ScriptTarget.ES2022, true);
+        const visit = (node: ts.Node) => {
+            if (
+                (ts.isFunctionDeclaration(node) &&
+                    [
+                        'renewTaskViewHeartbeats',
+                        'isTaskWindowSender',
+                        'isTaskSubscriberFrame',
+                        'isTaskDraftSender'
+                    ].includes(node.name?.text ?? '')) ||
+                (ts.isCallExpression(node) &&
+                    registrars.includes(node.expression.getText(parsed)) &&
+                    node.arguments.length > 0 &&
+                    ts.isStringLiteral(node.arguments[0]) &&
+                    channels.has(node.arguments[0].text))
+            ) {
+                snippets.push(node.getText(parsed));
+            }
+            ts.forEachChild(node, visit);
+        };
+        visit(parsed);
     };
-    visit(parsed);
+    collectSnippets('task-subscriptions.ts', electronSubSource, ['ipcMain.handle', 'ipcMain.on']);
+    collectSnippets('task-manager.ts', sharedTaskSource, ['register']);
     runInNewContext(
         ts.transpileModule(snippets.join(';\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText,
         context

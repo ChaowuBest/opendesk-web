@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import { pathToFileURL } from 'url';
 import { jest } from '@jest/globals';
-import { saveTaskExportHtml } from '../../../main/utils/export-html-writer.js';
+import { inlineTaskExportHtmlFonts, saveTaskExportHtml } from '../../../main/utils/export-html-writer.js';
 
 describe('saveTaskExportHtml', () => {
     let tempDir: string;
@@ -56,5 +56,15 @@ describe('saveTaskExportHtml', () => {
     test('非法参数抛出错误', async () => {
         await expect(saveTaskExportHtml('', '<html></html>', [])).rejects.toThrow('invalid export file path');
         await expect(saveTaskExportHtml(path.join(tempDir, 'a.html'), '', [])).rejects.toThrow('invalid export html');
+        expect(() => inlineTaskExportHtmlFonts('', [])).toThrow('invalid export html');
+    });
+
+    test('inlineTaskExportHtmlFonts 直接返回内联后的 HTML 而不写盘', () => {
+        const fontPath = path.join(tempDir, 'InlineOnly.woff2');
+        fs.writeFileSync(fontPath, Buffer.from([9, 8, 7]));
+        const fontUrl = pathToFileURL(fontPath).href;
+        const result = inlineTaskExportHtmlFonts(`<style>src:url(${fontUrl})</style>`, [fontUrl]);
+        expect(result).toContain('data:font/woff2;base64,');
+        expect(result).not.toContain(fontUrl);
     });
 });

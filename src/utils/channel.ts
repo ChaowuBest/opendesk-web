@@ -11,6 +11,7 @@
 
 export interface ChannelEvent {
     senderId: string;
+    senderFrameId?: string;
 }
 
 export type ChannelListener = (event: ChannelEvent, ...args: unknown[]) => void;

@@ -21,9 +21,12 @@ test('the registered Electron handlers consume the shared file operations', asyn
     try {
         const file = path.join(root, 'note.txt');
         await fs.writeFile(file, 'content');
+        const mainSource = readFileSync(new URL('../../../main/main.ts', import.meta.url), 'utf8');
+        expect(mainSource).toContain('registerWorkspaceHandlers(electronChannel');
+
         const source = ts.createSourceFile(
-            'main.ts',
-            readFileSync(new URL('../../../main/main.ts', import.meta.url), 'utf8'),
+            'workspace.ts',
+            readFileSync(new URL('../../../main/handlers/workspace.ts', import.meta.url), 'utf8'),
             ts.ScriptTarget.Latest,
             true
         );
@@ -34,14 +37,12 @@ test('the registered Electron handlers consume the shared file operations', asyn
             readTextFile,
             resolveWorkspaceFilePath,
             Setting: { getInstance: () => ({ getEffectiveWorkspace: () => root }) },
-            ipcMain: {
-                handle: (channel: string, handler: (...args: unknown[]) => unknown) => handlers.set(channel, handler)
-            }
+            register: (channel: string, handler: (...args: unknown[]) => unknown) => handlers.set(channel, handler)
         });
         const visit = (node: ts.Node) => {
             if (
                 ts.isCallExpression(node) &&
-                node.expression.getText(source) === 'ipcMain.handle' &&
+                node.expression.getText(source) === 'register' &&
                 ts.isStringLiteral(node.arguments[0]) &&
                 ['fs:listDirectory', 'fs:readTextFile', 'fs:resolveFilePath', 'workspace:listDirectory'].includes(
                     node.arguments[0].text

@@ -59,15 +59,29 @@ export class ElectronMainChannel extends ServerChannel {
         channel: string,
         handler: (event: ChannelEvent, ...args: unknown[]) => unknown | Promise<unknown>
     ): () => void {
-        const ipcHandler = (event: IpcMainInvokeEvent, ...args: unknown[]) =>
-            handler({ senderId: String(event.sender.id) }, ...args);
+        const ipcHandler = (event: IpcMainInvokeEvent, ...args: unknown[]) => {
+            const channelEvent: ChannelEvent = {
+                senderId: String(event.sender.id),
+                ...(event.senderFrame
+                    ? { senderFrameId: `${event.senderFrame.processId}:${event.senderFrame.routingId}` }
+                    : {})
+            };
+            return handler(channelEvent, ...args);
+        };
         this.ipcMain.handle(channel, ipcHandler);
         return () => this.ipcMain.removeHandler(channel);
     }
 
     protected attachSend(channel: string, listener: (event: ChannelEvent, ...args: unknown[]) => void): () => void {
-        const ipcListener = (event: IpcMainEvent, ...args: unknown[]) =>
-            listener({ senderId: String(event.sender.id) }, ...args);
+        const ipcListener = (event: IpcMainEvent, ...args: unknown[]) => {
+            const channelEvent: ChannelEvent = {
+                senderId: String(event.sender.id),
+                ...(event.senderFrame
+                    ? { senderFrameId: `${event.senderFrame.processId}:${event.senderFrame.routingId}` }
+                    : {})
+            };
+            listener(channelEvent, ...args);
+        };
         this.ipcMain.on(channel, ipcListener);
         return () => this.ipcMain.removeListener(channel, ipcListener);
     }
