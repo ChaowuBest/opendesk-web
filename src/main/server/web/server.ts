@@ -1,0 +1,318 @@
+/**
+ * Copyright (c) 2026 The OpenDesk Team
+ * OpenDesk is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+import { createAdaptorServer } from '@hono/node-server';
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import fs from 'node:fs/promises';
+import type { IncomingMessage, Server as HttpServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import path from 'node:path';
+import type { Duplex } from 'node:stream';
+import { WebSocketServer } from 'ws';
+import type { ServerChannel } from '../../../utils/channel.js';
+import { WebServerChannel } from '../../../utils/web-channel.js';
+
+export type WebUpgradeAuthenticator = (req: IncomingMessage) => boolean | Promise<boolean>;
+
+export interface WebServerOptions {
+    hostname?: string;
+    port?: number;
+    wsPath?: string;
+    corsOrigins?: string[];
+    authenticateUpgrade?: WebUpgradeAuthenticator;
+    pages?: Record<string, string> | Map<string, string>;
+}
+
+export interface WebServer {
+    readonly hostname: string;
+    readonly port: number;
+    readonly url: URL;
+    readonly wsUrl: URL;
+    readonly app: Hono;
+    readonly wss: WebSocketServer;
+    readonly channel: ServerChannel;
+    readonly pages: Map<string, string>;
+
+    start(): Promise<void>;
+    stop(): Promise<void>;
+}
+
+const DEFAULT_HOSTNAME = '127.0.0.1';
+const DEFAULT_PORT = 3000;
+const DEFAULT_WS_PATH = '/channel';
+
+function validatePort(port: number): number {
+    if (!Number.isInteger(port) || port < 0 || port > 65535) {
+        throw new RangeError(`WebServer port must be an integer between 0 and 65535, received: ${port}`);
+    }
+    return port;
+}
+
+function normalizeRoutePath(rawPath: string): string {
+    const trimmed = rawPath.trim();
+    if (trimmed.length === 0) return '/';
+    const withLeadingSlash = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+    if (withLeadingSlash.length > 1 && withLeadingSlash.endsWith('/')) {
+        return withLeadingSlash.replace(/\/+$/, '') || '/';
+    }
+    return withLeadingSlash;
+}
+
+class WebPageMap extends Map<string, string> {
+    override set(route: string, filePath: string): this {
+        const trimmed = filePath.trim();
+        if (!trimmed) {
+            throw new Error(`Page file path for route "${route}" must not be empty`);
+        }
+        return super.set(normalizeRoutePath(route), path.resolve(trimmed));
+    }
+
+    override get(route: string): string | undefined {
+        return super.get(normalizeRoutePath(route));
+    }
+
+    override has(route: string): boolean {
+        return super.has(normalizeRoutePath(route));
+    }
+
+    override delete(route: string): boolean {
+        return super.delete(normalizeRoutePath(route));
+    }
+}
+
+function formatHostForUrl(hostname: string): string {
+    return hostname.includes(':') && !hostname.startsWith('[') ? `[${hostname}]` : hostname;
+}
+
+function rejectUpgrade(socket: Duplex, status: number, reason: string): void {
+    if (socket.writable) {
+        socket.write(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+    }
+    socket.destroy();
+}
+
+export function createWebServer(options: WebServerOptions = {}): WebServer {
+    const hostname = options.hostname?.trim() || DEFAULT_HOSTNAME;
+    const configuredPort = validatePort(options.port ?? DEFAULT_PORT);
+    const wsPath = normalizeRoutePath(options.wsPath ?? DEFAULT_WS_PATH);
+    const corsOrigins = (options.corsOrigins ?? []).map((origin) => origin.trim()).filter(Boolean);
+    const pages = new WebPageMap();
+    if (options.pages) {
+        const entries = options.pages instanceof Map ? options.pages.entries() : Object.entries(options.pages);
+        for (const [route, filePath] of entries) {
+            if (filePath.trim().length > 0) {
+                pages.set(route, filePath);
+            }
+        }
+    }
+
+    const app = new Hono();
+    app.onError((err, c) => {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(`[web-server] request error: ${c.req.method} ${c.req.path} - ${message}`);
+        return c.json({ error: message }, 500);
+    });
+
+    if (corsOrigins.length > 0) {
+        app.use(
+            '*',
+            cors({
+                origin: corsOrigins,
+                allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+                allowHeaders: ['Content-Type', 'Authorization'],
+                credentials: true
+            })
+        );
+    }
+
+    app.use('*', async (c, next) => {
+        if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
+            return next();
+        }
+        const routePath = normalizeRoutePath(c.req.path);
+        const filePath = pages.get(routePath) ?? (routePath === '/index.html' ? pages.get('/') : undefined);
+        if (!filePath) {
+            return next();
+        }
+        try {
+            const html = await fs.readFile(filePath, 'utf8');
+            return c.html(html);
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+                return c.text('Not Found', 404);
+            }
+            throw error;
+        }
+    });
+
+    const httpServer = createAdaptorServer({ fetch: app.fetch }) as HttpServer;
+    const wss = new WebSocketServer({ noServer: true });
+    const channel = new WebServerChannel(wss);
+
+    let boundPort: number | undefined;
+    let startPromise: Promise<void> | undefined;
+    let stopPromise: Promise<void> | undefined;
+    let stopping = false;
+    let stopped = false;
+
+    const assertMutable = () => {
+        if (stopping || stopped) {
+            throw new Error('WebServer has already been stopped');
+        }
+    };
+
+    const isOriginAllowed = (originHeader: string | undefined): boolean => {
+        if (corsOrigins.length === 0 || corsOrigins.includes('*')) return true;
+        if (originHeader === undefined) return true;
+        return corsOrigins.includes(originHeader);
+    };
+
+    const handleUpgrade = async (req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> => {
+        if (stopping || stopped) {
+            rejectUpgrade(socket, 503, 'Service Unavailable');
+            return;
+        }
+
+        let pathname: string;
+        try {
+            pathname = normalizeRoutePath(new URL(req.url ?? '/', 'http://localhost').pathname);
+        } catch {
+            rejectUpgrade(socket, 400, 'Bad Request');
+            return;
+        }
+
+        if (pathname !== wsPath) {
+            rejectUpgrade(socket, 404, 'Not Found');
+            return;
+        }
+
+        if (!isOriginAllowed(req.headers.origin)) {
+            rejectUpgrade(socket, 403, 'Forbidden');
+            return;
+        }
+
+        if (options.authenticateUpgrade) {
+            let authorized = false;
+            try {
+                authorized = Boolean(await options.authenticateUpgrade(req));
+            } catch {
+                authorized = false;
+            }
+            if (!authorized) {
+                rejectUpgrade(socket, 401, 'Unauthorized');
+                return;
+            }
+        }
+
+        if (stopping || stopped) {
+            rejectUpgrade(socket, 503, 'Service Unavailable');
+            return;
+        }
+
+        wss.handleUpgrade(req, socket, head, (ws) => {
+            wss.emit('connection', ws, req);
+        });
+    };
+
+    const upgradeListener = (req: IncomingMessage, socket: Duplex, head: Buffer): void => {
+        void handleUpgrade(req, socket, head);
+    };
+
+    httpServer.on('upgrade', upgradeListener);
+
+    const server: WebServer = {
+        get hostname() {
+            return hostname;
+        },
+        get port() {
+            return boundPort ?? configuredPort;
+        },
+        get url() {
+            return new URL(`http://${formatHostForUrl(hostname)}:${boundPort ?? configuredPort}`);
+        },
+        get wsUrl() {
+            return new URL(`ws://${formatHostForUrl(hostname)}:${boundPort ?? configuredPort}${wsPath}`);
+        },
+        app,
+        wss,
+        channel,
+        pages,
+
+        start(): Promise<void> {
+            assertMutable();
+            if (startPromise) return startPromise;
+
+            startPromise = new Promise<void>((resolve, reject) => {
+                const onListening = () => {
+                    httpServer.removeListener('error', onError);
+                    const address = httpServer.address();
+                    if (address && typeof address !== 'string') {
+                        boundPort = (address as AddressInfo).port;
+                    }
+                    resolve();
+                };
+
+                const onError = (err: Error) => {
+                    httpServer.removeListener('listening', onListening);
+                    startPromise = undefined;
+                    reject(err);
+                };
+
+                httpServer.once('listening', onListening);
+                httpServer.once('error', onError);
+                httpServer.listen(configuredPort, hostname);
+            });
+
+            return startPromise;
+        },
+
+        stop(): Promise<void> {
+            if (stopPromise) return stopPromise;
+            stopping = true;
+
+            stopPromise = (async () => {
+                try {
+                    channel.dispose();
+                } catch (error) {
+                    console.error('[web-server] channel dispose failed during stop', error);
+                }
+
+                for (const client of wss.clients) {
+                    try {
+                        client.terminate();
+                    } catch {
+                        // best-effort socket termination
+                    }
+                }
+
+                await new Promise<void>((resolve) => {
+                    wss.close(() => resolve());
+                });
+
+                httpServer.removeListener('upgrade', upgradeListener);
+
+                if (httpServer.listening) {
+                    httpServer.closeAllConnections?.();
+                    await new Promise<void>((resolve) => {
+                        httpServer.close(() => resolve());
+                    });
+                }
+
+                stopped = true;
+            })();
+
+            return stopPromise;
+        }
+    };
+
+    return server;
+}
