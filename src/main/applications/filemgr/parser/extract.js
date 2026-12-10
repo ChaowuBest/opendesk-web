@@ -295,7 +295,19 @@ function isXmlEntryReadable(filePath, ext) {
     });
 }
 
-async function extractSpreadsheetText(buffer, { locale, spreadsheetIndex }, filePath) {
+/** Append at most the remaining UTF-16 code units without splitting a surrogate pair. */
+function appendTextPart(parts, part, remaining) {
+    if (part.length <= remaining) {
+        parts.push(part);
+        return remaining - part.length;
+    }
+    const last = part.charCodeAt(remaining - 1);
+    const end = last >= 0xd800 && last <= 0xdbff ? remaining - 1 : remaining;
+    parts.push(part.slice(0, end));
+    return 0;
+}
+
+async function extractSpreadsheetText(buffer, { locale, indexLimits }, filePath) {
     const XLSX = await xlsxLoader.ensure();
     // Keep raw values and Excel format codes for explicitly localized tool reads.
     // Other callers, including indexing, retain the existing SheetJS behavior.
@@ -308,7 +320,7 @@ async function extractSpreadsheetText(buffer, { locale, spreadsheetIndex }, file
     const resolvedLocale = locale === undefined ? undefined : resolveSpreadsheetLocale(locale);
     const date1904 = Boolean(workbook.Workbook?.WBProps?.date1904);
     const parts = [];
-    let remaining = spreadsheetIndex?.maxChars ?? Infinity;
+    let remaining = indexLimits?.maxChars ?? Infinity;
     for (const sheetName of workbook.SheetNames) {
         const title = workbook.SheetNames.length > 1 ? `[${sheetName}]\n` : '';
         const header = parts.length ? '\n\n' + title : title;
@@ -318,26 +330,21 @@ async function extractSpreadsheetText(buffer, { locale, spreadsheetIndex }, file
             header,
             resolvedLocale,
             date1904,
-            spreadsheetIndex
+            indexLimits
         )) {
-            if (part.length >= remaining) {
-                let end = remaining;
-                const last = part.charCodeAt(end - 1);
-                if (end < part.length && last >= 0xd800 && last <= 0xdbff) end--;
-                parts.push(part.slice(0, end));
+            remaining = appendTextPart(parts, part, remaining);
+            if (remaining === 0) {
                 getLogger().warn(
-                    `[filemgr] spreadsheet index text reached limit file=${filePath} limit=${spreadsheetIndex.maxChars}`
+                    `[filemgr] spreadsheet index text reached limit file=${filePath} limit=${indexLimits.maxChars}`
                 );
                 return parts.join('');
             }
-            parts.push(part);
-            remaining -= part.length;
         }
     }
     return parts.join('');
 }
 
-function* sheetTextParts(XLSX, sheet, header, locale, date1904, spreadsheetIndex) {
+function* sheetTextParts(XLSX, sheet, header, locale, date1904, indexLimits) {
     if (!sheet['!ref']) return;
     const range = XLSX.utils.decode_range(sheet['!ref']);
     // SheetJS stores cells by address. A sparse sheet can declare millions of empty rows in !ref.
@@ -370,9 +377,9 @@ function* sheetTextParts(XLSX, sheet, header, locale, date1904, spreadsheetIndex
             previousColumn = c;
         }
         if (previousColumn < range.s.c) continue;
-        if (!spreadsheetIndex) yield '\t'.repeat(range.e.c - previousColumn);
+        if (!indexLimits) yield '\t'.repeat(range.e.c - previousColumn);
         writtenRows++;
-        if (writtenRows >= (spreadsheetIndex?.maxRowsPerSheet ?? Infinity)) break;
+        if (writtenRows >= (indexLimits?.maxRowsPerSheet ?? Infinity)) break;
     }
 }
 
@@ -588,11 +595,37 @@ async function extractOfdTextFromFile(filePath) {
     return pageTexts.join('\n\n');
 }
 
+async function extractPdfText(pdf, filePath, maxChars = Infinity) {
+    const parts = [];
+    let remaining = maxChars;
+    for (let pageNumber = 1; pageNumber <= pdf.numPages && remaining > 0; pageNumber++) {
+        if (pageNumber > 1) {
+            remaining = appendTextPart(parts, '\n\n', remaining);
+            if (remaining === 0) break;
+        }
+        const page = await pdf.getPage(pageNumber);
+        try {
+            const { items } = await page.getTextContent();
+            // Preserve the text and line endings produced by unpdf's extractText.
+            const text = items
+                .filter((item) => item.str != null)
+                .map((item) => item.str + (item.hasEOL ? '\n' : ''))
+                .join('');
+            remaining = appendTextPart(parts, text, remaining);
+        } finally {
+            page.cleanup();
+        }
+    }
+    if (remaining === 0) getLogger().warn(`[filemgr] PDF index text reached limit file=${filePath} limit=${maxChars}`);
+    return parts.join('');
+}
+
 /**
  * 从文件中提取原始文本
  * @param {string} filePath
- * @param {{ locale?: string, spreadsheetIndex?: { maxChars?: number, maxRowsPerSheet?: number } }} [options]
+ * @param {{ locale?: string, indexLimits?: { maxChars?: number, maxRowsPerSheet?: number } }} [options]
  *   locale is supplied by the extractText tool; omitted callers retain existing formatting.
+ *   PDF and Excel honor maxChars. Only Excel uses maxRowsPerSheet.
  *   Spreadsheet index reads omit empty columns after the last value in each row.
  * @returns {Promise<string | null>}
  *   不支持的格式或解析失败返回 null；
@@ -658,8 +691,10 @@ export async function extractText(filePath, options = {}) {
         }
 
         if (ext === 'pdf') {
-            const { extractText: pdfExtract, getDocumentProxy } = await import('unpdf');
+            const { getDocumentProxy } = await import('unpdf');
             const buffer = await fs.promises.readFile(filePath);
+            // 复用文件字节，pdf.js 可以接管底层缓冲区。
+            const data = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
             // 显式给出文件系统路径，让 pdf.js 的 NodeBinaryDataFactory 经 fs 加载预定义
             // CMap 与标准字体数据（.bcmap / .pfb）：unpdf 在 Node 下默认生成的
             // file:// URL 无法被 fs 读取。
@@ -667,15 +702,14 @@ export async function extractText(filePath, options = {}) {
             // 只为不依赖引擎默认值。
             // 资源目录解析不到时传 null，即退回 pdf.js 默认（不加载外部 CMap/标准字体）。
             // 代理生命周期归调用方管理，提取结束后必须销毁 loadingTask。
-            const pdf = await getDocumentProxy(new Uint8Array(buffer), {
+            const pdf = await getDocumentProxy(data, {
                 useWorkerFetch: false,
                 cMapUrl: getPdfJsResourceDir('cmaps'),
                 cMapPacked: true,
                 standardFontDataUrl: getPdfJsResourceDir('standard_fonts')
             });
             try {
-                const { text } = await pdfExtract(pdf);
-                return text.join('\n\n');
+                return await extractPdfText(pdf, filePath, options.indexLimits?.maxChars);
             } finally {
                 await pdf.loadingTask.destroy();
             }

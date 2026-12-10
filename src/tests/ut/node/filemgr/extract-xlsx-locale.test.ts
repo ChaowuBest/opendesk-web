@@ -307,7 +307,7 @@ test('spreadsheet index budget counts sheet names, row numbers and gaps without 
     const expected = '[One]\n1\tab😀\n3\t\t\tz\n\n[Two]\n1\tlast';
     for (let maxChars = 0; maxChars <= expected.length + 1; maxChars++) {
         const prefix = expected.slice(0, maxChars).replace(/[\uD800-\uDBFF]$/, '');
-        assert.equal(await extractText(filePath, { spreadsheetIndex: { maxChars } }), prefix, `budget ${maxChars}`);
+        assert.equal(await extractText(filePath, { indexLimits: { maxChars } }), prefix, `budget ${maxChars}`);
     }
 });
 

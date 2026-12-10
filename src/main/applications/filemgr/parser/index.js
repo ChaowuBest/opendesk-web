@@ -36,9 +36,8 @@ export async function parseAndChunk(filePath, options = {}, embedFn) {
         return { filePath, ...chunkStructured(null, filePath, chunkOptions) };
     }
 
-    const spreadsheetIndex =
-        format === 'xlsx' ? { maxRowsPerSheet: 1 + tableSampleLineCount(chunkOptions) } : undefined;
-    const text = await extractText(filePath, { spreadsheetIndex });
+    const indexLimits = format === 'xlsx' ? { maxRowsPerSheet: 1 + tableSampleLineCount(chunkOptions) } : undefined;
+    const text = await extractText(filePath, { indexLimits });
 
     if (!isChunk) {
         return { filePath, text };
