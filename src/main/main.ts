@@ -1716,10 +1716,10 @@ const registerTaskManagerAPIHandlers = () => {
     /**
      * 前台关闭/驱逐任务视图时，回收该任务在 main 进程中的重量级内存
      * （chat_context、扩展快照等），使其回到懒加载壳状态，下次打开时重新加载。
-     * 仅被动响应前台请求，main 侧不做定时驱逐。
+     * 暂时无法卸载时由任务管理器安排重试。
      */
     ipcMain.handle('taskManager:releaseTaskMemory', (_event, taskId) => {
-        return releaseTaskMemory(taskId, globalState.taskManagerState.tasks, (id) => {
+        return releaseTaskMemory(taskId, globalState.taskManagerState, (id) => {
             sessionMemoryRenderCache.delete(id);
         });
     });
@@ -1931,13 +1931,14 @@ const registerTaskManagerAPIHandlers = () => {
         }
 
         const subscriber = new ElectronTaskUpdateSubscriber(event.senderFrame);
-        if (fromTaskView === true) {
+        subscriber.keepsTaskMemoryLoaded = fromTaskView === true;
+        if (subscriber.keepsTaskMemoryLoaded) {
             globalState.taskManagerState.cancelBackgroundTaskMemoryRelease(task);
         }
         return { status: 'ok', data: task.addSubscriber(subscriber) };
     });
     ipcMain.handle('taskManager:unsubscribeTaskUpdate', (event, taskId, subscriptionId) => {
-        const task = globalState.taskManagerState.getTask(taskId);
+        const task = globalState.taskManagerState.peekTask(taskId);
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
         }

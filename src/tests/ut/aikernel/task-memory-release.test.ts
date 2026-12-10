@@ -1,27 +1,35 @@
 import { describe, expect, jest, test } from '@jest/globals';
 import { releaseTaskMemory } from '../../../main/aikernel/task/memory.js';
+import type { TaskState } from '../../../main/aikernel/states/tasks.js';
+
+function createManager(...tasks: Pick<TaskState, 'task_id' | 'unload'>[]) {
+    return {
+        peekTask: jest.fn((id: string) => tasks.find((task) => task.task_id === id) as TaskState | undefined),
+        requestTaskMemoryRelease: jest.fn((task: TaskState) => task.unload())
+    };
+}
 
 describe('releaseTaskMemory', () => {
     test('rejects malformed IDs before touching tasks or host caches', () => {
         const clear = jest.fn();
-        const tasks = new Proxy([], {
-            get() {
-                throw new Error('task collection must not be read');
-            }
-        });
-        expect(releaseTaskMemory(null, tasks, clear)).toEqual({
+        const manager = createManager();
+        expect(releaseTaskMemory(null, manager, clear)).toEqual({
             status: 'error',
             message: 'taskId must be a string'
         });
+        expect(manager.peekTask).not.toHaveBeenCalled();
+        expect(manager.requestTaskMemoryRelease).not.toHaveBeenCalled();
         expect(clear).not.toHaveBeenCalled();
     });
 
     test('a missing task is an idempotent success without altering host caches', () => {
         const clear = jest.fn();
-        expect(releaseTaskMemory('deleted', [], clear)).toEqual({
+        const manager = createManager();
+        expect(releaseTaskMemory('deleted', manager, clear)).toEqual({
             status: 'ok',
             data: { released: false }
         });
+        expect(manager.requestTaskMemoryRelease).not.toHaveBeenCalled();
         expect(clear).not.toHaveBeenCalled();
     });
 
@@ -38,7 +46,7 @@ describe('releaseTaskMemory', () => {
                 return true;
             }
         };
-        expect(releaseTaskMemory('target', [other, task], (id) => events.push(`clear:${id}`))).toEqual({
+        expect(releaseTaskMemory('target', createManager(other, task), (id) => events.push(`clear:${id}`))).toEqual({
             status: 'ok',
             data: { released: true }
         });
@@ -49,7 +57,7 @@ describe('releaseTaskMemory', () => {
     test('keeps the unload result when a task is already unloaded or cannot be released', () => {
         const clear = jest.fn();
         const task = { task_id: 'target', unload: jest.fn(() => false) };
-        expect(releaseTaskMemory('target', [task], clear)).toEqual({
+        expect(releaseTaskMemory('target', createManager(task), clear)).toEqual({
             status: 'ok',
             data: { released: false }
         });
@@ -64,6 +72,6 @@ describe('releaseTaskMemory', () => {
                 throw failure;
             }
         };
-        expect(() => releaseTaskMemory('target', [task], () => {})).toThrow(failure);
+        expect(() => releaseTaskMemory('target', createManager(task), () => {})).toThrow(failure);
     });
 });

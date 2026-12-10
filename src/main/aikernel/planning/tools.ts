@@ -261,9 +261,10 @@ export async function startSubTask(options: StartSubTaskOptions): Promise<SubTas
         }
 
         // 正常流程：等待 afterFinishTurn 钩子完成（如果需要追加 synthetic attemptCompletion）
-        await new Promise((resolve) => setTimeout(resolve, 100));
-
-        return await collectSubTaskResult(subTask, generation);
+        return await subTask.withTaskMemoryRetained(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            return collectSubTaskResult(subTask, generation);
+        });
     } catch (err: any) {
         const error = err?.message ?? String(err);
         subTask.stop('system');
@@ -329,9 +330,11 @@ async function waitForSubTaskCompletion(
     subTask: TaskState,
     onProgress?: (progress: SubTaskProgressInfo) => void
 ): Promise<SubTaskResult> {
-    const generation = subTask.getTurnGeneration();
-    await waitForTaskWithProgress(subTask, onProgress);
-    return collectSubTaskResult(subTask, generation);
+    return subTask.withTaskMemoryRetained(async () => {
+        const generation = subTask.getTurnGeneration();
+        await waitForTaskWithProgress(subTask, onProgress);
+        return collectSubTaskResult(subTask, generation);
+    });
 }
 
 async function collectSubTaskResult(subTask: TaskState, generation: number): Promise<SubTaskResult> {
@@ -412,7 +415,7 @@ export async function attachToSubTask(options: AttachToSubTaskOptions): Promise<
     // 如果子任务已结束，需要重新启动它
     if (wasFinished) {
         // submitUserMessage 会重置任务状态并重新启动任务
-        const submission = await subTask.submitUserMessage(message);
+        const submission = await subTask.withTaskMemoryRetained(() => subTask.submitUserMessage(message));
         if (submission?.status === 'error') {
             const messageArgs = Object.fromEntries(
                 Object.entries(submission.messageArgs ?? {}).map(([key, value]) => [key, String(value)])

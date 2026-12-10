@@ -268,7 +268,7 @@ class AgentInput extends HTMLElement {
         this.supportedFileExtensions = [...fallbackSupportedFileExtensions];
         this.knownUnsupportedFileExtensions = [];
         this._attachmentSupportPromise = null;
-        this._docClickBound = false;
+        this._handleDocumentClick = this._handleDocumentClick.bind(this);
         /** @type {ReturnType<typeof setTimeout> | null} 技能预览卡的延迟收起定时器 */
         this._skillPreviewHideTimer = null;
         /** @type {{ value: string, label: string, description: string, icon: string, iconClass: string }[]} */
@@ -388,6 +388,7 @@ class AgentInput extends HTMLElement {
     }
 
     connectedCallback() {
+        document.addEventListener('click', this._handleDocumentClick);
         this.addEventListener('pointerdown', this._handleSpeechButtonPointerDown, true);
         // 先立即渲染基础 UI，避免等待异步数据加载导致长时间白屏
         this.render();
@@ -915,6 +916,7 @@ class AgentInput extends HTMLElement {
     disconnectedCallback() {
         // 先退订事件订阅：后面的草稿冲刷（getCurrentText/_saveDraftNow）可能抛错，
         // 不能让异常把订阅句柄留在通道上（多实例共享 mode:taskModeChanged 等通道）
+        document.removeEventListener('click', this._handleDocumentClick);
         this._modelPicker?.destroy();
         this._modelPicker = null;
         this.toggleSkillPanel(true);
@@ -2692,6 +2694,15 @@ class AgentInput extends HTMLElement {
         return false;
     }
 
+    _handleDocumentClick(event) {
+        if (!this.autocompleteOpen) return;
+        const panel = this.querySelector('#agent-input-autocomplete');
+        const textarea = this.querySelector('#agent-input-textarea');
+        if (panel && !panel.contains(event.target) && event.target !== textarea) {
+            this.closeAutocompletePanel();
+        }
+    }
+
     setUpEventListeners() {
         const container = this.querySelector('#agent-input-container');
         const textarea = this.querySelector('#agent-input-textarea');
@@ -2787,20 +2798,6 @@ class AgentInput extends HTMLElement {
                         composed: true
                     })
                 );
-            });
-        }
-
-        if (!this._docClickBound) {
-            this._docClickBound = true;
-            document.addEventListener('click', (e) => {
-                // 关闭补全面板
-                if (this.autocompleteOpen) {
-                    const acPanel = this.querySelector('#agent-input-autocomplete');
-                    const ta = this.querySelector('#agent-input-textarea');
-                    if (acPanel && !acPanel.contains(e.target) && e.target !== ta) {
-                        this.closeAutocompletePanel();
-                    }
-                }
             });
         }
 

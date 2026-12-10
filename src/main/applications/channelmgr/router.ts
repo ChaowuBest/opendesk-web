@@ -333,7 +333,7 @@ export class ChannelMessageRouter {
         const recipients: { recipientId: string; taskName?: string }[] = [];
         for (const bound of this.registry.listChannelEntries(channelId)) {
             if (bound.accountId !== accountId || !bound.recipientId) continue;
-            const task = this.taskManagerState.getTask(bound.entry.taskId);
+            const task = this.taskManagerState.peekTask(bound.entry.taskId);
             recipients.push({ recipientId: bound.recipientId, taskName: task?.task_name || undefined });
         }
         return recipients;
@@ -419,32 +419,36 @@ export class ChannelMessageRouter {
         // 不先加载会拿到空历史（smart 判定退化成「无历史」），origin 改动还会被脏标记保护丢弃。
         task.ensureLoaded();
 
-        const policy = this.getDispatchPolicy(message.channelId, message.accountId);
-        const decision = await policy.decide({
-            // 任务自身也可能在桌面端 / 其他会话被继续，活动时间取两者的较大值
-            lastActivityAt: Math.max(entry.updatedAt, taskActivityAt(task)),
-            inboundText: message.text || '',
-            recentTurnsText: this.getRecentConversationSummary(task),
-            now: Date.now()
-        });
+        this.taskManagerState.scheduleBackgroundTaskMemoryRelease(task);
+        const reused = await task.withTaskMemoryRetained(async () => {
+            const policy = this.getDispatchPolicy(message.channelId, message.accountId);
+            const decision = await policy.decide({
+                // 任务自身也可能在桌面端 / 其他会话被继续，活动时间取两者的较大值
+                lastActivityAt: Math.max(entry.updatedAt, taskActivityAt(task)),
+                inboundText: message.text || '',
+                recentTurnsText: this.getRecentConversationSummary(task),
+                now: Date.now()
+            });
 
-        if (decision.action === 'create') {
-            logger.info(`[router] 会话 ${taskKey} 按策略 ${policy.id} 创建新任务: ${decision.reason}`);
-            return this.createSessionTask(message);
-        }
+            if (decision.action === 'create') {
+                logger.info(`[router] 会话 ${taskKey} 按策略 ${policy.id} 创建新任务: ${decision.reason}`);
+                return false;
+            }
 
-        // 复用时先刷新绑定活动时间，即使后续 submitAndWaitForReply 失败时间基准仍正确
-        this.registry.touch(message.channelId, message.accountId, recipientId);
-        // 本次消息所属的会话成为任务的渠道出口：渠道回复由 afterFinishTurn 按 task.origin 投递，
-        // 复用到桌面端或其他会话的任务（/switch 之后）时若不接管，用户只会看到沉默。
-        await this.adoptChannelOrigin(task, {
-            channel: message.channelId,
-            accountId: message.accountId,
-            recipientId,
-            chatType: message.chatType
+            // 复用时先刷新绑定活动时间，即使后续 submitAndWaitForReply 失败时间基准仍正确
+            this.registry.touch(message.channelId, message.accountId, recipientId);
+            // 本次消息所属的会话成为任务的渠道出口：渠道回复由 afterFinishTurn 按 task.origin 投递，
+            // 复用到桌面端或其他会话的任务（/switch 之后）时若不接管，用户只会看到沉默。
+            await this.adoptChannelOrigin(task, {
+                channel: message.channelId,
+                accountId: message.accountId,
+                recipientId,
+                chatType: message.chatType
+            });
+            await this.syncTaskMode(task, message);
+            return true;
         });
-        await this.syncTaskMode(task, message);
-        return task;
+        return reused ? task : this.createSessionTask(message);
     }
 
     /** 按账号运行时配置解析分发策略；未配置时使用默认策略（timeout / 1 天）。 */
@@ -628,7 +632,7 @@ export class ChannelMessageRouter {
         const model = runtime?.model || this.model;
         const workspace = runtime?.workspace || this.workspace;
 
-        const task = this.taskManagerState.createTask(model);
+        const task = this.taskManagerState.createTask(model, { background: true });
 
         // 未指定或选择 main 时保留 TaskState 默认的主 Agent；无效 agentId 由 TaskState 回退主 Agent。
         const effectiveAgentId = runtime?.agentId && runtime.agentId !== 'main' ? runtime.agentId : undefined;

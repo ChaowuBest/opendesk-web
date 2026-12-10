@@ -62,6 +62,7 @@ export class BaseTaskManagerUpdateSubscriber {
 export class TaskManagerState {
     tasks: TaskState[] = [];
     subscribers: BaseTaskManagerUpdateSubscriber[] = [];
+    private readonly _backgroundTasks = new WeakSet<TaskState>();
     private readonly _backgroundTaskReleaseAt = new Map<TaskState, number>();
     private _backgroundTaskSweepTimer?: ReturnType<typeof setInterval>;
     /**
@@ -813,8 +814,16 @@ export class TaskManagerState {
     }
 
     scheduleBackgroundTaskMemoryRelease(task: TaskState): void {
-        if (this._backgroundTaskReleaseAt.has(task)) return;
-        this._backgroundTaskReleaseAt.set(task, Date.now() + BACKGROUND_TASK_RELEASE_MS);
+        this._backgroundTasks.add(task);
+        if (!task.hasTaskViewSubscriber) {
+            this.queueTaskMemoryRelease(task, Date.now() + BACKGROUND_TASK_RELEASE_MS);
+        }
+    }
+
+    private queueTaskMemoryRelease(task: TaskState, releaseAt: number): void {
+        const currentReleaseAt = this._backgroundTaskReleaseAt.get(task);
+        if (currentReleaseAt !== undefined && currentReleaseAt <= releaseAt) return;
+        this._backgroundTaskReleaseAt.set(task, releaseAt);
         this._backgroundTaskSweepTimer ??= setInterval(
             () => this.sweepBackgroundTaskMemory(),
             BACKGROUND_TASK_SWEEP_MS
@@ -829,6 +838,33 @@ export class TaskManagerState {
         }
     }
 
+    /** A released view can hand its cleanup back to the background sweep. */
+    requestTaskMemoryRelease(task: TaskState): boolean {
+        if (!task._fullyLoaded || task._corrupted) return false;
+        let released = false;
+        try {
+            released = this.tryReleaseTaskMemory(task);
+            return released;
+        } finally {
+            if (released) {
+                this.cancelBackgroundTaskMemoryRelease(task);
+            } else {
+                this.queueTaskMemoryRelease(task, Date.now());
+            }
+        }
+    }
+
+    private tryReleaseTaskMemory(task: TaskState): boolean {
+        if (task.isTaskMemoryRetained || task.hasPendingTaskReview || this._pendingWrites.size > 0) return false;
+        if (task.task_status !== 'stopped' && task.task_status !== 'failed') return false;
+        // An async save clears _dirty before the file is committed. Wait for both conditions.
+        if (task._dirty) {
+            this.save();
+            return false;
+        }
+        return task.unload();
+    }
+
     private sweepBackgroundTaskMemory(): void {
         const now = Date.now();
         for (const [task, releaseAt] of this._backgroundTaskReleaseAt) {
@@ -836,15 +872,9 @@ export class TaskManagerState {
                 this.cancelBackgroundTaskMemoryRelease(task);
                 continue;
             }
-            if (now < releaseAt || task.hasPendingTaskReview || this._pendingWrites.size > 0) continue;
-            if (task.task_status !== 'stopped' && task.task_status !== 'failed') continue;
-            // An async save clears _dirty before the file is committed. Wait for both conditions.
-            if (task._dirty) {
-                this.save();
-                continue;
-            }
+            if (now < releaseAt) continue;
             try {
-                if (task.unload()) this.cancelBackgroundTaskMemoryRelease(task);
+                this.requestTaskMemoryRelease(task);
             } catch (error) {
                 logger.warn(`Failed to unload background task ${task.task_id}: ${error}`);
             }
@@ -958,6 +988,7 @@ export class TaskManagerState {
     createSubTask(parentId: string) {
         const subTask = new TaskState(this, parentId);
         this.tasks.push(subTask);
+        this.scheduleBackgroundTaskMemoryRelease(subTask);
         this.save();
         return subTask;
     }
@@ -1059,9 +1090,13 @@ export class TaskManagerState {
      * @returns the task, or undefined if the task is not found
      */
     getTaskLoadResult(taskId: string): { task: TaskState | undefined; corrupted: boolean } {
-        const task = this.tasks.find((task) => task.task_id === taskId);
+        const task = this.peekTask(taskId);
         if (task) {
+            const wasUnloaded = !task._fullyLoaded;
             task.ensureLoaded();
+            if (wasUnloaded && !task._corrupted && this.isBackgroundTask(task)) {
+                this.scheduleBackgroundTaskMemoryRelease(task);
+            }
             // 旧任务文件的内联大图片外置（issue #341）：在任务已 attach 到本 manager
             // 后触发（导入/重建等未 attach 路径不迁移，避免 staging 内容不确定）。
             // 异步单飞，完成后标脏等待下一次落盘瘦身；已外置的条目会被幂等跳过。
@@ -1073,8 +1108,17 @@ export class TaskManagerState {
         return { task, corrupted: task?._corrupted === true };
     }
 
+    private isBackgroundTask(task: TaskState): boolean {
+        return this._backgroundTasks.has(task) || task.parent_id !== null || task.origin?.type === 'channel';
+    }
+
+    /** Look up task metadata without materializing the conversation. */
+    peekTask(taskId: string): TaskState | undefined {
+        return this.tasks.find((task) => task.task_id === taskId);
+    }
+
     getTaskStatus(taskId: string): TaskState['task_status'] | undefined {
-        return this.tasks.find((task) => task.task_id === taskId)?.task_status;
+        return this.peekTask(taskId)?.task_status;
     }
 
     getTask(taskId: string): TaskState | undefined {
