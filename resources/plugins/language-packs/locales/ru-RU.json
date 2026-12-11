@@ -29,6 +29,7 @@
     "renderer.sidebar.gotoUnreadTask": "Перейти к непрочитанной задаче",
     "renderer.sidebar.markGroupRead": "Отметить все как прочитанные",
     "renderer.sidebar.unpinTask": "Открепить задачу",
+    "renderer.sidebar.taskMoreActions": "Другие действия",
     "renderer.sidebar.pinTaskSaveFailed": "Не удалось сохранить изменение списка закреплённых задач.",
     "renderer.sidebar.pinTaskLoadFailed": "Не удалось загрузить закреплённые задачи. Откройте приложение заново перед массовым удалением задач.",
     "renderer.slash.cancel": "Отменить отправку сообщений из очереди",
