@@ -6,7 +6,7 @@
 
 应用不内置案例资源，案例内容统一从社区远端目录获取（当前源为 GitCode release 上的案例包）。页面支持分类、搜索、收藏、详情预览，以及准备新任务、首页对话或已有任务的草稿；套版案例包含可复制、可修改的真实文件模板。
 
-首版使用主 Agent。案例保留 `recipe.agentRef` 字段，后续将实现通过该字段指定专家；当前不解析专家、不注册新 Agent，也不修改普通任务的 Agent 初始化语义。非空 `agentRef` 必须显示本地化提示，说明当前版本仍使用主 Agent，不能暗示专家已经生效。
+案例统一使用主 Agent 执行，标准中没有指定执行 Agent 的字段：不解析专家、不注册新 Agent，也不修改普通任务的 Agent 初始化语义。
 
 本地和远程案例统一使用 JSON 数据契约。生产包不携带案例，应用内置目录保留加载机制但索引为空；案例内容由社区 provider 从远端目录获取、校验并安装到用户数据目录的缓存，再与内置目录合并加载。社区投稿和分享属于后续工作。
 
@@ -61,7 +61,7 @@
 
 ### 4.1 版本和本地化
 
-- `schemaVersion` 是协议版本，首版为 `1`。未知版本应报告不兼容，不尝试按现有字段猜测执行。字段调整不升级版本号，也不兼容旧格式：旧格式的 `kind`、`author.source`、`preview.files` 等字段按未知字段拒绝。
+- `schemaVersion` 是协议版本，首版为 `1`。未知版本应报告不兼容，不尝试按现有字段猜测执行。字段调整不升级版本号，也不兼容旧格式：旧格式的 `kind`、`author.source`、`preview.files`、`recipe.agentRef` 等字段按未知字段拒绝。
 - `version` 是单个案例的正整数版本。修改执行配方、输入要求或模板内容时更新它，用于追踪任务使用的案例来源。
 - `id` 使用稳定的 kebab-case 标识，不能随展示名称变化。
 - 本地化文案（`title`、`description`、`recipe.prompt`、预览条目的 `title` 与 `description`、输入 `label`、作者与机构的 `name`）取值为 `string` 或「语言码 → 文案」映射（`InspirationLocalizedTextSchema`）。只面向单一语种时直接给字符串；使用映射时，`languages` 列出的每种语言都必须有文案——该约束由校验脚本 `scripts/validate-inspiration-cases.ts` 在发布前检查，运行态保持宽松，个别语种漏译不会导致案例不可用。映射允许出现 `languages` 之外的语种键，至多 20 项。
@@ -155,7 +155,6 @@ manifest 是案例契约的权威描述（`InspirationCaseSchema`），未知字
             "zh-CN": "请基于工作区中提供的 template/assets/index.html 网页模板和品牌简报制作活动落地页。先阅读源文件，保留模板的页面结构、响应式布局、字体层级、配色关系及卡片样式，根据简报替换品牌、标题、活动介绍和行动按钮文案。不要从头重写页面。保持所有样式内嵌、无需安装依赖或访问外网，并确保窄屏可用。直接修改并保存 template/assets/index.html，不另建同名文件。链接和活动信息未提供时使用页内锚点或明确的占位说明，不虚构联系方式。用简体中文撰写，完成后说明修改项与需要用户确认的内容，并预览修改后的网页。",
             "en-US": "Build a campaign landing page using the supplied template/assets/index.html template and brand brief in the workspace. Read the source first. Preserve the page structure, responsive layout, typography hierarchy, color relationships, and card styles; replace the brand, headline, campaign description, and calls to action using the brief. Modify the template rather than rebuilding it. Keep all styles inline, require no packages or network access, and support narrow screens. Save changes directly to template/assets/index.html without creating a separate copy. Use in-page anchors or explicit placeholders when links or event details are absent; never invent contact information. Write in English, then summarize the changes, any details requiring confirmation, and preview the updated webpage."
         },
-        "agentRef": null,
         "skills": []
     },
     "inputs": [
@@ -422,8 +421,6 @@ landing-page-v1.zip                     landing-page-v1.zip
 
 因为运行目录和输入副本位于本机，首页灵感草稿也使用本机执行，并向用户显示这一约束。提交时用单次任务的 `localOnly` 选项覆盖远程节点选择，不修改全局默认节点。通过持久化的准备目录与当前 Prompt／附件引用识别灵感草稿，切走再回首页仍保留约束；用户完全替换为无关内容后，不再限制该草稿的执行节点。
 
-`agentRef` 的保留不改变执行 Agent。未来实现专家支持时，在主进程任务初始化服务解析该字段，并单独定义权限和兼容性检查。
-
 网页套版必须复制真实源文件，不仅把预览截图和 Prompt 发送给模型。模型读取运行目录中的副本并修改，不能覆写案例源文件。复制后的资源引用应仍可解析；生成结果不能覆盖其他任务或用户原有文件。
 
 网页套版案例在模板入口 HTML 副本上原位修改，预期输出和自动预览使用同一路径。任务从 `running` 转为正常的 `stopped` 状态后打开当前 HTML；`waiting` 是初始或等待状态，不表示已经完成。若任务在后台，则等用户切回后再打开，不能抢占当前页面。预览状态保存在本地，renderer 重启后可以恢复；首页提交通过新建任务事件中的附件路径或实际提交的文本引用关联模板，不依赖发送后已清空的输入框。自动打开文件不代表模型成果已经通过质量验证，手动停止的任务也可能只有部分修改。
@@ -455,8 +452,7 @@ landing-page-v1.zip                     landing-page-v1.zip
 
 | 场景         | 验收要点                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| JSON 契约    | 案例通过共享 schema；无效版本、重复 ID、索引版本不一致和非法字段失败                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| 预留专家     | `agentRef` 缺省、空值、非空均有明确语义；非空不触发 Agent 切换                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| JSON 契约    | 案例通过共享 schema；无效版本、重复 ID、索引版本不一致和非法字段（含已移除的 `recipe.agentRef`）失败                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | 资源校验     | 缺文件、绝对路径、父目录越界、符号链接越界和非法模板入口被拒绝                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | 目录与状态   | 分类、搜索、收藏正确；刷新后收藏可恢复且不修改案例内容                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | 支持语言     | `languages` 缺省为 `["zh-CN"]`；空数组、重复项、超限和非法语言码校验失败；未知语言码原样展示；清单条目镜像与 manifest 一致                                                                                                                                                                                                                                                                                                                                                                                                                     |

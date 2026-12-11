@@ -6477,7 +6477,6 @@
     "inspiration.renderer.inspiration.version": "Versi ${version}",
     "inspiration.renderer.inspiration.mainAgent": "Agen Utama",
     "inspiration.renderer.inspiration.mainAgentHint": "Menggunakan model dan kemampuan Anda saat ini.",
-    "inspiration.renderer.inspiration.reservedExpert": "Versi ini menggunakan Agen Utama. Pakar yang ditentukan oleh kasus ini akan didukung di versi mendatang.",
     "inspiration.renderer.inspiration.skills": "Keterampilan yang diperlukan",
     "inspiration.renderer.inspiration.inputs": "Siapkan input",
     "inspiration.renderer.inspiration.useSamples": "Gunakan file contoh yang disertakan",

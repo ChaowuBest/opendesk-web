@@ -24,7 +24,7 @@ const MANIFEST = {
         { type: 'file', title: TEXT, description: TEXT, path: 'assets/index.html' },
         { type: 'command', title: TEXT, description: TEXT, interpreter: 'node', args: 'node preview.js' }
     ],
-    recipe: { prompt: TEXT, agentRef: null, skills: [] },
+    recipe: { prompt: TEXT, skills: [] },
     inputs: [
         {
             id: 'source-csv',

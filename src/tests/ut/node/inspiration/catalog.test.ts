@@ -31,7 +31,7 @@ function createManifest(): InspirationCase {
         languages: ['zh-CN'],
         author: { name: 'Test author' },
         previewEntries: [{ type: 'file', title, description: previewDescription, path: 'assets/report.html' }],
-        recipe: { prompt: title, agentRef: null, skills: [] },
+        recipe: { prompt: title, skills: [] },
         inputs: [
             {
                 id: 'source',
@@ -113,11 +113,14 @@ test('loader accepts web and command entries without resolving their scripts as 
 test('case JSON keeps named author and optional institution', () => {
     const remote = createManifest();
     remote.institution = { name: 'OpenDesk Lab', homepage: 'https://example.com/lab' };
-    remote.recipe.agentRef = 'future-expert';
     const parsed = InspirationCaseSchema.parse(JSON.parse(JSON.stringify(remote)));
-    assert.equal(parsed.recipe.agentRef, 'future-expert');
     assert.deepEqual(parsed.author, { name: 'Test author' });
     assert.deepEqual(parsed.institution, { name: 'OpenDesk Lab', homepage: 'https://example.com/lab' });
+    // agentRef 已从标准移除，携带该字段的清单被拒绝
+    assert.equal(
+        InspirationCaseSchema.safeParse({ ...remote, recipe: { ...remote.recipe, agentRef: null } }).success,
+        false
+    );
     assert.equal(InspirationCaseSchema.safeParse({ ...remote, schemaVersion: 2 }).success, false);
     assert.equal(InspirationCaseSchema.safeParse({ ...remote, unexpected: true }).success, false);
     // 旧格式的 kind 与 author.source 已移除

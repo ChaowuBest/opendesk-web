@@ -16,7 +16,7 @@ const manifestOf = (id: string, category: string, previewEntries: PreviewEntry[]
     category,
     author: { name: 'OpenDesk' },
     previewEntries,
-    recipe: { prompt: localized(`Make ${id}`), agentRef: null, skills: [] },
+    recipe: { prompt: localized(`Make ${id}`), skills: [] },
     inputs: [],
     template: { entry: 'assets/index.html', files: ['assets/index.html'] },
     outputs

@@ -35,7 +35,6 @@ function communityManifest(id: string, version = 1): object {
         ],
         recipe: {
             prompt: { 'zh-CN': '生成社区周报。', 'en-US': 'Create a community weekly report.' },
-            agentRef: null,
             skills: []
         },
         inputs: [],

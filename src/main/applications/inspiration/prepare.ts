@@ -18,7 +18,8 @@ import {
     localizeInspirationText,
     type InspirationCase,
     type InspirationPreviewContent,
-    type InspirationPreviewEntry
+    type InspirationPreviewFileEntry,
+    type InspirationPreviewFileType
 } from './common.js';
 import type { InspirationLaunchRequest, InspirationPreviewTarget, PreparedInspirationDraft } from './contracts.js';
 import { loadInspirationCatalog, resolveInspirationAsset, type LoadedInspirationCase } from './catalog.js';
@@ -47,8 +48,7 @@ const storedPathSchema = z
 const sourceSchema = z
     .object({
         caseId: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
-        version: z.number().int().positive(),
-        agentRef: z.string().min(1).max(200).nullable()
+        version: z.number().int().positive()
     })
     .strict();
 const receiptSchema = z
@@ -185,8 +185,7 @@ export class InspirationService {
     private async resolvePreviewAsset(caseId: string, assetPath: string): Promise<InspirationPreviewFile> {
         const entry = await this.findCase(caseId);
         const asset = entry.manifest.previewEntries.find(
-            (item): item is Extract<InspirationPreviewEntry, { type: 'file' }> =>
-                item.type === 'file' && item.path === assetPath
+            (item): item is InspirationPreviewFileEntry => item.type === 'file' && item.path === assetPath
         );
         const type = asset ? inspirationPreviewFileTypeFor(asset.path) : undefined;
         if (!asset || !type) throw new InspirationError('invalidAsset');
@@ -303,10 +302,8 @@ export class InspirationService {
                 draft.taskWorkspace !== taskWorkspace ||
                 receipt.caseId !== manifest.id ||
                 receipt.version !== manifest.version ||
-                receipt.agentRef !== manifest.recipe.agentRef ||
                 draft.source.caseId !== receipt.caseId ||
                 draft.source.version !== receipt.version ||
-                draft.source.agentRef !== receipt.agentRef ||
                 (request.action === 'attach' && draft.taskId !== request.targetTaskId) ||
                 (request.action === 'chat' && draft.taskId !== undefined)
             ) {
@@ -363,16 +360,7 @@ export class InspirationService {
             if (request.action === 'task' && receipt.draft.taskId) {
                 await this.options.validateTarget(receipt.draft.taskId, taskWorkspace ?? workspace);
             }
-            // With strictNullChecks disabled, Zod infers nullable keys as optional.
-            // Materialize the required key after validation without changing its value.
-            const draft: PreparedInspirationDraft = {
-                ...receipt.draft,
-                source: {
-                    ...receipt.draft.source,
-                    agentRef: receipt.draft.source.agentRef
-                }
-            };
-            return this.finishTask(request, draft, receiptPath, fingerprint);
+            return this.finishTask(request, receipt.draft, receiptPath, fingerprint);
         }
 
         const copies: Array<{ source: string; relative: string }> = [];
@@ -447,7 +435,7 @@ export class InspirationService {
             workspace,
             ...(taskWorkspace ? { taskWorkspace } : {}),
             previewPath,
-            source: { caseId: manifest.id, version: manifest.version, agentRef: manifest.recipe.agentRef },
+            source: { caseId: manifest.id, version: manifest.version },
             ...(request.action === 'attach' ? { taskId: request.targetTaskId } : {})
         };
         // The entry is a normal file attachment. Sibling resources keep their relative

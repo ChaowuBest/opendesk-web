@@ -6477,7 +6477,6 @@
     "inspiration.renderer.inspiration.version": "Sürüm ${version}",
     "inspiration.renderer.inspiration.mainAgent": "Ana Ajan",
     "inspiration.renderer.inspiration.mainAgentHint": "Mevcut modelinizi ve yeteneklerinizi kullanır.",
-    "inspiration.renderer.inspiration.reservedExpert": "Bu sürüm Ana Ajanı kullanır. Bu örnekte belirtilen uzman sonraki sürümlerde desteklenecektir.",
     "inspiration.renderer.inspiration.skills": "Gerekli beceriler",
     "inspiration.renderer.inspiration.inputs": "Girdileri hazırla",
     "inspiration.renderer.inspiration.useSamples": "Dahil edilen örnek dosyaları kullan",

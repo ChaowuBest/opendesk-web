@@ -28,7 +28,7 @@ const draft: PreparedInspirationDraft = {
     filePaths: ['/runs/1/template/index.html'],
     workspace: '/runs/1',
     previewPath: '/runs/1/template/index.html',
-    source: { caseId: 'landing-page', version: 1, agentRef: null }
+    source: { caseId: 'landing-page', version: 1 }
 };
 
 function mountTask(currentText = '') {

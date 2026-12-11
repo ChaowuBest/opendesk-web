@@ -25,7 +25,7 @@ const makeCase = (id: string, category: string, title: string) => ({
             description: localized('Sample preview')
         }
     ],
-    recipe: { prompt: localized(`Make ${title}`), agentRef: null, skills: [] },
+    recipe: { prompt: localized(`Make ${title}`), skills: [] },
     inputs: [
         { id: 'source', type: 'file', label: localized('Source'), required: true, samplePath: 'assets/sample.csv' }
     ],

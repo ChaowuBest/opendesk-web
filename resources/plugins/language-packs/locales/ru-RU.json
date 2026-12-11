@@ -6477,7 +6477,6 @@
     "inspiration.renderer.inspiration.version": "Версия ${version}",
     "inspiration.renderer.inspiration.mainAgent": "Основной агент",
     "inspiration.renderer.inspiration.mainAgentHint": "Использует вашу текущую модель и возможности.",
-    "inspiration.renderer.inspiration.reservedExpert": "Эта версия использует основного агента. Эксперт, указанный в этом кейсе, будет поддержан в следующей версии.",
     "inspiration.renderer.inspiration.skills": "Требуемые навыки",
     "inspiration.renderer.inspiration.inputs": "Подготовка входных данных",
     "inspiration.renderer.inspiration.useSamples": "Использовать прилагаемые примеры файлов",

@@ -11,7 +11,6 @@ const catalogDirectory = path.resolve('src/tests/ut/inspiration/fixtures');
 
 async function fixture(
     options: {
-        agentRef?: string;
         skills?: InspirationCase['recipe']['skills'];
         outputs?: InspirationCase['outputs'];
     } = {}
@@ -22,7 +21,6 @@ async function fixture(
     await fs.cp(catalogDirectory, localCatalog, { recursive: true });
     const manifestPath = path.join(localCatalog, 'cases/landing-page/manifest.json');
     const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
-    if (options.agentRef) manifest.recipe.agentRef = options.agentRef;
     if (options.skills) manifest.recipe.skills = options.skills;
     if (options.outputs) manifest.outputs = options.outputs;
     await fs.writeFile(manifestPath, JSON.stringify(manifest));
@@ -95,7 +93,6 @@ test('template preparation copies actual assets, records provenance and is idemp
         const source = JSON.parse(await fs.readFile(path.join(a.workspace, 'inspiration.json'), 'utf8'));
         assert.equal(source.caseId, 'landing-page');
         assert.equal(source.executionAgent, 'main');
-        assert.equal(source.agentRef, null);
         assert.ok(a.filePaths.every((file) => file.startsWith(a.workspace + path.sep)));
     } finally {
         await f.cleanup();
@@ -337,8 +334,8 @@ test('invalid target and paths are rejected before creating a task', async () =>
     }
 });
 
-test('reserved agentRef is preserved in provenance while the ordinary task factory remains unchanged', async () => {
-    const f = await fixture({ agentRef: 'future-designer' });
+test('provenance survives a restart while the ordinary task factory remains unchanged', async () => {
+    const f = await fixture();
     try {
         const request = {
             caseId: 'landing-page',
@@ -347,14 +344,13 @@ test('reserved agentRef is preserved in provenance while the ordinary task facto
             useSampleInputs: true
         };
         const prepared = await f.service.prepare(request);
-        assert.equal(prepared.source.agentRef, 'future-designer');
+        // 来源只记录案例 id 与版本；任务一律由主 Agent 执行
+        assert.deepEqual(prepared.source, { caseId: 'landing-page', version: 1 });
         const receipt = JSON.parse(await fs.readFile(path.join(prepared.workspace, 'inspiration.json'), 'utf8'));
-        assert.equal(receipt.agentRef, 'future-designer');
         assert.equal(receipt.executionAgent, 'main');
-        assert.equal(receipt.draft.source.agentRef, 'future-designer');
+        assert.deepEqual(receipt.draft.source, { caseId: 'landing-page', version: 1 });
         const restored = await f.restart().prepare(request);
         assert.deepEqual(restored, prepared);
-        assert.ok(Object.hasOwn(restored.source, 'agentRef'));
         assert.equal(f.taskCalls.length, 1);
         assert.deepEqual(f.taskCalls[0], [prepared.workspace, '把一个想法变成落地页']);
     } finally {
@@ -456,8 +452,6 @@ test('completed requests reuse receipts after a service restart without creating
         const restored = await f.restart().prepare(request);
         assert.deepEqual(second, first);
         assert.deepEqual(restored, first);
-        assert.ok(Object.hasOwn(restored.source, 'agentRef'));
-        assert.equal(restored.source.agentRef, null);
         assert.equal(f.created(), 1);
         assert.deepEqual(await fs.readdir(f.runsDirectory), [request.requestId]);
         await assert.rejects(f.restart().prepare({ ...request, prompt: 'Changed instructions' }), {
@@ -543,21 +537,12 @@ test('invalid receipt metadata and a task from another workspace cannot be reuse
         const original = JSON.parse(await fs.readFile(receiptPath, 'utf8'));
         const invalidReceipts = [
             { ...original, schemaVersion: 99 },
-            { ...original, agentRef: undefined },
-            {
-                ...original,
-                draft: { ...original.draft, source: { ...original.draft.source, agentRef: undefined } }
-            },
             { ...original, executionAgent: 'another-agent' },
             { ...original, caseId: 'weekly-insight' },
             { ...original, version: 99 },
             { ...original, draft: { ...original.draft, workspace: f.directory } },
             { ...original, draft: { ...original.draft, taskId: 'existing' } },
-            { ...original, draft: { ...original.draft, source: { ...original.draft.source, version: 99 } } },
-            {
-                ...original,
-                draft: { ...original.draft, source: { ...original.draft.source, agentRef: 'another-agent' } }
-            }
+            { ...original, draft: { ...original.draft, source: { ...original.draft.source, version: 99 } } }
         ];
         for (const receipt of invalidReceipts) {
             await fs.writeFile(receiptPath, JSON.stringify(receipt));

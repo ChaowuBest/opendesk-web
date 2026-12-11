@@ -31,7 +31,6 @@
             "zh-CN": "阅读提供的会议纪要，整理会议目标、已确认决策、行动项和待确认问题。每个行动项包含负责人、截止日期、依赖和验收方式；原文未提供的信息标为待确认，不猜测、不把讨论建议写成已确认决策。生成 follow-up.md 和无需外部资源即可打开的 follow-up.html 行动板。最后单独列出需要补充确认的问题。只生成文档，不发送消息或替他人承诺。用简体中文撰写。",
             "en-US": "Read the supplied meeting notes and organize the objective, confirmed decisions, action items, and unresolved questions. Each action item should include its owner, due date, dependencies, and acceptance criteria. Mark absent information as to be confirmed; do not guess or turn proposals into decisions. Produce follow-up.md and a self-contained follow-up.html action board, ending with questions that need clarification. Create documents only; do not send messages or make commitments on anyone's behalf. Write in English."
         },
-        "agentRef": null,
         "skills": []
     },
     "inputs": [

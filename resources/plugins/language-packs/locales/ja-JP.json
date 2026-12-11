@@ -6477,7 +6477,6 @@
     "inspiration.renderer.inspiration.version": "バージョン ${version}",
     "inspiration.renderer.inspiration.mainAgent": "メインエージェント",
     "inspiration.renderer.inspiration.mainAgentHint": "現在のモデルと能力を使用します。",
-    "inspiration.renderer.inspiration.reservedExpert": "このバージョンはメインエージェントを使用します。このケースで指定されたエキスパートは後のバージョンで対応予定です。",
     "inspiration.renderer.inspiration.skills": "必要なスキル",
     "inspiration.renderer.inspiration.inputs": "入力を準備",
     "inspiration.renderer.inspiration.useSamples": "付属のサンプルファイルを使用",

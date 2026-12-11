@@ -28,7 +28,7 @@ const validManifest = () => ({
     languages: ['zh-CN', 'en-US'],
     author: { name: localized('OpenDesk Team') },
     previewEntries: [fileEntry()],
-    recipe: { prompt: localized('Make a report'), agentRef: null, skills: [] },
+    recipe: { prompt: localized('Make a report'), skills: [] },
     inputs: [
         {
             id: 'source',
@@ -53,6 +53,16 @@ const issuesOf = (manifest: unknown, pattern?: RegExp) => {
     return pattern ? issues.filter((issue: string) => pattern.test(issue)) : issues;
 };
 const manifestWith = (patch: Record<string, unknown>) => ({ ...validManifest(), ...patch });
+
+test('recipe only declares prompt and skills', () => {
+    // agentRef 已从标准移除：recipe 是严格对象，携带该字段（即使为 null）的清单按未知字段拒绝
+    const issues = issuesOf(
+        manifestWith({ recipe: { prompt: localized('Make a report'), agentRef: null, skills: [] } }),
+        /^recipe/
+    );
+    expect(issues.some((issue: string) => /unrecognized/i.test(issue))).toBe(true);
+    expect(InspirationCaseSchema.safeParse(validManifest()).success).toBe(true);
+});
 
 test('previewEntries accepts file, web and command entries', () => {
     const manifest = manifestWith({

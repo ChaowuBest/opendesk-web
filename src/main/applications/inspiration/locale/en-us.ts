@@ -57,8 +57,6 @@ export const enUs: Record<string, string> = {
     'renderer.inspiration.version': 'Version ${version}',
     'renderer.inspiration.mainAgent': 'Main Agent',
     'renderer.inspiration.mainAgentHint': 'Uses your current model and capabilities.',
-    'renderer.inspiration.reservedExpert':
-        'This version uses the main Agent. The expert specified by this case will be supported in a later version.',
     'renderer.inspiration.skills': 'Required skills',
     'renderer.inspiration.inputs': 'Prepare inputs',
     'renderer.inspiration.useSamples': 'Use the included sample files',

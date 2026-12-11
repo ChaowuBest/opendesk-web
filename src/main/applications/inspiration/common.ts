@@ -311,9 +311,6 @@ export const InspirationCaseSchema = z
         recipe: z
             .object({
                 prompt: InspirationLocalizedTextSchema,
-                // Reserved: a later version will resolve agentRef to select an expert.
-                // v1 preserves this field as metadata and always runs with the main Agent.
-                agentRef: z.string().min(1).max(200).nullable().optional().default(null),
                 skills: z
                     .array(
                         z
@@ -452,9 +449,15 @@ export function parseInspirationCatalog(value: unknown): InspirationCatalog {
 
 export type InspirationLocalizedText = z.infer<typeof InspirationLocalizedTextSchema>;
 export type InspirationPreviewEntry = z.infer<typeof InspirationPreviewEntrySchema>;
+export type InspirationPreviewFileEntry = Extract<InspirationPreviewEntry, { type: 'file' }>;
 export type InspirationPreviewWebEntry = Extract<InspirationPreviewEntry, { type: 'web' }>;
 export type InspirationPreviewCommandEntry = Extract<InspirationPreviewEntry, { type: 'command' }>;
-/** 详情页示例文件预览结果：HTML 交给运行态 webview（按 url 加载），其余类型直接给文本内容 */
+/** 当前版本不认识的预览类型：运行态由 schema 归一而来（originalType 保留清单里的原始 type），清单中不能直接声明 */
+export type InspirationPreviewUnsupportedEntry = Extract<InspirationPreviewEntry, { type: 'unsupported' }>;
+/**
+ * 详情页示例文件预览结果：HTML / 图片 / PDF 交给运行态预览按 url 加载（内容不经 IPC 传输），
+ * 其余类型直接给文本内容
+ */
 export type InspirationPreviewContent =
     | { type: 'markdown'; content: string }
     | { type: 'text'; content: string }

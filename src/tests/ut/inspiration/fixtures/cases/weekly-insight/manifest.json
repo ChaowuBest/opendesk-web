@@ -31,7 +31,6 @@
             "zh-CN": "请根据提供的 CSV 生成一份经营周报。先读取原始数据，核对字段与缺失值，计算本周和上周的收入、订单数、客单价及变化比例；指出主要增长来源与需要关注的风险。所有数字必须可追溯到输入数据，不虚构因果或目标。将分析写入 report.md，同时生成一份无需外部资源即可打开的 report.html，包含指标卡片、渠道对比图和三个明确行动建议。用简体中文撰写。",
             "en-US": "Create a weekly business report from the supplied CSV. Inspect the source fields and missing values, then calculate revenue, orders, average order value, and week-over-week changes. Identify the main growth drivers and risks. Trace every figure to the data and do not invent causes or targets. Save the analysis as report.md and create a self-contained report.html with metric cards, a channel comparison chart, and three concrete next steps. Write in English."
         },
-        "agentRef": null,
         "skills": []
     },
     "inputs": [

@@ -32,7 +32,6 @@ function caseManifest(id: string, version = 1): object {
         ],
         recipe: {
             prompt: { 'zh-CN': '生成周报。', 'en-US': 'Create a weekly report.' },
-            agentRef: null,
             skills: []
         },
         inputs: [],

@@ -57,7 +57,6 @@ export const zhCn: Record<string, string> = {
     'renderer.inspiration.version': '版本 ${version}',
     'renderer.inspiration.mainAgent': '使用主 Agent',
     'renderer.inspiration.mainAgentHint': '沿用你当前配置的模型和能力。',
-    'renderer.inspiration.reservedExpert': '当前版本使用主 Agent，案例指定的专家配置将在后续版本支持。',
     'renderer.inspiration.skills': '需要的技能',
     'renderer.inspiration.inputs': '准备输入',
     'renderer.inspiration.useSamples': '使用案例自带的示例文件',

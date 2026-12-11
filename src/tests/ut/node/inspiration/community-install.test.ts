@@ -40,7 +40,6 @@ const MANIFEST = {
     ],
     recipe: {
         prompt: { 'zh-CN': '生成经营周报。', 'en-US': 'Create a weekly business report.' },
-        agentRef: null,
         skills: []
     },
     inputs: [

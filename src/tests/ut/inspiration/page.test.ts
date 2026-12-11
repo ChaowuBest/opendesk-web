@@ -32,7 +32,7 @@ const makeCase = (id: string, category: string, title: string): TestCase => ({
             description: localized('Sample preview')
         }
     ],
-    recipe: { prompt: localized(`Make ${title}`), agentRef: null, skills: [] },
+    recipe: { prompt: localized(`Make ${title}`), skills: [] },
     inputs: [
         { id: 'source', type: 'file', label: localized('Source'), required: true, samplePath: 'assets/sample.csv' }
     ],
@@ -179,7 +179,6 @@ test('shows an unsupported notice for preview entry types unknown to this versio
 
 test('loads html file previews through the preview protocol into an isolated live webview', async () => {
     const item = makeCase('report', 'analysis', 'Weekly report');
-    item.recipe.agentRef = 'future-expert' as any;
     dom.inspirationAPI.listCases = async () => [item];
     dom.inspirationAPI.getPreview = jest.fn().mockResolvedValue(LIVE_PREVIEW);
     await mount();
@@ -194,7 +193,10 @@ test('loads html file previews through the preview protocol into an isolated liv
     // 案例 HTML 直接由 webview 经自定义协议加载：不再经由内联沙箱 iframe 与 srcdoc 净化
     expect(page.querySelector('iframe')).toBeNull();
     expect(page.querySelector('[srcdoc]')).toBeNull();
-    expect(page.textContent).toContain('This version uses the main Agent');
+    // 案例统一由主 Agent 执行：详情页不再区分「预留专家」提示
+    expect(page.textContent).toContain('Main Agent');
+    expect(page.textContent).toContain('Uses your current model and capabilities.');
+    expect(page.textContent).not.toContain('This version uses the main Agent');
 });
 
 test('destroys the preview webview when leaving the detail page', async () => {

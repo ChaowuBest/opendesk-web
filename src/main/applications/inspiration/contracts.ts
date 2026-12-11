@@ -30,7 +30,7 @@ export interface PreparedInspirationDraft {
     workspace: string;
     taskWorkspace?: string;
     previewPath?: string;
-    source: { caseId: string; version: number; agentRef: string | null };
+    source: { caseId: string; version: number };
 }
 
 /** web / command 预览条目的运行时解析结果：案例目录 + 条目定义，供预览管理器执行 */
