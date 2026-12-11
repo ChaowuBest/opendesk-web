@@ -19,7 +19,7 @@ import { InspirationError } from '../../../../main/applications/inspiration/prep
 
 type PreviewEntry = InspirationPreviewTarget['entry'];
 /** file 条目不允许交给预览管理器：这里只用来构造「传错类型」的输入 */
-type FileEntry = { type: 'file'; title: Record<string, string>; path: string };
+type FileEntry = { type: 'file'; title: Record<string, string>; description: Record<string, string>; path: string };
 type ExecutableFinder = (name: string) => string | null;
 
 interface ServerInfo {
@@ -122,6 +122,7 @@ function webEntry(
     return {
         type: 'web',
         title: { 'zh-CN': '实时预览', 'en-US': 'Live preview' },
+        description: { 'zh-CN': '内嵌显示的本地网页', 'en-US': 'Local page shown inside the detail view' },
         interpreter: 'node',
         args,
         previewUrl
@@ -135,6 +136,7 @@ function commandEntry(
     return {
         type: 'command',
         title: { 'zh-CN': '打开', 'en-US': 'Open' },
+        description: { 'zh-CN': '运行案例自带工具', 'en-US': 'Runs the tool shipped with the case' },
         interpreter,
         args
     };
@@ -293,7 +295,12 @@ test('repeated and concurrent starts of the same entry reuse the running preview
 
 test('file entries and unknown preview indexes are rejected before a process is started', async () => {
     const h = await harness();
-    h.targets.set('case-a#0', { type: 'file', title: { 'zh-CN': '报告', 'en-US': 'Report' }, path: 'a.html' });
+    h.targets.set('case-a#0', {
+        type: 'file',
+        title: { 'zh-CN': '报告', 'en-US': 'Report' },
+        description: { 'zh-CN': '示例报告预览', 'en-US': 'Sample report preview' },
+        path: 'a.html'
+    });
     h.targets.set('case-a#1', commandEntry());
 
     await assert.rejects(h.manager.start('case-a', 0), { code: 'invalidAsset' });
@@ -510,7 +517,7 @@ async function readInfoFile(directory: string): Promise<CommandInfo | undefined>
     }
 }
 
-test('runCommand executes command entries in the case directory without allocating a port', async () => {
+test('runCommand allocates a port and passes HOST and PORT to command entries like web entries', async () => {
     const h = await harness();
     h.targets.set('case-a#0', commandEntry());
     h.targets.set('case-a#1', webEntry());
@@ -519,14 +526,15 @@ test('runCommand executes command entries in the case directory without allocati
 
     const info = await waitFor(() => readInfoFile(h.directory), 'Preview command did not run');
     assert.equal(await fs.realpath(info.cwd), await fs.realpath(h.directory));
-    // 参数按引号切分且不经 shell；command 条目不分配端口，占位符与 HOST/PORT 环境变量保持原样
-    assert.deepEqual(info.args, ['--case', 'a b', '--token', '${PORT}']);
-    assert.equal(info.host, null);
-    assert.equal(info.port, null);
-    assert.deepEqual(h.ports, []);
-    // web 条目不能当命令执行，未知下标同样拒绝
+    // 与 web 条目同口径：分配端口，占位符替换为实际值并注入 HOST/PORT 环境变量；参数按引号切分且不经 shell
+    assert.deepEqual(info.args, ['--case', 'a b', '--token', String(h.ports[0])]);
+    assert.equal(info.host, INSPIRATION_PREVIEW_HOST);
+    assert.equal(info.port, String(h.ports[0]));
+    assert.equal(h.ports.length, 1);
+    // web 条目不能当命令执行，未知下标同样拒绝，且不会为被拒绝的调用分配端口
     await assert.rejects(h.manager.runCommand('case-a', 1), { code: 'invalidAsset' });
     await assert.rejects(h.manager.runCommand('case-a', 9), { code: 'invalidAsset' });
+    assert.equal(h.ports.length, 1);
 });
 
 test('a command whose interpreter cannot be started fails with commandStartFailed', async () => {

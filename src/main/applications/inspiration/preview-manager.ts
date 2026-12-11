@@ -145,7 +145,9 @@ export class InspirationPreviewManager {
     async runCommand(caseId: string, entryIndex: number): Promise<void> {
         const target = await this.options.resolveTarget(caseId, entryIndex);
         if (target.entry.type !== 'command') throw new InspirationError('invalidAsset');
-        const child = this.spawnProcess(target);
+        // 与 web 条目同口径：分配端口并注入 HOST / PORT，命令可自行决定是否监听或访问预览服务
+        const port = await this.pickPort();
+        const child = this.spawnProcess(target, port);
         child.stdout?.resume();
         child.stderr?.resume();
         try {
@@ -182,19 +184,20 @@ export class InspirationPreviewManager {
 
     /**
      * 按 PATH 中的解释器启动案例脚本：cwd 为案例目录，参数按引号切分且不经 shell，
-     * ${HOST} / ${PORT} 替换为实际值并同时以环境变量注入（仅 web 预览分配端口）。
+     * ${HOST} / ${PORT} 替换为实际值并同时以环境变量注入（web 与 command 条目都会分配端口）。
      */
-    private spawnProcess(target: InspirationPreviewTarget, port?: number): ChildProcess {
+    private spawnProcess(target: InspirationPreviewTarget, port: number): ChildProcess {
         const interpreter = this.resolveInterpreter(target.entry.interpreter);
         const args = splitInspirationPreviewArgs(target.entry.args).map((token) =>
-            port === undefined ? token : fillInspirationPreviewPlaceholders(token, INSPIRATION_PREVIEW_HOST, port)
+            fillInspirationPreviewPlaceholders(token, INSPIRATION_PREVIEW_HOST, port)
         );
         return spawn(interpreter.command, args, {
             cwd: target.directory,
             env: {
                 ...process.env,
                 ...interpreter.env,
-                ...(port === undefined ? {} : { HOST: INSPIRATION_PREVIEW_HOST, PORT: String(port) })
+                HOST: INSPIRATION_PREVIEW_HOST,
+                PORT: String(port)
             },
             // POSIX 下脱离父进程组，才能在回收时整组终止案例脚本派生的子进程
             detached: process.platform !== 'win32',
