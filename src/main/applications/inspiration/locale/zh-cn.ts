@@ -25,6 +25,7 @@ export const zhCn: Record<string, string> = {
     'renderer.inspiration.category.other': '其他',
     'renderer.inspiration.category.favorites': '我的收藏',
     'renderer.inspiration.languages': '语言筛选',
+    'renderer.inspiration.languageCurrent': '仅当前语言',
     'renderer.inspiration.languageAll': '全部语言',
     'renderer.inspiration.language.zh-CN': '简体中文',
     'renderer.inspiration.language.zh-TW': '繁体中文',

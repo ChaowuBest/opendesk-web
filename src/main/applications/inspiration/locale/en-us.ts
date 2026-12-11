@@ -25,6 +25,7 @@ export const enUs: Record<string, string> = {
     'renderer.inspiration.category.other': 'Other',
     'renderer.inspiration.category.favorites': 'Favorites',
     'renderer.inspiration.languages': 'Languages',
+    'renderer.inspiration.languageCurrent': 'Current language only',
     'renderer.inspiration.languageAll': 'All languages',
     'renderer.inspiration.language.zh-CN': 'Chinese (Simplified)',
     'renderer.inspiration.language.zh-TW': 'Chinese (Traditional)',

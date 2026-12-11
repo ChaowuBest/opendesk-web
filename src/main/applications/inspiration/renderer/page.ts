@@ -29,10 +29,10 @@ const ARROW =
     '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>';
 
 /**
- * 用户在本会话内选择的语言筛选（语言码或 'all'）；初始默认“全部语言”。
+ * 用户在本会话内选择的语言筛选档位：'current' 仅当前语言 / 'all' 全部语言；初始默认“全部语言”。
  * 放在模块级而非实例字段：inspiration-page 元素可能被复用/重建，会话内选择不应丢失。
  */
-let sessionLanguageFilter = 'all';
+let sessionLanguageFilter: 'current' | 'all' = 'all';
 
 /** 测试辅助：重置模块级会话语言筛选，避免用例间状态残留 */
 export function resetInspirationSessionLanguageFilter(): void {
@@ -166,22 +166,9 @@ export class InspirationPage extends HTMLElement {
         return resolveInspirationInstallState(!!installed, installed?.version, entry.version);
     }
 
-    /** 语言筛选选项：由目录可见案例（含未安装社区条目）的 languages 并集生成，按首现顺序排列 */
-    private _languageOptions(): string[] {
-        const sources = [
-            ...this._cases,
-            ...this._community.filter((entry) => this._installState(entry) !== 'installed')
-        ];
-        const seen = new Set<string>();
-        for (const source of sources) {
-            for (const code of source.languages) seen.add(code);
-        }
-        return [...seen];
-    }
-
-    /** 生效语言筛选：默认“全部语言”；所选语言不在当前选项中时不按语言过滤 */
-    private _effectiveLanguage(options: string[]): string {
-        return options.includes(sessionLanguageFilter) ? sessionLanguageFilter : 'all';
+    /** 生效语言筛选档位：默认“全部语言”；会话内选择在两档之间切换 */
+    private _languageMode(): 'current' | 'all' {
+        return sessionLanguageFilter === 'current' ? 'current' : 'all';
     }
 
     /** 常见语言码显示本地化语言名，未收录的语言码原样展示 */
@@ -303,19 +290,21 @@ export class InspirationPage extends HTMLElement {
         </section>`;
     }
 
-    /** 工具栏语言筛选下拉框：选项为“全部语言”加已加载案例的语言并集，单选，默认中文 */
+    /** 工具栏语言筛选胶囊：“仅当前语言 | 全部语言”二档切换，样式对齐侧边栏任务历史的分组切换 */
     private _renderLanguageFilter(): string {
-        const options = this._languageOptions();
-        if (!options.length) return '';
-        const selected = this._effectiveLanguage(options);
-        const choices = [
-            `<option value="all"${selected === 'all' ? ' selected' : ''}>${this._label('languageAll')}</option>`,
-            ...options.map(
-                (code) =>
-                    `<option value="${escapeHtml(code)}"${code === selected ? ' selected' : ''}>${escapeHtml(this._languageName(code))}</option>`
+        const mode = this._languageMode();
+        const buttons = (
+            [
+                { value: 'current', key: 'languageCurrent' },
+                { value: 'all', key: 'languageAll' }
+            ] as const
+        )
+            .map(
+                (item) =>
+                    `<button type="button" data-language-mode="${item.value}" aria-pressed="${mode === item.value}">${this._label(item.key)}</button>`
             )
-        ];
-        return `<label class="inspiration-language-filter"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M4 12h16"/><ellipse cx="12" cy="12" rx="4.5" ry="8"/></svg><select data-language-select aria-label="${this._label('languages')}">${choices.join('')}</select></label>`;
+            .join('');
+        return `<div class="inspiration-language-filter" role="group" aria-label="${this._label('languages')}">${buttons}</div>`;
     }
 
     /**
@@ -352,7 +341,7 @@ export class InspirationPage extends HTMLElement {
         if (!cards) return;
         const query = this._search.trim().toLocaleLowerCase();
         const models = this._mergedCardModels();
-        const languageFilter = this._effectiveLanguage(this._languageOptions());
+        const languageMode = this._languageMode();
         const visible = models.filter((card) => {
             const id = card.source === 'case' ? card.item.id : card.entry.id;
             const category = card.source === 'case' ? card.item.category : card.entry.category;
@@ -363,8 +352,8 @@ export class InspirationPage extends HTMLElement {
                     : `${this._localize(card.entry.title, card.entry.languages)} ${this._localize(card.entry.description, card.entry.languages)}`;
             if (this._category === 'favorites' && (card.source !== 'case' || !this._favorites.has(id))) return false;
             if (!['all', 'favorites'].includes(this._category) && category !== this._category) return false;
-            // 语言匹配为精确语义：案例须支持所选语言才保留；选"全部语言"时不按语言过滤
-            if (languageFilter !== 'all' && !languages.includes(languageFilter)) return false;
+            // 语言匹配为精确语义：“仅当前语言”要求案例声明支持界面语言；“全部语言”不过滤
+            if (languageMode === 'current' && !languages.includes(this._locale)) return false;
             return !query || text.toLocaleLowerCase().includes(query);
         });
         cards.innerHTML = visible.length
@@ -637,6 +626,14 @@ export class InspirationPage extends HTMLElement {
             });
             this._renderCards();
         }
+        if (button.dataset.languageMode) {
+            // 胶囊二档切换：本会话内保持，未知值回落到“全部语言”
+            sessionLanguageFilter = button.dataset.languageMode === 'current' ? 'current' : 'all';
+            this.querySelectorAll<HTMLButtonElement>('[data-language-mode]').forEach((element) => {
+                element.setAttribute('aria-pressed', String(element.dataset.languageMode === sessionLanguageFilter));
+            });
+            this._renderCards();
+        }
         if (button.dataset.favorite) {
             const id = button.dataset.favorite;
             if (this._favorites.has(id)) this._favorites.delete(id);
@@ -734,11 +731,6 @@ export class InspirationPage extends HTMLElement {
 
     private _handleChange = (event: Event): void => {
         const input = event.target as HTMLInputElement;
-        if (input.hasAttribute('data-language-select')) {
-            // 下拉框单选：所选语言在本会话内保持，未识别值回落到不过滤
-            sessionLanguageFilter = input.value || 'all';
-            this._renderCards();
-        }
         if (input.hasAttribute('data-use-samples')) {
             this._useSamples = input.checked;
             this._refreshInputs();

@@ -633,7 +633,7 @@ test('sends required text input values separately from the edited recipe', async
     );
 });
 
-test('filters cases by the selected language and keeps the session choice', async () => {
+test('filters cases by the current-language capsule mode and keeps the session choice', async () => {
     const chinese = makeCase('chinese', 'analysis', 'Chinese report');
     const bilingual = makeCase('bilingual', 'analysis', 'Bilingual report');
     bilingual.languages = ['zh-CN', 'en-US'];
@@ -641,44 +641,45 @@ test('filters cases by the selected language and keeps the session choice', asyn
     english.languages = ['en-US'];
     dom.inspirationAPI.listCases = async () => [chinese, bilingual, english];
     await mount();
-    // 默认选中“全部语言”：不按语言过滤，三个案例全部可见
-    const select = page.querySelector('[data-language-select]');
-    expect(select.value).toBe('all');
+    // 胶囊只有两档：默认选中“全部语言”，不按语言过滤，三个案例全部可见
+    expect(page.querySelector('[data-language-mode="all"]')).not.toBeNull();
+    expect(page.querySelector('[data-language-mode="current"]')).not.toBeNull();
+    expect(page.querySelector('[data-language-mode="all"]').getAttribute('aria-pressed')).toBe('true');
     expect(page.querySelectorAll('[data-case-id]')).toHaveLength(3);
-    // 单选精确语义：切换中文后仅中文与双语案例可见
-    select.querySelector('option[value="zh-CN"]').selected = true;
-    select.dispatchEvent(new dom.Event('change', { bubbles: true }));
+    // 切到“仅当前语言”（界面语言 en-US）：精确语义，仅支持 en-US 的案例可见
+    click('[data-language-mode="current"]');
     expect(page.querySelectorAll('[data-case-id]')).toHaveLength(2);
-    expect(page.querySelector('[data-case-id="english"]')).toBeNull();
+    expect(page.querySelector('[data-case-id="chinese"]')).toBeNull();
+    expect(page.querySelector('[data-language-mode="current"]').getAttribute('aria-pressed')).toBe('true');
+    expect(page.querySelector('[data-language-mode="all"]').getAttribute('aria-pressed')).toBe('false');
     // 卡片徽标按界面语言显示本地化语言名
-    expect(page.querySelector('[data-case-id="chinese"] .inspiration-language-badge').textContent).toBe(
+    expect(page.querySelector('[data-case-id="bilingual"] .inspiration-language-badge').textContent).toBe(
         'Chinese (Simplified)'
     );
-    // 元素重建后（模块级会话状态）语言选择保持，浏览不因切页丢失
+    // 元素重建后（模块级会话状态）胶囊选择保持，浏览不因切页丢失
     page.remove();
     document.body.append(page);
     await settle();
-    expect(page.querySelector('[data-language-select]').value).toBe('zh-CN');
+    expect(page.querySelector('[data-language-mode="current"]').getAttribute('aria-pressed')).toBe('true');
     expect(page.querySelectorAll('[data-case-id]')).toHaveLength(2);
     // 切回“全部语言”后不再按语言过滤
-    const rerendered = page.querySelector('[data-language-select]');
-    rerendered.querySelector('option[value="all"]').selected = true;
-    rerendered.dispatchEvent(new dom.Event('change', { bubbles: true }));
+    click('[data-language-mode="all"]');
     expect(page.querySelectorAll('[data-case-id]')).toHaveLength(3);
 });
 
-test('renders unknown language codes as-is and keeps all languages as the default', async () => {
+test('renders unknown language codes as-is and hides them in current-language mode', async () => {
     const exotic = makeCase('exotic', 'analysis', 'Exotic report');
     exotic.languages = ['th-TH'];
     dom.inspirationAPI.listCases = async () => [exotic];
     await mount();
-    // th-TH 不在词表中：下拉选项与徽标都原样展示语言码
-    const select = page.querySelector('[data-language-select]');
-    expect(select.querySelector('option[value="th-TH"]').textContent).toBe('th-TH');
+    // th-TH 不在词表中：徽标原样展示语言码
     expect(page.querySelector('.inspiration-language-badge').textContent).toBe('th-TH');
     // 默认“全部语言”：不按语言过滤，案例可见
-    expect(select.value).toBe('all');
+    expect(page.querySelector('[data-language-mode="all"]').getAttribute('aria-pressed')).toBe('true');
     expect(page.querySelectorAll('[data-case-id]')).toHaveLength(1);
+    // “仅当前语言”下 th-TH 不匹配界面语言 en-US，案例隐藏
+    click('[data-language-mode="current"]');
+    expect(page.querySelectorAll('[data-case-id]')).toHaveLength(0);
 });
 
 test('records the open timestamp only for community-installed cases', async () => {

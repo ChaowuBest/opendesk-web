@@ -104,33 +104,34 @@ inspiration-page select:focus-visible {
 .inspiration-filters button:not(.active):hover {
     background: var(--od-bg-subtle);
 }
+/* 语言筛选胶囊：“仅当前语言 | 全部语言”二档切换，样式口径对齐侧边栏 .sb-history-modes */
 .inspiration-language-filter {
-    display: flex;
+    display: inline-flex;
+    min-width: 0;
     align-items: center;
-    gap: 7px;
+    gap: 2px;
+    padding: 2px;
     border: 1px solid var(--od-border);
-    border-radius: 9px;
+    border-radius: 999px;
     background: var(--od-bg-elevated);
-    color: var(--od-text-muted);
-    padding: 7px 10px;
-    font-size: 12px;
 }
-.inspiration-language-filter svg {
-    flex: none;
-    color: var(--od-text-muted);
-}
-.inspiration-language-filter select {
+.inspiration-language-filter button {
+    min-width: 0;
+    overflow: hidden;
+    padding: 4px 7px;
     border: 0;
+    border-radius: 999px;
     background: transparent;
-    color: var(--od-text);
-    padding: 0;
-    font-size: 12px;
-    outline: none;
-    cursor: pointer;
+    color: var(--od-text-muted);
+    font-size: var(--fs-xs);
+    line-height: 1.2;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
-.inspiration-language-filter select option {
-    background: var(--od-bg-elevated);
+.inspiration-language-filter button[aria-pressed='true'] {
     color: var(--od-text);
+    background: var(--od-bg-subtle);
+    box-shadow: 0 1px 2px var(--od-border);
 }
 .inspiration-search {
     display: flex;
