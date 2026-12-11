@@ -32,7 +32,6 @@ const CATALOG = {
         {
             id: 'community-case',
             version: 1,
-            kind: 'recipe',
             title: { 'zh-CN': '社区案例', 'en-US': 'Community case' },
             description: { 'zh-CN': '社区描述', 'en-US': 'Community description' },
             category: 'analysis',

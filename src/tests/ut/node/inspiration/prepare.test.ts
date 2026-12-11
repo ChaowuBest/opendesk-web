@@ -72,7 +72,8 @@ async function fixture(
         deleteTask: (id: string) => {
             taskIds.delete(id);
         },
-        cleanup: () => fs.rm(directory, { recursive: true, force: true })
+        // 部分用例会创建目录联接（junction），Windows 上删除时需重试等待句柄释放
+        cleanup: () => fs.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     };
 }
 
@@ -137,15 +138,22 @@ test('failed task creation can retry without creating duplicate workspaces', asy
     }
 });
 
-test('preview only exposes declared resources and prevents network/script capabilities', async () => {
+test('preview only exposes declared file entries through the runtime preview protocol', async () => {
     const f = await fixture();
     try {
         const cases = await f.service.listCases();
         const page = cases.find((item) => item.id === 'landing-page')!;
-        const preview = await f.service.getPreview(page.id, page.preview.files[0].path);
-        assert.equal(preview.type, 'html');
-        assert.match(preview.content, /default-src 'none'/);
+        const entry = page.previewEntries.find((item) => item.type === 'file' && item.path.endsWith('.html'));
+        assert.ok(entry && entry.type === 'file');
+        // HTML 示例文件一律走运行态预览：这里只返回协议 URL，页面资源由主进程经自定义协议按需加载
+        assert.deepEqual(await f.service.getPreview(page.id, entry.path), {
+            type: 'html-live',
+            url: 'inspiration-preview://landing-page/assets/index.html'
+        });
+        // 真实存在但未在 previewEntries 中声明的文件同样不可预览
+        await assert.rejects(f.service.getPreview(page.id, 'assets/brand-brief.md'), { code: 'invalidAsset' });
         await assert.rejects(f.service.getPreview(page.id, '../../catalog.json'), { code: 'invalidAsset' });
+        await assert.rejects(f.service.getPreview('missing-case', entry.path), { code: 'caseNotFound' });
     } finally {
         await f.cleanup();
     }
@@ -171,64 +179,79 @@ test('openPreviewExternal returns the absolute asset path for external opening',
     }
 });
 
-test('template outputs map to declared template files for read-only preview', async () => {
+test('expected outputs are never previewable; only declared preview entries are', async () => {
     const f = await fixture();
     try {
-        // 套版案例的预期产物使用运行目录路径；预览映射回案例目录中声明的模板源文件。
-        // landing-page 产物带 preview:'browser' 标记：映射结果是运行态预览 URL，
-        // 协议路径即模板源文件在案例目录内的相对路径
-        const output = await f.service.getPreview('landing-page', 'template/assets/index.html');
-        assert.equal(output.type, 'html-live');
-        assert.equal(output.url, 'inspiration-preview://landing-page/assets/index.html');
-        // recipe 案例的预期产物没有案例内实体文件，不能预览
+        // 预期产物只是案例对结果的声明：套版产物与 recipe 产物在案例目录中都没有对应实体文件，
+        // 运行态预览只认 previewEntries 中声明的 file 条目，产物路径不能借预览读取
+        await assert.rejects(f.service.getPreview('landing-page', 'template/assets/index.html'), {
+            code: 'invalidAsset'
+        });
         await assert.rejects(f.service.getPreview('weekly-insight', 'report.html'), { code: 'invalidAsset' });
         await assert.rejects(f.service.getPreview('weekly-insight', 'report.md'), { code: 'invalidAsset' });
         // 未映射的路径穿越输入同样被拒绝
         await assert.rejects(f.service.getPreview('landing-page', 'template/../assets/index.html'), {
             code: 'invalidAsset'
         });
+        // 模板源文件本身作为声明的预览条目仍可预览
+        const preview = await f.service.getPreview('landing-page', 'assets/index.html');
+        assert.equal(preview.type, 'html-live');
+        assert.equal(preview.url, 'inspiration-preview://landing-page/assets/index.html');
     } finally {
         await f.cleanup();
     }
 });
 
-test('template outputs outside the declared template files cannot be previewed', async () => {
+test('declaring extra outputs does not expand what can be previewed', async () => {
     const f = await fixture({
         outputs: [
             { path: 'template/assets/index.html', type: 'html' },
-            { path: 'template/assets/undeclared.html', type: 'html' },
+            { path: 'assets/brand-brief.md', type: 'markdown' },
             { path: 'generated/report.html', type: 'html' }
         ]
     });
     try {
-        const output = await f.service.getPreview('landing-page', 'template/assets/index.html');
-        assert.ok(output.content.includes('<html'));
-        assert.match(output.content, /default-src 'none'/);
-        await assert.rejects(f.service.getPreview('landing-page', 'template/assets/undeclared.html'), {
+        // 产物声明里出现的路径不会因此获得预览资格
+        await assert.rejects(f.service.getPreview('landing-page', 'template/assets/index.html'), {
+            code: 'invalidAsset'
+        });
+        await assert.rejects(f.service.getPreview('landing-page', 'assets/brand-brief.md'), {
             code: 'invalidAsset'
         });
         await assert.rejects(f.service.getPreview('landing-page', 'generated/report.html'), {
             code: 'invalidAsset'
         });
+        // 预览条目不受产物声明影响
+        const preview = await f.service.getPreview('landing-page', 'assets/index.html');
+        assert.equal(preview.type, 'html-live');
     } finally {
         await f.cleanup();
     }
 });
 
-test('preview allows declared assets up to the 64 MB limit while rejecting larger ones', async () => {
+test('text previews allow declared assets up to the 64 MB limit while rejecting larger ones', async () => {
     const f = await fixture();
     try {
         const cases = await f.service.listCases();
-        const page = cases.find((item) => item.id === 'landing-page')!;
-        const previewPath = page.preview.files[0].path;
-        const asset = path.join(f.directory, 'catalog', 'cases', 'landing-page', previewPath);
-        // 大于旧 2 MB 上限的自包含网页（稀疏文件模拟内嵌资产的单文件页面）应允许预览
-        await fs.truncate(asset, 3 * 1024 * 1024);
-        const preview = await f.service.getPreview(page.id, previewPath);
-        assert.equal(preview.type, 'html');
-        // 超过上限的资产仍拒绝并透出错误码
+        const weekly = cases.find((item) => item.id === 'weekly-insight')!;
+        const markdown = weekly.previewEntries.find((item) => item.type === 'file' && item.path.endsWith('.md'));
+        assert.ok(markdown && markdown.type === 'file');
+        const caseDirectory = path.join(f.directory, 'catalog', 'cases', 'weekly-insight');
+        const asset = path.join(caseDirectory, markdown.path);
+        // 读取为字符串的文本类示例文件上限为 64 MB
+        const content = `# 周报\n${'a'.repeat(3 * 1024 * 1024)}`;
+        await fs.writeFile(asset, content);
+        const preview = await f.service.getPreview(weekly.id, markdown.path);
+        assert.equal(preview.type, 'markdown');
+        assert.equal(preview.content, content);
+        // 超过上限的文本资产仍拒绝并透出错误码
         await fs.truncate(asset, 64 * 1024 * 1024 + 1);
-        await assert.rejects(f.service.getPreview(page.id, previewPath), { code: 'fileTooLarge' });
+        await assert.rejects(f.service.getPreview(weekly.id, markdown.path), { code: 'fileTooLarge' });
+        // HTML 走运行态预览协议按需加载，不在这里按大小拒绝
+        const html = weekly.previewEntries.find((item) => item.type === 'file' && item.path.endsWith('.html'));
+        assert.ok(html && html.type === 'file');
+        await fs.truncate(path.join(caseDirectory, html.path), 64 * 1024 * 1024 + 1);
+        assert.equal((await f.service.getPreview(weekly.id, html.path)).type, 'html-live');
     } finally {
         await f.cleanup();
     }

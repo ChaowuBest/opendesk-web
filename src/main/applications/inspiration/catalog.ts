@@ -51,7 +51,7 @@ export async function loadInspirationCatalog(root: string): Promise<LoadedInspir
             }
             const directory = path.dirname(manifestPath);
             const assets = new Set([
-                ...manifest.preview.files.map((file) => file.path),
+                ...manifest.previewEntries.flatMap((entry) => (entry.type === 'file' ? [entry.path] : [])),
                 ...manifest.inputs.flatMap((input) => (input.samplePath ? [input.samplePath] : [])),
                 ...(manifest.template?.files || [])
             ]);

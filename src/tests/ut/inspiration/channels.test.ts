@@ -35,7 +35,6 @@ function entry(overrides: Record<string, unknown> = {}) {
     return {
         id: 'hello-case',
         version: 1,
-        kind: 'recipe',
         title: { 'zh-CN': '示例案例', 'en-US': 'Sample case' },
         description: { 'zh-CN': '示例描述', 'en-US': 'Sample description' },
         category: 'analysis',

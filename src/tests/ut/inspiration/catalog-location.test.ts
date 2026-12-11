@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { InspirationService } from '../../../main/applications/inspiration/prepare.js';
+import { inspirationPreviewFileTypeFor } from '../../../main/applications/inspiration/common.js';
 
 const projectRoot = fileURLToPath(new URL('../../../../', import.meta.url));
 const bundledCases = path.join(projectRoot, 'src', 'tests', 'ut', 'inspiration', 'fixtures');
@@ -68,10 +69,20 @@ test.each(['development-project', 'resources/app.asar'])(
             const cases = await service.listCases();
             expect(cases.map((item) => item.id)).toEqual(['weekly-insight', 'meeting-follow-up', 'landing-page']);
             for (const item of cases) {
-                for (const asset of item.preview.files) {
+                // 内置案例的预览条目全部指向随包分发的示例文件：html 经运行态协议加载，其余按文本返回
+                for (const asset of item.previewEntries) {
+                    expect(asset.type).toBe('file');
+                    if (asset.type !== 'file') continue;
                     const preview = await service.getPreview(item.id, asset.path);
-                    expect(preview.type).toBe(asset.type);
-                    expect(preview.content.length).toBeGreaterThan(0);
+                    if (asset.path.endsWith('.html')) {
+                        expect(preview).toEqual({
+                            type: 'html-live',
+                            url: `inspiration-preview://${item.id}/${asset.path}`
+                        });
+                    } else {
+                        expect(preview.type).toBe(inspirationPreviewFileTypeFor(asset.path));
+                        expect((preview as { content: string }).content.length).toBeGreaterThan(0);
+                    }
                 }
             }
             await expect(fs.stat(path.join(appDirectory, 'dist/main/applications/inspiration'))).rejects.toMatchObject({

@@ -91,6 +91,36 @@ test('workspace preparation rejects a linked inspiration folder that escapes the
         );
         assert.deepEqual(await fs.readdir(outside), []);
     } finally {
-        await fs.rm(root, { recursive: true, force: true });
+        // 用例创建了目录联接（junction），Windows 上删除时需重试等待句柄释放
+        await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+});
+
+test('workspace preparation rejects a relative task workspace before touching the filesystem', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inspiration-workspace-'));
+    try {
+        const runsDirectory = path.join(root, 'data');
+        const created: string[] = [];
+        const service = new InspirationService({
+            catalogDirectory: path.resolve('src/tests/ut/inspiration/fixtures'),
+            runsDirectory,
+            // 任务工作区必须是绝对路径：相对路径会随进程工作目录漂移，不能用来存放案例文件
+            getTaskWorkspace: () => path.join('relative', 'workspace'),
+            locale: () => 'en-US',
+            validateSkills: async () => {},
+            validateTarget: async () => {},
+            createTask: async (directory: string) => {
+                created.push(directory);
+                return 'task-1';
+            }
+        });
+        await assert.rejects(
+            service.prepare({ caseId: 'landing-page', requestId: randomUUID(), action: 'task', useSampleInputs: true }),
+            { code: 'invalidWorkspace' }
+        );
+        assert.deepEqual(created, []);
+        await assert.rejects(fs.stat(runsDirectory), { code: 'ENOENT' });
+    } finally {
+        await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
 });

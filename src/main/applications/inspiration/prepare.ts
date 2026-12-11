@@ -13,8 +13,14 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { localizeInspirationText, type InspirationCase } from './common.js';
-import type { InspirationLaunchRequest, PreparedInspirationDraft } from './contracts.js';
+import {
+    inspirationPreviewFileTypeFor,
+    localizeInspirationText,
+    type InspirationCase,
+    type InspirationPreviewContent,
+    type InspirationPreviewEntry
+} from './common.js';
+import type { InspirationLaunchRequest, InspirationPreviewTarget, PreparedInspirationDraft } from './contracts.js';
 import { loadInspirationCatalog, resolveInspirationAsset, type LoadedInspirationCase } from './catalog.js';
 import { inspirationPreviewUrl, type InspirationPreviewCaseEntry } from './preview-protocol.js';
 import type { CommunityInspirationStore } from './community.js';
@@ -86,15 +92,21 @@ interface InspirationServiceOptions {
     validateSkills: (skills: InspirationCase['recipe']['skills']) => Promise<void>;
     validateTarget: (taskId: string, expectedWorkspace?: string) => Promise<void>;
     createTask: (workspace: string, title: string) => Promise<string>;
+    /** 案例被成功「做同款」（准备好草稿）后的回调，用于记录使用时间戳 */
+    onCaseReproduced?: (caseId: string) => void;
 }
 
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const MAX_RUN_BYTES = 100 * 1024 * 1024;
 const MAX_RECEIPT_BYTES = 2 * 1024 * 1024;
-// 详情页预览读取自包含单文件页面，上限与套版输入的单文件限制保持一致
+// 详情页文本类示例文件（markdown/text/csv）读取为字符串，上限与套版输入的单文件限制保持一致
 const MAX_PREVIEW_BYTES = 64 * 1024 * 1024;
-const PREVIEW_CSP =
-    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'";
+
+interface InspirationPreviewFile {
+    entry: LoadedInspirationCase;
+    type: 'html' | 'markdown' | 'text' | 'csv';
+    relativePath: string;
+}
 
 export class InspirationService {
     private catalog?: Promise<LoadedInspirationCase[]>;
@@ -150,51 +162,27 @@ export class InspirationService {
         );
     }
 
-    /** 详情页预览资源的解析规则：示例文件直接映射，套版产物映射回声明的模板源文件 */
-    private async resolvePreviewAsset(
-        caseId: string,
-        assetPath: string
-    ): Promise<{ entry: LoadedInspirationCase; type: string; relativePath: string }> {
+    /** 详情页示例文件预览的解析规则：只接受 previewEntries 中声明的 file 条目 */
+    private async resolvePreviewAsset(caseId: string, assetPath: string): Promise<InspirationPreviewFile> {
         const entry = await this.findCase(caseId);
-        const asset = entry.manifest.preview.files.find((file) => file.path === assetPath);
-        if (asset) return { entry, type: asset.type, relativePath: asset.path };
-        const output = entry.manifest.outputs.find((item) => item.path === assetPath);
-        const template = entry.manifest.template;
-        if (
-            !output ||
-            !template ||
-            !output.path.startsWith('template/') ||
-            !template.files.includes(output.path.slice('template/'.length))
-        ) {
-            throw new InspirationError('invalidAsset');
-        }
-        return { entry, type: output.type, relativePath: output.path.slice('template/'.length) };
+        const asset = entry.manifest.previewEntries.find(
+            (item): item is Extract<InspirationPreviewEntry, { type: 'file' }> =>
+                item.type === 'file' && item.path === assetPath
+        );
+        const type = asset ? inspirationPreviewFileTypeFor(asset.path) : undefined;
+        if (!asset || !type) throw new InspirationError('invalidAsset');
+        return { entry, type, relativePath: asset.path };
     }
 
-    async getPreview(
-        caseId: string,
-        assetPath: string
-    ): Promise<{ type: string; content: string } | { type: 'html-live'; url: string }> {
+    async getPreview(caseId: string, assetPath: string): Promise<InspirationPreviewContent> {
         const { entry, type, relativePath } = await this.resolvePreviewAsset(caseId, assetPath);
-        // 运行态预览：显式标记 preview:'browser' 的产物或 games 类目 HTML 交给内置浏览器内核执行，
-        // 资源经自定义协议按需加载，不再读取全文注入静态沙箱
-        const runnable =
-            type === 'html' &&
-            (entry.manifest.category === 'games' ||
-                entry.manifest.outputs.some((output) => output.path === assetPath && output.preview === 'browser'));
-        if (runnable) {
+        // HTML 一律走运行态预览：资源经自定义协议由主进程按需加载，复用内置浏览器内核执行脚本
+        if (type === 'html') {
             return { type: 'html-live', url: inspirationPreviewUrl(entry.manifest.id, relativePath) };
         }
         const source = await resolveInspirationAsset(entry.directory, relativePath);
         if ((await fs.stat(source)).size > MAX_PREVIEW_BYTES) throw new InspirationError('fileTooLarge');
-        const content = await fs.readFile(source, 'utf8');
-        return {
-            type,
-            content:
-                type === 'html'
-                    ? `<meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}">${content}`
-                    : content
-        };
+        return { type, content: await fs.readFile(source, 'utf8') };
     }
 
     /** 运行态预览协议需要 id → 案例目录的映射；目录缓存刷新后应重新调用 */
@@ -207,6 +195,14 @@ export class InspirationService {
     async openPreviewExternal(caseId: string, assetPath: string): Promise<string> {
         const { entry, relativePath } = await this.resolvePreviewAsset(caseId, assetPath);
         return resolveInspirationAsset(entry.directory, relativePath);
+    }
+
+    /** web / command 预览条目的运行时解析：定位案例目录并校验条目类型，供预览管理器执行 */
+    async resolvePreviewTarget(caseId: string, entryIndex: number): Promise<InspirationPreviewTarget> {
+        const entry = await this.findCase(caseId);
+        const preview = entry.manifest.previewEntries[entryIndex];
+        if (!preview || preview.type === 'file') throw new InspirationError('invalidAsset');
+        return { directory: entry.directory, entry: preview };
     }
 
     async prepare(raw: InspirationLaunchRequest): Promise<PreparedInspirationDraft> {
@@ -222,7 +218,9 @@ export class InspirationService {
         const promise = this.prepareOnce(request, fingerprint);
         this.pending.set(request.requestId, { fingerprint, promise });
         try {
-            return await promise;
+            const draft = await promise;
+            this.options.onCaseReproduced?.(request.caseId);
+            return draft;
         } finally {
             this.pending.delete(request.requestId);
         }
@@ -355,7 +353,9 @@ export class InspirationService {
             if (input.type === 'text') {
                 if (input.required && !value) throw new InspirationError('missingInput');
                 if (value)
-                    inputDescriptions.push(`${localizeInspirationText(input.label, this.options.locale())}: ${value}`);
+                    inputDescriptions.push(
+                        `${localizeInspirationText(input.label, manifest.languages, this.options.locale())}: ${value}`
+                    );
                 continue;
             }
             let source = request.inputPaths?.[input.id];
@@ -371,7 +371,7 @@ export class InspirationService {
             const relative = path.join('inputs', `${input.id}${extension}`);
             copies.push({ source, relative });
             inputDescriptions.push(
-                `${localizeInspirationText(input.label, this.options.locale())}: ${path.join(workspace, relative)}`
+                `${localizeInspirationText(input.label, manifest.languages, this.options.locale())}: ${path.join(workspace, relative)}`
             );
         }
         for (const asset of manifest.template?.files ?? []) {
@@ -405,7 +405,8 @@ export class InspirationService {
             : '';
         const draft: PreparedInspirationDraft = {
             prompt: [
-                request.prompt ?? localizeInspirationText(manifest.recipe.prompt, this.options.locale()),
+                request.prompt ??
+                    localizeInspirationText(manifest.recipe.prompt, manifest.languages, this.options.locale()),
                 contextText,
                 skillsText
             ]
@@ -454,7 +455,7 @@ export class InspirationService {
                 existingTaskId ??
                 (await this.options.createTask(
                     taskWorkspace,
-                    localizeInspirationText(manifest.title, this.options.locale())
+                    localizeInspirationText(manifest.title, manifest.languages, this.options.locale())
                 ));
             // Keep the ID if persisting the receipt fails, so an in-process retry cannot
             // create another task. A shared workspace is not a task identity.

@@ -2,7 +2,6 @@
     "schemaVersion": 1,
     "id": "landing-page",
     "version": 1,
-    "kind": "template",
     "title": {
         "zh-CN": "把一个想法变成落地页",
         "en-US": "Give your next idea a landing page"
@@ -12,16 +11,14 @@
         "en-US": "Start with a complete webpage template and replace the brand and copy to create a working campaign page."
     },
     "category": "website",
-    "author": { "name": "cben-666", "source": "builtin" },
-    "preview": {
-        "files": [
-            {
-                "path": "assets/index.html",
-                "type": "html",
-                "title": { "zh-CN": "活动落地页", "en-US": "Campaign landing page" }
-            }
-        ]
-    },
+    "author": { "name": "cben-666" },
+    "previewEntries": [
+        {
+            "type": "file",
+            "title": { "zh-CN": "活动落地页", "en-US": "Campaign landing page" },
+            "path": "assets/index.html"
+        }
+    ],
     "recipe": {
         "prompt": {
             "zh-CN": "请基于工作区中提供的 template/assets/index.html 网页模板和品牌简报制作活动落地页。先阅读源文件，保留模板的页面结构、响应式布局、字体层级、配色关系及卡片样式，根据简报替换品牌、标题、活动介绍和行动按钮文案。不要从头重写页面。保持所有样式内嵌、无需安装依赖或访问外网，并确保窄屏可用。直接修改并保存 template/assets/index.html，不另建同名文件。链接和活动信息未提供时使用页内锚点或明确的占位说明，不虚构联系方式。用简体中文撰写，完成后说明修改项与需要用户确认的内容，并预览修改后的网页。",
@@ -44,5 +41,5 @@
         "entry": "assets/index.html",
         "files": ["assets/index.html"]
     },
-    "outputs": [{ "path": "template/assets/index.html", "type": "html", "preview": "browser" }]
+    "outputs": [{ "path": "template/assets/index.html", "type": "html" }]
 }

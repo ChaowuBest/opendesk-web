@@ -2,7 +2,6 @@
     "schemaVersion": 1,
     "id": "meeting-follow-up",
     "version": 1,
-    "kind": "recipe",
     "title": {
         "zh-CN": "让每场会议都有下文",
         "en-US": "Give every meeting a clear next step"
@@ -12,21 +11,19 @@
         "en-US": "Extract decisions, owners, and due dates from rough notes into an actionable follow-up brief."
     },
     "category": "productivity",
-    "author": { "name": "cben-666", "source": "builtin" },
-    "preview": {
-        "files": [
-            {
-                "path": "assets/follow-up.html",
-                "type": "html",
-                "title": { "zh-CN": "会议行动板", "en-US": "Meeting action board" }
-            },
-            {
-                "path": "assets/follow-up.md",
-                "type": "markdown",
-                "title": { "zh-CN": "跟进清单", "en-US": "Follow-up checklist" }
-            }
-        ]
-    },
+    "author": { "name": "cben-666" },
+    "previewEntries": [
+        {
+            "type": "file",
+            "title": { "zh-CN": "会议行动板", "en-US": "Meeting action board" },
+            "path": "assets/follow-up.html"
+        },
+        {
+            "type": "file",
+            "title": { "zh-CN": "跟进清单", "en-US": "Follow-up checklist" },
+            "path": "assets/follow-up.md"
+        }
+    ],
     "recipe": {
         "prompt": {
             "zh-CN": "阅读提供的会议纪要，整理会议目标、已确认决策、行动项和待确认问题。每个行动项包含负责人、截止日期、依赖和验收方式；原文未提供的信息标为待确认，不猜测、不把讨论建议写成已确认决策。生成 follow-up.md 和无需外部资源即可打开的 follow-up.html 行动板。最后单独列出需要补充确认的问题。只生成文档，不发送消息或替他人承诺。用简体中文撰写。",
@@ -46,7 +43,7 @@
         }
     ],
     "outputs": [
-        { "path": "follow-up.html", "type": "html", "preview": "browser" },
+        { "path": "follow-up.html", "type": "html" },
         { "path": "follow-up.md", "type": "markdown" }
     ]
 }
