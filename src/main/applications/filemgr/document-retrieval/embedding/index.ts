@@ -39,11 +39,10 @@ import { Setting } from '../../../../utils/setting.js';
 import { logger } from '../../../../utils/logger.js';
 import { withRateLimitRetry } from '../../../../utils/rate-limit-retry.js';
 import {
-    inspectMigration,
-    copyNativeVectors,
+    MigrationSession,
+    MigrationWorkerError,
     discardNativeMigration,
     verifyMigrationTargets,
-    cleanNativeSource,
     migrationTargets,
     MigrationSpaceError
 } from '../../../../services/storage/migrations/sqlite-vec-to-lancedb.js';
@@ -122,20 +121,20 @@ export class EmbeddingRetrieval implements DocumentRetrieval {
         });
     }
 
-    private async finishCleanup(dim: number) {
+    private async finishCleanup(dim: number, session: MigrationSession) {
         const record = this.scannerState.semantic_migration;
         if (!record || !('pending_cleanup' in record) || this.cleanupDeferred) return true;
-        const dir = this.host.storageDirectory;
         await this.host.retryClosures();
-        if (!(await verifyMigrationTargets(dir, dim, this.host.retainMigrationCleanup))) {
+        if (!(await session.request({ action: 'verify', dim }))) {
             return false;
         }
         let remaining = [...record.pending_cleanup];
         let deletionFailed = false;
         for (const target of record.pending_cleanup) {
             try {
-                cleanNativeSource(dir, target);
+                await session.request({ action: 'clean', target });
             } catch (error) {
+                if (error instanceof MigrationWorkerError) throw error;
                 logger.warn('[filemgr] deferred native vector cleanup: ' + error);
                 deletionFailed = true;
                 continue;
@@ -147,7 +146,11 @@ export class EmbeddingRetrieval implements DocumentRetrieval {
         return true;
     }
 
-    private async createTables(probe: Extract<ProbeResult, { ok: true }>, emptyNative: boolean) {
+    private async createTables(
+        probe: Extract<ProbeResult, { ok: true }>,
+        emptyNative: boolean,
+        session: MigrationSession
+    ) {
         const config = { embedding_model: probe.model_name, vec_dim: probe.dim, chunk_level: CHUNK_LEVEL };
         if (!emptyNative && !this.scannerState.semantic_migration)
             await this.savePatch({ ...config, semantic_migration: { creating: true } });
@@ -156,14 +159,7 @@ export class EmbeddingRetrieval implements DocumentRetrieval {
         if (emptyNative) {
             this.setUpgrade({ kind: 'copying' });
             // A previous interrupted copy may have left unpublished Lance tables.
-            await copyNativeVectors(
-                this.host.storageDirectory,
-                probe.dim,
-                { vector: 0, chunk: 0 },
-                () => {},
-                undefined,
-                this.host.retainMigrationCleanup
-            );
+            await session.request({ action: 'copy', dim: probe.dim, counts: { vector: 0, chunk: 0 } });
         }
         await this.host.replaceStorage({ dim: probe.dim, mode: 'full' }, async (candidate) => {
             const actual = candidate.getSemanticBackends();
@@ -180,21 +176,16 @@ export class EmbeddingRetrieval implements DocumentRetrieval {
         });
     }
 
-    private async migrate(dim: number, counts: { vector: number; chunk: number }) {
+    private async migrate(dim: number, counts: { vector: number; chunk: number }, session: MigrationSession) {
         this.setUpgrade({ kind: 'copying' });
+        // The filemgr worker must also be able to load the backend it is about to publish.
+        getLanceSdk();
         if (this.mode === 'full') await this._demoteToBaseOnly('copy native vectors');
-        await copyNativeVectors(
-            this.host.storageDirectory,
-            dim,
-            counts,
-            (done, total) => {
-                const percent = Math.floor((100 * done) / total);
-                if (this.upgrade?.kind === 'copying' && this.upgrade.percent !== percent)
-                    this.setUpgrade({ kind: 'copying', percent });
-            },
-            undefined,
-            this.host.retainMigrationCleanup
-        );
+        await session.request({ action: 'copy', dim, counts }, (done, total) => {
+            const percent = Math.floor((100 * done) / total);
+            if (this.upgrade?.kind === 'copying' && this.upgrade.percent !== percent)
+                this.setUpgrade({ kind: 'copying', percent });
+        });
         await this.savePatch({
             vector_backend: 'lancedb',
             chunk_backend: 'lancedb',
@@ -249,6 +240,7 @@ export class EmbeddingRetrieval implements DocumentRetrieval {
         const record = state.semantic_migration;
         const recorded = { vector: state.vector_backend, chunk: state.chunk_backend };
         const published = configMatches && recorded.vector === 'lancedb' && recorded.chunk === 'lancedb';
+        const session = new MigrationSession(this.host.storageDirectory);
         const ordinaryOpen = published && !record && !this.upgrade;
         try {
             if (state.semantic_reset_pending) {
@@ -264,7 +256,7 @@ export class EmbeddingRetrieval implements DocumentRetrieval {
                 return;
             }
             if (record && 'creating' in record) {
-                await this.createTables(probe, false);
+                await this.createTables(probe, false, session);
             } else if (!record && published) {
                 const usable = await verifyMigrationTargets(
                     this.host.storageDirectory,
@@ -274,24 +266,19 @@ export class EmbeddingRetrieval implements DocumentRetrieval {
                 if (options.isCurrent?.() === false) return;
                 if (!usable) return await this.recoverTables(probe, options);
             } else if (!record) {
-                const source = await inspectMigration(
-                    this.host.storageDirectory,
-                    recorded,
-                    this.host.retainMigrationCleanup,
-                    configMatches
-                );
+                const source = await session.request({ action: 'inspect', recorded, configMatches });
                 if (options.isCurrent?.() === false) return;
                 const previouslyConfigured = state.embedding_model || state.vec_dim !== null || state.chunk_level;
                 if (source.kind === 'rebuild' || (source.kind === 'absent' && previouslyConfigured))
                     return await this.recoverTables(probe, options);
                 if (source.kind === 'native' && source.counts.vector + source.counts.chunk > 0) {
                     // Once copying starts, keep the native sources available until the switch is saved.
-                    await this.migrate(probe.dim, source.counts);
+                    await this.migrate(probe.dim, source.counts, session);
                 } else if (source.kind === 'absent' || source.kind === 'native') {
-                    await this.createTables(probe, source.kind === 'native');
+                    await this.createTables(probe, source.kind === 'native', session);
                 } else throw new Error('Migration target changed');
             }
-            if (!(await this.finishCleanup(probe.dim))) return await this.recoverTables(probe, options);
+            if (!(await this.finishCleanup(probe.dim, session))) return await this.recoverTables(probe, options);
             if (!ordinaryOpen) {
                 await this._openFull(probe.dim);
                 this.recoveryAlert = null;
@@ -319,6 +306,8 @@ export class EmbeddingRetrieval implements DocumentRetrieval {
                 await this._demoteToBaseOnly('semantic storage unavailable');
             }
             return;
+        } finally {
+            await session.close();
         }
 
         // Once both published tables have been verified, preserve ordinary factory error handling.

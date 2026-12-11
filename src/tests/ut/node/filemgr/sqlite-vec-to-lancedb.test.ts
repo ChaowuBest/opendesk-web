@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
+import { Worker, workerData, parentPort } from 'node:worker_threads';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,6 +24,7 @@ import { ChunkIndexDBLancedb } from '../../../../main/services/storage/chunk-ind
 import {
     canLoadSourceExtension,
     inspectMigration,
+    MigrationSession,
     copyNativeVectors,
     verifyMigrationTargets,
     cleanNativeSource
@@ -61,6 +63,121 @@ const nanAppendError = 'lance error: LanceError(Arrow): Compute error: Vector co
 function vectorBytes(repr: { toArray(): Float32Array }) {
     const values = repr.toArray();
     return Buffer.from(values.buffer, values.byteOffset, values.byteLength);
+}
+
+// Fault switches and observations are shared with the real migration thread.
+enum Fault {
+    denySpace,
+    cleanupSnapshotBlocked,
+    cleanupAttempts,
+    appendErrors,
+    badEmptyCreations,
+    verificationWrites
+}
+
+function installMigrationFaults(phase: string, dir: string, flags: Int32Array) {
+    if (phase === 'disk-unreadable') {
+        const lstat = fs.lstatSync;
+        fs.lstatSync = ((file, ...args) => {
+            if (String(file) === path.join(dir, 'chunk-index.wasm.db-wal'))
+                throw Object.assign(new Error('cannot inspect sidecar'), { code: 'EACCES' });
+            return lstat(file, ...args);
+        }) as typeof lstat;
+    }
+    const statfs = fs.statfsSync;
+    if (phase === 'space' || phase === 'stale-button' || phase === 'manual-upgrade-rebuild')
+        fs.statfsSync = ((file, ...args) => {
+            if (Atomics.load(flags, Fault.denySpace) && String(file) === dir) return { bsize: 4096, bavail: 1 };
+            return statfs(file, ...args);
+        }) as typeof statfs;
+    if (phase === 'busy-cleanup' || phase === 'cleanup-snapshot') {
+        const unlink = fs.unlinkSync;
+        fs.unlinkSync = (file) => {
+            if (
+                (phase === 'busy-cleanup' && String(file) === path.join(dir, 'chunk-index.db')) ||
+                (Atomics.load(flags, Fault.cleanupSnapshotBlocked) &&
+                    String(file) === path.join(dir, 'vector-index.db'))
+            ) {
+                Atomics.add(flags, Fault.cleanupAttempts, 1);
+                throw Object.assign(new Error('test busy old chunk index'), { code: 'EBUSY' });
+            }
+            return unlink(file);
+        };
+    }
+    if (phase === 'append-commit-error') {
+        const { Table } = nativeLanceSdk();
+        const add = Table.prototype.add;
+        Table.prototype.add = async function (ipc: Buffer, mode: string) {
+            const result = await add.call(this, ipc, mode);
+            if (this.name === 'chunks') {
+                Atomics.add(flags, Fault.appendErrors, 1);
+                throw Error('retryable error after native append committed');
+            }
+            return result;
+        };
+    }
+    const badEmptyTable = phase.startsWith('empty-target-dimension-') ? phase.split('-').at(-1) : undefined;
+    if (badEmptyTable) {
+        const sdk = getLanceSdk();
+        const connect = sdk.connect;
+        sdk.connect = (async (uri: string, options) => {
+            const db = await connect(uri, options);
+            const createTable = db.createTable.bind(db);
+            db.createTable = ((name: string, data: ArrowTable) => {
+                if (name === badEmptyTable) {
+                    assert.equal(data.numRows, 0);
+                    const schema = new Schema(
+                        data.schema.fields.map((field) =>
+                            field.name === 'repr' && 'children' in field.type
+                                ? new Field(field.name, new FixedSizeList(3, field.type.children[0]), field.nullable)
+                                : field
+                        )
+                    );
+                    data = sdk.makeArrowTable([], { schema });
+                    Atomics.add(flags, Fault.badEmptyCreations, 1);
+                }
+                return createTable(name, data);
+            }) as typeof db.createTable;
+            return db;
+        }) as typeof sdk.connect;
+    }
+    const sampleFailure =
+        phase === 'sample-failure' ||
+        phase === 'sample-byte-failure' ||
+        phase === 'manual-upgrade-rebuild' ||
+        phase === 'manual-upgrade-discard-interrupted';
+    if (phase === 'sample-retry' || sampleFailure) {
+        const write = ChunkIndexDBLancedb.prototype.appendMigrationBatch;
+        ChunkIndexDBLancedb.prototype.appendMigrationBatch = async function (rows) {
+            Atomics.add(flags, Fault.verificationWrites, 1);
+            if (phase === 'sample-byte-failure') {
+                const repr = new Float32Array(rows[0].repr);
+                new Uint32Array(repr.buffer)[0] ^= 1;
+                return write.call(this, [{ ...rows[0], repr }, ...rows.slice(1)]);
+            }
+            return write.call(
+                this,
+                sampleFailure || Atomics.load(flags, Fault.verificationWrites) === 1
+                    ? rows.map((row) => ({ ...row, item_id: 'wrong owner' }))
+                    : rows
+            );
+        };
+    }
+    if (phase === 'one-copied' || phase === 'thread-exit') {
+        const close = VectorIndexDBLancedb.prototype.close;
+        VectorIndexDBLancedb.prototype.close = async function () {
+            await close.call(this);
+            process.exit(78);
+        };
+    }
+}
+
+if (workerData?.migrationFault) {
+    installMigrationFaults(workerData.migrationFault, workerData.directory, workerData.flags);
+    const closed = once(parentPort!, 'close');
+    await import('../../../../main/services/storage/migrations/worker.js');
+    await closed;
+    process.exit(0);
 }
 
 if (process.env.FILEMGR_UPGRADE_FAULT) {
@@ -684,103 +801,41 @@ async function failureChild(profile: string, phase: string) {
             return copy(from, to, options);
         };
     }
-    if (phase === 'disk-unreadable') {
-        const lstat = fs.lstatSync;
-        fs.lstatSync = ((file, ...args) => {
-            if (String(file) === path.join(dir, 'chunk-index.wasm.db-wal'))
-                throw Object.assign(new Error('cannot inspect sidecar'), { code: 'EACCES' });
-            return lstat(file, ...args);
-        }) as typeof lstat;
-    }
-    const statfs = fs.statfsSync;
-    let denySpace = phase === 'space' || phase === 'stale-button';
-    if (denySpace || phase === 'manual-upgrade-rebuild')
-        fs.statfsSync = ((file, ...args) => {
-            if (denySpace && String(file) === dir) return { bsize: 4096, bavail: 1 };
-            return statfs(file, ...args);
-        }) as typeof statfs;
-    let cleanupAttempts = 0;
-    let cleanupSnapshotBlocked = phase === 'cleanup-snapshot';
-    if (phase === 'busy-cleanup' || phase === 'cleanup-snapshot') {
-        const unlink = fs.unlinkSync;
-        fs.unlinkSync = (file) => {
-            if (
-                (phase === 'busy-cleanup' && String(file) === path.join(dir, 'chunk-index.db')) ||
-                (cleanupSnapshotBlocked && String(file) === path.join(dir, 'vector-index.db'))
-            ) {
-                cleanupAttempts++;
-                throw Object.assign(new Error('test busy old chunk index'), { code: 'EBUSY' });
-            }
-            return unlink(file);
-        };
-    }
-    let appendErrors = 0;
-    if (phase === 'append-commit-error') {
-        const { Table } = nativeLanceSdk();
-        const add = Table.prototype.add;
-        Table.prototype.add = async function (ipc: Buffer, mode: string) {
-            const result = await add.call(this, ipc, mode);
-            if (this.name === 'chunks') {
-                appendErrors++;
-                throw Error('retryable error after native append committed');
-            }
-            return result;
-        };
-    }
+    const flags = new Int32Array(new SharedArrayBuffer(6 * Int32Array.BYTES_PER_ELEMENT));
+    Atomics.store(flags, Fault.denySpace, Number(phase === 'space' || phase === 'stale-button'));
+    Atomics.store(flags, Fault.cleanupSnapshotBlocked, Number(phase === 'cleanup-snapshot'));
     const badEmptyTable = phase.startsWith('empty-target-dimension-') ? phase.split('-').at(-1) : undefined;
-    let badEmptyCreations = 0;
-    if (badEmptyTable) {
-        const sdk = getLanceSdk();
-        const connect = sdk.connect;
-        sdk.connect = (async (uri: string, options) => {
-            const db = await connect(uri, options);
-            const createTable = db.createTable.bind(db);
-            db.createTable = ((name: string, data: ArrowTable) => {
-                if (name === badEmptyTable) {
-                    assert.equal(data.numRows, 0);
-                    const schema = new Schema(
-                        data.schema.fields.map((field) =>
-                            field.name === 'repr' && 'children' in field.type
-                                ? new Field(field.name, new FixedSizeList(3, field.type.children[0]), field.nullable)
-                                : field
-                        )
-                    );
-                    data = sdk.makeArrowTable([], { schema });
-                    badEmptyCreations++;
-                }
-                return createTable(name, data);
-            }) as typeof db.createTable;
-            return db;
-        }) as typeof sdk.connect;
-    }
-    let verificationWrites = 0;
     const sampleFailure =
         phase === 'sample-failure' ||
         phase === 'sample-byte-failure' ||
         phase === 'manual-upgrade-rebuild' ||
         phase === 'manual-upgrade-discard-interrupted';
-    if (phase === 'sample-retry' || sampleFailure) {
-        const write = ChunkIndexDBLancedb.prototype.appendMigrationBatch;
-        ChunkIndexDBLancedb.prototype.appendMigrationBatch = async function (rows) {
-            verificationWrites++;
-            if (phase === 'sample-byte-failure') {
-                const repr = new Float32Array(rows[0].repr);
-                new Uint32Array(repr.buffer)[0] ^= 1;
-                return write.call(this, [{ ...rows[0], repr }, ...rows.slice(1)]);
-            }
-            return write.call(
-                this,
-                sampleFailure || verificationWrites === 1
-                    ? rows.map((row) => ({ ...row, item_id: 'wrong owner' }))
-                    : rows
-            );
-        };
-    }
-    if (phase === 'one-copied') {
-        const close = VectorIndexDBLancedb.prototype.close;
-        VectorIndexDBLancedb.prototype.close = async function () {
-            await close.call(this);
-            process.exit(78);
+    installMigrationFaults(phase, dir, flags);
+    if (
+        [
+            'space',
+            'stale-button',
+            'cleanup-snapshot',
+            'busy-cleanup',
+            'append-commit-error',
+            'one-copied',
+            'thread-exit',
+            'disk-unreadable',
+            'sample-retry'
+        ].includes(phase) ||
+        sampleFailure ||
+        badEmptyTable
+    ) {
+        MigrationSession.prototype['startWorker'] = function () {
+            const worker = new Worker(fileURLToPath(import.meta.url), {
+                execArgv: ['--import', 'tsx'],
+                workerData: { migrationFault: phase, directory: dir, flags, paths: { opendeskDirectory: profile } }
+            });
+            if (phase === 'one-copied')
+                worker.on('exit', (code) => {
+                    if (code === 78) process.exit(78);
+                });
+            return worker;
         };
     }
     if (phase === 'empty-reconciled') {
@@ -819,7 +874,7 @@ async function failureChild(profile: string, phase: string) {
     }
     const snapshot = FSStorage.prototype._writeScannerStateSnapshot;
     FSStorage.prototype._writeScannerStateSnapshot = async function (next, commit) {
-        if (cleanupSnapshotBlocked && next.semantic_migration?.pending_cleanup?.length === 1)
+        if (Atomics.load(flags, Fault.cleanupSnapshotBlocked) && next.semantic_migration?.pending_cleanup?.length === 1)
             throw Object.assign(Error('cannot save remaining cleanup list'), { code: 'EIO' });
         if (next.semantic_migration === null && next.vector_backend === 'lancedb' && phase === 'empty-final')
             process.exit(78);
@@ -900,7 +955,7 @@ async function failureChild(profile: string, phase: string) {
         await owner.taskQueue.onIdle();
         const current = (await owner.getFileSystemStatus()).upgrade;
         assert.equal(current.kind, 'space');
-        denySpace = false;
+        Atomics.store(flags, Fault.denySpace, 0);
         await owner.applyIndexUpgrade('retry', previous.requestId);
         await owner.taskQueue.onIdle();
         for (const t of targets) assert.ok(fs.existsSync(path.join(dir, t + '-index.db')), 'late button cannot delete');
@@ -912,7 +967,7 @@ async function failureChild(profile: string, phase: string) {
         assert.equal((await owner.getFileSystemStatus()).upgrade.kind, 'retry');
         assert.deepEqual(owner.storage.scannerState.semantic_migration, { pending_cleanup: ['vector', 'chunk'] });
         assert.ok(fs.existsSync(path.join(dir, 'vector-index.db')));
-        cleanupSnapshotBlocked = false;
+        Atomics.store(flags, Fault.cleanupSnapshotBlocked, 0);
         await owner.applyIndexUpgrade('retry', (await owner.getFileSystemStatus()).upgrade.requestId);
         await owner.taskQueue.onIdle();
         assert.ok(!owner.storage.scannerState.semantic_migration);
@@ -944,18 +999,18 @@ async function failureChild(profile: string, phase: string) {
         owner._runKeywordRoute = keyword;
         assert.equal((await owner.searchIndexedFiles('same', { routes: ['keyword'] })).results.length, 2);
     }
-    if (phase === 'append-commit-error') assert.equal(appendErrors, 1);
-    if (phase === 'append-commit-error' || phase === 'source-dimension-failure') {
+    if (phase === 'append-commit-error') assert.equal(Atomics.load(flags, Fault.appendErrors), 1);
+    if (phase === 'thread-exit' || phase === 'append-commit-error' || phase === 'source-dimension-failure') {
         assert.equal((await owner.getFileSystemStatus()).upgrade?.kind, 'retry');
         assert.equal(owner.scanners.size, 0);
     }
     if (badEmptyTable) {
-        assert.equal(badEmptyCreations, 2);
+        assert.equal(Atomics.load(flags, Fault.badEmptyCreations), 2);
         assert.equal((await owner.getFileSystemStatus()).upgrade?.kind, 'retry');
         assert.equal(owner.scanners.size, 0);
     }
     if (phase === 'sample-retry' || sampleFailure) {
-        assert.equal(verificationWrites, 2);
+        assert.equal(Atomics.load(flags, Fault.verificationWrites), 2);
         const status = await owner.getFileSystemStatus();
         if (sampleFailure) {
             assert.equal(status.upgrade.kind, 'retry');
@@ -995,7 +1050,7 @@ async function failureChild(profile: string, phase: string) {
             return continuation(...args);
         };
         modelEnabled = false;
-        denySpace = true;
+        Atomics.store(flags, Fault.denySpace, 1);
         try {
             const result = await owner.applyIndexUpgrade('rebuild', requestId);
             assert.equal(result.data.upgrade, null);
@@ -1008,7 +1063,7 @@ async function failureChild(profile: string, phase: string) {
             assert.deepEqual(fs.readFileSync(original), originalBytes);
         } finally {
             modelEnabled = true;
-            denySpace = false;
+            Atomics.store(flags, Fault.denySpace, 0);
             continueInitializing();
             await owner.taskQueue.onIdle();
         }
@@ -1062,7 +1117,7 @@ async function failureChild(profile: string, phase: string) {
         assert.equal((await owner.resetFileSystemStorage()).status, 'error');
         assert.equal((await owner.searchIndexedFiles('same')).code, 'INDEX_UPGRADING');
         assert.match(await owner.extractFileText(path.join(root, 'b', 'same.md')), /planetarium/);
-        denySpace = false;
+        Atomics.store(flags, Fault.denySpace, 0);
         const { window, document } = parseHTML('<html><head></head><body></body></html>');
         Object.assign(globalThis, { window });
         window.applicationAPI = { call: (method, ...args) => owner[method](...args) };
@@ -1086,7 +1141,7 @@ async function failureChild(profile: string, phase: string) {
         for (let i = 0; i < 2; i++) {
             await owner.forceRefreshScan();
             await owner.taskQueue.onIdle();
-            assert.equal(cleanupAttempts, 1);
+            assert.equal(Atomics.load(flags, Fault.cleanupAttempts), 1);
             assert.equal(owner.scanners.size, 1);
             assert.equal((await owner.searchIndexedFiles('same', { routes: ['keyword'] })).results.length, 2);
         }
@@ -1678,4 +1733,19 @@ test('legacy recovery backups are cleaned at startup and on removal of the last 
     const dir = path.dirname(source('bm25'));
     for (const name of ['retained-bm25-aBC123', 'retained-bm25-user']) fs.mkdirSync(path.join(dir, name));
     fault(profile, 'legacy-backups', 0);
+});
+
+test('a migration thread exit before cutover preserves both native stores for a real restart', (t) => {
+    const { profile, source, state } = nativeFixture();
+    t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+    const generation = state().embedding_generation;
+    const old = targets.map((target) => sourceRows(source(target), target));
+    fault(profile, 'thread-exit', 0);
+    assert.equal(state().vector_backend, 'native');
+    assert.equal(state().chunk_backend, 'native');
+    assert.deepEqual(
+        targets.map((target) => sourceRows(source(target), target)),
+        old
+    );
+    assert.equal(restart(profile, 'lancedb').generation, generation);
 });

@@ -56,8 +56,12 @@ async function seed(legacy: boolean) {
             embedded_migrated: true,
             _migratedRefCount: true
         });
-        const modified = Math.floor(fs.statSync(file()).mtimeMs);
-        await storage.saveFiles([{ path: file(), filename: 'retained.md', type: 'file', size: 18, modified }], root());
+        const stat = fs.statSync(file());
+        const modified = Math.floor(stat.mtimeMs);
+        await storage.saveFiles(
+            [{ path: file(), filename: 'retained.md', type: 'file', size: stat.size, modified }],
+            root()
+        );
         await storage.storage.upsert(
             [
                 {
@@ -246,6 +250,8 @@ async function start() {
         } else if (stage === 'legacy-missing') {
             assert.ok(failures > 0);
             assert.equal((await worker.getFileSystemStatus()).upgrade?.kind, 'retry');
+            assert.equal(worker.storage.scannerState.vector_backend, 'native');
+            assert.equal(worker.storage.scannerState.chunk_backend, 'native');
             assert.equal((await worker.searchIndexedFiles('retained')).code, 'INDEX_UPGRADING');
             assert.equal(worker.scanners.size, 0);
         } else {

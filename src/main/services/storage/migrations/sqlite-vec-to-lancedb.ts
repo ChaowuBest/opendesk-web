@@ -14,6 +14,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { promisify } from 'node:util';
+import { Worker } from 'node:worker_threads';
+import { getOpendeskDirectory } from '../../../utils/setting.js';
+import { fileURLToPath } from 'node:url';
 import type DatabaseType from 'better-sqlite3';
 import type { Table } from '@opendesk-community/lancedb';
 import type { VectorIndexRecord } from '../vector-indexer.js';
@@ -457,5 +460,121 @@ export function cleanNativeSource(directory: string, target: MigrationTarget) {
         } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
         }
+    }
+}
+
+export type MigrationRequest =
+    | { action: 'inspect'; recorded: Backends; configMatches: boolean }
+    | { action: 'copy'; dim: number; counts: Counts }
+    | { action: 'verify'; dim: number }
+    | { action: 'clean'; target: MigrationTarget };
+
+export type MigrationReply =
+    | { type: 'progress'; done: number; total: number }
+    | { type: 'result'; result: Inspection | boolean | void }
+    | { type: 'error'; message: string; requiredBytes?: number; availableBytes?: number };
+
+export async function executeMigrationRequest(
+    directory: string,
+    request: MigrationRequest,
+    progress: (done: number, total: number) => void
+) {
+    switch (request.action) {
+        case 'inspect':
+            return inspectMigration(directory, request.recorded, undefined, request.configMatches);
+        case 'copy':
+            return copyNativeVectors(directory, request.dim, request.counts, progress);
+        case 'verify':
+            return verifyMigrationTargets(directory, request.dim);
+        case 'clean':
+            return cleanNativeSource(directory, request.target);
+    }
+}
+
+export class MigrationWorkerError extends Error {}
+
+/** One owner, one in-flight request. Cleanup requests are issued only after the owner's durable switch. */
+export class MigrationSession {
+    private worker?: Worker;
+    private exited?: Promise<void>;
+    private failure?: Error;
+    private pending?: {
+        resolve: (value: Inspection | boolean | void) => void;
+        reject: (error: Error) => void;
+        progress?: (done: number, total: number) => void;
+    };
+
+    constructor(private readonly directory: string) {}
+
+    private startWorker(): Worker {
+        const root = path.dirname(fileURLToPath(import.meta.url));
+        const data = { directory: this.directory, paths: { opendeskDirectory: getOpendeskDirectory() } };
+        if (import.meta.url.endsWith('.ts')) {
+            return new Worker(path.join(root, 'worker.ts'), { workerData: data, execArgv: ['--import', 'tsx'] });
+        }
+        const file = ['filemgr-migration-worker.mjs', 'filemgr-migration-worker.js']
+            .flatMap((name) => [path.join(root, name), path.join(root, '..', name)])
+            .find((candidate) => fs.existsSync(candidate));
+        if (!file) throw new MigrationWorkerError('File index migration worker bundle is missing');
+        return new Worker(file, { workerData: data });
+    }
+
+    private start() {
+        const worker = this.startWorker();
+        this.worker = worker;
+        const fail = (message: string) => {
+            this.failure = new MigrationWorkerError(message);
+            this.pending?.reject(this.failure);
+            this.pending = undefined;
+        };
+        worker.on('error', (error) => fail(error instanceof Error ? error.message : String(error)));
+        this.exited = new Promise((resolve) =>
+            worker.once('exit', (code) => {
+                fail(`File index migration worker exited (${code})`);
+                resolve();
+            })
+        );
+        worker.on('message', (reply: MigrationReply) => {
+            const pending = this.pending;
+            if (!pending) return;
+            if (reply.type === 'progress') {
+                try {
+                    pending.progress?.(reply.done, reply.total);
+                } catch (error) {
+                    pending.reject(error as Error);
+                }
+                return;
+            }
+            this.pending = undefined;
+            if (reply.type === 'result') pending.resolve(reply.result);
+            else
+                pending.reject(
+                    reply.requiredBytes !== undefined && reply.availableBytes !== undefined
+                        ? new MigrationSpaceError(reply.requiredBytes, reply.availableBytes)
+                        : new Error(reply.message)
+                );
+        });
+    }
+
+    request(request: Extract<MigrationRequest, { action: 'inspect' }>): Promise<Inspection>;
+    request(request: Extract<MigrationRequest, { action: 'verify' }>): Promise<boolean>;
+    request(
+        request: Extract<MigrationRequest, { action: 'clean' | 'copy' }>,
+        progress?: (done: number, total: number) => void
+    ): Promise<void>;
+    async request(request: MigrationRequest, progress?: (done: number, total: number) => void) {
+        if (this.failure) throw this.failure;
+        if (this.pending) throw new MigrationWorkerError('Concurrent file index migration requests');
+        if (!this.worker) this.start();
+        return new Promise<Inspection | boolean | void>((resolve, reject) => {
+            this.pending = { resolve, reject, progress };
+            this.worker!.postMessage(request);
+        });
+    }
+
+    async close(): Promise<void> {
+        if (!this.worker) return;
+        this.worker.postMessage({ action: 'close' });
+        await this.exited;
     }
 }
