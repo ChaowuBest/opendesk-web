@@ -34,14 +34,14 @@ test('module catalogs provide the same non-empty translation keys in both langua
 });
 
 test('main and renderer translations use the selected locale and interpolate context', () => {
-    const key = 'renderer.inspiration.caseCount';
-    expect(translateInspiration('en-US', key, { count: 3 })).toBe('3 curated cases');
-    expect(translateInspiration('zh-CN', key, { count: 3 })).toBe('3 个精选案例');
-    expect(createInspirationTranslator({ locale: 'zh-CN', resolved_locale: 'en-US' })(key, { count: 3 })).toBe(
-        '3 个精选案例'
+    const key = 'renderer.inspiration.version';
+    expect(translateInspiration('en-US', key, { version: 3 })).toBe('Version 3');
+    expect(translateInspiration('zh-CN', key, { version: 3 })).toBe('版本 3');
+    expect(createInspirationTranslator({ locale: 'zh-CN', resolved_locale: 'en-US' })(key, { version: 3 })).toBe(
+        '版本 3'
     );
-    expect(createInspirationTranslator({ locale: 'auto', resolved_locale: 'en-US' })(key, { count: 3 })).toBe(
-        '3 curated cases'
+    expect(createInspirationTranslator({ locale: 'auto', resolved_locale: 'en-US' })(key, { version: 3 })).toBe(
+        'Version 3'
     );
     expect(translateInspiration('en-US', 'unknown.key')).toBe('unknown.key');
 });

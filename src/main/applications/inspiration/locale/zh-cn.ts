@@ -11,10 +11,7 @@
 
 export const zhCn: Record<string, string> = {
     'renderer.inspiration.title': '灵感',
-    'renderer.inspiration.eyebrow': '从成果开始创造',
-    'renderer.inspiration.subtitle': '发现一个好案例，做成你自己的作品。',
     'renderer.inspiration.homeEntry': '去灵感，发现可以做什么',
-    'renderer.inspiration.caseCount': '${count} 个精选案例',
     'renderer.inspiration.categories': '案例分类',
     'renderer.inspiration.category.all': '全部精选',
     'renderer.inspiration.category.analysis': '数据分析',
@@ -115,8 +112,6 @@ export const zhCn: Record<string, string> = {
         '任务工作区：${workspace}\n本次案例产物目录：${outputDirectory}\n模板入口：${template}\n输入资料：${inputs}\n预期产物：${outputs}\n请将成果保存在本次案例产物目录中，预期产物的相对路径以该目录为基准。若提供网页模板，在模板副本中修改入口页面，保留原有结构，并通过浏览器预览生成的页面。',
     'renderer.inspiration.skillContext':
         '请加载以下技能完成任务，按准确的应用与技能名称查找，避免使用其他应用中的同名技能：${skills}',
-    'renderer.inspiration.channelTabs': '灵感社区来源',
-    'renderer.inspiration.installedTab': '已安装',
     'renderer.inspiration.community': '社区',
     'renderer.inspiration.download': '下载案例',
     'renderer.inspiration.update': '更新',

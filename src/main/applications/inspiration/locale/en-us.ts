@@ -11,10 +11,7 @@
 
 export const enUs: Record<string, string> = {
     'renderer.inspiration.title': 'Inspiration',
-    'renderer.inspiration.eyebrow': 'START WITH THE RESULT',
-    'renderer.inspiration.subtitle': 'Find a great example. Make it your own.',
     'renderer.inspiration.homeEntry': 'Explore what you can create with Inspiration',
-    'renderer.inspiration.caseCount': '${count} curated cases',
     'renderer.inspiration.categories': 'Case categories',
     'renderer.inspiration.category.all': 'Featured',
     'renderer.inspiration.category.analysis': 'Data analysis',
@@ -124,8 +121,6 @@ export const enUs: Record<string, string> = {
         'Task workspace: ${workspace}\nCase output directory: ${outputDirectory}\nTemplate entry: ${template}\nInput material: ${inputs}\nExpected outputs: ${outputs}\nSave results in the case output directory. Expected output paths are relative to that directory. If a website template is provided, edit the entry page in the template copy, preserve its structure and preview the generated page in the browser.',
     'renderer.inspiration.skillContext':
         'Load these skills for the task, matching each exact application and skill name rather than a same-named skill from another application: ${skills}',
-    'renderer.inspiration.channelTabs': 'Inspiration sources',
-    'renderer.inspiration.installedTab': 'Installed',
     'renderer.inspiration.community': 'Community',
     'renderer.inspiration.download': 'Download',
     'renderer.inspiration.update': 'Update',

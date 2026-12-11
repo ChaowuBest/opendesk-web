@@ -56,41 +56,23 @@ inspiration-page select:focus-visible {
     overscroll-behavior: contain;
 }
 .inspiration-heading {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-end;
-    gap: 20px;
     margin-bottom: 34px;
 }
-.inspiration-eyebrow {
-    color: var(--chat-accent);
-    font-size: 11px;
-    letter-spacing: 0.12em;
-    font-weight: 600;
-    margin-bottom: 12px;
-}
 .inspiration-heading h1 {
-    margin: 0 0 12px;
-    font-size: 32px;
-    font-weight: 650;
+    margin: 0;
+    font-size: 22px;
+    font-weight: 700;
     letter-spacing: -0.035em;
 }
-.inspiration-heading p,
 .inspiration-description {
     color: var(--od-text-muted);
     margin: 0;
     line-height: 1.8;
 }
-.inspiration-count,
 .inspiration-muted {
     color: var(--od-text-muted);
     font-size: 12px;
     white-space: nowrap;
-}
-.inspiration-count {
-    border: 1px solid var(--od-border);
-    border-radius: 20px;
-    padding: 7px 12px;
 }
 .inspiration-toolbar {
     display: flex;
@@ -121,47 +103,6 @@ inspiration-page select:focus-visible {
 }
 .inspiration-filters button:not(.active):hover {
     background: var(--od-bg-subtle);
-}
-/* 来源页签：与分类筛选区分层级（分段胶囊样式），仅在启用来源多于一个时渲染 */
-.inspiration-channels {
-    display: flex;
-    gap: 4px;
-    flex-wrap: wrap;
-    margin-bottom: 18px;
-}
-.inspiration-channels button {
-    border: 1px solid var(--od-border);
-    background: var(--od-bg-elevated);
-    color: var(--od-text-muted);
-    padding: 7px 13px;
-    border-radius: 999px;
-    font-size: 12px;
-    max-width: 220px;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-}
-.inspiration-channels button.active {
-    border-color: var(--od-text);
-    background: var(--od-text);
-    color: var(--od-bg-elevated);
-}
-.inspiration-channels button:not(.active):hover {
-    background: var(--od-bg-subtle);
-}
-/* 「已安装」页签的已装计数徽标（与插件市场已安装页签同先例） */
-.inspiration-channels .inspiration-channel-count {
-    display: inline-block;
-    margin-left: 6px;
-    padding: 0 6px;
-    border-radius: 999px;
-    background: var(--od-bg-subtle);
-    font-size: 11px;
-    line-height: 16px;
-}
-.inspiration-channels button.active .inspiration-channel-count {
-    background: var(--od-bg-elevated);
-    color: var(--od-text);
 }
 .inspiration-language-filter {
     display: flex;
@@ -929,9 +870,6 @@ inspiration-page select:focus-visible {
     .inspiration-search {
         width: 100%;
     }
-    .inspiration-count {
-        display: none;
-    }
 }
 @media (max-width: 520px) {
     .inspiration-grid {
@@ -941,7 +879,7 @@ inspiration-page select:focus-visible {
         padding: 28px 18px;
     }
     .inspiration-heading h1 {
-        font-size: 28px;
+        font-size: 20px;
     }
 }
 /* 滚动条：按 docs/specifications/scrollbar_specification.md 一级样式定义；本组件样式独立注入，

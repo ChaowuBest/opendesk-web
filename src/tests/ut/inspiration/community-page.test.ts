@@ -46,7 +46,6 @@ let page: any;
 let store: Map<string, string>;
 let downloadsListener: ((states: any[]) => void) | null;
 let channelsListener: (() => void) | null;
-let resetChannelId: () => void;
 const settle = async () => {
     for (let i = 0; i < 12; i++) await Promise.resolve();
 };
@@ -63,15 +62,13 @@ beforeAll(async () => {
         Event: dom.Event,
         customElements: dom.customElements
     });
-    resetChannelId = (await import('../../../main/applications/inspiration/renderer/page.js'))
-        .resetInspirationSessionChannelId;
+    await import('../../../main/applications/inspiration/renderer/page.js');
 });
 
 beforeEach(() => {
     store = new Map();
     downloadsListener = null;
     channelsListener = null;
-    resetChannelId();
     Object.assign(globalThis, {
         localStorage: {
             getItem: (key: string) => store.get(key) ?? null,
@@ -277,7 +274,7 @@ const useChannels = (channels: any[]) => {
     };
 };
 
-test('renders source tabs for multiple enabled channels and routes catalog loading', async () => {
+test('aggregates community cases from every enabled channel into one catalog', async () => {
     const catalog = jest.fn(async (channelId?: string) =>
         channelId === 'channel-1'
             ? [makeEntry('community-extra', 'analysis', 'Community extra')]
@@ -286,260 +283,127 @@ test('renders source tabs for multiple enabled channels and routes catalog loadi
     dom.inspirationAPI.getCommunityCatalog = catalog;
     useChannels([makeChannel('official', 'Official community'), makeChannel('channel-1', 'Team community')]);
     await mount();
-    // 初载默认按第一个启用来源（官方）加载
+    // 所有启用来源的条目聚合进同一份目录：不再渲染来源页签，也不渲染「已安装」页签
     expect(catalog).toHaveBeenCalledWith('official');
-    const tabs = page.querySelectorAll('.inspiration-channels button');
-    // 渠道页签 + 固定排在最后的「已安装」页签
-    expect(tabs).toHaveLength(3);
-    expect(page.querySelector('.inspiration-channels').getAttribute('aria-label')).toBe('Inspiration sources');
-    expect(page.querySelector('[data-channel="official"]').classList.contains('active')).toBe(true);
-    expect(page.querySelector('[data-case-id="community-weekly"]')).not.toBeNull();
-    // 切换页签：按新渠道路由清单，页签高亮与卡片同步刷新
-    click('[data-channel="channel-1"]');
-    await settle();
     expect(catalog).toHaveBeenCalledWith('channel-1');
-    expect(page.querySelector('[data-channel="channel-1"]').classList.contains('active')).toBe(true);
+    expect(page.querySelector('.inspiration-channels')).toBeNull();
+    expect(page.querySelector('[data-channel]')).toBeNull();
+    expect(page.querySelector('[data-case-id="community-weekly"]')).not.toBeNull();
     expect(page.querySelector('[data-case-id="community-extra"]')).not.toBeNull();
-    expect(page.querySelector('[data-case-id="community-weekly"]')).toBeNull();
 });
 
-test('renders the installed tab alongside a single official source', async () => {
-    useChannels([makeChannel('official', 'Official community')]);
+test('drops catalog entries from channels removed or disabled at runtime', async () => {
+    const catalog = jest.fn(async (channelId?: string) =>
+        channelId === 'channel-1'
+            ? [makeEntry('community-extra', 'analysis', 'Community extra')]
+            : [makeEntry('community-weekly', 'analysis', 'Community weekly')]
+    );
+    dom.inspirationAPI.getCommunityCatalog = catalog;
+    const channels = [makeChannel('official', 'Official community'), makeChannel('channel-1', 'Team community')];
+    useChannels(channels);
     await mount();
-    // 只要有启用来源就显示页签栏：单官方来源时为「官方 | 已安装」两枚
-    const tabs = page.querySelectorAll('.inspiration-channels button');
-    expect(tabs).toHaveLength(2);
-    expect(page.querySelector('[data-channel="official"]').classList.contains('active')).toBe(true);
-    expect(page.querySelector('[data-channel="installed"]')).not.toBeNull();
+    expect(page.querySelector('[data-case-id="community-extra"]')).not.toBeNull();
+    // 来源被删除：channelsChanged 推送后其条目从聚合目录消失，其余来源不受影响
+    channels.splice(1, 1);
+    channelsListener?.();
+    await settle();
+    expect(page.querySelector('[data-case-id="community-weekly"]')).not.toBeNull();
+    expect(page.querySelector('[data-case-id="community-extra"]')).toBeNull();
+    // 来源被禁用同理
+    channels.push({ ...makeChannel('channel-1', 'Team community'), isEnabled: false });
+    channelsListener?.();
+    await settle();
+    expect(page.querySelector('[data-case-id="community-extra"]')).toBeNull();
 });
 
-test('keeps only the installed tab active with all sources disabled', async () => {
+test('shows only installed cases when every channel is disabled', async () => {
     dom.inspirationAPI.listCases = async () => [
         makeCase('report', 'analysis', 'Weekly report'),
         { ...makeCase('community-extra', 'analysis', 'Community extra'), installedChannelId: 'channel-1' }
     ];
-    // 所有来源都被禁用：仅剩「已安装」页签并默认停留，全量展示不按归属过滤；
-    // 已禁用来源的社区清单不再叠加（与已安装页签的纯库视图语义一致）
+    const catalog = jest.fn(async () => [makeEntry('community-weekly', 'analysis', 'Community weekly')]);
+    dom.inspirationAPI.getCommunityCatalog = catalog;
+    // 所有来源都被禁用：目录退化为纯库视图，已装案例全量展示，不拉任何来源的清单
     useChannels([makeChannel('official', 'Official community', false)]);
     await mount();
-    const tabs = page.querySelectorAll('.inspiration-channels button');
-    expect(tabs).toHaveLength(1);
-    expect(page.querySelector('[data-channel="installed"]').classList.contains('active')).toBe(true);
     expect(page.querySelector('[data-case-id="report"]')).not.toBeNull();
     expect(page.querySelector('[data-case-id="community-extra"]')).not.toBeNull();
     expect(page.querySelector('[data-case-id="community-weekly"]')).toBeNull();
-    page.remove();
-    // registry 桥缺失（旧渲染环境）：渠道列表保持空，维持无页签的完整库视图（含社区清单叠加）
-    dom.applicationRegistryAPI = undefined;
-    await mount();
-    expect(page.querySelector('.inspiration-channels')).toBeNull();
-    expect(page.querySelector('[data-case-id="report"]')).not.toBeNull();
-    expect(page.querySelector('[data-case-id="community-extra"]')).not.toBeNull();
-    expect(page.querySelector('[data-case-id="community-weekly"]')).not.toBeNull();
+    expect(catalog).not.toHaveBeenCalled();
 });
 
-test('falls back to the first enabled channel when the active one gets disabled', async () => {
-    const catalog = jest.fn(async (channelId?: string) =>
+test('shows only the highest-version entry among same-named community cases', async () => {
+    // 两个来源各自提供同名案例（本地化标题一致、id 不同）：融合目录只保留版本最高的一份
+    dom.inspirationAPI.getCommunityCatalog = async (channelId?: string) =>
         channelId === 'channel-1'
-            ? [makeEntry('community-extra', 'analysis', 'Community extra')]
-            : [makeEntry('community-weekly', 'analysis', 'Community weekly')]
-    );
-    dom.inspirationAPI.getCommunityCatalog = catalog;
+            ? [{ ...makeEntry('community-weekly-v3', 'analysis', 'Community weekly'), version: 3 }]
+            : [{ ...makeEntry('community-weekly-v1', 'analysis', 'Community weekly'), version: 1 }];
     useChannels([makeChannel('official', 'Official community'), makeChannel('channel-1', 'Team community')]);
     await mount();
-    click('[data-channel="channel-1"]');
-    await settle();
-    expect(page.querySelector('[data-case-id="community-extra"]')).not.toBeNull();
-    // 设置界面禁用当前来源：channelsChanged 推送后页签栏仍保留「官方 | 已安装」，并回落官方清单
-    useChannels([makeChannel('official', 'Official community'), makeChannel('channel-1', 'Team community', false)]);
-    channelsListener?.();
-    await settle();
-    const tabs = page.querySelectorAll('.inspiration-channels button');
-    expect(tabs).toHaveLength(2);
-    expect(page.querySelector('[data-channel="official"]').classList.contains('active')).toBe(true);
+    expect(page.querySelectorAll('[data-case-id]')).toHaveLength(2);
+    expect(page.querySelector('[data-case-id="community-weekly-v3"]')).not.toBeNull();
+    expect(page.querySelector('[data-case-id="community-weekly-v1"]')).toBeNull();
+});
+
+test('prefers the official entry when same-named entries share a version', async () => {
+    dom.inspirationAPI.getCommunityCatalog = async (channelId?: string) =>
+        channelId === 'channel-1'
+            ? [{ ...makeEntry('community-extra', 'analysis', 'Community weekly'), version: 1 }]
+            : [makeEntry('community-weekly', 'analysis', 'Community weekly')];
+    useChannels([makeChannel('official', 'Official community'), makeChannel('channel-1', 'Team community')]);
+    await mount();
+    // 版本相同时保留先出现的（官方来源在前）
     expect(page.querySelector('[data-case-id="community-weekly"]')).not.toBeNull();
     expect(page.querySelector('[data-case-id="community-extra"]')).toBeNull();
 });
 
-test('keeps the selected channel across page remounts within the session', async () => {
-    const catalog = jest.fn(async (channelId?: string) =>
-        channelId === 'channel-1'
-            ? [makeEntry('community-extra', 'analysis', 'Community extra')]
-            : [makeEntry('community-weekly', 'analysis', 'Community weekly')]
-    );
-    dom.inspirationAPI.getCommunityCatalog = catalog;
-    useChannels([makeChannel('official', 'Official community'), makeChannel('channel-1', 'Team community')]);
+test('keeps the installed case over a same-named lower-version catalog entry', async () => {
+    // 本地已装 v2 与官方清单同名同 id v1：已装卡片优先，清单条目不叠加下载卡片
+    dom.inspirationAPI.listCases = async () => [
+        { ...makeCase('community-weekly', 'analysis', 'Community weekly'), version: 2, installedChannelId: 'official' }
+    ];
+    dom.inspirationAPI.getCommunityCatalog = async () => [
+        makeEntry('community-weekly', 'analysis', 'Community weekly')
+    ];
     await mount();
-    click('[data-channel="channel-1"]');
-    await settle();
-    // 元素销毁后挂载全新实例：模块级会话选择保持，仍按所选来源加载
-    page.remove();
-    await mount();
-    expect(catalog).toHaveBeenLastCalledWith('channel-1');
-    expect(page.querySelector('[data-channel="channel-1"]').classList.contains('active')).toBe(true);
-    expect(page.querySelector('[data-case-id="community-extra"]')).not.toBeNull();
+    expect(page.querySelectorAll('[data-case-id="community-weekly"]')).toHaveLength(1);
+    expect(page.querySelector('[data-community-download="community-weekly"]')).toBeNull();
 });
 
-test('shows only cases installed from the active channel', async () => {
-    const catalog = jest.fn(async (channelId?: string) =>
-        channelId === 'channel-1'
-            ? [makeEntry('community-extra', 'analysis', 'Community extra')]
-            : [makeEntry('community-weekly', 'analysis', 'Community weekly')]
-    );
-    dom.inspirationAPI.getCommunityCatalog = catalog;
-    // report 为无渠道记录的历史案例（按官方兜底）；community-weekly 从官方渠道安装；community-extra 从 channel-1 安装
+test('lists every installed case in the merged catalog regardless of install channel', async () => {
+    // report 为内置/历史案例；community-weekly 从官方安装；community-extra 安装自已删除的来源
     dom.inspirationAPI.listCases = async () => [
         makeCase('report', 'analysis', 'Weekly report'),
         { ...makeCase('community-weekly', 'analysis', 'Community weekly'), installedChannelId: 'official' },
-        { ...makeCase('community-extra', 'analysis', 'Community extra'), installedChannelId: 'channel-1' }
-    ];
-    useChannels([makeChannel('official', 'Official community'), makeChannel('channel-1', 'Team community')]);
-    await mount();
-    // 官方页签：官方案例 + 无渠道记录的历史案例；跨渠道安装的案例不在此页签出现
-    expect(page.querySelector('[data-case-id="report"]')).not.toBeNull();
-    expect(page.querySelector('[data-case-id="community-weekly"]')).not.toBeNull();
-    expect(page.querySelector('[data-case-id="community-extra"]')).toBeNull();
-    click('[data-channel="channel-1"]');
-    await settle();
-    // channel-1 页签：只显示从该渠道安装的案例，官方渠道的案例不可见
-    expect(page.querySelector('[data-case-id="community-extra"]')).not.toBeNull();
-    expect(page.querySelector('[data-case-id="report"]')).toBeNull();
-    expect(page.querySelector('[data-case-id="community-weekly"]')).toBeNull();
-});
-
-test('shows cases from removed channels only in the installed tab', async () => {
-    // community-extra 安装自 channel-gone，但该来源已被用户删除（不在渠道列表里）
-    dom.inspirationAPI.listCases = async () => [
-        makeCase('report', 'analysis', 'Weekly report'),
         { ...makeCase('community-extra', 'analysis', 'Community extra'), installedChannelId: 'channel-gone' }
     ];
     useChannels([makeChannel('official', 'Official community')]);
     await mount();
-    // 渠道页签严格按归属隔离：悬空归属案例不在官方页签出现
-    expect(page.querySelector('[data-case-id="report"]')).not.toBeNull();
-    expect(page.querySelector('[data-case-id="community-extra"]')).toBeNull();
-    click('[data-channel="installed"]');
-    await settle();
-    // 悬空归属案例只保留在「已安装」页签，不会在所有页签里彻底消失
-    expect(page.querySelector('[data-case-id="report"]')).not.toBeNull();
-    expect(page.querySelector('[data-case-id="community-extra"]')).not.toBeNull();
-});
-
-test('keeps cases from disabled channels only in the installed tab', async () => {
-    // community-extra 安装自 channel-1，该来源被临时禁用（页签不可达但渠道仍存在）
-    dom.inspirationAPI.listCases = async () => [
-        makeCase('report', 'analysis', 'Weekly report'),
-        { ...makeCase('community-extra', 'analysis', 'Community extra'), installedChannelId: 'channel-1' }
-    ];
-    useChannels([makeChannel('official', 'Official community'), makeChannel('channel-1', 'Team community', false)]);
-    await mount();
-    // 禁用期间归属渠道不可达：官方页签不兜底展示，渠道页签保持纯隔离
-    expect(page.querySelector('[data-case-id="report"]')).not.toBeNull();
-    expect(page.querySelector('[data-case-id="community-extra"]')).toBeNull();
-    click('[data-channel="installed"]');
-    await settle();
-    expect(page.querySelector('[data-case-id="community-extra"]')).not.toBeNull();
-});
-
-test('renders an installed tab listing every installed case across channels', async () => {
-    const catalog = jest.fn(async (channelId?: string) =>
-        channelId === 'channel-1'
-            ? [makeEntry('community-extra', 'analysis', 'Community extra')]
-            : [makeEntry('community-weekly', 'analysis', 'Community weekly')]
-    );
-    dom.inspirationAPI.getCommunityCatalog = catalog;
-    // report 为内置/历史案例；community-weekly 从官方安装；community-extra 从 channel-1 安装
-    dom.inspirationAPI.listCases = async () => [
-        makeCase('report', 'analysis', 'Weekly report'),
-        { ...makeCase('community-weekly', 'analysis', 'Community weekly'), installedChannelId: 'official' },
-        { ...makeCase('community-extra', 'analysis', 'Community extra'), installedChannelId: 'channel-1' }
-    ];
-    useChannels([makeChannel('official', 'Official community'), makeChannel('channel-1', 'Team community')]);
-    await mount();
-    click('[data-channel="installed"]');
-    await settle();
-    // 已安装页签是全局库视图：各渠道的已安装案例都可见，不按归属过滤，也不叠加未安装社区条目
-    expect(page.querySelector('[data-channel="installed"]').classList.contains('active')).toBe(true);
+    // 融合目录全量展示已装案例，悬空归属不丢失；已装条目无下载按钮
     expect(page.querySelector('[data-case-id="report"]')).not.toBeNull();
     expect(page.querySelector('[data-case-id="community-weekly"]')).not.toBeNull();
     expect(page.querySelector('[data-case-id="community-extra"]')).not.toBeNull();
     expect(page.querySelector('[data-community-download]')).toBeNull();
-    expect(page.querySelector('.inspiration-count').textContent).toBe('3 curated cases');
-    // 页签带已装计数；不按哨兵 id 拉清单
-    expect(page.querySelector('[data-channel="installed"] .inspiration-channel-count').textContent).toBe('3');
-    expect(catalog).not.toHaveBeenCalledWith('installed');
 });
 
-test('keeps the installed tab selected across page remounts', async () => {
-    useChannels([makeChannel('official', 'Official community'), makeChannel('channel-1', 'Team community')]);
-    await mount();
-    click('[data-channel="installed"]');
-    await settle();
-    page.remove();
-    await mount();
-    // 模块级会话选择保持：重建后仍停留在已安装页签
-    expect(page.querySelector('[data-channel="installed"]').classList.contains('active')).toBe(true);
-    expect(page.querySelector('[data-case-id="report"]')).not.toBeNull();
-});
-
-test('stays on the installed tab when channels change underneath', async () => {
-    const channels = [
-        makeChannel('official', 'Official community'),
-        makeChannel('channel-1', 'Team community'),
-        makeChannel('channel-2', 'Legacy community')
-    ];
-    useChannels(channels);
-    await mount();
-    click('[data-channel="installed"]');
-    await settle();
-    // 删除未停留的来源：已安装页签选择保持，不回落到渠道页签
-    channels.splice(
-        channels.findIndex((channel) => channel.id === 'channel-2'),
-        1
-    );
-    channelsListener?.();
-    await settle();
-    expect(page.querySelector('[data-channel="installed"]').classList.contains('active')).toBe(true);
-    expect(page.querySelector('[data-case-id="report"]')).not.toBeNull();
-});
-
-test('downloads carry the active channel id', async () => {
+test('downloads carry the entry channel id', async () => {
     dom.inspirationAPI.getCommunityCatalog = async (channelId?: string) =>
         channelId === 'channel-1'
             ? [makeEntry('community-extra', 'analysis', 'Community extra')]
             : [makeEntry('community-weekly', 'analysis', 'Community weekly')];
     useChannels([makeChannel('official', 'Official community'), makeChannel('channel-1', 'Team community')]);
     await mount();
-    click('[data-channel="channel-1"]');
-    await settle();
     click('[data-community-download="community-extra"]');
-    // 下载请求带上当前页签渠道：安装后归属该渠道页签
+    // 下载请求带上条目自己的来源渠道：安装后历史视图据此归属
     expect(dom.inspirationAPI.downloadCase).toHaveBeenCalledWith(
         expect.objectContaining({ id: 'community-extra' }),
         'channel-1'
     );
-});
-
-test('escapes channel names and urls in the source tabs', async () => {
-    useChannels([
-        makeChannel('official', 'Official community'),
-        {
-            id: 'evil',
-            name: '<img src=x onerror=alert(1)>',
-            url: 'https://example.com/evil<script>',
-            isEnabled: true,
-            isDefault: false
-        }
-    ]);
-    await mount();
-    const tab = page.querySelector('[data-channel="evil"]');
-    expect(tab).not.toBeNull();
-    // 名称走实体转义：不会真的创建 img 元素，也不会挂上内联事件
-    expect(page.querySelector('.inspiration-channels img')).toBeNull();
-    expect(page.querySelector('[onerror]')).toBeNull();
-    expect(tab.textContent).toBe('<img src=x onerror=alert(1)>');
-    // 地址只进 title 属性值：引号边界内即使序列化保留 '<' 也无法逃逸
-    expect(tab.getAttribute('title')).toBe('https://example.com/evil<script>');
+    click('[data-community-download="community-weekly"]');
+    expect(dom.inspirationAPI.downloadCase).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'community-weekly' }),
+        'official'
+    );
 });
 
 test('renders an update action beside the installed case when the catalog version is newer', async () => {
@@ -550,12 +414,9 @@ test('renders an update action beside the installed case when the catalog versio
     dom.inspirationAPI.getCommunityCatalog = async () => [
         { ...makeEntry('community-weekly', 'analysis', 'Community weekly'), version: 2 }
     ];
-    useChannels([makeChannel('official', 'Official community')]);
     await mount();
-    // 已装本地条目与清单可更新条目同时显示：案例卡片 + 社区卡片各一张
-    expect(page.querySelectorAll('[data-case-id="community-weekly"]')).toHaveLength(2);
-    // 计数把可更新条目算进去：2 个案例 + 1 个待更新
-    expect(page.querySelector('.inspiration-count').textContent).toBe('3 curated cases');
+    // 同名去重：可更新的清单条目（版本更高）替代已装旧版本卡片，目录只显示一份并保留更新入口
+    expect(page.querySelectorAll('[data-case-id="community-weekly"]')).toHaveLength(1);
     const update = page.querySelector('[data-community-download="community-weekly"]');
     expect(update).not.toBeNull();
     // 手动更新：按钮文案区别于「下载案例」，点击才发起下载
@@ -565,20 +426,6 @@ test('renders an update action beside the installed case when the catalog versio
         expect.objectContaining({ id: 'community-weekly', version: 2 }),
         'official'
     );
-});
-
-test('hides community entries that the download gate would reject', async () => {
-    useChannels([makeChannel('official', 'Official community'), makeChannel('channel-1', 'Team community')]);
-    // community-weekly 已从 channel-1 安装且与官方清单同版本；官方页签只挂这一条清单
-    dom.inspirationAPI.listCases = async () => [
-        { ...makeCase('community-weekly', 'analysis', 'Community weekly'), installedChannelId: 'channel-1' }
-    ];
-    dom.inspirationAPI.getCommunityCatalog = async (channelId?: string) =>
-        channelId === 'official' ? [makeEntry('community-weekly', 'analysis', 'Community weekly')] : [];
-    await mount();
-    // 跨渠道安装的案例不在官方页签展示，也不显示一个注定被主进程闸门拒绝的下载按钮
-    expect(page.querySelector('[data-case-id="community-weekly"]')).toBeNull();
-    expect(page.querySelector('[data-community-download="community-weekly"]')).toBeNull();
 });
 
 test('shows the installed version with a manual update action in the community detail', async () => {
@@ -605,4 +452,15 @@ test('shows the installed version with a manual update action in the community d
         expect.objectContaining({ id: 'community-weekly', version: 2 }),
         'official'
     );
+});
+
+test('renders a title-only catalog header without extra copy', async () => {
+    await mount();
+    const heading = page.querySelector('.inspiration-heading');
+    expect(heading).not.toBeNull();
+    expect(heading.querySelector('h1').textContent).toBe('Inspiration');
+    // 上部内容精简：不渲染眉题/副标题/计数徽标
+    expect(page.querySelector('.inspiration-eyebrow')).toBeNull();
+    expect(page.querySelector('.inspiration-count')).toBeNull();
+    expect(page.textContent).not.toContain('curated cases');
 });

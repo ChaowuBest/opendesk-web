@@ -39,25 +39,6 @@ export function resetInspirationSessionLanguageFilter(): void {
     sessionLanguageFilter = 'all';
 }
 
-/**
- * 用户在本会话内选中的灵感社区来源（渠道 id）；初始 undefined 表示未选择，
- * 校正逻辑会回落到第一个启用来源（通常是官方来源），全部禁用时回落「已安装」页签。
- * 放在模块级而非实例字段：inspiration-page 元素可能被复用/重建，会话内选择不应丢失。
- */
-let sessionActiveChannelId: string | undefined;
-
-/** 测试辅助：重置模块级会话来源选择，避免用例间状态残留 */
-export function resetInspirationSessionChannelId(): void {
-    sessionActiveChannelId = undefined;
-}
-
-/**
- * 固定「已安装」页签的哨兵 id（全局库视图）。
- * 渠道 id 由主进程按 UUID 派生，与该哨兵不会冲突；选择状态与渠道 id 共用
- * sessionActiveChannelId 存储，切换页签后跨页面重建保持。
- */
-const INSTALLED_TAB_ID = 'installed';
-
 /** web 预览的心跳间隔：主进程以 30 秒为窗口判定预览是否仍在展示，间隔取窗口的一半 */
 const PREVIEW_HEARTBEAT_MS = 15_000;
 
@@ -66,8 +47,11 @@ type LaunchAction = 'task' | 'chat' | 'attach';
 /** 已安装案例（内置 + 社区安装）：社区安装的带 installedChannelId（安装来源渠道） */
 type InstalledCase = InspirationCase & { installedChannelId?: string };
 
+/** 社区清单条目：合并多个来源后逐条打上来源渠道 id，下载安装时据此归属 */
+type CommunityEntry = InspirationCommunityCaseCard & { channelId?: string };
+
 /** 目录网格里的卡片来源：内置/已安装案例走完整详情，未安装社区条目走下载详情 */
-type CardModel = { source: 'case'; item: InstalledCase } | { source: 'community'; entry: InspirationCommunityCaseCard };
+type CardModel = { source: 'case'; item: InstalledCase } | { source: 'community'; entry: CommunityEntry };
 
 export class InspirationPage extends HTMLElement {
     private _cases: InstalledCase[] = [];
@@ -92,16 +76,14 @@ export class InspirationPage extends HTMLElement {
     private _requestSignature = '';
     private _targets: { taskId: string; title: string }[] = [];
     private _targetId = '';
-    private _community: InspirationCommunityCaseCard[] = [];
+    private _community: CommunityEntry[] = [];
     private _downloads = new Map<string, CommunityDownloadState>();
     private _downloadsUnsubscribe?: () => void;
-    private _selectedCommunity: InspirationCommunityCaseCard | null = null;
+    private _selectedCommunity: CommunityEntry | null = null;
     private _settingUnsubscribe?: () => void;
-    /** 灵感社区来源页签列表（含禁用渠道，渲染时过滤）；渠道管理是可选增强，拉不到时保持空 */
+    /** 灵感社区来源渠道列表（含禁用渠道，目录聚合时只用启用的）；渠道管理是可选增强，拉不到时保持空 */
     private _channels: InspirationChannelView[] = [];
     private _channelsUnsubscribe?: () => void;
-    /** 当前停留的页签 id：某个启用渠道的 id，或 INSTALLED_TAB_ID（已安装页签）；undefined 时按官方来源加载 */
-    private _activeChannelId: string | undefined;
 
     connectedCallback(): void {
         this.addEventListener('click', this._handleClick);
@@ -184,11 +166,10 @@ export class InspirationPage extends HTMLElement {
         return resolveInspirationInstallState(!!installed, installed?.version, entry.version);
     }
 
-    /** 语言筛选选项：由当前渠道可见案例（含未安装社区条目）的 languages 并集生成，按首现顺序排列 */
+    /** 语言筛选选项：由目录可见案例（含未安装社区条目）的 languages 并集生成，按首现顺序排列 */
     private _languageOptions(): string[] {
-        const channelCases = this._activeChannelCases();
         const sources = [
-            ...channelCases,
+            ...this._cases,
             ...this._community.filter((entry) => this._installState(entry) !== 'installed')
         ];
         const seen = new Set<string>();
@@ -224,7 +205,7 @@ export class InspirationPage extends HTMLElement {
             this._t = createInspirationTranslator(this._locale);
             if (!window.inspirationAPI) throw new Error(this._t('renderer.inspiration.errorUnavailable'));
             this._cases = await window.inspirationAPI.listCases();
-            // 来源页签是可选增强：registry 桥未暴露时渠道列表保持空，社区目录仍按官方来源加载
+            // 渠道列表是可选增强：registry 桥未暴露时保持空，社区目录仍按官方来源加载
             await this._loadChannels(true);
             // 社区目录是可选增强：桥未暴露或主进程未配置社区存储时，内置案例照常工作
             await this._fetchCommunity();
@@ -242,9 +223,8 @@ export class InspirationPage extends HTMLElement {
     }
 
     /**
-     * 拉取灵感社区来源列表并校正当前生效来源。
-     * 初载（initial 为 true）只更新数据，由调用方继续加载流程；之后由 channelsChanged
-     * 事件触发：当前来源被删/禁时回落到第一个启用来源并重拉清单，否则仅重绘页签。
+     * 拉取灵感社区来源渠道列表。初载（initial 为 true）只更新数据，由调用方继续加载流程；
+     * 之后由 channelsChanged 事件触发：渠道增删/启禁会改变聚合目录的来源集合，重拉清单。
      */
     private async _loadChannels(initial: boolean): Promise<void> {
         try {
@@ -254,78 +234,32 @@ export class InspirationPage extends HTMLElement {
             );
             if (Array.isArray(channels)) this._channels = channels as InspirationChannelView[];
         } catch {
-            // 渠道列表拉取失败：保留现有页签，目录浏览不受影响
+            // 渠道列表拉取失败：保留现有来源，目录浏览不受影响
         }
-        const previous = this._activeChannelId;
-        this._syncActiveChannel();
         if (initial || !this.isConnected) return;
-        if (this._activeChannelId !== previous) {
-            void this._loadCommunity();
-            return;
-        }
-        this._render();
+        await this._loadCommunity();
     }
 
-    /**
-     * 校正当前停留页签：会话选择失效（渠道被删/禁）时回落到第一个启用来源，「已安装」页签始终有效。
-     * 全部来源被禁用时停留「已安装」页签（渠道列表非空代表用户主动全禁）；渠道列表为空的
-     * 旧环境没有渠道管理，保持 undefined 按官方来源加载。
-     */
-    private _syncActiveChannel(): void {
-        const enabled = this._channels.filter((channel) => channel.isEnabled);
-        const preferred = sessionActiveChannelId;
-        this._activeChannelId =
-            preferred === INSTALLED_TAB_ID || enabled.some((channel) => channel.id === preferred)
-                ? preferred
-                : (enabled[0]?.id ?? (this._channels.length > 0 ? INSTALLED_TAB_ID : undefined));
-    }
-
-    /** 是否停留在「已安装」页签：全局库视图，只看已安装案例，不叠加社区清单 */
-    private get _installedView(): boolean {
-        return this._activeChannelId === INSTALLED_TAB_ID;
-    }
-
-    /** 当前生效渠道：渠道列表为空（旧环境/拉取失败）时按官方 */
-    private get _channel(): string {
-        // 已安装页签不渲染未安装条目，没有下载入口；防御性按官方，避免页签哨兵 id 被记进 channel.json
-        if (this._installedView) return OFFICIAL_INSPIRATION_CHANNEL_ID;
-        return this._activeChannelId ?? OFFICIAL_INSPIRATION_CHANNEL_ID;
-    }
-
-    /**
-     * 当前页签可见的已安装案例。已安装页签是全局库视图：内置案例与所有渠道的
-     * 社区案例都可见，不按归属过滤。渠道页签严格按安装来源渠道隔离：历史案例
-     * （无渠道记录）按官方归属，跨渠道安装的案例回到各自来源的页签查看；
-     * 来源渠道已被删除/禁用（悬空归属）的案例不在任何渠道页签兜底展示，
-     * 只保留在「已安装」页签。渠道列表为空的旧环境退回完整库视图（全量展示）。
-     */
-    private _activeChannelCases(): InstalledCase[] {
-        if (this._installedView) return this._cases;
-        // 渠道列表为空（无渠道桥旧环境，此时页签 id 为 undefined）：没有可归属的渠道页签，全量展示不按归属过滤
-        if (!this._channels.some((channel) => channel.isEnabled)) return this._cases;
-        return this._cases.filter((item) => {
-            const owner = item.installedChannelId ?? OFFICIAL_INSPIRATION_CHANNEL_ID;
-            return owner === this._channel;
-        });
-    }
-
-    /**
-     * 按当前页签拉社区清单到 _community。已安装页签是纯库视图，不拉清单；
-     * 来源不可用（被禁/被删）或桥未暴露时清空社区条目，内置案例照常工作。
-     */
+    /** 聚合所有启用来源渠道的社区清单；单个来源不可用（被删/网络失败）时不拖垮其他来源 */
     private async _fetchCommunity(): Promise<void> {
-        if (this._installedView) {
-            this._community = [];
-            return;
-        }
-        try {
-            this._community = (await window.inspirationAPI?.getCommunityCatalog?.(this._activeChannelId)) ?? [];
-        } catch {
-            this._community = [];
-        }
+        // 渠道列表为空（旧环境/桥未暴露）退回官方来源；undefined 在 IPC 层即按官方处理。
+        // 渠道列表非空但全部禁用：用户显式关闭全部来源，目录退化为纯库视图，不拉任何清单。
+        const enabled = this._channels.filter((channel) => channel.isEnabled);
+        const targets = this._channels.length === 0 ? [undefined] : enabled.map((channel) => channel.id);
+        const batches = await Promise.all(
+            targets.map(async (channelId) => {
+                try {
+                    const entries = (await window.inspirationAPI?.getCommunityCatalog?.(channelId)) ?? [];
+                    return entries.map((entry) => ({ ...entry, channelId }));
+                } catch {
+                    return [] as CommunityEntry[];
+                }
+            })
+        );
+        this._community = batches.flat();
     }
 
-    /** 按当前页签拉社区清单并重绘；切页签/来源变更后的目录刷新入口 */
+    /** 拉取聚合社区清单并重绘；渠道变更后的目录刷新入口 */
     private async _loadCommunity(): Promise<void> {
         await this._fetchCommunity();
         if (!this.isConnected) return;
@@ -361,38 +295,12 @@ export class InspirationPage extends HTMLElement {
             'other',
             'favorites'
         ];
-        const channelCases = this._activeChannelCases();
-        // 待下载计数与卡片排除同口径：未安装与可更新的社区条目都算进目录规模
-        const pending = this._community.filter((entry) => this._installState(entry) !== 'installed').length;
         const languageFilter = this._renderLanguageFilter();
         return `<section class="inspiration-catalog">
-            <header class="inspiration-heading"><div><div class="inspiration-eyebrow">${this._label('eyebrow')}</div><h1>${this._label('title')}</h1><p>${this._label('subtitle')}</p></div><span class="inspiration-count">${this._label('caseCount', { count: channelCases.length + pending })}</span></header>
-            ${this._renderChannels()}
+            <header class="inspiration-heading"><h1>${this._label('title')}</h1></header>
             <div class="inspiration-toolbar"><nav class="inspiration-filters" aria-label="${this._label('categories')}">${categories.map((category) => `<button type="button" data-category="${category}" class="${this._category === category ? 'active' : ''}" aria-pressed="${this._category === category}">${category === 'favorites' ? STAR : ''}${this._label(`category.${category}`)}</button>`).join('')}</nav>${languageFilter}<label class="inspiration-search"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input data-search type="search" value="${escapeHtml(this._search)}" placeholder="${this._label('search')}" aria-label="${this._label('search')}"/></label></div>
             <div class="inspiration-scroll"><div class="inspiration-grid" data-cards></div><p class="inspiration-footnote">${this._label('catalogNote')}</p></div>
         </section>`;
-    }
-
-    /**
-     * 来源页签：只要有启用来源就显示（单官方来源也显示「官方 | 已安装」两枚）。
-     * 全部来源被禁用时仅剩「已安装」页签（默认停留其上）：它与来源启停无关，
-     * 用户全禁来源时最需要的就是只看已安装的过滤入口，不应随之消失。
-     * 渠道列表为空（无渠道桥旧环境/拉取失败）时隐藏页签，页面退回完整库视图。
-     * 悬停提示展示来源地址，帮助用户区分多个自定义来源。
-     * 末尾固定「已安装」页签：跨渠道的全局库视图（与插件市场的已安装页签同先例），带已装计数。
-     */
-    private _renderChannels(): string {
-        const enabled = this._channels.filter((channel) => channel.isEnabled);
-        // 渠道列表为空（无渠道桥旧环境/拉取失败）时不渲染页签；全禁时 buttons 为空串，导航仅剩已安装页签
-        if (this._channels.length === 0) return '';
-        const buttons = enabled
-            .map(
-                (channel) =>
-                    `<button type="button" data-channel="${escapeHtml(channel.id)}" class="${this._activeChannelId === channel.id ? 'active' : ''}" aria-pressed="${this._activeChannelId === channel.id}" title="${escapeHtml(channel.url)}">${escapeHtml(channel.name)}</button>`
-            )
-            .join('');
-        const installedTab = `<button type="button" data-channel="${INSTALLED_TAB_ID}" class="${this._installedView ? 'active' : ''}" aria-pressed="${this._installedView}">${this._label('installedTab')}<span class="inspiration-channel-count">${this._cases.length}</span></button>`;
-        return `<nav class="inspiration-channels" aria-label="${this._label('channelTabs')}">${buttons}${installedTab}</nav>`;
     }
 
     /** 工具栏语言筛选下拉框：选项为“全部语言”加已加载案例的语言并集，单选，默认中文 */
@@ -410,18 +318,40 @@ export class InspirationPage extends HTMLElement {
         return `<label class="inspiration-language-filter"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M4 12h16"/><ellipse cx="12" cy="12" rx="4.5" ry="8"/></svg><select data-language-select aria-label="${this._label('languages')}">${choices.join('')}</select></label>`;
     }
 
-    private _renderCards(): void {
-        const cards = this.querySelector('[data-cards]');
-        if (!cards) return;
-        const query = this._search.trim().toLocaleLowerCase();
-        const channelCases = this._activeChannelCases();
+    /**
+     * 目录卡片模型：本地已装案例（全量，不再按安装来源隔离）+ 各来源清单中未安装的条目。
+     * 同名案例（本地化标题一致）跨来源重复时只保留版本最高的一份；版本相同保留先出现的
+     * （已装案例与官方来源在前，与来源排序一致），避免同名案例在融合后的目录里重复占位。
+     */
+    private _mergedCardModels(): CardModel[] {
         const models: CardModel[] = [
-            ...channelCases.map((item) => ({ source: 'case' as const, item })),
+            ...this._cases.map((item) => ({ source: 'case' as const, item })),
             // 已装的社区条目不重复展示；清单比本地新时与已装卡片并列显示（更新入口）
             ...this._community
                 .filter((entry) => this._installState(entry) !== 'installed')
                 .map((entry) => ({ source: 'community' as const, entry }))
         ];
+        const byTitle = new Map<string, CardModel>();
+        for (const model of models) {
+            const source = model.source === 'case' ? model.item : model.entry;
+            const version = model.source === 'case' ? model.item.version : model.entry.version;
+            const key = this._localize(source.title, source.languages).trim().toLocaleLowerCase();
+            const existing = byTitle.get(key);
+            if (!existing) {
+                byTitle.set(key, model);
+                continue;
+            }
+            const existingVersion = existing.source === 'case' ? existing.item.version : existing.entry.version;
+            if (version > existingVersion) byTitle.set(key, model);
+        }
+        return [...byTitle.values()];
+    }
+
+    private _renderCards(): void {
+        const cards = this.querySelector('[data-cards]');
+        if (!cards) return;
+        const query = this._search.trim().toLocaleLowerCase();
+        const models = this._mergedCardModels();
         const languageFilter = this._effectiveLanguage(this._languageOptions());
         const visible = models.filter((card) => {
             const id = card.source === 'case' ? card.item.id : card.entry.id;
@@ -694,19 +624,6 @@ export class InspirationPage extends HTMLElement {
         if (!button || !this.contains(button)) return;
         if (button.hasAttribute('data-reload')) void this._load();
         if (button.hasAttribute('data-preview-retry')) void this._loadPreview();
-        if (button.dataset.channel) {
-            const channelId = button.dataset.channel;
-            if (channelId !== this._activeChannelId) {
-                // 切换来源：会话内记住选择；详情态属于具体条目，回到目录视图重新加载
-                sessionActiveChannelId = channelId;
-                this._activeChannelId = channelId;
-                this._selected = null;
-                this._selectedCommunity = null;
-                // 先重绘让页签立即高亮，清单数据到达后由 _loadCommunity 再整体刷新
-                this._render();
-                void this._loadCommunity();
-            }
-        }
         if (button.hasAttribute('data-preview-external')) {
             const item = this._selected;
             if (item && this._previewSourcePath) void this._openPreviewExternal(item.id, this._previewSourcePath);
@@ -903,10 +820,10 @@ export class InspirationPage extends HTMLElement {
         if (!this._selected) this._renderCards();
     }
 
-    private async _downloadCommunityCase(entry: InspirationCommunityCaseCard): Promise<void> {
+    private async _downloadCommunityCase(entry: CommunityEntry): Promise<void> {
         try {
-            // 记录安装来源渠道，渠道页签据此过滤展示
-            await window.inspirationAPI.downloadCase(entry, this._channel);
+            // 记录安装来源渠道（目录里每个条目携带自己的来源），历史视图据此归属展示
+            await window.inspirationAPI.downloadCase(entry, entry.channelId ?? OFFICIAL_INSPIRATION_CHANNEL_ID);
             // 后续进度与结果都由 downloadsChanged 推送驱动
         } catch (error) {
             if ((error as { code?: string })?.code === 'downloadInProgress') return;
