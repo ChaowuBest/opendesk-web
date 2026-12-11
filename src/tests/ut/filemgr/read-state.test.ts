@@ -66,6 +66,18 @@ describe('FileReadStateCache', () => {
         expect(cache.has('C:/repo/c.ts')).toBe(true);
     });
 
+    test('replacing a cached read counts only the new content against the byte limit', () => {
+        const cache = new FileReadStateCache({ maxBytes: 5 });
+        cache.set('C:/repo/a.ts', { content: 'abc', timestamp: 1 });
+        cache.set('C:/repo/b.ts', { content: 'de', timestamp: 2 });
+
+        cache.set('C:/repo/a.ts', { content: 'x', timestamp: 3 });
+
+        expect(cache.byteSize).toBe(3);
+        expect(cache.get('C:/repo/a.ts')?.content).toBe('x');
+        expect(cache.has('C:/repo/b.ts')).toBe(true);
+    });
+
     test('toJSON and fromJSON preserve read state fields', () => {
         const cache = new FileReadStateCache();
         const state = {
