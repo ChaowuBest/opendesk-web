@@ -14,13 +14,15 @@
 
 功能代码集中在 `src/main/applications/inspiration/`，按运行环境和职责划分：
 
-| 文件或目录                  | 职责                                                              |
-| --------------------------- | ----------------------------------------------------------------- |
-| `common.ts`、`contracts.ts` | JSON schema、解析校验，以及主进程与 Renderer 之间的请求和草稿类型 |
-| `catalog.ts`、`prepare.ts`  | 读取目录、验证资源、准备模板副本与任务草稿，管理重试回执          |
-| `electron.ts`、`preload.ts` | IPC 注册、技能与目标任务检查，以及受控桥接 API                    |
-| `locale/`                   | 模块词表、共享翻译函数及 Renderer 语言设置适配                    |
-| `renderer/`                 | 页面、样式、草稿投递、预览生命周期、首页集成和 API 类型声明       |
+| 文件或目录                                  | 职责                                                                     |
+| ------------------------------------------- | ------------------------------------------------------------------------ |
+| `common.ts`、`contracts.ts`                 | JSON schema、解析校验，以及主进程与 Renderer 之间的请求和草稿类型        |
+| `catalog.ts`、`prepare.ts`                  | 读取目录、验证资源、准备模板副本与任务草稿，管理重试回执                 |
+| `community.ts`                              | 社区清单加载与断网兜底缓存、缩略图抓取与缓存、案例下载校验安装及使用记录 |
+| `preview-manager.ts`、`preview-protocol.ts` | `web` / `command` 预览进程的启动、心跳与回收，以及运行态预览的自定义协议 |
+| `electron.ts`、`preload.ts`                 | IPC 注册、技能与目标任务检查，以及受控桥接 API                           |
+| `locale/`                                   | 模块词表、共享翻译函数及 Renderer 语言设置适配                           |
+| `renderer/`                                 | 页面、样式、草稿投递、预览生命周期、首页集成和 API 类型声明              |
 
 应用内置目录位于 `resources/main/applications/inspiration/`，生产包中仅保留空的 `catalog.json`；测试使用的案例资源放在 `src/tests/ut/inspiration/fixtures/`。Jest 测试集中于 `src/tests/ut/inspiration/`，Node runner 测试按仓库规范放在 `src/tests/ut/node/inspiration/`。
 
@@ -59,11 +61,12 @@
 
 ### 4.1 版本和本地化
 
-- `schemaVersion` 是协议版本，首版为 `1`。未知版本应报告不兼容，不尝试按现有字段猜测执行。
+- `schemaVersion` 是协议版本，首版为 `1`。未知版本应报告不兼容，不尝试按现有字段猜测执行。字段调整不升级版本号，也不兼容旧格式：旧格式的 `kind`、`author.source`、`preview.files` 等字段按未知字段拒绝。
 - `version` 是单个案例的正整数版本。修改执行配方、输入要求或模板内容时更新它，用于追踪任务使用的案例来源。
 - `id` 使用稳定的 kebab-case 标识，不能随展示名称变化。
-- `title`、`description`、`recipe.prompt`、预览标题和输入标签使用 `zh-CN`、`en-US` 本地化对象。
-- 案例通过 `languages` 字段声明其支持的语言（见 4.5）。本地化对象只决定界面文案按哪种语言展示，`languages` 描述案例内容本身可用的语言，两者语义不同、相互独立。
+- 本地化文案（`title`、`description`、`recipe.prompt`、预览条目的 `title` 与 `description`、输入 `label`、作者与机构的 `name`）取值为 `string` 或「语言码 → 文案」映射（`InspirationLocalizedTextSchema`）。只面向单一语种时直接给字符串；使用映射时，`languages` 列出的每种语言都必须有文案——该约束由校验脚本 `scripts/validate-inspiration-cases.ts` 在发布前检查，运行态保持宽松，个别语种漏译不会导致案例不可用。映射允许出现 `languages` 之外的语种键，至多 20 项。
+- 按界面语言取文案（`localizeInspirationText`）的顺序：精确匹配界面语言 → 同主语言的语种 → `en-US` → `languages` 中首个有文案的语言 → 映射中的首项。语言码比较不区分大小写。
+- 案例通过 `languages` 字段声明其支持的语言（见 4.5）。本地化文案只决定界面文案按哪种语言展示，`languages` 描述案例内容本身可用的语言，两者语义不同、相互独立。
 - 作者名称是内容署名；案例 ID、资源路径、技能引用和错误代码是协议数据，不按界面语言翻译。
 - JSON 不支持注释。字段约定写入 TypeScript schema 的注释或描述及本规格，不在 JSON 中增加伪注释字段。
 
@@ -71,46 +74,49 @@
 
 manifest 是案例契约的权威描述（`InspirationCaseSchema`），未知字段一律拒绝。顶层字段：
 
-| 字段            | 类型与约束                                                | 语义                                                                           |
-| --------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `schemaVersion` | 固定 `1`                                                  | 协议版本，未知版本报告不兼容                                                   |
-| `id`            | kebab-case（`^[a-z0-9]+(?:-[a-z0-9]+)*$`），至多 100 字符 | 案例唯一 ID，决定安装目录名，不能随展示名称变化                                |
-| `version`       | 正整数                                                    | 案例版本；修改配方、输入要求或模板内容时更新，用于追踪任务使用的案例来源       |
-| `kind`          | `recipe` 或 `template`                                    | `recipe` 提供提示词与参考文件，`template` 额外携带可复制、可修改的真实文件模板 |
-| `title`         | 本地化对象，`zh-CN`、`en-US` 均非空                       | 展示名称                                                                       |
-| `description`   | 本地化对象                                                | 展示描述                                                                       |
-| `category`      | 9 值枚举（见下）                                          | 目录分类；缺省或不在枚举中的值解析为 `other`                                   |
-| `languages`     | 语言码数组，1–10 项、不重复，缺省 `["zh-CN"]`（见 4.5）   | 案例内容本身可用的语言                                                         |
-| `author`        | `{ name, source }`，`name` 1–100 字符                     | `name` 是内容署名；`source` 为 `builtin` 或 `remote`，标记来源但不授予执行权限 |
-| `preview`       | `{ files }`，1–20 项                                      | 详情页成果预览文件列表                                                         |
-| `recipe`        | 见下                                                      | 执行配方                                                                       |
-| `inputs`        | 0–20 项                                                   | 输入要求，套版案例可为空数组                                                   |
-| `outputs`       | 1–20 项，至少 1 项                                        | 预期产物列表，表示预期成果而非已存在的任务产物                                 |
-| `template`      | `{ entry, files }`，仅 `kind: "template"`                 | 套版模板；`kind: "recipe"` 不得出现该字段                                      |
+| 字段             | 类型与约束                                                | 语义                                                                     |
+| ---------------- | --------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `schemaVersion`  | 固定 `1`                                                  | 协议版本，未知版本报告不兼容                                             |
+| `id`             | kebab-case（`^[a-z0-9]+(?:-[a-z0-9]+)*$`），至多 100 字符 | 案例唯一 ID，决定安装目录名，不能随展示名称变化                          |
+| `version`        | 正整数                                                    | 案例版本；修改配方、输入要求或模板内容时更新，用于追踪任务使用的案例来源 |
+| `title`          | 本地化文案（见 4.1）                                      | 展示名称                                                                 |
+| `description`    | 本地化文案                                                | 展示描述                                                                 |
+| `category`       | 9 值枚举（见下）                                          | 目录分类；缺省或不在枚举中的值解析为 `other`                             |
+| `languages`      | 语言码数组，1–10 项、不重复，缺省 `["zh-CN"]`（见 4.5）   | 案例内容本身可用的语言                                                   |
+| `author`         | `{ name, homepage? }`，`name` 为本地化文案                | `name` 是内容署名；`homepage` 为可选的 http(s) 主页地址                  |
+| `institution`    | `{ name, homepage? }`（可选），与 `author` 平级           | 机构署名，字段约束同 `author`；没有案例级主页字段                        |
+| `previewEntries` | 1–20 项，按 `type` 区分（见下）                           | 详情页预览条目：`file`、`web`、`command`                                 |
+| `recipe`         | 见下                                                      | 执行配方                                                                 |
+| `inputs`         | 0–20 项                                                   | 输入要求，套版案例可为空数组                                             |
+| `outputs`        | 1–20 项，至少 1 项                                        | 预期产物列表，表示预期成果而非已存在的任务产物                           |
+| `template`       | `{ entry, files }`（可选）                                | 套版模板；带 `template` 的案例即套版案例，不再单独声明 `kind`            |
 
 嵌套字段：
 
-| 字段                                 | 类型与约束                                  | 语义                                                                                         |
-| ------------------------------------ | ------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `preview.files[].path`               | 资源路径（见 7.1）                          | 相对案例目录的预览文件                                                                       |
-| `preview.files[].type`               | `html`、`markdown`、`text` 或 `csv`         | 预览渲染方式                                                                                 |
-| `preview.files[].title`              | 本地化对象                                  | 预览标签                                                                                     |
-| `recipe.prompt`                      | 本地化对象                                  | 任务提示词                                                                                   |
-| `recipe.agentRef`                    | 字符串或 `null`，缺省 `null`，至多 200 字符 | 仅为后续专家选择预留，当前不解析                                                             |
-| `recipe.skills[].{bundleName, name}` | 至多 20 项                                  | 技能依赖，按 `{ bundleName, name }` 精确匹配                                                 |
-| `inputs[].id`                        | 条目内互不相同                              | 输入标识                                                                                     |
-| `inputs[].type`                      | `file` 或 `text`                            | 文件输入或文本输入                                                                           |
-| `inputs[].label`                     | 本地化对象                                  | 输入标签                                                                                     |
-| `inputs[].required`                  | 布尔值                                      | 是否必需输入                                                                                 |
-| `inputs[].accept`                    | 扩展名数组，如 `[".md", ".txt"]`（可选）    | 文件输入的选择过滤                                                                           |
-| `inputs[].samplePath`                | 资源路径（可选）                            | 随案例提供、可直接试用的样例输入；界面应说明它是示例资料，用户可以在草稿阶段替换为自己的内容 |
-| `outputs[].path`                     | 条目内互不相同                              | 预期产物路径                                                                                 |
-| `outputs[].type`                     | `html`、`markdown`、`csv` 或 `text`         | 产物类型，用于预览与打开方式                                                                 |
-| `outputs[].preview`                  | `"browser"`（可选）                         | 声明产物可通过浏览器预览                                                                     |
-| `template.entry`                     | 必须属于 `template.files`                   | 套版主文件（如网页入口 HTML）                                                                |
-| `template.files`                     | 1–100 项资源路径，互不相同                  | 显式列出的复制范围；首版不接受目录项或通配符，复制范围由经过校验的 manifest 确定             |
+| 字段                                 | 类型与约束                                     | 语义                                                                                                                                           |
+| ------------------------------------ | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `previewEntries[].type`              | `file`、`web` 或 `command`                     | 预览方式：案例包内文件、内嵌显示的本地网页、点击后才执行的命令                                                                                 |
+| `previewEntries[].title`             | 本地化文案                                     | 预览标签                                                                                                                                       |
+| `previewEntries[].description`       | 本地化文案（可选）                             | 预览说明                                                                                                                                       |
+| `previewEntries[].path`              | 资源路径（见 7.1），仅 `file`                  | 相对案例目录的预览文件；扩展名限 `html`/`htm`、`md`/`markdown`、`txt`/`text`/`log`/`json`、`csv`。`.html` 一律按运行态网页预览，其余按文本预览 |
+| `previewEntries[].interpreter`       | `node` 或 `python`，仅 `web`、`command`        | 启动脚本所用的解释器                                                                                                                           |
+| `previewEntries[].args`              | 命令行字符串，1–2000 字符，仅 `web`、`command` | 按引号切分后不经 shell 执行；占位符只能是 `${HOST}`、`${PORT}`，`command` 条目不得使用占位符                                                   |
+| `previewEntries[].previewUrl`        | http 回环地址，仅 `web`                        | 服务就绪后内嵌显示的页面地址，可引用 `${HOST}`、`${PORT}`                                                                                      |
+| `recipe.prompt`                      | 本地化文案                                     | 任务提示词                                                                                                                                     |
+| `recipe.agentRef`                    | 字符串或 `null`，缺省 `null`，至多 200 字符    | 仅为后续专家选择预留，当前不解析                                                                                                               |
+| `recipe.skills[].{bundleName, name}` | 至多 20 项                                     | 技能依赖，按 `{ bundleName, name }` 精确匹配                                                                                                   |
+| `inputs[].id`                        | 条目内互不相同                                 | 输入标识                                                                                                                                       |
+| `inputs[].type`                      | `file` 或 `text`                               | 文件输入或文本输入                                                                                                                             |
+| `inputs[].label`                     | 本地化文案                                     | 输入标签                                                                                                                                       |
+| `inputs[].required`                  | 布尔值                                         | 是否必需输入                                                                                                                                   |
+| `inputs[].accept`                    | 扩展名数组，如 `[".md", ".txt"]`（可选）       | 文件输入的选择过滤                                                                                                                             |
+| `inputs[].samplePath`                | 资源路径（可选）                               | 随案例提供、可直接试用的样例输入；界面应说明它是示例资料，用户可以在草稿阶段替换为自己的内容                                                   |
+| `outputs[].path`                     | 条目内互不相同                                 | 预期产物路径                                                                                                                                   |
+| `outputs[].type`                     | `html`、`markdown`、`csv` 或 `text`            | 产物类型，用于预览与打开方式                                                                                                                   |
+| `template.entry`                     | 必须属于 `template.files`                      | 套版主文件（如网页入口 HTML）                                                                                                                  |
+| `template.files`                     | 1–100 项资源路径，互不相同                     | 显式列出的复制范围；首版不接受目录项或通配符，复制范围由经过校验的 manifest 确定                                                               |
 
-互斥与唯一性由 schema 整体校验：`kind: "template"` 必须带 `template`；`template.entry` 必须属于 `template.files`；`inputs[].id`、`outputs[].path`、`template.files` 各自不得重复。所有资源路径统一遵守 7.1 的边界（拒绝绝对路径、`..`、盘符、控制字符、Windows 保留名等）。
+字段间的约束由 schema 整体校验：`template.entry` 必须属于 `template.files`；`required` 为 `true` 的输入必须声明 `samplePath`；`inputs[].id`、`outputs[].path`、`template.files` 各自不得重复。所有资源路径统一遵守 7.1 的边界（拒绝绝对路径、`..`、盘符、控制字符、Windows 保留名等）。
 
 官方归档 `landing-page` 案例的完整 manifest（真实样例，与 4.3 清单条目及归档 zip 内容一一对应）：
 
@@ -119,7 +125,6 @@ manifest 是案例契约的权威描述（`InspirationCaseSchema`），未知字
     "schemaVersion": 1,
     "id": "landing-page",
     "version": 1,
-    "kind": "template",
     "title": {
         "zh-CN": "把一个想法变成落地页",
         "en-US": "Give your next idea a landing page"
@@ -131,21 +136,18 @@ manifest 是案例契约的权威描述（`InspirationCaseSchema`），未知字
     "category": "website",
     "languages": ["en-US"],
     "author": {
-        "name": "cben-666",
-        "source": "builtin"
+        "name": "cben-666"
     },
-    "preview": {
-        "files": [
-            {
-                "path": "assets/index.html",
-                "type": "html",
-                "title": {
-                    "zh-CN": "活动落地页",
-                    "en-US": "Campaign landing page"
-                }
+    "previewEntries": [
+        {
+            "type": "file",
+            "path": "assets/index.html",
+            "title": {
+                "zh-CN": "活动落地页",
+                "en-US": "Campaign landing page"
             }
-        ]
-    },
+        }
+    ],
     "recipe": {
         "prompt": {
             "zh-CN": "请基于工作区中提供的 template/assets/index.html 网页模板和品牌简报制作活动落地页。先阅读源文件，保留模板的页面结构、响应式布局、字体层级、配色关系及卡片样式，根据简报替换品牌、标题、活动介绍和行动按钮文案。不要从头重写页面。保持所有样式内嵌、无需安装依赖或访问外网，并确保窄屏可用。直接修改并保存 template/assets/index.html，不另建同名文件。链接和活动信息未提供时使用页内锚点或明确的占位说明，不虚构联系方式。用简体中文撰写，完成后说明修改项与需要用户确认的内容，并预览修改后的网页。",
@@ -174,11 +176,30 @@ manifest 是案例契约的权威描述（`InspirationCaseSchema`），未知字
     "outputs": [
         {
             "path": "template/assets/index.html",
-            "type": "html",
-            "preview": "browser"
+            "type": "html"
         }
     ]
 }
+```
+
+`web` 与 `command` 条目不带 `path`，改为声明启动命令。示例（仅示意字段，非官方归档内容）：
+
+```json
+[
+    {
+        "type": "web",
+        "title": { "zh-CN": "交互式图表", "en-US": "Interactive chart" },
+        "interpreter": "node",
+        "args": "server.js --port ${PORT}",
+        "previewUrl": "http://${HOST}:${PORT}/"
+    },
+    {
+        "type": "command",
+        "title": { "zh-CN": "打开示例报表", "en-US": "Open the sample report" },
+        "interpreter": "python",
+        "args": "scripts/open_report.py"
+    }
+]
 ```
 
 ### 4.3 社区清单 catalog.json
@@ -189,19 +210,21 @@ manifest 是案例契约的权威描述（`InspirationCaseSchema`），未知字
 
 条目字段（`InspirationCommunityCaseEntrySchema`）：
 
-| 字段          | 类型与约束                                                                | 语义                                                                  |
-| ------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `id`          | kebab-case（`^[a-z0-9]+(?:-[a-z0-9]+)*$`），至多 100 字符                 | 案例唯一 ID，与包内 manifest 一致                                     |
-| `version`     | 正整数                                                                    | 案例版本，与包内 manifest 一致                                        |
-| `kind`        | `recipe` 或 `template`                                                    | 案例类型，镜像 manifest 的 `kind`                                     |
-| `title`       | 本地化对象，`zh-CN`、`en-US` 均非空                                       | 卡片标题，镜像 manifest 的 `title`                                    |
-| `description` | 本地化对象                                                                | 卡片描述，镜像 manifest 的 `description`                              |
-| `category`    | 9 值枚举（同 4.2）；缺省或不在枚举中的值解析为 `other`                    | 卡片分类，镜像 manifest 的 `category`                                 |
-| `languages`   | 语言码数组（见 4.5），缺省 `["zh-CN"]`                                    | 卡片语言徽标与语言筛选依据，须与包内 manifest 完全一致                |
-| `downloadUrl` | 合法 URL；线上（https）清单必须为 `https`，明文 `http` 仅本地调试清单放行 | 案例 zip 压缩包地址，与清单同源托管（官方归档为同一 release 的附件）  |
-| `sha256`      | 64 位小写十六进制                                                         | 压缩包字节流的 SHA-256 摘要，下载后流式校验，防止镜像或网络层替换内容 |
+| 字段           | 类型与约束                                                                | 语义                                                                  |
+| -------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `id`           | kebab-case（`^[a-z0-9]+(?:-[a-z0-9]+)*$`），至多 100 字符                 | 案例唯一 ID，与包内 manifest 一致                                     |
+| `version`      | 正整数                                                                    | 案例版本，与包内 manifest 一致                                        |
+| `title`        | 本地化文案（见 4.1）                                                      | 卡片标题，镜像 manifest 的 `title`                                    |
+| `description`  | 本地化文案                                                                | 卡片描述，镜像 manifest 的 `description`                              |
+| `category`     | 9 值枚举（同 4.2）；缺省或不在枚举中的值解析为 `other`                    | 卡片分类，镜像 manifest 的 `category`                                 |
+| `languages`    | 语言码数组（见 4.5），缺省 `["zh-CN"]`                                    | 卡片语言徽标与语言筛选依据，须与包内 manifest 完全一致                |
+| `thumbnailUrl` | 绝对 http(s) 地址，或相对清单地址的路径（可选）                           | 卡片缩略图；缺省或无效时按未声明处理，显示内置默认封面                |
+| `downloadUrl`  | 合法 URL；线上（https）清单必须为 `https`，明文 `http` 仅本地调试清单放行 | 案例 zip 压缩包地址，与清单同源托管（官方归档为同一 release 的附件）  |
+| `sha256`       | 64 位小写十六进制                                                         | 压缩包字节流的 SHA-256 摘要，下载后流式校验，防止镜像或网络层替换内容 |
 
-`kind`、`title`、`description`、`category`、`languages` 是包内 manifest 对应字段的冗余镜像，使列表页无需逐案例下载即可完整渲染；预览、输入要求等其余细节在安装后从包内 manifest 获得。镜像漂移会造成「列表显示的」与「实际安装的」不一致：`id`、`version`、`languages` 在安装时逐项校验，任一不符拒绝安装（见 4.4）；其余镜像字段安装后以包内 manifest 为准展示。
+`title`、`description`、`category`、`languages` 是包内 manifest 对应字段的冗余镜像，使列表页无需逐案例下载即可完整渲染；预览、输入要求等其余细节在安装后从包内 manifest 获得。镜像漂移会造成「列表显示的」与「实际安装的」不一致：`id`、`version`、`languages` 在安装时逐项校验，任一不符拒绝安装（见 4.4）；其余镜像字段安装后以包内 manifest 为准展示。
+
+`thumbnailUrl` 是选填的卡片缩略图地址，可以是绝对 http(s) URL，也可以是相对清单地址的路径。缺省、无法解析或非 http(s) 的值一律按未声明处理，卡片显示内置默认封面，缩略图加载失败不影响清单可用。缩略图由主进程在加载清单时抓取（并发 3、单张超时 8 秒、体积上限 512 KB，仅接受 png、jpeg、webp、gif），结果同时做内存缓存和 24 小时磁盘缓存（过期后重新下载，下载失败沿用旧图），再以 data URL 形式附在返回渲染层的卡片 `thumbnail` 字段上。`thumbnail` 不属于清单文件，渲染层把条目传回主进程发起下载时该字段会被丢弃。
 
 官方归档清单样例（7 条中节选 2 条；`landing-page` 与 4.2 的 manifest 样例为同一案例，可对照镜像字段）：
 
@@ -212,7 +235,6 @@ manifest 是案例契约的权威描述（`InspirationCaseSchema`），未知字
         {
             "id": "landing-page",
             "version": 1,
-            "kind": "template",
             "title": {
                 "zh-CN": "把一个想法变成落地页",
                 "en-US": "Give your next idea a landing page"
@@ -229,7 +251,6 @@ manifest 是案例契约的权威描述（`InspirationCaseSchema`），未知字
         {
             "id": "weekly-insight",
             "version": 1,
-            "kind": "recipe",
             "title": {
                 "zh-CN": "让数据变成下一步行动",
                 "en-US": "Turn your data into a next step"
@@ -268,9 +289,11 @@ landing-page-v1.zip                     landing-page-v1.zip
 2. 解压同样在临时目录进行，逐条目检查路径必须落在解压根内（zip-slip 防护），并跳过 `__MACOSX/` 条目。
 3. 解析包内 `manifest.json`，校验 `id`、`version`、`languages` 与清单条目完全一致，任一不符即拒绝，坏包不污染已安装案例。
 4. 校验全部通过后整体换位到 `cases/{caseId}`；更新覆盖时先把旧目录挪到临时备份，换位失败原样还回。
-5. 安装成功后写入 `channel.json` 记录来源渠道（见 5.1），最后清理临时目录。
+5. 安装成功后写入 `channel.json` 记录来源渠道（见 5.1），在 `usage.json` 记录下载时间戳 `downloadedAt`（见 5），最后清理临时目录。
 
 作者打包只需包含 `manifest.json` 与 manifest 声明的资源文件；不要包含 `channel.json`（安装时生成）或 manifest 未声明的文件。
+
+`inspiration:downloadCase` 在同步预检通过后立即返回 `{ caseId }`，下载、校验与安装都在后台进行，进度与结果只通过 `inspiration:downloadsChanged` 推送（见 5）。安装完成后主进程使合并目录缓存失效、同步预览协议登记，并停止该案例上仍在运行的预览进程。
 
 ### 4.5 案例支持语言
 
@@ -280,7 +303,7 @@ landing-page-v1.zip                     landing-page-v1.zip
 - 预期任务产物以该语言产出（由提示词与案例说明引导）；
 - 案例素材资源支持该语言，包括预览文件、模板文件和样例输入。素材没有某语言的平替时该维度即不支持该语言，例如图片素材均为中文且无其他语种版本，素材维度就只有中文。
 
-任一维度不支持的语言不得写入 `languages`。`languages` 与 4.1 的本地化对象相互独立：本地化对象决定界面文案如何翻译展示，`languages` 描述案例内容实际可用的语言，界面文案的完备程度不能扩大 `languages` 的声明范围。
+任一维度不支持的语言不得写入 `languages`。`languages` 与 4.1 的本地化文案相互独立：本地化文案决定界面文案如何翻译展示，`languages` 描述案例内容实际可用的语言，界面文案的完备程度不能扩大 `languages` 的声明范围。
 
 字段约束：
 
@@ -292,9 +315,9 @@ landing-page-v1.zip                     landing-page-v1.zip
 
 ### 4.6 本地与远程共用规则
 
-无论内容来自本地文件还是后续远程 provider，都先解析 JSON，再通过同一套 schema 得到共享类型，随后才进入详情和执行流程。不得按来源绕过版本、路径或依赖验证。
+无论内容来自内置目录、社区安装还是后续的其他 provider，都先解析 JSON，再通过同一套 schema 得到共享类型，随后才进入详情和执行流程。不得按来源绕过版本、路径或依赖验证。
 
-资源路径是相对于案例目录的路径，不是本机绝对路径。后续远程 provider 应将完整案例包验证并落入受控缓存，再交给现有资源准备逻辑；不能把远程 URL 直接当作本地文件路径。远程获取的认证、更新策略和来源可信度另行设计，不通过 `author.source` 自动授予执行权限。
+资源路径是相对于案例目录的路径，不是本机绝对路径。远程来源（如社区渠道）应将完整案例包验证并落入受控缓存，再交给现有资源准备逻辑；不能把远程 URL 直接当作本地文件路径。远程获取的认证、更新策略和来源可信度另行设计，不通过 `author`、`institution` 等署名字段自动授予执行权限。
 
 ## 5. 列表与详情
 
@@ -304,13 +327,26 @@ landing-page-v1.zip                     landing-page-v1.zip
 
 语言筛选依据案例的 `languages` 声明（见 4.5）。工具栏提供语言下拉框（单选），选项为「全部语言」加当前已加载案例的 `languages` 并集；默认选中「全部语言」，不按语言过滤，用户调整后在本会话内保持。匹配语义为案例须声明所选语言；所选语言不在当前选项中时回落到「全部语言」。卡片以徽标展示支持语言，详情页在作者等元信息中展示语言列表；常见语言码按界面语言显示本地化语言名，未收录的语言码原样展示。筛选在 renderer 内存中完成，主进程不新增语言筛选通道，下载与安装链路也不按语言改写案例内容。
 
-未安装的社区条目进入详情页时自动静默下载并校验安装：详情页内展示下载与安装进度，完成后自动切换为已安装案例的完整详情；条目处于下载中、安装中或已完成状态时不重复触发，失败后再次进入详情页自动重试，同时保留手动重试入口。浏览列表页和打开已安装案例详情不触发任何社区下载。
+未安装的社区条目进入详情页时自动静默下载并校验安装：详情页内展示下载与安装进度，完成后自动切换为已安装案例的完整详情；条目处于下载中、安装中或已完成状态时不重复触发，失败后再次进入详情页自动重试，同时保留手动重试入口。浏览列表页和打开已安装案例详情不触发任何社区下载。下载与安装的进度和结果只通过 `inspiration:downloadsChanged` 事件回到页面，下载完成不弹系统通知。
 
-详情包含成果预览、作者、输入要求、预期输出、技能依赖和可编辑的任务说明。预览切换不创建任务、不调用模型。
+社区安装的案例在社区数据目录的 `usage.json` 中记录三个使用时间戳：`downloadedAt`（下载安装成功）、`openedAt`（打开案例详情，经 `inspiration:markCaseViewed` 上报）、`reproducedAt`（用案例成功准备出任务草稿）。内置案例不记录；卸载案例时一并清除对应记录。
 
-HTML 预览使用不带 `allow-scripts` 的 sandbox iframe，并通过 CSP 阻止网络请求，禁止脚本执行、表单提交和顶层导航；页内锚点链接（纯 `#` 片段）改写为 `about:srcdoc#片段` 后保留同文档滚动跳转——sandboxed srcdoc iframe 的 base URL 继承宿主页面，纯 `#` 片段会被解析为宿主 URL 而跨域导航加载宿主应用自身，其余链接一律移除。预览文档不接入 Electron/Node 能力。Markdown 和纯文本预览不能把源内容作为未经清理的 HTML 注入宿主页面。案例文件名和错误内容同样按文本渲染。
+详情包含成果预览、作者与机构署名、输入要求、预期输出、技能依赖和可编辑的任务说明。预览来自案例的 `previewEntries`，详情页的预览页签与条目一一对应，默认展示第一项；切换预览和运行预览都不创建任务、不调用模型。
 
-首版网页模板应自包含，预览不依赖外部网络资源。相对资源若需要转换供预览使用，必须通过主进程路径检查；详情预览只读取声明的案例资产。套版案例的预期产物使用运行目录路径（`template/` 前缀）；仅当产物路径映射回 `template.files` 声明的模板文件时，才能在详情页点击预览对应源文件，并同样按只读沙箱处理。配方案例产物在案例包内没有实体文件；产物名与 `preview.files` 示例成果同名时，点击可跳转到对应示例预览。其余预期产物仅以路径文本展示，不提供预览入口。详情预览单文件上限与套版输入的单文件限制一致（64 MB），超过上限（`fileTooLarge`）的资产给出明确的超限提示，不提供注定失败的重试入口。内嵌沙箱跑不了或超出预览上限的产物可通过「在外部浏览器打开」入口交给系统默认程序（浏览器）完整展示：主进程解析产物对应的案例文件绝对路径（同样受声明的资源路径约束），复用平台 `openPath` 能力打开；未注入打开能力的环境下返回 `openUnavailable` 并提示重试。
+`file` 条目预览案例包内的文件，分两种形态：
+
+- `.html` 文件一律按运行态网页预览：主进程经自定义协议 `inspiration-preview` 把案例目录映射为可按相对路径加载的资源，页面用 `<webview>` 内嵌展示，脚本可以执行（如游戏类 HTML）。预览使用独立的持久化 partition（`persist:opendesk-inspiration-preview`）隔离站点数据，关闭 `nodeIntegration`、开启 `contextIsolation`，不开放 `allowpopups`；预览文档不接入 Electron/Node 能力。
+- Markdown 和纯文本按文本渲染，不能把源内容作为未经清理的 HTML 注入宿主页面。案例文件名和错误内容同样按文本渲染。
+
+`web` 条目把本地网页服务内嵌到详情页。进入该预览时渲染层调用 `inspiration:startWebPreview`，主进程在 `127.0.0.1` 上选一个空闲端口启动 `interpreter` 与 `args` 指定的服务：环境变量注入 `HOST`、`PORT`，并替换 `args` 和 `previewUrl` 中的 `${HOST}`、`${PORT}`；服务就绪后按 `previewUrl` 以同样的 `<webview>` 展示。展示期间渲染层每 15 秒发送一次 `inspiration:heartbeatWebPreview`，主进程每 30 秒巡检，连续 5 分钟收不到心跳即回收该预览进程；切走预览页签时渲染层停止心跳。同一案例的同一条目复用仍在运行的服务。
+
+`command` 条目不会自动执行：详情页只显示「打开 {title}」按钮，用户点击后才通过 `inspiration:runPreviewCommand` 运行这条一次性命令。启动失败的原因（解释器缺失、命令启动失败）显示在状态条，不打断浏览。`command` 条目的 `args` 不允许出现 `${HOST}`、`${PORT}`。
+
+解释器解析：`node` 在 PATH 上找不到时回退到 Electron 自带的 Node（以 `ELECTRON_RUN_AS_NODE=1` 运行）；`python` 依次尝试 `python`、`python3`，都找不到时返回 `interpreterNotFound`，不回退。
+
+首版网页模板应自包含，预览不依赖外部网络资源。详情预览只读取 `previewEntries` 中声明的案例资产，运行态预览的资源由主进程做路径检查后经自定义协议提供。预期产物列表（`outputs`）在详情页仅以路径文本展示，不提供预览入口；套版案例的产物使用运行目录路径（`template/` 前缀）。
+
+按文本读取的预览单文件上限与套版输入的单文件限制一致（64 MB），超过上限（`fileTooLarge`）的资产给出明确的超限提示，不提供注定失败的重试入口。`file` 条目可通过预览标题旁的外部打开入口交给系统默认程序（浏览器）完整展示：主进程解析预览文件对应的案例文件绝对路径（同样受声明的资源路径约束），复用平台 `openPath` 能力打开；未注入打开能力的环境下返回 `openUnavailable` 并提示重试。`web` 与 `command` 条目没有对应的案例文件，不显示该入口。
 
 ### 5.1 灵感社区来源（渠道）
 
@@ -396,6 +432,7 @@ HTML 预览使用不带 `allow-scripts` 的 sandbox iframe，并通过 CSP 阻�
 - 拒绝绝对路径、盘符、UNC 路径、`..` 越界及不符合约定的路径分隔方式。
 - 检查规范化路径和真实路径，防止符号链接或目录联接将读取范围引向案例目录之外。
 - 模板资源必须存在且为普通文件；缺失或目录项不能默默跳过。
+- `web` 条目的 `previewUrl` 必须是 http 回环地址（`127.0.0.1`、`localhost` 或 `[::1]`），端口由主进程分配，不能指向其他主机；预览进程固定在案例目录内启动，参数按引号切分后直接执行，不经过 shell。
 - 复制目标必须位于本次操作的受控运行目录，不能信任 renderer 提交的任意目标路径。
 
 ### 7.2 操作状态
@@ -420,19 +457,22 @@ HTML 预览使用不带 `allow-scripts` 的 sandbox iframe，并通过 CSP 阻�
 | 目录与状态   | 分类、搜索、收藏正确；刷新后收藏可恢复且不修改案例内容                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | 支持语言     | `languages` 缺省为 `["zh-CN"]`；空数组、重复项、超限和非法语言码校验失败；未知语言码原样展示；清单条目镜像与 manifest 一致                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | 语言筛选     | 单选精确匹配正确，默认选中「全部语言」不过滤；所选语言缺失时回落到「全部语言」；语言名、徽标和筛选控件均有中英文案                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| 社区下载     | 进入未安装社区条目详情页即静默下载安装并自动切换完整详情；下载/安装/完成状态不重复触发；失败自动与手动重试可用；列表与已安装详情不触发下载                                                                                                                                                                                                                                                                                                                                                                                                     |
+| 社区下载     | 进入未安装社区条目详情页即静默下载安装并自动切换完整详情；下载/安装/完成状态不重复触发；失败自动与手动重试可用；列表与已安装详情不触发下载；进度只经 `inspiration:downloadsChanged` 推送，下载完成不弹系统通知                                                                                                                                                                                                                                                                                                                                 |
 | 社区来源     | 官方来源固定地址仅可启停；自定义来源添加/编辑联网验证、名称与地址去重并限量；灵感页有启用来源（含单个官方）即显示页签，全部禁用时仅剩「已安装」页签并默认停留（不叠加禁用来源清单），无渠道桥旧环境退回完整库视图，切换按来源加载独立缓存清单；被禁/被删来源显式报错并回落；删除来源清理其缓存；页签末尾固定「已安装」页签（全局库视图：所有渠道已装案例 + 内置案例，带已装计数，选择会话保持且不随来源增删回落）；已安装案例按安装来源渠道隔离展示（历史案例按官方兜底；悬空归属——来源已删/禁——只保留在「已安装」页签；版本替换跟随最新下载） |
 | 版本更新     | 三态判定渲染层与主进程共用同一口径：未安装显示下载、已安装（含 manifest 损坏）不重复提供入口、可更新并列展示并提供手动「更新」按钮（详情页显示本地版本，不自动替换）；主进程闸门拒绝同版重装（`alreadyInstalled`）与降级（`versionNotNewer`），manifest 损坏时放行修复；入口预检与 store 拦截同一套规则，直接调用方同口径                                                                                                                                                                                                                      |
 | 案例卸载     | 已安装详情页对社区安装案例提供卸载入口（内置案例不提供），确认弹窗后删除；caseId 白名单拒绝路径分隔符/盘符/相对段，store 以 `isInside` 做真正闸门；下载中（`downloadInProgress`）与未安装（`notInstalled`）拒绝；删除移除案例目录、清空下载状态并推送，合并目录缓存失效后卡片回到「下载」形态；删除后可重新下载安装，互斥与版本闸门不拦截                                                                                                                                                                                                      |
-| 只读预览     | HTML 脚本不执行，文本不注入宿主，预览不启动模型请求；页内锚点改写为 `about:srcdoc#` 片段保留同文档跳转，其余链接移除                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| 产物预览     | 套版 `template/` 前缀产物映射声明模板文件后可点击只读预览；越界或未声明路径拒绝；配方案例产物同名可跳转示例预览，其余仅展示路径；超大产物给出超限提示且无重试入口                                                                                                                                                                                                                                                                                                                                                                              |
-| 外部打开     | 预览标题与超限提示中的外部打开入口把当前产物交给平台 `openPath`；未声明路径拒绝，未注入打开能力返回 `openUnavailable`，失败显示本地化提示                                                                                                                                                                                                                                                                                                                                                                                                      |
+| 预览渲染     | `.html` file 条目以运行态 `<webview>` 内嵌展示且脚本可执行，webview 关闭 `nodeIntegration`、不开放 `allowpopups`；Markdown 与纯文本按文本渲染，不注入宿主；切换预览不启动模型请求                                                                                                                                                                                                                                                                                                                                                              |
+| 预览进程     | `web` 条目经 `inspiration:startWebPreview` 在 `127.0.0.1` 空闲端口启动并注入 `HOST`/`PORT`，心跳停止 5 分钟后回收；`command` 条目仅在点击「打开 {title}」后执行；`node` 缺失回退 Electron 内置 Node，`python` 缺失报 `interpreterNotFound`                                                                                                                                                                                                                                                                                                     |
+| 产物预览     | 预览只读取 `previewEntries` 声明的资源，越界或未声明路径拒绝；`outputs` 仅以路径文本展示；超大文本预览给出超限提示且无重试入口                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| 外部打开     | 预览标题与超限提示中的外部打开入口把当前 `file` 条目对应的案例文件交给平台 `openPath`；未声明路径拒绝，未注入打开能力返回 `openUnavailable`，失败显示本地化提示；`web`、`command` 条目不显示该入口                                                                                                                                                                                                                                                                                                                                             |
 | 草稿准备     | Prompt、参考文件、案例来源正确关联到所选的新任务、首页或待机任务；用户提交前不执行                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | 技能依赖     | 按 bundle 和名称匹配，缺失或不可用时提供可恢复错误                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | 网页套版     | 复制真实 HTML 及声明资源，相对引用有效，源文件保持不变                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | 重复与失败   | 准备中重复点击不创建重复任务；失败保留输入并能重试                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | 预览生命周期 | `running → stopped` 后预览；后台不抢焦点；切回和重启后恢复；失败和再次运行不提前预览                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| 本地化       | 中英文按钮、状态、输入标签、依赖提示和错误提示均有对应文案                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| 本地化       | 中英文按钮、状态、输入标签、依赖提示和错误提示均有对应文案；本地化文案映射按「精确语言 → 同主语言 → `en-US` → 首个有文案的语言」回落                                                                                                                                                                                                                                                                                                                                                                                                           |
+| 社区缩略图   | `thumbnailUrl` 缺省或损坏时显示内置默认封面；抓取受并发、超时与体积限制，结果做内存与磁盘缓存，清单加载不因缩略图失败中断                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| 使用记录     | 社区安装案例记录 `downloadedAt`、`openedAt`、`reproducedAt`，内置案例不记录，卸载时清除                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 完成实现后运行：
 
