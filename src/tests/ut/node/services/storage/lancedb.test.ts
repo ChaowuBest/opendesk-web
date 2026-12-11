@@ -1204,3 +1204,22 @@ test('version scan checks same-disk rewrites before and after asynchronous I/O',
     core.noteOwnCommit();
     assert.equal(await core.canDeleteUnverified(), true);
 });
+
+test('index size awaits nested files and tolerates missing entries', async (t) => {
+    const dir = fixtureDirectory();
+    const indices = path.join(dir, 'vectors.lance', '_indices');
+    const core = new LanceMaintenanceCore({ dir, tableName: 'vectors', dimension: 2, rowBytes: 72 });
+    const size = () => core['indexBytesOnDisk']();
+    assert.equal(await size(), 0);
+    fs.mkdirSync(path.join(indices, 'nested'), { recursive: true });
+    fs.writeFileSync(path.join(indices, 'one'), 'abc');
+    fs.writeFileSync(path.join(indices, 'nested', 'two'), '12345');
+    const vanished = path.join(indices, 'gone');
+    fs.writeFileSync(vanished, 'x');
+    const stat = fs.promises.stat.bind(fs.promises);
+    t.mock.method(fs.promises, 'stat', async (file, ...args) => {
+        if (file === vanished) fs.unlinkSync(vanished);
+        return stat(file, ...args);
+    });
+    assert.equal(await size(), 8);
+});

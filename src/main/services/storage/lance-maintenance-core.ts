@@ -1100,7 +1100,7 @@ export class LanceMaintenanceCore {
     /** 最近一个判断窗口内，表的版本目录里新出现的提交清单（manifest）份数，即所有进程的提交次数；读不到返回 null */
     private async countCommitsRecently(): Promise<number | null> {
         try {
-            const versionsDir = path.join(this.tableDir(), '_versions');
+            const versionsDir = path.join(await this.tableDir(), '_versions');
             const cutoff = Date.now() - FOREIGN_COMMIT_QUIET_MS;
             let recent = 0;
             for await (const { name } of await fs.promises.opendir(versionsDir)) {
@@ -1705,7 +1705,7 @@ export class LanceMaintenanceCore {
         } catch {
             /* 索引信息不可得时按无索引处理 */
         }
-        const idxOnDisk = this.indexBytesOnDisk();
+        const idxOnDisk = await this.indexBytesOnDisk();
         const idxFormula = Math.ceil(rows * this.dimension * this.indexBytesPerRow);
         const rebuildBytes =
             idxOnDisk > 0 && indexedRows > 0
@@ -1767,30 +1767,34 @@ export class LanceMaintenanceCore {
     /** 索引文件在磁盘上的实际总字节（遍历表的 _indices 目录；失败或不存在返回 -1，调用方改用公式估算） */
     /** 表在磁盘上的目录。核心里的表名不带后缀，LanceDB 的布局是 <库目录>/<表名>.lance
      *  （此前写成 <库目录>/<表名>，路径不存在，"索引大小磁盘实测优先"一直没有生效，全靠公式兜底） */
-    private tableDir(): string {
+    private async tableDir(): Promise<string> {
         const dir = path.join(this.dir, `${this.tableName}.lance`);
-        return fs.existsSync(dir) ? dir : path.join(this.dir, this.tableName);
+        try {
+            await fs.promises.access(dir);
+            return dir;
+        } catch {
+            return path.join(this.dir, this.tableName);
+        }
     }
 
-    private indexBytesOnDisk(): number {
-        try {
-            let n = 0;
-            const walk = (d: string): void => {
-                if (!fs.existsSync(d)) return;
-                for (const e of fs.readdirSync(d, { withFileTypes: true })) {
-                    const f = path.join(d, e.name);
-                    try {
-                        if (e.isDirectory()) walk(f);
-                        else n += fs.statSync(f).size;
-                    } catch {
-                        // 与提交（.tmp 原子 rename）竞态属正常，跳过
-                    }
+    private async indexBytesOnDisk(): Promise<number> {
+        let bytes = 0;
+        const walk = async (directory: string): Promise<void> => {
+            for await (const entry of await fs.promises.opendir(directory)) {
+                const file = path.join(directory, entry.name);
+                try {
+                    if (entry.isDirectory()) await walk(file);
+                    else bytes += (await fs.promises.stat(file)).size;
+                } catch {
+                    // 与提交（.tmp 原子 rename）竞态属正常，跳过
                 }
-            };
-            walk(path.join(this.tableDir(), '_indices'));
-            return n;
-        } catch {
-            return -1;
+            }
+        };
+        try {
+            await walk(path.join(await this.tableDir(), '_indices'));
+            return bytes;
+        } catch (error) {
+            return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 0 : -1;
         }
     }
 
