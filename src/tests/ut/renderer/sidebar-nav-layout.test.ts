@@ -180,11 +180,17 @@ describe('任务历史标题与切换', () => {
         }
     });
 
-    it('文件夹图标与任务图标共用尺寸', () => {
+    it('文件夹图标、分类图标与任务图标共用尺寸', () => {
         const folder = ruleBody(css, '.sb-workspace-icon');
         const task = ruleBody(css, '.sb-task-row .sb-history-task-icon');
-        expect(declaration(folder, 'width')).toBe(declaration(task, 'width'));
-        expect(declaration(folder, 'height')).toBe(declaration(task, 'height'));
+        // 日期分类标题的图标（置顶的图钉、今天/更早的日历）与文件夹图标同一档：
+        // 时间视图与工作空间视图切换时，分类名的水平起点不能因为图标尺寸不同而左右跳
+        const groupIcon = ruleBodiesIncluding(css, '.sb-date-group-icon').join(';');
+        for (const body of [folder, groupIcon]) {
+            expect(declaration(body, 'width')).toBe(declaration(task, 'width'));
+            expect(declaration(body, 'height')).toBe(declaration(task, 'height'));
+            expect(declaration(body, 'color')).toBe(declaration(folder, 'color'));
+        }
     });
 
     it('运行中转圈的视觉尺寸小于线性图标槽，避免圆环比消息图标大一圈', () => {
@@ -295,6 +301,16 @@ describe('任务历史标题与切换', () => {
         const summary = ruleBody(css, '.sb-task-group > summary');
         expect(declaration(summary, 'cursor')).toBe('pointer');
         expect(ruleBodiesIncluding(css, '.sb-task-group > summary:hover')).toHaveLength(0);
+    });
+
+    it('长状态标记可换行，为分组名称和折叠箭头保留空间', () => {
+        const badge = ruleBody(css, '.sb-group-badge');
+        expect(declaration(badge, 'max-inline-size')).toBe('55%');
+        expect(declaration(badge, 'white-space')).toBe('normal');
+        const name = ruleBody(css, '.sb-date-group-name');
+        expect(declaration(name, 'min-width')).toBe('0');
+        expect(declaration(name, 'text-overflow')).toBe('ellipsis');
+        expect(declaration(ruleBody(css, '.sb-date-title .sb-date-chevron'), 'flex')).toBe('none');
     });
 
     it('时间分类名与文件夹行共用同一组标题行盒数值', () => {

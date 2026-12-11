@@ -1046,9 +1046,12 @@ describe('sidebar task history', () => {
         expect(body).not.toBeNull();
         expect(group().querySelectorAll('.sb-task-row')).toHaveLength(1);
         // 展开/收起都走 _playHeightTransition：动画结束（无 transition 时同步收尾）
-        // 后 is-animating 与内联高度都必须被清掉，不能留下悬空的固定高度
+        // 后 is-animating 与内联高度都必须被清掉，不能留下悬空的固定高度。
+        // 这里断言内联 style 属性里没有 height，而不是比 style.height：读取未声明属性
+        // 的结果取决于 DOM 实现（linkedom 返回 ''，另一些实现返回 undefined），
+        // 与文件里其余三处「不残留内联高度」的检查保持同一种写法
         expect(body.classList.contains('is-animating')).toBe(false);
-        expect(body.style.height).toBe('');
+        expect(body.getAttribute('style') ?? '').not.toContain('height');
 
         group().querySelector('summary').click();
         expect(group().hasAttribute('open')).toBe(false);
@@ -1720,16 +1723,33 @@ describe('sidebar task history', () => {
         }
     });
 
-    test('日期分组标题带右向箭头且箭头随文字渲染', () => {
-        // 箭头必须放在分类名称的后边（紧跟文字），不能游离到行尾固定列
+    test('日期分组标题左侧带分类图标，文字之后才是右向箭头', () => {
+        // 分类图标在文字前（与工作空间文件夹图标同级），箭头在文字后（紧跟分类名）
         setupHistory();
         const chevrons = sidebar.querySelectorAll('.sb-date-title .sb-date-chevron');
         expect(chevrons).toHaveLength(3);
         for (const chevron of chevrons) {
-            // 文字是 title 的第一个子节点，箭头紧随其后
-            expect(chevron.previousSibling?.nodeType).toBe(3);
-            expect((chevron.previousSibling as Text).textContent?.trim()).not.toBe('');
+            const label = chevron.previousElementSibling;
+            expect(label?.classList.contains('sb-date-group-name')).toBe(true);
+            expect(label?.textContent?.trim()).not.toBe('');
             expect(chevron.querySelector('svg')).not.toBeNull();
+
+            // 图标是标题行的第一个子节点，分类名紧跟其后
+            const icon = chevron.closest('.sb-date-title')!.firstElementChild!;
+            expect(icon.getAttribute('class')).toBe('sb-history-icon sb-date-group-icon');
+            expect(icon.nextElementSibling).toBe(label);
+        }
+    });
+
+    test('分类图标按分类语义区分：置顶用图钉，今天/更早用日历', () => {
+        setupHistory();
+        expect(
+            sidebar.querySelector('[data-group-id="pinned"] .sb-date-group-icon .sb-history-pin-head')
+        ).not.toBeNull();
+        for (const id of ['today', 'earlier']) {
+            expect(
+                sidebar.querySelector(`[data-group-id="${id}"] .sb-date-group-icon .sb-calendar-frame`)
+            ).not.toBeNull();
         }
     });
 
@@ -1772,19 +1792,411 @@ describe('sidebar task history', () => {
         sidebar.reloadTaskList();
 
         // 今天：running-a 与它的运行中子任务共 2 个；更早与置顶各自 1 个
-        expect(sidebar.querySelector('[data-group-id="today"] .sb-group-running').textContent).toBe('(2 运行中)');
-        expect(sidebar.querySelector('[data-group-id="earlier"] .sb-group-running').textContent).toBe('(1 运行中)');
-        expect(sidebar.querySelector('[data-group-id="pinned"] .sb-group-running').textContent).toBe('(1 运行中)');
+        expect(sidebar.querySelector('[data-group-id="today"] .sb-group-badge').textContent).toBe('(2 运行中)');
+        expect(sidebar.querySelector('[data-group-id="earlier"] .sb-group-badge').textContent).toBe('(1 运行中)');
+        expect(sidebar.querySelector('[data-group-id="pinned"] .sb-group-badge').textContent).toBe('(1 运行中)');
 
-        // 标记挂在分类名之后、箭头之前，且属于标题行的直接子节点
+        // 标记挂在分类名之后、箭头之前，且属于标题行的直接子节点；
+        // 顺序为 分类图标 → 分类名 → 标记 → 箭头
         const title = sidebar.querySelector('[data-group-id="today"] .sb-date-title');
-        const children = [...title.childNodes].filter((node: Node) => node.nodeType === 1);
-        expect(children.map((node: Element) => node.className)).toEqual(['sb-group-running', 'sb-date-chevron']);
+        const children = [...title.children];
+        // SVG 节点的 className 是 SVGAnimatedString，统一取 class 属性
+        expect(children.map((node: Element) => node.getAttribute('class'))).toEqual([
+            'sb-history-icon sb-date-group-icon',
+            'sb-date-group-name',
+            'sb-group-badge',
+            'sb-date-chevron'
+        ]);
     });
 
-    test('分类内没有运行中任务时标题不渲染运行中标记', () => {
+    test('分类内既没有运行中也没有未读任务时标题不渲染标记', () => {
         setupHistory();
-        expect(sidebar.querySelectorAll('.sb-group-running')).toHaveLength(0);
+        expect(sidebar.querySelectorAll('.sb-group-badge')).toHaveLength(0);
+    });
+
+    test('分类内有未读结果时标题显示「(N 未读)」，与运行中合并进同一个括号', () => {
+        // 启动基准放到三天前，这样「更早」分组里也能有未读结果；
+        // 今天分组里再留一条「已完成但已经点开过」的任务，验证它不计入未读
+        sidebar._trackCompletionsSince = Date.parse(ts(3_000));
+        sidebar._readCompletions.set('read-c', ts(5));
+        sidebar.taskList = [
+            {
+                task_id: 'unread-a',
+                task_name: 'A',
+                workspace: '/projects/OpenDesk',
+                task_status: 'completed',
+                finished_at: ts(-1),
+                updated_at: ts(1)
+            },
+            {
+                task_id: 'unread-b',
+                task_name: 'B',
+                workspace: '/projects/OpenDesk',
+                task_status: 'completed',
+                finished_at: ts(-2),
+                updated_at: ts(2)
+            },
+            {
+                task_id: 'read-c',
+                task_name: 'C',
+                workspace: '/projects/OpenDesk',
+                task_status: 'completed',
+                finished_at: ts(5),
+                updated_at: ts(3)
+            },
+            {
+                // 子任务即使有未读结果也不计入：子任务行不画未读标记
+                task_id: 'unread-child',
+                task_name: 'C child',
+                parent_id: 'read-c',
+                task_status: 'completed',
+                finished_at: ts(-4),
+                updated_at: ts(0)
+            },
+            {
+                task_id: 'running-d',
+                task_name: 'D',
+                workspace: '/projects/OpenDesk',
+                task_status: 'running',
+                updated_at: ts(0)
+            },
+            {
+                task_id: 'unread-older',
+                task_name: 'Old',
+                workspace: '/projects/Other',
+                task_status: 'completed',
+                finished_at: ts(2_010),
+                updated_at: ts(2_000)
+            }
+        ];
+        mainProcessView.parentById = new Map(sidebar.taskList.map((task: any) => [task.task_id, task.parent_id]));
+        sidebar.reloadTaskList();
+
+        // 今天同时有运行中（running-d）与未读（unread-a / unread-b）：一个括号里说完
+        expect(sidebar.querySelector('[data-group-id="today"] .sb-group-badge').textContent).toBe(
+            '(1 运行中 · 2 未读)'
+        );
+        expect(sidebar.querySelector('[data-group-id="earlier"] .sb-group-badge').textContent).toBe('(1 未读)');
+        // 置顶分组没有任务，不渲染标记
+        expect(sidebar.querySelector('[data-group-id="pinned"] .sb-group-badge')).toBeNull();
+
+        // 标题数字与列表里的绿色对勾同源：未读的根任务行正好是这三条
+        // （read-c 已点开过，unread-child 是子任务行、不画未读标记）
+        const unreadRows = [...sidebar.querySelectorAll('.sb-task-row .sb-task-result.is-unread')].map(
+            (icon) => (icon.closest('.task-item') as HTMLElement).dataset.task_id
+        );
+        expect(unreadRows.sort()).toEqual(['unread-a', 'unread-b', 'unread-older']);
+
+        // 运行中与未读共用同一段文字、同一个 span，整体在折叠箭头之前
+        const title = sidebar.querySelector('[data-group-id="today"] .sb-date-title');
+        const children = [...title.children];
+        expect(children.map((node: Element) => node.getAttribute('class'))).toEqual([
+            'sb-history-icon sb-date-group-icon',
+            'sb-date-group-name',
+            'sb-group-badge',
+            'sb-date-chevron'
+        ]);
+    });
+
+    test('读过的任务不再计入未读数量', () => {
+        sidebar.taskList = [
+            {
+                task_id: 'read-done',
+                task_name: 'A',
+                workspace: '/projects/OpenDesk',
+                task_status: 'completed',
+                finished_at: ts(-1),
+                updated_at: ts(1)
+            }
+        ];
+        mainProcessView.parentById = new Map(sidebar.taskList.map((task: any) => [task.task_id, task.parent_id]));
+        sidebar.reloadTaskList();
+        expect(sidebar.querySelector('[data-group-id="today"] .sb-group-badge').textContent).toBe('(1 未读)');
+
+        // 点开任务后未读状态落库并重建列表，标题数字随之消失
+        expect(sidebar._markResultRead('read-done', Date.parse(ts(-1)) + 1)).toBe(true);
+        sidebar.reloadTaskList();
+        expect(sidebar.querySelector('.sb-group-badge')).toBeNull();
+    });
+
+    /** 在指定元素上派发一次右键（linkedom 的 Event 不支持构造参数里的坐标，单独补） */
+    function dispatchContextMenu(target: Element) {
+        const event = new Event('contextmenu', { bubbles: true, cancelable: true });
+        Object.defineProperty(event, 'clientX', { value: 40 });
+        Object.defineProperty(event, 'clientY', { value: 60 });
+        target.dispatchEvent(event);
+        return event;
+    }
+
+    function dispatchMenuKey(target: Element, key: string, shiftKey = false) {
+        const event = new Event('keydown', { bubbles: true, cancelable: true });
+        Object.defineProperties(event, { key: { value: key }, shiftKey: { value: shiftKey } });
+        target.dispatchEvent(event);
+        return event;
+    }
+
+    /** 两个未读结果（今天分组）+ 一条已读，供右键菜单用例共用 */
+    function setupUnreadGroup() {
+        sidebar.taskList = [
+            {
+                task_id: 'unread-newest',
+                task_name: 'Newest',
+                workspace: '/projects/OpenDesk',
+                task_status: 'completed',
+                finished_at: ts(-3),
+                updated_at: ts(2)
+            },
+            {
+                task_id: 'unread-older',
+                task_name: 'Older',
+                workspace: '/projects/OpenDesk',
+                task_status: 'completed',
+                finished_at: ts(-1),
+                updated_at: ts(0)
+            },
+            {
+                task_id: 'already-read',
+                task_name: 'Read',
+                workspace: '/projects/OpenDesk',
+                task_status: 'completed',
+                finished_at: ts(5),
+                updated_at: ts(3)
+            }
+        ];
+        mainProcessView.parentById = new Map(sidebar.taskList.map((task: any) => [task.task_id, task.parent_id]));
+        sidebar.reloadTaskList();
+    }
+
+    test('日期分组标题右键弹出与任务行同一套样式的菜单，只含分组级阅读动作', () => {
+        setupUnreadGroup();
+        dispatchContextMenu(sidebar.querySelector('[data-group-id="today"] .sb-date-title'));
+
+        const menu = sidebar.querySelector('#task-group-context-menu');
+        expect(menu).not.toBeNull();
+        expect(menu.classList.contains('ctx-menu')).toBe(true);
+        expect([...menu.querySelectorAll('.ctx-item')].map((item) => item.dataset.action)).toEqual([
+            'goto-unread',
+            'mark-group-read'
+        ]);
+        expect(menu.querySelector('[data-action="goto-unread"] .ctx-label').textContent).toBe(
+            sidebar._t('renderer.sidebar.gotoUnreadTask')
+        );
+        expect(menu.querySelector('[data-action="mark-group-read"] .ctx-label').textContent).toBe(
+            sidebar._t('renderer.sidebar.markGroupRead')
+        );
+        // 图标槽位与任务行菜单同一套 .ctx-icon-sm
+        expect(menu.querySelector('[data-action="goto-unread"] .ctx-icon-sm i')).not.toBeNull();
+    });
+
+    test('分组没有未读结果时右键不弹菜单', () => {
+        setupHistory();
+        dispatchContextMenu(sidebar.querySelector('[data-group-id="today"] .sb-date-title'));
+        expect(sidebar.querySelector('#task-group-context-menu')).toBeNull();
+    });
+
+    test('右键切换到无未读的分组时关闭已有菜单', () => {
+        setupUnreadGroup();
+        sidebar.taskList.push({ task_id: 'earlier-task', task_name: 'Earlier', updated_at: ts(2_000) });
+        sidebar.reloadTaskList();
+
+        dispatchContextMenu(sidebar.querySelector('[data-group-id="today"] .sb-date-title'));
+        expect(sidebar.querySelector('#task-group-context-menu')).not.toBeNull();
+        dispatchContextMenu(sidebar.querySelector('[data-group-id="earlier"] .sb-date-title'));
+        expect(sidebar.querySelector('#task-group-context-menu')).toBeNull();
+    });
+
+    test.each(['time', 'workspace'])('键盘打开 %s 分组菜单后可直接操作并将焦点交还标题', (view) => {
+        setupUnreadGroup();
+        sidebar._taskView = view;
+        sidebar._pinnedTasksLoading = false;
+        sidebar.reloadTaskList();
+        const titleSelector = view === 'time' ? '.sb-date-title' : '.sb-task-group > summary';
+        const title = sidebar.querySelector(titleSelector);
+        const focus = jest.spyOn(HTMLElement.prototype, 'focus');
+        try {
+            expect(dispatchMenuKey(title, 'F10', true).defaultPrevented).toBe(true);
+            const firstItem = sidebar.querySelector('[data-action="goto-unread"]');
+            expect(firstItem).not.toBeNull();
+            expect(focus.mock.contexts.at(-1)).toBe(firstItem);
+
+            sidebar.reloadTaskList();
+            const replacement = sidebar.querySelector(titleSelector);
+            expect(replacement).not.toBe(title);
+            expect(dispatchMenuKey(firstItem, 'Escape').defaultPrevented).toBe(true);
+            expect(firstItem.isConnected).toBe(false);
+            expect(focus.mock.contexts.at(-1)).toBe(replacement);
+
+            expect(dispatchMenuKey(replacement, 'ContextMenu').defaultPrevented).toBe(true);
+            const activeElement = Object.getOwnPropertyDescriptor(document, 'activeElement');
+            try {
+                focus.mockImplementation(function (this: HTMLElement) {
+                    Object.defineProperty(document, 'activeElement', { configurable: true, value: this });
+                });
+                sidebar.querySelector('[data-action="mark-group-read"]').click();
+                expect(sidebar.querySelector('.sb-group-badge')).toBeNull();
+                expect(document.activeElement).toBe(sidebar.querySelector(titleSelector));
+            } finally {
+                if (activeElement) Object.defineProperty(document, 'activeElement', activeElement);
+                else Reflect.deleteProperty(document, 'activeElement');
+            }
+        } finally {
+            focus.mockRestore();
+        }
+    });
+
+    test('分组菜单和应用菜单连续打开时互相替换', () => {
+        setupUnreadGroup();
+        const title = sidebar.querySelector('[data-group-id="today"] .sb-date-title');
+        sidebar._showAppContextMenu(40, 60, 'browser', 'builtin');
+        expect(sidebar.querySelector('#app-context-menu')).not.toBeNull();
+
+        dispatchContextMenu(title);
+        expect(sidebar.querySelector('#app-context-menu')).toBeNull();
+        expect(sidebar.querySelector('#task-group-context-menu')).not.toBeNull();
+
+        sidebar._showAppContextMenu(40, 60, 'browser', 'builtin');
+        expect(sidebar.querySelector('#task-group-context-menu')).toBeNull();
+        expect(sidebar.querySelector('#app-context-menu')).not.toBeNull();
+    });
+
+    test('应用菜单仅为可在独立窗口挂载的应用提供新窗口动作', () => {
+        const registry = window.applicationRegistryAPI;
+        const openInNewWindow = jest.fn();
+        window.applicationRegistryAPI = { ...registry, openInNewWindow } as typeof registry;
+        try {
+            sidebar._showAppContextMenu(40, 60, 'browser', 'builtin');
+            expect(sidebar.querySelector('#app-context-menu [data-action="open"]')).not.toBeNull();
+            expect(sidebar.querySelector('#app-context-menu [data-action="new-window"]')).toBeNull();
+
+            sidebar._showAppContextMenu(40, 60, 'appmgr', 'builtin');
+            sidebar.querySelector('#app-context-menu [data-action="new-window"]').click();
+            expect(openInNewWindow).toHaveBeenCalledWith('appmgr');
+            expect(sidebar.querySelector('#app-context-menu')).toBeNull();
+        } finally {
+            window.applicationRegistryAPI = registry;
+        }
+    });
+
+    test('替换菜单时在新菜单注册前移除旧菜单的文档监听', () => {
+        setupUnreadGroup();
+        const addListener = jest.spyOn(document, 'addEventListener');
+        const removeListener = jest.spyOn(document, 'removeEventListener');
+        try {
+            dispatchContextMenu(sidebar.querySelector('[data-task_id="unread-newest"]'));
+            jest.advanceTimersByTime(1);
+            const oldListener = addListener.mock.calls.find(
+                ([type, , options]) => type === 'click' && options === true
+            );
+            expect(oldListener).toBeDefined();
+
+            dispatchContextMenu(sidebar.querySelector('[data-group-id="today"] .sb-date-title'));
+            expect(removeListener).toHaveBeenCalledWith(...oldListener!);
+            const newMenu = sidebar.querySelector('#task-group-context-menu');
+            expect(newMenu).not.toBeNull();
+            newMenu.querySelector('[data-action="goto-unread"]').click();
+            expect(window.globalControlAPI.openTask).toHaveBeenCalledWith('unread-newest');
+        } finally {
+            addListener.mockRestore();
+            removeListener.mockRestore();
+        }
+    });
+
+    test('菜单被替换或侧栏卸载后不会延迟注册已关闭菜单的监听', () => {
+        setupUnreadGroup();
+        const addListener = jest.spyOn(document, 'addEventListener');
+        const removeListener = jest.spyOn(document, 'removeEventListener');
+        try {
+            const title = sidebar.querySelector('[data-group-id="today"] .sb-date-title');
+            dispatchContextMenu(title);
+            dispatchContextMenu(title);
+            jest.advanceTimersByTime(1);
+
+            const listeners = addListener.mock.calls.filter(
+                ([type, , options]) => type === 'click' && options === true
+            );
+            expect(listeners).toHaveLength(1);
+            sidebar.remove();
+            expect(removeListener).toHaveBeenCalledWith(...listeners[0]);
+        } finally {
+            addListener.mockRestore();
+            removeListener.mockRestore();
+        }
+    });
+
+    test('右键「跳转到未读任务」打开该分组里最新的未读任务', () => {
+        setupUnreadGroup();
+        dispatchContextMenu(sidebar.querySelector('[data-group-id="today"] .sb-date-title'));
+        sidebar.querySelector('#task-group-context-menu [data-action="goto-unread"]').click();
+
+        expect(window.globalControlAPI.openTask).toHaveBeenCalledWith('unread-newest');
+        expect(sidebar.querySelector('#task-group-context-menu')).toBeNull();
+    });
+
+    test('右键「全部标为已读」清空该分组的未读并持久化', () => {
+        setupUnreadGroup();
+        dispatchContextMenu(sidebar.querySelector('[data-group-id="today"] .sb-date-title'));
+        sidebar.querySelector('#task-group-context-menu [data-action="mark-group-read"]').click();
+
+        expect(sidebar.querySelector('.sb-group-badge')).toBeNull();
+        expect(sidebar.querySelectorAll('.sb-task-result.is-unread')).toHaveLength(0);
+        const persisted = JSON.parse(storage.get('opendesk-sidebar-read-completions') || '{}');
+        expect(Object.keys(persisted).sort()).toEqual(['unread-newest', 'unread-older']);
+        // 重建列表后依然是已读
+        sidebar.reloadTaskList();
+        expect(sidebar.querySelector('.sb-group-badge')).toBeNull();
+    });
+
+    test('工作空间分组的右键菜单在原有条目之外并入这两个阅读动作', () => {
+        setupUnreadGroup();
+        sidebar._pinnedTaskIds = new Set();
+        sidebar._pinnedTasksLoading = false;
+        sidebar._taskView = 'workspace';
+        try {
+            sidebar.reloadTaskList();
+            dispatchContextMenu(sidebar.querySelector('.sb-task-group.is-workspace > summary'));
+
+            const menu = sidebar.querySelector('#workspace-context-menu');
+            const actions = [...menu.querySelectorAll('.ctx-item')].map((item) => item.dataset.action);
+            expect(actions.slice(0, 2)).toEqual(['goto-unread', 'mark-group-read']);
+            // 原有条目仍在
+            expect(actions).toContain('create-task');
+            expect(actions).toContain('delete-workspace-tasks');
+
+            menu.querySelector('[data-action="mark-group-read"]').click();
+            expect(sidebar.querySelector('.sb-group-badge')).toBeNull();
+        } finally {
+            sidebar._taskView = 'time';
+        }
+    });
+
+    test('工作空间分组的未读标记紧跟文件夹名，与时间视图同一套文案', () => {
+        sidebar.taskList = [
+            {
+                task_id: 'folder-unread',
+                task_name: 'Task',
+                workspace: '/projects/OpenDesk',
+                task_status: 'completed',
+                finished_at: ts(-1),
+                updated_at: ts(1)
+            }
+        ];
+        mainProcessView.parentById = new Map(sidebar.taskList.map((task: any) => [task.task_id, task.parent_id]));
+        sidebar._pinnedTaskIds = new Set();
+        sidebar._pinnedTasksLoading = false;
+        sidebar._taskView = 'workspace';
+        try {
+            sidebar.reloadTaskList();
+            const summary = sidebar.querySelector('.sb-task-group.is-workspace > summary');
+            expect(summary.querySelector('.sb-group-badge').textContent).toBe('(1 未读)');
+            const inline = [...summary.children].map((node: Element) => node.getAttribute('class'));
+            expect(inline.slice(0, 3)).toEqual([
+                'sb-history-icon sb-workspace-icon',
+                'sb-workspace-name',
+                'sb-group-badge'
+            ]);
+        } finally {
+            sidebar._taskView = 'time';
+        }
     });
 
     test('工作空间分组的运行中标记紧跟文件夹名，与时间视图同一套文案', () => {
@@ -1805,13 +2217,13 @@ describe('sidebar task history', () => {
         try {
             sidebar.reloadTaskList();
             const summary = sidebar.querySelector('.sb-task-group.is-workspace > summary');
-            expect(summary.querySelector('.sb-group-running').textContent).toBe('(1 运行中)');
+            expect(summary.querySelector('.sb-group-badge').textContent).toBe('(1 运行中)');
             // 名字 → 标记 → 箭头，顺序与日期分组一致（SVG 节点的 className 是 SVGAnimatedString，取 class 属性）
             const inline = [...summary.children].map((node: Element) => node.getAttribute('class'));
             expect(inline.slice(0, 3)).toEqual([
                 'sb-history-icon sb-workspace-icon',
                 'sb-workspace-name',
-                'sb-group-running'
+                'sb-group-badge'
             ]);
             expect(inline[3]).toBe('sb-workspace-chevron');
         } finally {

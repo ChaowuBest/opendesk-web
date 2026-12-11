@@ -33,6 +33,7 @@ import { initFeatureState, isFeatureDisabled, isApplicationDisabledByFeature, on
 import {
     buildSidebarTaskGroups,
     countGroupRunningTasks,
+    countGroupUnreadTasks,
     countSidebarVisibleRootTasks,
     getTaskActivityTimestamp,
     getSidebarRecentRootTasks,
@@ -76,6 +77,9 @@ const HISTORY_ICON_PATHS = {
         '<path class="sb-folder-open" d="M3.5 17.5V6.8a2 2 0 0 1 2-2H9l2 2h7a2 2 0 0 1 2 2v1.5M5.2 20h12.5a2 2 0 0 0 1.8-1.2l2.3-6.7a1.3 1.3 0 0 0-1.2-1.7H8.7a2 2 0 0 0-1.8 1.1l-3 5.9A1.8 1.8 0 0 0 5.2 20Z"/>',
     task: '<path d="M5.5 17.3 4 20l4-1.6c1.2.5 2.5.7 4 .7 4.5 0 8-3.1 8-7s-3.5-7-8-7-8 3.1-8 7c0 2 .6 3.6 1.5 5.2Z"/>',
     pin: '<g transform="rotate(42 12 12)"><path class="sb-history-pin-head" d="M8.5 3.5h7a1 1 0 0 1 1 1v1.3l-1.7 1.5v4.1l1.5 2.1V15H7.7v-1.5l1.5-2.1V7.3L7.5 5.8V4.5a1 1 0 0 1 1-1Z"/><path d="M12 15v6"/></g>',
+    calendar:
+        '<rect class="sb-calendar-frame" x="3.5" y="5" width="17" height="15.5" rx="2.5"/>' +
+        '<path d="M3.5 9.5h17M8.5 3.5V7M15.5 3.5V7"/>',
     trash: '<path d="M4.5 7h15m-10-2V3.8h5V5M6.5 7l.9 11.4a2 2 0 0 0 2 1.8h5.2a2 2 0 0 0 2-1.8L17.5 7m-7.3 3.5v6m3.6-6v6"/>',
     globe: '<circle cx="12" cy="12" r="8.5"/><ellipse cx="12" cy="12" rx="3.5" ry="8.5"/><path d="M3.5 12h17"/>',
     running: '<circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 1.8"/>',
@@ -428,6 +432,7 @@ class SideBar extends HTMLElement {
             this._featuresUnsubscribe = null;
         }
         this._dismissMultiSelectMenu();
+        this._dismissContextMenu();
         this._taskSearchDialog?.destroy();
         this._taskSearchDialog = null;
         this._dismissRecentTasksMenu();
@@ -1603,6 +1608,11 @@ class SideBar extends HTMLElement {
         const stamp = this._getUnreadResultStamp(task);
         if (stamp === undefined || Date.parse(stamp) > openedAt) return false;
         this._readCompletions.set(taskId, stamp);
+        this._persistReadCompletions();
+        return true;
+    }
+
+    _persistReadCompletions() {
         try {
             localStorage.setItem(
                 READ_COMPLETIONS_STORAGE_KEY,
@@ -1611,7 +1621,6 @@ class SideBar extends HTMLElement {
         } catch {
             // Keep the read state available for this session if persistence fails.
         }
-        return true;
     }
 
     _revealCurrentTask(container, didRender) {
@@ -1671,15 +1680,94 @@ class SideBar extends HTMLElement {
     }
 
     _dismissContextMenu() {
-        const existing = this.querySelector('#task-context-menu');
-        if (existing) existing.remove();
-        const wsMenu = this.querySelector('#workspace-context-menu');
-        if (wsMenu) wsMenu.remove();
+        const cleanup = this._contextMenuCleanup;
+        this._contextMenuCleanup = null;
+        cleanup?.();
     }
 
-    _dismissAppContextMenu() {
-        const existing = this.querySelector('#app-context-menu');
-        if (existing) existing.remove();
+    _attachContextMenu(menu, x, y) {
+        this.appendChild(menu);
+
+        // menu 挂在 #app-root 子树内，fixed 坐标原点是内容区而非视口（见 window-frame.ts）
+        const origin = fixedLayerOrigin(menu);
+        menu.style.left = `${x - origin.x}px`;
+        menu.style.top = `${y - origin.y}px`;
+
+        requestAnimationFrame(() => {
+            if (!menu.isConnected) return;
+            const view = visibleViewportRect();
+            const rect = menu.getBoundingClientRect();
+            if (rect.right > view.right) {
+                menu.style.left = `${Math.max(view.left, view.right - rect.width - 8) - origin.x}px`;
+            }
+            if (rect.bottom > view.bottom) {
+                menu.style.top = `${Math.max(view.top, view.bottom - rect.height - 8) - origin.y}px`;
+            }
+        });
+
+        const doc = menu.ownerDocument;
+        const dismissHandler = (event) => {
+            if (!menu.contains(event.target)) this._dismissContextMenu();
+        };
+        const timer = setTimeout(() => doc.addEventListener('click', dismissHandler, true), 0);
+        this._contextMenuCleanup = () => {
+            clearTimeout(timer);
+            doc.removeEventListener('click', dismissHandler, true);
+            menu.remove();
+        };
+    }
+
+    /**
+     * 构造并挂载一个 .ctx-menu 上下文菜单（与任务行右键菜单同一套 DOM 与视觉）。
+     *
+     * @param {number} x 视口坐标（由调用方从 contextmenu 事件取）
+     * @param {number} y
+     * @param {{ id: string, items: Array<{ id: string, icon: string, label: string, danger?: boolean, sepBefore?: boolean }>, actions: Record<string, () => void>, restoreFocus?: () => void }} options
+     *        items 决定条目与顺序，sepBefore 表示本条之前插一条分隔线；actions 按 data-action 绑定点击。
+     */
+    _mountContextMenu(x, y, { id, items, actions, restoreFocus }) {
+        this._dismissContextMenu();
+        this._dismissMultiSelectMenu();
+
+        const menu = document.createElement('div');
+        menu.id = id;
+        menu.className = 'ctx-menu';
+        menu.style.minWidth = '180px';
+        menu.innerHTML = items
+            .map((item) => {
+                const sep = item.sepBefore ? '<div class="ctx-divider"></div>' : '';
+                const itemCls = `ctx-item${item.danger ? ' danger' : ''}`;
+                return (
+                    `${sep}<button class="${itemCls}" data-action="${item.id}">` +
+                    `<span class="ctx-icon-sm"><i class="${item.icon}"></i></span>` +
+                    `<span class="ctx-label">${escapeHtml(item.label)}</span></button>`
+                );
+            })
+            .join('');
+
+        const closeFromMenu = () => {
+            this._dismissContextMenu();
+            restoreFocus?.();
+        };
+        for (const [action, handler] of Object.entries(actions)) {
+            menu.querySelector(`[data-action="${action}"]`)?.addEventListener('click', () => {
+                closeFromMenu();
+                handler();
+            });
+        }
+        if (restoreFocus) {
+            menu.addEventListener('keydown', (event) => {
+                if (event.key !== 'Escape') return;
+                event.preventDefault();
+                event.stopPropagation();
+                closeFromMenu();
+            });
+            menu.addEventListener('focusout', (event) => {
+                if (menu.isConnected && !menu.contains(event.relatedTarget)) this._dismissContextMenu();
+            });
+        }
+        this._attachContextMenu(menu, x, y);
+        if (restoreFocus) menu.querySelector('.ctx-item')?.focus({ preventScroll: true });
     }
 
     _dismissDebugMenu() {
@@ -1982,94 +2070,49 @@ class SideBar extends HTMLElement {
     }
 
     _showAppContextMenu(x, y, bundleName, appSource) {
-        this._dismissAppContextMenu();
-
-        const menu = document.createElement('div');
-        menu.id = 'app-context-menu';
-        menu.className = 'ctx-menu';
-        menu.style.minWidth = '180px';
-
         const isUserApp = appSource === 'user';
         const items = [
-            { id: 'open', icon: 'fa-solid fa-arrow-right', label: escapeHtml(this._t('renderer.sidebar.appMenu.open')) }
+            { id: 'open', icon: 'fa-solid fa-arrow-right', label: this._t('renderer.sidebar.appMenu.open') }
         ];
         // 浏览器应用依赖 webview（iframe 内不可用），只能内联挂载在主窗口，不提供独立窗口入口
         if (bundleName !== 'browser') {
             items.push({
                 id: 'new-window',
                 icon: 'fa-solid fa-external-link-alt',
-                label: escapeHtml(this._t('renderer.sidebar.appMenu.newWindow'))
+                label: this._t('renderer.sidebar.appMenu.newWindow')
             });
         }
         if (isUserApp) {
             items.push({
                 id: 'edit',
                 icon: 'fa-solid fa-pen-to-square',
-                label: escapeHtml(this._t('renderer.sidebar.appMenu.edit'))
+                label: this._t('renderer.sidebar.appMenu.edit'),
+                sepBefore: true
             });
         }
 
-        menu.innerHTML = items
-            .map((item, i) => {
-                const needSep = i > 0 && item.id === 'edit';
-                const sep = needSep ? '<div class="ctx-divider"></div>' : '';
-                return (
-                    `${sep}<button class="ctx-item" data-action="${item.id}">` +
-                    `<span class="ctx-icon-sm"><i class="${item.icon}"></i></span>` +
-                    `<span class="ctx-label">${item.label}</span></button>`
-                );
-            })
-            .join('');
-
-        this.appendChild(menu);
-
-        // menu 挂在 #app-root 子树内，fixed 坐标原点是内容区而非视口（见 window-frame.ts）
-        const origin = fixedLayerOrigin(menu);
-        menu.style.left = `${x - origin.x}px`;
-        menu.style.top = `${y - origin.y}px`;
-
-        requestAnimationFrame(() => {
-            const view = visibleViewportRect();
-            const rect = menu.getBoundingClientRect();
-            if (rect.right > view.right) {
-                menu.style.left = `${view.right - rect.width - 8 - origin.x}px`;
-            }
-            if (rect.bottom > view.bottom) {
-                menu.style.top = `${view.bottom - rect.height - 8 - origin.y}px`;
+        this._mountContextMenu(x, y, {
+            id: 'app-context-menu',
+            items,
+            actions: {
+                open: () => {
+                    window.globalControlAPI.openApplication(bundleName);
+                    this._dismissAppPopover();
+                },
+                'new-window': () => {
+                    this._dismissAppPopover();
+                    window.applicationRegistryAPI.openInNewWindow(bundleName);
+                },
+                edit: () => {
+                    this._dismissAppPopover();
+                    window.globalControlAPI.openApplication('appmgr');
+                    // 延迟通知 appmgr 打开编辑界面
+                    setTimeout(() => {
+                        document.dispatchEvent(new CustomEvent('appmgr:editApp', { detail: { bundleName } }));
+                    }, 300);
+                }
             }
         });
-
-        menu.querySelector('[data-action="open"]').addEventListener('click', () => {
-            this._dismissAppContextMenu();
-            window.globalControlAPI.openApplication(bundleName);
-            this._dismissAppPopover();
-        });
-
-        menu.querySelector('[data-action="new-window"]')?.addEventListener('click', () => {
-            this._dismissAppContextMenu();
-            this._dismissAppPopover();
-            window.applicationRegistryAPI.openInNewWindow(bundleName);
-        });
-
-        if (isUserApp) {
-            menu.querySelector('[data-action="edit"]').addEventListener('click', () => {
-                this._dismissAppContextMenu();
-                this._dismissAppPopover();
-                window.globalControlAPI.openApplication('appmgr');
-                // 延迟通知 appmgr 打开编辑界面
-                setTimeout(() => {
-                    document.dispatchEvent(new CustomEvent('appmgr:editApp', { detail: { bundleName } }));
-                }, 300);
-            });
-        }
-
-        const dismissHandler = (e) => {
-            if (!menu.contains(e.target)) {
-                this._dismissAppContextMenu();
-                document.removeEventListener('click', dismissHandler, true);
-            }
-        };
-        setTimeout(() => document.addEventListener('click', dismissHandler, true), 0);
     }
 
     _getPinTarget(taskId, byId = new Map(this._getFilteredTaskList().map((task) => [task.task_id, task]))) {
@@ -2500,24 +2543,6 @@ class SideBar extends HTMLElement {
             })
             .join('');
 
-        this.appendChild(menu);
-
-        // menu 挂在 #app-root 子树内，fixed 坐标原点是内容区而非视口（见 window-frame.ts）
-        const origin = fixedLayerOrigin(menu);
-        menu.style.left = `${x - origin.x}px`;
-        menu.style.top = `${y - origin.y}px`;
-
-        requestAnimationFrame(() => {
-            const view = visibleViewportRect();
-            const rect = menu.getBoundingClientRect();
-            if (rect.right > view.right) {
-                menu.style.left = `${view.right - rect.width - 8 - origin.x}px`;
-            }
-            if (rect.bottom > view.bottom) {
-                menu.style.top = `${view.bottom - rect.height - 8 - origin.y}px`;
-            }
-        });
-
         menu.querySelector('[data-action="pin"]').addEventListener('click', () => {
             this._dismissContextMenu();
             this._togglePinnedTask(taskId);
@@ -2626,26 +2651,21 @@ class SideBar extends HTMLElement {
             submenuBtn.parentElement?.classList.toggle('is-submenu-open');
         });
 
-        const dismissHandler = (e) => {
-            if (!menu.contains(e.target)) {
-                this._dismissContextMenu();
-                document.removeEventListener('click', dismissHandler, true);
-            }
-        };
-        setTimeout(() => document.addEventListener('click', dismissHandler, true), 0);
+        this._attachContextMenu(menu, x, y);
     }
 
-    _showWorkspaceContextMenu(x, y, workspacePath) {
-        this._dismissContextMenu();
+    _showWorkspaceContextMenu(x, y, groupId, restoreFocus) {
+        const workspacePath = groupId.startsWith('workspace:') ? groupId.slice('workspace:'.length) : '';
 
-        const menu = document.createElement('div');
-        menu.id = 'workspace-context-menu';
-        menu.className = 'ctx-menu';
-        menu.style.minWidth = '180px';
-
-        const items = [
-            { id: 'create-task', icon: 'fa-solid fa-plus', label: this._t('renderer.sidebar.createTaskHere') }
-        ];
+        // 分组里有未读结果时把两个阅读动作放在最前面，其余条目顺次下移
+        const readItems = this._groupReadMenuItems(groupId);
+        const items = [...readItems];
+        items.push({
+            id: 'create-task',
+            icon: 'fa-solid fa-plus',
+            label: this._t('renderer.sidebar.createTaskHere'),
+            sepBefore: readItems.length > 0
+        });
         if (workspacePath) {
             items.push({
                 id: 'open-workspace',
@@ -2657,74 +2677,120 @@ class SideBar extends HTMLElement {
             id: 'delete-workspace-tasks',
             icon: 'fa-solid fa-trash',
             label: this._t('renderer.sidebar.deleteWorkspaceAllTasks'),
-            danger: true
+            danger: true,
+            sepBefore: true
         });
 
-        menu.innerHTML = items
-            .map((item, index) => {
-                const needSep = index > 0 && item.id === 'delete-workspace-tasks';
-                const sep = needSep ? '<div class="ctx-divider"></div>' : '';
-                const itemCls = `ctx-item${item.danger ? ' danger' : ''}`;
-                return (
-                    `${sep}<button class="${itemCls}" data-action="${item.id}">` +
-                    `<span class="ctx-icon-sm"><i class="${item.icon}"></i></span>` +
-                    `<span class="ctx-label">${item.label}</span></button>`
-                );
-            })
-            .join('');
-
-        this.appendChild(menu);
-
-        // menu 挂在 #app-root 子树内，fixed 坐标原点是内容区而非视口（见 window-frame.ts）
-        const origin = fixedLayerOrigin(menu);
-        menu.style.left = `${x - origin.x}px`;
-        menu.style.top = `${y - origin.y}px`;
-
-        requestAnimationFrame(() => {
-            const view = visibleViewportRect();
-            const rect = menu.getBoundingClientRect();
-            if (rect.right > view.right) {
-                menu.style.left = `${view.right - rect.width - 8 - origin.x}px`;
-            }
-            if (rect.bottom > view.bottom) {
-                menu.style.top = `${view.bottom - rect.height - 8 - origin.y}px`;
-            }
-        });
-
-        menu.querySelector('[data-action="create-task"]').addEventListener('click', async () => {
-            this._dismissContextMenu();
-            try {
-                const taskId = await window.taskManagerAPI.createTask();
-                if (workspacePath) {
-                    await window.taskManagerAPI.updateTaskWorkspace(taskId, workspacePath);
+        this._mountContextMenu(x, y, {
+            id: 'workspace-context-menu',
+            items,
+            restoreFocus,
+            actions: {
+                ...this._groupReadActions(groupId),
+                'create-task': async () => {
+                    try {
+                        const taskId = await window.taskManagerAPI.createTask();
+                        if (workspacePath) {
+                            await window.taskManagerAPI.updateTaskWorkspace(taskId, workspacePath);
+                        }
+                        window.globalControlAPI.openTask(taskId);
+                        this._updateTaskHighlight(taskId);
+                        this.reloadTaskList();
+                    } catch (error) {
+                        console.error('Failed to create task in workspace:', error);
+                    }
+                },
+                'open-workspace': () => {
+                    if (workspacePath) {
+                        window.fsAPI?.openPath?.(workspacePath)?.catch?.(() => {});
+                    }
+                },
+                'delete-workspace-tasks': async () => {
+                    await this._deleteTasksInWorkspace(workspacePath);
                 }
-                window.globalControlAPI.openTask(taskId);
-                this._updateTaskHighlight(taskId);
-                this.reloadTaskList();
-            } catch (error) {
-                console.error('Failed to create task in workspace:', error);
             }
         });
+    }
 
-        menu.querySelector('[data-action="open-workspace"]')?.addEventListener('click', () => {
+    /**
+     * 日期/置顶分组标题的右键菜单：只装分组级阅读动作。
+     *
+     * 分组里没有未读结果时整块菜单都不弹——空菜单比没有菜单更让人困惑。
+     */
+    _showDateGroupContextMenu(x, y, groupId, restoreFocus) {
+        const items = this._groupReadMenuItems(groupId);
+        if (items.length === 0) {
             this._dismissContextMenu();
-            if (workspacePath) {
-                window.fsAPI?.openPath?.(workspacePath)?.catch?.(() => {});
+            this._dismissMultiSelectMenu();
+            return;
+        }
+        this._mountContextMenu(x, y, {
+            id: 'task-group-context-menu',
+            items,
+            restoreFocus,
+            actions: this._groupReadActions(groupId)
+        });
+    }
+
+    _findTaskGroupById(groupId) {
+        return this._getTaskHistoryGroups().find((candidate) => candidate.id === groupId) || null;
+    }
+
+    /**
+     * 分组内的未读结果任务，顺序沿用分组内的活动时间序（最新的在前）。
+     *
+     * 只算根任务，与标题上的「(N 未读)」同口径（见 countGroupUnreadTasks）：
+     * 子任务行不画未读标记，跳转过去也点不到任何「未读」的东西。
+     */
+    _unreadTasksInGroup(groupId) {
+        const group = this._findTaskGroupById(groupId);
+        if (!group) return [];
+        return group.items.map((item) => item.task).filter((task) => this._getUnreadResultStamp(task) !== undefined);
+    }
+
+    /** 分组级阅读动作的菜单项；没有未读结果时返回空数组。工作空间与日期分组共用这一份顺序与文案。 */
+    _groupReadMenuItems(groupId) {
+        if (this._unreadTasksInGroup(groupId).length === 0) return [];
+        return [
+            { id: 'goto-unread', icon: 'fa-solid fa-eye', label: this._t('renderer.sidebar.gotoUnreadTask') },
+            {
+                id: 'mark-group-read',
+                icon: 'fa-solid fa-check-double',
+                label: this._t('renderer.sidebar.markGroupRead')
             }
-        });
+        ];
+    }
 
-        menu.querySelector('[data-action="delete-workspace-tasks"]').addEventListener('click', async () => {
-            this._dismissContextMenu();
-            await this._deleteTasksInWorkspace(workspacePath);
-        });
-
-        const dismissHandler = (e) => {
-            if (!menu.contains(e.target)) {
-                this._dismissContextMenu();
-                document.removeEventListener('click', dismissHandler, true);
+    /** 与 _groupReadMenuItems 配对的处理函数：点击时才重新取分组，菜单停留期间列表可能已刷新。 */
+    _groupReadActions(groupId) {
+        return {
+            'goto-unread': () => {
+                const target = this._unreadTasksInGroup(groupId)[0];
+                if (!target) return;
+                window.globalControlAPI.openTask(target.task_id);
+                this._updateTaskHighlight(target.task_id);
+            },
+            'mark-group-read': () => {
+                if (this._markGroupResultsRead(groupId) > 0) this.reloadTaskList();
             }
         };
-        setTimeout(() => document.addEventListener('click', dismissHandler, true), 0);
+    }
+
+    /**
+     * 把分组内所有未读结果标为已读，写进与逐条点开同一份已读状态（localStorage 持久化）。
+     *
+     * @returns {number} 实际标为已读的条数
+     */
+    _markGroupResultsRead(groupId) {
+        let count = 0;
+        for (const task of this._unreadTasksInGroup(groupId)) {
+            const stamp = this._getUnreadResultStamp(task);
+            if (stamp === undefined) continue;
+            this._readCompletions.set(task.task_id, stamp);
+            count += 1;
+        }
+        if (count > 0) this._persistReadCompletions();
+        return count;
     }
 
     async _deleteTasksInWorkspace(workspacePath) {
@@ -2996,17 +3062,26 @@ class SideBar extends HTMLElement {
     }
 
     /**
-     * 分组标题后的「(N 运行中)」标记。
+     * 分组标题后的「(N 运行中 · M 未读)」标记。
      *
      * 分类名本身是中性灰，这个标记用底部导航栏激活态的品牌红（--chat-accent）点出
-     * 「本分类里还有任务在跑」。数字为 0 时返回空串，标题与无标记时完全一致。
-     * 计数口径见 countGroupRunningTasks：含子任务，只认 task_status === 'running'。
+     * 「本分类里还有任务在跑 / 还有没看过的结果」。两个数字落在同一个括号里，只有
+     * 其中一项时就是原来的「(N 运行中)」「(M 未读)」，都为 0 时返回空串。
+     * 计数口径见 countGroupRunningTasks（含子任务）与 countGroupUnreadTasks（只数根任务）。
+     * 未读判定直接复用行图标的 _getUnreadResultStamp，保证标题数字与列表里的绿色对勾
+     * 永远同源；点开某条任务后 _markResultRead 会触发重建，数字随之回落。
      */
-    _groupRunningBadge(group) {
-        const count = countGroupRunningTasks(group);
-        if (count === 0) return '';
-        const text = this._t('renderer.sidebar.groupRunningCount', { count });
-        return `<span class="sb-group-running">${escapeHtml(text)}</span>`;
+    _groupStatusBadge(group) {
+        const running = countGroupRunningTasks(group);
+        const unread = countGroupUnreadTasks(group, (task) => this._getUnreadResultStamp(task) !== undefined);
+        if (running === 0 && unread === 0) return '';
+        const text =
+            running > 0 && unread > 0
+                ? this._t('renderer.sidebar.groupRunningAndUnreadCount', { running, unread })
+                : running > 0
+                  ? this._t('renderer.sidebar.groupRunningCount', { count: running })
+                  : this._t('renderer.sidebar.groupUnreadCount', { count: unread });
+        return `<span class="sb-group-badge">${escapeHtml(text)}</span>`;
     }
 
     _workspaceGroupSummary(group) {
@@ -3016,13 +3091,22 @@ class SideBar extends HTMLElement {
         return `
             ${historyIcon('folder', 'sb-workspace-icon')}
             <bdi class="sb-workspace-name" title="${label}">${label}</bdi>
-            ${this._groupRunningBadge(group)}
+            ${this._groupStatusBadge(group)}
             <span class="sb-workspace-chevron" aria-hidden="true">${CHEVRON_RIGHT_SVG}</span>
             ${path ? `<bdi dir="ltr" class="sb-workspace-path" title="${path}">${path}</bdi>` : ''}`;
     }
 
     _buildEmptyTaskHistory() {
         return `<p class="sb-history-empty">${escapeHtml(this._t('renderer.sidebar.noTasks'))}</p>`;
+    }
+
+    /**
+     * 分组标题左侧的分类图标：置顶分类用图钉，今天/更早等按时间划分的分类用日历，
+     * 于是时间视图里每一行分类都有与工作空间视图的文件夹图标同级的图标。
+     * 尺寸、颜色、留白都不在这里定，交给 CSS（与 .sb-workspace-icon 同一条规则）。
+     */
+    _taskGroupIcon(group) {
+        return historyIcon(group.id === 'pinned' ? 'pin' : 'calendar', 'sb-date-group-icon');
     }
 
     _buildTaskGroup(group) {
@@ -3034,9 +3118,10 @@ class SideBar extends HTMLElement {
             </details>`;
         }
         const collapsed = this._collapsedDateGroupIds.has(group.id);
+        const label = escapeHtml(this._taskGroupLabel(group));
         return `<section class="sb-task-group is-date-group" data-group-id="${id}"${collapsed ? ' data-collapsed' : ''}>
             <button type="button" class="sb-date-title" aria-expanded="${!collapsed}">
-                ${escapeHtml(this._taskGroupLabel(group))}${this._groupRunningBadge(group)}<span class="sb-date-chevron">${CHEVRON_RIGHT_SVG}</span>
+                ${this._taskGroupIcon(group)}<bdi class="sb-date-group-name" title="${label}">${label}</bdi>${this._groupStatusBadge(group)}<span class="sb-date-chevron">${CHEVRON_RIGHT_SVG}</span>
             </button>${this._buildTaskGroupBody(group, id, collapsed)}
         </section>`;
     }
@@ -3362,24 +3447,43 @@ class SideBar extends HTMLElement {
                 this._toggleWorkspaceGroupInPlace(details);
                 summary.focus({ preventScroll: true });
             });
-            summary?.addEventListener('contextmenu', (event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                this._showWorkspaceContextMenu(
-                    event.clientX,
-                    event.clientY,
-                    details.dataset.groupId.slice('workspace:'.length)
-                );
-            });
         });
         container.querySelectorAll('.sb-task-group.is-date-group > .sb-date-title').forEach((title) => {
             title.addEventListener('click', () => {
                 this._toggleDateGroup(title.parentElement);
             });
         });
+        container.querySelectorAll('.sb-task-group > :is(summary, .sb-date-title)').forEach((title) => {
+            const groupId = title.parentElement.dataset.groupId;
+            const showMenu = (x, y, restoreFocus) => {
+                if (groupId.startsWith('workspace:')) this._showWorkspaceContextMenu(x, y, groupId, restoreFocus);
+                else this._showDateGroupContextMenu(x, y, groupId, restoreFocus);
+            };
+            // 分组使用自绘菜单；日期分组没有未读时也不弹浏览器原生菜单。
+            title.addEventListener('contextmenu', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                showMenu(event.clientX, event.clientY);
+            });
+            title.addEventListener('keydown', (event) => {
+                if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+                event.preventDefault();
+                event.stopPropagation();
+                const rect = title.getBoundingClientRect();
+                showMenu(rect.left, rect.bottom, () => this._focusTaskGroupTitle(groupId));
+            });
+        });
         container.querySelectorAll('.sb-load-more').forEach((sentinel) => {
             this._bindLoadMoreSentinel(sentinel, container);
         });
+    }
+
+    _focusTaskGroupTitle(groupId) {
+        // 等待菜单操作时，任务更新可能已经替换了原来的标题节点。
+        const title = [...this.querySelectorAll('.sb-task-group > :is(summary, .sb-date-title)')].find(
+            (item) => item.parentElement.dataset.groupId === groupId
+        );
+        title?.focus({ preventScroll: true });
     }
 
     /**
@@ -3515,13 +3619,9 @@ class SideBar extends HTMLElement {
         this._bindSidebarTaskControls(taskListContainer);
         if (focused?.dataset.taskView) {
             listHeader.querySelector(`[data-task-view="${focused.dataset.taskView}"]`)?.focus();
-        } else if (focused?.classList?.contains('sb-date-title')) {
+        } else if (focused?.matches?.('.sb-task-group > :is(summary, .sb-date-title)')) {
             // 分组标题也是可聚焦按钮：状态更新驱动的整树重渲染不能把键盘焦点甩回 body
-            const groupId = focused.closest('.sb-task-group')?.dataset.groupId;
-            const nextTitle = [...groupsContainer.querySelectorAll('.sb-date-title')].find(
-                (item) => item.closest('.sb-task-group')?.dataset.groupId === groupId
-            );
-            nextTitle?.focus({ preventScroll: true });
+            this._focusTaskGroupTitle(focused.parentElement.dataset.groupId);
         } else {
             const previousRow = focused?.closest?.('.task-item');
             const row =

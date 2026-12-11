@@ -1,6 +1,7 @@
 import {
     buildSidebarTaskGroups,
     countGroupRunningTasks,
+    countGroupUnreadTasks,
     countSidebarVisibleRootTasks,
     getSidebarRecentRootTasks,
     getSidebarRunningTasks,
@@ -455,6 +456,39 @@ describe('countGroupRunningTasks', () => {
 
     test('空分组返回 0', () => {
         expect(countGroupRunningTasks({ id: 'pinned', label: 'pinned', items: [] })).toBe(0);
+    });
+});
+
+describe('countGroupUnreadTasks', () => {
+    const unreadIds = new Set(['unread-root']);
+
+    const group: SidebarTaskGroup = {
+        id: 'today',
+        label: 'today',
+        items: [
+            {
+                task: task('unread-root', '2026-07-29T11:00:00'),
+                children: [task('unread-child', '2026-07-29T11:01:00', { parent_id: 'unread-root' })]
+            },
+            { task: task('read-root', '2026-07-29T10:00:00'), children: [] }
+        ]
+    };
+
+    test('按传入的未读判定统计根任务', () => {
+        expect(countGroupUnreadTasks(group, (candidate) => unreadIds.has(candidate.task_id))).toBe(1);
+    });
+
+    test('未读判定全部为假时返回 0，标题不显示标记', () => {
+        expect(countGroupUnreadTasks(group, () => false)).toBe(0);
+    });
+
+    test('只数根任务：子任务行不画未读标记，计入会得到列表里找不到的数字', () => {
+        const onlyChildrenUnread = (candidate: SidebarTask) => candidate.task_id === 'unread-child';
+        expect(countGroupUnreadTasks(group, onlyChildrenUnread)).toBe(0);
+    });
+
+    test('空分组返回 0', () => {
+        expect(countGroupUnreadTasks({ id: 'pinned', label: 'pinned', items: [] }, () => true)).toBe(0);
     });
 });
 

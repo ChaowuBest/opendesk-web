@@ -2303,19 +2303,22 @@ html[data-theme='dark'] .sb-running-spinner {
     /* 内置 HarmonyOS Sans 只有常规字重，用细描边让 500 字重可辨。 */
     -webkit-text-stroke-width: 0.2px;
 }
-/* 分组标题后的「(N 运行中)」：分类名是中性灰，只有这串数字用强调色，
+/* 分组标题后的「(N 运行中 · M 未读)」：分类名是中性灰，只有这串数字用强调色，
    取底部导航栏激活态同一枚 --chat-accent（浅色 #df4436 / 深色 #e8563f），
    让「这个分类里还有任务在跑」与「当前所在页面」在侧栏里是同一种视觉语言。
+   运行中与未读共用同一串文字和同一枚颜色：一个括号里说完，不拆成两段彩色标记。
    字号降一档到 --fs-xs：它只是标题的补充信息，不能盖过分类名本身。
    字重保持 500 与分类名一致，但去掉分类名那 0.2px 细描边——小字号下描边会让
    彩色文字发虚，红色本身已经足够醒目。
-   flex:none + nowrap：标题超长时由分类名（.sb-workspace-name）省略，数字始终完整。 */
-.sb-group-running {
+   状态太长时可换行，给分组名与折叠箭头留出空间。 */
+.sb-group-badge {
     flex: none;
+    max-inline-size: 55%;
     color: var(--chat-accent);
     font-size: var(--fs-xs);
     font-weight: 500;
-    white-space: nowrap;
+    white-space: normal;
+    overflow-wrap: anywhere;
     -webkit-text-stroke-width: 0;
 }
 .sb-history-modes {
@@ -2452,6 +2455,7 @@ button.sb-date-title {
 }
 .sb-date-title .sb-date-chevron {
     display: inline-block;
+    flex: none;
     /* 与分类名称拉开一档间距，箭头不是文字的一部分 */
     margin-inline-start: 5px;
     inline-size: 1em;
@@ -2599,7 +2603,11 @@ button.sb-date-title {
 .sb-history-icon {
     flex: none;
 }
+/* 分类图标（置顶的图钉、今天/更早的日历）与工作空间文件夹图标共用同一个 15px 图标槽：
+   两处标题行的 min-height/padding/gap 已经取同一组值，图标尺寸再对齐，
+   切换时间/工作空间视图时分类名的水平起点才不会左右跳。 */
 .sb-workspace-icon,
+.sb-date-group-icon,
 .sb-task-row .sb-history-task-icon,
 .sb-task-row .sb-task-result {
     display: grid;
@@ -2921,6 +2929,7 @@ button.sb-task-name:focus-visible {
     text-align: end;
     white-space: nowrap;
 }
+.sb-date-group-name,
 .sb-workspace-name {
     min-width: 0;
     overflow: hidden;
@@ -2978,6 +2987,9 @@ button.sb-task-name:focus-visible {
     font-size: var(--fs-xs);
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+.sb-group-badge ~ .sb-workspace-path {
+    flex-shrink: 4;
 }
 
 .sb-load-more {
