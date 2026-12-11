@@ -40,6 +40,13 @@ import { xlsxLoader } from '../../../loader/xlsx.js';
 import { prepareHostResource } from '../../../../platforms/runtime.js';
 import { detectEncoding, decodeBuffer } from '../../terminal/encoding.js';
 import { resolveSpreadsheetLocale } from './spreadsheet-locale.js';
+import {
+    SPREADSHEET_DEFAULT_INDEX_CHARS,
+    SPREADSHEET_MAX_COLUMNS,
+    SPREADSHEET_MAX_FULL_TEXT_CHARS,
+    readSpreadsheetBuffer
+} from './spreadsheet-limits.js';
+import { readSpreadsheetSample } from './spreadsheet-sample.js';
 
 function getLogger() {
     return staticLogger;
@@ -319,24 +326,36 @@ async function extractSpreadsheetText(buffer, { locale, indexLimits }, filePath)
     );
     const resolvedLocale = locale === undefined ? undefined : resolveSpreadsheetLocale(locale);
     const date1904 = Boolean(workbook.Workbook?.WBProps?.date1904);
+    return renderSpreadsheetText(
+        XLSX,
+        workbook.SheetNames.map((sheetName) => ({ name: sheetName, sheet: workbook.Sheets[sheetName] })),
+        { locale: resolvedLocale, date1904, indexLimits, filePath }
+    );
+}
+
+/**
+ * 把 sheets 渲染成索引文本。
+ * SheetJS 全量解析与流式样本解析共用这一处渲染逻辑，格式化行为不会漂移。
+ * @param {any} XLSX
+ * @param {{ name: string, sheet: object | null | undefined }[]} sheets
+ * @param {{ locale: string | undefined, date1904: boolean, indexLimits?: object, filePath: string, sheetCount?: number }} context
+ * @returns {string | null}
+ */
+function renderSpreadsheetText(XLSX, sheets, { locale, date1904, indexLimits, filePath, sheetCount = sheets.length }) {
     const parts = [];
-    let remaining = indexLimits?.maxChars ?? Infinity;
-    for (const sheetName of workbook.SheetNames) {
-        const title = workbook.SheetNames.length > 1 ? `[${sheetName}]\n` : '';
+    let remaining = Math.min(indexLimits?.maxChars ?? Infinity, SPREADSHEET_MAX_FULL_TEXT_CHARS);
+    for (const { name, sheet } of sheets) {
+        const title = sheetCount > 1 ? `[${name}]\n` : '';
         const header = parts.length ? '\n\n' + title : title;
-        for (const part of sheetTextParts(
-            XLSX,
-            workbook.Sheets[sheetName],
-            header,
-            resolvedLocale,
-            date1904,
-            indexLimits
-        )) {
+        for (const part of sheetTextParts(XLSX, sheet, header, locale, date1904, indexLimits)) {
+            // 表格稀疏时，TSV 的空列填充可能远大于原始 XML。工具读取通过现有错误提示报告超限。
+            if (!indexLimits && part.length > remaining) {
+                getLogger().warn(`[parser] spreadsheet exceeds the full text budget: ${filePath}`);
+                return null;
+            }
             remaining = appendTextPart(parts, part, remaining);
-            if (remaining === 0) {
-                getLogger().warn(
-                    `[filemgr] spreadsheet index text reached limit file=${filePath} limit=${indexLimits.maxChars}`
-                );
+            if (indexLimits && remaining === 0) {
+                getLogger().warn(`[filemgr] spreadsheet index text reached limit file=${filePath}`);
                 return parts.join('');
             }
         }
@@ -345,8 +364,10 @@ async function extractSpreadsheetText(buffer, { locale, indexLimits }, filePath)
 }
 
 function* sheetTextParts(XLSX, sheet, header, locale, date1904, indexLimits) {
-    if (!sheet['!ref']) return;
+    // 缺失或读取失败的 sheet 会让 sheet 对象为空，不能让它把整本工作簿的内容吞掉
+    if (!sheet || !sheet['!ref']) return;
     const range = XLSX.utils.decode_range(sheet['!ref']);
+    if (range.s.c < 0 || range.e.c >= SPREADSHEET_MAX_COLUMNS) return;
     // SheetJS stores cells by address. A sparse sheet can declare millions of empty rows in !ref.
     const rows = new Map();
     for (const address of Object.keys(sheet)) {
@@ -461,6 +482,11 @@ function formatLocalizedNumber(XLSX, format, value, locale, date1904) {
 }
 
 function formatCellValue(XLSX, cell, locale, date1904) {
+    // 索引路径（无 locale）一律交给 SheetJS 的 format_cell：
+    // 它优先复用已有 w（流式阶段已按工作簿的日期系统算好），没有 w 时自己格式化。
+    // 全量解析同样如此——SheetJS 读文件时就把 1904 工作簿的 w 算对了。
+    // 不要在这里自行短路或改写格式码：那会让索引路径与工具读取走出两套分支，
+    // 也会让「只格式化被请求的单元格」这条约束失效。
     if (locale === undefined) return String(XLSX.utils.format_cell(cell) ?? '');
     if (cell.f && (cell.t === 'z' || cell.v === undefined || cell.v === null)) return `=${cell.f}`;
     if (cell.t === 'n' && typeof cell.v === 'number') {
@@ -472,6 +498,76 @@ function formatCellValue(XLSX, cell, locale, date1904) {
         }
     }
     return String(XLSX.utils.format_cell(cell) ?? '');
+}
+
+/**
+ * 表格文件提取入口：先按解压预算分流，再选择全量解析或流式样本解析。
+ *
+ * xlsx 是 zip 容器，压缩后体积与解析开销没有稳定关系（实测 20MB 可解压出 1.8GB）。
+ * 因此按「谁真的会把数据读进内存」分别设闸：
+ *   1. 索引调用（带 maxRowsPerSheet）走流式，读取量由行数和实际解压字节约束——
+ *      否则 10 万行以上的正常报表会连表头都拿不到，索引直接失明；
+ *   2. 工具读取（无 indexLimits）走 SheetJS 全量解析，必须先过解压预算，
+ *      超限则拒绝全量解析，上层退化为文件名索引。
+ * @param {string} filePath
+ * @param {{ locale?: string, indexLimits?: { maxChars?: number, maxRowsPerSheet?: number } }} options
+ * @returns {Promise<string | null>}
+ */
+async function extractSpreadsheet(filePath, options) {
+    const XLSX = await xlsxLoader.ensure();
+    const resolvedLocale = options.locale === undefined ? undefined : resolveSpreadsheetLocale(options.locale);
+    const maxRowsPerSheet = options.indexLimits?.maxRowsPerSheet;
+
+    if (typeof maxRowsPerSheet === 'number' && maxRowsPerSheet > 0) {
+        const sampled = await extractSpreadsheetSample(filePath, options, {
+            XLSX,
+            resolvedLocale,
+            maxRowsPerSheet
+        });
+        if (sampled !== undefined) return sampled;
+        // undefined 表示流式路径不适用（xls、无法识别的容器、读取失败），继续走全量解析
+    }
+
+    const buffer = await readSpreadsheetBuffer(filePath);
+    if (!buffer) {
+        getLogger().warn(`[parser] spreadsheet exceeds the full read budget: ${filePath}`);
+        return null;
+    }
+
+    return await extractSpreadsheetText(buffer, { locale: options.locale, indexLimits: options.indexLimits }, filePath);
+}
+
+/**
+ * 走流式样本解析。
+ * @returns {Promise<string | undefined>} undefined 表示流式路径不适用，调用方应回落全量解析
+ */
+async function extractSpreadsheetSample(filePath, options, { XLSX, resolvedLocale, maxRowsPerSheet }) {
+    let sample;
+    try {
+        sample = await readSpreadsheetSample(filePath, {
+            maxRowsPerSheet,
+            // 达到文本预算就停止构建工作表，原始样本另有实际解压字节和单元格预算。
+            maxChars: options.indexLimits?.maxChars ?? SPREADSHEET_DEFAULT_INDEX_CHARS,
+            // 数值单元格的 w 要按本工作簿的日期系统预算，SSF 是唯一能显式接 date1904 的入口
+            SSF: XLSX.SSF
+        });
+    } catch (error) {
+        // 流式解析对 xls（OLE 复合文档）等非 zip 容器必然失败，交给全量解析
+        getLogger().warn(`[parser] streaming sample failed for ${filePath}: ${error.message}; falling back`);
+        return undefined;
+    }
+    // 没有 OOXML 结构（例如 ods 改名成 .xlsx）：流式拿不到 sheet，交给 SheetJS 内容嗅探
+    if (sample.unsupported) return undefined;
+    return renderSpreadsheetText(XLSX, sample.sheets, {
+        locale: resolvedLocale,
+        date1904: sample.date1904,
+        indexLimits: {
+            ...options.indexLimits,
+            maxChars: options.indexLimits?.maxChars ?? SPREADSHEET_DEFAULT_INDEX_CHARS
+        },
+        sheetCount: sample.sheetCount,
+        filePath
+    });
 }
 
 /** 确保 @sharp9/ofdjs 在 Node.js 中的 DOMParser 已初始化 */
@@ -681,8 +777,7 @@ export async function extractText(filePath, options = {}) {
         }
 
         if (SPREADSHEET_EXTS.has(ext)) {
-            const buffer = await fs.promises.readFile(filePath);
-            return await extractSpreadsheetText(buffer, options, filePath);
+            return await extractSpreadsheet(filePath, options);
         }
 
         if (ext === 'pptx') {

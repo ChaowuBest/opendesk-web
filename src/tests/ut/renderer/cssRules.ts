@@ -58,17 +58,31 @@ export function ruleBody(css: string, selector: string): string {
 }
 
 /**
- * 提取选择器组中包含给定片段的所有规则体（按书写顺序）。
+ * 提取选择器组中包含给定片段的所有规则（按书写顺序），保留选择器。
  * 适用"某元素的所有规则都不许出现某属性"这类断言：按片段匹配可以覆盖
  * `#foo, .bar {…}`、`#foo.extra {…}`、`.wrap #foo {…}` 以及 @media 内的同名规则。
  * 调用方需自行断言返回值非空，否则"禁止出现"的断言会恒真。
  */
-export function ruleBodiesIncluding(css: string, selectorFragment: string): string[] {
-    const bodies: string[] = [];
+function rulesIncluding(css: string, selectorFragment: string): CssRule[] {
+    const rules: CssRule[] = [];
     for (const rule of iterateRules(css)) {
-        if (rule.selectors.some((selector) => selector.includes(selectorFragment))) bodies.push(rule.body);
+        if (rule.selectors.some((selector) => selector.includes(selectorFragment))) rules.push(rule);
     }
-    return bodies;
+    return rules;
+}
+
+/**
+ * 提取全部扁平规则（按书写顺序），保留选择器。
+ * 适用需要自行挑选目标规则的断言（例如按选择器结构判定某元素是否被命中），
+ * 此时用固定的片段集合枚举扫描面容易漏掉写法不同的等价选择器。
+ */
+export function allRules(css: string): { selectors: string[]; body: string }[] {
+    return [...iterateRules(css)];
+}
+
+/** 只要规则体的同款封装。 */
+export function ruleBodiesIncluding(css: string, selectorFragment: string): string[] {
+    return rulesIncluding(css, selectorFragment).map((rule) => rule.body);
 }
 
 /**

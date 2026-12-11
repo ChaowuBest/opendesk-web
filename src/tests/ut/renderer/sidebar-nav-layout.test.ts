@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import fs from 'fs';
-import { declaration, ruleBodiesIncluding, ruleBody } from './cssRules.js';
+import { allRules, declaration, ruleBodiesIncluding, ruleBody } from './cssRules.js';
 
 const CSS_URL = new URL('../../../renderer/styles/custom.css', import.meta.url);
 const css = fs.readFileSync(CSS_URL, 'utf8');
@@ -76,6 +76,21 @@ describe('任务历史标题与切换', () => {
         expect(declaration(ruleBody(css, '.sb-history-heading'), 'min-width')).toBe('0');
     });
 
+    it('标题后的任务数量常显且不参与标题省略', () => {
+        const heading = ruleBody(css, '.sb-history-heading');
+        // 标题与数量是同一行的两个片段：标题自身收缩省略，数量永远完整可见
+        expect(declaration(heading, 'display')).toBe('flex');
+        expect(declaration(heading, 'flex')).toBe('1 1 auto');
+        expect(declaration(heading, 'min-width')).toBe('0');
+        expect(declaration(ruleBody(css, '.sb-history-title'), 'text-overflow')).toBe('ellipsis');
+        expect(declaration(ruleBody(css, '.sb-history-title'), 'min-width')).toBe('0');
+        const count = ruleBody(css, '.sb-history-count');
+        expect(declaration(count, 'flex')).toBe('none');
+        // 数量比标题低一档，避免把标题挤成次要信息
+        expect(declaration(count, 'font-size')).toBe('var(--fs-xs)');
+        expect(declaration(count, 'color')).toBe('var(--sb-history-muted)');
+    });
+
     it('两种视图共用紧凑的任务行距', () => {
         const row = ruleBody(css, '.sb-task-row-main');
         expect(declaration(ruleBody(css, '.sb-task-name'), 'font-size')).toBe('var(--fs-md)');
@@ -124,10 +139,35 @@ describe('任务历史标题与切换', () => {
         expect(navPadding).toContain('var(--sb-content-end-inset)');
         const history = ruleBody(css, '.sb-task-container');
         expect(declaration(history, '--sb-history-end-inset')).toBe('6px');
-        for (const selector of ['.sb-task-list-header', '.sb-task-groups']) {
-            const padding = declaration(ruleBody(css, selector), 'padding-inline');
-            expect(padding).toBe('var(--sb-content-start-inset) var(--sb-history-end-inset)');
-        }
+        const groupsPadding = declaration(ruleBody(css, '.sb-task-groups'), 'padding-inline');
+        expect(groupsPadding).toBe('var(--sb-content-start-inset) var(--sb-history-end-inset)');
+        // 标题行要多让出滚动条常驻槽位，右边缘才与列表内容对齐：
+        // 列表的 scrollbar-gutter:stable 让内容收在 inset + 槽位 处，标题行的切换胶囊
+        // 若只留 inset，展开工作空间冒出滚动条时就比任务行右探一个滚动条宽度。
+        // 取值前先压掉换行与多余空白：这条 padding 的计算式较长，可能被格式化工具折行。
+        const headerPadding = declaration(ruleBody(css, '.sb-task-list-header'), 'padding-inline')
+            ?.replace(/\s+/g, ' ')
+            .trim();
+        expect(headerPadding).toBe(
+            'var(--sb-content-start-inset) calc(var(--sb-history-end-inset) + var(--sb-history-scroll-rail))'
+        );
+    });
+
+    it('任务历史常驻预留滚动条槽位，有/无滚动条两态内容宽度一致', () => {
+        const groups = ruleBody(css, '.sb-task-groups');
+        // overflow-y:auto 时滚动条只在实际溢出后占布局宽度，列表内容会横向左移一个滚动条宽度。
+        // 改成常驻槽位（scrollbar-gutter:stable）后两态内容宽度一致，视觉不跳。
+        // 注意这是 CSS 契约断言：两态等宽本身由 Chromium 实现保证，见
+        // docs/specifications/scrollbar_specification.md 的实测表。
+        expect(declaration(groups, 'overflow-y')).toBe('auto');
+        expect(declaration(groups, 'scrollbar-gutter')).toBe('stable');
+        // 槽位宽必须与滚动条实际宽度同源：写死 4px 之类会在滚动条改档后留下几像素差值
+        expect(declaration(ruleBody(css, '.sb-task-container'), '--sb-history-scroll-rail')).toBe(
+            'var(--od-scrollbar-size)'
+        );
+        // 「容器自身不得出现 scrollbar-width/color」不在这里重复断言：
+        // chat-history-scrollbar.test.ts 已用 ruleBodiesIncluding 覆盖全部规则，
+        // 此处用 ruleBody 只取首条命中规则，覆盖范围更弱。
     });
 
     it('两种视图的历史标题、分组标题和目录名共用字号、字重与颜色', () => {
@@ -140,11 +180,17 @@ describe('任务历史标题与切换', () => {
         }
     });
 
-    it('文件夹图标与任务图标共用尺寸', () => {
+    it('文件夹图标、分类图标与任务图标共用尺寸', () => {
         const folder = ruleBody(css, '.sb-workspace-icon');
         const task = ruleBody(css, '.sb-task-row .sb-history-task-icon');
-        expect(declaration(folder, 'width')).toBe(declaration(task, 'width'));
-        expect(declaration(folder, 'height')).toBe(declaration(task, 'height'));
+        // 日期分类标题的图标（置顶的图钉、今天/更早的日历）与文件夹图标同一档：
+        // 时间视图与工作空间视图切换时，分类名的水平起点不能因为图标尺寸不同而左右跳
+        const groupIcon = ruleBodiesIncluding(css, '.sb-date-group-icon').join(';');
+        for (const body of [folder, groupIcon]) {
+            expect(declaration(body, 'width')).toBe(declaration(task, 'width'));
+            expect(declaration(body, 'height')).toBe(declaration(task, 'height'));
+            expect(declaration(body, 'color')).toBe(declaration(folder, 'color'));
+        }
     });
 
     it('运行中转圈的视觉尺寸小于线性图标槽，避免圆环比消息图标大一圈', () => {
@@ -253,11 +299,38 @@ describe('任务历史标题与切换', () => {
 
     it('工作空间标题沿分组左边缘对齐，悬停不绘制背景', () => {
         const summary = ruleBody(css, '.sb-task-group > summary');
-        const dateTitle = ruleBodiesIncluding(css, '.sb-date-title').join(';');
-        expect(declaration(dateTitle, 'margin')).toBe('4px 0 5px');
-        expect(declaration(summary, 'padding')).toBe('4px 0');
         expect(declaration(summary, 'cursor')).toBe('pointer');
         expect(ruleBodiesIncluding(css, '.sb-task-group > summary:hover')).toHaveLength(0);
+    });
+
+    it('长状态标记可换行，为分组名称和折叠箭头保留空间', () => {
+        const badge = ruleBody(css, '.sb-group-badge');
+        expect(declaration(badge, 'max-inline-size')).toBe('55%');
+        expect(declaration(badge, 'white-space')).toBe('normal');
+        const name = ruleBody(css, '.sb-date-group-name');
+        expect(declaration(name, 'min-width')).toBe('0');
+        expect(declaration(name, 'text-overflow')).toBe('ellipsis');
+        expect(declaration(ruleBody(css, '.sb-date-title .sb-date-chevron'), 'flex')).toBe('none');
+    });
+
+    it('时间分类名与文件夹行共用同一组标题行盒数值', () => {
+        // 用户可见问题：文件夹行顶上留白正常，而「今天」「更早」贴顶。
+        // 两行都是 border-box（Tailwind preflight 给所有元素设了 box-sizing:border-box），
+        // 所以只要 min-height / padding / gap / align-items 取同一组值，行高与文字留白就一致。
+        const summary = ruleBody(css, '.sb-task-group > summary');
+        const title = ruleBody(css, 'button.sb-date-title');
+        for (const property of ['min-height', 'padding', 'align-items', 'gap']) {
+            const value = declaration(summary, property);
+            expect(value).toBeDefined();
+            expect(declaration(title, property)).toBe(value);
+        }
+        // 不要靠 padding/margin 堆高度：两侧都只由 min-height 撑起 29px 行盒
+        expect(declaration(summary, 'min-height')).toBe('29px');
+        expect(declaration(title, 'margin')).toBeUndefined();
+        // 显式加 content-box 会让两侧行盒各涨 8px，整列间距被撑开（回归过）
+        for (const body of [summary, title]) {
+            expect(declaration(body, 'box-sizing')).toBeUndefined();
+        }
     });
 
     it('工作空间任务与置顶、时间分组共用任务行左边缘', () => {
@@ -265,6 +338,162 @@ describe('任务历史标题与切换', () => {
         for (const property of ['margin', 'padding-left', 'border-inline-start']) {
             expect(declaration(body, property)).toBeUndefined();
         }
+    });
+});
+
+describe('日期分组收起', () => {
+    it('标题整行可点，背景保持透明', () => {
+        // 共享排版规则是 .sb-date-title，按钮补 UA 缺口的规则是 button.sb-date-title，聚合断言
+        const title = ruleBodiesIncluding(css, '.sb-date-title').join(';');
+        expect(declaration(title, 'cursor')).toBe('pointer');
+        expect(declaration(title, 'background')).toBe('transparent');
+    });
+
+    it('按钮规则不覆盖共享排版，字号字重颜色只有一个来源', () => {
+        // button 规则特异性更高，写 font/color 会压过共享排版规则（回归过：分类字体变大变黑）
+        const button = ruleBody(css, 'button.sb-date-title');
+        for (const property of ['font', 'font-size', 'font-weight', 'color']) {
+            expect(declaration(button, property)).toBeUndefined();
+        }
+    });
+
+    it('箭头与分类名称拉开间距，颜色比标题更淡', () => {
+        const chevron = ruleBody(css, '.sb-date-title .sb-date-chevron');
+        // inline 布局让箭头自然落在文字右侧，不用绝对定位钉在行尾
+        expect(declaration(chevron, 'position')).toBeUndefined();
+        expect(declaration(chevron, 'margin-inline-start')).toBe('5px');
+        expect(declaration(chevron, 'inline-size')).toBe('1em');
+        // 比分类标题（--od-text-muted）更淡一档
+        expect(declaration(chevron, 'color')).toBe('var(--od-text-disabled)');
+        // 共享 chevron 的 2.5 线宽为菜单箭头设计，小尺寸下收细
+        expect(declaration(ruleBody(css, '.sb-date-title .sb-date-chevron svg'), 'stroke-width')).toBe('2');
+    });
+
+    it('收起态箭头朝右、展开态旋成朝下，两个状态可区分', () => {
+        // 收起（常显）朝右表达「可展开」；hover 展开行旋成朝下表达「可收起」
+        const collapsed = ruleBody(css, '.sb-task-group[data-collapsed] .sb-date-chevron');
+        expect(declaration(collapsed, 'transform')).toBe('rotate(0deg)');
+        const reveal = ruleBody(css, '.sb-date-title:hover .sb-date-chevron');
+        expect(declaration(reveal, 'transform')).toBe('rotate(90deg)');
+    });
+
+    it('收起分组的组间距与工作空间文件夹行取同一档', () => {
+        // 用户可见问题：全部收起时「置顶→今天/更早」的间距比工作空间视图里
+        // 相邻文件夹行的间距大一截（曾给收起态单独加 margin-block-end:12px）。
+        // 两处都是一行标题，呼吸位必须一致：都不加额外间距，只剩 29px 行盒的上下 padding。
+        for (const body of ruleBodiesIncluding(css, '[data-collapsed]')) {
+            expect(declaration(body, 'margin-block-end')).toBeUndefined();
+        }
+        // 判定只看「前一个分组是否收起」，与后一个分组展开/收起无关：
+        // 7px 的语义是分隔上一组的内容行与下一组标题，前一组收起就没有内容行要隔开。
+        // 曾按「后一组也收起」收窄条件，导致「置顶收起 + 今天展开」时又冒出 7px——
+        // 表现就是同一个分类的上下边距随展开/收起变化。
+        const collapsedNext = ruleBody(css, '.sb-task-group.is-date-group[data-collapsed] + .sb-task-group');
+        expect(declaration(collapsedNext, 'margin-top')).toBe('0');
+        // 展开态的下一条分组仍有内容行要隔开，保留 7px（不回退）
+        expect(declaration(ruleBody(css, '.sb-task-group.is-date-group + .sb-task-group'), 'margin-top')).toBe('7px');
+        // 工作空间之间本就没有额外间距，这是「合适」的那一档基准
+        expect(ruleBodiesIncluding(css, '.sb-task-group.is-workspace + ')).toHaveLength(0);
+    });
+
+    it('展开态箭头 hover 才显示，收起态箭头常显', () => {
+        // 收起态箭头常显是功能要求：收起后列表里看不到分组内容，
+        // 没有常显箭头就无法发现这里可以点开
+        const collapsed = ruleBody(css, '.sb-task-group[data-collapsed] .sb-date-chevron');
+        expect(declaration(collapsed, 'opacity')).toBe('1');
+        // 展开态默认 opacity:0，hover 标题行才浮现
+        const hidden = ruleBody(css, '.sb-date-title .sb-date-chevron');
+        expect(declaration(hidden, 'opacity')).toBe('0');
+        const reveal = ruleBody(css, '.sb-date-title:hover .sb-date-chevron');
+        expect(declaration(reveal, 'opacity')).toBe('1');
+    });
+
+    it('置顶按钮只在 hover/焦点/已置顶时显示，不做触摸设备常显兜底', () => {
+        // 鸿蒙 PC 内核把主输入设备报成触摸类（hover: none），曾经的
+        // @media (hover: none) 常显兜底导致所有任务的 pin 图标全部显示。
+        // 现统一所有平台：默认隐藏，仅 hover、行内焦点、已置顶三条路径显示。
+        const hidden = ruleBody(css, '.sb-history-pin');
+        expect(declaration(hidden, 'opacity')).toBe('0');
+        // 隐形但可点会成为任务行正中间的误触靶子（误点即静默置顶），
+        // 不可见的默认态必须同时不可点，两处状态成对切换
+        expect(declaration(hidden, 'pointer-events')).toBe('none');
+        // 不能用 visibility:hidden 换掉隐形态：那会让按钮不可聚焦（且不可点），
+        // 行内 :focus-within 的键盘入口随之失效
+        expect(declaration(hidden, 'visibility')).toBeUndefined();
+
+        // 三条显示路径共用同一规则体（ruleBody 命中选择器组里的任一成员）
+        const reveal = ruleBody(css, '.sb-task-row:hover .sb-history-pin');
+        expect(declaration(reveal, 'opacity')).toBe('1');
+        expect(declaration(reveal, 'pointer-events')).toBe('auto');
+        expect(declaration(ruleBody(css, '.sb-task-row:focus-within .sb-history-pin'), 'opacity')).toBe('1');
+        expect(declaration(ruleBody(css, ".sb-history-pin[aria-pressed='true']"), 'opacity')).toBe('1');
+    });
+
+    it('除白名单外没有规则再给置顶按钮加常显路径', () => {
+        // 白名单按选择器判定，不能靠规则体文本比对：@media 里一字不差的 `opacity: 1`
+        // 会被当成同一条规则放行（本次删掉的就是这种形态）。
+        const REVEAL_SELECTORS = [
+            '.sb-task-row:hover .sb-history-pin',
+            '.sb-task-row:focus-within .sb-history-pin',
+            ".sb-history-pin[aria-pressed='true']"
+        ];
+        // 也不用固定片段枚举扫描面：`.sb-history-pin` 抓不到 `[data-pin-task]`，
+        // `.sb-task-row` 又会把左滑删除按钮的常显规则一起算成误报。改成按选择器结构判定：
+        // 只有最右侧复合选择器（决定命中元素的那个）才说明规则打在这个按钮上。
+        //   - 主体含按钮的两个模板钩子（类名 + data-pin-task）→ 直接算按钮；
+        //   - 主体是 button 且祖先落在按钮容器内 → 算按钮（覆盖不点名类名的后代规则）。
+        const PIN_MARKUP = ['.sb-history-pin', 'data-pin-task'];
+        const PIN_CONTAINERS = ['.sb-task-meta', '.sb-task-row'];
+        const targetsPin = (selector: string): boolean => {
+            const subject = selector.split(/[\s>+~]+/).pop() as string;
+            if (PIN_MARKUP.some((markup) => subject.includes(markup))) return true;
+            return /^button/.test(subject) && PIN_CONTAINERS.some((container) => selector.includes(container));
+        };
+        const pinRules = allRules(css).filter((rule) => rule.selectors.some(targetsPin));
+        expect(pinRules.length).toBeGreaterThan(0);
+        const offenders = pinRules
+            .filter((rule) => declaration(rule.body, 'opacity') === '1')
+            .flatMap((rule) => rule.selectors)
+            .filter((selector) => targetsPin(selector) && !REVEAL_SELECTORS.includes(selector));
+        expect(offenders).toEqual([]);
+    });
+
+    it('触摸设备没有 hover，箭头常显且展开态仍旋成朝下', () => {
+        // 分组标题整行可点，箭头只是状态指示，触摸设备常显不影响可达性
+        // （与置顶按钮不同，后者已移除 @media (hover: none) 兜底）；只常显不旋转的话，
+        // 触摸设备上展开/收起的箭头同为朝右，两个状态无从区分。
+        // 截取 media 块用配平计数，不能用非贪婪正则：块内有多条规则时会在第一条就截断
+        const blocks: string[] = [];
+        for (const match of css.matchAll(/@media \(hover: none\)\s*\{/g)) {
+            let depth = 1;
+            let cursor = match.index! + match[0].length;
+            const start = cursor;
+            while (cursor < css.length && depth > 0) {
+                if (css[cursor] === '{') depth++;
+                else if (css[cursor] === '}') depth--;
+                cursor++;
+            }
+            blocks.push(css.slice(start, cursor - 1));
+        }
+        const block = blocks.find((body) => body.includes('.sb-date-title .sb-date-chevron'));
+        expect(block).toBeTruthy();
+        expect(declaration(ruleBody(block!, '.sb-date-title .sb-date-chevron'), 'opacity')).toBe('1');
+        // 选择器必须压过顶层收起规则（.sb-task-group[data-collapsed] .sb-date-chevron，
+        // 特异性 0,3,0），否则收起+触摸时箭头被 media 内规则旋成朝下
+        const expanded = ruleBody(
+            block!,
+            '.sb-task-group.is-date-group:not([data-collapsed]) > .sb-date-title .sb-date-chevron'
+        );
+        expect(declaration(expanded, 'transform')).toBe('rotate(90deg)');
+    });
+
+    it('收起态由 CSS 隐藏，展开/收起共用子任务分支的 180ms 高度过渡', () => {
+        // 隐藏写在 data-collapsed 属性上，不写内联样式：动画先让面板以目标高度参与布局
+        const hide = ruleBody(css, '.sb-task-group.is-date-group[data-collapsed] > .sb-task-group-body');
+        expect(declaration(hide, 'display')).toBe('none');
+        const animating = ruleBody(css, '.sb-task-group-body.is-animating');
+        expect(declaration(animating, 'overflow')).toBe('clip');
+        expect(declaration(animating, 'transition')).toBe('height 180ms ease');
     });
 });
 
@@ -308,5 +537,109 @@ describe('任务历史子任务分支', () => {
         expect(declaration(connector, 'border-block-end')).toBe('1px solid var(--od-border-strong)');
         const stem = ruleBodiesIncluding(css, '.sb-history-subtask:not(:last-of-type)::before').join(';');
         expect(declaration(stem, 'inset-block')).toBe('0');
+    });
+
+    it('分支箭头与分类标题箭头共用间距、颜色和过渡', () => {
+        // 两处箭头是同一语义（展开/收起一个容器），不该各有一套数值：
+        // 逐条比对而不是各写常量，任一侧改了另一边没跟上都会在这里报出来
+        const groupChevron = ruleBody(css, '.sb-date-title .sb-date-chevron');
+        const branchChevron = ruleBody(css, '.sb-history-branch-chevron');
+        for (const property of ['margin-inline-start', 'inline-size', 'color', 'opacity', 'transform', 'transition']) {
+            expect(declaration(branchChevron, property)).toBe(declaration(groupChevron, property));
+        }
+        // 线宽同理：13px 下共享的 2.5 偏重，两处一起收细
+        expect(declaration(ruleBody(css, '.sb-history-branch-chevron svg'), 'stroke-width')).toBe(
+            declaration(ruleBody(css, '.sb-date-title .sb-date-chevron svg'), 'stroke-width')
+        );
+        // 箭头与文字同一行，靠文字定位；行尾绝对定位会被任务名剩余宽度顶到远离文字的位置
+        expect(declaration(branchChevron, 'position')).toBeUndefined();
+    });
+
+    it('分支箭头盒子钉成正方形，旋转不改变包围盒', () => {
+        // 箭头靠 rotate 表达展开态。盒子不是正方形时（继承任务名的 1.3 行高 →
+        // 宽 12 × 高 15.6），旋转 90° 后包围盒变成 15.6 × 12：
+        // 箭头相对文字右移半个行高（实测 2.7px），观感宽度也和分类箭头对不上。
+        const branchChevron = ruleBody(css, '.sb-history-branch-chevron');
+        expect(declaration(branchChevron, 'inline-size')).toBe('1em');
+        expect(declaration(branchChevron, 'block-size')).toBe('1em');
+        // line-height 必须显式写死：不写就继承任务名的 line-height:1.3
+        expect(declaration(branchChevron, 'line-height')).toBe('1');
+    });
+
+    it('展开态箭头 hover 才淡入，折叠态常显朝右', () => {
+        // 折叠态常显：分支收起后列表里看不到子任务，没有常显箭头就无从发现可以再展开
+        const collapsed = ruleBody(css, ".sb-task-name[aria-expanded='false'] > .sb-history-branch-chevron");
+        expect(declaration(collapsed, 'opacity')).toBe('1');
+        expect(declaration(collapsed, 'transform')).toBe('rotate(0deg)');
+        const hidden = ruleBody(css, '.sb-history-branch-chevron');
+        expect(declaration(hidden, 'opacity')).toBe('0');
+        const reveal = ruleBody(css, '.sb-task-row:hover .sb-history-branch-chevron');
+        expect(declaration(reveal, 'opacity')).toBe('1');
+        const expanded = ruleBody(css, ".sb-task-name[aria-expanded='true'] > .sb-history-branch-chevron");
+        expect(declaration(expanded, 'transform')).toBe('rotate(90deg)');
+    });
+
+    it('不支持 hover 的设备始终显示任务分支箭头', () => {
+        const blocks = [...css.matchAll(/@media\s*\(hover:\s*none\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)];
+        const block = blocks.find((match) => match[1].includes('.sb-task-name > .sb-history-branch-chevron'));
+        expect(declaration(ruleBody(block?.[1] ?? '', '.sb-task-name > .sb-history-branch-chevron'), 'opacity')).toBe(
+            '1'
+        );
+    });
+
+    it('工作空间分组的箭头与日期分组箭头共用间距、颜色和过渡', () => {
+        // 侧边栏里一共有三处折叠（置顶/今天等分类、工作空间文件夹、任务子分支），
+        // 它们都是「标题行 + 可折叠面板」，观感必须同源。
+        const dateChevron = ruleBody(css, '.sb-date-title .sb-date-chevron');
+        const workspaceChevron = ruleBody(css, '.sb-workspace-chevron');
+        for (const property of ['margin-inline-start', 'inline-size', 'color', 'opacity']) {
+            expect(declaration(workspaceChevron, property)).toBe(declaration(dateChevron, property));
+        }
+        // 线宽同样收细一档
+        expect(declaration(ruleBody(css, '.sb-workspace-chevron svg'), 'stroke-width')).toBe(
+            declaration(ruleBody(css, '.sb-date-title .sb-date-chevron svg'), 'stroke-width')
+        );
+        // 旋转写在内部 svg 上：span 继承标题行高，非正方形盒子旋转后包围盒变形，
+        // 箭头会相对文字偏移（任务行分支箭头踩过同一个坑）
+        expect(declaration(ruleBody(css, '.sb-workspace-chevron'), 'transform')).toBeUndefined();
+        expect(
+            declaration(
+                ruleBody(css, '.sb-task-group.is-workspace[open] > summary .sb-workspace-chevron svg'),
+                'transform'
+            )
+        ).toBe('rotate(90deg)');
+    });
+
+    it('工作空间箭头展开态 hover 才淡入，收起态常显朝右', () => {
+        const hidden = ruleBody(css, '.sb-workspace-chevron');
+        expect(declaration(hidden, 'opacity')).toBe('0');
+        const reveal = ruleBody(css, '.sb-task-group.is-workspace > summary:hover .sb-workspace-chevron');
+        expect(declaration(reveal, 'opacity')).toBe('1');
+        // 收起态常显：分组收起后看不到内容，没有常显箭头就无从发现可以点开
+        const collapsed = ruleBody(css, '.sb-task-group.is-workspace:not([open]) > summary .sb-workspace-chevron');
+        expect(declaration(collapsed, 'opacity')).toBe('1');
+    });
+
+    it('工作空间分组收起过程中的 body 保持可见，高度过渡才播得出来', () => {
+        // display:none 会让过渡直接失效（元素不参与布局），
+        // 与日期分组同一机制：.is-animating 期间豁免隐藏，播完由 JS 摘除节点
+        const animating = ruleBody(css, '.sb-task-group.is-workspace:not([open]) > .sb-task-group-body.is-animating');
+        expect(declaration(animating, 'display')).toBe('block');
+        expect(
+            declaration(ruleBody(css, '.sb-task-group.is-workspace:not([open]) > .sb-task-group-body'), 'display')
+        ).toBe('none');
+    });
+
+    it('任务名收窄后箭头仍紧跟在文字右侧，省略号只作用于文字', () => {
+        // 名称块是按钮内部的行内组合，自身不能承担 overflow：否则箭头会被一起裁掉或顶到行尾
+        const name = ruleBody(css, '.sb-task-name');
+        expect(declaration(name, 'overflow')).toBeUndefined();
+        expect(declaration(name, 'text-overflow')).toBeUndefined();
+        expect(declaration(ruleBody(css, 'button.sb-task-name'), 'display')).toBe('flex');
+        // 省略号落在内层文字上
+        const text = ruleBody(css, '.sb-task-name-text');
+        expect(declaration(text, 'overflow')).toBe('hidden');
+        expect(declaration(text, 'text-overflow')).toBe('ellipsis');
+        expect(declaration(text, 'white-space')).toBe('nowrap');
     });
 });

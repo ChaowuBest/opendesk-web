@@ -293,6 +293,45 @@ describe('sidebar task history', () => {
         }
     });
 
+    test('appends the visible task count after the history heading and drops it when empty', () => {
+        setupHistory();
+        const count = () => sidebar.querySelector('.sb-history-heading .sb-history-count')?.textContent;
+        // setupHistory 有 3 个可见根任务（root/pinned/older）；child 挂在 root 分支、automatic 是 internal
+        expect(count()).toBe('(3)');
+        expect(sidebar.querySelector('.sb-history-heading .sb-history-title')?.textContent).toBe('任务历史');
+
+        // 子任务不单独计数：删掉唯一的子任务后数量不变
+        sidebar.taskList = sidebar.taskList.filter((task: any) => task.task_id !== 'child');
+        sidebar.reloadTaskList();
+        expect(count()).toBe('(3)');
+
+        // 删除一个根任务后数量随之减少
+        sidebar.taskList = sidebar.taskList.filter((task: any) => task.task_id !== 'older');
+        sidebar.reloadTaskList();
+        expect(count()).toBe('(2)');
+
+        // 清空后不渲染 (0)，与「暂无任务」空态并存
+        sidebar.taskList = [];
+        sidebar.reloadTaskList();
+        expect(count()).toBeUndefined();
+        expect(sidebar.querySelector('.sb-history-empty')).not.toBeNull();
+    });
+
+    test('count follows the active grouping and the same visibility filter as the list', () => {
+        setupHistory();
+        const count = () => sidebar.querySelector('.sb-history-heading .sb-history-count')?.textContent;
+        const timeCount = count();
+        sidebar.querySelector('[data-task-view="workspace"]').click();
+        // 两种视图只是分组方式不同，任务口径一致
+        expect(count()).toBe(timeCount);
+
+        // 没有任务名也没有 name_pending 的任务不渲染行，因此也不计入数量
+        sidebar.taskList = [...sidebar.taskList, { task_id: 'anonymous', task_status: 'running', updated_at: ts(0) }];
+        sidebar.reloadTaskList();
+        expect(sidebar.querySelector('[data-task_id="anonymous"]')).toBeNull();
+        expect(count()).toBe(timeCount);
+    });
+
     test('shows completed subtasks only on the selected branch and retains them on view changes', () => {
         setupHistory();
         expect(sidebar.querySelector('.sb-history-subtask')).toBeNull();
@@ -310,13 +349,121 @@ describe('sidebar task history', () => {
         expect(sidebar.querySelector('.sb-history-subtask')).toBeNull();
     });
 
+    test('shows the branch chevron only on the opened task, never as a hint before opening', () => {
+        setupHistory();
+        const row = (taskId: string) => sidebar.querySelector(`.sb-task-row[data-task_id="${taskId}"]`);
+
+        // 未打开任何任务：即便 root 有子任务，也不渲染箭头（点击它实际只是打开任务）
+        expect(row('root').querySelector('.sb-task-name[aria-expanded]')).toBeNull();
+        expect(row('root').querySelector('.sb-history-branch-chevron')).toBeNull();
+
+        sidebar._updateTaskHighlight('root');
+        const disclosure = row('root').querySelector('.sb-task-name[aria-expanded]');
+        expect(disclosure).not.toBeNull();
+        expect(disclosure!.querySelector('.sb-history-branch-chevron')).not.toBeNull();
+        // 其它带子任务的根任务共 0 个，这里顺带确认没有子任务的行永远不会长出箭头
+        expect(row('older').querySelector('.sb-history-branch-chevron')).toBeNull();
+
+        // 切到子任务：分支仍属于 root，箭头保留；切到无关任务后箭头消失
+        sidebar._updateTaskHighlight('child');
+        expect(row('root').querySelector('.sb-history-branch-chevron')).not.toBeNull();
+        sidebar._updateTaskHighlight('older');
+        expect(row('root').querySelector('.sb-history-branch-chevron')).toBeNull();
+    });
+
+    test('toggling the current branch keeps the existing rows instead of rebuilding the list', () => {
+        // 就地切换的核心收益：点击不再触发整树 innerHTML 重建。
+        // 若走重建，行节点会被替换成新对象；这里用节点身份守住这个契约。
+        setupHistory();
+        sidebar._updateTaskHighlight('root');
+        const rowBefore = sidebar.querySelector('.sb-task-row[data-task_id="older"]');
+        const parentBefore = sidebar.querySelector('.sb-task-row[data-task_id="root"] .sb-task-name');
+        const timeBefore = sidebar.querySelector('.sb-task-row[data-task_id="older"] .sb-task-time');
+
+        parentBefore.click();
+        expect(sidebar.querySelector('.sb-task-row[data-task_id="older"]')).toBe(rowBefore);
+        expect(sidebar.querySelector('.sb-task-row[data-task_id="root"] .sb-task-name')).toBe(parentBefore);
+        expect(sidebar.querySelector('.sb-task-row[data-task_id="older"] .sb-task-time')).toBe(timeBefore);
+
+        sidebar.querySelector('.sb-task-row[data-task_id="root"] .sb-task-name').click();
+        expect(sidebar.querySelector('.sb-task-row[data-task_id="older"]')).toBe(rowBefore);
+    });
+
+    test('opens subtasks and expands the remaining rows after reopening a branch', () => {
+        setupHistory();
+        sidebar.taskList.push(
+            ...Array.from({ length: 12 }, (_, index) => ({
+                task_id: `extra-${index}`,
+                task_name: `Extra ${index}`,
+                parent_id: 'root',
+                updated_at: ts(20 + index)
+            }))
+        );
+        sidebar._updateTaskHighlight('root');
+        const parent = sidebar.querySelector('[data-task_id="root"] .sb-task-name');
+        parent.click();
+        parent.click();
+        const previewCount = sidebar.querySelectorAll('.sb-history-subtask').length;
+
+        sidebar.querySelector('[data-expand-history-subtasks]').click();
+        expect(sidebar.querySelectorAll('.sb-history-subtask').length).toBeGreaterThan(previewCount);
+        sidebar.querySelector('.sb-history-subtask[data-task_id="child"]').click();
+        expect(window.globalControlAPI.openTask).toHaveBeenCalledWith('child');
+    });
+
+    test('removes the disclosure when switching away from a collapsed branch', () => {
+        setupHistory();
+        sidebar._updateTaskHighlight('root');
+        sidebar.querySelector('[data-task_id="root"] .sb-task-name').click();
+        expect(sidebar.querySelector('[data-task_id="root"] .sb-task-name').getAttribute('aria-expanded')).toBe(
+            'false'
+        );
+
+        sidebar._updateTaskHighlight('older');
+        expect(sidebar.querySelector('[data-task_id="root"] .sb-task-name').hasAttribute('aria-expanded')).toBe(false);
+    });
+
+    test('animates the branch height from the current height instead of swapping it in', () => {
+        // 与工作空间分组同一条时序契约：起播前先把高度写成起点值。
+        // 走整树重建的实现拿不到「0px 起点 + is-animating 中间态」。
+        const prototype = HTMLElement.prototype;
+        const originalGetAnimations = Object.getOwnPropertyDescriptor(prototype, 'getAnimations');
+        const originalRect = prototype.getBoundingClientRect;
+        const seen: { height: string; animating: boolean }[] = [];
+        prototype.getBoundingClientRect = function () {
+            seen.push({ height: this.style.height, animating: this.classList.contains('is-animating') });
+            return originalRect.call(this);
+        };
+        Object.defineProperty(prototype, 'getAnimations', {
+            configurable: true,
+            value: function () {
+                return [{ playState: 'running', finished: new Promise<void>(() => {}) }];
+            }
+        });
+        try {
+            setupHistory();
+            sidebar._updateTaskHighlight('root');
+            // 先收掉初始展开，再测展开时序
+            sidebar.querySelector('.sb-task-row[data-task_id="root"] .sb-task-name').click();
+            seen.length = 0;
+            sidebar.querySelector('.sb-task-row[data-task_id="root"] .sb-task-name').click();
+            expect(seen.some((entry) => entry.height === '0px')).toBe(true);
+            const branch = sidebar.querySelector('.sb-history-branch');
+            expect(branch.classList.contains('is-animating')).toBe(true);
+        } finally {
+            prototype.getBoundingClientRect = originalRect;
+            if (originalGetAnimations) Object.defineProperty(prototype, 'getAnimations', originalGetAnimations);
+            else Reflect.deleteProperty(prototype, 'getAnimations');
+        }
+    });
+
     test('clicking the selected parent toggles subtasks without reopening its conversation', () => {
         setupHistory();
         const parent = () => sidebar.querySelector('.sb-task-row[data-task_id="root"] .sb-task-name');
         const branch = () => sidebar.querySelector('.sb-history-branch:not([inert])');
 
-        expect(parent().getAttribute('aria-expanded')).toBe('false');
-        parent().click();
+        // 箭头只在当前打开的任务上出现，所以先打开 root 才能拿到可切换的分支控件
+        sidebar._updateTaskHighlight('root');
         expect(parent().getAttribute('aria-expanded')).toBe('true');
         expect(branch()).not.toBeNull();
 
@@ -325,15 +472,18 @@ describe('sidebar task history', () => {
         expect(branch()).toBeNull();
         expect(parent().closest('.sb-task-row').getAttribute('aria-current')).toBe('true');
 
-        sidebar.reloadTaskList();
-        sidebar.querySelector('[data-task-view="workspace"]').click();
-        expect(branch()).toBeNull();
-
-        parent().closest('.sb-task-row').click();
+        parent().click();
         expect(parent().getAttribute('aria-expanded')).toBe('true');
         expect(branch()).not.toBeNull();
-        expect(window.globalControlAPI.openTask).toHaveBeenCalledTimes(1);
-        expect(window.globalControlAPI.openTask).toHaveBeenCalledWith('root');
+
+        sidebar.reloadTaskList();
+        sidebar.querySelector('[data-task-view="workspace"]').click();
+        expect(branch()).not.toBeNull();
+
+        parent().click();
+        expect(parent().getAttribute('aria-expanded')).toBe('false');
+        expect(branch()).toBeNull();
+        expect(window.globalControlAPI.openTask).not.toHaveBeenCalled();
     });
 
     test('clicking the parent from a child opens the parent and folds the branch until the child is revealed again', () => {
@@ -429,7 +579,9 @@ describe('sidebar task history', () => {
         Object.defineProperty(prototype, 'getAnimations', {
             configurable: true,
             value: function (this: HTMLElement) {
-                return [{ finished: new Promise<void>((resolve) => animations.set(this, resolve)) }];
+                return [
+                    { playState: 'running', finished: new Promise<void>((resolve) => animations.set(this, resolve)) }
+                ];
             }
         });
         try {
@@ -476,9 +628,11 @@ describe('sidebar task history', () => {
 
         sidebar.querySelector('[data-task-view="workspace"]').click();
         const summary = sidebar.querySelector('.sb-task-group.is-workspace > summary');
-        expect(summary.querySelectorAll('svg')).toHaveLength(1);
+        expect(summary.querySelectorAll('svg')).toHaveLength(2);
         expect(summary.querySelector('svg.sb-workspace-icon .sb-folder-closed')).not.toBeNull();
         expect(summary.querySelector('svg.sb-workspace-icon .sb-folder-open')).not.toBeNull();
+        // 展开/收起箭头与日期分组标题同源
+        expect(summary.querySelector('.sb-workspace-chevron svg')).not.toBeNull();
     });
 
     test('shows the same activity time or date in both views', () => {
@@ -876,6 +1030,153 @@ describe('sidebar task history', () => {
         expect(sidebar.querySelector('.sb-load-previous')).toBeNull();
     });
 
+    test('toggles a workspace group in place with a height transition without rebuilding the list', () => {
+        setupHistory();
+        sidebar.querySelector('[data-task-view="workspace"]').click();
+        const group = () => sidebar.querySelector('[data-group-id="workspace:/projects/Other"]');
+        expect(group().hasAttribute('open')).toBe(false);
+        const summary = group().querySelector('summary');
+        // 记录点击前的节点身份：就地动画不能替换 summary 节点（整树重渲染会换掉它）
+        const originalSummary = summary;
+
+        summary.click();
+        expect(group().hasAttribute('open')).toBe(true);
+        expect(group().querySelector('summary')).toBe(originalSummary);
+        const body = group().querySelector('.sb-task-group-body');
+        expect(body).not.toBeNull();
+        expect(group().querySelectorAll('.sb-task-row')).toHaveLength(1);
+        // 展开/收起都走 _playHeightTransition：动画结束（无 transition 时同步收尾）
+        // 后 is-animating 与内联高度都必须被清掉，不能留下悬空的固定高度。
+        // 这里断言内联 style 属性里没有 height，而不是比 style.height：读取未声明属性
+        // 的结果取决于 DOM 实现（linkedom 返回 ''，另一些实现返回 undefined），
+        // 与文件里其余三处「不残留内联高度」的检查保持同一种写法
+        expect(body.classList.contains('is-animating')).toBe(false);
+        expect(body.getAttribute('style') ?? '').not.toContain('height');
+
+        group().querySelector('summary').click();
+        expect(group().hasAttribute('open')).toBe(false);
+        // 收起后 body 不保留在 DOM 上（工作空间可能有几十行，不常驻）
+        expect(group().querySelector('.sb-task-group-body')).toBeNull();
+        expect(sidebar._openWorkspaceGroupIds.has('workspace:/projects/Other')).toBe(false);
+    });
+
+    test('workspace expansion animates its body instead of swapping it in instantly', () => {
+        // 动画本体依赖真实浏览器的 getAnimations/getBoundingClientRect，
+        // 这里用替身确认「先从 0 高度起播」这条时序真的执行了：
+        // 若像以前那样直接重建 DOM，就根本不会有 height 起点与 is-animating 中间态。
+        const prototype = HTMLElement.prototype;
+        const originalGetAnimations = Object.getOwnPropertyDescriptor(prototype, 'getAnimations');
+        const seen: { height: string; animating: boolean }[] = [];
+        const originalRect = prototype.getBoundingClientRect;
+        prototype.getBoundingClientRect = function () {
+            seen.push({ height: this.style.height, animating: this.classList.contains('is-animating') });
+            return originalRect.call(this);
+        };
+        Object.defineProperty(prototype, 'getAnimations', {
+            configurable: true,
+            value: function () {
+                return [{ playState: 'running', finished: new Promise<void>(() => {}) }];
+            }
+        });
+        try {
+            setupHistory();
+            sidebar.querySelector('[data-task-view="workspace"]').click();
+            seen.length = 0;
+            sidebar.querySelector('[data-group-id="workspace:/projects/Other"] summary').click();
+            // 起播前必须先把高度写成 0px（否则会从 auto 直接跳到目标高度，没有过渡）
+            expect(seen.some((entry) => entry.height === '0px')).toBe(true);
+            const body = sidebar.querySelector('[data-group-id="workspace:/projects/Other"] .sb-task-group-body');
+            expect(body.classList.contains('is-animating')).toBe(true);
+        } finally {
+            prototype.getBoundingClientRect = originalRect;
+            if (originalGetAnimations) Object.defineProperty(prototype, 'getAnimations', originalGetAnimations);
+            else Reflect.deleteProperty(prototype, 'getAnimations');
+        }
+    });
+
+    test('binds load-more inside a workspace body inserted by in-place expansion', () => {
+        setupHistory();
+        sidebar.taskList.push(
+            ...Array.from({ length: 65 }, (_, i) => ({
+                task_id: `other-${i}`,
+                task_name: `Other ${i}`,
+                workspace: '/projects/Other',
+                updated_at: ts(10 + i)
+            }))
+        );
+        sidebar.reloadTaskList();
+        sidebar.querySelector('[data-task-view="workspace"]').click();
+        const group = () => sidebar.querySelector('[data-group-id="workspace:/projects/Other"]');
+        group().querySelector('summary').click();
+        // 就地插入的 body 必须补绑分页哨兵，否则「加载更多」点了没反应
+        group().querySelector('.sb-load-more').click();
+        expect(group().querySelectorAll('.sb-task-row')).toHaveLength(60);
+    });
+
+    test('can pin a task in a newly opened workspace without opening the task', async () => {
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        sidebar.querySelector('[data-task-view="workspace"]').click();
+        sidebar.querySelector('[data-group-id="workspace:/projects/Other"] summary').click();
+        sidebar.querySelector('[data-pin-task="older"]').click();
+        await sidebar._pinnedTasksToggleSettled();
+
+        expect(window.globalControlAPI.openTask).not.toHaveBeenCalled();
+        expect(mainProcessView.favorited_tasks).toContain('older');
+    });
+
+    test('reopening a workspace during its collapse keeps its body interactive', async () => {
+        setupHistory();
+        sidebar.querySelector('[data-task-view="workspace"]').click();
+        const group = sidebar.querySelector('[data-group-id="workspace:/projects/OpenDesk"]');
+        const summary = group.querySelector('summary');
+        const body = group.querySelector('.sb-task-group-body');
+        let finishCollapse!: () => void;
+        const finished = new Promise<void>((resolve) => {
+            finishCollapse = resolve;
+        });
+        body.getAnimations = () => [{ playState: 'running', finished }];
+
+        summary.click();
+        expect(body.hasAttribute('inert')).toBe(true);
+        body.getAnimations = () => [];
+        summary.click();
+        finishCollapse();
+        await finished;
+
+        expect(group.hasAttribute('open')).toBe(true);
+        expect(group.querySelector('.sb-task-group-body')).toBe(body);
+        expect(body.hasAttribute('inert')).toBe(false);
+    });
+
+    test('disconnects pagination observers when their workspace body is removed', () => {
+        setupHistory();
+        sidebar.taskList.push(
+            ...Array.from({ length: 40 }, (_, index) => ({
+                task_id: `extra-${index}`,
+                task_name: `Extra ${index}`,
+                workspace: '/projects/Other',
+                updated_at: ts(2_200 + index)
+            }))
+        );
+        const originalObserver = window.IntersectionObserver;
+        const disconnect = jest.fn();
+        window.IntersectionObserver = class {
+            observe() {}
+            disconnect = disconnect;
+        } as unknown as typeof IntersectionObserver;
+        try {
+            sidebar.querySelector('[data-task-view="workspace"]').click();
+            const summary = sidebar.querySelector('[data-group-id="workspace:/projects/Other"] summary');
+            summary.click();
+            expect(disconnect).not.toHaveBeenCalled();
+            summary.click();
+            expect(disconnect).toHaveBeenCalledTimes(1);
+        } finally {
+            window.IntersectionObserver = originalObserver;
+        }
+    });
+
     test('keeps separately expanded workspaces open across refreshes', () => {
         setupHistory();
         sidebar.querySelector('[data-task-view="workspace"]').click();
@@ -1196,7 +1497,7 @@ describe('sidebar task history', () => {
             setupHistory();
             await setting;
 
-            expect(sidebar.querySelector('.sb-history-heading').textContent).toBe('Task history');
+            expect(sidebar.querySelector('.sb-history-heading .sb-history-title').textContent).toBe('Task history');
             expect(sidebar.querySelector('[data-task_id="root"] .sb-task-time').textContent).toBe(
                 new Date(ts(1)).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
             );
@@ -1277,7 +1578,8 @@ describe('sidebar task history', () => {
             document.body.replaceChildren(sidebar);
             setupHistory();
             await Promise.resolve();
-            const heading = () => sidebar.querySelector('.sb-history-heading').textContent;
+            // 只取标题片段：数量是本地化的独立节点，与本用例验证的语言切换无关
+            const heading = () => sidebar.querySelector('.sb-history-heading .sb-history-title').textContent;
             expect(heading()).toBe('任务历史');
 
             resolvedLocale = 'en-GB';
@@ -1419,5 +1721,730 @@ describe('sidebar task history', () => {
         } finally {
             restore();
         }
+    });
+
+    test('日期分组标题左侧带分类图标，文字之后才是右向箭头', () => {
+        // 分类图标在文字前（与工作空间文件夹图标同级），箭头在文字后（紧跟分类名）
+        setupHistory();
+        const chevrons = sidebar.querySelectorAll('.sb-date-title .sb-date-chevron');
+        expect(chevrons).toHaveLength(3);
+        for (const chevron of chevrons) {
+            const label = chevron.previousElementSibling;
+            expect(label?.classList.contains('sb-date-group-name')).toBe(true);
+            expect(label?.textContent?.trim()).not.toBe('');
+            expect(chevron.querySelector('svg')).not.toBeNull();
+
+            // 图标是标题行的第一个子节点，分类名紧跟其后
+            const icon = chevron.closest('.sb-date-title')!.firstElementChild!;
+            expect(icon.getAttribute('class')).toBe('sb-history-icon sb-date-group-icon');
+            expect(icon.nextElementSibling).toBe(label);
+        }
+    });
+
+    test('分类图标按分类语义区分：置顶用图钉，今天/更早用日历', () => {
+        setupHistory();
+        expect(
+            sidebar.querySelector('[data-group-id="pinned"] .sb-date-group-icon .sb-history-pin-head')
+        ).not.toBeNull();
+        for (const id of ['today', 'earlier']) {
+            expect(
+                sidebar.querySelector(`[data-group-id="${id}"] .sb-date-group-icon .sb-calendar-frame`)
+            ).not.toBeNull();
+        }
+    });
+
+    test('分类名后有运行中任务时显示「(N 运行中)」，无运行任务时不显示', () => {
+        sidebar.taskList = [
+            {
+                task_id: 'running-a',
+                task_name: 'A',
+                workspace: '/projects/OpenDesk',
+                task_status: 'running',
+                updated_at: ts(1)
+            },
+            {
+                task_id: 'running-child',
+                task_name: 'A child',
+                parent_id: 'running-a',
+                task_status: 'running',
+                updated_at: ts(0)
+            },
+            { task_id: 'idle', task_name: 'Idle', workspace: '/projects/OpenDesk', updated_at: ts(2) },
+            {
+                task_id: 'older-running',
+                task_name: 'Old',
+                workspace: '/projects/Other',
+                task_status: 'running',
+                updated_at: ts(2_000)
+            },
+            {
+                task_id: 'pinned-running',
+                task_name: 'Pinned',
+                workspace: '/projects/Third',
+                task_status: 'running',
+                updated_at: ts(3_000)
+            }
+        ];
+        mainProcessView.parentById = new Map(sidebar.taskList.map((task: any) => [task.task_id, task.parent_id]));
+        mainProcessView.favorited_tasks = ['pinned-running'];
+        sidebar._pinnedTaskIds = new Set(['pinned-running']);
+        sidebar._pinnedTasksLoading = false;
+        sidebar.reloadTaskList();
+
+        // 今天：running-a 与它的运行中子任务共 2 个；更早与置顶各自 1 个
+        expect(sidebar.querySelector('[data-group-id="today"] .sb-group-badge').textContent).toBe('(2 运行中)');
+        expect(sidebar.querySelector('[data-group-id="earlier"] .sb-group-badge').textContent).toBe('(1 运行中)');
+        expect(sidebar.querySelector('[data-group-id="pinned"] .sb-group-badge').textContent).toBe('(1 运行中)');
+
+        // 标记挂在分类名之后、箭头之前，且属于标题行的直接子节点；
+        // 顺序为 分类图标 → 分类名 → 标记 → 箭头
+        const title = sidebar.querySelector('[data-group-id="today"] .sb-date-title');
+        const children = [...title.children];
+        // SVG 节点的 className 是 SVGAnimatedString，统一取 class 属性
+        expect(children.map((node: Element) => node.getAttribute('class'))).toEqual([
+            'sb-history-icon sb-date-group-icon',
+            'sb-date-group-name',
+            'sb-group-badge',
+            'sb-date-chevron'
+        ]);
+    });
+
+    test('分类内既没有运行中也没有未读任务时标题不渲染标记', () => {
+        setupHistory();
+        expect(sidebar.querySelectorAll('.sb-group-badge')).toHaveLength(0);
+    });
+
+    test('分类内有未读结果时标题显示「(N 未读)」，与运行中合并进同一个括号', () => {
+        // 启动基准放到三天前，这样「更早」分组里也能有未读结果；
+        // 今天分组里再留一条「已完成但已经点开过」的任务，验证它不计入未读
+        sidebar._trackCompletionsSince = Date.parse(ts(3_000));
+        sidebar._readCompletions.set('read-c', ts(5));
+        sidebar.taskList = [
+            {
+                task_id: 'unread-a',
+                task_name: 'A',
+                workspace: '/projects/OpenDesk',
+                task_status: 'completed',
+                finished_at: ts(-1),
+                updated_at: ts(1)
+            },
+            {
+                task_id: 'unread-b',
+                task_name: 'B',
+                workspace: '/projects/OpenDesk',
+                task_status: 'completed',
+                finished_at: ts(-2),
+                updated_at: ts(2)
+            },
+            {
+                task_id: 'read-c',
+                task_name: 'C',
+                workspace: '/projects/OpenDesk',
+                task_status: 'completed',
+                finished_at: ts(5),
+                updated_at: ts(3)
+            },
+            {
+                // 子任务即使有未读结果也不计入：子任务行不画未读标记
+                task_id: 'unread-child',
+                task_name: 'C child',
+                parent_id: 'read-c',
+                task_status: 'completed',
+                finished_at: ts(-4),
+                updated_at: ts(0)
+            },
+            {
+                task_id: 'running-d',
+                task_name: 'D',
+                workspace: '/projects/OpenDesk',
+                task_status: 'running',
+                updated_at: ts(0)
+            },
+            {
+                task_id: 'unread-older',
+                task_name: 'Old',
+                workspace: '/projects/Other',
+                task_status: 'completed',
+                finished_at: ts(2_010),
+                updated_at: ts(2_000)
+            }
+        ];
+        mainProcessView.parentById = new Map(sidebar.taskList.map((task: any) => [task.task_id, task.parent_id]));
+        sidebar.reloadTaskList();
+
+        // 今天同时有运行中（running-d）与未读（unread-a / unread-b）：一个括号里说完
+        expect(sidebar.querySelector('[data-group-id="today"] .sb-group-badge').textContent).toBe(
+            '(1 运行中 · 2 未读)'
+        );
+        expect(sidebar.querySelector('[data-group-id="earlier"] .sb-group-badge').textContent).toBe('(1 未读)');
+        // 置顶分组没有任务，不渲染标记
+        expect(sidebar.querySelector('[data-group-id="pinned"] .sb-group-badge')).toBeNull();
+
+        // 标题数字与列表里的绿色对勾同源：未读的根任务行正好是这三条
+        // （read-c 已点开过，unread-child 是子任务行、不画未读标记）
+        const unreadRows = [...sidebar.querySelectorAll('.sb-task-row .sb-task-result.is-unread')].map(
+            (icon) => (icon.closest('.task-item') as HTMLElement).dataset.task_id
+        );
+        expect(unreadRows.sort()).toEqual(['unread-a', 'unread-b', 'unread-older']);
+
+        // 运行中与未读共用同一段文字、同一个 span，整体在折叠箭头之前
+        const title = sidebar.querySelector('[data-group-id="today"] .sb-date-title');
+        const children = [...title.children];
+        expect(children.map((node: Element) => node.getAttribute('class'))).toEqual([
+            'sb-history-icon sb-date-group-icon',
+            'sb-date-group-name',
+            'sb-group-badge',
+            'sb-date-chevron'
+        ]);
+    });
+
+    test('读过的任务不再计入未读数量', () => {
+        sidebar.taskList = [
+            {
+                task_id: 'read-done',
+                task_name: 'A',
+                workspace: '/projects/OpenDesk',
+                task_status: 'completed',
+                finished_at: ts(-1),
+                updated_at: ts(1)
+            }
+        ];
+        mainProcessView.parentById = new Map(sidebar.taskList.map((task: any) => [task.task_id, task.parent_id]));
+        sidebar.reloadTaskList();
+        expect(sidebar.querySelector('[data-group-id="today"] .sb-group-badge').textContent).toBe('(1 未读)');
+
+        // 点开任务后未读状态落库并重建列表，标题数字随之消失
+        expect(sidebar._markResultRead('read-done', Date.parse(ts(-1)) + 1)).toBe(true);
+        sidebar.reloadTaskList();
+        expect(sidebar.querySelector('.sb-group-badge')).toBeNull();
+    });
+
+    /** 在指定元素上派发一次右键（linkedom 的 Event 不支持构造参数里的坐标，单独补） */
+    function dispatchContextMenu(target: Element) {
+        const event = new Event('contextmenu', { bubbles: true, cancelable: true });
+        Object.defineProperty(event, 'clientX', { value: 40 });
+        Object.defineProperty(event, 'clientY', { value: 60 });
+        target.dispatchEvent(event);
+        return event;
+    }
+
+    function dispatchMenuKey(target: Element, key: string, shiftKey = false) {
+        const event = new Event('keydown', { bubbles: true, cancelable: true });
+        Object.defineProperties(event, { key: { value: key }, shiftKey: { value: shiftKey } });
+        target.dispatchEvent(event);
+        return event;
+    }
+
+    /** 两个未读结果（今天分组）+ 一条已读，供右键菜单用例共用 */
+    function setupUnreadGroup() {
+        sidebar.taskList = [
+            {
+                task_id: 'unread-newest',
+                task_name: 'Newest',
+                workspace: '/projects/OpenDesk',
+                task_status: 'completed',
+                finished_at: ts(-3),
+                updated_at: ts(2)
+            },
+            {
+                task_id: 'unread-older',
+                task_name: 'Older',
+                workspace: '/projects/OpenDesk',
+                task_status: 'completed',
+                finished_at: ts(-1),
+                updated_at: ts(0)
+            },
+            {
+                task_id: 'already-read',
+                task_name: 'Read',
+                workspace: '/projects/OpenDesk',
+                task_status: 'completed',
+                finished_at: ts(5),
+                updated_at: ts(3)
+            }
+        ];
+        mainProcessView.parentById = new Map(sidebar.taskList.map((task: any) => [task.task_id, task.parent_id]));
+        sidebar.reloadTaskList();
+    }
+
+    test('日期分组标题右键弹出与任务行同一套样式的菜单，只含分组级阅读动作', () => {
+        setupUnreadGroup();
+        dispatchContextMenu(sidebar.querySelector('[data-group-id="today"] .sb-date-title'));
+
+        const menu = sidebar.querySelector('#task-group-context-menu');
+        expect(menu).not.toBeNull();
+        expect(menu.classList.contains('ctx-menu')).toBe(true);
+        expect([...menu.querySelectorAll('.ctx-item')].map((item) => item.dataset.action)).toEqual([
+            'goto-unread',
+            'mark-group-read'
+        ]);
+        expect(menu.querySelector('[data-action="goto-unread"] .ctx-label').textContent).toBe(
+            sidebar._t('renderer.sidebar.gotoUnreadTask')
+        );
+        expect(menu.querySelector('[data-action="mark-group-read"] .ctx-label').textContent).toBe(
+            sidebar._t('renderer.sidebar.markGroupRead')
+        );
+        // 图标槽位与任务行菜单同一套 .ctx-icon-sm
+        expect(menu.querySelector('[data-action="goto-unread"] .ctx-icon-sm i')).not.toBeNull();
+    });
+
+    test('分组没有未读结果时右键不弹菜单', () => {
+        setupHistory();
+        dispatchContextMenu(sidebar.querySelector('[data-group-id="today"] .sb-date-title'));
+        expect(sidebar.querySelector('#task-group-context-menu')).toBeNull();
+    });
+
+    test('右键切换到无未读的分组时关闭已有菜单', () => {
+        setupUnreadGroup();
+        sidebar.taskList.push({ task_id: 'earlier-task', task_name: 'Earlier', updated_at: ts(2_000) });
+        sidebar.reloadTaskList();
+
+        dispatchContextMenu(sidebar.querySelector('[data-group-id="today"] .sb-date-title'));
+        expect(sidebar.querySelector('#task-group-context-menu')).not.toBeNull();
+        dispatchContextMenu(sidebar.querySelector('[data-group-id="earlier"] .sb-date-title'));
+        expect(sidebar.querySelector('#task-group-context-menu')).toBeNull();
+    });
+
+    test.each(['time', 'workspace'])('键盘打开 %s 分组菜单后可直接操作并将焦点交还标题', (view) => {
+        setupUnreadGroup();
+        sidebar._taskView = view;
+        sidebar._pinnedTasksLoading = false;
+        sidebar.reloadTaskList();
+        const titleSelector = view === 'time' ? '.sb-date-title' : '.sb-task-group > summary';
+        const title = sidebar.querySelector(titleSelector);
+        const focus = jest.spyOn(HTMLElement.prototype, 'focus');
+        try {
+            expect(dispatchMenuKey(title, 'F10', true).defaultPrevented).toBe(true);
+            const firstItem = sidebar.querySelector('[data-action="goto-unread"]');
+            expect(firstItem).not.toBeNull();
+            expect(focus.mock.contexts.at(-1)).toBe(firstItem);
+
+            sidebar.reloadTaskList();
+            const replacement = sidebar.querySelector(titleSelector);
+            expect(replacement).not.toBe(title);
+            expect(dispatchMenuKey(firstItem, 'Escape').defaultPrevented).toBe(true);
+            expect(firstItem.isConnected).toBe(false);
+            expect(focus.mock.contexts.at(-1)).toBe(replacement);
+
+            expect(dispatchMenuKey(replacement, 'ContextMenu').defaultPrevented).toBe(true);
+            const activeElement = Object.getOwnPropertyDescriptor(document, 'activeElement');
+            try {
+                focus.mockImplementation(function (this: HTMLElement) {
+                    Object.defineProperty(document, 'activeElement', { configurable: true, value: this });
+                });
+                sidebar.querySelector('[data-action="mark-group-read"]').click();
+                expect(sidebar.querySelector('.sb-group-badge')).toBeNull();
+                expect(document.activeElement).toBe(sidebar.querySelector(titleSelector));
+            } finally {
+                if (activeElement) Object.defineProperty(document, 'activeElement', activeElement);
+                else Reflect.deleteProperty(document, 'activeElement');
+            }
+        } finally {
+            focus.mockRestore();
+        }
+    });
+
+    test('分组菜单和应用菜单连续打开时互相替换', () => {
+        setupUnreadGroup();
+        const title = sidebar.querySelector('[data-group-id="today"] .sb-date-title');
+        sidebar._showAppContextMenu(40, 60, 'browser', 'builtin');
+        expect(sidebar.querySelector('#app-context-menu')).not.toBeNull();
+
+        dispatchContextMenu(title);
+        expect(sidebar.querySelector('#app-context-menu')).toBeNull();
+        expect(sidebar.querySelector('#task-group-context-menu')).not.toBeNull();
+
+        sidebar._showAppContextMenu(40, 60, 'browser', 'builtin');
+        expect(sidebar.querySelector('#task-group-context-menu')).toBeNull();
+        expect(sidebar.querySelector('#app-context-menu')).not.toBeNull();
+    });
+
+    test('应用菜单仅为可在独立窗口挂载的应用提供新窗口动作', () => {
+        const registry = window.applicationRegistryAPI;
+        const openInNewWindow = jest.fn();
+        window.applicationRegistryAPI = { ...registry, openInNewWindow } as typeof registry;
+        try {
+            sidebar._showAppContextMenu(40, 60, 'browser', 'builtin');
+            expect(sidebar.querySelector('#app-context-menu [data-action="open"]')).not.toBeNull();
+            expect(sidebar.querySelector('#app-context-menu [data-action="new-window"]')).toBeNull();
+
+            sidebar._showAppContextMenu(40, 60, 'appmgr', 'builtin');
+            sidebar.querySelector('#app-context-menu [data-action="new-window"]').click();
+            expect(openInNewWindow).toHaveBeenCalledWith('appmgr');
+            expect(sidebar.querySelector('#app-context-menu')).toBeNull();
+        } finally {
+            window.applicationRegistryAPI = registry;
+        }
+    });
+
+    test('替换菜单时在新菜单注册前移除旧菜单的文档监听', () => {
+        setupUnreadGroup();
+        const addListener = jest.spyOn(document, 'addEventListener');
+        const removeListener = jest.spyOn(document, 'removeEventListener');
+        try {
+            dispatchContextMenu(sidebar.querySelector('[data-task_id="unread-newest"]'));
+            jest.advanceTimersByTime(1);
+            const oldListener = addListener.mock.calls.find(
+                ([type, , options]) => type === 'click' && options === true
+            );
+            expect(oldListener).toBeDefined();
+
+            dispatchContextMenu(sidebar.querySelector('[data-group-id="today"] .sb-date-title'));
+            expect(removeListener).toHaveBeenCalledWith(...oldListener!);
+            const newMenu = sidebar.querySelector('#task-group-context-menu');
+            expect(newMenu).not.toBeNull();
+            newMenu.querySelector('[data-action="goto-unread"]').click();
+            expect(window.globalControlAPI.openTask).toHaveBeenCalledWith('unread-newest');
+        } finally {
+            addListener.mockRestore();
+            removeListener.mockRestore();
+        }
+    });
+
+    test('菜单被替换或侧栏卸载后不会延迟注册已关闭菜单的监听', () => {
+        setupUnreadGroup();
+        const addListener = jest.spyOn(document, 'addEventListener');
+        const removeListener = jest.spyOn(document, 'removeEventListener');
+        try {
+            const title = sidebar.querySelector('[data-group-id="today"] .sb-date-title');
+            dispatchContextMenu(title);
+            dispatchContextMenu(title);
+            jest.advanceTimersByTime(1);
+
+            const listeners = addListener.mock.calls.filter(
+                ([type, , options]) => type === 'click' && options === true
+            );
+            expect(listeners).toHaveLength(1);
+            sidebar.remove();
+            expect(removeListener).toHaveBeenCalledWith(...listeners[0]);
+        } finally {
+            addListener.mockRestore();
+            removeListener.mockRestore();
+        }
+    });
+
+    test('右键「跳转到未读任务」打开该分组里最新的未读任务', () => {
+        setupUnreadGroup();
+        dispatchContextMenu(sidebar.querySelector('[data-group-id="today"] .sb-date-title'));
+        sidebar.querySelector('#task-group-context-menu [data-action="goto-unread"]').click();
+
+        expect(window.globalControlAPI.openTask).toHaveBeenCalledWith('unread-newest');
+        expect(sidebar.querySelector('#task-group-context-menu')).toBeNull();
+    });
+
+    test('右键「全部标为已读」清空该分组的未读并持久化', () => {
+        setupUnreadGroup();
+        dispatchContextMenu(sidebar.querySelector('[data-group-id="today"] .sb-date-title'));
+        sidebar.querySelector('#task-group-context-menu [data-action="mark-group-read"]').click();
+
+        expect(sidebar.querySelector('.sb-group-badge')).toBeNull();
+        expect(sidebar.querySelectorAll('.sb-task-result.is-unread')).toHaveLength(0);
+        const persisted = JSON.parse(storage.get('opendesk-sidebar-read-completions') || '{}');
+        expect(Object.keys(persisted).sort()).toEqual(['unread-newest', 'unread-older']);
+        // 重建列表后依然是已读
+        sidebar.reloadTaskList();
+        expect(sidebar.querySelector('.sb-group-badge')).toBeNull();
+    });
+
+    test('工作空间分组的右键菜单在原有条目之外并入这两个阅读动作', () => {
+        setupUnreadGroup();
+        sidebar._pinnedTaskIds = new Set();
+        sidebar._pinnedTasksLoading = false;
+        sidebar._taskView = 'workspace';
+        try {
+            sidebar.reloadTaskList();
+            dispatchContextMenu(sidebar.querySelector('.sb-task-group.is-workspace > summary'));
+
+            const menu = sidebar.querySelector('#workspace-context-menu');
+            const actions = [...menu.querySelectorAll('.ctx-item')].map((item) => item.dataset.action);
+            expect(actions.slice(0, 2)).toEqual(['goto-unread', 'mark-group-read']);
+            // 原有条目仍在
+            expect(actions).toContain('create-task');
+            expect(actions).toContain('delete-workspace-tasks');
+
+            menu.querySelector('[data-action="mark-group-read"]').click();
+            expect(sidebar.querySelector('.sb-group-badge')).toBeNull();
+        } finally {
+            sidebar._taskView = 'time';
+        }
+    });
+
+    test('工作空间分组的未读标记紧跟文件夹名，与时间视图同一套文案', () => {
+        sidebar.taskList = [
+            {
+                task_id: 'folder-unread',
+                task_name: 'Task',
+                workspace: '/projects/OpenDesk',
+                task_status: 'completed',
+                finished_at: ts(-1),
+                updated_at: ts(1)
+            }
+        ];
+        mainProcessView.parentById = new Map(sidebar.taskList.map((task: any) => [task.task_id, task.parent_id]));
+        sidebar._pinnedTaskIds = new Set();
+        sidebar._pinnedTasksLoading = false;
+        sidebar._taskView = 'workspace';
+        try {
+            sidebar.reloadTaskList();
+            const summary = sidebar.querySelector('.sb-task-group.is-workspace > summary');
+            expect(summary.querySelector('.sb-group-badge').textContent).toBe('(1 未读)');
+            const inline = [...summary.children].map((node: Element) => node.getAttribute('class'));
+            expect(inline.slice(0, 3)).toEqual([
+                'sb-history-icon sb-workspace-icon',
+                'sb-workspace-name',
+                'sb-group-badge'
+            ]);
+        } finally {
+            sidebar._taskView = 'time';
+        }
+    });
+
+    test('工作空间分组的运行中标记紧跟文件夹名，与时间视图同一套文案', () => {
+        sidebar.taskList = [
+            {
+                task_id: 'folder-running',
+                task_name: 'Task',
+                workspace: '/projects/OpenDesk',
+                task_status: 'running',
+                updated_at: ts(1)
+            }
+        ];
+        mainProcessView.parentById = new Map(sidebar.taskList.map((task: any) => [task.task_id, task.parent_id]));
+        mainProcessView.favorited_tasks = [];
+        sidebar._pinnedTaskIds = new Set();
+        sidebar._pinnedTasksLoading = false;
+        sidebar._taskView = 'workspace';
+        try {
+            sidebar.reloadTaskList();
+            const summary = sidebar.querySelector('.sb-task-group.is-workspace > summary');
+            expect(summary.querySelector('.sb-group-badge').textContent).toBe('(1 运行中)');
+            // 名字 → 标记 → 箭头，顺序与日期分组一致（SVG 节点的 className 是 SVGAnimatedString，取 class 属性）
+            const inline = [...summary.children].map((node: Element) => node.getAttribute('class'));
+            expect(inline.slice(0, 3)).toEqual([
+                'sb-history-icon sb-workspace-icon',
+                'sb-workspace-name',
+                'sb-group-badge'
+            ]);
+            expect(inline[3]).toBe('sb-workspace-chevron');
+        } finally {
+            sidebar._taskView = 'time';
+        }
+    });
+
+    test('日期分组默认展开，点击标题收起后重渲染仍保持收起', () => {
+        setupHistory();
+        const group = sidebar.querySelector('[data-group-id="today"]');
+        expect(group.hasAttribute('data-collapsed')).toBe(false);
+        group.querySelector('.sb-date-title').click();
+        expect(group.hasAttribute('data-collapsed')).toBe(true);
+        expect(sidebar._collapsedDateGroupIds.has('today')).toBe(true);
+
+        // 收起状态存内存集合：任务列表更新驱动整树重渲染后必须保持
+        sidebar.reloadTaskList();
+        const rerendered = sidebar.querySelector('[data-group-id="today"]');
+        expect(rerendered.hasAttribute('data-collapsed')).toBe(true);
+        // 其他分组不受影响
+        expect(sidebar.querySelector('[data-group-id="pinned"]').hasAttribute('data-collapsed')).toBe(false);
+    });
+
+    test('收起的日期分组重渲染后仍收起，点击标题重新展开', () => {
+        setupHistory();
+        sidebar._collapsedDateGroupIds.add('today');
+        sidebar.reloadTaskList();
+        const group = sidebar.querySelector('[data-group-id="today"]');
+        expect(group.hasAttribute('data-collapsed')).toBe(true);
+
+        group.querySelector('.sb-date-title').click();
+        expect(group.hasAttribute('data-collapsed')).toBe(false);
+        expect(sidebar._collapsedDateGroupIds.has('today')).toBe(false);
+        expect(group.querySelector('.sb-task-row[data-task_id="root"]')).not.toBeNull();
+    });
+
+    test('收起的日期分组任务行保留在 DOM 上且带 inert，隐藏交给 CSS', () => {
+        // display:none 直接由 data-collapsed 属性驱动，不写内联样式：
+        // 展开动画需要面板先以目标高度参与布局再过渡
+        setupHistory();
+        sidebar._collapsedDateGroupIds.add('today');
+        sidebar.reloadTaskList();
+        const group = sidebar.querySelector('[data-group-id="today"]');
+        const body = group.querySelector('.sb-task-group-body');
+        expect(body.hasAttribute('inert')).toBe(true);
+        expect(group.querySelector('.sb-task-row[data-task_id="root"]')).not.toBeNull();
+        expect(body.getAttribute('style') ?? '').not.toContain('display');
+        // inert 必须在 body 模板源头输出，不靠事后字符串 replace 注入：
+        // replace 依赖模板字面量，模板一改就静默丢 inert（隐藏行对键盘/AT 可达）
+        expect(sidebar._buildTaskGroupBody({ id: 'today', items: [] }, 'today', true)).toContain(
+            '<div class="sb-task-group-body" inert>'
+        );
+    });
+
+    test('点击收起的分组标题重新展开并触发高度过渡动画', async () => {
+        // 用 observe 劫持 style.height 的写入：高度过渡是先提交起始高度再过渡到目标高度
+        setupHistory();
+        sidebar._collapsedDateGroupIds.add('today');
+        sidebar.reloadTaskList();
+        const group = sidebar.querySelector('[data-group-id="today"]');
+        const body = group.querySelector('.sb-task-group-body');
+        const heights: string[] = [];
+        const observer = new Proxy(body.style, {
+            set(target, property, value) {
+                if (property === 'height') heights.push(String(value));
+                return Reflect.set(target, property, value);
+            }
+        });
+        Object.defineProperty(body, 'style', { configurable: true, value: observer });
+        // linkedom 没有布局：探针 rect 直接给目标高度，让起始/目标高度可断言
+        body.getBoundingClientRect = () => ({ height: 29 }) as DOMRect;
+        // linkedom 没有 Web Animations：stub 一个 running 状态的 finished 让过渡中间态可断言；
+        // 前置一条 finished 动画，守卫实现按 running 过滤而不是取 [0]
+        // （finished 动画的 finished 是已 resolve 的 promise，reject 会变成未处理拒绝）
+        let resolveFinished: (() => void) | undefined;
+        (body as any).getAnimations = () => [
+            { playState: 'finished', finished: Promise.resolve() },
+            { playState: 'running', finished: new Promise<void>((resolve) => (resolveFinished = resolve)) }
+        ];
+
+        group.querySelector('.sb-date-title').click();
+        expect(group.hasAttribute('data-collapsed')).toBe(false);
+        expect(heights).toEqual(['0px', '29px']);
+        expect(body.classList.contains('is-animating')).toBe(true);
+        expect(body.hasAttribute('inert')).toBe(false);
+
+        resolveFinished?.();
+        await Promise.resolve();
+        expect(body.classList.contains('is-animating')).toBe(false);
+        expect(body.getAttribute('style') ?? '').not.toContain('height');
+    });
+    test('点击展开的分组标题收起并触发高度过渡动画', async () => {
+        setupHistory();
+        const group = sidebar.querySelector('[data-group-id="today"]');
+        const body = group.querySelector('.sb-task-group-body');
+        const heights: string[] = [];
+        const observer = new Proxy(body.style, {
+            set(target, property, value) {
+                if (property === 'height') heights.push(String(value));
+                return Reflect.set(target, property, value);
+            }
+        });
+        Object.defineProperty(body, 'style', { configurable: true, value: observer });
+        body.getBoundingClientRect = () => ({ height: 29 }) as DOMRect;
+        let resolveFinished: (() => void) | undefined;
+        (body as any).getAnimations = () => [
+            { playState: 'finished', finished: Promise.resolve() },
+            { playState: 'running', finished: new Promise<void>((resolve) => (resolveFinished = resolve)) }
+        ];
+
+        group.querySelector('.sb-date-title').click();
+        // 状态立即提交（重渲染不会打断动画），高度过渡在 body 本体上播完
+        expect(group.hasAttribute('data-collapsed')).toBe(true);
+        expect(heights).toEqual(['29px', '0px']);
+        expect(body.classList.contains('is-animating')).toBe(true);
+        expect(body.hasAttribute('inert')).toBe(true);
+
+        resolveFinished?.();
+        await Promise.resolve();
+        // 动画结束清理过渡态；body 留在 DOM 上（CSS display:none 隐藏），再展开无需重建
+        expect(body.classList.contains('is-animating')).toBe(false);
+        expect(body.getAttribute('style') ?? '').not.toContain('height');
+    });
+
+    test('打开收起分组内的任务自动展开该分组', () => {
+        setupHistory();
+        sidebar._collapsedDateGroupIds.add('today');
+        sidebar.reloadTaskList();
+        // 行虽然保留在 DOM，但 inert 的分支对键盘/AT 不可达，currentTaskId 也未指向它
+        expect(sidebar.querySelector('[data-task_id="root"]').closest('[inert]')).not.toBeNull();
+        expect(sidebar.currentTaskId).toBeNull();
+
+        sidebar.currentTaskId = 'root';
+        expect(sidebar._ensureTaskRowRendered('root')).toBe(true);
+        expect(sidebar._collapsedDateGroupIds.has('today')).toBe(false);
+        expect(sidebar.querySelector('[data-group-id="today"] [data-task_id="root"]')).not.toBeNull();
+        expect(sidebar.querySelector('[data-task_id="root"]').closest('[inert]')).toBeNull();
+    });
+
+    test('打开收起分组内的子任务自动展开该分组', () => {
+        // reveal 链路对子任务命中同一分组（children 匹配），分组必须一并展开
+        setupHistory();
+        sidebar._collapsedDateGroupIds.add('today');
+        sidebar.reloadTaskList();
+
+        sidebar.currentTaskId = 'child';
+        expect(sidebar._ensureTaskRowRendered('child')).toBe(true);
+        expect(sidebar._collapsedDateGroupIds.has('today')).toBe(false);
+        expect(sidebar.querySelector('[data-group-id="today"] [data-task_id="child"]')).not.toBeNull();
+    });
+
+    test('动画中快速反向点击，旧动画的取消回调不清理新过渡', async () => {
+        // 同一 body 节点上反向点击会取消上一条 height 过渡：finished 的 reject 分支
+        // 在 microtask 里晚于新过渡启动执行，无代际守卫时会把新过渡的
+        // is-animating/height 剥掉，表现为动画直接跳变
+        setupHistory();
+        const group = sidebar.querySelector('[data-group-id="today"]');
+        const body = group.querySelector('.sb-task-group-body');
+        body.getBoundingClientRect = () => ({ height: 29 }) as DOMRect;
+        let rejectFirst: ((reason?: unknown) => void) | undefined;
+        let resolveSecond: (() => void) | undefined;
+        const first = {
+            playState: 'running',
+            finished: new Promise<void>((_, reject) => (rejectFirst = reject))
+        };
+        const second = {
+            playState: 'running',
+            finished: new Promise<void>((resolve) => (resolveSecond = resolve))
+        };
+        let phase = 1;
+        (body as any).getAnimations = () => [phase === 1 ? first : second];
+
+        group.querySelector('.sb-date-title').click();
+        expect(group.hasAttribute('data-collapsed')).toBe(true);
+        phase = 2;
+        group.querySelector('.sb-date-title').click();
+        expect(group.hasAttribute('data-collapsed')).toBe(false);
+        // 模拟浏览器取消旧过渡时 reject 其 finished；回调不得清理新过渡
+        rejectFirst?.(new Error('cancelled'));
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(body.classList.contains('is-animating')).toBe(true);
+        expect(body.style.height).toBe('29px');
+        // 新过渡正常播完才清理
+        resolveSecond?.();
+        await Promise.resolve();
+        expect(body.classList.contains('is-animating')).toBe(false);
+        expect(body.getAttribute('style') ?? '').not.toContain('height');
+    });
+
+    test('焦点停在分组标题上时，重渲染后按分组恢复焦点', () => {
+        // 标题是可聚焦按钮，运行中任务的状态更新会频繁触发整树重渲染；
+        // 焦点恢复若不认标题，键盘用户的焦点会被甩回 body
+        setupHistory();
+        const activeElement = Object.getOwnPropertyDescriptor(document, 'activeElement');
+        const focus = jest.spyOn(HTMLElement.prototype, 'focus');
+        try {
+            const title = sidebar.querySelector('[data-group-id="today"] > .sb-date-title');
+            Object.defineProperty(document, 'activeElement', { configurable: true, value: title });
+            sidebar.reloadTaskList();
+            // linkedom 的 focus 不更新 activeElement，按既有范式断言 focus 的接收者
+            expect(focus.mock.contexts.at(-1)).toBe(sidebar.querySelector('[data-group-id="today"] > .sb-date-title'));
+        } finally {
+            if (activeElement) Object.defineProperty(document, 'activeElement', activeElement);
+            else Reflect.deleteProperty(document, 'activeElement');
+            focus.mockRestore();
+        }
+    });
+
+    test('多选可见行与区间选跳过收起分组里的行', () => {
+        // Shift 区间选以渲染顺序取连续区间：收起分组若不排除，锚点/target 落在
+        // 隐藏行上时区间会被隐藏行撑爆
+        setupHistory();
+        sidebar._collapsedDateGroupIds.add('pinned');
+        sidebar.reloadTaskList();
+
+        const visible = sidebar._visibleRowTaskIds();
+        expect(visible).not.toContain('pinned');
+        expect(visible).toContain('root');
+        const row = sidebar.querySelector('.sb-task-row[data-task_id="pinned"]');
+        expect(row.closest('[inert]')).not.toBeNull();
+        expect(row.closest('.sb-task-group[data-collapsed]')).not.toBeNull();
     });
 });

@@ -170,6 +170,45 @@ function startOfLocalDay(date: Date): Date {
     return new Date(date.getFullYear(), date.getMonth(), date.getDate());
 }
 
+/**
+ * 统计分组内正在运行的任务数，供分组标题展示「(N 运行中)」。
+ *
+ * 口径说明：
+ * - 只认 task_status === 'running'，与侧边栏转圈图标、「最近任务」菜单的 running 判定同源；
+ *   waiting（等待确认）不算运行中，它的视觉语言是问号而不是转圈。
+ * - 子任务一并计入：子任务在侧边栏不单独成行（挂在父任务分支里），但它确实在该分类下跑着；
+ *   只看根任务会让「父任务已结束、子任务还在跑」的分组看起来毫无活动。
+ * - 统计的是 group.items 全量而非当前分页，翻页不改变标题上的数字。
+ */
+export function countGroupRunningTasks(group: SidebarTaskGroup): number {
+    let count = 0;
+    for (const item of group.items) {
+        if (item.task.task_status === 'running') count += 1;
+        for (const child of item.children) {
+            if (child.task_status === 'running') count += 1;
+        }
+    }
+    return count;
+}
+
+/**
+ * 统计分组内未读结果的任务数，供分组标题展示「(N 未读)」。
+ *
+ * 口径说明：
+ * - 未读判定由调用方注入（侧边栏用 _getUnreadResultStamp：只有 success/ask 的结果算数，
+ *   且完成时间晚于启动基准、任务没被点开过），这里只负责按同一口径数数，不重复实现判定；
+ * - 只数根任务：子任务行右侧画的是状态文案，从不画未读标记，把子任务计入会得到一个
+ *   列表里找不到对应标记的数字；
+ * - 统计的是 group.items 全量而非当前分页，翻页不改变标题上的数字。
+ */
+export function countGroupUnreadTasks(group: SidebarTaskGroup, isUnread: (task: SidebarTask) => boolean): number {
+    let count = 0;
+    for (const item of group.items) {
+        if (isUnread(item.task)) count += 1;
+    }
+    return count;
+}
+
 export function getSidebarRunningTasks(tasks: SidebarTask[], now: Date = new Date()): SidebarTaskTreeItem[] {
     const rootItems = buildRootItems(tasks);
     const runningItems = rootItems
