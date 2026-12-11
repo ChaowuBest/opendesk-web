@@ -36,7 +36,7 @@ function caseManifest(id: string, version = 1): object {
             skills: []
         },
         inputs: [],
-        outputs: [{ path: 'report.html', type: 'html' }]
+        outputs: ['report.html']
     };
 }
 

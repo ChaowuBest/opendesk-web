@@ -62,8 +62,6 @@ export const InspirationAssetPathSchema = z
         'Asset paths must be portable relative file paths within the case directory'
     );
 
-const fileType = z.enum(['html', 'markdown', 'text', 'csv']);
-
 // 分类缺省或不在枚举中时统一兜底为 other，避免社区条目因分类演进而整体不可用
 const inspirationCategory = z
     .enum(['analysis', 'productivity', 'website', 'games', 'image', 'video', 'music', '3d-model', 'other'])
@@ -229,7 +227,8 @@ const knownPreviewEntrySchema = z
             context.addIssue({
                 code: 'custom',
                 path: ['path'],
-                message: 'Preview files must have a supported extension (html, md, txt, log, json, csv)'
+                message:
+                    'Preview files must have a supported extension (html, md, txt, log, json, csv, png, jpg, gif, webp, bmp, pdf)'
             });
         }
     });
@@ -265,7 +264,13 @@ const unsupportedPreviewEntrySchema = z
  */
 export const InspirationPreviewEntrySchema = z.union([knownPreviewEntrySchema, unsupportedPreviewEntrySchema]);
 
-const previewFileExtensions: Record<string, string> = {
+/**
+ * file 预览条目按扩展名推断的预览方式：html / image / pdf 交给运行态预览按 URL 加载，
+ * markdown / text / csv 读取为字符串交给渲染层展示
+ */
+export type InspirationPreviewFileType = 'html' | 'markdown' | 'text' | 'csv' | 'image' | 'pdf';
+
+const previewFileExtensions: Record<string, InspirationPreviewFileType> = {
     html: 'html',
     htm: 'html',
     md: 'markdown',
@@ -274,15 +279,21 @@ const previewFileExtensions: Record<string, string> = {
     text: 'text',
     log: 'text',
     json: 'text',
-    csv: 'csv'
+    csv: 'csv',
+    png: 'image',
+    jpg: 'image',
+    jpeg: 'image',
+    gif: 'image',
+    webp: 'image',
+    bmp: 'image',
+    pdf: 'pdf'
 };
 
 /** 按扩展名推断示例文件的预览类型；不支持预览的扩展名返回 undefined（不依赖 node:path，可进 renderer） */
-export function inspirationPreviewFileTypeFor(filePath: string): 'html' | 'markdown' | 'text' | 'csv' | undefined {
+export function inspirationPreviewFileTypeFor(filePath: string): InspirationPreviewFileType | undefined {
     const match = /\.([A-Za-z0-9]+)$/.exec(filePath);
     if (!match) return undefined;
-    const type = previewFileExtensions[match[1].toLowerCase()];
-    return type === 'html' || type === 'markdown' || type === 'text' || type === 'csv' ? type : undefined;
+    return previewFileExtensions[match[1].toLowerCase()];
 }
 
 export const InspirationCaseSchema = z
@@ -330,10 +341,8 @@ export const InspirationCaseSchema = z
                     .strict()
             )
             .max(20),
-        outputs: z
-            .array(z.object({ path: InspirationAssetPathSchema, type: fileType }).strict())
-            .min(1)
-            .max(20),
+        // 产物在运行时才生成，只声明案例目录内的相对路径；文件格式按扩展名推断
+        outputs: z.array(InspirationAssetPathSchema).min(1).max(20),
         // 套版案例由 template 是否存在区分，不再单独声明 kind
         template: z
             .object({
@@ -364,7 +373,7 @@ export const InspirationCaseSchema = z
         });
         for (const [field, items] of [
             ['inputs', value.inputs.map((input) => input.id)],
-            ['outputs', value.outputs.map((output) => output.path)],
+            ['outputs', value.outputs],
             ['template', value.template?.files || []]
         ] as const) {
             if (new Set(items).size !== items.length) {
@@ -447,7 +456,12 @@ export type InspirationPreviewWebEntry = Extract<InspirationPreviewEntry, { type
 export type InspirationPreviewCommandEntry = Extract<InspirationPreviewEntry, { type: 'command' }>;
 /** 详情页示例文件预览结果：HTML 交给运行态 webview（按 url 加载），其余类型直接给文本内容 */
 export type InspirationPreviewContent =
-    { type: 'markdown' | 'text' | 'csv'; content: string } | { type: 'html-live'; url: string };
+    | { type: 'markdown'; content: string }
+    | { type: 'text'; content: string }
+    | { type: 'csv'; content: string }
+    | { type: 'html-live'; url: string }
+    | { type: 'image'; url: string }
+    | { type: 'pdf'; url: string };
 export type InspirationCommunityCaseEntry = z.infer<typeof InspirationCommunityCaseEntrySchema>;
 export type InspirationCommunityCaseCard = z.infer<typeof InspirationCommunityCaseCardSchema>;
 export type InspirationCommunityCatalog = z.infer<typeof InspirationCommunityCatalogSchema>;

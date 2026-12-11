@@ -204,11 +204,7 @@ test('expected outputs are never previewable; only declared preview entries are'
 
 test('declaring extra outputs does not expand what can be previewed', async () => {
     const f = await fixture({
-        outputs: [
-            { path: 'template/assets/index.html', type: 'html' },
-            { path: 'assets/brand-brief.md', type: 'markdown' },
-            { path: 'generated/report.html', type: 'html' }
-        ]
+        outputs: ['template/assets/index.html', 'assets/brand-brief.md', 'generated/report.html']
     });
     try {
         // 产物声明里出现的路径不会因此获得预览资格
@@ -242,7 +238,8 @@ test('text previews allow declared assets up to the 64 MB limit while rejecting 
         const content = `# 周报\n${'a'.repeat(3 * 1024 * 1024)}`;
         await fs.writeFile(asset, content);
         const preview = await f.service.getPreview(weekly.id, markdown.path);
-        assert.equal(preview.type, 'markdown');
+        // 超长单行的 Markdown 退回纯文本展示，内容本身不受影响
+        assert.equal(preview.type, 'text');
         assert.equal(preview.content, content);
         // 超过上限的文本资产仍拒绝并透出错误码
         await fs.truncate(asset, 64 * 1024 * 1024 + 1);
@@ -252,6 +249,63 @@ test('text previews allow declared assets up to the 64 MB limit while rejecting 
         assert.ok(html && html.type === 'file');
         await fs.truncate(path.join(caseDirectory, html.path), 64 * 1024 * 1024 + 1);
         assert.equal((await f.service.getPreview(weekly.id, html.path)).type, 'html-live');
+    } finally {
+        await f.cleanup();
+    }
+});
+
+test('image and PDF previews return runtime preview protocol URLs instead of file content', async () => {
+    const f = await fixture();
+    try {
+        const caseDirectory = path.join(f.directory, 'catalog', 'cases', 'weekly-insight');
+        const manifestPath = path.join(caseDirectory, 'manifest.json');
+        const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+        const files = [
+            ['cover.png', 'image'],
+            ['chart.jpeg', 'image'],
+            ['report.pdf', 'pdf']
+        ] as const;
+        // 先落盘示例文件再改清单：目录在首次访问时整体加载并校验文件存在
+        for (const [name] of files) await fs.writeFile(path.join(caseDirectory, name), 'binary');
+        manifest.previewEntries.push(
+            ...files.map(([name]) => ({ type: 'file', title: 'preview', description: 'preview', path: name }))
+        );
+        await fs.writeFile(manifestPath, JSON.stringify(manifest));
+        // 图片与 PDF 的内容不经 IPC 传输：只返回预览协议 URL，由渲染层直接内嵌加载
+        for (const [name, type] of files) {
+            assert.deepEqual(await f.service.getPreview('weekly-insight', name), {
+                type,
+                url: `inspiration-preview://weekly-insight/${name}`
+            });
+        }
+        // 内嵌展示的图片与 PDF 同样受预览大小限制保护
+        await fs.truncate(path.join(caseDirectory, 'cover.png'), 64 * 1024 * 1024 + 1);
+        await assert.rejects(f.service.getPreview('weekly-insight', 'cover.png'), { code: 'fileTooLarge' });
+    } finally {
+        await f.cleanup();
+    }
+});
+
+test('markdown previews fall back to plain text when rich rendering could stall the renderer', async () => {
+    const f = await fixture();
+    try {
+        const cases = await f.service.listCases();
+        const weekly = cases.find((item) => item.id === 'weekly-insight')!;
+        const markdown = weekly.previewEntries.find((item) => item.type === 'file' && item.path.endsWith('.md'));
+        assert.ok(markdown && markdown.type === 'file');
+        const asset = path.join(f.directory, 'catalog', 'cases', 'weekly-insight', markdown.path);
+        // 常规文档按 Markdown 富文本展示
+        await fs.writeFile(asset, '# 周报\n\n本周完成 3 件事。');
+        assert.deepEqual(await f.service.getPreview(weekly.id, markdown.path), {
+            type: 'markdown',
+            content: '# 周报\n\n本周完成 3 件事。'
+        });
+        // 超长单行会触发 marked 链接正则的平方级回溯，退回纯文本
+        await fs.writeFile(asset, `# 周报\n${'[link](http://example.com '.repeat(2000)}`);
+        assert.equal((await f.service.getPreview(weekly.id, markdown.path)).type, 'text');
+        // 整篇过大时同样只按纯文本展示，避免同步解析卡住渲染进程
+        await fs.writeFile(asset, '段落\n\n'.repeat(400_000));
+        assert.equal((await f.service.getPreview(weekly.id, markdown.path)).type, 'text');
     } finally {
         await f.cleanup();
     }

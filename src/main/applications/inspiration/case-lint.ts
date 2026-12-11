@@ -103,7 +103,7 @@ function collectReferencedPaths(manifest: Record<string, unknown>): ReferencedPa
         const record = asRecord(entry);
         if (record?.type === 'file') add(`previewEntries[${index}].path`, record.path);
     });
-    asArray(manifest.outputs).forEach((output, index) => add(`outputs[${index}].path`, asRecord(output)?.path, false));
+    asArray(manifest.outputs).forEach((output, index) => add(`outputs[${index}]`, output, false));
     asArray(manifest.inputs).forEach((input, index) => add(`inputs[${index}].samplePath`, asRecord(input)?.samplePath));
     const template = asRecord(manifest.template);
     if (template) {

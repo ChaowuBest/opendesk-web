@@ -35,7 +35,7 @@ const MANIFEST = {
             samplePath: 'assets/sample.csv'
         }
     ],
-    outputs: [{ path: 'report.html', type: 'html' }],
+    outputs: ['report.html'],
     template: { entry: 'assets/index.html', files: ['assets/index.html'] }
 };
 
@@ -160,16 +160,16 @@ test('a referenced path that is a directory is reported instead of being accepte
 test('referenced paths may neither contain ".." segments nor be absolute', async () => {
     const problems = await lintManifest({
         inputs: [{ ...MANIFEST.inputs[0], samplePath: '../outside.csv' }],
-        outputs: [{ path: 'C:\\report.html', type: 'html' }]
+        outputs: ['C:\\report.html']
     });
     assert.ok(problems.includes('inputs[0].samplePath "../outside.csv" escapes the case directory'));
-    assert.ok(problems.includes('outputs[0].path "C:\\report.html" escapes the case directory'));
+    assert.ok(problems.includes('outputs[0] "C:\\report.html" escapes the case directory'));
 });
 
 test('outputs are generated at run time, so they only need to stay inside the case directory', async () => {
-    assert.deepEqual(await lintManifest({ outputs: [{ path: 'report.html', type: 'html' }] }), []);
-    const problems = await lintManifest({ outputs: [{ path: '../report.html', type: 'html' }] });
-    assert.ok(problems.includes('outputs[0].path "../report.html" escapes the case directory'));
+    assert.deepEqual(await lintManifest({ outputs: ['report.html'] }), []);
+    const problems = await lintManifest({ outputs: ['../report.html'] });
+    assert.ok(problems.includes('outputs[0] "../report.html" escapes the case directory'));
 });
 
 test('localized text objects must cover every declared language with non-empty text', async () => {
@@ -199,7 +199,7 @@ test('localized text of preview entries and inputs is covered as well', async ()
 test('preview entries are reported together with their field path', async () => {
     const problems = await lintManifest({
         previewEntries: [
-            { type: 'file', title: TEXT, description: TEXT, path: 'assets/diagram.png' },
+            { type: 'file', title: TEXT, description: TEXT, path: 'assets/diagram.svg' },
             {
                 type: 'web',
                 title: TEXT,
@@ -210,9 +210,11 @@ test('preview entries are reported together with their field path', async () => 
             }
         ]
     });
+    // 扩展名不支持与文件不存在是两个独立问题，一并报告
     assert.deepEqual(problems, [
-        'previewEntries[0].path: Preview files must have a supported extension (html, md, txt, log, json, csv)',
-        'previewEntries[1].previewUrl: Preview URL must be an http URL on the loopback address'
+        'previewEntries[0].path: Preview files must have a supported extension (html, md, txt, log, json, csv, png, jpg, gif, webp, bmp, pdf)',
+        'previewEntries[1].previewUrl: Preview URL must be an http URL on the loopback address',
+        'previewEntries[0].path "assets/diagram.svg" does not exist in the case directory'
     ]);
 });
 

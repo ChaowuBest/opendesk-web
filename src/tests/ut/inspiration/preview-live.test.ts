@@ -7,12 +7,7 @@ import { InspirationService } from '../../../main/applications/inspiration/prepa
 const localized = (value: string) => ({ 'zh-CN': value, 'en-US': value });
 type PreviewEntry = Record<string, unknown>;
 
-const manifestOf = (
-    id: string,
-    category: string,
-    previewEntries: PreviewEntry[],
-    outputs: Array<Record<string, unknown>>
-) => ({
+const manifestOf = (id: string, category: string, previewEntries: PreviewEntry[], outputs: string[]) => ({
     schemaVersion: 1,
     id,
     version: 1,
@@ -38,8 +33,8 @@ let root: string;
 beforeAll(async () => {
     root = await mkdtemp(path.join(tmpdir(), 'opendesk-inspiration-live-'));
     const cases = [
-        manifestOf('plain', 'analysis', [htmlEntry], [{ path: 'template/assets/index.html', type: 'html' }]),
-        manifestOf('mini-game', 'games', [htmlEntry], [{ path: 'template/assets/index.html', type: 'html' }]),
+        manifestOf('plain', 'analysis', [htmlEntry], ['template/assets/index.html']),
+        manifestOf('mini-game', 'games', [htmlEntry], ['template/assets/index.html']),
         manifestOf(
             'texts',
             'analysis',
@@ -63,7 +58,7 @@ beforeAll(async () => {
                     description: localized('Sample data table')
                 }
             ],
-            [{ path: 'report.md', type: 'markdown' }]
+            ['report.md']
         ),
         manifestOf(
             'scripted',
@@ -85,7 +80,7 @@ beforeAll(async () => {
                     description: localized('Opens the generated report')
                 }
             ],
-            [{ path: 'template/assets/index.html', type: 'html' }]
+            ['template/assets/index.html']
         )
     ];
     for (const manifest of cases) {

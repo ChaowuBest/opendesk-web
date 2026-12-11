@@ -44,8 +44,5 @@
             "samplePath": "assets/meeting-notes.md"
         }
     ],
-    "outputs": [
-        { "path": "follow-up.html", "type": "html" },
-        { "path": "follow-up.md", "type": "markdown" }
-    ]
+    "outputs": ["follow-up.html", "follow-up.md"]
 }

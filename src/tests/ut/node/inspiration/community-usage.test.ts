@@ -31,7 +31,7 @@ function caseManifest(id: string): object {
         ],
         recipe: { prompt: { 'zh-CN': '生成周报。' }, agentRef: null, skills: [] },
         inputs: [],
-        outputs: [{ path: 'report.html', type: 'html' }]
+        outputs: ['report.html']
     };
 }
 

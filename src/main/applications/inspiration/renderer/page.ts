@@ -19,6 +19,7 @@ import { resolveRendererLocale } from '../../../../renderer/locale.js';
 import { showConfirmModal } from '../../../../renderer/components/confirmModal';
 import { createInspirationTranslator } from '../locale/renderer.js';
 import { launchInspiration } from './launch.js';
+import { renderInspirationMarkdown } from './markdown.js';
 import inspirationCss from './styles.css?raw';
 
 const FAVORITES_KEY = 'opendesk-inspiration-favorites';
@@ -538,7 +539,7 @@ export class InspirationPage extends HTMLElement {
             : '';
         return `<section class="inspiration-detail">
             <header class="inspiration-detail-header"><button type="button" class="inspiration-back" data-back><span aria-hidden="true">←</span>${this._label('back')}</button><span>${this._label(`category.${item.category}`)}</span><button type="button" class="inspiration-favorite ${this._favorites.has(item.id) ? 'active' : ''}" data-favorite="${escapeHtml(item.id)}" title="${this._label('favorite')}" aria-label="${this._label('favorite')}" aria-pressed="${this._favorites.has(item.id)}">${STAR}</button></header>
-            <div class="inspiration-detail-body"><div class="inspiration-preview-column"><div class="inspiration-preview-heading"><span>${this._label('preview')}</span><div class="inspiration-preview-heading-side"><span class="inspiration-muted" data-preview-note></span><button type="button" class="inspiration-text-button" data-preview-external hidden title="${this._label('openInBrowser')}" aria-label="${this._label('openInBrowser')}">${this._label('openInBrowser')}</button></div></div><nav class="inspiration-preview-tabs" aria-label="${this._label('preview')}">${previewTabs}</nav><div class="inspiration-preview-stage" data-preview-stage></div><div class="inspiration-output-list"><span>${this._label('outputs')}</span>${item.outputs.map((output) => `<code>${escapeHtml(output.path)}</code>`).join('')}</div></div>
+            <div class="inspiration-detail-body"><div class="inspiration-preview-column"><div class="inspiration-preview-heading"><span>${this._label('preview')}</span><div class="inspiration-preview-heading-side"><span class="inspiration-muted" data-preview-note></span><button type="button" class="inspiration-text-button" data-preview-external hidden title="${this._label('openInBrowser')}" aria-label="${this._label('openInBrowser')}">${this._label('openInBrowser')}</button></div></div><nav class="inspiration-preview-tabs" aria-label="${this._label('preview')}">${previewTabs}</nav><div class="inspiration-preview-stage" data-preview-stage></div><div class="inspiration-output-list"><span>${this._label('outputs')}</span>${item.outputs.map((output) => `<code>${escapeHtml(output)}</code>`).join('')}</div></div>
             <div class="inspiration-recipe-column"><div class="inspiration-eyebrow">${this._label(item.template ? 'template' : 'recipe')}</div><h1>${escapeHtml(this._localize(item.title, item.languages))}</h1><p class="inspiration-description">${escapeHtml(this._localize(item.description, item.languages))}</p><p class="inspiration-author">${escapeHtml(this._localize(item.author.name, item.languages))}${institution}<span class="inspiration-dot">·</span>${this._label('version', { version: item.version })}<span class="inspiration-dot">·</span><span class="inspiration-language-list">${this._renderLanguageBadges(item.languages)}</span></p>
             <div class="inspiration-agent"><strong>${this._label('mainAgent')}</strong><span>${this._label(item.recipe.agentRef ? 'reservedExpert' : 'mainAgentHint')}</span></div>
             ${item.recipe.skills.length ? `<section class="inspiration-section"><h2>${this._label('skills')}</h2><div class="inspiration-skill-list">${item.recipe.skills.map((skill) => `<code>${escapeHtml(skill.bundleName)} / ${escapeHtml(skill.name)}</code>`).join('')}</div></section>` : ''}
@@ -599,11 +600,28 @@ export class InspirationPage extends HTMLElement {
         stage.innerHTML = `<div class="inspiration-status" role="status">${this._label('loadingPreview')}</div>`;
         try {
             let url: string;
+            // PDF 需要启用内置 PDF 查看器（plugins），其余隔离设置与案例 HTML 一致
+            let plugins = false;
             if (preview.type === 'web') {
                 url = (await window.inspirationAPI.startWebPreview(item.id, this._previewIndex)).url;
             } else {
                 const result = await window.inspirationAPI.getPreview(item.id, preview.path);
-                if (result.type !== 'html-live') {
+                if (result.type === 'markdown') {
+                    if (revision !== this._previewRevision || !this.isConnected) return;
+                    // markdown 示例文档渲染为富文本（原始 HTML 一律按文字显示，图片不加载）
+                    stage.innerHTML = renderInspirationMarkdown(result.content);
+                    return;
+                }
+                if (result.type === 'image') {
+                    if (revision !== this._previewRevision || !this.isConnected) return;
+                    const image = document.createElement('img');
+                    image.className = 'inspiration-preview-image';
+                    image.alt = title;
+                    image.src = result.url;
+                    stage.replaceChildren(image);
+                    return;
+                }
+                if (result.type === 'text' || result.type === 'csv') {
                     if (revision !== this._previewRevision || !this.isConnected) return;
                     const content = document.createElement('pre');
                     content.textContent = result.content;
@@ -611,16 +629,17 @@ export class InspirationPage extends HTMLElement {
                     return;
                 }
                 url = result.url;
+                plugins = result.type === 'pdf';
             }
             if (revision !== this._previewRevision || !this.isConnected) return;
-            // 运行态预览（案例 HTML 或本地 web 服务）：资源经自定义协议由主进程按需提供，
+            // 运行态预览（案例 HTML、PDF 或本地 web 服务）：资源经自定义协议由主进程按需提供，
             // 复用内置浏览器内核执行脚本（如游戏 HTML）。独立持久化 partition 隔离站点数据；
             // 禁用 nodeIntegration，也不开 allowpopups。
             const view = document.createElement('webview');
             view.title = title;
             view.setAttribute('src', url);
             view.setAttribute('partition', INSPIRATION_PREVIEW_PARTITION);
-            view.setAttribute('webpreferences', 'nodeIntegration=no,contextIsolation=yes');
+            view.setAttribute('webpreferences', `nodeIntegration=no,contextIsolation=yes${plugins ? ',plugins' : ''}`);
             stage.replaceChildren(view);
             if (preview.type === 'web') this._startWebPreviewHeartbeat(item.id, this._previewIndex);
         } catch (error) {

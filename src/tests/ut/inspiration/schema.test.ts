@@ -38,7 +38,7 @@ const validManifest = () => ({
             samplePath: 'assets/sample.csv'
         }
     ],
-    outputs: [{ path: 'report.html', type: 'html' }]
+    outputs: ['report.html']
 });
 
 /** 解析失败时返回「路径: 文案」形式的问题列表（可用 pattern 只保留匹配项），成功时返回空数组 */
@@ -132,11 +132,13 @@ test('previewEntries rejects unknown entry keys and malformed known entries', ()
 });
 
 test('previewEntries rejects file entries without a supported preview extension', () => {
-    for (const path of ['assets/report.pdf', 'assets/tool.exe', 'assets/archive.tar.gz', 'assets/noext', 'a.svg']) {
+    // SVG 可能内嵌脚本，不纳入内嵌图片预览
+    for (const path of ['assets/tool.exe', 'assets/archive.tar.gz', 'assets/noext', 'a.svg']) {
         const issues = issuesOf(manifestWith({ previewEntries: [{ ...fileEntry(), path }] }));
         expect(issues.some((issue: string) => /supported extension/.test(issue))).toBe(true);
     }
-    // 支持的扩展名：html/htm、md/markdown、txt/text/log/json、csv；扩展名大小写不敏感
+    // 支持的扩展名：html/htm、md/markdown、txt/text/log/json、csv、png/jpg/jpeg/gif/webp/bmp、pdf；
+    // 扩展名大小写不敏感
     for (const path of [
         'a.html',
         'a.htm',
@@ -147,10 +149,28 @@ test('previewEntries rejects file entries without a supported preview extension'
         'a.log',
         'a.json',
         'a.csv',
+        'a.png',
+        'a.jpg',
+        'a.jpeg',
+        'a.gif',
+        'a.webp',
+        'a.bmp',
+        'a.pdf',
         'assets/Report.HTML'
     ]) {
         expect(issuesOf(manifestWith({ previewEntries: [fileEntry(path)] }))).toEqual([]);
     }
+});
+
+test('outputs are portable case-relative paths with formats inferred from their extensions', () => {
+    // 产物在运行时才生成，清单只声明路径；文件格式按扩展名推断，不再写 type 字段
+    expect(issuesOf(manifestWith({ outputs: ['report.html', 'notes.md'] }))).toEqual([]);
+    // 旧的 { path, type } 写法不再接受
+    expect(issuesOf(manifestWith({ outputs: [{ path: 'report.html', type: 'html' }] }))).not.toEqual([]);
+    // 路径必须留在案例目录内，且不能重复
+    expect(issuesOf(manifestWith({ outputs: ['../report.html'] }), /outputs/)).not.toEqual([]);
+    expect(issuesOf(manifestWith({ outputs: ['report.html', 'report.html'] }), /outputs/)).not.toEqual([]);
+    expect(issuesOf(manifestWith({ outputs: [] }), /outputs/)).not.toEqual([]);
 });
 
 test('web previewUrl must be a loopback http URL once placeholders are substituted', () => {
@@ -429,8 +449,11 @@ test('inspirationPreviewFileTypeFor maps extensions to preview types', () => {
     expect(inspirationPreviewFileTypeFor('notes.txt')).toBe('text');
     expect(inspirationPreviewFileTypeFor('notes.text')).toBe('text');
     expect(inspirationPreviewFileTypeFor('data.csv')).toBe('csv');
+    expect(inspirationPreviewFileTypeFor('assets/cover.png')).toBe('image');
+    expect(inspirationPreviewFileTypeFor('photo.JPG')).toBe('image');
+    expect(inspirationPreviewFileTypeFor('assets/manual.pdf')).toBe('pdf');
     // 不支持预览的扩展名与无扩展名文件返回 undefined
-    expect(inspirationPreviewFileTypeFor('report.pdf')).toBeUndefined();
+    expect(inspirationPreviewFileTypeFor('assets/tool.exe')).toBeUndefined();
     expect(inspirationPreviewFileTypeFor('archive.tar.gz')).toBeUndefined();
     expect(inspirationPreviewFileTypeFor('assets/index')).toBeUndefined();
 });

@@ -18,6 +18,8 @@ beforeAll(async () => {
     await mkdir(path.join(root, 'case', 'assets'), { recursive: true });
     await writeFile(path.join(root, 'case', 'assets', 'index.html'), '<!doctype html><title>Game</title>');
     await writeFile(path.join(root, 'case', 'assets', 'engine.js'), 'console.log(1);');
+    await writeFile(path.join(root, 'case', 'assets', 'manual.pdf'), '%PDF-1.4');
+    await writeFile(path.join(root, 'case', 'assets', 'logo.bmp'), 'BM');
     await writeFile(path.join(root, 'case', 'root.txt'), 'case-root');
 });
 
@@ -48,6 +50,12 @@ test('serves case files with mime types from the protocol handler', async () => 
     const js = await inspirationPreviewHandler({ url: inspirationPreviewUrl('case', 'assets/engine.js') });
     expect(js.status).toBe(200);
     expect(js.headers.get('content-type')).toBe('text/javascript; charset=utf-8');
+    // 内嵌预览的 PDF 与图片依赖正确的 MIME 类型才会交给内置查看器 / 图片解码器显示
+    const pdf = await inspirationPreviewHandler({ url: inspirationPreviewUrl('case', 'assets/manual.pdf') });
+    expect(pdf.status).toBe(200);
+    expect(pdf.headers.get('content-type')).toBe('application/pdf');
+    const bitmap = await inspirationPreviewHandler({ url: inspirationPreviewUrl('case', 'assets/logo.bmp') });
+    expect(bitmap.headers.get('content-type')).toBe('image/bmp');
 });
 
 test('rejects unknown cases and missing files with 404', async () => {

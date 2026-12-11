@@ -62,6 +62,10 @@ function previewMimeTypeFor(filePath: string): string {
             return 'image/svg+xml';
         case '.webp':
             return 'image/webp';
+        case '.bmp':
+            return 'image/bmp';
+        case '.pdf':
+            return 'application/pdf';
         case '.ico':
             return 'image/x-icon';
         case '.wasm':

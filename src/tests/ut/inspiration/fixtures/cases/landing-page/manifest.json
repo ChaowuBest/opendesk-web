@@ -42,5 +42,5 @@
         "entry": "assets/index.html",
         "files": ["assets/index.html"]
     },
-    "outputs": [{ "path": "template/assets/index.html", "type": "html" }]
+    "outputs": ["template/assets/index.html"]
 }

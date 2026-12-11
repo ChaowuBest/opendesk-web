@@ -1,7 +1,11 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, test } from '@jest/globals';
 import { readFileSync } from 'node:fs';
 import { parseHTML } from 'linkedom';
-import type { InspirationCase, InspirationCommunityCaseCard } from '../../../main/applications/inspiration/common.js';
+import {
+    INSPIRATION_PREVIEW_PARTITION,
+    type InspirationCase,
+    type InspirationCommunityCaseCard
+} from '../../../main/applications/inspiration/common.js';
 
 const launch = jest.fn<(...args: any[]) => Promise<void>>();
 jest.unstable_mockModule('../../../main/applications/inspiration/renderer/launch.js', () => ({
@@ -32,7 +36,7 @@ const makeCase = (id: string, category: string, title: string): TestCase => ({
     inputs: [
         { id: 'source', type: 'file', label: localized('Source'), required: true, samplePath: 'assets/sample.csv' }
     ],
-    outputs: [{ path: 'report.html', type: 'html' }]
+    outputs: ['report.html']
 });
 const makeCommunityEntry = (id: string, title: string, thumbnail?: string): InspirationCommunityCaseCard => ({
     id,
@@ -203,7 +207,7 @@ test('destroys the preview webview when leaving the detail page', async () => {
     expect(page.querySelector('webview')).toBeNull();
 });
 
-test('renders markdown and text file previews as plain text content', async () => {
+test('renders markdown previews as rich text and text file previews as plain text', async () => {
     const item = makeCase('report', 'analysis', 'Weekly report');
     item.previewEntries = [
         {
@@ -241,15 +245,63 @@ test('renders markdown and text file previews as plain text content', async () =
     click('[data-preview="1"]');
     await settle();
     expect(dom.inspirationAPI.getPreview).toHaveBeenLastCalledWith('report', 'assets/report.md');
-    expect(page.querySelector('[data-preview-stage] pre').textContent).toBe('# Summary\n\n- item');
+    // Markdown 渲染为富文本（标题、列表等结构），不再显示原始文本
+    const rich = page.querySelector('[data-preview-stage] .inspiration-markdown');
+    expect(rich.querySelector('h1').textContent).toBe('Summary');
+    expect(rich.querySelector('li').textContent).toBe('item');
+    expect(page.querySelector('[data-preview-stage] > pre')).toBeNull();
     expect(page.querySelector('webview')).toBeNull();
     // 文本类示例文件同样可以在系统默认程序中打开
     expect(page.querySelector('[data-preview-external]').hasAttribute('hidden')).toBe(false);
     click('[data-preview="2"]');
     await settle();
-    expect(page.querySelector('[data-preview-stage] pre').textContent).toBe('week,revenue\n1,100\n');
+    expect(page.querySelector('[data-preview-stage] > pre').textContent).toBe('week,revenue\n1,100\n');
+    expect(page.querySelector('[data-preview-stage] .inspiration-markdown')).toBeNull();
     expect(page.querySelector('[data-preview="1"]').getAttribute('aria-pressed')).toBe('false');
     expect(page.querySelector('[data-preview="2"]').getAttribute('aria-pressed')).toBe('true');
+});
+
+test('embeds image and PDF previews through the runtime preview protocol', async () => {
+    const item = makeCase('report', 'analysis', 'Weekly report');
+    item.previewEntries = [
+        {
+            type: 'file',
+            path: 'assets/report.html',
+            title: localized('Preview'),
+            description: localized('Sample report preview')
+        },
+        { type: 'file', path: 'assets/chart.png', title: localized('Chart'), description: localized('Revenue chart') },
+        { type: 'file', path: 'assets/report.pdf', title: localized('PDF'), description: localized('PDF report') }
+    ];
+    dom.inspirationAPI.listCases = async () => [item];
+    dom.inspirationAPI.getPreview = jest
+        .fn()
+        .mockImplementation(async (_caseId: string, assetPath: string) =>
+            assetPath.endsWith('.png')
+                ? { type: 'image', url: 'inspiration-preview://report/assets/chart.png' }
+                : assetPath.endsWith('.pdf')
+                  ? { type: 'pdf', url: 'inspiration-preview://report/assets/report.pdf' }
+                  : LIVE_PREVIEW
+        );
+    await mount();
+    click('[data-open="report"]');
+    await settle();
+    click('[data-preview="1"]');
+    await settle();
+    // 图片直接内嵌在详情页里，不占用 webview
+    const image = page.querySelector('[data-preview-stage] img');
+    expect(image.getAttribute('src')).toBe('inspiration-preview://report/assets/chart.png');
+    expect(image.alt).toBe('Chart');
+    expect(page.querySelector('webview')).toBeNull();
+    click('[data-preview="2"]');
+    await settle();
+    // PDF 交给 webview 中的内置 PDF 查看器显示，隔离设置与案例 HTML 一致
+    const view = page.querySelector('webview');
+    expect(view.getAttribute('src')).toBe('inspiration-preview://report/assets/report.pdf');
+    expect(view.getAttribute('partition')).toBe(INSPIRATION_PREVIEW_PARTITION);
+    expect(view.getAttribute('webpreferences')).toContain('plugins');
+    expect(view.getAttribute('webpreferences')).toContain('contextIsolation=yes');
+    expect(page.querySelector('[data-preview-stage] img')).toBeNull();
 });
 
 test('starts the web preview service and keeps it alive with heartbeats until the tab is left', async () => {
@@ -415,10 +467,7 @@ test('reports a failed preview command in the status area without leaving the ta
 
 test('lists declared outputs as plain information without preview actions', async () => {
     const item = makeCase('report', 'analysis', 'Weekly report');
-    item.outputs = [
-        { path: 'report.html', type: 'html' },
-        { path: 'notes.md', type: 'markdown' }
-    ];
+    item.outputs = ['report.html', 'notes.md'];
     dom.inspirationAPI.listCases = async () => [item];
     dom.inspirationAPI.getPreview = jest.fn().mockResolvedValue(LIVE_PREVIEW);
     await mount();

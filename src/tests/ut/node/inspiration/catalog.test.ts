@@ -42,7 +42,7 @@ function createManifest(): InspirationCase {
                 samplePath: 'assets/sample.csv'
             }
         ],
-        outputs: [{ path: 'report.html', type: 'html' }]
+        outputs: ['report.html']
     };
 }
 
@@ -110,7 +110,7 @@ test('loader accepts web and command entries without resolving their scripts as 
     }
 });
 
-test('case JSON keeps reserved agent reference, named author and optional institution', () => {
+test('case JSON keeps named author and optional institution', () => {
     const remote = createManifest();
     remote.institution = { name: 'OpenDesk Lab', homepage: 'https://example.com/lab' };
     remote.recipe.agentRef = 'future-expert';
@@ -203,7 +203,10 @@ test('preview entries validate file, web and command variants', () => {
     assert.equal(InspirationPreviewEntrySchema.safeParse(file).success, true);
     // 示例文件按扩展名决定预览方式，不支持的扩展名在清单阶段就拒绝
     assert.equal(InspirationPreviewEntrySchema.safeParse({ ...file, path: 'assets/data.json' }).success, true);
-    assert.equal(InspirationPreviewEntrySchema.safeParse({ ...file, path: 'assets/logo.png' }).success, false);
+    // 图片与 PDF 同样支持内嵌预览；SVG 可以内嵌脚本，不纳入
+    assert.equal(InspirationPreviewEntrySchema.safeParse({ ...file, path: 'assets/logo.png' }).success, true);
+    assert.equal(InspirationPreviewEntrySchema.safeParse({ ...file, path: 'assets/manual.pdf' }).success, true);
+    assert.equal(InspirationPreviewEntrySchema.safeParse({ ...file, path: 'assets/icon.svg' }).success, false);
     assert.equal(InspirationPreviewEntrySchema.safeParse({ ...file, path: 'assets/README' }).success, false);
     assert.equal(InspirationPreviewEntrySchema.safeParse({ ...file, extra: true }).success, false);
 
@@ -271,12 +274,14 @@ test('required inputs must ship samples and identifiers stay unique', () => {
     const sample = { ...input, samplePath: 'assets/sample.csv' };
     assert.equal(InspirationCaseSchema.safeParse({ ...manifest, inputs: [sample, sample] }).success, false);
     assert.equal(
+        InspirationCaseSchema.safeParse({ ...manifest, outputs: ['report.html', 'report.html'] }).success,
+        false
+    );
+    // outputs 只声明产物路径：格式按扩展名推断，不再接受带 type 字段的旧写法
+    assert.equal(
         InspirationCaseSchema.safeParse({
             ...manifest,
-            outputs: [
-                { path: 'report.html', type: 'html' },
-                { path: 'report.html', type: 'markdown' }
-            ]
+            outputs: [{ path: 'report.html', type: 'html' }]
         }).success,
         false
     );
@@ -335,7 +340,12 @@ test('preview file types follow the file extension', () => {
         ['notes.log', 'text'],
         ['data.json', 'text'],
         ['data.csv', 'csv'],
-        ['logo.png', undefined],
+        ['logo.png', 'image'],
+        ['photo.JPG', 'image'],
+        ['diagram.webp', 'image'],
+        ['manual.pdf', 'pdf'],
+        // SVG 可以内嵌脚本，不纳入内嵌图片预览
+        ['icon.svg', undefined],
         ['archive.tar.gz', undefined],
         ['README', undefined],
         ['.hidden', undefined]

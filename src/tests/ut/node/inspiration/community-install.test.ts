@@ -53,10 +53,7 @@ const MANIFEST = {
             samplePath: 'assets/sample.csv'
         }
     ],
-    outputs: [
-        { path: 'report.html', type: 'html' },
-        { path: 'report.md', type: 'markdown' }
-    ]
+    outputs: ['report.html', 'report.md']
 };
 
 function manifestVersion(version: number): object {

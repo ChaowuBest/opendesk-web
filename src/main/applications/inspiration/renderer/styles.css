@@ -594,13 +594,32 @@ inspiration-page select:focus-visible {
     height: 100%;
     background: white;
 }
-.inspiration-preview-stage pre {
+/* 纯文本类示例文件（text / csv）；富文本 Markdown 内部的代码块由 .markdown-body 样式负责 */
+.inspiration-preview-stage > pre {
     margin: 0;
     padding: 24px;
     font: 12px/1.8 var(--font-family-mono, monospace);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     color: #25302c;
+}
+/* 富文本 Markdown 示例文档；舞台始终是浅色底，文字颜色不跟随主题 */
+.inspiration-preview-stage .inspiration-markdown {
+    padding: 24px;
+    color: #25302c;
+    background: #fff;
+    overflow-wrap: anywhere;
+}
+.inspiration-preview-stage .inspiration-markdown a {
+    color: var(--chat-accent, #1f7a5c);
+}
+/* 内嵌示例图片：在舞台内等比缩放并居中，不撑开舞台 */
+.inspiration-preview-stage .inspiration-preview-image {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
 }
 .inspiration-output-list {
     display: flex;

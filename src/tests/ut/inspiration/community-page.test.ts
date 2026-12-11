@@ -29,7 +29,7 @@ const makeCase = (id: string, category: string, title: string) => ({
     inputs: [
         { id: 'source', type: 'file', label: localized('Source'), required: true, samplePath: 'assets/sample.csv' }
     ],
-    outputs: [{ path: 'report.html', type: 'html' }]
+    outputs: ['report.html']
 });
 const makeEntry = (id: string, category: string, title: string) => ({
     id,
