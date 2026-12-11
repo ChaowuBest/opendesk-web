@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import fs from 'fs';
-import { declaration, ruleBodiesIncluding, ruleBody } from './cssRules.js';
+import { allRules, declaration, ruleBodiesIncluding, ruleBody } from './cssRules.js';
 
 const CSS_URL = new URL('../../../renderer/styles/custom.css', import.meta.url);
 const css = fs.readFileSync(CSS_URL, 'utf8');
@@ -377,8 +377,59 @@ describe('日期分组收起', () => {
         expect(declaration(reveal, 'opacity')).toBe('1');
     });
 
+    it('置顶按钮只在 hover/焦点/已置顶时显示，不做触摸设备常显兜底', () => {
+        // 鸿蒙 PC 内核把主输入设备报成触摸类（hover: none），曾经的
+        // @media (hover: none) 常显兜底导致所有任务的 pin 图标全部显示。
+        // 现统一所有平台：默认隐藏，仅 hover、行内焦点、已置顶三条路径显示。
+        const hidden = ruleBody(css, '.sb-history-pin');
+        expect(declaration(hidden, 'opacity')).toBe('0');
+        // 隐形但可点会成为任务行正中间的误触靶子（误点即静默置顶），
+        // 不可见的默认态必须同时不可点，两处状态成对切换
+        expect(declaration(hidden, 'pointer-events')).toBe('none');
+        // 不能用 visibility:hidden 换掉隐形态：那会让按钮不可聚焦（且不可点），
+        // 行内 :focus-within 的键盘入口随之失效
+        expect(declaration(hidden, 'visibility')).toBeUndefined();
+
+        // 三条显示路径共用同一规则体（ruleBody 命中选择器组里的任一成员）
+        const reveal = ruleBody(css, '.sb-task-row:hover .sb-history-pin');
+        expect(declaration(reveal, 'opacity')).toBe('1');
+        expect(declaration(reveal, 'pointer-events')).toBe('auto');
+        expect(declaration(ruleBody(css, '.sb-task-row:focus-within .sb-history-pin'), 'opacity')).toBe('1');
+        expect(declaration(ruleBody(css, ".sb-history-pin[aria-pressed='true']"), 'opacity')).toBe('1');
+    });
+
+    it('除白名单外没有规则再给置顶按钮加常显路径', () => {
+        // 白名单按选择器判定，不能靠规则体文本比对：@media 里一字不差的 `opacity: 1`
+        // 会被当成同一条规则放行（本次删掉的就是这种形态）。
+        const REVEAL_SELECTORS = [
+            '.sb-task-row:hover .sb-history-pin',
+            '.sb-task-row:focus-within .sb-history-pin',
+            ".sb-history-pin[aria-pressed='true']"
+        ];
+        // 也不用固定片段枚举扫描面：`.sb-history-pin` 抓不到 `[data-pin-task]`，
+        // `.sb-task-row` 又会把左滑删除按钮的常显规则一起算成误报。改成按选择器结构判定：
+        // 只有最右侧复合选择器（决定命中元素的那个）才说明规则打在这个按钮上。
+        //   - 主体含按钮的两个模板钩子（类名 + data-pin-task）→ 直接算按钮；
+        //   - 主体是 button 且祖先落在按钮容器内 → 算按钮（覆盖不点名类名的后代规则）。
+        const PIN_MARKUP = ['.sb-history-pin', 'data-pin-task'];
+        const PIN_CONTAINERS = ['.sb-task-meta', '.sb-task-row'];
+        const targetsPin = (selector: string): boolean => {
+            const subject = selector.split(/[\s>+~]+/).pop() as string;
+            if (PIN_MARKUP.some((markup) => subject.includes(markup))) return true;
+            return /^button/.test(subject) && PIN_CONTAINERS.some((container) => selector.includes(container));
+        };
+        const pinRules = allRules(css).filter((rule) => rule.selectors.some(targetsPin));
+        expect(pinRules.length).toBeGreaterThan(0);
+        const offenders = pinRules
+            .filter((rule) => declaration(rule.body, 'opacity') === '1')
+            .flatMap((rule) => rule.selectors)
+            .filter((selector) => targetsPin(selector) && !REVEAL_SELECTORS.includes(selector));
+        expect(offenders).toEqual([]);
+    });
+
     it('触摸设备没有 hover，箭头常显且展开态仍旋成朝下', () => {
-        // 沿用 .sb-history-pin 的 @media (hover: none) 先例；只常显不旋转的话，
+        // 分组标题整行可点，箭头只是状态指示，触摸设备常显不影响可达性
+        // （与置顶按钮不同，后者已移除 @media (hover: none) 兜底）；只常显不旋转的话，
         // 触摸设备上展开/收起的箭头同为朝右，两个状态无从区分。
         // 截取 media 块用配平计数，不能用非贪婪正则：块内有多条规则时会在第一条就截断
         const blocks: string[] = [];
