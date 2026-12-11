@@ -1406,13 +1406,9 @@ class SideBar extends HTMLElement {
         }
         const navBundles = new Set(navEntries.map((button) => button.dataset.sidebarApp));
         const menuApps = visibleApps.filter((app) => !navBundles.has(app.bundleName));
-        const hasMenuApps = menuApps.length > 0;
-        this.querySelectorAll('#open-apps-btn, #sb-collapsed-apps').forEach((button) => {
-            button.toggleAttribute('hidden', !hasMenuApps);
-        });
-        if (!hasMenuApps) {
-            this._dismissAppPopover();
-            popover.replaceChildren();
+        if (menuApps.length === 0) {
+            // 「更多」弹层里有常驻的灵感入口：没有可展示的菜单应用时保留弹层内容，
+            // 不隐藏「更多」按钮，也不清空弹层
             return;
         }
 
