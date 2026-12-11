@@ -16,11 +16,13 @@
         {
             "type": "file",
             "title": { "zh-CN": "会议行动板", "en-US": "Meeting action board" },
+            "description": { "zh-CN": "案例生成的会议行动板示例", "en-US": "Sample meeting action board" },
             "path": "assets/follow-up.html"
         },
         {
             "type": "file",
             "title": { "zh-CN": "跟进清单", "en-US": "Follow-up checklist" },
+            "description": { "zh-CN": "案例生成的跟进清单", "en-US": "Follow-up checklist written by the case" },
             "path": "assets/follow-up.md"
         }
     ],

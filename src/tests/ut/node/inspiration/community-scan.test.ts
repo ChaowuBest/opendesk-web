@@ -26,7 +26,8 @@ function caseManifest(id: string, version = 1): object {
             {
                 type: 'file',
                 path: 'assets/report.html',
-                title: { 'zh-CN': '预览', 'en-US': 'Preview' }
+                title: { 'zh-CN': '预览', 'en-US': 'Preview' },
+                description: { 'zh-CN': '示例报告预览', 'en-US': 'Sample report preview' }
             }
         ],
         recipe: {

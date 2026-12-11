@@ -26,7 +26,12 @@ const manifestOf = (
     template: { entry: 'assets/index.html', files: ['assets/index.html'] },
     outputs
 });
-const htmlEntry = { type: 'file', path: 'assets/index.html', title: localized('Preview') };
+const htmlEntry = {
+    type: 'file',
+    path: 'assets/index.html',
+    title: localized('Preview'),
+    description: localized('Sample page preview')
+};
 
 let root: string;
 
@@ -39,9 +44,24 @@ beforeAll(async () => {
             'texts',
             'analysis',
             [
-                { type: 'file', path: 'assets/notes.md', title: localized('Notes') },
-                { type: 'file', path: 'assets/debug.log', title: localized('Log') },
-                { type: 'file', path: 'assets/data.csv', title: localized('Data') }
+                {
+                    type: 'file',
+                    path: 'assets/notes.md',
+                    title: localized('Notes'),
+                    description: localized('Sample notes')
+                },
+                {
+                    type: 'file',
+                    path: 'assets/debug.log',
+                    title: localized('Log'),
+                    description: localized('Sample log output')
+                },
+                {
+                    type: 'file',
+                    path: 'assets/data.csv',
+                    title: localized('Data'),
+                    description: localized('Sample data table')
+                }
             ],
             [{ path: 'report.md', type: 'markdown' }]
         ),
@@ -54,9 +74,16 @@ beforeAll(async () => {
                     interpreter: 'node',
                     args: 'serve.mjs --port ${PORT}',
                     previewUrl: 'http://127.0.0.1:${PORT}/',
-                    title: localized('Live site')
+                    title: localized('Live site'),
+                    description: localized('Live site served from the case')
                 },
-                { type: 'command', interpreter: 'python', args: 'open.py', title: localized('Report tool') }
+                {
+                    type: 'command',
+                    interpreter: 'python',
+                    args: 'open.py',
+                    title: localized('Report tool'),
+                    description: localized('Opens the generated report')
+                }
             ],
             [{ path: 'template/assets/index.html', type: 'html' }]
         )
@@ -159,7 +186,8 @@ test('resolves web and command entries for the preview manager', async () => {
         interpreter: 'node',
         args: 'serve.mjs --port ${PORT}',
         previewUrl: 'http://127.0.0.1:${PORT}/',
-        title: localized('Live site')
+        title: localized('Live site'),
+        description: localized('Live site served from the case')
     });
     const command = await service.resolvePreviewTarget('scripted', 1);
     expect(command.directory).toBe(path.join(root, 'cases', 'scripted'));
@@ -167,7 +195,8 @@ test('resolves web and command entries for the preview manager', async () => {
         type: 'command',
         interpreter: 'python',
         args: 'open.py',
-        title: localized('Report tool')
+        title: localized('Report tool'),
+        description: localized('Opens the generated report')
     });
     // file 条目与越界索引不属于预览管理器的执行目标
     await expect(service.resolvePreviewTarget('plain', 0)).rejects.toMatchObject({ code: 'invalidAsset' });

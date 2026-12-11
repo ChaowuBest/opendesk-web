@@ -20,6 +20,7 @@ import { loadInspirationCatalog, resolveInspirationAsset } from '../../../../mai
 
 function createManifest(): InspirationCase {
     const title = { 'zh-CN': '测试案例', 'en-US': 'Test case' };
+    const previewDescription = { 'zh-CN': '示例报告预览', 'en-US': 'Sample report preview' };
     return {
         schemaVersion: 1,
         id: 'test-case',
@@ -29,7 +30,7 @@ function createManifest(): InspirationCase {
         category: 'analysis',
         languages: ['zh-CN'],
         author: { name: 'Test author' },
-        previewEntries: [{ type: 'file', title, path: 'assets/report.html' }],
+        previewEntries: [{ type: 'file', title, description: previewDescription, path: 'assets/report.html' }],
         recipe: { prompt: title, agentRef: null, skills: [] },
         inputs: [
             {
@@ -85,11 +86,18 @@ test('loader accepts web and command entries without resolving their scripts as 
             {
                 type: 'web',
                 title: 'Live',
+                description: 'Live site served from the case',
                 interpreter: 'node',
                 args: 'server.js ${PORT}',
                 previewUrl: 'http://${HOST}:${PORT}/'
             },
-            { type: 'command', title: 'Open', interpreter: 'python', args: 'tool.py' }
+            {
+                type: 'command',
+                title: 'Open',
+                description: 'Opens the generated report',
+                interpreter: 'python',
+                args: 'tool.py'
+            }
         ];
         await fs.writeFile(path.join(root, 'cases', manifest.id, 'manifest.json'), JSON.stringify(manifest));
         const cases = await loadInspirationCatalog(root);
@@ -186,7 +194,12 @@ test('case schema defaults missing or unknown categories to other', () => {
 });
 
 test('preview entries validate file, web and command variants', () => {
-    const file: InspirationPreviewEntry = { type: 'file', title: 'Report', path: 'assets/report.html' };
+    const file: InspirationPreviewEntry = {
+        type: 'file',
+        title: 'Report',
+        description: 'Sample report preview',
+        path: 'assets/report.html'
+    };
     assert.equal(InspirationPreviewEntrySchema.safeParse(file).success, true);
     // 示例文件按扩展名决定预览方式，不支持的扩展名在清单阶段就拒绝
     assert.equal(InspirationPreviewEntrySchema.safeParse({ ...file, path: 'assets/data.json' }).success, true);
@@ -197,6 +210,7 @@ test('preview entries validate file, web and command variants', () => {
     const web: InspirationPreviewEntry = {
         type: 'web',
         title: 'Live',
+        description: 'Live site served from the case',
         interpreter: 'node',
         args: 'server.js ${PORT}',
         previewUrl: 'http://${HOST}:${PORT}/'
@@ -225,18 +239,23 @@ test('preview entries validate file, web and command variants', () => {
     const command: InspirationPreviewEntry = {
         type: 'command',
         title: 'Open',
+        description: 'Opens the generated report',
         interpreter: 'python',
         args: 'tool.py --verbose'
     };
     assert.equal(InspirationPreviewEntrySchema.safeParse(command).success, true);
-    // 一次性命令不分配端口，引用 ${HOST} / ${PORT} 只会得到字面量
-    for (const args of ['tool.py ${PORT}', 'tool.py ${HOST}', '   ']) {
-        assert.equal(InspirationPreviewEntrySchema.safeParse({ ...command, args }).success, false, args);
+    // command 条目与 web 条目同口径，可以引用 ${HOST} / ${PORT}；引号包住的纯空白参数仍不可执行
+    for (const args of ['tool.py ${PORT}', 'tool.py ${HOST}']) {
+        assert.equal(InspirationPreviewEntrySchema.safeParse({ ...command, args }).success, true, args);
     }
+    assert.equal(InspirationPreviewEntrySchema.safeParse({ ...command, args: '   ' }).success, false);
 });
 
 test('preview entries are required, bounded and validated inside the manifest', () => {
-    for (const previewEntries of [[], new Array(21).fill({ type: 'file', title: 'Report', path: 'a.md' })]) {
+    for (const previewEntries of [
+        [],
+        new Array(21).fill({ type: 'file', title: 'Report', description: 'Report preview', path: 'a.md' })
+    ]) {
         assert.equal(InspirationCaseSchema.safeParse({ ...createManifest(), previewEntries }).success, false);
     }
 });

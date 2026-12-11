@@ -189,16 +189,14 @@ const previewArgs = z
 
 const previewEntryText = {
     title: InspirationLocalizedTextSchema,
-    description: InspirationLocalizedTextSchema.optional()
+    description: InspirationLocalizedTextSchema
 };
 
-/**
- * 详情页预览条目（判别联合，按 type 区分）：
- * - file：案例包内的示例文件，预览方式按扩展名推断；
- * - web：启动本地服务后内嵌显示的网页；
- * - command：点击「打开」按钮后才执行的一次性命令。
- */
-export const InspirationPreviewEntrySchema = z
+/** 当前版本认识的预览条目类型；其余类型按扩展类型处理（见 InspirationPreviewEntrySchema） */
+export const knownInspirationPreviewEntryTypes: readonly string[] = ['file', 'web', 'command'];
+
+/** 已知类型的预览条目：字段严格校验，多写或漏写字段都按错误报告 */
+const knownPreviewEntrySchema = z
     .discriminatedUnion('type', [
         z.object({ type: z.literal('file'), ...previewEntryText, path: InspirationAssetPathSchema }).strict(),
         z
@@ -227,16 +225,6 @@ export const InspirationPreviewEntrySchema = z
                 message: 'Preview URL must be an http URL on the loopback address'
             });
         }
-        if (
-            entry.type === 'command' &&
-            (entry.args.includes(PREVIEW_HOST_PLACEHOLDER) || entry.args.includes(PREVIEW_PORT_PLACEHOLDER))
-        ) {
-            context.addIssue({
-                code: 'custom',
-                path: ['args'],
-                message: 'Command entries cannot reference ${HOST} or ${PORT}'
-            });
-        }
         if (entry.type === 'file' && !inspirationPreviewFileTypeFor(entry.path)) {
             context.addIssue({
                 code: 'custom',
@@ -245,6 +233,37 @@ export const InspirationPreviewEntrySchema = z
             });
         }
     });
+
+/**
+ * 当前版本尚不认识的预览类型（开放联合的扩展分支）：新版本清单带来的新类型不让整个案例
+ * 不可用，运行态归一为 unsupported，只保留可展示的文案与原始类型，由详情页提示升级后查看。
+ * 已知类型写错字段时不能落到这里，否则字段错误会被静默降级，因此已知类型一律拒绝。
+ */
+const unsupportedPreviewEntrySchema = z
+    .object({
+        type: z.string().min(1).max(50),
+        title: InspirationLocalizedTextSchema,
+        description: InspirationLocalizedTextSchema
+    })
+    .loose()
+    .refine((entry) => !knownInspirationPreviewEntryTypes.includes(entry.type), {
+        message: `Known preview entry types (${knownInspirationPreviewEntryTypes.join(', ')}) must match their own schema`
+    })
+    .transform((entry) => ({
+        type: 'unsupported' as const,
+        originalType: entry.type,
+        title: entry.title,
+        description: entry.description
+    }));
+
+/**
+ * 详情页预览条目：类型是开放联合（按 type 区分），当前版本认识三种 ——
+ * - file：案例包内的示例文件，预览方式按扩展名推断；
+ * - web：启动本地服务后内嵌显示的网页；
+ * - command：点击「打开」按钮后才执行的一次性命令；
+ * 其余类型在运行态归一为 unsupported，发布前由校验脚本（scripts/validate-inspiration-cases.ts）拒绝。
+ */
+export const InspirationPreviewEntrySchema = z.union([knownPreviewEntrySchema, unsupportedPreviewEntrySchema]);
 
 const previewFileExtensions: Record<string, string> = {
     html: 'html',

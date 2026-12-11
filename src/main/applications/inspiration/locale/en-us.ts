@@ -85,6 +85,8 @@ export const enUs: Record<string, string> = {
     'renderer.inspiration.previewStartFailed': 'The preview service could not start. Please try again.',
     'renderer.inspiration.interpreterNotFound':
         'Node.js or Python was not found. Install it to run this preview, then retry.',
+    'renderer.inspiration.previewUnsupported':
+        'This version of OpenDesk cannot preview "${type}" entries. Update OpenDesk to view them.',
     'renderer.inspiration.commandStartFailed': 'The command could not start. Please try again.',
     'renderer.inspiration.openEntry': 'Open ${title}',
     'renderer.inspiration.previewTooLarge': 'This output is too large to preview inline in the details page.',

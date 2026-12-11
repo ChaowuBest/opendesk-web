@@ -21,7 +21,14 @@ function caseManifest(id: string): object {
         description: { 'zh-CN': '社区灵感案例。' },
         category: 'analysis',
         author: { name: 'OpenDesk Team' },
-        previewEntries: [{ type: 'file', path: 'assets/report.html', title: { 'zh-CN': '预览' } }],
+        previewEntries: [
+            {
+                type: 'file',
+                path: 'assets/report.html',
+                title: { 'zh-CN': '预览' },
+                description: { 'zh-CN': '示例报告预览' }
+            }
+        ],
         recipe: { prompt: { 'zh-CN': '生成周报。' }, agentRef: null, skills: [] },
         inputs: [],
         outputs: [{ path: 'report.html', type: 'html' }]

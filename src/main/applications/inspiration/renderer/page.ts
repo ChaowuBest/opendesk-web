@@ -578,6 +578,11 @@ export class InspirationPage extends HTMLElement {
         // 「在浏览器中打开」只对案例包内的示例文件有意义
         this.querySelector('[data-preview-external]')?.toggleAttribute('hidden', preview.type !== 'file');
         const title = this._localize(preview.title, item.languages);
+        if (preview.type === 'unsupported') {
+            // 新版本清单带来的未知预览类型：只提示升级，不发起任何预览请求
+            stage.innerHTML = `<div class="inspiration-status" role="status">${this._label('previewUnsupported', { type: preview.originalType })}</div>`;
+            return;
+        }
         if (preview.type === 'command') {
             // command 条目不自动执行：用户点击后才运行这条一次性命令
             const button = document.createElement('button');

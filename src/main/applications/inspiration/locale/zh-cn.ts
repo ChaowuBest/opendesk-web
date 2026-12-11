@@ -82,6 +82,7 @@ export const zhCn: Record<string, string> = {
     'renderer.inspiration.previewFailed': '成果预览加载失败，请重试。',
     'renderer.inspiration.previewStartFailed': '预览服务启动失败，请重试。',
     'renderer.inspiration.interpreterNotFound': '未找到运行该预览所需的 Node.js 或 Python，请安装后重试。',
+    'renderer.inspiration.previewUnsupported': '当前版本暂不支持「${type}」类型的预览，请升级 OpenDesk 后重试。',
     'renderer.inspiration.commandStartFailed': '命令启动失败，请重试。',
     'renderer.inspiration.openEntry': '打开 ${title}',
     'renderer.inspiration.previewTooLarge': '该产物文件过大，超出详情页预览上限，无法内嵌展示。',

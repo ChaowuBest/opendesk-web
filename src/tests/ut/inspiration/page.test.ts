@@ -20,7 +20,14 @@ const makeCase = (id: string, category: string, title: string): TestCase => ({
     title: localized(title),
     description: localized(`Description ${title}`),
     author: { name: 'OpenDesk' },
-    previewEntries: [{ type: 'file', path: 'assets/preview.html', title: localized('Preview') }],
+    previewEntries: [
+        {
+            type: 'file',
+            path: 'assets/preview.html',
+            title: localized('Preview'),
+            description: localized('Sample preview')
+        }
+    ],
     recipe: { prompt: localized(`Make ${title}`), agentRef: null, skills: [] },
     inputs: [
         { id: 'source', type: 'file', label: localized('Source'), required: true, samplePath: 'assets/sample.csv' }
@@ -118,16 +125,23 @@ test('filters cases by category, search and persisted favorites', async () => {
 test('renders one preview tab per preview entry with the first entry active', async () => {
     const item = makeCase('report', 'analysis', 'Weekly report');
     item.previewEntries = [
-        { type: 'file', path: 'assets/preview.html', title: localized('Preview') },
-        { type: 'file', path: 'assets/notes.md', title: localized('Notes') },
+        { type: 'file', path: 'assets/preview.html', title: localized('Preview'), description: localized('Sample') },
+        { type: 'file', path: 'assets/notes.md', title: localized('Notes'), description: localized('Notes') },
         {
             type: 'web',
             interpreter: 'node',
             args: 'serve.mjs',
             previewUrl: 'http://${HOST}:${PORT}/',
-            title: localized('Live site')
+            title: localized('Live site'),
+            description: localized('Live')
         },
-        { type: 'command', interpreter: 'node', args: 'open.mjs', title: localized('Report tool') }
+        {
+            type: 'command',
+            interpreter: 'node',
+            args: 'open.mjs',
+            title: localized('Report tool'),
+            description: localized('Tool')
+        }
     ];
     dom.inspirationAPI.listCases = async () => [item];
     await mount();
@@ -138,6 +152,25 @@ test('renders one preview tab per preview entry with the first entry active', as
     expect(tabs[0].getAttribute('aria-pressed')).toBe('true');
     expect(tabs[0].classList.contains('active')).toBe(true);
     expect(tabs.slice(1).every((tab: any) => tab.getAttribute('aria-pressed') === 'false')).toBe(true);
+});
+
+test('shows an unsupported notice for preview entry types unknown to this version', async () => {
+    const item = makeCase('report', 'analysis', 'Weekly report');
+    // 新版本清单里的未知类型：运行态归一为 unsupported，不让整个案例不可用
+    item.previewEntries = [
+        { type: 'unsupported', originalType: 'vr-scene', title: localized('VR scene'), description: localized('VR') }
+    ];
+    const previewCalls = { getPreview: jest.fn(), startWebPreview: jest.fn(), runPreviewCommand: jest.fn() };
+    Object.assign(dom.inspirationAPI, previewCalls);
+    dom.inspirationAPI.listCases = async () => [item];
+    await mount();
+    click('[data-open="report"]');
+    await settle();
+    expect(page.textContent).toContain('vr-scene');
+    expect(page.querySelector('webview')).toBeNull();
+    expect(previewCalls.getPreview).not.toHaveBeenCalled();
+    expect(previewCalls.startWebPreview).not.toHaveBeenCalled();
+    expect(previewCalls.runPreviewCommand).not.toHaveBeenCalled();
 });
 
 test('loads html file previews through the preview protocol into an isolated live webview', async () => {
@@ -173,9 +206,24 @@ test('destroys the preview webview when leaving the detail page', async () => {
 test('renders markdown and text file previews as plain text content', async () => {
     const item = makeCase('report', 'analysis', 'Weekly report');
     item.previewEntries = [
-        { type: 'file', path: 'assets/report.html', title: localized('Preview') },
-        { type: 'file', path: 'assets/report.md', title: localized('Summary') },
-        { type: 'file', path: 'assets/data.csv', title: localized('Data') }
+        {
+            type: 'file',
+            path: 'assets/report.html',
+            title: localized('Preview'),
+            description: localized('Sample report preview')
+        },
+        {
+            type: 'file',
+            path: 'assets/report.md',
+            title: localized('Summary'),
+            description: localized('Summary of the generated report')
+        },
+        {
+            type: 'file',
+            path: 'assets/data.csv',
+            title: localized('Data'),
+            description: localized('Sample data table')
+        }
     ];
     dom.inspirationAPI.listCases = async () => [item];
     dom.inspirationAPI.getPreview = jest
@@ -213,9 +261,10 @@ test('starts the web preview service and keeps it alive with heartbeats until th
             interpreter: 'python',
             args: 'serve.py --port ${PORT}',
             previewUrl: 'http://127.0.0.1:${PORT}/',
-            title: localized('Live site')
+            title: localized('Live site'),
+            description: localized('Live site served from the case')
         },
-        { type: 'file', path: 'assets/preview.html', title: localized('Preview') }
+        { type: 'file', path: 'assets/preview.html', title: localized('Preview'), description: localized('Sample') }
     ];
     dom.inspirationAPI.listCases = async () => [item];
     dom.inspirationAPI.startWebPreview = jest.fn().mockResolvedValue({ url: 'http://127.0.0.1:4173/' });
@@ -255,7 +304,8 @@ test('stops the web preview heartbeat as soon as the back button leaves the deta
             interpreter: 'node',
             args: 'serve.mjs --port ${PORT}',
             previewUrl: 'http://127.0.0.1:${PORT}/',
-            title: localized('Live site')
+            title: localized('Live site'),
+            description: localized('Live site served from the case')
         }
     ];
     dom.inspirationAPI.listCases = async () => [item];
@@ -287,7 +337,8 @@ test('shows a start failure and retries the web preview service', async () => {
             interpreter: 'node',
             args: 'serve.mjs',
             previewUrl: 'http://127.0.0.1:${PORT}/',
-            title: localized('Live site')
+            title: localized('Live site'),
+            description: localized('Live site served from the case')
         }
     ];
     dom.inspirationAPI.listCases = async () => [item];
@@ -314,7 +365,8 @@ test('runs command previews only after the user clicks the open button', async (
             type: 'command',
             interpreter: 'node',
             args: 'open.mjs --report assets/preview.html',
-            title: localized('Report tool')
+            title: localized('Report tool'),
+            description: localized('Opens the generated report')
         }
     ];
     dom.inspirationAPI.listCases = async () => [item];
@@ -340,7 +392,13 @@ test('runs command previews only after the user clicks the open button', async (
 test('reports a failed preview command in the status area without leaving the tab', async () => {
     const item = makeCase('report', 'analysis', 'Weekly report');
     item.previewEntries = [
-        { type: 'command', interpreter: 'python', args: 'open.py', title: localized('Report tool') }
+        {
+            type: 'command',
+            interpreter: 'python',
+            args: 'open.py',
+            title: localized('Report tool'),
+            description: localized('Opens the generated report')
+        }
     ];
     dom.inspirationAPI.listCases = async () => [item];
     dom.inspirationAPI.runPreviewCommand = jest

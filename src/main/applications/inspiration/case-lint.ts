@@ -12,7 +12,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { InspirationCaseSchema, InspirationCommunityCaseEntrySchema } from './common.js';
+import {
+    InspirationCaseSchema,
+    InspirationCommunityCaseEntrySchema,
+    knownInspirationPreviewEntryTypes
+} from './common.js';
 
 type SchemaIssue = z.ZodError['issues'][number];
 
@@ -177,12 +181,27 @@ export function lintInspirationCaseDirectory(directory: string): string[] {
     if (!manifest) return [...problems, 'manifest.json must contain a JSON object'];
     const parsed = InspirationCaseSchema.safeParse(raw);
     if (!parsed.success) problems.push(...describeIssues(parsed.error.issues, ''));
+    problems.push(...describePreviewEntryTypeProblems(manifest));
     // 路径与文案检查直接基于原始 JSON：schema 报错时也一并给出，作者可以一次改完
     problems.push(...describePathProblems(directory, manifest));
     const languages = parsed.success
         ? parsed.data.languages
         : asArray(manifest.languages).filter((code): code is string => typeof code === 'string');
     problems.push(...describeTextProblems(manifest, languages));
+    return problems;
+}
+
+/** 预览条目类型是开放联合：运行态容忍未知类型，但发布前只允许当前版本认识的类型 */
+function describePreviewEntryTypeProblems(manifest: Record<string, unknown>): string[] {
+    const problems: string[] = [];
+    asArray(manifest.previewEntries).forEach((entry, index) => {
+        const type = asRecord(entry)?.type;
+        if (typeof type === 'string' && !knownInspirationPreviewEntryTypes.includes(type)) {
+            problems.push(
+                `previewEntries[${index}].type: Unsupported preview entry type "${type}" (expected ${knownInspirationPreviewEntryTypes.join(', ')})`
+            );
+        }
+    });
     return problems;
 }
 

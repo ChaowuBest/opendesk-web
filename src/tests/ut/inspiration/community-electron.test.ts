@@ -46,7 +46,8 @@ const MANIFEST = {
         {
             type: 'file',
             path: 'assets/report.html',
-            title: { 'zh-CN': '可视化周报', 'en-US': 'Visual weekly report' }
+            title: { 'zh-CN': '可视化周报', 'en-US': 'Visual weekly report' },
+            description: { 'zh-CN': '案例生成的可视化周报示例', 'en-US': 'Sample visual weekly report' }
         }
     ],
     recipe: {

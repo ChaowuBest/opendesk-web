@@ -201,7 +201,9 @@ export class InspirationService {
     async resolvePreviewTarget(caseId: string, entryIndex: number): Promise<InspirationPreviewTarget> {
         const entry = await this.findCase(caseId);
         const preview = entry.manifest.previewEntries[entryIndex];
-        if (!preview || preview.type === 'file') throw new InspirationError('invalidAsset');
+        // 类型是开放联合：只有 web / command 条目能交给预览管理器执行
+        if (!preview || (preview.type !== 'web' && preview.type !== 'command'))
+            throw new InspirationError('invalidAsset');
         return { directory: entry.directory, entry: preview };
     }
 

@@ -11,7 +11,12 @@ import {
 } from '../../../main/applications/inspiration/common.js';
 
 const localized = (value: string) => ({ 'zh-CN': value, 'en-US': value });
-const fileEntry = (path = 'assets/index.html') => ({ type: 'file', path, title: localized('Preview') });
+const fileEntry = (path = 'assets/index.html') => ({
+    type: 'file',
+    path,
+    title: localized('Preview'),
+    description: localized('Sample output')
+});
 
 const validManifest = () => ({
     schemaVersion: 1,
@@ -40,7 +45,11 @@ const validManifest = () => ({
 const issuesOf = (manifest: unknown, pattern?: RegExp) => {
     const result = InspirationCaseSchema.safeParse(manifest);
     if (result.success) return [];
-    const issues = result.error.issues.map((issue: any) => `${issue.path.join('.')}: ${issue.message}`);
+    // 预览条目是联合类型：把各分支的底层错误一并展开，才能按具体字段定位问题
+    const describe = (issue: any) => `${issue.path.join('.')}: ${issue.message}`;
+    const issues = result.error.issues.flatMap((issue: any) =>
+        issue.errors ? issue.errors.flat().map(describe) : [describe(issue)]
+    );
     return pattern ? issues.filter((issue: string) => pattern.test(issue)) : issues;
 };
 const manifestWith = (patch: Record<string, unknown>) => ({ ...validManifest(), ...patch });
@@ -58,12 +67,35 @@ test('previewEntries accepts file, web and command entries', () => {
                 args: 'serve.mjs --host ${HOST} --port ${PORT}',
                 previewUrl: 'http://${HOST}:${PORT}/'
             },
-            { type: 'command', title: localized('Open tool'), interpreter: 'python', args: 'open.py report.html' }
+            {
+                type: 'command',
+                title: localized('Open tool'),
+                description: localized('Opens the generated report'),
+                interpreter: 'python',
+                args: 'open.py report.html'
+            }
         ]
     });
     expect(issuesOf(manifest)).toEqual([]);
     const parsed = InspirationCaseSchema.parse(manifest);
     expect(parsed.previewEntries.map((entry) => entry.type)).toEqual(['file', 'file', 'web', 'command']);
+});
+
+test('preview entry description is required for every entry type', () => {
+    const entries = [
+        { type: 'file', path: 'assets/index.html', title: localized('Preview') },
+        {
+            type: 'web',
+            title: localized('Live'),
+            interpreter: 'node',
+            args: 'serve.mjs --port ${PORT}',
+            previewUrl: 'http://${HOST}:${PORT}/'
+        },
+        { type: 'command', title: localized('Open'), interpreter: 'node', args: 'open.mjs' }
+    ];
+    for (const entry of entries) {
+        expect(issuesOf(manifestWith({ previewEntries: [entry] }), /description/)).not.toEqual([]);
+    }
 });
 
 test('previewEntries requires between 1 and 20 entries', () => {
@@ -74,17 +106,22 @@ test('previewEntries requires between 1 and 20 entries', () => {
     expect(issuesOf(manifestWith({ previewEntries: tooMany }))).not.toEqual([]);
 });
 
-test('previewEntries rejects unknown entry types and unknown entry keys', () => {
-    expect(
-        issuesOf(manifestWith({ previewEntries: [{ type: 'iframe', title: localized('x'), path: 'a.html' }] }))
-    ).not.toEqual([]);
+test('previewEntries rejects unknown entry keys and malformed known entries', () => {
     // kind 已移除：预览条目同样不接受多余字段
     expect(issuesOf(manifestWith({ previewEntries: [{ ...fileEntry(), kind: 'browser' }] }))).not.toEqual([]);
     // web 条目必须声明 previewUrl；file 条目不能带 previewUrl
     expect(
         issuesOf(
             manifestWith({
-                previewEntries: [{ type: 'web', title: localized('x'), interpreter: 'node', args: 'serve.mjs' }]
+                previewEntries: [
+                    {
+                        type: 'web',
+                        title: localized('x'),
+                        description: localized('x'),
+                        interpreter: 'node',
+                        args: 'serve.mjs'
+                    }
+                ]
             }),
             /previewUrl/
         )
@@ -120,6 +157,7 @@ test('web previewUrl must be a loopback http URL once placeholders are substitut
     const webEntry = (previewUrl: string) => ({
         type: 'web',
         title: localized('Live'),
+        description: localized('Started on demand'),
         interpreter: 'node' as const,
         args: 'serve.mjs --port ${PORT}',
         previewUrl
@@ -148,6 +186,7 @@ test('web and command args must name a command and only reference known placehol
     const webEntry = (args: string) => ({
         type: 'web',
         title: localized('Live'),
+        description: localized('Started on demand'),
         interpreter: 'node' as const,
         args,
         previewUrl: 'http://127.0.0.1:${PORT}/'
@@ -158,6 +197,7 @@ test('web and command args must name a command and only reference known placehol
     const commandEntry = (args: string) => ({
         type: 'command',
         title: localized('Open'),
+        description: localized('Opens the report'),
         interpreter: 'python' as const,
         args
     });
@@ -170,6 +210,7 @@ test('web and command args made only of blank quoted tokens are rejected while a
     const webEntry = (args: string) => ({
         type: 'web',
         title: localized('Live'),
+        description: localized('Started on demand'),
         interpreter: 'node' as const,
         args,
         previewUrl: 'http://127.0.0.1:${PORT}/'
@@ -177,6 +218,7 @@ test('web and command args made only of blank quoted tokens are rejected while a
     const commandEntry = (args: string) => ({
         type: 'command',
         title: localized('Open'),
+        description: localized('Opens the report'),
         interpreter: 'python' as const,
         args
     });
@@ -197,19 +239,47 @@ test('web and command args made only of blank quoted tokens are rejected while a
     }
 });
 
-test('command entries cannot reference the preview HOST or PORT placeholders', () => {
+test('command entries may reference the preview HOST and PORT placeholders like web entries', () => {
     const commandEntry = (args: string) => ({
         type: 'command',
         title: localized('Open'),
+        description: localized('Opens the report'),
         interpreter: 'node' as const,
         args
     });
-    // 一次性命令没有预览服务可连：HOST / PORT 对它没有意义
+    // command 条目与 web 条目同口径：OpenDesk 同样分配端口，占位符在执行时替换为实际值
     for (const args of ['open.mjs http://${HOST}:${PORT}/', 'open.mjs --port ${PORT}', 'open.mjs ${HOST}']) {
-        const issues = issuesOf(manifestWith({ previewEntries: [commandEntry(args)] }));
-        expect(issues.some((issue: string) => /cannot reference \$\{HOST\} or \$\{PORT\}/.test(issue))).toBe(true);
+        expect(issuesOf(manifestWith({ previewEntries: [commandEntry(args)] }))).toEqual([]);
     }
     expect(issuesOf(manifestWith({ previewEntries: [commandEntry('open.mjs --report report.html')] }))).toEqual([]);
+});
+
+test('previewEntries keeps unknown entry types as unsupported so newer catalogs still load', () => {
+    const extensionEntry = {
+        type: 'vr-scene',
+        title: localized('VR scene'),
+        description: localized('Walk around the model'),
+        scene: 'assets/scene.json'
+    };
+    expect(issuesOf(manifestWith({ previewEntries: [fileEntry(), extensionEntry] }))).toEqual([]);
+    const [entry] = InspirationCaseSchema.parse(manifestWith({ previewEntries: [extensionEntry] })).previewEntries;
+    expect(entry).toEqual({
+        type: 'unsupported',
+        originalType: 'vr-scene',
+        title: localized('VR scene'),
+        description: localized('Walk around the model')
+    });
+    // 已知类型写错字段仍按原样拒绝，不会被当成扩展类型放过
+    expect(
+        issuesOf(
+            manifestWith({ previewEntries: [{ type: 'file', title: localized('x'), description: localized('x') }] }),
+            /path/
+        )
+    ).not.toEqual([]);
+    // 扩展类型同样必须带可展示的 title 与 description
+    expect(
+        issuesOf(manifestWith({ previewEntries: [{ type: 'vr-scene', title: localized('x') }] }), /description/)
+    ).not.toEqual([]);
 });
 
 test('author is required, institution is optional and legacy or unknown keys are rejected', () => {

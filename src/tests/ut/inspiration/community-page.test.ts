@@ -17,7 +17,14 @@ const makeCase = (id: string, category: string, title: string) => ({
     title: localized(title),
     description: localized(`Description ${title}`),
     author: { name: 'OpenDesk' },
-    previewEntries: [{ type: 'file', path: 'assets/preview.html', title: localized('Preview') }],
+    previewEntries: [
+        {
+            type: 'file',
+            path: 'assets/preview.html',
+            title: localized('Preview'),
+            description: localized('Sample preview')
+        }
+    ],
     recipe: { prompt: localized(`Make ${title}`), agentRef: null, skills: [] },
     inputs: [
         { id: 'source', type: 'file', label: localized('Source'), required: true, samplePath: 'assets/sample.csv' }

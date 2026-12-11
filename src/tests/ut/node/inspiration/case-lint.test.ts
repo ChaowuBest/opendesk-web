@@ -21,8 +21,8 @@ const MANIFEST = {
     languages: ['zh-CN', 'en-US'],
     author: { name: TEXT, homepage: 'https://example.com/alice' },
     previewEntries: [
-        { type: 'file', title: TEXT, path: 'assets/index.html' },
-        { type: 'command', title: TEXT, interpreter: 'node', args: 'node preview.js' }
+        { type: 'file', title: TEXT, description: TEXT, path: 'assets/index.html' },
+        { type: 'command', title: TEXT, description: TEXT, interpreter: 'node', args: 'node preview.js' }
     ],
     recipe: { prompt: TEXT, agentRef: null, skills: [] },
     inputs: [
@@ -136,7 +136,7 @@ test('a manifest that is not valid JSON is reported', async () => {
 
 test('every file referenced by the manifest must exist inside the case directory', async () => {
     const problems = await lintManifest({
-        previewEntries: [{ type: 'file', title: TEXT, path: 'assets/missing-preview.html' }],
+        previewEntries: [{ type: 'file', title: TEXT, description: TEXT, path: 'assets/missing-preview.html' }],
         inputs: [{ ...MANIFEST.inputs[0], samplePath: 'assets/missing-sample.csv' }],
         template: {
             entry: 'assets/missing-entry.html',
@@ -199,13 +199,29 @@ test('localized text of preview entries and inputs is covered as well', async ()
 test('preview entries are reported together with their field path', async () => {
     const problems = await lintManifest({
         previewEntries: [
-            { type: 'file', title: TEXT, path: 'assets/diagram.png' },
-            { type: 'web', title: TEXT, interpreter: 'node', args: 'node server.js', previewUrl: 'http://example.com/' }
+            { type: 'file', title: TEXT, description: TEXT, path: 'assets/diagram.png' },
+            {
+                type: 'web',
+                title: TEXT,
+                description: TEXT,
+                interpreter: 'node',
+                args: 'node server.js',
+                previewUrl: 'http://example.com/'
+            }
         ]
     });
     assert.deepEqual(problems, [
         'previewEntries[0].path: Preview files must have a supported extension (html, md, txt, log, json, csv)',
         'previewEntries[1].previewUrl: Preview URL must be an http URL on the loopback address'
+    ]);
+});
+
+test('preview entry types unknown to this version are reported before publishing', async () => {
+    const problems = await lintManifest({
+        previewEntries: [{ type: 'vr-scene', title: TEXT, description: TEXT, scene: 'scene.json' }]
+    });
+    assert.deepEqual(problems, [
+        'previewEntries[0].type: Unsupported preview entry type "vr-scene" (expected file, web, command)'
     ]);
 });
 

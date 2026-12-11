@@ -16,6 +16,7 @@
         {
             "type": "file",
             "title": { "zh-CN": "活动落地页", "en-US": "Campaign landing page" },
+            "description": { "zh-CN": "案例生成的活动落地页示例", "en-US": "Sample campaign landing page" },
             "path": "assets/index.html"
         }
     ],

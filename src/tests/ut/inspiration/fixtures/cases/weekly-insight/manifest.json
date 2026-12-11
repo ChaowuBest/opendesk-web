@@ -16,11 +16,13 @@
         {
             "type": "file",
             "title": { "zh-CN": "可视化周报", "en-US": "Visual weekly report" },
+            "description": { "zh-CN": "案例生成的可视化周报示例", "en-US": "Sample visual weekly report" },
             "path": "assets/report.html"
         },
         {
             "type": "file",
             "title": { "zh-CN": "分析摘要", "en-US": "Analysis summary" },
+            "description": { "zh-CN": "案例生成的分析摘要", "en-US": "Analysis summary written by the case" },
             "path": "assets/report.md"
         }
     ],
