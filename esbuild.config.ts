@@ -90,7 +90,6 @@ const prodConfig: esbuild.BuildOptions = {
         'unpdf',
         'better-sqlite3',
         'sqlite-vec',
-        '@opendesk-community/lancedb',
         'canvas'
     ],
     plugins: [createRequireShimPlugin(outfile)]
@@ -117,7 +116,6 @@ const debugConfig: esbuild.BuildOptions = {
         'unpdf',
         'better-sqlite3',
         'sqlite-vec',
-        '@opendesk-community/lancedb',
         'canvas'
     ],
     plugins: [createRequireShimPlugin(outfileDebug)]

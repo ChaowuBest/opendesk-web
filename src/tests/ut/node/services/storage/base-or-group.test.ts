@@ -8,7 +8,6 @@ import { BaseIndexDB } from '../../../../../main/services/storage/base-index-db.
 import { BaseIndexDBWasm } from '../../../../../main/services/storage/base-index-db-wasm.js';
 import { VectorIndexDBWasm } from '../../../../../main/services/storage/vector-index-db-wasm.js';
 import { ChunkIndexDBWasm } from '../../../../../main/services/storage/chunk-index-db-wasm.js';
-import { preferredSemanticBackend } from '../../../../../main/services/storage/platform.js';
 
 const schema: ColumnSchema = {
     columns: {
@@ -263,9 +262,7 @@ for (const DB of [BaseIndexDB, BaseIndexDBWasm]) {
                         : ['/docs/both', '/docs/memory', '/docs/name'];
                 assert.deepEqual(result.items.map((hit) => hit.item.item_id).sort(), expected);
                 assert.equal(result.diagnostics?.exactCandidateCount, 3);
-                // 诊断信息如实报告语义目标实际使用的后端：基础库是 wasm 时同为 wasm；
-                // 原生基础库下语义后端有自己的默认值（LanceDB 原生包可用则 lancedb）
-                assert.equal(result.diagnostics?.backend, DB === BaseIndexDBWasm ? 'wasm' : preferredSemanticBackend());
+                assert.equal(result.diagnostics?.backend, DB === BaseIndexDBWasm ? 'wasm' : 'native');
                 const empty = await storage.searchScope({
                     preconditions: [{ indexer: 'BaseIndexer', or: [{ indexer: 'BaseIndexer', ...like('%missing%') }] }],
                     targetCondition: { ...chunkTarget, indexer }

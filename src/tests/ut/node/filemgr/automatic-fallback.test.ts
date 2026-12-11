@@ -6,21 +6,13 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { Setting, setCustomOpendeskDirectory } from '../../../../main/utils/setting.js';
 import { BaseStorage } from '../../../../main/services/storage/abstract-storage.js';
-import { setLanceNativeAvailableForTests } from '../../../../main/services/storage/lance-maintenance-core.js';
 import { LLM } from '../../../../main/aikernel/llm.js';
 const { FSStorage, makeSchema } = await import('../../../../main/applications/filemgr/storage.js');
 const SQLite = createRequire(import.meta.url)('better-sqlite3');
 new SQLite(':memory:').close();
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'filemgr-auto-fallback-'));
 setCustomOpendeskDirectory(profile);
-// 原生档的默认语义后端是 LanceDB。本文件覆盖的是旧的 sqlite-vec 链路（含到 wasm 的自动回落），
-// 它仍是 LanceDB 原生包不可用的环境所走的路径，所以把 LanceDB 模拟为不可用；
-// 各场景的断言与引入 LanceDB 之前一致。
-setLanceNativeAvailableForTests(false);
-after(() => {
-    setLanceNativeAvailableForTests(null);
-    fs.rmSync(profile, { recursive: true, force: true });
-});
+after(() => fs.rmSync(profile, { recursive: true, force: true }));
 const close = async (owner: any) => {
     await owner.close();
 };

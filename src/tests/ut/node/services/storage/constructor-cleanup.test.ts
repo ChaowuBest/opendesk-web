@@ -10,11 +10,7 @@ import { VectorIndexer } from '../../../../../main/services/storage/vector-index
 import { ChunkIndexer } from '../../../../../main/services/storage/chunk-indexer.js';
 import { BaseStorage } from '../../../../../main/services/storage/abstract-storage.js';
 import { HnswAdapter } from '../../../../../main/services/storage/hnsw-adapter.js';
-import {
-    getStorageInitializationFailure,
-    preferredSemanticBackend,
-    SqliteVecLoadError
-} from '../../../../../main/services/storage/platform.js';
+import { getStorageInitializationFailure, SqliteVecLoadError } from '../../../../../main/services/storage/platform.js';
 import { FSStorage } from '../../../../../main/applications/filemgr/storage.js';
 import FileManagerWorker from '../../../../../main/applications/filemgr/worker.js';
 import { LLM } from '../../../../../main/aikernel/llm.js';
@@ -214,14 +210,6 @@ for (const backend of ['native', 'wasm'] as const) {
         ['chunk', 3]
     ] as const) {
         test(`review R1 ${backend}/${indexer} failed construction remains owned until production close succeeds`, async (t) => {
-            // 原生档的语义索引走 LanceDB 时，vector / chunk 不经 sqlite 驱动：
-            // 这两个用例的前提（pragma 次数）不成立；base 成为第一个打开的 sqlite
-            const semanticIsLancedb = backend === 'native' && preferredSemanticBackend() === 'lancedb';
-            if (semanticIsLancedb && indexer !== 'base') {
-                t.skip('semantic index is LanceDB, not sqlite');
-                return;
-            }
-            const target = semanticIsLancedb ? 1 : targetPragma;
             const { storage, configure } = await filesystemOwner(t, backend);
             const Driver = backend === 'wasm' ? Wasm : Native;
             const method = backend === 'wasm' ? 'run' : 'pragma';
@@ -234,7 +222,7 @@ for (const backend of ['native', 'wasm'] as const) {
                 failing = true;
             const isOpen = () => (backend === 'wasm' ? captured.isOpen : captured.open);
             t.mock.method(Driver.prototype, method, function (this: any, sql: string, ...args: any[]) {
-                if (sql.includes('journal_mode') && ++pragmas === target) {
+                if (sql.includes('journal_mode') && ++pragmas === targetPragma) {
                     captured = this;
                     throw primary;
                 }
@@ -321,11 +309,6 @@ for (const backend of ['native', 'wasm'] as const) {
 }
 
 test('review R1 failed native extension cleanup cannot be bypassed by a WASM fallback', async (t) => {
-    // sqlite-vec 扩展只由语义索引加载；语义索引走 LanceDB 时不存在这条加载路径
-    if (preferredSemanticBackend() === 'lancedb') {
-        t.skip('semantic index is LanceDB, sqlite-vec extension is not loaded');
-        return;
-    }
     const { storage, configure } = await filesystemOwner(t, 'native');
     const primary = new Error('fixture native extension unavailable');
     const cleanup = new Error('fixture native extension cleanup failure');

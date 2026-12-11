@@ -21,7 +21,6 @@ import {
     mergeScopedVectorHits,
     splitScopedCandidateItems
 } from '../../../../../main/services/storage/abstract-storage.js';
-import { preferredSemanticBackend } from '../../../../../main/services/storage/platform.js';
 
 // ── Constants & Helpers ─────────────────────────────────────────────
 
@@ -1411,11 +1410,8 @@ async function testSemanticBackendCapabilityIsSynchronousAndDoesNotReinitialize(
             return 4;
         };
 
-        // 原生档的默认语义后端随环境而定：LanceDB 原生包可用则 lancedb，否则回落 sqlite 链路。
-        // 本用例关心的是能力查询同步返回且不触发重新初始化，不关心具体是哪个后端。
-        const expectedBackend = preferredSemanticBackend();
-        assert.equal(vectorIndexer.getBackend(), expectedBackend);
-        assert.equal(chunkIndexer.getBackend(), expectedBackend);
+        assert.equal(vectorIndexer.getBackend(), 'native');
+        assert.equal(chunkIndexer.getBackend(), 'native');
         assert.equal(vectorStoredDimCalls, 0);
         assert.equal(chunkStoredDimCalls, 0);
     } finally {

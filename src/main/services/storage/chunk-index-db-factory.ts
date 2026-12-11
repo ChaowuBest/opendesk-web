@@ -11,15 +11,11 @@
 
 /**
  * ChunkIndexDB 工厂：根据平台动态加载 ArkData / WASM / Node 原生实现
- * （native 档默认 LanceDB；原生包不可用时走旧 sqlite-vec 实现，含 wasm 降级链，
- * 与 vector-index-db-factory 同款规则）
  */
 import type { IChunkIndexDB } from './chunk-indexer.js';
 import type { BaseIndexStoreProbeResult } from './base-indexer.js';
-import fs from 'fs';
-import { createWithNativeSqliteFallback, shouldUseArkData, shouldUseWasm } from './platform.js';
+import { createWithNativeSqliteFallback, shouldUseArkData } from './platform.js';
 import type { RetainStorageInitializationCleanup } from './platform.js';
-import { lancedbNativeAvailable, lanceDirOf } from './lance-maintenance-core.js';
 import { assertWasmStoresUnlocked, removePathIfExists, removeSqliteStoreFiles } from './drop-utils.js';
 import { toWasmDbPath } from './wasm-path.js';
 
@@ -31,12 +27,6 @@ export async function createChunkIndexDB(
     if (shouldUseArkData()) {
         const { ChunkIndexDBArkdata } = await import('./chunk-index-db-arkdata.js');
         return new ChunkIndexDBArkdata(dbPath, dimension);
-    }
-    // native 档：LanceDB 为主（与 vector factory 同款）。
-    // 线程池默认值在原生模块首次加载前设置，统一见 lance-maintenance-core 的 loadLanceSdk。
-    if (!shouldUseWasm() && lancedbNativeAvailable()) {
-        const { ChunkIndexDBLancedb } = await import('./chunk-index-db-lancedb.js');
-        return new ChunkIndexDBLancedb(dbPath, dimension);
     }
     return createWithNativeSqliteFallback(
         async () => {
@@ -55,15 +45,6 @@ export async function probeChunkIndexStore(dbPath: string): Promise<BaseIndexSto
         const { probeChunkIndexStoreArkdata } = await import('./chunk-index-db-arkdata.js');
         return probeChunkIndexStoreArkdata(dbPath);
     }
-    // LanceDB 目录形态优先探测（存在即用；缺失回退 sqlite/wasm 探测——两者可并存迁移）。
-    // 原生包不可用的环境不认它；先看目录再判可用性，目录不存在时不必加载原生模块。
-    if (!shouldUseWasm()) {
-        if (fs.existsSync(lanceDirOf(dbPath)) && lancedbNativeAvailable()) {
-            const { probeChunkIndexStoreLancedb } = await import('./chunk-index-db-lancedb.js');
-            const lance = probeChunkIndexStoreLancedb(dbPath);
-            if (lance !== 'missing') return lance;
-        }
-    }
     return createWithNativeSqliteFallback(
         async () => {
             const { probeChunkIndexStoreNative } = await import('./chunk-index-db.js');
@@ -78,8 +59,6 @@ export async function probeChunkIndexStore(dbPath: string): Promise<BaseIndexSto
 
 export async function dropChunkIndexStore(dbPath: string): Promise<void> {
     assertWasmStoresUnlocked([dbPath]);
-    // LanceDB 目录形态（存在即删；与 sqlite 文件不冲突）
-    removePathIfExists(lanceDirOf(dbPath));
     if (shouldUseArkData()) {
         const { dropChunkIndexStoreArkdata } = await import('./chunk-index-db-arkdata.js');
         await dropChunkIndexStoreArkdata(dbPath);
