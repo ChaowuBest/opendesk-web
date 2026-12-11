@@ -462,6 +462,32 @@ test('downloadCase rejects entries that do not match the catalog schema', async 
     }
 });
 
+test('downloadCase accepts renderer-shaped cards carrying thumbnail and channelId extras', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inspiration-community-electron-'));
+    try {
+        const zip = buildCaseZip(MANIFEST);
+        const entry = makeEntry({ sha256: sha256(zip) });
+        // 融合目录给卡片注入来源渠道（channelId）与内联缩略图（thumbnail）后随下载回传；
+        // 两个附加字段都不是清单内容，strict 校验必须放行并在转发前剥掉（否则自动下载全部被拒）
+        const card = { ...entry, thumbnail: 'data:image/png;base64,AA', channelId: 'official' };
+        const store = makeStore(root);
+        const downloadSpy = jest.spyOn(store, 'downloadCase');
+        const fetchSpy: typeof fetch = jest.fn(makeZipFetch(zip).fetchImpl);
+        const { handlers } = register(root, { communityStore: store, communityFetch: fetchSpy });
+        const download = handlers.get('inspiration:downloadCase')!;
+        expect(await download(undefined, card, 'official')).toEqual({
+            status: 'ok',
+            data: { caseId: 'community-weekly-insight' }
+        });
+        // 转发给 store 的是纯清单条目；来源归属走独立参数
+        expect(downloadSpy.mock.calls[0][0]).toEqual(entry);
+        expect(downloadSpy.mock.calls[0][1]).toEqual({ fetchImpl: expect.any(Function), channelId: 'official' });
+        await waitForDownload(store, 'done');
+    } finally {
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
 test('downloadCase refuses to re-download the installed version', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inspiration-community-electron-'));
     try {

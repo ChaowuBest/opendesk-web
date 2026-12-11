@@ -255,10 +255,14 @@ export function registerInspirationHandlers(options: InspirationElectronOptions)
         inspirationReply(async () => {
             if (!communityStore) throw new InspirationError('communityUnavailable');
             // 渲染层传回的条目必须先过一遍清单 schema，避免被诱导向任意 URL 发起下载；
-            // 渲染层附带的缩略图 data URL 不属于清单字段，解析后丢弃
+            // 渲染层附带的缩略图 data URL 与来源渠道标注不属于清单字段，解析后丢弃
             let entry: InspirationCommunityCaseEntry;
             try {
-                const { thumbnail: _thumbnail, ...card } = InspirationCommunityCaseCardSchema.parse(rawEntry);
+                const {
+                    thumbnail: _thumbnail,
+                    channelId: _channelId,
+                    ...card
+                } = InspirationCommunityCaseCardSchema.parse(rawEntry);
                 entry = card;
             } catch {
                 throw new InspirationError('invalidRequest');

@@ -390,11 +390,13 @@ test('community entries accept an optional thumbnailUrl but no legacy kind', () 
         InspirationCommunityCaseEntrySchema.safeParse({ ...entry, thumbnail: 'data:image/png;base64,AA' }).success
     ).toBe(false);
 
-    // 渲染层拿到的卡片 = 清单条目 + 可选 thumbnail（data URL）
+    // 渲染层拿到的卡片 = 清单条目 + 可选 thumbnail（data URL）+ 可选 channelId（来源归属）
     expect(InspirationCommunityCaseCardSchema.safeParse(entry).success).toBe(true);
     expect(
         InspirationCommunityCaseCardSchema.safeParse({ ...entry, thumbnail: 'data:image/png;base64,AA' }).success
     ).toBe(true);
+    // channelId 是融合目录给条目标注的来源渠道，渲染层下载时随卡片回传
+    expect(InspirationCommunityCaseCardSchema.safeParse({ ...entry, channelId: 'official' }).success).toBe(true);
     expect(InspirationCommunityCaseCardSchema.safeParse({ ...entry, kind: 'recipe' }).success).toBe(false);
 });
 

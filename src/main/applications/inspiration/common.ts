@@ -419,10 +419,12 @@ export const InspirationCommunityCaseEntrySchema = z
 
 /**
  * 清单条目经 IPC 返回渲染层时的形态：thumbnail 是主进程预取并内联的缩略图（data URL），
- * 不属于清单文件本身；渲染层把条目传回主进程下载时按本 schema 解析后丢弃该字段。
+ * channelId 是融合目录给条目标注的来源渠道；均不属于清单文件本身，
+ * 渲染层把条目传回主进程下载时按本 schema 解析后丢弃这两个字段。
  */
 export const InspirationCommunityCaseCardSchema = InspirationCommunityCaseEntrySchema.extend({
-    thumbnail: z.string().max(1_500_000).optional()
+    thumbnail: z.string().max(1_500_000).optional(),
+    channelId: z.string().optional()
 }).strict();
 
 export const InspirationCommunityCatalogSchema = z
