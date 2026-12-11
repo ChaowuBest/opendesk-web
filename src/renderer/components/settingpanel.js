@@ -1019,8 +1019,9 @@ class SettingPanel extends HTMLElement {
             .sp-security-host { display: block; }
             .sp-security-frame {
                 display: block; width: 100%; border: 0;
-                /* 内嵌页本身已是完整页面（自带背景、内边距和卡片），这里不再套外框，
-                   否则「卡片套卡片」会多出一层，和其它页签的观感不一致 */
+                /* 内嵌页是完整页面，会自己画浅灰底与白色卡片；iframe 本身保持透明，
+                   由内容区的 22px 内边距露出这层底，卡片才不会顶到窗口边缘。
+                   不套外框，避免「卡片套卡片」多出一层。 */
                 background: transparent;
                 /* 内容区已经自带滚动条，内嵌页自己滚，外层不再多一条 */
                 overflow: hidden;
@@ -1032,8 +1033,10 @@ class SettingPanel extends HTMLElement {
 
             /* ── Scrollbar ── */
             .sp-scroll-content { min-width: 0; padding: 16px 22px 8px; }
-            /* 内嵌应用页自带整页内边距，内容区不再叠加，避免两侧留白翻倍 */
-            .sp-scroll-content.sp-scroll-flush { padding: 0; }
+            /* 安全中心是整页铺满的内嵌应用，底部要贴住版本栏：
+               留着 8px 下内边距会在 iframe 与版本栏之间露出一条底色缝，
+               看起来像内容没铺到底。左右与上方的内边距保留，卡片不贴窗口边缘。 */
+            .sp-scroll-content[data-flush-bottom='1'] { padding-bottom: 0; }
             .sp-scroll-content::-webkit-scrollbar { width: 6px; }
             .sp-scroll-content::-webkit-scrollbar-track { background: transparent; }
             .sp-scroll-content::-webkit-scrollbar-thumb {
@@ -1068,10 +1071,13 @@ class SettingPanel extends HTMLElement {
             /* ── Footer ── */
             .sp-footer {
                 flex-shrink: 0;
-                padding: 14px 22px 8px;
+                padding: 10px 22px 12px;
+                /* 与内容区同底色（页面灰），不再用纯白：
+                   白底横带夹在浅灰内容区下方，会读成"另一块面板"；
+                   改用页面底色 + 极淡上边框，让它像是内容区的收尾而非独立区域。 */
                 border-top: 1px solid var(--sp-color-border-light);
                 text-align: center;
-                background: var(--sp-color-bg);
+                background: var(--sp-color-bg-page);
             }
             .sp-footer-text {
                 font-size: 11px;
@@ -1119,15 +1125,19 @@ class SettingPanel extends HTMLElement {
             </div>
 
             <!-- 主体：左栏导航 + 内容区 -->
-            <div class="flex-1 flex flex-col overflow-hidden">
-                <div class="flex-1 flex overflow-hidden">
-                    <!-- 左栏导航 -->
-                    <nav class="sp-nav" style="background:var(--sp-color-bg-sidebar); border-right:1px solid var(--sp-color-border); padding:16px 12px;">
-                        ${tabButtons}
-                    </nav>
+            <div class="flex-1 flex overflow-hidden">
+                <!-- 左栏导航：延伸到面板底部，不与右列共享底栏 -->
+                <nav class="sp-nav" style="background:var(--sp-color-bg-sidebar); border-right:1px solid var(--sp-color-border); padding:16px 12px;">
+                    ${tabButtons}
+                </nav>
 
+                <!-- 右列：可滚动内容区 + 底栏。
+                     底栏放在这一列而不是横跨整宽：横跨会把左侧导航在底栏上方截断，
+                     导航底边与面板底边之间多出一条白色横带，两种底色直接相邻，
+                     看上去像是左栏没铺满。 -->
+                <div class="flex-1 flex flex-col min-w-0 overflow-hidden">
                     <!-- 可滚动内容区 -->
-                    <div class="sp-scroll-content flex-1 overflow-y-auto ${this._activeTab === 'security' ? 'sp-scroll-flush' : ''}">
+                    <div class="sp-scroll-content flex-1 overflow-y-auto">
                         <div id="tab-general" class="${this._activeTab === 'general' ? '' : 'hidden'} space-y-5">
                             ${this.renderUpdateSection()}
                             <div id="general-sections">${this.renderGeneralSection()}</div>
@@ -1160,12 +1170,12 @@ class SettingPanel extends HTMLElement {
                             ${this.renderWizardSection()}
                         </div>
                     </div>
-                </div>
 
-                <!-- 底部版本信息栏 -->
-                <div class="sp-footer">
-                    <span class="sp-footer-text">OpenDesk v${this.appVersion || '...'} · ${this.buildTime ? `${this._t(this.buildTime.dev ? 'sp.build.dev' : 'sp.build.time')} ${this.buildTime.formatted}` : ''}</span>
-                    <a class="sp-footer-link" id="privacy-link">${this._t('sp.privacy')}</a>
+                    <!-- 底部版本信息栏：只属于右列，宽度与内容区一致 -->
+                    <div class="sp-footer">
+                        <span class="sp-footer-text">OpenDesk v${this.appVersion || '...'} · ${this.buildTime ? `${this._t(this.buildTime.dev ? 'sp.build.dev' : 'sp.build.time')} ${this.buildTime.formatted}` : ''}</span>
+                        <a class="sp-footer-link" id="privacy-link">${this._t('sp.privacy')}</a>
+                    </div>
                 </div>
             </div>
         </div>
@@ -1323,8 +1333,14 @@ class SettingPanel extends HTMLElement {
             const el = this.querySelector(`#tab-${id}`);
             if (el) el.classList.toggle('hidden', id !== tab);
         }
-        // 安全中心整页交给内嵌应用渲染，内容区不再加内边距（否则留白翻倍）
-        this.querySelector('.sp-scroll-content')?.classList.toggle('sp-scroll-flush', tab === 'security');
+        // 安全中心整页铺满，底部不留白以贴住版本栏；其他页签恢复常规下内边距。
+        // 用 setAttribute 赋 '1' 而不是 toggleAttribute：后者产出空值属性，
+        // 与 CSS 里的 [data-flush-bottom='1'] 匹配不上。
+        const scrollEl = this.querySelector('.sp-scroll-content');
+        if (scrollEl) {
+            if (tab === 'security') scrollEl.setAttribute('data-flush-bottom', '1');
+            else scrollEl.removeAttribute('data-flush-bottom');
+        }
         if (tab === 'security') {
             this._mountSecurityApp();
             // 切走再切回时内容区 padding 变了，iframe 高度要跟着重算

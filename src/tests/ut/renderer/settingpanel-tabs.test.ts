@@ -155,18 +155,56 @@ describe('setting-panel tabs', () => {
         expect(frame.getAttribute('src')).toContain('applicationBundleName=agentgate');
     });
 
-    test('security tab drops the content padding so the embedded page fills the column', () => {
+    test('security tab keeps the same content padding as the other tabs', () => {
         const panel = createPanel();
         panel.render();
 
-        // 内嵌应用页自带整页内边距，内容区再叠一层会多出「卡片套卡片」的一层留白
-        expect(panel.querySelector('.sp-scroll-content')?.classList.contains('sp-scroll-flush')).toBe(false);
+        // 内嵌安全网关页并不自带内边距，此前为「避免双倍留白」把内容区 padding 归零，
+        // 结果白色卡片顶到窗口边缘、内容区的浅灰底色被整片盖住，与「通用设置」等页签
+        // 的观感对不上。现在所有页签共用同一组内边距，iframe 高度由
+        // _syncSecurityFrameHeight 扣掉上下 padding 换算，不会因此溢出。
+        const content = () => panel.querySelector('.sp-scroll-content');
+        expect(content()?.classList.contains('sp-scroll-flush')).toBe(false);
 
         panel._switchTab('security');
-        expect(panel.querySelector('.sp-scroll-content')?.classList.contains('sp-scroll-flush')).toBe(true);
+        expect(content()?.classList.contains('sp-scroll-flush')).toBe(false);
 
         panel._switchTab('general');
-        expect(panel.querySelector('.sp-scroll-content')?.classList.contains('sp-scroll-flush')).toBe(false);
+        expect(content()?.classList.contains('sp-scroll-flush')).toBe(false);
+    });
+
+    test('the version bar sits inside the content column, not across the whole panel', () => {
+        const panel = createPanel();
+        panel.render();
+
+        const footer = panel.querySelector('.sp-footer') as HTMLElement;
+        const nav = panel.querySelector('.sp-nav') as HTMLElement;
+        expect(footer).toBeTruthy();
+        expect(nav).toBeTruthy();
+
+        // 底栏必须在「右侧内容列」里，不能与左侧导航平级地放在整宽容器下。
+        // 早前的结构是外层竖排容器包住 [左栏 + 内容区] 再包 footer，底栏因此横跨整宽，
+        // 把左侧导航在它上方截断，导航底边与面板底边之间多出一条白色横带。
+        // 现在的层级：主体行 > [nav, 右列 > (内容区, footer)]。
+        expect(footer.parentElement).not.toBe(nav.parentElement);
+        expect(nav.parentElement).toBe(footer.parentElement?.parentElement);
+        expect(footer.parentElement?.classList.contains('flex-col')).toBe(true);
+    });
+
+    test('security tab zeroes the bottom padding so the frame meets the version bar', () => {
+        const panel = createPanel();
+        panel.render();
+
+        const content = () => panel.querySelector('.sp-scroll-content');
+
+        // 安全中心是整页铺满的内嵌应用，留 8px 下内边距会在 iframe 与底栏之间
+        // 露出一条底色缝。这里锁住属性值：toggleAttribute 会产出空值属性，
+        // 与 CSS 的 [data-flush-bottom='1'] 匹配不上，必须显式赋 '1'。
+        panel._switchTab('security');
+        expect(content()?.getAttribute('data-flush-bottom')).toBe('1');
+
+        panel._switchTab('general');
+        expect(content()?.hasAttribute('data-flush-bottom')).toBe(false);
     });
 
     test('theme change is forwarded into the embedded security frame', () => {
