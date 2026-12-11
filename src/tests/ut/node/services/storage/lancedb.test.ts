@@ -35,6 +35,7 @@ import {
 import { VectorIndexDB } from '../../../../../main/services/storage/vector-index-db.js';
 import {
     getLanceSdk,
+    LanceMaintenanceCore,
     lanceDiskCoordinator,
     MIN_ROWS_FOR_IVF_INDEX,
     WRITE_FLOOR_BYTES,
@@ -1182,3 +1183,24 @@ for (const scenario of [
         }
     });
 }
+
+test('version scan checks same-disk rewrites before and after asynchronous I/O', async () => {
+    const dir = fixtureDirectory();
+    const versions = path.join(dir, 'vectors.lance', '_versions');
+    fs.mkdirSync(versions, { recursive: true });
+    const core = new LanceMaintenanceCore({ dir, tableName: 'vectors', dimension: 2, rowBytes: 72 });
+    const dev = fs.statSync(dir).dev;
+    const inFlight = core.canDeleteUnverified();
+    lanceDiskCoordinator.engineWriteEnter(dev);
+    try {
+        assert.equal(await inFlight, false);
+        assert.equal(await core.canDeleteUnverified(), false);
+    } finally {
+        lanceDiskCoordinator.engineWriteExit(dev);
+    }
+    assert.equal(await core.canDeleteUnverified(), true);
+    fs.writeFileSync(path.join(versions, '1.manifest'), '');
+    assert.equal(await core.canDeleteUnverified(), false);
+    core.noteOwnCommit();
+    assert.equal(await core.canDeleteUnverified(), true);
+});

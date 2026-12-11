@@ -1098,15 +1098,15 @@ export class LanceMaintenanceCore {
     }
 
     /** 最近一个判断窗口内，表的版本目录里新出现的提交清单（manifest）份数，即所有进程的提交次数；读不到返回 null */
-    private countCommitsRecently(): number | null {
+    private async countCommitsRecently(): Promise<number | null> {
         try {
             const versionsDir = path.join(this.tableDir(), '_versions');
             const cutoff = Date.now() - FOREIGN_COMMIT_QUIET_MS;
             let recent = 0;
-            for (const name of fs.readdirSync(versionsDir)) {
+            for await (const { name } of await fs.promises.opendir(versionsDir)) {
                 if (!name.endsWith('.manifest')) continue;
                 try {
-                    if (fs.statSync(path.join(versionsDir, name)).mtimeMs >= cutoff) recent++;
+                    if ((await fs.promises.stat(path.join(versionsDir, name))).mtimeMs >= cutoff) recent++;
                 } catch {
                     /* 与提交（写临时文件再改名）或回收竞态，跳过 */
                 }
@@ -1135,8 +1135,8 @@ export class LanceMaintenanceCore {
      */
     async canDeleteUnverified(): Promise<boolean> {
         if (lanceDiskCoordinator.engineWriteDepth(this.devKey()) > 0) return false;
-        const recent = this.countCommitsRecently();
-        if (recent === null) return false;
+        const recent = await this.countCommitsRecently();
+        if (recent === null || lanceDiskCoordinator.engineWriteDepth(this.devKey()) > 0) return false;
         const cutoff = Date.now() - FOREIGN_COMMIT_QUIET_MS;
         let own = 0;
         for (let i = this.ownCommitTimes.length - 1; i >= 0 && this.ownCommitTimes[i] >= cutoff; i--) own++;
