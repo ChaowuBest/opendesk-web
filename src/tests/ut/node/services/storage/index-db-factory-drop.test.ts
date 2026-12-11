@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { mock } from 'node:test';
+import { mock, test } from 'node:test';
 import {
     createChunkIndexDB,
     dropChunkIndexStore
@@ -129,8 +129,8 @@ async function testActiveWasmLocksProtectBothBackendVariants(): Promise<void> {
             fs.writeFileSync(`${wasmPath}.hnsw.json`, '{}');
             fs.mkdirSync(`${wasmPath}.lock`);
             const removed: string[] = [];
-            const remove = fs.rmSync;
-            mock.method(fs, 'rmSync', (...args) => {
+            const remove = fs.promises.rm;
+            mock.method(fs.promises, 'rm', (...args) => {
                 removed.push(String(args[0]));
                 return remove(...args);
             });
@@ -284,4 +284,31 @@ async function main(): Promise<void> {
 main().catch((e) => {
     console.error('Fatal error:', e);
     process.exit(1);
+});
+
+test('a vector drop waits for the Lance directory before removing SQLite sidecars', async (t) => {
+    const dir = tmpDir('await-delete');
+    const file = path.join(dir, 'vector-index.db');
+    fs.writeFileSync(file, 'old');
+    const entered = Promise.withResolvers<void>();
+    const proceed = Promise.withResolvers<void>();
+    const rm = fs.promises.rm;
+    t.mock.method(fs.promises, 'rm', async (...args) => {
+        if (args[0] === file + '.lancedb') {
+            entered.resolve();
+            await proceed.promise;
+        }
+        return rm(...args);
+    });
+    try {
+        const dropped = dropVectorIndexStore(file);
+        await entered.promise;
+        assert.ok(fs.existsSync(file));
+        proceed.resolve();
+        await dropped;
+        assert.equal(fs.existsSync(file), false);
+    } finally {
+        proceed.resolve();
+        cleanup(dir);
+    }
 });

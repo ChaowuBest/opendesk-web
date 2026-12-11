@@ -634,7 +634,7 @@ export class VectorIndexDBLancedb implements IVectorIndexDB {
 
     async dropStorage(): Promise<void> {
         await this.close();
-        removePathIfExists(this.lanceDir);
+        await removePathIfExists(this.lanceDir);
     }
 
     // ─── 维护接口（转发共享核心；触发权归上层） ───

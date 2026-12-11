@@ -26,9 +26,9 @@ export async function dropBaseIndexStore(dbPath: string): Promise<void> {
         const { dropBaseIndexStoreArkdata } = await import('./base-index-db-arkdata.js');
         await dropBaseIndexStoreArkdata(dbPath);
     } else {
-        removeSqliteStoreFiles(dbPath);
+        await removeSqliteStoreFiles(dbPath);
     }
-    removeWasmStoreFiles(dbPath, backend);
+    await removeWasmStoreFiles(dbPath, backend);
 }
 
 export async function createBaseIndexDB(

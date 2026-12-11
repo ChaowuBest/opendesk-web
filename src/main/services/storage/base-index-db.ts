@@ -535,7 +535,7 @@ export class BaseIndexDB implements IBaseIndexDB {
 
     async dropStorage(): Promise<void> {
         this.close();
-        removeSqliteStoreFiles(this.dbPath);
+        await removeSqliteStoreFiles(this.dbPath);
         this.isInitialized = false;
     }
 

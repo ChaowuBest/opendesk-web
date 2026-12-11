@@ -344,7 +344,7 @@ export class ChunkIndexDB implements IChunkIndexDB {
 
     async dropStorage(): Promise<void> {
         this.close();
-        removeSqliteStoreFiles(this.dbPath);
+        await removeSqliteStoreFiles(this.dbPath);
         this.isInitialized = false;
     }
 

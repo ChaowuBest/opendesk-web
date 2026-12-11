@@ -511,7 +511,7 @@ export class ChunkIndexDBLancedb implements IChunkIndexDB {
 
     async dropStorage(): Promise<void> {
         await this.closeAsync();
-        removePathIfExists(this.lanceDir);
+        await removePathIfExists(this.lanceDir);
     }
 
     // ─── 维护接口（转发共享核心；与标题表同盘互斥、错误码语义一致） ───

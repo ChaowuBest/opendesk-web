@@ -262,12 +262,12 @@ for (const backend of ['native', 'wasm'] as const) {
         await holderFixture(backend, async (_owner, indexer) => {
             const db = indexer.db,
                 file = db.dbPath,
-                rm = fs.rmSync;
+                rm = fs.promises.rm;
             let fail = true;
-            t.mock.method(fs, 'rmSync', ((target: fs.PathLike, options: any) => {
+            t.mock.method(fs.promises, 'rm', ((target: fs.PathLike, options: any) => {
                 if (String(target) === `${file}-journal` && fail) throw new Error('journal deletion failed');
                 return rm(target, options);
-            }) as typeof fs.rmSync);
+            }) as typeof fs.promises.rm);
             await assert.rejects(indexer.dropStorage(), /journal deletion failed/);
             assert.equal(fs.existsSync(file), false);
             assert.equal(indexer.dropPending, db);

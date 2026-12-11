@@ -57,7 +57,7 @@ export function probeChunkIndexStoreWasm(dbPath: string): BaseIndexStoreProbeRes
 }
 
 export async function dropChunkIndexStoreWasm(dbPath: string): Promise<void> {
-    removeWasmHnswStoreFiles(dbPath);
+    await removeWasmHnswStoreFiles(dbPath);
 }
 
 type ChunkRow = {

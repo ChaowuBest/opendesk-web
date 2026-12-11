@@ -390,7 +390,11 @@ test('P3a DimMismatch remains a semantic compatibility reset and preserves base'
         vector_backend: selectStorageBackend('vector'),
         chunk_backend: selectStorageBackend('chunk')
     });
-    await fss.retrieval.prepare({ context: { entries: [{ root: path.dirname(file) }] }, reason: 'P3a stored dimension mismatch', role: 'write' });
+    await fss.retrieval.prepare({
+        context: { entries: [{ root: path.dirname(file) }] },
+        reason: 'P3a stored dimension mismatch',
+        role: 'write'
+    });
     assert.deepEqual(
         (await fss.storage!.search([])).items.map(({ item }: any) => item.item_id),
         [file]
@@ -553,8 +557,8 @@ for (const entryPoint of ['scan', 'config']) {
         await fss.saveScannerState();
         const primary = Object.assign(new Error('isolated semantic deletion failure'), { code: 'EIO' });
         let failing = true;
-        const remove = fs.rmSync;
-        t.mock.method(fs, 'rmSync', (target, options) => {
+        const remove = fs.promises.rm;
+        t.mock.method(fs.promises, 'rm', (target, options) => {
             if (failing && target === lanceDirOf(path.join(fss._storageDir, 'chunk-index.db'))) throw primary;
             return remove(target, options);
         });
@@ -620,8 +624,8 @@ for (const mode of ['full', 'base-only', 'unopened']) {
             events.push('initialize');
             return initialize.call(this);
         });
-        const remove = fs.rmSync;
-        t.mock.method(fs, 'rmSync', (...args) => {
+        const remove = fs.promises.rm;
+        t.mock.method(fs.promises, 'rm', (...args) => {
             if (
                 ['vector-index.db', 'chunk-index.db', 'base-index.db'].some(
                     (name) => String(args[0]) === path.join(fss._storageDir, name)
@@ -709,8 +713,8 @@ for (const lockedStore of ['vector-index.db', 'chunk-index.db', 'bm25-index.db',
             const lanceBefore = snapshotLance();
             for (const files of lanceBefore) assert.ok(files.some(([name]) => name.endsWith('.lance')));
             const removed: string[] = [];
-            const remove = fs.rmSync;
-            t.mock.method(fs, 'rmSync', (...args) => {
+            const remove = fs.promises.rm;
+            t.mock.method(fs.promises, 'rm', (...args) => {
                 if (String(args[0]).startsWith(fss._storageDir + path.sep)) removed.push(String(args[0]));
                 return remove(...args);
             });
@@ -747,11 +751,11 @@ for (const Indexer of [VectorIndexer, ChunkIndexer]) {
         const leftover = `${toWasmDbPath(file)}.hnsw.json`;
         fs.writeFileSync(leftover, '{}');
         const primary = Object.assign(new Error('isolated partial removal'), { code: 'EIO' });
-        const remove = fs.rmSync;
+        const remove = fs.promises.rm;
         let failing = true;
-        t.mock.method(fs, 'rmSync', (...args) => {
+        t.mock.method(fs.promises, 'rm', async (...args) => {
             if (failing && String(args[0]) === directoryPath) {
-                remove(...args);
+                await remove(...args);
                 throw primary;
             }
             return remove(...args);
@@ -811,8 +815,8 @@ for (const Indexer of [VectorIndexer, ChunkIndexer]) {
         assert.deepEqual(storage.getSemanticBackends(), { vector: 'lancedb', chunk: 'lancedb' });
         const target = path.join(directory, Indexer === VectorIndexer ? 'vector-index.db' : 'chunk-index.db');
         const primary = new Error('isolated first-indexer partial removal');
-        const remove = fs.rmSync;
-        t.mock.method(fs, 'rmSync', (...args) => {
+        const remove = fs.promises.rm;
+        t.mock.method(fs.promises, 'rm', (...args) => {
             if (String(args[0]) === lanceDirOf(target)) throw primary;
             return remove(...args);
         });
@@ -835,7 +839,7 @@ test('P3b an unreadable Windows arm64 lock aborts aggregate preflight before del
         if (String(args[0]) === lastLock) throw primary;
         return lstat(...args);
     });
-    const remove = t.mock.method(fs, 'rmSync');
+    const remove = t.mock.method(fs.promises, 'rm');
     const initialize = t.mock.method(BaseStorage.prototype, 'initialize');
     useWindowsArm64(t);
     let received: unknown;
@@ -933,11 +937,11 @@ for (const target of ['vector', 'chunk', 'base']) {
         worker._lastConfig = worker.config;
         worker._initError = new Error('stale earlier failure');
         const primary = Object.assign(new Error(`isolated ${target} removal failure`), { code: 'EIO' });
-        const remove = fs.rmSync;
+        const remove = fs.promises.rm;
         let failed = false;
         let failing = true;
         let initializedAfterFailure = 0;
-        t.mock.method(fs, 'rmSync', (...args) => {
+        t.mock.method(fs.promises, 'rm', (...args) => {
             if (failing && String(args[0]) === path.join(fss._storageDir, `${target}-index.db`)) {
                 failed = true;
                 throw primary;
@@ -1023,8 +1027,8 @@ test('P3c controls queued before a reset failure cannot reopen its closed resour
     worker._lastConfig = worker.config;
     const target = path.join(fss._appDataDirectory, 'storage', 'vector-index.db');
     const primary = Object.assign(new Error('P3c queued deletion failed'), { code: 'EIO' });
-    const remove = fs.rmSync;
-    t.mock.method(fs, 'rmSync', (candidate, options) => {
+    const remove = fs.promises.rm;
+    t.mock.method(fs.promises, 'rm', (candidate, options) => {
         if (candidate === target) throw primary;
         return remove(candidate, options);
     });
@@ -1221,8 +1225,8 @@ test('P3c a superseded config failure still gates the closed current owner', asy
     });
     const primary = Object.assign(new Error('P3c superseded semantic deletion failed'), { code: 'EIO' });
     const target = path.join(fss._appDataDirectory, 'storage', 'vector-index.db');
-    const remove = fs.rmSync;
-    t.mock.method(fs, 'rmSync', (candidate, options) => {
+    const remove = fs.promises.rm;
+    t.mock.method(fs.promises, 'rm', (candidate, options) => {
         if (candidate === target) throw primary;
         return remove(candidate, options);
     });
@@ -1271,7 +1275,7 @@ for (const target of ['vector', 'chunk', 'base']) {
             const lock = `${toWasmDbPath(path.join(fss._appDataDirectory, 'storage', `${target}-index.db`))}.lock`;
             fs.mkdirSync(lock);
             const initialize = t.mock.method(BaseStorage.prototype, 'initialize', BaseStorage.prototype.initialize);
-            const remove = t.mock.method(fs, 'rmSync', fs.rmSync);
+            const remove = t.mock.method(fs.promises, 'rm', fs.promises.rm);
             useWindowsArm64(t);
             const result = await worker.resetFileSystemStorage();
             await worker.taskQueue.onIdle();
@@ -1521,10 +1525,10 @@ test('P3d refresh preserves base after deletion failed before its main file and 
     worker._lastConfig = worker.config;
     const base = path.join(fss._appDataDirectory, 'storage', 'base-index.db');
     const primary = Object.assign(new Error('P3d base delete denied before main removal'), { code: 'EACCES' });
-    const remove = fs.rmSync;
+    const remove = fs.promises.rm;
     let failing = true,
         baseDeletes = 0;
-    t.mock.method(fs, 'rmSync', (candidate, options) => {
+    t.mock.method(fs.promises, 'rm', (candidate, options) => {
         if (candidate === base) {
             baseDeletes++;
             if (failing) throw primary;

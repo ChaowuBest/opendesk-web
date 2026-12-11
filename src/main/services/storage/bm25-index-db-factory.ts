@@ -212,7 +212,7 @@ export async function dropBM25IndexStore(dbPath: string, dependencies: BM25DBDep
     if (selected === 'arkdata') {
         await new BM25IndexDBArkdata(dbPath, dependencies.kit).dropStorage();
     } else if (dbPath !== toWasmDbPath(dbPath)) {
-        removeSqliteStoreFiles(dbPath, [`${dbPath}-journal`]);
+        await removeSqliteStoreFiles(dbPath, [`${dbPath}-journal`]);
     }
-    removeWasmStoreFiles(dbPath, selected);
+    await removeWasmStoreFiles(dbPath, selected);
 }

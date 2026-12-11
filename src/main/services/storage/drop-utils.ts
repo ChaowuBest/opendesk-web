@@ -33,35 +33,38 @@ export function assertWasmStoreUnlocked(dbPath: string): void {
     throw Object.assign(new Error(`EBUSY: ${lockPath}`), { code: 'EBUSY', path: lockPath });
 }
 
-export function removePathIfExists(targetPath: string): void {
+export async function removePathIfExists(targetPath: string): Promise<void> {
     try {
-        fs.rmSync(targetPath, { recursive: true, force: true });
+        await fs.promises.rm(targetPath, { recursive: true, force: true });
     } catch (error: any) {
         if (error?.code !== 'ENOENT') throw error;
     }
 }
 
-export function removeSqliteStoreFiles(dbPath: string, extraPaths: string[] = []): void {
+export async function removeSqliteStoreFiles(dbPath: string, extraPaths: string[] = []): Promise<void> {
     for (const target of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`, ...extraPaths]) {
-        removePathIfExists(target);
+        await removePathIfExists(target);
     }
 }
 
-export function removeWasmHnswStoreFiles(dbPath: string): void {
+export async function removeWasmHnswStoreFiles(dbPath: string): Promise<void> {
     const wasmPath = toWasmDbPath(dbPath);
-    removeSqliteStoreFiles(
+    await removeSqliteStoreFiles(
         wasmPath,
         WASM_HNSW_SNAPSHOT_SUFFIXES.map((suffix) => wasmPath + suffix)
     );
 }
 
-export function removeWasmStoreFiles(
+export async function removeWasmStoreFiles(
     dbPath: string,
     backend: IndexBackend,
     extraSuffixes: readonly string[] = []
-): void {
+): Promise<void> {
     const wasmPath = toWasmDbPath(dbPath);
     // A previous attempt may already have removed the main file before failing on a sidecar.
-    removeSqliteStoreFiles(wasmPath, [`${wasmPath}-journal`, ...extraSuffixes.map((suffix) => wasmPath + suffix)]);
-    if (backend !== 'wasm') removePathIfExists(`${wasmPath}.lock`);
+    await removeSqliteStoreFiles(wasmPath, [
+        `${wasmPath}-journal`,
+        ...extraSuffixes.map((suffix) => wasmPath + suffix)
+    ]);
+    if (backend !== 'wasm') await removePathIfExists(`${wasmPath}.lock`);
 }

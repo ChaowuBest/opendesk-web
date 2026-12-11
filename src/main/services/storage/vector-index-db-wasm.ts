@@ -59,7 +59,7 @@ export function probeVectorIndexStoreWasm(dbPath: string): BaseIndexStoreProbeRe
 }
 
 export async function dropVectorIndexStoreWasm(dbPath: string): Promise<void> {
-    removeWasmHnswStoreFiles(dbPath);
+    await removeWasmHnswStoreFiles(dbPath);
 }
 
 type VectorRow = {

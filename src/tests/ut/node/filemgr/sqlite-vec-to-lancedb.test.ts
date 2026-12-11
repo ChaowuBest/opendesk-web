@@ -532,15 +532,15 @@ async function failureChild(profile: string, phase: string) {
         const target = fullTextBlocked ? 'bm25' : 'chunk';
         const oldFile = path.join(dir, target + '-index.db');
         const lock = path.join(dir, target + '-index.wasm.db.lock');
-        const rm = fs.rmSync;
+        const rm = fs.promises.rm;
         let busy = true;
         let attempts = 0;
-        fs.rmSync = (file, options) => {
+        fs.promises.rm = (file, options) => {
             if (!isLock && busy && String(file) === oldFile) {
                 attempts++;
                 throw Object.assign(new Error('index file in use'), { code: 'EBUSY', path: oldFile });
             }
-            rm(file, options);
+            return rm(file, options);
         };
         const wasmFile = lock.slice(0, -'.lock'.length);
         const switchModel = product === 'wasm-model-change';

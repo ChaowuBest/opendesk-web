@@ -531,7 +531,7 @@ export class BaseIndexDBWasm implements IBaseIndexDB {
 
     async dropStorage(): Promise<void> {
         this.close();
-        removeSqliteStoreFiles(this.dbPath);
+        await removeSqliteStoreFiles(this.dbPath);
     }
 
     getSchema(): ColumnSchema {

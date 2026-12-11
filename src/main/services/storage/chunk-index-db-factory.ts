@@ -63,8 +63,8 @@ export async function dropChunkIndexStore(dbPath: string): Promise<void> {
         await dropChunkIndexStoreArkdata(dbPath);
     } else {
         // Explicit desktop resets also remove artifacts from older backends.
-        removePathIfExists(lanceDirOf(dbPath));
-        removeSqliteStoreFiles(dbPath, [`${dbPath}.hnsw.json`]);
+        await removePathIfExists(lanceDirOf(dbPath));
+        await removeSqliteStoreFiles(dbPath, [`${dbPath}.hnsw.json`]);
     }
-    removeWasmStoreFiles(dbPath, backend, WASM_HNSW_SNAPSHOT_SUFFIXES);
+    await removeWasmStoreFiles(dbPath, backend, WASM_HNSW_SNAPSHOT_SUFFIXES);
 }

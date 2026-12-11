@@ -167,8 +167,8 @@ for (const backend of ['lancedb', 'wasm'] as const) {
                     } else if (failing && phase === 'candidate-close') throw cleanup;
                     return close.call(this);
                 });
-                const remove = fs.rmSync;
-                t.mock.method(fs, 'rmSync', (target, options) => {
+                const remove = fs.promises.rm;
+                t.mock.method(fs.promises, 'rm', (target, options) => {
                     const file = path.join(fss._storageDir, 'chunk-index.db');
                     const store = backend === 'wasm' ? toWasmDbPath(file) : lanceDirOf(file);
                     if (failing && phase === 'chunk-drop' && target === store) throw primary;
@@ -375,8 +375,8 @@ for (const backend of ['lancedb', 'wasm'] as const) {
                         const file = path.join(fss._storageDir, `${name}-index.db`);
                         return backend === 'wasm' ? toWasmDbPath(file) : name === 'base' ? file : lanceDirOf(file);
                     };
-                    const remove = fs.rmSync;
-                    t.mock.method(fs, 'rmSync', (...args) => {
+                    const remove = fs.promises.rm;
+                    t.mock.method(fs.promises, 'rm', (...args) => {
                         const target = String(args[0]);
                         if (
                             failing &&

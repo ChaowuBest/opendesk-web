@@ -5344,12 +5344,12 @@ async function testFullTextOwnershipAndDeletion() {
         const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
         state.bm25_rule_version = 0;
         fs.writeFileSync(statePath, JSON.stringify(state));
-        const remove = fs.rmSync;
+        const remove = fs.promises.rm;
         const initialize = BaseStorage.prototype.initialize;
         const failure = Object.assign(new Error('BM25 delete denied'), { code: 'EACCES' });
         let opens = 0,
             deletes = 0;
-        fs.rmSync = (target, options) => {
+        fs.promises.rm = (target, options) => {
             if (target === path.join(directory, 'storage', 'bm25-index.db')) {
                 deletes++;
                 throw failure;
@@ -5371,7 +5371,7 @@ async function testFullTextOwnershipAndDeletion() {
             assert.equal(failed.scannerState.bm25_generation, 2);
             assert.equal(failed.scannerState.bm25_reset_pending, true);
         } finally {
-            fs.rmSync = remove;
+            fs.promises.rm = remove;
             BaseStorage.prototype.initialize = initialize;
         }
         const resumed = owner();
@@ -5495,10 +5495,10 @@ async function testFullTextRebuildAndFilePatches() {
         const fss = owner();
         await fss.initialize({ syncEmbedding: false });
         const primary = Object.assign(new Error('rebuild BM25 delete denied'), { code: 'EACCES' });
-        const remove = fs.rmSync;
+        const remove = fs.promises.rm;
         const basePath = path.join(directory, 'storage', 'base-index.db');
         const deleted = [];
-        fs.rmSync = (target, options) => {
+        fs.promises.rm = (target, options) => {
             deleted.push(target);
             if (target === path.join(directory, 'storage', 'bm25-index.db')) throw primary;
             return remove(target, options);
@@ -5512,7 +5512,7 @@ async function testFullTextRebuildAndFilePatches() {
             assert.equal(state.semantic_reset_pending, true);
             assert.equal(state.bm25_generation, 2);
         } finally {
-            fs.rmSync = remove;
+            fs.promises.rm = remove;
         }
     });
     await withFullTextFixture(async ({ directory, owner }) => {
@@ -5551,8 +5551,8 @@ async function testFullTextRebuildAndFilePatches() {
             }
             return close(holder);
         };
-        const remove = fs.rmSync;
-        fs.rmSync = (target, options) => {
+        const remove = fs.promises.rm;
+        fs.promises.rm = (target, options) => {
             if (target === path.join(directory, 'storage', 'bm25-index.db')) steps.push('bm25');
             if (target === path.join(directory, 'storage', 'base-index.db')) steps.push('base');
             return remove(target, options);
@@ -5568,7 +5568,7 @@ async function testFullTextRebuildAndFilePatches() {
             await fss.rebuildAll('WF2 fixture');
         } finally {
             Setting.updateInstanceData(settings);
-            fs.rmSync = remove;
+            fs.promises.rm = remove;
             fss._closeBaseStorage = close;
         }
         assert.deepEqual(steps, ['close', 'bm25', 'base', 'complete']);
@@ -5592,7 +5592,7 @@ async function testFullTextResetRetryFailures() {
             const first = Object.assign(new Error('initial BM25 corruption'), { code: 'SQLITE_CORRUPT' });
             recordStorageInitializationFailure(first, { indexer: 'BM25Indexer', backend: 'native' });
             const initialize = BaseStorage.prototype.initialize;
-            const remove = fs.rmSync;
+            const remove = fs.promises.rm;
             let opens = 0;
             let deletes = 0;
             BaseStorage.prototype.initialize = async function () {
@@ -5601,7 +5601,7 @@ async function testFullTextResetRetryFailures() {
                 if (opens === 2) throw second;
                 return initialize.call(this);
             };
-            fs.rmSync = (target, options) => {
+            fs.promises.rm = (target, options) => {
                 if (target === path.join(directory, 'storage', 'bm25-index.db')) deletes++;
                 return remove(target, options);
             };
@@ -5622,7 +5622,7 @@ async function testFullTextResetRetryFailures() {
                 assert.equal(state.bm25_reset_pending, true);
             } finally {
                 BaseStorage.prototype.initialize = initialize;
-                fs.rmSync = remove;
+                fs.promises.rm = remove;
             }
         });
     }
