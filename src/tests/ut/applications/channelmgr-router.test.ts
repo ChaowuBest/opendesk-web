@@ -104,7 +104,7 @@ describe('ChannelMessageRouter 消息分发策略', () => {
             const { router, manager } = createRouter();
             await router.routeInboundMessage(makeMessage('第一条消息'));
             const [task] = manager.tasks;
-            task.task_status = 'stopped';
+            task.stop('system', true);
             manager.saveSync();
 
             jest.advanceTimersByTime(10 * 60_000);

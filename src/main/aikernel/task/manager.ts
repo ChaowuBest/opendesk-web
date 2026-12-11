@@ -42,6 +42,10 @@ import { BrowserManager } from '../../../common/embedBrowserUse/main.js';
 const BACKGROUND_TASK_RELEASE_MS = 10 * 60_000;
 const BACKGROUND_TASK_SWEEP_MS = 60_000;
 
+type PendingTaskMemoryRelease =
+    | { source: 'background'; trackedAt: number; observedFinishedAt?: number }
+    | { source: 'view' };
+
 function isTransientIndexRenameError(error: unknown): boolean {
     const fileError = error as NodeJS.ErrnoException;
     return fileError?.syscall === 'rename' && ['EPERM', 'EACCES', 'EBUSY'].includes(fileError.code ?? '');
@@ -63,7 +67,7 @@ export class TaskManagerState {
     tasks: TaskState[] = [];
     subscribers: BaseTaskManagerUpdateSubscriber[] = [];
     private readonly _backgroundTasks = new WeakSet<TaskState>();
-    private readonly _backgroundTaskReleaseAt = new Map<TaskState, number>();
+    private readonly _pendingTaskMemoryReleases = new Map<TaskState, PendingTaskMemoryRelease>();
     private _backgroundTaskSweepTimer?: ReturnType<typeof setInterval>;
     /**
      * 任务列表的视图偏好（目前是置顶任务），与任务自身数据分开持久化到 task_view.json。
@@ -815,15 +819,13 @@ export class TaskManagerState {
 
     scheduleBackgroundTaskMemoryRelease(task: TaskState): void {
         this._backgroundTasks.add(task);
-        if (!task.hasTaskViewSubscriber) {
-            this.queueTaskMemoryRelease(task, Date.now() + BACKGROUND_TASK_RELEASE_MS);
+        if (!task.hasTaskViewSubscriber && !this._pendingTaskMemoryReleases.has(task)) {
+            this.queueTaskMemoryRelease(task, { source: 'background', trackedAt: Date.now() });
         }
     }
 
-    private queueTaskMemoryRelease(task: TaskState, releaseAt: number): void {
-        const currentReleaseAt = this._backgroundTaskReleaseAt.get(task);
-        if (currentReleaseAt !== undefined && currentReleaseAt <= releaseAt) return;
-        this._backgroundTaskReleaseAt.set(task, releaseAt);
+    private queueTaskMemoryRelease(task: TaskState, release: PendingTaskMemoryRelease): void {
+        this._pendingTaskMemoryReleases.set(task, release);
         this._backgroundTaskSweepTimer ??= setInterval(
             () => this.sweepBackgroundTaskMemory(),
             BACKGROUND_TASK_SWEEP_MS
@@ -832,7 +834,7 @@ export class TaskManagerState {
 
     /** Stop tracking a task when its view takes over or the task is removed. */
     cancelBackgroundTaskMemoryRelease(task: TaskState): void {
-        if (this._backgroundTaskReleaseAt.delete(task) && this._backgroundTaskReleaseAt.size === 0) {
+        if (this._pendingTaskMemoryReleases.delete(task) && this._pendingTaskMemoryReleases.size === 0) {
             clearInterval(this._backgroundTaskSweepTimer);
             this._backgroundTaskSweepTimer = undefined;
         }
@@ -849,7 +851,7 @@ export class TaskManagerState {
             if (released) {
                 this.cancelBackgroundTaskMemoryRelease(task);
             } else {
-                this.queueTaskMemoryRelease(task, Date.now());
+                this.queueTaskMemoryRelease(task, { source: 'view' });
             }
         }
     }
@@ -867,14 +869,24 @@ export class TaskManagerState {
 
     private sweepBackgroundTaskMemory(): void {
         const now = Date.now();
-        for (const [task, releaseAt] of this._backgroundTaskReleaseAt) {
+        for (const [task, release] of this._pendingTaskMemoryReleases) {
             if (!task._fullyLoaded || task._corrupted) {
                 this.cancelBackgroundTaskMemoryRelease(task);
                 continue;
             }
-            if (now < releaseAt) continue;
+            if (release.source === 'background') {
+                if (task.task_status !== 'stopped' && task.task_status !== 'failed') {
+                    release.observedFinishedAt = undefined;
+                    continue;
+                }
+                // Use the latest finish time, or the tracking time if saved history was loaded later.
+                const finishedAt = task.finished_at?.getTime() ?? (release.observedFinishedAt ??= now);
+                if (now - Math.max(release.trackedAt, finishedAt) < BACKGROUND_TASK_RELEASE_MS) continue;
+            }
             try {
-                this.requestTaskMemoryRelease(task);
+                if (this.tryReleaseTaskMemory(task)) {
+                    this.cancelBackgroundTaskMemoryRelease(task);
+                }
             } catch (error) {
                 logger.warn(`Failed to unload background task ${task.task_id}: ${error}`);
             }

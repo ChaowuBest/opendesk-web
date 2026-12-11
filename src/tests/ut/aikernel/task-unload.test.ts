@@ -67,7 +67,8 @@ describe('background task memory release', () => {
     test('unloads a completed background task after ten minutes and keeps its saved history', () => {
         const background = manager.createTask(undefined, { background: true });
         const ordinary = manager.createTask();
-        background.task_status = ordinary.task_status = 'stopped';
+        background.stop('system', true);
+        ordinary.task_status = 'stopped';
         background.chat_context.appendMessage(new UserMessage('scheduled result'));
         manager.saveSync();
 
@@ -82,7 +83,40 @@ describe('background task memory release', () => {
         expect(background.chat_context.messages).toHaveLength(1);
     });
 
-    test('retries once the task has finished and its changes have been saved', () => {
+    test('keeps a long-running background task for ten minutes after it finishes', () => {
+        const task = manager.createTask(undefined, { background: true });
+        task.task_status = 'running';
+        manager.saveSync();
+
+        jest.advanceTimersByTime(3 * releaseDelay);
+        expect(task._fullyLoaded).toBe(true);
+
+        task.stop('system', true);
+        manager.saveSync();
+        jest.advanceTimersByTime(releaseDelay - 1);
+        expect(task._fullyLoaded).toBe(true);
+        jest.advanceTimersByTime(1);
+        expect(task._fullyLoaded).toBe(false);
+    });
+
+    test('starts a new ten-minute period after a background task runs again', () => {
+        const task = manager.createTask(undefined, { background: true });
+        task.stop('system', true);
+        manager.saveSync();
+
+        jest.advanceTimersByTime(releaseDelay - retryDelay);
+        task.task_status = 'running';
+        task.finished_at = undefined;
+        task.stop('system', true);
+        manager.saveSync();
+
+        jest.advanceTimersByTime(releaseDelay - 1);
+        expect(task._fullyLoaded).toBe(true);
+        jest.advanceTimersByTime(1);
+        expect(task._fullyLoaded).toBe(false);
+    });
+
+    test('retries once the finished task changes have been saved', () => {
         const task = manager.createTask(undefined, { background: true });
         task.task_status = 'running';
         manager.saveSync();
@@ -90,9 +124,8 @@ describe('background task memory release', () => {
         jest.advanceTimersByTime(releaseDelay);
         expect(task._fullyLoaded).toBe(true);
 
-        task.task_status = 'stopped';
-        task.persistLater();
-        jest.advanceTimersByTime(retryDelay);
+        task.stop('system', true);
+        jest.advanceTimersByTime(releaseDelay);
         expect(task._fullyLoaded).toBe(true);
         expect(task._dirty).toBe(true);
 
@@ -135,7 +168,7 @@ describe('background task memory release', () => {
     test('reclaims a finished child and reclaims it again after the parent reads its result', async () => {
         const parent = manager.createTask();
         const child = manager.createSubTask(parent.task_id);
-        child.task_status = 'stopped';
+        child.stop('system', true);
         child.chat_context.appendMessage(new UserMessage('child result'));
         manager.saveSync();
 
@@ -149,7 +182,7 @@ describe('background task memory release', () => {
 
     test('lets the task review run before releasing its source task', async () => {
         const task = manager.createTask(undefined, { background: true });
-        task.task_status = 'stopped';
+        task.stop('system', true);
         const onReview = jest.fn(() => rawMessages(task).length);
         task.hooks.onTaskReview(onReview);
         jest.advanceTimersByTime(retryDelay);
