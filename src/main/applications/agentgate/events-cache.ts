@@ -127,12 +127,14 @@ class AgentGateEventsCache {
 
             const gatePort = status.gatePort || 9100;
             const baseUrl = `http://127.0.0.1:${gatePort}/api/v1/tool_calls`;
+            // AgentGate 0.8.0 起默认开鉴权：不带 Bearer 会 401，看板事件流直接空掉。
+            const authHeaders = { Authorization: `Bearer ${AgentGateBridge.getInstance().getAuthToken()}` };
 
             // 并行请求：事件列表 + Deny 总数 + Allow 总数
             const [eventsResp, denyResp, allowResp] = await Promise.all([
-                fetch(`${baseUrl}?limit=${MAX_EVENTS}`, { signal: AbortSignal.timeout(8000) }),
-                fetch(`${baseUrl}?decision=Deny&limit=1`, { signal: AbortSignal.timeout(5000) }),
-                fetch(`${baseUrl}?decision=Allow&limit=1`, { signal: AbortSignal.timeout(5000) })
+                fetch(`${baseUrl}?limit=${MAX_EVENTS}`, { headers: authHeaders, signal: AbortSignal.timeout(8000) }),
+                fetch(`${baseUrl}?decision=Deny&limit=1`, { headers: authHeaders, signal: AbortSignal.timeout(5000) }),
+                fetch(`${baseUrl}?decision=Allow&limit=1`, { headers: authHeaders, signal: AbortSignal.timeout(5000) })
             ]);
 
             if (!eventsResp.ok) {

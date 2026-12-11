@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import AdmZip from 'adm-zip';
+import * as XLSX from 'xlsx';
+import { xlsxLoader } from '../../../../main/loader/xlsx.js';
 import { FSStorage } from '../../../../main/applications/filemgr/storage.js';
 import {
     buildFullTextFile,
@@ -83,6 +85,51 @@ for (const extension of ['txt', 'md', 'docx']) {
         );
     });
 }
+
+test('BM25 finds late rows in a spreadsheet with an inflated width', async (t) => {
+    const f = await fixture(t, 'xlsx');
+    const rows = Array.from({ length: 700 }, () => ['sample']);
+    rows.push(['wf2spreadsheettail']);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), 'Data');
+    const zip = new AdmZip(XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }));
+    const sheet = 'xl/worksheets/sheet1.xml';
+    zip.updateFile(sheet, Buffer.from(zip.readAsText(sheet).replace('ref="A1:A701"', 'ref="A1:XFD701"')));
+    zip.writeZip(f.file);
+    await f.save();
+
+    assert.equal((await f.build()).kind, 'completed');
+    assert.deepEqual(
+        (await f.search('wf2spreadsheettail')).map((hit) => hit.item_id),
+        [f.file]
+    );
+});
+
+test('BM25 stops formatting spreadsheet cells at the single-file text limit', async (t) => {
+    const f = await fixture(t, 'xlsx');
+    const value = 'x'.repeat(32_000);
+    const rows = Array.from({ length: Math.ceil(FULL_TEXT_MAX_CHARS / value.length) }, () => [value]);
+    rows.push(['past-the-budget']);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), 'Data');
+    XLSX.writeFile(workbook, f.file, { bookSST: true, compression: true });
+    await f.save();
+    const xlsx = await xlsxLoader.ensure();
+    const format = t.mock.method(xlsx.utils, 'format_cell');
+    let written = 0;
+    t.mock.method(f.fss.storage, 'upsert', async (items) => {
+        written = items[0].indexer_columns.BM25Indexer[0].content.length;
+    });
+
+    assert.equal((await f.build()).kind, 'completed');
+    assert.equal(written, FULL_TEXT_MAX_CHARS);
+    assert.ok(format.mock.calls.some((call) => call.arguments[0].v === value));
+    assert.equal(
+        format.mock.calls.some((call) => call.arguments[0].v === 'past-the-budget'),
+        false
+    );
+    assert.equal(isFullTextReady(await f.row(), f.fss.scannerState.bm25_generation), true);
+});
 
 test('non-indexable formats complete without a BM25 record', async (t) => {
     const f = await fixture(t, 'json');

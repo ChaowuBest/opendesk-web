@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
+import { mock } from 'node:test';
 import os from 'node:os';
 import path from 'node:path';
 import AdmZip from 'adm-zip';
@@ -33,6 +34,54 @@ async function run(name, fn) {
     await fn();
     console.log(`  ✅ ${name}`);
 }
+
+await run('filename-only indexing skips file I/O and raw text remains readable', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'filename-index-'));
+    const filePath = path.join(dir, 'config.JSON');
+    fs.writeFileSync(filePath, '{"key": "value"}');
+    const stat = mock.method(fs.promises, 'stat');
+    try {
+        for (const level of ['structured', 'semantic']) {
+            assert.deepEqual(await parseAndChunk(filePath, { level }), {
+                filePath,
+                chunk_type: 'filename',
+                chunks: [{ id: 'chunk0', text: 'config.JSON' }]
+            });
+        }
+        assert.equal(stat.mock.callCount(), 0);
+        assert.equal((await parseAndChunk(filePath, { isChunk: false })).text, '{"key": "value"}');
+        assert.ok((await parseAndChunk(filePath, { level: 'basic' })).chunks[0].text.includes('value'));
+    } finally {
+        stat.mock.restore();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+await run('formats without a chunk rule skip extraction only for structured and semantic chunks', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'no-chunk-rule-'));
+    const filePath = path.join(dir, 'document.rtf');
+    fs.writeFileSync(filePath, '{\\rtf1\\ansi Sample body}');
+    const stat = mock.method(fs.promises, 'stat');
+    try {
+        for (const name of ['document.rtf', 'document.ofd']) {
+            const file = path.join(dir, name);
+            for (const level of ['structured', 'semantic']) {
+                assert.deepEqual(await parseAndChunk(file, { level }), {
+                    filePath: file,
+                    chunk_type: null,
+                    chunks: null
+                });
+            }
+        }
+        assert.equal(stat.mock.callCount(), 0);
+        assert.match((await parseAndChunk(filePath, { isChunk: false })).text, /Sample body/);
+        assert.match((await parseAndChunk(filePath, { level: 'basic' })).chunks[0].text, /Sample body/);
+        assert.match(await extractText(filePath), /Sample body/);
+    } finally {
+        stat.mock.restore();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
 
 for (const encoding of ['utf8', 'utf16le', 'gbk'])
     await run(`plain text ${encoding} retains Chinese and ASCII through public parsing`, async () => {

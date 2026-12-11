@@ -2702,6 +2702,24 @@ button.sb-task-name {
 button.sb-task-name:focus-visible {
     outline: 2px solid var(--chat-accent);
 }
+.sb-task-name[aria-expanded] {
+    position: relative;
+    padding-inline-end: 16px;
+}
+.sb-history-branch-chevron {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    display: grid;
+    place-items: center;
+    color: var(--sb-history-muted);
+}
+[aria-expanded='false'] > .sb-history-branch-chevron:dir(rtl) svg {
+    transform: scaleX(-1);
+}
+[aria-expanded='true'] > .sb-history-branch-chevron svg {
+    transform: rotate(90deg);
+}
 .sb-task-meta {
     display: flex;
     flex: none;

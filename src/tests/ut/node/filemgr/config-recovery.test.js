@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fixture, entry, clone, deferred, flush, failRename, setFileMtimeAfterCheckpoint } from './recovery-fixture.js';
-import { FSStorage } from '../../../../main/applications/filemgr/storage.js';
+import { FSStorage, NORMAL_SCAN_INTERVAL_MS } from '../../../../main/applications/filemgr/storage.js';
 import FileManagerWorker from '../../../../main/applications/filemgr/worker.js';
 import { saveEntries } from '../../../../main/applications/filemgr/renderer/adapter.js';
 import * as selection from '../../../../main/applications/filemgr/renderer/state.js';
@@ -407,7 +407,7 @@ test('A10 a first full yielded before I/O retains counter zero and restores deep
     assert.equal(scanner._counter, 0);
     assert.ok(scanner._scheduledTimeout);
     f.worker._pendingWorkspaceChange = null;
-    t.mock.timers.tick(300000);
+    t.mock.timers.tick(NORMAL_SCAN_INTERVAL_MS);
     await f.worker.taskQueue.onIdle();
     assert.deepEqual(JSON.parse(f.rows.get(target).root_refs), [A]);
     assert.equal(scanner._counter, 1);
@@ -581,7 +581,7 @@ test('A10 a first full yielded after its batch retains depth-full opportunity an
     assert.equal(f.rows.size, 500);
     assert.ok(scanner._scheduledTimeout);
     f.worker._pendingWorkspaceChange = null;
-    t.mock.timers.tick(300000);
+    t.mock.timers.tick(NORMAL_SCAN_INTERVAL_MS);
     await f.worker.taskQueue.onIdle();
     assert.equal(f.rows.size, 501);
     assert.equal(scanner._counter, 1);

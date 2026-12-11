@@ -33,7 +33,7 @@ export type BaseQueryOperator = ScalarOperator;
 export interface BaseQueryLeafCondition {
     field: string;
     operator: BaseQueryOperator;
-    value: string | string[] | number | number[] | [number, number] | [string, string];
+    value: string | string[] | number | number[] | [number, number] | [string, string] | null;
 }
 
 export type BaseQueryCondition = BaseQueryLeafCondition | { or: BaseQueryLeafCondition[] };

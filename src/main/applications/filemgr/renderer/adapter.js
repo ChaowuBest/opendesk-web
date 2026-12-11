@@ -20,6 +20,21 @@ function getTopWindow() {
     }
 }
 
+function hasPlatform(info) {
+    return typeof info?.platform === 'string' && info.platform.trim().length > 0;
+}
+
+export function getHostSystemInfo() {
+    const local = globalThis.window?.systemInfo;
+    if (hasPlatform(local)) return local;
+    try {
+        const host = getTopWindow()?.systemInfo;
+        return hasPlatform(host) ? host : null;
+    } catch {
+        return null;
+    }
+}
+
 function getSettingAPI() {
     const api = globalThis.window?.settingAPI ?? getTopWindow()?.settingAPI;
     if (!api) {
@@ -140,7 +155,7 @@ export async function saveEntries(nextEntries) {
 }
 
 export async function listDirectory(path, opts) {
-    const platform = getPlatform();
+    const platform = getHostSystemInfo()?.platform ?? getPlatform();
     if (!platform && typeof path === 'string' && /^[A-Za-z]:[/\\]?$/.test(path)) {
         throw new Error('FileMgr platform is not ready for drive-root directory access.');
     }

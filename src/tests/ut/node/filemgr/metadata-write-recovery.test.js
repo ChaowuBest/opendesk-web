@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fixture, entry, failRename } from './recovery-fixture.js';
-import { FSStorage } from '../../../../main/applications/filemgr/storage.js';
+import { FSStorage, NORMAL_SCAN_INTERVAL_MS } from '../../../../main/applications/filemgr/storage.js';
 import { scanPath } from './fixture-paths.js';
 
 async function manual(t, options = {}) {
@@ -104,12 +104,12 @@ test('C104 zero baseline retries full only on its normal timer and normal failed
     assert.equal(scanner._getScanDepth(), undefined);
     assert.ok(scanner._scheduledTimeout);
     assert.equal(f.worker.taskQueue.size, 0);
-    t.mock.timers.tick(300000);
+    t.mock.timers.tick(NORMAL_SCAN_INTERVAL_MS);
     await f.worker.taskQueue.onIdle();
     assert.equal(scanner._counter, 2);
     assert.equal(state.last_full_scan, 0);
     failing = false;
-    t.mock.timers.tick(300000);
+    t.mock.timers.tick(NORMAL_SCAN_INTERVAL_MS);
     await f.worker.taskQueue.onIdle();
     assert.equal(scanner._counter, 3);
     assert.equal(state.metadata_write_pending, false);

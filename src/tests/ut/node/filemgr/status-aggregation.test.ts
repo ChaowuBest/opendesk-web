@@ -339,15 +339,16 @@ test('Harmony aggregate refresh coalesces requests and invalidation rejects late
     });
 });
 
-test('normal status preserves store metadata without reading global file counts', async () => {
+test('normal status reads runtime state without any global indexer counts', async () => {
     await fixture(async (fss) => {
-        fss.storage.getStatus = async () => ({ BaseIndexer: { size: 7 }, ChunkIndexer: { size: 9 } });
+        fss.storage.getStatus = async () => assert.fail('unexpected full-index counts');
         fss.storage.countGrouped = async () => {
             throw new Error('Redundant global count');
         };
         const status = await fss.getStatus();
-        assert.equal(status.db_size, 7);
-        assert.equal(status.chunk_size, 9);
+        assert.equal(status.mode, 'base-only');
+        assert.equal('db_size' in status, false);
+        assert.equal('chunk_size' in status, false);
         assert.equal('total_files' in status, false);
         assert.equal('embedded_count' in status, false);
     });
@@ -502,13 +503,13 @@ for (const platform of ['native', 'openharmony']) {
                 let reading = false,
                     calls = 0,
                     closes = 0;
-                holder.getStatus = async () => {
+                fss._aggregateRootCounts = async () => {
                     calls++;
                     reading = true;
                     entered.resolve();
                     await gate.promise;
                     reading = false;
-                    return { BaseIndexer: { size: 0 } };
+                    return { total_files: 0, pending_count: 0, embedded_count: 0, failed_count: 0 };
                 };
                 holder.close = async () => {
                     closes++;
@@ -588,26 +589,29 @@ test('status lifetime: late old-holder drain cannot suspend or clear its replace
         const old = fss.storage,
             gate = countGate(),
             entered = countGate();
-        old.getStatus = async () => {
-            entered.resolve();
-            await gate.promise;
-            return { BaseIndexer: { size: 1 } };
+        fss._aggregateRootCounts = async (_root: string, holder: any) => {
+            if (holder === old) {
+                entered.resolve();
+                await gate.promise;
+            }
+            return { total_files: holder === old ? 1 : 9 };
         };
         old.close = async () => {};
-        const reading = fss.getStatus();
+        const read = async () => (await fss.getPerRootCounts(['/Docs'])).get('/Docs').total_files;
+        const reading = read();
         await entered.promise;
         const closing = fss._closeBaseStorage(old);
-        const replacement = { getStatus: async () => ({ BaseIndexer: { size: 9 } }) };
+        const replacement = {};
         fss.storage = replacement;
         try {
-            assert.equal((await fss.getStatus()).db_size, 9);
+            assert.equal(await read(), 9);
         } finally {
             gate.resolve();
             await reading;
             await closing;
         }
         assert.equal(fss.storage, replacement);
-        assert.equal((await fss.getStatus()).db_size, 9);
+        assert.equal(await read(), 9);
     });
 });
 
@@ -640,10 +644,17 @@ test('status lifetime: mode replacement drains old statistics before publishing 
             gate = countGate(),
             entered = countGate();
         let closes = 0;
-        holder.getStatus = async () => {
-            entered.resolve();
-            await gate.promise;
-            return { BaseIndexer: { size: 1 } };
+        fss._aggregateRootCounts = async (_root: string, readingHolder: any) => {
+            if (readingHolder === holder) {
+                entered.resolve();
+                await gate.promise;
+            }
+            return {
+                total_files: readingHolder === holder ? 1 : 9,
+                embedded_count: 0,
+                pending_count: 0,
+                failed_count: 0
+            };
         };
         holder.close = async () => {
             closes++;
@@ -667,12 +678,12 @@ test('status lifetime: mode replacement drains old statistics before publishing 
             gate.resolve();
             const result = await reading;
             if ('error' in result) assert.equal(result.error.code, 'filemgr_counts_invalidated');
-            else assert.ok(result.snapshot.data.storage === null || result.snapshot.data.storage_stats.db_size === 9);
+            else assert.ok(result.snapshot.data.storage === null || result.snapshot.data.sources[0].total_files === 9);
             await replacing;
         }
         assert.equal(closes, 1);
         assert.equal(fss.storage, candidate);
-        assert.equal((await worker.getStatus()).data.storage_stats.db_size, 9);
+        assert.equal((await worker.getStatus()).data.sources[0].total_files, 9);
     });
 });
 
@@ -1044,6 +1055,97 @@ test('Harmony multi-source partial success retains complete roots without publis
                 throw new Error('completed root must remain cached');
             };
             assert.equal((await fss.getPerRootCounts(['/Docs'])).get('/Docs').total_files, 0);
+        })
+    );
+});
+
+test('periodic refresh reuses successful snapshots and previously measured paused roots', async () => {
+    await fixture(async (fss) => {
+        const worker = statusWorker(fss);
+        worker.config.entries.push({ root: '/Other', include_patterns: ['**/*'], exclude_patterns: [] });
+        fss.scannerState.roots['/Other'] = { paused: true };
+        const reads: string[][] = [];
+        const original = fss.getPerRootCounts.bind(fss);
+        fss.getPerRootCounts = (roots: string[]) => {
+            reads.push(roots);
+            return original(roots);
+        };
+        worker.callApp = () => {};
+        await worker._emitStatusChanged('tick');
+        await worker._emitStatusChanged('tick');
+        assert.deepEqual(reads, [['/Docs', '/Other']]);
+        worker._lastStatusRead.generatedAt -= 60001;
+        await worker._emitStatusChanged('tick');
+        assert.deepEqual(reads.at(-1), ['/Docs']);
+        fss.scannerState.roots['/Docs'] = { paused: true };
+        await worker._emitStatusChanged('tick');
+        assert.equal(reads.length, 2);
+        await worker._emitStatusChanged('task-done');
+        assert.deepEqual(reads.at(-1), ['/Docs', '/Other']);
+    });
+});
+
+test('a failed first count for a paused Harmony source is retried on the next tick', async () => {
+    await fixture((fss) =>
+        withHarmony(async () => {
+            const worker = statusWorker(fss);
+            worker.config.entries.push({ root: '/Paused', include_patterns: ['**/*'], exclude_patterns: [] });
+            fss.scannerState.roots['/Paused'] = { paused: true, last_file_count: 3 };
+            fss.getFullTextState = () => ({ available: false, reason: 'unsupported' });
+            const aggregate = fss._aggregateRootCounts.bind(fss);
+            let attempts = 0;
+            fss._aggregateRootCounts = async (root: string, holder: any) => {
+                if (root === '/Paused' && ++attempts === 1) throw new Error('first count unavailable');
+                return aggregate(root, holder);
+            };
+            const counts = [];
+            worker.callApp = (_method, payload) =>
+                counts.push(payload.snapshot.sources.find((s) => s.root === '/Paused').total_files);
+            await worker._emitStatusChanged('tick');
+            await worker._emitStatusChanged('tick');
+            await worker._emitStatusChanged('tick');
+            assert.deepEqual(counts, [3, 0, 0]);
+            assert.equal(attempts, 2);
+        })
+    );
+});
+
+test('a concurrent measured Harmony count cannot make a scanner estimate reusable', async () => {
+    await fixture((fss) =>
+        withHarmony(async () => {
+            const worker = statusWorker(fss);
+            worker.config.entries.unshift({ root: '/Paused', include_patterns: ['**/*'], exclude_patterns: [] });
+            fss.scannerState.roots['/Paused'] = { paused: true, last_file_count: 3 };
+            fss.getFullTextState = () => ({ available: false, reason: 'unsupported' });
+            const readingDocs = countGate();
+            const finishDocs = countGate();
+            const aggregate = fss._aggregateRootCounts.bind(fss);
+            let pausedReads = 0;
+            fss._aggregateRootCounts = async (root: string, holder: any) => {
+                if (root === '/Paused' && ++pausedReads === 1) throw new Error('first count unavailable');
+                if (root === '/Docs') {
+                    readingDocs.resolve();
+                    await finishDocs.promise;
+                }
+                return aggregate(root, holder);
+            };
+            const displayed: number[] = [];
+            worker.callApp = (_method, { snapshot }) =>
+                displayed.push(snapshot.sources.find((s) => s.root === '/Paused').total_files);
+            const refresh = worker._emitStatusChanged('task-done');
+            await readingDocs.promise;
+            try {
+                const measured = await fss.getPerRootCounts(['/Paused']);
+                assert.equal(measured.get('/Paused').total_files, 0);
+            } finally {
+                finishDocs.resolve();
+                await refresh;
+            }
+            await worker._emitStatusChanged('tick');
+            worker._lastStatusRead.generatedAt -= 60_001;
+            await worker._emitStatusChanged('tick');
+            assert.deepEqual(displayed, [3, 0, 0]);
+            assert.equal(pausedReads, 2);
         })
     );
 });

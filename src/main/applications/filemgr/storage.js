@@ -35,6 +35,7 @@ import {
     isFullTextContextCurrent
 } from './document-retrieval/common/full-text-search.js';
 import { buildFullTextBatch, FULL_TEXT_BATCH_LIMIT } from './document-retrieval/common/full-text-build.js';
+import { isFileTooLarge, MAX_EXTRACT_FILE_SIZE } from './parser/extract.js';
 import { CODES } from './document-retrieval/contract.js';
 import { resolveDriveRootPath, yieldToEventLoop } from './utils.js';
 import { getOpendeskDirectory, Setting } from '../../utils/setting.js';
@@ -46,9 +47,9 @@ import fs from 'fs';
 import { t } from '../../../locale/index.js';
 import { buildIndexedFilePreconditions, normalizeFilemgrSearchScope } from './search/indexed.js';
 // ── Code constants (not in config schema) ──────────────────────────
-const NORMAL_SCAN_INTERVAL_MS = 5 * 60 * 1000;
-const WORKSPACE_SCAN_INTERVAL_MS = 60 * 1000;
-const WORKSPACE_SCAN_INTERVAL_WHILE_EMBEDDING_MS = 180 * 1000;
+const NORMAL_SCAN_INTERVAL_MS = 10 * 60 * 1000;
+const WORKSPACE_SCAN_INTERVAL_MS = 2 * 60 * 1000;
+const WORKSPACE_SCAN_INTERVAL_WHILE_EMBEDDING_MS = 6 * 60 * 1000;
 const QUERY_LIMIT = 50;
 // Each algorithm shares one candidate cache across all sources.
 const BM25_BUILD_PREFETCH_LIMIT = 10000;
@@ -208,6 +209,10 @@ function makeSchema(dim, { mode = 'full', fullTextColumns = isFullTextPlatformSu
             ...(fullTextColumns && fullText ? { full_text: [{ indexer: 'BM25Indexer' }] } : {})
         }
     };
+}
+
+function exceedsFullTextSizeLimit(file) {
+    return file.size == null ? isFileTooLarge(file.item_id).catch(() => false) : isFileTooLarge(file.item_id, file.size);
 }
 
 // ── Default scanner state ──────────────────────────────────────────
@@ -900,6 +905,8 @@ class FSStorage {
         const state = this.scannerState;
         const fullText = this.getFullTextState();
         const unavailable = state.unavailable_roots?.[root];
+        this._rootProgressTokens ??= new Map();
+        if (!this._rootProgressTokens.has(root)) this._rootProgressTokens.set(root, Symbol());
         return [
             this.storage,
             this.mode,
@@ -913,11 +920,12 @@ class FSStorage {
             fullText.availability,
             Boolean(state.roots?.[root]),
             Boolean(unavailable),
-            unavailable?.last_count
+            unavailable?.last_count,
+            this._rootProgressTokens.get(root)
         ];
     }
 
-    _isPerRootCountsContextCurrent(root, context) {
+    isPerRootCountsContextCurrent(root, context) {
         const current = this._capturePerRootCountsContext(root);
         return Boolean(context && current.every((value, index) => Object.is(value, context[index])));
     }
@@ -932,20 +940,20 @@ class FSStorage {
     isPerRootCountsSnapshotCurrent(snapshot) {
         return (
             snapshot.generation === (this._perRootCountsCacheGeneration ?? 0) &&
-            snapshot.contexts.every(([root, context]) => this._isPerRootCountsContextCurrent(root, context))
+            snapshot.contexts.every(([root, context]) => this.isPerRootCountsContextCurrent(root, context))
         );
     }
 
     _getFreshCachedPerRootCount(root) {
         const entry = this._perRootCountsCache?.get(root);
-        if (!entry?.counts || !this._isPerRootCountsContextCurrent(root, entry.context)) return null;
+        if (!entry?.counts || !this.isPerRootCountsContextCurrent(root, entry.context)) return null;
         if (Date.now() - entry.computedAt > HARMONY_PER_ROOT_COUNT_CACHE_TTL_MS) return null;
         return entry.counts;
     }
 
     _getAnyCachedPerRootCount(root) {
         const entry = this._perRootCountsCache?.get(root);
-        return this._isPerRootCountsContextCurrent(root, entry?.context) ? (entry.counts ?? null) : null;
+        return this.isPerRootCountsContextCurrent(root, entry?.context) ? (entry.counts ?? null) : null;
     }
 
     _setCachedPerRootCount(root, counts, context = this._capturePerRootCountsContext(root)) {
@@ -961,10 +969,11 @@ class FSStorage {
     }
 
     _clearPerRootCountsCache(root = null) {
-        if (!this._perRootCountsCache) return;
+        if (root) this._rootProgressTokens?.delete(root);
+        else this._rootProgressTokens?.clear();
         this._perRootCountsCacheGeneration = (this._perRootCountsCacheGeneration ?? 0) + 1;
-        if (root) this._perRootCountsCache.delete(root);
-        else this._perRootCountsCache.clear();
+        if (root) this._perRootCountsCache?.delete(root);
+        else this._perRootCountsCache?.clear();
     }
 
     _clearPerRootCountsCacheForModeTransition() {
@@ -975,6 +984,7 @@ class FSStorage {
         const rootState = this.scannerState.roots[root] ?? {};
         const totalFiles = rootState.total_files ?? rootState.last_file_count ?? 0;
         return {
+            estimated: true,
             total_files: totalFiles,
             embedded_count: 0,
             pending_count: totalFiles,
@@ -1023,7 +1033,15 @@ class FSStorage {
                 { indexer: 'BaseIndexer', field: 'type', operator: '=', value: 'file' },
                 { indexer: 'BaseIndexer', field: 'item_id', operator: '>=', value: prefix },
                 { indexer: 'BaseIndexer', field: 'item_id', operator: '<', value: nextLexicographicPrefix(prefix) },
-                { indexer: 'BaseIndexer', field: 'ext', operator: 'in', value: FULL_TEXT_INDEXABLE_EXTENSIONS }
+                { indexer: 'BaseIndexer', field: 'ext', operator: 'in', value: FULL_TEXT_INDEXABLE_EXTENSIONS },
+                // A legacy row with unknown size stays eligible until a scan supplies it.
+                {
+                    indexer: 'BaseIndexer',
+                    or: [
+                        { indexer: 'BaseIndexer', field: 'size', operator: '<=', value: MAX_EXTRACT_FILE_SIZE },
+                        { indexer: 'BaseIndexer', field: 'size', operator: '=', value: null }
+                    ]
+                }
             ]
         );
         let indexable = 0,
@@ -1055,14 +1073,14 @@ class FSStorage {
         const generation = this._perRootCountsCacheGeneration ?? 0;
         const current = () =>
             generation === (this._perRootCountsCacheGeneration ?? 0) &&
-            this._isPerRootCountsContextCurrent(root, context);
+            this.isPerRootCountsContextCurrent(root, context);
         const existing = this._perRootCountsCache.get(root);
         const counts = this._getAnyCachedPerRootCount(root);
         let refresh = existing?.inFlight;
         if (
             !refresh ||
             existing.generation !== generation ||
-            !this._isPerRootCountsContextCurrent(root, existing.context)
+            !this.isPerRootCountsContextCurrent(root, existing.context)
         ) {
             const operation = this._trackStatusRead(context[0], async () => {
                 try {
@@ -1133,8 +1151,8 @@ class FSStorage {
             const refs = this._parseRootRefs(item.root_refs);
             for (const root of orderedRoots) {
                 if (refs.includes(root)) {
-                    if (!buckets.has(root)) buckets.set(root, []);
-                    buckets.get(root).push(item);
+                    if (!buckets.has(root)) buckets.set(root, { items: [], next: 0 });
+                    buckets.get(root).items.push(item);
                     break;
                 }
             }
@@ -1147,10 +1165,11 @@ class FSStorage {
             let progressed = false;
             for (const root of orderedRoots) {
                 const weight = root === normalizedWorkspace ? WORKSPACE_EMBEDDING_PRIORITY_WEIGHT : 1;
-                const bucket = buckets.get(root) ?? [];
+                const bucket = buckets.get(root);
+                if (!bucket) continue;
                 for (let i = 0; i < weight && selected.length < batchEnd; i++) {
-                    const next = bucket.shift();
-                    if (!next) break;
+                    if (bucket.next >= bucket.items.length) break;
+                    const next = bucket.items[bucket.next++];
                     if (seen.has(next.item_id)) continue;
                     seen.add(next.item_id);
                     selected.push(next);
@@ -1162,24 +1181,48 @@ class FSStorage {
         return selected;
     }
 
-    _createBuildCandidateQueue(holder, groups, { activeRoots, currentWorkspace, limit, prefetchLimit }, current) {
+    _createBuildCandidateQueue(
+        holder,
+        groups,
+        { activeRoots, currentWorkspace, limit, prefetchLimit, pageByItemId = false, skipCandidate },
+        current
+    ) {
         if (!Number.isSafeInteger(prefetchLimit) || prefetchLimit <= 0)
             throw new RangeError('Invalid build prefetch capacity');
         const seen = new Set();
-        const queue = { buffer: [], next: null };
+        const queue = { buffer: [], cursor: 0, next: null };
         const batchLimit = Math.min(QUERY_LIMIT, Math.max(0, Math.floor(limit)));
         let group = 0;
+        let afterItemId;
         const discard = () => {
             queue.buffer.length = 0;
+            queue.cursor = 0;
             return [];
         };
         queue.next = async () => {
             if (!batchLimit || !current()) return discard();
-            while (queue.buffer.length === 0 && group < groups.length && current()) {
-                // R01 is withdrawn: fetch the complete priority group once per cache refill.
-                const { items } = await holder.search(groups[group]);
+            while (queue.cursor >= queue.buffer.length && group < groups.length && current()) {
+                discard();
+                const conditions = groups[group];
+                const { items } = pageByItemId
+                    ? await holder.search(
+                          afterItemId === undefined
+                              ? conditions
+                              : [
+                                    ...conditions,
+                                    { indexer: 'BaseIndexer', field: 'item_id', operator: '>', value: afterItemId }
+                                ],
+                          { orderBy: { field: 'item_id', direction: 'ASC' }, limit: prefetchLimit }
+                      )
+                    : await holder.search(conditions);
                 if (!current()) return discard();
-                const pending = items.map(({ item }) => item).filter((item) => !seen.has(item.item_id));
+                const pending = [];
+                for (const { item } of items) {
+                    if (seen.has(item.item_id)) continue;
+                    const skip = skipCandidate?.(item);
+                    if (skip === true || (skip instanceof Promise && (await skip))) continue;
+                    pending.push(item);
+                }
                 // Apply root_refs ownership, deduplication and the original per-batch schedule before retaining.
                 queue.buffer = this._selectPendingEmbeddingCandidates(pending, {
                     activeRoots,
@@ -1187,17 +1230,19 @@ class FSStorage {
                     limit: prefetchLimit,
                     batchLimit
                 });
+                if (pageByItemId && items.length === prefetchLimit) {
+                    // Advance by the raw page even if every row belongs to an inactive root.
+                    afterItemId = items[items.length - 1].item.item_id;
+                } else if (pageByItemId || !queue.buffer.length) {
+                    group++;
+                    afterItemId = undefined;
+                }
                 if (queue.buffer.length) break;
-                group++;
+                if (pageByItemId && group < groups.length) await new Promise((resolve) => setImmediate(resolve));
             }
             if (!current()) return discard();
-            const selected = this._selectPendingEmbeddingCandidates(queue.buffer, {
-                activeRoots,
-                currentWorkspace,
-                limit: batchLimit
-            });
-            const selectedIds = new Set(selected.map((item) => item.item_id));
-            queue.buffer = queue.buffer.filter((item) => !selectedIds.has(item.item_id));
+            const selected = queue.buffer.slice(queue.cursor, queue.cursor + batchLimit);
+            queue.cursor += selected.length;
             for (const item of selected) seen.add(item.item_id);
             return selected;
         };
@@ -1485,8 +1530,9 @@ class FSStorage {
             const existingRefs = this._parseRootRefs(ex.root_refs);
             const needsRefAdd = !existingRefs.includes(scannerRoot);
             const fullTextPatch = fullTextSupported ? fullTextScanPatch(ex, f.modified) : {};
-            if (modifiedChanged) toFullProcess.push(f);
-            else if (needsRefAdd || fullTextPatch.bm25 === 0)
+            const sizeChanged = ex.size != null && f.size != null && ex.size !== f.size;
+            if (modifiedChanged || sizeChanged) toFullProcess.push(f);
+            else if (needsRefAdd || fullTextPatch.bm25 === 0 || (ex.size == null && f.size != null))
                 toRefUpdateOnly.push({ file: f, existingRefs, fullTextPatch });
         }
 
@@ -1532,6 +1578,7 @@ class FSStorage {
                 return {
                     item_id: file.path,
                     item_type: 'file',
+                    size: file.size,
                     root_refs: this._serializeRootRefs(rootRefs),
                     ref_count: this._refCountForRootRefs(rootRefs),
                     ...fullTextPatch
@@ -1543,6 +1590,26 @@ class FSStorage {
         }
 
         return { saved, failed, failures };
+    }
+
+    async _clearOversizedFullTextFiles(holder, files, current, shouldYield) {
+        const buildable = [];
+        for (const file of files) {
+            // Unmarked files already passed the size filter during prefetch.
+            if (file.bm25_modified == null || !(await exceedsFullTextSizeLimit(file))) {
+                buildable.push(file);
+                continue;
+            }
+            if (!current() || shouldYield()) break;
+            await holder.clearIndexerForItem(file.item_id, 'BM25Indexer');
+            if (!current()) break;
+            await holder.update([{ item_id: file.item_id, item_type: 'file', bm25: 0, bm25_modified: null }], {
+                indexers: ['BaseIndexer']
+            });
+            await yieldToEventLoop();
+            if (!current() || shouldYield()) break;
+        }
+        return buildable;
     }
 
     async processFullTextQueue(
@@ -1559,7 +1626,15 @@ class FSStorage {
             this.storage === holder &&
             this.scannerState.bm25_generation === generation &&
             this.getFullTextState().available;
-        const selection = { activeRoots, currentWorkspace, limit, prefetchLimit: BM25_BUILD_PREFETCH_LIMIT };
+        const selection = {
+            activeRoots,
+            currentWorkspace,
+            limit,
+            prefetchLimit: BM25_BUILD_PREFETCH_LIMIT,
+            pageByItemId: true,
+            // Keep marked files for cleanup only after their source has been selected.
+            skipCandidate: (item) => item.bm25_modified == null && exceedsFullTextSizeLimit(item)
+        };
         const queue = this._createBuildCandidateQueue(
             holder,
             ['new', 'old', 'retry'].map((group) => fullTextPendingConditions(generation, group)),
@@ -1577,16 +1652,11 @@ class FSStorage {
                     outcome = 'yielded';
                     break;
                 }
-                const candidates = await queue.next();
-                if (!current()) {
-                    outcome = 'stale';
-                    break;
-                }
-                if (shouldYield()) {
-                    outcome = 'yielded';
-                    break;
-                }
-                if (candidates.length === 0) break;
+                const batch = await queue.next();
+                if (!current() || shouldYield()) continue;
+                if (batch.length === 0) break;
+                const candidates = await this._clearOversizedFullTextFiles(holder, batch, current, shouldYield);
+                if (!current() || shouldYield() || candidates.length === 0) continue;
                 for (const file of candidates) skippedFiles.add(file.item_id);
                 const results = await buildFullTextBatch(holder, candidates, generation, current);
                 if (!current()) {
@@ -1893,8 +1963,7 @@ class FSStorage {
                 (itemId) => !scannedPaths.has(itemId) && !isProtected(itemId),
                 {
                     deleteEmptyRefs: true,
-                    keepEmptyRefsIf: (itemPath) => otherRoots.some((root) => isSameOrAncestor(root, itemPath)),
-                    betweenDeleteBatches: yieldToEventLoop
+                    keepEmptyRefsIf: (itemPath) => otherRoots.some((root) => isSameOrAncestor(root, itemPath))
                 }
             );
             logger.info(
@@ -2010,17 +2079,13 @@ class FSStorage {
 
     async getStatus() {
         if (!this.isStatusReadAvailable()) return null;
-        return await this._trackStatusRead(this.storage, async (holder) => {
-            const status = await holder.getStatus();
+        return await this._trackStatusRead(this.storage, async () => {
             const semanticWriteState =
                 this.mode === 'full' ? await this.retrieval.getFileRules().semanticWriteState() : null;
 
             return {
                 mode: this.mode,
                 last_embedding_task_at: this.retrieval.getRuntimeState().lastEmbeddingTaskAt,
-                db_size: status.BaseIndexer?.size ?? 0,
-                vecdb_size: status.VectorIndexer?.size ?? 0,
-                chunk_size: status.ChunkIndexer?.size ?? 0,
                 semantic_write_state: semanticWriteState
             };
         });

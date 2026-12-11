@@ -517,3 +517,30 @@ for (const backend of ['native', 'wasm'] as const) {
         });
     });
 }
+
+test('native batch writes avoid orphan checks on insert and retain shared terms after bulk deletion', async () => {
+    await storeFixture('native', (store) => {
+        const executed: string[] = [];
+        const prepare = store.driver.prepare.bind(store.driver);
+        store.driver.prepare = (sql) => {
+            const statement = prepare(sql);
+            const run = statement.run.bind(statement);
+            statement.run = (params) => {
+                executed.push(sql);
+                run(params);
+            };
+            return statement;
+        };
+        const text = Array.from({ length: 4013 }, (_, i) => `word${i}`).join(' ');
+        store.upsert([record('a', text), record('b', 'word2 kept'), record('a', 'extra', 'title')]);
+        assert.ok(executed.filter((sql) => sql.startsWith('INSERT INTO postings')).length < 20);
+        assert.ok(!executed.some((sql) => sql.startsWith('DELETE FROM terms')));
+        store.delete(['missing', 'a', 'a']);
+        assert.deepEqual(rows(store, 'SELECT term FROM terms ORDER BY term'), [{ term: 'kept' }, { term: 'word2' }]);
+        assert.deepEqual(rows(store, 'SELECT n,sum_len FROM field_stats ORDER BY field'), [
+            { n: 1, sum_len: 2 },
+            { n: 0, sum_len: 0 }
+        ]);
+        assert.deepEqual(rows(store, 'PRAGMA foreign_key_check'), []);
+    });
+});
