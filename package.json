@@ -231,6 +231,7 @@
         "proper-lockfile": "^4.1.2",
         "qrcode": "^1.5.4",
         "qrcode-terminal": "^0.12.0",
+        "saxes": "^5.0.1",
         "semver": "^7.8.5",
         "sharp": "^0.34.5",
         "shell-quote": "^1.8.4",
