@@ -1250,66 +1250,98 @@ class FSStorage {
         return selected;
     }
 
-    _createBuildCandidateQueue(
-        holder,
-        groups,
-        { activeRoots, currentWorkspace, limit, prefetchLimit, pageByItemId = false, skipCandidate },
-        current
-    ) {
+    async *_embeddingCandidatePages(holder, conditions, { activeRoots, prefetchLimit }, seen, current) {
+        const roots = [...new Set(activeRoots.filter(Boolean))];
+        // No root filter is the legacy all-files entry point.
+        const sources = (roots.length ? roots : [null]).map((root) => ({
+            root,
+            conditions: root ? [...conditions, ...this._subtreeConditions(root).slice(1)] : conditions,
+            after: undefined
+        }));
+        while (sources.length && current()) {
+            const count = Math.min(sources.length, prefetchLimit);
+            const pageSize = Math.min(QUERY_LIMIT, Math.floor(prefetchLimit / count));
+            const retained = new Set();
+            const buckets = [];
+            for (const source of sources.splice(0, count)) {
+                const bucket = [];
+                while (bucket.length < pageSize && current()) {
+                    const limit = pageSize - bucket.length;
+                    const page = await holder.readBasePage(source.conditions, limit, source.after);
+                    if (!current()) return;
+                    for (const item of page) {
+                        if (source.root && !this._parseRootRefs(item.root_refs).includes(source.root)) continue;
+                        if (seen.has(item.item_id) || retained.has(item.item_id)) continue;
+                        retained.add(item.item_id);
+                        bucket.push(item);
+                    }
+                    await yieldToEventLoop();
+                    if (!current()) return;
+                    if (page.length < limit) break;
+                    source.after = page[page.length - 1].item_id;
+                    if (bucket.length === pageSize) sources.push(source);
+                }
+                buckets.push(bucket);
+            }
+            const merged = [];
+            for (let offset = 0; offset < pageSize; offset++) {
+                for (const bucket of buckets) {
+                    if (offset < bucket.length) merged.push(bucket[offset]);
+                }
+            }
+            if (merged.length) yield merged;
+        }
+    }
+
+    async *_fullTextCandidatePages(holder, conditions, selection, seen, current) {
+        let after;
+        while (current()) {
+            const { items } = await holder.search(
+                after === undefined
+                    ? conditions
+                    : [...conditions, { indexer: 'BaseIndexer', field: 'item_id', operator: '>', value: after }],
+                { orderBy: { field: 'item_id', direction: 'ASC' }, limit: selection.prefetchLimit }
+            );
+            if (!current()) return;
+            const pending = [];
+            for (const { item } of items) {
+                if (seen.has(item.item_id)) continue;
+                const skip = selection.skipCandidate?.(item);
+                if (skip === true || (skip instanceof Promise && (await skip))) continue;
+                pending.push(item);
+            }
+            const selected = this._selectPendingEmbeddingCandidates(pending, {
+                ...selection,
+                limit: selection.prefetchLimit,
+                batchLimit: Math.min(QUERY_LIMIT, Math.max(0, Math.floor(selection.limit)))
+            });
+            if (selected.length) yield selected;
+            if (items.length < selection.prefetchLimit) return;
+            after = items[items.length - 1].item.item_id;
+            await yieldToEventLoop();
+        }
+    }
+
+    _createBuildCandidateQueue(holder, groups, selection, current) {
+        const { prefetchLimit, limit, pageByItemId } = selection;
         if (!Number.isSafeInteger(prefetchLimit) || prefetchLimit <= 0)
             throw new RangeError('Invalid build prefetch capacity');
-        const seen = new Set();
-        const queue = { buffer: [], cursor: 0, next: null };
         const batchLimit = Math.min(QUERY_LIMIT, Math.max(0, Math.floor(limit)));
-        let group = 0;
-        let afterItemId;
-        const discard = () => {
-            queue.buffer.length = 0;
-            queue.cursor = 0;
-            return [];
-        };
-        queue.next = async () => {
-            if (!batchLimit || !current()) return discard();
-            while (queue.cursor >= queue.buffer.length && group < groups.length && current()) {
-                discard();
-                const conditions = groups[group];
-                const { items } = pageByItemId
-                    ? await holder.search(
-                          afterItemId === undefined
-                              ? conditions
-                              : [
-                                    ...conditions,
-                                    { indexer: 'BaseIndexer', field: 'item_id', operator: '>', value: afterItemId }
-                                ],
-                          { orderBy: { field: 'item_id', direction: 'ASC' }, limit: prefetchLimit }
-                      )
-                    : await holder.search(conditions);
-                if (!current()) return discard();
-                const pending = [];
-                for (const { item } of items) {
-                    if (seen.has(item.item_id)) continue;
-                    const skip = skipCandidate?.(item);
-                    if (skip === true || (skip instanceof Promise && (await skip))) continue;
-                    pending.push(item);
-                }
-                // Apply root_refs ownership, deduplication and the original per-batch schedule before retaining.
-                queue.buffer = this._selectPendingEmbeddingCandidates(pending, {
-                    activeRoots,
-                    currentWorkspace,
-                    limit: prefetchLimit,
-                    batchLimit
-                });
-                if (pageByItemId && items.length === prefetchLimit) {
-                    // Advance by the raw page even if every row belongs to an inactive root.
-                    afterItemId = items[items.length - 1].item.item_id;
-                } else if (pageByItemId || !queue.buffer.length) {
-                    group++;
-                    afterItemId = undefined;
-                }
-                if (queue.buffer.length) break;
-                if (pageByItemId && group < groups.length) await new Promise((resolve) => setImmediate(resolve));
+        const seen = new Set();
+        const pagesFor = pageByItemId ? this._fullTextCandidatePages : this._embeddingCandidatePages;
+        const pages = (async function* (owner) {
+            for (const conditions of groups) {
+                yield* pagesFor.call(owner, holder, conditions, selection, seen, current);
             }
-            if (!current()) return discard();
+        })(this);
+        const queue = { buffer: [], cursor: 0, next: null };
+        queue.next = async () => {
+            if (!batchLimit || !current()) return [];
+            if (queue.cursor >= queue.buffer.length) {
+                queue.buffer = (await pages.next()).value ?? [];
+                queue.cursor = 0;
+            }
+            if (!current()) return [];
             const selected = queue.buffer.slice(queue.cursor, queue.cursor + batchLimit);
             queue.cursor += selected.length;
             for (const item of selected) seen.add(item.item_id);
@@ -1782,7 +1814,6 @@ class FSStorage {
         let totalProcessed = 0;
         let consecutiveFailures = 0;
         let demoted = false;
-        const skippedFiles = new Set();
         const holder = this.storage;
         const generation = this.scannerState.embedding_generation;
         const current = () => this.storage === holder && this.scannerState.embedding_generation === generation;
@@ -1814,12 +1845,10 @@ class FSStorage {
                 }
                 if (!current()) break;
                 if (result.kind === 'skipped') {
-                    skippedFiles.add(file.item_id);
                     consecutiveFailures = 0;
                     continue;
                 }
                 if (result.kind === 'failed') {
-                    skippedFiles.add(file.item_id);
                     consecutiveFailures = result.consecutiveFailure ? consecutiveFailures + 1 : 0;
                     if (result.consecutiveFailure)
                         logger.warn(

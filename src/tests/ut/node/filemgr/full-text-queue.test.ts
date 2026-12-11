@@ -75,6 +75,12 @@ async function fixture(t: TestContext, algorithm: 'bm25' | 'embedding', count: n
         }
         return search(conditions, options);
     });
+    const readPage = owner.storage.readBasePage.bind(owner.storage);
+    t.mock.method(owner.storage, 'readBasePage', async (conditions, limit, after) => {
+        assert.ok(limit > 0 && limit <= 50);
+        queries.push({ conditions, limit, after });
+        return readPage(conditions, limit, after);
+    });
     const run = (yielding = () => false, options: any = {}) =>
         algorithm === 'bm25'
             ? owner.processFullTextQueue(yielding, { activeRoots: roots, ...options })
@@ -118,7 +124,12 @@ for (const algorithm of ['bm25', 'embedding'] as const) {
                 ? [f.roots[1], f.roots[0]]
                 : JSON.parse(f.rows.find((r) => r.item_id === id)!.root_refs);
         const assigned = first.map((id) => (refs(id).includes(f.roots[1]) ? f.roots[1] : refs(id)[0]));
-        assert.deepEqual(assigned, [f.roots[1], f.roots[1], f.roots[0], ...f.roots.slice(2)]);
+        if (algorithm === 'bm25') assert.deepEqual(assigned, [f.roots[1], f.roots[1], f.roots[0], ...f.roots.slice(2)]);
+        else
+            assert.deepEqual(
+                first.map((id) => path.dirname(id)),
+                [...f.roots, f.roots[0]]
+            );
     });
     test(`R01/R02 ${algorithm}: inactive roots in the complete group cannot hide runnable roots or retries`, async (t) => {
         const f = await fixture(t, algorithm, 525, 2);
@@ -153,9 +164,10 @@ for (const algorithm of ['bm25', 'embedding'] as const) {
         test(`R01/R02 ${algorithm}: ${change} invalidates prefetched work before the next file`, async (t) => {
             const f = await fixture(t, algorithm, 64);
             let yielding = false;
-            const search = f.owner.storage.search.bind(f.owner.storage);
+            const method = algorithm === 'bm25' ? 'search' : 'readBasePage';
+            const search = f.owner.storage[method].bind(f.owner.storage);
             const holder = f.owner.storage;
-            t.mock.method(holder, 'search', async (...args: any[]) => {
+            t.mock.method(holder, method, async (...args: any[]) => {
                 const result = await search(...args);
                 if (change === 'yield') yielding = true;
                 if (change === 'holder') f.owner.storage = null;
@@ -217,15 +229,6 @@ for (const algorithm of ['bm25', 'embedding'] as const) {
 
     test(`R02 ${algorithm}: source-clustered input follows the algorithm’s scheduling scope`, async (t) => {
         const f = await fixture(t, algorithm, 140, 2);
-        // The first seventy returned records all belong to source0. Both sources must still be selected.
-        if (algorithm === 'embedding') {
-            const search = f.owner.storage.search.bind(f.owner.storage);
-            t.mock.method(f.owner.storage, 'search', async (...args: any[]) => {
-                const result = await search(...args);
-                result.items.sort((a: any, b: any) => a.item.item_id.localeCompare(b.item.item_id));
-                return result;
-            });
-        }
         const create = (f.owner as any)._createBuildCandidateQueue.bind(f.owner);
         t.mock.method(
             f.owner as any,
@@ -298,8 +301,8 @@ for (const algorithm of ['bm25', 'embedding'] as const) {
         const group = t.mock.method(f.owner as any, '_selectPendingEmbeddingCandidates');
         await f.run(() => f.built.length >= 500, { currentWorkspace: f.roots[1] });
         assert.equal(f.built.length, 500);
-        assert.equal(group.mock.callCount(), 1, 'group the page only once');
-        assert.equal(f.queries.length, 1, 'the complete priority group is fetched once for all ten batches');
+        assert.equal(group.mock.callCount(), algorithm === 'bm25' ? 1 : 0);
+        assert.equal(f.queries.length, algorithm === 'bm25' ? 1 : 10);
         for (let offset = 0; offset < 500; offset += 50) {
             const counts = new Map(f.roots.map((root) => [root, 0]));
             for (const id of f.built.slice(offset, offset + 50)) {
@@ -308,7 +311,7 @@ for (const algorithm of ['bm25', 'embedding'] as const) {
             }
             assert.deepEqual(
                 f.roots.map((root) => counts.get(root)),
-                [5, 10, 5, 5, 5, 4, 4, 4, 4, 4]
+                algorithm === 'bm25' ? [5, 10, 5, 5, 5, 4, 4, 4, 4, 4] : Array(10).fill(5)
             );
         }
     });
@@ -349,12 +352,17 @@ test('oversized files are excluded from BM25 progress and become buildable after
     const modifiedAt = new Date(1700000000000);
     fs.truncateSync(row.item_id, largeSize);
     fs.utimesSync(row.item_id, modifiedAt, modifiedAt);
-    await f.owner.storage.update([{ ...row, size: largeSize, modified: Math.floor(fs.statSync(row.item_id).mtimeMs) }], {
-        indexers: ['BaseIndexer']
-    });
+    await f.owner.storage.update(
+        [{ ...row, size: largeSize, modified: Math.floor(fs.statSync(row.item_id).mtimeMs) }],
+        {
+            indexers: ['BaseIndexer']
+        }
+    );
     await f.run();
     assert.deepEqual(f.built, [f.rows[1].item_id]);
-    const found = await f.owner.storage.search([{ indexer: 'BaseIndexer', field: 'item_id', operator: '=', value: row.item_id }]);
+    const found = await f.owner.storage.search([
+        { indexer: 'BaseIndexer', field: 'item_id', operator: '=', value: row.item_id }
+    ]);
     assert.equal(found.items[0].item.bm25, 0);
     const progress = async () => (await f.owner.getPerRootCounts(f.roots)).get(f.roots[0]);
     const counts = await progress();
@@ -366,7 +374,13 @@ test('oversized files are excluded from BM25 progress and become buildable after
     const stat = fs.statSync(row.item_id);
     await f.owner.saveFiles(
         [
-            { path: row.item_id, filename: row.filename, type: 'file', size: stat.size, modified: Math.floor(stat.mtimeMs) }
+            {
+                path: row.item_id,
+                filename: row.filename,
+                type: 'file',
+                size: stat.size,
+                modified: Math.floor(stat.mtimeMs)
+            }
         ],
         f.roots[0]
     );
@@ -379,7 +393,10 @@ test('BM25 progress includes the exact size limit and keeps legacy files eligibl
     const f = await fixture(t, 'bm25', 2);
     const [boundary, legacy] = f.rows;
     await f.owner.storage.update(
-        [{ ...boundary, size: MAX_EXTRACT_FILE_SIZE }, { ...legacy, size: null }],
+        [
+            { ...boundary, size: MAX_EXTRACT_FILE_SIZE },
+            { ...legacy, size: null }
+        ],
         { indexers: ['BaseIndexer'] }
     );
     const progress = async () => (await f.owner.getPerRootCounts(f.roots)).get(f.roots[0]).full_text;
@@ -505,4 +522,23 @@ test('oversized cleanup respects active sources, retries failures, and yields af
         assert.equal(stored.bm25, wasActive ? 0 : -2);
         assert.equal(stored.bm25_modified, wasActive ? null : 0);
     }
+});
+
+test('embedding pages advance past a full page belonging to a paused parent and retry skips next run', async (t) => {
+    const f = await fixture(t, 'embedding', 122);
+    const foreign = path.dirname(f.roots[0]);
+    await f.owner.storage.update(
+        f.rows.slice(0, 100).map((row) => ({ ...row, root_refs: JSON.stringify([foreign]) })),
+        { indexers: ['BaseIndexer'] }
+    );
+    const attempted = [];
+    t.mock.method(f.owner.retrieval, 'buildStep', async (row) => {
+        attempted.push(row.item_id);
+        return { kind: 'skipped' };
+    });
+    const expected = f.rows.slice(100).map((row) => row.item_id);
+    await f.run();
+    assert.deepEqual(attempted.splice(0), expected);
+    await f.run();
+    assert.deepEqual(attempted, expected);
 });

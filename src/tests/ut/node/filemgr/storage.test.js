@@ -1001,11 +1001,7 @@ async function testProcessEmbeddingQueueUsesRootAwareCandidates() {
         const firstBatchDocs = firstBatch.filter((id) => id.startsWith(docsRoot)).length;
         assert.ok(firstBatchWorkspace > 0, 'workspace root should receive candidates');
         assert.ok(firstBatchDocs > 0, 'normal root should not be starved by workspace root');
-        assert.deepEqual(
-            [firstBatchWorkspace, firstBatchDocs],
-            [4, 2],
-            'workspace priority weight should pick two workspace files for each normal-root file'
-        );
+        assert.deepEqual([firstBatchWorkspace, firstBatchDocs], [3, 3], 'runnable sources should receive equal turns');
 
         const workspaceProcessed = seen.filter((id) => id.startsWith(workspaceRoot)).length;
         const docsProcessed = seen.filter((id) => id.startsWith(docsRoot)).length;
@@ -4464,7 +4460,7 @@ async function testProcessEmbeddingQueueSkipsFileErrorsOnce() {
         fss.mode = 'full';
         const file = { item_id: path.join(dir, 'bad.md'), type: 'file', embedded: 0 };
         fss.storage = {
-            search: async () => ({ items: file.embedded === 0 ? [{ item: file }] : [] }),
+            readBasePage: async () => (file.embedded === 0 ? [file] : []),
             update: async (items) => {
                 for (const item of items) {
                     if (item.item_id === file.item_id && typeof item.embedded === 'number') {
@@ -4499,9 +4495,9 @@ async function testProcessEmbeddingQueueMarksPermanentFileErrorsAsDisabled() {
         fss.mode = 'full';
         const file = { item_id: path.join(dir, 'bad.md'), type: 'file', embedded: 0, ref_count: 1 };
         fss.storage = {
-            search: async (conditions) => {
+            readBasePage: async (conditions) => {
                 const embeddedFilter = conditions.find((condition) => condition.field === 'embedded');
-                return file.embedded === embeddedFilter.value ? { items: [{ item: file }] } : { items: [] };
+                return file.embedded === embeddedFilter.value ? [file] : [];
             },
             update: async (items) => {
                 for (const item of items) {
@@ -4538,9 +4534,9 @@ async function testProcessEmbeddingQueueKeepsAmbiguousBadRequestRetryable() {
         fss.mode = 'full';
         const file = { item_id: path.join(dir, 'ambiguous.md'), type: 'file', embedded: 0, ref_count: 1 };
         fss.storage = {
-            search: async (conditions) => {
+            readBasePage: async (conditions) => {
                 const embeddedFilter = conditions.find((condition) => condition.field === 'embedded');
-                return file.embedded === embeddedFilter.value ? { items: [{ item: file }] } : { items: [] };
+                return file.embedded === embeddedFilter.value ? [file] : [];
             },
             update: async (items) => {
                 for (const item of items) {
@@ -4576,11 +4572,9 @@ async function testProcessEmbeddingQueuePrioritizesFreshBeforeFailed() {
             { item_id: path.join(dir, 'fresh.md'), type: 'file', embedded: 0, ref_count: 1 }
         ];
         fss.storage = {
-            search: async (conditions) => {
+            readBasePage: async (conditions) => {
                 const embeddedFilter = conditions.find((condition) => condition.field === 'embedded');
-                return {
-                    items: files.filter((item) => item.embedded === embeddedFilter.value).map((item) => ({ item }))
-                };
+                return files.filter((item) => item.embedded === embeddedFilter.value);
             },
             update: async () => {}
         };
@@ -4615,11 +4609,9 @@ async function testProcessEmbeddingQueueRetriesApiLevelErrorsThreeTimes() {
             { item_id: path.join(dir, 'api-5.md'), type: 'file', embedded: 0 }
         ];
         fss.storage = {
-            search: async (conditions) => {
+            readBasePage: async (conditions) => {
                 const embeddedFilter = conditions.find((c) => c.field === 'embedded');
-                return {
-                    items: files.filter((f) => f.embedded === embeddedFilter.value).map((f) => ({ item: f }))
-                };
+                return files.filter((f) => f.embedded === embeddedFilter.value);
             },
             update: async (items) => {
                 for (const item of items) {
@@ -4662,7 +4654,7 @@ async function testProcessEmbeddingQueueStopsImmediatelyOnPermanentApiErrors() {
         fss.mode = 'full';
         const file = { item_id: path.join(dir, 'auth.md'), type: 'file', embedded: 0 };
         fss.storage = {
-            search: async () => ({ items: [{ item: file }] })
+            readBasePage: async () => [file]
         };
         let calls = 0;
         fss.retrieval._buildWholeFile = async () => {
@@ -4700,11 +4692,9 @@ async function testProcessEmbeddingQueueSkipsResetApiFailureStreak() {
             { item_id: path.join(dir, 'api-5.md'), type: 'file', embedded: 0 }
         ];
         fss.storage = {
-            search: async (conditions) => {
+            readBasePage: async (conditions) => {
                 const embeddedFilter = conditions.find((condition) => condition.field === 'embedded');
-                return {
-                    items: files.filter((item) => item.embedded === embeddedFilter.value).map((item) => ({ item }))
-                };
+                return files.filter((item) => item.embedded === embeddedFilter.value);
             },
             update: async (items) => {
                 for (const item of items) {
