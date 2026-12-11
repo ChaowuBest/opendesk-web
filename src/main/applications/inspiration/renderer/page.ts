@@ -23,21 +23,46 @@ import { renderInspirationMarkdown } from './markdown.js';
 import inspirationCss from './styles.css?raw';
 
 const FAVORITES_KEY = 'opendesk-inspiration-favorites';
+/** 语言筛选档位的持久化键：与收藏同一 localStorage，跨会话保持用户选择 */
+const LANGUAGE_FILTER_KEY = 'opendesk-inspiration-language-filter';
+
+type LanguageFilterMode = 'current' | 'all';
+
+/** 会话内缓存：档位切换时写穿 localStorage，读取走缓存，元素重建/重启后回源 */
+let sessionLanguageFilter: LanguageFilterMode | null = null;
+
+/** 语言筛选档位：默认“仅当前语言”；未记录或存储值非法时回落默认 */
+function loadLanguageFilter(): LanguageFilterMode {
+    if (!sessionLanguageFilter) {
+        let stored: string | null = null;
+        try {
+            stored = localStorage.getItem(LANGUAGE_FILTER_KEY);
+        } catch {
+            /* 存储不可用时按默认档位 */
+        }
+        sessionLanguageFilter = stored === 'all' ? 'all' : 'current';
+    }
+    return sessionLanguageFilter;
+}
+
+/** 记录用户选择的档位：写入持久化存储，浏览器重启后仍然保持 */
+function saveLanguageFilter(mode: LanguageFilterMode): void {
+    sessionLanguageFilter = mode;
+    try {
+        localStorage.setItem(LANGUAGE_FILTER_KEY, mode);
+    } catch {
+        /* 存储满时仅本会话生效 */
+    }
+}
+
+/** 测试辅助：清空会话缓存，让下一次读取回到持久化的档位，避免用例间状态残留 */
+export function resetInspirationSessionLanguageFilter(): void {
+    sessionLanguageFilter = null;
+}
 const STAR =
     '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m12 3 2.8 5.7 6.3.9-4.6 4.4 1.1 6.3-5.6-3-5.6 3 1.1-6.3L3 9.6l6.2-.9Z"/></svg>';
 const ARROW =
     '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>';
-
-/**
- * 用户在本会话内选择的语言筛选档位：'current' 仅当前语言 / 'all' 全部语言；初始默认“全部语言”。
- * 放在模块级而非实例字段：inspiration-page 元素可能被复用/重建，会话内选择不应丢失。
- */
-let sessionLanguageFilter: 'current' | 'all' = 'all';
-
-/** 测试辅助：重置模块级会话语言筛选，避免用例间状态残留 */
-export function resetInspirationSessionLanguageFilter(): void {
-    sessionLanguageFilter = 'all';
-}
 
 /** web 预览的心跳间隔：主进程以 30 秒为窗口判定预览是否仍在展示，间隔取窗口的一半 */
 const PREVIEW_HEARTBEAT_MS = 15_000;
@@ -166,9 +191,9 @@ export class InspirationPage extends HTMLElement {
         return resolveInspirationInstallState(!!installed, installed?.version, entry.version);
     }
 
-    /** 生效语言筛选档位：默认“全部语言”；会话内选择在两档之间切换 */
+    /** 生效语言筛选档位：默认“仅当前语言”，用户切换后持久化保持 */
     private _languageMode(): 'current' | 'all' {
-        return sessionLanguageFilter === 'current' ? 'current' : 'all';
+        return loadLanguageFilter();
     }
 
     /** 常见语言码显示本地化语言名，未收录的语言码原样展示 */
@@ -376,10 +401,15 @@ export class InspirationPage extends HTMLElement {
         return `<div class="inspiration-cover inspiration-cover-${category}" aria-hidden="true"><div class="inspiration-cover-window"><div class="inspiration-cover-dots"><i></i><i></i><i></i></div><div class="inspiration-cover-sheet"><div class="inspiration-cover-kicker">${this._label(`category.${category}`)}</div><strong>${escapeHtml(title)}</strong><div class="inspiration-cover-lines"><i></i><i></i></div><div class="inspiration-cover-art"><i></i><i></i><i></i><i></i><i></i></div></div></div><span class="inspiration-kind">${this._label(kindKey)}</span></div>`;
     }
 
+    /** 社区清单预取的缩略图按案例 id 关联：已装案例封面继承清单缩略图，下载安装后首页卡片不丢图 */
+    private _communityThumbnail(id: string): string | undefined {
+        return this._community.find((entry) => entry.id === id)?.thumbnail;
+    }
+
     private _renderCaseCard(item: InspirationCase): string {
         return `<article class="inspiration-card" data-case-id="${escapeHtml(item.id)}">
             <button type="button" class="inspiration-card-open" data-open="${escapeHtml(item.id)}" aria-label="${escapeHtml(this._localize(item.title, item.languages))}">
-                ${this._renderCover(item.category, item.template ? 'template' : 'recipe', this._localize(item.title, item.languages))}
+                ${this._renderCover(item.category, item.template ? 'template' : 'recipe', this._localize(item.title, item.languages), this._communityThumbnail(item.id))}
                 <div class="inspiration-card-body"><h2>${escapeHtml(this._localize(item.title, item.languages))}</h2><p>${escapeHtml(this._localize(item.description, item.languages))}</p></div>
             </button>
             <footer class="inspiration-card-footer"><span>${escapeHtml(this._localize(item.author.name, item.languages))}<span class="inspiration-dot">·</span>${this._label('artifactCount', { count: item.outputs.length })}</span><span class="inspiration-language-list">${this._renderLanguageBadges(item.languages)}</span><button type="button" class="inspiration-favorite ${this._favorites.has(item.id) ? 'active' : ''}" data-favorite="${escapeHtml(item.id)}" title="${this._label(this._favorites.has(item.id) ? 'unfavorite' : 'favorite')}" aria-label="${this._label(this._favorites.has(item.id) ? 'unfavorite' : 'favorite')}" aria-pressed="${this._favorites.has(item.id)}">${STAR}</button></footer>
@@ -627,10 +657,10 @@ export class InspirationPage extends HTMLElement {
             this._renderCards();
         }
         if (button.dataset.languageMode) {
-            // 胶囊二档切换：本会话内保持，未知值回落到“全部语言”
-            sessionLanguageFilter = button.dataset.languageMode === 'current' ? 'current' : 'all';
+            // 胶囊二档切换：持久化用户选择，未知值回落到默认档位
+            saveLanguageFilter(button.dataset.languageMode === 'all' ? 'all' : 'current');
             this.querySelectorAll<HTMLButtonElement>('[data-language-mode]').forEach((element) => {
-                element.setAttribute('aria-pressed', String(element.dataset.languageMode === sessionLanguageFilter));
+                element.setAttribute('aria-pressed', String(element.dataset.languageMode === this._languageMode()));
             });
             this._renderCards();
         }

@@ -60,6 +60,7 @@ const settle = async () => {
 const click = (selector: string) =>
     page.querySelector(selector).dispatchEvent(new dom.Event('click', { bubbles: true }));
 
+/** 绝大多数用例与语言筛选无关：预设“全部语言”避免默认档位干扰，语言专项用例自行覆盖 */
 beforeAll(async () => {
     dom = parseHTML('<!doctype html><html><body></body></html>').window;
     Object.assign(globalThis, {
@@ -77,6 +78,7 @@ beforeAll(async () => {
 beforeEach(() => {
     resetLanguageFilter();
     store = new Map();
+    store.set('opendesk-inspiration-language-filter', 'all');
     Object.assign(globalThis, {
         localStorage: {
             getItem: (key: string) => store.get(key) ?? null,
@@ -633,53 +635,56 @@ test('sends required text input values separately from the edited recipe', async
     );
 });
 
-test('filters cases by the current-language capsule mode and keeps the session choice', async () => {
+test('filters cases by the current-language capsule mode and persists the choice', async () => {
     const chinese = makeCase('chinese', 'analysis', 'Chinese report');
     const bilingual = makeCase('bilingual', 'analysis', 'Bilingual report');
     bilingual.languages = ['zh-CN', 'en-US'];
     const english = makeCase('english', 'analysis', 'English report');
     english.languages = ['en-US'];
     dom.inspirationAPI.listCases = async () => [chinese, bilingual, english];
+    // 删掉 beforeEach 预设的档位，用真实默认值（仅当前语言）
+    store.delete('opendesk-inspiration-language-filter');
     await mount();
-    // 胶囊只有两档：默认选中“全部语言”，不按语言过滤，三个案例全部可见
-    expect(page.querySelector('[data-language-mode="all"]')).not.toBeNull();
-    expect(page.querySelector('[data-language-mode="current"]')).not.toBeNull();
-    expect(page.querySelector('[data-language-mode="all"]').getAttribute('aria-pressed')).toBe('true');
-    expect(page.querySelectorAll('[data-case-id]')).toHaveLength(3);
-    // 切到“仅当前语言”（界面语言 en-US）：精确语义，仅支持 en-US 的案例可见
-    click('[data-language-mode="current"]');
-    expect(page.querySelectorAll('[data-case-id]')).toHaveLength(2);
-    expect(page.querySelector('[data-case-id="chinese"]')).toBeNull();
+    // 默认“仅当前语言”（界面语言 en-US）：精确语义，仅声明支持 en-US 的案例可见
     expect(page.querySelector('[data-language-mode="current"]').getAttribute('aria-pressed')).toBe('true');
     expect(page.querySelector('[data-language-mode="all"]').getAttribute('aria-pressed')).toBe('false');
+    expect(page.querySelectorAll('[data-case-id]')).toHaveLength(2);
+    expect(page.querySelector('[data-case-id="chinese"]')).toBeNull();
     // 卡片徽标按界面语言显示本地化语言名
     expect(page.querySelector('[data-case-id="bilingual"] .inspiration-language-badge').textContent).toBe(
         'Chinese (Simplified)'
     );
-    // 元素重建后（模块级会话状态）胶囊选择保持，浏览不因切页丢失
+    // 切到“全部语言”：不再按语言过滤
+    click('[data-language-mode="all"]');
+    expect(page.querySelectorAll('[data-case-id]')).toHaveLength(3);
+    expect(page.querySelector('[data-language-mode="all"]').getAttribute('aria-pressed')).toBe('true');
+    // 元素重建后（localStorage 持久化）用户选择保持，重启浏览器也不丢
+    page.remove();
+    document.body.append(page);
+    await settle();
+    expect(page.querySelector('[data-language-mode="all"]').getAttribute('aria-pressed')).toBe('true');
+    expect(page.querySelectorAll('[data-case-id]')).toHaveLength(3);
+    // 切回“仅当前语言”并重建：选择同样保持
+    click('[data-language-mode="current"]');
     page.remove();
     document.body.append(page);
     await settle();
     expect(page.querySelector('[data-language-mode="current"]').getAttribute('aria-pressed')).toBe('true');
     expect(page.querySelectorAll('[data-case-id]')).toHaveLength(2);
-    // 切回“全部语言”后不再按语言过滤
-    click('[data-language-mode="all"]');
-    expect(page.querySelectorAll('[data-case-id]')).toHaveLength(3);
 });
 
 test('renders unknown language codes as-is and hides them in current-language mode', async () => {
     const exotic = makeCase('exotic', 'analysis', 'Exotic report');
     exotic.languages = ['th-TH'];
     dom.inspirationAPI.listCases = async () => [exotic];
+    // 默认“仅当前语言”：th-TH 不匹配界面语言 en-US，案例隐藏
+    store.delete('opendesk-inspiration-language-filter');
     await mount();
-    // th-TH 不在词表中：徽标原样展示语言码
-    expect(page.querySelector('.inspiration-language-badge').textContent).toBe('th-TH');
-    // 默认“全部语言”：不按语言过滤，案例可见
-    expect(page.querySelector('[data-language-mode="all"]').getAttribute('aria-pressed')).toBe('true');
-    expect(page.querySelectorAll('[data-case-id]')).toHaveLength(1);
-    // “仅当前语言”下 th-TH 不匹配界面语言 en-US，案例隐藏
-    click('[data-language-mode="current"]');
     expect(page.querySelectorAll('[data-case-id]')).toHaveLength(0);
+    // 切到“全部语言”后案例可见，徽标原样展示未收录的语言码
+    click('[data-language-mode="all"]');
+    expect(page.querySelectorAll('[data-case-id]')).toHaveLength(1);
+    expect(page.querySelector('.inspiration-language-badge').textContent).toBe('th-TH');
 });
 
 test('records the open timestamp only for community-installed cases', async () => {

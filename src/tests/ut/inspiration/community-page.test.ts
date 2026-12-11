@@ -44,6 +44,7 @@ const makeEntry = (id: string, category: string, title: string) => ({
 let dom: any;
 let page: any;
 let store: Map<string, string>;
+let resetLanguageFilter: () => void = () => {};
 let downloadsListener: ((states: any[]) => void) | null;
 let channelsListener: (() => void) | null;
 const settle = async () => {
@@ -62,11 +63,15 @@ beforeAll(async () => {
         Event: dom.Event,
         customElements: dom.customElements
     });
-    await import('../../../main/applications/inspiration/renderer/page.js');
+    ({ resetInspirationSessionLanguageFilter: resetLanguageFilter } =
+        await import('../../../main/applications/inspiration/renderer/page.js'));
 });
 
 beforeEach(() => {
+    resetLanguageFilter();
     store = new Map();
+    // 与语言筛选无关的用例预设“全部语言”，避免默认“仅当前语言”档位干扰卡片可见性
+    store.set('opendesk-inspiration-language-filter', 'all');
     downloadsListener = null;
     channelsListener = null;
     Object.assign(globalThis, {
@@ -120,6 +125,10 @@ test('renders uninstalled community cases with a download action', async () => {
 });
 
 test('reflects download progress from the snapshot, live pushes and install completion', async () => {
+    // 清单条目带主进程预取的缩略图：下载安装后首页卡片封面仍应关联同一缩略图
+    dom.inspirationAPI.getCommunityCatalog = async () => [
+        { ...makeEntry('community-weekly', 'analysis', 'Community weekly'), thumbnail: 'data:image/png;base64,AA' }
+    ];
     dom.inspirationAPI.listCommunityDownloads = async () => [
         { caseId: 'community-weekly', status: 'downloading', receivedBytes: 524288, totalBytes: 1048576, error: '' }
     ];
@@ -143,6 +152,10 @@ test('reflects download progress from the snapshot, live pushes and install comp
     await settle();
     expect(page.querySelectorAll('[data-case-id]')).toHaveLength(2);
     expect(page.querySelector('[data-community-download]')).toBeNull();
+    // 安装完成后卡片切到已装案例：封面仍继承清单缩略图，而不是回落到默认封面
+    const cover = page.querySelector('[data-case-id="community-weekly"] .inspiration-cover-image');
+    expect(cover).not.toBeNull();
+    expect(cover.getAttribute('src')).toBe('data:image/png;base64,AA');
 });
 
 test('opens a community detail with download action but no recipe or preview', async () => {
