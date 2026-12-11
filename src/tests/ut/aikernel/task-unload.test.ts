@@ -6,7 +6,6 @@ import { ChatContext, UserMessage } from '../../../main/aikernel/messages';
 import { registerTaskExtension } from '../../../main/aikernel/task-extension';
 import { BaseTaskUpdateSubscriber, TaskManagerState, TaskState } from '../../../main/aikernel/states/tasks';
 import { setCustomOpendeskDirectory } from '../../../main/utils/setting';
-import { BrowserManager } from '../../../common/embedBrowserUse/main.js';
 
 let tempRootDir: string | undefined;
 
@@ -146,28 +145,6 @@ describe('background task memory release', () => {
         expect(manager.getTask(child.task_id)?.chat_context.messages).toHaveLength(1);
         await jest.advanceTimersByTimeAsync(releaseDelay);
         expect(child._fullyLoaded).toBe(false);
-    });
-
-    test('releases the browser controller only after the task can be unloaded', () => {
-        const task = manager.createTask(undefined, { background: true });
-        task.task_status = 'running';
-        const controller = BrowserManager.getOrCreateController(task.task_id);
-        const dispose = jest.spyOn(controller, 'dispose');
-        manager.saveSync();
-        try {
-            expect(manager.requestTaskMemoryRelease(task)).toBe(false);
-            expect(BrowserManager.getController(task.task_id)).toBe(controller);
-            expect(dispose).not.toHaveBeenCalled();
-
-            task.task_status = 'stopped';
-            manager.saveSync();
-            jest.advanceTimersByTime(retryDelay);
-            expect(BrowserManager.getController(task.task_id)).toBeUndefined();
-            expect(dispose).toHaveBeenCalledTimes(1);
-            expect(BrowserManager.getOrCreateController(task.task_id)).not.toBe(controller);
-        } finally {
-            BrowserManager.removeController(task.task_id);
-        }
     });
 
     test('lets the task review run before releasing its source task', async () => {

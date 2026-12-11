@@ -1575,12 +1575,10 @@ describe('opencode session routes', () => {
         jest.spyOn(ApplicationRegistry, 'getApplication').mockReturnValue(undefined);
         const publishSpy = jest.spyOn(EventBus, 'publish').mockImplementation(() => undefined);
         const task = makeTask(workspace);
-        let firstText = 'hel';
-        let secondText = 'hello';
         task.waitUntilFinished = jest.fn(async (callback?: any) => {
             const firstAssistant = new AssistantMessage();
             firstAssistant.message_id = 'internal-assistant-delta';
-            firstAssistant.appendText(firstText);
+            firstAssistant.appendText('hel');
             callback?.({
                 type: 'assistant',
                 task_id: task.task_id,
@@ -1592,7 +1590,7 @@ describe('opencode session routes', () => {
 
             const secondAssistant = new AssistantMessage();
             secondAssistant.message_id = 'internal-assistant-delta';
-            secondAssistant.appendText(secondText);
+            secondAssistant.appendText('hello');
             callback?.({
                 type: 'assistant',
                 task_id: task.task_id,
@@ -1646,27 +1644,6 @@ describe('opencode session routes', () => {
                 }
             })
         );
-
-        publishSpy.mockClear();
-        firstText = 'hello world';
-        secondText = 'hello world!';
-        const nextResponse = await SessionRoutes().request(
-            `/ses_model/message?directory=${encodeURIComponent(workspace)}`,
-            {
-                method: 'POST',
-                body: JSON.stringify({ message: 'next turn' }),
-                headers: { 'content-type': 'application/json' }
-            }
-        );
-        expect(nextResponse.status).toBe(200);
-        const nextPartEvents = publishSpy.mock.calls
-            .map(([event]) => event)
-            .filter((event) => event.type.startsWith('message.part.'));
-        expect(nextPartEvents[0]).toMatchObject({
-            type: 'message.part.updated',
-            properties: { part: { text: firstText } }
-        });
-        expect(nextPartEvents[1]).toMatchObject({ type: 'message.part.delta', properties: { delta: '!' } });
     });
 
     test('POST /session/:id/prompt_async uses requested top-level provider and model ids', async () => {

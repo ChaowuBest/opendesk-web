@@ -589,7 +589,7 @@ function attachServerChildSession(child: any, permissionRuntime?: ConfigPermissi
     });
     publishSessionStatus(sessionID, workspace, { type: 'busy' }, child);
 
-    const publisher = createSessionChunkPublisher(sessionID, workspace, modelInfo);
+    let parentUserMessageID = '';
     let finalized = false;
     let subscriptionID: string | undefined;
     const finalize = () => {
@@ -598,7 +598,7 @@ function attachServerChildSession(child: any, permissionRuntime?: ConfigPermissi
         if (subscriptionID) {
             child.removeSubscriber(subscriptionID);
         }
-        publishCompletedChildMessage(child, sessionID, workspace, publisher.parentUserMessageId, modelInfo);
+        publishCompletedChildMessage(child, sessionID, workspace, parentUserMessageID, modelInfo);
         const error = getLastAssistantError(child);
         if (error) {
             EventBus.publish({
@@ -618,7 +618,12 @@ function attachServerChildSession(child: any, permissionRuntime?: ConfigPermissi
         publishSessionStatus(sessionID, workspace, { type: 'idle' }, child);
     };
 
-    const subscriber = new ServerTaskUpdateSubscriber(publisher.publish);
+    const subscriber = new ServerTaskUpdateSubscriber((chunk) => {
+        const publishedUserMessageID = publishChunkEvents(sessionID, chunk, parentUserMessageID, workspace, modelInfo);
+        if (publishedUserMessageID) {
+            parentUserMessageID = publishedUserMessageID;
+        }
+    });
     subscriptionID = child.addSubscriber(subscriber);
     void child.waitUntilFinished(undefined, false).then(finalize, (err: unknown) => {
         EventBus.publish({
@@ -1106,6 +1111,7 @@ function getParentUserMessageIdForIndex(messages: any[], assistantIndex: number,
  * key: `${messageID}:${partKey}` → partId
  */
 const _stablePartIds = new Map<string, string>();
+const _partTextSnapshots = new Map<string, string>();
 const _toolPartTimes = new Map<string, { start: number; end?: number }>();
 
 /**
@@ -1131,10 +1137,10 @@ function getTextDeltaField(part: Record<string, unknown>): { field: string; text
     return { field: 'text', text: part.text };
 }
 
-function rememberPartTextSnapshot(snapshots: Map<string, string>, part: Record<string, unknown>): void {
+function rememberPartTextSnapshot(part: Record<string, unknown>): void {
     const deltaField = getTextDeltaField(part);
     if (!deltaField) return;
-    snapshots.set(partTextSnapshotKey(part, deltaField.field), deltaField.text);
+    _partTextSnapshots.set(partTextSnapshotKey(part, deltaField.field), deltaField.text);
 }
 
 function publishMessagePartUpdated(
@@ -1152,6 +1158,7 @@ function publishMessagePartUpdated(
             time
         }
     });
+    rememberPartTextSnapshot(part);
 }
 
 function publishMessagePartDelta(
@@ -1175,12 +1182,7 @@ function publishMessagePartDelta(
     });
 }
 
-function publishStreamingMessagePart(
-    sessionID: string,
-    workspace: string,
-    part: Record<string, unknown>,
-    snapshots: Map<string, string>
-): void {
+function publishStreamingMessagePart(sessionID: string, workspace: string, part: Record<string, unknown>): void {
     const deltaField = getTextDeltaField(part);
     const messageID = typeof part.messageID === 'string' ? part.messageID : undefined;
     const partID = typeof part.id === 'string' ? part.id : undefined;
@@ -1190,10 +1192,17 @@ function publishStreamingMessagePart(
     }
 
     const key = partTextSnapshotKey(part, deltaField.field);
-    const previous = snapshots.get(key);
-    if (deltaField.text === previous) return;
+    const previous = _partTextSnapshots.get(key);
+    if (previous === undefined) {
+        publishMessagePartUpdated(sessionID, workspace, part);
+        return;
+    }
 
-    if (previous !== undefined && deltaField.text.startsWith(previous)) {
+    if (deltaField.text === previous) {
+        return;
+    }
+
+    if (deltaField.text.startsWith(previous)) {
         publishMessagePartDelta(
             sessionID,
             workspace,
@@ -1202,10 +1211,11 @@ function publishStreamingMessagePart(
             deltaField.field,
             deltaField.text.slice(previous.length)
         );
-    } else {
-        publishMessagePartUpdated(sessionID, workspace, part);
+        _partTextSnapshots.set(key, deltaField.text);
+        return;
     }
-    snapshots.set(key, deltaField.text);
+
+    publishMessagePartUpdated(sessionID, workspace, part);
 }
 
 function publishCompletedAssistantMessage(
@@ -1536,8 +1546,7 @@ export function publishChunkEvents(
     chunk: TaskUpdateChunk,
     parentUserMsgId: string,
     workspace = getTaskWorkspace(undefined),
-    modelInfo: OpenCodeModelInfo = EMPTY_OPEN_CODE_MODEL_INFO,
-    textSnapshots = new Map<string, string>()
+    modelInfo: OpenCodeModelInfo = EMPTY_OPEN_CODE_MODEL_INFO
 ): string | undefined {
     if (chunk.type === 'retry') {
         if (chunk.status === 'cleared') {
@@ -1608,7 +1617,7 @@ export function publishChunkEvents(
             }
         });
         for (const part of parts) {
-            publishStreamingMessagePart(sessionID, workspace, part, textSnapshots);
+            publishStreamingMessagePart(sessionID, workspace, part);
         }
         ServerPermissionBroker.getInstance().setActiveAssistantMessage(chunk.task_id, assistantMsgId);
         ServerQuestionBroker.getInstance().setActiveAssistantMessage(chunk.task_id, assistantMsgId);
@@ -1630,29 +1639,12 @@ export function publishChunkEvents(
             const parts = messagePartToApiParts(chunk.parts[i], sessionID, assistantMsgId, i);
             for (const part of parts) {
                 publishMessagePartUpdated(sessionID, workspace, part);
-                rememberPartTextSnapshot(textSnapshots, part);
             }
         }
         ServerPermissionBroker.getInstance().setActiveAssistantMessage(chunk.task_id, assistantMsgId);
         ServerQuestionBroker.getInstance().setActiveAssistantMessage(chunk.task_id, assistantMsgId);
     }
     return undefined;
-}
-
-function createSessionChunkPublisher(sessionID: string, workspace: string, modelInfo: OpenCodeModelInfo) {
-    // The subscriber owns the previous text only for this stream.
-    const textSnapshots = new Map<string, string>();
-    let parentUserMessageId = '';
-    return {
-        publish(chunk: TaskUpdateChunk): void {
-            parentUserMessageId =
-                publishChunkEvents(sessionID, chunk, parentUserMessageId, workspace, modelInfo, textSnapshots) ??
-                parentUserMessageId;
-        },
-        get parentUserMessageId(): string {
-            return parentUserMessageId;
-        }
-    };
 }
 
 let serverDefaultModel: string | undefined;
@@ -2018,15 +2010,20 @@ export function SessionRoutes(permissionRuntime?: ConfigPermissionRuntime) {
 
         try {
             // 发送消息并等待完成
-            const publisher = createSessionChunkPublisher(sessionID, workspace, modelInfo);
-            await submitServerUserMessageAndWait(task, text, c, telemetryContext, publisher.publish);
+            let parentUserMsgId = '';
+            await submitServerUserMessageAndWait(task, text, c, telemetryContext, (chunk) => {
+                const publishedUserMsgId = publishChunkEvents(sessionID, chunk, parentUserMsgId, workspace, modelInfo);
+                if (publishedUserMsgId) {
+                    parentUserMsgId = publishedUserMsgId;
+                }
+            });
 
             // 取最后一条 assistant 消息
             const lastMessageIndex = task.chat_context.messages.length - 1;
             const lastMessage = task.chat_context.messages[lastMessageIndex] as any;
             if (lastMessage && lastMessage.role === 'assistant') {
                 const resolvedParentUserMsgId =
-                    publisher.parentUserMessageId ||
+                    parentUserMsgId ||
                     getParentUserMessageIdForIndex(task.chat_context.messages as any[], lastMessageIndex, sessionID);
                 const formatted = messageToApiFormat(
                     lastMessage,
@@ -2108,14 +2105,25 @@ export function SessionRoutes(permissionRuntime?: ConfigPermissionRuntime) {
 
         void (async () => {
             try {
-                const publisher = createSessionChunkPublisher(sessionID, workspace, modelInfo);
-                await submitServerUserMessageAndWait(task, text, c, telemetryContext, publisher.publish);
+                let parentUserMsgId = '';
+                await submitServerUserMessageAndWait(task, text, c, telemetryContext, (chunk) => {
+                    const publishedUserMsgId = publishChunkEvents(
+                        sessionID,
+                        chunk,
+                        parentUserMsgId,
+                        workspace,
+                        modelInfo
+                    );
+                    if (publishedUserMsgId) {
+                        parentUserMsgId = publishedUserMsgId;
+                    }
+                });
                 // 发布最终 message.updated（带 completed）和 session idle
                 const lastMessageIndex = task.chat_context.messages.length - 1;
                 const lastMessage = task.chat_context.messages[lastMessageIndex] as any;
                 if (lastMessage && lastMessage.role === 'assistant') {
                     const resolvedParentUserMsgId =
-                        publisher.parentUserMessageId ||
+                        parentUserMsgId ||
                         getParentUserMessageIdForIndex(
                             task.chat_context.messages as any[],
                             lastMessageIndex,

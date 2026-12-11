@@ -72,7 +72,6 @@ import {
     type EvidenceCardState
 } from '../../utils/evidencecard.js';
 import { Setting, getTaskArtifactDirectory, getTaskDirectory, type ReasoningEffort } from '../../utils/setting.js';
-import { BrowserManager } from '../../../common/embedBrowserUse/main.js';
 import { logger } from '../../utils/logger.js';
 import { parseJsonWithRepair, repairJsonString } from '../../../utils/json.js';
 import path from 'path';
@@ -1196,7 +1195,6 @@ export class TaskState {
         // 3) 清理运行期资源与重量级字段。
         this.cancelPendingTaskReview();
         this.extensions.unload();
-        BrowserManager.removeController(this.task_id);
         this.inputQueue.restore([]);
         this.chat_context = new ChatContext();
         this.file_read_state.clear();
