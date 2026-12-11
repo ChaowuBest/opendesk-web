@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, expect, jest, test } from '@jest/globals';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import AdmZip from 'adm-zip';
 import type { InspirationCommunityCaseEntry } from '../../../main/applications/inspiration/common.js';
+import type { InspirationPreviewManager } from '../../../main/applications/inspiration/preview-manager.js';
 
 jest.unstable_mockModule('../../../main/applications/registry.js', () => ({ ApplicationRegistry: {} }));
 jest.unstable_mockModule('../../../main/aikernel/agents/registry.js', () => ({ AgentRegistry: {} }));
@@ -17,11 +18,13 @@ type InspirationElectronOptions = Parameters<
 let registerInspirationHandlers: typeof import('../../../main/applications/inspiration/electron.js').registerInspirationHandlers;
 let resetCommunityCatalogCache: typeof import('../../../main/applications/inspiration/community.js').resetCommunityCatalogCache;
 let CommunityInspirationStore: typeof import('../../../main/applications/inspiration/community.js').CommunityInspirationStore;
+let InspirationError: typeof import('../../../main/applications/inspiration/prepare.js').InspirationError;
 
 beforeAll(async () => {
     ({ registerInspirationHandlers } = await import('../../../main/applications/inspiration/electron.js'));
     ({ resetCommunityCatalogCache, CommunityInspirationStore } =
         await import('../../../main/applications/inspiration/community.js'));
+    ({ InspirationError } = await import('../../../main/applications/inspiration/prepare.js'));
 });
 
 afterEach(() => {
@@ -35,20 +38,17 @@ const MANIFEST = {
     schemaVersion: 1,
     id: 'community-weekly-insight',
     version: 1,
-    kind: 'recipe',
     title: { 'zh-CN': '让数据变成下一步行动', 'en-US': 'Turn your data into a next step' },
     description: { 'zh-CN': '把一份 CSV 变成清晰的经营周报。', 'en-US': 'Turn a CSV into a clear weekly report.' },
     category: 'analysis',
-    author: { name: 'OpenDesk Team', source: 'remote' },
-    preview: {
-        files: [
-            {
-                path: 'assets/report.html',
-                type: 'html',
-                title: { 'zh-CN': '可视化周报', 'en-US': 'Visual weekly report' }
-            }
-        ]
-    },
+    author: { name: 'OpenDesk Team' },
+    previewEntries: [
+        {
+            type: 'file',
+            path: 'assets/report.html',
+            title: { 'zh-CN': '可视化周报', 'en-US': 'Visual weekly report' }
+        }
+    ],
     recipe: {
         prompt: { 'zh-CN': '生成经营周报。', 'en-US': 'Create a weekly business report.' },
         agentRef: null,
@@ -65,7 +65,7 @@ const MANIFEST = {
         }
     ],
     outputs: [
-        { path: 'report.html', type: 'html', preview: 'browser' },
+        { path: 'report.html', type: 'html' },
         { path: 'report.md', type: 'markdown' }
     ]
 };
@@ -86,7 +86,6 @@ function makeEntry(patch: Partial<InspirationCommunityCaseEntry> = {}): Inspirat
     return {
         id: 'community-weekly-insight',
         version: 1,
-        kind: 'recipe',
         title: { 'zh-CN': '让数据变成下一步行动', 'en-US': 'Turn your data into a next step' },
         description: { 'zh-CN': '把一份 CSV 变成清晰的经营周报。', 'en-US': 'Turn a CSV into a clear weekly report.' },
         category: 'analysis',
@@ -134,6 +133,7 @@ function makeStore(root: string): InstanceType<typeof CommunityInspirationStore>
 interface Registered {
     handlers: Map<string, (...args: any[]) => any>;
     options: InspirationElectronOptions;
+    handle: ReturnType<typeof registerInspirationHandlers>;
 }
 
 function register(root: string, overrides: Partial<InspirationElectronOptions> = {}): Registered {
@@ -152,8 +152,8 @@ function register(root: string, overrides: Partial<InspirationElectronOptions> =
         createTask: async () => undefined,
         ...overrides
     };
-    registerInspirationHandlers(options);
-    return { handlers, options };
+    const handle = registerInspirationHandlers(options);
+    return { handlers, options, handle };
 }
 
 async function waitFor(condition: () => boolean, timeoutMs = 2000): Promise<void> {
@@ -162,6 +162,28 @@ async function waitFor(condition: () => boolean, timeoutMs = 2000): Promise<void
         if (Date.now() - start > timeoutMs) throw new Error('condition not met within timeout');
         await new Promise((resolve) => setTimeout(resolve, 20));
     }
+}
+
+/** 下载收尾没有独立的完成回调：按存储里的下载状态判定指定条目是否已结束（成功或失败） */
+async function waitForDownload(
+    store: InstanceType<typeof CommunityInspirationStore>,
+    status: 'done' | 'failed',
+    count = 1
+): Promise<void> {
+    await waitFor(() => store.listDownloads().filter((state) => state.status === status).length >= count);
+}
+
+/** 预览管理器桩：只记录调用，不启动任何解释器进程 */
+function makePreviewManager() {
+    // 形参与真实管理器一致（caseId, entryIndex）：断言调用参数时才有类型约束
+    const manager = {
+        start: jest.fn(async (_caseId: string, _entryIndex: number) => ({ url: 'http://127.0.0.1:4173/' })),
+        heartbeat: jest.fn(async (_caseId: string, _entryIndex: number) => undefined),
+        runCommand: jest.fn(async (_caseId: string, _entryIndex: number) => undefined),
+        stopCase: jest.fn((_caseId: string) => undefined),
+        stopAll: jest.fn()
+    };
+    return { manager, injected: manager as unknown as InspirationPreviewManager };
 }
 
 test('community catalog channels return entries and pass forceRefresh through', async () => {
@@ -337,20 +359,25 @@ test('openPreviewExternal resolves the preview asset and opens it with the platf
     }
 });
 
-test('downloadCase installs the case, pushes progress, notifies and refreshes the merged catalog', async () => {
+/** 已完成下载的推送次数：每次下载收尾都会带一次 done 状态的 downloadsChanged 推送 */
+const donePushes = (changed: jest.Mock) =>
+    changed.mock.calls.filter((call) => call[0].some((state: any) => state.status === 'done')).length;
+
+test('downloadCase installs the case, pushes progress and refreshes the merged catalog without a notification', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inspiration-community-electron-'));
     try {
         const zip = buildCaseZip(MANIFEST);
         const entry = makeEntry({ sha256: sha256(zip) });
         const { fetchImpl } = makeZipFetch(zip);
         const changed = jest.fn();
+        // 旧版的下载完成回调已随系统通知一起移除：即使调用方仍传入也不会被触发
         const finished = jest.fn();
         const { handlers } = register(root, {
             communityStore: makeStore(root),
             communityFetch: fetchImpl,
             onCommunityDownloadsChanged: changed,
             onCommunityDownloadFinished: finished
-        });
+        } as Partial<InspirationElectronOptions>);
         const listCases = handlers.get('inspiration:listCases')!;
         const before = await listCases(undefined);
         expect(before.status).toBe('ok');
@@ -360,13 +387,9 @@ test('downloadCase installs the case, pushes progress, notifies and refreshes th
         // 下载是后台进行的，通道立即返回，进度靠 downloadsChanged 推送
         expect(reply).toEqual({ status: 'ok', data: { caseId: 'community-weekly-insight' } });
 
-        await waitFor(() => finished.mock.calls.length > 0);
-        expect(finished).toHaveBeenCalledWith({
-            caseId: 'community-weekly-insight',
-            title: 'Turn your data into a next step',
-            success: true,
-            error: ''
-        });
+        await waitFor(() => donePushes(changed) >= 1);
+        // 下载完成只推送状态，不再有独立的结果通知
+        expect(finished).not.toHaveBeenCalled();
         expect(changed.mock.calls.length).toBeGreaterThanOrEqual(2);
         const states = changed.mock.calls[changed.mock.calls.length - 1][0];
         expect(states[0]).toMatchObject({ caseId: 'community-weekly-insight', status: 'done' });
@@ -398,12 +421,8 @@ test('downloadCase rejects a duplicate while downloading and exposes the progres
                 }),
                 { status: 200, headers: { 'content-length': '128', 'content-type': 'application/zip' } }
             )) as unknown as typeof fetch;
-        const finished = jest.fn();
-        const { handlers } = register(root, {
-            communityStore: makeStore(root),
-            communityFetch: fetchImpl,
-            onCommunityDownloadFinished: finished
-        });
+        const store = makeStore(root);
+        const { handlers } = register(root, { communityStore: store, communityFetch: fetchImpl });
         const entry = makeEntry();
         const download = handlers.get('inspiration:downloadCase')!;
         expect(await download(undefined, entry)).toEqual({
@@ -421,8 +440,12 @@ test('downloadCase rejects a duplicate while downloading and exposes the progres
 
         // 收尾：结束流让挂起的下载以校验失败告终，进程不悬挂
         closeStream?.();
-        await waitFor(() => finished.mock.calls.length > 0);
-        expect(finished.mock.calls[0][0]).toMatchObject({ caseId: 'community-weekly-insight', success: false });
+        await waitForDownload(store, 'failed');
+        expect(store.listDownloads()).toEqual([
+            expect.objectContaining({ caseId: 'community-weekly-insight', status: 'failed' })
+        ]);
+        // 失败原因保留在下载状态里，供渲染层展示
+        expect(store.listDownloads()[0].error.length).toBeGreaterThan(0);
     } finally {
         await fs.rm(root, { recursive: true, force: true });
     }
@@ -448,23 +471,19 @@ test('downloadCase refuses to re-download the installed version', async () => {
         const zip = buildCaseZip(MANIFEST);
         const entry = makeEntry({ sha256: sha256(zip) });
         const fetchSpy: typeof fetch = jest.fn(makeZipFetch(zip).fetchImpl);
-        const finished = jest.fn();
-        const { handlers } = register(root, {
-            communityStore: makeStore(root),
-            communityFetch: fetchSpy,
-            onCommunityDownloadFinished: finished
-        });
+        const store = makeStore(root);
+        const { handlers } = register(root, { communityStore: store, communityFetch: fetchSpy });
         const download = handlers.get('inspiration:downloadCase')!;
         expect(await download(undefined, entry)).toEqual({
             status: 'ok',
             data: { caseId: 'community-weekly-insight' }
         });
-        await waitFor(() => finished.mock.calls.length > 0);
+        await waitForDownload(store, 'done');
 
-        // 已安装同版本再点下载：同步拒绝（不发起第二次下载，也没有结果通知）
+        // 已安装同版本再点下载：同步拒绝（不发起第二次下载，下载状态也没有新增）
         expect(await download(undefined, entry)).toEqual({ status: 'error', code: 'alreadyInstalled' });
         expect(fetchSpy).toHaveBeenCalledTimes(1);
-        expect(finished).toHaveBeenCalledTimes(1);
+        expect(store.listDownloads()).toHaveLength(1);
         // 闸门在登记下载状态前就拒绝了：上一次的 done 状态没有被失败态覆盖
         const downloads = await handlers.get('inspiration:listCommunityDownloads')!(undefined);
         expect(downloads.data).toHaveLength(1);
@@ -481,25 +500,21 @@ test('downloadCase refuses to downgrade an installed case to an older catalog en
         const zip2 = buildCaseZip({ ...MANIFEST, version: 2 });
         const entry2 = makeEntry({ version: 2, downloadUrl: DOWNLOAD_URL_V2, sha256: sha256(zip2) });
         const fetchSpy: typeof fetch = jest.fn(makeZipFetch(zip2).fetchImpl);
-        const finished = jest.fn();
-        const { handlers } = register(root, {
-            communityStore: makeStore(root),
-            communityFetch: fetchSpy,
-            onCommunityDownloadFinished: finished
-        });
+        const store = makeStore(root);
+        const { handlers } = register(root, { communityStore: store, communityFetch: fetchSpy });
         const download = handlers.get('inspiration:downloadCase')!;
         expect(await download(undefined, entry2)).toEqual({
             status: 'ok',
             data: { caseId: 'community-weekly-insight' }
         });
-        await waitFor(() => finished.mock.calls.length > 0);
+        await waitForDownload(store, 'done');
 
         // 另一渠道清单还挂着同 id 的 v1 条目：拒绝降级覆盖（本地版本被劫走）
         const zip1 = buildCaseZip(MANIFEST);
         const entry1 = makeEntry({ sha256: sha256(zip1) });
         expect(await download(undefined, entry1)).toEqual({ status: 'error', code: 'versionNotNewer' });
         expect(fetchSpy).toHaveBeenCalledTimes(1);
-        expect(finished).toHaveBeenCalledTimes(1);
+        expect(store.listDownloads()).toHaveLength(1);
         // 本地 v2 原样未动
         const cases = await handlers.get('inspiration:listCases')!(undefined);
         expect(cases.data.find((c: any) => c.id === 'community-weekly-insight').version).toBe(2);
@@ -521,26 +536,30 @@ test('downloadCase updates an installed case when the catalog version is newer',
                 [entry2.downloadUrl, zip2]
             ])
         );
-        const finished = jest.fn();
+        const changed = jest.fn();
+        const store = makeStore(root);
         const { handlers } = register(root, {
-            communityStore: makeStore(root),
+            communityStore: store,
             communityFetch: fetchSpy,
-            onCommunityDownloadFinished: finished
+            onCommunityDownloadsChanged: changed
         });
         const download = handlers.get('inspiration:downloadCase')!;
         expect(await download(undefined, entry1)).toEqual({
             status: 'ok',
             data: { caseId: 'community-weekly-insight' }
         });
-        await waitFor(() => finished.mock.calls.length > 0);
+        await waitFor(() => donePushes(changed) >= 1);
 
         // 本地 v1、清单 v2：放行，作为更新覆盖安装
         expect(await download(undefined, entry2)).toEqual({
             status: 'ok',
             data: { caseId: 'community-weekly-insight' }
         });
-        await waitFor(() => finished.mock.calls.length > 1);
-        expect(finished.mock.calls[1][0]).toMatchObject({ caseId: 'community-weekly-insight', success: true });
+        // 同一案例的下载状态按 id 覆盖，收尾以第二次 done 推送为准
+        await waitFor(() => donePushes(changed) >= 2);
+        expect(store.listDownloads()).toEqual([
+            expect.objectContaining({ caseId: 'community-weekly-insight', status: 'done' })
+        ]);
         const cases = await handlers.get('inspiration:listCases')!(undefined);
         expect(cases.data.find((c: any) => c.id === 'community-weekly-insight').version).toBe(2);
     } finally {
@@ -589,13 +608,11 @@ test('deleteCase removes an installed community case from disk, the merged catal
     try {
         const zip = buildCaseZip(MANIFEST);
         const entry = makeEntry({ sha256: sha256(zip) });
-        const finished = jest.fn();
         const changed = jest.fn();
         const store = makeStore(root);
         const { handlers } = register(root, {
             communityStore: store,
             communityFetch: makeZipFetch(zip).fetchImpl,
-            onCommunityDownloadFinished: finished,
             onCommunityDownloadsChanged: changed
         });
         const download = handlers.get('inspiration:downloadCase')!;
@@ -603,7 +620,7 @@ test('deleteCase removes an installed community case from disk, the merged catal
             status: 'ok',
             data: { caseId: 'community-weekly-insight' }
         });
-        await waitFor(() => finished.mock.calls.length > 0);
+        await waitForDownload(store, 'done');
         const caseDir = path.join(root, 'community', 'cases', 'community-weekly-insight');
         expect(await dirExists(caseDir)).toBe(true);
 
@@ -623,7 +640,7 @@ test('deleteCase removes an installed community case from disk, the merged catal
             status: 'ok',
             data: { caseId: 'community-weekly-insight' }
         });
-        await waitFor(() => finished.mock.calls.length > 1);
+        await waitForDownload(store, 'done');
         const restored = await handlers.get('inspiration:listCases')!(undefined);
         expect(restored.data.some((c: any) => c.id === 'community-weekly-insight')).toBe(true);
     } finally {
@@ -645,12 +662,8 @@ test('deleteCase refuses to remove a case that is still downloading', async () =
                 }),
                 { status: 200, headers: { 'content-length': '128', 'content-type': 'application/zip' } }
             )) as unknown as typeof fetch;
-        const finished = jest.fn();
-        const { handlers } = register(root, {
-            communityStore: makeStore(root),
-            communityFetch: fetchImpl,
-            onCommunityDownloadFinished: finished
-        });
+        const store = makeStore(root);
+        const { handlers } = register(root, { communityStore: store, communityFetch: fetchImpl });
         const entry = makeEntry();
         const download = handlers.get('inspiration:downloadCase')!;
         expect(await download(undefined, entry)).toEqual({
@@ -664,8 +677,8 @@ test('deleteCase refuses to remove a case that is still downloading', async () =
 
         // 收尾：结束流让挂起的下载以校验失败告终，进程不悬挂
         closeStream?.();
-        await waitFor(() => finished.mock.calls.length > 0);
-        expect(finished.mock.calls[0][0]).toMatchObject({ caseId: 'community-weekly-insight', success: false });
+        await waitForDownload(store, 'failed');
+        expect(store.listDownloads()[0]).toMatchObject({ caseId: 'community-weekly-insight', status: 'failed' });
     } finally {
         await fs.rm(root, { recursive: true, force: true });
     }
@@ -716,6 +729,212 @@ test('the store deleteCase applies the same rules to direct callers', async () =
         expect(await dirExists(caseDir)).toBe(false);
         expect(store.listDownloads()).toEqual([]);
         expect(store.isInstalled('community-weekly-insight')).toBe(false);
+    } finally {
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+/** 读取社区使用记录（usage.json 尚未生成时视为空） */
+async function readUsage(root: string): Promise<Record<string, Record<string, string>>> {
+    const raw = await fs.readFile(path.join(root, 'community', 'usage.json'), 'utf8').catch(() => '{"cases":{}}');
+    return JSON.parse(raw).cases;
+}
+
+test('preview channels delegate to the preview manager with validated arguments', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inspiration-community-electron-'));
+    try {
+        const { manager, injected } = makePreviewManager();
+        const { handlers } = register(root, { previewManager: injected });
+        // startWebPreview 把本地预览地址回给渲染层，由 webview 加载
+        expect(await handlers.get('inspiration:startWebPreview')!(undefined, 'weekly-insight', 0)).toEqual({
+            status: 'ok',
+            data: { url: 'http://127.0.0.1:4173/' }
+        });
+        expect(manager.start).toHaveBeenCalledWith('weekly-insight', 0);
+        expect((await handlers.get('inspiration:heartbeatWebPreview')!(undefined, 'weekly-insight', 0)).status).toBe(
+            'ok'
+        );
+        expect(manager.heartbeat).toHaveBeenCalledWith('weekly-insight', 0);
+        expect((await handlers.get('inspiration:runPreviewCommand')!(undefined, 'weekly-insight', 1)).status).toBe(
+            'ok'
+        );
+        expect(manager.runCommand).toHaveBeenCalledWith('weekly-insight', 1);
+
+        // 非法参数在进入预览管理器之前就被拒绝：不会按未校验的 id 或越界索引启动进程
+        const rejected: Array<[string, unknown[]]> = [
+            ['inspiration:startWebPreview', ['../weekly-insight', 0]],
+            ['inspiration:startWebPreview', ['Weekly_Insight', 0]],
+            ['inspiration:startWebPreview', ['weekly-insight', '0']],
+            ['inspiration:heartbeatWebPreview', ['weekly-insight', 20]],
+            ['inspiration:runPreviewCommand', ['weekly-insight', -1]]
+        ];
+        for (const [channel, args] of rejected) {
+            expect(await handlers.get(channel)!(undefined, ...args)).toEqual({
+                status: 'error',
+                code: 'invalidRequest'
+            });
+        }
+        expect(manager.start).toHaveBeenCalledTimes(1);
+        expect(manager.heartbeat).toHaveBeenCalledTimes(1);
+        expect(manager.runCommand).toHaveBeenCalledTimes(1);
+    } finally {
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+test('preview channels report invalidRequest for malformed ipc arguments without touching the preview manager', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inspiration-community-electron-'));
+    try {
+        const { manager, injected } = makePreviewManager();
+        const { handlers } = register(root, { previewManager: injected });
+        // 非法 case id 与越界条目索引在入参校验处被拦下：错误码是 invalidRequest，
+        // 而不是笼统的 prepareFailed（会让渲染层误以为是案例准备出了问题）
+        const channels = [
+            'inspiration:startWebPreview',
+            'inspiration:heartbeatWebPreview',
+            'inspiration:runPreviewCommand'
+        ];
+        for (const channel of channels) {
+            for (const args of [
+                ['../evil', 0],
+                ['Bad_ID', 0],
+                ['weekly-insight', 20]
+            ]) {
+                expect(await handlers.get(channel)!(undefined, ...args)).toEqual({
+                    status: 'error',
+                    code: 'invalidRequest'
+                });
+            }
+        }
+        // 校验失败发生在进入预览管理器之前：没有拉起任何解释器进程
+        expect(manager.start).not.toHaveBeenCalled();
+        expect(manager.heartbeat).not.toHaveBeenCalled();
+        expect(manager.runCommand).not.toHaveBeenCalled();
+    } finally {
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+test('preview channels surface the error codes raised by the preview manager', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inspiration-community-electron-'));
+    try {
+        const { manager, injected } = makePreviewManager();
+        manager.start.mockRejectedValueOnce(new InspirationError('interpreterNotFound'));
+        manager.runCommand.mockRejectedValueOnce(new InspirationError('commandStartFailed'));
+        const { handlers } = register(root, { previewManager: injected });
+        // 渲染层按错误码挑选提示文案（解释器缺失 / 命令启动失败）
+        expect(await handlers.get('inspiration:startWebPreview')!(undefined, 'weekly-insight', 0)).toEqual({
+            status: 'error',
+            code: 'interpreterNotFound'
+        });
+        expect(await handlers.get('inspiration:runPreviewCommand')!(undefined, 'weekly-insight', 0)).toEqual({
+            status: 'error',
+            code: 'commandStartFailed'
+        });
+    } finally {
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+test('a finished download stops the previews of that case and dispose stops all of them', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inspiration-community-electron-'));
+    try {
+        const zip = buildCaseZip(MANIFEST);
+        const entry = makeEntry({ sha256: sha256(zip) });
+        const changed = jest.fn();
+        const store = makeStore(root);
+        const { manager, injected } = makePreviewManager();
+        const { handlers, handle } = register(root, {
+            communityStore: store,
+            communityFetch: makeZipFetch(zip).fetchImpl,
+            onCommunityDownloadsChanged: changed,
+            previewManager: injected
+        });
+        expect((await handlers.get('inspiration:downloadCase')!(undefined, entry)).status).toBe('ok');
+        await waitFor(() => donePushes(changed) >= 1);
+        // 安装（更新/重装）覆盖案例目录之前，先停掉该案例仍在运行的预览进程
+        expect(manager.stopCase).toHaveBeenCalledWith('community-weekly-insight');
+        expect(manager.stopCase).toHaveBeenCalledTimes(1);
+        // 应用退出：回收所有仍在运行的预览服务
+        handle.dispose();
+        expect(manager.stopAll).toHaveBeenCalledTimes(1);
+    } finally {
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+test('markCaseViewed records the open timestamp only for installed community cases', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inspiration-community-electron-'));
+    try {
+        const zip = buildCaseZip(MANIFEST);
+        const store = makeStore(root);
+        const { handlers } = register(root, {
+            communityStore: store,
+            communityFetch: makeZipFetch(zip).fetchImpl
+        });
+        // 未安装的 id 与内置案例都不记录
+        expect((await handlers.get('inspiration:markCaseViewed')!(undefined, 'community-weekly-insight')).status).toBe(
+            'ok'
+        );
+        expect((await handlers.get('inspiration:markCaseViewed')!(undefined, 'weekly-insight')).status).toBe('ok');
+        expect(await readUsage(root)).toEqual({});
+
+        expect(
+            (await handlers.get('inspiration:downloadCase')!(undefined, makeEntry({ sha256: sha256(zip) }))).status
+        ).toBe('ok');
+        await waitForDownload(store, 'done');
+        expect((await handlers.get('inspiration:markCaseViewed')!(undefined, 'community-weekly-insight')).status).toBe(
+            'ok'
+        );
+        const record = (await readUsage(root))['community-weekly-insight'];
+        expect(record.downloadedAt).toEqual(expect.any(String));
+        expect(record.openedAt).toEqual(expect.any(String));
+        expect(Date.parse(record.openedAt)).not.toBeNaN();
+        // 打开详情不等于「做同款」
+        expect(record.reproducedAt).toBeUndefined();
+        // 非法 id 直接拒绝，不落到存储层
+        expect((await handlers.get('inspiration:markCaseViewed')!(undefined, '../escape')).status).toBe('error');
+    } finally {
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+test('a successful prepare records the reproduced timestamp for community-installed cases only', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inspiration-community-electron-'));
+    try {
+        const zip = buildCaseZip(MANIFEST);
+        const store = makeStore(root);
+        const { handlers } = register(root, {
+            communityStore: store,
+            communityFetch: makeZipFetch(zip).fetchImpl,
+            createTask: async () => 'task-1'
+        });
+        const entry = makeEntry({ sha256: sha256(zip) });
+        expect((await handlers.get('inspiration:downloadCase')!(undefined, entry)).status).toBe('ok');
+        await waitForDownload(store, 'done');
+
+        // 内置案例「做同款」成功：没有使用记录
+        const builtin = await handlers.get('inspiration:prepare')!(undefined, {
+            caseId: 'weekly-insight',
+            requestId: randomUUID(),
+            action: 'task',
+            useSampleInputs: true
+        });
+        expect(builtin.status).toBe('ok');
+        expect((await readUsage(root))['weekly-insight']).toBeUndefined();
+
+        // 社区安装案例「做同款」成功：写入 reproducedAt
+        const community = await handlers.get('inspiration:prepare')!(undefined, {
+            caseId: 'community-weekly-insight',
+            requestId: randomUUID(),
+            action: 'task',
+            useSampleInputs: true
+        });
+        expect(community.status).toBe('ok');
+        const record = (await readUsage(root))['community-weekly-insight'];
+        expect(record.downloadedAt).toEqual(expect.any(String));
+        expect(record.reproducedAt).toEqual(expect.any(String));
+        expect(Date.parse(record.reproducedAt)).not.toBeNaN();
     } finally {
         await fs.rm(root, { recursive: true, force: true });
     }

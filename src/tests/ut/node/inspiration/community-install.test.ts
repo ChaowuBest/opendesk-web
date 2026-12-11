@@ -10,6 +10,7 @@ import {
     type CommunityDownloadState
 } from '../../../../main/applications/inspiration/community.js';
 import type { InspirationCommunityCaseEntry } from '../../../../main/applications/inspiration/common.js';
+import { RateLimitedError } from '../../../../utils/rate-limit.js';
 
 /**
  * 社区灵感案例的下载与安装：
@@ -22,23 +23,20 @@ const MANIFEST = {
     schemaVersion: 1,
     id: 'weekly-insight',
     version: 1,
-    kind: 'recipe',
     title: { 'zh-CN': '让数据变成下一步行动', 'en-US': 'Turn your data into a next step' },
     description: {
         'zh-CN': '把一份 CSV 变成清晰的经营周报。',
         'en-US': 'Turn a CSV into a clear weekly report.'
     },
     category: 'analysis',
-    author: { name: 'OpenDesk Team', source: 'remote' },
-    preview: {
-        files: [
-            {
-                path: 'assets/report.html',
-                type: 'html',
-                title: { 'zh-CN': '可视化周报', 'en-US': 'Visual weekly report' }
-            }
-        ]
-    },
+    author: { name: 'OpenDesk Team' },
+    previewEntries: [
+        {
+            type: 'file',
+            path: 'assets/report.html',
+            title: { 'zh-CN': '可视化周报', 'en-US': 'Visual weekly report' }
+        }
+    ],
     recipe: {
         prompt: { 'zh-CN': '生成经营周报。', 'en-US': 'Create a weekly business report.' },
         agentRef: null,
@@ -55,7 +53,7 @@ const MANIFEST = {
         }
     ],
     outputs: [
-        { path: 'report.html', type: 'html', preview: 'browser' },
+        { path: 'report.html', type: 'html' },
         { path: 'report.md', type: 'markdown' }
     ]
 };
@@ -83,7 +81,7 @@ function makeZipFetch(body: Buffer, status = 200): { fetchImpl: typeof fetch; ca
     const calls: string[] = [];
     const fetchImpl = (async (input: RequestInfo | URL) => {
         calls.push(String(input));
-        return new Response(body, {
+        return new Response(new Uint8Array(body), {
             status,
             headers: { 'content-length': String(body.byteLength), 'content-type': 'application/zip' }
         });
@@ -95,7 +93,6 @@ function makeEntry(zip: Buffer, patch: Partial<InspirationCommunityCaseEntry> = 
     return {
         id: 'weekly-insight',
         version: 1,
-        kind: 'recipe',
         title: { 'zh-CN': '让数据变成下一步行动', 'en-US': 'Turn your data into a next step' },
         description: { 'zh-CN': '把一份 CSV 变成清晰的经营周报。', 'en-US': 'Turn a CSV into a clear weekly report.' },
         category: 'analysis',
@@ -259,7 +256,7 @@ test('rejects concurrent downloads of the same case', async () => {
     });
     const slowFetch = (async () => {
         await gate;
-        return new Response(zip, {
+        return new Response(new Uint8Array(zip), {
             headers: { 'content-length': String(zip.byteLength), 'content-type': 'application/zip' }
         });
     }) as unknown as typeof fetch;
@@ -412,4 +409,88 @@ test('aborts stalled downloads', async () => {
         /stalled/i
     );
     await waitFor(() => store.listDownloads()[0]?.status === 'failed');
+});
+
+// ── 限流退避与使用记录 ───────────────────────────────────────────────────
+
+/** 网关限流响应：Retry-After 为 0，测试不必真的等待退避 */
+function rateLimitedResponse(body: string): Response {
+    return new Response(body, { status: 429, headers: { 'retry-after': '0' } });
+}
+
+test('retries rate-limited archive downloads before succeeding', async () => {
+    const zip = buildCaseZip(MANIFEST);
+    const { store, root } = makeStore();
+    track(root);
+    let attempt = 0;
+    const calls: string[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+        calls.push(String(input));
+        attempt += 1;
+        return attempt === 1
+            ? rateLimitedResponse('Threshold: 50 times per user per Minute.')
+            : new Response(new Uint8Array(zip), {
+                  headers: { 'content-length': String(zip.byteLength), 'content-type': 'application/zip' }
+              });
+    }) as unknown as typeof fetch;
+
+    const manifest = await store.downloadCase(makeEntry(zip), { fetchImpl });
+    assert.equal(manifest.version, 1);
+    // 退避后重试命中同一个下载地址
+    assert.equal(calls.length, 2);
+    assert.equal(new Set(calls).size, 1);
+    assert.equal(store.listDownloads()[0]?.status, 'done');
+});
+
+test('hour-level quota stops the archive download without retrying', async () => {
+    const zip = buildCaseZip(MANIFEST);
+    const { store, root } = makeStore();
+    track(root);
+    let calls = 0;
+    const fetchImpl = (async () => {
+        calls += 1;
+        return new Response('Threshold: 100000 times per user per Hour.', {
+            status: 429,
+            headers: { 'retry-after': '3600' }
+        });
+    }) as unknown as typeof fetch;
+
+    await assert.rejects(
+        store.downloadCase(makeEntry(zip), { fetchImpl }),
+        (error: unknown) => error instanceof RateLimitedError && error.scope === 'hour'
+    );
+    assert.equal(calls, 1);
+    assert.equal(store.isInstalled('weekly-insight'), false);
+    assert.equal(store.listDownloads()[0]?.status, 'failed');
+});
+
+test('records the download timestamp of an installed community case', async () => {
+    const v1 = buildCaseZip(MANIFEST);
+    const v2 = buildCaseZip(manifestVersion(2));
+    const { store, root } = makeStore();
+    track(root);
+    const usageFile = path.join(root, 'usage.json');
+
+    // 安装失败的下载不留下任何使用记录
+    await assert.rejects(
+        store.downloadCase(makeEntry(v1, { sha256: '0'.repeat(64) }), { fetchImpl: makeZipFetch(v1).fetchImpl }),
+        /checksum/i
+    );
+    assert.equal(fs.existsSync(usageFile), false);
+
+    const startedAt = Date.now();
+    await store.downloadCase(makeEntry(v1), { fetchImpl: makeZipFetch(v1).fetchImpl });
+    const downloadedAt = store.readCaseUsage('weekly-insight')?.downloadedAt;
+    assert.ok(downloadedAt);
+    assert.ok(Date.parse(downloadedAt) >= startedAt);
+    assert.deepEqual(JSON.parse(fs.readFileSync(usageFile, 'utf8')), {
+        schemaVersion: 1,
+        cases: { 'weekly-insight': { downloadedAt } }
+    });
+    // 重新下载更新版本时刷新下载时间
+    await store.downloadCase(makeEntry(v2, { version: 2, sha256: sha256(v2) }), {
+        fetchImpl: makeZipFetch(v2).fetchImpl
+    });
+    const updated = store.readCaseUsage('weekly-insight')?.downloadedAt ?? '';
+    assert.ok(Date.parse(updated) >= Date.parse(downloadedAt));
 });

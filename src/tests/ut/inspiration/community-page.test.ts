@@ -11,14 +11,13 @@ const makeCase = (id: string, category: string, title: string) => ({
     schemaVersion: 1,
     id,
     version: 1,
-    kind: 'recipe',
     category,
     // 真实数据经主进程 schema 解析后必带 languages（缺省兜底 zh-CN），工厂模拟同一数据流
     languages: ['zh-CN'],
     title: localized(title),
     description: localized(`Description ${title}`),
-    author: { name: 'OpenDesk', source: 'builtin' },
-    preview: { files: [{ path: 'assets/preview.html', type: 'html', title: localized('Preview') }] },
+    author: { name: 'OpenDesk' },
+    previewEntries: [{ type: 'file', path: 'assets/preview.html', title: localized('Preview') }],
     recipe: { prompt: localized(`Make ${title}`), agentRef: null, skills: [] },
     inputs: [
         { id: 'source', type: 'file', label: localized('Source'), required: true, samplePath: 'assets/sample.csv' }
@@ -28,7 +27,6 @@ const makeCase = (id: string, category: string, title: string) => ({
 const makeEntry = (id: string, category: string, title: string) => ({
     id,
     version: 1,
-    kind: 'recipe',
     title: localized(title),
     description: localized(`Description ${title}`),
     category,
@@ -76,7 +74,8 @@ beforeEach(() => {
     dom.settingAPI = { loadSettingObject: async () => ({ locale: 'en-US' }), onSettingChanged: () => () => {} };
     dom.inspirationAPI = {
         listCases: async () => [makeCase('report', 'analysis', 'Weekly report')],
-        getPreview: async () => ({ type: 'html', content: '<html><body><h1>Sample result</h1></body></html>' }),
+        getPreview: async () => ({ type: 'html-live', url: 'inspiration-preview://report/assets/preview.html' }),
+        markCaseViewed: async () => undefined,
         listTargets: async () => [],
         getCommunityCatalog: async () => [makeEntry('community-weekly', 'analysis', 'Community weekly')],
         refreshCommunityCatalog: async () => [],

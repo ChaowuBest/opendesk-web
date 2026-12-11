@@ -18,27 +18,24 @@ function caseManifest(id: string, version = 1): object {
         schemaVersion: 1,
         id,
         version,
-        kind: 'recipe',
         title: { 'zh-CN': `案例 ${id}`, 'en-US': `Case ${id}` },
         description: { 'zh-CN': '社区灵感案例。', 'en-US': 'A community case.' },
         category: 'analysis',
-        author: { name: 'OpenDesk Team', source: 'remote' },
-        preview: {
-            files: [
-                {
-                    path: 'assets/report.html',
-                    type: 'html',
-                    title: { 'zh-CN': '预览', 'en-US': 'Preview' }
-                }
-            ]
-        },
+        author: { name: 'OpenDesk Team' },
+        previewEntries: [
+            {
+                type: 'file',
+                path: 'assets/report.html',
+                title: { 'zh-CN': '预览', 'en-US': 'Preview' }
+            }
+        ],
         recipe: {
             prompt: { 'zh-CN': '生成周报。', 'en-US': 'Create a weekly report.' },
             agentRef: null,
             skills: []
         },
         inputs: [],
-        outputs: [{ path: 'report.html', type: 'html', preview: 'browser' }]
+        outputs: [{ path: 'report.html', type: 'html' }]
     };
 }
 
@@ -102,6 +99,12 @@ test('skips cases whose manifest is unusable and keeps the rest', async () => {
     fs.mkdirSync(path.join(root, 'cases', 'no-manifest'), { recursive: true });
     // manifest 不符合 schema
     writeInstalledCase(root, 'bad-schema', { id: 'bad-schema' });
+    // 改版前安装的旧格式清单（kind / preview / author.source）同样按不可用跳过
+    writeInstalledCase(root, 'legacy-format', {
+        ...caseManifest('legacy-format'),
+        kind: 'recipe',
+        author: { name: 'OpenDesk Team', source: 'remote' }
+    });
     // 杂散文件不算案例
     fs.writeFileSync(path.join(root, 'cases', 'stray.txt'), 'not a case');
 

@@ -31,16 +31,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { createHash, randomUUID } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import AdmZip from 'adm-zip';
 import {
     InspirationCommunityCaseEntrySchema,
     parseInspirationCase,
     OFFICIAL_INSPIRATION_CHANNEL_ID,
     type InspirationCase,
+    type InspirationCommunityCaseCard,
     type InspirationCommunityCaseEntry
 } from './common.js';
 import type { LoadedInspirationCase } from './catalog.js';
 import { resolveInspirationDownloadBlock } from './catalog-common.js';
+import { fetchWithRateLimitRetry } from '../../../utils/rate-limit.js';
 import { toErrorMessage } from '../../../common/utils/error.js';
 import { logger } from '../../utils/logger.js';
 
@@ -93,6 +96,10 @@ export interface LoadCommunityCatalogOptions {
     forceRefresh?: boolean;
     /** 内存缓存有效期，默认 5 分钟 */
     memoryTtlMs?: number;
+    /** 缩略图磁盘缓存目录；缺省取清单缓存文件所在目录下的 catalog-thumbnails，无缓存文件时不落盘 */
+    thumbnailCacheDirectory?: string;
+    /** 单张缩略图的下载超时，默认 8 秒 */
+    thumbnailTimeoutMs?: number;
 }
 
 export interface ParseCommunityCatalogOptions {
@@ -119,21 +126,23 @@ let inFlight: { key: string; promise: Promise<InspirationCommunityCaseEntry[]> }
 export function resetCommunityCatalogCache(): void {
     memoryCache = null;
     inFlight = null;
+    thumbnailMemoryCache.clear();
 }
 
 /** 加载社区案例清单：环境变量指定了本地文件时读文件，否则请求线上清单 */
 export async function loadCommunityCatalog(
     options: LoadCommunityCatalogOptions = {}
-): Promise<InspirationCommunityCaseEntry[]> {
+): Promise<InspirationCommunityCaseCard[]> {
     const localPath = (process.env[INSPIRATION_COMMUNITY_CATALOG_PATH_ENV] ?? '').trim();
     if (localPath) {
         logger.warn(
             `[inspiration] community catalog is overridden by ${INSPIRATION_COMMUNITY_CATALOG_PATH_ENV}: ${localPath}`
         );
-        return parseCommunityCatalogDocument(await readLocalCatalog(localPath), localPath, {
+        const localEntries = parseCommunityCatalogDocument(await readLocalCatalog(localPath), localPath, {
             lenient: true,
             allowInsecureDownloadUrl: true
         });
+        return attachThumbnails(localEntries, pathToFileURLSafe(localPath), options);
     }
 
     const catalogUrl = options.catalogUrl ?? INSPIRATION_COMMUNITY_CATALOG_URL;
@@ -141,20 +150,29 @@ export async function loadCommunityCatalog(
     const ttl = options.memoryTtlMs ?? MEMORY_CACHE_TTL_MS;
     if (!options.forceRefresh) {
         if (memoryCache && memoryCache.key === key && Date.now() - memoryCache.fetchedAt < ttl) {
-            return cloneEntries(memoryCache.entries);
+            return attachThumbnails(cloneEntries(memoryCache.entries), catalogUrl, options);
         }
         // 并发调用（首屏 + 切页签 + 点下载）共用同一次请求，避免弱网下越等越慢
         if (inFlight && inFlight.key === key) {
-            return cloneEntries(await inFlight.promise);
+            return attachThumbnails(cloneEntries(await inFlight.promise), catalogUrl, options);
         }
     }
 
     const promise = loadRemoteCatalog(options, catalogUrl, key);
     inFlight = { key, promise };
     try {
-        return cloneEntries(await promise);
+        return attachThumbnails(cloneEntries(await promise), catalogUrl, options);
     } finally {
         if (inFlight?.promise === promise) inFlight = null;
+    }
+}
+
+/** 本地调试清单作为缩略图相对路径的基址；路径无法转成 URL 时缩略图按未声明处理 */
+function pathToFileURLSafe(localPath: string): string {
+    try {
+        return pathToFileURL(localPath).href;
+    } catch {
+        return '';
     }
 }
 
@@ -304,9 +322,12 @@ async function fetchRemoteCatalog(options: LoadCommunityCatalogOptions, catalogU
     const fetchImpl = options.fetchImpl ?? globalThis.fetch;
     let text: string;
     try {
-        const response = await fetchImpl(catalogUrl, {
-            signal: AbortSignal.timeout(options.timeoutMs ?? FETCH_TIMEOUT_MS)
-        });
+        // 清单与压缩包走同一个下载源：被网关限流时按统一策略退避重试
+        const response = await fetchWithRateLimitRetry(() =>
+            fetchImpl(catalogUrl, {
+                signal: AbortSignal.timeout(options.timeoutMs ?? FETCH_TIMEOUT_MS)
+            })
+        );
         if (!response.ok) {
             throw new Error(`HTTP ${response.status}`);
         }
@@ -318,6 +339,129 @@ async function fetchRemoteCatalog(options: LoadCommunityCatalogOptions, catalogU
         return JSON.parse(text);
     } catch (error) {
         throw new Error(`Failed to fetch community case catalog from ${catalogUrl}: ${toErrorMessage(error)}`);
+    }
+}
+
+// ── 社区清单缩略图 ───────────────────────────────────────────────────────
+
+/** 缩略图只用于卡片小图：超过该体积按没有缩略图处理，避免清单页被大图拖垮 */
+const THUMBNAIL_MAX_BYTES = 512 * 1024;
+/** 缩略图下载超时：拿不到就先不显示，不阻塞整个清单 */
+const THUMBNAIL_FETCH_TIMEOUT_MS = 8000;
+/** 缩略图并发下载数上限，避免打开灵感页时同时发起大量图片请求 */
+const THUMBNAIL_CONCURRENCY = 3;
+/** 缩略图磁盘缓存有效期：过期后重新下载，下载失败时沿用旧图 */
+const THUMBNAIL_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** 允许内联的图片类型；其余 content-type 一律视为没有缩略图 */
+const THUMBNAIL_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+
+const thumbnailDataUrlPattern = /^data:image\/(?:png|jpeg|webp|gif);base64,/;
+const thumbnailMemoryCache = new Map<string, string>();
+
+/**
+ * 解析清单条目的缩略图地址：绝对 http(s) 地址，或相对清单地址的路径。
+ * 写坏的值（无法解析、非 http(s)）按未声明处理，与插件 iconUrl 的策略一致。
+ */
+export function resolveInspirationThumbnailUrl(thumbnailUrl: string | undefined, catalogUrl: string): string | null {
+    if (!thumbnailUrl) return null;
+    try {
+        const url = new URL(thumbnailUrl, catalogUrl);
+        return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * 为清单条目补上缩略图（data URL）：主进程下载并做磁盘缓存，并发不超过 THUMBNAIL_CONCURRENCY；
+ * 拿不到缩略图的条目不带 thumbnail，由渲染层显示内置默认图标。
+ */
+async function attachThumbnails(
+    entries: InspirationCommunityCaseEntry[],
+    catalogUrl: string,
+    options: LoadCommunityCatalogOptions
+): Promise<InspirationCommunityCaseCard[]> {
+    const cards: InspirationCommunityCaseCard[] = entries.map((entry) => ({ ...entry }));
+    const targets: Array<{ index: number; url: string }> = [];
+    cards.forEach((card, index) => {
+        const url = resolveInspirationThumbnailUrl(card.thumbnailUrl, catalogUrl);
+        if (url) targets.push({ index, url });
+    });
+    let cursor = 0;
+    const worker = async (): Promise<void> => {
+        while (cursor < targets.length) {
+            const target = targets[cursor];
+            cursor += 1;
+            const thumbnail = await loadThumbnail(target.url, options);
+            if (thumbnail) cards[target.index].thumbnail = thumbnail;
+        }
+    };
+    await Promise.all(Array.from({ length: Math.min(THUMBNAIL_CONCURRENCY, targets.length) }, () => worker()));
+    return cards;
+}
+
+async function loadThumbnail(url: string, options: LoadCommunityCatalogOptions): Promise<string | undefined> {
+    const memory = thumbnailMemoryCache.get(url);
+    if (memory) return memory;
+    // 磁盘缓存缺省放在清单缓存文件旁边；没有缓存文件（纯内存模式）时只走内存缓存
+    const cacheDirectory =
+        options.thumbnailCacheDirectory ??
+        (options.cacheFile ? path.join(path.dirname(options.cacheFile), 'catalog-thumbnails') : undefined);
+    const cacheFile = cacheDirectory
+        ? path.join(cacheDirectory, `${createHash('sha256').update(url).digest('hex')}.json`)
+        : undefined;
+    let stale: string | undefined;
+    if (cacheFile) {
+        try {
+            const cached = JSON.parse(await fs.promises.readFile(cacheFile, 'utf8')) as { dataUrl?: unknown };
+            if (typeof cached.dataUrl === 'string' && thumbnailDataUrlPattern.test(cached.dataUrl)) {
+                stale = cached.dataUrl;
+                const fresh = Date.now() - (await fs.promises.stat(cacheFile)).mtimeMs < THUMBNAIL_CACHE_TTL_MS;
+                if (fresh) {
+                    thumbnailMemoryCache.set(url, stale);
+                    return stale;
+                }
+            }
+        } catch {
+            // 还没有磁盘缓存
+        }
+    }
+    const downloaded = await fetchThumbnail(url, options);
+    if (downloaded) {
+        thumbnailMemoryCache.set(url, downloaded);
+        if (cacheFile) {
+            try {
+                await fs.promises.mkdir(cacheDirectory as string, { recursive: true });
+                await fs.promises.writeFile(cacheFile, JSON.stringify({ dataUrl: downloaded }));
+            } catch (error) {
+                logger.warn(`[inspiration] failed to cache community thumbnail: ${toErrorMessage(error)}`);
+            }
+        }
+        return downloaded;
+    }
+    // 重新下载失败时沿用旧图
+    if (stale) thumbnailMemoryCache.set(url, stale);
+    return stale;
+}
+
+async function fetchThumbnail(url: string, options: LoadCommunityCatalogOptions): Promise<string | undefined> {
+    const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+    try {
+        const response = await fetchWithRateLimitRetry(() =>
+            fetchImpl(url, { signal: AbortSignal.timeout(options.thumbnailTimeoutMs ?? THUMBNAIL_FETCH_TIMEOUT_MS) })
+        );
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const mime = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+        if (!THUMBNAIL_IMAGE_TYPES.has(mime)) throw new Error(`unsupported thumbnail content type "${mime}"`);
+        const bytes = Buffer.from(await response.arrayBuffer());
+        if (!bytes.length || bytes.length > THUMBNAIL_MAX_BYTES) {
+            throw new Error(`invalid thumbnail size ${bytes.length}`);
+        }
+        return `data:${mime};base64,${bytes.toString('base64')}`;
+    } catch (error) {
+        logger.warn(`[inspiration] failed to load community case thumbnail ${url}: ${toErrorMessage(error)}`);
+        return undefined;
     }
 }
 
@@ -348,6 +492,52 @@ function isDownloadUrlAllowed(value: string, allowInsecure: boolean): boolean {
 }
 
 // ── 社区案例下载安装 ─────────────────────────────────────────────────────
+
+/** 社区案例使用记录文件名（放在社区数据目录下，与 cases 目录同级） */
+const COMMUNITY_USAGE_FILE = 'usage.json';
+
+/** 社区案例的使用时间戳（ISO 8601）：下载、打开详情、做同款，按实际发生按需出现 */
+export interface CommunityCaseUsage {
+    downloadedAt?: string;
+    openedAt?: string;
+    reproducedAt?: string;
+}
+
+type CommunityCaseUsageField = keyof CommunityCaseUsage;
+
+type CommunityCaseUsageFile = { schemaVersion: 1; cases: Record<string, CommunityCaseUsage> };
+
+function readCaseUsageFile(file: string): CommunityCaseUsageFile {
+    const empty: CommunityCaseUsageFile = { schemaVersion: 1, cases: {} };
+    try {
+        const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as { cases?: unknown };
+        const source = raw?.cases;
+        if (!source || typeof source !== 'object' || Array.isArray(source)) return empty;
+        const cases: Record<string, CommunityCaseUsage> = {};
+        for (const [caseId, value] of Object.entries(source as Record<string, unknown>)) {
+            if (!value || typeof value !== 'object') continue;
+            const record: CommunityCaseUsage = {};
+            for (const field of ['downloadedAt', 'openedAt', 'reproducedAt'] as const) {
+                const stamp = (value as Record<string, unknown>)[field];
+                if (typeof stamp === 'string') record[field] = stamp;
+            }
+            cases[caseId] = record;
+        }
+        const usage: CommunityCaseUsageFile = { schemaVersion: 1, cases };
+        return usage;
+    } catch {
+        // 首次运行本来就没有记录文件
+        return empty;
+    }
+}
+
+/** 先写临时文件再改名：并发写/进程被杀都不会留下半截 JSON */
+function writeCaseUsageFile(file: string, usage: CommunityCaseUsageFile): void {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tempFile = `${file}.${process.pid}-${randomUUID()}.tmp`;
+    fs.writeFileSync(tempFile, JSON.stringify(usage, null, 2));
+    fs.renameSync(tempFile, file);
+}
 
 /** 单个案例压缩包的默认体积上限 */
 const DOWNLOAD_MAX_BYTES = 4 * 1024 * 1024 * 1024;
@@ -384,6 +574,8 @@ export interface DownloadCommunityCaseOptions {
 export class CommunityInspirationStore {
     private readonly casesDir: string;
     private readonly tmpDir: string;
+    /** 社区案例使用记录（三个时间戳）的落盘文件，与案例目录同级放在社区数据目录下 */
+    private readonly usageFile: string;
     private readonly downloads = new Map<string, CommunityDownloadState>();
     private readonly downloadListeners = new Set<() => void>();
     private downloadNotifyTimer: NodeJS.Timeout | null = null;
@@ -391,6 +583,7 @@ export class CommunityInspirationStore {
     constructor(root: string) {
         this.casesDir = path.join(root, 'cases');
         this.tmpDir = path.join(root, 'tmp');
+        this.usageFile = path.join(root, COMMUNITY_USAGE_FILE);
     }
 
     /** 创建存储根目录；cases 目录留到首次安装时再落盘，空目录会让「是否装过」的判断变模糊 */
@@ -465,6 +658,49 @@ export class CommunityInspirationStore {
         return [...this.downloads.values()].map((state) => ({ ...state }));
     }
 
+    /** 读取社区案例的使用时间戳；案例未安装或没有记录时返回 undefined */
+    readCaseUsage(caseId: string): CommunityCaseUsage | undefined {
+        const usage = readCaseUsageFile(this.usageFile).cases[caseId];
+        return usage ? { ...usage } : undefined;
+    }
+
+    /** 记录「打开详情」时间戳（仅社区安装的案例有记录） */
+    recordCaseOpened(caseId: string): void {
+        this.recordCaseUsage(caseId, 'openedAt');
+    }
+
+    /** 记录「做同款」时间戳（仅社区安装的案例有记录） */
+    recordCaseReproduced(caseId: string): void {
+        this.recordCaseUsage(caseId, 'reproducedAt');
+    }
+
+    /**
+     * 三个使用时间戳（下载 / 打开详情 / 做同款）集中记录在社区数据目录的 usage.json。
+     * 只记录社区安装的案例；写失败只告警，不影响下载与做同款的主流程。
+     */
+    private recordCaseUsage(caseId: string, field: CommunityCaseUsageField): void {
+        if (!this.isInstalled(caseId)) return;
+        try {
+            const usage = readCaseUsageFile(this.usageFile);
+            usage.cases[caseId] = { ...usage.cases[caseId], [field]: new Date().toISOString() };
+            writeCaseUsageFile(this.usageFile, usage);
+        } catch (error) {
+            logger.warn(`[inspiration] failed to record usage for case ${caseId}: ${toErrorMessage(error)}`);
+        }
+    }
+
+    /** 卸载案例后不再保留它的使用时间戳 */
+    private forgetCaseUsage(caseId: string): void {
+        try {
+            const usage = readCaseUsageFile(this.usageFile);
+            if (!(caseId in usage.cases)) return;
+            delete usage.cases[caseId];
+            writeCaseUsageFile(this.usageFile, usage);
+        } catch (error) {
+            logger.warn(`[inspiration] failed to clear usage for case ${caseId}: ${toErrorMessage(error)}`);
+        }
+    }
+
     /** 订阅下载状态变化（节流推送），返回取消订阅函数 */
     onDownloadChange(listener: () => void): () => void {
         this.downloadListeners.add(listener);
@@ -490,6 +726,7 @@ export class CommunityInspirationStore {
             throw new Error(`Case ${caseId} is not installed`);
         }
         fs.rmSync(target, { recursive: true, force: true });
+        this.forgetCaseUsage(caseId);
         // 清掉下载状态并推送：社区卡片回到「下载」而不是残留「已安装」
         if (this.downloads.delete(caseId)) this.notifyDownloadsSoon();
     }
@@ -622,6 +859,7 @@ export class CommunityInspirationStore {
             fs.mkdirSync(path.dirname(targetDir), { recursive: true });
             this.replaceCaseDir(caseRoot, targetDir);
             this.recordInstallChannel(targetDir, channelId);
+            this.recordCaseUsage(manifest.id, 'downloadedAt');
             return manifest;
         } finally {
             try {
@@ -665,11 +903,14 @@ export class CommunityInspirationStore {
         };
 
         const download = async () => {
-            const response = await fetchImpl(url, {
-                redirect: 'follow',
-                headers: { accept: 'application/octet-stream' },
-                signal: controller.signal
-            });
+            // 与清单拉取一样：被网关限流时按统一策略退避重试，其余失败原样抛出
+            const response = await fetchWithRateLimitRetry(() =>
+                fetchImpl(url, {
+                    redirect: 'follow',
+                    headers: { accept: 'application/octet-stream' },
+                    signal: controller.signal
+                })
+            );
             if (!response.ok) {
                 throw new Error(`Download failed with HTTP ${response.status} for ${url}`);
             }
