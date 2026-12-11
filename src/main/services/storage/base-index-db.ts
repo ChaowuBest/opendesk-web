@@ -434,7 +434,8 @@ export class BaseIndexDB implements IBaseIndexDB {
      * 查询所有记录
      */
     async findAll(options?: BaseQueryOptions): Promise<Record<string, any>[]> {
-        let sql = `SELECT * FROM ${this.tableName}`;
+        for (const field of options?.fields ?? []) this.validateField(field);
+        let sql = `SELECT ${options?.fields?.join(', ') || '*'} FROM ${this.tableName}`;
         const params: any[] = [];
 
         if (options?.conditions && options.conditions.length > 0) {

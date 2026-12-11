@@ -217,7 +217,9 @@ function makeSchema(dim, { mode = 'full', fullTextColumns = isFullTextPlatformSu
 }
 
 function exceedsFullTextSizeLimit(file) {
-    return file.size == null ? isFileTooLarge(file.item_id).catch(() => false) : isFileTooLarge(file.item_id, file.size);
+    return file.size == null
+        ? isFileTooLarge(file.item_id).catch(() => false)
+        : isFileTooLarge(file.item_id, file.size);
 }
 
 // ── Default scanner state ──────────────────────────────────────────
@@ -1918,16 +1920,28 @@ class FSStorage {
 
     // ── Delete detection ────────────────────────────────────────────
 
-    async _searchItemsUnderRoot(root) {
+    _subtreeConditions(root) {
         const normalizedRoot = normalizeRootPath(root);
         const prefix = normalizedRoot === '/' ? '/' : `${normalizedRoot}/`;
         const upper = nextLexicographicPrefix(prefix);
 
-        return this.storage.search([
+        return [
             { indexer: 'BaseIndexer', field: 'type', operator: '=', value: 'file' },
             { indexer: 'BaseIndexer', field: 'item_id', operator: '>=', value: prefix },
             { indexer: 'BaseIndexer', field: 'item_id', operator: '<', value: upper }
-        ]);
+        ];
+    }
+
+    async *_fileIndexPages(conditions, fields) {
+        let after;
+        while (true) {
+            const rows = await this.storage.readBasePage(conditions, 500, after, fields);
+            if (!rows.length) return;
+            after = rows[rows.length - 1].item_id;
+            yield rows;
+            await yieldToEventLoop();
+            if (rows.length < 500) return;
+        }
     }
 
     /**
@@ -1943,43 +1957,46 @@ class FSStorage {
         shouldRemove = () => true,
         { deleteEmptyRefs = true, keepEmptyRefsIf = () => false, betweenDeleteBatches } = {}
     ) {
-        const all = await this._searchItemsUnderRoot(root);
+        let deleted = 0;
+        let detached = 0;
+        for await (const page of this._fileIndexPages(this._subtreeConditions(root), ['item_id', 'root_refs'])) {
+            const toUpdate = [];
+            const toDelete = [];
 
-        const toUpdate = [];
-        const toDelete = [];
+            for (const item of page) {
+                const rootRefs = this._parseRootRefs(item.root_refs);
+                if (!rootRefs.includes(root)) continue;
+                if (!shouldRemove(item.item_id)) continue;
 
-        for (const it of all.items) {
-            const item = it.item;
-            const rootRefs = this._parseRootRefs(item.root_refs);
-            if (!rootRefs.includes(root)) continue;
-            if (!shouldRemove(item.item_id)) continue;
-
-            const newRefs = rootRefs.filter((r) => r !== root);
-            if (newRefs.length === 0) {
-                if (deleteEmptyRefs && !keepEmptyRefsIf(item.item_id)) {
-                    toDelete.push(item.item_id);
+                const newRefs = rootRefs.filter((r) => r !== root);
+                if (newRefs.length === 0) {
+                    if (deleteEmptyRefs && !keepEmptyRefsIf(item.item_id)) {
+                        toDelete.push(item.item_id);
+                    } else {
+                        toUpdate.push({
+                            item_id: item.item_id,
+                            item_type: 'file',
+                            root_refs: JSON.stringify([]),
+                            ref_count: 0
+                        });
+                    }
                 } else {
                     toUpdate.push({
                         item_id: item.item_id,
                         item_type: 'file',
-                        root_refs: JSON.stringify([]),
-                        ref_count: 0
+                        root_refs: JSON.stringify(newRefs),
+                        ref_count: newRefs.length
                     });
                 }
-            } else {
-                toUpdate.push({
-                    item_id: item.item_id,
-                    item_type: 'file',
-                    root_refs: JSON.stringify(newRefs),
-                    ref_count: newRefs.length
-                });
             }
+
+            if (toDelete.length > 0) await this.storage.delete(toDelete, betweenDeleteBatches);
+            if (toUpdate.length > 0) await this.storage.update(toUpdate, { indexers: ['BaseIndexer'] });
+
+            deleted += toDelete.length;
+            detached += toUpdate.length;
         }
-
-        if (toDelete.length > 0) await this.storage.delete(toDelete, betweenDeleteBatches);
-        if (toUpdate.length > 0) await this.storage.update(toUpdate, { indexers: ['BaseIndexer'] });
-
-        return { deleted: toDelete.length, detached: toUpdate.length };
+        return { deleted, detached };
     }
 
     async detachRootForConfigChange(removedRoot, newEntries) {
@@ -2052,16 +2069,17 @@ class FSStorage {
     async removeOrphanedItems() {
         if (this.isDeferred()) return { deleted: 0 };
         try {
-            const result = await this.storage.search([
-                { indexer: 'BaseIndexer', field: 'type', operator: '=', value: 'file' }
-            ]);
-            const toDelete = result.items
-                .filter((it) => this._parseRootRefs(it.item.root_refs).length === 0 || it.item.ref_count === 0)
-                .map((it) => it.item.item_id);
-
-            if (toDelete.length > 0) await this.storage.delete(toDelete);
-            logger.info(`[filemgr] removeOrphanedItems: delete=${toDelete.length}`);
-            return { deleted: toDelete.length };
+            let deleted = 0;
+            const conditions = [{ indexer: 'BaseIndexer', field: 'type', operator: '=', value: 'file' }];
+            for await (const page of this._fileIndexPages(conditions, ['item_id', 'root_refs', 'ref_count'])) {
+                const ids = page
+                    .filter((item) => !this._parseRootRefs(item.root_refs).length || item.ref_count === 0)
+                    .map((item) => item.item_id);
+                if (ids.length) await this.storage.delete(ids);
+                deleted += ids.length;
+            }
+            logger.info(`[filemgr] removeOrphanedItems: delete=${deleted}`);
+            return { deleted };
         } finally {
             this._clearPerRootCountsCache();
         }

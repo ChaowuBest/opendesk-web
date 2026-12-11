@@ -62,6 +62,28 @@ export function deferred(t) {
     return { promise, resolve, reject };
 }
 
+const matches = (row, conditions = []) =>
+    conditions.every(({ field, operator, value }) => {
+        if (operator === '=') return row[field] === value;
+        if (operator === 'in') return value.includes(row[field]);
+        if (operator === '>=') return row[field] >= value;
+        if (operator === '<') return row[field] < value;
+        if (operator === '>') return row[field] > value;
+        throw Error('fixture: unsupported DB operator ' + operator);
+    });
+
+export function fixturePageReader(rows) {
+    return async (conditions, limit, after, fields) =>
+        [...rows.keys()]
+            .sort()
+            .filter((id) => (after === undefined || id > after) && matches(rows.get(id), conditions))
+            .slice(0, limit)
+            .map((id) => {
+                const row = rows.get(id);
+                return fields ? Object.fromEntries(fields.map((field) => [field, row[field]])) : clone(row);
+            });
+}
+
 export async function fixture(t, names = ['A', 'B'], { start = true, files = ['one.txt'], paused = [] } = {}) {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'filemgr-recovery-'));
     const stateDirectory = path.join(directory, 'state');
@@ -84,19 +106,11 @@ export async function fixture(t, names = ['A', 'B'], { start = true, files = ['o
     const storage = new FSStorage(stateDirectory);
     const rows = new Map();
     const writes = [];
-    const matches = (row, conditions = []) =>
-        conditions.every(({ field, operator, value }) => {
-            if (operator === '=') return row[field] === value;
-            if (operator === 'in') return value.includes(row[field]);
-            if (operator === '>=') return row[field] >= value;
-            if (operator === '<') return row[field] < value;
-            if (operator === '>') return row[field] > value;
-            throw Error('fixture: unsupported DB operator ' + operator);
-        });
     const db = {
         search: async (conditions) => ({
             items: [...rows.values()].filter((row) => matches(row, conditions)).map((item) => ({ item: clone(item) }))
         }),
+        readBasePage: fixturePageReader(rows),
         upsert: async (items) => {
             writes.push(clone(items));
             for (const item of items) rows.set(item.item_id, { ...rows.get(item.item_id), ...clone(item) });

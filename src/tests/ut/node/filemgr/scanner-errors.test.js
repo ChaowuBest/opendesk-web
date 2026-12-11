@@ -10,7 +10,7 @@ import { FSStorage } from '../../../../main/applications/filemgr/storage.js';
 import { handleWorkerRequest } from '../../../../main/applications/worker.js';
 import { BaseStorage } from '../../../../main/services/storage/abstract-storage.js';
 import { scanPath } from './fixture-paths.js';
-import { fixture as recoveryFixture, clone, deferred } from './recovery-fixture.js';
+import { fixture as recoveryFixture, fixturePageReader, clone, deferred } from './recovery-fixture.js';
 import { resolveFilemgrSearchScopeForEntries } from '../../../../main/applications/filemgr/search/indexed.js';
 
 test('fixture paths match Windows scanner separators without rewriting POSIX backslash filenames', () => {
@@ -30,18 +30,7 @@ test('Windows fixture IDs reach the real storage cleanup query while source refe
     ]);
     const storage = Object.create(FSStorage.prototype);
     storage.storage = {
-        search: async (conditions) => ({
-            items: [...rows.values()]
-                .filter((row) =>
-                    conditions.every(({ field, operator, value }) => {
-                        if (operator === '=') return row[field] === value;
-                        if (operator === '>=') return row[field] >= value;
-                        if (operator === '<') return row[field] < value;
-                        throw Error('unexpected fixture query operator');
-                    })
-                )
-                .map((item) => ({ item }))
-        }),
+        readBasePage: fixturePageReader(rows),
         update: async (items) => items.forEach((item) => Object.assign(rows.get(item.item_id), item)),
         delete: async () => assert.fail('shared files must survive source removal')
     };
@@ -72,6 +61,7 @@ async function fixture(t, files = ['bad/old.txt', 'good/live.txt', 'bad-backup/l
             for (const file of files)
                 rows.set(file.path, {
                     item_id: file.path,
+                    type: 'file',
                     modified: file.modified,
                     root_refs: JSON.stringify([source]),
                     ref_count: 1
@@ -79,17 +69,7 @@ async function fixture(t, files = ['bad/old.txt', 'good/live.txt', 'bad-backup/l
             return { saved: files.length, failed: 0, failures: [] };
         },
         storage: {
-            search: async (conditions) => ({
-                items: [...rows.values()]
-                    .filter((item) =>
-                        conditions.every(
-                            (c) =>
-                                c.field !== 'item_id' ||
-                                (c.operator === '>=' ? item.item_id >= c.value : item.item_id < c.value)
-                        )
-                    )
-                    .map((item) => ({ item }))
-            }),
+            readBasePage: fixturePageReader(rows),
             delete: async (ids) => ids.forEach((id) => rows.delete(id)),
             update: async (items) => items.forEach((item) => Object.assign(rows.get(item.item_id), item))
         }
@@ -109,7 +89,7 @@ async function fixture(t, files = ['bad/old.txt', 'good/live.txt', 'bad-backup/l
     t.after(() => scanner.stop());
     const addRow = (file, refs = [root]) => {
         const id = scanPath(path.join(root, file));
-        rows.set(id, { item_id: id, root_refs: JSON.stringify(refs), ref_count: refs.length });
+        rows.set(id, { item_id: id, type: 'file', root_refs: JSON.stringify(refs), ref_count: refs.length });
         return id;
     };
     return { root, state, storage, scanner, rows, addRow, worker };

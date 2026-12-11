@@ -71,7 +71,7 @@ test('A01 reader close failure does not skip stopping other removed roots before
             throw Error('fixture: reader close');
         }
     };
-    t.mock.method(f.db, 'search', async () => {
+    t.mock.method(f.db, 'readBasePage', async () => {
         throw Error('fixture: query failed');
     });
     await assert.rejects(f.worker.applicationConfigChanged(f.config([B])), /query failed/);
@@ -107,7 +107,7 @@ test('A02 partial delete/update failures invalidate counts, preserve shared refs
     assert.equal(f.storage.scannerState.roots[C], undefined);
 });
 
-for (const boundary of ['search', 'delete', 'rename'])
+for (const boundary of ['readBasePage', 'delete', 'rename'])
     test(`A03 remove/readd supersedes at real ${boundary} boundary and rebuilds from actual roots`, async (t) => {
         const f = await fixture(t);
         const [A, B] = f.roots;
@@ -153,11 +153,11 @@ for (const boundary of ['search', 'delete', 'rename'])
 test('A04 empty-config orphan failure remains retryable and does not stay initializing', async (t) => {
     const f = await fixture(t, ['A']);
     const orphan = f.add(f.roots[0], 'orphan.txt', []);
-    const search = f.db.search;
+    const readPage = f.db.readBasePage;
     let failing = true;
-    t.mock.method(f.db, 'search', async (conditions) => {
+    t.mock.method(f.db, 'readBasePage', async (conditions, ...options) => {
         if (failing && conditions.length === 1 && conditions[0].field === 'type') throw Error('fixture: orphan query');
-        return search(conditions);
+        return readPage(conditions, ...options);
     });
     await assert.rejects(f.worker.applicationConfigChanged(f.config([])), /orphan query/);
     assert.equal(f.worker._lastConfig, null);
@@ -330,15 +330,15 @@ for (const boundary of ['queued', 'detach'])
                 await gate.promise;
             });
         else {
-            const search = f.db.search;
+            const readPage = f.db.readBasePage;
             let once = true;
-            t.mock.method(f.db, 'search', async (...args) => {
+            t.mock.method(f.db, 'readBasePage', async (...args) => {
                 if (once) {
                     once = false;
                     entered.resolve();
                     await gate.promise;
                 }
-                return search(...args);
+                return readPage(...args);
             });
         }
         const config = f.worker.applicationConfigChanged(f.config([B]));

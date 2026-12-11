@@ -40,6 +40,7 @@ export type BaseQueryCondition = BaseQueryLeafCondition | { or: BaseQueryLeafCon
 
 // 查询选项接口
 export interface BaseQueryOptions {
+    fields?: readonly string[];
     conditions?: BaseQueryCondition[];
     orderBy?: {
         field: string;
@@ -335,6 +336,14 @@ export class BaseIndexer extends Indexer {
         const totalCount = await this.ensureDB().count(queryConditions);
 
         return { items, totalCount };
+    }
+
+    async readPage(conditions: SearchCondition[], options: Omit<BaseQueryOptions, 'conditions'>) {
+        this.validateOrGroups(conditions);
+        return this.ensureDB().search(
+            conditions.map((condition) => this.toQueryCondition(condition)),
+            options
+        );
     }
 
     async countGrouped(fields: string[], conditions: SearchCondition[]): Promise<BaseCountGroup[]> {

@@ -732,6 +732,17 @@ export class BaseStorage {
         return this.baseIndexer.countGrouped(fields, conditions);
     }
 
+    /** Read a keyset page for index maintenance without counting or joining other indexes. */
+    async readBasePage(conditions: SearchCondition[], limit: number, after?: string, fields?: readonly string[]) {
+        this.ensureUsable();
+        return this.baseIndexer.readPage(
+            after === undefined
+                ? conditions
+                : [...conditions, { indexer: 'BaseIndexer', field: 'item_id', operator: '>', value: after }],
+            { limit, fields, orderBy: { field: 'item_id', direction: 'ASC' } }
+        );
+    }
+
     /**
      * 搜索方法 - 返回 { items, totalCount }
      */

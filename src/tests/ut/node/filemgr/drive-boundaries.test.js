@@ -211,7 +211,7 @@ test('storage prefix queries resolve drive roots while multi-source refs remain 
             }
         };
         for (const root of ['D:', 'D:/', 'D:\\']) {
-            await storage._searchItemsUnderRoot(root);
+            bounds = storage._subtreeConditions(root);
             assert.equal(bounds[1].value, 'D:/');
             await storage._aggregatePerRootCounts(root);
             assert.equal(bounds[1].value, 'D:/');
@@ -221,7 +221,7 @@ test('storage prefix queries resolve drive roots while multi-source refs remain 
             root_refs: JSON.stringify(['D:', 'D:/', 'D:\\', 'D:/nested']),
             ref_count: 4
         };
-        storage.storage.search = async () => ({ items: [{ item: row }] });
+        storage.storage.readBasePage = async () => [row];
         storage.storage.update = async (items) => Object.assign(row, items[0]);
         storage.storage.delete = async () => assert.fail('other refs must protect record');
         await storage.removeDeletedFiles('D:', new Set());

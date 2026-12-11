@@ -649,7 +649,7 @@ async function testSearchItemsUnderRootUsesSubtreeBounds() {
             { indexers: ['BaseIndexer'] }
         );
 
-        const result = await fss._searchItemsUnderRoot(root);
+        const result = await fss.storage.search(fss._subtreeConditions(root));
         const itemIds = result.items.map((it) => it.item.item_id).sort();
         assert.deepEqual(itemIds, [path.join(root, 'a.md'), path.join(root, 'nested', 'b.md')].sort());
     } finally {
@@ -753,6 +753,27 @@ async function testDetachRootForConfigChangeBatchesLargeDeletes() {
         }
         await fss.storage.upsert(items, { indexers: ['BaseIndexer'] });
 
+        const pages = [];
+        const read = fss.storage.readBasePage.bind(fss.storage);
+        fss.storage.readBasePage = async (...args) => {
+            const rows = await read(...args);
+            pages.push(rows.length);
+            if (rows.length) assert.deepEqual(Object.keys(rows[0]).sort(), [...args[3]].sort());
+            return rows;
+        };
+        await fss.removeDeletedFiles(root, new Set(items.map((item) => item.item_id)));
+        assert.deepEqual(pages.splice(0), [500, 500, 200]);
+
+        const orphanRoot = path.join(dir, 'orphan-check');
+        const mixed = Array.from({ length: 1001 }, (_, i) =>
+            makeStoredFileItem(path.join(orphanRoot, String(i)), i % 2 ? [orphanRoot] : [])
+        );
+        await fss.storage.upsert(mixed, { indexers: ['BaseIndexer'] });
+        assert.deepEqual(await fss.removeOrphanedItems(), { deleted: 501 });
+        await fss.removeDeletedFiles(orphanRoot, new Set(), { failedDirectories: new Set([orphanRoot]) });
+        assert.equal((await fss.storage.search(fss._subtreeConditions(orphanRoot))).items.length, 500);
+        pages.length = 0;
+
         const batchSizes = [];
         const originalDelete = fss.storage.baseIndexer.delete.bind(fss.storage.baseIndexer);
         fss.storage.baseIndexer.delete = async (itemIds) => {
@@ -763,8 +784,9 @@ async function testDetachRootForConfigChangeBatchesLargeDeletes() {
 
         await fss.detachRootForConfigChange(root, []);
 
+        assert.deepEqual(pages, [500, 500, 200]);
         assert.deepEqual(batchSizes, Array(12).fill(100));
-        const remaining = await fss._searchItemsUnderRoot(root);
+        const remaining = await fss.storage.search(fss._subtreeConditions(root));
         assert.equal(remaining.items.length, 0, 'large removed root rows should be deleted');
         assert.equal(fss.scannerState.roots[root], undefined);
     } finally {
