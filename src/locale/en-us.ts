@@ -2765,6 +2765,8 @@ export const enUs: Record<string, string> = {
     'renderer.sidebar.runningTasks': 'RECENT',
     'renderer.sidebar.taskList': 'TASKS',
     'renderer.sidebar.taskHistory': 'Task history',
+    'renderer.sidebar.taskHistoryCount': '(${count})',
+    'renderer.sidebar.groupRunningCount': '(${count} running)',
     'renderer.sidebar.pinned': 'Pinned',
     'renderer.sidebar.pinTask': 'Pin task',
     'renderer.sidebar.unpinTask': 'Unpin task',

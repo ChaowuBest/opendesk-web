@@ -22,6 +22,8 @@
     "renderer.sidebar.pinTask": "Görevi sabitle",
     "renderer.sidebar.pinned": "Sabitlenenler",
     "renderer.sidebar.taskHistory": "Görev geçmişi",
+    "renderer.sidebar.taskHistoryCount": "(${count})",
+    "renderer.sidebar.groupRunningCount": "(${count} çalışıyor)",
     "renderer.sidebar.unpinTask": "Görevin sabitlemesini kaldır",
     "renderer.sidebar.pinTaskSaveFailed": "Sabitlenen görevlerdeki değişiklik kaydedilemedi.",
     "renderer.sidebar.pinTaskLoadFailed": "Sabitlenen görevler yüklenemedi. Görevleri toplu olarak silmeden önce uygulamayı yeniden açın.",

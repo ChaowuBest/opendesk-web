@@ -22,6 +22,8 @@
     "renderer.sidebar.pinTask": "Épingler la tâche",
     "renderer.sidebar.pinned": "Épinglées",
     "renderer.sidebar.taskHistory": "Historique des tâches",
+    "renderer.sidebar.taskHistoryCount": "(${count})",
+    "renderer.sidebar.groupRunningCount": "(${count} en cours)",
     "renderer.sidebar.unpinTask": "Désépingler la tâche",
     "renderer.sidebar.pinTaskSaveFailed": "Impossible d’enregistrer la modification des tâches épinglées.",
     "renderer.sidebar.pinTaskLoadFailed": "Impossible de charger les tâches épinglées. Rouvrez l’application avant de supprimer plusieurs tâches.",

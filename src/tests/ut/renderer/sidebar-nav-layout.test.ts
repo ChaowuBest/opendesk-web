@@ -76,6 +76,21 @@ describe('任务历史标题与切换', () => {
         expect(declaration(ruleBody(css, '.sb-history-heading'), 'min-width')).toBe('0');
     });
 
+    it('标题后的任务数量常显且不参与标题省略', () => {
+        const heading = ruleBody(css, '.sb-history-heading');
+        // 标题与数量是同一行的两个片段：标题自身收缩省略，数量永远完整可见
+        expect(declaration(heading, 'display')).toBe('flex');
+        expect(declaration(heading, 'flex')).toBe('1 1 auto');
+        expect(declaration(heading, 'min-width')).toBe('0');
+        expect(declaration(ruleBody(css, '.sb-history-title'), 'text-overflow')).toBe('ellipsis');
+        expect(declaration(ruleBody(css, '.sb-history-title'), 'min-width')).toBe('0');
+        const count = ruleBody(css, '.sb-history-count');
+        expect(declaration(count, 'flex')).toBe('none');
+        // 数量比标题低一档，避免把标题挤成次要信息
+        expect(declaration(count, 'font-size')).toBe('var(--fs-xs)');
+        expect(declaration(count, 'color')).toBe('var(--sb-history-muted)');
+    });
+
     it('两种视图共用紧凑的任务行距', () => {
         const row = ruleBody(css, '.sb-task-row-main');
         expect(declaration(ruleBody(css, '.sb-task-name'), 'font-size')).toBe('var(--fs-md)');
@@ -506,5 +521,109 @@ describe('任务历史子任务分支', () => {
         expect(declaration(connector, 'border-block-end')).toBe('1px solid var(--od-border-strong)');
         const stem = ruleBodiesIncluding(css, '.sb-history-subtask:not(:last-of-type)::before').join(';');
         expect(declaration(stem, 'inset-block')).toBe('0');
+    });
+
+    it('分支箭头与分类标题箭头共用间距、颜色和过渡', () => {
+        // 两处箭头是同一语义（展开/收起一个容器），不该各有一套数值：
+        // 逐条比对而不是各写常量，任一侧改了另一边没跟上都会在这里报出来
+        const groupChevron = ruleBody(css, '.sb-date-title .sb-date-chevron');
+        const branchChevron = ruleBody(css, '.sb-history-branch-chevron');
+        for (const property of ['margin-inline-start', 'inline-size', 'color', 'opacity', 'transform', 'transition']) {
+            expect(declaration(branchChevron, property)).toBe(declaration(groupChevron, property));
+        }
+        // 线宽同理：13px 下共享的 2.5 偏重，两处一起收细
+        expect(declaration(ruleBody(css, '.sb-history-branch-chevron svg'), 'stroke-width')).toBe(
+            declaration(ruleBody(css, '.sb-date-title .sb-date-chevron svg'), 'stroke-width')
+        );
+        // 箭头与文字同一行，靠文字定位；行尾绝对定位会被任务名剩余宽度顶到远离文字的位置
+        expect(declaration(branchChevron, 'position')).toBeUndefined();
+    });
+
+    it('分支箭头盒子钉成正方形，旋转不改变包围盒', () => {
+        // 箭头靠 rotate 表达展开态。盒子不是正方形时（继承任务名的 1.3 行高 →
+        // 宽 12 × 高 15.6），旋转 90° 后包围盒变成 15.6 × 12：
+        // 箭头相对文字右移半个行高（实测 2.7px），观感宽度也和分类箭头对不上。
+        const branchChevron = ruleBody(css, '.sb-history-branch-chevron');
+        expect(declaration(branchChevron, 'inline-size')).toBe('1em');
+        expect(declaration(branchChevron, 'block-size')).toBe('1em');
+        // line-height 必须显式写死：不写就继承任务名的 line-height:1.3
+        expect(declaration(branchChevron, 'line-height')).toBe('1');
+    });
+
+    it('展开态箭头 hover 才淡入，折叠态常显朝右', () => {
+        // 折叠态常显：分支收起后列表里看不到子任务，没有常显箭头就无从发现可以再展开
+        const collapsed = ruleBody(css, ".sb-task-name[aria-expanded='false'] > .sb-history-branch-chevron");
+        expect(declaration(collapsed, 'opacity')).toBe('1');
+        expect(declaration(collapsed, 'transform')).toBe('rotate(0deg)');
+        const hidden = ruleBody(css, '.sb-history-branch-chevron');
+        expect(declaration(hidden, 'opacity')).toBe('0');
+        const reveal = ruleBody(css, '.sb-task-row:hover .sb-history-branch-chevron');
+        expect(declaration(reveal, 'opacity')).toBe('1');
+        const expanded = ruleBody(css, ".sb-task-name[aria-expanded='true'] > .sb-history-branch-chevron");
+        expect(declaration(expanded, 'transform')).toBe('rotate(90deg)');
+    });
+
+    it('不支持 hover 的设备始终显示任务分支箭头', () => {
+        const blocks = [...css.matchAll(/@media\s*\(hover:\s*none\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)];
+        const block = blocks.find((match) => match[1].includes('.sb-task-name > .sb-history-branch-chevron'));
+        expect(declaration(ruleBody(block?.[1] ?? '', '.sb-task-name > .sb-history-branch-chevron'), 'opacity')).toBe(
+            '1'
+        );
+    });
+
+    it('工作空间分组的箭头与日期分组箭头共用间距、颜色和过渡', () => {
+        // 侧边栏里一共有三处折叠（置顶/今天等分类、工作空间文件夹、任务子分支），
+        // 它们都是「标题行 + 可折叠面板」，观感必须同源。
+        const dateChevron = ruleBody(css, '.sb-date-title .sb-date-chevron');
+        const workspaceChevron = ruleBody(css, '.sb-workspace-chevron');
+        for (const property of ['margin-inline-start', 'inline-size', 'color', 'opacity']) {
+            expect(declaration(workspaceChevron, property)).toBe(declaration(dateChevron, property));
+        }
+        // 线宽同样收细一档
+        expect(declaration(ruleBody(css, '.sb-workspace-chevron svg'), 'stroke-width')).toBe(
+            declaration(ruleBody(css, '.sb-date-title .sb-date-chevron svg'), 'stroke-width')
+        );
+        // 旋转写在内部 svg 上：span 继承标题行高，非正方形盒子旋转后包围盒变形，
+        // 箭头会相对文字偏移（任务行分支箭头踩过同一个坑）
+        expect(declaration(ruleBody(css, '.sb-workspace-chevron'), 'transform')).toBeUndefined();
+        expect(
+            declaration(
+                ruleBody(css, '.sb-task-group.is-workspace[open] > summary .sb-workspace-chevron svg'),
+                'transform'
+            )
+        ).toBe('rotate(90deg)');
+    });
+
+    it('工作空间箭头展开态 hover 才淡入，收起态常显朝右', () => {
+        const hidden = ruleBody(css, '.sb-workspace-chevron');
+        expect(declaration(hidden, 'opacity')).toBe('0');
+        const reveal = ruleBody(css, '.sb-task-group.is-workspace > summary:hover .sb-workspace-chevron');
+        expect(declaration(reveal, 'opacity')).toBe('1');
+        // 收起态常显：分组收起后看不到内容，没有常显箭头就无从发现可以点开
+        const collapsed = ruleBody(css, '.sb-task-group.is-workspace:not([open]) > summary .sb-workspace-chevron');
+        expect(declaration(collapsed, 'opacity')).toBe('1');
+    });
+
+    it('工作空间分组收起过程中的 body 保持可见，高度过渡才播得出来', () => {
+        // display:none 会让过渡直接失效（元素不参与布局），
+        // 与日期分组同一机制：.is-animating 期间豁免隐藏，播完由 JS 摘除节点
+        const animating = ruleBody(css, '.sb-task-group.is-workspace:not([open]) > .sb-task-group-body.is-animating');
+        expect(declaration(animating, 'display')).toBe('block');
+        expect(
+            declaration(ruleBody(css, '.sb-task-group.is-workspace:not([open]) > .sb-task-group-body'), 'display')
+        ).toBe('none');
+    });
+
+    it('任务名收窄后箭头仍紧跟在文字右侧，省略号只作用于文字', () => {
+        // 名称块是按钮内部的行内组合，自身不能承担 overflow：否则箭头会被一起裁掉或顶到行尾
+        const name = ruleBody(css, '.sb-task-name');
+        expect(declaration(name, 'overflow')).toBeUndefined();
+        expect(declaration(name, 'text-overflow')).toBeUndefined();
+        expect(declaration(ruleBody(css, 'button.sb-task-name'), 'display')).toBe('flex');
+        // 省略号落在内层文字上
+        const text = ruleBody(css, '.sb-task-name-text');
+        expect(declaration(text, 'overflow')).toBe('hidden');
+        expect(declaration(text, 'text-overflow')).toBe('ellipsis');
+        expect(declaration(text, 'white-space')).toBe('nowrap');
     });
 });

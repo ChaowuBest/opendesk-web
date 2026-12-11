@@ -32,6 +32,7 @@ import { fixedLayerOrigin, visibleViewportRect } from '../utils/window-frame.js'
 import { initFeatureState, isFeatureDisabled, isApplicationDisabledByFeature, onFeaturesChanged } from '../features.js';
 import {
     buildSidebarTaskGroups,
+    countGroupRunningTasks,
     countSidebarVisibleRootTasks,
     getTaskActivityTimestamp,
     getSidebarRecentRootTasks,
@@ -227,7 +228,8 @@ class SideBar extends HTMLElement {
         this._groupPages = new Map();
         this._collapsedHistoryBranch = null;
         this._expandedHistorySubtasksFor = null;
-        this._groupScrollObservers = [];
+        this._groupScrollObservers = new Map();
+        this._appListRequestId = 0;
         /** 任务列表触摸左滑删除手势控制器 */
         this._swipeDeleteController = null;
         /** 任务列表多选/框选控制器 */
@@ -798,6 +800,7 @@ class SideBar extends HTMLElement {
                     class="sb-nav-btn"
                     type="button"
                     title="${this._t('renderer.sidebar.automations')}"
+                    data-sidebar-app="todomgr"
                 >
                     ${AUTOMATION_NAV_ICON}
                     <span data-sidebar-label="automations">${this._t('renderer.sidebar.automations')}</span>
@@ -841,7 +844,7 @@ class SideBar extends HTMLElement {
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><path d="M8 11h.01M12 11h.01M16 11h.01"/></svg>
                     <span class="sb-chat-badge"></span>
                 </button>
-                <button id="sb-collapsed-automation" class="sb-collapsed-btn" type="button" title="${this._t('renderer.sidebar.automations')}">
+                <button id="sb-collapsed-automation" class="sb-collapsed-btn" type="button" title="${this._t('renderer.sidebar.automations')}" data-sidebar-app="todomgr">
                     ${AUTOMATION_NAV_ICON}
                 </button>
                 <button id="sb-collapsed-apps" class="sb-collapsed-btn" type="button" title="${this._t('renderer.sidebar.more')}"
@@ -1329,19 +1332,35 @@ class SideBar extends HTMLElement {
     async reloadApplicationList() {
         const popover = this.querySelector('#app-popover');
         if (!popover) return;
-        popover.innerHTML = '';
+        const requestId = ++this._appListRequestId;
         const appList = await window.applicationRegistryAPI.getApplicationList();
+        if (requestId !== this._appListRequestId) return;
         const visibleApps = appList.filter((app) =>
             isApplicationVisibleInMenu(app, this._experimentalFeatures, 'sidebar')
         );
-        const automationApp = appList.find((app) => app.bundleName === 'todomgr');
-        const hideAutomation = automationApp && !visibleApps.includes(automationApp);
-        this.querySelectorAll('#open-automation-btn, #sb-collapsed-automation').forEach((button) => {
-            button.toggleAttribute('hidden', Boolean(hideAutomation));
+        // 侧边栏一级导航里已占独立入口的应用，不再重复出现在「更多」弹层里。
+        // 约定：导航按钮用 data-sidebar-app 标注对应 bundleName，两个入口的显隐都由此派生，
+        // 新增独立入口时只改按钮标记即可，无需再改这里。
+        const navEntries = [...this.querySelectorAll('[data-sidebar-app]')];
+        const visibleBundles = new Set(visibleApps.map((app) => app.bundleName));
+        for (const button of navEntries) {
+            // 应用被插件禁用/隐藏（主进程给出 showIcon=false）时，一级入口同步消失
+            button.toggleAttribute('hidden', !visibleBundles.has(button.dataset.sidebarApp));
+        }
+        const navBundles = new Set(navEntries.map((button) => button.dataset.sidebarApp));
+        const menuApps = visibleApps.filter((app) => !navBundles.has(app.bundleName));
+        const hasMenuApps = menuApps.length > 0;
+        this.querySelectorAll('#open-apps-btn, #sb-collapsed-apps').forEach((button) => {
+            button.toggleAttribute('hidden', !hasMenuApps);
         });
+        if (!hasMenuApps) {
+            this._dismissAppPopover();
+            popover.replaceChildren();
+            return;
+        }
 
         let gridHtml = '<div class="sb-app-popover-grid">';
-        for (const app of visibleApps) {
+        for (const app of menuApps) {
             const isMailbox = app.bundleName === 'mailbox';
             const iconUrl = app.iconUrl || `./applications/${app.bundleName}/icon.svg`;
             const appSource = app.source || '';
@@ -1545,6 +1564,9 @@ class SideBar extends HTMLElement {
         }
         for (const card of container.querySelectorAll('.sb-history-card.is-current-branch')) {
             card.classList.remove('is-current-branch');
+            const disclosure = card.querySelector('.sb-task-name[aria-expanded]');
+            disclosure?.removeAttribute('aria-expanded');
+            disclosure?.querySelector('.sb-history-branch-chevron')?.remove();
         }
         target.closest('.sb-history-card')?.classList.add('is-current-branch');
         return true;
@@ -2812,9 +2834,14 @@ class SideBar extends HTMLElement {
                 }
                 const disclosure = item.querySelector('.sb-task-name[aria-expanded]');
                 if (disclosure && item.closest('.is-current-branch')) {
-                    this._collapsedHistoryBranch = disclosure.getAttribute('aria-expanded') === 'true' ? taskId : null;
+                    const wasExpanded = disclosure.getAttribute('aria-expanded') === 'true';
+                    this._collapsedHistoryBranch = wasExpanded ? taskId : null;
                     if (taskId === this.currentTaskId) {
-                        this.reloadTaskList();
+                        // 就地切换分支，不走整树重渲染：innerHTML 重建不可见地销毁并重建
+                        // 全部任务行，分支动画只能靠克隆节点补，观感上就是「先卡一下再展开」。
+                        if (!this._toggleHistoryBranchInPlace(item.closest('.sb-history-card'), wasExpanded)) {
+                            this.reloadTaskList();
+                        }
                         return;
                     }
                 }
@@ -2885,7 +2912,9 @@ class SideBar extends HTMLElement {
         const isCurrentTask = task.task_id === this.currentTaskId;
         const isCurrentBranch = isCurrentTask || children.some((child) => child.task_id === this.currentTaskId);
         const branchExpanded = isCurrentBranch && children.length > 0 && this._collapsedHistoryBranch !== task.task_id;
-        const showDisclosure = children.length > 0 && !this._multiSelect;
+        // 箭头只出现在当前打开的任务上：未打开的任务没有可切换的分支形态，
+        // 提前显示箭头会让「这里能展开」成为假提示（点击实际是打开任务）
+        const showDisclosure = isCurrentBranch && children.length > 0 && !this._multiSelect;
         const taskId = escapeHtml(task.task_id);
         const taskName = escapeHtml(
             task.internal && task.task_name === '[记忆更新] 长期记忆'
@@ -2913,7 +2942,7 @@ class SideBar extends HTMLElement {
                     aria-label="${this._t('renderer.sidebar.deleteTask')}">${historyIcon('trash')}</button>
                 <div class="sb-task-row-main">
                     ${resultIcon}
-                    <button type="button" class="sb-task-name"${showDisclosure ? ` aria-expanded="${branchExpanded}"` : ''}>${taskName}${showDisclosure ? `<span class="sb-history-branch-chevron">${CHEVRON_RIGHT_SVG}</span>` : ''}</button>
+                    <button type="button" class="sb-task-name"${showDisclosure ? ` aria-expanded="${branchExpanded}"` : ''}><span class="sb-task-name-text">${taskName}</span>${showDisclosure ? `<span class="sb-history-branch-chevron">${CHEVRON_RIGHT_SVG}</span>` : ''}</button>
                     ${SideBar.buildWaitingTag(task.task_id, this._waitingTaskIds, this._t)}
                     <div class="sb-task-meta">
                         ${this._browserActiveTaskIds.has(task.task_id) ? historyIcon('globe', 'sidebar-browser-icon') : ''}
@@ -2966,12 +2995,29 @@ class SideBar extends HTMLElement {
         </div>`;
     }
 
+    /**
+     * 分组标题后的「(N 运行中)」标记。
+     *
+     * 分类名本身是中性灰，这个标记用底部导航栏激活态的品牌红（--chat-accent）点出
+     * 「本分类里还有任务在跑」。数字为 0 时返回空串，标题与无标记时完全一致。
+     * 计数口径见 countGroupRunningTasks：含子任务，只认 task_status === 'running'。
+     */
+    _groupRunningBadge(group) {
+        const count = countGroupRunningTasks(group);
+        if (count === 0) return '';
+        const text = this._t('renderer.sidebar.groupRunningCount', { count });
+        return `<span class="sb-group-running">${escapeHtml(text)}</span>`;
+    }
+
     _workspaceGroupSummary(group) {
         const label = escapeHtml(this._taskGroupLabel(group));
         const path = escapeHtml(group.workspace || '');
+        // 箭头与日期分组标题（置顶/今天）同一套位置与动画：紧跟分组名，展开态旋成朝下
         return `
             ${historyIcon('folder', 'sb-workspace-icon')}
             <bdi class="sb-workspace-name" title="${label}">${label}</bdi>
+            ${this._groupRunningBadge(group)}
+            <span class="sb-workspace-chevron" aria-hidden="true">${CHEVRON_RIGHT_SVG}</span>
             ${path ? `<bdi dir="ltr" class="sb-workspace-path" title="${path}">${path}</bdi>` : ''}`;
     }
 
@@ -2990,7 +3036,7 @@ class SideBar extends HTMLElement {
         const collapsed = this._collapsedDateGroupIds.has(group.id);
         return `<section class="sb-task-group is-date-group" data-group-id="${id}"${collapsed ? ' data-collapsed' : ''}>
             <button type="button" class="sb-date-title" aria-expanded="${!collapsed}">
-                ${escapeHtml(this._taskGroupLabel(group))}<span class="sb-date-chevron">${CHEVRON_RIGHT_SVG}</span>
+                ${escapeHtml(this._taskGroupLabel(group))}${this._groupRunningBadge(group)}<span class="sb-date-chevron">${CHEVRON_RIGHT_SVG}</span>
             </button>${this._buildTaskGroupBody(group, id, collapsed)}
         </section>`;
     }
@@ -3040,14 +3086,180 @@ class SideBar extends HTMLElement {
 
     _disconnectGroupScrollObservers() {
         this._groupScrollObservers.forEach((observer) => observer.disconnect());
-        this._groupScrollObservers = [];
+        this._groupScrollObservers.clear();
     }
 
-    _setWorkspaceGroupOpen(id, open) {
+    /**
+     * 就地切换工作空间分组的展开态，并带高度过渡动画。
+     *
+     * 之前通过 reloadTaskList() 重建整树，
+     * 分组内容「瞬间出现/瞬间消失」，而置顶/今天等日期分组是 180ms 高度过渡，
+     * 同一个列表里两种折叠手感不一致。这里改成与日期分组同一套做法：
+     * 只在当前 DOM 上插入/动画/移除 body，不触发重渲染。
+     *
+     * 与其他两处（日期分组、子任务分支）共用 _playHeightTransition 的同一条曲线。
+     * 收起后 body 仍从 DOM 摘除（工作空间可能有几十行，保留会白白常驻），
+     * 因此展开时要现场构建 body，并用已记录的 _groupPages 保持分页位置。
+     */
+    _toggleWorkspaceGroupInPlace(details) {
+        const groupId = details.dataset.groupId;
+        const expanding = !details.hasAttribute('open');
+        const existing = details.querySelector(':scope > .sb-task-group-body');
         this._initializedWorkspaceGroups = true;
-        if (open) this._openWorkspaceGroupIds.add(id);
-        else this._openWorkspaceGroupIds.delete(id);
-        this.reloadTaskList();
+
+        if (!expanding) {
+            this._openWorkspaceGroupIds.delete(groupId);
+            if (existing) {
+                const startHeight = existing.getBoundingClientRect().height;
+                existing.setAttribute('inert', '');
+                this._playHeightTransition(existing, startHeight, 0, () => {
+                    existing.querySelectorAll('.sb-load-more').forEach((sentinel) => {
+                        this._groupScrollObservers.get(sentinel)?.disconnect();
+                        this._groupScrollObservers.delete(sentinel);
+                    });
+                    existing.remove();
+                });
+            }
+            details.removeAttribute('open');
+            return;
+        }
+
+        this._openWorkspaceGroupIds.add(groupId);
+        const startHeight = existing?.getBoundingClientRect().height ?? 0;
+        details.setAttribute('open', '');
+        if (existing) {
+            existing.removeAttribute('inert');
+            this._playHeightTransition(existing, startHeight, this._measureNaturalHeight(existing));
+            return;
+        }
+        const group = this._getTaskHistoryGroups().find((candidate) => candidate.id === groupId);
+        if (!group) return;
+        const holder = this.ownerDocument.createElement('div');
+        holder.innerHTML = this._buildTaskGroupBody(group, escapeHtml(group.id));
+        const body = holder.firstElementChild;
+        if (!body) return;
+        details.appendChild(body);
+        // 新插入的节点要先参与布局才量得到自然高度，否则起点恒为 0
+        const targetHeight = body.getBoundingClientRect().height;
+        this._playHeightTransition(body, 0, targetHeight);
+        // 行是刚插入的新节点，需要重新挂一次行内交互（与整树重渲染后的绑定同源）
+        this._bindTaskContent(body);
+        this._multiSelectController?.syncAfterRender();
+        // 翻页哨兵同样要补绑，否则就地展开后「加载更多」无响应
+        const listContainer = this.querySelector('#task-list-container');
+        body.querySelectorAll('.sb-load-more').forEach((sentinel) => {
+            this._bindLoadMoreSentinel(sentinel, listContainer ?? this);
+        });
+    }
+
+    /**
+     * 在指定面板上播放一次 height 过渡，`.is-animating` 期间由 CSS 负责
+     * overflow:clip + transition（见 custom.css 的 .sb-history-branch.is-animating）。
+     *
+     * 周期三处折叠共用：日期分组、工作空间分组、子任务分支。三者都是「一个标题行 +
+     * 一块可折叠面板」，曲线必须是同一条 height 180ms ease，否则观感不一致。
+     *
+     * @param {HTMLElement} panel 要过渡的面板
+     * @param {number} from 起始高度
+     * @param {number} to 目标高度
+     * @param {() => void} [onFinish] 过渡结束（含被取消）时调用
+     */
+    _playHeightTransition(panel, from, to, onFinish) {
+        // 先收掉上一次未完成的过渡并恢复参与布局，反向点击才能从当前可见高度接续
+        panel.classList.remove('is-animating');
+        panel.style.height = `${from}px`;
+        // 先提交起始高度，确保刚插入/刚显示的面板也会触发 CSS 过渡
+        panel.getBoundingClientRect();
+        panel.classList.add('is-animating');
+        panel.style.height = `${to}px`;
+
+        // 反向点击会取消上一条过渡，其 finished 的 reject 分支在 microtask 里晚于
+        // 新过渡启动执行；同一面板上必须核对代际，否则旧回调会剥掉新过渡的
+        // is-animating/height，动画直接跳变
+        const generation = (panel._transitionGeneration ?? 0) + 1;
+        panel._transitionGeneration = generation;
+        const finish = () => {
+            if (panel._transitionGeneration !== generation) return;
+            panel.classList.remove('is-animating');
+            panel.style.removeProperty('height');
+            onFinish?.();
+        };
+        const transition = panel.getAnimations?.().find((animation) => animation.playState === 'running');
+        if (transition) transition.finished.then(finish, finish);
+        else finish();
+    }
+
+    _measureNaturalHeight(panel) {
+        panel.classList.remove('is-animating');
+        panel.style.removeProperty('height');
+        return panel.getBoundingClientRect().height;
+    }
+
+    /**
+     * 就地切换当前任务的分支展开态，不重建整树。
+     *
+     * 之前走 reloadTaskList()：innerHTML 会销毁并重建全部任务行（含运行中任务的圆环、
+     * 时间列重测、滚动位置恢复），分支动画只能事后靠克隆节点补，观感就是点一下先卡顿
+     * 再展开。与日期分组一样改成在当前 DOM 上切分支内容 + 高度过渡。
+     *
+     * @returns {boolean} 是否已就地处理；false 表示调用方应退回整树重渲染
+     */
+    _toggleHistoryBranchInPlace(card, wasExpanded) {
+        if (!card) return false;
+        const branch = card.querySelector(':scope > .sb-history-branch');
+        const disclosure = card.querySelector('.sb-task-name[aria-expanded]');
+        if (!wasExpanded) {
+            // 收起动画还没播完又点开：节点仍在且带着 inert/0 高度，
+            // 必须就地接续展开（从当前可见高度回弹），不能直接 return——
+            // 否则分支会永远卡在 inert + height:0，再也打不开
+            if (branch) {
+                branch.removeAttribute('inert');
+                branch.removeAttribute('aria-hidden');
+                const startHeight = branch.getBoundingClientRect().height;
+                disclosure?.setAttribute('aria-expanded', 'true');
+                this._playHeightTransition(branch, startHeight, this._measureNaturalHeight(branch), () => {
+                    this._revealBranchTail(branch);
+                });
+                return true;
+            }
+            const taskId = card.firstElementChild?.dataset.task_id;
+            const groupId = card.closest('.sb-task-group')?.dataset.groupId;
+            const item = this._getTaskHistoryGroups()
+                .find((group) => group.id === groupId)
+                ?.items.find((candidate) => candidate.task.task_id === taskId);
+            if (!item?.children.length) return false;
+            // 展开：先把分支插进 DOM，再从 0 过渡到它的自然高度
+            const holder = this.ownerDocument.createElement('div');
+            holder.innerHTML = this._buildHistoryBranch(taskId, item.children);
+            const panel = holder.firstElementChild;
+            card.appendChild(panel);
+            disclosure?.setAttribute('aria-expanded', 'true');
+            this._bindTaskContent(panel);
+            const targetHeight = panel.getBoundingClientRect().height;
+            this._playHeightTransition(panel, 0, targetHeight, () => this._revealBranchTail(panel));
+            return true;
+        }
+
+        // 收起：从当前高度过渡到 0，播完再把节点摘掉
+        if (!branch) {
+            disclosure?.setAttribute('aria-expanded', 'false');
+            return true;
+        }
+        disclosure?.setAttribute('aria-expanded', 'false');
+        branch.setAttribute('inert', '');
+        branch.setAttribute('aria-hidden', 'true');
+        const startHeight = branch.getBoundingClientRect().height;
+        this._playHeightTransition(branch, startHeight, 0, () => branch.remove());
+        return true;
+    }
+
+    /** 分支展开后若末尾超出可视区，等过渡播完再补一次定位（提前滚会打断高度动画）。 */
+    _revealBranchTail(panel) {
+        const container = this.querySelector('#task-list-container .sb-task-groups');
+        if (!container || !panel.isConnected || panel.closest('[inert]')) return;
+        if (panel.getBoundingClientRect().bottom > container.getBoundingClientRect().bottom) {
+            panel.scrollIntoView?.({ block: 'nearest' });
+        }
     }
 
     /**
@@ -3055,7 +3267,7 @@ class SideBar extends HTMLElement {
      *
      * 整树 innerHTML 重渲染会打断过渡，因此点击只在当前 DOM 上切 data-collapsed/inert
      * 并在 body 本体上播 height 过渡，不触发重渲染；与子任务分支共用同一条
-     * height 180ms ease 曲线（见 _transitionHistoryBranches 与 .sb-history-branch.is-animating）。
+     * height 180ms ease 曲线（见 _playHeightTransition 与 .sb-history-branch.is-animating）。
      * 时序敏感：目标高度必须在 data-collapsed（触发 display:none）生效前量取，
      * 动画期间靠 .is-animating 豁免 display:none 保持可见，播完才真正隐藏；
      * 再展开无需重建 DOM。
@@ -3065,40 +3277,20 @@ class SideBar extends HTMLElement {
         const body = group.querySelector(':scope > .sb-task-group-body');
         const title = group.querySelector(':scope > .sb-date-title');
         const collapsing = !group.hasAttribute('data-collapsed');
-        // 先结束上一次未完成的过渡，恢复面板参与布局，反向点击也能从当前可见高度接续
-        body.classList.remove('is-animating');
-        body.style.removeProperty('height');
-        // 展开分支要先撤掉 display:none 才量得到目标高度；收起分支在提交前量
-        if (!collapsing) {
+        const startHeight =
+            collapsing || body.classList.contains('is-animating') ? body.getBoundingClientRect().height : 0;
+        if (collapsing) {
+            body.setAttribute('inert', '');
+            this._collapsedDateGroupIds.add(id);
+            this._playHeightTransition(body, startHeight, 0);
+            group.setAttribute('data-collapsed', '');
+        } else {
             group.removeAttribute('data-collapsed');
             body.removeAttribute('inert');
             this._collapsedDateGroupIds.delete(id);
-        }
-        const targetHeight = `${body.getBoundingClientRect().height}px`;
-        body.classList.add('is-animating');
-        body.style.height = collapsing ? targetHeight : '0px';
-        // 先提交起始高度，确保刚显示的面板也会触发 CSS 过渡
-        body.getBoundingClientRect();
-        body.style.height = collapsing ? '0px' : targetHeight;
-        if (collapsing) {
-            group.setAttribute('data-collapsed', '');
-            body.setAttribute('inert', '');
-            this._collapsedDateGroupIds.add(id);
+            this._playHeightTransition(body, startHeight, this._measureNaturalHeight(body));
         }
         title?.setAttribute('aria-expanded', collapsing ? 'false' : 'true');
-        const transition = body.getAnimations?.().find((animation) => animation.playState === 'running');
-        // 反向点击会取消上一条过渡，其 finished 的 reject 分支在 microtask 里晚于
-        // 新过渡启动执行；同一 body 节点上必须核对代际，否则旧回调会剥掉新过渡的
-        // is-animating/height，动画直接跳变
-        const generation = (body._toggleGeneration ?? 0) + 1;
-        body._toggleGeneration = generation;
-        const finish = () => {
-            if (body._toggleGeneration !== generation) return;
-            body.classList.remove('is-animating');
-            body.style.removeProperty('height');
-        };
-        if (transition) transition.finished.then(finish, finish);
-        else finish();
     }
 
     _loadMoreTaskGroup(groupId, restoreFocus = false, previous = false) {
@@ -3126,13 +3318,25 @@ class SideBar extends HTMLElement {
         }
     }
 
-    _bindSidebarTaskControls(container) {
-        container.querySelector('[data-expand-history-subtasks]')?.addEventListener('click', (event) => {
-            this._expandedHistorySubtasksFor = event.currentTarget.dataset.expandHistorySubtasks;
-            this.reloadTaskList({ animateSubtaskExpansion: true });
-            const subtasks = container.querySelectorAll('.is-current-branch .sb-history-subtask');
-            subtasks[HISTORY_SUBTASK_PREVIEW_SIZE]?.focus({ preventScroll: true });
+    _bindTaskContent(container) {
+        this._bindTaskItemEvents(container);
+        container.querySelectorAll('[data-expand-history-subtasks]').forEach((button) => {
+            button.addEventListener('click', () => {
+                this._expandedHistorySubtasksFor = button.dataset.expandHistorySubtasks;
+                this.reloadTaskList({ animateSubtaskExpansion: true });
+                const subtasks = this.querySelectorAll('#task-list-container .is-current-branch .sb-history-subtask');
+                subtasks[HISTORY_SUBTASK_PREVIEW_SIZE]?.focus({ preventScroll: true });
+            });
         });
+        container.querySelectorAll('[data-pin-task]').forEach((button) => {
+            button.addEventListener('click', (event) => {
+                event.stopPropagation();
+                void this._togglePinnedTask(button.dataset.pinTask);
+            });
+        });
+    }
+
+    _bindSidebarTaskControls(container) {
         container.querySelectorAll('[data-task-view]').forEach((button) => {
             button.addEventListener('click', () => {
                 const nextView = button.dataset.taskView;
@@ -3149,22 +3353,14 @@ class SideBar extends HTMLElement {
                 }
             });
         });
-        container.querySelectorAll('[data-pin-task]').forEach((button) => {
-            button.addEventListener('click', (event) => {
-                event.stopPropagation();
-                void this._togglePinnedTask(button.dataset.pinTask);
-            });
-        });
         container.querySelectorAll('.sb-task-group.is-workspace').forEach((details) => {
             const summary = details.querySelector(':scope > summary');
             summary?.addEventListener('click', (event) => {
                 event.preventDefault();
-                const groupId = details.dataset.groupId;
-                this._setWorkspaceGroupOpen(groupId, !details.hasAttribute('open'));
-                const rendered = [...container.querySelectorAll('.sb-task-group.is-workspace')].find(
-                    (group) => group.dataset.groupId === groupId
-                );
-                rendered?.querySelector(':scope > summary')?.focus({ preventScroll: true });
+                // 就地播放高度过渡，与日期分组/子任务分支同一条曲线；
+                // 不做整树重渲染，避免「瞬间闪现」和其他分组的手感不一致
+                this._toggleWorkspaceGroupInPlace(details);
+                summary.focus({ preventScroll: true });
             });
             summary?.addEventListener('contextmenu', (event) => {
                 event.preventDefault();
@@ -3182,30 +3378,41 @@ class SideBar extends HTMLElement {
             });
         });
         container.querySelectorAll('.sb-load-more').forEach((sentinel) => {
-            const groupId = sentinel.dataset.groupId;
-            if (!groupId) return;
-            const previous = sentinel.classList.contains('sb-load-previous');
-            const groupsContainer = container.querySelector('.sb-task-groups');
-            const loadMore = () => {
-                if (sentinel.isConnected)
-                    this._loadMoreTaskGroup(groupId, sentinel === this.ownerDocument.activeElement);
-            };
-            sentinel.addEventListener('click', () => {
-                if (sentinel.isConnected) this._loadMoreTaskGroup(groupId, true, previous);
-            });
-            if (previous) return;
-            const Observer = window.IntersectionObserver ?? globalThis.IntersectionObserver;
-            if (typeof Observer === 'function') {
-                const observer = new Observer(
-                    (entries) => {
-                        if (entries.some((entry) => entry.isIntersecting)) loadMore();
-                    },
-                    { root: groupsContainer, threshold: 0.1 }
-                );
-                observer.observe(sentinel);
-                this._groupScrollObservers.push(observer);
-            }
+            this._bindLoadMoreSentinel(sentinel, container);
         });
+    }
+
+    /**
+     * 给单独一个「加载更多」哨兵挂分页监听。
+     *
+     * 抽成方法是因为工作空间分组的 body 现在可能在点击展开时就地插入 DOM
+     * （见 _toggleWorkspaceGroupInPlace），那些哨兵不在 _bindSidebarTaskControls
+     * 的整容器查询范围内，必须单独补绑，否则就地展开后翻页按钮无响应。
+     */
+    _bindLoadMoreSentinel(sentinel, container) {
+        const groupId = sentinel.dataset.groupId;
+        if (!groupId) return;
+        const previous = sentinel.classList.contains('sb-load-previous');
+        const groupsContainer = container.querySelector('.sb-task-groups');
+        const canLoad = () => sentinel.isConnected && !sentinel.closest('[inert]');
+        const loadMore = () => {
+            if (canLoad()) this._loadMoreTaskGroup(groupId, sentinel === this.ownerDocument.activeElement);
+        };
+        sentinel.addEventListener('click', () => {
+            if (canLoad()) this._loadMoreTaskGroup(groupId, true, previous);
+        });
+        if (previous) return;
+        const Observer = window.IntersectionObserver ?? globalThis.IntersectionObserver;
+        if (typeof Observer === 'function') {
+            const observer = new Observer(
+                (entries) => {
+                    if (entries.some((entry) => entry.isIntersecting)) loadMore();
+                },
+                { root: groupsContainer, threshold: 0.1 }
+            );
+            observer.observe(sentinel);
+            this._groupScrollObservers.set(sentinel, observer);
+        }
     }
 
     _transitionHistoryBranches(groupsContainer, previousBranches, animateSubtaskExpansion) {
@@ -3221,26 +3428,19 @@ class SideBar extends HTMLElement {
                 panel.setAttribute('inert', '');
                 panel.setAttribute('aria-hidden', 'true');
                 card.appendChild(panel);
+                this._bindTaskContent(panel);
             }
             const targetHeight = expanded?.getBoundingClientRect().height ?? 0;
-            panel.classList.remove('is-animating');
-            panel.style.height = `${previous?.height ?? 0}px`;
-            // 先提交起始高度，确保刚插入的分支也会触发 CSS 过渡。
-            panel.getBoundingClientRect();
-            panel.classList.add('is-animating');
-            panel.style.height = `${targetHeight}px`;
-
-            const finish = () => {
-                if (!expanded) {
-                    panel.remove();
-                    return;
-                }
-                panel.classList.remove('is-animating');
-                panel.style.removeProperty('height');
-            };
-            const transition = panel.getAnimations?.()[0];
-            if (transition) transition.finished.then(finish, finish);
-            else finish();
+            this._playHeightTransition(
+                panel,
+                previous?.height ?? 0,
+                targetHeight,
+                expanded
+                    ? undefined
+                    : () => {
+                          panel.remove();
+                      }
+            );
         }
     }
 
@@ -3274,7 +3474,16 @@ class SideBar extends HTMLElement {
                 });
             }
         }
+        // 置顶集合的校正（子任务收敛到根任务、清理已删除任务）由主进程负责：
+        // 渲染进程这里只有分页后的可见任务，用它校正会把不在当前页的置顶误删。
+        const groups = this._getTaskHistoryGroups().filter((group) => group.items.length > 0);
         const title = escapeHtml(this._t('renderer.sidebar.taskHistory'));
+        // 数量与列表同源：分组里的每个 item 就是一个根任务行（子任务挂在分支里不单独计数），
+        // 口径因此和「最近任务」菜单的 countSidebarVisibleRootTasks 一致。无任务时不显示 (0)。
+        const taskCount = groups.reduce((total, group) => total + group.items.length, 0);
+        const count = taskCount
+            ? `<span class="sb-history-count">${escapeHtml(this._t('renderer.sidebar.taskHistoryCount', { count: taskCount }))}</span>`
+            : '';
         const modes = ['workspace', 'time'].map((mode) => {
             const label = this._t(
                 mode === 'time' ? 'renderer.sidebar.viewByTimeShort' : 'renderer.sidebar.viewByWorkspaceShort'
@@ -3282,12 +3491,9 @@ class SideBar extends HTMLElement {
             return `<button type="button" data-task-view="${mode}" aria-pressed="${this._taskView === mode}">${escapeHtml(label)}</button>`;
         });
         listHeader.innerHTML = `
-            <span class="sb-history-heading">${title}</span>
+            <span class="sb-history-heading"><span class="sb-history-title">${title}</span>${count}</span>
             <div class="sb-history-modes" role="group" aria-label="${this._t('renderer.sidebar.taskViewLabel')}">${modes.join('')}</div>`;
 
-        // 置顶集合的校正（子任务收敛到根任务、清理已删除任务）由主进程负责：
-        // 渲染进程这里只有分页后的可见任务，用它校正会把不在当前页的置顶误删。
-        const groups = this._getTaskHistoryGroups().filter((group) => group.items.length > 0);
         if (!viewIsTime && !this._pinnedTasksLoading && !this._initializedWorkspaceGroups) {
             const firstWorkspace = groups.find((group) => group.id.startsWith('workspace:'));
             if (firstWorkspace) {
@@ -3305,7 +3511,7 @@ class SideBar extends HTMLElement {
                 this._expandedHistorySubtasksFor = null;
         }
 
-        this._bindTaskItemEvents(taskListContainer);
+        this._bindTaskContent(taskListContainer);
         this._bindSidebarTaskControls(taskListContainer);
         if (focused?.dataset.taskView) {
             listHeader.querySelector(`[data-task-view="${focused.dataset.taskView}"]`)?.focus();

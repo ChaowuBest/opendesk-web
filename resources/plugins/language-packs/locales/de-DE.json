@@ -22,6 +22,8 @@
     "renderer.sidebar.pinTask": "Aufgabe anheften",
     "renderer.sidebar.pinned": "Angeheftet",
     "renderer.sidebar.taskHistory": "Aufgabenverlauf",
+    "renderer.sidebar.taskHistoryCount": "(${count})",
+    "renderer.sidebar.groupRunningCount": "(${count} läuft)",
     "renderer.sidebar.unpinTask": "Aufgabe lösen",
     "renderer.sidebar.pinTaskSaveFailed": "Die Änderung an den angehefteten Aufgaben konnte nicht gespeichert werden.",
     "renderer.sidebar.pinTaskLoadFailed": "Angeheftete Aufgaben konnten nicht geladen werden. Öffnen Sie die App erneut, bevor Sie mehrere Aufgaben löschen.",

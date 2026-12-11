@@ -2673,6 +2673,8 @@ export const zhCn: Record<string, string> = {
     'renderer.sidebar.runningTasks': '最近任务',
     'renderer.sidebar.taskList': '任务列表',
     'renderer.sidebar.taskHistory': '任务历史',
+    'renderer.sidebar.taskHistoryCount': '(${count})',
+    'renderer.sidebar.groupRunningCount': '(${count} 运行中)',
     'renderer.sidebar.pinned': '置顶',
     'renderer.sidebar.pinTask': '置顶任务',
     'renderer.sidebar.unpinTask': '取消置顶',

@@ -22,6 +22,8 @@
     "renderer.sidebar.pinTask": "タスクをピン留め",
     "renderer.sidebar.pinned": "ピン留め",
     "renderer.sidebar.taskHistory": "タスク履歴",
+    "renderer.sidebar.taskHistoryCount": "(${count})",
+    "renderer.sidebar.groupRunningCount": "(${count} 実行中)",
     "renderer.sidebar.unpinTask": "ピン留めを解除",
     "renderer.sidebar.pinTaskSaveFailed": "タスクのピン留めの変更を保存できませんでした。",
     "renderer.sidebar.pinTaskLoadFailed": "ピン留めされたタスクを読み込めませんでした。タスクを一括削除する前に、アプリを開き直してください。",

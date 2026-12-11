@@ -22,6 +22,8 @@
     "renderer.sidebar.pinTask": "Sematkan tugas",
     "renderer.sidebar.pinned": "Disematkan",
     "renderer.sidebar.taskHistory": "Riwayat tugas",
+    "renderer.sidebar.taskHistoryCount": "(${count})",
+    "renderer.sidebar.groupRunningCount": "(${count} berjalan)",
     "renderer.sidebar.unpinTask": "Lepas sematan tugas",
     "renderer.sidebar.pinTaskSaveFailed": "Perubahan pada tugas yang disematkan tidak dapat disimpan.",
     "renderer.sidebar.pinTaskLoadFailed": "Tugas yang disematkan tidak dapat dimuat. Buka kembali aplikasi sebelum menghapus beberapa tugas sekaligus.",

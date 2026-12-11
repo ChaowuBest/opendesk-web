@@ -22,6 +22,8 @@
     "renderer.sidebar.pinTask": "Закрепить задачу",
     "renderer.sidebar.pinned": "Закреплённые",
     "renderer.sidebar.taskHistory": "История задач",
+    "renderer.sidebar.taskHistoryCount": "(${count})",
+    "renderer.sidebar.groupRunningCount": "(${count} выполняется)",
     "renderer.sidebar.unpinTask": "Открепить задачу",
     "renderer.sidebar.pinTaskSaveFailed": "Не удалось сохранить изменение списка закреплённых задач.",
     "renderer.sidebar.pinTaskLoadFailed": "Не удалось загрузить закреплённые задачи. Откройте приложение заново перед массовым удалением задач.",

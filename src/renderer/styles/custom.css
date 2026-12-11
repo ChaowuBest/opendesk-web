@@ -2271,11 +2271,28 @@ html[data-theme='dark'] .sb-running-spinner {
     padding-inline: var(--sb-content-start-inset) calc(var(--sb-history-end-inset) + var(--sb-history-scroll-rail));
 }
 .sb-history-heading {
-    flex: 1;
+    display: flex;
+    /* 按标题和切换控件的自然宽度分摊收缩，避免长译文把任务数量挤到胶囊下。 */
+    flex: 1 1 auto;
+    min-width: 0;
+    align-items: baseline;
+    /* 数量紧跟标题：全角括号已自带留白，半角括号取 2px 才不显松 */
+    gap: 2px;
+    white-space: nowrap;
+}
+/* 标题自身独占省略：数量作为固定宽度的兄弟节点跟着它，标题过长时只裁标题，
+   数量（如「（12）」）始终完整可见。 */
+.sb-history-title {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+/* 标题后的任务数量只是同一行的补充信息，降一档色与字号，不抢标题的视觉权重 */
+.sb-history-count {
+    flex: none;
+    color: var(--sb-history-muted);
+    font-size: var(--fs-xs);
 }
 .sb-history-heading,
 .sb-date-title,
@@ -2285,6 +2302,21 @@ html[data-theme='dark'] .sb-running-spinner {
     font-weight: 500;
     /* 内置 HarmonyOS Sans 只有常规字重，用细描边让 500 字重可辨。 */
     -webkit-text-stroke-width: 0.2px;
+}
+/* 分组标题后的「(N 运行中)」：分类名是中性灰，只有这串数字用强调色，
+   取底部导航栏激活态同一枚 --chat-accent（浅色 #df4436 / 深色 #e8563f），
+   让「这个分类里还有任务在跑」与「当前所在页面」在侧栏里是同一种视觉语言。
+   字号降一档到 --fs-xs：它只是标题的补充信息，不能盖过分类名本身。
+   字重保持 500 与分类名一致，但去掉分类名那 0.2px 细描边——小字号下描边会让
+   彩色文字发虚，红色本身已经足够醒目。
+   flex:none + nowrap：标题超长时由分类名（.sb-workspace-name）省略，数字始终完整。 */
+.sb-group-running {
+    flex: none;
+    color: var(--chat-accent);
+    font-size: var(--fs-xs);
+    font-weight: 500;
+    white-space: nowrap;
+    -webkit-text-stroke-width: 0;
 }
 .sb-history-modes {
     display: inline-flex;
@@ -2381,6 +2413,15 @@ html[data-theme='dark'] .sb-running-spinner {
 }
 .sb-task-group.is-workspace:not([open]) > .sb-task-group-body {
     display: none;
+}
+/* 收起过程中的 body 需要继续可见才能播高度过渡（与日期分组同机制）：
+   .is-animating 期间豁免 display:none，过渡播完由 JS 摘掉节点 */
+.sb-task-group.is-workspace:not([open]) > .sb-task-group-body.is-animating {
+    display: block;
+}
+/* Chromium 也会通过原生 details 内容盒隐藏关闭的分组。 */
+.sb-task-group.is-workspace:not([open]):has(> .sb-task-group-body.is-animating)::details-content {
+    content-visibility: visible;
 }
 .sb-task-group.is-workspace > .sb-task-group-body {
     margin-block-end: 4px;
@@ -2789,14 +2830,22 @@ button.sb-date-title {
 .sb-task-name {
     flex: 1;
     min-width: 0;
-    overflow: hidden;
     color: var(--sb-history-text);
     font-size: var(--fs-md);
     line-height: 1.3;
+}
+/* 省略号只作用在文字上，箭头跟着文字走而不是钉在行尾 */
+.sb-task-name-text {
+    min-width: 0;
+    overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 button.sb-task-name {
+    /* flex 只给按钮：重命名会把本元素换成 <input class="sb-task-name">，
+       flex 容器会干扰输入框内部的文本布局 */
+    display: flex;
+    align-items: center;
     padding: 0;
     border: 0;
     border-radius: 2px;
@@ -2806,23 +2855,51 @@ button.sb-task-name {
 button.sb-task-name:focus-visible {
     outline: 2px solid var(--chat-accent);
 }
-.sb-task-name[aria-expanded] {
-    position: relative;
-    padding-inline-end: 16px;
-}
+/* 分支箭头与日期分类标题的箭头同一套观感：紧跟文字、按文字色淡一档、
+   hover/焦点才淡入，展开态旋成朝下。间距、颜色、过渡曲线取自
+   .sb-date-title .sb-date-chevron，两处箭头不应各有一套数值。 */
 .sb-history-branch-chevron {
-    position: absolute;
-    inset-block: 0;
-    inset-inline-end: 0;
-    display: grid;
-    place-items: center;
-    color: var(--sb-history-muted);
+    display: inline-block;
+    /* 必须钉成正方形：箭头靠 rotate 表达展开态，盒子若不是正方形，
+       旋转后的包围盒会从「宽 12 × 高 15.6」变成「宽 15.6 × 高 12」，
+       箭头相对文字右移半个行高、且与分类箭头的观感宽度对不上。
+       line-height:1 是这里的关键——不写就会继承任务名的 1.3 行高。 */
+    inline-size: 1em;
+    block-size: 1em;
+    line-height: 1;
+    /* 与任务名拉开一档间距，箭头不是文字的一部分 */
+    margin-inline-start: 5px;
+    flex: none;
+    color: var(--od-text-disabled);
+    opacity: 0;
+    /* 折叠态箭头朝右（可展开），展开态旋成朝下（可收起） */
+    transform: rotate(0deg);
+    transition:
+        opacity 120ms ease,
+        transform 180ms ease;
 }
-[aria-expanded='false'] > .sb-history-branch-chevron:dir(rtl) svg {
+/* 展开态：hover 任务行或用键盘聚焦时才显示箭头，与 .sb-date-title 的展开态一致。
+   不能用 :focus-within：鼠标点击后按钮仍持有焦点，箭头会一直常显，
+   两处箭头的静止态就对不上了。 */
+.sb-task-row:hover .sb-history-branch-chevron,
+.sb-task-name:focus-visible > .sb-history-branch-chevron {
+    opacity: 1;
+}
+.sb-task-name[aria-expanded='true'] > .sb-history-branch-chevron {
+    transform: rotate(90deg);
+}
+/* 折叠态箭头常显（朝右）：分支已收起，没有常显箭头就无从发现这里可以再展开。
+   整体后置：同特异性下覆盖上面的 hover 淡入，折叠+hover 仍保持朝右 */
+.sb-task-name[aria-expanded='false'] > .sb-history-branch-chevron {
+    opacity: 1;
+    transform: rotate(0deg);
+}
+.sb-task-name[aria-expanded='false'] > .sb-history-branch-chevron:dir(rtl) svg {
     transform: scaleX(-1);
 }
-[aria-expanded='true'] > .sb-history-branch-chevron svg {
-    transform: rotate(90deg);
+/* 共享 chevron 的 2.5 线宽是为菜单箭头设计的，13px 下偏重；与分类标题同步收细一档 */
+.sb-history-branch-chevron svg {
+    stroke-width: 2;
 }
 .sb-task-meta {
     display: flex;
@@ -2849,6 +2926,48 @@ button.sb-task-name:focus-visible {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+/* 工作空间分组的展开箭头：位置、间距、颜色、过渡与日期分组标题箭头（置顶/今天）
+   以及任务行的分支箭头完全同源，三处折叠必须是同一种手感。
+   旋转不能加在 span 上：span 会继承 summary 的行高，非正方形盒子旋转后包围盒变形，
+   箭头会相对文字产生偏移（与任务行分支箭头踩过的坑相同），所以转到内部 svg 上。 */
+.sb-workspace-chevron {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    /* 与分组名拉开一档间距，箭头不是文字的一部分 */
+    margin-inline-start: 5px;
+    inline-size: 1em;
+    color: var(--od-text-disabled);
+    opacity: 0;
+    transition: opacity 120ms ease;
+}
+.sb-workspace-chevron svg {
+    transition: transform 180ms ease;
+    stroke-width: 2;
+}
+/* 展开态：hover 标题行或用键盘聚焦时才显示箭头，与日期分组标题一致 */
+.sb-task-group.is-workspace > summary:hover .sb-workspace-chevron,
+.sb-task-group.is-workspace > summary:focus-visible .sb-workspace-chevron {
+    opacity: 1;
+}
+.sb-task-group.is-workspace[open] > summary .sb-workspace-chevron svg {
+    transform: rotate(90deg);
+}
+/* 收起态箭头常显（朝右）：分组收起后列表里看不到内容，没有常显箭头就无从发现可以点开。
+   整体后置：同特异性下覆盖上面的 hover 淡入，收起+hover 仍保持朝右 */
+.sb-task-group.is-workspace:not([open]) > summary .sb-workspace-chevron {
+    opacity: 1;
+}
+.sb-task-group.is-workspace:not([open]) > summary .sb-workspace-chevron:dir(rtl) svg {
+    transform: scaleX(-1);
+}
+/* 触摸设备没有 hover，箭头一律常显（与日期分组标题箭头同一决策） */
+@media (hover: none) {
+    .sb-task-name > .sb-history-branch-chevron,
+    .sb-task-group.is-workspace > summary .sb-workspace-chevron {
+        opacity: 1;
+    }
 }
 .sb-workspace-path {
     min-width: 0;

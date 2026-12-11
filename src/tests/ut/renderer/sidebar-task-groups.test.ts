@@ -1,12 +1,14 @@
 import {
     buildSidebarTaskGroups,
+    countGroupRunningTasks,
     countSidebarVisibleRootTasks,
     getSidebarRecentRootTasks,
     getSidebarRunningTasks,
     isRootTask,
     getSidebarTaskStatus,
     isSidebarTaskVisible,
-    type SidebarTask
+    type SidebarTask,
+    type SidebarTaskGroup
 } from '../../../renderer/sidebarTaskGroups.js';
 
 const now = new Date('2026-07-29T12:00:00');
@@ -398,6 +400,61 @@ describe('getSidebarTaskStatus', () => {
         [{ goal: { status: 'blocked' }, finished_successfully: true }, 'blocked']
     ])('classifies the task snapshot %j as %s', (snapshot, status) => {
         expect(getSidebarTaskStatus(task('t', '2026-07-29T10:00:00', snapshot))).toBe(status);
+    });
+});
+
+describe('countGroupRunningTasks', () => {
+    const groupOf = (ids: string[]) => {
+        const tasks = [
+            task('running-root', '2026-07-29T11:00:00', { task_status: 'running' }),
+            task('running-child', '2026-07-29T11:01:00', { task_status: 'running', parent_id: 'running-root' }),
+            task('waiting-child', '2026-07-29T11:02:00', { task_status: 'waiting', parent_id: 'running-root' }),
+            task('stopped-root', '2026-07-29T09:00:00'),
+            task('done-child', '2026-07-29T09:01:00', { task_status: 'completed', parent_id: 'stopped-root' })
+        ];
+        const roots = tasks.filter((candidate) => !candidate.parent_id && ids.includes(candidate.task_id));
+        const childrenOf = (id: string) => tasks.filter((candidate) => candidate.parent_id === id);
+        return {
+            id: 'today',
+            label: 'today',
+            items: roots.map((root) => ({ task: root, children: childrenOf(root.task_id) }))
+        };
+    };
+
+    test('统计运行中的根任务与子任务', () => {
+        expect(countGroupRunningTasks(groupOf(['running-root', 'stopped-root']))).toBe(2);
+    });
+
+    test('waiting 不算运行中：它的视觉语言是问号而非转圈', () => {
+        // 父任务已结束，两个子任务一个 running 一个 waiting：只计入 running 那个
+        const group: SidebarTaskGroup = {
+            id: 'today',
+            label: 'today',
+            items: [
+                {
+                    task: task('done-parent', '2026-07-29T09:00:00'),
+                    children: [
+                        task('running-child', '2026-07-29T09:01:00', {
+                            task_status: 'running',
+                            parent_id: 'done-parent'
+                        }),
+                        task('waiting-child', '2026-07-29T09:02:00', {
+                            task_status: 'waiting',
+                            parent_id: 'done-parent'
+                        })
+                    ]
+                }
+            ]
+        };
+        expect(countGroupRunningTasks(group)).toBe(1);
+    });
+
+    test('已结束的分组返回 0，标题不显示标记', () => {
+        expect(countGroupRunningTasks(groupOf(['stopped-root']))).toBe(0);
+    });
+
+    test('空分组返回 0', () => {
+        expect(countGroupRunningTasks({ id: 'pinned', label: 'pinned', items: [] })).toBe(0);
     });
 });
 
