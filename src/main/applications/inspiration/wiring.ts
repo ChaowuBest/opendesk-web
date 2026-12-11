@@ -16,7 +16,6 @@ import { GlobalState } from '../../aikernel/states/global.js';
 import { Setting, getOpendeskDirectory } from '../../utils/setting.js';
 import { logger } from '../../utils/logger.js';
 import { broadcastToAllWindows } from '../../utils/electron-ipc.js';
-import { NotificationManager } from '../../utils/notificationmgr.js';
 import { getLocale } from '../../../locale/index.js';
 import { getPlatform } from '../../../platforms/base.js';
 import { registerInspirationHandlers } from './electron.js';
@@ -26,11 +25,10 @@ import {
     INSPIRATION_COMMUNITY_CATALOG_CACHE_FILE
 } from './community.js';
 import { normalizeInspirationChannels, OFFICIAL_INSPIRATION_CHANNEL_ID } from './channels.js';
-import { translateInspiration } from './locale/index.js';
 
 /**
  * inspiration 应用的组合根装配：main.ts 只注入 ipcMain 与 createTask
- * （复用 taskManager:createTask 的任务创建流程），目录布局、通知、广播等
+ * （复用 taskManager:createTask 的任务创建流程），目录布局、广播等
  * 依赖都在本模块收拢，保持 main.ts 对 inspiration 零业务细节。
  */
 export function registerInspirationIntegration(options: {
@@ -68,7 +66,7 @@ export function registerInspirationIntegration(options: {
               };
     };
 
-    registerInspirationHandlers({
+    const inspiration = registerInspirationHandlers({
         ipcMain: options.ipcMain,
         // electron-vite leaves main public assets at the application root, including inside app.asar.
         catalogDirectory: path.join(app.getAppPath(), 'resources', 'main', 'applications', 'inspiration'),
@@ -83,18 +81,8 @@ export function registerInspirationIntegration(options: {
         resolveChannelSource,
         communityFetch: (input, init) => getPlatform().fetch(input as string | URL, init),
         openPath: (filePath) => getPlatform().openPath(filePath),
-        onCommunityDownloadsChanged: (states) => broadcastToAllWindows('inspiration:downloadsChanged', states),
-        onCommunityDownloadFinished: (result) => {
-            const locale = getLocale();
-            const title = translateInspiration(locale, 'inspiration.download.notifyTitle');
-            const message = translateInspiration(
-                locale,
-                result.success ? 'inspiration.download.notifySuccess' : 'inspiration.download.notifyFailed',
-                { name: result.title, error: result.error }
-            );
-            const notifications = NotificationManager.getInstance();
-            if (result.success) notifications.info('inspiration', title, message);
-            else notifications.error('inspiration', title, message);
-        }
+        onCommunityDownloadsChanged: (states) => broadcastToAllWindows('inspiration:downloadsChanged', states)
     });
+    // 应用退出时回收仍在运行的 web 预览服务
+    app.once('quit', () => inspiration.dispose());
 }

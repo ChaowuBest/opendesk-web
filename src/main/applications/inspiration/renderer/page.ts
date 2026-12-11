@@ -9,7 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import type { InspirationCase, InspirationCommunityCaseEntry, InspirationLocalizedText } from '../common.js';
+import type { InspirationCase, InspirationCommunityCaseCard, InspirationLocalizedText } from '../common.js';
 import { INSPIRATION_PREVIEW_PARTITION, localizeInspirationText, OFFICIAL_INSPIRATION_CHANNEL_ID } from '../common.js';
 import type { CommunityDownloadState } from '../community.js';
 import type { InspirationChannelView } from '../channels.js';
@@ -57,14 +57,16 @@ export function resetInspirationSessionChannelId(): void {
  */
 const INSTALLED_TAB_ID = 'installed';
 
+/** web 预览的心跳间隔：主进程以 30 秒为窗口判定预览是否仍在展示，间隔取窗口的一半 */
+const PREVIEW_HEARTBEAT_MS = 15_000;
+
 type LaunchAction = 'task' | 'chat' | 'attach';
 
 /** 已安装案例（内置 + 社区安装）：社区安装的带 installedChannelId（安装来源渠道） */
 type InstalledCase = InspirationCase & { installedChannelId?: string };
 
 /** 目录网格里的卡片来源：内置/已安装案例走完整详情，未安装社区条目走下载详情 */
-type CardModel =
-    { source: 'case'; item: InstalledCase } | { source: 'community'; entry: InspirationCommunityCaseEntry };
+type CardModel = { source: 'case'; item: InstalledCase } | { source: 'community'; entry: InspirationCommunityCaseCard };
 
 export class InspirationPage extends HTMLElement {
     private _cases: InstalledCase[] = [];
@@ -75,8 +77,9 @@ export class InspirationPage extends HTMLElement {
     private _search = '';
     private _selected: InspirationCase | null = null;
     private _previewIndex = 0;
-    private _outputIndex: number | null = null;
     private _previewRevision = 0;
+    /** web 预览展示期间的定时心跳句柄；为 null 表示当前没有需要续期的预览进程 */
+    private _heartbeatTimer: number | null = null;
     /** 当前预览资源在案例内的声明路径；外部打开按钮据此定位文件 */
     private _previewSourcePath = '';
     private _prompt = '';
@@ -88,10 +91,10 @@ export class InspirationPage extends HTMLElement {
     private _requestSignature = '';
     private _targets: { taskId: string; title: string }[] = [];
     private _targetId = '';
-    private _community: InspirationCommunityCaseEntry[] = [];
+    private _community: InspirationCommunityCaseCard[] = [];
     private _downloads = new Map<string, CommunityDownloadState>();
     private _downloadsUnsubscribe?: () => void;
-    private _selectedCommunity: InspirationCommunityCaseEntry | null = null;
+    private _selectedCommunity: InspirationCommunityCaseCard | null = null;
     private _settingUnsubscribe?: () => void;
     /** 灵感社区来源页签列表（含禁用渠道，渲染时过滤）；渠道管理是可选增强，拉不到时保持空 */
     private _channels: InspirationChannelView[] = [];
@@ -112,11 +115,12 @@ export class InspirationPage extends HTMLElement {
         this._settingUnsubscribe = window.settingAPI?.onSettingChanged?.((setting) => {
             const locale = resolveRendererLocale(setting);
             if (locale === this._locale) return;
-            const defaultPrompt = this._selected && this._localize(this._selected.recipe.prompt);
+            const defaultPrompt =
+                this._selected && this._localize(this._selected.recipe.prompt, this._selected.languages);
             this._locale = locale;
             this._t = createInspirationTranslator(locale);
             if (this._selected && this._prompt === defaultPrompt)
-                this._prompt = this._localize(this._selected.recipe.prompt);
+                this._prompt = this._localize(this._selected.recipe.prompt, this._selected.languages);
             this._render();
         });
         this._downloadsUnsubscribe =
@@ -128,6 +132,7 @@ export class InspirationPage extends HTMLElement {
 
     disconnectedCallback(): void {
         this._previewRevision += 1;
+        this._stopWebPreviewHeartbeat();
         this._settingUnsubscribe?.();
         this._downloadsUnsubscribe?.();
         this._downloadsUnsubscribe = undefined;
@@ -159,8 +164,9 @@ export class InspirationPage extends HTMLElement {
         }
     }
 
-    private _localize(value: InspirationLocalizedText): string {
-        return localizeInspirationText(value, this._locale);
+    /** 按界面语言取文案；languages 为案例声明的支持语言，决定回退顺序 */
+    private _localize(value: InspirationLocalizedText, languages?: readonly string[]): string {
+        return localizeInspirationText(value, languages ?? ['zh-CN'], this._locale);
     }
 
     private _label(key: string, params?: Record<string, string | number>): string {
@@ -172,7 +178,7 @@ export class InspirationPage extends HTMLElement {
      * 主进程下载闸门是全局判定，页签只是展示隔离，不能让跨渠道已装的案例
      * 在别的页签里显示一个点了必被拒的下载按钮（与 catalog-common 同口径）。
      */
-    private _installState(entry: InspirationCommunityCaseEntry): InspirationInstallState {
+    private _installState(entry: InspirationCommunityCaseCard): InspirationInstallState {
         const installed = this._cases.find((item) => item.id === entry.id);
         return resolveInspirationInstallState(!!installed, installed?.version, entry.version);
     }
@@ -422,8 +428,8 @@ export class InspirationPage extends HTMLElement {
             const languages = card.source === 'case' ? card.item.languages : card.entry.languages;
             const text =
                 card.source === 'case'
-                    ? `${this._localize(card.item.title)} ${this._localize(card.item.description)} ${card.item.author.name}`
-                    : `${this._localize(card.entry.title)} ${this._localize(card.entry.description)}`;
+                    ? `${this._localize(card.item.title, card.item.languages)} ${this._localize(card.item.description, card.item.languages)} ${this._localize(card.item.author.name, card.item.languages)}`
+                    : `${this._localize(card.entry.title, card.entry.languages)} ${this._localize(card.entry.description, card.entry.languages)}`;
             if (this._category === 'favorites' && (card.source !== 'case' || !this._favorites.has(id))) return false;
             if (!['all', 'favorites'].includes(this._category) && category !== this._category) return false;
             // 语言匹配为精确语义：案例须支持所选语言才保留；选"全部语言"时不按语言过滤
@@ -439,32 +445,39 @@ export class InspirationPage extends HTMLElement {
             : `<div class="inspiration-empty"><h2>${this._label('empty')}</h2><p>${this._label('emptyHint')}</p></div>`;
     }
 
-    private _renderCover(category: string, kindKey: 'recipe' | 'template', title: string): string {
+    /**
+     * 案例封面。thumbnail 为社区清单的缩略图（主进程预取后的 data URL）；未声明或
+     * 下载失败时为 undefined，显示内置默认封面。
+     */
+    private _renderCover(category: string, kindKey: 'recipe' | 'template', title: string, thumbnail?: string): string {
+        if (thumbnail) {
+            return `<div class="inspiration-cover inspiration-cover-${category}" aria-hidden="true"><img class="inspiration-cover-image" src="${escapeHtml(thumbnail)}" alt=""/><span class="inspiration-kind">${this._label(kindKey)}</span></div>`;
+        }
         return `<div class="inspiration-cover inspiration-cover-${category}" aria-hidden="true"><div class="inspiration-cover-window"><div class="inspiration-cover-dots"><i></i><i></i><i></i></div><div class="inspiration-cover-sheet"><div class="inspiration-cover-kicker">${this._label(`category.${category}`)}</div><strong>${escapeHtml(title)}</strong><div class="inspiration-cover-lines"><i></i><i></i></div><div class="inspiration-cover-art"><i></i><i></i><i></i><i></i><i></i></div></div></div><span class="inspiration-kind">${this._label(kindKey)}</span></div>`;
     }
 
     private _renderCaseCard(item: InspirationCase): string {
         return `<article class="inspiration-card" data-case-id="${escapeHtml(item.id)}">
-            <button type="button" class="inspiration-card-open" data-open="${escapeHtml(item.id)}" aria-label="${escapeHtml(this._localize(item.title))}">
-                ${this._renderCover(item.category, item.kind === 'template' ? 'template' : 'recipe', this._localize(item.title))}
-                <div class="inspiration-card-body"><h2>${escapeHtml(this._localize(item.title))}</h2><p>${escapeHtml(this._localize(item.description))}</p></div>
+            <button type="button" class="inspiration-card-open" data-open="${escapeHtml(item.id)}" aria-label="${escapeHtml(this._localize(item.title, item.languages))}">
+                ${this._renderCover(item.category, item.template ? 'template' : 'recipe', this._localize(item.title, item.languages))}
+                <div class="inspiration-card-body"><h2>${escapeHtml(this._localize(item.title, item.languages))}</h2><p>${escapeHtml(this._localize(item.description, item.languages))}</p></div>
             </button>
-            <footer class="inspiration-card-footer"><span>${escapeHtml(item.author.name)}<span class="inspiration-dot">·</span>${this._label('artifactCount', { count: item.outputs.length })}</span><span class="inspiration-language-list">${this._renderLanguageBadges(item.languages)}</span><button type="button" class="inspiration-favorite ${this._favorites.has(item.id) ? 'active' : ''}" data-favorite="${escapeHtml(item.id)}" title="${this._label(this._favorites.has(item.id) ? 'unfavorite' : 'favorite')}" aria-label="${this._label(this._favorites.has(item.id) ? 'unfavorite' : 'favorite')}" aria-pressed="${this._favorites.has(item.id)}">${STAR}</button></footer>
+            <footer class="inspiration-card-footer"><span>${escapeHtml(this._localize(item.author.name, item.languages))}<span class="inspiration-dot">·</span>${this._label('artifactCount', { count: item.outputs.length })}</span><span class="inspiration-language-list">${this._renderLanguageBadges(item.languages)}</span><button type="button" class="inspiration-favorite ${this._favorites.has(item.id) ? 'active' : ''}" data-favorite="${escapeHtml(item.id)}" title="${this._label(this._favorites.has(item.id) ? 'unfavorite' : 'favorite')}" aria-label="${this._label(this._favorites.has(item.id) ? 'unfavorite' : 'favorite')}" aria-pressed="${this._favorites.has(item.id)}">${STAR}</button></footer>
         </article>`;
     }
 
-    private _renderCommunityCard(entry: InspirationCommunityCaseEntry): string {
+    private _renderCommunityCard(entry: InspirationCommunityCaseCard): string {
         return `<article class="inspiration-card" data-case-id="${escapeHtml(entry.id)}">
-            <button type="button" class="inspiration-card-open" data-community-open="${escapeHtml(entry.id)}" aria-label="${escapeHtml(this._localize(entry.title))}">
-                ${this._renderCover(entry.category, entry.kind, this._localize(entry.title))}
-                <div class="inspiration-card-body"><h2>${escapeHtml(this._localize(entry.title))}</h2><p>${escapeHtml(this._localize(entry.description))}</p></div>
+            <button type="button" class="inspiration-card-open" data-community-open="${escapeHtml(entry.id)}" aria-label="${escapeHtml(this._localize(entry.title, entry.languages))}">
+                ${this._renderCover(entry.category, 'recipe', this._localize(entry.title, entry.languages), entry.thumbnail)}
+                <div class="inspiration-card-body"><h2>${escapeHtml(this._localize(entry.title, entry.languages))}</h2><p>${escapeHtml(this._localize(entry.description, entry.languages))}</p></div>
             </button>
             <footer class="inspiration-card-footer"><span class="inspiration-community-badge">${this._label('community')}</span><span class="inspiration-language-list">${this._renderLanguageBadges(entry.languages)}</span>${this._renderDownloadAction(entry, this._installState(entry))}</footer>
         </article>`;
     }
 
     /** 社区条目的动作按钮：未装显示下载 / 可更新显示更新 / 下载中·安装中显示进度 / 已完成 / 失败重试 */
-    private _renderDownloadAction(entry: InspirationCommunityCaseEntry, installState: InspirationInstallState): string {
+    private _renderDownloadAction(entry: InspirationCommunityCaseCard, installState: InspirationInstallState): string {
         const state = this._downloads.get(entry.id);
         if (!state) {
             const actionKey = installState === 'update-available' ? 'update' : 'download';
@@ -483,7 +496,7 @@ export class InspirationPage extends HTMLElement {
         return `<div class="inspiration-download" data-community-state="${escapeHtml(state.caseId)}" role="status"><div class="inspiration-download-bar"${percent === null ? ' data-indeterminate' : ''}><i style="width: ${percent ?? 100}%"></i></div><span>${percent === null ? label : `${label} ${percent}%`}</span></div>`;
     }
 
-    private _renderCommunityDetail(entry: InspirationCommunityCaseEntry): string {
+    private _renderCommunityDetail(entry: InspirationCommunityCaseCard): string {
         const state = this._downloads.get(entry.id);
         const installState = this._installState(entry);
         const installed =
@@ -500,8 +513,8 @@ export class InspirationPage extends HTMLElement {
                 : `<p class="inspiration-field-note" role="alert">${this._label('downloadFailed')}</p><button class="inspiration-button" type="button" data-community-download="${escapeHtml(entry.id)}">${this._label('retry')}</button>`;
         return `<section class="inspiration-detail">
             <header class="inspiration-detail-header"><button type="button" class="inspiration-back" data-back><span aria-hidden="true">←</span>${this._label('back')}</button><span>${this._label(`category.${entry.category}`)}</span></header>
-            <div class="inspiration-detail-body"><div class="inspiration-preview-column">${this._renderCover(entry.category, entry.kind, this._localize(entry.title))}</div>
-            <div class="inspiration-recipe-column"><div class="inspiration-eyebrow">${this._label(entry.kind)}<span class="inspiration-dot">·</span>${this._label('community')}</div><h1>${escapeHtml(this._localize(entry.title))}</h1><p class="inspiration-description">${escapeHtml(this._localize(entry.description))}</p><p class="inspiration-author">${this._label('version', { version })}<span class="inspiration-dot">·</span><span class="inspiration-language-list">${this._renderLanguageBadges(entry.languages)}</span></p>
+            <div class="inspiration-detail-body"><div class="inspiration-preview-column">${this._renderCover(entry.category, 'recipe', this._localize(entry.title, entry.languages), entry.thumbnail)}</div>
+            <div class="inspiration-recipe-column"><div class="inspiration-eyebrow">${this._label('community')}</div><h1>${escapeHtml(this._localize(entry.title, entry.languages))}</h1><p class="inspiration-description">${escapeHtml(this._localize(entry.description, entry.languages))}</p><p class="inspiration-author">${this._label('version', { version })}<span class="inspiration-dot">·</span><span class="inspiration-language-list">${this._renderLanguageBadges(entry.languages)}</span></p>
             <section class="inspiration-section"><h2>${this._label(actionKey)}</h2>${downloadArea}<p class="inspiration-field-note">${this._label('downloadHint')}</p></section>
             </div></div></section>`;
     }
@@ -512,61 +525,37 @@ export class InspirationPage extends HTMLElement {
             item.installedChannelId !== undefined
                 ? `<p class="inspiration-field-note"><button type="button" class="inspiration-text-button" data-community-delete="${escapeHtml(item.id)}">${this._label('uninstall')}</button></p>`
                 : '';
+        // 预览页签与 previewEntries 一一对应：file 按扩展名预览，web 内嵌本地服务页面，command 点击后才执行
+        const previewTabs = item.previewEntries
+            .map((preview, index) => {
+                const active = index === this._previewIndex;
+                const label = escapeHtml(this._localize(preview.title, item.languages));
+                return `<button type="button" data-preview="${index}" class="${active ? 'active' : ''}" aria-pressed="${active}">${label}</button>`;
+            })
+            .join('');
+        const institution = item.institution
+            ? `<span class="inspiration-dot">·</span>${escapeHtml(this._localize(item.institution.name, item.languages))}`
+            : '';
         return `<section class="inspiration-detail">
             <header class="inspiration-detail-header"><button type="button" class="inspiration-back" data-back><span aria-hidden="true">←</span>${this._label('back')}</button><span>${this._label(`category.${item.category}`)}</span><button type="button" class="inspiration-favorite ${this._favorites.has(item.id) ? 'active' : ''}" data-favorite="${escapeHtml(item.id)}" title="${this._label('favorite')}" aria-label="${this._label('favorite')}" aria-pressed="${this._favorites.has(item.id)}">${STAR}</button></header>
-            <div class="inspiration-detail-body"><div class="inspiration-preview-column"><div class="inspiration-preview-heading"><span>${this._label('preview')}</span><div class="inspiration-preview-heading-side"><span class="inspiration-muted" data-preview-note>${this._label('sampleResult')}</span><button type="button" class="inspiration-text-button" data-preview-external title="${this._label('openInBrowser')}" aria-label="${this._label('openInBrowser')}">${this._label('openInBrowser')}</button></div></div><nav class="inspiration-preview-tabs" aria-label="${this._label('preview')}">${item.preview.files.map((file, index) => `<button type="button" data-preview="${index}" class="${this._outputIndex === null && index === this._previewIndex ? 'active' : ''}" aria-pressed="${this._outputIndex === null && index === this._previewIndex}">${escapeHtml(this._localize(file.title))}</button>`).join('')}</nav><div class="inspiration-preview-stage" data-preview-stage></div><div class="inspiration-output-list"><span>${this._label('outputs')}</span>${item.outputs.map((output, index) => this._renderOutput(item, output, index)).join('')}</div></div>
-            <div class="inspiration-recipe-column"><div class="inspiration-eyebrow">${this._label(item.kind === 'template' ? 'template' : 'recipe')}</div><h1>${escapeHtml(this._localize(item.title))}</h1><p class="inspiration-description">${escapeHtml(this._localize(item.description))}</p><p class="inspiration-author">${escapeHtml(item.author.name)}<span class="inspiration-dot">·</span>${this._label('version', { version: item.version })}<span class="inspiration-dot">·</span><span class="inspiration-language-list">${this._renderLanguageBadges(item.languages)}</span></p>
+            <div class="inspiration-detail-body"><div class="inspiration-preview-column"><div class="inspiration-preview-heading"><span>${this._label('preview')}</span><div class="inspiration-preview-heading-side"><span class="inspiration-muted" data-preview-note></span><button type="button" class="inspiration-text-button" data-preview-external hidden title="${this._label('openInBrowser')}" aria-label="${this._label('openInBrowser')}">${this._label('openInBrowser')}</button></div></div><nav class="inspiration-preview-tabs" aria-label="${this._label('preview')}">${previewTabs}</nav><div class="inspiration-preview-stage" data-preview-stage></div><div class="inspiration-output-list"><span>${this._label('outputs')}</span>${item.outputs.map((output) => `<code>${escapeHtml(output.path)}</code>`).join('')}</div></div>
+            <div class="inspiration-recipe-column"><div class="inspiration-eyebrow">${this._label(item.template ? 'template' : 'recipe')}</div><h1>${escapeHtml(this._localize(item.title, item.languages))}</h1><p class="inspiration-description">${escapeHtml(this._localize(item.description, item.languages))}</p><p class="inspiration-author">${escapeHtml(this._localize(item.author.name, item.languages))}${institution}<span class="inspiration-dot">·</span>${this._label('version', { version: item.version })}<span class="inspiration-dot">·</span><span class="inspiration-language-list">${this._renderLanguageBadges(item.languages)}</span></p>
             <div class="inspiration-agent"><strong>${this._label('mainAgent')}</strong><span>${this._label(item.recipe.agentRef ? 'reservedExpert' : 'mainAgentHint')}</span></div>
             ${item.recipe.skills.length ? `<section class="inspiration-section"><h2>${this._label('skills')}</h2><div class="inspiration-skill-list">${item.recipe.skills.map((skill) => `<code>${escapeHtml(skill.bundleName)} / ${escapeHtml(skill.name)}</code>`).join('')}</div></section>` : ''}
             ${this._renderInputs(item)}
-            <section class="inspiration-section"><label class="inspiration-section-title" for="inspiration-prompt">${this._label('prompt')}</label><textarea id="inspiration-prompt" data-prompt rows="7">${escapeHtml(this._prompt)}</textarea><p class="inspiration-field-note">${this._label(item.kind === 'template' ? 'templateHint' : 'promptHint')}</p></section>
+            <section class="inspiration-section"><label class="inspiration-section-title" for="inspiration-prompt">${this._label('prompt')}</label><textarea id="inspiration-prompt" data-prompt rows="7">${escapeHtml(this._prompt)}</textarea><p class="inspiration-field-note">${this._label(item.template ? 'templateHint' : 'promptHint')}</p></section>
             <div class="inspiration-launch-status" data-status role="status" aria-live="polite"></div>
             <div class="inspiration-actions"><button class="inspiration-button inspiration-primary" type="button" data-launch="task">${this._label('makeYours')}${ARROW}</button><button class="inspiration-button" type="button" data-launch="chat">${this._label('sendToChat')}</button><button class="inspiration-button inspiration-secondary" type="button" data-target-picker>${this._label('sendToTask')}</button></div><div data-target-container></div><p class="inspiration-field-note">${this._label('draftHint')}</p>${uninstallArea}
             </div></div></section>`;
     }
 
-    /** 套版案例的预期产物指向运行目录路径；仅映射到声明模板文件的产物可在详情页只读预览 */
-    private _previewableOutput(item: InspirationCase, output: InspirationCase['outputs'][number]): boolean {
-        const template = item.template;
-        return (
-            !!template &&
-            output.path.startsWith('template/') &&
-            template.files.includes(output.path.slice('template/'.length))
-        );
-    }
-
-    /** 配方产物在案例包内没有实体文件；产物名与示例成果同名时可跳转到对应示例预览 */
-    private _samplePreviewIndex(item: InspirationCase, output: InspirationCase['outputs'][number]): number {
-        const name = output.path.split('/').pop() ?? '';
-        if (!name) return -1;
-        return item.preview.files.findIndex((file) => file.path === name || file.path.endsWith(`/${name}`));
-    }
-
-    private _renderOutput(item: InspirationCase, output: InspirationCase['outputs'][number], index: number): string {
-        if (!this._previewableOutput(item, output) && this._samplePreviewIndex(item, output) < 0) {
-            return `<code>${escapeHtml(output.path)}</code>`;
-        }
-        const active = this._outputIndex === index;
-        return `<button type="button" class="inspiration-output-chip${active ? ' active' : ''}" data-output="${index}" title="${this._label('previewOutput')}" aria-label="${this._label('previewOutput')}" aria-pressed="${active}">${escapeHtml(output.path)}</button>`;
-    }
-
+    /** 同步预览页签高亮（切换页签后调用，不整体重绘） */
     private _updatePreviewControls(): void {
         this.querySelectorAll<HTMLButtonElement>('[data-preview]').forEach((element) => {
-            const active = this._outputIndex === null && Number(element.dataset.preview) === this._previewIndex;
+            const active = Number(element.dataset.preview) === this._previewIndex;
             element.classList.toggle('active', active);
             element.setAttribute('aria-pressed', String(active));
         });
-        this.querySelectorAll<HTMLButtonElement>('[data-output]').forEach((element) => {
-            const active = this._outputIndex !== null && Number(element.dataset.output) === this._outputIndex;
-            element.classList.toggle('active', active);
-            element.setAttribute('aria-pressed', String(active));
-        });
-        const note = this.querySelector('[data-preview-note]');
-        if (note) {
-            note.textContent = this._t(
-                `renderer.inspiration.${this._outputIndex === null ? 'sampleResult' : 'outputPreviewNote'}`
-            );
-        }
     }
 
     private _renderInputs(item: InspirationCase): string {
@@ -577,77 +566,94 @@ export class InspirationPage extends HTMLElement {
 
     private async _loadPreview(): Promise<void> {
         const item = this._selected;
-        const output = this._outputIndex === null ? undefined : item?.outputs[this._outputIndex];
-        const file = output === undefined ? item?.preview.files[this._previewIndex] : undefined;
-        const source = output ?? file;
-        const title = output ? this._t('renderer.inspiration.previewOutput') : file ? this._localize(file.title) : '';
+        const preview = item?.previewEntries[this._previewIndex];
         const stage = this.querySelector('[data-preview-stage]');
         const revision = ++this._previewRevision;
-        if (!item || !source || !stage) return;
-        this._previewSourcePath = source.path;
+        // 离开当前页签就停止心跳：主进程在心跳超时后回收不再展示的预览进程
+        this._stopWebPreviewHeartbeat();
+        if (!item || !preview || !stage) return;
+        // 旧 webview 必须先移除：仅从 DOM 摘掉的页面脚本仍会继续跑
+        stage.replaceChildren();
+        this._previewSourcePath = preview.type === 'file' ? preview.path : '';
+        // 「在浏览器中打开」只对案例包内的示例文件有意义
+        this.querySelector('[data-preview-external]')?.toggleAttribute('hidden', preview.type !== 'file');
+        const title = this._localize(preview.title, item.languages);
+        if (preview.type === 'command') {
+            // command 条目不自动执行：用户点击后才运行这条一次性命令
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'inspiration-button inspiration-primary';
+            button.dataset.previewCommand = String(this._previewIndex);
+            button.textContent = this._label('openEntry', { title });
+            const holder = document.createElement('div');
+            holder.className = 'inspiration-status';
+            holder.append(button);
+            stage.replaceChildren(holder);
+            return;
+        }
         stage.innerHTML = `<div class="inspiration-status" role="status">${this._label('loadingPreview')}</div>`;
         try {
-            const result = await window.inspirationAPI.getPreview(item.id, source.path);
-            if (revision !== this._previewRevision || !this.isConnected) return;
-            if ('url' in result) {
-                // 运行态预览（html-live）：资源经自定义协议由主进程按需提供，复用内置浏览器内核执行脚本（如游戏 HTML）。
-                // 独立持久化 partition 隔离站点数据；禁用 nodeIntegration，也不开 allowpopups。
-                const view = document.createElement('webview');
-                view.title = title;
-                view.setAttribute('src', result.url);
-                view.setAttribute('partition', INSPIRATION_PREVIEW_PARTITION);
-                view.setAttribute('webpreferences', 'nodeIntegration=no,contextIsolation=yes');
-                stage.replaceChildren(view);
-            } else if (result.type === 'html') {
-                const frame = document.createElement('iframe');
-                frame.title = title;
-                frame.setAttribute('sandbox', '');
-                frame.setAttribute('referrerpolicy', 'no-referrer');
-                // Previews are read-only artifacts. No scripts, network resources or host origin access.
-                const previewDocument = new window.DOMParser().parseFromString(result.content, 'text/html');
-                previewDocument
-                    .querySelectorAll('script, iframe, object, embed, base, meta[http-equiv]')
-                    .forEach((element) => element.remove());
-                previewDocument.querySelectorAll('a, area').forEach((element) => {
-                    const href = element.getAttribute('href');
-                    // 页内锚点改写为 about:srcdoc 片段：sandboxed srcdoc iframe 的 base URL 继承宿主页面，
-                    // 纯 # 片段会被解析为宿主 URL 而跨域导航加载宿主应用自身；改写后仍做同文档滚动。
-                    // 其余链接一律剥离，防止只读预览跳走。
-                    if (href?.startsWith('#')) {
-                        element.setAttribute('href', `about:srcdoc${href}`);
-                    } else {
-                        element.removeAttribute('href');
-                    }
-                    element.removeAttribute('xlink:href');
-                    element.removeAttribute('target');
-                });
-                previewDocument.querySelectorAll('form').forEach((element) => element.removeAttribute('action'));
-                previewDocument
-                    .querySelectorAll('input, button, select, textarea')
-                    .forEach((element) => element.setAttribute('disabled', ''));
-                const policy = previewDocument.createElement('meta');
-                policy.setAttribute('http-equiv', 'Content-Security-Policy');
-                policy.setAttribute(
-                    'content',
-                    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'"
-                );
-                previewDocument.head.prepend(policy);
-                frame.setAttribute('srcdoc', `<!doctype html>${previewDocument.documentElement.outerHTML}`);
-                stage.replaceChildren(frame);
+            let url: string;
+            if (preview.type === 'web') {
+                url = (await window.inspirationAPI.startWebPreview(item.id, this._previewIndex)).url;
             } else {
-                const content = document.createElement('pre');
-                content.textContent = result.content;
-                stage.replaceChildren(content);
+                const result = await window.inspirationAPI.getPreview(item.id, preview.path);
+                if (result.type !== 'html-live') {
+                    if (revision !== this._previewRevision || !this.isConnected) return;
+                    const content = document.createElement('pre');
+                    content.textContent = result.content;
+                    stage.replaceChildren(content);
+                    return;
+                }
+                url = result.url;
             }
+            if (revision !== this._previewRevision || !this.isConnected) return;
+            // 运行态预览（案例 HTML 或本地 web 服务）：资源经自定义协议由主进程按需提供，
+            // 复用内置浏览器内核执行脚本（如游戏 HTML）。独立持久化 partition 隔离站点数据；
+            // 禁用 nodeIntegration，也不开 allowpopups。
+            const view = document.createElement('webview');
+            view.title = title;
+            view.setAttribute('src', url);
+            view.setAttribute('partition', INSPIRATION_PREVIEW_PARTITION);
+            view.setAttribute('webpreferences', 'nodeIntegration=no,contextIsolation=yes');
+            stage.replaceChildren(view);
+            if (preview.type === 'web') this._startWebPreviewHeartbeat(item.id, this._previewIndex);
         } catch (error) {
             if (revision !== this._previewRevision || !this.isConnected) return;
+            const code = (error as { code?: string } | null)?.code;
             // 超过预览上限的产物重试也不会成功，直接给出明确说明；完整内容仍可在系统默认程序中打开
-            if ((error as { code?: string } | null)?.code === 'fileTooLarge') {
+            if (code === 'fileTooLarge') {
                 stage.innerHTML = `<div class="inspiration-status" role="alert"><p>${this._label('previewTooLarge')}</p><button class="inspiration-button" type="button" data-preview-external>${this._label('openInBrowser')}</button></div>`;
                 return;
             }
-            stage.innerHTML = `<div class="inspiration-status" role="alert"><p>${this._label('previewFailed')}</p><button class="inspiration-button" type="button" data-preview-retry>${this._label('retry')}</button></div>`;
+            const messageKey =
+                code === 'interpreterNotFound'
+                    ? 'interpreterNotFound'
+                    : code === 'previewStartFailed'
+                      ? 'previewStartFailed'
+                      : 'previewFailed';
+            stage.innerHTML = `<div class="inspiration-status" role="alert"><p>${this._t(`renderer.inspiration.${messageKey}`)}</p><button class="inspiration-button" type="button" data-preview-retry>${this._label('retry')}</button></div>`;
         }
+    }
+
+    /** web 预览展示期间定期心跳；主进程收不到心跳即回收预览进程 */
+    private _startWebPreviewHeartbeat(caseId: string, entryIndex: number): void {
+        this._stopWebPreviewHeartbeat();
+        const revision = this._previewRevision;
+        this._heartbeatTimer = window.setInterval(() => {
+            if (revision !== this._previewRevision || !this.isConnected) {
+                this._stopWebPreviewHeartbeat();
+                return;
+            }
+            // 心跳失败不打断展示：预览进程退出时由主进程回收，用户可切回页签重试
+            void window.inspirationAPI.heartbeatWebPreview(caseId, entryIndex).catch(() => undefined);
+        }, PREVIEW_HEARTBEAT_MS);
+    }
+
+    private _stopWebPreviewHeartbeat(): void {
+        if (this._heartbeatTimer === null) return;
+        window.clearInterval(this._heartbeatTimer);
+        this._heartbeatTimer = null;
     }
 
     /** 内嵌沙箱预览跑不了脚本与超限产物：交给系统默认程序（浏览器）打开完整内容 */
@@ -710,13 +716,13 @@ export class InspirationPage extends HTMLElement {
             this._selected = this._cases.find((item) => item.id === id) || null;
             if (!this._selected) return;
             this._previewIndex = 0;
-            this._outputIndex = null;
-            this._prompt = this._localize(this._selected.recipe.prompt);
+            this._prompt = this._localize(this._selected.recipe.prompt, this._selected.languages);
             this._inputPaths = {};
             this._textInputs = {};
             this._useSamples = true;
             this._requestId = null;
             this._targetId = '';
+            this._markCaseViewed(this._selected);
             this._render();
         }
         if (button.dataset.communityOpen) {
@@ -734,31 +740,30 @@ export class InspirationPage extends HTMLElement {
         }
         if (button.hasAttribute('data-back') && !this._launching) {
             this._previewRevision += 1;
+            this._stopWebPreviewHeartbeat();
             this._selected = null;
             this._selectedCommunity = null;
             this._render();
         }
         if (button.dataset.preview !== undefined) {
             this._previewIndex = Number(button.dataset.preview);
-            this._outputIndex = null;
             this._updatePreviewControls();
             void this._loadPreview();
         }
-        if (button.dataset.output !== undefined) {
-            const item = this._selected;
-            const index = Number(button.dataset.output);
-            const output = item?.outputs[index];
-            // 未映射到模板文件的产物若与示例成果同名，点击后跳转到对应示例预览
-            const sample =
-                item && output && !this._previewableOutput(item, output) ? this._samplePreviewIndex(item, output) : -1;
-            if (sample >= 0) {
-                this._previewIndex = sample;
-                this._outputIndex = null;
-            } else {
-                this._outputIndex = index;
-            }
-            this._updatePreviewControls();
-            void this._loadPreview();
+        if (button.dataset.previewCommand !== undefined && this._selected) {
+            // command 条目由用户主动点击触发；失败原因显示在状态条，不打断浏览
+            const caseId = this._selected.id;
+            void window.inspirationAPI
+                .runPreviewCommand(caseId, Number(button.dataset.previewCommand))
+                .catch((error: unknown) => {
+                    const code = (error as { code?: string } | null)?.code;
+                    this._showStatus(
+                        this._t(
+                            `renderer.inspiration.${code === 'interpreterNotFound' ? 'interpreterNotFound' : 'commandStartFailed'}`
+                        ),
+                        true
+                    );
+                });
         }
         if (button.dataset.inputFile && !this._launching) void this._chooseFile(button.dataset.inputFile);
         if (button.dataset.communityDownload) {
@@ -865,7 +870,8 @@ export class InspirationPage extends HTMLElement {
                 this._selectedCommunity = null;
                 this._selected = installed;
                 this._previewIndex = 0;
-                this._prompt = this._localize(installed.recipe.prompt);
+                this._prompt = this._localize(installed.recipe.prompt, installed.languages);
+                this._markCaseViewed(installed);
             }
             this._render();
             return;
@@ -873,7 +879,7 @@ export class InspirationPage extends HTMLElement {
         if (!this._selected) this._renderCards();
     }
 
-    private async _downloadCommunityCase(entry: InspirationCommunityCaseEntry): Promise<void> {
+    private async _downloadCommunityCase(entry: InspirationCommunityCaseCard): Promise<void> {
         try {
             // 记录安装来源渠道，渠道页签据此过滤展示
             await window.inspirationAPI.downloadCase(entry, this._channel);
@@ -909,6 +915,12 @@ export class InspirationPage extends HTMLElement {
         }
     }
 
+    /** 记录「打开详情」时间戳（三个使用时间戳之一）：仅社区安装的案例有记录，记录失败不影响浏览 */
+    private _markCaseViewed(item: InstalledCase): void {
+        if (item.installedChannelId === undefined) return;
+        void window.inspirationAPI.markCaseViewed?.(item.id).catch(() => undefined);
+    }
+
     private _showStatus(message: string, error = false): void {
         const status = this.querySelector<HTMLElement>('[data-status]');
         if (!status) return;
@@ -931,7 +943,9 @@ export class InspirationPage extends HTMLElement {
                     : this._inputPaths[input.id] || (this._useSamples && input.samplePath);
             if (!provided) {
                 this._showStatus(
-                    this._t('renderer.inspiration.inputRequired', { name: this._localize(input.label) }),
+                    this._t('renderer.inspiration.inputRequired', {
+                        name: this._localize(input.label, item.languages)
+                    }),
                     true
                 );
                 return;

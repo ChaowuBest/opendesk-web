@@ -396,6 +396,14 @@ inspiration-page select:focus-visible {
 .inspiration-cover-website .inspiration-cover-art i:nth-child(n + 2) {
     display: none;
 }
+/* 社区清单的缩略图：铺满封面区域并按比例裁切，与内置默认封面同尺寸 */
+.inspiration-cover-image {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
 .inspiration-kind {
     position: absolute;
     top: 12px;

@@ -10,27 +10,25 @@
  */
 
 import type { IpcMain } from 'electron';
+import { z } from 'zod';
 import { InspirationService, InspirationError } from './prepare.js';
 import { setInspirationPreviewCases } from './preview-protocol.js';
 import { ApplicationRegistry } from '../registry.js';
 import { AgentRegistry } from '../../aikernel/agents/registry.js';
 import { SkillRegistry } from '../../aikernel/skill.js';
 import type { TaskManagerState } from '../../aikernel/task/manager.js';
-import { InspirationCommunityCaseEntrySchema, localizeInspirationText } from './common.js';
-import type { InspirationCase, InspirationCommunityCaseEntry } from './common.js';
-import { loadCommunityCatalog, INSPIRATION_COMMUNITY_CATALOG_URL } from './community.js';
-import type { CommunityDownloadState, CommunityInspirationStore, LoadCommunityCatalogOptions } from './community.js';
+import { InspirationCommunityCaseCardSchema } from './common.js';
+import type { InspirationCase, InspirationCommunityCaseCard, InspirationCommunityCaseEntry } from './common.js';
+import {
+    loadCommunityCatalog,
+    INSPIRATION_COMMUNITY_CATALOG_URL,
+    type CommunityDownloadState,
+    type CommunityInspirationStore,
+    type LoadCommunityCatalogOptions
+} from './community.js';
 import { resolveInspirationDownloadBlock } from './catalog-common.js';
-import { toErrorMessage } from '../../../common/utils/error.js';
 import { translateInspiration } from './locale/index.js';
-
-/** 单个社区案例下载结束的结果（主进程据此发系统通知） */
-export interface InspirationCommunityDownloadResult {
-    caseId: string;
-    title: string;
-    success: boolean;
-    error: string;
-}
+import { InspirationPreviewManager } from './preview-manager.js';
 
 /** 一个灵感社区来源的清单加载参数：地址 + 磁盘兜底缓存文件 */
 export interface InspirationChannelSource {
@@ -64,17 +62,22 @@ export interface InspirationElectronOptions {
     /** 清单拉取与案例下载用的 fetch；主进程注入带代理配置的 platform fetch */
     communityFetch?: typeof fetch;
     /** 社区清单加载器；默认请求线上清单，测试可注入桩 */
-    communityCatalogLoader?: (options?: LoadCommunityCatalogOptions) => Promise<InspirationCommunityCaseEntry[]>;
+    communityCatalogLoader?: (options?: LoadCommunityCatalogOptions) => Promise<InspirationCommunityCaseCard[]>;
     /** 用系统默认程序打开文件；主进程注入平台 openPath，测试可注入桩 */
     openPath?: (filePath: string) => Promise<void>;
     /** 下载状态变化回调；主进程据此向所有窗口广播进度 */
     onCommunityDownloadsChanged?: (states: CommunityDownloadState[]) => void;
-    /** 单个案例下载结束回调；主进程据此发系统通知 */
-    onCommunityDownloadFinished?: (result: InspirationCommunityDownloadResult) => void;
+    /** 预览管理器；默认按 PATH 查找解释器并分配空闲端口，测试可注入桩 */
+    previewManager?: InspirationPreviewManager;
+}
+
+/** 注册结果：应用退出时由组合根调用 dispose，回收仍在运行的预览服务 */
+export interface InspirationElectronHandle {
+    dispose: () => void;
 }
 
 /** Register the inspiration IPC surface owned by the inspiration application. */
-export function registerInspirationHandlers(options: InspirationElectronOptions): void {
+export function registerInspirationHandlers(options: InspirationElectronOptions): InspirationElectronHandle {
     const warn = options.warn ?? (() => undefined);
     const ensureFullyLoaded = options.ensureFullyLoaded ?? (() => ApplicationRegistry.ensureFullyLoaded());
     const getMainAgentId = options.getMainAgentId ?? (() => AgentRegistry.getMainAgent().agentId);
@@ -119,8 +122,16 @@ export function registerInspirationHandlers(options: InspirationElectronOptions)
             const taskId = await options.createTask(workspace, taskName);
             if (!taskId) throw new InspirationError('prepareFailed');
             return taskId;
-        }
+        },
+        onCaseReproduced: (caseId) => options.communityStore?.recordCaseReproduced(caseId)
     });
+
+    // web / command 预览的进程管理：按案例目录启动解释器，心跳超时或案例更新/退出时回收
+    const previews =
+        options.previewManager ??
+        new InspirationPreviewManager({
+            resolveTarget: (caseId, entryIndex) => inspiration.resolvePreviewTarget(caseId, entryIndex)
+        });
 
     // 运行态预览协议：登记 id → 案例目录映射，webview 通过自定义协议加载案例资源
     const syncPreviewCases = () => {
@@ -136,7 +147,14 @@ export function registerInspirationHandlers(options: InspirationElectronOptions)
             return { status: 'ok', data: await operation() };
         } catch (error) {
             warn('[inspiration] operation failed', error);
-            return { status: 'error', code: error instanceof InspirationError ? error.code : 'prepareFailed' };
+            // IPC 入参不合法与其他非法请求同样报 invalidRequest，而不是笼统的 prepareFailed
+            const code =
+                error instanceof InspirationError
+                    ? error.code
+                    : error instanceof z.ZodError
+                      ? 'invalidRequest'
+                      : 'prepareFailed';
+            return { status: 'error', code };
         }
     };
 
@@ -148,6 +166,29 @@ export function registerInspirationHandlers(options: InspirationElectronOptions)
         inspirationReply(async () => {
             if (!options.openPath) throw new InspirationError('openUnavailable');
             await options.openPath(await inspiration.openPreviewExternal(caseId, assetPath));
+        })
+    );
+    const caseIdSchema = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+    const previewEntryIndexSchema = z.number().int().min(0).max(19);
+    options.ipcMain.handle('inspiration:startWebPreview', (_event, rawCaseId, rawEntryIndex) =>
+        inspirationReply(async () => {
+            const caseId = caseIdSchema.parse(rawCaseId);
+            const entryIndex = previewEntryIndexSchema.parse(rawEntryIndex);
+            return previews.start(caseId, entryIndex);
+        })
+    );
+    options.ipcMain.handle('inspiration:heartbeatWebPreview', (_event, rawCaseId, rawEntryIndex) =>
+        inspirationReply(async () => {
+            const caseId = caseIdSchema.parse(rawCaseId);
+            const entryIndex = previewEntryIndexSchema.parse(rawEntryIndex);
+            previews.heartbeat(caseId, entryIndex);
+        })
+    );
+    options.ipcMain.handle('inspiration:runPreviewCommand', (_event, rawCaseId, rawEntryIndex) =>
+        inspirationReply(async () => {
+            const caseId = caseIdSchema.parse(rawCaseId);
+            const entryIndex = previewEntryIndexSchema.parse(rawEntryIndex);
+            await previews.runCommand(caseId, entryIndex);
         })
     );
     options.ipcMain.handle('inspiration:prepare', (_event, request) =>
@@ -169,8 +210,6 @@ export function registerInspirationHandlers(options: InspirationElectronOptions)
     );
 
     const communityStore = options.communityStore;
-    const communityTitle = (entry: InspirationCommunityCaseEntry): string =>
-        localizeInspirationText(entry.title, options.locale());
     /**
      * 按渠道加载社区清单：channelId 缺省或指向官方渠道时用官方地址与官方缓存文件；
      * 注入了渠道解析时按解析结果加载（自定义渠道各有自己的地址与缓存文件）。
@@ -215,10 +254,12 @@ export function registerInspirationHandlers(options: InspirationElectronOptions)
     options.ipcMain.handle('inspiration:downloadCase', (_event, rawEntry, channelId?: string) =>
         inspirationReply(async () => {
             if (!communityStore) throw new InspirationError('communityUnavailable');
-            // 渲染层传回的条目必须先过一遍清单 schema，避免被诱导向任意 URL 发起下载
+            // 渲染层传回的条目必须先过一遍清单 schema，避免被诱导向任意 URL 发起下载；
+            // 渲染层附带的缩略图 data URL 不属于清单字段，解析后丢弃
             let entry: InspirationCommunityCaseEntry;
             try {
-                entry = InspirationCommunityCaseEntrySchema.parse(rawEntry);
+                const { thumbnail: _thumbnail, ...card } = InspirationCommunityCaseCardSchema.parse(rawEntry);
+                entry = card;
             } catch {
                 throw new InspirationError('invalidRequest');
             }
@@ -240,7 +281,7 @@ export function registerInspirationHandlers(options: InspirationElectronOptions)
                 entry.version
             );
             if (block) throw new InspirationError(block);
-            // 下载在后台进行，通道立即返回；进度走 downloadsChanged 推送，结果走 finished 回调
+            // 下载在后台进行，通道立即返回；进度与结果都通过下载状态（downloadsChanged）回到渲染层
             void communityStore
                 .downloadCase(entry, { fetchImpl: options.communityFetch, channelId: installChannelId })
                 .then(() => {
@@ -248,20 +289,11 @@ export function registerInspirationHandlers(options: InspirationElectronOptions)
                     inspiration.invalidateCatalog();
                     // 新案例目录可被运行态预览协议解析，需同步登记
                     syncPreviewCases();
-                    options.onCommunityDownloadFinished?.({
-                        caseId: entry.id,
-                        title: communityTitle(entry),
-                        success: true,
-                        error: ''
-                    });
+                    // 更新安装会替换案例目录，旧目录上运行的预览服务必须一并停止
+                    previews.stopCase(entry.id);
                 })
-                .catch((error) => {
-                    options.onCommunityDownloadFinished?.({
-                        caseId: entry.id,
-                        title: communityTitle(entry),
-                        success: false,
-                        error: toErrorMessage(error)
-                    });
+                .catch(() => {
+                    // 下载失败已由 store 记入下载状态并推送给渲染层，这里无需额外处理
                 });
             return { caseId: entry.id };
         })
@@ -287,7 +319,20 @@ export function registerInspirationHandlers(options: InspirationElectronOptions)
             // 案例目录被移除后清掉合并目录缓存并同步预览协议登记，案例列表立刻看不到它
             inspiration.invalidateCatalog();
             syncPreviewCases();
+            // 案例目录已删除，运行在其上的预览服务必须一并停止
+            previews.stopCase(caseId);
             return { caseId };
         })
     );
+    // 打开已安装社区案例的详情时记录时间戳（仅社区安装的案例有记录）
+    options.ipcMain.handle('inspiration:markCaseViewed', (_event, rawCaseId: unknown) =>
+        inspirationReply(async () => {
+            if (!communityStore) throw new InspirationError('communityUnavailable');
+            if (typeof rawCaseId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(rawCaseId)) {
+                throw new InspirationError('invalidRequest');
+            }
+            communityStore.recordCaseOpened(rawCaseId);
+        })
+    );
+    return { dispose: () => previews.stopAll() };
 }

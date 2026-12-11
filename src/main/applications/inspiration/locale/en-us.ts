@@ -82,6 +82,11 @@ export const enUs: Record<string, string> = {
     'renderer.inspiration.loadingPreview': 'Loading result preview…',
     'renderer.inspiration.loadFailed': 'Could not load inspiration. Please try again.',
     'renderer.inspiration.previewFailed': 'Could not load the preview. Please try again.',
+    'renderer.inspiration.previewStartFailed': 'The preview service could not start. Please try again.',
+    'renderer.inspiration.interpreterNotFound':
+        'Node.js or Python was not found. Install it to run this preview, then retry.',
+    'renderer.inspiration.commandStartFailed': 'The command could not start. Please try again.',
+    'renderer.inspiration.openEntry': 'Open ${title}',
     'renderer.inspiration.previewTooLarge': 'This output is too large to preview inline in the details page.',
     'renderer.inspiration.openInBrowser': 'Open in browser',
     'renderer.inspiration.previewExternalFailed': 'Could not open this output in your browser. Please try again.',
@@ -136,9 +141,6 @@ export const enUs: Record<string, string> = {
         'Uninstall "${name}"? Local case files will be removed; you can download it again anytime.',
     'renderer.inspiration.uninstallFailed': 'Uninstall failed. Please retry.',
     'renderer.inspiration.cancel': 'Cancel',
-    'inspiration.download.notifyTitle': 'Inspiration',
-    'inspiration.download.notifySuccess': '${name} has been installed. Try it in Inspiration.',
-    'inspiration.download.notifyFailed': 'Failed to download ${name}: ${error}',
     // Inspiration community sources (channels)
     'app.name': 'Inspiration',
     'app.event.channelsChanged': 'Inspiration community sources changed',

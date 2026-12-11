@@ -39,6 +39,13 @@ export function exposeInspirationAPI({ expose, invoke, on }: InspirationPreloadB
         getPreview: (caseId: string, assetPath: string) => callInspiration('getPreview', caseId, assetPath),
         openPreviewExternal: (caseId: string, assetPath: string) =>
             callInspiration('openPreviewExternal', caseId, assetPath),
+        startWebPreview: (caseId: string, entryIndex: number) =>
+            callInspiration('startWebPreview', caseId, entryIndex) as Promise<{ url: string }>,
+        heartbeatWebPreview: (caseId: string, entryIndex: number) =>
+            callInspiration('heartbeatWebPreview', caseId, entryIndex),
+        runPreviewCommand: (caseId: string, entryIndex: number) =>
+            callInspiration('runPreviewCommand', caseId, entryIndex),
+        markCaseViewed: (caseId: string) => callInspiration('markCaseViewed', caseId),
         listTargets: () => callInspiration('listTargets'),
         prepare: (request: unknown) => callInspiration('prepare', request),
         getCommunityCatalog: (channelId?: string) => callInspiration('getCommunityCatalog', channelId),
