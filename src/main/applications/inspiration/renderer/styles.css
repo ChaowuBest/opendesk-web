@@ -616,23 +616,6 @@ inspiration-page select:focus-visible {
     color: var(--od-text-disabled);
     margin: 13px 0 24px;
 }
-.inspiration-agent {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    background: var(--od-bg-muted);
-    border-radius: 9px;
-    padding: 13px 15px;
-    font-size: 12px;
-}
-.inspiration-agent strong {
-    font-weight: 500;
-}
-.inspiration-agent span {
-    color: var(--od-text-muted);
-    line-height: 1.6;
-    font-size: 11px;
-}
 .inspiration-section {
     margin-top: 24px;
 }

@@ -422,7 +422,7 @@ export class InspirationPage extends HTMLElement {
                 ${this._renderCover(entry.category, 'recipe', this._localize(entry.title, entry.languages), entry.thumbnail)}
                 <div class="inspiration-card-body"><h2>${escapeHtml(this._localize(entry.title, entry.languages))}</h2><p>${escapeHtml(this._localize(entry.description, entry.languages))}</p></div>
             </button>
-            <footer class="inspiration-card-footer"><span class="inspiration-community-badge">${this._label('community')}</span><span class="inspiration-language-list">${this._renderLanguageBadges(entry.languages)}</span>${this._renderDownloadAction(entry, this._installState(entry))}</footer>
+            <footer class="inspiration-card-footer"><span class="inspiration-community-badge">${this._label('community')}</span><span class="inspiration-language-list">${this._renderLanguageBadges(entry.languages)}</span></footer>
         </article>`;
     }
 
@@ -470,11 +470,6 @@ export class InspirationPage extends HTMLElement {
     }
 
     private _renderDetail(item: InstalledCase): string {
-        // installedChannelId 标记案例安装自社区来源：仅这类已装案例提供卸载入口，内置案例不卸载
-        const uninstallArea =
-            item.installedChannelId !== undefined
-                ? `<p class="inspiration-field-note"><button type="button" class="inspiration-text-button" data-community-delete="${escapeHtml(item.id)}">${this._label('uninstall')}</button></p>`
-                : '';
         // 预览页签与 previewEntries 一一对应：file 按扩展名预览，web 内嵌本地服务页面，command 点击后才执行
         const previewTabs = item.previewEntries
             .map((preview, index) => {
@@ -490,12 +485,11 @@ export class InspirationPage extends HTMLElement {
             <header class="inspiration-detail-header"><button type="button" class="inspiration-back" data-back><span aria-hidden="true">←</span>${this._label('back')}</button><span>${this._label(`category.${item.category}`)}</span><button type="button" class="inspiration-favorite ${this._favorites.has(item.id) ? 'active' : ''}" data-favorite="${escapeHtml(item.id)}" title="${this._label('favorite')}" aria-label="${this._label('favorite')}" aria-pressed="${this._favorites.has(item.id)}">${STAR}</button></header>
             <div class="inspiration-detail-body"><div class="inspiration-preview-column"><div class="inspiration-preview-heading"><span>${this._label('preview')}</span><div class="inspiration-preview-heading-side"><span class="inspiration-muted" data-preview-note></span><button type="button" class="inspiration-text-button" data-preview-external hidden title="${this._label('openInBrowser')}" aria-label="${this._label('openInBrowser')}">${this._label('openInBrowser')}</button></div></div><nav class="inspiration-preview-tabs" aria-label="${this._label('preview')}">${previewTabs}</nav><div class="inspiration-preview-stage" data-preview-stage></div><div class="inspiration-output-list"><span>${this._label('outputs')}</span>${item.outputs.map((output) => `<code>${escapeHtml(output)}</code>`).join('')}</div></div>
             <div class="inspiration-recipe-column"><div class="inspiration-eyebrow">${this._label(item.template ? 'template' : 'recipe')}</div><h1>${escapeHtml(this._localize(item.title, item.languages))}</h1><p class="inspiration-description">${escapeHtml(this._localize(item.description, item.languages))}</p><p class="inspiration-author">${escapeHtml(this._localize(item.author.name, item.languages))}${institution}<span class="inspiration-dot">·</span>${this._label('version', { version: item.version })}<span class="inspiration-dot">·</span><span class="inspiration-language-list">${this._renderLanguageBadges(item.languages)}</span></p>
-            <div class="inspiration-agent"><strong>${this._label('mainAgent')}</strong><span>${this._label('mainAgentHint')}</span></div>
             ${item.recipe.skills.length ? `<section class="inspiration-section"><h2>${this._label('skills')}</h2><div class="inspiration-skill-list">${item.recipe.skills.map((skill) => `<code>${escapeHtml(skill.bundleName)} / ${escapeHtml(skill.name)}</code>`).join('')}</div></section>` : ''}
             ${this._renderInputs(item)}
             <section class="inspiration-section"><label class="inspiration-section-title" for="inspiration-prompt">${this._label('prompt')}</label><textarea id="inspiration-prompt" data-prompt rows="7">${escapeHtml(this._prompt)}</textarea><p class="inspiration-field-note">${this._label(item.template ? 'templateHint' : 'promptHint')}</p></section>
             <div class="inspiration-launch-status" data-status role="status" aria-live="polite"></div>
-            <div class="inspiration-actions"><button class="inspiration-button inspiration-primary" type="button" data-launch="task">${this._label('makeYours')}${ARROW}</button><button class="inspiration-button" type="button" data-launch="chat">${this._label('sendToChat')}</button><button class="inspiration-button inspiration-secondary" type="button" data-target-picker>${this._label('sendToTask')}</button></div><div data-target-container></div><p class="inspiration-field-note">${this._label('draftHint')}</p>${uninstallArea}
+            <div class="inspiration-actions"><button class="inspiration-button inspiration-primary" type="button" data-launch="task">${this._label('makeYours')}${ARROW}</button></div><div data-target-container></div><p class="inspiration-field-note">${this._label('draftHint')}</p>
             </div></div></section>`;
     }
 
@@ -511,7 +505,7 @@ export class InspirationPage extends HTMLElement {
     private _renderInputs(item: InspirationCase): string {
         if (!item.inputs.length) return '';
         const hasSamples = item.inputs.some((input) => input.samplePath);
-        return `<section class="inspiration-section"><h2>${this._label('inputs')}</h2>${hasSamples ? `<label class="inspiration-sample-toggle"><input type="checkbox" data-use-samples ${this._useSamples ? 'checked' : ''}/><span>${this._label('useSamples')}</span></label>` : ''}<div class="inspiration-input-list">${item.inputs.map((input) => `<div class="inspiration-input"><label for="inspiration-input-${input.id}">${escapeHtml(this._localize(input.label))}${input.required ? `<span class="inspiration-required">${this._label('required')}</span>` : ''}</label>${input.type === 'text' ? `<input id="inspiration-input-${input.id}" data-text-input="${input.id}" value="${escapeHtml(this._textInputs[input.id] || '')}"/>` : `<div class="inspiration-file-row"><span data-input-name="${input.id}">${escapeHtml(this._inputPaths[input.id]?.split(/[\\/]/).pop() || (this._useSamples && input.samplePath ? this._t('renderer.inspiration.sampleFile', { name: input.samplePath.split('/').pop() || '' }) : this._t('renderer.inspiration.noFile')))}</span><button type="button" class="inspiration-text-button" data-input-file="${input.id}" id="inspiration-input-${input.id}">${this._label('chooseFile')}</button></div>${this._inputPaths[input.id] ? `<button type="button" class="inspiration-text-button" data-clear-input="${input.id}">${this._label('clearFile')}</button>` : ''}`}</div>`).join('')}</div></section>`;
+        return `<section class="inspiration-section">${hasSamples ? `<label class="inspiration-sample-toggle"><input type="checkbox" data-use-samples ${this._useSamples ? 'checked' : ''}/><span>${this._label('useSamples')}</span></label>` : ''}<div class="inspiration-input-list">${item.inputs.map((input) => `<div class="inspiration-input"><label for="inspiration-input-${input.id}">${escapeHtml(this._localize(input.label))}${input.required ? `<span class="inspiration-required">${this._label('required')}</span>` : ''}</label>${input.type === 'text' ? `<input id="inspiration-input-${input.id}" data-text-input="${input.id}" value="${escapeHtml(this._textInputs[input.id] || '')}"/>` : `<div class="inspiration-file-row"><span data-input-name="${input.id}">${escapeHtml(this._inputPaths[input.id]?.split(/[\\/]/).pop() || (this._useSamples && input.samplePath ? this._t('renderer.inspiration.sampleFile', { name: input.samplePath.split('/').pop() || '' }) : this._t('renderer.inspiration.noFile')))}</span><button type="button" class="inspiration-text-button" data-input-file="${input.id}" id="inspiration-input-${input.id}">${this._label('chooseFile')}</button></div>${this._inputPaths[input.id] ? `<button type="button" class="inspiration-text-button" data-clear-input="${input.id}">${this._label('clearFile')}</button>` : ''}`}</div>`).join('')}</div></section>`;
     }
 
     private async _loadPreview(): Promise<void> {

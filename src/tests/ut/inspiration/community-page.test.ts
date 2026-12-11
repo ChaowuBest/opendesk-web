@@ -110,21 +110,18 @@ async function mount() {
     await settle();
 }
 
-test('renders uninstalled community cases with a download action', async () => {
+test('renders community cards without download actions (download moves to the detail page)', async () => {
     await mount();
     expect(typeof downloadsListener).toBe('function');
     expect(page.querySelectorAll('[data-case-id]')).toHaveLength(2);
     const card = page.querySelector('[data-case-id="community-weekly"]');
     expect(card).not.toBeNull();
-    expect(card.querySelector('[data-community-download="community-weekly"]')).not.toBeNull();
-    click('[data-community-download="community-weekly"]');
-    expect(dom.inspirationAPI.downloadCase).toHaveBeenCalledWith(
-        expect.objectContaining({ id: 'community-weekly', sha256: 'a'.repeat(64) }),
-        'official'
-    );
+    // 首页卡片不再展示下载按钮：下载入口收敛到详情页（进入详情自动触发）
+    expect(card.querySelector('[data-community-download="community-weekly"]')).toBeNull();
+    expect(dom.inspirationAPI.downloadCase).not.toHaveBeenCalled();
 });
 
-test('reflects download progress from the snapshot, live pushes and install completion', async () => {
+test('reflects download progress from the snapshot, live pushes and install completion in the detail page', async () => {
     // 清单条目带主进程预取的缩略图：下载安装后首页卡片封面仍应关联同一缩略图
     dom.inspirationAPI.getCommunityCatalog = async () => [
         { ...makeEntry('community-weekly', 'analysis', 'Community weekly'), thumbnail: 'data:image/png;base64,AA' }
@@ -133,6 +130,7 @@ test('reflects download progress from the snapshot, live pushes and install comp
         { caseId: 'community-weekly', status: 'downloading', receivedBytes: 524288, totalBytes: 1048576, error: '' }
     ];
     await mount();
+    click('[data-community-open="community-weekly"]');
     const state = page.querySelector('[data-community-state="community-weekly"]');
     expect(state).not.toBeNull();
     expect(state.textContent).toContain('50%');
@@ -150,8 +148,9 @@ test('reflects download progress from the snapshot, live pushes and install comp
         { caseId: 'community-weekly', status: 'done', receivedBytes: 1048576, totalBytes: 1048576, error: '' }
     ]);
     await settle();
-    expect(page.querySelectorAll('[data-case-id]')).toHaveLength(2);
-    expect(page.querySelector('[data-community-download]')).toBeNull();
+    // 安装完成后详情切换到已装案例（带可编辑配方）
+    expect(page.querySelector('[data-prompt]')).not.toBeNull();
+    click('[data-back]');
     // 安装完成后卡片切到已装案例：封面仍继承清单缩略图，而不是回落到默认封面
     const cover = page.querySelector('[data-case-id="community-weekly"] .inspiration-cover-image');
     expect(cover).not.toBeNull();
@@ -406,20 +405,21 @@ test('downloads carry the entry channel id', async () => {
             : [makeEntry('community-weekly', 'analysis', 'Community weekly')];
     useChannels([makeChannel('official', 'Official community'), makeChannel('channel-1', 'Team community')]);
     await mount();
-    click('[data-community-download="community-extra"]');
-    // 下载请求带上条目自己的来源渠道：安装后历史视图据此归属
+    // 进入详情页自动触发下载：请求带上条目自己的来源渠道，安装后历史视图据此归属
+    click('[data-community-open="community-extra"]');
     expect(dom.inspirationAPI.downloadCase).toHaveBeenCalledWith(
         expect.objectContaining({ id: 'community-extra' }),
         'channel-1'
     );
-    click('[data-community-download="community-weekly"]');
+    click('[data-back]');
+    click('[data-community-open="community-weekly"]');
     expect(dom.inspirationAPI.downloadCase).toHaveBeenCalledWith(
         expect.objectContaining({ id: 'community-weekly' }),
         'official'
     );
 });
 
-test('renders an update action beside the installed case when the catalog version is newer', async () => {
+test('renders an update action in the community detail when the catalog version is newer', async () => {
     dom.inspirationAPI.listCases = async () => [
         makeCase('report', 'analysis', 'Weekly report'),
         { ...makeCase('community-weekly', 'analysis', 'Community weekly'), installedChannelId: 'official' }
@@ -428,8 +428,11 @@ test('renders an update action beside the installed case when the catalog versio
         { ...makeEntry('community-weekly', 'analysis', 'Community weekly'), version: 2 }
     ];
     await mount();
-    // 同名去重：可更新的清单条目（版本更高）替代已装旧版本卡片，目录只显示一份并保留更新入口
+    // 同名去重：可更新的清单条目（版本更高）替代已装旧版本卡片，目录只显示一份
     expect(page.querySelectorAll('[data-case-id="community-weekly"]')).toHaveLength(1);
+    // 首页卡片不再展示更新按钮：更新入口收敛到详情页
+    expect(page.querySelector('[data-community-download="community-weekly"]')).toBeNull();
+    click('[data-community-open="community-weekly"]');
     const update = page.querySelector('[data-community-download="community-weekly"]');
     expect(update).not.toBeNull();
     // 手动更新：按钮文案区别于「下载案例」，点击才发起下载
