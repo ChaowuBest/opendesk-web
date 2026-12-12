@@ -93,6 +93,7 @@ export function serializeTask(task: TaskState): object {
         parent_id: task.parent_id,
         task_name: task.task_name,
         task_status: task.task_status,
+        ...(task.idlePruneAllowed ? { idle_prune_allowed: true } : {}),
         ...(task.internal === true ? { internal: true } : {}),
         model: task.model,
         reasoningEffort: task.reasoningEffort,
@@ -201,7 +202,9 @@ export function normalizeTaskIndexEntry(entry: Record<string, unknown>): Simplif
  * 序列化 TaskState 为 task_list.json 使用的轻量索引对象。
  */
 export function serializeTaskForIndex(task: TaskState): SimplifiedTaskSnapshot {
-    return normalizeTaskIndexEntry(serializeTaskSimplified(task));
+    const index = normalizeTaskIndexEntry(serializeTaskSimplified(task));
+    if (task.idlePruneAllowed && task.isEmptyWaitingTask) index.idle_prune_allowed = true;
+    return index;
 }
 
 /**
@@ -247,6 +250,7 @@ function applyTaskJson(task: TaskState, task_json: any): void {
     const wasRunningAtShutdown = task_json.task_status === 'running';
     task.task_status = task_json.task_status === 'running' ? 'failed' : task_json.task_status;
     task.internal = task_json.internal === true ? true : undefined;
+    task.idlePruneAllowed = task_json.idle_prune_allowed === true;
     task.model = typeof task_json.model === 'string' ? task_json.model : undefined;
     task.reasoningEffort =
         typeof task_json.reasoningEffort === 'string' ? (task_json.reasoningEffort as ReasoningEffort) : undefined;
@@ -361,6 +365,7 @@ export function deserializeTaskFromIndex(
     // 与 deserializeTask 一致：running -> failed
     const rawStatus = indexEntry.task_status as string;
     task.task_status = (rawStatus === 'running' ? 'failed' : rawStatus) as TaskState['task_status'];
+    task.idlePruneAllowed = indexEntry.idle_prune_allowed === true;
     if (indexEntry.internal === true) {
         task.internal = true;
     }

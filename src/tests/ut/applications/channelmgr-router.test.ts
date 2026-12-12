@@ -42,6 +42,17 @@ function makeMessage(text: string): InboundChannelMessage {
 }
 
 describe('ChannelMessageRouter 账号运行模式同步', () => {
+    test('a new channel task leaves waiting when harness preparation fails', async () => {
+        const { router, manager } = createRouter();
+        const initialize = jest.spyOn(manager, 'initHarness').mockRejectedValueOnce(new Error('harness unavailable'));
+        try {
+            await expect(router.routeInboundMessage(makeMessage('start'))).resolves.toMatchObject({ error: true });
+            expect(manager.tasks[0].task_status).toBe('stopped');
+        } finally {
+            initialize.mockRestore();
+        }
+    });
+
     test('渠道上下文不将生成的基础 prompt 持久化为自定义内容', async () => {
         const { router, manager } = createRouter();
 

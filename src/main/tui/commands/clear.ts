@@ -10,7 +10,9 @@
  */
 
 import type { OpenDeskTUI } from '../entry.js';
-import { ConfirmOverlay } from '../components/notice.js';
+import { ConfirmOverlay, InfoOverlay } from '../components/notice.js';
+import { retryTaskIndexOperation } from '../../aikernel/task/index-lock.js';
+import { logger } from '../../utils/logger.js';
 import { t } from '../../../locale/index.js';
 
 function generateChallengeCode(): string {
@@ -36,9 +38,18 @@ export function registerClearCommand(tui: OpenDeskTUI): void {
                 challenge: code,
                 challengeHint: t('confirm.delete.challenge_hint', { code })
             });
-            confirm.show(() => {
-                tui.taskManagerState.clearAllTasks();
-                tui.clearActiveTask();
+            confirm.show(async () => {
+                try {
+                    await retryTaskIndexOperation(() => tui.taskManagerState.clearAllTasks());
+                    tui.clearActiveTask();
+                } catch (error) {
+                    logger.warn(`Failed to clear task history: ${error}`);
+                    new InfoOverlay(tui, {
+                        title: t('confirm.delete.title'),
+                        message: t('clear.failed'),
+                        closeLabel: t('common.close')
+                    }).show();
+                }
             });
         }
     });

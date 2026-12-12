@@ -431,10 +431,7 @@ describe('task-view 窗口隐藏期间的任务更新处理', () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
 
         expect(reload).toHaveBeenCalledTimes(1);
-        expect(consoleError).toHaveBeenCalledWith(
-            'Failed to reload task view after window became visible:',
-            expect.any(Error)
-        );
+        expect(consoleError).toHaveBeenCalledWith('Failed to restore task view memory:', expect.any(Error));
         consoleError.mockRestore();
     });
 });

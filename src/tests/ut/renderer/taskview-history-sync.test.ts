@@ -361,7 +361,10 @@ describe('task-view streaming history sync (copy/export source)', () => {
             expect(input.hasAttribute('data-test-loading')).toBe(false);
             input.dispatchEvent(new CustomEvent('submit', { detail: { message: 'second' } }));
             await new Promise((resolve) => setTimeout(resolve, 0));
-            expect(submitMessage).toHaveBeenCalledWith(taskId, { message: 'second' });
+            expect(submitMessage).toHaveBeenCalledWith(taskId, {
+                message: 'second',
+                submissionId: expect.any(String)
+            });
         } finally {
             finish();
             await submission;

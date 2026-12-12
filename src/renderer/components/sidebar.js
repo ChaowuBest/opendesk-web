@@ -586,10 +586,14 @@ class SideBar extends HTMLElement {
         });
         window.taskManagerAPI
             .subscribeTaskListUpdate((taskList) => {
+                const previousTasks = this.taskList;
                 this.taskList = taskList;
+                const aliveIds = new Set(taskList.map((task) => task.task_id));
+                for (const task of previousTasks) {
+                    if (!aliveIds.has(task.task_id)) window.globalControlAPI?.removeTaskViewCache?.(task.task_id, true);
+                }
                 // 多选态下剔除已消失的任务 id，避免菜单/确认弹窗计数虚高
                 if (this._multiSelect && this._multiSelectIds.size > 0) {
-                    const aliveIds = new Set(taskList.map((task) => task.task_id));
                     const pruned = new Set([...this._multiSelectIds].filter((id) => aliveIds.has(id)));
                     if (pruned.size !== this._multiSelectIds.size) {
                         this._multiSelectIds = pruned;

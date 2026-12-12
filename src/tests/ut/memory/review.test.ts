@@ -71,6 +71,7 @@ describe('联合长期记忆回顾', () => {
 
     test('回顾任务重建工具集后仍保留 updateMemory 原地更新工具', async () => {
         const options = createReviewOptions();
+        jest.spyOn(options.taskManagerState, 'save').mockImplementation(() => {});
         const reviewTask = new TaskState(options.taskManagerState);
         reviewTask.rename(MEMORY_REVIEW_TASK_NAME);
         reviewTask.markAsInternal();
@@ -244,14 +245,13 @@ describe('联合长期记忆回顾', () => {
         blockerFinished.resolve();
         await queue.waitUntilIdle();
 
-        expect(startReviewTask).toHaveBeenNthCalledWith(2, pendingSourceTask, 1, options, 5);
+        expect(startReviewTask).toHaveBeenNthCalledWith(2, pendingSourceTask, 1, options, 5, false);
     });
 
-    test('同一任务运行期间的新请求形成下一批', async () => {
+    test('同一任务只回顾一次，运行期间或完成后的触发均不重复执行', async () => {
         const options = createReviewOptions();
         const sourceTask = new TaskState(options.taskManagerState);
         const firstReviewTask = new TaskState(options.taskManagerState);
-        const secondReviewTask = new TaskState(options.taskManagerState);
         const firstReviewFinished = createDeferred();
 
         sourceTask.chat_context.appendMessage(new UserMessage('message 0'));
@@ -260,27 +260,76 @@ describe('联合长期记忆回顾', () => {
         jest.spyOn(firstReviewTask, 'waitUntilFinished').mockImplementation(async () => {
             await firstReviewFinished.promise;
         });
-        jest.spyOn(secondReviewTask, 'waitUntilFinished').mockResolvedValue();
-        const startReviewTask = jest
-            .fn()
-            .mockResolvedValueOnce(firstReviewTask)
-            .mockResolvedValueOnce(secondReviewTask);
+        const startReviewTask = jest.fn().mockResolvedValue(firstReviewTask);
         const queue = new MemoryReviewQueue(options, startReviewTask);
 
         expect(queue.enqueue(sourceTask, 0)).toBe(true);
         await Promise.resolve();
-        expect(startReviewTask).toHaveBeenNthCalledWith(1, sourceTask, 0, options, 2);
+        expect(startReviewTask).toHaveBeenNthCalledWith(1, sourceTask, 0, options, 2, false);
 
         sourceTask.chat_context.appendMessage(new UserMessage('message 2'));
         sourceTask.chat_context.appendMessage(new UserMessage('message 3'));
-        expect(queue.enqueue(sourceTask, 2)).toBe(true);
+        expect(queue.enqueue(sourceTask, 2)).toBe(false);
         expect(startReviewTask).toHaveBeenCalledTimes(1);
 
         firstReviewFinished.resolve();
         await queue.waitUntilIdle();
 
-        expect(startReviewTask).toHaveBeenNthCalledWith(2, sourceTask, 2, options, 4);
-        expect(secondReviewTask.waitUntilFinished).toHaveBeenCalledTimes(1);
+        expect(queue.enqueue(sourceTask, 2)).toBe(false);
+        expect(startReviewTask).toHaveBeenCalledTimes(1);
+    });
+
+    test('手动回顾在前一次自动回顾失败后依然执行，并包含最新消息', async () => {
+        const options = createReviewOptions();
+        const sourceTask = new TaskState(options.taskManagerState);
+        sourceTask.chat_context.appendMessage(new UserMessage('original message'));
+        const startReviewTask = jest.fn(async (..._args: unknown[]) => null);
+        startReviewTask.mockRejectedValueOnce(new Error('first review failed'));
+        const queue = new MemoryReviewQueue(options, startReviewTask);
+
+        expect(queue.enqueue(sourceTask, 0)).toBe(true);
+        await queue.waitUntilIdle();
+        sourceTask.chat_context.appendMessage(new UserMessage('new message'));
+        expect(queue.enqueue(sourceTask, 0, true)).toBe(true);
+        await queue.waitUntilIdle();
+
+        expect(startReviewTask).toHaveBeenCalledTimes(2);
+        expect(startReviewTask).toHaveBeenNthCalledWith(2, sourceTask, 0, options, 2, true);
+        expect(queue.enqueue(sourceTask, 0)).toBe(false);
+    });
+
+    test('失败的回顾不重试，重新读取同一任务也保留尝试记录', async () => {
+        const options = createReviewOptions();
+        const sourceTask = options.taskManagerState.createTask();
+        sourceTask.stop('system');
+        options.taskManagerState.saveSync();
+        const failed = jest.fn(async () => {
+            throw new Error('review unavailable');
+        });
+        const queue = new MemoryReviewQueue(options, failed);
+        expect(queue.enqueue(sourceTask, 0)).toBe(true);
+        await queue.waitUntilIdle();
+        expect(queue.enqueue(sourceTask, 0)).toBe(false);
+
+        const reopened = TaskManagerState.load()!.getTask(sourceTask.task_id)!;
+        const restartedQueue = new MemoryReviewQueue(options, failed);
+        expect(restartedQueue.enqueue(reopened, 0)).toBe(false);
+        expect(failed).toHaveBeenCalledTimes(1);
+        await options.taskManagerState.flushAllPendingSaves();
+    });
+
+    test.each(['initialize', 'submit'])('回顾在 %s 阶段失败时结束内部任务，让队列可以继续', async (phase) => {
+        const options = createReviewOptions();
+        options.initializeReviewTask = async (task) => {
+            if (phase === 'initialize') throw new Error('initialization failed');
+            jest.spyOn(task, 'submitUserMessage').mockResolvedValue({ status: 'error', messageKey: 'test' });
+        };
+        const source = new TaskState(options.taskManagerState);
+        const queue = new MemoryReviewQueue(options);
+        expect(queue.enqueue(source, 0)).toBe(true);
+        await queue.waitUntilIdle();
+        expect(options.taskManagerState.tasks[0].task_status).toBe('stopped');
+        await options.taskManagerState.flushAllPendingSaves();
     });
 
     test('拒绝子任务、内部任务和长期记忆回顾任务', async () => {

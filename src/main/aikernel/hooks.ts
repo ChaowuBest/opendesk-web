@@ -146,6 +146,8 @@ export interface OnTaskReviewContext {
     task: TaskState;
     /** 本次审查的起始消息索引 */
     startMessageIndex: number;
+    /** 用户手动触发，跳过自动回顾的去重。 */
+    force?: boolean;
 }
 
 /** onTaskRevert 钩子上下文 */

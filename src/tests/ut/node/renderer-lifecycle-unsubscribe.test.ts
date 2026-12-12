@@ -49,7 +49,7 @@ test('connectedCallback 中保存的每个订阅句柄都在 disconnectedCallbac
 });
 
 test('退订发生在可能抛错的清理动作之前', () => {
-    const riskyCalls = ['this.getCurrentText(', 'this._saveDraftNow(', 'this._resetDrag('];
+    const riskyCalls = ['this.getCurrentText(', 'this.flushDraft(', 'this._resetDrag('];
 
     for (const name of trackedClasses) {
         const classBlock = classes.get(name)!;

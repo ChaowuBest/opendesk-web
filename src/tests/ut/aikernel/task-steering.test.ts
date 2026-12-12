@@ -569,7 +569,8 @@ test('failed preparation keeps returned input, and removing it cannot reintroduc
     jest.spyOn(task.task_manager_state, 'refreshLazyTaskSystemPrompt').mockRejectedValue(new Error('unavailable'));
     await expect(task.submitUserMessage('candidate', { returnedInputId: 'candidate' })).rejects.toThrow('unavailable');
     expect(task.inputQueue.returnedSnapshot()).toEqual([{ id: 'candidate', text: 'candidate' }]);
-    task.removeReturnedUserInput('candidate');
+    expect(task.removeReturnedUserInput('candidate')).toBe(true);
+    expect(task.removeReturnedUserInput('candidate')).toBe(false);
     expect(task.inputQueue.returnedSnapshot()).toEqual([]);
     expect(await task.submitUserMessage('candidate', { returnedInputId: 'candidate' })).toMatchObject({
         status: 'error'

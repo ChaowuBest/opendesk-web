@@ -873,9 +873,7 @@
 
             async function showTaskOrHome(taskId, signal, openedAt) {
                 ensureSlots();
-                // 重复点击当前已打开的任务：视图就在前台可见，没有任何后台期间跳过的更新
-                // 需要补齐，直接返回。否则会重新挂一次首屏占位并 reload，在屏幕上表现为
-                // 一次毫无必要的加载闪烁（reload 期间还会锁定输入框）。
+                // 重复点击前台任务时先续约。仅在主进程已经换出任务时补读快照，避免重复挂载占位。
                 if (taskId !== null && isTaskViewVisibleInForeground(taskId)) {
                     // 与下方完整路径配对：凡是确认前端可见都要清掉后台计时
                     var shownView = taskViewCache[taskId];
@@ -885,6 +883,7 @@
                     // 点击即算一次访问，LRU 的最近访问时间必须照旧刷新
                     taskViewLastAccess[taskId] = Date.now();
                     syncSidebarTaskHighlight(taskId, openedAt);
+                    await shownView?.refreshTaskMemoryIfNeeded?.(signal);
                     return;
                 }
                 var loadingEl = null;
@@ -978,12 +977,9 @@
                             signal.addEventListener('abort', finish, { once: true });
                             tv.addEventListener('task-view-content-ready', finish, { once: true });
                         });
-                        // 切回缓存视图时，调用 reload() 补齐后台运行期间跳过的更新
+                        // 切回缓存视图时，恢复过期订阅并补齐后台期间跳过的更新。
                         if (!isNewTaskView) {
-                            // reload 失败（如任务刚被清理）不应产生未捕获 rejection
-                            tv.reload().catch(function (err) {
-                                console.error('Failed to reload task view for ' + taskId + ':', err);
-                            });
+                            void tv.refreshTaskMemoryIfNeeded(signal, true);
                         }
                         if (taskViewCache[taskId].syncRightSidebarState) {
                             taskViewCache[taskId].syncRightSidebarState();
@@ -1089,11 +1085,7 @@
                     delete taskViewCache[taskId];
                 }
                 delete taskViewLastAccess[taskId];
-                // 前台关闭/驱逐该任务视图后，通知 main 回收其重量级内存（chat_context 等）。
-                // 切换任务（openTask）只隐藏视图、不销毁缓存，因此不会走到这里。
-                if (window.taskManagerAPI && typeof window.taskManagerAPI.releaseTaskMemory === 'function') {
-                    void window.taskManagerAPI.releaseTaskMemory(taskId).catch(function () {});
-                }
+                // 视图断开后会退订，主进程处理最后一个视图的内存回收。
                 if (showHome) void openTask(null);
             }
 

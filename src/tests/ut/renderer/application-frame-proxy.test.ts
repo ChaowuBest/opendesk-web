@@ -17,6 +17,68 @@ function dispatchMessage(window: any, data: unknown, source?: unknown): void {
 }
 
 describe('application frame task manager proxy', () => {
+    test('the guest renews embedded task views and stops the heartbeat before a failed unsubscribe', async () => {
+        const { window } = parseHTML('<html><body></body></html>');
+        const postMessage = jest.fn();
+        const setInterval = jest.fn((_tick: () => void, _delay: number) => 7);
+        const clearInterval = jest.fn();
+        Object.defineProperty(window, 'parent', { value: { postMessage }, configurable: true });
+        Object.assign(globalThis, { window, document: window.document });
+        const originalSetInterval = window.setInterval;
+        const originalClearInterval = window.clearInterval;
+        window.setInterval = setInterval as typeof window.setInterval;
+        window.clearInterval = clearInterval as typeof window.clearInterval;
+        try {
+            installApplicationFrameProxies('widget');
+            const api = window.taskManagerAPI;
+            const subscribing = api.subscribeTaskUpdate('embedded', jest.fn(), true);
+            const subscribe = postMessage.mock.calls[0][0];
+            dispatchMessage(window, { channel: CHANNEL, requestId: subscribe.requestId, result: 'view-id' });
+            await subscribing;
+            expect(subscribe.args).toEqual(['embedded', true]);
+            expect(setInterval).toHaveBeenCalledWith(expect.any(Function), 60_000);
+
+            const [[tick]] = setInterval.mock.calls;
+            tick();
+            const heartbeat = postMessage.mock.lastCall![0];
+            expect(heartbeat).toMatchObject({
+                api: 'taskManager',
+                method: 'renewTaskViewMemory',
+                args: ['embedded', 'view-id']
+            });
+            dispatchMessage(window, { channel: CHANNEL, requestId: heartbeat.requestId, result: true });
+
+            const unsubscribing = api.unsubscribeTaskUpdate('embedded', 'view-id');
+            expect(clearInterval).toHaveBeenCalledWith(7);
+            const unsubscribe = postMessage.mock.lastCall![0];
+            dispatchMessage(window, { channel: CHANNEL, requestId: unsubscribe.requestId, error: 'deleted' });
+            await expect(unsubscribing).rejects.toThrow('deleted');
+
+            const interrupted = api.subscribeTaskUpdate('embedded', jest.fn(), true);
+            const pendingRequest = postMessage.mock.lastCall![0];
+            const pagehide = new window.Event('pagehide');
+            Object.defineProperty(pagehide, 'persisted', { value: true, configurable: true });
+            window.dispatchEvent(pagehide);
+            expect(postMessage.mock.lastCall![0]).toBe(pendingRequest);
+            Object.defineProperty(pagehide, 'persisted', { value: false });
+            window.dispatchEvent(pagehide);
+            expect(postMessage.mock.lastCall![0]).toEqual({
+                channel: CHANNEL,
+                type: 'cancelTaskSubscription',
+                requestId: pendingRequest.requestId
+            });
+            await expect(interrupted).rejects.toMatchObject({ name: 'AbortError' });
+            dispatchMessage(window, { channel: CHANNEL, requestId: pendingRequest.requestId, result: 'late-view' });
+            expect(setInterval).toHaveBeenCalledTimes(1);
+        } finally {
+            window.setInterval = originalSetInterval;
+            window.clearInterval = originalClearInterval;
+            Reflect.deleteProperty(window, '__odFrameProxyListener');
+            Reflect.deleteProperty(window, 'taskManagerAPI');
+            Reflect.deleteProperty(window, 'applicationAPI');
+        }
+    });
+
     test('bridges task updates and tool callbacks without cloning functions', async () => {
         const { window } = parseHTML('<html><body></body></html>');
         const postMessage = jest.fn();
@@ -144,11 +206,14 @@ describe('application frame task manager proxy', () => {
         const source = { postMessage: jest.fn() };
         let hostTaskUpdate: ((progress: unknown) => void) | null = null;
         let hostToolCallback: ((toolName: string, args: unknown) => Promise<unknown>) | null = null;
+        let finishDelayedSubscription!: (id: string) => void;
         (window as any).taskManagerAPI = {
             subscribeTaskUpdate: jest.fn(async (_taskId: string, callback: (progress: unknown) => void) => {
                 hostTaskUpdate = callback;
                 return 'subscription-host';
             }),
+            renewTaskViewMemory: jest.fn(async () => true),
+            unsubscribeTaskUpdate: jest.fn(async () => undefined),
             attachToolset: jest.fn(
                 async (
                     _taskId: string,
@@ -168,7 +233,7 @@ describe('application frame task manager proxy', () => {
                 requestId: 'subscription-request',
                 api: 'taskManager',
                 method: 'subscribeTaskUpdate',
-                args: ['task-1']
+                args: ['task-1', true]
             },
             source
         );
@@ -178,6 +243,23 @@ describe('application frame task manager proxy', () => {
             { channel: CHANNEL, requestId: 'subscription-request', result: 'subscription-host' },
             '*'
         );
+        expect(window.taskManagerAPI.subscribeTaskUpdate).toHaveBeenCalledWith(
+            'task-1',
+            expect.any(Function),
+            true,
+            false
+        );
+        const heartbeat = {
+            channel: CHANNEL,
+            requestId: 'heartbeat-request',
+            api: 'taskManager',
+            method: 'renewTaskViewMemory',
+            args: ['task-1', 'subscription-host']
+        };
+        dispatchMessage(window, heartbeat, { postMessage: jest.fn() });
+        expect(window.taskManagerAPI.renewTaskViewMemory).not.toHaveBeenCalled();
+        dispatchMessage(window, heartbeat, source);
+        expect(window.taskManagerAPI.renewTaskViewMemory).toHaveBeenCalledWith('task-1', 'subscription-host');
 
         hostTaskUpdate?.({ task_status: 'running' });
         expect(source.postMessage).toHaveBeenCalledWith(
@@ -221,6 +303,46 @@ describe('application frame task manager proxy', () => {
             result: 'drafted reply'
         });
         await expect(toolResultPromise).resolves.toBe('drafted reply');
+
+        const delayed = new Promise<string>((resolve) => {
+            finishDelayedSubscription = resolve;
+        });
+        (window.taskManagerAPI.subscribeTaskUpdate as jest.Mock).mockReturnValueOnce(delayed);
+        dispatchMessage(
+            window,
+            {
+                channel: CHANNEL,
+                requestId: 'leaving-guest',
+                api: 'taskManager',
+                method: 'subscribeTaskUpdate',
+                args: ['task-1', true]
+            },
+            source
+        );
+        dispatchMessage(
+            window,
+            {
+                channel: CHANNEL,
+                type: 'cancelTaskSubscription',
+                requestId: 'leaving-guest'
+            },
+            source
+        );
+        finishDelayedSubscription('late-host-id');
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(window.taskManagerAPI.unsubscribeTaskUpdate).toHaveBeenCalledWith('task-1', 'late-host-id');
+        expect(source.postMessage).not.toHaveBeenCalledWith(
+            expect.objectContaining({ requestId: 'leaving-guest', result: 'late-host-id' }),
+            '*'
+        );
+
+        dispatchMessage(
+            window,
+            { channel: CHANNEL, type: 'cancelTaskSubscription', requestId: 'subscription-request' },
+            source
+        );
+        expect(window.taskManagerAPI.unsubscribeTaskUpdate).toHaveBeenCalledWith('task-1', 'subscription-host');
     });
 });
 

@@ -109,6 +109,7 @@ export const enUs: Record<string, string> = {
     'chat.steer.notRunning': 'The task is no longer running.',
     'chat.steer.turnMismatch': 'The active turn has changed. Your message has been kept in the queue.',
     'chat.steer.notFound': 'This task could not be found.',
+    'chat.submit.taskUnavailable': 'Could not send to this task. Try again or reopen the task.',
     'chat.steer.settling': 'The task is settling; the message will remain queued.',
     'chat.steer.full': 'There are too many pending inputs. Try again shortly.',
     'chat.steer.pending': 'Supplemental input received; awaiting the next model request:',
@@ -933,6 +934,8 @@ export const enUs: Record<string, string> = {
     'recover.task.empty.message': 'No recoverable task files found.',
     'recover.task.failed.title': 'Rebuild Failed',
     'recover.task.failed.message': 'Error during task list rebuild: ${message}',
+    'recover.task.failed.concurrentWrite':
+        'Task files changed during the rebuild. Try again when the saves have finished.',
 
     // Commands - Tools subcommand
     'tools.description': 'Tool management and debugging',
@@ -962,6 +965,7 @@ export const enUs: Record<string, string> = {
 
     // Commands - Clear
     'clear.description': 'Delete all task history',
+    'clear.failed': 'Could not clear task history. Try again.',
 
     // Commands - Bookmark
     'bookmark.description': 'Manage task bookmarks, usage: /bookmark add|list|remove',
@@ -2701,6 +2705,8 @@ export const enUs: Record<string, string> = {
     'filemgr.status.fullText.resetting': 'Full-text index: rebuilding · ${done} / ${total} done',
     'renderer.homepage.sendFailed.title': 'Send failed',
     'renderer.homepage.sendFailed.message': 'Could not send the message to the task',
+    'renderer.homepage.sendFailed.timeout':
+        'The task did not confirm receipt in time. Your input is still available to retry.',
     'renderer.homepage.search.embedUnavailable': 'Smart content search is off. Only file names are searched.',
     'renderer.homepage.search.embedUnavailableFullText':
         'Smart content search is off. Searching file names and content keywords.',

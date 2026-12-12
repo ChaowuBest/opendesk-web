@@ -136,6 +136,10 @@ function shouldExposeMainWindowAPIs() {
 }
 
 function exposeTaskManagerAPI() {
+    /** @type {Map<string, string>} */
+    const taskViewHeartbeats = new Map();
+    /** @type {number | null} */
+    let taskViewHeartbeatTimer = null;
     /** @type {Map<string, Map<string, (toolName: string, args: any) => Promise<string>>>} */
     const taskwiseToolsetCallbacks = new Map();
     /** @type {Map<string, (...args: any[]) => void>} */
@@ -289,8 +293,8 @@ function exposeTaskManagerAPI() {
             }
             return result.data;
         },
-        getFullTask: async (taskId) => {
-            const result = await ipcRenderer.invoke('taskManager:getFullTask', taskId);
+        getFullTask: async (taskId, subscriptionId) => {
+            const result = await ipcRenderer.invoke('taskManager:getFullTask', taskId, subscriptionId);
             if (result.status === 'ok') {
                 return result.data;
             } else {
@@ -300,6 +304,11 @@ function exposeTaskManagerAPI() {
                 throw err;
             }
         },
+        renewTaskViewMemory: (taskId, subscriptionId) =>
+            ipcRenderer.invoke('taskManager:renewTaskViewMemory', taskId, subscriptionId),
+        setTaskDraftPresence: (taskId, present, scope) =>
+            ipcRenderer.invoke('taskManager:setTaskDraftPresence', taskId, present, scope),
+        reconcileTaskDrafts: (taskIds, scope) => ipcRenderer.invoke('taskManager:reconcileTaskDrafts', taskIds, scope),
         getTaskInfo: async (taskId) => {
             const result = await ipcRenderer.invoke('taskManager:getTaskInfo', taskId);
             if (result.status === 'ok') {
@@ -376,7 +385,7 @@ function exposeTaskManagerAPI() {
             }
             return result.data;
         },
-        subscribeTaskUpdate: async (taskId, callback, fromTaskView = false) => {
+        subscribeTaskUpdate: async (taskId, callback, fromTaskView = false, heartbeatFromThisFrame = true) => {
             const result = await ipcRenderer.invoke('taskManager:subscribeTaskUpdate', taskId, fromTaskView);
             if (result.status !== 'ok') {
                 console.error('subscribing task update failed', result.message);
@@ -387,9 +396,19 @@ function exposeTaskManagerAPI() {
             ipcRenderer.on(`taskManager:taskUpdate:${subscriptionId}`, (event, ...args) => {
                 callback(...args);
             });
+            if (fromTaskView === true && heartbeatFromThisFrame) {
+                taskViewHeartbeats.set(subscriptionId, taskId);
+                taskViewHeartbeatTimer ??= window.setInterval(() => {
+                    ipcRenderer.send('taskManager:taskViewHeartbeat', [...taskViewHeartbeats]);
+                }, 60_000);
+            }
             return subscriptionId;
         },
         unsubscribeTaskUpdate: async (taskId, subscriptionId) => {
+            if (taskViewHeartbeats.delete(subscriptionId) && taskViewHeartbeats.size === 0) {
+                window.clearInterval(taskViewHeartbeatTimer);
+                taskViewHeartbeatTimer = null;
+            }
             ipcRenderer.removeAllListeners(`taskManager:taskUpdate:${subscriptionId}`);
             const result = await ipcRenderer.invoke('taskManager:unsubscribeTaskUpdate', taskId, subscriptionId);
             if (result.status !== 'ok') {
@@ -516,6 +535,7 @@ function exposeTaskManagerAPI() {
             }
             return result.data;
         },
+        submitMessageResult: (taskId, message) => ipcRenderer.invoke('taskManager:submitMessage', taskId, message),
         continueFromMessage: async (taskId, messageId) => {
             const result = await ipcRenderer.invoke('taskManager:continueFromMessage', taskId, messageId);
             if (result.status !== 'ok') {

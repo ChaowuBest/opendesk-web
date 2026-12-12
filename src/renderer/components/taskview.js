@@ -41,6 +41,7 @@ import {
 import { renderReasoningMarkdown, renderSafeMarkdown } from '../utils/markdown.ts';
 import { DeferredTaskUpdateQueue } from '../utils/deferred-task-updates.ts';
 import { taskInitialSubmissions } from '../utils/task-initial-submissions.js';
+import { submitTaskInput } from '../utils/submit-task-input.js';
 import { shouldReleaseTaskView, TASK_VIEW_BACKGROUND_RELEASE_MS } from '../utils/task-view-release.ts';
 import { buildTaskExportHtml } from '../utils/task-export.ts';
 import { createWebLinkContextMenuItems } from '../utils/web-link-context-menu.ts';
@@ -515,13 +516,7 @@ class TaskView extends HTMLElement {
         // 数秒不响应。冻结期间跳过的更新由恢复可见时的一次 reload 全量补齐。
         this._backgroundUpdateGate = new BackgroundUpdateGate(
             () => !this._isWindowRenderFrozen(),
-            () => {
-                // reload 对非损坏错误会重抛，吞掉 rejection 避免 unhandled；
-                // 失败后标记已消费，等待下一个可见性周期自然补齐，不做无限重试
-                this.reload().catch((error) =>
-                    console.error('Failed to reload task view after window became visible:', error)
-                );
-            }
+            () => void this.refreshTaskMemoryIfNeeded(undefined, true)
         );
         /** @type {number | null} 滚动跟随的 rAF id（同一帧内多次更新合并为一次跟随） */
         this._scrollRafId = null;
@@ -539,6 +534,10 @@ class TaskView extends HTMLElement {
         this._browserIdleTimer = null;
         /** @type {Array<{id: string, message: string, attachedFilePaths: string[], attachedImages: string[], selectedModel?: string, reasoningEffort?: string}>} 消息队列 */
         this.messageQueue = [];
+        /** @type {Map<string, number>} */
+        this._returnedInputOrder = new Map();
+        this._queuedSubmissionIds = new WeakMap();
+        this._queueEditInFlight = false;
         this.pendingUserInputs = [];
         this._steeringTurnId = null;
         /** @type {boolean} 正在执行 sendQueueMessageImmediately 流程 */
@@ -3296,7 +3295,7 @@ class TaskView extends HTMLElement {
     }
 
     _removeWaitingAssistantPlaceholder() {
-        const waitingPlaceholder = this.getHistoryContainer().querySelector('.waiting-usage-placeholder');
+        const waitingPlaceholder = this.getHistoryContainer()?.querySelector('.waiting-usage-placeholder');
         if (waitingPlaceholder) waitingPlaceholder.remove();
     }
 
@@ -4153,6 +4152,8 @@ class TaskView extends HTMLElement {
     /** 记录视图进入后台不可见状态（切换任务 / 后台创建时由宿主调用）。 */
     markViewHidden() {
         this._chatFind?.hide();
+        this._endSidebarResize?.();
+        if (TaskView._userMsgContextMenuOwner === this) TaskView._dismissUserMsgContextMenu();
         this._getRightSidebarEl()?.setWorkspaceSidebarVisible?.(false);
         if (!this._viewHiddenAt) this._viewHiddenAt = Date.now();
     }
@@ -4163,16 +4164,22 @@ class TaskView extends HTMLElement {
     }
 
     /**
-     * 消息队列是否非空。队列消息仅存于控件内存且未持久化，释放控件会静默丢弃；
-     * 草稿与附件已由 task-draft-storage 持久化，不在此列。
+     * 仅保留仍有未持久化消息的视图。主进程退回的输入可在下次加载时恢复，
+     * 草稿与附件由 task-draft-storage 持久化。
      */
     _hasQueuedMessages() {
-        return Array.isArray(this.messageQueue) && this.messageQueue.length > 0;
+        if (this._immediateQueueSending || this._queueEditInFlight) return true;
+        let lastReturnedIndex = -1;
+        for (const item of this.messageQueue) {
+            const returnedIndex = item.returnedInputId && this._returnedInputOrder.get(item.returnedInputId);
+            if (typeof returnedIndex !== 'number' || returnedIndex <= lastReturnedIndex) return true;
+            lastReturnedIndex = returnedIndex;
+        }
+        return false;
     }
 
     /**
-     * 消息队列是否非空（公开接口，供宿主 LRU 驻留数量上限淘汰判定调用）。
-     * 队列仅存于控件内存且未持久化，淘汰/释放会静默丢弃待发送内容。
+     * 宿主 LRU 通过此接口判断视图是否还有仅存在于控件内存中的待发送内容。
      */
     hasQueuedMessages() {
         return this._hasQueuedMessages();
@@ -4558,6 +4565,108 @@ class TaskView extends HTMLElement {
         this.querySelector(`#task-${this.task_id}-input`)?.setTaskLoading?.(loading);
     }
 
+    async _submitInputMessage(details) {
+        const previousStatus = this.task_status;
+        const connectionEpoch = this._connectionEpoch;
+        this.task_status = 'running';
+        this.emitTaskStatusChanged(this.task_status);
+        this._syncArtifactsTaskStatus();
+        this._cancelBrowserIdleTimer();
+        this.updateStopButtonVisibility();
+        this._showWaitingAssistantPlaceholder({ force: true });
+        this.forceScrollToEnd();
+
+        try {
+            await submitTaskInput(this.task_id, details);
+            return true;
+        } catch (error) {
+            console.error('Failed to submit message:', error);
+            void window.notificationAPI?.sendNotification(
+                'error',
+                taskViewT('renderer.homepage.sendFailed.title'),
+                taskViewT('renderer.homepage.sendFailed.message'),
+                error?.message || String(error)
+            );
+            if (connectionEpoch !== this._connectionEpoch) return false;
+            try {
+                await this.reload();
+            } catch (reloadError) {
+                console.error('Failed to reload task after submission failure:', reloadError);
+                if (connectionEpoch !== this._connectionEpoch) return false;
+                this.task_status = previousStatus;
+                this.emitTaskStatusChanged(this.task_status);
+                this._syncArtifactsTaskStatus();
+                this.updateStopButtonVisibility();
+                if (this.task_status !== 'running') this._removeWaitingAssistantPlaceholder();
+            }
+            if (connectionEpoch === this._connectionEpoch) this._startBrowserIdleTimer();
+            return false;
+        }
+    }
+
+    async refreshTaskMemoryIfNeeded(signal, reloadSnapshot = false) {
+        if (this._reloading || !this.isConnected || signal?.aborted) return;
+        const connectionEpoch = this._connectionEpoch;
+        const subscriptionId = this.subscription_id;
+        const api = window.taskManagerAPI;
+        let subscriptionActive = !!subscriptionId;
+        try {
+            if (subscriptionId && api?.renewTaskViewMemory) {
+                subscriptionActive = await api.renewTaskViewMemory(this.task_id, subscriptionId);
+            }
+        } catch (error) {
+            console.error('Failed to renew task view memory:', error);
+        }
+        if (
+            signal?.aborted ||
+            !this.isConnected ||
+            connectionEpoch !== this._connectionEpoch ||
+            subscriptionId !== this.subscription_id ||
+            this._reloading
+        ) {
+            return;
+        }
+        if (subscriptionActive && !reloadSnapshot) return;
+
+        try {
+            if (!subscriptionActive && this._taskUpdateHandler) {
+                // 留住订阅到首屏之间的更新，和首次连接时走同一条补齐路径。
+                this._reloading = true;
+                this._syncInputLoading();
+                this.subscription_id = null;
+                if (subscriptionId) {
+                    void api.unsubscribeTaskUpdate(this.task_id, subscriptionId).catch((error) => {
+                        console.warn('Failed to unsubscribe task view:', error);
+                    });
+                }
+                await this.subscribeToTaskUpdates(connectionEpoch);
+            }
+            if (this.isConnected && connectionEpoch === this._connectionEpoch) await this.reload();
+        } catch (error) {
+            console.error('Failed to restore task view memory:', error);
+        }
+    }
+
+    async subscribeToTaskUpdates(connectionEpoch) {
+        const taskId = this.task_id;
+        try {
+            const subscriptionId = await window.taskManagerAPI.subscribeTaskUpdate(
+                taskId,
+                this._taskUpdateHandler,
+                true
+            );
+            if (!this.isConnected || connectionEpoch !== this._connectionEpoch) {
+                await window.taskManagerAPI.unsubscribeTaskUpdate(taskId, subscriptionId);
+                return;
+            }
+            this.subscription_id = subscriptionId;
+        } catch (error) {
+            if (this.isConnected && connectionEpoch === this._connectionEpoch) {
+                console.error('Failed to subscribe to task updates:', error);
+            }
+        }
+    }
+
     async reload() {
         const inputQueueRevision = this._inputQueueRevision;
         const compactRevision = this._compactProgressRevision || 0;
@@ -4576,7 +4685,7 @@ class TaskView extends HTMLElement {
         this._syncInputLoading();
         let loadedSnapshot = false;
         try {
-            const task_state = await window.taskManagerAPI.getFullTask(this.task_id);
+            const task_state = await window.taskManagerAPI.getFullTask(this.task_id, this.subscription_id);
             // 如果在 await 期间有更新的 reload() 被触发，丢弃本次操作
             if (version !== this._reloadVersion) return;
             if (inputQueueRevision === this._inputQueueRevision) this._applyInputQueueState(task_state);
@@ -5420,15 +5529,18 @@ class TaskView extends HTMLElement {
      * @param {string} id 消息 ID
      */
     async sendQueueMessageImmediately(id) {
+        if (this._immediateQueueSending || this._queueEditInFlight) return;
         const pendingInput = this.pendingUserInputs.find((entry) => entry.id === id);
         if (pendingInput) {
             // 待引导消息的"插队发送"：先撤回主进程 pending，再作为普通消息立即发送
-            if (this._immediateQueueSending) return;
+            this._immediateQueueSending = true;
             try {
                 await window.taskManagerAPI.removePendingUserInput(this.task_id, id);
             } catch (error) {
                 console.error('Failed to withdraw pending input:', error);
                 return;
+            } finally {
+                this._immediateQueueSending = false;
             }
             this.pendingUserInputs = this.pendingUserInputs.filter((entry) => entry.id !== id);
             this.messageQueue.unshift({
@@ -5444,7 +5556,6 @@ class TaskView extends HTMLElement {
         }
         const item = this.messageQueue.find((q) => q.id === id);
         if (!item) return;
-        if (this._immediateQueueSending) return;
 
         this._immediateQueueSending = true;
         let goalInputResult;
@@ -5486,6 +5597,7 @@ class TaskView extends HTMLElement {
         }
 
         try {
+            const submissionId = this._queuedSubmissionIds.get(item);
             await window.taskManagerAPI.submitMessage(this.task_id, {
                 message: item.message,
                 attachedFilePaths: item.attachedFilePaths,
@@ -5493,6 +5605,7 @@ class TaskView extends HTMLElement {
                 selectedModel: item.selectedModel,
                 reasoningEffort: item.reasoningEffort,
                 selectedExecutionNodeId: item.selectedExecutionNodeId ?? null,
+                ...(submissionId ? { submissionId } : {}),
                 ...(item.returnedInputId ? { returnedInputId: item.returnedInputId } : {})
             });
             this.messageQueue = this.messageQueue.filter((entry) => entry.id !== id);
@@ -5523,40 +5636,72 @@ class TaskView extends HTMLElement {
      * @param {Object} item 队列消息项
      */
     async editQueueMessage(item) {
-        const inputWidget = this.querySelector(`#task-${this.task_id}-input`);
+        if (this._immediateQueueSending || this._queueEditInFlight) return;
+        const index = this.messageQueue.findIndex((entry) => entry.id === item.id);
+        if (index === -1) return;
+        const inputSelector = `#task-${this.task_id}-input`;
+        const inputWidget = this.querySelector(inputSelector);
         if (!inputWidget) return;
 
-        // Only move a persisted candidate to the composer after removing backend ownership.
-        if (!(await this.removeFromMessageQueue(item.id))) return;
+        const epoch = this._connectionEpoch;
+        const draftText = inputWidget.getCurrentText();
+        const draftFiles = [...(inputWidget.attachedFilePaths ?? [])];
+        const draftImages = [...(inputWidget.attachedImages ?? [])];
+        this._queueEditInFlight = true;
+        try {
+            // Only move a persisted candidate to the composer after removing backend ownership.
+            if (!(await this.removeFromMessageQueue(item.id))) return;
 
-        // 填充到输入框
-        inputWidget.setText(item.message);
-        if (item.attachedFilePaths && item.attachedFilePaths.length > 0) {
-            inputWidget.attachedFilePaths = [...item.attachedFilePaths];
-            inputWidget.render();
+            const currentFiles = inputWidget.attachedFilePaths ?? [];
+            const currentImages = inputWidget.attachedImages ?? [];
+            if (
+                epoch !== this._connectionEpoch ||
+                inputWidget !== this.querySelector(inputSelector) ||
+                inputWidget.getCurrentText() !== draftText ||
+                currentFiles.length !== draftFiles.length ||
+                currentFiles.some((file, i) => file !== draftFiles[i]) ||
+                currentImages.length !== draftImages.length ||
+                currentImages.some((image, i) => image !== draftImages[i])
+            ) {
+                // Backend ownership is gone. Keep the message in the local queue without replacing the new draft.
+                this.messageQueue.splice(index, 0, { ...item, returnedInputId: undefined });
+                this._updateMessageQueuePanel();
+                return;
+            }
+
+            // 填充到输入框
+            inputWidget.setText(item.message);
+            if (item.attachedFilePaths && item.attachedFilePaths.length > 0) {
+                inputWidget.attachedFilePaths = [...item.attachedFilePaths];
+                inputWidget.render();
+            }
+            if (item.attachedImages && item.attachedImages.length > 0) {
+                // 注意：attachedImages 是 dataUrl 格式，需要转换为 {dataUrl, name} 格式
+                item.attachedImages.forEach((dataUrl, idx) => {
+                    inputWidget.addImage(dataUrl, taskViewT('renderer.taskview.imageLabel', { index: idx + 1 }));
+                });
+            }
+            inputWidget.flushDraft?.();
+            inputWidget.focus();
+        } finally {
+            this._queueEditInFlight = false;
         }
-        if (item.attachedImages && item.attachedImages.length > 0) {
-            // 注意：attachedImages 是 dataUrl 格式，需要转换为 {dataUrl, name} 格式
-            item.attachedImages.forEach((dataUrl, idx) => {
-                inputWidget.addImage(dataUrl, taskViewT('renderer.taskview.imageLabel', { index: idx + 1 }));
-            });
-        }
-        inputWidget.focus();
     }
 
     /**
      * 任务结束时自动发送队列中的下一条消息。
      * 由订阅回调或 reload() 兜底在任务已经非 running 时调用。
      */
-    _autoSendQueueMessages() {
+    async _autoSendQueueMessages() {
         if (this.messageQueue.length === 0 || this._queueAutoSendPaused || this._manualStopPending) return;
         if (this._replayingTaskUpdates || taskInitialSubmissions.has(this.task_id)) return;
         if (this.messageQueue[0].returnedInputId) return;
         if (this.task_status === 'running') return;
-        // "立即发送"流程进行中（stopTask → submitMessage），跳过
-        if (this._immediateQueueSending) return;
+        // 等待正在提交或编辑的消息交接完毕。
+        if (this._immediateQueueSending || this._queueEditInFlight) return;
 
         const item = this.messageQueue.shift();
+        this._immediateQueueSending = true;
         this._updateMessageQueuePanel();
 
         // 立即同步状态为 running，防止用户在 submitMessage 异步完成前
@@ -5577,22 +5722,34 @@ class TaskView extends HTMLElement {
         // 自动发出队列消息前锁定并滚动到底部，及时展示新消息
         this.forceScrollToEnd();
 
-        window.taskManagerAPI
-            .submitMessage(this.task_id, {
+        try {
+            const submissionId = this._queuedSubmissionIds.get(item) ?? crypto.randomUUID();
+            this._queuedSubmissionIds.set(item, submissionId);
+            await submitTaskInput(this.task_id, {
                 message: item.message,
                 attachedFilePaths: item.attachedFilePaths,
                 attachedImages: item.attachedImages,
                 selectedModel: item.selectedModel,
                 reasoningEffort: item.reasoningEffort,
-                selectedExecutionNodeId: item.selectedExecutionNodeId ?? null
-            })
-            .catch((error) => {
-                console.error('Failed to auto-submit queued message:', error);
-                this.task_status = 'stopped';
-                this.emitTaskStatusChanged(this.task_status);
-                this.updateStopButtonVisibility();
-                this._startBrowserIdleTimer();
+                selectedExecutionNodeId: item.selectedExecutionNodeId ?? null,
+                submissionId
             });
+        } catch (error) {
+            console.error('Failed to auto-submit queued message:', error);
+            this.messageQueue.unshift(item);
+            this._queueAutoSendPaused = true;
+            this.task_status = 'stopped';
+            this.emitTaskStatusChanged(this.task_status);
+            this._syncArtifactsTaskStatus();
+            this.updateStopButtonVisibility();
+            this._removeWaitingAssistantPlaceholder();
+            this._startBrowserIdleTimer();
+            return;
+        } finally {
+            this._immediateQueueSending = false;
+            this._updateMessageQueuePanel();
+        }
+        void this._autoSendQueueMessages();
     }
 
     /**
@@ -5689,18 +5846,20 @@ class TaskView extends HTMLElement {
         if ('steering_turn_id' in state) this._steeringTurnId = state.steering_turn_id || null;
         if (Array.isArray(state.returned_user_inputs)) {
             const returned = new Map(state.returned_user_inputs.map((input) => [input.id, input]));
-            this.messageQueue = this.messageQueue.filter((item) => !item.returnedInputId || returned.has(item.id));
+            this._returnedInputOrder = new Map(Array.from(returned.keys(), (id, index) => [id, index]));
+            this.messageQueue = this.messageQueue.filter(
+                (item) => !item.returnedInputId || returned.has(item.returnedInputId)
+            );
             for (const input of returned.values()) {
-                const existing = this.messageQueue.find((item) => item.id === input.id);
+                const existing = this.messageQueue.find((item) => item.returnedInputId === input.id);
                 const fields = {
-                    id: input.id,
                     message: input.text,
                     attachedImages: Array.isArray(input.imageDataUris) ? input.imageDataUris : [],
                     attachedFilePaths: Array.isArray(input.attachedFilePaths) ? input.attachedFilePaths : [],
                     returnedInputId: input.id
                 };
                 if (existing) Object.assign(existing, fields);
-                else this.messageQueue.push({ ...fields });
+                else this.messageQueue.push({ id: input.id, ...fields });
             }
         }
         if (Array.isArray(state.pending_user_inputs)) this.pendingUserInputs = state.pending_user_inputs;
@@ -8367,9 +8526,11 @@ class TaskView extends HTMLElement {
         // 判定互补由构造保证，规避事件到达顺序差异导致的提前补齐或漏补齐。
         this._windowVisibilityHandler = () => {
             if (this._isWindowRenderFrozen()) return;
-            this._backgroundUpdateGate.onWindowBecameVisible();
+            const catchingUp = this._backgroundUpdateGate.onWindowBecameVisible();
+            if (!catchingUp && this._viewHiddenAt === 0) void this.refreshTaskMemoryIfNeeded();
         };
         window.addEventListener('openDesk:visibilityChanged', this._windowVisibilityHandler);
+        window.addEventListener('focus', this._windowVisibilityHandler);
         document.addEventListener('visibilitychange', this._windowVisibilityHandler);
 
         this._reloading = true;
@@ -8555,22 +8716,7 @@ class TaskView extends HTMLElement {
                 this._taskUpdateHandler = handleTaskUpdate;
                 // 先建立实时订阅，首屏快照请求期间的更新由 reload() 收尾时重放。
                 // 订阅失败时仍尝试展示历史，例如 getFullTask 会处理损坏任务的提示。
-                try {
-                    const subscriptionId = await window.taskManagerAPI.subscribeTaskUpdate(
-                        task_id,
-                        handleTaskUpdate,
-                        true
-                    );
-                    if (!this.isConnected || connectionEpoch !== this._connectionEpoch) {
-                        await window.taskManagerAPI.unsubscribeTaskUpdate(task_id, subscriptionId);
-                        return;
-                    }
-                    this.subscription_id = subscriptionId;
-                } catch (error) {
-                    if (this.isConnected && connectionEpoch === this._connectionEpoch) {
-                        console.error('Failed to subscribe to task updates:', error);
-                    }
-                }
+                await this.subscribeToTaskUpdates(connectionEpoch);
                 if (!this.isConnected || connectionEpoch !== this._connectionEpoch) {
                     return;
                 }
@@ -8598,6 +8744,10 @@ class TaskView extends HTMLElement {
     }
 
     disconnectedCallback() {
+        this._endSidebarResize?.();
+        if (TaskView._userMsgContextMenuOwner === this) TaskView._dismissUserMsgContextMenu();
+        if (this._poolSegRaf != null) cancelAnimationFrame(this._poolSegRaf);
+        this._poolSegRaf = null;
         this._assistantProgressBuffer.clear();
         this._chatFind?.destroy();
         this._chatFind = null;
@@ -8702,6 +8852,7 @@ class TaskView extends HTMLElement {
         }
         if (this._windowVisibilityHandler) {
             window.removeEventListener('openDesk:visibilityChanged', this._windowVisibilityHandler);
+            window.removeEventListener('focus', this._windowVisibilityHandler);
             document.removeEventListener('visibilitychange', this._windowVisibilityHandler);
             this._windowVisibilityHandler = null;
         }
@@ -8879,6 +9030,7 @@ class TaskView extends HTMLElement {
     }
 
     _initRightSidebarResize() {
+        this._endSidebarResize?.();
         const resizer = this.querySelector(`#task-${this.task_id}-resizer`);
         const rightSidebar = this.querySelector(`#task-${this.task_id}-artifacts`);
         if (!resizer || !rightSidebar) return;
@@ -8909,11 +9061,11 @@ class TaskView extends HTMLElement {
             });
         };
 
-        const onPointerUp = (e) => {
-            if (!isResizing || e.pointerId !== pointerId) return;
+        const endResize = () => {
             isResizing = false;
             pointerId = null;
             cachedContainerRect = null;
+            this._endSidebarResize = null;
             if (resizeRafId !== null) {
                 cancelAnimationFrame(resizeRafId);
                 resizeRafId = null;
@@ -8924,6 +9076,9 @@ class TaskView extends HTMLElement {
             window.removeEventListener('pointermove', onPointerMove);
             window.removeEventListener('pointerup', onPointerUp);
             window.removeEventListener('pointercancel', onPointerUp);
+        };
+        const onPointerUp = (e) => {
+            if (isResizing && e.pointerId === pointerId) endResize();
         };
 
         // 统一使用指针事件：触摸屏拖动不会派发 mousemove，只监听鼠标事件时
@@ -8937,6 +9092,7 @@ class TaskView extends HTMLElement {
             cachedContainerRect = container.getBoundingClientRect();
             isResizing = true;
             pointerId = e.pointerId;
+            this._endSidebarResize = endResize;
             document.body.style.cursor = 'col-resize';
             document.body.style.userSelect = 'none';
             rightSidebar.style.pointerEvents = 'none';
@@ -8971,9 +9127,9 @@ class TaskView extends HTMLElement {
                 this._updateLastUsageRatio();
             }
         });
-        input_widget.addEventListener('submit', async (event) => {
-            if (taskInitialSubmissions.has(this.task_id)) return;
-            const message = event.detail.message;
+        const handleSubmission = async (details) => {
+            if (taskInitialSubmissions.has(this.task_id)) return false;
+            const message = details.message;
 
             if (window.quickpassAPI && message.trim().startsWith('[[Opendesk')) {
                 try {
@@ -8990,7 +9146,7 @@ class TaskView extends HTMLElement {
                             taskViewT('renderer.taskview.quickpass.successDetail', { scope })
                         );
                         window.globalControlAPI.openHomePage();
-                        return;
+                        return true;
                     }
                 } catch (err) {
                     await window.notificationAPI.sendNotification(
@@ -8999,36 +9155,20 @@ class TaskView extends HTMLElement {
                         taskViewT('renderer.taskview.quickpass.failedDetail'),
                         err.message || String(err)
                     );
-                    return;
+                    return false;
                 }
             }
 
             if (await this._isActiveGoalRunningNow()) {
-                this.addToMessageQueue(event.detail);
-                return;
+                this.addToMessageQueue(details);
+                return true;
             }
 
-            this.task_status = 'running';
-            this.emitTaskStatusChanged(this.task_status);
-            this._syncArtifactsTaskStatus();
-            this._cancelBrowserIdleTimer();
-            this.updateStopButtonVisibility();
-
-            this._showWaitingAssistantPlaceholder({ force: true });
-            this.forceScrollToEnd();
-
-            try {
-                await window.taskManagerAPI.submitMessage(this.task_id, event.detail);
-            } catch (error) {
-                console.error('Failed to submit message:', error);
-                // 发送失败时重置状态，防止 task_status/isRunning 永久卡住
-                // 导致后续所有输入都被阻塞
-                this.task_status = 'stopped';
-                this.emitTaskStatusChanged(this.task_status);
-                this._syncArtifactsTaskStatus();
-                this.updateStopButtonVisibility();
-                this._startBrowserIdleTimer();
-            }
+            return this._submitInputMessage(details);
+        };
+        input_widget.addEventListener('submit', (event) => {
+            const submission = handleSubmission(event.detail);
+            event.respondWith?.(submission);
         });
 
         input_widget.addEventListener('steer', (event) => {
@@ -9305,7 +9445,10 @@ class TaskView extends HTMLElement {
         TaskView._showSelectionContextMenu(e.clientX, e.clientY, selectedText);
     }
 
+    static _userMsgContextMenuOwner = null;
+
     static _dismissUserMsgContextMenu() {
+        TaskView._userMsgContextMenuOwner = null;
         document.getElementById('od-user-msg-ctx')?.remove();
         document.removeEventListener('mousedown', TaskView._userMsgCtxDismissHandler);
     }
@@ -9365,6 +9508,7 @@ class TaskView extends HTMLElement {
         TaskView._dismissSelectionContextMenu();
 
         const taskView = bubble.closest('task-view');
+        TaskView._userMsgContextMenuOwner = taskView;
         const messageId = messageContainer?.dataset?.messageId || '';
         const canRewind = !!taskView?.task_id && !!messageId && !!window.taskManagerAPI?.rewindToUserMessage;
         const canResend =
@@ -9488,9 +9632,7 @@ class TaskView extends HTMLElement {
             taskView?._handleResendUserMessage(messageId);
         });
 
-        setTimeout(() => {
-            document.addEventListener('mousedown', TaskView._userMsgCtxDismissHandler);
-        }, 0);
+        document.addEventListener('mousedown', TaskView._userMsgCtxDismissHandler);
     }
 }
 

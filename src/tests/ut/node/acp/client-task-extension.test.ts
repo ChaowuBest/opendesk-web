@@ -142,11 +142,44 @@ test('task stop aborts and cancels an active ACP turn', async (context) => {
     await task.submitUserMessage('Keep running');
     while (runtime.requests.length === 0) await new Promise((resolve) => setImmediate(resolve));
     task.stop('user');
+    assert.equal(task.isTaskMemoryRetained, true);
     await task.waitUntilFinished(undefined, true);
 
     assert.equal(runtime.cancelled, true);
     assert.equal(runtime.requests[0].signal.aborted, true);
     assert.equal(task.stop_requested_by_user, true);
+});
+
+test('a failed initial ACP view update settles the task and releases the preparation hold', async (context) => {
+    const runtime = new FakeAcpRuntime();
+    const agent = await registerAgent(context, runtime);
+    const task = createTask(agent);
+    const failure = new Error('initial feedback unavailable');
+    task.sendSubscriptionFeedback = async () => {
+        throw failure;
+    };
+
+    await assert.rejects(task.submitUserMessage('start'), (error) => error === failure);
+    assert.equal(task.task_status, 'stopped');
+    assert.equal(task.finished_successfully, false);
+    assert.equal(task.isTaskMemoryRetained, false);
+    assert.equal(runtime.requests.length, 0);
+});
+
+test('a failed final ACP view update does not leave a finished runtime marked running', async (context) => {
+    const runtime = new FakeAcpRuntime();
+    runtime.runTurn = async () => ({ stopReason: 'completed' });
+    const agent = await registerAgent(context, runtime);
+    const task = createTask(agent);
+    task.sendSubscriptionFeedback = async (partIndex) => {
+        if (partIndex !== undefined) throw new Error('last message feedback unavailable');
+    };
+
+    await task.submitUserMessage('start');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(task.task_status, 'stopped');
+    assert.equal(task.finished_successfully, true);
+    assert.equal(task.isTaskMemoryRetained, false);
 });
 
 test('ACP task extension maps protocol permission options through the task prompt provider', async (context) => {

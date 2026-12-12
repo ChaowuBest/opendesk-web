@@ -13,14 +13,12 @@ function createManager(): TaskManagerState {
     const manager = new TaskManagerState();
     jest.spyOn(manager, 'publishTaskListUpdate').mockImplementation(() => {});
     jest.spyOn(manager, 'saveSync').mockImplementation(() => {});
-    jest.spyOn(manager as any, 'cleanupOldTaskFiles').mockImplementation(() => {});
     return manager;
 }
 
 function createTask(manager: TaskManagerState, taskId: string, parentId: string | null = null): TaskState {
     const task = new TaskState(manager, parentId);
     task.task_id = taskId;
-    jest.spyOn(task, 'cleanup').mockImplementation(() => {});
     jest.spyOn(task, 'stop').mockImplementation(() => {});
     manager.tasks.push(task);
     return task;

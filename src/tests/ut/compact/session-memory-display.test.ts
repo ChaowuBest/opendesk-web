@@ -15,7 +15,7 @@ const source = ts.createSourceFile(
     true
 );
 
-function loadElectronHandler(cache: RenderCache) {
+function loadElectronHandler(cache: RenderCache, isLoaded = () => true) {
     let handler: ts.Expression | undefined;
     const visit = (node: ts.Node) => {
         if (
@@ -37,6 +37,7 @@ function loadElectronHandler(cache: RenderCache) {
         {
             ...memory,
             parseMarkdownSafe,
+            globalState: { taskManagerState: { peekTask: () => ({ _fullyLoaded: isLoaded() }) } },
             sessionMemoryRenderCache: cache
         }
     ) as (_event: object, taskId: string) => Promise<unknown>;
@@ -109,6 +110,17 @@ describe('shared session memory display', () => {
 
         await memory.writeTaskSessionMemory(taskId, memory.DEFAULT_SESSION_MEMORY_TEMPLATE);
         expect(await invoke({}, taskId)).toEqual({ status: 'ok', data: null });
+        expect(cache.has(taskId)).toBe(false);
+    });
+
+    test('a disk read that finishes after eviction does not keep rendered history in the host cache', async () => {
+        let isLoaded = true;
+        const invoke = loadElectronHandler(cache, () => isLoaded);
+        await memory.writeTaskSessionMemory(taskId, '# Available on disk');
+
+        const response = invoke({}, taskId);
+        isLoaded = false;
+        expect(await response).toMatchObject({ status: 'ok', data: { raw: '# Available on disk' } });
         expect(cache.has(taskId)).toBe(false);
     });
 });

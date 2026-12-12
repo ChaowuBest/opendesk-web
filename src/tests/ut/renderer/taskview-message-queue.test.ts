@@ -57,6 +57,51 @@ function restoreRealTimerGlobals(): void {
 describe('task-view message queue', () => {
     let submitMessage: jest.Mock;
 
+    test('refreshes the actual waiting state after a first submission fails', async () => {
+        const view = document.createElement('task-view') as any;
+        view.task_id = 'waiting-task';
+        view.task_status = 'waiting';
+        view.reload = jest.fn(async () => {
+            view.task_status = 'waiting';
+        });
+        view._showWaitingAssistantPlaceholder = jest.fn();
+        view.forceScrollToEnd = jest.fn();
+        submitMessage.mockRejectedValue(new Error('task unavailable'));
+
+        await expect(view._submitInputMessage({ message: 'first input' })).resolves.toBe(false);
+
+        expect(submitMessage).toHaveBeenCalledTimes(4);
+        expect(view.reload).toHaveBeenCalledTimes(1);
+        expect(view.task_status).toBe('waiting');
+    });
+
+    test('retries a first submission with the same ID until it is confirmed', async () => {
+        const view = document.createElement('task-view') as any;
+        view.task_id = 'waiting-task';
+        view.task_status = 'waiting';
+        view._showWaitingAssistantPlaceholder = jest.fn();
+        view.forceScrollToEnd = jest.fn();
+        submitMessage.mockRejectedValueOnce(new Error('task unavailable'));
+
+        await expect(view._submitInputMessage({ message: 'first input' })).resolves.toBe(true);
+        expect(submitMessage).toHaveBeenCalledTimes(2);
+        expect(submitMessage.mock.calls[0][1]).toEqual(submitMessage.mock.calls[1][1]);
+        expect(submitMessage.mock.calls[0][1]).toMatchObject({ submissionId: expect.any(String) });
+    });
+
+    test('does not retry a confirmed validation error through the task manager bridge', async () => {
+        const { submitTaskInput } = await import('../../../renderer/utils/submit-task-input.js');
+        const submitMessageResult = jest.fn(async () => ({
+            status: 'error' as const,
+            message: 'unsupported attachment'
+        }));
+        window.taskManagerAPI.submitMessageResult = submitMessageResult;
+
+        await expect(submitTaskInput('task-1', { message: 'hello' })).rejects.toThrow('unsupported attachment');
+        expect(submitMessageResult).toHaveBeenCalledTimes(1);
+        expect(submitMessage).not.toHaveBeenCalled();
+    });
+
     beforeAll(async () => {
         const { window } = parseHTML('<!doctype html><html><body></body></html>');
         Object.assign(globalThis, {
@@ -153,6 +198,115 @@ describe('task-view message queue', () => {
         window.taskManagerAPI = {
             submitMessage
         };
+    });
+
+    test('refreshes the visible snapshot when the main process has swapped the task out', async () => {
+        const view = document.createElement('task-view') as any;
+        Object.defineProperty(view, 'isConnected', { value: true });
+        view.task_id = 'cached';
+        view.subscription_id = 'view-id';
+        view._taskUpdateHandler = jest.fn();
+        view.reload = jest.fn(async () => undefined);
+        window.taskManagerAPI.renewTaskViewMemory = jest.fn(async () => false);
+        window.taskManagerAPI.unsubscribeTaskUpdate = jest.fn(async () => undefined);
+        window.taskManagerAPI.subscribeTaskUpdate = jest.fn(async () => 'restored');
+
+        await Promise.all([view.refreshTaskMemoryIfNeeded(), view.refreshTaskMemoryIfNeeded()]);
+        expect(window.taskManagerAPI.renewTaskViewMemory).toHaveBeenCalledWith('cached', 'view-id');
+        expect(window.taskManagerAPI.unsubscribeTaskUpdate).toHaveBeenCalledWith('cached', 'view-id');
+        expect(window.taskManagerAPI.subscribeTaskUpdate).toHaveBeenCalledTimes(1);
+        expect(window.taskManagerAPI.subscribeTaskUpdate).toHaveBeenCalledWith('cached', view._taskUpdateHandler, true);
+        expect(view.subscription_id).toBe('restored');
+        expect(view.reload).toHaveBeenCalledTimes(1);
+    });
+
+    test('opening a view whose initial subscription failed restores its live updates as well as the snapshot', async () => {
+        const view = document.createElement('task-view') as any;
+        Object.defineProperty(view, 'isConnected', { value: true });
+        view.task_id = 'cached';
+        view._taskUpdateHandler = jest.fn();
+        view.reload = jest.fn(async () => undefined);
+        window.taskManagerAPI.renewTaskViewMemory = jest.fn(async () => true);
+        window.taskManagerAPI.subscribeTaskUpdate = jest.fn(async () => 'renewed');
+
+        await Promise.all([view.refreshTaskMemoryIfNeeded(), view.refreshTaskMemoryIfNeeded()]);
+
+        expect(window.taskManagerAPI.subscribeTaskUpdate).toHaveBeenCalledTimes(1);
+        expect(window.taskManagerAPI.subscribeTaskUpdate).toHaveBeenCalledWith('cached', view._taskUpdateHandler, true);
+        expect(view.subscription_id).toBe('renewed');
+        expect(view.reload).toHaveBeenCalledTimes(1);
+    });
+
+    test('restores an expired subscription before catching up on updates skipped by a hidden window', async () => {
+        const view = document.createElement('task-view') as any;
+        Object.defineProperty(view, 'isConnected', { value: true });
+        view.task_id = 'cached';
+        view.subscription_id = 'expired';
+        view._taskUpdateHandler = jest.fn();
+        let subscriptionAtReload: string | undefined;
+        view.reload = jest.fn(async () => {
+            subscriptionAtReload = view.subscription_id;
+        });
+        window.taskManagerAPI.renewTaskViewMemory = jest.fn(async () => false);
+        window.taskManagerAPI.unsubscribeTaskUpdate = jest.fn(async () => undefined);
+        window.taskManagerAPI.subscribeTaskUpdate = jest.fn(async () => 'restored');
+
+        view._backgroundUpdateGate.markPendingReload();
+        view._backgroundUpdateGate.onWindowBecameVisible();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+
+        expect(window.taskManagerAPI.renewTaskViewMemory).toHaveBeenCalledWith('cached', 'expired');
+        expect(window.taskManagerAPI.subscribeTaskUpdate).toHaveBeenCalledTimes(1);
+        expect(view.reload).toHaveBeenCalledTimes(1);
+        expect(subscriptionAtReload).toBe('restored');
+    });
+
+    test('switching back to a cached view with a live subscription refreshes history without resubscribing', async () => {
+        const view = document.createElement('task-view') as any;
+        Object.defineProperty(view, 'isConnected', { value: true });
+        view.task_id = 'cached';
+        view.subscription_id = 'active';
+        view._taskUpdateHandler = jest.fn();
+        view.reload = jest.fn(async () => undefined);
+        window.taskManagerAPI.renewTaskViewMemory = jest.fn(async () => true);
+        window.taskManagerAPI.subscribeTaskUpdate = jest.fn();
+
+        await view.refreshTaskMemoryIfNeeded();
+        expect(view.reload).not.toHaveBeenCalled();
+        await view.refreshTaskMemoryIfNeeded(undefined, true);
+        expect(view.reload).toHaveBeenCalledTimes(1);
+        expect(window.taskManagerAPI.subscribeTaskUpdate).not.toHaveBeenCalled();
+    });
+
+    test('disconnecting the owner removes the user-message menu from the document', () => {
+        const view = document.createElement('task-view') as any;
+        view.innerHTML = '<div data-message-id="test"><div class="bubble">hello</div></div>';
+        const bubble = view.querySelector('.bubble');
+        view.constructor._showUserMsgContextMenu(0, 0, bubble, bubble.parentElement);
+        expect(document.getElementById('od-user-msg-ctx')).not.toBeNull();
+
+        try {
+            view.disconnectedCallback();
+            expect(document.getElementById('od-user-msg-ctx')).toBeNull();
+        } finally {
+            view.constructor._dismissUserMsgContextMenu();
+        }
+    });
+
+    test('disconnecting during a sidebar drag releases the window-level drag handlers', () => {
+        const view = document.createElement('task-view') as any;
+        view.task_id = 'drag';
+        view.innerHTML =
+            '<div id="task-drag-content-row"><div id="task-drag-resizer"></div><div id="task-drag-artifacts"></div></div>';
+        view.querySelector('#task-drag-content-row').getBoundingClientRect = () => ({ right: 900, width: 900 });
+        view._initRightSidebarResize();
+        const down = new window.Event('pointerdown');
+        Object.defineProperties(down, { button: { value: 0 }, pointerId: { value: 1 } });
+        view.querySelector('#task-drag-resizer').dispatchEvent(down);
+        expect(document.body.style.cursor).toBe('col-resize');
+        view.disconnectedCallback();
+        expect(document.body.style.cursor).toBe('');
+        expect(view.querySelector('#task-drag-artifacts').style.pointerEvents).toBe('');
     });
 
     test('steering sends input without stopping or submitting a replacement turn', async () => {
@@ -406,6 +560,48 @@ describe('task-view message queue', () => {
         ]);
     });
 
+    test('durable returned inputs allow eviction, while local messages keep the view alive', () => {
+        const view = document.createElement('task-view') as any;
+        view.style.display = 'none';
+        view._viewHiddenAt = 1;
+        view.task_status = 'stopped';
+        view._applyInputQueueState({ returned_user_inputs: [{ id: 'r1', text: 'saved on disk' }] });
+
+        expect(view.hasQueuedMessages()).toBe(false);
+        expect(view.shouldReleaseInBackground(1_000, 500)).toBe(true);
+        view.messageQueue.push({ id: 'local', message: 'only kept in the renderer' });
+        expect(view.hasQueuedMessages()).toBe(true);
+        expect(view.shouldReleaseInBackground(1_000, 500)).toBe(false);
+    });
+
+    test('text in the agent input remains a draft and does not block hidden view eviction', () => {
+        const view = queuedSteeringView();
+        view.messageQueue = [];
+        view.task_status = 'stopped';
+        view.style.display = 'none';
+        view._viewHiddenAt = 1;
+        view.innerHTML =
+            '<agent-input id="task-queue-steer-input"><textarea>Unsubmitted draft</textarea></agent-input>';
+
+        expect(view.querySelector('textarea').value).toBe('Unsubmitted draft');
+        expect(view.hasQueuedMessages()).toBe(false);
+        expect(view.shouldReleaseInBackground(1_000, 500)).toBe(true);
+    });
+
+    test('a local reorder of returned inputs keeps the view alive until the order is restored', () => {
+        const view = document.createElement('task-view') as any;
+        view._applyInputQueueState({
+            returned_user_inputs: [
+                { id: 'r1', text: 'first' },
+                { id: 'r2', text: 'second' }
+            ]
+        });
+        view.reorderMessageQueue('r2', 0);
+        expect(view.hasQueuedMessages()).toBe(true);
+        view.reorderMessageQueue('r2', 1);
+        expect(view.hasQueuedMessages()).toBe(false);
+    });
+
     test('sending a pending steering item immediately withdraws and submits it as an ordinary message', async () => {
         const view = queuedSteeringView();
         view.innerHTML = '<message-queue-panel id="message-queue-panel"></message-queue-panel>';
@@ -418,6 +614,33 @@ describe('task-view message queue', () => {
         expect(removePendingUserInput).toHaveBeenCalledWith('queue-steer', 'pending-1');
         expect(submitMessage).toHaveBeenCalledWith('queue-steer', expect.objectContaining({ message: 'steer text' }));
         expect(view.messageQueue).toEqual([]);
+    });
+
+    test('retains a hidden stopped view while it takes ownership of a pending steering input', async () => {
+        const view = queuedSteeringView();
+        view.setAttribute('data-background', '1');
+        view._viewHiddenAt = 10;
+        view.messageQueue = [];
+        view.pendingUserInputs = [{ id: 'pending-1', text: 'steer text' }];
+        let acknowledge!: () => void;
+        const removePendingUserInput = jest.fn(
+            () =>
+                new Promise<void>((resolve) => {
+                    acknowledge = resolve;
+                })
+        );
+        window.taskManagerAPI = { submitMessage, removePendingUserInput };
+
+        const sending = view.sendQueueMessageImmediately('pending-1');
+        view._applyInputQueueState({ pending_user_inputs: [] });
+        view.task_status = 'stopped';
+        const shouldRelease = view.shouldReleaseInBackground(1_000, 500);
+        acknowledge();
+        await sending;
+
+        expect(shouldRelease).toBe(false);
+        expect(submitMessage).toHaveBeenCalledWith('queue-steer', expect.objectContaining({ message: 'steer text' }));
+        expect(view.shouldReleaseInBackground(1_000, 500)).toBe(true);
     });
 
     test('sending a pending steering item with images submits the images along', async () => {
@@ -522,6 +745,7 @@ describe('task-view message queue', () => {
             view.messageQueue = [];
             view.innerHTML = '<agent-input id="task-queue-steer-input"></agent-input>';
             const input = view.querySelector('agent-input');
+            input.getCurrentText = () => '';
             input.setText = jest.fn();
             input.focus = jest.fn();
             const removeReturnedInput = jest.fn(async () => undefined);
@@ -539,6 +763,31 @@ describe('task-view message queue', () => {
         }
     );
 
+    test('editing a returned input keeps the view alive until backend ownership is transferred', async () => {
+        const view = queuedSteeringView();
+        view.messageQueue = [];
+        view.innerHTML = '<agent-input id="task-queue-steer-input"></agent-input>';
+        const input = view.querySelector('agent-input');
+        input.getCurrentText = () => '';
+        input.setText = jest.fn();
+        input.flushDraft = jest.fn();
+        input.focus = jest.fn();
+        let finishRemoval!: () => void;
+        window.taskManagerAPI.removeReturnedInput = () =>
+            new Promise<void>((resolve) => {
+                finishRemoval = resolve;
+            });
+        view._applyInputQueueState({ returned_user_inputs: [{ id: 'candidate', text: 'candidate' }] });
+
+        const edit = view.editQueueMessage(view.messageQueue[0]);
+        expect(view.hasQueuedMessages()).toBe(true);
+        finishRemoval();
+        await edit;
+        expect(input.setText).toHaveBeenCalledWith('candidate');
+        expect(input.flushDraft).toHaveBeenCalledTimes(1);
+        expect(view.hasQueuedMessages()).toBe(false);
+    });
+
     test('a failed backend removal keeps the returned item editable', async () => {
         const view = queuedSteeringView();
         view.messageQueue = [];
@@ -551,6 +800,59 @@ describe('task-view message queue', () => {
         });
         expect(await view.removeFromMessageQueue('candidate')).toBe(false);
         expect(view.messageQueue).toHaveLength(1);
+    });
+
+    test('editing a returned input preserves text typed while backend removal is pending', async () => {
+        const view = queuedSteeringView();
+        view.messageQueue = [];
+        view.innerHTML = '<agent-input id="task-queue-steer-input"></agent-input>';
+        const input = view.querySelector('agent-input');
+        let text = '';
+        input.getCurrentText = () => text;
+        input.setText = jest.fn((value) => {
+            text = value;
+        });
+        const removal = Promise.withResolvers<void>();
+        window.taskManagerAPI.removeReturnedInput = jest.fn(() => removal.promise);
+        view._applyInputQueueState({ returned_user_inputs: [{ id: 'candidate', text: 'candidate' }] });
+
+        const edit = view.editQueueMessage(view.messageQueue[0]);
+        text = 'new draft';
+        removal.resolve();
+        await edit;
+
+        expect(text).toBe('new draft');
+        expect(view.messageQueue).toEqual([expect.objectContaining({ id: 'candidate', message: 'candidate' })]);
+        expect(view.messageQueue[0].returnedInputId).toBeUndefined();
+    });
+
+    test('concurrent edits of a returned input transfer its attachments only once', async () => {
+        const view = queuedSteeringView();
+        view.messageQueue = [];
+        view.innerHTML = '<agent-input id="task-queue-steer-input"></agent-input>';
+        const input = view.querySelector('agent-input');
+        input.getCurrentText = () => '';
+        input.setText = jest.fn();
+        input.addImage = jest.fn();
+        input.focus = jest.fn();
+        let finishRemoval!: () => void;
+        const removal = new Promise<void>((resolve) => {
+            finishRemoval = resolve;
+        });
+        window.taskManagerAPI.removeReturnedInput = jest.fn(() => removal);
+        view._applyInputQueueState({
+            returned_user_inputs: [{ id: 'candidate', text: 'candidate', imageDataUris: ['image-data'] }]
+        });
+        const [item] = view.messageQueue;
+
+        const edits = [view.editQueueMessage(item), view.editQueueMessage(item)];
+        finishRemoval();
+        await Promise.all(edits);
+
+        expect(window.taskManagerAPI.removeReturnedInput).toHaveBeenCalledTimes(1);
+        expect(input.setText).toHaveBeenCalledTimes(1);
+        expect(input.addImage).toHaveBeenCalledTimes(1);
+        expect(view.messageQueue).toEqual([]);
     });
 
     test('reload restores stopped candidates and pauses ordinary queued messages', async () => {
@@ -675,6 +977,25 @@ describe('task-view message queue', () => {
         taskView.task_status = 'stopped';
         taskView._autoSendQueueMessages();
         expect(submitMessage).toHaveBeenCalledWith('task-reorder', expect.objectContaining({ message: 'c' }));
+    });
+
+    test('keeps the view and the queued input when automatic sending is rejected', async () => {
+        const view = queuedSteeringView();
+        view.task_status = 'stopped';
+        view.messageQueue = [{ id: 'queued', message: 'retain me', attachedFilePaths: ['/tmp/attachment'] }];
+        const response = Promise.withResolvers<void>();
+        submitMessage.mockImplementationOnce(() => response.promise).mockRejectedValue(new Error('unavailable'));
+
+        const sending = view._autoSendQueueMessages();
+        const viewProtected = view.hasQueuedMessages();
+        response.reject(new Error('unavailable'));
+        await sending;
+
+        expect(viewProtected).toBe(true);
+        expect(view.messageQueue).toEqual([
+            { id: 'queued', message: 'retain me', attachedFilePaths: ['/tmp/attachment'] }
+        ]);
+        expect(view._queueAutoSendPaused).toBe(true);
     });
 
     test.each(['high', 'none', ''])('切换模型档位 %s 时立即传给任务 API，重新加载恢复所选档位', async (effort) => {
@@ -817,7 +1138,8 @@ describe('task-view message queue', () => {
             attachedImages: ['data:image/png;base64,AAAA'],
             selectedModel: 'model-a',
             reasoningEffort: 'high',
-            selectedExecutionNodeId: 'node-a'
+            selectedExecutionNodeId: 'node-a',
+            submissionId: expect.any(String)
         });
         expect(taskView.messageQueue).toHaveLength(0);
         expect(taskView.task_status).toBe('running');
@@ -1221,7 +1543,7 @@ describe('task-view message queue', () => {
         taskView.setAttribute('embedded', '');
         document.body.appendChild(taskView);
         await new Promise((resolve) => setTimeout(resolve, 0));
-        expect(window.taskManagerAPI.getFullTask).toHaveBeenCalledWith('embedded-task');
+        expect(window.taskManagerAPI.getFullTask).toHaveBeenCalledWith('embedded-task', 'subscription-1');
 
         taskView.remove();
         resolveTask({

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from '@jest/globals';
+import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import {
     clearTaskDraft,
     isTaskDraftEmpty,
@@ -35,8 +35,11 @@ class FakeStorage {
 }
 
 const originalLocalStorage = globalThis.localStorage;
+const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
 
 afterEach(() => {
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
     Object.defineProperty(globalThis, 'localStorage', {
         value: originalLocalStorage,
         writable: true,
@@ -50,6 +53,55 @@ function installStorage(fake: FakeStorage): FakeStorage {
 }
 
 describe('task-draft-storage', () => {
+    test('reports draft transitions without sending contents or repeating an unchanged state', async () => {
+        installStorage(new FakeStorage());
+        const setTaskDraftPresence = jest.fn(async (_id: string, _present: boolean) => undefined);
+        Object.defineProperty(globalThis, 'window', {
+            configurable: true,
+            value: { taskManagerAPI: { setTaskDraftPresence } }
+        });
+
+        saveTaskDraft('task-1', { text: 'local-only text', images: [], filePaths: [] });
+        saveTaskDraft('task-1', { text: 'edited local-only text', images: [], filePaths: [] });
+        await Promise.resolve();
+        clearTaskDraft('task-1');
+
+        expect(setTaskDraftPresence.mock.calls).toEqual([
+            ['task-1', true, 'main'],
+            ['task-1', false, 'main']
+        ]);
+    });
+
+    test('does not announce a draft when local storage could not persist it', () => {
+        const storage = installStorage(new FakeStorage());
+        storage.failWhen = (key) => key.startsWith('opendesk:task-draft:');
+        const setTaskDraftPresence = jest.fn(async () => undefined);
+        Object.defineProperty(globalThis, 'window', {
+            configurable: true,
+            value: { taskManagerAPI: { setTaskDraftPresence } }
+        });
+        saveTaskDraft('task-1', { text: 'over quota', images: [], filePaths: [] });
+        expect(setTaskDraftPresence).not.toHaveBeenCalled();
+    });
+
+    test('an unchanged draft can be announced again after an IPC failure', async () => {
+        installStorage(new FakeStorage());
+        const setTaskDraftPresence = jest.fn(async () => undefined).mockRejectedValueOnce(new Error('index busy'));
+        const warning = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+        Object.defineProperty(globalThis, 'window', {
+            configurable: true,
+            value: { taskManagerAPI: { setTaskDraftPresence } }
+        });
+        const draft = { text: 'keep', images: [], filePaths: [] };
+        try {
+            saveTaskDraft('task-1', draft);
+            await Promise.resolve();
+            saveTaskDraft('task-1', draft);
+            expect(setTaskDraftPresence).toHaveBeenCalledTimes(2);
+        } finally {
+            warning.mockRestore();
+        }
+    });
     test('保存后按 task_id 读取，往返一致', () => {
         const fake = installStorage(new FakeStorage());
         const draft = {
