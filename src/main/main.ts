@@ -55,7 +55,6 @@ import { QuickPassHelper } from './utils/quickpass.js';
 import { getWindowsDrives } from './utils/drives.js';
 import { listFileEntries, listWorkspaceEntries, readTextFile, resolveWorkspaceFilePath } from './utils/file-browser.js';
 import { readImageDimensions } from './utils/image-dimensions.js';
-import { sandboxPathToHostPath } from '../common/utils/path.js';
 import { toErrorMessage } from '../common/utils/error.js';
 import { PROVIDER_TEMPLATES } from './tui/components/config/providers.js';
 import { GlobalState } from './aikernel/states/global.js';
@@ -2652,16 +2651,13 @@ const registerFSAPIHandlers = () => {
     });
 
     // 将文件路径解析为规范化的绝对路径（使用正斜杠）。
-    // 支持：相对路径（基于工作空间根目录）、Windows 反斜杠、~ 展开。
+    // 支持：相对路径（基于工作空间根目录）、Windows 反斜杠、~ 展开、
+    // MSYS/WSL/沙箱视图盘符路径（/c/...、/mnt/c/...、/C/...）。
     ipcMain.handle('fs:resolveFilePath', (_event, filePath: string) => {
         try {
             return {
                 status: 'ok',
-                data: resolveWorkspaceFilePath(
-                    filePath,
-                    Setting.getInstance().getEffectiveWorkspace(),
-                    sandboxPathToHostPath
-                )
+                data: resolveWorkspaceFilePath(filePath, Setting.getInstance().getEffectiveWorkspace())
             };
         } catch (error: any) {
             return { status: 'error', message: error.message };

@@ -10,6 +10,7 @@
  */
 
 import fs from 'node:fs';
+import { normalizeVirtualDrivePath } from '../common/utils/path.js';
 
 /**
  * 将路径中的反斜杠统一为正斜杠，并剥离换行符以防注入。
@@ -27,10 +28,12 @@ export function normalizePath(p: string): string {
 /**
  * 将 MSYS2/Git Bash 风格的路径（如 /c/Projects/...）转换为 Windows 原生路径（如 C:/Projects/...）。
  * 非 Windows 平台原样返回。
+ *
+ * 实现与正则只在 `common/utils/path.ts` 的 `normalizeVirtualDrivePath` 里维护一份
+ * （同时覆盖 WSL 的 /mnt/c/... 与 Dynobox automount 的 /C/... 视图），此处不要另起正则。
  */
 export function fromMsysPath(p: string): string {
-    if (process.platform !== 'win32') return p;
-    return p.replace(/^\/([a-zA-Z])\//, (_, letter: string) => `${letter.toUpperCase()}:/`);
+    return normalizeVirtualDrivePath(p, process.platform === 'win32');
 }
 
 /**

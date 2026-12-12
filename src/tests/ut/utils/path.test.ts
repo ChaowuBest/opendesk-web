@@ -110,6 +110,22 @@ describe('toMsysPath / fromMsysPath', () => {
         const roundTrip = fromMsysPath(toMsysPath(windowsPath));
         expect(roundTrip.toLowerCase()).toBe('c:/users/liyif/appdata');
     });
+
+    test('fromMsysPath 还原 MSYS / WSL / 沙箱 automount 三种视图盘符路径', () => {
+        setPlatform('win32');
+        expect(fromMsysPath('/c/Projects/a.ts')).toBe('C:/Projects/a.ts');
+        // Dynobox --automount 把宿主盘符挂成 /<盘符>，沙箱内看到的路径就是这种形式
+        expect(fromMsysPath('/C/Users/liyif/a.ts')).toBe('C:/Users/liyif/a.ts');
+        // WSL 侧抄出的 /mnt/c 与宿主 C: 是同一份数据
+        expect(fromMsysPath('/mnt/d/demo/a.txt')).toBe('D:/demo/a.txt');
+        // 非视图形式（顶层单字母目录不成立、/mnt 下非盘符挂载点）保持原样
+        expect(fromMsysPath('/tmp/a.ts')).toBe('/tmp/a.ts');
+        expect(fromMsysPath('/mnt/data/a.ts')).toBe('/mnt/data/a.ts');
+        // POSIX 平台上 "/c"、"/mnt/c" 都可能是真实目录，不能改写
+        setPlatform('linux');
+        expect(fromMsysPath('/c/Projects/a.ts')).toBe('/c/Projects/a.ts');
+        expect(fromMsysPath('/mnt/c/Projects/a.ts')).toBe('/mnt/c/Projects/a.ts');
+    });
 });
 
 describe('copyTree', () => {

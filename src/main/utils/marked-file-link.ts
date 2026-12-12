@@ -12,7 +12,7 @@
 import path from 'path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { escapeHtml } from '../../common/utils/escape.js';
-import { normalizeDriveRootPath, sandboxPathToHostPath } from '../../common/utils/path.js';
+import { normalizeDriveRootPath, normalizeVirtualDrivePath } from '../../common/utils/path.js';
 import { fileUrlToFilePath } from '../../common/file-url.js';
 import type { MarkedExtension, Tokens } from 'marked';
 
@@ -57,9 +57,11 @@ export function resolveFilePath(rawPath: string): string | null {
         return null;
     }
 
-    // 沙箱产物路径形如 "Z:\C\Users\..."（虚拟卷根 + 盘符目录），卷卸载后无法
-    // 点击跳转，先还原为宿主路径再走后续解析。
-    rawPath = sandboxPathToHostPath(rawPath);
+    // Git Bash / MSYS 风格盘符路径（"/c/Projects/x.ts"）、WSL 侧抄出的 "/mnt/c/..."、
+    // 以及 Dynobox automount 视图 "/C/Users/..." 在 Windows 上都不是合法宿主路径，
+    // 直接落进 pill 会让点击时的存在性校验按"当前盘根目录下的 c 目录"解析而误报
+    // 「文件不存在」——模型常从 bash 环境抄来这种写法，渲染期先还原为宿主盘符路径。
+    rawPath = normalizeVirtualDrivePath(rawPath, process.platform === 'win32');
 
     // 含省略号（…）的是缩写展示路径（如 `…\agent.ts`、`src/…/utils.ts`）：
     // 模型在正文中常用它指代过长路径，永远无法真实打开，不能渲染为 pill。

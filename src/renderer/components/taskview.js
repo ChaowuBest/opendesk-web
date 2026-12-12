@@ -32,7 +32,7 @@ import {
 } from './previewer.ts';
 import { escapeHtml } from '../../common/utils/escape.js';
 import { getSafeWebUrl } from '../../common/web-link.js';
-import { normalizeDriveRootPath } from '../../common/utils/path.js';
+import { normalizeDriveRootPath, normalizeVirtualDrivePath } from '../../common/utils/path.js';
 import { displayTaskName, createRendererTranslator, onLocalePacksChanged, resolveRendererLocale } from '../locale.ts';
 import {
     createTranslatorForSkillMgr,
@@ -59,6 +59,17 @@ import {
 const RIGHT_SIDEBAR_TRANSITION_MS = 280;
 /** 收起后显示画中画的兜底延时：过渡事件不触发时，等动画时长 + 一点缓冲，确保布局已落定 */
 const BROWSER_PIP_SHOW_FALLBACK_MS = RIGHT_SIDEBAR_TRANSITION_MS + 60;
+
+/**
+ * 归一化消息 HTML 携带的文件路径（预览 / 编辑器 / 右键菜单 / 系统默认应用等消息侧动作共用）：
+ * 历史消息可能仍存有 "/C:/foo"（POSIX 斜杠 + 盘符），或模型从 bash 环境抄来的 Git Bash /
+ * MSYS2 风格 "/c/Projects/foo"、WSL 风格 "/mnt/c/..."、Dynobox automount 视图 "/C/..."。
+ * 这些视图路径在 Windows 上都不是合法宿主路径，直接做存在性校验会按"当前盘根目录下的 c
+ * 目录"解析而误报「文件不存在」。
+ */
+function normalizeMessageFilePath(filePath) {
+    return normalizeVirtualDrivePath(normalizeDriveRootPath(filePath), window.systemInfo?.isWindows === true);
+}
 
 const SIDEBAR_TOGGLE_SVG =
     '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M6.5 3v10"/></svg>';
@@ -6485,7 +6496,7 @@ class TaskView extends HTMLElement {
         if (!target) return;
         e.preventDefault();
         e.stopPropagation();
-        const filePath = normalizeDriveRootPath(target.dataset.openEditor || '');
+        const filePath = normalizeMessageFilePath(target.dataset.openEditor || '');
         if (!filePath) return;
         const lineAttr = target.dataset.editorLine;
         const line = lineAttr ? parseInt(lineAttr, 10) : undefined;
@@ -6520,7 +6531,7 @@ class TaskView extends HTMLElement {
         e.stopPropagation();
         const filePath = target.dataset.openFile;
         if (!filePath) return;
-        window.fsAPI?.openPath?.(filePath);
+        window.fsAPI?.openPath?.(normalizeMessageFilePath(filePath));
     }
 
     async _handleSkillPillClick(e) {
@@ -6643,7 +6654,7 @@ class TaskView extends HTMLElement {
     _openFileContextMenu(filePath, x, y) {
         this._dismissFilePillContextMenu();
         // 历史消息的 rendered HTML 可能仍存有 "/C:/..." 形式的路径，菜单全部动作统一使用规范化路径
-        filePath = normalizeDriveRootPath(filePath);
+        filePath = normalizeMessageFilePath(filePath);
 
         const dark =
             this.dataset.theme === 'dark' ||
@@ -7036,8 +7047,8 @@ class TaskView extends HTMLElement {
     async openFileInSidebar(filePath, line, onSwitchBlocked) {
         // 渲染阶段不校验文件存在性（允许路径样式文本的误报 pill），
         // 点击时在此处统一校验：不存在则弹模态提示，不再进入预览流程。
-        // 历史消息的 rendered HTML 可能仍存有 "/C:/..." 形式的路径，入口统一规范化。
-        filePath = normalizeDriveRootPath(filePath);
+        // 历史消息的 rendered HTML 可能仍存有 "/C:/..." 或 "/c/..."（Git Bash）形式的路径，入口统一规范化。
+        filePath = normalizeMessageFilePath(filePath);
         try {
             const exists = await window.fsAPI?.fileExists?.(filePath);
             if (exists === false) {
