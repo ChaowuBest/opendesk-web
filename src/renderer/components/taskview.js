@@ -8556,7 +8556,11 @@ class TaskView extends HTMLElement {
                 // 先建立实时订阅，首屏快照请求期间的更新由 reload() 收尾时重放。
                 // 订阅失败时仍尝试展示历史，例如 getFullTask 会处理损坏任务的提示。
                 try {
-                    const subscriptionId = await window.taskManagerAPI.subscribeTaskUpdate(task_id, handleTaskUpdate);
+                    const subscriptionId = await window.taskManagerAPI.subscribeTaskUpdate(
+                        task_id,
+                        handleTaskUpdate,
+                        true
+                    );
                     if (!this.isConnected || connectionEpoch !== this._connectionEpoch) {
                         await window.taskManagerAPI.unsubscribeTaskUpdate(task_id, subscriptionId);
                         return;

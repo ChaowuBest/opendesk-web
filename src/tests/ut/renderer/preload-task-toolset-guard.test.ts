@@ -1,11 +1,28 @@
-import { describe, expect, test } from '@jest/globals';
+import { describe, expect, jest, test } from '@jest/globals';
 import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 
 const preloadSource = readFileSync(new URL('../../../renderer/preload.js', import.meta.url), 'utf8');
 const runtimeEnvironmentSource = readFileSync(
     new URL('../../../platforms/bridges/harmonyos/runtime-environment.ts', import.meta.url),
     'utf8'
 );
+
+test('renderer releases its task listener even when main has already deleted the task', async () => {
+    const start = preloadSource.indexOf('unsubscribeTaskUpdate: async');
+    const end = preloadSource.indexOf('getTaskList: async', start);
+    const ipcRenderer = {
+        invoke: jest.fn(async () => ({ status: 'error', message: 'task not found' })),
+        removeAllListeners: jest.fn()
+    };
+    const { unsubscribeTaskUpdate } = runInNewContext(`({${preloadSource.slice(start, end)}})`, {
+        ipcRenderer,
+        console: { error: jest.fn() }
+    });
+
+    await expect(unsubscribeTaskUpdate('deleted-task', 'sub-1')).rejects.toThrow('task not found');
+    expect(ipcRenderer.removeAllListeners).toHaveBeenCalledWith('taskManager:taskUpdate:sub-1');
+});
 
 describe('renderer preload task toolset callback ownership', () => {
     test('only the preload instance that exposed taskManagerAPI listens for tool calls', () => {

@@ -256,8 +256,12 @@ declare global {
             getTaskList: () => Promise<any[]>;
             getFullTask: (taskId: string) => Promise<any>;
             getContextDiagnostics: (taskId: string) => Promise<any>;
-            subscribeTaskUpdate: (taskId: string, callback: (progress: unknown) => void) => Promise<any>;
-            unsubscribeTaskUpdate: (taskId: string, callback: (progress: unknown) => void) => Promise<any>;
+            subscribeTaskUpdate: (
+                taskId: string,
+                callback: (progress: unknown) => void,
+                fromTaskView?: boolean
+            ) => Promise<any>;
+            unsubscribeTaskUpdate: (taskId: string, subscriptionId: string) => Promise<void>;
         };
         applicationAPI: {
             setApplicationBundleName: (bundleName: string) => Promise<void>;

@@ -376,8 +376,8 @@ function exposeTaskManagerAPI() {
             }
             return result.data;
         },
-        subscribeTaskUpdate: async (taskId, callback) => {
-            const result = await ipcRenderer.invoke('taskManager:subscribeTaskUpdate', taskId);
+        subscribeTaskUpdate: async (taskId, callback, fromTaskView = false) => {
+            const result = await ipcRenderer.invoke('taskManager:subscribeTaskUpdate', taskId, fromTaskView);
             if (result.status !== 'ok') {
                 console.error('subscribing task update failed', result.message);
                 throw new Error(result.message);
@@ -390,12 +390,12 @@ function exposeTaskManagerAPI() {
             return subscriptionId;
         },
         unsubscribeTaskUpdate: async (taskId, subscriptionId) => {
+            ipcRenderer.removeAllListeners(`taskManager:taskUpdate:${subscriptionId}`);
             const result = await ipcRenderer.invoke('taskManager:unsubscribeTaskUpdate', taskId, subscriptionId);
             if (result.status !== 'ok') {
                 console.error('unsubscribing task update failed', result.message);
                 throw new Error(result.message);
             }
-            ipcRenderer.removeAllListeners(`taskManager:taskUpdate:${subscriptionId}`);
             console.info('unsubscribing task update for task', taskId, subscriptionId);
         },
         getTaskList: async () => {

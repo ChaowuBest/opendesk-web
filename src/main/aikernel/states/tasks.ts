@@ -198,6 +198,7 @@ export interface TaskCompactResult {
 
 export class BaseTaskUpdateSubscriber {
     subscription_id: string = crypto.randomUUID();
+    keepsTaskMemoryLoaded = false;
 
     /**
      * Whether this subscriber needs HTML-rendered content in update chunks.
@@ -382,6 +383,7 @@ export class TaskState {
     private _loading: boolean = false;
     /** 任务数据文件已损坏（缺失或无法解析）。ensureLoaded() 降级时标记为 true。 */
     _corrupted: boolean = false;
+    private _taskMemoryRetainers = 0;
     /** 旧任务内联图片外置迁移的单飞 Promise（见 pendingImageMigration）。 */
     private _imageMigrationPromise?: Promise<number>;
     /** 本实例已完成过一次迁移检查（提交接缝负责后续新图片，无需重复全量遍历）。 */
@@ -690,6 +692,8 @@ export class TaskState {
     private _taskReviewMessageCount: number = 0;
     private _taskReviewStartMessageIndex: number = 0;
     private _taskReviewActive: boolean = false;
+    private _taskReviewHooksRunning = 0;
+    memoryReviewQueued = false;
     static TASK_REVIEW_IDLE_MS = 10 * 60 * 1000;
     /**
      * 单次工具移交的超时（毫秒）。
@@ -992,7 +996,16 @@ export class TaskState {
 
         this._taskReviewActive = false;
         this._taskReviewGeneration++;
-        await this.hooks.noticeOnTaskReview({ task: this, startMessageIndex: this._taskReviewStartMessageIndex });
+        this._taskReviewHooksRunning++;
+        try {
+            await this.hooks.noticeOnTaskReview({ task: this, startMessageIndex: this._taskReviewStartMessageIndex });
+        } finally {
+            this._taskReviewHooksRunning--;
+        }
+    }
+
+    get hasPendingTaskReview(): boolean {
+        return this._taskReviewActive || this._taskReviewHooksRunning > 0 || this.memoryReviewQueued;
     }
 
     cancelPendingTaskReview(): void {
@@ -1168,7 +1181,7 @@ export class TaskState {
      * @returns 是否实际执行了卸载
      */
     unload(): boolean {
-        if (!this._fullyLoaded) return false;
+        if (!this._fullyLoaded || this.isTaskMemoryRetained) return false;
         if (this.task_status !== 'stopped' && this.task_status !== 'failed') return false;
         if (this.message_queue.length > 0) return false;
         if (this._stopResolvers.length > 0 || this._parentInterruptResolvers.length > 0) return false;
@@ -1182,6 +1195,7 @@ export class TaskState {
         // 1) 先落盘：此刻 _fullyLoaded 仍为 true，脏数据才会被写入。
         if (this._dirty) {
             this.task_manager_state.saveSync();
+            if (this._dirty) return false;
         }
 
         // 2) 生成当前元数据缓存，供卸载后 toSimplifiedJSON()/toIndexJSON() 直接返回。
@@ -1210,6 +1224,23 @@ export class TaskState {
         this._fullyLoaded = false;
         this._dirty = false;
         return true;
+    }
+
+    get hasTaskViewSubscriber(): boolean {
+        return this.subscribers.some((subscriber) => subscriber.keepsTaskMemoryLoaded && subscriber.isAvailable());
+    }
+
+    get isTaskMemoryRetained(): boolean {
+        return this._taskMemoryRetainers > 0 || this.hasTaskViewSubscriber;
+    }
+
+    async withTaskMemoryRetained<T>(operation: () => Promise<T>): Promise<T> {
+        this._taskMemoryRetainers++;
+        try {
+            return await operation();
+        } finally {
+            this._taskMemoryRetainers--;
+        }
     }
 
     toSimplifiedJSON(): SimplifiedTaskSnapshot {

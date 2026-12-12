@@ -1,9 +1,10 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { jest } from '@jest/globals';
 import { ChatContext, UserMessage } from '../../../main/aikernel/messages';
 import { registerTaskExtension } from '../../../main/aikernel/task-extension';
-import { TaskManagerState, TaskState } from '../../../main/aikernel/states/tasks';
+import { BaseTaskUpdateSubscriber, TaskManagerState, TaskState } from '../../../main/aikernel/states/tasks';
 import { setCustomOpendeskDirectory } from '../../../main/utils/setting';
 
 let tempRootDir: string | undefined;
@@ -44,6 +45,160 @@ function rawMessages(task: TaskState): unknown[] {
 function rawExtensions(task: TaskState): { restoredRaw?: unknown } {
     return (task as unknown as { _extensions: { restoredRaw?: unknown } })._extensions;
 }
+
+describe('background task memory release', () => {
+    const releaseDelay = 10 * 60_000;
+    const retryDelay = 60_000;
+    let manager: TaskManagerState;
+
+    beforeEach(() => {
+        createTempTaskDirectory();
+        jest.useFakeTimers();
+        manager = new TaskManagerState();
+        jest.spyOn(manager, 'save').mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+        jest.useRealTimers();
+        jest.restoreAllMocks();
+        cleanupTempTaskDirectory();
+    });
+
+    test('unloads a completed background task after ten minutes and keeps its saved history', () => {
+        const background = manager.createTask(undefined, { background: true });
+        const ordinary = manager.createTask();
+        background.stop('system', true);
+        ordinary.task_status = 'stopped';
+        background.chat_context.appendMessage(new UserMessage('scheduled result'));
+        manager.saveSync();
+
+        jest.advanceTimersByTime(releaseDelay - 1);
+        expect(background._fullyLoaded).toBe(true);
+        jest.advanceTimersByTime(1);
+        expect(background._fullyLoaded).toBe(false);
+        expect(ordinary._fullyLoaded).toBe(true);
+        expect(manager.getTaskStatus(background.task_id)).toBe('stopped');
+        expect(background._fullyLoaded).toBe(false);
+        background.ensureLoaded();
+        expect(background.chat_context.messages).toHaveLength(1);
+    });
+
+    test('keeps a long-running background task for ten minutes after it finishes', () => {
+        const task = manager.createTask(undefined, { background: true });
+        task.task_status = 'running';
+        manager.saveSync();
+
+        jest.advanceTimersByTime(3 * releaseDelay);
+        expect(task._fullyLoaded).toBe(true);
+
+        task.stop('system', true);
+        manager.saveSync();
+        jest.advanceTimersByTime(releaseDelay - 1);
+        expect(task._fullyLoaded).toBe(true);
+        jest.advanceTimersByTime(1);
+        expect(task._fullyLoaded).toBe(false);
+    });
+
+    test('starts a new ten-minute period after a background task runs again', () => {
+        const task = manager.createTask(undefined, { background: true });
+        task.stop('system', true);
+        manager.saveSync();
+
+        jest.advanceTimersByTime(releaseDelay - retryDelay);
+        task.task_status = 'running';
+        task.finished_at = undefined;
+        task.stop('system', true);
+        manager.saveSync();
+
+        jest.advanceTimersByTime(releaseDelay - 1);
+        expect(task._fullyLoaded).toBe(true);
+        jest.advanceTimersByTime(1);
+        expect(task._fullyLoaded).toBe(false);
+    });
+
+    test('retries once the finished task changes have been saved', () => {
+        const task = manager.createTask(undefined, { background: true });
+        task.task_status = 'running';
+        manager.saveSync();
+
+        jest.advanceTimersByTime(releaseDelay);
+        expect(task._fullyLoaded).toBe(true);
+
+        task.stop('system', true);
+        jest.advanceTimersByTime(releaseDelay);
+        expect(task._fullyLoaded).toBe(true);
+        expect(task._dirty).toBe(true);
+
+        manager.saveSync();
+        jest.advanceTimersByTime(retryDelay);
+        expect(task._fullyLoaded).toBe(false);
+    });
+
+    test('stops the background timer when a task view takes over', () => {
+        const task = manager.createTask(undefined, { background: true });
+        task.task_status = 'stopped';
+        manager.saveSync();
+
+        manager.cancelBackgroundTaskMemoryRelease(task);
+        jest.advanceTimersByTime(releaseDelay + retryDelay);
+        expect(task._fullyLoaded).toBe(true);
+    });
+
+    test('retries eviction after turn settlement and protects a view reopened before the retry', () => {
+        const task = manager.createTask(undefined, { background: true });
+        task.task_status = 'stopped';
+        manager.saveSync();
+        manager.cancelBackgroundTaskMemoryRelease(task);
+        const runtime = task as unknown as { _turnRunning: boolean };
+        runtime._turnRunning = true;
+
+        expect(manager.requestTaskMemoryRelease(task)).toBe(false);
+        runtime._turnRunning = false;
+        const view = new BaseTaskUpdateSubscriber();
+        view.keepsTaskMemoryLoaded = true;
+        const viewId = task.addSubscriber(view);
+        jest.advanceTimersByTime(retryDelay);
+        expect(task._fullyLoaded).toBe(true);
+
+        task.removeSubscriber(viewId);
+        jest.advanceTimersByTime(retryDelay);
+        expect(task._fullyLoaded).toBe(false);
+    });
+
+    test('reclaims a finished child and reclaims it again after the parent reads its result', async () => {
+        const parent = manager.createTask();
+        const child = manager.createSubTask(parent.task_id);
+        child.stop('system', true);
+        child.chat_context.appendMessage(new UserMessage('child result'));
+        manager.saveSync();
+
+        await jest.advanceTimersByTimeAsync(releaseDelay);
+        expect(child._fullyLoaded).toBe(false);
+        expect(parent._fullyLoaded).toBe(true);
+        expect(manager.getTask(child.task_id)?.chat_context.messages).toHaveLength(1);
+        await jest.advanceTimersByTimeAsync(releaseDelay);
+        expect(child._fullyLoaded).toBe(false);
+    });
+
+    test('lets the task review run before releasing its source task', async () => {
+        const task = manager.createTask(undefined, { background: true });
+        task.stop('system', true);
+        const onReview = jest.fn(() => rawMessages(task).length);
+        task.hooks.onTaskReview(onReview);
+        jest.advanceTimersByTime(retryDelay);
+        task.recordTaskInteraction();
+        task.chat_context.appendMessage(new UserMessage('review input'));
+        manager.saveSync();
+
+        await jest.advanceTimersByTimeAsync(releaseDelay - retryDelay);
+        expect(onReview).not.toHaveBeenCalled();
+        expect(task._fullyLoaded).toBe(true);
+        await jest.advanceTimersByTimeAsync(2 * retryDelay);
+        expect(onReview).toHaveBeenCalledTimes(1);
+        expect(onReview).toHaveReturnedWith(1);
+        expect(task._fullyLoaded).toBe(false);
+    });
+});
 
 describe('TaskState.unload', () => {
     afterEach(() => {

@@ -53,6 +53,7 @@ function fixture(t: TestContext) {
             return [...tasks.values()];
         },
         getTask: (id: string) => tasks.get(id),
+        getTaskStatus: (id: string) => tasks.get(id)?.task_status,
         removeTask: (id: string) => {
             tasks.delete(id);
         }
