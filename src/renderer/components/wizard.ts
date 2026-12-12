@@ -18,6 +18,7 @@ import { createRendererTranslator } from '../locale.ts';
 import { showInfoModal } from './confirmModal.ts';
 import { notifySettingSideEffectFailures } from '../utils/setting-side-effect-notice.ts';
 import { isAccountFeatureEnabled } from '../utils/account-feature-visibility.js';
+import type { PluginAuthLoginState } from '../../../packages/plugin-sdk/src/index.js';
 import {
     formatAccountLoginError,
     getAccountApi,
@@ -41,6 +42,23 @@ interface ProviderTemplate {
     displayName: string;
     base_url: string;
     provider_type?: ProviderType;
+}
+
+interface WizardModelAuthProvider {
+    id: string;
+    displayName: string;
+    commercial: boolean;
+    iconUrl?: string;
+    models: Array<{
+        alias: string;
+        modelName: string;
+        modelType?: 'chat' | 'embedding';
+    }>;
+    methods: Array<{ id: string; type: 'browser' | 'device-code'; displayName: string }>;
+    status: {
+        loggedIn: boolean;
+        account?: { id: string; username: string; email?: string; displayName?: string };
+    };
 }
 
 declare global {
@@ -75,6 +93,16 @@ class SetupWizard extends HTMLElement {
     private currentStep = 1;
     private loginChoice: LoginChoice = 'opendesk';
     private providerTemplates: ProviderTemplate[] = [];
+    private modelAuthProviders: WizardModelAuthProvider[] = [];
+    private modelConfigTab: 'oauth' | 'apiKey' = 'apiKey';
+    private selectedModelAuthProviderId: string | null = null;
+    private modelAuthFlowId: string | null = null;
+    private modelAuthPollTimer: number | null = null;
+    private modelAuthLoginProviderId: string | null = null;
+    private modelAuthState: PluginAuthLoginState | null = null;
+    // 设备码只需自动复制一次；轮询重渲染后仍保持「已复制」状态
+    private modelAuthCopiedCode: string | null = null;
+    private modelAuthCopyPendingCode: string | null = null;
     private currentData: LoadedSettingObject | null = null;
     private _verifying = false;
     private t = createRendererTranslator();
@@ -100,6 +128,8 @@ class SetupWizard extends HTMLElement {
     async connectedCallback(): Promise<void> {
         this.providerTemplates = await window.settingAPI.getProviderTemplates();
         this.currentData = await window.settingAPI.loadSettingObject();
+        await this._refreshModelAuthProviders();
+        this.modelConfigTab = this.modelAuthProviders.length > 0 ? 'oauth' : 'apiKey';
         try {
             const settingAPI = (window as any).settingAPI;
             if (settingAPI?.loadSettingObject) {
@@ -117,6 +147,15 @@ class SetupWizard extends HTMLElement {
         // 账号步骤可见时立刻拉取登录方式，省掉额外一次点击
         if (this.stepKey === 'account') {
             void this._loadLoginMethods(this._accountKind());
+        }
+    }
+
+    disconnectedCallback(): void {
+        this._clearModelAuthPoll();
+        const flowId = this.modelAuthFlowId;
+        this.modelAuthFlowId = null;
+        if (flowId) {
+            void window.settingAPI.cancelModelAuthLogin(flowId).catch(() => undefined);
         }
     }
 
@@ -385,7 +424,15 @@ class SetupWizard extends HTMLElement {
     private _renderModelConfig(): string {
         return `
         <div class="wiz-card">
-            <div class="wiz-field">
+            <div class="wiz-block-head wiz-model-config-head">
+                <h3 class="wiz-block-title" id="wizard-model-config-title">${escapeHtml(this._modelConfigTitle())}</h3>
+                ${this._renderModelConfigTabs()}
+            </div>
+            <div id="wizard-model-panel-oauth"${this.modelConfigTab === 'oauth' ? '' : ' hidden'}>
+                <div id="wizard-model-auth-section">${this._renderModelAuthSectionContent()}</div>
+            </div>
+            <div id="wizard-model-panel-apikey"${this.modelConfigTab === 'apiKey' ? '' : ' hidden'}>
+                <div class="wiz-field">
                 <label class="wiz-label" for="wizard-provider-select">${escapeHtml(
                     this.t('renderer.wizard.fieldProvider')
                 )}</label>
@@ -459,8 +506,465 @@ class SetupWizard extends HTMLElement {
                 <p id="wizard-model-error" class="wiz-model-error" role="alert" hidden></p>
             </div>
             <div id="wizard-verify-result" class="wiz-verify" hidden></div>
+            </div>
         </div>
         `;
+    }
+
+    private _modelConfigTitle(): string {
+        return this.modelConfigTab === 'oauth'
+            ? this.t('renderer.wizard.oauthTitle')
+            : this.t('renderer.wizard.apiKeyTitle');
+    }
+
+    private _renderModelConfigTabs(): string {
+        if (this.modelAuthProviders.length === 0) return '';
+        const tab = this.modelConfigTab;
+        return `
+        <div class="wiz-seg" role="tablist" aria-label="${escapeHtml(this.t('renderer.wizard.modelTitle'))}">
+            <button type="button" class="wiz-seg-btn${tab === 'oauth' ? ' is-on' : ''}" role="tab" data-model-config-tab="oauth" aria-selected="${
+                tab === 'oauth' ? 'true' : 'false'
+            }">${escapeHtml(this.t('renderer.wizard.modelTabOauth'))}</button>
+            <button type="button" class="wiz-seg-btn${tab === 'apiKey' ? ' is-on' : ''}" role="tab" data-model-config-tab="apiKey" aria-selected="${
+                tab === 'apiKey' ? 'true' : 'false'
+            }">${escapeHtml(this.t('renderer.wizard.modelTabApiKey'))}</button>
+        </div>`;
+    }
+
+    // =================== OAuth 模型账号 ===================
+
+    private async _refreshModelAuthProviders(): Promise<void> {
+        try {
+            const providers = await window.settingAPI.listModelAuthProviders();
+            this.modelAuthProviders = providers.filter((provider) => provider.commercial);
+        } catch {
+            this.modelAuthProviders = [];
+        }
+        this._ensureSelectedModelAuthProvider();
+    }
+
+    private _ensureSelectedModelAuthProvider(): void {
+        const selected = this.modelAuthProviders.find(
+            (provider) => provider.id === this.selectedModelAuthProviderId && provider.status.loggedIn
+        );
+        if (selected) return;
+        this.selectedModelAuthProviderId =
+            this.modelAuthProviders.find(
+                (provider) => provider.status.loggedIn && this._providerModels(provider).length > 0
+            )?.id ??
+            this.modelAuthProviders.find((provider) => provider.status.loggedIn)?.id ??
+            null;
+    }
+
+    private _providerModels(provider: WizardModelAuthProvider): WizardModelAuthProvider['models'] {
+        return provider.models.filter((model) => model.modelType !== 'embedding');
+    }
+
+    private _firstUsableModelAuthProvider(): WizardModelAuthProvider | undefined {
+        const selected = this.modelAuthProviders.find(
+            (provider) =>
+                provider.id === this.selectedModelAuthProviderId &&
+                provider.status.loggedIn &&
+                this._providerModels(provider).length > 0
+        );
+        return (
+            selected ??
+            this.modelAuthProviders.find(
+                (provider) => provider.status.loggedIn && this._providerModels(provider).length > 0
+            )
+        );
+    }
+
+    private _renderModelAuthSectionContent(): string {
+        if (this.modelAuthProviders.length === 0) return '';
+        return `
+        <p class="wiz-block-desc wiz-model-auth-desc">${escapeHtml(this.t('renderer.wizard.oauthDesc'))}</p>
+        <div class="wiz-model-auth-grid">
+            ${this.modelAuthProviders.map((provider) => this._renderModelAuthCard(provider)).join('')}
+        </div>`;
+    }
+
+    private _renderModelAuthCard(provider: WizardModelAuthProvider): string {
+        const account = provider.status.account;
+        const accountName = account?.displayName || account?.username || account?.email || '';
+        const loggedIn = provider.status.loggedIn;
+        const models = this._providerModels(provider);
+        const selected = this.selectedModelAuthProviderId === provider.id;
+        const busy =
+            this.modelAuthLoginProviderId === provider.id &&
+            (this.modelAuthFlowId !== null || this.modelAuthState?.status === 'ready');
+        const accountLabel = accountName || provider.displayName;
+        // 登录状态行始终渲染，保证已登录 / 未登录卡片高度一致。
+        const accountText = loggedIn
+            ? this.t('sp.providers.oauth.loggedIn', { account: accountLabel })
+            : this.t('sp.providers.oauth.loggedOut');
+        // 登录 / 退出共用同一个悬浮操作区，保证位置和样式完全对齐。
+        const action = loggedIn
+            ? `<button class="wiz-model-auth-btn" type="button" data-model-auth-logout="${escapeHtml(
+                  provider.id
+              )}" title="${escapeHtml(this.t('sp.providers.oauth.logout'))}"><i class="fas fa-right-from-bracket"></i>${escapeHtml(
+                  this.t('sp.providers.oauth.logout')
+              )}</button>`
+            : `<button class="wiz-model-auth-btn" type="button" data-model-auth-login="${escapeHtml(
+                  provider.id
+              )}" ${busy ? 'disabled' : ''}><i class="fas fa-right-to-bracket"></i>${escapeHtml(
+                  this.t('sp.providers.oauth.login')
+              )}</button>`;
+        return `
+        <div class="wiz-model-auth-card${loggedIn ? ' is-logged-in' : ''}${selected ? ' is-on' : ''}"${
+            loggedIn
+                ? ` data-model-auth-select="${escapeHtml(provider.id)}" role="radio" aria-checked="${selected ? 'true' : 'false'}"`
+                : ''
+        }>
+            <div class="wiz-model-auth-head">
+                ${provider.iconUrl ? `<img class="wiz-model-auth-icon" src="${escapeHtml(provider.iconUrl)}" alt="">` : ''}
+                <span class="wiz-model-auth-name">${escapeHtml(provider.displayName)}</span>
+                <div class="wiz-model-auth-actions">${action}</div>
+            </div>
+            <p class="wiz-model-auth-account${loggedIn ? '' : ' is-off'}" title="${escapeHtml(
+                accountText
+            )}">${escapeHtml(accountText)}</p>
+            ${
+                loggedIn && models.length === 0
+                    ? `<p class="wiz-model-auth-hint">${escapeHtml(this.t('renderer.wizard.oauthNoModels'))}</p>`
+                    : ''
+            }
+            ${this._renderModelAuthStatus(provider.id)}
+        </div>`;
+    }
+
+    private _renderModelAuthStatus(providerId: string): string {
+        if (this.modelAuthLoginProviderId !== providerId) return '';
+        const state = this.modelAuthState;
+        if (!state || state.status === 'ready') {
+            return `<div class="wiz-model-auth-status"><i class="fas fa-spinner fa-spin"></i>${escapeHtml(
+                this.t('renderer.wizard.oauthStarting')
+            )}</div>`;
+        }
+        switch (state.status) {
+            case 'device-code': {
+                const copied = this.modelAuthCopiedCode === state.code;
+                return `
+                <div class="wiz-model-auth-status">
+                    <p class="wiz-model-auth-hint">${escapeHtml(this.t('sp.providers.oauth.deviceCodeHint'))}</p>
+                    <div class="wiz-model-auth-code">
+                        <code>${escapeHtml(state.code)}</code>
+                        <button class="wiz-model-auth-mini${copied ? ' is-copied' : ''}" type="button" data-model-auth-copy="${escapeHtml(
+                            state.code
+                        )}">${escapeHtml(
+                            this.t(copied ? 'sp.providers.oauth.deviceCodeCopied' : 'sp.providers.oauth.copyCode')
+                        )}</button>
+                        <button class="wiz-model-auth-mini" type="button" data-model-auth-open="${escapeHtml(
+                            state.verificationUrl
+                        )}" title="${escapeHtml(state.verificationUrl)}">${escapeHtml(
+                            this.t('sp.providers.oauth.openUrl')
+                        )}</button>
+                    </div>
+                    <p class="wiz-model-auth-wait"><i class="fas fa-spinner fa-spin"></i>${escapeHtml(
+                        this.t('sp.providers.oauth.waiting')
+                    )}</p>
+                </div>`;
+            }
+            case 'opening-browser':
+                return `<div class="wiz-model-auth-status"><p class="wiz-model-auth-hint">${escapeHtml(
+                    this.t('sp.providers.oauth.browserHint')
+                )}</p></div>`;
+            case 'waiting':
+                return `<div class="wiz-model-auth-status"><p class="wiz-model-auth-wait"><i class="fas fa-spinner fa-spin"></i>${escapeHtml(
+                    this.t('sp.providers.oauth.waiting')
+                )}</p></div>`;
+            case 'completed':
+                // 完成状态由头部徽标表达，这里不再重复渲染。
+                return '';
+            case 'failed':
+                return `<div class="wiz-model-auth-status is-error">${escapeHtml(
+                    this.t('sp.providers.oauth.failed', { error: state.errorCode })
+                )}</div>`;
+            default:
+                return '';
+        }
+    }
+
+    private _bindModelAuthEvents(): void {
+        this.querySelectorAll<HTMLButtonElement>('[data-model-config-tab]').forEach((button) => {
+            button.addEventListener('click', () => {
+                const tab = button.dataset.modelConfigTab;
+                if (tab === 'oauth' || tab === 'apiKey') this._setModelConfigTab(tab);
+            });
+        });
+        this.querySelectorAll<HTMLButtonElement>('[data-model-auth-login]').forEach((button) => {
+            button.addEventListener('click', () => {
+                const providerId = button.dataset.modelAuthLogin;
+                if (providerId) void this._startModelAuthLogin(providerId);
+            });
+        });
+        this.querySelectorAll<HTMLElement>('[data-model-auth-select]').forEach((card) => {
+            card.addEventListener('click', (event) => {
+                if ((event.target as HTMLElement | null)?.closest('button')) return;
+                const providerId = card.dataset.modelAuthSelect;
+                if (providerId) this._selectModelAuthProvider(providerId);
+            });
+        });
+        this.querySelectorAll<HTMLButtonElement>('[data-model-auth-logout]').forEach((button) => {
+            button.addEventListener('click', (event) => {
+                event.stopPropagation();
+                const providerId = button.dataset.modelAuthLogout;
+                if (providerId) void this._logoutModelAuthProvider(providerId);
+            });
+        });
+        this.querySelectorAll<HTMLButtonElement>('[data-model-auth-copy]').forEach((button) => {
+            button.addEventListener('click', () => {
+                const code = button.dataset.modelAuthCopy;
+                if (code) void this._copyModelAuthCode(code, true);
+            });
+        });
+        this.querySelectorAll<HTMLButtonElement>('[data-model-auth-open]').forEach((button) => {
+            button.addEventListener('click', () => {
+                const url = button.dataset.modelAuthOpen;
+                if (url) void window.settingAPI.openExternal(url).catch(() => undefined);
+            });
+        });
+    }
+
+    private _updateModelAuthSection(): void {
+        const section = this.querySelector<HTMLElement>('#wizard-model-auth-section');
+        if (!section) return;
+        section.innerHTML = this._renderModelAuthSectionContent();
+        this._bindModelAuthEvents();
+        this._updateModelConfigFooter();
+        // 设备码出现时自动写入剪贴板，和模型设置页保持一致
+        void this._autoCopyModelAuthCode();
+    }
+
+    private async _autoCopyModelAuthCode(): Promise<void> {
+        const state = this.modelAuthState;
+        if (this.modelAuthLoginProviderId === null || state?.status !== 'device-code') return;
+        const code = String(state.code || '').trim();
+        if (!code || this.modelAuthCopiedCode === code || this.modelAuthCopyPendingCode === code) return;
+        await this._copyModelAuthCode(code);
+    }
+
+    private async _copyModelAuthCode(code: string, force = false): Promise<void> {
+        const text = String(code || '').trim();
+        if (!text) return;
+        if (!force && this.modelAuthCopiedCode === text) {
+            this._markModelAuthCodeCopied(text);
+            return;
+        }
+        if (this.modelAuthCopyPendingCode === text) return;
+
+        this.modelAuthCopyPendingCode = text;
+        const copied = await this._writeClipboardText(text);
+        if (this.modelAuthCopyPendingCode === text) this.modelAuthCopyPendingCode = null;
+        if (!copied) return;
+
+        this.modelAuthCopiedCode = text;
+        this._markModelAuthCodeCopied(text);
+    }
+
+    private async _writeClipboardText(text: string): Promise<boolean> {
+        try {
+            if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(text);
+                return true;
+            }
+        } catch {
+            // 剪贴板权限受限时退回 preload 桥接
+        }
+        try {
+            window.dispatchEvent(new CustomEvent('od-clipboard-write', { detail: { text } }));
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    private _markModelAuthCodeCopied(code: string): void {
+        const button = Array.from(this.querySelectorAll<HTMLButtonElement>('[data-model-auth-copy]')).find(
+            (node) => node.dataset.modelAuthCopy === code
+        );
+        if (!button) return;
+        button.textContent = this.t('sp.providers.oauth.deviceCodeCopied');
+        button.classList.add('is-copied');
+    }
+
+    private _selectModelAuthProvider(providerId: string): void {
+        const provider = this.modelAuthProviders.find((candidate) => candidate.id === providerId);
+        if (!provider?.status.loggedIn) return;
+        this.selectedModelAuthProviderId = providerId;
+        this._updateModelAuthSection();
+    }
+
+    private async _logoutModelAuthProvider(providerId: string): Promise<void> {
+        try {
+            await window.settingAPI.logoutModelAuthProvider(providerId);
+        } catch (error) {
+            console.warn('Failed to logout model auth provider:', error);
+        }
+        if (this.selectedModelAuthProviderId === providerId) this.selectedModelAuthProviderId = null;
+        this.modelAuthState = null;
+        this.modelAuthLoginProviderId = null;
+        this.modelAuthCopiedCode = null;
+        this.modelAuthCopyPendingCode = null;
+        await this._refreshModelAuthProviders();
+        this._updateModelAuthSection();
+    }
+
+    private async _useFirstModelAuthProvider(): Promise<void> {
+        const provider = this._firstUsableModelAuthProvider();
+        if (!provider) return;
+        await this._useModelAuthProvider(provider.id);
+    }
+
+    private _updateModelConfigFooter(): void {
+        const apiKey = this.modelConfigTab === 'apiKey';
+        const authNext = this.querySelector<HTMLButtonElement>('#wizard-model-auth-next');
+        if (authNext) {
+            authNext.hidden = apiKey;
+            authNext.disabled = !this._firstUsableModelAuthProvider();
+        }
+        const saveButton = this.querySelector<HTMLButtonElement>('#wizard-save-btn');
+        const verifyButton = this.querySelector<HTMLButtonElement>('#wizard-verify-btn');
+        if (saveButton) saveButton.hidden = !apiKey;
+        if (verifyButton) verifyButton.hidden = !apiKey;
+    }
+
+    private _setModelConfigTab(tab: 'oauth' | 'apiKey'): void {
+        this.modelConfigTab = tab;
+        const title = this.querySelector<HTMLElement>('#wizard-model-config-title');
+        if (title) title.textContent = this._modelConfigTitle();
+        const oauthPanel = this.querySelector<HTMLElement>('#wizard-model-panel-oauth');
+        const apiKeyPanel = this.querySelector<HTMLElement>('#wizard-model-panel-apikey');
+        if (oauthPanel) oauthPanel.hidden = tab !== 'oauth';
+        if (apiKeyPanel) apiKeyPanel.hidden = tab !== 'apiKey';
+        this.querySelectorAll<HTMLButtonElement>('[data-model-config-tab]').forEach((button) => {
+            const on = button.dataset.modelConfigTab === tab;
+            button.classList.toggle('is-on', on);
+            button.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+        this._updateModelConfigFooter();
+    }
+
+    private async _startModelAuthLogin(providerId: string): Promise<void> {
+        const provider = this.modelAuthProviders.find((candidate) => candidate.id === providerId);
+        const method = provider?.methods[0];
+        if (!provider || !method) return;
+
+        this._cancelActiveModelAuthFlow();
+        this.modelAuthLoginProviderId = providerId;
+        this.modelAuthState = { status: 'ready' };
+        this.modelAuthCopiedCode = null;
+        this.modelAuthCopyPendingCode = null;
+        this._updateModelAuthSection();
+        try {
+            const started = await window.settingAPI.startModelAuthLogin(provider.id, method.id);
+            if (this.modelAuthLoginProviderId !== providerId) {
+                void window.settingAPI.cancelModelAuthLogin(started.flowId).catch(() => undefined);
+                return;
+            }
+            this.modelAuthFlowId = started.flowId;
+            this.modelAuthState = started.state;
+            this._updateModelAuthSection();
+            if (started.state.status === 'completed') {
+                await this._handleModelAuthCompleted();
+            } else if (started.state.status === 'failed') {
+                this.modelAuthFlowId = null;
+            } else {
+                this._scheduleModelAuthPoll();
+            }
+        } catch (error) {
+            this.modelAuthFlowId = null;
+            this.modelAuthState = {
+                status: 'failed',
+                errorCode: error instanceof Error ? error.message : String(error)
+            };
+            this._updateModelAuthSection();
+        }
+    }
+
+    private _scheduleModelAuthPoll(): void {
+        this._clearModelAuthPoll();
+        const flowId = this.modelAuthFlowId;
+        if (!flowId) return;
+        this.modelAuthPollTimer = window.setTimeout(async () => {
+            this.modelAuthPollTimer = null;
+            if (this.modelAuthFlowId !== flowId) return;
+            try {
+                const state = await window.settingAPI.pollModelAuthLogin(flowId);
+                if (this.modelAuthFlowId !== flowId) return;
+                this.modelAuthState = state;
+                this._updateModelAuthSection();
+                if (state.status === 'completed') {
+                    await this._handleModelAuthCompleted();
+                    return;
+                }
+                if (state.status === 'failed') {
+                    this.modelAuthFlowId = null;
+                    return;
+                }
+                this._scheduleModelAuthPoll();
+            } catch (error) {
+                if (this.modelAuthFlowId !== flowId) return;
+                this.modelAuthFlowId = null;
+                this.modelAuthState = {
+                    status: 'failed',
+                    errorCode: error instanceof Error ? error.message : String(error)
+                };
+                this._updateModelAuthSection();
+            }
+        }, 1000);
+    }
+
+    private async _handleModelAuthCompleted(): Promise<void> {
+        this.modelAuthFlowId = null;
+        this.selectedModelAuthProviderId = this.modelAuthLoginProviderId;
+        // 登录成功后清空流程状态，卡片只通过状态行展示登录结果。
+        this.modelAuthLoginProviderId = null;
+        this.modelAuthState = null;
+        this.modelAuthCopiedCode = null;
+        this.modelAuthCopyPendingCode = null;
+        await this._refreshModelAuthProviders();
+        this._updateModelAuthSection();
+    }
+
+    private async _useModelAuthProvider(providerId: string): Promise<void> {
+        const provider = this.modelAuthProviders.find((candidate) => candidate.id === providerId);
+        if (!provider) return;
+        try {
+            const data = await window.settingAPI.loadSettingObject();
+            const providerModels = (data.models || []).filter(
+                (model) => model.provider_name === providerId && model.model_type === 'chat'
+            );
+            const modelAlias = providerModels[0]?.alias;
+            if (!modelAlias) {
+                this.modelAuthState = { status: 'failed', errorCode: this.t('renderer.wizard.oauthNoModels') };
+                this._updateModelAuthSection();
+                return;
+            }
+            data.default_model = modelAlias;
+            const { sideEffectFailures } = await window.settingAPI.saveSettingObjectDetailed(data);
+            notifySettingSideEffectFailures(sideEffectFailures, this.t);
+            this.currentData = data;
+            this._nextStep();
+        } catch (error) {
+            await this._showSaveFailedModal(error);
+        }
+    }
+
+    private _clearModelAuthPoll(): void {
+        if (this.modelAuthPollTimer !== null) {
+            clearTimeout(this.modelAuthPollTimer);
+            this.modelAuthPollTimer = null;
+        }
+    }
+
+    private _cancelActiveModelAuthFlow(): void {
+        this._clearModelAuthPoll();
+        const flowId = this.modelAuthFlowId;
+        this.modelAuthFlowId = null;
+        if (flowId) {
+            void window.settingAPI.cancelModelAuthLogin(flowId).catch(() => undefined);
+        }
     }
 
     // =================== Step: 个性化设置 ===================
@@ -671,13 +1175,19 @@ class SetupWizard extends HTMLElement {
         }
 
         if (step === 'model') {
+            const apiKeyHidden = this.modelConfigTab === 'apiKey' ? '' : ' hidden';
+            const oauthHidden = this.modelConfigTab === 'oauth' ? '' : ' hidden';
+            const authNextDisabled = this._firstUsableModelAuthProvider() ? '' : ' disabled';
             return `
             ${prevButton}
             <span class="wiz-foot-spacer"></span>
-            <button id="wizard-save-btn" class="wiz-btn wiz-btn-secondary" type="button">${escapeHtml(
+            <button id="wizard-model-auth-next" class="wiz-btn wiz-btn-primary" type="button"${oauthHidden}${authNextDisabled}>${escapeHtml(
+                this.t('renderer.wizard.nextStep')
+            )}</button>
+            <button id="wizard-save-btn" class="wiz-btn wiz-btn-secondary" type="button"${apiKeyHidden}>${escapeHtml(
                 this.t('renderer.wizard.saveOnly')
             )}</button>
-            <button id="wizard-verify-btn" class="wiz-btn wiz-btn-primary" type="button">
+            <button id="wizard-verify-btn" class="wiz-btn wiz-btn-primary" type="button"${apiKeyHidden}>
                 <i class="fas fa-check-double"></i>${escapeHtml(this.t('renderer.wizard.verifyAndSave'))}
             </button>
             `;
@@ -987,6 +1497,11 @@ class SetupWizard extends HTMLElement {
 
     private _bindModelConfigEvents(): void {
         bindDropdownSelects(this);
+        this._bindModelAuthEvents();
+        this.querySelector('#wizard-model-auth-next')?.addEventListener(
+            'click',
+            () => void this._useFirstModelAuthProvider()
+        );
         const providerSelect = this.querySelector<HTMLButtonElement>('#wizard-provider-select');
         const providerTypeSelect = this.querySelector<HTMLButtonElement>('#wizard-provider-type');
         const baseUrlInput = this.querySelector<HTMLInputElement>('#wizard-base-url');

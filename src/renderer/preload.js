@@ -1660,6 +1660,47 @@ if (shouldExposeMainWindowAPIs()) {
             }
             return result.data;
         },
+        openExternal: async (url) => {
+            const result = await ipcRenderer.invoke('setting:openExternal', url);
+            if (result.status !== 'ok') {
+                throw new Error(result.message);
+            }
+        },
+        listModelAuthProviders: async () => {
+            const result = await ipcRenderer.invoke('modelauth:listProviders');
+            if (result.status !== 'ok') {
+                throw new Error(result.message);
+            }
+            return result.data;
+        },
+        startModelAuthLogin: async (providerId, methodId) => {
+            const result = await ipcRenderer.invoke('modelauth:startLogin', providerId, methodId);
+            if (result.status !== 'ok') {
+                throw new Error(result.message);
+            }
+            return result.data;
+        },
+        pollModelAuthLogin: async (flowId) => {
+            const result = await ipcRenderer.invoke('modelauth:pollLogin', flowId);
+            if (result.status !== 'ok') {
+                throw new Error(result.message);
+            }
+            return result.data;
+        },
+        cancelModelAuthLogin: async (flowId) => {
+            const result = await ipcRenderer.invoke('modelauth:cancelLogin', flowId);
+            if (result.status !== 'ok') {
+                throw new Error(result.message);
+            }
+            return result.data;
+        },
+        logoutModelAuthProvider: async (providerId) => {
+            const result = await ipcRenderer.invoke('modelauth:logout', providerId);
+            if (result.status !== 'ok') {
+                throw new Error(result.message);
+            }
+            return result.data;
+        },
         getGatewayHostOptions: async () => {
             const result = await ipcRenderer.invoke('setting:getGatewayHostOptions');
             if (result.status !== 'ok') {

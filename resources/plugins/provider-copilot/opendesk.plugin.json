@@ -1,0 +1,15 @@
+{
+    "id": "provider-copilot",
+    "displayName": {
+        "en": "GitHub Copilot",
+        "zh": "GitHub Copilot"
+    },
+    "description": {
+        "en": "Sign in with GitHub Copilot and use the OpenAI, Anthropic, Google, xAI, Kimi and Microsoft models served by Copilot.",
+        "zh": "使用 GitHub 账号登录 GitHub Copilot，并使用 Copilot 聚合的 OpenAI、Anthropic、Google、xAI、Kimi、Microsoft 等模型。"
+    },
+    "version": "0.1.0",
+    "entry": "./index.mjs",
+    "apiVersion": 1,
+    "capabilities": ["auth", "registry", "hook"]
+}

@@ -50,6 +50,7 @@ import {
 } from './utils/setting.js';
 import { getRendererSettings, getSettingsForSave } from './applications/settings/renderer-snapshot.js';
 import { saveSettingObject, importQuickPassConfiguration } from './applications/settings/service.js';
+import { modelAuthService } from './applications/modelauth/service.js';
 import { QuickPassHelper } from './utils/quickpass.js';
 import { getWindowsDrives } from './utils/drives.js';
 import { listFileEntries, listWorkspaceEntries, readTextFile, resolveWorkspaceFilePath } from './utils/file-browser.js';
@@ -2720,6 +2721,58 @@ const registerSettingAPIHandlers = () => {
     });
     ipcMain.handle('setting:getProviderTemplates', () => {
         return { status: 'ok', data: PROVIDER_TEMPLATES };
+    });
+    ipcMain.handle('setting:openExternal', async (_event, url: string) => {
+        try {
+            const parsed = new URL(String(url));
+            if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+                throw new Error('invalid_protocol');
+            }
+            await getPlatform().openExternal(parsed.toString());
+            return { status: 'ok' };
+        } catch (error: any) {
+            return { status: 'error', message: error?.message || String(error) };
+        }
+    });
+    ipcMain.handle('modelauth:listProviders', async () => {
+        try {
+            await initializePluginHost();
+            return { status: 'ok', data: await modelAuthService.listProviders() };
+        } catch (error: any) {
+            return { status: 'error', message: error?.message || String(error) };
+        }
+    });
+    ipcMain.handle('modelauth:startLogin', async (_event, providerId: string, methodId: string) => {
+        try {
+            await initializePluginHost();
+            return { status: 'ok', data: await modelAuthService.startLogin(providerId, methodId) };
+        } catch (error: any) {
+            return { status: 'error', message: error?.message || String(error) };
+        }
+    });
+    ipcMain.handle('modelauth:pollLogin', async (_event, flowId: string) => {
+        try {
+            return { status: 'ok', data: await modelAuthService.pollLogin(flowId) };
+        } catch (error: any) {
+            return { status: 'error', message: error?.message || String(error) };
+        }
+    });
+    ipcMain.handle('modelauth:cancelLogin', async (_event, flowId: string) => {
+        try {
+            await modelAuthService.cancelLogin(flowId);
+            return { status: 'ok' };
+        } catch (error: any) {
+            return { status: 'error', message: error?.message || String(error) };
+        }
+    });
+    ipcMain.handle('modelauth:logout', async (_event, providerId: string) => {
+        try {
+            await initializePluginHost();
+            await modelAuthService.logout(providerId);
+            return { status: 'ok' };
+        } catch (error: any) {
+            return { status: 'error', message: error?.message || String(error) };
+        }
     });
     ipcMain.handle('setting:getGatewayHostOptions', () => {
         return { status: 'ok', data: listGatewayListenHostOptions() };

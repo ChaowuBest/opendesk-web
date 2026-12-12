@@ -23,7 +23,7 @@ const MANIFEST_METADATA_KEYS = [
     'maxOpenDeskVersion'
 ];
 
-const metadataKeyPattern = new RegExp(`\\b(?:${MANIFEST_METADATA_KEYS.join('|')})\\s*:`);
+const metadataKeyPattern = new RegExp(`\\b(?:${MANIFEST_METADATA_KEYS.join('|')})\\s*:`, 'g');
 
 function listBuiltinPluginDirectories(): string[] {
     return fs
@@ -98,8 +98,13 @@ describe('内置插件元数据声明', () => {
             expect(fs.existsSync(entryFile)).toBe(true);
 
             const entrySource = fs.readFileSync(entryFile, 'utf-8');
-            const duplicated = entrySource.match(metadataKeyPattern);
-            expect(duplicated?.[0]).toBeUndefined();
+            // 模型供应商 OAuth 插件的 provider displayName 是 registerProvider 的
+            // 运行时注册字段（供应商名，不是插件名），manifest 无法覆盖，必须写在入口。
+            const allowed = new Set(manifest.capabilities?.includes('auth') ? ['displayName:'] : []);
+            const duplicated = [...entrySource.matchAll(metadataKeyPattern)]
+                .map((match) => match[0])
+                .filter((key) => !allowed.has(key));
+            expect(duplicated).toEqual([]);
         }
     );
 });

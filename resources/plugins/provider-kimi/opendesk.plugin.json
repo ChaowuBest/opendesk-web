@@ -1,0 +1,15 @@
+{
+    "id": "provider-kimi",
+    "displayName": {
+        "en": "Kimi Code",
+        "zh": "Kimi Code"
+    },
+    "description": {
+        "en": "Sign in with your Kimi account and use the Kimi Code subscription models through the official OAuth device-code flow.",
+        "zh": "使用 Kimi 账号登录，通过官方 OAuth 设备码流程使用 Kimi Code 订阅模型。"
+    },
+    "version": "0.1.0",
+    "entry": "./index.mjs",
+    "apiVersion": 1,
+    "capabilities": ["auth", "registry", "hook"]
+}
