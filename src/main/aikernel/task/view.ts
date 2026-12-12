@@ -29,11 +29,27 @@ import { atomicWriteFile } from '../../utils/temp.js';
  * 3. 任务删除后置顶意图仍需有落脚点，独立文件与任务生命周期解耦。
  *
  * 启动时在内存中排除已删除的任务。配置文件与任务目录分开，搜索监听和任务重建不会扫描它。
+ *
+ * 除了置顶，这里还保存侧栏分组的折叠状态。同属"用户怎么看任务列表"，
+ * 同样不能挂到 TaskState 上——否则 fork / 导出 / 索引重建都要各自决定语义，
+ * 也会在索引重建时静默丢失。
+ *
+ * 只记置顶分组的收起态，不记时间视图的"今天/更早"：那两个分组按相对时间划分，
+ * 今天的任务明天就落到"更早"，记住一个相对分组会让新任务静默不可见。
  */
 interface TaskViewData {
     favorited_tasks: string[];
     migrated_legacy_origins?: string[];
     unpinned_legacy_tasks?: string[];
+    /**
+     * 工作空间视图里被用户收起的分组（workspace:<path>）。
+     * 只记"收起的"；字段缺失表示还没有记录（侧栏按默认策略只展开第一个工作空间），
+     * 空数组表示所有分组展开，两者语义不同，load 时必须区分。
+     * 分组来自历史任务保存的路径，目录离线或删除后仍可存在。
+     */
+    collapsed_workspace_groups?: string[];
+    /** 时间视图里"置顶"分组是否被用户收起；缺省视为展开。 */
+    collapsed_pinned?: boolean;
 }
 
 const TASK_VIEW_FILE = 'task_view.json';
@@ -79,6 +95,23 @@ export class TaskView {
         return [...this._data.favorited_tasks];
     }
 
+    /**
+     * 工作空间视图里被用户收起的分组。
+     *
+     * undefined 表示还没有记录，侧栏按默认策略只展开第一个工作空间；
+     * 空数组是"用户展开了全部分组"的记录。两者必须区分，否则全部展开的偏好
+     * 重启后会退回默认策略。
+     */
+    get collapsedWorkspaceGroups(): string[] | undefined {
+        const groups = this._data.collapsed_workspace_groups;
+        return groups ? [...groups] : undefined;
+    }
+
+    /** 时间视图里"置顶"分组是否被用户收起，默认展开。 */
+    get collapsedPinned(): boolean {
+        return this._data.collapsed_pinned === true;
+    }
+
     isFavorited(taskId: string): boolean {
         return this._data.favorited_tasks.includes(taskId);
     }
@@ -103,7 +136,9 @@ export class TaskView {
         this._isAvailable =
             Array.isArray(data.favorited_tasks) &&
             (data.migrated_legacy_origins === undefined || Array.isArray(data.migrated_legacy_origins)) &&
-            (data.unpinned_legacy_tasks === undefined || Array.isArray(data.unpinned_legacy_tasks));
+            (data.unpinned_legacy_tasks === undefined || Array.isArray(data.unpinned_legacy_tasks)) &&
+            (data.collapsed_workspace_groups === undefined || Array.isArray(data.collapsed_workspace_groups)) &&
+            (data.collapsed_pinned === undefined || typeof data.collapsed_pinned === 'boolean');
         if (!this._isAvailable) {
             this._data = { favorited_tasks: [] };
             logger.warn(`invalid data in ${TASK_VIEW_FILE}`);
@@ -114,6 +149,11 @@ export class TaskView {
         const unpinned = uniqueStrings(data.unpinned_legacy_tasks);
         if (origins.length > 0) this._data.migrated_legacy_origins = origins;
         if (unpinned.length > 0) this._data.unpinned_legacy_tasks = unpinned;
+        // 空数组也要留住：它记录"用户展开了全部分组"，与字段缺失（从没写过）语义不同
+        if (Array.isArray(data.collapsed_workspace_groups)) {
+            this._data.collapsed_workspace_groups = uniqueStrings(data.collapsed_workspace_groups);
+        }
+        if (typeof data.collapsed_pinned === 'boolean') this._data.collapsed_pinned = data.collapsed_pinned;
         return true;
     }
 
@@ -208,6 +248,37 @@ export class TaskView {
             });
             return persisted ? favorited : undefined;
         });
+    }
+
+    /**
+     * 保存侧栏分组的折叠状态（工作空间分组的收起集合 + 置顶分组是否收起）。
+     *
+     * 整份覆盖而不是增量：渲染进程持有内存状态，切换后把当前快照上报，
+     * 主进程按队列顺序落盘。写失败时保留内存旧值，下一次切换会带上新快照重试。
+     *
+     * 空的工作空间数组是有效记录（用户展开了全部分组），与"从没写过"不同：
+     * 后者字段缺失，侧栏按默认策略只展开第一个工作空间。
+     *
+     * @param state.collapsedWorkspaceGroups 收起的工作空间分组 id（workspace:<path>）；
+     *                                        省略表示还没有记录，落盘时保持字段缺失
+     * @param state.collapsedPinned "置顶"分组是否收起
+     * @returns 是否写盘成功
+     */
+    async saveCollapsedGroups(state: {
+        collapsedWorkspaceGroups?: readonly string[];
+        collapsedPinned: boolean;
+    }): Promise<boolean> {
+        if (!this._isAvailable) return false;
+        return this._enqueueWrite((filePath) =>
+            this._persist(filePath, {
+                ...this._data,
+                // 省略时保持字段缺失（无记录），不能退化成空数组（那是"全部展开"）
+                collapsed_workspace_groups: state.collapsedWorkspaceGroups
+                    ? uniqueStrings(state.collapsedWorkspaceGroups)
+                    : undefined,
+                collapsed_pinned: state.collapsedPinned
+            })
+        );
     }
 
     /**

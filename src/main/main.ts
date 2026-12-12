@@ -1867,13 +1867,34 @@ const registerTaskManagerAPIHandlers = () => {
             status: 'ok',
             data: {
                 favorited_tasks: taskView.favoritedTasks,
-                legacy_favorites_migrated: origin !== undefined && taskView.hasMigratedLegacyFavorites(origin)
+                legacy_favorites_migrated: origin !== undefined && taskView.hasMigratedLegacyFavorites(origin),
+                // 侧栏工作空间视图里被用户收起的分组；缺省表示没有记录，侧栏默认只展开第一个
+                collapsed_workspace_groups: taskView.collapsedWorkspaceGroups,
+                // 时间视图里"置顶"分组是否收起（今天/更早不落盘）
+                collapsed_pinned: taskView.collapsedPinned
             }
         };
     };
     /** 从主进程读取置顶列表及当前来源的迁移状态。 */
     ipcMain.handle('taskManager:getTaskView', (event) => {
         return getTaskView(legacyFavoritesOrigin(event.senderFrame?.url));
+    });
+    /** 保存侧栏分组的折叠状态：工作空间分组收起集合 + 置顶分组是否收起。 */
+    ipcMain.handle('taskManager:saveCollapsedGroups', async (_event, state) => {
+        const workspaceGroups = state?.collapsed_workspace_groups;
+        if (typeof state?.collapsed_pinned !== 'boolean') {
+            return { status: 'error', message: 'invalid collapsed groups' };
+        }
+        // 缺省表示还没有工作空间折叠记录，落盘时保持字段缺失
+        if (workspaceGroups !== undefined && !Array.isArray(workspaceGroups)) {
+            return { status: 'error', message: 'invalid collapsed groups' };
+        }
+        // 非字符串、重复项和空串由 TaskView 统一清洗，这里只挡掉结构不合法
+        const saved = await globalState.taskManagerState.taskView.saveCollapsedGroups({
+            collapsedWorkspaceGroups: workspaceGroups,
+            collapsedPinned: state.collapsed_pinned
+        });
+        return saved ? { status: 'ok' } : { status: 'error', message: 'failed to save collapsed groups' };
     });
     /** 切换置顶状态，返回切换后的完整置顶列表，避免渲染进程自行推导。 */
     ipcMain.handle('taskManager:toggleFavoriteTask', async (_event, taskId) => {

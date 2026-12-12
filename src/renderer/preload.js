@@ -232,6 +232,17 @@ function exposeTaskManagerAPI() {
             }
             return result.data;
         },
+        saveCollapsedGroups: async (collapsedWorkspaceGroups, collapsedPinned) => {
+            const result = await ipcRenderer.invoke('taskManager:saveCollapsedGroups', {
+                // 缺省（无工作空间折叠记录）要保持字段缺失，不能退化成空数组
+                collapsed_workspace_groups: collapsedWorkspaceGroups,
+                collapsed_pinned: collapsedPinned
+            });
+            if (result.status !== 'ok') {
+                console.error('save collapsed groups failed', result.message);
+                throw new Error(result.message);
+            }
+        },
         migrateLegacyFavorites: async (taskIds) => {
             const result = await ipcRenderer.invoke('taskManager:migrateLegacyFavorites', taskIds);
             if (result.status !== 'ok') {

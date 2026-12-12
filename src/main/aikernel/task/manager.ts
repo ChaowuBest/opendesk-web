@@ -154,7 +154,7 @@ export class TaskManagerState {
     private _onTaskMemoryReleased?: (taskId: string) => void;
     private _isTaskActiveInHost?: (taskId: string) => boolean;
     /**
-     * 任务列表的视图偏好（目前是置顶任务），与任务自身数据分开持久化到 task_view.json。
+     * 任务列表的视图偏好（目前是置顶任务、工作空间分组折叠状态），与任务自身数据分开持久化到 task_view.json。
      * 每个进程通过自己的 manager 读取同一配置目录的偏好，只有 GUI 会写入。
      */
     readonly taskView = new TaskView();

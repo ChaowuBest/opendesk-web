@@ -119,6 +119,16 @@ describe('renderer fully-loaded guards', () => {
         expect(showIndex).toBeGreaterThanOrEqual(0);
     });
 
+    test('serves sidebar view preferences without waiting for workspace directory probes', () => {
+        const handler = sourceBetween(
+            mainSource,
+            "ipcMain.handle('taskManager:getTaskView'",
+            "ipcMain.handle('taskManager:saveCollapsedGroups'"
+        );
+        expect(handler).toContain('return getTaskView(');
+        expect(handler).not.toMatch(/\bawait\b/);
+    });
+
     test('waits only when opening task and application resources', () => {
         const openTaskSource = sourceBetween(
             rendererHtml,
