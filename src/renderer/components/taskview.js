@@ -144,6 +144,7 @@ import {
     buildAssistantOutputItems,
     getDefaultExpanded,
     getVisibleAssistantOutputItems,
+    moveCompletionItemsBeforeTrailingErrors,
     normalizeGuiOutputMode,
     normalizeGuiReasonDisplayMode
 } from './taskview-output.js';
@@ -2209,12 +2210,33 @@ class TaskView extends HTMLElement {
                 trailingErrorItems.push(visibleItems[index]);
             }
         }
-        const processItems = visibleItems.filter((item) => item !== finalItem && !trailingErrorItems.includes(item));
+        // 结束工具（attemptCompletion）的卡片本身就是终态结论：由 item 层排到最后单独
+        // 渲染，不参与「查看过程」折叠，也不再套过程摘要外壳。顺序固定为
+        // 「正文 → 结束卡片 → 结尾 error」：fail 型卡片是 harness 在错误 part 之后追
+        // 加的，卡片排在错误之后会看起来像错误的注解。
+        const completionItems = visibleItems.filter((item) => item.type === 'completion');
+        const processItems = visibleItems.filter(
+            (item) => item !== finalItem && !trailingErrorItems.includes(item) && item.type !== 'completion'
+        );
         const hasProcessItem = processItems.some((item) => item.type === 'process');
         // 上下文压缩边界是消息级状态：整帧只查一次，随渲染选项下发，
         // 避免每个过程块（以及块内每个 entry）重复扫历史消息
         const hasCompactBoundary = Boolean(this._getAssistantCompactBoundary(messageId));
         const renderItem = (item, showFinalLabel = true, runningProcessDetails = false) => {
+            if (item.type === 'completion') {
+                // 单个 entry 直接输出（不套 od-process-segment 折叠外壳）：
+                // 结束工具的结果正文就是这一轮要展示给用户的结论。
+                const rendered = this._renderProcessEntries(
+                    { entries: [item.entry] },
+                    messageId,
+                    options.disclosureState,
+                    {
+                        isRunning: false,
+                        compactBoundary: hasCompactBoundary
+                    }
+                );
+                return { html: rendered.html };
+            }
             if (item.type === 'process') {
                 const processOptions = {
                     isRunning: Boolean(options.isRunning),
@@ -2285,15 +2307,20 @@ class TaskView extends HTMLElement {
                     </div>
                 </section>
                 ${renderItem(finalItem, false).html}
+                ${completionItems.map((item) => renderItem(item).html).join('')}
                 ${trailingErrorItems.map((item) => renderItem(item).html).join('')}`;
         } else {
-            html = visibleItems
+            // 终态下结束卡片同样排在结尾 error 之前，保证两条渲染分支顺序一致
+            const orderedItems = options.isRunning
+                ? visibleItems
+                : moveCompletionItemsBeforeTrailingErrors(visibleItems);
+            html = orderedItems
                 .map((item, index) => {
                     const runningProcessDetails =
                         options.isRunning &&
                         item.type === 'process' &&
                         (item.requiresUserAttention === true ||
-                            (showRunningDetails && visibleItems[index - 1]?.type === 'status'));
+                            (showRunningDetails && orderedItems[index - 1]?.type === 'status'));
                     const rendered = renderItem(item, true, runningProcessDetails);
                     // 过程块的锚点已经写在外壳里，不必再对整块 HTML 做一次字符串复制
                     const stamped = rendered.entries
