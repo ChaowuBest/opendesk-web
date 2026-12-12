@@ -29,6 +29,14 @@ export interface PersistedTaskDraft {
 }
 
 const KEY_PREFIX = 'opendesk:task-draft:';
+const reportedPresence = new WeakMap<Storage, Map<string, { present: boolean }>>();
+
+function draftStorageScope(): 'main' | 'application' {
+    // file: pages may have separate localStorage, unlike the shared HTTP dev origin.
+    return window.location?.protocol === 'file:' && window.location.pathname.endsWith('/application.html')
+        ? 'application'
+        : 'main';
+}
 
 function getStorage(): Storage | null {
     try {
@@ -41,6 +49,51 @@ function getStorage(): Storage | null {
 
 function draftKey(taskId: string): string {
     return `${KEY_PREFIX}${taskId}`;
+}
+
+export function reportTaskDraftPresence(taskId: string, present: boolean): void {
+    const storage = getStorage();
+    if (!storage || typeof window === 'undefined' || !window.taskManagerAPI?.setTaskDraftPresence) return;
+    const reported = reportedPresence.get(storage) ?? new Map();
+    reportedPresence.set(storage, reported);
+    if (reported.get(taskId)?.present === present) return;
+    const update = { present };
+    reported.set(taskId, update);
+    const forget = () => {
+        if (reported.get(taskId) === update) reported.delete(taskId);
+    };
+    void window.taskManagerAPI.setTaskDraftPresence(taskId, present, draftStorageScope()).then(
+        () => {
+            if (!present) forget();
+        },
+        (error) => {
+            forget();
+            console.warn('Failed to share task draft presence:', error);
+        }
+    );
+}
+
+async function reconcileTaskDraftPresence(): Promise<void> {
+    const storage = getStorage();
+    if (!storage || !window.taskManagerAPI?.reconcileTaskDrafts) return;
+    try {
+        const taskIds: string[] = [];
+        for (let index = 0; index < storage.length; index++) {
+            const key = storage.key(index);
+            if (key?.startsWith(KEY_PREFIX)) taskIds.push(key.slice(KEY_PREFIX.length));
+        }
+        reportedPresence.delete(storage);
+        await window.taskManagerAPI.reconcileTaskDrafts(taskIds, draftStorageScope());
+    } catch (error) {
+        console.warn('Failed to reconcile task draft presence:', error);
+    }
+}
+
+export function startTaskDraftReconciliation(): void {
+    void reconcileTaskDraftPresence();
+    window.addEventListener('storage', (event) => {
+        if (event.key === null) void reconcileTaskDraftPresence();
+    });
 }
 
 export function isTaskDraftEmpty(draft: PersistedTaskDraft): boolean {
@@ -85,8 +138,11 @@ export function saveTaskDraft(taskId: string, draft: PersistedTaskDraft): void {
     try {
         if (isTaskDraftEmpty(draft)) {
             storage.removeItem(draftKey(taskId));
+            reportTaskDraftPresence(taskId, false);
             return;
         }
+        // A different window may have removed the draft since our last successful report.
+        if (storage.getItem(draftKey(taskId)) === null) reportedPresence.get(storage)?.delete(taskId);
         try {
             storage.setItem(draftKey(taskId), JSON.stringify(draft));
         } catch {
@@ -96,8 +152,11 @@ export function saveTaskDraft(taskId: string, draft: PersistedTaskDraft): void {
                     draftKey(taskId),
                     JSON.stringify({ text: draft.text, images: [], filePaths: draft.filePaths })
                 );
+            } else {
+                return;
             }
         }
+        reportTaskDraftPresence(taskId, true);
     } catch {
         // 文本本身超限或存储不可用：放弃本次持久化，内存中的草稿不受影响
     }
@@ -108,6 +167,7 @@ export function clearTaskDraft(taskId: string): void {
     if (!storage || !taskId) return;
     try {
         storage.removeItem(draftKey(taskId));
+        reportTaskDraftPresence(taskId, false);
     } catch {
         /* ignore */
     }

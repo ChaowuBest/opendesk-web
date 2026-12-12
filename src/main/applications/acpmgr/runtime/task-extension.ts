@@ -134,8 +134,18 @@ export class AcpTaskExtension implements TaskExtension {
             publishUserMessage: () => this.task.sendSubscriptionFeedback(),
             publishAssistantPart: (partIndex) => this.task.sendSubscriptionFeedback(partIndex)
         });
-        await projector.start(message, imageDataUris, { internal: options?.internal === true });
-        void this.processTurn(runtime, projector, message, imageDataUris, token, abortController);
+        try {
+            await projector.start(message, imageDataUris, { internal: options?.internal === true });
+        } catch (error) {
+            if (this.activeTurn?.token === token && !this.activeTurn.invalidated) {
+                this.lastTurnStopReason = 'error';
+            }
+            await this.settleTaskTurn(token);
+            throw error;
+        }
+        void this.task.withTaskMemoryRetained(() =>
+            this.processTurn(runtime, projector, message, imageDataUris, token, abortController)
+        );
         return { status: 'ok' };
     }
 
@@ -254,26 +264,37 @@ export class AcpTaskExtension implements TaskExtension {
                 this.lastTurnStopReason = abortController.signal.aborted ? 'cancelled' : 'error';
             }
             if (!abortController.signal.aborted) {
+                logger.error(`task ${this.task.task_id}: ACP runtime failed: ${toErrorMessage(error)}`);
                 await projector.apply({
                     type: 'error',
                     title: t('acpmgr.error.connectionTitle'),
                     message: toErrorMessage(error)
                 });
-                logger.error(`task ${this.task.task_id}: ACP runtime failed: ${toErrorMessage(error)}`);
             }
         } finally {
-            await projector.ensureOutputPart();
-            projector.finish();
-            if (this.activeTurn?.token === token) {
-                this.activeTurn = undefined;
-                this.task.task_status = 'stopped';
-                this.task.finished_at = new Date();
-                this.task.finished_successfully = this.lastTurnStopReason === 'completed';
-                this.task.persistLater();
-                await this.task.sendSubscriptionFeedback();
-                this.task.task_manager_state.publishTaskListUpdate();
+            try {
+                await projector.ensureOutputPart();
+                projector.finish();
+            } catch (error) {
+                logger.warn(`task ${this.task.task_id}: failed to finalize ACP output: ${toErrorMessage(error)}`);
             }
+            await this.settleTaskTurn(token);
         }
+    }
+
+    private async settleTaskTurn(token: symbol): Promise<void> {
+        if (this.activeTurn?.token !== token) return;
+        this.activeTurn = undefined;
+        this.task.task_status = 'stopped';
+        this.task.finished_at = new Date();
+        this.task.finished_successfully = this.lastTurnStopReason === 'completed';
+        this.task.persistLater();
+        try {
+            await this.task.sendSubscriptionFeedback();
+        } catch (error) {
+            logger.warn(`task ${this.task.task_id}: failed to publish ACP completion: ${toErrorMessage(error)}`);
+        }
+        this.task.task_manager_state.publishTaskListUpdate();
     }
 
     private async requestPermission(

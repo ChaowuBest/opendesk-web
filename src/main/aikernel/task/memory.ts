@@ -12,14 +12,12 @@
 import type { TaskManagerState } from './manager.js';
 
 export type TaskMemoryReleaseResult =
-    | { status: 'ok'; data: { released: boolean } }
-    | { status: 'error'; message: string };
+    { status: 'ok'; data: { released: boolean } } | { status: 'error'; message: string };
 
-/** Release a task without loading it; rendered-memory caches remain owned by the host. */
+/** Release a task without loading it. */
 export function releaseTaskMemory(
     taskId: unknown,
-    manager: Pick<TaskManagerState, 'peekTask' | 'requestTaskMemoryRelease'>,
-    clearRenderedMemory: (taskId: string) => void
+    manager: Pick<TaskManagerState, 'peekTask' | 'requestTaskMemoryRelease'>
 ): TaskMemoryReleaseResult {
     if (typeof taskId !== 'string') {
         // Internal argument-validation message, retained from the existing IPC contract.
@@ -31,6 +29,5 @@ export function releaseTaskMemory(
         // Closing a view can race with deleting its task; releasing a missing task is idempotent.
         return { status: 'ok', data: { released: false } };
     }
-    clearRenderedMemory(taskId);
     return { status: 'ok', data: { released: manager.requestTaskMemoryRelease(task) } };
 }

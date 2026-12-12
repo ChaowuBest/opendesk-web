@@ -55,6 +55,17 @@ describe('sidebar task history', () => {
         favorited_tasks: [] as string[],
         legacy_favorites_migrated: false,
         /**
+         * 工作空间视图里被收起的分组替身。
+         *
+         * undefined 复刻 TaskView 的"字段缺失＝还没有记录"，空数组是用户明确展开全部分组的记录，
+         * 侧栏靠这个区别决定是否套用"只展开第一个"的默认策略。
+         */
+        collapsed_workspace_groups: undefined as string[] | undefined,
+        /** 时间视图"置顶"分组的收起态替身；今天/更早不落盘，所以这里只有这一个布尔 */
+        collapsed_pinned: false,
+        /** 用户上次选的分组口径；undefined 复刻"还没有记录"，侧栏按时间视图启动 */
+        default_view: undefined as 'time' | 'workspace' | undefined,
+        /**
          * 主进程侧的任务树（id -> parent_id）。主进程启动时任务表已完整，
          * 迁移不依赖渲染进程是否已收到任务列表，所以这里与 sidebar.taskList 分开维护。
          */
@@ -62,6 +73,9 @@ describe('sidebar task history', () => {
         reset(initial: string[] = []) {
             this.favorited_tasks = [...initial];
             this.legacy_favorites_migrated = false;
+            this.collapsed_workspace_groups = undefined;
+            this.collapsed_pinned = false;
+            this.default_view = undefined;
             this.parentById = new Map();
         }
     };
@@ -124,8 +138,23 @@ describe('sidebar task history', () => {
             getTaskInfo: async () => ({}),
             getTaskView: async () => ({
                 favorited_tasks: [...mainProcessView.favorited_tasks],
-                legacy_favorites_migrated: mainProcessView.legacy_favorites_migrated
+                legacy_favorites_migrated: mainProcessView.legacy_favorites_migrated,
+                collapsed_workspace_groups: mainProcessView.collapsed_workspace_groups
+                    ? [...mainProcessView.collapsed_workspace_groups]
+                    : undefined,
+                collapsed_pinned: mainProcessView.collapsed_pinned,
+                default_view: mainProcessView.default_view
             }),
+            saveDefaultView: async (view: 'time' | 'workspace') => {
+                mainProcessView.default_view = view;
+            },
+            saveCollapsedGroups: async (collapsedWorkspaceGroups: string[] | undefined, collapsedPinned: boolean) => {
+                // undefined 表示还没有工作空间折叠记录，替身同样保持字段缺失
+                mainProcessView.collapsed_workspace_groups = collapsedWorkspaceGroups
+                    ? [...collapsedWorkspaceGroups]
+                    : undefined;
+                mainProcessView.collapsed_pinned = collapsedPinned;
+            },
             toggleFavoriteTask: async (taskId: string) => {
                 const id = resolveRoot(taskId);
                 const index = mainProcessView.favorited_tasks.indexOf(id);
@@ -192,6 +221,11 @@ describe('sidebar task history', () => {
         ];
         mainProcessView.parentById = new Map(sidebar.taskList.map((task: any) => [task.task_id, task.parent_id]));
         sidebar.reloadTaskList();
+    }
+
+    /** 当前生效的工作空间收起集合：读回的基线叠加本次会话的折叠操作。 */
+    function collapsedWorkspaceGroups(): Set<string> {
+        return sidebar._collapsedWorkspaceGroupsFor(sidebar._getTaskHistoryGroups('workspace'));
     }
 
     test('migrates the saved favorite IDs to the sole pinned group and unpins without opening the task', async () => {
@@ -290,6 +324,78 @@ describe('sidebar task history', () => {
         } finally {
             getTaskView.mockRestore();
             window.notificationAPI = originalNotificationAPI;
+        }
+    });
+
+    test('保留读取失败期间的折叠操作，恢复读取后与已保存偏好合并', async () => {
+        await sidebar._pinnedTasksLoadPromise;
+        const getTaskView = jest.spyOn(window.taskManagerAPI, 'getTaskView');
+        const saveCollapsedGroups = jest.spyOn(window.taskManagerAPI, 'saveCollapsedGroups');
+        getTaskView
+            .mockRejectedValueOnce(new Error('task view unavailable'))
+            .mockRejectedValueOnce(new Error('task view still unavailable'));
+        mainProcessView.collapsed_workspace_groups = ['workspace:/projects/OpenDesk'];
+        mainProcessView.collapsed_pinned = true;
+        try {
+            sidebar.remove();
+            sidebar = document.createElement('main-sidebar');
+            document.body.appendChild(sidebar);
+            sidebar._taskView = 'workspace';
+            setupHistory();
+            await sidebar._pinnedTasksLoadPromise;
+
+            const otherSummary = '[data-group-id="workspace:/projects/Other"] summary';
+            sidebar.querySelector(otherSummary).click();
+            await sidebar._pinnedTasksLoadPromise;
+            await sidebar._collapsedGroupsSavePromise;
+            expect(saveCollapsedGroups).not.toHaveBeenCalled();
+            expect(mainProcessView.collapsed_workspace_groups).toEqual(['workspace:/projects/OpenDesk']);
+            expect(mainProcessView.collapsed_pinned).toBe(true);
+
+            sidebar.querySelector(otherSummary).click();
+            await sidebar._pinnedTasksLoadPromise;
+            await sidebar._collapsedGroupsSavePromise;
+            expect(saveCollapsedGroups).toHaveBeenCalledTimes(1);
+            expect(mainProcessView.collapsed_workspace_groups).toEqual([
+                'workspace:/projects/OpenDesk',
+                'workspace:/projects/Other'
+            ]);
+            expect(mainProcessView.collapsed_pinned).toBe(true);
+        } finally {
+            getTaskView.mockRestore();
+            saveCollapsedGroups.mockRestore();
+        }
+    });
+
+    test('旧置顶迁移回包失败时仍使用已读回的折叠偏好', async () => {
+        await sidebar._pinnedTasksLoadPromise;
+        mainProcessView.reset();
+        storage.set('od_favorited_tasks', JSON.stringify(['pinned']));
+        const migrate = jest.spyOn(window.taskManagerAPI, 'migrateLegacyFavorites');
+        migrate.mockRejectedValueOnce(new Error('migration response unavailable'));
+        mainProcessView.collapsed_workspace_groups = ['workspace:/projects/OpenDesk'];
+        mainProcessView.collapsed_pinned = true;
+        try {
+            sidebar.remove();
+            sidebar = document.createElement('main-sidebar');
+            document.body.appendChild(sidebar);
+            sidebar._taskView = 'workspace';
+            setupHistory();
+            await sidebar._pinnedTasksLoadPromise;
+
+            expect(sidebar.querySelector('[data-group-id="workspace:/projects/Other"]').hasAttribute('open')).toBe(
+                true
+            );
+            sidebar.querySelector('[data-group-id="workspace:/projects/Other"] summary').click();
+            await sidebar._collapsedGroupsSavePromise;
+            expect(mainProcessView.collapsed_workspace_groups).toEqual([
+                'workspace:/projects/OpenDesk',
+                'workspace:/projects/Other'
+            ]);
+            expect(mainProcessView.collapsed_pinned).toBe(true);
+            expect(storage.has('od_favorited_tasks')).toBe(true);
+        } finally {
+            migrate.mockRestore();
         }
     });
 
@@ -645,6 +751,7 @@ describe('sidebar task history', () => {
         expect(stamp('older')).toBe(earlier);
         sidebar.querySelector('[data-task-view="workspace"]').click();
         expect(stamp('root')).toBe(today);
+        // 没折叠记录时只默认展开第一个工作空间（这个用例里是 OpenDesk），其余靠点击展开
         sidebar.querySelector('[data-group-id="workspace:/projects/Other"] summary').click();
         expect(stamp('older')).toBe(earlier);
     });
@@ -1034,6 +1141,7 @@ describe('sidebar task history', () => {
         setupHistory();
         sidebar.querySelector('[data-task-view="workspace"]').click();
         const group = () => sidebar.querySelector('[data-group-id="workspace:/projects/Other"]');
+        // 没有折叠记录时只默认展开第一个工作空间，这个分组是收起的
         expect(group().hasAttribute('open')).toBe(false);
         const summary = group().querySelector('summary');
         // 记录点击前的节点身份：就地动画不能替换 summary 节点（整树重渲染会换掉它）
@@ -1057,7 +1165,7 @@ describe('sidebar task history', () => {
         expect(group().hasAttribute('open')).toBe(false);
         // 收起后 body 不保留在 DOM 上（工作空间可能有几十行，不常驻）
         expect(group().querySelector('.sb-task-group-body')).toBeNull();
-        expect(sidebar._openWorkspaceGroupIds.has('workspace:/projects/Other')).toBe(false);
+        expect(collapsedWorkspaceGroups().has('workspace:/projects/Other')).toBe(true);
     });
 
     test('workspace expansion animates its body instead of swapping it in instantly', () => {
@@ -1107,6 +1215,7 @@ describe('sidebar task history', () => {
         sidebar.reloadTaskList();
         sidebar.querySelector('[data-task-view="workspace"]').click();
         const group = () => sidebar.querySelector('[data-group-id="workspace:/projects/Other"]');
+        expect(group().querySelector('.sb-task-group-body')).toBeNull();
         group().querySelector('summary').click();
         // 就地插入的 body 必须补绑分页哨兵，否则「加载更多」点了没反应
         group().querySelector('.sb-load-more').click();
@@ -1182,7 +1291,9 @@ describe('sidebar task history', () => {
         sidebar.querySelector('[data-task-view="workspace"]').click();
         const other = () => sidebar.querySelector('[data-group-id="workspace:/projects/Other"]');
         const desk = () => sidebar.querySelector('[data-group-id="workspace:/projects/OpenDesk"]');
+        // 没折叠记录时默认只展开第一个工作空间
         expect(desk().hasAttribute('open')).toBe(true);
+        expect(other().hasAttribute('open')).toBe(false);
         other().querySelector('summary').click();
         sidebar.reloadTaskList();
         expect(desk().hasAttribute('open')).toBe(true);
@@ -1788,7 +1899,6 @@ describe('sidebar task history', () => {
         mainProcessView.parentById = new Map(sidebar.taskList.map((task: any) => [task.task_id, task.parent_id]));
         mainProcessView.favorited_tasks = ['pinned-running'];
         sidebar._pinnedTaskIds = new Set(['pinned-running']);
-        sidebar._pinnedTasksLoading = false;
         sidebar.reloadTaskList();
 
         // 今天：running-a 与它的运行中子任务共 2 个；更早与置顶各自 1 个
@@ -2008,7 +2118,6 @@ describe('sidebar task history', () => {
     test.each(['time', 'workspace'])('键盘打开 %s 分组菜单后可直接操作并将焦点交还标题', (view) => {
         setupUnreadGroup();
         sidebar._taskView = view;
-        sidebar._pinnedTasksLoading = false;
         sidebar.reloadTaskList();
         const titleSelector = view === 'time' ? '.sb-date-title' : '.sb-task-group > summary';
         const title = sidebar.querySelector(titleSelector);
@@ -2149,7 +2258,6 @@ describe('sidebar task history', () => {
     test('工作空间分组的右键菜单在原有条目之外并入这两个阅读动作', () => {
         setupUnreadGroup();
         sidebar._pinnedTaskIds = new Set();
-        sidebar._pinnedTasksLoading = false;
         sidebar._taskView = 'workspace';
         try {
             sidebar.reloadTaskList();
@@ -2182,7 +2290,6 @@ describe('sidebar task history', () => {
         ];
         mainProcessView.parentById = new Map(sidebar.taskList.map((task: any) => [task.task_id, task.parent_id]));
         sidebar._pinnedTaskIds = new Set();
-        sidebar._pinnedTasksLoading = false;
         sidebar._taskView = 'workspace';
         try {
             sidebar.reloadTaskList();
@@ -2212,7 +2319,6 @@ describe('sidebar task history', () => {
         mainProcessView.parentById = new Map(sidebar.taskList.map((task: any) => [task.task_id, task.parent_id]));
         mainProcessView.favorited_tasks = [];
         sidebar._pinnedTaskIds = new Set();
-        sidebar._pinnedTasksLoading = false;
         sidebar._taskView = 'workspace';
         try {
             sidebar.reloadTaskList();
@@ -2237,7 +2343,7 @@ describe('sidebar task history', () => {
         expect(group.hasAttribute('data-collapsed')).toBe(false);
         group.querySelector('.sb-date-title').click();
         expect(group.hasAttribute('data-collapsed')).toBe(true);
-        expect(sidebar._collapsedDateGroupIds.has('today')).toBe(true);
+        expect(sidebar._collapsedDateGroupsFor().has('today')).toBe(true);
 
         // 收起状态存内存集合：任务列表更新驱动整树重渲染后必须保持
         sidebar.reloadTaskList();
@@ -2249,22 +2355,382 @@ describe('sidebar task history', () => {
 
     test('收起的日期分组重渲染后仍收起，点击标题重新展开', () => {
         setupHistory();
-        sidebar._collapsedDateGroupIds.add('today');
+        sidebar._collapsedDateGroupIds = new Set(['today']);
         sidebar.reloadTaskList();
         const group = sidebar.querySelector('[data-group-id="today"]');
         expect(group.hasAttribute('data-collapsed')).toBe(true);
 
         group.querySelector('.sb-date-title').click();
         expect(group.hasAttribute('data-collapsed')).toBe(false);
-        expect(sidebar._collapsedDateGroupIds.has('today')).toBe(false);
+        expect(sidebar._collapsedDateGroupsFor().has('today')).toBe(false);
         expect(group.querySelector('.sb-task-row[data-task_id="root"]')).not.toBeNull();
+    });
+
+    test('今天/更早的收起态只在本次会话内保持，不落盘', async () => {
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+
+        sidebar.querySelector('[data-group-id="today"] .sb-date-title').click();
+        expect(sidebar._collapsedDateGroupsFor().has('today')).toBe(true);
+        // 这两个分组按相对时间划分（今天的任务明天落到"更早"），记住它们会让新任务
+        // 静默不可见；置顶分组是绝对集合，收起态走 collapsed_pinned 单独落盘
+        expect(mainProcessView.collapsed_workspace_groups).toBeUndefined();
+        expect(mainProcessView.collapsed_pinned).toBe(false);
+    });
+
+    test('置顶分组收起重启后仍收起', async () => {
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        const group = () => sidebar.querySelector('[data-group-id="pinned"]');
+        expect(group().hasAttribute('data-collapsed')).toBe(false);
+
+        group().querySelector('.sb-date-title').click();
+        await sidebar._collapsedGroupsSavePromise;
+        expect(mainProcessView.collapsed_pinned).toBe(true);
+
+        // 重启：记录来自 task_view.json，置顶分组不能被默认展开策略顶掉
+        sidebar.remove();
+        sidebar = document.createElement('main-sidebar');
+        document.body.appendChild(sidebar);
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        expect(sidebar.querySelector('[data-group-id="pinned"]').hasAttribute('data-collapsed')).toBe(true);
+    });
+
+    test('重新展开置顶分组后落盘为展开', async () => {
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        const title = () => sidebar.querySelector('[data-group-id="pinned"] .sb-date-title');
+
+        title().click();
+        await sidebar._collapsedGroupsSavePromise;
+        expect(mainProcessView.collapsed_pinned).toBe(true);
+
+        title().click();
+        await sidebar._collapsedGroupsSavePromise;
+        expect(mainProcessView.collapsed_pinned).toBe(false);
+    });
+
+    test('打开任务导致工作空间分组自动展开时同步写回折叠状态', async () => {
+        sidebar._taskView = 'workspace';
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        // 没有折叠记录时第二个分组默认收起
+        expect(sidebar.querySelector('[data-group-id="workspace:/projects/Other"]').hasAttribute('open')).toBe(false);
+
+        // 收起的分组里点开任务会把分组展开，这条隐式展开同样要落盘，否则重启后又缩回去
+        // （用 'older' 而不是置顶的 'pinned'：置顶任务会先落到 pinned 分组里）
+        sidebar.currentTaskId = 'older';
+        expect(sidebar._ensureTaskRowRendered('older')).toBe(true);
+        await sidebar._collapsedGroupsSavePromise;
+        expect(mainProcessView.collapsed_workspace_groups).toEqual([]);
+    });
+
+    test('没有折叠记录时只默认展开第一个工作空间', async () => {
+        sidebar._taskView = 'workspace';
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        const open = [...sidebar.querySelectorAll('.sb-task-group.is-workspace[open]')].map(
+            (group: HTMLElement) => group.dataset.groupId
+        );
+        expect(open).toEqual(['workspace:/projects/OpenDesk']);
+    });
+
+    test('默认展开策略只是渲染结论，不写进折叠集合也不落盘', async () => {
+        sidebar._taskView = 'workspace';
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        sidebar.reloadTaskList();
+
+        // 集合保持 null（没有记录）才不会被下一次落盘当成用户偏好写死
+        expect(sidebar._collapsedWorkspaceGroupIds).toBeNull();
+        expect(mainProcessView.collapsed_workspace_groups).toBeUndefined();
+    });
+
+    test('有折叠记录时按记录来：其余分组全部展开', async () => {
+        // 记录的正是那个"默认会展开"的分组：默认策略不再生效，另一个分组因此展开
+        mainProcessView.collapsed_workspace_groups = ['workspace:/projects/OpenDesk'];
+        sidebar.remove();
+        sidebar = document.createElement('main-sidebar');
+        document.body.appendChild(sidebar);
+        sidebar._taskView = 'workspace';
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+
+        const open = [...sidebar.querySelectorAll('.sb-task-group.is-workspace[open]')].map(
+            (group: HTMLElement) => group.dataset.groupId
+        );
+        expect(open).toEqual(['workspace:/projects/Other']);
+    });
+
+    test('用户手动展开全部分组后，本次会话内不会被默认策略重新收起', async () => {
+        sidebar._taskView = 'workspace';
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        expect(sidebar.querySelectorAll('.sb-task-group.is-workspace[open]')).toHaveLength(1);
+
+        // 展开第二个分组后，集合已从"没有记录"物化成显式记录，再次渲染不能退回"只展开第一个"
+        sidebar.querySelector('[data-group-id="workspace:/projects/Other"] summary').click();
+        expect(sidebar.querySelectorAll('.sb-task-group.is-workspace[open]')).toHaveLength(2);
+        sidebar.reloadTaskList();
+        expect(sidebar.querySelectorAll('.sb-task-group.is-workspace[open]')).toHaveLength(2);
+    });
+
+    test('用户把全部分组都展开后，重启仍全部展开', async () => {
+        sidebar._taskView = 'workspace';
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+
+        sidebar.querySelector('[data-group-id="workspace:/projects/Other"] summary').click();
+        await sidebar._collapsedGroupsSavePromise;
+        expect(mainProcessView.collapsed_workspace_groups).toEqual([]);
+
+        // 空数组记的是"全部展开"，不是"没有记录"：重启不能退回只展开第一个
+        sidebar.remove();
+        sidebar = document.createElement('main-sidebar');
+        document.body.appendChild(sidebar);
+        sidebar._taskView = 'workspace';
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        const open = [...sidebar.querySelectorAll('.sb-task-group.is-workspace[open]')].map(
+            (group: HTMLElement) => group.dataset.groupId
+        );
+        expect(open.sort()).toEqual(['workspace:/projects/OpenDesk', 'workspace:/projects/Other']);
+    });
+
+    test('连续折叠操作立即送到主进程落盘队列', async () => {
+        sidebar._taskView = 'workspace';
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+
+        let finishFirstSave: () => void = () => {};
+        const saveCollapsedGroups = jest.spyOn(window.taskManagerAPI, 'saveCollapsedGroups');
+        saveCollapsedGroups.mockImplementationOnce(() => new Promise((resolve) => (finishFirstSave = resolve)));
+        try {
+            const summary = sidebar.querySelector('[data-group-id="workspace:/projects/Other"] summary');
+            summary.click();
+            await Promise.resolve();
+            summary.click();
+            await Promise.resolve();
+
+            expect(saveCollapsedGroups).toHaveBeenNthCalledWith(1, [], false);
+            expect(saveCollapsedGroups).toHaveBeenNthCalledWith(2, ['workspace:/projects/Other'], false);
+        } finally {
+            finishFirstSave();
+            await sidebar._collapsedGroupsSavePromise;
+            saveCollapsedGroups.mockRestore();
+        }
+    });
+
+    test('启动时按主进程记录恢复分组口径，并同步首帧镜像', async () => {
+        mainProcessView.default_view = 'workspace';
+        sidebar.remove();
+        sidebar = document.createElement('main-sidebar');
+        document.body.appendChild(sidebar);
+        // 首帧镜像还没有值（本次会话首次启动），先按历史默认渲染
+        expect(storage.get('opendesk-sidebar-task-view')).toBeUndefined();
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        expect(sidebar._taskView).toBe('workspace');
+        expect(storage.get('opendesk-sidebar-task-view')).toBe('workspace');
+        expect(sidebar.querySelector('.sb-task-group.is-workspace')).toBeTruthy();
+    });
+
+    test('首帧镜像过期时以主进程记录为准', async () => {
+        // 镜像停在旧值（例如上次写盘失败，或另一个窗口改过口径）
+        storage.set('opendesk-sidebar-task-view', 'workspace');
+        mainProcessView.default_view = 'time';
+        sidebar.remove();
+        sidebar = document.createElement('main-sidebar');
+        document.body.appendChild(sidebar);
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        expect(sidebar._taskView).toBe('time');
+        expect(storage.get('opendesk-sidebar-task-view')).toBe('time');
+    });
+
+    test('切换分组口径后写回主进程并更新首帧镜像', async () => {
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        expect(sidebar._taskView).toBe('time');
+
+        sidebar.querySelector('[data-task-view="workspace"]').click();
+        await sidebar._taskViewSavePromise;
+
+        expect(sidebar._taskView).toBe('workspace');
+        expect(mainProcessView.default_view).toBe('workspace');
+        expect(storage.get('opendesk-sidebar-task-view')).toBe('workspace');
+    });
+
+    test('读取口径失败时保留首帧镜像，且不覆盖主进程', async () => {
+        storage.set('opendesk-sidebar-task-view', 'workspace');
+        const getTaskView = jest.spyOn(window.taskManagerAPI, 'getTaskView');
+        const saveDefaultView = jest.spyOn(window.taskManagerAPI, 'saveDefaultView');
+        getTaskView.mockRejectedValueOnce(new Error('task view unavailable'));
+        try {
+            sidebar.remove();
+            sidebar = document.createElement('main-sidebar');
+            document.body.appendChild(sidebar);
+            await sidebar._pinnedTasksLoadPromise;
+            expect(sidebar._taskView).toBe('workspace');
+            expect(saveDefaultView).not.toHaveBeenCalled();
+        } finally {
+            getTaskView.mockRestore();
+            saveDefaultView.mockRestore();
+        }
+    });
+
+    test('工作空间排序变化后保留首次保存的折叠状态', async () => {
+        sidebar._taskView = 'workspace';
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+
+        sidebar.querySelector('[data-group-id="workspace:/projects/Other"] summary').click();
+        await sidebar._collapsedGroupsSavePromise;
+        expect(mainProcessView.collapsed_workspace_groups).toEqual([]);
+
+        sidebar.taskList.find((task: { task_id: string }) => task.task_id === 'older').updated_at = ts(0);
+        sidebar.reloadTaskList();
+        expect(sidebar.querySelector('.sb-task-group.is-workspace').dataset.groupId).toBe('workspace:/projects/Other');
+        expect(sidebar.querySelectorAll('.sb-task-group.is-workspace[open]')).toHaveLength(2);
+
+        sidebar.querySelector('[data-group-id="pinned"] .sb-date-title').click();
+        await sidebar._collapsedGroupsSavePromise;
+        expect(mainProcessView.collapsed_workspace_groups).toEqual([]);
+    });
+
+    test('收起/展开工作空间分组后把折叠状态写回主进程', async () => {
+        sidebar._taskView = 'workspace';
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        const group = [...sidebar.querySelectorAll('.sb-task-group.is-workspace')].find(
+            (candidate: HTMLElement) => candidate.dataset.groupId === 'workspace:/projects/Other'
+        );
+        expect(group).toBeTruthy();
+        // 默认收起的第二个分组
+        expect(group.hasAttribute('open')).toBe(false);
+
+        group.querySelector('summary').click();
+        await sidebar._collapsedGroupsSavePromise;
+        expect(mainProcessView.collapsed_workspace_groups).toEqual([]);
+
+        group.querySelector('summary').click();
+        await sidebar._collapsedGroupsSavePromise;
+        expect(mainProcessView.collapsed_workspace_groups).toContain('workspace:/projects/Other');
+    });
+
+    test('折叠记录读回前不落盘，读回后补发用户操作', async () => {
+        // 让 getTaskView 挂起，卡住启动时的 IPC 窗口
+        let releaseView: ((value: unknown) => void) | undefined;
+        const getTaskView = jest.spyOn(window.taskManagerAPI, 'getTaskView');
+        getTaskView.mockImplementationOnce(
+            () => new Promise((resolve) => (releaseView = resolve)) as unknown as Promise<any>
+        );
+        try {
+            sidebar.remove();
+            sidebar = document.createElement('main-sidebar');
+            document.body.appendChild(sidebar);
+            sidebar._taskView = 'workspace';
+            setupHistory();
+            // 上次会话：两个工作空间分组都收起
+            mainProcessView.collapsed_workspace_groups = ['workspace:/projects/OpenDesk', 'workspace:/projects/Other'];
+
+            // 记录还没回来，用户先把第二个分组展开
+            sidebar.querySelector('[data-group-id="workspace:/projects/Other"] summary').click();
+            await sidebar._collapsedGroupsSavePromise;
+            // 此刻还没有基线，落盘会把上次的记录写成"全部展开"
+            expect(mainProcessView.collapsed_workspace_groups).toEqual([
+                'workspace:/projects/OpenDesk',
+                'workspace:/projects/Other'
+            ]);
+
+            releaseView?.({
+                favorited_tasks: [],
+                legacy_favorites_migrated: false,
+                collapsed_workspace_groups: ['workspace:/projects/OpenDesk', 'workspace:/projects/Other']
+            });
+            await sidebar._pinnedTasksLoadPromise;
+            await sidebar._collapsedGroupsSavePromise;
+            // 用户在记录到达前动过分组：读回的记录必须留下，只叠加用户那次展开
+            expect(mainProcessView.collapsed_workspace_groups).toEqual(['workspace:/projects/OpenDesk']);
+        } finally {
+            getTaskView.mockRestore();
+        }
+    });
+
+    test('等待首次读取折叠记录时，工作空间重排仍保留点击时的默认展开状态', async () => {
+        let releaseView: () => void = () => {};
+        const getTaskView = jest.spyOn(window.taskManagerAPI, 'getTaskView');
+        getTaskView.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    releaseView = () => resolve({ favorited_tasks: ['pinned'], legacy_favorites_migrated: true });
+                })
+        );
+        try {
+            sidebar.remove();
+            sidebar = document.createElement('main-sidebar');
+            document.body.appendChild(sidebar);
+            sidebar._taskView = 'workspace';
+            setupHistory();
+
+            sidebar.querySelector('[data-group-id="workspace:/projects/Other"] summary').click();
+            sidebar.taskList.find((task: { task_id: string }) => task.task_id === 'older').updated_at = ts(0);
+            sidebar.reloadTaskList();
+            releaseView();
+            await sidebar._pinnedTasksLoadPromise;
+            await sidebar._collapsedGroupsSavePromise;
+
+            expect(mainProcessView.collapsed_workspace_groups).toEqual([]);
+            expect(sidebar.querySelectorAll('.sb-task-group.is-workspace[open]')).toHaveLength(2);
+        } finally {
+            releaseView();
+            getTaskView.mockRestore();
+        }
+    });
+
+    test('记录读回前折叠日期分组，不会冲掉已存的工作空间与置顶记录', async () => {
+        let releaseView: ((value: unknown) => void) | undefined;
+        const getTaskView = jest.spyOn(window.taskManagerAPI, 'getTaskView');
+        getTaskView.mockImplementationOnce(
+            () => new Promise((resolve) => (releaseView = resolve)) as unknown as Promise<any>
+        );
+        try {
+            sidebar.remove();
+            sidebar = document.createElement('main-sidebar');
+            document.body.appendChild(sidebar);
+            setupHistory();
+            // 上次会话留下：第二个工作空间收起、置顶分组收起
+            mainProcessView.collapsed_workspace_groups = ['workspace:/projects/Other'];
+            mainProcessView.collapsed_pinned = true;
+
+            // 记录还没回来，用户在时间视图折叠"今天"
+            sidebar.querySelector('[data-group-id="today"] .sb-date-title').click();
+            await sidebar._collapsedGroupsSavePromise;
+            expect(mainProcessView.collapsed_workspace_groups).toEqual(['workspace:/projects/Other']);
+            expect(mainProcessView.collapsed_pinned).toBe(true);
+
+            releaseView?.({
+                favorited_tasks: [],
+                legacy_favorites_migrated: false,
+                collapsed_workspace_groups: ['workspace:/projects/Other'],
+                collapsed_pinned: true
+            });
+            await sidebar._pinnedTasksLoadPromise;
+            await sidebar._collapsedGroupsSavePromise;
+            // 折叠"今天"不落盘，读回的两份记录都不能被这次操作冲掉
+            expect(mainProcessView.collapsed_workspace_groups).toEqual(['workspace:/projects/Other']);
+            expect(mainProcessView.collapsed_pinned).toBe(true);
+        } finally {
+            getTaskView.mockRestore();
+        }
     });
 
     test('收起的日期分组任务行保留在 DOM 上且带 inert，隐藏交给 CSS', () => {
         // display:none 直接由 data-collapsed 属性驱动，不写内联样式：
         // 展开动画需要面板先以目标高度参与布局再过渡
         setupHistory();
-        sidebar._collapsedDateGroupIds.add('today');
+        sidebar._collapsedDateGroupIds = new Set(['today']);
         sidebar.reloadTaskList();
         const group = sidebar.querySelector('[data-group-id="today"]');
         const body = group.querySelector('.sb-task-group-body');
@@ -2281,7 +2747,7 @@ describe('sidebar task history', () => {
     test('点击收起的分组标题重新展开并触发高度过渡动画', async () => {
         // 用 observe 劫持 style.height 的写入：高度过渡是先提交起始高度再过渡到目标高度
         setupHistory();
-        sidebar._collapsedDateGroupIds.add('today');
+        sidebar._collapsedDateGroupIds = new Set(['today']);
         sidebar.reloadTaskList();
         const group = sidebar.querySelector('[data-group-id="today"]');
         const body = group.querySelector('.sb-task-group-body');
@@ -2350,7 +2816,7 @@ describe('sidebar task history', () => {
 
     test('打开收起分组内的任务自动展开该分组', () => {
         setupHistory();
-        sidebar._collapsedDateGroupIds.add('today');
+        sidebar._collapsedDateGroupIds = new Set(['today']);
         sidebar.reloadTaskList();
         // 行虽然保留在 DOM，但 inert 的分支对键盘/AT 不可达，currentTaskId 也未指向它
         expect(sidebar.querySelector('[data-task_id="root"]').closest('[inert]')).not.toBeNull();
@@ -2358,7 +2824,7 @@ describe('sidebar task history', () => {
 
         sidebar.currentTaskId = 'root';
         expect(sidebar._ensureTaskRowRendered('root')).toBe(true);
-        expect(sidebar._collapsedDateGroupIds.has('today')).toBe(false);
+        expect(sidebar._collapsedDateGroupsFor().has('today')).toBe(false);
         expect(sidebar.querySelector('[data-group-id="today"] [data-task_id="root"]')).not.toBeNull();
         expect(sidebar.querySelector('[data-task_id="root"]').closest('[inert]')).toBeNull();
     });
@@ -2366,12 +2832,12 @@ describe('sidebar task history', () => {
     test('打开收起分组内的子任务自动展开该分组', () => {
         // reveal 链路对子任务命中同一分组（children 匹配），分组必须一并展开
         setupHistory();
-        sidebar._collapsedDateGroupIds.add('today');
+        sidebar._collapsedDateGroupIds = new Set(['today']);
         sidebar.reloadTaskList();
 
         sidebar.currentTaskId = 'child';
         expect(sidebar._ensureTaskRowRendered('child')).toBe(true);
-        expect(sidebar._collapsedDateGroupIds.has('today')).toBe(false);
+        expect(sidebar._collapsedDateGroupsFor().has('today')).toBe(false);
         expect(sidebar.querySelector('[data-group-id="today"] [data-task_id="child"]')).not.toBeNull();
     });
 
@@ -2437,7 +2903,7 @@ describe('sidebar task history', () => {
         // Shift 区间选以渲染顺序取连续区间：收起分组若不排除，锚点/target 落在
         // 隐藏行上时区间会被隐藏行撑爆
         setupHistory();
-        sidebar._collapsedDateGroupIds.add('pinned');
+        sidebar._collapsedDateGroupIds = new Set(['pinned']);
         sidebar.reloadTaskList();
 
         const visible = sidebar._visibleRowTaskIds();

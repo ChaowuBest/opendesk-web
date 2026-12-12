@@ -175,6 +175,8 @@ describe('task model reasoning effort IPC', () => {
         const task = {
             model: 'model-a',
             reasoningEffort: 'low',
+            withTaskMemoryRetained: async <T>(operation: () => Promise<T>) => operation(),
+            withTaskInputRetained: async <T>(operation: () => Promise<T>) => operation(),
             ensureValidModelOrFallback: jest.fn(),
             submitUserMessage: jest.fn(async () => {
                 expect(task.reasoningEffort).toBe(effort);

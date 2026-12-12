@@ -37,6 +37,7 @@ describe('OpenDeskTUI active task view state', () => {
         const newTask = {
             task_id: 'task-b',
             message_queue: [],
+            withTaskMemoryRetained: (operation: () => Promise<void>) => operation(),
             rebuildSystemPrompt: jest.fn(async () => undefined)
         };
         const resolveModelInfo = jest.fn(function (this: OpenDeskTUI) {
@@ -88,6 +89,7 @@ describe('OpenDeskTUI active task view state', () => {
             message_queue: [],
             total_elapsed_ms: 0,
             _corrupted: false,
+            withTaskMemoryRetained: (operation: () => Promise<void>) => operation(),
             ensureValidModelOrFallback: jest.fn(),
             ensureToolsResolved: jest.fn(async () => undefined),
             getWorkspace: jest.fn(() => '/workspace')
@@ -226,12 +228,20 @@ describe('OpenDeskTUI active task view state', () => {
             }
         });
         let inputListener: ((data: string) => { consume?: boolean } | undefined) | undefined;
+        let isActiveTask: ((taskId: string) => boolean) | undefined;
         const cycleOutputDisplayLevel = jest.fn();
         const input = {};
         const tui = Object.assign(Object.create(OpenDeskTUI.prototype), {
             configComponent: undefined,
             textPageActive: false,
             cycleOutputDisplayLevel,
+            taskView: { taskState: { task_id: 'selected' } },
+            taskManagerState: {
+                startTaskMemorySweep: jest.fn((_onReleased, isActive) => {
+                    isActiveTask = isActive as (taskId: string) => boolean;
+                    return jest.fn();
+                })
+            },
             inputArea: {
                 input,
                 hasPromptWidget: jest.fn(() => false),
@@ -252,6 +262,10 @@ describe('OpenDeskTUI active task view state', () => {
 
         tui.start();
 
+        expect(isActiveTask?.('selected')).toBe(true);
+        tui.taskView.taskState = { task_id: 'new-selection' };
+        expect(isActiveTask?.('selected')).toBe(false);
+        expect(isActiveTask?.('new-selection')).toBe(true);
         expect(inputListener?.('\x0f')).toBeUndefined();
         expect(cycleOutputDisplayLevel).not.toHaveBeenCalled();
         expect(inputListener?.('\x15')).toEqual({ consume: true });

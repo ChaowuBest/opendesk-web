@@ -50,10 +50,11 @@ export class BackgroundUpdateGate {
         this.pendingReload = true;
     }
 
-    /** 窗口恢复可见时调用：若后台期间发生过丢帧，触发一次补齐。 */
-    onWindowBecameVisible(): void {
-        if (!this.pendingReload) return;
+    /** 窗口恢复可见时调用，返回是否已触发一次补齐。 */
+    onWindowBecameVisible(): boolean {
+        if (!this.pendingReload) return false;
         this.pendingReload = false;
         this.onPendingReload();
+        return true;
     }
 }

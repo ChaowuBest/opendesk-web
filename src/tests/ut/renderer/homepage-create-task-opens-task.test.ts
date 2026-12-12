@@ -134,7 +134,10 @@ describe('homepage first-message creates and opens task', () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
 
         expect(createTaskMock).toHaveBeenCalledTimes(1);
-        expect(submitMessageMock).toHaveBeenCalledWith(newTaskId, submitDetail);
+        expect(submitMessageMock).toHaveBeenCalledWith(newTaskId, {
+            ...submitDetail,
+            submissionId: expect.any(String)
+        });
         expect(openTaskMock).toHaveBeenCalledTimes(1);
         expect(openTaskMock).toHaveBeenCalledWith(newTaskId);
     });
@@ -176,10 +179,34 @@ describe('homepage first-message creates and opens task', () => {
         expect(taskInitialSubmissions.has(newTaskId)).toBe(false);
     });
 
+    test('创建任务失败后重试，创建成功后只重试该任务的发送', async () => {
+        createTaskMock.mockImplementationOnce(async () => {
+            throw new Error('create failed');
+        });
+        submitMessageMock.mockImplementationOnce(async () => {
+            throw new Error('send failed');
+        });
+        const page = document.createElement('home-page');
+        document.body.appendChild(page);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        let submission: Promise<boolean> | undefined;
+        const submit = new CustomEvent('submit', { detail: { message: '重试' } });
+        Object.assign(submit, { respondWith: (result: Promise<boolean>) => (submission = result) });
+        page.querySelector('#agent-input-main')!.dispatchEvent(submit);
+        await expect(submission).resolves.toBe(true);
+
+        expect(createTaskMock).toHaveBeenCalledTimes(2);
+        expect(createTaskMock.mock.calls[0]).toEqual(createTaskMock.mock.calls[1]);
+        expect(createTaskMock.mock.calls[0][0]).toMatchObject({ creationId: expect.any(String) });
+        expect(openTaskMock).toHaveBeenCalledTimes(1);
+        expect(submitMessageMock).toHaveBeenCalledTimes(2);
+    });
+
     test('submitMessage 失败时给出用户可见的错误提示', async () => {
         const sendNotificationMock = jest.fn(async () => undefined);
         (window as any).notificationAPI = { sendNotification: sendNotificationMock };
-        submitMessageMock.mockImplementationOnce(async () => {
+        submitMessageMock.mockImplementation(async () => {
             throw new Error('boom');
         });
 
@@ -188,9 +215,14 @@ describe('homepage first-message creates and opens task', () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
 
         const agentInput = page.querySelector('#agent-input-main') as HTMLElement;
-        agentInput.dispatchEvent(new CustomEvent('submit', { detail: { message: '会失败' } }));
-        await new Promise((resolve) => setTimeout(resolve, 0));
+        let submission: Promise<boolean> | undefined;
+        const submit = new CustomEvent('submit', { detail: { message: '会失败' } });
+        Object.assign(submit, { respondWith: (result: Promise<boolean>) => (submission = result) });
+        agentInput.dispatchEvent(submit);
+        await expect(submission).resolves.toBe(false);
 
+        expect(createTaskMock).toHaveBeenCalledTimes(1);
+        expect(submitMessageMock).toHaveBeenCalledTimes(4);
         expect(sendNotificationMock).toHaveBeenCalledTimes(1);
         expect(sendNotificationMock).toHaveBeenCalledWith(
             'error',

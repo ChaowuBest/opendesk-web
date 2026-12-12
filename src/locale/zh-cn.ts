@@ -109,6 +109,7 @@ export const zhCn: Record<string, string> = {
     'chat.steer.notRunning': '当前任务已结束。',
     'chat.steer.turnMismatch': '当前运行轮次已改变，消息已保留在排队列表中。',
     'chat.steer.notFound': '找不到此任务。',
+    'chat.submit.taskUnavailable': '无法向此任务发送消息。请重试或重新打开任务。',
     'chat.steer.settling': '当前任务正在收尾，消息将保留在队列中。',
     'chat.steer.full': '待处理补充信息已达上限，请稍后再试。',
     'chat.steer.pending': '已接收补充信息，等待下一次模型调用：',
@@ -908,6 +909,7 @@ export const zhCn: Record<string, string> = {
     'recover.task.empty.message': '未找到可恢复的任务文件。',
     'recover.task.failed.title': '重建失败',
     'recover.task.failed.message': '重建任务列表时出错：${message}',
+    'recover.task.failed.concurrentWrite': '重建期间任务文件发生变化。请在任务保存完成后重试。',
 
     // Commands - Tools subcommand
     'tools.description': '工具管理与调试',
@@ -937,6 +939,7 @@ export const zhCn: Record<string, string> = {
 
     // Commands - Clear
     'clear.description': '删除所有任务历史',
+    'clear.failed': '未能清空任务历史，请重试。',
 
     // Commands - Bookmark
     'bookmark.description': '管理任务书签，用法：/bookmark add|list|remove',
@@ -2611,6 +2614,7 @@ export const zhCn: Record<string, string> = {
     'filemgr.status.fullText.resetting': '全文索引: 重建中 · 已完成 ${done} / ${total}',
     'renderer.homepage.sendFailed.title': '发送失败',
     'renderer.homepage.sendFailed.message': '消息未能提交到任务',
+    'renderer.homepage.sendFailed.timeout': '任务未能及时确认收到消息，已保留输入，可重试。',
     'renderer.homepage.search.embedUnavailable': '智能内容搜索未开启，当前只搜索文件名',
     'renderer.homepage.search.embedUnavailableFullText': '智能内容搜索未开启，当前按文件名和文件内容关键词搜索',
     'renderer.filemgr.source.scan.withCounts': '扫描中 · ${embedded} / ${total} 文件',

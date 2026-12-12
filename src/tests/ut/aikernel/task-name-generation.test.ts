@@ -393,13 +393,20 @@ describe('submitUserMessage 自动命名', () => {
         jest.spyOn(task, 'buildToolsets').mockResolvedValue([]);
         jest.spyOn(task, 'processTaskTurn').mockResolvedValue(undefined);
 
+        const finishNaming = Promise.withResolvers<void>();
+        const generateTaskName = task.generateTaskName.bind(task);
+        const naming = jest.spyOn(task, 'generateTaskName').mockImplementation(async (...args) => {
+            await generateTaskName(...args);
+            await finishNaming.promise;
+        });
         await task.submitUserMessage('');
         // submitUserMessage 自身在提交时就会持久化并广播一次，
         // 这里要证明的是"命名 promise 的收尾逻辑"也执行了，所以按增量断言
         const saveCount = (manager.save as jest.Mock).mock.calls.length;
         const publishCount = (manager.publishTaskListUpdate as jest.Mock).mock.calls.length;
-        // 命名请求是按 promise 异步发起的，等一个 tick 再确认它确实没有发出
-        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(naming).toHaveBeenCalledTimes(1);
+        finishNaming.resolve();
+        await naming.mock.results[0].value;
 
         expect(ask).not.toHaveBeenCalled();
         expect(task.task_name).toBe('未命名任务');

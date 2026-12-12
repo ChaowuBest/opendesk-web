@@ -55,7 +55,6 @@ import { QuickPassHelper } from './utils/quickpass.js';
 import { getWindowsDrives } from './utils/drives.js';
 import { listFileEntries, listWorkspaceEntries, readTextFile, resolveWorkspaceFilePath } from './utils/file-browser.js';
 import { readImageDimensions } from './utils/image-dimensions.js';
-import { sandboxPathToHostPath } from '../common/utils/path.js';
 import { toErrorMessage } from '../common/utils/error.js';
 import { PROVIDER_TEMPLATES } from './tui/components/config/providers.js';
 import { GlobalState } from './aikernel/states/global.js';
@@ -107,6 +106,7 @@ import { registerTaskTransferHandlers } from './utils/task-transfer-ipc.js';
 import { refreshRuntimePreferredSystemLanguages } from './utils/system-language-refresh.js';
 import * as taskTransfer from './aikernel/task/transfer.js';
 import { releaseTaskMemory } from './aikernel/task/memory.js';
+import { retryTaskIndexOperation } from './aikernel/task/index-lock.js';
 import { TaskView } from './aikernel/task/view.js';
 import { readExternalizedImageFile } from './aikernel/task/image-externalization.js';
 import { saveTaskExportHtml } from './utils/export-html-writer.js';
@@ -497,6 +497,8 @@ let globalTray: Tray | null = null;
 let isAppQuitting = false;
 let officeQuitCheckPending = false;
 let officeQuitApproved = false;
+let pendingTaskDraftUpdates = Promise.resolve();
+const applicationWindowContents = new WeakSet<Electron.WebContents>();
 let isHuaweiStartupAuthPending = false;
 let isHuaweiLoginRestorePending = false;
 let resolveMainWindowShown: (() => void) | undefined;
@@ -1599,6 +1601,95 @@ const registerTaskManagerAPIHandlers = () => {
     // session memory 渲染缓存：内容未变化时直接复用上次 rendered，
     // 省去周期性轮询的重复 parse 开销。任务删除时一并清理，避免条目长期驻留。
     const sessionMemoryRenderCache = new Map<string, { content: string; rendered: string }>();
+    const stopTaskMemorySweep = globalState.taskManagerState.startTaskMemorySweep((taskId) => {
+        sessionMemoryRenderCache.delete(taskId);
+    });
+    app.once('will-quit', stopTaskMemorySweep);
+
+    function isTaskWindowSender(sender: Electron.WebContents): boolean {
+        return sender === globalMainWindow?.webContents || applicationWindowContents.has(sender);
+    }
+
+    function isTaskSubscriberFrame(subscriber: ElectronTaskUpdateSubscriber, frame: Electron.WebFrameMain): boolean {
+        return (
+            subscriber.senderFrame.processId === frame.processId && subscriber.senderFrame.routingId === frame.routingId
+        );
+    }
+
+    function renewTaskViewHeartbeats(task: TaskState, frame: Electron.WebFrameMain, subscriptionId: string): boolean {
+        for (const subscriber of task.subscribers) {
+            if (
+                subscriber instanceof ElectronTaskUpdateSubscriber &&
+                subscriber.keepsTaskMemoryLoaded &&
+                subscriptionId === subscriber.subscription_id &&
+                subscriber.isAvailable() &&
+                isTaskSubscriberFrame(subscriber, frame)
+            ) {
+                task.recordTaskViewHeartbeat(subscriber);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    ipcMain.on('taskManager:taskViewHeartbeat', (event, subscriptions: unknown) => {
+        const frame = event.senderFrame;
+        if (!frame || !isTaskWindowSender(event.sender) || !Array.isArray(subscriptions)) return;
+        for (const entry of subscriptions) {
+            if (!Array.isArray(entry)) continue;
+            const [subscriptionId, taskId] = entry;
+            if (typeof subscriptionId !== 'string' || typeof taskId !== 'string') continue;
+            const task = globalState.taskManagerState.peekTask(taskId);
+            if (task?._fullyLoaded) renewTaskViewHeartbeats(task, frame, subscriptionId);
+        }
+    });
+    ipcMain.handle('taskManager:renewTaskViewMemory', (event, taskId: unknown, subscriptionId: unknown) => {
+        const task = typeof taskId === 'string' ? globalState.taskManagerState.peekTask(taskId) : undefined;
+        if (!task?._fullyLoaded || task._corrupted) return false;
+        const frame = event.senderFrame;
+        return !!frame && typeof subscriptionId === 'string' && renewTaskViewHeartbeats(task, frame, subscriptionId);
+    });
+    function queueDraftUpdate(update: () => Promise<void>): Promise<void> {
+        const result = pendingTaskDraftUpdates.then(update);
+        pendingTaskDraftUpdates = result.catch(() => {});
+        return result;
+    }
+    ipcMain.handle('taskManager:setTaskDraftPresence', (event, taskId: unknown, present: unknown, scope: unknown) => {
+        if (
+            typeof taskId === 'string' &&
+            typeof present === 'boolean' &&
+            (scope === 'main' || scope === 'application') &&
+            isTaskDraftSender(event, scope)
+        ) {
+            return queueDraftUpdate(() => globalState.taskManagerState.setTaskDraftPresence(taskId, present, scope));
+        }
+    });
+    ipcMain.handle('taskManager:reconcileTaskDrafts', (event, taskIds: unknown, scope: unknown) => {
+        if (
+            (scope === 'main' || scope === 'application') &&
+            isTaskDraftSender(event, scope) &&
+            Array.isArray(taskIds) &&
+            taskIds.every((id) => typeof id === 'string')
+        ) {
+            return queueDraftUpdate(() => globalState.taskManagerState.reconcileTaskDrafts(taskIds, scope));
+        }
+    });
+
+    function isTaskDraftSender(event: Electron.IpcMainInvokeEvent, scope: 'main' | 'application'): boolean {
+        if (!isTaskWindowSender(event.sender)) return false;
+        const url = event.senderFrame?.url;
+        const mainUrl = event.sender.mainFrame.url;
+        if (!url || !URL.canParse(url)) return false;
+        const frame = new URL(url);
+        const frameScope =
+            frame.protocol === 'file:' && frame.pathname.endsWith('/application.html') ? 'application' : 'main';
+        if (scope !== frameScope) return false;
+        if (event.senderFrame === event.sender.mainFrame) return true;
+        if (!URL.canParse('application.html', mainUrl)) return false;
+        frame.search = '';
+        frame.hash = '';
+        return frame.href === new URL('application.html', mainUrl).href;
+    }
 
     ipcMain.handle('taskManager:listFrontendTailCardSections', (_event, taskId: unknown) => {
         if (typeof taskId !== 'string') {
@@ -1694,19 +1785,24 @@ const registerTaskManagerAPIHandlers = () => {
 
     ipcMain.handle('taskManager:triggerTaskReview', async (_event, taskId: string) => {
         try {
+            if (getFeatureManager().isFeatureDisabled('memory')) {
+                return { status: 'error', message: t('feature.memory.disabled') };
+            }
             const task = globalState.taskManagerState.getTask(taskId);
             if (!task) {
                 return { status: 'error', message: `task ${taskId} not found` };
             }
             task.cancelPendingTaskReview();
-            await task.hooks.noticeOnTaskReview({ task, startMessageIndex: 0 });
+            await task.withTaskMemoryRetained(() =>
+                task.hooks.noticeOnTaskReview({ task, startMessageIndex: 0, force: true })
+            );
             return { status: 'ok' };
         } catch (error: any) {
             return { status: 'error', message: error?.message || String(error) };
         }
     });
-    ipcMain.handle('taskManager:removeTask', (_event, taskId, includeRemovedIds = false) => {
-        const removedTaskIds = globalState.taskManagerState.removeTask(taskId);
+    ipcMain.handle('taskManager:removeTask', async (_event, taskId, includeRemovedIds = false) => {
+        const removedTaskIds = await retryTaskIndexOperation(() => globalState.taskManagerState.removeTask(taskId));
         if (removedTaskIds.length === 0) {
             return { status: 'error', message: `task ${taskId} not found` };
         }
@@ -1723,9 +1819,7 @@ const registerTaskManagerAPIHandlers = () => {
      * 暂时无法卸载时由任务管理器安排重试。
      */
     ipcMain.handle('taskManager:releaseTaskMemory', (_event, taskId) => {
-        return releaseTaskMemory(taskId, globalState.taskManagerState, (id) => {
-            sessionMemoryRenderCache.delete(id);
-        });
+        return releaseTaskMemory(taskId, globalState.taskManagerState);
     });
     ipcMain.handle('taskManager:forkTask', (event, taskId, upToMessageId?: string) => {
         const task = globalState.taskManagerState.getTask(taskId);
@@ -1773,13 +1867,44 @@ const registerTaskManagerAPIHandlers = () => {
             status: 'ok',
             data: {
                 favorited_tasks: taskView.favoritedTasks,
-                legacy_favorites_migrated: origin !== undefined && taskView.hasMigratedLegacyFavorites(origin)
+                legacy_favorites_migrated: origin !== undefined && taskView.hasMigratedLegacyFavorites(origin),
+                // 侧栏工作空间视图里被用户收起的分组；缺省表示没有记录，侧栏默认只展开第一个
+                collapsed_workspace_groups: taskView.collapsedWorkspaceGroups,
+                // 时间视图里"置顶"分组是否收起（今天/更早不落盘）
+                collapsed_pinned: taskView.collapsedPinned,
+                // 上次选的分组口径：缺省表示没有记录，侧栏按历史默认（按时间）启动
+                default_view: taskView.defaultView
             }
         };
     };
     /** 从主进程读取置顶列表及当前来源的迁移状态。 */
     ipcMain.handle('taskManager:getTaskView', (event) => {
         return getTaskView(legacyFavoritesOrigin(event.senderFrame?.url));
+    });
+    /** 保存侧栏分组的折叠状态：工作空间分组收起集合 + 置顶分组是否收起。 */
+    ipcMain.handle('taskManager:saveCollapsedGroups', async (_event, state) => {
+        const workspaceGroups = state?.collapsed_workspace_groups;
+        if (typeof state?.collapsed_pinned !== 'boolean') {
+            return { status: 'error', message: 'invalid collapsed groups' };
+        }
+        // 缺省表示还没有工作空间折叠记录，落盘时保持字段缺失
+        if (workspaceGroups !== undefined && !Array.isArray(workspaceGroups)) {
+            return { status: 'error', message: 'invalid collapsed groups' };
+        }
+        // 非字符串、重复项和空串由 TaskView 统一清洗，这里只挡掉结构不合法
+        const saved = await globalState.taskManagerState.taskView.saveCollapsedGroups({
+            collapsedWorkspaceGroups: workspaceGroups,
+            collapsedPinned: state.collapsed_pinned
+        });
+        return saved ? { status: 'ok' } : { status: 'error', message: 'failed to save collapsed groups' };
+    });
+    /** 保存侧栏的分组口径（按工作空间 / 按时间）。 */
+    ipcMain.handle('taskManager:saveDefaultView', async (_event, view) => {
+        if (view !== 'time' && view !== 'workspace') {
+            return { status: 'error', message: 'invalid default view' };
+        }
+        const saved = await globalState.taskManagerState.taskView.saveDefaultView(view);
+        return saved ? { status: 'ok' } : { status: 'error', message: 'failed to save default view' };
     });
     /** 切换置顶状态，返回切换后的完整置顶列表，避免渲染进程自行推导。 */
     ipcMain.handle('taskManager:toggleFavoriteTask', async (_event, taskId) => {
@@ -1830,8 +1955,8 @@ const registerTaskManagerAPIHandlers = () => {
             return { status: 'error', message: err?.message ?? String(err) };
         }
     });
-    ipcMain.handle('taskManager:clearAllTasks', () => {
-        const removedTaskIds = globalState.taskManagerState.clearAllTasks();
+    ipcMain.handle('taskManager:clearAllTasks', async () => {
+        const removedTaskIds = await retryTaskIndexOperation(() => globalState.taskManagerState.clearAllTasks());
         sessionMemoryRenderCache.clear();
         publishTaskTodosCleared(removedTaskIds);
         return { status: 'ok' };
@@ -1860,7 +1985,7 @@ const registerTaskManagerAPIHandlers = () => {
             }
         };
     });
-    ipcMain.handle('taskManager:getFullTask', async (event, taskId) => {
+    ipcMain.handle('taskManager:getFullTask', async (event, taskId, subscriptionId: unknown) => {
         const result = globalState.taskManagerState.getTaskLoadResult(taskId);
         const task = result.task;
         if (task === undefined) {
@@ -1871,11 +1996,15 @@ const registerTaskManagerAPIHandlers = () => {
             return { status: 'error', code: 'TASK_CORRUPTED', message: t('task.corrupted.detail', { taskId }) };
         }
 
-        await globalState.taskManagerState.refreshLazyTaskSystemPrompt(task);
-        task.ensureValidModelOrFallback();
-        await task.ensureToolsResolved();
-        await task.render();
-        return { status: 'ok', data: task.toRenderJSON() };
+        const frame = event.senderFrame;
+        if (frame && typeof subscriptionId === 'string') renewTaskViewHeartbeats(task, frame, subscriptionId);
+        return task.withTaskMemoryRetained(async () => {
+            await globalState.taskManagerState.refreshLazyTaskSystemPrompt(task);
+            task.ensureValidModelOrFallback();
+            await task.ensureToolsResolved();
+            await task.render();
+            return { status: 'ok', data: task.toRenderJSON() };
+        });
     });
     ipcMain.handle('taskManager:getContextDiagnostics', async (_event, taskId) => {
         const task = globalState.taskManagerState.getTask(taskId);
@@ -1884,7 +2013,7 @@ const registerTaskManagerAPIHandlers = () => {
         }
         try {
             // 复用 TUI /context 命令同款诊断管线，只读不写回任务状态
-            const data = await buildTaskContextDiagnostics(task);
+            const data = await task.withTaskMemoryRetained(() => buildTaskContextDiagnostics(task));
             return { status: 'ok', data };
         } catch (err: unknown) {
             const msg = err instanceof Error ? err.message : String(err);
@@ -1947,7 +2076,23 @@ const registerTaskManagerAPIHandlers = () => {
             return { status: 'error', message: `task ${taskId} not found` };
         }
 
-        return { status: 'ok', data: task.removeSubscriber(subscriptionId) };
+        const subscriber = task.subscribers.find((candidate) => candidate.subscription_id === subscriptionId);
+        if (
+            !(subscriber instanceof ElectronTaskUpdateSubscriber) ||
+            !event.senderFrame ||
+            !isTaskSubscriberFrame(subscriber, event.senderFrame)
+        ) {
+            return { status: 'ok', data: false };
+        }
+        const removed = task.removeSubscriber(subscriptionId);
+        if (subscriber.keepsTaskMemoryLoaded && removed && !task.hasTaskViewSubscriber) {
+            try {
+                globalState.taskManagerState.requestTaskMemoryRelease(task);
+            } catch (error) {
+                logger.warn(`Failed to release task ${taskId} after view unsubscribe: ${error}`);
+            }
+        }
+        return { status: 'ok', data: removed };
     });
 
     ipcMain.handle('taskManager:getTaskList', (_event) => {
@@ -2081,7 +2226,7 @@ const registerTaskManagerAPIHandlers = () => {
     ipcMain.handle('taskManager:removeReturnedInput', (_event, taskId, inputId) => {
         const task = globalState.taskManagerState.getTask(taskId);
         if (!task || typeof inputId !== 'string') return { status: 'error', message: t('chat.steer.invalid') };
-        task.removeReturnedUserInput(inputId);
+        if (!task.removeReturnedUserInput(inputId)) return { status: 'error', message: t('chat.steer.invalid') };
         return { status: 'ok' };
     });
     ipcMain.handle('taskManager:removePendingUserInput', (_event, taskId, inputId) => {
@@ -2109,11 +2254,13 @@ const registerTaskManagerAPIHandlers = () => {
             return { status: 'error', message: `task ${taskId} not found` };
         }
         try {
-            const result = await task.rewindToUserMessage(messageId, {
-                resubmit: options?.resubmit === true,
-                source: options?.source,
-                overrideMessageText: options?.overrideMessageText
-            });
+            const result = await task.withTaskMemoryRetained(() =>
+                task.rewindToUserMessage(messageId, {
+                    resubmit: options?.resubmit === true,
+                    source: options?.source,
+                    overrideMessageText: options?.overrideMessageText
+                })
+            );
             return { status: 'ok', data: result };
         } catch (err: any) {
             return { status: 'error', message: err?.message || String(err) };
@@ -2159,6 +2306,9 @@ const registerTaskManagerAPIHandlers = () => {
             return { status: 'ok', data: await readTaskSessionMemoryForDisplay(taskId, sessionMemoryRenderCache) };
         } catch {
             return { status: 'ok', data: null };
+        } finally {
+            // The disk read may finish after the view's task has been swapped out or deleted.
+            if (!globalState.taskManagerState.peekTask(taskId)?._fullyLoaded) sessionMemoryRenderCache.delete(taskId);
         }
     });
     ipcMain.handle('taskManager:getTaskChanges', async (event, taskId) => {
@@ -2230,8 +2380,7 @@ const registerTaskManagerAPIHandlers = () => {
             return { status: 'error', message: `task ${taskId} not found` };
         }
         try {
-            await task.render();
-            await exportTaskToHtml(task, filePath);
+            await task.withTaskMemoryRetained(() => exportTaskToHtml(task, filePath));
             return { status: 'ok', data: filePath };
         } catch (error: any) {
             logger.error('exporting task failed', error);
@@ -2244,9 +2393,8 @@ const registerTaskManagerAPIHandlers = () => {
             return { status: 'error', message: `task ${taskId} not found` };
         }
         try {
-            await task.render();
-            // 创建一个临时函数来获取 HTML 内容而不写入文件
-            const htmlContent = await generateTaskHtml(task);
+            // 直接生成 HTML 内容，不写入文件。
+            const htmlContent = await task.withTaskMemoryRetained(() => generateTaskHtml(task));
             return { status: 'ok', data: htmlContent };
         } catch (error: any) {
             logger.error('exporting task failed', error);
@@ -2282,7 +2430,7 @@ const registerTaskManagerAPIHandlers = () => {
             return { status: 'error', message: `task ${taskId} not found` };
         }
         try {
-            await exportTaskJsonToFile(task, filePath);
+            await task.withTaskMemoryRetained(() => exportTaskJsonToFile(task, filePath));
             return { status: 'ok', data: filePath };
         } catch (error: any) {
             logger.error('exporting task json failed', error);
@@ -2534,16 +2682,13 @@ const registerFSAPIHandlers = () => {
     });
 
     // 将文件路径解析为规范化的绝对路径（使用正斜杠）。
-    // 支持：相对路径（基于工作空间根目录）、Windows 反斜杠、~ 展开。
+    // 支持：相对路径（基于工作空间根目录）、Windows 反斜杠、~ 展开、
+    // MSYS/WSL/沙箱视图盘符路径（/c/...、/mnt/c/...、/C/...）。
     ipcMain.handle('fs:resolveFilePath', (_event, filePath: string) => {
         try {
             return {
                 status: 'ok',
-                data: resolveWorkspaceFilePath(
-                    filePath,
-                    Setting.getInstance().getEffectiveWorkspace(),
-                    sandboxPathToHostPath
-                )
+                data: resolveWorkspaceFilePath(filePath, Setting.getInstance().getEffectiveWorkspace())
             };
         } catch (error: any) {
             return { status: 'error', message: error.message };
@@ -3710,19 +3855,25 @@ async function startApplication(): Promise<void> {
     initializeRegistryProtocols();
 
     const mobileAccess = ApplicationRegistry.getApplication('mobileaccess') as MobileAccessApplication;
-    const deferQuitForMobileAccess = createMobileQuitBarrier(
+    const deferQuitForPendingWrites = createMobileQuitBarrier(
         async () => {
             try {
                 await mobileAccess.beforeExit();
             } finally {
-                await TaskView.flushPendingWrites();
+                try {
+                    await pendingTaskDraftUpdates;
+                    await GlobalState.getInstance().taskManagerState.flushAllPendingSaves();
+                } finally {
+                    await TaskView.flushPendingWrites();
+                }
             }
         },
-        () => app.quit()
+        () => app.quit(),
+        (error) => logger.warn('Shutdown completed with pending work or a failed save', error)
     );
     app.on('before-quit', (event) => {
         if (officeQuitApproved) {
-            if (deferQuitForMobileAccess()) {
+            if (deferQuitForPendingWrites()) {
                 event.preventDefault();
                 return;
             }
@@ -4141,6 +4292,7 @@ async function startApplication(): Promise<void> {
                 });
 
                 // 独立应用窗口也跟随缩放偏好：窗口内的 Ctrl+{+,-,0} 与主窗口一致
+                applicationWindowContents.add(appWindow.webContents);
                 displayZoomSync.add(appWindow);
                 appWindow.once('closed', () => displayZoomSync.remove(appWindow));
 
@@ -4320,12 +4472,6 @@ async function startApplication(): Promise<void> {
     app.on('will-quit', async () => {
         windowRecovery.stop();
         globalShortcut.unregisterAll();
-        try {
-            await GlobalState.getInstance().taskManagerState.flushAllPendingSaves();
-        } catch {
-            /* best-effort flush */
-        }
-
         // 通知所有应用准备退出
         for (const app of ApplicationRegistry.applications.values()) {
             try {

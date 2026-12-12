@@ -139,6 +139,9 @@ describe('sidebar reveal current task on highlight sync', () => {
 
     test('折叠分组中的当前任务被展开并滚动到可见（真实渲染管线）', async () => {
         setupFullList('workspace');
+        // 工作空间分组默认展开，先记一条收起记录再验证 reveal 会把它打开
+        sidebar._collapsedWorkspaceGroupIds = new Set(['workspace:/earlier']);
+        sidebar.reloadTaskList();
         expect(sidebar.querySelector('.sb-task-group[data-group-id="workspace:/earlier"]').hasAttribute('open')).toBe(
             false
         );
@@ -149,7 +152,10 @@ describe('sidebar reveal current task on highlight sync', () => {
 
         const target = sidebar.querySelector('.sb-task-group[data-group-id="workspace:/earlier"]');
         expect(target.hasAttribute('open')).toBe(true);
-        expect(sidebar._openWorkspaceGroupIds.has('workspace:/earlier')).toBe(true);
+        // 展开意图记在本次会话的增量里，基线（读回的记录）保持不动
+        expect(
+            sidebar._collapsedWorkspaceGroupsFor(sidebar._getTaskHistoryGroups('workspace')).has('workspace:/earlier')
+        ).toBe(false);
         await flushRaf();
         expect(scrollIntoViewSpy).toHaveBeenCalledWith({ block: 'nearest' });
     });
@@ -202,6 +208,9 @@ describe('sidebar reveal current task on highlight sync', () => {
 
     test('未指定 reveal 选项时保持纯高亮语义，不展开不滚动', () => {
         setupFullList('workspace');
+        // 先记一条收起记录，行不在 DOM 上；纯高亮不展开它
+        sidebar._collapsedWorkspaceGroupIds = new Set(['workspace:/earlier']);
+        sidebar.reloadTaskList();
         const ok = sidebar._updateTaskHighlight(earlierTaskId);
         expect(ok).toBeUndefined();
         expect(sidebar.querySelector('.sb-task-group[data-group-id="workspace:/earlier"]').hasAttribute('open')).toBe(

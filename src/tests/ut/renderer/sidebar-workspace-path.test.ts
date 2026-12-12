@@ -79,7 +79,12 @@ describe('侧边栏工作空间分组路径渲染', () => {
             ],
             'workspace'
         );
-        const parsed = parseHTML(`<!doctype html><html><body>${sidebar._buildTaskGroup(group, 0)}</body></html>`);
+        const parsed = parseHTML(
+            `<!doctype html><html><body>${sidebar._buildTaskGroup(group, {
+                workspace: new Set(),
+                date: new Set()
+            })}</body></html>`
+        );
         return parsed.document.querySelector('.sb-workspace-path') as HTMLElement;
     }
 

@@ -13,6 +13,7 @@ import { showWorkspacePicker } from './workspacePicker.ts';
 import { createRendererTranslator } from '../locale.ts';
 import { initFeatureState, isApplicationDisabledByFeature, isFeatureDisabled } from '../features.js';
 import { taskInitialSubmissions } from '../utils/task-initial-submissions.js';
+import { submitTaskInput } from '../utils/submit-task-input.js';
 
 const HOME_SEARCH_DEBOUNCE_MS = 800;
 const HOME_SEARCH_TOP_K = 50;
@@ -242,8 +243,8 @@ class HomePage extends HTMLElement {
             }
         });
 
-        agentInput.addEventListener('submit', async (event) => {
-            const message = event.detail.message;
+        const handleSubmission = async (details) => {
+            const message = details.message;
 
             if (window.quickpassAPI && message.trim().startsWith('[[Opendesk')) {
                 try {
@@ -258,7 +259,7 @@ class HomePage extends HTMLElement {
                             `导入范围：${scope}`
                         );
                         window.globalControlAPI.openHomePage();
-                        return;
+                        return true;
                     }
                 } catch (err) {
                     await window.notificationAPI.sendNotification(
@@ -267,31 +268,43 @@ class HomePage extends HTMLElement {
                         '导入口令时出错',
                         err.message || String(err)
                     );
-                    return;
+                    return false;
                 }
             }
 
-            const task = await window.taskManagerAPI.createTask({
-                selectedExecutionNodeId: event.detail.selectedExecutionNodeId ?? null
+            let taskId;
+            let settled = false;
+            const creationId = details.submissionId ?? crypto.randomUUID();
+            const submission = submitTaskInput(async () => {
+                taskId = await window.taskManagerAPI.createTask({
+                    selectedExecutionNodeId: details.selectedExecutionNodeId ?? null,
+                    creationId
+                });
+                if (settled) return taskId;
+                taskInitialSubmissions.set(taskId, submission);
+                // 先显示任务页的加载反馈，提交消息与任务页初始化并行。
+                void window.globalControlAPI.openTask(taskId);
+                return taskId;
+            }, details).finally(() => {
+                settled = true;
+                if (taskId) taskInitialSubmissions.delete(taskId);
             });
-            const submission = Promise.resolve()
-                .then(() => window.taskManagerAPI.submitMessage(task, event.detail))
-                .finally(() => taskInitialSubmissions.delete(task));
-            taskInitialSubmissions.set(task, submission);
-            // 先显示任务页的加载反馈，提交消息与任务页初始化并行。
-            void window.globalControlAPI.openTask(task);
             try {
                 await submission;
+                return true;
             } catch (err) {
-                // 任务已创建并打开，但首条消息没能提交：必须让用户看到失败，
-                // 否则界面会停在一个永远不会有回复的空对话上。
                 await window.notificationAPI?.sendNotification?.(
                     'error',
                     this.t('renderer.homepage.sendFailed.title'),
                     this.t('renderer.homepage.sendFailed.message'),
                     err?.message || String(err)
                 );
+                return false;
             }
+        };
+        agentInput.addEventListener('submit', (event) => {
+            const submission = handleSubmission(event.detail);
+            event.respondWith?.(submission);
         });
         agentInput.addEventListener('contentChanged', (event) => {
             if (!this.__searchMode) return;

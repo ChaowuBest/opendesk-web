@@ -198,17 +198,46 @@ class SideBar extends HTMLElement {
         /** {locale, width}：已实测的列宽，按 locale 命中可跳过强制布局的测量 */
         this._timeColumnCache = null;
         this._collapsed = false;
+        /**
+         * 分组口径：按工作空间（workspace）还是按时间（time）。
+         *
+         * localStorage 里那份只是首帧镜像：主进程回包前先用它把上次的视图渲染出来，
+         * 避免冷启动先渲染默认视图再跳变。回包后以 task_view.json 的 default_view 为准（见 _applyTaskView）。
+         */
         this._taskView = localStorage.getItem(TASK_VIEW_STORAGE_KEY) === 'workspace' ? 'workspace' : 'time';
-        this._openWorkspaceGroupIds = new Set();
-        /** 用户收起的日期分组（置顶/今天/更早）：会话内保持，不落盘 */
-        this._collapsedDateGroupIds = new Set();
-        this._initializedWorkspaceGroups = false;
+        /**
+         * 工作空间分组收起集合的基线，来自 task_view.json 或用户首次切换时的默认集合。
+         * null 表示还没有记录，此时按默认策略只展开第一个工作空间（见 _collapsedWorkspaceGroupsFor）。
+         */
+        this._collapsedWorkspaceGroupIds = null;
+        /**
+         * 日期分组（置顶/今天/更早）收起集合的基线。
+         * 只落盘"置顶"这一项（绝对集合）；今天/更早按相对时间划分，只保留会话内状态。
+         */
+        this._collapsedDateGroupIds = null;
+        /**
+         * 本次会话里用户的折叠操作，按分组 id 记（collapse 收起、expand 展开）。
+         *
+         * 读回记录前内存里还没有用户上次的状态，直接改基线等于用局部状态覆盖整份记录
+         * （例如只在时间视图折叠了"今天"，工作空间的收起集合就会被写成"全部展开"）。
+         * 因此用户操作一律记在这里，渲染与落盘都按"基线 + 增量"算有效集合；
+         * 读回后也不需要把增量合并回基线，两者叠加的结果始终一致。
+         */
+        this._groupToggleIntent = { collapse: new Set(), expand: new Set() };
+        /** 折叠记录是否已从主进程读回；读回前不落盘，避免用局部状态覆盖用户已有记录 */
+        this._collapsedGroupsLoaded = false;
+        /** 记录读回前挂起的折叠态上报，读回后补发 */
+        this._collapsedGroupsSavePending = false;
+        /** 最近排队的折叠态落盘 */
+        this._collapsedGroupsSavePromise = null;
         this._pinnedTaskIds = new Set();
-        this._pinnedTasksLoading = true;
         /** 批量删除和置顶切换需等待启动时加载置顶列表 */
         this._pinnedTasksLoadPromise = null;
+        this._pinnedTasksLoading = false;
         /** 最近排队的置顶切换 */
         this._pinnedTogglePromise = null;
+        /** 最近排队的视图口径落盘 */
+        this._taskViewSavePromise = null;
         // 置顶以主进程 task_view.json 为单一来源，启动后异步载入（见 _loadPinnedTasks）
         this._readCompletions = new Map();
         this._trackCompletionsSince = Date.now();
@@ -276,11 +305,7 @@ class SideBar extends HTMLElement {
         this._timeColumnFontsUnsubscribe = this._observeTimeColumnFonts();
         this._initTaskSwipeDelete();
         this._initMultiSelect();
-        this._pinnedTasksLoading = true;
-        this._pinnedTasksLoadPromise = this._loadPinnedTasks().finally(() => {
-            this._pinnedTasksLoading = false;
-            if (this.isConnected) this.reloadTaskList();
-        });
+        this._startLoadingPinnedTasks();
 
         // 插件禁用记忆/文件系统特性时同步隐藏底部工具栏对应入口
         initFeatureState();
@@ -586,10 +611,14 @@ class SideBar extends HTMLElement {
         });
         window.taskManagerAPI
             .subscribeTaskListUpdate((taskList) => {
+                const previousTasks = this.taskList;
                 this.taskList = taskList;
+                const aliveIds = new Set(taskList.map((task) => task.task_id));
+                for (const task of previousTasks) {
+                    if (!aliveIds.has(task.task_id)) window.globalControlAPI?.removeTaskViewCache?.(task.task_id, true);
+                }
                 // 多选态下剔除已消失的任务 id，避免菜单/确认弹窗计数虚高
                 if (this._multiSelect && this._multiSelectIds.size > 0) {
-                    const aliveIds = new Set(taskList.map((task) => task.task_id));
                     const pruned = new Set([...this._multiSelectIds].filter((id) => aliveIds.has(id)));
                     if (pruned.size !== this._multiSelectIds.size) {
                         this._multiSelectIds = pruned;
@@ -1657,14 +1686,19 @@ class SideBar extends HTMLElement {
         return true;
     }
 
-    _getTaskHistoryGroups() {
-        return buildSidebarTaskGroups(this._getFilteredTaskList(), this._taskView, new Date(), this._pinnedTaskIds);
+    /**
+     * @param {string} [view] 分组口径，默认跟随当前视图；固定折叠基线时按工作空间视图取，
+     *                        避免在时间视图下把"谁是第一个工作空间"算成空。
+     */
+    _getTaskHistoryGroups(view = this._taskView) {
+        return buildSidebarTaskGroups(this._getFilteredTaskList(), view, new Date(), this._pinnedTaskIds);
     }
 
     _ensureTaskRowRendered(taskId) {
         const matches = (item) =>
             item.task.task_id === taskId || item.children.some((child) => child.task_id === taskId);
-        const group = this._getTaskHistoryGroups().find((candidate) => candidate.items.some(matches));
+        const groups = this._getTaskHistoryGroups();
+        const group = groups.find((candidate) => candidate.items.some(matches));
         if (!group) return false;
         const index = group.items.findIndex(matches);
         if (index < 0) return false;
@@ -1673,8 +1707,11 @@ class SideBar extends HTMLElement {
             const start = Math.floor(index / TASK_PAGE_SIZE) * TASK_PAGE_SIZE;
             this._groupPages.set(group.id, { start, end: start + TASK_PAGE_SIZE });
         }
-        if (group.id.startsWith('workspace:')) this._openWorkspaceGroupIds.add(group.id);
-        else this._collapsedDateGroupIds.delete(group.id);
+        // 定位任务是明确的展开意图：记一次增量，紧随其后的重渲染就会让分组保持展开
+        const collapsed = this._isWorkspaceGroupId(group.id)
+            ? this._collapsedWorkspaceGroupsFor(groups)
+            : this._collapsedDateGroupsFor();
+        if (collapsed.has(group.id)) this._setGroupCollapsed(group.id, false);
         this.reloadTaskList();
         return true;
     }
@@ -2126,8 +2163,17 @@ class SideBar extends HTMLElement {
         return taskId;
     }
 
+    _startLoadingPinnedTasks() {
+        if (this._pinnedTasksLoading) return;
+        this._pinnedTasksLoading = true;
+        this._pinnedTasksLoadPromise = this._loadPinnedTasks().finally(() => {
+            this._pinnedTasksLoading = false;
+            if (this.isConnected) this.reloadTaskList();
+        });
+    }
+
     /**
-     * 从主进程读取置顶任务，并在首次启动时把旧版 localStorage 里的置顶数据迁移过去。
+     * 从主进程读取置顶任务与分组折叠状态，并在首次启动时把旧版 localStorage 里的置顶数据迁移过去。
      *
      * 旧版本（od_favorited_tasks）把置顶存在渲染进程 localStorage 里，会随 origin 变化
      * 丢失（dev server 的 http://localhost:5173 与构建产物的 file:// 是两套隔离存储）。
@@ -2138,21 +2184,169 @@ class SideBar extends HTMLElement {
         const api = window.taskManagerAPI;
         if (!api?.getTaskView) return false;
         try {
-            let data = await api.getTaskView();
+            const data = await api.getTaskView();
+            this._pinnedTaskIds = new Set(data.favorited_tasks);
+            this._applyTaskView(data.default_view);
+            this._applyCollapsedGroups(data);
             // 仅在主进程尚未迁移过时读取旧键，避免每次启动都做一次无效上报
             const legacyIds = data.legacy_favorites_migrated ? [] : this._readLegacyPinnedTasks();
-            if (legacyIds.length > 0) {
-                data = await api.migrateLegacyFavorites(legacyIds);
-                // IPC 回包丢失时旧键仍可保留；已提交的来源不会重复并入。
-                if (data.legacy_favorites_migrated) this._clearLegacyPinnedTasks();
-            }
-            this._pinnedTaskIds = new Set(data.favorited_tasks);
-            return legacyIds.length === 0 || data.legacy_favorites_migrated;
+            if (legacyIds.length === 0) return true;
+            const migrated = await api.migrateLegacyFavorites(legacyIds);
+            this._pinnedTaskIds = new Set(migrated.favorited_tasks);
+            // IPC 回包丢失时旧键仍可保留；已提交的来源不会重复并入。
+            if (migrated.legacy_favorites_migrated) this._clearLegacyPinnedTasks();
+            return migrated.legacy_favorites_migrated;
         } catch (error) {
             // 拉取失败时保留旧 localStorage 数据不动，避免既读不到也没有备份
             console.warn('[sidebar] Failed to load pinned tasks', error);
             return false;
         }
+    }
+
+    /**
+     * 应用主进程保存的分组口径。
+     *
+     * task_view.json 是单一来源，回包后覆盖首帧用的 localStorage 镜像，让两者始终同值；
+     * 视图变了要清掉分组分页，否则会带着另一种口径的分页状态渲染。
+     * 缺省（没有记录）时保留首帧口径不动，老版本升级上来不会突然跳视图。
+     */
+    _applyTaskView(view) {
+        if (view !== 'time' && view !== 'workspace') return;
+        if (this._taskView === view) return;
+        this._taskView = view;
+        this._groupPages.clear();
+        localStorage.setItem(TASK_VIEW_STORAGE_KEY, view);
+    }
+
+    /**
+     * 用主进程保存的分组折叠状态初始化基线，打开界面时自动恢复原样。
+     *
+     * 工作空间：字段缺失时保留首次切换时的默认集合，用户尚未切换时仍按当前排序推导；
+     * 空数组是用户明确展开全部分组的记录，两者必须区分，否则"全部展开"重启后会退回默认策略。
+     * 置顶分组：只恢复"收起"这一个布尔，今天/更早不落盘。
+     * 记录到达前用户已经做过的操作记在 _groupToggleIntent 里，按"基线 + 增量"生效，不会被这里覆盖。
+     */
+    _applyCollapsedGroups(data) {
+        const workspaceGroups = data.collapsed_workspace_groups;
+        if (Array.isArray(workspaceGroups)) this._collapsedWorkspaceGroupIds = new Set(workspaceGroups);
+        this._collapsedDateGroupIds = new Set(data.collapsed_pinned === true ? ['pinned'] : []);
+        this._collapsedGroupsLoaded = true;
+        if (this._collapsedGroupsSavePending) {
+            this._collapsedGroupsSavePending = false;
+            this._saveCollapsedGroups();
+        }
+    }
+
+    /** 分组 id 是否属于工作空间视图（其余是置顶/今天/更早这些按时间划分的分组）。 */
+    _isWorkspaceGroupId(groupId) {
+        return groupId.startsWith('workspace:');
+    }
+
+    /**
+     * 在基线集合上叠加本次会话的折叠操作。
+     *
+     * @param {Set<string>} base 基线：读回的记录，或没有记录时的默认策略
+     * @param {boolean} workspace 只叠加工作空间分组（false 时只叠加日期分组）的增量
+     */
+    _withGroupToggleIntent(base, workspace) {
+        const { collapse, expand } = this._groupToggleIntent;
+        if (collapse.size === 0 && expand.size === 0) return base;
+        const merged = new Set(base);
+        for (const id of collapse) if (this._isWorkspaceGroupId(id) === workspace) merged.add(id);
+        for (const id of expand) if (this._isWorkspaceGroupId(id) === workspace) merged.delete(id);
+        return merged;
+    }
+
+    /**
+     * 工作空间分组当前生效的收起集合；基线为 null（没有记录）时按默认策略只展开第一个。
+     *
+     * @param {object[]} [groups] 工作空间视图的分组列表，只有基线为 null 时才会用到
+     */
+    _collapsedWorkspaceGroupsFor(groups = []) {
+        const base = this._collapsedWorkspaceGroupIds ?? this._defaultCollapsedWorkspaceGroups(groups);
+        return this._withGroupToggleIntent(base, true);
+    }
+
+    /** 日期分组（置顶/今天/更早）当前生效的收起集合。 */
+    _collapsedDateGroupsFor() {
+        return this._withGroupToggleIntent(this._collapsedDateGroupIds ?? new Set(), false);
+    }
+
+    /**
+     * 没有折叠记录时的默认收起集合：只展开第一个工作空间，其余收起。
+     *
+     * 空分组不会出现在列表里，也就不该被记成收起——过滤放在这里，
+     * 调用方不必各自再过滤一遍，避免"谁是第一个"出现两份口径。
+     */
+    _defaultCollapsedWorkspaceGroups(groups) {
+        const workspaceGroups = groups.filter((group) => group.items.length > 0 && this._isWorkspaceGroupId(group.id));
+        return new Set(workspaceGroups.slice(1).map((group) => group.id));
+    }
+
+    /**
+     * 记录一次分组折叠操作，并在记录读回后落盘。
+     *
+     * 用户操作记录为增量，叠加在读回的记录或首次切换时的默认集合上。
+     *
+     * @param {string} groupId 分组 id（workspace:<path> / pinned / today / earlier）
+     * @param {boolean} collapsed 目标状态，true 表示收起
+     */
+    _setGroupCollapsed(groupId, collapsed) {
+        const workspace = this._isWorkspaceGroupId(groupId);
+        if (workspace && this._collapsedWorkspaceGroupIds === null) {
+            // 固定操作时看到的默认集合，避免读回偏好前工作空间重排改变其他分组的状态。
+            this._collapsedWorkspaceGroupIds = this._defaultCollapsedWorkspaceGroups(
+                this._getTaskHistoryGroups('workspace')
+            );
+        }
+        const { collapse, expand } = this._groupToggleIntent;
+        (collapsed ? collapse : expand).add(groupId);
+        (collapsed ? expand : collapse).delete(groupId);
+        // 今天/更早按相对时间划分，只保留会话内状态；落盘的只有工作空间分组和置顶分组
+        if (workspace || groupId === 'pinned') this._saveCollapsedGroups();
+    }
+
+    /**
+     * 把分组折叠状态回写到主进程 task_view.json。
+     *
+     * 快照按"基线 + 增量"在调用当下算，由主进程按收到的顺序串行写入；写失败只打日志——
+     * 内存状态仍是最新，下一次切换会把整份快照重发一次。
+     * 记录还没从主进程读回来时不落盘（此刻没有基线，整份覆盖会把上次的记录清空），
+     * 改为挂起，等 _applyCollapsedGroups 建立基线后补发。
+     */
+    _saveCollapsedGroups() {
+        const api = window.taskManagerAPI;
+        if (!api?.saveCollapsedGroups) return;
+        if (!this._collapsedGroupsLoaded) {
+            this._collapsedGroupsSavePending = true;
+            this._startLoadingPinnedTasks();
+            return;
+        }
+        // 只切换置顶分组时保留缺省的工作空间偏好。
+        const collapsedWorkspaceGroups =
+            this._collapsedWorkspaceGroupIds === null ? undefined : [...this._collapsedWorkspaceGroupsFor()];
+        const collapsedPinned = this._collapsedDateGroupsFor().has('pinned');
+        // 立即交给主进程，退出时才能等待所有已提交的快照落盘。
+        this._collapsedGroupsSavePromise = api
+            .saveCollapsedGroups(collapsedWorkspaceGroups, collapsedPinned)
+            .catch((error) => {
+                console.warn('[sidebar] Failed to save collapsed groups', error);
+            });
+    }
+
+    /**
+     * 把分组口径回写到主进程 task_view.json。
+     *
+     * 写失败只打日志：内存状态仍是最新，下次切换会重新提交。
+     * localStorage 镜像同步更新，冷启动首帧才能直接渲染上次的视图。
+     */
+    _saveDefaultView(view) {
+        localStorage.setItem(TASK_VIEW_STORAGE_KEY, view);
+        const api = window.taskManagerAPI;
+        if (!api?.saveDefaultView) return;
+        this._taskViewSavePromise = api.saveDefaultView(view).catch((error) => {
+            console.warn('[sidebar] Failed to save default view', error);
+        });
     }
 
     _readLegacyPinnedTasks() {
@@ -3109,20 +3303,25 @@ class SideBar extends HTMLElement {
         return historyIcon(group.id === 'pinned' ? 'pin' : 'calendar', 'sb-date-group-icon');
     }
 
-    _buildTaskGroup(group) {
+    /**
+     * @param {{ workspace: Set<string>, date: Set<string> }} collapsed 本次渲染生效的收起集合：
+     *        workspace 是工作空间分组（没有记录时按默认策略只展开第一个），date 是置顶/今天/更早。
+     *        由调用方统一算好传入，避免每个分组各自推导一份口径。
+     */
+    _buildTaskGroup(group, collapsed) {
         const id = escapeHtml(group.id);
-        if (group.id.startsWith('workspace:')) {
-            const open = this._openWorkspaceGroupIds.has(group.id);
+        if (this._isWorkspaceGroupId(group.id)) {
+            const open = !collapsed.workspace.has(group.id);
             return `<details class="sb-task-group is-workspace" data-group-id="${id}"${open ? ' open' : ''}>
                 <summary>${this._workspaceGroupSummary(group)}</summary>${open ? this._buildTaskGroupBody(group, id) : ''}
             </details>`;
         }
-        const collapsed = this._collapsedDateGroupIds.has(group.id);
+        const isCollapsed = collapsed.date.has(group.id);
         const label = escapeHtml(this._taskGroupLabel(group));
-        return `<section class="sb-task-group is-date-group" data-group-id="${id}"${collapsed ? ' data-collapsed' : ''}>
-            <button type="button" class="sb-date-title" aria-expanded="${!collapsed}">
+        return `<section class="sb-task-group is-date-group" data-group-id="${id}"${isCollapsed ? ' data-collapsed' : ''}>
+            <button type="button" class="sb-date-title" aria-expanded="${!isCollapsed}">
                 ${this._taskGroupIcon(group)}<bdi class="sb-date-group-name" title="${label}">${label}</bdi>${this._groupStatusBadge(group)}<span class="sb-date-chevron">${CHEVRON_RIGHT_SVG}</span>
-            </button>${this._buildTaskGroupBody(group, id, collapsed)}
+            </button>${this._buildTaskGroupBody(group, id, isCollapsed)}
         </section>`;
     }
 
@@ -3190,10 +3389,9 @@ class SideBar extends HTMLElement {
         const groupId = details.dataset.groupId;
         const expanding = !details.hasAttribute('open');
         const existing = details.querySelector(':scope > .sb-task-group-body');
-        this._initializedWorkspaceGroups = true;
 
+        this._setGroupCollapsed(groupId, !expanding);
         if (!expanding) {
-            this._openWorkspaceGroupIds.delete(groupId);
             if (existing) {
                 const startHeight = existing.getBoundingClientRect().height;
                 existing.setAttribute('inert', '');
@@ -3209,7 +3407,6 @@ class SideBar extends HTMLElement {
             return;
         }
 
-        this._openWorkspaceGroupIds.add(groupId);
         const startHeight = existing?.getBoundingClientRect().height ?? 0;
         details.setAttribute('open', '');
         if (existing) {
@@ -3366,16 +3563,17 @@ class SideBar extends HTMLElement {
             collapsing || body.classList.contains('is-animating') ? body.getBoundingClientRect().height : 0;
         if (collapsing) {
             body.setAttribute('inert', '');
-            this._collapsedDateGroupIds.add(id);
             this._playHeightTransition(body, startHeight, 0);
             group.setAttribute('data-collapsed', '');
         } else {
             group.removeAttribute('data-collapsed');
             body.removeAttribute('inert');
-            this._collapsedDateGroupIds.delete(id);
             this._playHeightTransition(body, startHeight, this._measureNaturalHeight(body));
         }
         title?.setAttribute('aria-expanded', collapsing ? 'false' : 'true');
+        // 今天/更早按相对时间划分（今天的任务明天落到"更早"），收起态只保留在会话内；
+        // 置顶分组是绝对集合，收起态要落盘，_setGroupCollapsed 里按分组 id 区分
+        this._setGroupCollapsed(id, collapsing);
     }
 
     _loadMoreTaskGroup(groupId, restoreFocus = false, previous = false) {
@@ -3428,7 +3626,7 @@ class SideBar extends HTMLElement {
                 if (this._taskView === nextView) return;
                 this._taskView = nextView;
                 this._groupPages.clear();
-                localStorage.setItem(TASK_VIEW_STORAGE_KEY, nextView);
+                this._saveDefaultView(nextView);
                 container.querySelector('.sb-task-groups').scrollTop = 0;
                 this._exitMultiSelect();
                 if (this.currentTaskId && this._ensureTaskRowRendered(this.currentTaskId)) {
@@ -3598,16 +3796,14 @@ class SideBar extends HTMLElement {
             <span class="sb-history-heading"><span class="sb-history-title">${title}</span>${count}</span>
             <div class="sb-history-modes" role="group" aria-label="${this._t('renderer.sidebar.taskViewLabel')}">${modes.join('')}</div>`;
 
-        if (!viewIsTime && !this._pinnedTasksLoading && !this._initializedWorkspaceGroups) {
-            const firstWorkspace = groups.find((group) => group.id.startsWith('workspace:'));
-            if (firstWorkspace) {
-                if (this._openWorkspaceGroupIds.size === 0) this._openWorkspaceGroupIds.add(firstWorkspace.id);
-                this._initializedWorkspaceGroups = true;
-            }
-        }
+        // 没有折叠记录时按默认策略渲染（只展开第一个），派生结论只在这里算，不回写任何状态
+        const collapsed = {
+            workspace: this._collapsedWorkspaceGroupsFor(groups),
+            date: this._collapsedDateGroupsFor()
+        };
         groupsContainer.className = `sb-task-groups ${viewClass}`;
         groupsContainer.innerHTML = groups.length
-            ? groups.map((group) => this._buildTaskGroup(group)).join('')
+            ? groups.map((group) => this._buildTaskGroup(group, collapsed)).join('')
             : this._buildEmptyTaskHistory();
         if (this._expandedHistorySubtasksFor) {
             const currentBranch = groupsContainer.querySelector('.is-current-branch > .sb-task-row');

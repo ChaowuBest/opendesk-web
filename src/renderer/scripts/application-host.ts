@@ -15,6 +15,7 @@
 
 import Alpine from 'alpinejs';
 import { installApplicationFrameProxies } from './application-frame-proxy.js';
+import { startTaskDraftReconciliation } from '../utils/task-draft-storage.js';
 import { initApplicationThemeHost, initApplicationThemeFromAPI } from '../theme/theme-iframe-bridge.js';
 import { createRendererTranslator, onLocalePacksChanged, resolveRendererLocale } from '../locale.js';
 import { ApplicationTaskSession } from './application-task-session.js';
@@ -387,6 +388,7 @@ async function bootstrapApplication(hasPreloadedSettings: boolean): Promise<void
     }
 
     installApplicationFrameProxies(applicationBundleName);
+    startTaskDraftReconciliation();
     if (!hasPreloadedSettings) {
         const hostRoot = window.frameElement?.ownerDocument.documentElement;
         const hostLocale = hostRoot?.lang;

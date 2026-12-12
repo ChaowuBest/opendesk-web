@@ -28,6 +28,7 @@ export interface GuiCreateTaskOptions {
     selectedExecutionNodeId?: string | null;
     internal?: boolean;
     taskName?: string;
+    creationId?: string;
 }
 
 export interface GuiTaskHost {
@@ -45,9 +46,48 @@ export interface GuiTaskMessage {
     reasoningEffort?: TaskState['reasoningEffort'];
     selectedExecutionNodeId?: string | null;
     returnedInputId?: string;
+    submissionId?: string;
 }
 
 export type GuiTaskError = { status: 'error'; message: string };
+
+type GuiTaskCreationResult = { status: 'ok'; data: string } | GuiTaskError;
+type GuiRequestReceipts<Result> = { pending: Map<string, Promise<Result>>; accepted: Map<string, Result> };
+const recentGuiTaskCreations = new WeakMap<object, GuiRequestReceipts<GuiTaskCreationResult>>();
+
+function normalizeRequestId(value: unknown): string | undefined {
+    return typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)
+        ? value.toLowerCase()
+        : undefined;
+}
+
+async function runGuiRequest<Result extends { status: 'ok' | 'error' }>(
+    requestsByOwner: WeakMap<object, GuiRequestReceipts<Result>>,
+    owner: object,
+    requestId: string | undefined,
+    request: () => Promise<Result>
+): Promise<Result> {
+    if (!requestId) return request();
+    const requests = requestsByOwner.get(owner) ?? { pending: new Map(), accepted: new Map() };
+    requestsByOwner.set(owner, requests);
+    const previous = requests.accepted.get(requestId) ?? requests.pending.get(requestId);
+    if (previous) return previous;
+
+    // A renderer can retry before the previous reply reaches it.
+    const pending = request();
+    requests.pending.set(requestId, pending);
+    try {
+        const result = await pending;
+        if (result.status === 'ok') {
+            requests.accepted.set(requestId, result);
+            const oldest = requests.accepted.keys().next().value;
+            if (requests.accepted.size > 32 && oldest !== undefined) requests.accepted.delete(oldest);
+        }
+        return result;
+    } finally {
+        requests.pending.delete(requestId);
+    }
+}
 
 export function normalizeGuiCreateTaskOptions(raw: unknown): GuiCreateTaskOptions {
     if (raw && typeof raw === 'object') {
@@ -61,7 +101,8 @@ export function normalizeGuiCreateTaskOptions(raw: unknown): GuiCreateTaskOption
                       ? null
                       : undefined,
             internal: value.internal === true,
-            taskName: typeof value.taskName === 'string' ? value.taskName : undefined
+            taskName: typeof value.taskName === 'string' ? value.taskName : undefined,
+            creationId: normalizeRequestId(value.creationId)
         };
     }
     return { modeId: typeof raw === 'string' ? raw : undefined };
@@ -72,8 +113,18 @@ export async function createGuiTask(
     manager: Pick<TaskManagerState, 'createTask' | 'publishTaskListUpdate'>,
     rawOptions: unknown,
     host: GuiTaskHost
-): Promise<{ status: 'ok'; data: string } | GuiTaskError> {
+): Promise<GuiTaskCreationResult> {
     const options = normalizeGuiCreateTaskOptions(rawOptions);
+    return runGuiRequest(recentGuiTaskCreations, manager, options.creationId, () =>
+        initializeGuiTask(manager, options, host)
+    );
+}
+
+async function initializeGuiTask(
+    manager: Pick<TaskManagerState, 'createTask' | 'publishTaskListUpdate'>,
+    options: GuiCreateTaskOptions,
+    host: GuiTaskHost
+): Promise<GuiTaskCreationResult> {
     // Preserve the existing GUI policy: an empty selection uses the process default.
     const initialNodeId =
         normalizeExecutionNodeId(options.selectedExecutionNodeId) || host.defaultExecutionNodeId || '';
@@ -83,6 +134,7 @@ export async function createGuiTask(
     // Agent declarations must be ready before the task captures its system prompt.
     await ApplicationRegistry.ensureFullyLoaded();
     const task = manager.createTask(undefined, { internal: options.internal, taskName: options.taskName });
+    if (!options.creationId) task.idlePruneAllowed = false;
     const workspace = Setting.getInstance().getEffectiveWorkspace();
     const agent = AgentRegistry.getMainAgent();
     const modeId = options.modeId || host.currentModeId;
@@ -112,63 +164,91 @@ export async function createGuiTask(
     return { status: 'ok', data: task.task_id };
 }
 
+type GuiTaskSubmissionResult =
+    | { status: 'ok'; supplementId?: string }
+    | (GuiTaskError & { messageKey?: string; messageArgs?: Record<string, unknown> });
+const recentGuiTaskSubmissions = new WeakMap<object, GuiRequestReceipts<GuiTaskSubmissionResult>>();
+
 /** Apply a complete GUI submission before entering the task's interactive turn. */
 export async function submitGuiTaskMessage(
     manager: Pick<TaskManagerState, 'getTask' | 'refreshLazyTaskSystemPrompt'>,
     taskId: string,
     details: GuiTaskMessage
-): Promise<
-    | { status: 'ok'; supplementId?: string }
-    | (GuiTaskError & { messageKey?: string; messageArgs?: Record<string, unknown> })
-> {
+): Promise<GuiTaskSubmissionResult> {
     const task = manager.getTask(taskId);
-    if (!task) return { status: 'error', message: `task ${taskId} not found` };
-    await manager.refreshLazyTaskSystemPrompt(task);
-    if (details.attachedFilePaths) {
-        try {
-            await task.attachFiles(details.attachedFilePaths);
-        } catch (error) {
-            if (!(error instanceof UnsupportedAttachmentFileTypeError)) throw error;
-            const extensions = [
-                ...new Set(
-                    error.unsupportedFiles.map((file) =>
-                        file.extension ? `.${file.extension}` : t('renderer.agentInput.unsupportedFile.noExtension')
+    if (!task) return unavailableTaskSubmission();
+    const submissionId = normalizeRequestId(details.submissionId);
+    const submit = async (): Promise<GuiTaskSubmissionResult> => {
+        await manager.refreshLazyTaskSystemPrompt(task);
+        if (details.attachedFilePaths) {
+            try {
+                await task.attachFiles(details.attachedFilePaths);
+            } catch (error) {
+                if (!(error instanceof UnsupportedAttachmentFileTypeError)) throw error;
+                const extensions = [
+                    ...new Set(
+                        error.unsupportedFiles.map((file) =>
+                            file.extension ? `.${file.extension}` : t('renderer.agentInput.unsupportedFile.noExtension')
+                        )
                     )
-                )
-            ].join(', ');
-            return {
-                status: 'error',
-                message: t('renderer.agentInput.unsupportedFile.message', {
-                    extensions,
-                    supportedExtensions: error.supportedExtensions.map((extension) => `.${extension}`).join(', ')
-                })
+                ].join(', ');
+                return {
+                    status: 'error',
+                    message: t('renderer.agentInput.unsupportedFile.message', {
+                        extensions,
+                        supportedExtensions: error.supportedExtensions.map((extension) => `.${extension}`).join(', ')
+                    })
+                };
+            }
+        }
+        if (details.selectedModel) {
+            task.model = details.selectedModel;
+            task.ensureValidModelOrFallback();
+        }
+        if (details.reasoningEffort !== undefined) task.reasoningEffort = details.reasoningEffort;
+        if (Object.prototype.hasOwnProperty.call(details, 'selectedExecutionNodeId')) {
+            const result = await applyTaskExecutionNode(task, details.selectedExecutionNodeId ?? null);
+            if (result.status !== 'ok') return result;
+        }
+        const imageDataUris =
+            Array.isArray(details.attachedImages) && details.attachedImages.length > 0
+                ? details.attachedImages
+                : undefined;
+        const submitOptions: NonNullable<Parameters<TaskState['submitUserMessage']>[1]> = {
+            imageDataUris,
+            interactive: true
+        };
+        if (details.returnedInputId !== undefined) submitOptions.returnedInputId = details.returnedInputId;
+        let committed = false;
+        if (submissionId) {
+            submitOptions.onUserMessageCommitted = () => {
+                committed = true;
             };
         }
-    }
-    if (details.selectedModel) {
-        task.model = details.selectedModel;
-        task.ensureValidModelOrFallback();
-    }
-    if (details.reasoningEffort !== undefined) task.reasoningEffort = details.reasoningEffort;
-    if (Object.prototype.hasOwnProperty.call(details, 'selectedExecutionNodeId')) {
-        const result = await applyTaskExecutionNode(task, details.selectedExecutionNodeId ?? null);
-        if (result.status !== 'ok') return result;
-    }
-    const imageDataUris =
-        Array.isArray(details.attachedImages) && details.attachedImages.length > 0 ? details.attachedImages : undefined;
-    const submitOptions: { imageDataUris?: string[]; interactive: true; returnedInputId?: string } = {
-        imageDataUris,
-        interactive: true
+        let result: Awaited<ReturnType<TaskState['submitUserMessage']>>;
+        try {
+            result = await task.submitUserMessage(details.message, submitOptions);
+        } catch (error) {
+            if (!committed) throw error;
+            logger.warn(`Task ${taskId} failed after accepting GUI input: ${error}`);
+            return { status: 'ok' };
+        }
+        if (result.status === 'error') {
+            return {
+                ...result,
+                message: t(result.messageKey, result.messageArgs as Record<string, string | number> | undefined)
+            };
+        }
+        return result;
     };
-    if (details.returnedInputId !== undefined) submitOptions.returnedInputId = details.returnedInputId;
-    const result = await task.submitUserMessage(details.message, submitOptions);
-    if (result.status === 'error') {
-        return {
-            ...result,
-            message: t(result.messageKey, result.messageArgs as Record<string, string | number> | undefined)
-        };
-    }
-    return result;
+    return runGuiRequest(recentGuiTaskSubmissions, task, submissionId, () =>
+        task.withTaskInputRetained(submit, unavailableTaskSubmission)
+    );
+}
+
+function unavailableTaskSubmission(): GuiTaskSubmissionResult {
+    const messageKey = 'chat.submit.taskUnavailable';
+    return { status: 'error', messageKey, message: t(messageKey) };
 }
 
 /**
@@ -186,16 +266,18 @@ export async function continueGuiTaskFromMessage(
     if (typeof messageId !== 'string' || messageId.length === 0) {
         return { status: 'error', message: 'message id required' };
     }
-    try {
-        // source 会被写进 goal 事件日志，只能用 GoalEvent.source 里的合法值
-        await task.rewindAfterMessage(messageId, 'gui');
-    } catch (error) {
-        return { status: 'error', message: error instanceof Error ? error.message : String(error) };
-    }
-    const locale = task.currentLocale || getLocale();
-    await task.submitUserMessage(tForLocale('main.task.continueFromHerePrompt', locale), {
-        interactive: true,
-        internal: true
+    return task.withTaskMemoryRetained<{ status: 'ok' } | GuiTaskError>(async () => {
+        try {
+            // source 会被写进 goal 事件日志，只能用 GoalEvent.source 里的合法值
+            await task.rewindAfterMessage(messageId, 'gui');
+        } catch (error) {
+            return { status: 'error', message: error instanceof Error ? error.message : String(error) };
+        }
+        const locale = task.currentLocale || getLocale();
+        await task.submitUserMessage(tForLocale('main.task.continueFromHerePrompt', locale), {
+            interactive: true,
+            internal: true
+        });
+        return { status: 'ok' };
     });
-    return { status: 'ok' };
 }

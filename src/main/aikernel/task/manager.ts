@@ -11,6 +11,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { t } from '../../../locale/index.js';
 import { logger } from '../../utils/logger.js';
 import { Setting, getTaskArtifactDirectory, getTaskDirectory } from '../../utils/setting.js';
 import { type ToolsetProvider, EmptyToolsetProvider } from '../tool.js';
@@ -31,24 +32,105 @@ import { AgentRegistry } from '../agents/registry.js';
 import type { AgentDecl, ModeDecl } from '../agents/common.js';
 import type { Participant } from '../types/index.js';
 import type { ReasoningEffort } from '../types/reasoning.js';
-import { TaskState, removeTaskFilesById } from '../states/tasks.js';
+import {
+    TaskState,
+    removeTaskArtifacts,
+    removeTaskJsonUnderIndexLock,
+    TASK_VIEW_HEARTBEAT_TIMEOUT_MS
+} from '../states/tasks.js';
 import { TaskTransferError, type TaskTransferStage } from '../../utils/task-transfer-error.js';
-import { atomicWriteFile, atomicWriteFileSync } from '../../utils/temp.js';
+import { atomicWriteFileSync } from '../../utils/temp.js';
 import { atomicWriteJsonFile, atomicWriteJsonFileSync, writeJsonChunksToFile } from '../../utils/json-stream-write.js';
 import { deserializeTaskFromIndex, indexEntryHasMetadata, normalizeTaskIndexEntry } from './serializer.js';
 import { TaskView } from './view.js';
 import { BrowserManager } from '../../../common/embedBrowserUse/main.js';
+import { isTaskIndexLocked, retryTaskIndexOperation, withTaskIndexLock, withTaskIndexLockAsync } from './index-lock.js';
+import {
+    clearTaskDeletionMarker,
+    getCachedTaskDeletionMarkers,
+    isTaskDeletionMarked,
+    readTaskDeletionMarkers,
+    refreshTaskDeletionMarkers
+} from './deletion-marker.js';
+import {
+    guiTaskDraftMarker,
+    hasSharedWaitingTaskInput,
+    listGuiTaskDraftFiles,
+    reconcileGuiTaskDraftMarkers,
+    removeExpiredWaitingTaskViews,
+    setWaitingTaskMarker
+} from './waiting-task-protection.js';
 
 const BACKGROUND_TASK_RELEASE_MS = 10 * 60_000;
 const BACKGROUND_TASK_SWEEP_MS = 60_000;
+const TASK_MEMORY_SWEEP_MS = 10 * 60_000;
+const TASK_INDEX_SNAPSHOT_ATTEMPTS = 3;
+const TASK_DELETION_MARKER_POLL_MS = 2000;
 
 type PendingTaskMemoryRelease =
-    | { source: 'background'; trackedAt: number; observedFinishedAt?: number }
-    | { source: 'view' };
+    { source: 'background'; trackedAt: number; observedFinishedAt?: number } | { source: 'view' };
+
+type TaskIndexEntry = ReturnType<TaskState['toIndexJSON']>;
+type TaskIndexRow = TaskIndexEntry | Pick<TaskIndexEntry, 'task_id'>;
+type TaskListWriteOptions = { excludedTaskIds?: ReadonlySet<string> };
+type TaskFileIndexSnapshot = { revision: string; entry: TaskIndexEntry };
+type TaskDirectoryScan = { manager: TaskManagerState; revisions: Map<string, string> };
+
+class TaskIndexChangedError extends Error {}
+
+function readIndexEntries(json: string): Map<string, Record<string, unknown>> | undefined {
+    const entries: unknown = JSON.parse(json);
+    if (!Array.isArray(entries)) return undefined;
+    return new Map(
+        entries.filter((entry) => typeof entry?.task_id === 'string').map((entry) => [entry.task_id, entry])
+    );
+}
+
+function handleIndexReadError(error: unknown): undefined {
+    if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+}
+
+function taskJsonFiles(names: string[]): Set<string> {
+    return new Set(names.filter((name) => name !== 'task_list.json' && name.endsWith('.json')));
+}
+
+function sameNames(first: ReadonlySet<string>, second: ReadonlySet<string>): boolean {
+    return first.size === second.size && [...first].every((name) => second.has(name));
+}
+
+function taskFileRevision(file: string): string | undefined {
+    const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+    if (!stat) return undefined;
+    return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
+function listTaskFiles(directory: string, deletedIds: ReadonlySet<string>): string[] {
+    return fs
+        .readdirSync(directory)
+        .filter((file) => file !== 'task_list.json' && file.endsWith('.json') && !deletedIds.has(file.slice(0, -5)));
+}
 
 function isTransientIndexRenameError(error: unknown): boolean {
     const fileError = error as NodeJS.ErrnoException;
     return fileError?.syscall === 'rename' && ['EPERM', 'EACCES', 'EBUSY'].includes(fileError.code ?? '');
+}
+
+function isEmptyWaitingTaskFile(file: string): boolean {
+    try {
+        const task = JSON.parse(fs.readFileSync(file, 'utf8'));
+        return (
+            task?.task_status === 'waiting' &&
+            task.idle_prune_allowed === true &&
+            Array.isArray(task.chat_context?.messages) &&
+            task.chat_context.messages.length === 0 &&
+            !task.pending_user_inputs?.length &&
+            !task.returned_user_inputs?.length
+        );
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+        throw error;
+    }
 }
 
 export class BaseTaskManagerUpdateSubscriber {
@@ -69,8 +151,10 @@ export class TaskManagerState {
     private readonly _backgroundTasks = new WeakSet<TaskState>();
     private readonly _pendingTaskMemoryReleases = new Map<TaskState, PendingTaskMemoryRelease>();
     private _backgroundTaskSweepTimer?: ReturnType<typeof setInterval>;
+    private _onTaskMemoryReleased?: (taskId: string) => void;
+    private _isTaskActiveInHost?: (taskId: string) => boolean;
     /**
-     * 任务列表的视图偏好（目前是置顶任务），与任务自身数据分开持久化到 task_view.json。
+     * 任务列表的视图偏好（目前是置顶任务、工作空间分组折叠状态），与任务自身数据分开持久化到 task_view.json。
      * 每个进程通过自己的 manager 读取同一配置目录的偏好，只有 GUI 会写入。
      */
     readonly taskView = new TaskView();
@@ -299,29 +383,37 @@ export class TaskManagerState {
         const taskListFile = path.join(taskDirectory, 'task_list.json');
         if (!fs.existsSync(taskListFile)) {
             logger.info('task_list.json not found, attempting to rebuild from task files...');
-            return TaskManagerState.rebuildTaskListFromDirectory();
+            return this.recoverTaskIndexOnLoad(taskDirectory, taskListFile);
         }
 
         const taskManagerState = new TaskManagerState();
+        taskManagerState._taskDeletionMarkers = getCachedTaskDeletionMarkers(taskDirectory);
         let needsIndexUpgrade = false;
         const rejectedLegacyTaskIds = new Set<string>();
-        let taskList: Record<string, unknown>[];
+        let taskList: ReturnType<typeof readIndexEntries>;
         try {
-            taskList = JSON.parse(fs.readFileSync(taskListFile, 'utf8'));
+            taskList = readIndexEntries(fs.readFileSync(taskListFile, 'utf8'));
         } catch (err) {
             logger.error(`failed to parse task_list.json: ${err}, falling back to directory scan...`);
-            return TaskManagerState.rebuildTaskListFromDirectory();
+            return this.recoverTaskIndexOnLoad(taskDirectory, taskListFile);
         }
-        for (const entry of taskList) {
-            const taskId = entry.task_id as string;
-            if (!taskId) continue;
+        if (!taskList) {
+            logger.warn('task_list.json is not an array, falling back to directory scan...');
+            return this.recoverTaskIndexOnLoad(taskDirectory, taskListFile);
+        }
+        const deletedIds = readTaskDeletionMarkers(taskDirectory);
+        for (const [taskId, entry] of taskList) {
+            if (!taskId || deletedIds.has(taskId)) continue;
             const taskFilePath = path.join(taskDirectory, `${taskId}.json`);
             try {
                 if (indexEntryHasMetadata(entry)) {
                     // 新格式索引：含简化元数据，创建懒加载 TaskState
-                    taskManagerState.tasks.push(deserializeTaskFromIndex(entry, taskFilePath, taskManagerState));
+                    const task = deserializeTaskFromIndex(entry, taskFilePath, taskManagerState);
+                    taskManagerState._persistedTasks.add(task);
+                    taskManagerState.tasks.push(task);
                 } else {
                     // 旧格式索引：仅有 task_id，回退到全量加载。
+                    const revision = taskFileRevision(taskFilePath);
                     const task = TaskState.load(taskFilePath, taskManagerState);
                     if (task.task_id !== taskId) {
                         rejectedLegacyTaskIds.add(taskId);
@@ -330,6 +422,9 @@ export class TaskManagerState {
                             `task ID mismatch while loading ${taskFilePath}: expected ${taskId}, got ${task.task_id}`
                         );
                     }
+                    if (revision)
+                        taskManagerState._taskFileIndexSnapshots.set(task, { revision, entry: task.toIndexJSON() });
+                    taskManagerState._persistedTasks.add(task);
                     taskManagerState.tasks.push(task);
                     needsIndexUpgrade = true;
                 }
@@ -340,13 +435,21 @@ export class TaskManagerState {
         }
         if (taskManagerState.tasks.length > 0) {
             if (needsIndexUpgrade) {
-                taskManagerState.saveTaskListSync({ excludedTaskIds: rejectedLegacyTaskIds });
+                try {
+                    taskManagerState.saveTaskListSync({ excludedTaskIds: rejectedLegacyTaskIds });
+                } catch (error) {
+                    if (!isTaskIndexLocked(error)) throw error;
+                }
             }
             return taskManagerState;
         }
         // task_list.json 有条目但所有任务文件都加载失败，尝试从目录恢复
         logger.warn('all tasks in task_list.json failed to load, falling back to directory scan...');
-        return TaskManagerState.rebuildTaskListFromDirectory();
+        return this.recoverTaskIndexOnLoad(taskDirectory, taskListFile);
+    }
+
+    private static recoverTaskIndexOnLoad(taskDirectory: string, taskListFile: string): TaskManagerState | null {
+        return this.rebuildTaskIndex(taskDirectory, taskListFile, true);
     }
 
     /**
@@ -354,33 +457,134 @@ export class TaskManagerState {
      * 用于 task_list.json 丢失后的自动恢复以及 /recover tasks 命令。
      * @returns 重建后的 TaskManagerState，若无有效任务文件则返回 null
      */
-    static rebuildTaskListFromDirectory(): TaskManagerState | null {
+    static rebuildTaskListFromDirectory(options: { includeDeletionMarked?: boolean } = {}): TaskManagerState | null {
         const taskDirectory = getTaskDirectory();
         const taskListFile = path.join(taskDirectory, 'task_list.json');
+        return this.rebuildTaskIndex(taskDirectory, taskListFile, false, options.includeDeletionMarked);
+    }
+
+    adoptRecoveredTasks(tasks: TaskState[]): void {
+        const recovered = new Set(tasks);
+        const replaced = this.tasks.filter((task) => !recovered.has(task));
+        for (const task of replaced) {
+            this._deletedTasks.add(task);
+            this.cancelBackgroundTaskMemoryRelease(task);
+            task.cancelPendingTaskReview();
+        }
+        // Stop the old runtime while its subtasks still resolve against the old task list.
+        for (const task of replaced) {
+            if (task.task_status === 'running') this.stopDiscardedTask(task);
+        }
+        this.tasks = tasks;
+        for (const task of tasks) {
+            task.task_manager_state = this;
+            this._persistedTasks.add(task);
+        }
+        this.publishTaskListUpdate();
+    }
+
+    private static rebuildTaskIndex(
+        taskDirectory: string,
+        taskListFile: string,
+        automatic: boolean,
+        includeDeletionMarked = false
+    ): TaskManagerState | null {
+        for (let attempt = 0; attempt < TASK_INDEX_SNAPSHOT_ATTEMPTS; attempt++) {
+            const deletedIds = readTaskDeletionMarkers(taskDirectory);
+            const scan = this.scanTaskFiles(taskDirectory, includeDeletionMarked ? new Set() : deletedIds);
+            if (!scan) return null;
+            const { manager, revisions } = scan;
+            const index = manager.tasks.map((task) => task.toIndexJSON());
+            // Rebuild exclusively from validated task files, even if the old index has extra entries.
+            const json = JSON.stringify(index, null, 4);
+            try {
+                const committed = withTaskIndexLock(taskListFile, () => {
+                    const currentDeletedIds = readTaskDeletionMarkers(taskDirectory);
+                    const files = listTaskFiles(taskDirectory, includeDeletionMarked ? new Set() : currentDeletedIds);
+                    // A concurrent save may replace a file without changing the set of names.
+                    if (
+                        files.length !== revisions.size ||
+                        !files.every((file) => {
+                            const revision = taskFileRevision(path.join(taskDirectory, file));
+                            const id = file.slice(0, -5);
+                            return (
+                                revision !== undefined &&
+                                revision === revisions.get(file) &&
+                                deletedIds.has(id) === currentDeletedIds.has(id)
+                            );
+                        })
+                    ) {
+                        return false;
+                    }
+                    atomicWriteFileSync(taskListFile, json);
+                    if (includeDeletionMarked) {
+                        for (const task of manager.tasks) {
+                            if (deletedIds.has(task.task_id)) clearTaskDeletionMarker(taskDirectory, task.task_id);
+                        }
+                    }
+                    return true;
+                });
+                if (committed) {
+                    logger.info(`task list rebuilt: ${manager.tasks.length} task(s) recovered`);
+                    return manager.tasks.length ? manager : null;
+                }
+            } catch (error) {
+                if (!automatic || !isTaskIndexLocked(error)) throw error;
+                return this.useTaskScanWhileIndexBusy(taskDirectory, scan, index);
+            }
+            if (automatic && attempt === TASK_INDEX_SNAPSHOT_ATTEMPTS - 1) {
+                return this.useTaskScanWhileIndexBusy(taskDirectory, scan, index);
+            }
+        }
+        throw new Error(t('recover.task.failed.concurrentWrite'));
+    }
+
+    private static useTaskScanWhileIndexBusy(
+        taskDirectory: string,
+        { manager, revisions }: TaskDirectoryScan,
+        index: TaskIndexEntry[]
+    ): TaskManagerState | null {
+        const deletedIds = readTaskDeletionMarkers(taskDirectory);
+        manager.tasks = manager.tasks.filter((task, i) => {
+            const file = `${task.task_id}.json`;
+            const revision = revisions.get(file);
+            if (deletedIds.has(task.task_id) || !revision || !fs.existsSync(path.join(taskDirectory, file)))
+                return false;
+            manager._taskFileIndexSnapshots.set(task, { revision, entry: index[i] });
+            return true;
+        });
+        if (!manager.tasks.length) return null;
+        manager.save();
+        return manager;
+    }
+
+    private static scanTaskFiles(taskDirectory: string, deletedIds: ReadonlySet<string>): TaskDirectoryScan | null {
+        const manager = new TaskManagerState();
+        manager._taskDeletionMarkers = getCachedTaskDeletionMarkers(taskDirectory);
+        const revisions = new Map<string, string>();
         let files: string[];
         try {
-            files = fs.readdirSync(taskDirectory);
+            files = listTaskFiles(taskDirectory, deletedIds);
         } catch {
             return null;
         }
 
-        const taskManagerState = new TaskManagerState();
-
         for (const file of files) {
-            if (!file.endsWith('.json') || file === 'task_list.json' || file.endsWith('.tmp')) {
-                continue;
-            }
-
+            const expectedTaskId = path.basename(file, '.json');
             const filePath = path.join(taskDirectory, file);
             try {
-                const task = TaskState.load(filePath, taskManagerState);
-                const expectedTaskId = path.basename(file, '.json');
+                const revision = taskFileRevision(filePath);
+                if (!revision) continue;
+                revisions.set(file, revision);
+                const task = TaskState.load(filePath, manager);
                 if (task.task_id !== expectedTaskId) {
                     throw new Error(
                         `task ID mismatch while recovering ${filePath}: expected ${expectedTaskId}, got ${task.task_id}`
                     );
                 }
-                taskManagerState.tasks.push(task);
+                task._dirty = false;
+                manager._persistedTasks.add(task);
+                manager.tasks.push(task);
                 logger.info(`recovered task: ${task.task_id} (${task.task_name ?? 'unnamed'})`);
             } catch (err) {
                 logger.warn(`skipping unrecoverable task file ${file}: ${err}`);
@@ -388,30 +592,26 @@ export class TaskManagerState {
             }
         }
 
-        if (taskManagerState.tasks.length === 0) {
-            atomicWriteFileSync(taskListFile, JSON.stringify([], null, 4));
-            return null;
-        }
-
-        taskManagerState.tasks.sort((a, b) => {
+        manager.tasks.sort((a, b) => {
             const aTime = (a.updated_at ?? a.started_at)?.getTime() ?? 0;
             const bTime = (b.updated_at ?? b.started_at)?.getTime() ?? 0;
             return aTime - bTime;
         });
 
-        // 重建结果必须严格来自本次目录扫描，不能再把旧 task_list.json 中
-        // 无法反序列化的条目通过多进程合并逻辑带回来。
-        for (const task of taskManagerState.tasks) {
-            task._dirty = false;
-        }
-        taskManagerState.saveTaskListSync({ mergeDiskEntries: false });
-        logger.info(`task list rebuilt: ${taskManagerState.tasks.length} task(s) recovered`);
-        return taskManagerState;
+        return { manager, revisions };
     }
 
     private _saveTimer?: ReturnType<typeof setTimeout>;
-    private _lastWritePromise: Promise<void> = Promise.resolve();
     private readonly _pendingWrites = new Set<Promise<void>>();
+    private readonly _taskFileWrites = new Map<string, Promise<void>>();
+    private readonly _pendingTaskIndexes = new Set<string>();
+    private _taskFileIndexSnapshots = new WeakMap<TaskState, TaskFileIndexSnapshot>();
+    private _taskFileIndexVersion = 0;
+    private readonly _persistedTasks = new WeakSet<TaskState>();
+    private readonly _locallyCreatedTasks = new WeakSet<TaskState>();
+    private readonly _deletedTasks = new WeakSet<TaskState>();
+    private readonly _pendingCorruptedRemovals = new WeakSet<TaskState>();
+    private _taskDeletionMarkers?: ReadonlySet<string>;
     private _savePendingAfterTimer: boolean = false;
     private static SAVE_THROTTLE_MS = 2000;
 
@@ -436,6 +636,7 @@ export class TaskManagerState {
         let targetDirectory: string | undefined;
         try {
             targetDirectory = getTaskDirectory();
+            this._taskDeletionMarkers = getCachedTaskDeletionMarkers(targetDirectory);
         } catch (err) {
             logger.warn(`failed to resolve task directory while scheduling save: ${err}`);
         }
@@ -443,21 +644,25 @@ export class TaskManagerState {
             this._saveTimer = undefined;
             const hadPending = this._savePendingAfterTimer;
             this._savePendingAfterTimer = false;
-            this._lastWritePromise = this._writeAll(targetDirectory)
-                .catch((err) => {
-                    logger.error(`async save failed: ${err}`);
-                })
-                .finally(() => {
-                    if (hadPending || this._savePendingAfterTimer) {
-                        this._savePendingAfterTimer = false;
-                        this.save();
-                    }
-                });
+            this.trackPendingWrite(
+                this._writeAll(targetDirectory)
+                    .catch((err) => {
+                        if (isTaskIndexLocked(err) || err instanceof TaskIndexChangedError) {
+                            this._savePendingAfterTimer = true;
+                        }
+                        logger.error(`async save failed: ${err}`);
+                    })
+                    .finally(() => {
+                        if (hadPending || this._savePendingAfterTimer) {
+                            this._savePendingAfterTimer = false;
+                            this.save();
+                        }
+                    })
+            );
         }, TaskManagerState.SAVE_THROTTLE_MS);
     }
 
-    private _writeAll(scheduledTaskDirectory?: string): Promise<void> {
-        const write = this._performWriteAll(scheduledTaskDirectory);
+    private trackPendingWrite(write: Promise<void>): Promise<void> {
         this._pendingWrites.add(write);
         const finished = () => {
             this._pendingWrites.delete(write);
@@ -466,19 +671,24 @@ export class TaskManagerState {
         return write;
     }
 
-    private async _performWriteAll(scheduledTaskDirectory?: string): Promise<void> {
+    private async waitForPendingWrites(reportFailure: boolean): Promise<void> {
+        let failure: PromiseRejectedResult | undefined;
+        while (this._pendingWrites.size) {
+            const results = await Promise.allSettled(this._pendingWrites);
+            failure ??= results.find((result) => result.status === 'rejected');
+        }
+        if (reportFailure && failure) throw failure.reason;
+    }
+
+    private async _writeAll(scheduledTaskDirectory?: string): Promise<void> {
         // 未传入调度时快照的目录（如 flushAllPendingSaves 直接落盘）时按当前目录解析
         const taskDirectory = scheduledTaskDirectory ?? getTaskDirectory();
         const taskListFile = path.join(taskDirectory, 'task_list.json');
 
         // 只写入在本进程中被修改过的任务文件，防止多进程互相覆盖。
         // 跳过未完全加载的懒加载任务：其 chat_context 为空，写入会覆盖磁盘上的真实数据。
-        // 先快照脏任务并立即清除 _dirty 标记：如果在异步写入期间 persistLater()
-        // 被调用，_dirty 会被重新设为 true，不会被本方法的后续逻辑意外覆盖。
+        // 逐个任务串行获取快照；无关任务仍可并行落盘。
         const dirtyTasks = this.tasks.filter((t) => t._dirty && t._fullyLoaded);
-        for (const task of dirtyTasks) {
-            task._dirty = false;
-        }
         // 防御性检查：懒加载任务不应被标记为脏。如果出现，说明有代码路径
         // 绕过了 ensureLoaded() 保护直接修改了懒加载任务的状态。
         for (const task of this.tasks.filter((t) => t._dirty && !t._fullyLoaded)) {
@@ -490,28 +700,133 @@ export class TaskManagerState {
             task._dirty = false;
         }
 
-        const results = await Promise.allSettled(
-            dirtyTasks.map((task) => {
-                const taskFile = path.join(taskDirectory, `${task.task_id}.json`);
+        await Promise.all(dirtyTasks.map((task) => this._writeTaskFile(task, taskDirectory, taskListFile)));
+
+        await this._writeTaskList(taskDirectory, taskListFile);
+    }
+
+    private async _writeTaskFile(task: TaskState, taskDirectory: string, taskListFile: string): Promise<void> {
+        const taskFile = path.join(taskDirectory, `${task.task_id}.json`);
+        let activeWrite = this._taskFileWrites.get(taskFile);
+        if (activeWrite) {
+            do {
+                await activeWrite;
+                activeWrite = this._taskFileWrites.get(taskFile);
+            } while (activeWrite);
+            if (!this.tasks.includes(task)) return;
+        }
+        if (!task._dirty || !task._fullyLoaded) return;
+
+        // 获取最新快照前清标记。期间的 persistLater() 会重新标脏并进入后续写入。
+        task._dirty = false;
+        const write = task.withTaskMemoryRetained(async () => {
+            try {
                 // 流式序列化落盘（issue #341）：输出与 JSON.stringify(v, null, 4) 逐字节
                 // 一致，但不再在内存里物化整个输出串，保存峰值只剩有界写批次
-                return atomicWriteJsonFile(taskFile, task.toJSON(), 4);
-            })
-        );
-        for (let i = 0; i < results.length; i++) {
-            const settled = results[i];
-            if (settled.status === 'rejected') {
-                // 写入失败：恢复 _dirty 以便下次重试，并记录错误原因
-                dirtyTasks[i]._dirty = true;
-                logger.error(`failed to persist task ${dirtyTasks[i].task_id}: ${settled.reason}`);
+                const hasPersistableInput = task.hasPersistableTaskInput;
+                const indexEntry = task.toIndexJSON();
+                await atomicWriteJsonFile(taskFile, task.toJSON(), 4, (temporaryPath) =>
+                    withTaskIndexLockAsync(taskListFile, () =>
+                        this._commitTaskFile(task, taskFile, temporaryPath, indexEntry, hasPersistableInput)
+                    )
+                );
+            } catch (error) {
+                if (!this._deletedTasks.has(task)) {
+                    task._dirty = true;
+                    if (isTaskIndexLocked(error)) this.save();
+                }
+                logger.error(`failed to persist task ${task.task_id}: ${error}`);
             }
-            // 写入成功：_dirty 保持 false。如果写入期间 persistLater() 被调用过，
-            // _dirty 已经是 true，不会被本方法覆盖，数据会在下次写入中落盘。
+        });
+        this._taskFileWrites.set(taskFile, write);
+        try {
+            await write;
+        } finally {
+            this._taskFileWrites.delete(taskFile);
         }
+    }
 
-        // 构建合并后的 task_list.json：保留其他进程写入的任务条目
-        const mergedList = this._buildMergedTaskList(taskDirectory, taskListFile);
-        await atomicWriteFile(taskListFile, JSON.stringify(mergedList, null, 4));
+    private async _writeTaskList(taskDirectory: string, taskListFile: string): Promise<void> {
+        this._pendingTaskIndexes.add(taskDirectory);
+        for (let attempt = 0; attempt < TASK_INDEX_SNAPSHOT_ATTEMPTS; attempt++) {
+            const { revision, deletedIds } = await withTaskIndexLockAsync(taskListFile, () => ({
+                revision: taskFileRevision(taskListFile),
+                deletedIds: readTaskDeletionMarkers(taskDirectory)
+            }));
+            const [diskEntries, taskFiles] = await Promise.all([
+                fs.promises.readFile(taskListFile, 'utf8').then(readIndexEntries).catch(handleIndexReadError),
+                fs.promises.readdir(taskDirectory).then(taskJsonFiles)
+            ]);
+            const version = this._taskFileIndexVersion;
+            const snapshotRevisions = new Map<string, string | undefined>();
+            const mergedList = this._buildMergedTaskList(
+                taskDirectory,
+                diskEntries,
+                taskFiles,
+                deletedIds,
+                {},
+                snapshotRevisions
+            );
+            let committed = false;
+            await atomicWriteJsonFile(taskListFile, mergedList, 4, (temporaryPath) =>
+                withTaskIndexLockAsync(
+                    taskListFile,
+                    () => {
+                        // A writer may commit task files before publishing its index. Check both sources.
+                        if (
+                            revision !== taskFileRevision(taskListFile) ||
+                            version !== this._taskFileIndexVersion ||
+                            !sameNames(deletedIds, readTaskDeletionMarkers(taskDirectory)) ||
+                            !sameNames(taskFiles, taskJsonFiles(fs.readdirSync(taskDirectory))) ||
+                            [...snapshotRevisions].some(([file, previous]) => taskFileRevision(file) !== previous)
+                        ) {
+                            return false;
+                        }
+                        fs.renameSync(temporaryPath, taskListFile);
+                        this._finishTaskIndexWrite(taskDirectory);
+                        committed = true;
+                        return true;
+                    },
+                    isTransientIndexRenameError
+                )
+            );
+            if (committed) return;
+        }
+        throw new TaskIndexChangedError('Task index changed while staging a replacement');
+    }
+
+    private _commitTaskFile(
+        task: TaskState,
+        taskFile: string,
+        temporaryPath: string,
+        indexEntry: TaskIndexEntry,
+        hasPersistableInput: boolean
+    ): boolean {
+        // Once a task exists on disk, a missing file means another writer removed it.
+        // Check and rename under the same lock used by deletion.
+        if (!this.isTaskAvailable(task, taskFile)) {
+            this._deletedTasks.add(task);
+            task._dirty = false;
+            return false;
+        }
+        fs.renameSync(temporaryPath, taskFile);
+        this._persistedTasks.add(task);
+        const revision = taskFileRevision(taskFile);
+        if (revision) this._taskFileIndexSnapshots.set(task, { revision, entry: indexEntry });
+        this._taskFileIndexVersion++;
+        if (hasPersistableInput) {
+            this._locallyCreatedTasks.delete(task);
+            task.recordFirstInputPersisted();
+        }
+        return true;
+    }
+
+    isTaskAvailable(task: TaskState, taskFile = path.join(getTaskDirectory(), `${task.task_id}.json`)): boolean {
+        return (
+            !this._deletedTasks.has(task) &&
+            !isTaskDeletionMarked(path.dirname(taskFile), task.task_id) &&
+            (!this._persistedTasks.has(task) || fs.statSync(taskFile, { throwIfNoEntry: false }) !== undefined)
+        );
     }
 
     /**
@@ -520,67 +835,121 @@ export class TaskManagerState {
      */
     private _buildMergedTaskList(
         taskDirectory: string,
-        taskListFile: string,
-        excludedTaskIds: ReadonlySet<string> = new Set()
-    ): object[] {
-        const inMemoryIds = new Set(this.tasks.map((t) => t.task_id));
-        const mergedList: object[] = this.tasks.map((t) => t.toIndexJSON());
-
-        try {
-            if (!fs.existsSync(taskListFile)) return mergedList;
-            const diskEntries: Record<string, unknown>[] = JSON.parse(fs.readFileSync(taskListFile, 'utf8'));
-            for (const entry of diskEntries) {
-                const taskId = entry.task_id as string;
-                if (inMemoryIds.has(taskId) || excludedTaskIds.has(taskId)) {
-                    continue;
-                }
-                const taskFile = path.join(taskDirectory, `${taskId}.json`);
-                if (fs.existsSync(taskFile)) {
-                    mergedList.push(normalizeTaskIndexEntry(entry));
-                }
+        diskIndex: ReadonlyMap<string, Record<string, unknown>> | undefined,
+        taskFiles: ReadonlySet<string>,
+        deletedIds: ReadonlySet<string>,
+        { excludedTaskIds }: TaskListWriteOptions,
+        snapshotRevisions?: Map<string, string | undefined>
+    ): TaskIndexRow[] {
+        const diskEntries = new Map(diskIndex);
+        const mergedList: TaskIndexRow[] = [];
+        for (const task of this.tasks) {
+            const entry = diskEntries.get(task.task_id);
+            diskEntries.delete(task.task_id);
+            const file = `${task.task_id}.json`;
+            if (deletedIds.has(task.task_id) || excludedTaskIds?.has(task.task_id) || !taskFiles.has(file)) continue;
+            const snapshot = this._taskFileIndexSnapshots.get(task);
+            const filePath = path.join(taskDirectory, file);
+            const revision = snapshot && taskFileRevision(filePath);
+            if (snapshot) snapshotRevisions?.set(filePath, revision);
+            if (snapshot && snapshot.revision === revision) {
+                mergedList.push(snapshot.entry);
+            } else if (entry) {
+                mergedList.push(normalizeTaskIndexEntry(entry));
+            } else if (snapshot) {
+                // The file changed before its new metadata reached the index. Load it on the next startup.
+                mergedList.push({ task_id: task.task_id });
+            } else if (!diskIndex || !this._persistedTasks.has(task)) {
+                // A valid index can omit a task whose file was retained for manual recovery.
+                mergedList.push(task.toIndexJSON());
             }
-        } catch {
-            // 读取/解析失败时仅使用内存中的任务列表
+        }
+        for (const [taskId, entry] of diskEntries) {
+            if (deletedIds.has(taskId) || excludedTaskIds?.has(taskId)) continue;
+            if (taskFiles.has(`${taskId}.json`)) {
+                mergedList.push(normalizeTaskIndexEntry(entry));
+            }
         }
 
         return mergedList;
     }
 
     /** Persist only task_list.json without treating any full task file as modified. */
-    private saveTaskListSync(
-        options: { mergeDiskEntries?: boolean; excludedTaskIds?: ReadonlySet<string> } = {}
-    ): void {
+    private saveTaskListSync(options: TaskListWriteOptions = {}): void {
         const taskDirectory = getTaskDirectory();
         const taskListFile = path.join(taskDirectory, 'task_list.json');
-        const mergedList =
-            options.mergeDiskEntries === false
-                ? this.tasks.map((task) => task.toIndexJSON())
-                : this._buildMergedTaskList(taskDirectory, taskListFile, options.excludedTaskIds);
+        withTaskIndexLock(taskListFile, () => this._commitTaskIndex(taskDirectory, taskListFile, options));
+    }
+
+    private _commitTaskIndex(taskDirectory: string, taskListFile: string, options: TaskListWriteOptions = {}): void {
+        let diskEntries: ReturnType<typeof readIndexEntries>;
+        try {
+            diskEntries = readIndexEntries(fs.readFileSync(taskListFile, 'utf8'));
+        } catch (error) {
+            diskEntries = handleIndexReadError(error);
+        }
+        const deletedIds = readTaskDeletionMarkers(taskDirectory);
+        const taskFiles = taskJsonFiles(fs.readdirSync(taskDirectory));
+        const mergedList = this._buildMergedTaskList(taskDirectory, diskEntries, taskFiles, deletedIds, options);
         atomicWriteFileSync(taskListFile, JSON.stringify(mergedList, null, 4));
+        this._finishTaskIndexWrite(taskDirectory);
+    }
+
+    private _finishTaskIndexWrite(taskDirectory: string): void {
+        this._taskDeletionMarkers = getCachedTaskDeletionMarkers(taskDirectory);
+        this._pendingTaskIndexes.delete(taskDirectory);
+        this._taskFileIndexSnapshots = new WeakMap<TaskState, TaskFileIndexSnapshot>();
     }
 
     /**
-     * Synchronous write for operations that require immediate persistence
-     * (e.g. rebuild, clear, remove — user may exit right after).
+     * Writes dirty tasks with no in-flight write and commits the index synchronously.
+     * Callers that need all writes to finish must await flushAllPendingSaves().
      */
-    saveSync(options: { mergeDiskEntries?: boolean; excludedTaskIds?: ReadonlySet<string> } = {}): void {
+    saveSync(options: TaskListWriteOptions = {}): void {
         const taskDirectory = getTaskDirectory();
         const taskListFile = path.join(taskDirectory, 'task_list.json');
+        try {
+            this.saveDirtyTasksSync(taskDirectory, taskListFile);
+            this.saveTaskListSync(options);
+        } catch (error) {
+            if (!isTaskIndexLocked(error) || options.excludedTaskIds?.size) throw error;
+            this._pendingTaskIndexes.add(taskDirectory);
+            this.save();
+        }
+    }
 
+    private saveDirtyTasksSync(taskDirectory: string, taskListFile: string): void {
         // 只写入在本进程中被修改过的任务文件（跳过懒加载任务，防止空数据覆盖）
         const dirtyTasks = this.tasks.filter((t) => t._dirty && t._fullyLoaded);
+        let deferred = false;
         for (const task of dirtyTasks) {
             const taskFile = path.join(taskDirectory, `${task.task_id}.json`);
+            if (this._taskFileWrites.has(taskFile)) {
+                // 正在提交的旧快照可能晚于同步写入完成。保留脏标记，交给串行写入接手。
+                deferred = true;
+                continue;
+            }
             try {
                 // 流式序列化落盘（issue #341）：saveSync 常见于退出/重建等大历史场景，
                 // 同步全量 stringify 是崩溃主因之一，输出与原实现逐字节一致
-                atomicWriteJsonFileSync(taskFile, task.toJSON(), 4);
+                const hasPersistableInput = task.hasPersistableTaskInput;
+                const indexEntry = task.toIndexJSON();
+                atomicWriteJsonFileSync(taskFile, task.toJSON(), 4, (temporaryPath) =>
+                    withTaskIndexLock(taskListFile, () =>
+                        this._commitTaskFile(task, taskFile, temporaryPath, indexEntry, hasPersistableInput)
+                    )
+                );
                 task._dirty = false;
             } catch (err) {
                 // 写入失败保持 _dirty = true 以便后续重试
+                if (isTaskIndexLocked(err)) {
+                    deferred = true;
+                    break;
+                }
                 logger.error(`failed to persist task ${task.task_id} synchronously: ${err}`);
             }
         }
+        if (deferred) this.save();
         // 防御性检查：懒加载任务不应被标记为脏。如果出现，说明有代码路径
         // 绕过了 ensureLoaded() 保护直接修改了懒加载任务的状态。
         for (const task of this.tasks.filter((t) => t._dirty && !t._fullyLoaded)) {
@@ -591,23 +960,20 @@ export class TaskManagerState {
             );
             task._dirty = false;
         }
-
-        // 构建合并后的 task_list.json
-        const mergedList =
-            options.mergeDiskEntries === false
-                ? this.tasks.map((task) => task.toIndexJSON())
-                : this._buildMergedTaskList(taskDirectory, taskListFile, options.excludedTaskIds);
-        atomicWriteFileSync(taskListFile, JSON.stringify(mergedList, null, 4));
     }
 
     /**
-     * Cancel any pending throttled write and perform a final synchronous write.
+     * Cancel pending throttling and wait for the remaining task writes.
      * Call before process exit to ensure no data is lost.
      *
      * 循环写入直到没有脏任务为止：如果在 _writeAll() 异步写入期间有新的
      * persistLater() 调用将 _dirty 重新设为 true，循环会捕获并再次写入。
      */
     async flushAllPendingSaves(): Promise<void> {
+        await this.flushTaskWrites(false);
+    }
+
+    private async flushTaskWrites(reportPendingFailure: boolean): Promise<void> {
         // 取消当前节流定时器
         if (this._saveTimer) {
             clearTimeout(this._saveTimer);
@@ -615,13 +981,16 @@ export class TaskManagerState {
         }
         this._savePendingAfterTimer = false;
 
-        // 等待正在进行的写入完成
-        await this._lastWritePromise;
-
         // 循环写入，直到没有脏任务或达到最大重试次数。
         // 防止在写入期间新产生的脏数据被遗漏。
         const MAX_FLUSH_RETRIES = 5;
+        const taskDirectory = getTaskDirectory();
+        let lockError: unknown;
         for (let attempt = 0; attempt < MAX_FLUSH_RETRIES; attempt++) {
+            // 另一次 flush 可能已清除脏标记，同时还在写入。
+            do {
+                await this.waitForPendingWrites(reportPendingFailure);
+            } while (this._pendingWrites.size);
             // 取消可能在等待期间被 save() 启动的新定时器
             if (this._saveTimer) {
                 clearTimeout(this._saveTimer);
@@ -629,31 +998,24 @@ export class TaskManagerState {
             }
             this._savePendingAfterTimer = false;
 
-            const dirtyBefore = this.tasks.some((t) => t._dirty);
-            if (!dirtyBefore) {
-                break;
+            if (!this._pendingTaskIndexes.has(taskDirectory) && !this.tasks.some((t) => t._dirty)) {
+                return;
             }
-            await this._writeAll();
+            try {
+                await this.trackPendingWrite(this._writeAll(taskDirectory));
+            } catch (error) {
+                if (!isTaskIndexLocked(error) && !(error instanceof TaskIndexChangedError)) throw error;
+                lockError = error;
+            }
         }
-    }
-
-    /**
-     * Clean up task files that are no longer in the current tasks list
-     */
-    private cleanupOldTaskFiles(): void {
-        const taskDirectory = getTaskDirectory();
-        const existingTaskIds = new Set(this.tasks.map((task) => task.task_id));
-
-        fs.readdirSync(taskDirectory).forEach((file) => {
-            if (file.endsWith('.json') && file !== 'task_list.json') {
-                const taskIdFromFile = path.basename(file, '.json');
-                if (!existingTaskIds.has(taskIdFromFile)) {
-                    // 散落 json 已无索引引用，删除 json 后必须连同产物（artifacts/<id>/
-                    // 与 legacy 目录）一起清掉，否则留下不可恢复也不可引用的孤儿目录
-                    removeTaskFilesById(taskIdFromFile);
-                }
-            }
-        });
+        const dirtyTasks = this.tasks.filter((task) => task._dirty).length;
+        const pendingIndex = this._pendingTaskIndexes.has(taskDirectory);
+        if (dirtyTasks || pendingIndex) {
+            // The caller reports this diagnostic when shutdown could not finish persisting state.
+            throw new Error(`Task saves did not finish (${dirtyTasks} dirty tasks, pending index: ${pendingIndex})`, {
+                cause: lockError
+            });
+        }
     }
 
     /**
@@ -662,7 +1024,9 @@ export class TaskManagerState {
      * @returns {SimplifiedTaskSnapshot[]} the list of tasks
      */
     getTaskList() {
-        return this.tasks.map((task) => task.toSimplifiedJSON());
+        return this.tasks
+            .filter((task) => !this._taskDeletionMarkers?.has(task.task_id))
+            .map((task) => task.toSimplifiedJSON());
     }
 
     /**
@@ -677,64 +1041,65 @@ export class TaskManagerState {
     }
 
     private async publishImportedTasks(tasks: TaskState[], directory: string, staging: string): Promise<void> {
-        // Drain earlier index writes before publishing the new batch. The following
-        // synchronous commit cannot interleave with a scheduled save in this process.
-        let pendingWrite: Promise<void>;
-        do {
-            pendingWrite = this._lastWritePromise;
-            try {
-                // A newer timer can replace _lastWritePromise, and explicit flushes
-                // start writes directly. Drain every active write before importing.
-                while (this._pendingWrites.size) {
-                    const results = await Promise.allSettled([...this._pendingWrites]);
-                    const failed = results.find((result) => result.status === 'rejected');
-                    if (failed?.status === 'rejected') throw failed.reason;
-                }
-                await this.flushAllPendingSaves();
-            } catch (error) {
-                // No imported files have been promoted yet, so an index conflict here is safe to retry.
-                throw new TaskTransferError(
-                    'writeFailed',
-                    error,
-                    'flushPending',
-                    undefined,
-                    isTransientIndexRenameError(error)
-                );
-            }
-        } while (pendingWrite !== this._lastWritePromise || this._pendingWrites.size > 0);
+        try {
+            do {
+                await this.flushTaskWrites(true);
+            } while (this._pendingWrites.size || this.tasks.some((task) => task._dirty));
+        } catch (error) {
+            // No imported files have been promoted yet, so an index conflict here is safe to retry.
+            throw new TaskTransferError(
+                'writeFailed',
+                error,
+                'flushPending',
+                undefined,
+                isTransientIndexRenameError(error)
+            );
+        }
 
         const created: string[] = [];
-        let stage: TaskTransferStage = 'writeTask';
-        let filePath: string | undefined;
+        const indexPath = path.join(directory, 'task_list.json');
+        let stage: TaskTransferStage = 'writeIndex';
+        let filePath = indexPath;
+        let rollbackComplete = true;
         try {
-            // Reserve each final name before moving a complete staged file into place.
-            for (const task of tasks) {
-                const basename = `${task.task_id}.json`;
-                filePath = path.join(directory, basename);
-                const fd = fs.openSync(filePath, 'wx', 0o600);
-                created.push(filePath);
-                fs.closeSync(fd);
-                fs.renameSync(path.join(staging, basename), filePath);
-            }
-            this.tasks = this.tasks.concat(tasks);
-            stage = 'writeIndex';
-            filePath = path.join(directory, 'task_list.json');
-            this.saveTaskListSync();
-        } catch (error) {
-            if (stage === 'writeIndex') {
-                const batch = new Set(tasks);
-                this.tasks = this.tasks.filter((task) => !batch.has(task));
-            }
-            let rollbackComplete = true;
-            for (const file of created) {
+            await withTaskIndexLockAsync(indexPath, () => {
                 try {
-                    fs.unlinkSync(file);
-                } catch (cleanupError) {
-                    rollbackComplete = false;
-                    logger.error('Failed to clean up imported task', cleanupError);
+                    // An index rebuild must not commit a snapshot of a partially promoted batch.
+                    stage = 'writeTask';
+                    for (const task of tasks) {
+                        const basename = `${task.task_id}.json`;
+                        filePath = path.join(directory, basename);
+                        const fd = fs.openSync(filePath, 'wx', 0o600);
+                        created.push(filePath);
+                        fs.closeSync(fd);
+                        fs.renameSync(path.join(staging, basename), filePath);
+                    }
+                    this.tasks = this.tasks.concat(tasks);
+                    stage = 'writeIndex';
+                    filePath = indexPath;
+                    this._commitTaskIndex(directory, indexPath);
+                    for (const task of tasks) this._persistedTasks.add(task);
+                } catch (error) {
+                    if (stage === 'writeIndex') {
+                        const batch = new Set(tasks);
+                        this.tasks = this.tasks.filter((task) => !batch.has(task));
+                    }
+                    for (const file of created) {
+                        try {
+                            fs.unlinkSync(file);
+                        } catch (cleanupError) {
+                            rollbackComplete = false;
+                            logger.error('Failed to clean up imported task', cleanupError);
+                        }
+                    }
+                    throw error;
                 }
-            }
-            const retryable = rollbackComplete && stage === 'writeIndex' && isTransientIndexRenameError(error);
+            });
+        } catch (error) {
+            const retryable =
+                rollbackComplete &&
+                stage === 'writeIndex' &&
+                (isTaskIndexLocked(error) || isTransientIndexRenameError(error));
             throw new TaskTransferError('writeFailed', error, stage, filePath, retryable);
         }
         // Persistence succeeded: a notification failure must not invite a duplicate import.
@@ -793,6 +1158,8 @@ export class TaskManagerState {
         options: { internal?: boolean; taskName?: string; background?: boolean } = {}
     ): TaskState {
         const task = new TaskState(this);
+        this._locallyCreatedTasks.add(task);
+        task.idlePruneAllowed = true;
         task.name_pending = options.taskName === undefined;
         if (model) {
             if (Setting.getInstance().getModelInstance(model, 'chat')) {
@@ -822,6 +1189,122 @@ export class TaskManagerState {
         if (!task.hasTaskViewSubscriber && !this._pendingTaskMemoryReleases.has(task)) {
             this.queueTaskMemoryRelease(task, { source: 'background', trackedAt: Date.now() });
         }
+    }
+
+    private markWaitingTaskInput(
+        task: TaskState,
+        marker: string,
+        present: boolean,
+        lock: typeof withTaskIndexLock
+    ): (() => void) | undefined;
+    private markWaitingTaskInput(
+        task: TaskState,
+        marker: string,
+        present: boolean,
+        lock: typeof withTaskIndexLockAsync,
+        canMark?: () => boolean
+    ): Promise<(() => void) | undefined>;
+    private markWaitingTaskInput(
+        task: TaskState,
+        marker: string,
+        present: boolean,
+        lock: typeof withTaskIndexLock | typeof withTaskIndexLockAsync,
+        canMark?: () => boolean
+    ): (() => void) | undefined | Promise<(() => void) | undefined> {
+        const directory = getTaskDirectory();
+        const taskFile = path.join(directory, `${task.task_id}.json`);
+        return lock(path.join(directory, 'task_list.json'), () => {
+            if (!/^[a-zA-Z0-9_-]{1,128}$/.test(task.task_id)) return;
+            if (canMark && !canMark()) return;
+            if (present && !this.isTaskAvailable(task, taskFile)) return;
+            return setWaitingTaskMarker(taskFile, marker, present);
+        });
+    }
+
+    protectWaitingTaskInput(task: TaskState): () => void {
+        let cancelled = false;
+        let release: (() => void) | undefined;
+        void Promise.resolve()
+            .then(() => {
+                if (cancelled) return;
+                return this.markWaitingTaskInput(
+                    task,
+                    `work-${process.pid}-${crypto.randomUUID()}`,
+                    true,
+                    withTaskIndexLockAsync
+                );
+            })
+            .then((protection) => {
+                if (cancelled) protection?.();
+                else release = protection;
+            })
+            .catch((error) => logger.warn(`Failed to protect waiting input for task ${task.task_id}: ${error}`));
+        return () => {
+            cancelled = true;
+            release?.();
+        };
+    }
+
+    protectWaitingTaskSubmission(task: TaskState): (() => void) | undefined | Promise<(() => void) | undefined> {
+        const marker = `work-${process.pid}-${crypto.randomUUID()}`;
+        try {
+            return this.markWaitingTaskInput(task, marker, true, withTaskIndexLock);
+        } catch (error) {
+            if (!isTaskIndexLocked(error)) throw error;
+            return this.markWaitingTaskInput(task, marker, true, withTaskIndexLockAsync);
+        }
+    }
+
+    recordWaitingTaskView(task: TaskState, subscriptionId: string, isActive: () => boolean): void {
+        if (/^[a-zA-Z0-9_-]{1,128}$/.test(subscriptionId)) {
+            void this.markWaitingTaskInput(
+                task,
+                `view-${subscriptionId}`,
+                true,
+                withTaskIndexLockAsync,
+                isActive
+            ).catch((error) =>
+                logger.warn(`Failed to renew waiting task view protection for ${task.task_id}: ${error}`)
+            );
+        }
+    }
+
+    releaseWaitingTaskView(task: TaskState, subscriptionId: string): void {
+        if (/^[a-zA-Z0-9_-]{1,128}$/.test(subscriptionId)) {
+            void this.markWaitingTaskInput(task, `view-${subscriptionId}`, false, withTaskIndexLockAsync).catch(
+                (error) => logger.warn(`Failed to release waiting task view protection for ${task.task_id}: ${error}`)
+            );
+        }
+    }
+
+    async setTaskDraftPresence(
+        taskId: string,
+        present: boolean,
+        scope: 'main' | 'application' = 'main'
+    ): Promise<void> {
+        const task = this.peekTask(taskId);
+        if (!task) return;
+        if (present && task.task_status !== 'waiting') return;
+        await this.markWaitingTaskInput(task, guiTaskDraftMarker(scope), present, withTaskIndexLockAsync);
+    }
+
+    async reconcileTaskDrafts(taskIds: string[], scope: 'main' | 'application' = 'main'): Promise<void> {
+        const directory = getTaskDirectory();
+        const drafts = new Set(taskIds.filter((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id)));
+        const marker = guiTaskDraftMarker(scope);
+        const files = await listGuiTaskDraftFiles(directory, marker);
+        await withTaskIndexLockAsync(path.join(directory, 'task_list.json'), () => {
+            reconcileGuiTaskDraftMarkers(files, drafts, marker);
+            for (const id of drafts) {
+                if (
+                    this.peekTask(id)?.task_status === 'waiting' &&
+                    !isTaskDeletionMarked(directory, id) &&
+                    fs.existsSync(path.join(directory, `${id}.json`))
+                ) {
+                    setWaitingTaskMarker(path.join(directory, `${id}.json`), marker, true);
+                }
+            }
+        });
     }
 
     private queueTaskMemoryRelease(task: TaskState, release: PendingTaskMemoryRelease): void {
@@ -857,21 +1340,91 @@ export class TaskManagerState {
     }
 
     private tryReleaseTaskMemory(task: TaskState): boolean {
-        if (task.isTaskMemoryRetained || task.hasPendingTaskReview || this._pendingWrites.size > 0) return false;
+        if (this.isTaskMemoryProtected(task)) return false;
         if (task.task_status !== 'stopped' && task.task_status !== 'failed') return false;
         // An async save clears _dirty before the file is committed. Wait for both conditions.
         if (task._dirty) {
             this.save();
             return false;
         }
-        return task.unload();
+        if (!task.unload()) return false;
+        BrowserManager.removeController(task.task_id);
+        this._onTaskMemoryReleased?.(task.task_id);
+        return true;
+    }
+
+    private isTaskMemoryProtected(task: TaskState): boolean {
+        return (
+            task.isTaskMemoryRetained || task.hasPendingTaskReview || this._isTaskActiveInHost?.(task.task_id) === true
+        );
+    }
+
+    /** Periodic fallback for tasks outside the view or background task lifecycle. */
+    startTaskMemorySweep(onReleased?: (taskId: string) => void, isActive?: (taskId: string) => boolean): () => void {
+        this._onTaskMemoryReleased = onReleased;
+        this._isTaskActiveInHost = isActive;
+        const directory = getTaskDirectory();
+        this._taskDeletionMarkers = getCachedTaskDeletionMarkers(directory);
+        let refreshing = false;
+        let stopped = false;
+        const markerPoll = setInterval(() => {
+            if (refreshing) return;
+            refreshing = true;
+            void refreshTaskDeletionMarkers(directory)
+                .then((changed) => {
+                    if (changed && !stopped) this.publishTaskListUpdate();
+                })
+                .catch((error) => logger.warn(`Failed to refresh task deletion markers: ${error}`))
+                .finally(() => {
+                    refreshing = false;
+                });
+        }, TASK_DELETION_MARKER_POLL_MS).unref();
+        const timer = setInterval(() => {
+            const now = Date.now();
+            const cutoff = now - TASK_VIEW_HEARTBEAT_TIMEOUT_MS;
+            void removeExpiredWaitingTaskViews(directory, cutoff).catch((error) =>
+                logger.warn(`Failed to remove expired task view protections: ${error}`)
+            );
+            const waitingTasks: TaskState[] = [];
+            for (const task of this.tasks) {
+                if (task._corrupted || this._pendingTaskMemoryReleases.has(task)) continue;
+                if (!task._fullyLoaded && !(task.task_status === 'waiting' && task.idlePruneAllowed)) continue;
+                if (task.lastTaskMemoryActivityAt > cutoff || (task.finished_at?.getTime() ?? 0) > cutoff) continue;
+                if (task.subscribers.length > 0) task.retainAvailableTaskUpdateSubscribers('task memory sweep');
+                if (task.task_status === 'waiting') waitingTasks.push(task);
+                else this.releaseIdleTaskMemory(task);
+            }
+            this.pruneIdleWaitingTasks(waitingTasks, now);
+        }, TASK_MEMORY_SWEEP_MS).unref();
+        return () => {
+            stopped = true;
+            clearInterval(markerPoll);
+            clearInterval(timer);
+            if (this._onTaskMemoryReleased === onReleased) this._onTaskMemoryReleased = undefined;
+            if (this._isTaskActiveInHost === isActive) this._isTaskActiveInHost = undefined;
+        };
+    }
+
+    private releaseIdleTaskMemory(task: TaskState): void {
+        try {
+            if (this.tryReleaseTaskMemory(task)) {
+                this.cancelBackgroundTaskMemoryRelease(task);
+            }
+        } catch (error) {
+            logger.warn(`Failed to unload task ${task.task_id}: ${error}`);
+        }
     }
 
     private sweepBackgroundTaskMemory(): void {
         const now = Date.now();
+        const waitingTasks: TaskState[] = [];
         for (const [task, release] of this._pendingTaskMemoryReleases) {
             if (!task._fullyLoaded || task._corrupted) {
                 this.cancelBackgroundTaskMemoryRelease(task);
+                continue;
+            }
+            if (task.task_status === 'waiting') {
+                waitingTasks.push(task);
                 continue;
             }
             if (release.source === 'background') {
@@ -883,14 +1436,66 @@ export class TaskManagerState {
                 const finishedAt = task.finished_at?.getTime() ?? (release.observedFinishedAt ??= now);
                 if (now - Math.max(release.trackedAt, finishedAt) < BACKGROUND_TASK_RELEASE_MS) continue;
             }
+            this.releaseIdleTaskMemory(task);
+        }
+        this.pruneIdleWaitingTasks(waitingTasks, now);
+    }
+
+    private pruneIdleWaitingTasks(tasks: TaskState[], now: number): void {
+        if (tasks.length === 0) return;
+        const directory = getTaskDirectory();
+        const indexPath = path.join(directory, 'task_list.json');
+        const parents = new Set(this.tasks.map((task) => task.parent_id));
+        const removedIds = new Set<string>();
+        for (const task of tasks) {
+            if (
+                task.task_status !== 'waiting' ||
+                now - task.lastTaskMemoryActivityAt < TASK_MEMORY_SWEEP_MS ||
+                this.isTaskMemoryProtected(task) ||
+                parents.has(task.task_id) ||
+                (task._fullyLoaded && !task.isEmptyWaitingTask)
+            ) {
+                continue;
+            }
             try {
-                if (this.tryReleaseTaskMemory(task)) {
+                if (task.idlePruneAllowed && this._locallyCreatedTasks.has(task)) {
+                    const file = path.join(directory, `${task.task_id}.json`);
+                    const revision = taskFileRevision(file);
+                    // Parse outside the lock, then check both the file revision and the latest protections.
+                    if (
+                        isEmptyWaitingTaskFile(file) &&
+                        withTaskIndexLock(indexPath, () =>
+                            removeTaskJsonUnderIndexLock(
+                                directory,
+                                task.task_id,
+                                (currentFile) =>
+                                    taskFileRevision(currentFile) === revision &&
+                                    !hasSharedWaitingTaskInput(currentFile, TASK_VIEW_HEARTBEAT_TIMEOUT_MS)
+                            )
+                        )
+                    ) {
+                        removedIds.add(task.task_id);
+                        logger.info(`Removed empty idle task ${task.task_id}`);
+                    }
+                }
+                if (!removedIds.has(task.task_id) && !task._dirty && task.unload()) {
                     this.cancelBackgroundTaskMemoryRelease(task);
+                    BrowserManager.removeController(task.task_id);
+                    this._onTaskMemoryReleased?.(task.task_id);
                 }
             } catch (error) {
-                logger.warn(`Failed to unload background task ${task.task_id}: ${error}`);
+                if (!isTaskIndexLocked(error)) logger.warn(`Failed to remove idle task ${task.task_id}: ${error}`);
             }
         }
+        if (removedIds.size === 0) return;
+        this.finishTaskRemoval(directory, removedIds);
+        this.trackPendingWrite(
+            this._writeTaskList(directory, indexPath).catch((error) => {
+                logger.warn(`Failed to persist idle task removal: ${error}`);
+                this.save();
+            })
+        );
+        for (const taskId of removedIds) this._onTaskMemoryReleased?.(taskId);
     }
 
     /**
@@ -961,6 +1566,24 @@ export class TaskManagerState {
 
         // 创建任务
         const task = this.createTask(options?.model, { taskName: options?.taskName, background: true });
+        try {
+            await this.initializeAgentTask(task, agentDecl, activeMode, workspace, prompt, options);
+            return task;
+        } catch (error) {
+            if (task.task_status === 'waiting') task.stop('system');
+            throw error;
+        }
+    }
+
+    /** 把新建的后台任务配置到并提交首条消息；失败由调用方回收半成品任务。 */
+    private async initializeAgentTask(
+        task: TaskState,
+        agentDecl: AgentDecl,
+        activeMode: ModeDecl,
+        workspace: string,
+        prompt: string,
+        options: Parameters<TaskManagerState['dispatchPromptToAgent']>[3]
+    ): Promise<void> {
         if (options?.reasoningEffort !== undefined) {
             task.reasoningEffort = options.reasoningEffort;
         }
@@ -988,9 +1611,8 @@ export class TaskManagerState {
         await task.hooks.noticeBeforeTaskStart({ task });
 
         // 提交用户消息
-        await task.submitUserMessage(prompt);
-
-        return task;
+        const submission = await task.submitUserMessage(prompt);
+        if (submission.status === 'error' && task.task_status === 'waiting') task.stop('system');
     }
     /**
      * Create a sub-task for tool isolation (新增方法)
@@ -1015,17 +1637,75 @@ export class TaskManagerState {
             return [];
         }
 
-        const removedIds = new Set<string>();
-        this._removeTaskRecursive(taskId, removedIds);
+        const subtree: TaskState[] = [];
+        const visited = new Set<string>();
+        const visit = (task: TaskState) => {
+            if (visited.has(task.task_id)) return;
+            visited.add(task.task_id);
+            for (const child of this.tasks) {
+                if (child.parent_id === task.task_id) visit(child);
+            }
+            subtree.push(task);
+        };
+        visit(taskToRemove);
+        return this.removeTasks(subtree);
+    }
 
-        if (removedIds.size > 0) {
-            this.tasks = this.tasks.filter((t) => !removedIds.has(t.task_id));
-            this.publishTaskListUpdate();
-            // 即使某个任务文件删除失败，也不能在合并磁盘索引时把已明确删除的任务重新加回来。
-            // 文件保留后仍可由手动恢复流程重新发现。
-            this.saveSync({ excludedTaskIds: removedIds });
+    private removeTasks(tasks: readonly TaskState[], includeUnindexed = false): string[] {
+        const directory = getTaskDirectory();
+        const indexPath = path.join(directory, 'task_list.json');
+        const knownIds = new Set(tasks.map((task) => task.task_id));
+        const removedIds = new Set<string>();
+        try {
+            // Acquire once before mutating the tree, and hold through the index replacement.
+            withTaskIndexLock(indexPath, () => {
+                const taskIds = new Set(knownIds);
+                if (includeUnindexed) {
+                    for (const file of listTaskFiles(directory, new Set())) taskIds.add(path.basename(file, '.json'));
+                }
+                try {
+                    for (const taskId of taskIds) {
+                        if (removeTaskJsonUnderIndexLock(directory, taskId)) removedIds.add(taskId);
+                    }
+                } finally {
+                    if (removedIds.size > 0 || includeUnindexed) {
+                        this._pendingTaskIndexes.add(directory);
+                        this._commitTaskIndex(directory, indexPath, { excludedTaskIds: removedIds });
+                    }
+                }
+            });
+        } finally {
+            // Runtime shutdown and recursive artifact cleanup can run after releasing the shared lock.
+            this.finishTaskRemoval(directory, removedIds);
+            if (
+                this._pendingTaskIndexes.has(directory) ||
+                (removedIds.size > 0 && this.tasks.some((task) => task._dirty))
+            ) {
+                this.save();
+            }
         }
-        return Array.from(removedIds);
+        return Array.from(removedIds).filter((taskId) => knownIds.has(taskId));
+    }
+
+    private finishTaskRemoval(directory: string, removedIds: Set<string>): void {
+        if (!removedIds.size) return;
+        const removedTasks = new Map<string, TaskState>();
+        this.tasks = this.tasks.filter((task) => {
+            if (!removedIds.has(task.task_id)) return true;
+            this._deletedTasks.add(task);
+            removedTasks.set(task.task_id, task);
+            return false;
+        });
+        this.publishTaskListUpdate();
+        for (const taskId of Array.from(removedIds).reverse()) {
+            const task = removedTasks.get(taskId);
+            try {
+                if (task) this.releaseRemovedTaskResources(task);
+            } finally {
+                task?.disposeRemovedTask();
+                removeTaskArtifacts(directory, taskId);
+            }
+        }
     }
 
     /**
@@ -1039,60 +1719,51 @@ export class TaskManagerState {
             return false;
         }
 
-        this.tasks = this.tasks.filter((candidate) => candidate.task_id !== taskId);
-        this.cancelBackgroundTaskMemoryRelease(task);
-        this.publishTaskListUpdate();
-        BrowserManager.removeController(taskId);
-        // 损坏任务的 .json 文件仍保留在磁盘上（供 /recover 恢复），因此本次合并必须
-        // 显式排除它；其他进程写入的有效任务条目仍应保留。
-        this.saveSync({ excludedTaskIds: new Set([taskId]) });
-        return true;
+        const removeEntry = () => {
+            if (this.peekTask(taskId) !== task || !task._corrupted) return false;
+            // 保留原任务文件供 /recover 使用，仅剔除索引条目。
+            this.saveTaskListSync({ excludedTaskIds: new Set([taskId]) });
+            this.tasks = this.tasks.filter((candidate) => candidate !== task);
+            this.cancelBackgroundTaskMemoryRelease(task);
+            this.publishTaskListUpdate();
+            BrowserManager.removeController(taskId);
+            return true;
+        };
+        try {
+            return removeEntry();
+        } catch (error) {
+            if (!isTaskIndexLocked(error)) throw error;
+            if (!this._pendingCorruptedRemovals.has(task)) {
+                this._pendingCorruptedRemovals.add(task);
+                void retryTaskIndexOperation(removeEntry)
+                    .catch((failure) => logger.warn(`Failed to remove corrupt task ${taskId} from index: ${failure}`))
+                    .finally(() => this._pendingCorruptedRemovals.delete(task));
+            }
+            return false;
+        }
     }
 
-    private _removeTaskRecursive(taskId: string, removedIds: Set<string>) {
-        const task = this.tasks.find((candidate) => candidate.task_id === taskId);
-        if (!task || removedIds.has(taskId)) return;
-
+    private releaseRemovedTaskResources(task: TaskState): void {
         this.cancelBackgroundTaskMemoryRelease(task);
-        task.ensureLoaded();
-        if (!task._corrupted) {
-            task.stop('system');
-        }
-
-        const children = this.tasks.filter((t) => t.parent_id === taskId);
-        for (const child of children) {
-            this._removeTaskRecursive(child.task_id, removedIds);
-        }
-
-        task.cleanup();
-        deleteTaskTodos(taskId);
+        this.stopDiscardedTask(task);
+        deleteTaskTodos(task.task_id);
         // 释放该任务的 BrowserController，避免 CDP 会话与 debugger listener 残留到进程结束
-        BrowserManager.removeController(taskId);
-        removedIds.add(taskId);
+        BrowserManager.removeController(task.task_id);
+    }
+
+    private stopDiscardedTask(task: TaskState): void {
+        try {
+            if (task._fullyLoaded && !task._corrupted) task.stop('system');
+        } catch (error) {
+            logger.warn(`Failed to stop discarded task ${task.task_id}: ${error}`);
+        }
     }
 
     /**
      * Remove all tasks from the task manager
      */
     clearAllTasks(): string[] {
-        const removedIds = this.tasks.map((task) => task.task_id);
-        for (const task of this.tasks) {
-            this.cancelBackgroundTaskMemoryRelease(task);
-            // 懒加载任务并未实际运行（status 已转为 failed），跳过 stop()
-            // 以避免不必要的 ensureLoaded() 触发全量磁盘读取。
-            // cleanup() 和 deleteTaskTodos() 仍会正常清理磁盘文件。
-            if (task._fullyLoaded) {
-                task.stop('system');
-            }
-            task.cleanup();
-            deleteTaskTodos(task.task_id);
-            BrowserManager.removeController(task.task_id);
-        }
-        this.tasks = [];
-        this.publishTaskListUpdate();
-        this.cleanupOldTaskFiles();
-        this.saveSync();
-        return removedIds;
+        return this.removeTasks(this.tasks, true);
     }
 
     /**

@@ -2,12 +2,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { jest } from '@jest/globals';
+import yauzl from 'yauzl';
+import { pauseTaskFileWrite } from '../../pause-task-file-write.js';
 import { TaskManagerState, TaskState } from '../../../main/aikernel/states/tasks.js';
 import { AssistantMessage, ToolCall, ToolCallMessagePart, UserMessage } from '../../../main/aikernel/messages.js';
 import { resolveVisibleToolResultContent } from '../../../main/aikernel/tool-result-content.js';
 import { GoalStates } from '../../../main/aikernel/goal/state.js';
 import { getGoalExtension } from '../../../main/aikernel/goal/task-extension.js';
-import { setCustomOpendeskDirectory } from '../../../main/utils/setting.js';
+import { getTaskDirectory, setCustomOpendeskDirectory } from '../../../main/utils/setting.js';
 import { exportTaskBundle, importTaskEntries } from '../../../main/aikernel/task/transfer.js';
 
 import { readTaskImportFile, type TaskImportPreview } from '../../../main/utils/task-bundle.js';
@@ -60,7 +62,8 @@ describe('task transfer persistence', () => {
 
     test('commits all selected tasks with one index write and notification', async () => {
         const { destination, entries } = await prepare(source(20));
-        const writeIndex = jest.spyOn(destination as any, 'saveTaskListSync');
+        const renames = jest.spyOn(fs, 'renameSync');
+        const indexPath = path.join(directory, 'tasks', 'task_list.json');
         const notify = jest.spyOn(destination, 'publishTaskListUpdate');
         expect(
             await importTaskEntries(
@@ -70,7 +73,7 @@ describe('task transfer persistence', () => {
                 '/new/work'
             )
         ).toBe(22);
-        expect(writeIndex).toHaveBeenCalledTimes(1);
+        expect(renames.mock.calls.filter(([, target]) => target === indexPath)).toHaveLength(1);
         expect(notify).toHaveBeenCalledTimes(1);
         expect(
             TaskManagerState.load()!
@@ -219,36 +222,24 @@ describe('task transfer persistence', () => {
         existing.task_name = 'existing';
         existing._dirty = true;
         destination.tasks.push(existing);
-        const rename = fs.promises.rename;
-        let release!: () => void;
-        const blocked = new Promise<void>((resolve) => {
-            release = resolve;
-        });
-        let entered!: () => void;
-        const waiting = new Promise<void>((resolve) => {
-            entered = resolve;
-        });
-        let failFirst = true;
+        const write = pauseTaskFileWrite(path.join(getTaskDirectory(), `${existing.task_id}.json`));
         const cause = Object.assign(new Error('temporarily locked pending index'), {
             code: 'EPERM',
             syscall: 'rename'
         });
-        jest.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
-            if (failFirst && String(to).endsWith('task_list.json')) {
-                failFirst = false;
-                entered();
-                await blocked;
-                // The async writer retries; keeping this path blocked exhausts that writer's own retry budget.
-                throw cause;
-            }
-            if (String(to).endsWith('task_list.json')) throw cause;
-            return rename(from, to);
+        const renameSync = fs.renameSync;
+        let failures = 0;
+        jest.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+            // Exhaust the pending writer's retry budget before allowing the import to retry.
+            if (String(to).endsWith('task_list.json') && failures++ < 41) throw cause;
+            return renameSync(from, to);
         });
         const background = destination.flushAllPendingSaves().catch(() => {});
-        await waiting;
+        await write.reached;
         const importing = importTaskEntries(entries, ['parent'], destination, '/new/work');
-        release();
+        write.resume();
         await background;
+        write.restore();
         expect(await importing).toBe(1);
         expect(TaskManagerState.load()!.tasks.map((task) => task.task_name)).toEqual(['existing', 'parent']);
     });
@@ -384,6 +375,33 @@ describe('task transfer persistence', () => {
         });
         expect(loaded.task_status).toBe('stopped');
         expect(getGoalExtension(loaded).state.schedulerLease).toBeUndefined();
+    });
+
+    test('exports a v1 bundle when the memory review marker is the only artifact', async () => {
+        const artifactDirectory = path.join(directory, 'artifacts', 'parent');
+        fs.mkdirSync(artifactDirectory, { recursive: true });
+        fs.writeFileSync(path.join(artifactDirectory, '.memory-review-attempted'), '');
+        const file = path.join(directory, 'backup.zip');
+        await exportTaskBundle(source(), ['parent'], file);
+
+        const zip = await yauzl.openPromise(file, { autoClose: false });
+        try {
+            const names: string[] = [];
+            let version: number | undefined;
+            for await (const entry of zip.eachEntry()) {
+                names.push(entry.fileName);
+                if (entry.fileName === 'manifest.json') {
+                    const stream = await zip.openReadStreamPromise(entry);
+                    const chunks: Buffer[] = [];
+                    for await (const chunk of stream) chunks.push(chunk);
+                    version = JSON.parse(Buffer.concat(chunks).toString('utf8')).version;
+                }
+            }
+            expect(names.sort()).toEqual(['manifest.json', 'tasks/child.json', 'tasks/parent.json']);
+            expect(version).toBe(1);
+        } finally {
+            zip.close();
+        }
     });
 
     test('v2 bundle carries artifacts, restores them under the new task id, and rewrites relative paths', async () => {

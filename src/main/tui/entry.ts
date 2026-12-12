@@ -146,6 +146,8 @@ export class OpenDeskTUI {
     private unsubscribeSkillRefresh?: () => void;
 
     public activeTaskId?: string;
+    private stopTaskMemorySweep?: () => void;
+    private releaseWaitingTaskView?: () => void;
     private taskOutputDisplayLevels = new Map<string, OutputDisplayLevel>();
     /** 首条消息提交前，为随后创建的任务暂存显示层级。 */
     private pendingOutputDisplayLevel?: OutputDisplayLevel;
@@ -1237,11 +1239,12 @@ export class OpenDeskTUI {
             taskName: this.pendingTaskName ?? undefined
         });
         this.pendingTaskName = null;
-        await this.initTaskHarness(task);
-        await task.rebuildSystemPrompt();
+        await task.withTaskMemoryRetained(async () => {
+            await this.initTaskHarness(task);
+            await task.rebuildSystemPrompt();
+        });
 
-        this.activeTaskId = task.task_id;
-        this.taskView.taskState = task;
+        this.setActiveTask(task);
         this.bindOutputDisplayLevelToTask(task.task_id, { consumePending: true });
         this.taskView.clearMessages();
         this.updateGoalPanelFromTask(task);
@@ -1264,18 +1267,31 @@ export class OpenDeskTUI {
         return this.activeTaskId;
     }
 
+    private setActiveTask(task?: TaskState): void {
+        const previousTask = this.taskView.taskState;
+        if (previousTask !== task) {
+            const releaseNext =
+                task?.task_status === 'waiting' ? this.taskManagerState.protectWaitingTaskInput(task) : undefined;
+            this.releaseWaitingTaskView?.();
+            this.releaseWaitingTaskView = releaseNext;
+            if (previousTask) previousTask.lastTaskMemoryActivityAt = Date.now();
+        }
+        this.activeTaskId = task?.task_id;
+        this.taskView.taskState = task;
+    }
+
     /**
      * 清除当前活跃任务的视图状态（用于任务被外部删除时）
      */
     clearActiveTask() {
-        this.taskView.taskState = undefined;
+        const taskId = this.activeTaskId;
+        this.setActiveTask();
         this.taskView.clearMessages();
         this.todoList.clear();
-        if (this.activeTaskId) {
-            this.goalEvaluationInProgressByTask.delete(this.activeTaskId);
-            this.taskOutputDisplayLevels?.delete(this.activeTaskId);
+        if (taskId) {
+            this.goalEvaluationInProgressByTask.delete(taskId);
+            this.taskOutputDisplayLevels?.delete(taskId);
         }
-        this.activeTaskId = undefined;
         this.pendingOutputDisplayLevel = undefined;
         const configuredOutputDisplayLevel = getConfiguredOutputDisplayLevel();
         this.taskView.setOutputDisplayLevel(configuredOutputDisplayLevel);
@@ -1298,7 +1314,7 @@ export class OpenDeskTUI {
             return;
         }
 
-        await this.taskManagerState.refreshLazyTaskSystemPrompt(task);
+        await task.withTaskMemoryRetained(() => this.taskManagerState.refreshLazyTaskSystemPrompt(task));
         task.ensureValidModelOrFallback();
 
         // 先停止计时器并保存旧任务的累计时间（在 activeTaskId 切换之前）
@@ -1313,8 +1329,7 @@ export class OpenDeskTUI {
         }
 
         // 切换到新任务
-        this.activeTaskId = task.task_id;
-        this.taskView.taskState = task;
+        this.setActiveTask(task);
         this.bindOutputDisplayLevelToTask(task.task_id);
         this.taskView.clearMessages();
         this.updateGoalPanelFromTask(task);
@@ -1424,8 +1439,7 @@ export class OpenDeskTUI {
     }
 
     public followRunningTask(task: TaskState): void {
-        this.activeTaskId = task.task_id;
-        this.taskView.taskState = task;
+        this.setActiveTask(task);
         this.bindOutputDisplayLevelToTask(task.task_id);
         this.taskView.clearMessages();
         this.taskView.rebuildFromHistory();
@@ -1534,6 +1548,10 @@ export class OpenDeskTUI {
         const resumeTaskId = this.activeTaskId;
 
         try {
+            this.stopTaskMemorySweep?.();
+            this.stopTaskMemorySweep = undefined;
+            this.releaseWaitingTaskView?.();
+            this.releaseWaitingTaskView = undefined;
             this.unsubscribeStatusBarSettingRefresh();
             this.unsubscribeApplicationFeatures?.();
             this.unsubscribeApplicationFeatures = undefined;
@@ -1581,28 +1599,31 @@ export class OpenDeskTUI {
         const expectedTurnId = steeringTask?.getSteeringTurnId();
         const createsTask = this.taskView.taskState === undefined;
         if (this.taskView.taskState === undefined) {
-            this.taskView.taskState = this.taskManagerState.createTask(this.model, {
+            const task = this.taskManagerState.createTask(this.model, {
                 taskName: this.singleShot ? this.cliTaskName : (this.pendingTaskName ?? undefined)
             });
+            this.setActiveTask(task);
             this.pendingTaskName = null;
-            await this.initTaskHarness(this.taskView.taskState);
-            await this.taskView.taskState.rebuildSystemPrompt();
+            await this.initTaskHarness(task);
+            await task.rebuildSystemPrompt();
 
             if (this.profilePath) {
-                this.taskView.taskState.profiler = new TaskProfiler(this.taskView.taskState.task_id);
+                task.profiler = new TaskProfiler(task.task_id);
             }
 
             // 绑定到新任务的队列
-            this.inputArea.bindToTaskQueue(this.taskView.taskState.task_id, this.taskView.taskState.message_queue);
+            this.inputArea.bindToTaskQueue(task.task_id, task.message_queue);
         }
 
-        const taskId = this.taskView.taskState.task_id;
+        const submittingTask = this.taskView.taskState;
+        if (!submittingTask) return;
+        const taskId = submittingTask.task_id;
         this.activeTaskId = taskId;
         this.bindOutputDisplayLevelToTask(taskId, { consumePending: createsTask });
         this.syncTaskName();
         this.undoStacks?.delete(taskId);
 
-        if (await this.submitActiveGoalSupplementIfNeeded(this.taskView.taskState, request)) {
+        if (await this.submitActiveGoalSupplementIfNeeded(submittingTask, request)) {
             return;
         }
 
@@ -2535,6 +2556,10 @@ export class OpenDeskTUI {
         );
 
         this.tui.start();
+        this.stopTaskMemorySweep ??= this.taskManagerState.startTaskMemorySweep(
+            undefined,
+            (taskId) => taskId === this.taskView.taskState?.task_id
+        );
 
         // Attach a direct input listener to TUI FIRST, to hijack Ctrl+C before Editor gets it!
         this.tui.addInputListener((data) => {

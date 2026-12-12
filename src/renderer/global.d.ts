@@ -264,8 +264,22 @@ declare global {
             forkTask: (taskId: string, upToMessageId?: string) => Promise<any>;
             compactTask: (taskId: string) => Promise<any>;
             renameTask: (taskId: string, newName: string) => Promise<any>;
-            getTaskView: () => Promise<{ favorited_tasks: string[]; legacy_favorites_migrated: boolean }>;
+            getTaskView: () => Promise<{
+                favorited_tasks: string[];
+                legacy_favorites_migrated: boolean;
+                /** 收起的工作空间分组（workspace:<path>）；缺省表示还没有记录，侧栏默认只展开第一个 */
+                collapsed_workspace_groups?: string[];
+                /** 时间视图里"置顶"分组是否收起（今天/更早不落盘） */
+                collapsed_pinned: boolean;
+                /** 上次选的分组口径；缺省表示还没有记录，侧栏按时间视图启动 */
+                default_view?: 'time' | 'workspace';
+            }>;
             toggleFavoriteTask: (taskId: string) => Promise<{ favorited_tasks: string[] }>;
+            saveCollapsedGroups: (
+                collapsedWorkspaceGroups: string[] | undefined,
+                collapsedPinned: boolean
+            ) => Promise<void>;
+            saveDefaultView: (view: 'time' | 'workspace') => Promise<void>;
             migrateLegacyFavorites: (
                 taskIds: string[]
             ) => Promise<{ favorited_tasks: string[]; legacy_favorites_migrated: boolean }>;
@@ -283,6 +297,10 @@ declare global {
             removePendingUserInput: (taskId: string, inputId: string) => Promise<void>;
             movePendingUserInputToFront: (taskId: string, inputId: string) => Promise<void>;
             submitMessage: (taskId: string, request: unknown) => Promise<any>;
+            submitMessageResult?: (
+                taskId: string,
+                request: unknown
+            ) => Promise<{ status: 'ok' } | { status: 'error'; message: string }>;
             continueFromMessage: (taskId: string, messageId: string) => Promise<any>;
             attachToolset: (
                 taskId: string,
@@ -291,12 +309,16 @@ declare global {
             ) => Promise<any>;
             setSystemPrompt: (taskId: string, prompt: unknown) => Promise<any>;
             getTaskList: () => Promise<any[]>;
-            getFullTask: (taskId: string) => Promise<any>;
+            getFullTask: (taskId: string, subscriptionId?: string | null) => Promise<any>;
+            renewTaskViewMemory: (taskId: string, subscriptionId?: string | null) => Promise<boolean>;
+            setTaskDraftPresence: (taskId: string, present: boolean, scope: 'main' | 'application') => Promise<void>;
+            reconcileTaskDrafts: (taskIds: string[], scope: 'main' | 'application') => Promise<void>;
             getContextDiagnostics: (taskId: string) => Promise<any>;
             subscribeTaskUpdate: (
                 taskId: string,
                 callback: (progress: unknown) => void,
-                fromTaskView?: boolean
+                fromTaskView?: boolean,
+                heartbeatFromThisFrame?: boolean
             ) => Promise<any>;
             unsubscribeTaskUpdate: (taskId: string, subscriptionId: string) => Promise<void>;
         };

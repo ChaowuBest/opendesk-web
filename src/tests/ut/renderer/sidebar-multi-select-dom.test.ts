@@ -450,6 +450,7 @@ describe('sidebar multi-select', () => {
         subscriber([{ task_id: 'a', task_name: 'A', created_at: Date.now(), updated_at: Date.now() }]);
 
         expect(sidebar._multiSelectIds).toEqual(new Set(['a']));
+        expect(window.globalControlAPI.removeTaskViewCache).toHaveBeenCalledWith('b', true);
     });
 
     test('确认弹窗打开期间 Esc 不退出多选', async () => {

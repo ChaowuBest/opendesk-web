@@ -62,37 +62,20 @@ function executeRecoverTasks(tui: OpenDeskTUI): void {
 
         setTimeout(() => {
             try {
-                const recovered = TaskManagerState.rebuildTaskListFromDirectory();
+                const recovered = TaskManagerState.rebuildTaskListFromDirectory({ includeDeletionMarked: true });
+                const tasks = recovered?.tasks ?? [];
                 progress.hide();
+                tui.taskManagerState.adoptRecoveredTasks(tasks);
+                tui.clearActiveTask();
 
-                if (recovered && recovered.tasks.length > 0) {
-                    tui.taskManagerState.tasks = recovered.tasks;
-                    for (const task of tui.taskManagerState.tasks) {
-                        task.task_manager_state = tui.taskManagerState;
-                    }
-                    tui.taskManagerState.publishTaskListUpdate();
-
-                    tui.clearActiveTask();
-
-                    logger.info(`/recover tasks: ${recovered.tasks.length} task(s) recovered`);
-                    const info = new InfoOverlay(tui, {
-                        title: t('recover.task.complete.title'),
-                        message: t('recover.task.complete.message', { count: recovered.tasks.length }),
-                        closeLabel: t('common.close')
-                    });
-                    info.show();
-                } else {
-                    tui.taskManagerState.tasks = [];
-                    tui.clearActiveTask();
-                    tui.taskManagerState.publishTaskListUpdate();
-
-                    const info = new InfoOverlay(tui, {
-                        title: t('recover.task.empty.title'),
-                        message: t('recover.task.empty.message'),
-                        closeLabel: t('common.close')
-                    });
-                    info.show();
-                }
+                if (tasks.length) logger.info(`/recover tasks: ${tasks.length} task(s) recovered`);
+                new InfoOverlay(tui, {
+                    title: tasks.length ? t('recover.task.complete.title') : t('recover.task.empty.title'),
+                    message: tasks.length
+                        ? t('recover.task.complete.message', { count: tasks.length })
+                        : t('recover.task.empty.message'),
+                    closeLabel: t('common.close')
+                }).show();
             } catch (err) {
                 progress.hide();
                 const msg = err instanceof Error ? err.message : String(err);

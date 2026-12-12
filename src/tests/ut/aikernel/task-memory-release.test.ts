@@ -10,58 +10,48 @@ function createManager(...tasks: Pick<TaskState, 'task_id' | 'unload'>[]) {
 }
 
 describe('releaseTaskMemory', () => {
-    test('rejects malformed IDs before touching tasks or host caches', () => {
-        const clear = jest.fn();
+    test('rejects malformed IDs before touching tasks', () => {
         const manager = createManager();
-        expect(releaseTaskMemory(null, manager, clear)).toEqual({
+        expect(releaseTaskMemory(null, manager)).toEqual({
             status: 'error',
             message: 'taskId must be a string'
         });
         expect(manager.peekTask).not.toHaveBeenCalled();
         expect(manager.requestTaskMemoryRelease).not.toHaveBeenCalled();
-        expect(clear).not.toHaveBeenCalled();
     });
 
-    test('a missing task is an idempotent success without altering host caches', () => {
-        const clear = jest.fn();
+    test('a missing task is an idempotent success', () => {
         const manager = createManager();
-        expect(releaseTaskMemory('deleted', manager, clear)).toEqual({
+        expect(releaseTaskMemory('deleted', manager)).toEqual({
             status: 'ok',
             data: { released: false }
         });
         expect(manager.requestTaskMemoryRelease).not.toHaveBeenCalled();
-        expect(clear).not.toHaveBeenCalled();
     });
 
-    test('clears the rendered cache before unloading only the requested task', () => {
-        const events: string[] = [];
+    test('unloads only the requested task without loading it', () => {
         const other = { task_id: 'other', unload: jest.fn(() => true) };
         const task = {
             task_id: 'target',
             ensureLoaded() {
                 throw new Error('releasing must not reload a task');
             },
-            unload() {
-                events.push('unload');
-                return true;
-            }
+            unload: jest.fn(() => true)
         };
-        expect(releaseTaskMemory('target', createManager(other, task), (id) => events.push(`clear:${id}`))).toEqual({
+        expect(releaseTaskMemory('target', createManager(other, task))).toEqual({
             status: 'ok',
             data: { released: true }
         });
-        expect(events).toEqual(['clear:target', 'unload']);
+        expect(task.unload).toHaveBeenCalledTimes(1);
         expect(other.unload).not.toHaveBeenCalled();
     });
 
     test('keeps the unload result when a task is already unloaded or cannot be released', () => {
-        const clear = jest.fn();
         const task = { task_id: 'target', unload: jest.fn(() => false) };
-        expect(releaseTaskMemory('target', createManager(task), clear)).toEqual({
+        expect(releaseTaskMemory('target', createManager(task))).toEqual({
             status: 'ok',
             data: { released: false }
         });
-        expect(clear).toHaveBeenCalledWith('target');
     });
 
     test('does not turn an unloading failure into a successful release', () => {
@@ -72,6 +62,6 @@ describe('releaseTaskMemory', () => {
                 throw failure;
             }
         };
-        expect(() => releaseTaskMemory('target', createManager(task), () => {})).toThrow(failure);
+        expect(() => releaseTaskMemory('target', createManager(task))).toThrow(failure);
     });
 });

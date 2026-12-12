@@ -634,6 +634,22 @@ export class ChannelMessageRouter {
 
         const task = this.taskManagerState.createTask(model, { background: true });
 
+        try {
+            await this.initializeSessionTask(task, message, runtime, workspace);
+            return task;
+        } catch (error) {
+            if (task.task_status === 'waiting') task.stop('system');
+            throw error;
+        }
+    }
+
+    /** 把新建的渠道任务配置到可接收消息的状态；失败由调用方回收半成品任务。 */
+    private async initializeSessionTask(
+        task: TaskState,
+        message: InboundChannelMessage,
+        runtime: AccountRuntime | undefined,
+        workspace: string
+    ): Promise<void> {
         // 未指定或选择 main 时保留 TaskState 默认的主 Agent；无效 agentId 由 TaskState 回退主 Agent。
         const effectiveAgentId = runtime?.agentId && runtime.agentId !== 'main' ? runtime.agentId : undefined;
         if (effectiveAgentId) {
@@ -676,8 +692,6 @@ export class ChannelMessageRouter {
         // 渠道交互归属由本轮 turn 现场声明（见 submitAndWaitForReply），此处只登记出口。
         this.registry.bind(message.channelId, message.accountId, replyTarget, task.task_id);
         this.onChannelTaskBound?.(task, this.sessionRef(message.channelId, message.accountId, replyTarget));
-
-        return task;
     }
 
     /**

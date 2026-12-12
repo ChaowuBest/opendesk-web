@@ -415,7 +415,7 @@ export async function attachToSubTask(options: AttachToSubTaskOptions): Promise<
     // 如果子任务已结束，需要重新启动它
     if (wasFinished) {
         // submitUserMessage 会重置任务状态并重新启动任务
-        const submission = await subTask.withTaskMemoryRetained(() => subTask.submitUserMessage(message));
+        const submission = await subTask.submitUserMessage(message);
         if (submission?.status === 'error') {
             const messageArgs = Object.fromEntries(
                 Object.entries(submission.messageArgs ?? {}).map(([key, value]) => [key, String(value)])

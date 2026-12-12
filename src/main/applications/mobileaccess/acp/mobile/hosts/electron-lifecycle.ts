@@ -12,7 +12,11 @@
 /** Keep an approved Electron quit pending while the background service drains.
  * The retried before-quit event passes through to the normal plugin and window cleanup.
  */
-export function createMobileQuitBarrier(close: () => Promise<void>, retryQuit: () => void): () => boolean {
+export function createMobileQuitBarrier(
+    close: () => Promise<void>,
+    retryQuit: () => void,
+    reportError?: (error: unknown) => void
+): () => boolean {
     let closing = false;
     let released = false;
     function release(): void {
@@ -23,7 +27,13 @@ export function createMobileQuitBarrier(close: () => Promise<void>, retryQuit: (
         if (released) return false;
         if (!closing) {
             closing = true;
-            void close().then(release, release);
+            void close().then(release, (error) => {
+                try {
+                    reportError?.(error);
+                } finally {
+                    release();
+                }
+            });
         }
         return true;
     };

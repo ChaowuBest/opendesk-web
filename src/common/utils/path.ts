@@ -21,22 +21,29 @@ export function normalizeDriveRootPath(filePath: string): string {
     return DRIVE_ROOT_RE.test(filePath) ? filePath.slice(1) : filePath;
 }
 
-// Dynobox 沙箱把宿主磁盘镜像为虚拟卷根下的单字母目录（Z:\C\foo ↔ 宿主 C:\foo）。
-// 沙箱内命令的产物路径是虚拟视图，任务结束后卷已卸载，直接点击无法跳转。
-// 沙箱卷固定挂载在 Z: 盘，因此只改写 Z: 开头的路径。
-const SANDBOX_VIRTUAL_PATH_RE = /^(?:[Zz]):[/\\]([A-Za-z])([/\\].*)?$/;
+// Windows 上各种"把宿主盘符挂在某个根下"的视图路径，斜杠分隔：
+//   Git Bash / MSYS2  "/c/Projects/a.ts"     → "C:/Projects/a.ts"
+//   WSL 侧抄出        "/mnt/c/Projects/a.ts" → "C:/Projects/a.ts"
+//   Dynobox automount "/C/Projects/a.ts"     → "C:/Projects/a.ts"（沙箱内看到的恒等视图）
+// 这些形式在 POSIX 平台都是合法绝对路径（顶层可能真有 /c、/mnt 目录），只有 Windows
+// 上才确定是宿主盘符误写，故平台判定由调用方显式传入，避免误伤 POSIX 真实路径。
+const VIRTUAL_DRIVE_PATH_RE = /^\/(?:mnt\/)?([A-Za-z])\//;
 
 /**
- * 将沙箱虚拟路径还原为宿主真实路径："Z:\C\Users\a.txt" → "C:\Users\a.txt"。
- * 仅当路径形如 "Z:<sep><单个盘符字母><sep...>" 时改写（第二段必须是单独的
- * 盘符字母），避免误伤宿主机上真实存在的 "Z:\CORS\..." 之类目录。
- * 纯字符串处理，无 IO；非沙箱路径原样返回。
+ * 规范化"虚拟盘符视图"路径为宿主盘符路径："/c/Projects/a.ts"、"/mnt/c/..."、
+ * "/C/Projects/a.ts" 均还原为 "C:/Projects/a.ts"。
+ * 与上面的 normalizeDriveRootPath 分工：normalizeDriveRootPath 处理误写成 "/C:/foo" 的
+ * 盘符根路径（盘符后紧跟冒号），本函数处理盘符被挂在某个根下的视图路径（盘符后紧跟斜杠）。
+ * Windows 上这些形式都不是合法宿主路径，直接做存在性校验会按"当前盘根目录下的 c 目录"
+ * 解析而误报不存在（模型常从 bash 环境抄来这种写法）。
+ * 非 Windows 或不符合该形式（如 "/cygdrive/c/..."、"C:/foo"）时原样返回；纯字符串处理，无 IO。
  */
-export function sandboxPathToHostPath(filePath: string): string {
-    const match = SANDBOX_VIRTUAL_PATH_RE.exec(filePath);
+export function normalizeVirtualDrivePath(filePath: string, isWindows: boolean): string {
+    if (!isWindows) return filePath;
+    const match = VIRTUAL_DRIVE_PATH_RE.exec(filePath);
     if (!match) return filePath;
-    const rest = match[2] ? match[2].slice(1) : '';
-    return `${match[1].toUpperCase()}:\\${rest}`;
+    // "/mnt/c/rest" 比 "/c/rest" 多两段前缀，剥掉后再接盘符
+    return `${match[1].toUpperCase()}:${filePath.slice(match[0].length - 1)}`;
 }
 
 /**
