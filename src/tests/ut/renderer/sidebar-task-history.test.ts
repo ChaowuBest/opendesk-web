@@ -63,6 +63,8 @@ describe('sidebar task history', () => {
         collapsed_workspace_groups: undefined as string[] | undefined,
         /** 时间视图"置顶"分组的收起态替身；今天/更早不落盘，所以这里只有这一个布尔 */
         collapsed_pinned: false,
+        /** 用户上次选的分组口径；undefined 复刻"还没有记录"，侧栏按时间视图启动 */
+        default_view: undefined as 'time' | 'workspace' | undefined,
         /**
          * 主进程侧的任务树（id -> parent_id）。主进程启动时任务表已完整，
          * 迁移不依赖渲染进程是否已收到任务列表，所以这里与 sidebar.taskList 分开维护。
@@ -73,6 +75,7 @@ describe('sidebar task history', () => {
             this.legacy_favorites_migrated = false;
             this.collapsed_workspace_groups = undefined;
             this.collapsed_pinned = false;
+            this.default_view = undefined;
             this.parentById = new Map();
         }
     };
@@ -139,8 +142,12 @@ describe('sidebar task history', () => {
                 collapsed_workspace_groups: mainProcessView.collapsed_workspace_groups
                     ? [...mainProcessView.collapsed_workspace_groups]
                     : undefined,
-                collapsed_pinned: mainProcessView.collapsed_pinned
+                collapsed_pinned: mainProcessView.collapsed_pinned,
+                default_view: mainProcessView.default_view
             }),
+            saveDefaultView: async (view: 'time' | 'workspace') => {
+                mainProcessView.default_view = view;
+            },
             saveCollapsedGroups: async (collapsedWorkspaceGroups: string[] | undefined, collapsedPinned: boolean) => {
                 // undefined 表示还没有工作空间折叠记录，替身同样保持字段缺失
                 mainProcessView.collapsed_workspace_groups = collapsedWorkspaceGroups
@@ -2512,6 +2519,64 @@ describe('sidebar task history', () => {
             finishFirstSave();
             await sidebar._collapsedGroupsSavePromise;
             saveCollapsedGroups.mockRestore();
+        }
+    });
+
+    test('启动时按主进程记录恢复分组口径，并同步首帧镜像', async () => {
+        mainProcessView.default_view = 'workspace';
+        sidebar.remove();
+        sidebar = document.createElement('main-sidebar');
+        document.body.appendChild(sidebar);
+        // 首帧镜像还没有值（本次会话首次启动），先按历史默认渲染
+        expect(storage.get('opendesk-sidebar-task-view')).toBeUndefined();
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        expect(sidebar._taskView).toBe('workspace');
+        expect(storage.get('opendesk-sidebar-task-view')).toBe('workspace');
+        expect(sidebar.querySelector('.sb-task-group.is-workspace')).toBeTruthy();
+    });
+
+    test('首帧镜像过期时以主进程记录为准', async () => {
+        // 镜像停在旧值（例如上次写盘失败，或另一个窗口改过口径）
+        storage.set('opendesk-sidebar-task-view', 'workspace');
+        mainProcessView.default_view = 'time';
+        sidebar.remove();
+        sidebar = document.createElement('main-sidebar');
+        document.body.appendChild(sidebar);
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        expect(sidebar._taskView).toBe('time');
+        expect(storage.get('opendesk-sidebar-task-view')).toBe('time');
+    });
+
+    test('切换分组口径后写回主进程并更新首帧镜像', async () => {
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        expect(sidebar._taskView).toBe('time');
+
+        sidebar.querySelector('[data-task-view="workspace"]').click();
+        await sidebar._taskViewSavePromise;
+
+        expect(sidebar._taskView).toBe('workspace');
+        expect(mainProcessView.default_view).toBe('workspace');
+        expect(storage.get('opendesk-sidebar-task-view')).toBe('workspace');
+    });
+
+    test('读取口径失败时保留首帧镜像，且不覆盖主进程', async () => {
+        storage.set('opendesk-sidebar-task-view', 'workspace');
+        const getTaskView = jest.spyOn(window.taskManagerAPI, 'getTaskView');
+        const saveDefaultView = jest.spyOn(window.taskManagerAPI, 'saveDefaultView');
+        getTaskView.mockRejectedValueOnce(new Error('task view unavailable'));
+        try {
+            sidebar.remove();
+            sidebar = document.createElement('main-sidebar');
+            document.body.appendChild(sidebar);
+            await sidebar._pinnedTasksLoadPromise;
+            expect(sidebar._taskView).toBe('workspace');
+            expect(saveDefaultView).not.toHaveBeenCalled();
+        } finally {
+            getTaskView.mockRestore();
+            saveDefaultView.mockRestore();
         }
     });
 

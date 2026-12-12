@@ -481,6 +481,78 @@ describe('TaskView.reconcile', () => {
 });
 
 // ================================================================
+// TaskView：分组口径（按工作空间 / 按时间）
+// ================================================================
+describe('TaskView 分组口径', () => {
+    let taskDirectory: string;
+
+    beforeEach(() => {
+        taskDirectory = createTempTaskDirectory();
+    });
+
+    afterEach(async () => {
+        await TaskView.flushPendingWrites();
+        cleanupTempTaskDirectory();
+    });
+
+    test('从未写入过时没有口径记录', () => {
+        const view = new TaskView();
+        view.load();
+        expect(view.defaultView).toBeUndefined();
+    });
+
+    test('保存后落盘，重新加载能读回', async () => {
+        const view = new TaskView();
+        view.load();
+        await expect(view.saveDefaultView('workspace')).resolves.toBe(true);
+        expect(view.defaultView).toBe('workspace');
+
+        const reloaded = new TaskView();
+        reloaded.load();
+        expect(reloaded.defaultView).toBe('workspace');
+    });
+
+    test('切回按时间视图后覆盖旧值', async () => {
+        const view = new TaskView();
+        view.load();
+        view.saveDefaultView('workspace');
+        view.saveDefaultView('time');
+        await TaskView.flushPendingWrites();
+
+        const reloaded = new TaskView();
+        reloaded.load();
+        expect(reloaded.defaultView).toBe('time');
+        expect(readViewFile(taskDirectory)).toEqual({ favorited_tasks: [], default_view: 'time' });
+    });
+
+    test('与置顶、折叠状态互不覆盖', async () => {
+        const view = new TaskView();
+        view.load();
+        await view.toggleFavorite('task-a');
+        await view.saveCollapsedGroups({ collapsedWorkspaceGroups: ['workspace:/a'], collapsedPinned: true });
+        await view.saveDefaultView('workspace');
+        await view.toggleFavorite('task-b');
+
+        const reloaded = new TaskView();
+        reloaded.load();
+        expect(reloaded.favoritedTasks).toEqual(['task-a', 'task-b']);
+        expect(reloaded.collapsedWorkspaceGroups).toEqual(['workspace:/a']);
+        expect(reloaded.collapsedPinned).toBe(true);
+        expect(reloaded.defaultView).toBe('workspace');
+    });
+
+    test('未知取值视为损坏数据，保护原文件', async () => {
+        writeViewFile(taskDirectory, JSON.stringify({ favorited_tasks: [], default_view: 'by-owner' }));
+        const view = new TaskView();
+        expect(() => view.load()).not.toThrow();
+        expect(view.isAvailable).toBe(false);
+        expect(view.defaultView).toBeUndefined();
+        await expect(view.saveDefaultView('time')).resolves.toBe(false);
+        expect(readViewFile(taskDirectory)).toEqual({ favorited_tasks: [], default_view: 'by-owner' });
+    });
+});
+
+// ================================================================
 // TaskView：侧栏工作空间分组的折叠状态
 // ================================================================
 describe('TaskView 分组折叠状态', () => {

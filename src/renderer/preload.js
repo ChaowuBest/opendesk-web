@@ -243,6 +243,13 @@ function exposeTaskManagerAPI() {
                 throw new Error(result.message);
             }
         },
+        saveDefaultView: async (view) => {
+            const result = await ipcRenderer.invoke('taskManager:saveDefaultView', view);
+            if (result.status !== 'ok') {
+                console.error('save default view failed', result.message);
+                throw new Error(result.message);
+            }
+        },
         migrateLegacyFavorites: async (taskIds) => {
             const result = await ipcRenderer.invoke('taskManager:migrateLegacyFavorites', taskIds);
             if (result.status !== 'ok') {

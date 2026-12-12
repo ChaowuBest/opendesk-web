@@ -15,6 +15,9 @@ import { logger } from '../../utils/logger.js';
 import { getOpendeskDirectory } from '../../utils/setting.js';
 import { atomicWriteFile } from '../../utils/temp.js';
 
+/** 任务列表的分组口径：按时间（置顶/今天/更早）或按工作空间。 */
+export type TaskViewMode = 'time' | 'workspace';
+
 /**
  * 用户对任务列表的视图偏好，落盘在配置目录的 task_view.json。
  *
@@ -36,6 +39,9 @@ import { atomicWriteFile } from '../../utils/temp.js';
  *
  * 只记置顶分组的收起态，不记时间视图的"今天/更早"：那两个分组按相对时间划分，
  * 今天的任务明天就落到"更早"，记住一个相对分组会让新任务静默不可见。
+ *
+ * 还记用户上次选的分组口径（按工作空间 / 按时间）。它同样是"怎么看任务列表"的偏好，
+ * 放这里才能跨窗口、跨 origin 一致（渲染进程的 localStorage 会随 origin 分裂）。
  */
 interface TaskViewData {
     favorited_tasks: string[];
@@ -50,6 +56,11 @@ interface TaskViewData {
     collapsed_workspace_groups?: string[];
     /** 时间视图里"置顶"分组是否被用户收起；缺省视为展开。 */
     collapsed_pinned?: boolean;
+    /**
+     * 用户上次选的分组口径。缺省表示还没有记录，侧栏按时间视图（历史默认）启动。
+     * 与折叠状态一样不能落到 TaskState 上：fork / 导出 / 索引重建都不该带视图口径。
+     */
+    default_view?: TaskViewMode;
 }
 
 const TASK_VIEW_FILE = 'task_view.json';
@@ -112,6 +123,11 @@ export class TaskView {
         return this._data.collapsed_pinned === true;
     }
 
+    /** 用户上次选的分组口径；undefined 表示还没有记录，调用方自行决定默认值。 */
+    get defaultView(): TaskViewMode | undefined {
+        return this._data.default_view;
+    }
+
     isFavorited(taskId: string): boolean {
         return this._data.favorited_tasks.includes(taskId);
     }
@@ -138,7 +154,8 @@ export class TaskView {
             (data.migrated_legacy_origins === undefined || Array.isArray(data.migrated_legacy_origins)) &&
             (data.unpinned_legacy_tasks === undefined || Array.isArray(data.unpinned_legacy_tasks)) &&
             (data.collapsed_workspace_groups === undefined || Array.isArray(data.collapsed_workspace_groups)) &&
-            (data.collapsed_pinned === undefined || typeof data.collapsed_pinned === 'boolean');
+            (data.collapsed_pinned === undefined || typeof data.collapsed_pinned === 'boolean') &&
+            (data.default_view === undefined || data.default_view === 'time' || data.default_view === 'workspace');
         if (!this._isAvailable) {
             this._data = { favorited_tasks: [] };
             logger.warn(`invalid data in ${TASK_VIEW_FILE}`);
@@ -154,6 +171,9 @@ export class TaskView {
             this._data.collapsed_workspace_groups = uniqueStrings(data.collapsed_workspace_groups);
         }
         if (typeof data.collapsed_pinned === 'boolean') this._data.collapsed_pinned = data.collapsed_pinned;
+        if (data.default_view === 'time' || data.default_view === 'workspace') {
+            this._data.default_view = data.default_view;
+        }
         return true;
     }
 
@@ -279,6 +299,19 @@ export class TaskView {
                 collapsed_pinned: state.collapsedPinned
             })
         );
+    }
+
+    /**
+     * 保存用户选的分组口径（按工作空间 / 按时间）。
+     *
+     * 与折叠状态一样以内存状态为准整份落盘，由主进程按收到的顺序串行写入；
+     * 写失败时保留内存旧值，下次切换会重新提交。
+     *
+     * @returns 是否写盘成功
+     */
+    async saveDefaultView(view: TaskViewMode): Promise<boolean> {
+        if (!this._isAvailable || (view !== 'time' && view !== 'workspace')) return false;
+        return this._enqueueWrite((filePath) => this._persist(filePath, { ...this._data, default_view: view }));
     }
 
     /**

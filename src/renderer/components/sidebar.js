@@ -198,6 +198,12 @@ class SideBar extends HTMLElement {
         /** {locale, width}：已实测的列宽，按 locale 命中可跳过强制布局的测量 */
         this._timeColumnCache = null;
         this._collapsed = false;
+        /**
+         * 分组口径：按工作空间（workspace）还是按时间（time）。
+         *
+         * localStorage 里那份只是首帧镜像：主进程回包前先用它把上次的视图渲染出来，
+         * 避免冷启动先渲染默认视图再跳变。回包后以 task_view.json 的 default_view 为准（见 _applyTaskView）。
+         */
         this._taskView = localStorage.getItem(TASK_VIEW_STORAGE_KEY) === 'workspace' ? 'workspace' : 'time';
         /**
          * 工作空间分组收起集合的基线，来自 task_view.json 或用户首次切换时的默认集合。
@@ -230,6 +236,8 @@ class SideBar extends HTMLElement {
         this._pinnedTasksLoading = false;
         /** 最近排队的置顶切换 */
         this._pinnedTogglePromise = null;
+        /** 最近排队的视图口径落盘 */
+        this._taskViewSavePromise = null;
         // 置顶以主进程 task_view.json 为单一来源，启动后异步载入（见 _loadPinnedTasks）
         this._readCompletions = new Map();
         this._trackCompletionsSince = Date.now();
@@ -2178,6 +2186,7 @@ class SideBar extends HTMLElement {
         try {
             const data = await api.getTaskView();
             this._pinnedTaskIds = new Set(data.favorited_tasks);
+            this._applyTaskView(data.default_view);
             this._applyCollapsedGroups(data);
             // 仅在主进程尚未迁移过时读取旧键，避免每次启动都做一次无效上报
             const legacyIds = data.legacy_favorites_migrated ? [] : this._readLegacyPinnedTasks();
@@ -2192,6 +2201,21 @@ class SideBar extends HTMLElement {
             console.warn('[sidebar] Failed to load pinned tasks', error);
             return false;
         }
+    }
+
+    /**
+     * 应用主进程保存的分组口径。
+     *
+     * task_view.json 是单一来源，回包后覆盖首帧用的 localStorage 镜像，让两者始终同值；
+     * 视图变了要清掉分组分页，否则会带着另一种口径的分页状态渲染。
+     * 缺省（没有记录）时保留首帧口径不动，老版本升级上来不会突然跳视图。
+     */
+    _applyTaskView(view) {
+        if (view !== 'time' && view !== 'workspace') return;
+        if (this._taskView === view) return;
+        this._taskView = view;
+        this._groupPages.clear();
+        localStorage.setItem(TASK_VIEW_STORAGE_KEY, view);
     }
 
     /**
@@ -2308,6 +2332,21 @@ class SideBar extends HTMLElement {
             .catch((error) => {
                 console.warn('[sidebar] Failed to save collapsed groups', error);
             });
+    }
+
+    /**
+     * 把分组口径回写到主进程 task_view.json。
+     *
+     * 写失败只打日志：内存状态仍是最新，下次切换会重新提交。
+     * localStorage 镜像同步更新，冷启动首帧才能直接渲染上次的视图。
+     */
+    _saveDefaultView(view) {
+        localStorage.setItem(TASK_VIEW_STORAGE_KEY, view);
+        const api = window.taskManagerAPI;
+        if (!api?.saveDefaultView) return;
+        this._taskViewSavePromise = api.saveDefaultView(view).catch((error) => {
+            console.warn('[sidebar] Failed to save default view', error);
+        });
     }
 
     _readLegacyPinnedTasks() {
@@ -3587,7 +3626,7 @@ class SideBar extends HTMLElement {
                 if (this._taskView === nextView) return;
                 this._taskView = nextView;
                 this._groupPages.clear();
-                localStorage.setItem(TASK_VIEW_STORAGE_KEY, nextView);
+                this._saveDefaultView(nextView);
                 container.querySelector('.sb-task-groups').scrollTop = 0;
                 this._exitMultiSelect();
                 if (this.currentTaskId && this._ensureTaskRowRendered(this.currentTaskId)) {

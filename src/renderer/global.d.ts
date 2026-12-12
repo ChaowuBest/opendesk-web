@@ -271,12 +271,15 @@ declare global {
                 collapsed_workspace_groups?: string[];
                 /** 时间视图里"置顶"分组是否收起（今天/更早不落盘） */
                 collapsed_pinned: boolean;
+                /** 上次选的分组口径；缺省表示还没有记录，侧栏按时间视图启动 */
+                default_view?: 'time' | 'workspace';
             }>;
             toggleFavoriteTask: (taskId: string) => Promise<{ favorited_tasks: string[] }>;
             saveCollapsedGroups: (
                 collapsedWorkspaceGroups: string[] | undefined,
                 collapsedPinned: boolean
             ) => Promise<void>;
+            saveDefaultView: (view: 'time' | 'workspace') => Promise<void>;
             migrateLegacyFavorites: (
                 taskIds: string[]
             ) => Promise<{ favorited_tasks: string[]; legacy_favorites_migrated: boolean }>;

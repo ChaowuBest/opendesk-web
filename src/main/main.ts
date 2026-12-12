@@ -1871,7 +1871,9 @@ const registerTaskManagerAPIHandlers = () => {
                 // 侧栏工作空间视图里被用户收起的分组；缺省表示没有记录，侧栏默认只展开第一个
                 collapsed_workspace_groups: taskView.collapsedWorkspaceGroups,
                 // 时间视图里"置顶"分组是否收起（今天/更早不落盘）
-                collapsed_pinned: taskView.collapsedPinned
+                collapsed_pinned: taskView.collapsedPinned,
+                // 上次选的分组口径：缺省表示没有记录，侧栏按历史默认（按时间）启动
+                default_view: taskView.defaultView
             }
         };
     };
@@ -1895,6 +1897,14 @@ const registerTaskManagerAPIHandlers = () => {
             collapsedPinned: state.collapsed_pinned
         });
         return saved ? { status: 'ok' } : { status: 'error', message: 'failed to save collapsed groups' };
+    });
+    /** 保存侧栏的分组口径（按工作空间 / 按时间）。 */
+    ipcMain.handle('taskManager:saveDefaultView', async (_event, view) => {
+        if (view !== 'time' && view !== 'workspace') {
+            return { status: 'error', message: 'invalid default view' };
+        }
+        const saved = await globalState.taskManagerState.taskView.saveDefaultView(view);
+        return saved ? { status: 'ok' } : { status: 'error', message: 'failed to save default view' };
     });
     /** 切换置顶状态，返回切换后的完整置顶列表，避免渲染进程自行推导。 */
     ipcMain.handle('taskManager:toggleFavoriteTask', async (_event, taskId) => {
