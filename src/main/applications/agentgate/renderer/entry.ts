@@ -207,8 +207,8 @@ const T: Record<string, { zh: string; en: string }> = {
     },
     llmTitle: { zh: 'LLM 深度分析', en: 'LLM Deep Analysis' },
     llmEnable: {
-        zh: '启用 LLM 语义分析（可能会消耗更多token）',
-        en: 'Enable LLM Semantic Analysis (may consume more tokens)'
+        zh: '启用 LLM 语义分析（会额外消耗 token）',
+        en: 'Enable LLM Semantic Analysis (consumes extra tokens)'
     },
     llmModel: { zh: '分析模型', en: 'Analysis Model' },
     llmModelDefault: { zh: '默认模型', en: 'Default Model' },
@@ -219,13 +219,13 @@ const T: Record<string, { zh: string; en: string }> = {
         zh: '关闭 LLM 深度分析将重启安全分析服务以生效，可能短暂中断数秒。确认继续吗？',
         en: 'Disabling LLM deep analysis will restart the security analysis service to take effect, which may briefly interrupt for a few seconds. Continue?'
     },
-    llmDisableConfirmBtn: { zh: '关闭并重启', en: 'Disable & Restart' },
+    llmDisableConfirmBtn: { zh: '关闭并重启安全服务', en: 'Disable & Restart Service' },
     llmEnableConfirmTitle: { zh: '启用 LLM 深度分析', en: 'Enable LLM Deep Analysis' },
     llmEnableConfirmMsg: {
         zh: '启用 LLM 深度分析将重启安全分析服务以生效，可能短暂中断数秒。确认继续吗？',
         en: 'Enabling LLM deep analysis will restart the security analysis service to take effect, which may briefly interrupt for a few seconds. Continue?'
     },
-    llmEnableConfirmBtn: { zh: '启用并重启', en: 'Enable & Restart' },
+    llmEnableConfirmBtn: { zh: '启用并重启安全服务', en: 'Enable & Restart Service' },
     llmApplyBtn: { zh: '重启安全服务', en: 'Restart Service' },
     llmApplyHint: {
         zh: '修改后需重启安全服务生效，可能短暂中断数秒。',
@@ -253,8 +253,8 @@ const T: Record<string, { zh: string; en: string }> = {
         zh: '跨会话关联 OpenDesk 历史动作，检测跨 session 组合攻击链（如 A 会话建监听、B 会话执行扫描）。纯规则/图分析，不调用 LLM、不产生额外 token 消耗。开启会增加每次分析数毫秒~几十毫秒的本地计算与内存占用。',
         en: 'Correlate OpenDesk historical actions across sessions to detect cross-session combo attack chains (e.g. session A opens a listener, session B runs a scan). Pure rule/graph analysis — no LLM calls, no extra token cost. Enabling adds a few to tens of milliseconds of local compute and memory per analysis.'
     },
-    multiSessionEnableConfirmBtn: { zh: '开启并重启', en: 'Enable & Restart' },
-    multiSessionDisableConfirmBtn: { zh: '关闭并重启', en: 'Disable & Restart' },
+    multiSessionEnableConfirmBtn: { zh: '开启并重启安全服务', en: 'Enable & Restart Service' },
+    multiSessionDisableConfirmBtn: { zh: '关闭并重启安全服务', en: 'Disable & Restart Service' },
     historyRetentionTitle: { zh: '历史保留策略', en: 'History Retention' },
     historyRetentionDesc: {
         zh: '原始历史保存在 AgentGate。开启归档后，超过条数上限会自动把最旧记录归档并清理，实时组合分析只看保留窗口；归档目录超过大小上限时滚动删除最老文件，不需要手工 reset。',
@@ -466,7 +466,11 @@ const STYLE = `
     --ag-text-heading: #1C1917;
     --ag-accent: #DF4436;
     --ag-accent-hover: #C83A2D;
-    --ag-red: #DF4436;
+    /* 危险色与主色分层：改前 --ag-red 与 --ag-accent 同值，
+       Deny 徽标 / 危险按钮 / 删除确认与主按钮一个色，"
+危险"信号被稀释。
+       与设置面板一致（--sp-color-primary: #DF4436 / danger: #ef4444），取更深的告警红。 */
+    --ag-red: #C9332A;
     --ag-green: #1F9D66;
     --ag-orange: #B87503;
     --ag-input-bg: #FFFFFF;
@@ -484,8 +488,17 @@ const STYLE = `
     --ag-tab-inactive: #8A8580;
     --ag-status-dot-running: #1F9D66;
     --ag-status-dot-stopped: #8A8580;
-    --ag-badge-deny-bg: rgba(223,68,54,.12);
-    --ag-badge-allow-bg: rgba(31,157,102,.12);
+    --ag-badge-deny-bg: rgba(201,51,42,.10);
+    --ag-badge-allow-bg: rgba(31,157,102,.10);
+    /* 徽标/提示条的淡底：与各自的实色同一色系、同一个明度层级。
+       这些位置原先硬编码旧 iOS 色的 rgba（52,199,89 / 255,149,0 / 255,59,48），
+       文字色换成深一档的新绿新橙后，淡底仍是旧的亮色系，配在一起偏了一档。 */
+    --ag-green-soft: rgba(31,157,102,.10);
+    --ag-green-soft-border: rgba(31,157,102,.22);
+    --ag-orange-soft: rgba(184,117,3,.10);
+    --ag-orange-soft-border: rgba(184,117,3,.24);
+    --ag-red-soft: rgba(201,51,42,.09);
+    --ag-red-soft-border: rgba(201,51,42,.22);
     /* Dashboard 变量（Shadow DOM 内 :root 失效，由 :host 提供） */
     --red: #DF4436;
     --orange: #B87503;
@@ -501,37 +514,52 @@ const STYLE = `
     -webkit-font-smoothing: antialiased;
 }
 :host([data-theme="dark"]) {
-    --ag-bg: #1c1c1e;
-    --ag-card-bg: rgba(44,44,46,.75);
-    --ag-modal-bg: rgba(44,44,46,.97);
-    --ag-card-border: rgba(255,255,255,.08);
-    --ag-text: #e5e5e7;
-    --ag-text-secondary: #98989d;
-    --ag-text-tertiary: #636366;
-    --ag-text-heading: #e5e5e7;
-    --ag-accent: #0A84FF;
-    --ag-accent-hover: #409CFF;
-    --ag-input-bg: rgba(255,255,255,.08);
-    --ag-input-border: rgba(255,255,255,.1);
-    --ag-input-focus-ring: rgba(10,132,255,.35);
-    --ag-divider: rgba(255,255,255,.08);
+    /* 深色一套同样取设置面板的配色（见 settingpanel.js 的 html[data-theme='dark']）：
+       主色 E8563F、正文 EFEDEA / D5D1CB、底色与卡片按深色层级重排。
+       此前这里是 iOS 蓝 + 近黑，亮色改成品牌红后两套就错位了——
+       同一个类在亮色下是红底红边，深色下文字色仍取 --ag-accent(蓝)，
+       出现「红底蓝字」。 */
+    --ag-bg: #1F1C1A;
+    --ag-card-bg: #2A2623;
+    --ag-modal-bg: #2A2623;
+    --ag-card-border: #3B342F;
+    --ag-text: #EFEDEA;
+    --ag-text-secondary: #D5D1CB;
+    --ag-text-tertiary: #8A8580;
+    --ag-text-heading: #EFEDEA;
+    --ag-accent: #E8563F;
+    --ag-accent-hover: #D93826;
+    /* 危险色与主色分层，深色下取更亮一档的红 */
+    --ag-red: #F4705C;
+    --ag-green: #4FBE8B;
+    --ag-orange: #D9A23A;
+    --ag-input-bg: rgba(255,255,255,.06);
+    --ag-input-border: #3B342F;
+    --ag-input-focus-ring: rgba(232,86,63,.32);
+    --ag-divider: #332D29;
     --ag-code-bg: rgba(255,255,255,.06);
-    --ag-danger-bg: rgba(255,69,58,.12);
-    --ag-danger-border: rgba(255,69,58,.25);
-    --ag-tab-active-border: #0A84FF;
-    --ag-tab-inactive: #636366;
-    --ag-status-dot-running: #30D158;
-    --ag-status-dot-stopped: #636366;
-    --ag-badge-deny-bg: rgba(255,69,58,.18);
-    --ag-badge-allow-bg: rgba(48,209,88,.18);
+    --ag-danger-bg: rgba(244,112,92,.12);
+    --ag-danger-border: rgba(244,112,92,.26);
+    --ag-tab-active-border: #E8563F;
+    --ag-tab-inactive: #8A8580;
+    --ag-status-dot-running: #4FBE8B;
+    --ag-status-dot-stopped: #8A8580;
+    --ag-badge-deny-bg: rgba(244,112,92,.18);
+    --ag-badge-allow-bg: rgba(79,190,139,.18);
+    --ag-green-soft: rgba(79,190,139,.14);
+    --ag-green-soft-border: rgba(79,190,139,.28);
+    --ag-orange-soft: rgba(217,162,58,.14);
+    --ag-orange-soft-border: rgba(217,162,58,.28);
+    --ag-red-soft: rgba(244,112,92,.14);
+    --ag-red-soft-border: rgba(244,112,92,.28);
     /* Dashboard 变量（深色模式） */
-    --red: #FF453A;
-    --orange: #FF9F0A;
-    --yellow: #FFD60A;
-    --green: #30D158;
-    --muted: #636366;
-    --card-bg: rgba(44,44,46,.75);
-    --border: rgba(255,255,255,.08);
+    --red: #F4705C;
+    --orange: #D9A23A;
+    --yellow: #C9A227;
+    --green: #4FBE8B;
+    --muted: #8A8580;
+    --card-bg: #2A2623;
+    --border: #3B342F;
     color-scheme: dark;
 }
 *, *::before, *::after { box-sizing: border-box; }
@@ -674,8 +702,8 @@ const STYLE = `
     transition: background 0.3s ease;
 }
 :host([data-theme="dark"]) .ag-highlight-row {
-    background: rgba(10,132,255,.18) !important;
-    border-left: 3px solid #4dabff !important;
+    background: rgba(232,86,63,.20) !important;
+    border-left: 3px solid #E8563F !important;
 }
 @keyframes ag-highlight-pulse {
     0%   { background: rgba(223,68,54,.18) !important; }
@@ -683,9 +711,9 @@ const STYLE = `
     100% { background: rgba(223,68,54,.06) !important; }
 }
 @keyframes ag-highlight-pulse-dark {
-    0%   { background: rgba(10,132,255,.22) !important; }
-    20%  { background: rgba(10,132,255,.14) !important; }
-    100% { background: rgba(10,132,255,.08) !important; }
+    0%   { background: rgba(232,86,63,.26) !important; }
+    20%  { background: rgba(232,86,63,.17) !important; }
+    100% { background: rgba(232,86,63,.10) !important; }
 }
 
 /* Pagination */
@@ -763,8 +791,6 @@ const DASH_LIGHT = `
 .ag-dash-panel .dashboard-header,
 .ag-dash-panel > div:first-child {
     background: var(--ag-card-bg) !important;
-    backdrop-filter: blur(24px) !important;
-    -webkit-backdrop-filter: blur(24px) !important;
     border-radius: 14px !important;
     border: 1px solid var(--ag-card-border) !important;
     padding: 16px 20px !important;
@@ -815,8 +841,6 @@ const DASH_LIGHT = `
 .ag-dash-panel .stat,
 .ag-dash-panel [class*="stat"] {
     background: var(--ag-card-bg) !important;
-    backdrop-filter: blur(24px) !important;
-    -webkit-backdrop-filter: blur(24px) !important;
     border-radius: 12px !important;
     border: 1px solid var(--ag-card-border) !important;
     padding: 14px 16px !important;
@@ -921,8 +945,6 @@ const DASH_LIGHT = `
     border-collapse: collapse !important;
     font-size: var(--fs-md) !important;
     background: var(--ag-card-bg) !important;
-    backdrop-filter: blur(24px) !important;
-    -webkit-backdrop-filter: blur(24px) !important;
     border-radius: 12px !important;
     border: 1px solid var(--ag-card-border) !important;
     overflow: hidden !important;
@@ -1074,7 +1096,7 @@ const DASH_LIGHT = `
 .ag-dash-panel .ag-chain-close { border:none; background:transparent; font-size:22px; line-height:1; color:var(--ag-text-secondary); cursor:pointer; padding:0 4px; }
 .ag-dash-panel .ag-chain-close:hover { color:var(--ag-text); }
 .ag-dash-panel .ag-chain-meta { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:8px; font-size:11px; color:var(--ag-text-secondary); }
-.ag-dash-panel .ag-chain-property { display:inline-flex; align-items:center; gap:6px; padding:2px 8px; border-radius:6px; background:rgba(255,59,48,.08); color:var(--ag-red,#DF4436); font-size:11px; font-weight:700; }
+.ag-dash-panel .ag-chain-property { display:inline-flex; align-items:center; gap:6px; padding:2px 8px; border-radius:6px; background:var(--ag-red-soft); color:var(--ag-red,#DF4436); font-size:11px; font-weight:700; }
 .ag-dash-panel .ag-chain-expr { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin:6px 0 4px; font-size:11px; }
 .ag-dash-panel .ag-expr-label { color:var(--ag-text-secondary); font-size:10px; font-weight:600; margin-right:4px; }
 .ag-dash-panel .ag-expr-token { display:inline-flex; flex-direction:column; align-items:center; padding:3px 8px; border-radius:6px; background:var(--ag-code-bg,#F5F5F7); border:1px solid var(--ag-divider,#E5E5EA); }
@@ -1128,21 +1150,21 @@ const DASH_LIGHT = `
     background: rgba(223,68,54,.08); color: var(--ag-accent); border-color: rgba(223,68,54,.2);
 }
 .ag-dash-panel .ag-source-badge.src-allow {
-    background: rgba(52,199,89,.10); color: var(--ag-green); border-color: rgba(52,199,89,.2);
+    background: var(--ag-green-soft); color: var(--ag-green); border-color: var(--ag-green-soft-border);
 }
 .ag-dash-panel .ag-source-badge.src-degraded {
-    background: rgba(255,149,0,.12); color: var(--ag-orange); border-color: rgba(255,149,0,.25);
+    background: var(--ag-orange-soft); color: var(--ag-orange); border-color: var(--ag-orange-soft-border);
 }
 .ag-dash-panel .ag-source-badge.src-legacy { border-style: dashed; }
 /* 风险徽章（与 Python 看板 badge-low/medium/high/critical 对齐） */
-.ag-dash-panel .badge-low { background: rgba(52,199,89,.12); color: var(--ag-green); }
+.ag-dash-panel .badge-low { background: var(--ag-green-soft); color: var(--ag-green); }
 .ag-dash-panel .badge-medium { background: rgba(255,204,0,.16); color: #A67C00; }
-.ag-dash-panel .badge-high { background: rgba(255,149,0,.12); color: var(--ag-orange); }
-.ag-dash-panel .badge-critical { background: rgba(255,59,48,.12); color: var(--ag-red); }
+.ag-dash-panel .badge-high { background: var(--ag-orange-soft); color: var(--ag-orange); }
+.ag-dash-panel .badge-critical { background: var(--ag-red-soft); color: var(--ag-red); }
 .ag-dash-panel .ag-status-badge {
     display: inline-block; margin-left: 4px; padding: 1px 6px; border-radius: 8px;
-    font-size: 10px; font-weight: 600; background: rgba(255,149,0,.12); color: var(--ag-orange);
-    border: 1px solid rgba(255,149,0,.25); cursor: help; vertical-align: middle;
+    font-size: 10px; font-weight: 600; background: var(--ag-orange-soft); color: var(--ag-orange);
+    border: 1px solid var(--ag-orange-soft-border); cursor: help; vertical-align: middle;
 }
 .ag-dash-panel .ag-status-badge.ask {
     background: rgba(223,68,54,.08); color: var(--ag-accent); border-color: rgba(223,68,54,.2);
@@ -1223,8 +1245,6 @@ const DASH_DARK = `
 .ag-dash-panel .dashboard-header,
 .ag-dash-panel > div:first-child {
     background: var(--ag-card-bg) !important;
-    backdrop-filter: blur(24px) !important;
-    -webkit-backdrop-filter: blur(24px) !important;
     border-radius: 14px !important;
     border: 1px solid var(--ag-card-border) !important;
     padding: 16px 20px !important;
@@ -1275,8 +1295,6 @@ const DASH_DARK = `
 .ag-dash-panel .stat,
 .ag-dash-panel [class*="stat"] {
     background: var(--ag-card-bg) !important;
-    backdrop-filter: blur(24px) !important;
-    -webkit-backdrop-filter: blur(24px) !important;
     border-radius: 12px !important;
     border: 1px solid var(--ag-card-border) !important;
     padding: 14px 16px !important;
@@ -1381,8 +1399,6 @@ const DASH_DARK = `
     border-collapse: collapse !important;
     font-size: var(--fs-md) !important;
     background: var(--ag-card-bg) !important;
-    backdrop-filter: blur(24px) !important;
-    -webkit-backdrop-filter: blur(24px) !important;
     border-radius: 12px !important;
     border: 1px solid var(--ag-card-border) !important;
     overflow: hidden !important;
@@ -1411,7 +1427,7 @@ const DASH_DARK = `
     transition: background .15s !important;
 }
 .ag-dash-panel tbody tr:hover {
-    background: rgba(10,132,255,.08) !important;
+    background: rgba(223,68,54,.06) !important;
 }
 .ag-dash-panel code {
     background: var(--ag-code-bg) !important;
@@ -1534,7 +1550,7 @@ const DASH_DARK = `
 .ag-dash-panel .ag-chain-close { border:none; background:transparent; font-size:22px; line-height:1; color:var(--ag-text-secondary); cursor:pointer; padding:0 4px; }
 .ag-dash-panel .ag-chain-close:hover { color:var(--ag-text); }
 .ag-dash-panel .ag-chain-meta { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:8px; font-size:11px; color:var(--ag-text-secondary); }
-.ag-dash-panel .ag-chain-property { display:inline-flex; align-items:center; gap:6px; padding:2px 8px; border-radius:6px; background:rgba(255,59,48,.08); color:var(--ag-red,#DF4436); font-size:11px; font-weight:700; }
+.ag-dash-panel .ag-chain-property { display:inline-flex; align-items:center; gap:6px; padding:2px 8px; border-radius:6px; background:var(--ag-red-soft); color:var(--ag-red,#DF4436); font-size:11px; font-weight:700; }
 .ag-dash-panel .ag-chain-expr { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin:6px 0 4px; font-size:11px; }
 .ag-dash-panel .ag-expr-label { color:var(--ag-text-secondary); font-size:10px; font-weight:600; margin-right:4px; }
 .ag-dash-panel .ag-expr-token { display:inline-flex; flex-direction:column; align-items:center; padding:3px 8px; border-radius:6px; background:var(--ag-code-bg,#F5F5F7); border:1px solid var(--ag-divider,#E5E5EA); }
@@ -1588,21 +1604,21 @@ const DASH_DARK = `
     background: rgba(223,68,54,.08); color: var(--ag-accent); border-color: rgba(223,68,54,.2);
 }
 .ag-dash-panel .ag-source-badge.src-allow {
-    background: rgba(52,199,89,.10); color: var(--ag-green); border-color: rgba(52,199,89,.2);
+    background: var(--ag-green-soft); color: var(--ag-green); border-color: var(--ag-green-soft-border);
 }
 .ag-dash-panel .ag-source-badge.src-degraded {
-    background: rgba(255,149,0,.12); color: var(--ag-orange); border-color: rgba(255,149,0,.25);
+    background: var(--ag-orange-soft); color: var(--ag-orange); border-color: var(--ag-orange-soft-border);
 }
 .ag-dash-panel .ag-source-badge.src-legacy { border-style: dashed; }
 /* 风险徽章（与 Python 看板 badge-low/medium/high/critical 对齐） */
-.ag-dash-panel .badge-low { background: rgba(52,199,89,.12); color: var(--ag-green); }
+.ag-dash-panel .badge-low { background: var(--ag-green-soft); color: var(--ag-green); }
 .ag-dash-panel .badge-medium { background: rgba(255,204,0,.16); color: #FFD60A; }
-.ag-dash-panel .badge-high { background: rgba(255,149,0,.12); color: var(--ag-orange); }
-.ag-dash-panel .badge-critical { background: rgba(255,59,48,.12); color: var(--ag-red); }
+.ag-dash-panel .badge-high { background: var(--ag-orange-soft); color: var(--ag-orange); }
+.ag-dash-panel .badge-critical { background: var(--ag-red-soft); color: var(--ag-red); }
 .ag-dash-panel .ag-status-badge {
     display: inline-block; margin-left: 4px; padding: 1px 6px; border-radius: 8px;
-    font-size: 10px; font-weight: 600; background: rgba(255,149,0,.12); color: var(--ag-orange);
-    border: 1px solid rgba(255,149,0,.25); cursor: help; vertical-align: middle;
+    font-size: 10px; font-weight: 600; background: var(--ag-orange-soft); color: var(--ag-orange);
+    border: 1px solid var(--ag-orange-soft-border); cursor: help; vertical-align: middle;
 }
 .ag-dash-panel .ag-status-badge.ask {
     background: rgba(223,68,54,.08); color: var(--ag-accent); border-color: rgba(223,68,54,.2);
@@ -2023,7 +2039,7 @@ function configHTML(): string {
         <button id="ag-storage-switch-ok" class="ag-btn ag-btn-danger ag-btn-sm" style="margin-left:8px;">${tr('pathApply')}</button>
     </div>
     <!-- SQLite 不可用警告 -->
-    <div id="ag-sqlite-unavailable-msg" style="display:none;margin-top:10px;padding:10px;background:rgba(255,149,0,.06);border:1px solid rgba(255,149,0,.18);border-radius:8px;font-size: var(--fs-md);color:var(--ag-orange);line-height:1.4;">${tr('storageSqliteUnavailable')}</div>
+    <div id="ag-sqlite-unavailable-msg" style="display:none;margin-top:10px;padding:10px;background:var(--ag-orange-soft);border:1px solid var(--ag-orange-soft-border);border-radius:8px;font-size: var(--fs-md);color:var(--ag-orange);line-height:1.4;">${tr('storageSqliteUnavailable')}</div>
 </div>
 
 <div class="ag-card">
@@ -2402,7 +2418,10 @@ class AgentGateEntryWidget extends HTMLElement {
                         const gateV = healthData.version || 'N/A';
                         const mossV = healthData.moss_version || 'N/A';
                         const mossS = healthData.moss_status || 'unknown';
-                        let mossLabel = mossV === 'N/A' ? '引擎 N/A' : `引擎 v${mossV}`;
+                        let mossLabel =
+                            mossV === 'N/A'
+                                ? `${isZh() ? '引擎' : 'Engine'} N/A`
+                                : `${isZh() ? '引擎' : 'Engine'} v${mossV}`;
                         if (mossS === 'healthy') mossLabel += ' ✓';
                         footer.textContent = `AgentGate v${gateV} + ${mossLabel} (TypeScript)`;
                     }
@@ -2845,7 +2864,10 @@ class AgentGateEntryWidget extends HTMLElement {
                             const mossS = hData.moss_status || 'unknown';
                             const footer = panel.querySelector('#footer') as HTMLElement;
                             if (footer) {
-                                let mossLabel = mossV === 'N/A' ? '引擎 N/A' : `引擎 v${mossV}`;
+                                let mossLabel =
+                                    mossV === 'N/A'
+                                        ? `${isZh() ? '引擎' : 'Engine'} N/A`
+                                        : `${isZh() ? '引擎' : 'Engine'} v${mossV}`;
                                 if (mossS === 'healthy') mossLabel += ' ✓';
                                 footer.textContent = `AgentGate v${gateV} + ${mossLabel} (TypeScript)`;
                             }
@@ -3581,7 +3603,9 @@ class AgentGateEntryWidget extends HTMLElement {
                 last = i === nodes.length - 1;
             const witness = !!n.witness || last;
             const stroke = witness ? '#DF4436' : '#D1D1D6';
-            const badgeColor = witness ? '#DF4436' : '#DF4436';
+            // 见证节点用主色红强调，普通节点走中性灰（原语义是红/蓝两色，
+            // 批量换色时两头都替换成 #DF4436，退化成了常量）
+            const badgeColor = witness ? '#DF4436' : '#8A8580';
             const roleKey = n.role || n.stage || '';
             const roleText = this._chainRoleLabel(roleKey);
             const fullCmd = String(n.action_detail || '');
@@ -3641,7 +3665,7 @@ class AgentGateEntryWidget extends HTMLElement {
                         '" y="' +
                         (p.y + 16) +
                         '" text-anchor="end" font-size="7" font-weight="700" fill="' +
-                        (witness ? '#DF4436' : '#DF4436') +
+                        (witness ? '#DF4436' : '#8A8580') +
                         '">' +
                         this._escHtml(roleText) +
                         '</text>'
@@ -4555,7 +4579,7 @@ class AgentGateEntryWidget extends HTMLElement {
                     position: 'fixed',
                     zIndex: '2147483647',
                     maxWidth: '520px',
-                    background: isDark() ? 'rgba(44,44,46,.96)' : 'rgba(255,255,255,.98)',
+                    background: isDark() ? '#2A2623' : '#FFFFFF',
                     color: isDark() ? '#f5f5f7' : '#1C1917',
                     border: isDark() ? '1px solid rgba(255,255,255,.14)' : '1px solid rgba(0,0,0,.10)',
                     borderRadius: '8px',

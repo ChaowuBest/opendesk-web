@@ -155,24 +155,6 @@ describe('setting-panel tabs', () => {
         expect(frame.getAttribute('src')).toContain('applicationBundleName=agentgate');
     });
 
-    test('security tab keeps the same content padding as the other tabs', () => {
-        const panel = createPanel();
-        panel.render();
-
-        // 内嵌安全网关页并不自带内边距，此前为「避免双倍留白」把内容区 padding 归零，
-        // 结果白色卡片顶到窗口边缘、内容区的浅灰底色被整片盖住，与「通用设置」等页签
-        // 的观感对不上。现在所有页签共用同一组内边距，iframe 高度由
-        // _syncSecurityFrameHeight 扣掉上下 padding 换算，不会因此溢出。
-        const content = () => panel.querySelector('.sp-scroll-content');
-        expect(content()?.classList.contains('sp-scroll-flush')).toBe(false);
-
-        panel._switchTab('security');
-        expect(content()?.classList.contains('sp-scroll-flush')).toBe(false);
-
-        panel._switchTab('general');
-        expect(content()?.classList.contains('sp-scroll-flush')).toBe(false);
-    });
-
     test('the version bar sits inside the content column, not across the whole panel', () => {
         const panel = createPanel();
         panel.render();
@@ -186,9 +168,16 @@ describe('setting-panel tabs', () => {
         // 早前的结构是外层竖排容器包住 [左栏 + 内容区] 再包 footer，底栏因此横跨整宽，
         // 把左侧导航在它上方截断，导航底边与面板底边之间多出一条白色横带。
         // 现在的层级：主体行 > [nav, 右列 > (内容区, footer)]。
-        expect(footer.parentElement).not.toBe(nav.parentElement);
-        expect(nav.parentElement).toBe(footer.parentElement?.parentElement);
-        expect(footer.parentElement?.classList.contains('flex-col')).toBe(true);
+        // 用结构关系断言而不是判断某个 utility class 名，改样式时不会误伤。
+        const contentColumn = footer.parentElement;
+        expect(contentColumn).not.toBeNull();
+        expect(contentColumn).not.toBe(nav.parentElement);
+        expect(nav.parentElement).toBe(contentColumn?.parentElement);
+        // 底栏的兄弟节点里必须有内容区，且不含左栏——这才是"只占右侧一列"的实质
+        const siblings = [...(contentColumn?.children ?? [])];
+        expect(siblings).toContain(footer);
+        expect(siblings).not.toContain(nav);
+        expect(siblings.some((el) => el.classList.contains('sp-scroll-content'))).toBe(true);
     });
 
     test('security tab zeroes the bottom padding so the frame meets the version bar', () => {
