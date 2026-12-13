@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import fs from 'fs';
 import { parseHTML } from 'linkedom';
 import { buildSidebarTaskGroups } from '../../../renderer/sidebarTaskGroups.js';
@@ -107,5 +107,48 @@ describe('侧边栏工作空间分组路径渲染', () => {
         expect(declaration(body, 'overflow')).toBe('hidden');
         expect(declaration(body, 'text-overflow')).toBe('ellipsis');
         expect(declaration(body, 'white-space')).toBe('nowrap');
+    });
+
+    describe('家目录前缀简化', () => {
+        const home = '/home/tester';
+
+        beforeEach(() => {
+            window.systemInfo = { homePath: home } as never;
+        });
+
+        afterEach(() => {
+            delete (window as { systemInfo?: unknown }).systemInfo;
+        });
+
+        test.each([
+            [`${home}/Projects/OpenDesk`, '~/Projects/OpenDesk', `${home}/Projects/OpenDesk`],
+            // 尾斜杠由分组构建归一化，展示与提示都不该留着
+            [`${home}/Projects/OpenDesk/`, '~/Projects/OpenDesk', `${home}/Projects/OpenDesk`],
+            [home, '~', home],
+            ['/home/tester2/Projects', '/home/tester2/Projects', '/home/tester2/Projects'],
+            ['/opt/work', '/opt/work', '/opt/work']
+        ])('renders %s as %s', (workspace, expected, expectedTitle) => {
+            const path = renderSummary(workspace);
+            // 悬停提示用绝对路径，只有可见文本被简化
+            expect(path.getAttribute('title')).toBe(expectedTitle);
+            expect(path.textContent).toBe(expected);
+        });
+
+        test('分组数据仍保留绝对路径，只有展示被简化', () => {
+            const [group] = buildSidebarTaskGroups(
+                [
+                    {
+                        task_id: 't1',
+                        task_name: '任务',
+                        task_status: 'stopped',
+                        created_at: '2026-07-29T10:00:00',
+                        workspace: `${home}/Projects/OpenDesk`
+                    }
+                ],
+                'workspace'
+            );
+            expect(group.workspace).toBe(`${home}/Projects/OpenDesk`);
+            expect(group.id).toBe(`workspace:${home}/Projects/OpenDesk`);
+        });
     });
 });

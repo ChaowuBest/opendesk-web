@@ -14,6 +14,7 @@ import { createRendererTranslator } from '../locale.ts';
 import { initFeatureState, isApplicationDisabledByFeature, isFeatureDisabled } from '../features.js';
 import { taskInitialSubmissions } from '../utils/task-initial-submissions.js';
 import { submitTaskInput } from '../utils/submit-task-input.js';
+import { formatHomePath, getSystemHomePath } from '../utils/format.js';
 
 const HOME_SEARCH_DEBOUNCE_MS = 800;
 const HOME_SEARCH_TOP_K = 50;
@@ -654,11 +655,7 @@ class HomePage extends HTMLElement {
     async _initWorkspaceBar() {
         try {
             const workspacePath = await window.workspaceAPI.getEffectiveWorkspace();
-            const pathLabel = this.querySelector('#hp-workspace-path');
-            if (pathLabel) {
-                pathLabel.textContent = workspacePath;
-                pathLabel.title = workspacePath;
-            }
+            this._renderWorkspacePath(workspacePath);
         } catch (error) {
             console.error('Failed to get workspace path:', error);
         }
@@ -672,16 +669,22 @@ class HomePage extends HTMLElement {
                 });
                 if (selected) {
                     // 先立即更新 UI，持久化和 filemgr 扫描异步进行，不要等
-                    const pathLabel = this.querySelector('#hp-workspace-path');
-                    if (pathLabel) {
-                        pathLabel.textContent = selected;
-                        pathLabel.title = selected;
-                    }
+                    this._renderWorkspacePath(selected);
                     document.dispatchEvent(new CustomEvent('workspace-changed'));
                     window.workspaceAPI.setWorkspaceDirectory(selected).catch(() => {});
                 }
             });
         }
+    }
+
+    /** 家目录下的工作空间显示成 `~/...`；悬停提示保留完整路径，便于确认具体目录 */
+    _renderWorkspacePath(workspacePath) {
+        const pathLabel = this.querySelector('#hp-workspace-path');
+        if (!pathLabel) return;
+        // 路径为空时清掉旧文本，留着上一次的路径会让人误以为工作空间没变
+        const path = workspacePath || '';
+        pathLabel.textContent = path ? formatHomePath(path, getSystemHomePath()) : '';
+        pathLabel.title = path;
     }
 }
 

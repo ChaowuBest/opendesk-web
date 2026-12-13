@@ -11,6 +11,8 @@
 
 import './toolbar.css';
 
+import { escapeHtml } from '../../common/utils/escape.js';
+
 type ToolbarLayout = 'capsule' | 'spread';
 
 interface Button {
@@ -32,6 +34,8 @@ export class ElasticToolbarWidget extends HTMLElement {
     buttons: Button[];
     toolbarTitle?: string;
     toolbarSubtitle?: string;
+    /** 副标题的悬停提示文本，缺省与 toolbarSubtitle 相同；路径类副标题用它保留完整路径 */
+    toolbarSubtitleTitle?: string;
     subtitleLabel?: string;
     layout: ToolbarLayout;
     _subtitleClickHandler?: () => void;
@@ -159,8 +163,13 @@ export class ElasticToolbarWidget extends HTMLElement {
         }
     }
 
-    setToolbarSubtitle(subtitle: string, onClick?: () => void, label?: string) {
+    /**
+     * 设置副标题。显示文本与悬停提示分开传：调用方可以把长路径的展示文本缩短，
+     * 同时用 titleText 保住完整内容（组件本身不解释副标题的语义）。
+     */
+    setToolbarSubtitle(subtitle: string, onClick?: () => void, label?: string, titleText = subtitle) {
         this.toolbarSubtitle = subtitle;
+        this.toolbarSubtitleTitle = titleText;
         this.subtitleLabel = label;
         this._subtitleClickHandler = onClick;
         const subtitleEl = this.querySelector(`#toolbar-subtitle-${this.uid}`) as HTMLElement | null;
@@ -176,7 +185,7 @@ export class ElasticToolbarWidget extends HTMLElement {
                     labelSpan.style.display = 'none';
                 }
             }
-            subtitleEl.setAttribute('title', subtitle);
+            subtitleEl.setAttribute('title', titleText);
             subtitleEl.style.display = subtitle ? '' : 'none';
             if (onClick) {
                 const clone = subtitleEl.cloneNode(true) as HTMLElement;
@@ -223,12 +232,14 @@ export class ElasticToolbarWidget extends HTMLElement {
                 const iconHTML = button.iconSvg
                     ? `<span class="elastic-icon-wrap">${button.iconSvg}</span>`
                     : `<i class="fa-solid ${button.icon} text-[15px]"></i>`;
-                const labelHTML = button.expandLabel ? `<span class="elastic-label">${button.label}</span>` : '';
+                const labelHTML = button.expandLabel
+                    ? `<span class="elastic-label">${escapeHtml(button.label)}</span>`
+                    : '';
                 return `
             <button id='${button.id}-${this.uid}'
                 class="toolbar-spread-btn flex items-center justify-center rounded-lg
                        transition-colors duration-150${button.expandLabel ? ' expand-label' : ''}"
-                title="${button.label}">
+                title="${escapeHtml(button.label)}">
                 ${iconHTML}
                 ${labelHTML}
             </button>
@@ -237,14 +248,16 @@ export class ElasticToolbarWidget extends HTMLElement {
             .join('');
 
         const titleHTML = this.toolbarTitle
-            ? `<span id="toolbar-title-${this.uid}" class="text-[18px] font-bold truncate" style="color: var(--od-text);" title="${this.toolbarTitle}">${this.toolbarTitle}</span>`
+            ? `<span id="toolbar-title-${this.uid}" class="text-[18px] font-bold truncate" style="color: var(--od-text);" title="${escapeHtml(this.toolbarTitle)}">${escapeHtml(this.toolbarTitle)}</span>`
             : '';
 
+        // 副标题的文本与 title 都来自调用方（常见是文件系统路径，POSIX 路径允许含引号等字符），
+        // 拼进 innerHTML 前必须转义，否则属性会被提前闭合
         const subtitleHTML = this.toolbarSubtitle
-            ? `<button id="toolbar-subtitle-${this.uid}" class="toolbar-spread-subtitle" title="${this.toolbarSubtitle}">
+            ? `<button id="toolbar-subtitle-${this.uid}" class="toolbar-spread-subtitle" title="${escapeHtml(this.toolbarSubtitleTitle ?? this.toolbarSubtitle)}">
                 <i class="fa-solid fa-briefcase"></i>
-                <span class="ws-label" style="font-size: var(--fs-sm);color:var(--od-text-muted, #6b7280);white-space:nowrap;flex-shrink:0;${this.subtitleLabel ? '' : 'display:none;'}">${this.subtitleLabel || ''}</span>
-                <span class="ws-path">${this.toolbarSubtitle}</span>
+                <span class="ws-label" style="font-size: var(--fs-sm);color:var(--od-text-muted, #6b7280);white-space:nowrap;flex-shrink:0;${this.subtitleLabel ? '' : 'display:none;'}">${escapeHtml(this.subtitleLabel || '')}</span>
+                <span class="ws-path">${escapeHtml(this.toolbarSubtitle)}</span>
                 <i class="fa-solid fa-chevron-down" style="font-size: var(--icon-xs); opacity: 0.5;"></i>
                </button>`
             : `<button id="toolbar-subtitle-${this.uid}" class="toolbar-spread-subtitle" style="display:none;" title="">
@@ -283,10 +296,10 @@ export class ElasticToolbarWidget extends HTMLElement {
             <button id='${button.id}-${this.uid}' class="elastic-capsule-btn flex items-center px-2 py-2 rounded-full
                         bg-transparent
                         text-gray-700${activeCls}${extraCls}"
-                title="${button.label}">
+                title="${escapeHtml(button.label)}">
                 ${iconHTML}
                 <span class="${labelCls}">
-                    ${button.label}
+                    ${escapeHtml(button.label)}
                 </span>
             </button>
             `;
@@ -294,7 +307,7 @@ export class ElasticToolbarWidget extends HTMLElement {
             .join('');
 
         const titleHTML = this.toolbarTitle
-            ? `<div class="inline-block pl-4 py-2 font-semibold text-gray-800 text-sm">${this.toolbarTitle}</div>`
+            ? `<div class="inline-block pl-4 py-2 font-semibold text-gray-800 text-sm">${escapeHtml(this.toolbarTitle)}</div>`
             : '';
 
         this.innerHTML = `

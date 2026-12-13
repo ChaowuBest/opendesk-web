@@ -84,6 +84,8 @@ declare global {
             isOpenHarmony?: boolean;
             /** 是否运行在 Windows（process.platform === 'win32'）。 */
             isWindows?: boolean;
+            /** 用户家目录；用于把家目录下的路径显示成 `~/...`。 */
+            homePath?: string;
         };
         /** preload 剪贴板桥：沙箱渲染器经主进程 IPC 读写剪贴板（自绘菜单粘贴等）。 */
         childFrameClipboard?: {
