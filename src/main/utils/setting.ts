@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Copyright (c) 2026 The OpenDesk Team
  * OpenDesk is licensed under Mulan PSL v2.
  * You can use this software according to the terms and conditions of the Mulan PSL v2.
@@ -11,6 +11,7 @@
 
 import { normalizeProviderType, PROVIDER_TYPES, type ProviderType } from '../../common/provider-protocol.js';
 import { z } from 'zod';
+import { dropUnsendableHeaderNames } from './http-headers.js';
 import path from 'path';
 import fs from 'fs';
 import os from 'os';
@@ -121,6 +122,10 @@ const ModelBaseSchema = z.object({
         .describe('自动解析流式响应中的 <think> 标签（包括隐式闭合标签），将其分离为推理内容和可见回答'),
     custom_headers: z
         .record(z.string(), z.string())
+        // 修复而非拒绝：schema 校验失败会让整份配置回退默认值，那会把命中该
+        // 缺陷的用户的其他 provider 与 API Key 一并抹掉。非法头名在请求发出
+        // 前已被 fetchModelUrl 丢弃，这里同步丢弃以保证配置可被加载。
+        .transform((headers) => dropUnsendableHeaderNames(headers))
         .optional()
         .describe('自定义 HTTP 请求头，在向模型服务器发送请求时携带'),
     timeout: z

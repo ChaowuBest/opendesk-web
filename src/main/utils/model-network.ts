@@ -13,6 +13,7 @@ import { getPlatform } from '../../platforms/base.js';
 import { logger } from './logger.js';
 import { isLogRawLlmRequestEnabled } from './setting.js';
 import { isLoopbackUrl } from './proxy.js';
+import { sanitizeOutboundHeaders } from './http-headers.js';
 import { TelemetryOperation, TelemetryOperationRegistry } from '../telemetry/operation.js';
 
 export interface ModelNetworkConfig {
@@ -78,7 +79,12 @@ export async function fetchModelUrl(
     init?: RequestInit
 ): Promise<Response> {
     const url = normalizeFetchUrl(input);
-    const requestInit = normalizeFetchInit(input, init);
+    const normalizedInit = normalizeFetchInit(input, init);
+    // Every model request funnels through here, so one sanitation point covers
+    // all adapters and every plugin-supplied header.
+    const requestInit = normalizedInit
+        ? { ...normalizedInit, headers: sanitizeOutboundHeaders(normalizedInit.headers) }
+        : normalizedInit;
     const method = requestInit?.method || 'GET';
 
     const operation = new TelemetryOperation('llm.http_request', {
