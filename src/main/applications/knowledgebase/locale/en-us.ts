@@ -17,10 +17,6 @@ export const enUs: Record<string, string> = {
     'knowledgebase.list.failed': 'Loading failed',
     'knowledgebase.list.loaded': 'Knowledge base list retrieved',
     'card.results': 'Results: ${count}',
-    'card.loading': 'Loading knowledge bases…',
-    'card.failed': 'Failed to load',
-    'card.empty': 'No knowledge bases',
-    'card.loaded': 'Knowledge bases loaded',
     'app.name': 'Knowledge Base',
     'kb.retrieve.name': toolNames['tools.retrieveFromKnowledgeBase.name'],
     'kb.ask.name': toolNames['tools.askKnowledgeBase.name']

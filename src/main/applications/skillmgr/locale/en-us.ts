@@ -851,7 +851,6 @@ export const enUs: Record<string, string> = {
     'renderer.skill.common.installingDots': 'Installing…',
     'renderer.skill.common.cancel': 'Cancel',
     'renderer.skill.common.delete': 'Delete',
-    'renderer.skill.common.close': 'Close',
     'renderer.skill.common.done': 'Done',
     'renderer.skill.common.save': 'Save',
     'renderer.skill.common.saving': 'Saving…',
@@ -862,8 +861,6 @@ export const enUs: Record<string, string> = {
     'renderer.skill.common.loadingMore': 'Load more...',
     'renderer.skill.common.unknownError': 'Unknown error',
     'renderer.skill.common.apiUnavailable': 'API unavailable',
-    'renderer.skill.common.enabled': 'Enabled',
-    'renderer.skill.common.disabled': 'Disabled',
     'renderer.skill.common.enable': 'Enable',
     'renderer.skill.common.disable': 'Disable',
     'renderer.skill.common.refresh': 'Refresh',
@@ -873,7 +870,6 @@ export const enUs: Record<string, string> = {
     'renderer.skill.tab.external': 'External',
     'renderer.skill.tab.builtin': 'Built-in',
     'renderer.skill.tab.analyze': 'Analyze & Optimize',
-    'renderer.skill.action.refresh': 'Refresh',
     'renderer.skill.action.add': 'Add Skill',
     'renderer.skill.add.fromDir': 'Install from Folder',
     'renderer.skill.add.fromDirHint': 'Pick a folder containing SKILL.md',
@@ -904,7 +900,6 @@ export const enUs: Record<string, string> = {
     'renderer.skill.search.placeholder.analyze': 'Search by skill name, ID or description...',
     'renderer.skill.search.searching': 'Searching...',
     'renderer.skill.search.refreshing': 'Refreshing...',
-    'renderer.skill.loading': 'Loading...',
     'renderer.skill.empty.noMatch': 'No matching skills',
     'renderer.skill.empty.noMatchTry': 'Try a different keyword',
     'renderer.skill.empty.installed': 'No skills installed',
@@ -992,14 +987,12 @@ export const enUs: Record<string, string> = {
     'renderer.skill.toggle.failed': 'Action Failed',
     'renderer.skill.tag.unavailable': 'Unavailable',
     'renderer.skill.badge.blacklist': '⚠ Malicious skill',
-    'renderer.skill.action.delete': 'Delete',
 
     // ========== Renderer：详情 ==========
     'renderer.skill.detail.builtinTools': 'Built-in tools (${count})',
     'renderer.skill.detail.paramName': 'Name',
     'renderer.skill.detail.paramType': 'Type',
     'renderer.skill.detail.paramRequired': 'Required',
-    'renderer.skill.detail.paramOptional': 'Optional',
     'renderer.skill.detail.required': 'Required',
     'renderer.skill.detail.optional': 'Optional',
     'renderer.skill.detail.noParams': 'No parameters',
@@ -1143,7 +1136,6 @@ export const enUs: Record<string, string> = {
 
     // ========== Renderer：提示词管理 ==========
     'renderer.skill.prompts.title': 'Prompt Management',
-    'renderer.skill.prompts.loading': 'Loading…',
     'renderer.skill.prompts.loadFailed': 'Load failed: ${message}',
     'renderer.skill.prompts.saved': 'Prompts saved',
     'renderer.skill.prompts.saveFailed': 'Save failed: ${message}',
@@ -1228,14 +1220,6 @@ export const enUs: Record<string, string> = {
     'renderer.skill.url.hint': 'Supports .zip URLs',
 
     // ========== Renderer：报告页 / 结果 ==========
-    'report.testCmd': 'Skill test cases',
-    'report.genCmd': 'Generate skill test cases',
-    'report.opt.all': 'Generate test cases for all user-installed skills',
-    'report.opt.mountOnly': 'Only show skills mounted via --skillmgr-mount-skill',
-    'report.opt.autoRun': 'Run test cases automatically after generation',
-    'report.opt.concurrency': 'Concurrency, default 5',
-    'report.opt.export': 'Export path; exports to a temp folder when omitted',
-    'report.opt.noSilent': 'Disable silent mode and show all log output',
     'analyzer.test.invalidResult':
         'The Agent did not return valid test result JSON after ${retries} attempts: ${reason}'
 };

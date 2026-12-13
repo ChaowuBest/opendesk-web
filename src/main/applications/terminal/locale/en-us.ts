@@ -72,15 +72,12 @@ export const enUs: Record<string, string> = {
         'The sandbox working directory must be an absolute Windows drive path that can be mapped: ${path}',
     'sandbox.executableMissing':
         'Dynamic sandbox is enabled, but sandbox.exe was not found. Rebuild the Windows version.',
-    'sandbox.endpointFailed': 'Could not obtain a port for the dynamic sandbox authorization endpoint.',
     'prompt.sandbox.linux.transparent':
         '- The sandbox root filesystem mirrors the host layout (/home, /tmp, /var, etc. are all visible); reads and writes go through permission checks.',
     'prompt.sandbox.linux.workspace':
         '- The workspace is writable; writes outside the workspace require approval (or are denied by rules). System dirs (/usr /lib /etc etc.) are read-only.',
     'prompt.sandbox.linux.system':
         '- System directories (/usr /lib /bin /etc etc.) are mounted read-only from the host: runtimes such as Python and Node.js are available natively and cannot be modified.',
-    'prompt.sandbox.linux.tmp':
-        '- /tmp maps to the host directory: files written in the sandbox persist across commands and sandbox instances.',
     'sandbox.executableMissing.linux': 'Dynamic sandbox enabled but dynobox was not found. Rebuild the Linux package.',
     'sandbox.cwdMissing.linux': 'Dynamic sandbox requires a task workspace as the controlled path.',
     'sandbox.cwdUnsupported.linux': 'Sandbox working directory is missing or unusable: ${path}',
@@ -90,8 +87,6 @@ export const enUs: Record<string, string> = {
         'Dynamic sandbox enabled but the OpenHarmony dynobox was not found. Rebuild the OpenHarmony package.',
     'sandbox.trashDirUnavailable':
         'Could not create the recycle bin directory ${path}. Check home directory write permission or disable the recycle bin option.',
-    'sandbox.description.linux':
-        'Run the selected shell in the Linux dynamic sandbox. The root filesystem mirrors the host layout and reads/writes go through permission checks; workspace writes are allowed while other writes prompt or are denied; deletions can optionally go to the trash (XDG Trash). File approvals show original host paths.',
     'sandbox.executableMissing.darwin':
         'Dynamic sandbox enabled but dynobox-darwin.dylib was not found. Rebuild the macOS package.',
     'sandbox.cwdMissing.darwin': 'Dynamic sandbox requires a task workspace as the controlled path.',

@@ -82,9 +82,9 @@ describe('resolveRendererLocale 语言包可用性门控', () => {
         // 卸载该语言包（推送不含 tr-TR 的新快照）后下一次 t() 应回退系统语言 zh-CN
         installedSnapshot = snapshotOf(['en-US', 'tr-TR', 'zh-CN']);
         const t = createRendererTranslator({ locale: 'tr-TR' });
-        expect(t('renderer.sidebar.apps')).toBe('Apps');
+        expect(t('renderer.sidebar.newTask')).toBe('New');
         installedSnapshot = snapshotOf(['en-US', 'zh-CN']);
-        expect(t('renderer.sidebar.apps')).toBe('应用');
+        expect(t('renderer.sidebar.newTask')).toBe('新任务');
     });
 
     test('createTranslator 带 bundleName 时优先命中语言包的 <bundle>.<key>', () => {
@@ -157,30 +157,30 @@ describe('createTranslator 跟随 setting:changed（系统语言切换 / 应用�
         const { createRendererTranslator } = await resetEnvironment();
         const t = createRendererTranslator();
         // 广播前按 navigator 探测（zh-CN），启动行为不变
-        expect(t('renderer.sidebar.apps')).toBe('应用');
+        expect(t('renderer.sidebar.newTask')).toBe('新任务');
         // 模拟 main 在系统语言切换后广播 setting:changed（resolved_locale 已按新系统语言解析）
         broadcastHandler?.({ locale: 'auto', resolved_locale: 'en-US' });
-        expect(t('renderer.sidebar.apps')).toBe('Apps');
+        expect(t('renderer.sidebar.newTask')).toBe('New');
     });
 
     test('对象形式 setting 原地更新 resolved_locale 后翻译器跟随（应用内语言切换场景）', async () => {
         const { createRendererTranslator } = await resetEnvironment();
         const setting = { locale: 'auto', resolved_locale: 'zh-CN' };
         const t = createRendererTranslator(setting);
-        expect(t('renderer.sidebar.apps')).toBe('应用');
+        expect(t('renderer.sidebar.newTask')).toBe('新任务');
         // 组件在 setting:changed 里原地更新同一个 setting 对象而非重建翻译器
         setting.resolved_locale = 'en-US';
-        expect(t('renderer.sidebar.apps')).toBe('Apps');
+        expect(t('renderer.sidebar.newTask')).toBe('New');
     });
 
     test('显式 locale 优先级高于广播：用户选定语言不随系统语言切换', async () => {
         const { createRendererTranslator } = await resetEnvironment();
         installedSnapshot = snapshotOf(['en-US', 'tr-TR', 'zh-CN']);
         const t = createRendererTranslator({ locale: 'tr-TR' });
-        expect(t('renderer.sidebar.apps')).toBe('Apps');
+        expect(t('renderer.sidebar.newTask')).toBe('New');
         broadcastHandler?.({ locale: 'auto', resolved_locale: 'zh-CN' });
         // 显式 tr-TR 保持不变（词典缺失按 @fallback 回退 en-US），不得被广播覆盖为 zh-CN
-        expect(t('renderer.sidebar.apps')).toBe('Apps');
+        expect(t('renderer.sidebar.newTask')).toBe('New');
     });
 
     test('广播中的残留 locale 不可用时回退 navigator 系统语言', async () => {
@@ -189,6 +189,6 @@ describe('createTranslator 跟随 setting:changed（系统语言切换 / 应用�
         const t = createRendererTranslator();
         broadcastHandler?.({ locale: 'tr-TR', resolved_locale: 'tr-TR' });
         // tr-TR 不在快照可用集合中（语言包已卸载），按 navigator（zh-CN）解析
-        expect(t('renderer.sidebar.apps')).toBe('应用');
+        expect(t('renderer.sidebar.newTask')).toBe('新任务');
     });
 });

@@ -108,7 +108,6 @@ export const zhCn: Record<string, string> = {
     'cli.delete.success': '删除成功!',
     'cli.toggle.cardTitle.enabled': '启用 MCP',
     'cli.toggle.cardTitle.disabled': '禁用 MCP',
-    'cli.toggle.target': '目标: ',
     'cli.toggle.enable': '启用',
     'cli.toggle.disable': '禁用',
     'cli.toggle.operation': '操作: ',

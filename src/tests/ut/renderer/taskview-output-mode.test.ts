@@ -1681,11 +1681,9 @@ describe('task-view GUI output modes', () => {
         expect(zhCn['renderer.taskview.output.status.thinkingPrefix']).toBe('正在');
         expect(zhCn['renderer.taskview.output.status.thinkingKeyword']).toBe('深度思考');
         expect(zhCn['renderer.taskview.output.status.toolPrefix']).toBe('正在');
-        expect(zhCn['renderer.taskview.output.status.tool']).toBe('${name}');
         expect(enUs['renderer.taskview.output.status.thinkingPrefix']).toBe('Running');
         expect(enUs['renderer.taskview.output.status.thinkingKeyword']).toBe('deep thinking');
         expect(enUs['renderer.taskview.output.status.toolPrefix']).toBe('Running');
-        expect(enUs['renderer.taskview.output.status.tool']).toBe('${name}');
     });
 
     test('minimal running output preserves the expanded execution timeline while streaming', () => {

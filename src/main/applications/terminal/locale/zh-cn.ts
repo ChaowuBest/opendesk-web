@@ -65,7 +65,6 @@ export const zhCn: Record<string, string> = {
         '沙箱命名管道：沙箱内进程以普通用户身份运行，命名管道创建与连接均可用（tsx / npx / IPC 类工具可正常工作）。',
     'sandbox.cwdUnsupported': '沙箱工作目录必须是可映射的 Windows 盘符绝对路径：${path}',
     'sandbox.executableMissing': '动态沙箱已启用，但未找到 sandbox.exe。请重新构建 Windows 版本。',
-    'sandbox.endpointFailed': '动态沙箱授权端点未能获取端口。',
     // Linux 动态沙箱（LD_PRELOAD 版 dynobox）
     'sandbox.executableMissing.linux': '动态沙箱已启用，但未找到 dynobox。请重新构建 Linux 版本。',
     'sandbox.cwdMissing.linux': '动态沙箱需要任务工作目录作为受控路径。',
@@ -82,9 +81,6 @@ export const zhCn: Record<string, string> = {
         '- 工作区可写；工作区外的写入需要审批（或按规则拒绝）。系统目录（/usr /lib /etc 等）只读。',
     'prompt.sandbox.linux.system':
         '- 系统目录（/usr /lib /bin /etc 等）从宿主只读挂载：Python、Node.js 等运行时依赖原生可用且不可修改。',
-    'prompt.sandbox.linux.tmp': '- /tmp 透传宿主目录：沙箱内写入的文件跨命令/跨沙箱实例持久，关闭不丢失。',
-    'sandbox.description.linux':
-        '在 Linux 动态沙箱中执行选定的 shell。根文件系统布局与宿主一致，读写经权限检查；工作区写放行、其余写询问或拒绝；删除可选送回收站（XDG Trash）。文件访问审批显示原始宿主路径。',
     // darwin 动态沙箱（dynobox-darwin.dylib，DYLD interposing）
     'sandbox.executableMissing.darwin': '动态沙箱已启用，但未找到 dynobox-darwin.dylib。请重新构建 macOS 版本。',
     'sandbox.cwdMissing.darwin': '动态沙箱需要任务工作目录作为受控路径。',
