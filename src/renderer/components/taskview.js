@@ -5677,8 +5677,11 @@ class TaskView extends HTMLElement {
      */
     async editQueueMessage(item) {
         if (this._immediateQueueSending || this._queueEditInFlight) return;
+        // 面板里的“即将发送”条目归属主进程 pending，不在本地 messageQueue 中，
+        // 撤回同样走 removeFromMessageQueue 的 pending 分支
+        const isPending = this.pendingUserInputs.some((entry) => entry.id === item.id);
         const index = this.messageQueue.findIndex((entry) => entry.id === item.id);
-        if (index === -1) return;
+        if (!isPending && index === -1) return;
         const inputSelector = `#task-${this.task_id}-input`;
         const inputWidget = this.querySelector(inputSelector);
         if (!inputWidget) return;
@@ -5704,7 +5707,17 @@ class TaskView extends HTMLElement {
                 currentImages.some((image, i) => image !== draftImages[i])
             ) {
                 // Backend ownership is gone. Keep the message in the local queue without replacing the new draft.
-                this.messageQueue.splice(index, 0, { ...item, returnedInputId: undefined });
+                if (isPending) {
+                    // pending 条目已从主进程撤回，只能作为普通排队消息保留，避免内容丢失
+                    this.messageQueue.unshift({
+                        id: item.id,
+                        message: item.message,
+                        attachedFilePaths: [...(item.attachedFilePaths ?? [])],
+                        attachedImages: [...(item.attachedImages ?? [])]
+                    });
+                } else {
+                    this.messageQueue.splice(index, 0, { ...item, returnedInputId: undefined });
+                }
                 this._updateMessageQueuePanel();
                 return;
             }

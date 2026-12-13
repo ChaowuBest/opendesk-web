@@ -878,7 +878,12 @@ export class ToolCall implements BaseChatToolCall {
 
     static fromOpenAI(raw: any): ToolCall {
         // Some providers return the literal string "null" instead of JSON null.
-        return new ToolCall(raw.index, raw.id, raw.function.name, ToolCall.normalizeOpenAIArguments(raw.function.arguments));
+        return new ToolCall(
+            raw.index,
+            raw.id,
+            raw.function.name,
+            ToolCall.normalizeOpenAIArguments(raw.function.arguments)
+        );
     }
 
     static assign(tool_call_obj: object): ToolCall {
@@ -1988,6 +1993,27 @@ export class AssistantMessage implements BaseAssistantMessage {
         this._allowImplicitThinkClose = this.content.length === 0;
     }
 
+    /** 截断流式文本并丢弃同一分片中跟在其后的内容，返回截掉的字符数。 */
+    truncateStreamPart(partIndex: number, keepChars: number): number {
+        const part = this.content[partIndex];
+        if (part?.type !== 'text' && part?.type !== 'reasoning') return 0;
+
+        const text = part.type === 'text' ? part.text : part.content;
+        const kept = text.slice(0, keepChars);
+        if (part.type === 'text') {
+            part.text = kept;
+        } else {
+            part.content = kept;
+            delete part.responsesReplay;
+        }
+        // 拦住 Responses 适配器对未截断原始响应的整轮回放。
+        delete part.responsesRoundEnd;
+        part.invalidateRender();
+        // 同一分片中位于循环之后的 part 尚未发布，也不应进入会话或工具执行。
+        this.content.length = partIndex + 1;
+        return text.length - kept.length;
+    }
+
     appendReasoningContent(
         content: string,
         source: BaseReasoningMessagePart['source'] = 'reasoning_content',
@@ -2993,8 +3019,10 @@ export class ChatContext {
         };
     }
 
-    appendMessage(message: ChatMessage): void {
-        this.messages.push(message);
+    appendMessage(message: ChatMessage, before?: ChatMessage): void {
+        const index = before ? this.messages.lastIndexOf(before) : -1;
+        if (index === -1) this.messages.push(message);
+        else this.messages.splice(index, 0, message);
         for (const listener of this.messageAppendListeners) {
             try {
                 listener(message);

@@ -8,6 +8,8 @@ import {
     AssistantMessage,
     AssistantResponse,
     ChatContext,
+    ReasoningMessagePart,
+    TextMessagePart,
     ToolCall,
     ToolCallMessagePart,
     Usage,
@@ -25,6 +27,40 @@ import {
 import { Setting, setCustomOpendeskDirectory } from '../../../main/utils/setting.js';
 import { ModelRequestError, normalizeModelRequestError } from '../../../main/utils/model-request-error.js';
 import { AbstractPlatform, setPlatform } from '../../../platforms/base.js';
+
+test.each(['text', 'reasoning'] as const)('截断 %s 时清除渲染缓存和当前轮回放结束标记', (type) => {
+    const previous: TextMessagePart & { responsesRoundEnd?: true } = new TextMessagePart('previous');
+    previous.responsesRoundEnd = true;
+    const message = new AssistantMessage([previous]);
+    message.beginCompletionRound(false);
+    const part =
+        type === 'text'
+            ? new TextMessagePart('keep and discard')
+            : new ReasoningMessagePart('keep and discard', 'reasoning_content');
+    part.rendered = 'stale';
+    if (part.type === 'reasoning') {
+        part.responsesReplay = [
+            {
+                scope: 'test',
+                item: { type: 'reasoning', id: 'reasoning', encrypted_content: 'original', summary: [] }
+            }
+        ];
+    }
+    message.content.push(part);
+    message.recordResponsesOutput({ scope: 'test', items: [{ type: 'message', id: 'original' }] });
+    expect(message.content[1].responsesRoundEnd).toBe(true);
+    const trailing = new ToolCallMessagePart();
+    trailing.push(new ToolCall(0, 'discarded-tool', 'mock-tool', '{}'));
+    message.content.push(trailing);
+
+    expect(message.truncateStreamPart(1, 4)).toBe(' and discard'.length);
+    expect(message.content).toEqual([previous, part]);
+    expect(part.type === 'text' ? part.text : part.content).toBe('keep');
+    expect(part.rendered).toBeUndefined();
+    if (part.type === 'reasoning') expect(part.responsesReplay).toBeUndefined();
+    expect(message.content[1].responsesRoundEnd).toBeUndefined();
+    expect(previous.responsesRoundEnd).toBe(true);
+});
 
 // 沙箱化运行（dynobox 卷）下 IO 放大 ~5x，本文件的异步用例（重试延迟、流回退等）
 // 需要 >5s 真实时间推进；全局放宽到 60s（sandbox framework 下 jest 默认 5s 不够）。
@@ -609,6 +645,289 @@ describe('task LLM auto retry', () => {
         const reason = 'tool call limit (10) reached';
         expect(requests[1].at(-1)).toEqual({ role: 'user', content: expect.stringContaining(reason) });
         expect(JSON.stringify(requests[2])).not.toContain(reason);
+    });
+
+    test('连续复读达到上限时结束任务并保留截断后的回复', async () => {
+        const { task, chunks } = createRunningTask(false);
+        task.parent_id = 'parent-task';
+        const reminders: number[] = [];
+        let cancelled = 0;
+        jest.spyOn(LLM, 'streamComplete').mockImplementation(async function* (context) {
+            reminders.push(
+                context.messages.filter(
+                    (message) => message instanceof UserMessage && message.getPlainText().includes('重复循环')
+                ).length
+            );
+            if (reminders.length === 13) {
+                yield textResponse('结束测试', 'stop');
+                return;
+            }
+            try {
+                yield textResponse('保留这条结论。\n\n' + 'Emit.\n\nNow.\n\nOk.\n\n'.repeat(200));
+                throw new Error('重复检测没有中断流');
+            } finally {
+                cancelled++;
+            }
+        });
+
+        await task.processTaskTurn();
+
+        expect(cancelled).toBe(3);
+        expect(reminders).toEqual([0, 1, 2]);
+        expect(task.task_status).toBe('failed');
+        expect(task.finished_successfully).toBe(false);
+        expect(JSON.stringify(chunks)).toContain('保留这条结论。');
+        expect(JSON.stringify(chunks)).toContain('连续检测到重复输出');
+        expect(JSON.stringify(task.chat_context.toRenderJSON())).not.toContain('Emit.');
+    });
+
+    test('完成工具请求后重新计算连续复读次数', async () => {
+        const { task } = createRunningTask(false);
+        task.parent_id = 'parent-task';
+        const execute = jest.spyOn(task, 'processToolCall').mockImplementation(async (call) => {
+            call.status = 'success';
+            call.result = 'progress';
+        });
+        let requests = 0;
+        jest.spyOn(LLM, 'streamComplete').mockImplementation(async function* () {
+            if (++requests === 3) {
+                const part = new ToolCallMessagePart();
+                part.push(new ToolCall(0, 'progress-call', 'mock-tool', '{}'));
+                const response = new AssistantResponse(new AssistantMessage().appendToolCallPart(part), 'stop');
+                response.confirmedToolCalls = true;
+                yield response;
+            } else if (requests >= 6) {
+                yield textResponse('恢复后的结论', 'stop');
+            } else {
+                yield textResponse('Emit.\n\nNow.\n\nOk.\n\n'.repeat(200));
+            }
+        });
+
+        await task.processTaskTurn();
+
+        expect(requests).toBe(6);
+        expect(execute).toHaveBeenCalledTimes(1);
+        expect(task.task_status).toBe('stopped');
+        expect(JSON.stringify(task.chat_context.toRenderJSON())).toContain('恢复后的结论');
+    });
+
+    test('同一分片里的思考复读在正文进入会话前被中断', async () => {
+        const { task, chunks } = createRunningTask(false);
+        task.parent_id = 'parent-task';
+        const inputs: string[][] = [];
+        let recoveryContext = '';
+        const prefix = '先核对当前结果。';
+        const loop = '（执行）\n\n（内容）\n\n好。\n\n';
+        jest.spyOn(LLM, 'streamComplete').mockImplementation(async function* (context) {
+            inputs.push(
+                context.messages
+                    .filter((message) => message instanceof UserMessage)
+                    .map((message) => message.getPlainText())
+            );
+            if (inputs.length === 1) {
+                yield new AssistantResponse(
+                    new AssistantMessage().appendReasoningContent(`${prefix}\n\n${loop.repeat(20)}`)
+                );
+                const message = new AssistantMessage();
+                message.appendReasoningContent(loop.repeat(180));
+                message.appendText('同分片的未确认正文');
+                yield new AssistantResponse(message, 'stop');
+            } else {
+                recoveryContext = JSON.stringify(context.messages);
+                yield textResponse('恢复后的结论', 'stop');
+            }
+        });
+
+        await task.processTaskTurn();
+
+        expect(inputs).toHaveLength(2);
+        expect(inputs[1].at(-1)).toContain('重复循环');
+        expect(recoveryContext).toContain(prefix);
+        expect(recoveryContext).not.toContain('（执行）');
+        expect(recoveryContext).not.toContain('同分片的未确认正文');
+        expect(JSON.stringify(task.chat_context.toRenderJSON())).toContain('恢复后的结论');
+        expect(JSON.stringify(chunks)).not.toContain('同分片的未确认正文');
+        expect(chunks).toContainEqual(
+            expect.objectContaining({
+                type: 'assistant_replace',
+                finalized: true,
+                task_status: 'running',
+                parts: [expect.objectContaining({ type: 'reasoning', content: prefix })]
+            })
+        );
+    });
+
+    test.each([
+        ['{}', false, true, false],
+        ['{}', true, false, false],
+        ['{"value":', false, false, false],
+        ['', false, false, false],
+        ['  ', false, false, false],
+        ['', false, true, true]
+    ])(
+        '复读中断后只执行参数完整且校验通过的工具调用（%j, reject=%s）',
+        async (args, reject, shouldExecute, confirmed) => {
+            const { task } = createRunningTask(false);
+            task.parent_id = 'parent-task';
+            const validate = jest.fn(async () =>
+                reject
+                    ? { operation: 'reject' as const, message: 'mock tool call rejected' }
+                    : { operation: 'finish' as const }
+            );
+            task.hooks.afterToolcallParse(validate);
+            const execute = jest.spyOn(task, 'processToolCall').mockImplementation(async (call) => {
+                call.status = 'success';
+                call.result = 'mock result';
+            });
+            let requests = 0;
+            let recoveryPrompt = '';
+            jest.spyOn(LLM, 'streamComplete').mockImplementation(async function* (context) {
+                if (++requests === 1) {
+                    const tool = new ToolCallMessagePart();
+                    tool.push(new ToolCall(0, 'request-call', 'request-tool', args));
+                    const response = new AssistantResponse(new AssistantMessage().appendToolCallPart(tool));
+                    if (confirmed) response.confirmedToolCalls = true;
+                    yield response;
+                    yield new AssistantResponse(
+                        new AssistantMessage().appendReasoningContent('Emit.\n\nNow.\n\nOk.\n\n'.repeat(200))
+                    );
+                    throw new Error('重复检测没有中断流');
+                }
+                const lastUser = context.messages.filter((message) => message instanceof UserMessage).at(-1);
+                recoveryPrompt = lastUser?.getPlainText() ?? '';
+                yield textResponse('done', 'stop');
+            });
+
+            await task.processTaskTurn();
+
+            expect(requests).toBe(2);
+            expect(recoveryPrompt).toContain('重复循环');
+            expect(validate).toHaveBeenCalledTimes(args === '{}' || confirmed ? 1 : 0);
+            expect(execute).toHaveBeenCalledTimes(shouldExecute ? 1 : 0);
+            if (reject) expect(recoveryPrompt).toContain('mock tool call rejected');
+        }
+    );
+
+    test('复读和扩展事件同时到达时，发布回滚快照并保留两条提示', async () => {
+        const { task, chunks } = createRunningTask(false);
+        task.parent_id = 'parent-task';
+        const interrupted = task.chat_context.lastMessage() as AssistantMessage;
+        let requests = 0;
+        let recoveryPrompts: string[] = [];
+        const extensionPrompt = '目标已更新，继续核对新目标。';
+        task.extensions.attachFactory('test-checkpoint', () => ({
+            key: 'test-checkpoint',
+            async checkpoint(stage) {
+                if (stage !== 'after_completion' || requests !== 1) return false;
+                await task.materializeExtensionPromptTurn(extensionPrompt, { origin: { source: 'system' } });
+                return true;
+            }
+        }));
+        jest.spyOn(LLM, 'streamComplete').mockImplementation(async function* (context) {
+            if (++requests === 1) {
+                const loop = 'Emit.\n\nNow.\n\nOk.\n\n';
+                yield new AssistantResponse(
+                    new AssistantMessage().appendReasoningContent(`先核对结果。\n\n${loop.repeat(20)}`)
+                );
+                yield new AssistantResponse(new AssistantMessage().appendReasoningContent(loop.repeat(180)));
+                return;
+            }
+            recoveryPrompts = context.messages
+                .filter((message) => message instanceof UserMessage)
+                .map((message) => message.getPlainText());
+            yield textResponse('继续处理。', 'stop');
+        });
+
+        await task.processTaskTurn();
+
+        expect(requests).toBe(2);
+        expect(recoveryPrompts).toContain(extensionPrompt);
+        expect(recoveryPrompts.some((prompt) => prompt.includes('重复循环'))).toBe(true);
+        expect(chunks).toContainEqual(
+            expect.objectContaining({
+                type: 'assistant_replace',
+                finalized: true,
+                message_id: interrupted.message_id,
+                parts: [expect.objectContaining({ type: 'reasoning', content: '先核对结果。' })]
+            })
+        );
+    });
+
+    test.each([false, true])('复读后仍保留已确认的并行调用（扩展更新=%s）', async (extensionUpdate) => {
+        const { task } = createRunningTask(false);
+        task.parent_id = 'parent-task';
+        const sendTool = (index: number, id: string, args: string, confirmed = false) => {
+            const part = new ToolCallMessagePart();
+            part.push(new ToolCall(index, id, 'mock-tool', args));
+            const response = new AssistantResponse(new AssistantMessage().appendToolCallPart(part));
+            if (confirmed) response.confirmedToolCalls = true;
+            return response;
+        };
+        const execute = jest.spyOn(task, 'processToolCall').mockImplementation(async (call) => {
+            call.status = 'success';
+            call.result = 'mock result';
+        });
+        let requests = 0;
+        let originalAtRecovery: { status: ToolCall['status']; result: unknown; interrupted: unknown } | undefined;
+        let separatorAtRecovery = false;
+        if (extensionUpdate)
+            task.extensions.attachFactory('test-checkpoint', () => ({
+                key: 'test-checkpoint',
+                async checkpoint(stage) {
+                    if (stage !== 'after_completion' || requests !== 1) return false;
+                    await task.materializeExtensionPromptTurn('Goal update', { origin: { source: 'system' } });
+                    return true;
+                }
+            }));
+        jest.spyOn(LLM, 'streamComplete').mockImplementation(async function* (context) {
+            if (++requests === 1) {
+                if (!extensionUpdate) {
+                    yield sendTool(0, 'partial-first', '{"item":');
+                    yield textResponse('Evidence recorded.');
+                }
+                yield sendTool(1, 'original-call', '{"item":"sample"}', true);
+                yield new AssistantResponse(
+                    new AssistantMessage().appendReasoningContent('Emit.\n\nNow.\n\nOk.\n\n'.repeat(200))
+                );
+                return;
+            }
+            if (requests === 2) {
+                const parts = context.messages.flatMap((message) =>
+                    message instanceof AssistantMessage ? message.content : []
+                );
+                const original = parts
+                    .flatMap((part) => (part.type === 'tool_call' ? part.toolcalls : []))
+                    .find((call) => call.id === 'original-call');
+                separatorAtRecovery = parts.some((part) => part.type === 'text' && part.text === 'Evidence recorded.');
+                originalAtRecovery = original && {
+                    status: original.status,
+                    result: OpenAIAdapter.buildMessages(context).find(
+                        (message: any) => message.role === 'tool' && message.tool_call_id === original.id
+                    ),
+                    interrupted: original.result_object
+                };
+                if (extensionUpdate) {
+                    yield sendTool(0, 'replacement-call', '{"item":"sample"}', true);
+                    return;
+                }
+            }
+            yield textResponse('done', 'stop');
+        });
+
+        await task.processTaskTurn();
+
+        expect(originalAtRecovery?.status).toBe(extensionUpdate ? 'error' : 'success');
+        if (extensionUpdate) {
+            expect(originalAtRecovery?.interrupted).toMatchObject({ interrupted: true });
+            expect(originalAtRecovery?.result).toMatchObject({
+                role: 'tool',
+                tool_call_id: 'original-call',
+                content: expect.stringMatching(/取消|cancelled/)
+            });
+        } else expect(separatorAtRecovery).toBe(true);
+        expect(execute.mock.calls.map(([call]) => call.id)).toEqual([
+            extensionUpdate ? 'replacement-call' : 'original-call'
+        ]);
     });
 
     test.each(['text', 'reasoning'] as const)(
