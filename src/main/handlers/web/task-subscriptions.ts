@@ -24,17 +24,63 @@ import {
 import type { ChannelEvent, ServerChannel } from '../../../utils/channel.js';
 import { WebServerChannel } from '../../../utils/web-channel.js';
 import { GlobalState } from '../../aikernel/states/global.js';
+import type { TaskState } from '../../aikernel/states/tasks.js';
+import { logger } from '../../utils/logger.js';
 
-export function registerWebTaskSubscriptionHandlers(channel: ServerChannel): () => void {
+export interface WebTaskSubscriptionHandlers {
+    dispose: () => void;
+    renewTaskViewHeartbeat: (task: TaskState, senderId: string, subscriptionId: string) => boolean;
+}
+
+export function registerWebTaskSubscriptionHandlers(channel: ServerChannel): WebTaskSubscriptionHandlers {
     const taskManagerState = GlobalState.getInstance().taskManagerState;
 
     const taskUpdateSubs = new Map<string, Map<string, string>>();
     const taskListSubs = new Map<string, Set<string>>();
     const registeredChannels: string[] = [];
+    let pendingDraftUpdates = Promise.resolve();
 
     const register = (name: string, handler: Parameters<ServerChannel['handle']>[1]) => {
         channel.handle(name, handler);
         registeredChannels.push(name);
+    };
+
+    const queueDraftUpdate = (update: () => Promise<void>): Promise<void> => {
+        const result = pendingDraftUpdates.then(update);
+        pendingDraftUpdates = result.catch(() => {});
+        return result;
+    };
+
+    const releaseTaskViewIfLast = (task: TaskState, subscriber: unknown): void => {
+        if (
+            subscriber instanceof WebTaskUpdateSubscriber &&
+            subscriber.keepsTaskMemoryLoaded &&
+            !task.hasTaskViewSubscriber
+        ) {
+            try {
+                taskManagerState.requestTaskMemoryRelease(task);
+            } catch (error) {
+                logger.warn(`Failed to release task ${task.task_id} after view unsubscribe: ${error}`);
+            }
+        }
+    };
+
+    const renewTaskViewHeartbeat = (task: TaskState, senderId: string, subscriptionId: string): boolean => {
+        if (taskUpdateSubs.get(senderId)?.get(subscriptionId) !== task.task_id) {
+            return false;
+        }
+        for (const subscriber of task.subscribers) {
+            if (
+                subscriber instanceof WebTaskUpdateSubscriber &&
+                subscriber.keepsTaskMemoryLoaded &&
+                subscriptionId === subscriber.subscription_id &&
+                subscriber.isAvailable()
+            ) {
+                task.recordTaskViewHeartbeat(subscriber);
+                return true;
+            }
+        }
+        return false;
     };
 
     const cleanupClientSubscriptions = (clientId: string) => {
@@ -42,7 +88,13 @@ export function registerWebTaskSubscriptionHandlers(channel: ServerChannel): () 
         if (taskSubs) {
             taskUpdateSubs.delete(clientId);
             for (const [subId, taskId] of taskSubs) {
-                taskManagerState.getTask(taskId)?.removeSubscriber(subId);
+                const task = taskManagerState.peekTask(taskId);
+                if (!task) continue;
+                const subscriber = task.subscribers.find((candidate) => candidate.subscription_id === subId);
+                const removed = task.removeSubscriber(subId);
+                if (removed) {
+                    releaseTaskViewIfLast(task, subscriber);
+                }
             }
         }
         const listSubs = taskListSubs.get(clientId);
@@ -98,7 +150,7 @@ export function registerWebTaskSubscriptionHandlers(channel: ServerChannel): () 
         return { status: 'ok', data };
     });
 
-    register('taskManager:subscribeTaskUpdate', (event, taskId) => {
+    register('taskManager:subscribeTaskUpdate', (event, taskId, fromTaskView = false) => {
         const id = String(taskId ?? '');
         const { task, corrupted } = taskManagerState.getTaskLoadResult(id);
         if (!task) return { status: 'error', message: `task ${id} not found` };
@@ -106,6 +158,10 @@ export function registerWebTaskSubscriptionHandlers(channel: ServerChannel): () 
             return { status: 'error', code: 'TASK_CORRUPTED', message: t('task.corrupted.detail', { taskId: id }) };
         }
         const subscriber = new WebTaskUpdateSubscriber(createWebChannelEventPublisher(channel, event.senderId));
+        subscriber.keepsTaskMemoryLoaded = fromTaskView === true;
+        if (subscriber.keepsTaskMemoryLoaded) {
+            taskManagerState.cancelBackgroundTaskMemoryRelease(task);
+        }
         const subscriptionId = task.addSubscriber(subscriber);
         if (channel instanceof WebServerChannel) {
             channel.subscribeClient(event.senderId, `taskManager:taskUpdate:${subscriptionId}`);
@@ -122,7 +178,7 @@ export function registerWebTaskSubscriptionHandlers(channel: ServerChannel): () 
     register('taskManager:unsubscribeTaskUpdate', (event, taskId, subscriptionId) => {
         const id = String(taskId ?? '');
         const subId = String(subscriptionId ?? '');
-        const task = taskManagerState.getTask(id);
+        const task = taskManagerState.peekTask(id);
         if (!task) return { status: 'error', message: `task ${id} not found` };
         const clientSubs = taskUpdateSubs.get(event.senderId);
         if (!clientSubs?.has(subId)) {
@@ -132,7 +188,40 @@ export function registerWebTaskSubscriptionHandlers(channel: ServerChannel): () 
         if (channel instanceof WebServerChannel) {
             channel.unsubscribeClient(event.senderId, `taskManager:taskUpdate:${subId}`);
         }
-        return { status: 'ok', data: task.removeSubscriber(subId) };
+        const subscriber = task.subscribers.find((candidate) => candidate.subscription_id === subId);
+        const removed = task.removeSubscriber(subId);
+        if (removed) {
+            releaseTaskViewIfLast(task, subscriber);
+        }
+        return { status: 'ok', data: removed };
+    });
+
+    register('taskManager:renewTaskViewMemory', (event, taskId, subscriptionId) => {
+        const task = typeof taskId === 'string' ? taskManagerState.peekTask(taskId) : undefined;
+        if (!task?._fullyLoaded || task._corrupted) return false;
+        return typeof subscriptionId === 'string' && renewTaskViewHeartbeat(task, event.senderId, subscriptionId);
+    });
+
+    register('taskManager:setTaskDraftPresence', (_event, taskId, present, scope) => {
+        if (
+            typeof taskId === 'string' &&
+            typeof present === 'boolean' &&
+            (scope === 'main' || scope === 'application')
+        ) {
+            return queueDraftUpdate(() => taskManagerState.setTaskDraftPresence(taskId, present, scope));
+        }
+        return undefined;
+    });
+
+    register('taskManager:reconcileTaskDrafts', (_event, taskIds, scope) => {
+        if (
+            (scope === 'main' || scope === 'application') &&
+            Array.isArray(taskIds) &&
+            taskIds.every((id) => typeof id === 'string')
+        ) {
+            return queueDraftUpdate(() => taskManagerState.reconcileTaskDrafts(taskIds, scope));
+        }
+        return undefined;
     });
 
     register('taskManager:subscribeTaskListUpdate', (event) => {
@@ -164,26 +253,41 @@ export function registerWebTaskSubscriptionHandlers(channel: ServerChannel): () 
         data: removeTaskListSubscription(event.senderId, subscriptionId)
     }));
 
+    const onTaskViewHeartbeat = (event: ChannelEvent, subscriptions: unknown) => {
+        if (!Array.isArray(subscriptions)) return;
+        for (const entry of subscriptions) {
+            if (!Array.isArray(entry)) continue;
+            const [subscriptionId, taskId] = entry;
+            if (typeof subscriptionId !== 'string' || typeof taskId !== 'string') continue;
+            const task = taskManagerState.peekTask(taskId);
+            if (task?._fullyLoaded) renewTaskViewHeartbeat(task, event.senderId, subscriptionId);
+        }
+    };
     const onUnsubscribeTaskList = (event: ChannelEvent, subscriptionId: unknown) => {
         removeTaskListSubscription(event.senderId, subscriptionId);
     };
     const onRefreshSearchIndex = () => {};
 
+    channel.on('taskManager:taskViewHeartbeat', onTaskViewHeartbeat);
     channel.on('taskManager:unsubscribeTaskListUpdate', onUnsubscribeTaskList);
     channel.on('taskManager:refreshSearchIndex', onRefreshSearchIndex);
 
-    return () => {
-        unsubscribeDisconnect();
-        for (const clientId of [...taskUpdateSubs.keys()]) {
-            cleanupClientSubscriptions(clientId);
-        }
-        for (const clientId of [...taskListSubs.keys()]) {
-            cleanupClientSubscriptions(clientId);
-        }
-        channel.removeListener('taskManager:unsubscribeTaskListUpdate', onUnsubscribeTaskList);
-        channel.removeListener('taskManager:refreshSearchIndex', onRefreshSearchIndex);
-        for (const name of registeredChannels) {
-            channel.removeHandler(name);
+    return {
+        renewTaskViewHeartbeat,
+        dispose: () => {
+            unsubscribeDisconnect();
+            for (const clientId of [...taskUpdateSubs.keys()]) {
+                cleanupClientSubscriptions(clientId);
+            }
+            for (const clientId of [...taskListSubs.keys()]) {
+                cleanupClientSubscriptions(clientId);
+            }
+            channel.removeListener('taskManager:taskViewHeartbeat', onTaskViewHeartbeat);
+            channel.removeListener('taskManager:unsubscribeTaskListUpdate', onUnsubscribeTaskList);
+            channel.removeListener('taskManager:refreshSearchIndex', onRefreshSearchIndex);
+            for (const name of registeredChannels) {
+                channel.removeHandler(name);
+            }
         }
     };
 }

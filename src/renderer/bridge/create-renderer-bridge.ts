@@ -176,6 +176,15 @@ export function createRendererBridge(
         showFallbackToast(title, message);
     };
 
+    const taskViewHeartbeats = new Map<string, string>();
+    let taskViewHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
+    const clearTaskViewHeartbeatTimer = () => {
+        if (taskViewHeartbeatTimer !== null) {
+            globalThis.clearInterval(taskViewHeartbeatTimer);
+            taskViewHeartbeatTimer = null;
+        }
+    };
+
     const taskListUpdateSubscriptions = new Map<string, (_event: unknown, ...args: unknown[]) => void>();
     const unsubscribeTaskListUpdate = (subscriptionId: string) => {
         const listener = taskListUpdateSubscriptions.get(subscriptionId);
@@ -187,6 +196,8 @@ export function createRendererBridge(
 
     if (typeof globalThis.window?.addEventListener === 'function') {
         globalThis.window.addEventListener('beforeunload', () => {
+            taskViewHeartbeats.clear();
+            clearTaskViewHeartbeatTimer();
             for (const subscriptionId of [...taskListUpdateSubscriptions.keys()]) {
                 unsubscribeTaskListUpdate(subscriptionId);
             }
@@ -328,6 +339,19 @@ export function createRendererBridge(
         isFullScreen: async () => false,
         onMaximizeStateChanged: () => () => {},
         getProviderTemplates: () => invokeOk(channel, 'setting:getProviderTemplates'),
+        openExternal: async (url: string) => {
+            const parsed = new URL(String(url));
+            if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+                throw new Error('invalid_protocol');
+            }
+            openWindow(parsed.toString(), '_blank', 'noopener');
+        },
+        listModelAuthProviders: () => invokeOk(channel, 'modelauth:listProviders'),
+        startModelAuthLogin: (providerId: string, methodId: string) =>
+            invokeOk(channel, 'modelauth:startLogin', providerId, methodId),
+        pollModelAuthLogin: (flowId: string) => invokeOk(channel, 'modelauth:pollLogin', flowId),
+        cancelModelAuthLogin: (flowId: string) => invokeOk(channel, 'modelauth:cancelLogin', flowId),
+        logoutModelAuthProvider: (providerId: string) => invokeOk(channel, 'modelauth:logout', providerId),
         getGatewayHostOptions: () => invokeOk(channel, 'setting:getGatewayHostOptions'),
         verifyModel: (params: unknown) => invokeOk(channel, 'setting:verifyModel', params),
         fetchProviderModels: (params: unknown) => invokeOk(channel, 'setting:fetchProviderModels', params),
@@ -365,6 +389,12 @@ export function createRendererBridge(
         compactTask: (taskId: string) => invokeOk(channel, 'taskManager:compactTask', taskId),
         renameTask: (taskId: string, newName: string) => invokeOk(channel, 'taskManager:renameTask', taskId, newName),
         getTaskView: () => invokeOk(channel, 'taskManager:getTaskView'),
+        saveCollapsedGroups: (collapsedWorkspaceGroups: string[] | undefined, collapsedPinned: boolean) =>
+            invokeOk(channel, 'taskManager:saveCollapsedGroups', {
+                collapsed_workspace_groups: collapsedWorkspaceGroups,
+                collapsed_pinned: collapsedPinned
+            }),
+        saveDefaultView: (view: 'time' | 'workspace') => invokeOk(channel, 'taskManager:saveDefaultView', view),
         toggleFavoriteTask: (taskId: string) => invokeOk(channel, 'taskManager:toggleFavoriteTask', taskId),
         migrateLegacyFavorites: (taskIds: string[]) => invokeOk(channel, 'taskManager:migrateLegacyFavorites', taskIds),
         updateTaskWorkspace: (taskId: string, newWorkspace: string) =>
@@ -376,7 +406,14 @@ export function createRendererBridge(
         setTaskModel: (taskId: string, modelAlias: string, reasoningEffort?: string) =>
             invokeOk(channel, 'taskManager:setTaskModel', taskId, modelAlias, reasoningEffort),
         skipRetryDelay: (taskId: string) => invokeOk(channel, 'taskManager:skipRetryDelay', taskId),
-        getFullTask: (taskId: string) => invokeOk(channel, 'taskManager:getFullTask', taskId),
+        getFullTask: (taskId: string, subscriptionId?: string | null) =>
+            invokeOk(channel, 'taskManager:getFullTask', taskId, subscriptionId),
+        renewTaskViewMemory: (taskId: string, subscriptionId?: string | null) =>
+            channel.invoke('taskManager:renewTaskViewMemory', taskId, subscriptionId),
+        setTaskDraftPresence: (taskId: string, present: boolean, scope: 'main' | 'application') =>
+            channel.invoke('taskManager:setTaskDraftPresence', taskId, present, scope),
+        reconcileTaskDrafts: (taskIds: string[], scope: 'main' | 'application') =>
+            channel.invoke('taskManager:reconcileTaskDrafts', taskIds, scope),
         getTaskInfo: (taskId: string) => invokeOk(channel, 'taskManager:getTaskInfo', taskId),
         getContextDiagnostics: (taskId: string) => invokeOk(channel, 'taskManager:getContextDiagnostics', taskId),
         getTaskTodos: (taskId: string) => invokeOk(channel, 'taskManager:getTaskTodos', taskId),
@@ -390,16 +427,35 @@ export function createRendererBridge(
         pauseGoal: (taskId: string) => invokeOk(channel, 'taskManager:pauseGoal', taskId),
         resumeGoal: (taskId: string) => invokeOk(channel, 'taskManager:resumeGoal', taskId),
         clearGoal: (taskId: string) => invokeOk(channel, 'taskManager:clearGoal', taskId),
-        subscribeTaskUpdate: async (taskId: string, callback: (...args: unknown[]) => void) => {
-            const subscriptionId = await invokeOk<string>(channel, 'taskManager:subscribeTaskUpdate', taskId);
+        subscribeTaskUpdate: async (
+            taskId: string,
+            callback: (...args: unknown[]) => void,
+            fromTaskView = false,
+            heartbeatFromThisFrame = true
+        ) => {
+            const subscriptionId = await invokeOk<string>(
+                channel,
+                'taskManager:subscribeTaskUpdate',
+                taskId,
+                fromTaskView
+            );
             channel.on(`taskManager:taskUpdate:${subscriptionId}`, (_event, ...args) => {
                 callback(...args);
             });
+            if (fromTaskView === true && heartbeatFromThisFrame) {
+                taskViewHeartbeats.set(subscriptionId, taskId);
+                taskViewHeartbeatTimer ??= globalThis.setInterval(() => {
+                    channel.send('taskManager:taskViewHeartbeat', [...taskViewHeartbeats]);
+                }, 60_000);
+            }
             return subscriptionId;
         },
         unsubscribeTaskUpdate: async (taskId: string, subscriptionId: string) => {
-            await invokeOk(channel, 'taskManager:unsubscribeTaskUpdate', taskId, subscriptionId);
+            if (taskViewHeartbeats.delete(subscriptionId) && taskViewHeartbeats.size === 0) {
+                clearTaskViewHeartbeatTimer();
+            }
             channel.removeAllListeners(`taskManager:taskUpdate:${subscriptionId}`);
+            await invokeOk(channel, 'taskManager:unsubscribeTaskUpdate', taskId, subscriptionId);
         },
         getTaskList: () => invokeOk<unknown[]>(channel, 'taskManager:getTaskList'),
         searchTasks: (query: string, limit?: number) => invokeOk(channel, 'taskManager:searchTasks', query, limit),
@@ -428,6 +484,8 @@ export function createRendererBridge(
             invokeOk(channel, 'taskManager:movePendingUserInputToFront', taskId, inputId),
         submitMessage: (taskId: string, message: unknown) =>
             invokeOk(channel, 'taskManager:submitMessage', taskId, message),
+        submitMessageResult: (taskId: string, message: unknown) =>
+            channel.invoke('taskManager:submitMessage', taskId, message),
         continueFromMessage: (taskId: string, messageId: string) =>
             invokeOk(channel, 'taskManager:continueFromMessage', taskId, messageId),
         log: (level: string, message: unknown) => {

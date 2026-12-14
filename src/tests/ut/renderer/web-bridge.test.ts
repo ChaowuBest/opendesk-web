@@ -662,4 +662,115 @@ describe('web renderer bridge', () => {
         expect(fontPresetSpy).toHaveBeenCalledTimes(2);
         unsubFont();
     });
+
+    test('createRendererBridge exposes modelauth, openExternal, sidebar view preferences, draft presence, and taskView heartbeats', async () => {
+        jest.useFakeTimers();
+        try {
+            const channel = new MockClientChannel();
+            const openedWindows: Array<{ url: string; target?: string; features?: string }> = [];
+            const invokeCalls: Array<{ channel: string; args: unknown[] }> = [];
+
+            channel.invokeHandler = async (ch, ...args) => {
+                invokeCalls.push({ channel: ch, args });
+                switch (ch) {
+                    case 'locale:getLocalePacks':
+                        return { status: 'ok', data: null };
+                    case 'modelauth:listProviders':
+                        return { status: 'ok', data: [{ id: 'copilot', displayName: 'Copilot' }] };
+                    case 'modelauth:startLogin':
+                        return { status: 'ok', data: { flowId: 'flow-1', state: { status: 'waiting' } } };
+                    case 'modelauth:pollLogin':
+                        return { status: 'ok', data: { status: 'completed' } };
+                    case 'modelauth:cancelLogin':
+                    case 'modelauth:logout':
+                    case 'taskManager:saveCollapsedGroups':
+                    case 'taskManager:saveDefaultView':
+                    case 'taskManager:unsubscribeTaskUpdate':
+                        return { status: 'ok', data: true };
+                    case 'taskManager:subscribeTaskUpdate':
+                        return { status: 'ok', data: 'view-sub-1' };
+                    case 'taskManager:getFullTask':
+                        return { status: 'ok', data: { task_id: args[0] } };
+                    case 'taskManager:renewTaskViewMemory':
+                        return true;
+                    case 'taskManager:setTaskDraftPresence':
+                    case 'taskManager:reconcileTaskDrafts':
+                        return undefined;
+                    case 'taskManager:submitMessage':
+                        return { status: 'error', message: 'busy' };
+                    default:
+                        return { status: 'ok', data: null };
+                }
+            };
+
+            const bridge = createRendererBridge(channel, WEB_ENV, {
+                openWindow: (url, target, features) => {
+                    openedWindows.push({ url, target, features });
+                    return null;
+                }
+            }) as Record<string, any>;
+
+            await bridge.settingAPI.openExternal('https://example.com/auth?code=1');
+            expect(openedWindows).toEqual([
+                { url: 'https://example.com/auth?code=1', target: '_blank', features: 'noopener' }
+            ]);
+            await expect(bridge.settingAPI.openExternal('javascript:alert(1)')).rejects.toThrow('invalid_protocol');
+
+            await expect(bridge.settingAPI.listModelAuthProviders()).resolves.toEqual([
+                { id: 'copilot', displayName: 'Copilot' }
+            ]);
+            await expect(bridge.settingAPI.startModelAuthLogin('copilot', 'device')).resolves.toEqual({
+                flowId: 'flow-1',
+                state: { status: 'waiting' }
+            });
+            await expect(bridge.settingAPI.pollModelAuthLogin('flow-1')).resolves.toEqual({ status: 'completed' });
+            await bridge.settingAPI.cancelModelAuthLogin('flow-1');
+            await bridge.settingAPI.logoutModelAuthProvider('copilot');
+
+            await bridge.taskManagerAPI.saveCollapsedGroups(['workspace:/repo'], true);
+            await bridge.taskManagerAPI.saveDefaultView('workspace');
+            await expect(bridge.taskManagerAPI.getFullTask('task-9', 'view-sub-1')).resolves.toEqual({
+                task_id: 'task-9'
+            });
+            await expect(bridge.taskManagerAPI.renewTaskViewMemory('task-9', 'view-sub-1')).resolves.toBe(true);
+            await bridge.taskManagerAPI.setTaskDraftPresence('task-9', true, 'main');
+            await bridge.taskManagerAPI.reconcileTaskDrafts(['task-9'], 'main');
+            await expect(bridge.taskManagerAPI.submitMessageResult('task-9', { message: 'hi' })).resolves.toEqual({
+                status: 'error',
+                message: 'busy'
+            });
+
+            const subId = await bridge.taskManagerAPI.subscribeTaskUpdate('task-9', () => {}, true, true);
+            expect(subId).toBe('view-sub-1');
+            jest.advanceTimersByTime(60_000);
+            expect(channel.sendCalls).toContainEqual({
+                channel: 'taskManager:taskViewHeartbeat',
+                args: [[['view-sub-1', 'task-9']]]
+            });
+
+            await bridge.taskManagerAPI.unsubscribeTaskUpdate('task-9', subId);
+            const sentCountBefore = channel.sendCalls.length;
+            jest.advanceTimersByTime(60_000);
+            expect(channel.sendCalls.length).toBe(sentCountBefore);
+
+            expect(invokeCalls).toContainEqual({
+                channel: 'taskManager:subscribeTaskUpdate',
+                args: ['task-9', true]
+            });
+            expect(invokeCalls).toContainEqual({
+                channel: 'taskManager:getFullTask',
+                args: ['task-9', 'view-sub-1']
+            });
+            expect(invokeCalls).toContainEqual({
+                channel: 'taskManager:saveCollapsedGroups',
+                args: [{ collapsed_workspace_groups: ['workspace:/repo'], collapsed_pinned: true }]
+            });
+            expect(invokeCalls).toContainEqual({
+                channel: 'taskManager:saveDefaultView',
+                args: ['workspace']
+            });
+        } finally {
+            jest.useRealTimers();
+        }
+    });
 });

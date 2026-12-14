@@ -125,7 +125,7 @@ export function registerWebExportHandlers(channel: ServerChannel): () => void {
             return { status: 'error', message: `task ${id} not found` };
         }
         try {
-            const html = await generateTaskHtml(task);
+            const html = await task.withTaskMemoryRetained(() => generateTaskHtml(task));
             return {
                 status: 'ok',
                 data: {
@@ -166,15 +166,17 @@ export function registerWebExportHandlers(channel: ServerChannel): () => void {
         }
     );
 
-    channel.handle('taskManager:exportTaskJson', (_event: ChannelEvent, taskId: unknown, filePath: unknown) => {
+    channel.handle('taskManager:exportTaskJson', async (_event: ChannelEvent, taskId: unknown, filePath: unknown) => {
         const id = String(taskId ?? '');
         const task = GlobalState.getInstance().taskManagerState.getTask(id);
         if (task === undefined) {
             return { status: 'error', message: `task ${id} not found` };
         }
         try {
-            task.ensureLoaded();
-            const json = JSON.stringify(task.toJSON(), null, 4);
+            const json = await task.withTaskMemoryRetained(async () => {
+                task.ensureLoaded();
+                return JSON.stringify(task.toJSON(), null, 4);
+            });
             return {
                 status: 'ok',
                 data: {

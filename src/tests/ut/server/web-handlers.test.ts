@@ -879,4 +879,113 @@ describe('WebServerChannel disconnect & web core handlers', () => {
         }
         expect(ipcHandlers.size).toBe(0);
     });
+
+    test('web handlers align sidebar view preferences, taskView memory retention/release, drafts, and modelauth', async () => {
+        const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), 'opendesk-web-memory-'));
+        cleanups.push(() => {
+            void fs.rm(workspaceDir, { recursive: true, force: true });
+        });
+
+        setPlatform(
+            new WebPlatform({
+                getEffectiveWorkspace: () => workspaceDir,
+                permissionPromptProvider: {
+                    prompt: async () => ({ decision: 'deny', rememberScope: 'none' })
+                },
+                askUserProvider: { prompt: async () => ({ answers: {}, cancelled: true }) }
+            })
+        );
+        GlobalState.initialize();
+
+        const { serverChannel, clientChannel, serverSocket } = createConnectedChannelPair();
+        const disposeHandlers = registerWebHandlers(serverChannel, {
+            getPermissionPromptProvider: () => ({
+                prompt: async () => ({ decision: 'deny', rememberScope: 'none' })
+            })
+        });
+        cleanups.push(
+            () => disposeHandlers(),
+            () => clientChannel.dispose(),
+            () => serverChannel.dispose()
+        );
+
+        await expect(
+            clientChannel.invoke('taskManager:saveCollapsedGroups', {
+                collapsed_workspace_groups: ['workspace:/demo'],
+                collapsed_pinned: true
+            })
+        ).resolves.toEqual({ status: 'ok' });
+        await expect(clientChannel.invoke('taskManager:saveDefaultView', 'workspace')).resolves.toEqual({
+            status: 'ok'
+        });
+
+        const viewRes = await clientChannel.invoke<{
+            status: string;
+            data: {
+                collapsed_workspace_groups?: string[];
+                collapsed_pinned: boolean;
+                default_view?: string;
+            };
+        }>('taskManager:getTaskView');
+        expect(viewRes.status).toBe('ok');
+        expect(viewRes.data.collapsed_workspace_groups).toEqual(['workspace:/demo']);
+        expect(viewRes.data.collapsed_pinned).toBe(true);
+        expect(viewRes.data.default_view).toBe('workspace');
+
+        const authProvidersRes = await clientChannel.invoke<{ status: string; data: unknown[] }>(
+            'modelauth:listProviders'
+        );
+        expect(authProvidersRes.status).toBe('ok');
+        expect(Array.isArray(authProvidersRes.data)).toBe(true);
+
+        const taskManagerState = GlobalState.getInstance().taskManagerState;
+        const created = await clientChannel.invoke<{ status: string; data: string }>('taskManager:createTask', {});
+        expect(created.status).toBe('ok');
+        const taskId = created.data;
+        const task = taskManagerState.getTask(taskId)!;
+        task._dirty = false;
+        task.task_status = 'stopped';
+
+        const subRes = await clientChannel.invoke<{ status: string; data: string }>(
+            'taskManager:subscribeTaskUpdate',
+            taskId,
+            true
+        );
+        expect(subRes.status).toBe('ok');
+        const subId = subRes.data;
+        const subscriber = task.subscribers.find((candidate) => candidate.subscription_id === subId)!;
+        expect(subscriber.keepsTaskMemoryLoaded).toBe(true);
+
+        subscriber.taskViewHeartbeatAt = 0;
+        await expect(clientChannel.invoke('taskManager:renewTaskViewMemory', taskId, subId)).resolves.toBe(true);
+        expect(subscriber.taskViewHeartbeatAt).toBeGreaterThan(0);
+
+        subscriber.taskViewHeartbeatAt = 0;
+        clientChannel.send('taskManager:taskViewHeartbeat', [[subId, taskId]]);
+        expect(subscriber.taskViewHeartbeatAt).toBeGreaterThan(0);
+
+        subscriber.taskViewHeartbeatAt = 0;
+        await expect(clientChannel.invoke('taskManager:getFullTask', taskId, subId)).resolves.toMatchObject({
+            status: 'ok'
+        });
+        expect(subscriber.taskViewHeartbeatAt).toBeGreaterThan(0);
+
+        const setDraftSpy = jest.spyOn(taskManagerState, 'setTaskDraftPresence').mockResolvedValue();
+        const reconcileDraftsSpy = jest.spyOn(taskManagerState, 'reconcileTaskDrafts').mockResolvedValue();
+        await clientChannel.invoke('taskManager:setTaskDraftPresence', taskId, true, 'main');
+        await clientChannel.invoke('taskManager:setTaskDraftPresence', taskId, true, 'other');
+        await clientChannel.invoke('taskManager:reconcileTaskDrafts', [taskId], 'application');
+        await clientChannel.invoke('taskManager:reconcileTaskDrafts', [taskId], 'other');
+        expect(setDraftSpy).toHaveBeenCalledTimes(1);
+        expect(setDraftSpy).toHaveBeenCalledWith(taskId, true, 'main');
+        expect(reconcileDraftsSpy).toHaveBeenCalledTimes(1);
+        expect(reconcileDraftsSpy).toHaveBeenCalledWith([taskId], 'application');
+
+        await clientChannel.invoke('taskManager:unsubscribeTaskUpdate', taskId, subId);
+        expect(task._fullyLoaded).toBe(false);
+
+        serverSocket.close();
+        taskManagerState.removeTask(taskId);
+        await taskManagerState.flushAllPendingSaves();
+    });
 });

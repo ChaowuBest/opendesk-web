@@ -41,6 +41,7 @@ export interface WebHandlersOptions {
 
 export function registerWebHandlers(channel: ServerChannel, options: WebHandlersOptions): () => void {
     let currentModeId: string | null = null;
+    const taskSubscriptions = registerWebTaskSubscriptionHandlers(channel);
 
     const disposers = [
         registerRendererLogHandler(channel),
@@ -60,9 +61,11 @@ export function registerWebHandlers(channel: ServerChannel, options: WebHandlers
         registerTaskManagerHandlers(channel, {
             getCurrentModeId: () => currentModeId,
             getPermissionPromptProvider: options.getPermissionPromptProvider,
-            resolveLegacyFavoritesOrigin: () => 'web:'
+            resolveLegacyFavoritesOrigin: () => 'web:',
+            renewTaskViewHeartbeat: (task, event, subscriptionId) =>
+                taskSubscriptions.renewTaskViewHeartbeat(task, event.senderId, subscriptionId)
         }),
-        registerWebTaskSubscriptionHandlers(channel),
+        taskSubscriptions.dispose,
         registerWebFileWatchHandlers(channel),
         registerWebNotificationHandlers(channel),
         registerWebExportHandlers(channel),
