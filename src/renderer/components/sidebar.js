@@ -88,7 +88,10 @@ const HISTORY_ICON_PATHS = {
     ask: '<circle cx="12" cy="12" r="8"/><path d="M9.7 9.3a2.4 2.4 0 1 1 3.6 2.1c-.8.5-1.3 1-1.3 1.8m0 2.7h.01"/>',
     success: '<path d="m5.5 12.5 4.2 4.2 8.8-9.4"/>',
     stopped: '<rect x="7" y="7" width="10" height="10" rx="2"/>',
-    pending: '<circle cx="12" cy="12" r="7"/>'
+    pending: '<circle cx="12" cy="12" r="7"/>',
+    // 垂直三点：与置顶按钮并排，点击后弹出与右键相同的任务菜单。
+    // 用圆点填充而非描边，12/19/5 三个 cy 的间距按 14px 下可辨认的极限取值。
+    more: '<circle cx="12" cy="5" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.6" fill="currentColor" stroke="none"/>'
 };
 
 function historyIcon(name, className = '', label = '') {
@@ -3187,6 +3190,8 @@ class SideBar extends HTMLElement {
         const unread = this._getUnreadResultStamp(task) !== undefined;
         const pinned = this._pinnedTaskIds.has(task.task_id);
         const pinLabel = escapeHtml(this._t(pinned ? 'renderer.sidebar.unpinTask' : 'renderer.sidebar.pinTask'));
+        // 三点按钮的入口文案：与右键同一套菜单，这里只描述动作
+        const moreLabel = escapeHtml(this._t('renderer.sidebar.taskMoreActions'));
         const showPin = !this._multiSelect;
         const resultIcon = this._multiSelect
             ? `<span class="sb-multi-checkbox${this._multiSelectIds.has(task.task_id) ? ' is-checked' : ''}" aria-hidden="true">${historyIcon('success')}</span>`
@@ -3211,6 +3216,12 @@ class SideBar extends HTMLElement {
                             showPin
                                 ? `<button type="button" class="sb-history-pin" data-pin-task="${taskId}" aria-pressed="${pinned}"
                             title="${pinLabel}" aria-label="${pinLabel}">${historyIcon('pin')}</button>`
+                                : ''
+                        }
+                        ${
+                            showPin
+                                ? `<button type="button" class="sb-history-more" data-task-menu="${taskId}"
+                            title="${moreLabel}" aria-label="${moreLabel}" aria-haspopup="menu">${historyIcon('more')}</button>`
                                 : ''
                         }
                         <span class="sb-task-time" title="${taskTime}">${taskTime}</span>
@@ -3618,6 +3629,18 @@ class SideBar extends HTMLElement {
             button.addEventListener('click', (event) => {
                 event.stopPropagation();
                 void this._togglePinnedTask(button.dataset.pinTask);
+            });
+        });
+        // 三点按钮：与任务行右键弹出同一份菜单，只是锚点改成按钮自身的位置
+        container.querySelectorAll('[data-task-menu]').forEach((button) => {
+            button.addEventListener('click', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                const taskId = button.dataset.taskMenu;
+                if (!taskId) return;
+                const rect = button.getBoundingClientRect();
+                // 菜单左上角对齐按钮左边、底边再往下 4px：既贴着触发点，又不遮住按钮本身
+                this._showContextMenu(rect.left, rect.bottom + 4, taskId);
             });
         });
     }
