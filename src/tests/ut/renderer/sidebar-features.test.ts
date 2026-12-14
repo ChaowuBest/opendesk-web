@@ -180,7 +180,8 @@ describe('侧边栏底部工具栏特性门控', () => {
             { bundleName: 'pluginmgr', name: '插件' }
         ];
         await sidebar.reloadApplicationList();
-        const bundled = [...sidebar.querySelectorAll('.sb-app-popover-item')].map((item) =>
+        // 弹层里的常驻灵感入口不带 data-bundle-name，按 data-bundle-name 过滤出应用项
+        const bundled = [...sidebar.querySelectorAll('.sb-app-popover-item[data-bundle-name]')].map((item) =>
             item.getAttribute('data-bundle-name')
         );
         expect(bundled).toEqual(['pluginmgr']);
@@ -195,15 +196,19 @@ describe('侧边栏底部工具栏特性门控', () => {
         expect(sidebar.querySelector('#sb-collapsed-automation')?.hasAttribute('hidden')).toBe(true);
     });
 
-    it('没有额外应用时隐藏更多入口，有应用时恢复', async () => {
+    it('没有额外应用时更多入口保留（弹层只剩常驻灵感入口），有应用时恢复列表', async () => {
         apps = [{ bundleName: 'todomgr', name: 'Automation' }];
         await sidebar.reloadApplicationList();
         const buttons = [...sidebar.querySelectorAll('#open-apps-btn, #sb-collapsed-apps')];
-        expect(buttons.map((button) => button.hasAttribute('hidden'))).toEqual([true, true]);
+        // 灵感入口常驻「更多」弹层：没有菜单应用时按钮仍可见，弹层不清空
+        expect(buttons.map((button) => button.hasAttribute('hidden'))).toEqual([false, false]);
+        expect(sidebar.querySelector('#app-popover [data-bundle-name]')).toBeNull();
+        expect(sidebar.querySelector('#app-popover [data-inspiration-app-entry]')).not.toBeNull();
 
         apps.push({ bundleName: 'pluginmgr', name: '插件' });
         await sidebar.reloadApplicationList();
         expect(buttons.map((button) => button.hasAttribute('hidden'))).toEqual([false, false]);
+        expect(sidebar.querySelector('#app-popover [data-bundle-name="pluginmgr"]')).not.toBeNull();
     });
 
     it('应用列表刷新乱序完成时保留最新入口状态', async () => {

@@ -54,6 +54,7 @@ import { OPENDESK_THEME_CHANGED } from '../theme/theme-iframe-bridge.js';
 import './channelSettings.js';
 import './benchmarkChannelSettings.js';
 import './pluginChannelSettings.js';
+import './inspirationChannelSettings.js';
 import { showTaskTransfer } from './taskTransferDialog.js';
 import {
     parseTokenCount,
@@ -490,7 +491,7 @@ class SettingPanel extends HTMLElement {
                 iconSvg: svg('<circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>')
             },
             {
-                // 仓库设置：测评集仓库与插件仓库共用这一个页签（顺序见下方 render()）
+                // 仓库设置：测评集仓库、插件仓库与灵感社区来源共用这一个页签（顺序见下方 render()）
                 id: 'registries',
                 label: this._t('sp.tab.registryChannels'),
                 iconSvg: svg('<path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="M3 13l9 5 9-5"/>')
@@ -1416,7 +1417,8 @@ class SettingPanel extends HTMLElement {
         } else if (!tab.firstElementChild) {
             tab.innerHTML = `
                 <benchmark-channel-settings style="display:block"></benchmark-channel-settings>
-                <plugin-channel-settings style="display:block"></plugin-channel-settings>`;
+                <plugin-channel-settings style="display:block"></plugin-channel-settings>
+                <inspiration-channel-settings style="display:block"></inspiration-channel-settings>`;
         }
     }
 

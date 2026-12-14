@@ -73,6 +73,8 @@ describe('setting-panel tabs', () => {
         expect(order[order.indexOf('search') + 1]).toBe('registries');
         // 插件仓库不单独占页签，和测评集仓库一起放在「仓库设置」里
         expect(order).not.toContain('pluginRegistries');
+        // 灵感社区来源同样不单独占页签，跟随仓库设置
+        expect(order).not.toContain('inspiration');
         expect(order).toEqual([
             'general',
             'models',
@@ -85,6 +87,16 @@ describe('setting-panel tabs', () => {
             'registries',
             'wizard'
         ]);
+    });
+
+    test('the registries tab also hosts the inspiration channel settings component', () => {
+        const panel = createPanel();
+        panel.render();
+
+        // 灵感社区来源面板与测评集/插件仓库同属「仓库设置」页签
+        const tab = panel.querySelector('#tab-registries');
+        expect(tab).toBeTruthy();
+        expect(tab.querySelector('inspiration-channel-settings')).toBeTruthy();
     });
 
     test('channel settings tab hosts both benchmark and plugin channel components', () => {

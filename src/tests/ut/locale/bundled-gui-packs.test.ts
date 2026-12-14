@@ -125,9 +125,11 @@ test('built-in dictionary keys have production references or documented dynamic 
         ts.ScriptTarget.Latest,
         true
     );
-    const registryPrefixes = ['benchmarkChannelSettings.js', 'pluginChannelSettings.js'].map(
-        (file) => readFileSync(join(components, file), 'utf8').match(/\bi18n:\s*'([^']+)'/)?.[1]
-    );
+    const registryPrefixes = [
+        'benchmarkChannelSettings.js',
+        'pluginChannelSettings.js',
+        'inspirationChannelSettings.js'
+    ].map((file) => readFileSync(join(components, file), 'utf8').match(/\bi18n:\s*'([^']+)'/)?.[1]);
     function collectRegistryKeys(node: ts.Node): void {
         if (
             ts.isCallExpression(node) &&

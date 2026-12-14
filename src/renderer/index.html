@@ -1478,6 +1478,18 @@
                     currentNonAppContent = 'logview';
                     showNonApp();
                 },
+                openInspiration: function (existingPage) {
+                    ensureSlots();
+                    closeAllEditorOverlays();
+                    hideAllNonAppChildren();
+                    clearNonTaskContent();
+                    var el = existingPage || document.createElement('inspiration-page');
+                    el.style.cssText = 'width:100%;height:100%;display:block;';
+                    nonAppSlot.appendChild(el);
+                    currentNonAppContent = 'inspiration';
+                    currentOpenAppBundleName = null;
+                    showNonApp();
+                },
                 openPersonalCenter: function () {
                     beginForegroundNavigation();
                     ensureSlots();

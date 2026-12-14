@@ -26,6 +26,7 @@ const applications = [
     ['agentoffice', 'AgentOfficeApplication'],
     ['workflowMgr', 'WorkflowMgrApplication'],
     ['benchmark', 'BenchmarkApplication'],
+    ['inspiration', 'InspirationApplication'],
     // 回收站排在应用列表最后
     ['filetrash', 'FileTrashApplication']
 ];

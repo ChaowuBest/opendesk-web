@@ -50,6 +50,7 @@ import { attachSidebarMultiSelect } from '../sidebarMultiSelectController.js';
 import { ctrlToggleId, rangeByAnchor } from '../sidebarMultiSelect.js';
 import { TaskListRefreshScheduler } from './taskListRefreshScheduler.js';
 import { TaskSearchDialog } from './taskSearchDialog.js';
+import { createInspirationAppEntry } from '../../main/applications/inspiration/renderer/app-entry.js';
 
 const TASK_PAGE_SIZE = 30;
 const HISTORY_SUBTASK_PREVIEW_SIZE = 3;
@@ -1371,8 +1372,29 @@ class SideBar extends HTMLElement {
         const popover = this.querySelector('#app-popover');
         if (!popover) return;
         const requestId = ++this._appListRequestId;
-        const appList = await window.applicationRegistryAPI.getApplicationList();
-        if (requestId !== this._appListRequestId) return;
+        const grid = document.createElement('div');
+        grid.className = 'sb-app-popover-grid';
+        grid.append(
+            createInspirationAppEntry({
+                title: this._t('renderer.inspiration.title'),
+                open: () => {
+                    this.currentTaskId = null;
+                    this._updateTaskHighlight();
+                    window.globalControlAPI.openInspiration();
+                },
+                dismiss: () => this._dismissAppPopover()
+            })
+        );
+        popover.replaceChildren(grid);
+        let appList;
+        try {
+            appList = await window.applicationRegistryAPI.getApplicationList();
+        } catch (error) {
+            console.error('Failed to load applications:', error);
+            return;
+        }
+        if (requestId !== this._appListRequestId || grid.parentElement !== popover) return;
+        // skillmgr / agentgate 不提供独立入口（见 application-visibility），这里只按可见性过滤
         const visibleApps = appList.filter((app) =>
             isApplicationVisibleInMenu(app, this._experimentalFeatures, 'sidebar')
         );
@@ -1387,17 +1409,13 @@ class SideBar extends HTMLElement {
         }
         const navBundles = new Set(navEntries.map((button) => button.dataset.sidebarApp));
         const menuApps = visibleApps.filter((app) => !navBundles.has(app.bundleName));
-        const hasMenuApps = menuApps.length > 0;
-        this.querySelectorAll('#open-apps-btn, #sb-collapsed-apps').forEach((button) => {
-            button.toggleAttribute('hidden', !hasMenuApps);
-        });
-        if (!hasMenuApps) {
-            this._dismissAppPopover();
-            popover.replaceChildren();
+        if (menuApps.length === 0) {
+            // 「更多」弹层里有常驻的灵感入口：没有可展示的菜单应用时保留弹层内容，
+            // 不隐藏「更多」按钮，也不清空弹层
             return;
         }
 
-        let gridHtml = '<div class="sb-app-popover-grid">';
+        let gridHtml = '';
         for (const app of menuApps) {
             const isMailbox = app.bundleName === 'mailbox';
             const iconUrl = app.iconUrl || `./applications/${app.bundleName}/icon.svg`;
@@ -1420,10 +1438,9 @@ class SideBar extends HTMLElement {
             </button>
             `;
         }
-        gridHtml += '</div>';
-        popover.innerHTML = gridHtml;
+        grid.insertAdjacentHTML('beforeend', gridHtml);
 
-        popover.querySelectorAll('.sb-app-popover-item').forEach((item) => {
+        grid.querySelectorAll('.sb-app-popover-item[data-bundle-name]').forEach((item) => {
             item.addEventListener('click', () => {
                 const bundleName = item.dataset.bundleName;
                 window.globalControlAPI.openApplication(bundleName);

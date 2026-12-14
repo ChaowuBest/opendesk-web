@@ -34,6 +34,8 @@ export interface GuiCreateTaskOptions {
 export interface GuiTaskHost {
     currentModeId?: string | null;
     defaultExecutionNodeId?: string | null;
+    /** 可选工作区覆盖：宿主不提供时沿用进程默认工作区（inspiration 场景任务需要落库到案例运行目录）。 */
+    resolveWorkspace?(): string;
     permissionPromptFactory(): PermissionPromptProvider;
     createInteractionToolset(task: TaskState): InteractiveToolset | null;
 }
@@ -135,7 +137,7 @@ async function initializeGuiTask(
     await ApplicationRegistry.ensureFullyLoaded();
     const task = manager.createTask(undefined, { internal: options.internal, taskName: options.taskName });
     if (!options.creationId) task.idlePruneAllowed = false;
-    const workspace = Setting.getInstance().getEffectiveWorkspace();
+    const workspace = host.resolveWorkspace?.() ?? Setting.getInstance().getEffectiveWorkspace();
     const agent = AgentRegistry.getMainAgent();
     const modeId = options.modeId || host.currentModeId;
     const mode = agent.supportedModes().find((candidate) => candidate.id === modeId) ?? agent.getDefaultMode();

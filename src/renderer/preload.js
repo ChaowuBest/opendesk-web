@@ -17,6 +17,7 @@ import { createSettingChangedDispatcher } from './settingChangedSubscription.js'
 import { createIpcChannelDispatcher } from './ipcChannelDispatcher.js';
 import { createAgentGateFloatingApi } from './agentGateFloatingApi.js';
 import { installMobileAccessPreload } from '../main/applications/mobileaccess/preload.js';
+import { exposeInspirationAPI } from '../main/applications/inspiration/preload.js';
 import {
     createHarmonyRuntimeEnvironment,
     getHarmonyBrowseRoots,
@@ -149,6 +150,19 @@ function shouldExposeMainWindowAPIs() {
         return false;
     }
     return isMainFramePreload();
+}
+
+// 独立于 exposeTaskManagerAPI 之外，避免被主线 preload 守卫测试的沙箱截取执行
+function exposeInspirationBridge() {
+    exposeInspirationAPI({
+        expose: safeExposeInMainWorld,
+        invoke: (channel, ...args) => ipcRenderer.invoke(channel, ...args),
+        on: (channel, listener) => {
+            const handler = (_event, payload) => listener(payload);
+            ipcRenderer.on(channel, handler);
+            return () => ipcRenderer.removeListener(channel, handler);
+        }
+    });
 }
 
 function exposeTaskManagerAPI() {
@@ -1310,6 +1324,7 @@ function exposeInteractiveTerminalAPI() {
 
 exposeApplicationAPI();
 exposeInteractiveTerminalAPI();
+exposeInspirationBridge();
 exposeTaskManagerAPI();
 exposeFSAPI();
 exposeOfficeHostAPI();

@@ -22,8 +22,13 @@ describe('homepage recommendation fit', () => {
         await jest.unstable_mockModule('../../../renderer/components/workspacePicker.ts', () => ({
             showWorkspacePicker: jest.fn()
         }));
-        await jest.unstable_mockModule('../../../renderer/locale.ts', () => ({
-            createRendererTranslator: () => (key: string) => key
+        // 保留真实导出（如 getLocalePackSnapshot）：homepage 的模块图会经灵感
+        // home-integration 拉到 inspiration/locale/index.js，后者按命名导入
+        // renderer/locale 的语言包快照，缺导出会让 ESM 链接直接失败
+        await jest.unstable_mockModule('../../../renderer/locale.ts', async () => ({
+            ...(await jest.requireActual('../../../renderer/locale.ts')),
+            createRendererTranslator: () => (key: string) => key,
+            resolveRendererLocale: () => 'zh-CN'
         }));
 
         window.settingAPI = {
