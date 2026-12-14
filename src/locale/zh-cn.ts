@@ -2272,7 +2272,18 @@ export const zhCn: Record<string, string> = {
     'sp.general.launchAtLogin.unknown': '状态未知',
     'sp.general.launchAtLogin.settingsError': '无法打开系统设置，请手动进入“应用和元服务 → 应用启动管理”。',
     'sp.general.launchAtLogin.unsupported': '当前系统不支持设置开机自动启动。',
-    'sp.general.launchAtLogin.error': '无法读取或修改开机启动设置，请重试。',
+    'sp.general.launchAtLogin.readError': '无法读取开机启动状态，请重新打开设置后再试。',
+    'sp.general.launchAtLogin.writeError': '无法更改开机启动设置，请重试。',
+    'sp.general.launchAtLogin.verifyError': '暂时无法确认更改是否生效，请在系统启动项中查看 OpenDesk 的状态。',
+    'sp.general.launchAtLogin.stillOff': 'OpenDesk 的开机启动仍处于关闭状态，请检查系统启动项设置。',
+    'sp.general.launchAtLogin.stillOn': 'OpenDesk 仍会在登录时启动，请在系统启动项中将其关闭。',
+    'sp.general.launchAtLogin.windowsDisabled':
+        'Windows 中的 OpenDesk 启动项已关闭。请前往“设置 → 应用 → 启动”将其开启。',
+    'sp.general.launchAtLogin.windowsNotFound': '未找到此版本的 OpenDesk 启动项，请再试一次。',
+    'sp.general.launchAtLogin.windowsOtherEntry':
+        'Windows 中已有 OpenDesk 启动项，但与本次设置不一致。请前往“设置 → 应用 → 启动”查看。',
+    'sp.general.launchAtLogin.windowsUnverified':
+        '已找到 OpenDesk 启动项，但无法确认是否开启。请前往 Windows“设置 → 应用 → 启动”查看。',
     'sp.general.launchAtLogin.devMode': 'dev模式无法添加自动启动项',
     'sp.general.quickCapture': '快速截图',
     'sp.general.quickCapture.on': '开启 (Alt + Space)',
@@ -2288,7 +2299,6 @@ export const zhCn: Record<string, string> = {
     'quickcapture.copyFailed': '截图复制失败，请重试',
     'quickcapture.sent': '已捕获 ${width} × ${height}，已发送给 OpenDesk',
     'quickcapture.copied': '已复制 ${width} × ${height} 到剪贴板',
-    'sp.general.launchAtLogin.systemBlocked': '系统未应用此更改，请在系统设置中检查启动项权限。',
     'sp.general.display': '界面设置',
     'sp.general.language': '语言',
     'sp.general.language.system': '跟随系统',

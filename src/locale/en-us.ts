@@ -2350,7 +2350,22 @@ export const enUs: Record<string, string> = {
     'sp.general.launchAtLogin.settingsError':
         'Unable to open System Settings. Go to Apps & services → App startup management manually.',
     'sp.general.launchAtLogin.unsupported': 'Startup settings are unavailable on this system.',
-    'sp.general.launchAtLogin.error': 'Unable to read or change startup settings. Please try again.',
+    'sp.general.launchAtLogin.readError': 'Could not read the startup status. Reopen settings to try again.',
+    'sp.general.launchAtLogin.writeError': 'Could not change the startup setting. Please try again.',
+    'sp.general.launchAtLogin.verifyError':
+        'Could not confirm the change. Check whether OpenDesk is enabled in your system startup settings.',
+    'sp.general.launchAtLogin.stillOff':
+        'OpenDesk is still set not to start at login. Check your system startup settings.',
+    'sp.general.launchAtLogin.stillOn':
+        'OpenDesk is still set to start at login. Turn it off in your system startup settings.',
+    'sp.general.launchAtLogin.windowsDisabled':
+        'Startup is off for OpenDesk in Windows. Turn it on in Settings → Apps → Startup.',
+    'sp.general.launchAtLogin.windowsNotFound':
+        'No startup entry was found for this copy of OpenDesk. Try turning it on again.',
+    'sp.general.launchAtLogin.windowsOtherEntry':
+        'A different startup entry was found for OpenDesk. Check Settings → Apps → Startup in Windows.',
+    'sp.general.launchAtLogin.windowsUnverified':
+        'OpenDesk is listed, but its startup status could not be confirmed. Check Settings → Apps → Startup in Windows.',
     'sp.general.launchAtLogin.devMode': 'Cannot add a startup item in dev mode.',
     'sp.general.quickCapture': 'Quick Capture',
     'sp.general.quickCapture.on': 'On (Alt + Space)',
@@ -2366,8 +2381,6 @@ export const enUs: Record<string, string> = {
     'quickcapture.copyFailed': 'Failed to copy the screenshot, please retry',
     'quickcapture.sent': 'Captured ${width} × ${height}, sent to OpenDesk',
     'quickcapture.copied': 'Copied ${width} × ${height} to clipboard',
-    'sp.general.launchAtLogin.systemBlocked':
-        'The system did not apply this change. Check startup permissions in system settings.',
     'sp.general.display': 'Interface',
     'sp.general.language': 'Language',
     'sp.general.language.system': 'System',

@@ -22,7 +22,7 @@ function setup(platform = 'darwin', extras = {}) {
             platform === 'linux'
                 ? new LinuxStartupKit(extras)
                 : platform === 'win32'
-                  ? new WindowsStartupKit(app as any, '/Applications/OpenDesk.app/Contents/MacOS/OpenDesk')
+                  ? new WindowsStartupKit(app as any, 'C:\\OpenDesk\\opendesk.exe')
                   : new DarwinStartupKit(app as any)
     };
 }
@@ -30,7 +30,12 @@ function setup(platform = 'darwin', extras = {}) {
 describe('launch at login', () => {
     test.each(['darwin', 'win32'])('reads actual state and enables/disables on %s', async (platform) => {
         const { app, service } = setup(platform);
-        expect(await service.getState()).toEqual({ supported: true, enabled: false, mode: 'toggle' });
+        expect(await service.getState()).toEqual({
+            supported: true,
+            enabled: false,
+            mode: 'toggle',
+            ...(platform === 'win32' ? { reason: 'windows-not-found' } : {})
+        });
         await service.delegateSetting(true);
         expect((await service.getState()).enabled).toBe(true);
         await service.delegateSetting(false);
@@ -38,7 +43,7 @@ describe('launch at login', () => {
         expect(app.setLoginItemSettings).toHaveBeenCalledTimes(2);
         if (platform === 'win32') {
             expect(app.getLoginItemSettings).toHaveBeenLastCalledWith({
-                path: '/Applications/OpenDesk.app/Contents/MacOS/OpenDesk',
+                path: 'C:\\OpenDesk\\opendesk.exe',
                 args: []
             });
         }
@@ -116,4 +121,45 @@ describe('launch at login', () => {
             rmSync(directory, { recursive: true, force: true });
         }
     });
+});
+
+describe('Windows startup verification', () => {
+    const executable = 'C:\\Program Files\\OpenDesk\\opendesk.exe';
+    const quoted = `"${executable}"`;
+    const item = { name: 'OpenDesk', path: executable, scope: 'user', args: [], enabled: true };
+
+    test('uses the full executable as one command-line argument for both registration and lookup', async () => {
+        let registered = false;
+        const app = {
+            setLoginItemSettings: jest.fn(({ openAtLogin }) => {
+                registered = openAtLogin;
+            }),
+            getLoginItemSettings: jest.fn(({ path }) => ({
+                openAtLogin: registered,
+                executableWillLaunchAtLogin: registered && path === quoted,
+                launchItems: registered && path === quoted ? [item] : []
+            }))
+        };
+        const kit = new WindowsStartupKit(app as any, executable);
+        await kit.delegateSetting(true);
+        expect((await kit.getState()).enabled).toBe(true);
+        expect(app.setLoginItemSettings).toHaveBeenCalledWith({ openAtLogin: true, path: quoted, args: [] });
+        await kit.delegateSetting(false);
+        expect((await kit.getState()).enabled).toBe(false);
+        expect(app.setLoginItemSettings).toHaveBeenLastCalledWith({ openAtLogin: false, path: quoted, args: [] });
+    });
+
+    test.each([
+        [true, false, [{ ...item, enabled: false }], 'windows-disabled'],
+        [true, false, [], 'windows-unverified'],
+        [false, true, [{ ...item, scope: 'machine' }], 'windows-other-entry'],
+        [false, false, [], 'windows-not-found']
+    ] as const)(
+        'distinguishes registration=%s and approval=%s',
+        async (openAtLogin, executableWillLaunchAtLogin, launchItems, reason) => {
+            const app = { getLoginItemSettings: () => ({ openAtLogin, executableWillLaunchAtLogin, launchItems }) };
+            const kit = new WindowsStartupKit(app as any, executable);
+            expect(await kit.getState()).toMatchObject({ enabled: false, reason });
+        }
+    );
 });
