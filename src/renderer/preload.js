@@ -136,11 +136,8 @@ function shouldExposeMainWindowAPIs() {
     return isMainFramePreload();
 }
 
-function exposeTaskManagerAPI() {
-    /** @type {Map<string, string>} */
-    const taskViewHeartbeats = new Map();
-    /** @type {number | null} */
-    let taskViewHeartbeatTimer = null;
+// 独立于 exposeTaskManagerAPI 之外，避免被主线 preload 守卫测试的沙箱截取执行
+function exposeInspirationBridge() {
     exposeInspirationAPI({
         expose: safeExposeInMainWorld,
         invoke: (channel, ...args) => ipcRenderer.invoke(channel, ...args),
@@ -150,6 +147,13 @@ function exposeTaskManagerAPI() {
             return () => ipcRenderer.removeListener(channel, handler);
         }
     });
+}
+
+function exposeTaskManagerAPI() {
+    /** @type {Map<string, string>} */
+    const taskViewHeartbeats = new Map();
+    /** @type {number | null} */
+    let taskViewHeartbeatTimer = null;
     /** @type {Map<string, Map<string, (toolName: string, args: any) => Promise<string>>>} */
     const taskwiseToolsetCallbacks = new Map();
     /** @type {Map<string, (...args: any[]) => void>} */
@@ -1304,6 +1308,7 @@ function exposeInteractiveTerminalAPI() {
 
 exposeApplicationAPI();
 exposeInteractiveTerminalAPI();
+exposeInspirationBridge();
 exposeTaskManagerAPI();
 exposeFSAPI();
 exposeOfficeHostAPI();
