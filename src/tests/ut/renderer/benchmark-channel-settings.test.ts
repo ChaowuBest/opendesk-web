@@ -70,6 +70,16 @@ describe('benchmark-channel-settings', () => {
         return fn.mock.calls.filter((call: unknown[]) => call[1] === method);
     }
 
+    test.each([
+        [[], '共 0 个仓库'],
+        [[OFFICIAL], '共 1 个仓库'],
+        [[OFFICIAL, CUSTOM], '共 2 个仓库']
+    ])('renders the localized registry count for %j', (channels, expected) => {
+        const panel = createPanel(channels);
+
+        expect(panel.querySelector('[data-channel-count]').textContent).toBe(expected);
+    });
+
     test('renders the built-in channel without edit/delete actions', () => {
         const panel = createPanel();
 

@@ -188,6 +188,8 @@ class TaskTransferDialog {
     }
 
     renderWorkspace() {
+        // 这里刻意显示完整绝对路径（不做 `~/...` 简化）：用户要在这里确认内容迁移到了哪个目录，
+        // 路径本身就是决策依据，缩短反而增加误判风险。
         this.find('[data-transfer-workspace-path]').textContent = this.workspace;
         this.find('[data-transfer-workspace]').title = this.workspace;
     }

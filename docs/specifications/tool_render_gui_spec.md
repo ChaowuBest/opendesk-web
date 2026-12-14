@@ -439,7 +439,6 @@ html[data-theme='dark'] #app-root task-view[embedded] .subtask-tool .text-gray-6
 | extractText        | `filemgr/tools.ts` | `fas fa-file-lines`        | `filemgr.extractText.name`   |
 | writeFile          | `filemgr/tools.ts` | `fas fa-file-pen`          | `filemgr.writeFile.name`     |
 | editFile (无 diff) | `filemgr/tools.ts` | `fas fa-scissors`          | `filemgr.editFile.name`      |
-| createFile         | `filemgr/tools.ts` | `fas fa-file-circle-plus`  | `filemgr.createFile.name`    |
 | grepFiles          | `filemgr/tools.ts` | `fas fa-code`              | `filemgr.grep.name`          |
 | glob               | `filemgr/tools.ts` | `fas fa-folder-tree`       | `filemgr.glob.name`          |
 | listRecentTasks    | `states/tools.ts`  | `fas fa-list-ul`           | `tools.listRecentTasks.name` |

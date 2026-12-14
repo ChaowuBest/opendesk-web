@@ -45,6 +45,7 @@ import { submitTaskInput } from '../utils/submit-task-input.js';
 import { shouldReleaseTaskView, TASK_VIEW_BACKGROUND_RELEASE_MS } from '../utils/task-view-release.ts';
 import { buildTaskExportHtml } from '../utils/task-export.ts';
 import { createWebLinkContextMenuItems } from '../utils/web-link-context-menu.ts';
+import { formatHomePath, getSystemHomePath } from '../utils/format.js';
 import {
     GoalController,
     canShowWaitingAssistantPlaceholder,
@@ -4761,11 +4762,12 @@ class TaskView extends HTMLElement {
             if (this._toolbar && typeof task_state.workspace === 'string' && task_state.workspace.length > 0) {
                 this._taskWorkspace = task_state.workspace;
                 this._toolbar.setToolbarSubtitle(
-                    task_state.workspace,
+                    formatHomePath(task_state.workspace, getSystemHomePath()),
                     () => {
                         void this._pickWorkspace();
                     },
-                    taskViewT('workspace.taskLabel')
+                    taskViewT('workspace.taskLabel'),
+                    task_state.workspace
                 );
                 // 任务工作空间加载完成后同步刷新右边栏，避免首次打开时显示全局工作空间
                 if (artifacts && typeof artifacts.refreshWorkspace === 'function') {
@@ -5675,8 +5677,11 @@ class TaskView extends HTMLElement {
      */
     async editQueueMessage(item) {
         if (this._immediateQueueSending || this._queueEditInFlight) return;
+        // 面板里的“即将发送”条目归属主进程 pending，不在本地 messageQueue 中，
+        // 撤回同样走 removeFromMessageQueue 的 pending 分支
+        const isPending = this.pendingUserInputs.some((entry) => entry.id === item.id);
         const index = this.messageQueue.findIndex((entry) => entry.id === item.id);
-        if (index === -1) return;
+        if (!isPending && index === -1) return;
         const inputSelector = `#task-${this.task_id}-input`;
         const inputWidget = this.querySelector(inputSelector);
         if (!inputWidget) return;
@@ -5702,7 +5707,17 @@ class TaskView extends HTMLElement {
                 currentImages.some((image, i) => image !== draftImages[i])
             ) {
                 // Backend ownership is gone. Keep the message in the local queue without replacing the new draft.
-                this.messageQueue.splice(index, 0, { ...item, returnedInputId: undefined });
+                if (isPending) {
+                    // pending 条目已从主进程撤回，只能作为普通排队消息保留，避免内容丢失
+                    this.messageQueue.unshift({
+                        id: item.id,
+                        message: item.message,
+                        attachedFilePaths: [...(item.attachedFilePaths ?? [])],
+                        attachedImages: [...(item.attachedImages ?? [])]
+                    });
+                } else {
+                    this.messageQueue.splice(index, 0, { ...item, returnedInputId: undefined });
+                }
                 this._updateMessageQueuePanel();
                 return;
             }
@@ -7588,14 +7603,24 @@ class TaskView extends HTMLElement {
                 if (selected) {
                     await window.taskManagerAPI.updateTaskWorkspace(this.task_id, selected);
                     this._taskWorkspace = selected;
-                    this._toolbar.setToolbarSubtitle(selected, wsClickHandler, taskViewT('workspace.taskLabel'));
+                    this._toolbar.setToolbarSubtitle(
+                        formatHomePath(selected, getSystemHomePath()),
+                        wsClickHandler,
+                        taskViewT('workspace.taskLabel'),
+                        selected
+                    );
                     this._syncInputTaskWorkspace();
                     document.dispatchEvent(new CustomEvent('workspace-changed'));
                 }
             };
             // 从任务状态获取 workspace
             const workspacePath = this._taskWorkspace || (await window.workspaceAPI.getEffectiveWorkspace());
-            this._toolbar.setToolbarSubtitle(workspacePath, wsClickHandler, taskViewT('workspace.taskLabel'));
+            this._toolbar.setToolbarSubtitle(
+                formatHomePath(workspacePath, getSystemHomePath()),
+                wsClickHandler,
+                taskViewT('workspace.taskLabel'),
+                workspacePath
+            );
         } catch (error) {
             console.error('Failed to init toolbar workspace:', error);
         }
@@ -7622,11 +7647,12 @@ class TaskView extends HTMLElement {
             await window.taskManagerAPI.updateTaskWorkspace(this.task_id, selected);
             this._taskWorkspace = selected;
             this._toolbar.setToolbarSubtitle(
-                selected,
+                formatHomePath(selected, getSystemHomePath()),
                 () => {
                     void this._pickWorkspace();
                 },
-                taskViewT('workspace.taskLabel')
+                taskViewT('workspace.taskLabel'),
+                selected
             );
             this._syncInputTaskWorkspace();
             document.dispatchEvent(new CustomEvent('workspace-changed'));
@@ -8499,7 +8525,14 @@ class TaskView extends HTMLElement {
             if (this._toolbar && window.workspaceAPI && !this._taskWorkspace) {
                 try {
                     const p = await window.workspaceAPI.getEffectiveWorkspace();
-                    this._toolbar.setToolbarSubtitle(p, this._toolbar._subtitleClickHandler);
+                    // 没有任务级工作空间时副标题回落到全局工作空间；沿用原来的两参数语义，
+                    // 即复用现有点击 handler、label 置空（分组标签由 _initToolbarWorkspace 设置过一次后不再重复）
+                    this._toolbar.setToolbarSubtitle(
+                        formatHomePath(p || '', getSystemHomePath()),
+                        this._toolbar._subtitleClickHandler,
+                        undefined,
+                        p || ''
+                    );
                 } catch {
                     /* ignore */
                 }
@@ -8541,11 +8574,12 @@ class TaskView extends HTMLElement {
             ) {
                 this._taskWorkspace = myTask.workspace;
                 this._toolbar.setToolbarSubtitle(
-                    myTask.workspace,
+                    formatHomePath(myTask.workspace, getSystemHomePath()),
                     () => {
                         void this._pickWorkspace();
                     },
-                    taskViewT('workspace.taskLabel')
+                    taskViewT('workspace.taskLabel'),
+                    myTask.workspace
                 );
                 // task-list 事件携带最新工作空间时，同步刷新右边栏
                 const taskSidebar = this.querySelector(`#task-${this.task_id}-artifacts`);

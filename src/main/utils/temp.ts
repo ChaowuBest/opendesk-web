@@ -153,7 +153,13 @@ function isHomeOrWider(dir: string, homeDir: string): boolean {
  * 除 getTempDir()（os.tmpdir()）外，还包含系统级临时目录：
  * - macOS: /tmp（符号链接）和 /private/tmp（实际路径）
  * - Linux: /tmp
+ * - POSIX（非 Windows）: /dev/shm（共享内存 tmpfs，macOS 无该路径，规则不命中）
  * - Windows: 无额外路径（os.tmpdir() 已覆盖 %TEMP%/%TMP%）
+ *
+ * /dev/shm 之所以归到"临时目录"而不是权限引擎的设备节点清单（permissionRules.ts
+ * 的 DEVICE_NODE_PATTERNS）：它能承载普通文件，而设备清单会被 Plan/Explore 等
+ * 只读模式复用，放进去等于让只读模式获得工作空间外写文件能力。此处的放行只作用
+ * 于创建默认规则的模式，与沙箱策略 POSIX_TEMP_DIR_PATTERNS 的 /dev/shm/** 同语义。
  *
  * 用于权限引擎将所有临时目录标记为始终允许，因此退化到家目录（OpenHarmony 上
  * TMPDIR 就是 HOME，os.tmpdir() 返回 /storage/Users/currentUser）或根目录的条目
@@ -166,6 +172,12 @@ export function getAllTempDirs(): string[] {
         dirs.push('/tmp', '/private/tmp');
     } else if ((process.platform as string) !== 'openharmony' && process.platform !== 'win32') {
         dirs.push('/tmp');
+    }
+
+    // POSIX 共享内存临时区：Python multiprocessing、Chromium 系、部分编译缓存会
+    // 在 /dev/shm 落文件，与 /tmp 同类。Windows 无此路径，不加规则。
+    if (process.platform !== 'win32') {
+        dirs.push('/dev/shm');
     }
 
     const homeDir = getHomeDir();

@@ -62,7 +62,6 @@ export const zhCn: Record<string, string> = {
     'date.dow.5': '周五',
     'date.dow.6': '周六',
     'common.recurrence.legacy': '已保存的高级规则',
-    'recurrence.summary.cron': '周期',
     'recurrence.desc.daily': '每天 ${time}',
     'recurrence.desc.weekly': '每${days} ${time}',
     'recurrence.desc.biweekly': '每两周的${days} ${time}（起始周：${anchorDate}）',
@@ -128,7 +127,6 @@ export const zhCn: Record<string, string> = {
     'renderer.todo.edit.labelStatus': '状态',
     'renderer.todo.edit.labelTriggerType': '触发类型',
     'renderer.todo.edit.triggerType.scheduled': '定时执行',
-    'renderer.todo.edit.triggerType.cron': '周期（Cron）',
     'renderer.todo.edit.triggerType.event': '事件触发',
 
     'renderer.todo.frequency.label': '执行频率',
@@ -203,11 +201,6 @@ export const zhCn: Record<string, string> = {
     'renderer.todo.model.currentDefault': '当前默认：${alias}',
     'renderer.todo.model.noDefault': '当前未配置默认模型',
     'renderer.todo.model.unavailable': '模型不可用（保留原配置）',
-    'renderer.todo.model.selectTitle': '选择模型',
-    'renderer.todo.model.reasoningTitle': '推理档位',
-    'renderer.todo.model.search': '搜索模型',
-    'renderer.todo.model.back': '返回模型列表',
-    'renderer.todo.model.noResults': '未找到匹配的模型',
     'renderer.todo.model.hint': '选择模型后，点选推理档位即可确定',
 
     // ========== Renderer：工作空间 ==========

@@ -62,7 +62,6 @@ export const enUs: Record<string, string> = {
     'date.dow.5': 'Fri',
     'date.dow.6': 'Sat',
     'common.recurrence.legacy': 'Saved advanced rule',
-    'recurrence.summary.cron': 'Recurring',
     'recurrence.desc.daily': 'Daily at ${time}',
     'recurrence.desc.weekly': 'Every ${days} at ${time}',
     'recurrence.desc.biweekly': 'Every other week on ${days} at ${time} (starting week: ${anchorDate})',
@@ -128,7 +127,6 @@ export const enUs: Record<string, string> = {
     'renderer.todo.edit.labelStatus': 'Status',
     'renderer.todo.edit.labelTriggerType': 'Trigger type',
     'renderer.todo.edit.triggerType.scheduled': 'Scheduled',
-    'renderer.todo.edit.triggerType.cron': 'Recurring (Cron)',
     'renderer.todo.edit.triggerType.event': 'Event-triggered',
 
     'renderer.todo.frequency.label': 'Frequency',
@@ -208,11 +206,6 @@ export const enUs: Record<string, string> = {
     'renderer.todo.model.currentDefault': 'Current default: ${alias}',
     'renderer.todo.model.noDefault': 'No default model configured',
     'renderer.todo.model.unavailable': 'Model unavailable (saved selection retained)',
-    'renderer.todo.model.selectTitle': 'Select model',
-    'renderer.todo.model.reasoningTitle': 'Reasoning effort',
-    'renderer.todo.model.search': 'Search models',
-    'renderer.todo.model.back': 'Back to models',
-    'renderer.todo.model.noResults': 'No matching models',
     'renderer.todo.model.hint': 'Choose a model, then select a reasoning level to confirm',
 
     // ========== Renderer：工作空间 ==========

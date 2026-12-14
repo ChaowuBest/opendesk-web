@@ -29,6 +29,7 @@ import { escapeHtml } from '../../common/utils/escape.js';
 import { CHEVRON_RIGHT_SVG } from '../../common/ui-icons.js';
 import { isApplicationVisibleInMenu } from '../utils/application-visibility.ts';
 import { fixedLayerOrigin, visibleViewportRect } from '../utils/window-frame.js';
+import { formatHomePath, getSystemHomePath } from '../utils/format.js';
 import { initFeatureState, isFeatureDisabled, isApplicationDisabledByFeature, onFeaturesChanged } from '../features.js';
 import {
     buildSidebarTaskGroups,
@@ -3280,14 +3281,16 @@ class SideBar extends HTMLElement {
 
     _workspaceGroupSummary(group) {
         const label = escapeHtml(this._taskGroupLabel(group));
-        const path = escapeHtml(group.workspace || '');
+        // 家目录下的工作空间显示成 `~/...`（仅展示简化，分组数据仍是绝对路径）
+        const rawPath = group.workspace || '';
+        const path = escapeHtml(formatHomePath(rawPath, getSystemHomePath()));
         // 箭头与日期分组标题（置顶/今天）同一套位置与动画：紧跟分组名，展开态旋成朝下
         return `
             ${historyIcon('folder', 'sb-workspace-icon')}
             <bdi class="sb-workspace-name" title="${label}">${label}</bdi>
             ${this._groupStatusBadge(group)}
             <span class="sb-workspace-chevron" aria-hidden="true">${CHEVRON_RIGHT_SVG}</span>
-            ${path ? `<bdi dir="ltr" class="sb-workspace-path" title="${path}">${path}</bdi>` : ''}`;
+            ${path ? `<bdi dir="ltr" class="sb-workspace-path" title="${escapeHtml(rawPath)}">${path}</bdi>` : ''}`;
     }
 
     _buildEmptyTaskHistory() {

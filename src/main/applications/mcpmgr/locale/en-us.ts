@@ -116,7 +116,6 @@ export const enUs: Record<string, string> = {
     'cli.delete.success': 'Deleted!',
     'cli.toggle.cardTitle.enabled': 'Enable MCP',
     'cli.toggle.cardTitle.disabled': 'Disable MCP',
-    'cli.toggle.target': 'Target: ',
     'cli.toggle.enable': 'Enable',
     'cli.toggle.disable': 'Disable',
     'cli.toggle.operation': 'Action: ',

@@ -10,13 +10,18 @@
  */
 
 import { GlobalHooks } from '../../hooks.js';
-import type { ToolCall } from '../../messages.js';
+import type { AssistantMessage, AssistantMessagePart, ToolCall } from '../../messages.js';
 import { logger } from '../../../utils/logger.js';
+import { RepetitionDetector } from './repetition-detector.js';
+import { findRepetitionKeepChars } from './repetition-truncation.js';
 
 /** 单次 LLM 请求中允许的最大工具调用数量 */
 const MAX_TOOLCALLS_PER_REQUEST = 10;
 
 let registered = false;
+
+// 只保留当前 part 的检测状态，用对象身份区分回滚后复用下标的新 part。
+const detectorStates = new WeakMap<AssistantMessage, { part: AssistantMessagePart; detector: RepetitionDetector }>();
 
 export function registerDeadloopHarness(): void {
     if (registered) return;
@@ -59,6 +64,37 @@ export function registerDeadloopHarness(): void {
             return { operation: 'accept' };
         }
     );
+
+    // 3. 文本重复（退化循环）检测：思考与正文都覆盖
+    GlobalHooks.afterAssistantChunkMerge(async ({ task, assistantMessage, firstAffectedPart }) => {
+        for (let partIndex = firstAffectedPart; partIndex < assistantMessage.content.length; partIndex++) {
+            const part = assistantMessage.content[partIndex];
+            if (part.type !== 'text' && part.type !== 'reasoning') continue;
+            const text = part.type === 'text' ? part.text : part.content;
+            const existing = detectorStates.get(assistantMessage);
+            const detector = existing?.part === part ? existing.detector : new RepetitionDetector();
+            if (existing?.part !== part) detectorStates.set(assistantMessage, { part, detector });
+            const verdict = detector.feed(text);
+            if (!verdict) continue;
+
+            const keepChars = findRepetitionKeepChars(text, verdict);
+            logger.warn(
+                `task ${task.task_id}: repetition loop detected (metric=${verdict.metric}, ` +
+                    `value=${verdict.value.toFixed(3)}, part=${partIndex}, total=${text.length}, ` +
+                    `discarded=${text.length - keepChars})`
+            );
+
+            return {
+                operation: 'interrupt',
+                reason: 'repetition',
+                message:
+                    '<system-reminder>你刚才的输出陷入了重复循环（同一段内容被反复生成），已自动截断。' +
+                    '请直接给出下一步结论或工具调用，不要再复述已说过的内容。</system-reminder>',
+                rollback: { partIndex, keepChars }
+            };
+        }
+        return { operation: 'accept' };
+    });
 }
 
 function findDuplicateToolCallIndex(calls: readonly ToolCall[]): number {

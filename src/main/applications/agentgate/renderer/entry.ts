@@ -256,10 +256,6 @@ const T: Record<string, { zh: string; en: string }> = {
     multiSessionEnableConfirmBtn: { zh: '开启并重启安全服务', en: 'Enable & Restart Service' },
     multiSessionDisableConfirmBtn: { zh: '关闭并重启安全服务', en: 'Disable & Restart Service' },
     historyRetentionTitle: { zh: '历史保留策略', en: 'History Retention' },
-    historyRetentionDesc: {
-        zh: '原始历史保存在 AgentGate。开启归档后，超过条数上限会自动把最旧记录归档并清理，实时组合分析只看保留窗口；归档目录超过大小上限时滚动删除最老文件，不需要手工 reset。',
-        en: 'Raw history is stored by AgentGate. With archiving on, the oldest records are archived and pruned once the record limit is exceeded; realtime combo analysis only uses the retained window. Archives roll over by total size — no manual reset.'
-    },
     historyArchiveEnable: { zh: '启用历史归档', en: 'Enable history archiving' },
     historyArchiveDesc: {
         zh: '关闭后历史全部保留、不做归档清理；开启后可设置何时开始归档、何时删除最旧的归档。',

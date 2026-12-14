@@ -167,6 +167,18 @@ describe('policyTextLinux', () => {
         }
         expect(text).toContain('path = "/dev/pts/**"\naccess = "write"\nperm = "allow"');
     });
+    test('鸿蒙 binder 设备节点 /dev/binder 读写放行（系统库 IPC 访问不触发 ask）', () => {
+        const text = policyTextLinux('http://127.0.0.1:1/decide', 't', '/home/tester/work');
+        expect(text).toContain('path = "/dev/binder"\naccess = "write"\nperm = "allow"');
+        expect(text).toContain('path = "/dev/binder"\naccess = "read"\nperm = "allow"');
+    });
+    test('/dev/full 与 /dev/ashmem 读写放行（写满即 ENOSPC 的测试节点、匿名共享内存节点）', () => {
+        const text = policyTextLinux('http://127.0.0.1:1/decide', 't', '/home/tester/work');
+        for (const p of ['/dev/full', '/dev/ashmem']) {
+            expect(text).toContain(`path = "${p}"\naccess = "write"\nperm = "allow"`);
+            expect(text).toContain(`path = "${p}"\naccess = "read"\nperm = "allow"`);
+        }
+    });
     test('readonly：/dev/null 与 /dev/tty 写仍放行（黑洞重定向与终端 IO 非持久化写入）', () => {
         const rules = [
             { resourceType: 'file', action: 'read', pathPattern: '/home/tester/work/**', effect: 'allow' },

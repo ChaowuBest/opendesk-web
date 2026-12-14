@@ -661,6 +661,74 @@ describe('task-view message queue', () => {
         expect(view.messageQueue).toEqual([]);
     });
 
+    test('editing a pending steering input withdraws it and fills the composer', async () => {
+        const view = queuedSteeringView();
+        view.messageQueue = [];
+        view.innerHTML = '<agent-input id="task-queue-steer-input"></agent-input>';
+        const input = view.querySelector('agent-input');
+        input.getCurrentText = () => '';
+        input.setText = jest.fn();
+        input.render = jest.fn();
+        input.addImage = jest.fn();
+        input.flushDraft = jest.fn();
+        input.focus = jest.fn();
+        const removePendingUserInput = jest.fn(async () => undefined);
+        window.taskManagerAPI = { submitMessage, removePendingUserInput };
+        view.pendingUserInputs = [
+            {
+                id: 'pending-1',
+                text: 'steer text',
+                attachedFilePaths: ['/tmp/a.txt'],
+                imageDataUris: ['data:image/png;base64,AA==']
+            }
+        ];
+
+        // 面板里“即将发送”条目的点击回调传的是 pending 镜像对象
+        await view.editQueueMessage({
+            id: 'pending-1',
+            message: 'steer text',
+            attachedFilePaths: ['/tmp/a.txt'],
+            attachedImages: ['data:image/png;base64,AA=='],
+            pendingInputId: 'pending-1',
+            groupIndex: 0
+        });
+
+        expect(removePendingUserInput).toHaveBeenCalledWith('queue-steer', 'pending-1');
+        expect(input.setText).toHaveBeenCalledWith('steer text');
+        expect(input.addImage).toHaveBeenCalledTimes(1);
+        expect(view.pendingUserInputs).toEqual([]);
+        expect(view.messageQueue).toEqual([]);
+        expect(submitMessage).not.toHaveBeenCalled();
+        expect(view._queueEditInFlight).toBe(false);
+    });
+
+    test('editing a pending steering input preserves a draft typed while the withdrawal is pending', async () => {
+        const view = queuedSteeringView();
+        view.messageQueue = [];
+        view.innerHTML = '<agent-input id="task-queue-steer-input"></agent-input>';
+        const input = view.querySelector('agent-input');
+        let text = '';
+        input.getCurrentText = () => text;
+        input.setText = jest.fn((value: string) => {
+            text = value;
+        });
+        const removal = Promise.withResolvers<void>();
+        window.taskManagerAPI = { submitMessage, removePendingUserInput: jest.fn(() => removal.promise) };
+        view.pendingUserInputs = [{ id: 'pending-1', text: 'steer text' }];
+
+        const edit = view.editQueueMessage({ id: 'pending-1', message: 'steer text', pendingInputId: 'pending-1' });
+        text = 'new draft';
+        removal.resolve();
+        await edit;
+
+        // 新草稿不被覆盖，撤回的消息退回本地队列继续排队
+        expect(text).toBe('new draft');
+        expect(input.setText).not.toHaveBeenCalled();
+        expect(view.pendingUserInputs).toEqual([]);
+        expect(view.messageQueue).toEqual([expect.objectContaining({ id: 'pending-1', message: 'steer text' })]);
+        expect(view.messageQueue[0].pendingInputId).toBeUndefined();
+    });
+
     test('pinning a queued message moves it to the front of the local queue', () => {
         const view = queuedSteeringView();
         view.pinTopQueueMessage('second');

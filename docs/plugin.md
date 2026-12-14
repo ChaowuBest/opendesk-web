@@ -1199,14 +1199,14 @@ acme-langpack-ja/
     └── ja-JP.json        ← 文件名即语言 tag（经 Intl.Locale 规范化）
 ```
 
-词典文件为扁平 `key -> 文案` 的 JSON（与内置词典同一种扁平 key，如 `renderer.sidebar.apps`、
+词典文件为扁平 `key -> 文案` 的 JSON（与内置词典同一种扁平 key，如 `renderer.sidebar.newTask`、
 `notes.app.name`），插值沿用 `${param}` 约定：
 
 ```json
 {
     "@priority": "1",
     "@fallback": "en-US",
-    "renderer.sidebar.apps": "アプリ",
+    "renderer.sidebar.newTask": "新しいタスク",
     "sp.general.language": "言語"
 }
 ```
