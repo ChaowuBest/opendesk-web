@@ -147,15 +147,17 @@ describe('记忆特性禁用后记忆面板退出', () => {
 
 describe('沉浸式桌面跟随应用禁用刷新', () => {
     test('主进程把应用级禁用也广播到 features:changed', () => {
+        const featuresHandlerSource = readFileSync(new URL('../../../main/handlers/features.ts', import.meta.url), 'utf8');
         const mainSource = readFileSync(new URL('../../../main/main.ts', import.meta.url), 'utf8');
         const registerSource = sourceBetween(
             mainSource,
             'const registerFeaturesAPIHandlers = () => {',
             'const registerUsageAPIHandlers'
         );
+        expect(registerSource).toContain('registerFeaturesHandlers(electronChannel');
         // 应用级禁用不触发 onFeaturesChanged，只订阅特性变化会让渲染端 disabledApplications 陈旧
-        expect(registerSource).toContain('onApplicationsChanged(broadcast)');
-        expect(registerSource).toContain("broadcastToAllWindows('features:changed'");
+        expect(featuresHandlerSource).toContain('onApplicationsChanged(broadcast)');
+        expect(featuresHandlerSource).toContain("channel.broadcast('features:changed'");
     });
 
     test('订阅应用列表变更并清理订阅', () => {

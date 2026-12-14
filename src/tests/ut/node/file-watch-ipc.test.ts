@@ -9,9 +9,11 @@ import { sliceBalancedBlock } from './fixtures/sourceText.js';
 import type { FileWatchSubscription, FileChangeEvent } from '../../../main/services/file-watch/service.js';
 
 const mainSource = readFileSync(new URL('../../../main/main.ts', import.meta.url), 'utf8');
-const registrationStart = mainSource.indexOf('const registerFSAPIHandlers = () => {');
-const registrationBody = sliceBalancedBlock(mainSource, mainSource.indexOf('{', registrationStart));
-const registrationCode = ts.transpileModule(`function registerFSAPIHandlers() ${registrationBody}`, {
+assert.ok(mainSource.includes('registerElectronFSHandlers(ipcMain)'));
+const fsHandlerSource = readFileSync(new URL('../../../main/handlers/electron/fs.ts', import.meta.url), 'utf8');
+const registrationStart = fsHandlerSource.indexOf('export function registerElectronFSHandlers(ipcMain: IpcMain): void {');
+const registrationBody = sliceBalancedBlock(fsHandlerSource, fsHandlerSource.indexOf('{', registrationStart));
+const registrationCode = ts.transpileModule(`function registerElectronFSHandlers(ipcMain) ${registrationBody}`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 }
 }).outputText;
 
@@ -38,7 +40,7 @@ function setup(t: TestContext) {
         directoryChange = callback;
         return directoryWatcher;
     });
-    vm.runInNewContext(`${registrationCode}; registerFSAPIHandlers();`, {
+    vm.runInNewContext(`${registrationCode}; registerElectronFSHandlers(ipcMain);`, {
         ipcMain: ipc,
         app,
         fs: { watch: watchDirectory },

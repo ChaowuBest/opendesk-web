@@ -9,8 +9,8 @@ import { getTaskSessionMemoryPath } from '../../../main/utils/setting.js';
 type RenderCache = Map<string, { content: string; rendered: string }>;
 const taskId = 'shared-session-memory-display';
 const source = ts.createSourceFile(
-    'main.ts',
-    readFileSync(new URL('../../../main/main.ts', import.meta.url), 'utf8'),
+    'task-manager.ts',
+    readFileSync(new URL('../../../main/handlers/task-manager.ts', import.meta.url), 'utf8'),
     ts.ScriptTarget.Latest,
     true
 );
@@ -20,7 +20,7 @@ function loadElectronHandler(cache: RenderCache, isLoaded = () => true) {
     const visit = (node: ts.Node) => {
         if (
             ts.isCallExpression(node) &&
-            node.expression.getText(source) === 'ipcMain.handle' &&
+            node.expression.getText(source) === 'register' &&
             ts.isStringLiteral(node.arguments[0]) &&
             node.arguments[0].text === 'taskManager:getSessionMemory'
         ) {

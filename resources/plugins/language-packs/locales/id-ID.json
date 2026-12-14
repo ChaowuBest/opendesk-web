@@ -6737,5 +6737,22 @@
     "sp.task.interactionTimeout": "Batas waktu interaksi pengguna",
     "sp.task.interactionTimeout.desc": "Berapa lama panel interaksi seperti Tanya Pengguna, otorisasi keamanan, dan persetujuan rencana menunggu respons. Saat batas waktu habis, panel diselesaikan sebagai dibatalkan atau ditolak.",
     "sp.task.interactionTimeout.invalid": "Masukkan bilangan bulat antara 1 dan 86400 (detik)",
-    "sp.task.interactionTimeout.unit": "dtk"
+    "sp.task.interactionTimeout.unit": "dtk",
+    "web.unsupported.source": "Web",
+    "web.unsupported.title": "Tidak tersedia di mode Web",
+    "web.unsupported.message": "\"${feature}\" belum didukung di mode Web. Silakan gunakan aplikasi desktop.",
+    "web.unsupported.feature.openPath": "Buka dengan aplikasi default",
+    "web.unsupported.feature.showItemInFolder": "Tampilkan di folder",
+    "web.unsupported.feature.openWorkspaceDirectory": "Buka ruang kerja di pengelola berkas",
+    "web.unsupported.feature.openTrash": "Buka tempat sampah sistem",
+    "web.unsupported.feature.trashItem": "Pindahkan ke tempat sampah",
+    "web.unsupported.feature.openDevTools": "Buka alat pengembang",
+    "web.unsupported.feature.openConfigDirectory": "Buka direktori konfigurasi",
+    "web.unsupported.feature.displayScale": "Pengaturan skala tampilan",
+    "web.unsupported.feature.fullscreen": "Alihkan layar penuh",
+    "web.unsupported.feature.quitApp": "Keluar dari aplikasi",
+    "web.unsupported.feature.builtinTerminal": "Terminal bawaan",
+    "web.unsupported.feature.account": "Masuk akun",
+    "web.unsupported.feature.update": "Pembaruan aplikasi",
+    "web.unsupported.feature.generic": "Fitur ini"
 }

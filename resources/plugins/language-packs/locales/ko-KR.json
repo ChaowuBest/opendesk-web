@@ -6737,5 +6737,22 @@
     "sp.task.interactionTimeout": "사용자 상호작용 제한 시간",
     "sp.task.interactionTimeout.desc": "사용자에게 묻기, 보안 승인, 계획 승인 등 상호작용 패널이 응답을 기다리는 시간입니다. 제한 시간이 지나면 취소 또는 거부로 처리됩니다.",
     "sp.task.interactionTimeout.invalid": "1에서 86400 사이의 정수(초)를 입력하세요",
-    "sp.task.interactionTimeout.unit": "초"
+    "sp.task.interactionTimeout.unit": "초",
+    "web.unsupported.source": "Web",
+    "web.unsupported.title": "웹 모드에서 지원되지 않음",
+    "web.unsupported.message": "\"${feature}\" 기능은 아직 웹 모드에서 구현되지 않았습니다. 데스크톱 앱을 사용해 주세요.",
+    "web.unsupported.feature.openPath": "기본 앱으로 열기",
+    "web.unsupported.feature.showItemInFolder": "폴더에서 보기",
+    "web.unsupported.feature.openWorkspaceDirectory": "파일 관리자에서 작업 공간 열기",
+    "web.unsupported.feature.openTrash": "시스템 휴지통 열기",
+    "web.unsupported.feature.trashItem": "휴지통으로 이동",
+    "web.unsupported.feature.openDevTools": "개발자 도구 열기",
+    "web.unsupported.feature.openConfigDirectory": "설정 디렉터리 열기",
+    "web.unsupported.feature.displayScale": "화면 배율 설정",
+    "web.unsupported.feature.fullscreen": "전체 화면 전환",
+    "web.unsupported.feature.quitApp": "앱 종료",
+    "web.unsupported.feature.builtinTerminal": "내장 터미널",
+    "web.unsupported.feature.account": "계정 로그인",
+    "web.unsupported.feature.update": "앱 업데이트",
+    "web.unsupported.feature.generic": "이"
 }

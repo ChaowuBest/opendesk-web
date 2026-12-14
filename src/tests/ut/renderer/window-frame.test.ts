@@ -391,10 +391,16 @@ describe('触摸屏拖动/resize 驱动分流 (regression)', () => {
     });
 
     test('preload 与 main 打通 pointer 坐标上报通道', () => {
+        const electronWindowSource = readFileSync(
+            path.resolve(process.cwd(), 'src/main/handlers/electron/window.ts'),
+            'utf8'
+        );
         expect(preload).toContain("ipcRenderer.send('window:dragMove'");
         expect(preload).toContain("ipcRenderer.send('window:shadowResizeMove'");
-        expect(mainSource).toContain("ipcMain.on('window:dragMove'");
-        expect(mainSource).toContain("ipcMain.on('window:shadowResizeMove'");
+        expect(mainSource).toContain('registerElectronWindowDragHandlers(ipcMain)');
+        expect(mainSource).toContain('registerElectronShadowResizeHandlers(ipcMain)');
+        expect(electronWindowSource).toContain("ipcMain.on('window:dragMove'");
+        expect(electronWindowSource).toContain("ipcMain.on('window:shadowResizeMove'");
     });
 
     test('拖拽层与 resize 感应条禁用默认触摸手势，避免 pointercancel 中断会话', () => {

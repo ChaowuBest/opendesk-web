@@ -23,6 +23,7 @@ afterEach(() => {
     panels.splice(0).forEach((p) => p.disconnectedCallback());
     delete (window as any).native;
     delete (window as any).notificationAPI;
+    delete (window as any).systemInfo;
     visibility('visible');
 });
 function nativeStartup(handlers: {
@@ -571,4 +572,20 @@ test('disconnecting during a query discards its result and removes all return li
     await settle();
     expect(p.launchAtLoginState.enabled).toBe(false);
     expect(getLaunchAtLogin).toHaveBeenCalledTimes(1);
+});
+
+test('omits startup section and skips native startup calls in web mode', async () => {
+    (window as any).systemInfo = { isWeb: true };
+    const getLaunchAtLogin = jest.fn(async () => ({ supported: true, enabled: true }));
+    nativeStartup({ getLaunchAtLogin });
+
+    const p = panel({ supported: true, enabled: false });
+    await settle();
+
+    expect(p.querySelector('#launch-at-login')).toBeNull();
+    expect(p.querySelector('#launch-at-login-manage')).toBeNull();
+    expect(p.textContent).not.toContain('Start OpenDesk at login');
+    expect(p.textContent).not.toContain('Startup');
+    expect(getLaunchAtLogin).not.toHaveBeenCalled();
+    expect(sendNotification).not.toHaveBeenCalled();
 });

@@ -50,6 +50,9 @@
                 opacity: 0;
                 pointer-events: none;
             }
+            html[data-platform='web'] #application_window-drag-overlay {
+                display: none;
+            }
         </style>
     </head>
     <body>
@@ -83,6 +86,7 @@
         <!-- 启动占位：与主窗口同一个组件，应用首屏挂载后由 APPLICATION_READY 撤掉 -->
         <content-loading-view id="app-window-loading" data-type="tb"></content-loading-view>
 
+        <script type="module" src="./scripts/web-preload.ts"></script>
         <script type="module">
             import './components/loading.js';
             import { guiShortcutManager } from './components/shortcutManager.ts';

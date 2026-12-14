@@ -91,13 +91,10 @@ function readFontAsDataUri(url: string): string | null {
 }
 
 /**
- * 保存 renderer 侧生成的任务导出 HTML：将内嵌字体 URL 替换为 data URI 后写盘。
+ * 将 renderer 侧任务导出 HTML 中的本地/dev server 字体 URL 替换为 data URI。
  * 找不到本地文件的字体保持原 URL（浏览器会回退到系统字体）。
  */
-export async function saveTaskExportHtml(filePath: unknown, html: unknown, fontUrls: unknown): Promise<string> {
-    if (typeof filePath !== 'string' || !filePath) {
-        throw new Error('invalid export file path');
-    }
+export function inlineTaskExportHtmlFonts(html: unknown, fontUrls: unknown): string {
     if (typeof html !== 'string' || !html) {
         throw new Error('invalid export html');
     }
@@ -114,6 +111,18 @@ export async function saveTaskExportHtml(filePath: unknown, html: unknown, fontU
             console.warn('[task-export] font not inlined (unresolvable):', url);
         }
     }
+    return finalHtml;
+}
+
+/**
+ * 保存 renderer 侧生成的任务导出 HTML：将内嵌字体 URL 替换为 data URI 后写盘。
+ * 找不到本地文件的字体保持原 URL（浏览器会回退到系统字体）。
+ */
+export async function saveTaskExportHtml(filePath: unknown, html: unknown, fontUrls: unknown): Promise<string> {
+    if (typeof filePath !== 'string' || !filePath) {
+        throw new Error('invalid export file path');
+    }
+    const finalHtml = inlineTaskExportHtmlFonts(html, fontUrls);
     const dir = path.dirname(filePath);
     if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });

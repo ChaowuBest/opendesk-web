@@ -17,6 +17,7 @@ import { createRendererTranslator } from '../locale.ts';
 
 declare const window: Window & {
     systemInfo?: {
+        isWeb?: boolean;
         isWindows?: boolean;
         isOpenHarmony?: boolean;
         harmonyRuntime?: {
@@ -298,9 +299,13 @@ ${OVERLAY_CSS}
         <i class="fa-solid fa-folder-open" style="font-size: var(--fs-sm);flex-shrink:0"></i>
         <span style="flex-shrink:0">${t('renderer.workspacePicker.current')}</span>
         <span class="od-ws-current-path" data-action="edit-current" title="${t('renderer.workspacePicker.editPath')}">${currentWorkspace || t('renderer.workspacePicker.unset')}</span>
-        <button class="od-ws-pick-btn" data-action="pick-directory" title="${t('renderer.workspacePicker.pickInSystemHint')}">
+        ${
+            window.systemInfo?.isWeb
+                ? ''
+                : `<button class="od-ws-pick-btn" data-action="pick-directory" title="${t('renderer.workspacePicker.pickInSystemHint')}">
             <i class="fa-solid fa-folder-tree"></i>${t('renderer.workspacePicker.pickInSystem')}
-        </button>
+        </button>`
+        }
     </div>
     <div class="od-ws-body">
         <div class="od-ws-recent">

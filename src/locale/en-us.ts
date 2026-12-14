@@ -4085,6 +4085,23 @@ export const enUs: Record<string, string> = {
         'Continue from where the previous reply left off. Do not repeat what has already been said.',
     'chat.interactivity.tool_call_checkpoint':
         'You have made ${count} tool calls in a row without writing any text to the user. Use one sentence to explain the current status and what you will do next, then continue with the work.',
+    'web.unsupported.source': 'Web',
+    'web.unsupported.title': 'Not available in Web mode',
+    'web.unsupported.message': '"${feature}" is not yet supported in Web mode. Please use the desktop app.',
+    'web.unsupported.feature.openPath': 'Open with default app',
+    'web.unsupported.feature.showItemInFolder': 'Show in folder',
+    'web.unsupported.feature.openWorkspaceDirectory': 'Open workspace in file manager',
+    'web.unsupported.feature.openTrash': 'Open system trash',
+    'web.unsupported.feature.trashItem': 'Move to system trash',
+    'web.unsupported.feature.openDevTools': 'Open developer tools',
+    'web.unsupported.feature.openConfigDirectory': 'Open config directory',
+    'web.unsupported.feature.displayScale': 'Display zoom settings',
+    'web.unsupported.feature.fullscreen': 'Fullscreen toggle',
+    'web.unsupported.feature.quitApp': 'Quit application',
+    'web.unsupported.feature.builtinTerminal': 'Built-in terminal',
+    'web.unsupported.feature.account': 'Account sign-in',
+    'web.unsupported.feature.update': 'App updates',
+    'web.unsupported.feature.generic': 'This',
 
     ...modelEnUs
 };

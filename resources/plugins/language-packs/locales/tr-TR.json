@@ -6737,5 +6737,22 @@
     "sp.task.interactionTimeout": "Kullanıcı etkileşimi zaman aşımı",
     "sp.task.interactionTimeout.desc": "Kullanıcıya Sor, güvenlik onayı ve plan onayı gibi etkileşim panellerinin yanıtı bekleme süresi. Süre dolduğunda iptal edilmiş veya reddedilmiş olarak sonuçlanır.",
     "sp.task.interactionTimeout.invalid": "1 ile 86400 arasında bir tam sayı (saniye) girin",
-    "sp.task.interactionTimeout.unit": "sn"
+    "sp.task.interactionTimeout.unit": "sn",
+    "web.unsupported.source": "Web",
+    "web.unsupported.title": "Web modunda kullanılamaz",
+    "web.unsupported.message": "\"${feature}\" henüz Web modunda desteklenmiyor. Lütfen masaüstü uygulamasını kullanın.",
+    "web.unsupported.feature.openPath": "Varsayılan uygulamayla aç",
+    "web.unsupported.feature.showItemInFolder": "Klasörde göster",
+    "web.unsupported.feature.openWorkspaceDirectory": "Çalışma alanını dosya yöneticisinde aç",
+    "web.unsupported.feature.openTrash": "Sistem çöp kutusunu aç",
+    "web.unsupported.feature.trashItem": "Sistem çöp kutusuna taşı",
+    "web.unsupported.feature.openDevTools": "Geliştirici araçlarını aç",
+    "web.unsupported.feature.openConfigDirectory": "Yapılandırma dizinini aç",
+    "web.unsupported.feature.displayScale": "Ekran yakınlaştırma ayarları",
+    "web.unsupported.feature.fullscreen": "Tam ekran geçişi",
+    "web.unsupported.feature.quitApp": "Uygulamadan çık",
+    "web.unsupported.feature.builtinTerminal": "Yerleşik terminal",
+    "web.unsupported.feature.account": "Hesap oturum açma",
+    "web.unsupported.feature.update": "Uygulama güncellemeleri",
+    "web.unsupported.feature.generic": "Bu özellik"
 }

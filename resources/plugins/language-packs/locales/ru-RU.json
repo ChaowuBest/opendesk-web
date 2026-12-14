@@ -6737,5 +6737,22 @@
     "sp.task.interactionTimeout": "Тайм-аут взаимодействия с пользователем",
     "sp.task.interactionTimeout.desc": "Сколько времени панели взаимодействия (Спросить пользователя, подтверждение безопасности, утверждение плана) ждут ответа. По истечении тайм-аута они завершаются как отменённые или отклонённые.",
     "sp.task.interactionTimeout.invalid": "Введите целое число от 1 до 86400 (секунд)",
-    "sp.task.interactionTimeout.unit": "с"
+    "sp.task.interactionTimeout.unit": "с",
+    "web.unsupported.source": "Web",
+    "web.unsupported.title": "Недоступно в веб-версии",
+    "web.unsupported.message": "Функция «${feature}» пока не реализована в веб-версии. Используйте настольное приложение.",
+    "web.unsupported.feature.openPath": "Открыть в приложении по умолчанию",
+    "web.unsupported.feature.showItemInFolder": "Показать в папке",
+    "web.unsupported.feature.openWorkspaceDirectory": "Открыть рабочую область в файловом менеджере",
+    "web.unsupported.feature.openTrash": "Открыть системную корзину",
+    "web.unsupported.feature.trashItem": "Переместить в корзину",
+    "web.unsupported.feature.openDevTools": "Открыть инструменты разработчика",
+    "web.unsupported.feature.openConfigDirectory": "Открыть каталог конфигурации",
+    "web.unsupported.feature.displayScale": "Настройки масштаба отображения",
+    "web.unsupported.feature.fullscreen": "Переключить полноэкранный режим",
+    "web.unsupported.feature.quitApp": "Выйти из приложения",
+    "web.unsupported.feature.builtinTerminal": "Встроенный терминал",
+    "web.unsupported.feature.account": "Вход в аккаунт",
+    "web.unsupported.feature.update": "Обновления приложения",
+    "web.unsupported.feature.generic": "Эта"
 }

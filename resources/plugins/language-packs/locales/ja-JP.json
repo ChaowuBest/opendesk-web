@@ -6737,5 +6737,22 @@
     "sp.task.interactionTimeout": "ユーザー操作のタイムアウト",
     "sp.task.interactionTimeout.desc": "ユーザーに質問、セキュリティ承認、プラン承認などの操作パネルが応答を待つ時間です。タイムアウトするとキャンセルまたは拒否として処理されます。",
     "sp.task.interactionTimeout.invalid": "1 〜 86400 の整数（秒）を入力してください",
-    "sp.task.interactionTimeout.unit": "秒"
+    "sp.task.interactionTimeout.unit": "秒",
+    "web.unsupported.source": "Web",
+    "web.unsupported.title": "Web 版では未対応です",
+    "web.unsupported.message": "「${feature}」機能は Web 版ではまだ実装されていません。デスクトップ版をご利用ください。",
+    "web.unsupported.feature.openPath": "既定のアプリで開く",
+    "web.unsupported.feature.showItemInFolder": "フォルダに表示",
+    "web.unsupported.feature.openWorkspaceDirectory": "ファイルマネージャーでワークスペースを開く",
+    "web.unsupported.feature.openTrash": "システムのごみ箱を開く",
+    "web.unsupported.feature.trashItem": "ごみ箱に移動",
+    "web.unsupported.feature.openDevTools": "開発者ツールを開く",
+    "web.unsupported.feature.openConfigDirectory": "設定ディレクトリを開く",
+    "web.unsupported.feature.displayScale": "表示倍率設定",
+    "web.unsupported.feature.fullscreen": "全画面切り替え",
+    "web.unsupported.feature.quitApp": "アプリを終了",
+    "web.unsupported.feature.builtinTerminal": "内蔵ターミナル",
+    "web.unsupported.feature.account": "アカウントログイン",
+    "web.unsupported.feature.update": "アプリの更新",
+    "web.unsupported.feature.generic": "この"
 }

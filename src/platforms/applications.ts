@@ -74,3 +74,8 @@ export function getGuiApplicationClasses(): ApplicationClass[] {
         FileTrashApplication
     ];
 }
+
+/** Web-safe applications that do not require Electron-only `<webview>` hosts. */
+export function getWebApplicationClasses(): ApplicationClass[] {
+    return getGuiApplicationClasses().filter((AppClass) => AppClass !== BrowserApplication);
+}
