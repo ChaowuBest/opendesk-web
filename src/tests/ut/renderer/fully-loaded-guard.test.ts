@@ -28,22 +28,10 @@ describe('renderer fully-loaded guards', () => {
         expect(preloadSource).toContain('ensureApplicationLoaded: async (bundleName) =>');
 
         const startupSource = mainSource.slice(mainSource.indexOf('async function startApplication'));
-        expect(
-            startupSource.indexOf(
-                'registerApplicationRegistryHandlers(\n            ipcMain,\n            ensureElectronFullyLoaded,\n            ensureElectronApplicationLoaded'
-            ) >= 0 ||
-                startupSource.indexOf(
-                    'registerApplicationRegistryHandlers(ipcMain, ensureElectronFullyLoaded, ensureElectronApplicationLoaded'
-                ) >= 0
-        ).toBe(true);
-        const regIndex = Math.max(
-            startupSource.indexOf(
-                'registerApplicationRegistryHandlers(\n            ipcMain,\n            ensureElectronFullyLoaded,\n            ensureElectronApplicationLoaded'
-            ),
-            startupSource.indexOf(
-                'registerApplicationRegistryHandlers(ipcMain, ensureElectronFullyLoaded, ensureElectronApplicationLoaded'
-            )
+        const regIndex = startupSource.search(
+            /\bregisterApplicationRegistryHandlers\(\s*ipcMain,\s*ensureElectronFullyLoaded,\s*ensureElectronApplicationLoaded\b/
         );
+        expect(regIndex).toBeGreaterThanOrEqual(0);
         expect(regIndex).toBeLessThan(startupSource.indexOf('createWindow();'));
     });
 

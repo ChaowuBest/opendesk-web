@@ -5429,9 +5429,7 @@ class TaskView extends HTMLElement {
                 globalControlAPI: window.globalControlAPI,
                 taskManagerAPI: window.taskManagerAPI,
                 currentTaskId: this.task_id,
-                clearMessageQueue: () => {
-                    for (const item of [...this.messageQueue]) void this.removeFromMessageQueue(item.id);
-                }
+                clearMessageQueue: () => this._clearMessageQueue()
             });
         }
         this._updateMessageQueuePanel();
@@ -5458,6 +5456,7 @@ class TaskView extends HTMLElement {
     /**
      * 从队列中删除消息
      * @param {string} id 消息 ID
+     * @returns {Promise<'pending' | 'queue' | false>} 删除来源；后端撤回失败或条目已不存在时返回 false
      */
     async removeFromMessageQueue(id) {
         if (this.pendingUserInputs.some((entry) => entry.id === id)) {
@@ -5469,10 +5468,11 @@ class TaskView extends HTMLElement {
             }
             this.pendingUserInputs = this.pendingUserInputs.filter((entry) => entry.id !== id);
             this._updateMessageQueuePanel();
-            return true;
+            return 'pending';
         }
         const item = this.messageQueue.find((entry) => entry.id === id);
-        if (item?.returnedInputId) {
+        if (!item) return false;
+        if (item.returnedInputId) {
             try {
                 await window.taskManagerAPI.removeReturnedInput(this.task_id, item.returnedInputId);
             } catch (error) {
@@ -5482,7 +5482,30 @@ class TaskView extends HTMLElement {
         }
         this.messageQueue = this.messageQueue.filter((entry) => entry.id !== id);
         this._updateMessageQueuePanel();
-        return true;
+        return 'queue';
+    }
+
+    /**
+     * 清空待发送消息：本地排队消息与主进程持有的引导输入属于同一块面板，必须一起撤回，
+     * 否则「清空队列」后面板顶部的引导消息仍会在下一次模型调用时被注入。
+     */
+    _clearMessageQueue() {
+        for (const entry of [...this.pendingUserInputs, ...this.messageQueue]) {
+            void this.removeFromMessageQueue(entry.id);
+        }
+    }
+
+    /**
+     * 队列项发送时携带的执行节点字段。
+     * 引导输入（主进程 pending 队列）不记录执行节点选择，撤回后落回本地队列的条目天然缺这个字段；
+     * 而显式传 null 会被主进程当作「切回本地」并执行 setExecutionHost({type:'local'})，
+     * 把远端节点任务静默降级，故缺省时必须整个省掉该键。
+     * @param {Object} item 队列消息项
+     */
+    _executionNodePayload(item) {
+        return item.selectedExecutionNodeId === undefined
+            ? {}
+            : { selectedExecutionNodeId: item.selectedExecutionNodeId };
     }
 
     /** 将队列消息移动到指定位置，后续自动发送沿用此顺序。 */
@@ -5644,7 +5667,7 @@ class TaskView extends HTMLElement {
                 attachedImages: item.attachedImages,
                 selectedModel: item.selectedModel,
                 reasoningEffort: item.reasoningEffort,
-                selectedExecutionNodeId: item.selectedExecutionNodeId ?? null,
+                ...this._executionNodePayload(item),
                 ...(submissionId ? { submissionId } : {}),
                 ...(item.returnedInputId ? { returnedInputId: item.returnedInputId } : {})
             });
@@ -5677,11 +5700,6 @@ class TaskView extends HTMLElement {
      */
     async editQueueMessage(item) {
         if (this._immediateQueueSending || this._queueEditInFlight) return;
-        // 面板里的“即将发送”条目归属主进程 pending，不在本地 messageQueue 中，
-        // 撤回同样走 removeFromMessageQueue 的 pending 分支
-        const isPending = this.pendingUserInputs.some((entry) => entry.id === item.id);
-        const index = this.messageQueue.findIndex((entry) => entry.id === item.id);
-        if (!isPending && index === -1) return;
         const inputSelector = `#task-${this.task_id}-input`;
         const inputWidget = this.querySelector(inputSelector);
         if (!inputWidget) return;
@@ -5690,10 +5708,17 @@ class TaskView extends HTMLElement {
         const draftText = inputWidget.getCurrentText();
         const draftFiles = [...(inputWidget.attachedFilePaths ?? [])];
         const draftImages = [...(inputWidget.attachedImages ?? [])];
+        // 面板条目有两个来源：本地排队消息在 messageQueue；引导消息由主进程 pending 队列持有，
+        // 面板里只是带 pendingInputId 的镜像项。两者都要能编辑，否则引导消息的编辑按钮点了无效。
+        // 撤回后要把消息放回原位，故记下前驱 id 作锚点：await 期间队列可能增删，下标会失效。
+        const index = this.messageQueue.findIndex((entry) => entry.id === item.id);
+        const previousId = index > 0 ? this.messageQueue[index - 1].id : null;
         this._queueEditInFlight = true;
         try {
             // Only move a persisted candidate to the composer after removing backend ownership.
-            if (!(await this.removeFromMessageQueue(item.id))) return;
+            // removeFromMessageQueue 按条目来源分别撤回引导输入的 pending 归属或 returned 输入。
+            const source = await this.removeFromMessageQueue(item.id);
+            if (!source) return;
 
             const currentFiles = inputWidget.attachedFilePaths ?? [];
             const currentImages = inputWidget.attachedImages ?? [];
@@ -5707,8 +5732,8 @@ class TaskView extends HTMLElement {
                 currentImages.some((image, i) => image !== draftImages[i])
             ) {
                 // Backend ownership is gone. Keep the message in the local queue without replacing the new draft.
-                if (isPending) {
-                    // pending 条目已从主进程撤回，只能作为普通排队消息保留，避免内容丢失
+                if (source === 'pending') {
+                    // 引导消息原本先于本地队列发送，撤回后放回队首以保留优先级。
                     this.messageQueue.unshift({
                         id: item.id,
                         message: item.message,
@@ -5716,7 +5741,10 @@ class TaskView extends HTMLElement {
                         attachedImages: [...(item.attachedImages ?? [])]
                     });
                 } else {
-                    this.messageQueue.splice(index, 0, { ...item, returnedInputId: undefined });
+                    // 按锚点重新定位：前驱若已不在队列（如被另一条编辑撤回），退回队首。
+                    const anchor =
+                        previousId === null ? -1 : this.messageQueue.findIndex((entry) => entry.id === previousId);
+                    this.messageQueue.splice(anchor + 1, 0, { ...item, returnedInputId: undefined });
                 }
                 this._updateMessageQueuePanel();
                 return;
@@ -5738,6 +5766,9 @@ class TaskView extends HTMLElement {
             inputWidget.focus();
         } finally {
             this._queueEditInFlight = false;
+            // 编辑期间回合可能正好结束：状态迁移路径会因 _queueEditInFlight 跳过自动发送，
+            // 这里补一次，否则队列里的消息要等下一次状态迁移才会发出。
+            if (this.task_status !== 'running') void this._autoSendQueueMessages();
         }
     }
 
@@ -5784,7 +5815,7 @@ class TaskView extends HTMLElement {
                 attachedImages: item.attachedImages,
                 selectedModel: item.selectedModel,
                 reasoningEffort: item.reasoningEffort,
-                selectedExecutionNodeId: item.selectedExecutionNodeId ?? null,
+                ...this._executionNodePayload(item),
                 submissionId
             });
         } catch (error) {

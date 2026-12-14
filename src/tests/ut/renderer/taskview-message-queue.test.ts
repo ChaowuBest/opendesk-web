@@ -506,7 +506,7 @@ describe('task-view message queue', () => {
         };
         view.messageQueue = [];
         view.pendingUserInputs = [{ id: 'pending-1', text: 'steer text' }];
-        expect(await view.removeFromMessageQueue('pending-1')).toBe(true);
+        expect(await view.removeFromMessageQueue('pending-1')).toBe('pending');
         expect(removePendingUserInput).toHaveBeenCalledWith('queue-steer', 'pending-1');
         expect(view.pendingUserInputs).toEqual([]);
     });
@@ -886,9 +886,10 @@ describe('task-view message queue', () => {
 
         const edit = view.editQueueMessage(view.messageQueue[0]);
         text = 'new draft';
+        // 撤回进行中，视图必须被保留：此时消息既不在 pending 也不在本地队列，只存在于内存
+        expect(view.hasQueuedMessages()).toBe(true);
         removal.resolve();
         await edit;
-
         expect(text).toBe('new draft');
         expect(view.messageQueue).toEqual([expect.objectContaining({ id: 'candidate', message: 'candidate' })]);
         expect(view.messageQueue[0].returnedInputId).toBeUndefined();
@@ -921,6 +922,270 @@ describe('task-view message queue', () => {
         expect(input.setText).toHaveBeenCalledTimes(1);
         expect(input.addImage).toHaveBeenCalledTimes(1);
         expect(view.messageQueue).toEqual([]);
+    });
+
+    test('editing a pending steering item withdraws backend ownership and fills the composer', async () => {
+        const view = queuedSteeringView();
+        view.messageQueue = [];
+        view.innerHTML = '<agent-input id="task-queue-steer-input"></agent-input>';
+        const input = view.querySelector('agent-input');
+        input.getCurrentText = () => '';
+        input.setText = jest.fn();
+        input.addImage = jest.fn();
+        input.flushDraft = jest.fn();
+        input.focus = jest.fn();
+        const removePendingUserInput = jest.fn(async () => undefined);
+        window.taskManagerAPI = { submitMessage, removePendingUserInput };
+        view.pendingUserInputs = [
+            { id: 'pending-1', text: 'steer text', imageDataUris: ['data:image/png;base64,AA=='] }
+        ];
+        const pendingItem = {
+            id: 'pending-1',
+            message: 'steer text',
+            attachedFilePaths: [],
+            attachedImages: ['data:image/png;base64,AA=='],
+            pendingInputId: 'pending-1',
+            groupIndex: 0
+        };
+
+        await view.editQueueMessage(pendingItem);
+
+        expect(removePendingUserInput).toHaveBeenCalledWith('queue-steer', 'pending-1');
+        expect(input.setText).toHaveBeenCalledWith('steer text');
+        expect(input.addImage).toHaveBeenCalledWith('data:image/png;base64,AA==', expect.any(String));
+        expect(view.pendingUserInputs).toEqual([]);
+        expect(view.messageQueue).toEqual([]);
+        expect(submitMessage).not.toHaveBeenCalled();
+    });
+
+    test('a rejected pending withdrawal leaves the composer and the queue untouched', async () => {
+        const view = queuedSteeringView();
+        view.messageQueue = [];
+        view.innerHTML = '<agent-input id="task-queue-steer-input"></agent-input>';
+        const input = view.querySelector('agent-input');
+        let text = 'my draft';
+        input.getCurrentText = () => text;
+        input.setText = jest.fn((value) => {
+            text = value;
+        });
+        // 主进程在输入已被注入消费时返回 error（preload 转成异常）：此时绝不能把正文
+        // 再塞回输入框，否则用户会重复发送一条模型已经收到过的消息。
+        window.taskManagerAPI = {
+            submitMessage,
+            removePendingUserInput: jest.fn(async () => {
+                throw new Error('invalid supplemental input');
+            })
+        };
+        view.pendingUserInputs = [{ id: 'pending-1', text: 'steer text' }];
+
+        await view.editQueueMessage({
+            id: 'pending-1',
+            message: 'steer text',
+            attachedFilePaths: [],
+            attachedImages: [],
+            pendingInputId: 'pending-1',
+            groupIndex: 0
+        });
+
+        expect(text).toBe('my draft');
+        expect(input.setText).not.toHaveBeenCalled();
+        expect(view.pendingUserInputs).toEqual([{ id: 'pending-1', text: 'steer text' }]);
+        expect(view.messageQueue).toEqual([]);
+    });
+
+    test('editing a pending steering item keeps the message when a new draft appears meanwhile', async () => {
+        const view = queuedSteeringView();
+        const queuedItem = { id: 'queued', message: 'queued', attachedImages: [], attachedFilePaths: [] };
+        view.messageQueue = [queuedItem];
+        view.innerHTML = '<agent-input id="task-queue-steer-input"></agent-input>';
+        const input = view.querySelector('agent-input');
+        let text = '';
+        input.getCurrentText = () => text;
+        input.setText = jest.fn((value) => {
+            text = value;
+        });
+        const removal = Promise.withResolvers<void>();
+        window.taskManagerAPI = { submitMessage, removePendingUserInput: jest.fn(() => removal.promise) };
+        view.pendingUserInputs = [{ id: 'pending-1', text: 'steer text' }];
+
+        const edit = view.editQueueMessage({
+            id: 'pending-1',
+            message: 'steer text',
+            attachedFilePaths: [],
+            attachedImages: [],
+            pendingInputId: 'pending-1',
+            groupIndex: 0
+        });
+        text = 'new draft';
+        removal.resolve();
+        await edit;
+
+        expect(text).toBe('new draft');
+        expect(view.messageQueue).toEqual([
+            expect.objectContaining({ id: 'pending-1', message: 'steer text' }),
+            queuedItem
+        ]);
+        expect(view.messageQueue[0].pendingInputId).toBeUndefined();
+        expect(view.pendingUserInputs).toEqual([]);
+    });
+
+    test('the queue keeps flowing when the turn ends during a pending edit', async () => {
+        const view = queuedSteeringView();
+        view.messageQueue = [{ id: 'queued', message: 'queued', attachedImages: [], attachedFilePaths: [] }];
+        view.innerHTML = '<agent-input id="task-queue-steer-input"></agent-input>';
+        const input = view.querySelector('agent-input');
+        input.getCurrentText = () => '';
+        input.setText = jest.fn();
+        input.flushDraft = jest.fn();
+        input.focus = jest.fn();
+        view.forceScrollToEnd = jest.fn();
+        const removal = Promise.withResolvers<void>();
+        window.taskManagerAPI = { submitMessage, removePendingUserInput: jest.fn(() => removal.promise) };
+        view.pendingUserInputs = [{ id: 'pending-1', text: 'steer text' }];
+
+        const edit = view.editQueueMessage({
+            id: 'pending-1',
+            message: 'steer text',
+            attachedFilePaths: [],
+            attachedImages: [],
+            pendingInputId: 'pending-1',
+            groupIndex: 0
+        });
+        // 撤回往返期间回合结束：状态迁移路径会因 _queueEditInFlight 跳过自动发送
+        view._handleTaskStatusUpdate('stopped');
+        expect(submitMessage).not.toHaveBeenCalled();
+        removal.resolve();
+        await edit;
+
+        expect(input.setText).toHaveBeenCalledWith('steer text');
+        // 编辑结束后必须补发一次，否则剩下的排队消息要等下一次状态迁移才发出
+        expect(submitMessage).toHaveBeenCalledWith('queue-steer', expect.objectContaining({ message: 'queued' }));
+    });
+
+    test('a pending item dropped back into the queue does not send a null execution node', async () => {
+        const view = queuedSteeringView();
+        view.messageQueue = [];
+        view.innerHTML = '<agent-input id="task-queue-steer-input"></agent-input>';
+        const input = view.querySelector('agent-input');
+        let text = '';
+        input.getCurrentText = () => text;
+        input.setText = jest.fn((value) => {
+            text = value;
+        });
+        input.flushDraft = jest.fn();
+        input.focus = jest.fn();
+        view.forceScrollToEnd = jest.fn();
+        const removal = Promise.withResolvers<void>();
+        window.taskManagerAPI = { submitMessage, removePendingUserInput: jest.fn(() => removal.promise) };
+        view.pendingUserInputs = [{ id: 'pending-1', text: 'steer text' }];
+
+        const edit = view.editQueueMessage({
+            id: 'pending-1',
+            message: 'steer text',
+            attachedFilePaths: [],
+            attachedImages: [],
+            pendingInputId: 'pending-1',
+            groupIndex: 0
+        });
+        text = 'new draft';
+        removal.resolve();
+        await edit;
+
+        expect(view.messageQueue).toHaveLength(1);
+        // 引导输入本身不携带执行节点选择，落回本地队列后也不能凭空补一个 null
+        expect(view.messageQueue[0]).not.toHaveProperty('selectedExecutionNodeId');
+
+        view.task_status = 'stopped';
+        await view._autoSendQueueMessages();
+        // 显式传 null 会被主进程当成"切回本地"，把远端节点任务静默降级
+        expect(submitMessage.mock.calls[0][1]).not.toHaveProperty('selectedExecutionNodeId');
+    });
+
+    test.each(['node-a', null])(
+        'an execution node selection of %p on a queued item is still forwarded',
+        async (selectedExecutionNodeId) => {
+            const view = queuedSteeringView();
+            view.task_status = 'stopped';
+            view.forceScrollToEnd = jest.fn();
+            view.messageQueue = [
+                {
+                    id: 'queued',
+                    message: 'queued',
+                    attachedImages: [],
+                    attachedFilePaths: [],
+                    selectedExecutionNodeId
+                }
+            ];
+
+            await view._autoSendQueueMessages();
+
+            // 显式选择（含显式本地 null）必须原样透传，只有字段缺省时才省键
+            expect(submitMessage.mock.calls[0][1]).toHaveProperty('selectedExecutionNodeId', selectedExecutionNodeId);
+        }
+    );
+
+    test('clearing the queue also withdraws pending steering inputs', async () => {
+        const view = queuedSteeringView();
+        view.task_status = 'stopped';
+        const removePendingUserInput = jest.fn(async () => undefined);
+        window.taskManagerAPI = {
+            submitMessage,
+            removePendingUserInput,
+            removeReturnedInput: jest.fn(async () => undefined)
+        };
+        view.pendingUserInputs = [{ id: 'pending-1', text: 'steer text' }];
+        view.messageQueue = [{ id: 'local', message: 'local', attachedImages: [], attachedFilePaths: [] }];
+
+        view._clearMessageQueue();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        expect(removePendingUserInput).toHaveBeenCalledWith('queue-steer', 'pending-1');
+        expect(view.pendingUserInputs).toEqual([]);
+        expect(view.messageQueue).toEqual([]);
+        expect(submitMessage).not.toHaveBeenCalled();
+    });
+
+    test('queue removal reports where the item came from', async () => {
+        const view = queuedSteeringView();
+        window.taskManagerAPI = {
+            submitMessage,
+            removePendingUserInput: jest.fn(async () => undefined)
+        };
+        view.pendingUserInputs = [{ id: 'pending-1', text: 'steer text' }];
+
+        expect(await view.removeFromMessageQueue('first')).toBe('queue');
+        expect(await view.removeFromMessageQueue('pending-1')).toBe('pending');
+        // 已经不存在的条目不能再报成功，否则编辑路径会把已注入的消息重复塞回输入框
+        expect(await view.removeFromMessageQueue('pending-1')).toBe(false);
+    });
+
+    test('a message dropped back into the queue keeps its original neighbour', async () => {
+        const view = queuedSteeringView();
+        view.innerHTML = '<agent-input id="task-queue-steer-input"></agent-input>';
+        const input = view.querySelector('agent-input');
+        let text = '';
+        input.getCurrentText = () => text;
+        input.setText = jest.fn((value) => {
+            text = value;
+        });
+        input.flushDraft = jest.fn();
+        input.focus = jest.fn();
+        const removal = Promise.withResolvers<void>();
+        window.taskManagerAPI = { submitMessage, removeReturnedInput: jest.fn(() => removal.promise) };
+        view.messageQueue = [
+            { id: 'first', message: 'first', attachedImages: [], attachedFilePaths: [] },
+            { id: 'second', message: 'second', attachedImages: [], attachedFilePaths: [], returnedInputId: 'second' },
+            { id: 'third', message: 'third', attachedImages: [], attachedFilePaths: [] }
+        ];
+
+        const edit = view.editQueueMessage(view.messageQueue[1]);
+        // 撤回往返期间队首插入了新条目：提前算好的下标会把它挤到原位置之前
+        view.messageQueue.unshift({ id: 'fresh', message: 'fresh', attachedImages: [], attachedFilePaths: [] });
+        text = 'new draft';
+        removal.resolve();
+        await edit;
+
+        expect(view.messageQueue.map((entry) => entry.id)).toEqual(['fresh', 'first', 'second', 'third']);
     });
 
     test('reload restores stopped candidates and pauses ordinary queued messages', async () => {
@@ -5625,13 +5890,13 @@ describe('task-view message queue', () => {
 
             // 中断后旧回合的思考块必须立即完成计时，而不是继续运行
             expect(interruptForNewMessage).toHaveBeenCalledWith('task-1');
+            // 队列项没有执行节点选择时整个省掉该键：补 null 会被主进程当成"切回本地"
             expect(submitMessage).toHaveBeenCalledWith('task-1', {
                 message: 'send now',
                 attachedFilePaths: [],
                 attachedImages: [],
                 selectedModel: undefined,
-                reasoningEffort: undefined,
-                selectedExecutionNodeId: null
+                reasoningEffort: undefined
             });
             expect(reasoningEl.classList.contains('reasoning-completed')).toBe(true);
             expect(reasoningEl._reasoningTimeInterval).toBeNull();
