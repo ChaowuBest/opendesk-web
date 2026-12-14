@@ -164,6 +164,7 @@ export function parseWebMainArgs(argv: string[], env: NodeJS.ProcessEnv = proces
     if (env.OPENDESK_WEB_CONFIG_DIR) options.configDirectory = env.OPENDESK_WEB_CONFIG_DIR;
     if (env.OPENDESK_WEB_CORS) options.corsOrigins = parseCorsOrigins(env.OPENDESK_WEB_CORS);
     if (env.OPENDESK_WEB_STATIC_DIR) options.staticDir = env.OPENDESK_WEB_STATIC_DIR;
+    if (env.OPENDESK_WEB_TOKEN?.trim()) options.accessToken = env.OPENDESK_WEB_TOKEN.trim();
     if (env.OPENDESK_WEB_PAGES) {
         parsedPages = new Map<string, string>();
         for (const item of env.OPENDESK_WEB_PAGES.split(',')) {
@@ -243,6 +244,12 @@ export function parseWebMainArgs(argv: string[], env: NodeJS.ProcessEnv = proces
                 i = nextIndex;
                 break;
             }
+            case '--token': {
+                const { value, nextIndex } = readValue(i, flag, inlineValue);
+                options.accessToken = value.trim() || undefined;
+                i = nextIndex;
+                break;
+            }
             default:
                 break;
         }
@@ -298,6 +305,7 @@ export async function startWebApplication(options: WebMainOptions = {}): Promise
         wsPath: options.wsPath,
         corsOrigins: options.corsOrigins,
         authenticateUpgrade: options.authenticateUpgrade,
+        accessToken: options.accessToken,
         staticDir: effectiveStaticDir,
         pages: resolveInitialPages(options.pages, effectiveStaticDir)
     });
@@ -465,9 +473,13 @@ async function runDirectEntrypoint(): Promise<void> {
             '[web-main] Built dist/renderer/index.html not found; serving pilot web_index.html at / (run "npm run build" for full UI)'
         );
     }
-    if (!LOOPBACK_HOSTS.has(handle.server.hostname.toLowerCase()) && !options.authenticateUpgrade) {
+    if (
+        !LOOPBACK_HOSTS.has(handle.server.hostname.toLowerCase()) &&
+        !options.authenticateUpgrade &&
+        !options.accessToken
+    ) {
         console.warn(
-            `[web-main] Warning: listening on non-loopback host "${handle.server.hostname}" without authenticateUpgrade configured`
+            `[web-main] Warning: listening on non-loopback host "${handle.server.hostname}" without authenticateUpgrade configured (set OPENDESK_WEB_TOKEN or --token)`
         );
     }
     console.log(`[web-main] HTTP server listening on ${handle.server.url.href}`);

@@ -21,6 +21,7 @@ import type { Duplex } from 'node:stream';
 import { WebSocketServer } from 'ws';
 import type { ServerChannel } from '../../../utils/channel.js';
 import { WebServerChannel } from '../../../utils/web-channel.js';
+import { HEALTH_PATH, createAccessTokenMiddleware, isUpgradeAuthorized } from './access-token.js';
 
 export type WebUpgradeAuthenticator = (req: IncomingMessage) => boolean | Promise<boolean>;
 
@@ -30,6 +31,11 @@ export interface WebServerOptions {
     wsPath?: string;
     corsOrigins?: string[];
     authenticateUpgrade?: WebUpgradeAuthenticator;
+    /**
+     * 访问令牌：设置后页面、静态资源、接口与 WebSocket 都需要认证（见 access-token.ts）。
+     * 与 authenticateUpgrade 同时设置时，WebSocket 升级须两者都通过。
+     */
+    accessToken?: string;
     pages?: Record<string, string> | Map<string, string>;
     staticDir?: string;
 }
@@ -160,12 +166,20 @@ export function createWebServer(options: WebServerOptions = {}): WebServer {
         }
     }
 
+    const accessToken = options.accessToken?.trim() || undefined;
+
     const app = new Hono();
     app.onError((err, c) => {
         const message = err instanceof Error ? err.message : String(err);
         console.error(`[web-server] request error: ${c.req.method} ${c.req.path} - ${message}`);
         return c.json({ error: message }, 500);
     });
+
+    // 存活探针免认证；访问控制须先于其余所有中间件与路由（含之后注册的上传接口）
+    app.get(HEALTH_PATH, (c) => c.json({ status: 'ok' }));
+    if (accessToken) {
+        app.use('*', createAccessTokenMiddleware(accessToken));
+    }
 
     const isOriginAllowed = (originHeader: string | undefined, requestHost: string | undefined): boolean => {
         const fallbackHost = `${formatHostForUrl(hostname)}:${boundPort ?? configuredPort}`;
@@ -260,6 +274,11 @@ export function createWebServer(options: WebServerOptions = {}): WebServer {
 
         if (!isOriginAllowed(req.headers.origin, req.headers.host)) {
             rejectUpgrade(socket, 403, 'Forbidden');
+            return;
+        }
+
+        if (accessToken && !isUpgradeAuthorized(req, accessToken)) {
+            rejectUpgrade(socket, 401, 'Unauthorized');
             return;
         }
 

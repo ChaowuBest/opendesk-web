@@ -46,6 +46,7 @@
         "make:rpm": "npm run build && electron-forge make --platform=linux --targets=@electron-forge/maker-rpm",
         "make:deb": "npm run build && electron-forge make --platform=linux --targets=@electron-forge/maker-deb",
         "build-cli": "npm run typecheck && npm run build:plugins && node --import tsx esbuild.config.ts",
+        "build:web-server": "node scripts/build-web-server.mjs",
         "build-cli-bun": "npm run build:plugins && bun build --compile --minify-whitespace --sourcemap src/main/cli.ts --outfile dist/cli/opendesk-bun --external node-screenshots --external esbuild",
         "cli": "npm run build-cli && node --no-warnings --enable-source-maps dist/cli/opendesk-debug",
         "postinstall": "node scripts/setup-native-modules.cjs",
