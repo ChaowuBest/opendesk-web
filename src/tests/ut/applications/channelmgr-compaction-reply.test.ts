@@ -2,7 +2,8 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { jest } from '@jest/globals';
-import { AssistantMessage, ToolCall, ToolCallMessagePart } from '../../../main/aikernel/messages.js';
+import { AssistantMessage, UserMessage, ToolCall, ToolCallMessagePart } from '../../../main/aikernel/messages.js';
+import { ApplicationRegistry } from '../../../main/applications/registry.js';
 import { GlobalHooks } from '../../../main/aikernel/hooks.js';
 import { TaskManagerState, TaskState } from '../../../main/aikernel/states/tasks.js';
 import { ChannelMgrApplication } from '../../../main/applications/channelmgr/app.js';
@@ -43,6 +44,16 @@ async function createHarness() {
     jest.spyOn(app, 'sendTextToParticipant').mockResolvedValue(undefined);
     jest.spyOn(app as any, 'loadNativeChannels').mockImplementation(() => {});
     jest.spyOn(app as any, 'subscribePluginChangedBridge').mockImplementation(() => {});
+    const lookup = ApplicationRegistry.getApplication.bind(ApplicationRegistry);
+    jest.spyOn(ApplicationRegistry, 'getApplication').mockImplementation((id) =>
+        id === 'channelmgr' ? app : lookup(id)
+    );
+    let startHook = async () => {};
+    jest.spyOn(GlobalHooks, 'beforeTurnStart').mockImplementation((callback) => {
+        startHook = async () => {
+            await callback({ task });
+        };
+    });
     let finishHook!: () => Promise<void>;
     jest.spyOn(GlobalHooks, 'afterFinishTurn').mockImplementation((callback) => {
         finishHook = async () => {
@@ -59,7 +70,7 @@ async function createHarness() {
         chatType: 'direct'
     };
     const receive = () => (app as any).handleInboundMessage({ id: 'test' } as ChannelPlugin, 'account', message);
-    return { task, send, receive, finishHook };
+    return { task, send, receive, finishHook, startHook, router, app };
 }
 
 // Exercise the real stopped feedback and waiter, followed by the actual inbound delivery branch.
@@ -133,4 +144,38 @@ test('same error in a new turn is not suppressed by previous delivery', async ()
     await receive();
     await receive();
     expect(send).toHaveBeenCalledTimes(2);
+});
+
+test('switch preserves an outstanding channel reply and silences subsequent desktop turns on the old task', async () => {
+    const { task, send, receive, finishHook, startHook, router, app } = await createHarness();
+    const bind = (id: string) => router.bindSessionTask('test', 'account', 'user', id);
+    const origin = task.origin;
+    bind(task.task_id);
+    jest.spyOn(task, 'processTaskTurn').mockImplementation(async () => {
+        await startHook();
+        bind('third-task');
+        (task.chat_context.lastMessage() as AssistantMessage).appendText('channel answer');
+        await finishHook();
+        task.task_status = 'stopped';
+        await task.sendSubscriptionFeedback();
+    });
+    await receive();
+    expect(send).toHaveBeenCalledWith(origin, expect.objectContaining({ text: 'channel answer' }));
+    expect(app.sendTextToParticipant).not.toHaveBeenCalled();
+
+    async function desktopTurn() {
+        task.chat_context.appendMessage(new UserMessage('desktop question'));
+        const answer = new AssistantMessage();
+        task.chat_context.appendMessage(answer);
+        await startHook();
+        answer.appendText('desktop answer');
+        await finishHook();
+    }
+    await desktopTurn();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(app.sendTextToParticipant).not.toHaveBeenCalled();
+    bind(task.task_id);
+    await desktopTurn();
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(app.sendTextToParticipant).toHaveBeenCalledWith(origin, '[用户] desktop question');
 });

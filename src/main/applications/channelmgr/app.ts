@@ -145,8 +145,8 @@ export class ChannelMgrApplication extends BaseApplication {
     private stateChangeCallbacks: ChannelStateChangeCallback[] = [];
     /** 监听 pluginmgr 插件变更事件（宿主重载后同步渠道运行时的退订句柄） */
     private disposePluginChangedBridge?: () => void;
-    /** 标记本轮 turn 由渠道入站消息触发，afterFinishTurn 钩子无需回显用户消息到渠道 */
-    private skipUserEchoTasks = new WeakSet<object>();
+    /** 按请求记录回复出口，避免切换会话或下一轮桌面请求沿用旧出口。 */
+    private turnDeliveries = new WeakMap<TaskState, { recipient: Participant; echoUser: boolean; request: object }>();
 
     /** 每个任务一个 notifier；保存原对象以便删除后退订，无需反查或加载任务。 */
     private retryNotifiers = new Map<
@@ -174,8 +174,11 @@ export class ChannelMgrApplication extends BaseApplication {
     private activeTaskStore?: ActiveTaskStore;
 
     /** 供外部（router / todomgr）标记当前 turn 的用户消息已在渠道侧可见 */
-    markSkipUserEcho(task: object): void {
-        this.skipUserEchoTasks.add(task);
+    markSkipUserEcho(task: TaskState, recipient = task.origin): void {
+        const request = task.chat_context.lastUserMessage();
+        if (request && recipient?.type === 'channel') {
+            this.turnDeliveries.set(task, { recipient, echoUser: false, request });
+        }
     }
 
     constructor() {
@@ -327,26 +330,37 @@ export class ChannelMgrApplication extends BaseApplication {
             // 重启恢复全部会话引用，而非仅恢复 task.origin 对应的一个会话。
             this.reconcileRetryNotifiers();
 
-            // 注册全局钩子：任何带渠道绑定的任务在 turn 结束后，
-            // 自动将用户消息和 assistant 回复（文本 + 媒体）发送回渠道。
+            GlobalHooks.beforeTurnStart(({ task }) => {
+                const request = task.chat_context.lastUserMessage();
+                const delivery = this.turnDeliveries.get(task);
+                if (delivery && !delivery.echoUser && delivery.request === request) return;
+                this.turnDeliveries.delete(task);
+                const origin = task.origin;
+                if (
+                    request &&
+                    origin?.type === 'channel' &&
+                    this.router?.getActiveSessionTaskId(origin.channel, origin.accountId, origin.recipientId) ===
+                        task.task_id
+                ) {
+                    this.turnDeliveries.set(task, { recipient: origin, echoUser: true, request });
+                }
+            });
+
             GlobalHooks.afterFinishTurn(async ({ task }) => {
-                if (task.origin?.type !== 'channel') return;
-
-                const skipUserEcho = this.skipUserEchoTasks.has(task);
-                this.skipUserEchoTasks.delete(task);
-
-                // 若用户消息来自 PC 端（非渠道入站），先将其推送到渠道，
-                // 使手机端也能看到完整的"有问有答"对话。
-                if (!skipUserEcho) {
+                const delivery = this.turnDeliveries.get(task);
+                if (!delivery) return;
+                this.turnDeliveries.delete(task);
+                const { recipient, echoUser } = delivery;
+                if (echoUser) {
                     const userText = extractLastUserText(task);
                     if (userText) {
                         try {
-                            await this.sendTextToParticipant(task.origin, `[用户] ${userText}`);
+                            await this.sendTextToParticipant(recipient, `[用户] ${userText}`);
                         } catch (err: any) {
                             logger.error(
                                 `[channelmgr] afterFinishTurn: 回显用户消息失败 ` +
-                                    `${task.origin.channel}:${task.origin.accountId}` +
-                                    `:${task.origin.recipientId}: ${err?.message || err}`
+                                    `${recipient.channel}:${recipient.accountId}` +
+                                    `:${recipient.recipientId}: ${err?.message || err}`
                             );
                         }
                     }
@@ -355,7 +369,7 @@ export class ChannelMgrApplication extends BaseApplication {
                 // 提取并发送回复（文本优先，媒体在后）
                 const reply = extractChannelReply(task, 'hook');
                 if (reply) {
-                    await this.sendChannelReply(task.origin, reply);
+                    await this.sendChannelReply(recipient, reply);
                 }
             });
 
