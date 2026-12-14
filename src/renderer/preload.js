@@ -36,6 +36,21 @@ function resolveRendererHarmonyRuntime() {
     }
 }
 
+/**
+ * 宿主类型标记：对【所有 frame】一致生效（含 application.html 应用 iframe）。
+ * 应用 iframe 不暴露 systemInfo，renderer 侧据此区分「Electron 帧」与「Web 页面」，
+ * 避免靠嗅探 UA 判断。取值变化时需同步 src/renderer/scripts/web-preload.ts。
+ */
+const HOST_KIND_ELECTRON = 'electron';
+
+function setupHostKindMarker() {
+    try {
+        safeExposeInMainWorld('__opendeskHostKind', HOST_KIND_ELECTRON);
+    } catch (err) {
+        console.warn('[Preload] host kind marker expose failed:', err);
+    }
+}
+
 // 剪贴板桥与编辑菜单宿主标记：放在【所有 expose 之前】独立注册。
 // 后续 exposeXXX 任何一处抛异常都会中断 preload 顶层执行，
 // 若剪贴板桥排在它们后面，子 frame（如笔记应用的编辑 iframe）就会
@@ -99,6 +114,7 @@ function setupClipboardBridgeEarly() {
         console.warn('[Preload] clipboard event bridge failed:', err);
     }
 }
+setupHostKindMarker();
 setupClipboardBridgeEarly();
 
 /**

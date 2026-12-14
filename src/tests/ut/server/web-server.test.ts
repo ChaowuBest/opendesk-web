@@ -148,18 +148,24 @@ describe('createWebServer', () => {
             const indexPath = path.join(tempDir, 'web_index.html');
             const aboutPath = path.join(tempDir, 'about.html');
             const dynamicPath = path.join(tempDir, 'dynamic.html');
-            const indexHtml = '<!doctype html><html><body><h1>Pilot</h1></body></html>';
-            const aboutHtml = '<!doctype html><html><body><h1>About</h1></body></html>';
-            const dynamicHtml = '<!doctype html><html><body><h1>Dynamic</h1></body></html>';
+            const noHeadPath = path.join(tempDir, 'nohead.html');
+            const indexHtml = '<!doctype html><html><head></head><body><h1>Pilot</h1></body></html>';
+            const aboutHtml = '<!doctype html><html><head></head><body><h1>About</h1></body></html>';
+            const dynamicHtml = '<!doctype html><html><head></head><body><h1>Dynamic</h1></body></html>';
+            const noHeadHtml = '<!doctype html><html><body><h1>NoHead</h1></body></html>';
+            const withChannelMeta = (html: string) =>
+                html.replace('</head>', '<meta name="opendesk-ws-path" content="/channel"></head>');
             await fs.writeFile(indexPath, indexHtml, 'utf8');
             await fs.writeFile(aboutPath, aboutHtml, 'utf8');
             await fs.writeFile(dynamicPath, dynamicHtml, 'utf8');
+            await fs.writeFile(noHeadPath, noHeadHtml, 'utf8');
 
             const server = createWebServer({
                 port: 0,
                 pages: {
                     '/': indexPath,
                     '/about': aboutPath,
+                    '/nohead': noHeadPath,
                     '/missing': path.join(tempDir, 'missing.html')
                 }
             });
@@ -170,16 +176,25 @@ describe('createWebServer', () => {
             const rootRes = await fetch(new URL('/', server.url));
             expect(rootRes.status).toBe(200);
             expect(rootRes.headers.get('content-type')).toContain('text/html');
-            await expect(rootRes.text()).resolves.toBe(indexHtml);
+            // 注入的 meta 决定 renderer 能否装上 Web bridge，页面不能被缓存
+            expect(rootRes.headers.get('cache-control')).toBe('no-store');
+            await expect(rootRes.text()).resolves.toBe(withChannelMeta(indexHtml));
 
             const indexRes = await fetch(new URL('/index.html', server.url));
             expect(indexRes.status).toBe(200);
             expect(indexRes.headers.get('content-type')).toContain('text/html');
-            await expect(indexRes.text()).resolves.toBe(indexHtml);
+            await expect(indexRes.text()).resolves.toBe(withChannelMeta(indexHtml));
 
             const aboutRes = await fetch(new URL('/about', server.url));
             expect(aboutRes.status).toBe(200);
-            await expect(aboutRes.text()).resolves.toBe(aboutHtml);
+            await expect(aboutRes.text()).resolves.toBe(withChannelMeta(aboutHtml));
+
+            // 没有 </head> 的页面：meta 插在 <html> 之后，doctype 必须仍是文档首个 token（否则怪异模式）
+            const noHeadRes = await fetch(new URL('/nohead', server.url));
+            expect(noHeadRes.status).toBe(200);
+            await expect(noHeadRes.text()).resolves.toBe(
+                '<!doctype html><html><meta name="opendesk-ws-path" content="/channel"><body><h1>NoHead</h1></body></html>'
+            );
 
             const missingRes = await fetch(new URL('/missing', server.url));
             expect(missingRes.status).toBe(404);
@@ -193,7 +208,7 @@ describe('createWebServer', () => {
             server.pages.set('/dynamic/', dynamicPath);
             const dynamicRes = await fetch(new URL('/dynamic', server.url));
             expect(dynamicRes.status).toBe(200);
-            await expect(dynamicRes.text()).resolves.toBe(dynamicHtml);
+            await expect(dynamicRes.text()).resolves.toBe(withChannelMeta(dynamicHtml));
 
             server.pages.delete('/dynamic');
             const deletedRes = await fetch(new URL('/dynamic', server.url));
@@ -212,6 +227,11 @@ describe('createWebServer', () => {
             const overridePath = path.join(tempDir, 'override.html');
             await fs.writeFile(overridePath, '<!doctype html><html><body>Page Override</body></html>', 'utf8');
             await fs.writeFile(path.join(staticRoot, 'index.html'), '<html><body>Static Index</body></html>', 'utf8');
+            await fs.writeFile(
+                path.join(staticRoot, 'standalone.html'),
+                '<!doctype html><html><body>Static Standalone</body></html>',
+                'utf8'
+            );
             await fs.writeFile(path.join(assetsDir, 'app.js'), 'console.log("ok");', 'utf8');
             await fs.writeFile(path.join(assetsDir, 'style.css'), 'body { color: #000; }', 'utf8');
             await fs.writeFile(path.join(tempDir, 'secret.txt'), 'secret-outside-root', 'utf8');
@@ -236,6 +256,14 @@ describe('createWebServer', () => {
             const cssRes = await fetch(new URL('/assets/style.css', server.url));
             expect(cssRes.status).toBe(200);
             expect(cssRes.headers.get('content-type')).toContain('text/css');
+
+            // 契约：未登记为 pages 路由的 HTML 由 serveStatic 直出，不带 opendesk-ws-path meta，
+            // 因而也装不上 Web bridge。新增页面若需要 API，必须登记到 STATIC_PAGE_ENTRIES。
+            const standaloneRes = await fetch(new URL('/standalone.html', server.url));
+            expect(standaloneRes.status).toBe(200);
+            await expect(standaloneRes.text()).resolves.toBe(
+                '<!doctype html><html><body>Static Standalone</body></html>'
+            );
 
             const traversalRes = await fetch(`${server.url.origin}/../secret.txt`);
             expect(traversalRes.status).toBe(404);

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { readFileSync } from 'node:fs';
 import { ClientChannel, type ChannelListener } from '../../../utils/channel.js';
 import { createRendererBridge } from '../../../renderer/bridge/create-renderer-bridge.js';
 import type { RendererBridgeEnv } from '../../../renderer/bridge/types.js';
@@ -65,6 +66,8 @@ describe('web renderer bridge', () => {
             }
         };
         (globalThis as Record<string, unknown>).document = {
+            querySelector: (selector: string) =>
+                selector === 'meta[name="opendesk-ws-path"]' ? { getAttribute: () => '/channel' } : null,
             documentElement: {
                 dataset: {} as Record<string, string>
             }
@@ -115,6 +118,70 @@ describe('web renderer bridge', () => {
         expect(installWebBridge({ channel })).toBe(false);
         expect(win.settingAPI).toBe(sentinelSettingApi);
         expect(win.__opendeskWebChannel).toBeUndefined();
+    });
+
+    test('installWebBridge skips pages without the ws-path meta (Electron application frames)', () => {
+        const doc = (globalThis as Record<string, unknown>).document as Record<string, unknown>;
+        const win = (globalThis as Record<string, unknown>).window as Record<string, unknown>;
+        doc.querySelector = () => null;
+        win.location = { protocol: 'http:', host: 'localhost:5173' };
+
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const channel = new MockClientChannel();
+            expect(installWebBridge({ channel })).toBe(false);
+            expect(win.systemInfo).toBeUndefined();
+            expect(win.settingAPI).toBeUndefined();
+            expect(win.__opendeskWebChannel).toBeUndefined();
+            expect(channel.invokeCalls).toEqual([]);
+            // 缺 meta 又是非 Electron 页面时打一条诊断日志，否则「HTML 没注入 meta」只能靠猜
+            expect(warn).toHaveBeenCalledTimes(1);
+            expect(String(warn.mock.calls[0][0])).toContain('opendesk-ws-path');
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    test('installWebBridge stays silent on Electron frames without the meta', () => {
+        const doc = (globalThis as Record<string, unknown>).document as Record<string, unknown>;
+        const win = (globalThis as Record<string, unknown>).window as Record<string, unknown>;
+        doc.querySelector = () => null;
+        win.__opendeskHostKind = 'electron';
+
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            expect(installWebBridge({ channel: new MockClientChannel() })).toBe(false);
+            expect(warn).not.toHaveBeenCalled();
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    test('falls back to the Electron UA when an older preload has no host kind marker', () => {
+        const doc = (globalThis as Record<string, unknown>).document as Record<string, unknown>;
+        doc.querySelector = () => null;
+
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        const userAgent = jest
+            .spyOn(globalThis.navigator, 'userAgent', 'get')
+            .mockReturnValue('Mozilla/5.0 (Windows NT 10.0) Electron/31.0.0');
+        try {
+            expect(installWebBridge({ channel: new MockClientChannel() })).toBe(false);
+            expect(warn).not.toHaveBeenCalled();
+        } finally {
+            userAgent.mockRestore();
+            warn.mockRestore();
+        }
+    });
+
+    test('Electron preload marks every frame with __opendeskHostKind=electron', () => {
+        const preloadSource = readFileSync(new URL('../../../renderer/preload.js', import.meta.url), 'utf8');
+        expect(preloadSource).toContain("const HOST_KIND_ELECTRON = 'electron';");
+        expect(preloadSource).toContain("safeExposeInMainWorld('__opendeskHostKind', HOST_KIND_ELECTRON);");
+        // 标记必须在所有业务 expose 之前执行，否则后置 expose 抛错会让应用 iframe 失去标记
+        const markerCallIndex = preloadSource.indexOf('\nsetupHostKindMarker();');
+        expect(markerCallIndex).toBeGreaterThanOrEqual(0);
+        expect(markerCallIndex).toBeLessThan(preloadSource.indexOf('function exposeTaskManagerAPI'));
     });
 
     test('installWebBridge sets data-platform=web and installs bridge APIs on window', async () => {

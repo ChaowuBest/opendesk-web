@@ -128,7 +128,14 @@ function injectWsPathMeta(html: string, wsPath: string): string {
     if (headCloseMatch) {
         return `${html.slice(0, headCloseMatch.index)}${metaTag}${html.slice(headCloseMatch.index)}`;
     }
-    return `${metaTag}${html}`;
+    // 没有 </head> 时插在 <html> / <body> / doctype 之后：doctype 必须保持文档首个 token，
+    // 否则文档会退化到怪异模式（渲染布局完全变样）。
+    const anchor = /<html\b[^>]*>/i.exec(html) ?? /<body\b[^>]*>/i.exec(html) ?? /^\s*<!doctype[^>]*>/i.exec(html);
+    if (!anchor) {
+        return `${metaTag}${html}`;
+    }
+    const insertAt = anchor.index + anchor[0].length;
+    return `${html.slice(0, insertAt)}${metaTag}${html.slice(insertAt)}`;
 }
 
 function rejectUpgrade(socket: Duplex, status: number, reason: string): void {
@@ -199,7 +206,9 @@ export function createWebServer(options: WebServerOptions = {}): WebServer {
         }
         try {
             const html = await fs.readFile(filePath, 'utf8');
-            return c.html(wsPath !== DEFAULT_WS_PATH ? injectWsPathMeta(html, wsPath) : html);
+            // 注入的 meta 决定 renderer 能否建立 Web bridge：沿用缓存里的旧 HTML 会让整页失去全部 API。
+            c.header('Cache-Control', 'no-store');
+            return c.html(injectWsPathMeta(html, wsPath));
         } catch (error) {
             if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
                 return c.text('Not Found', 404);

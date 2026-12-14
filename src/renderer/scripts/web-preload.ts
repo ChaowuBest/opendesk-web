@@ -37,9 +37,22 @@ function normalizeWsPath(rawPath?: string | null): string {
     return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
 }
 
+function getWebChannelPath(): string | null | undefined {
+    return globalThis.document?.querySelector?.('meta[name="opendesk-ws-path"]')?.getAttribute('content');
+}
+
+/** Electron preload 给所有 frame 打的宿主标记（含 application.html 应用 iframe）。 */
+const ELECTRON_HOST_KIND = 'electron';
+
+function isElectronHost(): boolean {
+    const win = globalThis.window as unknown as Record<string, unknown> | undefined;
+    if (win?.__opendeskHostKind === ELECTRON_HOST_KIND) return true;
+    // 兜底：旧版 preload 产物还没有打标记
+    return globalThis.navigator?.userAgent?.includes('Electron') === true;
+}
+
 export function resolveWebChannelUrl(locationLike?: Pick<Location, 'protocol' | 'host'>, wsPath?: string): string {
-    const metaPath = globalThis.document?.querySelector?.('meta[name="opendesk-ws-path"]')?.getAttribute('content');
-    const resolvedPath = normalizeWsPath(wsPath ?? metaPath);
+    const resolvedPath = normalizeWsPath(wsPath ?? getWebChannelPath());
     const loc = locationLike ?? globalThis.window?.location;
     if (!loc) {
         return `ws://127.0.0.1:3000${resolvedPath}`;
@@ -54,11 +67,25 @@ export function installWebBridge(options: InstallWebBridgeOptions = {}): boolean
         return false;
     }
 
+    // meta 由 web server 的 pages 路由注入，是「当前页面由 web 模式托管」的凭据。
+    // Electron 的 application.html 帧同样没有 systemInfo，靠 host kind 标记排除掉，
+    // 避免它去连一个并不存在的本地 WebSocket。
+    const wsPath = getWebChannelPath();
+    if (!wsPath) {
+        if (!isElectronHost()) {
+            console.warn(
+                '[web-preload] 页面缺少 <meta name="opendesk-ws-path">，未安装 Web bridge；' +
+                    'Web 页面出现该日志说明 HTML 未经 web server 的 pages 路由下发'
+            );
+        }
+        return false;
+    }
+
     if (globalThis.document?.documentElement) {
         globalThis.document.documentElement.dataset.platform = 'web';
     }
 
-    const channel = options.channel ?? new WebClientChannel(options.wsUrl ?? resolveWebChannelUrl());
+    const channel = options.channel ?? new WebClientChannel(options.wsUrl ?? resolveWebChannelUrl(undefined, wsPath));
     win.__opendeskWebChannel = channel;
 
     const bridge = createRendererBridge(channel, DEFAULT_WEB_ENV);

@@ -117,6 +117,11 @@ describe('web-main', () => {
             '<!doctype html><html><title>Application</title></html>',
             'utf8'
         );
+        await fs.writeFile(
+            path.join(staticDir, 'application.html'),
+            '<!doctype html><html><title>App Frame</title></html>',
+            'utf8'
+        );
         await fs.writeFile(path.join(staticDir, 'assets', 'main.js'), 'console.log("web");', 'utf8');
 
         try {
@@ -153,7 +158,10 @@ describe('web-main', () => {
             const indexResponse = await fetch(new URL('/', handle.server.url));
             expect(indexResponse.status).toBe(200);
             expect(indexResponse.headers.get('content-type')).toContain('text/html');
-            await expect(indexResponse.text()).resolves.toContain('<title>OpenDesk</title>');
+            const webChannelMeta = '<meta name="opendesk-ws-path" content="/channel">';
+            const indexHtml = await indexResponse.text();
+            expect(indexHtml).toContain('<title>OpenDesk</title>');
+            expect(indexHtml).toContain(webChannelMeta);
 
             const pilotResponse = await fetch(new URL('/pilot', handle.server.url));
             expect(pilotResponse.status).toBe(200);
@@ -175,7 +183,17 @@ describe('web-main', () => {
                 new URL('/application?applicationBundleName=demo', handle.server.url)
             );
             expect(appWindowResponse.status).toBe(200);
-            await expect(appWindowResponse.text()).resolves.toContain('<title>Application</title>');
+            const appWindowHtml = await appWindowResponse.text();
+            expect(appWindowHtml).toContain('<title>Application</title>');
+            expect(appWindowHtml).toContain(webChannelMeta);
+
+            const appFrameResponse = await fetch(
+                new URL('/application.html?applicationBundleName=demo', handle.server.url)
+            );
+            expect(appFrameResponse.status).toBe(200);
+            const appFrameHtml = await appFrameResponse.text();
+            expect(appFrameHtml).toContain('<title>App Frame</title>');
+            expect(appFrameHtml).toContain(webChannelMeta);
 
             // Default placeholder interaction providers fail closed without throwing
             const task = { harnessContext: {} } as unknown as TaskState;

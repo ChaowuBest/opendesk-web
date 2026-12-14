@@ -47,6 +47,23 @@ const DEFAULT_PAGES: Readonly<Record<string, string>> = {
     '/': DEFAULT_PILOT_HTML_PATH
 };
 
+/**
+ * 静态目录里需要登记成 pages 路由的页面。
+ *
+ * 为什么要显式登记而不是交给 serveStatic 直出：只有 pages 路由会注入 opendesk-ws-path meta，
+ * renderer 的 Web bridge 以该 meta 为唯一凭据，直出的 HTML 会变成一个没有任何 API 的空壳。
+ * 别名（/logs、/application）对应 renderer 侧的 window.open 用法，同名 .html 路由对应 iframe
+ * 内部的相对引用。注意 /application 与应用 iframe 内容页 /application.html 是两个不同文件：
+ * 前者是独立应用窗口壳，内部再嵌 application.html。
+ */
+const STATIC_PAGE_ENTRIES: ReadonlyArray<readonly [string, string]> = [
+    ['/logs', 'logview_window.html'],
+    ['/logview_window.html', 'logview_window.html'],
+    ['/application', 'application_window.html'],
+    ['/application_window.html', 'application_window.html'],
+    ['/application.html', 'application.html']
+];
+
 function createDefaultPermissionPromptProvider(): PermissionPromptProvider {
     return {
         prompt: async () => ({
@@ -119,13 +136,11 @@ function resolveInitialPages(pages?: WebServerOptions['pages'], staticDir?: stri
             : Object.entries(DEFAULT_PAGES)
     );
     if (resolvedStaticDir) {
-        const logsHtml = path.join(resolvedStaticDir, 'logview_window.html');
-        if (fs.existsSync(logsHtml)) {
-            merged.set('/logs', logsHtml);
-        }
-        const applicationHtml = path.join(resolvedStaticDir, 'application_window.html');
-        if (fs.existsSync(applicationHtml)) {
-            merged.set('/application', applicationHtml);
+        for (const [route, fileName] of STATIC_PAGE_ENTRIES) {
+            const filePath = path.join(resolvedStaticDir, fileName);
+            if (fs.existsSync(filePath)) {
+                merged.set(route, filePath);
+            }
         }
     }
     if (!pages) return merged;
