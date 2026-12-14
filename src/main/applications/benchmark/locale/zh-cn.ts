@@ -135,6 +135,7 @@ export const zhCn: Record<string, string> = {
     'error.trackJsonBroken': '${track}/track.json 解析失败：${reason}',
     'error.caseJsonBroken': '${case}/case.json 解析失败：${reason}',
     'error.illegalPath': '非法路径：${path}',
+    'error.invalidZip': '无效或损坏的 ZIP 文件',
     'error.archiveIllegalPath': '压缩包包含非法路径：${path}',
     'error.agentModeMissing': '未找到可用的 Agent 模式',
     'error.caseSubmitFailed': '提交任务失败：${reason}',

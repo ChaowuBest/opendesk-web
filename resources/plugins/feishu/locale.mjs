@@ -13,6 +13,10 @@ import { localePrimaryTag } from '@bitclub.ai/opendesk-plugin-sdk';
 
 const messages = {
     en: {
+        loginErrors: {
+            'credentials-required': 'feishu: App ID and App Secret are required.',
+            'qr-timeout': 'feishu: Scan timed out. The QR code has expired.'
+        },
         label: 'Feishu',
         description: 'Feishu/Lark channel (WebSocket long connection)',
         connecting: 'Connecting',
@@ -23,6 +27,10 @@ const messages = {
         connected: 'Connected'
     },
     zh: {
+        loginErrors: {
+            'credentials-required': 'feishu: App ID 和 App Secret 不能为空。',
+            'qr-timeout': 'feishu: 等待扫码超时，二维码已过期'
+        },
         label: '飞书',
         description: '飞书渠道（WebSocket 长连接）',
         connecting: '连接中',
@@ -33,6 +41,10 @@ const messages = {
         connected: '已连接'
     },
     de: {
+        loginErrors: {
+            'credentials-required': 'feishu: App ID und App Secret sind erforderlich.',
+            'qr-timeout': 'feishu: Die Wartezeit für das Scannen ist abgelaufen. Der QR-Code ist nicht mehr gültig.'
+        },
         label: 'Feishu',
         description: 'Feishu/Lark-Kanal mit dauerhafter WebSocket-Verbindung',
         connecting: 'Verbindung wird hergestellt',
@@ -43,6 +55,10 @@ const messages = {
         connected: 'Verbunden'
     },
     fr: {
+        loginErrors: {
+            'credentials-required': 'feishu: App ID et App Secret sont obligatoires.',
+            'qr-timeout': 'feishu: Le délai de scan est écoulé. Le code QR a expiré.'
+        },
         label: 'Feishu',
         description: 'Canal Feishu/Lark avec connexion WebSocket persistante',
         connecting: 'Connexion en cours',
@@ -53,6 +69,10 @@ const messages = {
         connected: 'Connecté'
     },
     id: {
+        loginErrors: {
+            'credentials-required': 'feishu: App ID dan App Secret wajib diisi.',
+            'qr-timeout': 'feishu: Waktu pemindaian habis. Kode QR telah kedaluwarsa.'
+        },
         label: 'Feishu',
         description: 'Kanal Feishu/Lark dengan koneksi WebSocket persisten',
         connecting: 'Menghubungkan',
@@ -63,6 +83,10 @@ const messages = {
         connected: 'Terhubung'
     },
     ja: {
+        loginErrors: {
+            'credentials-required': 'feishu: App IDとApp Secretを入力してください。',
+            'qr-timeout': 'feishu: スキャンがタイムアウトし、QRコードの有効期限が切れました。'
+        },
         label: 'Feishu',
         description: 'Feishu/Lark チャネル（WebSocket 常時接続）',
         connecting: '接続中',
@@ -73,6 +97,10 @@ const messages = {
         connected: '接続済み'
     },
     ko: {
+        loginErrors: {
+            'credentials-required': 'feishu: App ID와 App Secret을 입력해야 합니다.',
+            'qr-timeout': 'feishu: 스캔 시간이 초과되어 QR 코드가 만료되었습니다.'
+        },
         label: 'Feishu',
         description: 'Feishu/Lark 채널(WebSocket 연결 유지)',
         connecting: '연결 중',
@@ -83,6 +111,10 @@ const messages = {
         connected: '연결됨'
     },
     ru: {
+        loginErrors: {
+            'credentials-required': 'feishu: необходимо указать App ID и App Secret.',
+            'qr-timeout': 'feishu: Сканирование не завершилось вовремя. Срок действия QR-кода истёк.'
+        },
         label: 'Feishu',
         description: 'Канал Feishu/Lark с постоянным соединением WebSocket',
         connecting: 'Подключение',
@@ -93,6 +125,10 @@ const messages = {
         connected: 'Подключён'
     },
     tr: {
+        loginErrors: {
+            'credentials-required': 'feishu: App ID ve App Secret zorunludur.',
+            'qr-timeout': 'feishu: Tarama zaman aşımına uğradı. QR kodunun süresi doldu.'
+        },
         label: 'Feishu',
         description: 'Kalıcı WebSocket bağlantısı kullanan Feishu/Lark kanalı',
         connecting: 'Bağlanıyor',

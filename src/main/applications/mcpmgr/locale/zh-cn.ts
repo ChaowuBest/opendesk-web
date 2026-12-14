@@ -69,6 +69,7 @@ export const zhCn: Record<string, string> = {
     'error.noInstallableServer': '${source} MCP "${name}" 未提供可安装 MCP server',
     'error.commandNotFound': '命令未找到: ${command}',
     'error.checkRuntimeInstalled': '请确认命令路径正确且已安装对应的运行时（如 Node.js、Python、uvx 等）',
+    'error.operationTimedOut': '${operation} 超时（${seconds} 秒）',
     'error.unknownError': '未知错误',
     'error.operationFailed': '操作失败',
     'error.loadMcpFailed': '加载 MCP 失败',

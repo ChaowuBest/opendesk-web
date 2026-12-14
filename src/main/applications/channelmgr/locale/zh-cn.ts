@@ -18,6 +18,7 @@ export const zhCn: Record<string, string> = {
     'card.scan': '请使用对应 App 扫描上方二维码',
     'card.waiting': '等待扫码中...',
     'card.signedIn': '登录成功',
+    'card.qrExpired': '等待扫码超时，二维码已过期',
     'card.loginFailed': '登录失败',
     'card.unknown': '未知错误',
     'card.scanFeishu': '请使用飞书 App 扫描上方二维码',

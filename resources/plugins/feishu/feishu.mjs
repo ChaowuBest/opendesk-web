@@ -171,13 +171,20 @@ export class FeishuChannel {
         ];
     }
 
+    getLoginErrorMessage(code, locale) {
+        const errors = channelMessages(locale).loginErrors;
+        return Object.hasOwn(errors, code) ? errors[code] : undefined;
+    }
+
+    _loginError(code) {
+        return Object.assign(new Error(this.getLoginErrorMessage(code, this._ctx?.locale)), { loginErrorCode: code });
+    }
+
     async loginAccountWithParams(values) {
         const appId = (values.appId || '').trim();
         const appSecret = (values.appSecret || '').trim();
         if (!appId || !appSecret) {
-            throw Object.assign(new Error('feishu: appId and appSecret are required'), {
-                loginErrorCode: 'credentials-required'
-            });
+            throw this._loginError('credentials-required');
         }
         // 校验凭证：尝试获取 tenant_access_token
         await this._getTenantToken(appId, appSecret);
@@ -218,7 +225,7 @@ export class FeishuChannel {
         const ctx = this._ctx;
         const beginRes = this._qrSessions?.[session.sessionKey];
         if (!beginRes) {
-            throw new Error('feishu: 二维码会话已过期，请重新发起登录');
+            throw this._loginError('qr-timeout');
         }
         const deviceCode = beginRes.device_code;
         const interval = beginRes.interval || 5;
@@ -255,7 +262,7 @@ export class FeishuChannel {
                     continue;
                 }
                 if (pollRes.error === 'access_denied') throw new Error('feishu: 用户拒绝了授权');
-                if (pollRes.error === 'expired_token') throw new Error('feishu: 二维码已过期，请重新发起');
+                if (pollRes.error === 'expired_token') throw this._loginError('qr-timeout');
                 throw new Error(
                     'feishu: ' +
                         (pollRes.error || 'unknown') +
@@ -263,9 +270,7 @@ export class FeishuChannel {
                 );
             }
         }
-        throw Object.assign(new Error('feishu: 等待扫码超时，二维码已过期'), {
-            loginErrorCode: 'qr-timeout'
-        });
+        throw this._loginError('qr-timeout');
     }
 
     // ── 设备授权 REST 辅助（POST https://accounts.feishu.cn/oauth/v1/app/registration） ──

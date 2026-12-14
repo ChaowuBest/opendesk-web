@@ -137,6 +137,7 @@ export const enUs: Record<string, string> = {
     'error.trackJsonBroken': 'Failed to parse ${track}/track.json: ${reason}',
     'error.caseJsonBroken': 'Failed to parse ${case}/case.json: ${reason}',
     'error.illegalPath': 'Illegal path: ${path}',
+    'error.invalidZip': 'Invalid or damaged ZIP file',
     'error.archiveIllegalPath': 'Archive contains an illegal path: ${path}',
     'error.agentModeMissing': 'No usable agent mode found',
     'error.caseSubmitFailed': 'Failed to submit the task: ${reason}',

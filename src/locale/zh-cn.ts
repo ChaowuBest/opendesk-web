@@ -1923,8 +1923,6 @@ export const zhCn: Record<string, string> = {
     'sp.channel.loginSuccess': '登录成功',
     'sp.channel.loginFailed': '登录失败',
     'sp.channel.workspace': '工作目录 (Workspace)',
-    'sp.channel.loginError.feishu:credentials-required': 'feishu: App ID 和 App Secret 不能为空。',
-    'sp.channel.loginError.feishu:qr-timeout': 'feishu: 等待扫码超时，二维码已过期',
     'sp.channel.workspacePlaceholder': '留空使用默认工作目录',
     'sp.channel.agent': '消息接收方',
     'sp.channel.model': '模型',

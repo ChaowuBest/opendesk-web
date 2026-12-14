@@ -989,8 +989,9 @@ export class BenchmarkManager {
     }
 
     private extractZip(zipPath: string, targetDir: string): void {
-        const zip = new AdmZip(zipPath);
-        for (const entry of zip.getEntries()) {
+        const bytes = fs.readFileSync(zipPath);
+        const entries = readZipContent(() => new AdmZip(bytes).getEntries());
+        for (const entry of entries) {
             const entryName = entry.entryName.replaceAll('\\', '/');
             if (!entryName || entryName.startsWith('__MACOSX/')) continue;
             const targetPath = path.join(targetDir, entryName);
@@ -1002,7 +1003,10 @@ export class BenchmarkManager {
                 continue;
             }
             fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-            fs.writeFileSync(targetPath, entry.getData());
+            fs.writeFileSync(
+                targetPath,
+                readZipContent(() => entry.getData())
+            );
         }
     }
 
@@ -1104,4 +1108,13 @@ function downloadExtension(entry: BenchmarkSummary): string {
         if (lower.endsWith(extension)) return extension;
     }
     return DEFAULT_DOWNLOAD_EXTENSION;
+}
+
+function readZipContent<T>(read: () => T): T {
+    try {
+        return read();
+    } catch (error) {
+        logger.warn(`[benchmark] ZIP decode failed: ${toErrorMessage(error)}`);
+        throw new BenchmarkDataError(t('error.invalidZip'));
+    }
 }

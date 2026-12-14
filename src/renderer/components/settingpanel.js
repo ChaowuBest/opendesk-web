@@ -1482,17 +1482,10 @@ class SettingPanel extends HTMLElement {
             const messages = [
                 response?.authenticationRequired
                     ? this._t('sp.agents.test.authenticationRequired', { name: agentName })
-                    : this._t(
-                          configOptions.length === 1 &&
-                              resolveRendererLocale(this.currentData) === 'en-US' &&
-                              this._t('sp.agents.test.successOne', {
-                                  name: agentName,
-                                  count: configOptions.length
-                              }).trim()
-                              ? 'sp.agents.test.successOne'
-                              : 'sp.agents.test.success',
-                          { name: agentName, count: configOptions.length }
-                      )
+                    : this._t(configOptions.length === 1 ? 'sp.agents.test.successOne' : 'sp.agents.test.success', {
+                          name: agentName,
+                          count: configOptions.length
+                      })
             ];
             if (configOptions.length === 0) messages.push(this._t('sp.agents.test.noOptions'));
             if (authMethods.length > 0) {
@@ -4324,11 +4317,7 @@ class SettingPanel extends HTMLElement {
 
         const modelCount = modelsUsingProvider.length;
         const modelMessageKey =
-            modelCount === 1 &&
-            resolveRendererLocale(this.currentData) === 'en-US' &&
-            this._t('sp.providers.delete.confirmWithOneModel', { name: provider.name, count: modelCount }).trim()
-                ? 'sp.providers.delete.confirmWithOneModel'
-                : 'sp.providers.delete.confirmWithModels';
+            modelCount === 1 ? 'sp.providers.delete.confirmWithOneModel' : 'sp.providers.delete.confirmWithModels';
         const message =
             modelCount > 0
                 ? this._t(modelMessageKey, { name: provider.name, count: modelCount })

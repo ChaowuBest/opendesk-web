@@ -383,7 +383,7 @@ export class LoginChannelTool extends BaseTool<typeof LoginChannelSchema> {
                     <div class="h-2.5 w-2.5 rounded-full bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.5)]"></div>
                     ${escapeHtml(t('card.loginFailed'))}
                 </div>
-                <p class="text-xs text-rose-500 mt-2">${escapeHtml(state.error || t('card.unknown'))}</p>
+                <p class="text-xs text-rose-500 mt-2">${escapeHtml(this.app.getChannelLoginErrorMessage(state) || t('card.unknown'))}</p>
             </div>`;
         }
 
@@ -423,7 +423,9 @@ export class LoginChannelTool extends BaseTool<typeof LoginChannelSchema> {
         }
 
         if (state.phase === 'error') {
-            return [`  ❌ 登录失败: ${state.error || '未知错误'}`];
+            return [
+                `  ❌ ${t('card.loginFailed')}: ${this.app.getChannelLoginErrorMessage(state) || t('card.unknown')}`
+            ];
         }
 
         return undefined;
@@ -456,20 +458,15 @@ export class LoginChannelTool extends BaseTool<typeof LoginChannelSchema> {
                 } satisfies LoginChannelState);
                 result.updateResult(loginResult.message || `${channelId} 登录成功`);
             } else if (loginResult.phase === 'error') {
-                result.updateResultObject({
-                    phase: 'error',
-                    channelId,
-                    accountId,
-                    error: loginResult.error
-                } satisfies LoginChannelState);
-                throw new Error(loginResult.error);
+                throw Object.assign(new Error(loginResult.error), { errorCode: loginResult.errorCode });
             }
         } catch (err: any) {
             result.updateResultObject({
                 phase: 'error',
                 channelId,
                 accountId,
-                error: err?.message || String(err)
+                error: err?.message || String(err),
+                errorCode: err?.errorCode
             } satisfies LoginChannelState);
             throw err;
         }
@@ -727,7 +724,7 @@ export class CreateFeishuBotTool extends BaseTool<typeof CreateFeishuBotSchema> 
                 } else if (pollRes.error === 'expired_token') {
                     const errState: FeishuBotToolState = {
                         phase: 'error',
-                        error: '二维码已过期，请重新调用此工具重试。'
+                        error: t('card.qrExpired')
                     };
                     result.updateResultObject(errState);
                     throw new Error(errState.error);
@@ -743,7 +740,7 @@ export class CreateFeishuBotTool extends BaseTool<typeof CreateFeishuBotSchema> 
         // Timeout
         const errState: FeishuBotToolState = {
             phase: 'error',
-            error: '等待超时，二维码已过期。请重新调用此工具重试。'
+            error: t('card.qrExpired')
         };
         result.updateResultObject(errState);
         throw new Error(errState.error);

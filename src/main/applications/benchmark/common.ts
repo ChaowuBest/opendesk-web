@@ -116,6 +116,12 @@ export type CaseRunStatus = 'pending' | 'preparing' | 'running' | 'verifying' | 
 
 export type RunStatus = 'running' | 'completed' | 'stopped' | 'failed';
 
+export interface PrepareScriptFailure {
+    phase: 'run' | 'verify';
+    reason: { key: string; params?: Record<string, string | number> } | { message: string };
+    previousErrors: string[];
+}
+
 export interface CaseRunState {
     /** `${trackId}/${caseId}`，运行时目录名会再做一次安全化处理 */
     key: string;
@@ -131,6 +137,7 @@ export interface CaseRunState {
     ratio: number | null;
     reason: string;
     error: string;
+    prepareFailure?: PrepareScriptFailure;
     /** 脚本失败时 stdout/stderr 的合并输出尾部，供详情面板「错误信息」栏展示；其他失败为空 */
     logError: string;
     runTaskId: string | null;

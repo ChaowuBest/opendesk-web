@@ -18,6 +18,7 @@ export const enUs: Record<string, string> = {
     'card.scan': 'Scan the QR code with the corresponding app',
     'card.waiting': 'Waiting for scan…',
     'card.signedIn': 'Signed in',
+    'card.qrExpired': 'Scan timed out. The QR code has expired.',
     'card.loginFailed': 'Sign-in failed',
     'card.unknown': 'Unknown error',
     'card.scanFeishu': 'Scan the QR code with the Feishu app',

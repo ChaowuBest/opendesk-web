@@ -6429,11 +6429,9 @@ class SkillMgrEntryWidget extends HTMLElement {
             this.analyzeState.modalVisible = true;
             this.analyzeState.modalTitle = this._t('renderer.skill.export.success.title');
             const count = result.successCount;
-            const singular =
-                count === 1 && (this._locale ?? resolveRendererLocale()) === 'en-US'
-                    ? this._t('renderer.skill.export.success.messageOne', { count })
-                    : '';
-            const message = singular.trim() ? singular : this._t('renderer.skill.export.success.message', { count });
+            const key =
+                count === 1 ? 'renderer.skill.export.success.messageOne' : 'renderer.skill.export.success.message';
+            const message = this._t(key, { count });
             this.analyzeState.modalContent = `
                 <div style="padding:16px 0;">
                     <div style="font-size:15px;color:#1d1d1f;font-weight:600;">${message}</div>

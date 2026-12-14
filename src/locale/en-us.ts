@@ -1965,8 +1965,6 @@ export const enUs: Record<string, string> = {
     'sp.channel.loginSuccess': 'Login succeeded',
     'sp.channel.loginFailed': 'Login failed',
     'sp.channel.workspace': 'Workspace',
-    'sp.channel.loginError.feishu:credentials-required': 'feishu: App ID and App Secret are required.',
-    'sp.channel.loginError.feishu:qr-timeout': 'feishu: Scan timed out. The QR code has expired.',
     'sp.channel.workspacePlaceholder': 'Leave empty to use default workspace',
     'sp.channel.agent': 'Message Receiver',
     'sp.channel.model': 'Model',

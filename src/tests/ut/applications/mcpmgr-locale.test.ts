@@ -1,3 +1,4 @@
+import McpMgrWorker from '../../../main/applications/mcpmgr/worker.js';
 import { zhCn as mcpZhCn } from '../../../main/applications/mcpmgr/locale/zh-cn.js';
 import { enUs as mcpEnUs } from '../../../main/applications/mcpmgr/locale/en-us.js';
 import { t as mcpT } from '../../../main/applications/mcpmgr/locale/index.js';
@@ -33,6 +34,14 @@ describe('mcpmgr locale', () => {
         expect(mcpT('error.unknownRegistry', { id: 'x' })).toBe('Unknown MCP registry: x');
         expect(mcpT('install.result.summary', { installed: 1, updated: 2, skipped: 3 })).toBe(
             'Installed 1, updated 2, skipped 3'
+        );
+    });
+
+    test('listTools 超时保留操作名并使用当前语言', async () => {
+        setRuntimeLocale('zh-CN');
+        const worker = Object.create(McpMgrWorker.prototype);
+        await expect(worker.withTimeout(new Promise(() => {}), 1, 'listTools')).rejects.toThrow(
+            'listTools 超时（0.001 秒）'
         );
     });
 

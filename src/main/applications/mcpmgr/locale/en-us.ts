@@ -74,6 +74,7 @@ export const enUs: Record<string, string> = {
     'error.commandNotFound': 'Command not found: ${command}',
     'error.checkRuntimeInstalled':
         'Make sure the command path is correct and the runtime (Node.js, Python, uvx, etc.) is installed',
+    'error.operationTimedOut': '${operation} timed out after ${seconds}s',
     'error.unknownError': 'Unknown error',
     'error.operationFailed': 'Operation failed',
     'error.loadMcpFailed': 'Failed to load MCP servers',

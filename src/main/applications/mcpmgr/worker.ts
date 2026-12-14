@@ -511,7 +511,10 @@ export default class McpMgrWorker extends BaseWorker {
     private withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
         let timeout: ReturnType<typeof setTimeout> | undefined;
         const timeoutPromise = new Promise<never>((_, reject) => {
-            timeout = setTimeout(() => reject(new Error(`${label} timed out after ${ms / 1000}s`)), ms);
+            timeout = setTimeout(
+                () => reject(new Error(t('error.operationTimedOut', { operation: label, seconds: ms / 1000 }))),
+                ms
+            );
             timeout.unref?.();
         });
         return Promise.race([promise, timeoutPromise]).finally(() => {

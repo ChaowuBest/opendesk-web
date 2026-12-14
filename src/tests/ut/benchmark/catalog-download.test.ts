@@ -209,6 +209,18 @@ async function waitFor(condition: () => boolean, timeoutMs = 5000): Promise<void
 }
 
 describe('BenchmarkManager 测评集下载', () => {
+    test('损坏的 ZIP 返回本地化错误且清理临时目录', async () => {
+        const { manager, dataDir } = makeManager();
+        try {
+            const archive = path.join(dataDir, 'bad.zip');
+            fs.writeFileSync(archive, 'invalid');
+            await expect(manager.importDataset(archive)).rejects.toThrow('无效或损坏的 ZIP 文件');
+            expect(tmpFiles(dataDir)).toEqual([]);
+        } finally {
+            fs.rmSync(dataDir, { recursive: true, force: true });
+        }
+    });
+
     test('下载 zip 后自动安装，并实时上报进度', async () => {
         const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'benchmark-src-'));
         writeDataset(path.join(fixtureDir, 'workbuddy-bench'), { name: 'WorkBuddy Bench', version: '1.0.0' });
