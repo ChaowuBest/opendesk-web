@@ -1607,6 +1607,8 @@ export class UserMessage implements BaseUserMessage {
     message_id: string = crypto.randomUUID();
     content: Array<UserMessagePart> = [];
     timestamp: number = Date.now();
+    /** 随任务保存，避免把旧消息加载时补齐的时间当作真实发送时间。 */
+    timestampIsFallback?: boolean;
     /**
      * 标记此消息为内部消息（如钩子系统自动生成的 reject 消息）。
      * internal = true 时，TUI 默认仅在 debug 模式下显示；
@@ -1676,6 +1678,7 @@ export class UserMessage implements BaseUserMessage {
         }
         if (!user_message.timestamp) {
             user_message.timestamp = Date.now();
+            user_message.timestampIsFallback = true;
         }
         if (user_message.content !== undefined) {
             for (const part of user_message.content) {
