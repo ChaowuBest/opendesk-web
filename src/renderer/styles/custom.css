@@ -2198,6 +2198,14 @@ html[data-theme='dark'] .sb-chat-badge-failed {
        注意这是 Windows 的实测值：macOS 是覆盖式滚动条、不占布局宽度，OHOS 走 ArkWeb，
        两处的实际位移都与此不同，调整时请按目标平台重新量。 */
     --sb-history-end-inset: 6px;
+    /* 滚动条常驻预留的槽位宽度（.sb-task-groups 的 scrollbar-gutter:stable）。
+       展开工作空间会让列表变长、上下冒出滚动条，而滚动条要占 4px 布局宽度：
+       不预留时整块内容（任务名、时间列、置顶按钮）会横向左移 4px 抖一下。
+       槽位宽必须与滚动条实际宽度同源，否则「无滚动条」与「有滚动条」两态仍差几像素。
+       注意这条补偿是无条件的：它假设 .sb-task-groups 真的预留了槽位。若槽位实际为 0
+       （覆盖式滚动条不占布局宽度，或该平台不支持 scrollbar-gutter），列表不预留而标题行照加，
+       就会反过来内缩一个槽位宽。同上一条 inset，跨平台时请按目标平台重新量。 */
+    --sb-history-scroll-rail: var(--od-scrollbar-size);
     --sb-task-start-padding: 6px;
     --sb-task-inline-padding: 10px;
     --sb-history-text: #434d47;
@@ -2255,14 +2263,36 @@ html[data-theme='dark'] .sb-running-spinner {
     align-items: center;
     gap: 4px;
     padding-block: 8px;
-    padding-inline: var(--sb-content-start-inset) var(--sb-history-end-inset);
+    /* 右边界与下方列表的内容右边界取同一个值：列表常驻预留了滚动条槽位，
+       所以内容实际收在 inset + 槽位 处，标题行的切换胶囊跟着同一条线，
+       否则胶囊会比任务行右探 4px（展开工作空间冒出滚动条时原本就对不齐）。
+       三个变量（start-inset / end-inset / scroll-rail）都靠从 .sb-task-container 继承，
+       同生共死；因此不需要给 rail 单独加 fallback 兜底。 */
+    padding-inline: var(--sb-content-start-inset) calc(var(--sb-history-end-inset) + var(--sb-history-scroll-rail));
 }
 .sb-history-heading {
-    flex: 1;
+    display: flex;
+    /* 按标题和切换控件的自然宽度分摊收缩，避免长译文把任务数量挤到胶囊下。 */
+    flex: 1 1 auto;
+    min-width: 0;
+    align-items: baseline;
+    /* 数量紧跟标题：全角括号已自带留白，半角括号取 2px 才不显松 */
+    gap: 2px;
+    white-space: nowrap;
+}
+/* 标题自身独占省略：数量作为固定宽度的兄弟节点跟着它，标题过长时只裁标题，
+   数量（如「（12）」）始终完整可见。 */
+.sb-history-title {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+/* 标题后的任务数量只是同一行的补充信息，降一档色与字号，不抢标题的视觉权重 */
+.sb-history-count {
+    flex: none;
+    color: var(--sb-history-muted);
+    font-size: var(--fs-xs);
 }
 .sb-history-heading,
 .sb-date-title,
@@ -2272,6 +2302,24 @@ html[data-theme='dark'] .sb-running-spinner {
     font-weight: 500;
     /* 内置 HarmonyOS Sans 只有常规字重，用细描边让 500 字重可辨。 */
     -webkit-text-stroke-width: 0.2px;
+}
+/* 分组标题后的「(N 运行中 · M 未读)」：分类名是中性灰，只有这串数字用强调色，
+   取底部导航栏激活态同一枚 --chat-accent（浅色 #df4436 / 深色 #e8563f），
+   让「这个分类里还有任务在跑」与「当前所在页面」在侧栏里是同一种视觉语言。
+   运行中与未读共用同一串文字和同一枚颜色：一个括号里说完，不拆成两段彩色标记。
+   字号降一档到 --fs-xs：它只是标题的补充信息，不能盖过分类名本身。
+   字重保持 500 与分类名一致，但去掉分类名那 0.2px 细描边——小字号下描边会让
+   彩色文字发虚，红色本身已经足够醒目。
+   状态太长时可换行，给分组名与折叠箭头留出空间。 */
+.sb-group-badge {
+    flex: none;
+    max-inline-size: 55%;
+    color: var(--chat-accent);
+    font-size: var(--fs-xs);
+    font-weight: 500;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    -webkit-text-stroke-width: 0;
 }
 .sb-history-modes {
     display: inline-flex;
@@ -2340,6 +2388,16 @@ html[data-theme='dark'] .sb-running-spinner {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    /* 常驻预留滚动条槽位：展开/收起工作空间、增删任务都会让列表在「有滚动条」与
+       「无滚动条」之间来回切，而滚动条占的是布局宽度（4px），不预留时整块内容会
+       横向左移 4px 抖一下。实测（Electron 39.8.10 / Chromium 142 / win32）：
+       scrollbar-gutter:stable 与 ::-webkit-scrollbar 自定义宽度可以共存，
+       layout 槽位宽度等于 ::-webkit-scrollbar 的 width（4px），两态内容宽度一致。
+       不要改用 overflow-y:scroll 换同样效果：它让滚动条和轨道永久可见，
+       空列表也画一条无意义的空轨。
+       槽位宽度由平台决定（覆盖式滚动条平台为 0），标题行的同宽补偿见 .sb-task-container
+       的 --sb-history-scroll-rail。 */
+    scrollbar-gutter: stable;
     padding-block-end: 8px;
     padding-inline: var(--sb-content-start-inset) var(--sb-history-end-inset);
 }
@@ -2359,6 +2417,15 @@ html[data-theme='dark'] .sb-running-spinner {
 .sb-task-group.is-workspace:not([open]) > .sb-task-group-body {
     display: none;
 }
+/* 收起过程中的 body 需要继续可见才能播高度过渡（与日期分组同机制）：
+   .is-animating 期间豁免 display:none，过渡播完由 JS 摘掉节点 */
+.sb-task-group.is-workspace:not([open]) > .sb-task-group-body.is-animating {
+    display: block;
+}
+/* Chromium 也会通过原生 details 内容盒隐藏关闭的分组。 */
+.sb-task-group.is-workspace:not([open]):has(> .sb-task-group-body.is-animating)::details-content {
+    content-visibility: visible;
+}
 .sb-task-group.is-workspace > .sb-task-group-body {
     margin-block-end: 4px;
 }
@@ -2366,8 +2433,83 @@ html[data-theme='dark'] .sb-running-spinner {
 .sb-task-group.is-workspace[open] > summary .sb-folder-closed {
     display: none;
 }
-.sb-date-title {
-    margin: 4px 0 5px;
+/* 日期分组标题：整行按钮承载点击收起，箭头紧跟文字（不用绝对定位钉在行尾）。
+   行盒（min-height / padding / gap / align-items）与上方文件夹行 summary 保持同一组数值：
+   两边都是 border-box（Tailwind preflight 给所有元素设了 box-sizing:border-box），
+   同一条 min-height:29px + padding:4px 0 就会得到同样的行高和同样的文字上下留白。
+   缺少这一组数值时按钮只有约 22.6px 高，分类名会明显比文件夹行贴顶。
+   字号字重颜色仍由上面的共享排版规则统一给出——写 font/color 会以更高特异性覆盖它（回归过） */
+button.sb-date-title {
+    display: flex;
+    width: 100%;
+    min-height: 29px;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 0;
+    border: 0;
+    background: transparent;
+    font-family: inherit;
+    line-height: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+.sb-date-title .sb-date-chevron {
+    display: inline-block;
+    flex: none;
+    /* 与分类名称拉开一档间距，箭头不是文字的一部分 */
+    margin-inline-start: 5px;
+    inline-size: 1em;
+    color: var(--od-text-disabled);
+    opacity: 0;
+    /* 收起态箭头朝右（可展开），展开态旋成朝下（可收起） */
+    transform: rotate(0deg);
+    transition:
+        opacity 120ms ease,
+        transform 180ms ease;
+}
+/* 展开态：hover 标题行才显示箭头，旋成朝下 */
+.sb-date-title:hover .sb-date-chevron,
+.sb-date-title:focus-visible .sb-date-chevron {
+    opacity: 1;
+    transform: rotate(90deg);
+}
+/* 收起态：箭头常显（朝右），否则收起后无从发现分组可以点开。
+   整体后置：同特异性下覆盖 hover 规则的角度，收起+hover 仍保持朝右 */
+.sb-task-group[data-collapsed] .sb-date-chevron {
+    opacity: 1;
+    transform: rotate(0deg);
+}
+/* 共享 chevron 的 2.5 线宽是为输入区菜单箭头设计的，13px 下偏重；这里收细一档 */
+.sb-date-title .sb-date-chevron svg {
+    stroke-width: 2;
+}
+/* 触摸设备没有 hover，箭头一律常显（分组标题整行可点，箭头只是状态指示，与置顶按钮不同）；
+   展开态还要补上 hover 路径缺失的旋转，否则展开/收起箭头同为朝右无从区分。
+   选择器特异性必须压过上面的收起规则（0,3,0），否则收起态会被旋成朝下 */
+@media (hover: none) {
+    .sb-date-title .sb-date-chevron {
+        opacity: 1;
+    }
+    .sb-task-group.is-date-group:not([data-collapsed]) > .sb-date-title .sb-date-chevron {
+        transform: rotate(90deg);
+    }
+}
+/* 收起态隐藏 body；动画期间豁免，height 过渡播完才真正消失 */
+.sb-task-group.is-date-group[data-collapsed] > .sb-task-group-body {
+    display: none;
+}
+.sb-task-group.is-date-group[data-collapsed] > .sb-task-group-body.is-animating {
+    display: block;
+}
+/* 收起态只剩一行标题，组间距取「工作空间视图里相邻文件夹行」那一档：两者都是一行标题，
+   呼吸位必须一致。文件夹行之间没有额外间距（高度全由 29px 行盒的上下 padding 提供）。
+   判定只看「前一个分组是否收起」，与后一个分组展开/收起无关：
+   7px 组间距的语义是分隔「上一组的内容行」与「下一组的标题」，
+   前一组已收起就没有内容行要隔开，此时它只是一行标题。
+   （曾按「后一组也收起」收窄条件，导致「置顶收起 + 今天展开」时又冒出 7px，
+   表现为同一个分类的上下边距随展开/收起变化。） */
+.sb-task-group.is-date-group[data-collapsed] + .sb-task-group {
+    margin-top: 0;
 }
 .sb-task-group.is-date-group + .sb-task-group {
     margin-top: 7px;
@@ -2461,7 +2603,11 @@ html[data-theme='dark'] .sb-running-spinner {
 .sb-history-icon {
     flex: none;
 }
+/* 分类图标（置顶的图钉、今天/更早的日历）与工作空间文件夹图标共用同一个 15px 图标槽：
+   两处标题行的 min-height/padding/gap 已经取同一组值，图标尺寸再对齐，
+   切换时间/工作空间视图时分类名的水平起点才不会左右跳。 */
 .sb-workspace-icon,
+.sb-date-group-icon,
 .sb-task-row .sb-history-task-icon,
 .sb-task-row .sb-task-result {
     display: grid;
@@ -2491,6 +2637,12 @@ html[data-theme='dark'] .sb-running-spinner {
 .sb-task-row .sb-history-icon.sidebar-browser-icon {
     color: var(--sb-history-muted);
 }
+/* 默认态不可见，同时不可点：只写 opacity:0 的话按钮仍占 18px 且照样响应点击，
+   纯触摸设备（hover: none）上会变成任务行中间一块看不见的「隐形靶子」，
+   误点即静默置顶。pointer-events 与 opacity 必须成对切换。
+   a11y 边界：opacity:0 不会把按钮移出无障碍树，屏幕阅读器仍会朗读每行的置顶按钮；
+   不能用 visibility:hidden 来消除它——那会让按钮不可聚焦（pointer-events:none 只挡鼠标
+   不挡 Tab），行内 :focus-within 的键盘入口随之失效，触摸端就彻底没有可见入口了。 */
 .sb-history-pin {
     display: grid;
     width: 18px;
@@ -2503,12 +2655,14 @@ html[data-theme='dark'] .sb-running-spinner {
     background: transparent;
     color: var(--sb-history-muted);
     opacity: 0;
+    pointer-events: none;
     cursor: pointer;
 }
 .sb-task-row:hover .sb-history-pin,
 .sb-task-row:focus-within .sb-history-pin,
 .sb-history-pin[aria-pressed='true'] {
     opacity: 1;
+    pointer-events: auto;
 }
 .sb-history-pin:hover {
     background: var(--od-border);
@@ -2516,17 +2670,53 @@ html[data-theme='dark'] .sb-running-spinner {
 .sb-history-pin[aria-pressed='true'] .sb-history-pin-head {
     fill: currentColor;
 }
-@media (hover: none) {
-    .sb-history-pin {
-        opacity: 1;
-    }
+/* 三点按钮：只在悬浮 / 行内聚焦时出现，尺寸取 18px 对齐同一行的图标槽。
+   它与置顶钉子的显隐条件**不同**——钉子置顶后常显（那是结果状态），
+   三点则对所有任务行一视同仁，包括已置顶的行：它只是一次性操作入口，
+   常驻会让列表显得噪音过多。所以这里不写 [aria-pressed] 分支。
+   触摸设备（hover: none）没有悬浮概念，仍由 :focus-within 提供入口。 */
+.sb-history-more {
+    display: grid;
+    width: 18px;
+    height: 18px;
+    flex: none;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--sb-history-muted);
+    opacity: 0;
+    pointer-events: none;
+    cursor: pointer;
 }
-.sb-history-branch.is-animating {
+.sb-task-row:hover .sb-history-more,
+.sb-task-row:focus-within .sb-history-more {
+    opacity: 1;
+    pointer-events: auto;
+}
+.sb-history-more:hover {
+    background: var(--od-border);
+    color: var(--od-text);
+}
+/* 键盘聚焦必须看得见焦点位置：与 button.sb-task-name 同一套 2px 强调色轮廓。
+   不加这条的话，Tab 进到三点按钮时鼠标用户看不出任何变化，
+   而它恰恰是这一行唯一能唤出菜单的键盘入口。 */
+.sb-history-more:focus-visible {
+    outline: 2px solid var(--chat-accent);
+    opacity: 1;
+    pointer-events: auto;
+}
+/* 高度过渡由 JS 写 height 驱动（.is-animating 才挂 transition，避免布局期意外过渡）；
+   子任务分支与日期分组 body 共用同一条曲线 */
+.sb-history-branch.is-animating,
+.sb-task-group-body.is-animating {
     overflow: clip;
     transition: height 180ms ease;
 }
 @media (prefers-reduced-motion: reduce) {
-    .sb-history-branch.is-animating {
+    .sb-history-branch.is-animating,
+    .sb-task-group-body.is-animating {
         transition: none;
     }
 }
@@ -2685,14 +2875,22 @@ html[data-theme='dark'] .sb-running-spinner {
 .sb-task-name {
     flex: 1;
     min-width: 0;
-    overflow: hidden;
     color: var(--sb-history-text);
     font-size: var(--fs-md);
     line-height: 1.3;
+}
+/* 省略号只作用在文字上，箭头跟着文字走而不是钉在行尾 */
+.sb-task-name-text {
+    min-width: 0;
+    overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 button.sb-task-name {
+    /* flex 只给按钮：重命名会把本元素换成 <input class="sb-task-name">，
+       flex 容器会干扰输入框内部的文本布局 */
+    display: flex;
+    align-items: center;
     padding: 0;
     border: 0;
     border-radius: 2px;
@@ -2701,6 +2899,52 @@ button.sb-task-name {
 }
 button.sb-task-name:focus-visible {
     outline: 2px solid var(--chat-accent);
+}
+/* 分支箭头与日期分类标题的箭头同一套观感：紧跟文字、按文字色淡一档、
+   hover/焦点才淡入，展开态旋成朝下。间距、颜色、过渡曲线取自
+   .sb-date-title .sb-date-chevron，两处箭头不应各有一套数值。 */
+.sb-history-branch-chevron {
+    display: inline-block;
+    /* 必须钉成正方形：箭头靠 rotate 表达展开态，盒子若不是正方形，
+       旋转后的包围盒会从「宽 12 × 高 15.6」变成「宽 15.6 × 高 12」，
+       箭头相对文字右移半个行高、且与分类箭头的观感宽度对不上。
+       line-height:1 是这里的关键——不写就会继承任务名的 1.3 行高。 */
+    inline-size: 1em;
+    block-size: 1em;
+    line-height: 1;
+    /* 与任务名拉开一档间距，箭头不是文字的一部分 */
+    margin-inline-start: 5px;
+    flex: none;
+    color: var(--od-text-disabled);
+    opacity: 0;
+    /* 折叠态箭头朝右（可展开），展开态旋成朝下（可收起） */
+    transform: rotate(0deg);
+    transition:
+        opacity 120ms ease,
+        transform 180ms ease;
+}
+/* 展开态：hover 任务行或用键盘聚焦时才显示箭头，与 .sb-date-title 的展开态一致。
+   不能用 :focus-within：鼠标点击后按钮仍持有焦点，箭头会一直常显，
+   两处箭头的静止态就对不上了。 */
+.sb-task-row:hover .sb-history-branch-chevron,
+.sb-task-name:focus-visible > .sb-history-branch-chevron {
+    opacity: 1;
+}
+.sb-task-name[aria-expanded='true'] > .sb-history-branch-chevron {
+    transform: rotate(90deg);
+}
+/* 折叠态箭头常显（朝右）：分支已收起，没有常显箭头就无从发现这里可以再展开。
+   整体后置：同特异性下覆盖上面的 hover 淡入，折叠+hover 仍保持朝右 */
+.sb-task-name[aria-expanded='false'] > .sb-history-branch-chevron {
+    opacity: 1;
+    transform: rotate(0deg);
+}
+.sb-task-name[aria-expanded='false'] > .sb-history-branch-chevron:dir(rtl) svg {
+    transform: scaleX(-1);
+}
+/* 共享 chevron 的 2.5 线宽是为菜单箭头设计的，13px 下偏重；与分类标题同步收细一档 */
+.sb-history-branch-chevron svg {
+    stroke-width: 2;
 }
 .sb-task-meta {
     display: flex;
@@ -2722,11 +2966,54 @@ button.sb-task-name:focus-visible {
     text-align: end;
     white-space: nowrap;
 }
+.sb-date-group-name,
 .sb-workspace-name {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+/* 工作空间分组的展开箭头：位置、间距、颜色、过渡与日期分组标题箭头（置顶/今天）
+   以及任务行的分支箭头完全同源，三处折叠必须是同一种手感。
+   旋转不能加在 span 上：span 会继承 summary 的行高，非正方形盒子旋转后包围盒变形，
+   箭头会相对文字产生偏移（与任务行分支箭头踩过的坑相同），所以转到内部 svg 上。 */
+.sb-workspace-chevron {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    /* 与分组名拉开一档间距，箭头不是文字的一部分 */
+    margin-inline-start: 5px;
+    inline-size: 1em;
+    color: var(--od-text-disabled);
+    opacity: 0;
+    transition: opacity 120ms ease;
+}
+.sb-workspace-chevron svg {
+    transition: transform 180ms ease;
+    stroke-width: 2;
+}
+/* 展开态：hover 标题行或用键盘聚焦时才显示箭头，与日期分组标题一致 */
+.sb-task-group.is-workspace > summary:hover .sb-workspace-chevron,
+.sb-task-group.is-workspace > summary:focus-visible .sb-workspace-chevron {
+    opacity: 1;
+}
+.sb-task-group.is-workspace[open] > summary .sb-workspace-chevron svg {
+    transform: rotate(90deg);
+}
+/* 收起态箭头常显（朝右）：分组收起后列表里看不到内容，没有常显箭头就无从发现可以点开。
+   整体后置：同特异性下覆盖上面的 hover 淡入，收起+hover 仍保持朝右 */
+.sb-task-group.is-workspace:not([open]) > summary .sb-workspace-chevron {
+    opacity: 1;
+}
+.sb-task-group.is-workspace:not([open]) > summary .sb-workspace-chevron:dir(rtl) svg {
+    transform: scaleX(-1);
+}
+/* 触摸设备没有 hover，箭头一律常显（与日期分组标题箭头同一决策） */
+@media (hover: none) {
+    .sb-task-name > .sb-history-branch-chevron,
+    .sb-task-group.is-workspace > summary .sb-workspace-chevron {
+        opacity: 1;
+    }
 }
 .sb-workspace-path {
     min-width: 0;
@@ -2737,6 +3024,9 @@ button.sb-task-name:focus-visible {
     font-size: var(--fs-xs);
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+.sb-group-badge ~ .sb-workspace-path {
+    flex-shrink: 4;
 }
 
 .sb-load-more {
@@ -4153,7 +4443,7 @@ agent-input[hide-disclaimer] .agent-input-footer {
 
 /* 展开宽度上限按"四个仅图标按钮"估算：标签已浮到按钮下方，不再占用菜单宽度。
    overflow 必须放开，否则绝对定位的标签会被菜单裁剪 */
-.od-user-msg-container:hover .od-msg-hover-menu,
+.od-user-msg-container:hover .od-msg-hover-menu:not(.od-msg-hover-menu--pinned),
 .od-assistant-msg-container:hover .od-msg-hover-menu {
     max-width: 220px;
     opacity: 1;
@@ -4170,7 +4460,7 @@ agent-input[hide-disclaimer] .agent-input-footer {
    避免新回合真正开始前用户重复点击同一个按钮。抑制挂在 task-view 根上而不是
    单条消息上，是因为动作会触发 reload 重建整个历史 DOM，挂在消息上的状态会随之丢失。
    选择器比上面的 :hover 展开规则多一个类，命中时以收起值覆盖。 */
-.od-msg-menu-suppressed .od-user-msg-container:hover .od-msg-hover-menu,
+.od-msg-menu-suppressed .od-user-msg-container:hover .od-msg-hover-menu:not(.od-msg-hover-menu--pinned),
 .od-msg-menu-suppressed .od-assistant-msg-container:hover .od-msg-hover-menu {
     max-width: 0;
     opacity: 0;
@@ -4186,8 +4476,17 @@ agent-input[hide-disclaimer] .agent-input-footer {
 
 /* 消息编辑态：菜单常驻展开（不随鼠标移出折叠），按钮高亮提示可提交 */
 .od-msg-hover-menu--pinned {
-    max-width: 220px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    min-width: 0;
+    max-width: 100%;
     opacity: 1;
+}
+
+.od-msg-hover-menu--pinned .od-msg-action-btn {
+    min-width: 0;
+    min-height: 26px;
+    height: auto;
 }
 
 .od-msg-hover-menu--pinned .od-msg-action-btn--send-again {
@@ -4202,20 +4501,38 @@ agent-input[hide-disclaimer] .agent-input-footer {
     color: var(--chat-accent);
 }
 
-.od-msg-hover-menu--pinned .od-msg-action-btn--send-again .od-msg-action-label {
-    /* 编辑态只有这一个按钮，不存在推挤相邻按钮的问题，标签继续在按钮内展开：
-       向下浮出的长文案（"发送并重新执行"）会在消息右端撑出横向溢出 */
+.od-msg-hover-menu--pinned .od-msg-action-btn .od-msg-action-label {
+    /* 编辑动作的本地化标签参与布局，窄窗口中可换行。 */
     position: static;
-    /* 回到 flex 流布局，必须撤掉绝对定位那套居中位移 */
     translate: none;
-    max-width: 88px;
-    /* 回到按钮内就要自己负责裁剪：超长文案溢出按钮右缘，同样会把聊天区的横向
-       滚动条撑出来（编辑态下消息一被悬停，菜单的 overflow 就放开了） */
-    overflow: hidden;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
     clip-path: none;
     opacity: 1;
     padding-left: 4px;
+}
+
+.od-msg-hover-menu--pinned .od-msg-action-btn--send-again .od-msg-action-label {
     color: var(--chat-accent);
+}
+
+/* 编辑态的"取消编辑"与"发送并重新执行"同为带文字按钮：两者并排常驻显示，
+   文字整体放进按钮内（与 send-again 同一套流内标签规则），否则一侧有文字
+   一侧只有图标，看起来不像同一组动作 */
+.od-msg-hover-menu--pinned .od-msg-action-btn--cancel-edit .od-msg-action-label {
+    color: var(--chat-ink2);
+}
+
+/* 正文未改动时"取消编辑"不出现（hidden 属性）：此时既没有要丢弃的改动，
+   也没有可提交的内容，留一个按钮只会让人以为能撤销什么 */
+.od-msg-hover-menu--pinned .od-msg-action-btn--cancel-edit[hidden] {
+    display: none;
+}
+
+/* 取消是次要动作：悬停时文字加深，但不给 send-again 那样的强调底色 */
+.od-msg-hover-menu--pinned .od-msg-action-btn--cancel-edit:hover .od-msg-action-label {
+    color: var(--chat-ink);
 }
 
 /* 正文未改动时按钮 disabled：不呈现为可点的强调态（须排在 :hover 之后） */
@@ -4227,6 +4544,53 @@ agent-input[hide-disclaimer] .agent-input-footer {
 
 .od-msg-hover-menu--pinned .od-msg-action-btn--send-again:disabled .od-msg-action-label {
     color: var(--chat-ink3);
+}
+
+/* 用户消息的编辑草稿胶囊：编辑态因失焦退出后内容不丢弃，改为挂在操作菜单上方的胶囊，
+   点击（或点菜单里的"编辑"）即恢复草稿并删掉这个胶囊。
+   右对齐贴聊天区右缘，宽度随文案走而不是撑满整行；用 amber 而不是强调红，
+   因为它是"未完成"的提示而非错误。 */
+.od-user-msg-draft-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    align-self: flex-end;
+    max-width: 100%;
+    height: 24px;
+    margin-right: 4px;
+    padding: 0 10px;
+    border: none;
+    border-radius: 9999px;
+    background: var(--chat-amber-soft);
+    color: var(--chat-ink2);
+    font-size: var(--fs-xs);
+    line-height: 1;
+    cursor: pointer;
+    transition:
+        background 0.15s ease,
+        color 0.15s ease;
+}
+
+/* 悬停：保留 amber 底色只加深文字（浅/深色都够对比），指上去有明确的"可点击"反馈 */
+.od-user-msg-draft-pill:hover {
+    color: var(--chat-ink);
+}
+
+.od-user-msg-draft-pill:active {
+    transform: scale(0.98);
+}
+
+.od-user-msg-draft-pill svg {
+    flex-shrink: 0;
+    color: var(--chat-amber);
+    pointer-events: none;
+}
+
+.od-user-msg-draft-pill-label {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    pointer-events: none;
 }
 
 .od-msg-action-btn {

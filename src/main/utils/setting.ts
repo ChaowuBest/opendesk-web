@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Copyright (c) 2026 The OpenDesk Team
  * OpenDesk is licensed under Mulan PSL v2.
  * You can use this software according to the terms and conditions of the Mulan PSL v2.
@@ -11,6 +11,7 @@
 
 import { normalizeProviderType, PROVIDER_TYPES, type ProviderType } from '../../common/provider-protocol.js';
 import { z } from 'zod';
+import { dropUnsendableHeaderNames } from './http-headers.js';
 import path from 'path';
 import fs from 'fs';
 import os from 'os';
@@ -19,6 +20,12 @@ import type { BaseApplication } from '../applications/base.js';
 import { REASONING_EFFORT_VALUES, type ReasoningEffort } from '../aikernel/types/reasoning.js';
 import { parseTokenCount, DEFAULT_MODEL_TIMEOUT_SECONDS } from '../../utils/model.js';
 import { OUTPUT_DISPLAY_LEVELS } from '../../common/output-display.js';
+import {
+    DEFAULT_INTERACTION_TIMEOUT_SEC,
+    MAX_INTERACTION_TIMEOUT_SEC,
+    MIN_INTERACTION_TIMEOUT_SEC,
+    parseInteractionTimeoutSec
+} from '../../common/interaction-timeout.js';
 import { getHostRuntime } from '../../platforms/runtime.js';
 import {
     getHarmonyHomeDirectory,
@@ -88,7 +95,11 @@ const ProviderSchema = z.object({
     api_key: z.string().default('').describe('模型提供商的 API 密钥'),
     no_proxy: z.boolean().default(false).describe('是否禁用代理'),
     no_ssl: z.boolean().default(false).describe('是否跳过SSL证书校验'),
-    enabled: z.boolean().optional().describe('是否启用该模型提供商；未配置时视为启用')
+    enabled: z.boolean().optional().describe('是否启用该模型提供商；未配置时视为启用'),
+    /** 由插件 OAuth 能力托管的提供方 id；存在时该 provider 由插件同步与维护 */
+    auth_provider: z.string().optional().describe('OAuth 认证提供方 id（插件托管）'),
+    /** 注册该 provider 的插件 id，用于插件停用时精确清理 */
+    auth_plugin_id: z.string().optional().describe('注册该 provider 的插件 id')
 });
 
 const ModelTypeSchema = z.preprocess(
@@ -115,6 +126,10 @@ const ModelBaseSchema = z.object({
         .describe('自动解析流式响应中的 <think> 标签（包括隐式闭合标签），将其分离为推理内容和可见回答'),
     custom_headers: z
         .record(z.string(), z.string())
+        // 修复而非拒绝：schema 校验失败会让整份配置回退默认值，那会把命中该
+        // 缺陷的用户的其他 provider 与 API Key 一并抹掉。非法头名在请求发出
+        // 前已被 fetchModelUrl 丢弃，这里同步丢弃以保证配置可被加载。
+        .transform((headers) => dropUnsendableHeaderNames(headers))
         .optional()
         .describe('自定义 HTTP 请求头，在向模型服务器发送请求时携带'),
     timeout: z
@@ -201,6 +216,13 @@ const GUIConfigSchema = z.object({
         .default('system')
         .describe('界面主题: system=跟随系统, light=浅色, dark=深色'),
     scale_factor: z.number().min(0.5).max(2.0).optional().default(1).describe('GUI 缩放系数 (0.5 ~ 2.0)'),
+    // 实时状态表格列宽（列索引 → 像素），由列宽拖动自动保存。
+    // ⚠️ 必须列进 schema：zod 对未知字段默认 strip，缺了它 setData 会把写入静默丢弃。
+    callsColWidths: z
+        .record(z.string(), z.number())
+        .optional()
+        .default({})
+        .describe('实时状态表格列宽（列索引 → 像素），由列宽拖动自动保存'),
     font_preset: z
         .enum(['default', 'lxgwwenkai'])
         .optional()
@@ -312,13 +334,27 @@ const TaskSettingSchema = z.object({
     generate_taskname: z.boolean().default(true).describe('创建任务时是否自动生成任务名称'),
     termination_check: z.boolean().default(true).describe('是否自动检测并恢复异常中断的任务'),
     evidence_card: z.boolean().default(false).describe('是否启用 EvidenceCard 节省 Token 功能'),
+    interaction_timeout_sec: z
+        .number()
+        .int()
+        .min(MIN_INTERACTION_TIMEOUT_SEC)
+        .max(MAX_INTERACTION_TIMEOUT_SEC)
+        .default(DEFAULT_INTERACTION_TIMEOUT_SEC)
+        .describe('用户交互超时（秒）：askUser / 安全授权 / 计划审批等交互面板等待用户响应的时长'),
     shell_path: z.string().default(''),
     shell_sandboxed: z.boolean().default(false),
     // Windows 仅 PowerShell 提供沙箱；Linux 上 bash/zsh 提供（LD_PRELOAD 版 dynobox）。
     // 删除送回收站在所有平台沙箱生效（Windows Detours / Linux LD_PRELOAD /
     // OH dynobox / macOS DYLD），统一回收站目录 <opendesk>/trash/<taskId>
     // 由宿主每次拉起传入。
-    shell_sandbox_del_to_trash: z.boolean().default(false)
+    shell_sandbox_del_to_trash: z.boolean().default(false),
+    // 覆盖已有文件前必须全量读过；大文件（>160KB）禁止整文件覆盖，引导精确编辑。
+    // 默认开（防止"只读了开头就重写"静默丢内容）。可用环境变量
+    // OPENDESK_ENFORCE_FILE_READ_BEFORE_WRITE=0 或本项关闭。
+    enforce_file_read_before_write: z
+        .boolean()
+        .default(true)
+        .describe('覆盖已有文件前必须全量读过；大文件禁止整文件覆盖（改用精确编辑）')
 });
 
 const NetworkConfigSchema = z.object({
@@ -492,6 +528,7 @@ function getSettingSchema() {
         gui_config: GUIConfigSchema.describe('桌面 GUI 设置').default({
             theme_preference: 'system',
             scale_factor: 1,
+            callsColWidths: {},
             font_preset: 'default',
             ctrl_enter_send: false,
             recent_workspaces: [],
@@ -524,9 +561,11 @@ function getSettingSchema() {
             generate_taskname: true,
             termination_check: true,
             evidence_card: false,
+            interaction_timeout_sec: DEFAULT_INTERACTION_TIMEOUT_SEC,
             shell_path: '',
             shell_sandboxed: false,
-            shell_sandbox_del_to_trash: false
+            shell_sandbox_del_to_trash: false,
+            enforce_file_read_before_write: true
         }),
         network_config: NetworkConfigSchema.describe('网络设置').default({
             no_ssl: false,
@@ -831,10 +870,12 @@ export class Setting {
      * 与 setData 的区别：改动直接落在现有配置的 JSON 副本上，不用 schema 的规范化结果替换它
      * （不会 strip 未注册应用的配置、不会清理失效的 default_*_model 引用、不会填充默认值），
      * 也不触发需要新旧差异对比的应用级回调。落盘前只做一次 schema 校验，拒绝写出下次启动
-     * 无法解析的配置。提交后与 setData 一样通知全局订阅者（renderer 广播等），避免
-     * 「配置已落盘、界面却还在用旧值」。写盘失败时抛错，内存配置保持旧值。
+     * 无法解析的配置。提交后默认与 setData 一样通知全局订阅者（renderer 广播等），避免
+     * 「配置已落盘、界面却还在用旧值」；`notify:false` 用于列宽这类高频、无需广播的
+     * 纯展示配置，避免拖动列宽触发设置面板整体重渲染/子进程重启。
+     * 写盘失败时抛错，内存配置保持旧值。
      */
-    updateAndSave(mutator: (draft: SettingData) => void): void {
+    updateAndSave(mutator: (draft: SettingData) => void, options: { notify?: boolean } = {}): void {
         // 按 JSON 形状克隆；save 会排除仅当前运行有效的原始响应日志开关。
         const draft = JSON.parse(JSON.stringify(this.data)) as SettingData;
         mutator(draft);
@@ -846,7 +887,7 @@ export class Setting {
         const previousData = this.data;
         this.save(draft);
         this.data = draft;
-        Setting.notifyDataCommitted(previousData, this.data);
+        if (options.notify !== false) Setting.notifyDataCommitted(previousData, this.data);
     }
 
     /**
@@ -1478,6 +1519,17 @@ function getShortcuts(): ShortcutsConfig {
 
 function isDeveloperModeEnabled(): boolean {
     return !!Setting.getInstance().getData().debug?.developer_mode;
+}
+
+/**
+ * 用户交互超时（毫秒）：askUser / 安全授权 / 计划审批等交互面板等待用户响应的时长。
+ *
+ * 每次发起点交互时实时读取，因此设置改动后新弹出的面板立即生效（已在等待中的面板保持原时限）。
+ * 配置缺失或越界时回退到默认值，避免交互面板因读不到配置而永久悬挂。
+ */
+export function getInteractionTimeoutMs(): number {
+    const seconds = parseInteractionTimeoutSec(Setting.getInstance().getData().task_config?.interaction_timeout_sec);
+    return (seconds ?? DEFAULT_INTERACTION_TIMEOUT_SEC) * 1000;
 }
 
 function isLogRawLlmRequestEnabled(): boolean {

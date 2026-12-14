@@ -1,0 +1,350 @@
+<!doctype html>
+<!--
+Copyright (c) 2026 OpenDesk
+OpenDesk is licensed under Mulan PSL v2.
+You can use this software according to the terms and conditions of the Mulan PSL v2.
+You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
+THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+See the Mulan PSL v2 for more details.
+-->
+<html lang="zh-CN">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>OpenDesk</title>
+        <style>
+            * {
+                box-sizing: border-box;
+            }
+            html {
+                scroll-behavior: smooth;
+            }
+            body {
+                margin: 0;
+                color: #23362c;
+                background: #f6f5ed;
+                font:
+                    14px/1.6 system-ui,
+                    -apple-system,
+                    'Segoe UI',
+                    sans-serif;
+            }
+            .page {
+                max-width: 1100px;
+                margin: auto;
+                padding: 0 44px;
+            }
+            nav {
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                padding: 24px 0;
+                border-bottom: 1px solid #dfe3d6;
+            }
+            .brand {
+                font-size: 16px;
+                font-weight: 650;
+                letter-spacing: -0.4px;
+            }
+            .brand span {
+                color: #8b987d;
+                margin-left: 8px;
+                font-size: 11px;
+                font-weight: 400;
+            }
+            nav a {
+                color: #65745b;
+                font-size: 11px;
+                text-decoration: none;
+            }
+            .hero {
+                display: grid;
+                grid-template-columns: 1.1fr 1fr;
+                align-items: center;
+                gap: 42px;
+                padding: 56px 0;
+            }
+            .eyebrow {
+                display: inline-block;
+                font-size: 10px;
+                color: #76876a;
+                border: 1px solid #cbd6bd;
+                padding: 4px 10px;
+                border-radius: 30px;
+                letter-spacing: 1px;
+            }
+            h1 {
+                font-size: clamp(35px, 5.6vw, 61px);
+                line-height: 1.2;
+                letter-spacing: -2px;
+                font-weight: 600;
+                margin: 24px 0 17px;
+            }
+            h1 em {
+                font-style: normal;
+                color: #869a6b;
+            }
+            .lead {
+                color: #7a8770;
+                max-width: 340px;
+                font-size: 13px;
+            }
+            .lead span {
+                font-size: 11px;
+                display: block;
+                margin-top: 9px;
+                color: #94a08a;
+            }
+            .button {
+                display: inline-flex;
+                align-items: center;
+                gap: 25px;
+                background: #2d4936;
+                color: #fff;
+                padding: 13px 21px;
+                border-radius: 7px;
+                font-size: 12px;
+                text-decoration: none;
+                margin-top: 23px;
+            }
+            .art {
+                position: relative;
+                aspect-ratio: 1;
+                border-radius: 46% 46% 8px 8px;
+                overflow: hidden;
+                background: #e4e8d7;
+                isolation: isolate;
+            }
+            .sun {
+                width: 42%;
+                aspect-ratio: 1;
+                border-radius: 50%;
+                background: #f7f3d6;
+                position: absolute;
+                left: 29%;
+                top: 12%;
+            }
+            .hill {
+                position: absolute;
+                width: 150%;
+                height: 70%;
+                border-radius: 50%;
+                left: -30%;
+                bottom: -30%;
+                transform: rotate(-25deg);
+                background: #aebf8f;
+            }
+            .hill.back {
+                bottom: -5%;
+                left: 15%;
+                background: #bdcba8;
+                transform: rotate(25deg);
+            }
+            .hill.front {
+                bottom: -40%;
+                left: -5%;
+                background: #7e9969;
+                transform: rotate(10deg);
+            }
+            .tree {
+                position: absolute;
+                bottom: 20%;
+                left: 28%;
+                width: 23%;
+                height: 45%;
+                border-radius: 60% 60% 42% 42%;
+                background: #476d4c;
+                transform: rotate(-9deg);
+            }
+            .tree:after {
+                content: '';
+                position: absolute;
+                bottom: -27%;
+                left: 46%;
+                width: 5%;
+                height: 80%;
+                background: #314f38;
+                border-radius: 5px;
+            }
+            .tree.second {
+                height: 34%;
+                width: 16%;
+                left: 61%;
+                bottom: 16%;
+                background: #67855c;
+                transform: rotate(10deg);
+            }
+            .art-caption {
+                position: absolute;
+                bottom: 18px;
+                left: 20px;
+                font-size: 9px;
+                letter-spacing: 2px;
+                color: #f1f6e6;
+            }
+            .section-top {
+                display: flex;
+                align-items: end;
+                justify-content: space-between;
+                gap: 16px;
+                padding-top: 28px;
+                border-top: 1px solid #dfe3d6;
+            }
+            h2 {
+                font-size: 24px;
+                font-weight: 550;
+                margin: 7px 0;
+                letter-spacing: -0.5px;
+            }
+            .hint {
+                color: #95a087;
+                font-size: 10px;
+            }
+            .cards {
+                display: grid;
+                grid-template-columns: repeat(3, 1fr);
+                gap: 16px;
+                margin: 24px 0 34px;
+            }
+            .card {
+                padding: 23px;
+                border-radius: 12px;
+                background: #fffef8;
+                border: 1px solid #e6e9dc;
+            }
+            .step {
+                font-family: Georgia, serif;
+                color: #a4b493;
+                font-size: 28px;
+            }
+            h3 {
+                font-size: 16px;
+                font-weight: 550;
+                margin: 12px 0 5px;
+            }
+            .card p {
+                font-size: 11px;
+                color: #8a957e;
+                margin-bottom: 0;
+            }
+            .details {
+                background: #eaf0df;
+                color: #69805b;
+                padding: 17px 22px;
+                border-radius: 10px;
+                font-size: 11px;
+            }
+            footer {
+                margin-top: 36px;
+                padding: 20px 0;
+                border-top: 1px solid #dfe3d6;
+                display: flex;
+                justify-content: space-between;
+                color: #9da791;
+                font-size: 10px;
+                gap: 20px;
+            }
+            @media (max-width: 650px) {
+                .page {
+                    padding: 0 24px;
+                }
+                .hero {
+                    grid-template-columns: 1fr;
+                    gap: 26px;
+                    padding: 34px 0;
+                }
+                .art {
+                    max-height: 300px;
+                    aspect-ratio: 1.25;
+                }
+                h1 {
+                    letter-spacing: -1px;
+                }
+                .cards {
+                    grid-template-columns: 1fr;
+                    gap: 10px;
+                }
+                .card {
+                    padding: 18px;
+                }
+                .section-top {
+                    display: block;
+                }
+                .brand span {
+                    display: none;
+                }
+            }
+        </style>
+    </head>
+    <body>
+        <div class="page">
+            <nav aria-label="主导航 / Main navigation">
+                <div class="brand">OpenDesk</div>
+                <a href="#workshop">周末慢创作 / Slow weekend ↗</a>
+            </nav>
+            <main>
+                <section class="hero">
+                    <div>
+                        <div class="eyebrow">A LITTLE SPACE FOR YOURSELF</div>
+                        <h1>留一点时间，<br />做一件<em>喜欢的事。</em></h1>
+                        <p class="lead">
+                            放慢一点，走近灵感。用一个周末，开始你想了很久的个人创作。<span
+                                >Slow down. Find your inspiration. Make a little space for something you love.</span
+                            >
+                        </p>
+                        <a class="button" href="#workshop">了解活动 / Explore <span aria-hidden="true">↗</span></a>
+                    </div>
+                    <div
+                        class="art"
+                        role="img"
+                        aria-label="暖阳下的绿色山丘与松树 / Green hills and pine trees under a warm sun"
+                    >
+                        <div class="sun"></div>
+                        <div class="hill back"></div>
+                        <div class="hill"></div>
+                        <div class="hill front"></div>
+                        <div class="tree"></div>
+                        <div class="tree second"></div>
+                        <div class="art-caption">LESS RUSH. MORE ROOM.</div>
+                    </div>
+                </section>
+                <section id="workshop">
+                    <div class="section-top">
+                        <div>
+                            <div class="hint">YOUR WEEKEND, REIMAGINED / 重新安排一个周末</div>
+                            <h2>三个片刻，一次新的开始。</h2>
+                        </div>
+                        <span class="hint">Three moments. A fresh beginning.</span>
+                    </div>
+                    <div class="cards">
+                        <article class="card">
+                            <div class="step">01</div>
+                            <h3>灵感漫步 / Wander</h3>
+                            <p>在日常里发现被忽略的小细节。<br />Notice the small things you usually pass by.</p>
+                        </article>
+                        <article class="card">
+                            <div class="step">02</div>
+                            <h3>动手创作 / Make</h3>
+                            <p>给想法一个形状，从第一步开始。<br />Give an idea its first shape. Start small.</p>
+                        </article>
+                        <article class="card">
+                            <div class="step">03</div>
+                            <h3>作品分享 / Share</h3>
+                            <p>分享过程，听见不同的可能。<br />Share the process. Discover new possibilities.</p>
+                        </article>
+                    </div>
+                    <div class="details">
+                        日期、地点、费用与报名方式待确认。 / Date, venue, price, and registration details will be
+                        confirmed.
+                    </div>
+                </section>
+            </main>
+            <footer>
+                <span>OpenDesk</span
+                ><span>原创示例模板 · 可按你的品牌修改 / Original sample template · Make it yours</span>
+            </footer>
+        </div>
+    </body>
+</html>

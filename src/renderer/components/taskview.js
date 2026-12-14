@@ -32,7 +32,7 @@ import {
 } from './previewer.ts';
 import { escapeHtml } from '../../common/utils/escape.js';
 import { getSafeWebUrl } from '../../common/web-link.js';
-import { normalizeDriveRootPath } from '../../common/utils/path.js';
+import { normalizeDriveRootPath, normalizeVirtualDrivePath } from '../../common/utils/path.js';
 import { displayTaskName, createRendererTranslator, onLocalePacksChanged, resolveRendererLocale } from '../locale.ts';
 import {
     createTranslatorForSkillMgr,
@@ -41,9 +41,11 @@ import {
 import { renderReasoningMarkdown, renderSafeMarkdown } from '../utils/markdown.ts';
 import { DeferredTaskUpdateQueue } from '../utils/deferred-task-updates.ts';
 import { taskInitialSubmissions } from '../utils/task-initial-submissions.js';
+import { submitTaskInput } from '../utils/submit-task-input.js';
 import { shouldReleaseTaskView, TASK_VIEW_BACKGROUND_RELEASE_MS } from '../utils/task-view-release.ts';
 import { buildTaskExportHtml } from '../utils/task-export.ts';
 import { createWebLinkContextMenuItems } from '../utils/web-link-context-menu.ts';
+import { formatHomePath, getSystemHomePath } from '../utils/format.js';
 import {
     GoalController,
     canShowWaitingAssistantPlaceholder,
@@ -58,6 +60,17 @@ import {
 const RIGHT_SIDEBAR_TRANSITION_MS = 280;
 /** 收起后显示画中画的兜底延时：过渡事件不触发时，等动画时长 + 一点缓冲，确保布局已落定 */
 const BROWSER_PIP_SHOW_FALLBACK_MS = RIGHT_SIDEBAR_TRANSITION_MS + 60;
+
+/**
+ * 归一化消息 HTML 携带的文件路径（预览 / 编辑器 / 右键菜单 / 系统默认应用等消息侧动作共用）：
+ * 历史消息可能仍存有 "/C:/foo"（POSIX 斜杠 + 盘符），或模型从 bash 环境抄来的 Git Bash /
+ * MSYS2 风格 "/c/Projects/foo"、WSL 风格 "/mnt/c/..."、Dynobox automount 视图 "/C/..."。
+ * 这些视图路径在 Windows 上都不是合法宿主路径，直接做存在性校验会按"当前盘根目录下的 c
+ * 目录"解析而误报「文件不存在」。
+ */
+function normalizeMessageFilePath(filePath) {
+    return normalizeVirtualDrivePath(normalizeDriveRootPath(filePath), window.systemInfo?.isWindows === true);
+}
 
 const SIDEBAR_TOGGLE_SVG =
     '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M6.5 3v10"/></svg>';
@@ -87,6 +100,9 @@ const EDIT_ICON_SVG =
     '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>';
 const RESEND_ICON_SVG =
     '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>';
+// 取消编辑：叉号与其它面板的关闭/取消图标一致
+const CANCEL_EDIT_ICON_SVG =
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 6-12 12"/><path d="M6 6l12 12"/></svg>';
 // "从这里继续对话"：圆框把动作收成一个"动作按钮"（与周围纯线条图标区分开），
 // 圆内箭头表示"从这里接着往前走"，不会和"重新生成"的回环箭头、"再次发送"的纸飞机混淆。
 // 圆环取 r=10（与重新生成的 r=9 弧线视觉外径相当），闭合圆看起来比开口弧小，需要略放大才等重。
@@ -129,6 +145,7 @@ import {
     buildAssistantOutputItems,
     getDefaultExpanded,
     getVisibleAssistantOutputItems,
+    moveCompletionItemsBeforeTrailingErrors,
     normalizeGuiOutputMode,
     normalizeGuiReasonDisplayMode
 } from './taskview-output.js';
@@ -516,13 +533,7 @@ class TaskView extends HTMLElement {
         // 数秒不响应。冻结期间跳过的更新由恢复可见时的一次 reload 全量补齐。
         this._backgroundUpdateGate = new BackgroundUpdateGate(
             () => !this._isWindowRenderFrozen(),
-            () => {
-                // reload 对非损坏错误会重抛，吞掉 rejection 避免 unhandled；
-                // 失败后标记已消费，等待下一个可见性周期自然补齐，不做无限重试
-                this.reload().catch((error) =>
-                    console.error('Failed to reload task view after window became visible:', error)
-                );
-            }
+            () => void this.refreshTaskMemoryIfNeeded(undefined, true)
         );
         /** @type {number | null} 滚动跟随的 rAF id（同一帧内多次更新合并为一次跟随） */
         this._scrollRafId = null;
@@ -540,6 +551,10 @@ class TaskView extends HTMLElement {
         this._browserIdleTimer = null;
         /** @type {Array<{id: string, message: string, attachedFilePaths: string[], attachedImages: string[], selectedModel?: string, reasoningEffort?: string}>} 消息队列 */
         this.messageQueue = [];
+        /** @type {Map<string, number>} */
+        this._returnedInputOrder = new Map();
+        this._queuedSubmissionIds = new WeakMap();
+        this._queueEditInFlight = false;
         this.pendingUserInputs = [];
         this._steeringTurnId = null;
         /** @type {boolean} 正在执行 sendQueueMessageImmediately 流程 */
@@ -549,6 +564,14 @@ class TaskView extends HTMLElement {
         this._inputQueueRevision = 0;
         /** @type {Map<string, Set<number>>} 跟踪已渲染的用户消息 part（message_id → part_index 集合），防止重复渲染 */
         this._renderedUserParts = new Map();
+        /**
+         * @type {Map<string, {value: string, rawText: string}>} 用户消息编辑草稿（按 message_id 索引）。
+         * 编辑态因失焦退出时内容不丢弃而是暂存于此，消息下方挂出「这里有你的编辑草稿」胶囊供恢复。
+         * 只存在于本视图实例内：任务视图被销毁（切换任务释放、关闭应用）时草稿随之丢弃。
+         */
+        this._userMessageEditDrafts = new Map();
+        this._activeUserMessageEdit = null;
+        this._userMessageEditInFlight = false;
         /** @type {Map<string, Array<object>>} 增量消息的完整 part 快照。 */
         this._assistantPartsByMessage = new Map();
         /** @type {Map<string, {isRunning: boolean}>} assistant 输出重绘所需的渲染状态。 */
@@ -2194,14 +2217,37 @@ class TaskView extends HTMLElement {
                 trailingErrorItems.push(visibleItems[index]);
             }
         }
+        // 结束工具（attemptCompletion）的卡片本身就是终态结论：由 item 层排到最后单独
+        // 渲染，不参与「查看过程」折叠，也不再套过程摘要外壳。顺序固定为
+        // 「正文 → 结束卡片 → 结尾 error」：fail 型卡片是 harness 在错误 part 之后追
+        // 加的，卡片排在错误之后会看起来像错误的注解。
+        const completionItems = visibleItems.filter((item) => item.type === 'completion');
         const processItems = visibleItems.filter(
-            (item) => item !== finalItem && item.type !== 'widget' && !trailingErrorItems.includes(item)
+            (item) =>
+                item !== finalItem &&
+                item.type !== 'widget' &&
+                !trailingErrorItems.includes(item) &&
+                item.type !== 'completion'
         );
         const hasProcessItem = processItems.some((item) => item.type === 'process');
         // 上下文压缩边界是消息级状态：整帧只查一次，随渲染选项下发，
         // 避免每个过程块（以及块内每个 entry）重复扫历史消息
         const hasCompactBoundary = Boolean(this._getAssistantCompactBoundary(messageId));
         const renderItem = (item, showFinalLabel = true, runningProcessDetails = false) => {
+            if (item.type === 'completion') {
+                // 单个 entry 直接输出（不套 od-process-segment 折叠外壳）：
+                // 结束工具的结果正文就是这一轮要展示给用户的结论。
+                const rendered = this._renderProcessEntries(
+                    { entries: [item.entry] },
+                    messageId,
+                    options.disclosureState,
+                    {
+                        isRunning: false,
+                        compactBoundary: hasCompactBoundary
+                    }
+                );
+                return { html: rendered.html };
+            }
             if (item.type === 'process') {
                 const processOptions = {
                     isRunning: Boolean(options.isRunning),
@@ -2278,15 +2324,20 @@ class TaskView extends HTMLElement {
                 </section>
                 ${widgetItems.map((item) => renderItem(item).html).join('')}
                 ${renderItem(finalItem, false).html}
+                ${completionItems.map((item) => renderItem(item).html).join('')}
                 ${trailingErrorItems.map((item) => renderItem(item).html).join('')}`;
         } else {
-            html = visibleItems
+            // 终态下结束卡片同样排在结尾 error 之前，保证两条渲染分支顺序一致
+            const orderedItems = options.isRunning
+                ? visibleItems
+                : moveCompletionItemsBeforeTrailingErrors(visibleItems);
+            html = orderedItems
                 .map((item, index) => {
                     const runningProcessDetails =
                         options.isRunning &&
                         item.type === 'process' &&
                         (item.requiresUserAttention === true ||
-                            (showRunningDetails && visibleItems[index - 1]?.type === 'status'));
+                            (showRunningDetails && orderedItems[index - 1]?.type === 'status'));
                     const rendered = renderItem(item, true, runningProcessDetails);
                     // 过程块的锚点已经写在外壳里，不必再对整块 HTML 做一次字符串复制
                     const stamped = rendered.entries
@@ -2962,9 +3013,20 @@ class TaskView extends HTMLElement {
     }
 
     _renderInitialHistoryWindow(messages, options = {}) {
+        this._activeUserMessageEdit?.close(true);
         this._chatFind?.refresh();
         this._navigationHistorySource = null;
         this._historyMessages = Array.isArray(messages) ? messages : [];
+        if (this._userMessageEditDrafts.size > 0) {
+            const retainedIds = new Set(
+                this._historyMessages
+                    .filter((message) => message.role === 'user' && shouldRenderUserHistoryMessage(message))
+                    .map((message) => message.message_id)
+            );
+            for (const messageId of this._userMessageEditDrafts.keys()) {
+                if (!retainedIds.has(messageId)) this._userMessageEditDrafts.delete(messageId);
+            }
+        }
         this._historyGoalEvaluationRecords = getTaskGoalEvaluationRecords(options.goal, options.goalFinalSnapshots);
         this._historyRenderStartIndex = TaskView.findHistoryBatchStart(
             this._historyMessages,
@@ -3022,6 +3084,8 @@ class TaskView extends HTMLElement {
         }
 
         historyContainer.innerHTML = htmlParts.join('');
+        // 草稿表挂在视图实例上，整体重建 DOM 后要把胶囊补回对应消息下方
+        this._restoreUserMessageDraftPills();
         if (shouldRestorePendingGoalEdit) {
             this._showWaitingAssistantPlaceholder({ force: true });
         }
@@ -3062,6 +3126,8 @@ class TaskView extends HTMLElement {
                     enhanceToolPreviewCards(element);
                     renderMermaidBlocks(element);
                 }
+                // 补载的历史消息若持有草稿，胶囊要一并挂回
+                this._restoreUserMessageDraftPills();
             }
 
             if (preserveScrollPosition) {
@@ -3284,7 +3350,7 @@ class TaskView extends HTMLElement {
     }
 
     _removeWaitingAssistantPlaceholder() {
-        const waitingPlaceholder = this.getHistoryContainer().querySelector('.waiting-usage-placeholder');
+        const waitingPlaceholder = this.getHistoryContainer()?.querySelector('.waiting-usage-placeholder');
         if (waitingPlaceholder) waitingPlaceholder.remove();
     }
 
@@ -4141,6 +4207,8 @@ class TaskView extends HTMLElement {
     /** 记录视图进入后台不可见状态（切换任务 / 后台创建时由宿主调用）。 */
     markViewHidden() {
         this._chatFind?.hide();
+        this._endSidebarResize?.();
+        if (TaskView._userMsgContextMenuOwner === this) TaskView._dismissUserMsgContextMenu();
         this._getRightSidebarEl()?.setWorkspaceSidebarVisible?.(false);
         if (!this._viewHiddenAt) this._viewHiddenAt = Date.now();
     }
@@ -4151,16 +4219,22 @@ class TaskView extends HTMLElement {
     }
 
     /**
-     * 消息队列是否非空。队列消息仅存于控件内存且未持久化，释放控件会静默丢弃；
-     * 草稿与附件已由 task-draft-storage 持久化，不在此列。
+     * 仅保留仍有未持久化消息的视图。主进程退回的输入可在下次加载时恢复，
+     * 草稿与附件由 task-draft-storage 持久化。
      */
     _hasQueuedMessages() {
-        return Array.isArray(this.messageQueue) && this.messageQueue.length > 0;
+        if (this._immediateQueueSending || this._queueEditInFlight) return true;
+        let lastReturnedIndex = -1;
+        for (const item of this.messageQueue) {
+            const returnedIndex = item.returnedInputId && this._returnedInputOrder.get(item.returnedInputId);
+            if (typeof returnedIndex !== 'number' || returnedIndex <= lastReturnedIndex) return true;
+            lastReturnedIndex = returnedIndex;
+        }
+        return false;
     }
 
     /**
-     * 消息队列是否非空（公开接口，供宿主 LRU 驻留数量上限淘汰判定调用）。
-     * 队列仅存于控件内存且未持久化，淘汰/释放会静默丢弃待发送内容。
+     * 宿主 LRU 通过此接口判断视图是否还有仅存在于控件内存中的待发送内容。
      */
     hasQueuedMessages() {
         return this._hasQueuedMessages();
@@ -4546,6 +4620,108 @@ class TaskView extends HTMLElement {
         this.querySelector(`#task-${this.task_id}-input`)?.setTaskLoading?.(loading);
     }
 
+    async _submitInputMessage(details) {
+        const previousStatus = this.task_status;
+        const connectionEpoch = this._connectionEpoch;
+        this.task_status = 'running';
+        this.emitTaskStatusChanged(this.task_status);
+        this._syncArtifactsTaskStatus();
+        this._cancelBrowserIdleTimer();
+        this.updateStopButtonVisibility();
+        this._showWaitingAssistantPlaceholder({ force: true });
+        this.forceScrollToEnd();
+
+        try {
+            await submitTaskInput(this.task_id, details);
+            return true;
+        } catch (error) {
+            console.error('Failed to submit message:', error);
+            void window.notificationAPI?.sendNotification(
+                'error',
+                taskViewT('renderer.homepage.sendFailed.title'),
+                taskViewT('renderer.homepage.sendFailed.message'),
+                error?.message || String(error)
+            );
+            if (connectionEpoch !== this._connectionEpoch) return false;
+            try {
+                await this.reload();
+            } catch (reloadError) {
+                console.error('Failed to reload task after submission failure:', reloadError);
+                if (connectionEpoch !== this._connectionEpoch) return false;
+                this.task_status = previousStatus;
+                this.emitTaskStatusChanged(this.task_status);
+                this._syncArtifactsTaskStatus();
+                this.updateStopButtonVisibility();
+                if (this.task_status !== 'running') this._removeWaitingAssistantPlaceholder();
+            }
+            if (connectionEpoch === this._connectionEpoch) this._startBrowserIdleTimer();
+            return false;
+        }
+    }
+
+    async refreshTaskMemoryIfNeeded(signal, reloadSnapshot = false) {
+        if (this._reloading || !this.isConnected || signal?.aborted) return;
+        const connectionEpoch = this._connectionEpoch;
+        const subscriptionId = this.subscription_id;
+        const api = window.taskManagerAPI;
+        let subscriptionActive = !!subscriptionId;
+        try {
+            if (subscriptionId && api?.renewTaskViewMemory) {
+                subscriptionActive = await api.renewTaskViewMemory(this.task_id, subscriptionId);
+            }
+        } catch (error) {
+            console.error('Failed to renew task view memory:', error);
+        }
+        if (
+            signal?.aborted ||
+            !this.isConnected ||
+            connectionEpoch !== this._connectionEpoch ||
+            subscriptionId !== this.subscription_id ||
+            this._reloading
+        ) {
+            return;
+        }
+        if (subscriptionActive && !reloadSnapshot) return;
+
+        try {
+            if (!subscriptionActive && this._taskUpdateHandler) {
+                // 留住订阅到首屏之间的更新，和首次连接时走同一条补齐路径。
+                this._reloading = true;
+                this._syncInputLoading();
+                this.subscription_id = null;
+                if (subscriptionId) {
+                    void api.unsubscribeTaskUpdate(this.task_id, subscriptionId).catch((error) => {
+                        console.warn('Failed to unsubscribe task view:', error);
+                    });
+                }
+                await this.subscribeToTaskUpdates(connectionEpoch);
+            }
+            if (this.isConnected && connectionEpoch === this._connectionEpoch) await this.reload();
+        } catch (error) {
+            console.error('Failed to restore task view memory:', error);
+        }
+    }
+
+    async subscribeToTaskUpdates(connectionEpoch) {
+        const taskId = this.task_id;
+        try {
+            const subscriptionId = await window.taskManagerAPI.subscribeTaskUpdate(
+                taskId,
+                this._taskUpdateHandler,
+                true
+            );
+            if (!this.isConnected || connectionEpoch !== this._connectionEpoch) {
+                await window.taskManagerAPI.unsubscribeTaskUpdate(taskId, subscriptionId);
+                return;
+            }
+            this.subscription_id = subscriptionId;
+        } catch (error) {
+            if (this.isConnected && connectionEpoch === this._connectionEpoch) {
+                console.error('Failed to subscribe to task updates:', error);
+            }
+        }
+    }
+
     async reload() {
         const inputQueueRevision = this._inputQueueRevision;
         const compactRevision = this._compactProgressRevision || 0;
@@ -4564,7 +4740,7 @@ class TaskView extends HTMLElement {
         this._syncInputLoading();
         let loadedSnapshot = false;
         try {
-            const task_state = await window.taskManagerAPI.getFullTask(this.task_id);
+            const task_state = await window.taskManagerAPI.getFullTask(this.task_id, this.subscription_id);
             // 如果在 await 期间有更新的 reload() 被触发，丢弃本次操作
             if (version !== this._reloadVersion) return;
             if (inputQueueRevision === this._inputQueueRevision) this._applyInputQueueState(task_state);
@@ -4602,11 +4778,12 @@ class TaskView extends HTMLElement {
             if (this._toolbar && typeof task_state.workspace === 'string' && task_state.workspace.length > 0) {
                 this._taskWorkspace = task_state.workspace;
                 this._toolbar.setToolbarSubtitle(
-                    task_state.workspace,
+                    formatHomePath(task_state.workspace, getSystemHomePath()),
                     () => {
                         void this._pickWorkspace();
                     },
-                    taskViewT('workspace.taskLabel')
+                    taskViewT('workspace.taskLabel'),
+                    task_state.workspace
                 );
                 // 任务工作空间加载完成后同步刷新右边栏，避免首次打开时显示全局工作空间
                 if (artifacts && typeof artifacts.refreshWorkspace === 'function') {
@@ -5268,9 +5445,7 @@ class TaskView extends HTMLElement {
                 globalControlAPI: window.globalControlAPI,
                 taskManagerAPI: window.taskManagerAPI,
                 currentTaskId: this.task_id,
-                clearMessageQueue: () => {
-                    for (const item of [...this.messageQueue]) void this.removeFromMessageQueue(item.id);
-                }
+                clearMessageQueue: () => this._clearMessageQueue()
             });
         }
         this._updateMessageQueuePanel();
@@ -5297,6 +5472,7 @@ class TaskView extends HTMLElement {
     /**
      * 从队列中删除消息
      * @param {string} id 消息 ID
+     * @returns {Promise<'pending' | 'queue' | false>} 删除来源；后端撤回失败或条目已不存在时返回 false
      */
     async removeFromMessageQueue(id) {
         if (this.pendingUserInputs.some((entry) => entry.id === id)) {
@@ -5308,10 +5484,11 @@ class TaskView extends HTMLElement {
             }
             this.pendingUserInputs = this.pendingUserInputs.filter((entry) => entry.id !== id);
             this._updateMessageQueuePanel();
-            return true;
+            return 'pending';
         }
         const item = this.messageQueue.find((entry) => entry.id === id);
-        if (item?.returnedInputId) {
+        if (!item) return false;
+        if (item.returnedInputId) {
             try {
                 await window.taskManagerAPI.removeReturnedInput(this.task_id, item.returnedInputId);
             } catch (error) {
@@ -5321,7 +5498,30 @@ class TaskView extends HTMLElement {
         }
         this.messageQueue = this.messageQueue.filter((entry) => entry.id !== id);
         this._updateMessageQueuePanel();
-        return true;
+        return 'queue';
+    }
+
+    /**
+     * 清空待发送消息：本地排队消息与主进程持有的引导输入属于同一块面板，必须一起撤回，
+     * 否则「清空队列」后面板顶部的引导消息仍会在下一次模型调用时被注入。
+     */
+    _clearMessageQueue() {
+        for (const entry of [...this.pendingUserInputs, ...this.messageQueue]) {
+            void this.removeFromMessageQueue(entry.id);
+        }
+    }
+
+    /**
+     * 队列项发送时携带的执行节点字段。
+     * 引导输入（主进程 pending 队列）不记录执行节点选择，撤回后落回本地队列的条目天然缺这个字段；
+     * 而显式传 null 会被主进程当作「切回本地」并执行 setExecutionHost({type:'local'})，
+     * 把远端节点任务静默降级，故缺省时必须整个省掉该键。
+     * @param {Object} item 队列消息项
+     */
+    _executionNodePayload(item) {
+        return item.selectedExecutionNodeId === undefined
+            ? {}
+            : { selectedExecutionNodeId: item.selectedExecutionNodeId };
     }
 
     /** 将队列消息移动到指定位置，后续自动发送沿用此顺序。 */
@@ -5408,15 +5608,18 @@ class TaskView extends HTMLElement {
      * @param {string} id 消息 ID
      */
     async sendQueueMessageImmediately(id) {
+        if (this._immediateQueueSending || this._queueEditInFlight) return;
         const pendingInput = this.pendingUserInputs.find((entry) => entry.id === id);
         if (pendingInput) {
             // 待引导消息的"插队发送"：先撤回主进程 pending，再作为普通消息立即发送
-            if (this._immediateQueueSending) return;
+            this._immediateQueueSending = true;
             try {
                 await window.taskManagerAPI.removePendingUserInput(this.task_id, id);
             } catch (error) {
                 console.error('Failed to withdraw pending input:', error);
                 return;
+            } finally {
+                this._immediateQueueSending = false;
             }
             this.pendingUserInputs = this.pendingUserInputs.filter((entry) => entry.id !== id);
             this.messageQueue.unshift({
@@ -5432,7 +5635,6 @@ class TaskView extends HTMLElement {
         }
         const item = this.messageQueue.find((q) => q.id === id);
         if (!item) return;
-        if (this._immediateQueueSending) return;
 
         this._immediateQueueSending = true;
         let goalInputResult;
@@ -5474,13 +5676,15 @@ class TaskView extends HTMLElement {
         }
 
         try {
+            const submissionId = this._queuedSubmissionIds.get(item);
             await window.taskManagerAPI.submitMessage(this.task_id, {
                 message: item.message,
                 attachedFilePaths: item.attachedFilePaths,
                 attachedImages: item.attachedImages,
                 selectedModel: item.selectedModel,
                 reasoningEffort: item.reasoningEffort,
-                selectedExecutionNodeId: item.selectedExecutionNodeId ?? null,
+                ...this._executionNodePayload(item),
+                ...(submissionId ? { submissionId } : {}),
                 ...(item.returnedInputId ? { returnedInputId: item.returnedInputId } : {})
             });
             this.messageQueue = this.messageQueue.filter((entry) => entry.id !== id);
@@ -5511,40 +5715,93 @@ class TaskView extends HTMLElement {
      * @param {Object} item 队列消息项
      */
     async editQueueMessage(item) {
-        const inputWidget = this.querySelector(`#task-${this.task_id}-input`);
+        if (this._immediateQueueSending || this._queueEditInFlight) return;
+        const inputSelector = `#task-${this.task_id}-input`;
+        const inputWidget = this.querySelector(inputSelector);
         if (!inputWidget) return;
 
-        // Only move a persisted candidate to the composer after removing backend ownership.
-        if (!(await this.removeFromMessageQueue(item.id))) return;
+        const epoch = this._connectionEpoch;
+        const draftText = inputWidget.getCurrentText();
+        const draftFiles = [...(inputWidget.attachedFilePaths ?? [])];
+        const draftImages = [...(inputWidget.attachedImages ?? [])];
+        // 面板条目有两个来源：本地排队消息在 messageQueue；引导消息由主进程 pending 队列持有，
+        // 面板里只是带 pendingInputId 的镜像项。两者都要能编辑，否则引导消息的编辑按钮点了无效。
+        // 撤回后要把消息放回原位，故记下前驱 id 作锚点：await 期间队列可能增删，下标会失效。
+        const index = this.messageQueue.findIndex((entry) => entry.id === item.id);
+        const previousId = index > 0 ? this.messageQueue[index - 1].id : null;
+        this._queueEditInFlight = true;
+        try {
+            // Only move a persisted candidate to the composer after removing backend ownership.
+            // removeFromMessageQueue 按条目来源分别撤回引导输入的 pending 归属或 returned 输入。
+            const source = await this.removeFromMessageQueue(item.id);
+            if (!source) return;
 
-        // 填充到输入框
-        inputWidget.setText(item.message);
-        if (item.attachedFilePaths && item.attachedFilePaths.length > 0) {
-            inputWidget.attachedFilePaths = [...item.attachedFilePaths];
-            inputWidget.render();
+            const currentFiles = inputWidget.attachedFilePaths ?? [];
+            const currentImages = inputWidget.attachedImages ?? [];
+            if (
+                epoch !== this._connectionEpoch ||
+                inputWidget !== this.querySelector(inputSelector) ||
+                inputWidget.getCurrentText() !== draftText ||
+                currentFiles.length !== draftFiles.length ||
+                currentFiles.some((file, i) => file !== draftFiles[i]) ||
+                currentImages.length !== draftImages.length ||
+                currentImages.some((image, i) => image !== draftImages[i])
+            ) {
+                // Backend ownership is gone. Keep the message in the local queue without replacing the new draft.
+                if (source === 'pending') {
+                    // 引导消息原本先于本地队列发送，撤回后放回队首以保留优先级。
+                    this.messageQueue.unshift({
+                        id: item.id,
+                        message: item.message,
+                        attachedFilePaths: [...(item.attachedFilePaths ?? [])],
+                        attachedImages: [...(item.attachedImages ?? [])]
+                    });
+                } else {
+                    // 按锚点重新定位：前驱若已不在队列（如被另一条编辑撤回），退回队首。
+                    const anchor =
+                        previousId === null ? -1 : this.messageQueue.findIndex((entry) => entry.id === previousId);
+                    this.messageQueue.splice(anchor + 1, 0, { ...item, returnedInputId: undefined });
+                }
+                this._updateMessageQueuePanel();
+                return;
+            }
+
+            // 填充到输入框
+            inputWidget.setText(item.message);
+            if (item.attachedFilePaths && item.attachedFilePaths.length > 0) {
+                inputWidget.attachedFilePaths = [...item.attachedFilePaths];
+                inputWidget.render();
+            }
+            if (item.attachedImages && item.attachedImages.length > 0) {
+                // 注意：attachedImages 是 dataUrl 格式，需要转换为 {dataUrl, name} 格式
+                item.attachedImages.forEach((dataUrl, idx) => {
+                    inputWidget.addImage(dataUrl, taskViewT('renderer.taskview.imageLabel', { index: idx + 1 }));
+                });
+            }
+            inputWidget.flushDraft?.();
+            inputWidget.focus();
+        } finally {
+            this._queueEditInFlight = false;
+            // 编辑期间回合可能正好结束：状态迁移路径会因 _queueEditInFlight 跳过自动发送，
+            // 这里补一次，否则队列里的消息要等下一次状态迁移才会发出。
+            if (this.task_status !== 'running') void this._autoSendQueueMessages();
         }
-        if (item.attachedImages && item.attachedImages.length > 0) {
-            // 注意：attachedImages 是 dataUrl 格式，需要转换为 {dataUrl, name} 格式
-            item.attachedImages.forEach((dataUrl, idx) => {
-                inputWidget.addImage(dataUrl, taskViewT('renderer.taskview.imageLabel', { index: idx + 1 }));
-            });
-        }
-        inputWidget.focus();
     }
 
     /**
      * 任务结束时自动发送队列中的下一条消息。
      * 由订阅回调或 reload() 兜底在任务已经非 running 时调用。
      */
-    _autoSendQueueMessages() {
+    async _autoSendQueueMessages() {
         if (this.messageQueue.length === 0 || this._queueAutoSendPaused || this._manualStopPending) return;
         if (this._replayingTaskUpdates || taskInitialSubmissions.has(this.task_id)) return;
         if (this.messageQueue[0].returnedInputId) return;
         if (this.task_status === 'running') return;
-        // "立即发送"流程进行中（stopTask → submitMessage），跳过
-        if (this._immediateQueueSending) return;
+        // 等待正在提交或编辑的消息交接完毕。
+        if (this._immediateQueueSending || this._queueEditInFlight) return;
 
         const item = this.messageQueue.shift();
+        this._immediateQueueSending = true;
         this._updateMessageQueuePanel();
 
         // 立即同步状态为 running，防止用户在 submitMessage 异步完成前
@@ -5565,22 +5822,34 @@ class TaskView extends HTMLElement {
         // 自动发出队列消息前锁定并滚动到底部，及时展示新消息
         this.forceScrollToEnd();
 
-        window.taskManagerAPI
-            .submitMessage(this.task_id, {
+        try {
+            const submissionId = this._queuedSubmissionIds.get(item) ?? crypto.randomUUID();
+            this._queuedSubmissionIds.set(item, submissionId);
+            await submitTaskInput(this.task_id, {
                 message: item.message,
                 attachedFilePaths: item.attachedFilePaths,
                 attachedImages: item.attachedImages,
                 selectedModel: item.selectedModel,
                 reasoningEffort: item.reasoningEffort,
-                selectedExecutionNodeId: item.selectedExecutionNodeId ?? null
-            })
-            .catch((error) => {
-                console.error('Failed to auto-submit queued message:', error);
-                this.task_status = 'stopped';
-                this.emitTaskStatusChanged(this.task_status);
-                this.updateStopButtonVisibility();
-                this._startBrowserIdleTimer();
+                ...this._executionNodePayload(item),
+                submissionId
             });
+        } catch (error) {
+            console.error('Failed to auto-submit queued message:', error);
+            this.messageQueue.unshift(item);
+            this._queueAutoSendPaused = true;
+            this.task_status = 'stopped';
+            this.emitTaskStatusChanged(this.task_status);
+            this._syncArtifactsTaskStatus();
+            this.updateStopButtonVisibility();
+            this._removeWaitingAssistantPlaceholder();
+            this._startBrowserIdleTimer();
+            return;
+        } finally {
+            this._immediateQueueSending = false;
+            this._updateMessageQueuePanel();
+        }
+        void this._autoSendQueueMessages();
     }
 
     /**
@@ -5677,18 +5946,20 @@ class TaskView extends HTMLElement {
         if ('steering_turn_id' in state) this._steeringTurnId = state.steering_turn_id || null;
         if (Array.isArray(state.returned_user_inputs)) {
             const returned = new Map(state.returned_user_inputs.map((input) => [input.id, input]));
-            this.messageQueue = this.messageQueue.filter((item) => !item.returnedInputId || returned.has(item.id));
+            this._returnedInputOrder = new Map(Array.from(returned.keys(), (id, index) => [id, index]));
+            this.messageQueue = this.messageQueue.filter(
+                (item) => !item.returnedInputId || returned.has(item.returnedInputId)
+            );
             for (const input of returned.values()) {
-                const existing = this.messageQueue.find((item) => item.id === input.id);
+                const existing = this.messageQueue.find((item) => item.returnedInputId === input.id);
                 const fields = {
-                    id: input.id,
                     message: input.text,
                     attachedImages: Array.isArray(input.imageDataUris) ? input.imageDataUris : [],
                     attachedFilePaths: Array.isArray(input.attachedFilePaths) ? input.attachedFilePaths : [],
                     returnedInputId: input.id
                 };
                 if (existing) Object.assign(existing, fields);
-                else this.messageQueue.push({ ...fields });
+                else this.messageQueue.push({ id: input.id, ...fields });
             }
         }
         if (Array.isArray(state.pending_user_inputs)) this.pendingUserInputs = state.pending_user_inputs;
@@ -6314,7 +6585,7 @@ class TaskView extends HTMLElement {
         if (!target) return;
         e.preventDefault();
         e.stopPropagation();
-        const filePath = normalizeDriveRootPath(target.dataset.openEditor || '');
+        const filePath = normalizeMessageFilePath(target.dataset.openEditor || '');
         if (!filePath) return;
         const lineAttr = target.dataset.editorLine;
         const line = lineAttr ? parseInt(lineAttr, 10) : undefined;
@@ -6349,7 +6620,7 @@ class TaskView extends HTMLElement {
         e.stopPropagation();
         const filePath = target.dataset.openFile;
         if (!filePath) return;
-        window.fsAPI?.openPath?.(filePath);
+        window.fsAPI?.openPath?.(normalizeMessageFilePath(filePath));
     }
 
     async _handleSkillPillClick(e) {
@@ -6472,7 +6743,7 @@ class TaskView extends HTMLElement {
     _openFileContextMenu(filePath, x, y) {
         this._dismissFilePillContextMenu();
         // 历史消息的 rendered HTML 可能仍存有 "/C:/..." 形式的路径，菜单全部动作统一使用规范化路径
-        filePath = normalizeDriveRootPath(filePath);
+        filePath = normalizeMessageFilePath(filePath);
 
         const dark =
             this.dataset.theme === 'dark' ||
@@ -6865,8 +7136,8 @@ class TaskView extends HTMLElement {
     async openFileInSidebar(filePath, line, onSwitchBlocked) {
         // 渲染阶段不校验文件存在性（允许路径样式文本的误报 pill），
         // 点击时在此处统一校验：不存在则弹模态提示，不再进入预览流程。
-        // 历史消息的 rendered HTML 可能仍存有 "/C:/..." 形式的路径，入口统一规范化。
-        filePath = normalizeDriveRootPath(filePath);
+        // 历史消息的 rendered HTML 可能仍存有 "/C:/..." 或 "/c/..."（Git Bash）形式的路径，入口统一规范化。
+        filePath = normalizeMessageFilePath(filePath);
         try {
             const exists = await window.fsAPI?.fileExists?.(filePath);
             if (exists === false) {
@@ -7184,11 +7455,23 @@ class TaskView extends HTMLElement {
                 historyContainer.appendChild(el);
                 historyContainer.scrollTop = historyContainer.scrollHeight;
             }
+
+            // 兜底：主进程若因异常/事件丢失没发 attributionEnd，最多显示 90 秒后
+            // 自动移除。主进程侧已有 try/finally + 60s LLM 超时，这里是最后一道
+            // 保险（2026-11 鸿蒙实测：主进程漏发 end，界面「正在分析」挂了 5 分钟+）。
+            this._clearAttributionFallbackTimer();
+            this._attributionFallbackTimer = setTimeout(() => {
+                this._attributionFallbackTimer = null;
+                const container = this.getHistoryContainer();
+                const statusEl = container?.querySelector('[data-attribution-status="active"]');
+                if (statusEl) statusEl.remove();
+            }, 90000);
         };
 
         this._handleAttributionEnd = (data) => {
             // Only handle events for the current task
             if (data?.taskId !== this.task_id) return;
+            this._clearAttributionFallbackTimer();
             const historyContainer = this.getHistoryContainer();
             if (!historyContainer) return;
 
@@ -7208,8 +7491,17 @@ class TaskView extends HTMLElement {
         ].filter((unsubscribe) => typeof unsubscribe === 'function');
     }
 
+    /** 清理归因状态兜底定时器（end 事件 / 退订 / 重新订阅时调用） */
+    _clearAttributionFallbackTimer() {
+        if (this._attributionFallbackTimer) {
+            clearTimeout(this._attributionFallbackTimer);
+            this._attributionFallbackTimer = null;
+        }
+    }
+
     /** 只退订本视图自己的归因订阅，不影响同 renderer 中其他 task-view 的订阅 */
     _unsubscribeAttributionStatus() {
+        this._clearAttributionFallbackTimer();
         if (!this._attributionUnsubscribes) return;
         for (const unsubscribe of this._attributionUnsubscribes) {
             try {
@@ -7358,14 +7650,24 @@ class TaskView extends HTMLElement {
                 if (selected) {
                     await window.taskManagerAPI.updateTaskWorkspace(this.task_id, selected);
                     this._taskWorkspace = selected;
-                    this._toolbar.setToolbarSubtitle(selected, wsClickHandler, taskViewT('workspace.taskLabel'));
+                    this._toolbar.setToolbarSubtitle(
+                        formatHomePath(selected, getSystemHomePath()),
+                        wsClickHandler,
+                        taskViewT('workspace.taskLabel'),
+                        selected
+                    );
                     this._syncInputTaskWorkspace();
                     document.dispatchEvent(new CustomEvent('workspace-changed'));
                 }
             };
             // 从任务状态获取 workspace
             const workspacePath = this._taskWorkspace || (await window.workspaceAPI.getEffectiveWorkspace());
-            this._toolbar.setToolbarSubtitle(workspacePath, wsClickHandler, taskViewT('workspace.taskLabel'));
+            this._toolbar.setToolbarSubtitle(
+                formatHomePath(workspacePath, getSystemHomePath()),
+                wsClickHandler,
+                taskViewT('workspace.taskLabel'),
+                workspacePath
+            );
         } catch (error) {
             console.error('Failed to init toolbar workspace:', error);
         }
@@ -7392,11 +7694,12 @@ class TaskView extends HTMLElement {
             await window.taskManagerAPI.updateTaskWorkspace(this.task_id, selected);
             this._taskWorkspace = selected;
             this._toolbar.setToolbarSubtitle(
-                selected,
+                formatHomePath(selected, getSystemHomePath()),
                 () => {
                     void this._pickWorkspace();
                 },
-                taskViewT('workspace.taskLabel')
+                taskViewT('workspace.taskLabel'),
+                selected
             );
             this._syncInputTaskWorkspace();
             document.dispatchEvent(new CustomEvent('workspace-changed'));
@@ -7853,6 +8156,60 @@ class TaskView extends HTMLElement {
         }
     }
 
+    /**
+     * 消息下方「这里有你的编辑草稿」胶囊。编辑态因失焦退出后内容不再丢弃，
+     * 而是由这个胶囊承载，点击即恢复编辑（见 _handleDraftPillClick）。
+     */
+    static renderUserMessageDraftPill(messageId) {
+        return `<button class="od-user-msg-draft-pill" type="button" data-draft-pill-for="${escapeHtml(messageId)}" title="${escapeHtml(taskViewT('renderer.taskview.edit.draftPillHint'))}">${EDIT_ICON_SVG}<span class="od-user-msg-draft-pill-label">${escapeHtml(taskViewT('renderer.taskview.edit.draftPill'))}</span></button>`;
+    }
+
+    /** 让消息下方的草稿胶囊与草稿表保持一致：无草稿时移除，有草稿时插在 meta row（含操作菜单）上方。 */
+    _syncUserMessageDraftPill(messageId) {
+        const container = this.querySelector(`#user-msg-${CSS.escape(messageId)}`);
+        if (!container) return;
+        const existing = container.querySelector('.od-user-msg-draft-pill');
+        const draft = this._userMessageEditDrafts.get(messageId);
+        if (draft) {
+            const textBubble = container.querySelector('.od-user-msg .markdown-body');
+            if (!textBubble || draft.rawText !== TaskView.getUserMessageEditText(container, textBubble)) {
+                this._userMessageEditDrafts.delete(messageId);
+            }
+        }
+        if (!this._userMessageEditDrafts.has(messageId)) {
+            existing?.remove();
+            return;
+        }
+        // 已挂着就不重建：补载历史/多次同步时避免无谓的 DOM 抖动
+        if (existing) return;
+        const anchor = container.querySelector('.od-msg-meta-row');
+        const html = TaskView.renderUserMessageDraftPill(messageId);
+        if (anchor) anchor.insertAdjacentHTML('beforebegin', html);
+        else container.insertAdjacentHTML('beforeend', html);
+    }
+
+    /** 历史 DOM 整体重建后补挂草稿胶囊（草稿表挂在视图实例上，重建不影响其内容）。 */
+    _restoreUserMessageDraftPills() {
+        if (this._userMessageEditDrafts.size === 0) return;
+        for (const messageId of this._userMessageEditDrafts.keys()) {
+            this._syncUserMessageDraftPill(messageId);
+        }
+    }
+
+    static getUserMessageEditText(container, textBubble) {
+        return (container.dataset.rawText || textBubble.textContent || '').replace(/\r\n?/g, '\n').replace(/\n+$/, '');
+    }
+
+    _handleDraftPillClick(e) {
+        const pill = e.target.closest('.od-user-msg-draft-pill');
+        if (!pill) return;
+        const messageId = pill.dataset.draftPillFor;
+        if (!this._userMessageEditDrafts.has(messageId)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this._handleEditUserMessage(messageId);
+    }
+
     _handleEditUserMessage(messageId) {
         const container = this.querySelector(`#user-msg-${CSS.escape(messageId)}`);
         if (!container) return;
@@ -7864,72 +8221,88 @@ class TaskView extends HTMLElement {
         // 已在编辑态时忽略重复进入：否则下面捕获的 originalHtml / originalMenuHtml 都是编辑态
         // 快照，退出编辑后正文会被还原成一个没有监听器的 textarea，菜单也永久停在编辑态
         if (bubble.classList.contains('od-user-msg-editing')) return;
-        const rawText = (container.dataset.rawText || textBubble.textContent || '').replace(/\n+$/, '');
+        if (this._userMessageEditInFlight || this._activeUserMessageEdit?.isSubmitting()) return;
+        this._activeUserMessageEdit?.close(true);
+        const rawText = TaskView.getUserMessageEditText(container, textBubble);
+        // 存在未提交草稿时以草稿为初始内容：点击胶囊或"编辑"按钮都走这条路径，
+        // 取出即消费，胶囊随编辑态一起消失
+        const draft = this._userMessageEditDrafts.get(messageId);
+        this._userMessageEditDrafts.delete(messageId);
+        this._syncUserMessageDraftPill(messageId);
+        const initialText = draft?.rawText === rawText ? draft.value : rawText;
         const originalHtml = textBubble.innerHTML;
 
         bubble.classList.add('od-user-msg-editing');
 
         // 编辑态下底部菜单只保留常驻高亮的"发送并重新执行"，避免出现"复制/编辑"等对当前编辑无意义的动作。
-        // 初始内容与原文一致，按钮先置为禁用，由输入事件按 isUnchanged() 同步。
+        // "取消编辑"与它成对出现，初始状态由下方 syncMenuState 按内容同步。
+        // "取消编辑"与它成对出现：只要正文被改动过就给出口，用户不必点外部去丢掉改动
+        // （那条路径会把内容暂存成草稿并挂出胶囊，反而更绕）。
         const hoverMenu = container.querySelector('.od-msg-hover-menu');
         const originalMenuHtml = hoverMenu ? hoverMenu.innerHTML : '';
         let sendAgainBtn = null;
+        let cancelEditBtn = null;
         if (hoverMenu) {
             hoverMenu.classList.add('od-msg-hover-menu--pinned');
-            hoverMenu.innerHTML = `<button class="od-msg-action-btn od-msg-action-btn--send-again" type="button" disabled title="${escapeHtml(taskViewT('renderer.taskview.menu.sendAgainHint'))}">${RESEND_ICON_SVG}<span class="od-msg-action-label">${taskViewT('renderer.taskview.action.resubmit')}</span></button>`;
+            hoverMenu.innerHTML = `<button class="od-msg-action-btn od-msg-action-btn--cancel-edit" type="button" hidden title="${escapeHtml(taskViewT('renderer.taskview.edit.cancelEditHint'))}">${CANCEL_EDIT_ICON_SVG}<span class="od-msg-action-label">${escapeHtml(taskViewT('renderer.taskview.edit.cancelEdit'))}</span></button><button class="od-msg-action-btn od-msg-action-btn--send-again" type="button" disabled title="${escapeHtml(taskViewT('renderer.taskview.menu.sendAgainHint'))}">${RESEND_ICON_SVG}<span class="od-msg-action-label">${escapeHtml(taskViewT('renderer.taskview.action.resubmit'))}</span></button>`;
             sendAgainBtn = hoverMenu.querySelector('.od-msg-action-btn--send-again');
+            cancelEditBtn = hoverMenu.querySelector('.od-msg-action-btn--cancel-edit');
         }
 
         const textarea = document.createElement('textarea');
         textarea.className = 'od-user-msg-editor';
-        textarea.value = rawText;
+        textarea.value = initialText;
         textarea.rows = 1;
         textBubble.innerHTML = '';
         textBubble.appendChild(textarea);
 
-        textarea.focus();
-        textarea.setSelectionRange(rawText.length, rawText.length);
-
         let editing = true;
         let submitting = false;
+        let savedDraft;
 
         /**
-         * 正文被清空或与原文一致时提交没有意义，此时禁用"发送并重新执行"。
-         * 两侧都要 trim：rawText 取自 dataset.rawText，只裁过尾随换行，原文带首尾空格时
-         * 单侧 trim 会让"一字未改"被判成已改动，按钮一进编辑态就可点。
+         * 正文与原文一致（含只差首尾空白）或已被清空时不算改动：提交没有意义，
+         * "发送并重新执行"禁用、"取消编辑"也不出现——此时退出编辑只需点外部或按 Esc，
+         * 本来也不会留草稿。
          */
-        const isUnchanged = () => {
+        const isModified = () => {
             const value = textarea.value.trim();
-            return !value || value === rawText.trim();
+            return !!value && value !== rawText.trim();
         };
 
-        const syncSendAgainState = () => {
-            if (sendAgainBtn) sendAgainBtn.disabled = isUnchanged();
+        const syncMenuState = () => {
+            if (sendAgainBtn) sendAgainBtn.disabled = !isModified();
+            // 有改动才需要显式的"丢弃"出口；恢复成原文后又收回，避免留下一个无意义的按钮
+            if (cancelEditBtn) cancelEditBtn.hidden = !isModified();
         };
-        syncSendAgainState();
-        textarea.addEventListener('input', syncSendAgainState);
+        syncMenuState();
+        textarea.addEventListener('input', syncMenuState);
 
-        const cleanup = () => {
+        const close = (saveDraft = false) => {
+            if (!editing) return;
+            editing = false;
+            this._activeUserMessageEdit = null;
+            document.removeEventListener('mousedown', outsideInteractionHandler);
+            document.removeEventListener('focusin', outsideInteractionHandler);
             bubble.classList.remove('od-user-msg-editing');
             if (hoverMenu) {
                 hoverMenu.classList.remove('od-msg-hover-menu--pinned');
                 hoverMenu.innerHTML = originalMenuHtml;
             }
-            document.removeEventListener('mousedown', outsideClickHandler);
-        };
-
-        const restoreOriginal = () => {
-            if (!editing) return;
-            editing = false;
-            cleanup();
+            // 与原文一致（含只差首尾空白）或已被清空时不暂存。
+            if (saveDraft && isModified()) {
+                savedDraft = { value: textarea.value, rawText };
+                this._userMessageEditDrafts.set(messageId, savedDraft);
+            }
             textBubble.innerHTML = originalHtml;
+            this._syncUserMessageDraftPill(messageId);
         };
 
         /** 回车与"重新发送"按钮共用的提交路径。 */
         const submitEdit = async () => {
             if (!editing || submitting) return;
-            if (isUnchanged()) {
-                restoreOriginal();
+            if (!isModified()) {
+                close();
                 return;
             }
             const newText = textarea.value.trim();
@@ -7944,20 +8317,28 @@ class TaskView extends HTMLElement {
                 // 编辑消息场景：回车默认触发"继续对话"
                 enterToConfirm: true
             });
-            submitting = false;
+            if (!editing) return;
             if (!confirmed) {
+                submitting = false;
                 textarea.focus();
                 return;
             }
-            editing = false;
-            cleanup();
+            textarea.readOnly = true;
+            const connectionEpoch = this._connectionEpoch;
+            this._userMessageEditInFlight = true;
             try {
                 await window.taskManagerAPI.rewindToUserMessage(this.task_id, messageId, {
                     resubmit: true,
                     overrideMessageText: newText
                 });
-                await this.reload();
+                close();
+                if (savedDraft && this._userMessageEditDrafts.get(messageId) === savedDraft) {
+                    this._userMessageEditDrafts.delete(messageId);
+                    this._syncUserMessageDraftPill(messageId);
+                }
+                if (connectionEpoch === this._connectionEpoch) await this.reload();
             } catch (err) {
+                close(true);
                 console.error('Failed to edit and resubmit:', err);
                 window.notificationAPI?.sendNotification?.(
                     'error',
@@ -7965,16 +8346,18 @@ class TaskView extends HTMLElement {
                     taskViewT('renderer.taskview.menu.operationFailed'),
                     err?.message || String(err)
                 );
-                textBubble.innerHTML = originalHtml;
+            } finally {
+                this._userMessageEditInFlight = false;
             }
         };
 
-        const outsideClickHandler = (e) => {
+        const outsideInteractionHandler = (e) => {
             if (!editing || submitting) return;
             if (textBubble.contains(e.target)) return;
-            // 点"重新发送"按钮不算点到外部，否则编辑态先被撤销、按钮点击落空
+            // 点"重新发送"/"取消编辑"按钮不算点到外部，否则编辑态先被撤销、按钮点击落空
             if (sendAgainBtn && sendAgainBtn.contains(e.target)) return;
-            restoreOriginal();
+            if (cancelEditBtn && cancelEditBtn.contains(e.target)) return;
+            close(true);
         };
 
         /** 提交编排：showConfirmModal 抛错时不能让 submitting 卡死，否则按钮与回车都失效。 */
@@ -7982,6 +8365,7 @@ class TaskView extends HTMLElement {
             submitEdit().catch((err) => {
                 console.error('Failed to submit edited message:', err);
                 submitting = false;
+                if (editing) textarea.focus();
             });
         };
 
@@ -7993,8 +8377,17 @@ class TaskView extends HTMLElement {
             runSubmit();
         });
 
+        // "取消编辑"：显式丢弃当前改动并退出编辑态，不暂存草稿、不再挂出胶囊。
+        // 与点外部的区别就在这里——外部失焦是"先存着，晚点接着改"，这个是"不要了"。
+        cancelEditBtn?.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!editing || submitting) return;
+            close();
+        });
+
         textarea.addEventListener('keydown', (e) => {
-            if (!editing) return;
+            if (!editing || submitting) return;
             // 输入法（IME）组合期间不拦截按键，避免选词回车被误判为提交
             if (e.isComposing || e.keyCode === 229) return;
             if (e.key === 'Enter' && !e.shiftKey) {
@@ -8002,13 +8395,15 @@ class TaskView extends HTMLElement {
                 runSubmit();
             } else if (e.key === 'Escape') {
                 e.preventDefault();
-                restoreOriginal();
+                close();
             }
         });
 
-        setTimeout(() => {
-            document.addEventListener('mousedown', outsideClickHandler);
-        }, 0);
+        this._activeUserMessageEdit = { messageId, close, isSubmitting: () => submitting };
+        document.addEventListener('mousedown', outsideInteractionHandler);
+        document.addEventListener('focusin', outsideInteractionHandler);
+        textarea.focus();
+        textarea.setSelectionRange(initialText.length, initialText.length);
     }
 
     async _handleResubmitUserMessage(messageId) {
@@ -8140,6 +8535,10 @@ class TaskView extends HTMLElement {
         this._handleMsgActionClick = this._handleMsgActionClick.bind(this);
         this.addEventListener('click', this._handleMsgActionClick);
 
+        // 用户消息编辑草稿胶囊：点击恢复编辑
+        this._handleDraftPillClick = this._handleDraftPillClick.bind(this);
+        this.addEventListener('click', this._handleDraftPillClick);
+
         // Bubble mode hover handlers
         this._handleReasoningHoverEnter = this._handleReasoningHoverEnter.bind(this);
         this._handleReasoningHoverLeave = this._handleReasoningHoverLeave.bind(this);
@@ -8174,7 +8573,14 @@ class TaskView extends HTMLElement {
             if (this._toolbar && window.workspaceAPI && !this._taskWorkspace) {
                 try {
                     const p = await window.workspaceAPI.getEffectiveWorkspace();
-                    this._toolbar.setToolbarSubtitle(p, this._toolbar._subtitleClickHandler);
+                    // 没有任务级工作空间时副标题回落到全局工作空间；沿用原来的两参数语义，
+                    // 即复用现有点击 handler、label 置空（分组标签由 _initToolbarWorkspace 设置过一次后不再重复）
+                    this._toolbar.setToolbarSubtitle(
+                        formatHomePath(p || '', getSystemHomePath()),
+                        this._toolbar._subtitleClickHandler,
+                        undefined,
+                        p || ''
+                    );
                 } catch {
                     /* ignore */
                 }
@@ -8216,11 +8622,12 @@ class TaskView extends HTMLElement {
             ) {
                 this._taskWorkspace = myTask.workspace;
                 this._toolbar.setToolbarSubtitle(
-                    myTask.workspace,
+                    formatHomePath(myTask.workspace, getSystemHomePath()),
                     () => {
                         void this._pickWorkspace();
                     },
-                    taskViewT('workspace.taskLabel')
+                    taskViewT('workspace.taskLabel'),
+                    myTask.workspace
                 );
                 // task-list 事件携带最新工作空间时，同步刷新右边栏
                 const taskSidebar = this.querySelector(`#task-${this.task_id}-artifacts`);
@@ -8239,9 +8646,11 @@ class TaskView extends HTMLElement {
         // 判定互补由构造保证，规避事件到达顺序差异导致的提前补齐或漏补齐。
         this._windowVisibilityHandler = () => {
             if (this._isWindowRenderFrozen()) return;
-            this._backgroundUpdateGate.onWindowBecameVisible();
+            const catchingUp = this._backgroundUpdateGate.onWindowBecameVisible();
+            if (!catchingUp && this._viewHiddenAt === 0) void this.refreshTaskMemoryIfNeeded();
         };
         window.addEventListener('openDesk:visibilityChanged', this._windowVisibilityHandler);
+        window.addEventListener('focus', this._windowVisibilityHandler);
         document.addEventListener('visibilitychange', this._windowVisibilityHandler);
 
         this._reloading = true;
@@ -8294,6 +8703,13 @@ class TaskView extends HTMLElement {
                     }
                     if (progress.type === 'user') {
                         this._consumeGoalEditReminder(progress);
+                    } else if (progress.type === 'user_replace') {
+                        // 后台或历史窗口外的消息也可能持有针对旧正文的草稿。
+                        const activeEdit = this._activeUserMessageEdit;
+                        if (activeEdit?.messageId === progress.message_id) activeEdit.close();
+                        if (this._userMessageEditDrafts.delete(progress.message_id)) {
+                            this._syncUserMessageDraftPill(progress.message_id);
+                        }
                     }
                     // 后台任务或正在 reload 时跳过 DOM 操作，避免无效渲染。
                     // 用户切回时 openTask() 会调用 reload() 补齐所有跳过的更新。
@@ -8420,18 +8836,7 @@ class TaskView extends HTMLElement {
                 this._taskUpdateHandler = handleTaskUpdate;
                 // 先建立实时订阅，首屏快照请求期间的更新由 reload() 收尾时重放。
                 // 订阅失败时仍尝试展示历史，例如 getFullTask 会处理损坏任务的提示。
-                try {
-                    const subscriptionId = await window.taskManagerAPI.subscribeTaskUpdate(task_id, handleTaskUpdate);
-                    if (!this.isConnected || connectionEpoch !== this._connectionEpoch) {
-                        await window.taskManagerAPI.unsubscribeTaskUpdate(task_id, subscriptionId);
-                        return;
-                    }
-                    this.subscription_id = subscriptionId;
-                } catch (error) {
-                    if (this.isConnected && connectionEpoch === this._connectionEpoch) {
-                        console.error('Failed to subscribe to task updates:', error);
-                    }
-                }
+                await this.subscribeToTaskUpdates(connectionEpoch);
                 if (!this.isConnected || connectionEpoch !== this._connectionEpoch) {
                     return;
                 }
@@ -8459,11 +8864,21 @@ class TaskView extends HTMLElement {
     }
 
     disconnectedCallback() {
+        this._endSidebarResize?.();
+        if (TaskView._userMsgContextMenuOwner === this) TaskView._dismissUserMsgContextMenu();
+        if (this._poolSegRaf != null) cancelAnimationFrame(this._poolSegRaf);
+        this._poolSegRaf = null;
         this._assistantProgressBuffer.clear();
         this._chatFind?.destroy();
         this._chatFind = null;
         this._chatNavigation?.destroy();
         this._chatNavigation = null;
+        // 编辑草稿只随视图驻留：视图销毁（切换任务释放/关闭应用）时按预期丢弃
+        this._activeUserMessageEdit?.close();
+        for (const messageId of this._userMessageEditDrafts.keys()) {
+            this._userMessageEditDrafts.delete(messageId);
+            this._syncUserMessageDraftPill(messageId);
+        }
         // previewer 的容器注册表对历史/消息容器是强引用，销毁前显式解除，
         // 避免已销毁视图的整棵 DOM 驻留到下一次主题变更才被清理
         untrackPreviewerContainers(this);
@@ -8500,6 +8915,7 @@ class TaskView extends HTMLElement {
         this._dismissExportMenu();
         this.removeEventListener('click', this._handleProcessToggleClick);
         this.removeEventListener('click', this._handleReasoningToggleClick);
+        this.removeEventListener('click', this._handleDraftPillClick);
         this._disconnectAgentInputRequests?.();
         this._disconnectAgentInputRequests = null;
         this.removeEventListener('mouseover', this._handleReasoningHoverEnter);
@@ -8556,6 +8972,7 @@ class TaskView extends HTMLElement {
         }
         if (this._windowVisibilityHandler) {
             window.removeEventListener('openDesk:visibilityChanged', this._windowVisibilityHandler);
+            window.removeEventListener('focus', this._windowVisibilityHandler);
             document.removeEventListener('visibilitychange', this._windowVisibilityHandler);
             this._windowVisibilityHandler = null;
         }
@@ -8733,6 +9150,7 @@ class TaskView extends HTMLElement {
     }
 
     _initRightSidebarResize() {
+        this._endSidebarResize?.();
         const resizer = this.querySelector(`#task-${this.task_id}-resizer`);
         const rightSidebar = this.querySelector(`#task-${this.task_id}-artifacts`);
         if (!resizer || !rightSidebar) return;
@@ -8763,11 +9181,11 @@ class TaskView extends HTMLElement {
             });
         };
 
-        const onPointerUp = (e) => {
-            if (!isResizing || e.pointerId !== pointerId) return;
+        const endResize = () => {
             isResizing = false;
             pointerId = null;
             cachedContainerRect = null;
+            this._endSidebarResize = null;
             if (resizeRafId !== null) {
                 cancelAnimationFrame(resizeRafId);
                 resizeRafId = null;
@@ -8778,6 +9196,9 @@ class TaskView extends HTMLElement {
             window.removeEventListener('pointermove', onPointerMove);
             window.removeEventListener('pointerup', onPointerUp);
             window.removeEventListener('pointercancel', onPointerUp);
+        };
+        const onPointerUp = (e) => {
+            if (isResizing && e.pointerId === pointerId) endResize();
         };
 
         // 统一使用指针事件：触摸屏拖动不会派发 mousemove，只监听鼠标事件时
@@ -8791,6 +9212,7 @@ class TaskView extends HTMLElement {
             cachedContainerRect = container.getBoundingClientRect();
             isResizing = true;
             pointerId = e.pointerId;
+            this._endSidebarResize = endResize;
             document.body.style.cursor = 'col-resize';
             document.body.style.userSelect = 'none';
             rightSidebar.style.pointerEvents = 'none';
@@ -8825,9 +9247,9 @@ class TaskView extends HTMLElement {
                 this._updateLastUsageRatio();
             }
         });
-        input_widget.addEventListener('submit', async (event) => {
-            if (taskInitialSubmissions.has(this.task_id)) return;
-            const message = event.detail.message;
+        const handleSubmission = async (details) => {
+            if (taskInitialSubmissions.has(this.task_id)) return false;
+            const message = details.message;
 
             if (window.quickpassAPI && message.trim().startsWith('[[Opendesk')) {
                 try {
@@ -8844,7 +9266,7 @@ class TaskView extends HTMLElement {
                             taskViewT('renderer.taskview.quickpass.successDetail', { scope })
                         );
                         window.globalControlAPI.openHomePage();
-                        return;
+                        return true;
                     }
                 } catch (err) {
                     await window.notificationAPI.sendNotification(
@@ -8853,36 +9275,20 @@ class TaskView extends HTMLElement {
                         taskViewT('renderer.taskview.quickpass.failedDetail'),
                         err.message || String(err)
                     );
-                    return;
+                    return false;
                 }
             }
 
             if (await this._isActiveGoalRunningNow()) {
-                this.addToMessageQueue(event.detail);
-                return;
+                this.addToMessageQueue(details);
+                return true;
             }
 
-            this.task_status = 'running';
-            this.emitTaskStatusChanged(this.task_status);
-            this._syncArtifactsTaskStatus();
-            this._cancelBrowserIdleTimer();
-            this.updateStopButtonVisibility();
-
-            this._showWaitingAssistantPlaceholder({ force: true });
-            this.forceScrollToEnd();
-
-            try {
-                await window.taskManagerAPI.submitMessage(this.task_id, event.detail);
-            } catch (error) {
-                console.error('Failed to submit message:', error);
-                // 发送失败时重置状态，防止 task_status/isRunning 永久卡住
-                // 导致后续所有输入都被阻塞
-                this.task_status = 'stopped';
-                this.emitTaskStatusChanged(this.task_status);
-                this._syncArtifactsTaskStatus();
-                this.updateStopButtonVisibility();
-                this._startBrowserIdleTimer();
-            }
+            return this._submitInputMessage(details);
+        };
+        input_widget.addEventListener('submit', (event) => {
+            const submission = handleSubmission(event.detail);
+            event.respondWith?.(submission);
         });
 
         input_widget.addEventListener('steer', (event) => {
@@ -9159,7 +9565,10 @@ class TaskView extends HTMLElement {
         TaskView._showSelectionContextMenu(e.clientX, e.clientY, selectedText);
     }
 
+    static _userMsgContextMenuOwner = null;
+
     static _dismissUserMsgContextMenu() {
+        TaskView._userMsgContextMenuOwner = null;
         document.getElementById('od-user-msg-ctx')?.remove();
         document.removeEventListener('mousedown', TaskView._userMsgCtxDismissHandler);
     }
@@ -9219,6 +9628,7 @@ class TaskView extends HTMLElement {
         TaskView._dismissSelectionContextMenu();
 
         const taskView = bubble.closest('task-view');
+        TaskView._userMsgContextMenuOwner = taskView;
         const messageId = messageContainer?.dataset?.messageId || '';
         const canRewind = !!taskView?.task_id && !!messageId && !!window.taskManagerAPI?.rewindToUserMessage;
         const canResend =
@@ -9342,9 +9752,7 @@ class TaskView extends HTMLElement {
             taskView?._handleResendUserMessage(messageId);
         });
 
-        setTimeout(() => {
-            document.addEventListener('mousedown', TaskView._userMsgCtxDismissHandler);
-        }, 0);
+        document.addEventListener('mousedown', TaskView._userMsgCtxDismissHandler);
     }
 }
 

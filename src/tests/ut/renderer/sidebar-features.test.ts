@@ -157,14 +157,82 @@ describe('侧边栏底部工具栏特性门控', () => {
         const menu = sidebar.querySelector('#app-popover')!;
         expect(more.getAttribute('aria-expanded')).toBe('true');
         expect(menu.classList.contains('sb-app-popover-visible')).toBe(true);
+        // todomgr 已有顶部独立入口，不再在「更多」里重复出现
         expect(
             [...menu.querySelectorAll('[data-app-source]')].map((item) => item.getAttribute('data-bundle-name'))
-        ).toEqual(['skillmgr', 'pluginmgr', 'todomgr', 'mailbox']);
+        ).toEqual(['skillmgr', 'pluginmgr', 'mailbox']);
         expect(menu.querySelector('[data-bundle-name="skillmgr"] .sb-app-popover-label')?.textContent).toBe('技能');
         menu.querySelector<HTMLButtonElement>('button[data-bundle-name="skillmgr"]')!.click();
         expect(openApplication).toHaveBeenCalledWith('skillmgr');
         expect(more.getAttribute('aria-expanded')).toBe('false');
         openApplication.mockRestore();
+    });
+
+    it('任何标注了 data-sidebar-app 的一级入口都从「更多」弹层里排除', async () => {
+        // 新增独立入口只需在按钮上标 data-sidebar-app，弹层自动去重，不用再改 reloadApplicationList
+        const extra = document.createElement('button');
+        extra.id = 'open-mailbox-btn';
+        extra.dataset.sidebarApp = 'mailbox';
+        sidebar.querySelector('.sb-nav-row')!.appendChild(extra);
+        apps = [
+            { bundleName: 'todomgr', name: 'Automation' },
+            { bundleName: 'mailbox', name: 'Mailbox' },
+            { bundleName: 'pluginmgr', name: '插件' }
+        ];
+        await sidebar.reloadApplicationList();
+        // 弹层里的常驻灵感入口不带 data-bundle-name，按 data-bundle-name 过滤出应用项
+        const bundled = [...sidebar.querySelectorAll('.sb-app-popover-item[data-bundle-name]')].map((item) =>
+            item.getAttribute('data-bundle-name')
+        );
+        expect(bundled).toEqual(['pluginmgr']);
+        expect(sidebar.querySelector('#open-mailbox-btn')?.hasAttribute('hidden')).toBe(false);
+    });
+
+    it('一级入口对应应用不在可见列表时，该入口自身隐藏', async () => {
+        // 应用未注册（如被卸载）或被隐藏时，NavBar 上的独立入口不能留在原地变成死按钮
+        apps = [{ bundleName: 'pluginmgr', name: '插件' }];
+        await sidebar.reloadApplicationList();
+        expect(sidebar.querySelector('#open-automation-btn')?.hasAttribute('hidden')).toBe(true);
+        expect(sidebar.querySelector('#sb-collapsed-automation')?.hasAttribute('hidden')).toBe(true);
+    });
+
+    it('没有额外应用时更多入口保留（弹层只剩常驻灵感入口），有应用时恢复列表', async () => {
+        apps = [{ bundleName: 'todomgr', name: 'Automation' }];
+        await sidebar.reloadApplicationList();
+        const buttons = [...sidebar.querySelectorAll('#open-apps-btn, #sb-collapsed-apps')];
+        // 灵感入口常驻「更多」弹层：没有菜单应用时按钮仍可见，弹层不清空
+        expect(buttons.map((button) => button.hasAttribute('hidden'))).toEqual([false, false]);
+        expect(sidebar.querySelector('#app-popover [data-bundle-name]')).toBeNull();
+        expect(sidebar.querySelector('#app-popover [data-inspiration-app-entry]')).not.toBeNull();
+
+        apps.push({ bundleName: 'pluginmgr', name: '插件' });
+        await sidebar.reloadApplicationList();
+        expect(buttons.map((button) => button.hasAttribute('hidden'))).toEqual([false, false]);
+        expect(sidebar.querySelector('#app-popover [data-bundle-name="pluginmgr"]')).not.toBeNull();
+    });
+
+    it('应用列表刷新乱序完成时保留最新入口状态', async () => {
+        await sidebar.reloadApplicationList();
+        let finishOlderRequest!: (value: typeof apps) => void;
+        const olderResponse = new Promise<typeof apps>((resolve) => {
+            finishOlderRequest = resolve;
+        });
+        const getApplications = jest
+            .spyOn(window.applicationRegistryAPI, 'getApplicationList')
+            .mockReturnValueOnce(olderResponse as ReturnType<typeof window.applicationRegistryAPI.getApplicationList>);
+        try {
+            const olderRefresh = sidebar.reloadApplicationList();
+            apps = [{ bundleName: 'pluginmgr', name: '插件' }];
+            await sidebar.reloadApplicationList();
+
+            finishOlderRequest([{ bundleName: 'todomgr', name: 'Automation' }]);
+            await olderRefresh;
+            expect(sidebar.querySelector('#open-automation-btn')?.hasAttribute('hidden')).toBe(true);
+            expect(sidebar.querySelector('#open-apps-btn')?.hasAttribute('hidden')).toBe(false);
+            expect(sidebar.querySelector('#app-popover [data-bundle-name="pluginmgr"]')).not.toBeNull();
+        } finally {
+            getApplications.mockRestore();
+        }
     });
 
     it('隐藏由插件关闭的自动化和技能入口', async () => {

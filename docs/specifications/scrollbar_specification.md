@@ -109,6 +109,51 @@ html[data-theme='dark'] .primary-scroll::-webkit-scrollbar-thumb:hover {
 > `scrollbar-width: thin` 虽然比默认细，但仍带无法去除的上下箭头且宽出一倍多，
 > 因此本项目一律不采用，只走 `::-webkit-scrollbar`。
 
+#### 滚动条占位导致的横向跳动：`scrollbar-gutter: stable`
+
+`overflow-y: auto` 的滚动条**只在溢出时才占布局宽度**。列表内容长度会变（展开/收起工作空间、
+增删任务），于是同一个容器在「无滚动条」和「有滚动条」两态之间反复切换，内部内容整体横向
+平移一个滚动条宽度——侧边栏任务历史展开工作空间时就会被看到「跳一下」。
+
+修法是给滚动容器加 `scrollbar-gutter: stable`，让槽位常驻：
+
+```css
+.sb-task-groups {
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+    /* 槽位宽与滚动条同源，别写死像素 */
+}
+```
+
+Electron 39.8.10 / Chromium 142 / win32 实测（容器 212px 含 padding，滚动条 4px、内容 200px）：
+
+| 写法                         | 无溢出时内容宽 | 溢出时内容宽 | 两态是否跳动   |
+| ---------------------------- | -------------- | ------------ | -------------- |
+| `overflow-y: auto`           | 200px          | 196px        | 是（左移 4px） |
+| `+ scrollbar-gutter: stable` | 196px          | 196px        | 否             |
+| `overflow-y: scroll`         | 196px          | 196px        | 否（不推荐）   |
+
+`scrollbar-gutter` 与 `::-webkit-scrollbar { width }` **可以共存**：槽位宽度就是自定义滚动条宽度
+（4px），不会被退回系统宽度。会压制 `::-webkit-scrollbar` 的只有 `scrollbar-width` / `scrollbar-color`，
+所以本文档前面那条约束依然成立。
+
+> 不推荐用 `overflow-y: scroll` 换同样效果：它让滚动条与轨道永久可见，空列表也画一条无意义的空轨。
+>
+> 槽位常驻后，**同一列里与滚动容器平级对齐的元素（如 `.sb-task-list-header` 的切换胶囊）
+> 要把槽位宽度一起算进右侧留白**，否则它们会比任务行右探一个滚动条宽度。
+> 侧边栏的做法是把槽位提成令牌 `--sb-history-scroll-rail: var(--od-scrollbar-size)`，
+> 标题行写成 `calc(var(--sb-history-end-inset) + var(--sb-history-scroll-rail))`。
+>
+> **这条补偿是无条件的，跨平台要重新量。** 它假设滚动容器真的预留了槽位：只要槽位实际为 0
+> ——滚动条是覆盖式的（不占布局宽度，见上文 macOS），或该平台不支持 `scrollbar-gutter`——
+> 列表就不预留而标题行照加，会反过来内缩一个槽位宽，与 Windows 上的错位方向相反。
+> 上表全部是 win32 实测值，其它平台的槽位宽度请按目标平台重新量。
+>
+> 不必给这一点加 `var(--sb-history-scroll-rail, ...)` 之类的 fallback 兜底：标题行用的三个变量
+> （`--sb-content-start-inset` / `--sb-history-end-inset` / `--sb-history-scroll-rail`）都定义在
+> `.sb-task-container` 上、靠继承拿到，同生共死。实测把 header 移出该容器后 `padding-inline`
+> 整条失效变 0，单给 rail 兜底并不能救回来。
+
 ---
 
 ### 二级滚动条（Compact）：面板 / 弹窗 / 小区域

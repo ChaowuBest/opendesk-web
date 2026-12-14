@@ -51,8 +51,10 @@ import {
 import type { InteractionDeliveryChannel } from '../../../../../aikernel/interaction/delivery.js';
 import {
     INTERACTION_FAILED_TERMINAL_CAPABILITY,
+    PERMISSION_DEADLINE_CAPABILITY,
     parseAdvertisedInteractionCapability,
     parseAdvertisedInteractionFailedTerminalCapability,
+    parseAdvertisedPermissionDeadlineCapability,
     type OpenDeskInteractionCapabilityV1
 } from '../interaction/message-mapper.js';
 import {
@@ -199,6 +201,7 @@ export class MobileAcpAgentAdapter implements acp.Agent {
     private promptInFlight = false;
     private negotiatedInteractionCapability?: OpenDeskInteractionCapabilityV1;
     private negotiatedInteractionFailedTerminalCapability = false;
+    private negotiatedPermissionDeadlineCapability = false;
     private negotiatedSessionInvalidationCapability = false;
 
     constructor(
@@ -223,6 +226,10 @@ export class MobileAcpAgentAdapter implements acp.Agent {
             this.mobileInteractions &&
             parseAdvertisedInteractionFailedTerminalCapability(params.clientCapabilities?._meta)
         );
+        this.negotiatedPermissionDeadlineCapability = Boolean(
+            this.negotiatedInteractionCapability &&
+            parseAdvertisedPermissionDeadlineCapability(params.clientCapabilities?._meta)
+        );
         this.negotiatedSessionInvalidationCapability = Boolean(
             parseAdvertisedSessionInvalidationCapability(params.clientCapabilities?._meta)
         );
@@ -231,6 +238,9 @@ export class MobileAcpAgentAdapter implements acp.Agent {
             ...(this.negotiatedInteractionCapability ? { interaction: this.negotiatedInteractionCapability } : {}),
             ...(this.negotiatedInteractionFailedTerminalCapability
                 ? { interactionFailedTerminal: INTERACTION_FAILED_TERMINAL_CAPABILITY }
+                : {}),
+            ...(this.negotiatedPermissionDeadlineCapability
+                ? { permissionDeadline: PERMISSION_DEADLINE_CAPABILITY }
                 : {}),
             ...(this.negotiatedSessionInvalidationCapability
                 ? { sessionInvalidation: SESSION_INVALIDATION_CAPABILITY }
@@ -910,7 +920,8 @@ export class MobileAcpAgentAdapter implements acp.Agent {
             this.signal,
             services.answerAuthorizer,
             boundary,
-            (event) => this.diagnose({ code: event.type, errorName: event.errorName })
+            (event) => this.diagnose({ code: event.type, errorName: event.errorName }),
+            this.negotiatedPermissionDeadlineCapability
         );
     }
 

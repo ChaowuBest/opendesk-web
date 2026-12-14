@@ -2,12 +2,13 @@ import { describe, expect, test } from '@jest/globals';
 import { readFileSync } from 'node:fs';
 
 const preloadSource = readFileSync(new URL('../../../renderer/preload.js', import.meta.url), 'utf8');
-const registryElectronSource = readFileSync(
-    new URL('../../../main/applications/registry_electron.ts', import.meta.url),
+const sharedAppRegistrySource = readFileSync(
+    new URL('../../../main/handlers/application-registry.ts', import.meta.url),
     'utf8'
 );
 const rendererHtml = readFileSync(new URL('../../../renderer/index.html', import.meta.url), 'utf8');
 const mainSource = readFileSync(new URL('../../../main/main.ts', import.meta.url), 'utf8');
+const taskHandlerSource = readFileSync(new URL('../../../main/handlers/task-manager.ts', import.meta.url), 'utf8');
 
 function sourceBetween(source: string, start: string, end: string): string {
     const startIndex = source.indexOf(start);
@@ -21,17 +22,17 @@ describe('renderer fully-loaded guards', () => {
     test('starts the renderer immediately while exposing an early full-loading barrier', () => {
         expect(rendererHtml).toContain('src="./scripts/index.js"');
         expect(rendererHtml).not.toContain('bootstrap.ts');
-        expect(registryElectronSource).toContain("ipcMain.handle('applicationRegistry:ensureFullyLoaded'");
-        expect(preloadSource).toContain('ensureFullyLoaded: async () =>');
-        expect(registryElectronSource).toContain("ipcMain.handle('applicationRegistry:ensureApplicationLoaded'");
+        expect(sharedAppRegistrySource).toContain("register('applicationRegistry:ensureFullyLoaded'");
+        expect(preloadSource).toContain('ensureFullyLoaded: async (forTaskView = false) =>');
+        expect(sharedAppRegistrySource).toContain("register('applicationRegistry:ensureApplicationLoaded'");
         expect(preloadSource).toContain('ensureApplicationLoaded: async (bundleName) =>');
 
         const startupSource = mainSource.slice(mainSource.indexOf('async function startApplication'));
-        expect(
-            startupSource.indexOf(
-                'registerApplicationRegistryHandlers(ipcMain, ensureElectronFullyLoaded, ensureElectronApplicationLoaded)'
-            )
-        ).toBeLessThan(startupSource.indexOf('createWindow();'));
+        const regIndex = startupSource.search(
+            /\bregisterApplicationRegistryHandlers\(\s*ipcMain,\s*ensureElectronFullyLoaded,\s*ensureElectronApplicationLoaded\b/
+        );
+        expect(regIndex).toBeGreaterThanOrEqual(0);
+        expect(regIndex).toBeLessThan(startupSource.indexOf('createWindow();'));
     });
 
     test('opening one application only waits for that application', () => {
@@ -76,6 +77,7 @@ describe('renderer fully-loaded guards', () => {
             '// 先注册 renderer 首屏会调用的无状态 IPC'
         );
         expect(fullLoadingBarrier).toContain('ApplicationRegistry.ensureFullyLoaded()');
+        expect(fullLoadingBarrier).toContain('forTaskView ? ApplicationRegistry.waitForTaskViewResources()');
         expect(fullLoadingBarrier).toContain('initializePluginHost()');
         expect(fullLoadingBarrier).toContain('ensureBrowserReady()');
         expect(fullLoadingBarrier).toContain('registryWorkerReady');
@@ -118,6 +120,17 @@ describe('renderer fully-loaded guards', () => {
         expect(showIndex).toBeGreaterThanOrEqual(0);
     });
 
+    test('serves sidebar view preferences without waiting for workspace directory probes', () => {
+        expect(mainSource).toContain('registerTaskManagerHandlers(electronChannel');
+        const handler = sourceBetween(
+            taskHandlerSource,
+            "register('taskManager:getTaskView'",
+            "register('taskManager:saveCollapsedGroups'"
+        );
+        expect(handler).toContain('return getTaskView(');
+        expect(handler).not.toMatch(/\bawait\b/);
+    });
+
     test('waits only when opening task and application resources', () => {
         const openTaskSource = sourceBetween(
             rendererHtml,
@@ -125,9 +138,9 @@ describe('renderer fully-loaded guards', () => {
             'async function needsWizard'
         );
         expect(openTaskSource).toContain('if (taskId !== null)');
-        expect(openTaskSource.indexOf('await window.applicationRegistryAPI.ensureFullyLoaded()')).toBeLessThan(
-            openTaskSource.indexOf("document.createElement('task-view')")
-        );
+        const waitIndex = openTaskSource.indexOf('window.applicationRegistryAPI.ensureFullyLoaded(true)');
+        expect(waitIndex).toBeGreaterThanOrEqual(0);
+        expect(waitIndex).toBeLessThan(openTaskSource.indexOf("document.createElement('task-view')"));
 
         const backgroundTaskSource = sourceBetween(
             rendererHtml,

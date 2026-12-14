@@ -17,6 +17,7 @@ import { createSettingChangedDispatcher } from './settingChangedSubscription.js'
 import { createIpcChannelDispatcher } from './ipcChannelDispatcher.js';
 import { createAgentGateFloatingApi } from './agentGateFloatingApi.js';
 import { installMobileAccessPreload } from '../main/applications/mobileaccess/preload.js';
+import { exposeInspirationAPI } from '../main/applications/inspiration/preload.js';
 import {
     createHarmonyRuntimeEnvironment,
     getHarmonyBrowseRoots,
@@ -33,6 +34,21 @@ function resolveRendererHarmonyRuntime() {
     } catch (error) {
         console.warn('[HarmonyRuntime] Renderer metadata unavailable:', error);
         return null;
+    }
+}
+
+/**
+ * 宿主类型标记：对【所有 frame】一致生效（含 application.html 应用 iframe）。
+ * 应用 iframe 不暴露 systemInfo，renderer 侧据此区分「Electron 帧」与「Web 页面」，
+ * 避免靠嗅探 UA 判断。取值变化时需同步 src/renderer/scripts/web-preload.ts。
+ */
+const HOST_KIND_ELECTRON = 'electron';
+
+function setupHostKindMarker() {
+    try {
+        safeExposeInMainWorld('__opendeskHostKind', HOST_KIND_ELECTRON);
+    } catch (err) {
+        console.warn('[Preload] host kind marker expose failed:', err);
     }
 }
 
@@ -99,6 +115,7 @@ function setupClipboardBridgeEarly() {
         console.warn('[Preload] clipboard event bridge failed:', err);
     }
 }
+setupHostKindMarker();
 setupClipboardBridgeEarly();
 
 /**
@@ -135,7 +152,24 @@ function shouldExposeMainWindowAPIs() {
     return isMainFramePreload();
 }
 
+// 独立于 exposeTaskManagerAPI 之外，避免被主线 preload 守卫测试的沙箱截取执行
+function exposeInspirationBridge() {
+    exposeInspirationAPI({
+        expose: safeExposeInMainWorld,
+        invoke: (channel, ...args) => ipcRenderer.invoke(channel, ...args),
+        on: (channel, listener) => {
+            const handler = (_event, payload) => listener(payload);
+            ipcRenderer.on(channel, handler);
+            return () => ipcRenderer.removeListener(channel, handler);
+        }
+    });
+}
+
 function exposeTaskManagerAPI() {
+    /** @type {Map<string, string>} */
+    const taskViewHeartbeats = new Map();
+    /** @type {number | null} */
+    let taskViewHeartbeatTimer = null;
     /** @type {Map<string, Map<string, (toolName: string, args: any) => Promise<string>>>} */
     const taskwiseToolsetCallbacks = new Map();
     /** @type {Map<string, (...args: any[]) => void>} */
@@ -228,6 +262,24 @@ function exposeTaskManagerAPI() {
             }
             return result.data;
         },
+        saveCollapsedGroups: async (collapsedWorkspaceGroups, collapsedPinned) => {
+            const result = await ipcRenderer.invoke('taskManager:saveCollapsedGroups', {
+                // 缺省（无工作空间折叠记录）要保持字段缺失，不能退化成空数组
+                collapsed_workspace_groups: collapsedWorkspaceGroups,
+                collapsed_pinned: collapsedPinned
+            });
+            if (result.status !== 'ok') {
+                console.error('save collapsed groups failed', result.message);
+                throw new Error(result.message);
+            }
+        },
+        saveDefaultView: async (view) => {
+            const result = await ipcRenderer.invoke('taskManager:saveDefaultView', view);
+            if (result.status !== 'ok') {
+                console.error('save default view failed', result.message);
+                throw new Error(result.message);
+            }
+        },
         migrateLegacyFavorites: async (taskIds) => {
             const result = await ipcRenderer.invoke('taskManager:migrateLegacyFavorites', taskIds);
             if (result.status !== 'ok') {
@@ -289,8 +341,8 @@ function exposeTaskManagerAPI() {
             }
             return result.data;
         },
-        getFullTask: async (taskId) => {
-            const result = await ipcRenderer.invoke('taskManager:getFullTask', taskId);
+        getFullTask: async (taskId, subscriptionId) => {
+            const result = await ipcRenderer.invoke('taskManager:getFullTask', taskId, subscriptionId);
             if (result.status === 'ok') {
                 return result.data;
             } else {
@@ -300,6 +352,11 @@ function exposeTaskManagerAPI() {
                 throw err;
             }
         },
+        renewTaskViewMemory: (taskId, subscriptionId) =>
+            ipcRenderer.invoke('taskManager:renewTaskViewMemory', taskId, subscriptionId),
+        setTaskDraftPresence: (taskId, present, scope) =>
+            ipcRenderer.invoke('taskManager:setTaskDraftPresence', taskId, present, scope),
+        reconcileTaskDrafts: (taskIds, scope) => ipcRenderer.invoke('taskManager:reconcileTaskDrafts', taskIds, scope),
         getTaskInfo: async (taskId) => {
             const result = await ipcRenderer.invoke('taskManager:getTaskInfo', taskId);
             if (result.status === 'ok') {
@@ -376,8 +433,8 @@ function exposeTaskManagerAPI() {
             }
             return result.data;
         },
-        subscribeTaskUpdate: async (taskId, callback) => {
-            const result = await ipcRenderer.invoke('taskManager:subscribeTaskUpdate', taskId);
+        subscribeTaskUpdate: async (taskId, callback, fromTaskView = false, heartbeatFromThisFrame = true) => {
+            const result = await ipcRenderer.invoke('taskManager:subscribeTaskUpdate', taskId, fromTaskView);
             if (result.status !== 'ok') {
                 console.error('subscribing task update failed', result.message);
                 throw new Error(result.message);
@@ -387,15 +444,25 @@ function exposeTaskManagerAPI() {
             ipcRenderer.on(`taskManager:taskUpdate:${subscriptionId}`, (event, ...args) => {
                 callback(...args);
             });
+            if (fromTaskView === true && heartbeatFromThisFrame) {
+                taskViewHeartbeats.set(subscriptionId, taskId);
+                taskViewHeartbeatTimer ??= window.setInterval(() => {
+                    ipcRenderer.send('taskManager:taskViewHeartbeat', [...taskViewHeartbeats]);
+                }, 60_000);
+            }
             return subscriptionId;
         },
         unsubscribeTaskUpdate: async (taskId, subscriptionId) => {
+            if (taskViewHeartbeats.delete(subscriptionId) && taskViewHeartbeats.size === 0) {
+                window.clearInterval(taskViewHeartbeatTimer);
+                taskViewHeartbeatTimer = null;
+            }
+            ipcRenderer.removeAllListeners(`taskManager:taskUpdate:${subscriptionId}`);
             const result = await ipcRenderer.invoke('taskManager:unsubscribeTaskUpdate', taskId, subscriptionId);
             if (result.status !== 'ok') {
                 console.error('unsubscribing task update failed', result.message);
                 throw new Error(result.message);
             }
-            ipcRenderer.removeAllListeners(`taskManager:taskUpdate:${subscriptionId}`);
             console.info('unsubscribing task update for task', taskId, subscriptionId);
         },
         getTaskList: async () => {
@@ -516,6 +583,7 @@ function exposeTaskManagerAPI() {
             }
             return result.data;
         },
+        submitMessageResult: (taskId, message) => ipcRenderer.invoke('taskManager:submitMessage', taskId, message),
         continueFromMessage: async (taskId, messageId) => {
             const result = await ipcRenderer.invoke('taskManager:continueFromMessage', taskId, messageId);
             if (result.status !== 'ok') {
@@ -635,11 +703,15 @@ function exposeTaskManagerAPI() {
     // askUser 使用事件广播模式，每个 task-view 中的组件都可以按 taskId 过滤
     const askUserRequestCallbacks = new Set();
     const askUserDismissCallbacks = new Set();
+    const askUserDeadlineCallbacks = new Set();
     ipcRenderer.on('askUser:request', (_event, requestId, data) => {
         for (const cb of askUserRequestCallbacks) cb(requestId, data);
     });
     ipcRenderer.on('askUser:dismiss', (_event, requestId) => {
         for (const cb of askUserDismissCallbacks) cb(requestId);
+    });
+    ipcRenderer.on('askUser:deadline', (_event, requestId, expiresAt) => {
+        for (const cb of askUserDeadlineCallbacks) cb(requestId, expiresAt);
     });
     safeExposeInMainWorld('askUserAPI', {
         onAskUserRequest: (callback) => {
@@ -654,8 +726,18 @@ function exposeTaskManagerAPI() {
         offAskUserDismiss: (callback) => {
             askUserDismissCallbacks.delete(callback);
         },
+        onAskUserDeadline: (callback) => {
+            askUserDeadlineCallbacks.add(callback);
+        },
+        offAskUserDeadline: (callback) => {
+            askUserDeadlineCallbacks.delete(callback);
+        },
         respondAskUser: (requestId, response) => {
             ipcRenderer.send('askUser:response', requestId, response);
+        },
+        // 用户在面板上开始操作（输入、点选、切换问题）：主进程据此重置等待时限
+        notifyAskUserActivity: (requestId) => {
+            ipcRenderer.send('askUser:activity', requestId);
         }
     });
 
@@ -1247,6 +1329,7 @@ function exposeInteractiveTerminalAPI() {
 
 exposeApplicationAPI();
 exposeInteractiveTerminalAPI();
+exposeInspirationBridge();
 exposeTaskManagerAPI();
 exposeFSAPI();
 exposeOfficeHostAPI();
@@ -1646,6 +1729,47 @@ if (shouldExposeMainWindowAPIs()) {
         },
         getProviderTemplates: async () => {
             const result = await ipcRenderer.invoke('setting:getProviderTemplates');
+            if (result.status !== 'ok') {
+                throw new Error(result.message);
+            }
+            return result.data;
+        },
+        openExternal: async (url) => {
+            const result = await ipcRenderer.invoke('setting:openExternal', url);
+            if (result.status !== 'ok') {
+                throw new Error(result.message);
+            }
+        },
+        listModelAuthProviders: async () => {
+            const result = await ipcRenderer.invoke('modelauth:listProviders');
+            if (result.status !== 'ok') {
+                throw new Error(result.message);
+            }
+            return result.data;
+        },
+        startModelAuthLogin: async (providerId, methodId) => {
+            const result = await ipcRenderer.invoke('modelauth:startLogin', providerId, methodId);
+            if (result.status !== 'ok') {
+                throw new Error(result.message);
+            }
+            return result.data;
+        },
+        pollModelAuthLogin: async (flowId) => {
+            const result = await ipcRenderer.invoke('modelauth:pollLogin', flowId);
+            if (result.status !== 'ok') {
+                throw new Error(result.message);
+            }
+            return result.data;
+        },
+        cancelModelAuthLogin: async (flowId) => {
+            const result = await ipcRenderer.invoke('modelauth:cancelLogin', flowId);
+            if (result.status !== 'ok') {
+                throw new Error(result.message);
+            }
+            return result.data;
+        },
+        logoutModelAuthProvider: async (providerId) => {
+            const result = await ipcRenderer.invoke('modelauth:logout', providerId);
             if (result.status !== 'ok') {
                 throw new Error(result.message);
             }
@@ -2083,8 +2207,8 @@ if (shouldExposeMainWindowAPIs()) {
     });
 
     safeExposeInMainWorld('applicationRegistryAPI', {
-        ensureFullyLoaded: async () => {
-            const result = await ipcRenderer.invoke('applicationRegistry:ensureFullyLoaded');
+        ensureFullyLoaded: async (forTaskView = false) => {
+            const result = await ipcRenderer.invoke('applicationRegistry:ensureFullyLoaded', forTaskView);
             if (result.status !== 'ok') {
                 throw new Error(result.message);
             }

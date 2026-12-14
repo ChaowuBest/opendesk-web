@@ -12,6 +12,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { normalizeVirtualDrivePath } from '../../common/utils/path.js';
 import { cleanPathInput } from '../../utils/path.js';
 
 export interface TextFilePreview {
@@ -128,13 +129,12 @@ export async function listWorkspaceEntries(
     });
 }
 
-export function resolveWorkspaceFilePath(
-    filePath: string,
-    workspace: string,
-    toHostPath: (value: string) => string = (value) => value
-): string {
+export function resolveWorkspaceFilePath(filePath: string, workspace: string): string {
     requirePath(filePath, 'filePath');
-    let resolved = toHostPath(cleanPathInput(filePath));
+    // 与 markdown 文件胶囊同一口径：先把虚拟盘符视图路径还原为宿主盘符路径
+    // （MSYS "/c/..."、WSL "/mnt/c/..."、Dynobox automount "/C/..."）。否则 Windows 上
+    // path.resolve 会把它挂到工作空间所在盘根下（"/c/foo" → "C:/c/foo"），打开文件时误报不存在。
+    let resolved = normalizeVirtualDrivePath(cleanPathInput(filePath), process.platform === 'win32');
     if (resolved.startsWith('~')) resolved = path.join(os.homedir(), resolved.slice(1));
     return path.resolve(workspace, resolved).replace(/\\/g, '/');
 }

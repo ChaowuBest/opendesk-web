@@ -20,8 +20,11 @@ const applicationWindowSource = readFileSync(
     new URL('../../../renderer/application_window.html', import.meta.url),
     'utf8'
 );
-const sidebarSource = readFileSync(new URL('../../../renderer/components/sidebar.js', import.meta.url), 'utf8');
 const mainSource = readFileSync(new URL('../../../main/main.ts', import.meta.url), 'utf8');
+const electronWindowSource = readFileSync(
+    new URL('../../../main/handlers/electron/window.ts', import.meta.url),
+    'utf8'
+);
 const zhCnSource = readFileSync(new URL('../../../locale/zh-cn.ts', import.meta.url), 'utf8');
 const enUsSource = readFileSync(new URL('../../../locale/en-us.ts', import.meta.url), 'utf8');
 
@@ -241,15 +244,12 @@ describe('应用启动加载占位', () => {
         expect(noBundleSource).toContain('finishLoading();');
     });
 
-    test('浏览器应用不提供"在新窗口中打开"（webview 在 iframe 内不可用）', () => {
+    test('主进程拒绝在独立窗口打开浏览器应用（webview 在 iframe 内不可用）', () => {
         // 独立窗口里只能挂 iframe，浏览器应用必须内联挂载在主窗口，
         // 否则用户会看到 15s 的"正在加载应用…"后接一个坏掉的页面
-        expect(sidebarSource).toContain("if (bundleName !== 'browser') {");
-        // 菜单项缺失时 querySelector 返回 null，绑定必须容忍
-        expect(sidebarSource).toContain('menu.querySelector(\'[data-action="new-window"]\')?.addEventListener(');
-        // IPC 侧也拒绝，避免插件 / 应用代理等其它调用方开出坏窗口
-        expect(mainSource).toContain("if (bundleName === 'browser') {");
-        expect(mainSource).toContain('browser application does not support separate window');
+        expect(mainSource).toContain('registerElectronWindowControlHandlers(ipcMain');
+        expect(electronWindowSource).toContain("if (bundleName === 'browser') {");
+        expect(electronWindowSource).toContain('browser application does not support separate window');
     });
 
     test('三个宿主的启动占位统一使用 content-loading-view 组件', () => {

@@ -210,8 +210,24 @@ function isPathPotentiallyUnder(pattern: string, workspace: string): boolean {
  * 设备节点的 allow 规则。
  *
  * /dev/stdin, /dev/stdout, /dev/stderr, /dev/null, /dev/zero, /dev/urandom 等
- * 是工具链（如 shell 命令、进程管道）的基本依赖，所有模式都应无条件允许访问。
+ * 是工具链（如 shell 命令、进程管道）的基本依赖，各模式的基础规则都应允许访问
+ * （readonly 模式的 `**` write deny 优先级更高，仍会拦住写入）。
  * Windows 上这些路径不存在，但规则添加了也无副作用。
+ *
+ * 其余为进程级设备节点，放通以免逐条命令弹窗：
+ * - /dev/binder、/dev/ashmem：OpenHarmony 的 binder IPC 与匿名共享内存节点，
+ *   git 等系统库启动即访问 binder（弹窗表现为"executeZsh 请求编辑文件 /dev/binder"）；
+ * - /dev/ptmx、/dev/pts/**：伪终端，script / expect / tmux / node-pty / Python pty
+ *   等交互式工具必需，缺了在沙箱内表现为命令无输出；
+ * - /dev/full：写满即 ENOSPC 的测试节点，不承载任何数据；
+ * - /dev/console：内核控制台（native 内建与沙箱策略均已放行，保持口径一致）。
+ *
+ * 本清单被所有模式复用（含 Plan/Explore 等只读模式：工作空间外的隐式 ask 等价于
+ * 自动拒绝），因此只收"单点设备或设备树"，不要放能承载普通文件的路径。
+ * /dev/shm 虽然同样无持久化面，但它是可落文件的 tmpfs，属临时目录语义——由
+ * getAllTempDirs() 放行，只作用于默认模式，避免只读模式获得空间外写文件能力。
+ *
+ * 真实访问权限仍由内核 DAC/SELinux 管控，此处只消除弹窗，不扩大可访问面。
  */
 const DEVICE_NODE_PATTERNS = [
     '/dev/stdin',
@@ -219,9 +235,15 @@ const DEVICE_NODE_PATTERNS = [
     '/dev/stderr',
     '/dev/null',
     '/dev/zero',
+    '/dev/full',
     '/dev/random',
     '/dev/urandom',
     '/dev/tty',
+    '/dev/console',
+    '/dev/binder',
+    '/dev/ashmem',
+    '/dev/ptmx',
+    '/dev/pts/**',
     '/dev/fd/**',
     '/proc/self/fd/**'
 ];

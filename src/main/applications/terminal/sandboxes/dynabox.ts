@@ -52,7 +52,13 @@ export function resolveWindowsSandboxExecutable(): string | null {
     return fs.existsSync(executable) ? executable : null;
 }
 
-/** Map a host drive path to the stable root-relative path exposed by --automount. */
+/**
+ * Map a host drive path to the stable root-relative path exposed by --automount.
+ *
+ * 反向映射（沙箱内视图 "/C/foo" 还原为宿主 "C:/foo"）见 common/utils/path.ts 的
+ * `normalizeVirtualDrivePath`，两者互为逆运算：改分隔符、盘符大小写或挂载段格式时
+ * 必须两处同步，否则产物路径会在「模型看到」与「点击打开」之间对不上。
+ */
 export function mapHostPathToSandboxRoot(value: string): string | null {
     const normalized = path.win32.normalize(value.replace(/\//g, '\\'));
     const drivePath = /^([A-Za-z]):\\(.*)$/.exec(normalized);

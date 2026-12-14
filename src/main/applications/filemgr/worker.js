@@ -65,7 +65,7 @@ import {
 } from './search/indexed.js';
 import { extractText as extractFileTextFromParser } from './parser/extract.js';
 import { FSEntrySchema } from './setting.js';
-import { resolveDriveRootPath } from './utils.js';
+import { resolveDriveRootPath, yieldToEventLoop } from './utils.js';
 
 export const FILE_ATTRIBUTE_CONCURRENCY = 64;
 export const DIRECTORY_READ_CONCURRENCY = 8;
@@ -516,7 +516,7 @@ class FSScanner {
                 followSymbolicLinks: false,
                 absolute: true,
                 caseSensitiveMatch: false,
-                ignore: this.entry.exclude_patterns
+                ignore: [...(this.entry.exclude_patterns ?? []), '**/~$*.{doc,docx,xls,xlsx,ppt,pptx}']
             },
             {
                 shouldStop: () => this._stopped || this._shouldYield(),
@@ -609,6 +609,8 @@ class FSScanner {
                     failedCount += result.failed;
                     this._collectFailures(result.failures);
                     batch = [];
+                    // 同步索引写入完成后，让排队的请求有机会执行。
+                    await yieldToEventLoop();
                     if (this._stopped || this._shouldYield()) {
                         logger.info(`[filemgr] scan ${this.root}: yielding after batch`);
                         return;
@@ -671,6 +673,10 @@ class FSScanner {
                         return true;
                     }
                 }
+                // 先处理已排队的请求，尤其是可能取消本次扫描的控制请求。
+                await yieldToEventLoop();
+                if (this._stopped || this._shouldYield()) return;
+                // 已开始的清理跑完所有批次，随后再决定是否提交本轮扫描状态。
                 await this.storage.removeDeletedFiles(this.root, scannedPaths, {
                     activeRoots: this._getActiveRoots(),
                     failedDirectories
@@ -942,7 +948,23 @@ class FileManagerWorker extends BaseWorker {
 
     async _emitStatusChanged(reason) {
         try {
-            const snapshot = await this.getFileSystemStatus();
+            const periodic = reason === 'tick';
+            const previous = this._lastStatusRead;
+            if (periodic) {
+                const entries = this._getVisibleConfigEntries();
+                if (entries.length && entries.every(({ root }) => this.storage?.scannerState?.roots?.[root]?.paused))
+                    return;
+                if (
+                    previous &&
+                    previous.context.completeProgress !== false &&
+                    Date.now() - previous.generatedAt < 60_000 &&
+                    this._isStatusCountsContextCurrent(previous.context, true)
+                ) {
+                    this.callApp('publishStatusChanged', { reason, snapshot: previous.snapshot });
+                    return;
+                }
+            }
+            const snapshot = periodic ? await this._refreshStatus(true) : await this.getFileSystemStatus();
             const context = this._statusCountsContexts?.get(snapshot);
             if (context && !this._isStatusCountsContextCurrent(context)) return;
             this.callApp('publishStatusChanged', { reason, snapshot });
@@ -962,7 +984,7 @@ class FileManagerWorker extends BaseWorker {
         });
     }
 
-    _startStatusTick(intervalMs = 30_000) {
+    _startStatusTick(intervalMs = 60_000) {
         if (this._statusTickHandle) return;
         this._statusTickHandle = setInterval(() => {
             if (!this.storage) return;
@@ -1841,7 +1863,6 @@ class FileManagerWorker extends BaseWorker {
             alerts: this._buildAlerts(status, null),
             sources,
             totals: null,
-            storage_stats: null,
             last_rebuild_event: this.storage?.scannerState?.last_rebuild_event ?? null,
             scanners: [],
             storage: null,
@@ -1868,14 +1889,17 @@ class FileManagerWorker extends BaseWorker {
             readonly: this._readonlyMode,
             entries,
             entriesKey: JSON.stringify(entries),
-            counts:
-                process.platform === 'openharmony'
-                    ? this.storage?.capturePerRootCountsSnapshot?.(entries.map((entry) => entry.root))
-                    : null
+            pausedKey: JSON.stringify(
+                entries.map(({ root }) => Boolean(this.storage?.scannerState?.roots?.[root]?.paused))
+            ),
+            progressVersion:
+                this.storage?.isStatusReadAvailable?.() === false
+                    ? null
+                    : this.storage?.capturePerRootCountsSnapshot?.(entries.map(({ root }) => root))
         };
     }
 
-    _isStatusCountsContextCurrent(context) {
+    _isStatusCountsContextCurrent(context, checkProgress = process.platform === 'openharmony') {
         return (
             this.storage === context.owner &&
             this.storage?.storage === context.holder &&
@@ -1885,18 +1909,30 @@ class FileManagerWorker extends BaseWorker {
             this._computeMode(context.status) === context.mode &&
             this._readonlyMode === context.readonly &&
             JSON.stringify(this._getVisibleConfigEntries()) === context.entriesKey &&
-            (!context.counts || this.storage.isPerRootCountsSnapshotCurrent(context.counts))
+            JSON.stringify(
+                context.entries.map(({ root }) => Boolean(this.storage?.scannerState?.roots?.[root]?.paused))
+            ) === context.pausedKey &&
+            (!checkProgress ||
+                !context.progressVersion ||
+                this.storage.isPerRootCountsSnapshotCurrent(context.progressVersion))
         );
     }
 
     async getFileSystemStatus() {
+        return this._refreshStatus(false);
+    }
+
+    async _refreshStatus(periodic) {
+        const sequence = (this._statusReadSequence = (this._statusReadSequence ?? 0) + 1);
         for (let attempt = 0; attempt < 2; attempt++) {
             const context = this._captureStatusCountsContext();
             try {
-                const snapshot = await this._readFileSystemStatus(context);
+                const snapshot = await this._readFileSystemStatus(context, periodic);
                 if (!this._isStatusCountsContextCurrent(context)) throw new PerRootCountsInvalidatedError();
                 this._statusCountsContexts ??= new WeakMap();
                 this._statusCountsContexts.set(snapshot, context);
+                if (sequence > (this._lastStatusRead?.sequence ?? 0))
+                    this._lastStatusRead = { snapshot, context, sequence, generatedAt: Date.now() };
                 return snapshot;
             } catch (error) {
                 const failure = this._isStatusCountsContextCurrent(context)
@@ -1907,7 +1943,7 @@ class FileManagerWorker extends BaseWorker {
         }
     }
 
-    async _readFileSystemStatus(context = null) {
+    async _readFileSystemStatus(context = null, periodic = false) {
         const owner = context ? context.owner : this.storage;
         const status = context ? context.status : this._getEffectiveStatus();
         const mode = this._computeMode(status);
@@ -1923,16 +1959,35 @@ class FileManagerWorker extends BaseWorker {
         const storageStatus = owner ? await owner.getStatus() : null;
         if (context && !this._isStatusCountsContextCurrent(context)) throw new PerRootCountsInvalidatedError();
 
-        // Degraded snapshot when the store is unavailable: owner null (pre-init), or
-        // readonly-deferred (open_failed / missing_base_index) where FSStorage exists but its
-        // inner store is null so getStatus() returns null. Without this guard, building
-        // storage_stats below dereferences null ("Cannot read properties of null (db_size)").
+        // A deferred or closing store still exposes scanner state.
         if (!owner || !storageStatus) {
             return this._buildLightweightStatusSnapshot({ status, platform, isOpenHarmony, homePath });
         }
         const entries = context ? context.entries : this._getVisibleConfigEntries();
         const roots = entries.map((entry) => entry.root);
-        const perRootCounts = await owner.getPerRootCounts(roots);
+        const previous = this._lastStatusRead?.context;
+        const perRootCounts = new Map();
+        if (periodic && previous?.owner === owner && previous.holder === context.holder && previous.countsByRoot) {
+            for (const [root, version] of previous.progressVersion?.contexts ?? []) {
+                if (
+                    owner.scannerState.roots[root]?.paused &&
+                    previous.countsByRoot.has(root) &&
+                    owner.isPerRootCountsContextCurrent(root, version)
+                ) {
+                    perRootCounts.set(root, previous.countsByRoot.get(root));
+                }
+            }
+        }
+        const missing = roots.filter((root) => !perRootCounts.has(root));
+        if (missing.length) {
+            for (const [root, counts] of await owner.getPerRootCounts(missing)) perRootCounts.set(root, counts);
+        }
+        if (context) {
+            context.countsByRoot = isOpenHarmony
+                ? new Map([...perRootCounts].filter(([, counts]) => !counts.estimated))
+                : perRootCounts;
+            context.completeProgress = context.countsByRoot.size === perRootCounts.size;
+        }
         const defaultWorkspace = this._getDefaultWorkspace();
         const workspaceRoot = this._findWorkspaceRoot(
             defaultWorkspace,
@@ -1991,15 +2046,6 @@ class FileManagerWorker extends BaseWorker {
                       pending_count: sources.reduce((sum, source) => sum + source.pending_count, 0),
                       last_embedding_task_at: owner.scannerState.last_embedding_task_at
                   };
-        const storageStats =
-            mode === null
-                ? null
-                : {
-                      db_size: storageStatus.db_size,
-                      vecdb_size: storageStatus.vecdb_size,
-                      chunk_size: storageStatus.chunk_size
-                  };
-
         return {
             status,
             mode,
@@ -2007,7 +2053,6 @@ class FileManagerWorker extends BaseWorker {
             alerts: this._buildAlerts(status, mode, storageStatus),
             sources,
             totals,
-            storage_stats: storageStats,
             full_text: {
                 ...(owner.getFullTextState?.() ?? { available: false }),
                 done: sources.reduce((sum, source) => sum + (source.full_text?.done ?? 0), 0),

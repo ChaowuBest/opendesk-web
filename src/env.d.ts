@@ -72,6 +72,13 @@ declare module 'marked-katex-extension' {
  */
 declare module 'search-index';
 
+declare module 'proper-lockfile' {
+    const lockfile: {
+        lockSync(file: string, options?: { realpath?: boolean; stale?: number }): () => void;
+    };
+    export default lockfile;
+}
+
 /**
  * vite 的 import.meta.glob 在构建期展开为模块表；类型检查只需将其视为
  * path → 异步 loader 的记录（renderer 脚本以 tsc 检查、以 vite 构建）。

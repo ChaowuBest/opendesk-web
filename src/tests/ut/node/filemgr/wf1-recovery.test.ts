@@ -1785,7 +1785,7 @@ for (const control of ['embedding', 'refresh', 'readonly-refresh', 'recovery-ref
         if (control === 'readonly-refresh') assert.equal(result.warning, WARNINGS.READONLY_MODE);
         assert.equal(result.data.mode, null);
         assert.equal(result.data.totals, null);
-        assert.equal(result.data.storage_stats, null);
+        assert.equal('storage_stats' in result.data, false);
         assert.ok(result.data.sources.every((source: any) => source.full_text === undefined));
         if (!['recovery-refresh', 'reset-refresh'].includes(control)) assert.equal(worker.storage, fss);
     });
@@ -1832,7 +1832,7 @@ for (const state of ['readonly', 'initializing', 'error', 'no-storage']) {
             assert.equal(fail.mock.callCount(), 0);
             assert.equal(result.data.mode, null);
             assert.equal(result.data.totals, null);
-            assert.equal(result.data.storage_stats, null);
+            assert.equal('storage_stats' in result.data, false);
             assert.ok(result.data.sources.every((source: any) => source.full_text === undefined));
             assert.equal(worker.storage, state === 'no-storage' ? null : fss);
             assert.equal(worker._initSeq, state === 'initializing' ? seq + 1 : seq);

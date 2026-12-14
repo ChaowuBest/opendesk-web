@@ -57,6 +57,8 @@ function fixture() {
         model: 'old',
         reasoningEffort: 'high',
         currentLocale: 'zh-CN',
+        withTaskMemoryRetained: async <T>(operation: () => Promise<T>) => operation(),
+        withTaskInputRetained: async <T>(operation: () => Promise<T>, _onUnavailable?: () => T) => operation(),
         rebuildSystemPrompt: jest.fn(async () => {
             events.push('prompt');
         }),
@@ -103,6 +105,16 @@ describe('shared GUI task operations', () => {
         jest.clearAllMocks();
     });
 
+    test('a retried submission joins the in-flight request and reuses its confirmed outcome', async () => {
+        const { task, manager } = fixture();
+        const details = { message: 'hello', submissionId: '3c32988b-9eb2-45a6-9c6a-a54ac0fde506' };
+        const submit = () => submitGuiTaskMessage(manager as unknown as TaskManagerState, 'task-1', details);
+
+        await expect(Promise.all([submit(), submit()])).resolves.toEqual([{ status: 'ok' }, { status: 'ok' }]);
+        await expect(submit()).resolves.toEqual({ status: 'ok' });
+        expect(task.submitUserMessage).toHaveBeenCalledTimes(1);
+    });
+
     test('creates after application readiness and publishes only after the complete harness initialization', async () => {
         const { task, manager, host } = fixture();
         const result = await createGuiTask(
@@ -115,6 +127,16 @@ describe('shared GUI task operations', () => {
         expect(manager.createTask).toHaveBeenCalledWith(undefined, { internal: true, taskName: 'Review' });
         expect(createForMode).toHaveBeenCalledWith('/workspace', plan);
         expect(task).toMatchObject({ workspace: '/workspace', activeModeId: 'plan', allowedTools: ['plan'] });
+    });
+
+    test('a retried creation shares the pending task and its acknowledged task ID', async () => {
+        const { manager, host } = fixture();
+        const request = { creationId: '8e147ab9-4b6f-45d5-9d1d-44f969596787' };
+        const create = () => createGuiTask(manager as unknown as TaskManagerState, request, host as never);
+        const receipt = { status: 'ok', data: 'task-1' };
+        await expect(Promise.all([create(), create()])).resolves.toEqual([receipt, receipt]);
+        await expect(create()).resolves.toEqual(receipt);
+        expect(manager.createTask).toHaveBeenCalledTimes(1);
     });
 
     test('rejects a disconnected node before creating a task', async () => {
@@ -254,7 +276,17 @@ describe('shared GUI task operations', () => {
         manager.getTask.mockReturnValueOnce(undefined as never);
         expect(
             await submitGuiTaskMessage(manager as unknown as TaskManagerState, 'missing', { message: 'no' })
-        ).toEqual({ status: 'error', message: 'task missing not found' });
+        ).toMatchObject({ status: 'error', messageKey: 'chat.submit.taskUnavailable' });
+    });
+
+    test('reports input admission failure as a structured submit error', async () => {
+        const { task, manager } = fixture();
+        jest.spyOn(task, 'withTaskInputRetained').mockImplementation(async (_operation, onUnavailable) => {
+            return onUnavailable!();
+        });
+        const result = await submitGuiTaskMessage(manager as unknown as TaskManagerState, 'task-1', { message: 'no' });
+        expect(result).toMatchObject({ status: 'error', messageKey: 'chat.submit.taskUnavailable' });
+        expect(task.submitUserMessage).not.toHaveBeenCalled();
     });
 
     test('unsupported attachments retain localized feedback and prevent submission', async () => {

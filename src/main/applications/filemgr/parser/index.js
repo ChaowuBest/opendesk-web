@@ -15,7 +15,14 @@
  */
 
 import { extractText } from './extract.js';
-import { chunkBasic, chunkStructured, chunkSemantic } from './chunk.js';
+import {
+    chunkBasic,
+    chunkStructured,
+    chunkSemantic,
+    resolveFormat,
+    tableSampleCharBudget,
+    tableSampleLineCount
+} from './chunk.js';
 
 /**
  * 解析文件内容并分块
@@ -31,7 +38,26 @@ import { chunkBasic, chunkStructured, chunkSemantic } from './chunk.js';
 export async function parseAndChunk(filePath, options = {}, embedFn) {
     const { isChunk = true, level = 'structured', ...chunkOptions } = options;
 
-    const text = await extractText(filePath);
+    const format = isChunk && level !== 'basic' ? resolveFormat(filePath) : undefined;
+    if (format === null || format === 'filename') {
+        return { filePath, ...chunkStructured(null, filePath, chunkOptions) };
+    }
+
+    // 表格索引只取样本行（行数由 chunk 参数决定），读取量不随表的总行数增长；
+    // 解压预算由 extractText 内部按「是否会把整表读进内存」判定，这里不重复预检。
+    //
+    // maxChars 同样是必需的上限：摘要最终只保留 TABLE_ABSTRACT_MAX_CHARS 量级的文本，
+    // 但没有 maxChars 时 extractText 会把每个 sheet 的所有样本行拼成完整字符串，
+    // 内存随「sheet 数 × 单 sheet 样本」线性增长（实测 32 个 sheet × 30MB 的表格
+    // 能把 RSS 推到 1GB 以上并 OOM）。
+    const indexLimits =
+        format === 'xlsx'
+            ? {
+                  maxRowsPerSheet: 1 + tableSampleLineCount(chunkOptions),
+                  maxChars: tableSampleCharBudget(chunkOptions)
+              }
+            : undefined;
+    const text = await extractText(filePath, { indexLimits });
 
     if (!isChunk) {
         return { filePath, text };

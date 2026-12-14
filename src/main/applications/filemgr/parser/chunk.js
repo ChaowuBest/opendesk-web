@@ -16,11 +16,34 @@
 import path from 'path';
 import { chunk as llmChunk } from 'llm-chunk';
 import { LLM } from '../../../aikernel/llm.js';
+import { SPREADSHEET_DEFAULT_INDEX_CHARS } from './spreadsheet-limits.js';
 
 const TABLE_ABSTRACT_MAX_CHARS = 2000;
 const TABLE_ABSTRACT_MAX_COLUMNS = 80;
 const TABLE_ABSTRACT_MAX_CELL_CHARS = 80;
 const TABLE_ABSTRACT_TRUNCATED_MARKER = '\n...[已截断]';
+
+export function tableSampleLineCount(options = {}) {
+    const count = options.maxAbstractLines;
+    return Number.isFinite(count) && count > 0 ? Math.floor(count) : 10;
+}
+
+/**
+ * 表格索引文本的字符预算（整份文件的全局上限，不是每 sheet）。
+ *
+ * 摘要侧最终只消费 TABLE_ABSTRACT_MAX_CHARS 量级的文本，但提取阶段若无上限，
+ * 会把每个 sheet 的所有样本行拼成完整字符串：内存随「sheet 数 × 单 sheet 样本」
+ * 线性增长（实测 32 个 sheet × 30MB 的表格能把 RSS 推到 1GB 以上并 OOM）。
+ *
+ * 预算按「单行最坏长度 × 行数」再留数量级余量给出，与 sheet 数无关：
+ * 超出后 extractText 会停止追加，剩余 sheet 不再计入索引文本。
+ */
+export function tableSampleCharBudget(options = {}) {
+    const lines = tableSampleLineCount(options) + 1;
+    // 单行最坏长度：列数上限 × 单元格字符上限，再乘 2 留出分隔符余量
+    const worstLine = TABLE_ABSTRACT_MAX_COLUMNS * TABLE_ABSTRACT_MAX_CELL_CHARS * 2;
+    return Math.min(SPREADSHEET_DEFAULT_INDEX_CHARS, Math.max(TABLE_ABSTRACT_MAX_CHARS, worstLine * lines));
+}
 
 async function getBatchEmbedFn() {
     return LLM.batchEmbed.bind(LLM);
@@ -33,7 +56,7 @@ async function getBatchEmbedFn() {
  * @param {string} filePath
  * @returns {'prose'|'markdown'|'slides'|'code'|'csv'|'xlsx'|'filename'|null}
  */
-function resolveFormat(filePath) {
+export function resolveFormat(filePath) {
     const ext = path.extname(filePath).slice(1).toLowerCase();
     if (['pdf', 'doc', 'docx', 'odt', 'ods', 'txt'].includes(ext)) return 'prose';
     if (ext === 'md') return 'markdown';
@@ -417,8 +440,7 @@ function truncateTableAbstract(text, maxChars = TABLE_ABSTRACT_MAX_CHARS) {
  */
 function summarizeCsv(text, options = {}) {
     const normalized = normalize(text);
-    const maxAbstractLines =
-        typeof options.maxAbstractLines === 'number' && options.maxAbstractLines > 0 ? options.maxAbstractLines : 10;
+    const maxAbstractLines = tableSampleLineCount(options);
 
     const lines = normalized.split('\n').filter((l) => l.trim());
     if (lines.length === 0) return [];
@@ -445,8 +467,7 @@ function summarizeCsv(text, options = {}) {
  */
 function summarizeXlsx(text, options = {}) {
     const normalized = normalize(text);
-    const maxAbstractLines =
-        typeof options.maxAbstractLines === 'number' && options.maxAbstractLines > 0 ? options.maxAbstractLines : 10;
+    const maxAbstractLines = tableSampleLineCount(options);
 
     const lines = normalized.split('\n').filter((l) => l.trim());
     if (lines.length === 0) return [];

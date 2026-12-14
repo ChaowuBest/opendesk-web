@@ -94,13 +94,20 @@ type ProxyToolCallResult = {
     error?: string;
 };
 
+type ProxyCancelTaskSubscription = {
+    channel: typeof CHANNEL;
+    type: 'cancelTaskSubscription';
+    requestId: string;
+};
+
 const pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; timeoutId: number }>();
 const pendingStreams = new Map<
     string,
     { callback: (chunk: unknown) => void; resolve: () => void; reject: (e: Error) => void; timeoutId: number }
 >();
 const taskUpdateCallbacks = new Map<string, (progress: unknown) => void>();
-const taskSubscriptionRequests = new Map<string, string>();
+const pendingTaskSubscriptions = new Set<string>();
+const taskSubscriptionRequests = new Map<string, { requestId: string; taskId: string; heartbeatTimer?: number }>();
 const toolsetCallbacks = new Map<string, (toolName: string, args: unknown) => unknown>();
 const toolsetCallbackIds = new Map<string, string>();
 const pendingToolCalls = new Map<
@@ -186,6 +193,21 @@ function installProxyListener(): void {
         return;
     }
     (window as Window & { __odFrameProxyListener?: boolean }).__odFrameProxyListener = true;
+    window.addEventListener('pagehide', (event) => {
+        if (event.persisted) return;
+        for (const requestId of pendingTaskSubscriptions) {
+            cancelPendingTaskSubscription(requestId);
+            const request = pending.get(requestId);
+            if (request) {
+                pending.delete(requestId);
+                window.clearTimeout(request.timeoutId);
+                request.reject(new DOMException('Task view is no longer active', 'AbortError'));
+            }
+        }
+        for (const [subscriptionId, { taskId }] of taskSubscriptionRequests) {
+            void proxyUnsubscribeTaskUpdate(taskId, subscriptionId).catch(() => {});
+        }
+    });
     window.addEventListener('message', (e: MessageEvent) => {
         const data = e.data as
             ProxyReply | ProxyEvent | ProxyStreamMessage | ProxyTaskUpdate | ProxyToolCall | undefined;
@@ -228,6 +250,15 @@ function installProxyListener(): void {
     });
 }
 
+function cancelPendingTaskSubscription(requestId: string): void {
+    if (!pendingTaskSubscriptions.delete(requestId)) return;
+    taskUpdateCallbacks.delete(requestId);
+    window.parent.postMessage(
+        { channel: CHANNEL, type: 'cancelTaskSubscription', requestId } satisfies ProxyCancelTaskSubscription,
+        '*'
+    );
+}
+
 function proxyInvoke(
     api: ProxyRequest['api'],
     method: string,
@@ -258,32 +289,44 @@ function proxyInvoke(
     });
 }
 
-async function proxySubscribeTaskUpdate(taskId: string, callback: (progress: unknown) => void): Promise<string> {
+async function proxySubscribeTaskUpdate(
+    taskId: string,
+    callback: (progress: unknown) => void,
+    fromTaskView = false
+): Promise<string> {
     const requestId = crypto.randomUUID();
+    pendingTaskSubscriptions.add(requestId);
     taskUpdateCallbacks.set(requestId, callback);
     try {
         const subscriptionId = (await proxyInvoke(
             'taskManager',
             'subscribeTaskUpdate',
-            [taskId],
+            fromTaskView ? [taskId, true] : [taskId],
             undefined,
             requestId
         )) as string;
-        taskSubscriptionRequests.set(subscriptionId, requestId);
+        pendingTaskSubscriptions.delete(requestId);
+        const heartbeatTimer = fromTaskView
+            ? window.setInterval(() => {
+                  void proxyInvoke('taskManager', 'renewTaskViewMemory', [taskId, subscriptionId]).catch(() => {});
+              }, 60_000)
+            : undefined;
+        taskSubscriptionRequests.set(subscriptionId, { requestId, taskId, heartbeatTimer });
         return subscriptionId;
     } catch (error) {
-        taskUpdateCallbacks.delete(requestId);
+        cancelPendingTaskSubscription(requestId);
         throw error;
     }
 }
 
 async function proxyUnsubscribeTaskUpdate(taskId: string, subscriptionId: string): Promise<void> {
-    await proxyInvoke('taskManager', 'unsubscribeTaskUpdate', [taskId, subscriptionId]);
-    const requestId = taskSubscriptionRequests.get(subscriptionId);
-    if (requestId) {
+    const subscription = taskSubscriptionRequests.get(subscriptionId);
+    if (subscription) {
         taskSubscriptionRequests.delete(subscriptionId);
-        taskUpdateCallbacks.delete(requestId);
+        taskUpdateCallbacks.delete(subscription.requestId);
+        if (subscription.heartbeatTimer !== undefined) window.clearInterval(subscription.heartbeatTimer);
     }
+    await proxyInvoke('taskManager', 'unsubscribeTaskUpdate', [taskId, subscriptionId]);
 }
 
 async function proxyAttachToolset(
@@ -500,9 +543,13 @@ export function registerApplicationFrameProxyHost(): void {
     (window as Window & { __odFrameProxyHost?: boolean }).__odFrameProxyHost = true;
 
     let themeUnsubscribe: (() => void) | null = null;
+    const taskSubscriptionsByFrame = new WeakMap<
+        Window,
+        { pending: Set<string>; active: Map<string, { taskId: string; requestId: string }> }
+    >();
 
     window.addEventListener('message', async (event: MessageEvent) => {
-        const rawData = event.data as ProxyRequest | ProxyToolCallResult | undefined;
+        const rawData = event.data as ProxyRequest | ProxyToolCallResult | ProxyCancelTaskSubscription | undefined;
         if (rawData?.channel === CHANNEL && rawData.type === 'toolCallResult') {
             const toolCall = pendingToolCalls.get(rawData.callId);
             if (!toolCall) {
@@ -514,6 +561,17 @@ export function registerApplicationFrameProxyHost(): void {
                 toolCall.reject(new Error(rawData.error));
             } else {
                 toolCall.resolve(rawData.result);
+            }
+            return;
+        }
+        if (rawData?.channel === CHANNEL && rawData.type === 'cancelTaskSubscription') {
+            const subscriptions = taskSubscriptionsByFrame.get(event.source as Window);
+            if (!subscriptions || subscriptions.pending.delete(rawData.requestId)) return;
+            for (const [subscriptionId, subscription] of subscriptions.active) {
+                if (subscription.requestId !== rawData.requestId) continue;
+                subscriptions.active.delete(subscriptionId);
+                await window.taskManagerAPI.unsubscribeTaskUpdate(subscription.taskId, subscriptionId).catch(() => {});
+                break;
             }
             return;
         }
@@ -590,19 +648,87 @@ export function registerApplicationFrameProxyHost(): void {
                 if (typeof fn !== 'function') {
                     throw new Error(`taskManagerAPI.${data.method} is not available`);
                 }
+                if (data.method === 'setTaskDraftPresence' || data.method === 'reconcileTaskDrafts') {
+                    const source = event.source as Window;
+                    // The main process sees this proxy host as the sender, so check the original frame here.
+                    const frame = new URL(source.location.href);
+                    frame.search = '';
+                    frame.hash = '';
+                    if (
+                        source.parent !== window ||
+                        frame.href !== new URL('application.html', window.location.href).href
+                    ) {
+                        throw new Error('Task draft updates require an OpenDesk application frame');
+                    }
+                }
                 if (data.method === 'subscribeTaskUpdate') {
-                    const [taskId] = data.args as [string];
-                    result = await window.taskManagerAPI.subscribeTaskUpdate(taskId, (progress: unknown) => {
-                        (event.source as Window).postMessage(
-                            {
-                                channel: CHANNEL,
-                                type: 'taskUpdate',
-                                requestId: data.requestId,
-                                progress
-                            } satisfies ProxyTaskUpdate,
-                            '*'
-                        );
-                    });
+                    const [taskId, fromTaskView] = data.args as [string, boolean?];
+                    const source = event.source as Window;
+                    const frame = new WeakRef(source);
+                    const requestId = data.requestId;
+                    const subscriptions = taskSubscriptionsByFrame.get(source) ?? {
+                        pending: new Set<string>(),
+                        active: new Map<string, { taskId: string; requestId: string }>()
+                    };
+                    taskSubscriptionsByFrame.set(source, subscriptions);
+                    subscriptions.pending.add(requestId);
+                    let subscriptionId: string | undefined;
+                    const id: string = await window.taskManagerAPI
+                        .subscribeTaskUpdate(
+                            taskId,
+                            (progress: unknown) => {
+                                if (
+                                    subscriptionId
+                                        ? !subscriptions.active.has(subscriptionId)
+                                        : !subscriptions.pending.has(requestId)
+                                ) {
+                                    return;
+                                }
+                                const target = frame.deref();
+                                if (!target || target.closed) {
+                                    if (subscriptionId) {
+                                        subscriptions.active.delete(subscriptionId);
+                                        void window.taskManagerAPI
+                                            .unsubscribeTaskUpdate(taskId, subscriptionId)
+                                            .catch(() => {});
+                                    } else {
+                                        subscriptions.pending.delete(requestId);
+                                    }
+                                    return;
+                                }
+                                target.postMessage(
+                                    {
+                                        channel: CHANNEL,
+                                        type: 'taskUpdate',
+                                        requestId,
+                                        progress
+                                    } satisfies ProxyTaskUpdate,
+                                    '*'
+                                );
+                            },
+                            fromTaskView === true,
+                            false
+                        )
+                        .catch((error) => {
+                            subscriptions.pending.delete(requestId);
+                            throw error;
+                        });
+                    if (!subscriptions.pending.delete(requestId) || source.closed) {
+                        await window.taskManagerAPI.unsubscribeTaskUpdate(taskId, id).catch(() => {});
+                        return;
+                    }
+                    subscriptionId = id;
+                    subscriptions.active.set(id, { taskId, requestId });
+                    result = id;
+                } else if (data.method === 'unsubscribeTaskUpdate' || data.method === 'renewTaskViewMemory') {
+                    const [taskId, subscriptionId] = data.args as [string, string];
+                    const subscriptions = taskSubscriptionsByFrame.get(event.source as Window)?.active;
+                    if (subscriptions?.get(subscriptionId)?.taskId === taskId) {
+                        if (data.method === 'unsubscribeTaskUpdate') subscriptions.delete(subscriptionId);
+                        result = await fn(taskId, subscriptionId);
+                    } else {
+                        result = false;
+                    }
                 } else if (data.method === 'attachToolset') {
                     const [taskId, toolset] = data.args as [string, unknown];
                     result = await window.taskManagerAPI.attachToolset(

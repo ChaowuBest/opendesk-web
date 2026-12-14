@@ -650,7 +650,6 @@ export const zhCn: Record<string, string> = {
     'renderer.skill.common.installingDots': '安装中…',
     'renderer.skill.common.cancel': '取消',
     'renderer.skill.common.delete': '删除',
-    'renderer.skill.common.close': '关闭',
     'renderer.skill.common.done': '完成',
     'renderer.skill.common.save': '保存',
     'renderer.skill.common.saving': '保存中…',
@@ -661,8 +660,6 @@ export const zhCn: Record<string, string> = {
     'renderer.skill.common.loadingMore': '加载更多…',
     'renderer.skill.common.unknownError': '未知错误',
     'renderer.skill.common.apiUnavailable': 'API 不可用',
-    'renderer.skill.common.enabled': '已启用',
-    'renderer.skill.common.disabled': '已禁用',
     'renderer.skill.common.enable': '启用',
     'renderer.skill.common.disable': '禁用',
     'renderer.skill.common.refresh': '刷新',
@@ -672,7 +669,6 @@ export const zhCn: Record<string, string> = {
     'renderer.skill.tab.external': '外部技能',
     'renderer.skill.tab.builtin': '内置技能',
     'renderer.skill.tab.analyze': '分析与优化',
-    'renderer.skill.action.refresh': '刷新',
     'renderer.skill.action.add': '添加技能',
     'renderer.skill.add.fromDir': '从目录安装',
     'renderer.skill.add.fromDirHint': '选择含 SKILL.md 的目录',
@@ -703,7 +699,6 @@ export const zhCn: Record<string, string> = {
     'renderer.skill.search.placeholder.analyze': '搜索技能名称、ID 或描述…',
     'renderer.skill.search.searching': '搜索中…',
     'renderer.skill.search.refreshing': '刷新中…',
-    'renderer.skill.loading': '加载中…',
     'renderer.skill.empty.noMatch': '未找到匹配的技能',
     'renderer.skill.empty.noMatchTry': '换个关键词试试',
     'renderer.skill.empty.installed': '暂无已安装技能',
@@ -789,14 +784,12 @@ export const zhCn: Record<string, string> = {
     'renderer.skill.toggle.failed': '操作失败',
     'renderer.skill.tag.unavailable': '不可用',
     'renderer.skill.badge.blacklist': '⚠ 恶意skill',
-    'renderer.skill.action.delete': '删除',
 
     // ========== Renderer：详情 =++
     'renderer.skill.detail.builtinTools': '自带工具 (${count})',
     'renderer.skill.detail.paramName': '参数名',
     'renderer.skill.detail.paramType': '类型',
     'renderer.skill.detail.paramRequired': '必填',
-    'renderer.skill.detail.paramOptional': '可选',
     'renderer.skill.detail.required': '必填',
     'renderer.skill.detail.optional': '可选',
     'renderer.skill.detail.noParams': '无参数',
@@ -938,7 +931,6 @@ export const zhCn: Record<string, string> = {
 
     // ========== Renderer：提示词管理 ==========
     'renderer.skill.prompts.title': '提示词管理',
-    'renderer.skill.prompts.loading': '正在加载…',
     'renderer.skill.prompts.loadFailed': '加载失败：${message}',
     'renderer.skill.prompts.saved': '提示词已保存',
     'renderer.skill.prompts.saveFailed': '保存失败：${message}',
@@ -1016,13 +1008,5 @@ export const zhCn: Record<string, string> = {
     'renderer.skill.url.hint': '支持 .zip URL',
 
     // ========== Renderer：报告页 / 结果 ==========
-    'report.testCmd': '技能测试用例',
-    'report.genCmd': '生成技能测试用例',
-    'report.opt.all': '为全部用户安装的技能生成测试用例',
-    'report.opt.mountOnly': '只显示通过 --skillmgr-mount-skill 挂载的技能',
-    'report.opt.autoRun': '生成完成后自动运行测试用例',
-    'report.opt.concurrency': '并发数，默认 5',
-    'report.opt.export': '导出路径；不指定时导出到临时目录',
-    'report.opt.noSilent': '关闭静默模式，显示全部日志输出',
     'analyzer.test.invalidResult': 'Agent 未返回有效的测试结果 JSON（已重试${retries}次）: ${reason}'
 };

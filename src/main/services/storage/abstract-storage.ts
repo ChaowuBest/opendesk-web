@@ -43,6 +43,7 @@
 import { retryArkdataStoreReleases } from './arkdata-bridge.js';
 import type { BaseCountGroup } from './grouped-count.js';
 import path from 'path';
+import { setImmediate } from 'node:timers/promises';
 import { Indexer, type IndexerSearchCandidate } from './indexer.js';
 import { BM25Indexer, resolveBM25Access } from './bm25-indexer.js';
 import type { BM25SearchOptions, BM25RecordHit, BM25StoreProbeResult } from './bm25-indexer.js';
@@ -55,7 +56,7 @@ import { BaseIndexer, type BaseIndexStoreProbeResult } from './base-indexer.js';
 import { ChunkIndexer, type ChunkSearchResult, type IChunkIndexDB } from './chunk-indexer.js';
 import { recordStorageInitializationFailure, recordStorageCleanupFailure } from './platform.js';
 
-const DELETE_BATCH_SIZE = 500;
+const DELETE_BATCH_SIZE = 100;
 export const ARKDATA_SCOPED_SEARCH_BATCH_SIZE = 5000;
 
 export type ItemType = 'file' | 'mail' | 'memory';
@@ -1043,7 +1044,7 @@ export class BaseStorage {
     /**
      * 删除数据
      */
-    async delete(itemsOrIds: Item[] | string[]): Promise<void> {
+    async delete(itemsOrIds: Item[] | string[], betweenBatches?: () => Promise<void>): Promise<void> {
         this.ensureUsable();
         if (itemsOrIds.length === 0) return;
         const itemIds =
@@ -1058,6 +1059,11 @@ export class BaseStorage {
                 () => (this.tagIndexer ? this.tagIndexer.delete(batch) : Promise.resolve()),
                 () => (this.chunkIndexer ? this.chunkIndexer.delete(batch) : Promise.resolve())
             ]);
+            // Synchronous indexers can finish in microtasks. Give queued worker messages a turn.
+            await setImmediate();
+            if (betweenBatches && i + DELETE_BATCH_SIZE < itemIds.length) {
+                await betweenBatches();
+            }
         }
     }
 

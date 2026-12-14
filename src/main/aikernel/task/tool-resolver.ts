@@ -324,15 +324,15 @@ export function finalizeToolCallArgs(tc: ToolCall, commit = true): boolean {
 }
 
 /**
- * 从 assistant message 中移除从指定位置（flatIndex）开始的所有 toolcall。
+ * 从 assistant message 中移除从指定位置（flatIndex）开始的 toolcall，缺省删除到末尾。
  * flatIndex 为跨所有 tool_call part 的扁平索引。
  * 移除后如果某个 tool_call part 变空则也一并移除。
  */
-export function removeToolCallsFrom(message: AssistantMessage, flatIndex: number): ToolCall[] {
+export function removeToolCallsFrom(message: AssistantMessage, flatIndex: number, count = Infinity): ToolCall[] {
     const removed: ToolCall[] = [];
     let idx = 0;
     const content = Array.isArray(message.content) ? message.content : [];
-    for (let pi = 0; pi < content.length; pi++) {
+    for (let pi = 0; pi < content.length && removed.length < count; pi++) {
         const part = content[pi];
         if (!part || part.type !== 'tool_call') continue;
         const startIdx = idx;
@@ -341,9 +341,8 @@ export function removeToolCallsFrom(message: AssistantMessage, flatIndex: number
         if (idx <= flatIndex) continue;
         // 此 part 有需要移除的 toolcall
         const removeFrom = Math.max(0, flatIndex - startIdx);
-        removed.push(...toolcalls.splice(removeFrom));
+        removed.push(...toolcalls.splice(removeFrom, count - removed.length));
         if (toolcalls.length === 0) {
-            message.content.splice(pi, 1);
             content.splice(pi, 1);
             pi--;
         }

@@ -1,6 +1,7 @@
 import { jest } from '@jest/globals';
 import { ChannelInteractionService } from '../../../main/applications/channelmgr/interactions.js';
 import type { ChannelPlugin } from '../../../main/applications/channelmgr/types.js';
+import { Setting } from '../../../main/utils/setting.js';
 
 /** 构造一个支持结构化交互（interactive + sendInteraction）的 mock 渠道插件。 */
 function makeMockChannelPlugin(sendInteraction: jest.Mock): ChannelPlugin {
@@ -133,6 +134,91 @@ describe('ChannelInteractionService selection', () => {
 
         expect(outcome.cancelled).toBe(true);
         expect(outcome.error).toContain('send error');
+    });
+});
+
+describe('ChannelInteractionService 交互超时', () => {
+    const participant = {
+        type: 'channel',
+        channel: 'mock-channel',
+        accountId: 'acc-1',
+        recipientId: 'user-1'
+    } as const;
+
+    afterEach(() => {
+        // 交互超时来自全局配置，逐个用例重置为默认值
+        Setting.updateInstanceData({ task_config: {} });
+    });
+
+    test.each(['requestApproval', 'askUser', 'requestSelection'] as const)(
+        '%s 缺省 TTL 时按「用户交互超时」配置下发 expiresAt',
+        async (method) => {
+            Setting.updateInstanceData({ task_config: { interaction_timeout_sec: 45 } });
+            const sendInteraction = jest.fn(async () => {});
+            const now = 1_000_000;
+            const service = new ChannelInteractionService(
+                () => makeMockEntry(sendInteraction),
+                () => now
+            );
+
+            const call =
+                method === 'requestApproval'
+                    ? service.requestApproval(participant, { prompt: 'p', tool: 'read', requests: [] })
+                    : method === 'askUser'
+                      ? service.askUser(participant, { questions: [] })
+                      : service.requestSelection(participant, { header: 'h', options: [{ label: 'a', value: 'a' }] });
+
+            const payload = (sendInteraction.mock.calls[0] as unknown[])[0] as { expiresAt: number };
+            expect(payload.expiresAt).toBe(now + 45_000);
+            service.cancelChannelInteractions('mock-channel');
+            await call;
+        }
+    );
+
+    test('显式传入 ttlMs 时优先于配置', async () => {
+        Setting.updateInstanceData({ task_config: { interaction_timeout_sec: 45 } });
+        const sendInteraction = jest.fn(async () => {});
+        const now = 2_000_000;
+        const service = new ChannelInteractionService(
+            () => makeMockEntry(sendInteraction),
+            () => now
+        );
+
+        const call = service.askUser(participant, { questions: [] }, 5_000);
+
+        const payload = (sendInteraction.mock.calls[0] as unknown[])[0] as { expiresAt: number };
+        expect(payload.expiresAt).toBe(now + 5_000);
+        service.cancelChannelInteractions('mock-channel');
+        await call;
+    });
+
+    test('到达截止时间但定时器尚未执行时拒绝审批', async () => {
+        Setting.updateInstanceData({ task_config: { interaction_timeout_sec: 1 } });
+        const sendInteraction = jest.fn(async () => {});
+        let now = 1_000_000;
+        const service = new ChannelInteractionService(
+            () => makeMockEntry(sendInteraction),
+            () => now
+        );
+        const pending = service.requestApproval(participant, { prompt: 'p', tool: 'read', requests: [] });
+        try {
+            const payload = (sendInteraction.mock.calls[0] as unknown[])[0] as {
+                interactionId: string;
+                expiresAt: number;
+            };
+            now = payload.expiresAt;
+            expect(
+                service.handleInteractionEvent('mock-channel', 'acc-1', {
+                    kind: 'approval',
+                    interactionId: payload.interactionId,
+                    operator: { id: 'user-1' },
+                    decision: 'allow'
+                })
+            ).toBe(false);
+            await expect(pending).resolves.toEqual({ decision: 'deny', denyReason: 'timeout' });
+        } finally {
+            service.cancelChannelInteractions('mock-channel');
+        }
     });
 });
 

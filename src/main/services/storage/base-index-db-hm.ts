@@ -498,6 +498,10 @@ export class BaseIndexDBHm implements IBaseIndexDB {
             const { field, operator, value } = condition;
             const op = operator.toLowerCase() as BaseQueryOperator;
             this.validateField(field);
+            if (op === '=' && value === null) {
+                clauses.push(`${field} IS NULL`);
+                continue;
+            }
             if (op === 'in' || op === 'notin') {
                 if (!Array.isArray(value)) throw new Error(`${operator} requires array`);
                 if (value.length === 0) {

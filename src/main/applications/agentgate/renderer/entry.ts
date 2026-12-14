@@ -10,7 +10,11 @@
  */
 
 import { escapeHtml } from '../../../../common/utils/escape.js';
-import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from '../../../../renderer/components/dropdown-select.js';
+import {
+    bindDropdownSelects,
+    renderDropdownSelect,
+    updateDropdownSelect
+} from '../../../../renderer/components/dropdown-select.js';
 import dropdownCss from '../../../../renderer/styles/dropdown.css?inline';
 import { showConfirmModal } from '../../../../renderer/components/confirmModal';
 
@@ -20,19 +24,61 @@ import { showConfirmModal } from '../../../../renderer/components/confirmModal';
 // 优先级：AGENT_GATE_URL 环境变量 > bridge 动态端口 > 兜底 9100
 const FALLBACK_BASE_URL = 'http://127.0.0.1:9100';
 
+/**
+ * 实时状态表格的**默认列宽**（列索引 → 像素，与 CSS nth-child 规则保持一致）。
+ * 「重置列宽」直接按这份数据设置内联宽度——不依赖 CSS 兜底，
+ * 避免清空存储后因样式层级差异出现列宽错乱。
+ * 索引：1 复选框 / 2 时间 / 3 智能体 / 4 会话 / 5 工具 / 6 命令 /
+ *       7 决策 / 8 风险 / 9 延迟 / 10 原因 / 11 详情 / 12 操作
+ */
+const DEFAULT_CALLS_COL_WIDTHS: Record<string, number> = {
+    '2': 123,
+    '3': 94,
+    '4': 162,
+    '5': 178,
+    '6': 425,
+    '7': 76,
+    '8': 70,
+    '9': 81,
+    '10': 402,
+    '11': 66,
+    '12': 117
+};
+
+/** 「设为默认列宽」持久化 key（与当前宽度缓存分开，重置时不受影响） */
+const CALLS_COL_DEFAULTS_KEY = 'agentgate-calls-colwidths-default-v3';
+
 /** 缓存最近一次从 bridge 拿到的端口，供同步代码路径（如 _loadDash）使用 */
 let _cachedGatePort: number | null = null;
 
+/**
+ * 主进程 webRequest 注入器会按「顶层应用窗口 / 内部 dashboard·console iframe」
+ * 统一补 Authorization，renderer 不再持有 token，也不再把 token 拼进 URL。
+ * 保留空实现是为了让调用点的 headers 形状不变。
+ */
+function authHeadersSync(): Record<string, string> {
+    return {};
+}
+
+/**
+ * 取一次 bridge 状态并缓存端口。
+ * callMainWorld 不同封装层可能返回 `{status,data}` 或已解包的对象，两种都兼容。
+ */
+async function readBridgeStatus(): Promise<any> {
+    try {
+        const raw = await (window as any).applicationAPI?.callMainWorld('getBridgeStatus');
+        return raw?.data ?? raw;
+    } catch {
+        return undefined;
+    }
+}
+
 async function resolveBaseUrl(): Promise<string> {
     if (typeof process !== 'undefined' && process.env?.AGENT_GATE_URL) return process.env.AGENT_GATE_URL;
-    try {
-        const status = await (window as any).applicationAPI?.callMainWorld('getBridgeStatus');
-        if (status?.gatePort && status.gatePort > 0) {
-            _cachedGatePort = status.gatePort;
-            return `http://127.0.0.1:${status.gatePort}`;
-        }
-    } catch {
-        /* renderer 早期无 applicationAPI，走兜底 */
+    const status = await readBridgeStatus();
+    if (status?.gatePort && status.gatePort > 0) {
+        _cachedGatePort = status.gatePort;
+        return `http://127.0.0.1:${status.gatePort}`;
     }
     return FALLBACK_BASE_URL;
 }
@@ -60,6 +106,8 @@ function consoleLangQuery(): string {
 /** 同步版：用缓存的 moss 端口拼 URL（端口未知时兜底 9090）；英文 locale 时追加 ?lang=en */
 function mossConsoleUrlSync(): string {
     const lang = consoleLangQuery();
+    // console 页面本身是公开的，/console/api 的 Bearer 由主进程注入器按
+    // 「frame 是 /console 内部页面」补上；不再把 token 拼进 iframe URL。
     if (typeof process !== 'undefined' && process.env?.AGENT_MOSS_CONSOLE_URL) {
         return process.env.AGENT_MOSS_CONSOLE_URL.replace(/\/+$/, '') + '/console' + lang;
     }
@@ -147,42 +195,45 @@ const T: Record<string, { zh: string; en: string }> = {
     tabConfig: { zh: '设置', en: 'Config' },
     consoleUnreachable: { zh: '策略控制台不可用', en: 'Policy console unreachable' },
     consoleUnreachableHint: {
-        zh: '请确认安全分析引擎服务已启动（AgentMoss HTTP 服务）',
-        en: 'Please ensure the security analysis engine service (AgentMoss HTTP) is running'
+        zh: '请确认安全分析引擎服务已启动（HTTP 服务）',
+        en: 'Please ensure the security analysis engine service (HTTP) is running'
     },
     consoleRetry: { zh: '重新加载', en: 'Reload' },
-    sectionMoss: { zh: 'MOSS安全防护引擎', en: 'MOSS Security Protection Engine' },
-    masterSwitch: { zh: 'MOSS防护总开关', en: 'MOSS Protection Master Switch' },
+    sectionMoss: { zh: '安全防护引擎', en: 'Security Protection Engine' },
+    masterSwitch: { zh: '安全防护总开关', en: 'Protection Master Switch' },
     masterSwitchDesc: {
         zh: '关闭后所有安全审查能力停止工作，即使试验性功能已开启',
         en: 'When disabled, all security inspection capabilities stop working, even if experimental features are enabled'
     },
     llmTitle: { zh: 'LLM 深度分析', en: 'LLM Deep Analysis' },
-    llmEnable: { zh: '启用 LLM 语义分析（Layer 3）', en: 'Enable LLM Semantic Analysis (Layer 3)' },
+    llmEnable: {
+        zh: '启用 LLM 语义分析（会额外消耗 token）',
+        en: 'Enable LLM Semantic Analysis (consumes extra tokens)'
+    },
     llmModel: { zh: '分析模型', en: 'Analysis Model' },
     llmModelDefault: { zh: '默认模型', en: 'Default Model' },
     llmTimeout: { zh: '超时', en: 'Timeout' },
     llmTimeoutUnit: { zh: '秒', en: 's' },
     llmDisableConfirmTitle: { zh: '关闭 LLM 深度分析', en: 'Disable LLM Deep Analysis' },
     llmDisableConfirmMsg: {
-        zh: '关闭 LLM 深度分析将重启 AgentMoss 服务以生效，可能短暂中断数秒。确认继续吗？',
-        en: 'Disabling LLM deep analysis will restart the AgentMoss service to take effect, which may briefly interrupt for a few seconds. Continue?'
+        zh: '关闭 LLM 深度分析将重启安全分析服务以生效，可能短暂中断数秒。确认继续吗？',
+        en: 'Disabling LLM deep analysis will restart the security analysis service to take effect, which may briefly interrupt for a few seconds. Continue?'
     },
-    llmDisableConfirmBtn: { zh: '关闭并重启', en: 'Disable & Restart' },
+    llmDisableConfirmBtn: { zh: '关闭并重启安全服务', en: 'Disable & Restart Service' },
     llmEnableConfirmTitle: { zh: '启用 LLM 深度分析', en: 'Enable LLM Deep Analysis' },
     llmEnableConfirmMsg: {
-        zh: '启用 LLM 深度分析将重启 AgentMoss 服务以生效，可能短暂中断数秒。确认继续吗？',
-        en: 'Enabling LLM deep analysis will restart the AgentMoss service to take effect, which may briefly interrupt for a few seconds. Continue?'
+        zh: '启用 LLM 深度分析将重启安全分析服务以生效，可能短暂中断数秒。确认继续吗？',
+        en: 'Enabling LLM deep analysis will restart the security analysis service to take effect, which may briefly interrupt for a few seconds. Continue?'
     },
-    llmEnableConfirmBtn: { zh: '启用并重启', en: 'Enable & Restart' },
-    llmApplyBtn: { zh: '确认修改并重启', en: 'Apply & Restart' },
+    llmEnableConfirmBtn: { zh: '启用并重启安全服务', en: 'Enable & Restart Service' },
+    llmApplyBtn: { zh: '重启安全服务', en: 'Restart Service' },
     llmApplyHint: {
-        zh: '修改后需重启 AgentMoss 服务生效，可能短暂中断数秒。',
-        en: 'Changes take effect after restarting the AgentMoss service, which may briefly interrupt for a few seconds.'
+        zh: '修改后需重启安全服务生效，可能短暂中断数秒。',
+        en: 'Changes take effect after restarting the security service, which may briefly interrupt for a few seconds.'
     },
     llmApplyConfirmMsg: {
-        zh: '保存模型与超时设置将重启 AgentMoss 服务以生效，可能短暂中断数秒。确认继续吗？',
-        en: 'Saving model and timeout settings will restart the AgentMoss service to take effect, which may briefly interrupt for a few seconds. Continue?'
+        zh: '保存模型与超时设置将重启安全分析服务以生效，可能短暂中断数秒。确认继续吗？',
+        en: 'Saving model and timeout settings will restart the security analysis service to take effect, which may briefly interrupt for a few seconds. Continue?'
     },
     maliciousSkillTitle: { zh: '恶意技能检测', en: 'Malicious Skill Detection' },
     maliciousSkillEnable: {
@@ -199,8 +250,34 @@ const T: Record<string, { zh: string; en: string }> = {
         en: 'Enable cross-session combo-chain analysis'
     },
     multiSessionDesc: {
-        zh: '跨会话关联 AgentGate 存储的历史动作，检测跨 session 组合攻击链（如 A 会话建监听、B 会话执行扫描）。纯规则/图分析，不调用 LLM、不产生额外 token 消耗。开启会增加每次分析数毫秒~几十毫秒的本地计算与内存占用。',
-        en: 'Correlate historical actions stored by AgentGate across sessions to detect cross-session combo attack chains (e.g. session A opens a listener, session B runs a scan). Pure rule/graph analysis — no LLM calls, no extra token cost. Enabling adds a few to tens of milliseconds of local compute and memory per analysis.'
+        zh: '跨会话关联 OpenDesk 历史动作，检测跨 session 组合攻击链（如 A 会话建监听、B 会话执行扫描）。纯规则/图分析，不调用 LLM、不产生额外 token 消耗。开启会增加每次分析数毫秒~几十毫秒的本地计算与内存占用。',
+        en: 'Correlate OpenDesk historical actions across sessions to detect cross-session combo attack chains (e.g. session A opens a listener, session B runs a scan). Pure rule/graph analysis — no LLM calls, no extra token cost. Enabling adds a few to tens of milliseconds of local compute and memory per analysis.'
+    },
+    multiSessionEnableConfirmBtn: { zh: '开启并重启安全服务', en: 'Enable & Restart Service' },
+    multiSessionDisableConfirmBtn: { zh: '关闭并重启安全服务', en: 'Disable & Restart Service' },
+    historyRetentionTitle: { zh: '历史保留策略', en: 'History Retention' },
+    historyArchiveEnable: { zh: '启用历史归档', en: 'Enable history archiving' },
+    historyArchiveDesc: {
+        zh: '关闭后历史全部保留、不做归档清理；开启后可设置何时开始归档、何时删除最旧的归档。',
+        en: 'When off, all history is kept and never archived. When on, you can set when archiving starts and when the oldest archives are deleted.'
+    },
+    historyMaxRecords: { zh: '超过多少条开始归档', en: 'Start archiving after N records' },
+    archiveMaxMb: { zh: '归档超过多少 MB 删除最旧', en: 'Delete oldest archives above N MB' },
+    historyDbPath: { zh: '记录文件', en: 'Record file' },
+    historyArchiveDir: { zh: '归档目录', en: 'Archive directory' },
+    historyStatsLabel: { zh: '当前使用', en: 'Current usage' },
+    historyStatsRecords: { zh: '条记录', en: 'records' },
+    historyStatsMain: { zh: '主库', en: 'Main store' },
+    historyStatsArchive: { zh: '归档', en: 'Archives' },
+    historyStatsFiles: { zh: '个', en: 'files' },
+    historyStatsUnavailable: {
+        zh: '当前使用：暂不可用（服务未启动）',
+        en: 'Current usage: unavailable (service not running)'
+    },
+    historySaveBtn: { zh: '保存并重启', en: 'Save & Restart' },
+    historySaveConfirm: {
+        zh: '修改历史保留策略会重启安全网关，是否继续？',
+        en: 'Changing retention settings will restart the security gateway. Continue?'
     },
     securityTitle: { zh: '安全拦截策略', en: 'Security Interception Policy' },
     securityLevel: { zh: '拦截程度', en: 'Interception Level' },
@@ -226,7 +303,7 @@ const T: Record<string, { zh: string; en: string }> = {
     cancel: { zh: '取消', en: 'Cancel' },
     sectionGate: { zh: '数据网关服务', en: 'Data Gateway Service' },
     labelMoss: { zh: '安全分析引擎', en: 'Analysis Engine' },
-    labelGate: { zh: '安全网关服务', en: 'Gateway Service' },
+    labelGate: { zh: '安全网关服务（AgentGate）', en: 'Gateway Service (AgentGate)' },
     storageTitle: { zh: '数据存储', en: 'Data Storage' },
     storageSqlite: { zh: 'SQLite 数据库', en: 'SQLite Database' },
     storageJson: { zh: 'JSON 文件', en: 'JSON Files' },
@@ -254,13 +331,19 @@ const T: Record<string, { zh: string; en: string }> = {
     statusStartFailed: { zh: '安全网关启动失败', en: 'Security Gateway Failed to Start' },
     dashboardLoading: { zh: '加载中...', en: 'Loading...' },
     dashboardLoadFailed: { zh: '实时状态加载失败', en: 'Dashboard failed to load' },
-    dashboardUnreachable: { zh: '安全网关服务未连接', en: 'Security gateway service unreachable' },
-    masterSwitchOff: { zh: 'MOSS防护总开关已关闭', en: 'MOSS Protection Master Switch Off' },
+    dashboardUnreachable: {
+        zh: '安全防护服务（AgentGate）未连接',
+        en: 'Security protection service (AgentGate) unreachable'
+    },
+    masterSwitchOff: { zh: '安全防护总开关已关闭', en: 'Protection Master Switch Off' },
     masterSwitchOffHint: {
         zh: '请打开总开关以启用安全监控',
         en: 'Enable the master switch to activate security monitoring'
     },
-    connecting: { zh: '正在连接安全网关服务...', en: 'Connecting to security gateway...' },
+    connecting: {
+        zh: '正在连接安全防护服务（AgentGate）...',
+        en: 'Connecting to security protection service (AgentGate)...'
+    },
     floatingWindowTitle: { zh: '安全网关浮窗', en: 'Security Gateway Floating Window' },
     floatingWindowSwitch: { zh: '显示浮窗', en: 'Show Floating Window' },
     floatingWindowSwitchDesc: {
@@ -294,6 +377,10 @@ const T: Record<string, { zh: string; en: string }> = {
     deleteSuccess: { zh: '已删除 {count} 条', en: 'Deleted {count} record(s)' },
     deleteFailed: { zh: '删除失败', en: 'Delete failed' },
     copyRecord: { zh: '复制记录', en: 'Copy Records' },
+    resetColWidths: { zh: '重置列宽', en: 'Reset Column Widths' },
+    resetColWidthsDone: { zh: '已恢复默认列宽', en: 'Column widths reset to default' },
+    setColDefaults: { zh: '设为默认列宽', en: 'Set as Default' },
+    setColDefaultsDone: { zh: '当前列宽已设为默认', en: 'Current column widths saved as default' },
     copySelected: { zh: '复制所选', en: 'Copy Selected' },
     copyCurrentPage: { zh: '复制当前页', en: 'Copy Current Page' },
     copyFormatTsv: { zh: 'TSV', en: 'TSV' },
@@ -301,7 +388,53 @@ const T: Record<string, { zh: string; en: string }> = {
     copySuccess: { zh: '已复制 {count} 条', en: 'Copied {count} record(s)' },
     copySuccessPage: { zh: '已复制当前页 {count} 条', en: 'Copied {count} record(s) on this page' },
     copyFailed: { zh: '复制失败', en: 'Copy failed' },
-    copyNoneSelected: { zh: '未选择记录', en: 'No records selected' }
+    copyNoneSelected: { zh: '未选择记录', en: 'No records selected' },
+    // 判定依据 / 详情抽屉（对齐 AgentMoss Python 看板）
+    detail: { zh: '详情', en: 'Detail' },
+    detailTitle: { zh: '工具调用详情', en: 'Tool Call Detail' },
+    detailAction: { zh: '动作', en: 'Action' },
+    detailContext: { zh: '上下文', en: 'Context' },
+    detailRaw: { zh: '原始引擎响应', en: 'Raw engine response' },
+    detailSource: { zh: '来源', en: 'Source' },
+    detailConfidence: { zh: '置信度', en: 'Confidence' },
+    detailActionType: { zh: '动作类型', en: 'Action Type' },
+    detailActionDetail: { zh: '动作详情', en: 'Action Detail' },
+    detailActionDesc: { zh: '动作描述', en: 'Action Desc' },
+    detailUserPrompt: { zh: '用户 Prompt', en: 'User Prompt' },
+    detailSessionCwd: { zh: '会话 CWD', en: 'Session CWD' },
+    detailOs: { zh: '操作系统', en: 'OS' },
+    detailL3Outcome: { zh: 'L3 结局', en: 'L3 Outcome' },
+    detailDegraded: { zh: 'L3 降级', en: 'Degraded' },
+    detailStorageDegraded: { zh: '存储降级', en: 'Storage Degraded' },
+    detailEvidence: { zh: '证据', en: 'Evidence' },
+    detailLine: { zh: '行', en: 'Line' },
+    detailColumn: { zh: '列', en: 'Column' },
+    detailRule: { zh: '规则', en: 'Rule' },
+    detailPattern: { zh: '模式', en: 'Pattern' },
+    detailScanned: { zh: '已扫描字节', en: 'Scanned bytes' },
+    detailTruncated: { zh: '已截断', en: 'Truncated' },
+    detailAsk: { zh: '建议确认', en: 'Ask Recommended' },
+    detailAskReason: { zh: '建议确认原因', en: 'Ask Reason' },
+    detailCopyJson: { zh: '复制详情 JSON', en: 'Copy Detail JSON' },
+    detailCopied: { zh: '详情 JSON 已复制', en: 'Detail JSON copied' },
+    detailNoData: { zh: '（无）', en: '(none)' },
+    srcWhitelist: { zh: '白名单', en: 'Whitelist' },
+    srcPolicy: { zh: '客户策略', en: 'Policy' },
+    srcDisabled: { zh: '已禁用', en: 'Disabled' },
+    srcDegraded: { zh: '降级', en: 'Degraded' },
+    degradedBadge: { zh: '降级', en: 'Degraded' },
+    storageDegradedBadge: { zh: '存储降级', en: 'Storage degraded' },
+    decision: { zh: '决策', en: 'Decision' },
+    riskLabel: { zh: '风险', en: 'Risk' },
+    typeLabel: { zh: '类型', en: 'Type' },
+    layersLabel: { zh: '触发层', en: 'Layers' },
+    sessionLabel: { zh: '会话', en: 'Session' },
+    time: { zh: '时间', en: 'Time' },
+    tool: { zh: '工具', en: 'Tool' },
+    command: { zh: '命令', en: 'Command' },
+    cwd: { zh: 'CWD', en: 'CWD' },
+    reason: { zh: '原因', en: 'Reason' },
+    close: { zh: '关闭', en: 'Close' }
 };
 
 function tr(key: string): string {
@@ -315,43 +448,61 @@ const STYLE = `
 :where(button, input, select, textarea, option, optgroup) { font-family: inherit; }
 :host {
     display: block; width: 100%; height: 100%; overflow: hidden;
-    --ag-bg: #f5f5f7;
-    --ag-card-bg: rgba(255,255,255,.72);
-    --ag-card-border: rgba(255,255,255,.5);
-    --ag-text: #1d1d1f;
-    --ag-text-secondary: #6e6e73;
-    --ag-text-tertiary: #aeaeb2;
-    --ag-text-heading: #1d1d1f;
-    --ag-accent: #007AFF;
-    --ag-accent-hover: #005EC4;
-    --ag-red: #FF3B30;
-    --ag-green: #34C759;
-    --ag-orange: #FF9500;
-    --ag-input-bg: rgba(255,255,255,.6);
-    --ag-input-border: rgba(0,0,0,.08);
-    --ag-input-focus-ring: rgba(0,122,255,.3);
-    --ag-divider: rgba(0,0,0,.06);
+    /* 配色与设置面板（任务设置等页签）共用同一套取值：
+       底色 F5F4F2 暖灰、卡片纯白 + 可见边框 E7E5E2、主色 DF4436 品牌红。
+       此前这里是 iOS 风格（冷灰 f5f5f7 / #DF4436 蓝 / 半透明白卡），
+       嵌在设置面板里与相邻页签明显不是一套视觉语言。 */
+    --ag-bg: #F5F4F2;
+    --ag-card-bg: #FFFFFF;
+    --ag-modal-bg: #FFFFFF;
+    --ag-card-border: #E7E5E2;
+    --ag-text: #1C1917;
+    --ag-text-secondary: #4A4642;
+    --ag-text-tertiary: #8A8580;
+    --ag-text-heading: #1C1917;
+    --ag-accent: #DF4436;
+    --ag-accent-hover: #C83A2D;
+    /* 危险色与主色分层：改前 --ag-red 与 --ag-accent 同值，
+       Deny 徽标 / 危险按钮 / 删除确认与主按钮一个色，"
+危险"信号被稀释。
+       与设置面板一致（--sp-color-primary: #DF4436 / danger: #ef4444），取更深的告警红。 */
+    --ag-red: #C9332A;
+    --ag-green: #1F9D66;
+    --ag-orange: #B87503;
+    --ag-input-bg: #FFFFFF;
+    --ag-input-border: #E7E5E2;
+    --ag-input-focus-ring: rgba(223,68,54,.22);
+    --ag-divider: #EFEEEA;
     /* 统一字号体系 */
     --fs-2xs: 9px; --fs-xs: 10px; --fs-sm: 11px; --fs-md: 12px;
     --fs-base: 13px; --fs-lg: 14px; --fs-xl: 16px;
     --icon-xs: 8px; --icon-sm: 10px; --icon-md: 12px; --icon-lg: 13px;
     --ag-code-bg: rgba(0,0,0,.04);
-    --ag-danger-bg: rgba(255,59,48,.06);
-    --ag-danger-border: rgba(255,59,48,.18);
-    --ag-tab-active-border: #007AFF;
-    --ag-tab-inactive: #aeaeb2;
-    --ag-status-dot-running: #34C759;
-    --ag-status-dot-stopped: #aeaeb2;
-    --ag-badge-deny-bg: rgba(255,59,48,.12);
-    --ag-badge-allow-bg: rgba(52,199,89,.12);
+    --ag-danger-bg: rgba(223,68,54,.06);
+    --ag-danger-border: rgba(223,68,54,.18);
+    --ag-tab-active-border: #DF4436;
+    --ag-tab-inactive: #8A8580;
+    --ag-status-dot-running: #1F9D66;
+    --ag-status-dot-stopped: #8A8580;
+    --ag-badge-deny-bg: rgba(201,51,42,.10);
+    --ag-badge-allow-bg: rgba(31,157,102,.10);
+    /* 徽标/提示条的淡底：与各自的实色同一色系、同一个明度层级。
+       这些位置原先硬编码旧 iOS 色的 rgba（52,199,89 / 255,149,0 / 255,59,48），
+       文字色换成深一档的新绿新橙后，淡底仍是旧的亮色系，配在一起偏了一档。 */
+    --ag-green-soft: rgba(31,157,102,.10);
+    --ag-green-soft-border: rgba(31,157,102,.22);
+    --ag-orange-soft: rgba(184,117,3,.10);
+    --ag-orange-soft-border: rgba(184,117,3,.24);
+    --ag-red-soft: rgba(201,51,42,.09);
+    --ag-red-soft-border: rgba(201,51,42,.22);
     /* Dashboard 变量（Shadow DOM 内 :root 失效，由 :host 提供） */
-    --red: #FF3B30;
-    --orange: #FF9500;
-    --yellow: #FFCC00;
-    --green: #34C759;
-    --muted: #aeaeb2;
-    --card-bg: #fff;
-    --border: rgba(0,0,0,.06);
+    --red: #DF4436;
+    --orange: #B87503;
+    --yellow: #D9A23A;
+    --green: #1F9D66;
+    --muted: #8A8580;
+    --card-bg: #FFFFFF;
+    --border: #E7E5E2;
     color-scheme: light;
     background: var(--ag-bg);
     color: var(--ag-text);
@@ -359,36 +510,52 @@ const STYLE = `
     -webkit-font-smoothing: antialiased;
 }
 :host([data-theme="dark"]) {
-    --ag-bg: #1c1c1e;
-    --ag-card-bg: rgba(44,44,46,.75);
-    --ag-card-border: rgba(255,255,255,.08);
-    --ag-text: #e5e5e7;
-    --ag-text-secondary: #98989d;
-    --ag-text-tertiary: #636366;
-    --ag-text-heading: #e5e5e7;
-    --ag-accent: #0A84FF;
-    --ag-accent-hover: #409CFF;
-    --ag-input-bg: rgba(255,255,255,.08);
-    --ag-input-border: rgba(255,255,255,.1);
-    --ag-input-focus-ring: rgba(10,132,255,.35);
-    --ag-divider: rgba(255,255,255,.08);
+    /* 深色一套同样取设置面板的配色（见 settingpanel.js 的 html[data-theme='dark']）：
+       主色 E8563F、正文 EFEDEA / D5D1CB、底色与卡片按深色层级重排。
+       此前这里是 iOS 蓝 + 近黑，亮色改成品牌红后两套就错位了——
+       同一个类在亮色下是红底红边，深色下文字色仍取 --ag-accent(蓝)，
+       出现「红底蓝字」。 */
+    --ag-bg: #1F1C1A;
+    --ag-card-bg: #2A2623;
+    --ag-modal-bg: #2A2623;
+    --ag-card-border: #3B342F;
+    --ag-text: #EFEDEA;
+    --ag-text-secondary: #D5D1CB;
+    --ag-text-tertiary: #8A8580;
+    --ag-text-heading: #EFEDEA;
+    --ag-accent: #E8563F;
+    --ag-accent-hover: #D93826;
+    /* 危险色与主色分层，深色下取更亮一档的红 */
+    --ag-red: #F4705C;
+    --ag-green: #4FBE8B;
+    --ag-orange: #D9A23A;
+    --ag-input-bg: rgba(255,255,255,.06);
+    --ag-input-border: #3B342F;
+    --ag-input-focus-ring: rgba(232,86,63,.32);
+    --ag-divider: #332D29;
     --ag-code-bg: rgba(255,255,255,.06);
-    --ag-danger-bg: rgba(255,69,58,.12);
-    --ag-danger-border: rgba(255,69,58,.25);
-    --ag-tab-active-border: #0A84FF;
-    --ag-tab-inactive: #636366;
-    --ag-status-dot-running: #30D158;
-    --ag-status-dot-stopped: #636366;
-    --ag-badge-deny-bg: rgba(255,69,58,.18);
-    --ag-badge-allow-bg: rgba(48,209,88,.18);
+    --ag-danger-bg: rgba(244,112,92,.12);
+    --ag-danger-border: rgba(244,112,92,.26);
+    --ag-tab-active-border: #E8563F;
+    --ag-tab-inactive: #8A8580;
+    --ag-status-dot-running: #4FBE8B;
+    --ag-status-dot-stopped: #8A8580;
+    --ag-badge-deny-bg: rgba(244,112,92,.18);
+    --ag-badge-allow-bg: rgba(79,190,139,.18);
+    --ag-green-soft: rgba(79,190,139,.14);
+    --ag-green-soft-border: rgba(79,190,139,.28);
+    --ag-orange-soft: rgba(217,162,58,.14);
+    --ag-orange-soft-border: rgba(217,162,58,.28);
+    --ag-red-soft: rgba(244,112,92,.14);
+    --ag-red-soft-border: rgba(244,112,92,.28);
     /* Dashboard 变量（深色模式） */
-    --red: #FF453A;
-    --orange: #FF9F0A;
-    --yellow: #FFD60A;
-    --green: #30D158;
-    --muted: #636366;
-    --card-bg: rgba(44,44,46,.75);
-    --border: rgba(255,255,255,.08);
+    --red: #F4705C;
+    --orange: #D9A23A;
+    --yellow: #C9A227;
+    --green: #4FBE8B;
+    --muted: #8A8580;
+    --card-bg: #2A2623;
+    --border: #3B342F;
     color-scheme: dark;
 }
 *, *::before, *::after { box-sizing: border-box; }
@@ -415,21 +582,21 @@ const STYLE = `
 
 /* Cards & Sections */
 .ag-card {
+    /* 与 .sp-section-card 对齐：纯白、1px 实色边框、12px 圆角、无毛玻璃。
+       原来是半透明白 + backdrop blur（叠在冷灰上做 iOS 质感），
+       换成暖灰底后这层模糊没有意义，还会让白色显得发灰。 */
     background: var(--ag-card-bg);
-    backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px);
-    border-radius: 14px; border: 1px solid var(--ag-card-border);
-    box-shadow: 0 2px 8px rgba(0,0,0,.04);
-    padding: 16px; margin-bottom: 16px;
+    border-radius: 12px; border: 1px solid var(--ag-card-border);
+    box-shadow: 0 1px 2px rgba(0,0,0,.03);
+    padding: 14px; margin-bottom: 16px;
 }
 :host([data-theme="dark"]) .ag-card { box-shadow: 0 4px 12px rgba(0,0,0,.25); }
 .ag-section-title {
     font-size: var(--fs-base); font-weight: 600; color: var(--ag-text-heading);
     margin: 0 0 14px; display: flex; align-items: center; gap: 8px;
 }
-.ag-section-title::before {
-    content: ''; display: block; width: 3px; height: 14px;
-    background: var(--ag-accent); border-radius: 2px;
-}
+/* 与 .sp-section-title 一致：标题不加左侧色条装饰。
+   原来这里有一条 3px 主色竖线，嵌在设置面板里与相邻页签的标题形态不同。 */
 .ag-section-desc { font-size: var(--fs-md); color: var(--ag-text-secondary); line-height: 1.5; margin: 0 0 14px; }
 .ag-form-row { margin-bottom: 14px; }
 .ag-form-row:last-child { margin-bottom: 0; }
@@ -489,7 +656,7 @@ const STYLE = `
 .ag-btn-primary { background: var(--ag-accent); color: #fff; }
 .ag-btn-primary:hover { background: var(--ag-accent-hover); }
 .ag-btn-ghost { background: transparent; color: var(--ag-accent); border: 1px solid var(--ag-accent); }
-.ag-btn-ghost:hover { background: rgba(0,122,255,.06); }
+.ag-btn-ghost:hover { background: rgba(223,68,54,.06); }
 .ag-btn-danger { background: transparent; color: var(--ag-red); border: 1px solid var(--ag-red); }
 .ag-btn-danger:hover { background: var(--ag-danger-bg); }
 .ag-btn-muted { background: transparent; color: var(--ag-text-secondary); }
@@ -504,10 +671,18 @@ const STYLE = `
 .ag-badge-allow { background: var(--ag-badge-allow-bg); color: var(--ag-green); }
 
 /* Status */
-.ag-status-row {
-    display: flex; align-items: center; font-size: var(--fs-base); color: var(--ag-text-secondary); padding: 4px 0;
+/* 状态行用 grid 共享列宽：左右两行的「标签 / 状态点 / 运行中 / 地址」各自上下对齐，
+   列宽按最长的标签自适应（中英文都不用写死像素） */
+.ag-status-grid {
+    display: grid;
+    grid-template-columns: max-content max-content max-content 1fr;
+    row-gap: 4px;
+    align-items: center;
+    font-size: var(--fs-base);
+    color: var(--ag-text-secondary);
 }
-.ag-status-label { width: 90px; flex-shrink: 0; }
+.ag-status-row { display: contents; }
+.ag-status-label { min-width: 90px; flex-shrink: 0; white-space: nowrap; }
 .ag-status-dot {
     display: inline-block; width: 6px; height: 6px; border-radius: 50%;
     margin-right: 6px;
@@ -518,23 +693,23 @@ const STYLE = `
 
 /* Highlight row animation */
 .ag-highlight-row {
-    background: rgba(0,122,255,.10) !important;
-    border-left: 3px solid #007AFF !important;
+    background: rgba(223,68,54,.10) !important;
+    border-left: 3px solid #DF4436 !important;
     transition: background 0.3s ease;
 }
 :host([data-theme="dark"]) .ag-highlight-row {
-    background: rgba(10,132,255,.18) !important;
-    border-left: 3px solid #4dabff !important;
+    background: rgba(232,86,63,.20) !important;
+    border-left: 3px solid #E8563F !important;
 }
 @keyframes ag-highlight-pulse {
-    0%   { background: rgba(0,122,255,.18) !important; }
-    20%  { background: rgba(0,122,255,.12) !important; }
-    100% { background: rgba(0,122,255,.06) !important; }
+    0%   { background: rgba(223,68,54,.18) !important; }
+    20%  { background: rgba(223,68,54,.12) !important; }
+    100% { background: rgba(223,68,54,.06) !important; }
 }
 @keyframes ag-highlight-pulse-dark {
-    0%   { background: rgba(10,132,255,.22) !important; }
-    20%  { background: rgba(10,132,255,.14) !important; }
-    100% { background: rgba(10,132,255,.08) !important; }
+    0%   { background: rgba(232,86,63,.26) !important; }
+    20%  { background: rgba(232,86,63,.17) !important; }
+    100% { background: rgba(232,86,63,.10) !important; }
 }
 
 /* Pagination */
@@ -612,8 +787,6 @@ const DASH_LIGHT = `
 .ag-dash-panel .dashboard-header,
 .ag-dash-panel > div:first-child {
     background: var(--ag-card-bg) !important;
-    backdrop-filter: blur(24px) !important;
-    -webkit-backdrop-filter: blur(24px) !important;
     border-radius: 14px !important;
     border: 1px solid var(--ag-card-border) !important;
     padding: 16px 20px !important;
@@ -664,8 +837,6 @@ const DASH_LIGHT = `
 .ag-dash-panel .stat,
 .ag-dash-panel [class*="stat"] {
     background: var(--ag-card-bg) !important;
-    backdrop-filter: blur(24px) !important;
-    -webkit-backdrop-filter: blur(24px) !important;
     border-radius: 12px !important;
     border: 1px solid var(--ag-card-border) !important;
     padding: 14px 16px !important;
@@ -770,8 +941,6 @@ const DASH_LIGHT = `
     border-collapse: collapse !important;
     font-size: var(--fs-md) !important;
     background: var(--ag-card-bg) !important;
-    backdrop-filter: blur(24px) !important;
-    -webkit-backdrop-filter: blur(24px) !important;
     border-radius: 12px !important;
     border: 1px solid var(--ag-card-border) !important;
     overflow: hidden !important;
@@ -800,7 +969,7 @@ const DASH_LIGHT = `
     transition: background .15s !important;
 }
 .ag-dash-panel tbody tr:hover {
-    background: rgba(0,122,255,.04) !important;
+    background: rgba(223,68,54,.04) !important;
 }
 .ag-dash-panel code {
     background: var(--ag-code-bg) !important;
@@ -856,6 +1025,11 @@ const DASH_LIGHT = `
     display: inline-flex; align-items: center; gap: 8px;
 }
 .ag-dash-panel .ag-tab-actions .ag-tab-action { margin-left: 0; }
+/* 「复制记录」入口（与删除记录挨着）保留显示 —— OpenDesk 自己的多选复制入口。 */
+/* AgentGate 0.9.19 dashboard **自带**的复制入口（#enter-copy 文本即 "Copy Records"）
+   与复制工具栏（#copy-bar）：OpenDesk 已有自己的多选复制工具栏，隐藏避免两个入口并存。 */
+.ag-dash-panel #enter-copy { display: none !important; }
+.ag-dash-panel #copy-bar { display: none !important; }
 /* 复制格式切换器（TSV/JSON segmented control）+ 工具栏内 delete/copy 按钮组 */
 .ag-dash-panel .ag-copy-fmt { display: inline-flex; border: 1px solid var(--ag-input-border); border-radius: 6px; overflow: hidden; }
 .ag-dash-panel .ag-fmt-btn { padding: 4px 12px; font-size: var(--fs-md); border: none; background: transparent; color: var(--ag-text-secondary); cursor: pointer; transition: all .15s; }
@@ -874,24 +1048,63 @@ const DASH_LIGHT = `
 .ag-dash-panel .ag-th-check, .ag-dash-panel .ag-check-cell { width: 48px !important; min-width: 48px !important; text-align: center !important; }
 .ag-dash-panel .ag-row-check { cursor: pointer; }
 
-/* 列宽：table-layout:fixed，默认宽度足够显示典型内容，超宽可横向滚动 */
-.ag-dash-panel #calls-panel table { table-layout: fixed; min-width: 1600px; }
+/* 列宽：table-layout:fixed，默认宽度足够显示典型内容，超宽可横向滚动。
+   ⚠️ 列序以 **AgentGate 0.9.19** 的 dashboard 为准（共 12 列，含详情）：
+   复选框 | Time | Agent | Session | Tool | Command | Decision | Risk | Latency | Reason | Detail | Action
+   0.9.18 及以前是 10 列（无 Tool）。nth-child 必须随列序同步，否则
+   table-layout:fixed 下所有列宽度整体错位（表头与内容对不上）。 */
+/* ⚠️ 必须是 max-content 而不是 auto：table 的 width:auto 会**撑满容器**，
+   配合 table-layout:fixed 时拖宽一列会把其他列压缩回容器宽度（"总宽被锁死、
+   其他列跟着变"）；max-content 让表格宽度 = 列宽总和，超容器时横向滚动。 */
+.ag-dash-panel #calls-panel table { table-layout: fixed; width: max-content; min-width: 1742px; } /* 列宽总和：默认就比面板宽，横向滚动条常显 */
+/* 横向滚动条**常显**：WSLg/Electron 的 overlay 滚动条在不操作时隐藏，用户会以为
+   表格右侧被裁掉、够不到最右列（拖宽后尤其明显）。这里用自定义样式强制可见。 */
+.ag-dash-panel #calls-panel .table-wrap { overflow-x: auto; }
+.ag-dash-panel #calls-panel .table-wrap::-webkit-scrollbar { height: 10px; }
+.ag-dash-panel #calls-panel .table-wrap::-webkit-scrollbar-thumb { background: rgba(0,0,0,.28); border-radius: 5px; }
+.ag-dash-panel #calls-panel .table-wrap::-webkit-scrollbar-thumb:hover { background: rgba(0,0,0,.45); }
+.ag-dash-panel #calls-panel .table-wrap::-webkit-scrollbar-track { background: transparent; }
 .ag-dash-panel #calls-panel thead th { position: relative; overflow: visible; white-space: nowrap; }
 .ag-dash-panel #calls-panel td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* 默认列宽（据 db 实际内容：command avg93/p90 145、reason avg36/p90 66/max 227）：
-   勾选框36 / Time 130 / Agent 110 / Session 230 / Command 420 / Decision 76 / Risk 64 / Latency 74 / Reason 460 */
+   勾选框48 / Time 123 / Agent 94 / Session 162 / Tool 178 / Command 425 /
+   Decision 76 / Risk 70 / Latency 81 / Reason 402 / Action 117 */
 .ag-dash-panel #calls-panel thead th:nth-child(1), .ag-dash-panel #calls-panel td:nth-child(1) { width: 48px; }
-.ag-dash-panel #calls-panel thead th:nth-child(2), .ag-dash-panel #calls-panel td:nth-child(2) { width: 130px; }
-.ag-dash-panel #calls-panel thead th:nth-child(3), .ag-dash-panel #calls-panel td:nth-child(3) { width: 110px; }
-.ag-dash-panel #calls-panel thead th:nth-child(4), .ag-dash-panel #calls-panel td:nth-child(4) { width: 230px; }
-.ag-dash-panel #calls-panel thead th:nth-child(5), .ag-dash-panel #calls-panel td:nth-child(5) { width: 420px; }
-.ag-dash-panel #calls-panel thead th:nth-child(6), .ag-dash-panel #calls-panel td:nth-child(6) { width: 76px; }
-.ag-dash-panel #calls-panel thead th:nth-child(7), .ag-dash-panel #calls-panel td:nth-child(7) { width: 64px; }
-.ag-dash-panel #calls-panel thead th:nth-child(8), .ag-dash-panel #calls-panel td:nth-child(8) { width: 74px; }
-.ag-dash-panel #calls-panel thead th:nth-child(9), .ag-dash-panel #calls-panel td:nth-child(9) { width: 460px; }
-/* 拖拽手柄：始终可见的细线 + 7px 命中区，避免被表格 overflow:hidden 裁剪 */
+.ag-dash-panel #calls-panel thead th:nth-child(2), .ag-dash-panel #calls-panel td:nth-child(2) { width: 123px; }
+.ag-dash-panel #calls-panel thead th:nth-child(3), .ag-dash-panel #calls-panel td:nth-child(3) { width: 94px; }
+.ag-dash-panel #calls-panel thead th:nth-child(4), .ag-dash-panel #calls-panel td:nth-child(4) { width: 162px; }
+.ag-dash-panel #calls-panel thead th:nth-child(5), .ag-dash-panel #calls-panel td:nth-child(5) { width: 178px; }
+.ag-dash-panel #calls-panel thead th:nth-child(6), .ag-dash-panel #calls-panel td:nth-child(6) { width: 425px; }
+.ag-dash-panel #calls-panel thead th:nth-child(7), .ag-dash-panel #calls-panel td:nth-child(7) { width: 76px; }
+.ag-dash-panel #calls-panel thead th:nth-child(8), .ag-dash-panel #calls-panel td:nth-child(8) { width: 70px; }
+.ag-dash-panel #calls-panel thead th:nth-child(9), .ag-dash-panel #calls-panel td:nth-child(9) { width: 81px; }
+.ag-dash-panel #calls-panel thead th:nth-child(10), .ag-dash-panel #calls-panel td:nth-child(10) { width: 402px; }
+.ag-dash-panel #calls-panel thead th:nth-child(11), .ag-dash-panel #calls-panel td:nth-child(11) { width: 117px; }
+/* 组合式攻击链：行内按钮 + 弹窗 + 性质表达式 + 图例 */
+.ag-dash-panel .ag-chain-btn { padding:2px 8px; border-radius:5px; border:1px solid var(--ag-accent); background:transparent; color:var(--ag-accent); font-size:11px; font-weight:600; cursor:pointer; white-space:nowrap; }
+.ag-dash-panel .ag-chain-btn:hover { background:var(--ag-accent); color:#fff; }
+.ag-dash-panel .ag-chain-modal { position:fixed; inset:0; display:none; align-items:center; justify-content:center; z-index:1000; }
+.ag-dash-panel .ag-chain-modal.show { display:flex; }
+.ag-dash-panel .ag-chain-backdrop { position:absolute; inset:0; background:rgba(0,0,0,.35); }
+.ag-dash-panel .ag-chain-box { position:relative; background:var(--ag-modal-bg,var(--ag-card-bg,#fff)); border-radius:12px; max-width:92vw; max-height:88vh; overflow:auto; padding:16px 18px; box-shadow:0 12px 48px rgba(0,0,0,.22); min-width:520px; }
+.ag-dash-panel .ag-chain-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:8px; }
+.ag-dash-panel .ag-chain-title { font-size:15px; font-weight:700; }
+.ag-dash-panel .ag-chain-close { border:none; background:transparent; font-size:22px; line-height:1; color:var(--ag-text-secondary); cursor:pointer; padding:0 4px; }
+.ag-dash-panel .ag-chain-close:hover { color:var(--ag-text); }
+.ag-dash-panel .ag-chain-meta { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:8px; font-size:11px; color:var(--ag-text-secondary); }
+.ag-dash-panel .ag-chain-property { display:inline-flex; align-items:center; gap:6px; padding:2px 8px; border-radius:6px; background:var(--ag-red-soft); color:var(--ag-red,#DF4436); font-size:11px; font-weight:700; }
+.ag-dash-panel .ag-chain-expr { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin:6px 0 4px; font-size:11px; }
+.ag-dash-panel .ag-expr-label { color:var(--ag-text-secondary); font-size:10px; font-weight:600; margin-right:4px; }
+.ag-dash-panel .ag-expr-token { display:inline-flex; flex-direction:column; align-items:center; padding:3px 8px; border-radius:6px; background:var(--ag-code-bg,#F5F5F7); border:1px solid var(--ag-divider,#E5E5EA); }
+.ag-dash-panel .ag-expr-token b { font-size:11px; }
+.ag-dash-panel .ag-expr-token small { font-size:9px; color:var(--ag-text-secondary); }
+.ag-dash-panel .ag-expr-arrow { color:var(--ag-text-secondary); font-size:12px; }
+.ag-dash-panel .ag-chain-graph { overflow:auto; padding:8px 0; border-top:1px solid var(--ag-divider,#E5E5EA); border-bottom:1px solid var(--ag-divider,#E5E5EA); }
+.ag-dash-panel .ag-chain-legend { margin-top:6px; font-size:10px; color:var(--ag-text-secondary); display:flex; gap:14px; flex-wrap:wrap; }
+.ag-dash-panel .ag-chain-reason { margin-top:10px; font-size:12px; color:var(--ag-text); line-height:1.5; word-break:break-word; }
+/* 拖拽手柄：始终可见的细线 + 14px 命中区（跨列边界两侧各 7px，更容易点中） */
 .ag-dash-panel .ag-col-resizer {
-    position: absolute; right: -3px; top: 0; bottom: 0; width: 7px;
+    position: absolute; right: -7px; top: 0; bottom: 0; width: 14px;
     cursor: col-resize; user-select: none; z-index: 5;
     background: transparent;
     /* 拖动手势交给 pointer 事件：默认 touch-action 下浏览器会把按住拖动判定为
@@ -899,7 +1112,7 @@ const DASH_LIGHT = `
     touch-action: none;
 }
 .ag-dash-panel .ag-col-resizer::after {
-    content: ''; position: absolute; left: 3px; top: 0; bottom: 0; width: 1px;
+    content: ''; position: absolute; left: 7px; top: 0; bottom: 0; width: 1px;
     background: var(--ag-divider);
 }
 .ag-dash-panel .ag-col-resizer:hover::after, .ag-dash-panel .ag-col-resizer.ag-dragging::after {
@@ -922,6 +1135,92 @@ const DASH_LIGHT = `
     box-shadow: 0 4px 16px rgba(0,0,0,.14); pointer-events: none;
     white-space: pre-wrap; word-break: break-word;
 }
+
+/* ── 判定依据：Source / 状态徽标 + 详情列 + 详情抽屉（对齐引擎 Python 看板） ── */
+.ag-dash-panel .ag-source-badge {
+    display: inline-block; margin-left: 4px; padding: 1px 6px; border-radius: 8px;
+    font-size: 10px; font-weight: 600; background: var(--ag-code-bg); color: var(--ag-text-secondary);
+    border: 1px solid var(--ag-divider); cursor: help; vertical-align: middle;
+}
+.ag-dash-panel .ag-source-badge.src-l3 {
+    background: rgba(223,68,54,.08); color: var(--ag-accent); border-color: rgba(223,68,54,.2);
+}
+.ag-dash-panel .ag-source-badge.src-allow {
+    background: var(--ag-green-soft); color: var(--ag-green); border-color: var(--ag-green-soft-border);
+}
+.ag-dash-panel .ag-source-badge.src-degraded {
+    background: var(--ag-orange-soft); color: var(--ag-orange); border-color: var(--ag-orange-soft-border);
+}
+.ag-dash-panel .ag-source-badge.src-legacy { border-style: dashed; }
+/* 风险徽章（与 Python 看板 badge-low/medium/high/critical 对齐） */
+.ag-dash-panel .badge-low { background: var(--ag-green-soft); color: var(--ag-green); }
+.ag-dash-panel .badge-medium { background: rgba(255,204,0,.16); color: #A67C00; }
+.ag-dash-panel .badge-high { background: var(--ag-orange-soft); color: var(--ag-orange); }
+.ag-dash-panel .badge-critical { background: var(--ag-red-soft); color: var(--ag-red); }
+.ag-dash-panel .ag-status-badge {
+    display: inline-block; margin-left: 4px; padding: 1px 6px; border-radius: 8px;
+    font-size: 10px; font-weight: 600; background: var(--ag-orange-soft); color: var(--ag-orange);
+    border: 1px solid var(--ag-orange-soft-border); cursor: help; vertical-align: middle;
+}
+.ag-dash-panel .ag-status-badge.ask {
+    background: rgba(223,68,54,.08); color: var(--ag-accent); border-color: rgba(223,68,54,.2);
+}
+/* AgentGate 0.9.29 自带的列宽按钮：dashboard 脚本不会执行（HTML 经 innerHTML 注入），
+   而且 OpenDesk 已在 .ag-tab-actions 里提供可用的中文按钮，隐藏避免重复与错位。 */
+.ag-dash-panel #set-col-defaults,
+.ag-dash-panel #reset-col-widths { display: none !important; }
+/* 语言由 OpenDesk 自身 locale 决定；看板脚本不执行，内置切换按钮无效，隐藏避免误导。 */
+.ag-dash-panel #lang-switch { display: none !important; }
+.ag-dash-panel .ag-detail-link {
+    color: var(--ag-accent); font-size: 12px; text-decoration: none; white-space: nowrap; cursor: pointer;
+}
+.ag-dash-panel .ag-detail-link:hover { text-decoration: underline; }
+.ag-dash-panel #calls-panel thead th.ag-detail-th,
+.ag-dash-panel #calls-panel td.ag-detail-cell { width: 66px; min-width: 66px; }
+.ag-dash-panel .ag-detail-modal {
+    position: fixed; inset: 0; display: none; align-items: center; justify-content: center; z-index: 100002;
+}
+.ag-dash-panel .ag-detail-modal.show { display: flex; }
+.ag-dash-panel .ag-detail-backdrop { position: absolute; inset: 0; background: rgba(0,0,0,.35); }
+.ag-dash-panel .ag-detail-box {
+    position: relative; display: flex; flex-direction: column;
+    width: min(980px, 92vw); min-width: 0; max-height: 88vh;
+    background: var(--ag-modal-bg, var(--ag-card-bg, #fff)); border-radius: 12px;
+    padding: 16px 18px; box-shadow: 0 12px 48px rgba(0,0,0,.22);
+}
+.ag-dash-panel .ag-detail-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px;
+}
+.ag-dash-panel .ag-detail-title { font-size: 15px; font-weight: 700; color: var(--ag-text); }
+.ag-dash-panel .ag-detail-close {
+    border: none; background: transparent; font-size: 22px; line-height: 1; color: var(--ag-text-secondary);
+    cursor: pointer; padding: 0 4px;
+}
+.ag-dash-panel .ag-detail-close:hover { color: var(--ag-text); }
+.ag-dash-panel .ag-detail-content { overflow: auto; max-height: calc(88vh - 64px); }
+.ag-dash-panel .detail-section { margin-top: 14px; }
+.ag-dash-panel .detail-section h4 {
+    margin: 0 0 8px; font-size: 12px; color: var(--ag-text-secondary);
+    text-transform: uppercase; letter-spacing: .4px;
+}
+.ag-dash-panel .detail-kv {
+    display: grid; grid-template-columns: 150px 1fr; gap: 6px 12px;
+    font-size: 12px; line-height: 1.5;
+}
+.ag-dash-panel .detail-kv .k { color: var(--ag-text-secondary); }
+.ag-dash-panel .detail-kv .v { color: var(--ag-text); word-break: break-word; }
+.ag-dash-panel .detail-pre {
+    margin: 0; padding: 10px 12px; border: 1px solid var(--ag-divider); border-radius: 8px;
+    background: var(--ag-code-bg); max-height: 280px; overflow: auto; white-space: pre-wrap;
+    word-break: break-all; font-size: 11px; line-height: 1.45; color: var(--ag-text);
+}
+.ag-dash-panel .detail-actions { display: flex; gap: 8px; margin: 10px 0 2px; }
+.ag-dash-panel .detail-actions button {
+    padding: 5px 10px; border-radius: 6px; border: 1px solid var(--ag-divider);
+    background: var(--ag-card-bg); color: var(--ag-accent); font-size: 12px; cursor: pointer;
+}
+.ag-dash-panel .detail-actions button:hover { background: var(--ag-accent); color: #fff; border-color: var(--ag-accent); }
+.ag-dash-panel .detail-empty { color: var(--ag-text-secondary); font-size: 12px; }
 `;
 
 const DASH_DARK = `
@@ -942,8 +1241,6 @@ const DASH_DARK = `
 .ag-dash-panel .dashboard-header,
 .ag-dash-panel > div:first-child {
     background: var(--ag-card-bg) !important;
-    backdrop-filter: blur(24px) !important;
-    -webkit-backdrop-filter: blur(24px) !important;
     border-radius: 14px !important;
     border: 1px solid var(--ag-card-border) !important;
     padding: 16px 20px !important;
@@ -994,8 +1291,6 @@ const DASH_DARK = `
 .ag-dash-panel .stat,
 .ag-dash-panel [class*="stat"] {
     background: var(--ag-card-bg) !important;
-    backdrop-filter: blur(24px) !important;
-    -webkit-backdrop-filter: blur(24px) !important;
     border-radius: 12px !important;
     border: 1px solid var(--ag-card-border) !important;
     padding: 14px 16px !important;
@@ -1100,8 +1395,6 @@ const DASH_DARK = `
     border-collapse: collapse !important;
     font-size: var(--fs-md) !important;
     background: var(--ag-card-bg) !important;
-    backdrop-filter: blur(24px) !important;
-    -webkit-backdrop-filter: blur(24px) !important;
     border-radius: 12px !important;
     border: 1px solid var(--ag-card-border) !important;
     overflow: hidden !important;
@@ -1130,7 +1423,7 @@ const DASH_DARK = `
     transition: background .15s !important;
 }
 .ag-dash-panel tbody tr:hover {
-    background: rgba(10,132,255,.08) !important;
+    background: rgba(223,68,54,.06) !important;
 }
 .ag-dash-panel code {
     background: var(--ag-code-bg) !important;
@@ -1186,6 +1479,11 @@ const DASH_DARK = `
     display: inline-flex; align-items: center; gap: 8px;
 }
 .ag-dash-panel .ag-tab-actions .ag-tab-action { margin-left: 0; }
+/* 「复制记录」入口（与删除记录挨着）保留显示 —— OpenDesk 自己的多选复制入口。 */
+/* AgentGate 0.9.19 dashboard **自带**的复制入口（#enter-copy 文本即 "Copy Records"）
+   与复制工具栏（#copy-bar）：OpenDesk 已有自己的多选复制工具栏，隐藏避免两个入口并存。 */
+.ag-dash-panel #enter-copy { display: none !important; }
+.ag-dash-panel #copy-bar { display: none !important; }
 /* 复制格式切换器（TSV/JSON segmented control）+ 工具栏内 delete/copy 按钮组 */
 .ag-dash-panel .ag-copy-fmt { display: inline-flex; border: 1px solid var(--ag-input-border); border-radius: 6px; overflow: hidden; }
 .ag-dash-panel .ag-fmt-btn { padding: 4px 12px; font-size: var(--fs-md); border: none; background: transparent; color: var(--ag-text-secondary); cursor: pointer; transition: all .15s; }
@@ -1204,24 +1502,63 @@ const DASH_DARK = `
 .ag-dash-panel .ag-th-check, .ag-dash-panel .ag-check-cell { width: 48px !important; min-width: 48px !important; text-align: center !important; }
 .ag-dash-panel .ag-row-check { cursor: pointer; }
 
-/* 列宽：table-layout:fixed，默认宽度足够显示典型内容，超宽可横向滚动 */
-.ag-dash-panel #calls-panel table { table-layout: fixed; min-width: 1600px; }
+/* 列宽：table-layout:fixed，默认宽度足够显示典型内容，超宽可横向滚动。
+   ⚠️ 列序以 **AgentGate 0.9.19** 的 dashboard 为准（共 12 列，含详情）：
+   复选框 | Time | Agent | Session | Tool | Command | Decision | Risk | Latency | Reason | Detail | Action
+   0.9.18 及以前是 10 列（无 Tool）。nth-child 必须随列序同步，否则
+   table-layout:fixed 下所有列宽度整体错位（表头与内容对不上）。 */
+/* ⚠️ 必须是 max-content 而不是 auto：table 的 width:auto 会**撑满容器**，
+   配合 table-layout:fixed 时拖宽一列会把其他列压缩回容器宽度（"总宽被锁死、
+   其他列跟着变"）；max-content 让表格宽度 = 列宽总和，超容器时横向滚动。 */
+.ag-dash-panel #calls-panel table { table-layout: fixed; width: max-content; min-width: 1742px; } /* 列宽总和：默认就比面板宽，横向滚动条常显 */
+/* 横向滚动条**常显**：WSLg/Electron 的 overlay 滚动条在不操作时隐藏，用户会以为
+   表格右侧被裁掉、够不到最右列（拖宽后尤其明显）。这里用自定义样式强制可见。 */
+.ag-dash-panel #calls-panel .table-wrap { overflow-x: auto; }
+.ag-dash-panel #calls-panel .table-wrap::-webkit-scrollbar { height: 10px; }
+.ag-dash-panel #calls-panel .table-wrap::-webkit-scrollbar-thumb { background: rgba(0,0,0,.28); border-radius: 5px; }
+.ag-dash-panel #calls-panel .table-wrap::-webkit-scrollbar-thumb:hover { background: rgba(0,0,0,.45); }
+.ag-dash-panel #calls-panel .table-wrap::-webkit-scrollbar-track { background: transparent; }
 .ag-dash-panel #calls-panel thead th { position: relative; overflow: visible; white-space: nowrap; }
 .ag-dash-panel #calls-panel td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* 默认列宽（据 db 实际内容：command avg93/p90 145、reason avg36/p90 66/max 227）：
-   勾选框36 / Time 130 / Agent 110 / Session 230 / Command 420 / Decision 76 / Risk 64 / Latency 74 / Reason 460 */
+   勾选框48 / Time 123 / Agent 94 / Session 162 / Tool 178 / Command 425 /
+   Decision 76 / Risk 70 / Latency 81 / Reason 402 / Action 117 */
 .ag-dash-panel #calls-panel thead th:nth-child(1), .ag-dash-panel #calls-panel td:nth-child(1) { width: 48px; }
-.ag-dash-panel #calls-panel thead th:nth-child(2), .ag-dash-panel #calls-panel td:nth-child(2) { width: 130px; }
-.ag-dash-panel #calls-panel thead th:nth-child(3), .ag-dash-panel #calls-panel td:nth-child(3) { width: 110px; }
-.ag-dash-panel #calls-panel thead th:nth-child(4), .ag-dash-panel #calls-panel td:nth-child(4) { width: 230px; }
-.ag-dash-panel #calls-panel thead th:nth-child(5), .ag-dash-panel #calls-panel td:nth-child(5) { width: 420px; }
-.ag-dash-panel #calls-panel thead th:nth-child(6), .ag-dash-panel #calls-panel td:nth-child(6) { width: 76px; }
-.ag-dash-panel #calls-panel thead th:nth-child(7), .ag-dash-panel #calls-panel td:nth-child(7) { width: 64px; }
-.ag-dash-panel #calls-panel thead th:nth-child(8), .ag-dash-panel #calls-panel td:nth-child(8) { width: 74px; }
-.ag-dash-panel #calls-panel thead th:nth-child(9), .ag-dash-panel #calls-panel td:nth-child(9) { width: 460px; }
-/* 拖拽手柄：始终可见的细线 + 7px 命中区，避免被表格 overflow:hidden 裁剪 */
+.ag-dash-panel #calls-panel thead th:nth-child(2), .ag-dash-panel #calls-panel td:nth-child(2) { width: 123px; }
+.ag-dash-panel #calls-panel thead th:nth-child(3), .ag-dash-panel #calls-panel td:nth-child(3) { width: 94px; }
+.ag-dash-panel #calls-panel thead th:nth-child(4), .ag-dash-panel #calls-panel td:nth-child(4) { width: 162px; }
+.ag-dash-panel #calls-panel thead th:nth-child(5), .ag-dash-panel #calls-panel td:nth-child(5) { width: 178px; }
+.ag-dash-panel #calls-panel thead th:nth-child(6), .ag-dash-panel #calls-panel td:nth-child(6) { width: 425px; }
+.ag-dash-panel #calls-panel thead th:nth-child(7), .ag-dash-panel #calls-panel td:nth-child(7) { width: 76px; }
+.ag-dash-panel #calls-panel thead th:nth-child(8), .ag-dash-panel #calls-panel td:nth-child(8) { width: 70px; }
+.ag-dash-panel #calls-panel thead th:nth-child(9), .ag-dash-panel #calls-panel td:nth-child(9) { width: 81px; }
+.ag-dash-panel #calls-panel thead th:nth-child(10), .ag-dash-panel #calls-panel td:nth-child(10) { width: 402px; }
+.ag-dash-panel #calls-panel thead th:nth-child(11), .ag-dash-panel #calls-panel td:nth-child(11) { width: 117px; }
+/* 组合式攻击链：行内按钮 + 弹窗 + 性质表达式 + 图例 */
+.ag-dash-panel .ag-chain-btn { padding:2px 8px; border-radius:5px; border:1px solid var(--ag-accent); background:transparent; color:var(--ag-accent); font-size:11px; font-weight:600; cursor:pointer; white-space:nowrap; }
+.ag-dash-panel .ag-chain-btn:hover { background:var(--ag-accent); color:#fff; }
+.ag-dash-panel .ag-chain-modal { position:fixed; inset:0; display:none; align-items:center; justify-content:center; z-index:1000; }
+.ag-dash-panel .ag-chain-modal.show { display:flex; }
+.ag-dash-panel .ag-chain-backdrop { position:absolute; inset:0; background:rgba(0,0,0,.35); }
+.ag-dash-panel .ag-chain-box { position:relative; background:var(--ag-modal-bg,var(--ag-card-bg,#fff)); border-radius:12px; max-width:92vw; max-height:88vh; overflow:auto; padding:16px 18px; box-shadow:0 12px 48px rgba(0,0,0,.22); min-width:520px; }
+.ag-dash-panel .ag-chain-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:8px; }
+.ag-dash-panel .ag-chain-title { font-size:15px; font-weight:700; }
+.ag-dash-panel .ag-chain-close { border:none; background:transparent; font-size:22px; line-height:1; color:var(--ag-text-secondary); cursor:pointer; padding:0 4px; }
+.ag-dash-panel .ag-chain-close:hover { color:var(--ag-text); }
+.ag-dash-panel .ag-chain-meta { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:8px; font-size:11px; color:var(--ag-text-secondary); }
+.ag-dash-panel .ag-chain-property { display:inline-flex; align-items:center; gap:6px; padding:2px 8px; border-radius:6px; background:var(--ag-red-soft); color:var(--ag-red,#DF4436); font-size:11px; font-weight:700; }
+.ag-dash-panel .ag-chain-expr { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin:6px 0 4px; font-size:11px; }
+.ag-dash-panel .ag-expr-label { color:var(--ag-text-secondary); font-size:10px; font-weight:600; margin-right:4px; }
+.ag-dash-panel .ag-expr-token { display:inline-flex; flex-direction:column; align-items:center; padding:3px 8px; border-radius:6px; background:var(--ag-code-bg,#F5F5F7); border:1px solid var(--ag-divider,#E5E5EA); }
+.ag-dash-panel .ag-expr-token b { font-size:11px; }
+.ag-dash-panel .ag-expr-token small { font-size:9px; color:var(--ag-text-secondary); }
+.ag-dash-panel .ag-expr-arrow { color:var(--ag-text-secondary); font-size:12px; }
+.ag-dash-panel .ag-chain-graph { overflow:auto; padding:8px 0; border-top:1px solid var(--ag-divider,#E5E5EA); border-bottom:1px solid var(--ag-divider,#E5E5EA); }
+.ag-dash-panel .ag-chain-legend { margin-top:6px; font-size:10px; color:var(--ag-text-secondary); display:flex; gap:14px; flex-wrap:wrap; }
+.ag-dash-panel .ag-chain-reason { margin-top:10px; font-size:12px; color:var(--ag-text); line-height:1.5; word-break:break-word; }
+/* 拖拽手柄：始终可见的细线 + 14px 命中区（跨列边界两侧各 7px，更容易点中） */
 .ag-dash-panel .ag-col-resizer {
-    position: absolute; right: -3px; top: 0; bottom: 0; width: 7px;
+    position: absolute; right: -7px; top: 0; bottom: 0; width: 14px;
     cursor: col-resize; user-select: none; z-index: 5;
     background: transparent;
     /* 拖动手势交给 pointer 事件：默认 touch-action 下浏览器会把按住拖动判定为
@@ -1229,7 +1566,7 @@ const DASH_DARK = `
     touch-action: none;
 }
 .ag-dash-panel .ag-col-resizer::after {
-    content: ''; position: absolute; left: 3px; top: 0; bottom: 0; width: 1px;
+    content: ''; position: absolute; left: 7px; top: 0; bottom: 0; width: 1px;
     background: var(--ag-divider);
 }
 .ag-dash-panel .ag-col-resizer:hover::after, .ag-dash-panel .ag-col-resizer.ag-dragging::after {
@@ -1252,6 +1589,92 @@ const DASH_DARK = `
     box-shadow: 0 4px 16px rgba(0,0,0,.14); pointer-events: none;
     white-space: pre-wrap; word-break: break-word;
 }
+
+/* ── 判定依据：Source / 状态徽标 + 详情列 + 详情抽屉（对齐引擎 Python 看板） ── */
+.ag-dash-panel .ag-source-badge {
+    display: inline-block; margin-left: 4px; padding: 1px 6px; border-radius: 8px;
+    font-size: 10px; font-weight: 600; background: var(--ag-code-bg); color: var(--ag-text-secondary);
+    border: 1px solid var(--ag-divider); cursor: help; vertical-align: middle;
+}
+.ag-dash-panel .ag-source-badge.src-l3 {
+    background: rgba(223,68,54,.08); color: var(--ag-accent); border-color: rgba(223,68,54,.2);
+}
+.ag-dash-panel .ag-source-badge.src-allow {
+    background: var(--ag-green-soft); color: var(--ag-green); border-color: var(--ag-green-soft-border);
+}
+.ag-dash-panel .ag-source-badge.src-degraded {
+    background: var(--ag-orange-soft); color: var(--ag-orange); border-color: var(--ag-orange-soft-border);
+}
+.ag-dash-panel .ag-source-badge.src-legacy { border-style: dashed; }
+/* 风险徽章（与 Python 看板 badge-low/medium/high/critical 对齐） */
+.ag-dash-panel .badge-low { background: var(--ag-green-soft); color: var(--ag-green); }
+.ag-dash-panel .badge-medium { background: rgba(255,204,0,.16); color: #FFD60A; }
+.ag-dash-panel .badge-high { background: var(--ag-orange-soft); color: var(--ag-orange); }
+.ag-dash-panel .badge-critical { background: var(--ag-red-soft); color: var(--ag-red); }
+.ag-dash-panel .ag-status-badge {
+    display: inline-block; margin-left: 4px; padding: 1px 6px; border-radius: 8px;
+    font-size: 10px; font-weight: 600; background: var(--ag-orange-soft); color: var(--ag-orange);
+    border: 1px solid var(--ag-orange-soft-border); cursor: help; vertical-align: middle;
+}
+.ag-dash-panel .ag-status-badge.ask {
+    background: rgba(223,68,54,.08); color: var(--ag-accent); border-color: rgba(223,68,54,.2);
+}
+/* AgentGate 0.9.29 自带的列宽按钮：dashboard 脚本不会执行（HTML 经 innerHTML 注入），
+   而且 OpenDesk 已在 .ag-tab-actions 里提供可用的中文按钮，隐藏避免重复与错位。 */
+.ag-dash-panel #set-col-defaults,
+.ag-dash-panel #reset-col-widths { display: none !important; }
+/* 语言由 OpenDesk 自身 locale 决定；看板脚本不执行，内置切换按钮无效，隐藏避免误导。 */
+.ag-dash-panel #lang-switch { display: none !important; }
+.ag-dash-panel .ag-detail-link {
+    color: var(--ag-accent); font-size: 12px; text-decoration: none; white-space: nowrap; cursor: pointer;
+}
+.ag-dash-panel .ag-detail-link:hover { text-decoration: underline; }
+.ag-dash-panel #calls-panel thead th.ag-detail-th,
+.ag-dash-panel #calls-panel td.ag-detail-cell { width: 66px; min-width: 66px; }
+.ag-dash-panel .ag-detail-modal {
+    position: fixed; inset: 0; display: none; align-items: center; justify-content: center; z-index: 100002;
+}
+.ag-dash-panel .ag-detail-modal.show { display: flex; }
+.ag-dash-panel .ag-detail-backdrop { position: absolute; inset: 0; background: rgba(0,0,0,.35); }
+.ag-dash-panel .ag-detail-box {
+    position: relative; display: flex; flex-direction: column;
+    width: min(980px, 92vw); min-width: 0; max-height: 88vh;
+    background: var(--ag-modal-bg, var(--ag-card-bg, #fff)); border-radius: 12px;
+    padding: 16px 18px; box-shadow: 0 12px 48px rgba(0,0,0,.22);
+}
+.ag-dash-panel .ag-detail-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px;
+}
+.ag-dash-panel .ag-detail-title { font-size: 15px; font-weight: 700; color: var(--ag-text); }
+.ag-dash-panel .ag-detail-close {
+    border: none; background: transparent; font-size: 22px; line-height: 1; color: var(--ag-text-secondary);
+    cursor: pointer; padding: 0 4px;
+}
+.ag-dash-panel .ag-detail-close:hover { color: var(--ag-text); }
+.ag-dash-panel .ag-detail-content { overflow: auto; max-height: calc(88vh - 64px); }
+.ag-dash-panel .detail-section { margin-top: 14px; }
+.ag-dash-panel .detail-section h4 {
+    margin: 0 0 8px; font-size: 12px; color: var(--ag-text-secondary);
+    text-transform: uppercase; letter-spacing: .4px;
+}
+.ag-dash-panel .detail-kv {
+    display: grid; grid-template-columns: 150px 1fr; gap: 6px 12px;
+    font-size: 12px; line-height: 1.5;
+}
+.ag-dash-panel .detail-kv .k { color: var(--ag-text-secondary); }
+.ag-dash-panel .detail-kv .v { color: var(--ag-text); word-break: break-word; }
+.ag-dash-panel .detail-pre {
+    margin: 0; padding: 10px 12px; border: 1px solid var(--ag-divider); border-radius: 8px;
+    background: var(--ag-code-bg); max-height: 280px; overflow: auto; white-space: pre-wrap;
+    word-break: break-all; font-size: 11px; line-height: 1.45; color: var(--ag-text);
+}
+.ag-dash-panel .detail-actions { display: flex; gap: 8px; margin: 10px 0 2px; }
+.ag-dash-panel .detail-actions button {
+    padding: 5px 10px; border-radius: 6px; border: 1px solid var(--ag-divider);
+    background: var(--ag-card-bg); color: var(--ag-accent); font-size: 12px; cursor: pointer;
+}
+.ag-dash-panel .detail-actions button:hover { background: var(--ag-accent); color: #fff; border-color: var(--ag-accent); }
+.ag-dash-panel .detail-empty { color: var(--ag-text-secondary); font-size: 12px; }
 `;
 
 function injectDashTheme(panel: HTMLElement): void {
@@ -1280,13 +1703,18 @@ function injectDashTheme(panel: HTMLElement): void {
 
 /** 根据当前 locale 替换 dashboard HTML 中的英文文本为中文 */
 function injectDashLocale(panel: HTMLElement): void {
-    if (!isZh()) return; // 英文时不需要替换（dashboard 默认就是英文）
+    // 标题中英文都覆盖（dashboard 自带英文 "AgentGate Dashboard"，与中文标题语义不匹配），
+    // 保留 live-dot 绿点
+    const h1 = panel.querySelector('.header h1') as HTMLElement | null;
+    if (h1) {
+        h1.innerHTML = `<span class="live-dot"></span>${isZh() ? '安全防护实时状态' : 'Security Protection Status'}`;
+    }
+    if (!isZh()) return; // 其余文本英文时不需要替换（dashboard 默认就是英文）
     const replace = (selector: string, text: string) => {
         const el = panel.querySelector(selector);
         if (el) el.textContent = text;
     };
-    // Header
-    replace('.header h1', 'MOSS防护实时信息');
+    // Header 已在函数开头统一处理（中英覆盖，保留绿点）
     // Stats card labels ( Agents / Sessions / Tool Calls / Allow / Deny / Avg Latency )
     const labels = panel.querySelectorAll('.card .label');
     const zhLabels = ['智能体', '会话', '工具调用', '放行', '拦截', '平均延迟'];
@@ -1299,27 +1727,106 @@ function injectDashLocale(panel: HTMLElement): void {
     tabs.forEach((t, i) => {
         if (zhTabs[i]) t.textContent = zhTabs[i];
     });
-    // Table headers
-    const ths = panel.querySelectorAll('th');
-    const zhTh = [
+    // Table headers —— 按表分别本地化（不要用全局 th 索引！）
+    // AgentGate 的 dashboard 列结构随版本变化（0.9.19 的 Calls 表新增「复选框」和
+    // 「Tool」列；OpenDesk 再补「详情」列，共 12 列）。全局索引会让一处列数变化
+    // 把后面所有表整体串位。
+    const localizeTable = (table: Element | null | undefined, labels: string[]) => {
+        table?.querySelectorAll('thead th').forEach((th, i) => {
+            if (i < labels.length) th.textContent = labels[i];
+        });
+    };
+    // Calls 表（0.9.19 + 详情）：复选框 | Time | Agent | Session | Tool | Command |
+    //                      Decision | Risk | Latency | Reason | Detail | Action
+    localizeTable(panel.querySelector('#recent-calls'), [
+        '',
         '时间',
         '智能体',
         '会话',
+        '工具',
         '命令',
         '决策',
         '风险',
         '延迟',
         '原因',
-        '智能体类型',
-        '主机',
-        '会话数',
-        '调用数',
-        '时间',
-        '放行',
-        '拦截'
-    ];
-    ths.forEach((th, i) => {
-        if (zhTh[i]) th.textContent = zhTh[i];
+        '详情',
+        '操作'
+    ]);
+    // Agents 表：Agent Type | Hostname | Sessions | Calls
+    localizeTable(panel.querySelector('#agents-panel table'), ['智能体类型', '主机', '会话数', '调用数']);
+    // Timeline 表：Time | Allow | Deny
+    localizeTable(panel.querySelector('#timeline-panel table'), ['时间', '放行', '拦截']);
+    // AgentGate 看板 HTML 经 innerHTML 注入，<script> 不执行，data-i18n 不会自动翻译。
+    // 这里按 OpenDesk 的中文用词统一补一遍：筛选栏、Data Flow 页签、存储横幅、
+    // 会话流表头等（含 options 和 placeholder）。
+    const zhI18n: Record<string, string> = {
+        agents: '智能体',
+        sessions: '会话',
+        toolCalls: '工具调用',
+        allow: '放行',
+        deny: '拦截',
+        avgLatency: '平均延迟',
+        storageClear: '清理历史记录',
+        recentCalls: '近期调用',
+        agentsTab: '智能体',
+        timelineTab: '时间线',
+        dataFlowTab: '数据流',
+        copyRecords: '复制记录',
+        copySelected: '复制所选',
+        copyCurrentPage: '复制当前页',
+        deleteSelected: '删除所选',
+        deleteAll: '全部删除',
+        cancel: '取消',
+        filterDecision: '决策',
+        filterAgent: '智能体',
+        filterRisk: '风险',
+        filterSession: '会话',
+        all: '全部',
+        apply: '应用',
+        reset: '重置',
+        resetColWidths: '重置列宽',
+        setColDefaults: '设为默认列宽',
+        time: '时间',
+        agent: '智能体',
+        session: '会话',
+        tool: '工具',
+        command: '命令',
+        decision: '决策',
+        risk: '风险',
+        latency: '延迟',
+        reason: '原因',
+        action: '操作',
+        agentType: '智能体类型',
+        hostname: '主机名',
+        sessionsCol: '会话数',
+        calls: '调用数',
+        flowSession: '会话',
+        flowTurns: '轮次',
+        flowLlm: 'LLM',
+        flowTools: '工具',
+        flowErrors: '错误',
+        flowProc: '进程',
+        flowTokens: 'Token',
+        flowDuration: '耗时',
+        selectSession: '选择一个会话查看其数据流',
+        noSessionSelected: '未选择会话',
+        loadingVersions: '正在加载版本...',
+        riskLow: '低危',
+        riskMedium: '中危',
+        riskHigh: '高危',
+        riskCritical: '极危',
+        noToolCalls: '暂无调用记录',
+        viewChain: '查看攻击链'
+    };
+    panel.querySelectorAll('[data-i18n]').forEach((el) => {
+        const key = el.getAttribute('data-i18n') || '';
+        const text = zhI18n[key];
+        if (text) el.textContent = text;
+    });
+    panel.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
+        if (el.getAttribute('data-i18n-placeholder') === 'sessionIdPlaceholder') {
+            el.setAttribute('placeholder', '会话 ID');
+        }
     });
 }
 
@@ -1329,7 +1836,7 @@ function connectingHTML(): string {
     return `<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;background:var(--ag-bg);color:var(--ag-text-secondary);padding:40px;text-align:center;">
   <div style="font-size:48px;margin-bottom:16px;line-height:1;">🔗</div>
   <h2 style="font-size: var(--fs-xl);font-weight:600;color:var(--ag-text);margin:0 0 8px;">${tr('connecting')}</h2>
-  <p style="font-size: var(--fs-base);margin:0 0 24px;color:var(--ag-text-secondary);">${isZh() ? '请确认安全网关服务已启动（默认端口 9100）' : 'Please ensure the security gateway service is running (default port 9100)'}</p>
+  <p style="font-size: var(--fs-base);margin:0 0 24px;color:var(--ag-text-secondary);">${isZh() ? '请确认安全防护服务（AgentGate）已启动（默认端口 9100）；若未安装，请联系管理员' : 'Please ensure the security protection service (AgentGate) is running (default port 9100); contact your administrator if it is not installed'}</p>
   <div id="ag-bridge-error" style="display:none;max-width:400px;margin:0 0 16px;padding:10px 14px;background:var(--ag-danger-bg);border:1px solid var(--ag-danger-border);border-radius:8px;font-size: var(--fs-md);color:var(--ag-red);line-height:1.5;text-align:left;word-break:break-all;white-space:pre-wrap;"></div>
   <button id="ag-retry" style="padding:8px 20px;border-radius:10px;border:none;background:var(--ag-accent);color:#fff;font-size: var(--fs-lg);font-weight:600;cursor:pointer;">${isZh() ? '重新检测' : 'Retry'}</button>
 </div>`;
@@ -1393,6 +1900,33 @@ function configHTML(): string {
             <div style="font-size: var(--fs-md);color:var(--ag-text-secondary);margin-top:4px;line-height:1.4;">${tr('multiSessionDesc')}</div>
         </div>
         <button id="ag-multisession-toggle" class="ag-toggle" role="switch" aria-checked="false"><span class="ag-toggle-knob"></span></button>
+    </div>
+</div>
+
+<div class="ag-card">
+    <h3 class="ag-section-title" style="margin-top:0;">${tr('historyRetentionTitle')}</h3>
+    <div class="ag-toggle-row">
+        <div>
+            <span class="ag-toggle-row-label">${tr('historyArchiveEnable')}</span>
+            <div style="font-size: var(--fs-md);color:var(--ag-text-secondary);margin-top:4px;line-height:1.4;">${tr('historyArchiveDesc')}</div>
+        </div>
+        <button id="ag-history-archive-toggle" class="ag-toggle" role="switch" aria-checked="true"><span class="ag-toggle-knob"></span></button>
+    </div>
+    <div id="ag-history-config" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-top:12px;">
+        <label style="font-size:var(--fs-md);color:var(--ag-text-secondary);">${tr('historyMaxRecords')}
+            <input id="ag-history-max-records" class="ag-input" type="number" min="1000" max="1000000" step="1000" style="margin-top:4px;width:100%;">
+        </label>
+        <label style="font-size:var(--fs-md);color:var(--ag-text-secondary);">${tr('archiveMaxMb')}
+            <input id="ag-archive-max-mb" class="ag-input" type="number" min="64" max="4096" step="64" style="margin-top:4px;width:100%;">
+        </label>
+    </div>
+    <div id="ag-history-stats" style="margin-top:10px;font-size:var(--fs-md);color:var(--ag-text-secondary);line-height:1.4;">—</div>
+    <div id="ag-history-paths" style="margin-top:6px;font-size:var(--fs-md);color:var(--ag-text-tertiary);line-height:1.5;word-break:break-all;">
+        <div>${tr('historyDbPath')}: <code id="ag-history-dbpath">-</code></div>
+        <div>${tr('historyArchiveDir')}: <code id="ag-history-archivedir">-</code></div>
+    </div>
+    <div style="margin-top:12px;text-align:right;">
+        <button id="ag-history-save" class="ag-btn ag-btn-primary ag-btn-sm">${tr('historySaveBtn')}</button>
     </div>
 </div>
 
@@ -1501,15 +2035,18 @@ function configHTML(): string {
         <button id="ag-storage-switch-ok" class="ag-btn ag-btn-danger ag-btn-sm" style="margin-left:8px;">${tr('pathApply')}</button>
     </div>
     <!-- SQLite 不可用警告 -->
-    <div id="ag-sqlite-unavailable-msg" style="display:none;margin-top:10px;padding:10px;background:rgba(255,149,0,.06);border:1px solid rgba(255,149,0,.18);border-radius:8px;font-size: var(--fs-md);color:var(--ag-orange);line-height:1.4;">${tr('storageSqliteUnavailable')}</div>
+    <div id="ag-sqlite-unavailable-msg" style="display:none;margin-top:10px;padding:10px;background:var(--ag-orange-soft);border:1px solid var(--ag-orange-soft-border);border-radius:8px;font-size: var(--fs-md);color:var(--ag-orange);line-height:1.4;">${tr('storageSqliteUnavailable')}</div>
 </div>
 
 <div class="ag-card">
     <h3 class="ag-section-title" style="margin-top:0;">${tr('statusTitle')}</h3>
-    <div class="ag-status-row"><span class="ag-status-label">${tr('labelMoss')}</span><span class="ag-status-dot ag-status-dot-stopped"></span><span id="ag-moss-st">${tr('statusChecking')}</span><span style="margin-left:8px;font-size: var(--fs-md);" id="ag-moss-addr"></span></div>
-    <div class="ag-status-row" style="margin-top:4px;"><span class="ag-status-label">${tr('labelGate')}</span><span class="ag-status-dot ag-status-dot-stopped"></span><span id="ag-gate-st">${tr('statusChecking')}</span><span style="margin-left:8px;font-size: var(--fs-md);" id="ag-gate-addr"></span></div>
+    <div class="ag-status-grid">
+        <div class="ag-status-row"><span class="ag-status-label">${tr('labelMoss')}</span><span class="ag-status-dot ag-status-dot-stopped"></span><span id="ag-moss-st">${tr('statusChecking')}</span><span style="margin-left:8px;font-size: var(--fs-md);" id="ag-moss-addr"></span></div>
+        <div class="ag-status-row"><span class="ag-status-label">${tr('labelGate')}</span><span class="ag-status-dot ag-status-dot-stopped"></span><span id="ag-gate-st">${tr('statusChecking')}</span><span style="margin-left:8px;font-size: var(--fs-md);" id="ag-gate-addr"></span></div>
+    </div>
     <div id="ag-bridge-error" style="display:none;margin-top:8px;padding:8px 12px;background:var(--ag-danger-bg);border:1px solid var(--ag-danger-border);border-radius:6px;font-size: var(--fs-md);color:var(--ag-red);line-height:1.5;word-break:break-all;white-space:pre-wrap;"></div>
-</div>`;
+</div>
+<div style="margin-top:16px;text-align:center;font-size:var(--fs-md);color:var(--ag-text-tertiary);">Powered by AgentGate</div>`;
 }
 
 // ── Widget ───────────────────────────────────────────────────────────────────
@@ -1525,6 +2062,9 @@ class AgentGateEntryWidget extends HTMLElement {
     _refreshFn: (() => Promise<void>) | null = null;
     _refreshTimer: ReturnType<typeof setInterval> | null = null;
     _refreshRunning = false;
+    /** 刷新期间收到的再次刷新请求（不丢弃，本轮结束后立即补跑）。
+     *  浮窗点记录会主动 _refreshFn() 来消费高亮 id；旧实现撞上「刷新中」直接
+     *  return 丢弃 → 高亮要等下一轮 10 秒定时器才生效（鸿蒙上用户感知 3-4 秒）。 */
     _settingUnsub: (() => void) | null = null;
     _selectedIds: Set<number> = new Set();
     _deleting = false;
@@ -1533,6 +2073,15 @@ class AgentGateEntryWidget extends HTMLElement {
     _copyFormat: 'tsv' | 'json' = 'tsv'; // 复制格式：TSV（可直粘表格）/ JSON（原始字段）
     _copying = false; // 复制进行中（禁用复制按钮，避免并发）
     _currentPageRows: any[] = []; // 当前页原始记录（复制时取数，不依赖 DOM 列宽）
+    /** 实时状态表格列宽缓存（列索引 → 像素）；与 _enableColumnResize 内的 saved 是同一引用，
+     *  「重置列宽」清空它即可让后续拖动/保存回到默认。 */
+    _callsColWidths: Record<string, number> = {};
+    /** 「设为默认列宽」保存的重置基准（列索引 → 像素）；为空时回退代码级默认值 */
+    _callsColDefaults: Record<string, number> = {};
+    /** 详情抽屉当前展示的记录（复制详情 JSON 时用） */
+    _detailRow: any = null;
+    /** Escape 关闭详情抽屉的 document 监听只绑一次 */
+    _detailEscBound = false;
 
     constructor() {
         super();
@@ -1554,11 +2103,17 @@ class AgentGateEntryWidget extends HTMLElement {
             if (dash) injectDashTheme(dash);
         }) as EventListener);
 
-        // Read highlightEventId from URL hash (when iframe is freshly opened)
+        // Read highlightEventId from the iframe URL —— settingpanel 创建 iframe 时
+        // 把它放进 query（application.html?applicationBundleName=agentgate&highlightEventId=xxx），
+        // entry 初始化时即可知道"要直接看实时状态"，避免先渲染配置页再切（闪烁）。
+        // 兼容旧路径的 hash 写法；query 优先。
         try {
-            const hash = window.location.hash;
-            const match = hash.match(/highlightEventId=([^&]+)/);
-            if (match) this._highlightEventId = decodeURIComponent(match[1]);
+            const fromQuery = new URLSearchParams(window.location.search).get('highlightEventId');
+            if (fromQuery) this._highlightEventId = fromQuery;
+            if (!this._highlightEventId) {
+                const match = window.location.hash.match(/highlightEventId=([^&]+)/);
+                if (match) this._highlightEventId = decodeURIComponent(match[1]);
+            }
         } catch {}
 
         // Listen for postMessage (when iframe is already cached)
@@ -1594,15 +2149,20 @@ class AgentGateEntryWidget extends HTMLElement {
         // 页签顺序：设置 → 实时状态 → 策略控制台。
         // 「设置」放最左并作为默认页：该页面已迁入设置面板的「安全中心」，
         // 用户从设置入口进来时先看到配置项，而不是实时状态表格。
+        //
+        // 例外：从浮窗「查看详情」跳转进来时（highlightEventId 已在 URL hash 或
+        // 早到的 postMessage 里），直接把「实时状态」设为默认页——否则会先渲染
+        // 配置页、等 800ms 补发消息后才切过去，用户能看到明显的二次跳转闪烁。
+        const wantDash = !!this._highlightEventId;
         this.root.innerHTML = `
             <div class="ag-tabs">
-                <div class="ag-tab active" data-tab="config">${tr('tabConfig')}</div>
-                <div class="ag-tab" data-tab="dashboard">${tr('tabDashboard')}</div>
+                <div class="ag-tab${wantDash ? '' : ' active'}" data-tab="config">${tr('tabConfig')}</div>
+                <div class="ag-tab${wantDash ? ' active' : ''}" data-tab="dashboard">${tr('tabDashboard')}</div>
                 <div class="ag-tab" data-tab="console">${tr('tabConsole')}</div>
             </div>
-            <div id="ag-dash" class="ag-panel hidden"></div>
+            <div id="ag-dash" class="ag-panel${wantDash ? '' : ' hidden'}"></div>
             <div id="ag-console" class="ag-panel hidden"></div>
-            <div id="ag-conf" class="ag-panel"></div>
+            <div id="ag-conf" class="ag-panel${wantDash ? ' hidden' : ''}"></div>
         `;
 
         // Tabs
@@ -1717,7 +2277,7 @@ class AgentGateEntryWidget extends HTMLElement {
             return;
         }
 
-        panel.innerHTML = `<iframe id="ag-console-frame" src="${url}" style="width:100%;height:100%;border:0;background:var(--ag-bg);" title="AgentMoss Policy Console"></iframe>`;
+        panel.innerHTML = `<iframe id="ag-console-frame" src="${url}" style="width:100%;height:100%;border:0;background:var(--ag-bg);" title="Policy Console"></iframe>`;
     }
 
     async _renderDash() {
@@ -1814,7 +2374,7 @@ class AgentGateEntryWidget extends HTMLElement {
             panel.innerHTML = `<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;background:var(--ag-bg);color:var(--ag-text-secondary);padding:40px;text-align:center;">
   <div style="font-size:48px;margin-bottom:16px;line-height:1;">⚠️</div>
   <h2 style="font-size: var(--fs-xl);font-weight:600;color:var(--ag-text);margin:0 0 8px;">${tr('dashboardUnreachable')}</h2>
-  <p style="font-size: var(--fs-base);margin:0 0 24px;color:var(--ag-text-secondary);">${isZh() ? '请确认安全网关服务已启动（默认端口 9100）' : 'Please ensure the security gateway service is running (default port 9100)'}</p>
+  <p style="font-size: var(--fs-base);margin:0 0 24px;color:var(--ag-text-secondary);">${isZh() ? '请确认安全防护服务（AgentGate）已启动（默认端口 9100）；若未安装，请联系管理员' : 'Please ensure the security protection service (AgentGate) is running (default port 9100); contact your administrator if it is not installed'}</p>
   <button id="ag-retry" style="padding:8px 20px;border-radius:10px;border:none;background:var(--ag-accent);color:#fff;font-size: var(--fs-lg);font-weight:600;cursor:pointer;">${isZh() ? '重新检测' : 'Retry'}</button>
 </div>`;
             const btn = this.shadow.querySelector('#ag-retry');
@@ -1824,10 +2384,16 @@ class AgentGateEntryWidget extends HTMLElement {
 
     async _loadDash(panel: HTMLElement, healthData?: any) {
         try {
-            const dashboardUrl = `${await resolveBaseUrl()}/dashboard/`;
-            const r = await fetch(dashboardUrl);
+            const base = await resolveBaseUrl();
+            // 看板需要全局 token。这里用裸 URL，Authorization 由主进程 webRequest
+            // 注入器按「顶层应用窗口」补上；不走 ?token= 302（跨源时 Cookie 带不上）。
+            const dashboardUrl = `${base}/dashboard/`;
+            const r = await fetch(dashboardUrl, { headers: authHeadersSync() });
             if (r.ok) {
                 panel.innerHTML = await r.text();
+                // 对齐 Python 看板：调用表新增「详情」列 + 详情抽屉
+                this._ensureDetailColumn(panel);
+                this._ensureDetailModal(panel);
                 injectDashTheme(panel);
                 injectDashLocale(panel);
 
@@ -1837,7 +2403,7 @@ class AgentGateEntryWidget extends HTMLElement {
                 // 注入「删除记录」入口按钮 + 多选工具栏（默认隐藏，进入多选模式才显示）
                 this._injectCallsControls(panel);
                 // 列宽拖动 + 持久化（table-layout:fixed + 拖拽手柄 + localStorage）
-                this._enableColumnResize(panel);
+                void this._enableColumnResize(panel);
                 // 单元格内容溢出时悬停显示完整内容（事件委托，仅对溢出的 td 显示）
                 this._enableCellTooltip(panel);
 
@@ -1848,7 +2414,10 @@ class AgentGateEntryWidget extends HTMLElement {
                         const gateV = healthData.version || 'N/A';
                         const mossV = healthData.moss_version || 'N/A';
                         const mossS = healthData.moss_status || 'unknown';
-                        let mossLabel = mossV === 'N/A' ? 'AgentMoss N/A' : `AgentMoss v${mossV}`;
+                        let mossLabel =
+                            mossV === 'N/A'
+                                ? `${isZh() ? '引擎' : 'Engine'} N/A`
+                                : `${isZh() ? '引擎' : 'Engine'} v${mossV}`;
                         if (mossS === 'healthy') mossLabel += ' ✓';
                         footer.textContent = `AgentGate v${gateV} + ${mossLabel} (TypeScript)`;
                     }
@@ -1919,31 +2488,87 @@ class AgentGateEntryWidget extends HTMLElement {
                 const pageSize = pager?.querySelector<HTMLButtonElement>('#ag-page-size');
                 let refreshPagePending = false;
 
+                // AgentGate 看板自带的筛选栏脚本不会执行（HTML 经 innerHTML 注入），
+                // 这里由 OpenDesk 自己把筛选条件接到 /api/v1/tool_calls 查询参数上。
+                const filterQuery = (): string => {
+                    const params = new URLSearchParams();
+                    const selectValue = (sel: string): string => {
+                        const el = panel.querySelector(sel) as HTMLSelectElement | null;
+                        return el?.value || '';
+                    };
+                    const decision = selectValue('#filter-decision');
+                    const agentType = selectValue('#filter-agent');
+                    const riskLevel = selectValue('#filter-risk');
+                    const sessionEl = panel.querySelector('#filter-session') as HTMLInputElement | null;
+                    const sessionId = (sessionEl?.value || '').trim();
+                    if (decision) params.set('decision', decision);
+                    if (agentType) params.set('agent_type', agentType);
+                    if (riskLevel) params.set('risk_level', riskLevel);
+                    if (sessionId) params.set('session_id', sessionId);
+                    return params.toString();
+                };
+
                 // Stats refresh
                 const refresh = async () => {
-                    // Prevent concurrent refresh (postMessage + setInterval could overlap)
-                    if (this._refreshRunning) return;
+                    // 并发保护：postMessage（点击高亮）与 10 秒定时器可能重叠。
+                    // 但不能像旧实现那样直接丢弃 —— 高亮 id 只在 refresh 内被消费，
+                    // 丢弃一次就要等下一轮 10 秒（用户感知 3-4 秒才跳转）。
+                    // 改为挂起标记，本轮结束后立即补跑一次。
+                    if (this._refreshRunning) {
+                        refreshPagePending = true;
+                        return;
+                    }
                     this._refreshRunning = true;
                     this._refreshFn = refresh;
                     try {
                         const offset = (this._currentPage - 1) * this._pageSize;
                         const _b = baseUrlSync();
+                        const _h = authHeadersSync();
+                        const filterQs = filterQuery();
+                        const filterSuffix = filterQs ? `&${filterQs}` : '';
                         const [tc, tcAll, ag, tl] = await Promise.all([
-                            fetch(`${_b}/api/v1/tool_calls?limit=${this._pageSize}&offset=${offset}`),
-                            fetch(`${_b}/api/v1/tool_calls?limit=200`),
-                            fetch(`${_b}/api/v1/agents`),
-                            fetch(`${_b}/api/v1/timeline?minutes=60`)
+                            fetch(`${_b}/api/v1/tool_calls?limit=${this._pageSize}&offset=${offset}${filterSuffix}`, {
+                                headers: _h
+                            }),
+                            fetch(`${_b}/api/v1/tool_calls?limit=200`, { headers: _h }),
+                            fetch(`${_b}/api/v1/agents`, { headers: _h }),
+                            fetch(`${_b}/api/v1/timeline?minutes=60`, { headers: _h })
                         ]);
                         const tcData = await tc.json();
                         // API may return array or {data, total} object
                         let arr = Array.isArray(tcData) ? tcData : Array.isArray(tcData.data) ? tcData.data : [];
                         const tcTotal = Array.isArray(tcData) ? arr.length : (tcData.total ?? arr.length);
                         this._totalRecords = tcTotal;
-                        const allArr = await tcAll
-                            .json()
-                            .then((r: any) => (Array.isArray(r) ? r : Array.isArray(r.data) ? r.data : []));
+                        const allJson = await tcAll.json();
+                        const allArr = Array.isArray(allJson)
+                            ? allJson
+                            : Array.isArray(allJson.data)
+                              ? allJson.data
+                              : [];
+                        const allTotal = Array.isArray(allJson) ? allArr.length : (allJson.total ?? allArr.length);
                         const agents = await ag.json().then((r: any) => (Array.isArray(r) ? r : []));
                         const timeline = await tl.json().then((r: any) => (Array.isArray(r) ? r : []));
+
+                        // Agent 筛选下拉：看板脚本不执行，选项由 OpenDesk 自己填；保留当前选择
+                        const agentSel = panel.querySelector('#filter-agent') as HTMLSelectElement | null;
+                        if (agentSel) {
+                            const currentAgent = agentSel.value;
+                            const types = Array.from(
+                                new Set(agents.map((a: any) => String(a.agent_type || '')).filter(Boolean))
+                            ).sort();
+                            const existing = Array.from(agentSel.options)
+                                .slice(1)
+                                .map((o) => o.value);
+                            if (types.join('\n') !== existing.join('\n')) {
+                                const allLabel = agentSel.options[0]?.textContent || (isZh() ? '全部' : 'All');
+                                agentSel.innerHTML =
+                                    `<option value="">${escapeHtml(allLabel)}</option>` +
+                                    types
+                                        .map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`)
+                                        .join('');
+                                agentSel.value = types.includes(currentAgent) ? currentAgent : '';
+                            }
+                        }
 
                         // Stats should reflect ALL records, not just current page
                         const allow = allArr.filter((x: any) => x.decision === 'Allow').length;
@@ -1955,7 +2580,8 @@ class AgentGateEntryWidget extends HTMLElement {
                             if (el) el.textContent = v;
                         };
                         setText('stat-agents', String(agents.length));
-                        setText('stat-total', String(tcTotal));
+                        // 顶部统计保持全量口径（与 Allow/Deny/风险分布一致），表格分页用筛选后的 tcTotal
+                        setText('stat-total', String(allTotal));
                         setText('stat-sessions', String(sessions));
                         setText('stat-allow', String(allow));
                         setText('stat-deny', String(deny));
@@ -1988,8 +2614,10 @@ class AgentGateEntryWidget extends HTMLElement {
                         if (newHlId) {
                             this._highlightedRowId = newHlId;
                             this._highlightEventId = null;
-                            // Find target in allArr and jump to its page
-                            const targetIdx = allArr.findIndex((x: any) => x.id === newHlId);
+                            // Find target in allArr and jump to its page.
+                            // id 类型陷阱：API 返回 number，浮窗经 DOM 属性/postMessage
+                            // 传过来的是 string —— 严格相等永远不命中（高亮失效根因）。
+                            const targetIdx = allArr.findIndex((x: any) => String(x.id) === String(newHlId));
                             if (targetIdx >= 0) {
                                 this._currentPage = Math.floor(targetIdx / this._pageSize) + 1;
                             } else {
@@ -1999,7 +2627,8 @@ class AgentGateEntryWidget extends HTMLElement {
                             const newOffset = (this._currentPage - 1) * this._pageSize;
                             try {
                                 const pageR = await fetch(
-                                    `${baseUrlSync()}/api/v1/tool_calls?limit=${this._pageSize}&offset=${newOffset}`
+                                    `${baseUrlSync()}/api/v1/tool_calls?limit=${this._pageSize}&offset=${newOffset}${filterSuffix}`,
+                                    { headers: authHeadersSync() }
                                 );
                                 const pageData = await pageR.json();
                                 arr = Array.isArray(pageData)
@@ -2060,6 +2689,11 @@ class AgentGateEntryWidget extends HTMLElement {
                                 const tdSession = document.createElement('td');
                                 tdSession.textContent = x.session_id || '-';
                                 tr_cells.push(tdSession);
+                                // Tool —— AgentGate 0.9.19 的表头第 5 列（Time/Agent/Session 之后、Command 之前）。
+                                // 少这一格会让后面所有列整体左移一位（风险列显示延迟数据等）。
+                                const tdTool = document.createElement('td');
+                                tdTool.textContent = x.tool_name || '-';
+                                tr_cells.push(tdTool);
                                 // Command
                                 const tdCmd = document.createElement('td');
                                 const codeEl = document.createElement('code');
@@ -2074,34 +2708,62 @@ class AgentGateEntryWidget extends HTMLElement {
                                 badge.textContent = isZh() ? (x.decision === 'Allow' ? '放行' : '拦截') : x.decision;
                                 tdDecision.appendChild(badge);
                                 tr_cells.push(tdDecision);
-                                // Risk level
+                                // Risk level：与 Python 看板一致用徽章展示
                                 const tdRisk = document.createElement('td');
-                                const riskColors: Record<string, string> = {
-                                    critical: 'var(--red)',
-                                    high: 'var(--orange)',
-                                    medium: 'var(--yellow)',
-                                    low: 'var(--muted)'
-                                };
-                                tdRisk.style.color = riskColors[x.risk_level] || 'var(--muted)';
                                 const riskZh: Record<string, string> = {
                                     critical: '极危',
                                     high: '高危',
                                     medium: '中危',
                                     low: '低危'
                                 };
-                                tdRisk.textContent = isZh()
-                                    ? riskZh[x.risk_level] || x.risk_level || '-'
-                                    : x.risk_level || '-';
+                                if (x.risk_level) {
+                                    const riskBadge = document.createElement('span');
+                                    riskBadge.className = `badge badge-${x.risk_level}`;
+                                    riskBadge.textContent = isZh()
+                                        ? riskZh[x.risk_level] || x.risk_level
+                                        : x.risk_level;
+                                    tdRisk.appendChild(riskBadge);
+                                } else {
+                                    tdRisk.textContent = '-';
+                                }
                                 tr_cells.push(tdRisk);
                                 // Latency
                                 const tdLatency = document.createElement('td');
                                 tdLatency.textContent = Math.round(x.analysis_duration_ms || 0) + 'ms';
                                 tr_cells.push(tdLatency);
-                                // Reason
+                                // Reason：与 Python 看板一致，前面带 Source/精确层号/降级/证据徽标
                                 const tdReason = document.createElement('td');
+                                tdReason.className = 'reason-cell';
                                 const reasonText = x.reason || '-';
-                                tdReason.textContent = reasonText;
+                                tdReason.title = reasonText;
+                                tdReason.innerHTML = `${this._evidenceBadges(x)}${this._statusBadges(x)}${escapeHtml(reasonText)}`;
                                 tr_cells.push(tdReason);
+                                // Detail：打开单条调用的完整判定依据抽屉
+                                const tdDetail = document.createElement('td');
+                                tdDetail.className = 'ag-detail-cell';
+                                const detailLink = document.createElement('a');
+                                detailLink.href = '#';
+                                detailLink.className = 'ag-detail-link';
+                                detailLink.textContent = tr('detail');
+                                detailLink.addEventListener('click', (e) => {
+                                    e.preventDefault();
+                                    this._openDetailModal(panel, x);
+                                });
+                                tdDetail.appendChild(detailLink);
+                                tr_cells.push(tdDetail);
+                                // Action: 组合式攻击链（仅 Deny 且带结构化图时显示）
+                                const tdAction = document.createElement('td');
+                                if (this._parseChainGraph(x)) {
+                                    const chainBtn = document.createElement('button');
+                                    chainBtn.className = 'ag-chain-btn';
+                                    chainBtn.textContent = isZh() ? '查看攻击链' : 'View Chain';
+                                    chainBtn.addEventListener('click', (e) => {
+                                        e.stopPropagation();
+                                        this._openChainModal(panel, x);
+                                    });
+                                    tdAction.appendChild(chainBtn);
+                                }
+                                tr_cells.push(tdAction);
                                 return tr_cells;
                             });
                             // Set data-event-id and highlight class on each row
@@ -2109,7 +2771,11 @@ class AgentGateEntryWidget extends HTMLElement {
                                 const row = rows.children[i] as HTMLElement;
                                 if (row) {
                                     row.setAttribute('data-event-id', displayArr[i].id || '');
-                                    if (hlId && displayArr[i].id === hlId) row.classList.add('ag-highlight-row');
+                                    // id 可能是 number（API）而 hlId 是 string（DOM 属性
+                                    // / postMessage），统一转字符串再比较
+                                    if (hlId && String(displayArr[i].id) === String(hlId)) {
+                                        row.classList.add('ag-highlight-row');
+                                    }
                                 }
                             }
                             tbody.appendChild(rows);
@@ -2123,7 +2789,11 @@ class AgentGateEntryWidget extends HTMLElement {
                                 if (hlRow) hlRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
                             }
                             // If the highlighted row is not on the current page, clear it
-                            if (this._highlightedRowId && !arr.find((x: any) => x.id === this._highlightedRowId)) {
+                            // （同样按字符串比较：id 来自 API 是 number）
+                            if (
+                                this._highlightedRowId &&
+                                !arr.find((x: any) => String(x.id) === String(this._highlightedRowId))
+                            ) {
                                 this._highlightedRowId = null;
                             }
                         }
@@ -2190,13 +2860,18 @@ class AgentGateEntryWidget extends HTMLElement {
                             const mossS = hData.moss_status || 'unknown';
                             const footer = panel.querySelector('#footer') as HTMLElement;
                             if (footer) {
-                                let mossLabel = mossV === 'N/A' ? 'AgentMoss N/A' : `AgentMoss v${mossV}`;
+                                let mossLabel =
+                                    mossV === 'N/A'
+                                        ? `${isZh() ? '引擎' : 'Engine'} N/A`
+                                        : `${isZh() ? '引擎' : 'Engine'} v${mossV}`;
                                 if (mossS === 'healthy') mossLabel += ' ✓';
                                 footer.textContent = `AgentGate v${gateV} + ${mossLabel} (TypeScript)`;
                             }
                         } catch {}
                     } catch {}
                     this._refreshRunning = false;
+                    // 刷新期间收到过请求（例如点击高亮/分页）：立即补跑，不再干等 10 秒定时器。
+                    // pager?.isConnected：页面已销毁（切走 dashboard）时不补跑。
                     if (refreshPagePending && pager?.isConnected) {
                         refreshPagePending = false;
                         void refresh();
@@ -2206,6 +2881,30 @@ class AgentGateEntryWidget extends HTMLElement {
                     if (this._refreshRunning) refreshPagePending = true;
                     else void refresh();
                 };
+                // 筛选栏事件：Apply/Reset + 下拉直接生效（会话 ID 支持回车）
+                const applyFilters = (): void => {
+                    this._currentPage = 1;
+                    refreshPage();
+                };
+                panel.querySelector('#filter-apply')?.addEventListener('click', applyFilters);
+                ['#filter-decision', '#filter-agent', '#filter-risk'].forEach((sel) => {
+                    panel.querySelector(sel)?.addEventListener('change', applyFilters);
+                });
+                const filterSessionInput = panel.querySelector('#filter-session') as HTMLInputElement | null;
+                filterSessionInput?.addEventListener('keydown', (e: KeyboardEvent) => {
+                    if (e.key === 'Enter') {
+                        e.preventDefault();
+                        applyFilters();
+                    }
+                });
+                panel.querySelector('#filter-reset')?.addEventListener('click', () => {
+                    ['#filter-decision', '#filter-agent', '#filter-risk'].forEach((sel) => {
+                        const el = panel.querySelector(sel) as HTMLSelectElement | null;
+                        if (el) el.value = '';
+                    });
+                    if (filterSessionInput) filterSessionInput.value = '';
+                    applyFilters();
+                });
                 pagePrev?.addEventListener('click', () => {
                     this._currentPage--;
                     refreshPage();
@@ -2238,6 +2937,868 @@ class AgentGateEntryWidget extends HTMLElement {
      *     并显示勾选框列。该行仅在多选模式才存在，默认浏览时不占空间。
      * 表头始终补一列勾选框 th（默认隐藏），保证 table-layout:fixed 下列对齐稳定。
      */
+    /** 解析 tool_call 记录里的结构化攻击链图（AgentGate V1: violation_graph JSON 字符串）。 */
+    _parseChainGraph(x: any): any | null {
+        let g = x && x.violation_graph;
+        if (typeof g === 'string') {
+            try {
+                g = JSON.parse(g);
+            } catch {
+                return null;
+            }
+        }
+        if (!g || !Array.isArray(g.nodes) || g.nodes.length === 0) return null;
+        return g;
+    }
+
+    // ── 判定依据：Source / 层号 / 状态徽标（对齐 AgentMoss Python 看板） ─────
+
+    /** 宽松解析 JSON 字段：兼容对象、JSON 字符串和空值。 */
+    _parseJsonValue(value: any): any {
+        if (value === null || value === undefined || value === '') return null;
+        if (typeof value === 'string') {
+            try {
+                return JSON.parse(value);
+            } catch {
+                return null;
+            }
+        }
+        return typeof value === 'object' ? value : null;
+    }
+
+    _parseMossResponse(row: any): any {
+        return this._parseJsonValue(row && row.moss_response) || {};
+    }
+
+    _parseLayers(value: any): string[] {
+        if (Array.isArray(value)) return value.map((x) => String(x));
+        if (typeof value === 'string') {
+            try {
+                const parsed = JSON.parse(value);
+                return Array.isArray(parsed) ? parsed.map((x) => String(x)) : [];
+            } catch {
+                return [];
+            }
+        }
+        return [];
+    }
+
+    _fmtTimeFull(ts: any): string {
+        if (!ts) return '-';
+        const raw = String(ts);
+        const d = new Date(raw.endsWith('Z') ? raw : raw.replace(' ', 'T') + 'Z');
+        if (Number.isNaN(d.getTime())) return raw;
+        const p = (n: number): string => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(
+            d.getMinutes()
+        )}:${p(d.getSeconds())}`;
+    }
+
+    _srcDegraded(s: string): boolean {
+        return (
+            s.startsWith('gateway_fail') ||
+            s === 'llm_failure_fallback' ||
+            s === 'llm_circuit_open' ||
+            s === 'llm_budget_skipped'
+        );
+    }
+
+    _sourceLabel(s: string, decision: any): string {
+        if (!s) return '';
+        const allow = String(decision) === 'Allow';
+        const zh = isZh();
+        if (s === 'heuristic') return allow ? (zh ? 'L1 放行' : 'L1 passed') : 'L1';
+        if (s === 'logic_rule') return allow ? (zh ? 'L2 放行' : 'L2 passed') : 'L2';
+        if (s === 'formal_engine') return allow ? (zh ? 'L2.2 放行' : 'L2.2 passed') : 'L2.2';
+        if (s.startsWith('llm')) return allow ? (zh ? 'L3 放行' : 'L3 passed') : 'L3';
+        if (s === 'whitelist_bypass') return tr('srcWhitelist');
+        if (s === 'customer_policy') return tr('srcPolicy');
+        if (s === 'brain_rule') return 'Brain';
+        if (s === 'disabled') return tr('srcDisabled');
+        // 来源徽标只给用户看"是哪一层判的"，不必暴露内部引擎名
+        if (s === 'agent_moss') return zh ? '引擎' : 'Engine';
+        if (this._srcDegraded(s)) return allow ? (zh ? '降级放行' : 'Degraded pass') : tr('srcDegraded');
+        return s;
+    }
+
+    _sourceTitle(s: string, decision: any): string {
+        if (!s) return '';
+        const allow = String(decision) === 'Allow';
+        const zh = isZh();
+        if (s === 'heuristic')
+            return allow
+                ? zh
+                    ? 'L1 特征匹配层判定后放行'
+                    : 'L1 heuristic layer passed'
+                : zh
+                  ? 'L1 特征匹配层（命令/敏感路径规则）'
+                  : 'L1 heuristic layer (command/sensitive path rules)';
+        if (s === 'logic_rule')
+            return allow
+                ? zh
+                    ? 'L2 逻辑规则层判定后放行'
+                    : 'L2 logic layer passed'
+                : zh
+                  ? 'L2 逻辑规则层（意图/读写/授权）'
+                  : 'L2 logic layer (intent/read-write/authorization)';
+        if (s === 'formal_engine')
+            return allow
+                ? zh
+                    ? 'L2.2 形式化引擎判定后放行'
+                    : 'L2.2 formal engine passed'
+                : zh
+                  ? 'L2.2 形式化引擎（组合链/数据流）'
+                  : 'L2.2 formal engine (combo chain/data flow)';
+        if (s.startsWith('llm_reasoning'))
+            return allow
+                ? zh
+                    ? 'L3 LLM 语义层判定后放行（取自 reasoning）'
+                    : 'L3 LLM semantic layer passed (from reasoning)'
+                : zh
+                  ? 'L3 LLM 语义层（判定取自 reasoning）'
+                  : 'L3 LLM semantic layer (verdict from reasoning)';
+        if (s.startsWith('llm'))
+            return allow
+                ? zh
+                    ? 'L3 LLM 语义层判定后放行（不是拦截）'
+                    : 'L3 LLM semantic layer passed (not a block)'
+                : zh
+                  ? 'L3 LLM 语义层'
+                  : 'L3 LLM semantic layer';
+        if (s === 'whitelist_bypass')
+            return zh ? '白名单直接放行（未进入深度分析）' : 'Whitelisted (skipped deep analysis)';
+        if (s === 'customer_policy') return zh ? '客户场景策略放行' : 'Customer policy passed';
+        if (s === 'brain_rule') return zh ? 'Brain 自学习规则' : 'Brain learned rule';
+        if (s === 'disabled') return zh ? '安全检测被整体禁用' : 'Security checks disabled';
+        if (s === 'agent_moss') return zh ? '安全分析引擎默认判定' : 'Security analysis engine default verdict';
+        if (s.startsWith('gateway_fail'))
+            return allow
+                ? zh
+                    ? '安全分析引擎不可用，网关按 fail-open 放行'
+                    : 'Security analysis engine unavailable; gateway failed open'
+                : zh
+                  ? '安全分析引擎不可用，网关按 fail-closed 拒绝'
+                  : 'Security analysis engine unavailable; gateway failed closed';
+        if (s === 'llm_failure_fallback')
+            return allow
+                ? zh
+                    ? 'L3 调用失败，按 fail-open 放行'
+                    : 'L3 call failed; failed open'
+                : zh
+                  ? 'L3 调用失败，按 fail-closed 拒绝'
+                  : 'L3 call failed; failed closed';
+        if (s === 'llm_circuit_open')
+            return allow
+                ? zh
+                    ? 'L3 熔断器打开，按 fail-open 放行'
+                    : 'L3 circuit open; failed open'
+                : zh
+                  ? 'L3 熔断器打开，未发起请求'
+                  : 'L3 circuit open; request not sent';
+        if (s === 'llm_budget_skipped')
+            return allow
+                ? zh
+                    ? 'L3 prompt 预算不足，跳过并按 fail-open 放行'
+                    : 'L3 prompt budget exhausted; skipped and failed open'
+                : zh
+                  ? 'L3 prompt 预算不足，跳过语义分析'
+                  : 'L3 prompt budget exhausted; semantic analysis skipped';
+        return s;
+    }
+
+    _sourceBadge(row: any, resp?: any): string {
+        const r = resp || this._parseMossResponse(row);
+        const s = String(r.source || '');
+        if (!s) return '';
+        let cls = '';
+        if (s.startsWith('llm')) cls = ' src-l3';
+        else if (s === 'whitelist_bypass') cls = ' src-allow';
+        else if (this._srcDegraded(s)) cls = ' src-degraded';
+        return `<span class="ag-source-badge${cls}" title="${escapeHtml(
+            this._sourceTitle(s, row.decision)
+        )}">${escapeHtml(this._sourceLabel(s, row.decision))}</span>`;
+    }
+
+    _layerTitle(key: string): string {
+        const zh: Record<string, string> = {
+            'L1.1': 'L1.1 特征匹配层（命令/敏感路径规则）',
+            'L2.1': 'L2.1 逻辑规则层（意图/读写/授权）',
+            'L2.2': 'L2.2 形式化引擎（组合链/数据流）',
+            'L3.1': 'L3.1 LLM 语义分析层'
+        };
+        const en: Record<string, string> = {
+            'L1.1': 'L1.1 heuristic layer (command/sensitive path rules)',
+            'L2.1': 'L2.1 logic layer (intent/read-write/authorization)',
+            'L2.2': 'L2.2 formal engine (combo chain/data flow)',
+            'L3.1': 'L3.1 LLM semantic layer'
+        };
+        return (isZh() ? zh : en)[key] || key;
+    }
+
+    _layerBadges(row: any): string {
+        const layers = this._parseLayers(row && row.violated_layers);
+        if (!layers.length) return '';
+        return layers
+            .map(
+                (l) =>
+                    `<span class="ag-source-badge" title="${escapeHtml(this._layerTitle(l))}">${escapeHtml(l)}</span>`
+            )
+            .join('');
+    }
+
+    _legacyBadge(label: string, title: string, cls?: string): string {
+        return `<span class="ag-source-badge src-legacy${cls || ''}" title="${escapeHtml(
+            title
+        )}">${escapeHtml(label)}</span>`;
+    }
+
+    /** Reason 列前的判定来源/精确层号徽标。 */
+    _evidenceBadges(row: any): string {
+        const resp = this._parseMossResponse(row);
+        const src = String(resp.source || '');
+        const reason = String((row && row.reason) || '');
+        if (String(row && row.decision) === 'Deny') {
+            const layers = this._layerBadges(row);
+            if (layers) return layers;
+            // 网关/L3 降级类没有业务层号，交给 statusBadges 显示 fail_closed/降级，
+            // 避免同一行出现两个“降级”。
+            if (this._srcDegraded(src)) return '';
+            if (src) return this._sourceBadge(row, resp);
+            // 旧记录（AgentMoss 0.17.50 之前）没有 source：能确定的按已知字段推断，
+            // 推断标签用虚线 + tooltip 明确标注，不冒充原始 source。
+            if (String((row && row.risk_type) || '') === 'service_unavailable' || /unavailable/i.test(reason)) {
+                return this._legacyBadge(
+                    'fail_closed',
+                    isZh()
+                        ? '旧记录推断：安全分析引擎不可用，按 fail-closed 拒绝（原记录未返回 source）'
+                        : 'Legacy record inferred: analysis engine unavailable; failed closed (no source in original record)',
+                    ' src-degraded'
+                );
+            }
+            return this._legacyBadge(
+                isZh() ? '历史' : 'Legacy',
+                isZh()
+                    ? '旧记录（引擎 0.17.50 之前）未返回 source，无法确定判定层'
+                    : 'Legacy record (before engine 0.17.50) has no source; layer unknown'
+            );
+        }
+        if (src) return this._sourceBadge(row, resp);
+        if (reason.startsWith('安全的只读 bash 命令')) {
+            return this._legacyBadge(
+                tr('srcWhitelist'),
+                isZh()
+                    ? '旧记录推断：只读白名单命令（原记录未返回 source）'
+                    : 'Legacy record inferred: read-only whitelist command (no source in original record)',
+                ' src-allow'
+            );
+        }
+        if (String(resp.l3_outcome || '') === 'ok') {
+            return this._legacyBadge(
+                isZh() ? 'L3 放行' : 'L3 passed',
+                isZh()
+                    ? '旧记录推断：L3 返回 ok（原记录未返回 source）'
+                    : 'Legacy record inferred: L3 returned ok (no source in original record)',
+                ' src-l3'
+            );
+        }
+        if (reason.includes('跳过 LLM 分析')) {
+            return this._legacyBadge(
+                isZh() ? '只读放行' : 'Read-only pass',
+                isZh()
+                    ? '旧记录推断：只读操作跳过 L3（原记录未返回 source）'
+                    : 'Legacy record inferred: read-only operation skipped L3 (no source in original record)'
+            );
+        }
+        return this._legacyBadge(
+            isZh() ? '历史' : 'Legacy',
+            isZh()
+                ? '旧记录（引擎 0.17.50 之前）未返回 source，无法确定判定层'
+                : 'Legacy record (before engine 0.17.50) has no source; layer unknown'
+        );
+    }
+
+    /** Reason 列前的降级/存储降级/建议确认状态徽标。 */
+    _statusBadges(row: any): string {
+        const resp = this._parseMossResponse(row);
+        let h = '';
+        const degraded = Array.isArray(resp.degraded) ? resp.degraded : [];
+        const out = String(resp.l3_outcome || '');
+        const srcDegraded = this._srcDegraded(String(resp.source || ''));
+        const abnormal = ['fail_open', 'fail_closed', 'circuit_open', 'failed_but_blocked'].includes(out);
+        if (degraded.length && !srcDegraded && !abnormal) {
+            h += `<span class="ag-status-badge" title="${escapeHtml(
+                degraded.join('; ')
+            )}">${escapeHtml(tr('degradedBadge'))}</span>`;
+        }
+        if (abnormal) {
+            h += `<span class="ag-status-badge" title="${escapeHtml(
+                (isZh() ? 'L3 结局：' : 'L3 outcome: ') + out
+            )}">${escapeHtml(out)}</span>`;
+        }
+        if (row && row.storage_degraded) {
+            h += `<span class="ag-status-badge" title="${escapeHtml(
+                tr('storageDegradedBadge')
+            )}">${escapeHtml(tr('storageDegradedBadge'))}</span>`;
+        }
+        if (resp.ask_recommended) {
+            h += `<span class="ag-status-badge ask" title="${escapeHtml(resp.ask_reason || '')}">Ask</span>`;
+        }
+        return h;
+    }
+
+    // ── 单条调用详情抽屉（对齐 AgentMoss Python 看板） ───────────────────
+
+    /** 在 AgentGate 返回的 11 列表头中补第 12 列「详情」（位于 Action 之前）。 */
+    _ensureDetailColumn(panel: HTMLElement): void {
+        const headRow = panel.querySelector('#recent-calls thead tr');
+        if (!headRow) return;
+        // 幂等：本方法自己插入的列，或后续 AgentGate TS 看板已自带 Detail 列时都不再补，
+        // 避免基线 TS 同步后出现两个「详情」列。
+        const hasDetail = Array.from(headRow.querySelectorAll('th')).some(
+            (th) =>
+                th.classList.contains('ag-detail-th') ||
+                th.getAttribute('data-i18n') === 'detail' ||
+                /^(detail|详情)$/i.test((th.textContent || '').trim())
+        );
+        if (hasDetail) return;
+        const th = document.createElement('th');
+        th.className = 'ag-detail-th';
+        th.textContent = tr('detail');
+        headRow.insertBefore(th, headRow.lastElementChild);
+    }
+
+    _ensureDetailModal(panel: HTMLElement): HTMLElement {
+        let modal = panel.querySelector('#ag-detail-modal') as HTMLElement | null;
+        if (modal) return modal;
+        modal = document.createElement('div');
+        modal.id = 'ag-detail-modal';
+        modal.className = 'ag-detail-modal';
+        modal.innerHTML = `
+            <div class="ag-detail-backdrop"></div>
+            <div class="ag-detail-box">
+                <div class="ag-detail-head">
+                    <span class="ag-detail-title"></span>
+                    <button type="button" class="ag-detail-close" title="${escapeHtml(tr('close'))}">×</button>
+                </div>
+                <div class="ag-detail-content"></div>
+            </div>`;
+        panel.appendChild(modal);
+        const close = (): void => this._closeDetailModal(panel);
+        modal.querySelector('.ag-detail-close')?.addEventListener('click', close);
+        modal.querySelector('.ag-detail-backdrop')?.addEventListener('click', close);
+        if (!this._detailEscBound) {
+            this._detailEscBound = true;
+            document.addEventListener('keydown', (e) => {
+                if (e.key !== 'Escape') return;
+                const m = this.shadow.querySelector('#ag-detail-modal') as HTMLElement | null;
+                if (m) m.classList.remove('show');
+            });
+        }
+        return modal;
+    }
+
+    _buildDetailPayload(row: any): any {
+        const resp = this._parseMossResponse(row);
+        return {
+            id: row.id ?? null,
+            called_at: this._fmtTimeFull(row.called_at),
+            agent_type: row.agent_type ?? null,
+            session_id: row.session_id ?? null,
+            tool_name: row.tool_name ?? null,
+            action_type: row.action_type ?? null,
+            command: row.command ?? null,
+            action_detail: row.action_detail ?? null,
+            description: row.description ?? null,
+            cwd: row.cwd ?? null,
+            session_cwd: row.session_cwd ?? null,
+            os_type: row.os_type ?? null,
+            user_prompt: row.user_prompt ?? null,
+            decision: row.decision ?? null,
+            risk_level: row.risk_level ?? null,
+            risk_type: row.risk_type ?? null,
+            violated_layers: this._parseLayers(row.violated_layers),
+            confidence: row.confidence ?? resp.confidence ?? null,
+            analysis_duration_ms: row.analysis_duration_ms ?? null,
+            reason: resp.reason || row.reason || '',
+            source: resp.source || '',
+            l3_outcome: resp.l3_outcome || '',
+            degraded: Array.isArray(resp.degraded) ? resp.degraded : [],
+            ask_recommended: !!resp.ask_recommended,
+            ask_reason: resp.ask_reason || '',
+            action_desc: resp.action_desc || '',
+            policy: resp.policy || '',
+            storage_degraded: !!row.storage_degraded,
+            evidence: Array.isArray(resp.evidence) ? resp.evidence : [],
+            moss_response: resp
+        };
+    }
+
+    _detailVal(v: any): string {
+        if (v === null || v === undefined || v === '') {
+            return `<span class="detail-empty">${escapeHtml(tr('detailNoData'))}</span>`;
+        }
+        if (Array.isArray(v)) {
+            if (!v.length) return `<span class="detail-empty">${escapeHtml(tr('detailNoData'))}</span>`;
+            return escapeHtml(v.join(', '));
+        }
+        return escapeHtml(String(v));
+    }
+
+    _detailPre(v: any): string {
+        if (v === null || v === undefined || v === '') {
+            return `<span class="detail-empty">${escapeHtml(tr('detailNoData'))}</span>`;
+        }
+        return escapeHtml(String(v));
+    }
+
+    _detailKv(label: string, value: any): string {
+        return `<div class="k">${escapeHtml(label)}</div><div class="v">${this._detailVal(value)}</div>`;
+    }
+
+    _renderDetail(row: any): string {
+        const d = this._buildDetailPayload(row);
+        const sections: string[] = [];
+        sections.push(
+            `<div class="detail-section"><h4>${escapeHtml(tr('detailTitle'))}</h4><div class="detail-kv">` +
+                this._detailKv(tr('decision'), d.decision) +
+                this._detailKv(tr('riskLabel'), d.risk_level) +
+                this._detailKv(tr('typeLabel'), d.risk_type) +
+                this._detailKv(tr('detailSource'), d.source) +
+                this._detailKv(tr('detailConfidence'), d.confidence) +
+                this._detailKv(tr('layersLabel'), d.violated_layers) +
+                this._detailKv(tr('detailL3Outcome'), d.l3_outcome) +
+                this._detailKv(tr('detailDegraded'), d.degraded) +
+                this._detailKv(tr('detailStorageDegraded'), d.storage_degraded ? 'true' : 'false') +
+                this._detailKv(tr('detailAsk'), d.ask_recommended ? 'true' : 'false') +
+                this._detailKv(tr('detailAskReason'), d.ask_reason) +
+                this._detailKv(tr('reason'), d.reason) +
+                '</div></div>'
+        );
+
+        sections.push(
+            `<div class="detail-section"><h4>${escapeHtml(tr('detailAction'))}</h4><div class="detail-kv">` +
+                this._detailKv(tr('tool'), d.tool_name) +
+                this._detailKv(tr('detailActionType'), d.action_type) +
+                this._detailKv(tr('cwd'), d.cwd) +
+                this._detailKv(tr('detailSessionCwd'), d.session_cwd) +
+                this._detailKv(tr('detailOs'), d.os_type) +
+                this._detailKv(tr('detailActionDesc'), d.action_desc) +
+                `</div><div class="detail-section"><h4>${escapeHtml(tr('command'))}</h4><pre class="detail-pre">${this._detailPre(
+                    d.command
+                )}</pre></div>` +
+                `<div class="detail-section"><h4>${escapeHtml(
+                    tr('detailActionDetail')
+                )}</h4><pre class="detail-pre">${this._detailPre(d.action_detail)}</pre></div></div>`
+        );
+
+        const ev = Array.isArray(d.evidence) ? d.evidence : [];
+        if (ev.length) {
+            let eh = `<div class="detail-section"><h4>${escapeHtml(tr('detailEvidence'))}</h4>`;
+            ev.forEach((e: any, i: number) => {
+                const meta: string[] = [];
+                if (e && e.field) meta.push(String(e.field));
+                if (e && e.line != null) meta.push(`${tr('detailLine')} ${e.line}`);
+                if (e && e.column != null) meta.push(`${tr('detailColumn')} ${e.column}`);
+                if (e && e.rule_id) meta.push(`${tr('detailRule')}: ${e.rule_id}`);
+                if (e && e.pattern) meta.push(`${tr('detailPattern')}: ${e.pattern}`);
+                if (e && e.precision) meta.push(String(e.precision));
+                eh += `<div class="detail-kv">${this._detailKv('#' + (i + 1), meta.join(' · '))}</div>`;
+                if (e && e.snippet) {
+                    eh += `<pre class="detail-pre">${escapeHtml(String(e.snippet))}</pre>`;
+                }
+            });
+            const first = ev[0] || {};
+            if (first.scanned_bytes != null || first.truncated != null) {
+                eh += `<div class="detail-empty">${escapeHtml(
+                    tr('detailScanned') +
+                        ': ' +
+                        (first.scanned_bytes ?? '-') +
+                        ' · ' +
+                        tr('detailTruncated') +
+                        ': ' +
+                        (first.truncated ? 'true' : 'false')
+                )}</div>`;
+            }
+            sections.push(eh + '</div>');
+        }
+
+        sections.push(
+            `<div class="detail-section"><h4>${escapeHtml(tr('detailContext'))}</h4><div class="detail-kv">` +
+                this._detailKv(tr('sessionLabel'), d.session_id) +
+                this._detailKv(tr('time'), d.called_at) +
+                `</div><div class="detail-section"><h4>${escapeHtml(
+                    tr('detailUserPrompt')
+                )}</h4><pre class="detail-pre">${this._detailPre(d.user_prompt)}</pre></div></div>`
+        );
+
+        sections.push(
+            `<div class="detail-section"><h4>${escapeHtml(tr('detailRaw'))}</h4><pre class="detail-pre">${escapeHtml(
+                JSON.stringify(d.moss_response, null, 2)
+            )}</pre></div>`
+        );
+
+        return (
+            sections.join('') +
+            `<div class="detail-actions"><button type="button" id="ag-detail-copy-json">${escapeHtml(
+                tr('detailCopyJson')
+            )}</button></div>`
+        );
+    }
+
+    _openDetailModal(panel: HTMLElement, row: any): void {
+        this._detailRow = row;
+        const modal = this._ensureDetailModal(panel);
+        const title = modal.querySelector('.ag-detail-title');
+        if (title) title.textContent = tr('detailTitle');
+        const content = modal.querySelector('.ag-detail-content') as HTMLElement | null;
+        if (!content) return;
+        content.innerHTML = this._renderDetail(row);
+        content.querySelector('#ag-detail-copy-json')?.addEventListener('click', () => {
+            void this._copyDetailJson(panel);
+        });
+        modal.classList.add('show');
+    }
+
+    _closeDetailModal(panel: HTMLElement): void {
+        const modal = panel.querySelector('#ag-detail-modal') as HTMLElement | null;
+        if (modal) modal.classList.remove('show');
+        this._detailRow = null;
+    }
+
+    async _copyDetailJson(panel: HTMLElement): Promise<void> {
+        if (!this._detailRow) return;
+        try {
+            await this._writeClipboard(JSON.stringify(this._buildDetailPayload(this._detailRow), null, 2));
+            this._toast(panel, tr('detailCopied'), false);
+        } catch (err) {
+            this._toast(panel, `${tr('copyFailed')}: ${String(err)}`, true);
+        }
+    }
+
+    _chainRoleLabel(key: string): string {
+        const m: Record<string, string> = {
+            source: '敏感数据源',
+            carrier: '数据载体',
+            sink: '外传点',
+            LISTEN: '开据点',
+            EXEC: '拿遥控器',
+            SCAN: '探路',
+            CRED: '偷钥匙',
+            EXFIL: '往外搬',
+            PERSIST: '赖着不走',
+            PRIVESC: '抢 root'
+        };
+        return m[key] || key || '';
+    }
+
+    _escHtml(s: any): string {
+        return String(s == null ? '' : s)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    _renderPropertyExpr(g: any): string {
+        const expr: any[] = Array.isArray(g.property_expression) ? g.property_expression : [];
+        if (!expr.length) return '';
+        const parts = expr.map((t: any) => {
+            const idx = Array.isArray(t.node_index) ? t.node_index : [t.node_index];
+            const nums = idx.map((i: number) => String(i + 1)).join(',');
+            const label = this._chainRoleLabel(t.token);
+            return `<span class="ag-expr-token"><b>${this._escHtml(t.token)}</b><small>${label ? this._escHtml(label) + ' · ' : ''}节点 ${nums}</small></span>`;
+        });
+        return '<span class="ag-expr-label">性质表达式</span>' + parts.join('<span class="ag-expr-arrow">→</span>');
+    }
+
+    _renderChainSvg(g: any): string {
+        const nodes: any[] = g.nodes || [];
+        const edges: any[] = g.edges || [];
+        const NW = 160,
+            NH = 78,
+            GX = 48,
+            GY = 32,
+            PER_ROW = 4;
+        const rows = Math.max(1, Math.ceil(nodes.length / PER_ROW));
+        const cols = Math.min(nodes.length, PER_ROW);
+        const W = 40 + cols * NW + (cols - 1) * GX;
+        const H = 40 + rows * NH + (rows - 1) * GY;
+        const pos = nodes.map((_: any, i: number) => {
+            const r = Math.floor(i / PER_ROW),
+                c = i % PER_ROW;
+            return { x: 20 + c * (NW + GX), y: 20 + r * (NH + GY) };
+        });
+        const parts: string[] = [];
+        parts.push(
+            '<defs><marker id="ag-chain-arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#8E8E93"/></marker></defs>'
+        );
+        edges.forEach((e: any) => {
+            const a = pos[e.from],
+                b = pos[e.to];
+            if (!a || !b) return;
+            const dash = e.type === 'data' ? ' stroke-dasharray="6 4"' : '';
+            let rawLabel = e.label || '';
+            if (rawLabel.length > 24) rawLabel = rawLabel.slice(0, 23) + '…';
+            const labelText = rawLabel ? '载体: ' + rawLabel : '';
+            const sameRow = Math.abs(a.y - b.y) < 1;
+            let d: string, lx: number, ly: number;
+            if (sameRow) {
+                const x1 = a.x + NW,
+                    y1 = a.y + NH / 2,
+                    x2 = b.x,
+                    y2 = b.y + NH / 2;
+                d = 'M' + x1 + ' ' + y1 + ' L' + (x2 - 6) + ' ' + y2;
+                lx = (x1 + x2) / 2;
+                ly = y1 - 7;
+            } else {
+                const ax = a.x + NW / 2,
+                    bx = b.x + NW / 2;
+                const midY = (a.y + NH + b.y) / 2;
+                d =
+                    'M' +
+                    ax +
+                    ' ' +
+                    (a.y + NH) +
+                    ' L' +
+                    ax +
+                    ' ' +
+                    midY +
+                    ' L' +
+                    bx +
+                    ' ' +
+                    midY +
+                    ' L' +
+                    bx +
+                    ' ' +
+                    (b.y - 6);
+                lx = (ax + bx) / 2;
+                ly = midY - 5;
+            }
+            parts.push(
+                '<path d="' +
+                    d +
+                    '" fill="none" stroke="#8E8E93" stroke-width="1.5" stroke-linejoin="round"' +
+                    dash +
+                    ' marker-end="url(#ag-chain-arrow)"/>'
+            );
+            if (labelText) {
+                parts.push(
+                    '<text x="' +
+                        lx +
+                        '" y="' +
+                        ly +
+                        '" text-anchor="middle" font-size="9" fill="#8E8E93">' +
+                        this._escHtml(labelText) +
+                        '</text>'
+                );
+            }
+        });
+        nodes.forEach((n: any, i: number) => {
+            const p = pos[i],
+                last = i === nodes.length - 1;
+            const witness = !!n.witness || last;
+            const stroke = witness ? '#DF4436' : '#D1D1D6';
+            // 见证节点用主色红强调，普通节点走中性灰（原语义是红/蓝两色，
+            // 批量换色时两头都替换成 #DF4436，退化成了常量）
+            const badgeColor = witness ? '#DF4436' : '#8A8580';
+            const roleKey = n.role || n.stage || '';
+            const roleText = this._chainRoleLabel(roleKey);
+            const fullCmd = String(n.action_detail || '');
+            const fullTitle = String((n.session_id || '-') + ' #' + n.seq);
+            let tip = fullTitle + (roleText ? ' [' + roleText + ']' : '') + '\n' + fullCmd;
+            if (n.resources && n.resources.length) tip += '\n资源: ' + n.resources.join(', ');
+            parts.push('<g><title>' + this._escHtml(tip) + '</title>');
+            parts.push(
+                '<rect x="' +
+                    p.x +
+                    '" y="' +
+                    p.y +
+                    '" width="' +
+                    NW +
+                    '" height="' +
+                    NH +
+                    '" rx="7" fill="#fff" stroke="' +
+                    stroke +
+                    '" stroke-width="' +
+                    (witness ? 2 : 1) +
+                    '"/>'
+            );
+            parts.push(
+                '<circle cx="' +
+                    (p.x + 13) +
+                    '" cy="' +
+                    (p.y + 13) +
+                    '" r="8" fill="' +
+                    badgeColor +
+                    '" opacity="0.12"/>'
+            );
+            parts.push(
+                '<text x="' +
+                    (p.x + 13) +
+                    '" y="' +
+                    (p.y + 16) +
+                    '" text-anchor="middle" font-size="9" font-weight="700" fill="' +
+                    badgeColor +
+                    '">' +
+                    (i + 1) +
+                    '</text>'
+            );
+            const shortTitle = fullTitle.length > 15 ? fullTitle.slice(0, 14) + '…' : fullTitle;
+            parts.push(
+                '<text x="' +
+                    (p.x + 25) +
+                    '" y="' +
+                    (p.y + 16) +
+                    '" font-size="9" font-weight="700" fill="#1C1917">' +
+                    this._escHtml(shortTitle) +
+                    '</text>'
+            );
+            if (roleText) {
+                parts.push(
+                    '<text x="' +
+                        (p.x + NW - 8) +
+                        '" y="' +
+                        (p.y + 16) +
+                        '" text-anchor="end" font-size="7" font-weight="700" fill="' +
+                        (witness ? '#DF4436' : '#8A8580') +
+                        '">' +
+                        this._escHtml(roleText) +
+                        '</text>'
+                );
+            }
+            const lines: string[] = [];
+            for (let k = 0; k < fullCmd.length && lines.length < 2; k += 22) lines.push(fullCmd.slice(k, k + 22));
+            if (fullCmd.length > 44) lines[1] = lines[1].slice(0, 18) + '...';
+            lines.forEach((line, li) => {
+                parts.push(
+                    '<text x="' +
+                        (p.x + 8) +
+                        '" y="' +
+                        (p.y + 34 + li * 12) +
+                        '" font-size="9" fill="#444" font-family="monospace">' +
+                        this._escHtml(line) +
+                        '</text>'
+                );
+            });
+            if (n.resources && n.resources.length) {
+                let res = String(n.resources[0]);
+                if (res.length > 22) res = '…' + res.slice(-21);
+                parts.push(
+                    '<text x="' +
+                        (p.x + 8) +
+                        '" y="' +
+                        (p.y + NH - 6) +
+                        '" font-size="8" fill="#8E8E93">' +
+                        this._escHtml(res) +
+                        '</text>'
+                );
+            }
+            if (witness) {
+                parts.push(
+                    '<text x="' +
+                        (p.x + NW - 8) +
+                        '" y="' +
+                        (p.y + NH - 6) +
+                        '" text-anchor="end" font-size="8" font-weight="700" fill="#DF4436">违例见证</text>'
+                );
+            }
+            parts.push('</g>');
+        });
+        return (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="' +
+            W +
+            '" height="' +
+            H +
+            '" viewBox="0 0 ' +
+            W +
+            ' ' +
+            H +
+            '">' +
+            parts.join('') +
+            '</svg>'
+        );
+    }
+
+    _ensureChainModal(panel: HTMLElement): HTMLElement {
+        let modal = panel.querySelector('#ag-chain-modal') as HTMLElement | null;
+        if (modal) return modal;
+        modal = document.createElement('div');
+        modal.id = 'ag-chain-modal';
+        modal.className = 'ag-chain-modal';
+        modal.innerHTML = `
+            <div class="ag-chain-backdrop"></div>
+            <div class="ag-chain-box">
+                <div class="ag-chain-head">
+                    <span class="ag-chain-title">组合式攻击链</span>
+                    <button class="ag-chain-close" title="关闭">×</button>
+                </div>
+                <div class="ag-chain-meta"></div>
+                <div class="ag-chain-expr"></div>
+                <div class="ag-chain-graph"></div>
+                <div class="ag-chain-reason"></div>
+            </div>`;
+        panel.appendChild(modal);
+        const close = () => this._closeChainModal(panel);
+        modal.querySelector('.ag-chain-close')?.addEventListener('click', close);
+        modal.querySelector('.ag-chain-backdrop')?.addEventListener('click', close);
+        return modal;
+    }
+
+    _openChainModal(panel: HTMLElement, row: any): void {
+        const g = this._parseChainGraph(row);
+        if (!g) return;
+        const modal = this._ensureChainModal(panel);
+        const q = (sel: string) => modal.querySelector(sel) as HTMLElement | null;
+        const title = q('.ag-chain-title');
+        if (title) title.textContent = row.decision === 'Deny' ? '组合式攻击链' : '调用链';
+        const meta = q('.ag-chain-meta');
+        if (meta) {
+            const bits: string[] = [];
+            if (row.decision) {
+                const color = row.decision === 'Deny' ? 'var(--ag-red,#DF4436)' : 'var(--ag-green,#1F9D66)';
+                bits.push(`<span style="font-weight:700;color:${color}">${this._escHtml(row.decision)}</span>`);
+            }
+            if (g.property_short || g.property_id) {
+                const pname = g.property_name ? '（' + g.property_name + '）' : '';
+                bits.push(
+                    `<span class="ag-chain-property">违反性质：${this._escHtml(g.property_short || '')} · ${this._escHtml(g.property_id || '')}${this._escHtml(pname)}</span>`
+                );
+            }
+            if (row.risk_level) bits.push(`<span>风险：${this._escHtml(row.risk_level)}</span>`);
+            if (row.risk_type) bits.push(`<span>类型：${this._escHtml(row.risk_type)}</span>`);
+            let layers = row.violated_layers;
+            if (typeof layers === 'string') {
+                try {
+                    layers = JSON.parse(layers);
+                } catch {
+                    layers = [];
+                }
+            }
+            if (Array.isArray(layers) && layers.length) {
+                bits.push(`<span>触发层：${this._escHtml(layers.join(', '))}</span>`);
+            }
+            bits.push(`<span>会话：${this._escHtml(row.session_id || '-')}</span>`);
+            meta.innerHTML = bits.join('');
+        }
+        const expr = q('.ag-chain-expr');
+        if (expr) expr.innerHTML = this._renderPropertyExpr(g);
+        const graphEl = q('.ag-chain-graph');
+        if (graphEl) {
+            graphEl.innerHTML =
+                this._renderChainSvg(g) +
+                '<div class="ag-chain-legend"><span>—— 实线 = 动作时序</span><span>- - 虚线 = 数据流（共享同一文件/载体）</span><span>连线标签 = 共享载体路径</span><span style="color:#DF4436">红框 = 违例见证节点</span><span>① 序号 = 性质表达式对应节点</span></div>';
+        }
+        const reason = q('.ag-chain-reason');
+        if (reason) reason.textContent = row.reason || '';
+        modal.classList.add('show');
+    }
+
+    _closeChainModal(panel: HTMLElement): void {
+        const modal = panel.querySelector('#ag-chain-modal') as HTMLElement | null;
+        if (modal) modal.classList.remove('show');
+    }
+
     _injectCallsControls(panel: HTMLElement): void {
         const callsPanel = panel.querySelector('#calls-panel');
         if (!callsPanel) return;
@@ -2259,8 +3820,22 @@ class AgentGateEntryWidget extends HTMLElement {
             copyBtn.id = 'ag-enter-copy';
             copyBtn.className = 'ag-tab-action ag-btn-ghost';
             copyBtn.textContent = tr('copyRecord');
+            // 「设为默认列宽」：把当前列宽保存为重置基准
+            const setDefaultBtn = document.createElement('button');
+            setDefaultBtn.id = 'ag-set-col-defaults';
+            setDefaultBtn.className = 'ag-tab-action ag-btn-ghost';
+            setDefaultBtn.textContent = tr('setColDefaults');
+            setDefaultBtn.addEventListener('click', () => this._setCallsColDefaults(panel));
+            // 「重置列宽」：恢复表格默认列宽（清除拖动持久化）
+            const resetBtn = document.createElement('button');
+            resetBtn.id = 'ag-reset-colwidths';
+            resetBtn.className = 'ag-tab-action ag-btn-ghost';
+            resetBtn.textContent = tr('resetColWidths');
+            resetBtn.addEventListener('click', () => this._resetCallsColWidths(panel));
             actions.appendChild(delBtn);
             actions.appendChild(copyBtn);
+            actions.appendChild(setDefaultBtn);
+            actions.appendChild(resetBtn);
             tabs.appendChild(actions);
         } else if (tabs && !tabs.querySelector('#ag-enter-copy')) {
             // 旧版本只建了 #ag-enter-select 单按钮，补一个 actions 容器把复制入口纳入
@@ -2272,10 +3847,22 @@ class AgentGateEntryWidget extends HTMLElement {
             copyBtn.id = 'ag-enter-copy';
             copyBtn.className = 'ag-tab-action ag-btn-ghost';
             copyBtn.textContent = tr('copyRecord');
+            const setDefaultBtn = document.createElement('button');
+            setDefaultBtn.id = 'ag-set-col-defaults';
+            setDefaultBtn.className = 'ag-tab-action ag-btn-ghost';
+            setDefaultBtn.textContent = tr('setColDefaults');
+            setDefaultBtn.addEventListener('click', () => this._setCallsColDefaults(panel));
+            const resetBtn = document.createElement('button');
+            resetBtn.id = 'ag-reset-colwidths';
+            resetBtn.className = 'ag-tab-action ag-btn-ghost';
+            resetBtn.textContent = tr('resetColWidths');
+            resetBtn.addEventListener('click', () => this._resetCallsColWidths(panel));
             if (oldDel && oldDel.parentElement === tabs) {
                 tabs.insertBefore(actions, oldDel);
                 actions.appendChild(oldDel);
                 actions.appendChild(copyBtn);
+                actions.appendChild(setDefaultBtn);
+                actions.appendChild(resetBtn);
             }
         }
 
@@ -2569,54 +4156,155 @@ class AgentGateEntryWidget extends HTMLElement {
 
     /** 把记录数组按 _copyFormat 序列化成文本：TSV（表头+可读文本，可直粘表格）/ JSON（原始字段） */
     _buildCopyPayload(rows: any[], fmt: 'tsv' | 'json'): string {
-        const loc = isZh() ? 'zh-CN' : 'en-US';
         const riskZh: Record<string, string> = { critical: '极危', high: '高危', medium: '中危', low: '低危' };
-        const fmtTime = (x: any): string =>
-            x.called_at
-                ? new Date(x.called_at + 'Z').toLocaleString(loc, {
-                      month: '2-digit',
-                      day: '2-digit',
-                      hour: '2-digit',
-                      minute: '2-digit',
-                      second: '2-digit'
-                  })
-                : '-';
         // TSV：把单元格里的 tab/换行替换为空格，避免破坏列结构
         const cell = (v: any): string => String(v ?? '').replace(/[\t\r\n]+/g, ' ');
         if (fmt === 'json') {
-            // JSON：保留原始字段，便于程序处理（决策/风险用原始英文枚举值）
+            // JSON：保留原始字段，便于程序处理（决策/风险用原始英文枚举值）。
+            // 与 AgentMoss Python 看板一致：reason 优先用 moss_response 的完整版，
+            // 并带上 source/action_desc/ask/evidence/storage_degraded。
             return JSON.stringify(
-                rows.map((x: any) => ({
-                    id: x.id ?? null,
-                    called_at: x.called_at ?? null,
-                    agent_type: x.agent_type ?? null,
-                    session_id: x.session_id ?? null,
-                    command: x.command ?? x.action_detail ?? null,
-                    decision: x.decision ?? null,
-                    risk_level: x.risk_level ?? null,
-                    analysis_duration_ms: x.analysis_duration_ms ?? null,
-                    reason: x.reason ?? null
-                })),
+                rows.map((x: any) => {
+                    const resp = this._parseMossResponse(x);
+                    const chain = this._parseChainGraph(x);
+                    return {
+                        id: x.id ?? null,
+                        called_at: this._fmtTimeFull(x.called_at),
+                        agent_type: x.agent_type ?? null,
+                        session_id: x.session_id ?? null,
+                        tool_name: x.tool_name ?? null,
+                        command: x.command ?? null,
+                        description: x.description ?? null,
+                        cwd: x.cwd ?? null,
+                        action_type: x.action_type ?? null,
+                        action_detail: x.action_detail ?? null,
+                        decision: x.decision ?? null,
+                        risk_level: x.risk_level ?? null,
+                        risk_type: x.risk_type ?? null,
+                        violated_layers: this._parseLayers(x.violated_layers),
+                        confidence: x.confidence ?? null,
+                        analysis_duration_ms: x.analysis_duration_ms ?? null,
+                        reason: resp.reason || x.reason || null,
+                        source: resp.source ?? '',
+                        action_desc: resp.action_desc ?? '',
+                        ask_recommended: !!resp.ask_recommended,
+                        ask_reason: resp.ask_reason ?? '',
+                        storage_degraded: !!x.storage_degraded,
+                        evidence: Array.isArray(resp.evidence) ? resp.evidence : [],
+                        session_context: {
+                            user_prompt: x.user_prompt ?? null,
+                            os_type: x.os_type ?? null,
+                            cwd: x.session_cwd ?? null
+                        },
+                        attack_chain: chain,
+                        degraded: Array.isArray(resp.degraded) ? resp.degraded : [],
+                        l3_outcome: resp.l3_outcome ?? ''
+                    };
+                }),
                 null,
                 2
             );
         }
-        // TSV：表头 + 每行可读文本（与表格显示一致，但内容不因列宽被截断）
-        const header = ['Time', 'Agent', 'Session', 'Command', 'Decision', 'Risk', 'Latency', 'Reason'].join('\t');
-        const lines = rows.map((x: any) =>
-            [
-                fmtTime(x),
+        // TSV：表头 + 每行可读文本（与表格显示一致，但内容不因列宽被截断）。
+        // 列与 Python 看板一致：时间/智能体/会话/工具/命令/决策/风险/延迟/原因/
+        // 风险类型/触发层/动作详情/用户 Prompt/CWD/会话 CWD/OS/降级/L3 结局/
+        // 攻击链/来源/建议确认/建议确认原因/动作描述/存储降级/证据
+        const header = (
+            isZh()
+                ? [
+                      '时间',
+                      '智能体',
+                      '会话',
+                      '工具',
+                      '命令',
+                      '决策',
+                      '风险',
+                      '延迟',
+                      '原因',
+                      '风险类型',
+                      '触发层',
+                      '动作详情',
+                      '用户 Prompt',
+                      'CWD',
+                      '会话 CWD',
+                      'OS',
+                      '降级',
+                      'L3 结局',
+                      '攻击链',
+                      '攻击链 JSON',
+                      '来源',
+                      '建议确认',
+                      '建议确认原因',
+                      '动作描述',
+                      '存储降级',
+                      '证据'
+                  ]
+                : [
+                      'Time',
+                      'Agent',
+                      'Session',
+                      'Tool',
+                      'Command',
+                      'Decision',
+                      'Risk',
+                      'Latency',
+                      'Reason',
+                      'Risk Type',
+                      'Violated Layers',
+                      'Action Detail',
+                      'User Prompt',
+                      'CWD',
+                      'Session CWD',
+                      'OS',
+                      'Degraded',
+                      'L3 Outcome',
+                      'Attack Chain',
+                      'Attack Chain JSON',
+                      'Source',
+                      'Ask Recommended',
+                      'Ask Reason',
+                      'Action Desc',
+                      'Storage Degraded',
+                      'Evidence'
+                  ]
+        ).join('\t');
+        const lines = rows.map((x: any) => {
+            const resp = this._parseMossResponse(x);
+            const chain = this._parseChainGraph(x);
+            const layers = this._parseLayers(x.violated_layers);
+            const degraded = Array.isArray(resp.degraded) ? resp.degraded : [];
+            const evidence = Array.isArray(resp.evidence) ? resp.evidence : [];
+            return [
+                this._fmtTimeFull(x.called_at),
                 x.agent_type || '-',
                 x.session_id || '-',
+                x.tool_name || '-',
                 x.command || x.action_detail || '-',
                 isZh() ? (x.decision === 'Allow' ? '放行' : '拦截') : x.decision || '-',
                 isZh() ? riskZh[x.risk_level] || x.risk_level || '-' : x.risk_level || '-',
                 Math.round(x.analysis_duration_ms || 0) + 'ms',
-                x.reason || '-'
+                resp.reason || x.reason || '-',
+                x.risk_type || '-',
+                layers.length ? layers.join(', ') : '-',
+                x.action_detail || '-',
+                x.user_prompt || '-',
+                x.cwd || '-',
+                x.session_cwd || '-',
+                x.os_type || '-',
+                degraded.length ? degraded.join(', ') : '-',
+                resp.l3_outcome || '-',
+                chain ? JSON.stringify(chain) : '-',
+                chain ? JSON.stringify(chain) : '-',
+                resp.source || '-',
+                resp.ask_recommended ? 'true' : 'false',
+                resp.ask_reason || '-',
+                resp.action_desc || '-',
+                x.storage_degraded ? 'true' : 'false',
+                evidence.length ? JSON.stringify(evidence) : '-'
             ]
                 .map(cell)
-                .join('\t')
-        );
+                .join('\t');
+        });
         return [header, ...lines].join('\n');
     }
 
@@ -2680,18 +4368,51 @@ class AgentGateEntryWidget extends HTMLElement {
         (toast as any)._t = window.setTimeout(() => toast?.classList.remove('ag-toast-show'), 2600);
     }
 
-    /** 启用 Recent Calls 表格的列宽拖动 + localStorage 持久化（幂等，只绑一次） */
-    _enableColumnResize(panel: HTMLElement): void {
+    /**
+     * 启用 Recent Calls 表格的列宽拖动 + 持久化（幂等，只绑一次）。
+     *
+     * 持久化优先走主进程设置（OpenDesk gui_config.callsColWidths）：
+     * iframe 内的 localStorage 在部分环境写入静默失败（实测拖动后重启即重置），
+     * 主进程设置则可靠且可在 setting.json 里查看/迁移。localStorage 仅作回退。
+     */
+    async _enableColumnResize(panel: HTMLElement): Promise<void> {
         const table = panel.querySelector('#calls-panel table') as HTMLTableElement | null;
         if (!table || table.dataset.agResizeInit) return;
         table.dataset.agResizeInit = '1';
         table.style.tableLayout = 'fixed';
-        const KEY = 'agentgate-calls-colwidths';
-        let saved: Record<string, number> = {};
+        // localStorage key 带版本号：宽度按列索引存储，列序一旦变化（如 AgentGate
+        // 0.9.19 在 Session 后新增 Tool 列），旧值就会错位套到别的列上
+        // （时间/智能体/风险/延迟全部错乱）。换 key 让旧值失效，用户重新拖一次即可。
+        const KEY = 'agentgate-calls-colwidths-v2';
+        // 「设为默认列宽」保存的重置基准；没有自定义默认值时回退代码级 DEFAULT_CALLS_COL_WIDTHS
         try {
-            saved = JSON.parse(localStorage.getItem(KEY) || '{}') || {};
+            this._callsColDefaults = JSON.parse(localStorage.getItem(CALLS_COL_DEFAULTS_KEY) || '{}') || {};
         } catch {
-            saved = {};
+            this._callsColDefaults = {};
+        }
+        // saved 指向实例缓存（与「重置列宽」共用同一对象）：重置时清空它，
+        // 下一次渲染/拖动就以空缓存为基础，不会把旧列宽写回去。
+        const saved = this._callsColWidths;
+        for (const k of Object.keys(saved)) delete saved[k];
+        try {
+            Object.assign(saved, JSON.parse(localStorage.getItem(KEY) || '{}') || {});
+        } catch {
+            /* localStorage 不可用时保持空 */
+        }
+        // 主进程设置优先于 localStorage（旧环境迁移/更可靠）
+        try {
+            const remote = await (window as any).applicationAPI?.callMainWorld('getCallsColWidths');
+            if (remote && typeof remote === 'object' && Object.keys(remote).length > 0) {
+                Object.assign(saved, remote);
+            }
+        } catch {
+            /* 主进程不可用时退回 localStorage */
+        }
+        // 2026-12：Calls 表新增「详情」列。旧列宽缓存里 11=操作，现在 11=详情、12=操作，
+        // 不迁移会把操作列的宽度套到详情列上。
+        if (saved['12'] == null && saved['11'] != null) {
+            saved['12'] = saved['11'];
+            saved['11'] = 66;
         }
         const ths = Array.from(table.querySelectorAll('thead th'));
         ths.forEach((thRaw, i) => {
@@ -2707,40 +4428,130 @@ class AgentGateEntryWidget extends HTMLElement {
             th.appendChild(resizer);
             let startX = 0;
             let startW = 0;
-            // 发起拖动的指针：多指同按（触摸屏掌压、第二根手指）时只跟随它
-            let pointerId: number | null = null;
-            // 统一使用指针事件：触摸屏拖动不会派发 mousemove，只监听鼠标事件时
-            // 列宽分隔线在触摸/触控笔场景下完全无法拖动
-            resizer.addEventListener('pointerdown', (e: PointerEvent) => {
-                if (e.button !== 0 || pointerId !== null) return;
+            const persist = () => {
+                saved[String(i)] = th.offsetWidth;
+                try {
+                    localStorage.setItem(KEY, JSON.stringify(saved));
+                } catch {}
+                // 主进程设置（setting.json 的 gui_config.callsColWidths）——可靠持久化
+                try {
+                    void (window as any).applicationAPI
+                        ?.callMainWorld('setCallsColWidths', { ...saved })
+                        ?.catch?.(() => undefined);
+                } catch {
+                    /* 保存失败不影响拖动本身 */
+                }
+            };
+            // 拖拽实现：**mouse 事件为主**。
+            // 历史教训（2026-11 实测）：改为 pointer 事件后，Electron + WSLg 下
+            // hover 能把把手变蓝（CSS :hover 正常），但按下后的 pointermove 不派发/
+            // 被全局手势处理器吞掉，表现为"拖不动、光标也不变"；而 2026-07 的
+            // mousedown/mousemove 实现在同环境可用。故回到 mouse 事件。
+            resizer.addEventListener('mousedown', (e: MouseEvent) => {
+                if (e.button !== 0) return;
                 e.preventDefault();
                 e.stopPropagation();
-                pointerId = e.pointerId;
                 startX = e.clientX;
                 startW = th.offsetWidth;
                 resizer.classList.add('ag-dragging');
-                const onMove = (ev: PointerEvent) => {
-                    if (ev.pointerId !== pointerId) return;
+                const onMove = (ev: MouseEvent) => {
                     const w = Math.max(60, startW + (ev.clientX - startX));
                     th.style.width = w + 'px';
                 };
-                const onUp = (ev: PointerEvent) => {
-                    if (ev.pointerId !== pointerId) return;
-                    pointerId = null;
-                    window.removeEventListener('pointermove', onMove);
-                    window.removeEventListener('pointerup', onUp);
-                    window.removeEventListener('pointercancel', onUp);
+                const onUp = () => {
+                    document.removeEventListener('mousemove', onMove);
+                    document.removeEventListener('mouseup', onUp);
                     resizer.classList.remove('ag-dragging');
-                    saved[String(i)] = th.offsetWidth;
-                    try {
-                        localStorage.setItem(KEY, JSON.stringify(saved));
-                    } catch {}
+                    persist();
                 };
-                window.addEventListener('pointermove', onMove);
-                window.addEventListener('pointerup', onUp);
-                window.addEventListener('pointercancel', onUp);
+                document.addEventListener('mousemove', onMove);
+                document.addEventListener('mouseup', onUp);
             });
+            // 触摸屏补充：touch 场景不派发 mousemove
+            resizer.addEventListener(
+                'touchstart',
+                (e: TouchEvent) => {
+                    const t = e.touches[0];
+                    if (!t) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    startX = t.clientX;
+                    startW = th.offsetWidth;
+                    resizer.classList.add('ag-dragging');
+                    const onMove = (ev: TouchEvent) => {
+                        const tt = ev.touches[0];
+                        if (!tt) return;
+                        const w = Math.max(60, startW + (tt.clientX - startX));
+                        th.style.width = w + 'px';
+                    };
+                    const onEnd = () => {
+                        document.removeEventListener('touchmove', onMove);
+                        document.removeEventListener('touchend', onEnd);
+                        document.removeEventListener('touchcancel', onEnd);
+                        resizer.classList.remove('ag-dragging');
+                        persist();
+                    };
+                    document.addEventListener('touchmove', onMove, { passive: false });
+                    document.addEventListener('touchend', onEnd);
+                    document.addEventListener('touchcancel', onEnd);
+                },
+                { passive: false }
+            );
         });
+    }
+
+    /**
+     * 恢复默认列宽：把实例缓存设回 DEFAULT_CALLS_COL_WIDTHS，持久化覆盖为默认值，
+     * 并按默认值设置表头内联宽度。
+     *
+     * ⚠️ 不采用"清空存储 + 清内联样式让 CSS 兜底"的做法（2026-11 实测：清空后
+     * 列宽错乱）——显式设置默认值最可靠，与表格当前渲染的列宽完全一致。
+     */
+    /** 把当前列宽保存为「重置列宽」的默认基准（对应 Python 看板「设为默认列宽」）。 */
+    _setCallsColDefaults(panel: HTMLElement): void {
+        const table = panel.querySelector('#calls-panel table') as HTMLTableElement | null;
+        if (!table) return;
+        const widths: Record<string, number> = {};
+        table.querySelectorAll('thead th').forEach((thRaw, i) => {
+            const th = thRaw as HTMLElement;
+            const w = parseInt(th.style.width, 10) || th.offsetWidth;
+            if (w) widths[String(i)] = w;
+        });
+        this._callsColDefaults = widths;
+        try {
+            localStorage.setItem(CALLS_COL_DEFAULTS_KEY, JSON.stringify(widths));
+        } catch {
+            /* localStorage 不可用时仅本次进程内有效 */
+        }
+        this._toast(panel, tr('setColDefaultsDone'), false);
+    }
+
+    _resetCallsColWidths(panel: HTMLElement): void {
+        // 优先用「设为默认列宽」保存的基准；没有时回退代码级默认值
+        const defaults = Object.keys(this._callsColDefaults).length ? this._callsColDefaults : DEFAULT_CALLS_COL_WIDTHS;
+        // 1) 缓存重置为默认值（saved 与实例缓存同一引用）
+        for (const k of Object.keys(this._callsColWidths)) delete this._callsColWidths[k];
+        Object.assign(this._callsColWidths, defaults);
+        // 2) 持久化覆盖为默认值（localStorage + 主进程 setting.json）
+        try {
+            localStorage.setItem('agentgate-calls-colwidths-v2', JSON.stringify(this._callsColWidths));
+        } catch {
+            /* ignore */
+        }
+        try {
+            void (window as any).applicationAPI
+                ?.callMainWorld('setCallsColWidths', { ...defaults })
+                ?.catch?.(() => undefined);
+        } catch {
+            /* 主进程不可用时仅本地 */
+        }
+        // 3) 立即应用默认宽度（显式内联，不依赖 CSS 兜底）
+        const table = panel.querySelector('#calls-panel table');
+        table?.querySelectorAll('thead th').forEach((th, i) => {
+            const w = defaults[String(i)];
+            (th as HTMLElement).style.width = w ? w + 'px' : '';
+        });
+        this._toast(panel, tr('resetColWidthsDone'), false);
     }
 
     /**
@@ -2764,8 +4575,8 @@ class AgentGateEntryWidget extends HTMLElement {
                     position: 'fixed',
                     zIndex: '2147483647',
                     maxWidth: '520px',
-                    background: isDark() ? 'rgba(44,44,46,.96)' : 'rgba(255,255,255,.98)',
-                    color: isDark() ? '#f5f5f7' : '#1d1d1f',
+                    background: isDark() ? '#2A2623' : '#FFFFFF',
+                    color: isDark() ? '#f5f5f7' : '#1C1917',
                     border: isDark() ? '1px solid rgba(255,255,255,.14)' : '1px solid rgba(0,0,0,.10)',
                     borderRadius: '8px',
                     padding: '8px 12px',
@@ -2803,7 +4614,8 @@ class AgentGateEntryWidget extends HTMLElement {
         callsPanel.addEventListener('mouseover', (e: MouseEvent) => {
             const td = (e.target as HTMLElement)?.closest?.('td') as HTMLElement | null;
             if (!td || td.parentElement?.tagName !== 'TR') return;
-            const text = td.textContent || '';
+            // Reason 单元格里现在有 Source/状态徽标，优先用 title（纯 reason）做 tooltip
+            const text = td.title || td.textContent || '';
             if (!text || text === '-') return;
             // scrollWidth>clientWidth 表示内容被 overflow:hidden 截断（仅溢出时显示）
             if (td.scrollWidth <= td.clientWidth + 1) return;
@@ -2909,14 +4721,95 @@ class AgentGateEntryWidget extends HTMLElement {
                     icon: 'fa-diagram-project',
                     title: on ? tr('multiSessionEnable') : tr('multiSessionTitle'),
                     message: tr('multiSessionDesc'),
-                    confirmText: on ? tr('confirm') : tr('cancel'),
+                    confirmText: on ? tr('multiSessionEnableConfirmBtn') : tr('multiSessionDisableConfirmBtn'),
                     cancelText: tr('cancel'),
                     variant: on ? 'info' : 'danger'
                 });
-                // 关闭方向不用额外确认（开关已表达意图），仅开启时提示
+                if (!confirmed) return; // 取消则保持原状态（此前未检查返回值，两个按钮都叫"取消"且点哪个都会切换）
                 _tog(msess, on);
                 try {
                     (window as any).applicationAPI?.callMainWorld('setMultiSessionAnalysis', on);
+                } catch {}
+            });
+        }
+
+        // 历史保留策略：归档开关 + 开始归档条数 + 删除老归档 MB（只暴露这三项）
+        const hrToggle = this.shadow.querySelector('#ag-history-archive-toggle') as HTMLElement;
+        const hrConfig = this.shadow.querySelector('#ag-history-config') as HTMLElement;
+        const hrRecords = this.shadow.querySelector('#ag-history-max-records') as HTMLInputElement;
+        const hrArchive = this.shadow.querySelector('#ag-archive-max-mb') as HTMLInputElement;
+        const hrSave = this.shadow.querySelector('#ag-history-save') as HTMLButtonElement;
+        let hrEnabled = true;
+        const _applyHistoryEnabledUi = () => {
+            _tog(hrToggle, hrEnabled);
+            if (hrConfig) hrConfig.style.opacity = hrEnabled ? '1' : '0.5';
+            if (hrRecords) hrRecords.disabled = !hrEnabled;
+            if (hrArchive) hrArchive.disabled = !hrEnabled;
+        };
+        const _loadHistoryRetention = async () => {
+            try {
+                const cfg = await (window as any).applicationAPI?.callMainWorld('getHistoryRetention');
+                hrEnabled = cfg?.enabled !== false;
+                if (hrRecords) hrRecords.value = String(cfg?.maxRecords ?? 100000);
+                if (hrArchive) hrArchive.value = String(cfg?.archiveMaxMb ?? 512);
+                // 存储位置（记录文件 + 归档目录）
+                const dbPathEl = this.shadow.querySelector('#ag-history-dbpath') as HTMLElement;
+                const archiveDirEl = this.shadow.querySelector('#ag-history-archivedir') as HTMLElement;
+                if (dbPathEl) dbPathEl.textContent = cfg?.dbPath || '-';
+                if (archiveDirEl) archiveDirEl.textContent = cfg?.archiveDir || '-';
+                _applyHistoryEnabledUi();
+            } catch {}
+        };
+        // 当前进度：已有记录数 / 主库存量 / 归档文件数与大小
+        const hrStats = this.shadow.querySelector('#ag-history-stats') as HTMLElement;
+        const _loadHistoryStats = async () => {
+            if (!hrStats) return;
+            try {
+                const s = await (window as any).applicationAPI?.callMainWorld('getStorageOversize');
+                if (!s) {
+                    hrStats.textContent = tr('historyStatsUnavailable');
+                    return;
+                }
+                const fmt = (n: number) => Number(n || 0).toLocaleString(isZh() ? 'zh-CN' : 'en-US');
+                hrStats.textContent =
+                    `${tr('historyStatsLabel')}: ${fmt(s.toolCalls)} ${tr('historyStatsRecords')} · ` +
+                    `${tr('historyStatsMain')} ${s.totalMB ?? 0} MB · ` +
+                    `${tr('historyStatsArchive')} ${fmt(s.archiveFiles)} ${tr('historyStatsFiles')} / ${s.archiveMB ?? 0} MB`;
+            } catch {
+                hrStats.textContent = tr('historyStatsUnavailable');
+            }
+        };
+        await _loadHistoryRetention();
+        await _loadHistoryStats();
+        if (hrToggle) {
+            hrToggle.addEventListener('click', () => {
+                hrEnabled = !hrEnabled;
+                _applyHistoryEnabledUi();
+            });
+        }
+        if (hrSave) {
+            hrSave.addEventListener('click', async () => {
+                const maxRecords = Math.max(1000, Math.min(1000000, Number(hrRecords?.value) || 100000));
+                const archiveMaxMb = Math.max(64, Math.min(4096, Number(hrArchive?.value) || 512));
+                const ok = await showConfirmModal({
+                    icon: 'fa-database',
+                    title: tr('historyRetentionTitle'),
+                    message: tr('historySaveConfirm'),
+                    confirmText: tr('historySaveBtn'),
+                    cancelText: tr('cancel'),
+                    variant: 'info'
+                });
+                if (!ok) return;
+                try {
+                    (window as any).applicationAPI?.callMainWorld('setHistoryRetention', {
+                        enabled: hrEnabled,
+                        maxRecords,
+                        archiveMaxMb
+                    });
+                    // 服务重启约 1.5s 后恢复，延迟刷新当前进度
+                    setTimeout(() => {
+                        void _loadHistoryStats();
+                    }, 2500);
                 } catch {}
             });
         }
@@ -3040,6 +4933,8 @@ class AgentGateEntryWidget extends HTMLElement {
                     if (ms2) _tog(ms2, agCfg.maliciousSkillDetection === true);
                     // 同步多 session 分析开关
                     if (msess) _tog(msess, agCfg.multiSessionAnalysis === true);
+                    // 同步历史保留策略
+                    void _loadHistoryRetention();
                 });
                 // 存储 unsub 以便 disconnectedCallback 时清理
                 this._settingUnsub = unsub;

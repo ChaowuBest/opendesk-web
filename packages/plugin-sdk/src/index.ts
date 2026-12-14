@@ -103,6 +103,7 @@ export const OPENDESK_PLUGIN_CAPABILITIES = [
     'browser',
     'channel',
     'account',
+    'auth',
     'appearance',
     'features',
     'locale',
@@ -337,6 +338,94 @@ export interface PluginAccountSecretStore {
     load(): unknown;
     save(value: unknown): void;
     clear(): void;
+}
+
+// ── Model Provider（模型供应商）────────────────────────────────────────────
+// 模型供应商由插件通过 ctx.registry.registerModelProvider 注册。注册即实例化：
+// provider 自身负责凭据与请求头，宿主只负责把 provider/model 同步进设置并展示。
+// 需要账号登录的商用供应商实现 PluginCommercialModelProvider；纯 API-Key 或
+// 无登录的插件供应商只需实现 PluginModelProvider。
+
+/** 模型供应商协议类型，与设置里的 provider_type 对应 */
+export type PluginModelProviderProtocol = 'openai' | 'anthropic';
+/** @deprecated 使用 PluginModelProviderProtocol */
+export type PluginAuthProviderProtocol = PluginModelProviderProtocol;
+
+/** 登录成功后可展示的账号信息（不包含任何 token） */
+export interface PluginAuthAccount {
+    id: string;
+    username: string;
+    email?: string;
+    displayName?: string;
+}
+
+export interface PluginAuthProviderStatus {
+    loggedIn: boolean;
+    account?: PluginAuthAccount;
+}
+
+/** 插件托管的模型条目；alias 是相对供应商 id 的本地别名 */
+export interface PluginAuthModel {
+    /** 本地别名后缀，最终模型 alias 为 `<providerId>/<alias>` */
+    alias: string;
+    /** 上游模型名（请求体里的 model） */
+    modelName: string;
+    modelType?: 'chat' | 'embedding';
+    contextLength?: number;
+    maxOutputTokens?: number;
+    vision?: boolean;
+    reasoningEffort?: ReasoningEffort;
+}
+
+/** 任何插件注册的模型供应商共有的字段 */
+export interface PluginModelProvider {
+    /** 设置里的 provider name，也是模型 alias 前缀，需全局唯一 */
+    id: string;
+    displayName: PluginDisplayName;
+    protocol: PluginModelProviderProtocol;
+    baseUrl: string;
+    models: readonly PluginAuthModel[];
+}
+
+export type PluginAuthLoginMethod =
+    | { id: string; type: 'browser'; displayName: PluginDisplayName }
+    | { id: string; type: 'device-code'; displayName: PluginDisplayName };
+
+export type PluginAuthLoginState =
+    | { status: 'ready' }
+    | { status: 'opening-browser'; url: string }
+    | { status: 'device-code'; code: string; verificationUrl: string }
+    | { status: 'waiting'; message?: PluginDisplayName }
+    | { status: 'completed'; account?: PluginAuthAccount }
+    | { status: 'failed'; errorCode: string };
+
+export interface PluginAuthLoginFlow {
+    getState(): PluginAuthLoginState;
+    start?(): Promise<PluginAuthLoginState>;
+    poll?(): Promise<PluginAuthLoginState>;
+    cancel(): Promise<void>;
+}
+
+/** 需要账号登录的商用模型供应商 */
+export interface PluginCommercialModelProvider extends PluginModelProvider {
+    loginMethods: readonly PluginAuthLoginMethod[];
+    createLoginFlow(methodId: string): Promise<PluginAuthLoginFlow>;
+    getStatus(): PluginAuthProviderStatus | Promise<PluginAuthProviderStatus>;
+    logout(): Promise<void>;
+    /** 登录后拉取真实可用模型；缺省时使用 models 声明 */
+    listModels?(): Promise<readonly PluginAuthModel[]>;
+    /** 可选的供应商图标（http/https/data URL） */
+    getIconUrl?(): string | Promise<string | undefined> | undefined;
+}
+
+/** @deprecated 使用 PluginCommercialModelProvider */
+export type PluginAuthProvider = PluginCommercialModelProvider;
+
+export interface AuthCapability {
+    /** 系统级 fetch，继承 OpenDesk 代理配置 */
+    fetch(input: string | URL, init?: RequestInit): Promise<Response>;
+    /** 用系统浏览器打开登录/设备码验证地址 */
+    openExternal(url: string): Promise<void>;
 }
 
 export type PluginSetupResult = void | PluginRegistration | (() => void | Promise<void>);
@@ -907,6 +996,8 @@ export interface PluginContext {
             register(pattern: string | RegExp, generator: BrowserHintGenerator): PluginRegistration;
         };
     };
+    /** 模型供应商 OAuth 登录能力 */
+    readonly auth: AuthCapability;
     readonly accounts: {
         readonly network: {
             fetch(input: string | URL, init?: RequestInit): Promise<Response>;
@@ -1486,10 +1577,17 @@ export interface PluginMcpRegistryDefinition extends PluginRegistryMeta {
     getDetail(id: string): Promise<PluginRegistryMcp | null>;
 }
 
-/** ctx.registry 能力：注册技能 / MCP 注册表市场 */
+/** ctx.registry 能力：注册技能 / MCP 注册表市场与模型供应商 */
 export interface RegistryCapability {
     /** 继承 OpenDesk 代理配置的 fetch；registry 实现内的网络请求应使用它 */
     readonly fetch: (input: string | URL, init?: RequestInit) => Promise<Response>;
     registerSkillRegistry(definition: PluginSkillRegistryDefinition): PluginRegistration;
     registerMcpRegistry(definition: PluginMcpRegistryDefinition): PluginRegistration;
+    /** 注册即实例化的模型供应商；商用供应商可同时提供登录/登出能力 */
+    registerModelProvider(provider: PluginModelProvider | PluginCommercialModelProvider): PluginRegistration;
+    /** 登录完成或运行期刷新供应商模型清单 */
+    updateModelProviderModels(providerId: string, models: readonly PluginAuthModel[]): void;
 }
+
+export * from './credentials.js';
+export * from './oauth.js';

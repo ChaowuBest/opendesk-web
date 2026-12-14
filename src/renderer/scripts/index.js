@@ -11,6 +11,7 @@
 
 import Alpine from 'alpinejs';
 import { escapeHtml } from '../../common/utils/escape.js';
+import { startTaskDraftReconciliation } from '../utils/task-draft-storage.ts';
 
 import '../components/loading.js';
 import '../components/agentinput.js';
@@ -31,6 +32,7 @@ import '../components/accountpanel.ts';
 import '../components/logview.js';
 import '../components/recommendation.ts';
 import '../components/homepage.js';
+import '../../main/applications/inspiration/renderer/page.js';
 import '../components/wizard.ts';
 import '../components/schemaeditor.js';
 import '../components/shortcutManager.ts';
@@ -52,6 +54,8 @@ import { installQuickCaptureInbox } from './quickcaptureInbox.ts';
 import { installTaskComposeListener } from './taskCompose.ts';
 import { NativeBridgeProxy } from '../../platforms/bridges/renderer.js';
 import { handleTaskViewLinkClick } from '../utils/task-view-links.js';
+
+startTaskDraftReconciliation();
 
 function updateMainWindowLabels() {
     const t = window.__odT;

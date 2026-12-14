@@ -589,6 +589,25 @@ const KNOWN_MODELS: Record<string, ModelInfo> = {
     // ═══════════════════════════════════════════════
     // Qwen / Alibaba
     // ═══════════════════════════════════════════════
+    // Qwen4 系列：旗舰 qwen4-max（2026-11-03 发布，2.4T 基座 / 激活 71B 的超稀疏 MoE）与
+    // 开源 qwen4-35b-a3b（2026-12-04 发布，35B 总参 / 激活 3B，Qwen Cloud 模型名同小写）。
+    // 全系原生图/视频多模态、1M 上下文；-fp8/-gguf 量化与日期快照变体参数一致，走前缀匹配。
+    // 档位：off/low/high/xhigh（35B 模型卡实测；Max 博客证实 Xhigh/High），无 medium，
+    // xhigh 对外映射为 OpenDesk 的 max 档。
+    // 输出上限取千问平台「思考模式最大输出」256K（128K 答案 + 128K 思维链，同 deepseek-flash 口径）。
+    'qwen4-max': {
+        contextSize: 1000000,
+        maxOutputTokens: 256000,
+        vision: true,
+        reasoningEfforts: ['low', 'high', 'max']
+    },
+    // 开源版 model card 标注原生上下文 1,048,576，与云端 API 的 1M（1,000,000）口径略有差异，各取官方数字
+    'qwen4-35b-a3b': {
+        contextSize: 1048576,
+        maxOutputTokens: 256000,
+        vision: true,
+        reasoningEfforts: ['low', 'high', 'max']
+    },
     // Qwen3.8 系列（2026-08 ~ 2026-09 发布）
     // qwen3.8-max 为正式名（100 万上下文 / 131,072 输出，OpenRouter、models.dev、Vercel 一致），
     // qwen3.8-max-0902 / -prime 等日期与变体快照走前缀匹配

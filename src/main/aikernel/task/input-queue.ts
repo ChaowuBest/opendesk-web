@@ -57,8 +57,10 @@ export class TaskInputQueue {
         this.pending = [];
     }
 
-    removeReturned(id: string): void {
+    removeReturned(id: string): boolean {
+        const previousSize = this.returned.length;
         this.returned = this.returned.filter((input) => input.id !== id);
+        return this.returned.length !== previousSize;
     }
 
     get hasPending(): boolean {

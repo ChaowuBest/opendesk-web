@@ -198,17 +198,27 @@ export function* jsonChunksAsBuffers(value: unknown, indent: number = 4): Genera
 /**
  * 原子写出 JSON 文件：流式写入临时文件后 rename 覆盖目标，语义与 atomicWriteFile
  * 一致（瞬时锁错误有界退避重试，失败清理临时文件）。调用方负责确保父目录存在。
+ * 自定义 commit 负责最终 rename，返回 false 时放弃提交并清理临时文件。
  */
 const ATOMIC_WRITE_MAX_RETRIES = 5;
 const ATOMIC_WRITE_RETRY_BASE_DELAY_MS = 10;
 
-export async function atomicWriteJsonFile(filePath: string, value: unknown, indent: number = 4): Promise<void> {
+export async function atomicWriteJsonFile(
+    filePath: string,
+    value: unknown,
+    indent: number = 4,
+    commit?: (temporaryPath: string) => Promise<boolean>
+): Promise<void> {
     for (let attempt = 0; attempt < ATOMIC_WRITE_MAX_RETRIES; attempt++) {
         const tmpPath = buildAtomicWriteTmpPath(filePath);
         const output = fs.createWriteStream(tmpPath, { encoding: 'utf8' });
         try {
             await pipeline(Readable.from(jsonChunksBuffered(value, indent)), output);
-            await fs.promises.rename(tmpPath, filePath);
+            if (commit) {
+                if (!(await commit(tmpPath))) await fs.promises.unlink(tmpPath);
+            } else {
+                await fs.promises.rename(tmpPath, filePath);
+            }
             return;
         } catch (err) {
             // 写入失败时清理残留临时文件，避免垃圾文件堆积
@@ -252,9 +262,14 @@ export async function writeJsonChunksToFile(
 /**
  * atomicWriteJsonFile 的同步版本：saveSync 等同步落盘路径用它消除 JSON.stringify
  * 输出串的内存峰值（issue #341）。语义与 atomicWriteFileSync 一致——流式写入
- * 临时文件后 rename 覆盖目标，无重试，失败清理临时文件。
+ * 临时文件后 rename 覆盖目标，无重试，失败清理临时文件。自定义 commit 与异步版本一致。
  */
-export function atomicWriteJsonFileSync(filePath: string, value: unknown, indent: number = 4): void {
+export function atomicWriteJsonFileSync(
+    filePath: string,
+    value: unknown,
+    indent: number = 4,
+    commit?: (temporaryPath: string) => boolean
+): void {
     const tmpPath = buildAtomicWriteTmpPath(filePath);
     try {
         const fd = fs.openSync(tmpPath, 'w');
@@ -265,7 +280,11 @@ export function atomicWriteJsonFileSync(filePath: string, value: unknown, indent
         } finally {
             fs.closeSync(fd);
         }
-        fs.renameSync(tmpPath, filePath);
+        if (commit) {
+            if (!commit(tmpPath)) fs.unlinkSync(tmpPath);
+        } else {
+            fs.renameSync(tmpPath, filePath);
+        }
     } catch (err) {
         try {
             fs.unlinkSync(tmpPath);

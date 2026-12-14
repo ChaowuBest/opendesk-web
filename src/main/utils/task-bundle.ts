@@ -392,7 +392,7 @@ export async function writeTaskBundle(
 
     // 携带 artifacts 的 bundle 用 v2 标记：旧版本导入会得到显式 unsupportedVersion
     // （提示升级），而非误导入一个带悬空引用的任务；无产物的 bundle 维持 v1 跨版本兼容。
-    const version = artifacts.length > 0 ? 2 : 1;
+    let hasArtifacts = false;
     const exportedAt = new Date().toISOString();
     const zip = new yazl.ZipFile();
     const temporary = buildAtomicWriteTmpPath(filePath);
@@ -442,10 +442,11 @@ export async function writeTaskBundle(
                 continue;
             }
             zip.addFile(artifact.diskPath, artifact.entryName);
+            hasArtifacts = true;
         }
         addJson('manifest.json', () => ({
             format: 'opendesk-task-bundle',
-            version,
+            version: hasArtifacts ? 2 : 1,
             exportedAt,
             tasks
         }));

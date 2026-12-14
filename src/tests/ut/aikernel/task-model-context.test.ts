@@ -24,8 +24,8 @@ class MetadataPlatform extends AbstractPlatform {
 
 function loadElectronHandler() {
     const source = ts.createSourceFile(
-        'main.ts',
-        readFileSync(new URL('../../../main/main.ts', import.meta.url), 'utf8'),
+        'task-manager.ts',
+        readFileSync(new URL('../../../main/handlers/task-manager.ts', import.meta.url), 'utf8'),
         ts.ScriptTarget.Latest,
         true
     );
@@ -33,7 +33,7 @@ function loadElectronHandler() {
     const visit = (node: ts.Node) => {
         if (
             ts.isCallExpression(node) &&
-            node.expression.getText(source) === 'ipcMain.handle' &&
+            node.expression.getText(source) === 'register' &&
             ts.isStringLiteral(node.arguments[0]) &&
             node.arguments[0].text === 'taskManager:getModelContextSize'
         ) {

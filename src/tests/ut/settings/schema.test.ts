@@ -2,7 +2,7 @@
  * Settings schema unit tests.
  */
 
-import { Setting, setCustomOpendeskDirectory } from '../../../main/utils/setting';
+import { Setting, setCustomOpendeskDirectory, getInteractionTimeoutMs } from '../../../main/utils/setting';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -286,6 +286,42 @@ describe('设置 schema', () => {
         const setting = Setting.getSettingSchema().parse({});
 
         expect(setting.task_config.evidence_card).toBe(false);
+    });
+
+    describe('用户交互超时', () => {
+        const taskConfigSchema = Setting.getSettingSchema().shape.task_config;
+
+        test('缺省时为 300 秒（与既有交互超时默认值一致）', () => {
+            expect(Setting.getSettingSchema().parse({}).task_config.interaction_timeout_sec).toBe(300);
+            expect(taskConfigSchema.parse({}).interaction_timeout_sec).toBe(300);
+        });
+
+        test('接受范围内的整数并原样保留', () => {
+            expect(taskConfigSchema.parse({ interaction_timeout_sec: 1 }).interaction_timeout_sec).toBe(1);
+            expect(taskConfigSchema.parse({ interaction_timeout_sec: 86400 }).interaction_timeout_sec).toBe(86400);
+        });
+
+        test.each([0, -1, 86401, 1.5, Number.NaN, '300'])('拒绝越界或非整数取值 %p', (value) => {
+            expect(() => taskConfigSchema.parse({ interaction_timeout_sec: value })).toThrow();
+        });
+
+        test('读取函数按配置返回毫秒，非法配置回退默认 300 秒', () => {
+            const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'opendesk-interaction-timeout-'));
+            setCustomOpendeskDirectory(tempRoot);
+            Setting.clearCache();
+            try {
+                Setting.updateInstanceData({ task_config: { interaction_timeout_sec: 45 } });
+                expect(getInteractionTimeoutMs()).toBe(45_000);
+
+                // 内存配置被手工改坏时不能让交互面板永久悬挂
+                Setting.getInstance().getData().task_config.interaction_timeout_sec = 0;
+                expect(getInteractionTimeoutMs()).toBe(300_000);
+            } finally {
+                Setting.clearCache();
+                setCustomOpendeskDirectory(undefined);
+                fs.rmSync(tempRoot, { recursive: true, force: true });
+            }
+        });
     });
 
     test('TUI 配置迁移 detailed 术语并接受 canonical verbose 值', () => {

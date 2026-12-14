@@ -40,6 +40,7 @@ import {
     setTimeout as nodeSetTimeout
 } from 'node:timers';
 import { logger } from '../../utils/logger.js';
+import { getInteractionTimeoutMs } from '../../utils/setting.js';
 import { safeSendToWebContents } from '../../utils/electron-ipc.js';
 import { showTaskNotification, clearPendingOpenTasks } from '../../utils/system-notification.js';
 import { electron } from '../../../utils/electron.js';
@@ -71,6 +72,7 @@ interface QueuedElectronPermissionPrompt {
     deadlineMs: number;
     resolve: (response: PermissionUserResponse) => void;
     settled: boolean;
+    notified?: boolean;
     responseHandler?: (_event: any, requestId: string, response: any) => void;
     timeoutTimer?: ReturnType<typeof setTimeout>;
     resendTimer?: ReturnType<typeof setInterval>;
@@ -82,9 +84,6 @@ interface GrantedElectronPermission {
     scope: 'prefix' | 'type';
     prefixPath?: string;
 }
-
-const PROMPT_TIMEOUT_SEC = 300;
-const PROMPT_TIMEOUT_MS = PROMPT_TIMEOUT_SEC * 1000;
 
 function allowProcessExit(timer: unknown): void {
     (timer as { unref?: () => void } | null)?.unref?.();
@@ -152,25 +151,46 @@ export class ElectronPermissionPromptProvider implements PermissionPromptProvide
     ): Promise<PermissionUserResponse> {
         try {
             const requestId = `perm-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+            // 入队即定死截止时间：排队等待、远端重发都不会延长这条请求的等待时长
+            const timeoutMs = getInteractionTimeoutMs();
+            const deadlineMs = Date.now() + timeoutMs;
 
             return new Promise<PermissionUserResponse>((resolve) => {
-                this.queue.push({
+                const item: QueuedElectronPermissionPrompt = {
                     requestId,
                     requests,
                     toolName,
                     prefixOptions,
                     taskInfo,
                     context,
-                    deadlineMs: Date.now() + PROMPT_TIMEOUT_MS,
+                    deadlineMs,
                     resolve,
                     settled: false
-                });
+                };
+                item.timeoutTimer = safeSetTimeout(() => this.timeoutItem(item), timeoutMs);
+                this.queue.push(item);
                 this.processQueue();
             });
         } catch (err) {
             logger.warn(`Electron permission prompt failed, denying: ${err}`);
             return { decision: 'deny', rememberScope: 'none', denyReason: 'no_prompt_provider' };
         }
+    }
+
+    private timeoutItem(item: QueuedElectronPermissionPrompt): void {
+        if (item.settled) return;
+        const active = this.current === item;
+        if (active) {
+            this.cleanupCurrent();
+            this.dismiss(item);
+            this.current = null;
+        } else {
+            const index = this.queue.indexOf(item);
+            if (index >= 0) this.queue.splice(index, 1);
+        }
+        logger.warn(`Permission prompt timed out (request=${item.requestId}), denying`);
+        this.settleItem(item, { decision: 'deny', rememberScope: 'none', denyReason: 'timeout' }, 'timeout');
+        if (active) this.processQueue();
     }
 
     async notifyPermissionRulesChanged(enforcer: PermissionEnforcer, taskIds?: string[]): Promise<void> {
@@ -262,52 +282,41 @@ export class ElectronPermissionPromptProvider implements PermissionPromptProvide
             const item = this.queue.shift()!;
             if (item.settled) continue;
 
+            if (item.deadlineMs <= Date.now()) {
+                logger.warn('Queued permission prompt timed out before display, denying');
+                this.settleItem(item, { decision: 'deny', rememberScope: 'none', denyReason: 'timeout' }, 'timeout');
+                continue;
+            }
+
             const cachedResponse = this.tryAutoResolve(item);
             if (cachedResponse) {
                 this.settleItem(item, cachedResponse, 'rule');
                 continue;
             }
 
-            const remainingMs = item.deadlineMs - Date.now();
-            if (remainingMs <= 0) {
-                logger.warn(`Queued permission prompt timed out before display, denying`);
-                this.settleItem(item, { decision: 'deny', rememberScope: 'none', denyReason: 'timeout' }, 'timeout');
-                continue;
-            }
-
             this.current = item;
-            this.showCurrent(item, remainingMs);
+            this.showCurrent(item);
             return;
         }
     }
 
-    private showCurrent(item: QueuedElectronPermissionPrompt, remainingMs: number): void {
+    private showCurrent(item: QueuedElectronPermissionPrompt): void {
         // 显示失败可能来自 electron()/BrowserWindow/通知层等任意一层；把捕获放在
         // showCurrent 内部，processQueue 的所有入口（prompt、规则变更、取消、超时、
         // 持久化 allow 的延后推进）都会经过这里，异常不会冒到主进程或卡死队列。
         try {
-            this.showCurrentLocked(item, remainingMs);
+            this.showCurrentLocked(item);
         } catch (error) {
             this.failCurrent(item, error);
         }
     }
 
-    private showCurrentLocked(item: QueuedElectronPermissionPrompt, remainingMs: number): void {
+    private showCurrentLocked(item: QueuedElectronPermissionPrompt): void {
         // A request may outlive the phone's absence: watch so a newly ready endpoint gets it re-offered.
         this.watchEndpointReady();
         const { BrowserWindow, ipcMain } = electron();
         const hasWindow = BrowserWindow.getAllWindows().some((w) => !w.isDestroyed());
         const delivered = this.publishCurrentToMobile(item);
-
-        item.timeoutTimer = safeSetTimeout(() => {
-            if (this.current !== item || item.settled) return;
-            this.cleanupCurrent();
-            this.dismiss(item);
-            logger.warn(`Permission prompt timed out after ${PROMPT_TIMEOUT_MS}ms, denying`);
-            this.settleItem(item, { decision: 'deny', rememberScope: 'none', denyReason: 'timeout' }, 'timeout');
-            this.current = null;
-            this.processQueue();
-        }, remainingMs);
 
         if (!hasWindow && !delivered) {
             this.cleanupCurrent();
@@ -327,6 +336,7 @@ export class ElectronPermissionPromptProvider implements PermissionPromptProvide
         const actionLabel = getActionLabel(first.action);
         const typeLabel = getResourceTypeLabel(first.resourceType);
 
+        item.notified = true;
         showTaskNotification({
             title: t('notification.permission.title'),
             body: t('notification.permission.body', {
@@ -412,6 +422,7 @@ export class ElectronPermissionPromptProvider implements PermissionPromptProvide
             toolDisplayName: item.context?.toolDisplayName,
             prefixOptions: item.prefixOptions,
             timeoutSec: Math.max(1, Math.ceil(remainingMs / 1000)),
+            expiresAt: item.deadlineMs,
             taskId: item.taskInfo?.taskId ?? '',
             taskName: item.taskInfo?.taskName ?? null,
             sourceTaskId: item.taskInfo?.sourceTaskId,
@@ -448,10 +459,6 @@ export class ElectronPermissionPromptProvider implements PermissionPromptProvide
             }
             item.responseHandler = undefined;
         }
-        if (item.timeoutTimer) {
-            safeClearTimeout(item.timeoutTimer);
-            item.timeoutTimer = undefined;
-        }
         if (item.resendTimer) {
             safeClearInterval(item.resendTimer);
             item.resendTimer = undefined;
@@ -476,10 +483,19 @@ export class ElectronPermissionPromptProvider implements PermissionPromptProvide
         source: 'local' | 'mobile' | 'rule' | 'timeout' | 'cancel' | 'fallback'
     ): boolean {
         if (item.settled) return false;
+        if (source === 'rule' && item.deadlineMs <= Date.now()) {
+            logger.warn(`Permission prompt timed out (request=${item.requestId}), denying`);
+            source = 'timeout';
+            response = { decision: 'deny', rememberScope: 'none', denyReason: 'timeout' };
+        }
         item.settled = true;
+        if (item.timeoutTimer !== undefined) {
+            safeClearTimeout(item.timeoutTimer);
+            item.timeoutTimer = undefined;
+        }
         // 请求已结算（应答 / 超时 / 任务停止），通知的待打开记录必须一并作废：
         // 用户多半是在应用内直接应答的，留着会让之后任意一次窗口聚焦把他跳回这个任务。
-        clearPendingOpenTasks(item.taskInfo?.taskId);
+        if (item.notified && item.taskInfo?.taskId) clearPendingOpenTasks(item.taskInfo.taskId);
         if (source === 'local') this.closeDelivery(item, 'superseded');
         if (source === 'rule') this.closeDelivery(item, 'resolved');
         if (source === 'timeout') this.closeDelivery(item, 'timeout');
@@ -550,6 +566,10 @@ export class ElectronPermissionPromptProvider implements PermissionPromptProvide
         settlement?: InteractionRemoteSettlement
     ): boolean {
         if (this.current !== item || item.settled) return false;
+        if (item.deadlineMs <= Date.now()) {
+            this.timeoutItem(item);
+            return false;
+        }
         this.cleanupCurrent();
         if (!this.settleItem(item, response, source)) return false;
         this.current = null;

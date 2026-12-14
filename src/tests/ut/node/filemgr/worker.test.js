@@ -10,6 +10,7 @@ import iconv from 'iconv-lite';
  */
 
 import assert from 'node:assert/strict';
+import { mock } from 'node:test';
 import path from 'path';
 import os from 'os';
 import fs from 'fs';
@@ -361,11 +362,11 @@ async function testFullScanSmallDir() {
         }
 
         // .md files should have ChunkIndexer records
-        const status = await storage.getStatus();
-        assert.ok(status.chunk_size >= 1, 'ChunkIndexer should have data from .md file');
+        const status = await storage.storage.getStatus();
+        assert.ok(status.ChunkIndexer.size >= 1, 'ChunkIndexer should have data from .md file');
 
         // Per-file VectorIndexer check — all files should have filename embeddings
-        assert.ok(status.vecdb_size >= 4, 'VectorIndexer should have records for all 4 files');
+        assert.ok(status.VectorIndexer.size >= 4, 'VectorIndexer should have records for all 4 files');
 
         // .json and .bin should NOT have ChunkIndexer records — verify per-file
         const embedding = (await import('../../../../main/aikernel/llm.js')).LLM;
@@ -809,7 +810,7 @@ async function testGetStatus() {
         assert.equal(typeof data.sources[0].is_workspace, 'boolean');
         assert.ok(['pending', 'completed', 'unavailable'].includes(data.sources[0].state));
         assert.ok(data.totals, 'data.totals should exist');
-        assert.ok(data.storage_stats, 'data.storage_stats should exist');
+        assert.equal('storage_stats' in data, false);
         assert.ok(Array.isArray(data.scanners), 'data.scanners should be an array');
         assert.ok(data.scanners.length > 0, 'should have at least one scanner');
         assert.ok(data.storage !== undefined, 'data.storage should exist');
@@ -919,7 +920,7 @@ async function testGetFileSystemStatusSkipsStorageSnapshotBeforeReady() {
         assert.equal(status.status, 'initializing');
         assert.equal(status.mode, null);
         assert.equal(status.totals, null);
-        assert.equal(status.storage_stats, null);
+        assert.equal('storage_stats' in status, false);
         assert.equal(status.storage, null);
         assert.equal(status.sources.length, 1);
         assert.equal(status.sources[0].root, scanDir);
@@ -1052,8 +1053,8 @@ async function testResetFileSystemStorage() {
         await worker.taskQueue.onIdle();
 
         // Verify data exists before reset
-        const statusBefore = await worker.storage.getStatus();
-        assert.ok(statusBefore.db_size > 0, 'should have data before reset');
+        const statusBefore = await worker.storage.storage.getStatus();
+        assert.ok(statusBefore.BaseIndexer.size > 0, 'should have data before reset');
 
         // Record the old scanner state timestamp
         const oldFullScan = worker.storage.getScannerState().roots[scanDir].last_full_scan;
@@ -1081,8 +1082,8 @@ async function testResetFileSystemStorage() {
         await worker.taskQueue.onIdle();
 
         // After the rescan, data should be back (proves rebuild + rescan cycle works)
-        const statusAfter = await worker.storage.getStatus();
-        assert.ok(statusAfter.db_size > 0, 'data should be re-indexed after reset + rescan');
+        const statusAfter = await worker.storage.storage.getStatus();
+        assert.ok(statusAfter.BaseIndexer.size > 0, 'data should be re-indexed after reset + rescan');
 
         console.log('  ✅ testResetFileSystemStorage');
     } finally {
@@ -2455,6 +2456,7 @@ async function testTask15StatusPushLayers() {
     console.log('  testTask15StatusPushLayers...');
     const appDir = tmpDir('app-task15-push');
     let worker;
+    mock.timers.enable({ apis: ['setInterval'] });
     try {
         worker = new FileManagerWorker('com.test.filemgr', appDir);
         const pushes = [];
@@ -2475,9 +2477,9 @@ async function testTask15StatusPushLayers() {
             'task completion should publish'
         );
 
-        worker._startStatusTick(5);
-        await new Promise((r) => setTimeout(r, 20));
-        worker._clearStatusTick();
+        worker._startStatusTick();
+        mock.timers.tick(60_000);
+        await new Promise((resolve) => setImmediate(resolve));
         assert.equal(
             pushes.some((payload) => payload.reason === 'tick'),
             false,
@@ -2498,15 +2500,16 @@ async function testTask15StatusPushLayers() {
             deferredReason: null,
             storage: { close: () => {} }
         });
-        worker._startStatusTick(5);
-        await new Promise((r) => setTimeout(r, 20));
-        worker._clearStatusTick();
-        assert.ok(
-            pushes.some((payload) => payload.reason === 'tick'),
-            'status tick should publish while storage is active'
-        );
+        mock.timers.tick(59_999);
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(pushes.some((payload) => payload.reason === 'tick'), false);
+        mock.timers.tick(1);
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(pushes.filter((payload) => payload.reason === 'tick').length, 1);
         worker.storage = null;
     } finally {
+        worker?._clearStatusTick();
+        mock.timers.reset();
         if (worker) await worker.finalize();
         cleanup(appDir);
     }
@@ -2524,18 +2527,18 @@ async function testScannerIntervalUsesWorkspaceAndEmbeddingState() {
         worker._currentWorkspace = '/workspace';
 
         worker.storage = withMemoryStateWriter({ mode: 'base-only' });
-        assert.equal(worker._getScanIntervalForRoot('/workspace'), 60 * 1000);
+        assert.equal(worker._getScanIntervalForRoot('/workspace'), 2 * 60 * 1000);
         worker._embeddingQueueScheduled = true;
-        assert.equal(worker._getScanIntervalForRoot('/workspace'), 60 * 1000);
-        assert.equal(worker._getScanIntervalForRoot('/docs'), 5 * 60 * 1000);
+        assert.equal(worker._getScanIntervalForRoot('/workspace'), 2 * 60 * 1000);
+        assert.equal(worker._getScanIntervalForRoot('/docs'), 10 * 60 * 1000);
 
         worker.storage = withMemoryStateWriter({ mode: 'full' });
         worker._embeddingQueueScheduled = true;
-        assert.equal(worker._getScanIntervalForRoot('/workspace'), 180 * 1000);
+        assert.equal(worker._getScanIntervalForRoot('/workspace'), 6 * 60 * 1000);
         worker._embeddingQueueScheduled = false;
         worker._embeddingQueueActive = true;
-        assert.equal(worker._getScanIntervalForRoot('/workspace'), 180 * 1000);
-        assert.equal(worker._getScanIntervalForRoot('/docs'), 5 * 60 * 1000);
+        assert.equal(worker._getScanIntervalForRoot('/workspace'), 6 * 60 * 1000);
+        assert.equal(worker._getScanIntervalForRoot('/docs'), 10 * 60 * 1000);
     } finally {
         if (worker) await worker.finalize();
         cleanup(appDir);
@@ -5421,7 +5424,7 @@ async function testFullTextQueueHolderChanges() {
             assert.equal(worker._fullTextQueueScheduled, true);
             worker._currentWorkspace = appDir;
             storage.mode = 'base-only';
-            assert.equal(worker._getScanIntervalForRoot(appDir), 180_000);
+            assert.equal(worker._getScanIntervalForRoot(appDir), 6 * 60 * 1000);
             storage.mode = 'full';
             if (change === 'queued-holder') storage.storage = second;
             if (change === 'unavailable') available = false;

@@ -275,6 +275,27 @@ describe('Setting.updateAndSave 事务式写入', () => {
         expect(applicationCallbacks).toBe(0);
     });
 
+    test('notify:false 仍落盘并更新内存，但不广播全局订阅者', () => {
+        const setting = new Setting();
+        setting.save();
+
+        let notifications = 0;
+        Setting.afterSetDataCallbacks.push(() => {
+            notifications += 1;
+        });
+
+        setting.updateAndSave(
+            (draft) => {
+                draft.gui_config.callsColWidths = { '1': 120 };
+            },
+            { notify: false }
+        );
+
+        expect(setting.getData().gui_config.callsColWidths).toEqual({ '1': 120 });
+        expect(readDiskSetting().gui_config.callsColWidths).toEqual({ '1': 120 });
+        expect(notifications).toBe(0);
+    });
+
     test('mutator 收到的是配置副本，不是当前内存对象', () => {
         const setting = new Setting();
         setting.save();

@@ -14,6 +14,7 @@ import type { AgentSideConnection } from '@agentclientprotocol/sdk';
 import { InteractionDeliveryChannel } from '../../../main/aikernel/interaction/delivery.js';
 import { MobileInteractionDeliveryEndpoint } from '../../../main/applications/mobileaccess/acp/mobile/interaction/delivery-endpoint.js';
 import { MAX_INTERACTION_BYTES } from '../../../main/applications/mobileaccess/acp/mobile/interaction/message-mapper.js';
+import { Setting, getInteractionTimeoutMs } from '../../../main/utils/setting.js';
 
 const ipcMainMock = {
     on: jest.fn(),
@@ -114,6 +115,17 @@ function takeHandler(channel: string): (event: unknown, requestId: string, data:
     return call?.[1] as (event: unknown, requestId: string, data: unknown) => void;
 }
 
+/** 触发一次「用户开始操作面板」通知 */
+function notifyActivity(requestId: string): void {
+    takeHandler('askUser:activity')(null, requestId, undefined);
+}
+
+/** 取最后一次 askUser:request 广播里的载荷 */
+function lastAskPayload(send: ReturnType<typeof jest.fn>): any {
+    const calls = send.mock.calls.filter(([channel]) => channel === 'askUser:request');
+    return calls.at(-1)?.[2];
+}
+
 beforeEach(() => {
     widgetSend = jest.fn();
     mainSend = jest.fn();
@@ -121,6 +133,8 @@ beforeEach(() => {
     mainWindow = makeWindow(mainSend);
     ipcMainMock.on.mockClear();
     ipcMainMock.removeListener.mockClear();
+    // 交互超时来自全局配置，逐个用例重置为默认值，避免上一条用例改的配置漏到下一条
+    Setting.updateInstanceData({ task_config: {} });
 });
 
 describe('ElectronAskUserProvider 多窗口广播', () => {
@@ -715,19 +729,21 @@ describe('AskUser / ExitPlanMode 的待回答申请重新投递', () => {
         const clock = jest.spyOn(Date, 'now').mockReturnValue(start);
         const originalSetTimeout = globalThis.setTimeout;
         const timers = jest.spyOn(globalThis, 'setTimeout');
+        // 时限取自「用户交互超时」配置（默认 300 秒），不再写死旧常量
+        const timeoutMs = getInteractionTimeoutMs();
         try {
             const first = provider.prompt(askRequest);
             await harness.settle();
             clock.mockReturnValue(start + 1_000);
             const second = provider.prompt({ ...askRequest, requestId: 'ask-2' });
-            const expiry = timers.mock.calls.filter(([, delay]) => delay === 600_000);
+            const expiry = timers.mock.calls.filter(([, delay]) => delay === timeoutMs);
             expect(expiry).toHaveLength(2);
-            clock.mockReturnValue(start + 600_000);
+            clock.mockReturnValue(start + timeoutMs);
             (expiry[0][0] as () => void)();
             await expect(first).resolves.toMatchObject({ cancelled: true });
             await harness.settle();
             expect(harness.wire[1].requestId).toBe('ask-2');
-            expect(harness.wire[1].params.expiresAt).toBe(start + 601_000);
+            expect(harness.wire[1].params.expiresAt).toBe(start + 1_000 + timeoutMs);
             expect(harness.closed).toContainEqual({ requestId: 'ask-1', status: 'timeout' });
             harness.wire[0].answer({ answers: { 0: ['A'] } });
             await harness.settle();
@@ -741,6 +757,152 @@ describe('AskUser / ExitPlanMode 的待回答申请重新投递', () => {
             provider.cancelCurrent();
             harness.dispose();
         }
+    });
+
+    it('计划审批到达截止时间后不会切换执行模式', async () => {
+        Setting.updateInstanceData({ task_config: { interaction_timeout_sec: 1 } });
+        const provider = new ElectronExitPlanModeProvider();
+        const switchMode = jest.fn(async () => {});
+        provider.setModeSwitcher(switchMode);
+        const start = Date.now();
+        const clock = jest.spyOn(Date, 'now').mockReturnValue(start);
+        try {
+            const pending = provider.promptAndSwitch('plan', '/tmp/plan.md', 'task-1');
+            const request = mainSend.mock.calls.find(([channel]) => channel === 'exitPlanMode:request');
+            clock.mockReturnValue(start + 1_000);
+            takeHandler('exitPlanMode:response')(null, request?.[1] as string, { action: 'execute-standard' });
+            await expect(pending).resolves.toEqual({ action: 'continue-editing' });
+            expect(switchMode).not.toHaveBeenCalled();
+        } finally {
+            clock.mockRestore();
+            provider.cancelCurrent();
+        }
+    });
+
+    it('applies the configured interaction timeout to newly raised questions', async () => {
+        widgetWindow = null;
+        mainWindow = null;
+        const harness = reofferHarness();
+        harness.attach();
+        Setting.updateInstanceData({ task_config: { interaction_timeout_sec: 30 } });
+        const provider = new ElectronAskUserProvider(harness.channel);
+        const start = Date.now();
+        const clock = jest.spyOn(Date, 'now').mockReturnValue(start);
+        try {
+            const pending = provider.prompt(askRequest);
+            await harness.settle();
+            expect(harness.wire[0].params.expiresAt).toBe(start + 30_000);
+            harness.wire[0].answer({ answers: { 0: ['A'] } });
+            await expect(pending).resolves.toMatchObject({ answers: { 0: ['A'] } });
+        } finally {
+            clock.mockRestore();
+            provider.cancelCurrent();
+            harness.dispose();
+        }
+    });
+
+    describe('用户操作重置等待时限', () => {
+        it('每次操作续满桌面面板的等待时限，手机端只接收一次可续期的请求', async () => {
+            Setting.updateInstanceData({ task_config: { interaction_timeout_sec: 30 } });
+            const remote = fakeDeliveryChannel();
+            const publish = jest.spyOn(remote.channel, 'publishAskUser');
+            const provider = new ElectronAskUserProvider(remote.channel);
+            const start = Date.now();
+            const clock = jest.spyOn(Date, 'now').mockReturnValue(start);
+            try {
+                const pending = provider.prompt(askRequest);
+                expect(lastAskPayload(mainSend).expiresAt).toBe(start + 30_000);
+                expect(remote.channel.ask.request.expiresAt).toBeUndefined();
+
+                // 用户开始输入：截止时间从当前时刻重新起算
+                clock.mockReturnValue(start + 20_000);
+                notifyActivity('ask-1');
+                expect(mainSend).toHaveBeenLastCalledWith('askUser:deadline', 'ask-1', start + 50_000);
+
+                // 连续操作每次都续满
+                clock.mockReturnValue(start + 45_000);
+                notifyActivity('ask-1');
+                expect(mainSend).toHaveBeenLastCalledWith('askUser:deadline', 'ask-1', start + 75_000);
+                expect(publish).toHaveBeenCalledTimes(1);
+
+                takeHandler('askUser:response')(null, 'ask-1', { answers: { 0: ['A'] } });
+                await expect(pending).resolves.toMatchObject({ answers: { 0: ['A'] } });
+            } finally {
+                clock.mockRestore();
+                provider.cancelCurrent();
+            }
+        });
+
+        it('超时回调尚未运行时，迟到的活动也不能续期', async () => {
+            Setting.updateInstanceData({ task_config: { interaction_timeout_sec: 1 } });
+            const provider = new ElectronAskUserProvider();
+            const clock = jest.spyOn(Date, 'now');
+            try {
+                const pending = provider.prompt(askRequest);
+                clock.mockReturnValue(lastAskPayload(mainSend).expiresAt);
+                notifyActivity('ask-1');
+                expect(mainSend).toHaveBeenLastCalledWith('askUser:dismiss', 'ask-1');
+                await expect(pending).resolves.toEqual({ answers: {}, cancelled: true });
+            } finally {
+                clock.mockRestore();
+                provider.cancelCurrent();
+            }
+        });
+
+        it('持续操作会让请求一直不过期', async () => {
+            jest.useFakeTimers();
+            Setting.updateInstanceData({ task_config: { interaction_timeout_sec: 30 } });
+            const provider = new ElectronAskUserProvider();
+            try {
+                let settled = false;
+                provider.prompt(askRequest).then(() => {
+                    settled = true;
+                });
+
+                // 每 25 秒操作一次，始终早于 30 秒时限
+                for (let elapsed = 0; elapsed < 100_000; elapsed += 25_000) {
+                    jest.advanceTimersByTime(25_000);
+                    notifyActivity('ask-1');
+                    await Promise.resolve();
+                    expect(settled).toBe(false);
+                }
+
+                // 停止操作后才真正超时（等够微任务轮次让 promise 回调落地）
+                jest.advanceTimersByTime(30_000);
+                for (let round = 0; round < 5; round += 1) await Promise.resolve();
+                expect(settled).toBe(true);
+            } finally {
+                provider.cancelCurrent();
+                jest.useRealTimers();
+            }
+        });
+
+        it('只续期匹配的 requestId，且结算后操作不再生效', async () => {
+            Setting.updateInstanceData({ task_config: { interaction_timeout_sec: 30 } });
+            const provider = new ElectronAskUserProvider();
+            const start = Date.now();
+            const clock = jest.spyOn(Date, 'now').mockReturnValue(start);
+            try {
+                const pending = provider.prompt(askRequest);
+                const sentBefore = mainSend.mock.calls.length;
+
+                clock.mockReturnValue(start + 10_000);
+                notifyActivity('ask-other');
+                expect(mainSend.mock.calls).toHaveLength(sentBefore);
+
+                takeHandler('askUser:response')(null, 'ask-1', { answers: { 0: ['A'] } });
+                await expect(pending).resolves.toMatchObject({ answers: { 0: ['A'] } });
+
+                // 已结算的请求收到操作通知不得再广播或改动状态
+                const sentCount = mainSend.mock.calls.length;
+                notifyActivity('ask-1');
+                expect(mainSend.mock.calls.length).toBe(sentCount);
+                expect(ipcMainMock.removeListener).toHaveBeenCalledWith('askUser:activity', expect.any(Function));
+            } finally {
+                clock.mockRestore();
+                provider.cancelCurrent();
+            }
+        });
     });
 
     it('cancels all queued requests during remote close without reviving them on release', async () => {

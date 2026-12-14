@@ -43,6 +43,15 @@ const confidenceColors: Record<string, string> = {
     contextual: '#9CA3AF'
 };
 
+/**
+ * 默认预勾选（点了「确认」就会拉黑）的置信度：只有硬证据默认选中。
+ *
+ * 中/低/上下文关联默认不勾：拉黑技能是破坏性操作，默认全选会让用户
+ * 手快点一下就误拉黑无辜技能（2026-11 鸿蒙实测：manage-channels low +
+ * use-harmony contextual 全部预勾选，确认即禁用核心技能）。
+ */
+const PRE_CHECKED_CONFIDENCE = new Set(['certain', 'high']);
+
 const BLACKLIST_EXTRA_CSS = `
 .od-confirm-modal-card { width: 480px; }
 .od-bl-skill-item {
@@ -107,6 +116,8 @@ export function showBlacklistPrompt(data: BlacklistPromptData): void {
         .map((skill, index) => {
             const confidenceLabel = confidenceLabels[skill.confidence] || skill.confidence;
             const color = confidenceColors[skill.confidence] || '#9CA3AF';
+            // 只有高置信默认勾选；中/低/上下文关联交给用户主动勾（见 PRE_CHECKED_CONFIDENCE）
+            const preChecked = PRE_CHECKED_CONFIDENCE.has(skill.confidence) ? ' checked' : '';
             const intercepts = skill.interceptions || [];
             const detailId = `od-bl-detail-${index}`;
             const arrowId = `od-bl-arrow-${index}`;
@@ -135,7 +146,7 @@ export function showBlacklistPrompt(data: BlacklistPromptData): void {
             return `
             <div class="od-bl-skill-item">
                 <label class="od-bl-skill-label">
-                    <input type="checkbox" data-index="${index}" checked>
+                    <input type="checkbox" data-index="${index}"${preChecked}>
                     <div class="od-bl-skill-info">
                         <div class="od-bl-skill-name">
                             ${escapeHtml(skill.bundleName)}/${escapeHtml(skill.skillName)}

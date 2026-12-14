@@ -73,6 +73,8 @@ describe('setting-panel tabs', () => {
         expect(order[order.indexOf('search') + 1]).toBe('registries');
         // 插件仓库不单独占页签，和测评集仓库一起放在「仓库设置」里
         expect(order).not.toContain('pluginRegistries');
+        // 灵感社区来源同样不单独占页签，跟随仓库设置
+        expect(order).not.toContain('inspiration');
         expect(order).toEqual([
             'general',
             'models',
@@ -85,6 +87,16 @@ describe('setting-panel tabs', () => {
             'registries',
             'wizard'
         ]);
+    });
+
+    test('the registries tab also hosts the inspiration channel settings component', () => {
+        const panel = createPanel();
+        panel.render();
+
+        // 灵感社区来源面板与测评集/插件仓库同属「仓库设置」页签
+        const tab = panel.querySelector('#tab-registries');
+        expect(tab).toBeTruthy();
+        expect(tab.querySelector('inspiration-channel-settings')).toBeTruthy();
     });
 
     test('channel settings tab hosts both benchmark and plugin channel components', () => {
@@ -155,18 +167,45 @@ describe('setting-panel tabs', () => {
         expect(frame.getAttribute('src')).toContain('applicationBundleName=agentgate');
     });
 
-    test('security tab drops the content padding so the embedded page fills the column', () => {
+    test('the version bar sits inside the content column, not across the whole panel', () => {
         const panel = createPanel();
         panel.render();
 
-        // 内嵌应用页自带整页内边距，内容区再叠一层会多出「卡片套卡片」的一层留白
-        expect(panel.querySelector('.sp-scroll-content')?.classList.contains('sp-scroll-flush')).toBe(false);
+        const footer = panel.querySelector('.sp-footer') as HTMLElement;
+        const nav = panel.querySelector('.sp-nav') as HTMLElement;
+        expect(footer).toBeTruthy();
+        expect(nav).toBeTruthy();
 
+        // 底栏必须在「右侧内容列」里，不能与左侧导航平级地放在整宽容器下。
+        // 早前的结构是外层竖排容器包住 [左栏 + 内容区] 再包 footer，底栏因此横跨整宽，
+        // 把左侧导航在它上方截断，导航底边与面板底边之间多出一条白色横带。
+        // 现在的层级：主体行 > [nav, 右列 > (内容区, footer)]。
+        // 用结构关系断言而不是判断某个 utility class 名，改样式时不会误伤。
+        const contentColumn = footer.parentElement;
+        expect(contentColumn).not.toBeNull();
+        expect(contentColumn).not.toBe(nav.parentElement);
+        expect(nav.parentElement).toBe(contentColumn?.parentElement);
+        // 底栏的兄弟节点里必须有内容区，且不含左栏——这才是"只占右侧一列"的实质
+        const siblings = [...(contentColumn?.children ?? [])];
+        expect(siblings).toContain(footer);
+        expect(siblings).not.toContain(nav);
+        expect(siblings.some((el) => el.classList.contains('sp-scroll-content'))).toBe(true);
+    });
+
+    test('security tab zeroes the bottom padding so the frame meets the version bar', () => {
+        const panel = createPanel();
+        panel.render();
+
+        const content = () => panel.querySelector('.sp-scroll-content');
+
+        // 安全中心是整页铺满的内嵌应用，留 8px 下内边距会在 iframe 与底栏之间
+        // 露出一条底色缝。这里锁住属性值：toggleAttribute 会产出空值属性，
+        // 与 CSS 的 [data-flush-bottom='1'] 匹配不上，必须显式赋 '1'。
         panel._switchTab('security');
-        expect(panel.querySelector('.sp-scroll-content')?.classList.contains('sp-scroll-flush')).toBe(true);
+        expect(content()?.getAttribute('data-flush-bottom')).toBe('1');
 
         panel._switchTab('general');
-        expect(panel.querySelector('.sp-scroll-content')?.classList.contains('sp-scroll-flush')).toBe(false);
+        expect(content()?.hasAttribute('data-flush-bottom')).toBe(false);
     });
 
     test('theme change is forwarded into the embedded security frame', () => {

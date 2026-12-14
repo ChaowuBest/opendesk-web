@@ -549,8 +549,8 @@ preconfigured for latency, throughput, and error rate monitoring.
         await fss.saveFiles(entries, testDir);
 
         // Verify base index has both files
-        const status = await fss.getStatus();
-        assert.ok(status.db_size >= 2, 'should have 2 files in BaseIndexer');
+        const status = await fss.storage.getStatus();
+        assert.ok(status.BaseIndexer.size >= 2, 'should have 2 files in BaseIndexer');
 
         // Search by keyword — base-only search, no vector data needed
         const result = await fss.searchFilesByKeyword('architecture');
@@ -754,13 +754,13 @@ async function testDetachRootForConfigChangeBatchesLargeDeletes() {
         const originalDelete = fss.storage.baseIndexer.delete.bind(fss.storage.baseIndexer);
         fss.storage.baseIndexer.delete = async (itemIds) => {
             batchSizes.push(itemIds.length);
-            assert.ok(itemIds.length <= 500, `delete batch too large: ${itemIds.length}`);
+            assert.ok(itemIds.length <= 100, `delete batch too large: ${itemIds.length}`);
             return originalDelete(itemIds);
         };
 
         await fss.detachRootForConfigChange(root, []);
 
-        assert.deepEqual(batchSizes, [500, 500, 200]);
+        assert.deepEqual(batchSizes, Array(12).fill(100));
         const remaining = await fss._searchItemsUnderRoot(root);
         assert.equal(remaining.items.length, 0, 'large removed root rows should be deleted');
         assert.equal(fss.scannerState.roots[root], undefined);
@@ -1647,6 +1647,7 @@ async function testHarmonyPerRootCountsFallbackToScannerStateOnError() {
 
         const counts = await fss.getPerRootCounts(['/Documents']);
         assert.deepEqual(counts.get('/Documents'), {
+            estimated: true,
             total_files: 123,
             embedded_count: 0,
             pending_count: 123,
@@ -5639,19 +5640,24 @@ async function testFullTextQueueSelectionAndOutcomes() {
         fs.writeFileSync(broken, 'not an office document');
         files.push(makeFileEntry(broken));
         await fss.saveFiles(files, directory);
-        const select = fss._selectPendingEmbeddingCandidates.bind(fss);
+        const createQueue = fss._createBuildCandidateQueue.bind(fss);
         const sizes = [];
-        // Cache refills pass batchLimit; only the per-batch selection is recorded.
-        fss._selectPendingEmbeddingCandidates = (items, options) => {
-            const batch = select(items, options);
-            if (options.batchLimit === undefined) sizes.push(batch.length);
-            return batch;
+        // Observe the outer batches independently of the smaller BM25 write groups.
+        fss._createBuildCandidateQueue = (...args) => {
+            const queue = createQueue(...args);
+            const next = queue.next;
+            queue.next = async () => {
+                const rows = await next();
+                if (rows.length) sizes.push(rows.length);
+                return rows;
+            };
+            return queue;
         };
         assert.deepEqual(await fss.processFullTextQueue(() => false, { activeRoots: [directory] }), {
             outcome: 'completed',
             processed: 53
         });
-        assert.equal(sizes[0], 50);
+        assert.deepEqual(sizes, [50, 4]);
         const row = async () =>
             (await fss.storage.search([{ indexer: 'BaseIndexer', field: 'item_id', operator: '=', value: broken }]))
                 .items[0].item;

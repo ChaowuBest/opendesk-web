@@ -346,10 +346,39 @@ for (const backend of ['native', 'wasm'] as const) {
             assert.deepEqual(rows(indexer.db, 'SELECT * FROM terms'), []);
         });
     });
-    test(`B10 ${backend} 1201-ID deletion keeps first group, rolls back second and waits siblings`, async () => {
+    test(`${backend} deletion yields to queued callbacks after every batch`, async (t) => {
+        await holderFixture(backend, async (owner, indexer) => {
+            const ids = Array.from({ length: 501 }, (_, i) => String(i));
+            await owner.upsert(ids.map((id) => item(id, 'shared')));
+
+            const events: string[] = [];
+            const deleteBatch = indexer.delete.bind(indexer);
+            t.mock.method(indexer, 'delete', (batch: string[]) => {
+                const first = batch[0];
+                events.push(`delete ${first}`);
+                setImmediate(() => events.push(`callback ${first}`));
+                return deleteBatch(batch);
+            });
+
+            await owner.delete(ids);
+            assert.deepEqual(
+                events,
+                [0, 100, 200, 300, 400, 500].flatMap((id) => [`delete ${id}`, `callback ${id}`])
+            );
+            assert.equal(indexer.db.count(), 0);
+        });
+    });
+    test(`B10 ${backend} 1201-ID deletion keeps first group, rolls back second and waits siblings`, async (t) => {
         await holderFixture(backend, async (owner, indexer) => {
             const ids = Array.from({ length: 1201 }, (_, i) => String(i));
             await owner.upsert(ids.map((id) => item(id, `token${id}`)));
+            const secondBatch = ids.slice(100, 200);
+            let beforeSecond: ReturnType<typeof snapshot> | undefined;
+            const deleteBatch = indexer.delete.bind(indexer);
+            t.mock.method(indexer, 'delete', async (batch: string[]) => {
+                if (batch[0] === secondBatch[0]) beforeSecond = snapshot(indexer.db);
+                return deleteBatch(batch);
+            });
             const prepare = indexer.db.driver.prepare.bind(indexer.db.driver);
             const failure = new Error('second group');
             let failed = false;
@@ -357,7 +386,15 @@ for (const backend of ['native', 'wasm'] as const) {
                 const statement = prepare(sql);
                 const run = statement.run.bind(statement);
                 statement.run = (params: any[]) => {
-                    if (!failed && sql === 'DELETE FROM records WHERE id=?' && params[0] === 601) {
+                    const target =
+                        backend === 'native'
+                            ? beforeSecond !== undefined && sql.startsWith('DELETE FROM terms WHERE id IN')
+                            : sql === 'DELETE FROM records WHERE id=?' && params[0] === 161;
+                    if (!failed && target) {
+                        if (backend === 'native') {
+                            const [remaining] = rows(indexer.db, 'SELECT COUNT(*) AS n FROM records');
+                            assert.equal(remaining.n, ids.length - 200);
+                        }
                         failed = true;
                         throw failure;
                     }
@@ -397,10 +434,17 @@ for (const backend of ['native', 'wasm'] as const) {
                 await rejection;
             }
             assert.equal(groups, 2);
-            assert.equal(indexer.db.count(), 701);
-            assert.equal((await owner.searchBM25('token500', { field: 'text' })).length, 1);
+            assert.ok(beforeSecond);
+            assert.deepEqual(snapshot(indexer.db), beforeSecond);
+            assert.equal(indexer.db.count(), 1101);
+            assert.equal((await owner.searchBM25('token100', { field: 'text' })).length, 1);
             assert.equal((await owner.searchBM25('token0', { field: 'text' })).length, 0);
             assert.equal((await owner.searchBM25('token1200', { field: 'text' })).length, 1);
+
+            await owner.delete(secondBatch);
+            assert.equal(indexer.db.count(), ids.length - 200);
+            assert.equal((await owner.searchBM25('token100', { field: 'text' })).length, 0);
+            assert.equal((await owner.searchBM25('token200', { field: 'text' })).length, 1);
         });
     });
     test(`B8 ${backend} direct empty operations require initialized writable compatible storage`, async () => {

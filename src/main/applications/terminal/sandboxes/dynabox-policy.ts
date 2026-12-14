@@ -1047,8 +1047,24 @@ function linuxRuntimeReadPatterns(): string[] {
  * 策略表若不放行，standard 的 `/** write ask` 兜底会让**每条带 `>/dev/null`
  * 重定向的命令**都触发 ask 弹窗（实测 shell 会话一次运行 10+ 次）。这些写入
  * 无持久化面（黑洞/终端 IO），readonly 模式同样保留。
+ * /dev/binder、/dev/ashmem、/dev/full 同为进程级设备（IPC、匿名共享内存、
+ * 写满即 ENOSPC 的测试节点），放行避免每次访问都绕一趟 decide 端点。
+ *
+ * 注意：本清单与权限引擎的设备节点清单（utils/permissionRules.ts 的
+ * DEVICE_NODE_PATTERNS）是两份独立维护的列表，新增设备时须同时改两处——引擎
+ * 那份会被 Plan/Explore 等只读模式复用，口径比这里更严。TODO: 后续收敛成一份
+ * 共享来源，消除漂移。`/dev/shm/**` 两处都不在设备清单里：它属临时目录语义
+ * （本文件的 POSIX_TEMP_DIR_PATTERNS、引擎的 getAllTempDirs()）。
  */
-const POSIX_DEV_DEVICES = ['/dev/null', '/dev/tty', '/dev/console', '/dev/ptmx'];
+const POSIX_DEV_DEVICES = [
+    '/dev/null',
+    '/dev/tty',
+    '/dev/console',
+    '/dev/ptmx',
+    '/dev/binder',
+    '/dev/ashmem',
+    '/dev/full'
+];
 const POSIX_DEV_TREES = ['/dev/pts/**'];
 
 /** OpenHarmony 版策略文本：LD_PRELOAD 身份命名空间（路径无映射），不含

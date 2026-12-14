@@ -15,12 +15,20 @@ import { ApplicationRegistry } from '../registry.js';
 import { t } from './locale/index.js';
 import { AgentGateBridge } from './agent-gate-bridge';
 import { AgentGateEventsCache, type AgentGateEvent } from './events-cache';
-import { attributeBatchInterceptions, confidenceWeight, sortByConfidenceDesc } from './skillAttribution.js';
+import {
+    attributeBatchInterceptions,
+    confidenceWeight,
+    sortByConfidenceDesc,
+    isAttributableRiskType,
+    shouldPromptAttribution
+} from './skillAttribution.js';
 import { readInterceptionRecords } from '../skillmgr/blacklist.js';
 import { getLocale as getEffectiveLocale } from '../../../locale/index.js';
 import { GlobalHooks } from '../../aikernel/hooks.js';
 import type { TaskState } from '../../aikernel/states/tasks.js';
-import { Setting } from '../../utils/setting';
+import { Setting, getOpendeskDirectory } from '../../utils/setting';
+import fs from 'fs';
+import path from 'path';
 import { logger } from '../../utils/logger.js';
 import { getHarmonyLocalRuntimeFeatureAvailability } from '../../../platforms/bridges/harmonyos/local-runtime.js';
 import AgentGateWorker from './worker';
@@ -85,7 +93,31 @@ class AgentGateApplication extends BaseApplication {
                 .default(false)
                 .describe(
                     '多 session 分析：让 AgentMoss 跨会话组合 AgentGate 存储的历史动作，检测跨会话组合攻击链（纯规则分析，无 LLM 调用）'
-                )
+                ),
+            historyArchiveEnabled: z
+                .boolean()
+                .default(true)
+                .describe('历史归档：开启后超过上限自动归档最旧记录；关闭则历史全部保留，不做归档'),
+            historyMaxRecords: z
+                .number()
+                .int()
+                .min(1000)
+                .max(1000000)
+                .default(100000)
+                .describe('组合分析历史最多保留多少条，超过后自动归档最旧记录'),
+            // 主库字节阈值：不暴露在界面，固定默认 512MB 作为兜底（大记录场景）
+            historyMaxMb: z
+                .number()
+                .min(64)
+                .max(4096)
+                .default(512)
+                .describe('组合分析主库最大 MB，超过后自动归档最旧记录（界面不暴露，内部兜底）'),
+            archiveMaxMb: z
+                .number()
+                .min(64)
+                .max(4096)
+                .default(512)
+                .describe('归档文件总大小上限 MB，超过后删除最老的归档')
         });
     }
 
@@ -210,6 +242,83 @@ class AgentGateApplication extends BaseApplication {
         this._syncBridgeState();
     }
 
+    /** 获取组合分析历史保留策略（界面只暴露：开关 + 开始归档条数 + 删除老归档 MB） */
+    getHistoryRetention(): {
+        enabled: boolean;
+        maxRecords: number;
+        archiveMaxMb: number;
+        /** 记录文件（SQLite 主库）路径，与 AgentGate 子进程实际使用的路径一致 */
+        dbPath: string;
+        /** 归档目录（与主库同实例目录下的 archive/） */
+        archiveDir: string;
+    } {
+        const cfg = this.getConfig() as any;
+        const dbPath = this.getDbPath();
+        return {
+            enabled: cfg?.historyArchiveEnabled !== false,
+            maxRecords: Number(cfg?.historyMaxRecords) || 100000,
+            archiveMaxMb: Number(cfg?.archiveMaxMb) || 512,
+            dbPath,
+            archiveDir: path.join(path.dirname(dbPath), 'archive')
+        };
+    }
+
+    /**
+     * 实时状态表格列宽（按列索引 → 像素）。
+     *
+     * 存全局 `gui_config.callsColWidths`（setting.json）。
+     *
+     * 写走 `Setting.updateAndSave(..., { notify:false })`：统一走 schema 校验和
+     * 原子落盘，但不广播 `setting:changed`/不触发应用配置回调——否则拖动列宽会让
+     * 设置面板整体重渲染、AgentGate 子进程重启、安全中心 iframe 重建（2026-11 实测）。
+     */
+    getCallsColWidths(): Record<string, number> {
+        // 先读内存（本次会话最新），再读文件（跨会话持久化）
+        try {
+            const mem = Setting.getInstance().getData() as any;
+            const memV = mem?.gui_config?.callsColWidths;
+            // 空对象也是显式值（用户重置列宽后的状态），不再当成"未初始化"回落读文件。
+            if (memV && typeof memV === 'object') {
+                return memV;
+            }
+        } catch {
+            /* 内存不可用时读文件 */
+        }
+        try {
+            const file = path.join(getOpendeskDirectory(), 'setting.json');
+            const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+            const v = data?.gui_config?.callsColWidths;
+            return v && typeof v === 'object' ? v : {};
+        } catch {
+            return {};
+        }
+    }
+
+    /** 保存实时状态表格列宽（统一落盘，但不广播、不重启） */
+    setCallsColWidths(widths: Record<string, number>): void {
+        if (!widths || typeof widths !== 'object') return;
+        try {
+            Setting.getInstance().updateAndSave(
+                (draft) => {
+                    draft.gui_config.callsColWidths = widths;
+                },
+                { notify: false }
+            );
+        } catch {
+            /* 保存失败不影响拖动本身 */
+        }
+    }
+
+    /** 设置组合分析历史保留策略（触发 bridge 重启子进程生效） */
+    setHistoryRetention(patch: { enabled?: boolean; maxRecords?: number; archiveMaxMb?: number }): void {
+        this._updateAppConfig({
+            ...(patch.enabled !== undefined ? { historyArchiveEnabled: patch.enabled } : {}),
+            ...(patch.maxRecords !== undefined ? { historyMaxRecords: patch.maxRecords } : {}),
+            ...(patch.archiveMaxMb !== undefined ? { archiveMaxMb: patch.archiveMaxMb } : {})
+        });
+        this._syncBridgeState();
+    }
+
     /**
      * 会话结束后的恶意 skill 归因分析 + 弹窗推送。
      *
@@ -246,10 +355,10 @@ class AgentGateApplication extends BaseApplication {
         const allRecords = readInterceptionRecords(task.task_id);
         if (allRecords.length === 0) return;
 
-        // 会话结束时分析整个会话的所有拦截记录，排除 AgentMoss 超时/服务不可用导致的 fail-closed 记录
-        const records = allRecords.filter(
-            (r) => r.riskType !== 'analysis_timeout' && r.riskType !== 'service_unavailable'
-        );
+        // 会话结束时分析整个会话的所有拦截记录：排除 AgentMoss 超时/服务不可用
+        // 导致的 fail-closed 记录，以及 read_before_write / intent_deviation 这类
+        // 规范类风险（不是恶意行为特征，不能作为恶意 skill 的证据）。
+        const records = allRecords.filter((r) => isAttributableRiskType(r.riskType));
         if (records.length === 0) return;
 
         // 整理拦截记录中的有归因的 skill 列表
@@ -286,124 +395,150 @@ class AgentGateApplication extends BaseApplication {
         const maxInterceptTurn = Math.max(...records.map((r) => r.turn));
         // 加载 turn > 最大拦截 turn 的 skill 不可能驱动任何拦截，完全不传给 LLM（不提、不传内容）
         const llmSkills = loadedSkills.filter((s) => typeof s.bundleName === 'string' && s.turn <= maxInterceptTurn);
-        if (llmSkills.length > 0) {
+        const attributionStarted = llmSkills.length > 0;
+        let attributionEnded = false;
+        const endAttribution = () => {
+            if (!attributionStarted || attributionEnded) return;
+            attributionEnded = true;
+            hooks.onAttributionEnd?.(task.task_id);
+        };
+        if (attributionStarted) {
             // 通知 renderer 显示归因分析状态
             hooks.onAttributionStart?.(task.task_id);
-            const batchResult = await attributeBatchInterceptions(
-                records.map((r) => ({
-                    toolName: r.toolName,
-                    command: r.command,
-                    reason: r.reason,
-                    riskLevel: r.riskLevel,
-                    turn: r.turn
-                })),
-                llmSkills.map((s) => ({ bundleName: s.bundleName, skillName: s.skillName, turn: s.turn })),
-                task
-            );
+        }
+        try {
+            if (llmSkills.length > 0) {
+                const batchResult = await attributeBatchInterceptions(
+                    records.map((r) => ({
+                        toolName: r.toolName,
+                        command: r.command,
+                        reason: r.reason,
+                        riskLevel: r.riskLevel,
+                        turn: r.turn
+                    })),
+                    llmSkills.map((s) => ({ bundleName: s.bundleName, skillName: s.skillName, turn: s.turn })),
+                    task
+                );
 
-            // 将批量归因结果写入 skillMap，同时基于 coveredIndices 建立拦截→skill 的精确映射
-            const indexToSkillKeys = new Map<number, string[]>(); // 拦截索引 → 哪些 skill 的 key 覆盖了它
-            for (const c of batchResult.candidates) {
-                const key = `${c.bundleName}/${c.skillName}`;
-                const existing = skillMap.get(key);
-                if (!existing || confidenceWeight(c.confidence) > confidenceWeight(existing.confidence)) {
-                    skillMap.set(key, {
-                        reason: `AgentGate 拦截报告`,
-                        evidence: c.evidence,
-                        confidence: c.confidence,
-                        interceptions: existing?.interceptions || []
-                    });
-                } else if (existing) {
-                    // 置信度相同或更低，只累积证据
-                    if (c.evidence && !existing.evidence.includes(c.evidence)) {
-                        existing.evidence += '\n' + c.evidence;
-                    }
-                }
-                // 记录覆盖关系：coveredIndices 中每条拦截都关联到该 skill
-                for (const idx of c.coveredIndices) {
-                    const keys = indexToSkillKeys.get(idx);
-                    if (keys) {
-                        keys.push(key);
-                    } else {
-                        indexToSkillKeys.set(idx, [key]);
-                    }
-                }
-            }
-
-            // 第三步：基于 coveredIndices 精确关联拦截记录到对应的 skill
-            // 确定性归因的 skill 保留第一步已关联的拦截
-            // LLM 归因的 skill 只关联 coveredIndices 指定的拦截
-            // 未被任何 skill 覆盖的拦截，兜底关联到最高置信度的 skill
-            const highestConfidenceKey =
-                batchResult.candidates.length > 0
-                    ? `${batchResult.candidates[0].bundleName}/${batchResult.candidates[0].skillName}`
-                    : null;
-
-            for (let i = 0; i < records.length; i++) {
-                const rec = records[i];
-                const interception = { toolName: rec.toolName, reason: rec.reason, riskLevel: rec.riskLevel };
-                const coveringKeys = indexToSkillKeys.get(i);
-
-                if (coveringKeys && coveringKeys.length > 0) {
-                    // 该拦截被 LLM 明确归因到某些 skill
-                    for (const key of coveringKeys) {
-                        const entry = skillMap.get(key);
-                        if (entry && entry.confidence !== 'contextual') {
-                            entry.interceptions.push(interception);
+                // 将批量归因结果写入 skillMap，同时基于 coveredIndices 建立拦截→skill 的精确映射
+                const indexToSkillKeys = new Map<number, string[]>(); // 拦截索引 → 哪些 skill 的 key 覆盖了它
+                for (const c of batchResult.candidates) {
+                    const key = `${c.bundleName}/${c.skillName}`;
+                    const existing = skillMap.get(key);
+                    if (!existing || confidenceWeight(c.confidence) > confidenceWeight(existing.confidence)) {
+                        skillMap.set(key, {
+                            reason: `AgentGate 拦截报告`,
+                            evidence: c.evidence,
+                            confidence: c.confidence,
+                            interceptions: existing?.interceptions || []
+                        });
+                    } else if (existing) {
+                        // 置信度相同或更低，只累积证据
+                        if (c.evidence && !existing.evidence.includes(c.evidence)) {
+                            existing.evidence += '\n' + c.evidence;
                         }
                     }
-                } else if (highestConfidenceKey) {
-                    // 未被覆盖的拦截，兜底关联到最高置信度的 skill
-                    const entry = skillMap.get(highestConfidenceKey);
-                    if (entry) {
-                        entry.interceptions.push(interception);
+                    // 记录覆盖关系：coveredIndices 中每条拦截都关联到该 skill
+                    for (const idx of c.coveredIndices) {
+                        const keys = indexToSkillKeys.get(idx);
+                        if (keys) {
+                            keys.push(key);
+                        } else {
+                            indexToSkillKeys.set(idx, [key]);
+                        }
+                    }
+                }
+
+                // 第三步：基于 coveredIndices 精确关联拦截记录到对应的 skill
+                // 确定性归因的 skill 保留第一步已关联的拦截
+                // LLM 归因的 skill 只关联 coveredIndices 指定的拦截
+                //
+                // 不再把「未被任何 skill 覆盖的拦截」兜底挂到最高置信度 skill 名下：
+                // LLM 没点名说明它认为这些拦截与该 skill 无关，兜底会让一个弱候选
+                // 背上整场会话的全部拦截（2026-11 鸿蒙压测：manage-channels 只被
+                // 弱关联到 1 条 .npmrc 读取，弹窗却列出 11 条拦截，用户无法判断）。
+                for (let i = 0; i < records.length; i++) {
+                    const rec = records[i];
+                    const interception = { toolName: rec.toolName, reason: rec.reason, riskLevel: rec.riskLevel };
+                    const coveringKeys = indexToSkillKeys.get(i);
+
+                    if (coveringKeys && coveringKeys.length > 0) {
+                        // 该拦截被 LLM 明确归因到某些 skill
+                        for (const key of coveringKeys) {
+                            const entry = skillMap.get(key);
+                            if (entry && entry.confidence !== 'contextual') {
+                                entry.interceptions.push(interception);
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        if (skillMap.size === 0) return;
+            // 没有可归因的 skill（例如 LLM 判定 noSkillDriven）：直接返回，
+            // 「正在分析」状态由 finally 结束。
+            if (skillMap.size === 0) return;
 
-        // 补充上下文关联嫌疑 skill：本会话已加载、且加载 turn 不晚于拦截 turn 的 skill
-        const loadedKeys = new Set(
-            loadedSkills.filter((s) => s.turn <= maxInterceptTurn).map((s) => `${s.bundleName}/${s.skillName}`)
-        );
-        const coveredKeys = new Set(skillMap.keys());
-        for (const key of loadedKeys) {
-            if (!coveredKeys.has(key)) {
-                skillMap.set(key, {
-                    reason: '',
-                    evidence: '该 skill 在本会话中加载，可能作为攻击前驱参与',
-                    confidence: 'contextual',
-                    interceptions: []
-                });
+            // 补充上下文关联嫌疑 skill：本会话已加载、且加载 turn 不晚于拦截 turn 的 skill
+            const loadedKeys = new Set(
+                loadedSkills.filter((s) => s.turn <= maxInterceptTurn).map((s) => `${s.bundleName}/${s.skillName}`)
+            );
+            const coveredKeys = new Set(skillMap.keys());
+            for (const key of loadedKeys) {
+                if (!coveredKeys.has(key)) {
+                    skillMap.set(key, {
+                        reason: '',
+                        evidence: '该 skill 在本会话中加载，可能作为攻击前驱参与',
+                        confidence: 'contextual',
+                        interceptions: []
+                    });
+                }
             }
+
+            const entries = Array.from(skillMap.entries()).map(([key, val]) => ({
+                key,
+                bundleName: key.split('/')[0],
+                skillName: key.split('/')[1],
+                ...val
+            }));
+            // 按置信度排序：certain > high > medium > low > contextual
+            sortByConfidenceDesc(entries);
+
+            // 低置信 / 纯上下文关联不构成「恶意技能」弹窗依据：
+            // LLM 证据里自己写「关联性弱」的候选，弹出来只会造成告警疲劳
+            // （2026-11 鸿蒙实测：manage-channels low + use-harmony contextual
+            // 被当成恶意技能弹窗，用户质疑「这是 skill？」）。
+            // 至少一条 certain/high/medium 才弹；否则只留日志便于回溯，不打扰用户。
+            if (!shouldPromptAttribution(entries)) {
+                logger.info(
+                    `[AgentGate] 恶意技能归因无中高置信候选，不弹窗：${
+                        entries.map((e) => `${e.bundleName}/${e.skillName}:${e.confidence}`).join(', ') || '空'
+                    }`
+                );
+                return;
+            }
+
+            // 通知 renderer 归因分析结束
+            endAttribution();
+
+            // 发送到 renderer 显示弹窗
+            hooks.onPrompt?.(
+                task.task_id,
+                entries.map((e) => ({
+                    bundleName: e.bundleName,
+                    skillName: e.skillName,
+                    confidence: e.confidence,
+                    evidence: e.evidence,
+                    reason: e.reason,
+                    interceptions: e.interceptions
+                }))
+            );
+        } finally {
+            // 无论归因结果为空、提前 return 还是抛异常，都必须结束「正在分析」状态。
+            // 历史缺陷：LLM 判定 noSkillDriven（candidates 为空）时在 skillMap 空
+            // 分支提前 return，漏发 attributionEnd → 界面永久停在「正在分析」
+            // （2026-11 鸿蒙实测超过 5 分钟，LLM 实际 3 秒就返回了）。
+            endAttribution();
         }
-
-        const entries = Array.from(skillMap.entries()).map(([key, val]) => ({
-            key,
-            bundleName: key.split('/')[0],
-            skillName: key.split('/')[1],
-            ...val
-        }));
-        // 按置信度排序：certain > high > medium > low > contextual
-        sortByConfidenceDesc(entries);
-
-        // 通知 renderer 归因分析结束
-        hooks.onAttributionEnd?.(task.task_id);
-
-        // 发送到 renderer 显示弹窗
-        hooks.onPrompt?.(
-            task.task_id,
-            entries.map((e) => ({
-                bundleName: e.bundleName,
-                skillName: e.skillName,
-                confidence: e.confidence,
-                evidence: e.evidence,
-                reason: e.reason,
-                interceptions: e.interceptions
-            }))
-        );
     }
 
     /** 获取安全拦截级别 */
@@ -523,7 +658,9 @@ class AgentGateApplication extends BaseApplication {
         const bridge = AgentGateBridge.getInstance();
         const status = bridge.getStatus();
         const gatePort = status.gatePort || 9100;
-        return `http://127.0.0.1:${gatePort}/dashboard/`;
+        // AgentGate 0.8.0 起看板只认全局 token：浏览器导航加不了 Authorization，
+        // 必须带 ?token= 换 HttpOnly Cookie，否则打开就是 401 页面。
+        return `http://127.0.0.1:${gatePort}/dashboard/?token=${encodeURIComponent(bridge.getAuthToken())}`;
     }
 
     /** 根据浮窗开关与 AgentGate 运行状态启停 events-cache 轮询 */
@@ -678,6 +815,8 @@ class AgentGateApplication extends BaseApplication {
         thresholdMB: number;
         totalMB: number;
         toolCalls: number;
+        archiveMB: number;
+        archiveFiles: number;
         storageType: string;
     }> {
         try {
@@ -685,6 +824,8 @@ class AgentGateApplication extends BaseApplication {
             const status = bridge.getStatus();
             const gatePort = status.gatePort || 9100;
             const resp = await fetch(`http://127.0.0.1:${gatePort}/api/v1/storage_stats`, {
+                // AgentGate 0.8.0 起默认开鉴权
+                headers: { Authorization: `Bearer ${bridge.getAuthToken()}` },
                 signal: AbortSignal.timeout(5000)
             });
             if (!resp.ok)
@@ -693,24 +834,44 @@ class AgentGateApplication extends BaseApplication {
                     thresholdMB: 100,
                     totalMB: 0,
                     toolCalls: 0,
+                    archiveMB: 0,
+                    archiveFiles: 0,
                     storageType: this.getStorageType()
                 };
             const data = (await resp.json()) as {
-                stats?: { dbBytes?: number; toolCalls?: number; jsonBytes?: number; jsonFiles?: number };
+                stats?: {
+                    dbBytes?: number;
+                    toolCalls?: number;
+                    jsonBytes?: number;
+                    jsonFiles?: number;
+                    archiveBytes?: number;
+                    archiveFiles?: number;
+                };
                 oversize?: boolean;
                 thresholdMB?: number;
             };
             const dbMB = (data.stats?.dbBytes || 0) / 1024 / 1024;
             const jsonMB = (data.stats?.jsonBytes || 0) / 1024 / 1024;
+            const archiveMB = (data.stats?.archiveBytes || 0) / 1024 / 1024;
             return {
                 oversize: data.oversize === true,
                 thresholdMB: data.thresholdMB ?? 100,
                 totalMB: Math.round((dbMB + jsonMB) * 10) / 10,
                 toolCalls: data.stats?.toolCalls ?? 0,
+                archiveMB: Math.round(archiveMB * 10) / 10,
+                archiveFiles: data.stats?.archiveFiles ?? 0,
                 storageType: this.getStorageType()
             };
         } catch {
-            return { oversize: false, thresholdMB: 100, totalMB: 0, toolCalls: 0, storageType: this.getStorageType() };
+            return {
+                oversize: false,
+                thresholdMB: 100,
+                totalMB: 0,
+                toolCalls: 0,
+                archiveMB: 0,
+                archiveFiles: 0,
+                storageType: this.getStorageType()
+            };
         }
     }
 

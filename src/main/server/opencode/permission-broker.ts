@@ -18,6 +18,7 @@ import type {
     PermissionUserResponse
 } from '../../aikernel/security/permission.js';
 import { EventBus } from './event-bus.js';
+import { getInteractionTimeoutMs } from '../../utils/setting.js';
 
 export type OpenCodePermissionReply = 'once' | 'always' | 'reject';
 
@@ -42,6 +43,7 @@ export interface OpenCodePermissionReplyBody {
 interface PendingPermission {
     info: OpenCodePermissionRequest;
     prefixOptions: { label: string; pattern: string }[];
+    deadlineMs: number;
     timer: ReturnType<typeof setTimeout>;
     resolve: (response: PermissionUserResponse) => void;
 }
@@ -167,9 +169,10 @@ export class ServerPermissionBroker implements PermissionPromptProvider {
     private static instance: ServerPermissionBroker | null = null;
     private pending = new Map<string, PendingPermission>();
     private activeAssistantMessages = new Map<string, string>();
-    private timeoutMs: number;
+    /** 显式传入的时限（测试/特殊调用方）；缺省时每次审批实时读取「用户交互超时」配置。 */
+    private readonly timeoutMs?: number;
 
-    constructor(timeoutMs = 300_000) {
+    constructor(timeoutMs?: number) {
         this.timeoutMs = timeoutMs;
     }
 
@@ -224,24 +227,17 @@ export class ServerPermissionBroker implements PermissionPromptProvider {
         }
 
         return new Promise<PermissionUserResponse>((resolve) => {
+            const timeoutMs = this.timeoutMs ?? getInteractionTimeoutMs();
+            const deadlineMs = Date.now() + timeoutMs;
             const timer = setTimeout(() => {
-                if (!this.pending.has(id)) return;
-                this.pending.delete(id);
-                EventBus.publish({
-                    type: 'permission.replied',
-                    directory: taskInfo?.workspace,
-                    properties: {
-                        sessionID: info.sessionID,
-                        requestID: id,
-                        reply: 'reject'
-                    }
-                });
-                resolve({ decision: 'deny', rememberScope: 'none', denyReason: 'timeout' });
-            }, this.timeoutMs);
+                const pending = this.pending.get(id);
+                if (pending) this.resolvePending(pending, 'reject', 'timeout');
+            }, timeoutMs);
 
             this.pending.set(id, {
                 info,
                 prefixOptions,
+                deadlineMs,
                 timer,
                 resolve
             });
@@ -257,6 +253,10 @@ export class ServerPermissionBroker implements PermissionPromptProvider {
     reply(requestID: string, body: OpenCodePermissionReplyBody): boolean {
         const pending = this.pending.get(requestID);
         if (!pending) return false;
+        if (pending.deadlineMs <= Date.now()) {
+            this.resolvePending(pending, 'reject', 'timeout');
+            return false;
+        }
 
         this.resolvePending(pending, body.reply);
 

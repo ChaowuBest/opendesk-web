@@ -5,7 +5,10 @@ const execFileMock = jest.fn();
 
 jest.unstable_mockModule('child_process', () => ({
     spawn: spawnMock,
-    execFile: execFileMock
+    execFile: execFileMock,
+    // shellExec / agent-gate-bridge 在 cli 加载链上会用到（mock 需补齐）
+    spawnSync: jest.fn(() => ({ status: 0, stdout: '', stderr: '' })),
+    execSync: jest.fn(() => '')
 }));
 
 jest.unstable_mockModule('../../../main/aikernel/interaction/tools.js', () => ({
@@ -17,6 +20,16 @@ jest.unstable_mockModule('../../../platforms/proxy-fetch.js', () => ({
 }));
 
 jest.unstable_mockModule('../../../main/utils/setting.js', () => ({
+    // cli.ts / 依赖模块使用的路径与调试相关导出（mock 需与真实模块同步）
+    getLogDirectory: () => '/tmp/opendesk-test-logs',
+    getOpendeskDirectory: () => '/tmp/opendesk-test',
+    resolveOpendeskDirectoryReadOnly: () => '/tmp/opendesk-test',
+    getTaskArtifactDirectory: () => '/tmp/opendesk-test/artifacts',
+    getDefaultOpendeskDirectory: () => '/tmp/opendesk-test',
+    setCustomOpendeskDirectory: () => undefined,
+    isOpendeskDebugMode: () => false,
+    isLogRawLlmRequestEnabled: () => false,
+    ModelInstance: class ModelInstanceStub {},
     Setting: {
         getInstance: () => ({
             getData: () => ({
@@ -44,7 +57,8 @@ const builtinApplications: [string, string][] = [
     ['appmgr', 'AppMgrApplication'],
     ['agentoffice', 'AgentOfficeApplication'],
     ['pluginmgr', 'PluginMgrApplication'],
-    ['acpmgr', 'AcpMgrApplication']
+    ['acpmgr', 'AcpMgrApplication'],
+    ['agentgate', 'AgentGateApplication']
 ];
 for (const [dir, className] of builtinApplications) {
     jest.unstable_mockModule(`../../../main/applications/${dir}/app.js`, () => ({

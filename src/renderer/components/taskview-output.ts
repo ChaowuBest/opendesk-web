@@ -63,7 +63,20 @@ export interface GuiStatusItem {
     tool?: GuiToolCall;
 }
 
-export type GuiAssistantOutputItem = GuiProcessItem | GuiBodyItem;
+/**
+ * 子任务结束（attemptCompletion）的独立渲染项。
+ *
+ * 该工具的结果正文全部在调用参数里，卡片本身就是最终结果：终态必须脱离
+ * 「查看过程」并排在最后，否则界面只会显示它之前最后一条过程性正文。
+ */
+export interface GuiCompletionItem {
+    type: 'completion';
+    key: string;
+    /** 原始过程 entry，渲染时按单个 entry 输出（不套过程折叠外壳）。 */
+    entry: GuiProcessEntry;
+}
+
+export type GuiAssistantOutputItem = GuiProcessItem | GuiBodyItem | GuiCompletionItem;
 export type GuiVisibleAssistantOutputItem = GuiAssistantOutputItem | GuiStatusItem;
 
 export function normalizeGuiOutputMode(value: unknown): OutputDisplayLevel {
@@ -96,6 +109,37 @@ function isAwaitingWidget(item: GuiAssistantOutputItem | undefined): boolean {
     );
 }
 
+/**
+ * 是否为子任务结束工具（attemptCompletion）。
+ *
+ * 后端推送的 tool_name 可能带工具集前缀（如 planning-attemptCompletion），
+ * 因此按短名比较；display_name_key 作为旧数据/别名兜底。
+ */
+export function isAttemptCompletionTool(tool: GuiToolCall | undefined): boolean {
+    if (!tool) return false;
+    if (tool.display_name_key === 'tools.attemptCompletion.name') return true;
+    const name = typeof tool.tool_name === 'string' ? tool.tool_name.trim() : '';
+    if (!name) return false;
+    const shortName = name.slice(name.lastIndexOf('-') + 1).toLowerCase();
+    return shortName === 'attemptcompletion';
+}
+
+/**
+ * 由 entries 构造过程项：摘要里的思考/工具统计是 entries 的派生值，
+ * 因此入口统一在这里派生，避免调用方各自维护（见 extractCompletionItems）。
+ */
+function createProcessItem(key: string, entries: GuiProcessEntry[]): GuiProcessItem {
+    return {
+        type: 'process',
+        key,
+        entries,
+        hasReasoning: entries.some((entry) => entry.type === 'reasoning'),
+        requiresUserAttention: entries.some(
+            (entry) => entry.type === 'tool' && entry.tools?.some((tool) => tool.requires_user_attention === true)
+        )
+    };
+}
+
 export function buildAssistantOutputItems(
     parts: GuiAssistantPart[],
     options: { isRunning: boolean }
@@ -103,22 +147,12 @@ export function buildAssistantOutputItems(
     const items: GuiAssistantOutputItem[] = [];
     let entries: GuiProcessEntry[] = [];
     let processIndex = 0;
-    let processHasReasoning = false;
 
     const flushProcess = () => {
         if (entries.length === 0) return;
-        items.push({
-            type: 'process',
-            key: `process-${processIndex}`,
-            entries,
-            hasReasoning: processHasReasoning,
-            requiresUserAttention: entries.some(
-                (entry) => entry.type === 'tool' && entry.tools?.some((tool) => tool.requires_user_attention === true)
-            )
-        });
+        items.push(createProcessItem(`process-${processIndex}`, entries));
         processIndex += 1;
         entries = [];
-        processHasReasoning = false;
     };
 
     parts.forEach((part, partIndex) => {
@@ -126,7 +160,6 @@ export function buildAssistantOutputItems(
         if (part.type === 'reasoning') {
             // 无状态续轮的加密推理可以没有可见摘要。
             if (part.contentLength === 0) return;
-            processHasReasoning = true;
             entries.push({
                 type: 'reasoning',
                 key: `reasoning-${partIndex}`,
@@ -169,6 +202,9 @@ export function buildAssistantOutputItems(
     flushProcess();
 
     if (!options.isRunning) {
+        // 子任务结束信号的结果正文全在 attemptCompletion 卡片里：终态把它从所在过程块
+        // 摘成独立项排到最后，否则会被折叠进「查看过程」，界面上只剩它前面的过程性正文。
+        items.push(...extractCompletionItems(items));
         for (let index = items.length - 1; index >= 0; index -= 1) {
             if (items[index].type === 'body') {
                 (items[index] as GuiBodyItem).type = 'final';
@@ -178,6 +214,56 @@ export function buildAssistantOutputItems(
     }
 
     return items;
+}
+
+/**
+ * 把过程块里的 attemptCompletion entry 摘成独立的 completion 项（保持原有先后顺序）。
+ *
+ * 按 entry（即一个 tool_call part）粒度整体摘出：一次调用里若还带着别的工具调用，
+ * 它们在同一张卡片里，跟着走才能保证卡片内容完整。
+ */
+function extractCompletionItems(items: GuiAssistantOutputItem[]): GuiCompletionItem[] {
+    const extracted: GuiCompletionItem[] = [];
+    for (let index = items.length - 1; index >= 0; index -= 1) {
+        const item = items[index];
+        if (item.type !== 'process') continue;
+        const completionEntries = item.entries.filter(
+            (entry) => entry.type === 'tool' && entry.tools?.some((tool) => isAttemptCompletionTool(tool))
+        );
+        if (completionEntries.length === 0) continue;
+        const remainingEntries = item.entries.filter((entry) => !completionEntries.includes(entry));
+        extracted.unshift(
+            ...completionEntries.map((entry, offset) => ({
+                type: 'completion' as const,
+                key: `completion-${entry.key}${offset === 0 ? '' : `-${offset}`}`,
+                entry
+            }))
+        );
+        if (remainingEntries.length === 0) {
+            items.splice(index, 1);
+            continue;
+        }
+        items[index] = createProcessItem(item.key, remainingEntries);
+    }
+    return extracted;
+}
+
+/**
+ * 终态渲染顺序：结束卡片排在结尾 error 段之前。
+ *
+ * fail 型结束卡片是 harness 在错误 part 之后追加的（见 appendSyntheticErrorAttemptCompletion），
+ * 卡片若继续排在错误后面，看起来会像错误的注解而不是本轮结论。两条终态渲染分支
+ * （折叠过程布局 / 普通布局）都按这个顺序输出，避免同一份数据在两种布局下顺序相反。
+ */
+export function moveCompletionItemsBeforeTrailingErrors(
+    items: GuiVisibleAssistantOutputItem[]
+): GuiVisibleAssistantOutputItem[] {
+    const completionItems = items.filter((item) => item.type === 'completion');
+    if (completionItems.length === 0) return items;
+    const rest = items.filter((item) => item.type !== 'completion');
+    let insertAt = rest.length;
+    while (insertAt > 0 && rest[insertAt - 1].type === 'error') insertAt -= 1;
+    return [...rest.slice(0, insertAt), ...completionItems, ...rest.slice(insertAt)];
 }
 
 function buildRunningStatus(parts: GuiAssistantPart[]): GuiStatusItem | undefined {
@@ -224,6 +310,7 @@ export function getVisibleAssistantOutputItems(
             if (item.type === 'process') {
                 return item.entries.map((entry) => entry.part);
             }
+            if (item.type === 'completion') return [item.entry.part];
             return [item.part];
         });
     const status = buildRunningStatus(parts);

@@ -240,6 +240,16 @@ export function registerSubTaskAttemptCompletionHook(subTask: TaskState): void {
 }
 
 /**
+ * 本轮是否已通过工具向用户发出可见回复（如 agentoffice-sendReply）。
+ *
+ * 工具型回复的文本在 tool args 里、assistant 消息末尾没有普通文本；若仍按
+ * 「trailing response is empty」判为 interrupted 并强制续跑，会形成重复回复循环。
+ */
+export function shouldSkipTerminationRecovery(task: Pick<TaskState, 'userVisibleReplySent'>): boolean {
+    return task.userVisibleReplySent === true;
+}
+
+/**
  * 注册主任务的 beforeFinishTurn 全局钩子
  * - 通过 checkTermination 判断对话是否异常中断
  * - 检查待办事项是否都已完成
@@ -257,6 +267,12 @@ export function registerMainTaskTerminationHook(): void {
         // 检查最后一条消息是否包含错误 part，如果有则直接结束
         const errorPart = getLastMessageErrorPart(task);
         if (errorPart) {
+            return { operation: 'finish' };
+        }
+
+        // 已通过工具向用户发出可见回复：本轮目的已达成，不再强制续跑
+        if (shouldSkipTerminationRecovery(task)) {
+            task.lastTerminationState = 'finished';
             return { operation: 'finish' };
         }
 

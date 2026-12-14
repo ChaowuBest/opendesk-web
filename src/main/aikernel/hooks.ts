@@ -10,7 +10,7 @@
  */
 
 import type { TaskState } from './states/tasks.js';
-import type { ToolCall, AssistantMessage, ChatContext } from './messages.js';
+import type { ToolCall, AssistantMessage, AssistantResponse, ChatContext } from './messages.js';
 import type { LLMRequestOptions } from './llm.js';
 import type { ModelInstance } from '../utils/setting.js';
 import { composeTailcardRegion, finalizeTailcardSections } from './context/tailcard.js';
@@ -146,6 +146,8 @@ export interface OnTaskReviewContext {
     task: TaskState;
     /** 本次审查的起始消息索引 */
     startMessageIndex: number;
+    /** 用户手动触发，跳过自动回顾的去重。 */
+    force?: boolean;
 }
 
 /** onTaskRevert 钩子上下文 */
@@ -213,6 +215,54 @@ export interface BeforeToolcallChunkMergeContext {
 type BeforeToolcallChunkMergeCallback = (
     ctx: BeforeToolcallChunkMergeContext
 ) => Promise<BeforeToolcallChunkMergeAction>;
+
+/******************************************************************************
+ * After Assistant Chunk Merge Callbacks
+ * ------------------------
+ * 1. 触发时机：流式输出中每个 chunk 合并进 assistant 消息**之后**、推送给渲染端
+ *    **之前**。此时 text / reasoning 通道已经由 `<think>` 标签解析确定，检测方
+ *    拿到的就是最终落到 part 上的文本。
+ * 2. 用途：观察正文与思考内容本身（工具调用由 beforeToolcallChunkMerge 负责），
+ *    典型场景是模型退化导致的重复输出——一旦发现，回滚该 part 的文本并中断本次
+ *    请求，避免继续空转到输出上限。
+ * 3. 返回 `{ operation: 'interrupt' }` 时，调用方按 `rollback` 截断文本后跳出流式
+ *    循环（等价于用户停止本次请求），已收口的工具调用不受影响。
+ ******************************************************************************/
+
+/** 需要回滚的文本位置：截断到 keepChars 个字符 */
+export interface AssistantChunkRollback {
+    /** assistantMessage.content 下标 */
+    partIndex: number;
+    /** 该 part 截断后保留的字符数 */
+    keepChars: number;
+}
+
+/** afterAssistantChunkMerge 钩子的动作反馈 */
+export type AssistantChunkMergeAction =
+    | { operation: 'accept' }
+    | {
+          operation: 'interrupt';
+          /** 中断原因，供上层决定后续行为 */
+          reason: 'repetition';
+          /** 给模型的协议文本，作为下一轮请求的提示（不参与本地化） */
+          message: string;
+          rollback?: AssistantChunkRollback;
+      };
+
+/** afterAssistantChunkMerge 钩子上下文 */
+export interface AssistantChunkMergeContext {
+    task: TaskState;
+    /** 已完成本 chunk 合并的 assistant 消息 */
+    assistantMessage: AssistantMessage;
+    /** 本次分片可能修改的首个 part 下标（合并前最后一个 part，或空消息的 0） */
+    firstAffectedPart: number;
+    /** 本次刚合并进来的分片 */
+    chunk: AssistantResponse;
+}
+
+type AssistantChunkMergeCallback = (
+    ctx: AssistantChunkMergeContext
+) => Promise<AssistantChunkMergeAction> | AssistantChunkMergeAction;
 
 /******************************************************************************
  * Tool Call Callbacks
@@ -457,6 +507,7 @@ export class Hooks {
     onTaskRevertHooks: Hook<OnTaskRevertCallback>[] = [];
     afterToolcallParseHooks: Hook<AfterToolcallParseCallback>[] = [];
     beforeToolcallChunkMergeHooks: Hook<BeforeToolcallChunkMergeCallback>[] = [];
+    afterAssistantChunkMergeHooks: Hook<AssistantChunkMergeCallback>[] = [];
     beforeToolCallHooks: Hook<BeforeToolCallExecCallback>[] = [];
     afterToolCallHooks: Hook<AfterToolCallExecCallback>[] = [];
     beforeTurnStartHooks: Hook<BeforeTurnStartCallback>[] = [];
@@ -704,6 +755,45 @@ export class Hooks {
         }
         if (this.parent) {
             return this.parent.checkBeforeToolcallChunkMerge(ctx);
+        }
+        return { operation: 'accept' };
+    }
+
+    /* ------------------------------------------------------------------
+     * After Assistant Chunk Merge
+     * ------------------------------------------------------------------ */
+
+    /**
+     * 注册 `afterAssistantChunkMerge` 钩子。
+     *
+     * 触发时机：模型流式输出中，每个 chunk 合并进 assistant message 之后、
+     * 推送给渲染端之前（此刻 text / reasoning 通道已经确定）。
+     * 回调签名：`(ctx: AssistantChunkMergeContext) => Promise<AssistantChunkMergeAction>`
+     * - 返回 `{ operation: 'accept' }`：继续正常推流。
+     * - 返回 `{ operation: 'interrupt', message, rollback }`：按 `rollback` 截断文本，
+     *   跳出流式循环并中断本次请求；`message` 作为下一轮请求的提示文本。
+     *
+     * 典型用途：正文/思考内容的重复（退化循环）检测。
+     */
+    afterAssistantChunkMerge(callback: AssistantChunkMergeCallback, options?: HookOptions): void {
+        this.afterAssistantChunkMergeHooks.push({ callback, options: resolveHookOptions(options) });
+    }
+
+    async checkAfterAssistantChunkMerge(ctx: AssistantChunkMergeContext): Promise<AssistantChunkMergeAction> {
+        // 每个 chunk 都会触发一次，不创建 span 以避免噪声
+        for (const hook of sortHooks(this.afterAssistantChunkMergeHooks)) {
+            try {
+                const feedback = await hook.callback(ctx);
+                if (feedback.operation === 'interrupt') {
+                    return feedback;
+                }
+            } catch (err) {
+                // 检测方异常绝不阻断生成：退化为 accept，让流式继续
+                logger.error('Hooks.checkAfterAssistantChunkMerge: callback error', err);
+            }
+        }
+        if (this.parent) {
+            return this.parent.checkAfterAssistantChunkMerge(ctx);
         }
         return { operation: 'accept' };
     }

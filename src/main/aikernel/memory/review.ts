@@ -9,6 +9,9 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { getTaskArtifactDirectory } from '../../utils/setting.js';
 import { logger } from '../../utils/logger.js';
 import { AssistantMessage, UserMessage, type ChatMessage } from '../messages.js';
 import { GlobalHooks } from '../hooks.js';
@@ -43,6 +46,7 @@ export const MEMORY_REVIEW_ALLOWED_TOOLS = [
 ];
 
 const MAX_REVIEW_TRANSCRIPT_CHARS = 24_000;
+const REVIEW_ATTEMPT_FILENAME = '.memory-review-attempted';
 
 let reviewHookRegistered = false;
 let reviewQueue: MemoryReviewQueue | null = null;
@@ -190,19 +194,51 @@ export async function startMemoryReviewTask(
     sourceTask: TaskState,
     startMessageIndex: number,
     options: RegisterMemoryReviewHookOptions,
-    endMessageIndex?: number
+    endMessageIndex?: number,
+    force = false
 ): Promise<TaskState | null> {
-    if (sourceTask.parent_id !== null || sourceTask.internal === true || isMemoryReviewTask(sourceTask)) {
+    if (!force && (sourceTask.parent_id !== null || sourceTask.internal === true || isMemoryReviewTask(sourceTask))) {
         return null;
     }
 
     const transcript = formatConversationForMemoryReview(sourceTask, startMessageIndex, endMessageIndex);
-    const currentPortrait = await readUserPortrait();
     const workspace = sourceTask.getWorkspace();
+    const currentPortrait = await readUserPortrait();
     const registry = FactorialMemoryStore.getInstance(workspace || undefined);
     const memoryIndex = formatMemoryIndexForReview(await registry.listAllMemories());
 
-    const reviewTask = options.taskManagerState.createTask(undefined, { internal: true });
+    const reviewTask = options.taskManagerState.createTask(undefined, { internal: true, background: true });
+    try {
+        await initializeMemoryReviewTask(reviewTask, {
+            options,
+            currentPortrait,
+            workspace
+        });
+        const submission = await reviewTask.submitUserMessage(
+            buildMemoryReviewPrompt(currentPortrait, memoryIndex, transcript)
+        );
+        if (submission.status === 'error') {
+            if (reviewTask.task_status === 'waiting') reviewTask.stop('system');
+            logger.warn(`Memory review submission failed for ${sourceTask.task_id}: ${submission.messageKey}`);
+            return null;
+        }
+        return reviewTask;
+    } catch (error) {
+        if (reviewTask.task_status === 'waiting') reviewTask.stop('system');
+        throw error;
+    }
+}
+
+/** 把新建的回顾任务配置成维护态；提交首条消息由调用方完成。 */
+async function initializeMemoryReviewTask(
+    reviewTask: TaskState,
+    context: {
+        options: RegisterMemoryReviewHookOptions;
+        currentPortrait: string;
+        workspace: string | undefined;
+    }
+): Promise<void> {
+    const { options, currentPortrait, workspace } = context;
     reviewTask.markAsInternal();
     await options.initializeReviewTask(reviewTask);
     reviewTask.rename(MEMORY_REVIEW_TASK_NAME);
@@ -222,21 +258,21 @@ export async function startMemoryReviewTask(
         )
     );
     await reviewTask.hooks.noticeBeforeTaskStart({ task: reviewTask });
-    await reviewTask.submitUserMessage(buildMemoryReviewPrompt(currentPortrait, memoryIndex, transcript));
-    return reviewTask;
 }
 
 export interface MemoryReviewRequest {
     sourceTask: TaskState;
     startMessageIndex: number;
     endMessageIndex: number;
+    force: boolean;
 }
 
 export type MemoryReviewTaskStarter = (
     sourceTask: TaskState,
     startMessageIndex: number,
     options: RegisterMemoryReviewHookOptions,
-    endMessageIndex?: number
+    endMessageIndex?: number,
+    force?: boolean
 ) => Promise<TaskState | null>;
 
 export class MemoryReviewQueue {
@@ -249,13 +285,24 @@ export class MemoryReviewQueue {
         private readonly startReviewTask: MemoryReviewTaskStarter = startMemoryReviewTask
     ) {}
 
-    enqueue(sourceTask: TaskState, startMessageIndex: number): boolean {
-        if (sourceTask.parent_id !== null || sourceTask.internal === true || isMemoryReviewTask(sourceTask)) {
+    enqueue(sourceTask: TaskState, startMessageIndex: number, force = false): boolean {
+        if (
+            !force &&
+            (sourceTask.parent_id !== null || sourceTask.internal === true || isMemoryReviewTask(sourceTask))
+        ) {
+            return false;
+        }
+
+        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sourceTask.task_id)) return false;
+        if (
+            !force &&
+            fs.existsSync(path.join(getTaskArtifactDirectory(sourceTask.task_id, false), REVIEW_ATTEMPT_FILENAME))
+        ) {
             return false;
         }
 
         const endMessageIndex = sourceTask.chat_context.messages.length;
-        const existingRequest = this.pendingRequestsByTaskId.get(sourceTask.task_id);
+        const existingRequest = force ? undefined : this.pendingRequestsByTaskId.get(sourceTask.task_id);
         if (existingRequest) {
             existingRequest.startMessageIndex = Math.min(existingRequest.startMessageIndex, startMessageIndex);
             existingRequest.endMessageIndex = Math.max(existingRequest.endMessageIndex, endMessageIndex);
@@ -265,10 +312,12 @@ export class MemoryReviewQueue {
         const request: MemoryReviewRequest = {
             sourceTask,
             startMessageIndex,
-            endMessageIndex
+            endMessageIndex,
+            force
         };
+        sourceTask.memoryReviewQueued = true;
         this.pendingRequests.push(request);
-        this.pendingRequestsByTaskId.set(sourceTask.task_id, request);
+        if (!force) this.pendingRequestsByTaskId.set(sourceTask.task_id, request);
         this.ensureProcessing();
         return true;
     }
@@ -281,6 +330,9 @@ export class MemoryReviewQueue {
 
     /** 清空待处理的回顾请求；已开始执行的回顾任务正常跑完（特性禁用时由 unregisterMemoryReviewHook 调用） */
     cancelAll(): void {
+        for (const request of this.pendingRequests) {
+            request.sourceTask.memoryReviewQueued = false;
+        }
         this.pendingRequests.length = 0;
         this.pendingRequestsByTaskId.clear();
     }
@@ -300,14 +352,34 @@ export class MemoryReviewQueue {
     private async processPendingRequests(): Promise<void> {
         while (this.pendingRequests.length > 0) {
             const request = this.pendingRequests.shift()!;
-            this.pendingRequestsByTaskId.delete(request.sourceTask.task_id);
+            if (!request.force) this.pendingRequestsByTaskId.delete(request.sourceTask.task_id);
+            // The starter copies the source transcript before its first await.
+            request.sourceTask.memoryReviewQueued = this.pendingRequests.some(
+                (pending) => pending.sourceTask === request.sourceTask
+            );
 
             try {
+                try {
+                    const attemptFile = path.join(
+                        getTaskArtifactDirectory(request.sourceTask.task_id),
+                        REVIEW_ATTEMPT_FILENAME
+                    );
+                    // Claim before model work so automatic reviews are deduplicated across hosts.
+                    fs.writeFileSync(attemptFile, '', { flag: 'wx', mode: 0o600 });
+                } catch (error) {
+                    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+                        if (!request.force) continue;
+                    } else {
+                        if (!request.force) throw error;
+                        logger.warn(`Failed to mark memory review for ${request.sourceTask.task_id}: ${error}`);
+                    }
+                }
                 const reviewTask = await this.startReviewTask(
                     request.sourceTask,
                     request.startMessageIndex,
                     this.options,
-                    request.endMessageIndex
+                    request.endMessageIndex,
+                    request.force
                 );
                 if (reviewTask) {
                     await reviewTask.waitUntilFinished(undefined, true);
@@ -327,8 +399,8 @@ export function registerMemoryReviewHook(options: RegisterMemoryReviewHookOption
 
     const queue = new MemoryReviewQueue(options);
     reviewQueue = queue;
-    reviewHookUnregister = GlobalHooks.onTaskReview(({ task, startMessageIndex }) => {
-        queue.enqueue(task, startMessageIndex);
+    reviewHookUnregister = GlobalHooks.onTaskReview(({ task, startMessageIndex, force }) => {
+        queue.enqueue(task, startMessageIndex, force);
     });
 }
 

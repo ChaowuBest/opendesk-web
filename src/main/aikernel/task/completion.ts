@@ -242,12 +242,27 @@ export async function clearLLMRetryFeedbackForTask(
 }
 
 /**
- * @returns 工具调用钩子的拒绝反馈；未被钩子中断时返回 false
+ * 一次请求结束后的中断反馈：
+ * - `reject`：工具调用被钩子拒绝（原有语义）；
+ * - `degeneration`：正文/思考内容被判定为重复循环，已截断并主动打断本次请求。
+ */
+export type TurnInterruptFeedback =
+    | ToolcallHookRejection
+    | {
+          operation: 'degeneration';
+          /** 给模型的协议文本，作为下一轮请求的提示 */
+          message: string;
+          /** 被丢弃的字符数，用于日志与诊断 */
+          discardedChars: number;
+      };
+
+/**
+ * @returns 工具调用钩子的拒绝反馈或文本重复的中断反馈；未被中断时返回 false
  */
 export async function processTaskCompletion(
     task: TaskState,
     modelRequestOptions?: TaskModelRequestOptions
-): Promise<ToolcallHookRejection | false> {
+): Promise<TurnInterruptFeedback | false> {
     const assistant_message = task.chat_context.lastMessage();
     if (assistant_message === undefined || !(assistant_message instanceof AssistantMessage)) {
         return false;
@@ -581,12 +596,13 @@ export async function processTaskCompletion(
         collectToolCalls(assistant_message).filter((toolCall) => !toolCallsBeforeCompletion.has(toolCall));
     // 记录上次合并后是否已有本次请求的工具调用，用于检测新工具调用到达
     let hadRequestToolCall = false;
-    let toolcallRejection: ToolcallHookRejection | false = false;
+    let toolcallRejection: TurnInterruptFeedback | false = false;
     // 已通过 afterToolcallParse 校验的调用：每个调用只校验一次。
     // 原有设计假定「下一个调用 id 到达」即前一个调用收口，但并行交错流式打破了这个前提
     // （call_01 的 id 先到、call_00 的参数后收口），因此流结束时必须补齐校验所有未校验的调用，
     // 否则被交错流式「跳过」的调用会完全绕开 afterToolcallParse 的参数格式校验。
     const validatedToolCalls = new Set<ToolCall>();
+    const confirmedStreamToolCalls = new WeakSet<ToolCall>();
     // 解析本次 turn 的有效推理档位（在 turn 起点固定一次，同一 turn 内所有轮次保持一致）：
     // 1. 调用方（modelRequestOptions）显式指定档位 → 优先级最高；
     // 2. 任务级覆盖值 task.reasoningEffort（''/undefined 均视为「使用模型默认档位」）；
@@ -767,6 +783,9 @@ export async function processTaskCompletion(
                                 }
                             }
 
+                            const confirmedCalls = chunk_resp.confirmedToolCalls
+                                ? collectToolCalls(chunk_resp.content)
+                                : undefined;
                             // beforeToolcallChunkMerge 钩子：在 merge 前检查是否应拒绝新的工具调用
                             {
                                 const requestToolCalls = getCurrentRequestToolCalls();
@@ -775,9 +794,7 @@ export async function processTaskCompletion(
                                     assistantMessage: assistant_message,
                                     chunkHasNewToolCall,
                                     requestToolCalls,
-                                    ...(chunk_resp.confirmedToolCalls && {
-                                        confirmedToolCalls: collectToolCalls(chunk_resp.content)
-                                    })
+                                    ...(confirmedCalls && { confirmedToolCalls: confirmedCalls })
                                 });
                                 if (!isCurrentTurn()) return false;
                                 if (feedback.operation === 'reject') {
@@ -796,11 +813,44 @@ export async function processTaskCompletion(
                             const prevPartCount = assistant_message.content.length;
                             const prevPartTypes = assistant_message.content.map((part) => part.type);
                             assistant_message.mergeChunk(chunk_resp.content);
+                            if (confirmedCalls?.length) {
+                                for (const call of getCurrentRequestToolCalls()) {
+                                    if (call.id && confirmedCalls.some((confirmed) => confirmed.id === call.id)) {
+                                        confirmedStreamToolCalls.add(call);
+                                    }
+                                }
+                            }
                             if (chunk_resp.usage) {
                                 assistant_message.usage = chunk_resp.usage;
                                 receivedUsage = true;
                             }
                             task.applyRuntimeMetadataToAssistant(assistant_message);
+
+                            // 正文/思考重复检测：必须在推送给渲染端之前完成，
+                            // 否则截断前的重复内容已经流到 UI 上了。
+                            const chunkAction = await task.hooks.checkAfterAssistantChunkMerge({
+                                task,
+                                assistantMessage: assistant_message,
+                                firstAffectedPart: Math.max(0, prevPartCount - 1),
+                                chunk: chunk_resp
+                            });
+                            if (!isCurrentTurn()) return false;
+                            if (chunkAction.operation === 'interrupt') {
+                                const discarded = chunkAction.rollback
+                                    ? assistant_message.truncateStreamPart(
+                                          chunkAction.rollback.partIndex,
+                                          chunkAction.rollback.keepChars
+                                      )
+                                    : 0;
+                                toolcallRejection = {
+                                    operation: 'degeneration',
+                                    message: chunkAction.message,
+                                    discardedChars: discarded
+                                };
+                                // 跳出流式循环即触发底层请求中止，等价于用户停止本次请求；
+                                // 已收口的工具调用不受影响。
+                                break;
+                            }
 
                             resolveStreamingToolCallsForTask(task, assistant_message);
 
@@ -1008,14 +1058,20 @@ export async function processTaskCompletion(
 
         if (!isCurrentTurn()) return false;
 
-        // 流结束后，如果之前没有被 tool call 钩子主动中断，则校验本请求中所有尚未校验的调用。
-        // 此时 args_string 已确定不再增长，允许 commit=true 把可修复的参数规范化为合法 JSON。
+        // 流正常结束或被复读检测中断时，仍需校验保留下来的工具调用。
+        // 正常结束可以修复已收口的参数，复读中断时不能猜测尚未接收的参数。
         //
         // 不能只校验「最后一个」：流式途中的校验由「新调用 id 到达」触发，而并行交错流式下
         // 前一个调用真正收口的 chunk 并不携带新 id（call_01 的 id 早已到过），它就会被跳过。
         // 并发 N 个调用时会漏掉 N-1 个，因此这里必须补齐。
-        if (!toolcallRejection) {
+        // 流式回调会修改该变量，TypeScript 无法追踪回调中的赋值。
+        const streamInterruption = toolcallRejection as TurnInterruptFeedback | false;
+        const repetitionFeedback =
+            streamInterruption && streamInterruption.operation === 'degeneration' ? streamInterruption : undefined;
+        if (!streamInterruption || repetitionFeedback) {
             const finalToolCalls = collectToolCalls(assistant_message);
+            let removed = 0;
+            let repetitionMessage = repetitionFeedback?.message;
             for (let i = 0; i < finalToolCalls.length; i++) {
                 const tc = finalToolCalls[i];
                 // 只处理本次请求新增的调用：同一 assistant message 可能累积了前几轮已执行完的
@@ -1026,22 +1082,41 @@ export async function processTaskCompletion(
                 // 若它随后继续追加分片（如 `{"a":1}` + `{"b":2}`），就会变成非法 JSON，
                 // 只有流结束时的 commit 级规范化（tryExtractFirstJson 提取有效前缀）能救回。
                 // 若因「已校验」而跳过这里，这种调用会永久非法且 args_object 与 args_string 不一致。
-                finalizeToolCallArgs(tc);
-                if (validatedToolCalls.has(tc)) continue;
-                const feedback = await task.hooks.checkAfterToolcallParse({ task, toolCall: tc });
+                const argsComplete = finalizeToolCallArgs(tc, !repetitionFeedback);
+                // 仅收到调用头时参数也为空，不能将它当成已收口的无参调用。
+                const argsInterrupted =
+                    repetitionFeedback &&
+                    (!argsComplete || (!tc.args_string?.trim() && !confirmedStreamToolCalls.has(tc)));
+                if (!argsInterrupted && validatedToolCalls.has(tc)) continue;
+                // 此反馈只发送给模型，不参与本地化。
+                const feedback = argsInterrupted
+                    ? {
+                          operation: 'reject' as const,
+                          message: 'Tool call arguments were interrupted before completion.'
+                      }
+                    : await task.hooks.checkAfterToolcallParse({ task, toolCall: tc });
                 if (!isCurrentTurn()) return false;
                 if (feedback.operation === 'reject') {
-                    // 被拒绝的调用及其之后的所有调用一并移除，保持「拒绝即截断流尾」的既有语义
-                    removeToolCallsFrom(assistant_message, i);
                     logger.warn(
                         `task ${task.task_id}: afterToolcallParse rejected tool call ` +
                             `"${tc.tool_name}" (id=${tc.id}) after stream: ${feedback.message}`
                     );
+                    if (repetitionFeedback) {
+                        // 文本复读已经中断流，独立的并行调用仍须逐个收口和校验。
+                        removed += removeToolCallsFrom(assistant_message, i - removed, 1).length;
+                        repetitionMessage = `${repetitionMessage}\n${feedback.message}`;
+                        continue;
+                    }
+                    // 正常收口时保留工具钩子拒绝即截断流尾的语义。
+                    removeToolCallsFrom(assistant_message, i);
                     toolcallRejection = feedback;
                     await task.sendSubscriptionFeedback();
                     if (!isCurrentTurn()) return false;
                     break;
                 }
+            }
+            if (repetitionFeedback && removed && repetitionMessage !== undefined) {
+                toolcallRejection = { ...repetitionFeedback, message: repetitionMessage };
             }
         }
 

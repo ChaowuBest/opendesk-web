@@ -42,6 +42,17 @@ function makeMessage(text: string): InboundChannelMessage {
 }
 
 describe('ChannelMessageRouter 账号运行模式同步', () => {
+    test('a new channel task leaves waiting when harness preparation fails', async () => {
+        const { router, manager } = createRouter();
+        const initialize = jest.spyOn(manager, 'initHarness').mockRejectedValueOnce(new Error('harness unavailable'));
+        try {
+            await expect(router.routeInboundMessage(makeMessage('start'))).resolves.toMatchObject({ error: true });
+            expect(manager.tasks[0].task_status).toBe('stopped');
+        } finally {
+            initialize.mockRestore();
+        }
+    });
+
     test('渠道上下文不将生成的基础 prompt 持久化为自定义内容', async () => {
         const { router, manager } = createRouter();
 
@@ -98,6 +109,63 @@ describe('ChannelMessageRouter 账号运行模式同步', () => {
 });
 
 describe('ChannelMessageRouter 消息分发策略', () => {
+    test('reclaims channel history and reloads the same session for the next message', async () => {
+        jest.useFakeTimers();
+        try {
+            const { router, manager } = createRouter();
+            await router.routeInboundMessage(makeMessage('第一条消息'));
+            const [task] = manager.tasks;
+            task.stop('system', true);
+            manager.saveSync();
+
+            jest.advanceTimersByTime(10 * 60_000);
+            expect(task._fullyLoaded).toBe(false);
+
+            await router.routeInboundMessage(makeMessage('第二条消息'));
+            expect(manager.tasks).toEqual([task]);
+            expect(task._fullyLoaded).toBe(true);
+            await task.pendingImageMigration();
+            manager.saveSync();
+            jest.advanceTimersByTime(10 * 60_000);
+            expect(task._fullyLoaded).toBe(false);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    test('复用历史任务时，首次运行中列表更新就包含本轮活动时间', async () => {
+        const manager = new TaskManagerState();
+        manager.save = jest.fn();
+        const task = manager.createTask(undefined, { taskName: '历史会话' });
+        const message = makeMessage('接着聊');
+        task.origin = {
+            type: 'channel',
+            channel: message.channelId,
+            accountId: message.accountId,
+            recipientId: message.senderId,
+            chatType: message.chatType
+        };
+        const yesterday = new Date();
+        yesterday.setDate(yesterday.getDate() - 1);
+        task.created_at = task.updated_at = task.finished_at = yesterday;
+        const router = new ChannelMessageRouter(manager, '/workspace');
+        router.bindSessionTask(message.channelId, message.accountId, message.senderId, task.task_id);
+        const publish = jest.fn(() => manager.getTaskList());
+        manager.publishTaskListUpdate = publish;
+        jest.spyOn(task, 'buildToolsets').mockResolvedValue([]);
+        jest.spyOn(task, 'rebuildSystemPrompt').mockResolvedValue(undefined);
+        jest.spyOn(task, 'processTaskTurn').mockImplementation(async () => {
+            task.task_status = 'stopped';
+        });
+
+        await router.routeInboundMessage(message);
+
+        const [snapshot] = publish.mock.results[0].value;
+        expect(snapshot).toMatchObject({ task_id: task.task_id, task_status: 'running', finished_at: undefined });
+        expect(snapshot.started_at).toEqual(expect.any(String));
+        expect(snapshot.updated_at).toBe(snapshot.started_at);
+    });
+
     test('默认策略（未配置 dispatchPolicy）下连续消息复用同一任务', async () => {
         const { router, manager } = createRouter();
 
@@ -368,23 +436,12 @@ describe('ChannelMessageRouter 消息分发策略', () => {
 
     test('/switch 到桌面端任务后，复用时由当前会话接管回复出口（否则渠道侧收不到回复）', async () => {
         const { router, manager } = createRouter();
-        const desktopTask = {
-            task_id: 't-desktop',
-            task_name: '桌面任务',
-            parent_id: null,
-            origin: undefined,
-            created_at: new Date(),
-            updated_at: new Date(),
-            getAgentMode: () => ({ id: 'standard' }),
-            chat_context: { messages: [] },
-            harnessContext: { permission: {}, permissionPrompt: null },
-            ensureLoaded: jest.fn(),
-            persistLater: jest.fn()
-        };
-        manager.tasks.push(desktopTask as never);
-        manager.getTask = ((id: string) => manager.tasks.find((t) => t.task_id === id) ?? null) as never;
+        const desktopTask = manager.createTask(undefined, { taskName: '桌面任务' });
+        desktopTask.task_status = 'stopped';
+        desktopTask.activeModeId = 'standard';
+        const persist = jest.spyOn(desktopTask, 'persistLater');
 
-        router.bindSessionTask('test-channel', 'account-1', 'user-1', 't-desktop');
+        router.bindSessionTask('test-channel', 'account-1', 'user-1', desktopTask.task_id);
         // 只切换绑定不碰任务本身：接管发生在下一条消息复用时
         expect(desktopTask.origin).toBeUndefined();
 
@@ -397,7 +454,7 @@ describe('ChannelMessageRouter 消息分发策略', () => {
             recipientId: 'user-1',
             chatType: 'direct'
         });
-        expect(desktopTask.persistLater).toHaveBeenCalled();
+        expect(persist).toHaveBeenCalled();
         expect(manager.tasks).toHaveLength(1);
     });
 

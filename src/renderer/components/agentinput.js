@@ -12,7 +12,6 @@
 import { ENTER_KEY_ICON_SVG, SHIFT_KEY_ICON_SVG, CTRL_KEY_ICON_SVG } from '../../common/utils/keys.ts';
 import { showImageLightbox } from './imageLightbox.js';
 import { subscribePluginSlashCommands } from '../pluginCommandsSubscription.js';
-import { showConfirmModal } from './confirmModal.ts';
 import { escapeHtml } from '../../common/utils/escape.js';
 import { hasPowerPointClipboardText } from '../../common/clipboard.js';
 import { getChatImageMimeType } from '../../common/chat-image-attachment.js';
@@ -38,10 +37,11 @@ import {
 import { renderDropdownPanel, renderDropdownSearch } from '../utils/dropdown-list.js';
 import { fixedLayerOrigin, visibleViewportRect } from '../utils/window-frame.js';
 import { notifySettingSaveFailed, notifySettingSideEffectFailures } from '../utils/setting-side-effect-notice.ts';
-import { clearTaskDraft, loadTaskDraft, saveTaskDraft } from '../utils/task-draft-storage.ts';
+import { clearTaskDraft, loadTaskDraft, reportTaskDraftPresence, saveTaskDraft } from '../utils/task-draft-storage.ts';
 import { getModelIconTile, getEffortIconSVG } from '../utils/model-picker-icons.js';
 import { initFeatureState, isApplicationDisabledByFeature, isFeatureDisabled, onFeaturesChanged } from '../features.js';
 import { normalizeImageDataUrlToPng } from './image-normalize.js';
+import { awaitTaskInputReply, TASK_INPUT_TIMEOUT_MS, TaskInputTimeoutError } from '../utils/submit-task-input.js';
 
 /** 草稿持久化的防抖间隔：输入停顿后落盘，避免每次按键同步写 localStorage */
 const TASK_DRAFT_SAVE_DEBOUNCE_MS = 500;
@@ -219,6 +219,17 @@ const SKILL_ICON_SVG =
  * 断连保存需合并这批待恢复路径，避免覆盖为空导致永久丢失。
  */
 let _homeDraft = { text: '', images: [], filePaths: [], restoringFilePaths: false };
+let _homeSubmission;
+
+function matchesSubmittedDraft(draft, request) {
+    return (
+        draft.text === request.text &&
+        draft.filePaths.length === request.filePaths.length &&
+        draft.filePaths.every((item, i) => item === request.filePaths[i]) &&
+        draft.images.length === request.images.length &&
+        draft.images.every((item, i) => item.dataUrl === request.images[i])
+    );
+}
 
 /** 输入框最小高度（px），对应 class 的 min-h-14。 */
 const INPUT_MIN_HEIGHT = 56;
@@ -227,7 +238,147 @@ const INPUT_ABSOLUTE_MAX_HEIGHT = 240;
 /** 整个输入组件相对宿主可用高度的上限比例。 */
 const INPUT_AREA_HEIGHT_RATIO = 0.5;
 
-class AgentInput extends HTMLElement {
+let activeSpeechInput;
+
+async function releaseSpeechKit(input) {
+    try {
+        await input.kit?.release();
+    } catch (error) {
+        console.error('[speech] release failed:', error);
+    } finally {
+        activeSpeechInput = undefined;
+    }
+}
+
+class SpeechAgentInput extends HTMLElement {
+    get speechRecording() {
+        return this._speechInput?.recording === true;
+    }
+
+    async toggleSpeechInput(textarea, button, { isBlocked, idlePlaceholder } = {}) {
+        if (!textarea) return;
+        if (this.speechRecording) {
+            await this.finishSpeechInput(this._speechInput);
+            return;
+        }
+        if (activeSpeechInput || isBlocked?.()) return;
+
+        const input = {
+            textarea,
+            button,
+            baseText: textarea.value.trim(),
+            idlePlaceholder: idlePlaceholder ?? textarea.placeholder,
+            idleTitle: button?.title,
+            recording: false
+        };
+        this._speechInput = input;
+        activeSpeechInput = input;
+        try {
+            const kit = await bridgeProxy.getSpeechKit();
+            if (!(await kit.available()) || this._speechInput !== input) return;
+            const locale = await getConfiguredSpeechLocale();
+            if (this._speechInput !== input) return;
+            input.kit = kit;
+            await kit.initialize(locale);
+            if (this._speechInput !== input) return;
+            await kit.start();
+            if (this._speechInput !== input) return;
+
+            input.recording = true;
+            const translate = this.t?.bind(this) ?? createRendererTranslator();
+            if (button) {
+                button.classList.add('speech-recording');
+                button.title = translate('renderer.agentInput.recording.stopTitle');
+            }
+            const listening = translate('renderer.agentInput.recording.listening');
+            textarea.placeholder = listening;
+            const overlay = this.querySelector('#agent-input-placeholder');
+            if (overlay) overlay.textContent = listening;
+            this.updateInputState?.();
+            input.timer = setInterval(() => void this.pollSpeechInput(input), 200);
+        } catch (error) {
+            console.error('[speech] start failed:', error);
+            if (input.recording) this.releaseSpeechInput();
+        } finally {
+            if (!input.recording) {
+                if (this._speechInput === input) this.releaseSpeechInput();
+                await releaseSpeechKit(input);
+            }
+        }
+    }
+
+    async pollSpeechInput(input) {
+        if (input.polling || input.stopping || this._speechInput !== input) return;
+        input.polling = true;
+        try {
+            const result = await input.kit.peek();
+            if (input.stopping || this._speechInput !== input || !result) return;
+            if (result.content) this.fillSpeechText(input, result.content, true);
+            if (result.finished) await this.finishSpeechInput(input);
+        } catch {
+            // A failed preview can be retried on the next poll.
+        } finally {
+            input.polling = false;
+        }
+    }
+
+    async finishSpeechInput(input) {
+        if (input.stopping) return;
+        input.stopping = true;
+        clearInterval(input.timer);
+        try {
+            const text = await input.kit.stop();
+            if (this._speechInput === input) this.fillSpeechText(input, text, false);
+        } catch (error) {
+            console.error('[speech] stop failed:', error);
+        } finally {
+            try {
+                if (this._speechInput === input) this.releaseSpeechInput();
+            } finally {
+                await releaseSpeechKit(input);
+            }
+        }
+    }
+
+    releaseSpeechInput() {
+        const input = this._speechInput;
+        if (!input) return;
+        this._speechInput = undefined;
+        clearInterval(input.timer);
+        if (!input.recording) return;
+        // An unfinished start or stop releases the kit when its native call settles.
+        if (!input.stopping) void releaseSpeechKit(input);
+
+        const { button, textarea, idlePlaceholder, idleTitle } = input;
+        if (button) {
+            button.classList.remove('speech-recording');
+            button.title = idleTitle;
+        }
+        textarea.placeholder = this.getInputPlaceholder?.() ?? idlePlaceholder;
+        textarea.classList.remove('speech-interim');
+        const overlay = this.querySelector('#agent-input-placeholder');
+        if (overlay) overlay.innerHTML = this.buildPlaceholderHTML();
+        this.updateInputState?.();
+    }
+
+    fillSpeechText({ textarea, baseText }, text, interim) {
+        const trimmed = (text || '').trim();
+        if (trimmed) {
+            textarea.value = baseText ? `${baseText} ${trimmed}` : trimmed;
+        } else if (!interim) {
+            textarea.value = baseText;
+        }
+        textarea.classList.toggle('speech-interim', interim && !!trimmed);
+        this.ensureInputExpanded();
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+        textarea.focus();
+        const len = textarea.value.length;
+        textarea.setSelectionRange(len, len);
+        this.updateSendButtonState?.();
+    }
+}
+
+class AgentInput extends SpeechAgentInput {
     constructor() {
         super();
         this.attachedFilePaths = [];
@@ -268,7 +419,7 @@ class AgentInput extends HTMLElement {
         this.supportedFileExtensions = [...fallbackSupportedFileExtensions];
         this.knownUnsupportedFileExtensions = [];
         this._attachmentSupportPromise = null;
-        this._docClickBound = false;
+        this._handleDocumentClick = this._handleDocumentClick.bind(this);
         /** @type {ReturnType<typeof setTimeout> | null} 技能预览卡的延迟收起定时器 */
         this._skillPreviewHideTimer = null;
         /** @type {{ value: string, label: string, description: string, icon: string, iconClass: string }[]} */
@@ -293,11 +444,6 @@ class AgentInput extends HTMLElement {
         this._draftSaveTimer = undefined;
         /** 任务加载期间禁止输入（宿主在 reload 开始/结束时调用），保证草稿恢复先于用户输入 */
         this._taskLoadingLocked = false;
-        this.speechSession = null;
-        this.speechRecording = false;
-        this._speechStopping = false;
-        this._speechBaseText = '';
-        this._speechPollTimer = null;
         this.speechAvailable = false;
         this._lastSpeechButtonPointerAt = 0;
         this._handleSpeechButtonPointerDown = this.handleSpeechButtonPointerDown.bind(this);
@@ -325,12 +471,12 @@ class AgentInput extends HTMLElement {
         if (this._draftSaveTimer !== undefined) clearTimeout(this._draftSaveTimer);
         this._draftSaveTimer = setTimeout(() => {
             this._draftSaveTimer = undefined;
-            this._saveDraftNow();
+            this.flushDraft();
         }, TASK_DRAFT_SAVE_DEBOUNCE_MS);
     }
 
     /** 立即落盘当前草稿；内容为空时清除持久化记录 */
-    _saveDraftNow() {
+    flushDraft() {
         if (!this._taskId) return;
         if (this._draftSaveTimer !== undefined) {
             clearTimeout(this._draftSaveTimer);
@@ -356,6 +502,114 @@ class AgentInput extends HTMLElement {
         if (this._taskId) clearTaskDraft(this._taskId);
     }
 
+    async _submitAndClear(details) {
+        if (this._submitting) return;
+        const taskId = this._taskId;
+        const isHome = !taskId && this.hasAttribute('hide-goal');
+        const previous = isHome ? _homeSubmission : this._unconfirmedSubmission;
+        const sameRequest =
+            previous &&
+            previous.taskId === taskId &&
+            Object.entries(details).every(([key, value]) => {
+                const earlier = previous.details[key];
+                return Array.isArray(value)
+                    ? Array.isArray(earlier) &&
+                          value.length === earlier.length &&
+                          value.every((item, i) => item === earlier[i])
+                    : value === earlier;
+            });
+        const request = sameRequest
+            ? previous
+            : {
+                  taskId,
+                  details: { ...details },
+                  submissionId: crypto.randomUUID()
+              };
+        if (isHome) _homeSubmission = request;
+        else this._unconfirmedSubmission = request;
+        const joined = !!request.confirmation;
+        this._submitting = true;
+        this.updateSendButtonState();
+        try {
+            if (!joined) {
+                request.text = this.getCurrentText();
+                request.images = this.attachedImages.map((image) => image.dataUrl);
+                request.filePaths = [...this.attachedFilePaths];
+                this.flushDraft();
+                let confirmation;
+                const event = new CustomEvent('submit', {
+                    detail: { ...details, submissionId: request.submissionId },
+                    bubbles: true
+                });
+                event.respondWith = (result) => {
+                    confirmation = result;
+                };
+                this.dispatchEvent(event);
+                const timeout = new TaskInputTimeoutError(this.t.bind(this));
+                request.confirmation = awaitTaskInputReply(confirmation, TASK_INPUT_TIMEOUT_MS + 5000, timeout);
+            }
+            if (!(await request.confirmation)) return;
+            if (_homeSubmission === request) _homeSubmission = undefined;
+            if (this._unconfirmedSubmission === request) this._unconfirmedSubmission = undefined;
+            this._clearConfirmedDraft(request);
+        } catch (error) {
+            console.error('Failed to confirm input submission:', error);
+            if (!joined && error instanceof TaskInputTimeoutError) {
+                void window.notificationAPI
+                    ?.sendNotification?.('error', this.t('renderer.homepage.sendFailed.title'), error.message)
+                    ?.catch((failure) => console.warn('Failed to show input timeout:', failure));
+            }
+        } finally {
+            if (!joined) request.confirmation = undefined;
+            this._submitting = false;
+            this.updateSendButtonState();
+        }
+    }
+
+    _clearConfirmedDraft(request) {
+        const { taskId } = request;
+        if (
+            this._taskId !== taskId ||
+            !matchesSubmittedDraft(
+                {
+                    text: this.getCurrentText(),
+                    images: this.attachedImages,
+                    filePaths: this.attachedFilePaths
+                },
+                request
+            )
+        )
+            return;
+
+        // A reopened task may have a newer draft while this detached composer awaits its reply.
+        const savedDraft = taskId && !this.isConnected ? loadTaskDraft(taskId) : null;
+        if (savedDraft && !matchesSubmittedDraft(savedDraft, request)) return;
+        if (_homeDraft === this._detachedHomeDraft && matchesSubmittedDraft(_homeDraft, request)) {
+            _homeDraft = { text: '', images: [], filePaths: [], restoringFilePaths: false };
+        }
+        const textarea = this.querySelector('#agent-input-textarea');
+        if (textarea) textarea.value = '';
+        this.clearAttachedFilePaths();
+        this._clearPersistedDraft();
+    }
+
+    async _resumeHomeSubmission(request, restoredFiles) {
+        const confirmation = request.confirmation;
+        this._submitting = true;
+        this.updateSendButtonState();
+        try {
+            if (await confirmation) {
+                await restoredFiles;
+                this._clearConfirmedDraft(request);
+            }
+        } catch {
+            // The original composer owns the submission failure notification.
+        } finally {
+            this._submitting = false;
+            this.updateSendButtonState();
+        }
+    }
+
     /**
      * 控件挂载并绑定 taskId 后恢复持久化草稿（文本 + 图片附件 + 文件附件）。
      * 统一前提：输入框非空视为用户已开始新的输入，整个草稿都不恢复；
@@ -365,6 +619,7 @@ class AgentInput extends HTMLElement {
     _restorePersistedDraft() {
         const draft = loadTaskDraft(this._taskId);
         if (!draft) return;
+        reportTaskDraftPresence(this._taskId, true);
         const textarea = this.querySelector('#agent-input-textarea');
         if (!textarea || textarea.value.trim().length > 0) return;
         if (draft.text) {
@@ -388,9 +643,19 @@ class AgentInput extends HTMLElement {
     }
 
     connectedCallback() {
+        this._detachedHomeDraft = undefined;
+        document.addEventListener('click', this._handleDocumentClick);
         this.addEventListener('pointerdown', this._handleSpeechButtonPointerDown, true);
         // 先立即渲染基础 UI，避免等待异步数据加载导致长时间白屏
         this.render();
+        if (
+            this.hasAttribute('hide-goal') &&
+            _homeSubmission?.confirmation &&
+            matchesSubmittedDraft(_homeDraft, _homeSubmission) &&
+            !this._submitting
+        ) {
+            void this._resumeHomeSubmission(_homeSubmission, this._restoringHomeFiles);
+        }
         // 插件禁用文件系统特性时隐藏"搜索文件"按钮；状态就绪/变化后重渲染
         initFeatureState();
         this._unsubFeaturesChanged = onFeaturesChanged(() => {
@@ -913,8 +1178,9 @@ class AgentInput extends HTMLElement {
     }
 
     disconnectedCallback() {
-        // 先退订事件订阅：后面的草稿冲刷（getCurrentText/_saveDraftNow）可能抛错，
+        // 先退订事件订阅：后面的草稿冲刷（getCurrentText/flushDraft）可能抛错，
         // 不能让异常把订阅句柄留在通道上（多实例共享 mode:taskModeChanged 等通道）
+        document.removeEventListener('click', this._handleDocumentClick);
         this._modelPicker?.destroy();
         this._modelPicker = null;
         this.toggleSkillPanel(true);
@@ -941,16 +1207,15 @@ class AgentInput extends HTMLElement {
                       ]
                     : []
             };
+            this._detachedHomeDraft = _homeDraft;
         } else {
             // 任务视图被释放/销毁前冲刷草稿，保证重新打开任务时可恢复
-            this._saveDraftNow();
+            this.flushDraft();
         }
         this._hideSkillPreviewCard();
         this._hideAutocompletePreviewCard();
         this.removeEventListener('pointerdown', this._handleSpeechButtonPointerDown, true);
-        this.stopSpeechPreviewPolling();
-        this.speechSession?.release().catch(() => {});
-        this.speechSession = null;
+        this.releaseSpeechInput();
         const toolbar = this.querySelector('.agent-input-toolbar-left');
         if (toolbar && this._toolbarWheelHandler) {
             toolbar.removeEventListener('wheel', this._toolbarWheelHandler);
@@ -1432,8 +1697,13 @@ class AgentInput extends HTMLElement {
         const hasText = textarea.value.trim().length > 0;
         const hasImages = this.attachedImages.length > 0;
         const hasContent = hasText || hasImages;
-        const active = hasContent && !this.isModelNotSelected && !this.speechRecording && !this._taskLoadingLocked;
-        submitBtn.disabled = this.speechRecording;
+        const active =
+            hasContent &&
+            !this.isModelNotSelected &&
+            !this.speechRecording &&
+            !this._taskLoadingLocked &&
+            !this._submitting;
+        submitBtn.disabled = this.speechRecording || this._submitting === true;
         if (active) {
             submitBtn.classList.add('agent-send-active');
             submitBtn.classList.remove('agent-send-inactive');
@@ -1705,10 +1975,12 @@ class AgentInput extends HTMLElement {
                 // 文件路径是瞬态引用：恢复时按当前文件系统重新校验，失效路径会被过滤。
                 // restore 期间组件可能再次被销毁（切走），用标记让断连保存合并未完成恢复的路径。
                 _homeDraft.restoringFilePaths = true;
-                void this.attachFilePaths(_homeDraft.filePaths)
+                const draft = _homeDraft;
+                this._restoringHomeFiles = this.attachFilePaths(draft.filePaths)
                     .catch(() => {})
                     .finally(() => {
-                        _homeDraft.restoringFilePaths = false;
+                        draft.restoringFilePaths = false;
+                        this._restoringHomeFiles = undefined;
                     });
             }
         }
@@ -2692,6 +2964,15 @@ class AgentInput extends HTMLElement {
         return false;
     }
 
+    _handleDocumentClick(event) {
+        if (!this.autocompleteOpen) return;
+        const panel = this.querySelector('#agent-input-autocomplete');
+        const textarea = this.querySelector('#agent-input-textarea');
+        if (panel && !panel.contains(event.target) && event.target !== textarea) {
+            this.closeAutocompletePanel();
+        }
+    }
+
     setUpEventListeners() {
         const container = this.querySelector('#agent-input-container');
         const textarea = this.querySelector('#agent-input-textarea');
@@ -2790,29 +3071,16 @@ class AgentInput extends HTMLElement {
             });
         }
 
-        if (!this._docClickBound) {
-            this._docClickBound = true;
-            document.addEventListener('click', (e) => {
-                // 关闭补全面板
-                if (this.autocompleteOpen) {
-                    const acPanel = this.querySelector('#agent-input-autocomplete');
-                    const ta = this.querySelector('#agent-input-textarea');
-                    if (acPanel && !acPanel.contains(e.target) && e.target !== ta) {
-                        this.closeAutocompletePanel();
-                    }
-                }
-            });
-        }
-
         this.bindSkillItemEvents();
 
         // 提交消息的函数
         const handleSubmit = async (opposite = false) => {
-            if (this.speechRecording || this._taskLoadingLocked) {
+            if (this.speechRecording || this._taskLoadingLocked || this._submitting) {
                 return;
             }
 
-            const message = textarea.value.trim();
+            const text = textarea.value;
+            const message = text.trim();
 
             // 模型未选择时禁止发送；任务运行中则允许加入队列。
             if (this.isModelNotSelected) {
@@ -2824,7 +3092,7 @@ class AgentInput extends HTMLElement {
             }
 
             const unsupported = await this.getUnsupportedFilePaths(this.attachedFilePaths);
-            if (this._taskLoadingLocked) return;
+            if (this._taskLoadingLocked || this._submitting || this.getCurrentText() !== text) return;
             if (unsupported.length > 0) {
                 const cursorPos = textarea.selectionStart;
                 this.attachedFilePaths = this.attachedFilePaths.filter((p) => !unsupported.includes(p));
@@ -2867,22 +3135,14 @@ class AgentInput extends HTMLElement {
             }
 
             // 正常发送
-            const submitEvent = new CustomEvent('submit', {
-                detail: {
-                    message: message,
-                    attachedFilePaths: this.attachedFilePaths,
-                    attachedImages: this.attachedImages.map((img) => img.dataUrl),
-                    selectedModel: this.selectedModel || undefined,
-                    reasoningEffort: this.getEffectiveReasoningEffort(),
-                    selectedExecutionNodeId: this.selectedExecutionNodeId || null
-                },
-                bubbles: true
+            await this._submitAndClear({
+                message,
+                attachedFilePaths: [...this.attachedFilePaths],
+                attachedImages: this.attachedImages.map((img) => img.dataUrl),
+                selectedModel: this.selectedModel || undefined,
+                reasoningEffort: this.getEffectiveReasoningEffort(),
+                selectedExecutionNodeId: this.selectedExecutionNodeId || null
             });
-            this.dispatchEvent(submitEvent);
-
-            textarea.value = '';
-            this.clearAttachedFilePaths();
-            this._clearPersistedDraft();
         };
 
         submitBtn.addEventListener('click', () => {
@@ -2899,8 +3159,7 @@ class AgentInput extends HTMLElement {
                 }
                 this.toggleSpeechInput(textarea, speechBtn, {
                     isBlocked: () => this.isModelNotSelected && !this.searchMode,
-                    idlePlaceholder: this.getInputPlaceholder(),
-                    recordingPlaceholder: this.t('renderer.agentInput.recording.listening')
+                    idlePlaceholder: this.getInputPlaceholder()
                 });
             });
         }
@@ -3111,180 +3370,12 @@ class AgentInput extends HTMLElement {
         const textarea = this.querySelector('#agent-input-textarea');
         this.toggleSpeechInput(textarea, speechBtn, {
             isBlocked: () => this.isModelNotSelected && !this.searchMode,
-            idlePlaceholder: this.getInputPlaceholder(),
-            recordingPlaceholder: this.t('renderer.agentInput.recording.listening')
+            idlePlaceholder: this.getInputPlaceholder()
         });
-    }
-
-    fillSpeechTextInInput(textarea, text, options = {}) {
-        const trimmed = (text || '').trim();
-        const base = (this._speechBaseText || '').trim();
-        if (trimmed) {
-            textarea.value = base ? `${base} ${trimmed}` : trimmed;
-        } else if (!options.interim) {
-            textarea.value = base;
-        }
-        textarea.classList.toggle('speech-interim', !!options.interim && !!trimmed);
-        this.ensureInputExpanded();
-        textarea.dispatchEvent(new Event('input', { bubbles: true }));
-        textarea.focus();
-        const len = textarea.value.length;
-        textarea.setSelectionRange(len, len);
-        this.updateSendButtonState();
-    }
-
-    _safeSpeechCleanup(textarea, speechBtn, idlePlaceholder) {
-        // 每个操作独立 try-catch，确保一个失败不影响其他清理
-        try {
-            this.speechRecording = false;
-        } catch {
-            /* ignore */
-        }
-        try {
-            this._speechStopping = false;
-        } catch {
-            /* ignore */
-        }
-        try {
-            this.speechSession?.release().catch(() => {});
-        } catch {
-            /* ignore */
-        }
-        this.speechSession = null;
-        try {
-            speechBtn?.classList.remove('speech-recording');
-        } catch {
-            /* ignore */
-        }
-        try {
-            speechBtn && (speechBtn.title = '语音输入（点击开始，再次点击结束）');
-        } catch {
-            /* ignore */
-        }
-        try {
-            const ph = idlePlaceholder || this.getInputPlaceholder();
-            textarea.placeholder = ph;
-            const overlay = this.querySelector('#agent-input-placeholder');
-            if (overlay) overlay.innerHTML = this.buildPlaceholderHTML();
-        } catch {
-            /* ignore */
-        }
-        try {
-            textarea.classList.remove('speech-interim');
-        } catch {
-            /* ignore */
-        }
-        try {
-            this.updateInputState();
-        } catch {
-            /* ignore */
-        }
-    }
-
-    stopSpeechPreviewPolling() {
-        if (this._speechPollTimer) {
-            clearInterval(this._speechPollTimer);
-            this._speechPollTimer = null;
-        }
-    }
-
-    startSpeechPreviewPolling(textarea, speechBtn, options = {}) {
-        this.stopSpeechPreviewPolling();
-        this._speechPollTimer = setInterval(async () => {
-            if (!this.speechRecording || !this.speechSession) {
-                return;
-            }
-            try {
-                const result = await this.speechSession.peek();
-                if (result) {
-                    if (result.content) {
-                        this.fillSpeechTextInInput(textarea, result.content, { interim: true });
-                    }
-                    if (result.finished) {
-                        // ASR 引擎判定用户已停止说话，自动结束录音
-                        this.stopSpeechPreviewPolling();
-                        try {
-                            const finalText = await this.speechSession.stop();
-                            if (finalText) {
-                                this.fillSpeechTextInInput(textarea, finalText, { interim: false });
-                            }
-                        } catch (err) {
-                            console.error('[speech] auto-stop failed:', err);
-                        } finally {
-                            this.stopSpeechPreviewPolling();
-                            this._safeSpeechCleanup(textarea, speechBtn, options.idlePlaceholder);
-                        }
-                    }
-                }
-            } catch {
-                /* ignore poll errors */
-            }
-        }, 200);
-    }
-
-    async toggleSpeechInput(textarea, speechBtn, options = {}) {
-        const { isBlocked = () => false, idlePlaceholder = '', recordingPlaceholder = '' } = options;
-
-        if (!textarea) {
-            return;
-        }
-
-        // 如果已经在录制中，优先处理停止（不受 isBlocked 限制）
-        if (this.speechRecording) {
-            if (this._speechStopping) return;
-            this._speechStopping = true;
-            this.stopSpeechPreviewPolling();
-
-            try {
-                const text = await this.speechSession.stop();
-                if (text) {
-                    this.fillSpeechTextInInput(textarea, text, { interim: false });
-                } else {
-                    this.fillSpeechTextInInput(textarea, '', { interim: false });
-                }
-            } catch (err) {
-                console.error('[speech] stop failed:', err);
-            } finally {
-                this.stopSpeechPreviewPolling();
-                this._safeSpeechCleanup(textarea, speechBtn, idlePlaceholder);
-            }
-            return;
-        }
-
-        // 非录音状态，检查是否被阻止
-        if (isBlocked()) {
-            return;
-        }
-
-        // 开始录制
-        try {
-            const kit = await bridgeProxy.getSpeechKit();
-            if (!(await kit.available())) {
-                return;
-            }
-            await kit.initialize(await getConfiguredSpeechLocale());
-            await kit.start();
-            this.speechSession = kit;
-            this.speechRecording = true;
-            this._speechBaseText = textarea.value;
-            speechBtn?.classList.add('speech-recording');
-            speechBtn.title = this.t('renderer.agentInput.recording.stopTitle');
-            const recordingText = recordingPlaceholder || this.t('renderer.agentInput.recording.listening');
-            textarea.placeholder = recordingText;
-            const overlay = this.querySelector('#agent-input-placeholder');
-            if (overlay) overlay.textContent = recordingText;
-            textarea.classList.add('speech-interim');
-            this.updateInputState();
-            this.startSpeechPreviewPolling(textarea, speechBtn, options);
-        } catch (err) {
-            console.error('[speech] start failed:', err);
-            this.speechSession?.release().catch(() => {});
-            this.speechSession = null;
-        }
     }
 }
 
-class ApplicationAgentInput extends HTMLElement {
+class ApplicationAgentInput extends SpeechAgentInput {
     /**
      * 这个组件用于显示嵌入在应用之中的悬浮AI输入框
      */
@@ -3301,17 +3392,10 @@ class ApplicationAgentInput extends HTMLElement {
          * @type {function | null}
          */
         this.onStopCallback = null;
-        this.speechSession = null;
-        this.speechRecording = false;
-        this._speechStopping = false;
-        this._speechBaseText = '';
-        this._speechPollTimer = null;
     }
 
     disconnectedCallback() {
-        this.stopSpeechPreviewPolling();
-        this.speechSession?.release().catch(() => {});
-        this.speechSession = null;
+        this.releaseSpeechInput();
     }
 
     /**
@@ -3466,7 +3550,9 @@ class ApplicationAgentInput extends HTMLElement {
         if (speechBtn) {
             speechBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
-                this.toggleSpeechInput(textarea, speechBtn);
+                this.toggleSpeechInput(textarea, speechBtn, {
+                    isBlocked: () => this.taskStatus === 'running'
+                });
             });
         }
 
@@ -3516,7 +3602,7 @@ class ApplicationAgentInput extends HTMLElement {
 
         textarea.addEventListener('keydown', (event) => {
             // 如果正在输入法组字过程中，直接返回，不执行提交逻辑
-            if (event.isComposing || event.keyCode === 229) {
+            if (event.isComposing || event.keyCode === 229 || this.speechRecording) {
                 return;
             }
 
@@ -3531,8 +3617,6 @@ class ApplicationAgentInput extends HTMLElement {
                 });
                 this.dispatchEvent(submitEvent);
                 textarea.value = '';
-                this.autoResizeTextarea(textarea);
-                this._clearPersistedDraft();
             }
         });
 
@@ -3557,133 +3641,6 @@ class ApplicationAgentInput extends HTMLElement {
         const content = this.querySelector('#input-content');
         container?.classList.add('expanded');
         content?.classList.add('expanded');
-    }
-
-    /**
-     * 将识别文字写入输入框并展示
-     * @param {HTMLInputElement} textarea
-     * @param {string} text
-     * @param {{ interim?: boolean }} [options]
-     */
-    fillSpeechTextInInput(textarea, text, options = {}) {
-        const trimmed = (text || '').trim();
-        const base = (this._speechBaseText || '').trim();
-        if (trimmed) {
-            textarea.value = base ? `${base} ${trimmed}` : trimmed;
-        } else if (!options.interim) {
-            textarea.value = base;
-        }
-        textarea.classList.toggle('speech-interim', !!options.interim && !!trimmed);
-        this.ensureInputExpanded();
-        textarea.dispatchEvent(new Event('input', { bubbles: true }));
-        textarea.focus();
-        const len = textarea.value.length;
-        textarea.setSelectionRange(len, len);
-    }
-
-    stopSpeechPreviewPolling() {
-        if (this._speechPollTimer) {
-            clearInterval(this._speechPollTimer);
-            this._speechPollTimer = null;
-        }
-    }
-
-    /**
-     * 录音过程中轮询中间结果，实时显示在输入框
-     * @param {HTMLInputElement} textarea
-     */
-    startSpeechPreviewPolling(textarea) {
-        this.stopSpeechPreviewPolling();
-        this._speechPollTimer = setInterval(async () => {
-            if (!this.speechRecording || !this.speechSession) {
-                return;
-            }
-            try {
-                const partial = await this.speechSession.peek();
-                if (partial) {
-                    this.fillSpeechTextInInput(textarea, partial, { interim: true });
-                }
-            } catch {
-                /* ignore poll errors */
-            }
-        }, 200);
-    }
-
-    /**
-     * 切换语音识别：首次点击开始，再次点击结束并填入输入框
-     * @param {HTMLInputElement | null} textarea
-     * @param {HTMLButtonElement | null} speechBtn
-     */
-    async toggleSpeechInput(textarea, speechBtn) {
-        if (!textarea || this.taskStatus === 'running') {
-            return;
-        }
-
-        if (!isSpeechInputAvailable()) {
-            window.notificationAPI?.sendNotification?.(
-                'warning',
-                '语音输入',
-                '当前环境不可用',
-                '请确认已授予麦克风权限，或使用支持语音识别的浏览器。'
-            );
-            return;
-        }
-
-        if (!this.speechSession) {
-            this.speechSession = createSpeechSession();
-        }
-        if (!this.speechSession) {
-            return;
-        }
-
-        if (!this.speechRecording) {
-            try {
-                this._speechBaseText = textarea.value;
-                this.ensureInputExpanded();
-                await this.speechSession.start();
-                this.speechRecording = true;
-                speechBtn?.classList.add('speech-recording');
-                speechBtn.title = this.t('renderer.agentInput.recording.endTitle');
-                textarea.placeholder = this.t('renderer.agentInput.recording.listening');
-                textarea.classList.add('speech-interim');
-                this.startSpeechPreviewPolling(textarea);
-            } catch (err) {
-                console.error('[speech] start failed:', err);
-                window.notificationAPI?.sendNotification?.(
-                    'error',
-                    '语音输入',
-                    '无法开始录音',
-                    err?.message || String(err)
-                );
-            }
-            return;
-        }
-
-        if (this._speechStopping) {
-            return;
-        }
-        this._speechStopping = true;
-        this.stopSpeechPreviewPolling();
-
-        try {
-            const text = await this.speechSession.stop();
-            if (text) {
-                this.fillSpeechTextInInput(textarea, text, { interim: false });
-            } else {
-                this.fillSpeechTextInInput(textarea, '', { interim: false });
-                window.notificationAPI?.sendNotification?.('info', '语音输入', '未识别到内容', '请靠近麦克风重试。');
-            }
-        } catch (err) {
-            console.error('[speech] stop failed:', err);
-            window.notificationAPI?.sendNotification?.('error', '语音输入', '识别失败', err?.message || String(err));
-        } finally {
-            this._speechStopping = false;
-            this.speechRecording = false;
-            speechBtn?.classList.remove('speech-recording');
-            speechBtn.title = '语音输入（点击开始，再次点击结束）';
-            textarea.placeholder = '告诉我你想做什么…';
-            textarea.classList.remove('speech-interim');
-        }
     }
 }
 

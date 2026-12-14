@@ -9,18 +9,18 @@ import { getTaskSessionMemoryPath } from '../../../main/utils/setting.js';
 type RenderCache = Map<string, { content: string; rendered: string }>;
 const taskId = 'shared-session-memory-display';
 const source = ts.createSourceFile(
-    'main.ts',
-    readFileSync(new URL('../../../main/main.ts', import.meta.url), 'utf8'),
+    'task-manager.ts',
+    readFileSync(new URL('../../../main/handlers/task-manager.ts', import.meta.url), 'utf8'),
     ts.ScriptTarget.Latest,
     true
 );
 
-function loadElectronHandler(cache: RenderCache) {
+function loadElectronHandler(cache: RenderCache, isLoaded = () => true) {
     let handler: ts.Expression | undefined;
     const visit = (node: ts.Node) => {
         if (
             ts.isCallExpression(node) &&
-            node.expression.getText(source) === 'ipcMain.handle' &&
+            node.expression.getText(source) === 'register' &&
             ts.isStringLiteral(node.arguments[0]) &&
             node.arguments[0].text === 'taskManager:getSessionMemory'
         ) {
@@ -37,6 +37,7 @@ function loadElectronHandler(cache: RenderCache) {
         {
             ...memory,
             parseMarkdownSafe,
+            globalState: { taskManagerState: { peekTask: () => ({ _fullyLoaded: isLoaded() }) } },
             sessionMemoryRenderCache: cache
         }
     ) as (_event: object, taskId: string) => Promise<unknown>;
@@ -109,6 +110,17 @@ describe('shared session memory display', () => {
 
         await memory.writeTaskSessionMemory(taskId, memory.DEFAULT_SESSION_MEMORY_TEMPLATE);
         expect(await invoke({}, taskId)).toEqual({ status: 'ok', data: null });
+        expect(cache.has(taskId)).toBe(false);
+    });
+
+    test('a disk read that finishes after eviction does not keep rendered history in the host cache', async () => {
+        let isLoaded = true;
+        const invoke = loadElectronHandler(cache, () => isLoaded);
+        await memory.writeTaskSessionMemory(taskId, '# Available on disk');
+
+        const response = invoke({}, taskId);
+        isLoaded = false;
+        expect(await response).toMatchObject({ status: 'ok', data: { raw: '# Available on disk' } });
         expect(cache.has(taskId)).toBe(false);
     });
 });

@@ -132,6 +132,7 @@ class RecommendationPanel extends HTMLElement {
     private _userLeftSearchTabExplicitly = false;
     private _packUnsubscribe?: () => void;
     private _settingUnsubscribe?: () => void;
+    private _categoryFooters = new Map<string, HTMLElement>();
 
     constructor() {
         super();
@@ -169,6 +170,22 @@ class RecommendationPanel extends HTMLElement {
             this._activeCategoryId = data.categories[0].id;
         }
         this.render();
+    }
+
+    setCategoryFooter(categoryId: string, footer: HTMLElement | null): void {
+        if (footer) this._categoryFooters.set(categoryId, footer);
+        else this._categoryFooters.delete(categoryId);
+        this._renderCategoryFooter();
+    }
+
+    private _renderCategoryFooter(): void {
+        const container = this.querySelector<HTMLElement>('[data-category-footer]');
+        if (!container) return;
+        const footer = this._categoryFooters.get(this._activeCategoryId);
+        if (container.firstElementChild !== (footer ?? null)) {
+            container.replaceChildren(...(footer ? [footer] : []));
+        }
+        container.hidden = !footer;
     }
 
     private _applyDefaultLocale(locale: string): void {
@@ -241,6 +258,7 @@ class RecommendationPanel extends HTMLElement {
     }
 
     private _renderItems(): void {
+        this._renderCategoryFooter();
         const contentContainer = this.querySelector<HTMLElement>('.rec-scroll');
         if (!contentContainer) return;
 
@@ -460,7 +478,7 @@ class RecommendationPanel extends HTMLElement {
 
         <div class="rec-panel ${this._temporarySearch ? 'rec-panel-search' : ''}">
             <nav class="rec-nav">${navHTML}</nav>
-            <div class="rec-content"><div class="rec-scroll"></div></div>
+            <div class="rec-content"><div class="rec-scroll"></div><div class="rec-footer" data-category-footer hidden></div></div>
         </div>
         `;
 

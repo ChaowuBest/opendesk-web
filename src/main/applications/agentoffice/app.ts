@@ -181,7 +181,7 @@ export function getFlowReferencedTaskContext(message?: AgentFlowMessage): FlowRe
 export function createFlowReplyHandler(options: {
     flowId: string;
     staffId: string;
-    task: Pick<TaskState, 'task_id' | 'getTurnGeneration'>;
+    task: Pick<TaskState, 'task_id' | 'getTurnGeneration' | 'markUserVisibleReply'>;
     expectedGeneration: number;
     visibleMessages?: readonly AgentFlowMessage[];
     isInvalidated: (turnKey: string) => boolean;
@@ -226,6 +226,8 @@ export function createFlowReplyHandler(options: {
             referenced?.id
         );
         options.markReplied(turnKey, messageId);
+        // Flow 回复同样是工具型可见回复：避免终止检查把本轮判为中断并强制续跑
+        replyTask.markUserVisibleReply();
     };
 }
 
@@ -1110,8 +1112,8 @@ export class AgentOfficeApplication extends BaseApplication {
             const manager = GlobalState.getInstance().taskManagerState;
             const records = await this.callAgentOfficeWorker<StaffTaskRecord[]>('readTasks', staffId);
             const busy = records.some((record) => {
-                const task = manager.getTask(record.task_id);
-                return task && ['running', 'waiting'].includes(task.task_status);
+                const status = manager.getTaskStatus(record.task_id);
+                return status === 'running' || status === 'waiting';
             });
             if (busy) return { status: 'busy', completion: Promise.resolve() };
             const detail = await this.callAgentOfficeWorker<StaffDetail>('getStaffDetail', staffId);
@@ -1142,7 +1144,8 @@ export class AgentOfficeApplication extends BaseApplication {
                         name: snapshot.flow.name,
                         staff: detail.name
                     }),
-                    internal: true
+                    internal: true,
+                    background: trigger !== 'user'
                 });
                 task.model = detail.model;
                 const configuredModel = Setting.getInstance().getData().default_model;
@@ -1806,7 +1809,9 @@ export class AgentOfficeApplication extends BaseApplication {
         this.validateMessageInput(input);
 
         const taskManager = GlobalState.getInstance().taskManagerState;
-        const scheduledTaskInProgress = Boolean(findRunningStaffTaskBySource(detail.tasks, taskManager, 'scheduled'));
+        const scheduledTaskInProgress = detail.tasks.some(
+            (record) => record.source === 'scheduled' && taskManager.getTaskStatus(record.task_id) === 'running'
+        );
         const selection = acquireStaffTaskForMessage(detail.tasks, taskManager, taskNameFor(input), (_task, key) => {
             this.suppressedTurns.add(key);
             this.invalidatedTurns.add(key);
@@ -1929,6 +1934,9 @@ export class AgentOfficeApplication extends BaseApplication {
                     );
                     await this.linkMessageToTask(staffId, replyTask.task_id, reply.id);
                     this.repliedTurns.add(turnKey);
+                    // 工具型可见回复：让 beforeFinishTurn 知道本轮已回复用户，
+                    // 不再把「assistant 末尾无文本」判为中断并强制续跑（重复回复循环）
+                    replyTask.markUserVisibleReply();
                 },
                 getHistory: async (query: HistoryQuery) =>
                     await this.callAgentOfficeWorker('getHistory', staffId, query)
@@ -2080,7 +2088,8 @@ export class AgentOfficeApplication extends BaseApplication {
             if (!detail.enabled || this.schedulerStopping) return undefined;
             const task = GlobalState.getInstance().taskManagerState.createTask(undefined, {
                 taskName: `${appT('agentoffice.taskPrefix')} ${appT('agentoffice.task.scheduledName')}`,
-                internal: true
+                internal: true,
+                background: true
             });
             const record: StaffTaskRecord = {
                 task_id: task.task_id,
@@ -2144,6 +2153,9 @@ export class AgentOfficeApplication extends BaseApplication {
             for (const record of records) {
                 if (record.flow_batch_id || !['running', 'waiting'].includes(record.status)) continue;
                 const task = taskManager.getTask(record.task_id);
+                if (record.source === 'scheduled' && task) {
+                    taskManager.scheduleBackgroundTaskMemoryRelease(task);
+                }
                 if ((record.source ?? 'user') === 'scheduled' && task?.task_status === 'waiting') {
                     this.enqueueScheduledTask(
                         staff.id,

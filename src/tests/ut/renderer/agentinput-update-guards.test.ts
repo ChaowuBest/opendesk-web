@@ -86,6 +86,33 @@ describe('agent-input repeated setter guards', () => {
         return { input, textarea };
     }
 
+    test('detaches the document click listener and restores it on reconnection', () => {
+        const { input } = setupInput();
+        const agentInput = input as typeof input & {
+            autocompleteOpen: boolean;
+            closeAutocompletePanel: () => void;
+        };
+        const closeAutocompletePanel = jest.spyOn(agentInput, 'closeAutocompletePanel');
+        const clickOutside = () => document.body.dispatchEvent(new Event('click', { bubbles: true }));
+
+        document.body.appendChild(input);
+        agentInput.autocompleteOpen = true;
+        clickOutside();
+        expect(closeAutocompletePanel).toHaveBeenCalledTimes(1);
+
+        input.remove();
+        closeAutocompletePanel.mockClear();
+        agentInput.autocompleteOpen = true;
+        clickOutside();
+        expect(closeAutocompletePanel).not.toHaveBeenCalled();
+
+        document.body.appendChild(input);
+        agentInput.autocompleteOpen = true;
+        clickOutside();
+        expect(closeAutocompletePanel).toHaveBeenCalledTimes(1);
+        input.remove();
+    });
+
     test('setDisabled 同值重复调用不再触发 updateInputState', () => {
         const { input } = setupInput();
         const spy = jest.spyOn(input, 'updateInputState');

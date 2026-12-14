@@ -295,9 +295,13 @@ describe('shared settings application', () => {
 });
 
 test('Electron adds resolved locale to the shared save result and supplies the theme adapter', async () => {
-    const source = readFileSync(new URL('../../../main/main.ts', import.meta.url), 'utf8');
-    const start = source.indexOf("ipcMain.handle('setting:saveSettingObject'");
-    const end = source.indexOf('ipcMain.handle(', start + 1);
+    const mainSource = readFileSync(new URL('../../../main/main.ts', import.meta.url), 'utf8');
+    expect(mainSource).toContain('applyTheme: () => getMainThemeService().applyFromSettings()');
+    expect(mainSource).toContain('getPreferredSystemLanguages: getPreferredSystemLanguagesForLocale');
+
+    const source = readFileSync(new URL('../../../main/handlers/setting.ts', import.meta.url), 'utf8');
+    const start = source.indexOf("register('setting:saveSettingObject'");
+    const end = source.indexOf("register('", start + 1);
     const stored = { debug: { experimental_features: { account: true } } };
     const handle = jest.fn();
     const applyTheme = jest.fn();
@@ -316,12 +320,12 @@ test('Electron adds resolved locale to the shared save result and supplies the t
         ts.transpileModule(source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
             .outputText,
         {
-            ipcMain: { handle },
+            register: handle,
             Setting: { getInstance: () => ({ getData: () => stored }) },
             getSettingsForSave,
             saveSettingObject: save,
-            getPreferredSystemLanguagesForLocale: () => ['zh-CN'],
-            getMainThemeService: () => ({ applyFromSettings: applyTheme }),
+            getPreferredSystemLanguages: () => ['zh-CN'],
+            applyTheme,
             rendererSettingsSnapshot: (data: object) => ({ ...data, resolved_locale: 'zh-cn' })
         }
     );

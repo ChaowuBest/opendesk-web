@@ -49,6 +49,19 @@ describe('task removal releases BrowserController registry entries (issue #122)'
         expect(BrowserManager.getController(task.task_id)).toBeUndefined();
     });
 
+    test('evicting a finished task releases its controller without deleting its history', () => {
+        const manager = createManager();
+        const task = createTaskInManager(manager);
+        task.task_status = 'stopped';
+        manager.saveSync();
+        const original = BrowserManager.getOrCreateController(task.task_id, null);
+
+        expect(manager.requestTaskMemoryRelease(task)).toBe(true);
+        expect(BrowserManager.getController(task.task_id)).toBeUndefined();
+        expect(manager.getTask(task.task_id)?.task_status).toBe('stopped');
+        expect(BrowserManager.getOrCreateController(task.task_id, null)).not.toBe(original);
+    });
+
     test('removeTask recursively removes controllers of child tasks', () => {
         const manager = createManager();
         const parent = createTaskInManager(manager);

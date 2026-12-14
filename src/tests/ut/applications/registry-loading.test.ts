@@ -2,6 +2,7 @@ import { describe, expect, jest, test } from '@jest/globals';
 import { BaseApplication } from '../../../main/applications/base.js';
 import { ApplicationRegistry } from '../../../main/applications/registry.js';
 import { AgentRegistry } from '../../../main/aikernel/agents/registry.js';
+import { logger } from '../../../main/utils/logger.js';
 
 class DeferredApplication extends BaseApplication {
     loadCount = 0;
@@ -23,6 +24,63 @@ class DeferredApplication extends BaseApplication {
 }
 
 describe('ApplicationRegistry full loading barrier', () => {
+    test('limits the task view wait without resolving the shared readiness promises', async () => {
+        const originalApplications = ApplicationRegistry.applications;
+        const registry = ApplicationRegistry as any;
+        const originalPromise = registry.fullyLoadedPromise;
+        const originalApplicationPromises = registry.applicationLoadPromises;
+        let release!: () => void;
+        const slow = new DeferredApplication(new Promise<void>((resolve) => (release = resolve)));
+        const fast = new DeferredApplication(Promise.resolve());
+        const warn = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+        jest.useFakeTimers();
+        try {
+            ApplicationRegistry.applications = new Map([
+                ['slow-app', slow],
+                ['fast-app', fast]
+            ]);
+            registry.fullyLoadedPromise = undefined;
+            registry.applicationLoadPromises = new Map();
+
+            const ready = ApplicationRegistry.ensureFullyLoaded();
+            const appReady = ApplicationRegistry.ensureApplicationLoaded('slow-app');
+            const fullyLoaded = jest.fn();
+            const appLoaded = jest.fn();
+            void ready.then(fullyLoaded);
+            void appReady.then(appLoaded);
+            const viewReady = jest.fn();
+            const viewWait = ApplicationRegistry.waitForTaskViewResources().then(viewReady);
+
+            await jest.advanceTimersByTimeAsync(3000);
+            expect(warn).toHaveBeenCalledTimes(1);
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining('slow-app'));
+            expect(viewReady).not.toHaveBeenCalled();
+
+            await jest.advanceTimersByTimeAsync(2000);
+            await viewWait;
+            expect(warn).toHaveBeenCalledTimes(2);
+            expect(warn).toHaveBeenLastCalledWith(expect.stringContaining('pending applications: [slow-app]'));
+            expect(ApplicationRegistry.ensureFullyLoaded()).toBe(ready);
+            expect(ApplicationRegistry.ensureApplicationLoaded('slow-app')).toBe(appReady);
+            expect(fullyLoaded).not.toHaveBeenCalled();
+            expect(appLoaded).not.toHaveBeenCalled();
+
+            release();
+            await Promise.all([ready, appReady]);
+            expect(fullyLoaded).toHaveBeenCalledTimes(1);
+            expect(appLoaded).toHaveBeenCalledTimes(1);
+            expect(slow.loadCount).toBe(1);
+        } finally {
+            release();
+            await ApplicationRegistry.ensureFullyLoaded();
+            ApplicationRegistry.applications = originalApplications;
+            registry.fullyLoadedPromise = originalPromise;
+            registry.applicationLoadPromises = originalApplicationPromises;
+            jest.useRealTimers();
+            warn.mockRestore();
+        }
+    });
+
     test('shares one loading promise across concurrent and later callers', async () => {
         const originalApplications = ApplicationRegistry.applications;
         const originalPromise = (ApplicationRegistry as any).fullyLoadedPromise;

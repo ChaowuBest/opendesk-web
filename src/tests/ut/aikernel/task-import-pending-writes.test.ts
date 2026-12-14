@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { jest } from '@jest/globals';
+import { pauseTaskFileWrite } from '../../pause-task-file-write.js';
 import { TaskManagerState, TaskState } from '../../../main/aikernel/states/tasks.js';
 import { setCustomOpendeskDirectory } from '../../../main/utils/setting.js';
 
@@ -27,6 +28,36 @@ describe('import waits for all in-progress saves', () => {
         fs.rmSync(directory, { recursive: true, force: true });
     });
 
+    test('holds the shared index lock through import promotion and rollback', async () => {
+        const manager = new TaskManagerState();
+        const imported = new TaskState(manager);
+        const taskDirectory = path.join(directory, 'tasks');
+        const taskFile = path.join(taskDirectory, `${imported.task_id}.json`);
+        const indexFile = path.join(taskDirectory, 'task_list.json');
+        const lock = `${indexFile}.lock`;
+        const rename = fs.renameSync.bind(fs);
+        const unlink = fs.unlinkSync.bind(fs);
+        const lockDuringPromotion: boolean[] = [];
+        const lockDuringRollback: boolean[] = [];
+        jest.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+            if (to === taskFile) lockDuringPromotion.push(fs.existsSync(lock));
+            if (to === indexFile) throw Object.assign(new Error('cannot publish index'), { code: 'EPERM' });
+            rename(from, to);
+        });
+        jest.spyOn(fs, 'unlinkSync').mockImplementation((file) => {
+            if (file === taskFile) lockDuringRollback.push(fs.existsSync(lock));
+            unlink(file);
+        });
+
+        await expect(manager.commitImportedTasks([imported])).rejects.toMatchObject({
+            stage: 'writeIndex'
+        });
+        expect(lockDuringPromotion).toEqual([true]);
+        expect(lockDuringRollback).toEqual([true]);
+        expect(manager.peekTask(imported.task_id)).toBeUndefined();
+        expect(fs.existsSync(taskFile)).toBe(false);
+    });
+
     test.each(['flush', 'timer'] as const)(
         'waits for an older %s writer and preserves the imported index',
         async (source) => {
@@ -42,37 +73,25 @@ describe('import waits for all in-progress saves', () => {
             manager.tasks.push(existing);
             manager.saveSync();
             existing._dirty = true;
-            const entered = deferred();
-            const release = deferred();
             const taskDirectory = path.join(directory, 'tasks');
             const indexPath = path.join(taskDirectory, 'task_list.json');
-            const rename = fs.promises.rename;
-            let holdFirstIndex = true;
-            jest.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
-                if (holdFirstIndex && to === indexPath) {
-                    holdFirstIndex = false;
-                    entered.resolve();
-                    await release.promise;
-                }
-                return rename(from, to);
-            });
-            let background: Promise<void>;
+            const taskPath = path.join(taskDirectory, `${existing.task_id}.json`);
+            const write = pauseTaskFileWrite(taskPath);
+            let background: Promise<void> | undefined;
             if (source === 'flush') {
                 background = manager.flushAllPendingSaves();
             } else {
                 manager.save();
                 jest.advanceTimersByTime(2000);
-                background = (manager as any)._lastWritePromise;
             }
             let importing: Promise<void> | undefined;
             try {
-                await entered.promise;
+                await write.reached;
                 if (source === 'timer') {
-                    // Finish a newer timer write first, reproducing the overwritten last-write pointer.
+                    // A second timer starts a write while the older task file commit is still in flight.
                     existing.task_name = 'updated';
                     existing.persistLater();
                     jest.advanceTimersByTime(2000);
-                    await (manager as any)._lastWritePromise;
                 }
                 const imported = new TaskState(manager);
                 imported.task_name = 'imported';
@@ -86,7 +105,9 @@ describe('import waits for all in-progress saves', () => {
                 // 暂存完成后只需让提交前的微任务执行。检查实际文件发布，避免等待异步暂存清理。
                 await setImmediate();
                 expect(fs.existsSync(path.join(taskDirectory, `${imported.task_id}.json`))).toBe(false);
-                release.resolve();
+                // The fake clock has fired both save timers. Let Windows rename retries run on the real clock.
+                if (source === 'timer') jest.useRealTimers();
+                write.resume();
                 await Promise.all([background, importing]);
                 const index = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
                 expect(index.map((item: any) => item.task_name)).toEqual([
@@ -94,11 +115,10 @@ describe('import waits for all in-progress saves', () => {
                     'imported'
                 ]);
             } finally {
-                release.resolve();
-                await Promise.allSettled([background, ...(importing ? [importing] : [])]);
-                if (source === 'timer') {
-                    jest.clearAllTimers();
-                }
+                if (source === 'timer') jest.useRealTimers();
+                write.resume();
+                await Promise.allSettled([background, importing, manager.flushAllPendingSaves()]);
+                write.restore();
             }
         }
     );

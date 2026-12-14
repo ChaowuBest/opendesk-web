@@ -17,10 +17,6 @@ export const zhCn: Record<string, string> = {
     'knowledgebase.list.failed': '加载失败',
     'knowledgebase.list.loaded': '已获取知识库列表',
     'card.results': '${count} 条结果',
-    'card.loading': '加载知识库列表...',
-    'card.failed': '加载失败',
-    'card.empty': '暂无知识库',
-    'card.loaded': '已获取知识库列表',
     'app.name': '知识库',
     'kb.retrieve.name': toolNames['tools.retrieveFromKnowledgeBase.name'],
     'kb.ask.name': toolNames['tools.askKnowledgeBase.name']

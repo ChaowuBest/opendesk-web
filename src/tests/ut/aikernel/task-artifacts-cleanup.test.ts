@@ -12,7 +12,7 @@ import { getTaskArtifactDirectory, getTaskDirectory, setCustomOpendeskDirectory 
  * 删除任务的产物清理（图片 / 工具结果 / session-memory / legacy 目录）：
  * - 正常删除路径（removeTask / clearAllTasks）必须连带清理 artifacts/<taskId>/ 整棵树；
  * - 扩展 dispose 抛错不得阻断文件清理（cleanup 尽力而为语义）；
- * - 散落任务 json（不在索引中）由 cleanupOldTaskFiles 连同产物一起兜底清理；
+ * - clearAllTasks 同时清理散落任务 json（不在索引中）及其产物；
  * - fork 的工具结果产物 copy-on-fork：源任务删除后 fork 仍自洽可读。
  */
 
@@ -88,7 +88,7 @@ describe('task artifacts cleanup on delete', () => {
         manager.tasks.push(task);
         plantArtifacts('cleanup-dispose-throw');
         jest.spyOn(task.extensions, 'notifyLifecycle').mockImplementation((event) => {
-            // 只对 dispose 抛错：钉死 cleanup() 对 dispose 通知的隔离；
+            // 只对 dispose 抛错，验证扩展释放失败时仍会清理文件；
             // removeTask 会先触发 stop() 的 'stop' 通知，那里不在本次修复范围
             if (event.type === 'dispose') {
                 throw new Error('extension disposed with an error');
@@ -165,7 +165,7 @@ describe('task artifacts cleanup on delete', () => {
         );
 
         // 源任务删除后，fork 引用仍完整可读（自洽）
-        source.cleanup();
+        expect(manager.removeTask(source.task_id)).toEqual([source.task_id]);
         expectArtifactsGone('fork-source');
         expect(fs.existsSync(path.join(directory, forkedRelativePath))).toBe(true);
     });

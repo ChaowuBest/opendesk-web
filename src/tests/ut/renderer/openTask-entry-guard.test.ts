@@ -3,7 +3,7 @@
 // 统一回退到主页语义，避免其创建 task_id 非法的 task-view 后 getFullTask 报
 // "task undefined not found" 卡白屏（主页首条消息 bug 的同类防御）。
 // 测试参照 startup-shell.test.ts：vm 抽取 index.html 内联脚本，注入最小宿主桩。
-import { describe, expect, test } from '@jest/globals';
+import { describe, expect, jest, test } from '@jest/globals';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
@@ -49,10 +49,9 @@ function makeElementStub(tag: string, createdViews: any[]): any {
         el.isConnected = true;
         el.markViewShown = () => undefined;
         el.reloadCount = 0;
-        el.reload = () => {
-            el.reloadCount += 1;
-            return Promise.resolve();
-        };
+        el.refreshTaskMemoryIfNeeded = jest.fn(async (_signal, reloadSnapshot) => {
+            if (reloadSnapshot) el.reloadCount += 1;
+        });
         createdViews.push(el);
     }
     return el;
@@ -265,6 +264,17 @@ describe('index.html openTask entry guard', () => {
         expect(shell.mainSidebarStub.revealOptions.openedAt).toEqual(expect.any(Number));
     });
 
+    test('reopening the visible task asks its view to check whether the main process still has the conversation', async () => {
+        const createdViews: any[] = [];
+        const shell = makeShell(createdViews, []);
+        await shell.openTask('visible-task');
+        const refresh = jest.fn(async () => undefined);
+        createdViews[0].refreshTaskMemoryIfNeeded = refresh;
+
+        await shell.openTask('visible-task');
+        expect(refresh).toHaveBeenCalledTimes(1);
+    });
+
     test('重复点击当前已打开的任务仍刷新最近访问时间', async () => {
         const createdViews: any[] = [];
         const errors: string[] = [];
@@ -296,6 +306,7 @@ describe('index.html openTask entry guard', () => {
         await (shell as any).openTask('task_bg_1');
 
         expect(createdViews[0].reloadCount).toBe(1);
+        expect(createdViews[0].refreshTaskMemoryIfNeeded).toHaveBeenCalledWith(expect.anything(), true);
         const loadingCount = createdElements.filter((el) => el.tagName === 'content-loading-view').length;
         expect(loadingCount).toBe(3);
     });

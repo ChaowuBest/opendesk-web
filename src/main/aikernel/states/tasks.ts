@@ -98,6 +98,9 @@ import { AgentRegistry } from '../agents/registry.js';
 import { assertAttachmentFilePathsSupported, UnsupportedAttachmentFileTypeError } from '../attachment-support.js';
 import { TaskExtensionManager } from '../task-extension.js';
 import type { TaskManagerState } from '../task/manager.js';
+import { isTaskIndexLocked } from '../task/index-lock.js';
+import { clearTaskDeletionMarker, isTaskDeletionMarked, recordFailedTaskDeletion } from '../task/deletion-marker.js';
+import { removeWaitingTaskMarkers } from '../task/waiting-task-protection.js';
 import {
     serializeTask,
     serializeTaskSimplified,
@@ -122,7 +125,8 @@ import {
     processTaskCompletion,
     isLLMRetryDelayPendingForTask,
     skipRetryDelayForTask,
-    sendRetryFeedbackForTask
+    sendRetryFeedbackForTask,
+    type TurnInterruptFeedback
 } from '../task/completion.js';
 export type {
     DiffLine,
@@ -196,8 +200,18 @@ export interface TaskCompactResult {
     summary?: string;
 }
 
+type TaskSubmissionResult =
+    | { status: 'ok'; supplementId?: string }
+    | { status: 'error'; messageKey: string; messageArgs?: Record<string, unknown> };
+
+export const TASK_VIEW_HEARTBEAT_TIMEOUT_MS = 5 * 60_000;
+const MAX_CONSECUTIVE_DEGENERATION = 3;
+
 export class BaseTaskUpdateSubscriber {
     subscription_id: string = crypto.randomUUID();
+    keepsTaskMemoryLoaded = false;
+    taskViewHeartbeatAt?: number;
+    waitingTaskViewProtected = false;
 
     /**
      * Whether this subscriber needs HTML-rendered content in update chunks.
@@ -272,31 +286,47 @@ function generateShortTaskId(): string {
  * 按任务 id 删除其全部落盘文件：tasks/<id>.json、artifacts/<id>/ 整棵树
  * （外置原图、工具结果原文、session-memory 等）与旧版 tasks/artifacts/<id>_* 目录。
  *
- * 供 TaskState.cleanup() 与 TaskManagerState.cleanupOldTaskFiles（散落任务 json 的
- * 产物兜底清理）共用。尽力而为语义：各段独立 try/catch，失败只记日志不抛错——
- * 删除链路（含子任务递归）不能被单任务的单段清理失败打断。
+ * 任务 JSON 删除失败时记录删除意图并保留产物，供手动恢复。
  * taskId 必须先过安全形状校验再拼路径：散落文件名可能畸形（如 `...json`），
  * 直接拼 `artifacts/<basename>` 有误删 `artifacts/..` 之类路径的风险。
  */
-export function removeTaskFilesById(taskId: string): void {
+/** Delete persisted task state while the caller holds the task index lock. */
+export function removeTaskJsonUnderIndexLock(
+    taskDirectory: string,
+    taskId: string,
+    canPrune?: (taskFile: string) => boolean
+): boolean {
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(taskId)) {
-        logger.warn(`removeTaskFilesById: refusing malformed task id: ${JSON.stringify(taskId)}`);
-        return;
+        logger.warn(`Refusing to delete malformed task id: ${JSON.stringify(taskId)}`);
+        return false;
     }
-    const taskDirectory = getTaskDirectory();
-    const taskArtifactDirectory = getTaskArtifactDirectory(taskId, false);
-
-    // 1. Delete task JSON configuration
     const taskJsonPath = path.join(taskDirectory, `${taskId}.json`);
-    if (fs.existsSync(taskJsonPath)) {
-        try {
-            fs.unlinkSync(taskJsonPath);
-        } catch (err) {
+    if (canPrune && !canPrune(taskJsonPath)) return false;
+    let fileRemoved = true;
+    try {
+        fs.unlinkSync(taskJsonPath);
+    } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+            if (canPrune) throw err;
+            fileRemoved = false;
+            recordFailedTaskDeletion(taskDirectory, taskId);
             logger.error(`Failed to delete task file ${taskJsonPath}: ${(err as Error).message}`);
         }
     }
+    if (fileRemoved && isTaskDeletionMarked(taskDirectory, taskId)) {
+        clearTaskDeletionMarker(taskDirectory, taskId);
+    }
+    removeWaitingTaskMarkers(taskJsonPath);
+    return true;
+}
 
-    // 2. Delete task-scoped artifacts under artifacts/<taskId>/
+/** Called only for a task ID already validated by removeTaskJsonUnderIndexLock. */
+export function removeTaskArtifacts(taskDirectory: string, taskId: string): void {
+    // A failed unlink leaves the task recoverable, including its externalized history.
+    if (isTaskDeletionMarked(taskDirectory, taskId) || fs.existsSync(path.join(taskDirectory, `${taskId}.json`)))
+        return;
+    // Delete task-scoped artifacts under artifacts/<taskId>/
+    const taskArtifactDirectory = getTaskArtifactDirectory(taskId, false);
     if (fs.existsSync(taskArtifactDirectory)) {
         try {
             fs.rmSync(taskArtifactDirectory, { recursive: true, force: true });
@@ -307,7 +337,7 @@ export function removeTaskFilesById(taskId: string): void {
         }
     }
 
-    // 3. Compatibility cleanup for older task-scoped artifacts under tasks/artifacts/
+    // Compatibility cleanup for older task-scoped artifacts under tasks/artifacts/
     const legacyArtifactsDir = path.join(taskDirectory, 'artifacts');
     if (fs.existsSync(legacyArtifactsDir)) {
         try {
@@ -376,12 +406,15 @@ export class TaskState {
      * 避免访问空 chat_context 导致数据不一致。
      */
     _fullyLoaded: boolean = true;
+    lastTaskMemoryActivityAt = Date.now();
+    idlePruneAllowed = false;
     _lazyFilePath?: string;
     _lazySimplifiedJSON?: SimplifiedTaskSnapshot;
     /** 防止 ensureLoaded() 递归：applyTaskJson 中会访问 chat_context，此时 _fullyLoaded 尚为 false */
     private _loading: boolean = false;
     /** 任务数据文件已损坏（缺失或无法解析）。ensureLoaded() 降级时标记为 true。 */
     _corrupted: boolean = false;
+    private _taskMemoryRetainers = 0;
     /** 旧任务内联图片外置迁移的单飞 Promise（见 pendingImageMigration）。 */
     private _imageMigrationPromise?: Promise<number>;
     /** 本实例已完成过一次迁移检查（提交接缝负责后续新图片，无需重复全量遍历）。 */
@@ -389,7 +422,26 @@ export class TaskState {
 
     model?: string;
     reasoningEffort?: ReasoningEffort;
-    message_queue: string[] = [];
+    private _messageQueue: string[] = [];
+    private _releaseWaitingQueueProtection?: () => void;
+    private _releaseWaitingSubmissionProtection?: () => void;
+    private _waitingSubmissionProtection?: {
+        lease: ReturnType<TaskManagerState['protectWaitingTaskSubmission']>;
+        users: number;
+    };
+    private _firstInputPersisted = false;
+    get message_queue(): string[] {
+        return this._messageQueue;
+    }
+    set message_queue(queue: string[]) {
+        this._messageQueue = queue;
+        if (queue.length > 0 && this.task_status === 'waiting') {
+            this._releaseWaitingQueueProtection ??= this.task_manager_state.protectWaitingTaskInput(this);
+        } else if (queue.length === 0) {
+            this._releaseWaitingQueueProtection?.();
+            this._releaseWaitingQueueProtection = undefined;
+        }
+    }
     readonly inputQueue = new TaskInputQueue();
     private readonly steeringSessionId = crypto.randomUUID();
 
@@ -582,6 +634,12 @@ export class TaskState {
      * 用于 afterFinishTurn 回调判断会话是否真正结束（而非 turn 暂停等待用户）。
      */
     lastTerminationState: 'finished' | 'interrupted' | 'question' | null = null;
+    /**
+     * 本轮是否已通过工具向用户发出可见回复（如 agentoffice-sendReply）。
+     * 为 true 时 beforeFinishTurn 不再把「assistant 末尾无文本」判为异常中断并强制续跑，
+     * 否则工具型回复会被反复追加「继续对话」提示，形成重复回复循环。
+     */
+    userVisibleReplySent: boolean = false;
     created_at: Date = new Date();
     started_at?: Date;
     finished_at?: Date;
@@ -684,6 +742,8 @@ export class TaskState {
     private _taskReviewMessageCount: number = 0;
     private _taskReviewStartMessageIndex: number = 0;
     private _taskReviewActive: boolean = false;
+    private _taskReviewHooksRunning = 0;
+    memoryReviewQueued = false;
     static TASK_REVIEW_IDLE_MS = 10 * 60 * 1000;
     /**
      * 单次工具移交的超时（毫秒）。
@@ -851,6 +911,11 @@ export class TaskState {
             : null;
     }
 
+    /** 标记本轮已通过工具向用户发出可见回复（turn 开始时由 processTaskTurn 重置）。 */
+    markUserVisibleReply(): void {
+        this.userVisibleReplySent = true;
+    }
+
     isTurnRunning(): boolean {
         return this._turnRunning;
     }
@@ -916,13 +981,14 @@ export class TaskState {
     retainAvailableTaskUpdateSubscribers(context: string): void {
         this.subscribers = this.subscribers.filter((subscriber) => {
             try {
-                return subscriber.isAvailable();
+                if (subscriber.isAvailable()) return true;
             } catch (err) {
                 logger.error(
                     `task update subscriber availability check failed for ${context} (${subscriber.subscription_id}): ${errorToMessage(err)}`
                 );
-                return false;
             }
+            this.releaseWaitingTaskView(subscriber);
+            return false;
         });
     }
 
@@ -981,7 +1047,16 @@ export class TaskState {
 
         this._taskReviewActive = false;
         this._taskReviewGeneration++;
-        await this.hooks.noticeOnTaskReview({ task: this, startMessageIndex: this._taskReviewStartMessageIndex });
+        this._taskReviewHooksRunning++;
+        try {
+            await this.hooks.noticeOnTaskReview({ task: this, startMessageIndex: this._taskReviewStartMessageIndex });
+        } finally {
+            this._taskReviewHooksRunning--;
+        }
+    }
+
+    get hasPendingTaskReview(): boolean {
+        return this._taskReviewActive || this._taskReviewHooksRunning > 0 || this.memoryReviewQueued;
     }
 
     cancelPendingTaskReview(): void {
@@ -1085,6 +1160,7 @@ export class TaskState {
             this._loading = false;
         }
         this._fullyLoaded = true;
+        this.lastTaskMemoryActivityAt = Date.now();
         this._lazySimplifiedJSON = undefined;
         this._lazyFilePath = undefined;
     }
@@ -1157,13 +1233,13 @@ export class TaskState {
      * @returns 是否实际执行了卸载
      */
     unload(): boolean {
-        if (!this._fullyLoaded) return false;
-        if (this.task_status !== 'stopped' && this.task_status !== 'failed') return false;
+        if (!this._fullyLoaded || this.isTaskMemoryRetained) return false;
+        if (this.task_status !== 'stopped' && this.task_status !== 'failed' && !this.isEmptyWaitingTask) return false;
         if (this.message_queue.length > 0) return false;
         if (this._stopResolvers.length > 0 || this._parentInterruptResolvers.length > 0) return false;
-        if (this._turnRunning) return false;
+        if (this._turnRunning || this._interruptInFlight) return false;
         if (this._sessionMemoryUpdatePromise) return false;
-        if (this.compactProgress) return false;
+        if (this._compactPromise || this.compactProgress) return false;
         // 图片外置迁移进行中：迁移完成后会 persistLater，先卸载会让写回落在
         // lazy shell 上（被落盘过滤丢弃），等迁移结束再卸载。
         if (this._imageMigrationPromise) return false;
@@ -1171,6 +1247,7 @@ export class TaskState {
         // 1) 先落盘：此刻 _fullyLoaded 仍为 true，脏数据才会被写入。
         if (this._dirty) {
             this.task_manager_state.saveSync();
+            if (this._dirty) return false;
         }
 
         // 2) 生成当前元数据缓存，供卸载后 toSimplifiedJSON()/toIndexJSON() 直接返回。
@@ -1179,6 +1256,12 @@ export class TaskState {
         const taskFilePath = path.join(getTaskDirectory(), `${this.task_id}.json`);
 
         // 3) 清理运行期资源与重量级字段。
+        // 活跃视图会阻止换出；其余视图订阅已经失效，不能留在任务壳上。
+        this.subscribers = this.subscribers.filter((subscriber) => {
+            if (!subscriber.keepsTaskMemoryLoaded) return true;
+            this.releaseWaitingTaskView(subscriber);
+            return false;
+        });
         this.cancelPendingTaskReview();
         this.extensions.unload();
         this.inputQueue.restore([]);
@@ -1199,6 +1282,133 @@ export class TaskState {
         this._fullyLoaded = false;
         this._dirty = false;
         return true;
+    }
+
+    get hasTaskViewSubscriber(): boolean {
+        const expiresBefore = Date.now() - TASK_VIEW_HEARTBEAT_TIMEOUT_MS;
+        return this.subscribers.some(
+            (subscriber) =>
+                subscriber.keepsTaskMemoryLoaded &&
+                subscriber.taskViewHeartbeatAt !== undefined &&
+                subscriber.taskViewHeartbeatAt > expiresBefore &&
+                subscriber.isAvailable()
+        );
+    }
+
+    recordTaskViewHeartbeat(subscriber: BaseTaskUpdateSubscriber): void {
+        subscriber.taskViewHeartbeatAt = Date.now();
+        this.lastTaskMemoryActivityAt = subscriber.taskViewHeartbeatAt;
+        if (this.task_status === 'waiting') {
+            subscriber.waitingTaskViewProtected = true;
+            this.task_manager_state.recordWaitingTaskView(
+                this,
+                subscriber.subscription_id,
+                () => subscriber.waitingTaskViewProtected && this.task_status === 'waiting'
+            );
+        } else {
+            this.releaseWaitingTaskView(subscriber);
+        }
+    }
+
+    private releaseWaitingTaskView(subscriber: BaseTaskUpdateSubscriber): void {
+        if (!subscriber.waitingTaskViewProtected) return;
+        subscriber.waitingTaskViewProtected = false;
+        this.task_manager_state.releaseWaitingTaskView(this, subscriber.subscription_id);
+    }
+
+    get isEmptyWaitingTask(): boolean {
+        return !this.hasPersistableTaskInput && this.message_queue.length === 0;
+    }
+
+    get hasPersistableTaskInput(): boolean {
+        return (
+            this.task_status !== 'waiting' ||
+            this.chat_context.messages.length > 0 ||
+            this.inputQueue.hasPending ||
+            this.inputQueue.returnedSnapshot().length > 0
+        );
+    }
+
+    get isTaskMemoryRetained(): boolean {
+        return this._taskMemoryRetainers > 0 || this.hasTaskViewSubscriber;
+    }
+
+    withTaskMemoryRetained<T>(operation: () => Promise<T>): Promise<T> {
+        this._taskMemoryRetainers++;
+        const release = () => {
+            this._taskMemoryRetainers--;
+        };
+        try {
+            const pending = operation();
+            void pending.then(release, release);
+            return pending;
+        } catch (error) {
+            release();
+            return Promise.reject(error);
+        }
+    }
+
+    withTaskInputRetained<T>(
+        operation: () => Promise<T>,
+        onUnavailable: () => T = () => {
+            throw new Error(t('chat.submit.taskUnavailable'));
+        }
+    ): Promise<T> {
+        return this.withTaskMemoryRetained(async () => {
+            const submit = async () => {
+                if (!this.task_manager_state.isTaskAvailable(this)) return onUnavailable();
+                const result = await operation();
+                return this.task_manager_state.isTaskAvailable(this) ? result : onUnavailable();
+            };
+            if (this.task_status !== 'waiting') return submit();
+            const unavailable = (error: unknown) => {
+                if (!isTaskIndexLocked(error))
+                    logger.warn(`Failed to protect input for task ${this.task_id}: ${error}`);
+                return onUnavailable();
+            };
+            let protection: NonNullable<TaskState['_waitingSubmissionProtection']>;
+            try {
+                protection = this._waitingSubmissionProtection ??= {
+                    lease: this.task_manager_state.protectWaitingTaskSubmission(this),
+                    users: 0
+                };
+            } catch (error) {
+                return unavailable(error);
+            }
+            protection.users++;
+            let release: (() => void) | undefined;
+            try {
+                try {
+                    release = protection.lease instanceof Promise ? await protection.lease : protection.lease;
+                } catch (error) {
+                    return unavailable(error);
+                }
+                return release ? await submit() : onUnavailable();
+            } finally {
+                protection.users--;
+                if (protection.users === 0) {
+                    this._waitingSubmissionProtection = undefined;
+                    if (release) {
+                        if (
+                            !this._firstInputPersisted &&
+                            this.hasPersistableTaskInput &&
+                            !this._releaseWaitingSubmissionProtection
+                        ) {
+                            // The first turn can return before its throttled save reaches disk.
+                            this._releaseWaitingSubmissionProtection = release;
+                        } else {
+                            release();
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    recordFirstInputPersisted(): void {
+        this._firstInputPersisted = true;
+        this._releaseWaitingSubmissionProtection?.();
+        this._releaseWaitingSubmissionProtection = undefined;
     }
 
     toSimplifiedJSON(): SimplifiedTaskSnapshot {
@@ -1386,13 +1596,14 @@ export class TaskState {
     private appendInternalUserMessageToContext(
         content: string,
         metadata?: RuntimeMetadata,
-        rawText?: string
+        rawText?: string,
+        before?: AssistantMessage
     ): UserMessage {
         const userMessage = new UserMessage(content);
         userMessage.internal = true;
         userMessage.rawText = rawText;
         userMessage.metadata = metadata;
-        this.chat_context.appendMessage(userMessage);
+        this.chat_context.appendMessage(userMessage, before);
         return userMessage;
     }
 
@@ -1900,19 +2111,23 @@ export class TaskState {
      * 用于模式切换、执行主机切换等场景，使 isAvailable / 工具过滤立即重新求值。
      * 会移除本次不再返回的受控工具集（interaction / entry），但保留 renderer 动态挂载的工具集。
      */
-    async refreshBaseToolsets(): Promise<void> {
-        const allToolsets = await this.buildToolsets();
-        await this.rebuildSystemPrompt(allToolsets);
-        this.syncManagedToolsets(allToolsets);
-        this.resolveAllToolCalls();
+    refreshBaseToolsets(): Promise<void> {
+        return this.withTaskMemoryRetained(async () => {
+            const allToolsets = await this.buildToolsets();
+            await this.rebuildSystemPrompt(allToolsets);
+            this.syncManagedToolsets(allToolsets);
+            this.resolveAllToolCalls();
+        });
     }
 
-    async refreshToolsets(): Promise<void> {
-        const allToolsets = await this.buildToolsets();
-        await this.rebuildSystemPrompt(allToolsets);
-        this.chat_context.toolsets.clear();
-        this.chat_context.attachToolsets(...allToolsets);
-        this.resolveAllToolCalls();
+    refreshToolsets(): Promise<void> {
+        return this.withTaskMemoryRetained(async () => {
+            const allToolsets = await this.buildToolsets();
+            await this.rebuildSystemPrompt(allToolsets);
+            this.chat_context.toolsets.clear();
+            this.chat_context.attachToolsets(...allToolsets);
+            this.resolveAllToolCalls();
+        });
     }
 
     async attachFiles(filePaths: string[]) {
@@ -2290,11 +2505,12 @@ export class TaskState {
         return { status: 'ok' as const, inputId, turnId };
     }
 
-    removeReturnedUserInput(inputId: string): void {
+    removeReturnedUserInput(inputId: string): boolean {
         this.ensureLoaded();
-        this.inputQueue.removeReturned(inputId);
+        if (!this.inputQueue.removeReturned(inputId)) return false;
         this.persistLater();
         this.publishInputQueue();
+        return true;
     }
 
     /** 撤回一条已接受、尚未注入模型请求的引导输入（排队面板删除/编辑/立即发送待引导消息）。 */
@@ -2425,13 +2641,17 @@ export class TaskState {
     /**
      * Submit a message to the task
      */
-    async submitUserMessage(
+    submitUserMessage(message: string, options: SubmitUserMessageOptions = {}): Promise<TaskSubmissionResult> {
+        return this.withTaskInputRetained<TaskSubmissionResult>(
+            () => this.prepareAndSubmitUserMessage(message, options),
+            () => ({ status: 'error', messageKey: 'chat.submit.taskUnavailable' })
+        );
+    }
+
+    private async prepareAndSubmitUserMessage(
         message: string,
-        options: SubmitUserMessageOptions = {}
-    ): Promise<
-        | { status: 'ok'; supplementId?: string }
-        | { status: 'error'; messageKey: string; messageArgs?: Record<string, unknown> }
-    > {
+        options: SubmitUserMessageOptions
+    ): Promise<TaskSubmissionResult> {
         this.ensureLoaded();
         const checkReturnedInput = () => {
             if (!options.returnedInputId) return undefined;
@@ -2463,6 +2683,9 @@ export class TaskState {
         }
 
         await this.task_manager_state.refreshLazyTaskSystemPrompt(this);
+        if (!this.task_manager_state.isTaskAvailable(this)) {
+            return { status: 'error', messageKey: 'chat.submit.taskUnavailable' };
+        }
         // internal 提交（GUI"从这里继续对话"）是用户主动发起的新回合：扩展照常接管这一轮
         // （ACP 运行时、agentoffice 流程都靠这个钩子驱动），但会把这个意图传下去，
         // 让 goal 补充机制这类"改写用户输入"的扩展不要把它变成用户可见的补充消息。
@@ -2478,6 +2701,9 @@ export class TaskState {
         this._turnInteractionBinding = options.interactive === true ? { interactive: true } : null;
         const allToolsets = await this.buildToolsets();
         await this.rebuildSystemPrompt(allToolsets);
+        if (!this.task_manager_state.isTaskAvailable(this)) {
+            return { status: 'error', messageKey: 'chat.submit.taskUnavailable' };
+        }
         // Preparation can yield to a second send or a queue deletion.
         const changedWhilePreparing = checkReturnedInput();
         if (changedWhilePreparing) return changedWhilePreparing;
@@ -2509,7 +2735,12 @@ export class TaskState {
         // 交互 turn 挂载的 askUser / exitPlanMode 残留到本轮
         this.syncManagedToolsets(allToolsets);
 
-        if (retainedInputIds.size > 0) await this.materializePendingUserInputs(generation, retainedInputIds);
+        if (retainedInputIds.size > 0) {
+            await this.materializePendingUserInputs(generation, retainedInputIds);
+            if (!this.task_manager_state.isTaskAvailable(this)) {
+                return { status: 'error', messageKey: 'chat.submit.taskUnavailable' };
+            }
+        }
         if (this.getTurnGeneration() !== generation || this.task_status !== 'running') {
             return { status: 'error', messageKey: 'chat.steer.notRunning' };
         }
@@ -2676,18 +2907,17 @@ export class TaskState {
     /**
      * Clean up the task resources (delete JSON file and artifacts)
      * Imported from tasks.js
-     * [修改: 增加 cleanup 方法，支持清理物理文件和 Artifacts 记录]
+     * 释放已删除任务的扩展资源。
      */
-    cleanup() {
+    disposeRemovedTask(): void {
         this.cancelPendingTaskReview();
         // 扩展 dispose 异常不得阻断文件清理：cleanup 是删除链路（含子任务递归）的
         // 收尾步骤，任何扩展挂掉都应与其余 fs 操作一致地"尽力而为"并继续
         try {
-            this.extensions.notifyLifecycle({ type: 'dispose' });
+            this._extensions.notifyLifecycle({ type: 'dispose' });
         } catch (err) {
             logger.error(`Task ${this.task_id} extension dispose failed during cleanup: ${(err as Error).message}`);
         }
-        removeTaskFilesById(this.task_id);
     }
     private isTaskStopped(): boolean {
         return this.task_status === 'stopped';
@@ -3400,6 +3630,7 @@ export class TaskState {
      * 否则更新最后一个 part。根据最后一条消息类型发送 UserChunk 或 AssistantChunk。
      */
     async sendSubscriptionFeedback(part_index: number | undefined = undefined) {
+        if (!this._fullyLoaded) return;
         const last_message = this.chat_context.lastMessage();
         if (last_message === undefined) {
             return;
@@ -3730,9 +3961,9 @@ export class TaskState {
     }
 
     /**
-     * @returns 工具调用钩子的拒绝反馈；未被钩子中断时返回 false
+     * @returns 工具调用钩子的拒绝反馈或文本重复的中断反馈；未被中断时返回 false
      */
-    async processCompletion(modelRequestOptions?: TaskModelRequestOptions): Promise<ToolcallHookRejection | false> {
+    async processCompletion(modelRequestOptions?: TaskModelRequestOptions): Promise<TurnInterruptFeedback | false> {
         return processTaskCompletion(this, modelRequestOptions);
     }
 
@@ -4079,6 +4310,7 @@ export class TaskState {
 
     async processTaskTurn(options: ProcessTaskTurnOptions = {}) {
         const myGeneration = options.generation ?? ++this._turnGeneration;
+        this.userVisibleReplySent = false;
         const modelRequestOptions = options.modelRequestOptions;
         this.lastTerminationState = null;
         this._turnRunning = true;
@@ -4135,6 +4367,7 @@ export class TaskState {
             },
             async () => {
                 let hookRejectCount = 0;
+                let consecutiveDegeneration = 0;
                 this._currentTurn = 0;
                 await TelemetryOperationRegistry.aroundOperation(new TelemetryOperation('hook.before_turn_start'), () =>
                     this.hooks.noticeBeforeTurnStart({ task: this })
@@ -4155,7 +4388,7 @@ export class TaskState {
                         if (this._turnGeneration !== myGeneration) return;
 
                         try {
-                            await this.materializePendingUserInputs(myGeneration);
+                            if (await this.materializePendingUserInputs(myGeneration)) consecutiveDegeneration = 0;
                             if (this._turnGeneration !== myGeneration) return;
                             if ((this.task_status as TaskStatus) === 'stopped') break;
                             const toolcallRejection = await this.processCompletion(modelRequestOptions);
@@ -4167,10 +4400,18 @@ export class TaskState {
                             }
 
                             // 拒绝原因是给模型的协议文本，不参与本地化。
-                            const rejectionReason = toolcallRejection
-                                ? (typeof toolcallRejection.message === 'string' && toolcallRejection.message.trim()) ||
-                                  'The previous tool call was rejected. Check the tool name and arguments before retrying.'
-                                : undefined;
+                            // 只有工具调用被拒绝才走这条反馈；文本重复的中断通过 internal message 告知模型。
+                            const rejectionReason =
+                                toolcallRejection && toolcallRejection.operation === 'reject'
+                                    ? (typeof toolcallRejection.message === 'string' &&
+                                          toolcallRejection.message.trim()) ||
+                                      'The previous tool call was rejected. Check the tool name and arguments before retrying.'
+                                    : undefined;
+                            const degeneration =
+                                toolcallRejection && toolcallRejection.operation === 'degeneration'
+                                    ? toolcallRejection
+                                    : undefined;
+                            const interrupted = degeneration ? this.chat_context.lastMessage() : undefined;
                             const materializedExtensionEvents = await this.extensions.checkpoint('after_completion', {
                                 includeSupplements: false
                             });
@@ -4179,14 +4420,78 @@ export class TaskState {
                             if (this.task_status === 'stopped') {
                                 break;
                             }
+                            if (materializedExtensionEvents && degeneration) {
+                                // 新目标优先。续跑请求发出前结算旧调用，防止模型补发后两份调用都被执行。
+                                if (
+                                    this.markInterruptedToolCalls(
+                                        t('toolcall.interrupted_by_context_update'),
+                                        'context_updated'
+                                    )
+                                ) {
+                                    this.persistLater();
+                                }
+                            }
+                            const hasToolCalls = !materializedExtensionEvents && (await this.processToolCalls());
+                            if (this._turnGeneration !== myGeneration) return;
+
+                            consecutiveDegeneration =
+                                degeneration && !materializedExtensionEvents ? consecutiveDegeneration + 1 : 0;
+
+                            // 正文/思考内容被判定为重复循环并已截断：把提示作为 internal message
+                            // 注入上下文，让模型在下一轮重新给出结论或工具调用。
+                            if (degeneration) {
+                                const exhausted = consecutiveDegeneration >= MAX_CONSECUTIVE_DEGENERATION;
+                                if (interrupted instanceof AssistantMessage) {
+                                    if (exhausted) {
+                                        interrupted.appendError(
+                                            t('task.repetition_limit.title'),
+                                            t('task.repetition_limit.detail')
+                                        );
+                                    }
+                                    await this.sendFinalizedAssistantSnapshot(interrupted);
+                                    if (this._turnGeneration !== myGeneration) return;
+                                    if ((this.task_status as TaskStatus) === 'stopped') break;
+                                }
+                                if (exhausted) {
+                                    this.extensions.onTurnIterationFailed('repetition_loop_limit', false);
+                                    break;
+                                }
+                                // 扩展事件可能已经建立下一轮的 assistant，提示插在它前面。
+                                const latest = this.chat_context.lastMessage();
+                                const nextAssistant =
+                                    materializedExtensionEvents &&
+                                    latest instanceof AssistantMessage &&
+                                    latest !== interrupted
+                                        ? latest
+                                        : undefined;
+                                this.appendInternalUserMessageToContext(
+                                    degeneration.message,
+                                    { origin: { source: 'system', reason: 'repetition_loop' } },
+                                    undefined,
+                                    nextAssistant
+                                );
+                                if (!nextAssistant) {
+                                    const assistant = new AssistantMessage([], {
+                                        allowThinkTagParsing: this.model
+                                            ? (Setting.getInstance().getModelInstance(this.model, 'chat')
+                                                  ?.auto_parse_think_tags ?? false)
+                                            : false
+                                    });
+                                    assistant.metadata = this.withAssistantTurnExecutionMetadata(
+                                        this._activeTurnMetadata ?? {}
+                                    );
+                                    this.chat_context.appendMessage(assistant);
+                                }
+                                logger.warn(
+                                    `task ${this.task_id}: repetition loop interrupted, ` +
+                                        `${degeneration.discardedChars} chars discarded`
+                                );
+                            }
                             if (materializedExtensionEvents) {
                                 hookRejectCount = 0;
                                 this._currentTurn++;
                                 continue;
                             }
-
-                            const hasToolCalls = await this.processToolCalls();
-                            if (this._turnGeneration !== myGeneration) return;
                             if (hasToolCalls) {
                                 // 工具结果沿用当前 assistant 消息，只在下一次请求的 TailCard 中附带拒绝原因。
                                 pendingToolcallFeedback = rejectionReason;
@@ -4215,6 +4520,13 @@ export class TaskState {
                                     break;
                                 }
 
+                                continue;
+                            }
+
+                            // 没有工具调用但刚刚被重复检测打断：直接进入下一轮请求，
+                            // 让模型在 internal message 的提示下重新组织输出。
+                            if (degeneration) {
+                                this._currentTurn++;
                                 continue;
                             }
 
@@ -4425,6 +4737,7 @@ export class TaskState {
 
     addSubscriber(subscriber: BaseTaskUpdateSubscriber) {
         this.subscribers.push(subscriber);
+        if (subscriber.keepsTaskMemoryLoaded) this.recordTaskViewHeartbeat(subscriber);
         return subscriber.subscription_id;
     }
 
@@ -4441,6 +4754,7 @@ export class TaskState {
         }
 
         this.subscribers = this.subscribers.filter((s) => s.subscription_id !== subscription_id);
+        this.releaseWaitingTaskView(subscriber);
         logger.info('task update subscriber removed for task', this.task_id);
         return true;
     }

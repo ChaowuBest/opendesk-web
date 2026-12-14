@@ -8,21 +8,22 @@ import { Setting } from '../../../main/utils/setting.js';
 import { logger } from '../../../main/utils/logger.js';
 import { t } from '../../../locale/index.js';
 
-const mainSource = readFileSync(new URL('../../../main/main.ts', import.meta.url), 'utf8');
+const taskHandlerSource = readFileSync(new URL('../../../main/handlers/task-manager.ts', import.meta.url), 'utf8');
 const preloadSource = readFileSync(new URL('../../../renderer/preload.js', import.meta.url), 'utf8');
 
 // 执行实际 IPC handler，隔离 Electron 启动及真实模型请求。
 function loadHandler(channel: string, task: object | undefined) {
-    const start = mainSource.indexOf(`ipcMain.handle('${channel}'`);
-    const end = mainSource.indexOf('ipcMain.handle(', start + 1);
+    const start = taskHandlerSource.indexOf(`register('${channel}'`);
+    const nextRegister = taskHandlerSource.indexOf("register('", start + 1);
+    const end = nextRegister > start ? nextRegister : taskHandlerSource.indexOf('\n    return () => {', start);
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const handle = jest.fn();
-    const source = ts.transpileModule(mainSource.slice(start, end), {
+    const source = ts.transpileModule(taskHandlerSource.slice(start, end), {
         compilerOptions: { target: ts.ScriptTarget.ES2022 }
     }).outputText;
     runInNewContext(source, {
-        ipcMain: { handle },
+        register: handle,
         globalState: {
             taskManagerState: {
                 getTask: () => task,
@@ -175,6 +176,8 @@ describe('task model reasoning effort IPC', () => {
         const task = {
             model: 'model-a',
             reasoningEffort: 'low',
+            withTaskMemoryRetained: async <T>(operation: () => Promise<T>) => operation(),
+            withTaskInputRetained: async <T>(operation: () => Promise<T>) => operation(),
             ensureValidModelOrFallback: jest.fn(),
             submitUserMessage: jest.fn(async () => {
                 expect(task.reasoningEffort).toBe(effort);

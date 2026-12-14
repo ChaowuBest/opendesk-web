@@ -86,7 +86,9 @@ describe('ReadFileTool file read state recording', () => {
             content: resultBody(result),
             offset: 2,
             limit: 3,
-            isPartialView: false
+            // 只读了 2~4 行，未覆盖文件末尾 → 部分读（修复前恒为 false，
+            // 导致 partial read guard 永远不生效）
+            isPartialView: true
         });
     });
 

@@ -11,6 +11,7 @@
 
 import type { BaseStorage, Item } from '../../../../services/storage/abstract-storage.js';
 import fs from 'node:fs';
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { extractText } from '../../parser/extract.js';
 import { logger } from '../../../../utils/logger.js';
 import { FULL_TEXT_FIELD, FULL_TEXT_MAX_CHARS, isFullTextIndexable, nextFailureState } from './full-text-state.js';
@@ -28,7 +29,8 @@ export function truncateFullText(text: string, filePath: string): string {
 }
 export const FULL_TEXT_BATCH_LIMIT = 50;
 // Extracted characters written per BM25 transaction; a single larger file is written alone.
-export const FULL_TEXT_BATCH_CHARS = 500_000;
+export const FULL_TEXT_BATCH_CHARS = 100_000;
+const FULL_TEXT_GROUP_FILE_LIMIT = 10;
 interface PreparedFullText {
     row: Item;
     kind: 'completed' | 'failed' | 'skipped';
@@ -52,7 +54,7 @@ async function prepareFullTextFile(row: Item, generation: number): Promise<Prepa
     if (!isFullTextIndexable(row.item_id)) return { row, kind: 'completed', state: 1, observed: before };
     let text: string | null;
     try {
-        text = await extractText(row.item_id);
+        text = await extractText(row.item_id, { indexLimits: { maxChars: FULL_TEXT_MAX_CHARS } });
     } catch {
         text = null;
     }
@@ -89,7 +91,7 @@ export async function buildFullTextBatch(
         if (!isCurrent()) return finish();
         const file = await prepareFullTextFile(row, generation);
         const size = file.text?.length ?? 0;
-        if (group.length && chars + size > FULL_TEXT_BATCH_CHARS) {
+        if (group.length && (group.length >= FULL_TEXT_GROUP_FILE_LIMIT || chars + size > FULL_TEXT_BATCH_CHARS)) {
             const written = await writeFullTextGroup(storage, group, generation, isCurrent);
             if (!written) return finish();
             results.push(...written);
@@ -152,6 +154,8 @@ async function writeFullTextGroup(
                 bm25_modified: file.row.modified
             }));
         if (updates.length) await storage.update(updates, { indexers: ['BaseIndexer'] });
+        // Native tokenization and SQLite writes complete synchronously on the shared worker.
+        await yieldToEventLoop();
         return prepared.map((file) => ({ kind: file.kind }));
     } catch (error) {
         logger.warn(`[filemgr] full text batch storage error: ${error instanceof Error ? error.message : error}`);

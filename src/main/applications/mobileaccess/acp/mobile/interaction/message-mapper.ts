@@ -31,6 +31,7 @@ export const EXIT_PLAN_MODE_METHOD = '_opendesk/interaction/exit-plan-mode' as c
 export const INTERACTION_CLOSED_METHOD = '_opendesk/interaction/closed' as const;
 export const MAX_INTERACTION_BYTES = 1024 * 1024;
 export const INTERACTION_FAILED_TERMINAL_CAPABILITY = { schemaVersion: 1 } as const;
+export const PERMISSION_DEADLINE_CAPABILITY = { schemaVersion: 1 } as const;
 
 export type InteractionProfileErrorCode = 'interaction_invalid' | 'interaction_too_large';
 
@@ -85,6 +86,7 @@ export type OpenDeskPermissionMetaV1 = {
         requestId: string;
         taskId: string;
         taskName?: string;
+        expiresAt?: number;
     };
 };
 
@@ -135,7 +137,7 @@ const interactionCapabilitySchema = z
     })
     .strict();
 
-const interactionFailedTerminalCapabilitySchema = z
+const versionedInteractionCapabilitySchema = z
     .object({ schemaVersion: z.literal(MOBILE_INTERACTION_SCHEMA_VERSION) })
     .strict();
 
@@ -221,6 +223,7 @@ const permissionMetaSchema = z
                 interactionType: z.literal('permission'),
                 requestId: nonBlankString,
                 taskId: nonBlankString,
+                expiresAt: z.number().finite().int().nonnegative().optional(),
                 taskName: nonBlankString.optional()
             })
             .strict()
@@ -315,15 +318,19 @@ export function parseAdvertisedInteractionCapability(meta: unknown): OpenDeskInt
     }
 }
 
-export function parseAdvertisedInteractionFailedTerminalCapability(
-    meta: unknown
-): { schemaVersion: 1 } | undefined {
+export function parseAdvertisedInteractionFailedTerminalCapability(meta: unknown): { schemaVersion: 1 } | undefined {
+    return parseAdvertisedVersionedCapability(meta, 'interactionFailedTerminal');
+}
+
+export function parseAdvertisedPermissionDeadlineCapability(meta: unknown): { schemaVersion: 1 } | undefined {
+    return parseAdvertisedVersionedCapability(meta, 'permissionDeadline');
+}
+
+function parseAdvertisedVersionedCapability(meta: unknown, name: string): { schemaVersion: 1 } | undefined {
     if (typeof meta !== 'object' || meta === null || Array.isArray(meta)) return undefined;
     const opendesk = (meta as Record<string, unknown>).opendesk;
     if (typeof opendesk !== 'object' || opendesk === null || Array.isArray(opendesk)) return undefined;
-    const parsed = interactionFailedTerminalCapabilitySchema.safeParse(
-        (opendesk as Record<string, unknown>).interactionFailedTerminal
-    );
+    const parsed = versionedInteractionCapabilitySchema.safeParse((opendesk as Record<string, unknown>)[name]);
     return parsed.success ? parsed.data : undefined;
 }
 

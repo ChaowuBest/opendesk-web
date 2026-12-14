@@ -9,17 +9,20 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import { type Component, type TUI } from '@earendil-works/pi-tui';
+import { type Component, type TUI, truncateToWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
+import chalk from 'chalk';
 import { Setting, type SettingData } from '../../../utils/setting.js';
 import { ConfigForm, type ActionDef, type FieldDef } from './form.js';
 import { t } from '../../../../locale/index.js';
 import { scanSupportedShells, selectSupportedShell } from '../../../applications/terminal/scan.js';
+import { DEFAULT_INTERACTION_TIMEOUT_SEC, parseInteractionTimeoutSec } from '../../../../common/interaction-timeout.js';
 
 export class TaskConfigPage implements Component {
     private tui: TUI;
     private onBack: () => void;
     private onConfigChange?: () => void;
     private form?: ConfigForm;
+    private errorMessage?: string;
     private readonly shells = scanSupportedShells();
 
     constructor(tui: TUI, onBack: () => void, onConfigChange?: () => void) {
@@ -37,6 +40,7 @@ export class TaskConfigPage implements Component {
             generate_taskname: true,
             termination_check: true,
             evidence_card: false,
+            interaction_timeout_sec: DEFAULT_INTERACTION_TIMEOUT_SEC,
             shell_path: '',
             shell_sandboxed: false,
             shell_sandbox_del_to_trash: false
@@ -77,6 +81,14 @@ export class TaskConfigPage implements Component {
                 key: 'evidence_card',
                 label: t('config.task.field.evidence_card'),
                 value: taskConfig.evidence_card === true
+            },
+            {
+                type: 'text',
+                key: 'interaction_timeout_sec',
+                label: t('config.task.field.interaction_timeout_sec'),
+                value: String(
+                    parseInteractionTimeoutSec(taskConfig.interaction_timeout_sec) ?? DEFAULT_INTERACTION_TIMEOUT_SEC
+                )
             },
             {
                 type: 'select',
@@ -135,6 +147,9 @@ export class TaskConfigPage implements Component {
             },
             () => this.close(),
             (values) => {
+                if (this.errorMessage && parseInteractionTimeoutSec(values.interaction_timeout_sec) !== null) {
+                    this.errorMessage = undefined;
+                }
                 const supportsSandbox = this.shells.some(
                     (shell) => shell.path === values.shell_path && shell.sandboxed
                 );
@@ -153,15 +168,23 @@ export class TaskConfigPage implements Component {
         const setting = Setting.getInstance();
         const data = setting.getData();
         const shell = selectSupportedShell(this.shells, values);
+        // 非法输入显式报错而不是静默写回默认值：用户以为改了超时，实际配置没变
+        const interactionTimeoutSec = parseInteractionTimeoutSec(values.interaction_timeout_sec);
+        if (interactionTimeoutSec === null) {
+            this.errorMessage = t('config.task.error.interaction_timeout_sec');
+            this.tui.requestRender();
+            return;
+        }
         // 当前平台未注册沙箱变体（如 CLI 模式未安装沙箱二进制）时，设置页不提供
         // 沙箱开关，保存时也保持原值，避免覆盖桌面端保存的沙箱配置
         const sandboxAvailable = this.shells.some((candidate) => candidate.sandboxed);
-        data.task_config = {
+        const taskConfig: SettingData['task_config'] = {
             ...(data.task_config ?? {
                 auto_retry: true,
                 generate_taskname: true,
                 termination_check: true,
                 evidence_card: false,
+                interaction_timeout_sec: DEFAULT_INTERACTION_TIMEOUT_SEC,
                 shell_path: '',
                 shell_sandboxed: false,
                 shell_sandbox_del_to_trash: false
@@ -171,6 +194,7 @@ export class TaskConfigPage implements Component {
             generate_taskname: values.generate_taskname !== false,
             termination_check: values.termination_check !== false,
             evidence_card: values.evidence_card === true,
+            interaction_timeout_sec: interactionTimeoutSec,
             shell_path: shell?.path ?? '',
             shell_sandboxed: sandboxAvailable
                 ? (shell?.sandboxed ?? false)
@@ -179,12 +203,12 @@ export class TaskConfigPage implements Component {
                 ? values.shell_sandbox_del_to_trash === true
                 : data.task_config?.shell_sandbox_del_to_trash === true
         };
-        data.cli_config = {
+        const cliConfig = {
             ...data.cli_config,
             use_isolated_python: values.use_isolated_python !== false,
             inherit_venv: values.inherit_venv !== false
         };
-        setting.setData(data);
+        setting.setData({ ...data, task_config: taskConfig, cli_config: cliConfig });
         this.onConfigChange?.();
         this.close();
     }
@@ -199,6 +223,12 @@ export class TaskConfigPage implements Component {
 
     render(width: number): string[] {
         if (!this.form) return [];
-        return this.form.render(width);
+        const lines = this.form.render(width);
+        if (this.errorMessage) {
+            // 错误提示插在导航提示之前，与网关设置页保持同一呈现方式
+            const errorLines = wrapTextWithAnsi(`  ${this.errorMessage}`, width);
+            lines.splice(Math.max(0, lines.length - 1), 0, '', ...errorLines.map((line) => chalk.red(line)));
+        }
+        return lines.map((line) => truncateToWidth(line, width));
     }
 }

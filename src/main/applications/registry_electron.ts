@@ -16,30 +16,14 @@
 
 import { openDeskOfficeMediaSchemes } from '@bitclub.ai/opendesk-office/host-security';
 import { ApplicationRegistry } from './registry.js';
-import { toErrorMessage } from '../../common/utils/error.js';
-import { getFeatureManager } from '../../common/features/manager.js';
-import { t } from '../../locale/index.js';
-import { app, BrowserWindow, protocol } from 'electron';
-import { logger } from '../utils/logger.js';
-import { safeSendToWebContents } from '../utils/electron-ipc.js';
-import crypto from 'crypto';
+import { app, protocol, session } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import { AppManagerStore } from './appmgr/manager.js';
+import { INSPIRATION_PREVIEW_PARTITION } from './inspiration/common.js';
+import { INSPIRATION_PREVIEW_SCHEME, inspirationPreviewHandler } from './inspiration/preview-protocol.js';
 
 const EXTERNAL_APP_SCHEME = 'opendesk-app';
-
-/**
- * ipcMain.handle 的 methodName 参数来自 IPC（类型为 any），而 BaseApplication 没有索引签名，
- * 无法用动态方法名直接索引。这里显式声明两种「动态方法视图」，
- * 仅用于类型层面的跨边界访问，运行时仍是同一个 application 实例。
- */
-type ApplicationDynamicMethod = ((...args: unknown[]) => unknown) | undefined;
-type ApplicationDynamicMemberTable = Record<string, ApplicationDynamicMethod>;
-
-/** 流式方法：返回值需可被 for await 迭代 */
-type ApplicationDynamicStreamMethod = ((...args: unknown[]) => AsyncIterable<unknown>) | undefined;
-type ApplicationDynamicStreamMemberTable = Record<string, ApplicationDynamicStreamMethod>;
 
 function mimeTypeFor(filePath: string): string {
     const ext = path.extname(filePath).toLowerCase();
@@ -84,22 +68,6 @@ function responseFromFile(filePath: string): Response {
             'cache-control': 'no-store'
         }
     });
-}
-
-function formatIpcError(error: unknown): string {
-    const issues = (error as { issues?: Array<{ message?: string }> })?.issues;
-    if (Array.isArray(issues) && issues.length > 0) {
-        return (
-            issues
-                .map((issue) => issue.message)
-                .filter(Boolean)
-                .join('；') || '操作失败'
-        );
-    }
-    if (error instanceof Error) {
-        return error.message;
-    }
-    return String(error);
 }
 
 function externalAppResourceHandler(request: Electron.ProtocolRequest): Response {
@@ -163,165 +131,13 @@ export function initializeRegistryProtocols() {
         scheme: EXTERNAL_APP_SCHEME,
         privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true }
     });
+    // 灵感案例运行态预览协议：webview 加载案例目录下的多文件产物（游戏 HTML 等）
+    schemes.push({
+        scheme: INSPIRATION_PREVIEW_SCHEME,
+        privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true }
+    });
 
     protocol.registerSchemesAsPrivileged([...schemes, ...openDeskOfficeMediaSchemes]);
-}
-
-/**
- * 注册应用注册器IPC处理程序
- *
- * ensureFullyLoaded：所有应用延迟资源的共享加载屏障（建任务等场景需要全量资源）。
- * ensureApplicationLoaded：只等待单个应用自身的延迟资源（打开应用的首屏路径用它，
- * 避免被其它应用 / 遥测 / 浏览器初始化拖住）。
- */
-export function registerApplicationRegistryHandlers(
-    ipcMain: Electron.IpcMain,
-    ensureFullyLoaded: () => Promise<void> = () => ApplicationRegistry.ensureFullyLoaded(),
-    ensureApplicationLoaded: (bundleName: string) => Promise<void> = (bundleName) =>
-        ApplicationRegistry.ensureApplicationLoaded(bundleName)
-) {
-    ApplicationRegistry.onApplicationListChanged(() => {
-        const apps = ApplicationRegistry.getApplicationMenuList();
-        for (const win of BrowserWindow.getAllWindows()) {
-            safeSendToWebContents(win.webContents, 'applicationRegistry:changed', apps);
-        }
-    });
-
-    ipcMain.handle('applicationRegistry:getApplicationList', async (_event) => {
-        return { status: 'ok', data: ApplicationRegistry.getApplicationMenuList() };
-    });
-    ipcMain.handle('applicationRegistry:ensureFullyLoaded', async () => {
-        try {
-            await ensureFullyLoaded();
-            return { status: 'ok' };
-        } catch (error) {
-            return { status: 'error', message: formatIpcError(error) };
-        }
-    });
-    ipcMain.handle('applicationRegistry:ensureApplicationLoaded', async (_event, bundleName) => {
-        try {
-            // 被插件禁用的应用拒绝加载，防止渲染进程旁路打开（列表已隐藏其图标）
-            if (getFeatureManager().isApplicationDisabled(bundleName)) {
-                return { status: 'error', message: t('feature.application.disabled', { bundleName }) };
-            }
-            await ensureApplicationLoaded(bundleName);
-            return { status: 'ok' };
-        } catch (error) {
-            return { status: 'error', message: formatIpcError(error) };
-        }
-    });
-    ipcMain.handle('applicationRegistry:getApplicationGUIConfig', async (_event, bundleName) => {
-        const config = ApplicationRegistry.getApplicationGUIConfig(bundleName);
-        if (!config) {
-            return { status: 'error', message: `application ${bundleName} not found` };
-        }
-        return { status: 'ok', data: config };
-    });
-    ipcMain.handle('applicationRegistry:call', async (event, bundleName, methodName, ...args) => {
-        return ApplicationRegistry.callWorker(bundleName, methodName, ...args);
-    });
-    ipcMain.handle('applicationRegistry:callMainWorld', async (event, bundleName, methodName, ...args) => {
-        const application = ApplicationRegistry.getApplication(bundleName);
-        if (getFeatureManager().isApplicationDisabled(bundleName)) {
-            return { status: 'error', message: t('feature.application.disabled', { bundleName }) };
-        }
-        if (application === undefined) {
-            return { status: 'error', message: `application ${bundleName} not found` };
-        }
-        const method = (application as unknown as ApplicationDynamicMemberTable)[methodName];
-        if (typeof method !== 'function') {
-            return {
-                status: 'error',
-                message: `method ${methodName} not found in application ${bundleName}`
-            };
-        }
-        try {
-            // 与原 `application[methodName](...args)` 一致：this 仍绑定到 application 实例
-            return { status: 'ok', data: await method.apply(application, args) };
-        } catch (error) {
-            const message = formatIpcError(error);
-            logger.warn(`applicationRegistry:callMainWorld ${bundleName}.${methodName} failed: ${message}`);
-            return { status: 'error', message };
-        }
-    });
-    ipcMain.handle('applicationRegistry:streamCall', async (event, bundleName, methodName, ...args) => {
-        const application = ApplicationRegistry.getApplication(bundleName);
-        const requestId = crypto.randomUUID();
-
-        if (application === undefined) {
-            return { status: 'error', message: `application ${bundleName} not found` };
-        } else if (!ApplicationRegistry.hasGlobalWorker()) {
-            return { status: 'error', message: 'global worker not initialized yet' };
-        }
-
-        try {
-            const callback = (chunk: any, error?: string) => {
-                event.senderFrame?.send?.(`applicationRegistry:streamChunk:${requestId}`, chunk, error);
-            };
-            ApplicationRegistry.pendingStreamRequests.set(requestId, callback);
-
-            ApplicationRegistry.getGlobalWorker().postMessage({
-                bundleName: bundleName,
-                requestId: requestId,
-                methodName: methodName,
-                args: args,
-                stream: true
-            });
-
-            return { status: 'ok', requestId: requestId };
-        } catch (error) {
-            return { status: 'error', message: toErrorMessage(error) };
-        }
-    });
-    ipcMain.handle('applicationRegistry:streamCallMainWorld', async (event, bundleName, methodName, ...args) => {
-        const application = ApplicationRegistry.getApplication(bundleName);
-        const requestId = crypto.randomUUID();
-
-        if (application === undefined) {
-            return { status: 'error', message: `application ${bundleName} not found` };
-        }
-        const method = (application as unknown as ApplicationDynamicStreamMemberTable)[methodName];
-        if (method === undefined) {
-            return {
-                status: 'error',
-                message: `method ${methodName} not found in application ${bundleName}`
-            };
-        }
-
-        const send = (chunk: any, error?: string) => {
-            event.senderFrame?.send?.(`applicationRegistry:streamChunk:${requestId}`, chunk, error);
-        };
-
-        (async () => {
-            try {
-                for await (const chunk of method.apply(application, args)) {
-                    send(chunk);
-                }
-                send(undefined);
-            } catch (error) {
-                logger.error(`streamCallMainWorld ${bundleName}.${methodName} error: ${error}`);
-                send(undefined, toErrorMessage(error));
-            }
-        })();
-
-        return { status: 'ok', requestId };
-    });
-    ipcMain.handle('applicationRegistry:subscribe', async (event, bundleName, eventName) => {
-        const application = ApplicationRegistry.getApplication(bundleName);
-        if (application === undefined) {
-            return { status: 'error', message: `application ${bundleName} not found` };
-        }
-        application.addSubscriber(eventName, event.senderFrame);
-        return { status: 'ok' };
-    });
-    ipcMain.handle('applicationRegistry:unsubscribe', async (event, bundleName, eventName) => {
-        const application = ApplicationRegistry.getApplication(bundleName);
-        if (application === undefined) {
-            return { status: 'error', message: `application ${bundleName} not found` };
-        }
-        application.removeSubscriber(eventName, event.senderFrame);
-        return { status: 'ok' };
-    });
 }
 
 /**
@@ -336,4 +152,24 @@ export function initializeProtocolHandlers() {
         protocol.handle(scheme, handler as any);
     }
     protocol.handle(EXTERNAL_APP_SCHEME, externalAppResourceHandler as any);
+    protocol.handle(INSPIRATION_PREVIEW_SCHEME, inspirationPreviewHandler as any);
+    // 全局 protocol.handle 只作用于默认 session；预览 webview 使用独立 partition（独立 session），
+    // 必须在同一 partition 的 session 上注册，否则 scheme 会被当作外部协议抛给操作系统
+    // （系统弹“选择打开方式”对话框），预览无法加载案例资源
+    const previewSession = session.fromPartition(INSPIRATION_PREVIEW_PARTITION);
+    previewSession.protocol.handle(INSPIRATION_PREVIEW_SCHEME, inspirationPreviewHandler as any);
+    // games 类目的灵感案例（如 wildclaw）会调用 requestPointerLock；OHOS PC Electron 适配层在
+    // pointer lock 权限默认批准后（PointerLockController::LockPointer → WebContentsImpl::Focus）
+    // 会形成高频重入风暴，主进程主线程被 100% CPU 占满，整个应用 UI 冻结。
+    // 显式注册 handler 并拒绝 pointerLock 可绕过该 native 路径：案例侧 requestPointerLock 的
+    // Promise 会 reject（游戏代码自行 catch），以“未锁定鼠标”模式继续运行。白名单与
+    // embedBrowserUse 的 browserSession 保持一致。
+    // 该重入风暴是 OHOS PC 适配层特有问题，其他平台走标准 Chromium 路径不受影响：不注册
+    // permission handler 时 Electron 默认全部放行，游戏可正常锁定鼠标（视角控制不退化）。
+    if ((process.platform as string) === 'openharmony') {
+        previewSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+            const allowed = ['clipboard-read', 'clipboard-sanitized-write', 'media', 'geolocation', 'notifications'];
+            callback(allowed.includes(permission));
+        });
+    }
 }

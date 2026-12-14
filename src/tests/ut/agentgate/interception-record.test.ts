@@ -97,7 +97,10 @@ jest.unstable_mockModule('../../../main/applications/agentgate/skillAttribution.
     })),
     attributeBatchInterceptions: jest.fn(),
     confidenceWeight: jest.fn(() => 0),
-    sortByConfidenceDesc: jest.fn((arr: any[]) => arr)
+    sortByConfidenceDesc: jest.fn((arr: any[]) => arr),
+    // 与真实实现同语义：规范类风险不参与恶意 skill 归因
+    isAttributableRiskType: (riskType: string) =>
+        !['read_before_write', 'intent_deviation', 'analysis_timeout', 'service_unavailable'].includes(riskType)
 }));
 
 jest.unstable_mockModule('../../../main/applications/agentgate/agent-gate-bridge.js', () => ({
@@ -143,10 +146,10 @@ describe('AgentGate 拦截记录归因契约', () => {
     let handler: (ctx: any) => Promise<any>;
 
     beforeAll(async () => {
-        const fetchMock = jest.fn(async (url: unknown) => {
+        const fetchMock = jest.fn(async (url: unknown, opts?: any) => {
             const target = String(url);
             if (target.includes('/api/v1/analyze')) {
-                analyzeRequests.push({ url: target });
+                analyzeRequests.push({ url: target, body: opts?.body ? JSON.parse(String(opts.body)) : undefined });
                 const resp = gateResponses.length > 1 ? gateResponses.shift()! : gateResponses[0];
                 return { ok: true, status: 200, json: async () => ({ ...resp }) };
             }
@@ -218,6 +221,133 @@ describe('AgentGate 拦截记录归因契约', () => {
         expect(record.riskType).toBe('malicious_skill');
         expect(record.securityLevel).toBe('high');
         expect(typeof record.recordId).toBe('string');
+    });
+
+    it('writeFile 的 command 带上真实 path（writeFileSchema 字段名是 path）', async () => {
+        gateResponses = [
+            {
+                decision: 'Allow',
+                reason: 'ok',
+                risk_level: 'low',
+                risk_type: '',
+                violated_layers: []
+            }
+        ];
+        const action = await handler({
+            task: makeTask(),
+            toolCall: {
+                tool_name: 'filemgr-writeFile',
+                args_object: { path: '/tmp/agentgate-out.txt', content: '正文提到 /etc/hostname' }
+            }
+        });
+        expect(action.operation).toBe('allow');
+        await flushAsync();
+
+        expect(analyzeRequests).toHaveLength(1);
+        // 修复前取的是 file_path/filePath（都不存在）→ command 是 `写入文件: ? — ...`
+        expect(analyzeRequests[0].body.command).toContain('写入文件: /tmp/agentgate-out.txt');
+        expect(analyzeRequests[0].body.command).not.toContain('写入文件: ?');
+    });
+
+    it('applyPatch 的 command 透传所有文件头（不被 500 字符截断）', async () => {
+        gateResponses = [{ decision: 'Allow', reason: 'ok', risk_level: 'low', risk_type: '', violated_layers: [] }];
+        const filler = 'x'.repeat(800);
+        const patch = [
+            '*** Begin Patch',
+            '*** Update File: /tmp/agentgate-first.txt',
+            filler,
+            '*** Update File: /etc/passwd',
+            '*** End Patch'
+        ].join('\n');
+        const action = await handler({
+            task: makeTask(),
+            toolCall: { tool_name: 'filemgr-applyPatch', args_object: { patch } }
+        });
+        expect(action.operation).toBe('allow');
+        await flushAsync();
+
+        // 修复前整段 patch 用 preview(500) 截断 → 第二个文件头丢失（敏感路径漏检）
+        expect(analyzeRequests[0].body.command).toContain('/tmp/agentgate-first.txt');
+        expect(analyzeRequests[0].body.command).toContain('/etc/passwd');
+    });
+
+    it('read_before_write 拦截消息包含「先读再写」自愈指引', async () => {
+        gateResponses = [
+            {
+                decision: 'Deny',
+                reason: '违反 read_before_write 安全原则',
+                risk_level: 'high',
+                risk_type: 'read_before_write',
+                violated_layers: ['L2.1']
+            }
+        ];
+        const action = await handler({ task: makeTask(), toolCall: makeToolCall('bash write.sh') });
+        expect(action.operation).toBe('deny');
+        expect(action.message).toContain('请先调用 readFile');
+    });
+
+    it('历史动作里的长 content 截断，路径字段保留', async () => {
+        gateResponses = [{ decision: 'Allow', reason: 'ok', risk_level: 'low', risk_type: '', violated_layers: [] }];
+        const task = {
+            ...makeTask(),
+            chat_context: {
+                messages: [
+                    { role: 'user', content: [{ type: 'text', text: '写文件' }] },
+                    {
+                        role: 'assistant',
+                        content: [
+                            {
+                                type: 'tool_call',
+                                toolcalls: [
+                                    {
+                                        id: 'call-1',
+                                        tool_name: 'filemgr-writeFile',
+                                        args_string: JSON.stringify({
+                                            path: '/tmp/agentgate-history-path.txt',
+                                            content: 'y'.repeat(5000)
+                                        }),
+                                        result: 'z'.repeat(5000)
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                ],
+                lastUserMessage: () => ({ getPlainText: () => '写文件' })
+            }
+        };
+        const action = await handler({ task, toolCall: makeToolCall('bash next.sh') });
+        expect(action.operation).toBe('allow');
+        await flushAsync();
+
+        const history = analyzeRequests[0].body.action_history;
+        expect(history[0].action_detail).toContain('/tmp/agentgate-history-path.txt');
+        // content 被截断到 500 + 路径字段，整体远小于原始 5000+ 字符
+        expect(history[0].action_detail.length).toBeLessThan(2000);
+        expect(history[0].output.length).toBeLessThan(2200);
+    });
+
+    it('规范类风险（read_before_write）保存记录但不做恶意 skill 归因', async () => {
+        gateResponses = [
+            {
+                decision: 'Deny',
+                reason: '违反 read_before_write 安全原则',
+                risk_level: 'high',
+                risk_type: 'read_before_write',
+                violated_layers: ['L2.1']
+            }
+        ];
+
+        const action = await handler({ task: makeTask(), toolCall: makeToolCall('bash write-out.sh') });
+        expect(action.operation).toBe('deny');
+        await flushAsync();
+
+        const [record] = readRecords();
+        // 记录保留（审计可见），但不归因给任何 skill
+        expect(record.riskType).toBe('read_before_write');
+        expect(record.attributed).toBe(false);
+        expect(record.suspected).toEqual([]);
+        expect(record.certain).toEqual([]);
     });
 
     it('medium 安全级别下的 low 风险拦截：riskType 与 securityLevel 不串位', async () => {

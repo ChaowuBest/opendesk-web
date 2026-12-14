@@ -427,6 +427,76 @@ function parseCommandLineArgs() {
     return prog.parse();
 }
 
+/**
+ * CLI / headless 模式启动安全网关运行时。
+ *
+ * 历史缺陷：`initAgentGateHook()` 只在 `worker.ts`（GUI 任务 worker）和
+ * Electron `main.ts` 里调用，AgentGateBridge 也只在 GUI 的 `app.whenReady`
+ * 后启动 —— 于是 `opendesk --headless` / TUI `-c` 模式下**安全网关完全不生效**，
+ * 所有工具调用不经任何审查（漏报）。
+ *
+ * 这里让 CLI 与 GUI 走同一条链路：注册 hook + 启动 bridge，并等 bridge
+ * 真正就绪后再执行任务（hook 首次调用时网关未起会 fail-open，等于没修）。
+ */
+async function startAgentGateRuntimeForCli(): Promise<void> {
+    try {
+        const { initAgentGateHook } = await import('./applications/agentgate/hook.js');
+        initAgentGateHook();
+
+        const { AgentGateBridge } = await import('./applications/agentgate/agent-gate-bridge.js');
+        const bridge = AgentGateBridge.getInstance();
+        const agApp = ApplicationRegistry.getApplication('agentgate') as
+            { startRuntime?: () => void; stopRuntime?: () => void } | undefined;
+        agApp?.startRuntime?.();
+
+        // 网关未启用（默认）或本机不可用：_syncBridgeState 不会调用 bridge.start()，
+        // gateState.port 恒为 0，下面的等待循环只会空转满 15s（默认配置下每次 CLI
+        // 启动都固定多等 15 秒）。没有端口可等，直接返回。
+        if (!bridge.isRunning()) return;
+
+        // CLI 进程退出时必须回收 bridge 子进程（agent-moss / agent-gate）。
+        // GUI 在 app.will-quit 里调 stopRuntime；CLI 没有那个生命周期，
+        // 不显式清理会留下孤儿进程占用 909x/9100 端口。
+        let runtimeStopped = false;
+        const stopRuntime = () => {
+            if (runtimeStopped) return;
+            runtimeStopped = true;
+            try {
+                agApp?.stopRuntime?.();
+            } catch {
+                /* best-effort */
+            }
+            try {
+                bridge.stop();
+            } catch {
+                /* best-effort */
+            }
+        };
+        process.once('exit', stopRuntime);
+
+        // 等 bridge 分配端口 + 健康检查通过（最多 15s）。
+        const deadline = Date.now() + 15000;
+        while (Date.now() < deadline) {
+            const port = bridge.getStatus().gatePort;
+            if (port > 0) {
+                try {
+                    const res = await fetch(`http://127.0.0.1:${port}/api/v1/health`, {
+                        signal: AbortSignal.timeout(1000)
+                    });
+                    if (res.ok) return;
+                } catch {
+                    /* 子进程尚未监听，继续等 */
+                }
+            }
+            await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        console.error('[AgentGate] 安全网关未在 15s 内就绪，本次 CLI 运行可能 fail-open');
+    } catch (err) {
+        // best-effort：网关初始化失败不阻断 CLI 主流程（与 GUI 的 fail-open 语义一致）
+        console.error('[AgentGate] CLI 安全网关初始化失败:', err);
+    }
+}
+
 async function main(args: CommandLineArgs) {
     // Worker 线程不需要遥测，其 LLM 请求通过 IPC 转发到主进程
     if (!isMainThread) {
@@ -497,6 +567,8 @@ async function main(args: CommandLineArgs) {
             },
             new PluginToolsetProvider()
         );
+        // CLI headless 也走安全网关（hook + bridge），否则该模式下网关完全不生效。
+        await startAgentGateRuntimeForCli();
 
         const runner = new HeadlessRunner(args);
         await runner.setupLazyHarnessInit();
@@ -539,6 +611,8 @@ async function main(args: CommandLineArgs) {
             },
             new PluginToolsetProvider()
         );
+        // TUI -c 模式同样走安全网关（hook + bridge）。
+        await startAgentGateRuntimeForCli();
 
         mobileAccess = ApplicationRegistry.getApplication('mobileaccess') as MobileAccessApplication;
         const tui = new OpenDeskTUI(args, mobileAccess[mobileInteractionRuntime].deliveryChannel, closeApplications);

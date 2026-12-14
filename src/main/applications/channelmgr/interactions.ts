@@ -24,6 +24,7 @@
 
 import crypto from 'crypto';
 import { logger } from '../../utils/logger.js';
+import { getInteractionTimeoutMs } from '../../utils/setting.js';
 import type { Participant } from '../../aikernel/types/index.js';
 import type { ChannelPlugin } from './types.js';
 
@@ -133,9 +134,6 @@ interface PendingSelection extends PendingInteractionBase {
 
 type PendingInteraction = PendingApproval | PendingAskUser | PendingSelection;
 
-/** 默认交互 TTL：5 分钟（与飞书审批卡片一致） */
-const DEFAULT_INTERACTION_TTL_MS = 5 * 60_000;
-
 function isUsableChannel(cp: ChannelPlugin | undefined): cp is ChannelPlugin {
     return Boolean(cp && cp.capabilities?.interactive === true && typeof cp.sendInteraction === 'function');
 }
@@ -163,11 +161,14 @@ export class ChannelInteractionService {
     /**
      * 发起权限审批请求到渠道。返回 Promise，用户在渠道侧点击或超时后结算。
      * 渠道不支持交互时立即返回 deny（no_interaction）。
+     *
+     * ttlMs 缺省时取「用户交互超时」配置（与桌面端面板共用同一口径），发起时读取，
+     * 因此设置改动后新下发的卡片立即生效。
      */
     requestApproval(
         participant: Participant,
         request: ChannelApprovalRequest,
-        ttlMs: number = DEFAULT_INTERACTION_TTL_MS,
+        ttlMs?: number,
         taskId?: string
     ): Promise<ChannelApprovalOutcome> {
         const entry = this.findEntry(participant.channel);
@@ -180,7 +181,8 @@ export class ChannelInteractionService {
         }
 
         const interactionId = this.createInteractionId();
-        const expiresAt = this.now() + ttlMs;
+        const effectiveTtlMs = ttlMs ?? getInteractionTimeoutMs();
+        const expiresAt = this.now() + effectiveTtlMs;
 
         return new Promise<ChannelApprovalOutcome>((resolve) => {
             const pendingApproval: PendingApproval = {
@@ -191,11 +193,7 @@ export class ChannelInteractionService {
                 recipientId: participant.recipientId,
                 taskId,
                 expiresAt,
-                timer: createInteractionTimer(ttlMs, () => {
-                    this.pending.delete(interactionId);
-                    logger.info(`[channel-interaction] approval ${interactionId} timed out, denying`);
-                    resolve({ decision: 'deny', denyReason: 'timeout' });
-                }),
+                timer: createInteractionTimer(effectiveTtlMs, () => this.expireInteraction(interactionId)),
                 resolve
             };
             this.pending.set(interactionId, pendingApproval);
@@ -226,11 +224,13 @@ export class ChannelInteractionService {
     /**
      * 发起 askUser 提问到渠道。返回 Promise，用户在渠道侧选择（或取消/超时）后结算。
      * 渠道不支持交互时立即返回 cancelled。
+     *
+     * ttlMs 缺省时取「用户交互超时」配置（口径同 requestApproval）。
      */
     askUser(
         participant: Participant,
         request: ChannelAskUserRequest,
-        ttlMs: number = DEFAULT_INTERACTION_TTL_MS,
+        ttlMs?: number,
         taskId?: string
     ): Promise<ChannelAskUserOutcome> {
         const entry = this.findEntry(participant.channel);
@@ -243,7 +243,8 @@ export class ChannelInteractionService {
         }
 
         const interactionId = this.createInteractionId();
-        const expiresAt = this.now() + ttlMs;
+        const effectiveTtlMs = ttlMs ?? getInteractionTimeoutMs();
+        const expiresAt = this.now() + effectiveTtlMs;
 
         return new Promise<ChannelAskUserOutcome>((resolve) => {
             const pendingAsk: PendingAskUser = {
@@ -254,11 +255,7 @@ export class ChannelInteractionService {
                 recipientId: participant.recipientId,
                 taskId,
                 expiresAt,
-                timer: createInteractionTimer(ttlMs, () => {
-                    this.pending.delete(interactionId);
-                    logger.info(`[channel-interaction] askUser ${interactionId} timed out, cancelling`);
-                    resolve({ answers: {}, cancelled: true });
-                }),
+                timer: createInteractionTimer(effectiveTtlMs, () => this.expireInteraction(interactionId)),
                 resolve
             };
             this.pending.set(interactionId, pendingAsk);
@@ -290,11 +287,13 @@ export class ChannelInteractionService {
     /**
      * 发起单选列表到渠道（如 /list 会话切换卡片）。返回 Promise，用户点选（或取消/超时）后结算。
      * 渠道不支持交互时立即返回 cancelled（调用方应先用 supportsInteractive 预判并走文本回退）。
+     *
+     * ttlMs 缺省时取「用户交互超时」配置（口径同 requestApproval）。
      */
     requestSelection(
         participant: Participant,
         request: ChannelSelectionRequest,
-        ttlMs: number = DEFAULT_INTERACTION_TTL_MS,
+        ttlMs?: number,
         taskId?: string
     ): Promise<ChannelSelectionOutcome> {
         const entry = this.findEntry(participant.channel);
@@ -307,7 +306,8 @@ export class ChannelInteractionService {
         }
 
         const interactionId = this.createInteractionId();
-        const expiresAt = this.now() + ttlMs;
+        const effectiveTtlMs = ttlMs ?? getInteractionTimeoutMs();
+        const expiresAt = this.now() + effectiveTtlMs;
 
         return new Promise<ChannelSelectionOutcome>((resolve) => {
             const pendingSelection: PendingSelection = {
@@ -318,11 +318,7 @@ export class ChannelInteractionService {
                 recipientId: participant.recipientId,
                 taskId,
                 expiresAt,
-                timer: createInteractionTimer(ttlMs, () => {
-                    this.pending.delete(interactionId);
-                    logger.info(`[channel-interaction] selection ${interactionId} timed out, cancelling`);
-                    resolve({ cancelled: true });
-                }),
+                timer: createInteractionTimer(effectiveTtlMs, () => this.expireInteraction(interactionId)),
                 resolve
             };
             this.pending.set(interactionId, pendingSelection);
@@ -365,6 +361,10 @@ export class ChannelInteractionService {
                 `[channel-interaction] interaction ${event.interactionId} belongs to ` +
                     `${pending.channelId}:${pending.accountId}, event from ${channelId}:${accountId}`
             );
+            return false;
+        }
+        if (pending.expiresAt <= this.now()) {
+            this.expireInteraction(event.interactionId);
             return false;
         }
         this.pending.delete(event.interactionId);
@@ -433,11 +433,22 @@ export class ChannelInteractionService {
         }
     }
 
-    private settleCancelled(pending: PendingInteraction, id: string): void {
+    private expireInteraction(id: string): void {
+        const pending = this.pending.get(id);
+        if (!pending) return;
+        logger.info(`[channel-interaction] ${pending.kind} ${id} timed out`);
+        this.settleCancelled(pending, id, 'timeout');
+    }
+
+    private settleCancelled(
+        pending: PendingInteraction,
+        id: string,
+        reason: 'user_denied' | 'timeout' = 'user_denied'
+    ): void {
         this.pending.delete(id);
         clearTimeout(pending.timer);
         if (pending.kind === 'approval') {
-            pending.resolve({ decision: 'deny', denyReason: 'user_denied' });
+            pending.resolve({ decision: 'deny', denyReason: reason });
         } else if (pending.kind === 'selection') {
             pending.resolve({ cancelled: true });
         } else {

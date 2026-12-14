@@ -42,6 +42,9 @@ import { AppMgrApplication } from '../main/applications/appmgr/app.js';
 import { AgentOfficeApplication } from '../main/applications/agentoffice/app.js';
 import { PluginMgrApplication } from '../main/applications/pluginmgr/app.js';
 import { AcpMgrApplication } from '../main/applications/acpmgr/app.js';
+// AgentGate 安全网关：CLI/headless 也必须注册（此前只在 GUI 应用列表里），
+// 否则 cli.ts 的 startAgentGateRuntimeForCli 拿不到 application，bridge 不启动。
+import { AgentGateApplication } from '../main/applications/agentgate/app.js';
 
 /**
  * 平台注册的应用类元素类型。
@@ -189,7 +192,8 @@ export class CliPlatform extends AbstractPlatform {
             KnowledgeBaseApplication,
             DeviceMgrApplication,
             BuiltinApplication,
-            AgentOfficeApplication
+            AgentOfficeApplication,
+            AgentGateApplication
         ];
     }
 }

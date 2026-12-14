@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PDFDocument } from 'pdf-lib';
+import { getDocumentProxy } from 'unpdf';
 
 import { extractText, getPdfJsResourceDir } from '../../../../main/applications/filemgr/parser/extract.js';
+import { chunkStructured, parseAndChunk } from '../../../../main/applications/filemgr/parser/index.js';
 
 const TURKISH_TEXT = 'Türkçe metin: ğĞ ıİ şŞ öÖ üÜ çÇ. İstanbul Prens Adalarında.';
 
@@ -186,6 +189,58 @@ function writeFixture(dir: string, name: string, data: Buffer): string {
     fs.writeFileSync(filePath, data);
     return filePath;
 }
+
+test('PDF indexing stops at its text budget and full reads preserve lines and blank pages', async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'filemgr-pdf-limit-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const source = await PDFDocument.create();
+    source.addPage().drawText('Front\nLine', { x: 40, y: 700 });
+    source.addPage();
+    source.addPage().drawText('Back', { x: 40, y: 700 });
+    const bytes = await source.save();
+    const file = writeFixture(dir, 'pages.pdf', Buffer.from(bytes));
+    const probe = await getDocumentProxy(bytes);
+    const page = await probe.getPage(1);
+    const cleanup = t.mock.method(Object.getPrototypeOf(page), 'cleanup');
+    const openPage = probe.getPage;
+    const getPage = t.mock.method(
+        Object.getPrototypeOf(probe),
+        'getPage',
+        function (this: typeof probe, number: number) {
+            if (number === 1) cleanup.mock.resetCalls();
+            assert.equal(cleanup.mock.callCount(), number - 1, 'release each page before requesting the next');
+            return openPage.call(this, number);
+        }
+    );
+    await probe.loadingTask.destroy();
+
+    const full = 'Front\nLine\n\n\n\nBack';
+    assert.equal(await extractText(file), full);
+    assert.deepEqual((await parseAndChunk(file)).chunks, chunkStructured(full, file).chunks);
+
+    for (const [maxChars, pages] of [
+        [0, []],
+        [4, [1]],
+        [10, [1]],
+        [11, [1]],
+        [12, [1]],
+        [13, [1, 2]],
+        [14, [1, 2]],
+        [15, [1, 2, 3]],
+        [100, [1, 2, 3]]
+    ] as const) {
+        getPage.mock.resetCalls();
+        assert.equal(await extractText(file, { indexLimits: { maxChars } }), full.slice(0, maxChars));
+        assert.deepEqual(
+            getPage.mock.calls.map((call) => call.arguments[0]),
+            pages,
+            `budget ${maxChars}`
+        );
+    }
+
+    const plainText = writeFixture(dir, 'plain.txt', Buffer.from(full));
+    assert.equal(await extractText(plainText, { indexLimits: { maxChars: 4 } }), full);
+});
 
 test('pdfjs-dist CMap/标准字体资源目录可解析且为 pdf.js 接受的正斜杠路径', () => {
     const cmapsDir = getPdfJsResourceDir('cmaps');

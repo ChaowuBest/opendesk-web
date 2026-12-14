@@ -80,10 +80,14 @@ declare global {
     interface Window {
         /** 由 preload 注入的平台信息。 */
         systemInfo?: {
+            /** 是否运行在 Web 端。 */
+            isWeb?: boolean;
             /** 是否运行在 HarmonyOS（process.platform === 'openharmony'）。 */
             isOpenHarmony?: boolean;
             /** 是否运行在 Windows（process.platform === 'win32'）。 */
             isWindows?: boolean;
+            /** 用户家目录；用于把家目录下的路径显示成 `~/...`。 */
+            homePath?: string;
         };
         /** preload 剪贴板桥：沙箱渲染器经主进程 IPC 读写剪贴板（自绘菜单粘贴等）。 */
         childFrameClipboard?: {
@@ -203,6 +207,43 @@ declare global {
                     provider_type?: ProviderType;
                 }>
             >;
+            openExternal: (url: string) => Promise<void>;
+            listModelAuthProviders: () => Promise<
+                Array<{
+                    id: string;
+                    displayName: string;
+                    protocol: 'openai' | 'anthropic';
+                    baseUrl: string;
+                    models: Array<{
+                        alias: string;
+                        modelName: string;
+                        modelType?: 'chat' | 'embedding';
+                        contextLength?: number;
+                        maxOutputTokens?: number;
+                        vision?: boolean;
+                        reasoningEffort?: string;
+                    }>;
+                    commercial: boolean;
+                    iconUrl?: string;
+                    methods: Array<{ id: string; type: 'browser' | 'device-code'; displayName: string }>;
+                    status: {
+                        loggedIn: boolean;
+                        account?: { id: string; username: string; email?: string; displayName?: string };
+                    };
+                }>
+            >;
+            startModelAuthLogin: (
+                providerId: string,
+                methodId: string
+            ) => Promise<{
+                flowId: string;
+                state: import('../../packages/plugin-sdk/src/index.js').PluginAuthLoginState;
+            }>;
+            pollModelAuthLogin: (
+                flowId: string
+            ) => Promise<import('../../packages/plugin-sdk/src/index.js').PluginAuthLoginState>;
+            cancelModelAuthLogin: (flowId: string) => Promise<void>;
+            logoutModelAuthProvider: (providerId: string) => Promise<void>;
             fetchProviderModels: (params: {
                 base_url: string;
                 api_key: string;
@@ -234,8 +275,22 @@ declare global {
             forkTask: (taskId: string, upToMessageId?: string) => Promise<any>;
             compactTask: (taskId: string) => Promise<any>;
             renameTask: (taskId: string, newName: string) => Promise<any>;
-            getTaskView: () => Promise<{ favorited_tasks: string[]; legacy_favorites_migrated: boolean }>;
+            getTaskView: () => Promise<{
+                favorited_tasks: string[];
+                legacy_favorites_migrated: boolean;
+                /** 收起的工作空间分组（workspace:<path>）；缺省表示还没有记录，侧栏默认只展开第一个 */
+                collapsed_workspace_groups?: string[];
+                /** 时间视图里"置顶"分组是否收起（今天/更早不落盘） */
+                collapsed_pinned: boolean;
+                /** 上次选的分组口径；缺省表示还没有记录，侧栏按时间视图启动 */
+                default_view?: 'time' | 'workspace';
+            }>;
             toggleFavoriteTask: (taskId: string) => Promise<{ favorited_tasks: string[] }>;
+            saveCollapsedGroups: (
+                collapsedWorkspaceGroups: string[] | undefined,
+                collapsedPinned: boolean
+            ) => Promise<void>;
+            saveDefaultView: (view: 'time' | 'workspace') => Promise<void>;
             migrateLegacyFavorites: (
                 taskIds: string[]
             ) => Promise<{ favorited_tasks: string[]; legacy_favorites_migrated: boolean }>;
@@ -253,6 +308,10 @@ declare global {
             removePendingUserInput: (taskId: string, inputId: string) => Promise<void>;
             movePendingUserInputToFront: (taskId: string, inputId: string) => Promise<void>;
             submitMessage: (taskId: string, request: unknown) => Promise<any>;
+            submitMessageResult?: (
+                taskId: string,
+                request: unknown
+            ) => Promise<{ status: 'ok' } | { status: 'error'; message: string }>;
             continueFromMessage: (taskId: string, messageId: string) => Promise<any>;
             attachToolset: (
                 taskId: string,
@@ -261,10 +320,18 @@ declare global {
             ) => Promise<any>;
             setSystemPrompt: (taskId: string, prompt: unknown) => Promise<any>;
             getTaskList: () => Promise<any[]>;
-            getFullTask: (taskId: string) => Promise<any>;
+            getFullTask: (taskId: string, subscriptionId?: string | null) => Promise<any>;
+            renewTaskViewMemory: (taskId: string, subscriptionId?: string | null) => Promise<boolean>;
+            setTaskDraftPresence: (taskId: string, present: boolean, scope: 'main' | 'application') => Promise<void>;
+            reconcileTaskDrafts: (taskIds: string[], scope: 'main' | 'application') => Promise<void>;
             getContextDiagnostics: (taskId: string) => Promise<any>;
-            subscribeTaskUpdate: (taskId: string, callback: (progress: unknown) => void) => Promise<any>;
-            unsubscribeTaskUpdate: (taskId: string, callback: (progress: unknown) => void) => Promise<any>;
+            subscribeTaskUpdate: (
+                taskId: string,
+                callback: (progress: unknown) => void,
+                fromTaskView?: boolean,
+                heartbeatFromThisFrame?: boolean
+            ) => Promise<any>;
+            unsubscribeTaskUpdate: (taskId: string, subscriptionId: string) => Promise<void>;
         };
         applicationAPI: {
             setApplicationBundleName: (bundleName: string) => Promise<void>;
@@ -305,7 +372,7 @@ declare global {
                 eventName: string,
                 callback: (...args: unknown[]) => void
             ) => Promise<() => void>;
-            ensureFullyLoaded: () => Promise<void>;
+            ensureFullyLoaded: (forTaskView?: boolean) => Promise<void>;
             ensureApplicationLoaded: (bundleName: string) => Promise<void>;
             getApplicationGUIConfig: (bundleName: string) => Promise<any>;
             getApplicationList: () => Promise<any>;
