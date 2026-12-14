@@ -52,7 +52,7 @@ function mountTask(currentText = '') {
         input.attachedFilePaths = [...new Set([...input.attachedFilePaths, ...paths])];
         return true;
     });
-    input._saveDraftNow = jest.fn();
+    input.flushDraft = jest.fn();
     input.focus = jest.fn();
     view.append(input);
     dom.document.body.append(view);
@@ -158,7 +158,7 @@ test.each([
     const deliveredText = input.value;
     await launch({ ...request, caseId });
     expect(input.value).toBe(deliveredText);
-    expect(input._saveDraftNow).toHaveBeenCalledTimes(1);
+    expect(input.flushDraft).toHaveBeenCalledTimes(1);
 });
 
 test('does not repeat plain file paths already supplied in the recipe context', async () => {

@@ -23,7 +23,7 @@ interface DraftInput extends HTMLElement {
     setText(value: string): void;
     attachFilePaths(paths: string[]): Promise<boolean>;
     getUnsupportedFilePaths(paths: string[]): Promise<string[]>;
-    _saveDraftNow(): void;
+    flushDraft(): void;
 }
 
 function mergeText(current: string, addition: string): string {
@@ -182,14 +182,14 @@ async function applyInspirationDraft(
         const text = replace ? draft.prompt : mergeText(input.getCurrentText(), draft.prompt);
         const missingReferences = [...references].filter((filePath) => !containsFileReference(text, filePath));
         input.setText([text, ...missingReferences].join('\n\n'));
-        input._saveDraftNow();
+        input.flushDraft();
     } catch (error) {
         if (previous) {
             input.attachedFilePaths = previous.filePaths;
             input.attachedImages = previous.images;
             input.render();
             input.setText(previous.text);
-            input._saveDraftNow();
+            input.flushDraft();
         }
         throw error;
     }
