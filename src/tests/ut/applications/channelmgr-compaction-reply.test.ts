@@ -179,3 +179,33 @@ test('switch preserves an outstanding channel reply and silences subsequent desk
     expect(send).toHaveBeenCalledTimes(2);
     expect(app.sendTextToParticipant).toHaveBeenCalledWith(origin, '[用户] desktop question');
 });
+
+test('switch during a pending desktop echo keeps the original reply and attachments', async () => {
+    const { task, send, finishHook, startHook, router, app } = await createHarness();
+    const bind = (id: string) => router.bindSessionTask('test', 'account', 'user', id);
+    async function desktopTurn(name: string) {
+        task.chat_context.appendMessage(new UserMessage(name));
+        const answer = new AssistantMessage();
+        task.chat_context.appendMessage(answer);
+        await startHook();
+        answer.appendText(name + ' answer');
+        const files = new ToolCallMessagePart();
+        const sent = new ToolCall(0, 'file', SEND_FILE_TOOL_NAME, '{}');
+        sent.status = 'success';
+        sent.args_object = { filePath: '/tmp/' + name + '.pdf' };
+        files.push(sent);
+        answer.appendToolCallPart(files);
+        await finishHook();
+    }
+
+    bind(task.task_id);
+    jest.mocked(app.sendTextToParticipant).mockImplementationOnce(async () => {
+        bind('other-task');
+        await desktopTurn('second');
+    });
+    await desktopTurn('first');
+
+    expect(app.sendTextToParticipant).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(task.origin, { text: 'first answer', mediaUrls: ['/tmp/first.pdf'] });
+});

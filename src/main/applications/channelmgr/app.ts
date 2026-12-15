@@ -351,6 +351,8 @@ export class ChannelMgrApplication extends BaseApplication {
                 if (!delivery) return;
                 this.turnDeliveries.delete(task);
                 const { recipient, echoUser } = delivery;
+                // 等待回显期间任务可能进入下一轮，先保存本轮回复和附件路径。
+                const reply = extractChannelReply(task, 'hook');
                 if (echoUser) {
                     const userText = extractLastUserText(task);
                     if (userText) {
@@ -366,8 +368,7 @@ export class ChannelMgrApplication extends BaseApplication {
                     }
                 }
 
-                // 提取并发送回复（文本优先，媒体在后）
-                const reply = extractChannelReply(task, 'hook');
+                // 发送回复（文本优先，媒体在后）
                 if (reply) {
                     await this.sendChannelReply(recipient, reply);
                 }
