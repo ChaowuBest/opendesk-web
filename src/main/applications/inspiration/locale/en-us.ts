@@ -11,6 +11,10 @@
 
 export const enUs: Record<string, string> = {
     'renderer.inspiration.title': 'Inspiration',
+    'renderer.inspiration.subtitle': 'Explore real examples and make something of your own.',
+    'renderer.inspiration.featuredCase': 'Featured case',
+    'renderer.inspiration.browseCases': 'Browse cases',
+    'renderer.inspiration.viewCase': 'View case',
     'renderer.inspiration.homeEntry': 'Explore what you can create with Inspiration',
     'renderer.inspiration.categories': 'Case categories',
     'renderer.inspiration.category.all': 'Featured',

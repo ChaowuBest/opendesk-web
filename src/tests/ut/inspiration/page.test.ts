@@ -746,7 +746,7 @@ test('community cards show the catalog thumbnail when present and the built-in c
     const withoutThumbnail = page.querySelector('[data-case-id="without-thumb"]');
     expect(withoutThumbnail.querySelector('img')).toBeNull();
     expect(withoutThumbnail.querySelector('.inspiration-cover-window')).not.toBeNull();
-    expect(withoutThumbnail.querySelector('.inspiration-kind').textContent).not.toBe('');
+    expect(page.querySelector('.inspiration-catalog .inspiration-kind')).toBeNull();
 });
 
 test('sizes the preview webview to fill the stage instead of a percentage height chain', () => {

@@ -19,7 +19,6 @@
     --fs-md: 12px;
     --fs-base: 13px;
     --fs-lg: 14px;
-    --fs-xl: 22px;
 
     --page: #ffffff;
     --card: #ffffff;
@@ -104,103 +103,20 @@ select {
     min-height: 0;
 }
 
-/* ── 头部（第一行标题、第二行 Tab + 操作，避开窗口按钮） ─────────────── */
-
 .header-area {
-    flex-shrink: 0;
-    padding: 20px 24px 16px;
-    background: var(--page);
-    -webkit-app-region: drag;
-    position: relative;
     z-index: 20;
 }
 
-.header-title {
-    font-size: var(--fs-xl);
-    font-weight: 700;
-    color: var(--ink);
-    margin-bottom: 14px;
-    -webkit-app-region: no-drag;
-}
-
-.seg-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    -webkit-app-region: no-drag;
-}
-
 .seg-control {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    padding: 3px;
-    border-radius: 10px;
-    background: var(--chip);
-    min-width: 0;
     /* 测评集仓库可以有多个，Tab 条放不下时换行，别把右侧操作按钮挤出可视区 */
     flex-wrap: wrap;
 }
 
-.seg-item {
-    border: none;
-    background: transparent;
-    color: var(--ink3);
-    border-radius: 8px;
-    padding: 7px 13px;
-    font-size: var(--fs-md);
-    font-weight: 500;
-    cursor: pointer;
-    white-space: nowrap;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    line-height: 1;
-    transition: all 0.18s ease;
+.seg-control:empty {
+    visibility: hidden;
 }
-
-.seg-item:hover {
-    color: var(--ink2);
-}
-
-.seg-item.active {
-    background: var(--card);
-    color: var(--ink);
-    box-shadow:
-        0 1px 3px rgba(0, 0, 0, 0.06),
-        0 0.5px 1px rgba(0, 0, 0, 0.03);
-}
-
-/* 深色态与技能中心的 segmented control 对齐：轨道 #333、选中项更深的 #252526 + 阴影 */
-:host([data-theme='dark']) .seg-control {
-    background: #333333;
-}
-
-:host([data-theme='dark']) .seg-item {
-    color: rgba(255, 255, 255, 0.55);
-}
-
-:host([data-theme='dark']) .seg-item.active {
-    background: #252526;
-    color: #fff;
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
-}
-
-.seg-badge {
-    font-size: var(--fs-xs);
-    background: var(--chip);
-    border-radius: 10px;
-    padding: 1px 7px;
-    font-weight: 600;
-    line-height: 1.4;
-}
-
-.header-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-left: auto;
-    flex-shrink: 0;
+.header-actions .btn {
+    min-height: 34px;
 }
 
 /* ── 通用按钮 ───────────────────────────────────────────────────────── */
@@ -1495,7 +1411,9 @@ select {
     position: relative;
 }
 
-.model-trigger { --od-dropdown-control-height: 34px; }
+.model-trigger {
+    --od-dropdown-control-height: 34px;
+}
 
 .model-trigger .od-dropdown-value {
     flex: 1;

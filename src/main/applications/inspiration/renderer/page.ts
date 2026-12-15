@@ -309,9 +309,15 @@ export class InspirationPage extends HTMLElement {
         ];
         const languageFilter = this._renderLanguageFilter();
         return `<section class="inspiration-catalog">
-            <header class="inspiration-heading"><h1>${this._label('title')}</h1></header>
-            <div class="inspiration-toolbar"><nav class="inspiration-filters" aria-label="${this._label('categories')}">${categories.map((category) => `<button type="button" data-category="${category}" class="${this._category === category ? 'active' : ''}" aria-pressed="${this._category === category}">${category === 'favorites' ? STAR : ''}${this._label(`category.${category}`)}</button>`).join('')}</nav>${languageFilter}<label class="inspiration-search"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input data-search type="search" value="${escapeHtml(this._search)}" placeholder="${this._label('search')}" aria-label="${this._label('search')}"/></label></div>
-            <div class="inspiration-scroll"><div class="inspiration-grid" data-cards></div><p class="inspiration-footnote">${this._label('catalogNote')}</p></div>
+            <header class="inspiration-heading">
+                <div><h1>${this._label('title')}</h1><p class="inspiration-subtitle">${this._label('subtitle')}</p></div>
+                <label class="inspiration-search"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input data-search type="search" value="${escapeHtml(this._search)}" placeholder="${this._label('search')}" aria-label="${this._label('search')}"/></label>
+            </header>
+            <div class="inspiration-toolbar">
+                <nav class="inspiration-filters" aria-label="${this._label('categories')}">${categories.map((category) => `<button type="button" data-category="${category}">${category === 'favorites' ? STAR : ''}${this._label(`category.${category}`)}</button>`).join('')}</nav>
+                ${languageFilter}
+            </div>
+            <div class="inspiration-scroll"><div data-featured></div><h2 class="inspiration-grid-heading" hidden>${this._label('browseCases')}</h2><div class="inspiration-grid" data-cards></div><p class="inspiration-footnote">${this._label('catalogNote')}</p></div>
         </section>`;
     }
 
@@ -363,24 +369,49 @@ export class InspirationPage extends HTMLElement {
 
     private _renderCards(): void {
         const cards = this.querySelector('[data-cards]');
-        if (!cards) return;
+        const featured = this.querySelector('[data-featured]');
+        const gridHeading = this.querySelector<HTMLElement>('.inspiration-grid-heading');
+        if (!cards || !featured || !gridHeading) return;
         const query = this._search.trim().toLocaleLowerCase();
-        const models = this._mergedCardModels();
         const languageMode = this._languageMode();
-        const visible = models.filter((card) => {
-            const id = card.source === 'case' ? card.item.id : card.entry.id;
-            const category = card.source === 'case' ? card.item.category : card.entry.category;
-            const languages = card.source === 'case' ? card.item.languages : card.entry.languages;
-            const text =
-                card.source === 'case'
-                    ? `${this._localize(card.item.title, card.item.languages)} ${this._localize(card.item.description, card.item.languages)} ${this._localize(card.item.author.name, card.item.languages)}`
-                    : `${this._localize(card.entry.title, card.entry.languages)} ${this._localize(card.entry.description, card.entry.languages)}`;
-            if (this._category === 'favorites' && (card.source !== 'case' || !this._favorites.has(id))) return false;
-            if (!['all', 'favorites'].includes(this._category) && category !== this._category) return false;
+        const categories = new Set(['all']);
+        const matching = this._mergedCardModels().filter((card) => {
+            const item = card.source === 'case' ? card.item : card.entry;
             // 语言匹配为精确语义：“仅当前语言”要求案例声明支持界面语言；“全部语言”不过滤
-            if (languageMode === 'current' && !languages.includes(this._locale)) return false;
-            return !query || text.toLocaleLowerCase().includes(query);
+            if (languageMode === 'current' && !item.languages.includes(this._locale)) return false;
+            if (query) {
+                const author = card.source === 'case' ? this._localize(card.item.author.name, item.languages) : '';
+                const text = `${this._localize(item.title, item.languages)} ${this._localize(item.description, item.languages)} ${author}`;
+                if (!text.toLocaleLowerCase().includes(query)) return false;
+            }
+            categories.add(item.category);
+            if (card.source === 'case' && this._favorites.has(item.id)) categories.add('favorites');
+            return true;
         });
+        if (!categories.has(this._category)) this._category = 'all';
+        this.querySelectorAll<HTMLButtonElement>('[data-category]').forEach((button) => {
+            const category = button.dataset.category!;
+            const active = category === this._category;
+            button.hidden = !categories.has(category);
+            button.classList.toggle('active', active);
+            button.setAttribute('aria-pressed', String(active));
+        });
+        const visible = matching.filter((card) => {
+            if (this._category === 'all') return true;
+            if (this._category === 'favorites') return card.source === 'case' && this._favorites.has(card.item.id);
+            return (card.source === 'case' ? card.item.category : card.entry.category) === this._category;
+        });
+        let highlight: { card: CardModel; thumbnail?: string } | undefined;
+        if (!query) {
+            for (const card of visible) {
+                const thumbnail =
+                    card.source === 'case' ? this._communityThumbnail(card.item.id) : card.entry.thumbnail;
+                if (!highlight || thumbnail) highlight = { card, thumbnail };
+                if (thumbnail) break;
+            }
+        }
+        featured.innerHTML = highlight ? this._renderFeaturedCase(highlight.card, highlight.thumbnail) : '';
+        gridHeading.hidden = !visible.length;
         cards.innerHTML = visible.length
             ? visible
                   .map((card) =>
@@ -390,15 +421,30 @@ export class InspirationPage extends HTMLElement {
             : `<div class="inspiration-empty"><h2>${this._label('empty')}</h2><p>${this._label('emptyHint')}</p></div>`;
     }
 
+    private _renderFeaturedCase(card: CardModel, thumbnail?: string): string {
+        const item = card.source === 'case' ? card.item : card.entry;
+        const title = this._localize(item.title, item.languages);
+        const action = card.source === 'case' ? 'data-open' : 'data-community-open';
+        return `<article class="inspiration-featured ${thumbnail ? 'has-thumbnail' : ''}">
+            ${this._renderCover(item.category, title, thumbnail)}
+            <div class="inspiration-featured-content">
+                <div class="inspiration-featured-meta"><span>${this._label('featuredCase')}</span>${this._label(`category.${item.category}`)}</div>
+                <h2>${escapeHtml(title)}</h2>
+                <p>${escapeHtml(this._localize(item.description, item.languages))}</p>
+                <button type="button" class="inspiration-featured-open" ${action}="${escapeHtml(item.id)}" aria-label="${this._label('viewCase')}: ${escapeHtml(title)}">${this._label('viewCase')}${ARROW}</button>
+            </div>
+        </article>`;
+    }
+
     /**
      * 案例封面。thumbnail 为社区清单的缩略图（主进程预取后的 data URL）；未声明或
      * 下载失败时为 undefined，显示内置默认封面。
      */
-    private _renderCover(category: string, kindKey: 'recipe' | 'template', title: string, thumbnail?: string): string {
-        if (thumbnail) {
-            return `<div class="inspiration-cover inspiration-cover-${category}" aria-hidden="true"><img class="inspiration-cover-image" src="${escapeHtml(thumbnail)}" alt=""/><span class="inspiration-kind">${this._label(kindKey)}</span></div>`;
-        }
-        return `<div class="inspiration-cover inspiration-cover-${category}" aria-hidden="true"><div class="inspiration-cover-window"><div class="inspiration-cover-dots"><i></i><i></i><i></i></div><div class="inspiration-cover-sheet"><div class="inspiration-cover-kicker">${this._label(`category.${category}`)}</div><strong>${escapeHtml(title)}</strong><div class="inspiration-cover-lines"><i></i><i></i></div><div class="inspiration-cover-art"><i></i><i></i><i></i><i></i><i></i></div></div></div><span class="inspiration-kind">${this._label(kindKey)}</span></div>`;
+    private _renderCover(category: string, title: string, thumbnail?: string, showKind = false): string {
+        const artwork = thumbnail
+            ? `<img class="inspiration-cover-image" src="${escapeHtml(thumbnail)}" alt=""/>`
+            : `<div class="inspiration-cover-window"><div class="inspiration-cover-dots"><i></i><i></i><i></i></div><div class="inspiration-cover-sheet"><div class="inspiration-cover-kicker">${this._label(`category.${category}`)}</div><strong>${escapeHtml(title)}</strong><div class="inspiration-cover-lines"><i></i><i></i></div><div class="inspiration-cover-art"><i></i><i></i><i></i><i></i><i></i></div></div></div>`;
+        return `<div class="inspiration-cover inspiration-cover-${category}" aria-hidden="true">${artwork}${showKind ? `<span class="inspiration-kind">${this._label('recipe')}</span>` : ''}</div>`;
     }
 
     /** 社区清单预取的缩略图按案例 id 关联：已装案例封面继承清单缩略图，下载安装后首页卡片不丢图 */
@@ -409,7 +455,7 @@ export class InspirationPage extends HTMLElement {
     private _renderCaseCard(item: InspirationCase): string {
         return `<article class="inspiration-card" data-case-id="${escapeHtml(item.id)}">
             <button type="button" class="inspiration-card-open" data-open="${escapeHtml(item.id)}" aria-label="${escapeHtml(this._localize(item.title, item.languages))}">
-                ${this._renderCover(item.category, item.template ? 'template' : 'recipe', this._localize(item.title, item.languages), this._communityThumbnail(item.id))}
+                ${this._renderCover(item.category, this._localize(item.title, item.languages), this._communityThumbnail(item.id))}
                 <div class="inspiration-card-body"><h2>${escapeHtml(this._localize(item.title, item.languages))}</h2><p>${escapeHtml(this._localize(item.description, item.languages))}</p></div>
             </button>
             <footer class="inspiration-card-footer"><span>${escapeHtml(this._localize(item.author.name, item.languages))}<span class="inspiration-dot">·</span>${this._label('artifactCount', { count: item.outputs.length })}</span><span class="inspiration-language-list">${this._renderLanguageBadges(item.languages)}</span><button type="button" class="inspiration-favorite ${this._favorites.has(item.id) ? 'active' : ''}" data-favorite="${escapeHtml(item.id)}" title="${this._label(this._favorites.has(item.id) ? 'unfavorite' : 'favorite')}" aria-label="${this._label(this._favorites.has(item.id) ? 'unfavorite' : 'favorite')}" aria-pressed="${this._favorites.has(item.id)}">${STAR}</button></footer>
@@ -419,7 +465,7 @@ export class InspirationPage extends HTMLElement {
     private _renderCommunityCard(entry: InspirationCommunityCaseCard): string {
         return `<article class="inspiration-card" data-case-id="${escapeHtml(entry.id)}">
             <button type="button" class="inspiration-card-open" data-community-open="${escapeHtml(entry.id)}" aria-label="${escapeHtml(this._localize(entry.title, entry.languages))}">
-                ${this._renderCover(entry.category, 'recipe', this._localize(entry.title, entry.languages), entry.thumbnail)}
+                ${this._renderCover(entry.category, this._localize(entry.title, entry.languages), entry.thumbnail)}
                 <div class="inspiration-card-body"><h2>${escapeHtml(this._localize(entry.title, entry.languages))}</h2><p>${escapeHtml(this._localize(entry.description, entry.languages))}</p></div>
             </button>
             <footer class="inspiration-card-footer"><span class="inspiration-community-badge">${this._label('community')}</span><span class="inspiration-language-list">${this._renderLanguageBadges(entry.languages)}</span></footer>
@@ -463,7 +509,7 @@ export class InspirationPage extends HTMLElement {
                 : `<p class="inspiration-field-note" role="alert">${this._label('downloadFailed')}</p><button class="inspiration-button" type="button" data-community-download="${escapeHtml(entry.id)}">${this._label('retry')}</button>`;
         return `<section class="inspiration-detail">
             <header class="inspiration-detail-header"><button type="button" class="inspiration-back" data-back><span aria-hidden="true">←</span>${this._label('back')}</button><span>${this._label(`category.${entry.category}`)}</span></header>
-            <div class="inspiration-detail-body"><div class="inspiration-preview-column">${this._renderCover(entry.category, 'recipe', this._localize(entry.title, entry.languages), entry.thumbnail)}</div>
+            <div class="inspiration-detail-body"><div class="inspiration-preview-column">${this._renderCover(entry.category, this._localize(entry.title, entry.languages), entry.thumbnail, true)}</div>
             <div class="inspiration-recipe-column"><div class="inspiration-eyebrow">${this._label('community')}</div><h1>${escapeHtml(this._localize(entry.title, entry.languages))}</h1><p class="inspiration-description">${escapeHtml(this._localize(entry.description, entry.languages))}</p><p class="inspiration-author">${this._label('version', { version })}<span class="inspiration-dot">·</span><span class="inspiration-language-list">${this._renderLanguageBadges(entry.languages)}</span></p>
             <section class="inspiration-section"><h2>${this._label(actionKey)}</h2>${downloadArea}<p class="inspiration-field-note">${this._label('downloadHint')}</p></section>
             </div></div></section>`;
@@ -641,14 +687,11 @@ export class InspirationPage extends HTMLElement {
             const item = this._selected;
             if (item && this._previewSourcePath) void this._openPreviewExternal(item.id, this._previewSourcePath);
         }
-        if (button.dataset.category) {
+        if (button.dataset.category && !button.hidden && button.dataset.category !== this._category) {
             this._category = button.dataset.category;
-            this.querySelectorAll<HTMLButtonElement>('[data-category]').forEach((element) => {
-                const active = element.dataset.category === this._category;
-                element.classList.toggle('active', active);
-                element.setAttribute('aria-pressed', String(active));
-            });
             this._renderCards();
+            const scroll = this.querySelector<HTMLElement>('.inspiration-scroll');
+            if (scroll) scroll.scrollTop = 0;
         }
         if (button.dataset.languageMode) {
             // 胶囊二档切换：持久化用户选择，未知值回落到默认档位

@@ -11,6 +11,10 @@
 
 export const zhCn: Record<string, string> = {
     'renderer.inspiration.title': '灵感',
+    'renderer.inspiration.subtitle': '浏览真实案例，从看得见的成果开始你的创作。',
+    'renderer.inspiration.featuredCase': '精选案例',
+    'renderer.inspiration.browseCases': '浏览案例',
+    'renderer.inspiration.viewCase': '查看案例',
     'renderer.inspiration.homeEntry': '去灵感，发现可以做什么',
     'renderer.inspiration.categories': '案例分类',
     'renderer.inspiration.category.all': '全部精选',
