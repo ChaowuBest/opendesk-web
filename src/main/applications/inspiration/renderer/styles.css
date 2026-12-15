@@ -221,6 +221,8 @@ html[data-theme='dark'] inspiration-page .inspiration-catalog {
     align-items: center;
     height: auto;
     padding: 0 clamp(24px, 6cqw, 72px) 0 0;
+    /* 单独合成一层：否则缩略图与渐变遮罩会被圆角裁剪分别抗锯齿，圆角处漏出缩略图的浅色 */
+    transform: translateZ(0);
 }
 .inspiration-featured .inspiration-cover::after {
     content: '';
@@ -230,6 +232,10 @@ html[data-theme='dark'] inspiration-page .inspiration-catalog {
 }
 .inspiration-featured:not(.has-thumbnail) .inspiration-cover {
     background: color-mix(in srgb, var(--cover-accent) 45%, var(--catalog-media));
+}
+/* 有缩略图时封面已铺满，深色底避免渐变遮罩的圆角抗锯齿边缘漏出分类浅色 */
+.inspiration-featured.has-thumbnail .inspiration-cover {
+    background: var(--catalog-media);
 }
 .inspiration-featured .inspiration-cover-window {
     width: 48%;
@@ -380,7 +386,8 @@ html[data-theme='dark'] inspiration-page .inspiration-catalog {
     background: #ece7f4;
     --cover-accent: #6a5b9e;
 }
-.inspiration-cover-image {
+/* 限定在封面容器上：缩略图 img 复用同名类，避免它继承浅色底并在圆角处漏白 */
+.inspiration-cover.inspiration-cover-image {
     background: #f7e9ee;
     --cover-accent: #a8557a;
 }

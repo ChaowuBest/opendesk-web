@@ -768,3 +768,17 @@ test('sizes the preview webview to fill the stage instead of a percentage height
     expect(webviewRule).toContain('width: 100%');
     expect(webviewRule).toContain('height: 100%');
 });
+
+test('keeps thumbnail images from inheriting the cover category background', () => {
+    // 缩略图 img 与分类封面容器共用 inspiration-cover-image 类名；若不限定在封面容器上，
+    // img 会继承分类浅色底，在卡片圆角裁剪的抗锯齿边缘漏出亮边（深色模式表现为白边）
+    const css = readFileSync(
+        new URL('../../../main/applications/inspiration/renderer/styles.css', import.meta.url),
+        'utf8'
+    );
+    expect(css).toMatch(/\.inspiration-cover\.inspiration-cover-image\s*\{/);
+    // 精选卡片有缩略图时封面被铺满，封面底色不能再用分类浅色
+    const featuredThumbCover =
+        /\.inspiration-featured\.has-thumbnail \.inspiration-cover\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(featuredThumbCover).toContain('background: var(--catalog-media)');
+});
