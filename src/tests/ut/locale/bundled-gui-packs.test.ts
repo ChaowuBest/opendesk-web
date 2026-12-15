@@ -52,7 +52,9 @@ test.each(readdirSync(packs).filter((name) => name.endsWith('.json')))(
     }
 );
 
-const fullPacks = ['de-DE', 'fr-FR', 'id-ID', 'ja-JP', 'ko-KR', 'ru-RU', 'tr-TR'].map((tag) => tag + '.json');
+const fullPacks = ['de-DE', 'es-419', 'fr-FR', 'id-ID', 'ja-JP', 'ko-KR', 'pt-BR', 'ru-RU', 'tr-TR'].map(
+    (tag) => tag + '.json'
+);
 
 const domains = new Map<string, Record<string, string>>([['', core]]);
 const zhDomains = new Map<string, Record<string, string>>([['', coreZh]]);

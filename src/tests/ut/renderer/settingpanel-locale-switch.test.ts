@@ -212,6 +212,50 @@ describe('setting-panel locale switch', () => {
         expect(labels.some((l) => l.includes('Models'))).toBe(false);
     });
 
+    test('语言包晚到后刷新语言选项，包含新增的 es-419 和 pt-BR', async () => {
+        let currentSnapshot = {
+            incrementsByTag: {},
+            fallbackByTag: {},
+            availableLocales: ['en-US', 'zh-CN'],
+            revisionsByTag: {}
+        };
+        const subscribe = jest.fn((_callback: (snapshot: typeof currentSnapshot) => void) => () => undefined);
+        const loadSettingObject = jest.fn(async () => ({ locale: 'zh-CN', resolved_locale: 'zh-CN' }));
+        (window as any).localeAPI = {
+            getLocalePacks: () => currentSnapshot,
+            onLocalePacksChanged: subscribe
+        };
+        (window as any).settingAPI = { loadSettingObject };
+        const panel = createPanel('zh-CN');
+        Object.defineProperty(panel, 'isConnected', { value: true, configurable: true });
+        panel.render();
+        panel.setUpEventListeners();
+        panel._subscribeLocaleChanges();
+
+        try {
+            const afterLocaleLoad = {
+                ...currentSnapshot,
+                availableLocales: ['en-US', 'es-419', 'pt-BR', 'zh-CN'],
+                revisionsByTag: { 'es-419': 1, 'pt-BR': 2 }
+            };
+            currentSnapshot = afterLocaleLoad;
+            const onPackChanged = subscribe.mock.calls[0][0];
+            onPackChanged(afterLocaleLoad);
+            await Promise.resolve();
+            await Promise.resolve();
+            await new Promise((resolve) => setTimeout(resolve, 0));
+
+            const options = Array.from(panel.querySelectorAll('#locale-select-options [role="option"]')).map(
+                (option: any) => option.getAttribute('value')
+            );
+            expect(options).toContain('es-419');
+            expect(options).toContain('pt-BR');
+        } finally {
+            delete (window as any).localeAPI;
+            delete (window as any).settingAPI;
+        }
+    });
+
     test('keeps the language list open when a theme save rebroadcasts the same language pack snapshot', async () => {
         const snapshot = {
             incrementsByTag: {},

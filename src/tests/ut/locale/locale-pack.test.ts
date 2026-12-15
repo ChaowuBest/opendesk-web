@@ -25,6 +25,12 @@ const PERIOD_LABELS: Record<string, { personal7: string; personal30: string; tui
         tui7: 'Letzte 7 Tage',
         tui30: 'Letzte 30 Tage'
     },
+    'es-419.json': {
+        personal7: 'Últimos 7 días',
+        personal30: 'Últimos 30 días',
+        tui7: 'Últimos 7 días',
+        tui30: 'Últimos 30 días'
+    },
     'fr-FR.json': {
         personal7: '7 derniers jours',
         personal30: '30 derniers jours',
@@ -39,6 +45,12 @@ const PERIOD_LABELS: Record<string, { personal7: string; personal30: string; tui
     },
     'ja-JP.json': { personal7: '過去7日間', personal30: '過去30日間', tui7: '過去7日間', tui30: '過去30日間' },
     'ko-KR.json': { personal7: '최근 7일', personal30: '최근 30일', tui7: '최근 7일', tui30: '최근 30일' },
+    'pt-BR.json': {
+        personal7: 'Últimos 7 dias',
+        personal30: 'Últimos 30 dias',
+        tui7: 'Últimos 7 dias',
+        tui30: 'Últimos 30 dias'
+    },
     'ru-RU.json': {
         personal7: 'Последние 7 дней',
         personal30: 'Последние 30 дней',
