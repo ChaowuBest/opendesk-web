@@ -4137,7 +4137,7 @@ class SettingPanel extends HTMLElement {
         return `
         <div class="sp-card" data-provider-index="${index}">
             <div class="flex items-start justify-between">
-                <div class="flex-1 min-w-0">
+                <div class="flex-1 min-w-0 wrap-anywhere">
                     <div class="sp-provider-heading">
                         <div class="sp-provider-title">${iconHtml}<h3>${escapeHtml(authProvider?.displayName || provider.name)}</h3></div>
                         <div class="sp-provider-tags"><span class="sp-tag ${providerType === 'anthropic' ? 'sp-tag-teal' : 'sp-tag-blue'}">${escapeHtml(label)}</span>${commercial ? `<span class="sp-tag sp-tag-purple">OAuth</span>` : ''}</div>
