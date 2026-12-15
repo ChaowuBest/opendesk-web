@@ -140,7 +140,6 @@ describe('runScript 以交互模式执行用例脚本', () => {
         });
 
         expect(result.ok).toBe(false);
-        expect(result.reason).toEqual({ key: 'error.scriptExitCode', params: { code: 3 } });
         expect(result.logError).toContain('some real error');
     });
 });

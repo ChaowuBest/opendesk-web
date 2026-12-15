@@ -35,14 +35,13 @@ import {
     parseJudgeScore,
     resolveRunStatus,
     toSafeDirName,
-    type PrepareScriptFailure,
     type CaseRunState,
     type CaseRunStatus,
     type CaseSpec,
     type RunRecord,
     type RunStatus
 } from './common.js';
-import type { ScriptExecutionResult, ScriptHandle } from './script-runtime.js';
+import type { ScriptHandle } from './script-runtime.js';
 
 export interface CasePlanItem {
     spec: CaseSpec;
@@ -188,7 +187,6 @@ export class BenchmarkRunner {
             ratio: null,
             score: null,
             reason: '',
-            prepareFailure: undefined,
             error: ''
         });
 
@@ -224,16 +222,6 @@ export class BenchmarkRunner {
         });
 
         const taskFailures: string[] = [];
-        let prepareFailure: PrepareScriptFailure | undefined;
-        const failPreparation = (phase: PrepareScriptFailure['phase'], result: ScriptExecutionResult): never => {
-            prepareFailure = {
-                phase,
-                previousErrors: [...taskFailures],
-                reason: result.reason ?? { message: result.error }
-            };
-            const key = phase === 'run' ? 'error.caseRunPrepareFailed' : 'error.caseVerifyPrepareFailed';
-            throw new ScriptExecutionError(t(key, { reason: result.error }), result.logError);
-        };
         try {
             if (item.spec.runPrepareFile) {
                 const result = await runScript({
@@ -245,7 +233,10 @@ export class BenchmarkRunner {
                     handle: (script) => this.trackScript(run.id, script)
                 });
                 if (!result.ok) {
-                    failPreparation('run', result);
+                    throw new ScriptExecutionError(
+                        t('error.caseRunPrepareFailed', { reason: result.error }),
+                        result.logError
+                    );
                 }
             }
 
@@ -299,7 +290,10 @@ export class BenchmarkRunner {
                     handle: (script) => this.trackScript(run.id, script)
                 });
                 if (!prepared.ok) {
-                    failPreparation('verify', prepared);
+                    throw new ScriptExecutionError(
+                        t('error.caseVerifyPrepareFailed', { reason: prepared.error }),
+                        prepared.logError
+                    );
                 }
             }
 
@@ -361,7 +355,6 @@ export class BenchmarkRunner {
             callbacks.updateCase(run.id, item.key, {
                 status: 'failed',
                 error: message,
-                prepareFailure,
                 // 脚本失败时附带 stdout/stderr 合并输出，供详情面板「错误信息」栏展示
                 logError: error instanceof ScriptExecutionError ? error.logError : '',
                 finishedAt: Date.now()

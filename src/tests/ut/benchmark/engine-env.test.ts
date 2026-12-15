@@ -53,13 +53,7 @@ const capturedEnvs: NodeJS.ProcessEnv[] = [];
 jest.unstable_mockModule('../../../main/applications/benchmark/script-runtime.js', () => ({
     runScript: (options: { env: NodeJS.ProcessEnv }) => {
         capturedEnvs.push(options.env);
-        return Promise.resolve({
-            ok: false,
-            code: 1,
-            error: '退出码 1',
-            reason: { key: 'error.scriptExitCode', params: { code: 1 } },
-            logError: ''
-        });
+        return Promise.resolve({ ok: false, code: 1, error: 'stop-here', logError: '' });
     },
     ScriptExecutionError: class extends Error {
         readonly logError: string;
@@ -153,11 +147,9 @@ async function runSingleCase(envSetting: FakeSettingData): Promise<NodeJS.Proces
         await new Promise((resolve) => setTimeout(resolve, 10));
     }
     await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(manager.getRun(runId)?.cases[0].prepareFailure).toEqual({
-        phase: 'run',
-        previousErrors: [],
-        reason: { key: 'error.scriptExitCode', params: { code: 1 } }
-    });
+    const failedCase = manager.getRun(runId)?.cases[0];
+    expect(failedCase?.error).toContain('stop-here');
+    expect(failedCase).not.toHaveProperty('prepareFailure');
     manager.stopRun(runId);
     fs.rmSync(dataDir, { recursive: true, force: true });
     return capturedEnvs[0];

@@ -30,13 +30,10 @@ import { normalizeShellPath } from '../../../common/shells.js';
 import { scanSupportedShells, type SupportedShell } from '../terminal/scan.js';
 import type { ShellSelection } from '../../../common/shells.js';
 
-import type { PrepareScriptFailure } from './common.js';
-
 export interface ScriptExecutionResult {
     ok: boolean;
     code: number | null;
     error: string;
-    reason?: PrepareScriptFailure['reason'];
     /** 失败时脚本 stdout/stderr 合并输出的尾部（已解码）；成功或未执行到脚本时为空 */
     logError: string;
 }
@@ -219,24 +216,16 @@ export function buildScriptArgs(shellKind: SupportedShell['kind'], scriptPath: s
     return ['-i', scriptPath];
 }
 
-function scriptFailure(
-    key: string,
-    params?: Record<string, string | number>,
-    code: number | null = null
-): ScriptExecutionResult {
-    return { ok: false, code, error: t(key, params), reason: { key, params }, logError: '' };
-}
-
 export async function runScript(options: ScriptRunOptions): Promise<ScriptExecutionResult> {
     const shells = scanSupportedShells();
     const shell = selectScriptShell(Setting.getInstance().getData().task_config, shells);
     if (!shell) {
-        return scriptFailure('error.noScriptShell');
+        return { ok: false, code: null, error: t('error.noScriptShell'), logError: '' };
     }
     // 选中 PowerShell 时需要它启动的 bash：找不到 bash/zsh 就没法按 POSIX 语义跑脚本
     const bashLike = pickBashLikeShell(shells);
     if (!bashLike) {
-        return scriptFailure('error.scriptShellUnsupported', { shell: shell.path });
+        return { ok: false, code: null, error: t('error.scriptShellUnsupported', { shell: shell.path }), logError: '' };
     }
     // 外壳要启动的解释器：脚本按 bash 语义编写，优先用真正的 bash（POSIX 上默认外壳可能是 zsh）
     const launcher = shells.find((candidate) => !candidate.sandboxed && candidate.kind === 'bash') ?? bashLike;
@@ -293,7 +282,12 @@ export async function runScript(options: ScriptRunOptions): Promise<ScriptExecut
         timer = setTimeout(
             () => {
                 killTree(child);
-                finish(scriptFailure('error.scriptTimeout', { seconds: options.timeoutSec }));
+                finish({
+                    ok: false,
+                    code: null,
+                    error: t('error.scriptTimeout', { seconds: options.timeoutSec }),
+                    logError: ''
+                });
             },
             Math.max(1, options.timeoutSec) * 1000
         );
@@ -310,7 +304,7 @@ export async function runScript(options: ScriptRunOptions): Promise<ScriptExecut
                 killTree(child);
                 // Windows 上 taskkill 杀掉进程树后 close 事件不一定触发（stdio 管道句柄
                 // 未随进程退出释放），与超时路径一样不等 close，直接按中止结果收尾
-                finish(scriptFailure('error.scriptAborted'));
+                finish({ ok: false, code: null, error: t('error.scriptAborted'), logError: '' });
             }
         };
         options.handle?.(scriptHandle);
@@ -347,14 +341,18 @@ export async function runScript(options: ScriptRunOptions): Promise<ScriptExecut
             // （如测试环境 teardown），t() 内部的 locale 动态 import 会抛
             // "You are trying to `import` a file after the Jest environment has been torn down"
             if (settled) return;
-            // 主动中止与脚本自身失败分开报，避免把停止误写成脚本错误
-            if (code === 0) {
-                finish({ ok: true, code, error: '', logError: '' });
-            } else if (abortRequested) {
-                finish(scriptFailure('error.scriptAborted', undefined, code));
-            } else {
-                finish(scriptFailure('error.scriptExitCode', { code: code ?? '' }, code));
-            }
+            finish({
+                ok: code === 0,
+                code,
+                // 主动中止与脚本自身失败分开报，避免把停止误写成脚本错误
+                error:
+                    code === 0
+                        ? ''
+                        : abortRequested
+                          ? t('error.scriptAborted')
+                          : t('error.scriptExitCode', { code: code ?? '' }),
+                logError: ''
+            });
         });
     });
 }

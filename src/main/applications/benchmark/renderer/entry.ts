@@ -18,7 +18,7 @@ import { bindModelPicker } from '../../../../renderer/components/model-picker.js
 import { renderDropdownButton } from '../../../../renderer/utils/dropdown-list.js';
 import { getEffortIconSVG, getModelIconTile } from '../../../../renderer/utils/model-picker-icons.js';
 import { bindOverlayDismiss, showConfirmModal } from '../../../../renderer/components/confirmModal';
-import { createTranslatorForBenchmark, formatCaseError } from '../locale/renderer.js';
+import { createTranslatorForBenchmark } from '../locale/renderer.js';
 import { labelForStoredReasoningEffort, REASONING_EFFORT_UI_OPTIONS } from '../../../../common/reasoning-effort.ts';
 import type {
     CaseRunState,
@@ -1850,7 +1850,7 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
             item.name,
             statusLabel,
             item.ratio !== null ? percent(item.ratio) : '',
-            formatCaseError(item, this._t) || item.reason || ''
+            item.error || item.reason || ''
         ]
             .filter(Boolean)
             .join(' · ');
@@ -1983,7 +1983,7 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
         ];
         if (item.error) {
             rows.push(
-                `<div class="cd-item cd-full"><span class="cd-key">${escapeHtml(this._t('benchmark.caseDetail.error'))}</span><span class="cd-error">${escapeHtml(formatCaseError(item, this._t))}</span></div>`
+                `<div class="cd-item cd-full"><span class="cd-key">${escapeHtml(this._t('benchmark.caseDetail.error'))}</span><span class="cd-error">${escapeHtml(item.error)}</span></div>`
             );
         }
         if (item.logError) {
@@ -2124,7 +2124,7 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
         }
         const nameWrap = row.querySelector('.case-name') as HTMLElement | null;
         if (nameWrap) {
-            const note = formatCaseError(item, this._t) || item.reason;
+            const note = item.error || item.reason;
             let noteEl = nameWrap.querySelector('.case-name-sub') as HTMLElement | null;
             if (!note) {
                 noteEl?.remove();
@@ -2145,7 +2145,7 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
         const statusKey = CASE_STATUS_KEYS[item.status] || 'benchmark.caseStatus.pending';
         const scoreRatio = item.ratio ?? 0;
         const scoreText = item.status === 'done' ? (item.score?.toFixed(2) ?? '-') : '-';
-        const note = formatCaseError(item, this._t) || item.reason;
+        const note = item.error || item.reason;
         const duration = item.startedAt ? formatDuration((item.finishedAt ?? Date.now()) - item.startedAt) : '-';
         const noteClass = item.error ? 'case-name-sub error' : 'case-name-sub';
         return `

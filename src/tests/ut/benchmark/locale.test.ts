@@ -1,31 +1,9 @@
 import { zhCn } from '../../../main/applications/benchmark/locale/zh-cn.js';
 import { enUs } from '../../../main/applications/benchmark/locale/en-us.js';
 
-import { createTranslatorForBenchmark, formatCaseError } from '../../../main/applications/benchmark/locale/renderer.js';
-
 describe('benchmark locale', () => {
     test('中英文词表 key 集合一致', () => {
         expect(Object.keys(zhCn).sort()).toEqual(Object.keys(enUs).sort());
-    });
-
-    test('历史准备脚本失败按显示语言保留阶段、附加诊断和退出码', () => {
-        const t = createTranslatorForBenchmark('en-US');
-        const error = 'prior diagnostic\n验证任务准备脚本失败：退出码 17';
-        expect(formatCaseError({ error }, t)).toBe('prior diagnostic\nVerify prepare script failed: exit code 17');
-        expect(formatCaseError({ error: 'custom failure' }, t)).toBe('custom failure');
-        expect(
-            formatCaseError(
-                {
-                    error: 'original',
-                    prepareFailure: {
-                        phase: 'run',
-                        previousErrors: [],
-                        reason: { key: 'error.scriptExitCode', params: { code: 7 } }
-                    }
-                },
-                t
-            )
-        ).toBe('Run prepare script failed: exit code 7');
     });
 
     test('应用名本地化', () => {
