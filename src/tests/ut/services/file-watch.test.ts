@@ -131,7 +131,7 @@ describe('FileWatchService with real files', () => {
         const observed = collector();
         let reportError!: (error: Error) => void;
         const reported = new Promise<void>((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error('No callback error report')), 5000);
+            const timer = setTimeout(() => reject(new Error('No callback error report')), CHANGE_WAIT_TIMEOUT_MS);
             reportError = (error) => {
                 errors.push(error);
                 if (errors.length === 2) {

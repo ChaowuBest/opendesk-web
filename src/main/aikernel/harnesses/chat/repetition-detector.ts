@@ -89,15 +89,61 @@ export interface RepetitionVerdict {
     verifiedKeep?: number;
 }
 
+/**
+ * 边框字符与空白在 8-gram 里只是排版噪声：一张 ASCII 框图/对齐表格的每一行都带着
+ * 相同的框线与整排名空格，会让窗口的 distinct-8gram 掉到 0.17~0.24（正常内容的
+ * 最低值），与退化循环区间的 0.01~0.15 挨在一起。取样时把这类字符折叠掉，
+ * 框图内容的比值回到 0.8 以上，而真正的复读（如「飞隼市场, 」连打）仍然是 0.003。
+ */
+const BOX_DRAWING_MIN = 0x2500;
+const BOX_DRAWING_MAX = 0x259f;
+
+function isFillerCode(code: number): boolean {
+    return code === 0x20 || code === 0x09 || (code >= BOX_DRAWING_MIN && code <= BOX_DRAWING_MAX);
+}
+
+/**
+ * 取一个 gram 的去噪键：折叠空白与边框字符。
+ * 返回 null 表示这个 gram 全由排版噪声组成，不携带内容，既不计入分母也不计入去重。
+ * 带 `\0` 前缀是为了让折叠后的键不会与原始子串混淆。
+ */
+function gramKey(text: string, start: number): string | null {
+    let filled = false;
+    for (let i = start; i < start + 8; i++) {
+        if (isFillerCode(text.charCodeAt(i))) {
+            filled = true;
+            break;
+        }
+    }
+    // 绝大多数 gram 不含排版噪声，直接返回子串，省掉逐字符拼接。
+    if (!filled) return text.substring(start, start + 8);
+    let key = '';
+    for (let i = start; i < start + 8; i++) {
+        if (isFillerCode(text.charCodeAt(i))) continue;
+        key += text[i];
+    }
+    return key.length === 0 ? null : `\0${key}`;
+}
+
 /** 窗口内不重复的 gram 占比。值越低越可能是重复文本。 */
 function distinctGramRatio(text: string, start: number, end: number, structuredRows: StructuredRows): number {
     const seen = new Set<string>();
     let distinctRecordGrams = 0;
+    let total = 0;
     for (let i = start; i + 8 <= end; i += 3) {
-        if (structuredRows.contains(i, i + 8)) distinctRecordGrams++;
-        else seen.add(text.substring(i, i + 8));
+        if (structuredRows.contains(i, i + 8)) {
+            distinctRecordGrams++;
+            total++;
+            continue;
+        }
+        const key = gramKey(text, i);
+        if (key === null) continue;
+        total++;
+        seen.add(key);
     }
-    return (seen.size + distinctRecordGrams) / (Math.floor((end - start - 8) / 3) + 1);
+    // 整个窗口都是框线与空白时不具备判定意义，按「不重复」处理，避免误伤空表格。
+    if (total === 0) return 1;
+    return (seen.size + distinctRecordGrams) / total;
 }
 
 function shortLoopStart(text: string, end: number): number | undefined {
@@ -173,6 +219,12 @@ export function updateFenceMarker(line: string, open: string): string {
 /** 跟踪仍在推进的结构化记录。重复记录继续参与检测。 */
 class StructuredRows {
     private lineStart: number;
+    /**
+     * 已经扫描到的文本偏移。同一段文本可能被重复扫描（收尾检查不会推进 feed 的
+     * 推进网格，多轮请求会对同一个 part 反复收尾），必须幂等，否则已扫过的换行
+     * 会被当成新行、表格状态被清空，后续记录失去保护。
+     */
+    private cursor: number;
     private previousColumns = 0;
     private tableColumns = 0;
     private fence = '';
@@ -186,16 +238,19 @@ class StructuredRows {
 
     constructor(start = 0) {
         this.lineStart = start;
+        this.cursor = start;
     }
 
     scan(text: string, start: number, end: number): void {
-        const chunk = text.slice(start, end);
+        if (end <= this.cursor) return;
+        const scanStart = Math.max(start, this.cursor);
+        const chunk = text.slice(scanStart, end);
         const expiredBefore = end - REPETITION_CONSTANTS.m1Window;
         if (this.ranges.length && this.ranges[0].end <= expiredBefore) {
             this.ranges = this.ranges.filter((range) => range.end > expiredBefore);
         }
         for (let newline = chunk.indexOf('\n'); newline >= 0; newline = chunk.indexOf('\n', newline + 1)) {
-            const lineEnd = start + newline;
+            const lineEnd = scanStart + newline;
             const inspectedEnd = Math.min(lineEnd, this.lineStart + REPETITION_CONSTANTS.checkInterval);
             const line = text.slice(this.lineStart, inspectedEnd);
             const complete = inspectedEnd === lineEnd;
@@ -215,12 +270,14 @@ class StructuredRows {
             this.scanLine(line, lineEnd, complete);
             this.lineStart = lineEnd + 1;
         }
+        this.cursor = end;
     }
 
     contains(start: number, end: number): boolean {
         return this.ranges.length > 0 && this.ranges.some((range) => range.start <= start && end <= range.end);
     }
 
+    /** 该区间是否大部分已被识别为结构化记录（表格行、JSON 行等）。 */
     coversMostOf(start: number, end: number): boolean {
         let covered = 0;
         for (const range of this.ranges) {
@@ -322,6 +379,8 @@ class StructuredRows {
  */
 export class RepetitionDetector {
     private scanned = 0;
+    /** M2 的采样游标：与 scanned 分离，flush 补检查后的尾部区间不会被重复采样。 */
+    private m2Scanned = 0;
     private structuredRows = new StructuredRows();
     private letterScanned = 0;
     private letterRunStart = 0;
@@ -331,10 +390,13 @@ export class RepetitionDetector {
     private ringFilled = 0;
     private duplicateShingles = 0;
     private m1Streak = 0;
+    /** flush 期间为 true：只有收尾检查才做「两份逐字副本」这种窗口级比对。 */
+    private finalizing = false;
 
     /** 清空状态；带上 startAt 时表示从该位置之后开始新的检测周期。 */
     reset(startAt = 0): void {
         this.scanned = startAt;
+        this.m2Scanned = startAt;
         this.structuredRows = new StructuredRows(startAt);
         this.letterScanned = startAt;
         this.letterRunStart = startAt;
@@ -378,6 +440,40 @@ export class RepetitionDetector {
         return tailVerdict;
     }
 
+    /**
+     * 流结束时对末尾不足一个 checkInterval 的区间补一次完整判定。
+     *
+     * {@link feed} 只在整段推进到 checkInterval 边界时检查，最后不足 512 字符的尾巴
+     * 一直没人判定：一段 10000 字符、5 份逐字相同的复读，只要流恰好停在这里就整段漏检。
+     * 这里按当前文本长度做一次不改变推进网格的检查，未命中时保留 M1 的连续计数语义。
+     */
+    flush(fullText: string): RepetitionVerdict | null {
+        if (fullText.length < this.letterScanned) this.reset();
+        const end = fullText.length;
+        if (end <= this.scanned) return null;
+        this.structuredRows.scan(fullText, this.scanned, end);
+        const streak = this.m1Streak;
+        let verdict: RepetitionVerdict | null;
+        this.finalizing = true;
+        try {
+            verdict =
+                this.scanLetterRun(fullText, end) ??
+                this.checkM1(fullText, end) ??
+                this.checkM2(fullText, end) ??
+                this.checkM3(fullText, end) ??
+                this.checkM4(fullText, end);
+        } finally {
+            this.finalizing = false;
+        }
+        if (!verdict) {
+            // 尾部区间不在 512 网格上，不参与「连续窗口」计数，否则会与后续检查重复累加。
+            this.m1Streak = streak;
+            return null;
+        }
+        this.reset(end);
+        return verdict;
+    }
+
     private scanLetterRun(text: string, end: number): RepetitionVerdict | null {
         let letter = text.charCodeAt(this.letterRunStart);
         while (this.letterScanned < end) {
@@ -415,7 +511,7 @@ export class RepetitionDetector {
     private checkM2(fullText: string, end: number): RepetitionVerdict | null {
         const { m2Shingle, m2Stride, m2Ring, m2Threshold, maxShingles } = REPETITION_CONSTANTS;
 
-        for (let i = this.scanned; i + m2Shingle <= end; i += m2Stride) {
+        for (let i = this.m2Scanned; i + m2Shingle <= end; i += m2Stride) {
             const hash = hashShingle(fullText, i, m2Shingle);
             const duplicate = this.shingles.has(hash) ? 1 : 0;
             if (!duplicate) {
@@ -428,17 +524,28 @@ export class RepetitionDetector {
             this.ringPos = (this.ringPos + 1) % m2Ring;
             if (this.ringFilled < m2Ring) this.ringFilled++;
         }
+        this.m2Scanned = end;
 
         const ratio = this.ringFilled === m2Ring ? this.duplicateShingles / m2Ring : 0;
         const evidence = this.ringFilled === m2Ring && ratio > m2Threshold && repeatedTailEvidence(fullText, end);
         const sampledKeep = evidence
             ? (findTailCopyEnd(fullText, end, end, REPETITION_CONSTANTS.m4MinPeriod) ?? evidence.keep)
             : undefined;
+        // 注意：不能只用环形窗口的重复率作为「是否值得逐字比对」的门槛。复读周期不是
+        // 采样步长（8）的整数倍时，第二份副本的采样点整体错位，重复率恒为 0，只有
+        // 不依赖采样相位的副本对齐能找到它。
         const alignedCopy =
             sampledKeep === undefined && !this.structuredRows.coversMostOf(end - REPETITION_CONSTANTS.m1Window, end)
                 ? findLongAlignedCopy(fullText, end, this.structuredRows)
                 : undefined;
-        const verifiedKeep = sampledKeep ?? alignedCopy?.keep;
+        // 两份逐字相同的超长副本：整段分析被原样复述一遍，三份证据永远不会出现。
+        // 只在收尾（flush）时判定：第二份还没输出完时无法逐字比对，流式中检查它既
+        // 没有意义、又会在每个检查点付出一次窗口级扫描。
+        const exactTwoCopy =
+            this.finalizing && sampledKeep === undefined && alignedCopy === undefined
+                ? findExactTailCopy(fullText, end)
+                : undefined;
+        const verifiedKeep = sampledKeep ?? alignedCopy?.keep ?? exactTwoCopy;
         if (verifiedKeep === undefined) return null;
         return {
             metric: 'm2',
@@ -724,6 +831,58 @@ function findLongAlignedCopy(
                 first--;
             }
             return { keep: first + period, similarity: 1 - differences / period };
+        }
+    }
+    return undefined;
+}
+
+/**
+ * 行级佐证：两份逐字相同的长副本内每一行都必然出现两次。
+ * 门槛只要「有换行的多行文本」：单行的 hex / base64 转储（没有换行）拿不到行级证据，
+ * 不会被两份副本规则打断；长段落（每行几百字符）也能被覆盖，不能用 M3 的 40 行门槛。
+ */
+function hasRepeatedLines(text: string, start: number, end: number): boolean {
+    const lines = text
+        .slice(start, end)
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean);
+    if (lines.length < 2) return false;
+    const counts = new Map<string, number>();
+    for (const line of lines) counts.set(line, (counts.get(line) ?? 0) + 1);
+    let repeated = 0;
+    for (const count of counts.values()) if (count > 1) repeated += count;
+    return repeated / lines.length > 0.3;
+}
+
+/**
+ * 两份逐字相同的超长副本。
+ *
+ * 退化循环最常见的形态之一是「整段分析被原文复述一遍」：单窗口指标看不到重复，
+ * 三份副本证据也永远凑不齐（只有两份）。这里要求两份都超过 8K、逐字相同，并且
+ * 行级也明显重复，才认定第一份之后的整段是复读——用户主动要求对照的两份快照之间
+ * 总有分隔标题或措辞差异，逐字相同只可能是模型空转。
+ *
+ * @returns 第二份副本的起点（保留第一份）
+ */
+function findExactTailCopy(text: string, end: number): number | undefined {
+    const { m2Shingle, m4MaxPeriod } = REPETITION_CONSTANTS;
+    const minPeriod = Math.max(m4MaxPeriod + 1, 8192);
+    if (end < 2 * minPeriod) return undefined;
+    for (const offset of [0, 16, 48, 80, 128]) {
+        const anchorAt = end - offset - m2Shingle;
+        if (anchorAt < minPeriod) continue;
+        const anchor = text.slice(anchorAt, anchorAt + m2Shingle);
+        let before = anchorAt - minPeriod;
+        for (let attempt = 0; attempt < 3 && before >= 0; attempt++) {
+            const previous = text.lastIndexOf(anchor, before);
+            if (previous < 0) break;
+            before = previous - 1;
+            const period = anchorAt - previous;
+            if (period < minPeriod || end < 2 * period) continue;
+            if (text.slice(end - period, end) !== text.slice(end - 2 * period, end - period)) continue;
+            if (!hasRepeatedLines(text, end - 2 * period, end)) continue;
+            return end - period;
         }
     }
     return undefined;

@@ -655,7 +655,7 @@ describe('task LLM auto retry', () => {
         jest.spyOn(LLM, 'streamComplete').mockImplementation(async function* (context) {
             reminders.push(
                 context.messages.filter(
-                    (message) => message instanceof UserMessage && message.getPlainText().includes('重复循环')
+                    (message) => message instanceof UserMessage && message.getPlainText().includes('repetition loop')
                 ).length
             );
             if (reminders.length === 13) {
@@ -679,6 +679,45 @@ describe('task LLM auto retry', () => {
         expect(JSON.stringify(chunks)).toContain('保留这条结论。');
         expect(JSON.stringify(chunks)).toContain('连续检测到重复输出');
         expect(JSON.stringify(task.chat_context.toRenderJSON())).not.toContain('Emit.');
+    });
+
+    test('流正好停在复读末尾时，收尾检查仍会中断本次请求', async () => {
+        const { task, chunks } = createRunningTask(false);
+        task.parent_id = 'parent-task';
+        let requests = 0;
+        let recoveryPrompt = '';
+        let finalCalls = 0;
+        task.hooks.afterAssistantChunkMerge(({ final }) => {
+            if (final) finalCalls++;
+            return { operation: 'accept' };
+        });
+        const unique = (length: number, tag: string) => {
+            let out = '';
+            for (let i = 0; out.length < length; i++) {
+                out += `${tag}${i}: 数值 ${(i * 37) % 101} 与 ${(i * 53) % 97} 无关。\n`;
+            }
+            return out.slice(0, length);
+        };
+        jest.spyOn(LLM, 'streamComplete').mockImplementation(async function* (context) {
+            if (++requests === 1) {
+                // 复读尾部落在最后一个检查区间内：分片检查看不到，只有流结束的收尾检查能发现
+                yield textResponse(unique(500, '前缀') + unique(260, '复读').repeat(5), 'stop');
+                return;
+            }
+            recoveryPrompt =
+                context.messages
+                    .filter((message) => message instanceof UserMessage)
+                    .at(-1)
+                    ?.getPlainText() ?? '';
+            yield textResponse('收尾检查后的结论', 'stop');
+        });
+
+        await task.processTaskTurn();
+
+        expect(finalCalls).toBe(2);
+        expect(requests).toBe(2);
+        expect(recoveryPrompt).toContain('repetition loop');
+        expect(JSON.stringify(chunks)).toContain('收尾检查后的结论');
     });
 
     test('完成工具请求后重新计算连续复读次数', async () => {
@@ -741,7 +780,7 @@ describe('task LLM auto retry', () => {
         await task.processTaskTurn();
 
         expect(inputs).toHaveLength(2);
-        expect(inputs[1].at(-1)).toContain('重复循环');
+        expect(inputs[1].at(-1)).toContain('repetition loop');
         expect(recoveryContext).toContain(prefix);
         expect(recoveryContext).not.toContain('（执行）');
         expect(recoveryContext).not.toContain('同分片的未确认正文');
@@ -801,7 +840,7 @@ describe('task LLM auto retry', () => {
             await task.processTaskTurn();
 
             expect(requests).toBe(2);
-            expect(recoveryPrompt).toContain('重复循环');
+            expect(recoveryPrompt).toContain('repetition loop');
             expect(validate).toHaveBeenCalledTimes(args === '{}' || confirmed ? 1 : 0);
             expect(execute).toHaveBeenCalledTimes(shouldExecute ? 1 : 0);
             if (reject) expect(recoveryPrompt).toContain('mock tool call rejected');
@@ -842,7 +881,7 @@ describe('task LLM auto retry', () => {
 
         expect(requests).toBe(2);
         expect(recoveryPrompts).toContain(extensionPrompt);
-        expect(recoveryPrompts.some((prompt) => prompt.includes('重复循环'))).toBe(true);
+        expect(recoveryPrompts.some((prompt) => prompt.includes('repetition loop'))).toBe(true);
         expect(chunks).toContainEqual(
             expect.objectContaining({
                 type: 'assistant_replace',
