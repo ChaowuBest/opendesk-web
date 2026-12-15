@@ -1994,7 +1994,7 @@ export class AssistantMessage implements BaseAssistantMessage {
     }
 
     /** 截断流式文本并丢弃同一分片中跟在其后的内容，返回截掉的字符数。 */
-    truncateStreamPart(partIndex: number, keepChars: number): number {
+    truncateStreamPart(partIndex: number, keepChars: number, retainParts = partIndex + 1): number {
         const part = this.content[partIndex];
         if (part?.type !== 'text' && part?.type !== 'reasoning') return 0;
 
@@ -2009,8 +2009,10 @@ export class AssistantMessage implements BaseAssistantMessage {
         // 拦住 Responses 适配器对未截断原始响应的整轮回放。
         delete part.responsesRoundEnd;
         part.invalidateRender();
-        // 同一分片中位于循环之后的 part 尚未发布，也不应进入会话或工具执行。
-        this.content.length = partIndex + 1;
+        // 同一分片中位于循环之后的 part 尚未发布，也不应进入会话或工具执行；但合并前
+        // 就已存在的 part（如更早收口的工具调用）必须原样保留，否则模型会丢调用。
+        // retainParts 超过当前长度时按「保留全部」处理，不能把数组撑成稀疏数组。
+        this.content.length = Math.min(this.content.length, Math.max(partIndex + 1, retainParts));
         return text.length - kept.length;
     }
 

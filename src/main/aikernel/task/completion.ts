@@ -47,7 +47,7 @@ import {
     resolveStreamingToolCallsForTask
 } from '../task/tool-resolver.js';
 import { migrateInlineToolResultImages } from '../task/image-externalization.js';
-import type { ToolcallHookRejection } from '../hooks.js';
+import type { AssistantChunkRollback, ToolcallHookRejection } from '../hooks.js';
 import type { TaskState } from '../states/tasks.js';
 import type { TaskStatus } from './types.js';
 import {
@@ -255,6 +255,23 @@ export type TurnInterruptFeedback =
           /** 被丢弃的字符数，用于日志与诊断 */
           discardedChars: number;
       };
+
+/**
+ * 把复读中断反馈落到 assistant 消息上：按 rollback 截断文本，返回中断反馈。
+ *
+ * @param retainParts 至少保留的 part 数；合并前已存在的 part（已收口的工具调用）不能丢
+ */
+function degenerationFeedback(
+    message: string,
+    assistantMessage: AssistantMessage,
+    rollback: AssistantChunkRollback | undefined,
+    retainParts: number
+): TurnInterruptFeedback {
+    const discarded = rollback
+        ? assistantMessage.truncateStreamPart(rollback.partIndex, rollback.keepChars, retainParts)
+        : 0;
+    return { operation: 'degeneration', message, discardedChars: discarded };
+}
 
 /**
  * @returns 工具调用钩子的拒绝反馈或文本重复的中断反馈；未被中断时返回 false
@@ -603,6 +620,7 @@ export async function processTaskCompletion(
     // 否则被交错流式「跳过」的调用会完全绕开 afterToolcallParse 的参数格式校验。
     const validatedToolCalls = new Set<ToolCall>();
     const confirmedStreamToolCalls = new WeakSet<ToolCall>();
+    let lastChunk: AssistantResponse | undefined;
     // 解析本次 turn 的有效推理档位（在 turn 起点固定一次，同一 turn 内所有轮次保持一致）：
     // 1. 调用方（modelRequestOptions）显式指定档位 → 优先级最高；
     // 2. 任务级覆盖值 task.reasoningEffort（''/undefined 均视为「使用模型默认档位」）；
@@ -659,6 +677,8 @@ export async function processTaskCompletion(
                 break;
             }
             requestStartUsage = assistant_message.usage;
+            // 每次新的模型请求重新开始收集分片，收尾检查不能拿到上一次请求的旧分片。
+            lastChunk = undefined;
             try {
                 requestModel = task.ensureValidModelOrFallback();
                 const effectiveModel = requestModel || Setting.getInstance().getData().default_model || '';
@@ -813,6 +833,7 @@ export async function processTaskCompletion(
                             const prevPartCount = assistant_message.content.length;
                             const prevPartTypes = assistant_message.content.map((part) => part.type);
                             assistant_message.mergeChunk(chunk_resp.content);
+                            lastChunk = chunk_resp;
                             if (confirmedCalls?.length) {
                                 for (const call of getCurrentRequestToolCalls()) {
                                     if (call.id && confirmedCalls.some((confirmed) => confirmed.id === call.id)) {
@@ -836,17 +857,12 @@ export async function processTaskCompletion(
                             });
                             if (!isCurrentTurn()) return false;
                             if (chunkAction.operation === 'interrupt') {
-                                const discarded = chunkAction.rollback
-                                    ? assistant_message.truncateStreamPart(
-                                          chunkAction.rollback.partIndex,
-                                          chunkAction.rollback.keepChars
-                                      )
-                                    : 0;
-                                toolcallRejection = {
-                                    operation: 'degeneration',
-                                    message: chunkAction.message,
-                                    discardedChars: discarded
-                                };
+                                toolcallRejection = degenerationFeedback(
+                                    chunkAction.message,
+                                    assistant_message,
+                                    chunkAction.rollback,
+                                    prevPartCount
+                                );
                                 // 跳出流式循环即触发底层请求中止，等价于用户停止本次请求；
                                 // 已收口的工具调用不受影响。
                                 break;
@@ -1058,6 +1074,27 @@ export async function processTaskCompletion(
 
         if (!isCurrentTurn()) return false;
 
+        // 收尾检查：检测器按 checkInterval 整段推进，末尾不足一个区间的文本从未被判定。
+        // 「多份完全相同的复读恰好停在流末尾」在这里才第一次有机会被发现。
+        if (!toolcallRejection) {
+            const finalAction = await task.hooks.checkAfterAssistantChunkMerge({
+                task,
+                assistantMessage: assistant_message,
+                firstAffectedPart: 0,
+                chunk: lastChunk ?? new AssistantResponse(new AssistantMessage()),
+                final: true
+            });
+            if (!isCurrentTurn()) return false;
+            if (finalAction.operation === 'interrupt') {
+                toolcallRejection = degenerationFeedback(
+                    finalAction.message,
+                    assistant_message,
+                    finalAction.rollback,
+                    assistant_message.content.length
+                );
+            }
+        }
+
         // 流正常结束或被复读检测中断时，仍需校验保留下来的工具调用。
         // 正常结束可以修复已收口的参数，复读中断时不能猜测尚未接收的参数。
         //
@@ -1083,7 +1120,9 @@ export async function processTaskCompletion(
                 // 只有流结束时的 commit 级规范化（tryExtractFirstJson 提取有效前缀）能救回。
                 // 若因「已校验」而跳过这里，这种调用会永久非法且 args_object 与 args_string 不一致。
                 const argsComplete = finalizeToolCallArgs(tc, !repetitionFeedback);
-                // 仅收到调用头时参数也为空，不能将它当成已收口的无参调用。
+                // 仅收到调用头时参数也为空，不能将它当成已收口的无参调用：
+                // 复读中断发生在参数到达之前，把空参数当成「无参调用」会执行一个缺参调用。
+                // 拒绝的代价只是模型重试一次，因此这里保持安全侧行为。
                 const argsInterrupted =
                     repetitionFeedback &&
                     (!argsComplete || (!tc.args_string?.trim() && !confirmedStreamToolCalls.has(tc)));
