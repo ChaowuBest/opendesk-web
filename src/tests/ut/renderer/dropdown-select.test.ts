@@ -31,12 +31,17 @@ function fixture(value = 'existing') {
 
 describe('self-rendered single select', () => {
     test('search keeps its query when options refresh and selects only a matching row', () => {
-        const { document, window } = parseHTML(renderDropdownSelect({
-            id: 'windows',
-            value: 'screen',
-            options: [{ value: 'screen', label: 'Screen' }, { value: 'note', label: 'Notes' }],
-            search: { label: 'Search windows', empty: 'No matches' }
-        }));
+        const { document, window } = parseHTML(
+            renderDropdownSelect({
+                id: 'windows',
+                value: 'screen',
+                options: [
+                    { value: 'screen', label: 'Screen' },
+                    { value: 'note', label: 'Notes' }
+                ],
+                search: { label: 'Search windows', empty: 'No matches' }
+            })
+        );
         bindDropdownSelects(document);
         const trigger = document.querySelector<HTMLButtonElement>('#windows')!;
         trigger.click();
@@ -85,7 +90,7 @@ describe('self-rendered single select', () => {
                     { value: 'two', label: 'Two' }
                 ],
                 compact: true,
-            matchTriggerWidth: false,
+                matchTriggerWidth: false,
                 minPanelWidth: 160,
                 panelAlign: 'end',
                 showDescription: true
@@ -233,6 +238,38 @@ describe('self-rendered single select', () => {
         key('Enter');
         expect(panel.querySelector('[aria-selected=true]')?.textContent).toBe('Default');
         expect(changes).toBe(1);
+    });
+
+    test('chat area scrolling keeps the panel open while the anchor container scrolling closes it', () => {
+        const { document, window, trigger, panel } = fixture();
+        // linkedom 不提供 innerWidth，缺省时 open() 会跳过定位与滚动监听（会让用例变成假绿灯）；
+        // positionDropdown 与监听器都走全局 window，需要临时挂上这套 DOM。
+        const previousDocument = globalThis.document;
+        const previousWindow = globalThis.window;
+        Object.assign(window, { innerWidth: 800, innerHeight: 600 });
+        trigger.getBoundingClientRect = () =>
+            ({ left: 20, right: 100, top: 10, bottom: 40, width: 80, height: 30 }) as DOMRect;
+        try {
+            Object.assign(globalThis, { document, window });
+            trigger.click();
+            expect(panel.hidden).toBe(false);
+
+            // 聊天记录/工具输出滚动不在锚点祖先链上：agent 流式输出会自动滚动，不能关掉面板
+            const history = document.createElement('div');
+            document.body.appendChild(history);
+            history.dispatchEvent(new window.Event('scroll', { bubbles: true }));
+            expect(panel.hidden).toBe(false);
+
+            // 面板自身滚动只重新定位，不关闭
+            panel.dispatchEvent(new window.Event('scroll', { bubbles: true }));
+            expect(panel.hidden).toBe(false);
+
+            // 锚点所在的滚动容器滚动才关闭
+            document.body.dispatchEvent(new window.Event('scroll', { bubbles: true }));
+            expect(panel.hidden).toBe(true);
+        } finally {
+            Object.assign(globalThis, { document: previousDocument, window: previousWindow });
+        }
     });
 });
 

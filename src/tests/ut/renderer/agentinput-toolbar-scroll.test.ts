@@ -109,4 +109,63 @@ describe('agent-input toolbar horizontal scroll', () => {
 
         expect(toolbar.scrollLeft).toBe(80);
     });
+
+    test('模型列表和推理档位菜单的滚轮不移动工具栏，也不取消原生滚动', () => {
+        const input = createInput();
+        const toolbar = input.querySelector('.agent-input-toolbar-left') as HTMLElement;
+        Object.defineProperty(toolbar, 'scrollWidth', { configurable: true, value: 300 });
+        Object.defineProperty(toolbar, 'clientWidth', { configurable: true, value: 120 });
+        toolbar.scrollLeft = 0;
+        input.querySelector('#agent-input-model-btn').click();
+
+        const wheelOn = (target: HTMLElement) => {
+            const wheel = Object.assign(new window.Event('wheel', { cancelable: true, bubbles: true }), {
+                deltaY: 80,
+                deltaX: 0
+            });
+            target.dispatchEvent(wheel);
+            expect(wheel.defaultPrevented).toBe(false);
+            expect(toolbar.scrollLeft).toBe(0);
+        };
+        wheelOn(input.querySelector('#agent-input-model-list [data-model-alias]'));
+        input.querySelector('.od-model-picker-expand').click();
+        expect(input.querySelector('#agent-input-model-effort-submenu').hidden).toBe(false);
+        wheelOn(input.querySelector('#agent-input-model-effort-list [data-effort-value]'));
+    });
+
+    test('工具栏内其它浮层（技能面板、模式下拉）的滚轮同样不移动工具栏', () => {
+        const input = createInput();
+        const toolbar = input.querySelector('.agent-input-toolbar-left') as HTMLElement;
+        Object.defineProperty(toolbar, 'scrollWidth', { configurable: true, value: 300 });
+        Object.defineProperty(toolbar, 'clientWidth', { configurable: true, value: 120 });
+        toolbar.scrollLeft = 0;
+
+        const wheelOn = (target: HTMLElement) => {
+            const wheel = Object.assign(new window.Event('wheel', { cancelable: true, bubbles: true }), {
+                deltaY: 80,
+                deltaX: 0
+            });
+            target.dispatchEvent(wheel);
+            expect(wheel.defaultPrevented).toBe(false);
+            expect(toolbar.scrollLeft).toBe(0);
+        };
+        // 技能面板与模式/节点下拉都渲染在工具栏内部，滚轮应留给它们自己的列表
+        wheelOn(input.querySelector('#agent-input-skill-panel .ctx-menu-list'));
+        wheelOn(input.querySelector('#agent-input-mode-btn').parentElement.querySelector('.od-dropdown-panel'));
+    });
+
+    test('工具栏空白处滚轮仍然转换为横向滚动', () => {
+        const input = createInput();
+        const toolbar = input.querySelector('.agent-input-toolbar-left') as HTMLElement;
+        Object.defineProperty(toolbar, 'scrollWidth', { configurable: true, value: 300 });
+        Object.defineProperty(toolbar, 'clientWidth', { configurable: true, value: 120 });
+        toolbar.scrollLeft = 0;
+
+        const wheel = Object.assign(new window.Event('wheel', { cancelable: true, bubbles: true }), {
+            deltaY: 60,
+            deltaX: 0
+        });
+        toolbar.dispatchEvent(wheel);
+        expect(toolbar.scrollLeft).toBe(60);
+    });
 });
