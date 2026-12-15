@@ -13,6 +13,7 @@ inspiration-page {
     display: block;
     height: 100%;
     overflow: auto;
+    container: inspiration-page / inline-size;
     color: var(--od-text);
     background: var(--od-bg-muted);
     font-size: 13px;
@@ -531,16 +532,6 @@ img.inspiration-cover-image {
     height: 100%;
     object-fit: cover;
 }
-.inspiration-kind {
-    position: absolute;
-    top: 12px;
-    right: 12px;
-    background: rgb(255 255 255 / 0.9);
-    color: #595652;
-    font-size: 10px;
-    padding: 4px 7px;
-    border-radius: 5px;
-}
 .inspiration-card-body {
     padding: 13px 14px 9px;
 }
@@ -633,15 +624,45 @@ img.inspiration-cover-image {
     display: flex;
     align-items: center;
     gap: 14px;
-    min-height: 64px;
-    padding: 12px 28px;
+    /* 顶部 36px 为窗口拖拽/控制按钮避让区（drag-overlay 高 32px），整行落在其下方，
+       右上角的收藏按钮才不会与最大化/最小化按钮重叠 */
+    padding: 36px 28px 14px;
     border-bottom: 1px solid var(--od-border);
     background: var(--od-bg-elevated);
     color: var(--od-text-muted);
     font-size: 12px;
 }
+.inspiration-detail-heading {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 1;
+    min-width: 0;
+}
+/* 完整标题单行展示，超长自动截断（完整文案同时挂在 title 属性上） */
+.inspiration-detail-title {
+    min-width: 0;
+    margin: 0;
+    color: var(--od-text);
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
 .inspiration-detail-header > .inspiration-favorite {
     margin-left: auto;
+}
+.inspiration-category-pill {
+    flex-shrink: 0;
+    padding: 4px 8px;
+    border-radius: 999px;
+    background: var(--od-bg-subtle);
+    color: var(--od-text-muted);
+    font-size: 11px;
+    line-height: 1;
+    white-space: nowrap;
 }
 .inspiration-back {
     display: flex;
@@ -666,21 +687,91 @@ img.inspiration-cover-image {
     padding: 26px;
     overflow: auto;
 }
-.inspiration-preview-heading {
+.inspiration-preview-header {
+    container: inspiration-preview-toolbar / inline-size;
     display: flex;
-    justify-content: space-between;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 8px 10px;
+}
+.inspiration-preview-actions {
+    display: flex;
     align-items: center;
-    gap: 10px;
+    flex: none;
+    gap: 4px;
+    margin-inline-start: auto;
+}
+.inspiration-preview-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: 0;
+    background: transparent;
+    color: var(--od-text-muted);
+    padding: 6px 8px;
+    min-height: 32px;
+    border-radius: 7px;
+    font-size: 12px;
+    white-space: nowrap;
+}
+.inspiration-preview-action:hover {
+    background: var(--od-bg-subtle);
+    color: var(--od-text);
+}
+.inspiration-preview-action-icon {
+    display: block;
+    flex: none;
+}
+.inspiration-preview-caption {
+    text-align: center;
     font-weight: 600;
 }
-.inspiration-preview-heading-side {
-    display: flex;
-    align-items: center;
-    gap: 10px;
+.inspiration-preview-toast {
+    position: fixed;
+    z-index: 10;
+    left: 50%;
+    bottom: 28px;
+    transform: translateX(-50%);
+    max-width: min(420px, calc(100vw - 32px));
+    padding: 10px 16px;
+    border: 1px solid var(--od-border);
+    border-radius: 10px;
+    background: var(--od-bg-elevated);
+    color: var(--od-text);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.2);
+    overflow-wrap: anywhere;
+    pointer-events: none;
+}
+.inspiration-preview-toast:empty {
+    opacity: 0;
+}
+/* 放大预览：隐藏详情头与右侧配方列，预览列占满当前页面内容区 */
+.inspiration-detail--preview-expanded .inspiration-detail-header,
+.inspiration-detail--preview-expanded .inspiration-recipe-column {
+    display: none;
+}
+.inspiration-detail--preview-expanded .inspiration-detail-body {
+    grid-template-columns: minmax(0, 1fr);
+}
+/* 顶部 44px 避开窗口拖拽/控制按钮区（drag-overlay 高 32px），右上角操作按钮不被遮挡 */
+.inspiration-detail--preview-expanded .inspiration-preview-column {
+    padding-top: 44px;
+}
+/* 全屏预览：预览列铺满屏幕，底板沿用灵感页背景，避免透出默认黑色 backdrop */
+.inspiration-preview-column:fullscreen {
+    background: var(--od-bg-muted);
+}
+.inspiration-preview-column:fullscreen [data-preview-maximize] {
+    display: none;
+}
+.inspiration-detail--preview-expanded .inspiration-preview-column:fullscreen {
+    padding-top: 26px;
 }
 .inspiration-preview-tabs {
     display: flex;
     flex-wrap: wrap;
+    flex: 1 1 9rem;
+    min-width: 0;
     gap: 5px;
 }
 .inspiration-preview-tabs button {
@@ -690,6 +781,8 @@ img.inspiration-cover-image {
     padding: 7px 10px;
     border-radius: 7px;
     font-size: 12px;
+    max-inline-size: 100%;
+    overflow-wrap: anywhere;
 }
 .inspiration-preview-tabs button.active {
     border-color: var(--od-border);
@@ -699,12 +792,16 @@ img.inspiration-cover-image {
 .inspiration-preview-stage {
     flex: 1;
     min-height: 380px;
-    /* 绝对定位 webview 的包含块；760px 以下媒体查询分支改用固定 height，同样兼容 */
+    /* 绝对定位 webview 的包含块，在单栏布局中由显式高度撑开 */
     position: relative;
     border: 1px solid var(--od-border);
     background: white;
     border-radius: 10px;
-    overflow: hidden;
+    overflow: auto;
+}
+.inspiration-detail--preview-expanded .inspiration-preview-stage,
+.inspiration-preview-column:fullscreen .inspiration-preview-stage {
+    min-height: 0;
 }
 .inspiration-preview-stage iframe {
     border: 0;
@@ -819,17 +916,6 @@ img.inspiration-cover-image {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
-}
-.inspiration-sample-toggle {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    color: var(--od-text-muted);
-    font-size: 12px;
-    margin-bottom: 12px;
-}
-.inspiration-sample-toggle input {
-    accent-color: var(--chat-accent);
 }
 .inspiration-input {
     padding: 11px 12px;
@@ -1013,7 +1099,16 @@ img.inspiration-cover-image {
         background: linear-gradient(0deg, var(--catalog-media) 10%, var(--catalog-media-pill) 58%, transparent);
     }
 }
-@media (max-width: 1050px) {
+@container inspiration-preview-toolbar (max-width: 390px) {
+    .inspiration-preview-action {
+        justify-content: center;
+        min-width: 32px;
+    }
+    .inspiration-preview-action > span {
+        display: none;
+    }
+}
+@container inspiration-page (max-width: 1050px) {
     .inspiration-detail-body {
         grid-template-columns: minmax(0, 1fr) minmax(310px, 1fr);
     }
@@ -1024,20 +1119,24 @@ img.inspiration-cover-image {
         padding: 24px;
     }
 }
-@media (max-width: 760px) {
-    .inspiration-detail {
+/* 侧栏可拖动，按详情实际可用宽度决定是否堆叠两列。 */
+@container inspiration-page (max-width: 740px) {
+    .inspiration-detail:not(.inspiration-detail--preview-expanded) {
         height: auto;
         min-height: 100%;
     }
-    .inspiration-detail-body {
+    .inspiration-detail:not(.inspiration-detail--preview-expanded) .inspiration-detail-body {
         display: flex;
         flex-direction: column;
     }
-    .inspiration-preview-column {
+    .inspiration-detail:not(.inspiration-detail--preview-expanded) .inspiration-preview-column:not(:fullscreen) {
         overflow: visible;
     }
-    .inspiration-preview-stage {
-        height: 420px;
+    .inspiration-detail:not(.inspiration-detail--preview-expanded)
+        .inspiration-preview-column:not(:fullscreen)
+        .inspiration-preview-stage {
+        height: clamp(320px, 60vh, 540px);
+        min-height: 0;
         flex: none;
     }
     .inspiration-recipe-column {

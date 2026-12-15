@@ -63,9 +63,48 @@ const STAR =
     '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m12 3 2.8 5.7 6.3.9-4.6 4.4 1.1 6.3-5.6-3-5.6 3 1.1-6.3L3 9.6l6.2-.9Z"/></svg>';
 const ARROW =
     '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>';
+/** 返回箭头：线宽与圆角风格对齐侧边栏导航图标 */
+const BACK =
+    '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>';
+/** 预览区操作按钮图标：线宽/圆角/尺寸与侧边栏导航图标一致 */
+const MAXIMIZE_ICON =
+    '<svg class="inspiration-preview-action-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6"/><path d="m20 4-7 7"/><path d="M10 20H4v-6"/><path d="m4 20 7-7"/></svg>';
+const MAXIMIZE_EXIT_ICON =
+    '<svg class="inspiration-preview-action-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14h6v6"/><path d="m10 14-7 7"/><path d="M20 10h-6V4"/><path d="m14 10 7-7"/></svg>';
+const FULLSCREEN_ICON =
+    '<svg class="inspiration-preview-action-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V5a1 1 0 0 1 1-1h4"/><path d="M15 4h4a1 1 0 0 1 1 1v4"/><path d="M20 15v4a1 1 0 0 1-1 1h-4"/><path d="M9 20H5a1 1 0 0 1-1-1v-4"/></svg>';
+const FULLSCREEN_EXIT_ICON =
+    '<svg class="inspiration-preview-action-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4v4a1 1 0 0 1-1 1H4"/><path d="M15 4v4a1 1 0 0 0 1 1h4"/><path d="M20 15h-4a1 1 0 0 0-1 1v4"/><path d="M4 15h4a1 1 0 0 1 1 1v4"/></svg>';
+
+/**
+ * 预览内容（webview guest 文档）内部的滚动条样式。
+ * 宿主页的滚动条规则进不到 guest 文档，默认会退回 15px 带箭头的系统样式，
+ * 所以在 webview dom-ready 时经 insertCSS 注入。尺寸与配色沿用滚动条规范的一级滚动条
+ * （4px 宽、透明轨道、圆头滑块），颜色取中性半透明灰，明暗内容的页面都适用。
+ */
+const PREVIEW_SCROLLBAR_CSS = `
+*::-webkit-scrollbar {
+    width: 4px;
+    height: 4px;
+}
+*::-webkit-scrollbar-track {
+    background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+    background: rgba(128, 128, 128, 0.45);
+    border-radius: 999px;
+}
+*::-webkit-scrollbar-thumb:hover {
+    background: rgba(128, 128, 128, 0.7);
+}
+*::-webkit-scrollbar-corner {
+    background: transparent;
+}
+`;
 
 /** web 预览的心跳间隔：主进程以 30 秒为窗口判定预览是否仍在展示，间隔取窗口的一半 */
 const PREVIEW_HEARTBEAT_MS = 15_000;
+const PREVIEW_TOAST_MS = 4_000;
 
 type LaunchAction = 'task' | 'chat' | 'attach';
 
@@ -88,6 +127,9 @@ export class InspirationPage extends HTMLElement {
     private _selected: InspirationCase | null = null;
     private _previewIndex = 0;
     private _previewRevision = 0;
+    private _previewToastTimer: number | undefined;
+    /** 「放大」状态：预览列占满当前页面内容区（隐藏详情头与右侧配方列） */
+    private _previewExpanded = false;
     /** web 预览展示期间的定时心跳句柄；为 null 表示当前没有需要续期的预览进程 */
     private _heartbeatTimer: number | null = null;
     /** 当前预览资源在案例内的声明路径；外部打开按钮据此定位文件 */
@@ -95,7 +137,6 @@ export class InspirationPage extends HTMLElement {
     private _prompt = '';
     private _inputPaths: Record<string, string> = {};
     private _textInputs: Record<string, string> = {};
-    private _useSamples = true;
     private _launching = false;
     private _requestId: string | null = null;
     private _requestSignature = '';
@@ -114,6 +155,7 @@ export class InspirationPage extends HTMLElement {
         this.addEventListener('click', this._handleClick);
         this.addEventListener('input', this._handleInput);
         this.addEventListener('change', this._handleChange);
+        document.addEventListener('fullscreenchange', this._handleFullscreenChange);
         try {
             const saved = JSON.parse(localStorage.getItem(FAVORITES_KEY) || '[]');
             this._favorites = new Set(Array.isArray(saved) ? saved.filter((id) => typeof id === 'string') : []);
@@ -140,12 +182,15 @@ export class InspirationPage extends HTMLElement {
 
     disconnectedCallback(): void {
         this._previewRevision += 1;
+        window.clearTimeout(this._previewToastTimer);
+        this._previewToastTimer = undefined;
         this._stopWebPreviewHeartbeat();
         this._settingUnsubscribe?.();
         this._downloadsUnsubscribe?.();
         this._downloadsUnsubscribe = undefined;
         this._channelsUnsubscribe?.();
         this._channelsUnsubscribe = undefined;
+        document.removeEventListener('fullscreenchange', this._handleFullscreenChange);
         this.removeEventListener('click', this._handleClick);
         this.removeEventListener('input', this._handleInput);
         this.removeEventListener('change', this._handleChange);
@@ -440,11 +485,11 @@ export class InspirationPage extends HTMLElement {
      * 案例封面。thumbnail 为社区清单的缩略图（主进程预取后的 data URL）；未声明或
      * 下载失败时为 undefined，显示内置默认封面。
      */
-    private _renderCover(category: string, title: string, thumbnail?: string, showKind = false): string {
+    private _renderCover(category: string, title: string, thumbnail?: string): string {
         const artwork = thumbnail
             ? `<img class="inspiration-cover-image" src="${escapeHtml(thumbnail)}" alt=""/>`
             : `<div class="inspiration-cover-window"><div class="inspiration-cover-dots"><i></i><i></i><i></i></div><div class="inspiration-cover-sheet"><div class="inspiration-cover-kicker">${this._label(`category.${category}`)}</div><strong>${escapeHtml(title)}</strong><div class="inspiration-cover-lines"><i></i><i></i></div><div class="inspiration-cover-art"><i></i><i></i><i></i><i></i><i></i></div></div></div>`;
-        return `<div class="inspiration-cover inspiration-cover-${category}" aria-hidden="true">${artwork}${showKind ? `<span class="inspiration-kind">${this._label('recipe')}</span>` : ''}</div>`;
+        return `<div class="inspiration-cover inspiration-cover-${category}" aria-hidden="true">${artwork}</div>`;
     }
 
     /** 社区清单预取的缩略图按案例 id 关联：已装案例封面继承清单缩略图，下载安装后首页卡片不丢图 */
@@ -507,10 +552,11 @@ export class InspirationPage extends HTMLElement {
               : state.status === 'done'
                 ? `<span>${this._label('installed')}</span>`
                 : `<p class="inspiration-field-note" role="alert">${this._label('downloadFailed')}</p><button class="inspiration-button" type="button" data-community-download="${escapeHtml(entry.id)}">${this._label('retry')}</button>`;
+        const title = escapeHtml(this._localize(entry.title, entry.languages));
         return `<section class="inspiration-detail">
-            <header class="inspiration-detail-header"><button type="button" class="inspiration-back" data-back><span aria-hidden="true">←</span>${this._label('back')}</button><span>${this._label(`category.${entry.category}`)}</span></header>
-            <div class="inspiration-detail-body"><div class="inspiration-preview-column">${this._renderCover(entry.category, this._localize(entry.title, entry.languages), entry.thumbnail, true)}</div>
-            <div class="inspiration-recipe-column"><div class="inspiration-eyebrow">${this._label('community')}</div><h1>${escapeHtml(this._localize(entry.title, entry.languages))}</h1><p class="inspiration-description">${escapeHtml(this._localize(entry.description, entry.languages))}</p><p class="inspiration-author">${this._label('version', { version })}<span class="inspiration-dot">·</span><span class="inspiration-language-list">${this._renderLanguageBadges(entry.languages)}</span></p>
+            <header class="inspiration-detail-header"><button type="button" class="inspiration-back" data-back>${BACK}${this._label('back')}</button><div class="inspiration-detail-heading"><h1 class="inspiration-detail-title" title="${title}">${title}</h1><span class="inspiration-category-pill">${this._label(`category.${entry.category}`)}</span></div></header>
+            <div class="inspiration-detail-body"><div class="inspiration-preview-column">${this._renderCover(entry.category, this._localize(entry.title, entry.languages), entry.thumbnail)}</div>
+            <div class="inspiration-recipe-column"><p class="inspiration-description">${escapeHtml(this._localize(entry.description, entry.languages))}</p><p class="inspiration-author">${this._label('version', { version })}<span class="inspiration-dot">·</span><span class="inspiration-language-list">${this._renderLanguageBadges(entry.languages)}</span></p>
             <section class="inspiration-section"><h2>${this._label(actionKey)}</h2>${downloadArea}<p class="inspiration-field-note">${this._label('downloadHint')}</p></section>
             </div></div></section>`;
     }
@@ -524,15 +570,17 @@ export class InspirationPage extends HTMLElement {
                 return `<button type="button" data-preview="${index}" class="${active ? 'active' : ''}" aria-pressed="${active}">${label}</button>`;
             })
             .join('');
+        const title = escapeHtml(this._localize(item.title, item.languages));
         const institution = item.institution
             ? `<span class="inspiration-dot">·</span>${escapeHtml(this._localize(item.institution.name, item.languages))}`
             : '';
-        return `<section class="inspiration-detail">
-            <header class="inspiration-detail-header"><button type="button" class="inspiration-back" data-back><span aria-hidden="true">←</span>${this._label('back')}</button><span>${this._label(`category.${item.category}`)}</span><button type="button" class="inspiration-favorite ${this._favorites.has(item.id) ? 'active' : ''}" data-favorite="${escapeHtml(item.id)}" title="${this._label('favorite')}" aria-label="${this._label('favorite')}" aria-pressed="${this._favorites.has(item.id)}">${STAR}</button></header>
-            <div class="inspiration-detail-body"><div class="inspiration-preview-column"><div class="inspiration-preview-heading"><span>${this._label('preview')}</span><div class="inspiration-preview-heading-side"><span class="inspiration-muted" data-preview-note></span><button type="button" class="inspiration-text-button" data-preview-external hidden title="${this._label('openInBrowser')}" aria-label="${this._label('openInBrowser')}">${this._label('openInBrowser')}</button></div></div><nav class="inspiration-preview-tabs" aria-label="${this._label('preview')}">${previewTabs}</nav><div class="inspiration-preview-stage" data-preview-stage></div><div class="inspiration-output-list"><span>${this._label('outputs')}</span>${item.outputs.map((output) => `<code>${escapeHtml(output)}</code>`).join('')}</div></div>
-            <div class="inspiration-recipe-column"><div class="inspiration-eyebrow">${this._label(item.template ? 'template' : 'recipe')}</div><h1>${escapeHtml(this._localize(item.title, item.languages))}</h1><p class="inspiration-description">${escapeHtml(this._localize(item.description, item.languages))}</p><p class="inspiration-author">${escapeHtml(this._localize(item.author.name, item.languages))}${institution}<span class="inspiration-dot">·</span>${this._label('version', { version: item.version })}<span class="inspiration-dot">·</span><span class="inspiration-language-list">${this._renderLanguageBadges(item.languages)}</span></p>
+        return `<section class="inspiration-detail${this._previewExpanded ? ' inspiration-detail--preview-expanded' : ''}">
+            <header class="inspiration-detail-header"><button type="button" class="inspiration-back" data-back>${BACK}${this._label('back')}</button><div class="inspiration-detail-heading"><h1 class="inspiration-detail-title" title="${title}">${title}</h1><span class="inspiration-category-pill">${this._label(`category.${item.category}`)}</span></div><button type="button" class="inspiration-favorite ${this._favorites.has(item.id) ? 'active' : ''}" data-favorite="${escapeHtml(item.id)}" title="${this._label('favorite')}" aria-label="${this._label('favorite')}" aria-pressed="${this._favorites.has(item.id)}">${STAR}</button></header>
+            <div class="inspiration-detail-body"><div class="inspiration-preview-column"><div class="inspiration-preview-header"><nav class="inspiration-preview-tabs" aria-label="${this._label('preview')}">${previewTabs}</nav>${this._renderPreviewActions()}</div><div class="inspiration-preview-stage" data-preview-stage></div><div class="inspiration-preview-toast" data-preview-toast role="alert"></div><div class="inspiration-preview-caption">${this._label('preview')}</div></div>
+            <div class="inspiration-recipe-column"><p class="inspiration-description">${escapeHtml(this._localize(item.description, item.languages))}</p><p class="inspiration-author">${escapeHtml(this._localize(item.author.name, item.languages))}${institution}<span class="inspiration-dot">·</span>${this._label('version', { version: item.version })}<span class="inspiration-dot">·</span><span class="inspiration-language-list">${this._renderLanguageBadges(item.languages)}</span></p>
             ${item.recipe.skills.length ? `<section class="inspiration-section"><h2>${this._label('skills')}</h2><div class="inspiration-skill-list">${item.recipe.skills.map((skill) => `<code>${escapeHtml(skill.bundleName)} / ${escapeHtml(skill.name)}</code>`).join('')}</div></section>` : ''}
             ${this._renderInputs(item)}
+            ${this._renderOutputs(item)}
             <section class="inspiration-section"><label class="inspiration-section-title" for="inspiration-prompt">${this._label('prompt')}</label><textarea id="inspiration-prompt" data-prompt rows="7">${escapeHtml(this._prompt)}</textarea><p class="inspiration-field-note">${this._label(item.template ? 'templateHint' : 'promptHint')}</p></section>
             <div class="inspiration-launch-status" data-status role="status" aria-live="polite"></div>
             <div class="inspiration-actions"><button class="inspiration-button inspiration-primary" type="button" data-launch="task">${this._label('makeYours')}${ARROW}</button></div><div data-target-container></div><p class="inspiration-field-note">${this._label('draftHint')}</p>
@@ -548,10 +596,71 @@ export class InspirationPage extends HTMLElement {
         });
     }
 
+    /** 当前是否处于预览区全屏状态（全屏元素就是本页的预览列） */
+    private _isPreviewFullscreen(): boolean {
+        const fullscreen = document.fullscreenElement as Element | null | undefined;
+        const column = this.querySelector('.inspiration-preview-column');
+        return !!fullscreen && !!column && fullscreen === column;
+    }
+
+    /** 预览区右上角操作按钮：放大（预览内容占满窗口）+ 全屏（预览区全屏） */
+    private _renderPreviewActions(): string {
+        const expanded = this._previewExpanded;
+        const maximizeLabel = this._label(expanded ? 'restore' : 'maximize');
+        const fullscreen = this._isPreviewFullscreen();
+        const fullscreenLabel = this._label(fullscreen ? 'exitFullscreen' : 'fullscreen');
+        return `<div class="inspiration-preview-actions"><button type="button" class="inspiration-preview-action" data-preview-maximize aria-pressed="${expanded}" title="${maximizeLabel}" aria-label="${maximizeLabel}">${expanded ? MAXIMIZE_EXIT_ICON : MAXIMIZE_ICON}<span>${maximizeLabel}</span></button><button type="button" class="inspiration-preview-action" data-preview-fullscreen aria-pressed="${fullscreen}" title="${fullscreenLabel}" aria-label="${fullscreenLabel}">${fullscreen ? FULLSCREEN_EXIT_ICON : FULLSCREEN_ICON}<span>${fullscreenLabel}</span></button></div>`;
+    }
+
+    /** 全屏状态变化（含 Esc 退出）时同步「全屏 / 退出全屏」按钮文案与图标 */
+    private _handleFullscreenChange = (): void => {
+        const button = this.querySelector<HTMLButtonElement>('[data-preview-fullscreen]');
+        if (!button) return;
+        const fullscreen = this._isPreviewFullscreen();
+        if (button.getAttribute('aria-pressed') === String(fullscreen)) return;
+        const label = this._t(`renderer.inspiration.${fullscreen ? 'exitFullscreen' : 'fullscreen'}`);
+        button.setAttribute('aria-pressed', String(fullscreen));
+        button.setAttribute('title', label);
+        button.setAttribute('aria-label', label);
+        button.innerHTML = `${fullscreen ? FULLSCREEN_EXIT_ICON : FULLSCREEN_ICON}<span>${escapeHtml(label)}</span>`;
+    };
+
+    /** 「放大 / 还原」：切换预览占满窗口的页内布局，不整体重绘（保留已加载的预览内容） */
+    private _togglePreviewExpanded(): void {
+        const detail = this.querySelector<HTMLElement>('.inspiration-detail');
+        if (!detail) return;
+        this._previewExpanded = !this._previewExpanded;
+        detail.classList.toggle('inspiration-detail--preview-expanded', this._previewExpanded);
+        const button = this.querySelector<HTMLButtonElement>('[data-preview-maximize]');
+        if (!button) return;
+        const label = this._t(`renderer.inspiration.${this._previewExpanded ? 'restore' : 'maximize'}`);
+        button.setAttribute('aria-pressed', String(this._previewExpanded));
+        button.setAttribute('title', label);
+        button.setAttribute('aria-label', label);
+        button.innerHTML = `${this._previewExpanded ? MAXIMIZE_EXIT_ICON : MAXIMIZE_ICON}<span>${escapeHtml(label)}</span>`;
+    }
+
+    /** 「全屏」：把预览区整体切入/退出全屏预览；Esc 由浏览器原生退出 */
+    private async _togglePreviewFullscreen(): Promise<void> {
+        const column = this.querySelector<HTMLElement>('.inspiration-preview-column');
+        if (!column) return;
+        try {
+            if (this._isPreviewFullscreen()) await document.exitFullscreen?.();
+            else await column.requestFullscreen?.();
+        } catch {
+            /* 全屏请求被拒绝时保持当前布局 */
+        }
+    }
+
     private _renderInputs(item: InspirationCase): string {
         if (!item.inputs.length) return '';
-        const hasSamples = item.inputs.some((input) => input.samplePath);
-        return `<section class="inspiration-section">${hasSamples ? `<label class="inspiration-sample-toggle"><input type="checkbox" data-use-samples ${this._useSamples ? 'checked' : ''}/><span>${this._label('useSamples')}</span></label>` : ''}<div class="inspiration-input-list">${item.inputs.map((input) => `<div class="inspiration-input"><label for="inspiration-input-${input.id}">${escapeHtml(this._localize(input.label))}${input.required ? `<span class="inspiration-required">${this._label('required')}</span>` : ''}</label>${input.type === 'text' ? `<input id="inspiration-input-${input.id}" data-text-input="${input.id}" value="${escapeHtml(this._textInputs[input.id] || '')}"/>` : `<div class="inspiration-file-row"><span data-input-name="${input.id}">${escapeHtml(this._inputPaths[input.id]?.split(/[\\/]/).pop() || (this._useSamples && input.samplePath ? this._t('renderer.inspiration.sampleFile', { name: input.samplePath.split('/').pop() || '' }) : this._t('renderer.inspiration.noFile')))}</span><button type="button" class="inspiration-text-button" data-input-file="${input.id}" id="inspiration-input-${input.id}">${this._label('chooseFile')}</button></div>${this._inputPaths[input.id] ? `<button type="button" class="inspiration-text-button" data-clear-input="${input.id}">${this._label('clearFile')}</button>` : ''}`}</div>`).join('')}</div></section>`;
+        return `<section class="inspiration-section"><h2>${this._label('sampleFiles')}</h2><div class="inspiration-input-list">${item.inputs.map((input) => `<div class="inspiration-input"><label for="inspiration-input-${input.id}">${escapeHtml(this._localize(input.label))}${input.required ? `<span class="inspiration-required">${this._label('required')}</span>` : ''}</label>${input.type === 'text' ? `<input id="inspiration-input-${input.id}" data-text-input="${input.id}" value="${escapeHtml(this._textInputs[input.id] || '')}"/>` : `<div class="inspiration-file-row"><span data-input-name="${input.id}">${escapeHtml(this._inputPaths[input.id]?.split(/[\\/]/).pop() || (input.samplePath ? this._t('renderer.inspiration.sampleFile', { name: input.samplePath.split('/').pop() || '' }) : this._t('renderer.inspiration.noFile')))}</span><button type="button" class="inspiration-text-button" data-input-file="${input.id}" id="inspiration-input-${input.id}">${this._label('chooseFile')}</button></div>${this._inputPaths[input.id] ? `<button type="button" class="inspiration-text-button" data-clear-input="${input.id}">${this._label('clearFile')}</button>` : ''}`}</div>`).join('')}</div></section>`;
+    }
+
+    /** 预期输出文件清单：只做说明，不承载任何预览动作 */
+    private _renderOutputs(item: InspirationCase): string {
+        if (!item.outputs.length) return '';
+        return `<section class="inspiration-section"><h2>${this._label('outputs')}</h2><div class="inspiration-output-list">${item.outputs.map((output) => `<code>${escapeHtml(output)}</code>`).join('')}</div></section>`;
     }
 
     private async _loadPreview(): Promise<void> {
@@ -559,14 +668,13 @@ export class InspirationPage extends HTMLElement {
         const preview = item?.previewEntries[this._previewIndex];
         const stage = this.querySelector('[data-preview-stage]');
         const revision = ++this._previewRevision;
+        this.querySelector('[data-preview-toast]')?.replaceChildren();
         // 离开当前页签就停止心跳：主进程在心跳超时后回收不再展示的预览进程
         this._stopWebPreviewHeartbeat();
         if (!item || !preview || !stage) return;
         // 旧 webview 必须先移除：仅从 DOM 摘掉的页面脚本仍会继续跑
         stage.replaceChildren();
         this._previewSourcePath = preview.type === 'file' ? preview.path : '';
-        // 「在浏览器中打开」只对案例包内的示例文件有意义
-        this.querySelector('[data-preview-external]')?.toggleAttribute('hidden', preview.type !== 'file');
         const title = this._localize(preview.title, item.languages);
         if (preview.type === 'unsupported') {
             // 新版本清单带来的未知预览类型：只提示升级，不发起任何预览请求
@@ -629,6 +737,12 @@ export class InspirationPage extends HTMLElement {
             view.setAttribute('src', url);
             view.setAttribute('partition', INSPIRATION_PREVIEW_PARTITION);
             view.setAttribute('webpreferences', `nodeIntegration=no,contextIsolation=yes${plugins ? ',plugins' : ''}`);
+            // 宿主样式进不到 guest 文档：每次页面就绪都注入细滚动条样式，替换默认的宽滚动条
+            view.addEventListener('dom-ready', () => {
+                const guest = view as HTMLElement & { insertCSS?: (css: string) => Promise<unknown> };
+                if (typeof guest.insertCSS !== 'function') return;
+                void Promise.resolve(guest.insertCSS(PREVIEW_SCROLLBAR_CSS)).catch(() => undefined);
+            });
             stage.replaceChildren(view);
             if (preview.type === 'web') this._startWebPreviewHeartbeat(item.id, this._previewIndex);
         } catch (error) {
@@ -671,11 +785,24 @@ export class InspirationPage extends HTMLElement {
 
     /** 内嵌沙箱预览跑不了脚本与超限产物：交给系统默认程序（浏览器）打开完整内容 */
     private async _openPreviewExternal(caseId: string, assetPath: string): Promise<void> {
+        const revision = this._previewRevision;
         try {
             await window.inspirationAPI.openPreviewExternal(caseId, assetPath);
         } catch {
-            this._showStatus(this._t('renderer.inspiration.previewExternalFailed'), true);
+            this._showPreviewError('previewExternalFailed', revision);
         }
+    }
+
+    private _showPreviewError(key: string, revision: number): void {
+        if (revision !== this._previewRevision || !this.isConnected) return;
+        const toast = this.querySelector('[data-preview-toast]');
+        if (!toast) return;
+        window.clearTimeout(this._previewToastTimer);
+        toast.textContent = this._t(`renderer.inspiration.${key}`);
+        this._previewToastTimer = window.setTimeout(() => {
+            toast.replaceChildren();
+            this._previewToastTimer = undefined;
+        }, PREVIEW_TOAST_MS);
     }
 
     private _handleClick = (event: Event): void => {
@@ -721,10 +848,10 @@ export class InspirationPage extends HTMLElement {
             this._selected = this._cases.find((item) => item.id === id) || null;
             if (!this._selected) return;
             this._previewIndex = 0;
+            this._previewExpanded = false;
             this._prompt = this._localize(this._selected.recipe.prompt, this._selected.languages);
             this._inputPaths = {};
             this._textInputs = {};
-            this._useSamples = true;
             this._requestId = null;
             this._targetId = '';
             this._markCaseViewed(this._selected);
@@ -748,6 +875,7 @@ export class InspirationPage extends HTMLElement {
             this._stopWebPreviewHeartbeat();
             this._selected = null;
             this._selectedCommunity = null;
+            this._previewExpanded = false;
             this._render();
         }
         if (button.dataset.preview !== undefined) {
@@ -755,18 +883,17 @@ export class InspirationPage extends HTMLElement {
             this._updatePreviewControls();
             void this._loadPreview();
         }
+        if (button.hasAttribute('data-preview-maximize')) this._togglePreviewExpanded();
+        if (button.hasAttribute('data-preview-fullscreen')) void this._togglePreviewFullscreen();
         if (button.dataset.previewCommand !== undefined && this._selected) {
-            // command 条目由用户主动点击触发；失败原因显示在状态条，不打断浏览
-            const caseId = this._selected.id;
+            const revision = this._previewRevision;
             void window.inspirationAPI
-                .runPreviewCommand(caseId, Number(button.dataset.previewCommand))
+                .runPreviewCommand(this._selected.id, Number(button.dataset.previewCommand))
                 .catch((error: unknown) => {
                     const code = (error as { code?: string } | null)?.code;
-                    this._showStatus(
-                        this._t(
-                            `renderer.inspiration.${code === 'interpreterNotFound' ? 'interpreterNotFound' : 'commandStartFailed'}`
-                        ),
-                        true
+                    this._showPreviewError(
+                        code === 'interpreterNotFound' ? 'interpreterNotFound' : 'commandStartFailed',
+                        revision
                     );
                 });
         }
@@ -798,17 +925,11 @@ export class InspirationPage extends HTMLElement {
 
     private _handleChange = (event: Event): void => {
         const input = event.target as HTMLInputElement;
-        if (input.hasAttribute('data-use-samples')) {
-            this._useSamples = input.checked;
-            this._refreshInputs();
-        }
         if (input.hasAttribute('data-target')) this._targetId = input.value;
     };
 
     private _refreshInputs(): void {
-        const section =
-            this.querySelector('[data-use-samples]')?.closest('.inspiration-section') ||
-            this.querySelector('.inspiration-input-list')?.closest('.inspiration-section');
+        const section = this.querySelector('.inspiration-input-list')?.closest('.inspiration-section');
         if (section && this._selected) section.outerHTML = this._renderInputs(this._selected);
     }
 
@@ -870,6 +991,7 @@ export class InspirationPage extends HTMLElement {
                 this._selectedCommunity = null;
                 this._selected = installed;
                 this._previewIndex = 0;
+                this._previewExpanded = false;
                 this._prompt = this._localize(installed.recipe.prompt, installed.languages);
                 this._markCaseViewed(installed);
             }
@@ -940,7 +1062,7 @@ export class InspirationPage extends HTMLElement {
             const provided =
                 input.type === 'text'
                     ? this._textInputs[input.id]?.trim()
-                    : this._inputPaths[input.id] || (this._useSamples && input.samplePath);
+                    : this._inputPaths[input.id] || input.samplePath;
             if (!provided) {
                 this._showStatus(
                     this._t('renderer.inspiration.inputRequired', {
@@ -958,7 +1080,7 @@ export class InspirationPage extends HTMLElement {
             prompt: this._prompt,
             inputPaths: { ...this._inputPaths },
             inputValues: { ...this._textInputs },
-            useSampleInputs: this._useSamples
+            useSampleInputs: true
         };
         const signature = JSON.stringify(request);
         if (signature !== this._requestSignature || !this._requestId) {
