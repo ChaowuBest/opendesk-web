@@ -22,6 +22,7 @@ import { WebSocketServer } from 'ws';
 import type { ServerChannel } from '../../../utils/channel.js';
 import { WebServerChannel } from '../../../utils/web-channel.js';
 import { HEALTH_PATH, createAccessTokenMiddleware, isUpgradeAuthorized } from './access-token.js';
+import { injectSecureContextPolyfill } from './secure-context.js';
 
 export type WebUpgradeAuthenticator = (req: IncomingMessage) => boolean | Promise<boolean>;
 
@@ -222,7 +223,7 @@ export function createWebServer(options: WebServerOptions = {}): WebServer {
             const html = await fs.readFile(filePath, 'utf8');
             // 注入的 meta 决定 renderer 能否建立 Web bridge：沿用缓存里的旧 HTML 会让整页失去全部 API。
             c.header('Cache-Control', 'no-store');
-            return c.html(injectWsPathMeta(html, wsPath));
+            return c.html(injectSecureContextPolyfill(injectWsPathMeta(html, wsPath)));
         } catch (error) {
             if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
                 return c.text('Not Found', 404);
@@ -234,6 +235,29 @@ export function createWebServer(options: WebServerOptions = {}): WebServer {
     const staticDir = options.staticDir?.trim();
     if (staticDir) {
         const resolvedStaticDir = path.resolve(staticDir);
+        // 未登记为 pages 的静态 HTML（编辑器等 iframe 页面）同样要先注入安全上下文补丁
+        app.use('*', async (c, next) => {
+            if ((c.req.method !== 'GET' && c.req.method !== 'HEAD') || !c.req.path.toLowerCase().endsWith('.html')) {
+                return next();
+            }
+            let filePath: string;
+            try {
+                filePath = path.resolve(resolvedStaticDir, `.${decodeURIComponent(c.req.path)}`);
+            } catch {
+                return next();
+            }
+            if (!filePath.startsWith(resolvedStaticDir + path.sep)) {
+                return next();
+            }
+            let html: string;
+            try {
+                html = await fs.readFile(filePath, 'utf8');
+            } catch {
+                return next();
+            }
+            c.header('Cache-Control', 'no-store');
+            return c.html(injectSecureContextPolyfill(html));
+        });
         app.use('*', serveStatic({ root: resolvedStaticDir }));
     }
 

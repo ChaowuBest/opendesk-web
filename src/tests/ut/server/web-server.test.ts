@@ -23,6 +23,11 @@ function connectWsExpectingStatus(url: URL, headers?: Record<string, string>): P
     });
 }
 
+/** HTML 响应会在最前面注入安全上下文补丁（见 secure-context.ts）；比较页面原文时先去掉它 */
+function withoutPolyfill(html: string): string {
+    return html.replace(/<script data-opendesk-secure-context>[\s\S]*?<\/script>/, '');
+}
+
 function waitFor<T>(condition: () => T | undefined, timeoutMs = 2000): Promise<T> {
     const deadline = Date.now() + timeoutMs;
     return new Promise((resolve, reject) => {
@@ -178,21 +183,21 @@ describe('createWebServer', () => {
             expect(rootRes.headers.get('content-type')).toContain('text/html');
             // 注入的 meta 决定 renderer 能否装上 Web bridge，页面不能被缓存
             expect(rootRes.headers.get('cache-control')).toBe('no-store');
-            await expect(rootRes.text()).resolves.toBe(withChannelMeta(indexHtml));
+            expect(withoutPolyfill(await rootRes.text())).toBe(withChannelMeta(indexHtml));
 
             const indexRes = await fetch(new URL('/index.html', server.url));
             expect(indexRes.status).toBe(200);
             expect(indexRes.headers.get('content-type')).toContain('text/html');
-            await expect(indexRes.text()).resolves.toBe(withChannelMeta(indexHtml));
+            expect(withoutPolyfill(await indexRes.text())).toBe(withChannelMeta(indexHtml));
 
             const aboutRes = await fetch(new URL('/about', server.url));
             expect(aboutRes.status).toBe(200);
-            await expect(aboutRes.text()).resolves.toBe(withChannelMeta(aboutHtml));
+            expect(withoutPolyfill(await aboutRes.text())).toBe(withChannelMeta(aboutHtml));
 
             // 没有 </head> 的页面：meta 插在 <html> 之后，doctype 必须仍是文档首个 token（否则怪异模式）
             const noHeadRes = await fetch(new URL('/nohead', server.url));
             expect(noHeadRes.status).toBe(200);
-            await expect(noHeadRes.text()).resolves.toBe(
+            expect(withoutPolyfill(await noHeadRes.text())).toBe(
                 '<!doctype html><html><meta name="opendesk-ws-path" content="/channel"><body><h1>NoHead</h1></body></html>'
             );
 
@@ -208,7 +213,7 @@ describe('createWebServer', () => {
             server.pages.set('/dynamic/', dynamicPath);
             const dynamicRes = await fetch(new URL('/dynamic', server.url));
             expect(dynamicRes.status).toBe(200);
-            await expect(dynamicRes.text()).resolves.toBe(withChannelMeta(dynamicHtml));
+            expect(withoutPolyfill(await dynamicRes.text())).toBe(withChannelMeta(dynamicHtml));
 
             server.pages.delete('/dynamic');
             const deletedRes = await fetch(new URL('/dynamic', server.url));
@@ -257,11 +262,11 @@ describe('createWebServer', () => {
             expect(cssRes.status).toBe(200);
             expect(cssRes.headers.get('content-type')).toContain('text/css');
 
-            // 契约：未登记为 pages 路由的 HTML 由 serveStatic 直出，不带 opendesk-ws-path meta，
+            // 契约：未登记为 pages 路由的 HTML 不带 opendesk-ws-path meta（只注入安全上下文补丁），
             // 因而也装不上 Web bridge。新增页面若需要 API，必须登记到 STATIC_PAGE_ENTRIES。
             const standaloneRes = await fetch(new URL('/standalone.html', server.url));
             expect(standaloneRes.status).toBe(200);
-            await expect(standaloneRes.text()).resolves.toBe(
+            expect(withoutPolyfill(await standaloneRes.text())).toBe(
                 '<!doctype html><html><body>Static Standalone</body></html>'
             );
 
