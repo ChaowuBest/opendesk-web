@@ -188,8 +188,6 @@ class SettingPanel extends HTMLElement {
         this.supportedShells = [];
         this.visionSupportMap = {};
         this._hasRendered = false;
-        /** 安全中心内嵌应用页的窗口尺寸监听退订函数 */
-        this._securityResizeUnsub = null;
         /** 安全中心内嵌应用页的主题变更监听退订函数 */
         this._securityThemeUnsub = null;
         this._featuresUnsubscribe = null;
@@ -344,8 +342,6 @@ class SettingPanel extends HTMLElement {
         this._clearStartupListeners();
         this._applicationListUnsubscribe?.();
         this._applicationListUnsubscribe = null;
-        this._securityResizeUnsub?.();
-        this._securityResizeUnsub = null;
         this._securityThemeUnsub?.();
         this._securityThemeUnsub = null;
         this._updateStateUnsubscribe?.();
@@ -517,6 +513,12 @@ class SettingPanel extends HTMLElement {
         this.innerHTML = `
         <style>
             /* ═══ CSS Variables ═══ */
+            setting-panel {
+                --sp-panel-bg: var(--od-bg-elevated);
+            }
+            html[data-theme='dark'] setting-panel {
+                --sp-panel-bg: var(--od-bg);
+            }
             :root {
                 --sp-color-primary: #DF4436;
                 --sp-color-primary-hover: #C83A2D;
@@ -530,7 +532,6 @@ class SettingPanel extends HTMLElement {
                 --sp-color-border-light: #EFEEEA;
                 --sp-color-bg: #FFFFFF;
                 --sp-color-bg-page: #F5F4F2;
-                --sp-color-bg-sidebar: #FAF9F7;
                 --sp-color-bg-hover: #F0EFEC;
                 --sp-color-success: #1F9D66;
                 --sp-color-success-light: #E7F5EE;
@@ -562,7 +563,6 @@ class SettingPanel extends HTMLElement {
                 --sp-color-border-light: #33302D;
                 --sp-color-bg: #2A2826;
                 --sp-color-bg-page: var(--od-bg);
-                --sp-color-bg-sidebar: var(--od-bg-muted);
                 --sp-color-bg-hover: #33302D;
                 --sp-color-success: #3DBF82;
                 --sp-color-success-light: rgba(61,191,130,.15);
@@ -579,6 +579,9 @@ class SettingPanel extends HTMLElement {
                 /* 宽度跟随最长文案自适应（下限维持原 164px 设计宽度），上限封顶，超出部分由文案省略号收敛 */
                 width: auto; min-width: 164px; max-width: 220px; flex: none;
                 display: flex; flex-direction: column; gap: 2px;
+            }
+            setting-panel .sp-nav {
+                background: color-mix(in srgb, var(--sp-panel-bg), var(--od-text) 2%);
             }
             .sp-nav-item[hidden] { display: none; }
             .sp-nav-item {
@@ -1114,27 +1117,21 @@ class SettingPanel extends HTMLElement {
             }
 
             /* ── 安全中心：内嵌安全网关应用页 ── */
-            .sp-security-host { display: block; }
-            .sp-security-frame {
-                display: block; width: 100%; border: 0;
-                /* 内嵌页是完整页面，会自己画浅灰底与白色卡片；iframe 本身保持透明，
-                   由内容区的 22px 内边距露出这层底，卡片才不会顶到窗口边缘。
-                   不套外框，避免「卡片套卡片」多出一层。 */
-                background: transparent;
-                /* 内容区已经自带滚动条，内嵌页自己滚，外层不再多一条 */
-                overflow: hidden;
-            }
+            /* 留白和滚动由内嵌页管理；禁用应用时的提示卡片仍用普通页签布局。 */
+            .sp-scroll-content:has(> #tab-security:not(.hidden) > .sp-security-host) { position: relative; padding: 0; overflow: hidden; }
+            .sp-security-host { position: absolute; inset: 0; }
+            .sp-security-frame { display: block; width: 100%; height: 100%; border: 0; }
             .sp-security-hint {
                 margin: 0; font-size: 12.5px; line-height: 1.6;
                 color: var(--sp-color-text-secondary, #4A4642);
             }
 
             /* ── Scrollbar ── */
-            .sp-scroll-content { min-width: 0; padding: 16px 22px 8px; }
-            /* 安全中心是整页铺满的内嵌应用，底部要贴住版本栏：
-               留着 8px 下内边距会在 iframe 与版本栏之间露出一条底色缝，
-               看起来像内容没铺到底。左右与上方的内边距保留，卡片不贴窗口边缘。 */
-            .sp-scroll-content[data-flush-bottom='1'] { padding-bottom: 0; }
+            setting-panel .sp-scroll-content {
+                min-width: 0;
+                padding: 16px 22px 8px;
+                background: var(--od-bg);
+            }
             .sp-scroll-content::-webkit-scrollbar { width: 6px; }
             .sp-scroll-content::-webkit-scrollbar-track { background: transparent; }
             .sp-scroll-content::-webkit-scrollbar-thumb {
@@ -1152,13 +1149,8 @@ class SettingPanel extends HTMLElement {
             /* ── Header ── */
             .sp-header {
                 position: sticky; top: 0; z-index: 10;
-                background: color-mix(in srgb, var(--sp-color-bg-page) 88%, transparent);
-                backdrop-filter: blur(12px);
+                background: var(--sp-panel-bg);
                 border-bottom: 1px solid var(--sp-color-border);
-            }
-            html[data-theme='dark'] .sp-header {
-                background: color-mix(in srgb, var(--od-bg) 85%, transparent);
-                border-bottom-color: #3B3835;
             }
             .sp-header-title {
                 font-size: 17px;
@@ -1167,15 +1159,12 @@ class SettingPanel extends HTMLElement {
             }
 
             /* ── Footer ── */
-            .sp-footer {
+            setting-panel .sp-footer {
                 flex-shrink: 0;
                 padding: 10px 22px 12px;
-                /* 与内容区同底色（页面灰），不再用纯白：
-                   白底横带夹在浅灰内容区下方，会读成"另一块面板"；
-                   改用页面底色 + 极淡上边框，让它像是内容区的收尾而非独立区域。 */
                 border-top: 1px solid var(--sp-color-border-light);
                 text-align: center;
-                background: var(--sp-color-bg-page);
+                background: var(--od-bg);
             }
             .sp-footer-text {
                 font-size: 11px;
@@ -1208,7 +1197,7 @@ class SettingPanel extends HTMLElement {
                 background: rgba(255,255,255,0.05);
             }
         </style>
-        <div class="w-full h-full overflow-hidden flex flex-col" style="background:var(--sp-color-bg-page)">
+        <div class="w-full h-full overflow-hidden flex flex-col" style="background:var(--sp-panel-bg)">
             <!-- 固定在右上角的工具栏 -->
             <div id="setting-panel-toolbar" class="sp-fixed-toolbar"></div>
 
@@ -1225,14 +1214,11 @@ class SettingPanel extends HTMLElement {
             <!-- 主体：左栏导航 + 内容区 -->
             <div class="flex-1 flex overflow-hidden">
                 <!-- 左栏导航：延伸到面板底部，不与右列共享底栏 -->
-                <nav class="sp-nav" style="background:var(--sp-color-bg-sidebar); border-right:1px solid var(--sp-color-border); padding:16px 12px;">
+                <nav class="sp-nav" style="border-right:1px solid var(--sp-color-border); padding:16px 12px;">
                     ${tabButtons}
                 </nav>
 
-                <!-- 右列：可滚动内容区 + 底栏。
-                     底栏放在这一列而不是横跨整宽：横跨会把左侧导航在底栏上方截断，
-                     导航底边与面板底边之间多出一条白色横带，两种底色直接相邻，
-                     看上去像是左栏没铺满。 -->
+                <!-- 右列：底栏只占内容列，让左侧导航延伸到面板底部。 -->
                 <div class="flex-1 flex flex-col min-w-0 overflow-hidden">
                     <!-- 可滚动内容区 -->
                     <div class="sp-scroll-content flex-1 overflow-y-auto">
@@ -1331,7 +1317,6 @@ class SettingPanel extends HTMLElement {
             (hl ? `&highlightEventId=${encodeURIComponent(hl)}` : '');
         host.dataset.mounted = '1';
         host.replaceChildren(frame);
-        this._syncSecurityFrameHeight();
         this._syncSecurityFrameChrome();
         this._postPendingHighlight();
     }
@@ -1355,22 +1340,6 @@ class SettingPanel extends HTMLElement {
             if (win) win.postMessage({ type: 'HIGHLIGHT_EVENT', highlightEventId }, '*');
         };
         [800, 2000, 4000].forEach((ms) => setTimeout(send, ms));
-    }
-
-    /**
-     * 让应用 iframe 精确填满内容区可视高度。
-     *
-     * 内容区是 overflow-y-auto，若 iframe 用固定高度会与页面滚动条叠成两层滚动条；
-     * 用 clientHeight 减 padding 换算，缩放（scale_factor）变化时同样正确。
-     */
-    _syncSecurityFrameHeight() {
-        const frame = this.querySelector('#security-app-frame');
-        const content = this.querySelector('.sp-scroll-content');
-        if (!frame || !content) return;
-        const styles = getComputedStyle(content);
-        const inner =
-            content.clientHeight - (parseFloat(styles.paddingTop) || 0) - (parseFloat(styles.paddingBottom) || 0);
-        frame.style.height = `${Math.max(420, Math.round(inner))}px`;
     }
 
     /**
@@ -1432,19 +1401,7 @@ class SettingPanel extends HTMLElement {
             const el = this.querySelector(`#tab-${id}`);
             if (el) el.classList.toggle('hidden', id !== tab);
         }
-        // 安全中心整页铺满，底部不留白以贴住版本栏；其他页签恢复常规下内边距。
-        // 用 setAttribute 赋 '1' 而不是 toggleAttribute：后者产出空值属性，
-        // 与 CSS 里的 [data-flush-bottom='1'] 匹配不上。
-        const scrollEl = this.querySelector('.sp-scroll-content');
-        if (scrollEl) {
-            if (tab === 'security') scrollEl.setAttribute('data-flush-bottom', '1');
-            else scrollEl.removeAttribute('data-flush-bottom');
-        }
-        if (tab === 'security') {
-            this._mountSecurityApp();
-            // 切走再切回时内容区 padding 变了，iframe 高度要跟着重算
-            this._syncSecurityFrameHeight();
-        }
+        if (tab === 'security') this._mountSecurityApp();
         this._startupController?.setGeneralVisible(tab === 'general');
     }
 
@@ -4361,12 +4318,6 @@ class SettingPanel extends HTMLElement {
                 this._switchTab(newTab);
             });
         });
-
-        // 窗口尺寸变化时重算安全中心内嵌页的高度（面板可能被 refreshAll 重建，先退订旧监听）
-        this._securityResizeUnsub?.();
-        const onResize = () => this._syncSecurityFrameHeight();
-        window.addEventListener('resize', onResize);
-        this._securityResizeUnsub = () => window.removeEventListener('resize', onResize);
 
         // 主题变化时同步给安全中心内嵌页。
         // 侧边栏的主题切换按钮只走 broadcastThemeSettings，而它只遍历 appFrameCache（侧边栏「应用」
