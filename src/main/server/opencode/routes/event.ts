@@ -12,6 +12,7 @@
 import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { EventBus } from '../event-bus.js';
+import { runSseSession } from '../sse-lifecycle.js';
 
 /**
  * 实例级别事件 SSE 流。
@@ -27,67 +28,21 @@ export function EventRoutes() {
         c.header('X-Accel-Buffering', 'no');
         c.header('X-Content-Type-Options', 'nosniff');
 
-        return streamSSE(c, async (stream) => {
-            let done = false;
-            let heartbeat: ReturnType<typeof setInterval> | undefined;
-            let unsub: (() => void) | undefined;
-            let writeQueue = Promise.resolve();
-
-            const stop = () => {
-                if (done) return;
-                done = true;
-                if (heartbeat) {
-                    clearInterval(heartbeat);
-                }
-                unsub?.();
-            };
-
-            const writeEvent = (data: unknown) => {
-                writeQueue = writeQueue
-                    .then(async () => {
-                        if (done) return;
-                        await stream.writeSSE({
-                            event: 'message',
-                            data: JSON.stringify(data)
-                        });
-                    })
-                    .catch(stop);
-            };
-
-            await stream.writeSSE({
-                event: 'message',
-                data: JSON.stringify({
+        return streamSSE(c, (stream) =>
+            runSseSession(stream, {
+                initial: () => ({
                     id: `evt_connected_${Date.now().toString(36)}`,
                     type: 'server.connected',
                     properties: {}
-                })
-            });
-
-            heartbeat = setInterval(() => {
-                if (done) return;
-                writeEvent({
+                }),
+                heartbeat: () => ({
                     id: `evt_hb_${Date.now().toString(36)}`,
                     type: 'server.heartbeat',
                     properties: {}
-                });
-            }, 10_000);
-
-            unsub = EventBus.subscribe((event) => {
-                if (done) return;
-                writeEvent(event);
-            });
-
-            stream.onAbort(stop);
-
-            await new Promise<void>((resolve) => {
-                const check = setInterval(() => {
-                    if (done) {
-                        clearInterval(check);
-                        resolve();
-                    }
-                }, 1000);
-            });
-        });
+                }),
+                subscribe: (emit) => EventBus.subscribe(emit)
+            })
+        );
     });
 
     return app;
