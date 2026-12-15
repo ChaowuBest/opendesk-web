@@ -16,6 +16,7 @@ import {
     PRESENTATION_CAPABILITY_TOPICS,
     getPresentationAutomationCapabilities
 } from '@bitclub.ai/opendesk-office/presentation-automation';
+import { normalizeDriveRootPath, normalizeVirtualDrivePath } from '../../../common/utils/path.js';
 import { Skill } from '../../aikernel/skill.js';
 import { BaseTool, BaseToolset } from '../../aikernel/tool.js';
 import type { PermissionRequest } from '../../aikernel/security/permission.js';
@@ -147,6 +148,10 @@ ${PRESENTATION_GENERATION_GUIDE}
 
 function resolveWorkspacePath(value: string | undefined, taskState?: TaskState): string | undefined {
     if (!value) return undefined;
+    // 先还原模型给出的 /C:/、/c/、/mnt/c/，否则 resolve 会把它们挂到工作区所在盘。
+    if (process.platform === 'win32') {
+        value = normalizeVirtualDrivePath(normalizeDriveRootPath(value), true);
+    }
     return path.resolve(taskState?.getWorkspace() || process.cwd(), value);
 }
 
