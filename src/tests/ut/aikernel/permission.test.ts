@@ -801,9 +801,10 @@ describe('Standard Mode 默认权限规则', () => {
         }
     });
 
+    // Windows 没有 /dev/shm 共享内存目录，不适用这条临时目录规则。
     // /dev/shm 属临时目录语义（getAllTempDirs，与 /tmp 同类）：只作用于默认
     // 规则，Plan/Explore 等只读模式仍走隐式 ask
-    test('/dev/shm 共享内存区 → allow（临时目录语义）', async () => {
+    (process.platform === 'win32' ? test.skip : test)('/dev/shm 共享内存区 → allow（临时目录语义）', async () => {
         for (const resourcePath of ['/dev/shm', '/dev/shm/segment-1']) {
             for (const action of ['read', 'write'] as const) {
                 const r = await enforcer.check({ resourceType: 'file', action, resourcePath });

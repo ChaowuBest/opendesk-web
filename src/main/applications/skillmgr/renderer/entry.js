@@ -10,6 +10,7 @@ import {
     updateDropdownSelect
 } from '../../../../renderer/components/dropdown-select.js';
 import { OVERLAY_CSS } from '../../../../common/overlay-styles.js';
+import { MANAGEMENT_HEADER_CSS } from '../../../../renderer/styles/management-header.js';
 import { classifyErrorText } from '../../../../utils/error-beautify.js';
 import { neutralizeMarkdownHtml } from '../../../../common/markdown/markdown-html-safety.js';
 import { showConfirmModal, renderIcon, bindOverlayDismiss } from '../../../../renderer/components/confirmModal';
@@ -146,17 +147,6 @@ ${OVERLAY_CSS}
     background: #1e1e1e !important;
     color: #cccccc !important;
 }
-:host([data-theme="dark"]) .header-area {
-    background: rgba(37, 37, 38, 0.95);
-    border-bottom-color: rgba(255, 255, 255, 0.2);
-}
-:host([data-theme="dark"]) .header-title {
-    color: #cccccc;
-    -webkit-text-fill-color: #cccccc;
-}
-:host([data-theme="dark"]) .seg-control {
-    background: #333333;
-}
 :host([data-theme="dark"]) .seg-scroll-btn {
     background: #333333;
     border-color: rgba(255, 255, 255, 0.2);
@@ -164,19 +154,6 @@ ${OVERLAY_CSS}
 }
 :host([data-theme="dark"]) .seg-scroll-btn:hover {
     background: #3f3f46;
-    color: #cccccc;
-}
-:host([data-theme="dark"]) .seg-item {
-    color: rgba(255, 255, 255, 0.55);
-}
-:host([data-theme="dark"]) .seg-item.active {
-    background: #252526;
-    color: #fff;
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
-}
-:host([data-theme="dark"]) .action-btn {
-    background: #333333;
-    border-color: rgba(255, 255, 255, 0.2);
     color: #cccccc;
 }
 :host([data-theme="dark"]) .search-input {
@@ -398,38 +375,9 @@ ${OVERLAY_CSS}
 *, *::before, *::after { box-sizing: border-box; }
 
 /* ── Header ── */
-.header-area {
-    flex-shrink: 0;
-    padding: 20px 24px 16px;
-    background: rgba(255, 255, 255, 0.88);
-    backdrop-filter: blur(24px) saturate(180%);
-    -webkit-backdrop-filter: blur(24px) saturate(180%);
-    -webkit-app-region: drag;
-    border-bottom: 0.5px solid rgba(0, 0, 0, 0.06);
-    position: relative; z-index: 100;
-}
-.header-title {
-    font-size: 22px; font-weight: 700; color: #1d1d1f;
-    letter-spacing: -0.03em; margin-bottom: 14px;
-    -webkit-app-region: no-drag;
-}
-.seg-row {
-    display: flex; align-items: center; gap: 4px;
-    -webkit-app-region: no-drag;
-}
-.seg-control-container {
-    flex: 1; min-width: 0; overflow: hidden;
-    display: flex;
-}
-.seg-control {
-    display: inline-flex; flex: 1; min-width: 0;
-    background: rgba(0, 0, 0, 0.04);
-    border-radius: 10px; padding: 3px; gap: 2px;
-    overflow-x: auto;
-    scrollbar-width: none;
-    -ms-overflow-style: none;
-}
-.seg-control::-webkit-scrollbar { display: none; }
+${MANAGEMENT_HEADER_CSS}
+.header-area { z-index: 100; }
+.seg-control-container { flex: 1; min-width: 0; display: flex; }
 .seg-scroll-btn {
     display: none;
     align-items: center; justify-content: center;
@@ -443,37 +391,6 @@ ${OVERLAY_CSS}
 }
 .seg-scroll-btn:hover { color: #555; background: #f5f5f5; }
 .seg-scroll-btn svg { width: 14px; height: 14px; }
-.seg-item {
-    padding: 7px 13px; border-radius: 8px; border: none;
-    background: transparent; color: rgba(0, 0, 0, 0.4);
-    font-size: 12px; font-weight: 500; cursor: pointer;
-    transition: all 0.22s cubic-bezier(0.4, 0, 0.2, 1);
-    font-family: inherit; white-space: nowrap; flex-shrink: 0;
-    display: inline-flex; align-items: center; gap: 5px; line-height: 1;
-}
-.seg-item:hover { color: rgba(0, 0, 0, 0.6); }
-.seg-item.active {
-    background: #fff; color: #1d1d1f;
-    box-shadow: 0 1px 3px rgba(0,0,0,0.06), 0 0.5px 1px rgba(0,0,0,0.03);
-}
-.seg-item .seg-icon { font-size: 13px; }
-.seg-item .seg-badge {
-    font-size: 10px; background: rgba(0,0,0,0.05); border-radius: 10px;
-    padding: 1px 7px; font-weight: 600; line-height: 1.4;
-}
-.seg-item.active .seg-badge { background: rgba(90,140,240,0.12); color: #5B8DEF; }
-
-/* ── Action buttons (next to tabs, like image 1) ── */
-.header-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
-.action-btn {
-    width: 34px; height: 34px; border-radius: 9px; border: 1px solid rgba(0,0,0,0.08);
-    background: #fff; color: #444; font-size: 16px; cursor: pointer;
-    display: flex; align-items: center; justify-content: center;
-    transition: all 0.15s; font-family: inherit;
-}
-.action-btn:hover { background: #f8f8f8; border-color: rgba(0,0,0,0.12); }
-.action-btn:active { transform: scale(0.95); }
-.action-btn:disabled { opacity: 0.35; cursor: not-allowed; transform: none; }
 
 /* ── Add Dropdown ── */
 .add-dropdown-anchor { position: relative; }
@@ -5293,17 +5210,17 @@ class SkillMgrEntryWidget extends HTMLElement {
 
         this.shadowRoot.innerHTML = `
         <style>${STYLE}${dropdownCss}</style>
-        <div class="header-area">
+        <header class="header-area">
             <div class="header-title">${this._t('app.name')}</div>
             <div class="seg-row">
+                <div class="seg-control-container">
+                    <div class="seg-control">${tabsHtml}</div>
+                </div>
                 <button type="button" class="seg-scroll-btn seg-scroll-btn-left" aria-label="${this._t('renderer.skill.scrollLeft')}">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <polyline points="15 18 9 12 15 6"></polyline>
                     </svg>
                 </button>
-                <div class="seg-control-container">
-                    <div class="seg-control">${tabsHtml}</div>
-                </div>
                 <button type="button" class="seg-scroll-btn seg-scroll-btn-right" aria-label="${this._t('renderer.skill.scrollRight')}">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <polyline points="9 18 15 12 9 6"></polyline>
@@ -5340,7 +5257,7 @@ class SkillMgrEntryWidget extends HTMLElement {
                     </div>
                 </div>
             </div>
-        </div>
+        </header>
         <div class="content">${panelsHtml}</div>
         <div class="url-dialog-overlay od-overlay" id="url-dialog-overlay">
             <div class="modal-dialog">

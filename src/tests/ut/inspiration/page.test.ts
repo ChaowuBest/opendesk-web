@@ -255,8 +255,8 @@ test('renders markdown previews as rich text and text file previews as plain tex
     expect(rich.querySelector('li').textContent).toBe('item');
     expect(page.querySelector('[data-preview-stage] > pre')).toBeNull();
     expect(page.querySelector('webview')).toBeNull();
-    // 文本类示例文件同样可以在系统默认程序中打开
-    expect(page.querySelector('[data-preview-external]').hasAttribute('hidden')).toBe(false);
+    // 预览区顶部不再挂「在外部浏览器打开」入口
+    expect(page.querySelector('[data-preview-external]')).toBeNull();
     click('[data-preview="2"]');
     await settle();
     expect(page.querySelector('[data-preview-stage] > pre').textContent).toBe('week,revenue\n1,100\n');
@@ -333,8 +333,8 @@ test('starts the web preview service and keeps it alive with heartbeats until th
     const view = page.querySelector('webview');
     expect(view.getAttribute('src')).toBe('http://127.0.0.1:4173/');
     expect(view.getAttribute('partition')).toBe('persist:opendesk-inspiration-preview');
-    // web 页签没有可在浏览器打开的示例文件
-    expect(page.querySelector('[data-preview-external]').hasAttribute('hidden')).toBe(true);
+    // 预览区不再提供「在外部浏览器打开」入口
+    expect(page.querySelector('[data-preview-external]')).toBeNull();
     expect(dom.inspirationAPI.heartbeatWebPreview).not.toHaveBeenCalled();
     await jest.advanceTimersByTimeAsync(15_000);
     expect(dom.inspirationAPI.heartbeatWebPreview).toHaveBeenCalledTimes(1);
@@ -435,8 +435,8 @@ test('runs command previews only after the user clicks the open button', async (
     expect(button.textContent).toBe('Open Report tool');
     expect(dom.inspirationAPI.runPreviewCommand).not.toHaveBeenCalled();
     expect(dom.inspirationAPI.getPreview).not.toHaveBeenCalled();
-    // command 页签没有可在浏览器打开的示例文件
-    expect(page.querySelector('[data-preview-external]').hasAttribute('hidden')).toBe(true);
+    // command 页签同样没有可外部打开的入口
+    expect(page.querySelector('[data-preview-external]')).toBeNull();
     click('[data-preview-command]');
     await settle();
     expect(dom.inspirationAPI.runPreviewCommand).toHaveBeenCalledTimes(1);
@@ -445,7 +445,8 @@ test('runs command previews only after the user clicks the open button', async (
     expect(page.querySelector('[data-preview-command]')).not.toBeNull();
 });
 
-test('reports a failed preview command in the status area without leaving the tab', async () => {
+test('shows and dismisses a failed command toast while the preview is expanded', async () => {
+    jest.useFakeTimers();
     const item = makeCase('report', 'analysis', 'Weekly report');
     item.previewEntries = [
         {
@@ -463,13 +464,19 @@ test('reports a failed preview command in the status area without leaving the ta
     await mount();
     click('[data-open="report"]');
     await settle();
+    click('[data-preview-maximize]');
     click('[data-preview-command]');
     await settle();
-    expect(page.querySelector('[data-status]').textContent).toContain('The command could not start');
+    const toast = page.querySelector('.inspiration-preview-column [data-preview-toast]');
+    expect(toast.getAttribute('role')).toBe('alert');
+    expect(toast.textContent).toContain('The command could not start');
+    expect(page.querySelector('[data-status]').textContent).toBe('');
     expect(page.querySelector('[data-preview-command]')).not.toBeNull();
+    await jest.advanceTimersByTimeAsync(4000);
+    expect(toast.textContent).toBe('');
 });
 
-test('lists declared outputs as plain information without preview actions', async () => {
+test('lists declared outputs as expected outputs section without preview actions', async () => {
     const item = makeCase('report', 'analysis', 'Weekly report');
     item.outputs = ['report.html', 'notes.md'];
     dom.inspirationAPI.listCases = async () => [item];
@@ -478,6 +485,10 @@ test('lists declared outputs as plain information without preview actions', asyn
     click('[data-open="report"]');
     await settle();
     expect(page.querySelector('[data-output]')).toBeNull();
+    const section = page
+        .querySelector('.inspiration-recipe-column .inspiration-output-list')!
+        .closest('.inspiration-section');
+    expect(section.querySelector('h2').textContent).toBe('Expected outputs');
     const outputs = page.querySelectorAll('.inspiration-output-list code');
     expect([...outputs].map((output: any) => output.textContent)).toEqual(['report.html', 'notes.md']);
     expect(page.querySelector('.inspiration-output-list button')).toBeNull();
@@ -488,25 +499,25 @@ test('lists declared outputs as plain information without preview actions', asyn
     expect(page.querySelector('[data-preview="0"]').getAttribute('aria-pressed')).toBe('true');
 });
 
-test('opens the current preview asset in an external browser from the preview heading', async () => {
-    dom.inspirationAPI.openPreviewExternal = jest.fn().mockResolvedValue(undefined);
-    await mount();
-    click('[data-open="report"]');
-    await settle();
-    click('[data-preview-external]');
-    await settle();
-    expect(dom.inspirationAPI.openPreviewExternal).toHaveBeenCalledWith('report', 'assets/preview.html');
-});
-
-test('reports an error status when opening the preview externally fails', async () => {
+test('shows an external-open error toast inside the fullscreen preview column', async () => {
+    dom.inspirationAPI.getPreview = jest
+        .fn()
+        .mockRejectedValue(Object.assign(new Error('file too large'), { code: 'fileTooLarge' }));
     dom.inspirationAPI.openPreviewExternal = jest.fn().mockRejectedValue(new Error('open failed'));
     await mount();
     click('[data-open="report"]');
     await settle();
-    click('[data-preview-external]');
-    await settle();
-    expect(dom.inspirationAPI.openPreviewExternal).toHaveBeenCalledWith('report', 'assets/preview.html');
-    expect(page.querySelector('[data-status]').textContent).toContain('Could not open this output');
+    const column = page.querySelector('.inspiration-preview-column');
+    Object.defineProperty(dom.document, 'fullscreenElement', { value: column, configurable: true });
+    try {
+        click('[data-preview-stage] [data-preview-external]');
+        await settle();
+        expect(dom.inspirationAPI.openPreviewExternal).toHaveBeenCalledWith('report', 'assets/preview.html');
+        expect(column.querySelector('[data-preview-toast]').textContent).toContain('Could not open this output');
+        expect(page.querySelector('[data-status]').textContent).toBe('');
+    } finally {
+        Object.defineProperty(dom.document, 'fullscreenElement', { value: null, configurable: true });
+    }
 });
 
 test('oversized previews explain the preview limit instead of offering a retry', async () => {
@@ -591,16 +602,189 @@ test('does not replace the current preview with an old response', async () => {
     expect(page.querySelector('webview').getAttribute('src')).toBe('inspiration-preview://meeting/assets/preview.html');
 });
 
-test('requires a selected file when sample inputs are disabled', async () => {
+test('always uses the included sample files and shows them under a Sample files heading', async () => {
     await mount();
     click('[data-open="report"]');
     await settle();
-    const samples = page.querySelector('[data-use-samples]');
-    samples.checked = false;
-    samples.dispatchEvent(new dom.Event('change', { bubbles: true }));
+    // 不再提供勾选开关，示例文件一律自动带入
+    expect(page.querySelector('[data-use-samples]')).toBeNull();
+    expect(page.querySelector('.inspiration-sample-toggle')).toBeNull();
+    const section = page.querySelector('.inspiration-input-list')!.closest('.inspiration-section');
+    expect(section.querySelector('h2').textContent).toBe('Sample files');
+    expect(section.querySelector('[data-input-name="source"]').textContent).toBe('Sample: sample.csv');
+    click('[data-launch="task"]');
+    await settle();
+    expect(launch).toHaveBeenCalledWith(expect.objectContaining({ useSampleInputs: true }));
+});
+
+test('requires a selected file for inputs without a sample file', async () => {
+    const item = makeCase('report', 'analysis', 'Weekly report');
+    item.inputs = [{ id: 'source', type: 'file', label: localized('Source'), required: true }];
+    dom.inspirationAPI.listCases = async () => [item];
+    await mount();
+    click('[data-open="report"]');
+    await settle();
+    expect(page.querySelector('[data-input-name="source"]').textContent).toBe('No file selected');
     click('[data-launch="task"]');
     expect(launch).not.toHaveBeenCalled();
-    expect(page.textContent).toContain('Provide “Source” or enable sample files.');
+    expect(page.textContent).toContain('Provide “Source”.');
+});
+
+test('shows the back label, full title and category capsule in the detail header without repeating the title', async () => {
+    await mount();
+    click('[data-open="report"]');
+    await settle();
+    const header = page.querySelector('.inspiration-detail-header');
+    const back = header.querySelector('[data-back]');
+    expect(back.textContent).toBe('Back');
+    expect(back.querySelector('svg')).not.toBeNull();
+    expect(back.querySelector('svg').getAttribute('stroke-width')).toBe('2');
+    const title = header.querySelector('.inspiration-detail-title');
+    expect(title.textContent).toBe('Weekly report');
+    expect(title.getAttribute('title')).toBe('Weekly report');
+    expect(header.querySelector('.inspiration-category-pill').textContent).toBe('Data analysis');
+    // 右侧配方列不再重复标题，也不再有「Recipe / Website template」眉题
+    expect(page.querySelectorAll('.inspiration-detail h1')).toHaveLength(1);
+    expect(page.querySelector('.inspiration-recipe-column .inspiration-eyebrow')).toBeNull();
+    expect(page.textContent).not.toContain('Recipe');
+    expect(page.textContent).not.toContain('Website template');
+});
+
+test('omits the preview heading row and centers the result preview caption under the stage', async () => {
+    await mount();
+    click('[data-open="report"]');
+    await settle();
+    const column = page.querySelector('.inspiration-preview-column');
+    expect(column.querySelector('.inspiration-preview-heading')).toBeNull();
+    expect(column.querySelector('[data-preview-note]')).toBeNull();
+    // 预览区顶部第一块是页签 + 右上角操作按钮的工具栏
+    expect(column.firstElementChild.classList.contains('inspiration-preview-header')).toBe(true);
+    expect(column.firstElementChild.querySelector('.inspiration-preview-tabs')).not.toBeNull();
+    const caption = column.querySelector('.inspiration-preview-caption');
+    expect(caption.textContent).toBe('Result preview');
+    expect(column.lastElementChild).toBe(caption);
+    const css = readFileSync(
+        new URL('../../../main/applications/inspiration/renderer/styles.css', import.meta.url),
+        'utf8'
+    );
+    const captionRule = /\.inspiration-preview-caption\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(captionRule).toContain('text-align: center');
+});
+
+test('shows maximize and fullscreen buttons at the preview top-right for every preview type', async () => {
+    const item = makeCase('report', 'analysis', 'Weekly report');
+    item.previewEntries = [
+        { type: 'file', path: 'assets/preview.html', title: localized('Preview'), description: localized('Sample') },
+        { type: 'file', path: 'assets/report.md', title: localized('Notes'), description: localized('Notes') }
+    ];
+    dom.inspirationAPI.listCases = async () => [item];
+    dom.inspirationAPI.getPreview = jest
+        .fn()
+        .mockImplementation(async (_caseId: string, assetPath: string) =>
+            assetPath.endsWith('.md')
+                ? { type: 'markdown', content: '# Notes' }
+                : { type: 'html-live', url: 'inspiration-preview://report/assets/preview.html' }
+        );
+    await mount();
+    click('[data-open="report"]');
+    await settle();
+    const actions = page.querySelector('.inspiration-preview-header .inspiration-preview-actions');
+    const maximize = actions.querySelector('[data-preview-maximize]');
+    const fullscreen = actions.querySelector('[data-preview-fullscreen]');
+    expect(maximize.textContent).toBe('Maximize');
+    expect(fullscreen.textContent).toBe('Fullscreen');
+    // 两个按钮的图标都在文字左侧，且是侧边栏风格的描边 SVG
+    for (const button of [maximize, fullscreen]) {
+        const icon = button.firstElementChild;
+        expect(icon.tagName.toLowerCase()).toBe('svg');
+        expect(icon.getAttribute('stroke')).toBe('currentColor');
+        expect(icon.getAttribute('stroke-linecap')).toBe('round');
+        expect(icon.getAttribute('stroke-linejoin')).toBe('round');
+    }
+    // 切到其它预览类型（markdown）后按钮仍在
+    click('[data-preview="1"]');
+    await settle();
+    expect(page.querySelector('.inspiration-preview-actions [data-preview-maximize]')).not.toBeNull();
+    expect(page.querySelector('.inspiration-preview-actions [data-preview-fullscreen]')).not.toBeNull();
+});
+
+test('maximize button fills the window with the preview and toggles back to restore', async () => {
+    await mount();
+    click('[data-open="report"]');
+    await settle();
+    const detail = page.querySelector('.inspiration-detail');
+    const button = page.querySelector('[data-preview-maximize]');
+    expect(button.textContent).toBe('Maximize');
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+    // 不调用窗口最大化 API：仅靠页内布局隐藏右侧列与详情头，让预览列占满窗口
+    click('[data-preview-maximize]');
+    expect(detail.classList.contains('inspiration-detail--preview-expanded')).toBe(true);
+    expect(button.textContent).toBe('Restore');
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    // 不整体重绘：已加载的 webview 仍在
+    expect(page.querySelector('webview')).not.toBeNull();
+    click('[data-preview-maximize]');
+    expect(detail.classList.contains('inspiration-detail--preview-expanded')).toBe(false);
+    expect(button.textContent).toBe('Maximize');
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+    const css = readFileSync(
+        new URL('../../../main/applications/inspiration/renderer/styles.css', import.meta.url),
+        'utf8'
+    );
+    expect(css).toMatch(
+        /\.inspiration-detail--preview-expanded \.inspiration-detail-header,\s*\.inspiration-detail--preview-expanded \.inspiration-recipe-column\s*\{[^}]*display: none/
+    );
+    expect(css).toMatch(
+        /\.inspiration-detail--preview-expanded \.inspiration-detail-body\s*\{[^}]*grid-template-columns: minmax\(0, 1fr\)/
+    );
+});
+
+test('fullscreen button toggles the preview column fullscreen and syncs its label', async () => {
+    await mount();
+    click('[data-open="report"]');
+    await settle();
+    const column = page.querySelector('.inspiration-preview-column');
+    column.requestFullscreen = jest.fn().mockResolvedValue(undefined);
+    const exitFullscreen = jest.fn().mockResolvedValue(undefined);
+    dom.document.exitFullscreen = exitFullscreen;
+    click('[data-preview-fullscreen]');
+    await settle();
+    expect(column.requestFullscreen).toHaveBeenCalledTimes(1);
+    // 进入全屏（浏览器变更 fullscreenElement 后触发 fullscreenchange）后按钮切到「退出全屏」
+    Object.defineProperty(dom.document, 'fullscreenElement', { value: column, configurable: true });
+    dom.document.dispatchEvent(new dom.Event('fullscreenchange'));
+    const button = page.querySelector('[data-preview-fullscreen]');
+    expect(button.textContent).toBe('Exit fullscreen');
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    click('[data-preview-fullscreen]');
+    await settle();
+    expect(exitFullscreen).toHaveBeenCalledTimes(1);
+    // 退出全屏（Esc 或点击按钮）后恢复「全屏」文案
+    Object.defineProperty(dom.document, 'fullscreenElement', { value: null, configurable: true });
+    dom.document.dispatchEvent(new dom.Event('fullscreenchange'));
+    expect(page.querySelector('[data-preview-fullscreen]').textContent).toBe('Fullscreen');
+    delete dom.document.exitFullscreen;
+});
+
+test('injects the slim scrollbar style into the preview webview guest document', async () => {
+    await mount();
+    click('[data-open="report"]');
+    await settle();
+    const view = page.querySelector('webview');
+    const insertCSS = jest.fn().mockResolvedValue(undefined);
+    view.insertCSS = insertCSS;
+    view.dispatchEvent(new dom.Event('dom-ready', { bubbles: false }));
+    await settle();
+    expect(insertCSS).toHaveBeenCalledTimes(1);
+    const css: string = insertCSS.mock.calls[0][0];
+    // 与任务历史同款细滚动条：4px、透明轨道、圆头滑块，不用会压制自定义样式的 scrollbar-width
+    expect(css).toContain('::-webkit-scrollbar');
+    expect(css).toContain('width: 4px');
+    expect(css).toContain('height: 4px');
+    expect(css).toContain('background: transparent');
+    expect(css).toContain('border-radius: 999px');
+    expect(css).not.toContain('scrollbar-width');
+    expect(css).not.toContain('scrollbar-color');
 });
 
 test('starts a new preparation request after an invalid receipt', async () => {
@@ -746,7 +930,7 @@ test('community cards show the catalog thumbnail when present and the built-in c
     const withoutThumbnail = page.querySelector('[data-case-id="without-thumb"]');
     expect(withoutThumbnail.querySelector('img')).toBeNull();
     expect(withoutThumbnail.querySelector('.inspiration-cover-window')).not.toBeNull();
-    expect(withoutThumbnail.querySelector('.inspiration-kind').textContent).not.toBe('');
+    expect(page.querySelector('.inspiration-catalog .inspiration-kind')).toBeNull();
 });
 
 test('sizes the preview webview to fill the stage instead of a percentage height chain', () => {
@@ -767,4 +951,18 @@ test('sizes the preview webview to fill the stage instead of a percentage height
     expect(webviewRule).toMatch(/left:\s*0/);
     expect(webviewRule).toContain('width: 100%');
     expect(webviewRule).toContain('height: 100%');
+});
+
+test('keeps thumbnail images from inheriting the cover category background', () => {
+    // 缩略图 img 与分类封面容器共用 inspiration-cover-image 类名；若不限定在封面容器上，
+    // img 会继承分类浅色底，在卡片圆角裁剪的抗锯齿边缘漏出亮边（深色模式表现为白边）
+    const css = readFileSync(
+        new URL('../../../main/applications/inspiration/renderer/styles.css', import.meta.url),
+        'utf8'
+    );
+    expect(css).toMatch(/\.inspiration-cover\.inspiration-cover-image\s*\{/);
+    // 精选卡片有缩略图时封面被铺满，封面底色不能再用分类浅色
+    const featuredThumbCover =
+        /\.inspiration-featured\.has-thumbnail \.inspiration-cover\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(featuredThumbCover).toContain('background: var(--catalog-media)');
 });

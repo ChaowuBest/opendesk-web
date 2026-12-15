@@ -10,6 +10,7 @@
  */
 
 import { AgentOperableHTMLElement } from '../../widget_utils.js';
+import { MANAGEMENT_HEADER_CSS } from '../../../../renderer/styles/management-header.js';
 import { escapeHtml } from '../../../../common/utils/escape.js';
 import { OPENDESK_THEME_CHANGED } from '../../../../renderer/theme/theme-iframe-bridge.ts';
 import { createRendererTranslator, onLocalePacksChanged, resolveRendererLocale } from '../../../../renderer/locale.js';
@@ -36,7 +37,7 @@ import ctxCss from '../../../../renderer/styles/context-menu.css?inline';
 import dropdownCss from '../../../../renderer/styles/dropdown.css?inline';
 
 // ctxCss 在前：让本应用自己的 .model-panel / .effort-submenu 层级与尺寸覆盖 ctx-menu 默认值
-const SHADOW_CSS = `${ctxCss}\n${css}\n${dropdownCss}`;
+const SHADOW_CSS = `${ctxCss}\n${MANAGEMENT_HEADER_CSS}\n${css}\n${dropdownCss}`;
 
 type Translator = ReturnType<typeof createTranslatorForBenchmark>;
 /** Tab id：`registry:<name>` 表示某个 registry 的清单，另有 datasets / history */
@@ -1080,31 +1081,36 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
             if (!trigger) continue;
             const modelKey = field === 'run' ? 'runModel' : 'verifyModel';
             const effortKey = field === 'run' ? 'runModelEffort' : 'verifyModelEffort';
-            this.modelPickers.push(bindModelPicker({
-                id: `benchmark-${field}-model`,
-                mount,
-                trigger,
-                t,
-                selectDefaultOnClick: true,
-                getValue: () => ({
-                    model: this.runModal?.[modelKey] ?? '',
-                    effort: this.runModal?.[effortKey] ?? ''
-                }),
-                getModels: () => this.models.map((model) => ({
-                    value: model.alias,
-                    label: model.alias,
-                    modelName: model.model_name,
-                    providerName: model.provider_name,
-                    vision: model.vision,
-                    badge: model.isDefault ? this._t('benchmark.run.modelDefault') : undefined,
-                    efforts: model.efforts.length ? model.efforts : REASONING_EFFORT_UI_OPTIONS.map(({ value }) => value),
-                    defaultEffort: model.defaultEffort
-                })),
-                onChange: ({ model, effort }) => {
-                    const option = this.models.find((candidate) => candidate.alias === model);
-                    if (option) this.applyModelSelection(field, option, effort);
-                }
-            }));
+            this.modelPickers.push(
+                bindModelPicker({
+                    id: `benchmark-${field}-model`,
+                    mount,
+                    trigger,
+                    t,
+                    selectDefaultOnClick: true,
+                    getValue: () => ({
+                        model: this.runModal?.[modelKey] ?? '',
+                        effort: this.runModal?.[effortKey] ?? ''
+                    }),
+                    getModels: () =>
+                        this.models.map((model) => ({
+                            value: model.alias,
+                            label: model.alias,
+                            modelName: model.model_name,
+                            providerName: model.provider_name,
+                            vision: model.vision,
+                            badge: model.isDefault ? this._t('benchmark.run.modelDefault') : undefined,
+                            efforts: model.efforts.length
+                                ? model.efforts
+                                : REASONING_EFFORT_UI_OPTIONS.map(({ value }) => value),
+                            defaultEffort: model.defaultEffort
+                        })),
+                    onChange: ({ model, effort }) => {
+                        const option = this.models.find((candidate) => candidate.alias === model);
+                        if (option) this.applyModelSelection(field, option, effort);
+                    }
+                })
+            );
         }
     }
 
@@ -1447,15 +1453,13 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
 
         return `
         <div class="app">
-            <div class="header-area">
+            <header class="header-area">
                 <div class="header-title">${escapeHtml(this._t('benchmark.title'))}</div>
                 <div class="seg-row">
-                    <div class="seg-control">
-                        ${tabs}
-                    </div>
+                    <div class="seg-control">${tabs}</div>
                     <div class="header-actions">${actions}</div>
                 </div>
-            </div>
+            </header>
             <div class="content">
                 ${this.banner ? `<div class="banner${this.banner.isError ? ' error' : ''}">${escapeHtml(this.banner.text)}</div>` : ''}
                 ${body}
@@ -2517,8 +2521,6 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
             })}
         </div>`;
     }
-
-
 }
 
 customElements.define('benchmark-entry-widget', BenchmarkEntryWidget);

@@ -766,7 +766,8 @@ describe('plugin manager application renderer', () => {
         const styles = widget.shadowRoot.querySelector('style')?.textContent ?? '';
         const darkRule = styles.match(/:host\(\[data-theme="dark"\]\) \.seg-item\s*\{([^}]*)\}/)?.[1] ?? '';
         expect(darkRule).toMatch(/background:\s*transparent/);
-        expect(darkRule).toMatch(/border:\s*0/);
+        const baseRule = styles.match(/^\.seg-item\s*\{([^}]*)\}/m)?.[1] ?? '';
+        expect(baseRule).toMatch(/border:\s*0/);
 
         // svg 必须块级显示：inline svg 坐在文字基线上会带 descender 空隙，导致图标相对文字偏上
         const segIconRule = styles.match(/\.seg-icon svg\s*\{([^}]*)\}/)?.[1] ?? '';
