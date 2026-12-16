@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import AdmZip from 'adm-zip';
 import { normalizeExplorerFilePath } from '../../../common/utils/path.js';
+import type { OfficeDocumentStorage } from '../../../main/office/documentStorage.js';
 
 interface MatcherOptions {
     rendererFilePath: string;
@@ -76,7 +77,9 @@ const officeHost = {
     runPresentationProgram: jest.fn()
 };
 
-const createOpenDeskOfficeHost = jest.fn(async (_kind: string, _options: object) => officeHost);
+const createOpenDeskOfficeHost = jest.fn(
+    async (_kind: string, _options: MatcherOptions & { documentStorage: OfficeDocumentStorage }) => officeHost
+);
 jest.unstable_mockModule('@bitclub.ai/opendesk-office/office-host', () => ({
     createOpenDeskOfficeHost
 }));
@@ -140,6 +143,7 @@ describe('OpenDesk Office webview ownership', () => {
 
         await expect(prepare({}, kind)).resolves.toBe(true);
         expect(createOpenDeskOfficeHost).toHaveBeenLastCalledWith(kind, {
+            documentStorage: expect.objectContaining({ commit: expect.any(Function) }),
             locale: 'en-US',
             preloadPath: expect.any(String),
             rendererDevUrl: process.env.ELECTRON_RENDERER_URL ? expect.any(String) : undefined,
@@ -149,6 +153,49 @@ describe('OpenDesk Office webview ownership', () => {
             editorSession: officeSession
         });
     });
+
+    it.each(['slides', 'word', 'sheets'] as const)(
+        'only lets a live, trusted %s editor save a document',
+        async (kind) => {
+            registerEmbeddedOpenDeskOffice();
+            await ipcHandlers.get('office-host:prepare')!({}, kind);
+            const options = createOpenDeskOfficeHost.mock.calls.find(([name]) => name === kind)![1];
+            const url = pathToFileURL(options.rendererFilePath).href;
+            const editor = {
+                session: officeSession,
+                getURL: () => `${url}?mode=tab`,
+                getType: () => 'webview',
+                isDestroyed: () => false
+            };
+            const write = jest.fn(async () => undefined);
+            try {
+                for (const intent of ['save', 'save-new', 'save-as'] as const) {
+                    const request = { kind, editorId: 42, intent, localPath: 'report' };
+                    for (const contents of [
+                        { ...editor, getURL: () => `${url}?mode=preview` },
+                        { ...editor, getURL: () => '' },
+                        { ...editor, getURL: () => 'https://example.com/' },
+                        { ...editor, session: browserSession },
+                        { ...editor, getType: () => 'window' },
+                        { ...editor, isDestroyed: () => true },
+                        undefined
+                    ]) {
+                        webContentsById = contents;
+                        await expect(options.documentStorage.commit(request, write)).rejects.toMatchObject({
+                            code: 'canceled'
+                        });
+                    }
+                    expect(write).not.toHaveBeenCalled();
+                    webContentsById = editor;
+                    await options.documentStorage.commit(request, write);
+                    expect(write).toHaveBeenCalledTimes(1);
+                    write.mockClear();
+                }
+            } finally {
+                webContentsById = undefined;
+            }
+        }
+    );
 
     it('updates each Office host and sends OpenDesk labels only to trusted Slides guests', () => {
         const guests = matcherOptions.map(({ rendererFilePath }, id) => ({
@@ -213,6 +260,22 @@ describe('OpenDesk Office webview ownership', () => {
         expect(aiPrefs(other)).toBeUndefined();
         expect(documentTheme(other)).toBeUndefined();
         expect(authorName(other)).toBeUndefined();
+    });
+
+    it('rejects Office task binding for a trusted read-only preview', async () => {
+        registerEmbeddedOpenDeskOffice();
+        const url = pathToFileURL(matcherOptions[0].rendererFilePath).href;
+        webContentsById = {
+            id: 42,
+            session: officeSession,
+            hostWebContents: { id: 7 },
+            isDestroyed: () => false,
+            getType: () => 'webview',
+            getURL: () => `${url}?mode=preview`
+        };
+        const bind = ipcHandlers.get('office-host:bind-task')!;
+        await expect(bind({ sender: { id: 7 } }, 'slides', 'task-a', '/tmp/deck.pptx', 42)).resolves.toBe(false);
+        expect(officeHost.activateContents).not.toHaveBeenCalled();
     });
 
     it('rejects Office task binding from a non-Office session even when the URL is trusted', async () => {

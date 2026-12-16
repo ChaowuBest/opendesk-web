@@ -212,7 +212,7 @@ test('preview entries are reported together with their field path', async () => 
     });
     // 扩展名不支持与文件不存在是两个独立问题，一并报告
     assert.deepEqual(problems, [
-        'previewEntries[0].path: Preview files must have a supported extension (html, md, txt, log, json, csv, png, jpg, gif, webp, bmp, pdf)',
+        'previewEntries[0].path: Preview files must have a supported extension (html, md, txt, log, json, csv, png, jpg, gif, webp, bmp, pptx, xlsx, docx, pdf)',
         'previewEntries[1].previewUrl: Preview URL must be an http URL on the loopback address',
         'previewEntries[0].path "assets/diagram.svg" does not exist in the case directory'
     ]);

@@ -10,12 +10,16 @@ import { promisify } from 'node:util';
 import { resolveConfig } from 'electron-vite';
 import { createServer } from 'vite';
 
-async function verifyColdViteStartup(cacheDir: string): Promise<void> {
+async function verifyViteStartup(cacheDir: string, legacy = false): Promise<void> {
     const { config } = await resolveConfig({}, 'serve', 'development');
     assert.ok(config?.renderer, 'OpenDesk must provide a renderer Vite configuration');
     const renderer = config.renderer;
     const server = await createServer({
         ...renderer,
+        // 旧版 Windows 启动只扫到了 HTML，缓存里缺少懒加载的 Word 依赖。
+        ...(legacy && {
+            optimizeDeps: { ...renderer.optimizeDeps, entries: ['**/*.html'], include: [] }
+        }),
         cacheDir,
         server: { ...renderer.server, host: '127.0.0.1', port: 0, strictPort: true }
     });
@@ -34,17 +38,27 @@ async function verifyColdViteStartup(cacheDir: string): Promise<void> {
             return body;
         }
 
-        // Exercise the real optimizer and the lazy Word import with a fresh cache.
+        // Exercise the real optimizer, including a restart with an existing cache.
         const optimizer = server.environments.client.depsOptimizer;
         assert.ok(optimizer, 'the renderer dependency optimizer must be enabled');
         await optimizer.scanProcessing;
 
         assert.match(await get('/'), /scripts\/index\.js/);
         await get('/scripts/index.js');
+        if (legacy) {
+            await server.waitForRequestsIdle();
+            await Promise.all(Object.values(optimizer.metadata.discovered).map((dependency) => dependency.processing));
+            assert.ok(Object.keys(optimizer.metadata.optimized).length, 'the initial server must cache dependencies');
+            assert.ok(!optimizer.metadata.optimized.react, 'the legacy cache must omit Word dependencies');
+            return;
+        }
         assert.match(await get('/word_editor.html'), /wordEditorEntry\.ts/);
         assert.match(await get('/wordEditorEntry.ts'), /bootstrapOpenDeskOfficeWordEditor/);
 
         const wordRenderer = import.meta.resolve('@bitclub.ai/opendesk-office/word-renderer');
+        const locale = new URL('../dist/vendor/apps/docs/src/renderer/i18n/locale.tsx', wordRenderer);
+        const localeSource = (await get('/@fs' + locale.pathname)).split('//# sourceMappingURL')[0];
+        assert.match(localeSource, /\/deps\/react\.js/, 'Word must use the optimized React module');
         const fileActions = new URL('../dist/vendor/apps/docs/src/renderer/file-actions.ts', wordRenderer);
         const actions = await get('/@fs' + fileActions.pathname);
         const workerUrlModule = actions.match(/["']([^"']+\/pdf\.worker\.min\.mjs\?url[^"']*)["']/)?.[1];
@@ -56,7 +70,9 @@ async function verifyColdViteStartup(cacheDir: string): Promise<void> {
 
         await server.waitForRequestsIdle();
         await Promise.all(Object.values(optimizer.metadata.discovered).map((dependency) => dependency.processing));
-        assert.ok(optimizer.metadata.optimized.react, 'Word must receive React from the cold dependency optimizer');
+        for (const name of ['react', 'react-dom/client', '@tiptap/react']) {
+            assert.ok(optimizer.metadata.optimized[name], `Word must receive optimized ${name}`);
+        }
         assert.match(await get('/'), /scripts\/index\.js/);
     } finally {
         await server.close();
@@ -64,9 +80,12 @@ async function verifyColdViteStartup(cacheDir: string): Promise<void> {
 }
 
 if (process.argv[2] === '--vite-probe') {
-    await verifyColdViteStartup(process.argv[3]);
+    await verifyViteStartup(path.join(process.argv[3], 'fresh'));
+    const reused = path.join(process.argv[3], 'reused');
+    await verifyViteStartup(reused, true);
+    await verifyViteStartup(reused);
 } else {
-    test('the Word PDF worker loads after cold-starting the OpenDesk Vite renderer', { timeout: 90_000 }, async (t) => {
+    test('Word loads React and its PDF worker with fresh and legacy Vite caches', { timeout: 150_000 }, async (t) => {
         const cacheDir = await mkdtemp(path.join(os.tmpdir(), 'opendesk-vite-office-'));
         t.after(() => rm(cacheDir, { recursive: true, force: true }));
 
@@ -82,7 +101,7 @@ if (process.argv[2] === '--vite-probe') {
                 '--vite-probe',
                 cacheDir
             ],
-            { timeout: 90_000, signal: t.signal }
+            { timeout: 150_000, signal: t.signal }
         );
     });
 }

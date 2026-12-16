@@ -6481,6 +6481,8 @@
     "inspiration.renderer.inspiration.emptyHint": "Versuchen Sie eine andere Suche oder Kategorie, oder speichern Sie ein Beispiel in Ihren Favoriten.",
     "inspiration.renderer.inspiration.back": "Zurück",
     "inspiration.renderer.inspiration.preview": "Ergebnisvorschau",
+    "inspiration.renderer.inspiration.officePreview": "Schreibgeschützte Vorschau",
+    "inspiration.renderer.inspiration.csvLimit": "Teilansicht mit ${rows} Datenzeilen und ${columns} Spalten.",
     "inspiration.renderer.inspiration.maximize": "Maximieren",
     "inspiration.renderer.inspiration.restore": "Wiederherstellen",
     "inspiration.renderer.inspiration.fullscreen": "Vollbild",

@@ -6481,6 +6481,8 @@
     "inspiration.renderer.inspiration.emptyHint": "Coba pencarian atau kategori lain, atau simpan kasus ke favorit Anda.",
     "inspiration.renderer.inspiration.back": "Kembali",
     "inspiration.renderer.inspiration.preview": "Pratinjau hasil",
+    "inspiration.renderer.inspiration.officePreview": "Pratinjau hanya baca",
+    "inspiration.renderer.inspiration.csvLimit": "Pratinjau sebagian menampilkan ${rows} baris data dan ${columns} kolom.",
     "inspiration.renderer.inspiration.maximize": "Perbesar",
     "inspiration.renderer.inspiration.restore": "Pulihkan",
     "inspiration.renderer.inspiration.fullscreen": "Layar penuh",

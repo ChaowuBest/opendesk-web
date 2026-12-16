@@ -9,11 +9,12 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import { defineConfig, loadEnv } from 'electron-vite';
+import { defineConfig } from 'electron-vite';
 import type { UserConfig } from 'electron-vite';
 import tailwindcss from '@tailwindcss/vite';
 import path from 'path';
 import { createRequire } from 'node:module';
+import { normalizePath } from 'vite';
 import { parallelMinify } from './scripts/vite-parallel-minify';
 import { officePrebuilt } from './scripts/vite-office-prebuilt';
 import {
@@ -259,6 +260,21 @@ export default defineConfig(({ mode }) => {
         },
         renderer: {
             ...openDeskOfficeRendererConfig,
+            // Office 以系统路径提供 Word 的懒加载入口。Windows 的反斜杠会让 Vite 的 glob 漏扫该入口，
+            // 浏览器随即直接加载 CommonJS React，导致 Word 无法挂载。
+            optimizeDeps: {
+                ...openDeskOfficeRendererConfig.optimizeDeps,
+                entries: openDeskOfficeRendererConfig.optimizeDeps.entries.map(normalizePath),
+                // Vite 7 的缓存指纹包含 include，不包含 entries。显式预构建 Word 的 React
+                // 入口，使升级前漏扫这些依赖的缓存也会更新，无需每次启动都强制重建。
+                include: [
+                    ...(openDeskOfficeRendererConfig.optimizeDeps.include ?? []),
+                    'react',
+                    'react/jsx-dev-runtime',
+                    'react-dom',
+                    'react-dom/client'
+                ]
+            },
             base: './',
             publicDir: path.join(__dirname, 'resources', 'renderer'),
             plugins: [tailwindcss(), rendererMinifyPlugin],

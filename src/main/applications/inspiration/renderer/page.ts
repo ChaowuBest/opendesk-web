@@ -15,6 +15,7 @@ import type { CommunityDownloadState } from '../community.js';
 import type { InspirationChannelView } from '../channels.js';
 import { resolveInspirationInstallState, type InspirationInstallState } from '../catalog-common.js';
 import { escapeHtml } from '../../../../common/utils/escape.js';
+import { officePreviewUrl, OPENDESK_OFFICE_PARTITION } from '../../../../common/officeWebview.js';
 import { resolveRendererLocale } from '../../../../renderer/locale.js';
 import { showConfirmModal } from '../../../../renderer/components/confirmModal';
 import { createInspirationTranslator } from '../locale/renderer.js';
@@ -674,6 +675,8 @@ export class InspirationPage extends HTMLElement {
         if (!item || !preview || !stage) return;
         // 旧 webview 必须先移除：仅从 DOM 摘掉的页面脚本仍会继续跑
         stage.replaceChildren();
+        const caption = this.querySelector('.inspiration-preview-caption');
+        if (caption) caption.textContent = this._t('renderer.inspiration.preview');
         this._previewSourcePath = preview.type === 'file' ? preview.path : '';
         const title = this._localize(preview.title, item.languages);
         if (preview.type === 'unsupported') {
@@ -697,46 +700,66 @@ export class InspirationPage extends HTMLElement {
         stage.innerHTML = `<div class="inspiration-status" role="status">${this._label('loadingPreview')}</div>`;
         try {
             let url: string;
-            // PDF 需要启用内置 PDF 查看器（plugins），其余隔离设置与案例 HTML 一致
-            let plugins = false;
             if (preview.type === 'web') {
                 url = (await window.inspirationAPI.startWebPreview(item.id, this._previewIndex)).url;
             } else {
                 const result = await window.inspirationAPI.getPreview(item.id, preview.path);
-                if (result.type === 'markdown') {
+                if (revision !== this._previewRevision || !this.isConnected) return;
+                if (result.type === 'office') {
+                    const prepared = await window.officeHostAPI.prepare(result.kind);
                     if (revision !== this._previewRevision || !this.isConnected) return;
+                    if (!prepared) return this._renderPreviewFailure(stage, 'previewFailed');
+                    if (caption) {
+                        caption.textContent = this._t('renderer.inspiration.officePreview');
+                        if (result.csvLimit)
+                            caption.textContent += ' ' + this._t('renderer.inspiration.csvLimit', result.csvLimit);
+                    }
+                    const view = document.createElement('webview');
+                    view.title = title;
+                    view.setAttribute('partition', OPENDESK_OFFICE_PARTITION);
+                    view.setAttribute('src', officePreviewUrl(result.kind, result.filePath));
+                    view.addEventListener('did-fail-load', (event) => {
+                        const failure = event as Event & { isMainFrame: boolean; errorCode: number };
+                        if (!failure.isMainFrame || failure.errorCode === -3 || !view.isConnected) return;
+                        this._renderPreviewFailure(stage, 'previewFailed');
+                    });
+                    stage.replaceChildren(view);
+                    return;
+                }
+                if (result.type === 'markdown') {
                     // markdown 示例文档渲染为富文本（原始 HTML 一律按文字显示，图片不加载）
                     stage.innerHTML = renderInspirationMarkdown(result.content);
                     return;
                 }
                 if (result.type === 'image') {
-                    if (revision !== this._previewRevision || !this.isConnected) return;
                     const image = document.createElement('img');
                     image.className = 'inspiration-preview-image';
                     image.alt = title;
+                    image.addEventListener('error', () => {
+                        if (revision !== this._previewRevision || !image.isConnected) return;
+                        this._renderPreviewFailure(stage, 'previewFailed');
+                    });
                     image.src = result.url;
                     stage.replaceChildren(image);
                     return;
                 }
-                if (result.type === 'text' || result.type === 'csv') {
-                    if (revision !== this._previewRevision || !this.isConnected) return;
+                if (result.type === 'text') {
                     const content = document.createElement('pre');
                     content.textContent = result.content;
                     stage.replaceChildren(content);
                     return;
                 }
                 url = result.url;
-                plugins = result.type === 'pdf';
             }
             if (revision !== this._previewRevision || !this.isConnected) return;
-            // 运行态预览（案例 HTML、PDF 或本地 web 服务）：资源经自定义协议由主进程按需提供，
+            // 运行态预览（案例 HTML 或本地 web 服务）：资源经自定义协议由主进程按需提供，
             // 复用内置浏览器内核执行脚本（如游戏 HTML）。独立持久化 partition 隔离站点数据；
             // 禁用 nodeIntegration，也不开 allowpopups。
             const view = document.createElement('webview');
             view.title = title;
             view.setAttribute('src', url);
             view.setAttribute('partition', INSPIRATION_PREVIEW_PARTITION);
-            view.setAttribute('webpreferences', `nodeIntegration=no,contextIsolation=yes${plugins ? ',plugins' : ''}`);
+            view.setAttribute('webpreferences', 'nodeIntegration=no,contextIsolation=yes');
             // 宿主样式进不到 guest 文档：每次页面就绪都注入细滚动条样式，替换默认的宽滚动条
             view.addEventListener('dom-ready', () => {
                 const guest = view as HTMLElement & { insertCSS?: (css: string) => Promise<unknown> };
@@ -759,8 +782,12 @@ export class InspirationPage extends HTMLElement {
                     : code === 'previewStartFailed'
                       ? 'previewStartFailed'
                       : 'previewFailed';
-            stage.innerHTML = `<div class="inspiration-status" role="alert"><p>${this._t(`renderer.inspiration.${messageKey}`)}</p><button class="inspiration-button" type="button" data-preview-retry>${this._label('retry')}</button></div>`;
+            this._renderPreviewFailure(stage, messageKey);
         }
+    }
+
+    private _renderPreviewFailure(stage: Element, messageKey: string): void {
+        stage.innerHTML = `<div class="inspiration-status" role="alert"><p>${this._label(messageKey)}</p><button class="inspiration-button" type="button" data-preview-retry>${this._label('retry')}</button></div>`;
     }
 
     /** web 预览展示期间定期心跳；主进程收不到心跳即回收预览进程 */
