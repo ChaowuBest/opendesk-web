@@ -2,6 +2,7 @@ import { jest } from '@jest/globals';
 import type { Hono } from 'hono';
 import { EventRoutes } from '../../../main/server/opencode/routes/event.js';
 import { GlobalRoutes } from '../../../main/server/opencode/routes/global.js';
+import { runSseSession } from '../../../main/server/opencode/sse-lifecycle.js';
 
 type Timer = ReturnType<typeof setInterval>;
 
@@ -67,7 +68,7 @@ function probeIntervalTimers(): TimerProbe {
  * running for the lifetime of the process. Settling the handler when the stream
  * ends needs no timer at all.
  */
-describe.each(ENDPOINTS)('%s SSE stream lifetime', (_name, routes) => {
+describe.each(ENDPOINTS)('%s SSE stream lifetime', (_endpointName, routes) => {
     let probe: TimerProbe;
 
     beforeEach(() => {
@@ -106,5 +107,65 @@ describe.each(ENDPOINTS)('%s SSE stream lifetime', (_name, routes) => {
         // A timer that was never cleared here would outlive the connection.
         expect(probe.delays).toEqual([10_000]);
         expect(probe.cleared.size).toBe(1);
+    });
+
+    test('cleans up when the abort lands during the initial write', async () => {
+        // The platform reports the abort while the first write is still in
+        // flight. The listener has to be attached before that write, otherwise
+        // the callback never runs and the handler stays parked on `closed`.
+        let abortHandler: (() => void) | undefined;
+        const unsubscribe = jest.fn();
+        const stream = {
+            aborted: false,
+            writeSSE: async () => {
+                stream.aborted = true;
+                abortHandler?.();
+            },
+            onAbort: (handler: () => void) => {
+                abortHandler = handler;
+            }
+        } as unknown as Parameters<typeof runSseSession>[0];
+
+        const outcome = await Promise.race([
+            runSseSession(stream, {
+                initial: () => ({ type: 'server.connected' }),
+                heartbeat: () => ({ type: 'server.heartbeat' }),
+                subscribe: () => unsubscribe
+            }).then(() => 'settled'),
+            tick(200).then(() => 'hung')
+        ]);
+
+        expect(outcome).toBe('settled');
+        expect(unsubscribe).not.toHaveBeenCalled();
+        expect(probe.delays).toEqual([]);
+    });
+
+    test('settles immediately when the stream is already aborted', async () => {
+        // Covers the same window without relying on request scheduling: the
+        // platform reports the stream as aborted before any subscription exists.
+        const unsubscribe = jest.fn();
+        const writeSSE = jest.fn(async () => undefined);
+
+        const abortedStream = {
+            writeSSE,
+            onAbort: () => undefined,
+            aborted: true
+        } as unknown as Parameters<typeof runSseSession>[0];
+
+        const outcome = await Promise.race([
+            runSseSession(abortedStream, {
+                initial: () => ({ type: 'server.connected' }),
+                heartbeat: () => ({ type: 'server.heartbeat' }),
+                subscribe: () => unsubscribe
+            }).then(() => 'settled'),
+            tick(200).then(() => 'hung')
+        ]);
+
+        expect(outcome).toBe('settled');
+        expect(unsubscribe).not.toHaveBeenCalled();
+        expect(probe.cleared.size).toBe(0);
+        // The abort is already known here, so nothing should be written to the
+        // stream at all.
+        expect(writeSSE).not.toHaveBeenCalled();
     });
 });
