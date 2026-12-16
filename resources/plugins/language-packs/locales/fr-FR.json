@@ -5248,6 +5248,7 @@
     "sp.general.launchAtLogin.windowsDisabled": "Le démarrage automatique d’OpenDesk est désactivé dans Windows. Activez-le dans Paramètres → Applications → Démarrage.",
     "sp.general.launchAtLogin.windowsNotFound": "Aucune entrée de démarrage trouvée pour cette installation d’OpenDesk. Réessayez d’activer le démarrage automatique.",
     "sp.general.launchAtLogin.windowsOtherEntry": "Une autre entrée de démarrage a été trouvée pour OpenDesk. Vérifiez-la dans Windows sous Paramètres → Applications → Démarrage.",
+    "sp.general.launchAtLogin.windowsOtherEnabled": "Une autre entrée de démarrage peut encore ouvrir OpenDesk à la connexion. Vérifiez les paramètres de Windows sous Paramètres → Applications → Démarrage.",
     "sp.general.launchAtLogin.windowsUnverified": "OpenDesk figure dans la liste, mais son état reste incertain. Vérifiez-le dans Windows sous Paramètres → Applications → Démarrage.",
     "sp.general.launchAtLogin.harmony.desc": "Ajoutez ou supprimez OpenDesk dans Paramètres système → Applications et services → Gestion du démarrage des applications.",
     "sp.general.launchAtLogin.manage": "Ouvrir les paramètres système",

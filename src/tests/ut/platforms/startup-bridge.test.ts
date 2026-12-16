@@ -4,10 +4,21 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 const windowsLoginPath = /\s/.test(process.execPath) ? `"${process.execPath}"` : process.execPath;
+const entry = {
+    name: 'electron.app.opendesk',
+    scope: 'user',
+    path: process.execPath,
+    args: [] as string[],
+    enabled: true
+};
 const handlers = new Map<string, (...args: any[]) => Promise<any>>();
 const app = {
     isPackaged: true,
-    getLoginItemSettings: jest.fn(() => ({ openAtLogin: true, executableWillLaunchAtLogin: true })),
+    getLoginItemSettings: jest.fn(() => ({
+        openAtLogin: true,
+        executableWillLaunchAtLogin: true,
+        launchItems: [entry]
+    })),
     setLoginItemSettings: jest.fn()
 };
 const arktsCall = jest.fn(async (method: string) =>
@@ -94,7 +105,7 @@ test.each(['darwin', 'win32', 'linux', 'openharmony'])(
         } else if (platform !== 'linux') {
             expect(app.setLoginItemSettings).toHaveBeenCalledWith({
                 openAtLogin: false,
-                ...(platform === 'win32' ? { path: windowsLoginPath, args: [] } : {})
+                ...(platform === 'win32' ? { name: entry.name, path: windowsLoginPath, args: [] } : {})
             });
         }
         expect([...handlers.keys()]).toEqual(['native:call']);
@@ -114,7 +125,7 @@ test.each(['darwin', 'win32', 'linux', 'openharmony'])(
         else if (platform !== 'linux')
             expect(app.setLoginItemSettings).toHaveBeenCalledWith({
                 openAtLogin: false,
-                ...(platform === 'win32' ? { path: windowsLoginPath, args: [] } : {})
+                ...(platform === 'win32' ? { name: 'OpenDesk.Debug', path: windowsLoginPath, args: [] } : {})
             });
     }
 );
@@ -133,6 +144,20 @@ test.each(['darwin', 'win32', 'linux', 'openharmony'])(
         else if (platform !== 'linux') expect(app.setLoginItemSettings).toHaveBeenCalledTimes(1);
     }
 );
+
+test('unpackaged Windows cleanup keeps the Electron development name separate', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    app.isPackaged = false;
+    registerNativeBridge();
+    const kit = await new NativeBridgeProxy().getStartupKit();
+    await kit.delegateSetting(false);
+    expect(app.setLoginItemSettings).toHaveBeenCalledWith({
+        openAtLogin: false,
+        name: 'electron.app.Electron',
+        path: windowsLoginPath,
+        args: []
+    });
+});
 
 test('invalid IPC arguments never reach the operating system', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32' });
@@ -166,13 +191,14 @@ test('Windows diagnostics identify a disabled entry without logging its argument
     const kit = await new NativeBridgeProxy().getStartupKit();
     const disabled = {
         openAtLogin: true,
-        executableWillLaunchAtLogin: false,
+        executableWillLaunchAtLogin: true,
         launchItems: [
-            { name: 'OpenDesk', scope: 'user', path: process.execPath, args: ['secret-value'], enabled: false }
+            { ...entry, enabled: false },
+            { ...entry, name: 'Other', args: ['secret-value'] }
         ]
     };
     app.getLoginItemSettings
-        .mockReturnValueOnce({ openAtLogin: false, executableWillLaunchAtLogin: false })
+        .mockReturnValueOnce({ openAtLogin: false, executableWillLaunchAtLogin: false, launchItems: [] })
         .mockReturnValueOnce(disabled);
     await kit.delegateSetting(true);
     const message = logger.warn.mock.calls.find(([line]) => String(line).startsWith('[WindowsStartup]'))?.[0];
@@ -184,9 +210,13 @@ test('Windows diagnostics identify a disabled entry without logging its argument
         before: { openAtLogin: false },
         after: {
             openAtLogin: true,
-            executableWillLaunchAtLogin: false,
+            executableWillLaunchAtLogin: true,
+            otherEntryEnabled: true,
             reason: 'windows-disabled',
-            launchItems: [{ name: 'OpenDesk', scope: 'user', enabled: false, argCount: 1 }]
+            launchItems: [
+                { name: entry.name, matchesEntry: true, enabled: false, argCount: 0 },
+                { name: 'Other', matchesEntry: false, enabled: true, argCount: 1 }
+            ]
         }
     });
 });
@@ -217,15 +247,23 @@ test('a comparison with the old unquoted lookup is diagnostic only', async () =>
     const { WindowsStartupKit } = await import('../../../platforms/bridges/win32/startup.js');
     const kit = new WindowsStartupKit(app as any, executable);
     app.getLoginItemSettings
-        .mockReturnValueOnce({ openAtLogin: true, executableWillLaunchAtLogin: true })
-        .mockReturnValueOnce({ openAtLogin: true, executableWillLaunchAtLogin: false });
+        .mockReturnValueOnce({
+            openAtLogin: true,
+            executableWillLaunchAtLogin: true,
+            launchItems: [{ ...entry, path: executable }]
+        })
+        .mockReturnValueOnce({ openAtLogin: true, executableWillLaunchAtLogin: false, launchItems: [] });
     expect((await kit.getState()).enabled).toBe(true);
     expect(app.getLoginItemSettings).toHaveBeenLastCalledWith({ path: executable, args: [] });
     expect(logger.info).toHaveBeenCalledWith(
         expect.stringContaining('"unquoted":{"openAtLogin":true,"executableWillLaunchAtLogin":false')
     );
     app.getLoginItemSettings
-        .mockReturnValueOnce({ openAtLogin: true, executableWillLaunchAtLogin: true })
+        .mockReturnValueOnce({
+            openAtLogin: true,
+            executableWillLaunchAtLogin: true,
+            launchItems: [{ ...entry, path: executable }]
+        })
         .mockImplementationOnce(() => {
             throw new Error('comparison failed');
         });

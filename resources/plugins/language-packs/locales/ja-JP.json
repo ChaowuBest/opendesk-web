@@ -5296,6 +5296,7 @@
     "sp.general.launchAtLogin.windowsDisabled": "Windows で OpenDesk の自動起動がオフになっています。「設定 → アプリ → スタートアップ」でオンにしてください。",
     "sp.general.launchAtLogin.windowsNotFound": "現在の OpenDesk に対応するスタートアップ項目が見つかりません。もう一度オンにしてください。",
     "sp.general.launchAtLogin.windowsOtherEntry": "OpenDesk の別のスタートアップ項目が見つかりました。Windows の「設定 → アプリ → スタートアップ」をご確認ください。",
+    "sp.general.launchAtLogin.windowsOtherEnabled": "別のスタートアップ項目によって、ログイン時に OpenDesk が起動する場合があります。Windows の「設定 → アプリ → スタートアップ」をご確認ください。",
     "sp.general.launchAtLogin.windowsUnverified": "OpenDesk は登録されていますが、自動起動がオンかどうか確認できません。Windows の「設定 → アプリ → スタートアップ」をご確認ください。",
     "sp.general.launchAtLogin.harmony.desc": "システム設定 → アプリとサービス → アプリ起動管理で、OpenDeskを追加または削除してください。",
     "sp.general.launchAtLogin.manage": "システム設定を開く",

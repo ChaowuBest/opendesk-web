@@ -2364,6 +2364,8 @@ export const enUs: Record<string, string> = {
         'No startup entry was found for this copy of OpenDesk. Try turning it on again.',
     'sp.general.launchAtLogin.windowsOtherEntry':
         'A different startup entry was found for OpenDesk. Check Settings → Apps → Startup in Windows.',
+    'sp.general.launchAtLogin.windowsOtherEnabled':
+        'Another startup entry may still open OpenDesk at login. Check Settings → Apps → Startup in Windows.',
     'sp.general.launchAtLogin.windowsUnverified':
         'OpenDesk is listed, but its startup status could not be confirmed. Check Settings → Apps → Startup in Windows.',
     'sp.general.launchAtLogin.devMode': 'Cannot add a startup item in dev mode.',

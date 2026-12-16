@@ -9,51 +9,70 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import type { App, LoginItemSettings } from 'electron';
+import type { App } from 'electron';
 import { logger } from '../../../main/utils/logger.js';
+import { isOpendeskDebugMode } from '../../../main/utils/setting.js';
 import type { StartupKit, StartupState } from '../common.js';
 
 function errorDetails(error: unknown) {
     return { error: String(error), code: error instanceof Error && 'code' in error ? error.code : undefined };
 }
 
-function startupReason(state: LoginItemSettings): StartupState['reason'] {
-    const items = state.launchItems ?? [];
-    if (!state.openAtLogin) {
-        return items.length > 0 || state.executableWillLaunchAtLogin ? 'windows-other-entry' : 'windows-not-found';
-    }
-    if (state.executableWillLaunchAtLogin) return undefined;
-    return items.length > 0 && items.every((item) => item.enabled === false)
-        ? 'windows-disabled'
-        : 'windows-unverified';
+// Electron reads the full command by AppUserModelID even when setLoginItemSettings
+// specifies a name. Keep the existing product and development defaults for upgrades.
+export function getWindowsAppUserModelId(isPackaged: boolean): string {
+    if (isOpendeskDebugMode()) return 'OpenDesk.Debug';
+    return isPackaged ? 'electron.app.opendesk' : 'electron.app.Electron';
 }
 
 export class WindowsStartupKit implements StartupKit {
     private readonly loginPath: string;
+    private readonly entryName: string;
 
     constructor(
-        private readonly app: Pick<App, 'getLoginItemSettings' | 'setLoginItemSettings'> &
+        private readonly app: Pick<App, 'getLoginItemSettings' | 'setLoginItemSettings' | 'isPackaged'> &
             Partial<Pick<App, 'getVersion'>>,
         private readonly executable = process.execPath
     ) {
+        this.entryName = getWindowsAppUserModelId(app.isPackaged);
         // Electron parses the lookup path as a Windows command line. Keep "Program Files" in argv[0].
         this.loginPath = /\s/.test(executable) ? `"${executable}"` : executable;
     }
 
     private snapshot() {
         const state = this.app.getLoginItemSettings({ path: this.loginPath, args: [] });
+        // openAtLogin checks the current user's full command, including switches omitted by
+        // launchItems.args. executableWillLaunchAtLogin combines all names and both scopes.
+        const items = state.launchItems.filter((item) => item.path.toLowerCase() === this.executable.toLowerCase());
+        const current = state.openAtLogin
+            ? items.find(
+                  (item) =>
+                      item.scope === 'user' &&
+                      item.name.toLowerCase() === this.entryName.toLowerCase() &&
+                      item.args.length === 0
+              )
+            : undefined;
+        const otherEntryEnabled = items.some((item) => item !== current && item.enabled);
+        const enabled = current?.enabled ?? (state.openAtLogin ? null : false);
+        let reason: StartupState['reason'];
+        if (enabled === null) reason = 'windows-unverified';
+        else if (current && !enabled) reason = 'windows-disabled';
+        else if (!current) reason = items.length ? 'windows-other-entry' : 'windows-not-found';
+
         return {
             openAtLogin: state.openAtLogin,
             executableWillLaunchAtLogin: state.executableWillLaunchAtLogin,
-            enabled: state.openAtLogin && state.executableWillLaunchAtLogin,
-            reason: startupReason(state),
+            enabled,
+            reason,
+            otherEntryEnabled,
             // Arguments of other startup entries may contain credentials.
-            launchItems: state.launchItems?.map(({ name, path, scope, enabled, args }) => ({
-                name,
-                path,
-                scope,
-                enabled,
-                argCount: args?.length
+            launchItems: state.launchItems.map((item) => ({
+                name: item.name,
+                path: item.path,
+                scope: item.scope,
+                enabled: item.enabled,
+                argCount: item.args.length,
+                matchesEntry: item === current
             }))
         };
     }
@@ -64,6 +83,7 @@ export class WindowsStartupKit implements StartupKit {
             electron: process.versions.electron,
             executable: this.executable,
             loginPath: this.loginPath,
+            entryName: this.entryName,
             ...details
         };
         logger[level](`[WindowsStartup] ${JSON.stringify(context)}`);
@@ -76,7 +96,13 @@ export class WindowsStartupKit implements StartupKit {
             const unquoted =
                 state.openAtLogin && this.loginPath !== this.executable ? this.compareUnquoted() : undefined;
             this.log('info', { operation: 'read', ...state, unquoted });
-            return { supported: true, enabled: state.enabled, mode: 'toggle', reason: state.reason };
+            return {
+                supported: true,
+                enabled: state.enabled,
+                mode: 'toggle',
+                reason: state.reason,
+                otherEntryEnabled: state.otherEntryEnabled || undefined
+            };
         } catch (error) {
             this.log('error', { operation: 'read', ...errorDetails(error) });
             throw error;
@@ -89,13 +115,19 @@ export class WindowsStartupKit implements StartupKit {
         const before = this.diagnosticSnapshot();
         const request = { operation: 'write', requested: enabled, before };
         try {
-            this.app.setLoginItemSettings({ openAtLogin: enabled, path: this.loginPath, args: [] });
+            this.app.setLoginItemSettings({
+                openAtLogin: enabled,
+                name: this.entryName,
+                path: this.loginPath,
+                args: []
+            });
         } catch (error) {
             this.log('error', { ...request, ...errorDetails(error) });
             throw error;
         }
         const after = this.diagnosticSnapshot();
-        this.log(after.enabled === enabled ? 'info' : 'warn', { ...request, after });
+        const confirmed = after.enabled === enabled && (enabled || !after.otherEntryEnabled);
+        this.log(confirmed ? 'info' : 'warn', { ...request, after });
     }
 
     private compareUnquoted() {
@@ -114,7 +146,7 @@ export class WindowsStartupKit implements StartupKit {
         try {
             return this.snapshot();
         } catch (error) {
-            return { enabled: null, ...errorDetails(error) };
+            return { enabled: null, otherEntryEnabled: undefined, ...errorDetails(error) };
         }
     }
 }

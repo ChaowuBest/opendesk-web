@@ -5248,6 +5248,7 @@
     "sp.general.launchAtLogin.windowsDisabled": "Автозапуск OpenDesk в Windows выключен. Включите его в разделе «Параметры → Приложения → Автозагрузка».",
     "sp.general.launchAtLogin.windowsNotFound": "Для этой установки OpenDesk не найдена запись автозагрузки. Попробуйте включить автозапуск ещё раз.",
     "sp.general.launchAtLogin.windowsOtherEntry": "Найдена другая запись автозагрузки OpenDesk. Проверьте её в Windows в разделе «Параметры → Приложения → Автозагрузка».",
+    "sp.general.launchAtLogin.windowsOtherEnabled": "Другая запись автозагрузки по-прежнему может запускать OpenDesk при входе в систему. Проверьте раздел «Параметры → Приложения → Автозагрузка» в Windows.",
     "sp.general.launchAtLogin.windowsUnverified": "OpenDesk есть в списке, но не удалось определить, включён ли автозапуск. Проверьте в Windows в разделе «Параметры → Приложения → Автозагрузка».",
     "sp.general.launchAtLogin.harmony.desc": "Добавьте или удалите OpenDesk в Системные настройки → Приложения и службы → Управление запуском приложений.",
     "sp.general.launchAtLogin.manage": "Открыть системные настройки",

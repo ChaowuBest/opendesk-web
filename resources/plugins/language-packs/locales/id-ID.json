@@ -5248,6 +5248,7 @@
     "sp.general.launchAtLogin.windowsDisabled": "Mulai otomatis OpenDesk nonaktif di Windows. Aktifkan di Pengaturan → Aplikasi → Startup.",
     "sp.general.launchAtLogin.windowsNotFound": "Entri startup untuk instalasi OpenDesk ini tidak ditemukan. Coba aktifkan lagi.",
     "sp.general.launchAtLogin.windowsOtherEntry": "Entri startup lain untuk OpenDesk ditemukan. Periksa Pengaturan → Aplikasi → Startup di Windows.",
+    "sp.general.launchAtLogin.windowsOtherEnabled": "Entri startup lain masih dapat membuka OpenDesk saat Anda masuk. Periksa Pengaturan → Aplikasi → Startup di Windows.",
     "sp.general.launchAtLogin.windowsUnverified": "OpenDesk terdaftar, tetapi status startup belum dapat dipastikan. Periksa Pengaturan → Aplikasi → Startup di Windows.",
     "sp.general.launchAtLogin.harmony.desc": "Tambahkan atau hapus OpenDesk di Pengaturan Sistem → Aplikasi dan layanan → Manajemen startup aplikasi.",
     "sp.general.launchAtLogin.manage": "Buka Pengaturan Sistem",

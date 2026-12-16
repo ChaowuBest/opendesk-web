@@ -181,6 +181,7 @@ import { openDeskScriptGenerators } from './applications/browser/utils.js';
 import { browserHintsSnapshotPrefixProvider } from './applications/browser/hints.js';
 import { Channels as EmbedBrowserChannels } from '../common/embedBrowserUse/protocol';
 import { registerNativeBridge, resolveNativeBridge } from '../platforms/bridges/main.js';
+import { getWindowsAppUserModelId } from '../platforms/bridges/win32/startup.js';
 import { QUICK_CAPTURE_BRING_MAIN_TO_FRONT_EVENT } from '../platforms/bridges/common.js';
 import { getHuaweiAuthService } from '../platforms/bridges/harmonyos/auth/huawei-auth.js';
 import { listGatewayListenHostOptions } from './applications/devicemgr/common.js';
@@ -3833,8 +3834,8 @@ async function startApplication(): Promise<void> {
 
     // debug 模式设置独立的 AppUserModelID：dev 下主/调试版共用同一 electron.exe，
     // 不设置时 Windows 11 任务栏会按 exe 路径合并分组；独立 AUMID 让调试版自成一组。
-    if (isOpendeskDebugMode()) {
-        app.setAppUserModelId('OpenDesk.Debug');
+    if (process.platform === 'win32') {
+        app.setAppUserModelId(getWindowsAppUserModelId(app.isPackaged));
     }
 
     if (app.requestSingleInstanceLock()) {

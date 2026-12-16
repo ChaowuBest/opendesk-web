@@ -2282,6 +2282,8 @@ export const zhCn: Record<string, string> = {
     'sp.general.launchAtLogin.windowsNotFound': '未找到此版本的 OpenDesk 启动项，请再试一次。',
     'sp.general.launchAtLogin.windowsOtherEntry':
         'Windows 中已有 OpenDesk 启动项，但与本次设置不一致。请前往“设置 → 应用 → 启动”查看。',
+    'sp.general.launchAtLogin.windowsOtherEnabled':
+        'Windows 中还有其他已开启的启动项，登录时仍可能打开 OpenDesk。请前往“设置 → 应用 → 启动”查看。',
     'sp.general.launchAtLogin.windowsUnverified':
         '已找到 OpenDesk 启动项，但无法确认是否开启。请前往 Windows“设置 → 应用 → 启动”查看。',
     'sp.general.launchAtLogin.devMode': 'dev模式无法添加自动启动项',

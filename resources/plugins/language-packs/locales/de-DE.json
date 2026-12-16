@@ -5248,6 +5248,7 @@
     "sp.general.launchAtLogin.windowsDisabled": "Der Autostart von OpenDesk ist in Windows deaktiviert. Aktivieren Sie ihn unter Einstellungen → Apps → Autostart.",
     "sp.general.launchAtLogin.windowsNotFound": "Für diese OpenDesk-Installation wurde kein Autostarteintrag gefunden. Versuchen Sie erneut, den Autostart zu aktivieren.",
     "sp.general.launchAtLogin.windowsOtherEntry": "Für OpenDesk wurde ein anderer Autostarteintrag gefunden. Prüfen Sie ihn in Windows unter Einstellungen → Apps → Autostart.",
+    "sp.general.launchAtLogin.windowsOtherEnabled": "Ein anderer Autostarteintrag kann OpenDesk bei der Anmeldung weiterhin öffnen. Prüfen Sie dies in Windows unter Einstellungen → Apps → Autostart.",
     "sp.general.launchAtLogin.windowsUnverified": "OpenDesk ist eingetragen, aber der Autostartstatus ist unklar. Prüfen Sie ihn in Windows unter Einstellungen → Apps → Autostart.",
     "sp.general.launchAtLogin.harmony.desc": "Fügen Sie OpenDesk unter Systemeinstellungen → Apps & Dienste → App-Startverwaltung hinzu oder entfernen Sie es.",
     "sp.general.launchAtLogin.manage": "Systemeinstellungen öffnen",

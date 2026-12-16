@@ -153,6 +153,66 @@ test.each([
     expect(sendNotification).toHaveBeenCalledWith('error', expect.any(String), 'Start OpenDesk at login', message);
 });
 
+test.each([true, false])('warns after disabling only if another entry is enabled (%s)', async (otherEntryEnabled) => {
+    let enabled = true;
+    nativeStartup({
+        getLaunchAtLogin: () => ({
+            supported: true,
+            enabled,
+            otherEntryEnabled,
+            reason: enabled ? undefined : 'windows-other-entry'
+        }),
+        setLaunchAtLogin: (next) => {
+            enabled = next;
+        }
+    });
+    const p = panel();
+    await settle();
+    const input = p.querySelector('#launch-at-login');
+    const status = p.querySelector('#launch-at-login-status');
+    expect(status.hidden).toBe(true);
+    input.checked = false;
+    input.dispatchEvent(new Event('change'));
+    await settle();
+    expect(input.checked).toBe(false);
+    expect(status.hidden).toBe(!otherEntryEnabled);
+    if (otherEntryEnabled) {
+        expect(status.textContent).toContain('Another startup entry may still open OpenDesk');
+        expect(sendNotification).toHaveBeenCalledWith(
+            'warning',
+            expect.any(String),
+            'Start OpenDesk at login',
+            status.textContent
+        );
+    } else expect(sendNotification).not.toHaveBeenCalled();
+});
+
+test('unconfirmed Windows removal stays unknown and shows a verification error', async () => {
+    let changed = false;
+    nativeStartup({
+        getLaunchAtLogin: () =>
+            changed
+                ? { supported: true, enabled: null, reason: 'windows-unverified' }
+                : { supported: true, enabled: true },
+        setLaunchAtLogin: () => {
+            changed = true;
+        }
+    });
+    const p = panel();
+    await settle();
+    const input = p.querySelector('#launch-at-login');
+    input.checked = false;
+    input.dispatchEvent(new Event('change'));
+    await settle();
+    expect(input.disabled).toBe(true);
+    expect(sendNotification).toHaveBeenCalledWith(
+        'error',
+        expect.any(String),
+        'Start OpenDesk at login',
+        expect.stringContaining('could not be confirmed')
+    );
+});
+
 test('successful changes read the actual system state without saving the shared config', async () => {
     let systemEnabled = false;
     const setLaunchAtLogin = jest.fn(async (enabled: boolean) => {

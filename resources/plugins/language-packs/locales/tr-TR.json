@@ -5248,6 +5248,7 @@
     "sp.general.launchAtLogin.windowsDisabled": "Windows’ta OpenDesk’in otomatik başlatma ayarı kapalı. Ayarlar → Uygulamalar → Başlangıç bölümünden açın.",
     "sp.general.launchAtLogin.windowsNotFound": "Bu OpenDesk kurulumu için başlangıç kaydı bulunamadı. Tekrar açmayı deneyin.",
     "sp.general.launchAtLogin.windowsOtherEntry": "OpenDesk için farklı bir başlangıç kaydı bulundu. Windows’ta Ayarlar → Uygulamalar → Başlangıç bölümünü kontrol edin.",
+    "sp.general.launchAtLogin.windowsOtherEnabled": "Başka bir başlangıç kaydı oturum açtığınızda OpenDesk’i hâlâ açabilir. Windows’ta Ayarlar → Uygulamalar → Başlangıç bölümünü kontrol edin.",
     "sp.general.launchAtLogin.windowsUnverified": "OpenDesk listede ancak otomatik başlatmanın açık olup olmadığı doğrulanamadı. Windows’ta Ayarlar → Uygulamalar → Başlangıç bölümünü kontrol edin.",
     "sp.general.launchAtLogin.harmony.desc": "OpenDesk'i Sistem Ayarları → Uygulamalar ve hizmetler → Uygulama başlatma yönetimi bölümünden ekleyin veya kaldırın.",
     "sp.general.launchAtLogin.manage": "Sistem Ayarlarını Aç",

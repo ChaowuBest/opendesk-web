@@ -54,6 +54,8 @@ export interface StartupState {
     /** null means the operating system's current state could not be determined. */
     enabled: boolean | null;
     mode: StartupMode;
+    /** Another Windows startup entry for this executable can still launch it independently. */
+    otherEntryEnabled?: boolean;
     reason?:
         | 'unsupported'
         | 'unavailable'
