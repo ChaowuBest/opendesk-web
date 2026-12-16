@@ -291,7 +291,6 @@ export interface LoginChannelState {
     message?: string;
     isStandardSignInMessage?: boolean;
     error?: string;
-    errorCode?: string;
 }
 
 const LoginChannelSchema = z.object({
@@ -383,7 +382,7 @@ export class LoginChannelTool extends BaseTool<typeof LoginChannelSchema> {
                     <div class="h-2.5 w-2.5 rounded-full bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.5)]"></div>
                     ${escapeHtml(t('card.loginFailed'))}
                 </div>
-                <p class="text-xs text-rose-500 mt-2">${escapeHtml(this.app.getChannelLoginErrorMessage(state) || t('card.unknown'))}</p>
+                <p class="text-xs text-rose-500 mt-2">${escapeHtml(state.error || t('card.unknown'))}</p>
             </div>`;
         }
 
@@ -393,6 +392,10 @@ export class LoginChannelTool extends BaseTool<typeof LoginChannelSchema> {
     renderToolCallCli(toolcall: ToolCall, width: number): string[] | undefined {
         const state = toolcall.result_object as LoginChannelState | undefined;
         if (!state) return undefined;
+
+        if (state.phase === 'error') {
+            return [`  ❌ ${t('card.loginFailed')}: ${state.error || t('card.unknown')}`];
+        }
 
         const displayName = this.app.getChannelDisplayName(state.channelId || '');
 
@@ -420,12 +423,6 @@ export class LoginChannelTool extends BaseTool<typeof LoginChannelSchema> {
             if (state.message) lines.push(`     ${state.message}`);
             if (state.appId) lines.push(`     App ID: ${state.appId}`);
             return lines;
-        }
-
-        if (state.phase === 'error') {
-            return [
-                `  ❌ ${t('card.loginFailed')}: ${this.app.getChannelLoginErrorMessage(state) || t('card.unknown')}`
-            ];
         }
 
         return undefined;
@@ -458,15 +455,14 @@ export class LoginChannelTool extends BaseTool<typeof LoginChannelSchema> {
                 } satisfies LoginChannelState);
                 result.updateResult(loginResult.message || `${channelId} 登录成功`);
             } else if (loginResult.phase === 'error') {
-                throw Object.assign(new Error(loginResult.error), { errorCode: loginResult.errorCode });
+                throw new Error(loginResult.error);
             }
         } catch (err: any) {
             result.updateResultObject({
                 phase: 'error',
                 channelId,
                 accountId,
-                error: err?.message || String(err),
-                errorCode: err?.errorCode
+                error: err?.message || String(err)
             } satisfies LoginChannelState);
             throw err;
         }

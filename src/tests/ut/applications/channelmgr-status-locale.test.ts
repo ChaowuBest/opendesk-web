@@ -143,22 +143,20 @@ test('the ready notification uses the localized provider name and the original a
     }
 });
 
-test('服务端提前报告二维码过期时使用与本地超时相同的错误码', async () => {
+test('飞书插件按运行时语言生成凭证和扫码错误文案', async () => {
     const channel = new FeishuChannel();
     channel.setChannelRuntimeContext({ locale: 'fr-FR' });
     await expect(channel.loginAccountWithParams({})).rejects.toMatchObject({
-        message: 'feishu: App ID et App Secret sont obligatoires.',
-        loginErrorCode: 'credentials-required'
+        message: 'feishu: App ID et App Secret sont obligatoires.'
     });
     channel._qrSessions = { demo: { device_code: 'demo', interval: 0.001 } };
     channel._feishuAuthPoll = async () => ({ error: 'expired_token' });
     await expect(channel.loginAccountWithQrWait({ sessionKey: 'demo' })).rejects.toMatchObject({
-        message: 'feishu: Le délai de scan est écoulé. Le code QR a expiré.',
-        loginErrorCode: 'qr-timeout'
+        message: 'feishu: Le délai de scan est écoulé. Le code QR a expiré.'
     });
 });
 
-test('扫码失败的工具结果保留错误码，历史卡片跟随当前语言', async () => {
+test('扫码失败后切换语言或卸载插件，历史卡片仍展示原始错误', async () => {
     const previousLocale = getRuntimeLocale();
     try {
         setRuntimeLocale('zh-CN');
@@ -168,18 +166,23 @@ test('扫码失败的工具结果保留错误码，历史卡片跟随当前语�
         const entry = createNativeChannelPluginEntry(channel, {} as any);
         entry.channelPlugin.gateway!.loginWithQrStart = async () => ({ qrDataUrl: 'https://example.org/qr' });
         app.plugins = [entry];
-        app.getChannelDisplayName = () => 'Feishu';
         const tool = new LoginChannelTool(app);
         const result = { updateResultObject: jest.fn<(state: object) => void>() };
         await expect((tool as any).run({ channelId: 'feishu', accountId: 'default' }, result)).rejects.toThrow(
             '二维码已过期'
         );
         const state = result.updateResultObject.mock.lastCall?.[0];
-        expect(state).toMatchObject({ phase: 'error', errorCode: 'feishu:qr-timeout' });
+        expect(state).toMatchObject({ phase: 'error', error: expect.stringContaining('二维码已过期') });
         setRuntimeLocale('en-US');
-        const call = { result_object: state } as Parameters<typeof tool.renderToolCall>[0];
-        expect(await tool.renderToolCall(call)).toContain('The QR code has expired');
-        expect(tool.renderToolCallCli(call, 80)?.join('')).toContain('The QR code has expired');
+        const lookup = jest.spyOn(app, 'findChannelPlugin');
+        // 兼容已写入插件错误码的历史记录。
+        const call = { result_object: { ...state, errorCode: 'feishu:qr-timeout' } } as Parameters<
+            typeof tool.renderToolCall
+        >[0];
+        expect(await tool.renderToolCall(call)).toContain('二维码已过期');
+        expect(tool.renderToolCallCli(call, 80)?.join('')).toContain('二维码已过期');
+        expect(lookup).not.toHaveBeenCalled();
+        expect(state).not.toHaveProperty('errorCode');
         app.plugins = [];
         expect(await tool.renderToolCall(call)).toContain('二维码已过期');
     } finally {

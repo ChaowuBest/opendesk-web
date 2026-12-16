@@ -1401,9 +1401,6 @@ export interface Channel<TAccount extends ChannelAccount = ChannelAccount> {
 
     /** 列出当前已登录/已配置的账号（channel 从自己的持久化存储读取） */
     listAccounts(): Promise<TAccount[]> | TAccount[];
-    /** 按当前语言重绘历史登录错误。code 是插件抛错时附带的 loginErrorCode，未识别时返回 undefined。 */
-    getLoginErrorMessage?(code: string, locale: string): string | undefined;
-
     /** 是否支持扫码登录；为 true 时必须实现 getAccountLoginQr / loginAccountWithQrWait */
     supportLoginWithQr: boolean;
     getAccountLoginQr?(): Promise<ChannelQrLoginSession>;

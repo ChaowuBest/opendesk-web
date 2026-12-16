@@ -55,7 +55,7 @@ import {
     type LoginChannelState
 } from './tools.js';
 import { NotificationManager } from '../../utils/notificationmgr.js';
-import { getLocale, t } from '../../../locale/index.js';
+import { t } from '../../../locale/index.js';
 import qrcodeTerminal from 'qrcode-terminal';
 import chalk from 'chalk';
 import { getAdaptiveGreen } from '../../tui/theme.js';
@@ -133,7 +133,6 @@ export interface LoginResult {
     appId?: string;
     appSecret?: string;
     error?: string;
-    errorCode?: string;
 }
 
 export class ChannelMgrApplication extends BaseApplication {
@@ -1078,11 +1077,7 @@ export class ChannelMgrApplication extends BaseApplication {
             logger.info('[loginChannel:' + channelId + '] 参数登录成功: ' + account.accountId);
         } catch (err: any) {
             logger.error('[loginChannel:' + channelId + '] 参数登录失败: ' + (err?.message || err));
-            return {
-                phase: 'error',
-                error: err?.message || String(err),
-                ...adapter.getLoginErrorDetails(err?.loginErrorCode)
-            };
+            return { phase: 'error', error: err?.message || String(err) };
         }
         try {
             await this.restartChannelPlugin(channelId);
@@ -1137,8 +1132,7 @@ export class ChannelMgrApplication extends BaseApplication {
                 return { phase: 'success', message: '登录成功' };
             }
             const message = waitResult?.message || '登录失败';
-            const errorCode = waitResult?.errorCode;
-            const failure: LoginResult = { phase: 'error', error: message, errorCode };
+            const failure: LoginResult = { phase: 'error', error: message };
             push(failure);
             return failure;
         } catch (err: any) {
@@ -1190,21 +1184,6 @@ export class ChannelMgrApplication extends BaseApplication {
             ...state,
             label: this.getChannelDisplayName(state.channelId, state.label)
         }));
-    }
-
-    getChannelLoginErrorMessage(state: Pick<LoginChannelState, 'channelId' | 'errorCode' | 'error'>): string | undefined {
-        const { channelId, errorCode, error } = state;
-        if (!channelId || !errorCode) return error;
-        const entry = this.findChannelPlugin(channelId);
-        if (!entry || !isNativeChannelEntry(entry)) return error;
-        const adapter = entry.channelPlugin as NativeChannelAdapter;
-        const prefix = adapter.id + ':';
-        if (!errorCode.startsWith(prefix)) return error;
-        try {
-            return adapter.getNativeChannel().getLoginErrorMessage?.(errorCode.slice(prefix.length), getLocale()) || error;
-        } catch {
-            return error;
-        }
     }
 
     getChannelDisplayName(channelId: string, fallbackLabel?: string): string {
@@ -1598,8 +1577,7 @@ export class ChannelMgrApplication extends BaseApplication {
 
         return {
             phase: 'error',
-            error: waitResult.message || `${this.getChannelDisplayName(channelId)} 登录失败`,
-            errorCode: waitResult.errorCode
+            error: waitResult.message || `${this.getChannelDisplayName(channelId)} 登录失败`
         };
     }
 

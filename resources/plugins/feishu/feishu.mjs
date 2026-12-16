@@ -171,13 +171,8 @@ export class FeishuChannel {
         ];
     }
 
-    getLoginErrorMessage(code, locale) {
-        const errors = channelMessages(locale).loginErrors;
-        return Object.hasOwn(errors, code) ? errors[code] : undefined;
-    }
-
     _loginError(code) {
-        return Object.assign(new Error(this.getLoginErrorMessage(code, this._ctx?.locale)), { loginErrorCode: code });
+        return new Error(channelMessages(this._ctx?.locale).loginErrors[code]);
     }
 
     async loginAccountWithParams(values) {
