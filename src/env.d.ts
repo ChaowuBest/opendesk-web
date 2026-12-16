@@ -45,26 +45,6 @@ declare module '*.css' {
 declare module '@bitclub.ai/opendesk-office';
 declare module '@bitclub.ai/opendesk-office/*';
 
-// 由 createOpenDeskOfficeViteAliases 映射到 GenOffice Sheets 自带的 CSV 导入器。
-declare module '@genoffice/xlsx-gateway/gateway/csv-import' {
-    export function decodeCsvBuffer(bytes: Uint8Array, preferred?: string): string;
-    export function resolveImportDelimiter(text: string): string;
-    export function parseCsv(text: string, delimiter?: string): string[][];
-    export function blankXlsxBuffer(sheetName?: string): Promise<Buffer>;
-    export function buildWorksheetXml(rows: readonly (readonly string[])[]): string;
-}
-
-declare module '@genoffice/xlsx-gateway/gateway/xlsx-styles' {
-    export class StylesheetEditor {
-        constructor(stylesXml: string);
-        resolveStyle(
-            baseIndex: number,
-            style: { fontSize: number; wrapText: boolean; bold?: boolean; fillColor?: string }
-        ): number;
-        serialize(): string;
-    }
-}
-
 /**
  * ace-builds 只发布 src-noconflict 下的运行时脚本，不带类型入口。
  * 项目对这些脚本全部是副作用导入（注册模式/主题），不使用其导出值，

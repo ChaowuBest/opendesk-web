@@ -138,11 +138,12 @@ export function initializeRegistryProtocols() {
     });
 
     protocol.registerSchemesAsPrivileged([...schemes, ...openDeskOfficeMediaSchemes]);
-}
 
-/** 主窗口首次导航前注册默认 session 的图片协议。页面加载后再注册会导致 img 报 ERR_UNKNOWN_URL_SCHEME。 */
-export function registerInspirationImageProtocol(): void {
-    protocol.handle(INSPIRATION_PREVIEW_SCHEME, inspirationPreviewHandler);
+    // 主窗口在 app.whenReady() 后立即导航。默认 session 必须先注册图片协议，
+    // 等到 initializeProtocolHandlers 再注册会导致首屏图片报 ERR_UNKNOWN_URL_SCHEME。
+    app.once('ready', () => {
+        protocol.handle(INSPIRATION_PREVIEW_SCHEME, inspirationPreviewHandler);
+    });
 }
 
 /**

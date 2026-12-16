@@ -9,8 +9,6 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import { isOfficePreview } from '../../common/officeWebview.js';
-
 export interface OfficeDocumentCommit {
     kind: 'word' | 'slides' | 'sheets';
     editorId: number;
@@ -36,17 +34,3 @@ export const localOfficeDocumentStorage: OfficeDocumentStorage = {
         await persistWorkingCopy();
     }
 };
-
-/** 预览与工作区共用控件。在控件实际写盘之前校验来源，覆盖自动保存和另存为。 */
-export function createOfficeDocumentStorage(editorUrl: (id: number) => string | undefined): OfficeDocumentStorage {
-    return {
-        async commit(request, persistWorkingCopy) {
-            const url = editorUrl(request.editorId);
-            if (!url || isOfficePreview(new URL(url).search)) {
-                // GenOffice 通过 canceled 识别取消写入，不向用户展示底层错误。
-                throw Object.assign(new Error('Office preview is read-only'), { code: 'canceled' });
-            }
-            await localOfficeDocumentStorage.commit(request, persistWorkingCopy);
-        }
-    };
-}

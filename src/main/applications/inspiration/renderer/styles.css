@@ -822,7 +822,7 @@ img.inspiration-cover-image {
     height: 100%;
     background: white;
 }
-/* 纯文本类示例文件；富文本 Markdown 内部的代码块由 .markdown-body 样式负责 */
+/* 纯文本类示例文件（text / csv）；富文本 Markdown 内部的代码块由 .markdown-body 样式负责 */
 .inspiration-preview-stage > pre {
     margin: 0;
     padding: 24px;

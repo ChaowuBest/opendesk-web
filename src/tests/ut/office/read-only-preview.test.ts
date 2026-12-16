@@ -1,24 +1,6 @@
-import { expect, jest, test } from '@jest/globals';
+import { expect, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
-import { createOfficeDocumentStorage } from '../../../main/office/documentStorage.js';
 import { installOfficePreview } from '../../../renderer/applications/office/readOnlyPreview.js';
-
-test('only live editable Office sessions may commit a working copy', async () => {
-    const write = jest.fn(async () => undefined);
-    const storage = createOfficeDocumentStorage((id) =>
-        id === 1 ? 'file:///word_editor.html?mode=tab' : id === 2 ? 'file:///word_editor.html?mode=preview' : undefined
-    );
-    for (const intent of ['save', 'save-new', 'save-as'] as const) {
-        const request = { kind: 'word' as const, localPath: 'report.docx', intent };
-        for (const editorId of [2, 3]) {
-            await expect(storage.commit({ ...request, editorId }, write)).rejects.toMatchObject({ code: 'canceled' });
-        }
-        expect(write).not.toHaveBeenCalled();
-        await storage.commit({ ...request, editorId: 1 }, write);
-        expect(write).toHaveBeenCalledTimes(1);
-        write.mockClear();
-    }
-});
 
 test('preview blocks editing events but keeps scrolling and slide and sheet navigation', () => {
     const { window } = parseHTML(

@@ -34,7 +34,7 @@ import {
     type PresentationProgramTimeoutOutcome
 } from './presentationProgramExecution.js';
 import { isOfficePreview, isOpenDeskOfficePartition, OPENDESK_OFFICE_PARTITION } from '../../common/officeWebview.js';
-import { createOfficeDocumentStorage } from './documentStorage.js';
+import { localOfficeDocumentStorage, type OfficeDocumentStorage } from './documentStorage.js';
 
 export type OpenDeskOfficeEditorKind = OfficeTaskSessionKind;
 
@@ -361,13 +361,33 @@ function getEditorRuntime(kind: OpenDeskOfficeEditorKind): OfficeEditorRuntime {
     return runtime;
 }
 
+/** 保存与任务绑定共用同一份会话检查，避免预览实例被当作可编辑的工作区文档。 */
+function getEditableOfficeContents(id: number, kind: OpenDeskOfficeEditorKind): WebContents | undefined {
+    const target = webContents.fromId(id);
+    if (!target || target.isDestroyed() || target.getType() !== 'webview') return;
+    if (!isEmbeddedOpenDeskOfficeContents(target)) return;
+    const url = target.getURL();
+    if (!getEditorRuntime(kind).isTrustedUrl(url) || isOfficePreview(new URL(url).search)) return;
+    return target;
+}
+
+const officeDocumentStorage: OfficeDocumentStorage = {
+    async commit(request, persistWorkingCopy) {
+        if (!getEditableOfficeContents(request.editorId, request.kind)) {
+            // GenOffice 通过 canceled 识别取消写入，不向用户展示底层错误。
+            throw Object.assign(new Error('Office session is not editable'), { code: 'canceled' });
+        }
+        await localOfficeDocumentStorage.commit(request, persistWorkingCopy);
+    }
+};
+
 async function loadEditorHost(runtime: OfficeEditorRuntime): Promise<OpenDeskOfficeHost> {
     if (runtime.hostPromise) return runtime.hostPromise;
 
     runtime.hostPromise = import('@bitclub.ai/opendesk-office/office-host')
         .then(({ createOpenDeskOfficeHost }): Promise<OpenDeskOfficeHost> =>
             createOpenDeskOfficeHost(runtime.kind, {
-                documentStorage: createOfficeDocumentStorage((id) => webContents.fromId(id)?.getURL()),
+                documentStorage: officeDocumentStorage,
                 locale: getLocale(),
                 preloadPath: runtime.preloadPath,
                 rendererDevUrl: runtime.rendererDevUrl,
@@ -474,14 +494,9 @@ export function registerEmbeddedOpenDeskOffice(): void {
         'office-host:bind-task',
         async (event, kind: OpenDeskOfficeEditorKind, taskId: string, filePath: string, webContentsId: number) => {
             if (!taskId || !filePath || !Number.isInteger(webContentsId)) return false;
-            const target = (await import('electron')).webContents.fromId(webContentsId);
-            if (!target || target.isDestroyed() || target.getType() !== 'webview') return false;
-            if (target.hostWebContents?.id !== event.sender.id) return false;
-            const runtime = getEditorRuntime(kind);
-            if (!isEmbeddedOpenDeskOfficeContents(target)) return false;
-            if (!runtime.isTrustedUrl(target.getURL()) || isOfficePreview(new URL(target.getURL()).search))
-                return false;
-            const host = await loadEditorHost(runtime);
+            const target = getEditableOfficeContents(webContentsId, kind);
+            if (!target || target.hostWebContents?.id !== event.sender.id) return false;
+            const host = await loadEditorHost(getEditorRuntime(kind));
             host.activateContents(target);
             officeTaskSessions.bind(kind, taskId, path.resolve(filePath), target);
             return true;
