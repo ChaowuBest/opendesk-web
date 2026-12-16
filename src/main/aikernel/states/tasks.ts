@@ -78,7 +78,7 @@ import path from 'path';
 import fs from 'fs';
 import { SkillRegistry, makeSkillDirectoryReadable } from '../skill.js';
 import { FileReadStateCache } from './read-state.js';
-import { GlobalHooks, type Hooks, type ToolcallHookRejection } from '../hooks.js';
+import { GlobalHooks, type Hooks } from '../hooks.js';
 import type { Participant } from '../types/index.js';
 import { HarnessContext, type ExecutionHost } from '../security/harness.js';
 import { escapeGlobLiteralPath, type PermissionPromptProvider } from '../security/permission.js';

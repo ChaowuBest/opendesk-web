@@ -79,7 +79,7 @@ describe('permission-prompt component', () => {
         jest.useRealTimers();
     });
 
-    test.each(['de-DE', 'fr-FR', 'id-ID', 'ja-JP', 'ko-KR', 'ru-RU', 'tr-TR'])(
+    test.each(['de-DE', 'es-419', 'fr-FR', 'id-ID', 'ja-JP', 'ko-KR', 'pt-BR', 'ru-RU', 'tr-TR'])(
         'updates a pending permission in place when switching to %s',
         (locale) => {
             const listeners = new Set<(setting: { locale: string }) => void>();

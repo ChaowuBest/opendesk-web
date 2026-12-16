@@ -258,6 +258,11 @@ export interface AssistantChunkMergeContext {
     firstAffectedPart: number;
     /** 本次刚合并进来的分片 */
     chunk: AssistantResponse;
+    /**
+     * 是否为流结束后的收尾检查。此时没有新分片，检测方应判定「尚未推进到一个完整
+     * 检查区间」的尾部文本；不设置时表示普通的 chunk 内检查。
+     */
+    final?: boolean;
 }
 
 type AssistantChunkMergeCallback = (
@@ -767,7 +772,8 @@ export class Hooks {
      * 注册 `afterAssistantChunkMerge` 钩子。
      *
      * 触发时机：模型流式输出中，每个 chunk 合并进 assistant message 之后、
-     * 推送给渲染端之前（此刻 text / reasoning 通道已经确定）。
+     * 推送给渲染端之前（此刻 text / reasoning 通道已经确定）；另外在流结束时
+     * （`final: true`）再触发一次，用于判定末尾不足一个检查区间的残余文本。
      * 回调签名：`(ctx: AssistantChunkMergeContext) => Promise<AssistantChunkMergeAction>`
      * - 返回 `{ operation: 'accept' }`：继续正常推流。
      * - 返回 `{ operation: 'interrupt', message, rollback }`：按 `rollback` 截断文本，

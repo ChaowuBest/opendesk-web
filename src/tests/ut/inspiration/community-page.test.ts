@@ -110,6 +110,27 @@ async function mount() {
     await settle();
 }
 
+test('shows a featured case for the active category without removing it from the grid', async () => {
+    dom.inspirationAPI.getCommunityCatalog = async () => [
+        { ...makeEntry('gallery', 'image', 'Image gallery'), thumbnail: 'data:image/png;base64,AA' }
+    ];
+    await mount();
+    expect(page.querySelector('.inspiration-featured h2')?.textContent).toBe('Image gallery');
+    expect(page.querySelectorAll('[data-cards] [data-case-id]')).toHaveLength(2);
+
+    click('[data-category="analysis"]');
+    expect(page.querySelector('[data-category="analysis"]').getAttribute('aria-pressed')).toBe('true');
+    expect(page.querySelector('.inspiration-featured h2')?.textContent).toBe('Weekly report');
+    expect(page.querySelectorAll('[data-cards] [data-case-id]')).toHaveLength(1);
+
+    expect(page.querySelector('[data-category="favorites"]').hasAttribute('hidden')).toBe(true);
+
+    click('[data-category="image"]');
+    click('.inspiration-featured [data-community-open="gallery"]');
+    expect(page.querySelector('.inspiration-detail h1')?.textContent).toBe('Image gallery');
+    expect(dom.inspirationAPI.downloadCase).toHaveBeenCalled();
+});
+
 test('renders community cards without download actions (download moves to the detail page)', async () => {
     await mount();
     expect(typeof downloadsListener).toBe('function');
@@ -238,18 +259,41 @@ test('switches to the installed case detail once the download finishes', async (
     expect(dom.inspirationAPI.listCases).toHaveBeenCalled();
 });
 
-test('filters community cards by category and search', async () => {
+test('hides empty categories and falls back to all when the search excludes the selected category', async () => {
+    dom.inspirationAPI.getCommunityCatalog = async () => [makeEntry('community-weekly', 'website', 'Community weekly')];
     await mount();
-    click('[data-category="productivity"]');
-    expect(page.querySelector('[data-case-id="community-weekly"]')).toBeNull();
-    expect(page.querySelector('[data-case-id="report"]')).toBeNull();
-    expect(page.textContent).toContain('No matching inspirations');
-    click('[data-category="all"]');
+    expect(page.querySelector('[data-category="productivity"]').hasAttribute('hidden')).toBe(true);
+    click('[data-category="analysis"]');
     const search = page.querySelector('[data-search]');
     search.value = 'Community weekly';
     search.dispatchEvent(new dom.Event('input', { bubbles: true }));
+    expect(page.querySelector('[data-category="analysis"]').hasAttribute('hidden')).toBe(true);
+    expect(page.querySelector('[data-category="all"]').getAttribute('aria-pressed')).toBe('true');
     expect(page.querySelector('[data-case-id="community-weekly"]')).not.toBeNull();
     expect(page.querySelector('[data-case-id="report"]')).toBeNull();
+
+    search.value = 'No such case';
+    search.dispatchEvent(new dom.Event('input', { bubbles: true }));
+    expect(page.querySelectorAll('[data-category]:not([hidden])')).toHaveLength(1);
+    expect(page.querySelector('.inspiration-empty')).not.toBeNull();
+});
+
+test('keeps language controls beside the tabs and restores categories when all languages are enabled', async () => {
+    dom.inspirationAPI.getCommunityCatalog = async () => [
+        { ...makeEntry('english-gallery', 'image', 'Gallery'), languages: ['en-US'] }
+    ];
+    await mount();
+    const rows = page.querySelector('.inspiration-toolbar');
+    expect(rows.querySelector('[data-category="all"]')).not.toBeNull();
+    expect(rows.querySelector('[data-language-mode="current"]')).not.toBeNull();
+    expect(rows.querySelector('[data-search]')).toBeNull();
+    click('[data-category="analysis"]');
+    click('[data-language-mode="current"]');
+    expect(page.querySelector('[data-category="analysis"]').hasAttribute('hidden')).toBe(true);
+    expect(page.querySelector('[data-category="all"]').getAttribute('aria-pressed')).toBe('true');
+    expect(page.querySelector('[data-case-id="english-gallery"]')).not.toBeNull();
+    click('[data-language-mode="all"]');
+    expect(page.querySelector('[data-category="analysis"]').hasAttribute('hidden')).toBe(false);
 });
 
 test('keeps builtin cases working when the community catalog is unavailable', async () => {
@@ -470,13 +514,11 @@ test('shows the installed version with a manual update action in the community d
     );
 });
 
-test('renders a title-only catalog header without extra copy', async () => {
+test('renders the localized title and subtitle in the catalog header', async () => {
     await mount();
     const heading = page.querySelector('.inspiration-heading');
-    expect(heading).not.toBeNull();
     expect(heading.querySelector('h1').textContent).toBe('Inspiration');
-    // 上部内容精简：不渲染眉题/副标题/计数徽标
-    expect(page.querySelector('.inspiration-eyebrow')).toBeNull();
-    expect(page.querySelector('.inspiration-count')).toBeNull();
-    expect(page.textContent).not.toContain('curated cases');
+    expect(heading.querySelector('.inspiration-subtitle').textContent).toBe(
+        'Explore real examples and make something of your own.'
+    );
 });

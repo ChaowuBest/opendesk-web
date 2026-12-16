@@ -5,6 +5,7 @@ import {
     type RepetitionVerdict
 } from '../../../main/aikernel/harnesses/chat/repetition-detector.js';
 import { findTruncationPoint } from '../../../main/aikernel/harnesses/chat/repetition-truncation.js';
+import { AssistantMessage, ToolCall, ToolCallMessagePart } from '../../../main/aikernel/messages.js';
 
 /**
  * 按流式分片喂入：每次只把「累积到当前」的文本交给检测器，
@@ -457,7 +458,7 @@ describe('deadloop harness 钩子：命中后退化为中断并给出回滚位�
         expect(action.operation).toBe('interrupt');
         if (action.operation !== 'interrupt') return;
         expect(action.reason).toBe('repetition');
-        expect(action.message).toContain('重复循环');
+        expect(action.message).toContain('repetition loop');
         expect(action.rollback).toBeDefined();
         expect(action.rollback!.partIndex).toBe(0);
         expect(action.rollback!.keepChars).toBeLessThan(part.content.length);
@@ -770,5 +771,225 @@ describe('RepetitionDetector: 行级指标 M3', () => {
         const text = makeRepeatedConsoleLog(40);
         expect(text.length).toBeGreaterThan(10000);
         expect(feedAsStream(new RepetitionDetector(), text, 512)).toBeNull();
+    });
+});
+
+/** ASCII 框图：框线 + 整排名对齐空格，正文各不相同。 */
+function makeAsciiPanel(title: string, rows: string[]): string {
+    const width = 73;
+    const cell = (text: string) => {
+        const padding = Math.max(0, width - [...text].length - 4);
+        return `│  ${text}${' '.repeat(padding)}│`;
+    };
+    return [
+        '```',
+        `┌${'─'.repeat(width)}┐`,
+        `│${title}${' '.repeat(Math.max(0, width - title.length))}│`,
+        `├${'─'.repeat(width)}┤`,
+        ...rows.map((row) => (row ? cell(row) : `│${' '.repeat(width)}│`)),
+        `└${'─'.repeat(width)}┘`,
+        '```'
+    ].join('\n');
+}
+
+describe('RepetitionDetector: 排版噪声不得触发（历史误报回归）', () => {
+    test('ASCII 框图报告（框线 + 对齐空格）不判为复读', () => {
+        const text = [
+            makeAsciiPanel('性能总结', [
+                '问题：STUN+DHT方案到底有多慢？',
+                '',
+                '📊 首次连接时间:',
+                '   • 理想网络：3-5秒',
+                '   • 一般网络：5-8秒',
+                '   • 中国网络：8-15秒',
+                '   • 最差情况：15-30秒（需要TURN降级）',
+                '',
+                '📊 二次连接时间（有缓存）:',
+                '   • 理想情况：500ms-2秒',
+                '   • 一般情况：1-3秒'
+            ]),
+            makeAsciiPanel('用户体验优化方案', [
+                '优化1: 二维码扫码（推荐）',
+                '耗时：5-10秒',
+                '优点：几乎零输入，体验最佳',
+                '',
+                '优化2: 剪贴板同步',
+                '设备A: 点击"复制连接码"',
+                '设备B: 点击"从剪贴板粘贴"',
+                '耗时：10-20秒',
+                '',
+                '优化3: 简化连接码',
+                '使用纯数字：1234-5678-9012'
+            ]),
+            makeAsciiPanel('用户提示文案', [
+                '连接码生成页面:',
+                '⚠️ 重要提示',
+                '   • 连接码有效期：60分钟',
+                '   • 请保持应用在前台运行',
+                '   • 网络变化后需要重新生成连接码',
+                '   • 建议对方在5分钟内完成连接',
+                '',
+                '[✓ 我已知晓]  [生成连接码]'
+            ])
+        ].join('\n\n');
+
+        expect(text.length).toBeGreaterThan(REPETITION_CONSTANTS.m1Window);
+        // 修复前这段文本的 distinct-8gram 会跌到 0.17~0.24，被误判成退化循环。
+        expect(feedAsStream(new RepetitionDetector(), text, 128)).toBeNull();
+    });
+
+    test('对齐表格里大量短单元格不判为复读', () => {
+        const rows = Array.from({ length: 60 }, (_, i) => {
+            const state = ['pending', 'running', 'ready'][i % 3];
+            return `| ${String(i + 1).padStart(3, '0')} | ${state.padEnd(8)} | Awaiting approval from the maintainer. |`;
+        });
+        const text = `| ID | State | Notes |\n| --- | --- | --- |\n${rows.join('\n')}`;
+        expect(text.length).toBeGreaterThan(REPETITION_CONSTANTS.m1Window);
+        expect(feedAsStream(new RepetitionDetector(), text, 128)).toBeNull();
+    });
+});
+
+describe('RepetitionDetector: 流结束时的尾部判定', () => {
+    test('末尾不足一个检查区间的多份复读由 flush 判定', () => {
+        const piece = makeNormalReasoning(60).slice(0, 2000);
+        const text = piece.repeat(5);
+        const detector = new RepetitionDetector();
+        for (let end = 256; end < text.length; end += 256) {
+            // 尾部之前都推进不到完整的判定点，feed 应当保持沉默
+            expect(detector.feed(text.slice(0, end))).toBeNull();
+        }
+        expect(detector.flush(text)).toMatchObject({ metric: 'm4' });
+    });
+
+    test('flush 对正常长文本保持静默', () => {
+        const text = makeNormalReasoning(450);
+        const detector = new RepetitionDetector();
+        for (let end = 256; end < text.length; end += 256) detector.feed(text.slice(0, end));
+        expect(detector.flush(text)).toBeNull();
+    });
+
+    test('flush 后的继续输入不会重复计数', () => {
+        const text = makeNormalReasoning(120);
+        const detector = new RepetitionDetector();
+        for (let end = 256; end <= text.length; end += 256) detector.feed(text.slice(0, end));
+        expect(detector.flush(text)).toBeNull();
+        // 同一段文本再 flush 一次不应凭空产生判定
+        expect(detector.flush(text)).toBeNull();
+        expect(feedAsStream(detector, text, 512)).toBeNull();
+    });
+});
+
+describe('RepetitionDetector: 两份逐字相同的超长副本', () => {
+    test('整段分析被原样复述一遍时由两份副本证据命中', () => {
+        const unit = makeNormalReasoning(100);
+        expect(unit.length).toBeGreaterThan(8192);
+        const text = unit + unit;
+        const detector = new RepetitionDetector();
+        // 第二份还在输出时无法逐字比对，流式阶段保持沉默
+        expect(feedAsStream(detector, text, 512)).toBeNull();
+        // 流结束时的收尾检查才发现整段被复述
+        expect(detector.flush(text)).toMatchObject({ metric: 'm2', verifiedKeep: unit.length });
+    });
+
+    test('单行纯数据长串重复两份不算复读', () => {
+        const data = Array.from({ length: 300 }, (_, i) => createHash('sha256').update(`dump:${i}`).digest('hex')).join(
+            ''
+        );
+        const detector = new RepetitionDetector();
+        feedAsStream(detector, data + data, 512);
+        expect(detector.flush(data + data)).toBeNull();
+    });
+
+    test('两份副本之间有标题分隔时不判定', () => {
+        const unit = makeNormalReasoning(100);
+        const text = `## Baseline\n\n${unit}\n\n## Confirmed output\n\n${unit}`;
+        const detector = new RepetitionDetector();
+        feedAsStream(detector, text, 512);
+        expect(detector.flush(text)).toBeNull();
+    });
+});
+
+describe('AssistantMessage.truncateStreamPart: 截断范围', () => {
+    test('保留合并前已收口的工具调用，只丢弃同一分片里后续的 part', () => {
+        const message = new AssistantMessage([]);
+        const part = new ToolCallMessagePart();
+        part.toolcalls.push(new ToolCall(0, 'call-1', 'read_file', '{"path":"a.ts"}'));
+        message.content.push(part);
+        message.appendText('重复内容。'.repeat(600));
+
+        const discarded = message.truncateStreamPart(1, 10, 1);
+        expect(discarded).toBeGreaterThan(0);
+        expect(message.content.length).toBe(2);
+        expect(message.content[0].type).toBe('tool_call');
+        expect(message.content[1].type).toBe('text');
+    });
+
+    test('同一分片内位于循环之后的 part 仍被丢弃', () => {
+        const message = new AssistantMessage([]);
+        message.appendText('重复内容。'.repeat(600));
+        // 插入一个工具调用，让随后的正文另起一个 part
+        const between = new ToolCallMessagePart();
+        between.toolcalls.push(new ToolCall(0, 'call-2', 'read_file', '{}'));
+        message.content.push(between);
+        message.appendText('跟在循环之后的内容');
+        expect(message.content.length).toBe(3);
+
+        message.truncateStreamPart(0, 10, 0);
+        expect(message.content.length).toBe(1);
+        expect(message.content[0].type).toBe('text');
+    });
+});
+
+describe('RepetitionDetector: 收尾检查的幂等性与归一化召回', () => {
+    test('同一个 part 被多次收尾检查后，表格保护状态不被清空', () => {
+        const table = `Here are the records.\n\n${makeMarkdownTable(600)}`;
+        const snapshot = table.slice(0, 20000);
+        const detector = new RepetitionDetector();
+        const rows = () => (detector as unknown as { structuredRows: { tableColumns: number } }).structuredRows;
+
+        expect(detector.feed(snapshot)).toBeNull();
+        expect(rows().tableColumns).toBe(3);
+
+        // 多轮请求会对同一个 part 反复收尾：重复扫描同一段不能把表格状态清掉
+        expect(detector.flush(snapshot)).toBeNull();
+        expect(rows().tableColumns).toBe(3);
+        expect(detector.flush(snapshot)).toBeNull();
+        expect(rows().tableColumns).toBe(3);
+
+        expect(feedAsStream(detector, `${table}\n\nAll records are listed above.`, 512)).toBeNull();
+    });
+
+    test('同一张 ASCII 框图反复输出仍判为复读（归一化不掩盖真实重复）', () => {
+        const block = makeAsciiPanel('性能总结', [
+            '问题：STUN+DHT方案到底有多慢？',
+            '📊 首次连接时间: 3-5秒',
+            '📊 二次连接时间（有缓存）: 500ms-2秒'
+        ]);
+        expect(feedAsStream(new RepetitionDetector(), block.repeat(8), 128)).not.toBeNull();
+    });
+
+    test('引用用户长文后再分析不判为复读', () => {
+        const doc = makeNormalReasoning(120);
+        const text = `> 用户提供的文档：\n\n${doc}\n\n以上是原文。我的分析如下：\n\n${doc.slice(0, 3000)}`;
+        expect(feedAsStream(new RepetitionDetector(), text, 512)).toBeNull();
+        expect(new RepetitionDetector().flush(text)).toBeNull();
+    });
+});
+
+describe('RepetitionDetector: 长段落的两份副本', () => {
+    test('每行几百字符的整段复述也能被收尾检查命中', () => {
+        const body = Array.from(
+            { length: 24 },
+            (_, i) =>
+                `段落 ${i}：` +
+                Array.from({ length: 24 }, (_, k) => `条目 ${i}-${k} 的数值为 ${i * 31 + k * 7}。`).join('')
+        ).join('\n');
+        const unit = `${body}\n`;
+        expect(unit.length).toBeGreaterThan(8192);
+        const text = unit + unit;
+
+        const detector = new RepetitionDetector();
+        expect(feedAsStream(detector, text, 512)).toBeNull();
+        expect(detector.flush(text)).toMatchObject({ metric: 'm2', verifiedKeep: unit.length });
     });
 });

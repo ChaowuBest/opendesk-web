@@ -192,7 +192,7 @@ function isZh(): boolean {
 const T: Record<string, { zh: string; en: string }> = {
     tabDashboard: { zh: '实时状态', en: 'Dashboard' },
     tabConsole: { zh: '策略控制台', en: 'Policy Console' },
-    tabConfig: { zh: '设置', en: 'Config' },
+    tabConfig: { zh: '引擎配置', en: 'Engine Configuration' },
     consoleUnreachable: { zh: '策略控制台不可用', en: 'Policy console unreachable' },
     consoleUnreachableHint: {
         zh: '请确认安全分析引擎服务已启动（HTTP 服务）',
@@ -448,11 +448,8 @@ const STYLE = `
 :where(button, input, select, textarea, option, optgroup) { font-family: inherit; }
 :host {
     display: block; width: 100%; height: 100%; overflow: hidden;
-    /* 配色与设置面板（任务设置等页签）共用同一套取值：
-       底色 F5F4F2 暖灰、卡片纯白 + 可见边框 E7E5E2、主色 DF4436 品牌红。
-       此前这里是 iOS 风格（冷灰 f5f5f7 / #DF4436 蓝 / 半透明白卡），
-       嵌在设置面板里与相邻页签明显不是一套视觉语言。 */
-    --ag-bg: #F5F4F2;
+    /* 应用壳同步主题；页面底色使用与设置内容区相同的主题变量。 */
+    --ag-bg: var(--od-bg);
     --ag-card-bg: #FFFFFF;
     --ag-modal-bg: #FFFFFF;
     --ag-card-border: #E7E5E2;
@@ -501,8 +498,8 @@ const STYLE = `
     --yellow: #D9A23A;
     --green: #1F9D66;
     --muted: #8A8580;
-    --card-bg: #FFFFFF;
-    --border: #E7E5E2;
+    --card-bg: var(--ag-card-bg);
+    --border: var(--ag-card-border);
     color-scheme: light;
     background: var(--ag-bg);
     color: var(--ag-text);
@@ -515,10 +512,9 @@ const STYLE = `
        此前这里是 iOS 蓝 + 近黑，亮色改成品牌红后两套就错位了——
        同一个类在亮色下是红底红边，深色下文字色仍取 --ag-accent(蓝)，
        出现「红底蓝字」。 */
-    --ag-bg: #1F1C1A;
-    --ag-card-bg: #2A2623;
-    --ag-modal-bg: #2A2623;
-    --ag-card-border: #3B342F;
+    --ag-card-bg: #2A2826;
+    --ag-modal-bg: #2A2826;
+    --ag-card-border: #3B3835;
     --ag-text: #EFEDEA;
     --ag-text-secondary: #D5D1CB;
     --ag-text-tertiary: #8A8580;
@@ -530,9 +526,9 @@ const STYLE = `
     --ag-green: #4FBE8B;
     --ag-orange: #D9A23A;
     --ag-input-bg: rgba(255,255,255,.06);
-    --ag-input-border: #3B342F;
+    --ag-input-border: var(--ag-card-border);
     --ag-input-focus-ring: rgba(232,86,63,.32);
-    --ag-divider: #332D29;
+    --ag-divider: #33302D;
     --ag-code-bg: rgba(255,255,255,.06);
     --ag-danger-bg: rgba(244,112,92,.12);
     --ag-danger-border: rgba(244,112,92,.26);
@@ -554,8 +550,6 @@ const STYLE = `
     --yellow: #C9A227;
     --green: #4FBE8B;
     --muted: #8A8580;
-    --card-bg: #2A2623;
-    --border: #3B342F;
     color-scheme: dark;
 }
 *, *::before, *::after { box-sizing: border-box; }
@@ -565,7 +559,7 @@ const STYLE = `
 .ag-tabs {
     display: flex; align-items: flex-end;
     border-bottom: 1px solid var(--ag-divider);
-    padding: 20px 20px 0;
+    padding: 8px 22px 0;
     background: transparent;
 }
 .ag-tab {
@@ -575,22 +569,21 @@ const STYLE = `
 }
 .ag-tab:hover { color: var(--ag-text); }
 .ag-tab.active { color: var(--ag-accent); border-bottom-color: var(--ag-tab-active-border); }
-.ag-panel { flex: 1; overflow: auto; padding: 20px; }
+.ag-panel {
+    flex: 1; overflow: auto; padding: 16px 22px;
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--ag-text) 22%, transparent) transparent;
+}
 .ag-panel.hidden { display: none; }
-/* 策略控制台页：整页 iframe 内嵌，panel 不滚动不失padding，滚动交给 console 自身 */
+/* 策略控制台页的滚动由自身 iframe 管理。 */
 #ag-console { overflow: hidden; padding: 0; }
 
 /* Cards & Sections */
 .ag-card {
-    /* 与 .sp-section-card 对齐：纯白、1px 实色边框、12px 圆角、无毛玻璃。
-       原来是半透明白 + backdrop blur（叠在冷灰上做 iOS 质感），
-       换成暖灰底后这层模糊没有意义，还会让白色显得发灰。 */
     background: var(--ag-card-bg);
     border-radius: 12px; border: 1px solid var(--ag-card-border);
-    box-shadow: 0 1px 2px rgba(0,0,0,.03);
     padding: 14px; margin-bottom: 16px;
 }
-:host([data-theme="dark"]) .ag-card { box-shadow: 0 4px 12px rgba(0,0,0,.25); }
 .ag-section-title {
     font-size: var(--fs-base); font-weight: 600; color: var(--ag-text-heading);
     margin: 0 0 14px; display: flex; align-items: center; gap: 8px;
@@ -2146,8 +2139,8 @@ class AgentGateEntryWidget extends HTMLElement {
     }
 
     async _init() {
-        // 页签顺序：设置 → 实时状态 → 策略控制台。
-        // 「设置」放最左并作为默认页：该页面已迁入设置面板的「安全中心」，
+        // 页签顺序：引擎配置 → 实时状态 → 策略控制台。
+        // 「引擎配置」放最左并作为默认页：该页面已迁入设置面板的「安全中心」，
         // 用户从设置入口进来时先看到配置项，而不是实时状态表格。
         //
         // 例外：从浮窗「查看详情」跳转进来时（highlightEventId 已在 URL hash 或

@@ -481,7 +481,7 @@ export function registerEmbeddedOpenDeskOffice(): void {
             if (!runtime.isTrustedUrl(target.getURL())) return false;
             const host = await loadEditorHost(runtime);
             host.activateContents(target);
-            officeTaskSessions.bind(kind, taskId, filePath, target);
+            officeTaskSessions.bind(kind, taskId, path.resolve(filePath), target);
             return true;
         }
     );

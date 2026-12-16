@@ -102,7 +102,7 @@ test('saves through system API, blocks concurrent changes, and rolls back on fai
         'error',
         expect.any(String),
         'Start OpenDesk at login',
-        'Unable to read or change startup settings. Please try again.'
+        'Could not change the startup setting. Please try again.'
     );
     expect(p.querySelector('#launch-at-login-status').textContent).toBe('');
 });
@@ -123,7 +123,94 @@ test('shows system refusal instead of claiming a successful enable', async () =>
         'error',
         expect.any(String),
         'Start OpenDesk at login',
-        'The system did not apply this change. Check startup permissions in system settings.'
+        'OpenDesk is still set not to start at login. Check your system startup settings.'
+    );
+});
+
+test.each([
+    ['windows-disabled', 'Startup is off for OpenDesk in Windows. Turn it on in Settings → Apps → Startup.'],
+    ['windows-not-found', 'No startup entry was found for this copy of OpenDesk. Try turning it on again.'],
+    [
+        'windows-other-entry',
+        'A different startup entry was found for OpenDesk. Check Settings → Apps → Startup in Windows.'
+    ],
+    [
+        'windows-unverified',
+        'OpenDesk is listed, but its startup status could not be confirmed. Check Settings → Apps → Startup in Windows.'
+    ],
+    [undefined, 'OpenDesk is still set to start at login. Turn it off in your system startup settings.']
+] as const)('explains a failed toggle with reason %s', async (reason, message) => {
+    const enabled = reason === undefined;
+    nativeStartup({ getLaunchAtLogin: () => ({ supported: true, enabled, reason }) });
+    const p = panel();
+    await settle();
+    expect(sendNotification).not.toHaveBeenCalled();
+    const input = p.querySelector('#launch-at-login');
+    input.checked = !enabled;
+    input.dispatchEvent(new Event('change'));
+    await settle();
+    expect(input.checked).toBe(enabled);
+    expect(sendNotification).toHaveBeenCalledTimes(1);
+    expect(sendNotification).toHaveBeenCalledWith('error', expect.any(String), 'Start OpenDesk at login', message);
+});
+
+test.each([true, false])('warns after disabling only if another entry is enabled (%s)', async (otherEntryEnabled) => {
+    let enabled = true;
+    nativeStartup({
+        getLaunchAtLogin: () => ({
+            supported: true,
+            enabled,
+            otherEntryEnabled,
+            reason: enabled ? undefined : 'windows-other-entry'
+        }),
+        setLaunchAtLogin: (next) => {
+            enabled = next;
+        }
+    });
+    const p = panel();
+    await settle();
+    const input = p.querySelector('#launch-at-login');
+    const status = p.querySelector('#launch-at-login-status');
+    expect(status.hidden).toBe(true);
+    input.checked = false;
+    input.dispatchEvent(new Event('change'));
+    await settle();
+    expect(input.checked).toBe(false);
+    expect(status.hidden).toBe(!otherEntryEnabled);
+    if (otherEntryEnabled) {
+        expect(status.textContent).toContain('Another startup entry may still open OpenDesk');
+        expect(sendNotification).toHaveBeenCalledWith(
+            'warning',
+            expect.any(String),
+            'Start OpenDesk at login',
+            status.textContent
+        );
+    } else expect(sendNotification).not.toHaveBeenCalled();
+});
+
+test('unconfirmed Windows removal stays unknown and shows a verification error', async () => {
+    let changed = false;
+    nativeStartup({
+        getLaunchAtLogin: () =>
+            changed
+                ? { supported: true, enabled: null, reason: 'windows-unverified' }
+                : { supported: true, enabled: true },
+        setLaunchAtLogin: () => {
+            changed = true;
+        }
+    });
+    const p = panel();
+    await settle();
+    const input = p.querySelector('#launch-at-login');
+    input.checked = false;
+    input.dispatchEvent(new Event('change'));
+    await settle();
+    expect(input.disabled).toBe(true);
+    expect(sendNotification).toHaveBeenCalledWith(
+        'error',
+        expect.any(String),
+        'Start OpenDesk at login',
+        expect.stringContaining('could not be confirmed')
     );
 });
 
@@ -164,7 +251,7 @@ test('read failure keeps the switch disabled and reports a localized error', asy
         'error',
         expect.any(String),
         'Start OpenDesk at login',
-        'Unable to read or change startup settings. Please try again.'
+        'Could not read the startup status. Reopen settings to try again.'
     );
     expect(p.querySelector('#launch-at-login-status').textContent).toBe('');
 });
@@ -278,7 +365,7 @@ test('Harmony read failure stays unknown but still allows opening system setting
         'error',
         expect.any(String),
         'Start OpenDesk at login',
-        'Unable to read or change startup settings. Please try again.'
+        'Could not read the startup status. Reopen settings to try again.'
     );
     p.querySelector('#launch-at-login-manage').click();
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -334,7 +421,7 @@ test('transport failure after delegation becomes unknown instead of restoring a 
         'error',
         expect.any(String),
         'Start OpenDesk at login',
-        'Unable to read or change startup settings. Please try again.'
+        'Could not confirm the change. Check whether OpenDesk is enabled in your system startup settings.'
     );
 });
 
