@@ -101,6 +101,24 @@ test('preview partition is persistent and shared between renderer and main proce
     expect(pageSource).not.toContain("'persist:opendesk-inspiration-preview'");
 });
 
+test('registers the default session image protocol once before the first main window loads', () => {
+    const main = readFileSync(new URL('../../../main/main.ts', import.meta.url), 'utf8');
+    const startup = main.slice(main.indexOf('async function startApplication'));
+    const ready = startup.indexOf('app.whenReady().then(');
+    const registration = startup.indexOf('registerInspirationImageProtocol();');
+    expect(ready).toBeGreaterThanOrEqual(0);
+    expect(registration).toBeGreaterThan(ready);
+    expect(registration).toBeLessThan(startup.indexOf('createWindow();'));
+    expect(startup.match(/registerInspirationImageProtocol\(\);/g)).toHaveLength(1);
+
+    const registry = readFileSync(new URL('../../../main/applications/registry_electron.ts', import.meta.url), 'utf8');
+    expect(registry).toMatch(
+        /export function registerInspirationImageProtocol\b[^{]*\{\s*protocol\.handle\(INSPIRATION_PREVIEW_SCHEME,\s*inspirationPreviewHandler/
+    );
+    // webview 的独立 session 另行注册，默认 session 不应在后续初始化时重复注册。
+    expect(registry.match(/^\s*protocol\.handle\(INSPIRATION_PREVIEW_SCHEME,/gm)).toHaveLength(1);
+});
+
 test('registers the preview protocol on the webview partition session', () => {
     // 全局 protocol.handle 只作用于默认 session；预览 webview 使用独立 partition（独立 session），
     // 不在其上注册的话 inspiration-preview:// 会被当作外部协议抛给操作系统（系统弹“选择打开方式”）

@@ -732,6 +732,10 @@ export class InspirationPage extends HTMLElement {
                     const image = document.createElement('img');
                     image.className = 'inspiration-preview-image';
                     image.alt = title;
+                    image.addEventListener('error', () => {
+                        if (revision !== this._previewRevision || !image.isConnected) return;
+                        this._renderPreviewFailure(stage, 'previewFailed');
+                    });
                     image.src = result.url;
                     stage.replaceChildren(image);
                     return;

@@ -50,7 +50,11 @@ import { registerInspirationIntegration } from './applications/inspiration/wirin
 import { registerInteractiveTerminalHandlers } from './applications/terminal/interactive/handlers.js';
 import { initializeRegistry, ApplicationRegistry, notifyWorkerSettingUpdate } from './applications/registry';
 import { createKernelRuntime } from './runtime/index.js';
-import { initializeRegistryProtocols, initializeProtocolHandlers } from './applications/registry_electron.js';
+import {
+    initializeRegistryProtocols,
+    initializeProtocolHandlers,
+    registerInspirationImageProtocol
+} from './applications/registry_electron.js';
 import {
     createElectronMainChannel,
     registerApplicationRegistryHandlers,
@@ -1780,6 +1784,7 @@ async function startApplication(): Promise<void> {
         registerNativeBridge();
         // 特性禁用状态是渲染进程首帧就要读的（sidebar/搜索按钮显隐），必须早于 createWindow
         registerFeaturesAPIHandlers();
+        registerInspirationImageProtocol();
 
         createWindow();
 

@@ -338,7 +338,7 @@ landing-page-v1.zip                     landing-page-v1.zip
 
 - `.html` 文件一律按运行态网页预览：主进程经自定义协议 `inspiration-preview` 把案例目录映射为可按相对路径加载的资源，页面用 `<webview>` 内嵌展示，脚本可以执行（如游戏类 HTML）。预览使用独立的持久化 partition（`persist:opendesk-inspiration-preview`）隔离站点数据，关闭 `nodeIntegration`、开启 `contextIsolation`，不开放 `allowpopups`；预览文档不接入 Electron/Node 能力。
 - Markdown 按富文本渲染，纯文本直接展示。CSV 以首行为固定表头，按逗号分列，支持引号内的逗号、换行和转义引号。单元格按文本展示，保留前导零，不执行公式。为限制渲染开销，最多解析前 100 万个字符，仅展示完整记录中的前 500 行数据和前 64 列，截断时显示提示。不能把源内容作为未经清理的 HTML 注入宿主页面。案例文件名和错误内容同样按文本渲染。
-- 图片通过案例预览协议加载。
+- 图片由主窗口中的 `<img>` 通过 `inspiration-preview` 协议加载。默认 session 的协议处理器在 Electron 就绪后、主窗口首次导航前注册。图片加载或解码失败时显示错误提示，用户可以重试。切换页签后忽略旧图片的错误事件。
 - PPTX、XLSX、DOCX 和 PDF 由内置 Office 控件预览。主进程核对案例声明、文件实际位置、格式和 64 MiB 大小上限。渲染层只在 Office 专用分区加载客户端自带的控件页面，使用 `mode=preview`。预览不绑定编辑任务，主进程拒绝预览会话提交文档。PDF 使用 Office 自带的 PDF.js 查看器。
 
 `web` 条目把本地网页服务内嵌到详情页。进入该预览时渲染层调用 `inspiration:startWebPreview`，主进程在 `127.0.0.1` 上选一个空闲端口启动 `interpreter` 与 `args` 指定的服务：环境变量注入 `HOST`、`PORT`，并替换 `args` 和 `previewUrl` 中的 `${HOST}`、`${PORT}`；服务就绪后按 `previewUrl` 以同样的 `<webview>` 展示。展示期间渲染层每 15 秒发送一次 `inspiration:heartbeatWebPreview`，主进程每 30 秒巡检，连续 5 分钟收不到心跳即回收该预览进程；切走预览页签时渲染层停止心跳。同一案例的同一条目复用仍在运行的服务。

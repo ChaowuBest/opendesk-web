@@ -140,6 +140,11 @@ export function initializeRegistryProtocols() {
     protocol.registerSchemesAsPrivileged([...schemes, ...openDeskOfficeMediaSchemes]);
 }
 
+/** 主窗口首次导航前注册默认 session 的图片协议。页面加载后再注册会导致 img 报 ERR_UNKNOWN_URL_SCHEME。 */
+export function registerInspirationImageProtocol(): void {
+    protocol.handle(INSPIRATION_PREVIEW_SCHEME, inspirationPreviewHandler);
+}
+
 /**
  * 注册协议 handlers
  * 在 app.whenReady() 之后调用
@@ -152,7 +157,6 @@ export function initializeProtocolHandlers() {
         protocol.handle(scheme, handler as any);
     }
     protocol.handle(EXTERNAL_APP_SCHEME, externalAppResourceHandler as any);
-    protocol.handle(INSPIRATION_PREVIEW_SCHEME, inspirationPreviewHandler as any);
     // 全局 protocol.handle 只作用于默认 session；预览 webview 使用独立 partition（独立 session），
     // 必须在同一 partition 的 session 上注册，否则 scheme 会被当作外部协议抛给操作系统
     // （系统弹“选择打开方式”对话框），预览无法加载案例资源

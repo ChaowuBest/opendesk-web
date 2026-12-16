@@ -357,6 +357,37 @@ test.each([
     expect(page.querySelector('webview').getAttribute('partition')).toBe(INSPIRATION_PREVIEW_PARTITION);
 });
 
+test('a broken PNG shows a retry, and a late image error cannot replace another tab', async () => {
+    const item = makeCase('report', 'analysis', 'Weekly report');
+    item.previewEntries.unshift({ type: 'file', path: 'preview/week.png', title: 'Chart', description: 'Chart' });
+    dom.inspirationAPI.listCases = async () => [item];
+    dom.inspirationAPI.getPreview = jest.fn(async (_caseId: string, assetPath: string) =>
+        assetPath.endsWith('.png')
+            ? { type: 'image', url: 'inspiration-preview://report/preview/week.png' }
+            : LIVE_PREVIEW
+    );
+    await mount();
+    click('[data-open="report"]');
+    await settle();
+    const first = page.querySelector('[data-preview-stage] img');
+    first.dispatchEvent(new dom.Event('error'));
+    expect(page.querySelector('[data-preview-stage] img')).toBeNull();
+    expect(page.querySelector('[data-preview-stage] [role="alert"]').textContent).toContain('Could not load');
+    click('[data-preview-retry]');
+    await settle();
+    expect(dom.inspirationAPI.getPreview).toHaveBeenCalledTimes(2);
+    expect(dom.inspirationAPI.getPreview).toHaveBeenLastCalledWith('report', 'preview/week.png');
+    const retry = page.querySelector('[data-preview-stage] img');
+    expect(retry).not.toBe(first);
+    expect(retry.getAttribute('alt')).toBe('Chart');
+    expect(page.querySelector('[data-preview-retry]')).toBeNull();
+    click('[data-preview="1"]');
+    await settle();
+    retry.dispatchEvent(new dom.Event('error'));
+    expect(page.querySelector('[data-preview-stage] webview').getAttribute('src')).toBe(LIVE_PREVIEW.url);
+    expect(page.querySelector('[data-preview-retry]')).toBeNull();
+});
+
 test('failed Office preparation shows a retry instead of opening an editor', async () => {
     const item = makeCase('report', 'analysis', 'Report');
     item.previewEntries = [{ type: 'file', path: 'note.docx', title: 'Word', description: 'Sample' }];
