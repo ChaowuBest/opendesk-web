@@ -6588,5 +6588,6 @@
     "renderer.sidebar.archiveTask": "Aufgabe archivieren",
     "renderer.sidebar.unarchiveTask": "Archivierung aufheben",
     "renderer.sidebar.archiveTaskSaveFailed": "Die Änderung am Archiv konnte nicht gespeichert werden.",
-    "renderer.sidebar.archiveTaskBusy": "Die Aufgabe läuft. Archivieren Sie sie nach dem Ende."
+    "renderer.sidebar.archiveTaskBusy": "Die Aufgabe läuft. Archivieren Sie sie nach dem Ende.",
+    "renderer.sidebar.archiveTaskUnavailable": "${action}. ${reason}"
 }

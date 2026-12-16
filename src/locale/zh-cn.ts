@@ -2653,6 +2653,7 @@ export const zhCn: Record<string, string> = {
     'renderer.sidebar.unarchiveTask': '取消归档',
     'renderer.sidebar.archiveTaskSaveFailed': '无法保存归档变更。',
     'renderer.sidebar.archiveTaskBusy': '任务运行中，结束后才能归档。',
+    'renderer.sidebar.archiveTaskUnavailable': '${action}，${reason}',
     'renderer.sidebar.taskMoreActions': '更多操作',
     'renderer.sidebar.pinTaskSaveFailed': '无法保存置顶变更。',
     'renderer.sidebar.pinTaskLoadFailed': '无法加载置顶任务。请重新打开应用后再批量删除。',

@@ -94,6 +94,7 @@ const HISTORY_ICON_PATHS = {
     archive:
         '<rect x="3.5" y="4.5" width="17" height="4.5" rx="1.3"/>' +
         '<path d="M5 9v9.2a1.8 1.8 0 0 0 1.8 1.8h10.4a1.8 1.8 0 0 0 1.8-1.8V9M10 13h4"/>',
+    unarchive: '<path d="M4 11v8a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-8M4 12h4l1 3h6l1-3h4M12 11V3m-4 4 4-4 4 4"/>',
     // 垂直三点：与置顶按钮并排，点击后弹出与右键相同的任务菜单。
     // 用圆点填充而非描边，12/19/5 三个 cy 的间距按 14px 下可辨认的极限取值。
     more: '<circle cx="12" cy="5" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.6" fill="currentColor" stroke="none"/>'
@@ -3414,9 +3415,13 @@ class SideBar extends HTMLElement {
         const status = getSidebarTaskStatus(task);
         const unread = this._getUnreadResultStamp(task) !== undefined;
         const pinLabel = escapeHtml(this._t(pinned ? 'renderer.sidebar.unpinTask' : 'renderer.sidebar.pinTask'));
+        const archived = this._archivedTaskIds.has(task.task_id);
+        const archiveLabel = escapeHtml(
+            this._t(archived ? 'renderer.sidebar.unarchiveTask' : 'renderer.sidebar.archiveTask')
+        );
         // 三点按钮的入口文案：与右键同一套菜单，这里只描述动作
         const moreLabel = escapeHtml(this._t('renderer.sidebar.taskMoreActions'));
-        const showPin = !this._multiSelect;
+        const showActions = !this._multiSelect;
         const resultIcon = this._multiSelect
             ? `<span class="sb-multi-checkbox${this._multiSelectIds.has(task.task_id) ? ' is-checked' : ''}" aria-hidden="true">${historyIcon('success')}</span>`
             : taskStatusIcon(status, {
@@ -3437,14 +3442,12 @@ class SideBar extends HTMLElement {
                     <div class="sb-task-meta">
                         ${this._browserActiveTaskIds.has(task.task_id) ? historyIcon('globe', 'sidebar-browser-icon') : ''}
                         ${
-                            showPin
+                            showActions
                                 ? `<button type="button" class="sb-history-pin" data-pin-task="${taskId}" aria-pressed="${pinned}"
-                            title="${pinLabel}" aria-label="${pinLabel}">${historyIcon('pin')}</button>`
-                                : ''
-                        }
-                        ${
-                            showPin
-                                ? `<button type="button" class="sb-history-more" data-task-menu="${taskId}"
+                            title="${pinLabel}" aria-label="${pinLabel}">${historyIcon('pin')}</button>
+                            <button type="button" class="sb-history-archive" data-archive-task="${taskId}" aria-pressed="${archived}"
+                            title="${archiveLabel}" aria-label="${archiveLabel}">${historyIcon(archived ? 'unarchive' : 'archive')}</button>
+                            <button type="button" class="sb-history-more" data-task-menu="${taskId}"
                             title="${moreLabel}" aria-label="${moreLabel}" aria-haspopup="menu">${historyIcon('more')}</button>`
                                 : ''
                         }
@@ -3857,6 +3860,34 @@ class SideBar extends HTMLElement {
                 void this._togglePinnedTask(button.dataset.pinTask, button.getAttribute('aria-pressed') !== 'true');
             });
         });
+        const archiveButtons = container.querySelectorAll('[data-archive-task]');
+        if (archiveButtons.length) {
+            const busy = busyTaskRoots(this.taskList, this._waitingTaskIds);
+            archiveButtons.forEach((button) => {
+                const taskId = button.dataset.archiveTask;
+                const archived = button.getAttribute('aria-pressed') === 'true';
+                if (!archived && busy.has(taskId)) {
+                    // 禁用原因要同时落到 title 和 aria-label：只有 title 时读屏只会念出
+                    // 「归档任务，不可用」，用户无从知道为什么点不了（右键菜单那条路径
+                    // 已同时给出 aria-disabled 与 hint）。原生 disabled 已自带 aria-disabled 语义。
+                    const reason = this._t('renderer.sidebar.archiveTaskBusy');
+                    button.disabled = true;
+                    button.title = reason;
+                    button.setAttribute(
+                        'aria-label',
+                        this._t('renderer.sidebar.archiveTaskUnavailable', {
+                            action: this._t('renderer.sidebar.archiveTask'),
+                            reason
+                        })
+                    );
+                    return;
+                }
+                button.addEventListener('click', (event) => {
+                    event.stopPropagation();
+                    void this._toggleArchivedTask(taskId, !archived);
+                });
+            });
+        }
         // 三点按钮：与任务行右键弹出同一份菜单，只是锚点改成按钮自身的位置
         container.querySelectorAll('[data-task-menu]').forEach((button) => {
             button.addEventListener('click', (event) => {
@@ -4076,12 +4107,10 @@ class SideBar extends HTMLElement {
                 [...groupsContainer.querySelectorAll('.task-item')].find(
                     (item) => item.dataset.task_id === previousRow.dataset.task_id
                 );
-            const control = focused?.matches?.('button.sb-task-name, [data-pin-task]');
-            const nextFocus = control
-                ? row?.querySelector(focused.matches('[data-pin-task]') ? '[data-pin-task]' : 'button.sb-task-name')
-                : focused === previousRow
-                  ? row
-                  : null;
+            const control = ['button.sb-task-name', '[data-pin-task]', '[data-archive-task]', '[data-task-menu]'].find(
+                (selector) => focused?.matches?.(selector)
+            );
+            const nextFocus = control ? row?.querySelector(control) : focused === previousRow ? row : null;
             nextFocus?.focus({ preventScroll: true });
         }
         if (sameView) this._transitionHistoryBranches(groupsContainer, previousBranches, animateSubtaskExpansion);

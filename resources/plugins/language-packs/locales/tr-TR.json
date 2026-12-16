@@ -6588,5 +6588,6 @@
     "renderer.sidebar.archiveTask": "Görevi arşivle",
     "renderer.sidebar.unarchiveTask": "Görevin arşivini kaldır",
     "renderer.sidebar.archiveTaskSaveFailed": "Arşivdeki değişiklik kaydedilemedi.",
-    "renderer.sidebar.archiveTaskBusy": "Görev çalışıyor. Bittiğinde arşivleyebilirsiniz."
+    "renderer.sidebar.archiveTaskBusy": "Görev çalışıyor. Bittiğinde arşivleyebilirsiniz.",
+    "renderer.sidebar.archiveTaskUnavailable": "${action}. ${reason}"
 }

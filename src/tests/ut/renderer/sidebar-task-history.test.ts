@@ -438,13 +438,24 @@ describe('sidebar task history', () => {
         await sidebar._pinnedTasksLoadPromise;
         expect(mainProcessView.favorited_tasks).toEqual(['pinned']);
 
-        await sidebar._toggleArchivedTask('pinned');
+        const archive = sidebar.querySelector('[data-archive-task="pinned"]');
+        expect(archive.getAttribute('aria-label')).toBe('归档任务');
+        expect(archive.getAttribute('aria-pressed')).toBe('false');
+        archive.click();
+        await sidebar._pinnedTasksToggleSettled();
 
         expect(mainProcessView.archived_tasks).toEqual(['pinned']);
         expect(mainProcessView.favorited_tasks).toEqual([]);
         expect(sidebar.querySelector('[data-group-id="pinned"] [data-task_id="pinned"]')).toBeNull();
         const archivedGroup = sidebar.querySelector('[data-group-id="archived"]');
-        expect(archivedGroup.querySelector('[data-task_id="pinned"]')).not.toBeNull();
+        archivedGroup.querySelector('.sb-date-title').click();
+        const restore = sidebar.querySelector('[data-group-id="archived"] [data-archive-task="pinned"]');
+        expect(restore.getAttribute('aria-label')).toBe('取消归档');
+        expect(restore.getAttribute('aria-pressed')).toBe('true');
+        expect(restore.querySelector('svg').innerHTML).not.toBe(archive.querySelector('svg').innerHTML);
+        restore.click();
+        await sidebar._pinnedTasksToggleSettled();
+        expect(mainProcessView.archived_tasks).toEqual([]);
     });
 
     test('右键菜单在置顶下方提供归档项，归档任务显示取消归档', async () => {
@@ -480,6 +491,13 @@ describe('sidebar task history', () => {
         });
         sidebar.reloadTaskList();
 
+        const archiveButton = sidebar.querySelector('[data-archive-task="busy"]');
+        expect(archiveButton.disabled).toBe(true);
+        // 禁用原因必须同时进 title 和 aria-label：只写 title 时读屏只会念「归档任务，不可用」，
+        // 用户无从知道为什么点不了（右键菜单那条路径已同时给出 aria-disabled + hint）。
+        // 行内按钮自身是原生 <button disabled>，禁用语义已由元素承载，不重复写 aria-disabled。
+        expect(archiveButton.getAttribute('title')).toBe('任务运行中，结束后才能归档。');
+        expect(archiveButton.getAttribute('aria-label')).toBe('归档任务，任务运行中，结束后才能归档。');
         sidebar._showContextMenu(0, 0, 'busy');
         const archiveItem = sidebar.querySelector('#task-context-menu [data-action="archive"]');
         expect(archiveItem.hasAttribute('disabled')).toBe(true);
@@ -1096,7 +1114,7 @@ describe('sidebar task history', () => {
             // 后面再挂任何东西都会把时间挤出右边缘、各行时间不再共线。
             const timestamp = meta.lastElementChild;
             expect(timestamp?.classList.contains('sb-task-time')).toBe(true);
-            // 钉子仍排在三点的前面（中间多出的三点按钮见下一条断言）
+            // 钉子仍排在三点的前面（中间的归档按钮见下方用例）
             const pin = row.querySelector('[data-pin-task]');
             const more = row.querySelector('[data-task-menu]');
             expect([...meta.children].indexOf(pin)).toBeLessThan([...meta.children].indexOf(more));
@@ -1114,23 +1132,25 @@ describe('sidebar task history', () => {
         expect(globe).not.toBeNull();
         // 留在 .sb-task-row-main 里就会吃到行内 9px gap，图标之间显得空旷
         expect(globe.parentElement).toBe(meta);
-        // 多选态下 showPin 为 false、置顶按钮整个不渲染，直接 previousElementSibling 会 null 解引用
+        // 多选态下 showActions 为 false、置顶按钮整个不渲染，直接 previousElementSibling 会 null 解引用
         const pin = meta.querySelector('[data-pin-task]');
         expect(pin).not.toBeNull();
         expect(pin.previousElementSibling).toBe(globe);
     });
 
-    test('renders a more-actions button right after the pin that opens the same menu as right-click', () => {
+    test('renders a more-actions button right after the archive button that opens the same menu as right-click', () => {
         setupHistory();
         const row = sidebar.querySelector('.sb-task-row[data-task_id="root"]');
         const meta = row.querySelector('.sb-task-meta');
         const pin = meta.querySelector('[data-pin-task]');
         const more = row.querySelector('[data-task-menu]');
 
-        // 需求：三点紧跟钉子，且都在 meta 区里（与时间同一行、同一套 gap）
+        // 需求：归档位于钉子和三点之间，且都在 meta 区里（与时间同一行、同一套 gap）
         expect(more).not.toBeNull();
         expect(more.parentElement).toBe(meta);
-        expect(pin.nextElementSibling).toBe(more);
+        const archive = meta.querySelector('[data-archive-task="root"]');
+        expect(pin.nextElementSibling).toBe(archive);
+        expect(archive.nextElementSibling).toBe(more);
         // 入口要能被读屏和键盘识别：这是该行唯一不依赖右键的菜单入口
         expect(more.getAttribute('aria-haspopup')).toBe('menu');
         expect(more.getAttribute('aria-label')).toBeTruthy();

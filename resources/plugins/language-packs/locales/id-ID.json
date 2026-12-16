@@ -6588,5 +6588,6 @@
     "renderer.sidebar.archiveTask": "Arsipkan tugas",
     "renderer.sidebar.unarchiveTask": "Batalkan pengarsipan tugas",
     "renderer.sidebar.archiveTaskSaveFailed": "Perubahan pada arsip tidak dapat disimpan.",
-    "renderer.sidebar.archiveTaskBusy": "Tugas sedang berjalan. Arsipkan setelah selesai."
+    "renderer.sidebar.archiveTaskBusy": "Tugas sedang berjalan. Arsipkan setelah selesai.",
+    "renderer.sidebar.archiveTaskUnavailable": "${action}. ${reason}"
 }

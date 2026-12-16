@@ -6588,5 +6588,6 @@
     "renderer.sidebar.archiveTask": "タスクをアーカイブ",
     "renderer.sidebar.unarchiveTask": "アーカイブを解除",
     "renderer.sidebar.archiveTaskSaveFailed": "アーカイブの変更を保存できませんでした。",
-    "renderer.sidebar.archiveTaskBusy": "タスクが実行中です。終了後にアーカイブできます。"
+    "renderer.sidebar.archiveTaskBusy": "タスクが実行中です。終了後にアーカイブできます。",
+    "renderer.sidebar.archiveTaskUnavailable": "${action}。${reason}"
 }

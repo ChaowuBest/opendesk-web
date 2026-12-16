@@ -2750,6 +2750,7 @@ export const enUs: Record<string, string> = {
     'renderer.sidebar.unarchiveTask': 'Unarchive task',
     'renderer.sidebar.archiveTaskSaveFailed': 'Could not save the archive change.',
     'renderer.sidebar.archiveTaskBusy': 'The task is running. Archive it after it finishes.',
+    'renderer.sidebar.archiveTaskUnavailable': '${action}. ${reason}',
     'renderer.sidebar.taskMoreActions': 'More actions',
     'renderer.sidebar.pinTaskSaveFailed': 'Could not save the change to pinned tasks.',
     'renderer.sidebar.pinTaskLoadFailed': 'Could not load pinned tasks. Reopen the app before deleting tasks in bulk.',

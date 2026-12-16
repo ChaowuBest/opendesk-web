@@ -6588,5 +6588,6 @@
     "renderer.sidebar.archiveTask": "Archiver la tâche",
     "renderer.sidebar.unarchiveTask": "Désarchiver la tâche",
     "renderer.sidebar.archiveTaskSaveFailed": "Impossible d’enregistrer la modification de l’archive.",
-    "renderer.sidebar.archiveTaskBusy": "La tâche est en cours. Archivez-la une fois terminée."
+    "renderer.sidebar.archiveTaskBusy": "La tâche est en cours. Archivez-la une fois terminée.",
+    "renderer.sidebar.archiveTaskUnavailable": "${action}. ${reason}"
 }

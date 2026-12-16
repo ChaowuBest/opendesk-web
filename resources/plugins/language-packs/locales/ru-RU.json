@@ -6588,5 +6588,6 @@
     "renderer.sidebar.archiveTask": "Архивировать задачу",
     "renderer.sidebar.unarchiveTask": "Вернуть из архива",
     "renderer.sidebar.archiveTaskSaveFailed": "Не удалось сохранить изменение архива.",
-    "renderer.sidebar.archiveTaskBusy": "Задача выполняется. Архивируйте её после завершения."
+    "renderer.sidebar.archiveTaskBusy": "Задача выполняется. Архивируйте её после завершения.",
+    "renderer.sidebar.archiveTaskUnavailable": "${action}. ${reason}"
 }
