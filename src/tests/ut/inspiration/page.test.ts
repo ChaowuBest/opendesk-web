@@ -229,9 +229,9 @@ test('renders markdown previews as rich text and text file previews as plain tex
         },
         {
             type: 'file',
-            path: 'assets/data.csv',
-            title: localized('Data'),
-            description: localized('Sample data table')
+            path: 'assets/notes.txt',
+            title: localized('Notes'),
+            description: localized('Sample notes')
         }
     ];
     dom.inspirationAPI.listCases = async () => [item];
@@ -240,8 +240,8 @@ test('renders markdown previews as rich text and text file previews as plain tex
         .mockImplementation(async (_caseId: string, assetPath: string) =>
             assetPath.endsWith('.md')
                 ? { type: 'markdown', content: '# Summary\n\n- item' }
-                : assetPath.endsWith('.csv')
-                  ? { type: 'csv', content: 'week,revenue\n1,100\n' }
+                : assetPath.endsWith('.txt')
+                  ? { type: 'text', content: 'Plain text' }
                   : LIVE_PREVIEW
         );
     await mount();
@@ -260,43 +260,42 @@ test('renders markdown previews as rich text and text file previews as plain tex
     expect(page.querySelector('[data-preview-external]')).toBeNull();
     click('[data-preview="2"]');
     await settle();
-    const table = page.querySelector('[data-preview-stage] table');
-    expect([...table.querySelectorAll('th')].map((cell) => cell.textContent)).toEqual(['week', 'revenue']);
-    expect([...table.querySelectorAll('td')].map((cell) => cell.textContent)).toEqual(['1', '100']);
-    expect(table.querySelectorAll('td.inspiration-csv-number')).toHaveLength(2);
+    expect(page.querySelector('[data-preview-stage] > pre').textContent).toBe('Plain text');
     expect(page.querySelector('[data-preview-stage] .inspiration-markdown')).toBeNull();
     expect(page.querySelector('[data-preview="1"]').getAttribute('aria-pressed')).toBe('false');
     expect(page.querySelector('[data-preview="2"]').getAttribute('aria-pressed')).toBe('true');
 });
 
-test('CSV preview preserves quoted data, leading zeros and empty columns without interpreting HTML', async () => {
-    dom.inspirationAPI.getPreview = async () => ({
-        type: 'csv',
-        content: '\uFEFFcode,note,extra\r\n001,"text, ""quoted""\r\nnext",\r\n002,<img src=x>\r\n'
-    });
+test('CSV uses read-only Sheets with the generated workbook and a localized truncation notice', async () => {
+    const item = makeCase('report', 'analysis', 'Report');
+    item.previewEntries.push({ type: 'file', path: 'preview/log.csv', title: 'CSV', description: 'Daily data' });
+    dom.inspirationAPI.listCases = async () => [item];
+    dom.officeHostAPI = { prepare: jest.fn(async () => true), bindOfficeTask: jest.fn() };
+    dom.inspirationAPI.getPreview = jest.fn(async (_id: string, path: string) =>
+        path.endsWith('.csv')
+            ? { type: 'office', kind: 'sheets', filePath: '/tmp/preview.xlsx', csvLimit: { rows: 500, columns: 64 } }
+            : LIVE_PREVIEW
+    );
     await mount();
     click('[data-open="report"]');
     await settle();
-    const table = page.querySelector('[data-preview-stage] table');
-    expect(table.querySelector('th').textContent).toBe('code');
-    expect([...table.querySelectorAll('td')].map((cell) => cell.textContent)).toEqual([
-        '001',
-        'text, "quoted"\nnext',
-        '',
-        '002',
-        '<img src=x>',
-        ''
-    ]);
-    expect(table.querySelector('img')).toBeNull();
-});
-
-test('CSV preview bounds the size of the rendered grid and indicates truncated rows', async () => {
-    dom.inspirationAPI.getPreview = async () => ({ type: 'csv', content: 'id,label\n' + '1,test\n'.repeat(5000) });
-    await mount();
-    click('[data-open="report"]');
+    click('[data-preview="1"]');
     await settle();
-    expect(page.querySelectorAll('[data-preview-stage] tbody tr').length).toBe(500);
-    expect(page.querySelector('[data-preview-stage] [role="status"]').textContent).toContain('500');
+    expect(dom.inspirationAPI.getPreview).toHaveBeenLastCalledWith('report', 'preview/log.csv');
+    expect(dom.officeHostAPI.prepare).toHaveBeenCalledWith('sheets');
+    const view = page.querySelector('[data-preview-stage] webview');
+    const url = new URL(view.getAttribute('src'), 'file:///renderer/index.html');
+    expect(url.pathname).toBe('/renderer/sheets_editor.html');
+    expect(url.searchParams.get('mode')).toBe('preview');
+    expect(url.searchParams.get('file')).toBe('/tmp/preview.xlsx');
+    expect(view.getAttribute('partition')).toBe(OPENDESK_OFFICE_PARTITION);
+    expect(dom.officeHostAPI.bindOfficeTask).not.toHaveBeenCalled();
+    const caption = page.querySelector('.inspiration-preview-caption');
+    expect(caption.textContent).toMatch(/read-only.*500.*64/i);
+    click('[data-preview="0"]');
+    await settle();
+    expect(view.isConnected).toBe(false);
+    expect(page.querySelector('.inspiration-preview-caption').textContent).not.toContain('500');
 });
 
 test.each([

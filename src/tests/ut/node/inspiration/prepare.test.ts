@@ -4,6 +4,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { registerHooks } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import { createOpenDeskOfficeViteAliases } from '@bitclub.ai/opendesk-office/vite';
+import AdmZip from 'adm-zip';
 import { InspirationError, InspirationService } from '../../../../main/applications/inspiration/prepare.js';
 import type { InspirationCase } from '../../../../main/applications/inspiration/common.js';
 
@@ -287,6 +291,84 @@ test('image previews use the case protocol and Office previews require a declare
     } finally {
         await f.cleanup();
     }
+});
+
+test('CSV previews use the bundled GenOffice importer, preserve source values and clean up temporary workbooks', async (t) => {
+    const f = await fixture();
+    t.after(f.cleanup);
+    t.after(() => f.service.dispose());
+    const gateway = createOpenDeskOfficeViteAliases()['@genoffice/xlsx-gateway'];
+    const hook = registerHooks({
+        resolve(specifier, context, nextResolve) {
+            const prefix = '@genoffice/xlsx-gateway/';
+            if (specifier.startsWith(prefix)) {
+                const module = path.join(gateway, specifier.slice(prefix.length) + '.ts');
+                return { shortCircuit: true, url: pathToFileURL(module).href };
+            }
+            return nextResolve(specifier, context);
+        }
+    });
+    t.after(() => hook.deregister());
+    const dir = path.join(f.directory, 'catalog', 'cases', 'weekly-insight');
+    const manifestPath = path.join(dir, 'manifest.json');
+    const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+    const asset = 'assets/log.CSV';
+    const source = path.join(dir, asset);
+    const data =
+        '\uFEFFcode,date,note,formula,other\r\n001,2026-06-01,"text, ""quoted""\r\nnext",=1+2,\r\n002,,<img src=x>,,23\r\n';
+    await fs.writeFile(source, data);
+    manifest.previewEntries.push({ type: 'file', title: 'CSV', description: 'Log', path: asset });
+    await fs.writeFile(manifestPath, JSON.stringify(manifest));
+    const preview = () => f.service.getPreview(manifest.id, asset);
+    const [first, duplicate] = await Promise.all([preview(), preview()]);
+    assert.equal(first.type, 'office');
+    assert.equal(first.kind, 'sheets');
+    assert.equal(first.csvLimit, undefined);
+    assert.deepEqual(first, duplicate);
+    assert.equal(path.extname(first.filePath), '.xlsx');
+    assert.ok(!first.filePath.startsWith(dir + path.sep));
+    const sheet = (file: string) => new AdmZip(file).readAsText('xl/worksheets/sheet1.xml');
+    const xml = sheet(first.filePath);
+    assert.match(xml, />001<\/t>/);
+    assert.match(xml, />2026-06-01<\/t>/);
+    assert.match(xml, /text, &quot;quoted&quot;\nnext/);
+    assert.match(xml, /&lt;img src=x&gt;/);
+    assert.match(xml, />=1\+2<\/t>/);
+    assert.doesNotMatch(xml, /<f[ >]/);
+    assert.match(xml, /<c r="E3"[^>]*><v>23<\/v>/);
+    assert.match(new AdmZip(first.filePath).readAsText('xl/styles.xml'), /wrapText="1"/);
+    assert.match(xml, /<c r="A1" s="\d+"/);
+    assert.match(xml, /<c r="A2" s="\d+"/);
+    assert.equal(await fs.readFile(source, 'utf8'), data);
+    assert.equal(await f.service.openPreviewExternal(manifest.id, asset), await fs.realpath(source));
+    await assert.rejects(f.service.getPreview(manifest.id, 'assets/undeclared.csv'), { code: 'invalidAsset' });
+
+    await fs.writeFile(source, ('A,'.repeat(65) + 'last\n').repeat(503));
+    const limited = await preview();
+    assert.equal(limited.type, 'office');
+    assert.notEqual(limited.filePath, first.filePath);
+    assert.deepEqual(limited.csvLimit, { rows: 500, columns: 64 });
+    assert.match(sheet(limited.filePath), /dimension ref="A1:BL501"/);
+    assert.doesNotMatch(sheet(limited.filePath), /last/);
+
+    const prefix = 'sep=;\ncode;note\n001;complete\n';
+    await fs.writeFile(source, prefix.padEnd(1_000_000, '\n') + '002;outside');
+    const long = await preview();
+    assert.equal(long.type, 'office');
+    assert.deepEqual(long.csvLimit, { rows: 1, columns: 2 });
+    assert.match(sheet(long.filePath), />complete<\/t>/);
+    assert.doesNotMatch(sheet(long.filePath), /outside/);
+    await fs.writeFile(source, prefix + '003;"partial\n' + 'x'.repeat(1_000_000) + '"');
+    const cut = await preview();
+    assert.equal(cut.type, 'office');
+    assert.deepEqual(cut.csvLimit, { rows: 1, columns: 2 });
+    assert.doesNotMatch(sheet(cut.filePath), /partial/);
+    await fs.truncate(source, 64 * 1024 * 1024 + 1);
+    await assert.rejects(preview(), { code: 'fileTooLarge' });
+    f.service.dispose();
+    await assert.rejects(fs.stat(first.filePath), { code: 'ENOENT' });
+    await assert.rejects(fs.stat(limited.filePath), { code: 'ENOENT' });
+    assert.ok((await fs.stat(source)).isFile());
 });
 
 test('markdown previews fall back to plain text when rich rendering could stall the renderer', async () => {

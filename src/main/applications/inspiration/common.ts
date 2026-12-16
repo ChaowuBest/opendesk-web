@@ -267,7 +267,7 @@ export const InspirationPreviewEntrySchema = z.union([knownPreviewEntrySchema, u
 
 /**
  * file 预览条目按扩展名推断的预览方式：html / image 按 URL 加载，Office 控件打开已校验的本地文件，
- * markdown / text / csv 读取为字符串交给渲染层展示
+ * CSV 先转为临时工作簿交给 Sheets，markdown / text 读取为字符串交给渲染层展示
  */
 export type InspirationPreviewFileType = 'html' | 'markdown' | 'text' | 'csv' | 'image' | OfficeEditorKind;
 
@@ -467,10 +467,9 @@ export type InspirationPreviewUnsupportedEntry = Extract<InspirationPreviewEntry
 export type InspirationPreviewContent =
     | { type: 'markdown'; content: string }
     | { type: 'text'; content: string }
-    | { type: 'csv'; content: string }
     | { type: 'html-live'; url: string }
     | { type: 'image'; url: string }
-    | { type: 'office'; kind: OfficeEditorKind; filePath: string };
+    | { type: 'office'; kind: OfficeEditorKind; filePath: string; csvLimit?: { rows: number; columns: number } };
 export type InspirationCommunityCaseEntry = z.infer<typeof InspirationCommunityCaseEntrySchema>;
 export type InspirationCommunityCaseCard = z.infer<typeof InspirationCommunityCaseCardSchema>;
 export type InspirationCommunityCatalog = z.infer<typeof InspirationCommunityCatalogSchema>;

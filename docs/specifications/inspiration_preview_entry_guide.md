@@ -61,12 +61,12 @@
 
 按预览类型选择返回值：
 
-| 类别             | 返回值                               | 说明                                                                       |
-| ---------------- | ------------------------------------ | -------------------------------------------------------------------------- |
-| 直接按 URL 加载  | `{ type, url }`                      | `html`、`image`。url 用 `inspirationPreviewUrl(caseId, relativePath)` 生成 |
-| Office 只读预览  | `{ type: 'office', kind, filePath }` | PPTX、XLSX、DOCX、PDF 只传经过目录边界与大小校验的真实路径                 |
-| 读取为字符串     | `{ type, content }`                  | `markdown`、`text`、`csv`。超过 `MAX_PREVIEW_BYTES` 抛 `fileTooLarge`      |
-| 需要门控的富文本 | `{ type: 'text', content }`（降级）  | `markdown` 超过长度阈值时退回纯文本，避免渲染卡顿                          |
+| 类别             | 返回值                               | 说明                                                                                    |
+| ---------------- | ------------------------------------ | --------------------------------------------------------------------------------------- |
+| 直接按 URL 加载  | `{ type, url }`                      | `html`、`image`。url 用 `inspirationPreviewUrl(caseId, relativePath)` 生成              |
+| Office 只读预览  | `{ type: 'office', kind, filePath }` | PPTX、XLSX、DOCX、PDF 传经过校验的真实路径。CSV 传临时 XLSX 路径，截断时附带 `csvLimit` |
+| 读取为字符串     | `{ type, content }`                  | `markdown`、`text`。超过 `MAX_PREVIEW_BYTES` 抛 `fileTooLarge`                          |
+| 需要门控的富文本 | `{ type: 'text', content }`（降级）  | `markdown` 超过长度阈值时退回纯文本，避免渲染卡顿                                       |
 
 如果新增了预览类型，同时更新 `InspirationPreviewContent` 联合类型（`common.ts`）。每个成员的 `type` 必须是单一字面量，否则渲染层无法按 `type` 收窄。
 

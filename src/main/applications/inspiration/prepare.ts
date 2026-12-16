@@ -23,6 +23,7 @@ import {
 } from './common.js';
 import type { InspirationLaunchRequest, InspirationPreviewTarget, PreparedInspirationDraft } from './contracts.js';
 import { loadInspirationCatalog, resolveInspirationAsset, type LoadedInspirationCase } from './catalog.js';
+import { CsvPreviewStore } from './csv-preview.js';
 import { inspirationPreviewUrl, type InspirationPreviewCaseEntry } from './preview-protocol.js';
 import type { CommunityInspirationStore } from './community.js';
 import { logger } from '../../utils/logger.js';
@@ -113,7 +114,7 @@ interface InspirationServiceOptions {
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const MAX_RUN_BYTES = 100 * 1024 * 1024;
 const MAX_RECEIPT_BYTES = 2 * 1024 * 1024;
-// 详情页内嵌预览读取内容的示例文件（markdown/text/csv 读取为字符串，图片和 Office 文件按大小门控），
+// 详情页内嵌预览读取内容的示例文件（markdown/text 读取为字符串，CSV、图片和 Office 文件按大小门控），
 // 上限与套版输入的单文件限制保持一致
 const MAX_PREVIEW_BYTES = 64 * 1024 * 1024;
 // markdown 富文本渲染前的线性门控：marked 的链接解析在超长单行上存在平方级回溯，
@@ -128,11 +129,16 @@ interface InspirationPreviewFile {
 }
 
 export class InspirationService {
+    private readonly csvPreviews = new CsvPreviewStore();
     private catalog?: Promise<LoadedInspirationCase[]>;
     private pending = new Map<string, { fingerprint: string; promise: Promise<PreparedInspirationDraft> }>();
     private createdTasks = new Map<string, string>();
 
     constructor(private readonly options: InspirationServiceOptions) {}
+
+    dispose(): void {
+        this.csvPreviews.dispose();
+    }
 
     private loadCatalog(): Promise<LoadedInspirationCase[]> {
         if (!this.catalog) {
@@ -203,9 +209,10 @@ export class InspirationService {
         if (type === 'image') {
             return { type, url: inspirationPreviewUrl(entry.manifest.id, relativePath) };
         }
-        if (type === 'slides' || type === 'word' || type === 'sheets' || type === 'pdf') {
+        if (type === 'csv' || type === 'slides' || type === 'word' || type === 'sheets' || type === 'pdf') {
             // Office 控件根据实际文件扩展名打开文档，拒绝指向其他格式的符号链接。
             if (inspirationPreviewFileTypeFor(source) !== type) throw new InspirationError('invalidAsset');
+            if (type === 'csv') return this.csvPreviews.open(source);
             return { type: 'office', kind: type, filePath: source };
         }
         const content = await fs.readFile(source, 'utf8');

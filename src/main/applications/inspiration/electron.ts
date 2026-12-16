@@ -71,7 +71,7 @@ export interface InspirationElectronOptions {
     previewManager?: InspirationPreviewManager;
 }
 
-/** 注册结果：应用退出时由组合根调用 dispose，回收仍在运行的预览服务 */
+/** 注册结果：应用退出时由组合根调用 dispose，回收预览服务与临时工作簿 */
 export interface InspirationElectronHandle {
     dispose: () => void;
 }
@@ -338,5 +338,14 @@ export function registerInspirationHandlers(options: InspirationElectronOptions)
             communityStore.recordCaseOpened(rawCaseId);
         })
     );
-    return { dispose: () => previews.stopAll() };
+    return {
+        dispose: () => {
+            previews.stopAll();
+            try {
+                inspiration.dispose();
+            } catch (error) {
+                warn('[inspiration] failed to clean up CSV previews', error);
+            }
+        }
+    };
 }

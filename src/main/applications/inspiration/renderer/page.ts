@@ -21,7 +21,6 @@ import { showConfirmModal } from '../../../../renderer/components/confirmModal';
 import { createInspirationTranslator } from '../locale/renderer.js';
 import { launchInspiration } from './launch.js';
 import { renderInspirationMarkdown } from './markdown.js';
-import { renderInspirationCsv } from './csv.js';
 import inspirationCss from './styles.css?raw';
 
 const FAVORITES_KEY = 'opendesk-inspiration-favorites';
@@ -710,7 +709,11 @@ export class InspirationPage extends HTMLElement {
                     const prepared = await window.officeHostAPI.prepare(result.kind);
                     if (revision !== this._previewRevision || !this.isConnected) return;
                     if (!prepared) return this._renderPreviewFailure(stage, 'previewFailed');
-                    if (caption) caption.textContent = this._t('renderer.inspiration.officePreview');
+                    if (caption) {
+                        caption.textContent = this._t('renderer.inspiration.officePreview');
+                        if (result.csvLimit)
+                            caption.textContent += ' ' + this._t('renderer.inspiration.csvLimit', result.csvLimit);
+                    }
                     const view = document.createElement('webview');
                     view.title = title;
                     view.setAttribute('partition', OPENDESK_OFFICE_PARTITION);
@@ -738,10 +741,6 @@ export class InspirationPage extends HTMLElement {
                     });
                     image.src = result.url;
                     stage.replaceChildren(image);
-                    return;
-                }
-                if (result.type === 'csv') {
-                    stage.replaceChildren(renderInspirationCsv(result.content, title, this._t));
                     return;
                 }
                 if (result.type === 'text') {
