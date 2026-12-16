@@ -1666,6 +1666,39 @@ describe('task-view message queue', () => {
         document.removeEventListener('sidebar-collapse-request', onCollapseRequest);
     });
 
+    test('splitting Office restores the right column width without changing the left sidebar', () => {
+        const taskView = document.createElement('task-view') as HTMLElement & {
+            task_id: string;
+            render: () => void;
+        };
+        taskView.task_id = 'task-split';
+        taskView.render();
+        const artifacts = taskView.querySelector<HTMLElement>('task-artifacts')!;
+        artifacts.style.width = '412px';
+        const request = jest.fn();
+        document.addEventListener('sidebar-collapse-request', request);
+        const focus = (active: boolean, officeSplit = false) =>
+            taskView.dispatchEvent(
+                new CustomEvent('workspace-focus-layout-change', {
+                    detail: { active, fullscreen: active, officeSplit }
+                })
+            );
+        try {
+            focus(true);
+            request.mockClear();
+            focus(false, true);
+            expect(artifacts.style.width).toBe('412px');
+            expect(request).not.toHaveBeenCalled();
+            focus(true);
+            expect(artifacts.style.width).toBe('70%');
+            expect(request).not.toHaveBeenCalled();
+            focus(false);
+            expect(request).toHaveBeenCalledTimes(1);
+        } finally {
+            document.removeEventListener('sidebar-collapse-request', request);
+        }
+    });
+
     test.each([false, true])('fullscreen collapses navigation and restores its previous state (%s)', (wasCollapsed) => {
         const taskView = document.createElement('task-view') as HTMLElement & {
             task_id: string;
@@ -6066,6 +6099,26 @@ describe('task-view message queue', () => {
         await taskView.openFileInSidebar('/workspace/deck.pptx', undefined, onSwitchBlocked);
         expect(taskView._forceExpandRightSidebar).toHaveBeenCalledTimes(1);
         expect(sidebar.openFilePreview).toHaveBeenCalledWith('/workspace/deck.pptx', undefined, onSwitchBlocked);
+    });
+
+    test('task and Agent file opens leave a collapsed sidebar alone when Office is split', async () => {
+        const sidebar = {
+            shouldOpenInOfficeSplit: jest.fn((file: string) => file.endsWith('.xlsx')),
+            openFilePreview: jest.fn()
+        };
+        const taskView = document.createElement('task-view') as HTMLElement & {
+            _forceExpandRightSidebar: jest.Mock;
+            _getRightSidebarEl: jest.Mock;
+            openFileInSidebar: (filePath: string, line?: number, onSwitchBlocked?: () => void) => Promise<void>;
+        };
+        taskView._forceExpandRightSidebar = jest.fn();
+        taskView._getRightSidebarEl = jest.fn(() => sidebar);
+        const blocked = jest.fn();
+        await taskView.openFileInSidebar('/workspace/data.xlsx', undefined, blocked);
+        expect(sidebar.openFilePreview).toHaveBeenCalledWith('/workspace/data.xlsx', undefined, blocked);
+        expect(taskView._forceExpandRightSidebar).not.toHaveBeenCalled();
+        await taskView.openFileInSidebar('/workspace/notes.md');
+        expect(taskView._forceExpandRightSidebar).toHaveBeenCalledTimes(1);
     });
 
     test('opens a user-selected link through an explicit browser activation', () => {

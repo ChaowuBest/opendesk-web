@@ -257,6 +257,9 @@ class TaskArtifacts extends HTMLElement {
         const root = this.attachShadow({ mode: 'open' });
         root.addEventListener('click', (event) => {
             const button = (event.target as Element | null)?.closest(PANEL_FULLSCREEN_BUTTON);
+            if (button && this.hasAttribute('data-office-split') && button.closest('[data-preview-root]')) {
+                this._fileExplorer.exitOfficeSplit();
+            }
             if (button?.closest<HTMLElement>('.tab-content')?.dataset.tab !== this._activeTab) return;
             this._setPanelFullscreen(!this.hasAttribute('data-panel-fullscreen'));
         });
@@ -275,7 +278,13 @@ class TaskArtifacts extends HTMLElement {
             this.browserAddTab(filePathToFileUrl(filePath));
         };
         this._fileExplorer.onWorkspaceFocusLayoutChange = (state) => {
+            const returning = this.hasAttribute('data-office-split') && state.active;
             this._workspaceFocusLayoutState = state;
+            this.toggleAttribute('data-office-split', !!state.officeSplit);
+            if (returning) {
+                this.dispatchEvent(new CustomEvent('office-return-to-sidebar', { bubbles: true }));
+                if (this._activeTab !== 'workspace') this._switchTab('workspace');
+            }
             if (this._activeTab === 'workspace' && !state.active) this.exitPanelFullscreen();
             this._syncWorkspaceFocusLayout();
         };
@@ -572,6 +581,10 @@ class TaskArtifacts extends HTMLElement {
         );
     }
 
+    shouldOpenInOfficeSplit(filePath: string): boolean {
+        return this._fileExplorer.shouldOpenInOfficeSplit(filePath);
+    }
+
     /**
      * 外部调用：切换到工作空间 tab 并打开指定文件的预览。
      * @param line 可选行号，打开后跳转到该行（仅对使用编辑器预览的文件生效）
@@ -581,7 +594,7 @@ class TaskArtifacts extends HTMLElement {
             this._fileExplorer.onOpenInBrowser?.(filePath);
             return;
         }
-        this._switchTab('workspace');
+        if (!this.shouldOpenInOfficeSplit(filePath)) this._switchTab('workspace');
         this._fileExplorer.selectFile(filePath, line, onSwitchBlocked);
     }
 
@@ -593,7 +606,7 @@ class TaskArtifacts extends HTMLElement {
     /** Leave the enlarged preview layout without changing the user's selected tab. */
     suspendPreviewLayout(): void {
         this.exitPanelFullscreen();
-        this.closeEditor();
+        if (!this._workspaceFocusLayoutState.officeSplit) this.closeEditor();
         if (!this._browserFocusLayoutActive) return;
         this._browserFocusLayoutActive = false;
         this._syncWorkspaceFocusLayout();
@@ -601,7 +614,7 @@ class TaskArtifacts extends HTMLElement {
 
     /** Exit either a workspace file preview/editor or the focused browser preview. */
     exitPreview(): void {
-        this.closeEditor();
+        if (!this._workspaceFocusLayoutState.officeSplit) this.closeEditor();
         if (this._activeTab === 'browser') {
             this._switchTab('workspace');
         }
@@ -612,7 +625,7 @@ class TaskArtifacts extends HTMLElement {
      * @param line 可选行号，打开后跳转到该行
      */
     openFileInEditor(filePath: string, line?: number): void {
-        this._switchTab('workspace');
+        if (!this.shouldOpenInOfficeSplit(filePath)) this._switchTab('workspace');
         this._fileExplorer.openEditor(filePath, line);
     }
 
@@ -1002,6 +1015,10 @@ class TaskArtifacts extends HTMLElement {
         });
         root.querySelectorAll<HTMLElement>('.tab-content').forEach((panel) => {
             panel.style.display = panel.dataset.tab === tabId ? '' : 'none';
+            panel.toggleAttribute(
+                'data-inactive-workspace',
+                panel.dataset.tab === 'workspace' && tabId !== 'workspace'
+            );
         });
         this._updateSlider();
         if (tabId === 'workspace') {
@@ -1047,15 +1064,19 @@ class TaskArtifacts extends HTMLElement {
             hostVisible && this._browserFocusLayoutActive && this._activeTab === 'browser' && this._browserVisible;
         const active = wsFocusActive || browserFocusActive;
         const fullscreen = active && (browserFocusActive || this._workspaceFocusLayoutState.fullscreen);
+        const officeSplit = this._workspaceFocusLayoutState.officeSplit;
         this.toggleAttribute('data-workspace-focus-fullscreen', fullscreen);
 
         if (
             this._reportedWorkspaceFocusLayoutState.active === active &&
-            this._reportedWorkspaceFocusLayoutState.fullscreen === fullscreen
+            this._reportedWorkspaceFocusLayoutState.fullscreen === fullscreen &&
+            this._reportedWorkspaceFocusLayoutState.officeSplit === officeSplit
         ) {
             return;
         }
-        this._reportedWorkspaceFocusLayoutState = { active, fullscreen };
+        this._reportedWorkspaceFocusLayoutState = officeSplit
+            ? { active, fullscreen, officeSplit }
+            : { active, fullscreen };
         this._browser?.setPreviewMode(active);
         this.dispatchEvent(
             new CustomEvent<WorkspaceFocusLayoutState>(WORKSPACE_FOCUS_LAYOUT_CHANGE_EVENT, {
@@ -1916,6 +1937,18 @@ class TaskArtifacts extends HTMLElement {
                 padding: 0 8px 12px;
             }
             :host([data-panel-fullscreen]) .tab-content[data-tab="workspace"] > task-terminal-panel {
+                display: none;
+            }
+
+            /* Leave the split preview visible when the upper sidebar shows a different tab. */
+            :host([data-office-split]) [data-inactive-workspace] {
+                display: contents !important;
+            }
+            :host([data-office-split]) [data-inactive-workspace] .workspace-explorer-host {
+                display: contents;
+            }
+            :host([data-office-split]) [data-inactive-workspace] .ws-browser,
+            :host([data-office-split]) [data-inactive-workspace] > task-terminal-panel {
                 display: none;
             }
 

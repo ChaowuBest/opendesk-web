@@ -711,7 +711,25 @@ export function getFileExplorerCSS(): string {
 
         /* When browser is fullscreen, hide preview */
         .ws-browser--fullscreen { flex: 1 !important; }
-        .ws-browser--fullscreen:not(.ws-browser--hidden) ~ .ws-preview { display: none !important; }
+        :host(:not([data-office-split])) .ws-browser--fullscreen:not(.ws-browser--hidden) ~ .ws-preview { display: none !important; }
+
+        :host([data-office-split]) .ws-preview {
+            position: fixed;
+            inset: 50% 0 0;
+            min-height: 0;
+            box-sizing: border-box;
+            border-top: 1px solid var(--od-border, #e5e7eb);
+            visibility: visible;
+            pointer-events: auto;
+            animation: none;
+        }
+        .ws-fullscreen-btn[data-office-split-toggle] {
+            min-width: 24px;
+        }
+        .ws-fullscreen-btn[aria-pressed="true"] {
+            background: var(--brand-red-soft);
+            color: var(--brand-red);
+        }
 
         /* When preview is fullscreen, hide browser */
         .ws-preview--fullscreen { flex: 1 !important; min-height: 0 !important; }
@@ -1285,7 +1303,12 @@ export class FileExplorer {
     private _loadedAceModes = new Set<string>();
     private _loadedAceThemes = new Set<string>();
     private _loadedThemeData = new Map<string, { cssText: string; cssClass: string }>();
-    private _previewState: { status: 'idle' | 'loading' | 'error'; error?: string; data?: PreviewPayload } = {
+    private _previewState: {
+        status: 'idle' | 'loading' | 'error';
+        error?: string;
+        data?: PreviewPayload;
+        officeSplit?: boolean;
+    } = {
         status: 'idle'
     };
     private _browserFullscreen = false;
@@ -1707,6 +1730,10 @@ export class FileExplorer {
         this._renderBrowserSection();
     }
 
+    shouldOpenInOfficeSplit(filePath: string): boolean {
+        return !!this._previewState.officeSplit && isOfficeDocument(filePath);
+    }
+
     /**
      * 选中并预览指定文件。
      * 可由外部调用（如工具卡片中的"查看文件"按钮）。
@@ -1789,7 +1816,8 @@ export class FileExplorer {
             this._editorSaveError = null;
             this._editorOpenLine = line != null && line > 0 ? line : null;
         }
-        this._previewState = { status: 'loading' };
+        // Only replace the lower document after the previous Office guest has approved closing.
+        this._previewState = { status: 'loading', officeSplit: this.shouldOpenInOfficeSplit(filePath) };
         this._renderPreview(wasEmpty);
         this._notifyWorkspaceFocusLayoutChange();
         const rn = this._rootNode;
@@ -1861,9 +1889,10 @@ export class FileExplorer {
                 if (this._selectedFile !== filePath || version !== this._fileWatchVersion) return;
                 this._previewState = {
                     status: 'idle',
-                    data: previewData
+                    data: previewData,
+                    officeSplit: this._previewState.officeSplit
                 };
-                this._previewFullscreen = true;
+                this._previewFullscreen = !this._previewState.officeSplit;
                 this._notifyWorkspaceFocusLayoutChange();
                 this._renderPreview();
                 this._mountOfficeEditor(filePath, editorConfig);
@@ -1887,6 +1916,7 @@ export class FileExplorer {
             if (this._selectedFile !== filePath || version !== this._fileWatchVersion) return;
             this._previewState = {
                 status: 'error',
+                officeSplit: this._previewState.officeSplit,
                 error: err instanceof Error ? err.message : String(err)
             };
             this._previewFullscreen = false;
@@ -2066,8 +2096,11 @@ export class FileExplorer {
             }
             await api.trashItem(filePath);
             if (this._selectedFile === filePath) {
+                this.stopWatchingFile();
                 this._selectedFile = null;
                 this._previewState = { status: 'idle' };
+                this._previewFullscreen = false;
+                this._notifyWorkspaceFocusLayoutChange();
                 this._renderPreview();
             }
         } catch (err) {
@@ -2121,7 +2154,34 @@ export class FileExplorer {
 
     // ----- full panel render -----
 
+    exitOfficeSplit(): void {
+        if (this._previewState.officeSplit) this._setOfficeSplit(false);
+    }
+
+    private _setOfficeSplit(split: boolean): void {
+        // Keep the webview connected. Reparenting or rendering the preview again destroys the guest.
+        this._previewState.officeSplit = split;
+        this._previewFullscreen = !split;
+        this._browserFullscreen = false;
+        this._updateOfficeSplitButton();
+        this._applyFullscreenLayout();
+        this._notifyWorkspaceFocusLayoutChange();
+    }
+
+    private _updateOfficeSplitButton(): void {
+        const button = this._container?.querySelector<HTMLButtonElement>('[data-office-split-toggle]');
+        if (!button) return;
+        const label = t(this._previewState.officeSplit ? 'renderer.officeSplit.exit' : 'renderer.officeSplit.enter');
+        button.title = label;
+        button.setAttribute('aria-label', label);
+        button.setAttribute('aria-pressed', String(!!this._previewState.officeSplit));
+    }
+
     private _notifyWorkspaceFocusLayoutChange(): void {
+        if (this._previewState.officeSplit) {
+            this.onWorkspaceFocusLayoutChange?.({ active: false, fullscreen: false, officeSplit: true });
+            return;
+        }
         const active = this._previewFullscreen;
         this.onWorkspaceFocusLayoutChange?.({
             active,
@@ -2306,6 +2366,10 @@ export class FileExplorer {
                     ev.preventDefault();
                     ev.stopPropagation();
                     this.closeEditor();
+                    return;
+                }
+                if (target.closest('[data-office-split-toggle]')) {
+                    this._setOfficeSplit(!this._previewState.officeSplit);
                     return;
                 }
                 if (target.closest('[data-preview-close]')) {
@@ -3067,6 +3131,7 @@ export class FileExplorer {
         this._officeLocaleDispose?.();
         this._officeLocaleDispose = null;
         el.innerHTML = this._renderPreviewHtml();
+        if (this._previewState.officeSplit) this._updateOfficeSplitButton();
         el.classList.toggle('ws-preview--collapsed', !this._selectedFile);
         el.classList.toggle('ws-preview--unsupported', this._isPreviewUnsupported());
         this._applyFullscreenLayout();
@@ -3098,6 +3163,7 @@ export class FileExplorer {
         if (!config || !webview || this._officeLocaleDispose) return;
         const update = () => {
             if (!webview.isConnected) return;
+            this._updateOfficeSplitButton();
             webview.setAttribute('title', t(config.titleKey));
             const loadingText = this._rootNode?.querySelector('.ws-office-editor-loading-text');
             if (loadingText) loadingText.textContent = t('renderer.fileExplorer.preview.loadingEditor');
@@ -3128,7 +3194,11 @@ export class FileExplorer {
         webview.addEventListener('did-fail-load', (event) => {
             const failure = event as Event & { errorCode: number; isMainFrame: boolean };
             if (!failure.isMainFrame || failure.errorCode === -3 || !webview.isConnected) return;
-            this._previewState = { status: 'error', error: t(editorConfig.unavailableKey) };
+            this._previewState = {
+                status: 'error',
+                error: t(editorConfig.unavailableKey),
+                officeSplit: this._previewState.officeSplit
+            };
             this._previewFullscreen = false;
             this._notifyWorkspaceFocusLayoutChange();
             this._renderPreview();
@@ -3444,9 +3514,10 @@ export class FileExplorer {
                 <span>${t('renderer.fileExplorer.preview.empty')}</span>
             </div>`;
         }
-        const fullscreenButton = this._previewFullscreen
-            ? renderPanelFullscreenButton('ws-fullscreen-btn', this.isPanelFullscreen?.() ?? false, t)
-            : '';
+        const fullscreenButton =
+            this._previewFullscreen || this._previewState.officeSplit
+                ? renderPanelFullscreenButton('ws-fullscreen-btn', this.isPanelFullscreen?.() ?? false, t)
+                : '';
         if (this._editorMode) {
             // 只读预览模式：显示预览风格头部（编辑按钮 + 全屏 + 关闭）
             if (this._editorReadOnly) {
@@ -3514,6 +3585,13 @@ export class FileExplorer {
                 !this._previewState.data.binary &&
                 !this._previewState.data.tooLarge
                     ? `<button class="ws-fullscreen-btn" data-action="open-editor"><i class="fas fa-pen-to-square"></i><span class="ws-btn-label">${t('renderer.fileExplorer.preview.btnEdit')}</span></button>`
+                    : ''
+            }
+            ${
+                (this._previewState.data || this._previewState.officeSplit) && isOfficeDocument(this._selectedFile)
+                    ? `<button type="button" class="ws-fullscreen-btn" data-office-split-toggle>
+                        <i class="fas fa-table-columns fa-rotate-90" aria-hidden="true"></i>
+                    </button>`
                     : ''
             }
             ${fullscreenButton}
