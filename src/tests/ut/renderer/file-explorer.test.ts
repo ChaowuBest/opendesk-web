@@ -743,6 +743,10 @@ describe('file explorer', () => {
         expect(container.querySelector('[data-preview-root]')).toBe(previewRoot);
         expect(container.querySelector('.ws-office-editor-loading-indicator')).not.toBeNull();
         expect(editor?.classList.contains('ws-office-editor-frame--loading')).toBe(true);
+        expect(editor?.hasAttribute('inert')).toBe(true);
+        expect(getFileExplorerCSS()).not.toMatch(
+            /\.ws-office-editor-frame(?:--loading)?\s*\{[^}]*visibility:\s*hidden/
+        );
 
         const visibleEvent = new window.Event('ipc-message') as Event & { channel: string };
         visibleEvent.channel = 'opendesk-office:editor-visible';
@@ -750,6 +754,7 @@ describe('file explorer', () => {
 
         expect(container.querySelector('.ws-office-editor-loading-indicator')).toBeNull();
         expect(editor?.classList.contains('ws-office-editor-frame--loading')).toBe(false);
+        expect(editor?.hasAttribute('inert')).toBe(false);
     });
 
     test('keeps the same pptx editor session when switching the file browser view', async () => {

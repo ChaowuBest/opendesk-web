@@ -588,7 +588,6 @@ export function getFileExplorerCSS(): string {
             position: absolute; inset: 0; display: flex;
             width: 100%; height: 100%; border: 0; background: #ffffff;
         }
-        .ws-office-editor-frame--loading { visibility: hidden; }
         .ws-editor-host {
             flex: 1;
             display: flex;
@@ -1821,7 +1820,7 @@ export class FileExplorer {
         const webview = this._rootNode?.querySelector<HTMLElement>('.ws-office-editor-frame') as
             | (HTMLElement & { getWebContentsId?: () => number })
             | null;
-        // A hidden guest cannot receive edits and may not have installed its close handler yet.
+        // An inert guest cannot receive edits and may not have installed its close handler yet.
         if (webview?.classList.contains('ws-office-editor-frame--loading')) return false;
         const webContentsId = webview?.getWebContentsId?.();
         if (!webContentsId || !window.officeHostAPI?.requestClose) return false;
@@ -3122,6 +3121,8 @@ export class FileExplorer {
         const editorUrl = `./${editorConfig.rendererPage}?${editorParams.toString()}`;
         const webview = document.createElement('webview');
         webview.className = 'ws-office-editor-frame ws-office-editor-frame--loading';
+        // Keep rendering under the loading overlay. Hiding the guest can throttle its initialization.
+        webview.setAttribute('inert', '');
         webview.setAttribute('partition', OPENDESK_OFFICE_PARTITION);
         webview.setAttribute('src', editorUrl);
         webview.setAttribute('title', t(editorConfig.titleKey));
@@ -3154,6 +3155,7 @@ export class FileExplorer {
             host.classList.remove('ws-office-editor-loading');
             host.querySelector('.ws-office-editor-loading-indicator')?.remove();
             webview.classList.remove('ws-office-editor-frame--loading');
+            webview.removeAttribute('inert');
             if (this._taskId && window.officeHostAPI?.bindOfficeTask) {
                 const webContentsId = (
                     webview as HTMLElement & { getWebContentsId?: () => number }
