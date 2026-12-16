@@ -3331,6 +3331,8 @@ export const enUs: Record<string, string> = {
     'renderer.fileExplorer.workspace.loading': 'Loading workspace…',
     'renderer.fileExplorer.refresh': 'Refresh',
     'renderer.fileExplorer.fullscreen': 'Fullscreen file list',
+    'renderer.officeSplit.enter': 'Split top and bottom',
+    'renderer.officeSplit.exit': 'Exit split view',
     'renderer.panelFullscreen.enter': 'Fullscreen',
     'renderer.panelFullscreen.exit': 'Exit fullscreen',
     'renderer.fileExplorer.viewMode': 'View mode',

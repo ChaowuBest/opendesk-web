@@ -20,6 +20,7 @@ export const RIGHT_PANEL_RESIZER_WIDTH = 4;
 export interface WorkspaceFocusLayoutState {
     active: boolean;
     fullscreen: boolean;
+    officeSplit?: boolean;
 }
 
 interface WorkspaceFocusLayoutControllerOptions {
@@ -65,7 +66,7 @@ export class WorkspaceFocusLayoutController {
 
     readonly handleChange = (event: Event): void => {
         const state = (event as CustomEvent<WorkspaceFocusLayoutState>).detail;
-        this.setActive(state?.active === true);
+        this.setActive(state?.active === true, state?.officeSplit === true);
     };
 
     setPanelFullscreen(fullscreen: boolean): void {
@@ -83,7 +84,12 @@ export class WorkspaceFocusLayoutController {
         else this._options.expandNavigation();
     }
 
-    setActive(active: boolean): void {
+    setActive(active: boolean, officeSplit = false): void {
+        // Splitting releases only the right column. Restore navigation when the preview actually closes.
+        if (!active && !officeSplit) {
+            if (this._navigationWasCollapsed === false) this._options.expandNavigation();
+            this._navigationWasCollapsed = null;
+        }
         if (active === this._active) return;
 
         const panel = this._options.getPanel();
@@ -94,8 +100,10 @@ export class WorkspaceFocusLayoutController {
             this._previousPanelWidth =
                 panel.style.width ||
                 (panel.offsetWidth > 0 ? `${panel.offsetWidth}px` : this._options.getDefaultPanelWidth());
-            this._navigationWasCollapsed = this._options.isNavigationCollapsed();
-            this._options.collapseNavigation();
+            if (this._navigationWasCollapsed === null) {
+                this._navigationWasCollapsed = this._options.isNavigationCollapsed();
+                this._options.collapseNavigation();
+            }
             this._animatePanelWidth(panel, FOCUS_PANEL_WIDTH);
             return;
         }
@@ -103,10 +111,6 @@ export class WorkspaceFocusLayoutController {
         this._active = false;
         const restoreWidth = this._previousPanelWidth || this._options.getDefaultPanelWidth();
         this._previousPanelWidth = null;
-        if (this._navigationWasCollapsed === false) {
-            this._options.expandNavigation();
-        }
-        this._navigationWasCollapsed = null;
         this._animatePanelWidth(panel, restoreWidth);
     }
 

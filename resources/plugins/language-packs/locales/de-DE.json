@@ -5911,6 +5911,8 @@
     "renderer.messageQueue.imageCount": "Enthält ${count} Bild(er)",
     "renderer.note.count.notesOne": "${count} Notiz",
     "renderer.note.sort.label": "Sortieren nach",
+    "renderer.officeSplit.enter": "Ansicht oben und unten teilen",
+    "renderer.officeSplit.exit": "Geteilte Ansicht beenden",
     "renderer.panelFullscreen.enter": "Vollbild",
     "renderer.panelFullscreen.exit": "Vollbild beenden",
     "renderer.sidebar.taskViewLabel": "Aufgabengruppierung",

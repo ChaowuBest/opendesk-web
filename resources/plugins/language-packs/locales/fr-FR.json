@@ -5911,6 +5911,8 @@
     "renderer.messageQueue.imageCount": "Images incluses : ${count}",
     "renderer.note.count.notesOne": "${count} note",
     "renderer.note.sort.label": "Trier par",
+    "renderer.officeSplit.enter": "Diviser la vue en haut et en bas",
+    "renderer.officeSplit.exit": "Quitter la vue fractionnée",
     "renderer.panelFullscreen.enter": "Plein écran",
     "renderer.panelFullscreen.exit": "Quitter le plein écran",
     "renderer.sidebar.taskViewLabel": "Regroupement des tâches",

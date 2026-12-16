@@ -5911,6 +5911,8 @@
     "renderer.messageQueue.imageCount": "画像 ${count} 枚を含む",
     "renderer.note.count.notesOne": "ノート ${count} 件",
     "renderer.note.sort.label": "並べ替え",
+    "renderer.officeSplit.enter": "上下に分割",
+    "renderer.officeSplit.exit": "上下分割を解除",
     "renderer.panelFullscreen.enter": "全画面表示",
     "renderer.panelFullscreen.exit": "全画面表示を終了",
     "renderer.sidebar.taskViewLabel": "タスクのグループ化",

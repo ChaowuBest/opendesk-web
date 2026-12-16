@@ -3215,6 +3215,8 @@ export const zhCn: Record<string, string> = {
     'renderer.fileExplorer.workspace.loading': '正在加载工作空间…',
     'renderer.fileExplorer.refresh': '刷新',
     'renderer.fileExplorer.fullscreen': '全屏文件列表',
+    'renderer.officeSplit.enter': '上下分屏',
+    'renderer.officeSplit.exit': '退出上下分屏',
     'renderer.panelFullscreen.enter': '全屏',
     'renderer.panelFullscreen.exit': '退出全屏',
     'renderer.fileExplorer.viewMode': '视图模式',

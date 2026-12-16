@@ -3560,6 +3560,28 @@ html[data-theme='dark'] .od-retry-now-btn:active {
     background: linear-gradient(to right, transparent 40%, var(--od-border) 50%, transparent 60%);
 }
 
+/* The task toolbar belongs to the upper half. Anchor the fixed Office pane to the
+ * entire task, outside the scrolling/clipped sidebar, without moving its webview. */
+.taskview-layout:has(> .taskview-content-row > task-artifacts[data-office-split]) {
+    contain: layout;
+}
+
+.taskview-layout:has(> .taskview-content-row > task-artifacts[data-office-split])::after {
+    content: '';
+    flex: 0 0 50%;
+}
+
+/* A collapsed sidebar normally hides all its guests via opacity. Keep the lower
+ * pane interactive while only the upper sidebar moves offscreen. */
+.taskview-content-row > task-artifacts[data-office-split] {
+    opacity: 1 !important;
+}
+
+.taskview-content-row > task-artifacts[data-office-split][data-offscreen] {
+    visibility: hidden;
+    z-index: auto !important;
+}
+
 .taskview-content-row:has(> task-artifacts[data-panel-fullscreen]) > :not(task-artifacts) {
     display: none;
 }

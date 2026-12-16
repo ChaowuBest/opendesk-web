@@ -5911,6 +5911,8 @@
     "renderer.messageQueue.imageCount": "Berisi ${count} gambar",
     "renderer.note.count.notesOne": "${count} catatan",
     "renderer.note.sort.label": "Urutkan menurut",
+    "renderer.officeSplit.enter": "Bagi layar atas dan bawah",
+    "renderer.officeSplit.exit": "Keluar dari tampilan terbagi",
     "renderer.panelFullscreen.enter": "Layar penuh",
     "renderer.panelFullscreen.exit": "Keluar dari layar penuh",
     "renderer.sidebar.taskViewLabel": "Pengelompokan tugas",
