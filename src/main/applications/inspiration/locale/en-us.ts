@@ -50,6 +50,7 @@ export const enUs: Record<string, string> = {
     'renderer.inspiration.emptyHint': 'Try another search or category, or save a case to your favorites.',
     'renderer.inspiration.back': 'Back',
     'renderer.inspiration.preview': 'Result preview',
+    'renderer.inspiration.officePreview': 'Read-only preview',
     'renderer.inspiration.maximize': 'Maximize',
     'renderer.inspiration.restore': 'Restore',
     'renderer.inspiration.fullscreen': 'Fullscreen',

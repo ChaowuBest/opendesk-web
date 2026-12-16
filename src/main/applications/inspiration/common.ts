@@ -10,6 +10,7 @@
  */
 
 import { z } from 'zod';
+import type { OfficeEditorKind } from '../../../common/officeWebview.js';
 
 /**
  * 系统默认（官方）灵感社区来源的稳定 id。
@@ -228,7 +229,7 @@ const knownPreviewEntrySchema = z
                 code: 'custom',
                 path: ['path'],
                 message:
-                    'Preview files must have a supported extension (html, md, txt, log, json, csv, png, jpg, gif, webp, bmp, pdf)'
+                    'Preview files must have a supported extension (html, md, txt, log, json, csv, png, jpg, gif, webp, bmp, pptx, xlsx, docx, pdf)'
             });
         }
     });
@@ -265,10 +266,10 @@ const unsupportedPreviewEntrySchema = z
 export const InspirationPreviewEntrySchema = z.union([knownPreviewEntrySchema, unsupportedPreviewEntrySchema]);
 
 /**
- * file 预览条目按扩展名推断的预览方式：html / image / pdf 交给运行态预览按 URL 加载，
+ * file 预览条目按扩展名推断的预览方式：html / image 按 URL 加载，Office 控件打开已校验的本地文件，
  * markdown / text / csv 读取为字符串交给渲染层展示
  */
-export type InspirationPreviewFileType = 'html' | 'markdown' | 'text' | 'csv' | 'image' | 'pdf';
+export type InspirationPreviewFileType = 'html' | 'markdown' | 'text' | 'csv' | 'image' | OfficeEditorKind;
 
 const previewFileExtensions: Record<string, InspirationPreviewFileType> = {
     html: 'html',
@@ -286,6 +287,9 @@ const previewFileExtensions: Record<string, InspirationPreviewFileType> = {
     gif: 'image',
     webp: 'image',
     bmp: 'image',
+    pptx: 'slides',
+    docx: 'word',
+    xlsx: 'sheets',
     pdf: 'pdf'
 };
 
@@ -457,7 +461,7 @@ export type InspirationPreviewCommandEntry = Extract<InspirationPreviewEntry, { 
 /** 当前版本不认识的预览类型：运行态由 schema 归一而来（originalType 保留清单里的原始 type），清单中不能直接声明 */
 export type InspirationPreviewUnsupportedEntry = Extract<InspirationPreviewEntry, { type: 'unsupported' }>;
 /**
- * 详情页示例文件预览结果：HTML / 图片 / PDF 交给运行态预览按 url 加载（内容不经 IPC 传输），
+ * 详情页示例文件预览结果：HTML / 图片按 URL 加载，Office 只读预览使用本地路径（内容不经 IPC 传输），
  * 其余类型直接给文本内容
  */
 export type InspirationPreviewContent =
@@ -466,7 +470,7 @@ export type InspirationPreviewContent =
     | { type: 'csv'; content: string }
     | { type: 'html-live'; url: string }
     | { type: 'image'; url: string }
-    | { type: 'pdf'; url: string };
+    | { type: 'office'; kind: OfficeEditorKind; filePath: string };
 export type InspirationCommunityCaseEntry = z.infer<typeof InspirationCommunityCaseEntrySchema>;
 export type InspirationCommunityCaseCard = z.infer<typeof InspirationCommunityCaseCardSchema>;
 export type InspirationCommunityCatalog = z.infer<typeof InspirationCommunityCatalogSchema>;

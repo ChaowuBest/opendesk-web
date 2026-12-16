@@ -251,7 +251,7 @@ test('text previews allow declared assets up to the 64 MB limit while rejecting 
     }
 });
 
-test('image and PDF previews return runtime preview protocol URLs instead of file content', async () => {
+test('image previews use the case protocol and Office previews require a declared, size-checked local file', async () => {
     const f = await fixture();
     try {
         const caseDirectory = path.join(f.directory, 'catalog', 'cases', 'weekly-insight');
@@ -260,7 +260,10 @@ test('image and PDF previews return runtime preview protocol URLs instead of fil
         const files = [
             ['cover.png', 'image'],
             ['chart.jpeg', 'image'],
-            ['report.pdf', 'pdf']
+            ['report.pdf', 'pdf'],
+            ['deck.PPTX', 'slides'],
+            ['data.xlsx', 'sheets'],
+            ['brief.docx', 'word']
         ] as const;
         // 先落盘示例文件再改清单：目录在首次访问时整体加载并校验文件存在
         for (const [name] of files) await fs.writeFile(path.join(caseDirectory, name), 'binary');
@@ -268,16 +271,19 @@ test('image and PDF previews return runtime preview protocol URLs instead of fil
             ...files.map(([name]) => ({ type: 'file', title: 'preview', description: 'preview', path: name }))
         );
         await fs.writeFile(manifestPath, JSON.stringify(manifest));
-        // 图片与 PDF 的内容不经 IPC 传输：只返回预览协议 URL，由渲染层直接内嵌加载
+        await fs.writeFile(path.join(caseDirectory, 'private.xlsx'), 'not declared');
+        await assert.rejects(f.service.getPreview('weekly-insight', 'private.xlsx'), { code: 'invalidAsset' });
         for (const [name, type] of files) {
-            assert.deepEqual(await f.service.getPreview('weekly-insight', name), {
-                type,
-                url: `inspiration-preview://weekly-insight/${name}`
-            });
+            const filePath = await fs.realpath(path.join(caseDirectory, name));
+            assert.deepEqual(
+                await f.service.getPreview('weekly-insight', name),
+                type === 'image'
+                    ? { type, url: `inspiration-preview://weekly-insight/${name}` }
+                    : { type: 'office', kind: type, filePath }
+            );
+            await fs.truncate(filePath, 64 * 1024 * 1024 + 1);
+            await assert.rejects(f.service.getPreview('weekly-insight', name), { code: 'fileTooLarge' });
         }
-        // 内嵌展示的图片与 PDF 同样受预览大小限制保护
-        await fs.truncate(path.join(caseDirectory, 'cover.png'), 64 * 1024 * 1024 + 1);
-        await assert.rejects(f.service.getPreview('weekly-insight', 'cover.png'), { code: 'fileTooLarge' });
     } finally {
         await f.cleanup();
     }

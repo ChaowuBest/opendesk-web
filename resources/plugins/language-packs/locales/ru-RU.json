@@ -6479,6 +6479,7 @@
     "inspiration.renderer.inspiration.emptyHint": "Попробуйте другой поиск или категорию, или сохраните кейс в избранное.",
     "inspiration.renderer.inspiration.back": "Назад",
     "inspiration.renderer.inspiration.preview": "Предварительный просмотр результата",
+    "inspiration.renderer.inspiration.officePreview": "Предпросмотр только для чтения",
     "inspiration.renderer.inspiration.maximize": "Развернуть",
     "inspiration.renderer.inspiration.restore": "Восстановить",
     "inspiration.renderer.inspiration.fullscreen": "Полноэкранный режим",

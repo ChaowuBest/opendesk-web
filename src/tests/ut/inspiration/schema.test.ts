@@ -143,7 +143,15 @@ test('previewEntries rejects unknown entry keys and malformed known entries', ()
 
 test('previewEntries rejects file entries without a supported preview extension', () => {
     // SVG 可能内嵌脚本，不纳入内嵌图片预览
-    for (const path of ['assets/tool.exe', 'assets/archive.tar.gz', 'assets/noext', 'a.svg']) {
+    for (const path of [
+        'assets/tool.exe',
+        'assets/archive.tar.gz',
+        'assets/noext',
+        'a.svg',
+        'a.xlsm',
+        'a.docm',
+        'a.ppt'
+    ]) {
         const issues = issuesOf(manifestWith({ previewEntries: [{ ...fileEntry(), path }] }));
         expect(issues.some((issue: string) => /supported extension/.test(issue))).toBe(true);
     }
@@ -166,6 +174,9 @@ test('previewEntries rejects file entries without a supported preview extension'
         'a.webp',
         'a.bmp',
         'a.pdf',
+        'a.PPTX',
+        'a.xlsx',
+        'a.docx',
         'assets/Report.HTML'
     ]) {
         expect(issuesOf(manifestWith({ previewEntries: [fileEntry(path)] }))).toEqual([]);
@@ -464,6 +475,9 @@ test('inspirationPreviewFileTypeFor maps extensions to preview types', () => {
     expect(inspirationPreviewFileTypeFor('assets/cover.png')).toBe('image');
     expect(inspirationPreviewFileTypeFor('photo.JPG')).toBe('image');
     expect(inspirationPreviewFileTypeFor('assets/manual.pdf')).toBe('pdf');
+    expect(inspirationPreviewFileTypeFor('assets/Deck.Pptx')).toBe('slides');
+    expect(inspirationPreviewFileTypeFor('assets/Budget.xlsx')).toBe('sheets');
+    expect(inspirationPreviewFileTypeFor('assets/Brief.docx')).toBe('word');
     // 不支持预览的扩展名与无扩展名文件返回 undefined
     expect(inspirationPreviewFileTypeFor('assets/tool.exe')).toBeUndefined();
     expect(inspirationPreviewFileTypeFor('archive.tar.gz')).toBeUndefined();

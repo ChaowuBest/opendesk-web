@@ -6479,6 +6479,7 @@
     "inspiration.renderer.inspiration.emptyHint": "다른 검색이나 카테고리를 시도하거나 케이스를 즐겨찾기에 저장하세요.",
     "inspiration.renderer.inspiration.back": "뒤로",
     "inspiration.renderer.inspiration.preview": "결과 미리보기",
+    "inspiration.renderer.inspiration.officePreview": "읽기 전용 미리보기",
     "inspiration.renderer.inspiration.maximize": "최대화",
     "inspiration.renderer.inspiration.restore": "복원",
     "inspiration.renderer.inspiration.fullscreen": "전체 화면",

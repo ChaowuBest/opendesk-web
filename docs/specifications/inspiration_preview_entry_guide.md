@@ -11,7 +11,7 @@
 | A. 给 `file` 加格式 | 新格式仍然「读取案例包里的一个文件并展示」     | 扩展名表、预览协议、渲染层，类型联合不变      |
 | B. 新增行为类型     | 需要新的展示方式或新的主进程能力（如启动进程） | 类型联合、主进程解析、IPC、渲染层、文案、校验 |
 
-能走 A 就不要走 B：A 对旧版本 OpenDesk 完全兼容（旧版本只是把该扩展名判为不支持），B 会让旧版本把条目显示成「暂不支持」。
+优先使用 A。旧客户端遇到未登记的文件扩展名会拒绝整个案例，发布新格式案例前须确认客户端已支持。路径 B 的未知条目在旧客户端显示为「暂不支持」。
 
 两种改动都**不升级** manifest 的 `schemaVersion`，也不兼容旧写法。
 
@@ -55,24 +55,25 @@
 
 ### 第 3 步：补 MIME 类型（`preview-protocol.ts`）
 
-在 `previewMimeTypeFor` 中加入该扩展名。浏览器按 MIME 类型选择解码器，缺了会变成下载而不是显示。
+仅对经案例协议加载的文件在 `previewMimeTypeFor` 中加入该扩展名。浏览器按 MIME 类型选择解码器，缺了会变成下载而不是显示。
 
 ### 第 4 步：主进程返回预览内容（`prepare.ts` 的 `getPreview`）
 
-按预览类型分三类处理：
+按预览类型选择返回值：
 
-| 类别             | 返回值                              | 说明                                                                              |
-| ---------------- | ----------------------------------- | --------------------------------------------------------------------------------- |
-| 直接按 URL 加载  | `{ type, url }`                     | `html`、`image`、`pdf`。url 用 `inspirationPreviewUrl(caseId, relativePath)` 生成 |
-| 读取为字符串     | `{ type, content }`                 | `markdown`、`text`、`csv`。超过 `MAX_PREVIEW_BYTES` 抛 `fileTooLarge`             |
-| 需要门控的富文本 | `{ type: 'text', content }`（降级） | `markdown` 超过长度阈值时退回纯文本，避免渲染卡顿                                 |
+| 类别             | 返回值                               | 说明                                                                       |
+| ---------------- | ------------------------------------ | -------------------------------------------------------------------------- |
+| 直接按 URL 加载  | `{ type, url }`                      | `html`、`image`。url 用 `inspirationPreviewUrl(caseId, relativePath)` 生成 |
+| Office 只读预览  | `{ type: 'office', kind, filePath }` | PPTX、XLSX、DOCX、PDF 只传经过目录边界与大小校验的真实路径                 |
+| 读取为字符串     | `{ type, content }`                  | `markdown`、`text`、`csv`。超过 `MAX_PREVIEW_BYTES` 抛 `fileTooLarge`      |
+| 需要门控的富文本 | `{ type: 'text', content }`（降级）  | `markdown` 超过长度阈值时退回纯文本，避免渲染卡顿                          |
 
 如果新增了预览类型，同时更新 `InspirationPreviewContent` 联合类型（`common.ts`）。每个成员的 `type` 必须是单一字面量，否则渲染层无法按 `type` 收窄。
 
 ### 第 5 步：渲染层展示（`page.ts` 的 `_loadPreview` 与 `styles.css`）
 
 1. 在 `getPreview` 结果的分支中增加新类型，注意每个分支都要先判断 `revision !== this._previewRevision || !this.isConnected`，避免快速切换时旧结果覆盖新预览。
-2. 用 `<webview>` 加载时，`partition` 必须是 `INSPIRATION_PREVIEW_PARTITION`，`webpreferences` 保持 `nodeIntegration=no,contextIsolation=yes`；确实需要时才追加其他开关（PDF 追加了 `plugins`）。
+2. 案例 HTML 和本地服务使用 `INSPIRATION_PREVIEW_PARTITION`，`webpreferences` 保持 `nodeIntegration=no,contextIsolation=yes`。Office 预览先调用 `officeHostAPI.prepare(kind)`，再在 `OPENDESK_OFFICE_PARTITION` 中加载自带的只读控件页。禁止在 Office 分区直接加载案例网页。
 3. 样式写在 `styles.css`，选择器以 `.inspiration-preview-stage` 限定，避免影响详情页其他区域。
 
 ### 第 6 步：同步规格文档

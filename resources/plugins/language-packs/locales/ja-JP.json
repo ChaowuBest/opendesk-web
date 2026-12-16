@@ -6479,6 +6479,7 @@
     "inspiration.renderer.inspiration.emptyHint": "別の検索やカテゴリを試すか、ケースをお気に入りに保存してください。",
     "inspiration.renderer.inspiration.back": "戻る",
     "inspiration.renderer.inspiration.preview": "結果プレビュー",
+    "inspiration.renderer.inspiration.officePreview": "読み取り専用プレビュー",
     "inspiration.renderer.inspiration.maximize": "最大化",
     "inspiration.renderer.inspiration.restore": "元に戻す",
     "inspiration.renderer.inspiration.fullscreen": "全画面",

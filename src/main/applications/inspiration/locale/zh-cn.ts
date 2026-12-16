@@ -50,6 +50,7 @@ export const zhCn: Record<string, string> = {
     'renderer.inspiration.emptyHint': '试试其他关键词或分类，也可以先收藏喜欢的案例。',
     'renderer.inspiration.back': '返回',
     'renderer.inspiration.preview': '成果预览',
+    'renderer.inspiration.officePreview': '只读预览',
     'renderer.inspiration.maximize': '放大',
     'renderer.inspiration.restore': '还原',
     'renderer.inspiration.fullscreen': '全屏',

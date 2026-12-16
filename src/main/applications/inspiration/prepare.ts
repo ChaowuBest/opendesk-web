@@ -113,7 +113,7 @@ interface InspirationServiceOptions {
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const MAX_RUN_BYTES = 100 * 1024 * 1024;
 const MAX_RECEIPT_BYTES = 2 * 1024 * 1024;
-// 详情页内嵌预览读取内容的示例文件（markdown/text/csv 读取为字符串，image/pdf 按大小门控），
+// 详情页内嵌预览读取内容的示例文件（markdown/text/csv 读取为字符串，图片和 Office 文件按大小门控），
 // 上限与套版输入的单文件限制保持一致
 const MAX_PREVIEW_BYTES = 64 * 1024 * 1024;
 // markdown 富文本渲染前的线性门控：marked 的链接解析在超长单行上存在平方级回溯，
@@ -199,12 +199,15 @@ export class InspirationService {
             return { type: 'html-live', url: inspirationPreviewUrl(entry.manifest.id, relativePath) };
         }
         const source = await resolveInspirationAsset(entry.directory, relativePath);
-        // 图片与 PDF 不经 IPC 传输内容：只返回运行态预览协议的 URL，由渲染层内嵌加载
-        if (type === 'image' || type === 'pdf') {
-            if ((await fs.stat(source)).size > MAX_PREVIEW_BYTES) throw new InspirationError('fileTooLarge');
+        if ((await fs.stat(source)).size > MAX_PREVIEW_BYTES) throw new InspirationError('fileTooLarge');
+        if (type === 'image') {
             return { type, url: inspirationPreviewUrl(entry.manifest.id, relativePath) };
         }
-        if ((await fs.stat(source)).size > MAX_PREVIEW_BYTES) throw new InspirationError('fileTooLarge');
+        if (type === 'slides' || type === 'word' || type === 'sheets' || type === 'pdf') {
+            // Office 控件根据实际文件扩展名打开文档，拒绝指向其他格式的符号链接。
+            if (inspirationPreviewFileTypeFor(source) !== type) throw new InspirationError('invalidAsset');
+            return { type: 'office', kind: type, filePath: source };
+        }
         const content = await fs.readFile(source, 'utf8');
         // 超长内容的 markdown 富文本渲染可能卡住渲染进程，按纯文本展示
         if (type === 'markdown' && !isRichMarkdownSafe(content)) return { type: 'text', content };

@@ -6479,6 +6479,7 @@
     "inspiration.renderer.inspiration.emptyHint": "Prueba con otra búsqueda o categoría, o guarda un caso en tus favoritos.",
     "inspiration.renderer.inspiration.back": "Volver",
     "inspiration.renderer.inspiration.preview": "Vista previa del resultado",
+    "inspiration.renderer.inspiration.officePreview": "Vista previa de solo lectura",
     "inspiration.renderer.inspiration.maximize": "Maximizar",
     "inspiration.renderer.inspiration.restore": "Restaurar",
     "inspiration.renderer.inspiration.fullscreen": "Pantalla completa",
