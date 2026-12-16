@@ -27,10 +27,14 @@
  *     （等待、自救，仍不足抛 DiskFullError），不通过"不可写"上报。
  *
  * 自包含约束：运行时仅依赖 @opendesk-community/lancedb / apache-arrow / node 内置模块，
- * 不引入 platform.js / logger 等 OpenDesk 运行时，保证可被评测框架独立加载。
+ * 不引入 platform.js / logger 等 OpenDesk 运行时，保证可被评测框架独立加载
+ * （例外：drop-utils 的 removePathIfExists，它只用 node:fs，不带入其他运行时）。
  * 两个外部包都在第一次打开表时才加载（见 getLanceSdk / arrow）：探测函数只读文件系统，
  * 未随安装分发原生包的环境也会加载本模块，不能在模块顶层触发原生模块加载。
  * 类型与错误从核心模块再导出，上层既有 import 路径与名称不变。
+ *
+ * 本地化边界：本文件抛出的错误与返回的说明文字（维护结果的 skippedReason / error、
+ * 警告的 message）都是诊断信息，只进日志；需要给用户看的文案由上层按 code 选择本地化资源。
  */
 import fs from 'fs';
 import { createRequire } from 'module';
@@ -46,6 +50,7 @@ import type {
 } from './vector-indexer.js';
 import type { SemanticWriteAvailability } from './abstract-storage.js';
 import type { BaseIndexStoreProbeResult } from './base-indexer.js';
+import { removePathIfExists } from './drop-utils.js';
 import {
     LanceMaintenanceCore,
     QUERY_NPROBES,
@@ -53,6 +58,7 @@ import {
     SESSION_INDEX_CACHE,
     SESSION_META_CACHE,
     COMPACT_DEAD_THRESHOLD,
+    dedupeByPk,
     getLanceSdk,
     lanceDirOf,
     retryOnStaleRead,
@@ -78,6 +84,29 @@ const IN_BATCH = 500;
 
 function sqlQuote(v: string): string {
     return `'${v.replace(/'/g, "''")}'`;
+}
+
+/**
+ * 把 searchMeta 的条件拆成若干组，每组拼出的 SQL 长度都有界：值超过一批的 IN 条件按 IN_BATCH 拆批，
+ * 多个 IN 条件时各批两两组合（条件之间是 AND，拆批后的并集与原谓词等价）。调用方对各组结果取并集。
+ * 没有超长列表时只有一组，就是原条件。
+ */
+function metaConditionBatches(conditions?: VectorMetaCondition[]): VectorMetaCondition[][] {
+    let combos: VectorMetaCondition[][] = [[]];
+    for (const c of conditions ?? []) {
+        const vals = c.operator === 'in' ? (Array.isArray(c.value) ? c.value : [c.value]) : null;
+        const parts: Array<string | string[]> = vals ? chunkArray(vals, IN_BATCH) : [c.value];
+        combos = combos.flatMap((combo) =>
+            parts.map((part) => [...combo, { field: c.field, operator: c.operator, value: part }])
+        );
+    }
+    return combos;
+}
+
+function chunkArray<T>(items: T[], size: number): T[][] {
+    const out: T[][] = [];
+    for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+    return out;
 }
 
 /** 构造选项（factory 透传） */
@@ -201,6 +230,7 @@ export class VectorIndexDBLancedb implements IVectorIndexDB {
     //   updateMany：只更新已存在的行，不存在的跳过，返回更新行数；
     //   upsertMany：已存在整行替换、不存在插入，返回处理行数（全部）。
     // 单条 insert 与 sqlite 版一致为覆盖写（INSERT OR REPLACE），恒返回 true。
+    // 同一批里出现重复主键时首条胜出、其余丢弃（与 sqlite 版一致，见 dedupeByPk）。
 
     /** 单条插入（与 sqlite 版一致：覆盖写，已存在则替换） */
     async insert(record: VectorIndexRecord): Promise<boolean> {
@@ -229,13 +259,17 @@ export class VectorIndexDBLancedb implements IVectorIndexDB {
     }
 
     /**
-     * 三种写入的公共外壳：前置维度校验后进入分片提交（见 mergeInsertRecords）。
+     * 三种写入的公共外壳：前置维度校验 → 按主键去重（对整批，在分片之前）→ 分片提交
+     * （见 mergeInsertRecords）。返回值按去重后的记录计，与 sqlite 版一致。
      */
     private async writeRecords(records: VectorIndexRecord[], mode: 'insert' | 'update' | 'upsert'): Promise<number> {
         if (records.length === 0) return 0;
         await this.ensureReady();
         for (const r of records) this.validateDimension(r.repr);
-        return await this.mergeInsertRecords(records, mode);
+        return await this.mergeInsertRecords(
+            dedupeByPk(records, (r) => r.vector_id),
+            mode
+        );
     }
 
     /**
@@ -243,6 +277,8 @@ export class VectorIndexDBLancedb implements IVectorIndexDB {
      *   insert：只配"不存在则插入"——已存在主键被忽略，不会覆盖旧数据；
      *   update：只配"已存在则更新"——不存在的行跳过，不产生新行；
      *   upsert：两者都配。
+     * 入参须已按主键去重（见 writeRecords）：引擎不去重，同一片里两条同主键，insert 会落两行，
+     * 配了更新分支则整片报错。
      * 分片提交：每片不超过合并目标行数（核心 compactTargetRows）。两条理由：
      *   ① 引擎的 mergeInsert 写入路径用默认参数（单文件上限 100 万行），不分片会造出
      *      超过 2GB、compaction 因字节预算无法回收的大数据块；
@@ -321,8 +357,9 @@ export class VectorIndexDBLancedb implements IVectorIndexDB {
      * 批量删除（与 sqlite 版语义一致）：删掉这些对象的全部向量，返回实际删到的
      * 对象个数——一个对象多条向量只计 1，不存在的对象不计，重复调用返回 0。
      *
-     * 实现：写入互斥内"分批查询存在的对象 → 一次谓词删除"。
-     * 提交返回的删除行数与查询的预期行数相等时，对象计数准确；不相等说明查询与
+     * 实现：写入互斥内"分批查询存在的对象 → 分批谓词删除"（查询与删除都按 IN_BATCH 拆批，
+     * 大目录不会拼出超长 SQL）。
+     * 各批提交返回的删除行数之和与查询的预期行数相等时，对象计数准确；不相等说明查询与
      * 提交之间有本进程之外的写入（指标 deleteCountMismatches 计数，正常恒 0），
      * 此时按查询结果尽力返回——数据本身不受影响，删除按提交时刻的真实状态执行。
      */
@@ -349,10 +386,19 @@ export class VectorIndexDBLancedb implements IVectorIndexDB {
                     }
                 }
                 if (found.size === 0) return 0;
-                const pred = `item_id IN (${[...found].map(sqlQuote).join(',')})`;
-                const result = await this.core.retryOnConflict(() => t.delete(pred));
-                if (result.numDeletedRows > 0) this.core.noteOwnCommit();
-                if (result.numDeletedRows !== expectedRows) {
+                // 命中的对象同样分批删除：每批独立提交，行数累加
+                const foundList = [...found];
+                let deletedRows = 0;
+                for (let i = 0; i < foundList.length; i += IN_BATCH) {
+                    const pred = `item_id IN (${foundList
+                        .slice(i, i + IN_BATCH)
+                        .map(sqlQuote)
+                        .join(',')})`;
+                    const result = await this.core.retryOnConflict(() => t.delete(pred));
+                    if (result.numDeletedRows > 0) this.core.noteOwnCommit();
+                    deletedRows += result.numDeletedRows;
+                }
+                if (deletedRows !== expectedRows) {
                     this.core.maintainerMetrics.deleteCountMismatches++;
                 }
                 return found.size;
@@ -394,7 +440,7 @@ export class VectorIndexDBLancedb implements IVectorIndexDB {
                 distanceType = 'l2';
                 break;
             case 'manhattan':
-                throw new Error('LanceDB 不支持曼哈顿距离（manhattan）');
+                throw new Error('LanceDB backend does not support metric: manhattan');
             default:
                 throw new Error(`LanceDB backend does not support metric: ${metric}`);
         }
@@ -496,11 +542,15 @@ export class VectorIndexDBLancedb implements IVectorIndexDB {
         try {
             await this.core.runExclusive(async () => {
                 const t = this.core.maintenanceApi();
-                const cm = await t.compactFiles({
-                    targetRowsPerFragment: this.core.compactTargetRows,
-                    materializeDeletions: true,
-                    materializeDeletionsThreshold: COMPACT_DEAD_THRESHOLD
-                });
+                // 合并会写数据文件：与维护流程一样登记为引擎写入（withEngineWrite），
+                // 期间任何回收都不删未提交的文件
+                const cm = await this.core.withEngineWrite(() =>
+                    t.compactFiles({
+                        targetRowsPerFragment: this.core.compactTargetRows,
+                        materializeDeletions: true,
+                        materializeDeletionsThreshold: COMPACT_DEAD_THRESHOLD
+                    })
+                );
                 // 摘掉了整块全死的数据块才会提交新版本
                 if (cm.fragmentsAdded !== 0 || cm.fragmentsRemoved !== 0 || cm.filesRemoved !== 0)
                     this.core.noteOwnCommit();
@@ -522,27 +572,30 @@ export class VectorIndexDBLancedb implements IVectorIndexDB {
         await this.ensureReady();
         return this.core.runShared(() =>
             retryOnStaleRead(async () => {
-                let q = this.core.getTable().query().select(['item_id', 'item_type']);
-                if (conditions && conditions.length > 0) {
-                    const pred = conditions
-                        .map((c) => {
-                            const col = c.field === 'item_id' ? 'item_id' : 'item_type';
-                            if (c.operator === '=') return `${col} = ${sqlQuote(String(c.value))}`;
-                            const vals = Array.isArray(c.value) ? c.value : [c.value];
-                            return `${col} IN (${vals.map((v) => sqlQuote(String(v))).join(',')})`;
-                        })
-                        .join(' AND ');
-                    q = q.where(pred);
-                }
-                const rows = (await q.toArray()) as Array<{ item_id: string; item_type: string }>;
-                // 与 sqlite 版一致：按（对象， 字段）去重——一个对象同一字段多条向量只返回一项
+                const t = this.core.getTable();
                 const seen = new Set<string>();
                 const out: Array<{ item_id: string; item_type: string }> = [];
-                for (const r of rows) {
-                    const key = `${r.item_id}\u0000${r.item_type}`;
-                    if (seen.has(key)) continue;
-                    seen.add(key);
-                    out.push({ item_id: r.item_id, item_type: r.item_type });
+                for (const combo of metaConditionBatches(conditions)) {
+                    let q = t.query().select(['item_id', 'item_type']);
+                    if (combo.length > 0) {
+                        const pred = combo
+                            .map((c) => {
+                                const col = c.field === 'item_id' ? 'item_id' : 'item_type';
+                                if (c.operator === '=') return `${col} = ${sqlQuote(String(c.value))}`;
+                                const vals = Array.isArray(c.value) ? c.value : [c.value];
+                                return `${col} IN (${vals.map((v) => sqlQuote(String(v))).join(',')})`;
+                            })
+                            .join(' AND ');
+                        q = q.where(pred);
+                    }
+                    const rows = (await q.toArray()) as Array<{ item_id: string; item_type: string }>;
+                    for (const r of rows) {
+                        // 与 sqlite 版一致：按（对象， 字段）去重——一个对象同一字段多条向量只返回一项
+                        const key = `${r.item_id}\u0000${r.item_type}`;
+                        if (seen.has(key)) continue;
+                        seen.add(key);
+                        out.push({ item_id: r.item_id, item_type: r.item_type });
+                    }
                 }
                 return out;
             })
@@ -571,6 +624,11 @@ export class VectorIndexDBLancedb implements IVectorIndexDB {
 
     /** 等在途维护完成后关闭（应用受控退出路径；先 drain 再关，避免撞上活跃 napi 借用） */
     async close(): Promise<void> {
+        // 先标记关闭：之后进来的调用在 ensureReady 处被拒，不会再发起一轮初始化。
+        // 初始化进行中时要等它结束——否则它完成后挂上的连接没人关（Windows 上文件被进程持有，会挡住删目录）
+        this.closed = true;
+        const ready = this.readyPromise;
+        if (ready) await ready.catch(() => undefined);
         await this.waitIdle();
         await this.core.runExclusive(() => this.closeInternal());
     }
@@ -582,7 +640,7 @@ export class VectorIndexDBLancedb implements IVectorIndexDB {
 
     async dropStorage(): Promise<void> {
         await this.close();
-        fs.rmSync(this.lanceDir, { recursive: true, force: true });
+        removePathIfExists(this.lanceDir);
     }
 
     // ─── 维护接口（转发共享核心；触发权归上层） ───

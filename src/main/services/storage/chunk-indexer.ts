@@ -99,7 +99,9 @@ export interface IChunkIndexDB {
      *  回收复查一次，仍不足返回 code='INSUFFICIENT_DISK'（不降级执行）。
      *  多表同盘时与其他 LanceDB 表的维护 FIFO 互斥（排到后重校验）。 */
     triggerMaintenance?(): Promise<MaintenanceResult>;
-    /** 维护状态 + 容量契约（neededBytes/警告；上层据此决定触发时机与用户提示） */
+    /** 维护状态 + 容量契约（neededBytes/警告；上层据此决定触发时机与用户提示）。
+     *  本地化约定：结果里的说明文字（warnings[].message）是诊断信息，只进日志；
+     *  给用户看的提示按 warnings[].code 选择本地化文案，数字取自同一次返回里的字段。 */
     getMaintenanceStatus?(): Promise<MaintenanceStatus>;
 }
 

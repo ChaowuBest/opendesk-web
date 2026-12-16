@@ -278,6 +278,27 @@ export async function retryOnStaleRead<T>(read: () => Promise<T>, onRetry?: () =
     }
 }
 
+/**
+ * 一批记录按主键去重，保留首次出现的那条，其余丢弃（与 sqlite 版一致：INSERT OR IGNORE 是
+ * 首条胜出）。引擎的 mergeInsert 不去重：同批里两条同主键，只插不更时会落两行同主键，
+ * 配了更新分支时整批报 Ambiguous merge inserts。
+ * 没有重复时原样返回入参（不复制）。必须在分片之前对整批调用。
+ */
+export function dedupeByPk<T>(records: T[], keyOf: (record: T) => string): T[] {
+    const seen = new Set<string>();
+    let out: T[] | null = null;
+    for (let i = 0; i < records.length; i++) {
+        const key = keyOf(records[i]);
+        if (seen.has(key)) {
+            if (!out) out = records.slice(0, i);
+            continue;
+        }
+        seen.add(key);
+        out?.push(records[i]);
+    }
+    return out ?? records;
+}
+
 // ─── 终版维护接口契约（业务层可见；触发权完全归上层，引擎只提供能力与状态）───
 
 /** triggerMaintenance 的执行结果：实际做了什么、跳过了什么、为什么 */
@@ -290,22 +311,28 @@ export interface MaintenanceResult {
      *     maintenanceIncomplete 警告。旧版降级执行（partial/prune 档）已被此错误码取代。
      */
     code: 'OK' | 'INSUFFICIENT_DISK';
-    /** 实际执行档位：full=两阶段+rebuild / partial=执行中余量收缩只跑部分 / none=未执行
-     *  （prune 档已并入 INSUFFICIENT_DISK 报码路径，不再产生） */
-    ran: 'full' | 'partial' | 'prune' | 'none';
+    /** 实际执行档位：full=两阶段+rebuild / partial=执行中余量收缩只跑部分 / none=未执行 */
+    ran: 'full' | 'partial' | 'none';
     /** 各阶段是否执行（partial 档下部分为 false） */
     stages: { triggered: boolean; small: boolean; rebuild: boolean };
-    /** 跳过/未执行原因（含所需空间数字；null=完整执行） */
+    /** 跳过/未执行原因（含所需空间数字；null=完整执行）。诊断信息，不是用户可见文案 */
     skippedReason: string | null;
     /** 总耗时 ms */
     ms: number;
     /** 物理回收字节（含轮间与终窗 cleanup） */
     cleanedBytes: number;
-    /** 失败信息（非抛出：维护失败可重试，状态经 maintenanceIncomplete 警告上报） */
+    /** 失败信息（非抛出：维护失败可重试，状态经 maintenanceIncomplete 警告上报）。诊断信息，不是用户可见文案 */
     error: string | null;
 }
 
-/** getMaintenanceStatus 的警告项（非强制，纯信息） */
+/**
+ * getMaintenanceStatus 的警告项（非强制，纯信息）。
+ *
+ * 本地化边界：上层按 code 选择本地化文案，不要把 message 展示给用户。message 是写死的中文诊断
+ * 信息（只进日志）；文案里要用的数字都在 MaintenanceStatus 的同名字段里：
+ * suggestMaintenance / urgeMaintenance → unindexedRows，insufficientForFull → availBytes 与
+ * neededBytes，maintenanceIncomplete 无数字。
+ */
 export interface MaintenanceWarning {
     code: 'suggestMaintenance' | 'urgeMaintenance' | 'maintenanceIncomplete' | 'insufficientForFull';
     message: string;
@@ -374,11 +401,8 @@ interface MaintenanceNeed {
     /** 总写入预估（时长/磨损口径；不推高峰值） */
     estTotalWriteBytes: number;
     tier: 'full' | 'partial' | 'prune' | 'block';
-    /** partial 档逐臂核对后放行的阶段（空数组 = 仅重建/回收） */
-    partialStages: Array<'triggered' | 'small'>;
     /** 索引重映射预留（磁盘实测索引字节，实测不可得且确有索引时退公式；无索引为 0） */
     remapReserve: number;
-    rebuildOk: boolean;
 }
 
 /**
@@ -1097,10 +1121,10 @@ export class LanceMaintenanceCore {
                 // 回收后空间恢复 → 按复查结果继续完整执行
                 guard = recheck;
             }
-            const stages: Array<'triggered' | 'small'> =
-                guard.tier === 'full' ? ['triggered', 'small'] : guard.partialStages;
+            // 走到这里 guard.tier 必为 'full'（非 full 已在上方报码，或回收后复查通过）：两个合并阶段都执行
+            const stages: Array<'triggered' | 'small'> = ['triggered', 'small'];
 
-            // 1. 分阶段合并（按预检档位逐臂裁剪阶段；按预算挑任务 + 轮间独占回收）
+            // 1. 分阶段合并（先清理已删除行、再合并过小的数据块；按预算挑任务 + 轮间独占回收）
             const tc = performance.now();
             const summary = await this.runStagedCompaction(t, stages, guard.remapReserve);
             if (summary.skipReason) {
@@ -1120,10 +1144,9 @@ export class LanceMaintenanceCore {
             this.maintainerMetrics.lastPlanTasks = summary.tasks;
             this.maintainerMetrics.lastPlanRows = summary.plannedRows;
 
-            // 2. 重建索引（期间查询走旧索引+逐行扫描兜底，写入照常）；
-            //    降档执行时仅当余量覆盖一份新索引才重建
+            // 2. 重建索引（期间查询走旧索引+逐行扫描兜底，写入照常）
             const tb = performance.now();
-            if (rows >= MIN_ROWS_FOR_INDEX && (guard.tier === 'full' || guard.rebuildOk)) {
+            if (rows >= MIN_ROWS_FOR_INDEX) {
                 // 重建前复查：预检至今余量可能被并发写入吃掉（重建写入在 compaction 封顶之外）
                 // 同步段：按快照扣除之后已完成的写入、读在途账目、判断，登记也在这一段里（见下）
                 const snapshot = await this.freshAvailSnapshot();
@@ -1182,7 +1205,6 @@ export class LanceMaintenanceCore {
             this.maintainerMetrics.lastMaintenanceMs = performance.now() - t0;
             this.maintainerMetrics.lastError = null;
             // 有步骤因余量不足被跳过时如实报告 partial 与原因；没有跳过才是 full。
-            // 走到这里预检必为 full（非 full 已在上方报码或回收后复查通过）
             ran = skippedReason === null ? 'full' : 'partial';
             return this.finishMaintenance(t0, cleanedTotal, ranStages, ran, skippedReason, null);
         } catch (err) {
@@ -1212,7 +1234,7 @@ export class LanceMaintenanceCore {
         }
     }
 
-    /** 维护收尾：记结果 + 清除"上次未完成"标记（仅成功路径） */
+    /** 维护收尾：记结果 + 清除"上次未完成"标记（仅真正执行过的成功路径） */
     private finishMaintenance(
         t0: number,
         cleanedBytes: number,
@@ -1232,7 +1254,8 @@ export class LanceMaintenanceCore {
             error
         };
         this.lastMaintenanceResult = result;
-        if (error === null) this.lastMaintenanceAborted = false;
+        // INSUFFICIENT_DISK 没有执行任何维护步骤：上次失败留下的未完成状态仍在，标记不能清
+        if (error === null && code === 'OK') this.lastMaintenanceAborted = false;
         return result;
     }
 
@@ -1318,8 +1341,9 @@ export class LanceMaintenanceCore {
      * 估算方向刻意保守（按物理行数算，实际写入只会更少——compaction 重写只输出活行），
      * 因此 neededBytes 不会低估真实需求（实测：200k 场景高出 23%，1M 单次触发高出 46%）。
      *
-     * 档位判定：余量 ≥ max(三项) → full；≥ min(三项) → partial（逐臂核对，只做
-     * 需求 ≤ 余量的阶段，全放不下时仅重建/回收）；≥ 64MB → prune（仅零写入回收）；否则 block。
+     * 档位判定（只是余量紧张程度的分级，不决定执行内容——非 full 一律不执行，见
+     * executeMaintenance）：余量 ≥ max(三项) → full；≥ min(三项) → partial；
+     * ≥ 64MB → prune；否则 block。
      */
     private async estimateMaintenanceNeed(force = false): Promise<MaintenanceNeed> {
         if (!force && this.needCache && Date.now() - this.needCache.at < 5_000) {
@@ -1399,16 +1423,7 @@ export class LanceMaintenanceCore {
             // 探测失败不拦（沿用护栏原则）：按 full 放行
         }
         let tier: MaintenanceNeed['tier'] = 'full';
-        let partialStages: Array<'triggered' | 'small'> = ['triggered', 'small'];
-        let rebuildOk = true;
         if (availBytes !== null) {
-            // 逐臂核对：需求 ≤ 余量才放行该阶段（不再取两臂较小者而不校验余量——
-            // 最小项可能是重建需求，选中阶段的需求仍可能超过余量导致维护自身把磁盘写满）
-            partialStages = [
-                ...(availBytes >= armTrigger ? (['triggered'] as const) : []),
-                ...(availBytes >= armCompact ? (['small'] as const) : [])
-            ];
-            rebuildOk = availBytes >= armRebuild;
             const minArm = Math.min(armCompact, armTrigger, armRebuild);
             if (availBytes >= neededBytes) tier = 'full';
             else if (availBytes >= minArm) tier = 'partial';
@@ -1423,9 +1438,7 @@ export class LanceMaintenanceCore {
             neededBytes,
             estTotalWriteBytes,
             tier,
-            partialStages,
-            remapReserve,
-            rebuildOk
+            remapReserve
         };
         this.needCache = { at: Date.now(), value };
         return value;

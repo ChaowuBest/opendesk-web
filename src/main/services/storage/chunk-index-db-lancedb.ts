@@ -17,8 +17,9 @@
  *
  * 与标题表的接口差异及映射：
  *  - insertMany 为"只插不更"语义（已有 chunk_pk 忽略，返回新插入数）→ mergeInsert 只挂
- *    insert 分支（不配 whenMatchedUpdate）；新插入计数 = 写前批量判存推算（并发插入
- *    相同主键时为尽力口径，数据本身由引擎按主键去重、永不出重复行）；
+ *    insert 分支（不配 whenMatchedUpdate）；新插入计数取提交返回的实际插入行数；
+ *    同一批里重复的 chunk_pk 首条胜出、其余丢弃（引擎不去重：同一片里两条同主键会落两行，
+ *    见 dedupeByPk）；
  *  - 删除按 item_id 级联（deleteByItemId / deleteManyByItemId）→ 谓词删除；
  *  - 查询随行返回 chunk_text 全文（不能沿用标题表"只取 id+距离"的优化）。
  *
@@ -31,6 +32,10 @@
  *
  * 与标题表一样自包含：运行时仅依赖 @opendesk-community/lancedb / apache-arrow / node
  * 内置模块；两个外部包都在第一次打开表时才加载（见 getLanceSdk / arrow）。
+ * （例外：drop-utils 的 removePathIfExists，它只用 node:fs，不带入其他运行时。）
+ *
+ * 本地化边界：本文件抛出的错误与返回的说明文字（维护结果的 skippedReason / error、
+ * 警告的 message）都是诊断信息，只进日志；需要给用户看的文案由上层按 code 选择本地化资源。
  */
 import fs from 'fs';
 import { createRequire } from 'module';
@@ -40,6 +45,7 @@ import type { Connection, Table, VectorQuery } from '@opendesk-community/lancedb
 import type { IChunkIndexDB, ChunkIndexRecord, ChunkSearchResult, ChunkSearchOptions } from './chunk-indexer.js';
 import type { SemanticWriteAvailability } from './abstract-storage.js';
 import type { BaseIndexStoreProbeResult } from './base-indexer.js';
+import { removePathIfExists } from './drop-utils.js';
 import {
     LanceMaintenanceCore,
     QUERY_NPROBES,
@@ -47,6 +53,7 @@ import {
     SESSION_INDEX_CACHE,
     SESSION_META_CACHE,
     COMPACT_DEAD_THRESHOLD,
+    dedupeByPk,
     getLanceSdk,
     lanceDirOf,
     retryOnStaleRead,
@@ -197,11 +204,13 @@ export class ChunkIndexDBLancedb implements IChunkIndexDB {
         if (records.length === 0) return 0;
         await this.ensureReady();
         for (const r of records) this.validateDimension(r.repr);
-        return await this.insertRecords(records);
+        // 按主键去重要对整批做，在分片之前（与标题表一致）
+        return await this.insertRecords(dedupeByPk(records, (r) => r.chunk_pk));
     }
 
     /**
      * 只插不更的 mergeInsert（不配更新分支：已存在主键不覆盖）+ 双维度分片，返回实际插入行数。
+     * 入参须已按主键去重（见 insertMany）。
      * 每片独立走"余量检查（锁外，可等待可自救）→ 写入互斥+共享锁内提交 → 出账"：
      * 在途账目按片登记/出账，且 chunk 片的门票用切片时的实际字节（正文文本主导行宽，
      * 实际值比构造时的均值估算更准）；即使均值参数配置失真，每片提交前都会重新确认余量。
@@ -335,7 +344,7 @@ export class ChunkIndexDBLancedb implements IChunkIndexDB {
                 distanceType = 'l2';
                 break;
             case 'manhattan':
-                throw new Error('LanceDB 不支持曼哈顿距离（manhattan）');
+                throw new Error('LanceDB chunk backend does not support metric: manhattan');
             default:
                 throw new Error(`LanceDB chunk backend does not support metric: ${metric}`);
         }
@@ -439,11 +448,15 @@ export class ChunkIndexDBLancedb implements IChunkIndexDB {
         try {
             await this.core.runExclusive(async () => {
                 const t = this.core.maintenanceApi();
-                const cm = await t.compactFiles({
-                    targetRowsPerFragment: this.core.compactTargetRows,
-                    materializeDeletions: true,
-                    materializeDeletionsThreshold: COMPACT_DEAD_THRESHOLD
-                });
+                // 合并会写数据文件：与维护流程一样登记为引擎写入（withEngineWrite），
+                // 期间任何回收都不删未提交的文件
+                const cm = await this.core.withEngineWrite(() =>
+                    t.compactFiles({
+                        targetRowsPerFragment: this.core.compactTargetRows,
+                        materializeDeletions: true,
+                        materializeDeletionsThreshold: COMPACT_DEAD_THRESHOLD
+                    })
+                );
                 // 摘掉了整块全死的数据块才会提交新版本
                 if (cm.fragmentsAdded !== 0 || cm.fragmentsRemoved !== 0 || cm.filesRemoved !== 0)
                     this.core.noteOwnCommit();
@@ -481,6 +494,11 @@ export class ChunkIndexDBLancedb implements IChunkIndexDB {
     }
 
     private async closeAsync(): Promise<void> {
+        // 先标记关闭：之后进来的调用在 ensureReady 处被拒，不会再发起一轮初始化。
+        // 初始化进行中时要等它结束——否则它完成后挂上的连接没人关（Windows 上文件被进程持有，会挡住删目录）
+        this.closed = true;
+        const ready = this.readyPromise;
+        if (ready) await ready.catch(() => undefined);
         await this.waitIdle();
         await this.core.runExclusive(() => this.closeInternal());
     }
@@ -492,7 +510,7 @@ export class ChunkIndexDBLancedb implements IChunkIndexDB {
 
     async dropStorage(): Promise<void> {
         await this.closeAsync();
-        fs.rmSync(this.lanceDir, { recursive: true, force: true });
+        removePathIfExists(this.lanceDir);
     }
 
     // ─── 维护接口（转发共享核心；与标题表同盘互斥、错误码语义一致） ───

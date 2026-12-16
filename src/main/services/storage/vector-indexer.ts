@@ -34,7 +34,7 @@ import type { BaseIndexStoreProbeResult } from './base-indexer.js';
 import { recordStorageInitializationFailure, recordStorageCleanupFailure } from './platform.js';
 import type { StorageInitializationCleanup } from './platform.js';
 import { createVectorIndexDB, dropVectorIndexStore, probeVectorIndexStore } from './vector-index-db-factory.js';
-import type { MaintenanceResult, MaintenanceStatus } from './vector-index-db-lancedb.js';
+import type { MaintenanceResult, MaintenanceStatus } from './lance-maintenance-core.js';
 
 // 向量索引记录接口 - 保持语义最小化
 export interface VectorIndexRecord {
@@ -98,7 +98,9 @@ export interface IVectorIndexDB {
     getWriteState?(): Promise<SemanticWriteAvailability>;
     /** 终版维护接口（仅 LanceDB 后端实现）：手动触发一次完整维护 */
     triggerMaintenance?(): Promise<MaintenanceResult>;
-    /** 终版维护接口：维护状态 + 容量契约（neededBytes/警告等，上层据此决定触发时机） */
+    /** 终版维护接口：维护状态 + 容量契约（neededBytes/警告等，上层据此决定触发时机）。
+     *  本地化约定：结果里的说明文字（warnings[].message）是诊断信息，只进日志；
+     *  给用户看的提示按 warnings[].code 选择本地化文案，数字取自同一次返回里的字段。 */
     getMaintenanceStatus?(): Promise<MaintenanceStatus>;
 }
 
