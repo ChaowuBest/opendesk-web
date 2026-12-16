@@ -3398,12 +3398,13 @@ class SettingPanel extends HTMLElement {
                       ? 'sp.general.launchAtLogin.on'
                       : 'sp.general.launchAtLogin.off'
             );
-            status.textContent =
-                state.reason === 'unsupported'
-                    ? this._t('sp.general.launchAtLogin.unsupported')
-                    : systemSettings
-                      ? this._t('sp.general.launchAtLogin.harmony.desc')
-                      : '';
+            let statusKey;
+            if (state.reason === 'unsupported') statusKey = 'sp.general.launchAtLogin.unsupported';
+            else if (systemSettings) statusKey = 'sp.general.launchAtLogin.harmony.desc';
+            else if (state.reason === 'windows-unverified') statusKey = 'sp.general.launchAtLogin.windowsUnverified';
+            else if (state.enabled === false && state.otherEntryEnabled)
+                statusKey = 'sp.general.launchAtLogin.windowsOtherEnabled';
+            status.textContent = statusKey ? this._t(statusKey) : '';
             status.hidden = !status.textContent;
         };
         const drain = () => {
@@ -3411,19 +3412,20 @@ class SettingPanel extends HTMLElement {
             pendingRead = false;
             void read();
         };
-        const read = () => {
+        const read = (verifying = false) => {
+            const errorKey = verifying ? 'sp.general.launchAtLogin.verifyError' : 'sp.general.launchAtLogin.readError';
             const version = generation;
             inFlight = (async () => {
                 try {
                     const state = await (await kit).getState();
                     if (disposed || version !== generation) return;
                     this.launchAtLoginState = state;
-                    if (state.reason === 'unavailable') notify('error', 'sp.general.launchAtLogin.error');
+                    if (state.reason === 'unavailable') notify('error', errorKey);
                     return state;
                 } catch {
                     if (disposed || version !== generation) return;
                     this.launchAtLoginState = { ...this.launchAtLoginState, enabled: null, reason: 'unavailable' };
-                    notify('error', 'sp.general.launchAtLogin.error');
+                    notify('error', errorKey);
                 } finally {
                     inFlight = null;
                     render();
@@ -3484,13 +3486,30 @@ class SettingPanel extends HTMLElement {
                     if (disposed) return;
                     // This read also satisfies an entry queued while the setting was changing.
                     pendingRead = false;
-                    const state = await read();
-                    if (state && typeof state.enabled === 'boolean' && state.enabled !== enabled)
-                        notify('error', 'sp.general.launchAtLogin.systemBlocked');
+                    const state = await read(true);
+                    if (state?.reason === 'windows-unverified') {
+                        notify('error', 'sp.general.launchAtLogin.windowsUnverified');
+                        return;
+                    }
+                    if (typeof state?.enabled !== 'boolean') return;
+                    if (state.enabled === enabled) {
+                        if (!enabled && state.otherEntryEnabled)
+                            notify('warning', 'sp.general.launchAtLogin.windowsOtherEnabled');
+                        return;
+                    }
+                    const enableErrors = {
+                        'windows-disabled': 'sp.general.launchAtLogin.windowsDisabled',
+                        'windows-not-found': 'sp.general.launchAtLogin.windowsNotFound',
+                        'windows-other-entry': 'sp.general.launchAtLogin.windowsOtherEntry'
+                    };
+                    const key = enabled
+                        ? (enableErrors[state.reason] ?? 'sp.general.launchAtLogin.stillOff')
+                        : 'sp.general.launchAtLogin.stillOn';
+                    notify('error', key);
                 } catch (error) {
                     if (error?.message?.includes('STARTUP_DEV_MODE'))
                         notify('warning', 'sp.general.launchAtLogin.devMode');
-                    else notify('error', 'sp.general.launchAtLogin.error');
+                    else notify('error', 'sp.general.launchAtLogin.writeError');
                 } finally {
                     busy = false;
                     render();

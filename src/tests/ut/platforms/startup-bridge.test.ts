@@ -3,10 +3,22 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+const windowsLoginPath = /\s/.test(process.execPath) ? `"${process.execPath}"` : process.execPath;
+const entry = {
+    name: 'electron.app.opendesk',
+    scope: 'user',
+    path: process.execPath,
+    args: [] as string[],
+    enabled: true
+};
 const handlers = new Map<string, (...args: any[]) => Promise<any>>();
 const app = {
     isPackaged: true,
-    getLoginItemSettings: jest.fn(() => ({ openAtLogin: true, executableWillLaunchAtLogin: true })),
+    getLoginItemSettings: jest.fn(() => ({
+        openAtLogin: true,
+        executableWillLaunchAtLogin: true,
+        launchItems: [entry]
+    })),
     setLoginItemSettings: jest.fn()
 };
 const arktsCall = jest.fn(async (method: string) =>
@@ -24,7 +36,8 @@ jest.unstable_mockModule('electron', () => ({
         getDisplayNearestPoint: () => ({})
     }
 }));
-jest.unstable_mockModule('../../../main/utils/logger.js', () => ({ logger: { info: jest.fn() } }));
+const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+jest.unstable_mockModule('../../../main/utils/logger.js', () => ({ logger }));
 jest.unstable_mockModule('../../../platforms/bridges/darwin/speech.js', () => ({ DarwinSpeechKit: class {} }));
 jest.unstable_mockModule('../../../platforms/bridges/harmonyos/speech.js', () => ({ HarmonyOSSpeechKit: class {} }));
 jest.unstable_mockModule('../../../platforms/bridges/harmonyos/database.js', () => ({
@@ -92,7 +105,7 @@ test.each(['darwin', 'win32', 'linux', 'openharmony'])(
         } else if (platform !== 'linux') {
             expect(app.setLoginItemSettings).toHaveBeenCalledWith({
                 openAtLogin: false,
-                ...(platform === 'win32' ? { path: process.execPath, args: [] } : {})
+                ...(platform === 'win32' ? { name: entry.name, path: windowsLoginPath, args: [] } : {})
             });
         }
         expect([...handlers.keys()]).toEqual(['native:call']);
@@ -112,7 +125,7 @@ test.each(['darwin', 'win32', 'linux', 'openharmony'])(
         else if (platform !== 'linux')
             expect(app.setLoginItemSettings).toHaveBeenCalledWith({
                 openAtLogin: false,
-                ...(platform === 'win32' ? { path: process.execPath, args: [] } : {})
+                ...(platform === 'win32' ? { name: 'OpenDesk.Debug', path: windowsLoginPath, args: [] } : {})
             });
     }
 );
@@ -131,6 +144,20 @@ test.each(['darwin', 'win32', 'linux', 'openharmony'])(
         else if (platform !== 'linux') expect(app.setLoginItemSettings).toHaveBeenCalledTimes(1);
     }
 );
+
+test('unpackaged Windows cleanup keeps the Electron development name separate', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    app.isPackaged = false;
+    registerNativeBridge();
+    const kit = await new NativeBridgeProxy().getStartupKit();
+    await kit.delegateSetting(false);
+    expect(app.setLoginItemSettings).toHaveBeenCalledWith({
+        openAtLogin: false,
+        name: 'electron.app.Electron',
+        path: windowsLoginPath,
+        args: []
+    });
+});
 
 test('invalid IPC arguments never reach the operating system', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32' });
@@ -156,4 +183,103 @@ test('unpackaged Electron cannot enable startup after shared dispatch extraction
         'STARTUP_DEV_MODE'
     );
     expect(app.setLoginItemSettings).not.toHaveBeenCalled();
+});
+
+test('Windows diagnostics identify a disabled entry without logging its arguments', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    registerNativeBridge();
+    const kit = await new NativeBridgeProxy().getStartupKit();
+    const disabled = {
+        openAtLogin: true,
+        executableWillLaunchAtLogin: true,
+        launchItems: [
+            { ...entry, enabled: false },
+            { ...entry, name: 'Other', args: ['secret-value'] }
+        ]
+    };
+    app.getLoginItemSettings
+        .mockReturnValueOnce({ openAtLogin: false, executableWillLaunchAtLogin: false, launchItems: [] })
+        .mockReturnValueOnce(disabled);
+    await kit.delegateSetting(true);
+    const message = logger.warn.mock.calls.find(([line]) => String(line).startsWith('[WindowsStartup]'))?.[0];
+    expect(message).toBeDefined();
+    expect(message).not.toContain('secret-value');
+    expect(JSON.parse(String(message).slice('[WindowsStartup] '.length))).toMatchObject({
+        requested: true,
+        executable: process.execPath,
+        before: { openAtLogin: false },
+        after: {
+            openAtLogin: true,
+            executableWillLaunchAtLogin: true,
+            otherEntryEnabled: true,
+            reason: 'windows-disabled',
+            launchItems: [
+                { name: entry.name, matchesEntry: true, enabled: false, argCount: 0 },
+                { name: 'Other', matchesEntry: false, enabled: true, argCount: 1 }
+            ]
+        }
+    });
+});
+
+test('Windows native read and write failures reach the file logger with the failing operation', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    registerNativeBridge();
+    const kit = await new NativeBridgeProxy().getStartupKit();
+    app.getLoginItemSettings.mockImplementationOnce(() => {
+        throw new Error('read denied');
+    });
+    const spy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+        expect(await kit.getState()).toMatchObject({ enabled: null, reason: 'unavailable' });
+    } finally {
+        spy.mockRestore();
+    }
+    expect(logger.error).toHaveBeenCalledWith(expect.stringMatching(/WindowsStartup.*read.*read denied/));
+    app.setLoginItemSettings.mockImplementationOnce(() => {
+        throw new Error('write denied');
+    });
+    await expect(kit.delegateSetting(true)).rejects.toThrow('write denied');
+    expect(logger.error).toHaveBeenCalledWith(expect.stringMatching(/WindowsStartup.*write.*write denied/));
+});
+
+test('a comparison with the old unquoted lookup is diagnostic only', async () => {
+    const executable = 'C:\\Program Files\\OpenDesk\\opendesk.exe';
+    const { WindowsStartupKit } = await import('../../../platforms/bridges/win32/startup.js');
+    const kit = new WindowsStartupKit(app as any, executable);
+    app.getLoginItemSettings
+        .mockReturnValueOnce({
+            openAtLogin: true,
+            executableWillLaunchAtLogin: true,
+            launchItems: [{ ...entry, path: executable }]
+        })
+        .mockReturnValueOnce({ openAtLogin: true, executableWillLaunchAtLogin: false, launchItems: [] });
+    expect((await kit.getState()).enabled).toBe(true);
+    expect(app.getLoginItemSettings).toHaveBeenLastCalledWith({ path: executable, args: [] });
+    expect(logger.info).toHaveBeenCalledWith(
+        expect.stringContaining('"unquoted":{"openAtLogin":true,"executableWillLaunchAtLogin":false')
+    );
+    app.getLoginItemSettings
+        .mockReturnValueOnce({
+            openAtLogin: true,
+            executableWillLaunchAtLogin: true,
+            launchItems: [{ ...entry, path: executable }]
+        })
+        .mockImplementationOnce(() => {
+            throw new Error('comparison failed');
+        });
+    expect((await kit.getState()).enabled).toBe(true);
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('comparison failed'));
+});
+
+test('a failed diagnostic read cannot prevent a change or make a successful write throw', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    registerNativeBridge();
+    const kit = await new NativeBridgeProxy().getStartupKit();
+    const fail = () => {
+        throw Object.assign(new Error('access denied'), { code: 'EACCES' });
+    };
+    app.getLoginItemSettings.mockImplementationOnce(fail).mockImplementationOnce(fail);
+    await kit.delegateSetting(true);
+    expect(app.setLoginItemSettings).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('EACCES'));
 });
