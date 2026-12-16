@@ -209,6 +209,35 @@ describe('web renderer bridge', () => {
         await expect(win.settingAPI.loadSettingObject()).resolves.toEqual({ default_model: 'gpt-4o' });
     });
 
+    test('Web 传输保留显式布尔值，省略的删除范围和目标状态不会序列化为 null', async () => {
+        const channel = new MockClientChannel();
+        const bridge = createRendererBridge(channel, WEB_ENV) as Record<string, any>;
+        const api = bridge.taskManagerAPI;
+        await api.removeTask('single', true);
+        await api.removeTask('regular', true, false);
+        await api.removeTask('archived', true, true);
+        await api.toggleArchiveTask('toggle');
+        await api.toggleArchiveTask('restore', false);
+        await api.toggleFavoriteTask('pin', true);
+        const calls = channel.invokeCalls.filter((call) => call.channel.startsWith('taskManager:'));
+        expect(JSON.parse(JSON.stringify(calls.map((call) => call.args)))).toEqual([
+            ['single', true],
+            ['regular', true, false],
+            ['archived', true, true],
+            ['toggle'],
+            ['restore', false],
+            ['pin', true]
+        ]);
+        const listener = jest.fn();
+        const unsubscribe = api.subscribeTaskMembership(listener);
+        const snapshot = { favorited_tasks: [], archived_tasks: ['t'] };
+        channel.emitEvent('taskManager:membershipChanged', snapshot);
+        unsubscribe();
+        channel.emitEvent('taskManager:membershipChanged', snapshot);
+        expect(listener).toHaveBeenCalledTimes(1);
+        expect(listener).toHaveBeenCalledWith(snapshot);
+    });
+
     test('createRendererBridge handles setting, task, mode, features, locale, workspace, and theme APIs', async () => {
         const channel = new MockClientChannel();
         channel.invokeHandler = async (ch, ...args) => {

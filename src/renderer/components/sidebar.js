@@ -25,6 +25,7 @@ import { showFeedbackModal } from './feedbackModal.ts';
 import { showContextUsageModal } from './contextUsageModal.ts';
 import { displayTaskName, createRendererTranslator, onLocalePacksChanged, resolveRendererLocale } from '../locale.ts';
 import { formatSidebarTaskDate, measureTimeColumnWidth, usableIntlLocale } from '../sidebarTimeColumn.js';
+import { busyTaskRoots, isTaskTreeBusy, resolveRootTaskId, taskParentMap } from '../../common/utils/taskRoot.js';
 import { escapeHtml } from '../../common/utils/escape.js';
 import { CHEVRON_RIGHT_SVG } from '../../common/ui-icons.js';
 import { isApplicationVisibleInMenu } from '../utils/application-visibility.ts';
@@ -40,7 +41,6 @@ import {
     getSidebarRecentRootTasks,
     getSidebarRunningTasks,
     getSidebarTaskStatus,
-    isSidebarTaskVisible,
     normalizeWorkspace
 } from '../sidebarTaskGroups.js';
 import { BROWSER_ACTIVE_ICON_PRUNE_INTERVAL_MS, pruneBrowserActiveTasks } from '../browserActiveIndicators.ts';
@@ -90,6 +90,10 @@ const HISTORY_ICON_PATHS = {
     success: '<path d="m5.5 12.5 4.2 4.2 8.8-9.4"/>',
     stopped: '<rect x="7" y="7" width="10" height="10" rx="2"/>',
     pending: '<circle cx="12" cy="12" r="7"/>',
+    // 归档箱：与置顶的图钉同级，用于"已归档"分组标题
+    archive:
+        '<rect x="3.5" y="4.5" width="17" height="4.5" rx="1.3"/>' +
+        '<path d="M5 9v9.2a1.8 1.8 0 0 0 1.8 1.8h10.4a1.8 1.8 0 0 0 1.8-1.8V9M10 13h4"/>',
     // 垂直三点：与置顶按钮并排，点击后弹出与右键相同的任务菜单。
     // 用圆点填充而非描边，12/19/5 三个 cy 的间距按 14px 下可辨认的极限取值。
     more: '<circle cx="12" cy="5" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.6" fill="currentColor" stroke="none"/>'
@@ -216,10 +220,12 @@ class SideBar extends HTMLElement {
          */
         this._collapsedWorkspaceGroupIds = null;
         /**
-         * 日期分组（置顶/今天/更早）收起集合的基线。
-         * 只落盘"置顶"这一项（绝对集合）；今天/更早按相对时间划分，只保留会话内状态。
+         * 日期分组（置顶/已归档/今天/更早）收起集合的基线。
+         * 置顶恢复落盘状态，今天/更早只保留会话内状态，已归档只在当前视图内保留展开状态。
+         * 初值就把 archived 记成收起，
+         * 避免冷启动首帧先闪出一个展开的"已归档"分组。
          */
-        this._collapsedDateGroupIds = null;
+        this._collapsedDateGroupIds = new Set(['archived']);
         /**
          * 本次会话里用户的折叠操作，按分组 id 记（collapse 收起、expand 展开）。
          *
@@ -236,11 +242,14 @@ class SideBar extends HTMLElement {
         /** 最近排队的折叠态落盘 */
         this._collapsedGroupsSavePromise = null;
         this._pinnedTaskIds = new Set();
+        /** 已归档的根任务 id，与置顶同源（主进程 task_view.json），异步载入 */
+        this._archivedTaskIds = new Set();
+        this._membershipGeneration = 0;
         /** 批量删除和置顶切换需等待启动时加载置顶列表 */
         this._pinnedTasksLoadPromise = null;
         this._pinnedTasksLoading = false;
-        /** 最近排队的置顶切换 */
-        this._pinnedTogglePromise = null;
+        /** 两种操作都会改写置顶和归档集合，按点击顺序共用一个队列。 */
+        this._taskGroupTogglePromise = null;
         /** 最近排队的视图口径落盘 */
         this._taskViewSavePromise = null;
         // 置顶以主进程 task_view.json 为单一来源，启动后异步载入（见 _loadPinnedTasks）
@@ -299,6 +308,7 @@ class SideBar extends HTMLElement {
                 // 冷启动即为折叠态（折叠状态持久化在 localStorage）时，首次渲染拿不到任何列宽，
                 // 展开后就会退回兜底 2.8em、置顶按钮不再共线。因此展开后必须补测一次。
                 if (!collapsed) {
+                    if (this._groupToggleIntent.expand.delete('archived')) this.reloadTaskList();
                     this._syncTimeColumnWidth(this.querySelector('#task-list-container'), { force: true });
                 }
             }
@@ -310,6 +320,11 @@ class SideBar extends HTMLElement {
         this._timeColumnFontsUnsubscribe = this._observeTimeColumnFonts();
         this._initTaskSwipeDelete();
         this._initMultiSelect();
+        this._membershipUnsubscribe = window.taskManagerAPI?.subscribeTaskMembership?.((membership) => {
+            this._membershipGeneration++;
+            this._applyMembership(membership);
+            this._refreshScheduler?.schedule();
+        });
         this._startLoadingPinnedTasks();
 
         // 插件禁用记忆/文件系统特性时同步隐藏底部工具栏对应入口
@@ -453,6 +468,8 @@ class SideBar extends HTMLElement {
     }
 
     disconnectedCallback() {
+        this._membershipUnsubscribe?.();
+        this._membershipUnsubscribe = null;
         this._swipeDeleteController?.destroy();
         this._swipeDeleteController = null;
         this._multiSelectController?.destroy();
@@ -1058,7 +1075,7 @@ class SideBar extends HTMLElement {
 
     /** 取最近更新的可见根任务（按 updated_at 降序，最多 limit 个；子任务并入父任务，不单独出现） */
     _getRecentTasks(limit) {
-        return getSidebarRecentRootTasks(this.taskList, limit);
+        return getSidebarRecentRootTasks(this.taskList, limit, this._archivedTaskIds);
     }
 
     /**
@@ -1066,19 +1083,28 @@ class SideBar extends HTMLElement {
      * - 有运行中的顶层任务：显示任务数
      * - 任务刚结束、仍在最近完成窗口内：显示 ✓（失败任务显示 ×），避免结束后失去视觉反馈
      * - 最近任务也消失后：隐藏角标
+     *
+     * 问号只在「确实有等你补充的信息」时出现，与任务行图标（taskStatusIcon）同一口径：
+     * ask 必须未读，读过就不再提醒，否则早已答复过的任务会一直挂着问号；
+     * blocked 是目标被阻塞的持久状态，任务行也无条件画问号，这里保持一致。
      */
-    _updateChatBadge(runningZone = getSidebarRunningTasks(this.taskList)) {
+    _updateChatBadge(runningZone = getSidebarRunningTasks(this.taskList, new Date(), this._archivedTaskIds)) {
         const badge = this.querySelector('#sb-collapsed-chat .sb-chat-badge');
         if (!badge) return;
         const runningCount = runningZone.filter((item) => !item.recentlyCompleted).length;
         const recentCompleted = runningZone.filter((item) => item.recentlyCompleted);
         const recentStatuses = new Set(recentCompleted.map(({ task }) => getSidebarTaskStatus(task)));
+        const promptsQuestion = recentCompleted.some(({ task }) => {
+            const status = getSidebarTaskStatus(task);
+            if (status === 'blocked') return true;
+            return status === 'ask' && this._getUnreadResultStamp(task) !== undefined;
+        });
 
         if (runningCount > 0) {
             this._setChatBadge(badge, runningCount > 99 ? '99+' : String(runningCount));
         } else if (recentStatuses.has('fail')) {
             this._setChatBadge(badge, '×');
-        } else if (recentStatuses.has('ask') || recentStatuses.has('blocked')) {
+        } else if (promptsQuestion) {
             this._setChatBadge(badge, '?');
         } else if (recentStatuses.has('success')) {
             this._setChatBadge(badge, '✓');
@@ -1157,7 +1183,7 @@ class SideBar extends HTMLElement {
         // 收起态没有其它入口，菜单必须保证能直接跳到正在跑的任务。
         // 运行中任务有多少显示多少、不截断；最近任务只在有余量时补足到 10 条。
         // 多取 running.length 条是为了抵消「最近任务里本身也含运行中任务」被过滤掉的空位。
-        const running = getSidebarRunningTasks(this.taskList)
+        const running = getSidebarRunningTasks(this.taskList, new Date(), this._archivedTaskIds)
             .filter((item) => !item.recentlyCompleted)
             .map((item) => item.task);
         const runningIds = new Set(running.map((task) => task.task_id));
@@ -1168,8 +1194,8 @@ class SideBar extends HTMLElement {
                 .filter((task) => !runningIds.has(task.task_id))
                 .slice(0, recentSlots)
         ];
-        // 与菜单列表口径一致：仅根任务（子任务不单独出现）、排除自动化（internal）任务
-        const hasMore = countSidebarVisibleRootTasks(this.taskList) > recentTasks.length;
+        // 与菜单列表口径一致：仅根任务（子任务不单独出现）、排除自动化（internal）任务、排除已归档任务
+        const hasMore = countSidebarVisibleRootTasks(this.taskList, this._archivedTaskIds) > recentTasks.length;
 
         if (recentTasks.length === 0) {
             menu.innerHTML = `<div class="ctx-empty">${this._t('renderer.sidebar.noTasks')}</div>`;
@@ -1497,14 +1523,6 @@ class SideBar extends HTMLElement {
         }
     }
 
-    _getFilteredTaskList() {
-        return this.taskList.filter((task) => this._isTaskVisible(task));
-    }
-
-    _isTaskVisible(task) {
-        return isSidebarTaskVisible(task);
-    }
-
     _refreshWaitingTags() {
         this.reloadTaskList();
     }
@@ -1712,15 +1730,15 @@ class SideBar extends HTMLElement {
      *                        避免在时间视图下把"谁是第一个工作空间"算成空。
      */
     _getTaskHistoryGroups(view = this._taskView) {
-        return buildSidebarTaskGroups(this._getFilteredTaskList(), view, new Date(), this._pinnedTaskIds);
+        return buildSidebarTaskGroups(this.taskList, view, new Date(), this._pinnedTaskIds, this._archivedTaskIds);
     }
 
-    _ensureTaskRowRendered(taskId) {
+    _ensureTaskRowRendered(taskId, { revealArchived = true } = {}) {
         const matches = (item) =>
             item.task.task_id === taskId || item.children.some((child) => child.task_id === taskId);
         const groups = this._getTaskHistoryGroups();
         const group = groups.find((candidate) => candidate.items.some(matches));
-        if (!group) return false;
+        if (!group || (!revealArchived && group.id === 'archived')) return false;
         const index = group.items.findIndex(matches);
         if (index < 0) return false;
         const page = this._getGroupPage(group.id);
@@ -1732,7 +1750,7 @@ class SideBar extends HTMLElement {
         const collapsed = this._isWorkspaceGroupId(group.id)
             ? this._collapsedWorkspaceGroupsFor(groups)
             : this._collapsedDateGroupsFor();
-        if (collapsed.has(group.id)) this._setGroupCollapsed(group.id, false);
+        if (collapsed.has(group.id)) this._setGroupsCollapsed([group.id], false);
         this.reloadTaskList();
         return true;
     }
@@ -2173,15 +2191,13 @@ class SideBar extends HTMLElement {
         });
     }
 
-    _getPinTarget(taskId, byId = new Map(this._getFilteredTaskList().map((task) => [task.task_id, task]))) {
-        const visited = new Set([taskId]);
-        let parentId = byId.get(taskId)?.parent_id;
-        while (parentId && byId.has(parentId) && !visited.has(parentId)) {
-            taskId = parentId;
-            visited.add(taskId);
-            parentId = byId.get(taskId)?.parent_id;
-        }
-        return taskId;
+    _getPinTarget(taskId, parents = taskParentMap(this.taskList)) {
+        return resolveRootTaskId(taskId, parents);
+    }
+
+    _applyMembership(data) {
+        this._pinnedTaskIds = new Set(data.favorited_tasks);
+        if (Array.isArray(data.archived_tasks)) this._archivedTaskIds = new Set(data.archived_tasks);
     }
 
     _startLoadingPinnedTasks() {
@@ -2205,15 +2221,18 @@ class SideBar extends HTMLElement {
         const api = window.taskManagerAPI;
         if (!api?.getTaskView) return false;
         try {
+            // 跨窗口推送可能先于旧快照的 IPC 回包抵达。
+            const generation = this._membershipGeneration;
             const data = await api.getTaskView();
-            this._pinnedTaskIds = new Set(data.favorited_tasks);
+            if (generation === this._membershipGeneration) this._applyMembership(data);
             this._applyTaskView(data.default_view);
             this._applyCollapsedGroups(data);
             // 仅在主进程尚未迁移过时读取旧键，避免每次启动都做一次无效上报
             const legacyIds = data.legacy_favorites_migrated ? [] : this._readLegacyPinnedTasks();
             if (legacyIds.length === 0) return true;
+            const beforeMigration = this._membershipGeneration;
             const migrated = await api.migrateLegacyFavorites(legacyIds);
-            this._pinnedTaskIds = new Set(migrated.favorited_tasks);
+            if (beforeMigration === this._membershipGeneration) this._applyMembership(migrated);
             // IPC 回包丢失时旧键仍可保留；已提交的来源不会重复并入。
             if (migrated.legacy_favorites_migrated) this._clearLegacyPinnedTasks();
             return migrated.legacy_favorites_migrated;
@@ -2235,6 +2254,7 @@ class SideBar extends HTMLElement {
         if (view !== 'time' && view !== 'workspace') return;
         if (this._taskView === view) return;
         this._taskView = view;
+        this._groupToggleIntent.expand.delete('archived');
         this._groupPages.clear();
         localStorage.setItem(TASK_VIEW_STORAGE_KEY, view);
     }
@@ -2250,7 +2270,10 @@ class SideBar extends HTMLElement {
     _applyCollapsedGroups(data) {
         const workspaceGroups = data.collapsed_workspace_groups;
         if (Array.isArray(workspaceGroups)) this._collapsedWorkspaceGroupIds = new Set(workspaceGroups);
-        this._collapsedDateGroupIds = new Set(data.collapsed_pinned === true ? ['pinned'] : []);
+        // 旧版本会保存展开状态，启动时仍以收起为基线。
+        const collapsedDateGroups = ['archived'];
+        if (data.collapsed_pinned === true) collapsedDateGroups.push('pinned');
+        this._collapsedDateGroupIds = new Set(collapsedDateGroups);
         this._collapsedGroupsLoaded = true;
         if (this._collapsedGroupsSavePending) {
             this._collapsedGroupsSavePending = false;
@@ -2305,15 +2328,15 @@ class SideBar extends HTMLElement {
     }
 
     /**
-     * 记录一次分组折叠操作，并在记录读回后落盘。
+     * 记录一次分组折叠操作，批量收起时只保存一次。
      *
      * 用户操作记录为增量，叠加在读回的记录或首次切换时的默认集合上。
      *
-     * @param {string} groupId 分组 id（workspace:<path> / pinned / today / earlier）
+     * @param {string[]} groupIds 分组 id（workspace:<path> / pinned / today / earlier / archived）
      * @param {boolean} collapsed 目标状态，true 表示收起
      */
-    _setGroupCollapsed(groupId, collapsed) {
-        const workspace = this._isWorkspaceGroupId(groupId);
+    _setGroupsCollapsed(groupIds, collapsed) {
+        const workspace = groupIds.some((id) => this._isWorkspaceGroupId(id));
         if (workspace && this._collapsedWorkspaceGroupIds === null) {
             // 固定操作时看到的默认集合，避免读回偏好前工作空间重排改变其他分组的状态。
             this._collapsedWorkspaceGroupIds = this._defaultCollapsedWorkspaceGroups(
@@ -2321,10 +2344,12 @@ class SideBar extends HTMLElement {
             );
         }
         const { collapse, expand } = this._groupToggleIntent;
-        (collapsed ? collapse : expand).add(groupId);
-        (collapsed ? expand : collapse).delete(groupId);
-        // 今天/更早按相对时间划分，只保留会话内状态；落盘的只有工作空间分组和置顶分组
-        if (workspace || groupId === 'pinned') this._saveCollapsedGroups();
+        for (const id of groupIds) {
+            (collapsed ? collapse : expand).add(id);
+            (collapsed ? expand : collapse).delete(id);
+        }
+        // 今天/更早只保留会话内状态，归档分组的展开状态仅在本次视图内有效。
+        if (workspace || groupIds.includes('pinned')) this._saveCollapsedGroups();
     }
 
     /**
@@ -2359,10 +2384,9 @@ class SideBar extends HTMLElement {
      * 把分组口径回写到主进程 task_view.json。
      *
      * 写失败只打日志：内存状态仍是最新，下次切换会重新提交。
-     * localStorage 镜像同步更新，冷启动首帧才能直接渲染上次的视图。
+     * localStorage 镜像由 _applyTaskView 同步更新，冷启动首帧才能直接渲染上次的视图。
      */
     _saveDefaultView(view) {
-        localStorage.setItem(TASK_VIEW_STORAGE_KEY, view);
         const api = window.taskManagerAPI;
         if (!api?.saveDefaultView) return;
         this._taskViewSavePromise = api.saveDefaultView(view).catch((error) => {
@@ -2387,35 +2411,86 @@ class SideBar extends HTMLElement {
         }
     }
 
-    _togglePinnedTask(taskId) {
-        const id = this._getPinTarget(taskId);
-        const previous = this._pinnedTogglePromise ?? this._pinnedTasksLoadPromise ?? Promise.resolve();
-        this._pinnedTogglePromise = previous.then(async () => {
+    _togglePinnedTask(taskId, desired) {
+        return this._toggleTaskGroup(taskId, 'pinned', { desired });
+    }
+
+    /** 等待最近一次置顶或归档切换完成（主进程回写 + 重渲染）。 */
+    _pinnedTasksToggleSettled() {
+        return this._taskGroupTogglePromise ?? Promise.resolve();
+    }
+
+    _isArchiveBlocked(rootId, parents = taskParentMap(this.taskList)) {
+        if (this._archivedTaskIds.has(rootId)) return false;
+        return isTaskTreeBusy(rootId, this.taskList, parents, this._waitingTaskIds);
+    }
+
+    _toggleArchivedTask(taskId, desired) {
+        return this._toggleTaskGroup(taskId, 'archived', { desired });
+    }
+
+    _archiveSelectedTasks() {
+        const selection = this._multiSelectIds;
+        if (!selection.size) return;
+        const batch = { tasks: this.taskList, parents: taskParentMap(this.taskList) };
+        for (const id of selection) {
+            this._toggleTaskGroup(id, 'archived', { batch });
+        }
+        this._taskGroupTogglePromise = this._taskGroupTogglePromise.then(() => {
+            if (this._multiSelectIds === selection) this._exitMultiSelect();
+            else this.reloadTaskList();
+        });
+        return this._taskGroupTogglePromise;
+    }
+
+    _toggleTaskGroup(taskId, group, { batch, desired } = {}) {
+        const pin = group === 'pinned';
+        const previous = this._taskGroupTogglePromise ?? this._pinnedTasksLoadPromise ?? Promise.resolve();
+        this._taskGroupTogglePromise = previous.then(async () => {
             try {
-                const result = await window.taskManagerAPI.toggleFavoriteTask(id);
-                this._pinnedTaskIds = new Set(result.favorited_tasks);
-                if (!this._ensureTaskRowRendered(id)) this.reloadTaskList();
+                // 列表订阅整批替换快照。复用父链索引，运行和等待状态仍逐项读取。
+                if (batch && batch.tasks !== this.taskList) {
+                    batch.tasks = this.taskList;
+                    batch.parents = taskParentMap(this.taskList);
+                }
+                const parents = batch?.parents ?? taskParentMap(this.taskList);
+                const id = this._getPinTarget(taskId, parents);
+                // 批量归档跳过已知的归档项，主进程还会在写队列中校验最新状态。
+                if (batch && this._archivedTaskIds.has(id)) return;
+                const current = pin ? this._pinnedTaskIds : this._archivedTaskIds;
+                const next = desired ?? !current.has(id);
+                // 菜单打开后或排队期间，整棵任务树的运行状态都可能变化。
+                if (!pin && next && this._isArchiveBlocked(id, parents)) {
+                    window.notificationAPI?.sendNotification(
+                        'info',
+                        this._t('renderer.sidebar.archiveTask'),
+                        this._t('renderer.sidebar.archiveTaskBusy'),
+                        ''
+                    );
+                    return;
+                }
+                const generation = this._membershipGeneration;
+                const result = pin
+                    ? await window.taskManagerAPI.toggleFavoriteTask(id, next)
+                    : await window.taskManagerAPI.toggleArchiveTask(id, next);
+                if (generation === this._membershipGeneration) this._applyMembership(result);
+                if (!batch && (!pin || !this._ensureTaskRowRendered(id))) this.reloadTaskList();
             } catch (error) {
-                console.warn('[sidebar] Failed to save pinned tasks', error);
+                console.warn('[sidebar] Failed to update task group', group, error);
                 window.notificationAPI?.sendNotification(
                     'error',
-                    this._t('renderer.sidebar.pinTask'),
-                    this._t('renderer.sidebar.pinTaskSaveFailed'),
+                    this._t(pin ? 'renderer.sidebar.pinTask' : 'renderer.sidebar.archiveTask'),
+                    this._t(pin ? 'renderer.sidebar.pinTaskSaveFailed' : 'renderer.sidebar.archiveTaskSaveFailed'),
                     ''
                 );
             }
         });
-        return this._pinnedTogglePromise;
-    }
-
-    /** 等待最近一次置顶切换完成（主进程回写 + 重渲染），供测试与串行化调用使用。 */
-    _pinnedTasksToggleSettled() {
-        return this._pinnedTogglePromise ?? Promise.resolve();
+        return this._taskGroupTogglePromise;
     }
 
     async _waitForPinnedTasksBeforeDelete() {
         if (await this._pinnedTasksLoadPromise) {
-            await this._pinnedTogglePromise;
+            await this._taskGroupTogglePromise;
             return true;
         }
         window.notificationAPI?.sendNotification(
@@ -2427,7 +2502,7 @@ class SideBar extends HTMLElement {
         return false;
     }
 
-    async _deleteTasks(taskIds) {
+    async _deleteTasks(taskIds, expectedArchived) {
         const childrenByParent = new Map();
         for (const task of this.taskList) {
             if (!task.parent_id) continue;
@@ -2448,7 +2523,10 @@ class SideBar extends HTMLElement {
         };
         leaveIfRemoved(knownRemovedIds);
         for (const taskId of taskIds) {
-            const removedIds = await window.taskManagerAPI.removeTask(taskId, true);
+            const removedIds =
+                expectedArchived === undefined
+                    ? await window.taskManagerAPI.removeTask(taskId, true)
+                    : await window.taskManagerAPI.removeTask(taskId, true, expectedArchived.get(taskId));
             // 以主进程的删除结果为准，覆盖侧栏快照尚未收到的子任务。
             leaveIfRemoved(new Set(removedIds));
             for (const removedId of removedIds) window.globalControlAPI.removeTaskViewCache(removedId, true);
@@ -2483,7 +2561,11 @@ class SideBar extends HTMLElement {
      */
     async _confirmAndDeleteTasks(taskIds) {
         if (!(await this._waitForPinnedTasksBeforeDelete())) return false;
-        const deletableIds = taskIds.filter((taskId) => !this._pinnedTaskIds.has(taskId));
+        const parents = taskParentMap(this.taskList);
+        const deletableIds = taskIds.filter((id) => !this._pinnedTaskIds.has(resolveRootTaskId(id, parents)));
+        const scope = new Map(
+            deletableIds.map((id) => [id, this._archivedTaskIds.has(resolveRootTaskId(id, parents))])
+        );
         if (deletableIds.length === 0) {
             // 所选任务全部是置顶任务：无可删项，明确反馈而非静默
             window.notificationAPI?.sendNotification(
@@ -2508,7 +2590,7 @@ class SideBar extends HTMLElement {
             challengeHint: this._t('confirm.delete.challenge_hint', { code })
         });
         if (!confirmed) return false;
-        await this._deleteTasks(deletableIds);
+        await this._deleteTasks(deletableIds, scope);
         this._exitMultiSelect();
         this.reloadTaskList();
         return true;
@@ -2565,7 +2647,7 @@ class SideBar extends HTMLElement {
     }
 
     /**
-     * 多选形态的独立右键菜单：仅「删除 N 个已选任务」。
+     * 多选形态的独立右键菜单：归档或删除已选任务。
      * 菜单自身不展示选中行之外的项；退出多选的路径由多选控制器统一处理。
      */
     _showMultiSelectContextMenu(x, y) {
@@ -2579,6 +2661,11 @@ class SideBar extends HTMLElement {
         menu.className = 'ctx-menu sb-multi-menu';
         menu.style.minWidth = '180px';
         menu.innerHTML =
+            `<button class="ctx-item" data-action="archive-selected">` +
+            `<span class="ctx-icon-sm"><i class="fa-solid fa-box-archive"></i></span>` +
+            `<span class="ctx-label">${this._t('renderer.sidebar.archiveSelectedTasksWithCount', {
+                count: taskIds.length
+            })}</span></button>` +
             `<button class="ctx-item danger" data-action="delete-selected">` +
             `<span class="ctx-icon-sm"><i class="fa-solid fa-trash-can"></i></span>` +
             `<span class="ctx-label">${this._t('renderer.sidebar.deleteSelectedTasksWithCount', {
@@ -2601,6 +2688,10 @@ class SideBar extends HTMLElement {
             }
         });
 
+        menu.querySelector('[data-action="archive-selected"]').addEventListener('click', () => {
+            this._dismissMultiSelectMenu();
+            this._archiveSelectedTasks();
+        });
         menu.querySelector('[data-action="delete-selected"]').addEventListener('click', async () => {
             this._dismissMultiSelectMenu();
             // 菜单打开期间选区可能已被外部刷新剔除部分任务，点击时现取而非用快照
@@ -2679,33 +2770,39 @@ class SideBar extends HTMLElement {
         menu.className = 'ctx-menu';
         menu.style.minWidth = '180px';
 
-        const isPinned = this._pinnedTaskIds.has(this._getPinTarget(taskId));
+        const parents = taskParentMap(this.taskList);
+        const target = this._getPinTarget(taskId, parents);
+        const isPinned = this._pinnedTaskIds.has(target);
+        const isArchived = this._archivedTaskIds.has(target);
+        // 运行中/等待确认的任务不给归档入口：归档分组默认收起，
+        // 归档一个正在跑的任务等于让它的转圈和待答复完全看不见。
+        const archiveBlocked = this._isArchiveBlocked(target, parents);
         const items = [
             {
                 id: 'pin',
                 icon: 'fa-solid fa-thumbtack',
                 label: this._t(isPinned ? 'renderer.sidebar.unpinTask' : 'renderer.sidebar.pinTask')
             },
+            {
+                id: 'archive',
+                icon: 'fa-solid fa-box-archive',
+                label: this._t(isArchived ? 'renderer.sidebar.unarchiveTask' : 'renderer.sidebar.archiveTask'),
+                disabled: archiveBlocked,
+                hint: archiveBlocked ? this._t('renderer.sidebar.archiveTaskBusy') : ''
+            },
             { id: 'fork', icon: 'fa-solid fa-code-fork', label: this._t('renderer.sidebar.forkTask') },
             { id: 'rename', icon: 'fa-solid fa-pen', label: this._t('renderer.sidebar.rename') },
             { id: 'file-trash', icon: 'fa-solid fa-trash-arrow-up', label: this._t('renderer.sidebar.fileTrash') },
             { id: 'delete', icon: 'fa-solid fa-trash-can', label: this._t('renderer.sidebar.deleteTask'), danger: true }
         ];
-        // 删除任务与删除全部任务之间：删除当前分类（分组）的全部任务
+        // 删除任务与删除全部任务之间：删除当前分类（分组）的全部任务。
+        // 置顶和已归档任务的行菜单不提供整组删除，清空归档只能从分类标题发起。
         const group = this._findGroupByTaskId(taskId);
-        if (group && group.id !== 'pinned') {
+        if (group && group.id !== 'pinned' && group.id !== 'archived') {
             items.push({
                 id: 'delete-group',
                 icon: 'fa-solid fa-trash-can',
                 label: this._groupDeleteLabel(group),
-                danger: true
-            });
-        }
-        if (this._taskView === 'workspace') {
-            items.push({
-                id: 'delete-workspace',
-                icon: 'fa-solid fa-folder-tree',
-                label: this._t('renderer.sidebar.deleteWorkspaceTasks'),
                 danger: true
             });
         }
@@ -2751,7 +2848,9 @@ class SideBar extends HTMLElement {
                     );
                 }
                 return (
-                    `${sep}<button class="${itemCls}" data-action="${item.id}">` +
+                    `${sep}<button class="${itemCls}${item.disabled ? ' disabled' : ''}" data-action="${item.id}"` +
+                    `${item.disabled ? ' disabled aria-disabled="true"' : ''}` +
+                    `${item.hint ? ` title="${escapeHtml(item.hint)}"` : ''}>` +
                     `<span class="ctx-icon-sm"><i class="${item.icon}"></i></span>` +
                     `<span class="ctx-label">${item.label}</span></button>`
                 );
@@ -2760,7 +2859,12 @@ class SideBar extends HTMLElement {
 
         menu.querySelector('[data-action="pin"]').addEventListener('click', () => {
             this._dismissContextMenu();
-            this._togglePinnedTask(taskId);
+            this._togglePinnedTask(taskId, !isPinned);
+        });
+
+        menu.querySelector('[data-action="archive"]').addEventListener('click', () => {
+            this._dismissContextMenu();
+            this._toggleArchivedTask(taskId, !isArchived);
         });
 
         menu.querySelector('[data-action="fork"]').addEventListener('click', async () => {
@@ -2802,17 +2906,11 @@ class SideBar extends HTMLElement {
             await window.taskManagerAPI.clearAllTasks();
             this.reloadTaskList();
         });
-        menu.querySelector('[data-action="delete-workspace"]')?.addEventListener('click', async () => {
-            this._dismissContextMenu();
-            const task = this.taskList.find((t) => t.task_id === taskId);
-            const workspacePath = task?.workspace || '';
-            await this._deleteTasksInWorkspace(workspacePath);
-        });
         menu.querySelector('[data-action="delete-group"]')?.addEventListener('click', async () => {
             this._dismissContextMenu();
-            const group = this._findGroupByTaskId(taskId);
-            if (!group) return;
-            await this._deleteTasksInGroup(group);
+            const currentGroup = this._findGroupByTaskId(taskId);
+            if (!currentGroup || currentGroup.id !== group.id) return;
+            await this._deleteTasksInGroup(currentGroup);
         });
         menu.querySelector('[data-action="multi-select"]')?.addEventListener('click', () => {
             this._dismissContextMenu();
@@ -2873,13 +2971,12 @@ class SideBar extends HTMLElement {
         const workspacePath = groupId.startsWith('workspace:') ? groupId.slice('workspace:'.length) : '';
 
         // 分组里有未读结果时把两个阅读动作放在最前面，其余条目顺次下移
-        const readItems = this._groupReadMenuItems(groupId);
-        const items = [...readItems];
+        const items = this._groupReadMenuItems(groupId);
         items.push({
             id: 'create-task',
             icon: 'fa-solid fa-plus',
             label: this._t('renderer.sidebar.createTaskHere'),
-            sepBefore: readItems.length > 0
+            sepBefore: items.length > 0
         });
         if (workspacePath) {
             items.push({
@@ -2888,12 +2985,18 @@ class SideBar extends HTMLElement {
                 label: this._t('renderer.sidebar.openWorkspace')
             });
         }
+        items.push(...this._groupCollapseMenuItems(true));
+        items.push({
+            id: 'archive-workspace-tasks',
+            icon: 'fa-solid fa-box-archive',
+            label: this._t('renderer.sidebar.archiveWorkspaceAllTasks'),
+            sepBefore: true
+        });
         items.push({
             id: 'delete-workspace-tasks',
             icon: 'fa-solid fa-trash',
             label: this._t('renderer.sidebar.deleteWorkspaceAllTasks'),
-            danger: true,
-            sepBefore: true
+            danger: true
         });
 
         this._mountContextMenu(x, y, {
@@ -2901,7 +3004,7 @@ class SideBar extends HTMLElement {
             items,
             restoreFocus,
             actions: {
-                ...this._groupReadActions(groupId),
+                ...this._groupMenuActions(groupId),
                 'create-task': async () => {
                     try {
                         const taskId = await window.taskManagerAPI.createTask();
@@ -2920,6 +3023,7 @@ class SideBar extends HTMLElement {
                         window.fsAPI?.openPath?.(workspacePath)?.catch?.(() => {});
                     }
                 },
+                'archive-workspace-tasks': () => this._archiveTasksInWorkspace(workspacePath),
                 'delete-workspace-tasks': async () => {
                     await this._deleteTasksInWorkspace(workspacePath);
                 }
@@ -2927,24 +3031,41 @@ class SideBar extends HTMLElement {
         });
     }
 
-    /**
-     * 日期/置顶分组标题的右键菜单：只装分组级阅读动作。
-     *
-     * 分组里没有未读结果时整块菜单都不弹——空菜单比没有菜单更让人困惑。
-     */
+    /** 日期、置顶和已归档分组共用阅读和收起操作。 */
     _showDateGroupContextMenu(x, y, groupId, restoreFocus) {
-        const items = this._groupReadMenuItems(groupId);
-        if (items.length === 0) {
-            this._dismissContextMenu();
-            this._dismissMultiSelectMenu();
-            return;
+        const readItems = this._groupReadMenuItems(groupId);
+        const items = [...readItems, ...this._groupCollapseMenuItems(readItems.length > 0)];
+        if (groupId === 'archived') {
+            items.push({
+                id: 'delete-archived',
+                icon: 'fa-solid fa-trash',
+                label: this._t('renderer.sidebar.deleteArchivedTasks'),
+                danger: true,
+                sepBefore: true
+            });
         }
         this._mountContextMenu(x, y, {
             id: 'task-group-context-menu',
             items,
             restoreFocus,
-            actions: this._groupReadActions(groupId)
+            actions: this._groupMenuActions(groupId)
         });
+    }
+
+    _groupCollapseMenuItems(sepBefore) {
+        return [
+            {
+                id: 'collapse-group',
+                icon: 'fa-solid fa-chevron-up',
+                label: this._t('renderer.sidebar.collapseGroup'),
+                sepBefore
+            },
+            {
+                id: 'collapse-all-groups',
+                icon: 'fa-solid fa-angles-up',
+                label: this._t('renderer.sidebar.collapseAllGroups')
+            }
+        ];
     }
 
     _findTaskGroupById(groupId) {
@@ -2976,9 +3097,24 @@ class SideBar extends HTMLElement {
         ];
     }
 
-    /** 与 _groupReadMenuItems 配对的处理函数：点击时才重新取分组，菜单停留期间列表可能已刷新。 */
-    _groupReadActions(groupId) {
+    /** 点击时才重新取分组，菜单停留期间列表可能已刷新。 */
+    _groupMenuActions(groupId) {
         return {
+            'delete-archived': async () => {
+                const group = this._findTaskGroupById('archived');
+                if (group) await this._deleteTasksInGroup(group);
+            },
+            'collapse-group': () => {
+                this._setGroupsCollapsed([groupId], true);
+                this.reloadTaskList();
+            },
+            'collapse-all-groups': () => {
+                const ids = this._getTaskHistoryGroups()
+                    .filter((group) => group.items.length > 0)
+                    .map((group) => group.id);
+                this._setGroupsCollapsed(ids, true);
+                this.reloadTaskList();
+            },
             'goto-unread': () => {
                 const target = this._unreadTasksInGroup(groupId)[0];
                 if (!target) return;
@@ -3008,15 +3144,66 @@ class SideBar extends HTMLElement {
         return count;
     }
 
-    async _deleteTasksInWorkspace(workspacePath) {
-        if (!(await this._waitForPinnedTasksBeforeDelete())) return;
+    _workspaceBulkTasks(workspacePath) {
         const targetWs = normalizeWorkspace(workspacePath);
-        const tasksToDelete = this.taskList.filter((task) => {
+        return this.taskList.filter((task) => {
             if (task.internal) return false;
             if (task.parent_id) return false;
-            if (this._pinnedTaskIds.has(task.task_id)) return false;
+            if (this._pinnedTaskIds.has(task.task_id) || this._archivedTaskIds.has(task.task_id)) return false;
             return normalizeWorkspace(task.workspace) === targetWs;
         });
+    }
+
+    _archiveTasksInWorkspace(workspacePath) {
+        const previous = this._taskGroupTogglePromise ?? this._pinnedTasksLoadPromise ?? Promise.resolve();
+        this._taskGroupTogglePromise = previous.then(async () => {
+            try {
+                const busy = busyTaskRoots(this.taskList, this._waitingTaskIds);
+                const tasks = this._workspaceBulkTasks(workspacePath);
+                const ids = tasks.map((task) => task.task_id).filter((id) => !busy.has(id));
+                if (ids.length < tasks.length) {
+                    window.notificationAPI?.sendNotification(
+                        'info',
+                        this._t('renderer.sidebar.archiveWorkspaceAllTasks'),
+                        this._t('renderer.sidebar.archiveWorkspaceSkippedBusy'),
+                        ''
+                    );
+                }
+                if (!ids.length) return;
+                const confirmed = await showConfirmModal({
+                    icon: 'fa-box-archive',
+                    title: this._t('renderer.sidebar.archiveWorkspaceAllTasks'),
+                    message: this._t('renderer.sidebar.archiveWorkspaceTasksConfirm', { count: ids.length }),
+                    confirmText: this._t('renderer.sidebar.confirmArchive'),
+                    cancelText: this._t('common.cancel')
+                });
+                if (!confirmed) return;
+
+                // 确认期间只允许缩小范围，不把新增或刚结束的任务纳入本次归档。
+                const stillEligible = new Set(this._workspaceBulkTasks(workspacePath).map((task) => task.task_id));
+                const nowBusy = busyTaskRoots(this.taskList, this._waitingTaskIds);
+                const confirmedIds = ids.filter((id) => stillEligible.has(id) && !nowBusy.has(id));
+                if (!confirmedIds.length) return;
+                const generation = this._membershipGeneration;
+                const result = await window.taskManagerAPI.archiveWorkspaceTasks(workspacePath, confirmedIds);
+                if (generation === this._membershipGeneration) this._applyMembership(result);
+                this.reloadTaskList();
+            } catch (error) {
+                console.warn('[sidebar] Failed to archive workspace tasks', error);
+                window.notificationAPI?.sendNotification(
+                    'error',
+                    this._t('renderer.sidebar.archiveWorkspaceAllTasks'),
+                    this._t('renderer.sidebar.archiveTaskSaveFailed'),
+                    ''
+                );
+            }
+        });
+        return this._taskGroupTogglePromise;
+    }
+
+    async _deleteTasksInWorkspace(workspacePath) {
+        if (!(await this._waitForPinnedTasksBeforeDelete())) return;
+        const tasksToDelete = this._workspaceBulkTasks(workspacePath);
         if (tasksToDelete.length === 0) return;
         const code = generateChallengeCode();
         const confirmed = await showConfirmModal({
@@ -3032,7 +3219,11 @@ class SideBar extends HTMLElement {
             challengeHint: this._t('confirm.delete.challenge_hint', { code })
         });
         if (!confirmed) return;
-        await this._deleteTasks(tasksToDelete.map((task) => task.task_id));
+        await this._taskGroupTogglePromise;
+        const eligible = new Set(this._workspaceBulkTasks(workspacePath).map((task) => task.task_id));
+        const ids = tasksToDelete.map((task) => task.task_id).filter((id) => eligible.has(id));
+        if (!ids.length) return;
+        await this._deleteTasks(ids, new Map(ids.map((id) => [id, false])));
         this._exitMultiSelect();
         this.reloadTaskList();
     }
@@ -3052,6 +3243,7 @@ class SideBar extends HTMLElement {
      */
     _groupDeleteLabel(group) {
         const keyByGroup = {
+            archived: 'renderer.sidebar.deleteArchivedTasks',
             today: 'renderer.sidebar.groupDeleteToday',
             earlier: 'renderer.sidebar.groupDeleteEarlier'
         };
@@ -3062,12 +3254,24 @@ class SideBar extends HTMLElement {
 
     /**
      * 删除当前分组下的全部任务（右键菜单「删除 xx 的任务」）。
-     * 时间视图：今天或更早；工作空间视图：对应工作空间。
+     * 时间视图：今天或更早；工作空间视图：对应工作空间。两者均可从归档标题清空归档。
      */
     async _deleteTasksInGroup(group) {
         if (!(await this._waitForPinnedTasksBeforeDelete())) return;
-        const taskIds = group.items.map((item) => item.task.task_id).filter((id) => !this._pinnedTaskIds.has(id));
+        // 等待视图加载或确认期间，任务可能被归档或移出归档。
+        const archived = group.id === 'archived';
+        const parents = taskParentMap(this.taskList);
+        const eligible = (id) => {
+            const root = resolveRootTaskId(id, parents);
+            return !this._pinnedTaskIds.has(root) && this._archivedTaskIds.has(root) === archived;
+        };
+        const taskIds = group.items.map((item) => item.task.task_id).filter(eligible);
         if (taskIds.length === 0) {
+            if (
+                archived ||
+                group.items.some(({ task }) => this._archivedTaskIds.has(resolveRootTaskId(task.task_id, parents)))
+            )
+                return;
             // 分组内全部是置顶任务：无可删项，明确反馈而非静默
             window.notificationAPI?.sendNotification(
                 'info',
@@ -3092,7 +3296,10 @@ class SideBar extends HTMLElement {
             challengeHint: this._t('confirm.delete.challenge_hint', { code })
         });
         if (!confirmed) return;
-        await this._deleteTasks(taskIds);
+        await this._taskGroupTogglePromise;
+        const confirmedIds = taskIds.filter(eligible);
+        if (!confirmedIds.length) return;
+        await this._deleteTasks(confirmedIds, new Map(confirmedIds.map((id) => [id, archived])));
         this._exitMultiSelect();
         this.reloadTaskList();
     }
@@ -3161,7 +3368,8 @@ class SideBar extends HTMLElement {
         const labels = {
             pinned: 'renderer.sidebar.pinned',
             today: 'renderer.sidebar.today',
-            earlier: 'renderer.sidebar.earlier'
+            earlier: 'renderer.sidebar.earlier',
+            archived: 'renderer.sidebar.archived'
         };
         return this._t(labels[group.id]);
     }
@@ -3188,7 +3396,7 @@ class SideBar extends HTMLElement {
         return formatSidebarTaskDate(date, this._timeLocale);
     }
 
-    _buildSidebarTaskRow(item) {
+    _buildSidebarTaskRow(item, pinned) {
         const { task, children } = item;
         const isCurrentTask = task.task_id === this.currentTaskId;
         const isCurrentBranch = isCurrentTask || children.some((child) => child.task_id === this.currentTaskId);
@@ -3205,7 +3413,6 @@ class SideBar extends HTMLElement {
         const taskTime = escapeHtml(this._formatTaskTime(task));
         const status = getSidebarTaskStatus(task);
         const unread = this._getUnreadResultStamp(task) !== undefined;
-        const pinned = this._pinnedTaskIds.has(task.task_id);
         const pinLabel = escapeHtml(this._t(pinned ? 'renderer.sidebar.unpinTask' : 'renderer.sidebar.pinTask'));
         // 三点按钮的入口文案：与右键同一套菜单，这里只描述动作
         const moreLabel = escapeHtml(this._t('renderer.sidebar.taskMoreActions'));
@@ -3326,17 +3533,19 @@ class SideBar extends HTMLElement {
     }
 
     /**
-     * 分组标题左侧的分类图标：置顶分类用图钉，今天/更早等按时间划分的分类用日历，
+     * 分组标题左侧的分类图标：置顶分类用图钉，已归档用归档箱，今天/更早等按时间划分的分类用日历，
      * 于是时间视图里每一行分类都有与工作空间视图的文件夹图标同级的图标。
      * 尺寸、颜色、留白都不在这里定，交给 CSS（与 .sb-workspace-icon 同一条规则）。
      */
     _taskGroupIcon(group) {
-        return historyIcon(group.id === 'pinned' ? 'pin' : 'calendar', 'sb-date-group-icon');
+        if (group.id === 'pinned') return historyIcon('pin', 'sb-date-group-icon');
+        if (group.id === 'archived') return historyIcon('archive', 'sb-date-group-icon');
+        return historyIcon('calendar', 'sb-date-group-icon');
     }
 
     /**
      * @param {{ workspace: Set<string>, date: Set<string> }} collapsed 本次渲染生效的收起集合：
-     *        workspace 是工作空间分组（没有记录时按默认策略只展开第一个），date 是置顶/今天/更早。
+     *        workspace 是工作空间分组（没有记录时按默认策略只展开第一个），date 是置顶/已归档/今天/更早。
      *        由调用方统一算好传入，避免每个分组各自推导一份口径。
      */
     _buildTaskGroup(group, collapsed) {
@@ -3388,7 +3597,7 @@ class SideBar extends HTMLElement {
             </button>`
                     : ''
             }
-            ${visibleItems.map((item) => this._buildSidebarTaskRow(item)).join('')}
+            ${visibleItems.map((item) => this._buildSidebarTaskRow(item, group.id === 'pinned')).join('')}
             ${
                 page.end < group.items.length
                     ? `<button type="button" class="sb-load-more" data-group-id="${id}">
@@ -3421,7 +3630,7 @@ class SideBar extends HTMLElement {
         const expanding = !details.hasAttribute('open');
         const existing = details.querySelector(':scope > .sb-task-group-body');
 
-        this._setGroupCollapsed(groupId, !expanding);
+        this._setGroupsCollapsed([groupId], !expanding);
         if (!expanding) {
             if (existing) {
                 const startHeight = existing.getBoundingClientRect().height;
@@ -3603,8 +3812,8 @@ class SideBar extends HTMLElement {
         }
         title?.setAttribute('aria-expanded', collapsing ? 'false' : 'true');
         // 今天/更早按相对时间划分（今天的任务明天落到"更早"），收起态只保留在会话内；
-        // 置顶分组是绝对集合，收起态要落盘，_setGroupCollapsed 里按分组 id 区分
-        this._setGroupCollapsed(id, collapsing);
+        // 置顶分组是绝对集合，收起态要落盘，_setGroupsCollapsed 里按分组 id 区分
+        this._setGroupsCollapsed([id], collapsing);
     }
 
     _loadMoreTaskGroup(groupId, restoreFocus = false, previous = false) {
@@ -3645,7 +3854,7 @@ class SideBar extends HTMLElement {
         container.querySelectorAll('[data-pin-task]').forEach((button) => {
             button.addEventListener('click', (event) => {
                 event.stopPropagation();
-                void this._togglePinnedTask(button.dataset.pinTask);
+                void this._togglePinnedTask(button.dataset.pinTask, button.getAttribute('aria-pressed') !== 'true');
             });
         });
         // 三点按钮：与任务行右键弹出同一份菜单，只是锚点改成按钮自身的位置
@@ -3667,12 +3876,11 @@ class SideBar extends HTMLElement {
             button.addEventListener('click', () => {
                 const nextView = button.dataset.taskView;
                 if (this._taskView === nextView) return;
-                this._taskView = nextView;
-                this._groupPages.clear();
+                this._applyTaskView(nextView);
                 this._saveDefaultView(nextView);
                 container.querySelector('.sb-task-groups').scrollTop = 0;
                 this._exitMultiSelect();
-                if (this.currentTaskId && this._ensureTaskRowRendered(this.currentTaskId)) {
+                if (this.currentTaskId && this._ensureTaskRowRendered(this.currentTaskId, { revealArchived: false })) {
                     this._revealCurrentTask(container, true);
                 } else {
                     this.reloadTaskList();

@@ -9,6 +9,10 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { normalizeWorkspace, resolveRootTaskId, taskParentMap } from '../common/utils/taskRoot.js';
+
+export { normalizeWorkspace };
+
 export type SidebarTaskView = 'time' | 'workspace';
 
 export interface SidebarTask {
@@ -86,25 +90,34 @@ export function isRootTask(
 
 /**
  * 取最近的根任务列表，口径与侧边栏「按时间」分组完全对齐：
- * 仅根任务（子任务并入父任务，不单独出现）、排除自动化任务、按活动时间降序。
+ * 仅根任务（子任务并入父任务，不单独出现）、排除自动化任务、排除已归档任务、按活动时间降序。
  * 供收起态侧边栏的对话快捷菜单、反馈弹窗等「让用户从最近任务里挑一个」的场景使用。
+ *
+ * @param archivedTaskIds 已归档的根任务 id；归档是用户主动藏起来的任务，
+ *                        不能出现在"最近任务"这类快捷入口里
  */
-export function getSidebarRecentRootTasks(tasks: SidebarTask[], limit: number): SidebarTask[] {
-    return selectVisibleRootTasks(tasks).slice(0, limit);
+export function getSidebarRecentRootTasks(
+    tasks: SidebarTask[],
+    limit: number,
+    archivedTaskIds: ReadonlySet<string> = new Set()
+): SidebarTask[] {
+    return selectVisibleRootTasks(tasks, archivedTaskIds).slice(0, limit);
 }
 
 /** 统计侧边栏可见的根任务数量（口径同 getSidebarRecentRootTasks），供收起态菜单「查看更多任务」的阈值判断使用。 */
-export function countSidebarVisibleRootTasks(tasks: SidebarTask[]): number {
-    return selectVisibleRootTasks(tasks).length;
+export function countSidebarVisibleRootTasks(
+    tasks: SidebarTask[],
+    archivedTaskIds: ReadonlySet<string> = new Set()
+): number {
+    return selectVisibleRootTasks(tasks, archivedTaskIds).length;
 }
 
 /**
  * 侧边栏可见根任务：先按可见性过滤（父任务不可见时其子任务按孤儿根任务计入，与侧边栏列表一致），
- * 再排除自动化任务，按活动时间降序。
+ * 再排除自动化任务与已归档任务，按活动时间降序。
  */
-function selectVisibleRootTasks(tasks: SidebarTask[]): SidebarTask[] {
-    const visibleTasks = tasks.filter(isSidebarTaskVisible);
-    return sortTasks(visibleTasks.filter((task) => task.internal !== true && isRootTask(task, visibleTasks)));
+function selectVisibleRootTasks(tasks: SidebarTask[], archivedTaskIds: ReadonlySet<string> = new Set()): SidebarTask[] {
+    return buildRootItems(tasks, archivedTaskIds).map(({ task }) => task);
 }
 
 function timestamp(value?: string): number {
@@ -132,18 +145,22 @@ function sortTreeItems(items: SidebarTaskTreeItem[]): SidebarTaskTreeItem[] {
     return [...items].sort((left, right) => getTaskActivityTimestamp(right.task) - getTaskActivityTimestamp(left.task));
 }
 
-function buildRootItems(tasks: SidebarTask[]): SidebarTaskTreeItem[] {
+function buildRootItems(
+    tasks: SidebarTask[],
+    excluded?: ReadonlySet<string>,
+    parents = taskParentMap(tasks)
+): SidebarTaskTreeItem[] {
+    const visible = tasks.filter(isSidebarTaskVisible);
+    const visibleIds = new Set(visible.map((task) => task.task_id));
     const childrenByParent = new Map<string, SidebarTask[]>();
     const roots: SidebarTask[] = [];
-    const taskIds = new Set(tasks.map((task) => task.task_id));
-
-    for (const task of tasks) {
+    for (const task of visible) {
         const parentId = task.parent_id;
-        if (parentId && taskIds.has(parentId)) {
+        if (parentId && visibleIds.has(parentId)) {
             const children = childrenByParent.get(parentId) ?? [];
             children.push(task);
             childrenByParent.set(parentId, children);
-        } else {
+        } else if (task.internal !== true && !excluded?.has(resolveRootTaskId(task.task_id, parents))) {
             roots.push(task);
         }
     }
@@ -152,12 +169,6 @@ function buildRootItems(tasks: SidebarTask[]): SidebarTaskTreeItem[] {
         task,
         children: sortChildTasks(childrenByParent.get(task.task_id) ?? [])
     }));
-}
-
-export function normalizeWorkspace(workspace?: string): string {
-    const normalized = (workspace ?? '').replace(/\\/g, '/');
-    if (normalized === '/') return normalized;
-    return normalized.replace(/\/+$/, '');
 }
 
 function workspaceName(workspace: string): string {
@@ -209,15 +220,24 @@ export function countGroupUnreadTasks(group: SidebarTaskGroup, isUnread: (task: 
     return count;
 }
 
-export function getSidebarRunningTasks(tasks: SidebarTask[], now: Date = new Date()): SidebarTaskTreeItem[] {
-    const rootItems = buildRootItems(tasks);
+/**
+ * 取正在运行/刚完成的任务，供收起态侧栏的对话角标与快捷菜单使用。
+ *
+ * @param archivedTaskIds 已归档的根任务 id：归档分组默认收起，
+ *                        把归档任务算进「有任务在跑」的角标会让用户点了角标却找不到对应任务
+ */
+export function getSidebarRunningTasks(
+    tasks: SidebarTask[],
+    now: Date = new Date(),
+    archivedTaskIds: ReadonlySet<string> = new Set()
+): SidebarTaskTreeItem[] {
+    const rootItems = buildRootItems(tasks, archivedTaskIds);
     const runningItems = rootItems
-        .filter((item) => item.task.internal !== true && item.task.task_status === 'running')
+        .filter((item) => item.task.task_status === 'running')
         .map((item) => ({ ...item, recentlyCompleted: false }));
     const nowTimestamp = now.getTime();
     const recentlyCompletedItems = rootItems
         .filter((item) => {
-            if (item.task.internal === true) return false;
             const status = getSidebarTaskStatus(item.task);
             if (status !== 'success' && status !== 'fail' && status !== 'ask' && status !== 'blocked') return false;
             const finishedAt = timestamp(item.task.finished_at);
@@ -231,21 +251,46 @@ export function getSidebarRunningTasks(tasks: SidebarTask[], now: Date = new Dat
     return [...runningItems, ...recentlyCompletedItems];
 }
 
+/**
+ * 构建侧栏分组。
+ *
+ * 归档任务的处理口径与置顶对称但方向相反：
+ * - 置顶：从时间/工作空间分组里抽出，汇入最前面的 pinned 分组（两条视图都有）；
+ * - 归档：从时间/工作空间分组里抽出，汇入最后的 archived 分组（两条视图都有）。
+ * 归档任务不参与"今天/更早"和工作空间的分流，所以已归档的旧任务不会挤在"更早"里。
+ *
+ * 置顶优先于归档：两个集合理论上互斥（TaskView 会保证），万一历史数据里同时存在，
+ * 任务留在 pinned 分组——置顶是用户显式要求"把它放到最显眼的位置"，比归档的意图更强。
+ *
+ * @param archivedTaskIds 已归档的根任务 id
+ */
 export function buildSidebarTaskGroups(
     tasks: SidebarTask[],
     view: SidebarTaskView,
     now: Date = new Date(),
-    pinnedTaskIds: ReadonlySet<string> = new Set()
+    pinnedTaskIds: ReadonlySet<string> = new Set(),
+    archivedTaskIds: ReadonlySet<string> = new Set()
 ): SidebarTaskGroup[] {
-    const visibleItems = buildRootItems(tasks)
-        .filter(({ task }) => task.internal !== true)
-        .map((item) => ({ ...item, children: item.children.filter((child) => child.internal !== true) }));
+    // 可见性仅决定展示层级，置顶和归档始终沿完整父链查找。
+    const parents = taskParentMap(tasks);
+    const visibleItems = buildRootItems(tasks, undefined, parents).map((item) => ({
+        ...item,
+        children: item.children.filter((child) => child.internal !== true)
+    }));
     const pinnedGroup: SidebarTaskGroup = { id: 'pinned', label: 'pinned', items: [] };
+    const archivedGroup: SidebarTaskGroup = { id: 'archived', label: 'archived', items: [] };
     const regularItems: SidebarTaskTreeItem[] = [];
     for (const item of visibleItems) {
-        const items = pinnedTaskIds.has(item.task.task_id) ? pinnedGroup.items : regularItems;
+        const taskId = resolveRootTaskId(item.task.task_id, parents);
+        const items = pinnedTaskIds.has(taskId)
+            ? pinnedGroup.items
+            : archivedTaskIds.has(taskId)
+              ? archivedGroup.items
+              : regularItems;
         items.push(item);
     }
+
+    const archivedTail = archivedGroup.items.length ? [archivedGroup] : [];
 
     if (view === 'workspace') {
         const workspaceGroups = new Map<string, SidebarTaskTreeItem[]>();
@@ -266,7 +311,7 @@ export function buildSidebarTaskGroups(
                 (left, right) =>
                     getTaskActivityTimestamp(right.items[0].task) - getTaskActivityTimestamp(left.items[0].task)
             );
-        return pinnedGroup.items.length ? [pinnedGroup, ...groups] : groups;
+        return [...(pinnedGroup.items.length ? [pinnedGroup] : []), ...groups, ...archivedTail];
     }
 
     const todayStart = startOfLocalDay(now).getTime();
@@ -284,6 +329,7 @@ export function buildSidebarTaskGroups(
     return [
         pinnedGroup,
         { id: 'today', label: 'today', items: today },
-        { id: 'earlier', label: 'earlier', items: earlier }
+        { id: 'earlier', label: 'earlier', items: earlier },
+        ...archivedTail
     ];
 }

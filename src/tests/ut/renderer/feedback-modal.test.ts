@@ -546,7 +546,9 @@ describe('任务下拉选项', () => {
             t
         );
 
-        const { document } = parseHTML(renderDropdownSelect({ id: 'test-option', value: choices[0].value, options: choices }));
+        const { document } = parseHTML(
+            renderDropdownSelect({ id: 'test-option', value: choices[0].value, options: choices })
+        );
         const options = [...document.querySelectorAll('[role="option"]')];
         expect(options[0].getAttribute('value')).toBe('b');
         expect(options[0].getAttribute('aria-selected') === 'true').toBe(true);
@@ -565,7 +567,9 @@ describe('任务下拉选项', () => {
             t
         );
 
-        const { document } = parseHTML(renderDropdownSelect({ id: 'test-option', value: choices[0].value, options: choices }));
+        const { document } = parseHTML(
+            renderDropdownSelect({ id: 'test-option', value: choices[0].value, options: choices })
+        );
         const options = [...document.querySelectorAll('[role="option"]')];
         expect(options.map((o) => o.getAttribute('value'))).toEqual(['a', 'b']);
         expect(options[0].getAttribute('aria-selected')).toBe('true');
@@ -575,7 +579,9 @@ describe('任务下拉选项', () => {
     it('当前任务不在候选列表中时不强行插入', () => {
         const choices = buildTaskSelectOptions([{ taskId: 'a', name: '任务 A' }], 'not-in-list', t);
 
-        const { document } = parseHTML(renderDropdownSelect({ id: 'test-option', value: choices[0].value, options: choices }));
+        const { document } = parseHTML(
+            renderDropdownSelect({ id: 'test-option', value: choices[0].value, options: choices })
+        );
         expect([...document.querySelectorAll('[role="option"]')].map((o) => o.getAttribute('value'))).toEqual(['a']);
         expect(choices.some((option) => option.label.includes('taskCurrent'))).toBe(false);
     });
@@ -622,6 +628,35 @@ describe('任务下拉与提交联动', () => {
 
     beforeEach(() => {
         document.body.innerHTML = '';
+    });
+
+    it('反馈附件候选排除已归档任务', async () => {
+        const { showFeedbackModal } = await import('../../../renderer/components/feedbackModal.js');
+        const original = window.taskManagerAPI;
+        Object.assign(window, {
+            taskManagerAPI: {
+                getTaskList: async () => [
+                    { task_id: 'hidden', task_name: 'Archived' },
+                    { task_id: 'visible', task_name: 'Visible' }
+                ],
+                getTaskView: async () => ({ archived_tasks: ['hidden'] })
+            }
+        });
+        const closed = showFeedbackModal(t);
+        try {
+            document.querySelector<HTMLElement>('[data-feedback-option="bug"]')!.click();
+            const checkbox = document.querySelector<HTMLInputElement>('[data-attachment="taskJson"]')!;
+            checkbox.checked = true;
+            checkbox.dispatchEvent(new Event('change', { bubbles: true }));
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            const options = dropdownOptions(document.querySelector<HTMLButtonElement>('[data-task-select]')!);
+            expect(options).toHaveLength(1);
+            expect(options[0].textContent).toContain('Visible');
+        } finally {
+            window.taskManagerAPI = original;
+            document.querySelector<HTMLElement>('[data-action="close"]')?.click();
+            await closed;
+        }
     });
 
     it('勾选后下拉展开并按最近任务填充选项', async () => {
