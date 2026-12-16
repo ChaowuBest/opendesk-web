@@ -78,7 +78,7 @@ import path from 'path';
 import fs from 'fs';
 import { SkillRegistry, makeSkillDirectoryReadable } from '../skill.js';
 import { FileReadStateCache } from './read-state.js';
-import { GlobalHooks, type Hooks, type ToolcallHookRejection } from '../hooks.js';
+import { GlobalHooks, type Hooks } from '../hooks.js';
 import type { Participant } from '../types/index.js';
 import { HarnessContext, type ExecutionHost } from '../security/harness.js';
 import { escapeGlobLiteralPath, type PermissionPromptProvider } from '../security/permission.js';
@@ -125,7 +125,8 @@ import {
     processTaskCompletion,
     isLLMRetryDelayPendingForTask,
     skipRetryDelayForTask,
-    sendRetryFeedbackForTask
+    sendRetryFeedbackForTask,
+    type TurnInterruptFeedback
 } from '../task/completion.js';
 export type {
     DiffLine,
@@ -204,6 +205,7 @@ type TaskSubmissionResult =
     | { status: 'error'; messageKey: string; messageArgs?: Record<string, unknown> };
 
 export const TASK_VIEW_HEARTBEAT_TIMEOUT_MS = 5 * 60_000;
+const MAX_CONSECUTIVE_DEGENERATION = 3;
 
 export class BaseTaskUpdateSubscriber {
     subscription_id: string = crypto.randomUUID();
@@ -1594,13 +1596,14 @@ export class TaskState {
     private appendInternalUserMessageToContext(
         content: string,
         metadata?: RuntimeMetadata,
-        rawText?: string
+        rawText?: string,
+        before?: AssistantMessage
     ): UserMessage {
         const userMessage = new UserMessage(content);
         userMessage.internal = true;
         userMessage.rawText = rawText;
         userMessage.metadata = metadata;
-        this.chat_context.appendMessage(userMessage);
+        this.chat_context.appendMessage(userMessage, before);
         return userMessage;
     }
 
@@ -3958,9 +3961,9 @@ export class TaskState {
     }
 
     /**
-     * @returns 工具调用钩子的拒绝反馈；未被钩子中断时返回 false
+     * @returns 工具调用钩子的拒绝反馈或文本重复的中断反馈；未被中断时返回 false
      */
-    async processCompletion(modelRequestOptions?: TaskModelRequestOptions): Promise<ToolcallHookRejection | false> {
+    async processCompletion(modelRequestOptions?: TaskModelRequestOptions): Promise<TurnInterruptFeedback | false> {
         return processTaskCompletion(this, modelRequestOptions);
     }
 
@@ -4364,6 +4367,7 @@ export class TaskState {
             },
             async () => {
                 let hookRejectCount = 0;
+                let consecutiveDegeneration = 0;
                 this._currentTurn = 0;
                 await TelemetryOperationRegistry.aroundOperation(new TelemetryOperation('hook.before_turn_start'), () =>
                     this.hooks.noticeBeforeTurnStart({ task: this })
@@ -4384,7 +4388,7 @@ export class TaskState {
                         if (this._turnGeneration !== myGeneration) return;
 
                         try {
-                            await this.materializePendingUserInputs(myGeneration);
+                            if (await this.materializePendingUserInputs(myGeneration)) consecutiveDegeneration = 0;
                             if (this._turnGeneration !== myGeneration) return;
                             if ((this.task_status as TaskStatus) === 'stopped') break;
                             const toolcallRejection = await this.processCompletion(modelRequestOptions);
@@ -4396,10 +4400,18 @@ export class TaskState {
                             }
 
                             // 拒绝原因是给模型的协议文本，不参与本地化。
-                            const rejectionReason = toolcallRejection
-                                ? (typeof toolcallRejection.message === 'string' && toolcallRejection.message.trim()) ||
-                                  'The previous tool call was rejected. Check the tool name and arguments before retrying.'
-                                : undefined;
+                            // 只有工具调用被拒绝才走这条反馈；文本重复的中断通过 internal message 告知模型。
+                            const rejectionReason =
+                                toolcallRejection && toolcallRejection.operation === 'reject'
+                                    ? (typeof toolcallRejection.message === 'string' &&
+                                          toolcallRejection.message.trim()) ||
+                                      'The previous tool call was rejected. Check the tool name and arguments before retrying.'
+                                    : undefined;
+                            const degeneration =
+                                toolcallRejection && toolcallRejection.operation === 'degeneration'
+                                    ? toolcallRejection
+                                    : undefined;
+                            const interrupted = degeneration ? this.chat_context.lastMessage() : undefined;
                             const materializedExtensionEvents = await this.extensions.checkpoint('after_completion', {
                                 includeSupplements: false
                             });
@@ -4408,14 +4420,78 @@ export class TaskState {
                             if (this.task_status === 'stopped') {
                                 break;
                             }
+                            if (materializedExtensionEvents && degeneration) {
+                                // 新目标优先。续跑请求发出前结算旧调用，防止模型补发后两份调用都被执行。
+                                if (
+                                    this.markInterruptedToolCalls(
+                                        t('toolcall.interrupted_by_context_update'),
+                                        'context_updated'
+                                    )
+                                ) {
+                                    this.persistLater();
+                                }
+                            }
+                            const hasToolCalls = !materializedExtensionEvents && (await this.processToolCalls());
+                            if (this._turnGeneration !== myGeneration) return;
+
+                            consecutiveDegeneration =
+                                degeneration && !materializedExtensionEvents ? consecutiveDegeneration + 1 : 0;
+
+                            // 正文/思考内容被判定为重复循环并已截断：把提示作为 internal message
+                            // 注入上下文，让模型在下一轮重新给出结论或工具调用。
+                            if (degeneration) {
+                                const exhausted = consecutiveDegeneration >= MAX_CONSECUTIVE_DEGENERATION;
+                                if (interrupted instanceof AssistantMessage) {
+                                    if (exhausted) {
+                                        interrupted.appendError(
+                                            t('task.repetition_limit.title'),
+                                            t('task.repetition_limit.detail')
+                                        );
+                                    }
+                                    await this.sendFinalizedAssistantSnapshot(interrupted);
+                                    if (this._turnGeneration !== myGeneration) return;
+                                    if ((this.task_status as TaskStatus) === 'stopped') break;
+                                }
+                                if (exhausted) {
+                                    this.extensions.onTurnIterationFailed('repetition_loop_limit', false);
+                                    break;
+                                }
+                                // 扩展事件可能已经建立下一轮的 assistant，提示插在它前面。
+                                const latest = this.chat_context.lastMessage();
+                                const nextAssistant =
+                                    materializedExtensionEvents &&
+                                    latest instanceof AssistantMessage &&
+                                    latest !== interrupted
+                                        ? latest
+                                        : undefined;
+                                this.appendInternalUserMessageToContext(
+                                    degeneration.message,
+                                    { origin: { source: 'system', reason: 'repetition_loop' } },
+                                    undefined,
+                                    nextAssistant
+                                );
+                                if (!nextAssistant) {
+                                    const assistant = new AssistantMessage([], {
+                                        allowThinkTagParsing: this.model
+                                            ? (Setting.getInstance().getModelInstance(this.model, 'chat')
+                                                  ?.auto_parse_think_tags ?? false)
+                                            : false
+                                    });
+                                    assistant.metadata = this.withAssistantTurnExecutionMetadata(
+                                        this._activeTurnMetadata ?? {}
+                                    );
+                                    this.chat_context.appendMessage(assistant);
+                                }
+                                logger.warn(
+                                    `task ${this.task_id}: repetition loop interrupted, ` +
+                                        `${degeneration.discardedChars} chars discarded`
+                                );
+                            }
                             if (materializedExtensionEvents) {
                                 hookRejectCount = 0;
                                 this._currentTurn++;
                                 continue;
                             }
-
-                            const hasToolCalls = await this.processToolCalls();
-                            if (this._turnGeneration !== myGeneration) return;
                             if (hasToolCalls) {
                                 // 工具结果沿用当前 assistant 消息，只在下一次请求的 TailCard 中附带拒绝原因。
                                 pendingToolcallFeedback = rejectionReason;
@@ -4444,6 +4520,13 @@ export class TaskState {
                                     break;
                                 }
 
+                                continue;
+                            }
+
+                            // 没有工具调用但刚刚被重复检测打断：直接进入下一轮请求，
+                            // 让模型在 internal message 的提示下重新组织输出。
+                            if (degeneration) {
+                                this._currentTurn++;
                                 continue;
                             }
 

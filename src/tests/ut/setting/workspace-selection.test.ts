@@ -155,9 +155,13 @@ describe('shared workspace selection', () => {
 });
 
 test('the Electron workspace setter returns an error when the shared save fails', async () => {
-    const source = readFileSync(new URL('../../../main/main.ts', import.meta.url), 'utf8');
-    const start = source.indexOf("ipcMain.handle('workspace:setWorkspaceDirectory'");
-    const end = source.indexOf('ipcMain.handle(', start + 1);
+    const mainSource = readFileSync(new URL('../../../main/main.ts', import.meta.url), 'utf8');
+    expect(mainSource).toContain('registerWorkspaceHandlers(electronChannel');
+    expect(mainSource).toContain('getPreferredSystemLanguages: getPreferredSystemLanguagesForLocale');
+
+    const source = readFileSync(new URL('../../../main/handlers/workspace.ts', import.meta.url), 'utf8');
+    const start = source.indexOf("register('workspace:setWorkspaceDirectory'");
+    const end = source.indexOf("register('", start + 1);
     const handle = jest.fn();
     const applySelection = jest.fn(async () => {
         throw new Error('disk full');
@@ -166,9 +170,9 @@ test('the Electron workspace setter returns an error when the shared save fails'
         ts.transpileModule(source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
             .outputText,
         {
-            ipcMain: { handle },
+            register: handle,
             applyWorkspaceSelection: applySelection,
-            getPreferredSystemLanguagesForLocale: () => ['zh-CN']
+            getPreferredSystemLanguages: () => ['zh-CN']
         }
     );
     const handler = handle.mock.calls[0][1] as (...args: unknown[]) => Promise<unknown>;

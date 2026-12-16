@@ -73,6 +73,8 @@ describe('setting-panel tabs', () => {
         expect(order[order.indexOf('search') + 1]).toBe('registries');
         // 插件仓库不单独占页签，和测评集仓库一起放在「仓库设置」里
         expect(order).not.toContain('pluginRegistries');
+        // 灵感社区来源同样不单独占页签，跟随仓库设置
+        expect(order).not.toContain('inspiration');
         expect(order).toEqual([
             'general',
             'models',
@@ -85,6 +87,16 @@ describe('setting-panel tabs', () => {
             'registries',
             'wizard'
         ]);
+    });
+
+    test('the registries tab also hosts the inspiration channel settings component', () => {
+        const panel = createPanel();
+        panel.render();
+
+        // 灵感社区来源面板与测评集/插件仓库同属「仓库设置」页签
+        const tab = panel.querySelector('#tab-registries');
+        expect(tab).toBeTruthy();
+        expect(tab.querySelector('inspiration-channel-settings')).toBeTruthy();
     });
 
     test('channel settings tab hosts both benchmark and plugin channel components', () => {
@@ -180,20 +192,22 @@ describe('setting-panel tabs', () => {
         expect(siblings.some((el) => el.classList.contains('sp-scroll-content'))).toBe(true);
     });
 
-    test('security tab zeroes the bottom padding so the frame meets the version bar', () => {
+    test('only the visible security iframe fills the settings content area edge to edge', () => {
         const panel = createPanel();
         panel.render();
 
-        const content = () => panel.querySelector('.sp-scroll-content');
+        const content = panel.querySelector('.sp-scroll-content');
+        const visibleHost = '#tab-security:not(.hidden) > .sp-security-host';
+        expect(content?.querySelector(visibleHost)).toBeNull();
 
-        // 安全中心是整页铺满的内嵌应用，留 8px 下内边距会在 iframe 与底栏之间
-        // 露出一条底色缝。这里锁住属性值：toggleAttribute 会产出空值属性，
-        // 与 CSS 的 [data-flush-bottom='1'] 匹配不上，必须显式赋 '1'。
         panel._switchTab('security');
-        expect(content()?.getAttribute('data-flush-bottom')).toBe('1');
+        expect(content?.querySelector(visibleHost)?.querySelector('iframe')).not.toBeNull();
+        expect(panel.querySelector('style')?.textContent).toContain(
+            `.sp-scroll-content:has(> ${visibleHost}) { position: relative; padding: 0; overflow: hidden; }`
+        );
 
         panel._switchTab('general');
-        expect(content()?.hasAttribute('data-flush-bottom')).toBe(false);
+        expect(content?.querySelector(visibleHost)).toBeNull();
     });
 
     test('theme change is forwarded into the embedded security frame', () => {

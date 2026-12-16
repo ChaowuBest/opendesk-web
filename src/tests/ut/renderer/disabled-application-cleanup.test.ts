@@ -5,10 +5,11 @@ import { describe, expect, jest, test } from '@jest/globals';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
-const rendererHtml = readFileSync(new URL('../../../renderer/index.html', import.meta.url), 'utf8');
-const immersiveDesktopSource = readFileSync(
-    new URL('../../../renderer/components/desktop/immersiveDesktop.ts', import.meta.url),
-    'utf8'
+// 行尾归一化：源码文件在 Windows 工作区可能是 CRLF，下面的 sourceBetween 用 '\n' 拼接标记
+const readSource = (url: URL): string => readFileSync(url, 'utf8').replaceAll('\r\n', '\n');
+const rendererHtml = readSource(new URL('../../../renderer/index.html', import.meta.url));
+const immersiveDesktopSource = readSource(
+    new URL('../../../renderer/components/desktop/immersiveDesktop.ts', import.meta.url)
 );
 
 /**
@@ -147,15 +148,17 @@ describe('记忆特性禁用后记忆面板退出', () => {
 
 describe('沉浸式桌面跟随应用禁用刷新', () => {
     test('主进程把应用级禁用也广播到 features:changed', () => {
-        const mainSource = readFileSync(new URL('../../../main/main.ts', import.meta.url), 'utf8');
+        const featuresHandlerSource = readSource(new URL('../../../main/handlers/features.ts', import.meta.url));
+        const mainSource = readSource(new URL('../../../main/main.ts', import.meta.url));
         const registerSource = sourceBetween(
             mainSource,
             'const registerFeaturesAPIHandlers = () => {',
             'const registerUsageAPIHandlers'
         );
+        expect(registerSource).toContain('registerFeaturesHandlers(electronChannel');
         // 应用级禁用不触发 onFeaturesChanged，只订阅特性变化会让渲染端 disabledApplications 陈旧
-        expect(registerSource).toContain('onApplicationsChanged(broadcast)');
-        expect(registerSource).toContain("broadcastToAllWindows('features:changed'");
+        expect(featuresHandlerSource).toContain('onApplicationsChanged(broadcast)');
+        expect(featuresHandlerSource).toContain("channel.broadcast('features:changed'");
     });
 
     test('订阅应用列表变更并清理订阅', () => {

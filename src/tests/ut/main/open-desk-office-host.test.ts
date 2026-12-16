@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import AdmZip from 'adm-zip';
+import { normalizeExplorerFilePath } from '../../../common/utils/path.js';
 
 interface MatcherOptions {
     rendererFilePath: string;
@@ -97,9 +98,11 @@ Object.defineProperty(globalThis, '__dirname', {
 
 const { safeSendToWebContents } = await import('../../../main/utils/electron-ipc.js');
 const {
+    attachOpenDeskOfficeWindow,
     configureOpenDeskOfficeWebPreferences,
     getEmbeddedOpenDeskOfficeEditorKind,
     getOpenDeskOfficeEditorKind,
+    openOpenDeskSlidesPresentation,
     registerEmbeddedOpenDeskOffice,
     runOpenDeskPresentationProgram,
     updateEmbeddedOpenDeskOfficeLocale
@@ -254,7 +257,7 @@ describe('OpenDesk Office webview ownership', () => {
         expect(officeHost.refreshFile).toHaveBeenLastCalledWith(webContentsById, filePath);
     });
 
-    it('allows a trusted Office webview in the dedicated Office session to bind', async () => {
+    it('completes open_presentation when a trusted editor binds the same file with forward slashes', async () => {
         registerEmbeddedOpenDeskOffice();
         const bindTask = ipcHandlers.get('office-host:bind-task');
         const slidesUrl = pathToFileURL(matcherOptions[0].rendererFilePath).href;
@@ -268,8 +271,17 @@ describe('OpenDesk Office webview ownership', () => {
             once: jest.fn()
         };
 
-        await expect(bindTask?.({ sender: { id: 7 } }, 'slides', 'task-b', '/tmp/deck.pptx', 43)).resolves.toBe(true);
+        const filePath = path.join(programRoot, 'open.pptx');
+        fs.writeFileSync(filePath, '');
+        const sender = { id: 7 };
+        attachOpenDeskOfficeWindow({ webContents: sender, isDestroyed: () => false } as Electron.BrowserWindow);
+        jest.mocked(safeSendToWebContents).mockReturnValueOnce(true);
+        const opening = openOpenDeskSlidesPresentation('task-b', filePath);
+        // Windows changes separators. On POSIX use an equivalent spelling to exercise the same mismatch.
+        const editorPath = path.sep === '\\' ? normalizeExplorerFilePath(filePath) : `${programRoot}/./open.pptx`;
+        await expect(bindTask?.({ sender }, 'slides', 'task-b', editorPath, 43)).resolves.toBe(true);
         expect(officeHost.activateContents).toHaveBeenCalledWith(webContentsById);
+        await expect(opening).resolves.toEqual({ status: 'opened', filePath });
     });
 });
 

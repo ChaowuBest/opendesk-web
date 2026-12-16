@@ -1125,8 +1125,10 @@ describe('触摸长按右键：全局接线', () => {
 
     test('main.ts 注册主进程剪贴板 IPC（沙箱渲染器的剪贴板代执行）', () => {
         const mainSource = read('src/main/main.ts');
-        expect(mainSource).toContain("ipcMain.handle('clipboard:writeText'");
-        expect(mainSource).toContain("ipcMain.handle('clipboard:readText'");
+        const electronWindowSource = read('src/main/handlers/electron/window.ts');
+        expect(mainSource).toContain('registerElectronWindowControlHandlers(ipcMain');
+        expect(electronWindowSource).toContain("ipcMain.handle('clipboard:writeText'");
+        expect(electronWindowSource).toContain("ipcMain.handle('clipboard:readText'");
     });
 
     test('main.ts 注入长按脚本且不再弹原生编辑菜单（右键与长按统一自绘）', () => {

@@ -17,6 +17,7 @@ import { createRendererTranslator } from '../locale.ts';
 
 declare const window: Window & {
     systemInfo?: {
+        isWeb?: boolean;
         isWindows?: boolean;
         isOpenHarmony?: boolean;
         harmonyRuntime?: {
@@ -298,9 +299,13 @@ ${OVERLAY_CSS}
         <i class="fa-solid fa-folder-open" style="font-size: var(--fs-sm);flex-shrink:0"></i>
         <span style="flex-shrink:0">${t('renderer.workspacePicker.current')}</span>
         <span class="od-ws-current-path" data-action="edit-current" title="${t('renderer.workspacePicker.editPath')}">${currentWorkspace || t('renderer.workspacePicker.unset')}</span>
-        <button class="od-ws-pick-btn" data-action="pick-directory" title="${t('renderer.workspacePicker.pickInSystemHint')}">
+        ${
+            window.systemInfo?.isWeb
+                ? ''
+                : `<button class="od-ws-pick-btn" data-action="pick-directory" title="${t('renderer.workspacePicker.pickInSystemHint')}">
             <i class="fa-solid fa-folder-tree"></i>${t('renderer.workspacePicker.pickInSystem')}
-        </button>
+        </button>`
+        }
     </div>
     <div class="od-ws-body">
         <div class="od-ws-recent">
@@ -345,7 +350,11 @@ ${OVERLAY_CSS}
             dirSelector?.navigateToPath(path, homeDir);
         }
 
-        /** 仅更新当前工作空间显示（不导航浏览器） */
+        /**
+         * 更新当前工作空间显示（不导航浏览器）。
+         * 这里刻意显示完整绝对路径：该文本可就地编辑成新路径（见 startInlineEditCurrent），
+         * 显示成 `~/...` 会让用户以为可以直接输入 `~`，与其它位置的展示简化不一致是有意为之。
+         */
         function updateCurrentPath(path: string) {
             currentWorkspace = path;
             const pathEl = overlay.querySelector('.od-ws-current-path');

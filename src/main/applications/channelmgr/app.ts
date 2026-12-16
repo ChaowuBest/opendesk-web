@@ -218,7 +218,7 @@ export class ChannelMgrApplication extends BaseApplication {
             { eventName: 'channel:connected', eventDescription: tLocal('channel.event.connected') },
             { eventName: 'channel:disconnected', eventDescription: tLocal('channel.event.disconnected') },
             { eventName: 'channel:message', eventDescription: tLocal('channel.event.message') },
-            { eventName: 'channel:contactsUpdated', eventDescription: tLocal('channel.event.contacts.updated') },
+            { eventName: 'channel:contactsUpdated', eventDescription: tLocal('channel.event.contactsUpdated') },
             { eventName: 'channel:error', eventDescription: tLocal('channel.event.error') },
             {
                 eventName: 'channel:loginStatus',

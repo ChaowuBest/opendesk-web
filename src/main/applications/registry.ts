@@ -321,8 +321,13 @@ export class ApplicationRegistry {
         }
     }
 
-    static onApplicationListChanged(callback: () => void): void {
+    static onApplicationListChanged(callback: () => void): () => void {
         this.applicationListChangedCallbacks.push(callback);
+        return () => {
+            this.applicationListChangedCallbacks = this.applicationListChangedCallbacks.filter(
+                (listener) => listener !== callback
+            );
+        };
     }
 
     static getApplicationGUIConfig(bundleName: string): object | undefined {

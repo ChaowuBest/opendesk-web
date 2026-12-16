@@ -1199,14 +1199,14 @@ acme-langpack-ja/
     └── ja-JP.json        ← 文件名即语言 tag（经 Intl.Locale 规范化）
 ```
 
-词典文件为扁平 `key -> 文案` 的 JSON（与内置词典同一种扁平 key，如 `renderer.sidebar.apps`、
+词典文件为扁平 `key -> 文案` 的 JSON（与内置词典同一种扁平 key，如 `renderer.sidebar.newTask`、
 `notes.app.name`），插值沿用 `${param}` 约定：
 
 ```json
 {
     "@priority": "1",
     "@fallback": "en-US",
-    "renderer.sidebar.apps": "アプリ",
+    "renderer.sidebar.newTask": "新しいタスク",
     "sp.general.language": "言語"
 }
 ```
@@ -1240,7 +1240,7 @@ acme-langpack-ja/
   影响所有应用，为单个应用贡献文案请使用 `<bundle>.<key>` 前缀条目。
 
 内置语言包见 `resources/plugins/language-packs/`（插件「内置语言包」，单个插件在
-`locales/` 目录下同时携带土耳其语、德语、法语、印尼语、日语、韩语与俄语七个语言文件），均全量覆盖
+`locales/` 目录下同时携带土耳其语、德语、西班牙语（拉美）、法语、印尼语、日语、韩语、葡萄牙语（巴西）与俄语九个语言文件），均全量覆盖
 主界面与各内置应用词条。
 
 ## 无 manifest 的本地插件

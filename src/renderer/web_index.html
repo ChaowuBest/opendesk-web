@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="zh-CN">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>OpenDesk Web</title>
+        <style>
+            :root {
+                color-scheme: light dark;
+                --bg: #f6f6f7;
+                --surface: #ffffff;
+                --surface-muted: #f0f1f3;
+                --border: #dfe1e6;
+                --text: #181a1f;
+                --text-muted: #5f6672;
+                --accent: #df4436;
+                --accent-hover: #c9382b;
+                --ok: #1f883d;
+                --warn: #b07414;
+                --err: #cf222e;
+                --radius: 12px;
+                --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+            }
+
+            @media (prefers-color-scheme: dark) {
+                :root {
+                    --bg: #18191c;
+                    --surface: #222429;
+                    --surface-muted: #2c2f36;
+                    --border: #383c45;
+                    --text: #eceef2;
+                    --text-muted: #9aa1ae;
+                    --ok: #3fb950;
+                    --warn: #d29922;
+                    --err: #f85149;
+                }
+            }
+
+            * {
+                box-sizing: border-box;
+            }
+
+            body {
+                margin: 0;
+                min-height: 100vh;
+                font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+                background: var(--bg);
+                color: var(--text);
+                line-height: 1.5;
+            }
+
+            .container {
+                max-width: 860px;
+                margin: 0 auto;
+                padding: 32px 20px 48px;
+                display: grid;
+                gap: 20px;
+            }
+
+            header {
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
+                justify-content: space-between;
+                gap: 12px;
+            }
+
+            .brand {
+                display: flex;
+                align-items: center;
+                gap: 12px;
+            }
+
+            .brand-mark {
+                position: relative;
+                width: 32px;
+                height: 32px;
+                border-radius: 9px;
+                background: var(--accent);
+                flex-shrink: 0;
+            }
+
+            .brand-mark::before,
+            .brand-mark::after {
+                content: '';
+                position: absolute;
+                top: 9px;
+                width: 5px;
+                height: 14px;
+                border-radius: 3px;
+                background: rgba(255, 255, 255, 0.92);
+            }
+
+            .brand-mark::before {
+                left: 8px;
+            }
+
+            .brand-mark::after {
+                right: 8px;
+            }
+
+            h1 {
+                margin: 0;
+                font-size: 1.25rem;
+                font-weight: 600;
+            }
+
+            .subtitle {
+                margin: 2px 0 0;
+                font-size: 0.875rem;
+                color: var(--text-muted);
+                font-family: var(--mono);
+            }
+
+            .status-bar {
+                display: flex;
+                align-items: center;
+                gap: 10px;
+            }
+
+            .status-pill {
+                display: inline-flex;
+                align-items: center;
+                gap: 6px;
+                padding: 5px 12px;
+                border-radius: 999px;
+                background: var(--surface);
+                border: 1px solid var(--border);
+                font-size: 0.8125rem;
+                font-weight: 500;
+            }
+
+            .status-dot {
+                width: 8px;
+                height: 8px;
+                border-radius: 50%;
+                background: var(--warn);
+            }
+
+            .status-pill[data-state='connected'] .status-dot {
+                background: var(--ok);
+            }
+
+            .status-pill[data-state='disconnected'] .status-dot {
+                background: var(--err);
+            }
+
+            .card {
+                background: var(--surface);
+                border: 1px solid var(--border);
+                border-radius: var(--radius);
+                padding: 20px;
+                display: grid;
+                gap: 16px;
+            }
+
+            .card h2 {
+                margin: 0;
+                font-size: 1rem;
+                font-weight: 600;
+            }
+
+            form {
+                display: grid;
+                gap: 14px;
+            }
+
+            .field {
+                display: grid;
+                gap: 6px;
+            }
+
+            label {
+                font-size: 0.875rem;
+                font-weight: 500;
+            }
+
+            input,
+            textarea {
+                width: 100%;
+                padding: 9px 12px;
+                border-radius: 8px;
+                border: 1px solid var(--border);
+                background: var(--surface-muted);
+                color: var(--text);
+                font-family: var(--mono);
+                font-size: 0.875rem;
+            }
+
+            textarea {
+                min-height: 76px;
+                resize: vertical;
+            }
+
+            input:focus,
+            textarea:focus {
+                outline: 2px solid var(--accent);
+                outline-offset: 1px;
+            }
+
+            .actions {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 8px;
+            }
+
+            button {
+                appearance: none;
+                border: 1px solid var(--border);
+                background: var(--surface-muted);
+                color: var(--text);
+                border-radius: 8px;
+                padding: 8px 14px;
+                font-size: 0.875rem;
+                font-weight: 500;
+                cursor: pointer;
+            }
+
+            button:hover {
+                border-color: var(--text-muted);
+            }
+
+            button.primary {
+                border-color: var(--accent);
+                background: var(--accent);
+                color: #ffffff;
+            }
+
+            button.primary:hover {
+                background: var(--accent-hover);
+                border-color: var(--accent-hover);
+            }
+
+            .log-header {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 12px;
+            }
+
+            .log-list {
+                display: grid;
+                gap: 8px;
+                max-height: 340px;
+                overflow-y: auto;
+                padding: 2px;
+            }
+
+            .log-entry {
+                margin: 0;
+                padding: 10px 12px;
+                border-radius: 8px;
+                background: var(--surface-muted);
+                border-left: 3px solid var(--border);
+                font-family: var(--mono);
+                font-size: 0.8125rem;
+                white-space: pre-wrap;
+                word-break: break-word;
+            }
+
+            .log-entry[data-kind='send'] {
+                border-left-color: var(--accent);
+            }
+
+            .log-entry[data-kind='recv'] {
+                border-left-color: var(--ok);
+            }
+
+            .log-entry[data-kind='error'] {
+                border-left-color: var(--err);
+            }
+        </style>
+    </head>
+    <body>
+        <div class="container">
+            <header>
+                <div class="brand">
+                    <div class="brand-mark" aria-hidden="true"></div>
+                    <div>
+                        <h1>OpenDesk Web</h1>
+                        <p class="subtitle" id="ws-endpoint"></p>
+                    </div>
+                </div>
+                <div class="status-bar">
+                    <output class="status-pill" id="ws-status" data-state="connecting" aria-live="polite">
+                        <span class="status-dot" aria-hidden="true"></span>
+                        <span id="ws-status-text">Connecting</span>
+                    </output>
+                    <button type="button" id="reconnect-btn">Reconnect</button>
+                </div>
+            </header>
+
+            <main>
+                <section class="card" aria-labelledby="channel-test-heading">
+                    <h2 id="channel-test-heading">WebSocket Channel Tester</h2>
+                    <form id="channel-form">
+                        <div class="field">
+                            <label for="channel-input">Channel Name</label>
+                            <input id="channel-input" name="channel" type="text" value="ping" required />
+                        </div>
+                        <div class="field">
+                            <label for="args-input">Args (JSON Array)</label>
+                            <textarea id="args-input" name="args" spellcheck="false">[]</textarea>
+                        </div>
+                        <div class="actions">
+                            <button type="submit" class="primary" id="invoke-btn">Invoke</button>
+                            <button type="button" id="send-btn">Send</button>
+                            <button type="button" id="subscribe-btn">Subscribe</button>
+                            <button type="button" id="unsubscribe-btn">Unsubscribe</button>
+                        </div>
+                    </form>
+                </section>
+
+                <section class="card" aria-labelledby="log-heading">
+                    <div class="log-header">
+                        <h2 id="log-heading">Frame Log</h2>
+                        <button type="button" id="clear-log-btn">Clear Log</button>
+                    </div>
+                    <div class="log-list" id="log-list" aria-live="polite"></div>
+                </section>
+            </main>
+        </div>
+
+        <script>
+            (function () {
+                var wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+                var wsUrl = wsProtocol + '//' + window.location.host + '/channel';
+
+                var endpointEl = document.getElementById('ws-endpoint');
+                var statusEl = document.getElementById('ws-status');
+                var statusTextEl = document.getElementById('ws-status-text');
+                var reconnectBtn = document.getElementById('reconnect-btn');
+                var formEl = document.getElementById('channel-form');
+                var channelInput = document.getElementById('channel-input');
+                var argsInput = document.getElementById('args-input');
+                var sendBtn = document.getElementById('send-btn');
+                var subscribeBtn = document.getElementById('subscribe-btn');
+                var unsubscribeBtn = document.getElementById('unsubscribe-btn');
+                var clearLogBtn = document.getElementById('clear-log-btn');
+                var logListEl = document.getElementById('log-list');
+
+                endpointEl.textContent = wsUrl;
+
+                var socket = null;
+                var nextRequestId = 0;
+
+                function setStatus(state, label) {
+                    statusEl.dataset.state = state;
+                    statusTextEl.textContent = label;
+                }
+
+                function appendLog(kind, label, payload) {
+                    var entry = document.createElement('pre');
+                    entry.className = 'log-entry';
+                    entry.dataset.kind = kind;
+                    var time = new Date().toLocaleTimeString();
+                    var detail =
+                        payload === undefined
+                            ? ''
+                            : typeof payload === 'string'
+                              ? payload
+                              : JSON.stringify(payload, null, 2);
+                    entry.textContent = detail ? '[' + time + '] ' + label + '\n' + detail : '[' + time + '] ' + label;
+                    logListEl.prepend(entry);
+                }
+
+                function connect() {
+                    if (
+                        socket &&
+                        (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)
+                    ) {
+                        socket.close(1000, 'Reconnect requested');
+                    }
+
+                    setStatus('connecting', 'Connecting');
+                    var current = new WebSocket(wsUrl);
+                    socket = current;
+
+                    current.addEventListener('open', function () {
+                        if (socket !== current) return;
+                        setStatus('connected', 'Connected');
+                        appendLog('info', 'WebSocket connected', wsUrl);
+                    });
+
+                    current.addEventListener('message', function (event) {
+                        if (socket !== current) return;
+                        var parsed = event.data;
+                        try {
+                            parsed = JSON.parse(event.data);
+                        } catch (_) {
+                            // keep raw text
+                        }
+                        appendLog('recv', 'RECV', parsed);
+                    });
+
+                    current.addEventListener('error', function () {
+                        if (socket !== current) return;
+                        appendLog('error', 'WebSocket transport error');
+                    });
+
+                    current.addEventListener('close', function (event) {
+                        if (socket !== current) return;
+                        setStatus('disconnected', 'Disconnected');
+                        appendLog('info', 'WebSocket closed (' + event.code + ')', event.reason || undefined);
+                    });
+                }
+
+                function readChannelAndArgs(requireArgs) {
+                    var channel = channelInput.value.trim();
+                    if (!channel) {
+                        appendLog('error', 'Validation error', 'Channel Name is required.');
+                        channelInput.focus();
+                        return null;
+                    }
+                    if (!requireArgs) {
+                        return { channel: channel, args: [] };
+                    }
+                    var rawArgs = argsInput.value.trim() || '[]';
+                    try {
+                        var parsed = JSON.parse(rawArgs);
+                        if (!Array.isArray(parsed)) {
+                            appendLog('error', 'Validation error', 'Args must be a JSON array.');
+                            argsInput.focus();
+                            return null;
+                        }
+                        return { channel: channel, args: parsed };
+                    } catch (error) {
+                        appendLog('error', 'Invalid JSON args', error instanceof Error ? error.message : String(error));
+                        argsInput.focus();
+                        return null;
+                    }
+                }
+
+                function sendFrame(frame) {
+                    if (!socket || socket.readyState !== WebSocket.OPEN) {
+                        appendLog('error', 'Not connected', 'Wait for WebSocket connection or click Reconnect.');
+                        return;
+                    }
+                    socket.send(JSON.stringify(frame));
+                    appendLog('send', 'SEND ' + frame.type.toUpperCase(), frame);
+                }
+
+                formEl.addEventListener('submit', function (event) {
+                    event.preventDefault();
+                    var input = readChannelAndArgs(true);
+                    if (!input) return;
+                    var id = 'ui-' + ++nextRequestId;
+                    sendFrame({ type: 'request', id: id, channel: input.channel, args: input.args });
+                });
+
+                sendBtn.addEventListener('click', function () {
+                    var input = readChannelAndArgs(true);
+                    if (!input) return;
+                    sendFrame({ type: 'send', channel: input.channel, args: input.args });
+                });
+
+                subscribeBtn.addEventListener('click', function () {
+                    var input = readChannelAndArgs(false);
+                    if (!input) return;
+                    sendFrame({ type: 'subscribe', channel: input.channel });
+                });
+
+                unsubscribeBtn.addEventListener('click', function () {
+                    var input = readChannelAndArgs(false);
+                    if (!input) return;
+                    sendFrame({ type: 'unsubscribe', channel: input.channel });
+                });
+
+                reconnectBtn.addEventListener('click', connect);
+                clearLogBtn.addEventListener('click', function () {
+                    logListEl.textContent = '';
+                });
+
+                connect();
+            })();
+        </script>
+    </body>
+</html>

@@ -10,13 +10,33 @@
  */
 
 import { GlobalHooks } from '../../hooks.js';
-import type { ToolCall } from '../../messages.js';
+import type { AssistantMessage, AssistantMessagePart, ToolCall } from '../../messages.js';
 import { logger } from '../../../utils/logger.js';
+import { RepetitionDetector } from './repetition-detector.js';
+import { findRepetitionKeepChars } from './repetition-truncation.js';
 
 /** 单次 LLM 请求中允许的最大工具调用数量 */
 const MAX_TOOLCALLS_PER_REQUEST = 10;
 
 let registered = false;
+
+// 每个 part 一份检测状态，用对象身份区分回滚后复用下标的新 part。同一分片可能同时
+// 修改 reasoning 与 text，单槽记录会让两者互相覆盖、每次切换都从头重扫整段文本。
+const detectorStates = new WeakMap<AssistantMessage, Map<AssistantMessagePart, RepetitionDetector>>();
+
+function detectorFor(message: AssistantMessage, part: AssistantMessagePart): RepetitionDetector {
+    let detectors = detectorStates.get(message);
+    if (!detectors) {
+        detectors = new Map();
+        detectorStates.set(message, detectors);
+    }
+    let detector = detectors.get(part);
+    if (!detector) {
+        detector = new RepetitionDetector();
+        detectors.set(part, detector);
+    }
+    return detector;
+}
 
 export function registerDeadloopHarness(): void {
     if (registered) return;
@@ -59,6 +79,38 @@ export function registerDeadloopHarness(): void {
             return { operation: 'accept' };
         }
     );
+
+    // 3. 文本重复（退化循环）检测：思考与正文都覆盖
+    GlobalHooks.afterAssistantChunkMerge(async ({ task, assistantMessage, firstAffectedPart, final }) => {
+        for (let partIndex = firstAffectedPart; partIndex < assistantMessage.content.length; partIndex++) {
+            const part = assistantMessage.content[partIndex];
+            if (part.type !== 'text' && part.type !== 'reasoning') continue;
+            const text = part.type === 'text' ? part.text : part.content;
+            const detector = detectorFor(assistantMessage, part);
+            // 流结束时补判定末尾不足一个检查区间的文本；平时按 checkInterval 整段推进。
+            const verdict = final ? detector.flush(text) : detector.feed(text);
+            if (!verdict) continue;
+
+            const keepChars = findRepetitionKeepChars(text, verdict);
+            logger.warn(
+                `task ${task.task_id}: repetition loop detected (metric=${verdict.metric}, ` +
+                    `value=${verdict.value.toFixed(3)}, part=${partIndex}, total=${text.length}, ` +
+                    `discarded=${text.length - keepChars})`
+            );
+
+            return {
+                operation: 'interrupt',
+                reason: 'repetition',
+                // 给模型的协议文本，不参与本地化；与其它协议反馈一样使用英文。
+                message:
+                    '<system-reminder>Your previous output fell into a repetition loop (the same content ' +
+                    'was generated over and over) and has been truncated automatically. Give the next ' +
+                    'conclusion or tool call directly instead of restating what you already said.</system-reminder>',
+                rollback: { partIndex, keepChars }
+            };
+        }
+        return { operation: 'accept' };
+    });
 }
 
 function findDuplicateToolCallIndex(calls: readonly ToolCall[]): number {

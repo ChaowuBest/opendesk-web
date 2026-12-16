@@ -29,6 +29,7 @@ import { escapeHtml } from '../../common/utils/escape.js';
 import { CHEVRON_RIGHT_SVG } from '../../common/ui-icons.js';
 import { isApplicationVisibleInMenu } from '../utils/application-visibility.ts';
 import { fixedLayerOrigin, visibleViewportRect } from '../utils/window-frame.js';
+import { formatHomePath, getSystemHomePath } from '../utils/format.js';
 import { initFeatureState, isFeatureDisabled, isApplicationDisabledByFeature, onFeaturesChanged } from '../features.js';
 import {
     buildSidebarTaskGroups,
@@ -49,6 +50,7 @@ import { attachSidebarMultiSelect } from '../sidebarMultiSelectController.js';
 import { ctrlToggleId, rangeByAnchor } from '../sidebarMultiSelect.js';
 import { TaskListRefreshScheduler } from './taskListRefreshScheduler.js';
 import { TaskSearchDialog } from './taskSearchDialog.js';
+import { createInspirationAppEntry } from '../../main/applications/inspiration/renderer/app-entry.js';
 
 const TASK_PAGE_SIZE = 30;
 const HISTORY_SUBTASK_PREVIEW_SIZE = 3;
@@ -87,7 +89,10 @@ const HISTORY_ICON_PATHS = {
     ask: '<circle cx="12" cy="12" r="8"/><path d="M9.7 9.3a2.4 2.4 0 1 1 3.6 2.1c-.8.5-1.3 1-1.3 1.8m0 2.7h.01"/>',
     success: '<path d="m5.5 12.5 4.2 4.2 8.8-9.4"/>',
     stopped: '<rect x="7" y="7" width="10" height="10" rx="2"/>',
-    pending: '<circle cx="12" cy="12" r="7"/>'
+    pending: '<circle cx="12" cy="12" r="7"/>',
+    // 垂直三点：与置顶按钮并排，点击后弹出与右键相同的任务菜单。
+    // 用圆点填充而非描边，12/19/5 三个 cy 的间距按 14px 下可辨认的极限取值。
+    more: '<circle cx="12" cy="5" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.6" fill="currentColor" stroke="none"/>'
 };
 
 function historyIcon(name, className = '', label = '') {
@@ -1367,8 +1372,29 @@ class SideBar extends HTMLElement {
         const popover = this.querySelector('#app-popover');
         if (!popover) return;
         const requestId = ++this._appListRequestId;
-        const appList = await window.applicationRegistryAPI.getApplicationList();
-        if (requestId !== this._appListRequestId) return;
+        const grid = document.createElement('div');
+        grid.className = 'sb-app-popover-grid';
+        grid.append(
+            createInspirationAppEntry({
+                title: this._t('renderer.inspiration.title'),
+                open: () => {
+                    this.currentTaskId = null;
+                    this._updateTaskHighlight();
+                    window.globalControlAPI.openInspiration();
+                },
+                dismiss: () => this._dismissAppPopover()
+            })
+        );
+        popover.replaceChildren(grid);
+        let appList;
+        try {
+            appList = await window.applicationRegistryAPI.getApplicationList();
+        } catch (error) {
+            console.error('Failed to load applications:', error);
+            return;
+        }
+        if (requestId !== this._appListRequestId || grid.parentElement !== popover) return;
+        // skillmgr / agentgate 不提供独立入口（见 application-visibility），这里只按可见性过滤
         const visibleApps = appList.filter((app) =>
             isApplicationVisibleInMenu(app, this._experimentalFeatures, 'sidebar')
         );
@@ -1383,17 +1409,13 @@ class SideBar extends HTMLElement {
         }
         const navBundles = new Set(navEntries.map((button) => button.dataset.sidebarApp));
         const menuApps = visibleApps.filter((app) => !navBundles.has(app.bundleName));
-        const hasMenuApps = menuApps.length > 0;
-        this.querySelectorAll('#open-apps-btn, #sb-collapsed-apps').forEach((button) => {
-            button.toggleAttribute('hidden', !hasMenuApps);
-        });
-        if (!hasMenuApps) {
-            this._dismissAppPopover();
-            popover.replaceChildren();
+        if (menuApps.length === 0) {
+            // 「更多」弹层里有常驻的灵感入口：没有可展示的菜单应用时保留弹层内容，
+            // 不隐藏「更多」按钮，也不清空弹层
             return;
         }
 
-        let gridHtml = '<div class="sb-app-popover-grid">';
+        let gridHtml = '';
         for (const app of menuApps) {
             const isMailbox = app.bundleName === 'mailbox';
             const iconUrl = app.iconUrl || `./applications/${app.bundleName}/icon.svg`;
@@ -1416,10 +1438,9 @@ class SideBar extends HTMLElement {
             </button>
             `;
         }
-        gridHtml += '</div>';
-        popover.innerHTML = gridHtml;
+        grid.insertAdjacentHTML('beforeend', gridHtml);
 
-        popover.querySelectorAll('.sb-app-popover-item').forEach((item) => {
+        grid.querySelectorAll('.sb-app-popover-item[data-bundle-name]').forEach((item) => {
             item.addEventListener('click', () => {
                 const bundleName = item.dataset.bundleName;
                 window.globalControlAPI.openApplication(bundleName);
@@ -3186,6 +3207,8 @@ class SideBar extends HTMLElement {
         const unread = this._getUnreadResultStamp(task) !== undefined;
         const pinned = this._pinnedTaskIds.has(task.task_id);
         const pinLabel = escapeHtml(this._t(pinned ? 'renderer.sidebar.unpinTask' : 'renderer.sidebar.pinTask'));
+        // 三点按钮的入口文案：与右键同一套菜单，这里只描述动作
+        const moreLabel = escapeHtml(this._t('renderer.sidebar.taskMoreActions'));
         const showPin = !this._multiSelect;
         const resultIcon = this._multiSelect
             ? `<span class="sb-multi-checkbox${this._multiSelectIds.has(task.task_id) ? ' is-checked' : ''}" aria-hidden="true">${historyIcon('success')}</span>`
@@ -3210,6 +3233,12 @@ class SideBar extends HTMLElement {
                             showPin
                                 ? `<button type="button" class="sb-history-pin" data-pin-task="${taskId}" aria-pressed="${pinned}"
                             title="${pinLabel}" aria-label="${pinLabel}">${historyIcon('pin')}</button>`
+                                : ''
+                        }
+                        ${
+                            showPin
+                                ? `<button type="button" class="sb-history-more" data-task-menu="${taskId}"
+                            title="${moreLabel}" aria-label="${moreLabel}" aria-haspopup="menu">${historyIcon('more')}</button>`
                                 : ''
                         }
                         <span class="sb-task-time" title="${taskTime}">${taskTime}</span>
@@ -3280,14 +3309,16 @@ class SideBar extends HTMLElement {
 
     _workspaceGroupSummary(group) {
         const label = escapeHtml(this._taskGroupLabel(group));
-        const path = escapeHtml(group.workspace || '');
+        // 家目录下的工作空间显示成 `~/...`（仅展示简化，分组数据仍是绝对路径）
+        const rawPath = group.workspace || '';
+        const path = escapeHtml(formatHomePath(rawPath, getSystemHomePath()));
         // 箭头与日期分组标题（置顶/今天）同一套位置与动画：紧跟分组名，展开态旋成朝下
         return `
             ${historyIcon('folder', 'sb-workspace-icon')}
             <bdi class="sb-workspace-name" title="${label}">${label}</bdi>
             ${this._groupStatusBadge(group)}
             <span class="sb-workspace-chevron" aria-hidden="true">${CHEVRON_RIGHT_SVG}</span>
-            ${path ? `<bdi dir="ltr" class="sb-workspace-path" title="${path}">${path}</bdi>` : ''}`;
+            ${path ? `<bdi dir="ltr" class="sb-workspace-path" title="${escapeHtml(rawPath)}">${path}</bdi>` : ''}`;
     }
 
     _buildEmptyTaskHistory() {
@@ -3615,6 +3646,18 @@ class SideBar extends HTMLElement {
             button.addEventListener('click', (event) => {
                 event.stopPropagation();
                 void this._togglePinnedTask(button.dataset.pinTask);
+            });
+        });
+        // 三点按钮：与任务行右键弹出同一份菜单，只是锚点改成按钮自身的位置
+        container.querySelectorAll('[data-task-menu]').forEach((button) => {
+            button.addEventListener('click', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                const taskId = button.dataset.taskMenu;
+                if (!taskId) return;
+                const rect = button.getBoundingClientRect();
+                // 菜单左上角对齐按钮左边、底边再往下 4px：既贴着触发点，又不遮住按钮本身
+                this._showContextMenu(rect.left, rect.bottom + 4, taskId);
             });
         });
     }

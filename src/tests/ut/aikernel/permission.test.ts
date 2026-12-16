@@ -776,6 +776,43 @@ describe('Standard Mode 默认权限规则', () => {
         expect(r.effect).toBe('allow');
     });
 
+    // OpenHarmony 上 git 等系统库启动即通过 binder 驱动通信，标准模式不放通会让
+    // 每条命令都弹出"executeZsh 请求编辑文件 /dev/binder"
+    test('鸿蒙 binder 设备节点 /dev/binder 读写 → allow', async () => {
+        for (const action of ['read', 'write', 'execute'] as const) {
+            const r = await enforcer.check({
+                resourceType: 'file',
+                action,
+                resourcePath: '/dev/binder'
+            });
+            expect(r.effect).toBe('allow');
+        }
+    });
+
+    // 伪终端、/dev/full、/dev/console、/dev/ashmem 等进程级设备：不放通则
+    // script/expect/tmux、dd 探容量等场景逐个弹窗
+    test('伪终端与设备节点 → allow', async () => {
+        const paths = ['/dev/ptmx', '/dev/pts/0', '/dev/pts/12', '/dev/full', '/dev/console', '/dev/ashmem'];
+        for (const resourcePath of paths) {
+            for (const action of ['read', 'write'] as const) {
+                const r = await enforcer.check({ resourceType: 'file', action, resourcePath });
+                expect({ resourcePath, action, effect: r.effect }).toEqual({ resourcePath, action, effect: 'allow' });
+            }
+        }
+    });
+
+    // Windows 没有 /dev/shm 共享内存目录，不适用这条临时目录规则。
+    // /dev/shm 属临时目录语义（getAllTempDirs，与 /tmp 同类）：只作用于默认
+    // 规则，Plan/Explore 等只读模式仍走隐式 ask
+    (process.platform === 'win32' ? test.skip : test)('/dev/shm 共享内存区 → allow（临时目录语义）', async () => {
+        for (const resourcePath of ['/dev/shm', '/dev/shm/segment-1']) {
+            for (const action of ['read', 'write'] as const) {
+                const r = await enforcer.check({ resourceType: 'file', action, resourcePath });
+                expect({ resourcePath, action, effect: r.effect }).toEqual({ resourcePath, action, effect: 'allow' });
+            }
+        }
+    });
+
     test('设备节点 /dev/stdin → allow', async () => {
         const r = await enforcer.check({
             resourceType: 'file',
@@ -1239,6 +1276,33 @@ describe('Plan Mode 权限规则', () => {
             resourcePath: '/etc/hosts'
         });
         expect(r.effect).toBe('ask');
+    });
+
+    // /dev/shm 能承载普通文件，属临时目录语义（getAllTempDirs），不进设备节点
+    // 清单：否则只读模式可把脚本落到工作空间外再执行，"只读"承诺被打破
+    test('Plan: /dev/shm 写入 → 隐式 ask（只读模式不放通可落文件的 tmpfs）', async () => {
+        const r = await enforcer.check({
+            resourceType: 'file',
+            action: 'write',
+            resourcePath: '/dev/shm/preload.sh'
+        });
+        expect(r.effect).toBe('ask');
+    });
+
+    test('Plan: /dev/shm 读取 → 隐式 ask', async () => {
+        const r = await enforcer.check({
+            resourceType: 'file',
+            action: 'read',
+            resourcePath: '/dev/shm/segment-1'
+        });
+        expect(r.effect).toBe('ask');
+    });
+
+    test('Plan: /dev/null 等设备节点仍 → allow（设备清单不受影响）', async () => {
+        for (const resourcePath of ['/dev/null', '/dev/pts/3', '/dev/binder']) {
+            const r = await enforcer.check({ resourceType: 'file', action: 'write', resourcePath });
+            expect({ resourcePath, effect: r.effect }).toEqual({ resourcePath, effect: 'allow' });
+        }
     });
 
     test('Plan: 技能可读', async () => {

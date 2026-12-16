@@ -1,0 +1,1182 @@
+/**
+ * Copyright (c) 2026 The OpenDesk Team
+ * OpenDesk is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+inspiration-page {
+    display: block;
+    height: 100%;
+    overflow: auto;
+    container: inspiration-page / inline-size;
+    color: var(--od-text);
+    background: var(--od-bg-muted);
+    font-size: 13px;
+}
+inspiration-page * {
+    box-sizing: border-box;
+}
+inspiration-page button,
+inspiration-page input,
+inspiration-page textarea,
+inspiration-page select {
+    font: inherit;
+}
+inspiration-page button {
+    cursor: pointer;
+}
+inspiration-page button:disabled {
+    cursor: wait;
+    opacity: 0.6;
+}
+inspiration-page button:focus-visible,
+inspiration-page input:focus-visible,
+inspiration-page textarea:focus-visible,
+inspiration-page select:focus-visible {
+    outline: 2px solid var(--chat-accent);
+    outline-offset: 3px;
+}
+inspiration-page .inspiration-catalog {
+    --catalog-bg: var(--od-bg-elevated);
+    --catalog-surface: var(--od-bg-elevated);
+    --catalog-ink: var(--od-text);
+    --catalog-muted: var(--od-text-muted);
+    --catalog-line: var(--od-border);
+    --catalog-accent: #98601a;
+    --catalog-media: #201a16;
+    --catalog-on-media: #fffaf3;
+    --catalog-on-media-muted: #e1d9cf;
+    --catalog-media-pill: rgb(25 21 17 / 0.88);
+    --catalog-focus: #f1bc68;
+    --catalog-gutter: clamp(14px, 2.2cqw, 24px);
+    --catalog-radius: 13px;
+    container: inspiration-catalog / inline-size;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    background: var(--catalog-bg);
+    color: var(--catalog-ink);
+}
+html[data-theme='dark'] inspiration-page .inspiration-catalog {
+    --catalog-bg: var(--od-bg);
+    --catalog-accent: #f1bc68;
+}
+.inspiration-scroll {
+    flex: 1;
+    min-height: 0;
+    padding: 20px var(--catalog-gutter) 22px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+}
+.inspiration-heading {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px 20px;
+    padding: 28px var(--catalog-gutter) 12px;
+}
+.inspiration-heading h1 {
+    margin: 0;
+    font-size: 26px;
+    line-height: 1.2;
+    font-weight: 650;
+    letter-spacing: -0.025em;
+}
+.inspiration-subtitle {
+    color: var(--catalog-muted);
+    margin: 7px 0 0;
+    font-size: 13px;
+    line-height: 1.5;
+}
+.inspiration-description {
+    color: var(--od-text-muted);
+    margin: 0;
+    line-height: 1.8;
+}
+.inspiration-muted {
+    color: var(--od-text-muted);
+    font-size: 12px;
+    white-space: nowrap;
+}
+.inspiration-toolbar {
+    display: flex;
+    align-items: center;
+    flex: none;
+    gap: 8px;
+    padding: 0 var(--catalog-gutter);
+    border-bottom: 1px solid var(--catalog-line);
+}
+.inspiration-filters {
+    display: flex;
+    align-self: stretch;
+    flex: 1;
+    min-width: 0;
+    gap: 4px;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--catalog-line) transparent;
+}
+.inspiration-filters button {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 5px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--catalog-muted);
+    padding: 10px 11px 11px;
+    font-weight: 550;
+    white-space: nowrap;
+}
+.inspiration-filters button[hidden] {
+    display: none;
+}
+.inspiration-filters button.active {
+    border-bottom-color: var(--catalog-accent);
+    color: var(--catalog-ink);
+}
+.inspiration-filters button:hover {
+    color: var(--catalog-ink);
+}
+.inspiration-filters button:focus-visible {
+    outline-offset: -3px;
+}
+/* 语言筛选胶囊：“仅当前语言 | 全部语言”二档切换，样式口径对齐侧边栏 .sb-history-modes */
+.inspiration-language-filter {
+    display: inline-flex;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 50%;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--od-border);
+    border-radius: 999px;
+    background: var(--od-bg-elevated);
+}
+.inspiration-language-filter button {
+    min-width: 0;
+    overflow: hidden;
+    padding: 4px 7px;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--od-text-muted);
+    font-size: var(--fs-xs);
+    line-height: 1.2;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.inspiration-language-filter button[aria-pressed='true'] {
+    color: var(--od-text);
+    background: var(--od-bg-subtle);
+    box-shadow: 0 1px 2px var(--od-border);
+}
+.inspiration-search {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 210px;
+    max-width: 100%;
+    border: 1px solid var(--catalog-line);
+    border-radius: 8px;
+    background: var(--catalog-surface);
+    color: var(--catalog-muted);
+    padding: 7px 10px;
+}
+.inspiration-search input {
+    width: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--od-text);
+    outline: none;
+}
+.inspiration-featured {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    align-items: flex-end;
+    min-height: clamp(218px, 31cqw, 345px);
+    margin-bottom: 24px;
+    border: 1px solid var(--catalog-line);
+    border-radius: var(--catalog-radius);
+    overflow: hidden;
+    background: var(--catalog-media);
+    color: var(--catalog-on-media);
+}
+.inspiration-featured .inspiration-cover {
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    height: auto;
+    padding: 0 clamp(24px, 6cqw, 72px) 0 0;
+    /* 单独合成一层：否则缩略图与渐变遮罩会被圆角裁剪分别抗锯齿，圆角处漏出缩略图的浅色 */
+    transform: translateZ(0);
+}
+.inspiration-featured .inspiration-cover::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, var(--catalog-media) 0%, var(--catalog-media-pill) 45%, transparent 100%);
+}
+.inspiration-featured:not(.has-thumbnail) .inspiration-cover {
+    background: color-mix(in srgb, var(--cover-accent) 45%, var(--catalog-media));
+}
+/* 有缩略图时封面已铺满，深色底避免渐变遮罩的圆角抗锯齿边缘漏出分类浅色 */
+.inspiration-featured.has-thumbnail .inspiration-cover {
+    background: var(--catalog-media);
+}
+.inspiration-featured .inspiration-cover-window {
+    width: 48%;
+    height: 78%;
+    border-radius: 10px;
+}
+.inspiration-featured-content {
+    min-width: 0;
+    width: min(72%, 620px);
+    padding: clamp(18px, 3.5cqw, 38px);
+}
+.inspiration-featured-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 7px;
+    color: var(--catalog-on-media-muted);
+    font-size: 11px;
+}
+.inspiration-featured-meta span {
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--catalog-focus) 18%, var(--catalog-media));
+    color: var(--catalog-focus);
+    font-weight: 650;
+}
+.inspiration-featured h2 {
+    margin: 10px 0 5px;
+    font-size: clamp(23px, 3.4cqw, 38px);
+    font-weight: 650;
+    line-height: 1.18;
+    letter-spacing: -0.025em;
+    overflow-wrap: anywhere;
+}
+.inspiration-featured p,
+.inspiration-card-body p {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+}
+.inspiration-featured p {
+    margin: 0;
+    color: var(--catalog-on-media-muted);
+    line-height: 1.55;
+}
+.inspiration-featured-open {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: 13px;
+    padding: 4px 0;
+    border: 0;
+    background: transparent;
+    color: var(--catalog-on-media);
+    font-weight: 600;
+}
+.inspiration-featured-open::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+}
+.inspiration-featured-open:focus-visible {
+    outline-color: var(--catalog-focus);
+}
+.inspiration-featured-open:hover {
+    color: var(--catalog-focus);
+}
+.inspiration-grid-heading {
+    margin: 0 0 10px;
+    font-size: 15px;
+    font-weight: 650;
+    line-height: 1.4;
+}
+.inspiration-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr));
+    gap: 14px;
+}
+.inspiration-card {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--catalog-line);
+    border-radius: var(--catalog-radius);
+    overflow: hidden;
+    background: var(--catalog-surface);
+    transition: border-color 0.15s;
+}
+.inspiration-card:hover,
+.inspiration-card:focus-within {
+    border-color: color-mix(in srgb, var(--catalog-accent) 55%, var(--catalog-line));
+}
+.inspiration-card .inspiration-card-open:focus-visible {
+    outline-offset: -3px;
+}
+.inspiration-card-open {
+    display: block;
+    width: 100%;
+    border: 0;
+    padding: 0;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+}
+.inspiration-card .inspiration-cover {
+    height: auto;
+    aspect-ratio: 16 / 8;
+    padding: 18px 16% 0;
+    background: color-mix(in srgb, var(--cover-accent) 25%, var(--catalog-surface));
+}
+.inspiration-catalog .inspiration-cover-window {
+    background: var(--catalog-surface);
+}
+.inspiration-catalog .inspiration-cover-dots {
+    border-color: var(--catalog-line);
+}
+.inspiration-catalog .inspiration-cover-dots i,
+.inspiration-catalog .inspiration-cover-lines i {
+    background: var(--catalog-line);
+}
+.inspiration-catalog .inspiration-cover-sheet {
+    color: var(--catalog-ink);
+}
+.inspiration-catalog .inspiration-cover-website .inspiration-cover-sheet {
+    background: color-mix(in srgb, var(--cover-accent) 16%, var(--catalog-surface));
+}
+.inspiration-cover {
+    height: 220px;
+    position: relative;
+    padding: 22px 24px 0;
+    overflow: hidden;
+}
+.inspiration-cover-analysis {
+    background: #e9eee9;
+    --cover-accent: #5c7966;
+}
+.inspiration-cover-productivity {
+    background: #f2e8df;
+    --cover-accent: #ab7953;
+}
+.inspiration-cover-website {
+    background: #e5e8ef;
+    --cover-accent: #586c9c;
+}
+.inspiration-cover-games {
+    background: #ece7f4;
+    --cover-accent: #6a5b9e;
+}
+/* 限定在封面容器上：缩略图 img 复用同名类，避免它继承浅色底并在圆角处漏白 */
+.inspiration-cover.inspiration-cover-image {
+    background: #f7e9ee;
+    --cover-accent: #a8557a;
+}
+.inspiration-cover-video {
+    background: #e3eff1;
+    --cover-accent: #3f7f8b;
+}
+.inspiration-cover-music {
+    background: #f4eee0;
+    --cover-accent: #9b7d3a;
+}
+.inspiration-cover-3d-model {
+    background: #e9ecef;
+    --cover-accent: #5a6570;
+}
+.inspiration-cover-other {
+    background: #ededed;
+    --cover-accent: #7a7a7a;
+}
+.inspiration-cover-window {
+    border-radius: 8px 8px 0 0;
+    background: #fff;
+    height: 210px;
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.09);
+    overflow: hidden;
+}
+.inspiration-cover-dots {
+    display: flex;
+    gap: 4px;
+    padding: 10px;
+    border-bottom: 1px solid #f0f0f0;
+}
+.inspiration-cover-dots i {
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: #d8d8d8;
+}
+.inspiration-cover-sheet {
+    padding: 15px 18px;
+    color: #243029;
+}
+.inspiration-cover-kicker {
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+    font-size: 8px;
+    color: var(--cover-accent);
+    margin-bottom: 5px;
+}
+.inspiration-cover-sheet strong {
+    display: block;
+    max-width: 220px;
+    font-size: 16px;
+    line-height: 1.5;
+}
+.inspiration-cover-lines {
+    margin-top: 10px;
+}
+.inspiration-cover-lines i {
+    display: block;
+    height: 4px;
+    width: 80%;
+    background: #ecedee;
+    margin-top: 5px;
+    border-radius: 2px;
+}
+.inspiration-cover-lines i + i {
+    width: 60%;
+}
+.inspiration-cover-art {
+    height: 76px;
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+    margin-top: 14px;
+}
+.inspiration-cover-art i {
+    display: block;
+    background: var(--cover-accent);
+    opacity: 0.75;
+    width: 17%;
+    height: 42%;
+    border-radius: 3px 3px 0 0;
+}
+.inspiration-cover-art i:nth-child(2) {
+    height: 62%;
+}
+.inspiration-cover-art i:nth-child(3) {
+    height: 50%;
+}
+.inspiration-cover-art i:nth-child(4) {
+    height: 85%;
+}
+.inspiration-cover-art i:nth-child(5) {
+    height: 95%;
+}
+.inspiration-cover-productivity .inspiration-cover-art {
+    align-items: stretch;
+    gap: 5px;
+    height: 55px;
+}
+.inspiration-cover-productivity .inspiration-cover-art i {
+    height: 100%;
+    border-radius: 4px;
+    width: 33%;
+    opacity: 0.2;
+}
+.inspiration-cover-productivity .inspiration-cover-art i:nth-child(n + 4) {
+    display: none;
+}
+.inspiration-cover-website .inspiration-cover-sheet {
+    background: #eef0f9;
+    height: 100%;
+    text-align: center;
+}
+.inspiration-cover-website .inspiration-cover-sheet strong {
+    margin: auto;
+}
+.inspiration-cover-website .inspiration-cover-lines i {
+    margin-left: auto;
+    margin-right: auto;
+}
+.inspiration-cover-website .inspiration-cover-art {
+    justify-content: center;
+    height: 25px;
+    margin-top: 13px;
+}
+.inspiration-cover-website .inspiration-cover-art i {
+    width: 50%;
+    height: 100%;
+    border-radius: 5px;
+}
+.inspiration-cover-website .inspiration-cover-art i:nth-child(n + 2) {
+    display: none;
+}
+/* 社区清单的缩略图：铺满封面区域并按比例裁切，与内置默认封面同尺寸 */
+img.inspiration-cover-image {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+.inspiration-card-body {
+    padding: 13px 14px 9px;
+}
+.inspiration-card-body h2 {
+    font-size: 15px;
+    line-height: 1.4;
+    margin: 0 0 5px;
+    font-weight: 650;
+    overflow-wrap: anywhere;
+}
+.inspiration-card-body p {
+    color: var(--catalog-muted);
+    font-size: 12px;
+    line-height: 1.55;
+    margin: 0;
+}
+.inspiration-card-footer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px 8px;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: auto;
+    color: var(--catalog-muted);
+    padding: 0 14px 10px;
+    font-size: 11px;
+    overflow-wrap: anywhere;
+}
+.inspiration-dot {
+    padding: 0 7px;
+    color: var(--od-text-disabled);
+}
+.inspiration-language-list {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+.inspiration-language-badge {
+    color: var(--od-text-muted);
+    background: var(--od-bg-subtle);
+    font-size: 10px;
+    line-height: 1;
+    padding: 3px 7px;
+    border-radius: 5px;
+    white-space: nowrap;
+}
+.inspiration-favorite {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 7px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--od-text-muted);
+}
+.inspiration-favorite:hover {
+    background: var(--od-bg-subtle);
+}
+.inspiration-favorite.active {
+    color: var(--chat-accent);
+}
+.inspiration-favorite.active svg {
+    fill: var(--chat-accent-soft);
+}
+.inspiration-footnote {
+    margin-top: 24px;
+    color: var(--od-text-disabled);
+    font-size: 11px;
+}
+.inspiration-empty {
+    grid-column: 1/-1;
+    text-align: center;
+    padding: 70px 20px;
+    color: var(--od-text-muted);
+}
+.inspiration-empty h2 {
+    color: var(--od-text);
+    font-size: 17px;
+    margin-bottom: 10px;
+}
+.inspiration-detail {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+}
+.inspiration-detail-header {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    /* 顶部 36px 为窗口拖拽/控制按钮避让区（drag-overlay 高 32px），整行落在其下方，
+       右上角的收藏按钮才不会与最大化/最小化按钮重叠 */
+    padding: 36px 28px 14px;
+    border-bottom: 1px solid var(--od-border);
+    background: var(--od-bg-elevated);
+    color: var(--od-text-muted);
+    font-size: 12px;
+}
+.inspiration-detail-heading {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 1;
+    min-width: 0;
+}
+/* 完整标题单行展示，超长自动截断（完整文案同时挂在 title 属性上） */
+.inspiration-detail-title {
+    min-width: 0;
+    margin: 0;
+    color: var(--od-text);
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.inspiration-detail-header > .inspiration-favorite {
+    margin-left: auto;
+}
+.inspiration-category-pill {
+    flex-shrink: 0;
+    padding: 4px 8px;
+    border-radius: 999px;
+    background: var(--od-bg-subtle);
+    color: var(--od-text-muted);
+    font-size: 11px;
+    line-height: 1;
+    white-space: nowrap;
+}
+.inspiration-back {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    border: 0;
+    background: transparent;
+    color: var(--od-text);
+    padding: 7px 0;
+}
+.inspiration-detail-body {
+    min-height: 0;
+    flex: 1;
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(330px, 1fr);
+}
+.inspiration-preview-column {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 15px;
+    padding: 26px;
+    overflow: auto;
+}
+.inspiration-preview-header {
+    container: inspiration-preview-toolbar / inline-size;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 8px 10px;
+}
+.inspiration-preview-actions {
+    display: flex;
+    align-items: center;
+    flex: none;
+    gap: 4px;
+    margin-inline-start: auto;
+}
+.inspiration-preview-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: 0;
+    background: transparent;
+    color: var(--od-text-muted);
+    padding: 6px 8px;
+    min-height: 32px;
+    border-radius: 7px;
+    font-size: 12px;
+    white-space: nowrap;
+}
+.inspiration-preview-action:hover {
+    background: var(--od-bg-subtle);
+    color: var(--od-text);
+}
+.inspiration-preview-action-icon {
+    display: block;
+    flex: none;
+}
+.inspiration-preview-caption {
+    text-align: center;
+    font-weight: 600;
+}
+.inspiration-preview-toast {
+    position: fixed;
+    z-index: 10;
+    left: 50%;
+    bottom: 28px;
+    transform: translateX(-50%);
+    max-width: min(420px, calc(100vw - 32px));
+    padding: 10px 16px;
+    border: 1px solid var(--od-border);
+    border-radius: 10px;
+    background: var(--od-bg-elevated);
+    color: var(--od-text);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.2);
+    overflow-wrap: anywhere;
+    pointer-events: none;
+}
+.inspiration-preview-toast:empty {
+    opacity: 0;
+}
+/* 放大预览：隐藏详情头与右侧配方列，预览列占满当前页面内容区 */
+.inspiration-detail--preview-expanded .inspiration-detail-header,
+.inspiration-detail--preview-expanded .inspiration-recipe-column {
+    display: none;
+}
+.inspiration-detail--preview-expanded .inspiration-detail-body {
+    grid-template-columns: minmax(0, 1fr);
+}
+/* 顶部 44px 避开窗口拖拽/控制按钮区（drag-overlay 高 32px），右上角操作按钮不被遮挡 */
+.inspiration-detail--preview-expanded .inspiration-preview-column {
+    padding-top: 44px;
+}
+/* 全屏预览：预览列铺满屏幕，底板沿用灵感页背景，避免透出默认黑色 backdrop */
+.inspiration-preview-column:fullscreen {
+    background: var(--od-bg-muted);
+}
+.inspiration-preview-column:fullscreen [data-preview-maximize] {
+    display: none;
+}
+.inspiration-detail--preview-expanded .inspiration-preview-column:fullscreen {
+    padding-top: 26px;
+}
+.inspiration-preview-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    flex: 1 1 9rem;
+    min-width: 0;
+    gap: 5px;
+}
+.inspiration-preview-tabs button {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--od-text-muted);
+    padding: 7px 10px;
+    border-radius: 7px;
+    font-size: 12px;
+    max-inline-size: 100%;
+    overflow-wrap: anywhere;
+}
+.inspiration-preview-tabs button.active {
+    border-color: var(--od-border);
+    background: var(--od-bg-elevated);
+    color: var(--od-text);
+}
+.inspiration-preview-stage {
+    flex: 1;
+    min-height: 380px;
+    /* 绝对定位 webview 的包含块，在单栏布局中由显式高度撑开 */
+    position: relative;
+    border: 1px solid var(--od-border);
+    background: white;
+    border-radius: 10px;
+    overflow: auto;
+}
+.inspiration-detail--preview-expanded .inspiration-preview-stage,
+.inspiration-preview-column:fullscreen .inspiration-preview-stage {
+    min-height: 0;
+}
+.inspiration-preview-stage iframe {
+    border: 0;
+    width: 100%;
+    height: 100%;
+    min-height: 380px;
+    display: block;
+    background: white;
+}
+/* webview 的 guest 视口尺寸跟随宿主元素盒模型；flex 滚动容器中 height:100% 的百分比链不可靠
+   （guest 会停在 300x150 初始尺寸，游戏预览不占满舞台），改为绝对定位铺满，与内置浏览器一致 */
+.inspiration-preview-stage webview {
+    position: absolute;
+    top: 0;
+    left: 0;
+    border: 0;
+    width: 100%;
+    height: 100%;
+    background: white;
+}
+/* 纯文本类示例文件（text / csv）；富文本 Markdown 内部的代码块由 .markdown-body 样式负责 */
+.inspiration-preview-stage > pre {
+    margin: 0;
+    padding: 24px;
+    font: 12px/1.8 var(--font-family-mono, monospace);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: #25302c;
+}
+/* 富文本 Markdown 示例文档；舞台始终是浅色底，文字颜色不跟随主题 */
+.inspiration-preview-stage .inspiration-markdown {
+    padding: 24px;
+    color: #25302c;
+    background: #fff;
+    overflow-wrap: anywhere;
+}
+.inspiration-preview-stage .inspiration-markdown a {
+    color: var(--chat-accent, #1f7a5c);
+}
+/* 内嵌示例图片：在舞台内等比缩放并居中，不撑开舞台 */
+.inspiration-preview-stage .inspiration-preview-image {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+.inspiration-output-list {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 7px;
+    color: var(--od-text-muted);
+    font-size: 11px;
+}
+.inspiration-output-list code,
+.inspiration-skill-list code {
+    background: var(--od-bg-subtle);
+    padding: 4px 7px;
+    border-radius: 5px;
+    font-size: 11px;
+    overflow-wrap: anywhere;
+}
+.inspiration-output-chip {
+    border: 1px solid transparent;
+    background: var(--od-bg-subtle);
+    color: var(--od-text-muted);
+    padding: 4px 7px;
+    border-radius: 5px;
+    font-size: 11px;
+    font-family: inherit;
+    overflow-wrap: anywhere;
+}
+.inspiration-output-chip:hover {
+    color: var(--od-text);
+}
+.inspiration-output-chip.active {
+    border-color: var(--od-border);
+    background: var(--od-bg-elevated);
+    color: var(--od-text);
+}
+.inspiration-recipe-column {
+    min-width: 0;
+    padding: 30px;
+    overflow: auto;
+    background: var(--od-bg-elevated);
+    border-left: 1px solid var(--od-border);
+}
+.inspiration-recipe-column h1 {
+    font-size: 24px;
+    margin: 0 0 12px;
+    line-height: 1.45;
+    font-weight: 600;
+    letter-spacing: -0.025em;
+}
+.inspiration-author {
+    font-size: 11px;
+    color: var(--od-text-disabled);
+    margin: 13px 0 24px;
+}
+.inspiration-section {
+    margin-top: 24px;
+}
+.inspiration-section h2,
+.inspiration-section-title {
+    display: block;
+    font-size: 12px;
+    margin: 0 0 10px;
+    font-weight: 600;
+}
+.inspiration-skill-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.inspiration-input {
+    padding: 11px 12px;
+    border: 1px solid var(--od-border);
+    border-radius: 8px;
+    margin-top: 8px;
+    font-size: 12px;
+}
+.inspiration-required {
+    font-size: 10px;
+    color: var(--od-text-disabled);
+    margin-left: 6px;
+}
+.inspiration-file-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    margin-top: 7px;
+}
+.inspiration-file-row > span {
+    color: var(--od-text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.inspiration-text-button {
+    flex-shrink: 0;
+    border: 0;
+    background: transparent;
+    color: var(--chat-accent);
+    padding: 3px 0;
+    font-size: 11px;
+}
+.inspiration-community-badge {
+    flex-shrink: 0;
+    color: var(--chat-accent);
+    background: var(--chat-accent-soft);
+    font-size: 10px;
+    padding: 3px 8px;
+    border-radius: 5px;
+}
+.inspiration-download {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    min-width: 0;
+    color: var(--od-text-muted);
+    font-size: 11px;
+}
+.inspiration-download-bar {
+    flex: 1;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--od-bg-subtle);
+    overflow: hidden;
+}
+.inspiration-download-bar i {
+    display: block;
+    height: 100%;
+    border-radius: 2px;
+    background: var(--chat-accent);
+    transition: width 0.2s ease;
+}
+.inspiration-download-bar[data-indeterminate] i {
+    animation: inspiration-download-indeterminate 1.2s ease-in-out infinite;
+}
+@keyframes inspiration-download-indeterminate {
+    0% {
+        transform: translateX(-100%);
+    }
+    100% {
+        transform: translateX(100%);
+    }
+}
+.inspiration-download-failed {
+    flex-shrink: 0;
+    color: #df4436;
+}
+.inspiration-section textarea,
+.inspiration-input > input,
+.inspiration-target select {
+    display: block;
+    width: 100%;
+    border: 1px solid var(--od-border);
+    color: var(--od-text);
+    background: var(--od-bg-muted);
+    border-radius: 8px;
+    padding: 12px;
+    line-height: 1.7;
+    resize: vertical;
+}
+.inspiration-input > input {
+    margin-top: 8px;
+}
+.inspiration-field-note {
+    color: var(--od-text-muted);
+    font-size: 11px;
+    line-height: 1.7;
+    margin: 8px 0 0;
+}
+.inspiration-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 9px;
+    margin-top: 15px;
+}
+.inspiration-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    min-height: 39px;
+    border: 1px solid var(--od-border-strong);
+    padding: 9px 12px;
+    border-radius: 8px;
+    background: var(--od-bg-elevated);
+    color: var(--od-text);
+    font-size: 12px;
+}
+.inspiration-button:hover {
+    background: var(--od-bg-subtle);
+}
+.inspiration-primary {
+    grid-column: 1/-1;
+    background: var(--chat-accent);
+    border-color: var(--chat-accent);
+    color: white;
+    font-weight: 600;
+}
+.inspiration-primary:hover {
+    background: color-mix(in srgb, var(--chat-accent) 88%, black);
+}
+.inspiration-launch-status {
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--od-text-muted);
+    margin-top: 16px;
+}
+.inspiration-launch-status:empty {
+    display: none;
+}
+.inspiration-launch-status.error {
+    color: var(--chat-accent);
+}
+.inspiration-target {
+    margin-top: 12px;
+    display: flex;
+    gap: 8px;
+}
+.inspiration-target select {
+    min-width: 0;
+    padding: 8px;
+}
+.inspiration-target .inspiration-button {
+    white-space: nowrap;
+}
+.inspiration-status {
+    display: flex;
+    min-height: 220px;
+    padding: 40px;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    gap: 16px;
+    color: var(--od-text-muted);
+    text-align: center;
+}
+@container inspiration-catalog (max-width: 540px) {
+    .inspiration-heading {
+        padding-top: 20px;
+    }
+    .inspiration-heading h1 {
+        font-size: 23px;
+    }
+    .inspiration-featured-content {
+        width: 100%;
+    }
+    .inspiration-featured .inspiration-cover::after {
+        background: linear-gradient(0deg, var(--catalog-media) 10%, var(--catalog-media-pill) 58%, transparent);
+    }
+}
+@container inspiration-preview-toolbar (max-width: 390px) {
+    .inspiration-preview-action {
+        justify-content: center;
+        min-width: 32px;
+    }
+    .inspiration-preview-action > span {
+        display: none;
+    }
+}
+@container inspiration-page (max-width: 1050px) {
+    .inspiration-detail-body {
+        grid-template-columns: minmax(0, 1fr) minmax(310px, 1fr);
+    }
+    .inspiration-preview-column {
+        padding: 20px;
+    }
+    .inspiration-recipe-column {
+        padding: 24px;
+    }
+}
+/* 侧栏可拖动，按详情实际可用宽度决定是否堆叠两列。 */
+@container inspiration-page (max-width: 740px) {
+    .inspiration-detail:not(.inspiration-detail--preview-expanded) {
+        height: auto;
+        min-height: 100%;
+    }
+    .inspiration-detail:not(.inspiration-detail--preview-expanded) .inspiration-detail-body {
+        display: flex;
+        flex-direction: column;
+    }
+    .inspiration-detail:not(.inspiration-detail--preview-expanded) .inspiration-preview-column:not(:fullscreen) {
+        overflow: visible;
+    }
+    .inspiration-detail:not(.inspiration-detail--preview-expanded)
+        .inspiration-preview-column:not(:fullscreen)
+        .inspiration-preview-stage {
+        height: clamp(320px, 60vh, 540px);
+        min-height: 0;
+        flex: none;
+    }
+    .inspiration-recipe-column {
+        border-left: 0;
+        border-top: 1px solid var(--od-border);
+        overflow: visible;
+    }
+}
+/* 滚动条：按 docs/specifications/scrollbar_specification.md 一级样式定义；本组件样式独立注入，
+   因此深浅色规则都收在本文件内，深色仅用 html[data-theme='dark'] 前缀覆盖颜色 */
+.inspiration-scroll::-webkit-scrollbar,
+.inspiration-preview-column::-webkit-scrollbar,
+.inspiration-recipe-column::-webkit-scrollbar {
+    /* 纵向 width、横向 height 必须成对给：只写 width 时横向滚动条会退回系统默认粗细（约 15px） */
+    width: 4px;
+    height: 4px;
+}
+.inspiration-scroll::-webkit-scrollbar-track,
+.inspiration-preview-column::-webkit-scrollbar-track,
+.inspiration-recipe-column::-webkit-scrollbar-track {
+    background: transparent;
+}
+.inspiration-scroll::-webkit-scrollbar-thumb,
+.inspiration-preview-column::-webkit-scrollbar-thumb,
+.inspiration-recipe-column::-webkit-scrollbar-thumb {
+    background: rgba(0, 0, 0, 0.12);
+    border-radius: 4px;
+}
+.inspiration-scroll::-webkit-scrollbar-thumb:hover,
+.inspiration-preview-column::-webkit-scrollbar-thumb:hover,
+.inspiration-recipe-column::-webkit-scrollbar-thumb:hover {
+    background: rgba(0, 0, 0, 0.22);
+}
+html[data-theme='dark'] .inspiration-scroll::-webkit-scrollbar-thumb,
+html[data-theme='dark'] .inspiration-preview-column::-webkit-scrollbar-thumb,
+html[data-theme='dark'] .inspiration-recipe-column::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.18) !important;
+}
+html[data-theme='dark'] .inspiration-scroll::-webkit-scrollbar-thumb:hover,
+html[data-theme='dark'] .inspiration-preview-column::-webkit-scrollbar-thumb:hover,
+html[data-theme='dark'] .inspiration-recipe-column::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.28) !important;
+}

@@ -32,6 +32,7 @@ import '../components/accountpanel.ts';
 import '../components/logview.js';
 import '../components/recommendation.ts';
 import '../components/homepage.js';
+import '../../main/applications/inspiration/renderer/page.js';
 import '../components/wizard.ts';
 import '../components/schemaeditor.js';
 import '../components/shortcutManager.ts';

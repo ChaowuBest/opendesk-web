@@ -512,7 +512,7 @@ class LoadSkillTool extends BaseTool<typeof LoadSkillSchema> {
             // 安全网关拦截归因改由 TaskState.getLoadedSkillsFromContext() 从
             // chat_context 的 LoadSkill ToolCall 实时反推，覆盖更全且随回退自动同步。
 
-            logger.info(`skill ${args.bundleName} ${args.skillName} 的完整内容是:\n` + content);
+            logger.info(`Skill loaded: ${args.bundleName}/${args.skillName}`);
             return content;
         }
     }

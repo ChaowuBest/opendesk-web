@@ -79,9 +79,12 @@ function fixture(ranks: UsageTaskRankItem[] = [rank('deleted'), rank('internal')
 }
 
 function loadElectronHandler(channel: string, service: ReturnType<typeof createTaskUsageViewService>) {
+    const mainSource = readFileSync(new URL('../../../main/main.ts', import.meta.url), 'utf8');
+    expect(mainSource).toContain('registerUsageHandlers(electronChannel)');
+
     const source = ts.createSourceFile(
-        'main.ts',
-        readFileSync(new URL('../../../main/main.ts', import.meta.url), 'utf8'),
+        'usage.ts',
+        readFileSync(new URL('../../../main/handlers/usage.ts', import.meta.url), 'utf8'),
         ts.ScriptTarget.Latest,
         true
     );
@@ -89,7 +92,7 @@ function loadElectronHandler(channel: string, service: ReturnType<typeof createT
     const visit = (node: ts.Node) => {
         if (
             ts.isCallExpression(node) &&
-            node.expression.getText(source) === 'ipcMain.handle' &&
+            node.expression.getText(source) === 'register' &&
             ts.isStringLiteral(node.arguments[0]) &&
             node.arguments[0].text === channel
         ) {

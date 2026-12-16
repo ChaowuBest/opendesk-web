@@ -75,20 +75,24 @@ import contentUiCss from 'tinymce/skins/ui/oxide/content.css?inline';
 // 5. 引入编辑器语言包
 import 'tinymce-i18n/langs7/zh_CN.js';
 import 'tinymce-i18n/langs7/de.js';
+import 'tinymce-i18n/langs7/es_MX.js';
 import 'tinymce-i18n/langs7/fr_FR.js';
 import 'tinymce-i18n/langs7/id.js';
 import 'tinymce-i18n/langs7/ja.js';
 import 'tinymce-i18n/langs7/ko_KR.js';
+import 'tinymce-i18n/langs7/pt_BR.js';
 import 'tinymce-i18n/langs7/ru.js';
 import 'tinymce-i18n/langs7/tr.js';
 // ========== TinyMCE 7.x 导入结束 ==========
 
 const TINYMCE_LANGUAGES = Object.freeze({
     'de-DE': 'de',
+    'es-419': 'es_MX',
     'fr-FR': 'fr_FR',
     'id-ID': 'id',
     'ja-JP': 'ja',
     'ko-KR': 'ko_KR',
+    'pt-BR': 'pt_BR',
     'ru-RU': 'ru',
     'tr-TR': 'tr'
 });
@@ -334,7 +338,10 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
             } else {
                 const list = this.querySelector('#email-list');
                 if (list) {
-                    list.innerHTML = '<div data-mail-label="renderer.mailbox.configure" class="text-gray-500 text-center py-4">' + escapeHtml(this._t('renderer.mailbox.configure')) + '</div>';
+                    list.innerHTML =
+                        '<div data-mail-label="renderer.mailbox.configure" class="text-gray-500 text-center py-4">' +
+                        escapeHtml(this._t('renderer.mailbox.configure')) +
+                        '</div>';
                 }
             }
         } catch (error) {
@@ -369,7 +376,11 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
             } else {
                 // 如果配置全删了，没账号了，清空列表显示提示
                 const list = this.querySelector('#email-list');
-                if (list) list.innerHTML = '<div data-mail-label="renderer.mailbox.accountsEmpty" class="text-gray-500 text-center py-4">' + escapeHtml(this._t('renderer.mailbox.accountsEmpty')) + '</div>';
+                if (list)
+                    list.innerHTML =
+                        '<div data-mail-label="renderer.mailbox.accountsEmpty" class="text-gray-500 text-center py-4">' +
+                        escapeHtml(this._t('renderer.mailbox.accountsEmpty')) +
+                        '</div>';
                 this.emailHeaderList.clear();
             }
         });
@@ -1000,7 +1011,10 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
 
         if (emailsToShow.length === 0) {
             if (forceFullReload || emailListContainer.children.length === 0) {
-                emailListContainer.innerHTML = '<div data-mail-label="renderer.mailbox.searchEmpty" class="text-gray-500 text-center py-4">' + escapeHtml(this._t('renderer.mailbox.searchEmpty')) + '</div>';
+                emailListContainer.innerHTML =
+                    '<div data-mail-label="renderer.mailbox.searchEmpty" class="text-gray-500 text-center py-4">' +
+                    escapeHtml(this._t('renderer.mailbox.searchEmpty')) +
+                    '</div>';
             }
             return;
         }
@@ -1933,7 +1947,8 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
     }
 
     render() {
-        const accountName = this.currentAccount?.name || this.currentAccount?.email || this._t('renderer.mailbox.account.unconfigured');
+        const accountName =
+            this.currentAccount?.name || this.currentAccount?.email || this._t('renderer.mailbox.account.unconfigured');
 
         this.innerHTML = `
         <splitter-widget class="w-full h-full flex" initial-width="380">
@@ -1944,7 +1959,8 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
                         <div class="relative z-30">
                             ${renderDropdownButton({
                                 className: 'hover:bg-gray-100',
-                                attributes: 'style="--od-dropdown-control-height: 28px; --od-dropdown-control-border: 0; --od-dropdown-padding: 8px" id="account-selector-btn" aria-controls="account-selector-menu" aria-expanded="false"',
+                                attributes:
+                                    'style="--od-dropdown-control-height: 28px; --od-dropdown-control-border: 0; --od-dropdown-padding: 8px" id="account-selector-btn" aria-controls="account-selector-menu" aria-expanded="false"',
                                 value: `<span id="mailbox-account-name" class="block text-sm font-semibold truncate max-w-[190px]">${escapeHtml(accountName)}</span>`
                             })}
                             ${renderDropdownPanel({
@@ -2075,21 +2091,30 @@ class MailBoxEntryWidget extends AgentOperableHTMLElement {
     }
 
     renderAccountOptions() {
-        return (this.accounts || []).map((account) => {
-            const selected = this.currentAccount?.email === account.email;
-            return `<button type="button" class="od-dropdown-option" data-email="${escapeHtml(account.email)}" aria-current="${selected}">
+        return (
+            (this.accounts || [])
+                .map((account) => {
+                    const selected = this.currentAccount?.email === account.email;
+                    return `<button type="button" class="od-dropdown-option" data-email="${escapeHtml(account.email)}" aria-current="${selected}">
                 <span class="od-dropdown-option-label flex flex-col overflow-hidden">
                     <span class="font-medium truncate">${escapeHtml(account.name || account.email)}</span>
                     <span class="text-xs text-gray-400 truncate">${escapeHtml(account.email)}</span>
                 </span>
                 ${selected ? '<span class="od-dropdown-checkmark" aria-hidden="true"></span>' : ''}
             </button>`;
-        }).join('') || `<div class="od-dropdown-group" data-mail-label="renderer.mailbox.account.empty">${escapeHtml(this._t('renderer.mailbox.account.empty'))}</div>`;
+                })
+                .join('') ||
+            `<div class="od-dropdown-group" data-mail-label="renderer.mailbox.account.empty">${escapeHtml(this._t('renderer.mailbox.account.empty'))}</div>`
+        );
     }
 
     updateAccountSelectorUI() {
         const title = this.querySelector('#mailbox-account-name');
-        if (title) title.textContent = this.currentAccount?.name || this.currentAccount?.email || this._t('renderer.mailbox.account.unconfigured');
+        if (title)
+            title.textContent =
+                this.currentAccount?.name ||
+                this.currentAccount?.email ||
+                this._t('renderer.mailbox.account.unconfigured');
         const options = this.querySelector('#mailbox-account-options');
         if (options) options.innerHTML = this.renderAccountOptions();
     }

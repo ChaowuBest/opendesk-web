@@ -9,13 +9,6 @@
  * See the Mulan PSL v2 for more details.
  */
 
-declare const __BUILD_TIME__: string;
-declare const __IS_DEV__: boolean;
-
-import { FileWatchService, type FileWatchSubscription } from './services/file-watch/service.js';
-import { TaskSearchService, searchVisibleTasks } from './services/task-search/service.js';
-import { TASK_SEARCH_MAX_QUERY, TASK_SEARCH_MAX_RESULTS } from '../common/task-search.js';
-import { getChatImageMimeType } from '../common/chat-image-attachment.js';
 import { createRequire } from 'module';
 
 import {
@@ -30,46 +23,18 @@ import {
     screen,
     session,
     powerMonitor,
-    powerSaveBlocker,
-    clipboard
+    powerSaveBlocker
 } from 'electron';
 import type { WebContents } from 'electron';
 import { installBrowserCertificates } from './applications/browser/certificateElectron.js';
 import { installBrowserCredentials } from './services/browser-credentials/manager.js';
 import { initializeBrowserCredentials } from './services/browser-credentials/runtime.js';
-import {
-    Setting,
-    ModelInstance,
-    getOpendeskDirectory,
-    getTaskDirectory,
-    getTaskArtifactDirectory,
-    getLogDirectory,
-    isDeveloperModeEnabled,
-    isDebugLogEnabled,
-    isOpendeskDebugMode
-} from './utils/setting.js';
-import { getRendererSettings, getSettingsForSave } from './applications/settings/renderer-snapshot.js';
-import { saveSettingObject, importQuickPassConfiguration } from './applications/settings/service.js';
-import { modelAuthService } from './applications/modelauth/service.js';
-import { QuickPassHelper } from './utils/quickpass.js';
-import { getWindowsDrives } from './utils/drives.js';
-import { listFileEntries, listWorkspaceEntries, readTextFile, resolveWorkspaceFilePath } from './utils/file-browser.js';
-import { readImageDimensions } from './utils/image-dimensions.js';
-import { toErrorMessage } from '../common/utils/error.js';
-import { PROVIDER_TEMPLATES } from './tui/components/config/providers.js';
+import { Setting, getOpendeskDirectory, getTaskArtifactDirectory, isOpendeskDebugMode } from './utils/setting.js';
 import { GlobalState } from './aikernel/states/global.js';
-import { BaseToolset } from './aikernel/tool';
 import { is } from '@electron-toolkit/utils';
 import { NotificationManager } from './utils/notificationmgr.js';
-import {
-    LogStream,
-    logger,
-    setDebugMode,
-    useConsoleTransport,
-    dropDeprecatedLogs,
-    getLogFilename
-} from './utils/logger.js';
-import { broadcastToAllWindows, safeSendToWebContents, safeSendToWebFrame } from './utils/electron-ipc.js';
+import { LogStream, logger, useConsoleTransport } from './utils/logger.js';
+import { broadcastToAllWindows, safeSendToWebContents } from './utils/electron-ipc.js';
 import {
     isRecoverableMainProcessError,
     logRecoverableMainProcessError,
@@ -80,38 +45,50 @@ import { registerNotificationMainWindowResolver } from './utils/system-notificat
 import { redactUrlSecrets } from './utils/log-redaction.js';
 import { installMainWindowNavigationGuard } from './utils/main-window-navigation.js';
 import { createReloadBudget, createWindowRecoveryController, freezeRecoveryProfile } from './utils/window-recovery.js';
-import { skillRegistry } from './applications/skillmgr/utils/skill-registry.js';
-import { SkillMgrApplication } from './applications/skillmgr/app.js';
-import { scanSupportedShells } from './applications/terminal/scan.js';
+import { createGuiTask } from './applications/task-gui/operations.js';
+import { registerInspirationIntegration } from './applications/inspiration/wiring.js';
 import { registerInteractiveTerminalHandlers } from './applications/terminal/interactive/handlers.js';
+import { initializeRegistry, ApplicationRegistry, notifyWorkerSettingUpdate } from './applications/registry';
+import { createKernelRuntime } from './runtime/index.js';
+import { initializeRegistryProtocols, initializeProtocolHandlers } from './applications/registry_electron.js';
 import {
-    initializeRegistry,
-    initializeRegistryWorker,
-    ApplicationRegistry,
-    notifyWorkerSettingUpdate
-} from './applications/registry';
+    createElectronMainChannel,
+    registerApplicationRegistryHandlers,
+    registerElectronAuthHandlers,
+    registerElectronDisplayHandlers,
+    registerElectronExportHandlers,
+    registerElectronFSHandlers,
+    registerElectronNotificationHandlers,
+    registerElectronRendererHeartbeatHandler,
+    registerElectronScreenHandlers,
+    registerElectronSettingHandlers,
+    registerElectronShadowResizeHandlers,
+    registerElectronSystemFSHandlers,
+    registerElectronTaskSearchHandlers,
+    registerElectronTaskSubscriptionHandlers,
+    registerElectronWindowControlHandlers,
+    registerElectronWindowDragHandlers,
+    registerElectronWorkspaceHandlers
+} from './handlers/electron/index.js';
 import {
-    initializeRegistryProtocols,
-    initializeProtocolHandlers,
-    registerApplicationRegistryHandlers
-} from './applications/registry_electron.js';
+    registerAgentGateHandlers,
+    registerFeaturesHandlers,
+    registerMemoryHandlers,
+    registerModeHandlers,
+    registerRendererLogHandler as registerSharedRendererLogHandler,
+    registerSettingHandlers,
+    registerSkillBlacklistHandlers,
+    registerTaskManagerHandlers,
+    registerUsageHandlers,
+    registerWorkspaceHandlers,
+    rendererSettingsSnapshot
+} from './handlers/index.js';
 import { setPlatform, getPlatform } from '../platforms/base.js';
-import {
-    ElectronTaskUpdateSubscriber,
-    ElectronPlatform,
-    ElectronTaskManagerUpdateSubscriber
-} from '../platforms/electron.js';
-import { exportTaskJsonToFile, exportTaskToHtml, generateTaskHtml } from './utils/export.js';
+import { ElectronPlatform } from '../platforms/electron.js';
 import { registerTaskTransferHandlers } from './utils/task-transfer-ipc.js';
 import { refreshRuntimePreferredSystemLanguages } from './utils/system-language-refresh.js';
 import * as taskTransfer from './aikernel/task/transfer.js';
-import { releaseTaskMemory } from './aikernel/task/memory.js';
-import { retryTaskIndexOperation } from './aikernel/task/index-lock.js';
 import { TaskView } from './aikernel/task/view.js';
-import { readExternalizedImageFile } from './aikernel/task/image-externalization.js';
-import { saveTaskExportHtml } from './utils/export-html-writer.js';
-import { exportLogEntries } from './utils/export-log.js';
-import { createLocalExportDestinationHost } from './utils/export-local-destination.js';
 import { getMainThemeService, registerThemeHandlers } from '../renderer/theme/main-theme-service.js';
 import { AgentRegistry } from './aikernel/agents/registry.js';
 import { ElectronExitPlanModeProvider } from './aikernel/interaction/electronExitPlanMode.js';
@@ -129,48 +106,11 @@ import {
 import { isOpenDeskOfficePartition } from '../common/officeWebview.js';
 import { ChannelMgrApplication } from './applications/channelmgr/app.js';
 import { ChannelMessageRouter } from './applications/channelmgr/router.js';
-import { prepareFileMgrStartupWorkspaceSettings } from './applications/filemgr/workspace.js';
-import { getTaskTodosForDisplay } from './aikernel/todos/task-todos.js';
-import { readTaskSessionMemoryForDisplay } from './aikernel/compaction/session-memory-compact.js';
-import { readUserPortrait, writeUserPortrait } from './aikernel/memory/user_portrait.js';
-import { registerMemoryReviewHook, unregisterMemoryReviewHook } from './aikernel/memory/review.js';
-import { FactorialMemoryStore } from './aikernel/memory/store.js';
-import { startMemoryCleanupScheduler } from './aikernel/memory/cleanup.js';
-import { getFeatureManager } from '../common/features/manager.js';
-import { OPENDESK_FEATURES, resolveFeatureLocalizedText } from '../common/features/registry.js';
-import { startProxyEnvRefreshScheduler, onNetworkConfigChanged } from './utils/proxy-env.js';
+import { onNetworkConfigChanged } from './utils/proxy-env.js';
 import { startHeartbeatReporter, syncHeartbeatReporter } from './telemetry/heartbeat.js';
-import { submitFeedback } from './utils/feedback.js';
-import type { RankPeriod } from './telemetry/local-telemetry.js';
-import { createTaskUsageViewService } from './telemetry/task-usage-view.js';
-import { TelemetryOperation, TelemetryOperationRegistry } from './telemetry/operation.js';
-import { registerGoalHooks } from './aikernel/goal/hooks.js';
 import { registerDesktopAPIHandlers } from './windows/handlers.js';
 import { DisplayZoomSync } from './windows/display-zoom-sync.js';
-import { initializeHarnesses } from './aikernel/harnesses/index.js';
-import { initAgentGateHook } from './applications/agentgate/hook.js';
-import {
-    PluginToolsetProvider,
-    combineToolsetProviders,
-    disposePluginHost,
-    initializePluginHost,
-    syncPluginSkillServers
-} from './applications/pluginmgr/index.js';
-import { GoalController } from './aikernel/goal/controller.js';
-import { GoalService } from './aikernel/goal/service.js';
-import type { GoalCommandResult } from './aikernel/goal/state.js';
-import { parseGoalEditIfMatch } from '../common/goal/command.js';
-import { parseMarkdownSafe } from './aikernel/messages.js';
-import { buildTaskContextDiagnostics } from './aikernel/context/task-diagnostics.js';
-import {
-    lookupKnownContextSize,
-    lookupKnownMaxOutputTokens,
-    resolveModelVisionSupport
-} from './utils/model-context.js';
-import { resolveModelReasoningEfforts } from './aikernel/adapters/model-reasoning.js';
-import { fetchModelUrl } from './utils/model-network.js';
-import { fetchProviderModelNames } from './utils/provider-models.js';
-import { LLM } from './aikernel/llm.js';
+import { disposePluginHost, initializePluginHost, syncPluginSkillServers } from './applications/pluginmgr/index.js';
 import {
     BrowserManager,
     setCDPLogger,
@@ -184,43 +124,10 @@ import { registerNativeBridge, resolveNativeBridge } from '../platforms/bridges/
 import { getWindowsAppUserModelId } from '../platforms/bridges/win32/startup.js';
 import { QUICK_CAPTURE_BRING_MAIN_TO_FRONT_EVENT } from '../platforms/bridges/common.js';
 import { getHuaweiAuthService } from '../platforms/bridges/harmonyos/auth/huawei-auth.js';
-import { listGatewayListenHostOptions } from './applications/devicemgr/common.js';
-import { getExecutionNode, listExecutionNodes } from './applications/devicemgr/execution.js';
-import { applyTaskExecutionNode, normalizeExecutionNodeId } from './applications/devicemgr/task-execution.js';
 import { registerElectronAccountIntegration } from './applications/account/electron.js';
-import { type TaskState, isTaskVisibleForDeveloperMode } from './aikernel/states/tasks.js';
 import { getLocale, getRuntimePreferredSystemLanguages, t } from '../locale/index.js';
 import { getLocalePackStore } from '../locale/packs.js';
-import { getAttachmentFileSupport, UnsupportedAttachmentFileTypeError } from './aikernel/attachment-support.js';
-import {
-    getSupportedModeSnapshot,
-    replaceTaskHarnessForWorkspace,
-    selectGlobalMode,
-    switchTaskMode,
-    updateTaskWorkspace
-} from './aikernel/task/mode.js';
-import { resolveTaskModelContextSize, setTaskModel } from './aikernel/task/model.js';
-import { createGuiTask, submitGuiTaskMessage, continueGuiTaskFromMessage } from './applications/task-gui/operations.js';
-import { createGuiGoalOperations } from './applications/task-gui/goals.js';
-import { applyWorkspaceSelection } from './applications/settings/workspace.js';
-import {
-    expandVisualBounds,
-    LINUX_WINDOW_SHADOW_MARGIN,
-    normalizeShadowResizeDirection,
-    shrinkWindowBounds
-} from './windows/linux-window-shadow.js';
-import {
-    endShadowResizeSession,
-    startShadowResizeSession,
-    updateShadowResizeSession,
-    type ShadowResizeDriver
-} from './windows/shadow-resize.js';
-import {
-    endWindowDragSession,
-    startWindowDragSession,
-    updateWindowDragSession,
-    type WindowDragDriver
-} from './windows/window-drag.js';
+import { expandVisualBounds, LINUX_WINDOW_SHADOW_MARGIN, shrinkWindowBounds } from './windows/linux-window-shadow.js';
 import { attachNormalBoundsTracker } from './utils/normal-bounds-tracker.js';
 import { suppressWmSystemMenuOnLinux } from './windows/linux-context-menu.js';
 import { installTouchLongPress } from './windows/touch-long-press.js';
@@ -258,69 +165,6 @@ function ensureTelemetryReady(): Promise<void> {
 /** 当前在 Electron GUI 中选择的 modeId */
 let _currentElectronModeId: string | null = null;
 
-async function initializeMemoryReviewTask(task: TaskState): Promise<void> {
-    const workspace = Setting.getInstance().getEffectiveWorkspace();
-    const agent = AgentRegistry.getMainAgent();
-    const modes = agent.supportedModes();
-    const mode = modes.find((candidate) => candidate.id === _currentElectronModeId) ?? agent.getDefaultMode();
-    await GlobalState.getInstance().taskManagerState.initHarness(task, workspace, mode);
-}
-
-/**
- * features:getState / features:changed 推给渲染进程的状态载荷。
- * 特性清单的展示文案在这里按当前界面语言解析成纯文本，渲染进程无需再关心
- * FeatureLocalizedText 的多语言结构。
- */
-function getFeatureStatePayload() {
-    const locale = getLocale();
-    return {
-        ...getFeatureManager().getSnapshot(),
-        features: OPENDESK_FEATURES.map((feature) => ({
-            id: feature.id,
-            displayName: resolveFeatureLocalizedText(feature.displayName, locale) ?? feature.id,
-            description: resolveFeatureLocalizedText(feature.description, locale) ?? ''
-        }))
-    };
-}
-
-/**
- * 记忆特性门控联动（ctx.features.disableFeature('memory')）：
- * 禁用时注销任务回顾钩子并停掉记忆清理调度器，恢复时重新注册。
- */
-let stopMemoryCleanupSchedulerFn: (() => void) | null = null;
-/** 特性门控联动订阅（记忆 + 遥测）；重复进入 startApplication 时不重复注册 */
-let featureStateSubscription: (() => void) | undefined;
-function syncMemoryFeatureState(): void {
-    if (getFeatureManager().isFeatureDisabled('memory')) {
-        unregisterMemoryReviewHook();
-        stopMemoryCleanupSchedulerFn?.();
-        stopMemoryCleanupSchedulerFn = null;
-        return;
-    }
-    // registerMemoryReviewHook 内部有已注册守卫，重复调用安全
-    registerMemoryReviewHook({
-        taskManagerState: GlobalState.getInstance().taskManagerState,
-        initializeReviewTask: initializeMemoryReviewTask
-    });
-    stopMemoryCleanupSchedulerFn ??= startMemoryCleanupScheduler(() =>
-        FactorialMemoryStore.getInstance(Setting.getInstance().getEffectiveWorkspace()).cleanupStaleMemories()
-    );
-}
-
-/**
- * 用户级记忆开关（gui_config.memory_enabled）到特性门控的映射。
- *
- * 与插件 `ctx.features.disableFeature('memory')` 是叠加关系：任意一方要求禁用即生效，
- * 所以用固定的 owner id 单独持有一份禁用，插件释放自己那份不会误恢复用户关掉的记忆。
- */
-const USER_MEMORY_DISABLE_OWNER = 'user-setting';
-
-function syncMemoryFeatureFromUserSetting(): void {
-    const enabled = Setting.getInstance().getData().gui_config?.memory_enabled !== false;
-    // setFeatureDisabled 内部幂等：状态没变化不会触发 notify，重复调用安全
-    getFeatureManager().setFeatureDisabled('memory', USER_MEMORY_DISABLE_OWNER, !enabled);
-}
-
 /**
  * 远程遥测特性联动（ctx.features.disableFeature('telemetry')）：
  * 设备心跳与遥测协议分属两条通道，但都由 telemetry 模块按同一特性状态启停。
@@ -341,54 +185,19 @@ function syncTelemetryFeatureState(): void {
         });
 }
 
-/**
- * 特性门控联动订阅：记忆与遥测各自按特性状态启停自身资源。
- * 重复进入 startApplication 时不重复注册。
- */
-function subscribeFeatureStateChanges(): () => void {
-    const manager = getFeatureManager();
-    const unsubscribers = [
-        manager.onFeaturesChanged(syncMemoryFeatureState),
-        manager.onFeaturesChanged(syncTelemetryFeatureState)
-    ];
-    return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
-}
-
-function publishTaskTodosCleared(taskIds: Iterable<string>): void {
-    const seen = new Set(taskIds);
-    for (const taskId of seen) {
-        ApplicationRegistry.dispatchEvent('todomgr', 'taskTodosUpdated', { taskId, todos: [] });
-    }
-}
-
-function migrateFileMgrWorkspaceSettingsOnStartup() {
-    const setting = Setting.getInstance();
-    const prepared = prepareFileMgrStartupWorkspaceSettings(setting.getData());
-    if (prepared.changed) {
-        setting.setData(prepared.data);
-    }
-}
-
-import Convert from 'ansi-to-html';
 import fs from 'fs';
 import path from 'path';
-import { openSystemTrash, initializeTrash, startTrashPreviewCleanupScheduler } from './utils/trash.js';
-import fsPromises from 'fs/promises';
 
 import { getAppIconPath, getWindowIcon } from './utils/app-icon.js';
-import { initTempDir, closeTempDir } from './utils/temp.js';
-import {
-    getHarmonyBrowseRoots,
-    getHarmonyRuntimeEnvironment,
-    initializeHarmonyRuntimeEnvironment
-} from '../platforms/bridges/harmonyos/runtime.js';
+import { initTempDir } from './utils/temp.js';
+import { initializeHarmonyRuntimeEnvironment } from '../platforms/bridges/harmonyos/runtime.js';
 import { initializeHarmonyLocalRuntimeState } from '../platforms/bridges/harmonyos/local-runtime.js';
 
-// TODO: FSService 和 recallApplication 当前未接入，保留 ipcMain handler 以兼容旧前端
-declare const FSService: any;
+// TODO: recallApplication 当前未接入，保留 declare 以兼容旧引用
 declare const recallApplication: any;
 
 const electronPlatform = new ElectronPlatform(app);
+const electronChannel = createElectronMainChannel(ipcMain);
 setPlatform(electronPlatform);
 useConsoleTransport();
 initializeHarmonyRuntimeEnvironment();
@@ -491,7 +300,6 @@ if ((process.platform as string) === 'openharmony') {
 }
 
 const __dirname = import.meta.dirname;
-const converter = new Convert();
 
 let globalMainWindow: BrowserWindow | null = null;
 let globalTray: Tray | null = null;
@@ -613,68 +421,6 @@ async function notifyWorkerCurrentSettingUpdate(): Promise<void> {
     await notifyWorkerSettingUpdate(Setting.getInstance().getData(), {
         preferredSystemLanguages: getPreferredSystemLanguagesForLocale()
     });
-}
-
-/**
- * 解析内置 skills 目录：优先用 SkillRegistry，再尝试 main 进程侧路径（开发/打包均可用）
- */
-function resolveBundledSkillsDir() {
-    const fromRegistry = skillRegistry.getBundledSkillsDirectory();
-    if (fs.existsSync(fromRegistry)) return fromRegistry;
-    const appPath = app.getAppPath();
-    const candidates = [
-        path.join(__dirname, 'applications', 'skills', 'resources'),
-        path.join(appPath, 'applications', 'skills', 'resources'),
-        path.join(appPath, 'src', 'main', 'applications', 'skills', 'resources')
-    ];
-    for (const dir of candidates) {
-        if (fs.existsSync(dir)) return dir;
-    }
-    return null;
-}
-
-/**
- * 仅在首次运行时将内置 skills 拷贝到用户的 apps/skills/resources
- * - 若用户技能目录已存在（含用户删除后的空目录），则不再覆盖，以保留用户删除/修改
- * - 支持 npm 调试（dev）和打包运行，多路径回退定位内置目录
- */
-async function installBundledSkillsIfNeeded() {
-    try {
-        const appDir = getOpendeskDirectory();
-        const userSkillsDirPath = path.join(appDir, 'apps', 'skills', 'resources');
-        if (fs.existsSync(userSkillsDirPath)) {
-            return;
-        }
-
-        const bundledSkillsDir = resolveBundledSkillsDir();
-        if (!bundledSkillsDir) {
-            logger.warn('installBundledSkillsIfNeeded: 未找到内置 skills 目录，跳过拷贝');
-            return;
-        }
-
-        const userSkillsDir = skillRegistry.getSkillsDirectory();
-
-        const copyRecursive = (src: string, dest: string) => {
-            const stat = fs.statSync(src);
-            if (stat.isDirectory()) {
-                fs.mkdirSync(dest, { recursive: true });
-                for (const child of fs.readdirSync(src)) {
-                    copyRecursive(path.join(src, child), path.join(dest, child));
-                }
-            } else {
-                fs.copyFileSync(src, dest);
-            }
-        };
-
-        const entries = fs.readdirSync(bundledSkillsDir, { withFileTypes: true });
-        for (const ent of entries) {
-            const srcPath = path.join(bundledSkillsDir, ent.name);
-            const destPath = path.join(userSkillsDir, ent.name);
-            copyRecursive(srcPath, destPath);
-        }
-    } catch (error: any) {
-        logger.error('installBundledSkillsIfNeeded failed', error);
-    }
 }
 
 // Browser management — delegated to BrowserManager from embedBrowserUse.
@@ -1322,93 +1068,26 @@ const createWindow = () => {
 };
 
 // renderer 侧诊断日志转发到主进程日志文件（如侧边栏任务列表刷新被跳过等）。
-// 与 taskManager 无关的通用通道，故独立注册；来自 renderer 的内容不可信，
-// 折叠换行避免伪造多行日志条目。
 const registerRendererLogHandler = () => {
-    ipcMain.on('renderer:log', (_event, level, message) => {
-        const msg = String(message ?? '')
-            .replace(/[\r\n]+/g, ' ')
-            .trim();
-        if (!msg) return;
-        const tagged = `[renderer] ${msg}`;
-        switch (level) {
-            // debug 级别仅在调试模式开启时落盘（winston 级别随 setDebugMode 切换）
-            case 'debug':
-                logger.debug(tagged);
-                break;
-            case 'warn':
-                logger.warn(tagged);
-                break;
-            case 'error':
-                logger.error(tagged);
-                break;
-            default:
-                logger.info(tagged);
-        }
-    });
+    registerSharedRendererLogHandler(electronChannel);
 };
 
 // renderer 心跳上报，主进程据此判断 renderer 是否冻结（详见 window-recovery.ts）。
 // 心跳不携带内容，仅证明 renderer 主线程仍在执行 JS。
 const registerRendererHeartbeatHandler = () => {
-    ipcMain.on('renderer:heartbeat', (event) => {
-        // 所有窗口共用同一份 preload，只有主窗口的心跳参与冻结判定：
-        // 悬浮窗或应用窗口存活时不应掩盖主窗口自身的冻结。
-        if (!globalMainWindow || globalMainWindow.isDestroyed()) return;
-        if (event.sender.id !== globalMainWindow.webContents.id) return;
-        windowRecovery.onHeartbeat();
+    registerElectronRendererHeartbeatHandler(ipcMain, {
+        getMainWindow: () => globalMainWindow,
+        onHeartbeat: () => windowRecovery.onHeartbeat()
     });
 };
 
 const registerModeAPIHandlers = () => {
-    ipcMain.handle('mode:getSupportedModes', () => {
-        try {
-            const agentDecl = AgentRegistry.getMainAgent();
-            return {
-                status: 'ok',
-                data: getSupportedModeSnapshot(agentDecl, _currentElectronModeId)
-            };
-        } catch (err) {
-            return { status: 'error', message: String(err) };
-        }
-    });
-
-    ipcMain.handle('mode:setCurrentMode', async (event, modeId) => {
-        try {
-            const agentDecl = AgentRegistry.getMainAgent();
-            const selection = selectGlobalMode(agentDecl, _currentElectronModeId, modeId);
-            if (selection.status !== 'ok') return selection;
-
-            // 仅更新系统默认模式（影响新任务启动时的初始模式），不再同步所有现有任务。
-            // 先保存成功状态，再广播；非法值和重复选择都不产生 changed 事件。
-            _currentElectronModeId = selection.modeId;
-            if (selection.changed) broadcastToAllWindows('mode:changed', selection.modeId);
-
-            return { status: 'ok', data: selection.modeId };
-        } catch (err) {
-            return { status: 'error', message: String(err) };
-        }
-    });
-
-    ipcMain.handle('mode:setTaskMode', async (event, taskId: string, modeId: string) => {
-        try {
-            const globalState = GlobalState.getInstance();
-            const task = globalState.taskManagerState.getTask(taskId);
-            if (!task) {
-                return { status: 'error', message: `task ${taskId} not found` };
-            }
-
-            const switched = await switchTaskMode(task, modeId, () =>
-                electronPlatform.createPermissionPromptProvider()
-            );
-            if (!switched) {
-                return { status: 'error', message: `unknown mode: ${modeId}` };
-            }
-
-            return { status: 'ok', data: modeId };
-        } catch (err) {
-            return { status: 'error', message: String(err) };
-        }
+    registerModeHandlers(electronChannel, {
+        getCurrentModeId: () => _currentElectronModeId,
+        setCurrentModeId: (modeId) => {
+            _currentElectronModeId = modeId;
+        },
+        getPermissionPromptProvider: () => electronPlatform.createPermissionPromptProvider()
     });
 };
 
@@ -1434,1277 +1113,79 @@ const registerBrowserAPIHandlers = () => {
 };
 
 const registerMemoryAPIHandlers = () => {
-    type MemoryInvokeHandler = Parameters<typeof ipcMain.handle>[1];
-    // 记忆特性被插件禁用（ctx.features.disableFeature('memory')）时记忆相关 IPC 一律不可用：
-    // 侧栏入口已经隐藏，这里堵住渲染进程的旁路调用，避免继续读写记忆数据。
-    const handleMemoryIPC = (channel: string, handler: MemoryInvokeHandler) => {
-        ipcMain.handle(channel, async (event, ...args) => {
-            if (getFeatureManager().isFeatureDisabled('memory')) {
-                return { status: 'error', message: t('feature.memory.disabled') };
-            }
-            return handler(event, ...args);
-        });
-    };
-
-    handleMemoryIPC('memory:getUserPortrait', async () => {
-        try {
-            return { status: 'ok', data: { raw: await readUserPortrait() } };
-        } catch (error: any) {
-            return { status: 'error', message: error?.message || String(error) };
-        }
-    });
-
-    handleMemoryIPC('memory:listMemories', async () => {
-        try {
-            const registry = FactorialMemoryStore.getInstance(Setting.getInstance().getEffectiveWorkspace());
-            const memories = await registry.listAllMemories();
-            return {
-                status: 'ok',
-                data: memories.map(({ scope, chunk }) => ({
-                    scope,
-                    ...chunk
-                }))
-            };
-        } catch (error: any) {
-            return { status: 'error', message: error?.message || String(error) };
-        }
-    });
-
-    handleMemoryIPC('memory:updateUserPortrait', async (_event, content: string) => {
-        try {
-            await writeUserPortrait(content);
-            return { status: 'ok', data: { raw: await readUserPortrait() } };
-        } catch (error: any) {
-            return { status: 'error', message: error?.message || String(error) };
-        }
-    });
-
-    handleMemoryIPC('memory:updateMemory', async (_event, uid: string, title: string, content: string) => {
-        try {
-            const registry = FactorialMemoryStore.getInstance(Setting.getInstance().getEffectiveWorkspace());
-            return { status: 'ok', data: await registry.updateMemory(uid, title, content) };
-        } catch (error: any) {
-            return { status: 'error', message: error?.message || String(error) };
-        }
-    });
-
-    handleMemoryIPC('memory:removeMemory', async (_event, uid: string) => {
-        try {
-            const registry = FactorialMemoryStore.getInstance(Setting.getInstance().getEffectiveWorkspace());
-            return { status: 'ok', data: await registry.removeMemory(uid) };
-        } catch (error: any) {
-            return { status: 'error', message: error?.message || String(error) };
-        }
-    });
-
-    handleMemoryIPC('memory:cleanup', async () => {
-        try {
-            const registry = FactorialMemoryStore.getInstance(Setting.getInstance().getEffectiveWorkspace());
-            return { status: 'ok', data: await registry.cleanupStaleMemories() };
-        } catch (error: any) {
-            return { status: 'error', message: error?.message || String(error) };
-        }
-    });
+    registerMemoryHandlers(electronChannel);
 };
 
 /** 插件特性禁用状态查询/推送：sidebar 记忆与文件系统图标、agentinput 搜索按钮据此显隐 */
-let featuresBroadcastSubscriptions: Array<() => void> | undefined;
+let featuresHandlersDisposer: (() => void) | undefined;
 const registerFeaturesAPIHandlers = () => {
     // 必须先注册 handler 再允许渲染进程拉取；重复进入时保持幂等（不重复 handle/订阅）
-    if (featuresBroadcastSubscriptions) return;
-    ipcMain.handle('features:getState', async () => {
-        return { status: 'ok', data: getFeatureStatePayload() };
+    if (featuresHandlersDisposer) return;
+    featuresHandlersDisposer = registerFeaturesHandlers(electronChannel, {
+        onExperimentalFeaturesChanged: broadcastRendererSettings
     });
-    const broadcast = () => broadcastToAllWindows('features:changed', getFeatureStatePayload());
-    let experimentsDisabled = getFeatureManager().isFeatureDisabled('experimental_features');
-    // 特性级与应用级禁用都在同一份快照里，两类变化都要推送，否则渲染端的
-    // disabledApplications 会停留在启动时的快照（应用入口/iframe/搜索按钮不跟着更新）
-    featuresBroadcastSubscriptions = [
-        getFeatureManager().onFeaturesChanged(() => {
-            broadcast();
-            const disabled = getFeatureManager().isFeatureDisabled('experimental_features');
-            if (disabled === experimentsDisabled) return;
-            experimentsDisabled = disabled;
-            broadcastRendererSettings();
-        }),
-        getFeatureManager().onApplicationsChanged(broadcast)
-    ];
 };
 
 const registerUsageAPIHandlers = () => {
-    const usageViews = createTaskUsageViewService({
-        listTasks: () => GlobalState.getInstance().taskManagerState.tasks,
-        getTask: (taskId) => GlobalState.getInstance().taskManagerState.getTask(taskId),
-        isDeveloperMode: isDeveloperModeEnabled,
-        isTaskVisible: isTaskVisibleForDeveloperMode
-    });
-
-    ipcMain.handle('usage:getDashboardSummary', async (_event, params?: { rankPeriod?: RankPeriod }) => {
-        try {
-            return { status: 'ok', data: await usageViews.getDashboardSummary(params) };
-        } catch (error: any) {
-            return { status: 'error', message: error?.message || String(error) };
-        }
-    });
-
-    ipcMain.handle('usage:getRankings', async (_event, params?: { rankPeriod?: RankPeriod }) => {
-        try {
-            return { status: 'ok', data: await usageViews.getRankings(params) };
-        } catch (error: any) {
-            return { status: 'error', message: error?.message || String(error) };
-        }
-    });
+    registerUsageHandlers(electronChannel);
 };
 
 const registerTaskManagerAPIHandlers = () => {
     const globalState = GlobalState.getInstance();
-    const guiGoalOperations = createGuiGoalOperations(globalState.taskManagerState);
     registerTaskTransferHandlers(globalState.taskManagerState, () => globalMainWindow, taskTransfer);
-    const taskSearch = new TaskSearchService(
-        getTaskDirectory(),
-        path.join(getOpendeskDirectory(), 'task-search-v3.sqlite'),
-        {
-            onChange: (unavailable) => broadcastToAllWindows('taskManager:searchChanged', unavailable === true),
-            onError: (error) => logger.warn(`Task search worker failed: ${error.stack || error.message}`)
-        }
-    );
-    try {
-        taskSearch.start();
-    } catch (error) {
-        logger.warn(`Task search initialization failed: ${error}`);
-    }
-    app.once('will-quit', () => void taskSearch.dispose());
+    registerElectronTaskSearchHandlers(ipcMain);
     // 退出前释放所有 BrowserController（CDP 会话与 debugger listener），确保干净卸载
     app.once('will-quit', () => BrowserManager.removeAllControllers());
-    ipcMain.on('taskManager:refreshSearchIndex', () => {
-        try {
-            taskSearch.refresh();
-        } catch (error) {
-            logger.warn(`Task search refresh failed: ${error}`);
-        }
-    });
-    ipcMain.handle('taskManager:searchTasks', async (_event, query: unknown, limit: unknown) => {
-        try {
-            const data = await searchVisibleTasks(
-                taskSearch,
-                () => globalState.taskManagerState.tasks,
-                query,
-                limit,
-                _event.sender.id
-            );
-            return { status: 'ok', data };
-        } catch (error) {
-            logger.warn(`Task search failed: ${error}`);
-            return { status: 'error' };
-        }
-    });
 
-    // session memory 渲染缓存：内容未变化时直接复用上次 rendered，
-    // 省去周期性轮询的重复 parse 开销。任务删除时一并清理，避免条目长期驻留。
-    const sessionMemoryRenderCache = new Map<string, { content: string; rendered: string }>();
-    const stopTaskMemorySweep = globalState.taskManagerState.startTaskMemorySweep((taskId) => {
-        sessionMemoryRenderCache.delete(taskId);
-    });
-    app.once('will-quit', stopTaskMemorySweep);
-
-    function isTaskWindowSender(sender: Electron.WebContents): boolean {
-        return sender === globalMainWindow?.webContents || applicationWindowContents.has(sender);
-    }
-
-    function isTaskSubscriberFrame(subscriber: ElectronTaskUpdateSubscriber, frame: Electron.WebFrameMain): boolean {
-        return (
-            subscriber.senderFrame.processId === frame.processId && subscriber.senderFrame.routingId === frame.routingId
-        );
-    }
-
-    function renewTaskViewHeartbeats(task: TaskState, frame: Electron.WebFrameMain, subscriptionId: string): boolean {
-        for (const subscriber of task.subscribers) {
-            if (
-                subscriber instanceof ElectronTaskUpdateSubscriber &&
-                subscriber.keepsTaskMemoryLoaded &&
-                subscriptionId === subscriber.subscription_id &&
-                subscriber.isAvailable() &&
-                isTaskSubscriberFrame(subscriber, frame)
-            ) {
-                task.recordTaskViewHeartbeat(subscriber);
-                return true;
-            }
-        }
-        return false;
-    }
-
-    ipcMain.on('taskManager:taskViewHeartbeat', (event, subscriptions: unknown) => {
-        const frame = event.senderFrame;
-        if (!frame || !isTaskWindowSender(event.sender) || !Array.isArray(subscriptions)) return;
-        for (const entry of subscriptions) {
-            if (!Array.isArray(entry)) continue;
-            const [subscriptionId, taskId] = entry;
-            if (typeof subscriptionId !== 'string' || typeof taskId !== 'string') continue;
-            const task = globalState.taskManagerState.peekTask(taskId);
-            if (task?._fullyLoaded) renewTaskViewHeartbeats(task, frame, subscriptionId);
-        }
-    });
-    ipcMain.handle('taskManager:renewTaskViewMemory', (event, taskId: unknown, subscriptionId: unknown) => {
-        const task = typeof taskId === 'string' ? globalState.taskManagerState.peekTask(taskId) : undefined;
-        if (!task?._fullyLoaded || task._corrupted) return false;
-        const frame = event.senderFrame;
-        return !!frame && typeof subscriptionId === 'string' && renewTaskViewHeartbeats(task, frame, subscriptionId);
-    });
     function queueDraftUpdate(update: () => Promise<void>): Promise<void> {
         const result = pendingTaskDraftUpdates.then(update);
         pendingTaskDraftUpdates = result.catch(() => {});
         return result;
     }
-    ipcMain.handle('taskManager:setTaskDraftPresence', (event, taskId: unknown, present: unknown, scope: unknown) => {
-        if (
-            typeof taskId === 'string' &&
-            typeof present === 'boolean' &&
-            (scope === 'main' || scope === 'application') &&
-            isTaskDraftSender(event, scope)
-        ) {
-            return queueDraftUpdate(() => globalState.taskManagerState.setTaskDraftPresence(taskId, present, scope));
-        }
+
+    const taskSubscriptions = registerElectronTaskSubscriptionHandlers(ipcMain, {
+        getMainWindow: () => globalMainWindow,
+        applicationWindowContents,
+        queueDraftUpdate
     });
-    ipcMain.handle('taskManager:reconcileTaskDrafts', (event, taskIds: unknown, scope: unknown) => {
-        if (
-            (scope === 'main' || scope === 'application') &&
-            isTaskDraftSender(event, scope) &&
-            Array.isArray(taskIds) &&
-            taskIds.every((id) => typeof id === 'string')
-        ) {
-            return queueDraftUpdate(() => globalState.taskManagerState.reconcileTaskDrafts(taskIds, scope));
-        }
+    const disposeTaskManagerHandlers = registerTaskManagerHandlers(electronChannel, {
+        getCurrentModeId: () => _currentElectronModeId,
+        getPermissionPromptProvider: () => electronPlatform.createPermissionPromptProvider(),
+        renewTaskViewHeartbeat: taskSubscriptions.renewTaskViewHeartbeat
+    });
+    app.once('will-quit', disposeTaskManagerHandlers);
+    registerElectronSystemFSHandlers(ipcMain);
+    registerElectronExportHandlers(ipcMain, {
+        getMainWindow: () => globalMainWindow
     });
 
-    function isTaskDraftSender(event: Electron.IpcMainInvokeEvent, scope: 'main' | 'application'): boolean {
-        if (!isTaskWindowSender(event.sender)) return false;
-        const url = event.senderFrame?.url;
-        const mainUrl = event.sender.mainFrame.url;
-        if (!url || !URL.canParse(url)) return false;
-        const frame = new URL(url);
-        const frameScope =
-            frame.protocol === 'file:' && frame.pathname.endsWith('/application.html') ? 'application' : 'main';
-        if (scope !== frameScope) return false;
-        if (event.senderFrame === event.sender.mainFrame) return true;
-        if (!URL.canParse('application.html', mainUrl)) return false;
-        frame.search = '';
-        frame.hash = '';
-        return frame.href === new URL('application.html', mainUrl).href;
-    }
-
-    ipcMain.handle('taskManager:listFrontendTailCardSections', (_event, taskId: unknown) => {
-        if (typeof taskId !== 'string') {
-            return { status: 'error', message: 'taskId must be a string' };
-        }
-        const task = globalState.taskManagerState.getTask(taskId);
-        if (task === undefined) {
-            return { status: 'error', message: `task ${taskId} not found` };
-        }
-        return { status: 'ok', data: task.listFrontendTailCardSections() };
-    });
-
-    ipcMain.handle(
-        'taskManager:setFrontendTailCardSection',
-        (_event, taskId: unknown, id: unknown, content: unknown) => {
-            if (typeof taskId !== 'string') {
-                return { status: 'error', message: 'taskId must be a string' };
+    // inspiration 场景任务以案例运行目录为工作区创建：不接默认执行节点（保持本机执行），
+    // 复用主入口的 createGuiTask 流程，仅通过 host 注入工作区覆盖
+    async function createInspirationTask(workspace: string, taskName?: string): Promise<string | undefined> {
+        const result = await createGuiTask(
+            globalState.taskManagerState,
+            { taskName },
+            {
+                get currentModeId() {
+                    return _currentElectronModeId;
+                },
+                permissionPromptFactory: () => electronPlatform.createPermissionPromptProvider(),
+                createInteractionToolset: (task) => getPlatform().createInteractionToolset(task),
+                resolveWorkspace: () => workspace
             }
-            if (typeof id !== 'string') {
-                return { status: 'error', message: 'id must be a string' };
-            }
-            if (typeof content !== 'string') {
-                return { status: 'error', message: 'content must be a string' };
-            }
-            if (id === '') {
-                return { status: 'error', message: 'id must not be empty' };
-            }
-            if (content === '') {
-                return { status: 'error', message: 'content must not be empty' };
-            }
-            const task = globalState.taskManagerState.getTask(taskId);
-            if (task === undefined) {
-                return { status: 'error', message: `task ${taskId} not found` };
-            }
-            task.setFrontendTailCardSection(id, content);
-            return { status: 'ok' };
-        }
-    );
-
-    ipcMain.handle('taskManager:removeFrontendTailCardSection', (_event, taskId: unknown, id: unknown) => {
-        if (typeof taskId !== 'string') {
-            return { status: 'error', message: 'taskId must be a string' };
-        }
-        if (typeof id !== 'string') {
-            return { status: 'error', message: 'id must be a string' };
-        }
-        const task = globalState.taskManagerState.getTask(taskId);
-        if (task === undefined) {
-            return { status: 'error', message: `task ${taskId} not found` };
-        }
-        task.removeFrontendTailCardSection(id);
-        return { status: 'ok' };
-    });
-
-    type CreateTaskOptions = {
-        modeId?: string;
-        selectedExecutionNodeId?: string | null;
-        internal?: boolean;
-        taskName?: string;
-    };
-
-    function normalizeCreateTaskOptions(raw: unknown): CreateTaskOptions {
-        if (raw && typeof raw === 'object') {
-            const obj = raw as Record<string, unknown>;
-            const selectedExecutionNodeId = obj.selectedExecutionNodeId;
-            return {
-                modeId: typeof obj.modeId === 'string' ? obj.modeId : undefined,
-                selectedExecutionNodeId:
-                    typeof selectedExecutionNodeId === 'string'
-                        ? selectedExecutionNodeId
-                        : selectedExecutionNodeId === null
-                          ? null
-                          : undefined,
-                internal: obj.internal === true,
-                taskName: typeof obj.taskName === 'string' ? obj.taskName : undefined
-            };
-        }
-        return {
-            modeId: typeof raw === 'string' ? raw : undefined
-        };
-    }
-
-    ipcMain.handle('taskManager:createTask', async (_event, rawOptions) => {
-        return createGuiTask(globalState.taskManagerState, rawOptions, {
-            get currentModeId() {
-                return _currentElectronModeId;
-            },
-            defaultExecutionNodeId: globalState.getDefaultExecutionNodeId(),
-            permissionPromptFactory: () => electronPlatform.createPermissionPromptProvider(),
-            createInteractionToolset: (task) => getPlatform().createInteractionToolset(task)
-        });
-    });
-
-    ipcMain.handle('taskManager:triggerTaskReview', async (_event, taskId: string) => {
-        try {
-            if (getFeatureManager().isFeatureDisabled('memory')) {
-                return { status: 'error', message: t('feature.memory.disabled') };
-            }
-            const task = globalState.taskManagerState.getTask(taskId);
-            if (!task) {
-                return { status: 'error', message: `task ${taskId} not found` };
-            }
-            task.cancelPendingTaskReview();
-            await task.withTaskMemoryRetained(() =>
-                task.hooks.noticeOnTaskReview({ task, startMessageIndex: 0, force: true })
-            );
-            return { status: 'ok' };
-        } catch (error: any) {
-            return { status: 'error', message: error?.message || String(error) };
-        }
-    });
-    ipcMain.handle('taskManager:removeTask', async (_event, taskId, includeRemovedIds = false) => {
-        const removedTaskIds = await retryTaskIndexOperation(() => globalState.taskManagerState.removeTask(taskId));
-        if (removedTaskIds.length === 0) {
-            return { status: 'error', message: `task ${taskId} not found` };
-        }
-
-        for (const removedId of removedTaskIds) {
-            sessionMemoryRenderCache.delete(removedId);
-        }
-        publishTaskTodosCleared(removedTaskIds);
-        return { status: 'ok', data: includeRemovedIds ? removedTaskIds : taskId };
-    });
-    /**
-     * 前台关闭/驱逐任务视图时，回收该任务在 main 进程中的重量级内存
-     * （chat_context、扩展快照等），使其回到懒加载壳状态，下次打开时重新加载。
-     * 暂时无法卸载时由任务管理器安排重试。
-     */
-    ipcMain.handle('taskManager:releaseTaskMemory', (_event, taskId) => {
-        return releaseTaskMemory(taskId, globalState.taskManagerState);
-    });
-    ipcMain.handle('taskManager:forkTask', (event, taskId, upToMessageId?: string) => {
-        const task = globalState.taskManagerState.getTask(taskId);
-        if (task === undefined) {
-            return { status: 'error', message: `task ${taskId} not found` };
-        }
-        const forkedTask = task.fork(upToMessageId);
-        return { status: 'ok', data: forkedTask.task_id };
-    });
-    ipcMain.handle('taskManager:compactTask', async (_event, taskId) => {
-        const task = globalState.taskManagerState.getTask(taskId);
-        if (task === undefined) {
-            return { status: 'error', message: `task ${taskId} not found` };
-        }
-        try {
-            const compacted = await task.manualCompact();
-            task._dirty = true;
-            globalState.taskManagerState.save();
-            return { status: 'ok', data: { compacted } };
-        } catch (err: unknown) {
-            const msg = err instanceof Error ? err.message : String(err);
-            logger.error(`Compact failed for task ${taskId}: ${msg}`);
-            return { status: 'error', message: msg };
-        }
-    });
-    ipcMain.handle('taskManager:renameTask', (event, taskId, newName) => {
-        const task = globalState.taskManagerState.getTask(taskId);
-        if (task === undefined) {
-            return { status: 'error', message: `task ${taskId} not found` };
-        }
-        task.rename(newName);
-        return { status: 'ok' };
-    });
-    const legacyFavoritesOrigin = (frameUrl: string | undefined): string | undefined => {
-        if (!frameUrl || !URL.canParse(frameUrl)) return undefined;
-        const url = new URL(frameUrl);
-        if (url.protocol === 'file:') return 'file:';
-        if (url.protocol === 'http:' || url.protocol === 'https:') return url.origin;
-        return undefined;
-    };
-    const getTaskView = (origin: string | undefined) => {
-        const taskView = globalState.taskManagerState.taskView;
-        if (!taskView.isAvailable) return { status: 'error', message: 'task view unavailable' };
-        return {
-            status: 'ok',
-            data: {
-                favorited_tasks: taskView.favoritedTasks,
-                legacy_favorites_migrated: origin !== undefined && taskView.hasMigratedLegacyFavorites(origin),
-                // 侧栏工作空间视图里被用户收起的分组；缺省表示没有记录，侧栏默认只展开第一个
-                collapsed_workspace_groups: taskView.collapsedWorkspaceGroups,
-                // 时间视图里"置顶"分组是否收起（今天/更早不落盘）
-                collapsed_pinned: taskView.collapsedPinned,
-                // 上次选的分组口径：缺省表示没有记录，侧栏按历史默认（按时间）启动
-                default_view: taskView.defaultView
-            }
-        };
-    };
-    /** 从主进程读取置顶列表及当前来源的迁移状态。 */
-    ipcMain.handle('taskManager:getTaskView', (event) => {
-        return getTaskView(legacyFavoritesOrigin(event.senderFrame?.url));
-    });
-    /** 保存侧栏分组的折叠状态：工作空间分组收起集合 + 置顶分组是否收起。 */
-    ipcMain.handle('taskManager:saveCollapsedGroups', async (_event, state) => {
-        const workspaceGroups = state?.collapsed_workspace_groups;
-        if (typeof state?.collapsed_pinned !== 'boolean') {
-            return { status: 'error', message: 'invalid collapsed groups' };
-        }
-        // 缺省表示还没有工作空间折叠记录，落盘时保持字段缺失
-        if (workspaceGroups !== undefined && !Array.isArray(workspaceGroups)) {
-            return { status: 'error', message: 'invalid collapsed groups' };
-        }
-        // 非字符串、重复项和空串由 TaskView 统一清洗，这里只挡掉结构不合法
-        const saved = await globalState.taskManagerState.taskView.saveCollapsedGroups({
-            collapsedWorkspaceGroups: workspaceGroups,
-            collapsedPinned: state.collapsed_pinned
-        });
-        return saved ? { status: 'ok' } : { status: 'error', message: 'failed to save collapsed groups' };
-    });
-    /** 保存侧栏的分组口径（按工作空间 / 按时间）。 */
-    ipcMain.handle('taskManager:saveDefaultView', async (_event, view) => {
-        if (view !== 'time' && view !== 'workspace') {
-            return { status: 'error', message: 'invalid default view' };
-        }
-        const saved = await globalState.taskManagerState.taskView.saveDefaultView(view);
-        return saved ? { status: 'ok' } : { status: 'error', message: 'failed to save default view' };
-    });
-    /** 切换置顶状态，返回切换后的完整置顶列表，避免渲染进程自行推导。 */
-    ipcMain.handle('taskManager:toggleFavoriteTask', async (_event, taskId) => {
-        if (typeof taskId !== 'string' || !taskId) {
-            return { status: 'error', message: 'invalid task id' };
-        }
-        const taskView = globalState.taskManagerState.taskView;
-        // 用主进程的完整任务表归一化：渲染进程只有分页后的可见任务，不能作为校正依据
-        const parentById = new Map(
-            globalState.taskManagerState.tasks.map((task) => [task.task_id, task.parent_id] as const)
         );
-        const favorited = await taskView.toggleFavorite(taskId, parentById);
-        if (favorited === undefined) {
-            return { status: 'error', message: 'failed to update favorite task' };
-        }
-        return { status: 'ok', data: { favorited_tasks: taskView.favoritedTasks } };
-    });
-    /**
-     * 旧版本把置顶存在渲染进程 localStorage（键 od_favorited_tasks）里，
-     * 主进程按发送窗口的 origin 记录迁移。只有该来源确认落盘后，渲染进程才清除旧键。
-     */
-    ipcMain.handle('taskManager:migrateLegacyFavorites', async (event, legacyTaskIds) => {
-        const origin = legacyFavoritesOrigin(event.senderFrame?.url);
-        if (!origin) return { status: 'error', message: 'invalid legacy favorites origin' };
-        const ids = Array.isArray(legacyTaskIds)
-            ? legacyTaskIds.filter((id): id is string => typeof id === 'string')
-            : [];
-        const taskView = globalState.taskManagerState.taskView;
-        const parentById = new Map(
-            globalState.taskManagerState.tasks.map((task) => [task.task_id, task.parent_id] as const)
-        );
-        await taskView.migrateLegacyFavorites(origin, ids, parentById);
-        return getTaskView(origin);
-    });
-    ipcMain.handle('taskManager:updateTaskWorkspace', async (_event, taskId, newWorkspace) => {
-        const task = globalState.taskManagerState.getTask(taskId);
-        if (task === undefined) {
-            return { status: 'error', message: `task ${taskId} not found` };
-        }
-        try {
-            await updateTaskWorkspace(task, newWorkspace, {
-                currentModeId: _currentElectronModeId,
-                permissionPromptFactory: () => electronPlatform.createPermissionPromptProvider()
-            });
-            return { status: 'ok' };
-        } catch (err: any) {
-            logger.error(`Failed to update task workspace: ${err?.message ?? err}`);
-            return { status: 'error', message: err?.message ?? String(err) };
-        }
-    });
-    ipcMain.handle('taskManager:clearAllTasks', async () => {
-        const removedTaskIds = await retryTaskIndexOperation(() => globalState.taskManagerState.clearAllTasks());
-        sessionMemoryRenderCache.clear();
-        publishTaskTodosCleared(removedTaskIds);
-        return { status: 'ok' };
-    });
-    ipcMain.handle('taskManager:getTaskInfo', async (event, taskId) => {
-        const task = globalState.taskManagerState.getTask(taskId);
-        if (task === undefined) {
-            return { status: 'error', message: `task ${taskId} not found` };
-        }
-        const taskJsonPath = path.join(getTaskDirectory(), `${taskId}.json`);
-        return {
-            status: 'ok',
-            data: {
-                task_id: task.task_id,
-                task_name: task.task_name,
-                task_status: task.task_status,
-                task_json_path: taskJsonPath,
-                model: task.model,
-                parent_id: task.parent_id,
-                // 导出 header 需要的元数据：任务起止时间与累计 token 消耗
-                started_at: task.started_at,
-                created_at: task.created_at,
-                finished_at: task.finished_at,
-                total_elapsed_ms: task.total_elapsed_ms,
-                usage_summary: task.usage_summary
-            }
-        };
-    });
-    ipcMain.handle('taskManager:getFullTask', async (event, taskId, subscriptionId: unknown) => {
-        const result = globalState.taskManagerState.getTaskLoadResult(taskId);
-        const task = result.task;
-        if (task === undefined) {
-            return { status: 'error', message: `task ${taskId} not found` };
-        }
-        if (result.corrupted) {
-            globalState.taskManagerState.removeCorruptedTaskEntry(taskId);
-            return { status: 'error', code: 'TASK_CORRUPTED', message: t('task.corrupted.detail', { taskId }) };
-        }
-
-        const frame = event.senderFrame;
-        if (frame && typeof subscriptionId === 'string') renewTaskViewHeartbeats(task, frame, subscriptionId);
-        return task.withTaskMemoryRetained(async () => {
-            await globalState.taskManagerState.refreshLazyTaskSystemPrompt(task);
-            task.ensureValidModelOrFallback();
-            await task.ensureToolsResolved();
-            await task.render();
-            return { status: 'ok', data: task.toRenderJSON() };
-        });
-    });
-    ipcMain.handle('taskManager:getContextDiagnostics', async (_event, taskId) => {
-        const task = globalState.taskManagerState.getTask(taskId);
-        if (task === undefined) {
-            return { status: 'error', message: `task ${taskId} not found` };
-        }
-        try {
-            // 复用 TUI /context 命令同款诊断管线，只读不写回任务状态
-            const data = await task.withTaskMemoryRetained(() => buildTaskContextDiagnostics(task));
-            return { status: 'ok', data };
-        } catch (err: unknown) {
-            const msg = err instanceof Error ? err.message : String(err);
-            logger.error(`Context diagnostics failed for task ${taskId}: ${msg}`);
-            return { status: 'error', message: msg };
-        }
-    });
-    ipcMain.handle('taskManager:getTaskTodos', async (event, taskId) => {
-        try {
-            const todos = getTaskTodosForDisplay(taskId);
-            return { status: 'ok', data: todos };
-        } catch (err) {
-            return { status: 'error', message: toErrorMessage(err) };
-        }
-    });
-    ipcMain.handle('taskManager:getGoalStatus', async (_event, taskId) => {
-        return guiGoalOperations.getGoalStatus(taskId);
-    });
-    ipcMain.handle('taskManager:createGoal', async (_event, taskId, objective) => {
-        return guiGoalOperations.createGoal(taskId, objective);
-    });
-    ipcMain.handle('taskManager:editGoal', async (_event, taskId, objective, options) => {
-        return guiGoalOperations.editGoal(taskId, objective, options);
-    });
-    ipcMain.handle('taskManager:addGoalSupplement', async (_event, taskId, details) => {
-        return guiGoalOperations.addGoalSupplement(taskId, details);
-    });
-    ipcMain.handle('taskManager:pauseGoal', async (_event, taskId) => {
-        return guiGoalOperations.pauseGoal(taskId);
-    });
-    ipcMain.handle('taskManager:resumeGoal', async (_event, taskId) => {
-        return guiGoalOperations.resumeGoal(taskId);
-    });
-    ipcMain.handle('taskManager:clearGoal', async (_event, taskId) => {
-        return guiGoalOperations.clearGoal(taskId);
-    });
-    ipcMain.handle('taskManager:subscribeTaskUpdate', (event, taskId, fromTaskView = false) => {
-        const { task, corrupted } = globalState.taskManagerState.getTaskLoadResult(taskId);
-        if (task === undefined) {
-            return { status: 'error', message: `task ${taskId} not found` };
-        }
-        if (corrupted) {
-            return { status: 'error', code: 'TASK_CORRUPTED', message: t('task.corrupted.detail', { taskId }) };
-        }
-
-        if (!event.senderFrame) {
-            return { status: 'error', message: 'sender frame not found' };
-        }
-
-        const subscriber = new ElectronTaskUpdateSubscriber(event.senderFrame);
-        subscriber.keepsTaskMemoryLoaded = fromTaskView === true;
-        if (subscriber.keepsTaskMemoryLoaded) {
-            globalState.taskManagerState.cancelBackgroundTaskMemoryRelease(task);
-        }
-        return { status: 'ok', data: task.addSubscriber(subscriber) };
-    });
-    ipcMain.handle('taskManager:unsubscribeTaskUpdate', (event, taskId, subscriptionId) => {
-        const task = globalState.taskManagerState.peekTask(taskId);
-        if (task === undefined) {
-            return { status: 'error', message: `task ${taskId} not found` };
-        }
-
-        const subscriber = task.subscribers.find((candidate) => candidate.subscription_id === subscriptionId);
-        if (
-            !(subscriber instanceof ElectronTaskUpdateSubscriber) ||
-            !event.senderFrame ||
-            !isTaskSubscriberFrame(subscriber, event.senderFrame)
-        ) {
-            return { status: 'ok', data: false };
-        }
-        const removed = task.removeSubscriber(subscriptionId);
-        if (subscriber.keepsTaskMemoryLoaded && removed && !task.hasTaskViewSubscriber) {
-            try {
-                globalState.taskManagerState.requestTaskMemoryRelease(task);
-            } catch (error) {
-                logger.warn(`Failed to release task ${taskId} after view unsubscribe: ${error}`);
-            }
-        }
-        return { status: 'ok', data: removed };
-    });
-
-    ipcMain.handle('taskManager:getTaskList', (_event) => {
-        return { status: 'ok', data: globalState.taskManagerState.getTaskList() };
-    });
-    ipcMain.handle('taskManager:subscribeTaskListUpdate', (event) => {
-        if (!event.senderFrame) {
-            return { status: 'error', message: 'sender frame not found' };
-        }
-        const subscriber = new ElectronTaskManagerUpdateSubscriber(event.senderFrame);
-        return { status: 'ok', data: globalState.taskManagerState.addSubscriber(subscriber) };
-    });
-    ipcMain.handle('taskManager:unsubscribeTaskListUpdate', (_event, subscriptionId) => {
-        return { status: 'ok', data: globalState.taskManagerState.removeSubscriber(subscriptionId) };
-    });
-    ipcMain.on('taskManager:unsubscribeTaskListUpdate', (_event, subscriptionId) => {
-        globalState.taskManagerState.removeSubscriber(subscriptionId);
-    });
-    ipcMain.handle('taskManager:attachToolset', async (event, taskId, toolsetObject) => {
-        if (!event.senderFrame) {
-            return { status: 'error', message: 'sender frame not found' };
-        }
-        const senderFrame = event.senderFrame;
-
-        const task = globalState.taskManagerState.getTask(taskId);
-        if (task === undefined) {
-            return { status: 'error', message: `task ${taskId} not found` };
-        }
-
-        const toolset = BaseToolset.fromJSON(toolsetObject);
-        for (const tool of toolset.tools.values()) {
-            tool.setExecutor(async (args) => {
-                const toolCallId = crypto.randomUUID();
-                type RendererToolCallResult = { status: 'ok'; data: string } | { status: 'error'; message?: string };
-
-                const result = await new Promise<RendererToolCallResult>((resolve, _reject) => {
-                    const timeout = setTimeout(() => {
-                        ipcMain.removeAllListeners(`taskManager:reportToolCallResult:${toolCallId}`);
-                        resolve({ status: 'error', message: `Renderer tool ${tool.name} timed out (60s)` });
-                    }, 60_000);
-
-                    ipcMain.once(
-                        `taskManager:reportToolCallResult:${toolCallId}`,
-                        (_event, result: RendererToolCallResult) => {
-                            clearTimeout(timeout);
-                            resolve(result);
-                        }
-                    );
-                    const sent = safeSendToWebFrame(
-                        senderFrame,
-                        `taskManager:callTool`,
-                        taskId,
-                        toolCallId,
-                        toolset.name,
-                        tool.name,
-                        args
-                    );
-                    if (!sent) {
-                        clearTimeout(timeout);
-                        ipcMain.removeAllListeners(`taskManager:reportToolCallResult:${toolCallId}`);
-                        resolve({ status: 'error', message: `Renderer tool ${tool.name} target frame unavailable` });
-                    }
-                });
-
-                if (result.status === 'error') {
-                    throw new Error(result.message || 'Renderer tool execution failed');
-                }
-                return result.data;
-            });
-        }
-
-        await task.attachToolset(toolset);
-        return { status: 'ok' };
-    });
-    ipcMain.handle('taskManager:setSystemPrompt', (event, taskId, prompt) => {
-        const task = globalState.taskManagerState.getTask(taskId);
-        if (task === undefined) {
-            return { status: 'error', message: `task ${taskId} not found` };
-        }
-        task.agentId = undefined;
-        task.setSystemPrompt(prompt);
-    });
-    async function setTaskExecutionNode(taskId: string, nodeId?: string | null) {
-        const task = globalState.taskManagerState.getTask(taskId);
-        if (task === undefined) {
-            return { status: 'error', message: `task ${taskId} not found` };
-        }
-        const result = await applyTaskExecutionNode(task, nodeId);
-        if (result.status !== 'ok') return result;
-        return result;
+        return result.status === 'ok' && typeof result.data === 'string' ? result.data : undefined;
     }
-    ipcMain.handle('node:listExecutionNodes', async () => {
-        return { status: 'ok', data: listExecutionNodes() };
-    });
-    ipcMain.handle('node:setTaskExecutionNode', async (_event, taskId, nodeId) => {
-        return await setTaskExecutionNode(taskId, nodeId);
-    });
-    ipcMain.handle('node:setDefaultExecutionNode', async (_event, nodeId: string | null, label?: string) => {
-        globalState.setDefaultExecutionNode(nodeId ?? '', label ?? '');
-        return { status: 'ok' };
-    });
-    ipcMain.handle('node:getDefaultExecutionNode', async () => {
-        return {
-            status: 'ok',
-            data: {
-                nodeId: globalState.getDefaultExecutionNodeId(),
-                label: globalState.getDefaultExecutionNodeLabel()
-            }
-        };
-    });
-    ipcMain.handle('taskManager:getAttachmentFileSupport', () => {
-        return { status: 'ok', data: getAttachmentFileSupport() };
-    });
-    ipcMain.handle('taskManager:steerMessage', (_event, taskId, details) => {
-        const task = globalState.taskManagerState.getTask(taskId);
-        if (!task) return { status: 'error', code: 'not_found', messageKey: 'chat.steer.notFound' };
-        if (
-            typeof details?.message !== 'string' ||
-            typeof details?.inputId !== 'string' ||
-            typeof details?.expectedTurnId !== 'string'
-        ) {
-            return { status: 'error', code: 'invalid_input', messageKey: 'chat.steer.invalid' };
-        }
-        return task.steerUserMessage(details.message, {
-            inputId: details.inputId,
-            expectedTurnId: details.expectedTurnId,
-            ...(Array.isArray(details.attachedImages) ? { imageDataUris: details.attachedImages } : {}),
-            ...(Array.isArray(details.attachedFilePaths) ? { attachedFilePaths: details.attachedFilePaths } : {})
-        });
-    });
-    ipcMain.handle('taskManager:removeReturnedInput', (_event, taskId, inputId) => {
-        const task = globalState.taskManagerState.getTask(taskId);
-        if (!task || typeof inputId !== 'string') return { status: 'error', message: t('chat.steer.invalid') };
-        if (!task.removeReturnedUserInput(inputId)) return { status: 'error', message: t('chat.steer.invalid') };
-        return { status: 'ok' };
-    });
-    ipcMain.handle('taskManager:removePendingUserInput', (_event, taskId, inputId) => {
-        const task = globalState.taskManagerState.getTask(taskId);
-        if (!task || typeof inputId !== 'string') return { status: 'error', message: t('chat.steer.invalid') };
-        // 已注入消费或不存在时返回 error，renderer 据此放弃本地乐观更新
-        if (!task.removePendingUserInput(inputId)) return { status: 'error', message: t('chat.steer.invalid') };
-        return { status: 'ok' };
-    });
-    ipcMain.handle('taskManager:movePendingUserInputToFront', (_event, taskId, inputId) => {
-        const task = globalState.taskManagerState.getTask(taskId);
-        if (!task || typeof inputId !== 'string') return { status: 'error', message: t('chat.steer.invalid') };
-        task.movePendingUserInputToFront(inputId);
-        return { status: 'ok' };
-    });
-    ipcMain.handle('taskManager:submitMessage', async (_event, taskId, details) => {
-        return submitGuiTaskMessage(globalState.taskManagerState, taskId, details);
-    });
-    ipcMain.handle('taskManager:continueFromMessage', async (_event, taskId, messageId) => {
-        return continueGuiTaskFromMessage(globalState.taskManagerState, taskId, messageId);
-    });
-    ipcMain.handle('taskManager:rewindToUserMessage', async (_event, taskId, messageId, options) => {
-        const task = globalState.taskManagerState.getTask(taskId);
-        if (task === undefined) {
-            return { status: 'error', message: `task ${taskId} not found` };
-        }
-        try {
-            const result = await task.withTaskMemoryRetained(() =>
-                task.rewindToUserMessage(messageId, {
-                    resubmit: options?.resubmit === true,
-                    source: options?.source,
-                    overrideMessageText: options?.overrideMessageText
-                })
-            );
-            return { status: 'ok', data: result };
-        } catch (err: any) {
-            return { status: 'error', message: err?.message || String(err) };
-        }
-    });
-    ipcMain.handle('taskManager:setTaskModel', async (_event, taskId, modelAlias, reasoningEffort) => {
-        const task = globalState.taskManagerState.getTask(taskId);
-        if (task === undefined) {
-            return { status: 'error', message: `task ${taskId} not found` };
-        }
-        return setTaskModel(task, modelAlias, reasoningEffort);
-    });
-    ipcMain.handle('taskManager:stopTask', async (_event, taskId) => {
-        return guiGoalOperations.stopTask(taskId);
-    });
-    ipcMain.handle('taskManager:interruptForNewMessage', async (event, taskId) => {
-        const task = globalState.taskManagerState.getTask(taskId);
-        if (task === undefined) {
-            return { status: 'error', message: `task ${taskId} not found` };
-        }
-        // 必须等移交后台完成再返回：GUI 紧接着就会提交新消息，
-        // 上下文里此刻必须是"命令仍在后台运行"，而不是"任务已停止"
-        try {
-            await task.interruptForNewMessage();
-        } catch (error) {
-            // 中断流程出错不能连累用户的新消息：GUI 收到 reject 会直接放弃提交，
-            // 用户刚输入的内容就只能留在队列里等下一次机会
-            logger.error(`taskManager:interruptForNewMessage failed for task ${taskId}: ${String(error)}`);
-        }
-        return { status: 'ok' };
-    });
-    ipcMain.handle('taskManager:skipRetryDelay', (event, taskId) => {
-        const task = globalState.taskManagerState.getTask(taskId);
-        if (task === undefined) {
-            return { status: 'error', message: `task ${taskId} not found` };
-        }
-        task.skipRetryDelay();
-        return { status: 'ok' };
-    });
-    // session memory 渲染缓存
-    ipcMain.handle('taskManager:getSessionMemory', async (event, taskId) => {
-        try {
-            return { status: 'ok', data: await readTaskSessionMemoryForDisplay(taskId, sessionMemoryRenderCache) };
-        } catch {
-            return { status: 'ok', data: null };
-        } finally {
-            // The disk read may finish after the view's task has been swapped out or deleted.
-            if (!globalState.taskManagerState.peekTask(taskId)?._fullyLoaded) sessionMemoryRenderCache.delete(taskId);
-        }
-    });
-    ipcMain.handle('taskManager:getTaskChanges', async (event, taskId) => {
-        const task = globalState.taskManagerState.getTask(taskId);
-        if (task === undefined) {
-            return { status: 'error', message: `task ${taskId} not found` };
-        }
-        try {
-            const changes = task.getTaskChanges();
-            return { status: 'ok', data: changes };
-        } catch (err: any) {
-            return { status: 'error', message: err?.message || String(err) };
-        }
-    });
-    ipcMain.handle('taskManager:getModelContextSize', async (event, modelAlias) => {
-        return { status: 'ok', data: await resolveTaskModelContextSize(modelAlias) };
-    });
-    // 检查文件是否存在
-    ipcMain.handle('fs:fileExists', async (event, filePath) => {
-        try {
-            const exists = fs.existsSync(filePath);
-            return { status: 'ok', data: exists };
-        } catch (error: any) {
-            logger.error('checking file exists failed', error);
-            return { status: 'error', message: error.message };
-        }
-    });
-    ipcMain.handle('fs:trashItem', async (event, itemPath) => {
-        try {
-            await getPlatform().trashItem(path.resolve(itemPath));
-            return { status: 'ok', data: true };
-        } catch (error: any) {
-            logger.error('trashing item failed', error);
-            return { status: 'error', message: error.message };
-        }
-    });
-    ipcMain.handle('fs:showItemInFolder', async (_event, filePath) => {
-        try {
-            await getPlatform().showItemInFolder(filePath);
-            return { status: 'ok' };
-        } catch (error: any) {
-            logger.error('showing item in folder failed', error);
-            return { status: 'error', message: error.message };
-        }
-    });
-    // 打开各平台的回收站（Windows 系统回收站窗口；macOS/Linux/OpenHarmony 打开回收站目录）
-    ipcMain.handle('fs:openTrash', async () => {
-        try {
-            await openSystemTrash();
-            return { status: 'ok' };
-        } catch (error: any) {
-            logger.error('opening trash failed', error);
-            return { status: 'error', message: error.message };
-        }
-    });
-    // 显示保存文件对话框
-    ipcMain.handle('dialog:saveFile', async (event, options) => {
-        try {
-            const result = await dialog.showSaveDialog(globalMainWindow!, options);
-            return { status: 'ok', data: result };
-        } catch (error: any) {
-            logger.error('showing save dialog failed', error);
-            return { status: 'error', message: error.message };
-        }
-    });
-    ipcMain.handle('taskManager:exportTask', async (event, taskId, filePath) => {
-        const task = globalState.taskManagerState.getTask(taskId);
-        if (task === undefined) {
-            return { status: 'error', message: `task ${taskId} not found` };
-        }
-        try {
-            await task.withTaskMemoryRetained(() => exportTaskToHtml(task, filePath));
-            return { status: 'ok', data: filePath };
-        } catch (error: any) {
-            logger.error('exporting task failed', error);
-            return { status: 'error', message: error.message };
-        }
-    });
-    ipcMain.handle('taskManager:exportTaskToHtml', async (event, taskId) => {
-        const task = globalState.taskManagerState.getTask(taskId);
-        if (task === undefined) {
-            return { status: 'error', message: `task ${taskId} not found` };
-        }
-        try {
-            // 直接生成 HTML 内容，不写入文件。
-            const htmlContent = await task.withTaskMemoryRetained(() => generateTaskHtml(task));
-            return { status: 'ok', data: htmlContent };
-        } catch (error: any) {
-            logger.error('exporting task failed', error);
-            return { status: 'error', message: error.message };
-        }
-    });
-    // 保存 renderer 侧生成的任务导出 HTML（内联字体后写盘）
-    ipcMain.handle('taskManager:saveExportHtml', async (event, filePath, html, fontUrls) => {
-        try {
-            await saveTaskExportHtml(filePath, html, fontUrls);
-            return { status: 'ok', data: filePath };
-        } catch (error: any) {
-            logger.error('saving export html failed', error);
-            return { status: 'error', message: error.message };
-        }
-    });
-    // 读取外置的工具结果原图（issue #341）：恢复任务时内存里只有缩略图，
-    // 点击查看大图等显式消费场景才通过本通道从磁盘按需加载
-    ipcMain.handle('taskManager:readExternalizedImage', async (_event, taskId, relativePath) => {
-        if (typeof taskId !== 'string' || taskId.length === 0 || typeof relativePath !== 'string') {
-            return { status: 'error', message: 'invalid externalized image request' };
-        }
-        try {
-            return { status: 'ok', data: await readExternalizedImageFile(taskId, relativePath) };
-        } catch (error: any) {
-            return { status: 'error', message: error?.message || String(error) };
-        }
-    });
-    // 将任务的 .task.json 导出到用户选择的路径
-    ipcMain.handle('taskManager:exportTaskJson', async (event, taskId, filePath) => {
-        const task = globalState.taskManagerState.getTask(taskId);
-        if (task === undefined) {
-            return { status: 'error', message: `task ${taskId} not found` };
-        }
-        try {
-            await task.withTaskMemoryRetained(() => exportTaskJsonToFile(task, filePath));
-            return { status: 'ok', data: filePath };
-        } catch (error: any) {
-            logger.error('exporting task json failed', error);
-            return { status: 'error', message: error.message };
-        }
+
+    registerInspirationIntegration({
+        ipcMain,
+        createTask: (workspace, taskName) => createInspirationTask(workspace, taskName)
     });
 };
-
-/** Shared regular-file validation and metadata for content reads and size-only queries. */
-async function readFileMetadata(filePath: string): Promise<{ systemPath: string; size: number }> {
-    if (typeof filePath !== 'string' || !filePath) throw new Error('filePath is required');
-    const systemPath = filePath.replace(/\//g, path.sep);
-    const stats = await fs.promises.stat(systemPath);
-    if (!stats.isFile()) throw new Error('not a file');
-    return { systemPath, size: stats.size };
-}
-
-async function readChatImage(filePath: string, mimeType: string): Promise<string | undefined> {
-    const file = await fsPromises.open(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
-    try {
-        const stat = await file.stat();
-        if (!stat.isFile() || stat.size > 20 * 1024 * 1024) return;
-
-        // Read one extra byte to detect a file growing after the size check.
-        const bytes = Buffer.allocUnsafe(stat.size + 1);
-        let offset = 0;
-        while (offset < bytes.length) {
-            const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
-            if (!bytesRead) break;
-            offset += bytesRead;
-        }
-        if (offset !== stat.size) return;
-
-        const image = bytes.subarray(0, offset);
-        const dimensions = readImageDimensions(image, mimeType);
-        if (!dimensions?.width || !dimensions.height || dimensions.width * dimensions.height > 100_000_000) return;
-        return `data:${mimeType};base64,${image.toString('base64')}`;
-    } finally {
-        await file.close();
-    }
-}
 
 const registerFSAPIHandlers = () => {
-    const fileWatchService = new FileWatchService();
-    type WatchedFile = { subscription?: Pick<FileWatchSubscription, 'dispose'> };
-    // 每个窗口保存自己的订阅，最后一个订阅关闭时一并移除窗口清理回调。
-    const fileWatchOwners = new Map<WebContents, { files: Map<string, WatchedFile>; dispose: () => void }>();
-
-    const stopFileWatch = (sender: WebContents, id: string): void => {
-        const owner = fileWatchOwners.get(sender);
-        if (!owner) return;
-        owner.files.get(id)?.subscription?.dispose();
-        owner.files.delete(id);
-        if (owner.files.size === 0) owner.dispose();
-    };
-
-    ipcMain.handle('fs:watchFile', async (event, id: string, filePath: string, directory = false) => {
-        const sender = event.sender;
-        if (sender.isDestroyed() || event.senderFrame !== sender.mainFrame) {
-            throw new Error('File watch requires the main frame');
-        }
-        if (typeof id !== 'string' || !id || typeof filePath !== 'string' || !filePath) {
-            throw new Error('Invalid file watch request');
-        }
-        stopFileWatch(sender, id);
-        let owner = fileWatchOwners.get(sender);
-        if (!owner) {
-            const files = new Map<string, WatchedFile>();
-            const dispose = (): void => {
-                for (const file of files.values()) file.subscription?.dispose();
-                files.clear();
-                fileWatchOwners.delete(sender);
-                sender.removeListener('destroyed', dispose);
-                sender.removeListener('did-start-navigation', onNavigation);
-            };
-            const onNavigation = (_event: unknown, _url: string, inPlace: boolean, isMainFrame: boolean): void => {
-                if (isMainFrame && !inPlace) dispose();
-            };
-            owner = { files, dispose };
-            fileWatchOwners.set(sender, owner);
-            sender.once('destroyed', dispose);
-            sender.on('did-start-navigation', onNavigation);
-        }
-
-        // 先登记再等待注册：关闭文件/窗口后才返回的句柄，也必须立即释放。
-        const files = owner.files;
-        const file: WatchedFile = {};
-        files.set(id, file);
-        try {
-            const notify = (change?: unknown): void => {
-                if (files.get(id) === file) safeSendToWebContents(sender, 'fs:fileChanged', id, change);
-            };
-            if (directory === true) {
-                const watcher = fs.watch(path.resolve(filePath), () => notify());
-                file.subscription = { dispose: () => watcher.close() };
-                watcher.on('error', () => {
-                    notify();
-                    if (files.get(id) === file) stopFileWatch(sender, id);
-                });
-            } else {
-                file.subscription = await fileWatchService.watch(filePath, notify);
-            }
-            if (files.get(id) !== file) file.subscription.dispose();
-        } catch (error) {
-            if (files.get(id) === file) stopFileWatch(sender, id);
-            throw error;
-        }
-    });
-    ipcMain.on('fs:unwatchFile', (event, id: string) => {
-        if (!event.sender.isDestroyed() && event.senderFrame === event.sender.mainFrame) {
-            stopFileWatch(event.sender, id);
-        }
-    });
-    app.once('will-quit', () => {
-        for (const owner of fileWatchOwners.values()) owner.dispose();
-        fileWatchService.dispose();
-    });
-    (ipcMain.handle('fs:searchFilesByKeyword', async (event, keyword) => {
-        try {
-            const result = await FSService.searchFilesByKeyword(keyword);
-            return { status: 'ok', data: result };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    }),
-        ipcMain.handle('fs:openFile', async (event, filePath) => {
-            if (!filePath) {
-                return { status: 'error', message: `file path is required, ${filePath} given` };
-            }
-            await getPlatform().openPath(filePath);
-            return { status: 'ok' };
-        }));
-    const selectFiles = async () => {
-        const { canceled, filePaths } = await dialog.showOpenDialog({
-            title: t('main.dialog.openFile'),
-            properties: ['openFile', 'multiSelections'] // 允许选文件、允许多选
-        });
-        return canceled ? [] : filePaths;
-    };
-    // 将 Windows 路径的反斜杠统一替换为正斜杠，保持前后端一致
-    const toRendererPath = (filePath: string) => filePath.replace(/\\/g, '/');
-    ipcMain.handle('fs:dialog-open', async () => (await selectFiles()).map(toRendererPath));
-    ipcMain.handle('fs:dialog-open-chat-attachments', async (event) => {
-        if (event.sender.isDestroyed() || event.senderFrame !== event.sender.mainFrame) {
-            throw new Error('Chat attachment selection requires the main frame');
-        }
-
-        const filePaths: string[] = [];
-        const images: { name: string; dataUrl: string }[] = [];
-        const failedImageNames: string[] = [];
-        for (const filePath of await selectFiles()) {
-            const mimeType = getChatImageMimeType(path.extname(filePath).slice(1));
-            if (!mimeType) {
-                filePaths.push(toRendererPath(filePath));
-                continue;
-            }
-
-            const name = path.basename(filePath);
-            try {
-                const dataUrl = await readChatImage(filePath, mimeType);
-                if (dataUrl) {
-                    images.push({ name, dataUrl });
-                } else {
-                    failedImageNames.push(name);
-                }
-            } catch {
-                failedImageNames.push(name);
-            }
-        }
-        return { filePaths, images, failedImageNames };
-    });
-    ipcMain.handle('fs:dialog-open-directory', async () => {
-        const { canceled, filePaths } = await dialog.showOpenDialog({
-            title: t('main.dialog.openDirectory'),
-            properties: ['openDirectory']
-        });
-
-        if (canceled) {
-            return null;
-        } else {
-            return (filePaths[0] || '').replace(/\\/g, '/');
-        }
-    });
-    ipcMain.handle('fs:getPathType', async (event, filePath) => {
-        try {
-            // 将正斜杠路径转换回系统路径格式（Windows需要反斜杠）
-            const systemPath = filePath.replace(/\//g, path.sep);
-            const stats = await fs.promises.stat(systemPath);
-            if (stats.isFile()) {
-                return { status: 'ok', data: 'file' };
-            } else if (stats.isDirectory()) {
-                return { status: 'ok', data: 'directory' };
-            } else {
-                return { status: 'ok', data: null };
-            }
-        } catch (error: any) {
-            // 如果路径不存在或无法访问，返回null
-            if (error.code === 'ENOENT') {
-                return { status: 'ok', data: null };
-            }
-            return { status: 'error', message: error.message };
-        }
-    });
-
-    ipcMain.handle('fs:getFileSize', async (_event, filePath) => {
-        try {
-            const { size } = await readFileMetadata(filePath);
-            return { status: 'ok', data: size };
-        } catch (error) {
-            return { status: 'error', message: error instanceof Error ? error.message : String(error) };
-        }
-    });
-
-    // 列出目录内容（仅一层），用于工作空间文件浏览器的按需展开。
-    // 返回条目按：目录在前 + 名称不区分大小写排序。
-    ipcMain.handle('fs:listDirectory', async (_event, dirPath: string) => {
-        try {
-            return { status: 'ok', data: await listFileEntries(dirPath) };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    });
-
-    // 读取文本文件内容，用于工作空间预览/编辑面板。
-    // maxBytes <= 0 或未提供时不限制体积，直接读取全文。
-    ipcMain.handle('fs:readTextFile', async (_event, filePath: string, maxBytes?: number) => {
-        try {
-            return { status: 'ok', data: await readTextFile(filePath, maxBytes) };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    });
-
-    // 写入文本文件，供工作空间编辑器保存文件使用。
-    ipcMain.handle('fs:writeTextFile', async (_event, filePath: string, content: string) => {
-        try {
-            if (typeof filePath !== 'string' || filePath.length === 0) {
-                return { status: 'error', message: 'filePath is required' };
-            }
-            if (typeof content !== 'string') {
-                return { status: 'error', message: 'content must be a string' };
-            }
-            const systemPath = filePath.replace(/\//g, path.sep);
-            await fs.promises.writeFile(systemPath, content, 'utf8');
-            return { status: 'ok', data: true };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    });
-
-    // 将文件路径解析为规范化的绝对路径（使用正斜杠）。
-    // 支持：相对路径（基于工作空间根目录）、Windows 反斜杠、~ 展开、
-    // MSYS/WSL/沙箱视图盘符路径（/c/...、/mnt/c/...、/C/...）。
-    ipcMain.handle('fs:resolveFilePath', (_event, filePath: string) => {
-        try {
-            return {
-                status: 'ok',
-                data: resolveWorkspaceFilePath(filePath, Setting.getInstance().getEffectiveWorkspace())
-            };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    });
+    registerElectronFSHandlers(ipcMain);
 };
-
-/**
- * 给发往 renderer 的设置对象补上解析后的语言。
- * loadSettingObject 与 setting:changed 广播共用，保证两处字段形状一致。
- */
-const withResolvedLocale = (data: any) => ({
-    ...data,
-    resolved_locale: getLocale()
-});
 
 /**
  * 向所有窗口推送语言包瘦身快照（仅生效语言 + 回退语言的增量）。
@@ -2736,11 +1217,6 @@ function scheduleLocalePackSnapshotPush(): void {
 // 上次随 setting:changed 下发的生效语言；null 表示尚未广播过（首播必带快照基线）
 let lastBroadcastResolvedLocale: string | null = null;
 
-function rendererSettingsSnapshot(data = Setting.getInstance().getData(), view?: 'stored') {
-    const disabled = view !== 'stored' && getFeatureManager().isFeatureDisabled('experimental_features');
-    return withResolvedLocale(getRendererSettings(data, disabled));
-}
-
 function broadcastRendererSettings(): void {
     broadcastToAllWindows('setting:changed', rendererSettingsSnapshot());
 }
@@ -2767,522 +1243,21 @@ function broadcastSettingChangedToAllWindows(): void {
 }
 
 const registerSettingAPIHandlers = () => {
-    // 启动时按持久化配置同步调试日志级别（GUI 无 CLI 的 /debug 入口，靠设置项驱动）
-    setDebugMode(isDebugLogEnabled());
-
-    ipcMain.handle('setting:loadSettingSchema', () => {
-        try {
-            return { status: 'ok', data: Setting.getSettingJSONSchema() };
-        } catch (error: any) {
-            logger.error(`error loading setting schema`, error);
-            logger.error(error.stack);
-            return { status: 'error', message: error.message };
-        }
+    registerSettingHandlers(electronChannel, {
+        applyTheme: () => getMainThemeService().applyFromSettings(),
+        getPreferredSystemLanguages: getPreferredSystemLanguagesForLocale
     });
-    ipcMain.handle('setting:listShells', () => scanSupportedShells());
-    ipcMain.handle('setting:loadSettingObject', (_event, view?: 'stored') => {
-        return { status: 'ok', data: rendererSettingsSnapshot(Setting.getInstance().getData(), view) };
+    registerWorkspaceHandlers(electronChannel, {
+        getPreferredSystemLanguages: getPreferredSystemLanguagesForLocale
     });
-    // 语言包快照（与激活语言解耦，按 tag 组织）：preload 启动时拉取，
-    // 之后由 packsChanged 推送刷新。下发瘦身快照（仅生效语言 + 回退语言增量），
-    // 每个窗口与子 frame 各持一份副本，全量快照会让内存与克隆耗时按语言数膨胀
-    ipcMain.handle('locale:getLocalePacks', () => {
-        return { status: 'ok', data: getLocalePackStore().getSlimSnapshot(getLocale()) };
+    registerElectronWorkspaceHandlers(ipcMain, {
+        getMainWindow: () => globalMainWindow,
+        getPreferredSystemLanguages: getPreferredSystemLanguagesForLocale
     });
-
-    ipcMain.handle('model:checkVisionSupport', (_event, models) => {
-        if (!Array.isArray(models)) {
-            return {};
-        }
-        const result: Record<string, boolean> = {};
-        for (const m of models) {
-            if (m.alias && m.model_name) {
-                const vision = resolveModelVisionSupport(m);
-                if (vision !== undefined) {
-                    result[m.alias] = vision;
-                }
-                // 如果既无手动配置、内置表也查不到，默认悲观认为不支持视觉
-            }
-        }
-        return result;
+    registerElectronSettingHandlers(ipcMain, {
+        getMainWindow: () => globalMainWindow,
+        openLogViewFromTray
     });
-
-    // 查询每个模型的可用推理档位（alias → 存储值列表，含 '' 默认项）
-    ipcMain.handle('model:checkReasoningEfforts', (_event, models) => {
-        if (!Array.isArray(models)) {
-            return {};
-        }
-        const providers = Setting.getInstance().getData().providers;
-        const result: Record<string, string[]> = {};
-        for (const m of models) {
-            if (m.alias && m.model_name) {
-                const provider = providers.find((item) => item.name === m.provider_name);
-                result[m.alias] = resolveModelReasoningEfforts({
-                    model_name: m.model_name,
-                    base_url: provider?.base_url,
-                    provider_type: provider?.provider_type
-                });
-            }
-        }
-        return result;
-    });
-
-    ipcMain.handle('setting:saveSettingObject', async (_event, settingObject) => {
-        const data = getSettingsForSave(settingObject, Setting.getInstance().getData());
-        const result = await saveSettingObject(data, {
-            getPreferredSystemLanguages: getPreferredSystemLanguagesForLocale,
-            applyTheme: () => getMainThemeService().applyFromSettings()
-        });
-        // setting:changed 广播由 Setting.afterSetDataCallbacks 统一负责（含 resolved_locale），
-        // 这里不再重复广播，避免每个 renderer 窗口每次保存收到两遍。
-        return result.status === 'ok' ? { ...result, data: rendererSettingsSnapshot(result.data) } : result;
-    });
-    ipcMain.handle('quickpass:import', async (_event, quickpass) => {
-        return importQuickPassConfiguration(quickpass, {
-            getPreferredSystemLanguages: getPreferredSystemLanguagesForLocale
-        });
-    });
-    ipcMain.handle('quickpass:isQuickPass', (event, text) => {
-        try {
-            return { status: 'ok', data: QuickPassHelper.isQuickPass(text) };
-        } catch {
-            return { status: 'ok', data: false };
-        }
-    });
-    ipcMain.handle('quickpass:exportBase', () => {
-        try {
-            const quickpass = QuickPassHelper.exportBaseConfig();
-            return { status: 'ok', data: quickpass };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    });
-    ipcMain.handle('quickpass:exportAll', () => {
-        try {
-            const quickpass = QuickPassHelper.exportAllConfig();
-            return { status: 'ok', data: quickpass };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    });
-    ipcMain.handle('setting:getProviderTemplates', () => {
-        return { status: 'ok', data: PROVIDER_TEMPLATES };
-    });
-    ipcMain.handle('setting:openExternal', async (_event, url: string) => {
-        try {
-            const parsed = new URL(String(url));
-            if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-                throw new Error('invalid_protocol');
-            }
-            await getPlatform().openExternal(parsed.toString());
-            return { status: 'ok' };
-        } catch (error: any) {
-            return { status: 'error', message: error?.message || String(error) };
-        }
-    });
-    ipcMain.handle('modelauth:listProviders', async () => {
-        try {
-            await initializePluginHost();
-            return { status: 'ok', data: await modelAuthService.listProviders() };
-        } catch (error: any) {
-            return { status: 'error', message: error?.message || String(error) };
-        }
-    });
-    ipcMain.handle('modelauth:startLogin', async (_event, providerId: string, methodId: string) => {
-        try {
-            await initializePluginHost();
-            return { status: 'ok', data: await modelAuthService.startLogin(providerId, methodId) };
-        } catch (error: any) {
-            return { status: 'error', message: error?.message || String(error) };
-        }
-    });
-    ipcMain.handle('modelauth:pollLogin', async (_event, flowId: string) => {
-        try {
-            return { status: 'ok', data: await modelAuthService.pollLogin(flowId) };
-        } catch (error: any) {
-            return { status: 'error', message: error?.message || String(error) };
-        }
-    });
-    ipcMain.handle('modelauth:cancelLogin', async (_event, flowId: string) => {
-        try {
-            await modelAuthService.cancelLogin(flowId);
-            return { status: 'ok' };
-        } catch (error: any) {
-            return { status: 'error', message: error?.message || String(error) };
-        }
-    });
-    ipcMain.handle('modelauth:logout', async (_event, providerId: string) => {
-        try {
-            await initializePluginHost();
-            await modelAuthService.logout(providerId);
-            return { status: 'ok' };
-        } catch (error: any) {
-            return { status: 'error', message: error?.message || String(error) };
-        }
-    });
-    ipcMain.handle('setting:getGatewayHostOptions', () => {
-        return { status: 'ok', data: listGatewayListenHostOptions() };
-    });
-    ipcMain.handle(
-        'setting:verifyModel',
-        async (
-            event,
-            { base_url, api_key, provider_type, model_name, model_type, custom_headers, no_proxy, no_ssl }
-        ) => {
-            try {
-                const instance = new ModelInstance(
-                    model_name,
-                    base_url,
-                    api_key,
-                    !!no_proxy,
-                    !!no_ssl,
-                    '',
-                    undefined,
-                    undefined,
-                    undefined,
-                    false,
-                    custom_headers,
-                    provider_type,
-                    model_type === 'embedding' ? 'embedding' : 'chat'
-                );
-                if (instance.getModelType() === 'embedding') {
-                    await LLM.verifyEmbeddingModel(instance);
-                } else {
-                    await LLM.verifyModel(instance);
-                }
-                return { status: 'ok', data: true };
-            } catch (error: any) {
-                return { status: 'error', message: error.message || String(error) };
-            }
-        }
-    );
-    ipcMain.handle(
-        'setting:fetchProviderModels',
-        async (_event, { base_url, api_key, provider_type, no_proxy, no_ssl }) => {
-            return TelemetryOperationRegistry.aroundOperation(new TelemetryOperation('llm.list_models'), async () => {
-                try {
-                    const names = await fetchProviderModelNames(
-                        { base_url, api_key, provider_type, no_proxy: !!no_proxy, no_ssl: !!no_ssl },
-                        fetchModelUrl
-                    );
-                    return { status: 'ok', data: names };
-                } catch (error: unknown) {
-                    const message =
-                        error instanceof Error && /^MODEL_LIST_(HTTP_\d+|INVALID)$/.test(error.message)
-                            ? error.message
-                            : 'MODEL_LIST_FAILED';
-                    return { status: 'error', message };
-                }
-            });
-        }
-    );
-    ipcMain.handle('workspace:getEffectiveWorkspace', () => {
-        try {
-            const workspace = Setting.getInstance().getEffectiveWorkspace();
-            return { status: 'ok', data: workspace };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    });
-    ipcMain.handle('workspace:openWorkspaceDirectory', async () => {
-        try {
-            const workspace = Setting.getInstance().getEffectiveWorkspace();
-            await getPlatform().openPath(workspace);
-            return { status: 'ok' };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    });
-    ipcMain.handle('workspace:selectWorkspaceDirectory', async () => {
-        try {
-            const result = await dialog.showOpenDialog(globalMainWindow!, {
-                title: t('main.dialog.selectWorkspaceDirectory'),
-                properties: ['openDirectory']
-            });
-            if (result.canceled || result.filePaths.length === 0) {
-                return { status: 'ok', data: null };
-            }
-            const selectedPath = result.filePaths[0].replace(/\\/g, '/');
-            await applyWorkspaceSelection(selectedPath, {
-                getPreferredSystemLanguages: getPreferredSystemLanguagesForLocale
-            });
-            return { status: 'ok', data: selectedPath };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    });
-    ipcMain.handle('workspace:pickDirectoryDialog', async (_event, currentPath?: string) => {
-        try {
-            const initialPath =
-                typeof currentPath === 'string' && path.isAbsolute(currentPath)
-                    ? path.normalize(currentPath)
-                    : undefined;
-            const stat = initialPath ? await fsPromises.stat(initialPath).catch(() => undefined) : undefined;
-            const result = await dialog.showOpenDialog(globalMainWindow!, {
-                title: t('main.dialog.selectWorkspaceDirectory'),
-                defaultPath: stat?.isDirectory() ? initialPath : undefined,
-                properties: ['openDirectory', 'createDirectory']
-            });
-            if (result.canceled || result.filePaths.length === 0) {
-                return { status: 'ok', data: null };
-            }
-            const selectedPath = result.filePaths[0].replace(/\\/g, '/');
-            return { status: 'ok', data: selectedPath };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    });
-    ipcMain.handle('workspace:setWorkspaceDirectory', async (_event, selectedPath: string) => {
-        try {
-            await applyWorkspaceSelection(selectedPath, {
-                getPreferredSystemLanguages: getPreferredSystemLanguagesForLocale
-            });
-            return { status: 'ok', data: selectedPath };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    });
-    ipcMain.handle('workspace:getRecentWorkspaces', () => {
-        try {
-            return { status: 'ok', data: Setting.getInstance().getRecentWorkspaces() };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    });
-    ipcMain.handle('workspace:removeRecentWorkspace', (_event, workspacePath: string) => {
-        try {
-            Setting.getInstance().removeRecentWorkspace(workspacePath);
-            return { status: 'ok' };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    });
-    // 获取 Windows 盘符列表
-    ipcMain.handle('workspace:listDrives', async () => {
-        try {
-            const drives = await getWindowsDrives();
-            return { status: 'ok', data: drives };
-        } catch (error: any) {
-            console.error('Failed to list drives:', error);
-            return { status: 'ok', data: [] };
-        }
-    });
-    ipcMain.handle(
-        'workspace:listDirectory',
-        async (
-            _event,
-            dirPath: string,
-            opts?: { includeFiles?: boolean; extensions?: string[]; showHidden?: boolean }
-        ) => {
-            try {
-                // 支持虚拟根目录路径（用于 Windows 盘符浏览）
-                if (dirPath === '{DRIVE_ROOT}') {
-                    if (process.platform === 'win32') {
-                        const drives = await getWindowsDrives();
-                        return { status: 'ok', data: drives };
-                    } else {
-                        dirPath = '/';
-                    }
-                }
-                // 支持虚拟根目录路径（用于 OpenHarmony 家目录 + 应用沙箱）
-                if (dirPath === '{OH_ROOT}') {
-                    if ((process.platform as string) === 'openharmony') {
-                        const runtime = getHarmonyRuntimeEnvironment();
-                        return {
-                            status: 'ok',
-                            data: runtime
-                                ? getHarmonyBrowseRoots(runtime).map((root) => ({
-                                      name: root.kind === 'userHome' ? '家目录' : '应用沙箱',
-                                      path: root.path,
-                                      isDirectory: true
-                                  }))
-                                : []
-                        };
-                    } else {
-                        dirPath = '/';
-                    }
-                }
-
-                return { status: 'ok', data: await listWorkspaceEntries(dirPath, opts) };
-            } catch (error: any) {
-                return { status: 'ok', data: [] };
-            }
-        }
-    );
-    ipcMain.handle('workspace:renameEntry', async (_event, oldPath: string, newName: string) => {
-        try {
-            const dir = path.dirname(oldPath);
-            const newPath = path.join(dir, newName).replace(/\\/g, '/');
-            await fsPromises.rename(oldPath, newPath);
-            return { status: 'ok', data: newPath };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    });
-    ipcMain.handle('workspace:createDirectory', async (_event, parentPath: string, dirName: string) => {
-        try {
-            const newPath = path.join(parentPath, dirName).replace(/\\/g, '/');
-            await fsPromises.mkdir(newPath, { recursive: false });
-            return { status: 'ok', data: newPath };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    });
-    ipcMain.handle('workspace:deleteEntry', async (_event, entryPath: string) => {
-        try {
-            const stat = await fsPromises.stat(entryPath);
-            if (stat.isDirectory()) {
-                await fsPromises.rm(entryPath, { recursive: true, force: true });
-            } else {
-                await fsPromises.unlink(entryPath);
-            }
-            return { status: 'ok' };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    });
-    (ipcMain.handle('setting:openDevTools', () => {
-        if (globalMainWindow === null) {
-            return { status: 'error', message: 'main window not found' };
-        }
-        globalMainWindow.webContents.openDevTools();
-        return { status: 'ok' };
-    }),
-        ipcMain.handle('setting:isFullscreen', () => {
-            if (globalMainWindow === null) {
-                return { status: 'error', message: 'main window not found' };
-            }
-            return { status: 'ok', data: globalMainWindow.isFullScreen() };
-        }),
-        ipcMain.handle('setting:setFullscreen', (_event, fullscreen: boolean) => {
-            if (globalMainWindow === null) {
-                return { status: 'error', message: 'main window not found' };
-            }
-            globalMainWindow.setFullScreen(!!fullscreen);
-            return { status: 'ok', data: globalMainWindow.isFullScreen() };
-        }),
-        ipcMain.handle('setting:openConfigDirectory', async () => {
-            try {
-                const configDir = getOpendeskDirectory();
-                await getPlatform().openPath(configDir);
-                return { status: 'ok' };
-            } catch (error: any) {
-                return { status: 'error', message: error.message };
-            }
-        }),
-        ipcMain.handle('setting:openLogWindow', () => {
-            openLogViewFromTray();
-            return { status: 'ok' };
-        }),
-        ipcMain.handle('setting:getLogContent', () => {
-            return { status: 'ok', data: converter.toHtml(LogStream.getStream().getContent()) };
-        }));
-    ipcMain.handle('setting:getLogEntries', (_event: any, options: any) => {
-        return { status: 'ok', data: LogStream.getStream().getEntries(options || {}) };
-    });
-    // 用户反馈上报：在 main 侧读取日志/任务文件并经 Platform fetch 提交，
-    // 以继承代理与 no_ssl 配置，同时规避 renderer file:// 跨源的 CORS 限制。
-    ipcMain.handle('feedback:submit', async (_event: any, submission: any) => {
-        try {
-            const result = await submitFeedback(
-                {
-                    type: submission?.type,
-                    content: String(submission?.content ?? ''),
-                    includeSystemLog: submission?.includeSystemLog === true,
-                    includeTaskJson: submission?.includeTaskJson === true,
-                    taskId: typeof submission?.taskId === 'string' ? submission.taskId : null
-                },
-                {
-                    fetchImpl: (input, init) => getPlatform().fetch(input as string | URL, init),
-                    resolveLogPath: () => path.join(getLogDirectory(), getLogFilename()),
-                    resolveTaskPath: (taskId) => path.join(getTaskDirectory(), `${taskId}.json`),
-                    onWarn: (message) => logger.warn(message),
-                    onInfo: (message) => logger.info(message)
-                }
-            );
-            return result.ok
-                ? { status: 'ok', data: { id: result.id ?? null } }
-                : { status: 'error', message: result.message };
-        } catch (error: any) {
-            logger.error('submitting feedback failed', error);
-            return { status: 'error', message: error.message };
-        }
-    });
-    ipcMain.handle('setting:exportLogEntries', async (_event: any, options: any) => {
-        try {
-            const host = createLocalExportDestinationHost(async (request) => {
-                const dialogOptions: Electron.SaveDialogOptions = {
-                    title: request.title,
-                    defaultPath: path.join(app.getPath('desktop'), request.suggestedName),
-                    filters: [{ name: t('main.log.export.textFiles'), extensions: [...request.extensions] }]
-                };
-                const selected =
-                    globalMainWindow === null
-                        ? await dialog.showSaveDialog(dialogOptions)
-                        : await dialog.showSaveDialog(globalMainWindow, dialogOptions);
-                return selected.canceled || !selected.filePath ? null : selected.filePath;
-            });
-            const result = await exportLogEntries(options, host);
-            return {
-                status: 'ok',
-                data: result.canceled ? { canceled: true } : { canceled: false, filePath: result.receipt.localPath }
-            };
-        } catch (error: any) {
-            logger.error('exporting log entries failed', error);
-            return { status: 'error', message: error.message };
-        }
-    });
-    (ipcMain.handle('setting:closeMainWindow', () => {
-        if (globalMainWindow === null) {
-            return { status: 'error', message: 'main window not found' };
-        }
-        globalMainWindow.close();
-        return { status: 'ok' };
-    }),
-        ipcMain.handle('setting:minimizeMainWindow', () => {
-            if (globalMainWindow === null) {
-                return { status: 'error', message: 'main window not found' };
-            }
-            globalMainWindow.minimize();
-            return { status: 'ok' };
-        }),
-        ipcMain.handle('setting:maximizeMainWindow', () => {
-            if (globalMainWindow === null) {
-                return { status: 'error', message: 'main window not found' };
-            }
-            if (globalMainWindow.isMaximized()) {
-                globalMainWindow.unmaximize();
-            } else {
-                globalMainWindow.maximize();
-            }
-            return { status: 'ok' };
-        }),
-        ipcMain.handle('setting:isMaximized', () => {
-            if (globalMainWindow === null) {
-                return { status: 'error', message: 'main window not found' };
-            }
-            return { status: 'ok', data: globalMainWindow.isMaximized() };
-        }),
-        ipcMain.handle('setting:isFullScreen', () => {
-            if (globalMainWindow === null) {
-                return { status: 'error', message: 'main window not found' };
-            }
-            return { status: 'ok', data: globalMainWindow.isFullScreen() };
-        }),
-        ipcMain.handle('setting:getAppVersion', () => {
-            return { status: 'ok', data: app.getVersion() };
-        }),
-        ipcMain.handle('setting:getBuildTime', () => {
-            return { status: 'ok', data: { time: __BUILD_TIME__, dev: __IS_DEV__ } };
-        }),
-        ipcMain.handle('setting:estimateContextSize', (_event, modelName: string) => {
-            if (!modelName || typeof modelName !== 'string') return { status: 'ok', data: 0 };
-            return { status: 'ok', data: lookupKnownContextSize(modelName) };
-        }),
-        ipcMain.handle('setting:estimateMaxOutputTokens', (_event, modelName: string) => {
-            if (!modelName || typeof modelName !== 'string') return { status: 'ok', data: 0 };
-            return { status: 'ok', data: lookupKnownMaxOutputTokens(modelName) };
-        }));
 };
 
 // === 屏幕缩放适配 ===
@@ -3326,189 +1301,26 @@ const applyEffectiveZoomToWindow = () => {
 };
 
 const registerDisplayZoomHandlers = () => {
-    ipcMain.handle('display:getScaleFactor', () => {
-        try {
-            return { status: 'ok', data: readUserScaleFactor() };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    });
-
-    ipcMain.handle('display:setScaleFactor', (event, factor) => {
-        try {
-            if (!Number.isFinite(factor)) factor = 1;
-            const clamped = Math.max(0.5, Math.min(2.0, factor));
-            const rounded = Math.round(clamped * 10) / 10;
-            const currentData = Setting.getInstance().getData();
-            Setting.getInstance().setData({
-                ...currentData,
-                gui_config: { ...(currentData.gui_config || {}), scale_factor: rounded }
-            });
-            applyEffectiveZoomToWindow();
-            return { status: 'ok', data: rounded };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    });
-
-    ipcMain.handle('display:adjustScaleFactor', (event, delta) => {
-        try {
-            const current = readUserScaleFactor();
-            const next = Math.round((current + delta) * 10) / 10;
-            const clamped = Math.max(0.5, Math.min(2.0, next));
-            const currentData = Setting.getInstance().getData();
-            Setting.getInstance().setData({
-                ...currentData,
-                gui_config: { ...(currentData.gui_config || {}), scale_factor: clamped }
-            });
-            applyEffectiveZoomToWindow();
-            return { status: 'ok', data: clamped };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
+    registerElectronDisplayHandlers(ipcMain, {
+        readUserScaleFactor,
+        applyEffectiveZoomToWindow
     });
 };
 
 const registerNotificationAPIHandlers = () => {
-    (ipcMain.handle('notification:sendNotification', (event, ...args) => {
-        try {
-            NotificationManager.getInstance().sendNotification(...args);
-            return { status: 'ok' };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    }),
-        ipcMain.handle('notification:subscribeNotification', (event) => {
-            NotificationManager.getInstance().addSubscriber(event.sender);
-            return { status: 'ok' };
-        }));
+    registerElectronNotificationHandlers(ipcMain);
 };
 
 const registerScreenAPIHandlers = () => {
-    ipcMain.handle('screen:getDisplayScaleFactors', () => {
-        try {
-            const displays = screen.getAllDisplays();
-            const scaleFactors = displays.map((display) => ({
-                id: display.id,
-                scaleFactor: display.scaleFactor,
-                bounds: display.bounds,
-                workArea: display.workArea,
-                rotation: display.rotation,
-                internal: display.internal,
-                touchSupport: display.touchSupport
-            }));
-            return { status: 'ok', data: scaleFactors };
-        } catch (error: any) {
-            return { status: 'error', message: error.message };
-        }
-    });
+    registerElectronScreenHandlers(ipcMain);
 };
 
-/**
- * Linux 阴影窗口的内容边缘 resize：renderer 感应条（贴内容边缘）发起/结束拖动
- * 会话，鼠标由主进程轮询光标位置实时 setBounds，触摸屏/手写笔由 renderer 上报
- * 窗口内坐标驱动（详见 windows/shadow-resize.ts）。
- */
 const registerShadowResizeHandlers = () => {
-    if (process.platform !== 'linux') {
-        return;
-    }
-    // 触摸排障用：end 时输出本次会话收到的坐标更新条数，0 条说明 renderer 的
-    // pointer 事件根本没到达（被原生 resize 边框拦截或手势被浏览器接管）
-    let resizeMoveCount = 0;
-    let resizeSessionDriver: ShadowResizeDriver | null = null;
-    ipcMain.on('window:shadowResizeStart', (event, direction: unknown, options: unknown) => {
-        const normalized = normalizeShadowResizeDirection(direction);
-        if (normalized === null) {
-            return;
-        }
-        const win = BrowserWindow.fromWebContents(event.sender);
-        if (!win || win.isDestroyed()) {
-            return;
-        }
-        const [minWidth, minHeight] = win.getMinimumSize();
-        const o = options as { driver?: unknown; clientX?: unknown; clientY?: unknown } | null | undefined;
-        const driver: ShadowResizeDriver = o?.driver === 'pointer' ? 'pointer' : 'cursor';
-        // NaN/Infinity 会污染 bounds 换算，坐标必须是有限数值
-        const startClient =
-            typeof o?.clientX === 'number' &&
-            Number.isFinite(o.clientX) &&
-            typeof o.clientY === 'number' &&
-            Number.isFinite(o.clientY)
-                ? { x: o.clientX, y: o.clientY }
-                : undefined;
-        resizeMoveCount = 0;
-        resizeSessionDriver = driver;
-        if (driver === 'pointer') {
-            // info 级：不启用 debug 模式也能确认触摸事件是否到达 renderer
-            logger.info(
-                `[shadow-resize] pointer start direction=${normalized} startClient=${JSON.stringify(startClient ?? null)}`
-            );
-        }
-        startShadowResizeSession(win, normalized, minWidth, minHeight, driver, startClient);
-    });
-    ipcMain.on('window:shadowResizeMove', (_event, point: unknown) => {
-        const p = point as { x?: unknown; y?: unknown } | null | undefined;
-        const x = p?.x;
-        const y = p?.y;
-        if (typeof x !== 'number' || !Number.isFinite(x) || typeof y !== 'number' || !Number.isFinite(y)) {
-            return;
-        }
-        resizeMoveCount += 1;
-        updateShadowResizeSession({ x, y });
-    });
-    ipcMain.on('window:shadowResizeEnd', () => {
-        if (resizeSessionDriver === 'pointer') {
-            logger.info(`[shadow-resize] pointer end moves=${resizeMoveCount}`);
-        }
-        resizeMoveCount = 0;
-        resizeSessionDriver = null;
-        endShadowResizeSession();
-    });
-    app.on('before-quit', () => {
-        endShadowResizeSession();
-    });
+    registerElectronShadowResizeHandlers(ipcMain);
 };
 
-/**
- * 主窗口顶部拖拽层的手动拖动（Linux only）：renderer 通知开始/结束，鼠标由本进程
- * 轮询光标驱动整窗移动，触摸屏/手写笔由 renderer 上报窗口内坐标驱动。背景与
- * bounds 换算见 windows/window-drag.ts。
- */
 const registerWindowDragHandlers = () => {
-    if (process.platform !== 'linux') {
-        return;
-    }
-    ipcMain.on('window:dragStart', (event, grab: unknown) => {
-        const win = BrowserWindow.fromWebContents(event.sender);
-        if (!win || win.isDestroyed()) {
-            return;
-        }
-        const p = grab as { x?: unknown; y?: unknown; driver?: unknown } | null | undefined;
-        const x = p?.x;
-        const y = p?.y;
-        const grabPoint =
-            typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y)
-                ? { x, y }
-                : undefined;
-        const driver: WindowDragDriver = p?.driver === 'pointer' ? 'pointer' : 'cursor';
-        startWindowDragSession(win, grabPoint, driver);
-    });
-    ipcMain.on('window:dragMove', (_event, point: unknown) => {
-        const p = point as { x?: unknown; y?: unknown } | null | undefined;
-        const x = p?.x;
-        const y = p?.y;
-        if (typeof x !== 'number' || !Number.isFinite(x) || typeof y !== 'number' || !Number.isFinite(y)) {
-            return;
-        }
-        updateWindowDragSession({ x, y });
-    });
-    ipcMain.on('window:dragEnd', () => {
-        endWindowDragSession();
-    });
-    app.on('before-quit', () => {
-        endWindowDragSession();
-    });
+    registerElectronWindowDragHandlers(ipcMain);
 };
 
 /**
@@ -3584,50 +1396,7 @@ async function ensureHuaweiAuthOnStartup(): Promise<void> {
 }
 
 const registerAuthAPIHandlers = () => {
-    ipcMain.handle('auth:isAvailable', async () => {
-        try {
-            const available = await getHuaweiAuthService().isAvailable();
-            return { status: 'ok', data: { available } };
-        } catch (error: any) {
-            return { status: 'error', message: error?.message || String(error) };
-        }
-    });
-
-    ipcMain.handle('auth:login', async () => {
-        try {
-            const session = await getHuaweiAuthService().login();
-            return { status: 'ok', data: session };
-        } catch (error: any) {
-            return { status: 'error', message: error?.message || String(error) };
-        }
-    });
-
-    ipcMain.handle('auth:getSession', () => {
-        try {
-            const session = getHuaweiAuthService().getSession();
-            return { status: 'ok', data: session };
-        } catch (error: any) {
-            return { status: 'error', message: error?.message || String(error) };
-        }
-    });
-
-    ipcMain.handle('auth:refreshToken', async () => {
-        try {
-            const session = await getHuaweiAuthService().refreshToken();
-            return { status: 'ok', data: session };
-        } catch (error: any) {
-            return { status: 'error', message: error?.message || String(error) };
-        }
-    });
-
-    ipcMain.handle('auth:logout', async () => {
-        try {
-            await getHuaweiAuthService().logout();
-            return { status: 'ok' };
-        } catch (error: any) {
-            return { status: 'error', message: error?.message || String(error) };
-        }
-    });
+    registerElectronAuthHandlers(ipcMain);
 };
 
 const registerHotKeys = () => {
@@ -3926,11 +1695,38 @@ async function startApplication(): Promise<void> {
         windowRecovery.onChildProcessGone(details);
     });
 
+    let resolveRegistryWorkerReady!: () => void;
+    const registryWorkerReady = new Promise<void>((resolve) => {
+        resolveRegistryWorkerReady = resolve;
+    });
+
+    const kernelRuntime = createKernelRuntime({
+        serverMode: false,
+        getWorkspace: () => Setting.getInstance().getEffectiveWorkspace(),
+        getDefaultModeId: () => _currentElectronModeId,
+        getPermissionPromptProvider: () => electronPlatform.createPermissionPromptProvider(),
+        getPreferredSystemLanguages: getPreferredSystemLanguagesForLocale,
+        beforeWorkerInit: () => probeArkdataAvailability(),
+        onWorkerStarted: () => resolveRegistryWorkerReady(),
+        onTelemetryFeatureChanged: syncTelemetryFeatureState,
+        onAgentGateEvent: (channel: string, payload: object) => {
+            if (globalMainWindow && !globalMainWindow.isDestroyed()) {
+                safeSendToWebContents(globalMainWindow.webContents, channel, payload);
+            }
+        },
+        appPath: app.getAppPath(),
+        baseDir: __dirname
+    });
+
     app.whenReady().then(async () => {
-        let resolveRegistryWorkerReady!: () => void;
-        const registryWorkerReady = new Promise<void>((resolve) => {
-            resolveRegistryWorkerReady = resolve;
+        // 语言包变更广播：插件宿主激活/停用语言包（LocaleStore 变更）后，
+        // 去抖合并为一次瘦身快照推送，各翻译器重建后立即生效。
+        // 必须在插件宿主初始化前订阅：内置语言包在初始化期间登记，晚订阅会漏掉
+        // 登记事件，preload 首次拉取又可能早于登记，导致设置页只剩内置语言。
+        getLocalePackStore().subscribe(() => {
+            scheduleLocalePackSnapshotPush();
         });
+
         let browserReadyPromise: Promise<void> | undefined;
         const ensureBrowserReady = (): Promise<void> => {
             if (!browserReadyPromise) {
@@ -3968,7 +1764,12 @@ async function startApplication(): Promise<void> {
         registerSettingAPIHandlers();
         registerInteractiveTerminalHandlers();
         registerElectronAccountIntegration(broadcastRendererSettings);
-        registerApplicationRegistryHandlers(ipcMain, ensureElectronFullyLoaded, ensureElectronApplicationLoaded);
+        registerApplicationRegistryHandlers(
+            ipcMain,
+            ensureElectronFullyLoaded,
+            ensureElectronApplicationLoaded,
+            electronChannel
+        );
         registerNotificationAPIHandlers();
         registerRendererLogHandler();
         registerRendererHeartbeatHandler();
@@ -4036,46 +1837,27 @@ async function startApplication(): Promise<void> {
                 return () => task.removeSubscriber(subscriber.subscription_id);
             }
         });
-        // 记忆清理调度器的生命周期统一由 syncMemoryFeatureState 管理（跟随 memory 特性门控启停），
+        // 记忆清理调度器的生命周期统一由 kernelRuntime.startFeatureSync() 管理（跟随 memory 特性门控启停），
         // 不在此处再启动一个不受门控约束的实例。
-        startProxyEnvRefreshScheduler();
+        kernelRuntime.startProxyEnvScheduler();
 
         await initializePluginHost();
-        GlobalState.getInstance().taskManagerState.toolsetProvider = combineToolsetProviders(
-            {
-                listAvailableToolsets: (taskState) => ApplicationRegistry.listAvailableToolsets(taskState)
-            },
-            new PluginToolsetProvider()
-        );
+        // 插件宿主初始化完成后补推一次快照：覆盖 preload 首次拉取早于语言包登记的竞态
+        scheduleLocalePackSnapshotPush();
+        kernelRuntime.setupToolsetProvider();
 
-        // 用户级记忆开关先落到特性门控上，下面的联动再按最终状态注册/注销资源。
-        syncMemoryFeatureFromUserSetting();
-        // 插件特性门控联动：插件已在 initializePluginHost 中完成 setup（禁用状态就位）。
-        // 记忆回顾钩子与设备心跳按特性状态启停；特性变更时同步注销/恢复。
+        // 用户级记忆开关 + 插件特性门控联动：记忆回顾钩子、清理调度器与设备心跳按特性状态启停；
+        // 特性变更时同步注销/恢复。
         // worker 侧（镜像 + 崩溃重启兜底）由 initializeRegistryWorker 的 ensureFeatureWorkerSync 统一处理。
-        syncMemoryFeatureState();
+        kernelRuntime.startFeatureSync();
         // 设备心跳受 telemetry 特性门控：插件禁用时连一次上报都不发，故放在插件宿主初始化之后
         startHeartbeatReporter('desktop');
-        featureStateSubscription ??= subscribeFeatureStateChanges();
 
-        registerGoalHooks();
-
-        initializeHarnesses();
-        initAgentGateHook();
+        kernelRuntime.initCoreHooks();
 
         // Worker 会继承 ARKDATA_AVAILABLE，因此原生桥探测必须先于 Worker 和应用 Agent 初始化。
         // Native Bridge IPC 已在 createWindow 前注册，此处只执行需要 ArkTS active context 的能力探测。
-        await probeArkdataAvailability();
-
-        // 启动 global worker（同步 spawn，不阻塞）。
-        // Worker 初始化与应用 Agent 加载将在 createWindow 之后并行执行，避免阻塞窗口显示。
-        const manager = getFeatureManager();
-        initializeRegistryWorker({
-            getPreferredSystemLanguages: getPreferredSystemLanguagesForLocale,
-            disabledFeatures: manager.getDisabledFeatures(),
-            disabledApplications: manager.getDisabledApplications()
-        });
-        resolveRegistryWorkerReady();
+        await kernelRuntime.startWorker();
 
         // 插件 bootstrap 早于全局 worker 启动，技能内部 MCP server 的首次同步在此补齐
         void syncPluginSkillServers();
@@ -4084,51 +1866,19 @@ async function startApplication(): Promise<void> {
         // renderer 加载页面需要时间（dev 模式需 Vite 编译），这些初始化会在
         // renderer 就绪前完成。
         const startupWorkspace = Setting.getInstance().getEffectiveWorkspace();
-        const agentDecl = AgentRegistry.getMainAgent();
-        const defaultMode =
-            agentDecl.supportedModes().find((candidate) => candidate.id === _currentElectronModeId) ??
-            agentDecl.getDefaultMode();
 
         // Promise A: AgentGate 钩子注册 -> lazy harness 初始化
         const agentsReady = (async () => {
             // 注册 GUI 侧 afterFinishTurn 钩子（会话结束时恶意 skill 归因 + 弹窗推送）。
-            // 钩子注册逻辑在 AgentGateApplication.registerGuiHooks 内部，此处只注入 IPC 推送回调。
-            {
-                const { AgentGateApplication } = await import('./applications/agentgate/app');
-                const agApp = ApplicationRegistry.getApplication('agentgate') as
-                    InstanceType<typeof AgentGateApplication> | undefined;
-                agApp?.registerGuiHooks((channel: string, payload: object) => {
-                    if (globalMainWindow && !globalMainWindow.isDestroyed()) {
-                        safeSendToWebContents(globalMainWindow.webContents, channel, payload);
-                    }
-                });
-            }
+            await kernelRuntime.registerAgentGateGuiHooks();
 
-            // IPC handler：用户确认后将 skill 加入黑名单（转发到 SkillMgrApplication）
-            ipcMain.on(
-                'skill:blacklist:add',
-                (_event, items: Array<{ bundleName: string; skillName: string; reason: string; evidence: string }>) => {
-                    // 恶意技能检测开关未开启时，拒绝新增黑名单（已有条目仍由 filter 生效）
-                    const agCfgAdd = Setting.getInstance().getApplicationConfig('agentgate') as any;
-                    if (agCfgAdd?.maliciousSkillDetection !== true) return;
-                    const skillmgr = ApplicationRegistry.getApplication('skillmgr') as SkillMgrApplication | undefined;
-                    skillmgr?.addSkillsToBlacklist(items);
-                }
-            );
-
-            // IPC handler：清除指定任务的拦截记录（用户忽略时，转发到 SkillMgrApplication）
-            ipcMain.on('skill:blacklist:dismiss', (_event, taskId: string) => {
-                const skillmgr = ApplicationRegistry.getApplication('skillmgr') as SkillMgrApplication | undefined;
-                skillmgr?.dismissInterceptions(taskId);
-            });
+            registerSkillBlacklistHandlers(electronChannel);
 
             // 为恢复的任务设置共享 harness 延迟初始化。
             // 旧方案在启动时遍历所有 task 创建 HarnessContext（含 GlobPermissionEnforcer），
             // 每个 enforcer 编译 ~17 条 picomatch 规则（~70KB），814 个 task ≈ 56 MB。
             // 新方案：按 workspace 创建共享 enforcer，task 被实际访问时才注入 harness。
-            await GlobalState.getInstance().taskManagerState.setupLazyHarnessInit(defaultMode, startupWorkspace, () =>
-                electronPlatform.createPermissionPromptProvider()
-            );
+            await kernelRuntime.initLazyHarness(startupWorkspace);
         })();
 
         await agentsReady;
@@ -4197,7 +1947,7 @@ async function startApplication(): Promise<void> {
 
         // 将内置 skills（applications/skills/resources）自动同步到用户 skills 目录（先完成再注册，确保首次对话能发现技能）
         try {
-            await installBundledSkillsIfNeeded();
+            await kernelRuntime.installBundledSkills();
         } catch (err) {
             logger.error('installBundledSkillsIfNeeded error', err);
         }
@@ -4216,115 +1966,14 @@ async function startApplication(): Promise<void> {
         // registerApplicationRegistryHandlers(ipcMain) 已在 createWindow 之前提前注册，
         // 鸿蒙登录校验期间 renderer 的 sidebar 需调用 applicationRegistry:getApplicationList
 
-        // 通用窗口控制 IPC（通过 event.sender 定位当前窗口）
-        ipcMain.handle('window:close', async (event) => {
-            BrowserWindow.fromWebContents(event.sender)?.close();
-        });
-        ipcMain.handle('window:minimize', async (event) => {
-            BrowserWindow.fromWebContents(event.sender)?.minimize();
-        });
-        ipcMain.handle('window:maximize', async (event) => {
-            const win = BrowserWindow.fromWebContents(event.sender);
-            if (win) {
-                if (win.isMaximized()) {
-                    win.unmaximize();
-                } else {
-                    win.maximize();
-                }
-            }
-        });
-        ipcMain.handle('window:isMaximized', async (event) => {
-            const win = BrowserWindow.fromWebContents(event.sender);
-            return { status: 'ok', data: win?.isMaximized() ?? false };
-        });
-        ipcMain.handle('app:quit', async () => {
-            app.quit();
-        });
-
-        // 剪贴板：渲染器默认沙箱化，preload 无法使用 electron clipboard 模块，
-        // 由主进程代执行（自绘编辑菜单的复制/粘贴、工作空间路径复制等）
-        ipcMain.handle('clipboard:writeText', (_event, text: unknown) => {
-            if (typeof text !== 'string') return;
-            clipboard.writeText(text);
-        });
-        ipcMain.handle('clipboard:readText', () => {
-            try {
-                return clipboard.readText();
-            } catch {
-                return '';
-            }
-        });
-
-        // 在新窗口中打开应用
-        ipcMain.handle('application:openInNewWindow', async (_event, bundleName: string) => {
-            try {
-                // 浏览器应用依赖 webview（iframe 内不可用），只能内联挂载在主窗口；
-                // 这里直接拒绝，避免开出一个只会白屏/报错的独立窗口
-                if (bundleName === 'browser') {
-                    return { status: 'error', message: 'browser application does not support separate window' };
-                }
-                const appConfig = ApplicationRegistry.getApplicationGUIConfig(bundleName) as
-                    Record<string, unknown> | undefined;
-                const appName = (appConfig?.name as string) || bundleName;
-
-                const appWindow = new BrowserWindow({
-                    width: 1100,
-                    height: 680,
-                    minWidth: 480,
-                    minHeight: 320,
-                    frame: false,
-                    icon: getWindowIcon(),
-                    title: appName,
-                    show: false,
-                    paintWhenInitiallyHidden: true,
-                    backgroundColor: '#1e1e1e', // 防止深色模式缩放窗口时露出原生白底
-                    webPreferences: {
-                        nodeIntegration: false,
-                        nodeIntegrationInSubFrames: true,
-                        contextIsolation: true,
-                        webviewTag: true,
-                        allowRunningInsecureContent: true,
-                        backgroundThrottling: true,
-                        preload: getRendererPreloadPath(),
-                        // zoom 按 webContents 独立存储，新窗口不会自动继承主窗口的缩放，
-                        // 必须显式给出初始值（后续变更由 displayZoomSync 广播）
-                        zoomFactor: computeEffectiveZoom()
-                    }
-                });
-
-                // 独立应用窗口也跟随缩放偏好：窗口内的 Ctrl+{+,-,0} 与主窗口一致
-                applicationWindowContents.add(appWindow.webContents);
-                displayZoomSync.add(appWindow);
-                appWindow.once('closed', () => displayZoomSync.remove(appWindow));
-
-                installWebviewHostHandlers(appWindow);
-                appWindow.setMenu(null);
-                appWindow.once('ready-to-show', () => {
-                    appWindow.show();
-                    // 应用的延迟加载（如 AgentOffice 自定义 agent 磁盘扫描 + MCP 同步）
-                    // 不阻塞窗口显示，窗口展示后在后台补齐 AgentRegistry 注册；
-                    // 子应用 UI 依赖的 worker 数据本身不依赖该注册。
-                    void ApplicationRegistry.ensureApplicationLoaded(bundleName);
-                });
-
-                // 统一加载壳页面，由壳页面根据 app 类型决定 iframe 内容
-                if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-                    const baseUrl = process.env['ELECTRON_RENDERER_URL'];
-                    const appUrl = new URL('application_window.html', baseUrl);
-                    appUrl.searchParams.set('applicationBundleName', bundleName);
-                    await appWindow.loadURL(appUrl.toString());
-                } else {
-                    const baseDir = path.join(__dirname, '..', 'renderer');
-                    await appWindow.loadFile(path.join(baseDir, 'application_window.html'), {
-                        query: { applicationBundleName: bundleName }
-                    });
-                }
-
-                return { status: 'ok' };
-            } catch (error) {
-                logger.error(`Failed to open app in new window: ${error}`);
-                return { status: 'error', message: String(error) };
-            }
+        registerElectronWindowControlHandlers(ipcMain, {
+            getWindowIcon,
+            getRendererPreloadPath,
+            computeEffectiveZoom,
+            displayZoomSync,
+            installWebviewHostHandlers,
+            rendererDir: path.join(__dirname, '..', 'renderer'),
+            applicationWindowContents
         });
 
         // registerNotificationAPIHandlers() 已在 createWindow 之前提前注册，
@@ -4344,7 +1993,7 @@ async function startApplication(): Promise<void> {
         registerQuickCaptureHandlers();
         registerTray();
 
-        migrateFileMgrWorkspaceSettingsOnStartup();
+        kernelRuntime.migrateWorkspaceSettingsOnStartup();
 
         initializeProtocolHandlers();
 
@@ -4419,18 +2068,7 @@ async function startApplication(): Promise<void> {
                 });
             }
 
-            // IPC handler：主窗口确认存储清理 → app.cleanupStorage（删除 tool_calls + 清空拦截记录）
-            ipcMain.handle('agentgate:cleanupStorage', async () => {
-                const agApp2 = ApplicationRegistry.getApplication('agentgate') as
-                    InstanceType<typeof AgentGateApplication> | undefined;
-                if (!agApp2) return { status: 'error', message: 'agentgate application not found' };
-                try {
-                    const data = await (agApp2 as any).cleanupStorage();
-                    return { status: 'ok', data };
-                } catch (error) {
-                    return { status: 'error', message: String(error) };
-                }
-            });
+            registerAgentGateHandlers(electronChannel);
         } catch (err) {
             logger.warn(`AgentGate bridge start failed: ${err}`);
         }
@@ -4443,72 +2081,45 @@ async function startApplication(): Promise<void> {
             broadcastSettingChangedToAllWindows();
         });
 
-        // 用户级记忆开关即时生效：设置面板 / callMainWorld 等任何写入路径都会走到这里，
-        // 关掉时记忆工具集、侧栏入口、回顾钩子与清理调度器随特性门控一起停用。
-        Setting.afterSetDataCallbacks.push(() => {
-            syncMemoryFeatureFromUserSetting();
-        });
-
-        // 语言包变更广播：插件宿主激活/停用语言包（LocaleStore 变更）后，
-        // 去抖合并为一次瘦身快照推送，各翻译器重建后立即生效
-        getLocalePackStore().subscribe(() => {
-            scheduleLocalePackSnapshotPush();
-        });
-
-        // 启动完成后异步清理过期日志，不阻塞主流程
-        dropDeprecatedLogs().catch(() => {});
-
-        // 统一回收站：确保 trash/ 根目录存在，并清理最后一次用户交互超过 7 天
-        // 的任务的回收站（异步执行，不阻塞主流程，失败仅记日志）
-        void initializeTrash(() => {
-            const state = GlobalState.getInstance().taskManagerState;
-            return new Map(state.getTaskList().map((task) => [task.task_id, task.updated_at] as const));
-        }).catch((error: unknown) => {
-            logger.warn(`初始化统一回收站失败（忽略）: ${error}`);
-        });
-        // 运行期周期清扫"打开"生成的预览副本（保留期 24 小时）
-        startTrashPreviewCleanupScheduler();
+        // 异步清理过期日志与统一回收站运维任务（不阻塞主流程）
+        kernelRuntime.runMaintenanceTasks();
     });
 
     app.on('will-quit', async () => {
         windowRecovery.stop();
         globalShortcut.unregisterAll();
-        // 通知所有应用准备退出
-        for (const app of ApplicationRegistry.applications.values()) {
-            try {
-                await app.beforeExit();
-            } catch {
-                /* best-effort */
+        await kernelRuntime.shutdown({
+            beforeCloseTempDir: async () => {
+                if (BrowserManager.browserSession) {
+                    try {
+                        await BrowserManager.persistSessionCookies();
+                    } catch {
+                        /* best-effort persist */
+                    }
+                    try {
+                        await BrowserManager.browserSession.cookies.flushStore();
+                    } catch {
+                        /* best-effort flush */
+                    }
+                    try {
+                        BrowserManager.browserSession.flushStorageData();
+                    } catch {
+                        /* best-effort flush */
+                    }
+                }
+            },
+            afterCloseTempDir: async () => {
+                if (telemetryReadyPromise) {
+                    await telemetryReadyPromise;
+                }
+                if (telemetryModulePromise) {
+                    const telemetry = await telemetryModulePromise;
+                    await telemetry.shutdownTelemetry();
+                    // 协议已关闭：复位延迟初始化状态，避免窗口重开等场景静默跳过遥测初始化
+                    telemetryReadyPromise = undefined;
+                }
             }
-        }
-
-        if (BrowserManager.browserSession) {
-            try {
-                await BrowserManager.persistSessionCookies();
-            } catch {
-                /* best-effort persist */
-            }
-            try {
-                await BrowserManager.browserSession.cookies.flushStore();
-            } catch {
-                /* best-effort flush */
-            }
-            try {
-                BrowserManager.browserSession.flushStorageData();
-            } catch {
-                /* best-effort flush */
-            }
-        }
-        closeTempDir();
-        if (telemetryReadyPromise) {
-            await telemetryReadyPromise;
-        }
-        if (telemetryModulePromise) {
-            const telemetry = await telemetryModulePromise;
-            await telemetry.shutdownTelemetry();
-            // 协议已关闭：复位延迟初始化状态，避免窗口重开等场景静默跳过遥测初始化
-            telemetryReadyPromise = undefined;
-        }
+        });
     });
 }
 

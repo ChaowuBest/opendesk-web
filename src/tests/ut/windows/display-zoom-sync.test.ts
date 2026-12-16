@@ -88,11 +88,18 @@ describe('DisplayZoomSync', () => {
 });
 
 describe('main.ts 的缩放接线', () => {
+    const electronWindowSource = readFileSync(
+        new URL('../../../main/handlers/electron/window.ts', import.meta.url),
+        'utf8'
+    );
+
     test('缩放偏好应用到主窗口 + 独立应用窗口，而不是写死主窗口', () => {
         expect(mainSource).toContain('displayZoomSync.add(mainWindow)');
-        expect(mainSource).toContain('displayZoomSync.add(appWindow)');
+        expect(mainSource).toContain('displayZoomSync,');
+        expect(mainSource).toContain('computeEffectiveZoom,');
         expect(mainSource).toContain('for (const win of displayZoomSync.apply(effective))');
+        expect(electronWindowSource).toContain('options.displayZoomSync.add(appWindow)');
         // zoom 按 webContents 独立存储：新窗口必须显式按当前偏好初始化，否则从 100% 起步
-        expect(mainSource).toContain('zoomFactor: computeEffectiveZoom()');
+        expect(electronWindowSource).toContain('zoomFactor: options.computeEffectiveZoom()');
     });
 });

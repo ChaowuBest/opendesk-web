@@ -124,6 +124,15 @@ html[data-theme='dark'] .rec-panel {
     overscroll-behavior: contain;
     scrollbar-gutter: stable;
 }
+.rec-footer {
+    flex: 0 0 auto;
+    min-width: 0;
+    border-top: 1px solid var(--rec-line-soft);
+    margin-top: 6px;
+}
+.rec-footer[hidden] {
+    display: none;
+}
 .rec-scroll::-webkit-scrollbar {
     width: 6px;
 }

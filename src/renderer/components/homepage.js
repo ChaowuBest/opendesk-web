@@ -14,6 +14,8 @@ import { createRendererTranslator } from '../locale.ts';
 import { initFeatureState, isApplicationDisabledByFeature, isFeatureDisabled } from '../features.js';
 import { taskInitialSubmissions } from '../utils/task-initial-submissions.js';
 import { submitTaskInput } from '../utils/submit-task-input.js';
+import { formatHomePath, getSystemHomePath } from '../utils/format.js';
+import { setupInspirationHomeIntegration } from '../../main/applications/inspiration/renderer/home-integration.js';
 
 const HOME_SEARCH_DEBOUNCE_MS = 800;
 const HOME_SEARCH_TOP_K = 50;
@@ -104,7 +106,9 @@ class HomePage extends HTMLElement {
         this.__searchMode = false;
         this.__searchRequestId = 0;
         this.__lastSearchResults = [];
+        this.__inspirationHomeIntegration = null;
         this.unreadCount = 0;
+        this._localeSetting = undefined;
         this._t = createRendererTranslator();
     }
 
@@ -119,12 +123,14 @@ class HomePage extends HTMLElement {
         try {
             const settingObj = await window.settingAPI?.loadSettingObject?.();
             if (settingObj) {
+                this._localeSetting = settingObj;
                 this._t = createRendererTranslator(settingObj);
             }
         } catch (e) {
             // Fall back to auto-detected locale
         }
         this.render();
+        this.__inspirationHomeIntegration = setupInspirationHomeIntegration(this, this._localeSetting);
         this.setUpEventListeners();
         if (homeSearchState.enabled) {
             this._setSearchMode(true);
@@ -135,6 +141,8 @@ class HomePage extends HTMLElement {
     }
 
     disconnectedCallback() {
+        this.__inspirationHomeIntegration?.dispose();
+        this.__inspirationHomeIntegration = null;
         // 清理订阅
         if (this.unreadCountsUnsubscribe) {
             this.unreadCountsUnsubscribe();
@@ -228,6 +236,9 @@ class HomePage extends HTMLElement {
     }
 
     setUpEventListeners() {
+        if (!this.__inspirationHomeIntegration) {
+            this.__inspirationHomeIntegration = setupInspirationHomeIntegration(this, this._localeSetting);
+        }
         const agentInput = this.querySelector('#agent-input-main');
         const recommendation = this.querySelector('#home-recommendation');
 
@@ -272,20 +283,23 @@ class HomePage extends HTMLElement {
                 }
             }
 
+            const prepared = this.__inspirationHomeIntegration.prepareSubmission(details);
             let taskId;
             let settled = false;
             const creationId = details.submissionId ?? crypto.randomUUID();
             const submission = submitTaskInput(async () => {
                 taskId = await window.taskManagerAPI.createTask({
-                    selectedExecutionNodeId: details.selectedExecutionNodeId ?? null,
+                    ...prepared.taskOptions,
+                    selectedExecutionNodeId: prepared.taskOptions.selectedExecutionNodeId ?? details.selectedExecutionNodeId ?? null,
                     creationId
                 });
                 if (settled) return taskId;
+                this.__inspirationHomeIntegration.notifyTaskCreated(taskId, details.attachedFilePaths || [], message);
                 taskInitialSubmissions.set(taskId, submission);
                 // 先显示任务页的加载反馈，提交消息与任务页初始化并行。
                 void window.globalControlAPI.openTask(taskId);
                 return taskId;
-            }, details).finally(() => {
+            }, prepared.submission).finally(() => {
                 settled = true;
                 if (taskId) taskInitialSubmissions.delete(taskId);
             });
@@ -521,7 +535,11 @@ class HomePage extends HTMLElement {
         const greeting = this._getGreeting();
         this.innerHTML = `
         <style>
-            home-page { display: block; position: relative; }
+            home-page { display: block; position: relative; overflow-y: auto; }
+            #hp-container { box-sizing: border-box; height: auto; min-height: 100%; padding: 32px clamp(12px, 4%, 32px); }
+            #hp-container > :not(#hp-immersive-entry) { flex-shrink: 0; min-width: 0; }
+            .hp-greeting { max-width: 100%; }
+            #hp-container .hp-workspace-bar { max-width: 100%; }
             .hp-rec-wrapper {
                 overflow: hidden;
                 max-height: ${HOME_RECOMMENDATION_MAX_HEIGHT_PX}px;
@@ -573,7 +591,7 @@ class HomePage extends HTMLElement {
                 <span>${this.t('renderer.desktop.enterDesktop')}</span>
             </button>
             <!-- 问候语 -->
-            <div class="mb-4 text-center">
+            <div class="mb-4 text-center hp-greeting">
                 <h1 class="text-3xl font-medium text-gray-800 mb-1">
                     ${greeting}
                 </h1>
@@ -589,6 +607,7 @@ class HomePage extends HTMLElement {
             <!-- 输入框区域 -->
             <div class="w-full max-w-4xl mb-1">
                 <agent-input id="agent-input-main" hide-disclaimer hide-goal></agent-input>
+                <div data-inspiration-home-hint></div>
             </div>
 
             <!-- 推荐场景 -->
@@ -613,6 +632,13 @@ class HomePage extends HTMLElement {
         this.__recFitObserver = new ResizeObserver(() => this._checkRecFit());
         this.__recFitObserver.observe(this.parentElement);
         this.__recFitObserver.observe(container);
+        // Input expansion can change the fixed content height even while the
+        // container remains at its minimum height.
+        for (const element of container.children) {
+            if (element !== recWrapper && element.id !== 'hp-immersive-entry') {
+                this.__recFitObserver.observe(element);
+            }
+        }
         const recommendation = recWrapper.firstElementChild;
         if (recommendation) this.__recFitObserver.observe(recommendation);
         // 初始检查
@@ -654,11 +680,7 @@ class HomePage extends HTMLElement {
     async _initWorkspaceBar() {
         try {
             const workspacePath = await window.workspaceAPI.getEffectiveWorkspace();
-            const pathLabel = this.querySelector('#hp-workspace-path');
-            if (pathLabel) {
-                pathLabel.textContent = workspacePath;
-                pathLabel.title = workspacePath;
-            }
+            this._renderWorkspacePath(workspacePath);
         } catch (error) {
             console.error('Failed to get workspace path:', error);
         }
@@ -672,16 +694,22 @@ class HomePage extends HTMLElement {
                 });
                 if (selected) {
                     // 先立即更新 UI，持久化和 filemgr 扫描异步进行，不要等
-                    const pathLabel = this.querySelector('#hp-workspace-path');
-                    if (pathLabel) {
-                        pathLabel.textContent = selected;
-                        pathLabel.title = selected;
-                    }
+                    this._renderWorkspacePath(selected);
                     document.dispatchEvent(new CustomEvent('workspace-changed'));
                     window.workspaceAPI.setWorkspaceDirectory(selected).catch(() => {});
                 }
             });
         }
+    }
+
+    /** 家目录下的工作空间显示成 `~/...`；悬停提示保留完整路径，便于确认具体目录 */
+    _renderWorkspacePath(workspacePath) {
+        const pathLabel = this.querySelector('#hp-workspace-path');
+        if (!pathLabel) return;
+        // 路径为空时清掉旧文本，留着上一次的路径会让人误以为工作空间没变
+        const path = workspacePath || '';
+        pathLabel.textContent = path ? formatHomePath(path, getSystemHomePath()) : '';
+        pathLabel.title = path;
     }
 }
 

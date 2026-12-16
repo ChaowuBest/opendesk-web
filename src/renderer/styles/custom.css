@@ -2670,6 +2670,43 @@ button.sb-date-title {
 .sb-history-pin[aria-pressed='true'] .sb-history-pin-head {
     fill: currentColor;
 }
+/* 三点按钮：只在悬浮 / 行内聚焦时出现，尺寸取 18px 对齐同一行的图标槽。
+   它与置顶钉子的显隐条件**不同**——钉子置顶后常显（那是结果状态），
+   三点则对所有任务行一视同仁，包括已置顶的行：它只是一次性操作入口，
+   常驻会让列表显得噪音过多。所以这里不写 [aria-pressed] 分支。
+   触摸设备（hover: none）没有悬浮概念，仍由 :focus-within 提供入口。 */
+.sb-history-more {
+    display: grid;
+    width: 18px;
+    height: 18px;
+    flex: none;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--sb-history-muted);
+    opacity: 0;
+    pointer-events: none;
+    cursor: pointer;
+}
+.sb-task-row:hover .sb-history-more,
+.sb-task-row:focus-within .sb-history-more {
+    opacity: 1;
+    pointer-events: auto;
+}
+.sb-history-more:hover {
+    background: var(--od-border);
+    color: var(--od-text);
+}
+/* 键盘聚焦必须看得见焦点位置：与 button.sb-task-name 同一套 2px 强调色轮廓。
+   不加这条的话，Tab 进到三点按钮时鼠标用户看不出任何变化，
+   而它恰恰是这一行唯一能唤出菜单的键盘入口。 */
+.sb-history-more:focus-visible {
+    outline: 2px solid var(--chat-accent);
+    opacity: 1;
+    pointer-events: auto;
+}
 /* 高度过渡由 JS 写 height 驱动（.is-animating 才挂 transition，避免布局期意外过渡）；
    子任务分支与日期分组 body 共用同一条曲线 */
 .sb-history-branch.is-animating,

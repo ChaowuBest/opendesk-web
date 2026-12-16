@@ -17,6 +17,7 @@ import { createSettingChangedDispatcher } from './settingChangedSubscription.js'
 import { createIpcChannelDispatcher } from './ipcChannelDispatcher.js';
 import { createAgentGateFloatingApi } from './agentGateFloatingApi.js';
 import { installMobileAccessPreload } from '../main/applications/mobileaccess/preload.js';
+import { exposeInspirationAPI } from '../main/applications/inspiration/preload.js';
 import {
     createHarmonyRuntimeEnvironment,
     getHarmonyBrowseRoots,
@@ -33,6 +34,21 @@ function resolveRendererHarmonyRuntime() {
     } catch (error) {
         console.warn('[HarmonyRuntime] Renderer metadata unavailable:', error);
         return null;
+    }
+}
+
+/**
+ * 宿主类型标记：对【所有 frame】一致生效（含 application.html 应用 iframe）。
+ * 应用 iframe 不暴露 systemInfo，renderer 侧据此区分「Electron 帧」与「Web 页面」，
+ * 避免靠嗅探 UA 判断。取值变化时需同步 src/renderer/scripts/web-preload.ts。
+ */
+const HOST_KIND_ELECTRON = 'electron';
+
+function setupHostKindMarker() {
+    try {
+        safeExposeInMainWorld('__opendeskHostKind', HOST_KIND_ELECTRON);
+    } catch (err) {
+        console.warn('[Preload] host kind marker expose failed:', err);
     }
 }
 
@@ -99,6 +115,7 @@ function setupClipboardBridgeEarly() {
         console.warn('[Preload] clipboard event bridge failed:', err);
     }
 }
+setupHostKindMarker();
 setupClipboardBridgeEarly();
 
 /**
@@ -133,6 +150,19 @@ function shouldExposeMainWindowAPIs() {
         return false;
     }
     return isMainFramePreload();
+}
+
+// 独立于 exposeTaskManagerAPI 之外，避免被主线 preload 守卫测试的沙箱截取执行
+function exposeInspirationBridge() {
+    exposeInspirationAPI({
+        expose: safeExposeInMainWorld,
+        invoke: (channel, ...args) => ipcRenderer.invoke(channel, ...args),
+        on: (channel, listener) => {
+            const handler = (_event, payload) => listener(payload);
+            ipcRenderer.on(channel, handler);
+            return () => ipcRenderer.removeListener(channel, handler);
+        }
+    });
 }
 
 function exposeTaskManagerAPI() {
@@ -1294,6 +1324,7 @@ function exposeInteractiveTerminalAPI() {
 
 exposeApplicationAPI();
 exposeInteractiveTerminalAPI();
+exposeInspirationBridge();
 exposeTaskManagerAPI();
 exposeFSAPI();
 exposeOfficeHostAPI();

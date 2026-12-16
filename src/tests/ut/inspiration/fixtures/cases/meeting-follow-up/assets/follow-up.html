@@ -1,0 +1,238 @@
+<!doctype html>
+<!--
+Copyright (c) 2026 OpenDesk
+OpenDesk is licensed under Mulan PSL v2.
+You can use this software according to the terms and conditions of the Mulan PSL v2.
+You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
+THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+See the Mulan PSL v2 for more details.
+-->
+<html lang="zh-CN">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>从讨论到行动 · From discussion to action</title>
+        <style>
+            * {
+                box-sizing: border-box;
+            }
+            body {
+                margin: 0;
+                background: #f8f6f2;
+                color: #34302c;
+                font:
+                    14px/1.6 system-ui,
+                    -apple-system,
+                    'Segoe UI',
+                    sans-serif;
+            }
+            main {
+                max-width: 1000px;
+                margin: auto;
+                padding: 44px;
+            }
+            .eyebrow {
+                font-size: 11px;
+                letter-spacing: 2px;
+                color: #a47c58;
+                font-weight: 700;
+            }
+            h1 {
+                font-size: clamp(28px, 5vw, 42px);
+                letter-spacing: -1px;
+                line-height: 1.25;
+                margin: 12px 0;
+            }
+            .subtitle {
+                color: #91887e;
+                font-size: 12px;
+            }
+            .decision {
+                background: #eee7dc;
+                border-left: 3px solid #b49774;
+                border-radius: 0 12px 12px 0;
+                padding: 18px 22px;
+                margin: 28px 0;
+            }
+            .decision small {
+                text-transform: uppercase;
+                color: #99816a;
+                letter-spacing: 1px;
+                font-size: 10px;
+            }
+            .decision p {
+                margin: 6px 0 0;
+                font-weight: 600;
+            }
+            .decision span {
+                color: #897a6b;
+                font-size: 12px;
+                font-weight: 400;
+            }
+            .heading {
+                display: flex;
+                align-items: center;
+                gap: 12px;
+                margin: 28px 0 15px;
+            }
+            h2 {
+                margin: 0;
+                font-size: 16px;
+            }
+            .count {
+                border: 1px solid #dcd4c9;
+                border-radius: 15px;
+                padding: 1px 9px;
+                color: #988976;
+                font-size: 11px;
+            }
+            .actions {
+                display: grid;
+                grid-template-columns: repeat(3, 1fr);
+                gap: 16px;
+            }
+            .action {
+                background: white;
+                border: 1px solid #e9e3da;
+                border-radius: 14px;
+                padding: 23px;
+            }
+            .number {
+                font-size: 32px;
+                font-family: Georgia, serif;
+                color: #d8c8b4;
+            }
+            h3 {
+                font-size: 17px;
+                margin: 10px 0 0;
+            }
+            .en {
+                font-size: 11px;
+                color: #9b8f81;
+            }
+            .person {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                margin: 22px 0 16px;
+                font-size: 12px;
+            }
+            .avatar {
+                background: #f0ebe3;
+                color: #9a7e5d;
+                width: 29px;
+                height: 29px;
+                border-radius: 50%;
+                display: grid;
+                place-items: center;
+                font-size: 10px;
+            }
+            .details {
+                border-top: 1px solid #f0ebe4;
+                padding-top: 15px;
+                font-size: 11px;
+                color: #8c8175;
+            }
+            .details strong {
+                color: #6a5c4d;
+                font-weight: 500;
+            }
+            .questions {
+                border: 1px dashed #d5c8b6;
+                border-radius: 12px;
+                padding: 20px 24px;
+                margin-top: 25px;
+            }
+            .questions ul {
+                padding-left: 20px;
+                color: #827567;
+                font-size: 12px;
+                margin-bottom: 0;
+            }
+            footer {
+                font-size: 10px;
+                color: #ab9d8b;
+                margin-top: 28px;
+            }
+            @media (max-width: 650px) {
+                main {
+                    padding: 24px;
+                }
+                .actions {
+                    grid-template-columns: 1fr;
+                }
+                .action {
+                    padding: 18px;
+                }
+                .person {
+                    margin: 12px 0;
+                }
+            }
+        </style>
+    </head>
+    <body>
+        <main>
+            <div class="eyebrow">MEETING → MOMENTUM / 会议行动板</div>
+            <h1>从讨论，到真正行动。</h1>
+            <div class="subtitle">From discussion to action · 新手引导评审 / Onboarding review · 2026.10.19</div>
+            <section class="decision">
+                <small>Confirmed decision / 已确认决策</small>
+                <p>
+                    先做好三步引导，让用户更快开始。<br /><span
+                        >Ship a three-step guide. Video tutorials are out of scope.</span
+                    >
+                </p>
+            </section>
+            <div class="heading">
+                <h2>明确的下一步 / Clear next steps</h2>
+                <span class="count">3</span>
+            </div>
+            <section class="actions">
+                <article class="action">
+                    <div class="number">01</div>
+                    <h3>整理引导文案</h3>
+                    <div class="en">WRITE THE GUIDE COPY</div>
+                    <div class="person"><span class="avatar">CB</span>cben-666</div>
+                    <div class="details">
+                        截止 / Due: <strong>10.21</strong><br />依赖 / Dependency: 无 / None<br />验收 / Acceptance:<br /><strong
+                            >三步标题与说明 / Copy for three steps</strong
+                        >
+                    </div>
+                </article>
+                <article class="action">
+                    <div class="number">02</div>
+                    <h3>设计桌面原型</h3>
+                    <div class="en">DESIGN THE DESKTOP FLOW</div>
+                    <div class="person"><span class="avatar">CB</span>cben-666</div>
+                    <div class="details">
+                        截止 / Due: <strong>10.23</strong><br />依赖 / Dependency: 文案确认 / Copy<br />验收 /
+                        Acceptance:<br /><strong>可点击原型 / Clickable prototype</strong>
+                    </div>
+                </article>
+                <article class="action">
+                    <div class="number">03</div>
+                    <h3>完成开发实现</h3>
+                    <div class="en">BUILD THE EXPERIENCE</div>
+                    <div class="person"><span class="avatar">CB</span>cben-666</div>
+                    <div class="details">
+                        截止 / Due: <strong>10.28</strong><br />依赖 / Dependency: 原型确认 / Prototype<br />验收 /
+                        Acceptance:<br /><strong>可演示版本 / Demonstrable build</strong>
+                    </div>
+                </article>
+            </section>
+            <section class="questions">
+                <h2>还有两件事，需要确认 / Two open questions</h2>
+                <ul>
+                    <li>是否开展用户访谈？负责人和时间是什么？ / Who will own user interviews, and when?</li>
+                    <li>首次创建任务的目标耗时是多少？ / What is the target time to the first task?</li>
+                </ul>
+            </section>
+            <footer>
+                基于样例纪要，仅生成跟进文档，不自动发消息。 / Based on sample notes. Creates a brief without sending
+                messages.
+            </footer>
+        </main>
+    </body>
+</html>

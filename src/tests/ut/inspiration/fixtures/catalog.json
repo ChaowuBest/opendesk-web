@@ -1,0 +1,20 @@
+{
+    "schemaVersion": 1,
+    "cases": [
+        {
+            "id": "weekly-insight",
+            "version": 1,
+            "manifest": "cases/weekly-insight/manifest.json"
+        },
+        {
+            "id": "meeting-follow-up",
+            "version": 1,
+            "manifest": "cases/meeting-follow-up/manifest.json"
+        },
+        {
+            "id": "landing-page",
+            "version": 1,
+            "manifest": "cases/landing-page/manifest.json"
+        }
+    ]
+}

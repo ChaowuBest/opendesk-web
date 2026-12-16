@@ -762,8 +762,15 @@ describe('sidebar task history', () => {
         sidebar.reloadTaskList();
         for (const id of ['pinned', 'root', 'older']) {
             const row = sidebar.querySelector(`.sb-task-row[data-task_id="${id}"]`);
-            const timestamp = row.querySelector('[data-pin-task]').nextElementSibling;
+            const meta = row.querySelector('.sb-task-meta');
+            // 时间必须是 meta 区的最后一个元素：它靠 --sb-task-time-column 定宽右对齐，
+            // 后面再挂任何东西都会把时间挤出右边缘、各行时间不再共线。
+            const timestamp = meta.lastElementChild;
             expect(timestamp?.classList.contains('sb-task-time')).toBe(true);
+            // 钉子仍排在三点的前面（中间多出的三点按钮见下一条断言）
+            const pin = row.querySelector('[data-pin-task]');
+            const more = row.querySelector('[data-task-menu]');
+            expect([...meta.children].indexOf(pin)).toBeLessThan([...meta.children].indexOf(more));
             if (id === 'older') expect(timestamp.textContent).toBe('');
         }
     });
@@ -782,6 +789,30 @@ describe('sidebar task history', () => {
         const pin = meta.querySelector('[data-pin-task]');
         expect(pin).not.toBeNull();
         expect(pin.previousElementSibling).toBe(globe);
+    });
+
+    test('renders a more-actions button right after the pin that opens the same menu as right-click', () => {
+        setupHistory();
+        const row = sidebar.querySelector('.sb-task-row[data-task_id="root"]');
+        const meta = row.querySelector('.sb-task-meta');
+        const pin = meta.querySelector('[data-pin-task]');
+        const more = row.querySelector('[data-task-menu]');
+
+        // 需求：三点紧跟钉子，且都在 meta 区里（与时间同一行、同一套 gap）
+        expect(more).not.toBeNull();
+        expect(more.parentElement).toBe(meta);
+        expect(pin.nextElementSibling).toBe(more);
+        // 入口要能被读屏和键盘识别：这是该行唯一不依赖右键的菜单入口
+        expect(more.getAttribute('aria-haspopup')).toBe('menu');
+        expect(more.getAttribute('aria-label')).toBeTruthy();
+
+        // 点它必须弹出与右键同一份菜单（同一 id、同样的条目）
+        more.click();
+        const menu = document.querySelector('#task-context-menu');
+        expect(menu).not.toBeNull();
+        const labels = [...menu.querySelectorAll('.ctx-item')].map((n) => n.textContent.trim());
+        expect(labels).toContain('置顶任务');
+        expect(labels).toContain('重命名');
     });
 
     test('keeps completion unread until opened, persists the read state, and shows a new completion as unread', () => {
