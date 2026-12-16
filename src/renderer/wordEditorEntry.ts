@@ -10,5 +10,7 @@
  */
 
 import { bootstrapOpenDeskOfficeWordEditor } from '@bitclub.ai/opendesk-office/word-renderer';
+import { installOfficePreview } from './applications/office/readOnlyPreview.js';
 
+installOfficePreview(window);
 void bootstrapOpenDeskOfficeWordEditor();

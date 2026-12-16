@@ -33,7 +33,8 @@ import {
     type PresentationProgramStageEvent,
     type PresentationProgramTimeoutOutcome
 } from './presentationProgramExecution.js';
-import { isOpenDeskOfficePartition, OPENDESK_OFFICE_PARTITION } from '../../common/officeWebview.js';
+import { isOfficePreview, isOpenDeskOfficePartition, OPENDESK_OFFICE_PARTITION } from '../../common/officeWebview.js';
+import { createOfficeDocumentStorage } from './documentStorage.js';
 
 export type OpenDeskOfficeEditorKind = OfficeTaskSessionKind;
 
@@ -364,17 +365,17 @@ async function loadEditorHost(runtime: OfficeEditorRuntime): Promise<OpenDeskOff
     if (runtime.hostPromise) return runtime.hostPromise;
 
     runtime.hostPromise = import('@bitclub.ai/opendesk-office/office-host')
-        .then(
-            ({ createOpenDeskOfficeHost }): Promise<OpenDeskOfficeHost> =>
-                createOpenDeskOfficeHost(runtime.kind, {
-                    locale: getLocale(),
-                    preloadPath: runtime.preloadPath,
-                    rendererDevUrl: runtime.rendererDevUrl,
-                    rendererFilePath: runtime.rendererFilePath,
-                    requestCloseChannel: runtime.requestCloseChannel,
-                    mainOutputDir: __dirname,
-                    editorSession: session.fromPartition(OPENDESK_OFFICE_PARTITION)
-                })
+        .then(({ createOpenDeskOfficeHost }): Promise<OpenDeskOfficeHost> =>
+            createOpenDeskOfficeHost(runtime.kind, {
+                documentStorage: createOfficeDocumentStorage((id) => webContents.fromId(id)?.getURL()),
+                locale: getLocale(),
+                preloadPath: runtime.preloadPath,
+                rendererDevUrl: runtime.rendererDevUrl,
+                rendererFilePath: runtime.rendererFilePath,
+                requestCloseChannel: runtime.requestCloseChannel,
+                mainOutputDir: __dirname,
+                editorSession: session.fromPartition(OPENDESK_OFFICE_PARTITION)
+            })
         )
         .then((host) => {
             host.register();
@@ -478,7 +479,8 @@ export function registerEmbeddedOpenDeskOffice(): void {
             if (target.hostWebContents?.id !== event.sender.id) return false;
             const runtime = getEditorRuntime(kind);
             if (!isEmbeddedOpenDeskOfficeContents(target)) return false;
-            if (!runtime.isTrustedUrl(target.getURL())) return false;
+            if (!runtime.isTrustedUrl(target.getURL()) || isOfficePreview(new URL(target.getURL()).search))
+                return false;
             const host = await loadEditorHost(runtime);
             host.activateContents(target);
             officeTaskSessions.bind(kind, taskId, path.resolve(filePath), target);

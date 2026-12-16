@@ -10,5 +10,7 @@
  */
 
 import { bootstrapOpenDeskOfficeSheetsEditor } from '@bitclub.ai/opendesk-office/sheets-renderer';
+import { installOfficePreview } from './applications/office/readOnlyPreview.js';
 
+installOfficePreview(window);
 void bootstrapOpenDeskOfficeSheetsEditor();

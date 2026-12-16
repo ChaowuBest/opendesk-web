@@ -16,6 +16,7 @@ import {
     type ExtensionPlacement,
     type ExtensionActionContext
 } from '@bitclub.ai/opendesk-office/renderer';
+import { installOfficePreview } from './applications/office/readOnlyPreview.js';
 
 interface SlidesExtensionLabels {
     groupLabel: string;
@@ -80,4 +81,4 @@ const slidesOptions = {
         return stop;
     }
 };
-void bootstrapOpenDeskOfficeSlidesEditor(slidesOptions);
+void bootstrapOpenDeskOfficeSlidesEditor(installOfficePreview(window) ? {} : slidesOptions);

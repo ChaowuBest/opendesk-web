@@ -12,6 +12,15 @@
 export const OPENDESK_OFFICE_PARTITION = 'persist:opendesk-office';
 export type OfficeEditorKind = 'slides' | 'word' | 'sheets' | 'pdf';
 
+export function isOfficePreview(search: string): boolean {
+    return new URLSearchParams(search).get('mode') === 'preview';
+}
+
+export function officePreviewUrl(kind: OfficeEditorKind, file: string): string {
+    const params = new URLSearchParams({ mode: 'preview', file });
+    return `./${kind}_editor.html?${params.toString()}`;
+}
+
 export function isOpenDeskOfficePartition(partition: string | undefined): boolean {
     return partition === OPENDESK_OFFICE_PARTITION;
 }
