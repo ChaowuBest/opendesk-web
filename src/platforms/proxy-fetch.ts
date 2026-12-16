@@ -17,6 +17,7 @@ import * as tls from 'node:tls';
 import * as zlib from 'node:zlib';
 import { isHostInNoProxy } from '../main/utils/proxy.js';
 import { logger } from '../main/utils/logger.js';
+import { sanitizeRequestInit } from '../main/utils/http-headers.js';
 
 interface ResolvedProxyFetchOptions {
     proxyUrl?: string | null;
@@ -811,7 +812,7 @@ export async function fetchWithResolvedProxy(
               ? getEnvironmentProxyUrl(url)
               : null;
     const useNativeTransport = !!proxyUrl || !!options.bypassProxy || !!options.skipTlsVerification;
-    const fetchOptions: RequestInit = { ...init };
+    const fetchOptions: RequestInit = { ...sanitizeRequestInit(init) };
     if (typeof globalThis.fetch !== 'function') {
         throw new Error('globalThis.fetch is not available; CLI model requests require Node.js 18 or later');
     }
@@ -827,7 +828,7 @@ export async function fetchWithResolvedProxy(
     const startedAt = Date.now();
     try {
         const response = useNativeTransport
-            ? await nativeFetchWithResolvedProxy(url, init, {
+            ? await nativeFetchWithResolvedProxy(url, fetchOptions, {
                   proxyUrl,
                   skipTlsVerification: !!options.skipTlsVerification
               })

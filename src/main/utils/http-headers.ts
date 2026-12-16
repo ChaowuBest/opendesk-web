@@ -102,6 +102,24 @@ export function sanitizeOutboundHeaders(headers: HeadersInit | undefined): Recor
     return sanitized;
 }
 
+function isSendableHeader([name, value]: [string, string]): boolean {
+    return isValidHeaderName(name) && toLatin1HeaderValue(value) === value;
+}
+
+/**
+ * Sanitize the headers of a request on its way into a platform transport.
+ *
+ * An `init` whose headers are already sendable is returned as is. Rebuilding
+ * them would lowercase names held by a `Headers` instance and collapse repeated
+ * tuples, changing requests that were never at risk.
+ */
+export function sanitizeRequestInit(init: RequestInit | undefined): RequestInit | undefined {
+    if (!init?.headers || headerEntries(init.headers).every(isSendableHeader)) {
+        return init;
+    }
+    return { ...init, headers: sanitizeOutboundHeaders(init.headers) };
+}
+
 /**
  * Drop stored header names that can never be sent, leaving values untouched.
  *
