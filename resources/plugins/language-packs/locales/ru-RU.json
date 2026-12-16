@@ -6480,6 +6480,7 @@
     "inspiration.renderer.inspiration.back": "Назад",
     "inspiration.renderer.inspiration.preview": "Предварительный просмотр результата",
     "inspiration.renderer.inspiration.officePreview": "Предпросмотр только для чтения",
+    "inspiration.renderer.inspiration.csvLimit": "Показана часть таблицы из ${rows} строк данных и ${columns} столбцов.",
     "inspiration.renderer.inspiration.maximize": "Развернуть",
     "inspiration.renderer.inspiration.restore": "Восстановить",
     "inspiration.renderer.inspiration.fullscreen": "Полноэкранный режим",

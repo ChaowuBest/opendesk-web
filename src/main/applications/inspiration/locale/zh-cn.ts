@@ -51,6 +51,7 @@ export const zhCn: Record<string, string> = {
     'renderer.inspiration.back': '返回',
     'renderer.inspiration.preview': '成果预览',
     'renderer.inspiration.officePreview': '只读预览',
+    'renderer.inspiration.csvLimit': '仅预览前 ${rows} 行数据和前 ${columns} 列。',
     'renderer.inspiration.maximize': '放大',
     'renderer.inspiration.restore': '还原',
     'renderer.inspiration.fullscreen': '全屏',

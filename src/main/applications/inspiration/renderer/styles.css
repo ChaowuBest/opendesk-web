@@ -822,7 +822,48 @@ img.inspiration-cover-image {
     height: 100%;
     background: white;
 }
-/* 纯文本类示例文件（text / csv）；富文本 Markdown 内部的代码块由 .markdown-body 样式负责 */
+.inspiration-csv {
+    color: #25302c;
+    font-size: 12px;
+    line-height: 1.5;
+    font-variant-numeric: tabular-nums;
+}
+.inspiration-csv [role='status'] {
+    padding: 8px 12px;
+    color: #52645d;
+}
+.inspiration-csv table {
+    border-spacing: 0;
+    min-width: 100%;
+    width: max-content;
+    text-align: left;
+}
+.inspiration-csv :is(th, td) {
+    padding: 9px 7px;
+    border-inline-end: 1px solid #e4e9e7;
+    border-bottom: 1px solid #e4e9e7;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    min-width: 5ch;
+    max-width: 36ch;
+    vertical-align: top;
+}
+.inspiration-csv .inspiration-csv-number {
+    text-align: right;
+}
+.inspiration-csv th {
+    position: sticky;
+    top: 0;
+    background: #eaf1ef;
+    font-weight: 600;
+}
+.inspiration-csv tbody tr:nth-child(even) {
+    background: #f7f9f8;
+}
+.inspiration-csv tbody tr:hover {
+    background: #eaf6f3;
+}
+/* 纯文本类示例文件；富文本 Markdown 内部的代码块由 .markdown-body 样式负责 */
 .inspiration-preview-stage > pre {
     margin: 0;
     padding: 24px;

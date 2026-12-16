@@ -260,10 +260,43 @@ test('renders markdown previews as rich text and text file previews as plain tex
     expect(page.querySelector('[data-preview-external]')).toBeNull();
     click('[data-preview="2"]');
     await settle();
-    expect(page.querySelector('[data-preview-stage] > pre').textContent).toBe('week,revenue\n1,100\n');
+    const table = page.querySelector('[data-preview-stage] table');
+    expect([...table.querySelectorAll('th')].map((cell) => cell.textContent)).toEqual(['week', 'revenue']);
+    expect([...table.querySelectorAll('td')].map((cell) => cell.textContent)).toEqual(['1', '100']);
+    expect(table.querySelectorAll('td.inspiration-csv-number')).toHaveLength(2);
     expect(page.querySelector('[data-preview-stage] .inspiration-markdown')).toBeNull();
     expect(page.querySelector('[data-preview="1"]').getAttribute('aria-pressed')).toBe('false');
     expect(page.querySelector('[data-preview="2"]').getAttribute('aria-pressed')).toBe('true');
+});
+
+test('CSV preview preserves quoted data, leading zeros and empty columns without interpreting HTML', async () => {
+    dom.inspirationAPI.getPreview = async () => ({
+        type: 'csv',
+        content: '\uFEFFcode,note,extra\r\n001,"text, ""quoted""\r\nnext",\r\n002,<img src=x>\r\n'
+    });
+    await mount();
+    click('[data-open="report"]');
+    await settle();
+    const table = page.querySelector('[data-preview-stage] table');
+    expect(table.querySelector('th').textContent).toBe('code');
+    expect([...table.querySelectorAll('td')].map((cell) => cell.textContent)).toEqual([
+        '001',
+        'text, "quoted"\nnext',
+        '',
+        '002',
+        '<img src=x>',
+        ''
+    ]);
+    expect(table.querySelector('img')).toBeNull();
+});
+
+test('CSV preview bounds the size of the rendered grid and indicates truncated rows', async () => {
+    dom.inspirationAPI.getPreview = async () => ({ type: 'csv', content: 'id,label\n' + '1,test\n'.repeat(5000) });
+    await mount();
+    click('[data-open="report"]');
+    await settle();
+    expect(page.querySelectorAll('[data-preview-stage] tbody tr').length).toBe(500);
+    expect(page.querySelector('[data-preview-stage] [role="status"]').textContent).toContain('500');
 });
 
 test.each([

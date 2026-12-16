@@ -6480,6 +6480,7 @@
     "inspiration.renderer.inspiration.back": "Retour",
     "inspiration.renderer.inspiration.preview": "Aperçu du résultat",
     "inspiration.renderer.inspiration.officePreview": "Aperçu en lecture seule",
+    "inspiration.renderer.inspiration.csvLimit": "Aperçu partiel de ${rows} lignes de données et ${columns} colonnes.",
     "inspiration.renderer.inspiration.maximize": "Agrandir",
     "inspiration.renderer.inspiration.restore": "Restaurer",
     "inspiration.renderer.inspiration.fullscreen": "Plein écran",

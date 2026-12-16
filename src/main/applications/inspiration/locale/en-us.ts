@@ -51,6 +51,7 @@ export const enUs: Record<string, string> = {
     'renderer.inspiration.back': 'Back',
     'renderer.inspiration.preview': 'Result preview',
     'renderer.inspiration.officePreview': 'Read-only preview',
+    'renderer.inspiration.csvLimit': 'Partial preview showing ${rows} data rows and ${columns} columns.',
     'renderer.inspiration.maximize': 'Maximize',
     'renderer.inspiration.restore': 'Restore',
     'renderer.inspiration.fullscreen': 'Fullscreen',

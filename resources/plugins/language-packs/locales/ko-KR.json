@@ -6480,6 +6480,7 @@
     "inspiration.renderer.inspiration.back": "뒤로",
     "inspiration.renderer.inspiration.preview": "결과 미리보기",
     "inspiration.renderer.inspiration.officePreview": "읽기 전용 미리보기",
+    "inspiration.renderer.inspiration.csvLimit": "데이터의 처음 ${rows}개 행과 ${columns}개 열만 표시합니다.",
     "inspiration.renderer.inspiration.maximize": "최대화",
     "inspiration.renderer.inspiration.restore": "복원",
     "inspiration.renderer.inspiration.fullscreen": "전체 화면",
