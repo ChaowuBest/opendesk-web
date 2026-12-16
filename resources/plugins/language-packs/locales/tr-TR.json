@@ -5911,6 +5911,8 @@
     "renderer.messageQueue.imageCount": "${count} görsel içeriyor",
     "renderer.note.count.notesOne": "${count} not",
     "renderer.note.sort.label": "Sıralama ölçütü",
+    "renderer.officeSplit.enter": "Ekranı üst ve alt olarak böl",
+    "renderer.officeSplit.exit": "Bölünmüş görünümden çık",
     "renderer.panelFullscreen.enter": "Tam ekran",
     "renderer.panelFullscreen.exit": "Tam ekrandan çık",
     "renderer.sidebar.taskViewLabel": "Görev gruplandırması",

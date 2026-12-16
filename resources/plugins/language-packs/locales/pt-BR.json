@@ -5911,6 +5911,8 @@
     "renderer.messageQueue.imageCount": "Contém ${count} imagem(ns)",
     "renderer.note.count.notesOne": "${count} nota",
     "renderer.note.sort.label": "Ordenar por",
+    "renderer.officeSplit.enter": "Dividir em painéis superior e inferior",
+    "renderer.officeSplit.exit": "Sair da tela dividida",
     "renderer.panelFullscreen.enter": "Tela cheia",
     "renderer.panelFullscreen.exit": "Sair da tela cheia",
     "renderer.sidebar.taskViewLabel": "Agrupamento de tarefas",

@@ -5911,6 +5911,8 @@
     "renderer.messageQueue.imageCount": "Изображений: ${count}",
     "renderer.note.count.notesOne": "${count} заметка",
     "renderer.note.sort.label": "Сортировка",
+    "renderer.officeSplit.enter": "Разделить на верхнюю и нижнюю панели",
+    "renderer.officeSplit.exit": "Отключить разделение экрана",
     "renderer.panelFullscreen.enter": "Полный экран",
     "renderer.panelFullscreen.exit": "Выйти из полноэкранного режима",
     "renderer.sidebar.taskViewLabel": "Группировка задач",
