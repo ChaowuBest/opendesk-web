@@ -20,7 +20,9 @@ import type { Config } from 'jest';
 // 以相同参数重启一次 jest：透传 execArgv（保留 IDE 调试用的 --inspect 类 flag）、
 // 原样透传命令行参数与退出码，guard 环境变量防止递归。
 const vmModulesEnabled = typeof vm.SourceTextModule === 'function';
-const invokedAsJestCli = process.argv[1]?.endsWith('jest.js') ?? false;
+// npx / node_modules/.bin 调用时 argv[1] 是不带 .js 的入口（.../.bin/jest），
+// 只匹配 'jest.js' 会漏掉这类调用，导致重启用不生效、ESM 源码加载失败。
+const invokedAsJestCli = /[\\/]jest(\.js)?$/.test(process.argv[1] ?? '');
 if (!vmModulesEnabled && invokedAsJestCli && !process.env.OPENDESK_JEST_ESM_REEXEC) {
     const result = spawnSync(
         process.execPath,

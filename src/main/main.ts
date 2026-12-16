@@ -29,12 +29,7 @@ import type { WebContents } from 'electron';
 import { installBrowserCertificates } from './applications/browser/certificateElectron.js';
 import { installBrowserCredentials } from './services/browser-credentials/manager.js';
 import { initializeBrowserCredentials } from './services/browser-credentials/runtime.js';
-import {
-    Setting,
-    getOpendeskDirectory,
-    getTaskArtifactDirectory,
-    isOpendeskDebugMode
-} from './utils/setting.js';
+import { Setting, getOpendeskDirectory, getTaskArtifactDirectory, isOpendeskDebugMode } from './utils/setting.js';
 import { GlobalState } from './aikernel/states/global.js';
 import { is } from '@electron-toolkit/utils';
 import { NotificationManager } from './utils/notificationmgr.js';
@@ -129,16 +124,13 @@ import { openDeskScriptGenerators } from './applications/browser/utils.js';
 import { browserHintsSnapshotPrefixProvider } from './applications/browser/hints.js';
 import { Channels as EmbedBrowserChannels } from '../common/embedBrowserUse/protocol';
 import { registerNativeBridge, resolveNativeBridge } from '../platforms/bridges/main.js';
+import { getWindowsAppUserModelId } from '../platforms/bridges/win32/startup.js';
 import { QUICK_CAPTURE_BRING_MAIN_TO_FRONT_EVENT } from '../platforms/bridges/common.js';
 import { getHuaweiAuthService } from '../platforms/bridges/harmonyos/auth/huawei-auth.js';
 import { registerElectronAccountIntegration } from './applications/account/electron.js';
 import { getLocale, getRuntimePreferredSystemLanguages, t } from '../locale/index.js';
 import { getLocalePackStore } from '../locale/packs.js';
-import {
-    expandVisualBounds,
-    LINUX_WINDOW_SHADOW_MARGIN,
-    shrinkWindowBounds
-} from './windows/linux-window-shadow.js';
+import { expandVisualBounds, LINUX_WINDOW_SHADOW_MARGIN, shrinkWindowBounds } from './windows/linux-window-shadow.js';
 import { attachNormalBoundsTracker } from './utils/normal-bounds-tracker.js';
 import { suppressWmSystemMenuOnLinux } from './windows/linux-context-menu.js';
 import { installTouchLongPress } from './windows/touch-long-press.js';
@@ -1202,7 +1194,6 @@ const registerTaskManagerAPIHandlers = () => {
         return result.status === 'ok' && typeof result.data === 'string' ? result.data : undefined;
     }
 
-
     registerInspirationIntegration({
         ipcMain,
         createTask: (workspace, taskName) => createInspirationTask(workspace, taskName)
@@ -1629,8 +1620,8 @@ async function startApplication(): Promise<void> {
 
     // debug 模式设置独立的 AppUserModelID：dev 下主/调试版共用同一 electron.exe，
     // 不设置时 Windows 11 任务栏会按 exe 路径合并分组；独立 AUMID 让调试版自成一组。
-    if (isOpendeskDebugMode()) {
-        app.setAppUserModelId('OpenDesk.Debug');
+    if (process.platform === 'win32') {
+        app.setAppUserModelId(getWindowsAppUserModelId(app.isPackaged));
     }
 
     if (app.requestSingleInstanceLock()) {
@@ -1745,6 +1736,14 @@ async function startApplication(): Promise<void> {
     });
 
     app.whenReady().then(async () => {
+        // 语言包变更广播：插件宿主激活/停用语言包（LocaleStore 变更）后，
+        // 去抖合并为一次瘦身快照推送，各翻译器重建后立即生效。
+        // 必须在插件宿主初始化前订阅：内置语言包在初始化期间登记，晚订阅会漏掉
+        // 登记事件，preload 首次拉取又可能早于登记，导致设置页只剩内置语言。
+        getLocalePackStore().subscribe(() => {
+            scheduleLocalePackSnapshotPush();
+        });
+
         let browserReadyPromise: Promise<void> | undefined;
         const ensureBrowserReady = (): Promise<void> => {
             if (!browserReadyPromise) {
@@ -1882,6 +1881,8 @@ async function startApplication(): Promise<void> {
         kernelRuntime.startProxyEnvScheduler();
 
         await initializePluginHost();
+        // 插件宿主初始化完成后补推一次快照：覆盖 preload 首次拉取早于语言包登记的竞态
+        scheduleLocalePackSnapshotPush();
         kernelRuntime.setupToolsetProvider();
 
         // 用户级记忆开关 + 插件特性门控联动：记忆回顾钩子、清理调度器与设备心跳按特性状态启停；
@@ -2118,12 +2119,6 @@ async function startApplication(): Promise<void> {
         // 这是 setting:changed 的唯一广播点，调用方（如设置保存）不要再自己广播一遍。
         Setting.afterSetDataCallbacks.push(() => {
             broadcastSettingChangedToAllWindows();
-        });
-
-        // 语言包变更广播：插件宿主激活/停用语言包（LocaleStore 变更）后，
-        // 去抖合并为一次瘦身快照推送，各翻译器重建后立即生效
-        getLocalePackStore().subscribe(() => {
-            scheduleLocalePackSnapshotPush();
         });
 
         // 异步清理过期日志与统一回收站运维任务（不阻塞主流程）

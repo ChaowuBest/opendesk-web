@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from '@jest/globals';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { InspirationService } from '../../../main/applications/inspiration/prepare.js';
@@ -31,7 +31,7 @@ const htmlEntry = {
 let root: string;
 
 beforeAll(async () => {
-    root = await mkdtemp(path.join(tmpdir(), 'opendesk-inspiration-live-'));
+    root = await realpath(await mkdtemp(path.join(tmpdir(), 'opendesk-inspiration-live-')));
     const cases = [
         manifestOf('plain', 'analysis', [htmlEntry], ['template/assets/index.html']),
         manifestOf('mini-game', 'games', [htmlEntry], ['template/assets/index.html']),

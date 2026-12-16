@@ -13,6 +13,7 @@ import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import path from 'path';
 import { EventBus } from '../event-bus.js';
+import { runSseSession } from '../sse-lifecycle.js';
 import { getCurrentVersion } from '../../../utils/upgrade.js';
 import { Setting } from '../../../utils/setting.js';
 import { getRequestWorkspace } from '../workspace.js';
@@ -51,77 +52,25 @@ export function GlobalRoutes(permissionRuntime?: ConfigPermissionRuntime) {
         const dirName = path.basename(directory) || 'unknown';
         const projectId = `proj_${dirName}`;
 
-        return streamSSE(c, async (stream) => {
-            let done = false;
-            let heartbeat: ReturnType<typeof setInterval> | undefined;
-            let unsub: (() => void) | undefined;
-            let writeQueue = Promise.resolve();
+        const wrap = (payload: unknown) => ({ directory, project: projectId, payload });
 
-            const stop = () => {
-                if (done) return;
-                done = true;
-                if (heartbeat) {
-                    clearInterval(heartbeat);
-                }
-                unsub?.();
-            };
-
-            const writeEvent = (data: unknown) => {
-                writeQueue = writeQueue
-                    .then(async () => {
-                        if (done) return;
-                        await stream.writeSSE({
-                            event: 'message',
-                            data: JSON.stringify(data)
-                        });
-                    })
-                    .catch(stop);
-            };
-
-            // 初始 server.connected 事件
-            await stream.writeSSE({
-                event: 'message',
-                data: JSON.stringify({
-                    directory,
-                    project: projectId,
-                    payload: {
+        return streamSSE(c, (stream) =>
+            runSseSession(stream, {
+                initial: () =>
+                    wrap({
                         id: `evt_connected_${Date.now().toString(36)}`,
                         type: 'server.connected',
                         properties: {}
-                    }
-                })
-            });
-
-            heartbeat = setInterval(() => {
-                if (done) return;
-                writeEvent({
-                    directory,
-                    project: projectId,
-                    payload: {
+                    }),
+                heartbeat: () =>
+                    wrap({
                         id: `evt_hb_${Date.now().toString(36)}`,
                         type: 'server.heartbeat',
                         properties: {}
-                    }
-                });
-            }, 10_000);
-
-            unsub = EventBus.subscribeGlobal((event) => {
-                if (done) return;
-                writeEvent(event);
-            });
-
-            stream.onAbort(stop);
-
-            // keep stream alive until aborted
-            await new Promise<void>((resolve) => {
-                const check = setInterval(() => {
-                    if (done) {
-                        clearInterval(check);
-                        resolve();
-                    }
-                }, 1000);
-            });
-        });
+                    }),
+                subscribe: (emit) => EventBus.subscribeGlobal(emit)
+            })
+        );
     });
 
     // GET /global/config

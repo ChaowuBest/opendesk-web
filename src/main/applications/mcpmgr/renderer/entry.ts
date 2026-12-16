@@ -12,6 +12,7 @@
 import { OVERLAY_CSS } from '../../../../common/overlay-styles.js';
 import { WRENCH_SVG } from '../../../../common/ui-icons.js';
 import { AgentOperableHTMLElement, RendererTool, RendererToolset } from '../../widget_utils.js';
+import { MANAGEMENT_HEADER_CSS } from '../../../../renderer/styles/management-header.js';
 import { z } from 'zod';
 import { escapeHtml } from '../../../../common/utils/escape.js';
 import { flattenSchemaParams } from '../../../../common/utils/schema-params.js';
@@ -117,16 +118,9 @@ ${OVERLAY_CSS}
 *, *::before, *::after { box-sizing: border-box; }
 button, input, textarea { font: inherit; }
 
-.header-area {
-    flex-shrink: 0;
-    padding: 20px 24px 16px;
-    background: rgba(255, 255, 255, 0.88);
-    backdrop-filter: blur(24px) saturate(180%);
-    -webkit-backdrop-filter: blur(24px) saturate(180%);
-    -webkit-app-region: drag;
-    border-bottom: 0.5px solid rgba(0, 0, 0, 0.06);
-    position: relative; z-index: 100;
-}
+${MANAGEMENT_HEADER_CSS}
+.header-area { z-index: 100; }
+.seg-control { scrollbar-width: thin; }
 .runtime-banner {
     flex-shrink: 0; margin: 0 24px 12px; padding: 10px 14px; border-radius: 8px;
     color: #9a6700; background: #fff8c5; border: 1px solid #d4a72c;
@@ -134,47 +128,6 @@ button, input, textarea { font: inherit; }
 :host([data-theme="dark"]) .runtime-banner {
     color: #f2cc60; background: rgba(187,128,9,0.16); border-color: rgba(210,153,34,0.45);
 }
-.header-title {
-    font-size: 22px; font-weight: 700; color: #1d1d1f;
-    margin-bottom: 14px;
-    -webkit-app-region: no-drag;
-}
-.seg-row { display: flex; align-items: center; gap: 8px; -webkit-app-region: no-drag; }
-.seg-control-container { flex: 1; min-width: 0; overflow: hidden; display: flex; }
-.seg-control {
-    display: inline-flex; flex: 1; min-width: 0;
-    background: rgba(0, 0, 0, 0.04);
-    border-radius: 10px; padding: 3px; gap: 2px;
-}
-.seg-item {
-    padding: 7px 13px; border-radius: 8px; border: none;
-    background: transparent; color: rgba(0, 0, 0, 0.4);
-    font-size: var(--fs-md); font-weight: 500; cursor: pointer;
-    transition: all 0.18s ease;
-    white-space: nowrap; flex-shrink: 0;
-    display: inline-flex; align-items: center; gap: 5px; line-height: 1;
-}
-.seg-item:hover { color: rgba(0, 0, 0, 0.6); }
-.seg-item.active {
-    background: #fff; color: #1d1d1f;
-    box-shadow: 0 1px 3px rgba(0,0,0,0.06), 0 0.5px 1px rgba(0,0,0,0.03);
-}
-.seg-icon { font-size: var(--fs-base); }
-.seg-badge {
-    font-size: var(--fs-xs); background: rgba(0,0,0,0.05); border-radius: 10px;
-    padding: 1px 7px; font-weight: 600; line-height: 1.4;
-}
-.header-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
-.action-btn {
-    width: 34px; height: 34px; border-radius: 9px; border: 1px solid rgba(0,0,0,0.08);
-    background: #fff; color: #444; font-size: var(--fs-xl); cursor: pointer;
-    display: flex; align-items: center; justify-content: center;
-    transition: all 0.15s;
-}
-.action-btn:hover { background: #f8f8f8; border-color: rgba(0,0,0,0.12); }
-.action-btn:active { transform: scale(0.95); }
-.action-btn:disabled { opacity: 0.35; cursor: not-allowed; transform: none; }
-
 .content { flex: 1; min-height: 0; overflow: hidden; }
 .tab-panel { display: none; height: 100%; overflow-y: auto; }
 .tab-panel.active { display: block; }
@@ -594,11 +547,6 @@ button, input, textarea { font: inherit; }
 .tab-panel::-webkit-scrollbar, .detail-body::-webkit-scrollbar, .detail-code::-webkit-scrollbar { width: 6px; }
 .tab-panel::-webkit-scrollbar-thumb, .detail-body::-webkit-scrollbar-thumb, .detail-code::-webkit-scrollbar-thumb { background: rgba(0,0,0,0.1); border-radius: 3px; }
 
-:host([data-theme="dark"]) .header-area {
-    background: rgba(37, 37, 38, 0.95);
-    border-bottom-color: rgba(255,255,255,0.16);
-}
-:host([data-theme="dark"]) .header-title,
 :host([data-theme="dark"]) .card-title,
 :host([data-theme="dark"]) .detail-name,
 :host([data-theme="dark"]) .detail-tool-name,
@@ -616,7 +564,6 @@ button, input, textarea { font: inherit; }
 :host([data-theme="dark"]) .param-desc { color: #9CA3AF; }
 :host([data-theme="dark"]) .card-subtitle .plugin-owner-label { color: #C9A29C; }
 :host([data-theme="dark"]) .card-subtitle .plugin-owner-name { color: #E8563F; }
-:host([data-theme="dark"]) .seg-control,
 :host([data-theme="dark"]) .search-input,
 :host([data-theme="dark"]) .form-row input,
 :host([data-theme="dark"]) .form-row textarea,
@@ -635,13 +582,6 @@ button, input, textarea { font: inherit; }
 :host([data-theme="dark"]) .env-remove-btn { color: #888; }
 :host([data-theme="dark"]) .env-remove-btn:hover { color: #f87171; }
 :host([data-theme="dark"]) .env-empty-hint { color: #777; }
-:host([data-theme="dark"]) .seg-item { color: rgba(255,255,255,0.55); }
-:host([data-theme="dark"]) .seg-item.active {
-    background: #252526;
-    color: #fff;
-    box-shadow: 0 1px 4px rgba(0,0,0,0.35);
-}
-:host([data-theme="dark"]) .action-btn,
 :host([data-theme="dark"]) .btn {
     background: #333333;
     border-color: rgba(255,255,255,0.18);
@@ -1690,19 +1630,17 @@ class McpMgrEntryWidget extends AgentOperableHTMLElement {
 
         this.shadowRoot!.innerHTML = `
         <style>${STYLE}</style>
-        <div class="header-area">
+        <header class="header-area">
             <div class="header-title">${escapeHtml(this._t('renderer.mcp.title'))}</div>
             <div class="seg-row">
-                <div class="seg-control-container">
-                    <div class="seg-control">${tabsHtml}</div>
-                </div>
+                <div class="seg-control">${tabsHtml}</div>
                 <div class="header-actions">
                     <button type="button" class="action-btn" id="refresh-btn" title="${escapeHtml(this._t('renderer.mcp.action.refresh'))}" ${this._refreshing ? 'disabled' : ''}>${this._refreshing ? '<span class="mini-spinner"></span>' : '↻'}</button>
                     <button type="button" class="action-btn" id="import-btn" title="${escapeHtml(this._t('renderer.mcp.action.import'))}">⇪</button>
                     <button type="button" class="action-btn" id="add-btn" title="${escapeHtml(this._t('renderer.mcp.action.add'))}">+</button>
                 </div>
             </div>
-        </div>
+        </header>
         ${this.localRuntimeMessage ? `<div class="runtime-banner">${escapeHtml(this.localRuntimeMessage)}</div>` : ''}
         <div class="content">
             <div class="tab-panel ${this.isRegistryTabActive() ? 'active' : ''}" id="panel-registry">${this.isRegistryTabActive() ? this.renderRegistryPanel(this.activeTab) : ''}</div>

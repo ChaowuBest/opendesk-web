@@ -1,20 +1,23 @@
 import fs from 'fs';
 import { describe, expect, test } from '@jest/globals';
+import { MANAGEMENT_HEADER_CSS } from '../../../renderer/styles/management-header.js';
 
-/**
- * 深色主题下测评页的 segmented control 必须和技能中心保持同一套外观：
- * 之前测评把选中项写成了 #333333，和轨道色一样，选中态几乎不可见。
- */
-
-const benchmarkCss = read('../../../main/applications/benchmark/renderer/style.css');
-const skillCss = read('../../../main/applications/skillmgr/renderer/entry.js');
+const renderers = [
+    'benchmark/renderer/entry.ts',
+    'skillmgr/renderer/entry.js',
+    'pluginmgr/renderer/entry.ts',
+    'mcpmgr/renderer/entry.ts'
+];
 
 function read(relativePath: string): string {
     return fs.readFileSync(new URL(relativePath, import.meta.url), 'utf8');
 }
 
 function normalize(css: string): string {
-    return css.replace(/\s+/g, '').replace(/'/g, '"');
+    return css
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/\s+/g, '')
+        .replace(/'/g, '"');
 }
 
 function declarations(css: string, selector: string): Record<string, string> {
@@ -40,31 +43,26 @@ const DARK_TRACK = ':host([data-theme="dark"]).seg-control';
 const DARK_ITEM = ':host([data-theme="dark"]).seg-item';
 const DARK_ACTIVE = ':host([data-theme="dark"]).seg-item.active';
 
-describe('benchmark segmented control 外观与技能中心统一', () => {
-    test('深色轨道、未选中文字、选中项配色与技能中心一致', () => {
-        const pairs: Array<[string, string]> = [
-            [DARK_TRACK, 'background'],
-            [DARK_ITEM, 'color'],
-            [DARK_ACTIVE, 'background'],
-            [DARK_ACTIVE, 'color']
-        ];
-
-        for (const [selector, property] of pairs) {
-            const actual = declarations(benchmarkCss, selector)[property];
-            const expected = declarations(skillCss, selector)[property];
-            expect(expected).toBeTruthy();
-            expect(actual).toBe(expected);
-        }
+describe('管理应用共享页头样式', () => {
+    test.each(renderers)('%s 将共享样式注入页头', (renderer) => {
+        expect(read(`../../../main/applications/${renderer}`)).toContain('${MANAGEMENT_HEADER_CSS}');
     });
 
-    test('深色选中项与轨道有可辨识的色差，且保留选中阴影', () => {
-        const track = declarations(benchmarkCss, DARK_TRACK).background;
-        const active = declarations(benchmarkCss, DARK_ACTIVE);
-        const skillTrack = declarations(skillCss, DARK_TRACK).background;
-        const skillActive = declarations(skillCss, DARK_ACTIVE);
+    test('标题行高不继承宿主，标题与 Tab 保持插件中心的固定间距', () => {
+        const title = declarations(MANAGEMENT_HEADER_CSS, '.header-title');
+        expect(title['line-height']).toBe('25px');
+        expect(title['margin-bottom']).toBe('14px');
+    });
 
-        expect(active.background).not.toBe(track);
-        expect(active.background).not.toBe(skillTrack);
-        expect(active['box-shadow']).toBe(skillActive['box-shadow']);
+    test('深色主题只有选中项使用不同于轨道的实色底，且选中文字更亮', () => {
+        const track = declarations(MANAGEMENT_HEADER_CSS, DARK_TRACK);
+        const inactive = declarations(MANAGEMENT_HEADER_CSS, DARK_ITEM);
+        const active = declarations(MANAGEMENT_HEADER_CSS, DARK_ACTIVE);
+
+        expect(track.background).toBe('#333');
+        expect(inactive.background).toBe('transparent');
+        expect(inactive.color).toMatch(/^rgba\(255,255,255,\.[1-9]\d*\)$/);
+        expect(active.background).toBe('#252526');
+        expect(active.color).toBe('#fff');
     });
 });

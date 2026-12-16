@@ -54,7 +54,15 @@ export interface StartupState {
     /** null means the operating system's current state could not be determined. */
     enabled: boolean | null;
     mode: StartupMode;
-    reason?: 'unsupported' | 'unavailable';
+    /** Another Windows startup entry for this executable can still launch it independently. */
+    otherEntryEnabled?: boolean;
+    reason?:
+        | 'unsupported'
+        | 'unavailable'
+        | 'windows-disabled'
+        | 'windows-not-found'
+        | 'windows-other-entry'
+        | 'windows-unverified';
 }
 
 /** Startup is owned by the OS; delegating a change does not prove it took effect. */

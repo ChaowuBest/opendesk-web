@@ -15,7 +15,7 @@ beforeAll(async () => {
 test('new requests create distinct tasks in the configured workspace without reusing unrelated tasks', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inspiration-electron-'));
     try {
-        const workspace = path.join(root, 'workspace');
+        const workspace = path.join(await fs.realpath(root), 'workspace');
         const makeTask = (taskId: string, directory: string) => ({
             task_id: taskId,
             workspace: directory,

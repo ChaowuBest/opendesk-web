@@ -192,20 +192,22 @@ describe('setting-panel tabs', () => {
         expect(siblings.some((el) => el.classList.contains('sp-scroll-content'))).toBe(true);
     });
 
-    test('security tab zeroes the bottom padding so the frame meets the version bar', () => {
+    test('only the visible security iframe fills the settings content area edge to edge', () => {
         const panel = createPanel();
         panel.render();
 
-        const content = () => panel.querySelector('.sp-scroll-content');
+        const content = panel.querySelector('.sp-scroll-content');
+        const visibleHost = '#tab-security:not(.hidden) > .sp-security-host';
+        expect(content?.querySelector(visibleHost)).toBeNull();
 
-        // 安全中心是整页铺满的内嵌应用，留 8px 下内边距会在 iframe 与底栏之间
-        // 露出一条底色缝。这里锁住属性值：toggleAttribute 会产出空值属性，
-        // 与 CSS 的 [data-flush-bottom='1'] 匹配不上，必须显式赋 '1'。
         panel._switchTab('security');
-        expect(content()?.getAttribute('data-flush-bottom')).toBe('1');
+        expect(content?.querySelector(visibleHost)?.querySelector('iframe')).not.toBeNull();
+        expect(panel.querySelector('style')?.textContent).toContain(
+            `.sp-scroll-content:has(> ${visibleHost}) { position: relative; padding: 0; overflow: hidden; }`
+        );
 
         panel._switchTab('general');
-        expect(content()?.hasAttribute('data-flush-bottom')).toBe(false);
+        expect(content?.querySelector(visibleHost)).toBeNull();
     });
 
     test('theme change is forwarded into the embedded security frame', () => {

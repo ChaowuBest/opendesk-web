@@ -2,6 +2,28 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { GlobalHooks } from '../../../main/aikernel/hooks.js';
 import { Skill, SkillLoadBlockedError, SkillRegistry } from '../../../main/aikernel/skill.js';
+import { logger } from '../../../main/utils/logger.js';
+
+test('LoadSkill 返回完整内容，但不把技能正文写入日志', async (context) => {
+    const registry = SkillRegistry.getInstance();
+    const bundleName = `skill-log-test-${crypto.randomUUID()}`;
+    const skill = new Skill({ name: 'review', description: 'Review files' }, '# 技能正文日志回归标记');
+    const provider = { getSkills: async () => [skill] };
+    const info = context.mock.method(logger, 'info', () => {});
+
+    registry.registerSkillProvider(bundleName, provider);
+    try {
+        const result = await registry.getToolset().callTool('LoadSkill', { bundleName, skillName: 'review' });
+        assert.equal(result.status, 'success');
+        assert.equal(result.result, skill.getFullContent());
+        assert.ok(
+            info.mock.calls.every(({ arguments: args }) => !args.join(' ').includes('技能正文日志回归标记')),
+            '加载技能时不应记录正文'
+        );
+    } finally {
+        registry.unregisterSkillProvider(bundleName, provider);
+    }
+});
 
 test('Hooks.checkBeforeSkillLoad returns allow when every callback allows', async () => {
     const hooks = GlobalHooks.createChildHooks();

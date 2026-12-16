@@ -11,6 +11,7 @@
 
 import { OVERLAY_CSS } from '../../../../common/overlay-styles.js';
 import { escapeHtml } from '../../../../common/utils/escape.js';
+import { MANAGEMENT_HEADER_CSS, MANAGEMENT_TAB_ICONS } from '../../../../renderer/styles/management-header.js';
 import { createRendererTranslator, resolveRendererLocale } from '../../../../renderer/locale.js';
 import { adoptDeferredSubscription } from '../../../../renderer/deferredSubscription.js';
 import {
@@ -208,79 +209,8 @@ ${OVERLAY_CSS}
 * { box-sizing: border-box; }
 button, input { font: inherit; }
 .shell { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.header-area {
-    position: relative;
-    z-index: 10;
-    flex: none;
-    padding: 20px 24px 16px;
-    background: rgba(255, 255, 255, .88);
-    backdrop-filter: blur(24px) saturate(180%);
-    -webkit-backdrop-filter: blur(24px) saturate(180%);
-    border-bottom: .5px solid rgba(0, 0, 0, .06);
-}
-.header-title { margin-bottom: 14px; font-size: 22px; font-weight: 700; letter-spacing: -.03em; }
-.seg-row { display: flex; align-items: center; gap: 8px; }
-.seg-control {
-    display: inline-flex;
-    flex: 1;
-    min-width: 0;
-    padding: 3px;
-    gap: 2px;
-    overflow-x: auto;
-    background: rgba(0, 0, 0, .04);
-    border-radius: 10px;
-    scrollbar-width: none;
-}
-.seg-control::-webkit-scrollbar { display: none; }
-.seg-item {
-    display: inline-flex;
-    align-items: center;
-    flex: none;
-    gap: 5px;
-    padding: 7px 13px;
-    color: rgba(0, 0, 0, .45);
-    background: transparent;
-    border: 0;
-    border-radius: 8px;
-    cursor: pointer;
-    font-size: 12px;
-    font-weight: 500;
-    white-space: nowrap;
-    transition: all .18s ease;
-}
-.seg-item.active {
-    color: #1d1d1f;
-    background: #fff;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, .06), 0 .5px 1px rgba(0, 0, 0, .03);
-}
-.seg-icon { display: inline-flex; font-size: 13px; }
-/* 块级显示消除 inline svg 的基线 descender 空隙，保证图标与文字垂直居中对齐 */
-.seg-icon svg { display: block; }
-.seg-badge {
-    padding: 1px 7px;
-    color: #5b8def;
-    background: rgba(90, 140, 240, .12);
-    border-radius: 10px;
-    font-size: 10px;
-    font-weight: 650;
-}
-.header-actions { display: flex; gap: 6px; flex: none; }
-.action-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 34px;
-    height: 34px;
-    padding: 0;
-    color: #444;
-    background: #fff;
-    border: 1px solid rgba(0, 0, 0, .08);
-    border-radius: 9px;
-    cursor: pointer;
-    font-size: 17px;
-}
-.action-btn:hover { background: #f8f8f8; }
-.action-btn:disabled, button:disabled { cursor: default; opacity: .45; }
+${MANAGEMENT_HEADER_CSS}
+button:disabled { cursor: default; opacity: .45; }
 .add-dropdown-anchor { position: relative; }
 .add-dropdown {
     display: none;
@@ -870,19 +800,15 @@ button:hover { background: #f4f5f7; }
 /* 错误详情是「一句话 + 接口地址 + 状态码」，比普通提示需要更宽的行：让地址保持完整不被打断 */
 .empty-state .empty-hint.error-detail { max-width: min(460px, 100%); }
 :host([data-theme="dark"]) { color: #ddd; background: #1e1e1e; color-scheme: dark; }
-:host([data-theme="dark"]) .header-area { background: rgba(37, 37, 38, .95); border-color: rgba(255, 255, 255, .1); }
-:host([data-theme="dark"]) .seg-control { background: #333; }
-/* 全局深色 button 背景会污染 seg-item，这里显式还原：非激活 tab 必须保持透明底、无边框 */
-:host([data-theme="dark"]) .seg-item { color: rgba(255, 255, 255, .58); background: transparent; border: 0; }
-:host([data-theme="dark"]) .seg-item.active { color: #fff; background: #252526; border: 0; box-shadow: none; }
-:host([data-theme="dark"]) .action-btn, :host([data-theme="dark"]) button,
+/* 页头 Tab 和操作按钮使用共享深色样式。 */
+:host([data-theme="dark"]) button:where(:not(.seg-item, .action-btn)),
 :host([data-theme="dark"]) .card, :host([data-theme="dark"]) .add-dropdown,
 :host([data-theme="dark"]) .modal-dialog {
     color: #ddd;
     background: #252526;
     border-color: rgba(255, 255, 255, .12);
 }
-:host([data-theme="dark"]) button:hover, :host([data-theme="dark"]) .action-btn:hover { background: #303033; }
+:host([data-theme="dark"]) button:hover:where(:not(.seg-item, .action-btn)) { background: #303033; }
 :host([data-theme="dark"]) .primary { color: #fff; background: #5b8def; border-color: #5b8def; }
 :host([data-theme="dark"]) .modal-dialog input {
     color: #ddd;
@@ -951,7 +877,7 @@ button:hover { background: #f4f5f7; }
 :host([data-theme="dark"]) .market-progress-label { color: #a4a7ad; }
 :host([data-theme="dark"]) .market-link { color: #8bb8f0; }
 @media (max-width: 700px) {
-    .header-area, .installed-panel { padding-left: 16px; padding-right: 16px; }
+    .installed-panel { padding-left: 16px; padding-right: 16px; }
 }
 `;
 
@@ -2832,18 +2758,16 @@ export class PluginMgrEntryWidget extends HTMLElement {
                                     return `<button type="button" class="seg-item ${
                                         this.activeTab === tabId ? 'active' : ''
                                     }" data-tab="${escapeHtml(tabId)}" title="${escapeHtml(label)}">
-                                <span class="seg-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9h18"/><path d="M4.5 9V6.5A2.5 2.5 0 0 1 7 4h10a2.5 2.5 0 0 1 2.5 2.5V9"/><path d="M4 9v9.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V9"/><path d="M9.5 13h5"/></svg></span>${escapeHtml(
-                                    label
-                                )}
+                                <span class="seg-icon">${MANAGEMENT_TAB_ICONS.market}</span>${escapeHtml(label)}
                             </button>`;
                                 })
                                 .join('')}
                             <button type="button" class="seg-item ${this.activeTab === 'installed' ? 'active' : ''}" data-tab="installed">
-                                <span class="seg-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5"/><path d="M12 13v8"/></svg></span>${escapeHtml(this.t('plugin.center.installed'))}
+                                <span class="seg-icon">${MANAGEMENT_TAB_ICONS.installed}</span>${escapeHtml(this.t('plugin.center.installed'))}
                                 ${installedEntries.length ? `<span class="seg-badge">${installedEntries.length}</span>` : ''}
                             </button>
                             <button type="button" class="seg-item ${this.activeTab === 'builtin' ? 'active' : ''}" data-tab="builtin">
-                                <span class="seg-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3Z"/></svg></span>${escapeHtml(this.t('plugin.center.builtin'))}
+                                <span class="seg-icon">${MANAGEMENT_TAB_ICONS.builtin}</span>${escapeHtml(this.t('plugin.center.builtin'))}
                                 ${builtinEntries.length ? `<span class="seg-badge">${builtinEntries.length}</span>` : ''}
                             </button>
                         </div>

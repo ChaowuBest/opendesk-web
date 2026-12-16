@@ -26,18 +26,6 @@ const SKILLMGR_DARK_CSS = `
     background: #1e1e1e !important;
     color: #cccccc !important;
 }
-.header-area {
-    background: rgba(37, 37, 38, 0.95) !important;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.2) !important;
-}
-.header-title {
-    color: #cccccc !important;
-    -webkit-text-fill-color: #cccccc !important;
-    background: none !important;
-}
-.seg-control {
-    background: #333333 !important;
-}
 .seg-scroll-btn {
     background: #333333 !important;
     border-color: rgba(255, 255, 255, 0.2) !important;
@@ -45,17 +33,6 @@ const SKILLMGR_DARK_CSS = `
 }
 .seg-scroll-btn:hover {
     background: #3f3f46 !important;
-    color: #cccccc !important;
-}
-.seg-item { color: rgba(255, 255, 255, 0.55) !important; }
-.seg-item.active {
-    background: #252526 !important;
-    color: #fff !important;
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35) !important;
-}
-.action-btn {
-    background: #333333 !important;
-    border-color: rgba(255, 255, 255, 0.2) !important;
     color: #cccccc !important;
 }
 .search-input {
