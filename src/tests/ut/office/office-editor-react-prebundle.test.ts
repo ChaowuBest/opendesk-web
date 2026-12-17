@@ -125,6 +125,8 @@ describe('Office 编辑器的 React 依赖预打包', () => {
                 // 运行目录列进允许清单）。这里必须继承而不是直接覆盖，否则一旦 vendor 落到
                 // Vite 默认 workspace 根之外，用例会因为 403 而和真实 dev server 行为不一致。
                 ...(renderer.server as Record<string, unknown> | undefined),
+                // 只转换用例实际请求的模块，避免后台预加载 CSS 时触发 Jest 不支持的 PostCSS 加载钩子。
+                preTransformRequests: false,
                 host: '127.0.0.1',
                 // 不能写 port: 0：Vite 用 `port ?? DEFAULT_DEV_PORT` 兜底，而 0 是 falsy，
                 // 会退回默认的 5173；再叠加 strictPort 就变成并行测试必然端口冲突。
