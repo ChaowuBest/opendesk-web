@@ -95,17 +95,24 @@ describe('任务历史标题与切换', () => {
         const row = ruleBody(css, '.sb-task-row-main');
         expect(declaration(ruleBody(css, '.sb-task-name'), 'font-size')).toBe('var(--fs-md)');
         expect(declaration(row, 'min-height')).toBe('27px');
-        expect(declaration(row, 'padding-block')).toBe('5px');
+        const minHeight = parseFloat(declaration(row, 'min-height')!);
+        const padding = parseFloat(declaration(row, 'padding-block')!);
+        for (const action of ['pin', 'archive', 'more']) {
+            const button = ruleBody(css, `.sb-history-${action}`);
+            expect(minHeight - 2 * padding).toBeGreaterThanOrEqual(parseFloat(declaration(button, 'height')!));
+        }
+        expect(declaration(row, 'padding-block')).toBe('4.5px');
         expect(declaration(row, 'padding-inline')).toBe('var(--sb-task-start-padding) var(--sb-task-inline-padding)');
         expect(ruleBodiesIncluding(css, '.sb-task-groups.is-time-view .sb-task-row-main')).toHaveLength(0);
         expect(declaration(ruleBody(css, '.sb-history-card + .sb-history-card'), 'margin-top')).toBe('1px');
     });
 
-    it('任务行向左扩展悬停背景，任务图标仍与分组标题左对齐', () => {
+    it('任务行向左扩展悬停背景，行内容相对分组标题缩进 10px', () => {
         const history = ruleBody(css, '.sb-task-container');
         const row = ruleBody(css, '.sb-task-row');
         expect(declaration(history, '--sb-task-start-padding')).toBe('6px');
         expect(declaration(row, 'margin-inline-start')).toBe('calc(-1 * var(--sb-task-start-padding))');
+        expect(declaration(row, 'padding-left')).toBe('10px');
     });
 
     it('任务和子任务用主题强调色区分悬停与当前选中状态', () => {
@@ -141,6 +148,7 @@ describe('任务历史标题与切换', () => {
         expect(declaration(history, '--sb-history-end-inset')).toBe('6px');
         const groupsPadding = declaration(ruleBody(css, '.sb-task-groups'), 'padding-inline');
         expect(groupsPadding).toBe('var(--sb-content-start-inset) var(--sb-history-end-inset)');
+        expect(declaration(ruleBody(css, '.sb-task-groups'), 'padding-left')).toBeUndefined();
         // 标题行要多让出滚动条常驻槽位，右边缘才与列表内容对齐：
         // 列表的 scrollbar-gutter:stable 让内容收在 inset + 槽位 处，标题行的切换胶囊
         // 若只留 inset，展开工作空间冒出滚动条时就比任务行右探一个滚动条宽度。
@@ -408,11 +416,21 @@ describe('日期分组收起', () => {
         expect(declaration(reveal, 'opacity')).toBe('1');
     });
 
-    it('置顶按钮只在 hover/焦点/已置顶时显示，不做触摸设备常显兜底', () => {
+    it('置顶任务名略微加粗，颜色介于普通和选中文字之间，选中时沿用选中色', () => {
+        const pinned = ruleBody(css, '.sb-task-group[data-group-id="pinned"] .sb-task-name-text');
+        expect(declaration(pinned, 'color')).toBe(
+            'color-mix(in srgb, currentColor 45%, var(--sb-history-current-text))'
+        );
+        expect(declaration(pinned, 'font-weight')).toBe('450');
+        expect(declaration(pinned, '-webkit-text-stroke-width')).toBeUndefined();
+    });
+
+    it.each(['pin', 'archive', 'more'])('%s 按钮只在 hover/焦点时显示，不做触摸设备常显兜底', (action) => {
         // 鸿蒙 PC 内核把主输入设备报成触摸类（hover: none），曾经的
         // @media (hover: none) 常显兜底导致所有任务的 pin 图标全部显示。
-        // 现统一所有平台：默认隐藏，仅 hover、行内焦点、已置顶三条路径显示。
-        const hidden = ruleBody(css, '.sb-history-pin');
+        // 现统一所有平台：默认隐藏，仅 hover 和行内焦点两条路径显示。
+        const hidden = ruleBody(css, `.sb-history-${action}`);
+        expect(declaration(hidden, 'position')).toBe('absolute');
         expect(declaration(hidden, 'opacity')).toBe('0');
         // 隐形但可点会成为任务行正中间的误触靶子（误点即静默置顶），
         // 不可见的默认态必须同时不可点，两处状态成对切换
@@ -421,22 +439,20 @@ describe('日期分组收起', () => {
         // 行内 :focus-within 的键盘入口随之失效
         expect(declaration(hidden, 'visibility')).toBeUndefined();
 
-        // 三条显示路径共用同一规则体（ruleBody 命中选择器组里的任一成员）
-        const reveal = ruleBody(css, '.sb-task-row:hover .sb-history-pin');
+        // 两条显示路径共用同一规则体（ruleBody 命中选择器组里的任一成员）
+        const reveal = ruleBody(css, `.sb-task-row:hover .sb-history-${action}`);
+        expect(declaration(reveal, 'position')).toBe('static');
         expect(declaration(reveal, 'opacity')).toBe('1');
         expect(declaration(reveal, 'pointer-events')).toBe('auto');
-        expect(declaration(ruleBody(css, '.sb-task-row:focus-within .sb-history-pin'), 'opacity')).toBe('1');
-        expect(declaration(ruleBody(css, ".sb-history-pin[aria-pressed='true']"), 'opacity')).toBe('1');
+        const focused = ruleBody(css, `.sb-task-row:focus-within .sb-history-${action}`);
+        expect(declaration(focused, 'position')).toBe('static');
+        expect(declaration(focused, 'opacity')).toBe('1');
     });
 
     it('除白名单外没有规则再给置顶按钮加常显路径', () => {
         // 白名单按选择器判定，不能靠规则体文本比对：@media 里一字不差的 `opacity: 1`
         // 会被当成同一条规则放行（本次删掉的就是这种形态）。
-        const REVEAL_SELECTORS = [
-            '.sb-task-row:hover .sb-history-pin',
-            '.sb-task-row:focus-within .sb-history-pin',
-            ".sb-history-pin[aria-pressed='true']"
-        ];
+        const REVEAL_SELECTORS = ['.sb-task-row:hover .sb-history-pin', '.sb-task-row:focus-within .sb-history-pin'];
         // 也不用固定片段枚举扫描面：`.sb-history-pin` 抓不到 `[data-pin-task]`，
         // `.sb-task-row` 又会把左滑删除按钮的常显规则一起算成误报。改成按选择器结构判定：
         // 只有最右侧复合选择器（决定命中元素的那个）才说明规则打在这个按钮上。

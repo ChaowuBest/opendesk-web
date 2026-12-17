@@ -9,6 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { busyTaskRoots, isTaskTreeBusy, normalizeWorkspace, taskParentMap } from '../../common/utils/taskRoot.js';
 import path from 'node:path';
 import { getFeatureManager } from '../../common/features/manager.js';
 import { toErrorMessage } from '../../common/utils/error.js';
@@ -165,8 +166,22 @@ export function registerTaskManagerHandlers(
             return { status: 'error', message: error?.message || String(error) };
         }
     });
-    register('taskManager:removeTask', async (_event, taskId, includeRemovedIds = false) => {
-        const removedTaskIds = await retryTaskIndexOperation(() => globalState.taskManagerState.removeTask(taskId));
+    register('taskManager:removeTask', async (_event, taskId, includeRemovedIds = false, expectedArchived) => {
+        const manager = globalState.taskManagerState;
+        const remove = () => retryTaskIndexOperation(() => manager.removeTask(taskId));
+        const guarded = expectedArchived !== undefined;
+        if (guarded && typeof expectedArchived !== 'boolean') {
+            return { status: 'error', message: 'invalid archive scope' };
+        }
+        const removedTaskIds = guarded
+            ? await manager.taskView.removeIfEligible(
+                  taskId,
+                  expectedArchived,
+                  () => taskParentMap(manager.tasks),
+                  remove
+              )
+            : await remove();
+        if (guarded && !removedTaskIds.length) return { status: 'ok', data: [] };
         if (removedTaskIds.length === 0) {
             return { status: 'error', message: `task ${taskId} not found` };
         }
@@ -522,6 +537,13 @@ export function registerTaskManagerHandlers(
     const resolveOrigin =
         handlerOptions.resolveLegacyFavoritesOrigin ??
         ((event: ChannelEvent) => legacyFavoritesOrigin(event.senderFrameUrl));
+    const unsubscribeMembership = globalState.taskManagerState.taskView.onMembershipChanged(() => {
+        const view = globalState.taskManagerState.taskView;
+        channel.broadcast('taskManager:membershipChanged', {
+            favorited_tasks: view.favoritedTasks,
+            archived_tasks: view.archivedTasks
+        });
+    });
     const getTaskView = (origin: string | undefined) => {
         const taskView = globalState.taskManagerState.taskView;
         if (!taskView.isAvailable) return { status: 'error', message: 'task view unavailable' };
@@ -534,6 +556,8 @@ export function registerTaskManagerHandlers(
                 collapsed_workspace_groups: taskView.collapsedWorkspaceGroups,
                 // 时间视图里"置顶"分组是否收起（今天/更早不落盘）
                 collapsed_pinned: taskView.collapsedPinned,
+                // 用户归档的根任务 id；缺省等价于空列表
+                archived_tasks: taskView.archivedTasks,
                 // 上次选的分组口径：缺省表示没有记录，侧栏按历史默认（按时间）启动
                 default_view: taskView.defaultView
             }
@@ -572,21 +596,68 @@ export function registerTaskManagerHandlers(
         return saved ? { status: 'ok' } : { status: 'error', message: 'failed to save default view' };
     });
 
-    /** 切换置顶状态，返回切换后的完整置顶列表，避免渲染进程自行推导。 */
-    register('taskManager:toggleFavoriteTask', async (_event, taskId) => {
+    /** 切换置顶或归档状态，返回两份完整列表，避免渲染进程自行推导。 */
+    // 在写队列中读取完整任务树，排队期间任务可能被删除或新增运行中的子任务。
+    const changeMembership = async (group: 'pinned' | 'archived', taskId: unknown, desired: unknown) => {
         if (typeof taskId !== 'string' || !taskId) {
             return { status: 'error', message: 'invalid task id' };
         }
-        const taskView = globalState.taskManagerState.taskView;
-        // 用主进程的完整任务表归一化：渲染进程只有分页后的可见任务，不能作为校正依据
-        const parentById = new Map(
-            globalState.taskManagerState.tasks.map((task) => [task.task_id, task.parent_id] as const)
-        );
-        const favorited = await taskView.toggleFavorite(taskId, parentById);
-        if (favorited === undefined) {
-            return { status: 'error', message: 'failed to update favorite task' };
+        if (desired !== undefined && typeof desired !== 'boolean') {
+            return { status: 'error', message: 'invalid task group state' };
         }
-        return { status: 'ok', data: { favorited_tasks: taskView.favoritedTasks } };
+        const manager = globalState.taskManagerState;
+        const view = manager.taskView;
+        const parents = () => taskParentMap(manager.tasks);
+        const result =
+            group === 'pinned'
+                ? await view.toggleFavorite(taskId, parents, desired)
+                : await view.toggleArchived(
+                      taskId,
+                      parents,
+                      desired,
+                      (root, map) => !isTaskTreeBusy(root, manager.tasks, map)
+                  );
+        if (result === undefined) {
+            return {
+                status: 'error',
+                message: group === 'pinned' ? 'failed to update favorite task' : 'failed to update archived task'
+            };
+        }
+        return {
+            status: 'ok',
+            data: { favorited_tasks: view.favoritedTasks, archived_tasks: view.archivedTasks }
+        };
+    };
+    register('taskManager:toggleFavoriteTask', (_event, taskId, desired) =>
+        changeMembership('pinned', taskId, desired)
+    );
+    register('taskManager:toggleArchiveTask', (_event, taskId, desired) =>
+        changeMembership('archived', taskId, desired)
+    );
+
+    register('taskManager:archiveWorkspaceTasks', async (_event, workspace, ids) => {
+        if (typeof workspace !== 'string' || !Array.isArray(ids) || !ids.every((id) => typeof id === 'string')) {
+            return { status: 'error', message: 'invalid workspace archive request' };
+        }
+        const manager = globalState.taskManagerState;
+        const view = manager.taskView;
+        const selected = new Set(ids);
+        const target = normalizeWorkspace(workspace);
+        const saved = await view.archiveUnpinnedTasks(() => {
+            const busy = busyTaskRoots(manager.tasks);
+            return manager.tasks
+                .filter(
+                    (task) =>
+                        selected.has(task.task_id) &&
+                        !task.parent_id &&
+                        !task.internal &&
+                        normalizeWorkspace(task.workspace) === target &&
+                        !busy.has(task.task_id)
+                )
+                .map((task) => task.task_id);
+        });
+        if (!saved) return { status: 'error', message: 'failed to archive workspace tasks' };
+        return { status: 'ok', data: { favorited_tasks: view.favoritedTasks, archived_tasks: view.archivedTasks } };
     });
 
     /**
@@ -600,14 +671,13 @@ export function registerTaskManagerHandlers(
             ? legacyTaskIds.filter((id): id is string => typeof id === 'string')
             : [];
         const taskView = globalState.taskManagerState.taskView;
-        const parentById = new Map(
-            globalState.taskManagerState.tasks.map((task) => [task.task_id, task.parent_id] as const)
-        );
+        const parentById = taskParentMap(globalState.taskManagerState.tasks);
         await taskView.migrateLegacyFavorites(origin, ids, parentById);
         return getTaskView(origin);
     });
 
     return () => {
+        unsubscribeMembership();
         stopTaskMemorySweep();
         for (const name of registeredChannels) {
             channel.removeHandler(name);

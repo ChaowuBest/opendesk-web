@@ -17,7 +17,10 @@ interface CssRule {
 }
 
 function normalizeSelector(selector: string): string {
-    return selector.replace(/\s+/g, ' ').trim();
+    return selector
+        .replace(/\s+/g, ' ')
+        .replace(/='([\w-]+)'\]/g, '="$1"]')
+        .trim();
 }
 
 /** 按书写顺序遍历所有扁平规则（含一层 at-rule 内部规则）。 */

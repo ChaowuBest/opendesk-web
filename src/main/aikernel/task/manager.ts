@@ -370,8 +370,8 @@ export class TaskManagerState {
         const manager = loaded ?? new TaskManagerState();
         const hasView = manager.taskView.load();
         if (!loaded && !hasView) return null;
-        if (manager.taskView.favoritedTasks.length > 0) {
-            // 启动时任务表完整，可以据此校正视图偏好：子任务收敛到根任务，删掉的置顶移除。
+        if (manager.taskView.favoritedTasks.length || manager.taskView.archivedTasks.length) {
+            // 启动时任务表完整，可以据此校正视图偏好：子任务收敛到根任务，移除已删除任务的置顶和归档记录。
             const parentById = new Map(manager.tasks.map((task) => [task.task_id, task.parent_id] as const));
             manager.taskView.reconcile(parentById);
         }

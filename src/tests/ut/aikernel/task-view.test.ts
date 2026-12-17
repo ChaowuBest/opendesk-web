@@ -684,3 +684,228 @@ describe('TaskView 分组折叠状态', () => {
         expect(readViewFile(taskDirectory)).toEqual(stored);
     });
 });
+
+// ================================================================
+// TaskView：归档任务
+// ================================================================
+describe('TaskView 归档', () => {
+    let taskDirectory: string;
+
+    beforeEach(() => {
+        taskDirectory = createTempTaskDirectory();
+    });
+
+    afterEach(async () => {
+        await TaskView.flushPendingWrites();
+        cleanupTempTaskDirectory();
+    });
+
+    test('从未写入过时归档列表为空', () => {
+        const view = new TaskView();
+        view.load();
+        expect(view.archivedTasks).toEqual([]);
+    });
+
+    test('加载和根任务归一化后仍保持置顶优先、归档互斥', () => {
+        writeViewFile(
+            taskDirectory,
+            JSON.stringify({
+                favorited_tasks: ['root'],
+                archived_tasks: ['root', 'child', 'other']
+            })
+        );
+        const view = new TaskView();
+        view.load();
+        expect(view.archivedTasks).toEqual(['child', 'other']);
+        view.reconcile(
+            new Map([
+                ['root', null],
+                ['child', 'root'],
+                ['other', null]
+            ])
+        );
+        expect(view.favoritedTasks).toEqual(['root']);
+        expect(view.archivedTasks).toEqual(['other']);
+    });
+
+    test('归档记录缺少旧版取消置顶标记时，迁移仍不能恢复置顶', async () => {
+        writeViewFile(taskDirectory, JSON.stringify({ favorited_tasks: [], archived_tasks: ['root'] }));
+        const view = new TaskView();
+        view.load();
+        await view.migrateLegacyFavorites('file:', ['root', 'other']);
+        expect(view.favoritedTasks).toEqual(['other']);
+        expect(view.archivedTasks).toEqual(['root']);
+    });
+
+    test('不同窗口重复提交相同归档意图不会反向切换，排队的删除按最新归档状态判断', async () => {
+        const view = new TaskView();
+        const parents = new Map([
+            ['root', null],
+            ['child', 'root']
+        ]);
+        const remove = jest.fn(async () => ['child']);
+        const archive = () => view.toggleArchived('root', parents, true);
+        await Promise.all([archive(), archive(), view.removeIfEligible('child', false, () => parents, remove)]);
+        expect(view.archivedTasks).toEqual(['root']);
+        expect(remove).not.toHaveBeenCalled();
+        await view.toggleArchived('root', parents, false);
+        await view.toggleArchived('root', parents, false);
+        expect(view.archivedTasks).toEqual([]);
+        await expect(view.removeIfEligible('child', false, () => parents, remove)).resolves.toEqual(['child']);
+    });
+
+    test('重复置顶和取消置顶请求不反向切换，排队期间删除的任务不再归档', async () => {
+        const view = new TaskView();
+        const parents = new Map([['root', null]]);
+        await Promise.all([view.toggleFavorite('root', parents, true), view.toggleFavorite('root', parents, true)]);
+        expect(view.favoritedTasks).toEqual(['root']);
+        await view.toggleFavorite('root', parents, false);
+        await view.toggleFavorite('root', parents, false);
+        expect(view.favoritedTasks).toEqual([]);
+        const pending = view.toggleArchived('root', parents, true);
+        parents.clear();
+        await expect(pending).resolves.toBeUndefined();
+        expect(view.archivedTasks).toEqual([]);
+    });
+
+    test('整组归档在写队列内跳过新置顶项，重复归档不重复广播', async () => {
+        const view = new TaskView();
+        const changed = jest.fn();
+        view.onMembershipChanged(changed);
+        await Promise.all([view.toggleFavorite('pinned'), view.archiveUnpinnedTasks(() => ['pinned', 'a', 'b', 'a'])]);
+        await view.archiveUnpinnedTasks(() => ['a', 'b']);
+        expect(changed).toHaveBeenCalledTimes(2);
+        expect(view.favoritedTasks).toEqual(['pinned']);
+        expect(view.archivedTasks).toEqual(['a', 'b']);
+        const reloaded = new TaskView();
+        reloaded.load();
+        expect(reloaded.archivedTasks).toEqual(['a', 'b']);
+    });
+
+    test('归档后落盘，重新加载能读回，再次切换会取消归档', async () => {
+        const view = new TaskView();
+        view.load();
+        await expect(view.toggleArchived('task-a')).resolves.toBe(true);
+        // unpinned_legacy_tasks 一并记录：归档即"不要置顶"，防止其他 origin 的旧收藏迁移把它置顶回来
+        expect(readViewFile(taskDirectory)).toEqual({
+            favorited_tasks: [],
+            archived_tasks: ['task-a'],
+            unpinned_legacy_tasks: ['task-a']
+        });
+
+        const reloaded = new TaskView();
+        reloaded.load();
+        expect(reloaded.archivedTasks).toEqual(['task-a']);
+        expect(reloaded.isArchived('task-a')).toBe(true);
+
+        await expect(reloaded.toggleArchived('task-a')).resolves.toBe(false);
+        expect(reloaded.archivedTasks).toEqual([]);
+        await TaskView.flushPendingWrites();
+        // 取消归档后字段消失，不留空数组
+        expect(readViewFile(taskDirectory)).toEqual({ favorited_tasks: [], unpinned_legacy_tasks: ['task-a'] });
+    });
+
+    test('归档会取消同一条任务的置顶，两者不会同时存在', async () => {
+        const view = new TaskView();
+        view.load();
+        await view.toggleFavorite('task-a');
+        await expect(view.toggleArchived('task-a')).resolves.toBe(true);
+
+        expect(view.favoritedTasks).toEqual([]);
+        expect(view.archivedTasks).toEqual(['task-a']);
+        await TaskView.flushPendingWrites();
+        expect(readViewFile(taskDirectory)).toEqual({
+            favorited_tasks: [],
+            archived_tasks: ['task-a'],
+            unpinned_legacy_tasks: ['task-a']
+        });
+    });
+
+    test('置顶会取消同一条任务的归档', async () => {
+        const view = new TaskView();
+        view.load();
+        await view.toggleArchived('task-a');
+        await expect(view.toggleFavorite('task-a')).resolves.toBe(true);
+
+        expect(view.favoritedTasks).toEqual(['task-a']);
+        expect(view.archivedTasks).toEqual([]);
+    });
+
+    test('取消置顶不会把已归档的任务加回归档', async () => {
+        const view = new TaskView();
+        view.load();
+        await view.toggleArchived('task-a');
+        // 对已归档任务再切换一次置顶：置顶会先取消归档
+        await view.toggleFavorite('task-a');
+        await view.toggleFavorite('task-a');
+
+        expect(view.favoritedTasks).toEqual([]);
+        expect(view.archivedTasks).toEqual([]);
+    });
+
+    test('旧版 task_view.json 没有归档字段时正常加载且保持空列表', () => {
+        writeViewFile(taskDirectory, JSON.stringify({ favorited_tasks: ['task-a'], collapsed_pinned: true }));
+        const view = new TaskView();
+        expect(view.load()).toBe(true);
+        expect(view.isAvailable).toBe(true);
+        expect(view.archivedTasks).toEqual([]);
+    });
+
+    test('归档字段结构损坏时保护原文件并标记不可用', async () => {
+        writeViewFile(taskDirectory, JSON.stringify({ favorited_tasks: [], archived_tasks: 'task-a' }));
+        const view = new TaskView();
+        expect(() => view.load()).not.toThrow();
+        expect(view.isAvailable).toBe(false);
+        await expect(view.toggleArchived('task-a')).resolves.toBeUndefined();
+        expect(readViewFile(taskDirectory)).toEqual({ favorited_tasks: [], archived_tasks: 'task-a' });
+    });
+
+    test('折叠状态保存不会丢掉归档列表，反之亦然', async () => {
+        const view = new TaskView();
+        view.load();
+        await view.toggleArchived('task-a');
+        await view.saveCollapsedGroups({ collapsedWorkspaceGroups: ['workspace:/a'], collapsedPinned: true });
+        await view.toggleArchived('task-b');
+
+        const reloaded = new TaskView();
+        reloaded.load();
+        expect(reloaded.archivedTasks).toEqual(['task-a', 'task-b']);
+        expect(reloaded.collapsedWorkspaceGroups).toEqual(['workspace:/a']);
+    });
+
+    test('旧归档展开偏好被忽略，下次保存不再写回', async () => {
+        writeViewFile(taskDirectory, JSON.stringify({ favorited_tasks: [], collapsed_archived: false }));
+        const view = new TaskView();
+        view.load();
+        await view.saveCollapsedGroups({ collapsedPinned: true });
+        expect(readViewFile(taskDirectory)).toEqual({ favorited_tasks: [], collapsed_pinned: true });
+    });
+
+    test('没有置顶的启动也会校正归档，但不会回写磁盘', () => {
+        const manager = new TaskManagerState();
+        createTask(manager, 'root');
+        createTask(manager, 'child').parent_id = 'root';
+        manager.saveSync();
+        const snapshot = { favorited_tasks: [], archived_tasks: ['child', 'missing'] };
+        writeViewFile(taskDirectory, JSON.stringify(snapshot));
+        expect(TaskManagerState.load()?.taskView.archivedTasks).toEqual(['root']);
+        expect(readViewFile(taskDirectory)).toEqual(snapshot);
+    });
+
+    test('reconcile 把子任务归档收敛到根任务，并丢弃已删除任务', () => {
+        writeViewFile(
+            taskDirectory,
+            JSON.stringify({ favorited_tasks: [], archived_tasks: ['grandchild', 'deleted'] })
+        );
+        const view = new TaskView();
+        view.load();
+        view.reconcile(
+            new Map<string, string | null>([
+                ['root', null],
+                ['child', 'root'],
+                ['grandchild', 'child']
+            ])
+        );
+        expect(view.archivedTasks).toEqual(['root']);
+    });
+});

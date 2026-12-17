@@ -319,7 +319,7 @@ export interface ScopedSearchOptions {
 }
 
 export interface ScopedSearchDiagnostics {
-    backend: 'native' | 'arkdata' | 'wasm';
+    backend: 'native' | 'arkdata' | 'wasm' | 'lancedb';
     target: 'vector' | 'chunk' | 'bm25';
     strategy: 'exact_temp' | 'exact_in' | 'ann_overfetch_filter';
     requestedK: number;
@@ -343,7 +343,7 @@ export function validateSemanticIndexBackend(value: unknown, owner: string): Sem
     if (value === undefined || value === null || value === '') {
         throw new Error(`${owner} backend capability is missing`);
     }
-    if (value !== 'native' && value !== 'arkdata' && value !== 'wasm') {
+    if (value !== 'native' && value !== 'arkdata' && value !== 'wasm' && value !== 'lancedb') {
         throw new Error(`${owner} backend capability is invalid: ${String(value)}`);
     }
     return value;
@@ -937,8 +937,14 @@ export class BaseStorage {
             result.diagnostics = {
                 backend,
                 target,
+                // lancedb：向量索引召回 + 候选过滤（item_id 谓词在扫描时生效，
+                // 与 wasm 的召回后过滤同归类，不落 sqlite 临时表分支）
                 strategy:
-                    backend === 'arkdata' ? 'exact_in' : backend === 'wasm' ? 'ann_overfetch_filter' : 'exact_temp',
+                    backend === 'arkdata'
+                        ? 'exact_in'
+                        : backend === 'wasm' || backend === 'lancedb'
+                          ? 'ann_overfetch_filter'
+                          : 'exact_temp',
                 requestedK,
                 topK: requestedK,
                 totalTargetRows,

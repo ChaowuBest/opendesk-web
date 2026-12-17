@@ -2520,6 +2520,7 @@ button.sb-date-title {
     position: relative;
     overflow: hidden;
     margin-inline-start: calc(-1 * var(--sb-task-start-padding));
+    padding-left: 10px;
     cursor: pointer;
     border-radius: 9px;
     /* 只放行竖向滚动：横向拖动交给左滑手势，浏览器不会把它判为滚动而派发 touchcancel */
@@ -2527,10 +2528,11 @@ button.sb-date-title {
 }
 .sb-task-row-main {
     display: flex;
+    /* 18px 操作按钮加上下各 4.5px，避免悬停时撑高任务行。 */
     min-height: 27px;
     align-items: center;
     gap: 9px;
-    padding-block: 5px;
+    padding-block: 4.5px;
     padding-inline: var(--sb-task-start-padding) var(--sb-task-inline-padding);
     border-radius: 9px;
     transition: transform 0.16s ease;
@@ -2643,7 +2645,11 @@ button.sb-date-title {
    a11y 边界：opacity:0 不会把按钮移出无障碍树，屏幕阅读器仍会朗读每行的置顶按钮；
    不能用 visibility:hidden 来消除它——那会让按钮不可聚焦（pointer-events:none 只挡鼠标
    不挡 Tab），行内 :focus-within 的键盘入口随之失效，触摸端就彻底没有可见入口了。 */
-.sb-history-pin {
+.sb-history-pin,
+.sb-history-archive,
+.sb-history-more {
+    /* 隐藏时退出 flex 布局，按钮和间距都不占标题宽度，同时保留 Tab 入口。 */
+    position: absolute;
     display: grid;
     width: 18px;
     height: 18px;
@@ -2660,52 +2666,34 @@ button.sb-date-title {
 }
 .sb-task-row:hover .sb-history-pin,
 .sb-task-row:focus-within .sb-history-pin,
-.sb-history-pin[aria-pressed='true'] {
-    opacity: 1;
-    pointer-events: auto;
-}
-.sb-history-pin:hover {
-    background: var(--od-border);
-}
-.sb-history-pin[aria-pressed='true'] .sb-history-pin-head {
-    fill: currentColor;
-}
-/* 三点按钮：只在悬浮 / 行内聚焦时出现，尺寸取 18px 对齐同一行的图标槽。
-   它与置顶钉子的显隐条件**不同**——钉子置顶后常显（那是结果状态），
-   三点则对所有任务行一视同仁，包括已置顶的行：它只是一次性操作入口，
-   常驻会让列表显得噪音过多。所以这里不写 [aria-pressed] 分支。
-   触摸设备（hover: none）没有悬浮概念，仍由 :focus-within 提供入口。 */
-.sb-history-more {
-    display: grid;
-    width: 18px;
-    height: 18px;
-    flex: none;
-    place-items: center;
-    padding: 0;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--sb-history-muted);
-    opacity: 0;
-    pointer-events: none;
-    cursor: pointer;
-}
+.sb-task-row:hover .sb-history-archive,
+.sb-task-row:focus-within .sb-history-archive,
 .sb-task-row:hover .sb-history-more,
 .sb-task-row:focus-within .sb-history-more {
+    position: static;
     opacity: 1;
     pointer-events: auto;
 }
+.sb-history-pin:hover,
+.sb-history-archive:enabled:hover,
 .sb-history-more:hover {
     background: var(--od-border);
     color: var(--od-text);
 }
+.sb-history-archive:disabled {
+    color: color-mix(in srgb, var(--sb-history-muted) 50%, transparent);
+    cursor: not-allowed;
+}
+.sb-history-pin[aria-pressed='true'] .sb-history-pin-head {
+    fill: currentColor;
+}
 /* 键盘聚焦必须看得见焦点位置：与 button.sb-task-name 同一套 2px 强调色轮廓。
    不加这条的话，Tab 进到三点按钮时鼠标用户看不出任何变化，
    而它恰恰是这一行唯一能唤出菜单的键盘入口。 */
+.sb-history-pin:focus-visible,
+.sb-history-archive:focus-visible,
 .sb-history-more:focus-visible {
     outline: 2px solid var(--chat-accent);
-    opacity: 1;
-    pointer-events: auto;
 }
 /* 高度过渡由 JS 写 height 驱动（.is-animating 才挂 transition，避免布局期意外过渡）；
    子任务分支与日期分组 body 共用同一条曲线 */
@@ -2878,6 +2866,10 @@ button.sb-date-title {
     color: var(--sb-history-text);
     font-size: var(--fs-md);
     line-height: 1.3;
+}
+.sb-task-group[data-group-id='pinned'] .sb-task-name-text {
+    color: color-mix(in srgb, currentColor 45%, var(--sb-history-current-text));
+    font-weight: 450;
 }
 /* 省略号只作用在文字上，箭头跟着文字走而不是钉在行尾 */
 .sb-task-name-text {
@@ -3558,6 +3550,28 @@ html[data-theme='dark'] .od-retry-now-btn:active {
     position: relative;
     z-index: 1;
     background: linear-gradient(to right, transparent 40%, var(--od-border) 50%, transparent 60%);
+}
+
+/* The task toolbar belongs to the upper half. Anchor the fixed Office pane to the
+ * entire task, outside the scrolling/clipped sidebar, without moving its webview. */
+.taskview-layout:has(> .taskview-content-row > task-artifacts[data-office-split]) {
+    contain: layout;
+}
+
+.taskview-layout:has(> .taskview-content-row > task-artifacts[data-office-split])::after {
+    content: '';
+    flex: 0 0 50%;
+}
+
+/* A collapsed sidebar normally hides all its guests via opacity. Keep the lower
+ * pane interactive while only the upper sidebar moves offscreen. */
+.taskview-content-row > task-artifacts[data-office-split] {
+    opacity: 1 !important;
+}
+
+.taskview-content-row > task-artifacts[data-office-split][data-offscreen] {
+    visibility: hidden;
+    z-index: auto !important;
 }
 
 .taskview-content-row:has(> task-artifacts[data-panel-fullscreen]) > :not(task-artifacts) {

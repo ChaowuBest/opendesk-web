@@ -25,6 +25,7 @@
 
 import { Item, FilterCondition, QueryOperator, type SemanticWriteAvailability } from './abstract-storage.js';
 import type { BaseIndexStoreProbeResult } from './base-indexer.js';
+import type { IVectorIndexDB } from './vector-indexer.js';
 
 /**
  * 索引器搜索选项
@@ -78,7 +79,7 @@ export abstract class Indexer {
     /**
      * 语义检索后端能力（仅语义类子类实现；调用方先做 typeof 能力探测再使用）
      */
-    getBackend?(): 'native' | 'arkdata' | 'wasm';
+    getBackend?(): IVectorIndexDB['backend'];
     probeStore?(): Promise<BaseIndexStoreProbeResult>;
     getWriteState?(): Promise<SemanticWriteAvailability>;
 

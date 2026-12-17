@@ -376,7 +376,12 @@ export class ChannelMessageRouter {
         const userText = this.formatInboundMessage(message);
 
         try {
-            const reply = await this.submitAndWaitForReply(task, userText, message.media);
+            const reply = await this.submitAndWaitForReply(task, userText, message.media, {
+                type: 'channel',
+                channel: message.channelId,
+                accountId: message.accountId,
+                recipientId
+            });
             this.registry.touch(message.channelId, message.accountId, recipientId);
             return reply;
         } catch (err: any) {
@@ -754,7 +759,8 @@ export class ChannelMessageRouter {
     private async submitAndWaitForReply(
         task: TaskState,
         userText: string,
-        media?: Array<{ path: string; contentType?: string }>
+        media: InboundChannelMessage['media'],
+        recipient: Participant
     ): Promise<ChannelReply | null> {
         task.task_status = 'running';
         task.recordTaskInteraction();
@@ -823,7 +829,7 @@ export class ChannelMessageRouter {
             // 标记此 turn 由渠道入站消息触发，用户消息已在渠道侧可见，
             // afterFinishTurn 钩子无需回显用户消息到渠道。
             const channelMgr = ApplicationRegistry.getApplication('channelmgr') as any;
-            channelMgr?.markSkipUserEcho?.(task);
+            channelMgr?.markSkipUserEcho?.(task, recipient);
 
             task.processTaskTurn();
             await task.waitUntilFinished();

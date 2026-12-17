@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, test } from '@jest/globals';
 import { readFileSync } from 'node:fs';
 import { parseHTML } from 'linkedom';
+import { OPENDESK_OFFICE_PARTITION } from '../../../common/officeWebview.js';
 import {
     INSPIRATION_PREVIEW_PARTITION,
     type InspirationCase,
@@ -228,9 +229,9 @@ test('renders markdown previews as rich text and text file previews as plain tex
         },
         {
             type: 'file',
-            path: 'assets/data.csv',
-            title: localized('Data'),
-            description: localized('Sample data table')
+            path: 'assets/notes.txt',
+            title: localized('Notes'),
+            description: localized('Sample notes')
         }
     ];
     dom.inspirationAPI.listCases = async () => [item];
@@ -239,8 +240,8 @@ test('renders markdown previews as rich text and text file previews as plain tex
         .mockImplementation(async (_caseId: string, assetPath: string) =>
             assetPath.endsWith('.md')
                 ? { type: 'markdown', content: '# Summary\n\n- item' }
-                : assetPath.endsWith('.csv')
-                  ? { type: 'csv', content: 'week,revenue\n1,100\n' }
+                : assetPath.endsWith('.txt')
+                  ? { type: 'text', content: 'Plain text' }
                   : LIVE_PREVIEW
         );
     await mount();
@@ -259,13 +260,50 @@ test('renders markdown previews as rich text and text file previews as plain tex
     expect(page.querySelector('[data-preview-external]')).toBeNull();
     click('[data-preview="2"]');
     await settle();
-    expect(page.querySelector('[data-preview-stage] > pre').textContent).toBe('week,revenue\n1,100\n');
+    expect(page.querySelector('[data-preview-stage] > pre').textContent).toBe('Plain text');
     expect(page.querySelector('[data-preview-stage] .inspiration-markdown')).toBeNull();
     expect(page.querySelector('[data-preview="1"]').getAttribute('aria-pressed')).toBe('false');
     expect(page.querySelector('[data-preview="2"]').getAttribute('aria-pressed')).toBe('true');
 });
 
-test('embeds image and PDF previews through the runtime preview protocol', async () => {
+test('CSV uses read-only Sheets with the generated workbook and a localized truncation notice', async () => {
+    const item = makeCase('report', 'analysis', 'Report');
+    item.previewEntries.push({ type: 'file', path: 'preview/log.csv', title: 'CSV', description: 'Daily data' });
+    dom.inspirationAPI.listCases = async () => [item];
+    dom.officeHostAPI = { prepare: jest.fn(async () => true), bindOfficeTask: jest.fn() };
+    dom.inspirationAPI.getPreview = jest.fn(async (_id: string, path: string) =>
+        path.endsWith('.csv')
+            ? { type: 'office', kind: 'sheets', filePath: '/tmp/preview.xlsx', csvLimit: { rows: 500, columns: 64 } }
+            : LIVE_PREVIEW
+    );
+    await mount();
+    click('[data-open="report"]');
+    await settle();
+    click('[data-preview="1"]');
+    await settle();
+    expect(dom.inspirationAPI.getPreview).toHaveBeenLastCalledWith('report', 'preview/log.csv');
+    expect(dom.officeHostAPI.prepare).toHaveBeenCalledWith('sheets');
+    const view = page.querySelector('[data-preview-stage] webview');
+    const url = new URL(view.getAttribute('src'), 'file:///renderer/index.html');
+    expect(url.pathname).toBe('/renderer/sheets_editor.html');
+    expect(url.searchParams.get('mode')).toBe('preview');
+    expect(url.searchParams.get('file')).toBe('/tmp/preview.xlsx');
+    expect(view.getAttribute('partition')).toBe(OPENDESK_OFFICE_PARTITION);
+    expect(dom.officeHostAPI.bindOfficeTask).not.toHaveBeenCalled();
+    const caption = page.querySelector('.inspiration-preview-caption');
+    expect(caption.textContent).toMatch(/read-only.*500.*64/i);
+    click('[data-preview="0"]');
+    await settle();
+    expect(view.isConnected).toBe(false);
+    expect(page.querySelector('.inspiration-preview-caption').textContent).not.toContain('500');
+});
+
+test.each([
+    ['pdf', 'pdf'],
+    ['pptx', 'slides'],
+    ['docx', 'word'],
+    ['xlsx', 'sheets']
+])('switches from an image to a read-only %s control without binding an editable task', async (ext, kind) => {
     const item = makeCase('report', 'analysis', 'Weekly report');
     item.previewEntries = [
         {
@@ -275,16 +313,18 @@ test('embeds image and PDF previews through the runtime preview protocol', async
             description: localized('Sample report preview')
         },
         { type: 'file', path: 'assets/chart.png', title: localized('Chart'), description: localized('Revenue chart') },
-        { type: 'file', path: 'assets/report.pdf', title: localized('PDF'), description: localized('PDF report') }
+        { type: 'file', path: `assets/report.${ext}`, title: localized(ext), description: localized('Report') }
     ];
+    const filePath = `C:/case A&B/slides #1.${ext}`;
+    dom.officeHostAPI = { prepare: jest.fn(async () => true), bindOfficeTask: jest.fn() };
     dom.inspirationAPI.listCases = async () => [item];
     dom.inspirationAPI.getPreview = jest
         .fn()
         .mockImplementation(async (_caseId: string, assetPath: string) =>
             assetPath.endsWith('.png')
                 ? { type: 'image', url: 'inspiration-preview://report/assets/chart.png' }
-                : assetPath.endsWith('.pdf')
-                  ? { type: 'pdf', url: 'inspiration-preview://report/assets/report.pdf' }
+                : assetPath.endsWith(`.${ext}`)
+                  ? { type: 'office', kind, filePath }
                   : LIVE_PREVIEW
         );
     await mount();
@@ -299,13 +339,85 @@ test('embeds image and PDF previews through the runtime preview protocol', async
     expect(page.querySelector('webview')).toBeNull();
     click('[data-preview="2"]');
     await settle();
-    // PDF 交给 webview 中的内置 PDF 查看器显示，隔离设置与案例 HTML 一致
+    expect(dom.officeHostAPI.prepare).toHaveBeenCalledWith(kind);
     const view = page.querySelector('webview');
-    expect(view.getAttribute('src')).toBe('inspiration-preview://report/assets/report.pdf');
-    expect(view.getAttribute('partition')).toBe(INSPIRATION_PREVIEW_PARTITION);
-    expect(view.getAttribute('webpreferences')).toContain('plugins');
-    expect(view.getAttribute('webpreferences')).toContain('contextIsolation=yes');
+    const url = new URL(view.getAttribute('src'), 'file:///renderer/index.html');
+    expect(url.pathname).toBe(`/renderer/${kind}_editor.html`);
+    expect(url.searchParams.get('mode')).toBe('preview');
+    expect(url.searchParams.get('file')).toBe(filePath);
+    expect(view.getAttribute('partition')).toBe(OPENDESK_OFFICE_PARTITION);
+    expect(page.querySelector('.inspiration-preview-caption').textContent).toMatch(/read-only/i);
+    expect(dom.officeHostAPI.bindOfficeTask).not.toHaveBeenCalled();
     expect(page.querySelector('[data-preview-stage] img')).toBeNull();
+    click('[data-preview="0"]');
+    await settle();
+    expect(view.isConnected).toBe(false);
+    expect(page.querySelector('.inspiration-preview-caption').textContent).not.toMatch(/read-only/i);
+    expect(page.querySelector('webview').getAttribute('partition')).toBe(INSPIRATION_PREVIEW_PARTITION);
+});
+
+test('a broken PNG shows a retry, and a late image error cannot replace another tab', async () => {
+    const item = makeCase('report', 'analysis', 'Weekly report');
+    item.previewEntries.unshift({ type: 'file', path: 'preview/week.png', title: 'Chart', description: 'Chart' });
+    dom.inspirationAPI.listCases = async () => [item];
+    dom.inspirationAPI.getPreview = jest.fn(async (_caseId: string, assetPath: string) =>
+        assetPath.endsWith('.png')
+            ? { type: 'image', url: 'inspiration-preview://report/preview/week.png' }
+            : LIVE_PREVIEW
+    );
+    await mount();
+    click('[data-open="report"]');
+    await settle();
+    const first = page.querySelector('[data-preview-stage] img');
+    first.dispatchEvent(new dom.Event('error'));
+    expect(page.querySelector('[data-preview-stage] img')).toBeNull();
+    expect(page.querySelector('[data-preview-stage] [role="alert"]').textContent).toContain('Could not load');
+    click('[data-preview-retry]');
+    await settle();
+    expect(dom.inspirationAPI.getPreview).toHaveBeenCalledTimes(2);
+    expect(dom.inspirationAPI.getPreview).toHaveBeenLastCalledWith('report', 'preview/week.png');
+    const retry = page.querySelector('[data-preview-stage] img');
+    expect(retry).not.toBe(first);
+    expect(retry.getAttribute('alt')).toBe('Chart');
+    expect(page.querySelector('[data-preview-retry]')).toBeNull();
+    click('[data-preview="1"]');
+    await settle();
+    retry.dispatchEvent(new dom.Event('error'));
+    expect(page.querySelector('[data-preview-stage] webview').getAttribute('src')).toBe(LIVE_PREVIEW.url);
+    expect(page.querySelector('[data-preview-retry]')).toBeNull();
+});
+
+test('failed Office preparation shows a retry instead of opening an editor', async () => {
+    const item = makeCase('report', 'analysis', 'Report');
+    item.previewEntries = [{ type: 'file', path: 'note.docx', title: 'Word', description: 'Sample' }];
+    dom.officeHostAPI = { prepare: async () => false };
+    dom.inspirationAPI.listCases = async () => [item];
+    dom.inspirationAPI.getPreview = async () => ({ type: 'office', kind: 'word', filePath: '/tmp/note.docx' });
+    await mount();
+    click('[data-open="report"]');
+    await settle();
+    expect(page.querySelector('webview')).toBeNull();
+    expect(page.querySelector('[data-preview-retry]')).not.toBeNull();
+});
+
+test('a slow Office host cannot replace a newer preview tab', async () => {
+    const item = makeCase('report', 'analysis', 'Report');
+    item.previewEntries.push({ type: 'file', path: 'deck.pptx', title: 'Slides', description: 'Sample' });
+    let ready!: (value: boolean) => void;
+    dom.officeHostAPI = { prepare: () => new Promise<boolean>((resolve) => (ready = resolve)) };
+    dom.inspirationAPI.listCases = async () => [item];
+    dom.inspirationAPI.getPreview = async (_id: string, path: string) =>
+        path === 'deck.pptx' ? { type: 'office', kind: 'slides', filePath: '/tmp/deck.pptx' } : LIVE_PREVIEW;
+    await mount();
+    click('[data-open="report"]');
+    await settle();
+    click(`[data-preview="${item.previewEntries.length - 1}"]`);
+    await settle();
+    click('[data-preview="0"]');
+    await settle();
+    ready(true);
+    await settle();
+    expect(page.querySelector('webview').getAttribute('src')).toBe(LIVE_PREVIEW.url);
 });
 
 test('starts the web preview service and keeps it alive with heartbeats until the tab is left', async () => {

@@ -9,6 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { resolveRootTaskId } from '../../../common/utils/taskRoot.js';
 import fs from 'fs';
 import path from 'path';
 import { logger } from '../../utils/logger.js';
@@ -40,6 +41,10 @@ export type TaskViewMode = 'time' | 'workspace';
  * 只记置顶分组的收起态，不记时间视图的"今天/更早"：那两个分组按相对时间划分，
  * 今天的任务明天就落到"更早"，记住一个相对分组会让新任务静默不可见。
  *
+ * 归档（archived_tasks）也放这里：它同样是"用户怎么看任务列表"的意图，不是任务自身属性，
+ * 因此不能落进 TaskState —— 否则 fork / 导出 / 索引重建都要各自决定归档语义，
+ * 而且导出会把归档状态带给别人。
+ *
  * 还记用户上次选的分组口径（按工作空间 / 按时间）。它同样是"怎么看任务列表"的偏好，
  * 放这里才能跨窗口、跨 origin 一致（渲染进程的 localStorage 会随 origin 分裂）。
  */
@@ -47,6 +52,12 @@ interface TaskViewData {
     favorited_tasks: string[];
     migrated_legacy_origins?: string[];
     unpinned_legacy_tasks?: string[];
+    /**
+     * 用户归档的根任务 id。与置顶互斥：归档会把任务移出置顶，置顶会把任务移出归档，
+     * 保证同一条任务不会同时出现在"置顶"和"已归档"两个分组里。
+     * 字段缺失等价于空列表（老版本文件里没有这一项）。
+     */
+    archived_tasks?: string[];
     /**
      * 工作空间视图里被用户收起的分组（workspace:<path>）。
      * 只记"收起的"；字段缺失表示还没有记录（侧栏按默认策略只展开第一个工作空间），
@@ -86,6 +97,9 @@ function uniqueStrings(raw: unknown): string[] {
     return result;
 }
 
+type TaskParents = ReadonlyMap<string, string | null | undefined>;
+type TaskParentSource = TaskParents | (() => TaskParents);
+
 export class TaskView {
     private _data: TaskViewData = { favorited_tasks: [] };
     private _isAvailable = true;
@@ -93,6 +107,34 @@ export class TaskView {
      * 迁移和切换都在队列轮到自己时读取上一项提交的状态，避免用旧快照覆盖先前操作。
      */
     private _writeChain: Promise<void> = Promise.resolve();
+
+    private readonly _membershipListeners = new Set<() => void>();
+
+    onMembershipChanged(listener: () => void): () => void {
+        this._membershipListeners.add(listener);
+        return () => this._membershipListeners.delete(listener);
+    }
+
+    /** 与置顶、归档写入串行化，避免批量删除在偏好落盘期间读到旧状态。 */
+    removeIfEligible(
+        taskId: string,
+        expectedArchived: boolean,
+        parents: () => TaskParents,
+        remove: () => Promise<string[]>
+    ): Promise<string[]> {
+        return this._enqueueWrite(async () => {
+            const parentById = parents();
+            const root = resolveRootTaskId(taskId, parentById);
+            if (
+                !this._isAvailable ||
+                !parentById.has(taskId) ||
+                this.isFavorited(root) ||
+                this.isArchived(root) !== expectedArchived
+            )
+                return [];
+            return remove();
+        });
+    }
 
     get isAvailable(): boolean {
         return this._isAvailable;
@@ -104,6 +146,11 @@ export class TaskView {
     /** 置顶顺序即用户操作顺序，读接口暴露副本，避免外部直接改写内部状态。 */
     get favoritedTasks(): string[] {
         return [...this._data.favorited_tasks];
+    }
+
+    /** 归档顺序即用户操作顺序，读接口暴露副本。 */
+    get archivedTasks(): string[] {
+        return [...(this._data.archived_tasks ?? [])];
     }
 
     /**
@@ -132,6 +179,10 @@ export class TaskView {
         return this._data.favorited_tasks.includes(taskId);
     }
 
+    isArchived(taskId: string): boolean {
+        return (this._data.archived_tasks ?? []).includes(taskId);
+    }
+
     /**
      * 从 task_view.json 读取视图偏好。
      * 文件不存在时使用空列表；读取失败或结构损坏时标记不可用，避免覆盖偏好，
@@ -155,6 +206,7 @@ export class TaskView {
             (data.unpinned_legacy_tasks === undefined || Array.isArray(data.unpinned_legacy_tasks)) &&
             (data.collapsed_workspace_groups === undefined || Array.isArray(data.collapsed_workspace_groups)) &&
             (data.collapsed_pinned === undefined || typeof data.collapsed_pinned === 'boolean') &&
+            (data.archived_tasks === undefined || Array.isArray(data.archived_tasks)) &&
             (data.default_view === undefined || data.default_view === 'time' || data.default_view === 'workspace');
         if (!this._isAvailable) {
             this._data = { favorited_tasks: [] };
@@ -171,6 +223,7 @@ export class TaskView {
             this._data.collapsed_workspace_groups = uniqueStrings(data.collapsed_workspace_groups);
         }
         if (typeof data.collapsed_pinned === 'boolean') this._data.collapsed_pinned = data.collapsed_pinned;
+        this._restoreArchivedTasks(uniqueStrings(data.archived_tasks));
         if (data.default_view === 'time' || data.default_view === 'workspace') {
             this._data.default_view = data.default_view;
         }
@@ -200,9 +253,10 @@ export class TaskView {
         if (!this._isAvailable || legacyIds.length === 0) return { migrated: false };
         return this._enqueueWrite(async (filePath) => {
             if (this.hasMigratedLegacyFavorites(origin)) return { migrated: false };
-            const resolvedIds = parentById ? legacyIds.map((id) => this._resolveRootTaskId(id, parentById)) : legacyIds;
-            // 其他来源可能仍保存用户已手动取消的置顶。
+            const resolvedIds = parentById ? legacyIds.map((id) => resolveRootTaskId(id, parentById)) : legacyIds;
+            // 其他来源可能仍保存用户已手动取消的置顶。旧收藏也不能覆盖当前归档。
             const unpinned = new Set(this._data.unpinned_legacy_tasks);
+            for (const id of this._data.archived_tasks ?? []) unpinned.add(id);
             const merged = uniqueStrings([
                 ...this._data.favorited_tasks,
                 ...resolvedIds.filter((id) => !unpinned.has(id))
@@ -219,41 +273,27 @@ export class TaskView {
     }
 
     /**
-     * 把 id 归一化为所在子树的根任务 id。
-     *
-     * 置顶的对象是根任务（侧栏只展示根任务行，子任务挂在根任务的分支里），
-     * 因此置顶一个子任务时收敛到它的顶层祖先。parent 链在深度上有限，
-     * visited 仅用于防御异常数据造成的环。
-     */
-    private _resolveRootTaskId(taskId: string, parentById: ReadonlyMap<string, string | null | undefined>): string {
-        let current = taskId;
-        const visited = new Set([current]);
-        let parentId = parentById.get(current);
-        while (parentId && parentById.has(parentId) && !visited.has(parentId)) {
-            current = parentId;
-            visited.add(current);
-            parentId = parentById.get(current);
-        }
-        return current;
-    }
-
-    /**
      * 切换置顶状态。
-     * @param parentById 任务 id 到 parent_id 的映射，用于把子任务 id 归一化为根任务 id；
+     *
+     * 与归档互斥：置顶一条已归档的任务会同时取消归档，
+     * 保证同一条任务不会同时出现在"置顶"和"已归档"两个分组里。
+     *
+     * @param parents 任务 id 到 parent_id 的映射或在写队列内读取它的函数，用于把子任务归一化为根任务；
      *                   省略时按传入 id 原样处理。
      * @returns 切换后是否为置顶，参数无效或写入失败时返回 undefined
      */
-    async toggleFavorite(
-        taskId: string,
-        parentById?: ReadonlyMap<string, string | null | undefined>
-    ): Promise<boolean | undefined> {
-        if (!this._isAvailable || !taskId || (parentById && !parentById.has(taskId))) return undefined;
+    async toggleFavorite(taskId: string, parents?: TaskParentSource, desired?: boolean): Promise<boolean | undefined> {
+        if (!this._isAvailable || !taskId) return undefined;
         return this._enqueueWrite(async (filePath) => {
-            const id = parentById ? this._resolveRootTaskId(taskId, parentById) : taskId;
+            const parentById = typeof parents === 'function' ? parents() : parents;
+            if (parentById && !parentById.has(taskId)) return undefined;
+            const id = parentById ? resolveRootTaskId(taskId, parentById) : taskId;
             const favorites = [...this._data.favorited_tasks];
             const unpinned = new Set(this._data.unpinned_legacy_tasks);
             const index = favorites.indexOf(id);
-            const favorited = index < 0;
+            const wasFavorited = index >= 0;
+            if (desired === wasFavorited) return desired;
+            const favorited = !wasFavorited;
             if (favorited) {
                 favorites.push(id);
                 unpinned.delete(id);
@@ -261,12 +301,87 @@ export class TaskView {
                 favorites.splice(index, 1);
                 unpinned.add(id);
             }
+            // 置顶即取消归档：两个分组互斥
+            const archived = (this._data.archived_tasks ?? []).filter((archivedId) => archivedId !== id);
             const persisted = await this._persist(filePath, {
                 ...this._data,
                 favorited_tasks: favorites,
+                archived_tasks: archived.length > 0 ? archived : undefined,
                 unpinned_legacy_tasks: unpinned.size > 0 ? [...unpinned] : undefined
             });
             return persisted ? favorited : undefined;
+        });
+    }
+
+    /** 工作空间归档不改变置顶，等前序写入完成再取候选，一次落盘并通知所有窗口。 */
+    async archiveUnpinnedTasks(candidates: () => readonly string[]): Promise<boolean> {
+        if (!this._isAvailable) return false;
+        return this._enqueueWrite(async (filePath) => {
+            const pinned = new Set(this._data.favorited_tasks);
+            const archived = new Set(this._data.archived_tasks);
+            const unpinned = new Set(this._data.unpinned_legacy_tasks);
+            const before = archived.size;
+            for (const id of candidates()) {
+                if (pinned.has(id) || archived.has(id)) continue;
+                archived.add(id);
+                unpinned.add(id);
+            }
+            if (before === archived.size) return true;
+            return this._persist(filePath, {
+                ...this._data,
+                archived_tasks: [...archived],
+                unpinned_legacy_tasks: [...unpinned]
+            });
+        });
+    }
+
+    /**
+     * 切换归档状态。
+     *
+     * 与置顶互斥：归档一条已置顶的任务会同时取消置顶，反之亦然（见 toggleFavorite）。
+     * 否则同一任务会同时出现在"置顶"和"已归档"分组里，侧栏分组口径就自相矛盾。
+     *
+     * @param parents 任务 id 到 parent_id 的映射或在写队列内读取它的函数，用于把子任务归一化为根任务；
+     *                   省略时按传入 id 原样处理。
+     * @returns 切换后是否为已归档，参数无效或写入失败时返回 undefined
+     */
+    async toggleArchived(
+        taskId: string,
+        parents?: TaskParentSource,
+        desired?: boolean,
+        canArchive?: (root: string, parents: TaskParents) => boolean
+    ): Promise<boolean | undefined> {
+        if (!this._isAvailable || !taskId) return undefined;
+        return this._enqueueWrite(async (filePath) => {
+            const parentById = typeof parents === 'function' ? parents() : parents;
+            if (parentById && !parentById.has(taskId)) return undefined;
+            const id = parentById ? resolveRootTaskId(taskId, parentById) : taskId;
+            const archived = [...(this._data.archived_tasks ?? [])];
+            const index = archived.indexOf(id);
+            // 多窗口可能基于同一份旧快照提交相同意图，在队列内判断才能保证幂等。
+            const wasArchived = index >= 0;
+            if (desired === wasArchived) return desired;
+            const nextArchived = !wasArchived;
+            if (nextArchived && canArchive && parentById && !canArchive(id, parentById)) return undefined;
+            if (nextArchived) {
+                archived.push(id);
+            } else {
+                archived.splice(index, 1);
+            }
+            // 归档即取消置顶：两个分组互斥，不能让任务同时挂两边
+            const favorites = nextArchived
+                ? this._data.favorited_tasks.filter((favoriteId) => favoriteId !== id)
+                : [...this._data.favorited_tasks];
+            const unpinned = new Set(this._data.unpinned_legacy_tasks);
+            // 归档时把 id 记进 unpinned，避免其他 origin 的旧置顶数据在迁移时把它重新置顶
+            if (nextArchived) unpinned.add(id);
+            const persisted = await this._persist(filePath, {
+                ...this._data,
+                favorited_tasks: favorites,
+                archived_tasks: archived.length > 0 ? archived : undefined,
+                unpinned_legacy_tasks: unpinned.size > 0 ? [...unpinned] : undefined
+            });
+            return persisted ? nextArchived : undefined;
         });
     }
 
@@ -315,24 +430,42 @@ export class TaskView {
     }
 
     /**
-     * 按当前任务树校正内存中的置顶集合：丢弃不存在的任务，把子任务收敛到根任务。
+     * 按当前任务树校正内存中的置顶与归档集合：丢弃不存在的任务，把子任务收敛到根任务。
      *
      * 校正口径必须以主进程为准（渲染进程只拿到分页后的可见任务，用它来校正会把
      * 不在当前页的置顶误删）。CLI 启动也会加载任务表，校正结果只用于显示，以免覆盖
      * 另一个进程刚保存的置顶。
      */
     reconcile(parentById: ReadonlyMap<string, string | null | undefined>): void {
-        this._data.favorited_tasks = uniqueStrings(
-            this._data.favorited_tasks
-                .filter((id) => parentById.has(id))
-                .map((id) => this._resolveRootTaskId(id, parentById))
-        );
+        const toRootIds = (ids: readonly string[]) =>
+            uniqueStrings(ids.filter((id) => parentById.has(id)).map((id) => resolveRootTaskId(id, parentById)));
+        this._data.favorited_tasks = toRootIds(this._data.favorited_tasks);
+        this._restoreArchivedTasks(toRootIds(this._data.archived_tasks ?? []));
+    }
+
+    /** 历史记录或子任务归一化造成冲突时，与侧栏一致，置顶优先。 */
+    private _restoreArchivedTasks(ids: string[]): void {
+        const pinned = new Set(this._data.favorited_tasks);
+        const archived = ids.filter((id) => !pinned.has(id));
+        this._data.archived_tasks = archived.length > 0 ? archived : undefined;
     }
 
     private async _persist(filePath: string, data: TaskViewData): Promise<boolean> {
         try {
             await atomicWriteFile(filePath, JSON.stringify(data, null, 4));
+            const changed =
+                data.favorited_tasks !== this._data.favorited_tasks ||
+                data.archived_tasks !== this._data.archived_tasks;
             this._data = data;
+            if (changed) {
+                for (const listener of this._membershipListeners) {
+                    try {
+                        listener();
+                    } catch (error) {
+                        logger.warn(`Failed to notify task view change: ${error}`);
+                    }
+                }
+            }
             return true;
         } catch (error) {
             logger.warn(`failed to persist ${TASK_VIEW_FILE}: ${error}`);

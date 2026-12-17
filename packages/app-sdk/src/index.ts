@@ -268,6 +268,14 @@ export abstract class BaseApplication {
         return false;
     }
 
+    /**
+     * 当前运行环境下该应用是否可用。
+     * 返回 false 时宿主在加载阶段直接跳过该应用（不注册实例、不启动其 worker）。
+     */
+    isAvailable(): boolean {
+        return true;
+    }
+
     toJSON(): {
         bundleName: string;
         name: string;

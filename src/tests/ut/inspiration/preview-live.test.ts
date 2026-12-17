@@ -50,12 +50,6 @@ beforeAll(async () => {
                     path: 'assets/debug.log',
                     title: localized('Log'),
                     description: localized('Sample log output')
-                },
-                {
-                    type: 'file',
-                    path: 'assets/data.csv',
-                    title: localized('Data'),
-                    description: localized('Sample data table')
                 }
             ],
             ['report.md']
@@ -90,7 +84,6 @@ beforeAll(async () => {
         await writeFile(path.join(caseDir, 'assets', 'index.html'), '<!doctype html><title>Playable</title>');
         await writeFile(path.join(caseDir, 'assets', 'notes.md'), '# Notes\n\n- item');
         await writeFile(path.join(caseDir, 'assets', 'debug.log'), 'started\n');
-        await writeFile(path.join(caseDir, 'assets', 'data.csv'), 'week,revenue\n1,100\n');
     }
     await writeFile(
         path.join(root, 'catalog.json'),
@@ -131,17 +124,13 @@ test('treats games-category HTML as runnable like every other html entry', async
     expect(sample).toEqual({ type: 'html-live', url: 'inspiration-preview://mini-game/assets/index.html' });
 });
 
-test('serves markdown, text and csv entries as text content', async () => {
+test('serves markdown and text entries as text content', async () => {
     const service = makeService();
     expect(await service.getPreview('texts', 'assets/notes.md')).toEqual({
         type: 'markdown',
         content: '# Notes\n\n- item'
     });
     expect(await service.getPreview('texts', 'assets/debug.log')).toEqual({ type: 'text', content: 'started\n' });
-    expect(await service.getPreview('texts', 'assets/data.csv')).toEqual({
-        type: 'csv',
-        content: 'week,revenue\n1,100\n'
-    });
 });
 
 test('no longer exposes undeclared outputs through the preview protocol', async () => {

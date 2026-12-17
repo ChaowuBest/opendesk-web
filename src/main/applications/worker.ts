@@ -102,7 +102,17 @@ export function initializeAppWorkers() {
             continue;
         }
 
-        const app = new (APPLICATION_CLASS as unknown as new () => { bundleName: string })();
+        const app = new (
+            APPLICATION_CLASS as unknown as new () => {
+                bundleName: string;
+                isAvailable(): boolean;
+            }
+        )();
+        // 当前环境不适配的应用不启动其 worker（与 initializeRegistry 的跳过规则一致）
+        if (!app.isAvailable()) {
+            logger.info(`Skipping unavailable application worker: ${app.bundleName}`);
+            continue;
+        }
         const appDataDir = path.join(getOpendeskDirectory(), 'apps', app.bundleName);
         const appWorker = new WORKER_CLASS(app.bundleName, appDataDir);
         appWorkers.set(app.bundleName, appWorker);

@@ -154,7 +154,7 @@ describe('file explorer', () => {
         explorer.setDirectoryBrowserVisible(false);
     });
 
-    async function openWatchedOffice(ext: 'pptx' | 'docx' | 'xlsx') {
+    async function openWatchedOffice(ext: 'pptx' | 'docx' | 'xlsx' | 'pdf') {
         const file = `/workspace/deck.${ext}`;
         let callback!: (change: unknown) => void;
         const dispose = jest.fn();
@@ -188,6 +188,95 @@ describe('file explorer', () => {
             notify: () => callback({ path: file, type: 'changed' })
         };
     }
+
+    test.each(['pptx', 'docx', 'xlsx', 'pdf'] as const)('splits %s without reopening the editor', async (ext) => {
+        const { container, explorer, editor, requestClose, dispose } = await openWatchedOffice(ext);
+        const layout = jest.fn();
+        explorer.onWorkspaceFocusLayoutChange = layout;
+        const toggle = container.querySelector<HTMLButtonElement>('[data-office-split-toggle]')!;
+        expect(toggle?.nextElementSibling?.hasAttribute('data-panel-fullscreen-toggle')).toBe(true);
+        const browser = container.querySelector('.ws-browser')!;
+        const parent = editor.parentNode;
+        toggle.click();
+        expect(layout).toHaveBeenLastCalledWith({ active: false, fullscreen: false, officeSplit: true });
+        expect(browser.classList.contains('ws-browser--hidden')).toBe(false);
+        expect(toggle.getAttribute('aria-pressed')).toBe('true');
+        expect(officeFrame(container)).toBe(editor);
+        expect(editor.parentNode).toBe(parent);
+
+        toggle.click();
+        expect(layout).toHaveBeenLastCalledWith({ active: true, fullscreen: true });
+        expect(browser.classList.contains('ws-browser--hidden')).toBe(true);
+        expect(toggle.getAttribute('aria-pressed')).toBe('false');
+        expect(officeFrame(container)).toBe(editor);
+        expect((window as any).officeHostAPI.prepare).toHaveBeenCalledTimes(1);
+        expect(requestClose).not.toHaveBeenCalled();
+        expect(dispose).not.toHaveBeenCalled();
+    });
+
+    test('keeps Office in the lower pane throughout cancellation, loading and document replacement', async () => {
+        const { container, explorer, editor, requestClose } = await openWatchedOffice('docx');
+        const layout = jest.fn();
+        explorer.onWorkspaceFocusLayoutChange = layout;
+        container.querySelector<HTMLButtonElement>('[data-office-split-toggle]')!.click();
+        const blocked = jest.fn();
+        requestClose.mockResolvedValueOnce(false);
+        explorer.selectFile('/workspace/another.xlsx', undefined, blocked);
+        await settle();
+        expect(blocked).toHaveBeenCalledTimes(1);
+        expect(officeFrame(container)).toBe(editor);
+
+        let finish!: () => void;
+        (window as any).officeHostAPI.prepare = () =>
+            new Promise<void>((resolve) => {
+                finish = resolve;
+            });
+        explorer.selectFile('/workspace/another.xlsx');
+        await waitFor(() => !!finish, 'next editor loading');
+        expect(container.querySelector('.ws-office-editor-loading')).not.toBeNull();
+        expect(layout).toHaveBeenLastCalledWith({ active: false, fullscreen: false, officeSplit: true });
+        finish();
+        await waitFor(() => !!officeFrame(container), 'next editor');
+        expect(officeFrame(container)?.getAttribute('src')).toContain('another.xlsx');
+        expect(container.querySelector('[data-office-split-toggle]')?.getAttribute('aria-pressed')).toBe('true');
+        expect(container.querySelector('.ws-browser--hidden')).toBeNull();
+        for (const [state] of layout.mock.calls) {
+            expect(state).toEqual({ active: false, fullscreen: false, officeSplit: true });
+        }
+    });
+
+    test('keeps the lower pane on Office load failure, then uses regular preview for a non-Office file', async () => {
+        const { container, explorer } = await openWatchedOffice('pptx');
+        const layout = jest.fn();
+        explorer.onWorkspaceFocusLayoutChange = layout;
+        container.querySelector<HTMLButtonElement>('[data-office-split-toggle]')!.click();
+        (window as any).officeHostAPI.prepare = async () => {
+            throw new Error('Prepare failed');
+        };
+        explorer.openEditor('/workspace/next.PDF');
+        await waitFor(() => explorer._previewState.status === 'error', 'failed Office load');
+        expect(layout).toHaveBeenLastCalledWith({ active: false, fullscreen: false, officeSplit: true });
+        expect(container.querySelector('[data-office-split-toggle]')?.getAttribute('aria-pressed')).toBe('true');
+
+        (window as any).fsAPI.readTextFile = async () => ({ content: 'Notes', size: 5, binary: false });
+        explorer.selectFile('/workspace/notes.md');
+        await settle();
+        expect(layout).toHaveBeenLastCalledWith({ active: true, fullscreen: true });
+        expect(container.querySelector('[data-office-split-toggle]')).toBeNull();
+    });
+
+    test('closing a split preview releases the file watch and restores normal layout', async () => {
+        const { container, explorer, dispose, requestClose } = await openWatchedOffice('xlsx');
+        const layout = jest.fn();
+        explorer.onWorkspaceFocusLayoutChange = layout;
+        container.querySelector<HTMLButtonElement>('[data-office-split-toggle]')!.click();
+        container.querySelector<HTMLButtonElement>('[data-preview-close]')!.click();
+        await settle();
+        expect(requestClose).toHaveBeenCalledTimes(1);
+        expect(dispose).toHaveBeenCalledTimes(1);
+        expect(officeFrame(container)).toBeNull();
+        expect(layout).toHaveBeenLastCalledWith({ active: false, fullscreen: false });
+    });
 
     test('synchronizes watched PPT changes in place and releases the watch on close', async () => {
         const s = await openWatchedOffice('pptx');
@@ -387,6 +476,7 @@ describe('file explorer', () => {
         explorer._renderPanel();
 
         expect(container.querySelector('.ws-browser')?.classList.contains('ws-browser--hidden')).toBe(true);
+        expect(container.querySelector('[data-office-split-toggle]')).toBeNull();
         const fullscreen = container.querySelector('[data-panel-fullscreen-toggle]');
         expect(fullscreen?.nextElementSibling?.hasAttribute('data-preview-close')).toBe(true);
         expect(fullscreen?.getAttribute('aria-label')).toBe('Fullscreen');
@@ -472,6 +562,9 @@ describe('file explorer', () => {
             }
         };
         const { explorer, container, editor } = await openWatchedOffice('docx');
+        const toggle = container.querySelector<HTMLButtonElement>('[data-office-split-toggle]')!;
+        expect(toggle.title).toBe(enUs['renderer.officeSplit.enter']);
+        toggle.click();
         const label = 'renderer.fileExplorer.word.editor';
         expect(editor.getAttribute('title')).toBe(enUs[label]);
 
@@ -480,6 +573,7 @@ describe('file explorer', () => {
 
         expect(officeFrame(container)).toBe(editor);
         expect(editor.getAttribute('title')).toBe(zhCn[label]);
+        expect(toggle.getAttribute('aria-label')).toBe(zhCn['renderer.officeSplit.exit']);
         expect(container.querySelector('.ws-office-editor-loading-text')?.textContent).toBe(
             zhCn['renderer.fileExplorer.preview.loadingEditor']
         );
@@ -743,6 +837,10 @@ describe('file explorer', () => {
         expect(container.querySelector('[data-preview-root]')).toBe(previewRoot);
         expect(container.querySelector('.ws-office-editor-loading-indicator')).not.toBeNull();
         expect(editor?.classList.contains('ws-office-editor-frame--loading')).toBe(true);
+        expect(editor?.hasAttribute('inert')).toBe(true);
+        expect(getFileExplorerCSS()).not.toMatch(
+            /\.ws-office-editor-frame(?:--loading)?\s*\{[^}]*visibility:\s*hidden/
+        );
 
         const visibleEvent = new window.Event('ipc-message') as Event & { channel: string };
         visibleEvent.channel = 'opendesk-office:editor-visible';
@@ -750,6 +848,7 @@ describe('file explorer', () => {
 
         expect(container.querySelector('.ws-office-editor-loading-indicator')).toBeNull();
         expect(editor?.classList.contains('ws-office-editor-frame--loading')).toBe(false);
+        expect(editor?.hasAttribute('inert')).toBe(false);
     });
 
     test('keeps the same pptx editor session when switching the file browser view', async () => {
