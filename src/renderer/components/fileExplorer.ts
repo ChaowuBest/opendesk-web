@@ -44,7 +44,7 @@ import {
     OPENDESK_OFFICE_DOCUMENT_READY_CHANNEL,
     OPENDESK_OFFICE_EDITOR_VISIBLE_CHANNEL
 } from '@bitclub.ai/opendesk-office/host-events';
-import type { WorkspaceFocusLayoutState } from './workspaceFocusLayout.js';
+import type { OfficeSplitPosition, WorkspaceFocusLayoutState } from './workspaceFocusLayout.js';
 import { renderPanelFullscreenButton } from './panelFullscreen.js';
 import type { AgentInputRequest } from '../input/agentInputRequest.js';
 import { createSlidesSelectionInputRequest } from '../applications/office/slidesSelectionInput.js';
@@ -205,6 +205,16 @@ function pickFileIcon(entry: FSEntry): string {
             return 'fa-file-video';
         default:
             return 'fa-file';
+    }
+}
+
+const OFFICE_SPLIT_POSITION_KEY = 'opendesk.officeSplit.position';
+
+function readOfficeSplitPosition(): OfficeSplitPosition {
+    try {
+        return window.localStorage.getItem(OFFICE_SPLIT_POSITION_KEY) === 'bottom' ? 'bottom' : 'top';
+    } catch {
+        return 'top';
     }
 }
 
@@ -714,14 +724,25 @@ export function getFileExplorerCSS(): string {
 
         :host([data-office-split]) .ws-preview {
             position: fixed;
-            inset: 50% 0 0;
+            inset: 0 0 50%;
             min-height: 0;
             box-sizing: border-box;
-            border-top: 1px solid var(--od-border, #e5e7eb);
+            border-bottom: 1px solid var(--od-border, #e5e7eb);
             visibility: visible;
             pointer-events: auto;
             animation: none;
         }
+        /* Keep the toolbar below the window drag overlay, inside the Office half. */
+        :host([data-office-split="top"]) .ws-preview {
+            padding-top: var(--od-titlebar-height, 0px);
+        }
+        :host([data-office-split="bottom"]) .ws-preview {
+            inset: 50% 0 0;
+            border-bottom: none;
+            border-top: 1px solid var(--od-border, #e5e7eb);
+        }
+        .ws-fullscreen-btn[data-office-split-swap][hidden] { display: none; }
+        .ws-fullscreen-btn[data-office-split-swap],
         .ws-fullscreen-btn[data-office-split-toggle] {
             min-width: 24px;
         }
@@ -1306,13 +1327,19 @@ export class FileExplorer {
         status: 'idle' | 'loading' | 'error';
         error?: string;
         data?: PreviewPayload;
-        officeSplit?: boolean;
+        officeSplit?: OfficeSplitPosition;
     } = {
         status: 'idle'
     };
     private _browserFullscreen = false;
     private _previewFullscreen = false;
     private _officeLocaleDispose: (() => void) | null = null;
+    private _officePortraitQuery?: MediaQueryList;
+    private readonly _onOfficeOrientationChange = (): void => {
+        if (this._officePortraitQuery?.matches && !this._previewState.officeSplit) {
+            this._setOfficeSplit(true);
+        }
+    };
     private _officeClosePending = false;
     private _officeCloseApproved = false;
     private _taskId: string | null = null;
@@ -1325,6 +1352,8 @@ export class FileExplorer {
 
     /** Also called when the containing panel is detached, even if Office cannot close. */
     stopWatchingFile(): void {
+        this._officePortraitQuery?.removeEventListener('change', this._onOfficeOrientationChange);
+        this._officePortraitQuery = undefined;
         this._officeLocaleDispose?.();
         this._officeLocaleDispose = null;
         this._fileWatchVersion += 1;
@@ -1339,6 +1368,11 @@ export class FileExplorer {
     private _watchSelectedFile(filePath: string): void {
         this.stopWatchingFile();
         this._watchedFilePath = filePath;
+        if (isOfficeDocument(filePath)) {
+            // Only react to crossing the square boundary, so resizing within portrait respects manual exit.
+            this._officePortraitQuery = window.matchMedia?.('(aspect-ratio < 1/1)');
+            this._officePortraitQuery?.addEventListener('change', this._onOfficeOrientationChange);
+        }
         const version = this._fileWatchVersion;
         const watch = window.fsAPI?.watchFile;
         if (!watch) return;
@@ -1815,8 +1849,11 @@ export class FileExplorer {
             this._editorSaveError = null;
             this._editorOpenLine = line != null && line > 0 ? line : null;
         }
-        // Only replace the lower document after the previous Office guest has approved closing.
-        this._previewState = { status: 'loading', officeSplit: this.shouldOpenInOfficeSplit(filePath) };
+        // Keep the current pane through a document switch after the previous guest approves closing.
+        let officeSplit = this.shouldOpenInOfficeSplit(filePath) ? this._previewState.officeSplit : undefined;
+        if (!officeSplit && this._officePortraitQuery?.matches) officeSplit = readOfficeSplitPosition();
+        this._previewState = { status: 'loading', officeSplit };
+        if (officeSplit) this._previewFullscreen = false;
         this._renderPreview(wasEmpty);
         this._notifyWorkspaceFocusLayoutChange();
         const rn = this._rootNode;
@@ -2159,11 +2196,24 @@ export class FileExplorer {
 
     private _setOfficeSplit(split: boolean): void {
         // Keep the webview connected. Reparenting or rendering the preview again destroys the guest.
-        this._previewState.officeSplit = split;
+        this._previewState.officeSplit = split ? readOfficeSplitPosition() : undefined;
         this._previewFullscreen = !split;
         this._browserFullscreen = false;
         this._updateOfficeSplitButton();
         this._applyFullscreenLayout();
+        this._notifyWorkspaceFocusLayoutChange();
+    }
+
+    private _swapOfficeSplit(): void {
+        const current = this._previewState.officeSplit;
+        if (!current) return;
+        const next = current === 'top' ? 'bottom' : 'top';
+        this._previewState.officeSplit = next;
+        try {
+            window.localStorage.setItem(OFFICE_SPLIT_POSITION_KEY, next);
+        } catch {
+            // Swapping still works for the current preview when storage is unavailable.
+        }
         this._notifyWorkspaceFocusLayoutChange();
     }
 
@@ -2174,11 +2224,21 @@ export class FileExplorer {
         button.title = label;
         button.setAttribute('aria-label', label);
         button.setAttribute('aria-pressed', String(!!this._previewState.officeSplit));
+        const swap = this._container?.querySelector<HTMLButtonElement>('[data-office-split-swap]');
+        if (swap) {
+            swap.hidden = !this._previewState.officeSplit;
+            swap.title = t('renderer.officeSplit.swap');
+            swap.setAttribute('aria-label', swap.title);
+        }
     }
 
     private _notifyWorkspaceFocusLayoutChange(): void {
         if (this._previewState.officeSplit) {
-            this.onWorkspaceFocusLayoutChange?.({ active: false, fullscreen: false, officeSplit: true });
+            this.onWorkspaceFocusLayoutChange?.({
+                active: false,
+                fullscreen: false,
+                officeSplit: this._previewState.officeSplit
+            });
             return;
         }
         const active = this._previewFullscreen;
@@ -2365,6 +2425,10 @@ export class FileExplorer {
                     ev.preventDefault();
                     ev.stopPropagation();
                     this.closeEditor();
+                    return;
+                }
+                if (target.closest('[data-office-split-swap]')) {
+                    this._swapOfficeSplit();
                     return;
                 }
                 if (target.closest('[data-office-split-toggle]')) {
@@ -3591,7 +3655,10 @@ export class FileExplorer {
             }
             ${
                 (this._previewState.data || this._previewState.officeSplit) && isOfficeDocument(this._selectedFile)
-                    ? `<button type="button" class="ws-fullscreen-btn" data-office-split-toggle>
+                    ? `<button type="button" class="ws-fullscreen-btn" data-office-split-swap hidden>
+                        <i class="fas fa-right-left fa-rotate-90" aria-hidden="true"></i>
+                    </button>
+                    <button type="button" class="ws-fullscreen-btn" data-office-split-toggle>
                         <i class="fas fa-table-columns fa-rotate-90" aria-hidden="true"></i>
                     </button>`
                     : ''

@@ -5920,6 +5920,7 @@
     "renderer.note.sort.label": "Sortieren nach",
     "renderer.officeSplit.enter": "Ansicht oben und unten teilen",
     "renderer.officeSplit.exit": "Geteilte Ansicht beenden",
+    "renderer.officeSplit.swap": "Obere und untere Ansicht tauschen",
     "renderer.panelFullscreen.enter": "Vollbild",
     "renderer.panelFullscreen.exit": "Vollbild beenden",
     "renderer.sidebar.taskViewLabel": "Aufgabengruppierung",
