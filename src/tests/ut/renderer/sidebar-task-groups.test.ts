@@ -511,3 +511,107 @@ describe('countSidebarVisibleRootTasks', () => {
         expect(countSidebarVisibleRootTasks(tasks)).toBe(1);
     });
 });
+
+describe('归档任务分组', () => {
+    test('归档根任务从今天/更早抽出，汇入末尾的 archived 分组', () => {
+        const groups = buildSidebarTaskGroups(
+            [
+                task('today-task', '2026-07-29T09:00:00'),
+                task('old-archived', '2026-07-20T09:00:00'),
+                task('old-task', '2026-07-21T09:00:00')
+            ],
+            'time',
+            now,
+            new Set(),
+            new Set(['old-archived'])
+        );
+
+        expect(groups.map(({ id, items }) => [id, items.map(({ task }) => task.task_id)])).toEqual([
+            ['pinned', []],
+            ['today', ['today-task']],
+            ['earlier', ['old-task']],
+            ['archived', ['old-archived']]
+        ]);
+    });
+
+    test('归档任务带着子任务一起搬走，且不再出现在工作空间分组里', () => {
+        const groups = buildSidebarTaskGroups(
+            [
+                task('archived', '2026-07-29T09:00:00'),
+                task('child', '2026-07-29T09:05:00', { parent_id: 'archived' }),
+                task('other', '2026-07-29T08:00:00', { workspace: '/work/Other' })
+            ],
+            'workspace',
+            now,
+            new Set(),
+            new Set(['archived'])
+        );
+
+        // 归档任务原来所属的工作空间没有剩余普通任务，因此整个分组消失，只剩 other + archived
+        expect(groups.map(({ id, items }) => [id, items.map(({ task }) => task.task_id)])).toEqual([
+            ['workspace:/work/Other', ['other']],
+            ['archived', ['archived']]
+        ]);
+        const archivedGroup = groups.find(({ id }) => id === 'archived')!;
+        expect(archivedGroup.items[0].children.map(({ task_id }) => task_id)).toEqual(['child']);
+    });
+
+    test('没有归档任务时不产生空的 archived 分组', () => {
+        const groups = buildSidebarTaskGroups([task('only', '2026-07-29T09:00:00')], 'time', now);
+
+        expect(groups.map(({ id }) => id)).toEqual(['pinned', 'today', 'earlier']);
+    });
+
+    test('同一任务同时在置顶与归档集合时留在置顶分组：置顶意图更强', () => {
+        const groups = buildSidebarTaskGroups(
+            [task('both', '2026-07-29T09:00:00')],
+            'time',
+            now,
+            new Set(['both']),
+            new Set(['both'])
+        );
+
+        expect(groups.map(({ id, items }) => [id, items.map(({ task }) => task.task_id)])).toEqual([
+            ['pinned', ['both']],
+            ['today', []],
+            ['earlier', []]
+        ]);
+        expect(groups.some(({ id }) => id === 'archived')).toBe(false);
+    });
+
+    test('归档任务不出现在最近任务快捷入口与可见计数里', () => {
+        const tasks = [task('recent', '2026-07-29T11:00:00'), task('archived', '2026-07-29T11:30:00')];
+        const archived = new Set(['archived']);
+
+        expect(getSidebarRecentRootTasks(tasks, 10, archived).map(({ task_id }) => task_id)).toEqual(['recent']);
+        expect(countSidebarVisibleRootTasks(tasks, archived)).toBe(1);
+    });
+
+    test('归档任务不计入收起态「有任务在跑」的角标', () => {
+        const tasks = [
+            task('running-archived', '2026-07-29T09:00:00', { task_status: 'running' }),
+            task('running-visible', '2026-07-29T09:00:00', { task_status: 'running' })
+        ];
+
+        const running = getSidebarRunningTasks(tasks, now, new Set(['running-archived']));
+
+        expect(running.map(({ task }) => task.task_id)).toEqual(['running-visible']);
+    });
+});
+
+test('不可见父任务的归档和置顶状态覆盖可见子任务及快捷入口', () => {
+    const tasks = [
+        task('parent', now.toISOString(), { task_name: null }),
+        task('child', now.toISOString(), { parent_id: 'parent', task_status: 'running' })
+    ];
+    const roots = new Set(['parent']);
+    for (const view of ['time', 'workspace'] as const) {
+        const groups = buildSidebarTaskGroups(tasks, view, now, new Set(), roots);
+        expect(groups.filter((group) => group.items.length).map((group) => group.id)).toEqual(['archived']);
+        expect(groups.at(-1)?.items.map((item) => item.task.task_id)).toEqual(['child']);
+        expect(buildSidebarTaskGroups(tasks, view, now, roots)[0].items[0].task.task_id).toBe('child');
+    }
+    expect(getSidebarRecentRootTasks(tasks, 10, roots)).toEqual([]);
+    expect(countSidebarVisibleRootTasks(tasks, roots)).toBe(0);
+    expect(getSidebarRunningTasks(tasks, now, roots)).toEqual([]);
+});

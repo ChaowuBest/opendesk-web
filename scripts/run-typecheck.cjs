@@ -124,14 +124,17 @@ const errorRe = /^(.+?)\((\d+),(\d+)\): (error TS\d+): (.*)$/;
  * 注意只在 `parsedErrors === 0` 时判异常：node_modules 下第三方源码的错误有自己
  * 的退出码非 0，但早已被本脚本刻意忽略，不能反过来算失败。
  */
-function runEngine(name) {
-    // tsgo 与 tsc 的 tsbuildinfo 格式互不兼容，各用各的缓存文件
-    const tsbuildinfo = path.join(CACHE_DIR, name === 'tsgo' ? 'tsgo.tsbuildinfo' : 'tsconfig.tsbuildinfo');
+function runEngine(name, project = null) {
+    // tsgo 与 tsc 的 tsbuildinfo 格式互不兼容，各用各的缓存文件；
+    // 不同 project（主 tsconfig / tsconfig.preload.json）也要分开，否则缓存互相污染
+    const cacheName = project ? `${name}-${project.replace(/[^\w.-]/g, '_')}` : name;
+    const tsbuildinfo = path.join(CACHE_DIR, `${cacheName}.tsbuildinfo`);
     const entry = name === 'tsgo' ? TSGO_ENTRY : require.resolve('typescript/bin/tsc');
     const startedAt = Date.now();
+    const projectArgs = project ? ['-p', project] : [];
     const res = spawnSync(
         process.execPath,
-        [entry, '--noEmit', '--incremental', '--tsBuildInfoFile', tsbuildinfo, '--pretty', 'false'],
+        [entry, ...projectArgs, '--noEmit', '--incremental', '--tsBuildInfoFile', tsbuildinfo, '--pretty', 'false'],
         {
             cwd: ROOT,
             encoding: 'utf-8',
@@ -158,6 +161,7 @@ function runEngine(name) {
 
     return {
         name,
+        project,
         res,
         errors,
         elapsed: ((Date.now() - startedAt) / 1000).toFixed(1),
@@ -166,40 +170,59 @@ function runEngine(name) {
     };
 }
 
-function reportFailure({ name, res, raw }) {
+function reportFailure({ name, project, res, raw }) {
     let reason = `退出码 ${res.status}`;
     if (res.error) {
         reason = res.error.message;
     } else if (res.status === null) {
         reason = `被信号 ${res.signal || 'unknown'} 终止`;
     }
-    console.error(`[typecheck:${name}] 检查未完成（${reason}），未解析到任何类型错误。`);
+    const scope = project ? `:${project}` : '';
+    console.error(`[typecheck:${name}${scope}] 检查未完成（${reason}），未解析到任何类型错误。`);
     console.error('[typecheck] 引擎原始输出（末尾 40 行）：');
     for (const line of raw.split(/\r?\n/).slice(-40)) console.error(`  ${line}`);
 }
 
 fs.mkdirSync(CACHE_DIR, { recursive: true });
 
-let result = runEngine(resolveEngine());
-// tsgo 崩了不挡提交：那是引擎/环境问题而非类型错误，且 tsc 才是官方口径。把
-// tsgo 的原始输出留在日志里便于排查，再用 tsc 重跑一次，由 tsc 的结果裁决。
-if (result.crashed && result.name === 'tsgo') {
-    console.warn('[typecheck] tsgo 引擎未能正常运行，回退 tsc 引擎重跑。tsgo 原始输出：');
-    for (const line of result.raw.split(/\r?\n/).slice(-20)) console.warn(`  ${line}`);
-    result = runEngine('tsc');
+/**
+ * 要检查的 project 列表。
+ *
+ * 主 tsconfig 覆盖 src/**\/*.ts，但**不含 preload.js**（allowJs 只让 TS 能 import JS，
+ * 不检查 JS 自身）。preload 手写的 window.taskManagerAPI 因此长期游离在类型系统外：
+ * 少写一个方法、写错通道名都不会被发现，只能等用户点到才暴露。
+ * tsconfig.preload.json 单独对 preload.js 开 checkJs，并靠
+ * src/renderer/taskManagerApi.d.ts 的契约把"漏方法"变成编译错误。
+ */
+const PROJECTS = [null, 'tsconfig.preload.json'];
+
+let failed = false;
+
+for (const project of PROJECTS) {
+    const scope = project ? ` (${project})` : '';
+    let result = runEngine(resolveEngine(), project);
+    // tsgo 崩了不挡提交：那是引擎/环境问题而非类型错误，且 tsc 才是官方口径。把
+    // tsgo 的原始输出留在日志里便于排查，再用 tsc 重跑一次，由 tsc 的结果裁决。
+    if (result.crashed && result.name === 'tsgo') {
+        console.warn(`[typecheck] tsgo 引擎未能正常运行${scope}，回退 tsc 引擎重跑。tsgo 原始输出：`);
+        for (const line of result.raw.split(/\r?\n/).slice(-20)) console.warn(`  ${line}`);
+        result = runEngine('tsc', project);
+    }
+
+    if (result.crashed) {
+        reportFailure(result);
+        process.exit(2);
+    }
+
+    console.log(
+        `[typecheck:${result.name}${scope}] 本项目错误 ${result.errors.length} 条（不含 node_modules / 测试目录），耗时 ${result.elapsed}s`
+    );
+
+    if (result.errors.length > 0) {
+        console.error(`[typecheck] 发现类型错误${scope}，请在合入前修复：`);
+        for (const line of result.errors) console.error(`  ${line}`);
+        failed = true;
+    }
 }
 
-if (result.crashed) {
-    reportFailure(result);
-    process.exit(2);
-}
-
-console.log(
-    `[typecheck:${result.name}] 本项目错误 ${result.errors.length} 条（不含 node_modules / 测试目录），耗时 ${result.elapsed}s`
-);
-
-if (result.errors.length > 0) {
-    console.error('[typecheck] 发现类型错误，请在合入前修复：');
-    for (const line of result.errors) console.error(`  ${line}`);
-    process.exit(1);
-}
+if (failed) process.exit(1);

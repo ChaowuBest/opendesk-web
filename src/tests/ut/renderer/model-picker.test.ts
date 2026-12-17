@@ -2,6 +2,46 @@ import { expect, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
 import { bindModelPicker } from '../../../renderer/components/model-picker.js';
 
+test('聊天区和工具输出滚动时保持模型菜单与搜索内容，锚点所在工具栏滚动时关闭', () => {
+    const { document, window } = parseHTML(`
+        <html><body><div id="history"><div id="tool-output"></div></div>
+        <div id="toolbar"><button id="model">Model</button></div></body></html>
+    `);
+    Object.assign(globalThis, { document, window });
+    Object.assign(window, { innerWidth: 800, innerHeight: 600 });
+    const trigger = document.querySelector<HTMLButtonElement>('#model')!;
+    const toolbar = document.querySelector<HTMLElement>('#toolbar')!;
+    const picker = bindModelPicker({
+        id: 'streaming',
+        mount: toolbar,
+        trigger,
+        t: (key) => key,
+        getModels: () => [{ value: 'alias', label: 'Alias', efforts: [''] }],
+        getValue: () => ({ model: '', effort: '' }),
+        onChange: () => {}
+    });
+    try {
+        trigger.click();
+        const panel = document.querySelector<HTMLElement>('#streaming-panel')!;
+        const search = panel.querySelector<HTMLInputElement>('input')!;
+        search.value = 'alias';
+        search.dispatchEvent(new window.Event('input'));
+
+        for (const selector of ['#history', '#tool-output', '#streaming-list']) {
+            // LinkeDOM 用冒泡将合成 scroll 交给 document；真实浏览器由捕获监听接收。
+            document.querySelector(selector)!.dispatchEvent(new window.Event('scroll', { bubbles: true }));
+            expect(panel.hidden).toBe(false);
+            expect(trigger.getAttribute('aria-expanded')).toBe('true');
+            expect(search.value).toBe('alias');
+        }
+
+        toolbar.dispatchEvent(new window.Event('scroll', { bubbles: true }));
+        expect(panel.hidden).toBe(true);
+    } finally {
+        picker.destroy();
+    }
+});
+
 test('shares search and staged selection while allowing a quick default choice', () => {
     const { document, window } = parseHTML('<html><body><button id="model">Model</button></body></html>');
     Object.assign(globalThis, { document, window });

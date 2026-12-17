@@ -260,20 +260,33 @@ export default defineConfig(({ mode }) => {
         },
         renderer: {
             ...openDeskOfficeRendererConfig,
-            // Office 以系统路径提供 Word 的懒加载入口。Windows 的反斜杠会让 Vite 的 glob 漏扫该入口，
-            // 浏览器随即直接加载 CommonJS React，导致 Word 无法挂载。
             optimizeDeps: {
                 ...openDeskOfficeRendererConfig.optimizeDeps,
-                entries: openDeskOfficeRendererConfig.optimizeDeps.entries.map(normalizePath),
-                // Vite 7 的缓存指纹包含 include，不包含 entries。显式预构建 Word 的 React
-                // 入口，使升级前漏扫这些依赖的缓存也会更新，无需每次启动都强制重建。
+                // Word 渲染器必须留在 office 包的 exclude 里：它内部有
+                // pdf.worker.min.mjs?url 这类资产导入，一旦被预打包，产物里会残留裸 ?url
+                // 说明符，import-analysis 找不到模块，docx 就停在加载中。
+                // 代价是它的 React 只能来自扫描结果，而 entries 不参与 Vite 的缓存 hash：
+                // 扫描一失效就只能靠旧缓存续命，改配置也不会重建。这里显式 include React，
+                // 既兜住扫描失败，也参与缓存 hash，保证配置变更后旧缓存必然失效。
+                // 以下条目都经过删除后跑 office-editor-react-prebundle.test.ts 的反向验证，
+                // 删掉会让编辑器退化到 node_modules 源码路径：
+                //   react               → Slides 入口直接引用
+                //   react-dom           → docs 的 Ribbon.tsx 用 createPortal，被 exclude 的
+                //                         Word 渲染器子树同样需要预打包版本，否则两套 React 并存
+                //   react-dom/client    → 三个入口都用 createRoot
+                //   react/jsx-dev-runtime → dev 下 automatic JSX 的运行时
+                // react/jsx-runtime 单看现有用例删掉不会失败（dev 只走 jsx-dev-runtime），
+                // 保留是为了让生产构建的 automatic JSX 也有现成产物；它同样参与缓存 hash。
                 include: [
                     ...(openDeskOfficeRendererConfig.optimizeDeps.include ?? []),
                     'react',
-                    'react/jsx-dev-runtime',
                     'react-dom',
-                    'react-dom/client'
-                ]
+                    'react-dom/client',
+                    'react/jsx-runtime',
+                    'react/jsx-dev-runtime'
+                ],
+                // 扫描入口会被 Vite 当作 glob，Windows 路径里的反斜杠会被当成转义符。
+                entries: openDeskOfficeRendererConfig.optimizeDeps.entries.map(normalizePath)
             },
             base: './',
             publicDir: path.join(__dirname, 'resources', 'renderer'),

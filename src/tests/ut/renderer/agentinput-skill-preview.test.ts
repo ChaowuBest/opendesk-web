@@ -304,6 +304,29 @@ describe('AgentInput skill hover preview card', () => {
         expect(document.querySelector('#agent-input-skill-preview')).toBeNull();
     });
 
+    test('聊天区滚动不会关闭技能面板，锚点所在工具栏滚动才关闭', async () => {
+        const input = new AgentInput();
+        await openPanel(input);
+        const panel = input.querySelector('#agent-input-skill-panel') as HTMLElement;
+        expect(panel.classList.contains('ctx-menu-visible')).toBe(true);
+
+        // agent 流式输出会自动滚动聊天记录/工具输出：这些滚动不应关掉面板
+        const history = document.createElement('div');
+        document.body.appendChild(history);
+        history.dispatchEvent(new window.Event('scroll', { bubbles: true }));
+        expect(input.skillPanelOpen).toBe(true);
+
+        // 面板内列表滚动只滚动自己
+        panel.querySelector('.ctx-menu-list')!.dispatchEvent(new window.Event('scroll', { bubbles: true }));
+        expect(input.skillPanelOpen).toBe(true);
+
+        // 锚点所在的工具栏容器滚动才关闭（面板与锚点会一起移动，位置失效）
+        const toolbar = input.querySelector('.agent-input-toolbar-left') as HTMLElement;
+        toolbar.dispatchEvent(new window.Event('scroll', { bubbles: true }));
+        expect(input.skillPanelOpen).toBe(false);
+        input.remove();
+    });
+
     test('关闭技能面板时自动清除预览卡', async () => {
         const input = new AgentInput();
         await openPanel(input);

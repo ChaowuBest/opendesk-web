@@ -63,6 +63,10 @@ describe('sidebar task history', () => {
         collapsed_workspace_groups: undefined as string[] | undefined,
         /** 时间视图"置顶"分组的收起态替身；今天/更早不落盘，所以这里只有这一个布尔 */
         collapsed_pinned: false,
+        /** "已归档"分组的收起态替身；缺省（undefined）复刻"还没写过"，侧栏按收起处理 */
+        collapsed_archived: undefined as boolean | undefined,
+        /** 归档任务 id 替身，与置顶同源 */
+        archived_tasks: [] as string[],
         /** 用户上次选的分组口径；undefined 复刻"还没有记录"，侧栏按时间视图启动 */
         default_view: undefined as 'time' | 'workspace' | undefined,
         /**
@@ -75,6 +79,8 @@ describe('sidebar task history', () => {
             this.legacy_favorites_migrated = false;
             this.collapsed_workspace_groups = undefined;
             this.collapsed_pinned = false;
+            this.collapsed_archived = undefined;
+            this.archived_tasks = [];
             this.default_view = undefined;
             this.parentById = new Map();
         }
@@ -133,6 +139,7 @@ describe('sidebar task history', () => {
             subscribeEvent: async () => () => undefined
         };
         (window as any).taskManagerAPI = {
+            subscribeTaskMembership: jest.fn(() => jest.fn()),
             getTaskList: () => new Promise(() => {}),
             subscribeTaskListUpdate: async () => () => undefined,
             getTaskInfo: async () => ({}),
@@ -143,24 +150,55 @@ describe('sidebar task history', () => {
                     ? [...mainProcessView.collapsed_workspace_groups]
                     : undefined,
                 collapsed_pinned: mainProcessView.collapsed_pinned,
+                archived_tasks: [...mainProcessView.archived_tasks],
+                collapsed_archived: mainProcessView.collapsed_archived,
                 default_view: mainProcessView.default_view
             }),
             saveDefaultView: async (view: 'time' | 'workspace') => {
                 mainProcessView.default_view = view;
             },
-            saveCollapsedGroups: async (collapsedWorkspaceGroups: string[] | undefined, collapsedPinned: boolean) => {
+            saveCollapsedGroups: async (
+                collapsedWorkspaceGroups: string[] | undefined,
+                collapsedPinned: boolean,
+                collapsedArchived?: boolean
+            ) => {
                 // undefined 表示还没有工作空间折叠记录，替身同样保持字段缺失
                 mainProcessView.collapsed_workspace_groups = collapsedWorkspaceGroups
                     ? [...collapsedWorkspaceGroups]
                     : undefined;
                 mainProcessView.collapsed_pinned = collapsedPinned;
+                if (collapsedArchived !== undefined) mainProcessView.collapsed_archived = collapsedArchived;
             },
-            toggleFavoriteTask: async (taskId: string) => {
+            toggleFavoriteTask: async (taskId: string, desired?: boolean) => {
                 const id = resolveRoot(taskId);
                 const index = mainProcessView.favorited_tasks.indexOf(id);
-                if (index < 0) mainProcessView.favorited_tasks.push(id);
-                else mainProcessView.favorited_tasks.splice(index, 1);
-                return { favorited_tasks: [...mainProcessView.favorited_tasks] };
+                if (index < 0 && desired !== false) mainProcessView.favorited_tasks.push(id);
+                else if (index >= 0 && desired !== true) mainProcessView.favorited_tasks.splice(index, 1);
+                // 与 TaskView 一致：置顶即取消归档
+                if (index < 0 && desired !== false) {
+                    mainProcessView.archived_tasks = mainProcessView.archived_tasks.filter(
+                        (archived) => archived !== id
+                    );
+                }
+                return {
+                    favorited_tasks: [...mainProcessView.favorited_tasks],
+                    archived_tasks: [...mainProcessView.archived_tasks]
+                };
+            },
+            toggleArchiveTask: async (taskId: string, desired?: boolean) => {
+                const id = resolveRoot(taskId);
+                const index = mainProcessView.archived_tasks.indexOf(id);
+                if (index < 0 && desired !== false) {
+                    mainProcessView.archived_tasks.push(id);
+                    // 与 TaskView 一致：归档即取消置顶
+                    mainProcessView.favorited_tasks = mainProcessView.favorited_tasks.filter((pinned) => pinned !== id);
+                } else if (index >= 0 && desired !== true) {
+                    mainProcessView.archived_tasks.splice(index, 1);
+                }
+                return {
+                    archived_tasks: [...mainProcessView.archived_tasks],
+                    favorited_tasks: [...mainProcessView.favorited_tasks]
+                };
             },
             migrateLegacyFavorites: async (taskIds: string[]) => {
                 if (!mainProcessView.legacy_favorites_migrated) {
@@ -258,11 +296,320 @@ describe('sidebar task history', () => {
             const pending = sidebar._togglePinnedTask('pinned');
             expect(toggle).not.toHaveBeenCalled();
             await pending;
-            expect(toggle).toHaveBeenCalledWith('pinned');
+            expect(toggle).toHaveBeenCalledWith('pinned', false);
             expect(sidebar.querySelector('[data-group-id="pinned"] [data-task_id="pinned"]')).toBeNull();
         } finally {
             toggle.mockRestore();
         }
+    });
+
+    test('其他窗口的归档广播优先于启动时的旧快照，断开侧栏解除订阅', async () => {
+        setupHistory();
+        const subscription = (window.taskManagerAPI.subscribeTaskMembership as any).mock;
+        subscription.calls.at(-1)[0]({ favorited_tasks: ['pinned'], archived_tasks: ['root'] });
+        await sidebar._pinnedTasksLoadPromise;
+        expect(sidebar._findGroupByTaskId('root').id).toBe('archived');
+        sidebar.remove();
+        expect(subscription.results.at(-1).value).toHaveBeenCalledTimes(1);
+    });
+
+    test('父任务不可见时，子任务的分组、置顶按钮和归档操作保持一致', async () => {
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        sidebar.taskList[0].task_name = null;
+        await sidebar._toggleArchivedTask('child');
+        expect(sidebar._findGroupByTaskId('child').id).toBe('archived');
+        expect(sidebar._getRecentTasks(10).map((task: any) => task.task_id)).not.toContain('child');
+        await sidebar._togglePinnedTask('child');
+        expect(sidebar.querySelector('[data-pin-task="child"]').getAttribute('aria-pressed')).toBe('true');
+    });
+
+    test('另一窗口在菜单打开期间归档了任务，点击原归档菜单不会反向取消归档', async () => {
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        sidebar._showContextMenu(10, 10, 'older');
+        mainProcessView.archived_tasks = ['older'];
+        sidebar.querySelector('[data-action="archive"]').click();
+        await sidebar._pinnedTasksToggleSettled();
+        expect(mainProcessView.archived_tasks).toEqual(['older']);
+    });
+
+    test('归档后置顶再取消置顶，任务回到普通分组和最近任务', async () => {
+        setupHistory();
+        await sidebar._toggleArchivedTask('older');
+        await sidebar._togglePinnedTask('older');
+        expect(sidebar._getRecentTasks(10).map((task: any) => task.task_id)).toContain('older');
+        await sidebar._togglePinnedTask('older');
+        expect(sidebar.querySelector('[data-group-id="earlier"] [data-task_id="older"]')).not.toBeNull();
+    });
+
+    test('连续置顶、取消置顶、归档按点击顺序执行', async () => {
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        await Promise.all([
+            sidebar._togglePinnedTask('older'),
+            sidebar._togglePinnedTask('older'),
+            sidebar._toggleArchivedTask('older')
+        ]);
+        expect(mainProcessView.archived_tasks).toEqual(['older']);
+        expect(mainProcessView.favorited_tasks).not.toContain('older');
+    });
+
+    test('归档任务后移入末尾的已归档分组，且默认收起', async () => {
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+
+        await sidebar._toggleArchivedTask('root');
+
+        expect(mainProcessView.archived_tasks).toEqual(['root']);
+        // FIXED_NOW 下没有"今天"的任务，空分组会被 reloadTaskList 过滤掉
+        const groupIds = [...sidebar.querySelectorAll('.is-date-group')].map(
+            (group: HTMLElement) => group.dataset.groupId
+        );
+        expect(groupIds).toEqual(['pinned', 'earlier', 'archived']);
+        const archivedGroup = sidebar.querySelector('[data-group-id="archived"]');
+        expect(archivedGroup.hasAttribute('data-collapsed')).toBe(true);
+        // 归档任务不再留在「更早」里
+        expect(sidebar.querySelector('[data-group-id="earlier"] [data-task_id="root"]')).toBeNull();
+    });
+
+    test('启动时忽略旧的已归档展开记录', async () => {
+        await sidebar._pinnedTasksLoadPromise;
+        mainProcessView.archived_tasks = ['older'];
+        mainProcessView.collapsed_archived = false;
+        sidebar.remove();
+        sidebar = document.createElement('main-sidebar');
+        document.body.appendChild(sidebar);
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        expect(sidebar.querySelector('[data-group-id="archived"]').hasAttribute('data-collapsed')).toBe(true);
+    });
+
+    test.each(['root', 'child'])('切换视图时定位当前任务 %s 不会重新展开已归档', async (id) => {
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        sidebar._updateTaskHighlight(id);
+        await sidebar._toggleArchivedTask('root');
+        const archived = () => sidebar.querySelector('[data-group-id="archived"]');
+        archived().querySelector('.sb-date-title').click();
+        archived().querySelector('.sb-date-title').click();
+        expect(archived().hasAttribute('data-collapsed')).toBe(true);
+        sidebar.querySelector('[data-task-view="workspace"]').click();
+        expect(archived().hasAttribute('data-collapsed')).toBe(true);
+        archived().querySelector('.sb-date-title').click();
+        sidebar.reloadTaskList();
+        expect(archived().hasAttribute('data-collapsed')).toBe(false);
+        sidebar.querySelector('[data-task-view="time"]').click();
+        expect(archived().hasAttribute('data-collapsed')).toBe(true);
+    });
+
+    test('重新打开侧栏时已归档恢复收起，其他分组保存时也不记录归档状态', async () => {
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        await sidebar._toggleArchivedTask('older');
+        sidebar.querySelector('[data-group-id="archived"] .sb-date-title').click();
+        sidebar.querySelector('[data-group-id="pinned"] .sb-date-title').click();
+        await sidebar._collapsedGroupsSavePromise;
+        expect(mainProcessView.collapsed_pinned).toBe(true);
+        expect(mainProcessView.collapsed_archived).toBeUndefined();
+        sidebar.setAttribute('data-collapsed', '');
+        sidebar.removeAttribute('data-collapsed');
+        expect(sidebar.querySelector('[data-group-id="archived"]').hasAttribute('data-collapsed')).toBe(true);
+    });
+
+    test('展开已归档分组仅对当前视图生效，取消归档后回到原分组', async () => {
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        await sidebar._toggleArchivedTask('older');
+
+        sidebar.querySelector('[data-group-id="archived"] .sb-date-title').click();
+        await sidebar._collapsedGroupsSavePromise;
+        expect(mainProcessView.collapsed_archived).toBeUndefined();
+        expect(sidebar.querySelector('[data-group-id="archived"]').hasAttribute('data-collapsed')).toBe(false);
+
+        await sidebar._toggleArchivedTask('older');
+        expect(mainProcessView.archived_tasks).toEqual([]);
+        expect(sidebar.querySelector('[data-group-id="archived"]')).toBeNull();
+        expect(sidebar.querySelector('[data-group-id="earlier"] [data-task_id="older"]')).not.toBeNull();
+    });
+
+    test('归档已置顶的任务会顺带取消置顶，两个分组不会同时出现同一任务', async () => {
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        expect(mainProcessView.favorited_tasks).toEqual(['pinned']);
+
+        const archive = sidebar.querySelector('[data-archive-task="pinned"]');
+        expect(archive.getAttribute('aria-label')).toBe('归档任务');
+        expect(archive.getAttribute('aria-pressed')).toBe('false');
+        archive.click();
+        await sidebar._pinnedTasksToggleSettled();
+
+        expect(mainProcessView.archived_tasks).toEqual(['pinned']);
+        expect(mainProcessView.favorited_tasks).toEqual([]);
+        expect(sidebar.querySelector('[data-group-id="pinned"] [data-task_id="pinned"]')).toBeNull();
+        const archivedGroup = sidebar.querySelector('[data-group-id="archived"]');
+        archivedGroup.querySelector('.sb-date-title').click();
+        const restore = sidebar.querySelector('[data-group-id="archived"] [data-archive-task="pinned"]');
+        expect(restore.getAttribute('aria-label')).toBe('取消归档');
+        expect(restore.getAttribute('aria-pressed')).toBe('true');
+        expect(restore.querySelector('svg').innerHTML).not.toBe(archive.querySelector('svg').innerHTML);
+        restore.click();
+        await sidebar._pinnedTasksToggleSettled();
+        expect(mainProcessView.archived_tasks).toEqual([]);
+    });
+
+    test('右键菜单在置顶下方提供归档项，归档任务显示取消归档', async () => {
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        mainProcessView.archived_tasks = ['older'];
+        sidebar._archivedTaskIds = new Set(['older']);
+        sidebar.reloadTaskList();
+
+        sidebar._showContextMenu(0, 0, 'older');
+        const archiveItem = sidebar.querySelector('#task-context-menu [data-action="archive"]');
+        expect(archiveItem.textContent).toContain('取消归档');
+        sidebar._dismissContextMenu();
+
+        sidebar._showContextMenu(0, 0, 'root');
+        const items = [...sidebar.querySelectorAll('#task-context-menu .ctx-item')].map(
+            (item: HTMLElement) => item.dataset.action
+        );
+        expect(items.slice(0, 2)).toEqual(['pin', 'archive']);
+        expect(sidebar.querySelector('#task-context-menu [data-action="archive"]').textContent).toContain('归档任务');
+        sidebar._dismissContextMenu();
+    });
+
+    test('运行中的任务不给归档入口，避免归档后连转圈都看不见', async () => {
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        sidebar.taskList.push({
+            task_id: 'busy',
+            task_name: 'Busy',
+            workspace: '/projects/Other',
+            task_status: 'running',
+            updated_at: ts(3_000)
+        });
+        sidebar.reloadTaskList();
+
+        const archiveButton = sidebar.querySelector('[data-archive-task="busy"]');
+        expect(archiveButton.disabled).toBe(true);
+        // 禁用原因必须同时进 title 和 aria-label：只写 title 时读屏只会念「归档任务，不可用」，
+        // 用户无从知道为什么点不了（右键菜单那条路径已同时给出 aria-disabled + hint）。
+        // 行内按钮自身是原生 <button disabled>，禁用语义已由元素承载，不重复写 aria-disabled。
+        expect(archiveButton.getAttribute('title')).toBe('任务运行中，结束后才能归档。');
+        expect(archiveButton.getAttribute('aria-label')).toBe('归档任务，任务运行中，结束后才能归档。');
+        sidebar._showContextMenu(0, 0, 'busy');
+        const archiveItem = sidebar.querySelector('#task-context-menu [data-action="archive"]');
+        expect(archiveItem.hasAttribute('disabled')).toBe(true);
+        expect(archiveItem.getAttribute('aria-disabled')).toBe('true');
+        expect(archiveItem.getAttribute('title')).toBe('任务运行中，结束后才能归档。');
+        sidebar._dismissContextMenu();
+    });
+
+    test.each([
+        ['root', 'child'],
+        ['child', 'root']
+    ])('任务 %s 运行时从 %s 菜单也不能归档整棵任务树', async (busyId, menuId) => {
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        sidebar.taskList.find((task: any) => task.task_id === busyId).task_status = 'running';
+        sidebar._showContextMenu(0, 0, menuId);
+        expect(sidebar.querySelector('[data-action="archive"]').hasAttribute('disabled')).toBe(true);
+        sidebar._dismissContextMenu();
+    });
+
+    test('打开菜单后子任务开始等待确认，点击归档不会隐藏该任务树', async () => {
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        sidebar._showContextMenu(0, 0, 'root');
+        sidebar._waitingTaskIds.add('child');
+        sidebar.querySelector('[data-action="archive"]').click();
+        await sidebar._pinnedTasksToggleSettled();
+        expect(mainProcessView.archived_tasks).toEqual([]);
+    });
+
+    test('工作空间菜单一次归档所有分页中符合条件的任务，保留置顶、等待及其他空间任务', async () => {
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        sidebar._taskView = 'workspace';
+        const ids = Array.from({ length: 35 }, (_, i) => 'item-' + i);
+        sidebar.taskList.push(
+            ...ids.map((task_id) => ({ task_id, task_name: task_id, workspace: '/projects/Other/' })),
+            { task_id: 'auto', task_name: 'Auto', internal: true, workspace: '/projects/Other' },
+            { task_id: 'busy', task_name: 'Busy', task_status: 'running', workspace: '/projects/Other' },
+            { task_id: 'waiting', task_name: 'Waiting', parent_id: 'older' }
+        );
+        sidebar._waitingTaskIds.add('waiting');
+        const archive = jest.fn(async (_workspace: string, taskIds: string[]) => ({
+            favorited_tasks: ['pinned'],
+            archived_tasks: taskIds
+        }));
+        Object.assign(window.taskManagerAPI, { archiveWorkspaceTasks: archive });
+        sidebar.reloadTaskList();
+        dispatchContextMenu(sidebar.querySelector('[data-group-id="workspace:/projects/Other"] > summary'));
+        const button = sidebar.querySelector('#workspace-context-menu [data-action="archive-workspace-tasks"]');
+        expect(button?.textContent).toContain('归档工作空间中所有任务');
+        expect(button.classList.contains('danger')).toBe(false);
+        button.click();
+        await jest.advanceTimersByTimeAsync(1);
+        const modal = document.querySelector('.od-confirm-modal-card')!;
+        expect(modal.querySelector('.od-confirm-modal-body')?.textContent).toContain('35');
+        expect(archive).not.toHaveBeenCalled();
+        expect(modal.querySelector('[data-action="challenge-input"]')).toBeNull();
+        const confirm = modal.querySelector<HTMLButtonElement>('[data-action="confirm"]')!;
+        expect(confirm.textContent).toBe('确认归档');
+        expect(confirm.disabled).toBe(false);
+        confirm.click();
+        await jest.advanceTimersByTimeAsync(500);
+        await sidebar._pinnedTasksToggleSettled();
+        expect(archive).toHaveBeenCalledTimes(1);
+        expect(archive).toHaveBeenCalledWith('/projects/Other', ids);
+        expect(sidebar._findTaskGroupById('archived').items).toHaveLength(35);
+        expect(sidebar._findGroupByTaskId('pinned').id).toBe('pinned');
+        expect(sidebar.querySelector('#workspace-context-menu')).toBeNull();
+    });
+
+    test('按工作空间批量删除时跳过已归档及置顶任务', async () => {
+        setupHistory();
+        await sidebar._toggleArchivedTask('older');
+        sidebar.taskList.push({ task_id: 'normal', task_name: 'Normal', workspace: '/projects/Other' });
+        expect(sidebar._workspaceBulkTasks('/projects/Other').map((task: any) => task.task_id)).toEqual(['normal']);
+    });
+
+    test('已归档任务的行菜单不提供「删除本分类全部任务」', async () => {
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        mainProcessView.archived_tasks = ['older'];
+        sidebar._archivedTaskIds = new Set(['older']);
+        sidebar.reloadTaskList();
+
+        sidebar._showContextMenu(0, 0, 'older');
+
+        expect(sidebar.querySelector('#task-context-menu [data-action="delete-group"]')).toBeNull();
+        sidebar._dismissContextMenu();
+    });
+
+    test('归档任务不进入收起态最近任务菜单和对话角标', async () => {
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        sidebar.taskList.push({
+            task_id: 'archived-running',
+            task_name: 'Archived running',
+            workspace: '/projects/Other',
+            task_status: 'running',
+            updated_at: ts(3_000)
+        });
+        mainProcessView.archived_tasks = ['archived-running'];
+        sidebar._archivedTaskIds = new Set(['archived-running']);
+        sidebar.reloadTaskList();
+
+        expect(sidebar._getRecentTasks(10).map((task: any) => task.task_id)).not.toContain('archived-running');
+
+        // 收起态角标与「最近任务」菜单都不该给出用户点进去找不到的入口
+        expect(sidebar._updateChatBadge()).toBeUndefined();
+        sidebar._showRecentTasksMenu(sidebar.querySelector('#sb-collapsed-chat'));
+        expect(sidebar.querySelector('#recent-tasks-menu [data-task-id="archived-running"]')).toBeNull();
+        sidebar._dismissRecentTasksMenu();
     });
 
     test('preserves the user’s new focus when a pin change finishes', async () => {
@@ -767,7 +1114,7 @@ describe('sidebar task history', () => {
             // 后面再挂任何东西都会把时间挤出右边缘、各行时间不再共线。
             const timestamp = meta.lastElementChild;
             expect(timestamp?.classList.contains('sb-task-time')).toBe(true);
-            // 钉子仍排在三点的前面（中间多出的三点按钮见下一条断言）
+            // 钉子仍排在三点的前面（中间的归档按钮见下方用例）
             const pin = row.querySelector('[data-pin-task]');
             const more = row.querySelector('[data-task-menu]');
             expect([...meta.children].indexOf(pin)).toBeLessThan([...meta.children].indexOf(more));
@@ -785,23 +1132,25 @@ describe('sidebar task history', () => {
         expect(globe).not.toBeNull();
         // 留在 .sb-task-row-main 里就会吃到行内 9px gap，图标之间显得空旷
         expect(globe.parentElement).toBe(meta);
-        // 多选态下 showPin 为 false、置顶按钮整个不渲染，直接 previousElementSibling 会 null 解引用
+        // 多选态下 showActions 为 false、置顶按钮整个不渲染，直接 previousElementSibling 会 null 解引用
         const pin = meta.querySelector('[data-pin-task]');
         expect(pin).not.toBeNull();
         expect(pin.previousElementSibling).toBe(globe);
     });
 
-    test('renders a more-actions button right after the pin that opens the same menu as right-click', () => {
+    test('renders a more-actions button right after the archive button that opens the same menu as right-click', () => {
         setupHistory();
         const row = sidebar.querySelector('.sb-task-row[data-task_id="root"]');
         const meta = row.querySelector('.sb-task-meta');
         const pin = meta.querySelector('[data-pin-task]');
         const more = row.querySelector('[data-task-menu]');
 
-        // 需求：三点紧跟钉子，且都在 meta 区里（与时间同一行、同一套 gap）
+        // 需求：归档位于钉子和三点之间，且都在 meta 区里（与时间同一行、同一套 gap）
         expect(more).not.toBeNull();
         expect(more.parentElement).toBe(meta);
-        expect(pin.nextElementSibling).toBe(more);
+        const archive = meta.querySelector('[data-archive-task="root"]');
+        expect(pin.nextElementSibling).toBe(archive);
+        expect(archive.nextElementSibling).toBe(more);
         // 入口要能被读屏和键盘识别：这是该行唯一不依赖右键的菜单入口
         expect(more.getAttribute('aria-haspopup')).toBe('menu');
         expect(more.getAttribute('aria-label')).toBeTruthy();
@@ -1079,6 +1428,30 @@ describe('sidebar task history', () => {
         // 已停止在任务历史里回落普通气泡图标，菜单保持同一套视觉语言
         expect(menu.querySelector('[data-task-id="stopped"] .sb-history-icon.sb-history-task-icon')).not.toBeNull();
         expect(menu.querySelector('[data-task-id="stopped"] [aria-label]')).toBeNull();
+    });
+
+    test('drops the question badge once the user has read the reply', () => {
+        sidebar.taskList = [
+            {
+                task_id: 'question',
+                task_name: 'Need clarification',
+                task_status: 'stopped',
+                waiting_for_reply: true,
+                finished_successfully: false,
+                finished_at: ts(1)
+            }
+        ];
+        // 水位线推到完成之前：这条提问算未读结果
+        sidebar._trackCompletionsSince = Date.parse(ts(2));
+        sidebar.reloadTaskList();
+        const badge = () => sidebar.querySelector('#sb-collapsed-chat .sb-chat-badge');
+        expect(badge().classList.contains('sb-chat-badge-show')).toBe(true);
+        expect(badge().textContent).toBe('?');
+
+        // 点开后行图标回落成普通气泡，同一口径下角标不能再挂着问号
+        sidebar._updateTaskHighlight('question', { openedAt: Date.parse(ts(1)) + 1 });
+        expect(sidebar.querySelector('.sb-task-row[data-task_id="question"] .is-question')).toBeNull();
+        expect(badge().classList.contains('sb-chat-badge-show')).toBe(false);
     });
 
     test('collapsed menu renders the same status icon as the task history row', () => {
@@ -2108,7 +2481,7 @@ describe('sidebar task history', () => {
         sidebar.reloadTaskList();
     }
 
-    test('日期分组标题右键弹出与任务行同一套样式的菜单，只含分组级阅读动作', () => {
+    test('日期分组右键菜单在阅读动作后提供收起操作', () => {
         setupUnreadGroup();
         dispatchContextMenu(sidebar.querySelector('[data-group-id="today"] .sb-date-title'));
 
@@ -2117,7 +2490,9 @@ describe('sidebar task history', () => {
         expect(menu.classList.contains('ctx-menu')).toBe(true);
         expect([...menu.querySelectorAll('.ctx-item')].map((item) => item.dataset.action)).toEqual([
             'goto-unread',
-            'mark-group-read'
+            'mark-group-read',
+            'collapse-group',
+            'collapse-all-groups'
         ]);
         expect(menu.querySelector('[data-action="goto-unread"] .ctx-label').textContent).toBe(
             sidebar._t('renderer.sidebar.gotoUnreadTask')
@@ -2129,13 +2504,18 @@ describe('sidebar task history', () => {
         expect(menu.querySelector('[data-action="goto-unread"] .ctx-icon-sm i')).not.toBeNull();
     });
 
-    test('分组没有未读结果时右键不弹菜单', () => {
+    test('无未读也能收起单个分类，重复收起不会展开或影响其他分类', async () => {
         setupHistory();
-        dispatchContextMenu(sidebar.querySelector('[data-group-id="today"] .sb-date-title'));
-        expect(sidebar.querySelector('#task-group-context-menu')).toBeNull();
+        await sidebar._pinnedTasksLoadPromise;
+        for (let i = 0; i < 2; i++) {
+            dispatchContextMenu(sidebar.querySelector('[data-group-id="today"] .sb-date-title'));
+            sidebar.querySelector('[data-action="collapse-group"]').click();
+            expect(sidebar.querySelector('[data-group-id="today"]').hasAttribute('data-collapsed')).toBe(true);
+            expect(sidebar.querySelector('[data-group-id="earlier"]').hasAttribute('data-collapsed')).toBe(false);
+        }
     });
 
-    test('右键切换到无未读的分组时关闭已有菜单', () => {
+    test('右键切换到无未读的分组时只显示收起操作', () => {
         setupUnreadGroup();
         sidebar.taskList.push({ task_id: 'earlier-task', task_name: 'Earlier', updated_at: ts(2_000) });
         sidebar.reloadTaskList();
@@ -2143,7 +2523,34 @@ describe('sidebar task history', () => {
         dispatchContextMenu(sidebar.querySelector('[data-group-id="today"] .sb-date-title'));
         expect(sidebar.querySelector('#task-group-context-menu')).not.toBeNull();
         dispatchContextMenu(sidebar.querySelector('[data-group-id="earlier"] .sb-date-title'));
-        expect(sidebar.querySelector('#task-group-context-menu')).toBeNull();
+        const menu = sidebar.querySelector('#task-group-context-menu');
+        expect([...menu.querySelectorAll('.ctx-item')].map((item) => item.textContent.trim())).toEqual([
+            '收起分类',
+            '收起所有分类'
+        ]);
+    });
+
+    test.each(['time', 'workspace'])('%s 视图收起所有分类，包括置顶和已归档', async (view) => {
+        setupHistory();
+        await sidebar._pinnedTasksLoadPromise;
+        await sidebar._toggleArchivedTask('older');
+        sidebar.querySelector(`[data-task-view="${view}"]`).click();
+        sidebar.querySelector('[data-group-id="archived"] .sb-date-title').click();
+        const title = view === 'time' ? '[data-group-id="pinned"] .sb-date-title' : '.is-workspace > summary';
+        dispatchContextMenu(sidebar.querySelector(title));
+        sidebar.querySelector('[data-action="collapse-all-groups"]').click();
+        await sidebar._collapsedGroupsSavePromise;
+        sidebar.reloadTaskList();
+        expect(sidebar.querySelector('.sb-task-group.is-date-group:not([data-collapsed])')).toBeNull();
+        expect(sidebar.querySelector('.sb-task-group.is-workspace[open]')).toBeNull();
+        expect(mainProcessView.collapsed_pinned).toBe(true);
+        expect(mainProcessView.collapsed_archived).toBeUndefined();
+        if (view === 'workspace') {
+            expect(mainProcessView.collapsed_workspace_groups).toContain('workspace:/projects/OpenDesk');
+        } else {
+            // 唯一的旧任务已归档，空的「更早」分类不应被提前收起。
+            expect(sidebar._collapsedDateGroupsFor().has('earlier')).toBe(false);
+        }
     });
 
     test.each(['time', 'workspace'])('键盘打开 %s 分组菜单后可直接操作并将焦点交还标题', (view) => {
@@ -2296,10 +2703,16 @@ describe('sidebar task history', () => {
 
             const menu = sidebar.querySelector('#workspace-context-menu');
             const actions = [...menu.querySelectorAll('.ctx-item')].map((item) => item.dataset.action);
-            expect(actions.slice(0, 2)).toEqual(['goto-unread', 'mark-group-read']);
-            // 原有条目仍在
-            expect(actions).toContain('create-task');
-            expect(actions).toContain('delete-workspace-tasks');
+            expect(actions).toEqual([
+                'goto-unread',
+                'mark-group-read',
+                'create-task',
+                'open-workspace',
+                'collapse-group',
+                'collapse-all-groups',
+                'archive-workspace-tasks',
+                'delete-workspace-tasks'
+            ]);
 
             menu.querySelector('[data-action="mark-group-read"]').click();
             expect(sidebar.querySelector('.sb-group-badge')).toBeNull();
@@ -2544,6 +2957,7 @@ describe('sidebar task history', () => {
             summary.click();
             await Promise.resolve();
 
+            // 已归档分组的展开状态不随工作空间偏好保存。
             expect(saveCollapsedGroups).toHaveBeenNthCalledWith(1, [], false);
             expect(saveCollapsedGroups).toHaveBeenNthCalledWith(2, ['workspace:/projects/Other'], false);
         } finally {

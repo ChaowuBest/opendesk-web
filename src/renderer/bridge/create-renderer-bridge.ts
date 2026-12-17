@@ -369,6 +369,8 @@ export function createRendererBridge(
         checkReasoningEfforts: (models: unknown) => channel.invoke('model:checkReasoningEfforts', models)
     };
 
+    // WebSocket 的 JSON 编码会把数组里的 undefined 变成 null。保留缺省和显式 false 的区别。
+    const optionalFlag = (value?: boolean) => (value === undefined ? [] : [value]);
     const taskManagerAPI = {
         createTask: async (modeIdOrOptions?: unknown, maybeOptions?: Record<string, unknown>) => {
             const options =
@@ -377,8 +379,8 @@ export function createRendererBridge(
                     : { ...(maybeOptions || {}), modeId: modeIdOrOptions };
             return invokeOk(channel, 'taskManager:createTask', options);
         },
-        removeTask: (taskId: string, includeRemovedIds = false) =>
-            invokeOk(channel, 'taskManager:removeTask', taskId, includeRemovedIds),
+        removeTask: (taskId: string, includeRemovedIds = false, expectedArchived?: boolean) =>
+            invokeOk(channel, 'taskManager:removeTask', taskId, includeRemovedIds, ...optionalFlag(expectedArchived)),
         releaseTaskMemory: async (taskId: string) => {
             const result = await channel.invoke<ChannelEnvelope>('taskManager:releaseTaskMemory', taskId);
             if (result?.status !== 'ok') return undefined;
@@ -388,14 +390,24 @@ export function createRendererBridge(
             invokeOk(channel, 'taskManager:forkTask', taskId, upToMessageId),
         compactTask: (taskId: string) => invokeOk(channel, 'taskManager:compactTask', taskId),
         renameTask: (taskId: string, newName: string) => invokeOk(channel, 'taskManager:renameTask', taskId, newName),
+        subscribeTaskMembership: (callback: (membership: unknown) => void) => {
+            const listener = (_event: unknown, membership: unknown) => callback(membership);
+            channel.on('taskManager:membershipChanged', listener);
+            return () => channel.removeListener('taskManager:membershipChanged', listener);
+        },
         getTaskView: () => invokeOk(channel, 'taskManager:getTaskView'),
+        archiveWorkspaceTasks: (workspace: string, ids: string[]) =>
+            invokeOk(channel, 'taskManager:archiveWorkspaceTasks', workspace, ids),
         saveCollapsedGroups: (collapsedWorkspaceGroups: string[] | undefined, collapsedPinned: boolean) =>
             invokeOk(channel, 'taskManager:saveCollapsedGroups', {
                 collapsed_workspace_groups: collapsedWorkspaceGroups,
                 collapsed_pinned: collapsedPinned
             }),
         saveDefaultView: (view: 'time' | 'workspace') => invokeOk(channel, 'taskManager:saveDefaultView', view),
-        toggleFavoriteTask: (taskId: string) => invokeOk(channel, 'taskManager:toggleFavoriteTask', taskId),
+        toggleFavoriteTask: (taskId: string, desired?: boolean) =>
+            invokeOk(channel, 'taskManager:toggleFavoriteTask', taskId, ...optionalFlag(desired)),
+        toggleArchiveTask: (taskId: string, desired?: boolean) =>
+            invokeOk(channel, 'taskManager:toggleArchiveTask', taskId, ...optionalFlag(desired)),
         migrateLegacyFavorites: (taskIds: string[]) => invokeOk(channel, 'taskManager:migrateLegacyFavorites', taskIds),
         updateTaskWorkspace: (taskId: string, newWorkspace: string) =>
             invokeOk(channel, 'taskManager:updateTaskWorkspace', taskId, newWorkspace),

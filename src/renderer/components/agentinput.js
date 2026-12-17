@@ -35,6 +35,7 @@ import {
     updateDropdownSelect
 } from './dropdown-select.js';
 import { renderDropdownPanel, renderDropdownSearch } from '../utils/dropdown-list.js';
+import { scrollMovesAnchor } from '../utils/popover-anchor-scroll.js';
 import { fixedLayerOrigin, visibleViewportRect } from '../utils/window-frame.js';
 import { notifySettingSaveFailed, notifySettingSideEffectFailures } from '../utils/setting-side-effect-notice.ts';
 import { clearTaskDraft, loadTaskDraft, reportTaskDraftPresence, saveTaskDraft } from '../utils/task-draft-storage.ts';
@@ -2015,6 +2016,9 @@ class AgentInput extends SpeechAgentInput {
         // 鼠标滚轮（纵向）在溢出时转换为横向滚动，触控板水平手势由浏览器原生支持
         const onWheel = (event) => {
             if (toolbar.scrollWidth <= toolbar.clientWidth + 1) return;
+            // 工具栏内的弹出面板是可纵向滚动的浮层，滚轮要留给它们自己
+            if (typeof event.target?.closest === 'function' && event.target.closest('.ctx-menu, .od-dropdown-panel'))
+                return;
             if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
                 toolbar.scrollLeft += event.deltaY;
                 event.preventDefault();
@@ -2174,6 +2178,8 @@ class AgentInput extends SpeechAgentInput {
                 }
 
                 const closeOutside = (event) => {
+                    // 滚动只在可能移动锚点时关闭：聊天记录/工具输出的自动滚动不应关掉面板。
+                    if (event.type === 'scroll' && !scrollMovesAnchor(event, btn)) return;
                     const path = event.composedPath();
                     if (!path.includes(panel) && !path.includes(btn) && !path.includes(this._skillPreviewCard)) {
                         this.toggleSkillPanel(true);
@@ -2338,6 +2344,8 @@ class AgentInput extends SpeechAgentInput {
             minWidth: '220px',
             maxHeight: '260px',
             overflowY: 'auto',
+            // 滚到边缘不再把滚轮传给聊天记录等背景容器
+            overscrollBehavior: 'contain',
             pointerEvents: interactive ? 'auto' : 'none',
             transition: 'opacity 0.12s ease'
         });

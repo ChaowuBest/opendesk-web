@@ -33,6 +33,7 @@ import { Readable } from 'node:stream';
 import { createHash, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import AdmZip from 'adm-zip';
+import { z } from 'zod';
 import {
     InspirationCommunityCaseEntrySchema,
     parseInspirationCase,
@@ -475,6 +476,22 @@ function asError(error: unknown): Error {
 }
 
 /**
+ * 单行描述一次校验失败。
+ *
+ * zod 4 在多条 issue 时把整个 issue 数组 JSON.stringify 成 message，一条写坏的
+ * manifest 就是十几行日志；扫描已安装案例属于「几秒钟就重来一次」的高频路径，
+ * 这里只挑首条 issue 的字段路径与原因，够定位即可。
+ */
+function describeSchemaFailure(error: unknown): string {
+    if (!(error instanceof z.ZodError)) return toErrorMessage(error);
+    const [first] = error.issues;
+    if (!first) return 'validation failed';
+    const location = first.path.length > 0 ? `${first.path.map((part) => String(part)).join('.')}: ` : '';
+    const rest = error.issues.length - 1;
+    return `${location}${first.message}${rest > 0 ? ` (and ${rest} more issue${rest > 1 ? 's' : ''})` : ''}`;
+}
+
+/**
  * 下载地址校验。
  *
  * 清单是远程数据，下载又是主进程直接落盘解压，所以线上清单只接受 https；
@@ -616,7 +633,7 @@ export class CommunityInspirationStore {
                 );
                 cases.push({ manifest, directory, channelId: this.readInstallChannel(directory) });
             } catch (error) {
-                logger.warn(`[inspiration] skip unusable community case ${name}: ${toErrorMessage(error)}`);
+                logger.warn(`[inspiration] skip unusable community case ${name}: ${describeSchemaFailure(error)}`);
             }
         }
         // 按 id 排序，保证列表顺序稳定

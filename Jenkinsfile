@@ -145,11 +145,6 @@ node {
 	                                          --import ./src/tests/test-env.ts \
 	                                          src/tests/ut/node/packaging/builtin-plugin-zip.test.ts
 	                                        echo ""
-	                                        echo "=== Word PDF worker cold Vite startup regression ==="
-	                                        node --import tsx scripts/run-tests.ts node --import tsx --test \
-	                                          --import ./src/tests/test-env.ts \
-	                                          src/tests/ut/node/office/word-pdf-worker-vite.test.ts
-	                                        echo ""
 	                                        echo "=== unit tests ==="
  	                                        npm run test:unit -- \
  	                                          --json \
