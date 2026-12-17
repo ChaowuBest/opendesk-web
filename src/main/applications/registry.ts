@@ -735,6 +735,11 @@ export function initializeRegistry() {
     for (const APPLICATION_CLASS of getPlatform().getApplicationClasses()) {
         // @ts-ignore 这个地方后边再改 ...
         const appInstance = new APPLICATION_CLASS();
+        // 当前环境不适配的应用直接跳过：不注册实例，后续图标/工具集/事件等都不会出现
+        if (!appInstance.isAvailable()) {
+            logger.info(`Skipping unavailable application: ${appInstance.bundleName}`);
+            continue;
+        }
         if (!ApplicationRegistry.applications.has(appInstance.bundleName)) {
             ApplicationRegistry.registerApplication(appInstance);
         }
