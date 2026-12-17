@@ -50,7 +50,7 @@ export function handoffStorageInitializationCleanup(
 
 export interface StorageInitializationFailure {
     indexer?: string;
-    backend?: 'native' | 'wasm' | 'arkdata';
+    backend?: 'native' | 'wasm' | 'arkdata' | 'lancedb';
     operation?: 'initialize' | 'close' | 'delete';
     cause: unknown;
     cleanupFailures: ReadonlyArray<{ indexer?: string; error: unknown }>;
