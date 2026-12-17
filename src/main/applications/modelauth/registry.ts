@@ -24,6 +24,8 @@ export type RegisteredModelProvider = PluginModelProvider | PluginCommercialMode
 
 export interface ModelAuthRecord {
     pluginId: string;
+    /** 由内置应用（而非插件）注册：插件 reconcile 清理时不随插件停用被回收 */
+    applicationOwned: boolean;
     provider: RegisteredModelProvider;
     models: readonly PluginAuthModel[];
 }
@@ -215,14 +217,30 @@ export class ModelAuthRegistry {
     private readonly listeners = new Set<ModelAuthChangeListener>();
 
     register(pluginId: string, provider: RegisteredModelProvider): () => void {
+        return this.registerWithOwner(pluginId, provider, false);
+    }
+
+    /**
+     * 由内置应用注册模型供应商（非插件）。与插件注册走同一套设置同步，
+     * 但插件 reconcile 清理时不会把应用托管的 provider 当作已停用插件回收。
+     */
+    registerApplication(applicationBundleName: string, provider: RegisteredModelProvider): () => void {
+        return this.registerWithOwner(applicationBundleName, provider, true);
+    }
+
+    private registerWithOwner(
+        ownerId: string,
+        provider: RegisteredModelProvider,
+        applicationOwned: boolean
+    ): () => void {
         assertProvider(provider);
         if (this.records.has(provider.id)) {
             throw new Error(`model_auth.provider_duplicate:${provider.id}`);
         }
 
-        const record: ModelAuthRecord = { pluginId, provider, models: [...provider.models] };
+        const record: ModelAuthRecord = { pluginId: ownerId, applicationOwned, provider, models: [...provider.models] };
         // 先落设置：命名冲突等错误应让插件启动失败，而不是留下半注册状态。
-        syncProviderToSetting(pluginId, provider, record.models);
+        syncProviderToSetting(ownerId, provider, record.models);
         this.records.set(provider.id, record);
         this.notify();
 
@@ -259,7 +277,12 @@ export class ModelAuthRegistry {
      */
     reconcile(activePluginIds: ReadonlySet<string>): void {
         const removedProviders: string[] = [];
+        const applicationProviderIds = new Set<string>();
         for (const [providerId, record] of this.records) {
+            if (record.applicationOwned) {
+                applicationProviderIds.add(providerId);
+                continue;
+            }
             if (!activePluginIds.has(record.pluginId)) {
                 this.records.delete(providerId);
                 removedProviders.push(providerId);
@@ -272,6 +295,7 @@ export class ModelAuthRegistry {
             .providers.filter(
                 (provider) =>
                     provider.auth_provider !== undefined &&
+                    !applicationProviderIds.has(provider.auth_provider) &&
                     (provider.auth_plugin_id === undefined || !activePluginIds.has(provider.auth_plugin_id))
             );
         for (const provider of staleProviders) {
