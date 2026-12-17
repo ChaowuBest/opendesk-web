@@ -492,11 +492,7 @@ const SLIDE_DURATION_MS = 320;
  * 构建任务下拉的 option 列表。当前打开的任务排在首位并标注「(当前任务)」，
  * 便于用户在最常见的场景下直接提交而不必翻找。
  */
-export function buildTaskSelectOptions(
-    tasks: FeedbackTaskOption[],
-    currentTaskId: string | null,
-    t: Translate
-) {
+export function buildTaskSelectOptions(tasks: FeedbackTaskOption[], currentTaskId: string | null, t: Translate) {
     if (!tasks.length) {
         return [{ value: '', label: t('renderer.feedback.attachments.taskEmpty'), disabled: true }];
     }
@@ -504,9 +500,10 @@ export function buildTaskSelectOptions(
     const ordered = current ? [current, ...tasks.filter((task) => task.taskId !== currentTaskId)] : tasks;
     return ordered.map((task) => ({
         value: task.taskId,
-        label: task.taskId === currentTaskId
-            ? t('renderer.feedback.attachments.taskCurrent', { name: task.name })
-            : task.name
+        label:
+            task.taskId === currentTaskId
+                ? t('renderer.feedback.attachments.taskCurrent', { name: task.name })
+                : task.name
     }));
 }
 
@@ -733,11 +730,16 @@ function readCurrentTaskId(): string | null {
  * 同一套 getSidebarRecentRootTasks 口径（仅根任务、排除自动化任务、按活动时间降序）。
  */
 async function listRecentTasks(t: Translate): Promise<FeedbackTaskOption[]> {
-    const taskList = await window.taskManagerAPI.getTaskList();
-    return getSidebarRecentRootTasks(taskList, FEEDBACK_TASK_OPTION_LIMIT).map((task) => ({
-        taskId: task.task_id,
-        name: task.task_name?.trim() || t('renderer.sidebar.unnamedTask')
-    }));
+    const [taskList, view] = await Promise.all([
+        window.taskManagerAPI.getTaskList(),
+        window.taskManagerAPI.getTaskView()
+    ]);
+    return getSidebarRecentRootTasks(taskList, FEEDBACK_TASK_OPTION_LIMIT, new Set(view.archived_tasks)).map(
+        (task) => ({
+            taskId: task.task_id,
+            name: task.task_name?.trim() || t('renderer.sidebar.unnamedTask')
+        })
+    );
 }
 
 /**

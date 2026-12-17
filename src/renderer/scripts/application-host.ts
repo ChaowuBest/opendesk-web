@@ -182,8 +182,11 @@ async function configureTask(taskId: string): Promise<void> {
     if (currentToolset) {
         await window.taskManagerAPI.attachToolset(
             taskId,
-            currentToolset.toJSON(),
-            currentToolset.callTool.bind(currentToolset)
+            // getToolset().toJSON() 是插件定义的动态结构，这里只保证 attachToolset
+            // 需要的 name 字段存在（实现侧用它做注册键）
+            currentToolset.toJSON() as { name: string; [key: string]: unknown },
+            // 插件工具回调返回工具结果的字符串表示，与契约的 Promise<string> 对应
+            currentToolset.callTool.bind(currentToolset) as (toolName: string, args: any) => Promise<string>
         );
     }
     const agentInstruct = widget.getAgentInstruct?.();

@@ -90,14 +90,15 @@ function setupClipboardBridgeEarly() {
     }
     try {
         window.addEventListener('od-clipboard-write', (event) => {
-            const text = event?.detail?.text;
+            // 自定义事件：detail 只在 CustomEvent 上，addEventListener 的 Event 类型里没有
+            const text = /** @type {CustomEvent<{ text?: unknown }>} */ (event)?.detail?.text;
             if (typeof text !== 'string' || !text) return;
             ipcRenderer.invoke('clipboard:writeText', text).catch(() => {
                 /* 剪贴板不可用时静默 */
             });
         });
         window.addEventListener('od-clipboard-read', (event) => {
-            const requestId = event?.detail?.requestId;
+            const requestId = /** @type {CustomEvent<{ requestId?: unknown }>} */ (event)?.detail?.requestId;
             if (typeof requestId !== 'number') return;
             ipcRenderer
                 .invoke('clipboard:readText')
@@ -189,7 +190,17 @@ function exposeTaskManagerAPI() {
         }
     });
 
-    const taskManagerExposed = safeExposeInMainWorld('taskManagerAPI', {
+    /**
+     * window.taskManagerAPI 的实现。
+     *
+     * `@type` 标注把这份手写对象纳入类型检查（tsconfig.preload.json 的 checkJs）：
+     * 少写一个方法、写错方法名、签名与契约不符，都会在 `npm run typecheck` 阶段报错，
+     * 而不是等用户在界面上点到才发现渲染进程拿到的是 undefined。
+     * 契约文件：src/renderer/taskManagerApi.d.ts
+     *
+     * @type {import('./taskManagerApi.js').TaskManagerApiContract}
+     */
+    const taskManagerApi = {
         createTask: async (modeIdOrOptions, maybeOptions) => {
             const options =
                 modeIdOrOptions && typeof modeIdOrOptions === 'object'
@@ -203,8 +214,13 @@ function exposeTaskManagerAPI() {
                 throw new Error(result.message);
             }
         },
-        removeTask: async (taskId, includeRemovedIds = false) => {
-            const result = await ipcRenderer.invoke('taskManager:removeTask', taskId, includeRemovedIds);
+        removeTask: async (taskId, includeRemovedIds = false, expectedArchived = undefined) => {
+            const result = await ipcRenderer.invoke(
+                'taskManager:removeTask',
+                taskId,
+                includeRemovedIds,
+                expectedArchived
+            );
             if (result.status === 'ok') {
                 return result.data;
             } else {
@@ -246,6 +262,11 @@ function exposeTaskManagerAPI() {
                 throw new Error(result.message);
             }
         },
+        subscribeTaskMembership: (callback) => {
+            const listener = (_event, membership) => callback(membership);
+            ipcRenderer.on('taskManager:membershipChanged', listener);
+            return () => ipcRenderer.removeListener('taskManager:membershipChanged', listener);
+        },
         getTaskView: async () => {
             const result = await ipcRenderer.invoke('taskManager:getTaskView');
             if (result.status !== 'ok') {
@@ -254,12 +275,25 @@ function exposeTaskManagerAPI() {
             }
             return result.data;
         },
-        toggleFavoriteTask: async (taskId) => {
-            const result = await ipcRenderer.invoke('taskManager:toggleFavoriteTask', taskId);
+        toggleFavoriteTask: async (taskId, desired) => {
+            const result = await ipcRenderer.invoke('taskManager:toggleFavoriteTask', taskId, desired);
             if (result.status !== 'ok') {
                 console.error('toggle favorite task failed', result.message);
                 throw new Error(result.message);
             }
+            return result.data;
+        },
+        toggleArchiveTask: async (taskId, desired) => {
+            const result = await ipcRenderer.invoke('taskManager:toggleArchiveTask', taskId, desired);
+            if (result.status !== 'ok') {
+                console.error('toggle archive task failed', result.message);
+                throw new Error(result.message);
+            }
+            return result.data;
+        },
+        archiveWorkspaceTasks: async (workspace, ids) => {
+            const result = await ipcRenderer.invoke('taskManager:archiveWorkspaceTasks', workspace, ids);
+            if (result.status !== 'ok') throw new Error(result.message);
             return result.data;
         },
         saveCollapsedGroups: async (collapsedWorkspaceGroups, collapsedPinned) => {
@@ -347,7 +381,8 @@ function exposeTaskManagerAPI() {
                 return result.data;
             } else {
                 console.error('getting full task failed', result.message);
-                const err = new Error(result.message);
+                // 错误码由 handler 回包携带，需要挂到 Error 上供 renderer 判别
+                const err = /** @type {Error & { code?: string }} */ (new Error(result.message));
                 if (result.code) err.code = result.code;
                 throw err;
             }
@@ -668,7 +703,9 @@ function exposeTaskManagerAPI() {
             }
             return 0;
         }
-    });
+    };
+
+    const taskManagerExposed = safeExposeInMainWorld('taskManagerAPI', taskManagerApi);
 
     // 重复 preload 会拥有独立的空回调表；若继续监听 callTool，会与真正暴露 API
     // 的实例竞态并错误返回 "No toolset callback"。
@@ -1182,6 +1219,7 @@ function exposeApplicationAPI() {
                 throw new Error(result.message);
             }
 
+            /** @type {Promise<void>} 无参 resolve：回调只表示"动作完成"，不带结果 */
             return new Promise((resolve, reject) => {
                 const listener = (event, chunk, error) => {
                     if (chunk === undefined) {
@@ -1221,6 +1259,7 @@ function exposeApplicationAPI() {
                 throw new Error(result.message);
             }
 
+            /** @type {Promise<void>} 无参 resolve：回调只表示"动作完成"，不带结果 */
             return new Promise((resolve, reject) => {
                 const listener = (event, chunk, error) => {
                     if (chunk === undefined) {
@@ -2268,6 +2307,7 @@ if (shouldExposeMainWindowAPIs()) {
                 throw new Error(result.message);
             }
 
+            /** @type {Promise<void>} 无参 resolve：回调只表示"动作完成"，不带结果 */
             return new Promise((resolve, reject) => {
                 const listener = (_event, chunk, error) => {
                     if (chunk === undefined) {
@@ -2301,6 +2341,7 @@ if (shouldExposeMainWindowAPIs()) {
                 throw new Error(result.message);
             }
 
+            /** @type {Promise<void>} 无参 resolve：回调只表示"动作完成"，不带结果 */
             return new Promise((resolve, reject) => {
                 const listener = (_event, chunk, error) => {
                     if (chunk === undefined) {
@@ -2409,7 +2450,9 @@ if (shouldExposeMainWindowAPIs()) {
         isMac: process.platform === 'darwin',
         isWindows: process.platform === 'win32',
         isLinux: process.platform === 'linux',
-        isOpenHarmony: process.platform === 'openharmony',
+        // OpenHarmony 运行时 Node 的 process.platform 会报 'openharmony'，但 @types/node 的
+        // Platform 联合类型里没有这个字面量。转成 string 再比较，避免类型检查误报。
+        isOpenHarmony: /** @type {string} */ (process.platform) === 'openharmony',
         initialZoomFactor,
         homePath: harmonyRuntime
             ? getHarmonyHomeDirectory(harmonyRuntime)

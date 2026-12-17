@@ -265,74 +265,12 @@ declare global {
         native?: {
             call: (method: string, ...args: unknown[]) => Promise<any>;
         };
-        taskManagerAPI: {
-            createTask: (options?: unknown) => Promise<any>;
-            removeTask: {
-                (taskId: string): Promise<string>;
-                (taskId: string, includeRemovedIds: true): Promise<string[]>;
-            };
-            releaseTaskMemory: (taskId: string) => Promise<any>;
-            forkTask: (taskId: string, upToMessageId?: string) => Promise<any>;
-            compactTask: (taskId: string) => Promise<any>;
-            renameTask: (taskId: string, newName: string) => Promise<any>;
-            getTaskView: () => Promise<{
-                favorited_tasks: string[];
-                legacy_favorites_migrated: boolean;
-                /** 收起的工作空间分组（workspace:<path>）；缺省表示还没有记录，侧栏默认只展开第一个 */
-                collapsed_workspace_groups?: string[];
-                /** 时间视图里"置顶"分组是否收起（今天/更早不落盘） */
-                collapsed_pinned: boolean;
-                /** 上次选的分组口径；缺省表示还没有记录，侧栏按时间视图启动 */
-                default_view?: 'time' | 'workspace';
-            }>;
-            toggleFavoriteTask: (taskId: string) => Promise<{ favorited_tasks: string[] }>;
-            saveCollapsedGroups: (
-                collapsedWorkspaceGroups: string[] | undefined,
-                collapsedPinned: boolean
-            ) => Promise<void>;
-            saveDefaultView: (view: 'time' | 'workspace') => Promise<void>;
-            migrateLegacyFavorites: (
-                taskIds: string[]
-            ) => Promise<{ favorited_tasks: string[]; legacy_favorites_migrated: boolean }>;
-            steerMessage: (
-                taskId: string,
-                request: {
-                    message: string;
-                    inputId: string;
-                    expectedTurnId: string;
-                    attachedImages?: string[];
-                    attachedFilePaths?: string[];
-                }
-            ) => Promise<any>;
-            removeReturnedInput: (taskId: string, inputId: string) => Promise<void>;
-            removePendingUserInput: (taskId: string, inputId: string) => Promise<void>;
-            movePendingUserInputToFront: (taskId: string, inputId: string) => Promise<void>;
-            submitMessage: (taskId: string, request: unknown) => Promise<any>;
-            submitMessageResult?: (
-                taskId: string,
-                request: unknown
-            ) => Promise<{ status: 'ok' } | { status: 'error'; message: string }>;
-            continueFromMessage: (taskId: string, messageId: string) => Promise<any>;
-            attachToolset: (
-                taskId: string,
-                toolset: unknown,
-                callback?: (toolName: string, args: unknown) => unknown
-            ) => Promise<any>;
-            setSystemPrompt: (taskId: string, prompt: unknown) => Promise<any>;
-            getTaskList: () => Promise<any[]>;
-            getFullTask: (taskId: string, subscriptionId?: string | null) => Promise<any>;
-            renewTaskViewMemory: (taskId: string, subscriptionId?: string | null) => Promise<boolean>;
-            setTaskDraftPresence: (taskId: string, present: boolean, scope: 'main' | 'application') => Promise<void>;
-            reconcileTaskDrafts: (taskIds: string[], scope: 'main' | 'application') => Promise<void>;
-            getContextDiagnostics: (taskId: string) => Promise<any>;
-            subscribeTaskUpdate: (
-                taskId: string,
-                callback: (progress: unknown) => void,
-                fromTaskView?: boolean,
-                heartbeatFromThisFrame?: boolean
-            ) => Promise<any>;
-            unsubscribeTaskUpdate: (taskId: string, subscriptionId: string) => Promise<void>;
-        };
+        /**
+         * 契约见 src/renderer/taskManagerApi.d.ts。
+         * 那份文件同时被 preload.js 的 JSDoc 引用并纳入 checkJs 检查，
+         * 因此实现与声明不会各写一遍、谁都不约束谁。
+         */
+        taskManagerAPI: import('./taskManagerApi.js').TaskManagerApiContract;
         applicationAPI: {
             setApplicationBundleName: (bundleName: string) => Promise<void>;
             call: (methodName: string, ...args: unknown[]) => Promise<any>;

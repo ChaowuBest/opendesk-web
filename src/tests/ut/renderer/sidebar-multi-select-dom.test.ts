@@ -97,6 +97,114 @@ describe('sidebar multi-select', () => {
         expect(actions.indexOf('delete-group')).toBeLessThan(actions.indexOf('delete-all'));
     });
 
+    test('工作空间任务右键只保留带名称的分类删除入口', () => {
+        const sidebar = createSidebar();
+        sidebar._taskView = 'workspace';
+        sidebar.taskList = [{ task_id: 'a', task_name: 'A', workspace: '/projects/OpenDesk' }];
+        sidebar._showContextMenu(10, 10, 'a');
+        const menu = sidebar.querySelector('#task-context-menu');
+        expect(menu.querySelector('[data-action="delete-group"]').textContent).toContain('删除OpenDesk中的任务');
+        expect(menu.querySelector('[data-action="delete-workspace"]')).toBeNull();
+    });
+
+    test.each(['time', 'workspace'])('%s 视图从归档标题确认删除，仅删除已归档的根任务树', async (view) => {
+        const sidebar = createSidebar();
+        await sidebar._pinnedTasksLoadPromise;
+        sidebar._taskView = view;
+        sidebar.taskList = [
+            { task_id: 'a', task_name: 'A' },
+            { task_id: 'child', task_name: 'Child', parent_id: 'a' },
+            { task_id: 'b', task_name: 'B' },
+            { task_id: 'normal', task_name: 'Normal' },
+            { task_id: 'pinned', task_name: 'Pinned' }
+        ];
+        sidebar._archivedTaskIds = new Set(['a', 'b']);
+        sidebar._pinnedTaskIds = new Set(['pinned']);
+        sidebar.reloadTaskList();
+        showConfirmModal.mockClear();
+        const deleteGroup = jest.spyOn(sidebar, '_deleteTasksInGroup');
+        const clickDelete = async () => {
+            sidebar.querySelector('[data-group-id="archived"] .sb-date-title').dispatchEvent(new Event('contextmenu'));
+            const button = sidebar.querySelector('#task-group-context-menu [data-action="delete-archived"]');
+            expect(button?.textContent).toContain('删除所有已归档任务');
+            button.click();
+            await deleteGroup.mock.results.at(-1)?.value;
+        };
+        showConfirmModal.mockResolvedValueOnce(false);
+        await clickDelete();
+        expect(showConfirmModal).toHaveBeenCalledWith(
+            expect.objectContaining({
+                title: '删除所有已归档任务',
+                message: expect.stringContaining('<b>2</b>'),
+                danger: true,
+                challenge: expect.any(String)
+            })
+        );
+        expect(window.taskManagerAPI.removeTask).not.toHaveBeenCalled();
+        await clickDelete();
+        expect(window.taskManagerAPI.removeTask).toHaveBeenCalledTimes(2);
+        expect(window.taskManagerAPI.removeTask).toHaveBeenCalledWith('a', true, true);
+        expect(window.taskManagerAPI.removeTask).toHaveBeenCalledWith('b', true, true);
+    });
+
+    test('确认期间移出归档或新归档的任务都不在本次删除范围内', async () => {
+        const sidebar = createSidebar();
+        await sidebar._pinnedTasksLoadPromise;
+        sidebar.taskList = [
+            { task_id: 'a', task_name: 'A' },
+            { task_id: 'b', task_name: 'B' },
+            { task_id: 'c', task_name: 'C' }
+        ];
+        sidebar._archivedTaskIds = new Set(['a', 'b']);
+        showConfirmModal.mockImplementationOnce(async () => {
+            sidebar._archivedTaskIds = new Set(['b', 'c']);
+            return true;
+        });
+        await sidebar._deleteTasksInGroup(sidebar._findTaskGroupById('archived'));
+        expect(window.taskManagerAPI.removeTask).toHaveBeenCalledTimes(1);
+        expect(window.taskManagerAPI.removeTask).toHaveBeenCalledWith('b', true, true);
+    });
+
+    test('取消工作空间归档不写入，确认时重新排除忙碌和置顶任务，不追加新任务', async () => {
+        const sidebar = createSidebar();
+        await sidebar._pinnedTasksLoadPromise;
+        const task = (task_id: string) => ({ task_id, task_name: task_id, workspace: '/ws' });
+        sidebar.taskList = ['a', 'b', 'c'].map(task);
+        const archive = jest.fn(async (_workspace: string, ids: string[]) => ({
+            archived_tasks: ids,
+            favorited_tasks: ['b']
+        }));
+        window.taskManagerAPI.archiveWorkspaceTasks = archive;
+        showConfirmModal.mockResolvedValueOnce(false);
+        await sidebar._archiveTasksInWorkspace('/ws');
+        expect(archive).not.toHaveBeenCalled();
+        showConfirmModal.mockImplementationOnce(async () => {
+            sidebar._waitingTaskIds.add('a');
+            sidebar._pinnedTaskIds.add('b');
+            sidebar.taskList.push(task('new'));
+            return true;
+        });
+        await sidebar._archiveTasksInWorkspace('/ws');
+        expect(archive).toHaveBeenCalledTimes(1);
+        expect(archive).toHaveBeenCalledWith('/ws', ['c']);
+        showConfirmModal.mockClear();
+        await sidebar._archiveTasksInWorkspace('/empty');
+        expect(showConfirmModal).not.toHaveBeenCalled();
+    });
+
+    test('工作空间确认期间归档的任务不再删除，其余任务带普通分组保护', async () => {
+        const sidebar = createSidebar();
+        await sidebar._pinnedTasksLoadPromise;
+        sidebar.taskList = ['a', 'b'].map((task_id) => ({ task_id, task_name: task_id, workspace: '/ws' }));
+        showConfirmModal.mockImplementationOnce(async () => {
+            sidebar._archivedTaskIds.add('a');
+            return true;
+        });
+        await sidebar._deleteTasksInWorkspace('/ws');
+        expect(window.taskManagerAPI.removeTask).toHaveBeenCalledTimes(1);
+        expect(window.taskManagerAPI.removeTask).toHaveBeenCalledWith('b', true, false);
+    });
+
     test('时间视图下分组删除项文案为「删除更早的任务」这类形式', () => {
         const sidebar = createSidebar();
         // 构造一个活动时间在 3 天前的任务 → earlier 分组
@@ -132,8 +240,14 @@ describe('sidebar multi-select', () => {
         expect(rowB.querySelector('.sb-multi-checkbox').classList.contains('is-checked')).toBe(false);
     });
 
-    test('多选态右键弹独立菜单，仅含「删除 N 个已选任务」', async () => {
+    test('多选态右键菜单显示归档和删除的数量，点击归档后退出多选', async () => {
         const sidebar = createSidebar();
+        await sidebar._pinnedTasksLoadPromise;
+        const archived: string[] = [];
+        window.taskManagerAPI.toggleArchiveTask = async (id: string) => {
+            archived.push(id);
+            return { favorited_tasks: [], archived_tasks: [...archived] };
+        };
         sidebar.taskList = [
             { task_id: 'a', task_name: 'A', created_at: Date.now(), updated_at: Date.now() },
             { task_id: 'b', task_name: 'B', created_at: Date.now(), updated_at: Date.now() }
@@ -144,11 +258,64 @@ describe('sidebar multi-select', () => {
         const menu = document.querySelector('#task-multi-select-menu') as HTMLElement;
         expect(menu).not.toBeNull();
         const items = Array.from(menu.querySelectorAll('[data-action]'));
-        expect(items.length).toBe(1);
-        expect(items[0].getAttribute('data-action')).toBe('delete-selected');
-        expect(items[0].textContent).toContain('2');
+        expect(items.map((item) => item.getAttribute('data-action'))).toEqual(['archive-selected', 'delete-selected']);
+        expect(items[0].textContent).toContain(
+            sidebar._t('renderer.sidebar.archiveSelectedTasksWithCount', { count: 2 })
+        );
+        expect(items[1].textContent).toContain('2');
         // 常规菜单不应同时出现
         expect(document.querySelector('#task-context-menu')).toBeNull();
+        (items[0] as HTMLElement).click();
+        await sidebar._pinnedTasksToggleSettled();
+        expect(archived).toEqual(['a', 'b']);
+        expect(sidebar._multiSelect).toBe(false);
+        expect(menu.isConnected).toBe(false);
+    });
+
+    test('批量归档共用任务树索引，执行时仍检查最新等待状态', async () => {
+        const sidebar = createSidebar();
+        await sidebar._pinnedTasksLoadPromise;
+        let reads = 0;
+        sidebar.taskList = ['a', 'b', 'c'].map((task_id) => ({
+            task_id,
+            task_name: task_id,
+            get parent_id() {
+                reads++;
+                return undefined;
+            }
+        }));
+        const calls: string[] = [];
+        window.taskManagerAPI.toggleArchiveTask = async (id: string) => {
+            calls.push(id);
+            sidebar._waitingTaskIds.add('c');
+            return { favorited_tasks: [], archived_tasks: [...calls] };
+        };
+        sidebar._enterMultiSelect(new Set(['a', 'b', 'c']));
+        reads = 0;
+        const pending = sidebar._archiveSelectedTasks();
+        const synchronousReads = reads;
+        await pending;
+        expect(synchronousReads).toBeLessThanOrEqual(sidebar.taskList.length);
+        expect(calls).toEqual(['a', 'b']);
+    });
+
+    test('批量归档跳过已归档任务以及有运行中子任务的任务', async () => {
+        const sidebar = createSidebar();
+        await sidebar._pinnedTasksLoadPromise;
+        sidebar.taskList = [
+            { task_id: 'a' },
+            { task_id: 'b' },
+            { task_id: 'child', parent_id: 'b', task_status: 'running' },
+            { task_id: 'c' }
+        ];
+        sidebar._archivedTaskIds = new Set(['a']);
+        const toggle = jest.fn(async (id: string) => ({ favorited_tasks: [], archived_tasks: ['a', id] }));
+        window.taskManagerAPI.toggleArchiveTask = toggle;
+        sidebar._enterMultiSelect(new Set(['a', 'b', 'c']));
+        sidebar._showMultiSelectContextMenu(50, 50);
+        sidebar.querySelector('[data-action="archive-selected"]').click();
+        await sidebar._pinnedTasksToggleSettled();
+        expect(toggle.mock.calls).toEqual([['c', true]]);
     });
 
     test('Ctrl 点选 toggle 选中集合，Shift 区间选覆盖锚点到目标', () => {
@@ -273,8 +440,8 @@ describe('sidebar multi-select', () => {
         // 确认弹窗数量 = 过滤后的待删数，置顶任务不被删除
         const call = showConfirmModal.mock.calls[0][0];
         expect(call.message).toContain('1');
-        expect(window.taskManagerAPI.removeTask).not.toHaveBeenCalledWith('fav', true);
-        expect(window.taskManagerAPI.removeTask).toHaveBeenCalledWith('plain', true);
+        expect(window.taskManagerAPI.removeTask).not.toHaveBeenCalledWith('fav', true, false);
+        expect(window.taskManagerAPI.removeTask).toHaveBeenCalledWith('plain', true, false);
     });
 
     test('多选删除路径全部命中置顶任务时不弹确认直接跳过', async () => {
@@ -526,6 +693,6 @@ describe('sidebar multi-select', () => {
         await sidebar._deleteTasksInGroup(group);
 
         expect(sidebar._multiSelect).toBe(false);
-        expect(window.taskManagerAPI.removeTask).toHaveBeenCalledWith('a', true);
+        expect(window.taskManagerAPI.removeTask).toHaveBeenCalledWith('a', true, false);
     });
 });

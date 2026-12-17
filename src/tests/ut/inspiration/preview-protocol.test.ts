@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, beforeEach, expect, test } from '@jest/globals';
+import { afterAll, beforeAll, beforeEach, expect, jest, test } from '@jest/globals';
+import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -101,20 +102,33 @@ test('preview partition is persistent and shared between renderer and main proce
     expect(pageSource).not.toContain("'persist:opendesk-inspiration-preview'");
 });
 
-test('registers the preview protocol on the webview partition session', () => {
-    // 全局 protocol.handle 只作用于默认 session；预览 webview 使用独立 partition（独立 session），
-    // 不在其上注册的话 inspiration-preview:// 会被当作外部协议抛给操作系统（系统弹“选择打开方式”）
-    const registrySource = readFileSync(
-        new URL('../../../main/applications/registry_electron.ts', import.meta.url),
-        'utf8'
+test('the registry installs the image handler on ready and keeps webview registration separate', async () => {
+    const app = new EventEmitter();
+    const protocol = { registerSchemesAsPrivileged: jest.fn(), handle: jest.fn() };
+    const previewSession = { protocol: { handle: jest.fn() }, setPermissionRequestHandler: jest.fn() };
+    const fromPartition = jest.fn(() => previewSession);
+    jest.unstable_mockModule('electron', () => ({ app, protocol, session: { fromPartition } }));
+    jest.unstable_mockModule('@bitclub.ai/opendesk-office/host-security', () => ({ openDeskOfficeMediaSchemes: [] }));
+    jest.unstable_mockModule('../../../main/applications/registry.js', () => ({
+        ApplicationRegistry: { collectProtocolHandlerEntries: () => [] }
+    }));
+    jest.unstable_mockModule('../../../main/applications/appmgr/manager.js', () => ({ AppManagerStore: {} }));
+    const { initializeRegistryProtocols, initializeProtocolHandlers } =
+        await import('../../../main/applications/registry_electron.js');
+
+    initializeRegistryProtocols();
+    expect(protocol.registerSchemesAsPrivileged).toHaveBeenCalledWith(
+        expect.arrayContaining([expect.objectContaining({ scheme: INSPIRATION_PREVIEW_SCHEME })])
     );
-    const handlersSource = registrySource.slice(registrySource.indexOf('export function initializeProtocolHandlers'));
-    // prettier 会把链式调用折成多行，断言 .fromPartition 与链式 .protocol.handle 即可
-    expect(handlersSource).toContain('.fromPartition(INSPIRATION_PREVIEW_PARTITION)');
-    // fromPartition 之后必须链式调用 session 级 protocol.handle（而非仅全局注册）
-    expect(handlersSource).toMatch(
-        /fromPartition\(INSPIRATION_PREVIEW_PARTITION\)[\s\S]*?\.protocol\.handle\(INSPIRATION_PREVIEW_SCHEME/
-    );
+    expect(protocol.handle).not.toHaveBeenCalled();
+    app.emit('ready');
+    expect(protocol.handle).toHaveBeenCalledWith(INSPIRATION_PREVIEW_SCHEME, inspirationPreviewHandler);
+    expect(fromPartition).not.toHaveBeenCalled();
+
+    initializeProtocolHandlers();
+    expect(protocol.handle.mock.calls.filter(([scheme]) => scheme === INSPIRATION_PREVIEW_SCHEME)).toHaveLength(1);
+    expect(fromPartition).toHaveBeenCalledWith(INSPIRATION_PREVIEW_PARTITION);
+    expect(previewSession.protocol.handle).toHaveBeenCalledWith(INSPIRATION_PREVIEW_SCHEME, inspirationPreviewHandler);
 });
 
 test('denies pointerLock on the preview session only on OpenHarmony', () => {

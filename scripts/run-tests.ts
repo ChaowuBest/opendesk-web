@@ -40,12 +40,14 @@ if (!command) {
     process.exit(2);
 }
 
-const testArgs =
-    args.includes('--test') && !args.some((arg) => arg.startsWith('--test-concurrency'))
-        ? [...args, `--test-concurrency=${Math.min(TEST_CONCURRENCY_LIMIT, Math.max(1, availableParallelism() - 1))}`]
-        : args;
+const testIndex = args.indexOf('--test');
+if (testIndex !== -1 && !args.some((arg) => arg.startsWith('--test-concurrency'))) {
+    // Node 将首个测试路径之后的参数也当作路径，选项必须放在路径之前。
+    const concurrency = Math.min(TEST_CONCURRENCY_LIMIT, Math.max(1, availableParallelism() - 1));
+    args.splice(testIndex + 1, 0, `--test-concurrency=${concurrency}`);
+}
 
-const child = spawn(command, testArgs, {
+const child = spawn(command, args, {
     stdio: 'inherit',
     env: { ...process.env, TMPDIR: ensureTestTempDirectory() }
 });

@@ -471,6 +471,13 @@ class TaskView extends HTMLElement {
             onTransitionEnd: () => this._releaseLayoutFrozenForSidebarTransition()
         });
         this.addEventListener(WORKSPACE_FOCUS_LAYOUT_CHANGE_EVENT, this._workspaceFocusLayout.handleChange);
+        this.addEventListener('office-return-to-sidebar', () => {
+            if (this._rightSidebarExpanded) return;
+            const panel = this._getRightSidebarEl();
+            if (!panel) return;
+            this._expandRightSidebar(panel, this.querySelector(`#task-${this.task_id}-resizer`));
+            this._updateSidebarToggleIcon(true);
+        });
         this.addEventListener(PANEL_FULLSCREEN_CHANGE_EVENT, (event) => {
             this._workspaceFocusLayout.setPanelFullscreen(event.detail);
         });
@@ -6578,7 +6585,7 @@ class TaskView extends HTMLElement {
 
     /**
      * 处理聊天区域中 [data-open-editor] 元素的点击事件。
-     * 展开侧边栏 → 切换到工作空间 tab → 在编辑器中打开文件。
+     * 已分屏的 Office 文档在下栏切换，其他文件在工作空间编辑器打开。
      */
     _handleEditorOpenClick(e) {
         const target = e.target.closest('[data-open-editor]');
@@ -6591,10 +6598,7 @@ class TaskView extends HTMLElement {
         const line = lineAttr ? parseInt(lineAttr, 10) : undefined;
         const validLine = line === undefined || Number.isFinite(line) ? line : undefined;
 
-        // 1. 展开侧边栏
-        this._forceExpandRightSidebar();
-        // 2. 在侧边栏编辑器中打开文件
-        const sidebar = this._getRightSidebarEl();
+        const sidebar = this._getFileTargetSidebar(filePath);
         if (!sidebar) return;
         // md/markdown 文件默认以渲染预览模式打开，可通过预览头部按钮切换回编辑器
         const fileExt = filePath.split('.').pop()?.toLowerCase();
@@ -6681,7 +6685,7 @@ class TaskView extends HTMLElement {
 
     /**
      * 处理聊天区域中 [data-open-preview] 元素的点击事件。
-     * 展开侧边栏 → 切换到工作空间 tab → 在预览模式下打开文件。
+     * 已分屏的 Office 文档在下栏切换，其他文件在工作空间预览。
      */
     _handlePreviewOpenClick(e) {
         const target = e.target.closest('[data-open-preview]');
@@ -6791,8 +6795,7 @@ class TaskView extends HTMLElement {
 
         menu.querySelector('[data-action="preview"]').addEventListener('click', () => {
             this._dismissFilePillContextMenu();
-            this._forceExpandRightSidebar();
-            const sidebar = this._getRightSidebarEl();
+            const sidebar = this._getFileTargetSidebar(filePath);
             if (sidebar && typeof sidebar.openFilePreview === 'function') {
                 sidebar.openFilePreview(filePath);
             }
@@ -7130,6 +7133,12 @@ class TaskView extends HTMLElement {
         return this.querySelector(`#task-${this.task_id}-artifacts`);
     }
 
+    _getFileTargetSidebar(filePath) {
+        const sidebar = this._getRightSidebarEl();
+        if (!sidebar?.shouldOpenInOfficeSplit?.(filePath)) this._forceExpandRightSidebar();
+        return sidebar;
+    }
+
     /**
      * 公开方法：在当前任务的右侧工作空间中打开文件。
      */
@@ -7147,8 +7156,7 @@ class TaskView extends HTMLElement {
         } catch {
             // 存在性校验失败时不阻塞打开，由后续打开流程自行处理
         }
-        this._forceExpandRightSidebar();
-        const sidebar = this._getRightSidebarEl();
+        const sidebar = this._getFileTargetSidebar(filePath);
         if (sidebar && typeof sidebar.openFilePreview === 'function') {
             sidebar.openFilePreview(filePath, line, onSwitchBlocked);
         }
@@ -9068,7 +9076,7 @@ class TaskView extends HTMLElement {
         const initialSidebarWidth = this._workspaceFocusLayout.constrainPanelWidth(`${this._rightSidebarWidth}px`);
 
         this.innerHTML = `
-        <div class="bg-gray-30 h-full flex flex-col">
+        <div class="taskview-layout bg-gray-30 h-full flex flex-col">
             <header id="taskview-toolbar" class="w-full"></header>
             <div id="task-${this.task_id}-content-row" class="taskview-content-row flex-1 flex flex-row min-h-0 overflow-hidden relative">
                 <div class="flex-1 flex flex-col min-w-0" data-agent-input-height-reference data-chat-find-scope tabindex="-1">

@@ -34,6 +34,7 @@ import { WorkflowMgrApplication } from '../main/applications/workflowMgr/app.js'
 import { PluginMgrApplication } from '../main/applications/pluginmgr/app.js';
 import { BenchmarkApplication } from '../main/applications/benchmark/app.js';
 import { InspirationApplication } from '../main/applications/inspiration/app.js';
+import { ModelCapsuleApplication } from '../main/applications/modelcapsule/app.js';
 
 /**
  * 平台注册的应用类元素类型。
@@ -72,6 +73,7 @@ export function getGuiApplicationClasses(): ApplicationClass[] {
         WorkflowMgrApplication,
         BenchmarkApplication,
         InspirationApplication,
+        ModelCapsuleApplication,
         // 回收站排在最后：它是任务的附属工具，不需要出现在常用应用的前排
         FileTrashApplication
     ];

@@ -257,6 +257,7 @@ html[data-theme='dark'],
     min-width: 260px;
     max-height: 400px;
     overflow-y: auto;
+    overscroll-behavior: contain;
 }
 /* 滚动条 */
 .bc-dropdown::-webkit-scrollbar {
@@ -545,6 +546,8 @@ html[data-theme='dark'] .bc-dropdown::-webkit-scrollbar-thumb,
     padding: 4px;
     flex: 1;
     min-height: 0;
+    /* 滚到边缘不再把滚轮传给聊天记录等背景容器 */
+    overscroll-behavior: contain;
 }
 .ctx-menu-list::-webkit-scrollbar {
     width: 4px;

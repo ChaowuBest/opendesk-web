@@ -3,7 +3,7 @@
     position: fixed;
     top: 0;
     left: 0;
-    width: 100%;
+    right: 0;
     height: 32px;
 
     /* 关键：设置为拖拽区域 */
@@ -13,6 +13,12 @@
     z-index: 9999;
 
     background-color: transparent;
+}
+
+/* 收起时让出 splitter 的 50px 窄栏，避免拖拽层截走 Logo 按钮上半部的鼠标事件。
+   用外边距叠加 Linux 的窗口内缩，右侧窗口控制按钮保持原位。 */
+.drag-overlay:has(~ #app-root.sidebar-collapsed) {
+    margin-left: 50px;
 }
 
 /* 沉浸桌面使用自己的顶栏作为拖动区，避免全局拖动层吞掉工具栏点击。 */

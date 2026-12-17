@@ -643,7 +643,9 @@ export function registerApplicationFrameProxyHost(): void {
                     throw new Error(`Unsupported application proxy method: ${data.method}`);
                 }
             } else if (data.api === 'taskManager') {
-                const api = window.taskManagerAPI as Record<string, (...a: unknown[]) => unknown>;
+                // 这里按方法名动态分发，需要把契约当作方法表读；契约本身是具体形状，
+                // 与 Record 无重叠，先过一道 unknown 再断言
+                const api = window.taskManagerAPI as unknown as Record<string, (...a: unknown[]) => unknown>;
                 const fn = api[data.method];
                 if (typeof fn !== 'function') {
                     throw new Error(`taskManagerAPI.${data.method} is not available`);
@@ -733,15 +735,21 @@ export function registerApplicationFrameProxyHost(): void {
                     const [taskId, toolset] = data.args as [string, unknown];
                     result = await window.taskManagerAPI.attachToolset(
                         taskId,
-                        toolset,
+                        // 跨 frame 传来的工具集描述是动态结构，实现侧只用其中的 name
+                        toolset as { name: string; [key: string]: unknown },
                         (toolName: string, args: unknown) => {
                             const callId = crypto.randomUUID();
-                            return new Promise((resolve, reject) => {
+                            return new Promise<string>((resolve, reject) => {
                                 const timeoutId = window.setTimeout(() => {
                                     pendingToolCalls.delete(callId);
                                     reject(new Error(`Application tool ${toolName} timed out`));
                                 }, 60_000);
-                                pendingToolCalls.set(callId, { resolve, reject, timeoutId });
+                                // 工具调用结果由插件以字符串回传，与 attachToolset 的契约一致
+                                pendingToolCalls.set(callId, {
+                                    resolve: resolve as (result: unknown) => void,
+                                    reject,
+                                    timeoutId
+                                });
                                 (event.source as Window).postMessage(
                                     {
                                         channel: CHANNEL,

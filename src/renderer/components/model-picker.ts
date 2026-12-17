@@ -13,6 +13,7 @@ import { labelForStoredReasoningEffort } from '../../common/reasoning-effort.js'
 import { escapeHtml } from '../../common/utils/escape.js';
 import { positionDropdown, renderDropdownPanel, renderDropdownSearch } from '../utils/dropdown-list.js';
 import { getEffortIconSVG, getModelIconTile } from '../utils/model-picker-icons.js';
+import { scrollMovesAnchor } from '../utils/popover-anchor-scroll.js';
 import { fixedLayerOrigin, visibleViewportRect } from '../utils/window-frame.js';
 
 export interface ModelPickerValue {
@@ -288,10 +289,12 @@ export function bindModelPicker({
     }
 
     function scrolled(event: Event) {
+        if (!open) return;
         const path = event.composedPath();
         if (path.includes(panel) || path.includes(submenu)) {
             if (previewRow && !submenu.hidden) positionEfforts(previewRow);
-        } else {
+        } else if (scrollMovesAnchor(event, trigger)) {
+            // 只有锚点自身或其滚动祖先被滚动时才可能移动菜单；聊天和工具输出自动滚动不关闭菜单。
             close();
         }
     }

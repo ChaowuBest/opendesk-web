@@ -294,17 +294,54 @@ describe('WebServerChannel disconnect & web core handlers', () => {
         expect(initialTaskView.status).toBe('ok');
         expect(Array.isArray(initialTaskView.data.favorited_tasks)).toBe(true);
 
+        const changes: unknown[] = [];
+        clientChannel.on('taskManager:membershipChanged', (_event, membership) => changes.push(membership));
+        const guardedDelete = (archived: boolean) =>
+            clientChannel.invoke('taskManager:removeTask', taskId, true, archived);
         const toggledFav = await clientChannel.invoke<{
             status: string;
-            data: { favorited_tasks: string[] };
+            data: { favorited_tasks: string[]; archived_tasks: string[] };
         }>('taskManager:toggleFavoriteTask', taskId);
-        expect(toggledFav).toEqual({ status: 'ok', data: { favorited_tasks: [taskId] } });
+        expect(toggledFav).toEqual({ status: 'ok', data: { favorited_tasks: [taskId], archived_tasks: [] } });
 
+        expect(await guardedDelete(false)).toEqual({ status: 'ok', data: [] });
+        expect(taskManagerState.getTask(taskId)).toBeDefined();
         const unpinnedFav = await clientChannel.invoke<{
             status: string;
-            data: { favorited_tasks: string[] };
+            data: { favorited_tasks: string[]; archived_tasks: string[] };
         }>('taskManager:toggleFavoriteTask', taskId);
-        expect(unpinnedFav).toEqual({ status: 'ok', data: { favorited_tasks: [] } });
+        expect(unpinnedFav).toEqual({ status: 'ok', data: { favorited_tasks: [], archived_tasks: [] } });
+
+        task.task_status = 'stopped';
+        // 归档通道：与置顶互斥，回包同时带回两份集合
+        const archivedTask = await clientChannel.invoke<{
+            status: string;
+            data: { archived_tasks: string[]; favorited_tasks: string[] };
+        }>('taskManager:toggleArchiveTask', taskId);
+        expect(archivedTask.status).toBe('ok');
+        expect(archivedTask.data.archived_tasks).toEqual([taskId]);
+        expect(archivedTask.data.favorited_tasks).toEqual([]);
+
+        const archivedView = await clientChannel.invoke<{
+            status: string;
+            data: { archived_tasks: string[] };
+        }>('taskManager:getTaskView');
+        expect(archivedView.status).toBe('ok');
+        expect(archivedView.data.archived_tasks).toEqual([taskId]);
+        expect(archivedView.data).not.toHaveProperty('collapsed_archived');
+        expect(changes.at(-1)).toEqual(archivedTask.data);
+        expect(await guardedDelete(false)).toEqual({ status: 'ok', data: [] });
+
+        expect(await clientChannel.invoke('taskManager:toggleArchiveTask', taskId, true)).toEqual(archivedTask);
+        const unarchivedTask = await clientChannel.invoke<{
+            status: string;
+            data: { archived_tasks: string[]; favorited_tasks: string[] };
+        }>('taskManager:toggleArchiveTask', taskId);
+        expect(unarchivedTask.status).toBe('ok');
+        expect(unarchivedTask.data.archived_tasks).toEqual([]);
+
+        expect(await guardedDelete(true)).toEqual({ status: 'ok', data: [] });
+        expect(taskManagerState.getTask(taskId)).toBeDefined();
 
         const migratedFav = await clientChannel.invoke<{
             status: string;
@@ -313,6 +350,29 @@ describe('WebServerChannel disconnect & web core handlers', () => {
         expect(migratedFav.status).toBe('ok');
         expect(migratedFav.data.legacy_favorites_migrated).toBe(true);
         expect(migratedFav.data.favorited_tasks).toEqual([]);
+
+        const originalStatus = task.task_status;
+        task.task_status = 'running';
+        try {
+            expect(await clientChannel.invoke('taskManager:toggleArchiveTask', taskId, true)).toMatchObject({
+                status: 'error'
+            });
+            expect(taskManagerState.taskView.isArchived(taskId)).toBe(false);
+        } finally {
+            task.task_status = originalStatus;
+        }
+
+        const archiveWorkspace = (workspace: string) =>
+            clientChannel.invoke('taskManager:archiveWorkspaceTasks', workspace, [taskId, 'missing']);
+        const workspace = task.workspace ?? '';
+        await expect(archiveWorkspace(workspace + '/elsewhere')).resolves.toMatchObject({
+            data: { archived_tasks: [] }
+        });
+        task.task_status = 'waiting';
+        await expect(archiveWorkspace(workspace)).resolves.toMatchObject({ data: { archived_tasks: [] } });
+        task.task_status = 'stopped';
+        await expect(archiveWorkspace(workspace)).resolves.toMatchObject({ data: { archived_tasks: [taskId] } });
+        await clientChannel.invoke('taskManager:toggleArchiveTask', taskId, false);
 
         // Test export handlers in web mode
         const exportLogRes = await clientChannel.invoke<{

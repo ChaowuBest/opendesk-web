@@ -74,6 +74,9 @@ describe('task artifacts goal disclosure state', () => {
                 refresh() {}
                 setDirectoryBrowserVisible() {}
                 stopWatchingFile() {}
+                shouldOpenInOfficeSplit() {
+                    return false;
+                }
                 selectFile(filePath: string) {
                     this.onWorkspaceFocusLayoutChange?.({ active: filePath.endsWith('.pptx'), fullscreen: true });
                 }

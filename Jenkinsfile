@@ -145,10 +145,12 @@ node {
 	                                          --import ./src/tests/test-env.ts \
 	                                          src/tests/ut/node/packaging/builtin-plugin-zip.test.ts
 	                                        echo ""
-	                                        echo "=== Word PDF worker cold Vite startup regression ==="
+	                                        echo "=== LanceDB storage tests (cases needing the native package are skipped on platforms without one) ==="
 	                                        node --import tsx scripts/run-tests.ts node --import tsx --test \
 	                                          --import ./src/tests/test-env.ts \
-	                                          src/tests/ut/node/office/word-pdf-worker-vite.test.ts
+	                                          src/tests/ut/node/services/storage/lance-native-available.test.ts \
+	                                          src/tests/ut/node/services/storage/lance-dedupe.test.ts \
+	                                          src/tests/ut/node/services/storage/lance-backend-behavior.test.ts
 	                                        echo ""
 	                                        echo "=== unit tests ==="
  	                                        npm run test:unit -- \
