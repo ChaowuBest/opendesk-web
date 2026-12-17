@@ -43,6 +43,17 @@ export function isValidHeaderName(name: string): boolean {
     return HEADER_NAME_PATTERN.test(name);
 }
 
+/** Whether undici accepts a value as is: Latin-1 only, no forbidden controls. */
+function isSendableHeaderValue(value: string): boolean {
+    for (let index = 0; index < value.length; index++) {
+        const code = value.charCodeAt(index);
+        if (code > 0xff || isForbiddenValueCharacter(code)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /**
  * Fold a header value to Latin-1 and drop the characters HTTP forbids.
  *
@@ -50,6 +61,9 @@ export function isValidHeaderName(name: string): boolean {
  * `a\r\nb` does not silently become the single token `ab`.
  */
 export function toLatin1HeaderValue(value: string): string {
+    if (isSendableHeaderValue(value)) {
+        return value;
+    }
     let folded = '';
     let pendingSpace = false;
     for (const character of value) {
@@ -80,44 +94,61 @@ function headerEntries(headers: HeadersInit): Array<[string, string]> {
 }
 
 /**
- * Keep only the headers undici can represent, folding values and dropping
- * names outside the token grammar. Returns `undefined` for `undefined` input so
- * callers can pass the result straight through to `fetch`.
+ * Keep the entries undici can represent, in order and with repeats, folding
+ * values and dropping names outside the token grammar.
  */
-export function sanitizeOutboundHeaders(headers: HeadersInit | undefined): Record<string, string> | undefined {
-    if (!headers) {
-        return undefined;
-    }
-    const sanitized: Record<string, string> = {};
-    for (const [rawName, rawValue] of headerEntries(headers)) {
-        const name = rawName.trim();
+function sanitizeHeaderEntries(headers: HeadersInit): Array<[string, string]> {
+    const sanitized: Array<[string, string]> = [];
+    for (const [name, value] of headerEntries(headers)) {
+        // The name is checked as given: trimming it would let ` Authorization `
+        // replace the real `Authorization` header.
         if (!isValidHeaderName(name)) {
             // Naming the dropped header is what makes the failure diagnosable:
             // the alternative is a ByteString TypeError with no attribution.
             logger.warn(`[http] dropping outbound header with an invalid name: ${JSON.stringify(name)}`);
             continue;
         }
-        sanitized[name] = toLatin1HeaderValue(rawValue);
+        sanitized.push([name, toLatin1HeaderValue(value)]);
+    }
+    return sanitized;
+}
+
+/**
+ * Keep only the headers undici can represent, folding values and dropping
+ * names outside the token grammar. Repeated names are joined the way `Headers`
+ * joins them. Returns `undefined` for `undefined` input so callers can pass
+ * the result straight through to `fetch`.
+ */
+export function sanitizeOutboundHeaders(headers: HeadersInit | undefined): Record<string, string> | undefined {
+    if (!headers) {
+        return undefined;
+    }
+    const sanitized: Record<string, string> = {};
+    for (const [name, value] of sanitizeHeaderEntries(headers)) {
+        sanitized[name] = Object.hasOwn(sanitized, name) ? `${sanitized[name]}, ${value}` : value;
     }
     return sanitized;
 }
 
 function isSendableHeader([name, value]: [string, string]): boolean {
-    return isValidHeaderName(name) && toLatin1HeaderValue(value) === value;
+    return isValidHeaderName(name) && isSendableHeaderValue(value);
 }
 
 /**
  * Sanitize the headers of a request on its way into a platform transport.
  *
  * An `init` whose headers are already sendable is returned as is. Rebuilding
- * them would lowercase names held by a `Headers` instance and collapse repeated
- * tuples, changing requests that were never at risk.
+ * them would lowercase names held by a `Headers` instance, changing requests
+ * that were never at risk. Tuple input stays tuples so repeated names survive.
  */
 export function sanitizeRequestInit(init: RequestInit | undefined): RequestInit | undefined {
     if (!init?.headers || headerEntries(init.headers).every(isSendableHeader)) {
         return init;
     }
-    return { ...init, headers: sanitizeOutboundHeaders(init.headers) };
+    const headers = Array.isArray(init.headers)
+        ? sanitizeHeaderEntries(init.headers)
+        : sanitizeOutboundHeaders(init.headers);
+    return { ...init, headers };
 }
 
 /**
@@ -135,12 +166,28 @@ export function dropUnsendableHeaderNames(
         return headers;
     }
     const kept: Record<string, string> = {};
+    const padded: Array<[string, string]> = [];
     for (const [rawName, value] of Object.entries(headers)) {
+        if (isValidHeaderName(rawName)) {
+            kept[rawName] = value;
+            continue;
+        }
         const name = rawName.trim();
         if (!isValidHeaderName(name)) {
             logger.warn(`[http] dropping configured header with an invalid name: ${JSON.stringify(name)}`);
             continue;
         }
+        padded.push([name, value]);
+    }
+    // A padded name is repaired only when no valid name already claims it, so a
+    // stray ` Authorization ` can never replace the real one whatever the order.
+    const claimed = new Set(Object.keys(kept).map((name) => name.toLowerCase()));
+    for (const [name, value] of padded) {
+        if (claimed.has(name.toLowerCase())) {
+            logger.warn(`[http] dropping configured header that duplicates a valid name: ${JSON.stringify(name)}`);
+            continue;
+        }
+        claimed.add(name.toLowerCase());
         kept[name] = value;
     }
     return kept;

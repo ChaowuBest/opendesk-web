@@ -57,4 +57,25 @@ describe('平台 fetch 出站请求头清洗（真实网络）', () => {
 
         expect(received[0].headers['x-multi']).toBe('a, b');
     });
+
+    test('丢弃非法头时保留其余重复的同名头', async () => {
+        await new CliPlatform().fetch(url, {
+            headers: [
+                ['x-multi', 'a'],
+                ['x-multi', 'b'],
+                ['⛄', 'snow']
+            ]
+        });
+
+        expect(received[0].headers['x-multi']).toBe('a, b');
+    });
+
+    test.each([
+        [{ Authorization: 'Bearer original', ' Authorization ': 'Bearer other' }],
+        [{ ' Authorization ': 'Bearer other', Authorization: 'Bearer original' }]
+    ])('非法头名不会覆盖合法的认证头（%#）', async (headers) => {
+        await new CliPlatform().fetch(url, { headers });
+
+        expect(received[0].headers.authorization).toBe('Bearer original');
+    });
 });

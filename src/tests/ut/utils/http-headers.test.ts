@@ -80,6 +80,29 @@ describe('outbound header sanitation', () => {
         expect(init.headers).toEqual({ 'x-valid': 'ok', '⛄': 'snow' });
     });
 
+    test.each([
+        { Authorization: 'Bearer original', ' Authorization ': 'Bearer other' },
+        { ' Authorization ': 'Bearer other', Authorization: 'Bearer original' }
+    ])('an invalid name never overrides a valid header (%#)', (headers) => {
+        expect(sanitizeOutboundHeaders(headers)).toEqual({ Authorization: 'Bearer original' });
+        expect(sanitizeRequestInit({ headers })?.headers).toEqual({ Authorization: 'Bearer original' });
+    });
+
+    test('keeps repeated valid tuples when another tuple has to be dropped', () => {
+        const init: RequestInit = {
+            headers: [
+                ['x-multi', 'a'],
+                ['x-multi', 'b'],
+                ['⛄', 'snow']
+            ]
+        };
+
+        expect(sanitizeRequestInit(init)?.headers).toEqual([
+            ['x-multi', 'a'],
+            ['x-multi', 'b']
+        ]);
+    });
+
     test('recognizes only token-shaped names', () => {
         expect(isValidHeaderName('x-opencode-session')).toBe(true);
         expect(isValidHeaderName("x!#$%&'*+-.^_`|~1")).toBe(true);
@@ -99,6 +122,16 @@ describe('outbound header sanitation', () => {
         expect(repaired).toEqual({ 'x-valid': '排查预警' });
         expect(() => dropUnsendableHeaderNames({ '⛄': 'snow' })).not.toThrow();
         expect(dropUnsendableHeaderNames(undefined)).toBeUndefined();
+    });
+
+    test('repairs a padded stored name without letting it override a valid one', () => {
+        expect(dropUnsendableHeaderNames({ ' x-padded ': 'v' })).toEqual({ 'x-padded': 'v' });
+        expect(dropUnsendableHeaderNames({ authorization: 'valid', ' Authorization ': 'padded' })).toEqual({
+            authorization: 'valid'
+        });
+        expect(dropUnsendableHeaderNames({ ' Authorization ': 'padded', authorization: 'valid' })).toEqual({
+            authorization: 'valid'
+        });
     });
 
     test('folds control characters that undici rejects', () => {
