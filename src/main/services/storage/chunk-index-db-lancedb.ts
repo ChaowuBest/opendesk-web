@@ -52,7 +52,6 @@ import {
     QUERY_REFINE,
     SESSION_INDEX_CACHE,
     SESSION_META_CACHE,
-    COMPACT_DEAD_THRESHOLD,
     dedupeByPk,
     getLanceSdk,
     lanceDirOf,
@@ -444,30 +443,10 @@ export class ChunkIndexDBLancedb implements IChunkIndexDB {
                 return before;
             })
         );
-        // 与标题表同款零写回收路径（失败不阻塞，残留由下次维护清理）
+        // 与标题表同款零写回收路径（失败不阻塞，残留由下次维护清理）。
+        // 收尾在本表队列里执行：本表有维护在途时等它结束，期间触发的维护排在后面（见核心的 cleanupAfterClear）。
         try {
-            await this.core.runExclusive(async () => {
-                const t = this.core.maintenanceApi();
-                // 合并会写数据文件：与维护流程一样登记为引擎写入（withEngineWrite），
-                // 期间任何回收都不删未提交的文件
-                const cm = await this.core.withEngineWrite(() =>
-                    t.compactFiles({
-                        targetRowsPerFragment: this.core.compactTargetRows,
-                        materializeDeletions: true,
-                        materializeDeletionsThreshold: COMPACT_DEAD_THRESHOLD
-                    })
-                );
-                // 摘掉了整块全死的数据块才会提交新版本
-                if (cm.fragmentsAdded !== 0 || cm.fragmentsRemoved !== 0 || cm.filesRemoved !== 0)
-                    this.core.noteOwnCommit();
-                // 与核心的清理一致：能否删未验证文件由核心判断（引擎重写在途、或最近有其他进程提交时都不删）
-                const st = await t.cleanupOldVersions({
-                    beforeTimestampMs: Date.now(),
-                    deleteUnverified: await this.core.canDeleteUnverified()
-                });
-                this.core.maintainerMetrics.lastCleanupBytes = st.bytesRemoved;
-                this.core.maintainerMetrics.lastCleanupVersions = st.oldVersionsRemoved;
-            });
+            await this.core.cleanupAfterClear();
         } catch (err) {
             this.core.maintainerMetrics.lastError = `clear cleanup skipped: ${String(err)}`;
         }

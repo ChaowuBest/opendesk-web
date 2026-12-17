@@ -495,32 +495,56 @@ class OpGate {
 /**
  * 跨实例磁盘协调器（模块级单例；同进程所有 LanceDB 后端核心共享）。
  *
+ * 三把先进先出的互斥队列，都由 fifo 实现（fn 结束、含报错后释放，前任无论成败后续照常执行）：
+ *  - 表级队列（withTableLock，按库目录 + 表名分键）：同一张表的维护与 clear 收尾一次只执行一个。
+ *    收尾的回收会删旧版本的文件，而维护的规划 / 合并 / 建索引按各自快照读这些文件，两者不能并发；
+ *  - 维护互斥（withMaintenanceSlot，按磁盘分键）：见下；
+ *  - 数据写入互斥（withWriteLock，按库目录分键）：见该方法注释。
+ * 锁序恒定：表级队列 → 同盘维护互斥 → 写入互斥 / 实例内 OpGate。排在后面的队列的持有者不会去等
+ * 另一张表的表级队列，等待图无环。
+ *
  * 双表（标题/正文）同盘时的两件事：
  *  - 维护互斥：同盘同一时刻只允许一个核心执行维护（FIFO 排队）。无死锁的结构保证：
- *    全程唯一一把跨实例锁、锁序恒定（先跨实例锁、后实例内 OpGate）、排队者入队时不
- *    持任何资源、持锁者只等自己的引擎工作不等待其他维护——等待图是简单链，无环。
+ *    跨实例锁的获取顺序固定（先表级队列、后同盘维护互斥、后实例内 OpGate）、排队者入队时不
+ *    持任何资源、排到之后的维护不再等其他维护——等待图是简单链，无环。
  *    排到之后由核心用全新数据重做预检（等待期间前任维护可能腾出/吃掉空间）。
  *  - 跨实例账本：同盘在途写入批次字节总和与引擎重写在途计数（余量检查与维护轮预算
  *    共用额度；自救回收读计数决定是否删未验证文件）。均为纯计数非锁，无人等待归零。
  * 纯内存态：崩溃即归零无持久化；按磁盘设备号分键——不同盘的两表互不影响。
  */
 class LanceDiskCoordinator {
-    private slots = new Map<number, { tail: Promise<void> }>();
+    private slots = new Map<number, Promise<void>>();
+    private tableQueues = new Map<string, Promise<void>>();
     private writeLocks = new Map<string, Promise<void>>();
     private pendingWrites = new Map<number, number>();
     private writtenBytes = new Map<number, number>();
     private engineWrites = new Map<number, number>();
 
-    /** 同盘维护互斥：fn 结束（含报码/异常）后释放（tail 吞掉结果，队列不中断）；FIFO */
-    withMaintenanceSlot<T>(dev: number, fn: () => Promise<T>): Promise<T> {
-        const slot = this.slots.get(dev) ?? { tail: Promise.resolve() };
-        const run = slot.tail.then(fn, fn); // 前任无论成败，后续排队者照常执行
-        slot.tail = run.then(
-            () => undefined,
-            () => undefined
+    /** 按 key 分键的先进先出互斥：fn 结束（含报码/异常）后释放（tail 吞掉结果，队列不中断） */
+    private fifo<K, T>(queues: Map<K, Promise<void>>, key: K, fn: () => Promise<T>): Promise<T> {
+        const run = (queues.get(key) ?? Promise.resolve()).then(fn, fn); // 前任无论成败，后续排队者照常执行
+        queues.set(
+            key,
+            run.then(
+                () => undefined,
+                () => undefined
+            )
         );
-        this.slots.set(dev, slot);
         return run;
+    }
+
+    /** 同盘维护互斥（按磁盘分键）：同盘同一时刻只允许一个核心执行维护 */
+    withMaintenanceSlot<T>(dev: number, fn: () => Promise<T>): Promise<T> {
+        return this.fifo(this.slots, dev, fn);
+    }
+
+    /**
+     * 表级互斥（按库目录 + 表名分键）：同一张表的维护与 clear 收尾在这里排队，一次只执行一个。
+     * 只在本表内部排队，不被同盘其他表拖住（那是 withMaintenanceSlot 的范围）。
+     * 放在协调器里而不是核心实例上：同一张表被两个核心实例打开时也能互斥。
+     */
+    withTableLock<T>(dir: string, tableName: string, fn: () => Promise<T>): Promise<T> {
+        return this.fifo(this.tableQueues, `${path.resolve(dir)}::${tableName}`, fn);
     }
 
     /**
@@ -533,17 +557,7 @@ class LanceDiskCoordinator {
      * 锁序恒定：本互斥 → 实例内共享/排他门。合并只持互斥、不进门；回收与重开只进门、不持互斥。
      */
     withWriteLock<T>(dir: string, fn: () => Promise<T>): Promise<T> {
-        const key = path.resolve(dir);
-        const tail = this.writeLocks.get(key) ?? Promise.resolve();
-        const run = tail.then(fn, fn); // 前任无论成败，后续排队者照常执行
-        this.writeLocks.set(
-            key,
-            run.then(
-                () => undefined,
-                () => undefined
-            )
-        );
-        return run;
+        return this.fifo(this.writeLocks, path.resolve(dir), fn);
     }
 
     addPendingWrite(dev: number, bytes: number): void {
@@ -637,6 +651,8 @@ export class LanceMaintenanceCore {
     private lastMaintenanceAborted = false;
     private needCache: { at: number; value: MaintenanceNeed } | null = null;
     private vecIndexName: string | null = null;
+    /** 最近一个进入本表队列的操作（维护或 clear 收尾，含仍在排队的）；null = 队列里没有本实例的操作 */
+    private lastTableOp: Promise<unknown> | null = null;
     /** 维护观测（产品监控/评测口径） */
     readonly maintainerMetrics = {
         maintenanceRuns: 0,
@@ -1027,19 +1043,77 @@ export class LanceMaintenanceCore {
     async triggerMaintenance(): Promise<MaintenanceResult> {
         if (this.currentMaintenance) return this.currentMaintenance;
         const tCall = performance.now();
+        // 先进本表队列（见 runBetweenMaintenance），再取同盘维护互斥。
         // 跨实例互斥（同盘 FIFO）：并发触发的两表维护错峰执行；预检在 slot 内执行
         // ——排到之后用全新数据判定（等待期间前任维护可能腾出/吃掉空间），
         // 报码/异常路径随 fn 返回即释放锁（withMaintenanceSlot 的 tail 吞结果保证队列不中断）。
-        const p = lanceDiskCoordinator
-            .withMaintenanceSlot(this.devKey(), async () => {
+        const p = this.enqueueTableOp(() =>
+            lanceDiskCoordinator.withMaintenanceSlot(this.devKey(), async () => {
                 this.maintainerMetrics.lastQueueWaitMs = Math.round(performance.now() - tCall);
                 return await this.executeMaintenance();
             })
-            .finally(() => {
-                if (this.currentMaintenance === p) this.currentMaintenance = null;
-            });
+        ).finally(() => {
+            if (this.currentMaintenance === p) this.currentMaintenance = null;
+        });
         this.currentMaintenance = p;
         return p;
+    }
+
+    /** 进本表队列：排在本表前一个操作结束后执行 fn；执行期间后进来的操作排队（见 withTableLock） */
+    private enqueueTableOp<T>(fn: () => Promise<T>): Promise<T> {
+        const p = lanceDiskCoordinator.withTableLock(this.dir, this.tableName, fn).finally(() => {
+            if (this.lastTableOp === p) this.lastTableOp = null;
+        });
+        this.lastTableOp = p;
+        return p;
+    }
+
+    /**
+     * 在本表队列里执行一段维护性质的操作（clear 的收尾：合并 + 回收），与 triggerMaintenance 互斥。
+     *
+     * 收尾的回收会删掉只被旧版本引用的文件，而维护的规划、合并轮次、建索引都按调用开始时取的快照
+     * 读这些文件，并且不受排他门保护（合并只持写入互斥、不进门）。两者同表并发时，维护会读到
+     * 已被删掉的文件而以 Not found 失败。所以：
+     *   - 本表有维护在途或在排队时，收尾等它结束再执行；
+     *   - 收尾执行期间触发的维护排在收尾后面（收尾只有几毫秒）。
+     * 不等待同盘其他表的维护（那是同盘维护互斥管的）。clear 的删行那一步不放进这里：
+     * 它是普通的数据写入，由写入互斥与维护的合并轮次错开；放进来只会让删行白等一次在途的维护。
+     */
+    private runBetweenMaintenance<T>(fn: () => Promise<T>): Promise<T> {
+        return this.enqueueTableOp(fn);
+    }
+
+    /**
+     * clear() 的收尾（后端删完全部行之后调用）：在本表队列里摘掉全死的数据块并物理回收旧文件。
+     * 排队规则与原因见 runBetweenMaintenance。
+     */
+    cleanupAfterClear(): Promise<void> {
+        return this.runBetweenMaintenance(() => this.clearTail());
+    }
+
+    /** clear 收尾的执行体（须在本表队列内执行）：合并摘掉全死的数据块，随后物理回收旧文件 */
+    private async clearTail(): Promise<void> {
+        await this.runExclusive(async () => {
+            const t = this.maintenanceApi();
+            // 合并会写数据文件：与维护流程一样登记为引擎写入（withEngineWrite），
+            // 期间任何回收都不删未提交的文件
+            const cm = await this.withEngineWrite(() =>
+                t.compactFiles({
+                    targetRowsPerFragment: this.compactTargetRows,
+                    materializeDeletions: true,
+                    materializeDeletionsThreshold: COMPACT_DEAD_THRESHOLD
+                })
+            );
+            // 摘掉了整块全死的数据块才会提交新版本
+            if (cm.fragmentsAdded !== 0 || cm.fragmentsRemoved !== 0 || cm.filesRemoved !== 0) this.noteOwnCommit();
+            // 与维护流程的清理一致：能否删未验证文件由 canDeleteUnverified 判断（引擎重写在途、或最近有其他进程提交时都不删）
+            const st = await t.cleanupOldVersions({
+                beforeTimestampMs: Date.now(),
+                deleteUnverified: await this.canDeleteUnverified()
+            });
+            this.maintainerMetrics.lastCleanupBytes = st.bytesRemoved;
+            this.maintainerMetrics.lastCleanupVersions = st.oldVersionsRemoved;
+        });
     }
 
     /**
@@ -1483,7 +1557,7 @@ export class LanceMaintenanceCore {
         const t = this.requireTable() as unknown as Partial<TableMaintenanceApi>;
         if (typeof t.compactFiles !== 'function' || typeof t.planCompaction !== 'function') {
             throw new Error(
-                '维护需要 fork 版 SDK（@opendesk-community/lancedb ≥0.1.0，含 compactFiles/planCompaction/cleanupOldVersions）；当前安装的是官方 @lancedb/lancedb，请将依赖换回 @opendesk-community/lancedb'
+                'Maintenance requires the fork SDK (@opendesk-community/lancedb >= 0.1.0 with compactFiles/planCompaction/cleanupOldVersions); the installed package is the official @lancedb/lancedb, switch the dependency back to @opendesk-community/lancedb'
             );
         }
         return t as TableMaintenanceApi;
@@ -1750,12 +1824,12 @@ export class LanceMaintenanceCore {
         return this.maintaining;
     }
 
-    /** 等在途维护完成（受控退出/评测对账用） */
+    /** 等本表队列里的操作（在途或排队的维护、clear 收尾）全部结束（受控退出/评测对账用） */
     async waitIdle(): Promise<void> {
-        while (this.currentMaintenance) {
-            const p = this.currentMaintenance;
-            await p;
-            if (this.currentMaintenance === p) break;
+        while (this.lastTableOp) {
+            const p = this.lastTableOp;
+            await p.catch(() => undefined);
+            if (this.lastTableOp === p) break;
         }
     }
 }

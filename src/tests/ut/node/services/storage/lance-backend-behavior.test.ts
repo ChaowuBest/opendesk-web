@@ -6,7 +6,9 @@ import path from 'node:path';
 import {
     lanceDiskCoordinator,
     lancedbNativeAvailable,
-    lanceDirOf
+    lanceDirOf,
+    type CompactionStageOpts,
+    type TableMaintenanceApi
 } from '../../../../../main/services/storage/lance-maintenance-core.js';
 import { VectorIndexDBLancedb } from '../../../../../main/services/storage/vector-index-db-lancedb.js';
 import { ChunkIndexDBLancedb } from '../../../../../main/services/storage/chunk-index-db-lancedb.js';
@@ -40,13 +42,103 @@ const chunkRecord = (pk: number, item: number, seed: number, text: string) => ({
 /** 测试需要观测后端的内部状态（核心实例），生产代码没有对应的公开入口 */
 interface BackendInternals {
     core: {
-        maintenanceApi(): { compactFiles: (opts: unknown) => Promise<unknown> };
+        maintenanceApi(): TableMaintenanceApi;
+        executeMaintenance(): Promise<unknown>;
         getTable(): unknown;
         lastMaintenanceAborted: boolean;
         estimateMaintenanceNeed(force?: boolean): Promise<unknown>;
     };
 }
 const internals = (db: unknown): BackendInternals => db as BackendInternals;
+
+/**
+ * 记录核心发出的 compactFiles / planCompaction 调用（时间、来自 clear 的收尾还是维护），
+ * 并可以把第一个符合条件的调用停住。表句柄被维护重开更换后，新句柄在下一次取用时自动加上记录。
+ * 另外记下维护执行体返回的时刻：它是"维护的工作何时结束"的准确时点
+ * （调用方拿到结果的时刻还要晚几个微任务，不能用来比较先后）。
+ */
+interface EngineCall {
+    method: 'compactFiles' | 'planCompaction';
+    caller: 'clear' | 'maint';
+    at: number;
+}
+function instrumentEngineCalls(db: unknown): {
+    calls: EngineCall[];
+    maintenanceWorkEnd(): number;
+    holdFirst: (
+        method: EngineCall['method'],
+        match: (caller: EngineCall['caller']) => boolean
+    ) => { entered: Promise<void>; release: () => void };
+} {
+    const core = internals(db).core;
+    const calls: EngineCall[] = [];
+    let maintenanceWorkEnd = 0;
+    const executeMaintenance = core.executeMaintenance.bind(core);
+    core.executeMaintenance = async () => {
+        const result = await executeMaintenance();
+        maintenanceWorkEnd = performance.now();
+        return result;
+    };
+    const holds: Array<{
+        method: EngineCall['method'];
+        match: (caller: EngineCall['caller']) => boolean;
+        enter: () => void;
+        released: Promise<void>;
+    }> = [];
+    const instrumented = new WeakSet<object>();
+    const maintenanceApi = core.maintenanceApi.bind(core);
+    core.maintenanceApi = () => {
+        const table = maintenanceApi();
+        if (!instrumented.has(table)) {
+            instrumented.add(table);
+            for (const method of ['compactFiles', 'planCompaction'] as const) {
+                const target = table as unknown as Record<string, (opts?: unknown) => Promise<unknown>>;
+                const original = target[method].bind(table);
+                target[method] = async (opts?: unknown) => {
+                    // 收尾的调用栈里有核心的 clearTail()（此前它在后端里、更早内联在 clear() 里，这几种写法都认）
+                    const caller: EngineCall['caller'] = /\.clear(Tail)? \(/.test(new Error().stack ?? '')
+                        ? 'clear'
+                        : 'maint';
+                    calls.push({ method, caller, at: performance.now() });
+                    const index = holds.findIndex((h) => h.method === method && h.match(caller));
+                    if (index >= 0) {
+                        const [hold] = holds.splice(index, 1);
+                        hold.enter();
+                        await hold.released;
+                    }
+                    return await original(opts);
+                };
+            }
+        }
+        return table;
+    };
+    return {
+        calls,
+        maintenanceWorkEnd: () => maintenanceWorkEnd,
+        holdFirst(method, match) {
+            let enter!: () => void;
+            let release!: () => void;
+            const entered = new Promise<void>((resolve) => {
+                enter = resolve;
+            });
+            const released = new Promise<void>((resolve) => {
+                release = resolve;
+            });
+            holds.push({ method, match, enter, released });
+            return { entered, release };
+        }
+    };
+}
+
+/** 分多批写入，造出一批过小的数据块：维护才有合并可做 */
+async function fillSmallFragments<R>(
+    db: { insertMany(records: R[]): Promise<number> },
+    recordsOf: (i: number) => R[]
+): Promise<number> {
+    let total = 0;
+    for (let i = 0; i < 20; i++) total += await db.insertMany(recordsOf(i));
+    return total;
+}
 
 function makeDbPath(tag: string): string {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), `opendesk-lance-behavior-${tag}-`));
@@ -226,7 +318,7 @@ test(
             const depths: Array<number> = [];
             const table = internals(db).core.maintenanceApi();
             const compactFiles = table.compactFiles.bind(table);
-            table.compactFiles = async (opts: unknown) => {
+            table.compactFiles = async (opts?: CompactionStageOpts) => {
                 depths.push(lanceDiskCoordinator.engineWriteDepth(fs.statSync(lanceDirOf(dbPath)).dev));
                 return await compactFiles(opts);
             };
@@ -246,6 +338,95 @@ test(
             assert.equal(await db.clear(), 20);
             assert.equal(depths.length, 1);
             assert.equal(depths[0], 1);
+        });
+    }
+);
+
+// ─── clear() 的收尾与本表维护互斥 ───
+// 收尾的回收会删旧版本的文件，维护的规划 / 合并 / 建索引按快照读这些文件。两个方向都用时间戳断言先后。
+
+test(
+    'LanceDB vector backend: clear() called while this table is maintaining runs its cleanup only after the maintenance ends',
+    { skip: skipIfNoNative },
+    async () => {
+        await withVectorDb(async (db) => {
+            const total = await fillSmallFragments(db, (i) => [vectorRecord(i, i), vectorRecord(100 + i, 100 + i)]);
+            const engine = instrumentEngineCalls(db);
+            const round = engine.holdFirst('compactFiles', (caller) => caller === 'maint');
+            const maintenance = db.triggerMaintenance();
+            await round.entered; // 维护停在一轮合并里（持有写入互斥）
+            const clearing = db.clear(); // 删行在等写入互斥；收尾必须排在这次维护之后
+            round.release();
+            const [result, cleared] = await Promise.all([maintenance, clearing]);
+            assert.equal(cleared, total);
+            assert.equal(result.error, null);
+            assert.equal(await db.count(), 0);
+            const tail = engine.calls.filter((c) => c.caller === 'clear' && c.method === 'compactFiles');
+            assert.equal(tail.length, 1);
+            const ended = engine.maintenanceWorkEnd();
+            assert.ok(ended > 0, 'maintenance never ran');
+            assert.ok(tail[0].at >= ended, `clear cleanup ran at ${tail[0].at}, maintenance work ended at ${ended}`);
+        });
+    }
+);
+
+test(
+    'LanceDB chunk backend: clear() called while this table is maintaining runs its cleanup only after the maintenance ends',
+    { skip: skipIfNoNative },
+    async () => {
+        await withChunkDb(async (db) => {
+            const total = await fillSmallFragments(db, (i) => [
+                chunkRecord(i, i, i, 't'),
+                chunkRecord(100 + i, 1, 1, 'u')
+            ]);
+            const engine = instrumentEngineCalls(db);
+            const round = engine.holdFirst('compactFiles', (caller) => caller === 'maint');
+            const maintenance = db.triggerMaintenance();
+            await round.entered;
+            const clearing = db.clear();
+            round.release();
+            const [result, cleared] = await Promise.all([maintenance, clearing]);
+            assert.equal(cleared, total);
+            assert.equal(result.error, null);
+            assert.equal(await db.count(), 0);
+            const tail = engine.calls.filter((c) => c.caller === 'clear' && c.method === 'compactFiles');
+            assert.equal(tail.length, 1);
+            const ended = engine.maintenanceWorkEnd();
+            assert.ok(ended > 0, 'maintenance never ran');
+            assert.ok(tail[0].at >= ended, `clear cleanup ran at ${tail[0].at}, maintenance work ended at ${ended}`);
+        });
+    }
+);
+
+test(
+    'LanceDB vector backend: a maintenance triggered while clear() is cleaning up starts only after the cleanup ends',
+    { skip: skipIfNoNative },
+    async () => {
+        await withVectorDb(async (db) => {
+            await fillSmallFragments(db, (i) => [vectorRecord(i, i), vectorRecord(100 + i, 100 + i)]);
+            const engine = instrumentEngineCalls(db);
+            const tail = engine.holdFirst('compactFiles', (caller) => caller === 'clear');
+            const clearing = db.clear();
+            await tail.entered; // 收尾停在合并里
+            const maintenance = db.triggerMaintenance(); // 必须排在收尾后面
+            tail.release();
+            let cleanupEnd = 0;
+            const [result, cleared] = await Promise.all([
+                maintenance,
+                clearing.then((n) => {
+                    cleanupEnd = performance.now();
+                    return n;
+                })
+            ]);
+            assert.equal(cleared, 40);
+            assert.equal(result.error, null);
+            assert.equal(await db.count(), 0);
+            const firstPlan = engine.calls.find((c) => c.caller === 'maint');
+            assert.ok(firstPlan, 'maintenance never reached the engine');
+            assert.ok(
+                firstPlan.at >= cleanupEnd,
+                `maintenance reached the engine at ${firstPlan.at}, clear cleanup ended at ${cleanupEnd}`
+            );
         });
     }
 );
