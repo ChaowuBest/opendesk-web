@@ -48,11 +48,28 @@ export { resolveOpenHarmonySandboxExecutable, resolveOpenHarmonySandboxLibrary }
 const OHOS_BUILTIN_TRASH_EXCLUDE_DIRS = ['/data/storage/el2'] as const;
 
 /**
+ * 宿主 /tmp 是否可直接写入。
+ *
+ * 当前鸿蒙 PC 的 /tmp 已是可写 hmfs（策略 `POSIX_TEMP_DIR_PATTERNS` 也内置放行
+ * `/tmp/**` 读写），无需 dynobox 的 `--tmp` 映射；映射会改变 /tmp 的路径身份，
+ * 而 LD_PRELOAD 层对映射路径的解析曾把 `dlopen(soname)` 绝对化，导致 NNRt 等
+ * 依赖库加载失败、NPU 不可用。仅在旧环境 /tmp 不可写时回退到 `--tmp`。
+ */
+function isHostTmpWritable(): boolean {
+    try {
+        fs.accessSync('/tmp', fs.constants.W_OK);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/**
  * OpenHarmony 动态沙箱：dynobox（LD_PRELOAD 身份命名空间）run。路径无映射，
  * 策略规则直接作用于宿主真实路径；受控路径为任务工作区，ask 请求 path 即宿主
  * 真实路径（与 Linux 版同语义：同为 LD_PRELOAD 拦截，无 [[roots]]，工具链目录
- * 走 --ro-dirs 以只读（write-deny）方式暴露）。与 Linux 版的差异：额外用 --tmp
- * 把 /tmp 映射到应用沙箱目录，且应用沙箱 temp/cache 经 writableDirs 在策略放行。
+ * 走 --ro-dirs 以只读（write-deny）方式暴露）。应用沙箱 temp/cache 经
+ * writableDirs 在策略放行；仅当宿主 /tmp 不可写时才用 --tmp 映射到应用沙箱目录。
  */
 export async function prepareOpenHarmonySandbox(options: {
     shellPath: string;
@@ -160,6 +177,8 @@ export async function prepareOpenHarmonySandbox(options: {
     const trashExcludeDirs = options.deleteToTrash
         ? normalizeTrashExcludeDirs([...OHOS_BUILTIN_TRASH_EXCLUDE_DIRS, ...(options.trashExcludeDirs ?? [])])
         : [];
+    // 宿主 /tmp 可写时直接使用真实 /tmp；仅旧环境 /tmp 不可写才映射到应用沙箱临时目录
+    const tmpRemapArgs = isHostTmpWritable() ? [] : ['--tmp', getTempDir()];
     return {
         file: executable,
         // 工具链目录经 --ro-dirs 以只读（write-denied）方式暴露，与 Linux 版一致。
@@ -173,9 +192,7 @@ export async function prepareOpenHarmonySandbox(options: {
             workspace,
             '--log-file',
             logPath,
-            // /tmp 映射到应用沙箱临时目录（可读可写，无需策略规则；鸿蒙 /tmp 只读）
-            '--tmp',
-            getTempDir(),
+            ...tmpRemapArgs,
             // 任务级回收站目录无论删除开关与否都传入（值由宿主统一构建，与
             // Windows/Linux 的 --trash-dir 格式一致）；原生层仅在 --del-to-trash
             // 启用时使用（--trash 为 --trash-dir 的兼容别名，二者等价）
