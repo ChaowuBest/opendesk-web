@@ -4,7 +4,7 @@ import {
     ModelAuthRegistry,
     modelAuthAlias
 } from '../../../main/applications/modelauth/registry.js';
-import type { PluginAuthProvider } from '../../../../packages/plugin-sdk/src/index.js';
+import type { PluginAuthProvider, PluginModelProvider } from '../../../../packages/plugin-sdk/src/index.js';
 
 function createProvider(overrides: Partial<PluginAuthProvider> = {}): PluginAuthProvider {
     return {
@@ -120,6 +120,39 @@ describe('ModelAuthRegistry', () => {
         const data = Setting.getInstance().getData();
         expect(data.providers.some((candidate) => candidate.name === 'example-auth')).toBe(false);
         expect(data.models.some((candidate) => candidate.provider_name === 'example-auth')).toBe(false);
+    });
+
+    test('应用注册的 provider 不会被插件 reconcile 当作停用插件清理', () => {
+        const registry = new ModelAuthRegistry();
+        const provider: PluginModelProvider = {
+            id: 'local-models',
+            displayName: { en: 'Local', zh: '本地' },
+            protocol: 'openai',
+            baseUrl: 'http://127.0.0.1:18765/v1',
+            models: [{ alias: 'bge-m3', modelName: 'bge-m3', modelType: 'embedding' }]
+        };
+        const dispose = registry.registerApplication('modelcapsule', provider);
+        registry.reconcile(new Set());
+
+        const data = Setting.getInstance().getData();
+        expect(data.providers.find((candidate) => candidate.name === 'local-models')).toMatchObject({
+            auth_provider: 'local-models',
+            auth_plugin_id: 'modelcapsule',
+            base_url: 'http://127.0.0.1:18765/v1'
+        });
+        expect(data.models.find((candidate) => candidate.alias === 'local-models/bge-m3')).toMatchObject({
+            provider_name: 'local-models',
+            model_name: 'bge-m3',
+            model_type: 'embedding'
+        });
+
+        dispose();
+        registry.reconcile(new Set());
+        expect(
+            Setting.getInstance()
+                .getData()
+                .providers.some((candidate) => candidate.name === 'local-models')
+        ).toBe(false);
     });
 
     test('重名普通 provider 会让注册失败', () => {
