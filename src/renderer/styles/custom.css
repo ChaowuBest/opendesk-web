@@ -2158,6 +2158,13 @@ html[data-theme='dark'] .sb-chat-badge-failed {
 .sb-header-actions {
     gap: 2px;
 }
+/* 头部右侧按钮的显隐由 sidebar.js 的 _updateHeaderFit 按可用宽度决策：依次隐藏主题切换、
+   折叠侧栏按钮，仍放不下才截断标题/描述。.sidebar-collapse-btn 自带 display:inline-flex，
+   会压过 UA 的 [hidden] 规则，这里显式让位 */
+.sb-header-actions[hidden],
+.sb-header-actions .sidebar-collapse-btn[hidden] {
+    display: none;
+}
 .sb-header-logo {
     width: 34px;
     height: 34px;
