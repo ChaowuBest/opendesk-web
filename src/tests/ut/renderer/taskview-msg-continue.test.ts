@@ -124,9 +124,11 @@ describe('task-view 消息菜单的继续对话动作', () => {
     const createdViews: any[] = [];
 
     afterEach(() => {
-        // 视图没挂到 document 上，不会走 disconnectedCallback，抑制计时器得手动清
+        // 视图没挂到 document 上，不会走 disconnectedCallback，抑制计时器与确认卡片监听得手动清
         for (const view of createdViews.splice(0)) {
             clearTimeout(view._msgMenuSuppressTimer);
+            view._removeLeavingMsgConfirmCard?.();
+            view._dismissMsgConfirmCard?.(true);
         }
     });
 
@@ -279,5 +281,221 @@ describe('task-view 消息菜单的继续对话动作', () => {
         await taskView._handleRegenerateMessage('a2');
 
         expect(rewindMock).not.toHaveBeenCalled();
+    });
+
+    const clickElement = (el: Element) => {
+        el.dispatchEvent(new windowRef.Event('click', { bubbles: true, cancelable: true }));
+    };
+    const mousedownOn = (el: Element) => {
+        el.dispatchEvent(new windowRef.Event('mousedown', { bubbles: true, cancelable: true }));
+    };
+    const pressEscape = () => {
+        const event = new windowRef.Event('keydown', { bubbles: true, cancelable: true });
+        Object.defineProperty(event, 'key', { value: 'Escape' });
+        document.dispatchEvent(event);
+    };
+    const finishCardLeave = (card: Element | null) => {
+        card?.dispatchEvent(new windowRef.Event('animationend'));
+    };
+
+    test('点击"重新生成"先在按钮上方展开确认卡片，不立刻丢弃后续消息', () => {
+        const taskView = createTaskView();
+        const holder = mountMetaRow(taskView, 'assistant', 'a1');
+
+        clickElement(holder.querySelector('[data-action="regenerate"]') as Element);
+
+        const card = holder.querySelector('.od-msg-confirm-card') as HTMLElement | null;
+        expect(card).not.toBeNull();
+        expect(card?.parentElement?.classList.contains('od-msg-meta-row')).toBe(true);
+        expect(card?.textContent).toContain('已有消息会被覆盖，是否继续？');
+        expect(
+            Array.from(card?.querySelectorAll('.od-msg-confirm-btn') || []).map((el: any) => el.textContent)
+        ).toEqual(['取消', '继续']);
+        expect(rewindMock).not.toHaveBeenCalled();
+        expect(taskView.classList.contains('od-msg-menu-suppressed')).toBe(false);
+    });
+
+    test('用户消息"从这里继续对话"确认后才回退并重新执行', async () => {
+        const taskView = createTaskView();
+        const holder = mountMetaRow(taskView, 'user', 'u1');
+
+        clickElement(holder.querySelector('[data-action="resubmit"]') as Element);
+        expect(holder.querySelector('.od-msg-confirm-card')).not.toBeNull();
+        expect(rewindMock).not.toHaveBeenCalled();
+
+        const card = holder.querySelector('.od-msg-confirm-card');
+        clickElement(card?.querySelector('[data-confirm-choice="continue"]') as Element);
+        finishCardLeave(card);
+        await flush();
+
+        expect(rewindMock).toHaveBeenCalledWith('task-continue', 'u1', { resubmit: true });
+        expect(taskView.reload).toHaveBeenCalledTimes(1);
+        expect(holder.querySelector('.od-msg-confirm-card')).toBeNull();
+    });
+
+    test('确认"重新生成"后回退到上一条用户消息', async () => {
+        const taskView = createTaskView();
+        taskView._historyMessages = [
+            { role: 'user', message_id: 'u1', content: [{ type: 'text', text: '帮我看下报错' }] },
+            { role: 'assistant', message_id: 'a1', content: [{ type: 'text', text: '第一段结论' }] }
+        ];
+        const holder = mountMetaRow(taskView, 'assistant', 'a1');
+
+        clickElement(holder.querySelector('[data-action="regenerate"]') as Element);
+        const card = holder.querySelector('.od-msg-confirm-card');
+        clickElement(card?.querySelector('[data-confirm-choice="continue"]') as Element);
+        finishCardLeave(card);
+        await flush();
+
+        expect(rewindMock).toHaveBeenCalledWith('task-continue', 'u1', { resubmit: true });
+        expect(taskView.reload).toHaveBeenCalledTimes(1);
+    });
+
+    test('点击确认卡片"取消"后播放退场动画再移除，不执行动作', () => {
+        const taskView = createTaskView();
+        const holder = mountMetaRow(taskView, 'assistant', 'a1');
+
+        clickElement(holder.querySelector('[data-action="regenerate"]') as Element);
+        const card = holder.querySelector('.od-msg-confirm-card') as HTMLElement | null;
+        clickElement(card?.querySelector('[data-confirm-choice="cancel"]') as Element);
+
+        expect(card?.classList.contains('od-msg-confirm-card--leaving')).toBe(true);
+        expect(holder.querySelector('.od-msg-confirm-card')).not.toBeNull();
+        finishCardLeave(card);
+        expect(holder.querySelector('.od-msg-confirm-card')).toBeNull();
+        expect(rewindMock).not.toHaveBeenCalled();
+        expect(taskView.classList.contains('od-msg-menu-suppressed')).toBe(false);
+    });
+
+    test('点击卡片外部视为取消', () => {
+        const taskView = createTaskView();
+        const holder = mountMetaRow(taskView, 'assistant', 'a1');
+
+        clickElement(holder.querySelector('[data-action="regenerate"]') as Element);
+        const card = holder.querySelector('.od-msg-confirm-card');
+        expect(card).not.toBeNull();
+
+        mousedownOn(document.body);
+
+        expect(card?.classList.contains('od-msg-confirm-card--leaving')).toBe(true);
+        finishCardLeave(card);
+        expect(holder.querySelector('.od-msg-confirm-card')).toBeNull();
+        expect(rewindMock).not.toHaveBeenCalled();
+    });
+
+    test('按 Esc 视为取消', () => {
+        const taskView = createTaskView();
+        const holder = mountMetaRow(taskView, 'assistant', 'a1');
+
+        clickElement(holder.querySelector('[data-action="regenerate"]') as Element);
+        const card = holder.querySelector('.od-msg-confirm-card');
+        expect(card).not.toBeNull();
+
+        pressEscape();
+
+        expect(card?.classList.contains('od-msg-confirm-card--leaving')).toBe(true);
+        finishCardLeave(card);
+        expect(holder.querySelector('.od-msg-confirm-card')).toBeNull();
+        expect(rewindMock).not.toHaveBeenCalled();
+    });
+
+    test('非最后一条助手消息的"从这里继续对话"先确认再执行', async () => {
+        const taskView = createTaskView();
+        taskView._historyMessages = [
+            { role: 'user', message_id: 'u1', content: [{ type: 'text', text: '问题' }] },
+            { role: 'assistant', message_id: 'a1', content: [{ type: 'text', text: '回答' }] },
+            { role: 'user', message_id: 'u2', content: [{ type: 'text', text: '追问' }] }
+        ];
+        const holder = mountMetaRow(taskView, 'assistant', 'a1');
+
+        clickElement(holder.querySelector('[data-action="continue"]') as Element);
+        const card = holder.querySelector('.od-msg-confirm-card');
+        expect(card).not.toBeNull();
+        expect(continueMock).not.toHaveBeenCalled();
+
+        clickElement(card?.querySelector('[data-confirm-choice="continue"]') as Element);
+        finishCardLeave(card);
+        await flush();
+
+        expect(continueMock).toHaveBeenCalledWith('task-continue', 'a1');
+        expect(taskView.reload).toHaveBeenCalledTimes(1);
+    });
+
+    test('最后一条助手消息的"从这里继续对话"不弹确认直接执行', async () => {
+        const taskView = createTaskView();
+        taskView._historyMessages = [
+            { role: 'user', message_id: 'u1', content: [{ type: 'text', text: '问题' }] },
+            { role: 'assistant', message_id: 'a1', content: [{ type: 'text', text: '回答' }] }
+        ];
+        const holder = mountMetaRow(taskView, 'assistant', 'a1');
+
+        clickElement(holder.querySelector('[data-action="continue"]') as Element);
+
+        expect(holder.querySelector('.od-msg-confirm-card')).toBeNull();
+        await flush();
+        expect(continueMock).toHaveBeenCalledWith('task-continue', 'a1');
+    });
+
+    test('确认卡片打开期间触发它的工具栏常驻显示，取消后解除', () => {
+        const taskView = createTaskView();
+        const holder = mountMetaRow(taskView, 'assistant', 'a1');
+        const menu = holder.querySelector('.od-msg-hover-menu') as Element;
+
+        clickElement(holder.querySelector('[data-action="regenerate"]') as Element);
+        expect(menu.classList.contains('od-msg-hover-menu--confirm-open')).toBe(true);
+
+        const card = holder.querySelector('.od-msg-confirm-card');
+        clickElement(card?.querySelector('[data-confirm-choice="cancel"]') as Element);
+        expect(menu.classList.contains('od-msg-hover-menu--confirm-open')).toBe(false);
+        finishCardLeave(card);
+        expect(holder.querySelector('.od-msg-confirm-card')).toBeNull();
+    });
+
+    test('确认执行动作后也解除工具栏常驻显示', async () => {
+        const taskView = createTaskView();
+        const holder = mountMetaRow(taskView, 'assistant', 'a1');
+        const menu = holder.querySelector('.od-msg-hover-menu') as Element;
+
+        clickElement(holder.querySelector('[data-action="regenerate"]') as Element);
+        const card = holder.querySelector('.od-msg-confirm-card');
+        clickElement(card?.querySelector('[data-confirm-choice="continue"]') as Element);
+        finishCardLeave(card);
+        await flush();
+
+        expect(menu.classList.contains('od-msg-hover-menu--confirm-open')).toBe(false);
+    });
+
+    test('找不到 meta row 锚点时退回直接执行动作，不吞掉点击', async () => {
+        const taskView = createTaskView();
+        const holder = document.createElement('div');
+        holder.innerHTML =
+            '<button class="od-msg-action-btn" type="button" data-action="continue" data-message-id="a1">继续</button>';
+        taskView.appendChild(holder);
+
+        clickElement(holder.querySelector('[data-action="continue"]') as Element);
+        await flush();
+
+        expect(holder.querySelector('.od-msg-confirm-card')).toBeNull();
+        expect(continueMock).toHaveBeenCalledWith('task-continue', 'a1');
+        expect(taskView.reload).toHaveBeenCalledTimes(1);
+    });
+
+    test('历史整窗重绘前关闭确认卡片并摘掉全局监听', () => {
+        const taskView = createTaskView();
+        const history = document.createElement('div');
+        history.id = 'taskview-chat-history';
+        taskView.appendChild(history);
+        const holder = mountMetaRow(taskView, 'assistant', 'a1');
+
+        clickElement(holder.querySelector('[data-action="regenerate"]') as Element);
+        expect(taskView._msgConfirmCard).not.toBeNull();
+        expect(taskView._msgConfirmKeydownHandler).not.toBeNull();
+
+        taskView._renderInitialHistoryWindow([], {});
+
+        expect(taskView._msgConfirmCard).toBeNull();
+        expect(taskView._msgConfirmKeydownHandler).toBeNull();
+        expect(taskView._msgConfirmOutsideHandler).toBeNull();
+        expect(holder.querySelector('.od-msg-confirm-card')).toBeNull();
     });
 });

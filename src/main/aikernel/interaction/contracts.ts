@@ -67,7 +67,8 @@ export interface ExitPlanModeProvider {
     cancelCurrent?(): void;
 }
 
-export type PermissionDenyReason = 'user_denied' | 'timeout' | 'no_prompt_provider' | 'prompt_failed' | 'task_stopped';
+export type PermissionDenyReason =
+    'user_denied' | 'timeout' | 'no_prompt_provider' | 'prompt_failed' | 'task_stopped' | 'policy_denied';
 
 export interface PermissionUserResponse {
     decision: 'allow' | 'deny';
@@ -77,10 +78,4 @@ export interface PermissionUserResponse {
 }
 
 export type InteractionType = 'askUser' | 'exitPlanMode' | 'permission';
-export type InteractionTerminalStatus =
-    | 'accepted'
-    | 'superseded'
-    | 'timeout'
-    | 'cancelled'
-    | 'resolved'
-    | 'failed';
+export type InteractionTerminalStatus = 'accepted' | 'superseded' | 'timeout' | 'cancelled' | 'resolved' | 'failed';

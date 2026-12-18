@@ -1,7 +1,10 @@
+import os from 'os';
 import { z } from 'zod';
 import { BaseTool } from '../../../main/aikernel/tool';
 import { ToolCall } from '../../../main/aikernel/messages';
 import type {
+    PermissionCheckResult,
+    PermissionEnforcer,
     PermissionPromptContext,
     PermissionPromptProvider,
     PermissionRequest,
@@ -87,6 +90,67 @@ describe('permission prompt re-check against the current enforcer', () => {
         );
 
         expect(response.decision).toBe('allow');
+        expect(provider.prompts).toHaveLength(0);
+    });
+
+    test('re-checks with the new enforcer when the mode switches during the await', async () => {
+        const provider = new RecordingPromptProvider();
+        const task = await createTask(provider, 'task-switch-during-recheck');
+        const request: PermissionRequest = {
+            resourceType: 'file',
+            action: 'read',
+            resourcePath: '/outside-workspace/secret.txt'
+        };
+        let releaseCheck!: (results: PermissionCheckResult[]) => void;
+        const staleEnforcer: PermissionEnforcer = {
+            check: async (req) => ({ effect: 'ask', request: req }),
+            checkAll: async () => null,
+            checkAllDetailed: () =>
+                new Promise<PermissionCheckResult[]>((resolve) => {
+                    releaseCheck = resolve;
+                }),
+            addRule: async () => {},
+            removeRule: async () => {}
+        };
+        task.harnessContext.permission = staleEnforcer;
+
+        // 复核挂起期间用户切换到效率模式
+        const pending = promptPermissionBatchForTask(
+            task,
+            [request],
+            'readFile',
+            [],
+            new ToolCall(0, 'tc-switch', 'readFile', '{}')
+        );
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        await switchTaskToSolo(task, provider);
+        releaseCheck([{ effect: 'ask', request }]);
+
+        const response = await pending;
+        expect(response.decision).toBe('allow');
+        expect(provider.prompts).toHaveLength(0);
+    });
+
+    test('auto-denies without prompting when the current enforcer denies the request', async () => {
+        const provider = new RecordingPromptProvider();
+        const task = await createTask(provider, 'task-policy-deny');
+        const request: PermissionRequest = {
+            resourceType: 'file',
+            action: 'read',
+            resourcePath: `${os.homedir().replace(/\\/g, '/')}/.npmrc`
+        };
+
+        await switchTaskToSolo(task, provider);
+
+        const response = await promptPermissionBatchForTask(
+            task,
+            [request],
+            'executeZsh',
+            [],
+            new ToolCall(0, 'tc-deny', 'executeZsh', '{}')
+        );
+
+        expect(response).toEqual({ decision: 'deny', rememberScope: 'none', denyReason: 'policy_denied' });
         expect(provider.prompts).toHaveLength(0);
     });
 

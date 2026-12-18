@@ -22,12 +22,15 @@ import type {
     PermissionDenyReason
 } from '../../aikernel/interaction/contracts.js';
 import type {
+    PermissionEnforcer,
     PermissionPromptContext,
     PermissionPromptProvider,
+    PermissionRecheckOptions,
     PermissionRequest,
     PermissionTaskInfo,
     PermissionUserResponse
 } from '../../aikernel/security/permission.js';
+import { resolvePermissionRecheckResponse } from '../../aikernel/security/permission.js';
 import { GlobalState } from '../../aikernel/states/global.js';
 import { switchTaskMode } from '../../aikernel/task/mode.js';
 import { logger } from '../../utils/logger.js';
@@ -55,7 +58,8 @@ const VALID_DENY_REASONS = new Set<PermissionDenyReason>([
     'timeout',
     'no_prompt_provider',
     'prompt_failed',
-    'task_stopped'
+    'task_stopped',
+    'policy_denied'
 ]);
 const VALID_EXIT_PLAN_ACTIONS = new Set<ExitPlanModeAction>(['execute-standard', 'execute-solo', 'continue-editing']);
 
@@ -66,6 +70,9 @@ interface PendingPromptEntry<TResponse> {
     timer: ReturnType<typeof setTimeout>;
     fallback: TResponse;
     dismissChannel: string;
+    /** 权限请求的可匹配任务范围（taskId / sourceTaskId / parentTaskId） */
+    permissionMatchIds?: Set<string>;
+    permissionRequests?: PermissionRequest[];
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -213,6 +220,11 @@ export function createWebInteractionRuntime(
 
             const requestId = crypto.randomUUID();
             const taskId = taskInfo?.taskId ?? '';
+            const permissionMatchIds = new Set(
+                [taskInfo?.taskId, taskInfo?.sourceTaskId, taskInfo?.parentTaskId].filter(
+                    (id): id is string => typeof id === 'string' && id.length > 0
+                )
+            );
             return new Promise<PermissionUserResponse>((resolve) => {
                 const timer = setTimeout(() => {
                     settleEntry(pendingPermissions, requestId, {
@@ -228,7 +240,9 @@ export function createWebInteractionRuntime(
                     resolve,
                     timer,
                     fallback: { decision: 'deny', rememberScope: 'none', denyReason: 'task_stopped' },
-                    dismissChannel: 'permission:dismiss'
+                    dismissChannel: 'permission:dismiss',
+                    permissionMatchIds,
+                    permissionRequests: requests
                 });
 
                 channel.broadcast('permission:request', requestId, {
@@ -255,8 +269,41 @@ export function createWebInteractionRuntime(
         cancelTaskPrompts(taskIds: string[]): void {
             const targetIds = new Set(taskIds);
             for (const [requestId, entry] of [...pendingPermissions.entries()]) {
-                if (targetIds.has(entry.taskId)) {
+                const matched =
+                    targetIds.has(entry.taskId) ||
+                    (entry.permissionMatchIds ? [...entry.permissionMatchIds].some((id) => targetIds.has(id)) : false);
+                if (matched) {
                     settleEntry(pendingPermissions, requestId, entry.fallback);
+                }
+            }
+        },
+
+        async notifyPermissionRulesChanged(
+            enforcer: PermissionEnforcer,
+            taskIds?: string[],
+            options?: PermissionRecheckOptions
+        ): Promise<void> {
+            if (disposed) return;
+            const ids = taskIds ? new Set(taskIds) : null;
+            for (const [requestId, entry] of [...pendingPermissions.entries()]) {
+                if (ids) {
+                    const matched = entry.permissionMatchIds
+                        ? [...entry.permissionMatchIds].some((id) => ids.has(id))
+                        : false;
+                    if (!matched) continue;
+                }
+                const requests = entry.permissionRequests;
+                if (!requests) continue;
+                try {
+                    // 等待期间请求可能已被用户应答/取消：以当前待处理表为准，避免二次结算
+                    const remaining = await enforcer.checkAllDetailed(requests);
+                    if (!pendingPermissions.has(requestId)) continue;
+                    const resolution = resolvePermissionRecheckResponse(remaining, options);
+                    if (resolution) {
+                        settleEntry(pendingPermissions, requestId, resolution);
+                    }
+                } catch (err) {
+                    logger.warn(`Web permission prompt re-check failed: ${err}`);
                 }
             }
         }

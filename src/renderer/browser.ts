@@ -45,8 +45,6 @@ import {
     renderBrowserCertificateIndicator,
     showBrowserCertificateWarning
 } from './components/browserCertificateWarning.js';
-// 注册 <content-loading-view> 加载中组件，用于页面加载反馈
-import './components/loading.js';
 
 export type { BrowserState, TabInfo };
 
@@ -57,8 +55,8 @@ export interface BrowserRestoreState {
 
 const HOME_PAGE = 'about:blank';
 const fallbackT = createRendererTranslator();
-// 页面加载指示器的延迟显示时间：快速加载的页面不闪烁 loading 遮罩
-const LOADING_OVERLAY_DELAY_MS = 300;
+// 页面加载进度条的延迟显示时间：快速加载的页面不闪烁进度条
+const LOADING_BAR_DELAY_MS = 300;
 
 function browserT(key: string, params?: Record<string, string | number>): string {
     const runtimeTranslator = (window as any).__odT;
@@ -173,9 +171,6 @@ export class EmbeddedBrowser extends BrowserInstance {
             if (this.urlInput) this.urlInput.placeholder = translate('renderer.browser.task.address');
             const label = container.querySelector('.bw-exit-preview-label');
             if (label) label.textContent = translate('renderer.browser.exitPreview');
-            container.querySelectorAll('content-loading-view').forEach((view) => {
-                view.setAttribute('data-message', translate('renderer.browser.loadingPage'));
-            });
             this.renderTabBar();
         };
         let locale = resolveRendererLocale();
@@ -521,18 +516,34 @@ export class EmbeddedBrowser extends BrowserInstance {
             .bw-webview {
                 width: 100%; height: 100%; border: none;
             }
-            .bw-loading-overlay {
+            /* TODO: 与浏览器应用（src/main/applications/browser/renderer/entry.ts 的 .wb-loading-bar）为同一套样式，后续抽到共享位置 */
+            .bw-loading-bar {
                 position: absolute; top: 0; left: 0;
-                width: 100%; height: 100%;
-                display: flex; align-items: center; justify-content: center;
-                background: #ffffff;
+                width: 100%; height: 2px;
+                overflow: hidden;
+                background: rgba(45, 143, 145, 0.08);
                 z-index: 10;
                 pointer-events: none;
-                animation: bw-loading-fade-in 0.2s ease;
+                animation: bw-loading-fade-in 0.15s ease;
+            }
+            .bw-loading-bar::after {
+                content: '';
+                position: absolute; top: 0; left: 0;
+                width: 34%; height: 100%;
+                background: linear-gradient(90deg, rgba(56, 148, 150, 0), #3f9aa0, #6fbfc0, #3f9aa0, rgba(56, 148, 150, 0));
+                animation: bw-loading-sweep 1.7s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
             }
             @keyframes bw-loading-fade-in {
                 from { opacity: 0; }
                 to { opacity: 1; }
+            }
+            @keyframes bw-loading-sweep {
+                from { transform: translateX(-100%); }
+                to { transform: translateX(390%); }
+            }
+            @media (prefers-reduced-motion: reduce) {
+                .bw-loading-bar { animation: none; }
+                .bw-loading-bar::after { animation: none; }
             }
             .bw-sep {
                 width: 1px; height: 14px;
@@ -649,8 +660,11 @@ export class EmbeddedBrowser extends BrowserInstance {
                 background: #1e1e1e !important;
                 box-shadow: inset 0 2px 6px rgba(0,0,0,0.3) !important;
             }
-            :host([data-theme="dark"]) .bw-loading-overlay {
-                background: #1e1e1e !important;
+            :host([data-theme="dark"]) .bw-loading-bar {
+                background: rgba(111, 191, 192, 0.14) !important;
+            }
+            :host([data-theme="dark"]) .bw-loading-bar::after {
+                background: linear-gradient(90deg, rgba(111, 191, 192, 0), #6fbfc0, #c2ecec, #6fbfc0, rgba(111, 191, 192, 0)) !important;
             }
             :host([data-theme="dark"]) .bw-sep {
                 background: rgba(255, 255, 255, 0.12) !important;
@@ -1306,9 +1320,9 @@ export class EmbeddedBrowser extends BrowserInstance {
         });
 
         // 慢加载页面在导航 commit 前会一直停留在旧页面上，这里在主框架导航
-        // 开始时显示加载中遮罩给出反馈。不用 did-start-loading：它对 iframe
+        // 开始时显示加载进度条给出反馈。不用 did-start-loading：它对 iframe
         // 等子框架加载也会触发，广告轮换等周期性子框架刷新会让已加载完的
-        // 页面反复闪现加载遮罩；同文档导航（pushState/hash）也不需要遮罩。
+        // 页面反复闪现进度条；同文档导航（pushState/hash）也不需要进度条。
         wv.addEventListener('did-start-navigation', (event: any) => {
             if (event.isMainFrame && !event.isInPlace) {
                 clearBrowserCertificateWarning(tab.wrapEl);
@@ -1362,7 +1376,7 @@ export class EmbeddedBrowser extends BrowserInstance {
         window.addEventListener('browser-webview-close-requested', onWebviewCloseRequested);
 
         wv.addEventListener('did-navigate', (event: any) => {
-            // 导航 commit 后页面内容已开始渲染，立即撤掉加载遮罩，
+            // 导航 commit 后页面内容已开始渲染，立即撤掉加载进度条，
             // 避免把已经显示出来的部分内容盖住（did-stop-loading 要等全部资源完成）
             this.hideTabLoading(tab);
             // 成功导航时清除错误状态
@@ -1381,7 +1395,7 @@ export class EmbeddedBrowser extends BrowserInstance {
         });
 
         wv.addEventListener('did-navigate-in-page', (event: any) => {
-            // 页内导航发生在已渲染的文档内，同样立即撤掉加载遮罩
+            // 页内导航发生在已渲染的文档内，同样立即撤掉加载进度条
             this.hideTabLoading(tab);
             tab.url = event.url;
             if (tab.id === this.activeTabId) this.syncUrlBar();
@@ -1477,7 +1491,7 @@ export class EmbeddedBrowser extends BrowserInstance {
             const { errorCode, errorDescription, validatedURL, isMainFrame } = event;
             // 忽略子资源加载失败和非真正的错误
             if (!isMainFrame) return;
-            // 无论何种失败（含 ERR_ABORTED 主动中断），加载都不会再 commit，撤掉遮罩
+            // 无论何种失败（含 ERR_ABORTED 主动中断），加载都不会再 commit，撤掉进度条
             this.hideTabLoading(tab);
             if (errorCode === -3) return; // ERR_ABORTED：用户主动导航中断
 
@@ -1534,31 +1548,31 @@ export class EmbeddedBrowser extends BrowserInstance {
     }
 
     /**
-     * 延迟显示加载中遮罩：加载开始后 LOADING_OVERLAY_DELAY_MS 内完成的
-     * 页面不会闪烁遮罩，慢页面则会在旧内容上叠加明确的加载反馈。
+     * 延迟显示加载进度条：加载开始后 LOADING_BAR_DELAY_MS 内完成的页面
+     * 不会闪烁进度条，慢页面则在页面顶端显示动画进度条给出反馈。
      */
     private showTabLoading(tab: BrowserTab): void {
         if (tab.loadingTimer != null) return;
         tab.loadingTimer = setTimeout(() => {
             tab.loadingTimer = null;
             const wrap = tab.wrapEl;
-            if (!wrap || wrap.querySelector('.bw-loading-overlay')) return;
-            const overlay = document.createElement('div');
-            overlay.className = 'bw-loading-overlay';
-            const loadingView = document.createElement('content-loading-view');
-            loadingView.setAttribute('data-message', browserT('renderer.browser.loadingPage'));
-            overlay.appendChild(loadingView);
-            wrap.appendChild(overlay);
-        }, LOADING_OVERLAY_DELAY_MS);
+            if (!wrap || wrap.querySelector('.bw-loading-bar')) return;
+            const bar = document.createElement('div');
+            bar.className = 'bw-loading-bar';
+            bar.setAttribute('aria-hidden', 'true');
+            wrap.appendChild(bar);
+            wrap.setAttribute('aria-busy', 'true');
+        }, LOADING_BAR_DELAY_MS);
     }
 
-    /** 取消未触发的加载遮罩定时器并移除已显示的遮罩 */
+    /** 取消未触发的加载进度条定时器并移除已显示的进度条 */
     private hideTabLoading(tab: BrowserTab): void {
         if (tab.loadingTimer != null) {
             clearTimeout(tab.loadingTimer);
             tab.loadingTimer = null;
         }
-        tab.wrapEl?.querySelector('.bw-loading-overlay')?.remove();
+        tab.wrapEl?.querySelector('.bw-loading-bar')?.remove();
+        tab.wrapEl?.removeAttribute('aria-busy');
     }
 
     /**

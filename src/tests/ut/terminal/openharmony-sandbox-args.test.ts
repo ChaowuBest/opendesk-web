@@ -35,8 +35,13 @@ jest.unstable_mockModule('../../../main/applications/terminal/sandboxes/resolve-
     resolveOpenHarmonySandboxLibrary: () => '/data/app/libdynobox.so'
 }));
 
+let hostTmpWritable = true;
 const fsMock = {
     existsSync: (p: unknown) => typeof p === 'string' && String(p).includes('workspace'),
+    accessSync: (p: unknown) => {
+        if (p === '/tmp' && !hostTmpWritable) throw new Error('EACCES');
+    },
+    constants: { W_OK: 2 },
     mkdirSync: () => undefined,
     writeFileSync: () => undefined,
     chmodSync: () => undefined,
@@ -50,10 +55,45 @@ const { prepareOpenHarmonySandbox } =
 describe('prepareOpenHarmonySandbox 回收站参数（统一协议）', () => {
     const originalPlatform = process.platform;
     beforeEach(() => {
+        hostTmpWritable = true;
         Object.defineProperty(process, 'platform', { value: 'openharmony', configurable: true });
     });
     afterEach(() => {
         Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+    });
+    test('宿主 /tmp 可写：不使用 --tmp 重映射（保持 /tmp 真实路径）', async () => {
+        const launch = await prepareOpenHarmonySandbox({
+            shellPath: '/usr/bin/zsh',
+            shellArgs: ['-c', 'pwd'],
+            command: 'pwd',
+            cwd: '/storage/Users/currentUser/workspace',
+            taskState: {
+                task_id: 'task_oh_tmp_01',
+                harnessContext: { permission: { getRules: () => undefined } },
+                getWorkspace: () => '/storage/Users/currentUser/workspace'
+            } as any
+        });
+        const args = launch!.args;
+        expect(args).not.toContain('--tmp');
+        expect(args).not.toContain('/tmp/od-temp');
+    });
+    test('宿主 /tmp 不可写：回退 --tmp 映射到应用沙箱临时目录', async () => {
+        hostTmpWritable = false;
+        const launch = await prepareOpenHarmonySandbox({
+            shellPath: '/usr/bin/zsh',
+            shellArgs: ['-c', 'pwd'],
+            command: 'pwd',
+            cwd: '/storage/Users/currentUser/workspace',
+            taskState: {
+                task_id: 'task_oh_tmp_02',
+                harnessContext: { permission: { getRules: () => undefined } },
+                getWorkspace: () => '/storage/Users/currentUser/workspace'
+            } as any
+        });
+        const args = launch!.args;
+        const tmpIdx = args.indexOf('--tmp');
+        expect(tmpIdx).toBeGreaterThan(0);
+        expect(args[tmpIdx + 1]).toBe('/tmp/od-temp');
     });
     test('deleteToTrash+trashDir：只传 --del-to-trash + --trash-dir，不传旧 --trash 双参数', async () => {
         const launch = await prepareOpenHarmonySandbox({

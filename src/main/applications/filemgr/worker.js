@@ -1543,6 +1543,7 @@ class FileManagerWorker extends BaseWorker {
                 for (const root of allowed.keys())
                     if (storage.scannerState.roots[root] && !healthy.includes(root)) healthy.push(root);
             if (storage.mode !== previousMode) void this._emitStatusChanged('mode');
+            else if (embeddingToken !== null) void this._emitStatusChanged('embedding-config');
             await this._detachRemovedRoots(previousConfig, target, { storage, isCurrent, roots: oldRoots });
             if (!isCurrent()) return;
             const missing = {};
@@ -1711,7 +1712,9 @@ class FileManagerWorker extends BaseWorker {
                     throw error;
                 }
                 if (seq !== this._initSeq || this.storage !== storage) return;
-                if (storage.mode !== previousMode) void this._emitStatusChanged('mode');
+                // 即使模式未变（如已是 base-only，仅默认嵌入模型被清空），告警/状态上下文也会变化，
+                // 必须推送新快照，否则界面会继续显示旧的模式与告警。
+                void this._emitStatusChanged(storage.mode !== previousMode ? 'mode' : 'embedding-config');
                 clearPendingEmbeddingConfig();
                 for (const scanner of this.scanners.values())
                     scanner.requestImmediateScan?.(this.taskQueue, { allowPendingControl: true });

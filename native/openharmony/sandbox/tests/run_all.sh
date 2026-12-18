@@ -149,6 +149,7 @@ T app "$SRC/public/w1.txt" "-more"                      >/dev/null; check "appen
 T cat_eq "$SRC/public/w1.txt" "written-more"            >/dev/null; check "append content" $?
 T trunc "$SRC/public/w1.txt"                            >/dev/null; check "truncate allow" $?
 T oexcl_fail "$SRC/public/w1.txt"                       >/dev/null; check "O_EXCL conflict semantics" $?
+T openat_empty_fail "$SRC/public"                       >/dev/null; check "openat(dirfd, empty) still ENOENT" $?
 
 echo "== functional: delete/rename/mkdir =="
 T wr "$SRC/public/del.txt" "x"                          >/dev/null
@@ -231,6 +232,20 @@ check "4 threads x 25 appends + private files" $?
 echo "== advanced: dlopen / mmap exec =="
 T spawn "$ROOT/build/t_dlopen" "$SRC/public/libhello.so" ok >/dev/null; check "dlopen allowed .so" $?
 T spawn "$ROOT/build/t_dlopen" "$SRC/docs/readme.txt" fail  >/dev/null; check "dlopen non-library denied" $?
+# --tmp 映射回归（NNRt/NPU 事故）：映射激活时 dlopen(soname) 必须仍按 ld.so
+# 搜索路径解析。xpath 曾把映射模式下的所有路径替换成解析后的绝对路径
+# （cwd 下不存在的文件），soname 加载随之失败。
+TMPMAP="$WORK/tmpmap"
+mkdir -p "$TMPMAP" "$SRC/public/emptydir"
+LD_LIBRARY_PATH="$SRC/public" "$B" run --policy "$POL" --log "$LOG" --tmp "$TMPMAP" \
+    --cwd "$SRC/public/emptydir" -- "$ROOT/build/t_dlopen" libhello.so ok >/dev/null 2>&1
+check "dlopen(soname) under --tmp mapping resolves via LD_LIBRARY_PATH" $?
+# 映射区本身的读写仍必须落点正确（/tmp 虚拟路径 -> TMPMAP）
+"$B" run --policy "$POL" --log "$LOG" --tmp "$TMPMAP" -- \
+    "$PROBE" wr /tmp/tmpmap-probe.txt mapped >/dev/null 2>&1
+rc=$?
+{ [ "$rc" = 0 ] && [ -f "$TMPMAP/tmpmap-probe.txt" ]; } && rc=0 || rc=1
+check "--tmp mapping still redirects /tmp writes into mapped dir" "$rc"
 # mmap PROT_EXEC follows the CURRENT policy on the fd's path:
 #  - public is all-allow  -> allowed (JIT-style read-then-exec works)
 #  - docs is read-only    -> denied (EPERM)

@@ -340,6 +340,31 @@ export interface PermissionPromptContext {
     input?: Record<string, unknown>;
 }
 
+export interface PermissionRecheckOptions {
+    /**
+     * 当前任务模式不提供交互（如效率模式/无限制模式）：重评后仍未放通的请求
+     * 不应继续挂着等待用户点击，而是直接按拒绝收尾并关闭弹窗。
+     */
+    nonInteractive?: boolean;
+}
+
+/**
+ * 权限引擎复评后的自动收尾判定：全部放通返回 allow；已明确拒绝或切到非交互模式后
+ * 仍未放通返回 policy_denied 拒绝；仍为 ask 返回 null，继续展示/等待用户确认。
+ */
+export function resolvePermissionRecheckResponse(
+    results: PermissionCheckResult[],
+    options?: PermissionRecheckOptions
+): PermissionUserResponse | null {
+    if (results.length === 0) {
+        return { decision: 'allow', rememberScope: 'none' };
+    }
+    if (options?.nonInteractive || results.some((result) => result.effect === 'deny')) {
+        return { decision: 'deny', rememberScope: 'none', denyReason: 'policy_denied' };
+    }
+    return null;
+}
+
 /**
  * 权限确认回调接口。
  * TUI 和 Electron 各自实现此接口来展示权限确认 UI。
@@ -364,10 +389,16 @@ export interface PermissionPromptProvider {
     ): Promise<PermissionUserResponse>;
 
     /**
-     * Called after a task writes a persistent permission rule. Providers with
-     * queues can re-check pending requests and auto-resolve newly allowed items.
+     * Called after a task writes a persistent permission rule or changes mode.
+     * Providers with queues re-check pending requests: newly allowed items resolve
+     * as allow, items denied by the new enforcer (or still blocked in a
+     * non-interactive mode) resolve as deny so their prompt is dismissed.
      */
-    notifyPermissionRulesChanged?(enforcer: PermissionEnforcer, taskIds?: string[]): Promise<void> | void;
+    notifyPermissionRulesChanged?(
+        enforcer: PermissionEnforcer,
+        taskIds?: string[],
+        options?: PermissionRecheckOptions
+    ): Promise<void> | void;
 
     /**
      * Cancel pending prompts associated with stopped or removed tasks.

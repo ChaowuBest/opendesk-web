@@ -4,6 +4,9 @@ import { parseHTML } from 'linkedom';
 import { createRendererTranslator } from '../../../renderer/locale.ts';
 import { enUs } from '../../../locale/en-us.ts';
 import { zhCn } from '../../../locale/zh-cn.ts';
+import { declaration, ruleBody } from './cssRules.js';
+
+const settingPanelCss = readFileSync(new URL('../../../renderer/styles/settingpanel.css', import.meta.url), 'utf8');
 
 describe('setting-panel tabs', () => {
     let window: any;
@@ -202,9 +205,10 @@ describe('setting-panel tabs', () => {
 
         panel._switchTab('security');
         expect(content?.querySelector(visibleHost)?.querySelector('iframe')).not.toBeNull();
-        expect(panel.querySelector('style')?.textContent).toContain(
-            `.sp-scroll-content:has(> ${visibleHost}) { position: relative; padding: 0; overflow: hidden; }`
-        );
+        const body = ruleBody(settingPanelCss, `.sp-scroll-content:has(> ${visibleHost})`);
+        expect(declaration(body, 'position')).toBe('relative');
+        expect(declaration(body, 'padding')).toBe('0');
+        expect(declaration(body, 'overflow')).toBe('hidden');
 
         panel._switchTab('general');
         expect(content?.querySelector(visibleHost)).toBeNull();
