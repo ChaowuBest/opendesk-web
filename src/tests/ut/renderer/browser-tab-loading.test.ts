@@ -114,26 +114,27 @@ describe('embedded browser (task-level tab) loading feedback', () => {
         return event;
     }
 
-    test('slow navigation shows a loading overlay until loading stops', () => {
+    test('slow navigation shows a loading bar until loading stops', () => {
         const browser = createBrowser();
         const tab = browser.tabs[0];
         stubWebview(tab.webview);
 
         tab.webview.dispatchEvent(mainFrameNav());
-        expect(tab.wrapEl.querySelector('.bw-loading-overlay')).toBeNull();
+        expect(tab.wrapEl.querySelector('.bw-loading-bar')).toBeNull();
 
         jest.advanceTimersByTime(400);
-        const overlay = tab.wrapEl.querySelector('.bw-loading-overlay');
-        expect(overlay).not.toBeNull();
-        const loadingEl = overlay.querySelector('content-loading-view');
-        expect(loadingEl).not.toBeNull();
-        expect(loadingEl.getAttribute('data-message')).toBe('正在加载页面...');
+        const bar = tab.wrapEl.querySelector('.bw-loading-bar');
+        expect(bar).not.toBeNull();
+        expect(bar.childElementCount).toBe(0);
+        expect(bar.getAttribute('aria-hidden')).toBe('true');
+        expect(tab.wrapEl.getAttribute('aria-busy')).toBe('true');
 
         tab.webview.dispatchEvent(new CustomEvent('did-stop-loading'));
-        expect(tab.wrapEl.querySelector('.bw-loading-overlay')).toBeNull();
+        expect(tab.wrapEl.querySelector('.bw-loading-bar')).toBeNull();
+        expect(tab.wrapEl.getAttribute('aria-busy')).toBeNull();
     });
 
-    test('fast navigation does not flash the loading overlay', () => {
+    test('fast navigation does not flash the loading bar', () => {
         const browser = createBrowser();
         const tab = browser.tabs[0];
         stubWebview(tab.webview);
@@ -142,10 +143,10 @@ describe('embedded browser (task-level tab) loading feedback', () => {
         tab.webview.dispatchEvent(new CustomEvent('did-stop-loading'));
         jest.advanceTimersByTime(400);
 
-        expect(tab.wrapEl.querySelector('.bw-loading-overlay')).toBeNull();
+        expect(tab.wrapEl.querySelector('.bw-loading-bar')).toBeNull();
     });
 
-    test('destroy clears any pending loading overlay timer', () => {
+    test('destroy clears any pending loading bar timer', () => {
         const browser = createBrowser();
         const tab = browser.tabs[0];
         stubWebview(tab.webview);
@@ -154,37 +155,37 @@ describe('embedded browser (task-level tab) loading feedback', () => {
         browser.destroy();
         jest.advanceTimersByTime(400);
 
-        expect(document.querySelector('.bw-loading-overlay')).toBeNull();
+        expect(document.querySelector('.bw-loading-bar')).toBeNull();
     });
 
-    test('overlay clears as soon as navigation commits even while the page keeps loading', () => {
+    test('bar clears as soon as navigation commits even while the page keeps loading', () => {
         const browser = createBrowser();
         const tab = browser.tabs[0];
         stubWebview(tab.webview);
 
         tab.webview.dispatchEvent(mainFrameNav());
         jest.advanceTimersByTime(400);
-        expect(tab.wrapEl.querySelector('.bw-loading-overlay')).not.toBeNull();
+        expect(tab.wrapEl.querySelector('.bw-loading-bar')).not.toBeNull();
 
-        // 页面 commit：内容已开始渲染，遮罩必须立即消失
+        // 页面 commit：内容已开始渲染，进度条必须立即消失
         const navEvent = new window.Event('did-navigate');
         (navEvent as any).url = 'https://example.com/';
         tab.webview.dispatchEvent(navEvent);
-        expect(tab.wrapEl.querySelector('.bw-loading-overlay')).toBeNull();
+        expect(tab.wrapEl.querySelector('.bw-loading-bar')).toBeNull();
 
-        // commit 后资源仍在加载，遮罩不应再次出现
+        // commit 后资源仍在加载，进度条不应再次出现
         jest.advanceTimersByTime(2000);
-        expect(tab.wrapEl.querySelector('.bw-loading-overlay')).toBeNull();
+        expect(tab.wrapEl.querySelector('.bw-loading-bar')).toBeNull();
     });
 
-    test('failed main-frame load clears the overlay', () => {
+    test('failed main-frame load clears the bar', () => {
         const browser = createBrowser();
         const tab = browser.tabs[0];
         stubWebview(tab.webview);
 
         tab.webview.dispatchEvent(mainFrameNav());
         jest.advanceTimersByTime(400);
-        expect(tab.wrapEl.querySelector('.bw-loading-overlay')).not.toBeNull();
+        expect(tab.wrapEl.querySelector('.bw-loading-bar')).not.toBeNull();
 
         const failEvent = new window.Event('did-fail-load');
         (failEvent as any).errorCode = -105;
@@ -192,7 +193,7 @@ describe('embedded browser (task-level tab) loading feedback', () => {
         (failEvent as any).validatedURL = 'https://example.com/';
         (failEvent as any).isMainFrame = true;
         tab.webview.dispatchEvent(failEvent);
-        expect(tab.wrapEl.querySelector('.bw-loading-overlay')).toBeNull();
+        expect(tab.wrapEl.querySelector('.bw-loading-bar')).toBeNull();
     });
 
     test.each([
@@ -267,24 +268,24 @@ describe('embedded browser (task-level tab) loading feedback', () => {
         }
     });
 
-    test('subframe navigation does not flash the loading overlay', () => {
+    test('subframe navigation does not flash the loading bar', () => {
         const browser = createBrowser();
         const tab = browser.tabs[0];
         stubWebview(tab.webview);
 
-        // 已加载完的页面上 iframe 轮换刷新不应让遮罩反复闪现
+        // 已加载完的页面上 iframe 轮换刷新不应让进度条反复闪现
         tab.webview.dispatchEvent(subFrameNav());
         jest.advanceTimersByTime(400);
-        expect(tab.wrapEl.querySelector('.bw-loading-overlay')).toBeNull();
+        expect(tab.wrapEl.querySelector('.bw-loading-bar')).toBeNull();
     });
 
-    test('same-document navigation does not trigger the loading overlay', () => {
+    test('same-document navigation does not trigger the loading bar', () => {
         const browser = createBrowser();
         const tab = browser.tabs[0];
         stubWebview(tab.webview);
 
         tab.webview.dispatchEvent(inPlaceNav());
         jest.advanceTimersByTime(400);
-        expect(tab.wrapEl.querySelector('.bw-loading-overlay')).toBeNull();
+        expect(tab.wrapEl.querySelector('.bw-loading-bar')).toBeNull();
     });
 });

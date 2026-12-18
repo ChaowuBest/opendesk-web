@@ -2840,8 +2840,6 @@
     "renderer.browser.history.search": "Поиск по истории…",
     "renderer.browser.history.title": "История",
     "renderer.browser.internal.pageNotFound": "Страница не найдена",
-    "renderer.browser.loading": "Загрузка страницы…",
-    "renderer.browser.loadingPage": "Загрузка страницы…",
     "renderer.browser.menu.clearData": "Очистить данные браузера",
     "renderer.browser.menu.debug": "Отладка",
     "renderer.browser.menu.devtools": "Инструменты разработчика",

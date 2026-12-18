@@ -244,7 +244,6 @@ export const enUs: Record<string, string> = {
 
     // ========== Renderer：标签页 / 内部页 / 新标签页 ==========
     'renderer.browser.tab.loadFailedSuffix': ' - Load failed',
-    'renderer.browser.loading': 'Loading page...',
     'renderer.browser.internal.pageNotFound': 'Page Not Found',
     'renderer.browser.newtab.searchPlaceholder': 'Search or enter address...',
     'renderer.browser.newtab.topSites': 'Top sites',

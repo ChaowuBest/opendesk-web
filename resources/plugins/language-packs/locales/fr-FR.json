@@ -2840,8 +2840,6 @@
     "renderer.browser.history.search": "Rechercher dans l'historique...",
     "renderer.browser.history.title": "Historique",
     "renderer.browser.internal.pageNotFound": "Page introuvable",
-    "renderer.browser.loading": "Chargement de la page...",
-    "renderer.browser.loadingPage": "Chargement de la page...",
     "renderer.browser.menu.clearData": "Supprimer les données de navigation",
     "renderer.browser.menu.debug": "Débogage",
     "renderer.browser.menu.devtools": "Outils de développement",

@@ -2844,8 +2844,6 @@
     "renderer.browser.history.search": "Buscar en el historial...",
     "renderer.browser.history.title": "Historial",
     "renderer.browser.internal.pageNotFound": "No se encontró la página",
-    "renderer.browser.loading": "Cargando la página...",
-    "renderer.browser.loadingPage": "Cargando la página...",
     "renderer.browser.menu.clearData": "Borrar datos de navegación",
     "renderer.browser.menu.debug": "Depurar",
     "renderer.browser.menu.devtools": "Herramientas para desarrolladores",

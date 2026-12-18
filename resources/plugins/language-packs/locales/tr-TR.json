@@ -2840,8 +2840,6 @@
     "renderer.browser.history.search": "Geçmişte ara...",
     "renderer.browser.history.title": "Geçmiş",
     "renderer.browser.internal.pageNotFound": "Sayfa Bulunamadı",
-    "renderer.browser.loading": "Sayfa yükleniyor...",
-    "renderer.browser.loadingPage": "Sayfa yükleniyor...",
     "renderer.browser.menu.clearData": "Gezinme verilerini sil",
     "renderer.browser.menu.debug": "Hata Ayıklama",
     "renderer.browser.menu.devtools": "Geliştirici Araçları",

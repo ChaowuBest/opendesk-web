@@ -2840,8 +2840,6 @@
     "renderer.browser.history.search": "Cari riwayat...",
     "renderer.browser.history.title": "Riwayat",
     "renderer.browser.internal.pageNotFound": "Halaman Tidak Ditemukan",
-    "renderer.browser.loading": "Memuat halaman...",
-    "renderer.browser.loadingPage": "Memuat halaman...",
     "renderer.browser.menu.clearData": "Hapus data penjelajahan",
     "renderer.browser.menu.debug": "Debug",
     "renderer.browser.menu.devtools": "Alat pengembang",

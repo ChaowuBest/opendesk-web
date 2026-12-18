@@ -2885,8 +2885,6 @@
     "renderer.browser.history.search": "기록 검색…",
     "renderer.browser.history.title": "기록",
     "renderer.browser.internal.pageNotFound": "페이지를 찾을 수 없음",
-    "renderer.browser.loading": "페이지를 불러오는 중…",
-    "renderer.browser.loadingPage": "페이지를 불러오는 중…",
     "renderer.browser.menu.clearData": "브라우징 데이터 지우기",
     "renderer.browser.menu.debug": "디버그",
     "renderer.browser.menu.devtools": "개발자 도구",

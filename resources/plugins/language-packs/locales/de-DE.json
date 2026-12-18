@@ -2840,8 +2840,6 @@
     "renderer.browser.history.search": "Verlauf durchsuchen...",
     "renderer.browser.history.title": "Verlauf",
     "renderer.browser.internal.pageNotFound": "Seite nicht gefunden",
-    "renderer.browser.loading": "Seite wird geladen...",
-    "renderer.browser.loadingPage": "Seite wird geladen...",
     "renderer.browser.menu.clearData": "Browserdaten löschen",
     "renderer.browser.menu.debug": "Debug",
     "renderer.browser.menu.devtools": "Entwicklertools",
