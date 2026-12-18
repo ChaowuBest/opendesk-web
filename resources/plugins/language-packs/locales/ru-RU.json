@@ -5920,6 +5920,7 @@
     "renderer.note.sort.label": "Сортировка",
     "renderer.officeSplit.enter": "Разделить на верхнюю и нижнюю панели",
     "renderer.officeSplit.exit": "Отключить разделение экрана",
+    "renderer.officeSplit.swap": "Поменять верхнюю и нижнюю панели местами",
     "renderer.panelFullscreen.enter": "Полный экран",
     "renderer.panelFullscreen.exit": "Выйти из полноэкранного режима",
     "renderer.sidebar.taskViewLabel": "Группировка задач",

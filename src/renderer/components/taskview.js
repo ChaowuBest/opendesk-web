@@ -6585,7 +6585,7 @@ class TaskView extends HTMLElement {
 
     /**
      * 处理聊天区域中 [data-open-editor] 元素的点击事件。
-     * 已分屏的 Office 文档在下栏切换，其他文件在工作空间编辑器打开。
+     * 已分屏的 Office 文档在原分屏区域切换，其他文件在工作空间编辑器打开。
      */
     _handleEditorOpenClick(e) {
         const target = e.target.closest('[data-open-editor]');
@@ -6685,7 +6685,7 @@ class TaskView extends HTMLElement {
 
     /**
      * 处理聊天区域中 [data-open-preview] 元素的点击事件。
-     * 已分屏的 Office 文档在下栏切换，其他文件在工作空间预览。
+     * 已分屏的 Office 文档在原分屏区域切换，其他文件在工作空间预览。
      */
     _handlePreviewOpenClick(e) {
         const target = e.target.closest('[data-open-preview]');

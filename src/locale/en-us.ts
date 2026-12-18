@@ -3347,6 +3347,7 @@ export const enUs: Record<string, string> = {
     'renderer.fileExplorer.fullscreen': 'Fullscreen file list',
     'renderer.officeSplit.enter': 'Split top and bottom',
     'renderer.officeSplit.exit': 'Exit split view',
+    'renderer.officeSplit.swap': 'Swap top and bottom panes',
     'renderer.panelFullscreen.enter': 'Fullscreen',
     'renderer.panelFullscreen.exit': 'Exit fullscreen',
     'renderer.fileExplorer.viewMode': 'View mode',

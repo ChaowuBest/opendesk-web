@@ -5920,6 +5920,7 @@
     "renderer.note.sort.label": "並べ替え",
     "renderer.officeSplit.enter": "上下に分割",
     "renderer.officeSplit.exit": "上下分割を解除",
+    "renderer.officeSplit.swap": "上下を入れ替える",
     "renderer.panelFullscreen.enter": "全画面表示",
     "renderer.panelFullscreen.exit": "全画面表示を終了",
     "renderer.sidebar.taskViewLabel": "タスクのグループ化",

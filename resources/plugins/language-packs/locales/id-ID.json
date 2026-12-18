@@ -5920,6 +5920,7 @@
     "renderer.note.sort.label": "Urutkan menurut",
     "renderer.officeSplit.enter": "Bagi layar atas dan bawah",
     "renderer.officeSplit.exit": "Keluar dari tampilan terbagi",
+    "renderer.officeSplit.swap": "Tukar panel atas dan bawah",
     "renderer.panelFullscreen.enter": "Layar penuh",
     "renderer.panelFullscreen.exit": "Keluar dari layar penuh",
     "renderer.sidebar.taskViewLabel": "Pengelompokan tugas",

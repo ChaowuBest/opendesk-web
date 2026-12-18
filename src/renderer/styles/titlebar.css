@@ -1,10 +1,14 @@
+:root {
+    --od-titlebar-height: 32px;
+}
+
 /* 负责拖拽的隐形层 */
 .drag-overlay {
     position: fixed;
     top: 0;
     left: 0;
     right: 0;
-    height: 32px;
+    height: var(--od-titlebar-height);
 
     /* 关键：设置为拖拽区域 */
     -webkit-app-region: drag;
