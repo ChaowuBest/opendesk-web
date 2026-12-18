@@ -280,7 +280,8 @@ class TaskArtifacts extends HTMLElement {
         this._fileExplorer.onWorkspaceFocusLayoutChange = (state) => {
             const returning = this.hasAttribute('data-office-split') && state.active;
             this._workspaceFocusLayoutState = state;
-            this.toggleAttribute('data-office-split', !!state.officeSplit);
+            if (!state.officeSplit) this.removeAttribute('data-office-split');
+            else if (this.dataset.officeSplit !== state.officeSplit) this.dataset.officeSplit = state.officeSplit;
             if (returning) {
                 this.dispatchEvent(new CustomEvent('office-return-to-sidebar', { bubbles: true }));
                 if (this._activeTab !== 'workspace') this._switchTab('workspace');
@@ -1940,7 +1941,7 @@ class TaskArtifacts extends HTMLElement {
                 display: none;
             }
 
-            /* Leave the split preview visible when the upper sidebar shows a different tab. */
+            /* Leave the split preview visible when the sidebar shows a different tab. */
             :host([data-office-split]) [data-inactive-workspace] {
                 display: contents !important;
             }
