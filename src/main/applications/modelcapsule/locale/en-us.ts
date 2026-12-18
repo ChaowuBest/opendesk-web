@@ -32,7 +32,6 @@ export const enUs: Record<string, string> = {
 
     // Renderer
     'renderer.modelcapsule.title': 'Local Models',
-    'renderer.modelcapsule.subtitle': 'On-device model capsule management',
     'renderer.modelcapsule.summary': '${installed} / ${total} models installed',
     'renderer.modelcapsule.searchPlaceholder': 'Search model name, ID, description or tag',
     'renderer.modelcapsule.refresh': 'Refresh',
@@ -42,7 +41,6 @@ export const enUs: Record<string, string> = {
     'renderer.modelcapsule.service.idle': 'Local model service is not running',
     'renderer.modelcapsule.service.downloading': 'Downloading the capsule runtime…',
     'renderer.modelcapsule.service.starting': 'Starting the local model service…',
-    'renderer.modelcapsule.service.ready': 'Local model service is ready',
     'renderer.modelcapsule.service.errorTitle': 'Failed to start the local model service',
     'renderer.modelcapsule.serviceSwitch': 'Local model service',
     'renderer.modelcapsule.serviceSwitchTitle': 'Turn the whole local model service system on or off',
@@ -54,7 +52,6 @@ export const enUs: Record<string, string> = {
     'renderer.modelcapsule.toast.enableFailed': 'Failed to enable local model service: ${message}',
     'renderer.modelcapsule.toast.toggleFailed': 'Failed to toggle local model service switch: ${message}',
     'renderer.modelcapsule.toast.defaultSuccess': '${name} is now the default model',
-    'renderer.modelcapsule.service.port': 'Port ${port}',
     'renderer.modelcapsule.connection.baseUrl': 'OpenAI-compatible endpoint',
     'renderer.modelcapsule.connection.apiKey': 'API Key',
     'renderer.modelcapsule.connection.copy': 'Copy',
@@ -86,7 +83,6 @@ export const enUs: Record<string, string> = {
     'renderer.modelcapsule.uninstallMessage': 'Uninstall "${name}"? The downloaded model and weights will be deleted.',
     'renderer.modelcapsule.uninstallConfirm': 'Uninstall',
     'renderer.modelcapsule.cancel': 'Cancel',
-    'renderer.modelcapsule.installedOn': 'Installed model: ${name}',
     'renderer.modelcapsule.category.all': 'All models',
     'renderer.modelcapsule.category.chat': 'Chat',
     'renderer.modelcapsule.category.embedding': 'Embedding',

@@ -32,7 +32,6 @@ export const zhCn: Record<string, string> = {
 
     // 渲染侧
     'renderer.modelcapsule.title': '本地模型',
-    'renderer.modelcapsule.subtitle': '端侧模型胶囊管理',
     'renderer.modelcapsule.summary': '已安装 ${installed} / ${total} 个模型',
     'renderer.modelcapsule.searchPlaceholder': '搜索模型名称、ID、描述或标签',
     'renderer.modelcapsule.refresh': '刷新',
@@ -42,7 +41,6 @@ export const zhCn: Record<string, string> = {
     'renderer.modelcapsule.service.idle': '本地模型服务尚未启动',
     'renderer.modelcapsule.service.downloading': '正在下载 capsule 运行组件…',
     'renderer.modelcapsule.service.starting': '正在启动本地模型服务…',
-    'renderer.modelcapsule.service.ready': '本地模型服务已就绪',
     'renderer.modelcapsule.service.errorTitle': '本地模型服务启动失败',
     'renderer.modelcapsule.serviceSwitch': '本地模型服务',
     'renderer.modelcapsule.serviceSwitchTitle': '开启或关闭整个本地模型服务系统',
@@ -53,7 +51,6 @@ export const zhCn: Record<string, string> = {
     'renderer.modelcapsule.toast.enableFailed': '本地模型服务开启失败：${message}',
     'renderer.modelcapsule.toast.toggleFailed': '切换本地模型服务开关失败：${message}',
     'renderer.modelcapsule.toast.defaultSuccess': '已将「${name}」设为默认模型',
-    'renderer.modelcapsule.service.port': '端口 ${port}',
     'renderer.modelcapsule.connection.baseUrl': 'OpenAI 兼容地址',
     'renderer.modelcapsule.connection.apiKey': 'API Key',
     'renderer.modelcapsule.connection.copy': '复制',
@@ -85,7 +82,6 @@ export const zhCn: Record<string, string> = {
     'renderer.modelcapsule.uninstallMessage': '确定卸载「${name}」吗？已下载的模型和权重会被删除。',
     'renderer.modelcapsule.uninstallConfirm': '卸载',
     'renderer.modelcapsule.cancel': '取消',
-    'renderer.modelcapsule.installedOn': '已安装模型：${name}',
     'renderer.modelcapsule.category.all': '全部模型',
     'renderer.modelcapsule.category.chat': '聊天模型',
     'renderer.modelcapsule.category.embedding': '嵌入模型',
