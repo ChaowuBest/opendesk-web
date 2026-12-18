@@ -4415,6 +4415,7 @@ agent-input[hide-disclaimer] .agent-input-footer {
 
 /* ── Message meta row (timestamp + hover action menu) ── */
 .od-msg-meta-row {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 6px;
@@ -4481,10 +4482,24 @@ agent-input[hide-disclaimer] .agent-input-footer {
     transition-behavior: normal, normal, allow-discrete;
 }
 
+/* 二次确认卡片打开期间：触发卡片的那组工具栏常驻展开，鼠标移到卡片上也不收起 */
+.od-user-msg-container .od-msg-hover-menu--confirm-open,
+.od-assistant-msg-container .od-msg-hover-menu--confirm-open {
+    max-width: 220px;
+    opacity: 1;
+    overflow: visible;
+    transition:
+        max-width 0.2s ease,
+        opacity 0.15s ease,
+        overflow 0s step-end 0.2s;
+    transition-behavior: normal, normal, allow-discrete;
+}
+
 /* 动作已触发（重新生成 / 从这里继续对话 / 再次发送）：立刻动画收起菜单，
    避免新回合真正开始前用户重复点击同一个按钮。抑制挂在 task-view 根上而不是
    单条消息上，是因为动作会触发 reload 重建整个历史 DOM，挂在消息上的状态会随之丢失。
-   选择器比上面的 :hover 展开规则多一个类，命中时以收起值覆盖。 */
+   选择器比上面的 :hover 展开规则多一个类，命中时以收起值覆盖。
+   确认卡片打开期间不执行动作，因此也不会施加抑制。 */
 .od-msg-menu-suppressed .od-user-msg-container:hover .od-msg-hover-menu:not(.od-msg-hover-menu--pinned),
 .od-msg-menu-suppressed .od-assistant-msg-container:hover .od-msg-hover-menu {
     max-width: 0;
@@ -4680,6 +4695,117 @@ agent-input[hide-disclaimer] .agent-input-footer {
 .od-msg-action-btn:hover .od-msg-action-label {
     opacity: 1;
     clip-path: inset(0 0 0 0);
+}
+
+/* 会丢失后续消息的动作（重新生成 / 从这里继续对话）就地二次确认：
+   卡片浮在 meta row 上方，既不遮挡下方紧邻的 usage 胶囊，也不占用按钮下方悬浮标签的留白 */
+@keyframes od-msg-confirm-card-in {
+    from {
+        opacity: 0;
+        transform: translateY(4px) scale(0.98);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+@keyframes od-msg-confirm-card-out {
+    from {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+    to {
+        opacity: 0;
+        transform: translateY(4px) scale(0.98);
+    }
+}
+
+.od-msg-confirm-card {
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 0;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: max-content;
+    max-width: min(420px, calc(100% - 8px));
+    padding: 8px 10px;
+    border: 1px solid var(--chat-line);
+    border-radius: 10px;
+    background: var(--chat-confirm-bg);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.1);
+    color: var(--chat-ink2);
+    font-size: var(--fs-xs);
+    line-height: 1.4;
+    transform-origin: bottom left;
+    animation: od-msg-confirm-card-in 0.16s ease-out both;
+}
+
+.od-msg-confirm-card--leaving {
+    pointer-events: none;
+    animation: od-msg-confirm-card-out 0.12s ease-in forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .od-msg-confirm-card,
+    .od-msg-confirm-card--leaving {
+        animation: none;
+    }
+}
+
+.od-user-msg-container .od-msg-confirm-card {
+    left: auto;
+    right: 0;
+    transform-origin: bottom right;
+}
+
+.od-msg-confirm-text {
+    min-width: 0;
+}
+
+.od-msg-confirm-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.od-msg-confirm-btn {
+    height: 22px;
+    padding: 0 8px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--chat-ink3);
+    font-size: var(--fs-xs);
+    line-height: 1;
+    cursor: pointer;
+    transition:
+        background 0.15s ease,
+        color 0.15s ease;
+}
+
+.od-msg-confirm-btn:hover {
+    background: var(--chat-hover);
+    color: var(--chat-ink2);
+}
+
+.od-msg-confirm-btn:active {
+    transform: scale(0.96);
+}
+
+.od-msg-confirm-btn--continue {
+    background: var(--chat-accent);
+    color: #fff;
+}
+
+.od-msg-confirm-btn--continue:hover {
+    background: var(--chat-accent);
+    color: #fff;
+    filter: brightness(1.08);
 }
 
 /* 用户消息的工具栏贴在聊天区右缘，标签若仍以按钮中心居中，长文案的右半边会越出

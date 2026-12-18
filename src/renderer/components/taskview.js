@@ -175,6 +175,10 @@ const PROCESS_INNER_SCROLL_BOTTOM_THRESHOLD_PX = 24;
 const MSG_MENU_SUPPRESS_FALLBACK_MS = 5000;
 /** 点击后需要立刻收起 hover 菜单的动作：它们都会重跑回合，重复点击等于重复提交 */
 const MSG_MENU_SUPPRESSING_ACTIONS = new Set(['regenerate', 'continue', 'resubmit', 'resend']);
+/** 会覆盖/丢弃后续消息的动作：点击后先就地展开二次确认卡片 */
+const MSG_CONFIRM_ACTIONS = new Set(['regenerate', 'resubmit']);
+/** 确认卡片退场动画的兜底移除时长（略大于 CSS 动画时长） */
+const MSG_CONFIRM_CARD_LEAVE_MS = 170;
 // 流式思考预览只保留尾部切片：全文每帧重写的布局/文本成本会随思考长度线性膨胀，
 // 是长任务下渲染进程 CPU 飙高的主因之一。
 const TASKVIEW_REASONING_PREVIEW_TAIL_CHARS = 2000;
@@ -928,6 +932,21 @@ class TaskView extends HTMLElement {
             menuHtml = `${copyBtn}${editBtn}${resubmitBtn}${resendBtn}`;
         }
         return `<div class="od-msg-meta-row">${timeHtml}<div class="od-msg-hover-menu">${menuHtml}</div></div>`;
+    }
+
+    static _msgConfirmCardSeq = 0;
+
+    /**
+     * 会丢失后续消息的动作（重新生成 / 用户消息的从这里继续对话）的就地二次确认卡片。
+     * 卡片插在 meta row 上方而不是放进 hover 菜单，避免鼠标一移出按钮菜单收起把确认框带走；
+     * 也不占用按钮下方悬浮标签的留白。
+     */
+    static buildMsgConfirmCard(action, messageId) {
+        const textId = `od-msg-confirm-text-${++TaskView._msgConfirmCardSeq}`;
+        const message = escapeHtml(taskViewT('renderer.taskview.confirm.overwriteMessages'));
+        const continueText = escapeHtml(taskViewT('renderer.taskview.confirm.continue'));
+        const cancelText = escapeHtml(taskViewT('renderer.taskview.confirm.cancel'));
+        return `<div class="od-msg-confirm-card" role="alertdialog" aria-modal="true" aria-labelledby="${textId}" data-confirm-action="${escapeHtml(action)}" data-confirm-message-id="${escapeHtml(messageId)}"><span class="od-msg-confirm-text" id="${textId}">${message}</span><span class="od-msg-confirm-actions"><button class="od-msg-confirm-btn od-msg-confirm-btn--cancel" type="button" data-confirm-choice="cancel">${cancelText}</button><button class="od-msg-confirm-btn od-msg-confirm-btn--continue" type="button" data-confirm-choice="continue">${continueText}</button></span></div>`;
     }
 
     static USER_PART_CLASS_MAP = {
@@ -3005,6 +3024,9 @@ class TaskView extends HTMLElement {
 
     _renderInitialHistoryWindow(messages, options = {}) {
         this._activeUserMessageEdit?.close(true);
+        // 整体重建历史 DOM 会移除确认卡片节点，先按相同语义收尾并摘掉 document 监听
+        this._removeLeavingMsgConfirmCard();
+        this._dismissMsgConfirmCard(true);
         this._chatFind?.refresh();
         this._navigationHistorySource = null;
         this._historyMessages = Array.isArray(messages) ? messages : [];
@@ -7980,19 +8002,54 @@ class TaskView extends HTMLElement {
     }
 
     _handleMsgActionClick(e) {
+        const confirmBtn = e.target.closest('.od-msg-confirm-btn[data-confirm-choice]');
+        if (confirmBtn) {
+            e.stopPropagation();
+            const card = confirmBtn.closest('.od-msg-confirm-card');
+            if (!card || card !== this._msgConfirmCard) return;
+            if (confirmBtn.dataset.confirmChoice === 'continue') {
+                this._executeConfirmedMsgAction(card.dataset.confirmAction, card.dataset.confirmMessageId);
+            } else {
+                this._dismissMsgConfirmCard();
+            }
+            return;
+        }
         const btn = e.target.closest('.od-msg-action-btn[data-action]');
         if (!btn) return;
         const action = btn.dataset.action;
         const messageId = btn.dataset.messageId;
         if (!action || !messageId) return;
         e.stopPropagation();
+        // 找不到 meta row 锚点时退回直接执行，不能把点击静默吞掉
+        if (this._shouldConfirmMsgAction(action, messageId) && this._openMsgConfirmCard(btn, action, messageId)) {
+            return;
+        }
+        this._dismissMsgConfirmCard();
+        this._dispatchMsgAction(action, messageId, btn);
+    }
+
+    /** 会截断后续消息的动作需要二次确认；助手消息的"继续对话"只有非链尾才会截断内容。 */
+    _shouldConfirmMsgAction(action, messageId) {
+        if (MSG_CONFIRM_ACTIONS.has(action)) return true;
+        return action === 'continue' && !this._isHistoryMessageAtTail(messageId);
+    }
+
+    /** 与主进程 rewindAfterMessage 一致：数组最后一项才是链尾，未知消息不阻断原动作。 */
+    _isHistoryMessageAtTail(messageId) {
+        const index = this._getHistoryMessageIndexById(messageId);
+        return index < 0 || index === this._historyMessages.length - 1;
+    }
+
+    _dispatchMsgAction(action, messageId, btn = null) {
         // 会重跑回合的动作：点击即收起菜单，别等模型开始输出（reload 后）才消失
         if (MSG_MENU_SUPPRESSING_ACTIONS.has(action)) {
             this._suppressMsgHoverMenus();
         }
         if (action === 'copy') {
             this._handleCopyMessage(messageId)
-                .then(() => this._showCopyFeedback(btn))
+                .then(() => {
+                    if (btn) this._showCopyFeedback(btn);
+                })
                 .catch(() => {});
         } else if (action === 'regenerate') {
             this._handleRegenerateMessage(messageId);
@@ -8007,6 +8064,91 @@ class TaskView extends HTMLElement {
         } else if (action === 'resend') {
             this._handleResendUserMessage(messageId);
         }
+    }
+
+    /** 在按钮上方的 meta row 旁就地展开二次确认卡片，并接管外部点击与 Esc 取消。 */
+    _openMsgConfirmCard(btn, action, messageId) {
+        const metaRow = btn.closest('.od-msg-meta-row');
+        if (!metaRow) return false;
+        this._removeLeavingMsgConfirmCard();
+        this._dismissMsgConfirmCard(true);
+        const template = document.createElement('template');
+        template.innerHTML = TaskView.buildMsgConfirmCard(action, messageId);
+        const card = template.content.firstElementChild;
+        if (!card || !card.classList.contains('od-msg-confirm-card')) return false;
+        metaRow.appendChild(card);
+        this._msgConfirmCard = card;
+        this._msgConfirmTriggerBtn = btn;
+        this._msgConfirmMenu = btn.closest('.od-msg-hover-menu');
+        this._msgConfirmMenu?.classList.add('od-msg-hover-menu--confirm-open');
+        this._msgConfirmOutsideHandler = (event) => {
+            if (card.contains(event.target)) return;
+            this._dismissMsgConfirmCard();
+        };
+        this._msgConfirmKeydownHandler = (event) => {
+            if (!this._msgConfirmCard || event.key !== 'Escape') return;
+            event.preventDefault();
+            event.stopPropagation();
+            this._dismissMsgConfirmCard();
+        };
+        document.addEventListener('mousedown', this._msgConfirmOutsideHandler, true);
+        document.addEventListener('keydown', this._msgConfirmKeydownHandler, true);
+        // 焦点移入卡片（默认落在"取消"），关闭时再还回触发按钮
+        card.querySelector('.od-msg-confirm-btn--cancel')?.focus?.();
+        return true;
+    }
+
+    _dismissMsgConfirmCard(immediate = false) {
+        if (this._msgConfirmOutsideHandler) {
+            document.removeEventListener('mousedown', this._msgConfirmOutsideHandler, true);
+            this._msgConfirmOutsideHandler = null;
+        }
+        if (this._msgConfirmKeydownHandler) {
+            document.removeEventListener('keydown', this._msgConfirmKeydownHandler, true);
+            this._msgConfirmKeydownHandler = null;
+        }
+        const menu = this._msgConfirmMenu;
+        this._msgConfirmMenu = null;
+        menu?.classList.remove('od-msg-hover-menu--confirm-open');
+        const triggerBtn = this._msgConfirmTriggerBtn;
+        this._msgConfirmTriggerBtn = null;
+        const card = this._msgConfirmCard;
+        this._msgConfirmCard = null;
+        if (!card) return;
+        if (card.contains(document.activeElement)) {
+            triggerBtn?.focus?.();
+        }
+        if (immediate) {
+            card.remove();
+            return;
+        }
+        card.classList.add('od-msg-confirm-card--leaving');
+        const finish = () => {
+            clearTimeout(timer);
+            card.removeEventListener('animationend', onAnimationEnd);
+            card.remove();
+            if (this._msgConfirmLeaving?.card === card) this._msgConfirmLeaving = null;
+        };
+        const onAnimationEnd = (event) => {
+            if (event.target !== card) return;
+            finish();
+        };
+        const timer = setTimeout(finish, MSG_CONFIRM_CARD_LEAVE_MS);
+        this._msgConfirmLeaving = { card, finish };
+        card.addEventListener('animationend', onAnimationEnd);
+    }
+
+    _removeLeavingMsgConfirmCard() {
+        const leaving = this._msgConfirmLeaving;
+        if (!leaving) return;
+        this._msgConfirmLeaving = null;
+        leaving.finish();
+    }
+
+    /** 用户确认后才真正执行会丢失后续消息的动作。 */
+    _executeConfirmedMsgAction(action, messageId) {
+        this._dismissMsgConfirmCard();
+        this._dispatchMsgAction(action, messageId);
     }
 
     _handleCopyMessage(messageId) {
@@ -8881,6 +9023,8 @@ class TaskView extends HTMLElement {
         this._taskUpdateHandler = null;
         clearTimeout(this._msgMenuSuppressTimer);
         this._msgMenuSuppressTimer = undefined;
+        this._removeLeavingMsgConfirmCard();
+        this._dismissMsgConfirmCard(true);
         if (this._processScrollFollowRafId !== null && this._processScrollFollowRafId >= 0) {
             cancelAnimationFrame(this._processScrollFollowRafId);
         }

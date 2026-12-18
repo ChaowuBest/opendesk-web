@@ -55,6 +55,7 @@ html:not([data-theme]) {
     --chat-hover: #f4f3f1;
     --chat-bubble-bg: #f4f3f1;
     --chat-bubble-border: #ffffff;
+    --chat-confirm-bg: #fbfaf9;
     --chat-bubble-hover-bg: #f4f3f1;
     --chat-bubble-hover-border: #df4436;
     --chat-bubble-code-bg: rgba(0, 0, 0, 0.06);
@@ -115,6 +116,7 @@ html[data-theme='dark'] {
     --chat-hover: #33302d;
     --chat-bubble-bg: rgba(255, 255, 255, 0.05);
     --chat-bubble-border: #3b3835;
+    --chat-confirm-bg: #33302d;
     --chat-bubble-hover-bg: rgba(255, 255, 255, 0.08);
     --chat-bubble-hover-border: #4a4642;
     --chat-bubble-code-bg: rgba(255, 255, 255, 0.1);
