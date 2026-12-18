@@ -25,8 +25,7 @@ export interface SupportedModeSnapshot {
 }
 
 export type GlobalModeSelectionResult =
-    | { status: 'ok'; modeId: string; changed: boolean }
-    | { status: 'error'; message: string };
+    { status: 'ok'; modeId: string; changed: boolean } | { status: 'error'; message: string };
 
 /**
  * Build the public mode snapshot shared by GUI hosts.
@@ -160,9 +159,31 @@ export async function replaceTaskHarnessForMode(
     if (currentPermission?.setFallbackEnforcer && nextFallbackPermission) {
         currentPermission.setFallbackEnforcer(nextFallbackPermission);
     }
+    // 默认子任务共享父任务的权限引擎：父任务换引擎后同步更新其引用，
+    // 否则子任务仍按旧模式的规则继续弹出权限确认。
+    const allTasks = task.task_manager_state.tasks ?? [];
+    const inheritedChildren = currentPermission
+        ? allTasks.filter((candidate) => {
+              if (candidate.parent_id === null || candidate.harnessContext.permission !== currentPermission) {
+                  return false;
+              }
+              let parentId: string | null = candidate.parent_id;
+              while (parentId) {
+                  if (parentId === task.task_id) return true;
+                  parentId = allTasks.find((parent) => parent.task_id === parentId)?.parent_id ?? null;
+              }
+              return false;
+          })
+        : [];
     task.harnessContext = ctx;
     task.installBuiltSystemPrompt(systemPrompt);
     task.task_manager_state.clearLazyTaskSystemPromptRefresh(task);
+    for (const child of inheritedChildren) {
+        child.harnessContext.permission = ctx.permission;
+        child.activeModeId = taskMode.id;
+        child.allowedTools = taskMode.allowedTools;
+        child.disabledTools = taskMode.disabledTools;
+    }
     // 模式切换后立即重新过滤工具集，使交互工具的 isAvailable 按新模式求值
     await task.refreshBaseToolsets();
     if (taskMode.interactive === false) {
@@ -170,12 +191,15 @@ export async function replaceTaskHarnessForMode(
     }
 
     // 模式切换会生成新的权限引擎：让 provider 用新规则重评当前弹窗与排队中的
-    // ask 请求。重评由 provider 逐条实测，仅当新引擎将请求全部判为 allow 时才
-    // 自动放通（如 solo 的 allow ** 与 unlimited 的无条件放行），未放通的请求
-    // 保持等待，因此对所有模式切换都安全，不限于 bypass 模式。
+    // ask 请求。重评由 provider 逐条实测：全部 allow 才自动放通（如 solo 的
+    // allow ** 与 unlimited 的无条件放行）；被新引擎 deny 或切换到非交互模式后
+    // 仍未放通的请求直接按策略拒绝并关闭弹窗，避免任务卡在无法生效的确认框上。
     if (ctx.permission) {
+        const taskIds = [task.task_id, ...inheritedChildren.map((child) => child.task_id)];
         try {
-            await permissionPrompt.notifyPermissionRulesChanged?.(ctx.permission, [task.task_id]);
+            await permissionPrompt.notifyPermissionRulesChanged?.(ctx.permission, taskIds, {
+                nonInteractive: taskMode.interactive === false
+            });
         } catch (err) {
             logger.warn(`Failed to refresh permission prompts after switching task ${task.task_id}: ${err}`);
         }
@@ -263,7 +287,9 @@ export async function replaceTaskHarnessForWorkspace(
 
     if (ctx.permission) {
         try {
-            await permissionPrompt?.notifyPermissionRulesChanged?.(ctx.permission, [task.task_id]);
+            await permissionPrompt?.notifyPermissionRulesChanged?.(ctx.permission, [task.task_id], {
+                nonInteractive: mode.interactive === false
+            });
         } catch (err) {
             logger.warn(`Failed to refresh permission prompts after switching task ${task.task_id} workspace: ${err}`);
         }

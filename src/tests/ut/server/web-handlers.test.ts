@@ -712,6 +712,56 @@ describe('WebServerChannel disconnect & web core handlers', () => {
         });
     });
 
+    test('createWebInteractionRuntime resolves pending permission prompts on mode/rule re-check', async () => {
+        const { serverChannel, clientChannel } = createConnectedChannelPair();
+        const runtime = createWebInteractionRuntime(serverChannel, { timeoutMs: 2000 });
+        cleanups.push(
+            () => runtime.dispose(),
+            () => clientChannel.dispose(),
+            () => serverChannel.dispose()
+        );
+
+        const requests: string[] = [];
+        const dismissals: string[] = [];
+        clientChannel.on('permission:request', (_event, reqId) => {
+            requests.push(reqId as string);
+        });
+        clientChannel.on('permission:dismiss', (_event, reqId) => {
+            dismissals.push(reqId as string);
+        });
+
+        const pending = runtime.permissionPromptProvider.prompt(
+            [{ resourceType: 'file', action: 'read', resourcePath: '/home/u/.npmrc' }],
+            'executeZsh',
+            [],
+            { taskId: 'task-1', taskName: 'Task 1' }
+        );
+        expect(requests).toHaveLength(1);
+
+        const enforcer = {
+            check: async (request: unknown) => ({ effect: 'deny' as const, request }),
+            checkAll: async () => null,
+            checkAllDetailed: async () => [
+                {
+                    effect: 'deny' as const,
+                    request: { resourceType: 'file', action: 'read', resourcePath: '/home/u/.npmrc' }
+                }
+            ],
+            addRule: async () => {},
+            removeRule: async () => {}
+        };
+        await runtime.permissionPromptProvider.notifyPermissionRulesChanged?.(enforcer as never, ['task-1'], {
+            nonInteractive: true
+        });
+
+        await expect(pending).resolves.toEqual({
+            decision: 'deny',
+            rememberScope: 'none',
+            denyReason: 'policy_denied'
+        });
+        expect(dismissals).toEqual([requests[0]]);
+    });
+
     test('Web applicationRegistry extras support real event subscriptions and main-world streams', async () => {
         const { serverChannel, clientChannel } = createConnectedChannelPair();
         const receivedChunks: unknown[] = [];

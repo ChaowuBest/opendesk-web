@@ -1,5 +1,7 @@
 import { describe, expect, jest, test } from '@jest/globals';
+import os from 'os';
 import { MAIN_AGENT_STANDARD_MODE } from '../../../main/aikernel/agents/main/modes/standard.js';
+import { MAIN_AGENT_SOLO_MODE } from '../../../main/aikernel/agents/main/modes/solo.js';
 import { MAIN_AGENT_UNLIMITED_MODE } from '../../../main/aikernel/agents/main/modes/unlimited.js';
 import { GlobPermissionEnforcer } from '../../../main/aikernel/security/enforcer.js';
 import { HarnessContext } from '../../../main/aikernel/security/harness.js';
@@ -607,4 +609,55 @@ describe('CLI unlimited permission regressions', () => {
             expect(fakeTui.focusInputAreaIfAvailable).not.toHaveBeenCalled();
         }
     );
+
+    test('TUI denies a pending sensitive-path prompt when switching to solo', async () => {
+        const promptStack: any[] = [];
+        const closeInputPrompt = jest.fn((widget: any) => {
+            const index = promptStack.lastIndexOf(widget);
+            if (index >= 0) {
+                promptStack.splice(index, 1);
+            }
+            return promptStack.at(-1) ?? null;
+        });
+        const fakeTui = {
+            activeTaskId: 'task-1',
+            isInputBlocked: jest.fn(() => promptStack.length > 0),
+            inputArea: {
+                showPromptWidget: jest.fn((widget: any) => promptStack.push(widget)),
+                hidePromptWidget: jest.fn(() => promptStack.pop())
+            },
+            closeInputPrompt,
+            focusAfterInputPromptClose: jest.fn(),
+            focusInputAreaIfAvailable: jest.fn(),
+            tui: {
+                requestRender: jest.fn(),
+                setFocus: jest.fn()
+            }
+        } as any;
+        const provider = new TUIPermissionPromptProvider(fakeTui);
+        const prompt = provider.prompt(
+            [
+                {
+                    resourceType: 'file',
+                    action: 'read',
+                    resourcePath: `${os.homedir().replace(/\\/g, '/')}/.npmrc`
+                }
+            ],
+            'executeZsh',
+            [],
+            { taskId: 'task-1', taskName: 'Task 1' }
+        );
+        expect(promptStack).toHaveLength(1);
+
+        const soloContext = await HarnessContext.createForMode('/workspace', MAIN_AGENT_SOLO_MODE);
+        await provider.notifyPermissionRulesChanged!(soloContext.permission!, ['task-1'], { nonInteractive: true });
+
+        await expect(prompt).resolves.toEqual({
+            decision: 'deny',
+            rememberScope: 'none',
+            denyReason: 'policy_denied'
+        });
+        expect(closeInputPrompt).toHaveBeenCalledTimes(1);
+        expect(promptStack).toHaveLength(0);
+    });
 });
