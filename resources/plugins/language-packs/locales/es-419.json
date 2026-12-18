@@ -5926,6 +5926,7 @@
     "renderer.note.sort.label": "Ordenar por",
     "renderer.officeSplit.enter": "Dividir en paneles superior e inferior",
     "renderer.officeSplit.exit": "Salir de la vista dividida",
+    "renderer.officeSplit.swap": "Intercambiar los paneles superior e inferior",
     "renderer.panelFullscreen.enter": "Pantalla completa",
     "renderer.panelFullscreen.exit": "Salir de pantalla completa",
     "renderer.sidebar.taskViewLabel": "Agrupación de tareas",

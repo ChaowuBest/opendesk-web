@@ -1677,7 +1677,7 @@ describe('task-view message queue', () => {
         artifacts.style.width = '412px';
         const request = jest.fn();
         document.addEventListener('sidebar-collapse-request', request);
-        const focus = (active: boolean, officeSplit = false) =>
+        const focus = (active: boolean, officeSplit?: 'top' | 'bottom') =>
             taskView.dispatchEvent(
                 new CustomEvent('workspace-focus-layout-change', {
                     detail: { active, fullscreen: active, officeSplit }
@@ -1686,7 +1686,8 @@ describe('task-view message queue', () => {
         try {
             focus(true);
             request.mockClear();
-            focus(false, true);
+            focus(false, 'top');
+            focus(false, 'bottom');
             expect(artifacts.style.width).toBe('412px');
             expect(request).not.toHaveBeenCalled();
             focus(true);

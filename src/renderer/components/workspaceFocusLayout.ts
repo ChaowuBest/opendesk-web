@@ -17,10 +17,12 @@ export const MIN_CHAT_AREA_WIDTH = 350;
 /** 聊天区与右侧面板之间拖拽条的宽度，与 taskview 渲染模板中的 resizer 保持一致。 */
 export const RIGHT_PANEL_RESIZER_WIDTH = 4;
 
+export type OfficeSplitPosition = 'top' | 'bottom';
+
 export interface WorkspaceFocusLayoutState {
     active: boolean;
     fullscreen: boolean;
-    officeSplit?: boolean;
+    officeSplit?: OfficeSplitPosition;
 }
 
 interface WorkspaceFocusLayoutControllerOptions {
@@ -66,7 +68,7 @@ export class WorkspaceFocusLayoutController {
 
     readonly handleChange = (event: Event): void => {
         const state = (event as CustomEvent<WorkspaceFocusLayoutState>).detail;
-        this.setActive(state?.active === true, state?.officeSplit === true);
+        this.setActive(state?.active === true, !!state?.officeSplit);
     };
 
     setPanelFullscreen(fullscreen: boolean): void {

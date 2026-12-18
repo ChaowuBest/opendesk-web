@@ -5920,6 +5920,7 @@
     "renderer.note.sort.label": "정렬 기준",
     "renderer.officeSplit.enter": "화면 상하 분할",
     "renderer.officeSplit.exit": "분할 화면 종료",
+    "renderer.officeSplit.swap": "위아래 위치 바꾸기",
     "renderer.panelFullscreen.enter": "전체 화면",
     "renderer.panelFullscreen.exit": "전체 화면 종료",
     "renderer.sidebar.taskViewLabel": "작업 그룹화",
