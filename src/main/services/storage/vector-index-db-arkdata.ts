@@ -31,6 +31,12 @@ import { pickArkdataVectorOperator, simFromArkdataDistance } from './arkdata-vec
 import { createArkDataStoreId, toArkDataDbPath } from './arkdata-path.js';
 import { getArkDataTxId, hasArkDataTx, runWithArkDataTx } from './arkdata-tx-context.js';
 import { normalizeArkDataResultLimit } from './arkdata-result-limit.js';
+import {
+    ARKDATA_MAX_IN_VARIABLES,
+    arkDataSqlLiteral,
+    arkDataValueBatches,
+    createArkDataInlineSqlBudget
+} from './arkdata-query-limits.js';
 
 function arkDataProbeError(error: unknown): Record<string, any> {
     const err = error as any;
@@ -399,47 +405,55 @@ export class VectorIndexDBArkdata implements IVectorIndexDB {
         const threshold = options?.threshold;
         const metric = options?.metric ?? 'cosine';
         const OP = pickArkdataVectorOperator(metric);
-
-        const wherePieces: string[] = [];
-        const params: ArkDataValueType[] = [this.vector(queryVector)];
-        if (options?.columnName) {
-            wherePieces.push('item_type = ?');
-            params.push(this.scalar(options.columnName));
-        }
-        if (filterItemIds?.length) {
-            wherePieces.push(`item_id IN (${filterItemIds.map(() => '?').join(',')})`);
-            for (const id of filterItemIds) {
-                params.push(this.scalar(id));
+        const filterIds = filterItemIds?.length ? [...new Set(filterItemIds)] : [];
+        const fixedVariables = 2 + (options?.columnName ? 1 : 0);
+        const filterBatches = filterIds.length
+            ? arkDataValueBatches(filterIds, ARKDATA_MAX_IN_VARIABLES - fixedVariables)
+            : [null];
+        const candidates: Array<{ row: ArkDataRow; distance: number; similarity: number }> = [];
+        for (const chunk of filterBatches) {
+            const wherePieces: string[] = [];
+            const whereParams: ArkDataValueType[] = [];
+            if (options?.columnName) {
+                wherePieces.push('item_type = ?');
+                whereParams.push(this.scalar(options.columnName));
             }
-        }
-        const wherePart = wherePieces.length ? `WHERE ${wherePieces.join(' AND ')}` : '';
-        const sql = `
+            if (chunk) {
+                wherePieces.push(`item_id IN (${chunk.map(() => '?').join(', ')})`);
+                for (const id of chunk) whereParams.push(this.scalar(id));
+            }
+            const wherePart = wherePieces.length ? `WHERE ${wherePieces.join(' AND ')}` : '';
+            const sql = `
             SELECT vector_id, item_id, item_type, repr ${OP} ? AS distance
             FROM ${this.tableName}
             ${wherePart}
             ORDER BY repr ${OP} ?
             LIMIT ${topK}
         `;
-        params.push(this.vector(queryVector));
-        const rows = await this.runSelect(sql, params);
-
-        const out: VectorSearchResult[] = [];
-        for (const row of rows) {
-            const raw = row.distance;
-            if (raw === null || raw === undefined) {
-                throw new Error(
-                    `VectorIndexDBArkdata.search: adapter returned null distance ` +
-                        `(SDK ORDER-BY-alias bug or NULL in vector column); raw row=${JSON.stringify(row)}`
-                );
+            const params: ArkDataValueType[] = [this.vector(queryVector), ...whereParams, this.vector(queryVector)];
+            const rows = await this.runSelect(sql, params);
+            for (const row of rows) {
+                const raw = row.distance;
+                if (raw === null || raw === undefined) {
+                    throw new Error(
+                        `VectorIndexDBArkdata.search: adapter returned null distance ` +
+                            `(SDK ORDER-BY-alias bug or NULL in vector column); raw row=${JSON.stringify(row)}`
+                    );
+                }
+                const distance = Number(raw);
+                const similarity = simFromArkdataDistance(distance, metric, 'VectorIndexDBArkdata.search');
+                candidates.push({ row, distance, similarity });
             }
-            const distance = Number(raw);
-            const similarity = simFromArkdataDistance(distance, metric, 'VectorIndexDBArkdata.search');
-            if (threshold !== undefined && similarity < threshold) continue;
+        }
+        if (filterBatches.length > 1) candidates.sort((left, right) => left.distance - right.distance);
+        const out: VectorSearchResult[] = [];
+        for (const candidate of candidates.slice(0, topK)) {
+            if (threshold !== undefined && candidate.similarity < threshold) continue;
             out.push({
-                item_id: String(row.item_id),
-                item_type: String(row.item_type),
-                similarity,
-                distance
+                item_id: String(candidate.row.item_id),
+                item_type: String(candidate.row.item_type),
+                similarity: candidate.similarity,
+                distance: candidate.distance
             });
         }
         return out;
@@ -477,18 +491,27 @@ export class VectorIndexDBArkdata implements IVectorIndexDB {
         await this.ensureInitialized();
         const wherePieces: string[] = [];
         const params: ArkDataValueType[] = [];
+        let remainingVariables = ARKDATA_MAX_IN_VARIABLES;
+        const inlineBudget = createArkDataInlineSqlBudget();
+        const bind = (value: string | number | null): string => {
+            if (remainingVariables > 0) {
+                remainingVariables--;
+                params.push(this.scalar(value));
+                return '?';
+            }
+            return arkDataSqlLiteral(value, inlineBudget);
+        };
         for (const cond of conditions ?? []) {
             if (cond.operator === '=') {
-                wherePieces.push(`${cond.field} = ?`);
-                params.push(this.scalar(cond.value as string));
+                wherePieces.push(`${cond.field} = ${bind(cond.value as string)}`);
             } else if (cond.operator === 'in') {
                 const vals = cond.value as string[];
+                if (!Array.isArray(vals)) throw new Error('VectorIndexDBArkdata.searchMeta: in requires array');
                 if (vals.length === 0) {
                     wherePieces.push('1 = 0');
                     continue;
                 }
-                wherePieces.push(`${cond.field} IN (${vals.map(() => '?').join(',')})`);
-                for (const v of vals) params.push(this.scalar(v));
+                wherePieces.push(`${cond.field} IN (${vals.map((value) => bind(value)).join(', ')})`);
             } else {
                 throw new Error(`VectorIndexDBArkdata.searchMeta: unsupported operator ${(cond as any).operator}`);
             }
@@ -561,11 +584,15 @@ export class VectorIndexDBArkdata implements IVectorIndexDB {
 
     private async existingVectorIds(ids: string[]): Promise<Set<string>> {
         if (ids.length === 0) return new Set();
-        const placeholders = ids.map(() => '?').join(',');
-        const rows = await this.runSelect(
-            `SELECT vector_id FROM ${this.tableName} WHERE vector_id IN (${placeholders})`,
-            ids.map((id) => this.scalar(id))
-        );
-        return new Set(rows.map((r) => String(r.vector_id)));
+        const found = new Set<string>();
+        for (const batch of arkDataValueBatches([...new Set(ids)])) {
+            const placeholders = batch.map(() => '?').join(',');
+            const rows = await this.runSelect(
+                `SELECT vector_id FROM ${this.tableName} WHERE vector_id IN (${placeholders})`,
+                batch.map((id) => this.scalar(id))
+            );
+            for (const row of rows) found.add(String(row.vector_id));
+        }
+        return found;
     }
 }
