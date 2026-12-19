@@ -27,6 +27,7 @@ import { basename, dirname, join, posix, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { BaseTool, BaseToolset } from '../../../../aikernel/tool.js';
+import { parseJsonChunkedAsync } from '../../../../utils/json-chunked-parse.js';
 
 // ---------------------------------------------------------------------------
 // hdc helpers (async)
@@ -553,7 +554,7 @@ async function dumpLayout(bundleName?: string, deviceId?: string): Promise<Layou
     const localPath = join(localDir, 'layout.json');
     try {
         await runHdc(['file', 'recv', devicePath, localPath], 10000, deviceId);
-        return JSON.parse(readFileSync(localPath, 'utf-8'));
+        return (await parseJsonChunkedAsync(await readFileAsync(localPath, 'utf-8'))) as LayoutNode;
     } finally {
         rmSync(localDir, { recursive: true, force: true });
     }

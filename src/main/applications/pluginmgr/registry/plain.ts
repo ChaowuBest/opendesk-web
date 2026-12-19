@@ -35,6 +35,7 @@ import {
     RateLimitedError
 } from '../../../../utils/rate-limit.js';
 import { logger } from '../../../utils/logger.js';
+import { parseJsonChunkedAsync } from '../../../utils/json-chunked-parse.js';
 import {
     filterCatalogByCategories,
     paginateCatalogEntries,
@@ -243,7 +244,7 @@ export class PlainPluginRegistry implements BasePluginRegistry {
         if (!this.cacheFile) return null;
         try {
             const stat = await fs.promises.stat(this.cacheFile);
-            const raw = JSON.parse(await fs.promises.readFile(this.cacheFile, 'utf8')) as unknown;
+            const raw = (await parseJsonChunkedAsync(await fs.promises.readFile(this.cacheFile, 'utf8'))) as unknown;
             return {
                 document: parsePluginCatalogDocument(raw, this.cacheFile, {
                     lenient: true,
@@ -282,7 +283,7 @@ export class PlainPluginRegistry implements BasePluginRegistry {
 async function readLocalCatalog(localPath: string): Promise<PluginCatalogDocument> {
     let raw: unknown;
     try {
-        raw = JSON.parse(await fs.promises.readFile(localPath, 'utf8')) as unknown;
+        raw = (await parseJsonChunkedAsync(await fs.promises.readFile(localPath, 'utf8'))) as unknown;
     } catch (error) {
         throw new PluginMarketError(
             t('market.catalogFileReadFailed', { path: localPath, message: toErrorMessage(error) })

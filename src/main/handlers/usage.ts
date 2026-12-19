@@ -21,7 +21,8 @@ type ChannelInvokeHandler = (event: ChannelEvent, ...args: any[]) => unknown | P
 export function registerUsageHandlers(channel: ServerChannel): () => void {
     const usageViews = createTaskUsageViewService({
         listTasks: () => GlobalState.getInstance().taskManagerState.tasks,
-        getTask: (taskId) => GlobalState.getInstance().taskManagerState.getTask(taskId),
+        // 排行榜只读任务名与可见性：用 peekTask 避免为 30 个任务加载整份历史（单个可达几十 MB）
+        getTask: (taskId) => GlobalState.getInstance().taskManagerState.peekTask(taskId),
         isDeveloperMode: isDeveloperModeEnabled,
         isTaskVisible: isTaskVisibleForDeveloperMode
     });

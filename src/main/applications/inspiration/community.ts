@@ -46,6 +46,7 @@ import type { LoadedInspirationCase } from './catalog.js';
 import { resolveInspirationDownloadBlock } from './catalog-common.js';
 import { fetchWithRateLimitRetry } from '../../../utils/rate-limit.js';
 import { toErrorMessage } from '../../../common/utils/error.js';
+import { parseJsonChunkedAsync } from '../../utils/json-chunked-parse.js';
 import { logger } from '../../utils/logger.js';
 
 /** 线上清单地址（GitCode 预发布 release 的静态资产） */
@@ -285,7 +286,7 @@ async function loadRemoteCatalog(
 async function readLocalCatalog(localPath: string): Promise<unknown> {
     try {
         const text = await fs.promises.readFile(localPath, 'utf8');
-        return JSON.parse(text);
+        return await parseJsonChunkedAsync(text);
     } catch (error) {
         throw new Error(`Failed to read community case catalog file ${localPath}: ${toErrorMessage(error)}`);
     }
@@ -309,7 +310,7 @@ async function writeCatalogCache(cacheFile: string | undefined, raw: unknown): P
 async function readCatalogCache(cacheFile: string | undefined): Promise<unknown> {
     if (!cacheFile) return null;
     try {
-        return JSON.parse(await fs.promises.readFile(cacheFile, 'utf8'));
+        return await parseJsonChunkedAsync(await fs.promises.readFile(cacheFile, 'utf8'));
     } catch (error) {
         // 首次运行本来就没有缓存，不必刷一条告警
         if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
@@ -415,7 +416,9 @@ async function loadThumbnail(url: string, options: LoadCommunityCatalogOptions):
     let stale: string | undefined;
     if (cacheFile) {
         try {
-            const cached = JSON.parse(await fs.promises.readFile(cacheFile, 'utf8')) as { dataUrl?: unknown };
+            const cached = (await parseJsonChunkedAsync(await fs.promises.readFile(cacheFile, 'utf8'))) as {
+                dataUrl?: unknown;
+            };
             if (typeof cached.dataUrl === 'string' && thumbnailDataUrlPattern.test(cached.dataUrl)) {
                 stale = cached.dataUrl;
                 const fresh = Date.now() - (await fs.promises.stat(cacheFile)).mtimeMs < THUMBNAIL_CACHE_TTL_MS;

@@ -11,6 +11,7 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { parseJsonChunkedAsync } from '../../utils/json-chunked-parse.js';
 import {
     InspirationAssetPathSchema,
     parseInspirationCase,
@@ -41,11 +42,11 @@ export async function resolveInspirationAsset(directory: string, relativePath: s
 
 export async function loadInspirationCatalog(root: string): Promise<LoadedInspirationCase[]> {
     const indexPath = await resolveInspirationAsset(root, 'catalog.json');
-    const catalog = parseInspirationCatalog(JSON.parse(await fs.readFile(indexPath, 'utf8')));
+    const catalog = parseInspirationCatalog(await parseJsonChunkedAsync(await fs.readFile(indexPath, 'utf8')));
     return Promise.all(
         catalog.cases.map(async (entry) => {
             const manifestPath = await resolveInspirationAsset(root, entry.manifest);
-            const manifest = parseInspirationCase(JSON.parse(await fs.readFile(manifestPath, 'utf8')));
+            const manifest = parseInspirationCase(await parseJsonChunkedAsync(await fs.readFile(manifestPath, 'utf8')));
             if (manifest.id !== entry.id || manifest.version !== entry.version) {
                 throw new Error(`Inspiration catalog metadata does not match manifest: ${entry.id}`);
             }

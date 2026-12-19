@@ -13,6 +13,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { parseJsonChunkedAsync } from '../../utils/json-chunked-parse.js';
 import {
     inspirationPreviewFileTypeFor,
     localizeInspirationText,
@@ -305,7 +306,7 @@ export class InspirationService {
             }
             await this.validateReceiptFile(workspace, receiptPath);
             if ((await fs.stat(receiptPath)).size > MAX_RECEIPT_BYTES) throw new InspirationError('invalidReceipt');
-            const receipt = receiptSchema.parse(JSON.parse(await fs.readFile(receiptPath, 'utf8')));
+            const receipt = receiptSchema.parse(await parseJsonChunkedAsync(await fs.readFile(receiptPath, 'utf8')));
             const { draft } = receipt;
             if (
                 path.relative(workspace, draft.workspace) !== '' ||

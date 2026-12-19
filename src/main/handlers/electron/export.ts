@@ -34,7 +34,7 @@ export function registerElectronExportHandlers(ipcMain: IpcMain, handlerOptions:
     });
 
     ipcMain.handle('taskManager:exportTask', async (_event, taskId, filePath) => {
-        const task = globalState.taskManagerState.getTask(taskId);
+        const task = await globalState.taskManagerState.getTaskAsync(taskId);
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
         }
@@ -60,7 +60,7 @@ export function registerElectronExportHandlers(ipcMain: IpcMain, handlerOptions:
 
     // 将任务的 .task.json 导出到用户选择的路径
     ipcMain.handle('taskManager:exportTaskJson', async (_event, taskId, filePath) => {
-        const task = globalState.taskManagerState.getTask(taskId);
+        const task = await globalState.taskManagerState.getTaskAsync(taskId);
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
         }

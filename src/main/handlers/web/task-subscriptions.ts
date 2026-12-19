@@ -150,9 +150,9 @@ export function registerWebTaskSubscriptionHandlers(channel: ServerChannel): Web
         return { status: 'ok', data };
     });
 
-    register('taskManager:subscribeTaskUpdate', (event, taskId, fromTaskView = false) => {
+    register('taskManager:subscribeTaskUpdate', async (event, taskId, fromTaskView = false) => {
         const id = String(taskId ?? '');
-        const { task, corrupted } = taskManagerState.getTaskLoadResult(id);
+        const { task, corrupted } = await taskManagerState.loadTaskAsync(id);
         if (!task) return { status: 'error', message: `task ${id} not found` };
         if (corrupted) {
             return { status: 'error', code: 'TASK_CORRUPTED', message: t('task.corrupted.detail', { taskId: id }) };

@@ -13,6 +13,7 @@ import fs from 'fs';
 import path from 'path';
 import { t } from '../../../locale/index.js';
 import { logger } from '../../utils/logger.js';
+import { parseJsonChunkedAsync } from '../../utils/json-chunked-parse.js';
 import { Setting, getTaskArtifactDirectory, getTaskDirectory } from '../../utils/setting.js';
 import { type ToolsetProvider, EmptyToolsetProvider } from '../tool.js';
 import { deleteTaskTodos } from '../todos/task-todos.js';
@@ -116,9 +117,21 @@ function isTransientIndexRenameError(error: unknown): boolean {
     return fileError?.syscall === 'rename' && ['EPERM', 'EACCES', 'EBUSY'].includes(fileError.code ?? '');
 }
 
-function isEmptyWaitingTaskFile(file: string): boolean {
+/**
+ * 判断任务文件是否是「空等待任务」（无消息、无待处理输入的 waiting 任务）。
+ *
+ * 异步读盘 + 分片解析：这个判定发生在内存清理定时器里，同步解析几十 MB 的任务文件
+ * 会直接卡住主线程。返回 true 表示可删（文件不存在也算可删，与旧实现一致）。
+ */
+async function isEmptyWaitingTaskFile(file: string): Promise<boolean> {
     try {
-        const task = JSON.parse(fs.readFileSync(file, 'utf8'));
+        const task = (await parseJsonChunkedAsync(await fs.promises.readFile(file, 'utf8'))) as {
+            task_status?: unknown;
+            idle_prune_allowed?: unknown;
+            chat_context?: { messages?: unknown };
+            pending_user_inputs?: unknown[];
+            returned_user_inputs?: unknown[];
+        } | null;
         return (
             task?.task_status === 'waiting' &&
             task.idle_prune_allowed === true &&
@@ -1394,7 +1407,7 @@ export class TaskManagerState {
                 if (task.task_status === 'waiting') waitingTasks.push(task);
                 else this.releaseIdleTaskMemory(task);
             }
-            this.pruneIdleWaitingTasks(waitingTasks, now);
+            this.scheduleIdleWaitingPrune(waitingTasks, now);
         }, TASK_MEMORY_SWEEP_MS).unref();
         return () => {
             stopped = true;
@@ -1438,32 +1451,48 @@ export class TaskManagerState {
             }
             this.releaseIdleTaskMemory(task);
         }
-        this.pruneIdleWaitingTasks(waitingTasks, now);
+        this.scheduleIdleWaitingPrune(waitingTasks, now);
     }
 
-    private pruneIdleWaitingTasks(tasks: TaskState[], now: number): void {
+    /**
+     * 启动一次空等待任务清理。读盘是异步的，异常在这里统一收敛（定时器回调里没人接）。
+     */
+    private scheduleIdleWaitingPrune(tasks: TaskState[], now: number): void {
+        void this.pruneIdleWaitingTasks(tasks, now).catch((error) => {
+            logger.warn(`Failed to prune idle waiting tasks: ${error}`);
+        });
+    }
+
+    /** 是否应跳过对该等待任务的空任务清理（活跃期未到、被保护、有子任务、已加载但非空）。 */
+    private skipIdleWaitingPrune(task: TaskState, now: number, parents: ReadonlySet<string | null>): boolean {
+        return (
+            task.task_status !== 'waiting' ||
+            now - task.lastTaskMemoryActivityAt < TASK_MEMORY_SWEEP_MS ||
+            this.isTaskMemoryProtected(task) ||
+            parents.has(task.task_id) ||
+            (task._fullyLoaded && !task.isEmptyWaitingTask)
+        );
+    }
+
+    private async pruneIdleWaitingTasks(tasks: TaskState[], now: number): Promise<void> {
         if (tasks.length === 0) return;
         const directory = getTaskDirectory();
         const indexPath = path.join(directory, 'task_list.json');
         const parents = new Set(this.tasks.map((task) => task.parent_id));
         const removedIds = new Set<string>();
         for (const task of tasks) {
-            if (
-                task.task_status !== 'waiting' ||
-                now - task.lastTaskMemoryActivityAt < TASK_MEMORY_SWEEP_MS ||
-                this.isTaskMemoryProtected(task) ||
-                parents.has(task.task_id) ||
-                (task._fullyLoaded && !task.isEmptyWaitingTask)
-            ) {
-                continue;
-            }
+            if (this.skipIdleWaitingPrune(task, now, parents)) continue;
             try {
                 if (task.idlePruneAllowed && this._locallyCreatedTasks.has(task)) {
                     const file = path.join(directory, `${task.task_id}.json`);
                     const revision = taskFileRevision(file);
                     // Parse outside the lock, then check both the file revision and the latest protections.
                     if (
-                        isEmptyWaitingTaskFile(file) &&
+                        (await isEmptyWaitingTaskFile(file)) &&
+                        // await 期间任务可能被重新打开/订阅/写入：内存态条件必须重新校验，
+                        // 否则会把用户刚恢复的任务当成空任务删掉
+                        !this.skipIdleWaitingPrune(task, now, parents) &&
+                        !task._dirty &&
                         withTaskIndexLock(indexPath, () =>
                             removeTaskJsonUnderIndexLock(
                                 directory,
@@ -1791,6 +1820,21 @@ export class TaskManagerState {
         return { task, corrupted: task?._corrupted === true };
     }
 
+    /**
+     * 异步版的 getTaskLoadResult：先分片解析任务 JSON 再进入同步加载路径。
+     *
+     * 打开任务时任务文件可能有几十 MB，直接走 getTaskLoadResult() 会在主线程同步解析并卡住事件循环。
+     * 这里先 await preloadFullData()（分片解析 + 让出事件循环），随后的 ensureLoaded() 直接消费
+     * 已解析的对象。其余语义（损坏标记、后台释放、图片外置、harness 初始化）与同步版完全一致。
+     */
+    async loadTaskAsync(taskId: string): Promise<{ task: TaskState | undefined; corrupted: boolean }> {
+        const task = this.peekTask(taskId);
+        if (task && !task._fullyLoaded) {
+            await task.preloadFullData();
+        }
+        return this.getTaskLoadResult(taskId);
+    }
+
     private isBackgroundTask(task: TaskState): boolean {
         return this._backgroundTasks.has(task) || task.parent_id !== null || task.origin?.type === 'channel';
     }
@@ -1806,6 +1850,16 @@ export class TaskManagerState {
 
     getTask(taskId: string): TaskState | undefined {
         const result = this.getTaskLoadResult(taskId);
+        if (result.corrupted) {
+            this.removeCorruptedTaskEntry(taskId);
+            return undefined;
+        }
+        return result.task;
+    }
+
+    /** getTask() 的异步版：先分片预读任务 JSON，避免在异步入口同步解析大文件。 */
+    async getTaskAsync(taskId: string): Promise<TaskState | undefined> {
+        const result = await this.loadTaskAsync(taskId);
         if (result.corrupted) {
             this.removeCorruptedTaskEntry(taskId);
             return undefined;

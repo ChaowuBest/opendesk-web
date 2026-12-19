@@ -58,8 +58,8 @@ describe('filetrash application registration', () => {
         }
     });
 
-    test('getTaskContext 拒绝空 taskId（不触发任务懒加载）', () => {
-        expect(application.getTaskContext('')).toBeNull();
+    test('getTaskContext 拒绝空 taskId（不触发任务懒加载）', async () => {
+        await expect(application.getTaskContext('')).resolves.toBeNull();
     });
 
     test('失败原因走应用词典而不是英文技术信息', async () => {

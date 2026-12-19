@@ -87,49 +87,52 @@ export function registerTaskManagerHandlers(
         registeredChannels.push(name);
     };
 
-    register('taskManager:listFrontendTailCardSections', (_event, taskId: unknown) => {
+    register('taskManager:listFrontendTailCardSections', async (_event, taskId: unknown) => {
         if (typeof taskId !== 'string') {
             return { status: 'error', message: 'taskId must be a string' };
         }
-        const task = globalState.taskManagerState.getTask(taskId);
+        const task = await globalState.taskManagerState.getTaskAsync(taskId);
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
         }
         return { status: 'ok', data: task.listFrontendTailCardSections() };
     });
 
-    register('taskManager:setFrontendTailCardSection', (_event, taskId: unknown, id: unknown, content: unknown) => {
-        if (typeof taskId !== 'string') {
-            return { status: 'error', message: 'taskId must be a string' };
+    register(
+        'taskManager:setFrontendTailCardSection',
+        async (_event, taskId: unknown, id: unknown, content: unknown) => {
+            if (typeof taskId !== 'string') {
+                return { status: 'error', message: 'taskId must be a string' };
+            }
+            if (typeof id !== 'string') {
+                return { status: 'error', message: 'id must be a string' };
+            }
+            if (typeof content !== 'string') {
+                return { status: 'error', message: 'content must be a string' };
+            }
+            if (id === '') {
+                return { status: 'error', message: 'id must not be empty' };
+            }
+            if (content === '') {
+                return { status: 'error', message: 'content must not be empty' };
+            }
+            const task = await globalState.taskManagerState.getTaskAsync(taskId);
+            if (task === undefined) {
+                return { status: 'error', message: `task ${taskId} not found` };
+            }
+            task.setFrontendTailCardSection(id, content);
+            return { status: 'ok' };
         }
-        if (typeof id !== 'string') {
-            return { status: 'error', message: 'id must be a string' };
-        }
-        if (typeof content !== 'string') {
-            return { status: 'error', message: 'content must be a string' };
-        }
-        if (id === '') {
-            return { status: 'error', message: 'id must not be empty' };
-        }
-        if (content === '') {
-            return { status: 'error', message: 'content must not be empty' };
-        }
-        const task = globalState.taskManagerState.getTask(taskId);
-        if (task === undefined) {
-            return { status: 'error', message: `task ${taskId} not found` };
-        }
-        task.setFrontendTailCardSection(id, content);
-        return { status: 'ok' };
-    });
+    );
 
-    register('taskManager:removeFrontendTailCardSection', (_event, taskId: unknown, id: unknown) => {
+    register('taskManager:removeFrontendTailCardSection', async (_event, taskId: unknown, id: unknown) => {
         if (typeof taskId !== 'string') {
             return { status: 'error', message: 'taskId must be a string' };
         }
         if (typeof id !== 'string') {
             return { status: 'error', message: 'id must be a string' };
         }
-        const task = globalState.taskManagerState.getTask(taskId);
+        const task = await globalState.taskManagerState.getTaskAsync(taskId);
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
         }
@@ -153,7 +156,7 @@ export function registerTaskManagerHandlers(
             if (getFeatureManager().isFeatureDisabled('memory')) {
                 return { status: 'error', message: t('feature.memory.disabled') };
             }
-            const task = globalState.taskManagerState.getTask(taskId);
+            const task = await globalState.taskManagerState.getTaskAsync(taskId);
             if (!task) {
                 return { status: 'error', message: `task ${taskId} not found` };
             }
@@ -200,8 +203,8 @@ export function registerTaskManagerHandlers(
     register('taskManager:releaseTaskMemory', (_event, taskId) => {
         return releaseTaskMemory(taskId, globalState.taskManagerState);
     });
-    register('taskManager:forkTask', (_event, taskId, upToMessageId?: string) => {
-        const task = globalState.taskManagerState.getTask(taskId);
+    register('taskManager:forkTask', async (_event, taskId, upToMessageId?: string) => {
+        const task = await globalState.taskManagerState.getTaskAsync(taskId);
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
         }
@@ -209,7 +212,7 @@ export function registerTaskManagerHandlers(
         return { status: 'ok', data: forkedTask.task_id };
     });
     register('taskManager:compactTask', async (_event, taskId) => {
-        const task = globalState.taskManagerState.getTask(taskId);
+        const task = await globalState.taskManagerState.getTaskAsync(taskId);
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
         }
@@ -224,8 +227,8 @@ export function registerTaskManagerHandlers(
             return { status: 'error', message: msg };
         }
     });
-    register('taskManager:renameTask', (_event, taskId, newName) => {
-        const task = globalState.taskManagerState.getTask(taskId);
+    register('taskManager:renameTask', async (_event, taskId, newName) => {
+        const task = await globalState.taskManagerState.getTaskAsync(taskId);
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
         }
@@ -233,7 +236,7 @@ export function registerTaskManagerHandlers(
         return { status: 'ok' };
     });
     register('taskManager:updateTaskWorkspace', async (_event, taskId, newWorkspace) => {
-        const task = globalState.taskManagerState.getTask(taskId);
+        const task = await globalState.taskManagerState.getTaskAsync(taskId);
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
         }
@@ -255,7 +258,7 @@ export function registerTaskManagerHandlers(
         return { status: 'ok' };
     });
     register('taskManager:getTaskInfo', async (_event, taskId) => {
-        const task = globalState.taskManagerState.getTask(taskId);
+        const task = await globalState.taskManagerState.getTaskAsync(taskId);
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
         }
@@ -279,7 +282,7 @@ export function registerTaskManagerHandlers(
         };
     });
     register('taskManager:getFullTask', async (event, taskId, subscriptionId: unknown) => {
-        const result = globalState.taskManagerState.getTaskLoadResult(taskId);
+        const result = await globalState.taskManagerState.loadTaskAsync(taskId);
         const task = result.task;
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
@@ -299,7 +302,7 @@ export function registerTaskManagerHandlers(
         });
     });
     register('taskManager:getContextDiagnostics', async (_event, taskId) => {
-        const task = globalState.taskManagerState.getTask(taskId);
+        const task = await globalState.taskManagerState.getTaskAsync(taskId);
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
         }
@@ -346,8 +349,8 @@ export function registerTaskManagerHandlers(
     register('taskManager:getTaskList', (_event) => {
         return { status: 'ok', data: globalState.taskManagerState.getTaskList() };
     });
-    register('taskManager:setSystemPrompt', (_event, taskId, prompt) => {
-        const task = globalState.taskManagerState.getTask(taskId);
+    register('taskManager:setSystemPrompt', async (_event, taskId, prompt) => {
+        const task = await globalState.taskManagerState.getTaskAsync(taskId);
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
         }
@@ -355,7 +358,7 @@ export function registerTaskManagerHandlers(
         task.setSystemPrompt(prompt);
     });
     async function setTaskExecutionNode(taskId: string, nodeId?: string | null) {
-        const task = globalState.taskManagerState.getTask(taskId);
+        const task = await globalState.taskManagerState.getTaskAsync(taskId);
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
         }
@@ -385,8 +388,8 @@ export function registerTaskManagerHandlers(
     register('taskManager:getAttachmentFileSupport', () => {
         return { status: 'ok', data: getAttachmentFileSupport() };
     });
-    register('taskManager:steerMessage', (_event, taskId, details) => {
-        const task = globalState.taskManagerState.getTask(taskId);
+    register('taskManager:steerMessage', async (_event, taskId, details) => {
+        const task = await globalState.taskManagerState.getTaskAsync(taskId);
         if (!task) return { status: 'error', code: 'not_found', messageKey: 'chat.steer.notFound' };
         if (
             typeof details?.message !== 'string' ||
@@ -402,21 +405,21 @@ export function registerTaskManagerHandlers(
             ...(Array.isArray(details.attachedFilePaths) ? { attachedFilePaths: details.attachedFilePaths } : {})
         });
     });
-    register('taskManager:removeReturnedInput', (_event, taskId, inputId) => {
-        const task = globalState.taskManagerState.getTask(taskId);
+    register('taskManager:removeReturnedInput', async (_event, taskId, inputId) => {
+        const task = await globalState.taskManagerState.getTaskAsync(taskId);
         if (!task || typeof inputId !== 'string') return { status: 'error', message: t('chat.steer.invalid') };
         if (!task.removeReturnedUserInput(inputId)) return { status: 'error', message: t('chat.steer.invalid') };
         return { status: 'ok' };
     });
-    register('taskManager:removePendingUserInput', (_event, taskId, inputId) => {
-        const task = globalState.taskManagerState.getTask(taskId);
+    register('taskManager:removePendingUserInput', async (_event, taskId, inputId) => {
+        const task = await globalState.taskManagerState.getTaskAsync(taskId);
         if (!task || typeof inputId !== 'string') return { status: 'error', message: t('chat.steer.invalid') };
         // 已注入消费或不存在时返回 error，renderer 据此放弃本地乐观更新
         if (!task.removePendingUserInput(inputId)) return { status: 'error', message: t('chat.steer.invalid') };
         return { status: 'ok' };
     });
-    register('taskManager:movePendingUserInputToFront', (_event, taskId, inputId) => {
-        const task = globalState.taskManagerState.getTask(taskId);
+    register('taskManager:movePendingUserInputToFront', async (_event, taskId, inputId) => {
+        const task = await globalState.taskManagerState.getTaskAsync(taskId);
         if (!task || typeof inputId !== 'string') return { status: 'error', message: t('chat.steer.invalid') };
         task.movePendingUserInputToFront(inputId);
         return { status: 'ok' };
@@ -428,7 +431,7 @@ export function registerTaskManagerHandlers(
         return continueGuiTaskFromMessage(globalState.taskManagerState, taskId, messageId);
     });
     register('taskManager:rewindToUserMessage', async (_event, taskId, messageId, options) => {
-        const task = globalState.taskManagerState.getTask(taskId);
+        const task = await globalState.taskManagerState.getTaskAsync(taskId);
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
         }
@@ -446,7 +449,7 @@ export function registerTaskManagerHandlers(
         }
     });
     register('taskManager:setTaskModel', async (_event, taskId, modelAlias, reasoningEffort) => {
-        const task = globalState.taskManagerState.getTask(taskId);
+        const task = await globalState.taskManagerState.getTaskAsync(taskId);
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
         }
@@ -456,7 +459,7 @@ export function registerTaskManagerHandlers(
         return guiGoalOperations.stopTask(taskId);
     });
     register('taskManager:interruptForNewMessage', async (_event, taskId) => {
-        const task = globalState.taskManagerState.getTask(taskId);
+        const task = await globalState.taskManagerState.getTaskAsync(taskId);
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
         }
@@ -471,8 +474,8 @@ export function registerTaskManagerHandlers(
         }
         return { status: 'ok' };
     });
-    register('taskManager:skipRetryDelay', (_event, taskId) => {
-        const task = globalState.taskManagerState.getTask(taskId);
+    register('taskManager:skipRetryDelay', async (_event, taskId) => {
+        const task = await globalState.taskManagerState.getTaskAsync(taskId);
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
         }
@@ -491,7 +494,7 @@ export function registerTaskManagerHandlers(
         }
     });
     register('taskManager:getTaskChanges', async (_event, taskId) => {
-        const task = globalState.taskManagerState.getTask(taskId);
+        const task = await globalState.taskManagerState.getTaskAsync(taskId);
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
         }
@@ -507,7 +510,7 @@ export function registerTaskManagerHandlers(
     });
 
     register('taskManager:exportTaskToHtml', async (_event, taskId) => {
-        const task = globalState.taskManagerState.getTask(taskId);
+        const task = await globalState.taskManagerState.getTaskAsync(taskId);
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
         }

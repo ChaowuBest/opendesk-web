@@ -1492,6 +1492,9 @@ export const zhCn: Record<string, string> = {
 
     // Task & Planning Tools
     'tools.listRecentTasks.name': '列出任务',
+    'tools.listRecentTasks.toolCall': '工具调用',
+    'tools.listRecentTasks.truncated': '结果已截断，请缩小日期范围以查看其余任务。',
+    'tools.listRecentTasks.unavailable': '暂时无法读取消息摘要。',
     'tools.getTaskHistory.name': '获取历史',
     'tools.askFromTask.name': '任务追问',
     'tools.deleteTasks.name': '删除任务',

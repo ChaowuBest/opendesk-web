@@ -1540,6 +1540,9 @@ export const enUs: Record<string, string> = {
 
     // Task & Planning Tools
     'tools.listRecentTasks.name': 'List Tasks',
+    'tools.listRecentTasks.toolCall': 'Tool call',
+    'tools.listRecentTasks.truncated': 'Results truncated. Narrow the date range to see the remaining tasks.',
+    'tools.listRecentTasks.unavailable': 'Message summary unavailable.',
     'tools.getTaskHistory.name': 'Task History',
     'tools.askFromTask.name': 'Ask Task',
     'tools.deleteTasks.name': 'Delete Tasks',
