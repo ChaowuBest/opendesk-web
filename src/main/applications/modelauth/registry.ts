@@ -193,7 +193,8 @@ function syncProviderToSetting(
     });
 }
 
-function removeProviderFromSetting(providerId: string): void {
+/** 从设置里清掉某个由模型认证托管（auth_provider 匹配）的供应商及其模型、关联默认模型 */
+export function removeProviderFromSetting(providerId: string): void {
     Setting.getInstance().updateAndSave((draft) => {
         const target = draft.providers.find((candidate) => candidate.name === providerId);
         // 用户可能已经把该 provider 改成普通 API Key 配置，此时保留用户改动。

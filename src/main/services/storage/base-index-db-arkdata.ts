@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto';
 import { setImmediate as yieldToWorker } from 'node:timers/promises';
 import { ColumnSchema, validateColumnSchema, type ColumnConstraint } from './abstract-storage.js';
 import {
-    compileOrGroup,
+    assertFlatOrConditions,
     literalContainsPattern,
     type BaseIndexStoreProbeResult,
     type BaseQueryCondition,
@@ -40,6 +40,12 @@ import {
     normalizeArkDataResultLimit
 } from './arkdata-result-limit.js';
 import { normalizePathDescendantOrSelfValues, pathDescendantOrSelfSqlValues } from './path-scope.js';
+import {
+    ARKDATA_MAX_IN_VARIABLES,
+    arkDataSqlLiteral,
+    arkDataValueBatches,
+    createArkDataInlineSqlBudget
+} from './arkdata-query-limits.js';
 
 const ARKDATA_SELECT_PAGE_ROWS = ARKDATA_MAX_RESULT_ROWS;
 
@@ -264,6 +270,52 @@ export class BaseIndexDBArkdata implements IBaseIndexDB {
         );
     }
 
+    /**
+     * ArkData 的批量 UPDATE 是逐行准备执行；把 SET 值完全相同的行合并成
+     * 一条 `UPDATE ... WHERE item_id IN (...)`，按绑定变量上限分块。
+     */
+    private async executeUpdateGroups(groups: Map<string, BaseWriteGroup>): Promise<void> {
+        for (const group of groups.values()) await this.executeUpdateGroup(group);
+    }
+
+    private async executeUpdateGroup(group: BaseWriteGroup): Promise<void> {
+        const columnCount = group.columns.length;
+        const setClause = group.columns.map((field) => `${field} = ?`).join(', ');
+        const buckets = new Map<string, { values: any[]; itemIds: string[] }>();
+        for (const row of group.rows) {
+            const values = row.slice(0, columnCount);
+            const itemId = String(row[columnCount]);
+            // 与旧逐行绑定保持一致的校验：非有限数/对象等必须在任何 UPDATE 前拒绝，
+            // 同时类型标记让 null 与 NaN 等不会在 JSON key 中碰撞。
+            for (const value of values) this.scalar(value);
+            const key = JSON.stringify(values.map((value) => [typeof value, value]));
+            let bucket = buckets.get(key);
+            if (bucket === undefined) {
+                bucket = { values, itemIds: [] };
+                buckets.set(key, bucket);
+            }
+            bucket.itemIds.push(itemId);
+        }
+        const singles: any[][] = [];
+        for (const bucket of buckets.values()) {
+            if (bucket.itemIds.length === 1) {
+                singles.push([...bucket.values, bucket.itemIds[0]]);
+                continue;
+            }
+            const maxIds = Math.max(1, ARKDATA_MAX_IN_VARIABLES - columnCount);
+            for (const ids of arkDataValueBatches(bucket.itemIds, maxIds)) {
+                const placeholders = ids.map(() => '?').join(', ');
+                await this.runExec(`UPDATE ${this.tableName} SET ${setClause} WHERE item_id IN (${placeholders})`, [
+                    ...bucket.values,
+                    ...ids
+                ]);
+            }
+        }
+        if (singles.length > 0) {
+            await this.executeMany(`UPDATE ${this.tableName} SET ${setClause} WHERE item_id = ?`, singles);
+        }
+    }
+
     private sqlLimitLiteral(value: unknown): string {
         return String(normalizeArkDataResultLimit('limit', value, 5000, 'BaseIndexDBArkdata.findAll'));
     }
@@ -314,7 +366,7 @@ export class BaseIndexDBArkdata implements IBaseIndexDB {
     }
 
     private async runSelect(sql: string, params: any[] = []): Promise<ArkDataRow[]> {
-        return await this.kit().queryPrepared(this.storeId, sql, this.params(params));
+        return await this.kit().queryPrepared(this.storeId, sql, this.params(params), this.opts());
     }
 
     private async runExec(sql: string, params: any[] = []): Promise<number> {
@@ -499,14 +551,24 @@ export class BaseIndexDBArkdata implements IBaseIndexDB {
         return this.validFields.filter((col) => record[col] !== undefined);
     }
 
-    private async loadExistingRows(itemIds: string[]): Promise<Map<string, Record<string, any>>> {
+    private async selectRowsByIds(itemIds: string[]): Promise<Record<string, any>[]> {
         const uniqueIds = [...new Set(itemIds)];
-        if (uniqueIds.length === 0) return new Map();
-        const placeholders = uniqueIds.map(() => '?').join(', ');
-        const rows = (await this.runSelect(
-            `SELECT * FROM ${this.tableName} WHERE item_id IN (${placeholders})`,
-            uniqueIds
-        )) as Record<string, any>[];
+        if (uniqueIds.length === 0) return [];
+        const rows: Record<string, any>[] = [];
+        for (const chunk of arkDataValueBatches(uniqueIds)) {
+            const placeholders = chunk.map(() => '?').join(', ');
+            rows.push(
+                ...((await this.runSelect(
+                    `SELECT * FROM ${this.tableName} WHERE item_id IN (${placeholders})`,
+                    chunk
+                )) as Record<string, any>[])
+            );
+        }
+        return rows;
+    }
+
+    private async loadExistingRows(itemIds: string[]): Promise<Map<string, Record<string, any>>> {
+        const rows = await this.selectRowsByIds(itemIds);
         return new Map(rows.filter((row) => row.item_id !== undefined).map((row) => [String(row.item_id), row]));
     }
 
@@ -625,10 +687,7 @@ export class BaseIndexDBArkdata implements IBaseIndexDB {
                     group.rows
                 );
             }
-            for (const group of updateGroups.values()) {
-                const setClause = group.columns.map((col) => `${col} = ?`).join(', ');
-                await this.executeMany(`UPDATE ${this.tableName} SET ${setClause} WHERE item_id = ?`, group.rows);
-            }
+            await this.executeUpdateGroups(updateGroups);
             return count;
         });
     }
@@ -681,10 +740,16 @@ export class BaseIndexDBArkdata implements IBaseIndexDB {
     async deleteMany(itemIds: string[]): Promise<number> {
         await this.ensureInitialized();
         if (itemIds.length === 0) return 0;
-        const placeholders = itemIds.map(() => '?').join(', ');
-        const countBefore = await this.count([{ field: 'item_id', operator: 'in', value: itemIds }]);
-        await this.runExec(`DELETE FROM ${this.tableName} WHERE item_id IN (${placeholders})`, itemIds);
-        return countBefore;
+        const uniqueIds = [...new Set(itemIds)];
+        return await this.transaction(async () => {
+            let countBefore = 0;
+            for (const chunk of arkDataValueBatches(uniqueIds)) {
+                countBefore += await this.count([{ field: 'item_id', operator: 'in', value: chunk }]);
+                const placeholders = chunk.map(() => '?').join(', ');
+                await this.runExec(`DELETE FROM ${this.tableName} WHERE item_id IN (${placeholders})`, chunk);
+            }
+            return countBefore;
+        });
     }
 
     async deleteByConditions(conditions: BaseQueryCondition[]): Promise<number> {
@@ -734,10 +799,7 @@ export class BaseIndexDBArkdata implements IBaseIndexDB {
                 count++;
                 currentRows.set(itemId, { ...existing, ...record });
             }
-            for (const group of updateGroups.values()) {
-                const setClause = group.columns.map((field) => `${field} = ?`).join(', ');
-                await this.executeMany(`UPDATE ${this.tableName} SET ${setClause} WHERE item_id = ?`, group.rows);
-            }
+            await this.executeUpdateGroups(updateGroups);
             return count;
         });
     }
@@ -771,7 +833,7 @@ export class BaseIndexDBArkdata implements IBaseIndexDB {
         await this.ensureInitialized();
         this.validateField(field);
         const countBefore = await this.count(conditions);
-        const { whereClause, params } = this.buildWhereClause(conditions);
+        const { whereClause, params } = this.buildWhereClause(conditions, ARKDATA_MAX_IN_VARIABLES - 1);
         await this.runExec(`UPDATE ${this.tableName} SET ${field} = ? WHERE ${whereClause}`, [value, ...params]);
         return countBefore;
     }
@@ -779,18 +841,12 @@ export class BaseIndexDBArkdata implements IBaseIndexDB {
     async findById(itemId: string): Promise<Record<string, any> | undefined> {
         await this.ensureInitialized();
         return (await this.queryOneSql(`SELECT * FROM ${this.tableName} WHERE item_id = ?`, [itemId])) as
-            | Record<string, any>
-            | undefined;
+            Record<string, any> | undefined;
     }
 
     async findByIds(itemIds: string[]): Promise<Record<string, any>[]> {
         await this.ensureInitialized();
-        if (itemIds.length === 0) return [];
-        const placeholders = itemIds.map(() => '?').join(', ');
-        return (await this.queryAllSql(
-            `SELECT * FROM ${this.tableName} WHERE item_id IN (${placeholders})`,
-            itemIds
-        )) as Record<string, any>[];
+        return await this.selectRowsByIds(itemIds);
     }
 
     async findAll(options?: BaseQueryOptions): Promise<Record<string, any>[]> {
@@ -957,7 +1013,7 @@ export class BaseIndexDBArkdata implements IBaseIndexDB {
         return rows[0];
     }
 
-    private buildLiteralLikeClause(field: string, pattern: string, params: any[]): string {
+    private buildLiteralLikeClause(field: string, pattern: string, bind: (value: any) => string): string {
         // The vector SDK mishandles bound patterns and doubled escape characters.
         // Use an absent ASCII escape so literal characters never need doubling.
         if (pattern.includes('\\') && !pattern.includes('\0')) {
@@ -972,18 +1028,35 @@ export class BaseIndexDBArkdata implements IBaseIndexDB {
             }
         }
         // Keep NUL and patterns without an available SDK escape on the original path.
-        params.push(pattern);
-        return `${field} LIKE ? ESCAPE '\\'`;
+        return `${field} LIKE ${bind(pattern)} ESCAPE '\\'`;
     }
 
-    private buildWhereClause(conditions: BaseQueryCondition[]): { whereClause: string; params: any[] } {
-        const clauses: string[] = [];
+    private buildWhereClause(
+        conditions: BaseQueryCondition[],
+        maxVariables: number = ARKDATA_MAX_IN_VARIABLES
+    ): { whereClause: string; params: any[] } {
         const params: any[] = [];
+        let remainingVariables = Math.max(0, maxVariables);
+        const inlineBudget = createArkDataInlineSqlBudget();
+        const bind = (value: any): string => {
+            if (remainingVariables > 0) {
+                remainingVariables--;
+                params.push(value);
+                return '?';
+            }
+            return arkDataSqlLiteral(value, inlineBudget);
+        };
+        const whereClause = this.compileWhereClause(conditions, bind);
+        return { whereClause, params };
+    }
+
+    private compileWhereClause(conditions: BaseQueryCondition[], bind: (value: any) => string): string {
+        const clauses: string[] = [];
         for (const condition of conditions) {
             if ('or' in condition) {
-                const group = compileOrGroup(condition.or, (child) => this.buildWhereClause([child]));
-                clauses.push(group.whereClause);
-                params.push(...group.params);
+                assertFlatOrConditions(condition.or);
+                const branches = condition.or.map((child) => this.compileWhereClause([child], bind));
+                clauses.push(`(${branches.join(' OR ')})`);
                 continue;
             }
             const { field, operator, value } = condition;
@@ -996,8 +1069,7 @@ export class BaseIndexDBArkdata implements IBaseIndexDB {
             if (op === 'path_descendant_or_self') {
                 const pathClauses = normalizePathDescendantOrSelfValues(value).map((pathValue) => {
                     const [normalizedPath, descendantPattern] = pathDescendantOrSelfSqlValues(pathValue);
-                    params.push(normalizedPath);
-                    return `(${field} = ? OR ${this.buildLiteralLikeClause(field, descendantPattern, params)})`;
+                    return `(${field} = ${bind(normalizedPath)} OR ${this.buildLiteralLikeClause(field, descendantPattern, bind)})`;
                 });
                 clauses.push(pathClauses.length === 1 ? pathClauses[0] : `(${pathClauses.join(' OR ')})`);
             } else if (op === 'in' || op === 'notin') {
@@ -1005,31 +1077,27 @@ export class BaseIndexDBArkdata implements IBaseIndexDB {
                 if (value.length === 0) {
                     clauses.push(op === 'in' ? '1 = 0' : '1 = 1');
                 } else {
-                    const placeholders = value.map(() => '?').join(', ');
+                    const placeholders = value.map((entry) => bind(entry)).join(', ');
                     clauses.push(`${field} ${op === 'in' ? 'IN' : 'NOT IN'} (${placeholders})`);
-                    params.push(...value);
                 }
             } else if (op === 'between' || op === 'notbetween') {
                 if (!Array.isArray(value) || value.length !== 2) throw new Error(`${operator} requires [min, max]`);
-                clauses.push(`${field} ${op === 'between' ? 'BETWEEN' : 'NOT BETWEEN'} ? AND ?`);
-                params.push(value[0], value[1]);
+                clauses.push(
+                    `${field} ${op === 'between' ? 'BETWEEN' : 'NOT BETWEEN'} ${bind(value[0])} AND ${bind(value[1])}`
+                );
             } else if (op === '!=') {
-                clauses.push(`${field} <> ?`);
-                params.push(value);
+                clauses.push(`${field} <> ${bind(value)}`);
             } else if (op === 'contains_literal') {
-                clauses.push(this.buildLiteralLikeClause(field, literalContainsPattern(value), params));
+                clauses.push(this.buildLiteralLikeClause(field, literalContainsPattern(value), bind));
             } else if (op === 'like') {
-                clauses.push(`${field} LIKE ?`);
-                params.push(value);
+                clauses.push(`${field} LIKE ${bind(value)}`);
             } else if (op === 'notlike') {
-                clauses.push(`${field} NOT LIKE ?`);
-                params.push(value);
+                clauses.push(`${field} NOT LIKE ${bind(value)}`);
             } else {
-                clauses.push(`${field} ${op} ?`);
-                params.push(value);
+                clauses.push(`${field} ${op} ${bind(value)}`);
             }
         }
-        return { whereClause: clauses.length > 0 ? clauses.join(' AND ') : '1=1', params };
+        return clauses.length > 0 ? clauses.join(' AND ') : '1=1';
     }
 }
 

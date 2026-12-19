@@ -48,7 +48,7 @@
         "build-cli": "npm run typecheck && npm run build:plugins && node --import tsx esbuild.config.ts",
         "build-cli-bun": "npm run build:plugins && bun build --compile --minify-whitespace --sourcemap src/main/cli.ts --outfile dist/cli/opendesk-bun --external node-screenshots --external esbuild",
         "cli": "npm run build-cli && node --no-warnings --enable-source-maps dist/cli/opendesk-debug",
-        "postinstall": "node scripts/setup-native-modules.cjs",
+        "postinstall": "node scripts/setup-native-modules.cjs && node scripts/setup-ohos-lancedb.cjs",
         "test:steering": "npm test -- --runInBand --runTestsByPath src/tests/ut/aikernel/task-steering.test.ts src/tests/ut/aikernel/task-llm-retry.test.ts src/tests/ut/aikernel/goal.test.ts src/tests/ut/applications/task-gui-operations.test.ts src/tests/ut/compact/file-read-state-compaction.test.ts src/tests/ut/renderer/agentinput-send-shortcut.test.ts src/tests/ut/renderer/message-queue-panel.test.ts src/tests/ut/renderer/settingpanel-refresh-sections.test.ts src/tests/ut/renderer/taskview-message-queue.test.ts src/tests/ut/tui/components/config/taskConfig.test.ts src/tests/ut/tui/components/input-statusbar.test.ts src/tests/ut/tui/entry.test.ts",
         "test": "node --import tsx scripts/run-tests.ts node --experimental-vm-modules --disable-warning=ExperimentalWarning node_modules/jest/bin/jest.js",
         "test:unit": "node --import tsx scripts/run-tests.ts node --experimental-vm-modules --disable-warning=ExperimentalWarning node_modules/jest/bin/jest.js --selectProjects unit",
@@ -93,7 +93,6 @@
         "@eslint/js": "^9.39.2",
         "@fortawesome/fontawesome-free": "^7.3.1",
         "@opencode-ai/sdk": "1.19.6",
-        "@opendesk-community/lancedb": "^0.1.2",
         "@playwright/test": "^1.61.1",
         "@tailwindcss/postcss": "4.3.1",
         "@tailwindcss/vite": "4.3.1",
@@ -279,6 +278,7 @@
     },
     "optionalDependencies": {
         "@node-rs/jieba": "^2.0.1",
+        "@opendesk-community/lancedb": "^0.1.2",
         "better-sqlite3": "^13.0.3",
         "search-index": "^6.0.1",
         "sqlite-vec": "^0.1.7-alpha.2"

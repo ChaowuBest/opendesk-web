@@ -16,7 +16,12 @@
  */
 
 import type { PluginAuthModel, PluginModelProvider } from '../../../../packages/plugin-sdk/src/index.js';
-import { modelAuthAlias, modelAuthRegistry, type RegisteredModelProvider } from '../modelauth/registry.js';
+import {
+    modelAuthAlias,
+    modelAuthRegistry,
+    removeProviderFromSetting,
+    type RegisteredModelProvider
+} from '../modelauth/registry.js';
 import { Setting } from '../../utils/setting.js';
 import { CAPSULE_API_KEY, CAPSULE_SERVE_PORT, type CapsuleInstalledModel } from './capsule-server.js';
 
@@ -107,7 +112,7 @@ function existingAuthModelsFromSetting(): PluginAuthModel[] {
 function createLocalModelProvider(): RegisteredModelProvider {
     const provider: PluginModelProvider = {
         id: MODELCAPSULE_PROVIDER_ID,
-        displayName: { en: 'Model Capsule', zh: '本地模型' },
+        displayName: { en: 'LocalModel', zh: '本地模型' },
         protocol: 'openai',
         baseUrl: `http://127.0.0.1:${CAPSULE_SERVE_PORT}/v1`,
         models: existingAuthModelsFromSetting()
@@ -141,6 +146,14 @@ export function unregisterModelCapsuleProvider(): void {
     const dispose = providerDispose;
     providerDispose = null;
     dispose();
+}
+
+/**
+ * 关闭总开关后清掉设置里的本地供应商、模型与指向它们的默认模型选择，
+ * 避免模型选择器继续列出已经不可用的本地模型。
+ */
+export function clearModelCapsuleProviderSettings(): void {
+    removeProviderFromSetting(MODELCAPSULE_PROVIDER_ID);
 }
 
 /** 按已安装模型列表更新模型设置（安装/卸载/首次启动后调用） */

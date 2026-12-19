@@ -43,6 +43,7 @@ const HEALTH_CHECK_TIMEOUT_MS = 1500;
 const DEFAULT_READY_TIMEOUT_MS = 30_000;
 const DEFAULT_HEALTH_POLL_INTERVAL_MS = 250;
 const STOP_GRACE_TIMEOUT_MS = 8_000;
+const STATS_REQUEST_TIMEOUT_MS = 5_000;
 
 export type CapsuleFetch = (input: string | URL, init?: RequestInit) => Promise<Response>;
 
@@ -112,6 +113,49 @@ export interface CapsuleInstallEvent {
     version?: string;
     error?: string;
     warnings?: unknown;
+    [key: string]: unknown;
+}
+
+export interface CapsuleUsageHourly {
+    hour_start?: unknown;
+    requests?: unknown;
+}
+
+export interface CapsuleServiceUsage {
+    requests_total?: unknown;
+    failures_total?: unknown;
+    prompt_tokens?: unknown;
+    completion_tokens?: unknown;
+    total_tokens?: unknown;
+    prefill_ms?: unknown;
+    decode_ms?: unknown;
+    timed_requests?: unknown;
+    timed_prompt_tokens?: unknown;
+    timed_completion_tokens?: unknown;
+    hourly?: unknown;
+}
+
+export interface CapsuleModelStats {
+    id?: unknown;
+    type?: unknown;
+    state?: unknown;
+    rss_mb?: unknown;
+    uptime_s?: unknown;
+    inflight?: unknown;
+    queued?: unknown;
+    failure?: unknown;
+    requests_total?: unknown;
+    failures_total?: unknown;
+    usage?: CapsuleServiceUsage;
+}
+
+export interface CapsuleServiceStats {
+    uptime_s?: unknown;
+    platform?: unknown;
+    budget?: unknown;
+    models?: unknown;
+    events?: unknown;
+    usage?: CapsuleServiceUsage;
     [key: string]: unknown;
 }
 
@@ -374,6 +418,7 @@ export class CapsuleServer {
     private readonly healthPollIntervalMs: number;
     private state: CapsuleServiceState;
     private startPromise: Promise<void> | null = null;
+    private stopPromise: Promise<void> | null = null;
     private child: ChildProcess | null = null;
     private ownsChild = false;
     private stopping = false;
@@ -435,13 +480,19 @@ export class CapsuleServer {
      * 确保服务可用（幂等）：已就绪直接返回，启动中复用同一个 Promise，失败后再次调用会重试。
      */
     ensureReady(): Promise<void> {
-        if (this.state.status === 'ready') return Promise.resolve();
+        if (this.stopPromise) {
+            // 正在停止：等停止流程收尾后再重新启动，避免复用到被取消的启动结果
+            return this.stopPromise.then(() => this.ensureReady());
+        }
+        if (this.state.status === 'ready' && !this.stopping) return Promise.resolve();
         if (this.startPromise) return this.startPromise;
         this.startPromise = this.start()
             .catch((error) => {
-                const message = toErrorMessage(error);
-                this.setState('error', message);
-                throw error instanceof Error ? error : new Error(message);
+                if (!this.stopping) {
+                    const message = toErrorMessage(error);
+                    this.setState('error', message);
+                }
+                throw error instanceof Error ? error : new Error(toErrorMessage(error));
             })
             .finally(() => {
                 this.startPromise = null;
@@ -449,9 +500,16 @@ export class CapsuleServer {
         return this.startPromise;
     }
 
+    /** 启动流程被主动 stop 打断时抛出，避免调用方误以为服务已就绪 */
+    private throwIfStopped(): void {
+        if (!this.stopping) return;
+        throw new Error(t('error.startCancelled'));
+    }
+
     private async start(): Promise<void> {
         this.stopping = false;
         if (await this.isHealthy()) {
+            this.throwIfStopped();
             // 已有 capsule serve 在该端口运行（可能是用户手动启动的）：直接复用，不接管其生命周期
             logger.info(`[modelcapsule] reusing existing capsule serve on port ${this.port}`);
             this.ownsChild = false;
@@ -459,6 +517,7 @@ export class CapsuleServer {
             return;
         }
 
+        this.throwIfStopped();
         if (!fs.existsSync(this.binaryPath)) {
             this.setState('downloading');
         }
@@ -467,6 +526,7 @@ export class CapsuleServer {
             downloadUrl: this.downloadUrl,
             fetchImpl: this.downloadFetchImpl
         });
+        this.throwIfStopped();
 
         this.setState('starting');
         const child = this.spawnServeProcess();
@@ -474,6 +534,7 @@ export class CapsuleServer {
         this.ownsChild = true;
         try {
             await this.waitForReady(child);
+            this.throwIfStopped();
         } catch (error) {
             await this.terminateChild(child);
             if (this.child === child) {
@@ -610,6 +671,25 @@ export class CapsuleServer {
         return Array.isArray(data?.data) ? (data.data as CapsuleInstalledModel[]) : [];
     }
 
+    /** 查询服务运行指标与累计用量（/manage/capsule/stats），带超时避免轮询请求长期挂起 */
+    async getServiceStats(timeoutMs: number = STATS_REQUEST_TIMEOUT_MS): Promise<CapsuleServiceStats> {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        timer.unref?.();
+        try {
+            const response = await this.request('/manage/capsule/stats', { signal: controller.signal });
+            const data = (await response.json()) as CapsuleServiceStats | null;
+            return data && typeof data === 'object' ? data : {};
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    /** 清空服务端累计统计（/manage/capsule/stats/reset） */
+    async resetServiceStats(): Promise<void> {
+        await this.request('/manage/capsule/stats/reset', { method: 'POST' });
+    }
+
     /** 流式安装模型（NDJSON 进度通过 onEvent 回调上报） */
     async install(id: string, onEvent?: (event: CapsuleInstallEvent) => void): Promise<CapsuleInstallEvent> {
         const response = await this.request(`/manage/install?capsule-id=${encodeURIComponent(id)}&stream=1`, {
@@ -681,15 +761,28 @@ export class CapsuleServer {
 
     /** 应用退出时优雅终止自己拉起的 capsule serve（等待其卸载模型并退出） */
     async stop(): Promise<void> {
+        if (this.stopPromise) return this.stopPromise;
         this.stopping = true;
+        const run = this.runStop().finally(() => {
+            if (this.stopPromise === run) this.stopPromise = null;
+        });
+        this.stopPromise = run;
+        return run;
+    }
+
+    private async runStop(): Promise<void> {
         const child = this.child;
         this.child = null;
         this.ownsChild = false;
         if (child) {
             await this.terminateChild(child);
         }
+        if (this.startPromise) {
+            // 等被本次 stop 取消的启动流程收尾，避免后续 ensureReady 复用旧的启动 Promise
+            await this.startPromise.catch(() => undefined);
+        }
         if (this.state.status !== 'idle') {
-            this.state = { status: 'idle', port: this.port, binaryPath: this.binaryPath };
+            this.setState('idle');
         }
     }
 

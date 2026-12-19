@@ -242,7 +242,6 @@ export const zhCn: Record<string, string> = {
 
     // ========== Renderer：标签页 / 内部页 / 新标签页 ==========
     'renderer.browser.tab.loadFailedSuffix': ' - 加载失败',
-    'renderer.browser.loading': '正在加载页面...',
     'renderer.browser.internal.pageNotFound': '页面不存在',
     'renderer.browser.newtab.searchPlaceholder': '搜索或输入网址…',
     'renderer.browser.newtab.topSites': '常访问',

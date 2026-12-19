@@ -17,6 +17,7 @@ import {
     Tray,
     globalShortcut,
     nativeImage,
+    nativeTheme,
     ipcMain,
     Menu,
     dialog,
@@ -325,7 +326,7 @@ function signalMainWindowShown(): void {
     resolve();
 }
 
-function restoreHuaweiLoginForWorkbenchWindow(reason: string): void {
+function restoreStartupLogin(reason: string): void {
     if ((process.platform as string) !== 'openharmony' || !isHuaweiStartupAuthPending || isHuaweiLoginRestorePending) {
         return;
     }
@@ -845,7 +846,17 @@ const createWindow = () => {
         transparent: process.platform === 'linux',
         roundedCorners: true,
         // 透明窗口必须显式透明底色，否则 Electron 默认白色画布会垫在圆角缺口下
-        backgroundColor: process.platform === 'linux' ? '#00000000' : undefined,
+        // OpenHarmony：登录卡片关闭后工作台才完成首次绘制，默认白色画布会在
+        // 首帧前露出白底；用与 renderer 启动骨架一致的主题底色垫底（见 index.html
+        // #startup-shell 的 --startup-shell-bg）
+        backgroundColor:
+            process.platform === 'linux'
+                ? '#00000000'
+                : (process.platform as string) === 'openharmony'
+                  ? nativeTheme.shouldUseDarkColors
+                      ? '#1e1e1e'
+                      : '#f5f5f5'
+                  : undefined,
         icon: getWindowIcon(),
         show: false, // 等 ready-to-show 后再显示，避免白屏闪烁
         paintWhenInitiallyHidden: true, // 允许在隐藏状态下预先渲染首帧
@@ -890,10 +901,6 @@ const createWindow = () => {
             if (savedBounds.is_maximized) {
                 mainWindow.maximize();
             }
-        }
-        if (isHuaweiStartupAuthPending) {
-            restoreHuaweiLoginForWorkbenchWindow(`workbench ${reason}`);
-            return;
         }
         hasShownMainWindow = true;
         mainWindow.show();
@@ -1053,11 +1060,6 @@ const createWindow = () => {
         safeSendToWebContents(mainWindow.webContents, 'window:visibilityChanged', false);
     });
     mainWindow.on('show', () => {
-        if (isHuaweiStartupAuthPending) {
-            mainWindow.hide();
-            restoreHuaweiLoginForWorkbenchWindow('workbench show');
-            return;
-        }
         signalMainWindowShown();
         setMainWindowHidden(false);
         safeSendToWebContents(mainWindow.webContents, 'window:visibilityChanged', true);
@@ -1067,11 +1069,6 @@ const createWindow = () => {
         safeSendToWebContents(mainWindow.webContents, 'window:visibilityChanged', false);
     });
     mainWindow.on('restore', () => {
-        if (isHuaweiStartupAuthPending) {
-            mainWindow.hide();
-            restoreHuaweiLoginForWorkbenchWindow('workbench restore');
-            return;
-        }
         setMainWindowHidden(false);
         safeSendToWebContents(mainWindow.webContents, 'window:visibilityChanged', true);
     });
@@ -1367,24 +1364,6 @@ async function ensureHuaweiAuthOnStartup(): Promise<void> {
     logger.info('[auth] No valid Huawei auth session, launching login window...');
     isHuaweiStartupAuthPending = true;
 
-    // 隐藏主窗口，避免用户在登录校验期间操作应用
-    if (globalMainWindow && !globalMainWindow.isDestroyed()) {
-        globalMainWindow.hide();
-        // 等待主窗口内容加载完成，确保鸿蒙侧 UIAbility 已进入 active 状态，
-        // ArkTS 创建登录窗口时才能拿到合法的 window context。
-        try {
-            await new Promise<void>((resolve) => {
-                if (globalMainWindow!.webContents.isLoadingMainFrame()) {
-                    globalMainWindow!.webContents.once('did-finish-load', () => resolve());
-                } else {
-                    resolve();
-                }
-            });
-        } catch {
-            /* ignore - 即使加载未完成也继续尝试登录 */
-        }
-    }
-
     try {
         await authService.login();
         logger.info('[auth] Huawei account login succeeded on startup');
@@ -1404,12 +1383,7 @@ async function ensureHuaweiAuthOnStartup(): Promise<void> {
         return;
     }
 
-    // 登录成功，显示主窗口
     isHuaweiStartupAuthPending = false;
-    if (globalMainWindow && !globalMainWindow.isDestroyed()) {
-        globalMainWindow.show();
-        globalMainWindow.focus();
-    }
 }
 
 const registerAuthAPIHandlers = () => {
@@ -1626,6 +1600,10 @@ async function startApplication(): Promise<void> {
 
     if (app.requestSingleInstanceLock()) {
         app.on('second-instance', (_event, _commandLine) => {
+            if (isHuaweiStartupAuthPending) {
+                restoreStartupLogin('second instance');
+                return;
+            }
             if (globalMainWindow) {
                 // 用户再次启动应用（双击图标、命令行再跑一次等）时要把窗口真正带到前台：
                 // 只调 show() 在 Windows 上不会还原最小化窗口，也不会抢到焦点
@@ -1689,6 +1667,10 @@ async function startApplication(): Promise<void> {
 
     // macOS: 点击 Dock 图标时恢复并显示主窗口（解决最小化后点击图标不显示的问题）
     app.on('activate', () => {
+        if (isHuaweiStartupAuthPending) {
+            restoreStartupLogin('activate');
+            return;
+        }
         if (globalMainWindow) {
             bringMainWindowToForeground(globalMainWindow);
         }
@@ -1798,6 +1780,8 @@ async function startApplication(): Promise<void> {
         // 特性禁用状态是渲染进程首帧就要读的（sidebar/搜索按钮显隐），必须早于 createWindow
         registerFeaturesAPIHandlers();
 
+        // 权限和登录使用原生启动窗口；登录完成后才创建工作台及其渲染进程。
+        if ((process.platform as string) === 'openharmony') await ensureHuaweiAuthOnStartup();
         createWindow();
 
         const webModeConfig = getWebModeConfig();
@@ -1928,8 +1912,6 @@ async function startApplication(): Promise<void> {
         // 注册 exitPlanMode IPC handler，防止 renderer 在任务创建前查询时报错
         new ElectronExitPlanModeProvider();
 
-        // 鸿蒙平台：启动时校验华为账号登录，未登录则阻塞直到登录成功或退出
-        await ensureHuaweiAuthOnStartup();
         startElectronMobileAccess(mobileAccess, () => globalMainWindow, ensureElectronFullyLoaded);
 
         // 系统电源状态监听：休眠/锁屏时通知 renderer 暂停非必要渲染
@@ -2001,7 +1983,7 @@ async function startApplication(): Promise<void> {
         // 事件循环前 handler 已就绪，可响应 renderer sidebar 的 taskManager:getTaskList。
         registerFSAPIHandlers();
         // registerSettingAPIHandlers() 已在 createWindow 之前提前注册，
-        // 鸿蒙登录校验期间 renderer 需要调用 setting:loadSettingObject 判断是否显示引导页
+        // renderer 通过 setting:loadSettingObject 判断是否显示引导页
         // registerApplicationRegistryHandlers(ipcMain) 已在 createWindow 之前提前注册，
         // 鸿蒙登录校验期间 renderer 的 sidebar 需调用 applicationRegistry:getApplicationList
 

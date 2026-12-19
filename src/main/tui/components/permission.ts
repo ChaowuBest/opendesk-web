@@ -36,8 +36,10 @@ import type {
     PermissionPromptProvider,
     PermissionTaskInfo,
     PermissionPromptContext,
-    PermissionEnforcer
+    PermissionEnforcer,
+    PermissionRecheckOptions
 } from '../../aikernel/security/permission';
+import { resolvePermissionRecheckResponse } from '../../aikernel/security/permission';
 import { createPermissionDeliveryOptions } from '../../aikernel/security/permission-delivery-options.js';
 import { RemoteFinishBarrier } from '../../aikernel/interaction/remote-finish-barrier.js';
 import { getInteractionTimeoutMs } from '../../utils/setting.js';
@@ -522,56 +524,83 @@ export class TUIPermissionPromptProvider implements PermissionPromptProvider {
         }
     }
 
-    async notifyPermissionRulesChanged(enforcer: PermissionEnforcer, taskIds?: string[]): Promise<void> {
+    async notifyPermissionRulesChanged(
+        enforcer: PermissionEnforcer,
+        taskIds?: string[],
+        options?: PermissionRecheckOptions
+    ): Promise<void> {
         const ids = taskIds ? new Set(taskIds) : null;
+        const matches = (item: QueuedPermissionRequest) => !ids || this.matchesTask(item, ids);
         try {
-            const current = this.current;
-            if (current && (!ids || this.matchesTask(current, ids))) {
-                const remaining = await enforcer.checkAllDetailed(current.requests);
-                if (this.current === current && remaining.length === 0) {
-                    this.resolveCurrentAfterRuleChange(current);
+            // 复评 await 期间可能发生用户应答当前弹窗、排队请求升为 current 等变化，
+            // 循环复评直到一整轮状态不再变化，避免漏评。
+            for (;;) {
+                let mutated = false;
+                const current = this.current;
+                if (current && !current.settled && matches(current)) {
+                    try {
+                        const remaining = await enforcer.checkAllDetailed(current.requests);
+                        const resolution = resolvePermissionRecheckResponse(remaining, options);
+                        if (this.current === current && !current.settled && resolution) {
+                            if (this.settlePermissionItem(current, resolution, 'rule')) mutated = true;
+                        }
+                    } catch (err) {
+                        logger.warn(`Permission current prompt re-check failed: ${err}`);
+                    }
+                    if (this.current !== current || current.settled) {
+                        mutated = true;
+                    }
                 }
-            }
 
-            const queuedItems = [...this.queue];
-            for (const item of queuedItems) {
-                if (ids && !this.matchesTask(item, ids)) {
-                    continue;
-                }
-                try {
-                    const remaining = await enforcer.checkAllDetailed(item.requests);
-                    if (remaining.length === 0) {
-                        if (this.resolveCurrentAfterRuleChange(item)) {
+                const queuedItems = [...this.queue];
+                for (const item of queuedItems) {
+                    if (item.settled) {
+                        mutated = true;
+                        continue;
+                    }
+                    if (!matches(item)) {
+                        continue;
+                    }
+                    try {
+                        const remaining = await enforcer.checkAllDetailed(item.requests);
+                        if (item.settled) {
+                            mutated = true;
                             continue;
                         }
-                        const index = this.queue.indexOf(item);
-                        if (index >= 0) {
-                            this.queue.splice(index, 1);
-                            this.settlePermissionItem(item, { decision: 'allow', rememberScope: 'none' }, 'rule');
+                        const resolution = resolvePermissionRecheckResponse(remaining, options);
+                        if (resolution) {
+                            const index = this.queue.indexOf(item);
+                            if (index >= 0) {
+                                this.queue.splice(index, 1);
+                                if (this.settlePermissionItem(item, resolution, 'rule')) mutated = true;
+                            } else {
+                                // 排队项在复评 await 期间已升为 current（或已被结算）：
+                                // 直接按本次结果结算当前项，避免复评结果丢失
+                                if (this.current === item && !item.settled) {
+                                    if (this.settlePermissionItem(item, resolution, 'rule')) mutated = true;
+                                }
+                                mutated = true;
+                            }
                         }
+                    } catch (err) {
+                        logger.warn(`Permission queue re-check failed: ${err}`);
                     }
-                } catch (err) {
-                    logger.warn(`Permission queue re-check failed: ${err}`);
                 }
-            }
-            this.isPending = this.queue.length > 0;
+                this.isPending = this.queue.length > 0;
 
-            if (!this.isShowing) {
-                this.processQueue();
+                if (!this.isShowing) {
+                    this.processQueue();
+                }
+                if (!this.current && this.queue.length === 0 && !this.openDeskTUI.isInputBlocked()) {
+                    this.isPending = false;
+                    this.openDeskTUI.focusInputAreaIfAvailable();
+                }
+                this.openDeskTUI.tui.requestRender();
+                if (!mutated) break;
             }
-            if (!this.current && this.queue.length === 0 && !this.openDeskTUI.isInputBlocked()) {
-                this.isPending = false;
-                this.openDeskTUI.focusInputAreaIfAvailable();
-            }
-            this.openDeskTUI.tui.requestRender();
         } catch (err) {
             logger.warn(`Permission notifyPermissionRulesChanged failed: ${err}`);
         }
-    }
-
-    private resolveCurrentAfterRuleChange(item: QueuedPermissionRequest): boolean {
-        if (this.current !== item) return false;
-        return this.settlePermissionItem(item, { decision: 'allow', rememberScope: 'none' }, 'rule');
     }
 
     private closePermissionWidget(item: QueuedPermissionRequest): Component | null {

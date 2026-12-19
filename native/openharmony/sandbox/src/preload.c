@@ -784,27 +784,32 @@ static int gate1(const char *input, int nofollow_last, int acc,
     return gate1x(input, nofollow_last, acc, what, 1, realp);
 }
 
-/* --tmp 映射激活时，实际执行目标改为 gate 解析后的映射路径（/tmp -> 映射目录）；
- * 非映射场景原样返回，行为与之前完全一致（零回归）。 */
+/* --tmp 映射只重写 /tmp 前缀的路径（与 gate_resolve 的判定完全一致）：只有
+ * 真正处于映射区的输入才需要把解析后的映射路径交给内核；其他路径必须保持
+ * 原样——尤其是 dlopen(soname) 依赖动态链接器的搜索路径，传绝对化后的
+ * real（会被解析成 cwd 下的不存在路径）会让 NNRt 等依赖库加载失败。 */
+static inline int tmp_path_mapped(const char *path)
+{
+    return g_tmp_dir[0] && path && path[0] == '/' &&
+           (strcmp(path, "/tmp") == 0 || strncmp(path, "/tmp/", 5) == 0);
+}
 static inline const char *xpath(const char *path, const char *real)
 {
-    if (g_tmp_dir[0] && real && real[0]) return real;
+    if (tmp_path_mapped(path) && real && real[0]) return real;
     return path;
 }
 /* 前缀替换（无 gate real 的场景，如 execve）：/tmp -> g_tmp_dir */
 static inline const char *xtmp_prefix(const char *path, char *buf, size_t bufsz)
 {
-    if (!g_tmp_dir[0] || !path || path[0] != '/') return path;
+    if (!tmp_path_mapped(path)) return path;
     if (strcmp(path, "/tmp") == 0) return g_tmp_dir;
-    if (strncmp(path, "/tmp/", 5) == 0) {
-        snprintf(buf, bufsz, "%s%s", g_tmp_dir, path + 4);
-        return buf;
-    }
-    return path;
+    snprintf(buf, bufsz, "%s%s", g_tmp_dir, path + 4);
+    return buf;
 }
-/* at 变体：tmp 映射激活时改用绝对映射路径 + AT_FDCWD，否则保持 (dirfd, path)。 */
-#define XPAT_EXEC(fn, dirfd, path, real, ...) \
-    ((g_tmp_dir[0] && (real) && (real)[0]) \
+/* at 变体：仅当 gate 的输入路径（绝对化的 gated）落在 /tmp 映射区时，改用
+ * 映射后的绝对路径 + AT_FDCWD；否则保持 (dirfd, path) 原样交给内核。 */
+#define XPAT_EXEC(fn, dirfd, path, gated, real, ...) \
+    ((tmp_path_mapped(gated) && (real) && (real)[0]) \
          ? (fn)(AT_FDCWD, (real), __VA_ARGS__) \
          : (fn)((dirfd), (path), __VA_ARGS__))
 
@@ -1443,7 +1448,11 @@ int openat(int dirfd, const char *path, int flags, ...)
     /* 目录枚举（acc==0，O_DIRECTORY 无写位）：deny-only 判定，对齐 opendir */
     if (acc == 0) {
         if (!gate_meta(abs, nofollow, ACC_READ, "openat", &real)) { dbox_free(abs); return -1; }
-        fd = real_openat(dirfd, xpath(path, real), flags);
+        /* 仅映射区改用解析后的映射路径（绝对路径，dirfd 自然被内核忽略）；
+         * 其余保留原始 (dirfd, path)——绝对化后的 abs 会丢失 dirfd 身份
+         * （目录被 rename/unlink 后即失效），并把 openat(fd, "") 变成打开
+         * 目录自身而不是 ENOENT。 */
+        fd = real_openat(dirfd, (tmp_path_mapped(abs) && real && real[0]) ? real : path, flags);
         int e = errno;
         if (fd >= 0) fd_record(fd, real ? real : abs, NULL, ACC_READ);
         dbox_free(abs);
@@ -1452,7 +1461,7 @@ int openat(int dirfd, const char *path, int flags, ...)
         return fd;
     }
     if (!gate1(abs, nofollow, acc, "openat", &real)) { dbox_free(abs); return -1; }
-    const char *p = xpath(path, real);
+    const char *p = (tmp_path_mapped(abs) && real && real[0]) ? real : path;
     if (flags & (O_CREAT | DBOX_O_TMPFILE_BIT)) {
         va_list ap; va_start(ap, flags);
         mode_t mode = (mode_t)va_arg(ap, int);
@@ -1510,7 +1519,7 @@ int openat64(int dirfd, const char *path, int flags, ...)
     /* 目录枚举（acc==0，O_DIRECTORY 无写位）：deny-only 判定，对齐 opendir */
     if (acc == 0) {
         if (!gate_meta(abs, nofollow, ACC_READ, "openat64", &real)) { dbox_free(abs); return -1; }
-        fd = real_openat64(dirfd, xpath(path, real), flags);
+        fd = real_openat64(dirfd, (tmp_path_mapped(abs) && real && real[0]) ? real : path, flags);
         int e = errno;
         if (fd >= 0) fd_record(fd, real ? real : abs, NULL, ACC_READ);
         dbox_free(abs);
@@ -1519,7 +1528,7 @@ int openat64(int dirfd, const char *path, int flags, ...)
         return fd;
     }
     if (!gate1(abs, nofollow, acc, "openat64", &real)) { dbox_free(abs); return -1; }
-    const char *p = xpath(path, real);
+    const char *p = (tmp_path_mapped(abs) && real && real[0]) ? real : path;
     if (flags & (O_CREAT | DBOX_O_TMPFILE_BIT)) {
         va_list ap; va_start(ap, flags);
         mode_t mode = (mode_t)va_arg(ap, int);
@@ -1718,7 +1727,7 @@ int fstatat(int dirfd, const char *path, struct stat *st, int flags)
     char *real = NULL;
     int nofollow = (flags & AT_SYMLINK_NOFOLLOW) ? 1 : 0;
     if (!gate_meta(abs, nofollow, ACC_READ, "fstatat", &real)) { dbox_free(abs); return -1; }
-    int r = XPAT_EXEC(real_fstatat, dirfd, path, real, st, flags);
+    int r = XPAT_EXEC(real_fstatat, dirfd, path, abs, real, st, flags);
     dbox_free(abs); dbox_free(real);
     return r;
 }
@@ -1733,7 +1742,7 @@ int fstatat64(int dirfd, const char *path, struct stat64 *st, int flags)
     char *real = NULL;
     int nofollow = (flags & AT_SYMLINK_NOFOLLOW) ? 1 : 0;
     if (!gate_meta(abs, nofollow, ACC_READ, "fstatat64", &real)) { dbox_free(abs); return -1; }
-    int r = XPAT_EXEC(real_fstatat64, dirfd, path, real, st, flags);
+    int r = XPAT_EXEC(real_fstatat64, dirfd, path, abs, real, st, flags);
     dbox_free(abs); dbox_free(real);
     return r;
 }
@@ -1749,7 +1758,7 @@ int statx(int dirfd, const char *path, int flags, unsigned int mask,
     char *real = NULL;
     int nofollow = (flags & AT_SYMLINK_NOFOLLOW) ? 1 : 0;
     if (!gate_meta(abs, nofollow, ACC_READ, "statx", &real)) { dbox_free(abs); return -1; }
-    int r = XPAT_EXEC(real_statx, dirfd, path, real, flags, mask, stx);
+    int r = XPAT_EXEC(real_statx, dirfd, path, abs, real, flags, mask, stx);
     dbox_free(abs); dbox_free(real);
     return r;
 }
@@ -1772,7 +1781,7 @@ int faccessat(int dirfd, const char *path, int mode, int flags)
     if (!abs) { errno = EBADF; return -1; }
     char *real = NULL;
     if (!gate_meta(abs, 0, mode_to_acc(mode), "faccessat", &real)) { dbox_free(abs); return -1; }
-    int r = XPAT_EXEC(real_faccessat, dirfd, path, real, mode, flags);
+    int r = XPAT_EXEC(real_faccessat, dirfd, path, abs, real, mode, flags);
     dbox_free(abs); dbox_free(real);
     return r;
 }
@@ -1794,7 +1803,7 @@ int faccessat2(int dirfd, const char *path, int mode, int flags)
     char *real = NULL;
     int nofollow = (flags & AT_SYMLINK_NOFOLLOW) ? 1 : 0;
     if (!gate_meta(abs, nofollow, mode_to_acc(mode), "faccessat2", &real)) { dbox_free(abs); return -1; }
-    int r = XPAT_EXEC(real_faccessat2, dirfd, path, real, mode, flags);
+    int r = XPAT_EXEC(real_faccessat2, dirfd, path, abs, real, mode, flags);
     dbox_free(abs); dbox_free(real);
     return r;
 }
@@ -1818,7 +1827,7 @@ ssize_t readlinkat(int dirfd, const char *path, char *buf, size_t sz)
     if (!abs) { errno = EBADF; return -1; }
     char *real = NULL;
     if (!gate_meta(abs, 1, ACC_READ, "readlinkat", &real)) { dbox_free(abs); return -1; }
-    ssize_t r = XPAT_EXEC(real_readlinkat, dirfd, path, real, buf, sz);
+    ssize_t r = XPAT_EXEC(real_readlinkat, dirfd, path, abs, real, buf, sz);
     dbox_free(abs); dbox_free(real);
     return r;
 }
@@ -1946,7 +1955,7 @@ int scandirat(int dirfd, const char *path, struct dirent ***out,
     if (!abs) { errno = EBADF; return -1; }
     char *real = NULL;
     if (!gate_meta(abs, 0, ACC_READ, "scandirat", &real)) { dbox_free(abs); return -1; }
-    int r = XPAT_EXEC(real_scandirat, dirfd, path, real, out, sel, cmp);
+    int r = XPAT_EXEC(real_scandirat, dirfd, path, abs, real, out, sel, cmp);
     dbox_free(abs); dbox_free(real);
     return r;
 }
@@ -2341,10 +2350,10 @@ int unlinkat(int dirfd, const char *path, int flags)
             errno = EXDEV;
             return -1;
         } else {
-            r = XPAT_EXEC(real_unlinkat, dirfd, path, real, flags);
+            r = XPAT_EXEC(real_unlinkat, dirfd, path, abs, real, flags);
         }
     } else {
-        r = XPAT_EXEC(real_unlinkat, dirfd, path, real, flags);
+        r = XPAT_EXEC(real_unlinkat, dirfd, path, abs, real, flags);
     }
     dbox_free(abs); dbox_free(real);
     return r;
@@ -2429,9 +2438,13 @@ int renameat(int oldfd, const char *old, int newfd, const char *newp)
     if (!ao || !an) { dbox_free(ao); dbox_free(an); errno = EBADF; return -1; }
     char *oreal = NULL, *nreal = NULL;
     if (!gate_rename(ao, an, &oreal, &nreal)) { dbox_free(ao); dbox_free(an); return -1; }
-    int r = (g_tmp_dir[0] && oreal && nreal)
-                ? real_renameat(AT_FDCWD, oreal, AT_FDCWD, nreal)
-                : real_renameat(oldfd, old, newfd, newp);
+    /* 逐侧决定：映射区一侧用解析后的映射路径 + AT_FDCWD，另一侧保持原始
+     * (dirfd, path)。双侧统一走 AT_FDCWD 会把未映射侧绝对化，丢失 dirfd
+     * 身份（目录被 rename/unlink 后即失效）。 */
+    int old_mapped = tmp_path_mapped(ao) && oreal && oreal[0];
+    int new_mapped = tmp_path_mapped(an) && nreal && nreal[0];
+    int r = real_renameat(old_mapped ? AT_FDCWD : oldfd, old_mapped ? oreal : old,
+                          new_mapped ? AT_FDCWD : newfd, new_mapped ? nreal : newp);
     dbox_free(ao); dbox_free(an); dbox_free(oreal); dbox_free(nreal);
     return r;
 }
@@ -2450,9 +2463,10 @@ int renameat2(int oldfd, const char *old, int newfd, const char *newp,
     if (!ao || !an) { dbox_free(ao); dbox_free(an); errno = EBADF; return -1; }
     char *oreal = NULL, *nreal = NULL;
     if (!gate_rename(ao, an, &oreal, &nreal)) { dbox_free(ao); dbox_free(an); return -1; }
-    int r = (g_tmp_dir[0] && oreal && nreal)
-                ? real_renameat2(AT_FDCWD, oreal, AT_FDCWD, nreal, flags)
-                : real_renameat2(oldfd, old, newfd, newp, flags);
+    int old_mapped = tmp_path_mapped(ao) && oreal && oreal[0];
+    int new_mapped = tmp_path_mapped(an) && nreal && nreal[0];
+    int r = real_renameat2(old_mapped ? AT_FDCWD : oldfd, old_mapped ? oreal : old,
+                           new_mapped ? AT_FDCWD : newfd, new_mapped ? nreal : newp, flags);
     dbox_free(ao); dbox_free(an); dbox_free(oreal); dbox_free(nreal);
     return r;
 }
@@ -2506,7 +2520,7 @@ int mkdirat(int dirfd, const char *path, mode_t mode)
     }
     char *real = NULL;
     if (!gate1(abs, 0, ACC_WRITE, "mkdirat", &real)) { dbox_free(abs); return -1; }
-    int r = XPAT_EXEC(real_mkdirat, dirfd, path, real, mode);
+    int r = XPAT_EXEC(real_mkdirat, dirfd, path, abs, real, mode);
     dbox_free(abs); dbox_free(real);
     return r;
 }
@@ -2529,7 +2543,7 @@ int fchmodat(int dirfd, const char *path, mode_t mode, int flags)
     char *real = NULL;
     int nofollow = (flags & AT_SYMLINK_NOFOLLOW) ? 1 : 0;
     if (!gate1(abs, nofollow, ACC_WRITE, "fchmodat", &real)) { dbox_free(abs); return -1; }
-    int r = XPAT_EXEC(real_fchmodat, dirfd, path, real, mode, flags);
+    int r = XPAT_EXEC(real_fchmodat, dirfd, path, abs, real, mode, flags);
     dbox_free(abs); dbox_free(real);
     return r;
 }
@@ -2602,7 +2616,7 @@ int fchownat(int dirfd, const char *path, uid_t u, gid_t g, int flags)
     char *real = NULL;
     int nofollow = (flags & AT_SYMLINK_NOFOLLOW) ? 1 : 0;
     if (!gate1(abs, nofollow, ACC_WRITE, "fchownat", &real)) { dbox_free(abs); return -1; }
-    int r = XPAT_EXEC(real_fchownat, dirfd, path, real, u, g, flags);
+    int r = XPAT_EXEC(real_fchownat, dirfd, path, abs, real, u, g, flags);
     dbox_free(abs); dbox_free(real);
     return r;
 }
@@ -2662,9 +2676,10 @@ int linkat(int oldfd, const char *old, int newfd, const char *newp, int flags)
         dbox_free(oreal); dbox_free(nreal);
         return -1;
     }
-    int r = (g_tmp_dir[0] && oreal && nreal)
-                ? real_linkat(AT_FDCWD, oreal, AT_FDCWD, nreal, flags)
-                : real_linkat(oldfd, old, newfd, newp, flags);
+    int old_mapped = tmp_path_mapped(ao) && oreal && oreal[0];
+    int new_mapped = tmp_path_mapped(an) && nreal && nreal[0];
+    int r = real_linkat(old_mapped ? AT_FDCWD : oldfd, old_mapped ? oreal : old,
+                        new_mapped ? AT_FDCWD : newfd, new_mapped ? nreal : newp, flags);
     dbox_free(ao); dbox_free(an);
     dbox_free(oreal); dbox_free(nreal);
     return r;
@@ -2693,7 +2708,7 @@ int symlinkat(const char *target, int newdirfd, const char *linkpath)
     if (!an) { errno = EBADF; return -1; }
     char *real = NULL;
     if (!gate1(an, 1, ACC_WRITE, "symlinkat", &real)) { dbox_free(an); return -1; }
-    int r = (g_tmp_dir[0] && real)
+    int r = (tmp_path_mapped(an) && real)
                 ? real_symlinkat(target, AT_FDCWD, real)
                 : real_symlinkat(target, newdirfd, linkpath);
     int e = errno;
@@ -2719,7 +2734,7 @@ int mknodat(int dirfd, const char *path, mode_t mode, dev_t dev)
     if (!abs) { errno = EBADF; return -1; }
     char *real = NULL;
     if (!gate1(abs, 1, ACC_WRITE, "mknodat", &real)) { dbox_free(abs); return -1; }
-    int r = XPAT_EXEC(real_mknodat, dirfd, path, real, mode, dev);
+    int r = XPAT_EXEC(real_mknodat, dirfd, path, abs, real, mode, dev);
     dbox_free(abs); dbox_free(real);
     return r;
 }
@@ -2741,7 +2756,7 @@ int mkfifoat(int dirfd, const char *path, mode_t mode)
     if (!abs) { errno = EBADF; return -1; }
     char *real = NULL;
     if (!gate1(abs, 1, ACC_WRITE, "mkfifoat", &real)) { dbox_free(abs); return -1; }
-    int r = XPAT_EXEC(real_mkfifoat, dirfd, path, real, mode);
+    int r = XPAT_EXEC(real_mkfifoat, dirfd, path, abs, real, mode);
     dbox_free(abs); dbox_free(real);
     return r;
 }
@@ -2781,7 +2796,7 @@ int futimesat(int dirfd, const char *path, const struct timeval t[2])
     if (!abs) { errno = EBADF; return -1; }
     char *real = NULL;
     if (!gate1(abs, 0, ACC_WRITE, "futimesat", &real)) { dbox_free(abs); return -1; }
-    int r = XPAT_EXEC(real_futimesat, dirfd, path, real, t);
+    int r = XPAT_EXEC(real_futimesat, dirfd, path, abs, real, t);
     dbox_free(abs); dbox_free(real);
     return r;
 }
@@ -2795,7 +2810,7 @@ int utimensat(int dirfd, const char *path, const struct timespec t[2], int flags
     char *real = NULL;
     int nofollow = (flags & AT_SYMLINK_NOFOLLOW) ? 1 : 0;
     if (!gate1(abs, nofollow, ACC_WRITE, "utimensat", &real)) { dbox_free(abs); return -1; }
-    int r = XPAT_EXEC(real_utimensat, dirfd, path, real, t, flags);
+    int r = XPAT_EXEC(real_utimensat, dirfd, path, abs, real, t, flags);
     dbox_free(abs); dbox_free(real);
     return r;
 }
@@ -2841,7 +2856,7 @@ int execveat(int dirfd, const char *path, char *const argv[],
     /* identity namespace: no argv rewriting */
     size_t env_owned = 0;
     char **env = build_envp(envp, &env_owned);
-    int r = XPAT_EXEC(real_execveat, dirfd, path, real, argv, env, flags);
+    int r = XPAT_EXEC(real_execveat, dirfd, path, abs, real, argv, env, flags);
     int e = errno;
     free_envp(env, env_owned);
     dbox_free(abs);

@@ -10,8 +10,7 @@ import { declaration, ruleBody } from './cssRules.js';
  */
 
 const js = fs.readFileSync(new URL('../../../renderer/components/settingpanel.js', import.meta.url), 'utf8');
-// 组件样式内联在首个 <style>…</style> 块中
-const css = js.slice(js.indexOf('<style>'), js.indexOf('</style>'));
+const css = fs.readFileSync(new URL('../../../renderer/styles/settingpanel.css', import.meta.url), 'utf8');
 
 describe('设置页导航列宽自适应', () => {
     it('导航列不再固定 164px，改为跟随内容自适应并封顶', () => {

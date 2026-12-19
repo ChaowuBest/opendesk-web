@@ -41,6 +41,7 @@ import { createToast } from './toast.js';
 import { createFileTree } from './tree.js';
 import { normalizePath } from './tree/utils.js';
 import { createRendererTranslator } from '../../../../renderer/locale.ts';
+import { embeddingConfigSignature } from '../embedding-config-signature.ts';
 
 const ENTRY_STYLE_ID = 'filemgr-entry-styles';
 
@@ -176,6 +177,8 @@ class FileMgrEntryWidget extends AgentOperableHTMLElement {
         this._t = createRendererTranslator();
         this._settingUnsubscribe = null;
         this._selectionOwner = null;
+        this._embeddingConfigSignature = null;
+        this._statusRefreshSeq = 0;
     }
 
     connectedCallback() {
@@ -197,6 +200,7 @@ class FileMgrEntryWidget extends AgentOperableHTMLElement {
         this._renderShell();
 
         this._snapshotSignature = null;
+        this._embeddingConfigSignature = null;
         const owner = beginSelectionSession({
             load: loadFileMgrSettings,
             save: saveEntries,
@@ -215,7 +219,10 @@ class FileMgrEntryWidget extends AgentOperableHTMLElement {
         try {
             const settings = await initializeSelectionSession(owner);
             if (!settings || !this.isConnected || token !== this._lifecycleToken) return;
-            if (!localeChanged) this._t = createRendererTranslator(settings);
+            if (!localeChanged) {
+                this._embeddingConfigSignature = embeddingConfigSignature(settings);
+                this._t = createRendererTranslator(settings);
+            }
 
             this._mountExperience(doc);
             this._subscribeStatus(token);
@@ -238,14 +245,15 @@ class FileMgrEntryWidget extends AgentOperableHTMLElement {
     }
 
     async _refreshStatus(token) {
+        const seq = ++this._statusRefreshSeq;
         try {
             const snapshot = await getFileSystemStatus();
-            if (!this.isConnected || token !== this._lifecycleToken) {
+            if (!this.isConnected || token !== this._lifecycleToken || seq !== this._statusRefreshSeq) {
                 return;
             }
             this._setSnapshotIfChanged(snapshot);
         } catch (err) {
-            console.warn('[filemgr] initial status refresh failed', err);
+            if (seq === this._statusRefreshSeq) console.warn('[filemgr] status refresh failed', err);
         }
     }
 
@@ -335,10 +343,14 @@ class FileMgrEntryWidget extends AgentOperableHTMLElement {
         const token = this._lifecycleToken;
         try {
             const snapshot = await setSourcePaused(request);
-            if (this.isConnected && token === this._lifecycleToken) this._setSnapshotDirect(snapshot);
+            if (this.isConnected && token === this._lifecycleToken) {
+                this._statusRefreshSeq++;
+                this._setSnapshotDirect(snapshot);
+            }
             return snapshot;
         } catch (error) {
             if (error?.snapshot && this.isConnected && token === this._lifecycleToken) {
+                this._statusRefreshSeq++;
                 this._setSnapshotDirect(error.snapshot);
             }
             throw error;
@@ -351,6 +363,8 @@ class FileMgrEntryWidget extends AgentOperableHTMLElement {
                 return;
             }
 
+            // 推送快照比在途的主动刷新更新，先让后续返回的旧刷新结果失效。
+            this._statusRefreshSeq++;
             this._setSnapshotIfChanged(snapshot);
         });
     }
@@ -437,6 +451,15 @@ class FileMgrEntryWidget extends AgentOperableHTMLElement {
             onLocale();
             this._t = createRendererTranslator(setting);
             for (const component of this._components) component.setTranslator?.(this._t);
+            const nextEmbeddingSignature = embeddingConfigSignature(setting);
+            const embeddingChanged =
+                this._embeddingConfigSignature !== null && nextEmbeddingSignature !== this._embeddingConfigSignature;
+            this._embeddingConfigSignature = nextEmbeddingSignature;
+            if (embeddingChanged) {
+                // 默认嵌入模型/供应商变化会切换 full / base-only 模式：主动拉取最新状态快照，
+                // 不依赖 worker 状态推送是否已到达（如页面隐藏时缓存了旧快照）。
+                void this._refreshStatus(token);
+            }
             const config = setting?.applications?.filemgr;
             const hasWorkspace = Object.prototype.hasOwnProperty.call(setting ?? {}, 'default_workspace');
             if (

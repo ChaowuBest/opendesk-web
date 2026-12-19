@@ -232,6 +232,14 @@ describe('ElectronPermissionPromptProvider queue', () => {
             if (effect === 'allow') {
                 await expect(second).resolves.toMatchObject({ decision: 'allow' });
                 expect(deliveries).toHaveLength(1);
+            } else if (effect === 'deny') {
+                // deny 规则下用户点允许也不会生效：直接按策略拒绝，不再把过期弹窗下发到手机
+                await expect(second).resolves.toEqual({
+                    decision: 'deny',
+                    rememberScope: 'none',
+                    denyReason: 'policy_denied'
+                });
+                expect(deliveries).toHaveLength(1);
             } else {
                 expect(deliveries).toHaveLength(2);
                 expect(deliveries[1]({ decision: 'deny', rememberScope: 'none' })).toBe(true);

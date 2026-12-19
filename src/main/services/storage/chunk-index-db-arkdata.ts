@@ -23,6 +23,7 @@ import { recordStorageInitializationFailure, recordStorageCleanupFailure } from 
 import { pickArkdataVectorOperator, simFromArkdataDistance } from './arkdata-vector-metric.js';
 import { createArkDataStoreId, toArkDataDbPath } from './arkdata-path.js';
 import { normalizeArkDataResultLimit } from './arkdata-result-limit.js';
+import { ARKDATA_MAX_IN_VARIABLES, arkDataValueBatches } from './arkdata-query-limits.js';
 
 function arkDataProbeError(error: unknown): Record<string, any> {
     const err = error as any;
@@ -301,40 +302,48 @@ export class ChunkIndexDBArkdata implements IChunkIndexDB {
         const threshold = options?.threshold;
         const metric = options?.metric ?? 'cosine';
         const OP = pickArkdataVectorOperator(metric);
-
-        const wherePart = filterItemIds?.length ? `WHERE item_id IN (${filterItemIds.map(() => '?').join(',')})` : '';
-        const sql = `
+        const filterIds = filterItemIds?.length ? [...new Set(filterItemIds)] : [];
+        // 语句固定占用 2 个向量参数，剩余额度全部留给 IN 列表。
+        const filterBatches = filterIds.length ? arkDataValueBatches(filterIds, ARKDATA_MAX_IN_VARIABLES - 2) : [null];
+        const candidates: Array<{ row: ArkDataRow; distance: number; similarity: number }> = [];
+        for (const chunk of filterBatches) {
+            const wherePart = chunk ? `WHERE item_id IN (${chunk.map(() => '?').join(', ')})` : '';
+            const sql = `
             SELECT chunk_pk, item_id, chunk_id, chunk_text, repr ${OP} ? AS distance
             FROM ${this.tableName}
             ${wherePart}
             ORDER BY repr ${OP} ?
             LIMIT ${topK}
         `;
-        const params: ArkDataValueType[] = [
-            this.vector(queryVector),
-            ...(filterItemIds ?? []).map((id) => this.scalar(id)),
-            this.vector(queryVector)
-        ];
-        const rows = await this.runSelect(sql, params);
-
-        const out: ChunkSearchResult[] = [];
-        for (const row of rows) {
-            const raw = row.distance;
-            if (raw === null || raw === undefined) {
-                throw new Error(
-                    `ChunkIndexDBArkdata.search: adapter returned null distance ` +
-                        `(SDK ORDER-BY-alias bug or NULL in vector column); raw row=${JSON.stringify(row)}`
-                );
+            const params: ArkDataValueType[] = [
+                this.vector(queryVector),
+                ...(chunk ?? []).map((id) => this.scalar(id)),
+                this.vector(queryVector)
+            ];
+            const rows = await this.runSelect(sql, params);
+            for (const row of rows) {
+                const raw = row.distance;
+                if (raw === null || raw === undefined) {
+                    throw new Error(
+                        `ChunkIndexDBArkdata.search: adapter returned null distance ` +
+                            `(SDK ORDER-BY-alias bug or NULL in vector column); raw row=${JSON.stringify(row)}`
+                    );
+                }
+                const distance = Number(raw);
+                const similarity = simFromArkdataDistance(distance, metric, 'ChunkIndexDBArkdata.search');
+                candidates.push({ row, distance, similarity });
             }
-            const distance = Number(raw);
-            const similarity = simFromArkdataDistance(distance, metric, 'ChunkIndexDBArkdata.search');
-            if (threshold !== undefined && similarity < threshold) continue;
+        }
+        if (filterBatches.length > 1) candidates.sort((left, right) => left.distance - right.distance);
+        const out: ChunkSearchResult[] = [];
+        for (const candidate of candidates.slice(0, topK)) {
+            if (threshold !== undefined && candidate.similarity < threshold) continue;
             out.push({
-                item_id: String(row.item_id),
-                chunk_id: String(row.chunk_id),
-                chunk_text: String(row.chunk_text),
-                similarity,
-                distance
+                item_id: String(candidate.row.item_id),
+                chunk_id: String(candidate.row.chunk_id),
+                chunk_text: String(candidate.row.chunk_text),
+                similarity: candidate.similarity,
+                distance: candidate.distance
             });
         }
         return out;
@@ -415,21 +424,29 @@ export class ChunkIndexDBArkdata implements IChunkIndexDB {
     async existingItemIds(ids: string[]): Promise<Set<string>> {
         if (ids.length === 0) return new Set();
         await this.ensureInitialized();
-        const placeholders = ids.map(() => '?').join(',');
-        const rows = await this.runSelect(
-            `SELECT DISTINCT item_id FROM ${this.tableName} WHERE item_id IN (${placeholders})`,
-            ids.map((id) => this.scalar(id))
-        );
-        return new Set(rows.map((r) => String(r.item_id)));
+        const found = new Set<string>();
+        for (const batch of arkDataValueBatches([...new Set(ids)])) {
+            const placeholders = batch.map(() => '?').join(',');
+            const rows = await this.runSelect(
+                `SELECT DISTINCT item_id FROM ${this.tableName} WHERE item_id IN (${placeholders})`,
+                batch.map((id) => this.scalar(id))
+            );
+            for (const row of rows) found.add(String(row.item_id));
+        }
+        return found;
     }
 
     private async existingChunkPks(ids: string[]): Promise<Set<string>> {
         if (ids.length === 0) return new Set();
-        const placeholders = ids.map(() => '?').join(',');
-        const rows = await this.runSelect(
-            `SELECT chunk_pk FROM ${this.tableName} WHERE chunk_pk IN (${placeholders})`,
-            ids.map((id) => this.scalar(id))
-        );
-        return new Set(rows.map((r) => String(r.chunk_pk)));
+        const found = new Set<string>();
+        for (const batch of arkDataValueBatches([...new Set(ids)])) {
+            const placeholders = batch.map(() => '?').join(',');
+            const rows = await this.runSelect(
+                `SELECT chunk_pk FROM ${this.tableName} WHERE chunk_pk IN (${placeholders})`,
+                batch.map((id) => this.scalar(id))
+            );
+            for (const row of rows) found.add(String(row.chunk_pk));
+        }
+        return found;
     }
 }

@@ -11,31 +11,19 @@
 
 import { ApplicationRegistry } from '../registry.js';
 import { logger } from '../../utils/logger.js';
-
-function embeddingConfigFingerprint(data: any): string {
-    const alias = data?.default_embedding_model || '';
-    const model = (data?.models || []).find((item: any) => item.alias === alias);
-    const provider = (data?.providers || []).find((item: any) => item.name === model?.provider_name);
-    return JSON.stringify({
-        alias,
-        model_type: model?.model_type || 'chat',
-        model_name: model?.model_name || '',
-        provider_name: model?.provider_name || '',
-        custom_headers: model?.custom_headers || {},
-        provider_type: provider?.provider_type || 'openai',
-        base_url: provider?.base_url || '',
-        api_key: provider?.api_key || '',
-        no_proxy: !!provider?.no_proxy,
-        no_ssl: !!provider?.no_ssl
-    });
-}
+import { embeddingConfigSignature } from './embedding-config-signature.js';
 
 export async function notifyFileMgrEmbeddingConfigChanged(oldSettings: unknown, newSettings: unknown): Promise<void> {
-    if (embeddingConfigFingerprint(oldSettings) === embeddingConfigFingerprint(newSettings)) {
+    if (embeddingConfigSignature(oldSettings) === embeddingConfigSignature(newSettings)) {
         return;
     }
     try {
-        await ApplicationRegistry.callWorker('filemgr', 'embeddingConfigChanged');
+        // callWorker 失败时返回 { status: 'error' } 而不是抛错，这里必须显式检查，
+        // 否则嵌入配置同步失败会被静默吞掉，文件系统仍停留在旧索引模式。
+        const result = await ApplicationRegistry.callWorker('filemgr', 'embeddingConfigChanged');
+        if (result?.status === 'error') {
+            logger.warn(`[filemgr] failed to sync embedding config change: ${result.message ?? 'unknown error'}`);
+        }
     } catch (error: any) {
         logger.warn(`[filemgr] failed to sync embedding config change: ${error?.message ?? error}`);
     }
