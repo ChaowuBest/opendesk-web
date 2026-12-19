@@ -10,6 +10,7 @@
  */
 
 export const zhCn: Record<string, string> = {
+    'card.startingSignIn': '正在启动 ${channel} 登录流程...',
     'card.channelSignedIn': '渠道 ${channel} 登录成功！',
     'card.fileSent': '${type} 文件已发送',
     'card.fileFailed': '文件发送失败: ${error}',
@@ -27,6 +28,7 @@ export const zhCn: Record<string, string> = {
     'card.botQr': '飞书机器人二维码',
     'card.waitScan': '等待扫码中',
     'card.createFailed': '创建失败',
+    'card.botAuthorizationDenied': '用户拒绝了授权，机器人未创建。',
     'card.file': '文件',
     'app.name': '消息频道',
     'channel.event.connected': '渠道连接成功',

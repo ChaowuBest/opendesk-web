@@ -1,6 +1,8 @@
 import { expect, jest, test } from '@jest/globals';
 import { createNativeChannelPluginEntry } from '../../../main/applications/channelmgr/native-channel.js';
-import { LoginChannelTool } from '../../../main/applications/channelmgr/tools.js';
+import { CreateFeishuBotTool, LoginChannelTool } from '../../../main/applications/channelmgr/tools.js';
+import { ToolCall } from '../../../main/aikernel/messages.js';
+import { setPlatform, type AbstractPlatform } from '../../../platforms/base.js';
 import { NotificationManager } from '../../../main/utils/notificationmgr.js';
 import { ChannelMgrApplication } from '../../../main/applications/channelmgr/app.js';
 import { WechatChannel } from '../../../../resources/plugins/weixin/wechat.mjs';
@@ -143,17 +145,88 @@ test('the ready notification uses the localized provider name and the original a
     }
 });
 
-test('飞书插件按运行时语言生成凭证和扫码错误文案', async () => {
+test('CLI 扫码登录按当前语言显示进度，和 GUI 一样只追加自定义成功消息', async () => {
+    const previous = getRuntimeLocale();
+    try {
+        setRuntimeLocale('en-US');
+        const app = Object.create(ChannelMgrApplication.prototype);
+        app.getChannelDisplayName = () => 'Feishu';
+        const tool = new LoginChannelTool(app);
+        const call = new ToolCall(0, 'login', 'loginChannel', '{}');
+        call.result_object = { phase: 'init', channelId: 'feishu' };
+        expect(tool.renderToolCallCli(call, 80)?.join('')).toContain('Starting sign-in to Feishu');
+        call.result_object = {
+            phase: 'polling',
+            channelId: 'feishu',
+            qr_ascii: 'QR',
+            verification_url: 'https://example.org'
+        };
+        const progress = tool.renderToolCallCli(call, 80)?.join('\n');
+        expect(progress).toContain('Scan to sign in to Feishu');
+        expect(progress).toContain('QR');
+        expect(progress).toContain('https://example.org');
+        expect(progress).toContain('Waiting for scan');
+
+        const success = { phase: 'success', channelId: 'feishu' };
+        call.result_object = { ...success, message: '飞书 登录成功', isStandardSignInMessage: true };
+        expect(tool.renderToolCallCli(call, 80)).toEqual(['  ✅ Signed in to Feishu']);
+        expect(await tool.renderToolCall(call)).not.toContain('飞书 登录成功');
+        call.result_object = { ...success, message: 'Custom account linked' };
+        expect(tool.renderToolCallCli(call, 80)).toEqual(['  ✅ Signed in to Feishu', '     Custom account linked']);
+        expect(await tool.renderToolCall(call)).toContain('Custom account linked');
+    } finally {
+        setRuntimeLocale(previous);
+    }
+});
+
+test.each([
+    ['fr-FR', 'App ID et App Secret sont obligatoires.', 'Le délai de scan est écoulé. Le code QR a expiré.'],
+    ['es-419', 'Se requieren el App ID y el App Secret.', 'Se agotó el tiempo para escanear. El código QR venció.'],
+    ['pt-BR', 'O App ID e o App Secret são obrigatórios.', 'O tempo para escanear acabou. O código QR expirou.']
+])('飞书插件按 %s 生成凭证和扫码错误文案', async (locale, credentials, timeout) => {
     const channel = new FeishuChannel();
-    channel.setChannelRuntimeContext({ locale: 'fr-FR' });
-    await expect(channel.loginAccountWithParams({})).rejects.toMatchObject({
-        message: 'feishu: App ID et App Secret sont obligatoires.'
-    });
+    channel.setChannelRuntimeContext({ locale });
+    await expect(channel.loginAccountWithParams({})).rejects.toMatchObject({ message: 'feishu: ' + credentials });
     channel._qrSessions = { demo: { device_code: 'demo', interval: 0.001 } };
     channel._feishuAuthPoll = async () => ({ error: 'expired_token' });
     await expect(channel.loginAccountWithQrWait({ sessionKey: 'demo' })).rejects.toMatchObject({
-        message: 'feishu: Le délai de scan est écoulé. Le code QR a expiré.'
+        message: 'feishu: ' + timeout
     });
+});
+
+test('飞书插件在英文环境下本地化扫码初始化失败和拒绝授权', async () => {
+    const channel = new FeishuChannel();
+    channel.setChannelRuntimeContext({ locale: 'en-US' });
+    channel._feishuAuthInit = async () => ({ supported_auth_methods: [] });
+    await expect(channel.getAccountLoginQr()).rejects.toThrow('Creating a bot by scanning a QR code is not supported');
+    channel._feishuAuthInit = async () => ({ supported_auth_methods: ['client_secret'] });
+    channel._feishuAuthBegin = async () => ({});
+    await expect(channel.getAccountLoginQr()).rejects.toThrow('Invalid response when requesting a QR code');
+    channel._qrSessions = { demo: { device_code: 'demo', interval: 0.001 } };
+    channel._feishuAuthPoll = async () => ({ error: 'access_denied' });
+    await expect(channel.loginAccountWithQrWait({ sessionKey: 'demo' })).rejects.toThrow('Authorization denied');
+});
+
+test('创建飞书机器人时拒绝授权的错误按当前语言写入卡片', async () => {
+    const previous = getRuntimeLocale();
+    const fetch = jest
+        .fn<AbstractPlatform['fetch']>()
+        .mockResolvedValueOnce(Response.json({ supported_auth_methods: ['client_secret'] }))
+        .mockResolvedValueOnce(
+            Response.json({ device_code: 'demo', verification_uri_complete: 'https://example.org', interval: 0.001 })
+        )
+        .mockResolvedValue(Response.json({ error: 'access_denied' }));
+    setPlatform({ fetch } as unknown as AbstractPlatform);
+    try {
+        setRuntimeLocale('en-US');
+        const result = { updateResultObject: jest.fn() };
+        const error = 'Authorization denied. The bot was not created.';
+        await expect((new CreateFeishuBotTool() as any).run({}, result)).rejects.toThrow(error);
+        expect(result.updateResultObject).toHaveBeenLastCalledWith({ phase: 'error', error });
+    } finally {
+        setRuntimeLocale(previous);
+        setPlatform(null as unknown as AbstractPlatform);
+    }
 });
 
 test('扫码失败后切换语言或卸载插件，历史卡片仍展示原始错误', async () => {

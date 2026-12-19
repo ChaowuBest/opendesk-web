@@ -1,3 +1,6 @@
+import { jest } from '@jest/globals';
+import { PassThrough } from 'node:stream';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import McpMgrWorker from '../../../main/applications/mcpmgr/worker.js';
 import { zhCn as mcpZhCn } from '../../../main/applications/mcpmgr/locale/zh-cn.js';
 import { enUs as mcpEnUs } from '../../../main/applications/mcpmgr/locale/en-us.js';
@@ -43,6 +46,48 @@ describe('mcpmgr locale', () => {
         await expect(worker.withTimeout(new Promise(() => {}), 1, 'listTools')).rejects.toThrow(
             'listTools 超时（0.001 秒）'
         );
+    });
+
+    test.each(['success', 'listTools', 'timeout'])('stdio 建连 %s 后只移除本次 stderr 监听器', async (outcome) => {
+        const worker = new McpMgrWorker('mcpmgr', '/unused', null);
+        const stderr = new PassThrough();
+        const other = jest.fn();
+        stderr.on('data', other);
+        try {
+            setRuntimeLocale('en-US');
+            (worker as any).servers = [{ id: 'demo', name: 'demo', transport: 'stdio', command: 'node' }];
+            jest.spyOn(worker, 'emitEvent').mockResolvedValue(undefined);
+            jest.spyOn(worker as any, 'createTransport').mockReturnValue({ stderr });
+            jest.spyOn(Client.prototype, 'connect').mockImplementation(async () => {
+                if (outcome === 'timeout') return new Promise<void>(() => {});
+            });
+            jest.spyOn(Client.prototype, 'listTools').mockImplementation(async () => {
+                if (outcome === 'success') return { tools: [] };
+                // 将中文拆到两个分片，并让 8 KiB 边界落在最后一个字符中间。
+                const data = Buffer.from(' '.repeat(8192 - 7) + '错误！');
+                stderr.write(data.subarray(0, 8192 - 6));
+                stderr.write(data.subarray(8192 - 6));
+                stderr.write(Buffer.alloc(1024 * 1024, 97));
+                throw new Error('list failed');
+            });
+            if (outcome === 'timeout') jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+            const connection = worker.connectServer('demo');
+            if (outcome === 'timeout') await jest.advanceTimersByTimeAsync(30_000);
+            await connection;
+            const [server] = await worker.getServers();
+            if (outcome === 'listTools') expect(server).toMatchObject({ error: 'list failed\n[stderr] 错误…' });
+            if (outcome === 'timeout') expect(server).toMatchObject({ error: 'connect timed out after 30s' });
+            if (outcome === 'success') expect(server).toMatchObject({ status: 'connected' });
+            expect(stderr.listeners('data')).toEqual([other]);
+            stderr.off('data', other);
+            stderr.write(Buffer.from('later'));
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            expect(stderr.readableLength).toBe(0);
+        } finally {
+            stderr.destroy();
+            jest.useRealTimers();
+            jest.restoreAllMocks();
+        }
     });
 
     test('main-process t() returns the key itself for unknown keys', () => {

@@ -10,6 +10,7 @@
  */
 
 export const enUs: Record<string, string> = {
+    'card.startingSignIn': 'Starting sign-in to ${channel}…',
     'card.channelSignedIn': 'Signed in to ${channel}',
     'card.fileSent': '${type} file sent',
     'card.fileFailed': 'Failed to send file: ${error}',
@@ -27,6 +28,7 @@ export const enUs: Record<string, string> = {
     'card.botQr': 'Feishu bot QR code',
     'card.waitScan': 'Waiting for scan',
     'card.createFailed': 'Creation failed',
+    'card.botAuthorizationDenied': 'Authorization denied. The bot was not created.',
     'card.file': 'File',
     'app.name': 'Channels',
     'channel.event.connected': 'Channel connected',

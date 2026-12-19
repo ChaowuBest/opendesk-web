@@ -200,12 +200,12 @@ export class FeishuChannel {
         // init：校验当前环境支持 client_secret 设备授权
         const initRes = await this._feishuAuthInit();
         if (!initRes.supported_auth_methods?.includes('client_secret')) {
-            throw new Error('feishu: 当前环境不支持扫码创建机器人');
+            throw this._loginError('qr-unsupported');
         }
         // begin：获取 device_code 与验证 URL
         const beginRes = await this._feishuAuthBegin();
         if (!beginRes.device_code || !beginRes.verification_uri_complete) {
-            throw new Error('feishu: begin 返回异常');
+            throw this._loginError('qr-invalid-response');
         }
         // 记录会话，loginAccountWithQrWait 用 sessionKey（=device_code）轮询
         this._qrSessions = { ...(this._qrSessions || {}), [beginRes.device_code]: beginRes };
@@ -256,7 +256,7 @@ export class FeishuChannel {
                     onProgress?.('等待扫码确认...');
                     continue;
                 }
-                if (pollRes.error === 'access_denied') throw new Error('feishu: 用户拒绝了授权');
+                if (pollRes.error === 'access_denied') throw this._loginError('access-denied');
                 if (pollRes.error === 'expired_token') throw this._loginError('qr-timeout');
                 throw new Error(
                     'feishu: ' +
