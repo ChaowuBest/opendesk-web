@@ -10,7 +10,7 @@ function filesBelow(relative: string): string[] {
     const absolute = path.join(sourceRoot, relative);
     return readdirSync(absolute).flatMap((name) => {
         if (name === 'testing') return [];
-        const child = path.join(relative, name);
+        const child = path.posix.join(relative, name);
         return statSync(path.join(sourceRoot, child)).isDirectory() ? filesBelow(child) : [child];
     });
 }
@@ -28,7 +28,7 @@ const MOBILE_TREE = 'main/applications/mobileaccess/acp/mobile';
 function discoverScannedFiles(): string[] {
     const walk = (relative: string): string[] =>
         readdirSync(path.join(sourceRoot, relative)).flatMap((name) => {
-            const child = path.join(relative, name);
+            const child = path.posix.join(relative, name);
             if (statSync(path.join(sourceRoot, child)).isDirectory()) {
                 return child === `${MOBILE_TREE}/testing` ? [] : walk(child);
             }
@@ -355,16 +355,20 @@ test('desktop and CLI delegate phone access to the registered application', () =
     const initialized = main.indexOf('GlobalState.initialize();');
     const attached = main.indexOf('electronPlatform.setInteractionDeliveryChannel(deliveryChannel)', initialized);
     const registered = main.indexOf('registerTaskManagerAPIHandlers();', initialized);
-    const auth = main.indexOf('await ensureHuaweiAuthOnStartup();', registered);
+    const auth = main.indexOf('await ensureHuaweiAuthOnStartup();');
+    const workbench = main.indexOf('createWindow();');
     const started = main.indexOf(
         'startElectronMobileAccess(mobileAccess, () => globalMainWindow, ensureElectronFullyLoaded)',
-        auth
+        registered
     );
     assert.ok(initialized >= 0 && attached > initialized && registered > attached);
-    assert.ok(auth > registered && started > auth);
+    assert.ok(auth >= 0 && auth < workbench && workbench < initialized && started > registered);
     assert.doesNotMatch(main.slice(initialized, registered), /await/);
     assert.doesNotMatch(main.slice(started - 20, started), /await\s+$/);
-    assert.match(main, /createMobileQuitBarrier\(\(\) => mobileAccess\.beforeExit\(\), \(\) => app\.quit\(\)\)/);
+    assert.match(
+        main,
+        /createMobileQuitBarrier\(\s*\(\) => mobileAccess\.beforeExit\(\),\s*\(\) => app\.quit\(\)\s*\)/
+    );
     assert.match(main, /if \(officeQuitApproved\) \{\s*if \(deferQuitForMobileAccess\(\)\)/);
     assert.match(
         main,

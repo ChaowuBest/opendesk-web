@@ -311,6 +311,97 @@ describe('modelcapsule 服务启动与停止', () => {
         expect(server.getState().status).toBe('error');
         expect(child).toBeDefined();
     });
+
+    test('启动过程中 stop 取消启动并让调用方感知未就绪，状态回到 idle', async () => {
+        const binaryPath = path.join(tempDir, 'capsule');
+        fs.writeFileSync(binaryPath, 'fake');
+        const spawnImpl = jest.fn(() => {
+            const fake = new EventEmitter() as unknown as ChildProcess & {
+                stdout: EventEmitter;
+                stderr: EventEmitter;
+                kill: jest.Mock;
+            };
+            fake.stdout = new EventEmitter();
+            fake.stderr = new EventEmitter();
+            fake.exitCode = null;
+            fake.signalCode = null;
+            fake.kill = jest.fn((signal?: string) => {
+                fake.exitCode = 0;
+                fake.emit('exit', 0, signal ?? null);
+                return true;
+            });
+            return fake;
+        });
+        const server = new CapsuleServer({
+            binaryPath,
+            fetchImpl: async () => {
+                throw new Error('offline');
+            },
+            spawnImpl: spawnImpl as never,
+            readyTimeoutMs: 1000,
+            healthPollIntervalMs: 5
+        });
+        const pending = server.ensureReady();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        const stopping = server.stop();
+        await expect(pending).rejects.toThrow();
+        await stopping;
+        expect(server.getState().status).toBe('idle');
+    });
+
+    test('停止过程中再次 ensureReady 等停止完成后再重新拉起服务', async () => {
+        const binaryPath = path.join(tempDir, 'capsule');
+        fs.writeFileSync(binaryPath, 'fake');
+        let healthReady = false;
+        const fetchImpl = jest.fn<CapsuleFetch>(async (input) => {
+            if (String(input).endsWith('/health')) {
+                if (!healthReady) throw new Error('not ready');
+                return makeJsonResponse({ status: 'ok' });
+            }
+            return makeJsonResponse({});
+        });
+        const spawnImpl = jest.fn(() => {
+            const fake = new EventEmitter() as unknown as ChildProcess & {
+                stdout: EventEmitter;
+                stderr: EventEmitter;
+                kill: jest.Mock;
+            };
+            fake.stdout = new EventEmitter();
+            fake.stderr = new EventEmitter();
+            fake.exitCode = null;
+            fake.signalCode = null;
+            let killed = false;
+            fake.kill = jest.fn((signal?: string) => {
+                if (killed) return true;
+                killed = true;
+                healthReady = false;
+                setTimeout(() => {
+                    fake.exitCode = 0;
+                    fake.emit('exit', 0, signal ?? null);
+                }, 30);
+                return true;
+            });
+            healthReady = true;
+            return fake;
+        });
+        const server = new CapsuleServer({
+            binaryPath,
+            fetchImpl,
+            spawnImpl: spawnImpl as never,
+            readyTimeoutMs: 1000,
+            healthPollIntervalMs: 5
+        });
+        await server.ensureReady();
+        expect(server.getState().status).toBe('ready');
+
+        const stopping = server.stop();
+        const restarting = server.ensureReady();
+        await stopping;
+        await restarting;
+        expect(server.getState().status).toBe('ready');
+        expect(spawnImpl).toHaveBeenCalledTimes(2);
+        await server.stop();
+    });
 });
 
 describe('modelcapsule 模型供应商与默认模型', () => {
@@ -346,9 +437,14 @@ describe('modelcapsule 应用', () => {
         catalog?: Array<Record<string, unknown>>;
     }) => {
         const fake = {
-            ensureReady: jest.fn(async () => undefined),
+            getState: jest.fn(() => ({ status: 'idle', port: 0, binaryPath: '' })),
+            ensureReady: jest.fn(async () => {
+                fake.getState.mockReturnValue({ status: 'ready', port: 0, binaryPath: '' });
+            }),
             stop: jest.fn(async () => undefined),
             listInstalled: jest.fn(async () => installedState.installed),
+            getServiceStats: jest.fn(async () => ({})),
+            resetServiceStats: jest.fn(async () => undefined),
             search: jest.fn(async () => installedState.catalog ?? []),
             install: jest.fn(async (id: string) => {
                 const catalogItem = (installedState.catalog ?? []).find((item) => item.id === id);
@@ -487,7 +583,9 @@ describe('modelcapsule 应用', () => {
         try {
             await app.setDefaultModel('bge-m3');
             expect(Setting.getInstance().getData().default_embedding_model).toBe('modelcapsule/bge-m3');
-            // 默认嵌入模型变化必须通知 filemgr 重新应用嵌入配置（切换基础索引/完整索引）
+            // 默认嵌入模型变化必须通知 filemgr 重新应用嵌入配置（切换基础索引/完整索引）；
+            // 副作用转入后台执行，等它跑到 filemgr 同步步骤。
+            await new Promise((resolve) => setImmediate(resolve));
             expect(callWorkerSpy).toHaveBeenCalledWith('filemgr', 'embeddingConfigChanged');
         } finally {
             callWorkerSpy.mockRestore();
@@ -495,6 +593,26 @@ describe('modelcapsule 应用', () => {
 
         await expect(app.setDefaultModel('qwen3-reranker-0.6b')).rejects.toThrow();
         await expect(app.setDefaultModel('missing-model')).rejects.toThrow();
+    });
+
+    test('模型生效副作用阻塞时 setDefaultModel 仍立即返回并刷新默认标记', async () => {
+        app = new ModelCapsuleApplication();
+        setFakeCapsule({
+            installed: [{ id: 'bge-m3', type: 'embedding', state: 'idle' }],
+            catalog: []
+        });
+        const neverResolving = new Promise(() => {});
+        const callWorkerSpy = jest.spyOn(ApplicationRegistry, 'callWorker').mockReturnValue(neverResolving as never);
+        try {
+            const result = await app.setDefaultModel('bge-m3');
+            expect(Setting.getInstance().getData().default_embedding_model).toBe('modelcapsule/bge-m3');
+            expect(result.models.find((model) => model.id === 'bge-m3')?.isDefault).toBe(true);
+            // 后台仍会发起 filemgr 嵌入配置同步，但不能阻塞界面返回
+            await new Promise((resolve) => setImmediate(resolve));
+            expect(callWorkerSpy).toHaveBeenCalledWith('filemgr', 'embeddingConfigChanged');
+        } finally {
+            callWorkerSpy.mockRestore();
+        }
     });
 
     test('重新启动注册供应商时保留上次的模型设置与默认模型选择', async () => {
@@ -518,6 +636,80 @@ describe('modelcapsule 应用', () => {
         ).toBe(true);
     });
 
+    test('总开关状态持久化在应用数据目录，关闭时停止服务并阻止后续启动', async () => {
+        app = new ModelCapsuleApplication();
+        const fake = setFakeCapsule({
+            installed: [{ id: 'qwen3.5-0.8b', type: 'chat', state: 'idle' }],
+            catalog: []
+        });
+        const settingsFile = path.join(tempDir, 'apps', 'modelcapsule', 'service-settings.json');
+        expect(app.getServiceEnabled()).toBe(true);
+
+        await expect(app.setServiceEnabled('off' as never)).rejects.toThrow();
+
+        const off = await app.setServiceEnabled(false);
+        expect(off.enabled).toBe(false);
+        expect(fake.stop).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(fs.readFileSync(settingsFile, 'utf8'))).toEqual({ enabled: false });
+        expect(app.getServiceEnabled()).toBe(false);
+        expect(modelAuthRegistry.get(MODELCAPSULE_PROVIDER_ID)).toBeUndefined();
+        await expect(app.listModels()).rejects.toThrow();
+        await expect(app.startService()).rejects.toThrow();
+        await expect(app.installModel('qwen3.5-0.8b')).rejects.toThrow();
+        await app.ensureLoaded();
+        expect(fake.ensureReady).not.toHaveBeenCalled();
+
+        const on = await app.setServiceEnabled(true);
+        expect(on.enabled).toBe(true);
+        expect(on.state.status).toBe('ready');
+        expect(fake.ensureReady).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(fs.readFileSync(settingsFile, 'utf8'))).toEqual({ enabled: true });
+        expect(modelAuthRegistry.get(MODELCAPSULE_PROVIDER_ID)).toBeDefined();
+
+        await app.setServiceEnabled(false);
+        await app.beforeExit();
+        app = new ModelCapsuleApplication();
+        expect(app.getServiceEnabled()).toBe(false);
+        expect(modelAuthRegistry.get(MODELCAPSULE_PROVIDER_ID)).toBeUndefined();
+        const restartedFake = setFakeCapsule({ installed: [], catalog: [] });
+        await app.ensureLoaded();
+        expect(restartedFake.ensureReady).not.toHaveBeenCalled();
+    });
+
+    test('关闭总开关清掉本地供应商设置与默认模型选择，供应商名称支持本地化', async () => {
+        app = new ModelCapsuleApplication();
+        setFakeCapsule({
+            installed: [{ id: 'qwen3.5-0.8b', type: 'chat', state: 'idle' }],
+            catalog: []
+        });
+        expect(modelAuthRegistry.get(MODELCAPSULE_PROVIDER_ID)?.provider.displayName).toEqual({
+            en: 'LocalModel',
+            zh: '本地模型'
+        });
+
+        await app.setDefaultModel('qwen3.5-0.8b');
+        let data = Setting.getInstance().getData();
+        expect(data.default_model).toBe('modelcapsule/qwen3.5-0.8b');
+        expect(data.models.some((model) => model.provider_name === MODELCAPSULE_PROVIDER_ID)).toBe(true);
+        expect(data.providers.some((provider) => provider.name === MODELCAPSULE_PROVIDER_ID)).toBe(true);
+
+        await app.setServiceEnabled(false);
+        data = Setting.getInstance().getData();
+        expect(data.default_model).toBe('');
+        expect(data.models.some((model) => model.provider_name === MODELCAPSULE_PROVIDER_ID)).toBe(false);
+        expect(data.providers.some((provider) => provider.name === MODELCAPSULE_PROVIDER_ID)).toBe(false);
+
+        // 重启后保持关闭状态，不会重新注册供应商或残留本地模型
+        app = new ModelCapsuleApplication();
+        expect(app.getServiceEnabled()).toBe(false);
+        expect(modelAuthRegistry.get(MODELCAPSULE_PROVIDER_ID)).toBeUndefined();
+        expect(
+            Setting.getInstance()
+                .getData()
+                .models.some((model) => model.provider_name === MODELCAPSULE_PROVIDER_ID)
+        ).toBe(false);
+    });
+
     test('安装与卸载后同步模型供应商列表', async () => {
         app = new ModelCapsuleApplication();
         const state = {
@@ -539,6 +731,106 @@ describe('modelcapsule 应用', () => {
             .models.filter((model) => model.provider_name === MODELCAPSULE_PROVIDER_ID)
             .map((model) => model.alias);
         expect(aliases).toEqual([]);
+    });
+
+    test('getServiceStats 汇总 /manage/capsule/stats 的用量与近 12 小时曲线', async () => {
+        app = new ModelCapsuleApplication();
+        const fake = setFakeCapsule({
+            installed: [
+                { id: 'bge-m3', type: 'embedding', state: 'running' },
+                { id: 'qwen3.5-0.8b', type: 'chat', state: 'idle' }
+            ],
+            catalog: []
+        });
+        fake.getState.mockReturnValue({ status: 'ready', port: 0, binaryPath: '' });
+        fake.getServiceStats.mockResolvedValue({
+            uptime_s: 3600,
+            models: [
+                {
+                    id: 'bge-m3',
+                    type: 'embedding',
+                    state: 'running',
+                    rss_mb: 512,
+                    uptime_s: 120,
+                    usage: {
+                        requests_total: 4,
+                        failures_total: 0,
+                        prompt_tokens: 2000,
+                        completion_tokens: 0,
+                        total_tokens: 2000,
+                        prefill_ms: 1000,
+                        decode_ms: 0,
+                        timed_requests: 4,
+                        timed_prompt_tokens: 2000,
+                        timed_completion_tokens: 0,
+                        hourly: [{ hour_start: 1767571200, requests: 2 }]
+                    }
+                },
+                { id: 'qwen3.5-0.8b', type: 'chat', state: 'idle' }
+            ],
+            usage: {
+                requests_total: 12,
+                failures_total: 1,
+                prompt_tokens: 100,
+                completion_tokens: 20,
+                total_tokens: 120,
+                prefill_ms: 2500,
+                decode_ms: 1250,
+                timed_requests: 10,
+                timed_prompt_tokens: 90,
+                timed_completion_tokens: 18,
+                hourly: [{ hour_start: 1767571200, requests: 3 }]
+            }
+        });
+
+        const stats = await app.getServiceStats();
+        expect(stats).toMatchObject({
+            serviceEnabled: true,
+            status: 'ready',
+            uptimeSeconds: 3600,
+            requestsTotal: 12,
+            failuresTotal: 1,
+            promptTokens: 100,
+            completionTokens: 20,
+            totalTokens: 120,
+            prefillMs: 2500,
+            decodeMs: 1250,
+            timedRequests: 10,
+            timedPromptTokens: 90,
+            timedCompletionTokens: 18,
+            runningModels: 1
+        });
+        expect(stats.hourly).toEqual([{ hourStart: 1767571200000, requests: 3 }]);
+        const embed = stats.models.find((model) => model.id === 'bge-m3');
+        expect(embed).toMatchObject({
+            type: 'embedding',
+            state: 'running',
+            running: true,
+            rssMb: 512,
+            uptimeSeconds: 120,
+            requestsTotal: 4,
+            promptTokens: 2000,
+            prefillMs: 1000,
+            timedRequests: 4,
+            timedPromptTokens: 2000
+        });
+        expect(embed?.hourly).toEqual([{ hourStart: 1767571200000, requests: 2 }]);
+        expect(stats.models.find((model) => model.id === 'qwen3.5-0.8b')).toMatchObject({
+            state: 'idle',
+            running: false,
+            requestsTotal: 0
+        });
+
+        // 服务未就绪时返回零值兜底，不访问 capsule 统计接口
+        fake.getState.mockReturnValue({ status: 'idle', port: 0, binaryPath: '' });
+        fake.getServiceStats.mockClear();
+        const offline = await app.getServiceStats();
+        expect(offline.status).toBe('idle');
+        expect(offline.requestsTotal).toBe(0);
+        expect(fake.getServiceStats).not.toHaveBeenCalled();
+
+        await app.resetServiceStats();
+        expect(fake.resetServiceStats).toHaveBeenCalledTimes(1);
     });
 });
 

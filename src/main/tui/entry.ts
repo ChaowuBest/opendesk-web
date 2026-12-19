@@ -2314,7 +2314,7 @@ export class OpenDeskTUI {
     private async syncAllTaskHarnesses(mode: ModeDecl = this._activeMode): Promise<boolean> {
         const changedProviders = new Map<
             PermissionPromptProvider,
-            Array<{ enforcer: PermissionEnforcer; taskIds: Set<string> }>
+            Array<{ enforcer: PermissionEnforcer; taskIds: Set<string>; nonInteractive: boolean }>
         >();
         const prepared: Array<{
             task: TaskState;
@@ -2404,8 +2404,8 @@ export class OpenDeskTUI {
             }
             if (savedPrompt && context.permission) {
                 // 模式切换会生成新的权限引擎：按任务范围通知 provider 重评当前
-                // 弹窗与排队中的 ask 请求。provider 逐条用新引擎实测，仅全部
-                // allow 才自动放通，因此对变宽/变窄的切换都安全。
+                // 弹窗与排队中的 ask 请求。provider 逐条用新引擎实测：全部 allow
+                // 才自动放通，被 deny 或切到非交互模式后仍未放通的请求按策略拒绝。
                 // 不同任务即使共享 provider 也持有各自的 enforcer 实例
                 // （规则依赖 workspace），必须按 enforcer 分组重评。
                 let groups = changedProviders.get(savedPrompt);
@@ -2415,19 +2415,20 @@ export class OpenDeskTUI {
                 }
                 let group = groups.find((candidate) => candidate.enforcer === context.permission);
                 if (!group) {
-                    group = { enforcer: context.permission, taskIds: new Set<string>() };
+                    group = { enforcer: context.permission, taskIds: new Set<string>(), nonInteractive: false };
                     groups.push(group);
                 }
                 group.taskIds.add(task.task_id);
+                group.nonInteractive = group.nonInteractive || taskMode.interactive === false;
                 for (const child of inheritedChildren) {
                     group.taskIds.add(child.task_id);
                 }
             }
         }
         for (const [promptProvider, groups] of changedProviders) {
-            for (const { enforcer, taskIds } of groups) {
+            for (const { enforcer, taskIds, nonInteractive } of groups) {
                 try {
-                    await promptProvider.notifyPermissionRulesChanged?.(enforcer, [...taskIds]);
+                    await promptProvider.notifyPermissionRulesChanged?.(enforcer, [...taskIds], { nonInteractive });
                 } catch (err) {
                     logger.warn(`Failed to refresh permission prompts for mode ${mode.id}: ${err}`);
                 }

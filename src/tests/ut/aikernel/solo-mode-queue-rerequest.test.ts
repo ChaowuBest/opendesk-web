@@ -1,7 +1,11 @@
 import { jest } from '@jest/globals';
 import os from 'os';
 import path from 'path';
-import type { PermissionRequest } from '../../../main/aikernel/security/permission';
+import type {
+    PermissionCheckResult,
+    PermissionEnforcer,
+    PermissionRequest
+} from '../../../main/aikernel/security/permission';
 
 type IpcHandler = (_event: unknown, requestId: string, response: Record<string, unknown>) => void;
 
@@ -160,7 +164,7 @@ describe('mode switch re-checks queued permission prompts', () => {
         ).toBe(true);
     });
 
-    test('switching to solo auto-resolves ordinary prompts but keeps sensitive-path prompts', async () => {
+    test('switching to solo auto-resolves ordinary prompts and denies sensitive-path prompts', async () => {
         const provider = createProvider();
         const task = await createTaskWithStandardHarness('task-1', '/workspace', provider);
         const homeDir = os.homedir().replace(/\\/g, '/');
@@ -179,13 +183,142 @@ describe('mode switch re-checks queued permission prompts', () => {
         await replaceTaskHarnessForMode(task, '/workspace', MAIN_AGENT_SOLO_MODE, () => provider);
 
         // 工作空间外普通路径被 solo 放通；敏感路径（~/.ssh）在 solo 下为 deny，
-        // 不满足"全部 allow"条件，排队请求保持等待而不是被误放通
+        // 应直接按策略拒绝并收尾，而不是继续展示一个点了允许也不会生效的弹窗
         await expect(first).resolves.toEqual({ decision: 'allow', rememberScope: 'none' });
-        expect(permissionRequests()).toHaveLength(2);
-        expect(permissionRequests()[1].data.requests[0].resourcePath).toBe(`${homeDir}/.ssh/id_rsa`);
+        await expect(second).resolves.toEqual({
+            decision: 'deny',
+            rememberScope: 'none',
+            denyReason: 'policy_denied'
+        });
+        expect(permissionRequests()).toHaveLength(1);
+    });
 
-        provider.cancelTaskPrompts([task.task_id]);
-        await expect(second).resolves.toMatchObject({ decision: 'deny', denyReason: 'task_stopped' });
+    test('switching to solo dismisses a pending sensitive-path prompt as denied', async () => {
+        const provider = createProvider();
+        const task = await createTaskWithStandardHarness('task-1', '/workspace', provider);
+        const homeDir = os.homedir().replace(/\\/g, '/');
+        const npmrc = `${homeDir}/.npmrc`;
+
+        const prompt = provider.prompt([readRequest(npmrc)], 'executeZsh', [], {
+            taskId: task.task_id,
+            taskName: 'Task 1'
+        });
+        const requestId = permissionRequests()[0].requestId;
+
+        await replaceTaskHarnessForMode(task, '/workspace', MAIN_AGENT_SOLO_MODE, () => provider);
+
+        await expect(prompt).resolves.toEqual({
+            decision: 'deny',
+            rememberScope: 'none',
+            denyReason: 'policy_denied'
+        });
+        expect(sentMessages.some((msg) => msg.channel === 'permission:dismiss' && msg.args[0] === requestId)).toBe(
+            true
+        );
+        expect(permissionRequests()).toHaveLength(1);
+    });
+
+    test('switching to solo denies an implicit-ask prompt that solo does not allow', async () => {
+        const provider = createProvider();
+        const task = await createTaskWithStandardHarness('task-1', '/workspace', provider);
+
+        const prompt = provider.prompt(
+            [{ resourceType: 'plugin', action: 'write', resourcePath: 'example-plugin' }],
+            'pluginInstall',
+            [],
+            { taskId: task.task_id, taskName: 'Task 1' }
+        );
+        const requestId = permissionRequests()[0].requestId;
+
+        await replaceTaskHarnessForMode(task, '/workspace', MAIN_AGENT_SOLO_MODE, () => provider);
+
+        await expect(prompt).resolves.toEqual({
+            decision: 'deny',
+            rememberScope: 'none',
+            denyReason: 'policy_denied'
+        });
+        expect(sentMessages.some((msg) => msg.channel === 'permission:dismiss' && msg.args[0] === requestId)).toBe(
+            true
+        );
+    });
+
+    test('a queued prompt that becomes current while the switch re-check is pending is still re-checked', async () => {
+        const provider = createProvider();
+        const task = await createTaskWithStandardHarness('task-1', '/workspace', provider);
+
+        // 第一个弹窗展示中、第二个在队列中等待
+        const first = provider.prompt([readRequest('/outside-workspace/a.txt')], 'readFile', [], {
+            taskId: task.task_id,
+            taskName: 'Task 1'
+        });
+        const second = provider.prompt([readRequest('/outside-workspace/b.txt')], 'readFile', [], {
+            taskId: task.task_id,
+            taskName: 'Task 1'
+        });
+        expect(permissionRequests()).toHaveLength(1);
+
+        let resolveFirstCheck!: (results: PermissionCheckResult[]) => void;
+        let checkCount = 0;
+        const soloEnforcer: PermissionEnforcer = {
+            check: async (request) => ({ effect: 'allow', request }),
+            checkAll: async () => null,
+            checkAllDetailed: () => {
+                checkCount++;
+                if (checkCount === 1) {
+                    // 第一个弹窗的复评挂起期间用户应答它，队列里的第二个弹窗升为 current
+                    return new Promise((resolve) => {
+                        resolveFirstCheck = resolve;
+                    });
+                }
+                return Promise.resolve([]);
+            },
+            addRule: async () => {},
+            removeRule: async () => {}
+        };
+
+        const notifying = provider.notifyPermissionRulesChanged(soloEnforcer, [task.task_id]);
+        respond(permissionRequests()[0].requestId, { decision: 'deny', rememberScope: 'none' });
+        resolveFirstCheck([{ effect: 'ask', request: readRequest('/outside-workspace/a.txt') }]);
+        await notifying;
+
+        await expect(first).resolves.toMatchObject({ decision: 'deny' });
+        // 升为 current 的第二个弹窗也必须按新引擎复评并自动放通 + 关窗
+        await expect(second).resolves.toEqual({ decision: 'allow', rememberScope: 'none' });
+        const secondRequestId = permissionRequests()[1].requestId;
+        expect(
+            sentMessages.some((msg) => msg.channel === 'permission:dismiss' && msg.args[0] === secondRequestId)
+        ).toBe(true);
+    });
+
+    test('switching a parent task to solo updates inherited child permission engines', async () => {
+        const provider = createProvider();
+        const manager = new TaskManagerState();
+        const parent = new TaskState(manager);
+        parent.task_id = 'parent';
+        parent.harnessContext = await HarnessContext.createForMode('/workspace', MAIN_AGENT_STANDARD_MODE);
+        parent.harnessContext.permissionPrompt = provider;
+        parent.activeModeId = MAIN_AGENT_STANDARD_MODE.id;
+        const child = new TaskState(manager, parent.task_id);
+        child.task_id = 'child';
+        child.harnessContext.permission = parent.harnessContext.permission;
+        child.harnessContext.permissionPrompt = provider;
+        child.activeModeId = MAIN_AGENT_STANDARD_MODE.id;
+        manager.tasks.push(parent, child);
+
+        const childPrompt = provider.prompt([readRequest('/outside-workspace/child.txt')], 'readFile', [], {
+            taskId: parent.task_id,
+            taskName: 'Parent',
+            sourceTaskId: child.task_id,
+            parentTaskId: parent.task_id
+        });
+
+        await replaceTaskHarnessForMode(parent, '/workspace', MAIN_AGENT_SOLO_MODE, () => provider);
+
+        await expect(childPrompt).resolves.toEqual({ decision: 'allow', rememberScope: 'none' });
+        expect(child.harnessContext.permission).toBe(parent.harnessContext.permission);
+        expect(child.activeModeId).toBe(MAIN_AGENT_SOLO_MODE.id);
+        const latest = await child.harnessContext.permission!.check(readRequest('/outside-workspace/new.txt'));
+        expect(latest.effect).toBe('allow');
     });
 
     test('switching to plan does not auto-resolve queued write prompts still blocked by the mode', async () => {

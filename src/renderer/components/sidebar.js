@@ -311,6 +311,7 @@ class SideBar extends HTMLElement {
                 if (!collapsed) {
                     if (this._groupToggleIntent.expand.delete('archived')) this.reloadTaskList();
                     this._syncTimeColumnWidth(this.querySelector('#task-list-container'), { force: true });
+                    this._updateHeaderFit();
                 }
             }
         }
@@ -318,6 +319,7 @@ class SideBar extends HTMLElement {
 
     connectedCallback() {
         this.render();
+        this._observeHeaderFit();
         this._timeColumnFontsUnsubscribe = this._observeTimeColumnFonts();
         this._initTaskSwipeDelete();
         this._initMultiSelect();
@@ -471,6 +473,8 @@ class SideBar extends HTMLElement {
     disconnectedCallback() {
         this._membershipUnsubscribe?.();
         this._membershipUnsubscribe = null;
+        this._headerResizeObserver?.disconnect();
+        this._headerResizeObserver = null;
         this._swipeDeleteController?.destroy();
         this._swipeDeleteController = null;
         this._multiSelectController?.destroy();
@@ -582,6 +586,56 @@ class SideBar extends HTMLElement {
             subtitleEl.textContent = this._appDescription();
         }
         this._updateBannerForTheme();
+        // 标题/描述文案变化会改变头部所需宽度，需按新文案重新决策右侧按钮显隐
+        this._updateHeaderFit();
+    }
+
+    /**
+     * 监听头部宽度变化（侧栏拖拽、窗口缩放、折叠展开）以及字体就绪后重测一次
+     */
+    _observeHeaderFit() {
+        const header = this.querySelector('.sb-header');
+        if (header && typeof ResizeObserver === 'function') {
+            this._headerResizeObserver?.disconnect();
+            this._headerResizeObserver = new ResizeObserver(() => this._updateHeaderFit());
+            this._headerResizeObserver.observe(header);
+        }
+        // 字体加载完成前后文字宽度不同，就绪后补测一次
+        document.fonts?.ready?.then(() => this._updateHeaderFit()).catch(() => {});
+        this._updateHeaderFit();
+    }
+
+    /**
+     * 头部空间不足时的降级顺序：先隐藏主题切换按钮，再隐藏折叠侧栏按钮，仍放不下才截断标题/描述。
+     * 每次从「全部显示」开始判断，保证决策单调，避免在同一宽度下反复显隐抖动。
+     */
+    _updateHeaderFit() {
+        const header = this.querySelector('.sb-header');
+        // 折叠态或尚未布局时量不出宽度，跳过
+        if (!header?.clientWidth) return;
+        const actions = header.querySelector('.sb-header-actions');
+        const themeBtn = header.querySelector('#theme-toggle-btn');
+        const collapseBtn = header.querySelector('#collapse-sidebar-btn');
+        if (!actions || !themeBtn || !collapseBtn) return;
+
+        actions.hidden = false;
+        themeBtn.hidden = false;
+        collapseBtn.hidden = false;
+        if (!this._isHeaderContentClipped(header)) return;
+
+        themeBtn.hidden = true;
+        if (!this._isHeaderContentClipped(header)) return;
+
+        collapseBtn.hidden = true;
+        // 两个按钮都隐藏后整块 actions 不再占据 flex gap，给文案腾出最后的空间
+        actions.hidden = true;
+    }
+
+    _isHeaderContentClipped(header) {
+        return ['#sidebar-banner', '[data-sidebar-subtitle]'].some((selector) => {
+            const el = header.querySelector(selector);
+            return el ? el.scrollWidth > el.clientWidth : false;
+        });
     }
 
     /**

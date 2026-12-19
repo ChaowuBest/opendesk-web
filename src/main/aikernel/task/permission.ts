@@ -23,6 +23,24 @@ import type {
 } from '../security/permission.js';
 import { createResourcePath } from '../security/permission.js';
 import type { TaskState } from '../states/tasks.js';
+import { t } from '../../../locale/index.js';
+
+function describePermissionDenyReason(reason: PermissionUserResponse['denyReason']): string {
+    switch (reason) {
+        case 'timeout':
+            return t('permission.deny.timeout');
+        case 'no_prompt_provider':
+            return t('permission.deny.noPromptProvider');
+        case 'prompt_failed':
+            return t('permission.deny.promptFailed');
+        case 'task_stopped':
+            return t('permission.deny.taskStopped');
+        case 'policy_denied':
+            return t('permission.deny.policyDenied');
+        default:
+            return t('permission.deny.userDenied');
+    }
+}
 
 export async function handleToolPermissionsForTask(
     task: TaskState,
@@ -84,16 +102,7 @@ export async function handleToolPermissionsForTask(
 
         if (response.decision === 'deny') {
             const paths = requests.map((r) => r.resourcePath).join(', ');
-            const reasonLabel =
-                response.denyReason === 'timeout'
-                    ? '权限请求超时自动拒绝'
-                    : response.denyReason === 'no_prompt_provider'
-                      ? '无权限确认界面，已自动拒绝'
-                      : response.denyReason === 'prompt_failed'
-                        ? '权限确认界面异常，已自动拒绝'
-                        : response.denyReason === 'task_stopped'
-                          ? '任务已停止，权限请求已取消'
-                          : '用户拒绝了权限请求';
+            const reasonLabel = describePermissionDenyReason(response.denyReason);
             tool_call.status = 'error';
             tool_call.result = `${reasonLabel}: ${requests[0].action} ${paths}`;
             tool_call.result_object = {
@@ -218,8 +227,11 @@ export async function promptPermissionBatchForTask(
     // 并发工具调用的其余权限组也可能在模式切换之后才走到这里。此时用当前引擎复核一次，
     // 复核范围与首次检查一致（工具调用级 + 声明权限两级），已全部放通的请求直接返回
     // allow，避免弹出用户无法理解、也无法正确响应的过期确认框。
-    const currentEnforcer = task.harnessContext.permission;
-    if (currentEnforcer) {
+    // 复核本身是异步的：若等待期间权限引擎被模式切换替换，需按新的当前引擎重试，
+    // 不能沿用旧引擎的快照结果继续弹窗。
+    for (;;) {
+        const currentEnforcer = task.harnessContext.permission;
+        if (!currentEnforcer) break;
         const recheckContextual = currentEnforcer.checkToolCall
             ? await currentEnforcer.checkToolCall({
                   toolName,
@@ -228,9 +240,22 @@ export async function promptPermissionBatchForTask(
               })
             : [];
         const recheckDeclared = await currentEnforcer.checkAllDetailed(requests);
-        if ([...recheckContextual, ...recheckDeclared].every((result) => result.effect === 'allow')) {
+        if (task.harnessContext.permission !== currentEnforcer) continue;
+        const recheckResults = [...recheckContextual, ...recheckDeclared];
+        if (recheckResults.every((result) => result.effect === 'allow')) {
             return { decision: 'allow', rememberScope: 'none' };
         }
+        // 新引擎已明确拒绝（如效率模式对敏感路径的 deny）：弹窗里点允许也不会生效，
+        // 直接按策略拒绝，不展示无法得到正确结果的确认框。
+        if (recheckResults.some((result) => result.effect === 'deny')) {
+            return { decision: 'deny', rememberScope: 'none', denyReason: 'policy_denied' };
+        }
+        // 非交互模式（效率/无限制等）本不应再询问用户：仍未放通的请求按策略拒绝收尾。
+        const taskMode = typeof task.getAgentMode === 'function' ? task.getAgentMode() : null;
+        if (taskMode?.interactive === false) {
+            return { decision: 'deny', rememberScope: 'none', denyReason: 'policy_denied' };
+        }
+        break;
     }
 
     const promptProvider = task.getActivePermissionPrompt();

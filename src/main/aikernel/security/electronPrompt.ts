@@ -22,9 +22,11 @@ import type {
     PermissionUserResponse,
     PermissionPromptProvider,
     PermissionPromptContext,
+    PermissionRecheckOptions,
     PermissionTaskInfo,
     PermissionEnforcer
 } from './permission.js';
+import { resolvePermissionRecheckResponse } from './permission.js';
 import type {
     InteractionDeliveryChannel,
     InteractionDeliveryHandle,
@@ -193,45 +195,83 @@ export class ElectronPermissionPromptProvider implements PermissionPromptProvide
         if (active) this.processQueue();
     }
 
-    async notifyPermissionRulesChanged(enforcer: PermissionEnforcer, taskIds?: string[]): Promise<void> {
+    async notifyPermissionRulesChanged(
+        enforcer: PermissionEnforcer,
+        taskIds?: string[],
+        options?: PermissionRecheckOptions
+    ): Promise<void> {
         const ids = taskIds ? new Set(taskIds) : null;
-        const current = this.current;
-        if (current && !current.settled && (!ids || this.matchesTask(current, ids))) {
-            try {
-                const askOrDeny = await enforcer.checkAllDetailed(current.requests);
-                if (this.current === current && !current.settled && askOrDeny.length === 0) {
-                    this.cleanupCurrent();
-                    this.dismiss(current);
-                    this.settleItem(current, { decision: 'allow', rememberScope: 'none' }, 'rule');
-                    this.current = null;
-                }
-            } catch (err) {
-                logger.warn(`Permission current prompt re-check failed: ${err}`);
-            }
-        }
+        const matches = (item: QueuedElectronPermissionPrompt) => !ids || this.matchesTask(item, ids);
 
-        const queuedItems = [...this.queue];
-        for (const item of queuedItems) {
-            if (item.settled) continue;
-            if (ids && !this.matchesTask(item, ids)) {
-                continue;
-            }
-            try {
-                const askOrDeny = await enforcer.checkAllDetailed(item.requests);
-                if (askOrDeny.length === 0) {
-                    const index = this.queue.indexOf(item);
-                    if (index >= 0) {
-                        this.queue.splice(index, 1);
-                        this.settleItem(item, { decision: 'allow', rememberScope: 'none' }, 'rule');
+        // 复评是异步的，期间可能发生用户应答当前弹窗、排队请求升为 current 等变化；
+        // 若只遍历一次，被应答后才成为 current 的请求会漏评，在新引擎已经放通/拒绝的
+        // 情况下仍会弹出过期确认框。因此循环复评，直到一整轮检查期间状态不再变化。
+        for (;;) {
+            let mutated = false;
+            const current = this.current;
+            if (current && !current.settled && matches(current)) {
+                try {
+                    const results = await enforcer.checkAllDetailed(current.requests);
+                    const resolution = resolvePermissionRecheckResponse(results, options);
+                    if (this.current === current && !current.settled && resolution) {
+                        this.cleanupCurrent();
+                        this.dismiss(current);
+                        this.settleItem(current, resolution, 'rule');
+                        this.current = null;
+                        mutated = true;
                     }
-                } else {
-                    this.invalidateGrants(item.requests);
+                } catch (err) {
+                    logger.warn(`Permission current prompt re-check failed: ${err}`);
                 }
-            } catch (err) {
-                logger.warn(`Permission queue re-check failed: ${err}`);
+                if (this.current !== current || current.settled) {
+                    mutated = true;
+                }
             }
+
+            const queuedItems = [...this.queue];
+            for (const item of queuedItems) {
+                if (item.settled) {
+                    mutated = true;
+                    continue;
+                }
+                if (!matches(item)) {
+                    continue;
+                }
+                try {
+                    const results = await enforcer.checkAllDetailed(item.requests);
+                    if (item.settled) {
+                        mutated = true;
+                        continue;
+                    }
+                    const resolution = resolvePermissionRecheckResponse(results, options);
+                    if (resolution) {
+                        if (this.current === item && !item.settled) {
+                            // 排队项在复评 await 期间已升为 current：按本次结果收尾并关窗
+                            this.cleanupCurrent();
+                            this.dismiss(item);
+                            this.settleItem(item, resolution, 'rule');
+                            this.current = null;
+                            mutated = true;
+                        } else {
+                            const index = this.queue.indexOf(item);
+                            if (index >= 0) {
+                                this.queue.splice(index, 1);
+                                this.settleItem(item, resolution, 'rule');
+                                mutated = true;
+                            } else if (!item.settled) {
+                                mutated = true;
+                            }
+                        }
+                    } else {
+                        this.invalidateGrants(item.requests);
+                    }
+                } catch (err) {
+                    logger.warn(`Permission queue re-check failed: ${err}`);
+                }
+            }
+            this.processQueue();
+            if (!mutated) break;
         }
-        this.processQueue();
     }
 
     cancelTaskPrompts(taskIds: string[]): void {

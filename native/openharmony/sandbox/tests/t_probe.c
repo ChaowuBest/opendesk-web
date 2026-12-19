@@ -331,6 +331,18 @@ int main(int argc, char **argv)
         if (errno != EACCES) { printf("PROBE-FAIL otmpfile errno=%s\n", strerror(errno)); return 1; }
         return 0;
     }
+    if (!strcmp(op, "openat_empty_fail")) {
+        /* openat(dirfd, "") 必须仍是 ENOENT：空路径若经 at_abs 变成 dirfd 自身
+         * 的目录路径，调用会"成功打开目录"而不是失败（回归守卫）。 */
+        int dfd = open(argv[2], O_RDONLY | O_DIRECTORY);
+        if (dfd < 0) return fail("openat_empty dir", argv[2]);
+        int fd = openat(dfd, "", O_RDONLY);
+        int e = errno;
+        close(dfd);
+        if (fd >= 0) { close(fd); printf("PROBE-FAIL openat(dfd, empty) succeeded\n"); return 1; }
+        if (e != ENOENT) { printf("PROBE-FAIL openat(dfd, empty) errno=%s\n", strerror(e)); return 1; }
+        return 0;
+    }
     if (!strcmp(op, "openat_rd") || !strcmp(op, "openat_rd_fail")) {
         int dfd = open(argv[2], O_RDONLY | O_DIRECTORY);
         if (dfd < 0) return fail("openat_rd dir", argv[2]);
