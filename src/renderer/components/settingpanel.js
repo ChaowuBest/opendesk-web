@@ -552,9 +552,11 @@ class SettingPanel extends HTMLElement {
         // highlightEventId 直接放进 URL：entry 初始化时就能读到，直接把「实时状态」
         // 渲染为默认页——否则要先渲染配置页、等 800ms 补发消息后才切过去（可见闪烁）。
         const hl = this.getAttribute('initial-highlight-event');
+        const securityTab = this.getAttribute('initial-security-tab');
         frame.src =
             './application.html?applicationBundleName=agentgate' +
-            (hl ? `&highlightEventId=${encodeURIComponent(hl)}` : '');
+            (hl ? `&highlightEventId=${encodeURIComponent(hl)}` : '') +
+            (securityTab === 'dashboard' ? '&initialTab=dashboard' : '');
         host.dataset.mounted = '1';
         host.replaceChildren(frame);
         this._syncSecurityFrameChrome();

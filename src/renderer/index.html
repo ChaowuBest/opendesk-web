@@ -1407,6 +1407,9 @@
                             if (options && options.highlightEventId) {
                                 existing.setAttribute('initial-highlight-event', options.highlightEventId);
                             }
+                            if (options && options.securityTab === 'dashboard') {
+                                existing.setAttribute('initial-security-tab', 'dashboard');
+                            }
                             if (
                                 options &&
                                 typeof options.tab === 'string' &&
@@ -1431,6 +1434,17 @@
                                 } catch (e) {
                                     /* ignore */
                                 }
+                            } else if (options && options.securityTab === 'dashboard') {
+                                // 无具体高亮记录（浮窗「详情」/「查看更多」）：确保已有内嵌页
+                                // 从「引擎配置」切到「实时状态」；新建 iframe 时则靠 URL 参数初始进入。
+                                var dashFrame = existing.querySelector('#security-app-frame');
+                                try {
+                                    if (dashFrame && dashFrame.contentWindow) {
+                                        dashFrame.contentWindow.postMessage({ type: 'NAVIGATE_TO_DASHBOARD' }, '*');
+                                    }
+                                } catch (e) {
+                                    /* ignore */
+                                }
                             }
                             return;
                         }
@@ -1448,6 +1462,10 @@
                     // 安全网关浮窗点「查看详情」时要求定位到具体记录，转给内嵌页处理
                     if (options && options.highlightEventId) {
                         el.setAttribute('initial-highlight-event', options.highlightEventId);
+                    }
+                    // 浮窗「详情」/「查看更多」默认打开安全中心的「实时状态」页签
+                    if (options && options.securityTab === 'dashboard') {
+                        el.setAttribute('initial-security-tab', 'dashboard');
                     }
                     el.style.cssText = 'width:100%;height:100%;';
                     nonAppSlot.appendChild(el);
