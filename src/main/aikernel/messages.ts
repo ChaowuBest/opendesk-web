@@ -21,6 +21,7 @@ import path from 'path';
 
 import fs from 'fs';
 import { fileLinkExtension, getRenderWorkspace } from '../utils/marked-file-link.js';
+import { getToolCallModifiedFiles, type FileModification } from './task/modified-files.js';
 import { cjkAutolinkFix } from '../../common/markdown/cjk-autolink-fix.js';
 import { doubleTildeStrikethrough } from '../../common/markdown/double-tilde-strikethrough.js';
 import { renderCodeBlockHtml } from '../../common/markdown/code-block-render.js';
@@ -388,6 +389,8 @@ export class ToolCall implements BaseChatToolCall {
     status: 'pending' | 'running' | 'success' | 'error' = 'pending';
     result?: string;
     result_object?: object;
+    /** 随工具调用持久化，工具结果压缩、剥离后仍能还原实际落盘的操作。 */
+    file_modifications?: FileModification[];
     /** 终端 live 输出增量（已剥离 ANSI 的纯文本）：仅运行中终端工具的 tick 推送携带。 */
     outputDelta?: string;
     /** true 时 outputDelta 携带全量文本（缓冲截断/重置），渲染端需整体重写输出区。 */
@@ -524,6 +527,9 @@ export class ToolCall implements BaseChatToolCall {
      * 工具显示名在此实时从当前工具注册表解析（identifier 不落显示名，历史消息渲染时跟随当前注册与语言）。 */
     toRenderJSON(): object {
         const requiresUserAttention = this.requiresUserAttention();
+        // 成功修改过的文件路径：渲染层据此在逻辑 turn 末尾汇总「本轮涉及的文件」。
+        // 路径本身很小，随载荷下发即可，渲染层不必再解析 args。
+        const modifiedFiles = getToolCallModifiedFiles(this, getRenderWorkspace() ?? '');
         return {
             index: this.index,
             id: this.id,
@@ -531,6 +537,7 @@ export class ToolCall implements BaseChatToolCall {
             display_name: this.getResolvedToolDisplayName(),
             status: this.status,
             rendered: this.rendered,
+            ...(modifiedFiles.length > 0 ? { modified_files: modifiedFiles } : {}),
             // 终端 live tick 的增量必须先落到 IPC 载荷里，渲染端
             // patchToolCallCards 的「只追加文本」快路径才可达；
             // 缺失时每个 tick 都会退化为整份 part HTML 解析 + 输出区重写。

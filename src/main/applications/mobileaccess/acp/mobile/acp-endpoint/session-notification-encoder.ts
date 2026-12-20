@@ -10,6 +10,7 @@
  */
 
 import * as acp from '@agentclientprotocol/sdk';
+import { FILE_MODIFICATION_TOOLS } from '../../../../../../common/utils/tool-call.js';
 import {
     PUBLIC_SESSION_PROFILE_VERSION,
     PublicSessionProjectionError,
@@ -34,7 +35,7 @@ export const toolStatus = (status: PublicToolCall['status']): acp.ToolCallStatus
 const TERMINAL_TOOLS = new Set(['executeBash', 'executeZsh', 'executePowerShell', 'checkShellStatus']);
 const READ_TOOLS = new Set(['readFile', 'extractText']);
 const SEARCH_TOOLS = new Set(['globFiles', 'grepFiles', 'semanticSearch', 'WebSearch']);
-const EDIT_TOOLS = new Set(['writeFile', 'editFile', 'searchReplace', 'applyPatch']);
+const EDIT_TOOLS = new Set<string>(FILE_MODIFICATION_TOOLS);
 
 export function toolKind(name: string): acp.ToolKind {
     if (TERMINAL_TOOLS.has(name)) return 'execute';

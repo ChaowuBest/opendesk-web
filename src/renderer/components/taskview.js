@@ -149,6 +149,12 @@ import {
     normalizeGuiOutputMode,
     normalizeGuiReasonDisplayMode
 } from './taskview-output.js';
+import {
+    TURN_FILES_DISCLOSURE_KEY,
+    collectTurnReferencedFiles,
+    hasTurnReferencedFiles,
+    renderTurnReferencedFilesCard
+} from './taskview-turn-files.js';
 
 const DANGEROUS_TAGS = new Set(['STYLE', 'SCRIPT', 'LINK', 'META', 'IFRAME', 'OBJECT', 'EMBED', 'APPLET', 'BASE']);
 const BROWSER_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
@@ -168,6 +174,8 @@ const TASKVIEW_SMOOTH_SCROLL_FALLBACK_MS = 800;
 // 巨大会话 DOM 上反复全量重排。相比时间节流（旧 150ms），每次快照后下一帧即跟随
 // 到最新底部，消除"内容已增高但滚动未跟上"导致的滚动条 thumb 抖动。
 const PROCESS_INNER_SCROLL_BOTTOM_THRESHOLD_PX = 24;
+// 文件卡片默认最多展示的胶囊行数，超过后折叠并显示右上角的展开/收起按钮
+const TURN_FILES_COLLAPSED_LINES = 2;
 // 消息 hover 菜单在动作触发后的抑制：覆盖"提交 IPC → reload 重建历史 DOM"这段空窗，
 // 期间即使鼠标仍停在原位置也不会重新展开，避免用户重复点击同一个按钮。
 // 主路径是动作的 reload 完成后调用 _releaseMsgMenuSuppression 立刻解除；这里的超时
@@ -2370,7 +2378,13 @@ class TaskView extends HTMLElement {
                 })
                 .join('');
         }
-        const output = `<div class="od-assistant-output-flow" data-output-mode="${guiOutputMode}" data-reason-display="${guiReasonDisplayMode}">${html}</div>`;
+        // 逻辑 turn 尾部的「本轮涉及的文件」卡片：只在终态渲染。运行中文件清单还在变化，
+        // 而运行中的增量计划（_recordAssistantOutputPlan）按 items 一一对应锚点，
+        // 计划外的新增节点不会被增量路径更新；定型快照（finalized / reload）才落卡片。
+        const turnFilesHtml = options.isRunning
+            ? ''
+            : this._renderTurnFilesCard(messageId, normalizedParts, options.disclosureState, options.historyIndex);
+        const output = `<div class="od-assistant-output-flow" data-output-mode="${guiOutputMode}" data-reason-display="${guiReasonDisplayMode}">${html}${turnFilesHtml}</div>`;
         const plan = {
             items: renderedItems,
             incremental: stampItemKeys && !completedProcessLayout && !hasCompactBoundary,
@@ -2383,6 +2397,214 @@ class TaskView extends HTMLElement {
         container.innerHTML = output;
         this._placeAssistantCompactBoundary(messageId, container);
         return { html: container.innerHTML, ...plan, incremental: false };
+    }
+
+    /**
+     * 收集 messageId 所在逻辑 turn 的全部 parts：同一逻辑 turn 内可有多条 assistant
+     * 消息（中间只夹渲染时被跳过的 internal user 等），文件清单必须跨整条 turn 汇总。
+     */
+    _collectLogicalTurnParts(index) {
+        const messages = this._historyMessages;
+        if (!Array.isArray(messages) || index < 0 || index >= messages.length) return null;
+        let start = index;
+        for (let i = index - 1; i >= 0; i -= 1) {
+            const message = messages[i];
+            if (!message) break;
+            if (!TaskView.isRenderableHistoryMessage(message)) continue;
+            if (message.role !== 'assistant') break;
+            start = i;
+        }
+        // 调用方已确认 index 是逻辑 turn 的最后一条可见 assistant 消息。
+        const parts = [];
+        for (let i = start; i <= index; i += 1) {
+            const message = messages[i];
+            if (message?.role === 'assistant' && Array.isArray(message.content)) parts.push(...message.content);
+        }
+        return parts.length > 0 ? parts : null;
+    }
+
+    /**
+     * 渲染逻辑 turn 末尾的「本轮涉及的文件」卡片。
+     * 数据来源：工具调用成功修改过的文件（modified_files）+ 正文中文件胶囊提及的文件。
+     * 只有逻辑 turn 的最后一条 assistant 消息才渲染卡片；合并链、逐条渲染、
+     * 实时定型快照与模式切换重渲染都走这里，落点始终一致。
+     */
+    _renderTurnFilesCard(messageId, fallbackParts, disclosureState, historyIndex) {
+        const index = historyIndex ?? this._getHistoryMessageIndexById(messageId);
+        let parts = fallbackParts;
+        if (index >= 0) {
+            if (this._isLogicallyConsecutiveAssistant(index)) return '';
+            const turnParts = this._collectLogicalTurnParts(index);
+            if (turnParts) parts = turnParts;
+        }
+        const files = collectTurnReferencedFiles(parts, {
+            workspace: this._taskWorkspace || '',
+            homePath: window.systemInfo?.homePath,
+            isWindows: window.systemInfo?.isWindows === true
+        });
+        if (!hasTurnReferencedFiles(files)) return '';
+        return renderTurnReferencedFilesCard(
+            files,
+            {
+                title: taskViewT('renderer.taskview.turnFiles.title'),
+                edited: taskViewT('renderer.taskview.turnFiles.edited'),
+                mentioned: taskViewT('renderer.taskview.turnFiles.mentioned'),
+                expand: taskViewT('renderer.taskview.turnFiles.expand'),
+                collapse: taskViewT('renderer.taskview.turnFiles.collapse'),
+                expandText: taskViewT('renderer.taskview.turnFiles.expandText'),
+                collapseText: taskViewT('renderer.taskview.turnFiles.collapseText'),
+                moreFiles: taskViewT('renderer.taskview.turnFiles.moreFiles', {
+                    count: files.edited.length + files.mentioned.length
+                })
+            },
+            { expanded: disclosureState?.get(TURN_FILES_DISCLOSURE_KEY) === true }
+        );
+    }
+
+    /**
+     * 同步文件卡片的折叠态：胶囊排版超过两行时才标记 is-collapsible（显示切换
+     * 按钮并默认折叠），两行以内完整展示、不出现切换按钮。
+     */
+    _syncTurnFilesCards(root) {
+        const cards = [...(root?.querySelectorAll?.('.od-turn-files') || [])];
+        if (cards.length > 0) TaskView.syncTurnFilesCards(cards);
+    }
+
+    /**
+     * 按实际排版行数判断文件卡片是否折叠。
+     *
+     * 用各胶囊的 top 坐标去重计行，而不是比总高度：胶囊按容器宽度换行，且「已编辑 /
+     * 提及」两个分组各占一行时总高本来就会超过两行胶囊，按高度判断会误判。
+     * 超出两行的胶囊打上 data-turn-files-row-hidden 由 CSS 隐藏（连同整组都被隐藏的
+     * 分组标签一起藏掉），避免用 max-height 裁剪把分组标题/胶囊从中间切断。
+     *
+     * 宽度没变时直接跳过：聊天区的尺寸观察器会在流式输出期间高频回调，而文件卡片
+     * 只有换行行数变化才需要重新判断，跳过可以避免每次回调都清标记重排一遍。
+     * 卡片不可见（视图在后台 display:none）时宽度为 0，不缓存、等重新显示后由
+     * markViewShown 再同步。
+     */
+    static syncTurnFilesCards(cards) {
+        // 读：先拿容器宽度，宽度没变的卡片不用重新测量
+        const pending = [];
+        for (const card of cards) {
+            const body = card?.querySelector?.('.od-turn-files-body');
+            if (!body) continue;
+            const width = body.clientWidth || 0;
+            if (width === 0) continue;
+            // 增量 morph 会把 data-turn-files-row-hidden 属性同步成新 HTML 里的样子
+            // （即没有该属性），此时宽度没变也必须重测一次，否则折叠态会失效
+            const rowsIntact =
+                !card.classList.contains('is-collapsible') ||
+                card.querySelector('.od-turn-files-chip[data-turn-files-row-hidden]') !== null;
+            if (card._turnFilesLayoutWidth === width && rowsIntact) continue;
+            pending.push({ card, body, width });
+        }
+        if (pending.length === 0) return;
+
+        // 写：清掉上一次的隐藏标记，让所有胶囊参与本次排版测量
+        const states = [];
+        for (const { card, body, width } of pending) {
+            const chips = [...card.querySelectorAll('.od-turn-files-chip')];
+            if (chips.length === 0) continue;
+            const groups = [...card.querySelectorAll('.od-turn-files-group')];
+            const more = card.querySelector('[data-turn-files-more]');
+            for (const chip of chips) chip.removeAttribute('data-turn-files-row-hidden');
+            for (const group of groups) group.removeAttribute('data-turn-files-row-hidden');
+            // 标记脱离文档流但保留可测宽度，不干扰胶囊换行。
+            if (more) {
+                body.appendChild(more);
+                more.classList.add('is-measuring');
+            }
+            states.push({ card, width, chips, groups, more });
+        }
+        if (states.length === 0) return;
+
+        // 读：一次布局下量出所有胶囊所在的行
+        for (const state of states) {
+            const rows = new Map();
+            for (const chip of state.chips) {
+                const rect = chip.getBoundingClientRect();
+                const top = Math.round(rect.top);
+                if (!rows.has(top)) rows.set(top, []);
+                rows.get(top).push({ chip, rect });
+            }
+            const lines = [...rows.values()];
+            state.overflowing = lines.length > TURN_FILES_COLLAPSED_LINES;
+            if (!state.overflowing) continue;
+            state.hidden = lines.slice(TURN_FILES_COLLAPSED_LINES).flat();
+            if (!state.more) continue;
+
+            // 只在最后一行腾位置。整行都放不下时，保留第一行，数量标记在 body 独占第二行。
+            const lastRow = lines[TURN_FILES_COLLAPSED_LINES - 1];
+            const container = lastRow[0].chip.parentElement;
+            const bounds = container.getBoundingClientRect();
+            const markerWidth = state.more.getBoundingClientRect().width;
+            const style = window.getComputedStyle?.(container);
+            const required = markerWidth + (parseFloat(style?.columnGap) || 0);
+            for (let i = lastRow.length - 1; i >= 0; i--) {
+                const { chip, rect } = lastRow[i];
+                const available = style?.direction === 'rtl' ? rect.left - bounds.left : bounds.right - rect.right;
+                if (!bounds.width || !markerWidth || available >= required) {
+                    state.anchor = chip;
+                    break;
+                }
+                state.hidden.push(lastRow[i]);
+            }
+        }
+
+        // 所有布局读取结束后再统一写入，避免在逐个试放标记时触发同步布局。
+        for (const { card, width, groups, overflowing, hidden, more, anchor } of states) {
+            more?.classList.remove('is-measuring');
+            card.classList.toggle('is-collapsible', overflowing);
+            if (!overflowing) {
+                if (card.classList.contains('is-expanded')) TaskView.setTurnFilesCardExpanded(card, false);
+            } else {
+                for (const { chip } of hidden) chip.setAttribute('data-turn-files-row-hidden', '');
+                if (anchor) anchor.insertAdjacentElement('afterend', more);
+                for (const group of groups) {
+                    if (!group.querySelector('.od-turn-files-chip:not([data-turn-files-row-hidden])')) {
+                        group.setAttribute('data-turn-files-row-hidden', '');
+                    }
+                }
+            }
+            card._turnFilesLayoutWidth = width;
+        }
+    }
+
+    /** 设置卡片展开/收起态，并同步切换按钮的 aria-expanded、文案与可见文字 */
+    static setTurnFilesCardExpanded(card, expanded) {
+        card.classList.toggle('is-expanded', expanded);
+        const toggle = card.querySelector('[data-turn-files-toggle]');
+        if (!toggle) return;
+        toggle.setAttribute('aria-expanded', String(expanded));
+        const label = taskViewT(
+            expanded ? 'renderer.taskview.turnFiles.collapse' : 'renderer.taskview.turnFiles.expand'
+        );
+        toggle.setAttribute('aria-label', label);
+        toggle.setAttribute('title', label);
+        // 按钮上的可见文字与 aria-label 是两套文案：后者更长，供读屏/悬浮提示使用
+        const text = toggle.querySelector('.od-turn-files-toggle-text');
+        if (text) {
+            text.textContent = taskViewT(
+                expanded ? 'renderer.taskview.turnFiles.collapseText' : 'renderer.taskview.turnFiles.expandText'
+            );
+        }
+    }
+
+    /** 点击卡片或右上角切换按钮：展开/收起，并把状态记入消息披露状态表 */
+    _handleTurnFilesClick(e) {
+        const card = e.target.closest?.('.od-turn-files');
+        if (!card) return;
+        // 文件胶囊点击是打开预览，不触发卡片折叠切换
+        if (e.target.closest('[data-open-preview]')) return;
+        if (!card.classList.contains('is-collapsible')) return;
+        // 拖选文本时不切换，避免选中卡片里的文件名时被折叠
+        if (TaskView._isSelectionInside(card)) return;
+        e.preventDefault();
+        TaskView.setTurnFilesCardExpanded(card, !card.classList.contains('is-expanded'));
+        const messageContent = card.closest('[id^="message-content-"]');
+        const messageId = messageContent?.id?.slice('message-content-'.length);
+        if (messageId) this._collectDisclosureState(messageId, messageContent);
     }
 
     _renderAssistantOutputHtml(parts, options = {}) {
@@ -2708,6 +2930,7 @@ class TaskView extends HTMLElement {
         const content = this._renderAssistantOutputHtml(assistant_message.content, {
             isRunning: Boolean(options.isRunning),
             messageId: assistant_message.message_id,
+            historyIndex: options.historyIndex,
             turnDurationMs: extractAssistantTurnDurationMs(assistant_message)
         });
         const usageHtml = isLast ? TaskView.formatUsageHtml(assistant_message.usage, this._modelContextSize) : '';
@@ -2973,6 +3196,7 @@ class TaskView extends HTMLElement {
                     htmlParts.push(
                         this.renderAssistantMessage(merged, mergeChain.tailIndex === usageAssistantIdx, {
                             isRunning: false,
+                            historyIndex: mergeChain.tailIndex,
                             containerAttributes: 'data-merged-chain="true"'
                         })
                     );
@@ -2993,6 +3217,7 @@ class TaskView extends HTMLElement {
                 htmlParts.push(
                     this.renderAssistantMessage(message, i === usageAssistantIdx, {
                         isRunning: i === options.runningAssistantIdx,
+                        historyIndex: i,
                         containerAttributes: this._isLogicallyConsecutiveAssistant(i) ? 'data-continuation="true"' : ''
                     })
                 );
@@ -3106,6 +3331,7 @@ class TaskView extends HTMLElement {
         enhanceToolPreviewCards(historyContainer);
         renderMermaidBlocks(historyContainer);
         this._syncReasoningTimers(historyContainer);
+        this._syncTurnFilesCards(historyContainer);
         this._syncPendingGoalEditToArtifacts();
     }
 
@@ -3138,6 +3364,7 @@ class TaskView extends HTMLElement {
                     enhanceCodeBlocks(element);
                     enhanceToolPreviewCards(element);
                     renderMermaidBlocks(element);
+                    this._syncTurnFilesCards(element);
                 }
                 // 补载的历史消息若持有草稿，胶囊要一并挂回
                 this._restoreUserMessageDraftPills();
@@ -3639,6 +3866,7 @@ class TaskView extends HTMLElement {
         // 定型后 DOM 结构不再变化，清掉已不存在的开合态 key
         if (!isRunning) this._pruneDisclosureState(progress.message_id, message_content);
         this._syncReasoningTimers(message_content);
+        this._syncTurnFilesCards(message_content);
         this._restoreProcessScrollFollowState(message_content, processScrollFollowState);
 
         const usageEl = message_container.querySelector('.message-usage');
@@ -4032,6 +4260,7 @@ class TaskView extends HTMLElement {
             TaskView._appendStreamCursor(message_content.querySelector(`[data-streaming-part-index="${partIndex}"]`));
         }
         this._syncReasoningTimers(message_content);
+        this._syncTurnFilesCards(message_content);
         this._restoreProcessScrollFollowState(message_content, processScrollFollowState);
 
         this._placeAssistantCompactBoundary(progress.message_id, message_content);
@@ -4229,6 +4458,9 @@ class TaskView extends HTMLElement {
     /** 视图重新可见时清除后台计时。 */
     markViewShown() {
         this._viewHiddenAt = 0;
+        // 视图在后台（display:none）期间渲染时布局尺寸为 0，文件卡片的溢出测量
+        // 会误判为不折叠；重新显示后补一次测量
+        this._syncTurnFilesCards(this.getHistoryContainer());
     }
 
     /**
@@ -6959,6 +7191,7 @@ class TaskView extends HTMLElement {
             enhanceToolPreviewCards(messageContent);
             renderMermaidBlocks(messageContent);
             this._syncReasoningTimers(messageContent);
+            this._syncTurnFilesCards(messageContent);
         }
 
         if (historyContainer) {
@@ -8645,6 +8878,10 @@ class TaskView extends HTMLElement {
         this._handlePreviewOpenClick = this._handlePreviewOpenClick.bind(this);
         this.addEventListener('click', this._handlePreviewOpenClick);
 
+        // 文件卡片展开/收起（点击卡片或右上角切换按钮）
+        this._handleTurnFilesClick = this._handleTurnFilesClick.bind(this);
+        this.addEventListener('click', this._handleTurnFilesClick);
+
         // 添加 FileMessagePart 卡片三点菜单按钮的点击事件监听（事件代理）
         this._handleFileCardMenuClick = this._handleFileCardMenuClick.bind(this);
         this.addEventListener('click', this._handleFileCardMenuClick);
@@ -9042,6 +9279,7 @@ class TaskView extends HTMLElement {
         this.removeEventListener('click', this._handleOpenFileClick);
         this.removeEventListener('click', this._handleSkillPillClick);
         this.removeEventListener('click', this._handlePreviewOpenClick);
+        this.removeEventListener('click', this._handleTurnFilesClick);
         this.removeEventListener('click', this._handleFileCardMenuClick);
         this.removeEventListener('contextmenu', this._handleFilePillContextMenu);
         this._dismissFilePillContextMenu();
@@ -9541,7 +9779,12 @@ class TaskView extends HTMLElement {
             this._historyResizeObserver = null;
         }
         if (typeof window.ResizeObserver === 'function') {
-            this._historyResizeObserver = new window.ResizeObserver(() => {
+            let lastHistoryWidth;
+            this._historyResizeObserver = new window.ResizeObserver(([entry] = []) => {
+                // 宽度变化会改变文件卡片的换行行数，重新判断是否需要折叠
+                const width = entry?.contentRect?.width;
+                if (width && width !== lastHistoryWidth) this._syncTurnFilesCards(chatHistory);
+                lastHistoryWidth = width;
                 if (this.auto_scrolling_to_bottom) {
                     this.tryScrollToEnd();
                 }
