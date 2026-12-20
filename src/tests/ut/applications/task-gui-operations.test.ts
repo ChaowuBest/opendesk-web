@@ -376,3 +376,15 @@ describe('shared GUI task operations', () => {
         });
     });
 });
+
+test('自动化准备期间不会把追问或附件抢先写成首轮输入', async () => {
+    const { task, manager } = fixture();
+    Object.assign(task, { origin: { type: 'automation' }, task_status: 'waiting' });
+    const result = await submitGuiTaskMessage(manager as unknown as TaskManagerState, 'task-1', {
+        message: 'follow up',
+        attachedFilePaths: ['report.csv']
+    });
+    expect(result.status).toBe('error');
+    expect(task.attachFiles).not.toHaveBeenCalled();
+    expect(task.submitUserMessage).not.toHaveBeenCalled();
+});

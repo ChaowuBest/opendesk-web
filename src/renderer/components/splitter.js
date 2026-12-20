@@ -103,6 +103,20 @@ class SplitterWidget extends HTMLElement {
                     right: -6px;
                 }
             }
+            :host(:not([collapsed])) .resizer { margin-inline-start: var(--od-resizer-offset, 0); }
+            :host([automation-drawer]) .resizer,
+            :host([automation-drawer]:not([drawer-open])) #leftPanel {
+                display: none !important;
+            }
+            :host([automation-drawer]) #leftPanel {
+                position: absolute;
+                inset: 40px auto 0 0;
+                height: calc(100% - 40px) !important;
+                width: min(245px, 85vw) !important;
+                z-index: 501;
+                background: var(--od-bg);
+                transition: none;
+            }
             .resizer-center {
                 position: absolute;
                 top: 50%;

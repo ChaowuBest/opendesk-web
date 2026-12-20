@@ -6028,3 +6028,111 @@ html[data-theme='dark'] .od-goal-eval-kind-neutral {
     --od-goal-eval-bg: rgba(255, 255, 255, 0.04);
     --od-goal-eval-title: #e4e4e4;
 }
+
+.sb-automation {
+    position: relative;
+    display: flex;
+    align-items: center;
+    border-radius: 7px;
+}
+.sb-automation:has([data-sidebar-app][hidden]) {
+    display: none;
+}
+.sb-automation .sb-nav-btn {
+    flex: 1;
+    min-width: 0;
+    gap: 7px;
+    padding-right: 31px;
+}
+.sb-automation-count {
+    font-size: calc(var(--fs-base) * 11 / 13);
+    color: var(--od-text-muted);
+    white-space: nowrap;
+}
+.sb-automation-count.pending {
+    color: var(--chat-amber);
+    font-weight: 600;
+}
+.sb-automation-read {
+    position: absolute;
+    right: 3px;
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    color: var(--od-text-muted);
+    cursor: pointer;
+    font-size: 16px;
+}
+.sb-automation-read:is(:hover, :focus-visible) {
+    color: #1f9d66;
+    background: var(--od-bg);
+}
+.sb-collapsed-top .sb-automation-count:not(:empty) {
+    position: absolute;
+    right: 0;
+    top: -4px;
+    border-radius: 8px;
+    padding: 0 3px;
+    background: #cc3625;
+    color: white;
+    font-size: 10px;
+}
+.sb-collapsed-top .sb-automation-count.pending {
+    background: #bd550f;
+    min-width: 14px;
+}
+@media (hover: hover) and (pointer: fine) {
+    .sb-automation:not(:hover, :focus-within) .sb-automation-read {
+        opacity: 0;
+        pointer-events: none;
+    }
+}
+/* Let the drag target overlap the sidebar without shifting the automation columns. */
+splitter-widget:has(#app-frames-container[data-current='todomgr']) {
+    --od-resizer-offset: -5px;
+}
+
+splitter-widget[automation-drawer] #rightPanel {
+    display: flex;
+    flex-direction: column;
+}
+splitter-widget[automation-drawer] #rightPanelInner {
+    min-height: 0;
+    flex: 1;
+}
+splitter-widget[automation-drawer] #automation-mobile {
+    display: flex;
+    -webkit-app-region: drag;
+}
+#automation-mobile button {
+    position: static;
+    cursor: pointer;
+    -webkit-app-region: no-drag;
+}
+#automation-mobile .sb-automation-count:not(.pending) {
+    color: #cc3625;
+}
+splitter-widget[automation-drawer][drawer-open] #automation-backdrop {
+    display: block;
+}
+body:has([automation-drawer]) .drag-overlay {
+    pointer-events: none;
+    -webkit-app-region: no-drag;
+}
+body:has([automation-drawer]) .drag-overlay > div {
+    right: 104px;
+    top: 9px;
+    pointer-events: auto;
+}
+body:has([automation-drawer]) .window-control-btn {
+    width: 28px;
+    height: 22px;
+}
+@media (max-width: 390px) {
+    body:has([automation-drawer]) .window-control-btn {
+        width: 20px;
+    }
+}
+body:has(#app-frames-container[data-current='todomgr']) .sb-automation {
+    background: var(--chat-hover, #e9e9e9);
+}

@@ -11,11 +11,16 @@ interface CatalogSettings {
 let settings: CatalogSettings;
 const getData = jest.fn(() => settings);
 
+jest.unstable_mockModule('../../../main/aikernel/memory/review.js', () => ({
+    MEMORY_REVIEW_TASK_NAME: '[记忆更新] 长期记忆'
+}));
 jest.unstable_mockModule('../../../main/utils/setting.js', () => ({
     Setting: { getInstance: () => ({ getData }) },
+    getTaskDirectory: () => os.tmpdir(),
     getOpendeskDirectory: () => os.tmpdir()
 }));
 jest.unstable_mockModule('../../../main/utils/model-network.js', () => ({ fetchModelUrl: jest.fn() }));
+jest.unstable_mockModule('../../../main/aikernel/states/tasks.js', () => ({ TaskState: class {} }));
 jest.unstable_mockModule('../../../main/aikernel/states/global.js', () => ({ GlobalState: {} }));
 jest.unstable_mockModule('../../../main/aikernel/agents/registry.js', () => ({ AgentRegistry: {} }));
 jest.unstable_mockModule('../../../main/applications/registry.js', () => ({ ApplicationRegistry: {} }));
@@ -37,7 +42,7 @@ jest.unstable_mockModule('../../../locale/index.js', () => {
         }
         return text;
     };
-    return { getLocale: () => 'zh-CN', translateWithDomain };
+    return { getLocale: () => 'zh-CN', translateWithDomain, t: jest.fn() };
 });
 jest.unstable_mockModule('../../../main/tui/theme.js', () => ({ getAdaptiveGreen: () => '#00ff00' }));
 jest.unstable_mockModule('../../../main/aikernel/tool.js', () => ({ BaseToolset: class {} }));

@@ -146,6 +146,34 @@ test('same error in a new turn is not suppressed by previous delivery', async ()
     expect(send).toHaveBeenCalledTimes(2);
 });
 
+test('automation delivers before binding and keeps subsequent desktop turns private', async () => {
+    const { task, send, finishHook, startHook, router, app } = await createHarness();
+    const recipient = task.origin as Participant;
+    task.origin = { type: 'automation', delivery: recipient };
+    task.chat_context.appendMessage(new UserMessage('scheduled prompt'));
+    app.markSkipUserEcho(task);
+    await startHook();
+    const answer = new AssistantMessage();
+    answer.appendText('report');
+    task.chat_context.appendMessage(answer);
+    await finishHook();
+    expect(send).toHaveBeenCalledWith(recipient, expect.objectContaining({ text: 'report' }));
+    expect(app.sendTextToParticipant).not.toHaveBeenCalled();
+
+    const manager = task.task_manager_state;
+    manager.tasks.push(task);
+    manager.initHarness = async () => {};
+    const target = { channel: 'test', accountId: 'account', recipientId: 'next' };
+    await router['adoptChannelOrigin'](task, target);
+    expect(task.origin).toEqual({ type: 'automation', delivery: { type: 'channel', ...target } });
+    router.restoreSessionBindings();
+    expect(router.getActiveSessionTaskId('test', 'account', 'next')).toBe(task.task_id);
+    task.chat_context.appendMessage(new UserMessage('follow-up'));
+    await startHook();
+    await finishHook();
+    expect(app.sendTextToParticipant).not.toHaveBeenCalled();
+});
+
 test('switch preserves an outstanding channel reply and silences subsequent desktop turns on the old task', async () => {
     const { task, send, receive, finishHook, startHook, router, app } = await createHarness();
     const bind = (id: string) => router.bindSessionTask('test', 'account', 'user', id);

@@ -214,7 +214,7 @@ describe('automation task cascading model picker', () => {
     test('global default keeps an empty model alias and filters against the current default model', () => {
         const widget = widgetFor();
         open(widget);
-        expect(element(widget, '[data-model-alias=""] .ctx-label').textContent).toBe('全局默认模型（fast-model）');
+        expect(element(widget, '[data-model-alias=""] .ctx-label').textContent).toBe('全局默认模型');
         preview(widget, '');
         expect(effortValues(widget)).toEqual(['', 'none', 'low']);
         element(widget, '#tm-edit-model-effort-list [data-effort-value=""]').click();
@@ -222,9 +222,7 @@ describe('automation task cascading model picker', () => {
         const picker = element(widget, '#tm-edit-model-picker');
         expect(picker.dataset.selectedModel).toBe('');
         expect(picker.dataset.selectedEffort).toBe('');
-        expect(element(widget, '#tm-edit-model-summary .tm-model-trigger-name').textContent).toBe(
-            '全局默认模型（fast-model）'
-        );
+        expect(element(widget, '#tm-edit-model-summary .tm-model-trigger-name').textContent).toBe('全局默认模型');
         expect(element(widget, '#tm-edit-model-panel').hidden).toBe(true);
     });
 });

@@ -9,6 +9,8 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { t as translate } from '../../../locale/index.js';
+import { getFeatureManager } from '../../../common/features/manager.js';
 import { BaseApplication } from '../base';
 import { t } from './locale/index.js';
 import { BaseToolset } from '../../aikernel/tool';
@@ -30,20 +32,368 @@ import { MANAGE_GLOBAL_TODOS_SKILL } from './skills.js';
 import { ApplicationRegistry } from '../registry.js';
 import { GlobalState } from '../../aikernel/states/global.js';
 import { AgentRegistry } from '../../aikernel/agents/registry.js';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { busyTaskRoots } from '../../../common/utils/taskRoot.js';
+import { extractRunResult, finalAnswer, isFirstAutomationTurn } from '../../../common/automation.js';
+import { TaskState } from '../../aikernel/states/tasks.js';
+
+import { MEMORY_REVIEW_TASK_NAME } from '../../aikernel/memory/review.js';
+import {
+    AutomationRuns,
+    deletionPlan,
+    sharedTaskIds,
+    type Outcome,
+    type RunTarget,
+    type Run,
+    type TerminalStatus
+} from './automation-runs.js';
 import { buildTriggerMessage } from './trigger.js';
 import { resolveTodoWorkspace } from './workspace.js';
 import { logger } from '../../utils/logger.js';
-import { Setting } from '../../utils/setting.js';
+import { registerTaskNotificationCommand } from '../../utils/system-notification.js';
+import { getTaskDirectory, Setting } from '../../utils/setting.js';
 import { resolveModelVisionSupport } from '../../utils/model-context.js';
 import { resolveModelReasoningEfforts } from '../../aikernel/adapters/model-reasoning.js';
 import chalk from 'chalk';
-import type { Participant } from '../../aikernel/types/index.js';
-import type { TodoChatModelCatalog, TodoWorkspaceConfig } from './common.js';
+import { getDeliveryTarget, type Participant } from '../../aikernel/types/participant.js';
+import {
+    LEGACY_AUTOMATION_ID,
+    compareRuns,
+    isActiveRun,
+    isScheduledTodo,
+    type GlobalTodo,
+    type TodoChatModelCatalog,
+    type TodoWorkspaceConfig
+} from './common.js';
 import type { ReasoningEffort } from '../../aikernel/types/reasoning.js';
 
+const MEMORY_REVIEW_AUTOMATION_ID = 'memory-review';
+const needsStop = (task?: TaskState) => task?.task_status === 'running' || task?.task_status === 'waiting';
+
+function terminalStatusOf(task: TaskState): TerminalStatus {
+    if (task.stop_requested_by_user) return 'stopped';
+    if (task.waiting_for_reply) return 'interrupted';
+    if (task.task_status === 'failed' || task.finished_successfully === false) return 'failed';
+    return task.finished_successfully ? 'succeeded' : 'interrupted';
+}
+
+function readRunSummary(task: TaskState, status: TerminalStatus) {
+    const last = task.chat_context.messages.findLast((message) => message.role === 'assistant');
+    if (status === 'failed') {
+        const error = last?.content.at(-1);
+        return error?.type === 'error' ? error.title : translate('error.completion.response_generation_failed');
+    }
+    if (!last) return;
+    const { text } = finalAnswer(last.content);
+    // 记忆维护提示词约定的固定回复，展示时使用本地化文案。
+    const memoryReview = isMemoryReviewTask(task);
+    if (status === 'succeeded' && memoryReview && /^无长期记忆更新。?$/.test(text.trim()))
+        return t('run.memoryUnchanged');
+    return extractRunResult(text, memoryReview).summary;
+}
+
+function isMemoryReviewTask(task: TaskState) {
+    return task.internal === true && (task.origin?.type === 'automation' || task.task_name === MEMORY_REVIEW_TASK_NAME);
+}
+
+// 侧表的 taskId 不能单独证明归属。预检和提交都要与任务索引核对，避免误删普通对话。
+function ownsRun(task: TaskState, automationId: string) {
+    if (automationId === MEMORY_REVIEW_AUTOMATION_ID) return isMemoryReviewTask(task);
+    return !task.internal && !task.parent_id && task.origin?.type === 'automation';
+}
+
+/** 用索引恢复未登记的旧自动化和记忆更新。读取时不加载消息、不写回，也不按标题推断计划。 */
+function projectRun(task: TaskState): Run | undefined {
+    const memory = isMemoryReviewTask(task);
+    if (!memory && !ownsRun(task, LEGACY_AUTOMATION_ID)) return undefined;
+    const automationId = memory ? MEMORY_REVIEW_AUTOMATION_ID : LEGACY_AUTOMATION_ID;
+    const triggeredAt = (task.started_at ?? task.created_at).getTime();
+    if (!Number.isFinite(triggeredAt)) return undefined;
+    const finishedAt = task.finished_at?.getTime();
+    const id = `${automationId}:${task.task_id}`;
+    return {
+        id,
+        automationId,
+        triggerId: id,
+        taskId: task.task_id,
+        triggeredAt,
+        finishedAt,
+        status: needsStop(task) ? 'running' : terminalStatusOf(task)
+    };
+}
+
+function isProjected({ automationId }: Pick<Run, 'automationId'>) {
+    return automationId === MEMORY_REVIEW_AUTOMATION_ID || automationId === LEGACY_AUTOMATION_ID;
+}
+
+function projectMissingRuns(
+    stored: readonly Run[],
+    tasks = GlobalState.getInstance().taskManagerState.getListedTaskStates()
+) {
+    const known = new Set(stored.map((run) => run.taskId));
+    const runs: Run[] = [];
+    for (const task of tasks) {
+        if (known.has(task.task_id)) continue;
+        const run = projectRun(task);
+        if (run) runs.push(run);
+    }
+    return runs;
+}
+
 export class TodoMgrApplication extends BaseApplication {
+    // 旧记录可能共用对话。只记录当前轮已提交追问的来源，不改写历史。
+    private readonly followUps = new WeakMap<TaskState, { id: string; generation: number }>();
+    private readonly pendingFinishes = new Map<string, Outcome>();
+
     constructor() {
         super('todomgr', true);
+    }
+
+    registerCreationNotifications(taskId: string) {
+        const task = GlobalState.getInstance().taskManagerState.peekTask(taskId);
+        if (!task?.internal || task.origin) return;
+        task.extensions.attachFactory('automation_creation', () => {
+            const release = registerTaskNotificationCommand(taskId, 'openAutomationCreation');
+            return {
+                key: 'automation_creation',
+                onTaskLifecycle(event) {
+                    if (event.type === 'dispose') release();
+                }
+            };
+        });
+    }
+
+    private get runs(): AutomationRuns {
+        return new AutomationRuns(path.join(this.getDataDirectory(), 'automation_runs.json'));
+    }
+
+    /** 通常仅读取任务索引。只有执行进程退出且未登记终态时才读取对应对话。 */
+    private async readScheduledHistory(unreadOnly = false) {
+        for (const id of [...this.pendingFinishes.keys()]) await this.saveOutcome(id);
+        const manager = GlobalState.getInstance().taskManagerState;
+        function recover(run: Run) {
+            delete run.owner;
+            run.status = 'interrupted';
+            run.unread = true;
+            if (!run.taskId) return;
+            let task = manager.peekTask(run.taskId);
+            if (task && !ownsRun(task, run.automationId)) return;
+            if (!task?._fullyLoaded) {
+                // 另一进程写入的任务可能不在当前索引。只加载已绑定的文件，不注册到本窗口。
+                // 已登记的懒加载任务也要独立读取，原地恢复 Agent 会触发任务索引保存。
+                try {
+                    const fileName = run.taskId + '.json';
+                    const file = path.join(getTaskDirectory(), fileName);
+                    if (path.basename(file) !== fileName) throw new Error('Invalid task file name');
+                    task = TaskState.load(file, manager);
+                    if (task.task_id !== run.taskId) {
+                        throw new Error(
+                            `task ID mismatch while recovering ${file}: expected ${run.taskId}, got ${task.task_id}`
+                        );
+                    }
+                } catch (error) {
+                    // 文件缺失不代表从未派发，保留绑定以阻止同一期被重领。
+                    if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+                        logger.warn(`[todomgr] 读取执行任务失败: ${error}`);
+                    return;
+                }
+            }
+            // 仅孤立运行按主线方式加载正文，追问后的任务终态不代表首次执行。
+            if (!ownsRun(task, run.automationId)) return;
+            if (task._corrupted || !task.finished_at || task.getTurnGeneration() > 1) return;
+            if (!isFirstAutomationTurn(task.chat_context.messages)) return;
+            run.finishedAt = task.finished_at.getTime();
+            run.status = terminalStatusOf(task);
+            run.summary = readRunSummary(task, run.status);
+        }
+        const indexed = new Map<string, TaskState>();
+        const live: Run[] = [];
+        function indexTasks(stored: readonly Run[], migrated: boolean) {
+            indexed.clear();
+            live.length = 0;
+            // 未读只依赖已登记的终态，仅索引需要核对归属的对话。
+            if (unreadOnly && migrated) {
+                const wanted = new Set<string>();
+                for (const r of stored) if (r.taskId && r.unread && !isActiveRun(r)) wanted.add(r.taskId);
+                if (!wanted.size) return [];
+                for (const task of manager.getListedTaskStates()) {
+                    if (wanted.delete(task.task_id)) indexed.set(task.task_id, task);
+                    if (!wanted.size) break;
+                }
+                return [];
+            }
+            const bound = new Set(stored.map((r) => r.taskId));
+            const missing: Run[] = [];
+            // 随归属索引识别新增的旧记录，已绑定的对话不再按当前状态补算。
+            for (const task of manager.getListedTaskStates()) {
+                indexed.set(task.task_id, task);
+                if (bound.has(task.task_id) || (!task.internal && task.origin?.type !== 'automation')) continue;
+                const run = projectRun(task);
+                if (!run) continue;
+                // 记忆维护的完成回调还要登记摘要和未读，不能抢先写入终态。
+                if (isActiveRun(run) || task.memoryMaintenance) live.push(run);
+                else if (manager.isTaskAvailable(task)) missing.push(run);
+            }
+            return missing;
+        }
+        const { runs: stored, archivedTitles } = await this.runs.readHistory(recover, indexTasks);
+        const memoryEnabled =
+            !getFeatureManager().isFeatureDisabled('memory') &&
+            Setting.getInstance().getData().gui_config?.memory_enabled !== false;
+        for (const run of live) stored.push(run);
+        const runs = stored.filter((run) => {
+            if (unreadOnly && (!run.unread || isActiveRun(run))) return false;
+            if (!memoryEnabled && run.automationId === MEMORY_REVIEW_AUTOMATION_ID) return false;
+            if (!run.taskId) return true;
+            const task = indexed.get(run.taskId);
+            return !task || ownsRun(task, run.automationId);
+        });
+        return { runs, memoryEnabled, indexed, archivedTitles };
+    }
+
+    async getScheduledDefinitions() {
+        const result = await this.callWorker('listGlobalTodos', 'all');
+        if (result?.status !== 'ok') throw new Error(t('run.historyUnavailable'));
+        // 移除触发器的待办仍可能有执行历史，只需保留分组所用的 ID 和名称。
+        const todos = (result.data as GlobalTodo[]).map((todo) =>
+            isScheduledTodo(todo) ? todo : { id: todo.id, title: todo.title }
+        );
+        try {
+            return { todos, ...(await this.getScheduledOutcomes()) };
+        } catch (error) {
+            logger.warn(`[todomgr] 执行记录加载失败: ${error}`);
+            return { todos, memory: false, runs: [], archivedTitles: {}, unavailable: [], historyError: true };
+        }
+    }
+
+    async getScheduledOutcomes() {
+        const { runs, memoryEnabled, indexed, archivedTitles } = await this.readScheduledHistory();
+        const unavailable: string[] = [];
+        for (const run of runs) {
+            delete run.owner;
+            if (!run.taskId) continue;
+            const task = indexed.get(run.taskId);
+            if (!task) unavailable.push(run.id);
+            // 早期执行没有独立的计划名，只在展示时从任务索引补标题。
+            else if (run.automationId === LEGACY_AUTOMATION_ID && !run.summary && task.task_name)
+                run.summary = task.task_name;
+            const source = task && this.followUps.get(task);
+            if (source?.id === run.id && source.generation === task?.getTurnGeneration()) {
+                Object.assign(run, { followUp: true });
+            }
+        }
+        return { memory: memoryEnabled, runs: runs.sort((a, b) => compareRuns(b, a)), archivedTitles, unavailable };
+    }
+
+    async getUnreadRuns() {
+        const { runs } = await this.readScheduledHistory(true);
+        return runs.map(({ id, automationId }) => ({ id, automationId }));
+    }
+
+    /** 提交会重置任务的起止时间，未登记的任务需要在此之前保留原期，真正提交后才写入。 */
+    prepareFollowUp(task: TaskState, runId?: string) {
+        // 导入的对话也带调度消息，只有当前调度器登记的任务才挂载运行扩展。
+        const run = task.extensions.get('automation_run') ? undefined : projectRun(task);
+        if (!runId && (!run || isActiveRun(run))) return;
+        return async () => {
+            if (runId) this.followUps.set(task, { id: runId, generation: task.getTurnGeneration() });
+            if (run && !isActiveRun(run)) await this.saveProjectedRun(task, run);
+        };
+    }
+
+    async setScheduledRead(targets: Pick<Run, 'automationId' | 'id'>[], read: boolean) {
+        const changed = await this.runs.setRead(targets, read);
+        if (changed.length) this.publishRunChange();
+        return changed;
+    }
+
+    async deleteScheduledAutomation(todoId: string, targets: RunTarget[] | null = []) {
+        if (isProjected({ automationId: todoId })) throw new Error(t('run.deleteFailed'));
+        const result = await this.callWorker('deleteGlobalTodo', todoId);
+        if (result?.status !== 'ok') throw new Error(t('run.deleteFailed'));
+        const deletedTodo: GlobalTodo = result.data;
+        // 预检失败时保留全部历史。只要索引可读，仍能归档配置名。
+        const selected = targets?.filter((target) => target.automationId === todoId) ?? [];
+        try {
+            const removed = await this.deleteScheduledRuns(selected, deletedTodo);
+            return { ...removed, deletedTodo, cleanupFailed: removed.failed.length > 0 };
+        } catch (error) {
+            logger.error(`[todomgr] 清除运行记录失败: ${todoId}`, error);
+            const failed = selected.map((target) => target.id);
+            return { deletedTodo, taskIds: [], deleted: [], missing: [], failed, cleanupFailed: targets !== null };
+        }
+    }
+
+    private publishRunChange(automationId?: string) {
+        this.sendEventToSubscribers('scheduledRunsUpdated', automationId ?? '');
+    }
+
+    async prepareScheduledRunDeletion(selection: string | Pick<Run, 'automationId' | 'id'>[]) {
+        const { runs, indexed } = await this.readScheduledHistory();
+        const busy = busyTaskRoots([...indexed.values()]);
+        return deletionPlan(runs, selection, this.favoriteCheck(), (id) => busy.has(id));
+    }
+
+    /** 预检与持锁提交各自按需读取主进程收藏；无对话记录不依赖 taskView。 */
+    private favoriteCheck(protectIfUnavailable = false) {
+        let favorites: Set<string> | undefined;
+        return (taskId: string) => {
+            if (!favorites) {
+                const view = GlobalState.getInstance().taskManagerState.taskView;
+                if (!view.isAvailable) {
+                    if (protectIfUnavailable) return true;
+                    throw new Error(t('run.deleteFailed'));
+                }
+                favorites = new Set(view.favoritedTasks);
+            }
+            return favorites.has(taskId);
+        };
+    }
+
+    async deleteScheduledRuns(targets: RunTarget[], archive?: Pick<GlobalTodo, 'id' | 'title'>) {
+        const manager = GlobalState.getInstance().taskManagerState;
+        const projected = targets.some(isProjected);
+        // 用写锁内的同一份索引核对共用对话和未登记的旧执行。
+        let shared: Set<string>;
+        const indexRuns = (stored: readonly Run[]) => {
+            shared = sharedTaskIds(stored);
+            return projected ? projectMissingRuns(stored) : [];
+        };
+        // 延迟到获得记录写锁之后，再检查确认期间启动的子任务。
+        let busy: Set<string> | undefined;
+        const removeConversations = (owners: Map<string, string>) => {
+            const roots = manager.tasks.filter((task) => {
+                const id = owners.get(task.task_id);
+                return id && ownsRun(task, id);
+            });
+            const missing = Array.from(owners.keys()).filter((id) => !manager.peekTask(id));
+            return roots.length ? [...missing, ...manager.removeTaskTrees(roots)] : missing;
+        };
+        const { archived, ...result } = await this.runs.removeHistory(
+            targets,
+            this.favoriteCheck(!!archive),
+            removeConversations,
+            (id) => shared.has(id) || (busy ??= busyTaskRoots(manager.tasks)).has(id),
+            indexRuns,
+            archive
+        );
+        if (result.deleted.length || archived) this.publishRunChange(archive?.id);
+        return result;
+    }
+
+    /** 记忆任务只在完成后登记，沿用运行中投影的 ID，避免标读与完成回调生成两条记录。 */
+    async recordMemoryReviewRun(task: TaskState): Promise<void> {
+        const run = projectRun(task);
+        if (run?.automationId !== MEMORY_REVIEW_AUTOMATION_ID) return;
+        if (run.status === 'succeeded' || run.status === 'failed') run.summary = readRunSummary(task, run.status);
+        run.unread = true;
+        await this.saveProjectedRun(task, run);
+    }
+
+    private async saveProjectedRun(task: TaskState, run: Run) {
+        if (await this.runs.recordCompleted(run, () => task.task_manager_state.isTaskAvailable(task)))
+            this.publishRunChange(run.automationId);
     }
 
     getName(): string {
@@ -178,8 +528,10 @@ export class TodoMgrApplication extends BaseApplication {
     /**
      * 供 UI 调用：立即触发指定的全局待办
      */
-    async triggerGlobalTodoNowFromUI(todoId: string): Promise<void> {
-        await this.callWorker('triggerGlobalTodoNow', todoId);
+    async triggerGlobalTodoNowFromUI(todoId: string) {
+        const result = await this.callWorker('triggerGlobalTodoNow', todoId);
+        if (result.status !== 'ok') throw new Error(t('run.triggerFailed'));
+        return result.data.triggerId as string;
     }
 
     /**
@@ -194,26 +546,62 @@ export class TodoMgrApplication extends BaseApplication {
         deliver?: Participant | null,
         workspace?: TodoWorkspaceConfig,
         model?: string,
-        reasoningEffort?: ReasoningEffort
+        reasoningEffort?: ReasoningEffort,
+        occurrence = { triggerId: 'manual:' + randomUUID(), triggeredAt: Date.now() }
     ): Promise<void> {
+        const resolvedWorkspace = resolveTodoWorkspace(todoId, workspace, { ensureDirectory: false });
+        const runs = this.runs;
+        const run = await runs.reserve({ ...occurrence, automationId: todoId });
+        if (run === null) throw new Error(t('run.triggerFailed'));
+        if (!run) return;
+        this.publishRunChange(todoId);
+
+        // 只提交首轮的第一个终态。后续停止、释放和追问都不能改写本期结果。
+        let captured: Promise<void> | undefined;
+        const finish = (status: TerminalStatus, task?: TaskState) => {
+            if (captured) return this.pendingFinishes.has(run.id) ? this.saveOutcome(run.id) : captured;
+            captured = this.saveOutcome(run.id, {
+                status,
+                finishedAt: task?.finished_at?.getTime() ?? Date.now(),
+                summary: task ? readRunSummary(task, status) : t('run.triggerFailed')
+            });
+            return captured;
+        };
+
+        const trackRun = (task: TaskState) => {
+            // 任务自身的钩子先于全局渠道投递。等待投递时用户可能已经开始下一轮。
+            const settle = () =>
+                void finish(task.getTurnGeneration() === 1 ? terminalStatusOf(task) : 'interrupted', task);
+            task.hooks.afterFinishTurn(settle);
+            task.extensions.attachFactory('automation_run', () => ({
+                key: 'automation_run',
+                onTurnIterationFailed: (_reason, skipInterrupted) => {
+                    if (!skipInterrupted || !task.runtimeInterrupt?.requested) finish('failed', task);
+                },
+                onTurnSettled: settle,
+                onTaskLifecycle: (event) => {
+                    // 初始化失败由派发异常登记。
+                    if (event.type === 'stop' && event.reason === 'system' && task.getTurnGeneration() === 0) return;
+                    if (event.type === 'stop') finish(event.reason === 'user' ? 'stopped' : 'interrupted', task);
+                    if (event.type === 'dispose') finish('interrupted', task);
+                }
+            }));
+        };
+
         try {
-            const prompt = buildTriggerMessage(todoId, todoTitle, todoContent, trigger);
+            const prompt = todoContent.trim() ? todoContent : todoTitle.trim();
+            if (!prompt) throw new Error(t('run.triggerFailed'));
+            if (workspace?.type === 'isolated') resolveTodoWorkspace(todoId, workspace);
+            const context = buildTriggerMessage(todoId, todoTitle, trigger) + t('run.summaryInstruction');
             const taskManager = GlobalState.getInstance().taskManagerState;
-            const resolvedWorkspace = resolveTodoWorkspace(todoId, workspace);
 
             logger.info(`触发器创建任务: ${todoId}, workspace=${resolvedWorkspace}`);
 
             // 标志为自动触发任务（无交互 UI），禁用 askUser 等交互工具
-            // 有 deliver 时使用 deliver 作为 origin，投递回复到对应 channel
-            const origin = deliver || ({ type: 'automation' } as any);
+            const origin = { type: 'automation', ...(deliver && { delivery: deliver }) } as const;
+            const channelMgr = deliver ? (ApplicationRegistry.getApplication('channelmgr') as any) : undefined;
             const mainAgent = AgentRegistry.getMainAgent();
-            const setting = Setting.getInstance();
-            // Resolve the concrete model once so the alias check and reasoning capability
-            // check use the same snapshot (the settings can be changed while a trigger runs).
-            const modelInstance = model
-                ? setting.getModelInstance(model, 'chat')
-                : (setting.getDefaultModelInstance?.() ?? null);
-            const modelIsValid = !model || !!modelInstance;
+            const modelIsValid = !model || !!Setting.getInstance().getModelInstance(model, 'chat');
             if (model && !modelIsValid) {
                 logger.warn(`触发器任务 ${todoId} 指定模型不可用，回退到当前全局默认模型: ${model}`);
             }
@@ -223,53 +611,50 @@ export class TodoMgrApplication extends BaseApplication {
                 workspace: resolvedWorkspace,
                 origin,
                 model: modelIsValid ? model : undefined,
-                reasoningEffort: modelIsValid ? reasoningEffort : undefined
+                reasoningEffort: modelIsValid ? reasoningEffort : undefined,
+                beforePublish: async (created) => {
+                    // 调度上下文在首条用户消息之前单独注入，技能展开和重新生成只处理用户原文。
+                    created.hooks.beforeTaskStart(({ task }) =>
+                        task.appendInternalUserMessage(context, {
+                            origin: { source: 'scheduler', reason: 'automation_run' }
+                        })
+                    );
+                    await runs.start(run.id, created.task_id);
+                    this.publishRunChange(todoId);
+                    trackRun(created);
+                }
             });
 
-            if (deliver) {
-                logger.info(
-                    `触发器 deliver 已设置: channel=${deliver.channel}, accountId=${deliver.accountId}, recipientId=${deliver.recipientId}`
-                );
-
-                const channelMgr = ApplicationRegistry.getApplication('channelmgr') as any;
-
-                // 自动化触发的 prompt 不应回显到渠道，标记跳过。
-                channelMgr?.markSkipUserEcho?.(task);
-
-                // task.origin 在类型上可缺省（未携带来源时）；此分支 deliver 已存在，
-                // 正常运行时 origin 与 deliver 同源，缺失时仅日志打印空占位而不抛错
-                logger.info(`触发器任务等待完成: origin=${task.origin?.channel ?? ''}:${task.origin?.accountId ?? ''}`);
-                await task.waitUntilFinished();
-                logger.info(`触发器任务已完成`);
-
-                // 检查 assistant 是否产生了文本回复
-                let hasReplyText = false;
-                for (let i = task.chat_context.messages.length - 1; i >= 0; i--) {
-                    const msg = task.chat_context.messages[i];
-                    if (msg.role !== 'assistant') continue;
-                    for (const part of msg.content) {
-                        if (part.type === 'text' && (part as any).text) {
-                            hasReplyText = true;
-                            break;
-                        }
+            // 提交成功才向调度器确认，渠道按本轮消息绑定接收者，无需等待模型完成。
+            if (!channelMgr) return;
+            channelMgr.markSkipUserEcho(task);
+            void task
+                .waitUntilFinished(undefined, true)
+                .then(() => {
+                    const participant = getDeliveryTarget(task.origin);
+                    if (participant && taskManager.isTaskAvailable(task)) {
+                        channelMgr.getRouter()?.registerTaskForParticipant(task.task_id, participant, task.task_name);
                     }
-                    if (hasReplyText) break;
-                }
-                if (!hasReplyText) {
-                    logger.warn(`触发器任务: 没有找到可发送的文本回复`);
-                }
-
-                // 文本回复已由 afterFinishTurn 全局钩子统一发送，
-                // 这里仅需在 taskMap 中注册，确保后续渠道回复能复用同一任务。
-                const router = channelMgr.getRouter?.();
-                if (router) {
-                    router.registerTaskForParticipant(task.task_id, task.origin, task.task_name);
-                } else {
-                    logger.warn(`触发器任务: 无法获取 router，用户的回复将创建新任务`);
-                }
-            }
+                })
+                .catch(logger.error);
         } catch (err) {
+            await finish('failed');
             logger.error(`触发器任务创建失败: ${err}`);
+            if (this.pendingFinishes.has(run.id)) throw err;
+        }
+    }
+
+    private async saveOutcome(id: string, outcome = this.pendingFinishes.get(id)) {
+        if (!outcome) return;
+        // 写入期间不重复提交。立即重试一次仍失败时，保留原结果供后续回调或读取历史时补写。
+        this.pendingFinishes.delete(id);
+        const write = () => this.runs.finish(id, outcome);
+        try {
+            const saved = await write().catch(write);
+            if (saved) this.publishRunChange(saved.automationId);
+        } catch (error) {
+            this.pendingFinishes.set(id, outcome);
+            logger.error(`[todomgr] 运行终态保存失败: ${error}`);
         }
     }
 

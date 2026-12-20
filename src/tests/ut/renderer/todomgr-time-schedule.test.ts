@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
-import { parseHTML } from 'linkedom';
+import { setupTodoWidget, todo } from './helpers/todo-widget.js';
 import { getNextTodoRecurrenceRuns } from '../../../main/applications/todomgr/todo-recurrence.js';
 import { TIME_SCHEDULE_CSS } from '../../../main/applications/todomgr/renderer/time-schedule-picker.js';
 
@@ -41,50 +41,20 @@ function installSystemTimezone(timezone: string): () => void {
 }
 
 describe('automation period and interval picker', () => {
-    let Widget: CustomElementConstructor;
-    let call: ReturnType<typeof jest.fn>;
     let restoreSystemTimezone: (() => void) | undefined;
-    const widgets: any[] = [];
-
-    beforeAll(async () => {
-        const { window } = parseHTML('<!doctype html><html><head></head><body></body></html>');
-        Object.assign(globalThis, {
-            window,
-            document: window.document,
-            HTMLElement: window.HTMLElement,
-            Element: window.Element,
-            HTMLInputElement: window.HTMLInputElement,
-            HTMLSelectElement: window.HTMLSelectElement,
-            HTMLTextAreaElement: window.HTMLTextAreaElement,
-            Event: window.Event,
-            customElements: window.customElements,
-            requestAnimationFrame: (callback: FrameRequestCallback) => {
-                callback(0);
-                return 0;
-            },
-            cancelAnimationFrame: () => undefined
-        });
-        Object.assign(window, { innerWidth: 1280, innerHeight: 800 });
-        window.HTMLElement.prototype.focus = () => undefined;
-        jest.unstable_mockModule('../../../main/applications/widget_utils.js', () => ({
-            AgentOperableHTMLElement: class extends window.HTMLElement {}
-        }));
-        jest.unstable_mockModule('../../../renderer/components/workspacePicker.js', () => ({
-            showWorkspacePicker: jest.fn()
-        }));
+    beforeAll(() => {
         // 系统时区固定为 SYSTEM_TIMEZONE，见 installSystemTimezone 说明
         restoreSystemTimezone = installSystemTimezone(SYSTEM_TIMEZONE);
-        await import('../../../main/applications/todomgr/renderer/entry.js');
-        Widget = window.customElements.get('todomgr-entry-widget')!;
+    });
+
+    const { widgetFor, call } = setupTodoWidget();
+    beforeAll(() => {
+        Object.assign(window, { innerWidth: 1280, innerHeight: 800 });
+        window.HTMLElement.prototype.focus = () => undefined;
     });
 
     afterAll(() => {
         restoreSystemTimezone?.();
-    });
-
-    beforeEach(() => {
-        call = jest.fn(async (method: unknown) => (method === 'listGlobalTodos' ? [] : undefined));
-        (window as any).applicationAPI = { call, callMainWorld: jest.fn(async () => []) };
     });
 
     /**
@@ -100,30 +70,9 @@ describe('automation period and interval picker', () => {
         restoreSystemTimezone = installSystemTimezone(SYSTEM_TIMEZONE);
     }
 
-    afterEach(() => {
-        for (const widget of widgets.splice(0)) widget.disconnectedCallback();
-    });
-
     async function editor(trigger?: any, locale = 'en-US'): Promise<{ widget: any; plan: any }> {
-        const plan = trigger
-            ? {
-                  id: 'plan-1',
-                  title: 'Daily report',
-                  content: 'Prepare the report',
-                  priority: 'medium',
-                  enabled: true,
-                  trigger,
-                  created_at: '2026-01-01T00:00:00Z',
-                  updated_at: '2026-01-01T00:00:00Z'
-              }
-            : null;
-        const widget = new Widget() as any;
-        widgets.push(widget);
-        widget._applyLocaleSetting({ locale });
-        widget._cachedEvents = [];
-        widget.globalTodos = plan ? [plan] : [];
-        widget.render();
-        if (plan) widget._openDetail(plan);
+        const plan = trigger ? todo(trigger) : null;
+        const widget = widgetFor(plan, locale);
         await widget._enterEditMode(plan, 'scheduled');
         if (!plan) {
             widget.querySelector('#tm-edit-title').value = 'Daily report';
@@ -856,7 +805,7 @@ describe('automation period and interval picker', () => {
         const trigger = { type: 'cron', cronExpression: '0 9-17 * * 1-5', timezone: 'UTC' };
         const { widget, plan } = await editor(trigger);
         expect(widget.querySelector('#tm-frequency-cron-tab').getAttribute('aria-selected')).toBe('true');
-        expect(widget.querySelector('.tm-todo-card .tm-legacy-cron')?.textContent).toBe(trigger.cronExpression);
+        expect(widget.querySelector('.taskentry .tm-legacy-cron')?.textContent).toBe(trigger.cronExpression);
         expect(widget.querySelector('#tm-cron-custom-input')?.value).toBe(trigger.cronExpression);
         widget.querySelector('#tm-frequency-interval-tab').click();
         expect(widget.querySelector('#tm-frequency-cron-panel')?.hidden).toBe(true);
@@ -864,14 +813,13 @@ describe('automation period and interval picker', () => {
         expect(widget.querySelector('#tm-frequency-cron-panel')?.hidden).toBe(false);
         await widget._saveEdit(plan);
         expect(call.mock.calls.find((args: any[]) => args[0] === 'updateGlobalTodo')?.[2].trigger).toEqual(trigger);
-        widget._renderDetail(plan);
-        expect(widget.querySelector('#tm-detail-scroll .tm-legacy-cron')?.textContent).toBe(trigger.cronExpression);
+        widget.render();
+        expect(widget.querySelector('.config .tm-legacy-cron')?.textContent).toBe(trigger.cronExpression);
         const malformed = { ...plan, trigger: { ...trigger, cronExpression: '<img src=x onerror=alert(1)>' } };
-        widget._renderDetail(malformed);
-        expect(widget.querySelector('#tm-detail-scroll .tm-legacy-cron')?.textContent).toBe(
-            malformed.trigger.cronExpression
-        );
-        expect(widget.querySelector('#tm-detail-scroll .tm-legacy-cron img')).toBeNull();
+        widget.globalTodos = [malformed];
+        widget.render();
+        expect(widget.querySelector('.config .tm-legacy-cron')?.textContent).toBe(malformed.trigger.cronExpression);
+        expect(widget.querySelector('.config .tm-legacy-cron img')).toBeNull();
     });
 
     test('preserves the one-time date and edited clock when visiting other modes', async () => {

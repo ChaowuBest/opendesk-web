@@ -37,6 +37,13 @@ export interface TodoTemplate {
     defaultEventName?: string;
 }
 
+const daily = {
+    triggerType: 'cron',
+    defaultPriority: 'medium',
+    defaultCronMode: 'daily',
+    defaultLocalHour: 9
+} as const;
+
 export const TODO_TEMPLATES: TodoTemplate[] = [
     // ========== 定时任务 (scheduled) ==========
     {
@@ -162,5 +169,11 @@ export const TODO_TEMPLATES: TodoTemplate[] = [
         triggerType: 'event',
         defaultPriority: 'low',
         defaultCategory: '创意'
-    }
+    },
+    // 每日定时任务
+    { id: 'tpl-agenda', icon: 'fa-calendar-days', ...daily },
+    { id: 'tpl-competitors', icon: 'fa-chart-line', ...daily },
+    { id: 'tpl-minutes', icon: 'fa-clipboard-list', ...daily },
+    { id: 'tpl-repo', icon: 'fa-code-branch', ...daily },
+    { id: 'tpl-reading', icon: 'fa-book-open', ...daily }
 ];

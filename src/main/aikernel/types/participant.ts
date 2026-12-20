@@ -29,3 +29,10 @@ export interface Participant {
      */
     chatType?: 'direct' | 'group';
 }
+
+export type TaskOrigin = Participant | { type: 'automation'; delivery?: Participant };
+
+/** 接管自动化对话时只切换投递目标，任务来源保持不变。 */
+export function getDeliveryTarget(origin?: TaskOrigin): Participant | undefined {
+    return origin?.type === 'automation' ? origin.delivery : origin;
+}

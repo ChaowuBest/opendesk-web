@@ -85,11 +85,11 @@ export function isTransientFileLockError(err: unknown): boolean {
     return code === 'EPERM' || code === 'EACCES' || code === 'EBUSY';
 }
 
-export async function atomicWriteFile(filePath: string, content: string): Promise<void> {
+export async function atomicWriteFile(filePath: string, content: string, { flush = false } = {}): Promise<void> {
     for (let attempt = 0; attempt < ATOMIC_WRITE_MAX_RETRIES; attempt++) {
         const tmpPath = buildAtomicWriteTmpPath(filePath);
         try {
-            await fs.promises.writeFile(tmpPath, content, 'utf8');
+            await fs.promises.writeFile(tmpPath, content, { encoding: 'utf8', flush });
             await fs.promises.rename(tmpPath, filePath);
             return;
         } catch (err) {

@@ -37,7 +37,7 @@ export function buildTriggerInfo(trigger: any): string {
     return '';
 }
 
-export function buildTriggerMessage(todoId: string, todoTitle: string, todoContent: string, trigger: any): string {
+export function buildTriggerMessage(todoId: string, todoTitle: string, trigger: any): string {
     const triggerInfo = buildTriggerInfo(trigger);
-    return t('trigger.message.template', { todoId, todoTitle, todoContent, todoTrigger: triggerInfo });
+    return t('trigger.message.template', { todoId, todoTitle, todoTrigger: triggerInfo });
 }

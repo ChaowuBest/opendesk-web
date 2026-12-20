@@ -36,6 +36,7 @@ export const enUs: Record<string, string> = {
     'renderer.slash.exit': 'Quit OpenDesk',
     'renderer.slash.cancel': 'Cancel queued messages',
     'renderer.slash.fork': 'Duplicate the current task',
+    'renderer.slash.noAutomationFork': 'Forking is unavailable for automation tasks.',
     'renderer.slash.compact': 'Compact the current task context',
     'renderer.slash.stop': 'Stop the current task',
     'renderer.slash.config': 'Open settings',
@@ -2810,6 +2811,11 @@ export const enUs: Record<string, string> = {
 
     // Renderer - Sidebar / Toolbar
     'renderer.sidebar.newTask': 'New',
+    'renderer.automation.config': 'View automation settings',
+    'renderer.automation.marked': 'Marked ${count} runs as read',
+    'renderer.automation.readError': 'Could not update read status',
+    'renderer.automation.enter': 'Message · Enter to send · Shift + Enter for a new line',
+    'renderer.automation.ctrlEnter': 'Message · Ctrl + Enter to send · Shift + Enter for a new line',
     'renderer.sidebar.automations': 'Automations',
     'renderer.sidebar.more': 'More',
     'renderer.sidebar.chat': 'Chat',
@@ -2839,6 +2845,7 @@ export const enUs: Record<string, string> = {
     'renderer.sidebar.taskHistoryCount': '(${count})',
     'renderer.sidebar.groupRunningCount': '(${count} running)',
     'renderer.sidebar.groupUnreadCount': '(${count} unread)',
+    'renderer.sidebar.automationPending': '(Pending approval)',
     'renderer.sidebar.groupRunningAndUnreadCount': '(${running} running · ${unread} unread)',
     'renderer.sidebar.gotoUnreadTask': 'Go to unread task',
     'renderer.sidebar.markGroupRead': 'Mark all as read',

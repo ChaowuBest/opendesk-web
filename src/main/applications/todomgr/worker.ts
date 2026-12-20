@@ -11,10 +11,13 @@
 
 import { BaseWorker } from '../base';
 import { logger } from '../../utils/logger';
+import { atomicWriteFileSync } from '../../utils/temp.js';
+import { randomUUID } from 'node:crypto';
 import { Cron } from 'croner';
 import path from 'path';
 import fs from 'fs';
-import type { GlobalTodo, GlobalTodoStorage, TodoTrigger, TodoWorkspaceConfig } from './common';
+import type { GlobalTodo, GlobalTodoStorage, TodoTrigger, TodoWorkspaceConfig } from './common.js';
+
 import type { ReasoningEffort } from '../../aikernel/types/reasoning.js';
 import type { Participant } from '../../aikernel/types/index.js';
 import type { Cron as CronerJob } from 'croner';
@@ -160,7 +163,7 @@ export default class TodoMgrWorker extends BaseWorker {
         }
     }
 
-    private async saveGlobalTodos(): Promise<void> {
+    private persistGlobalTodos(): void {
         const storage: GlobalTodoStorage = {
             version: '1.1',
             todos: this.globalTodos,
@@ -171,8 +174,11 @@ export default class TodoMgrWorker extends BaseWorker {
         if (!fs.existsSync(dir)) {
             fs.mkdirSync(dir, { recursive: true });
         }
-        fs.writeFileSync(this.globalTodosPath, JSON.stringify(storage, null, 2));
+        atomicWriteFileSync(this.globalTodosPath, JSON.stringify(storage, null, 2));
+    }
 
+    private async saveGlobalTodos(): Promise<void> {
+        this.persistGlobalTodos();
         // 通知界面刷新
         await this.emitEvent('globalTodosUpdated', this.globalTodos);
     }
@@ -188,7 +194,8 @@ export default class TodoMgrWorker extends BaseWorker {
         deliver?: Participant,
         workspace?: TodoWorkspaceConfig | null,
         model?: string,
-        reasoningEffort?: ReasoningEffort
+        reasoningEffort?: ReasoningEffort,
+        enabled = true
     ): Promise<GlobalTodo> {
         validateTriggerTimezone(trigger);
         const normalizedTrigger =
@@ -208,7 +215,7 @@ export default class TodoMgrWorker extends BaseWorker {
             workspace: workspace ?? undefined,
             ...(model ? { model } : {}),
             ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
-            enabled: true,
+            enabled,
             created_at: new Date().toISOString(),
             updated_at: new Date().toISOString()
         };
@@ -219,7 +226,7 @@ export default class TodoMgrWorker extends BaseWorker {
         await this.saveGlobalTodos();
 
         // 如果有 cron 触发器，启动它
-        if (todo.trigger?.type === 'cron') {
+        if (enabled && todo.trigger?.type === 'cron') {
             this.startCronJob(todo);
         }
 
@@ -298,6 +305,7 @@ export default class TodoMgrWorker extends BaseWorker {
         const oldScheduleConfig = getTriggerScheduleConfig(oldTrigger);
         const newScheduleConfig = getTriggerScheduleConfig(newTrigger);
         const triggerScheduleChanged = oldType !== newType || oldScheduleConfig !== newScheduleConfig;
+        if (triggerScheduleChanged || todoUpdates.enabled === false) delete this.globalTodos[idx].pending_trigger_at;
         // enabled 恒为 boolean，`(x !== false)` 即 `x`，等价于新旧值不相等。
         const enabledChanged = 'enabled' in todoUpdates && oldEnabled !== this.globalTodos[idx].enabled;
         if (triggerUpdated) {
@@ -307,8 +315,8 @@ export default class TodoMgrWorker extends BaseWorker {
                 );
                 delete this.globalTodos[idx].last_triggered_at;
                 delete this.globalTodos[idx].completed_at;
-                // 一次性触发器(scheduled/event)变更后始终重置为启用，确保能再次触发
-                if (newType === 'scheduled' || newType === 'event') {
+                // 未显式指定启用状态时，沿用旧版 scheduled/event 修改后重新启用的行为
+                if (todoUpdates.enabled === undefined && (newType === 'scheduled' || newType === 'event')) {
                     this.globalTodos[idx].enabled = true;
                 }
             } else {
@@ -425,16 +433,30 @@ export default class TodoMgrWorker extends BaseWorker {
         this.stopCronJob(todo.id);
 
         try {
-            const recurrence = todo.trigger.recurrence;
+            const { recurrence, timezone = 'UTC' } = todo.trigger;
             if (recurrence !== undefined && getTodoRecurrenceError(recurrence)) {
                 logger.error(`[todomgr] 无效周期规则 [${todo.id}]，跳过启动`);
                 return;
             }
             // Retain the intended run across delayed wakes; a resumed job coalesces missed runs into one.
-            let recurrenceSearchAfter = new Date();
-            let nextRecurrenceRun = recurrence
-                ? getNextTodoRecurrenceRuns(recurrence, todo.trigger.timezone ?? 'UTC', 1, recurrenceSearchAfter)[0]
-                : undefined;
+            let recurrenceSearchAfter = new Date(todo.pending_trigger_at ?? Date.now());
+            let nextOccurrence: Date | undefined;
+            function nextAfter(after: Date): Date | undefined {
+                return recurrence
+                    ? getNextTodoRecurrenceRuns(recurrence, timezone, 1, after)[0]
+                    : (job.nextRun(after) ?? undefined);
+            }
+            // 停机期间可能跨过多期。二分查找最近到期的计划时间，不逐期补跑。
+            function latestDue(first: Date, now: Date) {
+                let end = now.getTime();
+                while (end - first.getTime() >= (recurrence ? 60_000 : 1000)) {
+                    const mid = Math.floor((first.getTime() + end) / 2);
+                    const later = nextAfter(new Date(mid));
+                    if (later && later <= now && later > first) first = later;
+                    else end = mid;
+                }
+                return first;
+            }
             // Calendar rules and elapsed intervals share a UTC minute wake;
             // selected timezone and cadence are checked before any state write.
             const cronExpression = recurrence ? '* * * * *' : todo.trigger.cronExpression;
@@ -442,59 +464,54 @@ export default class TodoMgrWorker extends BaseWorker {
 
             const job = new Cron(
                 cronExpression,
-                { timezone: recurrence ? 'UTC' : (todo.trigger.timezone ?? 'UTC') },
+                {
+                    timezone: recurrence ? 'UTC' : timezone,
+                    protect: true,
+                    catch: (error) => logger.error(`[todomgr] cron [${todo.id}] dispatch failed:`, error)
+                },
                 async () => {
                     // 重新获取最新的 todo 状态
                     const currentTodo = this.globalTodos.find((t) => t.id === todo.id);
-                    if (!currentTodo) {
-                        logger.info(`[todomgr] todo [${todo.id}] 不存在，跳过触发`);
-                        return;
-                    }
-                    if (currentTodo.enabled === false) {
-                        logger.info(`[todomgr] todo [${todo.id}] 已禁用，跳过触发`);
+                    if (!currentTodo || currentTodo.enabled === false) {
+                        logger.info(`[todomgr] todo [${todo.id}] 不存在或已禁用，跳过触发`);
                         return;
                     }
                     const now = new Date();
-                    if (currentTodo.trigger?.type !== 'cron') return;
-                    if (currentTodo.trigger.recurrence !== undefined) {
-                        const currentMinute = Math.floor(now.getTime() / 60_000) * 60_000;
-                        const due = nextRecurrenceRun !== undefined && nextRecurrenceRun.getTime() <= now.getTime();
-                        if (due) {
-                            nextRecurrenceRun = getNextTodoRecurrenceRuns(
-                                currentTodo.trigger.recurrence,
-                                currentTodo.trigger.timezone ?? 'UTC',
-                                1,
-                                now
-                            )[0];
-                            recurrenceSearchAfter = now;
-                        }
+                    const { trigger, pending_trigger_at: pending } = currentTodo;
+                    if (trigger?.type !== 'cron' || this.cronJobs.get(todo.id) !== job) return;
+                    if (pending !== undefined && pending > now.getTime()) return;
+                    const currentMinute = Math.floor(now.getTime() / 60_000) * 60_000;
+                    let due = nextOccurrence && nextOccurrence.getTime() <= now.getTime() ? nextOccurrence : undefined;
+                    if (trigger.recurrence !== undefined) {
                         // The cached next run rules out later minutes before it. Keep
                         // matching in the search minute and after backward clock changes.
-                        if (!due && nextRecurrenceRun && currentMinute > recurrenceSearchAfter.getTime()) return;
                         if (
                             !due &&
-                            !matchesTodoRecurrence(
-                                currentTodo.trigger.recurrence,
-                                now,
-                                currentTodo.trigger.timezone ?? 'UTC'
-                            )
-                        )
-                            return;
+                            (!nextOccurrence || currentMinute <= recurrenceSearchAfter.getTime()) &&
+                            matchesTodoRecurrence(trigger.recurrence, now, trigger.timezone ?? 'UTC')
+                        ) {
+                            due = new Date(currentMinute);
+                        }
                         // A duplicate wake or a clock rewind must not replay a saved run.
                         if (currentTodo.last_triggered_at && Date.parse(currentTodo.last_triggered_at) >= currentMinute)
                             return;
                     }
+                    if (due) {
+                        if (pending !== undefined) due = latestDue(due, now);
+                        nextOccurrence = nextAfter(now);
+                        recurrenceSearchAfter = now;
+                    }
+                    // 新一期取代待重试的旧期。派发前先保存触发键，重启后仍按同一期去重。
+                    const occurrence = due?.getTime() ?? pending;
+                    if (occurrence === undefined) return;
+                    currentTodo.pending_trigger_at = occurrence;
+                    this.persistGlobalTodos();
                     logger.info(`[todomgr] cron 触发 [${todo.id}]: ${currentTodo.content}`);
-                    // 更新触发时间
-                    currentTodo.last_triggered_at = now.toISOString();
-                    currentTodo.updated_at = now.toISOString();
-                    await this.saveGlobalTodos();
-
-                    // 触发任务
-                    await this.fireTriggerWithoutSave(currentTodo);
+                    await this.fireTrigger(currentTodo, `auto:${occurrence}`, now);
                 }
             );
 
+            nextOccurrence = nextAfter(recurrenceSearchAfter);
             this.cronJobs.set(todo.id, job);
             logger.info(`[todomgr] cron 任务已启动 [${todo.id}]`);
         } catch (err) {
@@ -515,7 +532,7 @@ export default class TodoMgrWorker extends BaseWorker {
     }
 
     /**
-     * 检查 scheduled 类型的触发器（一次性定时任务）
+     * 检查一次性定时任务，并唤醒尚未确认派发的周期任务（旧 cron 可能要等到下一期才会唤醒）。
      */
     private async checkScheduledTriggers(): Promise<void> {
         const now = new Date();
@@ -523,6 +540,10 @@ export default class TodoMgrWorker extends BaseWorker {
 
         for (const todo of this.globalTodos) {
             if (!todo.trigger) continue;
+            if (todo.trigger.type === 'cron' && todo.pending_trigger_at !== undefined && todo.enabled !== false) {
+                const job = this.cronJobs.get(todo.id);
+                if (job && !job.isBusy()) await job.trigger();
+            }
             if (todo.trigger.type !== 'scheduled') continue;
 
             if (todo.enabled === false) {
@@ -549,18 +570,7 @@ export default class TodoMgrWorker extends BaseWorker {
                 if (nowTs >= triggerTs) {
                     logger.info(`[todomgr] scheduled 触发器条件满足，准备触发待办 [${todo.id}]: ${todo.content}`);
 
-                    // 更新状态
-                    todo.last_triggered_at = now.toISOString();
-                    todo.enabled = false;
-                    todo.completed_at = now.toISOString();
-                    todo.updated_at = now.toISOString();
-
-                    // 先保存状态
-                    await this.saveGlobalTodos();
-
-                    // 然后发送消息创建任务
-                    await this.fireTriggerWithoutSave(todo);
-
+                    await this.fireTrigger(todo, `auto:${triggerTs}`, now);
                     logger.info(`[todomgr] scheduled 触发器执行完成 [${todo.id}]`);
                 } else {
                     logger.debug(`[todomgr] scheduled 触发器时间未到 [${todo.id}], 还需等待 ${timeDiff}ms`);
@@ -574,11 +584,13 @@ export default class TodoMgrWorker extends BaseWorker {
     /**
      * 手动立即触发指定的全局待办
      */
-    async triggerGlobalTodoNow(todoId: string): Promise<GlobalTodo> {
+    async triggerGlobalTodoNow(todoId: string) {
         const todo = this.globalTodos.find((t) => t.id === todoId);
         if (!todo) throw new Error(`GlobalTodo not found: ${todoId}`);
-        await this.fireTrigger(todo);
-        return todo;
+        const triggerId = todo.trigger ? `manual:${randomUUID()}` : `event:${randomUUID()}`;
+        if (todo.trigger) await this.dispatchTrigger(todo, triggerId, Date.now());
+        else await this.fireTrigger(todo, triggerId);
+        return { ...todo, triggerId };
     }
 
     /**
@@ -600,32 +612,26 @@ export default class TodoMgrWorker extends BaseWorker {
         }
     }
 
-    private async fireTrigger(todo: GlobalTodo): Promise<void> {
+    private async fireTrigger(todo: GlobalTodo, triggerId = `event:${randomUUID()}`, now = new Date()): Promise<void> {
         logger.info(`[todomgr] 触发待办: ${todo.id} - ${todo.title}`);
-        todo.last_triggered_at = new Date().toISOString();
-        todo.updated_at = new Date().toISOString();
+        await this.dispatchTrigger(todo, triggerId, now.getTime());
+        // 登记期间允许改名，但不能把完成状态写入已替换的调度。
+        const current = this.globalTodos.find((item) => item.id === todo.id);
+        if (!current || getTriggerScheduleConfig(current.trigger) !== getTriggerScheduleConfig(todo.trigger)) return;
+        if (current.trigger?.type === 'cron') {
+            if (triggerId !== `auto:${current.pending_trigger_at}`) return;
+            delete current.pending_trigger_at;
+        }
+        current.last_triggered_at = current.updated_at = now.toISOString();
+        if (current.trigger?.type === 'scheduled') {
+            current.enabled = false;
+            current.completed_at = current.last_triggered_at;
+        }
         await this.saveGlobalTodos();
-
-        this.callApp(
-            'triggerTodoTask',
-            todo.id,
-            todo.title,
-            todo.content,
-            todo.trigger,
-            todo.deliver,
-            todo.workspace,
-            todo.model,
-            todo.reasoningEffort
-        );
     }
 
-    /**
-     * 触发待办但不保存状态（因为状态已在调用前更新并保存）
-     */
-    private async fireTriggerWithoutSave(todo: GlobalTodo): Promise<void> {
-        logger.info(`[todomgr] 触发待办: ${todo.id} - ${todo.title}`);
-
-        this.callApp(
+    private async dispatchTrigger(todo: GlobalTodo, triggerId: string, triggeredAt: number): Promise<void> {
+        await this.callAppWithResponse(
             'triggerTodoTask',
             todo.id,
             todo.title,
@@ -634,7 +640,8 @@ export default class TodoMgrWorker extends BaseWorker {
             todo.deliver,
             todo.workspace,
             todo.model,
-            todo.reasoningEffort
+            todo.reasoningEffort,
+            { triggerId, triggeredAt }
         );
     }
 }

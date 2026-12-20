@@ -95,8 +95,9 @@ test('TodoMgrWorker passes workspace config to triggered automation task', async
     try {
         const worker = createWorkerForTest(appDirectory);
         const calls: unknown[][] = [];
-        (worker as any).callApp = (...args: unknown[]) => {
+        worker.callAppWithResponse = async <R>(...args: unknown[]) => {
             calls.push(args);
+            return undefined as R;
         };
         const workspace: TodoWorkspaceConfig = { type: 'path', path: '/workspace/project-b' };
         const todo = await worker.addGlobalTodo(

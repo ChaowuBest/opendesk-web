@@ -11,6 +11,23 @@ import type { TodoRecurrence } from '../../../main/applications/todomgr/todo-rec
 describe('automation frequency descriptions and tool input', () => {
     afterEach(() => setRuntimeLocale(null));
 
+    test('V8: a saved automation links to its own configuration, never to a proposed or unscheduled todo', async () => {
+        setRuntimeLocale('zh-CN');
+        const tool = new AddGlobalTodoTool({} as any);
+        const trigger = { type: 'cron', cronExpression: '0 9 * * *' };
+        const render = (status: string, todo: object) =>
+            tool.renderToolCall({
+                args_object: { title: 'Report', trigger },
+                status,
+                result: JSON.stringify({ id: 'test-"one"', todo })
+            } as any);
+        const card = await render('success', { trigger });
+        expect(card).toContain('data-automation-config="test-&quot;one&quot;"');
+        expect(card).toContain('查看自动化配置');
+        expect(await render('running', { trigger })).not.toContain('data-automation-config');
+        expect(await render('success', {})).not.toContain('data-automation-config');
+    });
+
     test.each([AddGlobalTodoTool, UpdateGlobalTodoTool])(
         'tools identify the missing weekday instead of listing schedule rules: %p',
         async (Tool) => {

@@ -304,11 +304,53 @@ export function initializeSidebarLayout(root: Document = document): SidebarLayou
         );
     };
 
+    // 中心的临时断点不改变用户在普通对话中选择的分栏状态。
+    const menu = root.getElementById('automation-menu');
+    const backdrop = root.getElementById('automation-backdrop');
+    let centerActive = false;
+    let mode: 'desktop' | 'rail' | 'drawer' = 'desktop';
+    const setDrawerOpen = (open: boolean): void => {
+        splitter.toggleAttribute('drawer-open', open);
+        menu?.setAttribute('aria-expanded', String(open));
+        if (open) sidebar.querySelector<HTMLElement>('#open-automation-btn')?.focus();
+    };
+    const toggleDrawer = (): void => setDrawerOpen(!splitter.hasAttribute('drawer-open'));
+    const closeDrawer = (): void => {
+        if (!splitter.hasAttribute('drawer-open')) return;
+        setDrawerOpen(false);
+        menu?.focus();
+    };
+    const onEscape = (event: KeyboardEvent): void => {
+        if (event.key === 'Escape') closeDrawer();
+    };
+    const resize = (): void => {
+        const width = root.defaultView?.innerWidth ?? Infinity;
+        const next = !centerActive || width >= 940 ? 'desktop' : width < 760 ? 'drawer' : 'rail';
+        if (next === mode) return;
+        mode = next;
+        freezer.end();
+        pendingVisualState = null;
+        setDrawerOpen(false);
+        splitter.toggleAttribute('automation-drawer', mode === 'drawer');
+        applyCollapsedState(mode === 'desktop' ? readStoredCollapsedState() : mode === 'rail', false, false);
+    };
+    const onViewChanged = (event: Event): void => {
+        centerActive = (event as CustomEvent).detail?.appBundle === 'todomgr';
+        setDrawerOpen(false);
+        resize();
+    };
+    root.defaultView?.addEventListener('od-view-changed', onViewChanged);
+    root.defaultView?.addEventListener('resize', resize);
+    menu?.addEventListener('click', toggleDrawer);
+    backdrop?.addEventListener('click', closeDrawer);
+    root.addEventListener('keydown', onEscape);
+
     const collapseRequestHandler = (event: Event): void => {
         const detail = (event as CustomEvent<{ collapsed?: boolean; persist?: boolean }>).detail;
-        applyCollapsedState(detail?.collapsed ?? true, detail?.persist ?? true);
+        if (mode === 'drawer') return setDrawerOpen(detail?.collapsed === false);
+        applyCollapsedState(detail?.collapsed ?? true, mode === 'desktop' && (detail?.persist ?? true));
     };
-    const expandClickHandler = (): void => applyCollapsedState(false);
+    const expandClickHandler = (): void => applyCollapsedState(false, mode === 'desktop');
 
     root.addEventListener('sidebar-collapse-request', collapseRequestHandler);
     if (expandButton) {
@@ -321,6 +363,11 @@ export function initializeSidebarLayout(root: Document = document): SidebarLayou
     return {
         setCollapsed: applyCollapsedState,
         destroy: () => {
+            root.defaultView?.removeEventListener('od-view-changed', onViewChanged);
+            root.defaultView?.removeEventListener('resize', resize);
+            menu?.removeEventListener('click', toggleDrawer);
+            backdrop?.removeEventListener('click', closeDrawer);
+            root.removeEventListener('keydown', onEscape);
             root.removeEventListener('sidebar-collapse-request', collapseRequestHandler);
             if (expandButton) {
                 expandButton.removeEventListener('click', expandClickHandler);

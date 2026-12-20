@@ -37,6 +37,7 @@ export interface SearchTask {
     task_name?: string;
     workspace?: string;
     internal?: boolean;
+    origin?: { type?: string };
     name_pending?: boolean;
     updated_at?: string;
     created_at?: string;
@@ -44,7 +45,11 @@ export interface SearchTask {
     chat_context?: { messages?: Message[] };
 }
 export function isSearchableTask(task: SearchTask): boolean {
-    return task.internal !== true && Boolean(task.task_name?.trim() || task.name_pending);
+    return (
+        task.origin?.type !== 'automation' &&
+        task.internal !== true &&
+        Boolean(task.task_name?.trim() || task.name_pending)
+    );
 }
 export function extractSearchDocuments(task: SearchTask): SearchDocument[] {
     if (!isSearchableTask(task)) return [];

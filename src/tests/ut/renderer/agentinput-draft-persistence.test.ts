@@ -1,3 +1,4 @@
+import { conversationOptions } from '../../../main/applications/todomgr/renderer/conversation.js';
 import { afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
 import { confirmModalMockShim } from '../../confirmModalMock.js';
@@ -112,7 +113,11 @@ describe('agent-input 草稿持久化', () => {
         restoreRealTimerGlobals();
     });
 
-    interface InputWithDraftApi {
+    interface InputWithDraftApi extends HTMLElement {
+        getCurrentText(): string;
+        setText(text: string): void;
+        _submitAndClear(details: { message: string }): Promise<void>;
+        flushDraft(): void;
         render: () => void;
         taskId: string | null;
         addImage: (dataUrl: string, name?: string) => void;
@@ -129,6 +134,74 @@ describe('agent-input 草稿持久化', () => {
         const textarea = input.querySelector('#agent-input-textarea') as HTMLTextAreaElement;
         return { input, textarea };
     }
+
+    function configureInput(input: HTMLElement, id: string) {
+        const { inputAttributes } = conversationOptions({ id, automationId: 'daily' });
+        for (const [key, value] of Object.entries(inputAttributes)) input.setAttribute(key, value);
+    }
+
+    test('自动化手输 /fork 不执行，保留输入', async () => {
+        const { input, textarea } = createInput();
+        configureInput(input, 'run');
+        textarea.value = '/fork';
+        await (input as any)._executeSlashCommand('fork');
+        expect(textarea.value).toBe('/fork');
+    });
+
+    test('自动化追问的发送按钮在空白和清空后禁用，有内容时可用', () => {
+        const { input, textarea } = createInput();
+        configureInput(input, 'run-1');
+        const send = textarea.closest('agent-input')!.querySelector<HTMLButtonElement>('#agent-input-submit-btn')!;
+        const change = (value: string) => {
+            textarea.value = value;
+            textarea.dispatchEvent(new Event('input', { bubbles: true }));
+        };
+        change('  ');
+        expect(send.disabled).toBe(true);
+        change('为什么');
+        expect(send.disabled).toBe(false);
+        change('');
+        expect(send.disabled).toBe(true);
+    });
+
+    function openRun(id: string, taskId = 'shared') {
+        const { input } = createInput();
+        configureInput(input, id);
+        input.taskId = taskId;
+        return input;
+    }
+
+    test('自动化按会话共享草稿，不同会话隔离', () => {
+        const a = openRun('a');
+        a.setText('first');
+        a.flushDraft();
+        expect(openRun('b').getCurrentText()).toBe('first');
+        expect(openRun('a', 'other').getCurrentText()).toBe('');
+        openRun('b')._clearPersistedDraft();
+        expect(openRun('a').getCurrentText()).toBe('');
+    });
+
+    test.each(['成功', '失败', '同文重输', '新附件'])('重开后迟到的回执只清原稿：%s', async (mode) => {
+        const response = Promise.withResolvers<boolean>();
+        const first = openRun('a');
+        first.setText('追问');
+        if (mode === '失败') first.attachedFilePaths = ['report.txt'];
+        first.addEventListener('submit', (event) => {
+            (event as Event & { respondWith(result: Promise<boolean>): void }).respondWith(response.promise);
+        });
+        const sending = first._submitAndClear({ message: '追问' });
+        const next = openRun('b');
+        if (mode === '同文重输') next.querySelector('textarea')!.dispatchEvent(new Event('input'));
+        if (mode === '失败') {
+            next.flushDraft(); // 文件尚未校验完就再次离开
+            expect(JSON.parse(storage.getItem('opendesk:task-draft:shared')!).filePaths).toEqual(['report.txt']);
+        }
+        if (mode === '新附件') next.addImage('data:image/png;base64,AAAA');
+        response.resolve(mode !== '失败');
+        await sending;
+        next.flushDraft();
+        expect(openRun('a').getCurrentText()).toBe(mode === '成功' ? '' : '追问');
+    });
 
     test('输入停顿 500ms 后草稿落盘，新控件设置 taskId 后恢复', () => {
         const { input, textarea } = createInput();

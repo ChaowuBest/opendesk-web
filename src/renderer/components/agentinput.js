@@ -209,6 +209,7 @@ const SKILL_ICON_SVG =
  */
 let _homeDraft = { text: '', images: [], filePaths: [], restoringFilePaths: false };
 let _homeSubmission;
+const pendingDrafts = new Map();
 
 function matchesSubmittedDraft(draft, request) {
     return (
@@ -457,6 +458,11 @@ class AgentInput extends SpeechAgentInput {
     /** 输入停顿后防抖落盘草稿（taskId 未设置时为 no-op，如首页输入框） */
     _scheduleDraftSave() {
         if (!this._taskId) return;
+        // 编辑即产生新版本，即使删掉后又输入相同文字，也不能由旧回执清空。
+        if (this._unconfirmedSubmission && this.hasAttribute('resume-draft')) {
+            this._unconfirmedSubmission.edited = true;
+            this._unconfirmedSubmission = undefined;
+        }
         if (this._draftSaveTimer !== undefined) clearTimeout(this._draftSaveTimer);
         this._draftSaveTimer = setTimeout(() => {
             this._draftSaveTimer = undefined;
@@ -467,6 +473,8 @@ class AgentInput extends SpeechAgentInput {
     /** 立即落盘当前草稿；内容为空时清除持久化记录 */
     flushDraft() {
         if (!this._taskId) return;
+        // 提交前已完整落盘。重新挂载时，不用尚未校验完的附件覆盖原稿。
+        if (this._unconfirmedSubmission?.confirmation && this.hasAttribute('resume-draft')) return;
         if (this._draftSaveTimer !== undefined) {
             clearTimeout(this._draftSaveTimer);
             this._draftSaveTimer = undefined;
@@ -498,6 +506,7 @@ class AgentInput extends SpeechAgentInput {
         const previous = isHome ? _homeSubmission : this._unconfirmedSubmission;
         const sameRequest =
             previous &&
+            !previous.edited &&
             previous.taskId === taskId &&
             Object.entries(details).every(([key, value]) => {
                 const earlier = previous.details[key];
@@ -525,6 +534,7 @@ class AgentInput extends SpeechAgentInput {
                 request.images = this.attachedImages.map((image) => image.dataUrl);
                 request.filePaths = [...this.attachedFilePaths];
                 this.flushDraft();
+                if (taskId && this.hasAttribute('resume-draft')) pendingDrafts.set(taskId, request);
                 let confirmation;
                 const event = new CustomEvent('submit', {
                     detail: { ...details, submissionId: request.submissionId },
@@ -549,6 +559,7 @@ class AgentInput extends SpeechAgentInput {
                     ?.catch((failure) => console.warn('Failed to show input timeout:', failure));
             }
         } finally {
+            if (!joined && pendingDrafts.get(taskId) === request) pendingDrafts.delete(taskId);
             if (!joined) request.confirmation = undefined;
             this._submitting = false;
             this.updateSendButtonState();
@@ -558,6 +569,7 @@ class AgentInput extends SpeechAgentInput {
     _clearConfirmedDraft(request) {
         const { taskId } = request;
         if (
+            request.edited ||
             this._taskId !== taskId ||
             !matchesSubmittedDraft(
                 {
@@ -582,13 +594,14 @@ class AgentInput extends SpeechAgentInput {
         this._clearPersistedDraft();
     }
 
-    async _resumeHomeSubmission(request, restoredFiles) {
+    async _resumeSubmission(request, restoredFiles) {
         const confirmation = request.confirmation;
         this._submitting = true;
         this.updateSendButtonState();
         try {
             if (await confirmation) {
-                await restoredFiles;
+                if (restoredFiles) await restoredFiles;
+                this._unconfirmedSubmission = undefined;
                 this._clearConfirmedDraft(request);
             }
         } catch {
@@ -621,9 +634,12 @@ class AgentInput extends SpeechAgentInput {
                 this.addImage(img.dataUrl, img.name);
             }
         }
-        if (Array.isArray(draft.filePaths) && draft.filePaths.length > 0) {
-            // 文件路径是瞬态引用：恢复时按当前文件系统重新校验，失效路径会被过滤
-            void this.attachFilePaths(draft.filePaths);
+        // 文件路径是瞬态引用：恢复时按当前文件系统重新校验，失效路径会被过滤
+        const request = this.hasAttribute('resume-draft') ? pendingDrafts.get(this._taskId) : undefined;
+        const files = draft.filePaths.length ? this.attachFilePaths(draft.filePaths, !!request) : undefined;
+        if (request?.confirmation && !request.edited && matchesSubmittedDraft(draft, request)) {
+            this._unconfirmedSubmission = request;
+            void this._resumeSubmission(request, files);
         }
     }
 
@@ -643,7 +659,7 @@ class AgentInput extends SpeechAgentInput {
             matchesSubmittedDraft(_homeDraft, _homeSubmission) &&
             !this._submitting
         ) {
-            void this._resumeHomeSubmission(_homeSubmission, this._restoringHomeFiles);
+            void this._resumeSubmission(_homeSubmission, this._restoringHomeFiles);
         }
         // 插件禁用文件系统特性时隐藏"搜索文件"按钮；状态就绪/变化后重渲染
         initFeatureState();
@@ -1116,6 +1132,7 @@ class AgentInput extends SpeechAgentInput {
         const textarea = this.querySelector('#agent-input-textarea');
         if (textarea) {
             textarea.value = text || '';
+            if (this._unconfirmedSubmission && this.hasAttribute('resume-draft')) this._scheduleDraftSave();
             this.autoResizeTextarea(textarea);
             this.updateSendButtonState();
         }
@@ -1254,7 +1271,7 @@ class AgentInput extends SpeechAgentInput {
         return this.attachFilePaths([filePath]);
     }
 
-    async attachFilePaths(filePaths) {
+    async attachFilePaths(filePaths, restoring = false) {
         const uniquePaths = [...new Set((filePaths || []).filter(Boolean))];
         if (uniquePaths.length === 0) {
             return true;
@@ -1271,7 +1288,7 @@ class AgentInput extends SpeechAgentInput {
         const cursorPos = this.querySelector('#agent-input-textarea')?.selectionStart;
         if (changed) {
             this.render();
-            this._scheduleDraftSave();
+            if (!restoring) this._scheduleDraftSave();
         }
         if (unsupported.length > 0) {
             this.pasteFilePathsToTextarea(unsupported, cursorPos);
@@ -1452,6 +1469,11 @@ class AgentInput extends SpeechAgentInput {
      * 执行 slash command
      */
     async _executeSlashCommand(name, args = '') {
+        const disabled = this.getAttribute('disable-fork');
+        if (name === 'fork' && disabled) {
+            void window.notificationAPI?.sendNotification?.('warning', '/fork', this.t(disabled));
+            return;
+        }
         if (this.slashCommandExecuting) return;
         this.slashCommandExecuting = true;
         const ctx = this._slashCommandContext || {};
@@ -1666,6 +1688,8 @@ class AgentInput extends SpeechAgentInput {
     }
 
     _placeholderTemplate() {
+        const prefix = this.getAttribute('placeholder-key');
+        if (prefix) return this.t(prefix + (!this.isRunning && this.ctrlEnterSend ? '.ctrlEnter' : '.enter'));
         if (this.searchMode) {
             return this.t('renderer.agentInput.placeholder.search');
         }
@@ -1726,7 +1750,7 @@ class AgentInput extends SpeechAgentInput {
             !this.speechRecording &&
             !this._taskLoadingLocked &&
             !this._submitting;
-        submitBtn.disabled = this.speechRecording || this._submitting === true;
+        submitBtn.disabled = this.hasAttribute('compact') ? !active : this.speechRecording || this._submitting === true;
         if (active) {
             submitBtn.classList.add('agent-send-active');
             submitBtn.classList.remove('agent-send-inactive');
@@ -1853,7 +1877,7 @@ class AgentInput extends SpeechAgentInput {
                     <div id="agent-input-file-tags" class="agent-input-file-tags" style="${this._getAttachedFilePaths().length > 0 ? '' : 'display:none;'}">${fileTags}</div>
                     <div class="relative">
                         <textarea
-                            id="agent-input-textarea"
+                            id="agent-input-textarea" ${this.hasAttribute('compact') ? 'rows="1"' : ''}
                             placeholder="${inputPlaceholder}"
                             aria-label="${inputPlaceholder}"
                             class="w-full min-h-14 max-h-60 overflow-y-auto resize-none border-none outline-none text-gray-700 text-[13px] leading-relaxed"
@@ -2564,6 +2588,7 @@ class AgentInput extends SpeechAgentInput {
 
             // 再放 slash commands（带 command 图标）
             for (const cmd of matchedCommands) {
+                if (cmd.name === 'fork' && this.hasAttribute('disable-fork')) continue;
                 items.push({
                     value: cmd.name,
                     label: cmd.name,

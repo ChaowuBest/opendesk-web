@@ -23,7 +23,6 @@
 
 import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from './dropdown-select.js';
 import { MODAL_CSS, MODAL_ANIM_DURATION_OUT, detectDarkMode, renderIcon } from './confirmModal.js';
-import { escapeHtml } from '../../common/utils/escape.js';
 import { getSidebarRecentRootTasks } from '../sidebarTaskGroups.js';
 
 type Translate = (key: string, params?: Record<string, string | number>) => string;

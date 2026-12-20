@@ -150,7 +150,7 @@ describe('todomgr locale', () => {
         expect(t()('app.name')).toBe('自动化任务');
         currentSetting = enSetting;
         expect(t()('app.name')).toBe('Automation');
-        expect(t()('renderer.todo.detail.executeNow')).toBe('Run Now');
+        expect(t()('center.start')).toBe('Run now');
     });
 
     test('every template provides title / description / content keys in both locales', () => {
@@ -260,18 +260,18 @@ describe('todomgr locale', () => {
         setRuntimeLocale('en-US');
         expect(buildTriggerInfo({ type: 'scheduled' })).toBe('[scheduled] One-shot task, runs once ');
 
-        const message = buildTriggerMessage('id-1', '标题', '内容', { type: 'scheduled' });
+        const message = buildTriggerMessage('id-1', '标题', { type: 'scheduled' });
         expect(message).toContain('id-1');
         expect(message).toContain('标题');
-        expect(message).toContain('内容');
+        expect(message).toContain('next user message');
         expect(message).not.toContain('${');
 
         setRuntimeLocale('zh-CN');
-        const zhMessage = buildTriggerMessage('id-1', 't', 'c', { type: 'scheduled' });
+        const zhMessage = buildTriggerMessage('id-1', 't', { type: 'scheduled' });
         expect(zhMessage).toContain('请执行以下全局待办事项');
 
         setRuntimeLocale('en-US');
-        const enMessage = buildTriggerMessage('id-1', 't', 'c', { type: 'scheduled' });
+        const enMessage = buildTriggerMessage('id-1', 't', { type: 'scheduled' });
         expect(enMessage).toContain('Please execute the following global todo');
     });
 });

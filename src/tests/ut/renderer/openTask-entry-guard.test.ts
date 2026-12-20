@@ -6,6 +6,7 @@
 import { describe, expect, jest, test } from '@jest/globals';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { automationTaskIds } from '../../../common/automation.js';
 
 const rendererHtml = readFileSync(new URL('../../../renderer/index.html', import.meta.url), 'utf8');
 
@@ -545,4 +546,35 @@ describe('index.html openTask entry guard', () => {
         expect(createdViews).toHaveLength(0);
         expect(shell.taskViewCache['deleted-child']).toBeUndefined();
     });
+});
+
+test.each([
+    ['侧栏已有快照', undefined],
+    ['冷启动', { origin: { type: 'automation' } }],
+    ['冷启动的早期记忆任务', { internal: true, task_name: '[记忆更新] 长期记忆' }]
+] as const)('%s 的通知只打开对应自动化，不生成普通任务视图', async (_, task) => {
+    const views: any[] = [];
+    const shell = makeShell(views, []);
+    const openApplication = jest.fn();
+    shell.window.globalControlAPI = { openApplication };
+    shell.mainSidebarStub.isAutomationTask = () => (task ? undefined : true);
+    shell.automationTaskIds = automationTaskIds;
+    if (task) shell.window.taskManagerAPI = { getTaskList: async () => [{ task_id: 'scheduled', ...task }] };
+    await shell.openTask('scheduled');
+    expect(openApplication).toHaveBeenCalledWith('todomgr', { automationTaskId: 'scheduled' });
+    expect(views).toHaveLength(0);
+});
+
+test('清空普通任务缓存保留正在使用的自动化浏览器宿主', async () => {
+    const shell = makeShell([], []);
+    vm.runInContext(
+        sourceBetween(rendererHtml, 'function clearAllTaskViewCache(', 'function sweepStaleTaskViews('),
+        shell
+    );
+    shell.mainSidebarStub.isAutomationTask = (id: string) => id === 'scheduled';
+    await shell.ensureTaskViewExists('scheduled');
+    const host = shell.taskViewCache.scheduled;
+    expect(host).toBeDefined();
+    shell.clearAllTaskViewCache();
+    expect(shell.taskViewCache.scheduled).toBe(host);
 });

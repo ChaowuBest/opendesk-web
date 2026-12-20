@@ -107,6 +107,7 @@ import {
     updateEmbeddedOpenDeskOfficeLocale
 } from './office/openDeskOfficeHost.js';
 import { isOpenDeskOfficePartition } from '../common/officeWebview.js';
+import { automationTaskIds } from '../common/automation.js';
 import { ChannelMgrApplication } from './applications/channelmgr/app.js';
 import { ChannelMessageRouter } from './applications/channelmgr/router.js';
 import { onNetworkConfigChanged } from './utils/proxy-env.js';
@@ -1061,7 +1062,11 @@ const createWindow = () => {
     globalMainWindow = mainWindow;
     // 系统通知（权限确认 / AskUser / 计划审批）点击后要唤起主窗口并打开对应任务，
     // 主窗口句柄在此统一注入，避免各 provider 用 getAllWindows() 顺序猜主窗口
-    registerNotificationMainWindowResolver(() => globalMainWindow);
+    // 自动化已有侧栏提醒，单纯切回窗口时保留正在阅读的对话。
+    registerNotificationMainWindowResolver(
+        () => globalMainWindow,
+        (id) => !automationTaskIds(GlobalState.getInstance().taskManagerState.getListedTaskStates()).has(id)
+    );
     attachOpenDeskOfficeWindow(mainWindow);
     BrowserManager.setMainWindow(mainWindow);
 };

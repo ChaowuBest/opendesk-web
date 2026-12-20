@@ -28,7 +28,7 @@ import {
     applyPluginEnabledChange,
     formatPluginInstallException
 } from '../pluginmgr/index.js';
-import type { Participant } from '../../aikernel/types/index.js';
+import { getDeliveryTarget, type Participant } from '../../aikernel/types/participant.js';
 import type {
     ChannelPlugin,
     ChannelAccountStatus,
@@ -188,9 +188,9 @@ export class ChannelMgrApplication extends BaseApplication {
     private activeTaskStore?: ActiveTaskStore;
 
     /** 供外部（router / todomgr）标记当前 turn 的用户消息已在渠道侧可见 */
-    markSkipUserEcho(task: TaskState, recipient = task.origin): void {
+    markSkipUserEcho(task: TaskState, recipient = getDeliveryTarget(task.origin)): void {
         const request = task.chat_context.lastUserMessage();
-        if (request && recipient?.type === 'channel') {
+        if (request && recipient) {
             this.turnDeliveries.set(task, { recipient, echoUser: false, request });
         }
     }
@@ -349,10 +349,12 @@ export class ChannelMgrApplication extends BaseApplication {
                 const delivery = this.turnDeliveries.get(task);
                 if (delivery && !delivery.echoUser && delivery.request === request) return;
                 this.turnDeliveries.delete(task);
-                const origin = task.origin;
+                // 自动化首轮和渠道入站会显式登记投递，桌面追问不能沿用历史绑定。
+                if (task.origin?.type === 'automation') return;
+                const origin = getDeliveryTarget(task.origin);
                 if (
                     request &&
-                    origin?.type === 'channel' &&
+                    origin &&
                     this.router?.getActiveSessionTaskId(origin.channel, origin.accountId, origin.recipientId) ===
                         task.task_id
                 ) {
@@ -808,8 +810,8 @@ export class ChannelMgrApplication extends BaseApplication {
      * 非渠道来源的任务返回 null，由调用方沿用任务默认绑定。
      */
     resolveTurnInteractionBinding(task: TaskState): TurnInteractionBinding | null {
-        const origin = task.origin;
-        if (!origin || origin.type !== 'channel') return null;
+        const origin = getDeliveryTarget(task.origin);
+        if (!origin) return null;
         const entry = this.findChannelPlugin(origin.channel);
         const cp = entry?.channelPlugin;
         const interactive = this.interactionService.supportsInteractive(origin.channel);
@@ -1231,7 +1233,7 @@ export class ChannelMgrApplication extends BaseApplication {
      * 同一任务被多个会话绑定时按 (会话, taskId) 引用计数：任一会话解绑不影响其余会话的提示。
      */
     attachRetryNotifier(task: TaskState, session: ChannelSessionRef): void {
-        if (task.origin?.type !== 'channel') return;
+        if (!getDeliveryTarget(task.origin)) return;
         if (
             this.router?.getActiveSessionTaskId(session.channel, session.accountId, session.recipientId) !==
             task.task_id
@@ -1284,8 +1286,9 @@ export class ChannelMgrApplication extends BaseApplication {
     private async sendRetryNotice(task: TaskState, info: ChannelRetryNoticeInfo): Promise<boolean> {
         // 共享订阅仍可存在，但提示只发给仍绑定本任务的当前 origin。
         if (this.retryNotifiers.get(task.task_id)?.task !== task) return false;
-        const origin = task.origin;
-        if (origin?.type !== 'channel') return false;
+        if (task.origin?.type === 'automation' && !this.turnDeliveries.has(task)) return false;
+        const origin = getDeliveryTarget(task.origin);
+        if (!origin) return false;
         if (this.router?.getActiveSessionTaskId(origin.channel, origin.accountId, origin.recipientId) !== task.task_id)
             return false;
         const summary = info.errorMessage.slice(0, 200);
@@ -1339,6 +1342,7 @@ export class ChannelMgrApplication extends BaseApplication {
             channelId: cp.id,
             accountId: accountId,
             to: recipientId,
+            chatType: participant.chatType,
             cfg: config
         };
 
@@ -1387,6 +1391,7 @@ export class ChannelMgrApplication extends BaseApplication {
             channelId: cp.id,
             accountId,
             to: recipientId,
+            chatType: participant.chatType,
             cfg: config
         };
 

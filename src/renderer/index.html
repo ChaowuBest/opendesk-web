@@ -374,6 +374,32 @@
 
                 <!-- 右侧面板 -->
                 <div id="rightPanel" slot="right" class="p-0 overflow-auto w-full h-full">
+                    <div
+                        id="automation-mobile"
+                        class="hidden items-center gap-[7px] px-3 flex-[0_0_40px] fs-base text-(--od-text) bg-[var(--od-bg-secondary,#f8f8f8)] border-b border-(--od-border)"
+                    >
+                        <button
+                            id="automation-menu"
+                            class="size-[30px]"
+                            type="button"
+                            aria-controls="leftPanel"
+                            aria-expanded="false"
+                        >
+                            <i class="fa-solid fa-table-columns" aria-hidden="true"></i>
+                        </button>
+                        <img id="automation-logo" width="22" height="22" alt="" />
+                        <strong
+                            id="automation-brand"
+                            class="mr-auto font-semibold truncate max-[391px]:max-w-[calc(100vw-254px)]"
+                        ></strong>
+                        <button type="button" id="automation-status" disabled>
+                            <span class="sb-automation-count"></span>
+                        </button>
+                        <button type="button" class="sb-automation-read" hidden>
+                            <i class="fa-solid fa-check-double" aria-hidden="true"></i>
+                        </button>
+                    </div>
+                    <div id="automation-backdrop" class="hidden absolute inset-0 top-10 z-500 bg-[#0003]"></div>
                     <div id="rightPanelInner" style="position: relative; width: 100%; height: 100%">
                         <button
                             id="expand-sidebar-btn"
@@ -411,6 +437,7 @@
     </body>
 
     <script type="module">
+        import { automationTaskIds } from '../common/automation.js';
         import { guiShortcutManager } from './components/shortcutManager.ts';
         import { registerChatFindShortcut } from './components/chatFind.js';
         import { createRendererTranslator } from './locale.js';
@@ -599,6 +626,14 @@
                 appFrameCache = window.__appFrameCache;
             }
 
+            var automationTarget = null;
+            function sendAutomationTarget() {
+                const frame = appFrameCache.todomgr;
+                if (!automationTarget || currentOpenAppBundleName !== 'todomgr' || !isAppFrameReady(frame)) return;
+                getAppSubFrameWindow(frame)?.postMessage(automationTarget, '*');
+                automationTarget = null;
+            }
+
             function showNonApp() {
                 ensureSlots();
                 // 切到任务/主页/设置等非应用视图后，应用启动占位不再有意义，别让它盖住新视图
@@ -627,6 +662,7 @@
 
             /** 只广播前台视图，避免隐藏容器保留的页面状态影响导航激活态。 */
             function notifyViewChanged(view, appBundle = null) {
+                if (appFramesContainer?.dataset) appFramesContainer.dataset.current = appBundle || '';
                 window.dispatchEvent(
                     new CustomEvent('od-view-changed', {
                         detail: {
@@ -874,6 +910,19 @@
 
             async function showTaskOrHome(taskId, signal, openedAt) {
                 ensureSlots();
+                if (taskId !== null) {
+                    var sidebar = document.getElementById('main-sidebar');
+                    var automation = sidebar?.isAutomationTask?.(taskId);
+                    // 冷启动时通知可能先于侧栏的首个列表快照到达。
+                    if (automation === undefined && window.taskManagerAPI?.getTaskList) {
+                        var tasks = await window.taskManagerAPI.getTaskList();
+                        if (signal.aborted) return;
+                        automation = automationTaskIds(tasks).has(taskId);
+                    }
+                    if (automation) {
+                        return window.globalControlAPI.openApplication('todomgr', { automationTaskId: taskId });
+                    }
+                }
                 // 重复点击前台任务时先续约。仅在主进程已经换出任务时补读快照，避免重复挂载占位。
                 if (taskId !== null && isTaskViewVisibleInForeground(taskId)) {
                     // 与下方完整路径配对：凡是确认前端可见都要清掉后台计时
@@ -1091,14 +1140,15 @@
             }
 
             /**
-             * 清除所有 task-view 缓存
+             * 清空普通历史时保留自动化正在使用的后台浏览器宿主。
              */
             function clearAllTaskViewCache() {
                 cancelPendingTaskOpen();
-                pendingBackgroundTaskViews.clear();
-                Object.keys(taskViewCache).forEach(function (tid) {
-                    removeTaskViewCache(tid);
-                });
+                var sidebar = document.getElementById('main-sidebar');
+                var ids = new Set([...pendingBackgroundTaskViews.keys(), ...Object.keys(taskViewCache)]);
+                for (var tid of ids) {
+                    if (!sidebar?.isAutomationTask?.(tid)) removeTaskViewCache(tid);
+                }
             }
 
             /**
@@ -1154,6 +1204,9 @@
             window.settingAPI.registerCommandCallback('openHomePage', openHomePage);
             window.settingAPI.registerCommandCallback('openTask', function (taskId) {
                 return openTask(taskId);
+            });
+            window.settingAPI.registerCommandCallback('openAutomationCreation', function (taskId) {
+                return window.globalControlAPI.openApplication('todomgr', { automationTaskId: taskId });
             });
             window.settingAPI.registerCommandCallback('openSettingEditor', function () {
                 window.globalControlAPI.openSettingEditor();
@@ -1698,6 +1751,14 @@
                     });
                     currentOpenAppBundleName = bundleName;
                     showAppFrames();
+                    if (bundleName === 'todomgr') {
+                        automationTarget = {
+                            type: 'TODO_CENTER',
+                            id: options?.automationId,
+                            taskId: options?.automationTaskId
+                        };
+                        sendAutomationTarget();
+                    }
                     // 文件回收站：每次打开都刷新列表（否则驻留 iframe 会一直显示旧数据）；
                     // 带 focusTaskId（任务右键菜单）时额外展开并滚动到该任务
                     if (bundleName === 'filetrash') {
@@ -1834,6 +1895,7 @@
                         finishAppLaunchLoading(readyBundle);
                         // 首屏就绪前暂存的文件回收站指令（定位/刷新）此时补发
                         if (readyBundle === 'filetrash') flushPendingFileTrashMessage();
+                        if (readyBundle === 'todomgr') sendAutomationTarget();
                     }
                 }
                 // 浮窗重置初始位置（来自 agentgate config 页）

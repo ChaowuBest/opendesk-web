@@ -2,6 +2,9 @@ import { jest } from '@jest/globals';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Hooks } from '../../../main/aikernel/hooks.js';
+import { TaskExtensionManager } from '../../../main/aikernel/task-extension.js';
+import type { TaskState } from '../../../main/aikernel/states/tasks.js';
 import type { Participant } from '../../../main/aikernel/types/index.js';
 import type { TodoTrigger } from '../../../main/applications/todomgr/common.js';
 
@@ -22,9 +25,13 @@ const channelManager = {
 };
 const dispatchPromptToAgent = jest.fn<(...args: any[]) => Promise<any>>();
 
+jest.unstable_mockModule('../../../main/aikernel/memory/review.js', () => ({
+    MEMORY_REVIEW_TASK_NAME: '[记忆更新] 长期记忆'
+}));
 jest.unstable_mockModule('../../../main/utils/model-network.js', () => ({ fetchModelUrl: jest.fn() }));
+jest.unstable_mockModule('../../../main/aikernel/states/tasks.js', () => ({ TaskState: class {} }));
 jest.unstable_mockModule('../../../main/aikernel/states/global.js', () => ({
-    GlobalState: { getInstance: () => ({ taskManagerState: { dispatchPromptToAgent } }) }
+    GlobalState: { getInstance: () => ({ taskManagerState: { dispatchPromptToAgent, isTaskAvailable: () => true } }) }
 }));
 jest.unstable_mockModule('../../../main/aikernel/agents/registry.js', () => ({
     AgentRegistry: { getMainAgent: () => mainAgent }
@@ -40,6 +47,7 @@ jest.unstable_mockModule('../../../main/utils/setting.js', () => ({
             getEffectiveWorkspace: () => '/default-workspace'
         })
     },
+    getTaskDirectory: () => os.tmpdir(),
     getOpendeskDirectory: () => os.tmpdir()
 }));
 jest.unstable_mockModule('../../../main/utils/logger.js', () => ({
@@ -60,7 +68,7 @@ jest.unstable_mockModule('../../../locale/index.js', () => {
         }
         return text;
     };
-    return { getLocale: () => 'zh-CN', translateWithDomain };
+    return { getLocale: () => 'zh-CN', translateWithDomain, t: jest.fn() };
 });
 jest.unstable_mockModule('../../../main/tui/theme.js', () => ({ getAdaptiveGreen: () => '#00ff00' }));
 jest.unstable_mockModule('../../../main/aikernel/tool.js', () => ({ BaseToolset: class {} }));
@@ -82,7 +90,15 @@ let TodoMgrWorker: typeof import('../../../main/applications/todomgr/worker.js')
 describe('TodoMgr execution conversation names', () => {
     let application: InstanceType<typeof TodoMgrApplication>;
     const createdTasks: any[] = [];
-    let tempDir: string | undefined;
+    let scenario: 'system' | 'user' | 'paused' | 'followUp' | undefined;
+    let tempDir: string;
+    let done: ReturnType<typeof Promise.withResolvers<any>>;
+    const execute = async (...args: Parameters<typeof application.triggerTodoTask>) => {
+        await application.triggerTodoTask(...args);
+        const outcome = await done.promise;
+        done = Promise.withResolvers();
+        return outcome;
+    };
 
     beforeAll(async () => {
         ({ TodoMgrApplication } = await import('../../../main/applications/todomgr/app.js'));
@@ -92,26 +108,52 @@ describe('TodoMgr execution conversation names', () => {
     beforeEach(() => {
         jest.clearAllMocks();
         createdTasks.length = 0;
+        scenario = undefined;
         application = new TodoMgrApplication();
+        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opendesk-todomgr-task-naming-'));
+        done = Promise.withResolvers();
+        jest.spyOn(application, 'getDataDirectory').mockReturnValue(tempDir);
+        jest.spyOn(application, 'sendEventToSubscribers').mockImplementation(() => {
+            const runs = JSON.parse(fs.readFileSync(path.join(tempDir, 'automation_runs.json'), 'utf8')).runs;
+            if (runs.at(-1)?.finishedAt) done.resolve(runs.at(-1));
+        });
         dispatchPromptToAgent.mockImplementation(async (_agent, _sourceTaskId, _prompt, options) => {
             const task = {
                 task_id: `execution-${createdTasks.length + 1}`,
                 task_name: options.taskName,
                 origin: options.origin,
+                hooks: Hooks.createGlobal(),
+                appendInternalUserMessage: jest.fn(),
+                getTurnGeneration: () => (scenario === 'system' ? 0 : 1),
+                finished_at: new Date(),
+                finished_successfully: !scenario || scenario === 'followUp',
                 waitUntilFinished: jest.fn(async () => {}),
                 chat_context: { messages: [{ role: 'assistant', content: [{ type: 'text', text: '执行完成' }] }] }
             };
+            const extensions = new TaskExtensionManager(task as unknown as TaskState);
+            await options.beforePublish(Object.assign(task, { extensions }));
+            if (scenario === 'system' || scenario === 'user') {
+                extensions.notifyLifecycle({ type: 'stop', reason: scenario });
+            } else {
+                if (scenario === 'followUp') {
+                    // 模拟全局投递尚未返回时已提交追问，内核只会结算最新一轮。
+                    const answer = task.chat_context.messages[0].content[0];
+                    answer.text = 'Report\n{"opendesk_run_summary":"First result","changed":false}';
+                    await task.hooks.noticeAfterFinishTurn({ task: task as unknown as TaskState });
+                    task.getTurnGeneration = () => 2;
+                    answer.text = '{"opendesk_run_summary":"Later reply"}';
+                }
+                extensions.onTurnSettled();
+            }
             createdTasks.push(task);
+            if (scenario === 'system') throw Error('init failed');
             return task;
         });
     });
 
     afterEach(() => {
         jest.restoreAllMocks();
-        if (tempDir) {
-            fs.rmSync(tempDir, { recursive: true, force: true });
-            tempDir = undefined;
-        }
+        fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
     test.each<{ label: string; trigger: TodoTrigger }>([
@@ -124,7 +166,7 @@ describe('TodoMgr execution conversation names', () => {
     ])('$label executions use the complete plan title and retain model settings', async ({ trigger }) => {
         const title = '每日人工智能行业新闻与开源项目进展汇总（完整标题，不添加日期或序号）';
 
-        await application.triggerTodoTask(
+        await execute(
             'todo-1',
             title,
             '检查新闻并生成报告',
@@ -135,19 +177,27 @@ describe('TodoMgr execution conversation names', () => {
             'high'
         );
 
-        expect(dispatchPromptToAgent).toHaveBeenCalledWith(
-            mainAgent,
-            undefined,
-            expect.stringContaining('检查新闻并生成报告'),
-            {
-                taskName: title,
-                workspace: scheduledWorkspace,
-                origin: { type: 'automation' },
-                model: 'reasoning-pro',
-                reasoningEffort: 'high'
-            }
-        );
-        expect(dispatchPromptToAgent.mock.calls[0][2]).toContain(title);
+        expect(dispatchPromptToAgent).toHaveBeenCalledWith(mainAgent, undefined, '检查新闻并生成报告', {
+            taskName: title,
+            beforePublish: expect.any(Function),
+            workspace: scheduledWorkspace,
+            origin: { type: 'automation' },
+            model: 'reasoning-pro',
+            reasoningEffort: 'high'
+        });
+        const task = createdTasks[0];
+        await task.hooks.noticeBeforeTaskStart({ task });
+        const [context] = task.appendInternalUserMessage.mock.calls[0];
+        expect(context).toContain(title);
+        expect(context).not.toContain('检查新闻并生成报告');
+        expect(context).toContain('"opendesk_run_summary"');
+    });
+
+    test('empty instructions use the title, empty tasks do not run', async () => {
+        await execute('empty', '', '  ', undefined);
+        await execute('daily', '每日新闻', ' ', undefined);
+        expect(dispatchPromptToAgent).toHaveBeenCalledTimes(1);
+        expect(dispatchPromptToAgent.mock.calls[0][2]).toBe('每日新闻');
     });
 
     test('channel delivery retains the plan title and registers the created conversation', async () => {
@@ -158,50 +208,66 @@ describe('TodoMgr execution conversation names', () => {
             recipientId: 'recipient-1'
         };
 
-        await application.triggerTodoTask('todo-1', '每日 AI 新闻', '汇总新闻', undefined, deliver);
+        // 渠道按已提交的用户消息记录本轮出口，beforePublish 时还没有消息。
+        markSkipUserEcho.mockImplementationOnce((task) => createdTasks.includes(task));
+        await execute('todo-1', '每日 AI 新闻', '汇总新闻', undefined, deliver);
 
         expect(dispatchPromptToAgent.mock.calls[0][3]).toMatchObject({
             taskName: '每日 AI 新闻',
-            origin: deliver,
+            origin: { type: 'automation', delivery: deliver },
             workspace: '/default-workspace'
         });
         expect(markSkipUserEcho).toHaveBeenCalledWith(createdTasks[0]);
-        expect(createdTasks[0].waitUntilFinished).toHaveBeenCalledTimes(1);
+        expect(markSkipUserEcho).toHaveReturnedWith(true);
+
         expect(registerTaskForParticipant).toHaveBeenCalledWith('execution-1', deliver, '每日 AI 新闻');
     });
 
-    test('immediate execution passes the stored plan title through the worker', async () => {
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opendesk-todomgr-task-naming-'));
-        const worker = new TodoMgrWorker('todomgr', tempDir);
-        const todo = {
-            id: 'todo-manual',
-            title: '手动执行也使用计划名称',
-            content: '立即生成日报',
-            enabled: true,
-            trigger: { type: 'cron', cronExpression: '0 9 * * *', timezone: 'Asia/Shanghai' }
-        };
-        (worker as any).globalTodos = [todo];
-        (worker as any).globalTodosPath = path.join(tempDir, 'global_todos.json');
-        const executions: Promise<void>[] = [];
-        jest.spyOn(worker as any, 'callApp').mockImplementation((method: string, ...args: any[]) => {
-            expect(method).toBe('triggerTodoTask');
-            executions.push((application.triggerTodoTask as (...args: any[]) => Promise<void>)(...args));
-        });
-        jest.spyOn(application, 'callWorker').mockImplementation(async (method, ...args) => {
-            expect(method).toBe('triggerGlobalTodoNow');
-            return worker.triggerGlobalTodoNow(args[0]);
-        });
+    test.each([undefined, 'user', 'system', 'paused'] as const)(
+        'manual run records first outcome (%s)',
+        async (reason) => {
+            scenario = reason ?? 'followUp';
+            const worker = new TodoMgrWorker('todomgr', tempDir);
+            const todo = { id: 'todo', title: '日报', content: '汇总', trigger: { type: 'event' } };
+            (worker as any).globalTodos = [todo];
+            jest.spyOn(worker, 'callAppWithResponse').mockImplementation(async (_, ...args) => {
+                await (application.triggerTodoTask as (...args: any[]) => Promise<void>)(...args);
+                return undefined as never;
+            });
+            jest.spyOn(application, 'callWorker').mockImplementation(async (_, id) => ({
+                status: 'ok',
+                data: await worker.triggerGlobalTodoNow(id)
+            }));
+            const triggerId = await application.triggerGlobalTodoNowFromUI(todo.id);
+            expect(triggerId).toMatch(/^manual:/);
+            const status = reason === 'user' ? 'stopped' : reason ? 'failed' : 'succeeded';
+            const outcome = await done.promise;
+            expect(outcome).toMatchObject({ triggerId, taskId: createdTasks[0].task_id, status });
+            for (const key of ['workspace', 'sourceTitle', 'changed', 'stopped', 'owner']) {
+                expect(outcome).not.toHaveProperty(key);
+            }
+            if (!reason) expect(outcome.summary).toBe('First result');
+            expect(createdTasks[0].task_name).toBe(todo.title);
+        }
+    );
 
-        await application.triggerGlobalTodoNowFromUI(todo.id);
-        await Promise.all(executions);
-
-        expect(dispatchPromptToAgent).toHaveBeenCalledTimes(1);
-        expect(dispatchPromptToAgent.mock.calls[0][3].taskName).toBe(todo.title);
+    test('隔离工作空间无法创建时仍保留失败记录', async () => {
+        const id = path.basename(tempDir);
+        const conflict = path.join(os.tmpdir(), 'workspaces', 'job-' + id);
+        fs.mkdirSync(path.dirname(conflict), { recursive: true });
+        fs.writeFileSync(conflict, '');
+        try {
+            const run = await execute(id, '日报', '汇总', undefined, undefined, { type: 'isolated' });
+            expect(run.status).toBe('failed');
+            expect(run.taskId).toBeUndefined();
+        } finally {
+            fs.unlinkSync(conflict);
+        }
     });
 
     test('repeated executions always request new conversations with the same title', async () => {
-        await application.triggerTodoTask('todo-repeat', '每日 AI 新闻', '汇总新闻', undefined);
-        await application.triggerTodoTask('todo-repeat', '每日 AI 新闻', '汇总新闻', undefined);
+        await execute('todo-repeat', '每日 AI 新闻', '汇总新闻', undefined);
+        await execute('todo-repeat', '每日 AI 新闻', '汇总新闻', undefined);
 
         expect(dispatchPromptToAgent).toHaveBeenCalledTimes(2);
         for (const call of dispatchPromptToAgent.mock.calls) {
@@ -211,21 +277,21 @@ describe('TodoMgr execution conversation names', () => {
     });
 
     test('later executions receive the latest plan title without changing prior names', async () => {
-        await application.triggerTodoTask('todo-renamed', '原计划名称', '检查新闻', undefined);
-        await application.triggerTodoTask('todo-renamed', '新的计划名称', '检查新闻', undefined);
+        await execute('todo-renamed', '原计划名称', '检查新闻', undefined);
+        await execute('todo-renamed', '新的计划名称', '检查新闻', undefined);
 
         expect(createdTasks.map((task) => task.task_name)).toEqual(['原计划名称', '新的计划名称']);
     });
 
     test.each(['', ' \t\n '])('blank legacy titles fall back to normal naming: %j', async (title) => {
-        await application.triggerTodoTask('todo-blank', title, '检查新闻', undefined);
+        await execute('todo-blank', title, '检查新闻', undefined);
 
         expect(dispatchPromptToAgent).toHaveBeenCalledTimes(1);
         expect(dispatchPromptToAgent.mock.calls[0][3].taskName).toBeUndefined();
     });
 
     test('an unavailable model still inherits the plan title while using the default model', async () => {
-        await application.triggerTodoTask(
+        await execute(
             'todo-invalid-model',
             '日报',
             '生成报告',
@@ -244,7 +310,7 @@ describe('TodoMgr execution conversation names', () => {
     });
 
     test('passes a reasoning override through for execution-time capability validation', async () => {
-        await application.triggerTodoTask(
+        await execute(
             'todo-unsupported-reasoning',
             '日报',
             '生成报告',

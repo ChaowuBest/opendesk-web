@@ -98,7 +98,7 @@ describe('automation task timezones', () => {
             timezone: 'Asia/Shanghai',
             recurrence: { mode: 'daily', time: '10:00' }
         });
-        const callApp = jest.spyOn(worker as any, 'callApp').mockImplementation(() => {});
+        const callApp = jest.spyOn(worker as any, 'callAppWithResponse').mockImplementation(async () => {});
         jest.setSystemTime(new Date('2026-03-08T01:00:00Z'));
         await (worker as any).cronJobs.get(todo.id).trigger();
         expect(callApp).not.toHaveBeenCalled();

@@ -18,12 +18,13 @@ import { getTaskTodosForDisplay, setTaskTodos, type TaskTodo } from '../../aiker
 import type { TaskState } from '../../aikernel/states/tasks';
 import { escapeHtml } from '../../../common/utils/escape.js';
 import { t } from './locale/index.js';
+import { t as appText } from '../../../locale/index.js';
 import { type TodoMgrApplication } from './app';
 import { describeLegacyRecurrence, describeTodoRecurrence } from './recurrence-description.js';
 import { getRecurrenceValidationMessage } from './recurrence-validation.js';
 import chalk from 'chalk';
 import path from 'path';
-import type { Participant } from '../../aikernel/types/index.js';
+import { getDeliveryTarget, type Participant } from '../../aikernel/types/participant.js';
 import type { TodoWorkspaceConfig } from './common.js';
 import { REASONING_EFFORT_VALUES } from '../../aikernel/types/reasoning.js';
 import { formatDateTimeInTimezone, getSystemTimezone, isValidTimezone } from './timezone.js';
@@ -194,17 +195,12 @@ const ChannelDeliverSchema = z.object({
     type: z.literal('channel').optional().describe('投递目标类型，当前仅支持 channel，可省略'),
     channel: z.string().min(1).describe('渠道 ID，如 feishu、weixin'),
     accountId: z.string().min(1).describe('渠道账号 ID'),
-    recipientId: z.string().min(1).describe('接收方 ID，私聊为 senderId，群聊为 groupId')
+    recipientId: z.string().min(1).describe('接收方 ID，私聊为 senderId，群聊为 groupId'),
+    chatType: z.enum(['direct', 'group']).optional()
 });
 
 function normalizeDeliverField(deliver?: z.output<typeof ChannelDeliverSchema>): Participant | undefined {
-    if (!deliver) return undefined;
-    return {
-        type: 'channel',
-        channel: deliver.channel,
-        accountId: deliver.accountId,
-        recipientId: deliver.recipientId
-    };
+    return deliver && { ...deliver, type: 'channel' };
 }
 
 function normalizeWorkspaceField(workspace?: string): TodoWorkspaceConfig | undefined {
@@ -324,11 +320,10 @@ function renderTodoCardHtml(actionLabel: string, args: any, toolcall: ToolCall, 
     const title = args?.['title'] || '';
     const content = args?.['content'] || '';
     const trigger = args?.['trigger'];
-    const isEnabled = args?.['enabled'] !== false;
+    let isEnabled = args?.['enabled'] !== false;
 
     const triggerType = trigger?.type || 'scheduled';
     const tCfg = TRIGGER_ICON_CONFIG[triggerType] || TRIGGER_ICON_CONFIG.scheduled;
-    const sCfg = getStatusBadge(isEnabled);
     const triggerDesc = formatTriggerDisplay(trigger, cronTimezoneFallback);
 
     const isRunning = toolcall.status === 'running';
@@ -339,12 +334,19 @@ function renderTodoCardHtml(actionLabel: string, args: any, toolcall: ToolCall, 
     if (isSuccess && toolcall.result) {
         try {
             const result = JSON.parse(toolcall.result);
+            isEnabled = result.todo?.enabled ?? isEnabled;
+            const configId = result.todo?.trigger && typeof result.id === 'string' ? result.id : undefined;
+            const status =
+                result.id && !configId
+                    ? t('tool.card.successWithId', { id: String(result.id).slice(0, 16) })
+                    : t('tool.card.success');
+            const config = configId
+                ? `<button type="button" data-automation-config="${escapeHtml(configId)}" style="display:inline-flex;align-items:center;gap:5px;margin-left:auto;cursor:pointer;">
+                    ${escapeHtml(appText('renderer.automation.config'))}<i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                </button>`
+                : '';
             resultHtml = `<div style="display:flex;align-items:center;gap:5px;margin-top:10px;padding:8px 10px;background:#F0FDF4;border-radius:8px;font-size:12px;color:#16A34A;">
-                <i class="fas fa-check-circle"></i> ${
-                    result.id
-                        ? escapeHtml(t('tool.card.successWithId', { id: String(result.id).slice(0, 16) }))
-                        : escapeHtml(t('tool.card.success'))
-                }
+                <i class="fas fa-check-circle"></i> ${escapeHtml(status)}${config}
             </div>`;
         } catch {
             resultHtml = `<div style="margin-top:10px;padding:8px 10px;background:#F0FDF4;border-radius:8px;font-size:12px;color:#16A34A;"><i class="fas fa-check-circle"></i> ${escapeHtml(t('tool.card.success'))}</div>`;
@@ -353,6 +355,7 @@ function renderTodoCardHtml(actionLabel: string, args: any, toolcall: ToolCall, 
         resultHtml = `<div style="margin-top:10px;padding:8px 10px;background:#FEF2F2;border-radius:8px;font-size:12px;color:#DC2626;"><i class="fas fa-circle-xmark"></i> ${escapeHtml(String(toolcall.result).slice(0, 120))}</div>`;
     }
 
+    const sCfg = getStatusBadge(isEnabled);
     return `<div style="padding:0;margin:6px 0;">
         <div style="border:1px solid #EBEBEB;border-radius:12px;overflow:hidden;background:#fff;">
             <div style="padding:12px 14px;">
@@ -725,7 +728,7 @@ export class AddGlobalTodoTool extends BaseTool<typeof AddGlobalTodoArgsSchema> 
 
         const explicitDeliver = normalizeDeliverField(args.deliver);
         // 未显式指定 deliver 时，从当前任务的 origin 继承（如飞书发起的会话，待办也投递到飞书）
-        const deliver = explicitDeliver ?? taskState?.origin;
+        const deliver = explicitDeliver ?? getDeliveryTarget(taskState?.origin);
         const workspace = normalizeWorkspaceField(args.workspace);
 
         const result = await this.todoMgrApp.callWorker(
@@ -820,10 +823,7 @@ export class UpdateGlobalTodoTool extends BaseTool<typeof UpdateGlobalTodoArgsSc
         }).render(width);
     }
 
-    private async handleExecute(
-        args: z.output<typeof UpdateGlobalTodoArgsSchema>,
-        taskState?: TaskState
-    ): Promise<string> {
+    private async handleExecute(args: z.output<typeof UpdateGlobalTodoArgsSchema>): Promise<string> {
         const {
             trigger,
             removeTrigger,
@@ -844,9 +844,6 @@ export class UpdateGlobalTodoTool extends BaseTool<typeof UpdateGlobalTodoArgsSc
             updateArgs.removeDeliver = true;
         } else if (deliver !== undefined) {
             updateArgs.deliver = normalizeDeliverField(deliver);
-        } else if (taskState?.origin) {
-            // 保留旧行为：从渠道会话中更新待办时，默认继承当前会话作为投递目标。
-            updateArgs.deliver = taskState.origin;
         }
         if (removeWorkspace) {
             updateArgs.removeWorkspace = true;
@@ -909,7 +906,8 @@ export class ListGlobalTodoDeliverTargetsTool extends BaseTool<typeof ListGlobal
                     type: 'channel',
                     channel: channel.channelId,
                     accountId: channel.accountId,
-                    recipientId: recipient.recipientId
+                    recipientId: recipient.recipientId,
+                    chatType: recipient.chatType
                 };
                 lines.push(`  - ${recipient.displayName} (${chatType}) deliver=${JSON.stringify(deliver)}`);
             }
@@ -1041,9 +1039,8 @@ export class DeleteGlobalTodoTool extends BaseTool<typeof DeleteGlobalTodoArgsSc
     }
 
     private async handleExecute(args: z.output<typeof DeleteGlobalTodoArgsSchema>): Promise<string> {
-        const result = await this.todoMgrApp.callWorker('deleteGlobalTodo', args.id);
-        const todo = result?.data ?? result;
-        return JSON.stringify({ success: true, id: args.id, deletedTodo: todo });
+        const { deletedTodo } = await this.todoMgrApp.deleteScheduledAutomation(args.id);
+        return JSON.stringify({ success: true, id: args.id, deletedTodo });
     }
 }
 

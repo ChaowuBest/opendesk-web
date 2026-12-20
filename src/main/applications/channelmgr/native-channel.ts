@@ -265,14 +265,15 @@ export class NativeChannelAdapter implements ChannelPlugin {
 
     // ── outbound adapter ──────────────────────────────────────────────────────
 
-    private resolveTarget(to: string): { chatType: 'direct' | 'group'; groupId?: string } {
+    private resolveTarget(to: string, chatType?: 'direct' | 'group') {
+        if (chatType) return { chatType, groupId: chatType === 'group' ? to : undefined };
         return this.targetTypes.get(to) ?? { chatType: 'direct' };
     }
 
     outbound = {
         deliveryMode: 'direct' as const,
         sendText: async (ctx: any) => {
-            const target = this.resolveTarget(ctx.to);
+            const target = this.resolveTarget(ctx.to, ctx.chatType);
             await this.channel.sendOutboundMessage({
                 to: { chatType: target.chatType, recipientId: ctx.to, groupId: target.groupId },
                 accountId: ctx.accountId,
@@ -280,7 +281,7 @@ export class NativeChannelAdapter implements ChannelPlugin {
             });
         },
         sendMedia: async (ctx: any) => {
-            const target = this.resolveTarget(ctx.to);
+            const target = this.resolveTarget(ctx.to, ctx.chatType);
             const mediaUrl = ctx.mediaUrl || ctx.mediaUrls?.[0];
             if (!mediaUrl) return;
             await this.channel.sendOutboundMessage({

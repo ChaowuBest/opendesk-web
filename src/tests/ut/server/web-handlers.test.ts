@@ -418,6 +418,11 @@ describe('WebServerChannel disconnect & web core handlers', () => {
         );
         expect(missingJsonRes).toEqual({ status: 'error', message: 'task missing-task not found' });
 
+        task.internal = true;
+        task.task_name = '[记忆更新] 长期记忆';
+        await clientChannel.invoke('taskManager:renameTask', taskId, 'Review');
+        expect(task.origin).toEqual({ type: 'automation' });
+
         // Closing the client WebSocket automatically cleans up task and taskList subscribers
         serverSocket.close();
         expect(task.subscribers.some((sub) => sub.subscription_id === taskSub.data)).toBe(false);
@@ -1111,8 +1116,13 @@ describe('WebServerChannel disconnect & web core handlers', () => {
         await clientChannel.invoke('taskManager:unsubscribeTaskUpdate', taskId, subId);
         expect(task._fullyLoaded).toBe(false);
 
-        serverSocket.close();
+        const cached = await clientChannel.invoke<{ data: string }>('taskManager:subscribeTaskUpdate', taskId, true);
         taskManagerState.removeTask(taskId);
+        await expect(clientChannel.invoke('taskManager:unsubscribeTaskUpdate', taskId, cached.data)).resolves.toEqual({
+            status: 'ok',
+            data: false
+        });
+        serverSocket.close();
         await taskManagerState.flushAllPendingSaves();
     });
 });

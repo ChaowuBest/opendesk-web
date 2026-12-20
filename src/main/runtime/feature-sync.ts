@@ -16,6 +16,8 @@ import { registerMemoryReviewHook, unregisterMemoryReviewHook } from '../aikerne
 import { FactorialMemoryStore } from '../aikernel/memory/store.js';
 import { GlobalState } from '../aikernel/states/global.js';
 import type { TaskState } from '../aikernel/states/tasks.js';
+import { ApplicationRegistry } from '../applications/registry.js';
+import type { TodoMgrApplication } from '../applications/todomgr/app.js';
 import { Setting } from '../utils/setting.js';
 
 /**
@@ -64,7 +66,11 @@ export function createFeatureSyncController(options: FeatureSyncOptions = {}): F
         }
         registerMemoryReviewHook({
             taskManagerState: GlobalState.getInstance().taskManagerState,
-            initializeReviewTask: initializeMemoryReviewTask
+            initializeReviewTask: initializeMemoryReviewTask,
+            onReviewFinished(task) {
+                const todo = ApplicationRegistry.getApplication('todomgr') as TodoMgrApplication | undefined;
+                return todo?.recordMemoryReviewRun(task);
+            }
         });
         stopMemoryCleanupSchedulerFn ??= startMemoryCleanupScheduler(() =>
             FactorialMemoryStore.getInstance(getWorkspace()).cleanupStaleMemories()

@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, afterEach, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
+import { conversationOptions } from '../../../main/applications/todomgr/renderer/conversation.js';
 import { taskInitialSubmissions } from '../../../renderer/utils/task-initial-submissions.js';
 
 const realTimerGlobals = {
@@ -484,6 +485,30 @@ describe('task-view streaming history sync (copy/export source)', () => {
 
         await view._handleCopyMessage('copy-assistant');
         expect(writeText).toHaveBeenCalledWith('最终回复内容');
+    });
+
+    test('同轮引导和内部续答仍隐藏摘要，追问保留原文', async () => {
+        Object.assign(view, conversationOptions({ id: 'test', automationId: 'daily' }));
+        const tail = '{"opendesk_run_summary":"摘要"}';
+        const prompt = { type: 'user', task_status: 'running', last_part: textPart('输入'), isLastPart: true };
+        const answer = { type: 'assistant_replace', task_status: 'stopped', parts: [textPart('正文\n' + tail)] };
+        receive({ ...prompt, message_id: 'u' });
+        receive({ ...answer, message_id: 'a' });
+        receive({ ...prompt, message_id: 's', metadata: { origin: { reason: 'steer' } } });
+        receive({ ...answer, message_id: 'b', parts: [textPart('  开头'), textPart('正文  '), textPart(tail)] });
+        const result = view.querySelector('#message-content-b .od-final-result');
+        expect(result.textContent).toMatch(/开头\s*正文/);
+        expect(result.textContent).not.toContain(tail);
+        await view._handleCopyMessage('b');
+        expect(writeText).toHaveBeenLastCalledWith('  开头\n正文  ');
+        view._historyMessages.push({ role: 'user', internal: true, content: [] });
+        receive({ ...answer, message_id: 'continued' });
+        await view._handleCopyMessage('continued');
+        expect(writeText).toHaveBeenLastCalledWith('正文');
+        receive({ ...prompt, message_id: 'follow' });
+        receive({ ...answer, message_id: 'c' });
+        await view._handleCopyMessage('c');
+        expect(writeText).toHaveBeenLastCalledWith('正文\n' + tail);
     });
 
     test('exported HTML includes the turn that just finished', () => {

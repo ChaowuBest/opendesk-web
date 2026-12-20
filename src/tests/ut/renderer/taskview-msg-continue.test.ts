@@ -1,3 +1,4 @@
+import { conversationOptions } from '../../../main/applications/todomgr/renderer/conversation.js';
 import { afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
 import { confirmModalMockShim } from '../../confirmModalMock.js';
@@ -152,6 +153,15 @@ describe('task-view 消息菜单的继续对话动作', () => {
 
     const actionSeq = (root: any) =>
         Array.from(root.querySelectorAll('[data-action]')).map((el: any) => el.dataset.action);
+
+    test('自动化回复不提供分支对话', () => {
+        const view = createTaskView();
+        Object.assign(view, conversationOptions({ id: 'run', automationId: 'daily' }));
+        const metadata = { execution: { finishAt: Date.now() } };
+        const html = view.renderAssistantMessage({ message_id: 'a', metadata, content: [] });
+        expect(html).toContain('data-action="copy"');
+        expect(html).not.toContain('data-action="fork"');
+    });
 
     test('助手消息在"重新生成"之后追加"从这里继续对话"', () => {
         const taskView = createTaskView();

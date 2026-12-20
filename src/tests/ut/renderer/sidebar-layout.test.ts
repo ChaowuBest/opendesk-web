@@ -37,6 +37,28 @@ describe('desktop sidebar layout', () => {
         (window as any).settingAPI = undefined;
     });
 
+    test('automation switches to a compact rail and a dismissible drawer without overwriting the desktop preference', async () => {
+        const { initializeSidebarLayout } = await import('../../../renderer/sidebarLayout.js');
+        document.body.insertAdjacentHTML('beforeend', '<button id="automation-menu"></button>');
+        const splitter = document.querySelector('splitter-widget')!;
+        const controller = initializeSidebarLayout();
+        Object.assign(window, { innerWidth: 900 });
+        window.dispatchEvent(new CustomEvent('od-view-changed', { detail: { appBundle: 'todomgr' } }));
+        expect(splitter.hasAttribute('collapsed')).toBe(true);
+        Object.assign(window, { innerWidth: 736 });
+        window.dispatchEvent(new Event('resize'));
+        expect(splitter.hasAttribute('automation-drawer')).toBe(true);
+        document.getElementById('automation-menu')!.click();
+        expect(splitter.hasAttribute('drawer-open')).toBe(true);
+        document.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
+        expect(splitter.hasAttribute('drawer-open')).toBe(false);
+        window.dispatchEvent(new CustomEvent('od-view-changed', { detail: { view: 'home' } }));
+        expect(splitter.hasAttribute('automation-drawer')).toBe(false);
+        expect(splitter.hasAttribute('collapsed')).toBe(false);
+        expect(setStoredCollapsedState).not.toHaveBeenCalled();
+        controller?.destroy();
+    });
+
     test('collapses from the sidebar request and expands from the rail button', async () => {
         jest.useFakeTimers();
         const { initializeSidebarLayout } = await import('../../../renderer/sidebarLayout.js');
