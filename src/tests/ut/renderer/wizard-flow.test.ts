@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
+import { withAccountPack } from './helpers/account-pack.js';
 import { choose, mockModelAPI, settle } from './helpers/model-form.js';
 
 describe('setup wizard flow', () => {
@@ -138,48 +139,12 @@ describe('setup wizard flow', () => {
         }
 
         async function withDelayedLanguagePack(check: (wizard: HTMLElement, loadPack: () => void) => void) {
-            const bridge = window as any;
-            const api = bridge.settingAPI;
-            const unsubscribe = jest.fn();
-            let refresh!: () => void;
-            let snapshot: object | null = null;
-            bridge.localeAPI = {
-                getLocalePacks: () => snapshot,
-                onLocalePacksChanged: (callback: () => void) => {
-                    refresh = callback;
-                    return unsubscribe;
-                }
-            };
-            bridge.settingAPI = {
-                getProviderTemplates: async () => [],
-                loadSettingObject: async () => ({
-                    locale: 'fr-FR',
-                    debug: { experimental_features: { account: true } }
-                })
-            };
-            const wizard = document.createElement('setup-wizard');
-            try {
+            await withAccountPack(async (loadPack) => {
+                const wizard = document.createElement('setup-wizard');
                 document.body.appendChild(wizard);
                 await settle();
-                check(wizard, () => {
-                    snapshot = {
-                        availableLocales: ['en-US', 'zh-CN', 'fr-FR'],
-                        incrementsByTag: {
-                            'fr-FR': {
-                                'renderer.account.errors.backendUnavailable': 'Service de compte indisponible',
-                                'renderer.wizard.loginRequired': 'Veuillez remplir les champs obligatoires'
-                            }
-                        },
-                        fallbackByTag: { 'fr-FR': 'en-US' }
-                    };
-                    refresh();
-                });
-            } finally {
-                wizard.remove();
-                bridge.settingAPI = api;
-                delete bridge.localeAPI;
-            }
-            expect(unsubscribe).toHaveBeenCalledTimes(1);
+                check(wizard, loadPack);
+            });
         }
 
         test('refreshes field labels and validation without losing custom login inputs', async () => {

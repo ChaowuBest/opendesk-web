@@ -332,7 +332,7 @@ describe('MCP server configuration management tools', () => {
                 }
             ]
         }));
-        const app = createMcpApp({ callWorker });
+        const app = { callWorker, getWorkerServerStates: McpMgrApplication.prototype.getWorkerServerStates };
         const tool = new ListMcpServersTool(app);
 
         const result = await tool.execute({});

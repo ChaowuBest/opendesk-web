@@ -29,7 +29,13 @@ import {
     formatPluginInstallException
 } from '../pluginmgr/index.js';
 import type { Participant } from '../../aikernel/types/index.js';
-import type { ChannelPlugin, ChannelAccountStatus, ChannelGatewayContext, InboundChannelMessage } from './types.js';
+import type {
+    ChannelPlugin,
+    ChannelAccountStatus,
+    ChannelGatewayAdapter,
+    ChannelGatewayContext,
+    InboundChannelMessage
+} from './types.js';
 import { recordContact, getContacts } from './contacts.js';
 import { ChannelMessageRouter, extractChannelReply, type ChannelReply, type ChannelSessionRef } from './router.js';
 import { ChannelTaskRetryNotifier, type ChannelRetryNoticeInfo } from './task-retry-notifier.js';
@@ -125,6 +131,14 @@ function channelSessionKey(session: ChannelSessionRef): string {
 }
 
 export type ChannelStateChangeCallback = (states: ChannelRuntimeState[]) => void;
+
+type QrLoginGateway = Required<Pick<ChannelGatewayAdapter, 'loginWithQrStart' | 'loginWithQrWait'>>;
+
+function supportsQrLogin(channel: ChannelPlugin): channel is ChannelPlugin & { gateway: QrLoginGateway } {
+    // 原生 channel 的 gateway 方法恒存在，qr 支持必须看 channel 真实能力
+    if (channel instanceof NativeChannelAdapter) return channel.supportQrLogin();
+    return Boolean(channel.gateway?.loginWithQrStart && channel.gateway.loginWithQrWait);
+}
 
 export interface LoginResult {
     phase: 'success' | 'error';
@@ -1019,16 +1033,10 @@ export class ChannelMgrApplication extends BaseApplication {
 
     /** 获取某渠道支持的登录方式。 */
     getChannelLoginModes(channelId: string): { qr: boolean; params: boolean } {
-        const entry = this.findChannelPlugin(channelId);
-        if (!entry) return { qr: false, params: false };
-        const cp = entry.channelPlugin;
-        const native = isNativeChannelEntry(entry)
-            ? (entry.channelPlugin as unknown as NativeChannelAdapter)
-            : undefined;
+        const cp = this.findChannelPlugin(channelId)?.channelPlugin;
         return {
-            // 原生 channel 的 gateway 方法恒存在，qr 支持必须看 channel 真实能力
-            qr: native ? native.supportQrLogin() : Boolean(cp.gateway?.loginWithQrStart && cp.gateway?.loginWithQrWait),
-            params: Boolean(native?.supportParamsLogin())
+            qr: !!cp && supportsQrLogin(cp),
+            params: cp instanceof NativeChannelAdapter && cp.supportParamsLogin()
         };
     }
 
@@ -1103,7 +1111,7 @@ export class ChannelMgrApplication extends BaseApplication {
         const entry = this.findChannelPlugin(channelId);
         if (!entry) return fail(tLocal('card.channelNotFound', { channel: channelId }));
         const cp = entry.channelPlugin;
-        if (!cp.gateway?.loginWithQrStart || !cp.gateway?.loginWithQrWait) {
+        if (!supportsQrLogin(cp)) {
             return fail(tLocal('card.qrUnsupported', { channel: this.getChannelDisplayName(channelId) }));
         }
         try {
@@ -1489,18 +1497,14 @@ export class ChannelMgrApplication extends BaseApplication {
 
         const cp = entry.channelPlugin;
 
-        if (
-            !cp.gateway?.loginWithQrStart ||
-            !cp.gateway?.loginWithQrWait ||
-            (cp instanceof NativeChannelAdapter && !cp.supportQrLogin())
-        ) {
+        if (!supportsQrLogin(cp)) {
             return {
                 phase: 'error',
                 error: tLocal('card.qrUnsupported', { channel: this.getChannelDisplayName(channelId) })
             };
         }
         logger.info(`[loginChannel] using gateway loginWithQr for ${channelId}`);
-        const loginResult = await this.loginWithQrGateway(cp, channelId, accountId, result);
+        const loginResult = await this.loginWithQrGateway(cp.gateway, channelId, accountId, result);
 
         // 登录成功后自动重启该渠道的 gateway 连接，使消息收发立即生效
         if (loginResult.phase === 'success') {
@@ -1519,7 +1523,7 @@ export class ChannelMgrApplication extends BaseApplication {
      * 启动后立即推送 QR 状态，轮询等待扫码完成。
      */
     private async loginWithQrGateway(
-        cp: ChannelPlugin,
+        gateway: QrLoginGateway,
         channelId: string,
         accountId: string,
         result?: ToolResult
@@ -1537,7 +1541,7 @@ export class ChannelMgrApplication extends BaseApplication {
 
         // Step 1: 启动，获取 QR 码
         logger.info(`[loginChannel:${channelId}] Step 1: loginWithQrStart`);
-        const startResult = await cp.gateway!.loginWithQrStart!({
+        const startResult = await gateway.loginWithQrStart({
             accountId,
             force: false,
             timeoutMs: 60_000,
@@ -1568,7 +1572,7 @@ export class ChannelMgrApplication extends BaseApplication {
         await new Promise((resolve) => setImmediate(resolve));
 
         // Step 2: 轮询等待扫码完成
-        const waitResult = await cp.gateway!.loginWithQrWait!({
+        const waitResult = await gateway.loginWithQrWait({
             accountId,
             sessionKey: startResult.sessionKey,
             timeoutMs: 480_000
