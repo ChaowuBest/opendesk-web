@@ -14,15 +14,16 @@ import { normalizeProviderType, providerTypeOptions, type ProviderType } from '.
 import { escapeHtml } from '../../common/utils/escape.js';
 import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from './dropdown-select.js';
 import { createModelSelect } from '../utils/model-select.js';
-import { createRendererTranslator, resolveRendererLocale } from '../locale.ts';
+import { createRendererTranslator, onLocalePacksChanged } from '../locale.js';
 import { showInfoModal } from './confirmModal.ts';
 import { notifySettingSideEffectFailures } from '../utils/setting-side-effect-notice.ts';
 import { isAccountFeatureEnabled } from '../utils/account-feature-visibility.js';
 import type { PluginAuthLoginState } from '../../../packages/plugin-sdk/src/index.js';
 import {
+    createAccountTextResolver,
+    describeAccountError,
     formatAccountLoginError,
     getAccountApi,
-    resolveLocalizedText,
     runAccountLoginFlow,
     splitLoginMethods,
     type AccountApi,
@@ -105,13 +106,12 @@ class SetupWizard extends HTMLElement {
     private modelAuthCopyPendingCode: string | null = null;
     private currentData: LoadedSettingObject | null = null;
     private _verifying = false;
-    private locale = resolveRendererLocale();
+    private resolveText = createAccountTextResolver();
+    private unsubscribePacks?: () => void;
     private t = createRendererTranslator();
     // 企业账号：先输入服务器地址，再进入登录表单
     private enterpriseBaseUrlStep = true;
     // 账号登录表单状态
-    private loginUsername = '';
-    private loginPassword = '';
     private loginMethods: AccountLoginMethod[] = [];
     private loginMethodLoading = false;
     private loginMethodsLoaded = false;
@@ -119,7 +119,7 @@ class SetupWizard extends HTMLElement {
     private loginMethodsGeneration = 0;
     private activeLoginFlowId: string | null = null;
     private loginBusy = false;
-    private loginError: string | null = null;
+    private loginError: (() => string) | null = null;
     private loginBrowserUrl: string | null = null;
     private enterpriseBaseUrlDraft = '';
     // 个性化设置
@@ -127,20 +127,18 @@ class SetupWizard extends HTMLElement {
     private memoryEnabled = true;
 
     async connectedCallback(): Promise<void> {
+        this.unsubscribePacks = onLocalePacksChanged(() => {
+            if (this.stepKey === 'account' && !this.loginMethodLoading && !this.loginBusy) {
+                this._render();
+                this._bindEvents();
+            }
+        });
         this.providerTemplates = await window.settingAPI.getProviderTemplates();
         this.currentData = await window.settingAPI.loadSettingObject();
         await this._refreshModelAuthProviders();
         this.modelConfigTab = this.modelAuthProviders.length > 0 ? 'oauth' : 'apiKey';
-        try {
-            const settingAPI = (window as any).settingAPI;
-            if (settingAPI?.loadSettingObject) {
-                const setting = await settingAPI.loadSettingObject();
-                this.locale = resolveRendererLocale(setting);
-                this.t = createRendererTranslator(setting);
-            }
-        } catch {
-            // 使用默认语言
-        }
+        this.resolveText = createAccountTextResolver(this.currentData);
+        this.t = createRendererTranslator(this.currentData);
         const gui = this._readGuiConfig();
         this.outputMode = gui.output_mode;
         this.memoryEnabled = gui.memory_enabled;
@@ -153,6 +151,8 @@ class SetupWizard extends HTMLElement {
     }
 
     disconnectedCallback(): void {
+        this.unsubscribePacks?.();
+        this.unsubscribePacks = undefined;
         this._clearModelAuthPoll();
         const flowId = this.modelAuthFlowId;
         this.modelAuthFlowId = null;
@@ -318,6 +318,17 @@ class SetupWizard extends HTMLElement {
         }">${escapeHtml(label)}</button>`;
     }
 
+    private _loginFieldValue(id: string): string {
+        return this.querySelector<HTMLInputElement>(`[data-login-field="${id}"]`)?.value ?? '';
+    }
+
+    private _renderAccountResult(unavailable = false): string {
+        const message = this.loginError?.() ?? (unavailable ? this.t('renderer.wizard.accountServiceUnavailable') : '');
+        return message
+            ? `<div id="wizard-account-result" class="wiz-verify wiz-verify-error"><i class="fas fa-circle-exclamation"></i>${escapeHtml(message)}</div>`
+            : `<div id="wizard-account-result" class="wiz-verify" hidden></div>`;
+    }
+
     /** 账号登录表单本体（不含步骤标题与卡片外壳），企业账号先填服务器地址。 */
     private _renderAccountLogin(kind: 'personal' | 'enterprise'): string {
         const isEnterprise = kind === 'enterprise';
@@ -332,7 +343,7 @@ class SetupWizard extends HTMLElement {
                     this.enterpriseBaseUrlDraft
                 )}">
             </div>
-            <div id="wizard-account-result" class="wiz-verify" hidden></div>
+            ${this._renderAccountResult()}
             `;
         }
 
@@ -341,17 +352,13 @@ class SetupWizard extends HTMLElement {
             passwordMethod?.type === 'form'
                 ? passwordMethod.fields
                       .map((field) => {
-                          const value =
-                              field.id === 'username'
-                                  ? this.loginUsername
-                                  : field.id === 'password'
-                                    ? this.loginPassword
-                                    : '';
+                          // 重绘前从原表单读取，保留插件自定义字段和浏览器自动填充的值。
+                          const value = this._loginFieldValue(field.id);
                           const input = `<input data-login-field="${escapeHtml(field.id)}" type="${field.type}" class="${
                               field.type === 'password' ? 'wiz-ctl-input' : 'wiz-ctl'
                           }" autocomplete="${escapeHtml(field.autocomplete || 'off')}" ${
                               field.placeholder
-                                  ? `placeholder="${escapeHtml(resolveLocalizedText(field.placeholder, this.locale))}"`
+                                  ? `placeholder="${escapeHtml(this.resolveText(field.placeholder))}"`
                                   : ''
                           } value="${escapeHtml(value)}">`;
                           const control =
@@ -363,7 +370,7 @@ class SetupWizard extends HTMLElement {
                                     )}"><i class="fas fa-eye"></i></button></div>`
                                   : input;
                           return `<div class="wiz-field"><label class="wiz-label">${escapeHtml(
-                              resolveLocalizedText(field.label, this.locale)
+                              this.resolveText(field.label)
                           )}</label>${control}</div>`;
                       })
                       .join('')
@@ -372,15 +379,7 @@ class SetupWizard extends HTMLElement {
         const unavailable =
             !this.loginMethodLoading && this.loginMethodsLoaded && !passwordMethod && providerMethods.length === 0;
 
-        const result = this.loginError
-            ? `<div id="wizard-account-result" class="wiz-verify wiz-verify-error"><i class="fas fa-circle-exclamation"></i>${escapeHtml(
-                  this.loginError
-              )}</div>`
-            : unavailable
-              ? `<div id="wizard-account-result" class="wiz-verify wiz-verify-error"><i class="fas fa-circle-exclamation"></i>${escapeHtml(
-                    this.t('renderer.wizard.accountServiceUnavailable')
-                )}</div>`
-              : `<div id="wizard-account-result" class="wiz-verify" hidden></div>`;
+        const result = this._renderAccountResult(unavailable);
 
         const browserHint = this.loginBrowserUrl
             ? `<p class="wiz-desc">${escapeHtml(this.t('renderer.account.browserLoginHint'))}</p>
@@ -392,7 +391,7 @@ class SetupWizard extends HTMLElement {
         const providers = providerMethods.length
             ? `<div class="wiz-inline-actions">${providerMethods
                   .map((providerMethod) => {
-                      const provider = resolveLocalizedText(providerMethod.displayName, this.locale);
+                      const provider = this.resolveText(providerMethod.displayName);
                       const label = this.t('renderer.account.loginWithProvider', { provider });
                       return `<button class="wiz-btn wiz-btn-secondary" type="button" data-browser-method="${escapeHtml(
                           providerMethod.id
@@ -1156,7 +1155,10 @@ class SetupWizard extends HTMLElement {
         const step = this.stepKey;
         const hasPrev = this.currentStep > 1;
         const hostLabel = window.globalControlAPI?.getWizardReturnLabel?.();
-        const returnLabel = hostLabel === '返回设置' ? this.t('renderer.wizard.returnToSettings') : hostLabel || this.t('renderer.wizard.back');
+        const returnLabel =
+            hostLabel === '返回设置'
+                ? this.t('renderer.wizard.returnToSettings')
+                : hostLabel || this.t('renderer.wizard.back');
 
         const prevButton = hasPrev
             ? `<button id="wizard-prev-btn" class="wiz-btn-ghost" type="button"><i class="fas fa-arrow-left"></i>${escapeHtml(
@@ -1336,14 +1338,6 @@ class SetupWizard extends HTMLElement {
             })
         );
 
-        this.querySelectorAll<HTMLInputElement>('[data-login-field]').forEach((input) =>
-            input.addEventListener('input', (event) => {
-                const fieldId = input.dataset.loginField;
-                if (fieldId === 'username') this.loginUsername = (event.target as HTMLInputElement).value;
-                if (fieldId === 'password') this.loginPassword = (event.target as HTMLInputElement).value;
-            })
-        );
-
         this.querySelectorAll<HTMLButtonElement>('[data-browser-method]').forEach((button) =>
             button.addEventListener('click', () => {
                 void this._handleBrowserLogin(button.dataset.browserMethod ?? '');
@@ -1374,36 +1368,39 @@ class SetupWizard extends HTMLElement {
         return api;
     }
 
+    private _showAccountError(message: () => string): void {
+        this.loginError = message;
+        this._showResult(this.querySelector('#wizard-account-result'), 'error', message());
+    }
+
     private async _handleEnterpriseBaseUrlNext(): Promise<void> {
         const baseUrl = this.enterpriseBaseUrlDraft.trim();
-        const resultDiv = this.querySelector<HTMLElement>('#wizard-account-result');
         if (!baseUrl) {
-            this._showResult(resultDiv, 'error', this.t('renderer.wizard.enterpriseBaseUrlRequired'));
+            this._showAccountError(() => this.t('renderer.wizard.enterpriseBaseUrlRequired'));
             return;
         }
         try {
             await this.requireAccountApi().configure?.({ enterprise_base_url: baseUrl });
+            this.loginError = null;
             this.enterpriseBaseUrlStep = false;
             this._render();
             this._bindEvents();
             await this._loadLoginMethods('enterprise');
         } catch (error: unknown) {
-            const msg = error instanceof Error ? error.message : String(error);
-            this._showResult(resultDiv, 'error', msg);
+            this._showAccountError(() => describeAccountError(error, this.t));
         }
     }
 
     private async _handleAccountLogin(): Promise<void> {
         if (this.loginBusy) return;
         const method = splitLoginMethods(this.loginMethods).passwordMethod;
-        const resultDiv = this.querySelector<HTMLElement>('#wizard-account-result');
         if (!method || method.type !== 'form') return;
         const values: Record<string, string> = {};
         for (const field of method.fields) {
-            const value = this.querySelector<HTMLInputElement>(`[data-login-field="${field.id}"]`)?.value ?? '';
+            const value = this._loginFieldValue(field.id);
             values[field.id] = value;
             if (field.required && !value.trim()) {
-                this._showResult(resultDiv, 'error', this.t('renderer.wizard.loginRequired'));
+                this._showAccountError(() => this.t('renderer.wizard.loginRequired'));
                 return;
             }
         }
@@ -1432,6 +1429,7 @@ class SetupWizard extends HTMLElement {
                 kind,
                 method,
                 values,
+                resolveText: this.resolveText,
                 onStatus: (message) => {
                     if (message !== undefined) {
                         const target = this.querySelector<HTMLElement>('#wizard-account-result');
@@ -1456,7 +1454,7 @@ class SetupWizard extends HTMLElement {
         } catch (error: unknown) {
             this.activeLoginFlowId = null;
             this.loginBrowserUrl = null;
-            this.loginError = formatAccountLoginError(error, this.t, this.t('renderer.wizard.loginFailed'));
+            this.loginError = () => formatAccountLoginError(error, this.t, this.t('renderer.wizard.loginFailed'));
             this.loginBusy = false;
             this._render();
             this._bindEvents();
@@ -1478,7 +1476,7 @@ class SetupWizard extends HTMLElement {
             if (generation === this.loginMethodsGeneration) this.loginMethods = methods;
         } catch (error: unknown) {
             if (generation === this.loginMethodsGeneration) {
-                this.loginError = error instanceof Error ? error.message : String(error);
+                this.loginError = () => describeAccountError(error, this.t);
             }
         } finally {
             // 只有最新一次请求负责收尾渲染，旧请求的 loading/loaded 状态由它自己那份不再生效

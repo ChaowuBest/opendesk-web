@@ -3863,7 +3863,6 @@ class SkillMgrEntryWidget extends HTMLElement {
 
             let detailsHtml = '';
             if (r.details && r.details.length > 0) {
-                const imported = this._t('renderer.skill.metaImport.itemSuccess');
                 detailsHtml = `
                     <div class="bi-skill-list" style="max-height:240px;">
                         ${r.details
@@ -3872,7 +3871,7 @@ class SkillMgrEntryWidget extends HTMLElement {
                             <div class="bi-skill-item">
                                 <span class="bi-skill-type" style="background:${d.status === 'success' ? '#EBF9EE' : d.status === 'skipped' ? '#FFF8E6' : '#FDEBEB'};color:${d.status === 'success' ? '#4CAF6E' : d.status === 'skipped' ? '#E8935A' : '#E06060'};">${d.status === 'success' ? '✓' : d.status === 'skipped' ? '⊘' : '✕'}</span>
                                 <span class="bi-skill-name">${escapeHtml(d.skillName)}</span>
-                                <span class="bi-skill-path" style="color:${d.status === 'success' ? '#4CAF6E' : '#999'};">${escapeHtml(d.status === 'success' && imported.trim() ? imported : d.message)}</span>
+                                <span class="bi-skill-path" style="color:${d.status === 'success' ? '#4CAF6E' : '#999'};">${escapeHtml(d.message)}</span>
                             </div>`
                             )
                             .join('')}

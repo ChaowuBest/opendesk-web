@@ -136,6 +136,8 @@ export const zhCn: Record<string, string> = {
     'error.caseJsonBroken': '${case}/case.json 解析失败：${reason}',
     'error.illegalPath': '非法路径：${path}',
     'error.invalidZip': '无效或损坏的 ZIP 文件',
+    'error.unsupportedZipCompression': '不支持此 ZIP 压缩方式，请使用 Deflate 或不压缩的方式重新打包。',
+    'error.encryptedZip': '不支持加密的 ZIP 文件，请移除密码后重试。',
     'error.archiveIllegalPath': '压缩包包含非法路径：${path}',
     'error.agentModeMissing': '未找到可用的 Agent 模式',
     'error.caseSubmitFailed': '提交任务失败：${reason}',

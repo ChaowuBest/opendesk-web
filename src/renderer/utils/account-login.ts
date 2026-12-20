@@ -16,6 +16,7 @@
  * 账号面板与设置向导共享这里的类型与驱动，不再各自实现轮询状态机。
  */
 
+import { resolveRendererLocale } from '../locale.js';
 import {
     ACCOUNT_LOGIN_POLL_INTERVAL_MS,
     ACCOUNT_LOGIN_TIMEOUT_MS,
@@ -86,6 +87,11 @@ export function resolveLocalizedText(value: LocalizedText | undefined, locale?: 
     return resolveLocalizedTextWithLocale(value, locale ?? defaultRendererLocale());
 }
 
+// 语言包可能晚于设置到达，插件字段和界面翻译器要在同一次渲染中解析生效语言。
+export function createAccountTextResolver(setting?: LoadedSettingObject) {
+    return (value: LocalizedText | undefined) => resolveLocalizedText(value, resolveRendererLocale(setting));
+}
+
 /**
  * 按 /auth/methods 语义拆分登录方式：
  * - `passwordMethod` 为可选的用户名密码表单（最多一个）；
@@ -110,7 +116,8 @@ const resolveRendererErrorKey: AccountErrorKeyResolver = (name) =>
 
 /** 把宿主/插件抛出的错误转换为面向用户的本地化文案。 */
 export function describeAccountError(error: unknown, translate: Translator): string {
-    return describeAccountErrorWithKeys(error, translate, resolveRendererErrorKey);
+    const message = describeAccountErrorWithKeys(error, translate, resolveRendererErrorKey);
+    return message.trim() ? message : error instanceof Error ? error.message : String(error);
 }
 
 /** 统一 GUI 登录失败的展示形状：`<前缀>：<原因>`。 */

@@ -10,14 +10,14 @@
  */
 
 import { escapeHtml } from '../../common/utils/escape.js';
-import { createRendererTranslator, resolveRendererLocale } from '../locale.ts';
+import { createRendererTranslator, onLocalePacksChanged } from '../locale.js';
 import { isAccountFeatureEnabled } from '../utils/account-feature-visibility.ts';
 import {
     describeAccountError,
+    createAccountTextResolver,
     formatAccountLoginError,
     getAccountApi,
     runAccountLoginFlow,
-    resolveLocalizedText,
     splitLoginMethods,
     type AccountApi,
     type AccountLoginField,
@@ -43,7 +43,7 @@ class AccountPanel extends HTMLElement {
     private confirmLogout = false;
     private showPassword = false;
     private busy = false;
-    private error: string | null = null;
+    private error: (() => string) | null = null;
     private success: string | null = null;
     private enterpriseBaseUrl = '';
     private enterpriseBaseUrlDraft = '';
@@ -53,7 +53,8 @@ class AccountPanel extends HTMLElement {
     private loginStatusText: string | null = null;
     private loginBrowserUrl: string | null = null;
     private displayNameDraft = '';
-    private locale = resolveRendererLocale();
+    private resolveText = createAccountTextResolver();
+    private unsubscribePacks?: () => void;
     private t = createRendererTranslator();
     private unsubscribeSession: (() => void) | null = null;
 
@@ -66,10 +67,13 @@ class AccountPanel extends HTMLElement {
         this.render();
         document.addEventListener('click', this.handleOutsideClick);
         document.addEventListener('keydown', this.handleKeydown);
+        this.unsubscribePacks = onLocalePacksChanged(() => this.render());
         void this.initialize();
     }
 
     disconnectedCallback(): void {
+        this.unsubscribePacks?.();
+        this.unsubscribePacks = undefined;
         this.unsubscribeSession?.();
         this.unsubscribeSession = null;
         document.removeEventListener('click', this.handleOutsideClick);
@@ -100,7 +104,7 @@ class AccountPanel extends HTMLElement {
             const settingAPI = (window as any).settingAPI;
             if (settingAPI?.loadSettingObject) {
                 const setting = await settingAPI.loadSettingObject();
-                this.locale = resolveRendererLocale(setting);
+                this.resolveText = createAccountTextResolver(setting);
                 this.t = createRendererTranslator(setting);
                 this.featureEnabled = isAccountFeatureEnabled(setting);
             }
@@ -202,7 +206,7 @@ class AccountPanel extends HTMLElement {
     }
 
     private renderProviderButton(method: AccountLoginMethod): string {
-        const provider = resolveLocalizedText(method.displayName, this.locale);
+        const provider = this.resolveText(method.displayName);
         const label = this.t('renderer.account.loginWithProvider', { provider });
         return `<button class="btn btn-provider" type="button" data-browser-method="${escapeHtml(method.id)}" ${this.busy ? 'disabled' : ''}>${escapeHtml(label)}</button>`;
     }
@@ -226,7 +230,7 @@ class AccountPanel extends HTMLElement {
                 : input;
         return `
             <div class="field">
-                <label for="${inputId}">${escapeHtml(resolveLocalizedText(field.label, this.locale))}</label>
+                <label for="${inputId}">${escapeHtml(this.resolveText(field.label))}</label>
                 ${control}
             </div>
         `;
@@ -263,7 +267,7 @@ class AccountPanel extends HTMLElement {
                 ${fields}
                 ${status}
                 ${browserHint}
-                ${this.error ? `<p class="error-text">${escapeHtml(this.error)}</p>` : ''}
+                ${this.error ? `<p class="error-text">${escapeHtml(this.error())}</p>` : ''}
                 ${unavailable && !this.error ? `<p class="error-text">${escapeHtml(this.t('renderer.account.accountServiceUnavailable'))}</p>` : ''}
                 ${submit}
                 ${providers}
@@ -278,7 +282,7 @@ class AccountPanel extends HTMLElement {
                 <button class="btn btn-primary" type="button" data-action="save-display" ${this.busy ? 'disabled' : ''}>${escapeHtml(this.busy ? this.t('renderer.account.saving') : this.t('renderer.account.save'))}</button>
                 <button class="btn btn-ghost" type="button" data-action="cancel-edit">${escapeHtml(this.t('renderer.account.cancel'))}</button>
             </div>
-            ${this.error ? `<p class="error-text">${escapeHtml(this.error)}</p>` : ''}
+            ${this.error ? `<p class="error-text">${escapeHtml(this.error())}</p>` : ''}
             ${this.success ? `<p class="success-text">${escapeHtml(this.success)}</p>` : ''}
         `;
     }
@@ -432,12 +436,7 @@ class AccountPanel extends HTMLElement {
             ];
         } catch (error) {
             this.loginMethods = null;
-            const translatedMessage = describeAccountError(error, this.t);
-            this.error = translatedMessage.trim()
-                ? translatedMessage
-                : error instanceof Error
-                  ? error.message
-                  : String(error);
+            this.error = () => describeAccountError(error, this.t);
         } finally {
             this.loginMethodLoading = false;
             this.render();
@@ -455,7 +454,7 @@ class AccountPanel extends HTMLElement {
             const value = this.loginFieldValues[field.id] ?? '';
             values[field.id] = value;
             if (field.required && !value.trim()) {
-                this.error = this.t('renderer.account.loginRequired');
+                this.error = () => this.t('renderer.account.loginRequired');
                 this.render();
                 return;
             }
@@ -478,14 +477,14 @@ class AccountPanel extends HTMLElement {
         }
         const api: AccountApi | undefined = getAccountApi();
         if (!api?.getLoginMethods || !api?.startLogin || !api?.submitLogin || !api?.pollLogin) {
-            this.error = this.t('renderer.account.accountServiceUnavailable');
+            this.error = () => this.t('renderer.account.accountServiceUnavailable');
             this.render();
             return;
         }
         const kind: 'personal' | 'enterprise' = this.mode === 'enterprise' ? 'enterprise' : 'personal';
         const baseUrl = this.enterpriseBaseUrlDraft.trim();
         if (kind === 'enterprise' && !baseUrl) {
-            this.error = this.t('renderer.account.enterpriseBaseUrlRequired');
+            this.error = () => this.t('renderer.account.enterpriseBaseUrlRequired');
             this.render();
             return;
         }
@@ -504,6 +503,7 @@ class AccountPanel extends HTMLElement {
                 kind,
                 method,
                 values,
+                resolveText: this.resolveText,
                 onStatus: (message) => {
                     if (message !== undefined) this.setLoginStatus(message);
                 },
@@ -518,7 +518,7 @@ class AccountPanel extends HTMLElement {
             this.loginBrowserUrl = null;
         } catch (error) {
             this.loginBrowserUrl = null;
-            this.error = formatAccountLoginError(error, this.t, this.t('renderer.account.loginFailed'));
+            this.error = () => formatAccountLoginError(error, this.t, this.t('renderer.account.loginFailed'));
         } finally {
             this.busy = false;
             this.render();
@@ -544,12 +544,7 @@ class AccountPanel extends HTMLElement {
             this.editing = false;
             this.success = this.t('renderer.account.saved');
         } catch (error) {
-            const translatedMessage = describeAccountError(error, this.t);
-            this.error = translatedMessage.trim()
-                ? translatedMessage
-                : error instanceof Error
-                  ? error.message
-                  : String(error);
+            this.error = () => describeAccountError(error, this.t);
         } finally {
             this.busy = false;
             this.render();
@@ -572,7 +567,7 @@ class AccountPanel extends HTMLElement {
             this.loginFieldValues = {};
             this.loginStatusText = null;
         } catch (error) {
-            this.error = error instanceof Error ? error.message : String(error);
+            this.error = () => describeAccountError(error, this.t);
         } finally {
             this.busy = false;
             this.render();

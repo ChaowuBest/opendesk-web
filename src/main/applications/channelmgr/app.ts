@@ -67,10 +67,10 @@ import { Setting } from '../../utils/setting.js';
 import {
     createNativeChannelPluginEntry,
     isNativeChannelEntry,
+    NativeChannelAdapter,
     resolveChannelDisplayName,
     type NativeChannelEntry
 } from './native-channel.js';
-import type { NativeChannelAdapter } from './native-channel.js';
 import type { ChannelAccountLoginParam } from '../../../../packages/plugin-sdk/src/index.js';
 import { ChannelInteractionService } from './interactions.js';
 import {
@@ -1092,17 +1092,20 @@ export class ChannelMgrApplication extends BaseApplication {
      * 返回 Promise 在登录完成/失败时 resolve。
      */
     async startQrLogin(channelId: string, accountId = 'default'): Promise<LoginResult> {
-        const entry = this.findChannelPlugin(channelId);
-        if (!entry) {
-            return { phase: 'error', error: '未找到渠道: ' + channelId };
-        }
-        const cp = entry.channelPlugin;
-        if (!cp.gateway?.loginWithQrStart || !cp.gateway?.loginWithQrWait) {
-            return { phase: 'error', error: '渠道 ' + channelId + ' 不支持扫码登录' };
-        }
         const push = (state: Partial<LoginChannelState>) => {
             this.emitEvent('channel:loginStatus', { channelId, accountId, ...state } as any);
         };
+        const fail = (error: string): LoginResult => {
+            const failure: LoginResult = { phase: 'error', error };
+            push(failure);
+            return failure;
+        };
+        const entry = this.findChannelPlugin(channelId);
+        if (!entry) return fail(tLocal('card.channelNotFound', { channel: channelId }));
+        const cp = entry.channelPlugin;
+        if (!cp.gateway?.loginWithQrStart || !cp.gateway?.loginWithQrWait) {
+            return fail(tLocal('card.qrUnsupported', { channel: this.getChannelDisplayName(channelId) }));
+        }
         try {
             push({ phase: 'init' });
             const startResult = await cp.gateway.loginWithQrStart({
@@ -1113,7 +1116,7 @@ export class ChannelMgrApplication extends BaseApplication {
             });
             const qrUrl = startResult?.qrDataUrl || startResult?.qrcodeUrl;
             if (!qrUrl) {
-                return { phase: 'error', error: '渠道 ' + channelId + ' 未能生成二维码' };
+                return fail(startResult?.message || tLocal('card.qrUnavailable'));
             }
             push({ phase: 'polling', verification_url: qrUrl });
             const waitResult = await cp.gateway.loginWithQrWait({
@@ -1122,23 +1125,24 @@ export class ChannelMgrApplication extends BaseApplication {
                 timeoutMs: 480_000
             });
             if (waitResult?.connected) {
-                push({ phase: 'success', message: this.getChannelDisplayName(channelId) + ' 登录成功' });
+                const success: LoginResult = {
+                    phase: 'success',
+                    message:
+                        waitResult.message ||
+                        tLocal('card.channelSignedIn', { channel: this.getChannelDisplayName(channelId) })
+                };
+                push(success);
                 // 立即重启连接，使消息收发与状态无需手动刷新即生效
                 try {
                     await this.restartChannelPlugin(channelId);
                 } catch (err: any) {
                     logger.error('[startQrLogin] 登录成功但重启渠道失败: ' + (err?.message || err));
                 }
-                return { phase: 'success', message: '登录成功' };
+                return success;
             }
-            const message = waitResult?.message || '登录失败';
-            const failure: LoginResult = { phase: 'error', error: message };
-            push(failure);
-            return failure;
+            return fail(waitResult?.message || tLocal('card.loginFailed'));
         } catch (err: any) {
-            const message = err?.message || String(err);
-            push({ phase: 'error', error: message });
-            return { phase: 'error', error: message };
+            return fail(err?.message || String(err));
         }
     }
 
@@ -1479,13 +1483,21 @@ export class ChannelMgrApplication extends BaseApplication {
 
         if (!entry) {
             const loadedIds = this.plugins.map((p) => `${p.id}(channel=${p.channelPlugin.id})`).join(', ');
-            return { phase: 'error', error: `未找到渠道: ${channelId}。已加载的渠道: [${loadedIds}]` };
+            logger.debug(`[loginChannel] channel ${channelId} not found, loaded: [${loadedIds}]`);
+            return { phase: 'error', error: tLocal('card.channelNotFound', { channel: channelId }) };
         }
 
         const cp = entry.channelPlugin;
 
-        if (!cp.gateway?.loginWithQrStart || !cp.gateway?.loginWithQrWait) {
-            return { phase: 'error', error: `渠道 ${channelId} 不支持 login` };
+        if (
+            !cp.gateway?.loginWithQrStart ||
+            !cp.gateway?.loginWithQrWait ||
+            (cp instanceof NativeChannelAdapter && !cp.supportQrLogin())
+        ) {
+            return {
+                phase: 'error',
+                error: tLocal('card.qrUnsupported', { channel: this.getChannelDisplayName(channelId) })
+            };
         }
         logger.info(`[loginChannel] using gateway loginWithQr for ${channelId}`);
         const loginResult = await this.loginWithQrGateway(cp, channelId, accountId, result);
@@ -1532,12 +1544,9 @@ export class ChannelMgrApplication extends BaseApplication {
             verbose: false
         });
 
-        const qrUrl = (startResult as any).qrDataUrl || (startResult as any).qrcodeUrl;
+        const qrUrl = startResult?.qrDataUrl || startResult?.qrcodeUrl;
         if (!qrUrl) {
-            return {
-                phase: 'error',
-                error: `渠道 ${channelId} 未能生成二维码: ${startResult.message || '未知错误'}`
-            };
+            return { phase: 'error', error: startResult?.message || tLocal('card.qrUnavailable') };
         }
 
         // 推送 QR 码状态
@@ -1548,7 +1557,7 @@ export class ChannelMgrApplication extends BaseApplication {
                 qrGen.generate(qrUrl, { small: true }, (code: string) => resolve(code));
             });
         } catch {
-            qrAscii = `请打开链接扫码: ${qrUrl}`;
+            // CLI 会单独显示 verification_url，生成字符二维码失败时保留该链接即可。
         }
         // CLI 渲染器仅在 polling 阶段打印二维码 ASCII。
         updateState({ qr_ascii: qrAscii, verification_url: qrUrl, phase: 'polling' });
@@ -1561,11 +1570,11 @@ export class ChannelMgrApplication extends BaseApplication {
         // Step 2: 轮询等待扫码完成
         const waitResult = await cp.gateway!.loginWithQrWait!({
             accountId,
-            sessionKey: (startResult as any).sessionKey,
+            sessionKey: startResult.sessionKey,
             timeoutMs: 480_000
         });
 
-        if (waitResult.connected) {
+        if (waitResult?.connected) {
             const dn = this.getChannelDisplayName(channelId);
             updateState({
                 phase: 'success',
@@ -1577,7 +1586,7 @@ export class ChannelMgrApplication extends BaseApplication {
 
         return {
             phase: 'error',
-            error: waitResult.message || `${this.getChannelDisplayName(channelId)} 登录失败`
+            error: waitResult?.message || tLocal('card.unknown')
         };
     }
 

@@ -1,6 +1,8 @@
 import { jest } from '@jest/globals';
 import { PassThrough } from 'node:stream';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { McpMgrApplication } from '../../../main/applications/mcpmgr/app.js';
+import { getLocalePackStore } from '../../../locale/packs.js';
 import McpMgrWorker from '../../../main/applications/mcpmgr/worker.js';
 import { zhCn as mcpZhCn } from '../../../main/applications/mcpmgr/locale/zh-cn.js';
 import { enUs as mcpEnUs } from '../../../main/applications/mcpmgr/locale/en-us.js';
@@ -59,7 +61,10 @@ describe('mcpmgr locale', () => {
             jest.spyOn(worker, 'emitEvent').mockResolvedValue(undefined);
             jest.spyOn(worker as any, 'createTransport').mockReturnValue({ stderr });
             jest.spyOn(Client.prototype, 'connect').mockImplementation(async () => {
-                if (outcome === 'timeout') return new Promise<void>(() => {});
+                if (outcome === 'timeout') {
+                    stderr.write(Buffer.from('diagnostic'));
+                    return new Promise<void>(() => {});
+                }
             });
             jest.spyOn(Client.prototype, 'listTools').mockImplementation(async () => {
                 if (outcome === 'success') return { tools: [] };
@@ -76,7 +81,26 @@ describe('mcpmgr locale', () => {
             await connection;
             const [server] = await worker.getServers();
             if (outcome === 'listTools') expect(server).toMatchObject({ error: 'list failed\n[stderr] 错误…' });
-            if (outcome === 'timeout') expect(server).toMatchObject({ error: 'connect timed out after 30s' });
+            if (outcome === 'timeout') {
+                expect(server).toMatchObject({ error: 'connect timed out after 30s\n[stderr] diagnostic' });
+                // Worker 没有插件词典。模拟过 IPC 后，主进程按展示时的语言翻译超时部分。
+                const app = Object.create(McpMgrApplication.prototype);
+                app.callWorker = async () => ({ status: 'ok', data: structuredClone([server]) });
+                getLocalePackStore().replacePluginPacks('test-mcp', [
+                    {
+                        tag: 'fr-FR',
+                        priority: 1,
+                        sourceFile: 'fr-FR.json',
+                        entries: {
+                            'mcpmgr.error.operationTimedOut': 'Délai dépassé pour ${operation} après ${seconds} s'
+                        }
+                    }
+                ]);
+                setRuntimeLocale('fr-FR');
+                expect((await app.getServersForUI())[0].error).toBe(
+                    'Délai dépassé pour connect après 30 s\n[stderr] diagnostic'
+                );
+            }
             if (outcome === 'success') expect(server).toMatchObject({ status: 'connected' });
             expect(stderr.listeners('data')).toEqual([other]);
             stderr.off('data', other);
@@ -84,6 +108,7 @@ describe('mcpmgr locale', () => {
             await new Promise<void>((resolve) => setImmediate(resolve));
             expect(stderr.readableLength).toBe(0);
         } finally {
+            getLocalePackStore().removePluginPacks('test-mcp');
             stderr.destroy();
             jest.useRealTimers();
             jest.restoreAllMocks();

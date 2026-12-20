@@ -11,6 +11,7 @@
 
 import { ApplicationRegistry } from '../../applications/registry.js';
 import type { McpMgrApplication } from '../../applications/mcpmgr/app.js';
+import { localizeServerState } from '../../applications/mcpmgr/locale/index.js';
 import type { McpServerConfig, McpServerState } from '../../applications/mcpmgr/common.js';
 
 export type OpenCodeMcpStatus = { status: 'connected' } | { status: 'disabled' } | { status: 'failed'; error: string };
@@ -64,7 +65,7 @@ export async function getOpenCodeStatusMap(
     try {
         const result = await mcpApp.callWorker('getServers');
         if (result.status === 'ok' && Array.isArray(result.data)) {
-            servers = result.data as (Partial<McpServerState> & McpServerConfig)[];
+            servers = (result.data as McpServerState[]).map(localizeServerState);
         } else {
             servers = mcpApp.getServersFromConfig();
         }

@@ -569,12 +569,12 @@ export class CreateFeishuBotTool extends BaseTool<typeof CreateFeishuBotSchema> 
         if (!state) return undefined;
 
         if (state.phase === 'init') {
-            return ['  ⏳ 正在连接飞书服务器...'];
+            return [`  ⏳ ${t('card.connectingFeishu')}`];
         }
 
         if (state.phase === 'qr_code' || state.phase === 'polling') {
             const lines: string[] = [];
-            lines.push('  📱 请使用飞书 App 扫描下方二维码创建机器人:');
+            lines.push(`  📱 ${t('card.create')}`);
             lines.push('');
             if (state.qr_ascii) {
                 for (const line of state.qr_ascii.split('\n')) {
@@ -586,13 +586,13 @@ export class CreateFeishuBotTool extends BaseTool<typeof CreateFeishuBotSchema> 
                 lines.push('  🔗 ' + state.verification_url);
             }
             lines.push('');
-            lines.push('  ⏳ 等待扫码中...');
+            lines.push(`  ⏳ ${t('card.waiting')}`);
             return lines;
         }
 
         if (state.phase === 'success') {
             return [
-                '  ✅ 飞书机器人创建成功！',
+                `  ✅ ${t('card.created')}`,
                 `     App ID:     ${state.appId}`,
                 `     App Secret: ${state.appSecret ? state.appSecret.slice(0, 6) + '****' : ''}`,
                 `     Open ID:    ${state.openId || 'N/A'}`
@@ -600,7 +600,7 @@ export class CreateFeishuBotTool extends BaseTool<typeof CreateFeishuBotSchema> 
         }
 
         if (state.phase === 'error') {
-            return [`  ❌ ${state.error || '创建失败'}`];
+            return [`  ❌ ${state.error || t('card.createFailed')}`];
         }
 
         return undefined;
@@ -619,7 +619,7 @@ export class CreateFeishuBotTool extends BaseTool<typeof CreateFeishuBotSchema> 
         if (!initRes.supported_auth_methods?.includes('client_secret')) {
             const errState: FeishuBotToolState = {
                 phase: 'error',
-                error: '当前飞书环境不支持扫码创建机器人 (client_secret 方式不可用)'
+                error: t('card.botQrUnsupported')
             };
             result.updateResultObject(errState);
             throw new Error(errState.error);
@@ -637,7 +637,7 @@ export class CreateFeishuBotTool extends BaseTool<typeof CreateFeishuBotSchema> 
         if (!deviceCode || !verificationUrl) {
             const errState: FeishuBotToolState = {
                 phase: 'error',
-                error: `飞书 begin 返回异常: device_code=${deviceCode}, uri=${verificationUrl}`
+                error: t('card.botQrInvalidResponse')
             };
             result.updateResultObject(errState);
             throw new Error(errState.error);
@@ -657,7 +657,7 @@ export class CreateFeishuBotTool extends BaseTool<typeof CreateFeishuBotSchema> 
             });
         } catch (e: any) {
             logger.warn(`[createFeishuBot] QR code generation failed: ${e?.message}`);
-            qrAscii = `请手动打开链接: ${verificationUrl}`;
+            // CLI 会单独输出 verification_url，二维码生成失败时仍可打开链接。
         }
         logger.info(`[createFeishuBot] Step 3: QR ready, url=${verificationUrl}`);
 

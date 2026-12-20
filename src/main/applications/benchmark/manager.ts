@@ -1002,6 +1002,11 @@ export class BenchmarkManager {
                 fs.mkdirSync(targetPath, { recursive: true });
                 continue;
             }
+            // adm-zip 只支持未压缩和 Deflate。加密或其他压缩方式并不意味着文件损坏。
+            if (entry.header.flags & 1) throw new BenchmarkDataError(t('error.encryptedZip'));
+            if (entry.header.method !== 0 && entry.header.method !== 8) {
+                throw new BenchmarkDataError(t('error.unsupportedZipCompression'));
+            }
             fs.mkdirSync(path.dirname(targetPath), { recursive: true });
             fs.writeFileSync(
                 targetPath,

@@ -15,7 +15,7 @@ import { Card } from '../../tui/components/card';
 import { statusDisplay, truncText } from '../../tui/components/toolcall';
 import chalk from 'chalk';
 import { z } from 'zod';
-import { t } from './locale/index.js';
+import { localizeServerState, t } from './locale/index.js';
 import type { McpServerConfig } from './common.js';
 
 const McpTransportSchema = z.enum(['stdio', 'sse', 'streamableHttp']);
@@ -249,7 +249,7 @@ export class ListMcpServersTool extends BaseTool<typeof ListMcpServersArgsSchema
 
     private async list(): Promise<string> {
         const result = await this.mcpApp.callWorker('getServers');
-        const servers = result.status === 'ok' ? result.data : [];
+        const servers = result.status === 'ok' ? result.data.map(localizeServerState) : [];
         return JSON.stringify({ servers });
     }
 }

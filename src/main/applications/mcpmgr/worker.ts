@@ -19,7 +19,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
-import type { McpServerConfig, McpToolInfo } from './common.js';
+import type { McpConnectionTimeout, McpServerConfig, McpToolInfo } from './common.js';
 import { getPlatform } from '../../../platforms/base.js';
 import { buildChildProcessEnv } from '../../utils/shellExec.js';
 import { decodeShellOutput } from '../../utils/shell-output-decoder.js';
@@ -49,11 +49,21 @@ function getLocalRuntimeUnavailableMessage(availability: HarmonyLocalRuntimeFeat
         : platformT('harmony.localRuntime.pcMissing', { capabilities: availability.missing.join(', ') });
 }
 
+class McpTimeoutError extends Error {
+    constructor(
+        readonly operation: string,
+        readonly seconds: number
+    ) {
+        super(t('error.operationTimedOut', { operation, seconds }));
+    }
+}
+
 interface McpConnection {
     client: Client;
     tools: { name: string; description: string; inputSchema?: object }[];
     status: 'disconnected' | 'connecting' | 'connected' | 'error';
     error?: string;
+    connectionTimeout?: McpConnectionTimeout;
     refreshingTools?: Promise<void>;
     toolsChangedCount?: number;
     lastToolsChangedAt?: string;
@@ -368,6 +378,7 @@ export default class McpMgrWorker extends BaseWorker {
     private getConnectionState(id: string): {
         status: string;
         error?: string;
+        connectionTimeout?: McpConnectionTimeout;
         tools: object[];
         toolsChangedCount?: number;
         lastToolsChangedAt?: string;
@@ -377,6 +388,7 @@ export default class McpMgrWorker extends BaseWorker {
         return {
             status: conn.status,
             error: conn.error,
+            ...(conn.connectionTimeout && { connectionTimeout: conn.connectionTimeout }),
             tools: conn.tools,
             toolsChangedCount: conn.toolsChangedCount,
             lastToolsChangedAt: conn.lastToolsChangedAt
@@ -492,6 +504,9 @@ export default class McpMgrWorker extends BaseWorker {
             conn.status = 'error';
             const preview =
                 stderrBuffer && connectionStderrPreview(stderrBuffer.subarray(0, stderrLength), stderrTruncated);
+            if (err instanceof McpTimeoutError) {
+                conn.connectionTimeout = { operation: err.operation, seconds: err.seconds, stderr: preview };
+            }
             conn.error = this.buildConnectionError(server, err, preview);
             logger.error(`[mcpmgr] Connection to "${server.name}" failed: ${conn.error}`);
         } finally {
@@ -528,10 +543,7 @@ export default class McpMgrWorker extends BaseWorker {
     private withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
         let timeout: ReturnType<typeof setTimeout> | undefined;
         const timeoutPromise = new Promise<never>((_, reject) => {
-            timeout = setTimeout(
-                () => reject(new Error(t('error.operationTimedOut', { operation: label, seconds: ms / 1000 }))),
-                ms
-            );
+            timeout = setTimeout(() => reject(new McpTimeoutError(label, ms / 1000)), ms);
             timeout.unref?.();
         });
         return Promise.race([promise, timeoutPromise]).finally(() => {

@@ -10,7 +10,7 @@
  */
 
 import { BaseApplication, EventDecl } from '../base';
-import { t } from './locale/index.js';
+import { localizeServerState, t } from './locale/index.js';
 import { BaseToolset } from '../../aikernel/tool';
 import { z } from 'zod';
 import { Setting } from '../../utils/setting.js';
@@ -205,9 +205,10 @@ export class McpMgrApplication extends BaseApplication {
         }
         // 插件技能注入的内部 server 由插件拥有：设置界面只读展示（状态/工具/来源），
         // 不提供启停与删除入口
-        const configuredForUI = configured.map((server) =>
-            server.pluginSkillName !== undefined ? { ...server, readOnly: true } : server
-        );
+        const configuredForUI = configured.map((state) => {
+            const server = localizeServerState(state);
+            return server.pluginSkillName !== undefined ? { ...server, readOnly: true } : server;
+        });
         return [...configuredForUI, ...(await getProvidedMcpServers())];
     }
 
@@ -311,7 +312,7 @@ export class McpMgrApplication extends BaseApplication {
         const result = await this.callWorker('getServers');
         if (result.status !== 'ok') return [];
         const states = (result.data as McpServerState[]) ?? [];
-        return states.filter((state) => state.pluginSkillName !== undefined);
+        return states.filter((state) => state.pluginSkillName !== undefined).map(localizeServerState);
     }
 
     /** 通过 MCPMgr worker 执行插件技能内部 MCP 工具（CallSkillTool 内层工具的执行通路） */

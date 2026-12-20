@@ -10,6 +10,7 @@
  */
 
 import { translateWithDomain } from '../../../../locale/index.js';
+import type { McpServerState } from '../common.js';
 import { zhCn } from './zh-cn.js';
 import { enUs } from './en-us.js';
 
@@ -20,4 +21,14 @@ const translations: Record<string, Record<string, string>> = {
 
 export function t(key: string, params?: Record<string, string | number>): string {
     return translateWithDomain(key, translations, params, undefined, 'mcpmgr');
+}
+
+/** 只翻译宿主产生的超时，保留服务器原始错误和 stderr 诊断。 */
+export function localizeServerState(state: McpServerState): McpServerState {
+    if (!state.connectionTimeout) return state;
+    const { connectionTimeout, ...server } = state;
+    const { operation, seconds, stderr } = connectionTimeout;
+    const message = t('error.operationTimedOut', { operation, seconds });
+    if (message.trim()) server.error = stderr ? `${message}\n[stderr] ${stderr}` : message;
+    return server;
 }

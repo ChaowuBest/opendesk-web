@@ -6,7 +6,8 @@ import { SkillAnalyzer } from '../../../main/applications/skillmgr/analyzer/anal
 import { GlobalState } from '../../../main/aikernel/states/global.js';
 import { logger } from '../../../main/utils/logger.js';
 import AdmZip from 'adm-zip';
-import { skillRegistry } from '../../../main/applications/skillmgr/utils/skill-registry';
+import { skillRegistry } from '../../../main/applications/skillmgr/utils/skill-registry.js';
+import { getRuntimeLocale, setRuntimeLocale } from '../../../locale/index.js';
 import { mutateOpendeskMeta } from '../../../main/applications/skillmgr/analyzer/metadata.js';
 
 function makeAnalyzerWithTaskManager(taskManagerState: { getTask: jest.Mock }): SkillAnalyzer {
@@ -82,6 +83,37 @@ describe('SkillAnalyzer robustness boundaries', () => {
             currentSkill: null
         });
         expect((analyzer as any).state.runningTaskIds.size).toBe(0);
+    });
+
+    test('metadata import translates skipped and failed items without changing external errors', async () => {
+        const previous = getRuntimeLocale();
+        const skillDir = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-import-locale-'));
+        try {
+            setRuntimeLocale('en-US');
+            const zip = new AdmZip();
+            for (const skill of ['missing', 'no-dir', 'invalid', 'external']) {
+                zip.addFile(skill + '_meta.json', Buffer.from('invalid'));
+            }
+            const file = path.join(skillDir, 'import.zip');
+            zip.writeZip(file);
+            jest.spyOn(skillRegistry, 'skillExists').mockImplementation((id) => id !== 'missing');
+            jest.spyOn(skillRegistry, 'getSkillDetail').mockImplementation((id) => {
+                if (id === 'external') throw new Error('Custom error');
+                return (id === 'no-dir' ? undefined : { skillDir }) as any;
+            });
+            const result = await new SkillAnalyzer().importMetadatas(file);
+            expect(result.details).toEqual(
+                expect.arrayContaining([
+                    { skillName: 'missing', status: 'skipped', message: 'Skill not found. Skipped.' },
+                    { skillName: 'no-dir', status: 'skipped', message: 'Skill directory not found. Skipped.' },
+                    { skillName: 'invalid', status: 'failed', message: 'The metadata file is not valid JSON.' },
+                    { skillName: 'external', status: 'failed', message: 'Custom error' }
+                ])
+            );
+        } finally {
+            setRuntimeLocale(previous);
+            fs.rmSync(skillDir, { recursive: true, force: true });
+        }
     });
 
     test('importMetadatas shares the metadata mutation lock and retains whole-file replacement semantics', async () => {
