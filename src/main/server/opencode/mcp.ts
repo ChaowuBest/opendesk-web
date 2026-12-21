@@ -60,17 +60,8 @@ export async function getOpenCodeStatusMap(
         await ensureMcpWorkspaceForApp(mcpApp, workspace);
     }
 
-    let servers: (Partial<McpServerState> & McpServerConfig)[];
-    try {
-        const result = await mcpApp.callWorker('getServers');
-        if (result.status === 'ok' && Array.isArray(result.data)) {
-            servers = result.data as (Partial<McpServerState> & McpServerConfig)[];
-        } else {
-            servers = mcpApp.getServersFromConfig();
-        }
-    } catch {
-        servers = mcpApp.getServersFromConfig();
-    }
+    const states = await mcpApp.getWorkerServerStates().catch(() => undefined);
+    const servers = states ?? mcpApp.getServersFromConfig();
 
     const statusMap: OpenCodeMcpStatusMap = {};
     for (const server of servers) {

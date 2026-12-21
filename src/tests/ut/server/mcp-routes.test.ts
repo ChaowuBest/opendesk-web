@@ -2,6 +2,7 @@ import { jest } from '@jest/globals';
 import path from 'path';
 import { McpRoutes } from '../../../main/server/opencode/routes/mcp.js';
 import { ApplicationRegistry } from '../../../main/applications/registry.js';
+import { McpMgrApplication } from '../../../main/applications/mcpmgr/app.js';
 import type { McpServerConfig, McpServerState } from '../../../main/applications/mcpmgr/common.js';
 
 function server(config: Partial<McpServerConfig>): McpServerConfig {
@@ -35,6 +36,7 @@ describe('opencode MCP routes', () => {
 
     test('maps worker server states to opencode status map', async () => {
         const mcpApp = {
+            getWorkerServerStates: McpMgrApplication.prototype.getWorkerServerStates,
             callWorker: jest.fn(async () => ({
                 status: 'ok',
                 data: [
@@ -58,10 +60,16 @@ describe('opencode MCP routes', () => {
         });
         expect(mcpApp.callWorker).toHaveBeenCalledWith('ensureWorkspace', expect.any(String));
         expect(mcpApp.callWorker).toHaveBeenCalledWith('getServers');
+
+        mcpApp.callWorker.mockResolvedValue({ status: 'ok', data: [] });
+        const empty = await McpRoutes().request('/mcp');
+        expect(await empty.json()).toEqual({});
+        expect(mcpApp.getServersFromConfig).not.toHaveBeenCalled();
     });
 
     test('falls back to configured servers when worker is unavailable', async () => {
         const mcpApp = {
+            getWorkerServerStates: McpMgrApplication.prototype.getWorkerServerStates,
             callWorker: jest.fn(async () => {
                 throw new Error('worker missing');
             }),

@@ -9,6 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { StringDecoder } from 'node:string_decoder';
 import { BaseWorker } from '../base';
 import { logger } from '../../utils/logger.js';
 import { toErrorMessage } from '../../../common/utils/error.js';
@@ -18,9 +19,10 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
-import type { McpServerConfig, McpToolInfo } from './common.js';
+import type { McpConnectionTimeout, McpServerConfig, McpToolInfo } from './common.js';
 import { getPlatform } from '../../../platforms/base.js';
 import { buildChildProcessEnv } from '../../utils/shellExec.js';
+import { decodeShellOutput } from '../../utils/shell-output-decoder.js';
 import { prepareHostProcess, resolveHostProcessCommand } from '../../../platforms/runtime.js';
 import { t } from './locale/index.js';
 // platformT：读取主 locale 中跨应用共享的平台词条（harmony.localRuntime.*）
@@ -47,11 +49,21 @@ function getLocalRuntimeUnavailableMessage(availability: HarmonyLocalRuntimeFeat
         : platformT('harmony.localRuntime.pcMissing', { capabilities: availability.missing.join(', ') });
 }
 
+class McpTimeoutError extends Error {
+    constructor(
+        readonly operation: string,
+        readonly seconds: number
+    ) {
+        super(t('error.operationTimedOut', { operation, seconds }));
+    }
+}
+
 interface McpConnection {
     client: Client;
     tools: { name: string; description: string; inputSchema?: object }[];
     status: 'disconnected' | 'connecting' | 'connected' | 'error';
     error?: string;
+    connectionTimeout?: McpConnectionTimeout;
     refreshingTools?: Promise<void>;
     toolsChangedCount?: number;
     lastToolsChangedAt?: string;
@@ -62,6 +74,18 @@ interface McpConnection {
  * 连接以释放 stdio 子进程等资源；后续工具调用会按需重连（懒加载自愈）。
  */
 const PLUGIN_SKILL_MCP_IDLE_DISCONNECT_MS = 30 * 60 * 1000;
+const MAX_CONNECTION_STDERR_BYTES = 8 * 1024;
+
+function connectionStderrPreview(buffer: Buffer, truncated: boolean): string {
+    // 丢弃末尾不完整的 UTF-8 字符，避免在 Windows 上把整段中文误判为 GBK。
+    const utf8 = truncated ? new StringDecoder('utf8').write(buffer) : undefined;
+    const decoded =
+        utf8 !== undefined && !utf8.includes('\uFFFD') && !utf8.includes('\0') ? utf8 : decodeShellOutput(buffer);
+    const text = decoded.trim();
+    if (!text || (!truncated && text.length <= 500)) return text;
+    // 截取前 500 字符，避免日志过长，且不保留被截断的高代理项。
+    return text.slice(0, 500).replace(/[\uD800-\uDBFF]$/, '') + '…';
+}
 
 export default class McpMgrWorker extends BaseWorker {
     private readonly localRuntimeState: HarmonyLocalRuntimeState | null;
@@ -354,6 +378,7 @@ export default class McpMgrWorker extends BaseWorker {
     private getConnectionState(id: string): {
         status: string;
         error?: string;
+        connectionTimeout?: McpConnectionTimeout;
         tools: object[];
         toolsChangedCount?: number;
         lastToolsChangedAt?: string;
@@ -363,6 +388,7 @@ export default class McpMgrWorker extends BaseWorker {
         return {
             status: conn.status,
             error: conn.error,
+            ...(conn.connectionTimeout && { connectionTimeout: conn.connectionTimeout }),
             tools: conn.tools,
             toolsChangedCount: conn.toolsChangedCount,
             lastToolsChangedAt: conn.lastToolsChangedAt
@@ -431,17 +457,24 @@ export default class McpMgrWorker extends BaseWorker {
         await this.emitEvent('serversUpdated');
 
         // 收集 stdio 子进程的 stderr，用于诊断连接失败原因
-        const stderrChunks: string[] = [];
+        let stderr: NodeJS.ReadableStream | undefined;
+        let stderrBuffer: Buffer | undefined;
+        let stderrLength = 0;
+        let stderrTruncated = false;
+        const onStderr = (chunk: Buffer) => {
+            if (stderrTruncated) return;
+            stderrBuffer ??= Buffer.alloc(MAX_CONNECTION_STDERR_BYTES);
+            const copied = chunk.copy(stderrBuffer, stderrLength);
+            stderrLength += copied;
+            stderrTruncated = copied < chunk.length;
+        };
 
         try {
             if (server.transport === 'stdio') await prepareHostProcess('stdio');
             const transport = this.createTransport(server);
 
-            if (transport.stderr) {
-                transport.stderr.on('data', (chunk: Buffer) => {
-                    stderrChunks.push(chunk.toString());
-                });
-            }
+            stderr = transport.stderr;
+            stderr?.on('data', onStderr);
 
             const client = new Client({
                 name: 'opendesk-mcpmgr',
@@ -463,18 +496,23 @@ export default class McpMgrWorker extends BaseWorker {
 
             conn.tools = tools;
             conn.status = 'connected';
-            // 连接成功后不再需要收集 stderr
-            if (transport.stderr) {
-                transport.stderr.removeAllListeners('data');
-            }
             // 技能内部 server 从连接成功起计时，连续空闲超时后自动断开
             this.armPluginSkillIdleTimer(id);
 
             logger.info(`[mcpmgr] Connected to "${server.name}", discovered ${tools.length} tools`);
         } catch (err: any) {
             conn.status = 'error';
-            conn.error = this.buildConnectionError(server, err, stderrChunks || []);
+            const preview =
+                stderrBuffer && connectionStderrPreview(stderrBuffer.subarray(0, stderrLength), stderrTruncated);
+            if (err instanceof McpTimeoutError) {
+                conn.connectionTimeout = { operation: err.operation, seconds: err.seconds, stderr: preview };
+            }
+            conn.error = this.buildConnectionError(server, err, preview);
             logger.error(`[mcpmgr] Connection to "${server.name}" failed: ${conn.error}`);
+        } finally {
+            // 建连结束后只移除诊断监听器，保持 stderr 流继续消费。
+            stderr?.off('data', onStderr);
+            stderrBuffer = undefined;
         }
 
         await this.emitEvent('serversUpdated');
@@ -485,7 +523,7 @@ export default class McpMgrWorker extends BaseWorker {
      * - 检测 ENOENT（命令未找到）给出明确的路径提示
      * - 附加上子进程 stderr 中的关键诊断信息
      */
-    private buildConnectionError(server: McpServerConfig, err: any, stderrChunks: string[]): string {
+    private buildConnectionError(server: McpServerConfig, err: any, stderrText?: string): string {
         const parts: string[] = [];
 
         // 检测命令未找到 (ENOENT)
@@ -497,12 +535,7 @@ export default class McpMgrWorker extends BaseWorker {
         }
 
         // 附加 stderr 中的关键信息（过滤掉空行和纯空白行）
-        const stderrText = stderrChunks.join('').trim();
-        if (stderrText) {
-            // 截取前 500 字符，避免日志过长
-            const truncated = stderrText.length > 500 ? stderrText.slice(0, 500) + '…' : stderrText;
-            parts.push(`[stderr] ${truncated}`);
-        }
+        if (stderrText) parts.push(`[stderr] ${stderrText}`);
 
         return parts.join('\n');
     }
@@ -510,7 +543,7 @@ export default class McpMgrWorker extends BaseWorker {
     private withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
         let timeout: ReturnType<typeof setTimeout> | undefined;
         const timeoutPromise = new Promise<never>((_, reject) => {
-            timeout = setTimeout(() => reject(new Error(`${label} timed out after ${ms / 1000}s`)), ms);
+            timeout = setTimeout(() => reject(new McpTimeoutError(label, ms / 1000)), ms);
             timeout.unref?.();
         });
         return Promise.race([promise, timeoutPromise]).finally(() => {

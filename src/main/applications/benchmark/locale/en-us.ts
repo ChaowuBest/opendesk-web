@@ -85,6 +85,8 @@ export const enUs: Record<string, string> = {
     'benchmark.catalog.downloadingNoTotal': 'Downloading…',
     'benchmark.catalog.installing': 'Installing…',
     'benchmark.catalog.downloadFailed': 'Download failed',
+    'benchmark.catalog.proxyConnectionFailed':
+        'Could not connect to the proxy server (net::ERR_PROXY_CONNECTION_FAILED).',
     'benchmark.catalog.downloadError': 'Download failed: ${message}',
     'benchmark.catalog.progressDetail': '${received} / ${total}',
     'benchmark.download.notifyTitle': 'Dataset download',
@@ -136,6 +138,10 @@ export const enUs: Record<string, string> = {
     'error.trackJsonBroken': 'Failed to parse ${track}/track.json: ${reason}',
     'error.caseJsonBroken': 'Failed to parse ${case}/case.json: ${reason}',
     'error.illegalPath': 'Illegal path: ${path}',
+    'error.invalidZip': 'Invalid or damaged ZIP file',
+    'error.unsupportedZipCompression':
+        'Unsupported ZIP compression method. Repack the files using Deflate or no compression.',
+    'error.encryptedZip': 'Encrypted ZIP files are not supported. Remove the password and try again.',
     'error.archiveIllegalPath': 'Archive contains an illegal path: ${path}',
     'error.agentModeMissing': 'No usable agent mode found',
     'error.caseSubmitFailed': 'Failed to submit the task: ${reason}',
@@ -190,6 +196,7 @@ export const enUs: Record<string, string> = {
     'benchmark.caseStatus.running': 'Running task',
     'benchmark.caseStatus.verifying': 'Verifying',
     'benchmark.caseStatus.done': 'Done',
+    'benchmark.caseStatus.failedShort': 'Err',
     'benchmark.caseStatus.failed': 'Failed',
     'benchmark.caseStatus.stopped': 'Stopped',
 

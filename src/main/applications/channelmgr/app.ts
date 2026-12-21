@@ -29,7 +29,13 @@ import {
     formatPluginInstallException
 } from '../pluginmgr/index.js';
 import type { Participant } from '../../aikernel/types/index.js';
-import type { ChannelPlugin, ChannelAccountStatus, ChannelGatewayContext, InboundChannelMessage } from './types.js';
+import type {
+    ChannelPlugin,
+    ChannelAccountStatus,
+    ChannelGatewayAdapter,
+    ChannelGatewayContext,
+    InboundChannelMessage
+} from './types.js';
 import { recordContact, getContacts } from './contacts.js';
 import { ChannelMessageRouter, extractChannelReply, type ChannelReply, type ChannelSessionRef } from './router.js';
 import { ChannelTaskRetryNotifier, type ChannelRetryNoticeInfo } from './task-retry-notifier.js';
@@ -54,7 +60,6 @@ import {
     LoginChannelTool,
     type LoginChannelState
 } from './tools.js';
-import { feishuAuthInit, feishuAuthBegin, feishuAuthPoll } from './feishu-auth.js';
 import { NotificationManager } from '../../utils/notificationmgr.js';
 import { t } from '../../../locale/index.js';
 import qrcodeTerminal from 'qrcode-terminal';
@@ -68,10 +73,10 @@ import { Setting } from '../../utils/setting.js';
 import {
     createNativeChannelPluginEntry,
     isNativeChannelEntry,
+    NativeChannelAdapter,
     resolveChannelDisplayName,
     type NativeChannelEntry
 } from './native-channel.js';
-import type { NativeChannelAdapter } from './native-channel.js';
 import type { ChannelAccountLoginParam } from '../../../../packages/plugin-sdk/src/index.js';
 import { ChannelInteractionService } from './interactions.js';
 import {
@@ -127,9 +132,18 @@ function channelSessionKey(session: ChannelSessionRef): string {
 
 export type ChannelStateChangeCallback = (states: ChannelRuntimeState[]) => void;
 
+type QrLoginGateway = Required<Pick<ChannelGatewayAdapter, 'loginWithQrStart' | 'loginWithQrWait'>>;
+
+function supportsQrLogin(channel: ChannelPlugin): channel is ChannelPlugin & { gateway: QrLoginGateway } {
+    // 原生 channel 的 gateway 方法恒存在，qr 支持必须看 channel 真实能力
+    if (channel instanceof NativeChannelAdapter) return channel.supportQrLogin();
+    return Boolean(channel.gateway?.loginWithQrStart && channel.gateway.loginWithQrWait);
+}
+
 export interface LoginResult {
     phase: 'success' | 'error';
     message?: string;
+    isStandardSignInMessage?: boolean;
     appId?: string;
     appSecret?: string;
     error?: string;
@@ -1019,16 +1033,10 @@ export class ChannelMgrApplication extends BaseApplication {
 
     /** 获取某渠道支持的登录方式。 */
     getChannelLoginModes(channelId: string): { qr: boolean; params: boolean } {
-        const entry = this.findChannelPlugin(channelId);
-        if (!entry) return { qr: false, params: false };
-        const cp = entry.channelPlugin;
-        const native = isNativeChannelEntry(entry)
-            ? (entry.channelPlugin as unknown as NativeChannelAdapter)
-            : undefined;
+        const cp = this.findChannelPlugin(channelId)?.channelPlugin;
         return {
-            // 原生 channel 的 gateway 方法恒存在，qr 支持必须看 channel 真实能力
-            qr: native ? native.supportQrLogin() : Boolean(cp.gateway?.loginWithQrStart && cp.gateway?.loginWithQrWait),
-            params: Boolean(native?.supportParamsLogin())
+            qr: !!cp && supportsQrLogin(cp),
+            params: cp instanceof NativeChannelAdapter && cp.supportParamsLogin()
         };
     }
 
@@ -1092,17 +1100,20 @@ export class ChannelMgrApplication extends BaseApplication {
      * 返回 Promise 在登录完成/失败时 resolve。
      */
     async startQrLogin(channelId: string, accountId = 'default'): Promise<LoginResult> {
-        const entry = this.findChannelPlugin(channelId);
-        if (!entry) {
-            return { phase: 'error', error: '未找到渠道: ' + channelId };
-        }
-        const cp = entry.channelPlugin;
-        if (!cp.gateway?.loginWithQrStart || !cp.gateway?.loginWithQrWait) {
-            return { phase: 'error', error: '渠道 ' + channelId + ' 不支持扫码登录' };
-        }
         const push = (state: Partial<LoginChannelState>) => {
             this.emitEvent('channel:loginStatus', { channelId, accountId, ...state } as any);
         };
+        const fail = (error: string): LoginResult => {
+            const failure: LoginResult = { phase: 'error', error };
+            push(failure);
+            return failure;
+        };
+        const entry = this.findChannelPlugin(channelId);
+        if (!entry) return fail(tLocal('card.channelNotFound', { channel: channelId }));
+        const cp = entry.channelPlugin;
+        if (!supportsQrLogin(cp)) {
+            return fail(tLocal('card.qrUnsupported', { channel: this.getChannelDisplayName(channelId) }));
+        }
         try {
             push({ phase: 'init' });
             const startResult = await cp.gateway.loginWithQrStart({
@@ -1113,7 +1124,7 @@ export class ChannelMgrApplication extends BaseApplication {
             });
             const qrUrl = startResult?.qrDataUrl || startResult?.qrcodeUrl;
             if (!qrUrl) {
-                return { phase: 'error', error: '渠道 ' + channelId + ' 未能生成二维码' };
+                return fail(startResult?.message || tLocal('card.qrUnavailable'));
             }
             push({ phase: 'polling', verification_url: qrUrl });
             const waitResult = await cp.gateway.loginWithQrWait({
@@ -1122,22 +1133,24 @@ export class ChannelMgrApplication extends BaseApplication {
                 timeoutMs: 480_000
             });
             if (waitResult?.connected) {
-                push({ phase: 'success', message: this.getChannelDisplayName(channelId) + ' 登录成功' });
+                const success: LoginResult = {
+                    phase: 'success',
+                    message:
+                        waitResult.message ||
+                        tLocal('card.channelSignedIn', { channel: this.getChannelDisplayName(channelId) })
+                };
+                push(success);
                 // 立即重启连接，使消息收发与状态无需手动刷新即生效
                 try {
                     await this.restartChannelPlugin(channelId);
                 } catch (err: any) {
                     logger.error('[startQrLogin] 登录成功但重启渠道失败: ' + (err?.message || err));
                 }
-                return { phase: 'success', message: '登录成功' };
+                return success;
             }
-            const message = waitResult?.message || '登录失败';
-            push({ phase: 'error', error: message });
-            return { phase: 'error', error: message };
+            return fail(waitResult?.message || tLocal('card.loginFailed'));
         } catch (err: any) {
-            const message = err?.message || String(err);
-            push({ phase: 'error', error: message });
-            return { phase: 'error', error: message };
+            return fail(err?.message || String(err));
         }
     }
 
@@ -1468,11 +1481,6 @@ export class ChannelMgrApplication extends BaseApplication {
 
     // ── Channel Login ──────────────────────────────────────────────────────────
 
-    /**
-     * 执行渠道登录流程。
-     * 优先使用 gateway.loginWithQrStart + loginWithQrWait（返回 QR URL，可在 UI 显示）。
-     * 若无 gateway QR 方法：对 Feishu 注入设备授权流程；对其他插件调用 auth.login（QR 输出到控制台）。
-     */
     private findChannelPlugin(channelId: string): NativeChannelEntry | undefined {
         return this.plugins.find((p) => p.channelPlugin.id === channelId || p.id === channelId);
     }
@@ -1483,24 +1491,20 @@ export class ChannelMgrApplication extends BaseApplication {
 
         if (!entry) {
             const loadedIds = this.plugins.map((p) => `${p.id}(channel=${p.channelPlugin.id})`).join(', ');
-            return { phase: 'error', error: `未找到渠道: ${channelId}。已加载的渠道: [${loadedIds}]` };
+            logger.debug(`[loginChannel] channel ${channelId} not found, loaded: [${loadedIds}]`);
+            return { phase: 'error', error: tLocal('card.channelNotFound', { channel: channelId }) };
         }
 
         const cp = entry.channelPlugin;
 
-        let loginResult: LoginResult;
-
-        // 路径 1：gateway.loginWithQrStart + loginWithQrWait（返回 QR URL，推荐）
-        if (cp.gateway?.loginWithQrStart && cp.gateway?.loginWithQrWait) {
-            logger.info(`[loginChannel] using gateway loginWithQr for ${channelId}`);
-            loginResult = await this.loginWithQrGateway(cp, channelId, accountId, result);
+        if (!supportsQrLogin(cp)) {
+            return {
+                phase: 'error',
+                error: tLocal('card.qrUnsupported', { channel: this.getChannelDisplayName(channelId) })
+            };
         }
-        // 路径 2：Feishu 特殊路径
-        else if (channelId === 'feishu') {
-            loginResult = await this.loginFeishuDeviceAuth(accountId, result);
-        } else {
-            return { phase: 'error', error: `渠道 ${channelId} 不支持 login` };
-        }
+        logger.info(`[loginChannel] using gateway loginWithQr for ${channelId}`);
+        const loginResult = await this.loginWithQrGateway(cp.gateway, channelId, accountId, result);
 
         // 登录成功后自动重启该渠道的 gateway 连接，使消息收发立即生效
         if (loginResult.phase === 'success') {
@@ -1519,7 +1523,7 @@ export class ChannelMgrApplication extends BaseApplication {
      * 启动后立即推送 QR 状态，轮询等待扫码完成。
      */
     private async loginWithQrGateway(
-        cp: ChannelPlugin,
+        gateway: QrLoginGateway,
         channelId: string,
         accountId: string,
         result?: ToolResult
@@ -1537,19 +1541,16 @@ export class ChannelMgrApplication extends BaseApplication {
 
         // Step 1: 启动，获取 QR 码
         logger.info(`[loginChannel:${channelId}] Step 1: loginWithQrStart`);
-        const startResult = await cp.gateway!.loginWithQrStart!({
+        const startResult = await gateway.loginWithQrStart({
             accountId,
             force: false,
             timeoutMs: 60_000,
             verbose: false
         });
 
-        const qrUrl = (startResult as any).qrDataUrl || (startResult as any).qrcodeUrl;
+        const qrUrl = startResult?.qrDataUrl || startResult?.qrcodeUrl;
         if (!qrUrl) {
-            return {
-                phase: 'error',
-                error: `渠道 ${channelId} 未能生成二维码: ${startResult.message || '未知错误'}`
-            };
+            return { phase: 'error', error: startResult?.message || tLocal('card.qrUnavailable') };
         }
 
         // 推送 QR 码状态
@@ -1560,7 +1561,7 @@ export class ChannelMgrApplication extends BaseApplication {
                 qrGen.generate(qrUrl, { small: true }, (code: string) => resolve(code));
             });
         } catch {
-            qrAscii = `请打开链接扫码: ${qrUrl}`;
+            // CLI 会单独显示 verification_url，生成字符二维码失败时保留该链接即可。
         }
         // CLI 渲染器仅在 polling 阶段打印二维码 ASCII。
         updateState({ qr_ascii: qrAscii, verification_url: qrUrl, phase: 'polling' });
@@ -1571,152 +1572,26 @@ export class ChannelMgrApplication extends BaseApplication {
         await new Promise((resolve) => setImmediate(resolve));
 
         // Step 2: 轮询等待扫码完成
-        const waitResult = await cp.gateway!.loginWithQrWait!({
+        const waitResult = await gateway.loginWithQrWait({
             accountId,
-            sessionKey: (startResult as any).sessionKey,
+            sessionKey: startResult.sessionKey,
             timeoutMs: 480_000
         });
 
-        if (waitResult.connected) {
+        if (waitResult?.connected) {
             const dn = this.getChannelDisplayName(channelId);
             updateState({
                 phase: 'success',
-                message: `${dn} 登录成功！`
+                message: `${dn} 登录成功！`,
+                isStandardSignInMessage: true
             });
-            return { phase: 'success', message: `${dn} 登录成功` };
+            return { phase: 'success', message: `${dn} 登录成功`, isStandardSignInMessage: true };
         }
 
-        return { phase: 'error', error: waitResult.message || `${this.getChannelDisplayName(channelId)} 登录失败` };
-    }
-
-    /**
-     * Feishu 设备授权登录流程。
-     * 通过飞书设备授权扫码，一键创建机器人并配置凭证。
-     */
-    private async loginFeishuDeviceAuth(accountId: string, result?: ToolResult): Promise<LoginResult> {
-        const FEISHU_BOT_POLL_TIMEOUT_SEC = 180;
-
-        const updateState = (state: Partial<LoginChannelState>) => {
-            if (result) {
-                result.updateResultObject({
-                    phase: 'polling',
-                    channelId: 'feishu',
-                    accountId,
-                    ...state
-                } as LoginChannelState);
-            }
+        return {
+            phase: 'error',
+            error: waitResult?.message || tLocal('card.unknown')
         };
-
-        // Step 1: Init
-        logger.info('[loginChannel:feishu] Step 1: init');
-        const initRes = await feishuAuthInit();
-        if (!initRes.supported_auth_methods?.includes('client_secret')) {
-            return { phase: 'error', error: '当前飞书环境不支持扫码创建机器人' };
-        }
-
-        // Step 2: Begin — 获取 device_code 和 QR URL
-        const beginRes = await feishuAuthBegin();
-        const { device_code, verification_uri_complete } = beginRes;
-        if (!device_code || !verification_uri_complete) {
-            return { phase: 'error', error: `飞书 begin 返回异常` };
-        }
-
-        // Step 3: 生成 QR 码 ASCII
-        let qrAscii = '';
-        try {
-            const qrGen = (qrcodeTerminal as any).default || qrcodeTerminal;
-            qrAscii = await new Promise<string>((resolve) => {
-                qrGen.generate(verification_uri_complete, { small: true }, (code: string) => resolve(code));
-            });
-        } catch (e: any) {
-            logger.warn(`[loginChannel:feishu] QR 生成失败: ${e?.message}`);
-            qrAscii = `请手动打开链接: ${verification_uri_complete}`;
-        }
-
-        updateState({
-            qr_ascii: qrAscii,
-            verification_url: verification_uri_complete,
-            phase: 'generating_qr'
-        });
-
-        // 让出事件循环，确保 TUI 在进入轮询前先渲染一次（显示 QR 或初始提示）
-        await new Promise((resolve) => setImmediate(resolve));
-
-        // Step 4: 轮询等待扫码
-        const startTime = Date.now();
-        const pollIntervalSec = beginRes.interval || 5;
-        const expireInSec = beginRes.expire_in || beginRes.expires_in || FEISHU_BOT_POLL_TIMEOUT_SEC;
-        const deadlineMs = Math.min(expireInSec, FEISHU_BOT_POLL_TIMEOUT_SEC) * 1000;
-
-        while (Date.now() - startTime < deadlineMs) {
-            await new Promise((resolve) => setTimeout(resolve, pollIntervalSec * 1000));
-
-            let pollRes;
-            try {
-                pollRes = await feishuAuthPoll(device_code);
-            } catch (err: any) {
-                logger.warn(`[loginChannel:feishu] Poll 网络错误: ${err?.message}`);
-                continue;
-            }
-
-            if (pollRes.client_id && pollRes.client_secret) {
-                const appId = pollRes.client_id;
-                const appSecret = pollRes.client_secret;
-                const openId = pollRes.user_info?.open_id || '';
-
-                // 保存凭证到配置
-                const currentConfig = (this.getConfig() || {}) as Record<string, unknown>;
-                const feishuConfig = (currentConfig['feishu'] || {}) as Record<string, unknown>;
-                // accounts 在配置里是「accountId → 账号信息」的字典；缺少时用空字典起步
-                const accounts = (feishuConfig['accounts'] || {}) as Record<string, unknown>;
-                accounts[accountId] = { appId, appSecret, enabled: true };
-
-                this.setConfig({
-                    ...currentConfig,
-                    feishu: {
-                        ...feishuConfig,
-                        enabled: true,
-                        accounts
-                    }
-                });
-
-                logger.info(`[loginChannel:feishu] 登录成功: ${appId}`);
-
-                updateState({
-                    phase: 'success',
-                    appId,
-                    appSecret,
-                    message: `飞书机器人创建成功，App ID: ${appId}`
-                });
-
-                return {
-                    phase: 'success',
-                    message: `飞书机器人创建成功（App ID: ${appId}，Open ID: ${openId}）`,
-                    appId,
-                    appSecret
-                };
-            }
-
-            if (pollRes.error) {
-                if (pollRes.error === 'authorization_pending' || pollRes.error === 'slow_down') {
-                    updateState({ phase: 'polling' });
-                    if (pollRes.error === 'slow_down') {
-                        // 飞书要求降低轮询频率
-                    }
-                } else if (pollRes.error === 'access_denied') {
-                    return { phase: 'error', error: '用户拒绝了授权' };
-                } else if (pollRes.error === 'expired_token') {
-                    return { phase: 'error', error: '二维码已过期，请重新调用' };
-                } else {
-                    return {
-                        phase: 'error',
-                        error: `${pollRes.error}${pollRes.error_description ? ': ' + pollRes.error_description : ''}`
-                    };
-                }
-            }
-        }
-
-        return { phase: 'error', error: '等待超时，二维码已过期' };
     }
 
     /**

@@ -16,6 +16,7 @@
 
 import { openDeskOfficeMediaSchemes } from '@bitclub.ai/opendesk-office/host-security';
 import { ApplicationRegistry } from './registry.js';
+import { t } from '../../locale/index.js';
 import { app, protocol, session } from 'electron';
 import fs from 'fs';
 import path from 'path';
@@ -70,6 +71,11 @@ function responseFromFile(filePath: string): Response {
     });
 }
 
+function resourceNotFoundResponse(): Response {
+    const message = t('app.resourceNotFound');
+    return new Response(message.trim() ? message : 'Resource not found', { status: 404 });
+}
+
 function externalAppResourceHandler(request: Electron.ProtocolRequest): Response {
     const url = new URL(request.url);
     const bundleName = url.hostname;
@@ -105,7 +111,7 @@ function externalAppResourceHandler(request: Electron.ProtocolRequest): Response
     const [versionId, ...resourceParts] = parts;
     const version = appRecord.versions.find((item) => item.versionId === versionId);
     if (!version || resourceParts.length === 0) {
-        return new Response('Resource not found', { status: 404 });
+        return resourceNotFoundResponse();
     }
 
     const relPath = resourceParts.join('/');
@@ -115,7 +121,7 @@ function externalAppResourceHandler(request: Electron.ProtocolRequest): Response
     const filePath = path.join(version.codePath, relPath);
     assertPathInside(version.codePath, filePath);
     if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
-        return new Response('Resource not found', { status: 404 });
+        return resourceNotFoundResponse();
     }
     return responseFromFile(filePath);
 }

@@ -527,6 +527,16 @@ export const enUs: Record<string, string> = {
     // Commands - Common
     'common.cancel': 'Cancel',
     'common.confirm': 'Confirm',
+    'renderer.blacklist.confidence.certain': 'Certain',
+    'renderer.blacklist.confidence.high': 'High confidence',
+    'renderer.blacklist.confidence.medium': 'Medium confidence',
+    'renderer.blacklist.confidence.low': 'Low confidence',
+    'renderer.blacklist.confidence.contextual': 'Contextual',
+    'renderer.blacklist.title': 'Potentially malicious skills detected',
+    'renderer.blacklist.message': 'The security gateway blocked dangerous actions during this session. The skills below may have prompted those actions. Select the skills to blacklist. Blacklisted skills can no longer be loaded.',
+    'renderer.blacklist.details': 'View blocked action details (${count})',
+    'renderer.blacklist.ignore': 'Ignore',
+    'renderer.blacklist.add': 'Add to blacklist',
     'common.close': 'Close',
     'common.minimize': 'Minimize',
     'common.maximize': 'Maximize',
@@ -2279,7 +2289,8 @@ export const enUs: Record<string, string> = {
     'sp.agents.error.reconnectInvalid': 'A reconnect value is outside its valid range.',
     'sp.agents.error.unknown': 'Unable to read the ACP agent settings.',
     'sp.agents.test.running': 'Connecting, creating a session, and discovering ACP options…',
-    'sp.agents.test.success': 'ACP session ready: ${name}; discovered ${count} session option(s).',
+    'sp.agents.test.successOne': 'ACP session ready: ${name}; discovered ${count} session option.',
+    'sp.agents.test.success': 'ACP session ready: ${name}; discovered ${count} session options.',
     'sp.agents.test.noOptions': 'ACP session created, but this Agent advertised no configurable session options.',
     'sp.agents.test.authMethods': 'Authentication methods advertised by the Agent: ${methods}',
     'sp.agents.test.authenticationRequired':
@@ -2482,6 +2493,7 @@ export const enUs: Record<string, string> = {
     'sp.providers.nameRequired': 'Please enter a provider name',
     'sp.providers.nameExists': 'Provider name already exists',
     'sp.providers.delete.title': 'Delete provider',
+    'sp.providers.delete.confirmWithOneModel': 'Provider "${name}" has ${count} associated model. Deleting the provider will also delete this model.',
     'sp.providers.delete.confirmWithModels':
         'Provider "${name}" has ${count} associated models. Deleting the provider will also delete these models.',
     'sp.providers.delete.confirm': 'Are you sure you want to delete provider "${name}"?',
@@ -2637,6 +2649,7 @@ export const enUs: Record<string, string> = {
     'renderer.filemgr.status.error': 'Error',
     // Plugin feature gating (ctx.features.disableFeature / ctx.features.disableApplication)
     'feature.memory.disabled': 'Memory is disabled',
+    'app.resourceNotFound': 'Resource not found',
     'feature.application.disabled': 'Application ${bundleName} has been disabled by a plugin',
     'renderer.filemgr.mode.full': 'Full Index',
     'renderer.filemgr.mode.baseOnly': 'Basic Index',

@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { readFileSync } from 'node:fs';
 import { parseHTML } from 'linkedom';
 import { createRendererTranslator } from '../../../renderer/locale.ts';
 
@@ -52,6 +53,30 @@ describe('setting-panel locale switch', () => {
         panel._t = createRendererTranslator(panel.currentData);
         return panel;
     }
+
+    test.each([
+        [1, '1 modèle associé.'],
+        [2, '2 modèles associés.']
+    ] as const)('法语提供方删除提示根据 %i 个模型选择词条', (count, expected) => {
+        const entries = JSON.parse(
+            readFileSync(
+                new URL('../../../../resources/plugins/language-packs/locales/fr-FR.json', import.meta.url),
+                'utf8'
+            )
+        );
+        const snapshot = { availableLocales: ['fr-FR'], incrementsByTag: { 'fr-FR': entries }, fallbackByTag: {} };
+        window.localeAPI = { getLocalePacks: () => snapshot };
+        try {
+            const panel = createPanel('fr-FR');
+            panel.currentData.providers = [{ name: 'demo' }];
+            panel.currentData.models = Array.from({ length: count }, () => ({ provider_name: 'demo' }));
+            panel.showModal = jest.fn();
+            panel.deleteProvider(0);
+            expect(panel.showModal).toHaveBeenCalledWith(expect.stringContaining(expected));
+        } finally {
+            delete window.localeAPI;
+        }
+    });
 
     function getNavLabels(panel: any): string[] {
         return Array.from(panel.querySelectorAll('.sp-nav-item[data-tab]')).map(

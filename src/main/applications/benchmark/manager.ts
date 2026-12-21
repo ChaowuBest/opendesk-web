@@ -989,8 +989,9 @@ export class BenchmarkManager {
     }
 
     private extractZip(zipPath: string, targetDir: string): void {
-        const zip = new AdmZip(zipPath);
-        for (const entry of zip.getEntries()) {
+        const bytes = fs.readFileSync(zipPath);
+        const entries = readZipContent(() => new AdmZip(bytes).getEntries());
+        for (const entry of entries) {
             const entryName = entry.entryName.replaceAll('\\', '/');
             if (!entryName || entryName.startsWith('__MACOSX/')) continue;
             const targetPath = path.join(targetDir, entryName);
@@ -1001,8 +1002,16 @@ export class BenchmarkManager {
                 fs.mkdirSync(targetPath, { recursive: true });
                 continue;
             }
+            // adm-zip 只支持未压缩和 Deflate。加密或其他压缩方式并不意味着文件损坏。
+            if (entry.header.flags & 1) throw new BenchmarkDataError(t('error.encryptedZip'));
+            if (entry.header.method !== 0 && entry.header.method !== 8) {
+                throw new BenchmarkDataError(t('error.unsupportedZipCompression'));
+            }
             fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-            fs.writeFileSync(targetPath, entry.getData());
+            fs.writeFileSync(
+                targetPath,
+                readZipContent(() => entry.getData())
+            );
         }
     }
 
@@ -1104,4 +1113,13 @@ function downloadExtension(entry: BenchmarkSummary): string {
         if (lower.endsWith(extension)) return extension;
     }
     return DEFAULT_DOWNLOAD_EXTENSION;
+}
+
+function readZipContent<T>(read: () => T): T {
+    try {
+        return read();
+    } catch (error) {
+        logger.warn(`[benchmark] ZIP decode failed: ${toErrorMessage(error)}`);
+        throw new BenchmarkDataError(t('error.invalidZip'));
+    }
 }

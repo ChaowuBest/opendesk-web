@@ -1272,10 +1272,17 @@ class McpMgrEntryWidget extends AgentOperableHTMLElement {
         });
     }
 
+    private registryDeploymentLabel(mcp: RegistryMcp): string | undefined {
+        const type = mcp.deployType;
+        if (mcp.source !== 'modelscope' || (type !== 'Local' && type !== 'Hosted')) return type;
+        const label = this._t(type === 'Local' ? 'renderer.mcp.deploy.local' : 'renderer.mcp.deploy.hosted');
+        return label.trim() ? label : type;
+    }
+
     private renderRegistryCard(mcp: RegistryMcp): string {
         const installing = this.installingId === mcp.id;
         const tagHtml = [
-            mcp.deployType ? `<span class="tag-pill tag-blue">${escapeHtml(mcp.deployType)}</span>` : '',
+            mcp.deployType ? `<span class="tag-pill tag-blue">${escapeHtml(this.registryDeploymentLabel(mcp))}</span>` : '',
             typeof mcp.downloads === 'number'
                 ? `<span class="tag-pill tag-green">↓ ${this.formatCount(mcp.downloads)}</span>`
                 : '',
@@ -2220,7 +2227,7 @@ class McpMgrEntryWidget extends AgentOperableHTMLElement {
         const meta = this.buildMetaGrid([
             { label: this._t('renderer.mcp.detail.meta.source'), value: mcp.source },
             { label: this._t('renderer.mcp.detail.meta.author'), value: mcp.author },
-            { label: this._t('renderer.mcp.detail.meta.deployType'), value: mcp.deployType },
+            { label: this._t('renderer.mcp.detail.meta.deployType'), value: this.registryDeploymentLabel(mcp) },
             { label: this._t('renderer.mcp.detail.meta.repository'), value: mcp.repository },
             { label: this._t('renderer.mcp.detail.meta.downloads'), value: mcp.downloads },
             { label: this._t('renderer.mcp.detail.meta.stars'), value: mcp.stars },

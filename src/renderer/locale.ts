@@ -116,6 +116,11 @@ function usableLocaleTag(tag: string | undefined, availableLocales: string[] | u
     return isSupportedLocale(normalized) ? normalized : undefined;
 }
 
+/** 当前窗口最近一次收到的语言设置广播。 */
+export function getRendererLocaleBroadcast(): typeof latestBroadcastSetting {
+    return latestBroadcastSetting;
+}
+
 function detectRendererLocale(): string {
     const availableLocales = getLocalePackSnapshot()?.availableLocales;
     // 主进程已广播过设置时优先采用其解析结果（resolved_locale > locale），
