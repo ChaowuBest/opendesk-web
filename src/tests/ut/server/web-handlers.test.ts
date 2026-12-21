@@ -463,10 +463,18 @@ describe('WebServerChannel disconnect & web core handlers', () => {
             fileEvents.push({ id, change });
         });
 
+        // fs.watch 事件在 CI 高并发下可能晚于固定延时到达，改为轮询等待
+        const waitFor = async (predicate: () => boolean, timeoutMs = 2000): Promise<void> => {
+            const deadline = Date.now() + timeoutMs;
+            while (!predicate() && Date.now() < deadline) {
+                await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+        };
+
         await clientChannel.invoke('fs:watchFile', 'w-1', watchedFile, false);
         await clientChannel.invoke('fs:watchFile', 'd-1', workspaceDir, true);
         await fs.writeFile(watchedFile, 'v2', 'utf8');
-        await new Promise((resolve) => setTimeout(resolve, 250));
+        await waitFor(() => fileEvents.some((ev) => ev.id === 'w-1'));
         expect(fileEvents.some((ev) => ev.id === 'w-1')).toBe(true);
 
         clientChannel.send('fs:unwatchFile', 'w-1');
