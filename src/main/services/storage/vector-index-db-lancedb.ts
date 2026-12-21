@@ -152,7 +152,10 @@ export class VectorIndexDBLancedb implements IVectorIndexDB {
             dimension,
             rowBytes: this.rowBytes,
             warnSuggestRows: opts?.warnSuggestRows,
-            warnUrgeRows: opts?.warnUrgeRows
+            warnUrgeRows: opts?.warnUrgeRows,
+            // 迁移期间不自动回收旧版本（迁移留下的旧版本由迁移结束后第一次维护或回收处理）；
+            // 平常实例用核心的缺省值
+            cleanupEveryCommits: this.migrationWriter ? 0 : undefined
         });
     }
 

@@ -242,6 +242,11 @@ const WRITE_GATE_RESCUE_DEBOUNCE_MS = 10_000;
 const FOREIGN_COMMIT_QUIET_MS = 30_000;
 /** 本进程的提交时间记录多保留这么久（避免窗口边界上漏记，只影响保守程度） */
 const OWN_COMMIT_KEEP_SLACK_MS = 1_000;
+/** 每提交多少次自动回收一次旧版本（LanceCoreOptions.cleanupEveryCommits 的缺省值；0 = 关闭）。
+ *  引擎每次提交都留下一个旧版本，每个版本的清单（manifest）都列出全部分片：每提交新增一个分片时，
+ *  清单累计占用随提交次数平方增长。每提交 N 次回收一次，旧版本最多攒到约 N 个
+ *  （这次回收之后的新提交，以及引擎保留的带标签版本除外）。 */
+export const DEFAULT_CLEANUP_EVERY_COMMITS = 20;
 
 /**
  * 写入因磁盘余量不足被拒绝时抛出的错误。上层用 err.name === 'DiskFullError' 识别，
@@ -778,6 +783,8 @@ export interface LanceCoreOptions {
     /** 警告阈值（缺省 100k/300k；chunk 量级更大可由上层覆盖） */
     warnSuggestRows?: number;
     warnUrgeRows?: number;
+    /** 每提交多少次自动回收一次旧版本（缺省 20；0 = 关闭，迁移专用的写入实例用） */
+    cleanupEveryCommits?: number;
 }
 
 /**
@@ -807,6 +814,9 @@ export class LanceMaintenanceCore {
     private writeGateStatfsCache: DiskSpaceSnapshot | null = null;
     /** 本进程最近的提交时间（单调递增，只留最近一个判断窗口内的；见 canDeleteUnverified） */
     private ownCommitTimes: number[] = [];
+    /** 每提交多少次自动回收一次旧版本（0 = 关闭）；距上一次回收以来的提交数 */
+    private readonly cleanupEveryCommits: number;
+    private commitsSinceCleanup = 0;
     private writeGateRescueAt = 0;
     private writeGateRescueInFlight: Promise<void> | null = null;
     // 在途批次/引擎重写计数在 lanceDiskCoordinator（按磁盘设备分键的跨实例总账）
@@ -877,6 +887,7 @@ export class LanceMaintenanceCore {
         this.indexBytesPerRow = (INDEX_BUILD.numBits / 8) * 1.3;
         this.warnSuggestRows = opts.warnSuggestRows ?? WARN_SUGGEST_ROWS;
         this.warnUrgeRows = opts.warnUrgeRows ?? WARN_URGE_ROWS;
+        this.cleanupEveryCommits = Math.max(0, opts.cleanupEveryCommits ?? DEFAULT_CLEANUP_EVERY_COMMITS);
     }
 
     // ─── 生命周期（后端驱动：逐步接管连接和表） ───
@@ -1094,6 +1105,7 @@ export class LanceMaintenanceCore {
     /**
      * 本进程刚完成一次提交。调用方须确认确实提交了（写入 / 删除有行数变化、合并轮有进展、建索引完成）：
      * 多记一次会把别的进程的一次提交抵消掉，让 canDeleteUnverified 误判为安全；少记只是让判断更保守。
+     * 每提交 cleanupEveryCommits 次自动回收一次旧版本。
      */
     noteOwnCommit(): void {
         const now = Date.now();
@@ -1103,6 +1115,13 @@ export class LanceMaintenanceCore {
         let drop = 0;
         while (drop < this.ownCommitTimes.length && this.ownCommitTimes[drop] < keepAfter) drop++;
         if (drop > 0) this.ownCommitTimes.splice(0, drop);
+        // 只排队、不等待：调用方此刻在写入互斥里，回收要进排他门，会等这次写入退出后再执行
+        if (this.cleanupEveryCommits > 0 && ++this.commitsSinceCleanup >= this.cleanupEveryCommits) {
+            this.commitsSinceCleanup = 0;
+            void this.cleanupVersions().catch((err: unknown) => {
+                this.maintainerMetrics.lastError = String(err);
+            });
+        }
     }
 
     /** 最近一个判断窗口内，表的版本目录里新出现的提交清单（manifest）份数，即所有进程的提交次数；读不到返回 null */
@@ -1315,6 +1334,7 @@ export class LanceMaintenanceCore {
                     });
                     this.maintainerMetrics.lastCleanupBytes = st.bytesRemoved;
                     this.maintainerMetrics.lastCleanupVersions = st.oldVersionsRemoved;
+                    this.commitsSinceCleanup = 0; // 刚回收过：自动回收重新计数
                     return result(st.oldVersionsRemoved, st.bytesRemoved, null);
                 } catch (err) {
                     this.maintainerMetrics.lastError = String(err);
@@ -1534,6 +1554,7 @@ export class LanceMaintenanceCore {
                 cleanedTotal += st.bytesRemoved;
                 this.maintainerMetrics.lastCleanupBytes = st.bytesRemoved;
                 this.maintainerMetrics.lastCleanupVersions = st.oldVersionsRemoved;
+                this.commitsSinceCleanup = 0; // 刚回收过：自动回收重新计数
                 await this.reopenInternal();
             });
             this.maintainerMetrics.lastReopenMs = performance.now() - tr;

@@ -124,7 +124,10 @@ export class ChunkIndexDBLancedb implements IChunkIndexDB {
             dimension,
             rowBytes: this.rowBytes,
             warnSuggestRows: opts?.warnSuggestRows,
-            warnUrgeRows: opts?.warnUrgeRows
+            warnUrgeRows: opts?.warnUrgeRows,
+            // 迁移期间不自动回收旧版本（迁移留下的旧版本由迁移结束后第一次维护或回收处理）；
+            // 平常实例用核心的缺省值
+            cleanupEveryCommits: this.migrationWriter ? 0 : undefined
         });
     }
 
@@ -219,10 +222,7 @@ export class ChunkIndexDBLancedb implements IChunkIndexDB {
         if (records.length === 0) return 0;
         await this.ensureReady();
         for (const r of records) this.validateDimension(r.repr);
-        return await this.writeRecordSlices(
-            mode === 'append' ? records : dedupeByPk(records, (r) => r.chunk_pk),
-            mode
-        );
+        return await this.writeRecordSlices(mode === 'append' ? records : dedupeByPk(records, (r) => r.chunk_pk), mode);
     }
 
     /**
