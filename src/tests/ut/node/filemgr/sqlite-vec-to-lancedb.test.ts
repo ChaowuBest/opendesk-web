@@ -694,7 +694,7 @@ async function failureChild(profile: string, phase: string) {
             await owner.initialize();
             await owner.taskQueue.onIdle();
             if (switchModel && name === 'firstaddition') {
-                assert.equal((await owner.getFileSystemStatus()).alerts[0]?.data?.path, lock);
+                assert.deepEqual((await owner.getFileSystemStatus()).alerts[0], { code: 'index_recovery_wait' });
                 const settingsFile = path.join(profile, 'setting.json');
                 const settings = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
                 settings.models[0].model_name = 'model-b';
@@ -717,16 +717,13 @@ async function failureChild(profile: string, phase: string) {
             assert.ok(fullTextBlocked ? state.bm25_reset_pending : state.semantic_reset_pending);
             pendingGeneration ??= state.embedding_generation;
             assert.equal(state.embedding_generation, pendingGeneration);
-            const alert = (await owner.getFileSystemStatus()).alerts[0];
+            assert.deepEqual((await owner.getFileSystemStatus()).alerts[0], { code: 'index_recovery_wait' });
             if (isLock) {
-                assert.equal(alert.code, 'index_recovery_lock');
-                assert.equal(alert.data.path, lock);
                 assert.ok(fs.existsSync(lock));
                 if (switchModel) assert.equal(state.embedding_model, 'model-b');
                 if (!fullTextBlocked)
                     assert.ok(fs.existsSync(path.join(dir, 'vector-index.db')), 'preflight both semantic stores');
             } else {
-                assert.equal(alert.code, 'index_recovery_wait');
                 assert.ok(attempts > 0);
             }
             assert.ok(!fs.readdirSync(dir).some((entry) => entry.startsWith('retained-')));

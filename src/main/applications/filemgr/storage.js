@@ -335,6 +335,7 @@ class FSStorage {
         } catch (error) {
             const alert = indexDeletionWaitAlert(error, getStorageInitializationFailure(error));
             if (required || !desktopRecovery || !alert) throw error;
+            if (!this.fullTextRecoveryAlert) logger.warn(`[filemgr] full text reset deferred: ${error.message}`);
             this.fullTextRecoveryAlert = alert;
             return false;
         }

@@ -72,7 +72,6 @@ const ALERT_MODEL = {
         clickable: false
     },
     semantic_storage_unavailable: { tooltipKey: 'filemgr.alert.semantic_storage_unavailable', clickable: false },
-    index_recovery_lock: { tooltipKey: 'filemgr.alert.index_recovery_lock', clickable: false },
     index_recovery_wait: { tooltipKey: 'filemgr.alert.index_recovery_wait', clickable: false },
     upgrade_copying: { tooltipKey: 'filemgr.alert.upgrade_copying', clickable: false },
     upgrade_retry: { tooltipKey: 'filemgr.alert.upgrade_retry', clickable: false },

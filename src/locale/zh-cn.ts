@@ -227,7 +227,6 @@ export const zhCn: Record<string, string> = {
     'renderer.browser.task.print': '打印…',
     'renderer.browser.task.devtools': '开发者工具',
     'renderer.browser.task.snapshot': '导出快照',
-    'storage.tag.harmony_unsupported': '鸿蒙暂不支持标签索引。',
     'credentials.oldPassword': '旧密码',
     'credentials.clear': '清除密码',
     'credentials.clearConfirm': '将删除内置浏览器中所有站点已保存的账号密码与自动填充数据。此操作无法撤销，是否继续？',
@@ -1167,8 +1166,6 @@ export const zhCn: Record<string, string> = {
     'filemgr.alert.finishing_maintenance': '正在完成索引维护',
     'filemgr.rebuild.index_recovery': '索引恢复',
     'filemgr.alert.semantic_storage_unavailable': '语义索引暂不可用，文件名搜索仍可用。',
-    'filemgr.alert.index_recovery_lock':
-        '旧索引被锁定。关闭使用同一数据目录的所有 OpenDesk 和 CLI 进程。确认进程均已退出后，将锁目录 ${path} 改名，再启动并刷新。',
     'filemgr.alert.index_recovery_wait': '索引文件暂不可用，将在下次扫描时重试。',
     'filemgr.alert.upgrade_copying': '升级期间请勿退出 OpenDesk。',
     'filemgr.alert.upgrade_retry': '索引升级失败。可重试升级，或从原始文件重建语义索引。',

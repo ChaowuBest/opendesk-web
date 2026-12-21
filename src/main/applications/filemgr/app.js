@@ -203,7 +203,6 @@ class FileMgrApplication extends BaseApplication {
                 case 'embedding_unavailable':
                     return t('filemgr.alert.embedding_unavailable');
                 case 'semantic_storage_unavailable':
-                case 'index_recovery_lock':
                 case 'index_recovery_wait':
                 case 'upgrade_copying':
                 case 'upgrade_rebuild':

@@ -13,14 +13,13 @@
  * TagIndexDB 工厂：动态加载平台选定的实现
  */
 import type { ITagIndexDB } from './tag-indexer.js';
-import { t } from '../../../locale/index.js';
 import { recordStorageInitializationFailure, selectStorageBackend } from './platform.js';
 
 export async function createTagIndexDB(dbPath: string): Promise<ITagIndexDB> {
     const backend = selectStorageBackend('tag');
     try {
         if (backend === 'arkdata')
-            throw Object.assign(new Error(t('storage.tag.harmony_unsupported')), {
+            throw Object.assign(new Error('TagIndexer is not supported by ArkData.'), {
                 code: 'tag_arkdata_unsupported'
             });
         if (backend === 'wasm') {

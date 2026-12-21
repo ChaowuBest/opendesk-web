@@ -228,7 +228,6 @@ export const enUs: Record<string, string> = {
     'renderer.browser.task.print': 'Print…',
     'renderer.browser.task.devtools': 'Developer tools',
     'renderer.browser.task.snapshot': 'Export snapshot',
-    'storage.tag.harmony_unsupported': 'Tag indexes are currently unsupported on HarmonyOS.',
     'credentials.oldPassword': 'Old password',
     'credentials.clear': 'Clear passwords',
     'credentials.clearConfirm':
@@ -1200,8 +1199,6 @@ export const enUs: Record<string, string> = {
     'filemgr.rebuild.index_recovery': 'Index recovery',
     'filemgr.alert.semantic_storage_unavailable':
         'Semantic indexing is temporarily unavailable. Filename search is available.',
-    'filemgr.alert.index_recovery_lock':
-        'The old index is locked. Close all OpenDesk and CLI processes using this data directory. Once they have exited, rename the lock directory ${path}, restart and refresh.',
     'filemgr.alert.index_recovery_wait':
         'Index files are temporarily unavailable. Recovery will retry on the next scan.',
     'filemgr.alert.upgrade_copying': 'Keep OpenDesk open until the upgrade finishes.',
