@@ -80,6 +80,17 @@ declare module 'proper-lockfile' {
 }
 
 /**
+ * exif-parser 未提供类型声明文件，只用到 tags.Orientation；
+ * 其余字段按 any 处理，避免为局部用法臆造类型。
+ */
+declare module 'exif-parser' {
+    const parser: {
+        create(input: Buffer): { parse(): { tags: Record<string, unknown> } };
+    };
+    export default parser;
+}
+
+/**
  * vite 的 import.meta.glob 在构建期展开为模块表；类型检查只需将其视为
  * path → 异步 loader 的记录（renderer 脚本以 tsc 检查、以 vite 构建）。
  */

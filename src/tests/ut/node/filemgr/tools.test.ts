@@ -12,6 +12,8 @@ import { LLM } from '../../../../main/aikernel/llm.js';
 import { ToolCall } from '../../../../main/aikernel/messages.js';
 import { Setting, ModelInstance } from '../../../../main/utils/setting.js';
 import { loadImageSource } from '../../../../main/applications/filemgr/image.js';
+import { jimpLoader } from '../../../../main/loader/jimp.js';
+import { exifOrientationSwapsDimensions, readJpegExifOrientation } from '../../../../main/utils/image-dimensions.js';
 import { setPlatform } from '../../../../platforms/base.js';
 import {
     EXTRACT_TEXT_SUPPORTED_EXTENSIONS,
@@ -757,6 +759,250 @@ test('image sources resize large JPEG images with Jimp before returning them', a
         assert.equal(metadata.width, 1024);
         assert.equal(metadata.height, 2048);
         assert.equal(output.equals(jpeg), false);
+    } finally {
+        cleanup(dir);
+    }
+});
+
+/**
+ * 回归：带 EXIF Orientation 的 JPEG（手机竖拍常见 Orientation=6）文件头尺寸是 4032x3024，
+ * 但 jimp 解码时会按 Orientation 自动旋转成 3024x4032。原先用文件头尺寸做严格相等校验，
+ * 这类图片一律被判 invalid_image（需手工转 PNG 才能读取）。
+ */
+test('image sources accept large JPEG images whose EXIF orientation swaps the decoded dimensions', async () => {
+    const dir = makeTempDir();
+    const imagePath = path.join(dir, 'rotated.jpg');
+    // 存储方向 1500x3000，左上角一块白色标记；Orientation=6（顺时针旋转 90°）后
+    // 展示方向为 3000x1500，白色标记应出现在右上角。
+    const jpeg = await sharp({
+        create: {
+            width: 1500,
+            height: 3000,
+            channels: 3,
+            background: { r: 10, g: 20, b: 30 }
+        }
+    })
+        .composite([
+            {
+                input: { create: { width: 300, height: 300, channels: 3, background: { r: 255, g: 255, b: 255 } } },
+                left: 0,
+                top: 0
+            }
+        ])
+        .jpeg()
+        .withMetadata({ orientation: 6 })
+        .toBuffer();
+    fs.writeFileSync(imagePath, jpeg);
+
+    try {
+        const loaded = await loadImageSource(imagePath);
+        const output = Buffer.from(loaded.dataUrl.split(',')[1], 'base64');
+        assert.equal(loaded.mimeType, 'image/jpeg');
+        // 按展示方向缩放：3000x1500 -> 2048x1024
+        assert.equal(loaded.width, 2048);
+        assert.equal(loaded.height, 1024);
+
+        const { data, info } = await sharp(output).raw().toBuffer({ resolveWithObject: true });
+        const channels = info.channels;
+        const pixelAt = (x: number, y: number): number[] => {
+            const offset = (y * info.width + x) * channels;
+            return [data[offset], data[offset + 1], data[offset + 2]];
+        };
+        // 旋转后白色标记在右上角，左下角仍是深色背景
+        assert.ok(pixelAt(info.width - 20, 20).every((value) => value > 200));
+        assert.ok(pixelAt(20, info.height - 20).every((value) => value < 80));
+    } finally {
+        cleanup(dir);
+    }
+});
+
+/**
+ * 回归：手机横拍的照片（存储方向 4:3 横向，Orientation=6）展示方向是竖向。
+ * 现场任务里两张 4032x3024 + Orientation=6 的照片都曾被判 invalid_image，这里用同形态的小图覆盖。
+ */
+test('image sources accept landscape-stored JPEG whose EXIF orientation makes the display portrait', async () => {
+    const dir = makeTempDir();
+    const imagePath = path.join(dir, 'landscape-rotated.jpg');
+    const jpeg = await sharp({
+        create: { width: 2400, height: 1800, channels: 3, background: { r: 10, g: 20, b: 30 } }
+    })
+        .jpeg()
+        .withMetadata({ orientation: 6 })
+        .toBuffer();
+    fs.writeFileSync(imagePath, jpeg);
+
+    try {
+        const loaded = await loadImageSource(imagePath);
+        // 展示方向 1800x2400 -> 按 2048 上限缩放为 1536x2048
+        assert.equal(loaded.width, 1536);
+        assert.equal(loaded.height, 2048);
+    } finally {
+        cleanup(dir);
+    }
+});
+
+test('image sources reject large JPEG images whose decoded dimensions match neither the header nor its transpose', async (context) => {
+    const dir = makeTempDir();
+    const imagePath = path.join(dir, 'mismatch.jpg');
+    const jpeg = await sharp({
+        create: { width: 1500, height: 3000, channels: 3, background: { r: 10, g: 20, b: 30 } }
+    })
+        .jpeg()
+        .withMetadata({ orientation: 6 })
+        .toBuffer();
+    fs.writeFileSync(imagePath, jpeg);
+
+    try {
+        const realJimp = await jimpLoader.ensure();
+        context.mock.method(jimpLoader, 'ensure', async () => ({
+            read: async () => {
+                const image = await realJimp.read(jpeg);
+                // 解码尺寸改成 1234x2500：既不等于文件头 1500x3000，也不是它的转置
+                image.bitmap.width = 1234;
+                image.bitmap.height = 2500;
+                return image;
+            }
+        }));
+        await assert.rejects(loadImageSource(imagePath), (error: unknown) => {
+            return error instanceof Error && error.message === 'invalid_image';
+        });
+    } finally {
+        cleanup(dir);
+    }
+});
+
+/**
+ * 收紧条件：宽高转置只在 JPEG 上合法（只有 JPEG 会被 jimp 按 EXIF Orientation 旋转）。
+ * 其他格式（PNG/BMP/GIF/TIFF）的 jimp 解码器不做 EXIF 旋转，解码尺寸与文件头尺寸矛盾时
+ * 仍应判 invalid_image。
+ */
+test('image sources reject transposed decoded dimensions for non-JPEG formats', async (context) => {
+    const dir = makeTempDir();
+    const imagePath = path.join(dir, 'transposed.png');
+    const png = await sharp({
+        create: { width: 3000, height: 1500, channels: 4, background: { r: 10, g: 20, b: 30, alpha: 1 } }
+    })
+        .png()
+        .toBuffer();
+    fs.writeFileSync(imagePath, png);
+
+    try {
+        const realJimp = await jimpLoader.ensure();
+        context.mock.method(jimpLoader, 'ensure', async () => ({
+            read: async () => {
+                const image = await realJimp.read(png);
+                // 文件头 3000x1500，但解码结果是它的转置 1500x3000
+                image.bitmap.width = 1500;
+                image.bitmap.height = 3000;
+                return image;
+            }
+        }));
+        await assert.rejects(loadImageSource(imagePath), (error: unknown) => {
+            return error instanceof Error && error.message === 'invalid_image';
+        });
+    } finally {
+        cleanup(dir);
+    }
+});
+
+test('image sources keep small EXIF-rotated JPEG bytes unchanged but report the display dimensions', async () => {
+    const dir = makeTempDir();
+    const imagePath = path.join(dir, 'small-rotated.jpg');
+    const jpeg = await sharp({
+        create: { width: 600, height: 1200, channels: 3, background: { r: 10, g: 20, b: 30 } }
+    })
+        .jpeg()
+        .withMetadata({ orientation: 6 })
+        .toBuffer();
+    fs.writeFileSync(imagePath, jpeg);
+
+    try {
+        const loaded = await loadImageSource(imagePath);
+        assert.equal(loaded.mimeType, 'image/jpeg');
+        // 存储方向 600x1200，Orientation=6 展示方向为 1200x600
+        assert.equal(loaded.width, 1200);
+        assert.equal(loaded.height, 600);
+        // 未超过模型友好尺寸，字节原样透传（EXIF 标记保留，由展示方按 Orientation 旋转）
+        assert.equal(Buffer.from(loaded.dataUrl.split(',')[1], 'base64').equals(jpeg), true);
+        assert.equal(readJpegExifOrientation(jpeg), 6);
+    } finally {
+        cleanup(dir);
+    }
+});
+
+test('EXIF orientation parsing maps 5..8 to swapped dimensions and ignores other values', async () => {
+    const plain = await sharp({ create: { width: 40, height: 30, channels: 3, background: { r: 0, g: 0, b: 0 } } })
+        .jpeg()
+        .toBuffer();
+    assert.equal(readJpegExifOrientation(plain), undefined);
+    assert.equal(exifOrientationSwapsDimensions(readJpegExifOrientation(plain)), false);
+
+    for (const orientation of [1, 2, 3, 4, 5, 6, 7, 8]) {
+        const rotated = await sharp({
+            create: { width: 40, height: 30, channels: 3, background: { r: 0, g: 0, b: 0 } }
+        })
+            .jpeg()
+            .withMetadata({ orientation })
+            .toBuffer();
+        assert.equal(readJpegExifOrientation(rotated), orientation);
+        assert.equal(exifOrientationSwapsDimensions(orientation), orientation >= 5);
+    }
+    assert.equal(exifOrientationSwapsDimensions(undefined), false);
+    assert.equal(exifOrientationSwapsDimensions(9), false);
+    // jimp 的 switch 只匹配 5~8 四个整数，非整数不会旋转
+    assert.equal(exifOrientationSwapsDimensions(6.5), false);
+    assert.equal(exifOrientationSwapsDimensions(5.5), false);
+});
+
+/**
+ * 回归：Orientation 不一定在 IFD0，exif-parser 会继续遍历 IFD1 和 SubIFD。
+ * 只在缩略图 IFD1 里写了 Orientation=6 的 JPEG，jimp 同样会旋转；读取 Orientation 的
+ * 逻辑必须和 jimp 用同一份解析器，否则透传分支会报出与 jimp 分支不一致的尺寸。
+ */
+test('EXIF orientation is read from IFD1 when IFD0 has no orientation tag', async () => {
+    const makeExifApp1WithOrientationInIfd1 = (): Buffer => {
+        const tiff = Buffer.alloc(80);
+        tiff.write('II', 0, 'ascii');
+        tiff.writeUInt16LE(42, 2);
+        tiff.writeUInt32LE(8, 4); // IFD0 @ 8
+        // IFD0：1 个无关 tag（Make, ASCII, count 4），next IFD 指向 38
+        tiff.writeUInt16LE(1, 8);
+        tiff.writeUInt16LE(0x010f, 10);
+        tiff.writeUInt16LE(2, 12);
+        tiff.writeUInt32LE(4, 14);
+        tiff.writeUInt32LE(26, 18);
+        tiff.writeUInt32LE(38, 22);
+        tiff.write('AC\0\0', 26, 'latin1');
+        // IFD1 @ 38：只有 Orientation=6
+        tiff.writeUInt16LE(1, 38);
+        tiff.writeUInt16LE(0x0112, 40);
+        tiff.writeUInt16LE(3, 42);
+        tiff.writeUInt32LE(1, 44);
+        tiff.writeUInt16LE(6, 48);
+        tiff.writeUInt16LE(0, 50);
+        tiff.writeUInt32LE(0, 52);
+        const payload = Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), tiff.subarray(0, 56)]);
+        const segment = Buffer.alloc(4);
+        segment[0] = 0xff;
+        segment[1] = 0xe1;
+        segment.writeUInt16BE(payload.length + 2, 2);
+        return Buffer.concat([segment, payload]);
+    };
+
+    const base = await sharp({ create: { width: 600, height: 1200, channels: 3, background: { r: 10, g: 20, b: 30 } } })
+        .jpeg()
+        .toBuffer();
+    const jpeg = Buffer.concat([base.subarray(0, 2), makeExifApp1WithOrientationInIfd1(), base.subarray(2)]);
+
+    assert.equal(readJpegExifOrientation(jpeg), 6);
+    const dir = makeTempDir();
+    const imagePath = path.join(dir, 'ifd1-orientation.jpg');
+    fs.writeFileSync(imagePath, jpeg);
+    try {
+        const loaded = await loadImageSource(imagePath);
+        // 存储方向 600x1200，IFD1 的 Orientation=6 让展示方向变成 1200x600
+        assert.equal(loaded.width, 1200);
+        assert.equal(loaded.height, 600);
     } finally {
         cleanup(dir);
     }

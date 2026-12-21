@@ -193,6 +193,7 @@
         "dhash": "^0.0.4",
         "diff": "^8.0.3",
         "dotenv": "^17.3.1",
+        "exif-parser": "^0.1.12",
         "fast-glob": "^3.3.3",
         "file-type": "^16.5.4",
         "form-data-encoder": "1.7.2",
