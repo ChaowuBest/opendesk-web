@@ -182,7 +182,12 @@ describe('联合长期记忆回顾', () => {
         task.chat_context.appendMessage(new UserMessage('前一轮'));
         const legacy = UserMessage.assign({ role: 'user', content: [{ type: 'text', text: '昨天买了电脑' }] });
         expect(legacy.timestamp).toBeGreaterThan(0);
-        task.chat_context.appendMessage(UserMessage.assign(JSON.parse(JSON.stringify(legacy))));
+        // 标记随任务 JSON 保存，读回后仍然保留
+        const saved = JSON.parse(JSON.stringify(legacy));
+        expect(saved.timestampIsFallback).toBe(true);
+        const restored = UserMessage.assign(saved);
+        expect(restored.timestampIsFallback).toBe(true);
+        task.chat_context.appendMessage(restored);
         const assistant = new AssistantMessage();
         assistant.appendText('收到');
         task.chat_context.appendMessage(assistant);
@@ -193,13 +198,16 @@ describe('联合长期记忆回顾', () => {
         ]);
     });
 
-    test('联合回顾对话给每条消息标注本地日期和时间', () => {
+    test('联合回顾对话给每条消息标注本地日期和时间，助手消息优先用结束时刻', () => {
         const task = new TaskState(new TaskManagerState());
         const userMessage = new UserMessage('上周买了台路由器。');
         userMessage.timestamp = Date.UTC(2023, 0, 15, 10, 5);
         const assistant = new AssistantMessage();
         assistant.appendText('已记录。');
-        assistant.metadata = { execution: { finishAt: Date.UTC(2023, 0, 15, 10, 6) } };
+        // 开始时刻与结束时刻不同，确认结束时刻优先
+        assistant.metadata = {
+            execution: { startAt: Date.UTC(2023, 0, 15, 10, 5, 30), finishAt: Date.UTC(2023, 0, 15, 10, 6) }
+        };
         task.chat_context.appendMessage(userMessage);
         task.chat_context.appendMessage(assistant);
 
@@ -210,6 +218,21 @@ describe('联合长期记忆回顾', () => {
             `[${formatLocalTime(Date.UTC(2023, 0, 15, 10, 5))}] 用户: 上周买了台路由器。`,
             `[${formatLocalTime(Date.UTC(2023, 0, 15, 10, 6))}] OpenDesk: 已记录。`
         ]);
+    });
+
+    test('助手消息只有开始时刻时用开始时刻', () => {
+        const task = new TaskState(new TaskManagerState());
+        const userMessage = new UserMessage('今天开始用 Vim。');
+        userMessage.timestamp = Date.UTC(2023, 4, 1, 8, 30);
+        const assistant = new AssistantMessage();
+        assistant.appendText('好的。');
+        assistant.metadata = { execution: { startAt: Date.UTC(2023, 4, 1, 8, 31) } };
+        task.chat_context.appendMessage(userMessage);
+        task.chat_context.appendMessage(assistant);
+
+        const formatted = formatConversationForMemoryReview(task, 0);
+
+        expect(formatted).toContain(`[${formatLocalTime(Date.UTC(2023, 4, 1, 8, 31))}] OpenDesk: 好的。`);
     });
 
     test('助手消息没有完成时刻时沿用上一条用户消息的时间', () => {
@@ -526,6 +549,9 @@ describe('联合长期记忆回顾', () => {
         task.chat_context.appendMessage(last);
         const formatted = formatConversationForMemoryReview(task, 0);
         expect(formatted.split('\n').slice(1)).toEqual([formatConversationForMemoryReview(task, 1)]);
+        // 提示里的长度必须是实际保留的长度
+        const kept = formatted.slice(formatted.indexOf('\n') + 1);
+        expect(formatted.split('\n')[0]).toBe(`[前文过长，已仅保留末尾 ${kept.length} 字符]`);
     });
 
     test('cancelAll 清空尚未执行的回顾请求', async () => {

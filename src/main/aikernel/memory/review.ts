@@ -161,7 +161,8 @@ export function formatConversationForMemoryReview(
     }
 
     const transcript = lines.reverse().join('\n\n');
-    return truncated ? `[前文过长，已仅保留末尾 ${MAX_REVIEW_TRANSCRIPT_CHARS} 字符]\n${transcript}` : transcript;
+    // 放不下的消息整条丢弃，实际保留的长度可能小于上限。
+    return truncated ? `[前文过长，已仅保留末尾 ${transcript.length} 字符]\n${transcript}` : transcript;
 }
 
 export function buildMemoryReviewSystemPrompt(
