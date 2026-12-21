@@ -13,6 +13,12 @@ import { BaseIndexDBWasm } from '../../../../main/services/storage/base-index-db
 import { VectorIndexDBArkdata } from '../../../../main/services/storage/vector-index-db-arkdata.js';
 import { ChunkIndexDBArkdata } from '../../../../main/services/storage/chunk-index-db-arkdata.js';
 import { createBaseIndexDB, probeBaseIndexStore } from '../../../../main/services/storage/base-index-db-factory.js';
+import {
+    LanceDbLoadError,
+    lancedbNativeAvailable,
+    lanceDirOf
+} from '../../../../main/services/storage/lance-maintenance-core.js';
+import { selectStorageBackend } from '../../../../main/services/storage/platform.js';
 import { setArkdataDatabaseKit } from '../../../../main/services/storage/arkdata-bridge.js';
 import { VectorIndexDBHm } from '../../../../main/services/storage/vector-index-db-hm.js';
 import { ChunkIndexDBHm } from '../../../../main/services/storage/chunk-index-db-hm.js';
@@ -559,21 +565,22 @@ describe('storage backends', () => {
         }
     });
 
-    test('BaseStorage probeIndexers reports missing before initialize and exists after', async () => {
+    const semanticSchema: ColumnSchema = {
+        columns: {
+            item_id: { type: 'TEXT' },
+            item_type: { type: 'TEXT' },
+            filename: { type: 'TEXT' },
+            chunk_text: { type: 'TEXT' }
+        },
+        needIndexers: {
+            filename: [{ indexer: 'VectorIndexer', options: { dim: 4 } }],
+            chunk_text: [{ indexer: 'ChunkIndexer', options: { dim: 4 } }]
+        }
+    };
+
+    test('BaseStorage probeIndexers tracks semantic index initialization and removal', async () => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'storage-probe-indexers-'));
-        const schema: ColumnSchema = {
-            columns: {
-                item_id: { type: 'TEXT' },
-                item_type: { type: 'TEXT' },
-                filename: { type: 'TEXT' },
-                chunk_text: { type: 'TEXT' }
-            },
-            needIndexers: {
-                filename: [{ indexer: 'VectorIndexer', options: { dim: 4 } }],
-                chunk_text: [{ indexer: 'ChunkIndexer', options: { dim: 4 } }]
-            }
-        };
-        const storage = new BaseStorage('probe-indexers', schema, dir);
+        const storage = new BaseStorage('probe-indexers', semanticSchema, dir);
         try {
             expect(await storage.probeBaseIndexStore()).toBe('missing');
             expect(await storage.probeIndexers(['VectorIndexer', 'ChunkIndexer'])).toEqual({
@@ -581,13 +588,24 @@ describe('storage backends', () => {
                 ChunkIndexer: 'missing'
             });
 
-            await storage.initialize();
+            if (selectStorageBackend('vector') === 'lancedb' && !lancedbNativeAvailable()) {
+                await expect(storage.initialize()).rejects.toBeInstanceOf(LanceDbLoadError);
+                return;
+            }
 
+            await storage.initialize();
             expect(await storage.probeBaseIndexStore()).toBe('exists');
             expect(await storage.probeIndexers(['VectorIndexer', 'ChunkIndexer'])).toEqual({
                 VectorIndexer: 'exists',
                 ChunkIndexer: 'exists'
             });
+
+            await storage.dropIndexers(['VectorIndexer', 'ChunkIndexer']);
+            expect(await storage.probeIndexers(['VectorIndexer', 'ChunkIndexer'])).toEqual({
+                VectorIndexer: 'missing',
+                ChunkIndexer: 'missing'
+            });
+            expect(await storage.probeBaseIndexStore()).toBe('exists');
         } finally {
             await storage.close();
             fs.rmSync(dir, { recursive: true, force: true });
@@ -1237,37 +1255,27 @@ describe('storage backends', () => {
         }
     });
 
-    test('dropIndexers deletes owned files and sidecars', async () => {
+    test('dropIndexers deletes owned files and sidecars without opening semantic indexes', async () => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'drop-indexers-files-'));
-        const schema: ColumnSchema = {
-            columns: {
-                item_id: { type: 'TEXT' },
-                item_type: { type: 'TEXT' },
-                filename: { type: 'TEXT' },
-                chunk_text: { type: 'TEXT' }
-            },
-            needIndexers: {
-                filename: [{ indexer: 'VectorIndexer', options: { dim: 4 } }],
-                chunk_text: [{ indexer: 'ChunkIndexer', options: { dim: 4 } }]
-            }
-        };
-        const storage = new BaseStorage('drop-indexers-files', schema, dir);
-        await storage.initialize();
+        const storage = new BaseStorage('drop-indexers-files', semanticSchema, dir);
+        try {
+            const base = await createBaseIndexDB(path.join(dir, 'base-index.db'), semanticSchema);
+            await base.close();
+            const paths = ['vector-index.db', 'chunk-index.db'].map((name) => path.join(dir, name));
+            const desktopPaths = selectStorageBackend('vector') === 'arkdata' ? [] : paths;
+            const lanceDirs = desktopPaths.map(lanceDirOf);
+            const files = [...paths.map(toWasmDbPath), ...desktopPaths.flatMap((db) => [db, `${db}-wal`, `${db}-shm`])];
+            for (const file of files) fs.writeFileSync(file, '');
+            for (const lanceDir of lanceDirs) fs.mkdirSync(lanceDir);
 
-        const vectorDb = path.join(dir, 'vector-index.db');
-        const chunkDb = path.join(dir, 'chunk-index.db');
-        const baseDb = path.join(dir, 'base-index.db');
+            await storage.dropIndexers(['VectorIndexer', 'ChunkIndexer']);
 
-        await storage.dropIndexers(['VectorIndexer', 'ChunkIndexer']);
-        await storage.close();
-
-        expect(fs.existsSync(vectorDb)).toBe(false);
-        expect(fs.existsSync(toWasmDbPath(vectorDb))).toBe(false);
-        expect(fs.existsSync(chunkDb)).toBe(false);
-        expect(fs.existsSync(toWasmDbPath(chunkDb))).toBe(false);
-        expect(fs.existsSync(baseDb) || fs.existsSync(toWasmDbPath(baseDb))).toBe(true);
-
-        fs.rmSync(dir, { recursive: true, force: true });
+            expect([...files, ...lanceDirs].filter((file) => fs.existsSync(file))).toEqual([]);
+            expect(await storage.probeBaseIndexStore()).toBe('exists');
+        } finally {
+            await storage.close();
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
     });
 
     test('dropIndexers noop and post-drop close are safe', async () => {
