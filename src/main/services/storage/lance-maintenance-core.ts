@@ -339,6 +339,14 @@ export interface MaintenanceResult {
     error: string | null;
 }
 
+/** cleanupVersions（只删旧版本，不合并、不重建）的结果；失败不抛出，见 error */
+export interface CleanupVersionsResult {
+    oldVersionsRemoved: number;
+    bytesRemoved: number;
+    ms: number;
+    error: string | null;
+}
+
 /**
  * getMaintenanceStatus 的警告项（非强制，纯信息）。
  *
@@ -653,8 +661,8 @@ class OpGate {
  * 跨实例磁盘协调器（模块级单例；同进程所有 LanceDB 后端核心共享）。
  *
  * 三把先进先出的互斥队列，都由 fifo 实现（fn 结束、含报错后释放，前任无论成败后续照常执行）：
- *  - 表级队列（withTableLock，按库目录 + 表名分键）：同一张表的维护与 clear 收尾一次只执行一个。
- *    收尾的回收会删旧版本的文件，而维护的规划 / 合并 / 建索引按各自快照读这些文件，两者不能并发；
+ *  - 表级队列（withTableLock，按库目录 + 表名分键）：同一张表的维护、clear 收尾、回收旧版本一次只执行一个。
+ *    clear 收尾、cleanupVersions 的回收会删旧版本的文件，而维护的规划 / 合并 / 建索引按各自快照读这些文件，两者不能并发；
  *  - 维护互斥（withMaintenanceSlot，按磁盘分键）：见下；
  *  - 数据写入互斥（withWriteLock，按库目录分键）：见该方法注释。
  * 锁序恒定：表级队列 → 同盘维护互斥 → 写入互斥 / 实例内 OpGate。排在后面的队列的持有者不会去等
@@ -696,7 +704,7 @@ class LanceDiskCoordinator {
     }
 
     /**
-     * 表级互斥（按库目录 + 表名分键）：同一张表的维护与 clear 收尾在这里排队，一次只执行一个。
+     * 表级互斥（按库目录 + 表名分键）：同一张表的维护、clear 收尾、回收旧版本在这里排队，一次只执行一个。
      * 只在本表内部排队，不被同盘其他表拖住（那是 withMaintenanceSlot 的范围）。
      * 放在协调器里而不是核心实例上：同一张表被两个核心实例打开时也能互斥。
      */
@@ -809,7 +817,7 @@ export class LanceMaintenanceCore {
     private lastMaintenanceAborted = false;
     private needCache: { at: number; value: MaintenanceNeed } | null = null;
     private vecIndexName: string | null = null;
-    /** 最近一个进入本表队列的操作（维护或 clear 收尾，含仍在排队的）；null = 队列里没有本实例的操作 */
+    /** 最近一个进入本表队列的操作（维护、clear 收尾或回收旧版本，含仍在排队的）；null = 队列里没有本实例的操作 */
     private lastTableOp: Promise<unknown> | null = null;
     /** 维护观测（产品监控/评测口径） */
     readonly maintainerMetrics = {
@@ -1271,6 +1279,49 @@ export class LanceMaintenanceCore {
         });
         this.currentMaintenance = { mode, promise: p };
         return p;
+    }
+
+    /**
+     * 只删旧版本：回收只被旧版本引用的数据文件、索引文件和版本清单，不合并、不重建、不重开句柄。
+     * 纯删除不写盘，不需要磁盘预算，适合在写入过程中频繁调用（例如每提交若干次调一次），
+     * 避免旧版本随提交次数累积。olderThanMs > 0 时保留最近这段时间内的版本。
+     * 进本表队列并走排他门：排在本表在途的维护、clear 收尾之后，等本实例在途的读写结束再删文件。
+     * 不删“没有被任何清单引用的近期文件”（deleteUnverified 恒为 false）：回收掉旧清单之后，
+     * canDeleteUnverified 的计数判断排除不了别的写入者，而别的写入者已落盘、未提交的文件正属于这一类，
+     * 删掉它，那次提交就指向不存在的文件。这类文件留给维护里的回收和引擎的 7 天规则。
+     * 暂不向后端和业务层透传，只在核心内使用。
+     */
+    async cleanupVersions(opts: { olderThanMs?: number } = {}): Promise<CleanupVersionsResult> {
+        const t0 = performance.now();
+        const result = (
+            oldVersionsRemoved: number,
+            bytesRemoved: number,
+            error: string | null
+        ): CleanupVersionsResult => ({
+            oldVersionsRemoved,
+            bytesRemoved,
+            ms: Math.round(performance.now() - t0),
+            error
+        });
+        return this.enqueueTableOp(() =>
+            this.gate.runExclusive(async () => {
+                try {
+                    const st = await this.maintenanceApi().cleanupOldVersions({
+                        beforeTimestampMs: Date.now() - (opts.olderThanMs ?? 0),
+                        // 恒为 false，不走 canDeleteUnverified()：自动回收刚删掉旧清单时，版本目录里近 30 秒的
+                        // 清单份数会小于本进程的提交数，那个计数判断排除不了别的写入者；别的写入者已落盘、
+                        // 未提交的文件也“没有被任何清单引用”，只能靠引擎对近期文件的 7 天保护留下来。
+                        deleteUnverified: false
+                    });
+                    this.maintainerMetrics.lastCleanupBytes = st.bytesRemoved;
+                    this.maintainerMetrics.lastCleanupVersions = st.oldVersionsRemoved;
+                    return result(st.oldVersionsRemoved, st.bytesRemoved, null);
+                } catch (err) {
+                    this.maintainerMetrics.lastError = String(err);
+                    return result(0, 0, String(err));
+                }
+            })
+        );
     }
 
     /** 进本表队列：排在本表前一个操作结束后执行 fn；执行期间后进来的操作排队（见 withTableLock） */
@@ -2078,7 +2129,7 @@ export class LanceMaintenanceCore {
         return this.maintaining;
     }
 
-    /** 等本表队列里的操作（在途或排队的维护、clear 收尾）全部结束（受控退出/评测对账用） */
+    /** 等本表队列里的操作（在途或排队的维护、clear 收尾、回收旧版本）全部结束（受控退出/评测对账用） */
     async waitIdle(): Promise<void> {
         while (this.lastTableOp) {
             const p = this.lastTableOp;
