@@ -264,6 +264,94 @@ describe('联合长期记忆回顾', () => {
         expect(formatted).toBe('用户: 没有时间戳的消息\n\nOpenDesk: 回复');
     });
 
+    describe('回顾内部用户消息', () => {
+        function internalMessage(reason: string, rawText?: string): UserMessage {
+            const message = new UserMessage('<system-reminder>内部执行提示</system-reminder>');
+            message.internal = true;
+            message.metadata = { origin: { source: 'internal', reason } };
+            message.rawText = rawText;
+            return message;
+        }
+
+        test.each(['goal_create_display', 'goal_edit_display'])('保留 %s，跨天恢复时不重复提取目标', (reason) => {
+            const task = new TaskState(new TaskManagerState());
+            const objective = '/goal 整理昨天购买的电脑资料，验收时必须包含发票';
+            const display = new UserMessage(objective);
+            display.timestamp = Date.UTC(2026, 11, 10);
+            display.metadata = { origin: { source: 'internal', reason } };
+            const recovery = new UserMessage(`<system-reminder>${objective}</system-reminder>`);
+            recovery.internal = true;
+            recovery.metadata = { origin: { source: 'scheduler', reason: 'load_recovery' } };
+            recovery.timestamp = Date.UTC(2026, 11, 15);
+            const reply = new AssistantMessage();
+            reply.appendText('继续整理。');
+            reply.metadata = { execution: { finishAt: recovery.timestamp + 60000 } };
+            task.chat_context.appendMessage(display);
+            task.chat_context.appendMessage(recovery);
+            task.chat_context.appendMessage(reply);
+
+            expect(formatConversationForMemoryReview(task, 0)).toBe(
+                `[${formatLocalTime(display.timestamp)}] 用户: ${objective}\n\n` +
+                    `[${formatLocalTime(recovery.timestamp + 60000)}] OpenDesk: 继续整理。`
+            );
+        });
+
+        test.each([
+            ['scheduler', 'continuation'],
+            ['system', 'locale_change'],
+            ['system', 'repetition_loop'],
+            ['user', 'continue_from_here'],
+            ['system', 'goal_supplement'],
+            ['internal', 'unknown']
+        ] as const)('过滤 %s 产生的 %s，即使有 rawText', (source, reason) => {
+            const task = new TaskState(new TaskManagerState());
+            const message = internalMessage(reason, '内部提示回显');
+            message.metadata = { origin: { source, reason } };
+            task.chat_context.appendMessage(message);
+            expect(formatConversationForMemoryReview(task, 0)).toBe('(本轮没有可用于更新长期记忆的文本对话。)');
+        });
+
+        test.each([undefined, '   '])('补充原文为 %p 时不回退到内部提示', (rawText) => {
+            const task = new TaskState(new TaskManagerState());
+            task.chat_context.appendMessage(internalMessage('goal_supplement', rawText));
+            expect(formatConversationForMemoryReview(task, 0)).toBe('(本轮没有可用于更新长期记忆的文本对话。)');
+        });
+
+        test.each(['goal_supplement', 'unknown'])('%s 阻止助手跨轮回退，补充只保留无时间的原文', (reason) => {
+            const task = new TaskState(new TaskManagerState());
+            const first = new UserMessage('开始迁移');
+            const reply = new AssistantMessage();
+            reply.appendText('收到');
+            task.chat_context.appendMessage(first);
+            task.chat_context.appendMessage(internalMessage(reason, '  使用 PostgreSQL 16。\n\n保留索引。  '));
+            task.chat_context.appendMessage(reply);
+
+            const expected = [`[${formatLocalTime(first.timestamp)}] 用户: 开始迁移`];
+            if (reason === 'goal_supplement') expected.push('用户: 使用 PostgreSQL 16。\n\n保留索引。');
+            expected.push('OpenDesk: 收到');
+            expect(formatConversationForMemoryReview(task, 0)).toBe(expected.join('\n\n'));
+        });
+
+        test('无元数据的超长内部提示不占用预算，普通多轮对话仍按各自用户时间回退', () => {
+            const task = new TaskState(new TaskManagerState());
+            const expected: string[] = [];
+            for (const day of [10, 11]) {
+                const user = new UserMessage('进度如何？');
+                user.timestamp = Date.UTC(2026, 11, day);
+                const reply = new AssistantMessage();
+                reply.appendText('执行中');
+                task.chat_context.appendMessage(user);
+                task.chat_context.appendMessage(reply);
+                const time = formatLocalTime(user.timestamp);
+                expected.push(`[${time}] 用户: 进度如何？`, `[${time}] OpenDesk: 执行中`);
+            }
+            const reminder = new UserMessage('x'.repeat(24_001));
+            reminder.internal = true;
+            task.chat_context.appendMessage(reminder);
+            expect(formatConversationForMemoryReview(task, 0)).toBe(expected.join('\n\n'));
+        });
+    });
+
     test('联合 review prompt 包含当前画像、事实记忆索引和本轮对话', () => {
         const prompt = buildMemoryReviewPrompt(
             '# 用户画像\n\n- 偏好简洁输出。',

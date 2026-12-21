@@ -91,8 +91,22 @@ function formatLocalTimeHeader(timestamp: unknown): string | null {
     );
 }
 
+function isGoalSupplementMessage(message: UserMessage): boolean {
+    const origin = message.metadata?.origin;
+    return message.internal === true && origin?.source === 'internal' && origin.reason === 'goal_supplement';
+}
+
+function getUserTextForMemoryReview(message: UserMessage): string {
+    if (!message.internal) return message.getPlainText().trim();
+    // Goal 补充的正文包装了执行提示，只保留用户可见的补充文本。
+    if (isGoalSupplementMessage(message)) return message.rawText?.trim() ?? '';
+    return '';
+}
+
 function userTimeHeader(message: UserMessage): string | null {
-    return message.timestampIsFallback ? null : formatLocalTimeHeader(message.timestamp);
+    // 内部消息的注入时间可能晚于用户输入，且多条补充可能合并投递。
+    if (message.internal || message.timestampIsFallback) return null;
+    return formatLocalTimeHeader(message.timestamp);
 }
 
 export function formatConversationForMemoryReview(
@@ -117,7 +131,8 @@ export function formatConversationForMemoryReview(
         let text: string;
         let time: string | null;
         if (message instanceof UserMessage) {
-            text = message.getPlainText().trim();
+            text = getUserTextForMemoryReview(message);
+            if (!text) continue;
             time = userTimeHeader(message);
         } else if (message instanceof AssistantMessage) {
             text = getAssistantText(message);
@@ -126,6 +141,7 @@ export function formatConversationForMemoryReview(
             time = formatLocalTimeHeader(execution?.finishAt) ?? formatLocalTimeHeader(execution?.startAt);
             if (!time) {
                 // 连续助手消息共用最近一条用户消息，避免反复扫描同一段历史。
+                // 被过滤的内部消息仍是回退边界，避免借用更早轮次的时间。
                 if (previousUserIndex >= i) {
                     previousUserIndex = i - 1;
                     while (previousUserIndex >= start && !(messages[previousUserIndex] instanceof UserMessage)) {
@@ -138,8 +154,6 @@ export function formatConversationForMemoryReview(
         } else {
             continue;
         }
-        if (!text) continue;
-
         const role = message instanceof UserMessage ? '用户' : 'OpenDesk';
         const header = `${time ? `[${time}] ` : ''}${role}: `;
         const available = remaining - header.length - (lines.length ? 2 : 0);
