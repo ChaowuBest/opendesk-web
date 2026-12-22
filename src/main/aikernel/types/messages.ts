@@ -162,6 +162,8 @@ export interface BaseUserMessage {
     message_id: string;
     content: UserMessagePart[];
     timestamp: number;
+    /** 加载时因消息没有时间戳而补填的时间，不代表真实发送时间。 */
+    timestampIsFallback?: boolean;
     internal?: boolean;
     rawText?: string;
     metadata?: RuntimeMetadata;
