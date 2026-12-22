@@ -2395,6 +2395,11 @@ class SettingPanel extends HTMLElement {
                     <button id="task-import-button" class="sp-btn sp-btn-secondary">${this._t('taskTransfer.import')}</button>
                 </div>
                 <div class="sp-toggle-row">
+                    <div class="sp-toggle-info"><div class="sp-toggle-label">${this._t('taskTransfer.codex')}</div>
+                    <div class="sp-toggle-desc">${this._t('taskTransfer.codexDescription')}</div></div>
+                    <button id="task-codex-button" class="sp-btn sp-btn-secondary">${this._t('taskTransfer.codex')}</button>
+                </div>
+                <div class="sp-toggle-row">
                     <div class="sp-toggle-info"><div class="sp-toggle-label">${this._t('taskTransfer.export')}</div>
                     <div class="sp-toggle-desc">${this._t('taskTransfer.exportDescription')}</div></div>
                     <button id="task-export-button" class="sp-btn sp-btn-secondary">${this._t('taskTransfer.choose')}</button>
@@ -4373,6 +4378,9 @@ class SettingPanel extends HTMLElement {
 
         this.querySelector('#task-import-button')?.addEventListener('click', () => {
             void showTaskTransfer(this, this._t, 'import');
+        });
+        this.querySelector('#task-codex-button')?.addEventListener('click', () => {
+            void showTaskTransfer(this, this._t, 'codex');
         });
         this.querySelector('#task-export-button')?.addEventListener('click', () => {
             void showTaskTransfer(this, this._t, 'export');

@@ -2,10 +2,10 @@
  * Copyright (c) 2026 The OpenDesk Team
  * OpenDesk is licensed under Mulan PSL v2.
  * You can use this software according to the terms and conditions of the Mulan PSL v2.
- * You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
+ * You may obtain a copy of the Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
  * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
- * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
  * See the Mulan PSL v2 for more details.
  */
 
@@ -26,13 +26,39 @@ export function registerTaskTransferHandlers(
         getWorkspace: () => Setting.getInstance().getEffectiveWorkspace(),
         transfer,
         host: {
-            async pickImportFile() {
+            async pickImportFile(mode = 'import') {
+                if (mode !== 'codex') {
+                    const selected = await dialog.showOpenDialog(getWindow()!, {
+                        title: t('taskTransfer.import'),
+                        properties: ['openFile'],
+                        filters: [{ name: t('taskTransfer.files'), extensions: ['zip', 'json'] }]
+                    });
+                    return selected.canceled || !selected.filePaths.length
+                        ? null
+                        : { filePaths: [selected.filePaths[0]], auto: false };
+                }
+                const choice = (
+                    await dialog.showMessageBox(getWindow()!, {
+                        message: t('taskTransfer.codex'),
+                        buttons: [
+                            t('taskTransfer.scanCodex'),
+                            t('taskTransfer.pickCodex'),
+                            t('taskTransfer.pickMemory'),
+                            t('common.cancel')
+                        ],
+                        cancelId: 3
+                    })
+                ).response;
+                if (choice === 3) return null;
+                if (choice === 0) return { filePaths: [], auto: true };
                 const selected = await dialog.showOpenDialog(getWindow()!, {
-                    title: t('taskTransfer.import'),
-                    properties: ['openFile'],
-                    filters: [{ name: t('taskTransfer.files'), extensions: ['zip', 'json'] }]
+                    title: t('taskTransfer.codex'),
+                    properties: choice === 2 ? ['openDirectory'] : ['openFile', 'multiSelections'],
+                    filters: [{ name: t('taskTransfer.codexFiles'), extensions: ['jsonl', 'zst', 'md', 'zip', 'json'] }]
                 });
-                return selected.canceled || !selected.filePaths.length ? null : { filePath: selected.filePaths[0] };
+                return selected.canceled || !selected.filePaths.length
+                    ? null
+                    : { filePaths: selected.filePaths, auto: false };
             },
             async saveExportFile(defaultName, write) {
                 const selected = await dialog.showSaveDialog(getWindow()!, {
@@ -58,7 +84,5 @@ export function registerTaskTransferHandlers(
     handle('discardTaskImport');
     handle('importTaskBundle');
     handle('exportTaskBundle');
-    // 导入预览快照持有压缩包句柄与临时目录，进程退出时需要主动释放：
-    // 10 分钟过期定时器不会再触发，否则退出后会残留临时文件。
     app.once('will-quit', () => void service.dispose());
 }

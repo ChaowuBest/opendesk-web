@@ -92,6 +92,7 @@ export function serializeTask(task: TaskState): object {
         returned_user_inputs: task.inputQueue.returnedSnapshot(),
         parent_id: task.parent_id,
         task_name: task.task_name,
+        ...(task.codexImport && { codexImport: task.codexImport }),
         task_status: task.task_status,
         ...(task.idlePruneAllowed ? { idle_prune_allowed: true } : {}),
         ...(task.internal === true ? { internal: true } : {}),
@@ -247,6 +248,7 @@ function applyTaskJson(task: TaskState, task_json: any): void {
     task.task_id = task_json.task_id;
     task.parent_id = typeof task_json.parent_id === 'string' ? task_json.parent_id : null;
     task.task_name = typeof task_json.task_name === 'string' ? task_json.task_name : null;
+    task.codexImport = task_json.codexImport as TaskState['codexImport'];
     const wasRunningAtShutdown = task_json.task_status === 'running';
     task.task_status = task_json.task_status === 'running' ? 'failed' : task_json.task_status;
     task.internal = task_json.internal === true ? true : undefined;

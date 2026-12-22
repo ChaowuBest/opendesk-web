@@ -59,6 +59,7 @@ async function collectTaskArtifactFiles(taskId: string): Promise<TaskBundleArtif
     }
     return files;
 }
+export { previewMigration, migrate } from './agent-migration.js';
 
 export async function importTaskEntries(
     entries: TaskImportEntry[],

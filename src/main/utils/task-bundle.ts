@@ -29,6 +29,12 @@ export { TaskTransferError, type TaskTransferErrorCode } from './task-transfer-e
 
 export type TaskJson = Record<string, any>;
 export interface TaskImportEntry {
+    kind?: 'session' | 'memory' | 'skill';
+    skillName?: string;
+    project?: string;
+    sourcePath?: string;
+    archived?: boolean;
+    modified?: number;
     id: string;
     name: string;
     parentId: string | null;

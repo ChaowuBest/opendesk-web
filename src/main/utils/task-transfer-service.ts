@@ -22,9 +22,12 @@ import {
 } from './task-bundle.js';
 import { logger } from './logger.js';
 import { t } from '../../locale/index.js';
+import { discoverCodex } from './codex-discovery.js';
 
 export interface TaskTransferHost {
-    pickImportFile(): Promise<{ filePath: string; release?: () => Promise<void> } | null>;
+    pickImportFile(
+        mode?: 'codex' | 'import'
+    ): Promise<{ filePaths: string[]; auto: boolean } | { filePath: string; release?: () => Promise<void> } | null>;
     saveExportFile(
         defaultName: string,
         write: (filePath: string) => Promise<number>
@@ -35,16 +38,23 @@ export type TaskTransferResult<T> = { status: 'ok'; data: T } | { status: 'error
 export interface TaskImportPreviewResult {
     token: string;
     workspace: string;
+    auto: boolean;
     entries: Omit<TaskImportEntry, 'readJson'>[];
 }
 export interface TaskExportResult {
     count: number;
     filePath: string;
 }
+export type TaskImportResult = number | Awaited<ReturnType<typeof TaskTransfer.migrate>>;
 export interface TaskTransferService {
-    previewTaskImport(): Promise<TaskTransferResult<TaskImportPreviewResult | null>>;
+    previewTaskImport(mode?: unknown): Promise<TaskTransferResult<TaskImportPreviewResult | null>>;
     discardTaskImport(token: unknown): Promise<TaskTransferResult<void>>;
-    importTaskBundle(token: unknown, selectedIds: unknown, workspace: unknown): Promise<TaskTransferResult<number>>;
+    importTaskBundle(
+        token: unknown,
+        selectedIds: unknown,
+        workspace: unknown,
+        tools?: unknown
+    ): Promise<TaskTransferResult<TaskImportResult>>;
     exportTaskBundle(selectedIds: unknown): Promise<TaskTransferResult<TaskExportResult | null>>;
     /** 宿主退出时丢弃未消费的导入快照：关闭压缩包句柄并删除临时目录，可重复调用。 */
     dispose(): Promise<void>;
@@ -54,9 +64,9 @@ export function createTaskTransferService(deps: {
     getManager(): TaskManagerState;
     getWorkspace(): string;
     host: TaskTransferHost;
-    transfer: Pick<typeof TaskTransfer, 'exportTaskBundle' | 'importTaskEntries'>;
+    transfer: Pick<typeof TaskTransfer, 'exportTaskBundle' | 'importTaskEntries' | 'previewMigration' | 'migrate'>;
 }): TaskTransferService {
-    let preview: { token: string; snapshot: TaskImportSnapshot } | undefined;
+    let preview: { token: string; snapshot: TaskImportSnapshot; codex: boolean } | undefined;
     let expiry: ReturnType<typeof setTimeout> | undefined;
     let busy = false;
     const discard = async () => {
@@ -97,24 +107,32 @@ export function createTaskTransferService(deps: {
         }
     };
     return {
-        previewTaskImport: () =>
+        previewTaskImport: (mode) =>
             run('previewTaskImport', async () => {
                 await discard();
-                const selected = await deps.host.pickImportFile();
+                const codex = mode === 'codex';
+                const selected = await deps.host.pickImportFile(codex ? 'codex' : 'import');
                 if (!selected) return null;
+                const filePaths = 'filePaths' in selected ? selected.filePaths : [selected.filePath];
+                const auto = 'auto' in selected ? selected.auto : false;
                 let snapshot: TaskImportSnapshot;
                 try {
-                    snapshot = await readTaskImportFile(selected.filePath);
+                    snapshot = codex
+                        ? auto
+                            ? await discoverCodex()
+                            : await deps.transfer.previewMigration(filePaths)
+                        : await readTaskImportFile(filePaths[0]);
                 } finally {
-                    await selected.release?.();
+                    if ('release' in selected) await selected.release?.();
                 }
                 const token = randomUUID();
-                preview = { token, snapshot };
+                preview = { token, snapshot, codex };
                 expiry = setTimeout(() => void discard(), 10 * 60 * 1000);
                 expiry.unref();
                 return {
                     token,
                     workspace: deps.getWorkspace(),
+                    auto,
                     entries: snapshot.entries.map(({ readJson: _readJson, ...entry }) => entry)
                 };
             }),
@@ -122,7 +140,7 @@ export function createTaskTransferService(deps: {
             run('discardTaskImport', async () => {
                 if (preview?.token === token) await discard();
             }),
-        importTaskBundle: (token, selectedIds, workspace) =>
+        importTaskBundle: (token, selectedIds, workspace, tools) =>
             run('importTaskBundle', async () => {
                 if (!preview || token !== preview.token) throw new TaskTransferError('expired');
                 // IPC payloads still need runtime validation despite the public TypeScript signatures.
@@ -137,14 +155,27 @@ export function createTaskTransferService(deps: {
                 const prepared = preview;
                 clearTimeout(expiry);
                 try {
-                    const count = await deps.transfer.importTaskEntries(
-                        prepared.snapshot.entries,
-                        selectedIds,
-                        deps.getManager(),
-                        workspace,
-                        // v2 bundle 的随包 artifacts 在任务提交成功后还原（best-effort）
-                        { restoreArtifacts: prepared.snapshot.restoreArtifacts }
-                    );
+                    const count = prepared.codex
+                        ? await (async () => {
+                              const entries = prepared.snapshot.entries.filter((entry) =>
+                                  selectedIds.includes(entry.id)
+                              );
+                              if (!entries.length || entries.length !== selectedIds.length)
+                                  throw new TaskTransferError('invalidTask');
+                              return await deps.transfer.migrate(
+                                  entries,
+                                  deps.getManager(),
+                                  workspace,
+                                  tools === 'compact' ? 'compact' : tools !== false
+                              );
+                          })()
+                        : await deps.transfer.importTaskEntries(
+                              prepared.snapshot.entries,
+                              selectedIds,
+                              deps.getManager(),
+                              workspace,
+                              { restoreArtifacts: prepared.snapshot.restoreArtifacts }
+                          );
                     await discard();
                     return count;
                 } catch (error) {

@@ -473,16 +473,22 @@ function exposeTaskManagerAPI() {
             }
             return result.data;
         },
-        previewTaskImport: async () => {
-            const result = await ipcRenderer.invoke('taskManager:previewTaskImport');
+        previewTaskImport: async (mode) => {
+            const result = await ipcRenderer.invoke('taskManager:previewTaskImport', mode);
             if (result.status !== 'ok') throw new Error(result.message);
             return result.data;
         },
         discardTaskImport: async (token) => {
             await ipcRenderer.invoke('taskManager:discardTaskImport', token);
         },
-        importTaskBundle: async (token, selectedIds, workspace) => {
-            const result = await ipcRenderer.invoke('taskManager:importTaskBundle', token, selectedIds, workspace);
+        importTaskBundle: async (token, selectedIds, workspace, tools) => {
+            const result = await ipcRenderer.invoke(
+                'taskManager:importTaskBundle',
+                token,
+                selectedIds,
+                workspace,
+                tools
+            );
             if (result.status !== 'ok') throw new Error(result.message);
             return result.data;
         },
