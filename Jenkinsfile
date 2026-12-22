@@ -88,6 +88,7 @@ def withBuildWorkspace(String buildDir, Closure body) {
 node {
     def base = pwd()
     def buildDir = "${base}@build-${env.BUILD_NUMBER}".toString()
+    // 同一任务的构建共享主线缓存。Jenkins 任务须禁止并发构建，启用并发前需为缓存更新加锁。
     def cacheDir = "${base}@main-cache.git".toString()
     def ciLogDir = "${buildDir}/ci-logs"
     def buildResult = 'success'
@@ -139,10 +140,10 @@ node {
                                 (env.EVENT_KIND == 'note' && !env.PR_SOURCE_REPO_URL?.trim())) {
                                 error(checkoutFailure)
                             }
-                            // 仅缓存可信 main 的历史。每次构建保留自己的 Git 引用、配置和工作文件。
+                            // 缓存只拉取可信 main，要求仓库支持匿名 HTTPS 访问。独立检出沿用 SCM 凭据。
                             checkoutFailure = '主线 Git 缓存更新失败'
-                            def repoUrl = scm.userRemoteConfigs[0].url
-                            withEnv(["SCM_URL=${repoUrl}"]) {
+                            def remote = scm.userRemoteConfigs[0]
+                            withEnv(["SCM_URL=${remote.url}"]) {
                                 sh '''#!/usr/bin/env bash
                                     set -euo pipefail
                                     export GIT_TERMINAL_PROMPT=0
@@ -162,7 +163,8 @@ node {
                                 $class: 'GitSCM',
                                 branches: scm.branches,
                                 userRemoteConfigs: [[
-                                    url: repoUrl,
+                                    url: remote.url,
+                                    credentialsId: remote.credentialsId,
                                     refspec: '+refs/heads/main:refs/remotes/origin/main'
                                 ]],
                                 extensions: [[
@@ -218,6 +220,7 @@ node {
                             try {
                                 withCredentials([string(credentialsId: 'gitcode-api-token', variable: 'GIT_FETCH_TOKEN')]) {
                                     sh '''#!/usr/bin/env bash
+                                        set +x
                                         set -euo pipefail
                                         echo "PR #${PR_NUMBER}: ${PR_SOURCE_BRANCH} → ${PR_TARGET_BRANCH}"
                                         # 仅为本次 GitCode fetch 提供凭据，避免把令牌存入 .git/config。
@@ -228,22 +231,24 @@ node {
                                         git check-ref-format "refs/heads/$PR_SOURCE_BRANCH"
                                         git fetch origin "refs/heads/${PR_TARGET_BRANCH}"
                                         git checkout -B "ci-merge-${PR_NUMBER}" FETCH_HEAD
+                                        # 同仓 PR 可使用 origin，其他地址仅接受 GitCode 的 HTTPS owner/repo 格式（可带 .git）。
                                         source_repo="${PR_SOURCE_REPO_URL:-origin}"
                                         if [[ "$source_repo" != origin && ! "$source_repo" =~ ^https://gitcode[.]com/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]]; then
                                             echo "无效的 GitCode 源仓库地址"
                                             exit 1
                                         fi
                                         git fetch "$source_repo" "refs/heads/${PR_SOURCE_BRANCH}"
+                                        source_sha=$(git rev-parse FETCH_HEAD)
+                                        echo "Test target $(git rev-parse HEAD), source $source_sha"
+                                        if [[ "$source_sha" != "$PR_COMMIT_SHA" ]]; then
+                                            echo 'PR 源提交已变化，请重新评论 test ci'
+                                            exit 1
+                                        fi
                                     '''
                                 }
                                 sh '''#!/usr/bin/env bash
                                     set -euo pipefail
-                                    echo "Test target $(git rev-parse HEAD), source $(git rev-parse FETCH_HEAD)"
-                                    if [[ "$(git rev-parse FETCH_HEAD)" != "$PR_COMMIT_SHA" ]]; then
-                                        echo 'PR 源提交已变化，请重新评论 test ci'
-                                        exit 1
-                                    fi
-                                    git merge --no-ff FETCH_HEAD \
+                                    git merge --no-ff "$PR_COMMIT_SHA" \
                                         -m "CI: merge PR #${PR_NUMBER} (${PR_SOURCE_BRANCH}) into ${PR_TARGET_BRANCH}"
 
                                     rm -rf dist || true
