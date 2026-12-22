@@ -209,6 +209,38 @@ async function waitFor(condition: () => boolean, timeoutMs = 5000): Promise<void
 }
 
 describe('BenchmarkManager 测评集下载', () => {
+    test.each([
+        ['BZIP2', '不支持此 ZIP 压缩方式'],
+        ['encrypted', '不支持加密的 ZIP 文件']
+    ])('ZIP 条目使用 %s 时给出具体原因，不误报文件损坏', async (kind, message) => {
+        const { manager, dataDir } = makeManager();
+        try {
+            const archive = path.join(dataDir, 'unsupported.zip');
+            const zip = new AdmZip();
+            zip.addFile('dataset.json', Buffer.from('{}'));
+            const { header } = zip.getEntry('dataset.json')!;
+            if (kind === 'BZIP2') header.method = 12;
+            else header.flags |= 1;
+            zip.writeZip(archive);
+            await expect(manager.importDataset(archive)).rejects.toThrow(message);
+            expect(tmpFiles(dataDir)).toEqual([]);
+        } finally {
+            fs.rmSync(dataDir, { recursive: true, force: true });
+        }
+    });
+
+    test('损坏的 ZIP 返回本地化错误且清理临时目录', async () => {
+        const { manager, dataDir } = makeManager();
+        try {
+            const archive = path.join(dataDir, 'bad.zip');
+            fs.writeFileSync(archive, 'invalid');
+            await expect(manager.importDataset(archive)).rejects.toThrow('无效或损坏的 ZIP 文件');
+            expect(tmpFiles(dataDir)).toEqual([]);
+        } finally {
+            fs.rmSync(dataDir, { recursive: true, force: true });
+        }
+    });
+
     test('下载 zip 后自动安装，并实时上报进度', async () => {
         const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'benchmark-src-'));
         writeDataset(path.join(fixtureDir, 'workbuddy-bench'), { name: 'WorkBuddy Bench', version: '1.0.0' });

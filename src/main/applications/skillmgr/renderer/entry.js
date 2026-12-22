@@ -6427,9 +6427,13 @@ class SkillMgrEntryWidget extends HTMLElement {
         if (result.success) {
             this.analyzeState.modalVisible = true;
             this.analyzeState.modalTitle = this._t('renderer.skill.export.success.title');
+            const count = result.successCount;
+            const key =
+                count === 1 ? 'renderer.skill.export.success.messageOne' : 'renderer.skill.export.success.message';
+            const message = this._t(key, { count });
             this.analyzeState.modalContent = `
                 <div style="padding:16px 0;">
-                    <div style="font-size:15px;color:#1d1d1f;font-weight:600;">${this._t('renderer.skill.export.success.message', { count: result.successCount })}</div>
+                    <div style="font-size:15px;color:#1d1d1f;font-weight:600;">${message}</div>
                     ${result.errorCount > 0 ? `<div style="font-size:12px;color:#E06060;margin-top:8px;">${this._t('renderer.skill.export.success.failedSuffix', { count: result.errorCount })}</div>` : ''}
                 </div>`;
         } else {

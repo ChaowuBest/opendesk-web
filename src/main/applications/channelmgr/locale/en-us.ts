@@ -10,6 +10,7 @@
  */
 
 export const enUs: Record<string, string> = {
+    'card.startingSignIn': 'Starting sign-in to ${channel}…',
     'card.channelSignedIn': 'Signed in to ${channel}',
     'card.fileSent': '${type} file sent',
     'card.fileFailed': 'Failed to send file: ${error}',
@@ -18,6 +19,7 @@ export const enUs: Record<string, string> = {
     'card.scan': 'Scan the QR code with the corresponding app',
     'card.waiting': 'Waiting for scan…',
     'card.signedIn': 'Signed in',
+    'card.qrExpired': 'Scan timed out. The QR code has expired.',
     'card.loginFailed': 'Sign-in failed',
     'card.unknown': 'Unknown error',
     'card.scanFeishu': 'Scan the QR code with the Feishu app',
@@ -26,6 +28,13 @@ export const enUs: Record<string, string> = {
     'card.botQr': 'Feishu bot QR code',
     'card.waitScan': 'Waiting for scan',
     'card.createFailed': 'Creation failed',
+    'card.botAuthorizationDenied': 'Authorization denied. The bot was not created.',
+    'card.connectingFeishu': 'Connecting to Feishu…',
+    'card.channelNotFound': 'Channel ${channel} not found',
+    'card.qrUnsupported': '${channel} does not support QR code sign-in',
+    'card.qrUnavailable': 'Could not generate a QR code',
+    'card.botQrUnsupported': 'Creating a bot by scanning a QR code is not supported in this environment.',
+    'card.botQrInvalidResponse': 'Invalid response when requesting a QR code.',
     'card.file': 'File',
     'app.name': 'Channels',
     'channel.event.connected': 'Channel connected',

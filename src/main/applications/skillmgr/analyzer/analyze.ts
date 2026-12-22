@@ -505,13 +505,15 @@ export class SkillAnalyzer {
         try {
             zip = new AdmZip(zipFilePath);
         } catch (e) {
+            const message = String((e as Error).message);
+            const translated = t('renderer.skill.metaImport.zipReadFailed', { message });
             return {
                 success: false,
                 successCount: 0,
                 failedCount: 0,
                 skippedCount: 0,
                 details: [],
-                error: `无法读取 zip 文件: ${(e as Error).message}`
+                error: translated.trim() ? translated : `无法读取 zip 文件: ${message}`
             };
         }
 
@@ -530,14 +532,22 @@ export class SkillAnalyzer {
                     const skillExists = skillRegistry.skillExists(skillName);
                     if (!skillExists) {
                         skippedCount++;
-                        details.push({ skillName, status: 'skipped', message: '技能不存在，已跳过' });
+                        details.push({
+                            skillName,
+                            status: 'skipped',
+                            message: t('renderer.skill.metaImport.skillMissing')
+                        });
                         continue;
                     }
 
                     const detail = skillRegistry.getSkillDetail(skillName);
                     if (!detail?.skillDir) {
                         skippedCount++;
-                        details.push({ skillName, status: 'skipped', message: '技能目录不存在，已跳过' });
+                        details.push({
+                            skillName,
+                            status: 'skipped',
+                            message: t('renderer.skill.metaImport.directoryMissing')
+                        });
                         continue;
                     }
 
@@ -554,7 +564,11 @@ export class SkillAnalyzer {
                         importedMeta = parsed as Record<string, unknown>;
                     } catch {
                         failedCount++;
-                        details.push({ skillName, status: 'failed', message: '元数据文件不是有效的 JSON' });
+                        details.push({
+                            skillName,
+                            status: 'failed',
+                            message: t('renderer.skill.metaImport.invalidJson')
+                        });
                         continue;
                     }
 
@@ -563,7 +577,7 @@ export class SkillAnalyzer {
                         Object.assign(meta, importedMeta);
                     });
                     successCount++;
-                    details.push({ skillName, status: 'success', message: '导入成功' });
+                    details.push({ skillName, status: 'success', message: t('renderer.skill.metaImport.itemSuccess') });
                 } catch (e) {
                     failedCount++;
                     details.push({ skillName, status: 'failed', message: (e as Error).message });

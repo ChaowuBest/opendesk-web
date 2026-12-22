@@ -10,7 +10,7 @@
  */
 
 import { BaseApplication, EventDecl } from '../base';
-import { t } from './locale/index.js';
+import { localizeServerState, t } from './locale/index.js';
 import { BaseToolset } from '../../aikernel/tool';
 import { z } from 'zod';
 import { Setting } from '../../utils/setting.js';
@@ -195,17 +195,18 @@ export class McpMgrApplication extends BaseApplication {
         return JSON.parse(JSON.stringify(config?.servers || []));
     }
 
+    /** 空列表表示没有服务，undefined 让调用方按需回退到配置。 */
+    async getWorkerServerStates(): Promise<McpServerState[] | undefined> {
+        const result = await this.callWorker('getServers');
+        if (result.status !== 'ok' || !Array.isArray(result.data)) return undefined;
+        return result.data.map(localizeServerState);
+    }
+
     async getServersForUI(): Promise<McpServerState[]> {
-        let configured: McpServerState[] = [];
-        try {
-            const result = await this.callWorker('getServers');
-            if (result.status === 'ok') configured = result.data as McpServerState[];
-        } catch {
-            configured = [];
-        }
+        const configured = await this.getWorkerServerStates().catch(() => undefined);
         // 插件技能注入的内部 server 由插件拥有：设置界面只读展示（状态/工具/来源），
         // 不提供启停与删除入口
-        const configuredForUI = configured.map((server) =>
+        const configuredForUI = (configured ?? []).map((server) =>
             server.pluginSkillName !== undefined ? { ...server, readOnly: true } : server
         );
         return [...configuredForUI, ...(await getProvidedMcpServers())];
@@ -308,10 +309,8 @@ export class McpMgrApplication extends BaseApplication {
 
     /** 查询插件技能内部 MCP server 的运行状态与已发现工具（供技能工具集组装与技能中心展示） */
     async getPluginSkillServers(): Promise<McpServerState[]> {
-        const result = await this.callWorker('getServers');
-        if (result.status !== 'ok') return [];
-        const states = (result.data as McpServerState[]) ?? [];
-        return states.filter((state) => state.pluginSkillName !== undefined);
+        const states = await this.getWorkerServerStates();
+        return states?.filter((state) => state.pluginSkillName !== undefined) ?? [];
     }
 
     /** 通过 MCPMgr worker 执行插件技能内部 MCP 工具（CallSkillTool 内层工具的执行通路） */

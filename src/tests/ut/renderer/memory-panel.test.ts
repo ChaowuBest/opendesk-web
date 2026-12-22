@@ -1,6 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { readFileSync } from 'node:fs';
 import { parseHTML } from 'linkedom';
+import { notifyRendererSettingChanged } from '../../../renderer/locale.ts';
 
 describe('记忆面板交互', () => {
     let memories: Array<Record<string, unknown>>;
@@ -276,5 +277,33 @@ describe('记忆面板交互', () => {
         expect(root.querySelector('[data-action="delete-memory"]')).not.toBeNull();
         expect(root.querySelector('[data-action="confirm-delete"]')).toBeNull();
         expect(removeMemory).not.toHaveBeenCalled();
+    });
+
+    test.each([
+        ['zh-CN', 'en-US', 'About Me'],
+        ['en-US', 'zh-CN', '关于我']
+    ])('首次设置从 %s 迟到时使用已广播的 %s', async (initial, current, title) => {
+        let finishInitialRead!: (setting: { locale: string }) => void;
+        const loadSettingObject = jest.fn(
+            () => new Promise<{ locale: string }>((resolve) => { finishInitialRead = resolve; })
+        );
+        const onSettingChanged = jest.fn(() => () => {});
+        (window as any).settingAPI = { loadSettingObject, onSettingChanged };
+        notifyRendererSettingChanged({ locale: initial });
+
+        const panel = document.createElement('memory-panel');
+        document.body.appendChild(panel);
+        try {
+            notifyRendererSettingChanged({ locale: current });
+            finishInitialRead({ locale: initial });
+            await flush();
+
+            expect(panel.shadowRoot?.querySelector('h2')?.textContent).toBe(title);
+            expect(loadSettingObject).toHaveBeenCalledTimes(1);
+            expect(onSettingChanged).toHaveBeenCalledTimes(1);
+        } finally {
+            panel.remove();
+            notifyRendererSettingChanged({ locale: 'zh-CN' });
+        }
     });
 });

@@ -1,3 +1,9 @@
+import { jest } from '@jest/globals';
+import { PassThrough } from 'node:stream';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { McpMgrApplication } from '../../../main/applications/mcpmgr/app.js';
+import { getLocalePackStore } from '../../../locale/packs.js';
+import McpMgrWorker from '../../../main/applications/mcpmgr/worker.js';
 import { zhCn as mcpZhCn } from '../../../main/applications/mcpmgr/locale/zh-cn.js';
 import { enUs as mcpEnUs } from '../../../main/applications/mcpmgr/locale/en-us.js';
 import { t as mcpT } from '../../../main/applications/mcpmgr/locale/index.js';
@@ -34,6 +40,79 @@ describe('mcpmgr locale', () => {
         expect(mcpT('install.result.summary', { installed: 1, updated: 2, skipped: 3 })).toBe(
             'Installed 1, updated 2, skipped 3'
         );
+    });
+
+    test('listTools 超时保留操作名并使用当前语言', async () => {
+        setRuntimeLocale('zh-CN');
+        const worker = Object.create(McpMgrWorker.prototype);
+        await expect(worker.withTimeout(new Promise(() => {}), 1, 'listTools')).rejects.toThrow(
+            'listTools 超时（0.001 秒）'
+        );
+    });
+
+    test.each(['success', 'listTools', 'timeout'])('stdio 建连 %s 后只移除本次 stderr 监听器', async (outcome) => {
+        const worker = new McpMgrWorker('mcpmgr', '/unused', null);
+        const stderr = new PassThrough();
+        const other = jest.fn();
+        stderr.on('data', other);
+        try {
+            setRuntimeLocale('en-US');
+            (worker as any).servers = [{ id: 'demo', name: 'demo', transport: 'stdio', command: 'node' }];
+            jest.spyOn(worker, 'emitEvent').mockResolvedValue(undefined);
+            jest.spyOn(worker as any, 'createTransport').mockReturnValue({ stderr });
+            jest.spyOn(Client.prototype, 'connect').mockImplementation(async () => {
+                if (outcome === 'timeout') {
+                    stderr.write(Buffer.from('diagnostic'));
+                    return new Promise<void>(() => {});
+                }
+            });
+            jest.spyOn(Client.prototype, 'listTools').mockImplementation(async () => {
+                if (outcome === 'success') return { tools: [] };
+                // 将中文拆到两个分片，并让 8 KiB 边界落在最后一个字符中间。
+                const data = Buffer.from(' '.repeat(8192 - 7) + '错误！');
+                stderr.write(data.subarray(0, 8192 - 6));
+                stderr.write(data.subarray(8192 - 6));
+                stderr.write(Buffer.alloc(1024 * 1024, 97));
+                throw new Error('list failed');
+            });
+            if (outcome === 'timeout') jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+            const connection = worker.connectServer('demo');
+            if (outcome === 'timeout') await jest.advanceTimersByTimeAsync(30_000);
+            await connection;
+            const [server] = await worker.getServers();
+            if (outcome === 'listTools') expect(server).toMatchObject({ error: 'list failed\n[stderr] 错误…' });
+            if (outcome === 'timeout') {
+                expect(server).toMatchObject({ error: 'connect timed out after 30s\n[stderr] diagnostic' });
+                // Worker 没有插件词典。模拟过 IPC 后，主进程按展示时的语言翻译超时部分。
+                const app = Object.create(McpMgrApplication.prototype);
+                app.callWorker = async () => ({ status: 'ok', data: structuredClone([server]) });
+                getLocalePackStore().replacePluginPacks('test-mcp', [
+                    {
+                        tag: 'fr-FR',
+                        priority: 1,
+                        sourceFile: 'fr-FR.json',
+                        entries: {
+                            'mcpmgr.error.operationTimedOut': 'Délai dépassé pour ${operation} après ${seconds} s'
+                        }
+                    }
+                ]);
+                setRuntimeLocale('fr-FR');
+                expect((await app.getServersForUI())[0].error).toBe(
+                    'Délai dépassé pour connect après 30 s\n[stderr] diagnostic'
+                );
+            }
+            if (outcome === 'success') expect(server).toMatchObject({ status: 'connected' });
+            expect(stderr.listeners('data')).toEqual([other]);
+            stderr.off('data', other);
+            stderr.write(Buffer.from('later'));
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            expect(stderr.readableLength).toBe(0);
+        } finally {
+            getLocalePackStore().removePluginPacks('test-mcp');
+            stderr.destroy();
+            jest.useRealTimers();
+            jest.restoreAllMocks();
+        }
     });
 
     test('main-process t() returns the key itself for unknown keys', () => {

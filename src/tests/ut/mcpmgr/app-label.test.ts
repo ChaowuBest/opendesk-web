@@ -17,6 +17,6 @@ describe('MCP management application label', () => {
         // 裸名 t 必须来自 mcpmgr 应用自己的 locale。
         expect(appSource).toContain("import { t as platformT } from '../../../locale/index.js'");
         expect(appSource).not.toMatch(/import \{ t \} from '\.\.\/\.\.\/\.\.\/locale\/index\.js'/);
-        expect(appSource).toContain("import { t } from './locale/index.js'");
+        expect(appSource).toMatch(/import \{ (?:\w+, )*t(?:, \w+)* \} from '\.\/locale\/index\.js'/);
     });
 });

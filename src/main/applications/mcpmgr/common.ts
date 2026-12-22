@@ -56,11 +56,19 @@ export interface McpToolInfo {
     agentIds?: string[];
 }
 
+export interface McpConnectionTimeout {
+    operation: string;
+    seconds: number;
+    stderr?: string;
+}
+
 export interface McpServerState extends McpServerConfig {
     readOnly?: boolean;
     providerId?: string;
     status: 'disconnected' | 'connecting' | 'connected' | 'error';
     error?: string;
+    /** Worker 仅有内置词典，主进程用此信息按当前语言包生成提示。 */
+    connectionTimeout?: McpConnectionTimeout;
     tools: { name: string; description: string; inputSchema?: object }[];
     toolsChangedCount?: number;
     lastToolsChangedAt?: string;

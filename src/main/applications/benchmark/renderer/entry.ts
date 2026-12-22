@@ -1835,7 +1835,7 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
             label = `${Math.round(ratio * 100)}`;
         } else if (item.status === 'failed') {
             variant = 'err';
-            label = 'Err';
+            label = this._t('benchmark.caseStatus.failedShort').trim() || 'Err';
         } else if (item.status === 'stopped') {
             variant = 'stopped';
             label = '–';
@@ -2341,8 +2341,11 @@ class BenchmarkEntryWidget extends AgentOperableHTMLElement {
     private renderDownloadProgress(state: DownloadState | undefined): string {
         if (!state) return '';
         if (state.status === 'failed') {
+            const message = state.error || this._t('error.operationFailed');
+            const translated =
+                message === 'net::ERR_PROXY_CONNECTION_FAILED' ? this._t('benchmark.catalog.proxyConnectionFailed') : '';
             return `<div class="modal-error">${escapeHtml(
-                this._t('benchmark.catalog.downloadError', { message: state.error || this._t('error.operationFailed') })
+                this._t('benchmark.catalog.downloadError', { message: translated.trim() ? translated : message })
             )}</div>`;
         }
         if (state.status !== 'downloading' && state.status !== 'installing') return '';

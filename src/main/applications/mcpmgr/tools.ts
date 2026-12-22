@@ -16,6 +16,7 @@ import { statusDisplay, truncText } from '../../tui/components/toolcall';
 import chalk from 'chalk';
 import { z } from 'zod';
 import { t } from './locale/index.js';
+import type { McpMgrApplication } from './app.js';
 import type { McpServerConfig } from './common.js';
 
 const McpTransportSchema = z.enum(['stdio', 'sse', 'streamableHttp']);
@@ -190,16 +191,13 @@ export class InstallMcpServerTool extends BaseTool<typeof InstallMcpServerArgsSc
 const ListMcpServersArgsSchema = z.object({});
 
 export class ListMcpServersTool extends BaseTool<typeof ListMcpServersArgsSchema> {
-    private mcpApp: any;
-
-    constructor(mcpApp: any) {
+    constructor(private readonly mcpApp: Pick<McpMgrApplication, 'getWorkerServerStates'>) {
         super(
             'listMcpServers',
             'List all installed MCP servers with their status and configuration',
             ListMcpServersArgsSchema,
             'tools.listMcpServers.name'
         );
-        this.mcpApp = mcpApp;
         this.setExecutor(this.list.bind(this));
     }
 
@@ -248,9 +246,7 @@ export class ListMcpServersTool extends BaseTool<typeof ListMcpServersArgsSchema
     }
 
     private async list(): Promise<string> {
-        const result = await this.mcpApp.callWorker('getServers');
-        const servers = result.status === 'ok' ? result.data : [];
-        return JSON.stringify({ servers });
+        return JSON.stringify({ servers: (await this.mcpApp.getWorkerServerStates()) ?? [] });
     }
 }
 

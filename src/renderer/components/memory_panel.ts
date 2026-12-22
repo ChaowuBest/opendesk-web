@@ -15,7 +15,12 @@ import { escapeHtml } from '../../common/utils/escape.js';
 import { cjkAutolinkFix } from '../../common/markdown/cjk-autolink-fix.js';
 import { zhCn } from '../../locale/zh-cn.js';
 import { enUs } from '../../locale/en-us.js';
-import { createRendererTranslator, getLocalePackSnapshot, resolveRendererLocale } from '../locale.ts';
+import {
+    createRendererTranslator,
+    getLocalePackSnapshot,
+    getRendererLocaleBroadcast,
+    resolveRendererLocale
+} from '../locale.ts';
 import { groupMemoriesByUpdatedAt, type MemoryListItem, type MemoryTimeGroupId } from './memory_view_model.js';
 
 type MemoryTab = 'portrait' | 'facts';
@@ -136,9 +141,12 @@ class MemoryPanel extends HTMLElement {
         try {
             const api = (window as any).settingAPI;
             if (api?.loadSettingObject) {
+                const previousBroadcast = getRendererLocaleBroadcast();
                 const setting = await api.loadSettingObject();
-                this.locale = resolveRendererLocale(setting);
-                this.t = createRendererTranslator(setting);
+                const latestBroadcast = getRendererLocaleBroadcast();
+                const displaySetting = latestBroadcast !== previousBroadcast ? latestBroadcast : setting;
+                this.locale = resolveRendererLocale(displaySetting);
+                this.t = createRendererTranslator(displaySetting);
                 this.render();
             }
             if (api?.onSettingChanged && !this.settingUnsubscribe) {

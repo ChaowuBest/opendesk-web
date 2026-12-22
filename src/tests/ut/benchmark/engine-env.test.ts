@@ -147,6 +147,9 @@ async function runSingleCase(envSetting: FakeSettingData): Promise<NodeJS.Proces
         await new Promise((resolve) => setTimeout(resolve, 10));
     }
     await new Promise((resolve) => setTimeout(resolve, 10));
+    const failedCase = manager.getRun(runId)?.cases[0];
+    expect(failedCase?.error).toContain('stop-here');
+    expect(failedCase).not.toHaveProperty('prepareFailure');
     manager.stopRun(runId);
     fs.rmSync(dataDir, { recursive: true, force: true });
     return capturedEnvs[0];

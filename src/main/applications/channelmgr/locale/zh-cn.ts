@@ -10,6 +10,7 @@
  */
 
 export const zhCn: Record<string, string> = {
+    'card.startingSignIn': '正在启动 ${channel} 登录流程...',
     'card.channelSignedIn': '渠道 ${channel} 登录成功！',
     'card.fileSent': '${type} 文件已发送',
     'card.fileFailed': '文件发送失败: ${error}',
@@ -18,6 +19,7 @@ export const zhCn: Record<string, string> = {
     'card.scan': '请使用对应 App 扫描上方二维码',
     'card.waiting': '等待扫码中...',
     'card.signedIn': '登录成功',
+    'card.qrExpired': '等待扫码超时，二维码已过期',
     'card.loginFailed': '登录失败',
     'card.unknown': '未知错误',
     'card.scanFeishu': '请使用飞书 App 扫描上方二维码',
@@ -26,6 +28,13 @@ export const zhCn: Record<string, string> = {
     'card.botQr': '飞书机器人二维码',
     'card.waitScan': '等待扫码中',
     'card.createFailed': '创建失败',
+    'card.botAuthorizationDenied': '用户拒绝了授权，机器人未创建。',
+    'card.connectingFeishu': '正在连接飞书服务器…',
+    'card.channelNotFound': '未找到渠道 ${channel}',
+    'card.qrUnsupported': '${channel} 不支持扫码登录',
+    'card.qrUnavailable': '未能生成二维码',
+    'card.botQrUnsupported': '当前环境不支持扫码创建机器人',
+    'card.botQrInvalidResponse': '获取二维码时返回的数据异常',
     'card.file': '文件',
     'app.name': '消息频道',
     'channel.event.connected': '渠道连接成功',
