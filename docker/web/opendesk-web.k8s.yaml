@@ -1,0 +1,140 @@
+# OpenDesk Web UI：单用户实例（Secret + PVC + Deployment + Service）
+#
+#   1. 改 Secret 里的 OPENDESK_WEB_TOKEN（openssl rand -hex 24）
+#   2. kubectl create namespace opendesk && kubectl apply -n opendesk -f opendesk-web.k8s.yaml
+#   3. 访问 http://<service 或 ingress 地址>/?token=<令牌>，首次进入配置向导填写模型服务
+#
+# 一个 Deployment = 一个用户：设置、任务、默认工作区都在 PVC（/home/opendesk）里，
+# OpenDesk 有单实例锁，同一份数据只能跑一个副本，因此 replicas 固定为 1 且用 Recreate。
+apiVersion: v1
+kind: Secret
+metadata:
+    name: opendesk-web
+    labels:
+        app.kubernetes.io/name: opendesk-web
+type: Opaque
+stringData:
+    OPENDESK_WEB_TOKEN: change-me
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+    name: opendesk-web-home
+    labels:
+        app.kubernetes.io/name: opendesk-web
+spec:
+    accessModes: [ReadWriteOnce]
+    resources:
+        requests:
+            storage: 10Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+    name: opendesk-web
+    labels:
+        app.kubernetes.io/name: opendesk-web
+spec:
+    replicas: 1
+    strategy:
+        type: Recreate
+    selector:
+        matchLabels:
+            app.kubernetes.io/name: opendesk-web
+    template:
+        metadata:
+            labels:
+                app.kubernetes.io/name: opendesk-web
+        spec:
+            # 镜像设为公开前需要拉取凭据：
+            # kubectl create secret docker-registry ghcr-pull --docker-server=ghcr.io --docker-username=<user> --docker-password=<PAT>
+            # imagePullSecrets:
+            #   - name: ghcr-pull
+            affinity:
+                nodeAffinity:
+                    requiredDuringSchedulingIgnoredDuringExecution:
+                        nodeSelectorTerms:
+                            - matchExpressions:
+                                  # 不调度到控制面节点
+                                  - key: node-role.kubernetes.io/control-plane
+                                    operator: DoesNotExist
+                                  - key: kubernetes.io/hostname
+                                    operator: NotIn
+                                    values: [k8s-single]
+            securityContext:
+                runAsUser: 1000
+                runAsGroup: 1000
+                runAsNonRoot: true
+                fsGroup: 1000
+                fsGroupChangePolicy: OnRootMismatch
+                seccompProfile:
+                    type: RuntimeDefault
+            terminationGracePeriodSeconds: 30
+            containers:
+                - name: opendesk
+                  image: ghcr.io/chaowubest/opendesk-web:0.4.2-8de0d2d0
+                  imagePullPolicy: IfNotPresent
+                  ports:
+                      - name: http
+                        containerPort: 8080
+                  env:
+                      - name: OPENDESK_WEB_PORT
+                        value: '8080'
+                      - name: OPENDESK_WEB_HOST
+                        value: 0.0.0.0
+                      - name: OPENDESK_WEB_TOKEN
+                        valueFrom:
+                            secretKeyRef:
+                                name: opendesk-web
+                                key: OPENDESK_WEB_TOKEN
+                  securityContext:
+                      allowPrivilegeEscalation: false
+                      capabilities:
+                          drop: [ALL]
+                  resources:
+                      # 空闲约 0.5Gi；agent 执行命令、跑脚本时按需增长
+                      requests:
+                          cpu: 250m
+                          memory: 1Gi
+                      limits:
+                          cpu: '2'
+                          memory: 4Gi
+                  startupProbe:
+                      httpGet:
+                          path: /__opendesk/health
+                          port: http
+                      periodSeconds: 5
+                      failureThreshold: 36
+                  readinessProbe:
+                      httpGet:
+                          path: /__opendesk/health
+                          port: http
+                      periodSeconds: 10
+                  livenessProbe:
+                      httpGet:
+                          path: /__opendesk/health
+                          port: http
+                      periodSeconds: 30
+                      timeoutSeconds: 5
+                      failureThreshold: 3
+                  volumeMounts:
+                      - name: home
+                        mountPath: /home/opendesk
+            volumes:
+                - name: home
+                  persistentVolumeClaim:
+                      claimName: opendesk-web-home
+---
+apiVersion: v1
+kind: Service
+metadata:
+    name: opendesk-web
+    labels:
+        app.kubernetes.io/name: opendesk-web
+spec:
+    selector:
+        app.kubernetes.io/name: opendesk-web
+    ports:
+        - name: http
+          port: 80
+          targetPort: http
