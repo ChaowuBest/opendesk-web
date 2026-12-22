@@ -82,16 +82,12 @@ describe('TaskState.preloadFullData', () => {
         manager.saveSync();
 
         const lazy = toLazyShell(manager, source);
-        const readFile = fs.promises.readFile.bind(fs.promises);
-        const spy = jest
-            .spyOn(fs.promises, 'readFile')
-            .mockImplementation(
-                (async (...args: Parameters<typeof readFile>) => await readFile(...args)) as typeof fs.promises.readFile
-            );
+        const file = taskFilePath(lazy.task_id);
+        const spy = jest.spyOn(fs.promises, 'readFile');
 
         await Promise.all([lazy.preloadFullData(), lazy.preloadFullData(), lazy.preloadFullData()]);
 
-        expect(spy).toHaveBeenCalledTimes(1);
+        expect(spy.mock.calls.filter(([target]) => target === file)).toHaveLength(1);
         lazy.ensureLoaded();
         expect(lazy.chat_context.messages).toHaveLength(1);
         expect(lastMessageText(lazy)).toBe('hello concurrent');
@@ -103,32 +99,34 @@ describe('TaskState.preloadFullData', () => {
         manager.saveSync();
 
         const lazy = toLazyShell(manager, source);
+        const file = taskFilePath(lazy.task_id);
 
         const readFile = fs.promises.readFile.bind(fs.promises);
-        let releaseGate: () => void = () => {};
-        const gate = new Promise<void>((resolve) => {
-            releaseGate = resolve;
-        });
+        const readCompleted = Promise.withResolvers<unknown>();
+        const gate = Promise.withResolvers<void>();
         jest.spyOn(fs.promises, 'readFile').mockImplementation((async (...args: Parameters<typeof readFile>) => {
-            // 先读完并关闭句柄，再延迟交付结果：Windows 上句柄未关会让随后的 rename 报 EPERM
-            const data = await readFile(...args);
-            await gate;
+            const reading = readFile(...args);
+            if (args[0] !== file) return reading;
+            // 等真实读取关闭文件句柄，再允许卸载写回；仍扣住旧数据，直到任务回到懒加载壳。
+            readCompleted.resolve(reading);
+            const data = await reading;
+            await gate.promise;
             return data;
         }) as typeof fs.promises.readFile);
 
         const preload = lazy.preloadFullData();
-        await new Promise((resolve) => setTimeout(resolve, 10));
-
-        // 预读尚未交付时：任务被加载、修改、重新卸载（懒加载代次自增）
-        lazy.ensureLoaded();
-        lazy.chat_context.appendMessage(new UserMessage('version-2'));
-        lazy.task_status = 'stopped';
-        lazy._dirty = true;
-        expect(lazy.unload()).toBe(true);
-        expect(lazy._fullyLoaded).toBe(false);
-
-        releaseGate();
-        await preload;
+        try {
+            await readCompleted.promise;
+            lazy.ensureLoaded();
+            lazy.chat_context.appendMessage(new UserMessage('version-2'));
+            lazy.task_status = 'stopped';
+            lazy._dirty = true;
+            expect(lazy.unload()).toBe(true);
+            expect(lazy._fullyLoaded).toBe(false);
+        } finally {
+            gate.resolve();
+            await preload;
+        }
 
         lazy.ensureLoaded();
         const texts = lazy.chat_context.messages.map((message) => (message as UserMessage).getPlainText());

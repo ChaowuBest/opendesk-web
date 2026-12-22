@@ -190,6 +190,10 @@ declare global {
                 data: LoadedSettingObject | undefined;
                 sideEffectFailures: SettingSideEffectFailure[];
             }>;
+            updateModelSettings: (change: import('../common/model-settings.js').ModelSettingsChange) => Promise<{
+                data: LoadedSettingObject;
+                sideEffectFailures: SettingSideEffectFailure[];
+            }>;
             onSettingChanged?: (callback: (settingObject: LoadedSettingObject) => void) => () => void;
             submitFeedback: (submission: unknown) => Promise<any>;
             getProviderTemplates: () => Promise<

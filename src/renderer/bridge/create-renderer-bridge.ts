@@ -255,8 +255,8 @@ export function createRendererBridge(
         // matchMedia unavailable in non-DOM test environments
     }
 
-    const invokeSaveSettingObject = async (settingObject: unknown) => {
-        const result = await channel.invoke<ChannelEnvelope>('setting:saveSettingObject', settingObject);
+    const invokeSaveSettingObject = async (settingObject: unknown, name = 'setting:saveSettingObject') => {
+        const result = await channel.invoke<ChannelEnvelope>(name, settingObject);
         if (!result || result.status !== 'ok') {
             throw new Error(result?.message || 'saving setting object failed');
         }
@@ -296,6 +296,7 @@ export function createRendererBridge(
                 sideEffectFailures: Array.isArray(result.sideEffectFailures) ? result.sideEffectFailures : []
             };
         },
+        updateModelSettings: (change: unknown) => invokeSaveSettingObject(change, 'setting:updateModelSettings'),
         onSettingChanged: (callback: (settingObject: unknown) => void) => settingChangedDispatcher.subscribe(callback),
         isFullscreen: async () => false,
         setFullscreen: async () => {

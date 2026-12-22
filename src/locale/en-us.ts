@@ -2589,7 +2589,7 @@ export const enUs: Record<string, string> = {
     'sp.model.contextFallback': 'No matching model, default 128k',
     'sp.model.maxOutputPlaceholder': 'Estimated max output length ${k}k',
     'sp.model.maxOutputFallback': 'No matching model, default 16384',
-    'sp.provider.keyNotSet': 'Not set',
+    'sp.model.order.aliasConflict': 'Models with the same alias must keep their relative order.',
     'sp.model.effort.none': 'No reasoning',
     'sp.model.effort.low': 'Low',
     'sp.model.effort.medium': 'Medium',

@@ -149,26 +149,14 @@ function getSkillInitial(name) {
  */
 async function updateSettingForModelChange(modelAlias, reasoningEffort, options = {}) {
     try {
-        if (!window.settingAPI?.saveSettingObjectDetailed || !window.settingAPI?.loadSettingObject) return;
-        const settingObj = await window.settingAPI.loadSettingObject();
-        // 提示文案跟随设置里选定的语言，而不是调用时的系统语言
-        const translate = createRendererTranslator(settingObj);
-        let changed = false;
-        if (options.updateDefaultModel !== false && modelAlias && settingObj.default_model !== modelAlias) {
-            settingObj.default_model = modelAlias;
-            changed = true;
-        }
-        if (options.updateReasoningEffort !== false && modelAlias && reasoningEffort !== undefined) {
-            const model = (settingObj.models || []).find((m) => m.alias === modelAlias);
-            if (model && model.reasoning_effort !== reasoningEffort) {
-                model.reasoning_effort = reasoningEffort;
-                changed = true;
-            }
-        }
-        if (changed) {
-            const { sideEffectFailures } = await window.settingAPI.saveSettingObjectDetailed(settingObj);
-            notifySettingSideEffectFailures(sideEffectFailures, translate);
-        }
+        if (!modelAlias || !window.settingAPI?.updateModelSettings) return;
+        const { data, sideEffectFailures } = await window.settingAPI.updateModelSettings({
+            kind: 'preference',
+            alias: modelAlias,
+            useAsDefault: options.updateDefaultModel !== false,
+            ...(options.updateReasoningEffort !== false && reasoningEffort !== undefined ? { reasoningEffort } : {})
+        });
+        notifySettingSideEffectFailures(sideEffectFailures, createRendererTranslator(data));
     } catch (err) {
         // 保存失败会让「切模型 / 改推理档位」在重启后回退，必须让用户看到
         console.warn('Failed to persist model/effort setting:', err);

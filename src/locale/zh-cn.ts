@@ -2495,7 +2495,7 @@ export const zhCn: Record<string, string> = {
     'sp.model.contextFallback': '无匹配模型，默认 128k',
     'sp.model.maxOutputPlaceholder': '估计最大补全长度 ${k}k',
     'sp.model.maxOutputFallback': '无匹配模型，默认 16384',
-    'sp.provider.keyNotSet': '未设置',
+    'sp.model.order.aliasConflict': '同名模型必须保持相对顺序。',
     'sp.model.effort.none': '无推理',
     'sp.model.effort.low': '低',
     'sp.model.effort.medium': '中',

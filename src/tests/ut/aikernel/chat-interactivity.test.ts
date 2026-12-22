@@ -100,6 +100,7 @@ describe('countToolCallsSinceLastText', () => {
 describe('registerInteractivityHarness', () => {
     beforeEach(() => {
         Setting.updateInstanceData({
+            locale: 'zh-CN',
             task_config: {
                 auto_retry: true,
                 generate_taskname: true,
@@ -135,7 +136,7 @@ describe('registerInteractivityHarness', () => {
 
         expect(tail).toBeDefined();
         expect(tail).toContain(`## Section: ${CHECKPOINT_CARD_ID}`);
-        expect(tail).toContain('11');
+        expect(tail).toContain('11 次工具调用');
     });
 
     test('stays silent at or below the threshold', async () => {

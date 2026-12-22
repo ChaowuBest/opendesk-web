@@ -380,17 +380,61 @@ html[data-theme='dark'] .sp-btn-danger:hover {
     min-width: 0;
     max-width: 100%;
 }
+.sp-card-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    gap: 12px;
+}
+/* 网格下方的「添加」按钮与网格保持间距 */
+.sp-card-grid + .sp-add-btn {
+    margin-top: 16px;
+}
+#model-list {
+    position: relative;
+}
+.sp-card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+}
+.sp-card-body {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.sp-card-title-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+.sp-card-title {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--sp-color-text);
+}
+.sp-card-desc {
+    margin: 4px 0 0;
+    font-size: 13px;
+    color: var(--sp-color-text-secondary);
+}
+/* 卡片内连续的多行说明文字紧贴排列，不再逐行加间距 */
+.sp-card-desc + .sp-card-desc {
+    margin-top: 0;
+}
+.sp-card-desc-sm {
+    font-size: 12px;
+}
+/* 卡片底部追加的标签（如禁用代理 / 跳过 SSL 校验）与上方文字留出间距 */
+.sp-card-tag {
+    margin-top: 4px;
+}
 .sp-provider-heading {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
     gap: 3px;
-}
-.sp-provider-heading h3 {
-    margin: 0;
-    font-size: 14px;
-    font-weight: 600;
-    color: var(--sp-color-text);
 }
 .sp-provider-tags {
     display: flex;
@@ -409,6 +453,12 @@ html[data-theme='dark'] .sp-btn-danger:hover {
     gap: 8px;
     min-width: 0;
 }
+.sp-provider-icon {
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    object-fit: contain;
+}
 .sp-acp-agent-card-body {
     min-width: 0;
 }
@@ -425,6 +475,26 @@ html[data-theme='dark'] .sp-btn-danger:hover {
 .sp-card-actions {
     display: flex;
     gap: 4px;
+}
+.sp-card-actions-lg {
+    gap: 8px;
+}
+.sp-model-drag-handle {
+    cursor: grab;
+    padding: 4px;
+    color: var(--sp-color-text-secondary);
+}
+/* 动画中的卡片不能切换原生拖放目标；由网格统一接收拖放事件。 */
+#model-list[data-dragging] .sp-model-card {
+    pointer-events: none;
+}
+.sp-model-card.is-dragging {
+    border-style: dashed;
+    border-color: var(--sp-color-primary);
+    background: var(--sp-color-primary-bg);
+}
+.sp-model-card.is-dragging > .sp-card-head {
+    visibility: hidden;
 }
 .sp-oauth-btn {
     display: inline-flex;
@@ -475,6 +545,9 @@ html[data-theme='dark'] .sp-btn-danger:hover {
 html[data-theme='dark'] .sp-card-action-btn:hover {
     background: rgba(255, 255, 255, 0.06);
 }
+.sp-card-action-icon {
+    font-size: 12px;
+}
 .sp-delete-btn:hover {
     background: rgba(0, 0, 0, 0.04);
 }
@@ -501,6 +574,9 @@ html[data-theme='dark'] .sp-delete-btn:hover {
 }
 html[data-theme='dark'] .sp-add-btn:hover {
     background: rgba(255, 255, 255, 0.03);
+}
+.sp-add-btn-icon {
+    margin-right: 8px;
 }
 
 /* ── Tags / Badges ── */
