@@ -302,7 +302,7 @@ export function validateBM25FieldStats(row: BM25Row | undefined): { n: number; s
 
 // Bound both the SQLite bind count and the number of cached tail statement shapes.
 function* nativeBatches<T>(values: T[]): Generator<T[]> {
-    for (let start = 0; start < values.length; ) {
+    for (let start = 0; start < values.length;) {
         const remaining = values.length - start;
         const size = remaining >= 4000 ? 4000 : 2 ** Math.floor(Math.log2(remaining));
         yield values.slice(start, start + size);
@@ -514,10 +514,10 @@ export class BM25StatsStore {
         this.closed = true;
         this.initialized = false;
     }
-    dropStorage(): void {
+    async dropStorage(): Promise<void> {
         if (this.access === 'readonly') throw new Error('BM25 store is readonly');
         this.close();
-        removeSqliteStoreFiles(this.dbPath, [`${this.dbPath}-journal`]);
+        await removeSqliteStoreFiles(this.dbPath, [`${this.dbPath}-journal`]);
         this.dropped = true;
     }
     private fieldStats(field: string): { n: number; sum_len: number } {

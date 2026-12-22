@@ -8,6 +8,7 @@ import { BaseIndexDB } from '../../../../../main/services/storage/base-index-db.
 import { BaseIndexDBWasm } from '../../../../../main/services/storage/base-index-db-wasm.js';
 import { VectorIndexDBWasm } from '../../../../../main/services/storage/vector-index-db-wasm.js';
 import { ChunkIndexDBWasm } from '../../../../../main/services/storage/chunk-index-db-wasm.js';
+import { selectStorageBackend } from '../../../../../main/services/storage/platform.js';
 
 const schema: ColumnSchema = {
     columns: {
@@ -262,7 +263,11 @@ for (const DB of [BaseIndexDB, BaseIndexDBWasm]) {
                         : ['/docs/both', '/docs/memory', '/docs/name'];
                 assert.deepEqual(result.items.map((hit) => hit.item.item_id).sort(), expected);
                 assert.equal(result.diagnostics?.exactCandidateCount, 3);
-                assert.equal(result.diagnostics?.backend, DB === BaseIndexDBWasm ? 'wasm' : 'native');
+                const purpose = indexer === 'VectorIndexer' ? 'vector' : 'chunk';
+                assert.equal(
+                    result.diagnostics?.backend,
+                    DB === BaseIndexDBWasm ? 'wasm' : selectStorageBackend(purpose)
+                );
                 const empty = await storage.searchScope({
                     preconditions: [{ indexer: 'BaseIndexer', or: [{ indexer: 'BaseIndexer', ...like('%missing%') }] }],
                     targetCondition: { ...chunkTarget, indexer }

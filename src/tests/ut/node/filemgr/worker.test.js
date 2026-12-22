@@ -1124,7 +1124,7 @@ async function testScannerStateCorruptRebuild() {
         assert.ok(worker.storage, 'storage should exist after corrupt state rebuild');
         assert.ok(!worker.storage.isDeferred(), 'storage should not be deferred');
 
-        // Scanner state should be valid
+        assert.equal(worker._upgradeState(), null);
         const state = worker.storage.getScannerState();
         assert.ok(state.vec_dim !== null, 'vec_dim should be set after rebuild');
         assert.ok(state.embedding_model !== null, 'embedding_model should be set');

@@ -9,11 +9,11 @@ import {
 } from '../../../platforms/runtime.js';
 import { asyncShellExec, buildChildProcessEnv, getDefaultShell } from '../../../main/utils/shellExec.js';
 import { scanSupportedShells } from '../../../main/applications/terminal/scan.js';
-import { shouldUseWasm } from '../../../main/services/storage/platform.js';
 
 test('runtime defaults are restored and host commands preserve argument boundaries', async () => {
     const resources: string[] = [];
     const processes: string[] = [];
+    const previous = getHostRuntime();
     const restore = configureHostRuntime({
         prepareResource: async (name) => {
             resources.push(name);
@@ -23,8 +23,7 @@ test('runtime defaults are restored and host commands preserve argument boundari
         },
         resolveProcessCommand: (command, args) => ({ command: '/host/launcher', args: [command, ...args] }),
         defaultShell: () => ({ shellPath: '/host/sh', shellArgs: ['-c'] }),
-        shells: () => [{ kind: 'bash', path: '/host/sh', sandboxed: false }],
-        sqliteBackend: 'wasm'
+        shells: () => [{ kind: 'bash', path: '/host/sh', sandboxed: false }]
     });
     try {
         await prepareHostResource('spreadsheet-parser');
@@ -37,11 +36,10 @@ test('runtime defaults are restored and host commands preserve argument boundari
         });
         assert.deepEqual(getDefaultShell(), { shellPath: '/host/sh', shellArgs: ['-c'] });
         assert.deepEqual(scanSupportedShells('external'), [{ kind: 'bash', path: '/host/sh', sandboxed: false }]);
-        assert.equal(shouldUseWasm(), true);
     } finally {
         restore();
     }
-    assert.equal(getHostRuntime().sqliteBackend, undefined);
+    assert.equal(getHostRuntime(), previous);
     assert.deepEqual(resolveHostProcessCommand('npx', ['a b'], 'stdio'), { command: 'npx', args: ['a b'] });
 });
 

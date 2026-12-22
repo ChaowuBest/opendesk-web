@@ -21,6 +21,7 @@ import {
     mergeScopedVectorHits,
     splitScopedCandidateItems
 } from '../../../../../main/services/storage/abstract-storage.js';
+import { selectStorageBackend } from '../../../../../main/services/storage/platform.js';
 
 // ── Constants & Helpers ─────────────────────────────────────────────
 
@@ -1410,8 +1411,10 @@ async function testSemanticBackendCapabilityIsSynchronousAndDoesNotReinitialize(
             return 4;
         };
 
-        assert.equal(vectorIndexer.getBackend(), 'native');
-        assert.equal(chunkIndexer.getBackend(), 'native');
+        // 本用例关心的是能力查询同步返回且不触发重新初始化，不关心具体是哪个后端。
+        const expectedBackend = selectStorageBackend('vector');
+        assert.equal(vectorIndexer.getBackend(), expectedBackend);
+        assert.equal(chunkIndexer.getBackend(), expectedBackend);
         assert.equal(vectorStoredDimCalls, 0);
         assert.equal(chunkStoredDimCalls, 0);
     } finally {
@@ -1574,9 +1577,9 @@ async function testNativeScopedVectorRanksAcrossPathUnion(): Promise<void> {
 
 async function testForcedWasmScopedVectorUsesOneCompleteCandidateCall(): Promise<void> {
     const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
-    const previousArkData = process.env.ARKDATA_AVAILABLE;
-    Object.defineProperty(process, 'platform', { value: 'openharmony', configurable: true });
-    delete process.env.ARKDATA_AVAILABLE;
+    const arch = Object.getOwnPropertyDescriptor(process, 'arch')!;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    Object.defineProperty(process, 'arch', { value: 'arm64' });
     const schema: ColumnSchema = {
         columns: {
             item_id: { type: 'TEXT', nullable: false },
@@ -1634,16 +1637,13 @@ async function testForcedWasmScopedVectorUsesOneCompleteCandidateCall(): Promise
         await storage.close();
         cleanup(dir);
         if (platformDescriptor) Object.defineProperty(process, 'platform', platformDescriptor);
-        if (previousArkData === undefined) delete process.env.ARKDATA_AVAILABLE;
-        else process.env.ARKDATA_AVAILABLE = previousArkData;
+        Object.defineProperty(process, 'arch', arch);
     }
 }
 
 async function testArkDataScopedSearchRunsExactBatchesAndFailsWholeTarget(): Promise<void> {
     const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
-    const previousArkData = process.env.ARKDATA_AVAILABLE;
     Object.defineProperty(process, 'platform', { value: 'openharmony', configurable: true });
-    process.env.ARKDATA_AVAILABLE = '1';
     try {
         const candidates = Array.from({ length: 10001 }, (_, index) => ({
             item_id: `item-${String(index).padStart(5, '0')}`,
@@ -1697,8 +1697,6 @@ async function testArkDataScopedSearchRunsExactBatchesAndFailsWholeTarget(): Pro
         assert.equal(calls, 2, 'target batches must be sequential and fail fast without partial results');
     } finally {
         if (platformDescriptor) Object.defineProperty(process, 'platform', platformDescriptor);
-        if (previousArkData === undefined) delete process.env.ARKDATA_AVAILABLE;
-        else process.env.ARKDATA_AVAILABLE = previousArkData;
     }
 }
 

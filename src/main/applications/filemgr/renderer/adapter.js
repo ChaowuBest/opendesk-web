@@ -175,6 +175,10 @@ export async function resetFileSystemStorage() {
     return result;
 }
 
+export async function applyIndexUpgrade(action, requestId) {
+    return window.applicationAPI.call('applyIndexUpgrade', action, requestId);
+}
+
 export async function forceRefreshScan() {
     const result = await window.applicationAPI.call('forceRefreshScan');
     if (result?.status === 'error') {

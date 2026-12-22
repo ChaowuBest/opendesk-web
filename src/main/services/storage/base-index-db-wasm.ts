@@ -452,7 +452,8 @@ export class BaseIndexDBWasm implements IBaseIndexDB {
     }
 
     async findAll(options?: BaseQueryOptions): Promise<Record<string, any>[]> {
-        let sql = `SELECT * FROM ${this.tableName}`;
+        for (const field of options?.fields ?? []) this.validateField(field);
+        let sql = `SELECT ${options?.fields?.join(', ') || '*'} FROM ${this.tableName}`;
         const params: any[] = [];
 
         if (options?.conditions && options.conditions.length > 0) {
@@ -530,7 +531,7 @@ export class BaseIndexDBWasm implements IBaseIndexDB {
 
     async dropStorage(): Promise<void> {
         this.close();
-        removeSqliteStoreFiles(this.dbPath);
+        await removeSqliteStoreFiles(this.dbPath);
     }
 
     getSchema(): ColumnSchema {

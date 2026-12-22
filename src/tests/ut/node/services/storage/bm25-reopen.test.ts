@@ -161,7 +161,8 @@ for (const backend of ['native', 'wasm'] as const) {
             for (const tokenizerBackend of ['native', 'wasm', 'native'] as const) {
                 const reopened = new BaseStorage('tokenizer-swap', schema, directory);
                 const indexer = configureOwner(reopened, backend);
-                indexer.dependencies.tokenizer = () => createBM25Tokenizer({ forceWasm: tokenizerBackend === 'wasm' });
+                indexer.dependencies.tokenizer = () =>
+                    createBM25Tokenizer({ platform: 'win32', arch: tokenizerBackend === 'wasm' ? 'arm64' : 'x64' });
                 try {
                     await reopened.initialize();
                     if (expected)

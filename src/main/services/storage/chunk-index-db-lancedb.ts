@@ -39,13 +39,13 @@
  */
 import fs from 'fs';
 import { createRequire } from 'module';
-import path from 'path';
 import type { Schema as ArrowSchema } from 'apache-arrow';
-import type { Connection, Table, VectorQuery } from '@opendesk-community/lancedb';
+import type { VectorQuery } from '@opendesk-community/lancedb';
 import type { IChunkIndexDB, ChunkIndexRecord, ChunkSearchResult, ChunkSearchOptions } from './chunk-indexer.js';
 import type { SemanticWriteAvailability } from './abstract-storage.js';
 import type { BaseIndexStoreProbeResult } from './base-indexer.js';
 import { removePathIfExists } from './drop-utils.js';
+import { recordStorageCleanupFailure } from './platform.js';
 import {
     LanceMaintenanceCore,
     QUERY_NPROBES,
@@ -55,9 +55,17 @@ import {
     dedupeByPk,
     getLanceSdk,
     lanceDirOf,
+    probeLanceTable,
+    readLanceStoredDim,
     retryOnStaleRead,
+    verifyLanceTable,
+    type LanceStoreVerification,
+    type MaintenanceMode,
     type MaintenanceResult,
-    type MaintenanceStatus
+    type MaintenanceStatus,
+    type MaintenanceStatusDetails,
+    type MaintenanceStatusOptions,
+    type MaintenanceStatusResult
 } from './lance-maintenance-core.js';
 
 // createRequire keeps resolution lazy — see base-index-db.ts for context.
@@ -87,6 +95,8 @@ export interface LancedbChunkOptions {
     /** 警告阈值覆盖（chunk 量级通常远大于标题表，建议上层按业务覆盖） */
     warnSuggestRows?: number;
     warnUrgeRows?: number;
+    /** 迁移写入只顺序遍历旧库，无需保留向量索引和分片元数据缓存。 */
+    migrationWriter?: boolean;
 }
 
 export class ChunkIndexDBLancedb implements IChunkIndexDB {
@@ -94,6 +104,7 @@ export class ChunkIndexDBLancedb implements IChunkIndexDB {
 
     private readonly lanceDir: string;
     private readonly dimension: number;
+    private readonly migrationWriter: boolean;
     /** 行宽估算（向量 + 正文文本均长）——分片/预算/需求估算的统一口径 */
     private readonly rowBytes: number;
     private schema: ArrowSchema | null = null;
@@ -104,6 +115,7 @@ export class ChunkIndexDBLancedb implements IChunkIndexDB {
 
     constructor(dbPath: string, dimension: number = 1024, opts?: LancedbChunkOptions) {
         this.dimension = dimension;
+        this.migrationWriter = opts?.migrationWriter ?? false;
         this.lanceDir = lanceDirOf(dbPath);
         this.rowBytes = dimension * 4 + (opts?.chunkTextAvgBytes ?? DEFAULT_CHUNK_TEXT_AVG_BYTES);
         this.core = new LanceMaintenanceCore({
@@ -112,7 +124,10 @@ export class ChunkIndexDBLancedb implements IChunkIndexDB {
             dimension,
             rowBytes: this.rowBytes,
             warnSuggestRows: opts?.warnSuggestRows,
-            warnUrgeRows: opts?.warnUrgeRows
+            warnUrgeRows: opts?.warnUrgeRows,
+            // 迁移期间不自动回收旧版本（迁移留下的旧版本由迁移结束后第一次维护或回收处理）；
+            // 平常实例用核心的缺省值
+            cleanupEveryCommits: this.migrationWriter ? 0 : undefined
         });
     }
 
@@ -121,27 +136,38 @@ export class ChunkIndexDBLancedb implements IChunkIndexDB {
     private ensureReady(): Promise<void> {
         if (this.closed) throw new Error('ChunkIndexDBLancedb is closed');
         if (!this.readyPromise) {
-            this.readyPromise = this.initInternal().catch((err) => {
-                this.readyPromise = null;
-                throw err;
-            });
+            this.readyPromise = this.core
+                .runExclusive(() => this.initInternal())
+                .catch((err) => {
+                    this.readyPromise = null;
+                    throw err;
+                });
         }
         return this.readyPromise;
     }
 
     private async initInternal(): Promise<void> {
+        if (this.closed) throw new Error('ChunkIndexDBLancedb is closed');
+        this.core.assertNoOpenHandles();
         fs.mkdirSync(this.lanceDir, { recursive: true });
         const { Session, connect, makeArrowTable } = getLanceSdk();
         const { Field, FixedSizeList, Float32, Schema, Utf8 } = arrow();
-        const session = new Session(BigInt(SESSION_INDEX_CACHE), BigInt(SESSION_META_CACHE));
+        const session = new Session(
+            this.migrationWriter ? 0n : BigInt(SESSION_INDEX_CACHE),
+            this.migrationWriter ? 0n : BigInt(SESSION_META_CACHE)
+        );
         // readConsistencyInterval 0：每次查询读最新提交的版本（与 sqlite 行为一致）
-        const db: Connection = await connect(this.lanceDir, { readConsistencyInterval: 0 }, session);
+        const db = await connect(this.lanceDir, { readConsistencyInterval: 0, session });
 
-        // 连接建立后的任何一步失败都先关闭连接再抛错，防止重试时连接泄漏
-        // （Windows 上文件被进程持有时无法删除目录，阻碍重建流程）
+        // 先接管已打开的句柄，失败时按表、连接的顺序释放。
+        this.core.attachConnection(session, db);
         try {
-            const hasTable = (await db.tableNames()).includes(TABLE_NAME);
-            if (!hasTable) {
+            if ((await db.tableNames()).includes(TABLE_NAME)) {
+                if (this.migrationWriter) throw new Error('Migration requires a new LanceDB table: ' + TABLE_NAME);
+                const table = await db.openTable(TABLE_NAME);
+                this.core.attachTable(table);
+                this.schema = (await table.schema()) as unknown as ArrowSchema;
+            } else {
                 this.schema = new Schema([
                     new Field('chunk_pk', new Utf8(), true),
                     new Field('item_id', new Utf8(), true),
@@ -149,39 +175,23 @@ export class ChunkIndexDBLancedb implements IChunkIndexDB {
                     new Field('chunk_text', new Utf8(), true),
                     new Field('repr', new FixedSizeList(this.dimension, new Field('item', new Float32(), true)), true)
                 ]);
-                await db.createTable(TABLE_NAME, makeArrowTable([], { schema: this.schema }));
+                this.core.attachTable(await db.createTable(TABLE_NAME, makeArrowTable([], { schema: this.schema })));
             }
-            const table: Table = await db.openTable(TABLE_NAME);
-            if (!this.schema) {
-                this.schema = (await table.schema()) as unknown as ArrowSchema;
-            }
-            this.core.attach(session, db, table);
-        } catch (err) {
-            try {
-                db.close();
-            } catch {
-                // 关闭失败不掩盖原错误
-            }
-            throw err;
-        }
 
-        // 维度探测仅确认可读（与 sqlite 版一致：打开时不因维度不一致报错，
-        // 由上层 ChunkIndexer 比较 getStoredDim 与配置后决定处理）
-        await this.probeStoredDim();
+            // 查询确认表可读；维度比较由索引器执行。
+            await this.probeStoredDim();
+        } catch (error) {
+            try {
+                await this.core.closeHandles();
+            } catch (cleanupError) {
+                recordStorageCleanupFailure(error, cleanupError);
+            }
+            throw error;
+        }
     }
 
-    private async probeStoredDim(): Promise<number | null> {
-        try {
-            const rows = (await this.core.getTable().query().select(['repr']).limit(1).toArray()) as Array<{
-                repr: { length?: number } | ArrayLike<unknown> | null;
-            }>;
-            const v = rows[0]?.repr;
-            if (v == null) return null;
-            const len = (v as { length?: number }).length;
-            return typeof len === 'number' && len > 0 ? len : null;
-        } catch {
-            return null;
-        }
+    private probeStoredDim(): Promise<number | null> {
+        return readLanceStoredDim(this.core.getTable());
     }
 
     // ─── IChunkIndexDB：写入（只插不更；返回新插入数） ───
@@ -200,27 +210,39 @@ export class ChunkIndexDBLancedb implements IChunkIndexDB {
      * 不会造出超大 fragment，见核心分片说明）。
      */
     async insertMany(records: ChunkIndexRecord[]): Promise<number> {
+        return this.writeRecords(records, 'insert');
+    }
+
+    async appendMigrationBatch(records: ChunkIndexRecord[]): Promise<void> {
+        if (!this.migrationWriter) throw new Error('LanceDB append requires a migration writer');
+        await this.writeRecords(records, 'append');
+    }
+
+    private async writeRecords(records: ChunkIndexRecord[], mode: 'insert' | 'append'): Promise<number> {
         if (records.length === 0) return 0;
         await this.ensureReady();
         for (const r of records) this.validateDimension(r.repr);
-        // 按主键去重要对整批做，在分片之前（与标题表一致）
-        return await this.insertRecords(dedupeByPk(records, (r) => r.chunk_pk));
+        return await this.writeRecordSlices(mode === 'append' ? records : dedupeByPk(records, (r) => r.chunk_pk), mode);
     }
 
     /**
      * 只插不更的 mergeInsert（不配更新分支：已存在主键不覆盖）+ 双维度分片，返回实际插入行数。
-     * 入参须已按主键去重（见 insertMany）。
+     * 普通写入须已按主键去重（见 writeRecords）。
      * 每片独立走"余量检查（锁外，可等待可自救）→ 写入互斥+共享锁内提交 → 出账"：
      * 在途账目按片登记/出账，且 chunk 片的门票用切片时的实际字节（正文文本主导行宽，
      * 实际值比构造时的均值估算更准）；即使均值参数配置失真，每片提交前都会重新确认余量。
      */
-    private async insertRecords(records: ChunkIndexRecord[]): Promise<number> {
+    private async writeRecordSlices(records: ChunkIndexRecord[], mode: 'insert' | 'append'): Promise<number> {
         let inserted = 0;
         for (const slice of this.sliceByRowsAndBytes(records)) {
             await this.core.admitWrite(slice.bytes);
             try {
                 inserted += await this.core.withWriteCriticalSection(() =>
                     this.core.runShared(async () => {
+                        if (mode === 'append') {
+                            await this.core.appendMigrationSlice(this.toArrow(slice.rows), 'chunk_pk', slice.rows);
+                            return slice.rows.length;
+                        }
                         const t = this.core.getTable();
                         const result = await this.core.retryOnConflict(() =>
                             t.mergeInsert('chunk_pk').whenNotMatchedInsertAll().execute(this.toArrow(slice.rows))
@@ -489,22 +511,27 @@ export class ChunkIndexDBLancedb implements IChunkIndexDB {
 
     async dropStorage(): Promise<void> {
         await this.closeAsync();
-        removePathIfExists(this.lanceDir);
+        await removePathIfExists(this.lanceDir);
     }
 
     // ─── 维护接口（转发共享核心；与标题表同盘互斥、错误码语义一致） ───
 
-    async triggerMaintenance(): Promise<MaintenanceResult> {
+    async triggerMaintenance(mode?: MaintenanceMode): Promise<MaintenanceResult> {
         await this.ensureReady();
-        return this.core.triggerMaintenance();
+        return this.core.triggerMaintenance(mode);
     }
 
-    async getMaintenanceStatus(): Promise<MaintenanceStatus> {
+    getMaintenanceStatus(opts?: { only?: undefined }): Promise<MaintenanceStatus>;
+    getMaintenanceStatus<Only extends keyof MaintenanceStatusDetails>(opts: {
+        only: Only;
+    }): Promise<MaintenanceStatusDetails[Only]>;
+    getMaintenanceStatus(opts?: MaintenanceStatusOptions): Promise<MaintenanceStatusResult>;
+    async getMaintenanceStatus(opts?: MaintenanceStatusOptions): Promise<MaintenanceStatusResult> {
         await this.ensureReady();
         // 在共享通道内探测：不与维护收尾的"关旧句柄、开新句柄"交错；跨进程的文件清理靠重试
         return this.core.runShared(() =>
             retryOnStaleRead(
-                () => this.core.getMaintenanceStatus(),
+                () => this.core.getMaintenanceStatus(opts),
                 () => {
                     this.core.maintainerMetrics.staleReadRetries++;
                 }
@@ -525,17 +552,10 @@ export class ChunkIndexDBLancedb implements IChunkIndexDB {
     }
 }
 
-/** 存储探测：目录存在且含 chunks Lance 表即视为有效存储 */
-export function probeChunkIndexStoreLancedb(dbPath: string): BaseIndexStoreProbeResult {
-    const dir = lanceDirOf(dbPath);
-    if (!fs.existsSync(dir)) return 'missing';
-    try {
-        const versions = path.join(dir, TABLE_NAME, '_versions');
-        const tableName = fs.existsSync(versions)
-            ? TABLE_NAME
-            : fs.readdirSync(dir).find((e) => fs.existsSync(path.join(dir, e, '_versions')));
-        return tableName ? 'exists' : 'open_failed';
-    } catch {
-        return 'open_failed';
-    }
+export function probeChunkIndexStoreLancedb(dbPath: string): Promise<BaseIndexStoreProbeResult> {
+    return probeLanceTable(dbPath, TABLE_NAME);
+}
+
+export function verifyChunkIndexStoreLancedb(dbPath: string): Promise<LanceStoreVerification | null> {
+    return verifyLanceTable(dbPath, TABLE_NAME);
 }

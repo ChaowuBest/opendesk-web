@@ -3,9 +3,12 @@ import { after, test } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { lanceDirOf } from '../../../../main/services/storage/lance-maintenance-core.js';
 import { createRequire } from 'node:module';
 import { Setting, setCustomOpendeskDirectory } from '../../../../main/utils/setting.js';
 import { BaseStorage } from '../../../../main/services/storage/abstract-storage.js';
+import { VectorIndexDBLancedb } from '../../../../main/services/storage/vector-index-db-lancedb.js';
+import { VectorIndexDBWasm } from '../../../../main/services/storage/vector-index-db-wasm.js';
 import { VectorIndexer } from '../../../../main/services/storage/vector-indexer.js';
 import { toWasmDbPath } from '../../../../main/services/storage/wasm-path.js';
 import { FSStorage, makeSchema } from '../../../../main/applications/filemgr/storage.js';
@@ -80,7 +83,7 @@ test('WF2 full semantic reset releases its holder while preserving BM25 products
     assert.equal(row.bm25_modified, 12);
 });
 
-// Cases that simulate Harmony without a host kit isolate BM25; native-only cases keep it enabled.
+// Isolate BM25 when testing semantic lifecycle changes across process architectures.
 function semanticOnlyOwner(directory: string) {
     const fss = new FSStorage(directory);
     const create = fss._newStorageHolder.bind(fss);
@@ -102,14 +105,15 @@ const baseOnlyResetPhases = [
     'success'
 ] as const;
 
-for (const backend of ['native', 'wasm'] as const) {
+for (const backend of ['lancedb', 'wasm'] as const) {
     for (const phase of baseOnlyResetPhases) {
+        if (backend === 'lancedb' && phase === 'lock') continue;
         test(`R1 F1 ${backend}: base-only semantic reset ${phase} preserves the approved publication boundary`, async (t) => {
             const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-            const available = process.env.ARKDATA_AVAILABLE;
+            const arch = Object.getOwnPropertyDescriptor(process, 'arch')!;
             if (backend === 'wasm') {
-                Object.defineProperty(process, 'platform', { value: 'openharmony' });
-                process.env.ARKDATA_AVAILABLE = '0';
+                Object.defineProperty(process, 'platform', { value: 'win32' });
+                Object.defineProperty(process, 'arch', { value: 'arm64' });
             }
             t.mock.method(Setting, 'getInstance', () => ({
                 getDefaultEmbeddingModelInstance: () => ({ model_name: 'model-b' }),
@@ -135,12 +139,15 @@ for (const backend of ['native', 'wasm'] as const) {
                     { item_id: file, item_type: 'file', type: 'file', filename: 'old.md', ref_count: 1, embedded: 1 }
                 ]);
                 await fss.saveScannerState();
-                if (phase === 'lock') fs.mkdirSync(lock);
-                const initialize = BaseStorage.prototype.initialize;
-                t.mock.method(BaseStorage.prototype, 'initialize', async function () {
+                const retiredWasmLock = backend === 'lancedb' && phase === 'success';
+                if (phase === 'lock' || retiredWasmLock) fs.mkdirSync(lock);
+                const target = (backend === 'wasm' ? VectorIndexDBWasm : VectorIndexDBLancedb).prototype;
+                const open = target.getStoredDim;
+                t.mock.method(target, 'getStoredDim', async function () {
                     candidateInitializations++;
-                    await initialize.call(this);
+                    const dim = await open.call(this);
                     if (failing && phase === 'candidate-init') throw primary;
+                    return dim;
                 });
                 const upsert = BaseStorage.prototype.upsert;
                 t.mock.method(BaseStorage.prototype, 'upsert', async function (items: any[], options?: any) {
@@ -160,10 +167,11 @@ for (const backend of ['native', 'wasm'] as const) {
                     } else if (failing && phase === 'candidate-close') throw cleanup;
                     return close.call(this);
                 });
-                const remove = fs.rmSync;
-                t.mock.method(fs, 'rmSync', (target, options) => {
-                    if (failing && phase === 'chunk-drop' && target === path.join(fss._storageDir, 'chunk-index.db'))
-                        throw primary;
+                const remove = fs.promises.rm;
+                t.mock.method(fs.promises, 'rm', (target, options) => {
+                    const file = path.join(fss._storageDir, 'chunk-index.db');
+                    const store = backend === 'wasm' ? toWasmDbPath(file) : lanceDirOf(file);
+                    if (failing && phase === 'chunk-drop' && target === store) throw primary;
                     return remove(target, options);
                 });
                 const snapshot = fss._writeScannerStateSnapshot.bind(fss);
@@ -233,7 +241,8 @@ for (const backend of ['native', 'wasm'] as const) {
                 assert.equal(fss.scannerState.embedding_generation, 1);
                 assert.equal(fss.scannerState.semantic_reset_pending, false);
                 assert.equal(fss._pendingStorageClosures.size, 0);
-                if (backend === 'native') assert.equal(fss.getFullTextState().available, true);
+                if (retiredWasmLock) assert.ok(!fs.existsSync(lock));
+                if (backend === 'lancedb') assert.equal(fss.getFullTextState().available, true);
                 assert.deepEqual(
                     (await fss.searchFilesByKeyword('old')).map((row) => row.path),
                     [file]
@@ -243,8 +252,7 @@ for (const backend of ['native', 'wasm'] as const) {
                 fs.rmSync(lock, { recursive: true, force: true });
                 await fss.close();
                 Object.defineProperty(process, 'platform', platform);
-                if (available === undefined) delete process.env.ARKDATA_AVAILABLE;
-                else process.env.ARKDATA_AVAILABLE = available;
+                Object.defineProperty(process, 'arch', arch);
             }
         });
     }
@@ -266,15 +274,15 @@ const phases = [
     'backend-switch',
     'full-reset'
 ] as const;
-for (const backend of ['native', 'wasm'] as const) {
+for (const backend of ['lancedb', 'wasm'] as const) {
     for (const recovery of ['sync', 'restart'] as const) {
         for (const phase of phases) {
             test(`${backend}: ${phase} failure recovers via ${recovery} without reusing old semantic data`, async (t) => {
                 const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-                const available = process.env.ARKDATA_AVAILABLE;
+                const arch = Object.getOwnPropertyDescriptor(process, 'arch')!;
                 if (backend === 'wasm') {
-                    Object.defineProperty(process, 'platform', { value: 'openharmony' });
-                    process.env.ARKDATA_AVAILABLE = '0';
+                    Object.defineProperty(process, 'platform', { value: 'win32' });
+                    Object.defineProperty(process, 'arch', { value: 'arm64' });
                 }
                 let model: string | null = phase === 'full-reset' ? 'model-a' : 'model-b';
                 let dimension = 2;
@@ -365,10 +373,10 @@ for (const backend of ['native', 'wasm'] as const) {
                     });
                     const storeFile = (name: string) => {
                         const file = path.join(fss._storageDir, `${name}-index.db`);
-                        return backend === 'wasm' ? toWasmDbPath(file) : file;
+                        return backend === 'wasm' ? toWasmDbPath(file) : name === 'base' ? file : lanceDirOf(file);
                     };
-                    const remove = fs.rmSync;
-                    t.mock.method(fs, 'rmSync', (...args) => {
+                    const remove = fs.promises.rm;
+                    t.mock.method(fs.promises, 'rm', (...args) => {
                         const target = String(args[0]);
                         if (
                             failing &&
@@ -382,15 +390,17 @@ for (const backend of ['native', 'wasm'] as const) {
                                     'aba-model',
                                     'backend-switch'
                                 ].includes(phase) &&
-                                    target === `${storeFile('vector')}-wal`))
+                                    target === storeFile('vector')))
                         )
                             throw failure;
                         return remove(...args);
                     });
-                    const initialize = BaseStorage.prototype.initialize;
-                    t.mock.method(BaseStorage.prototype, 'initialize', async function () {
-                        await initialize.call(this);
-                        if (failing && phase === 'candidate-init' && this.chunkIndexer) throw failure;
+                    const target = (backend === 'wasm' ? VectorIndexDBWasm : VectorIndexDBLancedb).prototype;
+                    const open = target.getStoredDim;
+                    t.mock.method(target, 'getStoredDim', async function () {
+                        const dim = await open.call(this);
+                        if (failing && phase === 'candidate-init') throw failure;
+                        return dim;
                     });
                     const upsert = BaseStorage.prototype.upsert;
                     t.mock.method(BaseStorage.prototype, 'upsert', async function (items: any[], options?: any) {
@@ -461,11 +471,12 @@ for (const backend of ['native', 'wasm'] as const) {
                         expectedGeneration = 2;
                     }
                     if (phase === 'backend-switch') {
-                        if (backend === 'native') {
-                            Object.defineProperty(process, 'platform', { value: 'openharmony' });
-                            process.env.ARKDATA_AVAILABLE = '0';
+                        if (backend === 'lancedb') {
+                            Object.defineProperty(process, 'platform', { value: 'win32' });
+                            Object.defineProperty(process, 'arch', { value: 'arm64' });
                         } else {
                             Object.defineProperty(process, 'platform', platform);
+                            Object.defineProperty(process, 'arch', arch);
                         }
                         // Both semantic stores are still pending: finish the same
                         // generation using the factories' actual selected backend.
@@ -483,7 +494,7 @@ for (const backend of ['native', 'wasm'] as const) {
                     assert.equal(fss.scannerState.embedding_generation, expectedGeneration);
                     assert.equal(fss.scannerState.semantic_reset_pending, false);
                     assert.equal(fss.mode, 'full');
-                    if (backend === 'native' && phase !== 'backend-switch')
+                    if (backend === 'lancedb' && phase !== 'backend-switch')
                         assert.equal(fss.getFullTextState().available, true);
                     const before = (await fss.storage!.search([])).items;
                     assert.equal(before.length, ['full-reset', 'backend-switch'].includes(phase) ? 0 : 2);
@@ -522,8 +533,13 @@ for (const backend of ['native', 'wasm'] as const) {
                     await fss.retrieval._syncMode('already-healthy');
                     assert.equal(fss.scannerState.embedding_generation, expectedGeneration);
                     if (phase === 'backend-switch') {
-                        if (backend === 'native') Object.defineProperty(process, 'platform', platform);
-                        else Object.defineProperty(process, 'platform', { value: 'openharmony' });
+                        if (backend === 'lancedb') {
+                            Object.defineProperty(process, 'platform', platform);
+                            Object.defineProperty(process, 'arch', arch);
+                        } else {
+                            Object.defineProperty(process, 'platform', { value: 'win32' });
+                            Object.defineProperty(process, 'arch', { value: 'arm64' });
+                        }
                         await fss.close();
                         fss = createOwner();
                         fss.retrieval._probeEmbedding = probe;
@@ -541,8 +557,7 @@ for (const backend of ['native', 'wasm'] as const) {
                         await fss.close();
                     } finally {
                         Object.defineProperty(process, 'platform', platform);
-                        if (available === undefined) delete process.env.ARKDATA_AVAILABLE;
-                        else process.env.ARKDATA_AVAILABLE = available;
+                        Object.defineProperty(process, 'arch', arch);
                     }
                 }
             });

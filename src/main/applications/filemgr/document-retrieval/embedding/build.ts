@@ -206,7 +206,7 @@ export async function buildWholeFile(access: RetrievalAccess, baseRow: Item) {
         return { status: 'skipped_drift' };
     }
 
-    await publishProducts(access, baseRow, statAfter, selectedChunks, embeddings);
+    return publishProducts(access, baseRow, statAfter, selectedChunks, embeddings);
 }
 
 export async function recordBuildFailure(access: RetrievalHost, file: Item, error: unknown): Promise<BuildStepResult> {

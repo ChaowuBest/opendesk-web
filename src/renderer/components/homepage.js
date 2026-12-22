@@ -34,7 +34,12 @@ const SEARCH_WARNING_TEXT = {
     [SEARCH_CODES.SEMANTIC_PARTIAL]: 'renderer.homeSearch.partial',
     [SEARCH_CODES.SEARCH_FAILED]: 'renderer.homeSearch.failed'
 };
+function searchPausedForUpgrade(result) {
+    return result?.code === 'INDEX_UPGRADING' || result?.code === 'INDEX_UPGRADE_REQUIRED';
+}
+
 const EMPTY_HOME_SEARCH_STATE = Object.freeze({
+    suppressEmpty: false,
     enabled: false,
     query: '',
     results: [],
@@ -369,6 +374,7 @@ class HomePage extends HTMLElement {
                 query: homeSearchState.query,
                 results: this.__lastSearchResults,
                 loading: false,
+                suppressEmpty: homeSearchState.suppressEmpty,
                 warning: homeSearchState.warning,
                 error: homeSearchState.error
             });
@@ -438,24 +444,28 @@ class HomePage extends HTMLElement {
                 routes: HOME_SEARCH_FAST_ROUTES
             });
             if (!this.__searchMode || requestId !== this.__searchRequestId) return;
-            fastResults = Array.isArray(result?.results) ? result.results : [];
+            const paused = searchPausedForUpgrade(result);
+            fastResults = !paused && Array.isArray(result?.results) ? result.results : [];
             this.__lastSearchResults = fastResults;
             fastWarning = this._mapSearchWarning(result);
             homeSearchState = {
                 ...homeSearchState,
                 query,
                 results: fastResults,
+                suppressEmpty: paused,
                 warning: fastWarning,
                 error: null
             };
             recommendation?.updateSearchTab?.({
                 query,
                 results: fastResults,
-                loading: true,
+                suppressEmpty: paused,
+                loading: !paused,
                 loadingText: this._t('renderer.homeSearch.searching'),
                 warning: fastWarning,
                 error: null
             });
+            if (paused) return;
         } catch {
             if (!this.__searchMode || requestId !== this.__searchRequestId) return;
             homeSearchState = {
@@ -482,19 +492,22 @@ class HomePage extends HTMLElement {
             });
             if (!this.__searchMode || requestId !== this.__searchRequestId) return;
             const slowResults = Array.isArray(result?.results) ? result.results : [];
-            const results = mergeHomepageSearchStages(fastResults, slowResults, HOME_SEARCH_TOP_K);
+            const paused = searchPausedForUpgrade(result);
+            const results = paused ? [] : mergeHomepageSearchStages(fastResults, slowResults, HOME_SEARCH_TOP_K);
             const warning = this._mapSearchWarning(result) ?? fastWarning;
             this.__lastSearchResults = results;
             homeSearchState = {
                 ...homeSearchState,
                 query,
                 results,
+                suppressEmpty: paused,
                 warning,
                 error: null
             };
             recommendation?.updateSearchTab?.({
                 query,
                 results,
+                suppressEmpty: paused,
                 loading: false,
                 warning,
                 error: null
@@ -520,6 +533,8 @@ class HomePage extends HTMLElement {
     }
 
     _mapSearchWarning(result) {
+        if (result?.code === 'INDEX_UPGRADE_REQUIRED') return this._t('filemgr.alert.upgrade_rebuild');
+        if (result?.code === 'INDEX_UPGRADING') return this._t('filemgr.upgrade.search');
         const code = result?.code;
         if (code === SEARCH_CODES.EMBED_UNAVAILABLE)
             return this._t(

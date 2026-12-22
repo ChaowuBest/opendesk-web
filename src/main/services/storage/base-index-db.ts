@@ -43,7 +43,7 @@ import {
 
 // createRequire keeps the resolution lazy — only triggered when this module
 // is dynamically imported on platforms with native sqlite (mac / win-x64).
-// HM / win-arm64 take the wasm branch in factory and never load this module.
+// The factory only loads this module on platforms that use native SQLite.
 const require = createRequire(import.meta.url);
 const Database = require('better-sqlite3') as typeof DatabaseType;
 
@@ -434,7 +434,8 @@ export class BaseIndexDB implements IBaseIndexDB {
      * 查询所有记录
      */
     async findAll(options?: BaseQueryOptions): Promise<Record<string, any>[]> {
-        let sql = `SELECT * FROM ${this.tableName}`;
+        for (const field of options?.fields ?? []) this.validateField(field);
+        let sql = `SELECT ${options?.fields?.join(', ') || '*'} FROM ${this.tableName}`;
         const params: any[] = [];
 
         if (options?.conditions && options.conditions.length > 0) {
@@ -534,7 +535,7 @@ export class BaseIndexDB implements IBaseIndexDB {
 
     async dropStorage(): Promise<void> {
         this.close();
-        removeSqliteStoreFiles(this.dbPath);
+        await removeSqliteStoreFiles(this.dbPath);
         this.isInitialized = false;
     }
 

@@ -23,7 +23,7 @@
  *   - 写入侧：余量 < 1GB 地板 + 本批与在途批次估算 → 暂停写入，超时抛 DiskFullError；
  *   - 引擎侧：多版本机制保证任何中断不损坏数据。
  *
- * 自包含约束：运行时仅依赖 @opendesk-community/lancedb / node 内置模块。
+ * SDK 和磁盘操作在此实现。只读探测通过应用日志记录句柄关闭失败。
  *
  * 原生 SDK 的加载时机：本模块不能在顶层加载 SDK。探测/删除路径只借用 lanceDirOf 这类
  * 纯函数，未随安装分发原生包的环境（如 opendesk-cli 在鸿蒙上）同样会加载本模块；
@@ -33,6 +33,10 @@ import fs from 'fs';
 import { createRequire } from 'module';
 import path from 'path';
 import type { Connection, Session, Table } from '@opendesk-community/lancedb';
+import type { Table as ArrowTable } from 'apache-arrow';
+import { logger } from '../../utils/logger.js';
+import type { RetainStorageInitializationCleanup } from './platform.js';
+import type { BaseIndexStoreProbeResult } from './base-indexer.js';
 import type { SemanticWriteAvailability } from './abstract-storage.js';
 
 type LanceSdk = typeof import('@opendesk-community/lancedb');
@@ -40,45 +44,64 @@ type LanceSdk = typeof import('@opendesk-community/lancedb');
 // createRequire keeps resolution lazy — see base-index-db.ts for context.
 const require = createRequire(import.meta.url);
 
-/**
- * 原生 SDK 的加载结果（进程内只判定一次）：可用则缓存 SDK；主包未安装或本平台没有
- * 原生包则记为 unavailable，之后不再重复尝试。
- */
-let lanceSdkState: { sdk: LanceSdk } | { unavailable: string } | null = null;
+const LANCE_PACKAGE = '@opendesk-community/lancedb';
 
-/**
- * 加载失败是否属于"原生包未随安装分发"：主包缺失，或主包在但当前平台没有对应的原生包。
- * SDK 内部缺其他模块（如 apache-arrow，说明安装损坏）、缺系统库等不在此列，照常抛出。
- */
-function isNativeNotDistributed(error: unknown): boolean {
-    const err = error as { code?: unknown; message?: unknown } | null;
-    if (err?.code === 'MODULE_NOT_FOUND') {
-        return /@opendesk-community\/lancedb(?:-[a-z0-9-]+)?'/i.test(String(err.message ?? ''));
+export class LanceDbLoadError extends Error {
+    constructor(cause: unknown) {
+        super(`Failed to load LanceDB: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+        this.name = 'LanceDbLoadError';
     }
-    // napi-rs 加载器找不到当前平台原生包时的固定文案
-    return /^Cannot find native binding\b/.test(String(err?.message ?? ''));
 }
 
-/**
- * 按需加载原生 SDK；本环境拿不到原生包时返回 null（不抛出）。
- *
- * 线程池默认值必须在原生模块首次加载之前设置（加载时 rayon/lance 读取这两个 env 初始化
- * 线程池，之后修改无效），所以统一放在这里：工厂与直接构造后端的评测脚本都经过本函数。
- * ??= 不覆盖用户显式设置的值。实测（1M 行 4096 维）：维护期内存峰值 5.34→4.23GB（-21%），
- * rebuild ×2.9 慢，查询期 p95 减半。
- */
-export function loadLanceSdk(): LanceSdk | null {
-    if (lanceSdkState) return 'sdk' in lanceSdkState ? lanceSdkState.sdk : null;
-    process.env.RAYON_NUM_THREADS ??= '2';
-    process.env.LANCE_CPU_THREADS ??= '2';
+// Retain the original cause when a required package is confirmed absent.
+let lanceSdkState: { sdk: LanceSdk } | { unavailable: unknown } | null = null;
+
+function missingModuleName(error: unknown): string | undefined {
+    const failure = error as { code?: unknown; message?: unknown } | null;
+    if (failure?.code !== 'MODULE_NOT_FOUND' || typeof failure.message !== 'string') return undefined;
+    return /^Cannot find module '([^']+)'/.exec(failure.message)?.[1];
+}
+
+function isNativeNotDistributed(error: unknown): boolean {
+    if (missingModuleName(error) === LANCE_PACKAGE) return true;
+    if (!(error instanceof Error) || !/^Cannot find native binding\b/.test(error.message)) return false;
+
+    // napi-rs chains its attempts as causes. A failed load of any installed
+    // binding, or an unrecognized failure, is grounds for retrying.
+    const platformPackage = `${LANCE_PACKAGE}-${process.platform}-${process.arch}`;
+    let missingBinding: string | undefined;
+    const seen = new Set<Error>();
+    for (let cause = error.cause; cause instanceof Error; cause = cause.cause) {
+        const missing = missingModuleName(cause);
+        if (!missing || seen.has(cause)) return false;
+        seen.add(cause);
+        if (missing === platformPackage || missing.startsWith(`${platformPackage}-`)) missingBinding = missing;
+        if (cause.cause !== undefined && !(cause.cause instanceof Error)) return false;
+    }
+    if (!missingBinding) return false;
+
+    const manifest = `${missingBinding}/package.json`;
     try {
-        const sdk = require('@opendesk-community/lancedb') as LanceSdk;
+        createRequire(require.resolve(LANCE_PACKAGE)).resolve(manifest);
+        return false;
+    } catch (resolveError) {
+        return missingModuleName(resolveError) === manifest;
+    }
+}
+
+/** 按需加载 SDK。发行包在初始化线程池时处理默认线程数及显式覆盖值。 */
+export function loadLanceSdk(): LanceSdk {
+    if (lanceSdkState) {
+        if ('sdk' in lanceSdkState) return lanceSdkState.sdk;
+        throw new LanceDbLoadError(lanceSdkState.unavailable);
+    }
+    try {
+        const sdk = require(LANCE_PACKAGE) as LanceSdk;
         lanceSdkState = { sdk };
         return sdk;
     } catch (error) {
-        if (!isNativeNotDistributed(error)) throw error;
-        lanceSdkState = { unavailable: String((error as Error)?.message ?? error) };
-        return null;
+        if (isNativeNotDistributed(error)) lanceSdkState = { unavailable: error };
+        throw new LanceDbLoadError(error);
     }
 }
 
@@ -109,7 +132,7 @@ function readPackageManifest(
  * 所以"有任一平台包在"等价于"当前平台有原生二进制"，无需在这里复刻加载器的平台命名规则。
  */
 export function hasInstalledPlatformPackage(mainEntry: string): boolean {
-    const manifest = readPackageManifest(mainEntry, '@opendesk-community/lancedb');
+    const manifest = readPackageManifest(mainEntry, LANCE_PACKAGE);
     const platformPackages = Object.keys(manifest?.optionalDependencies ?? {});
     const resolveFromMain = createRequire(mainEntry);
     return platformPackages.some((name) => {
@@ -122,26 +145,11 @@ export function hasInstalledPlatformPackage(mainEntry: string): boolean {
     });
 }
 
-let lanceNativeAvailableForTests: boolean | null = null;
-
-/**
- * 仅供测试：模拟"本环境没有 / 有原生包"，传 null 恢复真实判定。产品代码不调用。
- * 用途：覆盖旧 sqlite-vec 回落链路的集成测试需要绕开"LanceDB 是原生档默认后端"这一事实。
- */
-export function setLanceNativeAvailableForTests(value: boolean | null): void {
-    lanceNativeAvailableForTests = value;
-}
-
-/**
- * 本环境是否具备 LanceDB 的原生包。只做解析检查，不加载原生模块——
- * 工厂据此选分支、filemgr 据此推断预期后端，这些判断不应有加载 100MB+ 动态库的副作用。
- * 已经尝试加载过则以加载结果为准。
- */
+/** Distribution readiness check used by native integration tests. Backend selection does not consult it. */
 export function lancedbNativeAvailable(): boolean {
-    if (lanceNativeAvailableForTests !== null) return lanceNativeAvailableForTests;
     if (lanceSdkState) return 'sdk' in lanceSdkState;
     try {
-        return hasInstalledPlatformPackage(require.resolve('@opendesk-community/lancedb'));
+        return hasInstalledPlatformPackage(require.resolve(LANCE_PACKAGE));
     } catch {
         return false; // 主包未安装
     }
@@ -149,13 +157,7 @@ export function lancedbNativeAvailable(): boolean {
 
 /** 已确认可用后取 SDK；后端初始化与核心维护路径使用 */
 export function getLanceSdk(): LanceSdk {
-    const sdk = loadLanceSdk();
-    if (!sdk) {
-        throw new Error(
-            `LanceDB native package is not available in this environment: ${(lanceSdkState as { unavailable: string }).unavailable}`
-        );
-    }
-    return sdk;
+    return loadLanceSdk();
 }
 
 // ─── 基础参数（经 database-experiments 真实分布实验定型） ───
@@ -164,21 +166,19 @@ export function getLanceSdk(): LanceSdk {
  *  100k：查询开始走显著 flat 扫描（延迟可感知上升）；300k：flat 量约为索引前 3 倍（明显劣化） */
 const WARN_SUGGEST_ROWS = 100_000;
 const WARN_URGE_ROWS = 300_000;
-/** IVF_RQ 2bit 索引参数（real 分布 R@10 0.9998 / t10 10.5ms） */
+/** 两表共用 64 个分区和 2bit 量化；正文建索引使用更大的训练样本以减轻分区倾斜。 */
 const INDEX_BUILD = {
-    numPartitions: 256,
+    numPartitions: 64,
     numBits: 2,
-    sampleRate: 128,
     maxIterations: 50,
     distanceType: 'cosine' as const
 };
 /** 查询参数（后端 search 使用） */
 export const QUERY_NPROBES = 64;
 export const QUERY_REFINE = 5;
-/** Session 缓存上限（512MB + 128MB；实验验证封顶有效且无损查询性能）。
- *  可选 env 覆盖（仅实验用，缺省与定型参数一致）：OPENDESK_LANCE_SESSION_INDEX_CACHE_MB / _META_CACHE_MB */
-export const SESSION_INDEX_CACHE = Number(process.env.OPENDESK_LANCE_SESSION_INDEX_CACHE_MB ?? 512) * 1024 * 1024;
-export const SESSION_META_CACHE = Number(process.env.OPENDESK_LANCE_SESSION_META_CACHE_MB ?? 128) * 1024 * 1024;
+/** 日常每库 Session 缓存上限各为 16 MiB，可用实验环境变量分别覆盖。 */
+export const SESSION_INDEX_CACHE = Number(process.env.OPENDESK_LANCE_SESSION_INDEX_CACHE_MB ?? 16) * 1024 * 1024;
+export const SESSION_META_CACHE = Number(process.env.OPENDESK_LANCE_SESSION_META_CACHE_MB ?? 16) * 1024 * 1024;
 // ─── 维护引擎参数（需 fork 版 SDK，见 maintenanceApi 注释）───
 
 /** 单轮合并允许写入的最大数据量（每轮挑任务时的预算上限）。
@@ -199,6 +199,16 @@ const COMPACT_MAX_BYTES_PER_FILE = 2 * 1024 * 1024 * 1024;
 /** 已删除行占 fragment 物理行数比例超过此值时触发"物化"（把死行从磁盘真正清除）。
  *  官方默认 0.1；调高意味着每轮清除更多死行、但单轮写入更大（索引重映射成本被摊薄）。 */
 export const COMPACT_DEAD_THRESHOLD = 0.1;
+const TRIGGERED_COMPACTION = {
+    targetRowsPerFragment: 0,
+    materializeDeletions: true,
+    materializeDeletionsThreshold: COMPACT_DEAD_THRESHOLD
+};
+const DELETION_COMPACTION = {
+    ...TRIGGERED_COMPACTION,
+    // The SDK has no disable switch for the overlay trigger. Use its u32 upper bound.
+    maxOverlaysPerFragment: 0xffff_ffff
+};
 /** 每个合并阶段的轮数硬上限（正常 1-2 轮即可收敛；防异常状态下的死循环） */
 const COMPACT_MAX_ROUNDS_PER_STAGE = 16;
 /** 每个合并阶段内因提交冲突重新预演的次数上限（超过则本次维护报错，可再次触发） */
@@ -216,7 +226,7 @@ const DISK_HARD_FLOOR_BYTES = 64 * 1024 * 1024;
 // 空间恢复后自动放行，无需人工干预。
 // 余量检查在读写锁（OpGate）之外：等待中的写入不进入锁队列，不拖延维护的排他窗口。
 /** 数据写入地板（删除/清理不过门——它们是释放空间的方向） */
-const WRITE_FLOOR_BYTES = 1 * 1024 * 1024 * 1024;
+export const WRITE_FLOOR_BYTES = 1 * 1024 * 1024 * 1024;
 /** 磁盘余量查询缓存时长（避免每批写入都发起系统调用）。
  *  缓存期内，本进程已经落盘的写入量会从缓存的余量里扣掉（见 availSince） */
 const WRITE_GATE_STATFS_TTL_MS = 2_000;
@@ -232,6 +242,11 @@ const WRITE_GATE_RESCUE_DEBOUNCE_MS = 10_000;
 const FOREIGN_COMMIT_QUIET_MS = 30_000;
 /** 本进程的提交时间记录多保留这么久（避免窗口边界上漏记，只影响保守程度） */
 const OWN_COMMIT_KEEP_SLACK_MS = 1_000;
+/** 每提交多少次自动回收一次旧版本（LanceCoreOptions.cleanupEveryCommits 的缺省值；0 = 关闭）。
+ *  引擎每次提交都留下一个旧版本，每个版本的清单（manifest）都列出全部分片：每提交新增一个分片时，
+ *  清单累计占用随提交次数平方增长。每提交 N 次回收一次，旧版本最多攒到约 N 个
+ *  （这次回收之后的新提交，以及引擎保留的带标签版本除外）。 */
+export const DEFAULT_CLEANUP_EVERY_COMMITS = 20;
 
 /**
  * 写入因磁盘余量不足被拒绝时抛出的错误。上层用 err.name === 'DiskFullError' 识别，
@@ -240,7 +255,8 @@ const OWN_COMMIT_KEEP_SLACK_MS = 1_000;
 export class DiskFullError extends Error {
     constructor(
         readonly availBytes: number,
-        readonly floorBytes: number
+        readonly floorBytes: number,
+        readonly shortfallBytes = Math.max(0, floorBytes - availBytes)
     ) {
         super(
             `Disk full: vector index writes paused, available ${(availBytes / 1024 ** 3).toFixed(2)}GB` +
@@ -301,6 +317,8 @@ export function dedupeByPk<T>(records: T[], keyOf: (record: T) => string): T[] {
 
 // ─── 终版维护接口契约（业务层可见；触发权完全归上层，引擎只提供能力与状态）───
 
+export type MaintenanceMode = 'full' | 'reclaim';
+
 /** triggerMaintenance 的执行结果：实际做了什么、跳过了什么、为什么 */
 export interface MaintenanceResult {
     /**
@@ -311,6 +329,7 @@ export interface MaintenanceResult {
      *     maintenanceIncomplete 警告。旧版降级执行（partial/prune 档）已被此错误码取代。
      */
     code: 'OK' | 'INSUFFICIENT_DISK';
+    shortfallBytes?: number;
     /** 实际执行档位：full=两阶段+rebuild / partial=执行中余量收缩只跑部分 / none=未执行 */
     ran: 'full' | 'partial' | 'none';
     /** 各阶段是否执行（partial 档下部分为 false） */
@@ -322,6 +341,14 @@ export interface MaintenanceResult {
     /** 物理回收字节（含轮间与终窗 cleanup） */
     cleanedBytes: number;
     /** 失败信息（非抛出：维护失败可重试，状态经 maintenanceIncomplete 警告上报）。诊断信息，不是用户可见文案 */
+    error: string | null;
+}
+
+/** cleanupVersions（只删旧版本，不合并、不重建）的结果；失败不抛出，见 error */
+export interface CleanupVersionsResult {
+    oldVersionsRemoved: number;
+    bytesRemoved: number;
+    ms: number;
     error: string | null;
 }
 
@@ -366,11 +393,29 @@ export interface CompactionStageOpts {
     targetRowsPerFragment: number;
     materializeDeletions: boolean;
     materializeDeletionsThreshold?: number;
+    maxOverlaysPerFragment?: number;
     maxBytesPerFile?: number;
     /** 硬兜底：plan→compact 间隙新写入产生的候选不超预算 */
     maxSourceBytes?: number;
     /** 反向排除：只执行选中任务的 fragments */
     excludedFragmentIds?: number[];
+}
+
+export interface MaintenanceStatusDetails {
+    unindexed: { totalRows: number; unindexedRows: number; hasVectorIndex: boolean };
+    reclaim: { reclaimable: boolean };
+}
+
+export interface MaintenanceStatusOptions {
+    only?: keyof MaintenanceStatusDetails;
+}
+
+export type MaintenanceStatusResult = MaintenanceStatus | MaintenanceStatusDetails[keyof MaintenanceStatusDetails];
+
+export interface MaintenanceStatusReader {
+    (opts?: { only?: undefined }): Promise<MaintenanceStatus>;
+    <Only extends keyof MaintenanceStatusDetails>(opts: { only: Only }): Promise<MaintenanceStatusDetails[Only]>;
+    (opts?: MaintenanceStatusOptions): Promise<MaintenanceStatusResult>;
 }
 
 /** planCompaction 返回的单个任务明细 */
@@ -427,11 +472,136 @@ export interface TableMaintenanceApi {
         tasks: CompactionPlanTask[];
     }>;
 }
-/** 表行数低于此值不建 IVF 索引（flat 扫描延迟可接受，避免小表训练浪费） */
-const MIN_ROWS_FOR_INDEX = 4096;
+/** 小表使用 flat 扫描，避免在训练样本较少时使用 IVF 降低召回率。 */
+export const MIN_ROWS_FOR_IVF_INDEX = 65_536;
 /** LanceDB 存储目录：以 `<dbPath>.lancedb/` 目录形态存在，与旧 sqlite 文件并存不冲突 */
 export function lanceDirOf(dbPath: string): string {
     return `${dbPath}.lancedb`;
+}
+
+async function lanceDirectoryExists(dir: string): Promise<boolean> {
+    try {
+        if (!(await fs.promises.stat(dir)).isDirectory()) {
+            throw new Error(`LanceDB path is not a directory: ${dir}`);
+        }
+        return true;
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+        throw error;
+    }
+}
+
+export async function releaseLanceHandles(
+    close: () => void | Promise<void>,
+    retain?: RetainStorageInitializationCleanup
+) {
+    try {
+        await close();
+    } catch (error) {
+        retain?.({ error, close });
+        // A failed release must prevent any deletion, even when the underlying error is ENOSPC.
+        throw new Error('Failed to release LanceDB handles', { cause: error });
+    }
+}
+
+type StrictLanceRead = { retainCleanup?: RetainStorageInitializationCleanup };
+
+/** A directory namespace with manifests disabled does not create a missing root. */
+export async function withReadonlyLanceTable<T>(
+    dbPath: string,
+    tableName: string,
+    read: (table: Table) => Promise<T>,
+    strict?: StrictLanceRead
+): Promise<T | null> {
+    const dir = lanceDirOf(dbPath);
+    if (!(await lanceDirectoryExists(dir))) return null;
+    const { connectNamespace } = getLanceSdk();
+    let db: Connection | undefined;
+    let table: Table | undefined;
+    try {
+        let names: string[];
+        try {
+            db = await connectNamespace('dir', { root: dir, manifestEnabled: false });
+            names = await db.tableNames();
+        } catch (error) {
+            if (!(await lanceDirectoryExists(dir).catch(() => true))) return null;
+            throw error;
+        }
+        // An existing but unreadable table can also raise "table not found"
+        // from openTable. Check the catalog separately to distinguish the two.
+        if (!names.includes(tableName)) return null;
+        table = await db.openTable(tableName);
+        return await read(table);
+    } finally {
+        if (strict) {
+            const close = () => {
+                table?.close();
+                table = undefined;
+                db?.close();
+                db = undefined;
+            };
+            await releaseLanceHandles(close, strict.retainCleanup);
+        } else
+            for (const [kind, handle] of [
+                ['table', table],
+                ['connection', db]
+            ] as const) {
+                try {
+                    handle?.close();
+                } catch (error) {
+                    logger.warn(
+                        `[storage-backend] failed to close readonly LanceDB ${kind} ${dir}/${tableName}: ${error}`
+                    );
+                }
+            }
+    }
+}
+
+export async function readLanceStoredDim(table: Table): Promise<number | null> {
+    const rows = (await table.query().select(['repr']).limit(1).toArray()) as Array<{
+        repr: { length?: number } | null;
+    }>;
+    const length = rows[0]?.repr?.length;
+    return typeof length === 'number' && Number.isSafeInteger(length) && length > 0 ? length : null;
+}
+
+export interface LanceStoreVerification {
+    rows: number;
+    dim: number | null;
+}
+
+/** Return null for a missing store and propagate SDK errors unchanged. */
+export function verifyLanceTable(
+    dbPath: string,
+    tableName: string,
+    strict?: StrictLanceRead
+): Promise<LanceStoreVerification | null> {
+    return withReadonlyLanceTable(
+        dbPath,
+        tableName,
+        async (table) => {
+            const rows = await table.countRows();
+            if (rows === 0) return { rows, dim: null };
+            const dim = await readLanceStoredDim(table);
+            if (dim === null) {
+                throw new Error(`Cannot verify the stored dimension of nonempty LanceDB table '${tableName}'`);
+            }
+            return { rows, dim };
+        },
+        strict
+    );
+}
+
+export async function probeLanceTable(dbPath: string, tableName: string): Promise<BaseIndexStoreProbeResult> {
+    try {
+        const result = await withReadonlyLanceTable(dbPath, tableName, async (table) => {
+            await table.query().limit(1).toArray();
+            return true;
+        });
+        return result === null ? 'missing' : 'exists';
+    } catch {
+        return 'open_failed';
+    }
 }
 
 /**
@@ -496,8 +666,8 @@ class OpGate {
  * 跨实例磁盘协调器（模块级单例；同进程所有 LanceDB 后端核心共享）。
  *
  * 三把先进先出的互斥队列，都由 fifo 实现（fn 结束、含报错后释放，前任无论成败后续照常执行）：
- *  - 表级队列（withTableLock，按库目录 + 表名分键）：同一张表的维护与 clear 收尾一次只执行一个。
- *    收尾的回收会删旧版本的文件，而维护的规划 / 合并 / 建索引按各自快照读这些文件，两者不能并发；
+ *  - 表级队列（withTableLock，按库目录 + 表名分键）：同一张表的维护、clear 收尾、回收旧版本一次只执行一个。
+ *    clear 收尾、cleanupVersions 的回收会删旧版本的文件，而维护的规划 / 合并 / 建索引按各自快照读这些文件，两者不能并发；
  *  - 维护互斥（withMaintenanceSlot，按磁盘分键）：见下；
  *  - 数据写入互斥（withWriteLock，按库目录分键）：见该方法注释。
  * 锁序恒定：表级队列 → 同盘维护互斥 → 写入互斥 / 实例内 OpGate。排在后面的队列的持有者不会去等
@@ -539,7 +709,7 @@ class LanceDiskCoordinator {
     }
 
     /**
-     * 表级互斥（按库目录 + 表名分键）：同一张表的维护与 clear 收尾在这里排队，一次只执行一个。
+     * 表级互斥（按库目录 + 表名分键）：同一张表的维护、clear 收尾、回收旧版本在这里排队，一次只执行一个。
      * 只在本表内部排队，不被同盘其他表拖住（那是 withMaintenanceSlot 的范围）。
      * 放在协调器里而不是核心实例上：同一张表被两个核心实例打开时也能互斥。
      */
@@ -613,6 +783,8 @@ export interface LanceCoreOptions {
     /** 警告阈值（缺省 100k/300k；chunk 量级更大可由上层覆盖） */
     warnSuggestRows?: number;
     warnUrgeRows?: number;
+    /** 每提交多少次自动回收一次旧版本（缺省 20；0 = 关闭，迁移专用的写入实例用） */
+    cleanupEveryCommits?: number;
 }
 
 /**
@@ -635,23 +807,27 @@ export class LanceMaintenanceCore {
     private session: Session | null = null;
     private db: Connection | null = null;
     private table: Table | null = null;
+    private migrationWriteVersion: number | undefined;
 
     private readonly gate = new OpGate();
     // ─── 写入余量检查状态 ───
     private writeGateStatfsCache: DiskSpaceSnapshot | null = null;
     /** 本进程最近的提交时间（单调递增，只留最近一个判断窗口内的；见 canDeleteUnverified） */
     private ownCommitTimes: number[] = [];
+    /** 每提交多少次自动回收一次旧版本（0 = 关闭）；距上一次回收以来的提交数 */
+    private readonly cleanupEveryCommits: number;
+    private commitsSinceCleanup = 0;
     private writeGateRescueAt = 0;
     private writeGateRescueInFlight: Promise<void> | null = null;
     // 在途批次/引擎重写计数在 lanceDiskCoordinator（按磁盘设备分键的跨实例总账）
     private maintaining = false;
-    private currentMaintenance: Promise<MaintenanceResult> | null = null;
+    private currentMaintenance: { mode: MaintenanceMode; promise: Promise<MaintenanceResult> } | null = null;
     /** 上次触发结果 / 内存态"上次维护未完成"标记 / 需求估算缓存（5s TTL，维护后失效） */
     private lastMaintenanceResult: MaintenanceResult | null = null;
     private lastMaintenanceAborted = false;
     private needCache: { at: number; value: MaintenanceNeed } | null = null;
     private vecIndexName: string | null = null;
-    /** 最近一个进入本表队列的操作（维护或 clear 收尾，含仍在排队的）；null = 队列里没有本实例的操作 */
+    /** 最近一个进入本表队列的操作（维护、clear 收尾或回收旧版本，含仍在排队的）；null = 队列里没有本实例的操作 */
     private lastTableOp: Promise<unknown> | null = null;
     /** 维护观测（产品监控/评测口径） */
     readonly maintainerMetrics = {
@@ -711,14 +887,23 @@ export class LanceMaintenanceCore {
         this.indexBytesPerRow = (INDEX_BUILD.numBits / 8) * 1.3;
         this.warnSuggestRows = opts.warnSuggestRows ?? WARN_SUGGEST_ROWS;
         this.warnUrgeRows = opts.warnUrgeRows ?? WARN_URGE_ROWS;
+        this.cleanupEveryCommits = Math.max(0, opts.cleanupEveryCommits ?? DEFAULT_CLEANUP_EVERY_COMMITS);
     }
 
-    // ─── 生命周期（后端驱动：connect/建表/openTable 后 attach） ───
+    // ─── 生命周期（后端驱动：逐步接管连接和表） ───
 
-    /** 后端完成初始化后注入句柄（核心接管表句柄的维护视角） */
-    attach(session: Session, db: Connection, table: Table): void {
+    assertNoOpenHandles(): void {
+        if (this.db || this.table) {
+            throw new Error(`LanceDB table '${this.tableName}' has handles pending cleanup`);
+        }
+    }
+
+    attachConnection(session: Session, db: Connection): void {
         this.session = session;
         this.db = db;
+    }
+
+    attachTable(table: Table): void {
         this.table = table;
     }
 
@@ -738,10 +923,12 @@ export class LanceMaintenanceCore {
 
     /** 关闭句柄（须在独占通道内调用；后端 close 时经 runExclusive 调用） */
     async closeHandles(): Promise<void> {
-        this.table?.close();
+        await this.table?.close();
         this.table = null;
         await this.db?.close();
         this.db = null;
+        this.session = null;
+        this.migrationWriteVersion = undefined;
     }
 
     /** 磁盘设备号（协调器分键用；目录不存在时退化为 0=全局单键，保守安全） */
@@ -786,6 +973,49 @@ export class LanceMaintenanceCore {
      */
     withWriteCriticalSection<T>(fn: () => Promise<T>): Promise<T> {
         return lanceDiskCoordinator.withWriteLock(this.dir, fn);
+    }
+
+    /** Called under the write lock by a migration writer that owns a newly created table. */
+    async appendMigrationSlice(
+        data: ArrowTable,
+        key: 'vector_id' | 'chunk_pk',
+        rows: readonly { repr: Float32Array | number[] }[]
+    ): Promise<void> {
+        const table = this.requireTable();
+        const previousVersion = this.migrationWriteVersion ?? (await table.version());
+        try {
+            this.migrationWriteVersion = (await table.add(data, { mode: 'append' })).version;
+        } catch (error) {
+            const failure = error as NodeJS.ErrnoException;
+            if (
+                failure?.code !== 'GenericFailure' ||
+                !failure.message.startsWith(
+                    'lance error: LanceError(Arrow): Compute error: Vector column contains NaN or null values'
+                ) ||
+                !rows.some(({ repr }) => repr.some(Number.isNaN))
+            )
+                throw error;
+
+            // Read the committed version from a fresh handle. An ambiguous commit ends the migration.
+            const reopened = await this.db!.openTable(this.tableName);
+            try {
+                if ((await reopened.version()) !== previousVersion) throw error;
+            } finally {
+                reopened.close();
+            }
+
+            // Restoring the Float32 buffer avoids quieting signaling NaNs via JS number conversion.
+            const values = data.getChild('repr')!.data[0].children[0].values;
+            const bytes = new Uint8Array(values.buffer, values.byteOffset, values.byteLength);
+            for (const [i, { repr }] of rows.entries()) {
+                if (!(repr instanceof Float32Array)) throw new Error('Migration requires raw Float32 vectors');
+                bytes.set(new Uint8Array(repr.buffer, repr.byteOffset, repr.byteLength), i * repr.byteLength);
+            }
+            const result = await table.mergeInsert(key).whenNotMatchedInsertAll().execute(data);
+            if (result.numInsertedRows !== rows.length) throw new Error('Migration merge row count mismatch');
+            this.migrationWriteVersion = result.version;
+        }
+        this.noteOwnCommit();
     }
 
     /**
@@ -875,6 +1105,7 @@ export class LanceMaintenanceCore {
     /**
      * 本进程刚完成一次提交。调用方须确认确实提交了（写入 / 删除有行数变化、合并轮有进展、建索引完成）：
      * 多记一次会把别的进程的一次提交抵消掉，让 canDeleteUnverified 误判为安全；少记只是让判断更保守。
+     * 每提交 cleanupEveryCommits 次自动回收一次旧版本。
      */
     noteOwnCommit(): void {
         const now = Date.now();
@@ -884,18 +1115,25 @@ export class LanceMaintenanceCore {
         let drop = 0;
         while (drop < this.ownCommitTimes.length && this.ownCommitTimes[drop] < keepAfter) drop++;
         if (drop > 0) this.ownCommitTimes.splice(0, drop);
+        // 只排队、不等待：调用方此刻在写入互斥里，回收要进排他门，会等这次写入退出后再执行
+        if (this.cleanupEveryCommits > 0 && ++this.commitsSinceCleanup >= this.cleanupEveryCommits) {
+            this.commitsSinceCleanup = 0;
+            void this.cleanupVersions().catch((err: unknown) => {
+                this.maintainerMetrics.lastError = String(err);
+            });
+        }
     }
 
     /** 最近一个判断窗口内，表的版本目录里新出现的提交清单（manifest）份数，即所有进程的提交次数；读不到返回 null */
-    private countCommitsRecently(): number | null {
+    private async countCommitsRecently(): Promise<number | null> {
         try {
-            const versionsDir = path.join(this.tableDir(), '_versions');
+            const versionsDir = path.join(await this.tableDir(), '_versions');
             const cutoff = Date.now() - FOREIGN_COMMIT_QUIET_MS;
             let recent = 0;
-            for (const name of fs.readdirSync(versionsDir)) {
+            for await (const { name } of await fs.promises.opendir(versionsDir)) {
                 if (!name.endsWith('.manifest')) continue;
                 try {
-                    if (fs.statSync(path.join(versionsDir, name)).mtimeMs >= cutoff) recent++;
+                    if ((await fs.promises.stat(path.join(versionsDir, name))).mtimeMs >= cutoff) recent++;
                 } catch {
                     /* 与提交（写临时文件再改名）或回收竞态，跳过 */
                 }
@@ -924,8 +1162,8 @@ export class LanceMaintenanceCore {
      */
     async canDeleteUnverified(): Promise<boolean> {
         if (lanceDiskCoordinator.engineWriteDepth(this.devKey()) > 0) return false;
-        const recent = this.countCommitsRecently();
-        if (recent === null) return false;
+        const recent = await this.countCommitsRecently();
+        if (recent === null || lanceDiskCoordinator.engineWriteDepth(this.devKey()) > 0) return false;
         const cutoff = Date.now() - FOREIGN_COMMIT_QUIET_MS;
         let own = 0;
         for (let i = this.ownCommitTimes.length - 1; i >= 0 && this.ownCommitTimes[i] >= cutoff; i--) own++;
@@ -985,7 +1223,7 @@ export class LanceMaintenanceCore {
             this.rescueBelowWriteFloor();
             if (Date.now() >= deadline) {
                 this.maintainerMetrics.writeGateRejections++;
-                throw new DiskFullError(avail, WRITE_FLOOR_BYTES);
+                throw new DiskFullError(avail, WRITE_FLOOR_BYTES, WRITE_FLOOR_BYTES + pendingBytes + granted - avail);
             }
             await new Promise((r) => setTimeout(r, WRITE_GATE_RETRY_INTERVAL_MS));
             this.writeGateStatfsCache = null; // 复查时强制刷新
@@ -1008,19 +1246,21 @@ export class LanceMaintenanceCore {
     // ─── 维护引擎（对外入口 triggerMaintenance / getMaintenanceStatus，由后端转发） ───
 
     /** 未索引行数：有索引读官方 indexStats（含新增与 upsert、忽略删除）；无索引以 count 兜底 */
-    private async unindexedCount(): Promise<number> {
+    private async unindexedStatus(totalRows?: number) {
         const t0 = performance.now();
         try {
             const t = this.requireTable();
             if (!this.vecIndexName) {
                 const indices = await t.listIndices();
                 const vecIdx = indices.find((i) => i.columns.includes('repr'));
-                if (!vecIdx) return await t.countRows();
+                if (!vecIdx) return { unindexedRows: totalRows ?? (await t.countRows()), hasVectorIndex: false };
                 this.vecIndexName = vecIdx.name;
             }
             const stats = (await t.indexStats(this.vecIndexName)) as { numUnindexedRows?: number } | null;
-            if (stats && typeof stats.numUnindexedRows === 'number') return stats.numUnindexedRows;
-            return await t.countRows();
+            return {
+                unindexedRows: stats?.numUnindexedRows ?? totalRows ?? (await t.countRows()),
+                hasVectorIndex: true
+            };
         } finally {
             this.maintainerMetrics.statsCheckCalls++;
             this.maintainerMetrics.statsCheckTotalMs += performance.now() - t0;
@@ -1028,8 +1268,8 @@ export class LanceMaintenanceCore {
     }
 
     /**
-     * 手动触发一次完整维护（唯一触发入口：时机由上层决定；后端先完成自身初始化再转发）。
-     * 幂等；并发调用自动合并到进行中的这一次（返回同一 Promise）；
+     * 默认触发完整维护；仅因删除回收触发时，上层传入 reclaim。
+     * 同一模式的并发请求合并。完整维护覆盖回收请求；若仅回收已在途，完整维护排在它之后。
      * 与读取真并发；每轮合并期间本进程的数据写入排队等待（等待时长 = 该轮合并的耗时），
      * 建索引期间写入照常；失败不抛出——结果经 MaintenanceResult.error + maintenanceIncomplete
      * 警告上报（可重试）。
@@ -1040,8 +1280,9 @@ export class LanceMaintenanceCore {
      * 文件同样没有任何版本引用，会被一并删掉，它随后的提交就指向了不存在的文件
      * （引擎对 delete_unverified 的说明：仅在确定没有其他进行中的操作时使用）。
      */
-    async triggerMaintenance(): Promise<MaintenanceResult> {
-        if (this.currentMaintenance) return this.currentMaintenance;
+    async triggerMaintenance(mode: MaintenanceMode = 'full'): Promise<MaintenanceResult> {
+        const current = this.currentMaintenance;
+        if (current && (current.mode === 'full' || mode === 'reclaim')) return current.promise;
         const tCall = performance.now();
         // 先进本表队列（见 runBetweenMaintenance），再取同盘维护互斥。
         // 跨实例互斥（同盘 FIFO）：并发触发的两表维护错峰执行；预检在 slot 内执行
@@ -1050,13 +1291,57 @@ export class LanceMaintenanceCore {
         const p = this.enqueueTableOp(() =>
             lanceDiskCoordinator.withMaintenanceSlot(this.devKey(), async () => {
                 this.maintainerMetrics.lastQueueWaitMs = Math.round(performance.now() - tCall);
-                return await this.executeMaintenance();
+                return await this.executeMaintenance(mode);
             })
         ).finally(() => {
-            if (this.currentMaintenance === p) this.currentMaintenance = null;
+            if (this.currentMaintenance?.promise === p) this.currentMaintenance = null;
         });
-        this.currentMaintenance = p;
+        this.currentMaintenance = { mode, promise: p };
         return p;
+    }
+
+    /**
+     * 只删旧版本：回收只被旧版本引用的数据文件、索引文件和版本清单，不合并、不重建、不重开句柄。
+     * 纯删除不写盘，不需要磁盘预算，适合在写入过程中频繁调用（例如每提交若干次调一次），
+     * 避免旧版本随提交次数累积。olderThanMs > 0 时保留最近这段时间内的版本。
+     * 进本表队列并走排他门：排在本表在途的维护、clear 收尾之后，等本实例在途的读写结束再删文件。
+     * 不删“没有被任何清单引用的近期文件”（deleteUnverified 恒为 false）：回收掉旧清单之后，
+     * canDeleteUnverified 的计数判断排除不了别的写入者，而别的写入者已落盘、未提交的文件正属于这一类，
+     * 删掉它，那次提交就指向不存在的文件。这类文件留给维护里的回收和引擎的 7 天规则。
+     * 暂不向后端和业务层透传，只在核心内使用。
+     */
+    async cleanupVersions(opts: { olderThanMs?: number } = {}): Promise<CleanupVersionsResult> {
+        const t0 = performance.now();
+        const result = (
+            oldVersionsRemoved: number,
+            bytesRemoved: number,
+            error: string | null
+        ): CleanupVersionsResult => ({
+            oldVersionsRemoved,
+            bytesRemoved,
+            ms: Math.round(performance.now() - t0),
+            error
+        });
+        return this.enqueueTableOp(() =>
+            this.gate.runExclusive(async () => {
+                try {
+                    const st = await this.maintenanceApi().cleanupOldVersions({
+                        beforeTimestampMs: Date.now() - (opts.olderThanMs ?? 0),
+                        // 恒为 false，不走 canDeleteUnverified()：自动回收刚删掉旧清单时，版本目录里近 30 秒的
+                        // 清单份数会小于本进程的提交数，那个计数判断排除不了别的写入者；别的写入者已落盘、
+                        // 未提交的文件也“没有被任何清单引用”，只能靠引擎对近期文件的 7 天保护留下来。
+                        deleteUnverified: false
+                    });
+                    this.maintainerMetrics.lastCleanupBytes = st.bytesRemoved;
+                    this.maintainerMetrics.lastCleanupVersions = st.oldVersionsRemoved;
+                    this.commitsSinceCleanup = 0; // 刚回收过：自动回收重新计数
+                    return result(st.oldVersionsRemoved, st.bytesRemoved, null);
+                } catch (err) {
+                    this.maintainerMetrics.lastError = String(err);
+                    return result(0, 0, String(err));
+                }
+            })
+        );
     }
 
     /** 进本表队列：排在本表前一个操作结束后执行 fn；执行期间后进来的操作排队（见 withTableLock） */
@@ -1132,7 +1417,7 @@ export class LanceMaintenanceCore {
      *      不把新数据并入旧索引（保召回率）
      *   3. 收尾独占窗口：物理回收旧数据文件与旧索引 + 重开表句柄（释放内存）
      */
-    private async executeMaintenance(): Promise<MaintenanceResult> {
+    private async executeMaintenance(mode: MaintenanceMode): Promise<MaintenanceResult> {
         if (this.maintaining) {
             // 并发兜底（正常路径由 currentMaintenance 合并并发调用；此处防御重入）
             return {
@@ -1153,12 +1438,15 @@ export class LanceMaintenanceCore {
         const ranStages = { triggered: false, small: false, rebuild: false };
         let ran: MaintenanceResult['ran'] = 'none';
         let skippedReason: string | null = null;
+        let shortfallBytes = 0;
+        const recordShortfall = (bytes: number) => {
+            shortfallBytes = Math.max(shortfallBytes, bytes);
+        };
         try {
             const t = this.maintenanceApi();
-            const rows = await this.requireTable().countRows();
 
             // 0. 空间预检（触发时强制刷新缓存，不用 TTL 旧值）
-            let guard = await this.estimateMaintenanceNeed(true);
+            let guard = await this.estimateMaintenanceNeed(mode, true);
             this.maintainerMetrics.lastDiskTier = guard.tier;
             this.maintainerMetrics.lastDiskNeedCompactBytes = guard.armCompact;
             this.maintainerMetrics.lastDiskNeedTriggerBytes = guard.armTrigger;
@@ -1176,10 +1464,10 @@ export class LanceMaintenanceCore {
                 cleanedTotal += st.bytesRemoved;
                 this.maintainerMetrics.lastCleanupBytes = st.bytesRemoved;
                 this.maintainerMetrics.lastCleanupVersions = st.oldVersionsRemoved;
-                const recheck = await this.estimateMaintenanceNeed(true);
+                const recheck = await this.estimateMaintenanceNeed(mode, true);
                 if (recheck.tier !== 'full') {
                     skippedReason =
-                        `INSUFFICIENT_DISK: 余量 ${gb(recheck.availBytes ?? 0)}GB < 完整维护需 ${gb(recheck.neededBytes)}GB` +
+                        `INSUFFICIENT_DISK: 余量 ${gb(recheck.availBytes ?? 0)}GB < 本次维护需 ${gb(recheck.neededBytes)}GB` +
                         `（已先回收 ${Math.round(cleanedTotal / 1024 ** 2)}MB，仍不足）`;
                     this.maintainerMetrics.lastSkipReason = skippedReason;
                     return this.finishMaintenance(
@@ -1189,18 +1477,17 @@ export class LanceMaintenanceCore {
                         'none',
                         skippedReason,
                         null,
-                        'INSUFFICIENT_DISK'
+                        'INSUFFICIENT_DISK',
+                        recheck.availBytes === null ? undefined : recheck.neededBytes - recheck.availBytes
                     );
                 }
                 // 回收后空间恢复 → 按复查结果继续完整执行
                 guard = recheck;
             }
-            // 走到这里 guard.tier 必为 'full'（非 full 已在上方报码，或回收后复查通过）：两个合并阶段都执行
-            const stages: Array<'triggered' | 'small'> = ['triggered', 'small'];
 
-            // 1. 分阶段合并（先清理已删除行、再合并过小的数据块；按预算挑任务 + 轮间独占回收）
+            // 1. 按本次维护模式选择合并阶段，按预算挑任务并在轮间回收。
             const tc = performance.now();
-            const summary = await this.runStagedCompaction(t, stages, guard.remapReserve);
+            const summary = await this.runStagedCompaction(t, mode, guard.remapReserve, recordShortfall);
             if (summary.skipReason) {
                 // 合并预算耗尽、保底轮准入失败、引擎返回空计划：余量不足导致的提前止轮，如实记入返回值
                 skippedReason = summary.skipReason;
@@ -1220,15 +1507,16 @@ export class LanceMaintenanceCore {
 
             // 2. 重建索引（期间查询走旧索引+逐行扫描兜底，写入照常）
             const tb = performance.now();
-            if (rows >= MIN_ROWS_FOR_INDEX) {
-                // 重建前复查：预检至今余量可能被并发写入吃掉（重建写入在 compaction 封顶之外）
-                // 同步段：按快照扣除之后已完成的写入、读在途账目、判断，登记也在这一段里（见下）
+            // 重建前复查：预检至今余量可能被并发写入吃掉（重建写入在 compaction 封顶之外）
+            const table = this.requireTable();
+            // 整理期间扫描可以删除文件，按此刻的有效行数决定是否为这张表建索引。
+            if (mode === 'full' && (await table.countRows()) >= MIN_ROWS_FOR_IVF_INDEX) {
                 const snapshot = await this.freshAvailSnapshot();
+                // 同步段：按快照扣除之后已完成的写入、读在途账目、判断，登记也在这一段里（见下）
                 const availNow = this.availSince(snapshot);
-                if (
-                    availNow !== null &&
-                    availNow < guard.armRebuild + lanceDiskCoordinator.pendingWriteBytes(this.devKey())
-                ) {
+                const required = guard.armRebuild + lanceDiskCoordinator.pendingWriteBytes(this.devKey());
+                if (availNow !== null && availNow < required) {
+                    recordShortfall(required - availNow);
                     const reason = `rebuild skipped: avail ${(availNow / 1024 ** 3).toFixed(2)}GB < 重建需求（含余量）`;
                     skippedReason = skippedReason === null ? reason : `${skippedReason}；${reason}`;
                     this.maintainerMetrics.lastSkipReason = reason;
@@ -1239,8 +1527,11 @@ export class LanceMaintenanceCore {
                     lanceDiskCoordinator.addPendingWrite(dev, rebuildWriteBytes);
                     try {
                         await this.withEngineWrite(() =>
-                            this.requireTable().createIndex('repr', {
-                                config: getLanceSdk().Index.ivfRq(INDEX_BUILD)
+                            table.createIndex('repr', {
+                                config: getLanceSdk().Index.ivfRq({
+                                    ...INDEX_BUILD,
+                                    sampleRate: this.tableName === 'vectors' ? 8 : 128
+                                })
                             })
                         );
                     } finally {
@@ -1251,7 +1542,7 @@ export class LanceMaintenanceCore {
                     ranStages.rebuild = true;
                 }
             }
-            this.maintainerMetrics.lastRebuildMs = performance.now() - tb;
+            this.maintainerMetrics.lastRebuildMs = ranStages.rebuild ? performance.now() - tb : 0;
 
             // 3. 收尾独占窗口：物理回收旧文件 + 重开表句柄（排空在途操作后执行，无中断）
             const tr = performance.now();
@@ -1263,6 +1554,7 @@ export class LanceMaintenanceCore {
                 cleanedTotal += st.bytesRemoved;
                 this.maintainerMetrics.lastCleanupBytes = st.bytesRemoved;
                 this.maintainerMetrics.lastCleanupVersions = st.oldVersionsRemoved;
+                this.commitsSinceCleanup = 0; // 刚回收过：自动回收重新计数
                 await this.reopenInternal();
             });
             this.maintainerMetrics.lastReopenMs = performance.now() - tr;
@@ -1274,13 +1566,13 @@ export class LanceMaintenanceCore {
             this.maintainerMetrics.lastNumFragments = st.fragmentStats?.numFragments ?? -1;
             this.maintainerMetrics.lastFragMaxRows = st.fragmentStats?.lengths?.max ?? -1;
 
-            this.maintainerMetrics.lastUnindexedAfter = await this.unindexedCount();
+            this.maintainerMetrics.lastUnindexedAfter = (await this.unindexedStatus()).unindexedRows;
             this.maintainerMetrics.maintenanceRuns++;
             this.maintainerMetrics.lastMaintenanceMs = performance.now() - t0;
             this.maintainerMetrics.lastError = null;
             // 有步骤因余量不足被跳过时如实报告 partial 与原因；没有跳过才是 full。
             ran = skippedReason === null ? 'full' : 'partial';
-            return this.finishMaintenance(t0, cleanedTotal, ranStages, ran, skippedReason, null);
+            return this.finishMaintenance(t0, cleanedTotal, ranStages, ran, skippedReason, null, 'OK', shortfallBytes);
         } catch (err) {
             // 维护失败不伤数据（引擎多版本机制）：旧索引仍在，可重试；内存标记 → maintenanceIncomplete 警告上报
             this.maintainerMetrics.lastError = String(err);
@@ -1301,7 +1593,16 @@ export class LanceMaintenanceCore {
             } catch (cleanupErr) {
                 this.maintainerMetrics.lastError = `${String(err)}（失败后回收未执行：${String(cleanupErr)}）`;
             }
-            return this.finishMaintenance(t0, cleanedTotal, ranStages, 'none', null, String(err));
+            return this.finishMaintenance(
+                t0,
+                cleanedTotal,
+                ranStages,
+                'none',
+                skippedReason,
+                String(err),
+                'OK',
+                shortfallBytes
+            );
         } finally {
             this.maintaining = false;
             this.needCache = null; // 状态已变，需求缓存失效
@@ -1316,11 +1617,13 @@ export class LanceMaintenanceCore {
         ran: MaintenanceResult['ran'],
         skippedReason: string | null,
         error: string | null,
-        code: MaintenanceResult['code'] = 'OK'
+        code: MaintenanceResult['code'] = 'OK',
+        shortfallBytes?: number
     ): MaintenanceResult {
         const result: MaintenanceResult = {
             code,
             ran,
+            ...(shortfallBytes && shortfallBytes > 0 ? { shortfallBytes: Math.ceil(shortfallBytes) } : {}),
             stages: { ...stages },
             skippedReason,
             ms: Math.round(performance.now() - t0),
@@ -1335,16 +1638,30 @@ export class LanceMaintenanceCore {
 
     /**
      * 维护状态 + 容量契约（终版接口：上层据此决定触发时机与用户提示）。
-     * 全部只读探测（plan/statfs/du 零写盘），5s TTL 缓存。
+     * 全部只读探测（plan/statfs/du 零写盘）。仅完整状态的空间估算缓存 5 秒。
      */
-    async getMaintenanceStatus(): Promise<MaintenanceStatus> {
+    getMaintenanceStatus(opts?: { only?: undefined }): Promise<MaintenanceStatus>;
+    getMaintenanceStatus<Only extends keyof MaintenanceStatusDetails>(opts: {
+        only: Only;
+    }): Promise<MaintenanceStatusDetails[Only]>;
+    getMaintenanceStatus(opts?: MaintenanceStatusOptions): Promise<MaintenanceStatusResult>;
+    async getMaintenanceStatus(opts?: MaintenanceStatusOptions): Promise<MaintenanceStatusResult> {
+        if (opts?.only === 'unindexed') {
+            const totalRows = await this.requireTable().countRows();
+            return { totalRows, ...(await this.unindexedStatus(totalRows)) };
+        }
+        if (opts?.only === 'reclaim') {
+            const plan = await this.maintenanceApi().planCompaction(DELETION_COMPACTION);
+            return { reclaimable: plan.numTasks > 0 };
+        }
+
         const need = await this.estimateMaintenanceNeed();
         let unindexed = -1;
         let totalRows = -1;
         let numFragments = -1;
         let fragMaxRows = -1;
         try {
-            unindexed = await this.unindexedCount();
+            unindexed = (await this.unindexedStatus()).unindexedRows;
         } catch {
             /* 保留 -1 */
         }
@@ -1419,8 +1736,8 @@ export class LanceMaintenanceCore {
      * executeMaintenance）：余量 ≥ max(三项) → full；≥ min(三项) → partial；
      * ≥ 64MB → prune；否则 block。
      */
-    private async estimateMaintenanceNeed(force = false): Promise<MaintenanceNeed> {
-        if (!force && this.needCache && Date.now() - this.needCache.at < 5_000) {
+    private async estimateMaintenanceNeed(mode: MaintenanceMode = 'full', force = false): Promise<MaintenanceNeed> {
+        if (mode === 'full' && !force && this.needCache && Date.now() - this.needCache.at < 5_000) {
             return this.needCache.value;
         }
         const t = this.maintenanceApi();
@@ -1436,12 +1753,11 @@ export class LanceMaintenanceCore {
             }
             return { sum, max, tasks: plan.numTasks };
         };
-        const trig = await planOf({
-            targetRowsPerFragment: 0,
-            materializeDeletions: true,
-            materializeDeletionsThreshold: COMPACT_DEAD_THRESHOLD
-        });
-        const small = await planOf({ targetRowsPerFragment: this.compactTargetRows, materializeDeletions: false });
+        const full = mode === 'full';
+        const trig = await planOf(full ? TRIGGERED_COMPACTION : DELETION_COMPACTION);
+        const small = full
+            ? await planOf({ targetRowsPerFragment: this.compactTargetRows, materializeDeletions: false })
+            : { sum: 0, max: 0, tasks: 0 };
 
         // 索引字节：磁盘实测优先（walk _indices 目录），公式兜底
         const rows = await this.requireTable().countRows();
@@ -1461,7 +1777,7 @@ export class LanceMaintenanceCore {
         } catch {
             /* 索引信息不可得时按无索引处理 */
         }
-        const idxOnDisk = this.indexBytesOnDisk();
+        const idxOnDisk = await this.indexBytesOnDisk();
         const idxFormula = Math.ceil(rows * this.dimension * this.indexBytesPerRow);
         const rebuildBytes =
             idxOnDisk > 0 && indexedRows > 0
@@ -1482,11 +1798,13 @@ export class LanceMaintenanceCore {
         const wTrigger =
             (trig.max > COMPACT_ROUND_BUDGET_BYTES ? trig.max : Math.min(COMPACT_ROUND_BUDGET_BYTES, trig.sum)) +
             remapReserve;
-        const armCompact = wCompact + DISK_TIER_MARGIN_BYTES;
+        const armCompact = full ? wCompact + DISK_TIER_MARGIN_BYTES : 0;
         const armTrigger = wTrigger + DISK_TIER_MARGIN_BYTES;
-        const armRebuild = rebuildBytes + DISK_TIER_MARGIN_BYTES;
-        const neededBytes = Math.max(armCompact, armTrigger, armRebuild);
-        const estTotalWriteBytes = small.sum + trig.sum + (trig.tasks > 0 ? remapReserve : 0) + rebuildBytes;
+        const armRebuild = full ? rebuildBytes + DISK_TIER_MARGIN_BYTES : 0;
+        const diskRequirements = full ? [armCompact, armTrigger, armRebuild] : [armTrigger];
+        const neededBytes = Math.max(...diskRequirements);
+        const estTotalWriteBytes =
+            small.sum + trig.sum + (trig.tasks > 0 ? remapReserve : 0) + (full ? rebuildBytes : 0);
 
         let availBytes: number | null = null;
         try {
@@ -1498,7 +1816,7 @@ export class LanceMaintenanceCore {
         }
         let tier: MaintenanceNeed['tier'] = 'full';
         if (availBytes !== null) {
-            const minArm = Math.min(armCompact, armTrigger, armRebuild);
+            const minArm = Math.min(...diskRequirements);
             if (availBytes >= neededBytes) tier = 'full';
             else if (availBytes >= minArm) tier = 'partial';
             else if (availBytes >= DISK_HARD_FLOOR_BYTES) tier = 'prune';
@@ -1514,37 +1832,41 @@ export class LanceMaintenanceCore {
             tier,
             remapReserve
         };
-        this.needCache = { at: Date.now(), value };
+        if (full) this.needCache = { at: Date.now(), value };
         return value;
     }
 
     /** 索引文件在磁盘上的实际总字节（遍历表的 _indices 目录；失败或不存在返回 -1，调用方改用公式估算） */
     /** 表在磁盘上的目录。核心里的表名不带后缀，LanceDB 的布局是 <库目录>/<表名>.lance
      *  （此前写成 <库目录>/<表名>，路径不存在，"索引大小磁盘实测优先"一直没有生效，全靠公式兜底） */
-    private tableDir(): string {
+    private async tableDir(): Promise<string> {
         const dir = path.join(this.dir, `${this.tableName}.lance`);
-        return fs.existsSync(dir) ? dir : path.join(this.dir, this.tableName);
+        try {
+            await fs.promises.access(dir);
+            return dir;
+        } catch {
+            return path.join(this.dir, this.tableName);
+        }
     }
 
-    private indexBytesOnDisk(): number {
-        try {
-            let n = 0;
-            const walk = (d: string): void => {
-                if (!fs.existsSync(d)) return;
-                for (const e of fs.readdirSync(d, { withFileTypes: true })) {
-                    const f = path.join(d, e.name);
-                    try {
-                        if (e.isDirectory()) walk(f);
-                        else n += fs.statSync(f).size;
-                    } catch {
-                        // 与提交（.tmp 原子 rename）竞态属正常，跳过
-                    }
+    private async indexBytesOnDisk(): Promise<number> {
+        let bytes = 0;
+        const walk = async (directory: string): Promise<void> => {
+            for await (const entry of await fs.promises.opendir(directory)) {
+                const file = path.join(directory, entry.name);
+                try {
+                    if (entry.isDirectory()) await walk(file);
+                    else bytes += (await fs.promises.stat(file)).size;
+                } catch {
+                    // 与提交（.tmp 原子 rename）竞态属正常，跳过
                 }
-            };
-            walk(path.join(this.tableDir(), '_indices'));
-            return n;
-        } catch {
-            return -1;
+            }
+        };
+        try {
+            await walk(path.join(await this.tableDir(), '_indices'));
+            return bytes;
+        } catch (error) {
+            return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 0 : -1;
         }
     }
 
@@ -1598,8 +1920,9 @@ export class LanceMaintenanceCore {
      */
     private async runStagedCompaction(
         t: TableMaintenanceApi,
-        stageNames: Array<'triggered' | 'small'>,
-        remapReserve: number
+        mode: MaintenanceMode,
+        remapReserve: number,
+        recordShortfall: (bytes: number) => void
     ): Promise<{
         rounds: number;
         tasks: number;
@@ -1615,18 +1938,15 @@ export class LanceMaintenanceCore {
         //   triggered：target=0 → 关闭"过小合并"，只留 overlay/死行触发，
         //     且每个待重写块单独成任务（一次提交共担一份索引重映射）；
         //   small：target=行宽推导值 → 只留"过小"候选，产物达标后不再重复。
-        const ALL_STAGES: Array<{ name: 'triggered' | 'small'; opts: CompactionStageOpts }> = [
-            {
-                name: 'triggered',
-                opts: {
-                    targetRowsPerFragment: 0,
-                    materializeDeletions: true,
-                    materializeDeletionsThreshold: COMPACT_DEAD_THRESHOLD
-                }
-            },
-            { name: 'small', opts: { targetRowsPerFragment: this.compactTargetRows, materializeDeletions: false } }
+        const stages: Array<{ name: 'triggered' | 'small'; opts: CompactionStageOpts }> = [
+            { name: 'triggered', opts: mode === 'full' ? TRIGGERED_COMPACTION : DELETION_COMPACTION }
         ];
-        const stages = ALL_STAGES.filter((s) => stageNames.includes(s.name));
+        if (mode === 'full') {
+            stages.push({
+                name: 'small',
+                opts: { targetRowsPerFragment: this.compactTargetRows, materializeDeletions: false }
+            });
+        }
         const summary = {
             rounds: 0,
             tasks: 0,
@@ -1658,6 +1978,8 @@ export class LanceMaintenanceCore {
                     DISK_TIER_MARGIN_BYTES + remapReserve + lanceDiskCoordinator.pendingWriteBytes(this.devKey());
                 const room = avail === null ? COMPACT_ROUND_BUDGET_BYTES : avail - reserve;
                 if (room <= 0) {
+                    const taskBytes = (plan.tasks[0]?.physicalRows ?? 0) * rowBytes;
+                    recordShortfall(taskBytes - room);
                     summary.skipReason = `compaction 预算耗尽：avail ${gb(avail ?? 0)}GB ≤ 预留 ${gb(reserve)}GB`;
                     break;
                 }
@@ -1684,6 +2006,7 @@ export class LanceMaintenanceCore {
                 if (selected.length === 0) {
                     const est0 = (plan.tasks[0].physicalRows ?? 0) * rowBytes;
                     if (room < est0) {
+                        recordShortfall(est0 - room);
                         summary.skipReason = `保底轮准入失败：任务估算 ${gb(est0)}GB > 可用 ${gb(room)}GB`;
                         break;
                     }
@@ -1799,7 +2122,10 @@ export class LanceMaintenanceCore {
         // 直到进程重启才恢复。
         // readConsistencyInterval 0：每次查询读最新提交的版本（与 sqlite 行为一致；
         // 缺省会在数秒内沿用打开时的旧版本，其他进程/实例提交的变更对本连接不可见）
-        const nextDb = await getLanceSdk().connect(this.dir, { readConsistencyInterval: 0 }, this.session ?? undefined);
+        const nextDb = await getLanceSdk().connect(this.dir, {
+            readConsistencyInterval: 0,
+            session: this.session ?? undefined
+        });
         let nextTable: Table;
         try {
             nextTable = await nextDb.openTable(this.tableName);
@@ -1824,7 +2150,7 @@ export class LanceMaintenanceCore {
         return this.maintaining;
     }
 
-    /** 等本表队列里的操作（在途或排队的维护、clear 收尾）全部结束（受控退出/评测对账用） */
+    /** 等本表队列里的操作（在途或排队的维护、clear 收尾、回收旧版本）全部结束（受控退出/评测对账用） */
     async waitIdle(): Promise<void> {
         while (this.lastTableOp) {
             const p = this.lastTableOp;

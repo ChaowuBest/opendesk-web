@@ -196,13 +196,21 @@ test('WASM BaseStorage can drop every indexer then close without retaining a clo
         }
     };
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-    const available = process.env.ARKDATA_AVAILABLE;
-    Object.defineProperty(process, 'platform', { value: 'openharmony' });
-    process.env.ARKDATA_AVAILABLE = '0';
-    const storage = new BaseStorage('fixture', genericSchema, path.join(profile, 'drop-all'));
+    const arch = Object.getOwnPropertyDescriptor(process, 'arch')!;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    Object.defineProperty(process, 'arch', { value: 'arm64' });
+    const directory = path.join(profile, 'drop-all');
+    const storage = new BaseStorage('fixture', genericSchema, directory);
     try {
         await storage.initialize();
+        const pendingSnapshots = ['vector', 'chunk'].map((kind) =>
+            path.join(directory, `${kind}-index.wasm.db.hnsw.json.tmp`)
+        );
+        for (const snapshot of pendingSnapshots) fs.writeFileSync(snapshot, 'interrupted snapshot');
         await storage.dropIndexers(['BaseIndexer', 'VectorIndexer', 'ChunkIndexer']);
+        for (const snapshot of pendingSnapshots) {
+            assert.ok(!fs.existsSync(snapshot), `${path.basename(snapshot)} should be removed by the instance drop`);
+        }
         await storage.close();
         await storage.close();
         assert.equal((storage.baseIndexer as any).db, null);
@@ -213,8 +221,7 @@ test('WASM BaseStorage can drop every indexer then close without retaining a clo
             await storage.close();
         } finally {
             Object.defineProperty(process, 'platform', platform);
-            if (available === undefined) delete process.env.ARKDATA_AVAILABLE;
-            else process.env.ARKDATA_AVAILABLE = available;
+            Object.defineProperty(process, 'arch', arch);
         }
     }
 });

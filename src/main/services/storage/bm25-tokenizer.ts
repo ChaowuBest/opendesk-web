@@ -11,7 +11,7 @@
 
 import { createRequire } from 'node:module';
 import { ArkDataBridgeError } from '../../../platforms/bridges/common.js';
-import { shouldUseWasm } from './platform.js';
+import { selectStorageBackend, type StoragePlatform } from './platform.js';
 import { assertBM25Integer } from './bm25-scoring.js';
 
 const require = createRequire(import.meta.url);
@@ -42,7 +42,7 @@ export function isBM25StorageText(value: string): boolean {
 
 export function* segmentBM25Text(text: string): Generator<string> {
     if (typeof text !== 'string') throw new TypeError('BM25 text must be a string');
-    for (let start = 0; start < text.length; ) {
+    for (let start = 0; start < text.length;) {
         let end = Math.min(start + BM25_SEGMENT_LENGTH, text.length);
         if (end < text.length) {
             const lf = text.lastIndexOf('\n', end - 1);
@@ -87,40 +87,21 @@ interface NativeJiebaModule {
 }
 
 // Internal dependency seams; binding options never select a backend.
-export interface BM25TokenizerDependencies {
-    platform?: string;
-    forceWasm?: boolean;
+export interface BM25TokenizerDependencies extends StoragePlatform {
     loadNative?: () => NativeJiebaModule | Promise<NativeJiebaModule>;
     loadDictionary?: () => unknown | Promise<unknown>;
     loadWasm?: () => BM25CutProvider | Promise<BM25CutProvider>;
 }
 
-export function isNativeJiebaUnavailable(error: unknown): boolean {
-    const value = error as { code?: string; message?: string; cause?: unknown } | null;
-    const message = value?.message ?? '';
-    return (
-        ((value?.code === 'MODULE_NOT_FOUND' || value?.code === 'ERR_DLOPEN_FAILED') &&
-            /jieba|\.node/i.test(message)) ||
-        /Cannot find native binding|Failed to load native binding|NODE_MODULE_VERSION/i.test(message)
-    );
-}
-
 export async function createBM25Tokenizer(dependencies: BM25TokenizerDependencies = {}): Promise<BM25Tokenizer> {
-    if ((dependencies.platform ?? process.platform) === 'openharmony') return createHarmonyIntlTokenizer();
-    const wasm = async () => {
+    const backend = selectStorageBackend('tokenizer', dependencies);
+    if (backend === 'harmonyos-intl') return createHarmonyIntlTokenizer();
+    if (backend === 'wasm') {
         const provider = await (dependencies.loadWasm ?? (() => require('jieba-wasm') as BM25CutProvider))();
         if (typeof provider?.cut !== 'function') throw new TypeError('Invalid WASM Jieba provider');
         return makeBM25Tokenizer(provider, 'wasm');
-    };
-    if (dependencies.forceWasm ?? shouldUseWasm()) return wasm();
-    let module: NativeJiebaModule;
-    try {
-        module = await (dependencies.loadNative ?? (() => require('@node-rs/jieba') as NativeJiebaModule))();
-    } catch (error) {
-        if (isNativeJiebaUnavailable(error)) return wasm();
-        throw error;
     }
-    // Dictionary and provider construction failures are not missing-module fallback.
+    const module = await (dependencies.loadNative ?? (() => require('@node-rs/jieba') as NativeJiebaModule))();
     const dictionary = await (
         dependencies.loadDictionary ?? (() => (require('@node-rs/jieba/dict') as { dict: unknown }).dict)
     )();

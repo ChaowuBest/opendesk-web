@@ -20,7 +20,16 @@ export interface RebuildEvent {
     message?: string;
 }
 
+export type UpgradeState = (
+    | { kind: 'copying'; percent?: number }
+    | { kind: 'retry' }
+    | { kind: 'rebuild'; blockedBy?: 'source' | 'model' | 'space' }
+    | { kind: 'space'; requiredBytes: number; availableBytes: number }
+) & { requestId?: string };
+export type MigrationRecord = { creating: true } | { pending_cleanup: ('vector' | 'chunk')[] } | { discarding: true };
+
 export interface EmbeddingState {
+    semantic_migration?: MigrationRecord | null;
     embedding_generation: number;
     semantic_reset_pending: boolean;
     vec_dim: number | null;
@@ -63,6 +72,8 @@ export type RetrievalData = Pick<
     | 'getStatus'
     | 'getSemanticBackends'
     | 'getSemanticWriteState'
+    | 'getMaintenanceStatus'
+    | 'triggerMaintenance'
     | 'probeBaseIndexStore'
     | 'probeIndexers'
 > & { readonly identity: object };
@@ -72,7 +83,7 @@ export interface EmbeddingStateAccess {
     saveState(): Promise<void>;
     writeStateSnapshot(patch: Partial<EmbeddingState>, commit: () => void): Promise<void>;
     invalidateCounts(): void;
-    notifyStateChanged(): void;
+    notifyStateChanged(reason?: string): void;
 }
 
 export interface RetrievalAccess extends EmbeddingStateAccess {
@@ -89,6 +100,8 @@ export const CODES = {
     EMBED_UNAVAILABLE: 'EMBED_UNAVAILABLE',
     EMBED_API_DOWN: 'EMBED_API_DOWN',
     INDEX_NOT_READY: 'INDEX_NOT_READY',
+    INDEX_UPGRADING: 'INDEX_UPGRADING',
+    INDEX_UPGRADE_REQUIRED: 'INDEX_UPGRADE_REQUIRED',
     SEMANTIC_PARTIAL: 'SEMANTIC_PARTIAL',
     SEARCH_FAILED: 'SEARCH_FAILED',
     SEARCH_PARTIAL: 'SEARCH_PARTIAL',
@@ -117,6 +130,8 @@ export interface SemanticSearchContext {
     vectorBackend: string | null;
     chunkBackend: string | null;
 }
+export type PreparedSearchQuery =
+    { query: string; context: SemanticSearchContext; vector: number[] } | { query: string; code: string | undefined };
 export interface RetrievalSearchAccess extends RetrievalAccess {
     formatSearchResult<T>(query: string, results: T[], totalHits: number, code?: string): RetrievalSearchResult<T>;
 }
@@ -127,8 +142,7 @@ export interface ProbeOptions {
     rateLimitMaxRetries?: number;
 }
 export type ProbeResult =
-    | { ok: true; dim: number; model_name: string; requestDim: number | null }
-    | { ok: false; code: string };
+    { ok: true; dim: number; model_name: string; requestDim: number | null } | { ok: false; code: string };
 export interface PrepareRequest {
     context: Readonly<Record<string, unknown>>;
     reason: string;
@@ -142,7 +156,14 @@ export interface StorageAssembly {
 }
 export type CandidateDecision = { publish: true } | { publish: false; afterDiscard: () => Promise<void> };
 export type ReadonlySelection = { mode: RetrievalMode } | { deferredReason: 'missing_base_index' | 'open_failed' };
+export interface RecoveryAlert {
+    code: string;
+    data?: { path: string };
+}
 export interface RetrievalHost extends RetrievalSearchAccess {
+    readonly storageDirectory: string;
+    prepareFullTextRecovery(): Promise<void>;
+    retainMigrationCleanup: import('../../../services/storage/platform.js').RetainStorageInitializationCleanup;
     rebuildAllStorage(reason: string): Promise<void>;
     persistRebuildEvent(failure: unknown): Promise<void>;
     refreshSettings(): void;
@@ -152,7 +173,7 @@ export interface RetrievalHost extends RetrievalSearchAccess {
         prepare?: (candidate: RetrievalData) => Promise<CandidateDecision>
     ): Promise<void>;
     resetStorage(
-        request: StorageAssembly,
+        request: StorageAssembly & { protectLegacyWasm: boolean },
         reconcile: (candidate: RetrievalData) => Promise<void>,
         complete: (candidate: RetrievalData) => Promise<void>
     ): Promise<void>;
@@ -199,9 +220,14 @@ export interface FileRules {
 }
 export interface DocumentRetrieval {
     prepare(request: PrepareRequest): Promise<void>;
+    discardFailedMigration(): Promise<boolean>;
     buildStep(file: import('../../../services/storage/abstract-storage.js').Item): Promise<BuildStepResult>;
-    searchNames(query: string, options?: RetrievalSearchOptions): Promise<RetrievalSearchResult>;
-    searchContent(query: string, options?: RetrievalSearchOptions): Promise<RetrievalSearchResult>;
+    prepareSearchQuery(query: string, context: SemanticSearchContext | null): Promise<PreparedSearchQuery>;
+    searchNames(query: string | PreparedSearchQuery, options?: RetrievalSearchOptions): Promise<RetrievalSearchResult>;
+    searchContent(
+        query: string | PreparedSearchQuery,
+        options?: RetrievalSearchOptions
+    ): Promise<RetrievalSearchResult>;
     captureSearchContext(): SemanticSearchContext | null;
     isSearchContextCurrent(context: SemanticSearchContext | null | undefined): boolean;
     rebuildProducts(request: ProductRequest): Promise<void>;
@@ -210,10 +236,16 @@ export interface DocumentRetrieval {
     ): Partial<import('../../../services/storage/abstract-storage.js').Item>;
     getFileRules(): FileRules;
     getRuntimeState(): RuntimeState;
+    waitForMaintenance?(identity: object): Promise<void>;
     dispose(): Promise<void>;
 }
 
 export interface RuntimeState {
+    upgrade?: UpgradeState | null;
+    recoveryAlert?: RecoveryAlert | null;
+    writeShortfallBytes?: number;
+    maintenanceShortfallBytes?: number;
+    closingMaintenance?: boolean;
     mode: RetrievalMode;
     available: boolean;
     resetPending: boolean;

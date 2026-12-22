@@ -512,6 +512,37 @@ for (const [locale, label] of [
         );
     }
 }
+for (const [locale, fragments] of [
+    [
+        'zh-CN',
+        ['已有结果仍可搜索', '搜索速度暂时无法优化', '正在完成索引维护', '扫描目录暂时无法读取', '当前可用 1.25 GB']
+    ],
+    [
+        'en-US',
+        [
+            'existing results are still searchable',
+            'keep search fast',
+            'Finishing index maintenance',
+            'A scan directory is unavailable',
+            '1.25 GB available'
+        ]
+    ]
+]) {
+    setRuntimeLocale(locale);
+    const alerts = [
+        'write_disk_full',
+        'maintenance_disk_full',
+        'finishing_maintenance',
+        'upgrade_rebuild_source',
+        'upgrade_space'
+    ];
+    for (const [i, code] of alerts.entries()) {
+        const data = { gb: 0.75, required: 2, available: 1.25 };
+        const page = await runSlashStatus(makeStatusData({ mode: 'full', alerts: [{ code, data }] }));
+        assert.ok(page.text.includes(fragments[i]), page.text);
+        if (code.endsWith('disk_full') || code === 'upgrade_space') assert.ok(page.text.includes('0.75 GB'));
+    }
+}
 ApplicationRegistry.callWorker = originalCallWorker;
 setRuntimeLocale('zh-CN');
 console.log('✅ app-status-format tests passed');

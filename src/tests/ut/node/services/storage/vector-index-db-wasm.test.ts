@@ -101,11 +101,14 @@ async function testDropRemovesWasmFilesIncludingSnapshot(): Promise<void> {
         const wasmPath = toWasmDbPath(dbPath);
         assert.ok(fs.existsSync(wasmPath));
         assert.ok(fs.existsSync(`${wasmPath}.hnsw.json`), 'expected a snapshot file to exist before drop');
+        const pendingSnapshot = `${wasmPath}.hnsw.json.tmp`;
+        fs.writeFileSync(pendingSnapshot, 'interrupted snapshot');
 
         await dropVectorIndexStoreWasm(dbPath);
 
         assert.ok(!fs.existsSync(wasmPath), 'sqlite file should be gone after drop');
         assert.ok(!fs.existsSync(`${wasmPath}.hnsw.json`), 'snapshot file should be gone after drop');
+        assert.ok(!fs.existsSync(pendingSnapshot), 'temporary snapshot file should be gone after drop');
     } finally {
         cleanup(dir);
     }

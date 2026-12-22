@@ -1,6 +1,6 @@
 # Storage 内部架构文档
 
-> 文档日期：2026-10-31（BM25 更新）
+> 平台选型更新于 2026-11-26，BM25 架构说明更新于 2026-10-31。
 > 对应代码：`src/main/services/storage/`
 > 面向读者：Storage 模块的开发者和维护者
 
@@ -29,8 +29,7 @@ Storage 采用三层架构，职责自上而下递进：
 │  IndexDB 层（存储实现层）                          │
 │  base-index-db.ts / base-index-db-wasm.ts / ...   │
 │  - 实现 I*IndexDB 接口                            │
-│  - 每种 Indexer 有 2 个生产实现（node/wasm）         │
-│  - 直接操作 SQLite / sqlite-vec / hnsw     │
+│  - 按索引用途提供 SQLite、LanceDB、ArkData 等实现  │
 └──────────────────────────────────────────────────┘
 ```
 
@@ -43,27 +42,30 @@ Storage 采用三层架构，职责自上而下递进：
 ### 2.1 文件命名规则
 
 ```
-{indexer-type}-indexer.ts        Indexer 层实现 + I*IndexDB 接口定义 + 工厂函数
+{indexer-type}-indexer.ts        Indexer 层实现及 I*IndexDB 接口
+{indexer-type}-index-db-factory.ts  各索引的工厂入口
 {indexer-type}-index-db.ts       Node.js 平台 IndexDB 实现（better-sqlite3）
 {indexer-type}-index-db-hm.ts    HarmonyOS native addon 实现（已废弃，保留参考）
-{indexer-type}-index-db-wasm.ts  HarmonyOS WASM 实现（node-sqlite3-wasm）
+{indexer-type}-index-db-wasm.ts  SQLite WASM 实现（node-sqlite3-wasm）
+{indexer-type}-index-db-arkdata.ts  OpenHarmony ArkData 实现（基础、BM25、文件名向量和正文向量）
+{indexer-type}-index-db-lancedb.ts  LanceDB 实现（文件名向量和正文向量）
 ```
 
 ### 2.2 完整文件清单
 
-| 文件                  | 层级    | 说明                                                         |
-| --------------------- | ------- | ------------------------------------------------------------ |
-| `abstract-storage.ts` | 协调层  | BaseStorage 类、Item/ColumnSchema/FilterCondition 等核心类型 |
-| `indexer.ts`          | 抽象    | Indexer 抽象基类定义                                         |
-| `base-indexer.ts`     | Indexer | 标量元数据索引，schema 驱动动态建表                          |
-| `bm25-indexer.ts`     | Indexer | 记录级 BM25，Jieba 分词与共享统计层                          |
-| `vector-indexer.ts`   | Indexer | 向量相似度索引，sqlite-vec                                   |
-| `tag-indexer.ts`      | Indexer | 标签精确匹配索引                                             |
-| `chunk-indexer.ts`    | Indexer | 分块向量索引（1:N），RAG 场景                                |
-| `*-index-db.ts`       | IndexDB | Node.js 平台实现（5 个，生产使用）                           |
-| `*-index-db-wasm.ts`  | IndexDB | WASM 实现（5 个，生产使用）                                  |
-| `*-index-db-hm.ts`    | IndexDB | 其它索引器的废弃 HM 实现；BM25 HM 已删除                     |
-| `hnsw-adapter.ts`     | 辅助    | HNSW ANN 索引封装，供 WASM 向量实现使用                      |
+| 文件                  | 层级    | 说明                                                              |
+| --------------------- | ------- | ----------------------------------------------------------------- |
+| `abstract-storage.ts` | 协调层  | BaseStorage 类、Item/ColumnSchema/FilterCondition 等核心类型      |
+| `indexer.ts`          | 抽象    | Indexer 抽象基类定义                                              |
+| `base-indexer.ts`     | Indexer | 标量元数据索引，schema 驱动动态建表                               |
+| `bm25-indexer.ts`     | Indexer | 记录级 BM25，Jieba 分词与共享统计层                               |
+| `vector-indexer.ts`   | Indexer | 向量相似度索引，后端见第 5.1 节                                   |
+| `tag-indexer.ts`      | Indexer | 标签精确匹配索引                                                  |
+| `chunk-indexer.ts`    | Indexer | 分块向量索引（1:N），RAG 场景                                     |
+| `*-index-db.ts`       | IndexDB | 基础、BM25 和标签的原生 SQLite 实现，以及旧版 sqlite-vec 向量实现 |
+| `*-index-db-wasm.ts`  | IndexDB | Windows arm64 使用的五类 WASM 实现                                |
+| `*-index-db-hm.ts`    | IndexDB | 其它索引器的废弃 HM 实现；BM25 HM 已删除                          |
+| `hnsw-adapter.ts`     | 辅助    | HNSW ANN 索引封装，供 WASM 向量实现使用                           |
 
 ---
 
@@ -93,14 +95,14 @@ abstract class Indexer {
 
 ### 3.2 五种 Indexer 对比
 
-| 属性          | BaseIndexer      | BM25Indexer                      | VectorIndexer               | TagIndexer       | ChunkIndexer      |
-| ------------- | ---------------- | -------------------------------- | --------------------------- | ---------------- | ----------------- |
-| 数据模型      | 1 item : 1 row   | 1 item : N rows（field/subKey）  | 1 item : N rows（每列一条） | 1 item : 1 row   | 1 item : N chunks |
-| 底层引擎      | SQLite 标量表    | SQLite 四表统计                  | sqlite-vec / HNSW           | SQLite 标量表    | sqlite-vec / HNSW |
-| 是否必需      | 是（始终创建）   | 否（按 schema）                  | 否（按 schema）             | 否（按 schema）  | 否（按 schema）   |
-| search() 行为 | 无条件时返回全部 | 直接 throw，委托 holder 专用入口 | 无条件时返回空              | 无条件时返回全部 | 直接 throw        |
-| insert 去重   | 依赖 BaseStorage | 自行检查                         | 依赖 BaseStorage            | 依赖 BaseStorage | 自行检查          |
-| 支持的操作符  | 全部标量操作符   | bm25_match                       | vector\_\* 系列             | 标量操作符子集   | vector\_\* 系列   |
+| 属性          | BaseIndexer      | BM25Indexer                      | VectorIndexer               | TagIndexer       | ChunkIndexer             |
+| ------------- | ---------------- | -------------------------------- | --------------------------- | ---------------- | ------------------------ |
+| 数据模型      | 1 item : 1 row   | 1 item : N rows（field/subKey）  | 1 item : N rows（每列一条） | 1 item : 1 row   | 1 item : N chunks        |
+| 后端选型      | 见第 5.1 节      | 见第 5.1 节                      | 与正文向量使用相同后端      | 见第 5.1 节      | 与文件名向量使用相同后端 |
+| 是否必需      | 是（始终创建）   | 否（按 schema）                  | 否（按 schema）             | 否（按 schema）  | 否（按 schema）          |
+| search() 行为 | 无条件时返回全部 | 直接 throw，委托 holder 专用入口 | 无条件时返回空              | 无条件时返回全部 | 直接 throw               |
+| insert 去重   | 依赖 BaseStorage | 自行检查                         | 依赖 BaseStorage            | 依赖 BaseStorage | 自行检查                 |
+| 支持的操作符  | 全部标量操作符   | bm25_match                       | vector\_\* 系列             | 标量操作符子集   | vector\_\* 系列          |
 
 ### 3.3 BaseIndexer — 元数据主索引
 
@@ -126,8 +128,8 @@ abstract class Indexer {
 - **多列支持**：一个 item 可以有多个 vector 列（如 title_embed + body_embed）
 - **维度约束**：同一 BaseStorage 内所有 VectorIndexer 列必须使用相同维度
 - **DimMismatchError**：已有数据与新配置维度不一致时，`initialize()` 抛出此错误，由调用方决定处理策略
-- **相似度度量**：支持 `cosine / euclidean / dot_product / manhattan`
-- **Node.js 实现**：直接使用 sqlite-vec 扩展
+- **相似度度量**：取决于后端。LanceDB 的文件名和正文索引支持 `cosine`、`euclidean`，`dot_product` 按 `cosine` 处理，传入 `manhattan` 会报错。
+- 原生桌面的目标后端是 LanceDB。迁移可读取旧 sqlite-vec 向量库。
 - **WASM 实现**：SQLite BLOB 作为真源 + HNSW ANN 缓存（可重建）
 
 ### 3.6 TagIndexer — 标签索引
@@ -240,40 +242,37 @@ await Promise.allSettled([
 
 ## 5. IndexDB 层与平台分发
 
-### 5.1 两套生产实现
+### 5.1 各平台的数据库选型
 
-| 平台                          | 后缀       | SQLite 引擎               | 向量引擎                    | BM25 分词        | 状态                   |
-| ----------------------------- | ---------- | ------------------------- | --------------------------- | ---------------- | ---------------------- |
-| Node.js / Electron            | 无后缀     | better-sqlite3            | sqlite-vec 扩展             | @node-rs/jieba   | **生产使用**           |
-| WASM 路由（含 Windows ARM64） | `-wasm.ts` | node-sqlite3-wasm         | SQLite BLOB + hnsw ANN 缓存 | jieba-wasm       | **生产使用**           |
-| HarmonyOS Native              | `-hm.ts`   | hm_sqlite_addon（native） | hm_sqlite_addon             | 不再提供 BM25 HM | **已废弃，仅保留参考** |
+平台与架构以运行 OpenDesk 的进程为准。文件名向量和正文分块向量分别使用独立的库，但采用相同的后端。
 
-桌面 BM25 使用 native 或 WASM 后端。鸿蒙 BM25 使用 `Intl.Segmenter` 分词（后端名 `harmonyos-intl`），在普通 ArkData 库的对象事务内执行查询和宿主评分。同一个库统一使用一种事务 API，迁移时一并切换该库的所有调用方。
+| 平台（进程架构）                | 基础库、BM25 全文库 | Tag 标签库                                                                                     | 文件名向量、正文向量 | BM25 分词器           |
+| ------------------------------- | ------------------- | ---------------------------------------------------------------------------------------------- | -------------------- | --------------------- |
+| macOS arm64、macOS x64（Intel） | 原生 SQLite         | 原生 SQLite                                                                                    | LanceDB              | 原生 Jieba            |
+| Windows x64                     | 原生 SQLite         | 原生 SQLite                                                                                    | LanceDB              | 原生 Jieba            |
+| Linux arm64（GNU）              | 原生 SQLite         | 原生 SQLite                                                                                    | LanceDB              | 原生 Jieba            |
+| Windows arm64                   | SQLite WASM         | SQLite WASM                                                                                    | SQLite WASM + HNSW   | `jieba-wasm`          |
+| OpenHarmony                     | ArkData             | 目标为 ArkData，本次 PR 暂缓适配。显式启用 tag 时报不支持，不回退 WASM。filemgr 当前未启用 tag | ArkData              | 系统 `Intl.Segmenter` |
 
-### 5.2 工厂分发机制
+原生 SQLite 使用 `better-sqlite3`，SQLite WASM 使用 `node-sqlite3-wasm`，原生 Jieba 使用 `@node-rs/jieba`。Windows arm64 从启动就选用 WASM。Linux x64 首版不发布桌面安装包，源码按原生平台规则选库，缺少 LanceDB 平台包时向量库不可用。
 
-每种 Indexer 有一个 `create*IndexDB()` 工厂函数，根据 `process.platform` 选择实现：
+### 5.2 选库、打开与旧库迁移
 
-```typescript
-// 示例：createBaseIndexDB（定义在 base-index-db.ts）
-export async function createBaseIndexDB(dbPath, schema): Promise<IBaseIndexDB> {
-    if ((process.platform as string) === 'openharmony') {
-        const { BaseIndexDBWasm } = await import('./base-index-db-wasm.js');
-        return new BaseIndexDBWasm(dbPath, schema);
-    }
-    return new BaseIndexDB(dbPath, schema);
-}
-```
+公共存储层按进程的平台、架构和索引用途选定后端。filemgr 启动时查询目标后端。只读探测、正式打开和主动重置时的删除各自调用同一选型函数。BM25 分词器也使用该函数。常规 CLI 会话在首次 worker 初始化前停用 filemgr 索引。
 
-工厂函数位置：
+安装包清单和 ArkData 启动探测结果不参与选库。工厂只尝试选定的实现，加载失败时保留原因。基础库不可用时停止索引启动。仅 BM25 数据库或分词器不可用时，filemgr 保留其余可用搜索。普通启动遇 LanceDB 模块加载失败时，已有向量库留在原处，扫描与可用的关键词搜索继续。旧库待迁移期间遇到同类失败时，暂停该目录索引并提示重试升级。[平台选型](./platform.ts) · [LanceDB 模块加载](./lance-maintenance-core.ts)
 
-| Indexer       | 工厂函数                | 定义文件                   |
-| ------------- | ----------------------- | -------------------------- |
-| BaseIndexer   | `createBaseIndexDB()`   | `base-index-db.ts`         |
-| BM25Indexer   | `createBM25IndexDB()`   | `bm25-index-db-factory.ts` |
-| VectorIndexer | `createVectorIndexDB()` | `vector-index-db.ts`       |
-| TagIndexer    | `createTagIndexDB()`    | `tag-index-db.ts`          |
-| ChunkIndexer  | `createChunkIndexDB()`  | `chunk-indexer.ts`         |
+打开历史索引时，先按旧版本的规则解释已有状态。迁移可只读打开旧 `sqlite-vec` 库，核实文件名和正文两套目标库后才提交切换。日常打开不会因为目录里留有旧库而改用它。[迁移读旧库](./migrations/sqlite-vec-to-lancedb.ts)
+
+filemgr 重置索引时先关闭旧连接，再删除本次重置涉及的库。Windows arm64 使用 WASM，必须在删除任何库前检查所有目标的 WASM 锁。桌面自动恢复遇到历史 WASM 锁时，会保留对应旧库并继续扫描。锁释放后再重试。显式重置时，其余平台会随目标库清理历史 WASM 文件和残留锁。换模型只重置文件名和正文两套库。[重置入口](../../applications/filemgr/storage.js) · [删除辅助方法](./drop-utils.ts)
+
+| 索引        | 工厂入口                                            |
+| ----------- | --------------------------------------------------- |
+| 基础库      | [createBaseIndexDB](./base-index-db-factory.ts)     |
+| BM25 全文库 | [createBM25IndexDB](./bm25-index-db-factory.ts)     |
+| Tag 标签库  | [createTagIndexDB](./tag-index-db-factory.ts)       |
+| 文件名向量  | [createVectorIndexDB](./vector-index-db-factory.ts) |
+| 正文向量    | [createChunkIndexDB](./chunk-index-db-factory.ts)   |
 
 ### 5.3 接口约束
 
@@ -287,7 +286,7 @@ export async function createBaseIndexDB(dbPath, schema): Promise<IBaseIndexDB> {
 | `ITagIndexDB`    | `tag-indexer.ts`                              | 17     |
 | `IChunkIndexDB`  | `chunk-indexer.ts`                            | 8      |
 
-两套生产实现（node / wasm）必须实现对应接口的所有方法。`*-hm.ts` 实现同样遵循接口但已不被工厂分发。Indexer 层仅通过接口调用 DB 层，不依赖具体实现类。
+各后端均实现对应的 IndexDB 接口。Indexer 层通过接口调用 DB 层。`*-hm.ts` 是工厂已停用的旧实现。
 
 ### 5.4 WASM 向量实现架构（VectorIndexDBWasm / ChunkIndexDBWasm）
 
@@ -422,7 +421,7 @@ BaseStorage 对外统一三种写语义：
 
 ### 8.3 平台特殊行为
 
-| 行为            | Node.js                        | WASM 路由                   |
+| 行为            | 旧原生 SQLite 实现             | SQLite WASM 实现            |
 | --------------- | ------------------------------ | --------------------------- |
 | 向量搜索        | sqlite-vec 原生                | HNSW ANN 缓存 + SQLite 真源 |
 | BM25 分词       | @node-rs/jieba分词器           | jieba-wasm，四表统计        |
@@ -507,19 +506,19 @@ storage.search([
 1. **[高] Indexer 注册表** — 将 5 个具名字段改为 `Map<string, Indexer>`，CRUD 操作统一遍历
 2. **[高] ChunkIndexer 脱离 Indexer 继承** — 承认 1:N chunk 模型与 1:1 item 模型是不同抽象
 3. **[中] 搜索管道优先级** — Indexer 声明 `priority`，管道按优先级排序（随 #1 一起做）
-4. **[中] 平台工厂收敛** — 5 个工厂函数的平台判断逻辑合并到统一 `createDB()` 工厂
+4. **已完成** — 五类索引共用第 5.1 节的平台选型，各工厂加载对应实现。
 5. **[低] Item 泛型化** — 消除 `[key: string]: any`，用泛型让 schema 列反映到 Item 类型
 6. **[低] IndexDB 基接口** — 抽出 `IIndexDB` 包含 close/clear/count 公共方法
 
 ### BM25 资源与兼容边界
 
-DB 通过现有 SQLite helper 仅在 native 依赖不可用且清理成功后回退；不因文件缺失、忙、权限、损坏或版本不兼容换库。Jieba 独立回退，词典/输出异常不会伪装为模块缺失。两种连接 busy_timeout=5000；只读打开不切换 journal。
+BM25 的数据库和分词器按第 5.1 节选择。原生 SQLite 或 Jieba 加载失败时报告原始原因。SQLite 的原生与 WASM BM25 连接均设置 `busy_timeout=5000`，只读打开时保持原有 journal 模式。
 
 readonly holder 初始化分别以机器错误码 `bm25_missing` / `bm25_uninitialized` 报告主库缺失 / 安全空库未建表；分类 `reason` 为 `missing` / `uninitialized`、`kind` 为 `other`。它们不属于 `BM25CompatibilityError`，不携带版本迁移方向，也不会自动创建或重建。
 
 BM25 binding 仅接受 `access: 'readwrite' | 'readonly'`，汇总显式值后默认 readwrite，冲突/未知键拒绝。readonly 禁所有持久写和 instance drop，允许连接局部 TEMP 查询。probe 不加载 tokenizer、不建目录/主库，先真实内存连接验证 addon，再只读探测所选文件；不是初始化租约。
 
-close 等待已接纳操作及 probe，失败资源保留供显式重试。BaseStorage.close 是 holder 终态；内部 BM25Indexer 成功 close 后回未初始化。初始化失败清理成功后，同一未关闭 holder 可重试 initialize。instance drop 完整关闭后只删所选物理文件及 sidecar；raw drop 要求调用者已关闭所有 holder，再精确删除 native/WASM 两套文件，拒绝未知 WASM 锁。
+close 等待已接纳操作及 probe，失败资源保留供显式重试。BaseStorage.close 是 holder 终态；内部 BM25Indexer 成功 close 后回未初始化。初始化失败清理成功后，同一未关闭 holder 可重试 initialize。instance drop 完整关闭后只删所选物理文件及 sidecar；raw drop 要求调用者已关闭所有 holder，再按第 5.2 节删除当前库并处理同名的历史 WASM 文件。
 
 真实 CLI tgz 仓外安装、Electron application worker、Windows ARM64 产物和新 HAP 内容验收留业务接入/发布阶段；本机测试及构建不代替这些验收。
 

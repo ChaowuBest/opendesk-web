@@ -504,6 +504,8 @@ async function main(args: CommandLineArgs) {
         return;
     }
 
+    getFeatureManager().setFeatureDisabled('filesystem', 'cli-session', true);
+
     const { initTempDir } = await import('./utils/temp.js');
     initTempDir();
 

@@ -71,7 +71,10 @@ assert.deepEqual(
 );
 import { BaseStorage } from '../../../../main/services/storage/abstract-storage.js';
 import { BM25Indexer } from '../../../../main/services/storage/bm25-indexer.js';
-import { recordStorageInitializationFailure } from '../../../../main/services/storage/platform.js';
+import {
+    selectStorageBackend,
+    recordStorageInitializationFailure
+} from '../../../../main/services/storage/platform.js';
 import {
     FULL_TEXT_RULE_VERSION,
     isFullTextReady
@@ -646,7 +649,7 @@ async function testSearchItemsUnderRootUsesSubtreeBounds() {
             { indexers: ['BaseIndexer'] }
         );
 
-        const result = await fss._searchItemsUnderRoot(root);
+        const result = await fss.storage.search(fss._subtreeConditions(root));
         const itemIds = result.items.map((it) => it.item.item_id).sort();
         assert.deepEqual(itemIds, [path.join(root, 'a.md'), path.join(root, 'nested', 'b.md')].sort());
     } finally {
@@ -750,6 +753,27 @@ async function testDetachRootForConfigChangeBatchesLargeDeletes() {
         }
         await fss.storage.upsert(items, { indexers: ['BaseIndexer'] });
 
+        const pages = [];
+        const read = fss.storage.readBasePage.bind(fss.storage);
+        fss.storage.readBasePage = async (...args) => {
+            const rows = await read(...args);
+            pages.push(rows.length);
+            if (rows.length) assert.deepEqual(Object.keys(rows[0]).sort(), [...args[3]].sort());
+            return rows;
+        };
+        await fss.removeDeletedFiles(root, new Set(items.map((item) => item.item_id)));
+        assert.deepEqual(pages.splice(0), [500, 500, 200]);
+
+        const orphanRoot = path.join(dir, 'orphan-check');
+        const mixed = Array.from({ length: 1001 }, (_, i) =>
+            makeStoredFileItem(path.join(orphanRoot, String(i)), i % 2 ? [orphanRoot] : [])
+        );
+        await fss.storage.upsert(mixed, { indexers: ['BaseIndexer'] });
+        assert.deepEqual(await fss.removeOrphanedItems(), { deleted: 501 });
+        await fss.removeDeletedFiles(orphanRoot, new Set(), { failedDirectories: new Set([orphanRoot]) });
+        assert.equal((await fss.storage.search(fss._subtreeConditions(orphanRoot))).items.length, 500);
+        pages.length = 0;
+
         const batchSizes = [];
         const originalDelete = fss.storage.baseIndexer.delete.bind(fss.storage.baseIndexer);
         fss.storage.baseIndexer.delete = async (itemIds) => {
@@ -760,8 +784,9 @@ async function testDetachRootForConfigChangeBatchesLargeDeletes() {
 
         await fss.detachRootForConfigChange(root, []);
 
+        assert.deepEqual(pages, [500, 500, 200]);
         assert.deepEqual(batchSizes, Array(12).fill(100));
-        const remaining = await fss._searchItemsUnderRoot(root);
+        const remaining = await fss.storage.search(fss._subtreeConditions(root));
         assert.equal(remaining.items.length, 0, 'large removed root rows should be deleted');
         assert.equal(fss.scannerState.roots[root], undefined);
     } finally {
@@ -976,11 +1001,7 @@ async function testProcessEmbeddingQueueUsesRootAwareCandidates() {
         const firstBatchDocs = firstBatch.filter((id) => id.startsWith(docsRoot)).length;
         assert.ok(firstBatchWorkspace > 0, 'workspace root should receive candidates');
         assert.ok(firstBatchDocs > 0, 'normal root should not be starved by workspace root');
-        assert.deepEqual(
-            [firstBatchWorkspace, firstBatchDocs],
-            [4, 2],
-            'workspace priority weight should pick two workspace files for each normal-root file'
-        );
+        assert.deepEqual([firstBatchWorkspace, firstBatchDocs], [3, 3], 'runnable sources should receive equal turns');
 
         const workspaceProcessed = seen.filter((id) => id.startsWith(workspaceRoot)).length;
         const docsProcessed = seen.filter((id) => id.startsWith(docsRoot)).length;
@@ -2500,8 +2521,18 @@ async function testSyncEmbeddingModeClearsProbeErrorAfterSuccessfulProbe() {
     try {
         const fss = new FSStorage(dir);
         fs.mkdirSync(dir, { recursive: true });
-        fss.scannerState.embedded_migrated = true;
+        Object.assign(fss.scannerState, {
+            embedded_migrated: true,
+            vec_dim: 3,
+            embedding_model: 'BAAI/bge-m3',
+            chunk_level: 'structured',
+            vector_backend: selectStorageBackend('vector'),
+            chunk_backend: selectStorageBackend('chunk')
+        });
         await fss.retrieval._setProbeError('embedding_config_error');
+
+        await fss.retrieval._openFull(3);
+        await fss.retrieval._demoteToBaseOnly('existing empty stores');
 
         let notices = 0;
         let openedDim = null;
@@ -2641,6 +2672,8 @@ async function testProbeEmbeddingOpenHarmonyMapsReducedFailuresToConfigError() {
 async function testSyncEmbeddingModeRecordsRequestDimForConsistentState() {
     console.log('  testSyncEmbeddingModeRecordsRequestDimForConsistentState...');
     const dir = tmpDir('sync-record-request-dim-3b');
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'openharmony' });
     try {
         const fss = new FSStorage(dir);
         fs.mkdirSync(dir, { recursive: true });
@@ -2675,6 +2708,7 @@ async function testSyncEmbeddingModeRecordsRequestDimForConsistentState() {
         assert.equal(saved.embedding_request_dim, 1024);
         assert.equal(saved._requestDimResolved, true);
     } finally {
+        Object.defineProperty(process, 'platform', platform);
         cleanup(dir);
     }
     console.log('  ✅ testSyncEmbeddingModeRecordsRequestDimForConsistentState');
@@ -2685,13 +2719,23 @@ async function testSyncEmbeddingModeRecordsRequestDimForConsistentState() {
 async function testSyncEmbeddingModeUsesCanonicalResetReasons() {
     console.log('  testSyncEmbeddingModeUsesCanonicalResetReasons...');
     const dir = tmpDir('sync-reset-reasons');
+    const fss = new FSStorage(dir);
     try {
-        const fss = new FSStorage(dir);
+        // 当前环境下原生档的预期语义后端（LanceDB 原生包可用则 lancedb，否则 sqlite 链路）
+        const backend = selectStorageBackend('vector');
+        // 旧版本的状态文件没有 vector_backend，隐含 sqlite 原生后端（鸿蒙 / win-arm64 为 wasm）
+        const legacyBackend =
+            process.platform === 'openharmony' || (process.platform === 'win32' && process.arch === 'arm64')
+                ? 'wasm'
+                : 'native';
 
         fss.mode = 'base-only';
         fss.scannerState.vec_dim = 1;
         fss.scannerState.embedding_model = 'old-model';
         fss.scannerState.chunk_level = 'old-level';
+        // 状态文件记录的后端与当前预期后端一致，只有 embedding 配置变了
+        fss.scannerState.vector_backend = backend;
+        fss.scannerState.chunk_backend = backend;
         fss.scannerState.embedded_migrated = true;
         fss.retrieval._probeEmbedding = async () => ({ ok: true, dim: 2, model_name: 'BAAI/bge-m3', requestDim: null });
         const reasons = [];
@@ -2703,20 +2747,44 @@ async function testSyncEmbeddingModeUsesCanonicalResetReasons() {
         await fss.retrieval._syncMode('config-change');
         assert.equal(reasons.at(-1), 'embedding_config_changed');
 
+        // 旧版本状态（没有后端记录）：预期后端与它隐含的后端不同时（sqlite → LanceDB 迁移），
+        // 按既有优先级报"后端变化"，并直接按当前预期后端登记，避免随后的二次清空
+        fss.mode = 'base-only';
+        fss.scannerState.vector_backend = null;
+        fss.scannerState.chunk_backend = null;
+
+        await fss.retrieval._syncMode('upgrade');
+        assert.equal(reasons.at(-1), backend === legacyBackend ? 'embedding_config_changed' : 'vector_backend_changed');
+
         for (const metadata of ['consistent', 'missing']) {
             fss.mode = 'base-only';
             fss.scannerState.vec_dim = metadata === 'consistent' ? 2 : null;
             fss.scannerState.embedding_model = metadata === 'consistent' ? 'BAAI/bge-m3' : null;
             fss.scannerState.chunk_level = metadata === 'consistent' ? 'structured' : null;
+            fss.scannerState.vector_backend = backend;
+            fss.scannerState.chunk_backend = backend;
+            if (metadata === 'consistent' && backend === 'lancedb') {
+                await fss._replaceRetrievalStorage({ dim: 2, mode: 'full' });
+                await fss.retrieval._demoteToBaseOnly('existing empty stores');
+            }
+            let opens = 0;
             const originalFailure = new Error(`ordinary vector open failed: ${metadata}`);
             fss.retrieval._openFull = async () => {
+                opens++;
                 throw originalFailure;
             };
             const resetCount = reasons.length;
-            await assert.rejects(fss.retrieval._syncMode('scan'), (error) => error === originalFailure);
-            assert.equal(reasons.length, resetCount, 'ordinary non-pending open failures must not reset');
+            if (metadata === 'missing' && backend === 'lancedb') {
+                await fss.retrieval._syncMode('scan');
+                assert.equal(reasons.at(-1), 'index_recovery');
+            } else {
+                await assert.rejects(fss.retrieval._syncMode('scan'), (error) => error === originalFailure);
+            }
+            assert.equal(opens, metadata === 'missing' && backend === 'lancedb' ? 0 : 1);
+            assert.equal(reasons.length, resetCount + Number(metadata === 'missing' && backend === 'lancedb'));
         }
     } finally {
+        await fss.close();
         cleanup(dir);
     }
     console.log('  ✅ testSyncEmbeddingModeUsesCanonicalResetReasons');
@@ -2966,7 +3034,6 @@ async function testResetVectorChunkRecoversFromBaseOnlyOldDimStorage() {
             requestDim: null
         });
         await fss.retrieval._syncMode('test restored model');
-
         assert.equal(fss.mode, 'full');
         assert.equal(fss.scannerState.vec_dim, 2);
         const status = await fss.storage.getStatus();
@@ -4393,7 +4460,7 @@ async function testProcessEmbeddingQueueSkipsFileErrorsOnce() {
         fss.mode = 'full';
         const file = { item_id: path.join(dir, 'bad.md'), type: 'file', embedded: 0 };
         fss.storage = {
-            search: async () => ({ items: file.embedded === 0 ? [{ item: file }] : [] }),
+            readBasePage: async () => (file.embedded === 0 ? [file] : []),
             update: async (items) => {
                 for (const item of items) {
                     if (item.item_id === file.item_id && typeof item.embedded === 'number') {
@@ -4428,9 +4495,9 @@ async function testProcessEmbeddingQueueMarksPermanentFileErrorsAsDisabled() {
         fss.mode = 'full';
         const file = { item_id: path.join(dir, 'bad.md'), type: 'file', embedded: 0, ref_count: 1 };
         fss.storage = {
-            search: async (conditions) => {
+            readBasePage: async (conditions) => {
                 const embeddedFilter = conditions.find((condition) => condition.field === 'embedded');
-                return file.embedded === embeddedFilter.value ? { items: [{ item: file }] } : { items: [] };
+                return file.embedded === embeddedFilter.value ? [file] : [];
             },
             update: async (items) => {
                 for (const item of items) {
@@ -4467,9 +4534,9 @@ async function testProcessEmbeddingQueueKeepsAmbiguousBadRequestRetryable() {
         fss.mode = 'full';
         const file = { item_id: path.join(dir, 'ambiguous.md'), type: 'file', embedded: 0, ref_count: 1 };
         fss.storage = {
-            search: async (conditions) => {
+            readBasePage: async (conditions) => {
                 const embeddedFilter = conditions.find((condition) => condition.field === 'embedded');
-                return file.embedded === embeddedFilter.value ? { items: [{ item: file }] } : { items: [] };
+                return file.embedded === embeddedFilter.value ? [file] : [];
             },
             update: async (items) => {
                 for (const item of items) {
@@ -4505,11 +4572,9 @@ async function testProcessEmbeddingQueuePrioritizesFreshBeforeFailed() {
             { item_id: path.join(dir, 'fresh.md'), type: 'file', embedded: 0, ref_count: 1 }
         ];
         fss.storage = {
-            search: async (conditions) => {
+            readBasePage: async (conditions) => {
                 const embeddedFilter = conditions.find((condition) => condition.field === 'embedded');
-                return {
-                    items: files.filter((item) => item.embedded === embeddedFilter.value).map((item) => ({ item }))
-                };
+                return files.filter((item) => item.embedded === embeddedFilter.value);
             },
             update: async () => {}
         };
@@ -4544,11 +4609,9 @@ async function testProcessEmbeddingQueueRetriesApiLevelErrorsThreeTimes() {
             { item_id: path.join(dir, 'api-5.md'), type: 'file', embedded: 0 }
         ];
         fss.storage = {
-            search: async (conditions) => {
+            readBasePage: async (conditions) => {
                 const embeddedFilter = conditions.find((c) => c.field === 'embedded');
-                return {
-                    items: files.filter((f) => f.embedded === embeddedFilter.value).map((f) => ({ item: f }))
-                };
+                return files.filter((f) => f.embedded === embeddedFilter.value);
             },
             update: async (items) => {
                 for (const item of items) {
@@ -4591,7 +4654,7 @@ async function testProcessEmbeddingQueueStopsImmediatelyOnPermanentApiErrors() {
         fss.mode = 'full';
         const file = { item_id: path.join(dir, 'auth.md'), type: 'file', embedded: 0 };
         fss.storage = {
-            search: async () => ({ items: [{ item: file }] })
+            readBasePage: async () => [file]
         };
         let calls = 0;
         fss.retrieval._buildWholeFile = async () => {
@@ -4629,11 +4692,9 @@ async function testProcessEmbeddingQueueSkipsResetApiFailureStreak() {
             { item_id: path.join(dir, 'api-5.md'), type: 'file', embedded: 0 }
         ];
         fss.storage = {
-            search: async (conditions) => {
+            readBasePage: async (conditions) => {
                 const embeddedFilter = conditions.find((condition) => condition.field === 'embedded');
-                return {
-                    items: files.filter((item) => item.embedded === embeddedFilter.value).map((item) => ({ item }))
-                };
+                return files.filter((item) => item.embedded === embeddedFilter.value);
             },
             update: async (items) => {
                 for (const item of items) {
@@ -5273,12 +5334,12 @@ async function testFullTextOwnershipAndDeletion() {
         const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
         state.bm25_rule_version = 0;
         fs.writeFileSync(statePath, JSON.stringify(state));
-        const remove = fs.rmSync;
+        const remove = fs.promises.rm;
         const initialize = BaseStorage.prototype.initialize;
         const failure = Object.assign(new Error('BM25 delete denied'), { code: 'EACCES' });
         let opens = 0,
             deletes = 0;
-        fs.rmSync = (target, options) => {
+        fs.promises.rm = (target, options) => {
             if (target === path.join(directory, 'storage', 'bm25-index.db')) {
                 deletes++;
                 throw failure;
@@ -5300,7 +5361,7 @@ async function testFullTextOwnershipAndDeletion() {
             assert.equal(failed.scannerState.bm25_generation, 2);
             assert.equal(failed.scannerState.bm25_reset_pending, true);
         } finally {
-            fs.rmSync = remove;
+            fs.promises.rm = remove;
             BaseStorage.prototype.initialize = initialize;
         }
         const resumed = owner();
@@ -5424,10 +5485,10 @@ async function testFullTextRebuildAndFilePatches() {
         const fss = owner();
         await fss.initialize({ syncEmbedding: false });
         const primary = Object.assign(new Error('rebuild BM25 delete denied'), { code: 'EACCES' });
-        const remove = fs.rmSync;
+        const remove = fs.promises.rm;
         const basePath = path.join(directory, 'storage', 'base-index.db');
         const deleted = [];
-        fs.rmSync = (target, options) => {
+        fs.promises.rm = (target, options) => {
             deleted.push(target);
             if (target === path.join(directory, 'storage', 'bm25-index.db')) throw primary;
             return remove(target, options);
@@ -5441,7 +5502,7 @@ async function testFullTextRebuildAndFilePatches() {
             assert.equal(state.semantic_reset_pending, true);
             assert.equal(state.bm25_generation, 2);
         } finally {
-            fs.rmSync = remove;
+            fs.promises.rm = remove;
         }
     });
     await withFullTextFixture(async ({ directory, owner }) => {
@@ -5480,8 +5541,8 @@ async function testFullTextRebuildAndFilePatches() {
             }
             return close(holder);
         };
-        const remove = fs.rmSync;
-        fs.rmSync = (target, options) => {
+        const remove = fs.promises.rm;
+        fs.promises.rm = (target, options) => {
             if (target === path.join(directory, 'storage', 'bm25-index.db')) steps.push('bm25');
             if (target === path.join(directory, 'storage', 'base-index.db')) steps.push('base');
             return remove(target, options);
@@ -5497,7 +5558,7 @@ async function testFullTextRebuildAndFilePatches() {
             await fss.rebuildAll('WF2 fixture');
         } finally {
             Setting.updateInstanceData(settings);
-            fs.rmSync = remove;
+            fs.promises.rm = remove;
             fss._closeBaseStorage = close;
         }
         assert.deepEqual(steps, ['close', 'bm25', 'base', 'complete']);
@@ -5521,7 +5582,7 @@ async function testFullTextResetRetryFailures() {
             const first = Object.assign(new Error('initial BM25 corruption'), { code: 'SQLITE_CORRUPT' });
             recordStorageInitializationFailure(first, { indexer: 'BM25Indexer', backend: 'native' });
             const initialize = BaseStorage.prototype.initialize;
-            const remove = fs.rmSync;
+            const remove = fs.promises.rm;
             let opens = 0;
             let deletes = 0;
             BaseStorage.prototype.initialize = async function () {
@@ -5530,7 +5591,7 @@ async function testFullTextResetRetryFailures() {
                 if (opens === 2) throw second;
                 return initialize.call(this);
             };
-            fs.rmSync = (target, options) => {
+            fs.promises.rm = (target, options) => {
                 if (target === path.join(directory, 'storage', 'bm25-index.db')) deletes++;
                 return remove(target, options);
             };
@@ -5551,7 +5612,7 @@ async function testFullTextResetRetryFailures() {
                 assert.equal(state.bm25_reset_pending, true);
             } finally {
                 BaseStorage.prototype.initialize = initialize;
-                fs.rmSync = remove;
+                fs.promises.rm = remove;
             }
         });
     }

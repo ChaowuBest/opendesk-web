@@ -167,3 +167,36 @@ test('Japanese recommendations provide the same localized prompt on selection as
         delete (window as any).localeAPI;
     }
 });
+
+test.each(['zh-CN', 'en-US'])('homepage keeps only the upgrade warning in either search stage (%s)', async (locale) => {
+    for (const code of ['INDEX_UPGRADING', 'INDEX_UPGRADE_REQUIRED']) {
+        for (const phase of [1, 2]) {
+            const page = document.createElement('home-page') as any;
+            const panel = document.createElement('recommendation-panel') as any;
+            panel.id = 'home-recommendation';
+            page.append(panel);
+            page._t = createRendererTranslator(locale);
+            page.__searchMode = true;
+            page.__searchRequestId = 1;
+            let calls = 0;
+            const updates: any[] = [];
+            panel.updateSearchTab = (state: any) => updates.push(state);
+            (window as any).fsAPI = {
+                searchIndexedFiles: async () => {
+                    if (++calls === phase) return { code, results: [] };
+                    if (calls > phase) throw Error('worker disconnected while paused');
+                    return { results: [{ path: '/old', matchTypes: ['bm25'] }] };
+                }
+            };
+            await page._runHomepageSearch('file', 1);
+            expect(updates.at(-1)).toMatchObject({
+                results: [],
+                loading: false,
+                suppressEmpty: true,
+                warning: page._t(
+                    code === 'INDEX_UPGRADING' ? 'filemgr.upgrade.search' : 'filemgr.alert.upgrade_rebuild'
+                )
+            });
+        }
+    }
+});

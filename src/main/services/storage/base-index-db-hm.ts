@@ -387,7 +387,8 @@ export class BaseIndexDBHm implements IBaseIndexDB {
 
     async findAll(options?: BaseQueryOptions): Promise<Record<string, any>[]> {
         await this.ensureInitialized();
-        let sql = `SELECT * FROM ${this.tableName}`;
+        for (const field of options?.fields ?? []) this.validateField(field);
+        let sql = `SELECT ${options?.fields?.join(', ') || '*'} FROM ${this.tableName}`;
         const params: any[] = [];
         if (options?.conditions && options.conditions.length > 0) {
             const { whereClause, params: whereParams } = this.buildWhereClause(options.conditions);
@@ -468,7 +469,7 @@ export class BaseIndexDBHm implements IBaseIndexDB {
 
     async dropStorage(): Promise<void> {
         this.close();
-        removeSqliteStoreFiles(this.dbPath);
+        await removeSqliteStoreFiles(this.dbPath);
     }
 
     getSchema(): ColumnSchema {

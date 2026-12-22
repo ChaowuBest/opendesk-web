@@ -9,63 +9,62 @@
  * See the Mulan PSL v2 for more details.
  */
 
-/**
- * ChunkIndexDB 工厂：根据平台动态加载 ArkData / WASM / Node 原生实现
- */
 import type { IChunkIndexDB } from './chunk-indexer.js';
 import type { BaseIndexStoreProbeResult } from './base-indexer.js';
-import { createWithNativeSqliteFallback, shouldUseArkData } from './platform.js';
+import { selectStorageBackend } from './platform.js';
 import type { RetainStorageInitializationCleanup } from './platform.js';
-import { assertWasmStoresUnlocked, removePathIfExists, removeSqliteStoreFiles } from './drop-utils.js';
-import { toWasmDbPath } from './wasm-path.js';
+import { lanceDirOf } from './lance-maintenance-core.js';
+import {
+    assertStoreDropUnlocked,
+    removePathIfExists,
+    removeSqliteStoreFiles,
+    removeWasmStoreFiles,
+    WASM_HNSW_SNAPSHOT_SUFFIXES
+} from './drop-utils.js';
 
 export async function createChunkIndexDB(
     dbPath: string,
     dimension: number = 1024,
     retainCleanup?: RetainStorageInitializationCleanup
 ): Promise<IChunkIndexDB> {
-    if (shouldUseArkData()) {
+    const backend = selectStorageBackend('chunk');
+    if (backend === 'arkdata') {
         const { ChunkIndexDBArkdata } = await import('./chunk-index-db-arkdata.js');
         return new ChunkIndexDBArkdata(dbPath, dimension);
     }
-    return createWithNativeSqliteFallback(
-        async () => {
-            const { ChunkIndexDB } = await import('./chunk-index-db.js');
-            return new ChunkIndexDB(dbPath, dimension, retainCleanup);
-        },
-        async () => {
-            const { ChunkIndexDBWasm } = await import('./chunk-index-db-wasm.js');
-            return new ChunkIndexDBWasm(dbPath, dimension, retainCleanup);
-        }
-    );
+    // 线程池默认值在原生模块首次加载前设置，统一见 lance-maintenance-core 的 loadLanceSdk。
+    if (backend === 'lancedb') {
+        const { ChunkIndexDBLancedb } = await import('./chunk-index-db-lancedb.js');
+        return new ChunkIndexDBLancedb(dbPath, dimension);
+    }
+    const { ChunkIndexDBWasm } = await import('./chunk-index-db-wasm.js');
+    return new ChunkIndexDBWasm(dbPath, dimension, retainCleanup);
 }
 
 export async function probeChunkIndexStore(dbPath: string): Promise<BaseIndexStoreProbeResult> {
-    if (shouldUseArkData()) {
+    const backend = selectStorageBackend('chunk');
+    if (backend === 'arkdata') {
         const { probeChunkIndexStoreArkdata } = await import('./chunk-index-db-arkdata.js');
         return probeChunkIndexStoreArkdata(dbPath);
     }
-    return createWithNativeSqliteFallback(
-        async () => {
-            const { probeChunkIndexStoreNative } = await import('./chunk-index-db.js');
-            return probeChunkIndexStoreNative(dbPath);
-        },
-        async () => {
-            const { probeChunkIndexStoreWasm } = await import('./chunk-index-db-wasm.js');
-            return probeChunkIndexStoreWasm(dbPath);
-        }
-    );
+    if (backend === 'lancedb') {
+        const { probeChunkIndexStoreLancedb } = await import('./chunk-index-db-lancedb.js');
+        return probeChunkIndexStoreLancedb(dbPath);
+    }
+    const { probeChunkIndexStoreWasm } = await import('./chunk-index-db-wasm.js');
+    return probeChunkIndexStoreWasm(dbPath);
 }
 
 export async function dropChunkIndexStore(dbPath: string): Promise<void> {
-    assertWasmStoresUnlocked([dbPath]);
-    if (shouldUseArkData()) {
+    const backend = selectStorageBackend('chunk');
+    assertStoreDropUnlocked(dbPath, backend);
+    if (backend === 'arkdata') {
         const { dropChunkIndexStoreArkdata } = await import('./chunk-index-db-arkdata.js');
         await dropChunkIndexStoreArkdata(dbPath);
-        return;
+    } else {
+        // Explicit desktop resets also remove artifacts from older backends.
+        await removePathIfExists(lanceDirOf(dbPath));
+        await removeSqliteStoreFiles(dbPath, [`${dbPath}.hnsw.json`]);
     }
-    removeSqliteStoreFiles(dbPath, [`${dbPath}.hnsw.json`]);
-    removePathIfExists(`${toWasmDbPath(dbPath)}.hnsw.json`);
-    // A previous attempt may already have removed the main file before failing on a sidecar.
-    removeSqliteStoreFiles(toWasmDbPath(dbPath));
+    await removeWasmStoreFiles(dbPath, backend, WASM_HNSW_SNAPSHOT_SUFFIXES);
 }

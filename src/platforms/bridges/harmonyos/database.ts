@@ -430,7 +430,7 @@ export class HarmonyOSDatabaseKit implements DatabaseKit {
         try {
             const capabilities = await callArkEnvelope(EtsBridgeMethods.ARKDATA_PING, ['probe']);
             // Older adapters remain usable by legacy callers, but cannot safely
-            // serve the session contract. Factory selection then keeps using WASM.
+            // serve the session contract.
             return capabilities.storeSessionProtocol === 1;
         } catch {
             return false;

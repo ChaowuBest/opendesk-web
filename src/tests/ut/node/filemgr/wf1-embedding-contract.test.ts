@@ -3,6 +3,7 @@ import { after, beforeEach, test, type TestContext } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { selectStorageBackend } from '../../../../main/services/storage/platform.js';
 import http from 'node:http';
 import iconv from 'iconv-lite';
 import { FileMgrApplication } from '../../../../main/applications/filemgr/app.js';
@@ -10,6 +11,13 @@ import { setPlatform } from '../../../../platforms/base.js';
 import { FSStorage } from '../../../../main/applications/filemgr/storage.js';
 import FileManagerWorker from '../../../../main/applications/filemgr/worker.js';
 import { BaseStorage } from '../../../../main/services/storage/abstract-storage.js';
+import {
+    getLanceSdk,
+    lanceDirOf,
+    lanceDiskCoordinator,
+    MIN_ROWS_FOR_IVF_INDEX,
+    type MaintenanceResult
+} from '../../../../main/services/storage/lance-maintenance-core.js';
 import { LLM } from '../../../../main/aikernel/llm.js';
 import {
     getLogDirectory,
@@ -35,7 +43,7 @@ beforeEach((t) => {
     t.mock.method(LLM, 'rerank', async (_query: string, items: any[]) => items);
 });
 
-async function owner(t: TestContext, full = false) {
+async function owner(t: TestContext, full = false, dim = 2) {
     const directory = fs.mkdtempSync(path.join(profile, 'case-'));
     const fss = new FSStorage(directory);
     t.after(() => fss.close());
@@ -43,14 +51,14 @@ async function owner(t: TestContext, full = false) {
     if (full) {
         Object.assign(fss.scannerState, {
             embedding_model: 'fixture-model',
-            vec_dim: 2,
+            vec_dim: dim,
             chunk_level: 'structured',
             vector_backend: null,
             chunk_backend: null,
             embedded_migrated: true
         });
         await fss.saveScannerState();
-        await fss.retrieval._openFull(2);
+        await fss.retrieval._openFull(dim);
     }
     return fss;
 }
@@ -67,6 +75,99 @@ function row(file: string, generation = 0, embedded = 1, roots = [path.dirname(f
         embedding_generation: generation
     };
 }
+
+test('file search embeds once per request for both semantic indexes and shares embedding failures', async (t) => {
+    const fss = await owner(t, true);
+    const root = fss._appDataDirectory.replace(/\\/g, '/');
+    const budget = root + '/budget.md';
+    const travel = root + '/travel.md';
+    for (const { file, text, vector } of [
+        { file: budget, text: 'Annual budget', vector: [1, 0] },
+        { file: travel, text: 'Train fares', vector: [0, 1] }
+    ]) {
+        fs.writeFileSync(file, text);
+        await fss.storage.upsert([
+            {
+                ...row(file, fss.scannerState.embedding_generation),
+                indexer_columns: {
+                    VectorIndexer: [{ column: 'filename', content: vector }],
+                    ChunkIndexer: [{ column: 'chunk_text', id: '1', text, content: vector }]
+                }
+            }
+        ]);
+    }
+    const worker = new FileManagerWorker('filemgr', root);
+    worker.config = { entries: [{ root, include_patterns: ['**/*'], exclude_patterns: [] }] };
+    worker.storage = fss;
+    const embed = t.mock.method(LLM, 'embed', async (query: string) => (query === 'fares' ? [0, 1] : [1, 0]));
+    // Keep the closest hit from each index so the other route cannot mask a stale vector.
+    t.mock.method(LLM, 'rerank', async (_query: string, hits: unknown[]) => hits.slice(0, 1));
+    const search = (query: string, routes: string[]) => worker.searchIndexedFiles(query, { routes });
+
+    const fast = await search('budget', ['keyword', 'bm25']);
+    assert.equal(fast.results[0].path, budget);
+    assert.equal(embed.mock.callCount(), 0);
+
+    const semantic = ['name_semantic', 'content_semantic'];
+    const homepage = await search('fares', semantic);
+    assert.equal(homepage.results[0].path, travel);
+    assert.deepEqual(homepage.results[0].matchTypes, semantic);
+    assert.equal(embed.mock.callCount(), 1);
+    const agent = await search('budget', ['keyword', ...semantic]);
+    assert.equal(agent.results[0].path, budget);
+    assert.deepEqual(agent.results[0].matchTypes, ['keyword', ...semantic]);
+    assert.equal(embed.mock.callCount(), 2);
+
+    embed.mock.mockImplementation(async () => {
+        throw new Error('embedding unavailable');
+    });
+    const partial = await search('budget', ['keyword', ...semantic]);
+    assert.equal(partial.code, 'SEMANTIC_PARTIAL');
+    assert.deepEqual(partial.results[0].matchTypes, ['keyword']);
+    assert.equal(embed.mock.callCount(), 3);
+});
+
+test('unscoped name search preserves vector order and scores after base filtering', async (t) => {
+    const fss = await owner(t, true);
+    const storage = fss.storage;
+    const root = fss._appDataDirectory;
+    const [a, b, c] = ['a.md', 'b.md', 'c.md'].map((name) => path.join(root, name));
+    const generation = fss.scannerState.embedding_generation;
+    await storage.upsert([row(a, generation, 1, []), row(b, generation), row(c, generation)], {
+        indexers: ['BaseIndexer']
+    });
+    t.mock.method(storage.vectorIndexer, 'search', async () => ({
+        items: [c, a, b].map((item_id) => ({ item_id, item_type: 'file' })),
+        scores: new Map([
+            [c, 0.42],
+            [a, 0.81],
+            [b, 0.75]
+        ])
+    }));
+    const searchBase = storage.baseIndexer.search.bind(storage.baseIndexer);
+    const baseSearch = t.mock.method(storage.baseIndexer, 'search', async (conditions, options) => {
+        const result = await searchBase(conditions, { ...options, orderBy: { field: 'item_id', direction: 'ASC' } });
+        assert.deepEqual(
+            result.items.map((item) => item.item_id),
+            [b, c]
+        );
+        return result;
+    });
+    t.mock.method(LLM, 'rerank', async () => {
+        throw new Error('No reranker configured');
+    });
+
+    const result = await fss.retrieval.searchNames('query', { topK: 3 });
+    assert.equal(baseSearch.mock.callCount(), 1);
+    assert.equal(result.totalHits, 2);
+    assert.deepEqual(
+        result.results.map(({ path, filename, semanticScore }) => [path, filename, semanticScore]),
+        [
+            [c, 'c.md', 0.42],
+            [b, 'b.md', 0.75]
+        ]
+    );
+});
 
 test('actual setting, log and database roots stay in the isolated profile', async (t) => {
     const fss = await owner(t);
@@ -729,7 +830,10 @@ test('B24: actual initialize first probe cannot consume a newer configuration co
     await worker.taskQueue.onIdle();
     assert.deepEqual(seen, ['A', 'B']);
     assert.equal(worker.storage!.scannerState.vec_dim, 3);
-    assert.equal(worker.storage!.scannerState.embedding_generation, 0);
+    assert.equal(
+        worker.storage!.scannerState.embedding_generation,
+        worker.storage!.scannerState.vector_backend === 'lancedb' ? 1 : 0
+    );
     assert.equal(worker._pendingEmbeddingConfigChange, false);
     assert.equal(worker._initializing, false);
     assert.equal(worker.status, 'idle');
@@ -784,8 +888,9 @@ for (const scenario of ['unfinished', 'completed', 'corrupt-state'])
         if (scenario === 'corrupt-state') fs.writeFileSync(fss._scannerStatePath, '{broken');
         await fss.initialize({ syncEmbedding: false });
         await fss.retrieval.prepare({ context: {}, reason: 'startup', role: 'write' });
-        assert.equal(fss.scannerState.embedding_generation, 0);
-        assert.equal((await fss.storage!.search([])).items[0].item.embedded, input.embedded);
+        const recovered = scenario === 'corrupt-state' && selectStorageBackend('vector') === 'lancedb';
+        assert.equal(fss.scannerState.embedding_generation, recovered ? 1 : 0);
+        assert.equal((await fss.storage!.search([])).items[0].item.embedded, recovered ? 0 : input.embedded);
         const model = t.mock.method(LLM, 'batchEmbed', async (texts: string[]) => texts.map(() => [1, 0]));
         assert.equal(
             await fss.processEmbeddingQueue(() => false, { activeRoots: [path.dirname(file)] }),
@@ -870,4 +975,387 @@ test('B29: each batch sorts valid indexes, accepts wholly missing indexes and re
     } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+});
+
+test(
+    'a partial body write stops the real queue despite an independent name failure and retries original chunk IDs',
+    { timeout: 15000 },
+    async (t) => {
+        const fss = await owner(t, true);
+        const storage = fss.storage as any;
+        const files = ['one.md', 'two.md'].map((name) => path.join(fss._appDataDirectory, name));
+        const text = '# Heading\\n\\n' + 'Searchable body with multiple chunks. '.repeat(110);
+        for (const file of files) fs.writeFileSync(file, text);
+        await storage.upsert(
+            files.map((file) => row(file, 0, 0)),
+            { indexers: ['BaseIndexer'] }
+        );
+
+        const model = t.mock.method(LLM, 'batchEmbed');
+        const releaseName = deferred(t);
+        const partialBody = deferred(t);
+        const name = t.mock.method(storage.vectorIndexer, 'upsert', async () => {
+            await releaseName.promise;
+            throw new Error('name failure');
+        });
+        const db = storage.chunkIndexer.db;
+        const insertMany = db.insertMany.bind(db);
+        let planned: string[] = [];
+        const body = t.mock.method(db, 'insertMany', async (records) => {
+            planned = records.map((record) => record.chunk_id);
+            await insertMany(records.slice(0, 1));
+            partialBody.resolve();
+            throw new Error('chunk batch failed', {
+                cause: Object.assign(new Error('disk full'), { name: 'DiskFullError', shortfallBytes: 1234 })
+            });
+        });
+        const run = () => fss.processEmbeddingQueue(() => false, { activeRoots: [fss._appDataDirectory] });
+        const chunks = () => storage.chunkIndexer.searchChunks([1, 0], { topK: 100 });
+        const pending = run();
+        try {
+            await partialBody.promise;
+            assert.equal(name.mock.callCount(), 1);
+            assert.equal(model.mock.callCount(), 1);
+            assert.ok(planned.length > 1);
+            assert.deepEqual(
+                (await chunks()).map((hit) => hit.chunk_id),
+                [planned[0]]
+            );
+            assert.deepEqual(
+                (await storage.search([])).items.map(({ item }) => item.embedded),
+                [0, 0]
+            );
+        } finally {
+            releaseName.resolve();
+        }
+        assert.equal(await pending, 0);
+        assert.equal(fss.retrieval.getRuntimeState().writeShortfallBytes, 1234);
+        assert.deepEqual(
+            (await storage.search([])).items.map(({ item }) => item.embedded),
+            [0, 0]
+        );
+
+        name.mock.restore();
+        body.mock.restore();
+        const filenameOnly = path.join(fss._appDataDirectory, 'filename.json');
+        fs.writeFileSync(filenameOnly, '{}');
+        const input = row(filenameOnly, 0, 0);
+        await storage.upsert([input], { indexers: ['BaseIndexer'] });
+        assert.deepEqual(await fss.retrieval.buildStep(input), { kind: 'completed' });
+        assert.equal(fss.retrieval.getRuntimeState().writeShortfallBytes, 1234);
+        assert.equal(await run(), 2);
+        assert.equal(fss.retrieval.getRuntimeState().writeShortfallBytes, 0);
+        const finalChunks = await chunks();
+        for (const file of files) {
+            assert.deepEqual(
+                finalChunks
+                    .filter((hit) => hit.item_id === file)
+                    .map((hit) => hit.chunk_id)
+                    .sort(),
+                [...planned].sort()
+            );
+        }
+        assert.equal((await storage.getStatus()).ChunkIndexer.size, planned.length * 2);
+        assert.deepEqual(
+            (await storage.search([])).items.map(({ item }) => item.embedded),
+            [1, 1, 1]
+        );
+    }
+);
+
+function unindexedTable(totalRows: number) {
+    return { totalRows, unindexedRows: totalRows, hasVectorIndex: false };
+}
+
+for (const target of ['vector', 'chunk'] as const) {
+    test('scans of a shrunken indexed ' + target + ' table defer rebuilding until 65,536 live rows', async (t) => {
+        const dim = 8;
+        t.mock.method(LLM, 'embed', async () => Array(dim).fill(1));
+        const fss = await owner(t, true, dim);
+        const storage = fss.storage;
+        if (storage.getSemanticBackends()[target] !== 'lancedb') return t.skip('requires LanceDB');
+        const index = target === 'vector' ? storage.vectorIndexer : storage.chunkIndexer;
+        await index.getMaintenanceStatus({ only: 'unindexed' });
+        const sdk = getLanceSdk();
+        const connection = await sdk.connect(lanceDirOf(path.join(fss._storageDir, target + '-index.db')), {
+            readConsistencyInterval: 0
+        });
+        t.after(() => connection.close());
+        const table = await connection.openTable(target === 'vector' ? 'vectors' : 'chunks');
+        t.after(() => table.close());
+        const add = (prefix: string, count: number) =>
+            table.add(
+                Array.from({ length: count }, (_, i) => {
+                    const id = prefix + i;
+                    const repr = Array.from({ length: dim }, (_, axis) => Math.sin((i + 1) * (axis + 1)));
+                    return target === 'vector'
+                        ? { vector_id: id, item_id: id, item_type: 'filename', repr }
+                        : { chunk_pk: id, item_id: id, chunk_id: id, chunk_text: id, repr };
+                })
+            );
+
+        // Separate writes let deletion remove a whole fragment without leaving a compaction candidate.
+        await add('keep', 21_000);
+        await add('remove', 44_536);
+        assert.equal(await table.countRows(), 65_536);
+        await table.createIndex('repr', {
+            config: sdk.Index.ivfRq({ numPartitions: 8, numBits: 2, distanceType: 'cosine' })
+        });
+        const status = () => index.getMaintenanceStatus({ only: 'unindexed' });
+        assert.equal((await status()).unindexedRows, 0);
+        await table.delete("item_id LIKE 'remove%'");
+        assert.equal(await table.countRows(), 21_000);
+        await add('new', 20_000);
+        assert.equal(await table.countRows(), 41_000);
+        const shrunken = await status();
+        assert.equal(shrunken.hasVectorIndex, true);
+        assert.equal(shrunken.unindexedRows, 20_000);
+        assert.deepEqual(await index.getMaintenanceStatus({ only: 'reclaim' }), { reclaimable: false });
+
+        const root = path.join(fss._appDataDirectory, 'scan');
+        fs.mkdirSync(root);
+        const entry = { root, include_patterns: ['**/*'], exclude_patterns: [] };
+        const worker = new FileManagerWorker('filemgr', fss._appDataDirectory);
+        worker.storage = fss;
+        worker.status = 'running';
+        worker.config = { entries: [entry] };
+        fss.scannerState.roots[root] = {};
+        t.after(() => worker._stopScanners());
+        let now = Date.now();
+        t.mock.method(Date, 'now', () => now);
+        const request = t.mock.method(storage, 'triggerMaintenance');
+        const scan = async () => {
+            now += 300_001;
+            await worker._startScanners([entry]);
+            await worker.taskQueue.onIdle();
+            await fss.retrieval.waitForMaintenance(storage);
+            return request.mock.callCount();
+        };
+        assert.deepEqual([await scan(), await scan()], [0, 0]);
+        await add('topup', 24_536);
+        assert.equal(await table.countRows(), 65_536);
+        assert.equal(await scan(), 1);
+        assert.equal(request.mock.calls[0].arguments[0], target);
+        const result = await request.mock.calls[0].result;
+        assert.equal(result.error, null);
+        assert.equal(result.stages.rebuild, true);
+        assert.deepEqual(await status(), { totalRows: 65_536, hasVectorIndex: true, unindexedRows: 0 });
+    });
+
+    test('writable preparation uses the first and subsequent index thresholds for ' + target, async (t) => {
+        const fss = await owner(t, true);
+        const storage = fss.storage;
+        if (storage.getSemanticBackends()[target] !== 'lancedb') return t.skip('requires LanceDB');
+        const index = target === 'vector' ? storage.vectorIndexer : storage.chunkIndexer;
+        let hasVectorIndex = false;
+        let unindexedRows = 65_535;
+        let now = Date.now();
+        t.mock.method(Date, 'now', () => now);
+        t.mock.method(index, 'getMaintenanceStatus', async ({ only }) =>
+            only === 'unindexed'
+                ? { totalRows: hasVectorIndex ? 65_536 : unindexedRows, hasVectorIndex, unindexedRows }
+                : { reclaimable: false }
+        );
+        const request = t.mock.method(index, 'triggerMaintenance', async () => ({ code: 'OK', ran: 'full' }));
+        const scan = async () => {
+            now += 300001;
+            await fss.retrieval.prepare({ role: 'write', context: {}, reason: 'scan' });
+            await fss.retrieval.waitForMaintenance(storage);
+            return request.mock.callCount();
+        };
+        assert.equal(await scan(), 0);
+        unindexedRows = 65_536;
+        assert.equal(await scan(), 1);
+        hasVectorIndex = true;
+        unindexedRows = 19_999;
+        assert.equal(await scan(), 1);
+        unindexedRows = 20_000;
+        assert.equal(await scan(), 2);
+    });
+}
+
+test('writable preparation retries reclaim-only body maintenance after five minutes', async (t) => {
+    const fss = await owner(t, true);
+    const storage = fss.storage as any;
+    if (storage.getSemanticBackends().chunk !== 'lancedb') return t.skip('requires LanceDB');
+    const requests: string[] = [];
+    const checks: string[] = [];
+    let unindexedRows = 0;
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    for (const target of ['vector', 'chunk']) {
+        const index = storage[target + 'Indexer'];
+        t.mock.method(index, 'getMaintenanceStatus', async ({ only }) => {
+            checks.push(target + '/' + only);
+            return only === 'unindexed'
+                ? { totalRows: 1_000_000, hasVectorIndex: true, unindexedRows: target === 'chunk' ? unindexedRows : 0 }
+                : { reclaimable: target === 'chunk' };
+        });
+        t.mock.method(index, 'triggerMaintenance', async (mode: string) => {
+            requests.push(target + '/' + mode);
+            return requests.length === 1
+                ? { code: 'INSUFFICIENT_DISK', ran: 'none', shortfallBytes: 120, error: null }
+                : { code: 'OK', ran: 'full', error: null };
+        });
+    }
+    const scan = async () => {
+        await fss.retrieval.prepare({ role: 'write', context: {}, reason: 'scan' });
+        await flush();
+    };
+    await scan();
+    assert.deepEqual(requests, ['chunk/reclaim']);
+    assert.equal(fss.retrieval.getRuntimeState().maintenanceShortfallBytes, 120);
+    now += 299999;
+    await scan();
+    assert.deepEqual(requests, ['chunk/reclaim']);
+    now += 1;
+    await scan();
+    assert.deepEqual(requests, ['chunk/reclaim', 'chunk/reclaim']);
+    assert.equal(fss.retrieval.getRuntimeState().maintenanceShortfallBytes, 0);
+    assert.equal(checks.filter((call) => call === 'vector/reclaim').length, 1);
+    unindexedRows = 20_000;
+    now += 24 * 60 * 60_000;
+    await scan();
+    assert.deepEqual(requests, ['chunk/reclaim', 'chunk/reclaim', 'chunk/full']);
+});
+
+for (const vectorEligible of [true, false]) {
+    test(
+        'one completed scan schedules ' +
+            (vectorEligible ? 'both eligible tables in order' : 'only the eligible chunk table'),
+        { timeout: 10000 },
+        async (t) => {
+            const fss = await owner(t, true);
+            const storage = fss.storage;
+            if (storage.getSemanticBackends().vector !== 'lancedb') return t.skip('requires LanceDB');
+            const root = path.join(fss._appDataDirectory, 'scan');
+            fs.mkdirSync(root);
+            fs.writeFileSync(path.join(root, 'test.md'), 'Ordinary scan content');
+            const entry = { root, include_patterns: ['**/*'], exclude_patterns: [] };
+            const worker = new FileManagerWorker('filemgr', fss._appDataDirectory);
+            worker.storage = fss;
+            worker.status = 'running';
+            worker.config = { entries: [entry] };
+            fss.scannerState.roots[root] = {};
+
+            const releaseVector = Promise.withResolvers<void>();
+            t.signal.addEventListener('abort', () => releaseVector.resolve(), { once: true });
+            const requests: string[] = [];
+            for (const target of ['vector', 'chunk'] as const) {
+                const index = target === 'vector' ? storage.vectorIndexer : storage.chunkIndexer;
+                t.mock.method(index, 'getMaintenanceStatus', async ({ only }) =>
+                    only === 'unindexed'
+                        ? unindexedTable(target === 'chunk' || vectorEligible ? MIN_ROWS_FOR_IVF_INDEX : 0)
+                        : { reclaimable: false }
+                );
+                t.mock.method(index, 'triggerMaintenance', async () => {
+                    requests.push(target);
+                    if (target === 'vector') await releaseVector.promise;
+                    return { code: 'OK', ran: 'full' };
+                });
+            }
+            try {
+                await worker._startScanners([entry]);
+                await worker.taskQueue.onIdle();
+                assert.ok(fss.scannerState.roots[root].last_full_scan, 'scan must finish while maintenance is held');
+                assert.deepEqual(requests, vectorEligible ? ['vector'] : ['chunk']);
+                releaseVector.resolve();
+                await fss.retrieval.waitForMaintenance(storage);
+                assert.deepEqual(requests, vectorEligible ? ['vector', 'chunk'] : ['chunk']);
+            } finally {
+                releaseVector.resolve();
+                await worker._stopScanners();
+            }
+        }
+    );
+}
+
+test('queued same-disk maintenance permits a build and search, then close drains the pending request', async (t) => {
+    const fss = await owner(t, true);
+    const storage = fss.storage;
+    if (storage.getSemanticBackends().vector !== 'lancedb') return t.skip('requires LanceDB');
+    const worker = new FileManagerWorker('filemgr', fss._appDataDirectory);
+    worker.storage = fss;
+    worker.status = 'running';
+    const waiting = Promise.withResolvers<void>();
+    const queue = lanceDiskCoordinator.withMaintenanceSlot(fs.statSync(fss._storageDir).dev, () => waiting.promise);
+    const started = Promise.withResolvers<void>();
+    const index = storage.vectorIndexer;
+    t.mock.method(index, 'getMaintenanceStatus', async ({ only }) =>
+        only === 'unindexed' ? unindexedTable(MIN_ROWS_FOR_IVF_INDEX) : { reclaimable: false }
+    );
+    t.mock.method(storage.chunkIndexer, 'getMaintenanceStatus', async ({ only }) =>
+        only === 'unindexed' ? unindexedTable(MIN_ROWS_FOR_IVF_INDEX) : { reclaimable: false }
+    );
+    const chunkRequest = t.mock.method(storage.chunkIndexer, 'triggerMaintenance');
+    const trigger = index.triggerMaintenance.bind(index);
+    const request = t.mock.method(index, 'triggerMaintenance', () => {
+        started.resolve();
+        return trigger();
+    });
+    const states: boolean[] = [];
+    fss.onStateChanged = () => states.push(fss.retrieval.getRuntimeState().closingMaintenance);
+    try {
+        await fss.retrieval.prepare({ role: 'write', context: {}, reason: 'scan' });
+        await started.promise;
+        await fss.retrieval.prepare({ role: 'write', context: {}, reason: 'duplicate scan' });
+        assert.equal(request.mock.callCount(), 1);
+        const file = path.join(fss._appDataDirectory, 'busy.md');
+        fs.writeFileSync(file, 'ordinary content while disk slot is occupied');
+        await storage.upsert([row(file, 0, 0)], { indexers: ['BaseIndexer'] });
+        assert.equal(await fss.processEmbeddingQueue(() => false, { activeRoots: [fss._appDataDirectory] }), 1);
+        const hits = await fss.retrieval.searchContent('ordinary', { topK: 3 });
+        assert.equal(hits.results[0].source.path, file);
+        const closing = fss.close();
+        assert.equal((await worker.getFileSystemStatus()).alerts[0]?.code, 'finishing_maintenance');
+        waiting.resolve();
+        await closing;
+        assert.equal(chunkRequest.mock.callCount(), 0);
+        assert.equal(fss.retrieval.getRuntimeState().closingMaintenance, false);
+        assert.ok(states.includes(true));
+        assert.equal(states.at(-1), false);
+    } finally {
+        waiting.resolve();
+        await queue;
+    }
+});
+
+test('maintenance warnings require a measured shortage and only a full run of the same store clears it', async (t) => {
+    const fss = await owner(t, true),
+        storage = fss.storage;
+    if (storage.getSemanticBackends().chunk !== 'lancedb') return t.skip('requires LanceDB');
+    let now = Date.now(),
+        eligible = 'chunk';
+    t.mock.method(Date, 'now', () => now);
+    let result: Pick<MaintenanceResult, 'code' | 'ran' | 'error' | 'skippedReason' | 'shortfallBytes'> = {
+        code: 'OK',
+        ran: 'partial',
+        error: null,
+        skippedReason: 'empty plan'
+    };
+    for (const name of ['vector', 'chunk']) {
+        const index = storage[name + 'Indexer'];
+        t.mock.method(index, 'getMaintenanceStatus', async ({ only }) =>
+            only === 'unindexed'
+                ? unindexedTable(eligible === name ? MIN_ROWS_FOR_IVF_INDEX : 0)
+                : { reclaimable: false }
+        );
+        t.mock.method(index, 'triggerMaintenance', async () => result);
+    }
+    const read = async () => {
+        now += 300001;
+        await fss.retrieval.prepare({ context: {}, reason: 'writable scan', role: 'write' });
+        await flush();
+        return fss.retrieval.getRuntimeState().maintenanceShortfallBytes;
+    };
+    assert.equal(await read(), 0);
+    result = { ...result, shortfallBytes: 720 };
+    assert.equal(await read(), 720);
+    result = { code: 'OK', ran: 'none', error: 'ordinary failure', skippedReason: null };
+    assert.equal(await read(), 720);
+    eligible = 'vector';
+    result = { code: 'OK', ran: 'full', error: null, skippedReason: null };
+    assert.equal(await read(), 720);
+    eligible = 'chunk';
+    assert.equal(await read(), 0);
 });

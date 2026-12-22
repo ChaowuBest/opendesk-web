@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from '@jest/globals';
+import { describe, expect, test } from '@jest/globals';
 import os from 'os';
 import path from 'path';
 import fs from 'fs';
@@ -13,6 +13,12 @@ import { BaseIndexDBWasm } from '../../../../main/services/storage/base-index-db
 import { VectorIndexDBArkdata } from '../../../../main/services/storage/vector-index-db-arkdata.js';
 import { ChunkIndexDBArkdata } from '../../../../main/services/storage/chunk-index-db-arkdata.js';
 import { createBaseIndexDB, probeBaseIndexStore } from '../../../../main/services/storage/base-index-db-factory.js';
+import {
+    LanceDbLoadError,
+    lancedbNativeAvailable,
+    lanceDirOf
+} from '../../../../main/services/storage/lance-maintenance-core.js';
+import { selectStorageBackend } from '../../../../main/services/storage/platform.js';
 import { setArkdataDatabaseKit } from '../../../../main/services/storage/arkdata-bridge.js';
 import { VectorIndexDBHm } from '../../../../main/services/storage/vector-index-db-hm.js';
 import { ChunkIndexDBHm } from '../../../../main/services/storage/chunk-index-db-hm.js';
@@ -23,20 +29,8 @@ import {
     pathDescendantOrSelfSqlValues
 } from '../../../../main/services/storage/path-scope.js';
 import { toArkDataDbPath } from '../../../../main/services/storage/arkdata-path.js';
-import { createWithNativeSqliteFallback } from '../../../../main/services/storage/platform.js';
 import { toWasmDbPath } from '../../../../main/services/storage/wasm-path.js';
 import type { DatabaseKit } from '../../../../platforms/bridges/common.js';
-
-// 本文件里通过工厂创建的数据库用例检查的是通用 SQLite/WASM 链路。桌面端会在
-// 进程环境里导出 ARKDATA_AVAILABLE=1；本机平台（openharmony）下工厂会因此选择
-// ArkData 后端，但单测没有设备侧 DatabaseKit，所以这里临时关闭该开关，让工厂
-// 走平台默认的 WASM/原生后端；显式构造 ArkData 后端的用例不受影响。
-const originalArkDataAvailable = process.env.ARKDATA_AVAILABLE;
-delete process.env.ARKDATA_AVAILABLE;
-afterAll(() => {
-    if (originalArkDataAvailable === undefined) delete process.env.ARKDATA_AVAILABLE;
-    else process.env.ARKDATA_AVAILABLE = originalArkDataAvailable;
-});
 
 function sortRowsForSql(rows: Record<string, any>[], sql: string): Record<string, any>[] {
     const sorted = rows.map((row) => ({ ...row }));
@@ -571,21 +565,22 @@ describe('storage backends', () => {
         }
     });
 
-    test('BaseStorage probeIndexers reports missing before initialize and exists after', async () => {
+    const semanticSchema: ColumnSchema = {
+        columns: {
+            item_id: { type: 'TEXT' },
+            item_type: { type: 'TEXT' },
+            filename: { type: 'TEXT' },
+            chunk_text: { type: 'TEXT' }
+        },
+        needIndexers: {
+            filename: [{ indexer: 'VectorIndexer', options: { dim: 4 } }],
+            chunk_text: [{ indexer: 'ChunkIndexer', options: { dim: 4 } }]
+        }
+    };
+
+    test('BaseStorage probeIndexers tracks semantic index initialization and removal', async () => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'storage-probe-indexers-'));
-        const schema: ColumnSchema = {
-            columns: {
-                item_id: { type: 'TEXT' },
-                item_type: { type: 'TEXT' },
-                filename: { type: 'TEXT' },
-                chunk_text: { type: 'TEXT' }
-            },
-            needIndexers: {
-                filename: [{ indexer: 'VectorIndexer', options: { dim: 4 } }],
-                chunk_text: [{ indexer: 'ChunkIndexer', options: { dim: 4 } }]
-            }
-        };
-        const storage = new BaseStorage('probe-indexers', schema, dir);
+        const storage = new BaseStorage('probe-indexers', semanticSchema, dir);
         try {
             expect(await storage.probeBaseIndexStore()).toBe('missing');
             expect(await storage.probeIndexers(['VectorIndexer', 'ChunkIndexer'])).toEqual({
@@ -593,13 +588,24 @@ describe('storage backends', () => {
                 ChunkIndexer: 'missing'
             });
 
-            await storage.initialize();
+            if (selectStorageBackend('vector') === 'lancedb' && !lancedbNativeAvailable()) {
+                await expect(storage.initialize()).rejects.toBeInstanceOf(LanceDbLoadError);
+                return;
+            }
 
+            await storage.initialize();
             expect(await storage.probeBaseIndexStore()).toBe('exists');
             expect(await storage.probeIndexers(['VectorIndexer', 'ChunkIndexer'])).toEqual({
                 VectorIndexer: 'exists',
                 ChunkIndexer: 'exists'
             });
+
+            await storage.dropIndexers(['VectorIndexer', 'ChunkIndexer']);
+            expect(await storage.probeIndexers(['VectorIndexer', 'ChunkIndexer'])).toEqual({
+                VectorIndexer: 'missing',
+                ChunkIndexer: 'missing'
+            });
+            expect(await storage.probeBaseIndexStore()).toBe('exists');
         } finally {
             await storage.close();
             fs.rmSync(dir, { recursive: true, force: true });
@@ -1212,87 +1218,64 @@ describe('storage backends', () => {
         });
     });
 
-    test('native sqlite fallback uses WASM for a missing binding', async () => {
-        const calls: string[] = [];
-        const result = await createWithNativeSqliteFallback(
-            async () => {
-                calls.push('native');
-                const error = new Error('Could not locate the bindings file. Tried: better_sqlite3.node');
-                (error as Error & { code?: string }).code = 'MODULE_NOT_FOUND';
-                throw error;
-            },
-            async () => {
-                calls.push('wasm');
-                return 'wasm-db';
-            },
-            { forceWasm: false }
-        );
-
-        expect(result).toBe('wasm-db');
-        expect(calls).toEqual(['native', 'wasm']);
-    });
-
-    test('native sqlite fallback rethrows unrelated errors', async () => {
-        await expect(
-            createWithNativeSqliteFallback(
-                async () => {
-                    throw new Error('SQLITE_CORRUPT: database disk image is malformed');
-                },
-                async () => 'wasm-db',
-                { forceWasm: false }
-            )
-        ).rejects.toThrow(/SQLITE_CORRUPT/);
-    });
-
-    test('native sqlite fallback respects the forced WASM platform', async () => {
-        const calls: string[] = [];
-        const result = await createWithNativeSqliteFallback(
-            async () => {
-                calls.push('native');
-                return 'native-db';
-            },
-            async () => {
-                calls.push('wasm');
-                return 'wasm-db';
-            },
-            { forceWasm: true }
-        );
-
-        expect(result).toBe('wasm-db');
-        expect(calls).toEqual(['wasm']);
-    });
-
-    test('dropIndexers deletes owned files and sidecars', async () => {
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'drop-indexers-files-'));
+    test('base factory opens only the selected backend', async () => {
+        const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'base-index-platform-'));
+        const dbPath = path.join(directory, 'base-index.db');
         const schema: ColumnSchema = {
-            columns: {
-                item_id: { type: 'TEXT' },
-                item_type: { type: 'TEXT' },
-                filename: { type: 'TEXT' },
-                chunk_text: { type: 'TEXT' }
-            },
-            needIndexers: {
-                filename: [{ indexer: 'VectorIndexer', options: { dim: 4 } }],
-                chunk_text: [{ indexer: 'ChunkIndexer', options: { dim: 4 } }]
-            }
+            columns: { item_id: { type: 'TEXT' }, item_type: { type: 'TEXT' } },
+            needIndexers: {}
         };
-        const storage = new BaseStorage('drop-indexers-files', schema, dir);
-        await storage.initialize();
+        const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+        const arch = Object.getOwnPropertyDescriptor(process, 'arch')!;
+        try {
+            Object.defineProperty(process, 'platform', { value: 'win32' });
+            Object.defineProperty(process, 'arch', { value: 'arm64' });
+            expect(await probeBaseIndexStore(dbPath)).toBe('missing');
+            const wasm = await createBaseIndexDB(dbPath, schema);
+            try {
+                expect(wasm).toBeInstanceOf(BaseIndexDBWasm);
+                expect(await probeBaseIndexStore(dbPath)).toBe('exists');
+                expect(fs.existsSync(dbPath)).toBe(false);
+            } finally {
+                await wasm.close();
+            }
+            Object.defineProperty(process, 'arch', { value: 'x64' });
+            expect(await probeBaseIndexStore(dbPath)).toBe('missing');
+            const native = await createBaseIndexDB(dbPath, schema);
+            try {
+                expect(native.constructor.name).toBe('BaseIndexDB');
+                expect(await probeBaseIndexStore(dbPath)).toBe('exists');
+            } finally {
+                await native.close();
+            }
+        } finally {
+            Object.defineProperty(process, 'platform', platform);
+            Object.defineProperty(process, 'arch', arch);
+            fs.rmSync(directory, { recursive: true, force: true });
+        }
+    });
 
-        const vectorDb = path.join(dir, 'vector-index.db');
-        const chunkDb = path.join(dir, 'chunk-index.db');
-        const baseDb = path.join(dir, 'base-index.db');
+    test('dropIndexers deletes owned files and sidecars without opening semantic indexes', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'drop-indexers-files-'));
+        const storage = new BaseStorage('drop-indexers-files', semanticSchema, dir);
+        try {
+            const base = await createBaseIndexDB(path.join(dir, 'base-index.db'), semanticSchema);
+            await base.close();
+            const paths = ['vector-index.db', 'chunk-index.db'].map((name) => path.join(dir, name));
+            const desktopPaths = selectStorageBackend('vector') === 'arkdata' ? [] : paths;
+            const lanceDirs = desktopPaths.map(lanceDirOf);
+            const files = [...paths.map(toWasmDbPath), ...desktopPaths.flatMap((db) => [db, `${db}-wal`, `${db}-shm`])];
+            for (const file of files) fs.writeFileSync(file, '');
+            for (const lanceDir of lanceDirs) fs.mkdirSync(lanceDir);
 
-        await storage.dropIndexers(['VectorIndexer', 'ChunkIndexer']);
-        await storage.close();
+            await storage.dropIndexers(['VectorIndexer', 'ChunkIndexer']);
 
-        expect(fs.existsSync(vectorDb)).toBe(false);
-        expect(fs.existsSync(toWasmDbPath(vectorDb))).toBe(false);
-        expect(fs.existsSync(chunkDb)).toBe(false);
-        expect(fs.existsSync(toWasmDbPath(chunkDb))).toBe(false);
-        expect(fs.existsSync(baseDb) || fs.existsSync(toWasmDbPath(baseDb))).toBe(true);
-
-        fs.rmSync(dir, { recursive: true, force: true });
+            expect([...files, ...lanceDirs].filter((file) => fs.existsSync(file))).toEqual([]);
+            expect(await storage.probeBaseIndexStore()).toBe('exists');
+        } finally {
+            await storage.close();
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
     });
 
     test('dropIndexers noop and post-drop close are safe', async () => {

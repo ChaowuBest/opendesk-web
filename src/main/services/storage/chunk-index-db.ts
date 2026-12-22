@@ -344,7 +344,7 @@ export class ChunkIndexDB implements IChunkIndexDB {
 
     async dropStorage(): Promise<void> {
         this.close();
-        removeSqliteStoreFiles(this.dbPath);
+        await removeSqliteStoreFiles(this.dbPath);
         this.isInitialized = false;
     }
 
@@ -367,3 +367,29 @@ export class ChunkIndexDB implements IChunkIndexDB {
 }
 
 export default ChunkIndexDB;
+
+/** A readonly migration cursor. The caller owns the SQLite connection and read transaction. */
+export function* readChunkBatches(db: DatabaseType.Database, size: number): Generator<ChunkIndexRecord[]> {
+    const sql = `SELECT m.chunk_pk, m.item_id, m.chunk_id, m.chunk_text, v.repr FROM chunk_index_meta m
+        CROSS JOIN chunk_index_vec v WHERE v.chunk_pk = m.chunk_pk ORDER BY m.item_id, m.chunk_pk`;
+    const cursor = db.prepare(sql).iterate() as Iterable<Omit<ChunkIndexRecord, 'repr'> & { repr: Buffer }>;
+    let batch: ChunkIndexRecord[] = [];
+    let file: ChunkIndexRecord[] = [];
+    for (const row of cursor) {
+        if (file.length && file[0].item_id !== row.item_id) {
+            if (batch.length && batch.length + file.length > size) {
+                yield batch;
+                batch = [];
+            }
+            for (const chunk of file) batch.push(chunk);
+            file = [];
+        }
+        file.push({ ...row, repr: new Float32Array(Uint8Array.from(row.repr).buffer) });
+    }
+    if (batch.length && batch.length + file.length > size) {
+        yield batch;
+        batch = [];
+    }
+    for (const chunk of file) batch.push(chunk);
+    if (batch.length) yield batch;
+}
