@@ -523,6 +523,7 @@ test('aggregated search splits only filename terms and keeps complete semantic q
                 return [item('/docs/文件系统设计.txt'), item('/docs/内存管理.txt')];
             },
             retrieval: {
+                prepareSearchQuery: async (query) => query,
                 searchNames: async (query, options) => {
                     calls.push(['name', query, options]);
                     return { results: [] };
