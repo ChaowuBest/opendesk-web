@@ -10,8 +10,13 @@
  */
 
 import { createRetrieval } from './document-retrieval/create-retrieval.js';
-import { recordStorageCleanupFailure, recordStorageInitializationFailure } from '../../services/storage/platform.js';
-import { assertWasmStoresUnlocked } from '../../services/storage/drop-utils.js';
+import {
+    getStorageInitializationFailure,
+    recordStorageCleanupFailure,
+    recordStorageInitializationFailure,
+    selectStorageBackend
+} from '../../services/storage/platform.js';
+import { assertStoreDropUnlocked, assertWasmStoreUnlocked } from '../../services/storage/drop-utils.js';
 import { dropBaseIndexStore } from '../../services/storage/base-index-db-factory.js';
 import { dropVectorIndexStore } from '../../services/storage/vector-index-db-factory.js';
 import { dropChunkIndexStore } from '../../services/storage/chunk-index-db-factory.js';
@@ -37,7 +42,7 @@ import {
 import { buildFullTextBatch, FULL_TEXT_BATCH_LIMIT } from './document-retrieval/common/full-text-build.js';
 import { isFileTooLarge, MAX_EXTRACT_FILE_SIZE } from './parser/extract.js';
 import { CODES } from './document-retrieval/contract.js';
-import { resolveDriveRootPath, yieldToEventLoop } from './utils.js';
+import { indexDeletionWaitAlert, resolveDriveRootPath, yieldToEventLoop } from './utils.js';
 import { getOpendeskDirectory, Setting } from '../../utils/setting.js';
 import { z } from 'zod';
 import { logger } from '../../utils/logger.js';
@@ -212,7 +217,9 @@ function makeSchema(dim, { mode = 'full', fullTextColumns = isFullTextPlatformSu
 }
 
 function exceedsFullTextSizeLimit(file) {
-    return file.size == null ? isFileTooLarge(file.item_id).catch(() => false) : isFileTooLarge(file.item_id, file.size);
+    return file.size == null
+        ? isFileTooLarge(file.item_id).catch(() => false)
+        : isFileTooLarge(file.item_id, file.size);
 }
 
 // ── Default scanner state ──────────────────────────────────────────
@@ -238,6 +245,7 @@ class FSStorage {
         // failed holder (including temporary candidates) reachable until retry succeeds.
         this._pendingStorageClosures = new Set();
         this._fullTextByHolder = new WeakMap();
+        this.fullTextRecoveryAlert = null;
         // An unfinished automatic BM25 reset blocks further drops until the next initialization.
         this._fullTextResetAttempted = false;
         this._fullTextPlatformSupported = isFullTextPlatformSupported();
@@ -308,13 +316,28 @@ class FSStorage {
             `[filemgr] full text reset pending generation=${patch.bm25_generation} rule=${FULL_TEXT_RULE_VERSION}`
         );
     }
-    async _dropFullTextStore() {
+    async _dropFullTextStore({ protectLegacyWasm = false } = {}) {
         try {
-            await dropBM25IndexStore(path.join(this._storageDir, 'bm25-index.db'));
+            const file = path.join(this._storageDir, 'bm25-index.db');
+            if (protectLegacyWasm) assertWasmStoreUnlocked(file);
+            await dropBM25IndexStore(file);
             logger.info('[filemgr] full text store removed');
         } catch (error) {
             recordStorageInitializationFailure(error, { indexer: 'BM25Indexer', operation: 'delete' });
             throw error;
+        }
+    }
+    async _tryDropFullTextForReset(required = false) {
+        const desktopRecovery = selectStorageBackend('vector') === 'lancedb';
+        try {
+            await this._dropFullTextStore({ protectLegacyWasm: desktopRecovery });
+            return true;
+        } catch (error) {
+            const alert = indexDeletionWaitAlert(error, getStorageInitializationFailure(error));
+            if (required || !desktopRecovery || !alert) throw error;
+            if (!this.fullTextRecoveryAlert) logger.warn(`[filemgr] full text reset deferred: ${error.message}`);
+            this.fullTextRecoveryAlert = alert;
+            return false;
         }
     }
     async _completeFullTextReset(holder, { required = false } = {}) {
@@ -345,7 +368,8 @@ class FSStorage {
         logger.info(`[filemgr] full text reset complete generation=${generation} rule=${FULL_TEXT_RULE_VERSION}`);
     }
     async _newStorageHolder({ dim, mode, fullText = 'optional', role = 'write', resetCompleted = false }) {
-        let bound = isFullTextPlatformSupported() && fullText !== 'off';
+        let bound =
+            isFullTextPlatformSupported() && fullText !== 'off' && (!this.fullTextRecoveryAlert || resetCompleted);
         let failure;
         if (bound && fullTextResetRequired(this.scannerState)) {
             if (role === 'read') {
@@ -370,8 +394,8 @@ class FSStorage {
                     bound = false;
                 }
                 if (bound) {
-                    await this._dropFullTextStore();
-                    resetCompleted = true;
+                    resetCompleted = await this._tryDropFullTextForReset(fullText === 'required');
+                    bound = resetCompleted;
                 }
             }
         }
@@ -438,6 +462,9 @@ class FSStorage {
     _getRetrievalHost() {
         return {
             ...this._getRetrievalAccess(),
+            storageDirectory: this._storageDir,
+            prepareFullTextRecovery: () => this._prepareFullTextRecovery(),
+            retainMigrationCleanup: (cleanup) => this._pendingStorageClosures.add(cleanup),
             refreshSettings: () => this.refreshLatestSetting(),
             retryClosures: () => this._retryStorageClosures(),
             rebuildAllStorage: (reason) => this.rebuildAll(reason),
@@ -447,11 +474,33 @@ class FSStorage {
             openReadonly: (dim, select, compatible) => this._openReadonlyRetrievalStorage(dim, select, compatible)
         };
     }
-    async _replaceRetrievalStorage({ dim, mode }, prepare) {
+    async _prepareFullTextRecovery() {
+        if (!this.fullTextRecoveryAlert || this._fullTextStoreOwned()) return;
+        if (!(await this._tryDropFullTextForReset())) return;
+        await this._replaceRetrievalStorage({
+            dim: this.scannerState.vec_dim ?? 1024,
+            mode: this.mode,
+            resetCompleted: true
+        });
+        this.fullTextRecoveryAlert = null;
+    }
+
+    async removeLegacyRecoveryBackups() {
+        const dirs = await fs.promises.readdir(this._storageDir, { withFileTypes: true }).catch((error) => {
+            if (error.code === 'ENOENT') return [];
+            throw error;
+        });
+        for (const dir of dirs) {
+            if (dir.isDirectory() && /^retained-(bm25|semantic)-[A-Za-z0-9]{6}$/.test(dir.name))
+                await fs.promises.rm(path.join(this._storageDir, dir.name), { recursive: true, force: true });
+        }
+    }
+
+    async _replaceRetrievalStorage({ dim, mode, resetCompleted = false }, prepare) {
         let candidate = null;
         try {
             candidate = await this._openStorageHolder(
-                await this._newStorageHolder({ dim, mode, fullText: 'optional', role: 'write' }),
+                await this._newStorageHolder({ dim, mode, fullText: 'optional', role: 'write', resetCompleted }),
                 { dim, mode, role: 'write' }
             );
             const decision = await prepare?.(this._createRetrievalDataView(candidate));
@@ -474,30 +523,46 @@ class FSStorage {
     }
     async _dropFilemgrStores({ includeBase = false, includeFullText = false } = {}) {
         const stores = [
-            ['vector-index.db', dropVectorIndexStore],
-            ['chunk-index.db', dropChunkIndexStore]
+            ['vector', dropVectorIndexStore],
+            ['chunk', dropChunkIndexStore]
         ];
-        if (includeFullText) stores.push(['bm25-index.db', () => this._dropFullTextStore()]);
-        if (includeBase) stores.push(['base-index.db', dropBaseIndexStore]);
+        if (includeFullText) stores.push(['bm25', () => this._dropFullTextStore()]);
+        if (includeBase) stores.push(['base', dropBaseIndexStore]);
         // BM25's factory records deletion failures; preserve the same attribution
         // when the all-store preflight rejects before any file has been deleted.
-        try {
-            if (includeFullText) assertWasmStoresUnlocked([path.join(this._storageDir, 'bm25-index.db')]);
-        } catch (error) {
-            recordStorageInitializationFailure(error, { indexer: 'BM25Indexer', operation: 'delete' });
-            throw error;
+        for (const [purpose] of stores) {
+            try {
+                assertStoreDropUnlocked(
+                    path.join(this._storageDir, `${purpose}-index.db`),
+                    selectStorageBackend(purpose)
+                );
+            } catch (error) {
+                if (purpose === 'bm25') {
+                    recordStorageInitializationFailure(error, { indexer: 'BM25Indexer', operation: 'delete' });
+                }
+                throw error;
+            }
         }
-        assertWasmStoresUnlocked(stores.map(([file]) => path.join(this._storageDir, file)));
-        for (const [file, drop] of stores) await drop(path.join(this._storageDir, file));
+        for (const [purpose, drop] of stores) await drop(path.join(this._storageDir, `${purpose}-index.db`));
     }
-    async _resetRetrievalStorage({ dim, mode }, reconcile, complete) {
+    async _resetRetrievalStorage({ dim, mode, protectLegacyWasm }, reconcile, complete) {
         let nextStorage = null;
         try {
             // A published base-only holder owns none of the semantic deletion
             // targets. Keep it available until reconciliation succeeds; full
             // holders must release their target connections before raw deletion.
             if (this.mode !== 'base-only') await this._closeBaseStorage(this.storage);
-            await this._dropFilemgrStores();
+            try {
+                if (protectLegacyWasm && selectStorageBackend('vector') === 'lancedb') {
+                    // Check both historical stores before removing either member of the pair.
+                    for (const name of ['vector-index.db', 'chunk-index.db'])
+                        assertWasmStoreUnlocked(path.join(this._storageDir, name));
+                }
+                await this._dropFilemgrStores();
+            } catch (error) {
+                recordStorageInitializationFailure(error, { operation: 'delete' });
+                throw error;
+            }
             nextStorage = await this._openStorageHolder(
                 await this._newStorageHolder({ dim, mode, fullText: 'optional', role: 'write' }),
                 { dim, mode, role: 'write' }
@@ -613,6 +678,8 @@ class FSStorage {
             'getStatus',
             'getSemanticBackends',
             'getSemanticWriteState',
+            'getMaintenanceStatus',
+            'triggerMaintenance',
             'probeBaseIndexStore',
             'probeIndexers'
         ]) {
@@ -628,7 +695,7 @@ class FSStorage {
             writeStateSnapshot: (patch, commit) =>
                 this._writeScannerStateSnapshot({ ...this.scannerState, ...patch }, commit),
             invalidateCounts: () => this._clearPerRootCountsCache(),
-            notifyStateChanged: () => this.onStateChanged?.(),
+            notifyStateChanged: (reason) => this.onStateChanged?.(reason),
             data: (_intent) => this._createRetrievalDataView(),
             mode: () => this.mode,
             formatSearchResult: (query, results, totalHits, code) =>
@@ -687,7 +754,7 @@ class FSStorage {
         if (this.storage === storage) this.storage = null;
         // Cached status can return while its refresh is still running. Track
         // these reads independently of cache entries, which may be invalidated.
-        await Promise.all([...reads.pending]);
+        await Promise.all([...reads.pending, this.retrieval.waitForMaintenance?.(storage)]);
         // The generic storage contract requires awaiting release before discarding
         // a holder. Retry once for a transient failure; retain it on repeated failure.
         try {
@@ -729,13 +796,16 @@ class FSStorage {
     _loadScannerState() {
         this._stateCorrupt = false;
 
-        if (!fs.existsSync(this._scannerStatePath)) {
+        let raw;
+        try {
+            raw = fs.readFileSync(this._scannerStatePath, 'utf-8');
+        } catch (error) {
+            if (error.code !== 'ENOENT') throw error;
             this.scannerState = defaultScannerState(this.retrieval.getFileRules().defaultState());
             return;
         }
 
         try {
-            const raw = fs.readFileSync(this._scannerStatePath, 'utf-8');
             const parsed = JSON.parse(raw);
             if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
                 const state = { ...defaultScannerState(this.retrieval.getFileRules().defaultState()), ...parsed };
@@ -1181,66 +1251,98 @@ class FSStorage {
         return selected;
     }
 
-    _createBuildCandidateQueue(
-        holder,
-        groups,
-        { activeRoots, currentWorkspace, limit, prefetchLimit, pageByItemId = false, skipCandidate },
-        current
-    ) {
+    async *_embeddingCandidatePages(holder, conditions, { activeRoots, prefetchLimit }, seen, current) {
+        const roots = [...new Set(activeRoots.filter(Boolean))];
+        // No root filter is the legacy all-files entry point.
+        const sources = (roots.length ? roots : [null]).map((root) => ({
+            root,
+            conditions: root ? [...conditions, ...this._subtreeConditions(root).slice(1)] : conditions,
+            after: undefined
+        }));
+        while (sources.length && current()) {
+            const count = Math.min(sources.length, prefetchLimit);
+            const pageSize = Math.min(QUERY_LIMIT, Math.floor(prefetchLimit / count));
+            const retained = new Set();
+            const buckets = [];
+            for (const source of sources.splice(0, count)) {
+                const bucket = [];
+                while (bucket.length < pageSize && current()) {
+                    const limit = pageSize - bucket.length;
+                    const page = await holder.readBasePage(source.conditions, limit, source.after);
+                    if (!current()) return;
+                    for (const item of page) {
+                        if (source.root && !this._parseRootRefs(item.root_refs).includes(source.root)) continue;
+                        if (seen.has(item.item_id) || retained.has(item.item_id)) continue;
+                        retained.add(item.item_id);
+                        bucket.push(item);
+                    }
+                    await yieldToEventLoop();
+                    if (!current()) return;
+                    if (page.length < limit) break;
+                    source.after = page[page.length - 1].item_id;
+                    if (bucket.length === pageSize) sources.push(source);
+                }
+                buckets.push(bucket);
+            }
+            const merged = [];
+            for (let offset = 0; offset < pageSize; offset++) {
+                for (const bucket of buckets) {
+                    if (offset < bucket.length) merged.push(bucket[offset]);
+                }
+            }
+            if (merged.length) yield merged;
+        }
+    }
+
+    async *_fullTextCandidatePages(holder, conditions, selection, seen, current) {
+        let after;
+        while (current()) {
+            const { items } = await holder.search(
+                after === undefined
+                    ? conditions
+                    : [...conditions, { indexer: 'BaseIndexer', field: 'item_id', operator: '>', value: after }],
+                { orderBy: { field: 'item_id', direction: 'ASC' }, limit: selection.prefetchLimit }
+            );
+            if (!current()) return;
+            const pending = [];
+            for (const { item } of items) {
+                if (seen.has(item.item_id)) continue;
+                const skip = selection.skipCandidate?.(item);
+                if (skip === true || (skip instanceof Promise && (await skip))) continue;
+                pending.push(item);
+            }
+            const selected = this._selectPendingEmbeddingCandidates(pending, {
+                ...selection,
+                limit: selection.prefetchLimit,
+                batchLimit: Math.min(QUERY_LIMIT, Math.max(0, Math.floor(selection.limit)))
+            });
+            if (selected.length) yield selected;
+            if (items.length < selection.prefetchLimit) return;
+            after = items[items.length - 1].item.item_id;
+            await yieldToEventLoop();
+        }
+    }
+
+    _createBuildCandidateQueue(holder, groups, selection, current) {
+        const { prefetchLimit, limit, pageByItemId } = selection;
         if (!Number.isSafeInteger(prefetchLimit) || prefetchLimit <= 0)
             throw new RangeError('Invalid build prefetch capacity');
-        const seen = new Set();
-        const queue = { buffer: [], cursor: 0, next: null };
         const batchLimit = Math.min(QUERY_LIMIT, Math.max(0, Math.floor(limit)));
-        let group = 0;
-        let afterItemId;
-        const discard = () => {
-            queue.buffer.length = 0;
-            queue.cursor = 0;
-            return [];
-        };
-        queue.next = async () => {
-            if (!batchLimit || !current()) return discard();
-            while (queue.cursor >= queue.buffer.length && group < groups.length && current()) {
-                discard();
-                const conditions = groups[group];
-                const { items } = pageByItemId
-                    ? await holder.search(
-                          afterItemId === undefined
-                              ? conditions
-                              : [
-                                    ...conditions,
-                                    { indexer: 'BaseIndexer', field: 'item_id', operator: '>', value: afterItemId }
-                                ],
-                          { orderBy: { field: 'item_id', direction: 'ASC' }, limit: prefetchLimit }
-                      )
-                    : await holder.search(conditions);
-                if (!current()) return discard();
-                const pending = [];
-                for (const { item } of items) {
-                    if (seen.has(item.item_id)) continue;
-                    const skip = skipCandidate?.(item);
-                    if (skip === true || (skip instanceof Promise && (await skip))) continue;
-                    pending.push(item);
-                }
-                // Apply root_refs ownership, deduplication and the original per-batch schedule before retaining.
-                queue.buffer = this._selectPendingEmbeddingCandidates(pending, {
-                    activeRoots,
-                    currentWorkspace,
-                    limit: prefetchLimit,
-                    batchLimit
-                });
-                if (pageByItemId && items.length === prefetchLimit) {
-                    // Advance by the raw page even if every row belongs to an inactive root.
-                    afterItemId = items[items.length - 1].item.item_id;
-                } else if (pageByItemId || !queue.buffer.length) {
-                    group++;
-                    afterItemId = undefined;
-                }
-                if (queue.buffer.length) break;
-                if (pageByItemId && group < groups.length) await new Promise((resolve) => setImmediate(resolve));
+        const seen = new Set();
+        const pagesFor = pageByItemId ? this._fullTextCandidatePages : this._embeddingCandidatePages;
+        const pages = (async function* (owner) {
+            for (const conditions of groups) {
+                yield* pagesFor.call(owner, holder, conditions, selection, seen, current);
             }
-            if (!current()) return discard();
+        })(this);
+        const queue = { buffer: [], cursor: 0, next: null };
+        queue.next = async () => {
+            if (!batchLimit || !current()) return [];
+            if (queue.cursor >= queue.buffer.length) {
+                queue.buffer = (await pages.next()).value ?? [];
+                queue.cursor = 0;
+            }
+            if (!current()) return [];
             const selected = queue.buffer.slice(queue.cursor, queue.cursor + batchLimit);
             queue.cursor += selected.length;
             for (const item of selected) seen.add(item.item_id);
@@ -1304,10 +1406,11 @@ class FSStorage {
 
     async initialize({ syncEmbedding = true } = {}) {
         this._fullTextResetAttempted = false;
+        this.fullTextRecoveryAlert = null;
         await this._retryStorageClosures();
         fs.mkdirSync(this._appDataDirectory, { recursive: true });
-        this._cleanupLegacyFiles();
         this._loadScannerState();
+        this._cleanupLegacyFiles();
 
         if (this._stateCorrupt) {
             this.scannerState = defaultScannerState(this.retrieval.getFileRules().defaultState());
@@ -1334,6 +1437,12 @@ class FSStorage {
             if (this.retrieval.getFileRules().initializationRecovery(err) !== 'full') throw err;
             await this.rebuildAll('base_init_failed');
             return;
+        }
+
+        if (selectStorageBackend('vector') === 'lancedb') {
+            await this.removeLegacyRecoveryBackups().catch((error) =>
+                logger.warn('[filemgr] legacy backup cleanup deferred: ' + error)
+            );
         }
 
         try {
@@ -1706,7 +1815,6 @@ class FSStorage {
         let totalProcessed = 0;
         let consecutiveFailures = 0;
         let demoted = false;
-        const skippedFiles = new Set();
         const holder = this.storage;
         const generation = this.scannerState.embedding_generation;
         const current = () => this.storage === holder && this.scannerState.embedding_generation === generation;
@@ -1738,12 +1846,10 @@ class FSStorage {
                 }
                 if (!current()) break;
                 if (result.kind === 'skipped') {
-                    skippedFiles.add(file.item_id);
                     consecutiveFailures = 0;
                     continue;
                 }
                 if (result.kind === 'failed') {
-                    skippedFiles.add(file.item_id);
                     consecutiveFailures = result.consecutiveFailure ? consecutiveFailures + 1 : 0;
                     if (result.consecutiveFailure)
                         logger.warn(
@@ -1844,16 +1950,28 @@ class FSStorage {
 
     // ── Delete detection ────────────────────────────────────────────
 
-    async _searchItemsUnderRoot(root) {
+    _subtreeConditions(root) {
         const normalizedRoot = normalizeRootPath(root);
         const prefix = normalizedRoot === '/' ? '/' : `${normalizedRoot}/`;
         const upper = nextLexicographicPrefix(prefix);
 
-        return this.storage.search([
+        return [
             { indexer: 'BaseIndexer', field: 'type', operator: '=', value: 'file' },
             { indexer: 'BaseIndexer', field: 'item_id', operator: '>=', value: prefix },
             { indexer: 'BaseIndexer', field: 'item_id', operator: '<', value: upper }
-        ]);
+        ];
+    }
+
+    async *_fileIndexPages(conditions, fields) {
+        let after;
+        while (true) {
+            const rows = await this.storage.readBasePage(conditions, 500, after, fields);
+            if (!rows.length) return;
+            after = rows[rows.length - 1].item_id;
+            yield rows;
+            await yieldToEventLoop();
+            if (rows.length < 500) return;
+        }
     }
 
     /**
@@ -1869,43 +1987,46 @@ class FSStorage {
         shouldRemove = () => true,
         { deleteEmptyRefs = true, keepEmptyRefsIf = () => false, betweenDeleteBatches } = {}
     ) {
-        const all = await this._searchItemsUnderRoot(root);
+        let deleted = 0;
+        let detached = 0;
+        for await (const page of this._fileIndexPages(this._subtreeConditions(root), ['item_id', 'root_refs'])) {
+            const toUpdate = [];
+            const toDelete = [];
 
-        const toUpdate = [];
-        const toDelete = [];
+            for (const item of page) {
+                const rootRefs = this._parseRootRefs(item.root_refs);
+                if (!rootRefs.includes(root)) continue;
+                if (!shouldRemove(item.item_id)) continue;
 
-        for (const it of all.items) {
-            const item = it.item;
-            const rootRefs = this._parseRootRefs(item.root_refs);
-            if (!rootRefs.includes(root)) continue;
-            if (!shouldRemove(item.item_id)) continue;
-
-            const newRefs = rootRefs.filter((r) => r !== root);
-            if (newRefs.length === 0) {
-                if (deleteEmptyRefs && !keepEmptyRefsIf(item.item_id)) {
-                    toDelete.push(item.item_id);
+                const newRefs = rootRefs.filter((r) => r !== root);
+                if (newRefs.length === 0) {
+                    if (deleteEmptyRefs && !keepEmptyRefsIf(item.item_id)) {
+                        toDelete.push(item.item_id);
+                    } else {
+                        toUpdate.push({
+                            item_id: item.item_id,
+                            item_type: 'file',
+                            root_refs: JSON.stringify([]),
+                            ref_count: 0
+                        });
+                    }
                 } else {
                     toUpdate.push({
                         item_id: item.item_id,
                         item_type: 'file',
-                        root_refs: JSON.stringify([]),
-                        ref_count: 0
+                        root_refs: JSON.stringify(newRefs),
+                        ref_count: newRefs.length
                     });
                 }
-            } else {
-                toUpdate.push({
-                    item_id: item.item_id,
-                    item_type: 'file',
-                    root_refs: JSON.stringify(newRefs),
-                    ref_count: newRefs.length
-                });
             }
+
+            if (toDelete.length > 0) await this.storage.delete(toDelete, betweenDeleteBatches);
+            if (toUpdate.length > 0) await this.storage.update(toUpdate, { indexers: ['BaseIndexer'] });
+
+            deleted += toDelete.length;
+            detached += toUpdate.length;
         }
-
-        if (toDelete.length > 0) await this.storage.delete(toDelete, betweenDeleteBatches);
-        if (toUpdate.length > 0) await this.storage.update(toUpdate, { indexers: ['BaseIndexer'] });
-
-        return { deleted: toDelete.length, detached: toUpdate.length };
+        return { deleted, detached };
     }
 
     async detachRootForConfigChange(removedRoot, newEntries) {
@@ -1978,16 +2099,17 @@ class FSStorage {
     async removeOrphanedItems() {
         if (this.isDeferred()) return { deleted: 0 };
         try {
-            const result = await this.storage.search([
-                { indexer: 'BaseIndexer', field: 'type', operator: '=', value: 'file' }
-            ]);
-            const toDelete = result.items
-                .filter((it) => this._parseRootRefs(it.item.root_refs).length === 0 || it.item.ref_count === 0)
-                .map((it) => it.item.item_id);
-
-            if (toDelete.length > 0) await this.storage.delete(toDelete);
-            logger.info(`[filemgr] removeOrphanedItems: delete=${toDelete.length}`);
-            return { deleted: toDelete.length };
+            let deleted = 0;
+            const conditions = [{ indexer: 'BaseIndexer', field: 'type', operator: '=', value: 'file' }];
+            for await (const page of this._fileIndexPages(conditions, ['item_id', 'root_refs', 'ref_count'])) {
+                const ids = page
+                    .filter((item) => !this._parseRootRefs(item.root_refs).length || item.ref_count === 0)
+                    .map((item) => item.item_id);
+                if (ids.length) await this.storage.delete(ids);
+                deleted += ids.length;
+            }
+            logger.info(`[filemgr] removeOrphanedItems: delete=${deleted}`);
+            return { deleted };
         } finally {
             this._clearPerRootCountsCache();
         }

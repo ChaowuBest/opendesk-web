@@ -28,3 +28,11 @@ export function resolveDriveRootPath(value, platform) {
 export function yieldToEventLoop() {
     return new Promise((resolve) => setImmediate(resolve));
 }
+
+// Only an occupied deletion target can be deferred while the healthy stores stay online.
+export function indexDeletionWaitAlert(error, failure) {
+    if (failure?.operation !== 'delete' || failure.cleanupFailures.length) return null;
+    if (error.code === 'EBUSY' || (process.platform === 'win32' && error.code === 'EPERM'))
+        return { code: 'index_recovery_wait' };
+    return null;
+}

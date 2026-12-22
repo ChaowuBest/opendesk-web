@@ -252,7 +252,8 @@ for (const backend of ['native', 'wasm'] as const) {
             const missing = path.join(directory, 'missing', 'bm25.db');
             assert.deepEqual(
                 await probeBM25IndexStore(missing, () => assert.fail('unexpected cleanup'), {
-                    forceWasm: backend === 'wasm'
+                    platform: 'win32',
+                    arch: backend === 'wasm' ? 'arm64' : 'x64'
                 }),
                 { status: 'missing', backend }
             );
@@ -261,7 +262,8 @@ for (const backend of ['native', 'wasm'] as const) {
             fs.writeFileSync(empty, '');
             assert.deepEqual(
                 await probeBM25IndexStore(path.join(directory, 'empty.db'), () => assert.fail('unexpected cleanup'), {
-                    forceWasm: backend === 'wasm'
+                    platform: 'win32',
+                    arch: backend === 'wasm' ? 'arm64' : 'x64'
                 }),
                 { status: 'uninitialized', backend }
             );
@@ -301,7 +303,8 @@ for (const backend of ['native', 'wasm'] as const) {
                 released = 0;
             indexer.dependencies.probe = (file: string, retain: any) =>
                 probeBM25IndexStore(file, retain, {
-                    forceWasm: backend === 'wasm',
+                    platform: 'win32',
+                    arch: backend === 'wasm' ? 'arm64' : 'x64',
                     wrapDriver(db) {
                         acquired++;
                         const close = db.close.bind(db);
@@ -383,7 +386,7 @@ for (const backend of ['native', 'wasm'] as const) {
             }
         });
     });
-    test(`B13 ${backend} instance drop is precise, raw drop covers both files and refuses unknown locks`, async () => {
+    test(`B13 ${backend} instance drop is precise, raw drop keeps active WASM locks`, async () => {
         await holderFixture(backend, async (owner, indexer, directory) => {
             const chosen = indexer.db.dbPath;
             const alternate = path.join(directory, backend === 'native' ? 'bm25-index.wasm.db' : 'bm25-index.db');
@@ -397,10 +400,15 @@ for (const backend of ['native', 'wasm'] as const) {
             await owner.close();
             const lock = path.join(directory, 'bm25-index.wasm.db.lock');
             fs.writeFileSync(lock, 'unknown');
-            await assert.rejects(dropBM25IndexStore(path.join(directory, 'bm25-index.db')), /EBUSY/);
-            assert.ok(fs.existsSync(alternate));
-            fs.unlinkSync(lock);
-            await dropBM25IndexStore(path.join(directory, 'bm25-index.db'));
+            const dbPath = path.join(directory, 'bm25-index.db');
+            const platform = backend === 'wasm' ? 'win32' : 'linux';
+            if (backend === 'wasm') {
+                await assert.rejects(dropBM25IndexStore(dbPath, { platform, arch: 'arm64' }), /EBUSY/);
+                assert.ok(fs.existsSync(alternate));
+                fs.unlinkSync(lock);
+            }
+            await dropBM25IndexStore(dbPath, { platform, arch: 'arm64' });
+            assert.ok(!fs.existsSync(lock));
             assert.equal(fs.existsSync(alternate), false);
             assert.equal(fs.existsSync(`${alternate}-journal`), false);
             assert.equal(fs.readFileSync(neighbor, 'utf8'), 'neighbor');
@@ -408,7 +416,7 @@ for (const backend of ['native', 'wasm'] as const) {
     });
 }
 
-test('B11 real BM25 factory falls back for missing and delayed native addon only, with target present or absent', async () => {
+test('B11 real BM25 factory preserves missing and delayed native addon errors with target present or absent', async () => {
     await holderFixture('native', async (_owner, _indexer, directory) => {
         for (const exists of [false, true])
             for (const delayed of [false, true]) {
@@ -425,26 +433,18 @@ test('B11 real BM25 factory falls back for missing and delayed native addon only
                         }
                     };
                 };
-                const dependencies = { forceWasm: false, nativeLoader };
-                assert.deepEqual(await probeBM25IndexStore(file, () => assert.fail('cleanup'), dependencies), {
-                    status: 'missing',
-                    backend: 'wasm'
-                });
-                const db = await createBM25IndexDB(
-                    schema,
-                    file,
-                    'readwrite',
-                    () => assert.fail('cleanup'),
-                    dependencies
-                );
-                try {
-                    assert.equal(db.backend, 'wasm');
-                } finally {
-                    db.close();
-                }
-                assert.equal(
-                    (await probeBM25IndexStore(file, () => assert.fail('cleanup'), dependencies)).status,
-                    'exists'
+                const dependencies = {
+                    platform: 'win32',
+                    arch: 'x64',
+                    nativeLoader,
+                    wasmLoader: () => assert.fail('do not open WASM')
+                };
+                const probe = await probeBM25IndexStore(file, () => assert.fail('cleanup'), dependencies);
+                assert.equal(probe.status, 'open_failed');
+                if (probe.status === 'open_failed') assert.equal(probe.failure.cause, failure);
+                await assert.rejects(
+                    createBM25IndexDB(schema, file, 'readwrite', () => assert.fail('cleanup'), dependencies),
+                    (error) => error === failure
                 );
                 if (exists) assert.equal(fs.readFileSync(file, 'utf8'), 'unopened sentinel');
             }
@@ -458,7 +458,8 @@ test('B11 real BM25 factory falls back for missing and delayed native addon only
             const failure = Object.assign(new Error('fixture native error'), { code });
             let wasmCalls = 0;
             const deps = {
-                forceWasm: false,
+                platform: 'win32',
+                arch: 'x64',
                 nativeLoader: () => {
                     throw failure;
                 },
@@ -479,29 +480,42 @@ test('B11 real BM25 factory falls back for missing and delayed native addon only
     });
 });
 
-test('B11 DB and tokenizer fallback are independent; native missing file does not choose existing WASM', async () => {
+test('B11 native DB and tokenizer failures leave an existing WASM store unused', async () => {
     await holderFixture('native', async (_owner, _indexer, directory) => {
         const file = path.join(directory, 'independent.db');
         const wasm = await createBM25IndexDB(schema, file, 'readwrite', () => assert.fail('cleanup'), {
-            forceWasm: true
+            platform: 'win32',
+            arch: 'arm64'
         });
         wasm.close();
-        assert.deepEqual(await probeBM25IndexStore(file, () => assert.fail('cleanup'), { forceWasm: false }), {
-            status: 'missing',
-            backend: 'native'
-        });
+        assert.deepEqual(
+            await probeBM25IndexStore(file, () => assert.fail('cleanup'), { platform: 'win32', arch: 'x64' }),
+            {
+                status: 'missing',
+                backend: 'native'
+            }
+        );
         const db = await createBM25IndexDB(schema, file, 'readwrite', () => assert.fail('cleanup'), {
-            forceWasm: false
+            platform: 'win32',
+            arch: 'x64'
         });
         try {
-            const tokenizer = await createBM25Tokenizer({
-                forceWasm: false,
-                loadNative: () => {
-                    throw Object.assign(new Error("Cannot find module '@node-rs/jieba'"), { code: 'MODULE_NOT_FOUND' });
-                }
+            const unavailable = Object.assign(new Error("Cannot find module '@node-rs/jieba'"), {
+                code: 'MODULE_NOT_FOUND'
             });
+            await assert.rejects(
+                createBM25Tokenizer({
+                    platform: 'win32',
+                    arch: 'x64',
+                    loadNative: () => {
+                        throw unavailable;
+                    },
+                    loadWasm: () => assert.fail('do not load WASM')
+                }),
+                (error) => error === unavailable
+            );
             assert.equal(db.backend, 'native');
-            assert.equal(tokenizer.backend, 'wasm');
+            const tokenizer = await createBM25Tokenizer({ platform: 'win32', arch: 'x64' });
             db.upsert([{ item_id: 'a', field: 'text', subKey: '', ...tokenizer.tokenize('中文 hello') }]);
             assert.equal(db.search(['hello'], { field: 'text' }).length, 1);
         } finally {
@@ -543,7 +557,8 @@ test('B11 transient probe close error never triggers fallback and retains close 
             path.join(directory, 'missing.db'),
             () => assert.fail('already released'),
             {
-                forceWasm: false,
+                platform: 'win32',
+                arch: 'x64',
                 wasmLoader: () => {
                     wasmCalls++;
                     throw new Error('unexpected fallback');
@@ -605,7 +620,7 @@ test('B7 native reader holds one snapshot while a separate writer commits', asyn
             path.join(directory, 'bm25.db'),
             'readwrite',
             () => assert.fail('cleanup'),
-            { forceWasm: false }
+            { platform: 'win32', arch: 'x64' }
         );
         db.upsert([record('old', 'alpha'), record('other', 'beta')]);
         const expected = db.search(['alpha'], { field: 'text' });
@@ -691,7 +706,7 @@ test('B14 native competing writer reports busy without switching backend or losi
             path.join(directory, 'bm25.db'),
             'readwrite',
             () => assert.fail('cleanup'),
-            { forceWasm: false }
+            { platform: 'win32', arch: 'x64' }
         );
         db.upsert([record('old', 'alpha')]);
         const writer = child('busy', directory);
@@ -777,7 +792,7 @@ test('B11 default holder route and B4 two-process creation race use real factory
             path.join(directory, 'bm25.db'),
             'readwrite',
             () => assert.fail('cleanup'),
-            { forceWasm: false }
+            { platform: 'win32', arch: 'x64' }
         );
         try {
             assert.equal(db.getInfo().indexVersion, 1);
@@ -787,15 +802,18 @@ test('B11 default holder route and B4 two-process creation race use real factory
     });
 });
 
-test('B11 default routing handles missing module, delayed addon and independent tokenizer fallback in child processes', async () => {
+test('B11 default routing rejects missing native modules and second-stage addon failures in child processes', async () => {
     await holderFixture('native', async (_owner, _indexer, directory) => {
         for (const mode of ['default-db-missing', 'default-db-delayed', 'default-tokenizer-missing']) {
             const target = path.join(directory, mode);
             fs.mkdirSync(target);
             await child(mode, target).done;
             const status = JSON.parse(fs.readFileSync(path.join(target, 'default-result.json'), 'utf8'));
-            assert.equal(status.backend, mode === 'default-tokenizer-missing' ? 'native' : 'wasm');
-            assert.equal(status.tokenizer, mode === 'default-tokenizer-missing' ? 'wasm' : 'native');
+            assert.deepEqual(status, {
+                code: mode === 'default-tokenizer-missing' ? 'bm25_tokenizer_unavailable' : 'MODULE_NOT_FOUND',
+                injected: 1,
+                wasmLoads: 0
+            });
         }
     });
 });

@@ -69,6 +69,24 @@ export async function showProtectedWorkspaceModal({ mountTarget, t } = {}) {
     return false;
 }
 
+export async function showUpgradeRebuildModal({ onConfirm, mountTarget, t } = {}) {
+    const confirmed = await showConfirmModal({
+        title: modalText(t, 'filemgr.upgrade.rebuildDialog.title', null, 'Rebuild semantic index?'),
+        message: modalText(
+            t,
+            'filemgr.upgrade.rebuildDialog.message',
+            null,
+            'OpenDesk will clear the old smart search data. Your files and folder settings will be kept. Smart search results will gradually return.'
+        ),
+        confirmText: modalText(t, 'filemgr.upgrade.rebuild', null, 'Rebuild semantic index'),
+        cancelText: modalText(t, 'filemgr.upgrade.rebuildDialog.cancel', null, 'Cancel'),
+        danger: true,
+        mountTarget
+    });
+
+    return confirmed ? runConfirmedAction(onConfirm) : false;
+}
+
 export async function showResetModal({ onConfirm, mountTarget, t } = {}) {
     const confirmed = await showConfirmModal({
         icon: 'fa-trash-can',

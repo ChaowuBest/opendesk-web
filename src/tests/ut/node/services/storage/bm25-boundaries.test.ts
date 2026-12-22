@@ -59,7 +59,8 @@ for (const backend of ['native', 'wasm'] as const) {
             let fail = true;
             indexer.dependencies.probe = (file: string, retain: any) =>
                 probeBM25IndexStore(file, retain, {
-                    forceWasm: backend === 'wasm',
+                    platform: 'win32',
+                    arch: backend === 'wasm' ? 'arm64' : 'x64',
                     wrapDriver(driver) {
                         const close = driver.close.bind(driver);
                         driver.close = () => {
@@ -217,7 +218,8 @@ for (const backend of ['native', 'wasm'] as const) {
             opens = 0;
         indexer.dependencies.database = (s: any, file: string, access: any, retain: any) =>
             createBM25IndexDB(s, file, access, retain, {
-                forceWasm: backend === 'wasm',
+                platform: 'win32',
+                arch: backend === 'wasm' ? 'arm64' : 'x64',
                 wrapDriver(driver) {
                     opens++;
                     const exec = driver.exec.bind(driver),
@@ -260,12 +262,12 @@ for (const backend of ['native', 'wasm'] as const) {
         await holderFixture(backend, async (_owner, indexer) => {
             const db = indexer.db,
                 file = db.dbPath,
-                rm = fs.rmSync;
+                rm = fs.promises.rm;
             let fail = true;
-            t.mock.method(fs, 'rmSync', ((target: fs.PathLike, options: any) => {
+            t.mock.method(fs.promises, 'rm', ((target: fs.PathLike, options: any) => {
                 if (String(target) === `${file}-journal` && fail) throw new Error('journal deletion failed');
                 return rm(target, options);
-            }) as typeof fs.rmSync);
+            }) as typeof fs.promises.rm);
             await assert.rejects(indexer.dropStorage(), /journal deletion failed/);
             assert.equal(fs.existsSync(file), false);
             assert.equal(indexer.dropPending, db);
@@ -333,7 +335,7 @@ for (const backend of ['native', 'wasm'] as const) {
                 path.join(directory, 'bm25-index.db'),
                 'readwrite',
                 () => assert.fail('cleanup'),
-                { forceWasm: backend === 'wasm' }
+                { platform: 'win32', arch: backend === 'wasm' ? 'arm64' : 'x64' }
             );
             write.close();
             await owner.initialize();
@@ -356,7 +358,8 @@ for (const backend of ['native', 'wasm'] as const) {
                     'readwrite',
                     (cleanup) => retained.push(cleanup),
                     {
-                        forceWasm: backend === 'wasm',
+                        platform: 'win32',
+                        arch: backend === 'wasm' ? 'arm64' : 'x64',
                         wrapDriver(driver) {
                             const exec = driver.exec.bind(driver);
                             driver.exec = (sql) => {
@@ -386,7 +389,8 @@ test('R1-F7 native creation rechecks inside write transaction after gated compet
             'readwrite',
             () => assert.fail('cleanup'),
             {
-                forceWasm: false,
+                platform: 'win32',
+                arch: 'x64',
                 wrapDriver(driver) {
                     const exec = driver.exec.bind(driver);
                     driver.exec = (sql) => {

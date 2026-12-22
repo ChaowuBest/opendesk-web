@@ -200,15 +200,35 @@ export function arkDataFixture(options: { directory?: string } = {}) {
         closeResultSet: () => {},
         clock: { now: () => Date.now() }
     };
+    function sqliteParams(params: unknown[]) {
+        return params.map((value) =>
+            value instanceof Float32Array ? Buffer.from(value.buffer, value.byteOffset, value.byteLength) : value
+        );
+    }
+
     function connect(name: string, readonly = false) {
         const db = new Sqlite(path.join(databaseDirectory, name), { readonly });
         connections.add(db);
         if (!readonly) db.pragma('journal_mode = WAL');
         db.pragma('foreign_keys = OFF');
+        // SQLite stores the fixture vectors. The ArkData SDK supplies the distance operator on device.
+        db.function('fixture_cosine_distance', (left: Buffer, right: Buffer) => {
+            let dot = 0;
+            let leftNorm = 0;
+            let rightNorm = 0;
+            for (let offset = 0; offset < left.length; offset += 4) {
+                const a = left.readFloatLE(offset);
+                const b = right.readFloatLE(offset);
+                dot += a * b;
+                leftNorm += a * a;
+                rightNorm += b * b;
+            }
+            return 1 - dot / Math.sqrt(leftNorm * rightNorm);
+        });
         return db;
     }
     function resultSet(db: any, sql: string, params: any[], objectTransaction = false) {
-        const statement = db.prepare(sql);
+        const statement = db.prepare(sql.replace(/repr <=> \?/g, 'fixture_cosine_distance(repr, ?)'));
         // OpenHarmony StepResultSet rejects statements for which sqlite3_stmt_readonly is false.
         // Opt in when reproducing that SDK boundary; better-sqlite3 .all() alone permits these PRAGMAs.
         if (objectTransaction && control.transactionQueriesMustBeReadonly && !statement.readonly) {
@@ -225,7 +245,7 @@ export function arkDataFixture(options: { directory?: string } = {}) {
                 close: () => control.closeResultSet()
             };
         }
-        const rows = statement.all(...params);
+        const rows = statement.all(...sqliteParams(params));
         const columns = statement.columns().map((column: any) => column.name);
         let cursor = -1;
         return {
@@ -251,10 +271,10 @@ export function arkDataFixture(options: { directory?: string } = {}) {
             return {
                 close: async () => {
                     calls.push({ operation: 'close' });
-                    await control.before('close');
+                    await control.before('close', config);
                     close(db);
                 },
-                executeSync: (sql: string, params: any[] = []) => db.prepare(sql).run(...params),
+                executeSync: (sql: string, params: any[] = []) => db.prepare(sql).run(...sqliteParams(params)),
                 querySqlSync: (sql: string) => resultSet(db, sql, []),
                 querySql: async (sql: string, params: any[]) => {
                     calls.push({ operation: 'legacy-query', sql, params });
@@ -262,7 +282,9 @@ export function arkDataFixture(options: { directory?: string } = {}) {
                     return resultSet(db, sql, params);
                 },
                 execute: async (sql: string, paramsOrTx: any, params?: any[]) =>
-                    db.prepare(sql).run(...(typeof paramsOrTx === 'number' ? (params ?? []) : (paramsOrTx ?? []))),
+                    db
+                        .prepare(sql)
+                        .run(...sqliteParams(typeof paramsOrTx === 'number' ? (params ?? []) : (paramsOrTx ?? []))),
                 beginTrans: async () => {
                     db.exec('BEGIN');
                     return 1;
@@ -289,7 +311,7 @@ export function arkDataFixture(options: { directory?: string } = {}) {
                         execute: async (sql: string, params: any[] = []) => {
                             calls.push({ operation: 'execute', sql, params });
                             await control.before('execute', sql);
-                            tx.prepare(sql).run(...params);
+                            tx.prepare(sql).run(...sqliteParams(params));
                         },
                         commit: async () => {
                             calls.push({ operation: 'commit' });

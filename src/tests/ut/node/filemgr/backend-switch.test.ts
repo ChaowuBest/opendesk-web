@@ -6,23 +6,16 @@ import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { lancedbNativeAvailable } from '../../../../main/services/storage/lance-maintenance-core.js';
+import { selectStorageBackend } from '../../../../main/services/storage/platform.js';
 
 const backend = process.env.FILEMGR_SWITCH_TEST_BACKEND;
 if (backend) {
-    // Each restart gets a fresh module cache. Simulate the missing native package,
-    // letting the production storage factories choose their fallback normally.
-    const require = createRequire(import.meta.url);
-    const moduleLoader = require('node:module');
-    const originalLoad = moduleLoader._load;
-    moduleLoader._load = function (id: string, ...args: any[]) {
-        if (backend === 'wasm' && id === 'better-sqlite3') {
-            const error = Object.assign(new Error("Cannot find module 'better-sqlite3'"), {
-                code: 'MODULE_NOT_FOUND'
-            });
-            throw error;
-        }
-        return originalLoad.call(this, id, ...args);
-    };
+    // Simulate the OpenDesk process architecture while using the host's WASM dependencies.
+    if (backend === 'wasm') {
+        Object.defineProperty(process, 'platform', { value: 'win32' });
+        Object.defineProperty(process, 'arch', { value: 'arm64' });
+    }
     const profile = process.env.OPENDESK_CONFIG_DIRECTORY!;
     const root = path.join(profile, 'files');
     const appDir = path.join(profile, 'filemgr');
@@ -61,7 +54,10 @@ if (backend) {
     const { default: FileManagerWorker } = await import('../../../../main/applications/filemgr/worker.js');
     const worker = new FileManagerWorker('com.test.filemgr', appDir);
     worker.config = { entries: [{ root, include_patterns: ['**/*'], exclude_patterns: [] }] };
-    worker.callApp = async () => undefined;
+    let upgrades = 0;
+    worker.callApp = async (method, event) => {
+        if (method === 'publishStatusChanged' && event.reason === 'index-upgrade-started') upgrades++;
+    };
     try {
         await worker.initialize();
         await worker.taskQueue.onIdle();
@@ -74,7 +70,11 @@ if (backend) {
             await worker.embeddingConfigChanged();
             await worker.taskQueue.onIdle();
         }
+        const upgrade = (await worker.getFileSystemStatus()).upgrade;
+        assert.equal(upgrade, null, 'startup and configuration changes must finish without a rebuild prompt');
         assert.equal(worker.storage.mode, 'full');
+        const selected = backend === 'wasm' ? 'wasm' : 'lancedb';
+        assert.deepEqual(worker.storage.storage.getSemanticBackends(), { vector: selected, chunk: selected });
         const rows = await worker.storage.storage.search([
             { indexer: 'BaseIndexer', field: 'type', operator: '=', value: 'file' }
         ]);
@@ -94,15 +94,16 @@ if (backend) {
             )
         );
         console.log(
-            'RESULT ' + JSON.stringify({ embeddedFiles, generation: worker.storage.scannerState.embedding_generation })
+            'RESULT ' + JSON.stringify({ embeddedFiles, upgrades, generation: worker.storage.scannerState.embedding_generation })
         );
     } finally {
         await worker.finalize();
-        moduleLoader._load = originalLoad;
     }
+    if (backend === 'native') await seedLegacyVectors(appDir, dimension);
     process.exit(0);
 } else {
     const require = createRequire(import.meta.url);
+    const native = { skip: selectStorageBackend('vector') !== 'lancedb' || !lancedbNativeAvailable() };
     function withFixture(
         run: (profile: string, restart: (backend: string, options?: Record<string, string | number>) => any) => void
     ) {
@@ -142,89 +143,158 @@ if (backend) {
             fs.rmSync(profile, { recursive: true, force: true });
         }
     }
-    test('unchanged model: actual backend changes preserve inactive base and invalidate semantics only once', () => {
-        withFixture((profile, restart) => {
-            const first = restart('native');
-            const dbDir = path.join(profile, 'filemgr', 'storage');
-            const nativePath = path.join(dbDir, 'base-index.db');
-            const nativeBefore = fs.readFileSync(nativePath);
-            const statePath = path.join(profile, 'filemgr', 'scanner_state.json');
-            const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-            state.roots[path.join(profile, 'files')].last_full_scan = Date.now() + 86_400_000;
-            state.embedded_migrated = true;
-            state._migratedRefCount = true;
-            fs.writeFileSync(statePath, JSON.stringify(state));
-            assert.equal(restart('wasm').generation, first.generation + 1);
-            assert.ok(fs.existsSync(path.join(dbDir, 'base-index.wasm.db')));
-            assert.deepEqual(fs.readFileSync(nativePath), nativeBefore);
-            assert.equal(restart('wasm').embeddedFiles, 0);
-            assert.deepEqual(fs.readFileSync(nativePath), nativeBefore);
-            assert.equal(restart('native').embeddedFiles, 2);
-            assert.equal(restart('native').embeddedFiles, 0);
-        });
-    });
-    for (const backend of ['native', 'wasm']) {
-        test(`${backend}: old JSON and old table upgrade without repeat embedding`, () => {
+    test(
+        'unchanged model: actual backend changes preserve inactive base and invalidate semantics only once',
+        native,
+        () => {
             withFixture((profile, restart) => {
-                assert.equal(restart(backend).generation, 0);
+                const first = restart('lancedb');
+                assert.equal(first.upgrades, 0);
+                const dbDir = path.join(profile, 'filemgr', 'storage');
+                const nativePath = path.join(dbDir, 'base-index.db');
+                const nativeBefore = fs.readFileSync(nativePath);
                 const statePath = path.join(profile, 'filemgr', 'scanner_state.json');
                 const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-                delete state.embedding_generation;
+                state.roots[path.join(profile, 'files')].last_full_scan = Date.now() + 86_400_000;
+                state.embedded_migrated = true;
+                state._migratedRefCount = true;
                 fs.writeFileSync(statePath, JSON.stringify(state));
-                const dbPath = path.join(
-                    profile,
-                    'filemgr',
-                    'storage',
-                    backend === 'native' ? 'base-index.db' : 'base-index.wasm.db'
-                );
-                const db =
-                    backend === 'native'
-                        ? new (require('better-sqlite3'))(dbPath)
-                        : new (require('node-sqlite3-wasm').Database)(dbPath);
-                const execute = (sql: string) => (backend === 'native' ? db.exec(sql) : db.run(sql));
-                execute('DROP INDEX IF EXISTS idx_base_embedding_generation');
-                execute('ALTER TABLE base_index DROP COLUMN embedding_generation');
-                db.close();
-                const upgraded = restart(backend);
-                assert.equal(upgraded.generation, 0);
-                assert.equal(upgraded.embeddedFiles, 0);
-            });
-        });
-        const other = backend === 'native' ? 'wasm' : 'native';
-        for (const dimension of [2, 3]) {
-            test(`${backend} → ${other} changes model while closed → ${backend}, dimensions=${dimension}`, () => {
-                withFixture((_profile, restart) => {
-                    const first = restart(backend);
-                    const changed = restart(other, { MODEL: 'model-b', DIM: dimension });
-                    assert.ok(changed.generation > first.generation);
-                    assert.equal(restart(backend, { MODEL: 'model-b', DIM: dimension }).embeddedFiles, 2);
-                    assert.equal(restart(backend, { MODEL: 'model-b', DIM: dimension }).embeddedFiles, 0);
-                });
+                assert.equal(restart('wasm').generation, first.generation + 1);
+                assert.ok(fs.existsSync(path.join(dbDir, 'base-index.wasm.db')));
+                assert.deepEqual(fs.readFileSync(nativePath), nativeBefore);
+                assert.equal(restart('wasm').embeddedFiles, 0);
+                assert.deepEqual(fs.readFileSync(nativePath), nativeBefore);
+                assert.equal(restart('lancedb').embeddedFiles, 2);
+                assert.equal(restart('lancedb').embeddedFiles, 0);
             });
         }
-        test(`${backend} changes model online without switching backend and resumes the real scanner`, () => {
-            withFixture((_profile, restart) => {
-                const first = restart(backend);
-                const changed = restart(backend, { ONLINE_MODEL: 'model-b', ONLINE_DIM: 3 });
-                assert.ok(changed.generation > first.generation);
-                assert.equal(changed.embeddedFiles, 2);
-                assert.equal(restart(backend, { MODEL: 'model-b', DIM: 3 }).embeddedFiles, 0);
-            });
-        });
-        test(`${backend} → ${other} changes model online → ${backend} does not reuse stale surviving vectors`, () => {
-            withFixture((profile, restart) => {
-                restart(backend);
-                const suffix = backend === 'native' ? '.db' : '.wasm.db';
-                const basePath = path.join(profile, 'filemgr', 'storage', 'base-index' + suffix);
-                const untouched = fs.readFileSync(basePath);
-                const changed = restart(other, { ONLINE_MODEL: 'model-b' });
-                assert.ok(changed.generation > 0);
-                assert.deepEqual(fs.readFileSync(basePath), untouched, 'inactive base must not be opened or edited');
-                // A reset owns both semantic backend files; the inactive base stays untouched.
-                assert.equal(fs.existsSync(path.join(profile, 'filemgr', 'storage', 'vector-index' + suffix)), false);
-                assert.equal(restart(backend, { MODEL: 'model-b' }).embeddedFiles, 2);
-                assert.equal(restart(backend, { MODEL: 'model-b' }).embeddedFiles, 0);
-            });
-        });
+    );
+    for (const backend of ['lancedb', 'wasm']) {
+        test(
+            `${backend}: old JSON and old table upgrade without repeat embedding`,
+            backend === 'lancedb' ? native : {},
+            () => {
+                withFixture((profile, restart) => {
+                    restart(backend);
+                    const statePath = path.join(profile, 'filemgr', 'scanner_state.json');
+                    const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+                    delete state.embedding_generation;
+                    fs.writeFileSync(statePath, JSON.stringify(state));
+                    const dbPath = path.join(
+                        profile,
+                        'filemgr',
+                        'storage',
+                        backend === 'lancedb' ? 'base-index.db' : 'base-index.wasm.db'
+                    );
+                    const db =
+                        backend === 'lancedb'
+                            ? new (require('better-sqlite3'))(dbPath)
+                            : new (require('node-sqlite3-wasm').Database)(dbPath);
+                    const execute = (sql: string) => (backend === 'lancedb' ? db.exec(sql) : db.run(sql));
+                    execute('DROP INDEX IF EXISTS idx_base_embedding_generation');
+                    execute('ALTER TABLE base_index DROP COLUMN embedding_generation');
+                    db.close();
+                    const upgraded = restart(backend);
+                    assert.equal(upgraded.generation, 0);
+                    assert.equal(upgraded.embeddedFiles, 0);
+                });
+            }
+        );
+        const other = backend === 'lancedb' ? 'wasm' : 'lancedb';
+        for (const dimension of [2, 3]) {
+            test(
+                `${backend} → ${other} changes model while closed → ${backend}, dimensions=${dimension}`,
+                native,
+                () => {
+                    withFixture((_profile, restart) => {
+                        const first = restart(backend);
+                        const changed = restart(other, { MODEL: 'model-b', DIM: dimension });
+                        assert.ok(changed.generation > first.generation);
+                        assert.equal(restart(backend, { MODEL: 'model-b', DIM: dimension }).embeddedFiles, 2);
+                        assert.equal(restart(backend, { MODEL: 'model-b', DIM: dimension }).embeddedFiles, 0);
+                    });
+                }
+            );
+        }
+        test(
+            `${backend} changes model online without switching backend and resumes the real scanner`,
+            backend === 'lancedb' ? native : {},
+            () => {
+                withFixture((_profile, restart) => {
+                    const first = restart(backend);
+                    const changed = restart(backend, { ONLINE_MODEL: 'model-b', ONLINE_DIM: 3 });
+                    assert.ok(changed.generation > first.generation);
+                    assert.equal(changed.embeddedFiles, 2);
+                    assert.equal(restart(backend, { MODEL: 'model-b', DIM: 3 }).embeddedFiles, 0);
+                });
+            }
+        );
+        test(
+            `${backend} → ${other} changes model online → ${backend} does not reuse stale surviving vectors`,
+            native,
+            () => {
+                withFixture((profile, restart) => {
+                    restart(backend);
+                    const baseSuffix = backend === 'lancedb' ? '.db' : '.wasm.db';
+                    const vectorSuffix = backend === 'lancedb' ? '.db.lancedb' : '.wasm.db';
+                    const basePath = path.join(profile, 'filemgr', 'storage', 'base-index' + baseSuffix);
+                    const untouched = fs.readFileSync(basePath);
+                    const changed = restart(other, { ONLINE_MODEL: 'model-b' });
+                    assert.ok(changed.generation > 0);
+                    assert.deepEqual(
+                        fs.readFileSync(basePath),
+                        untouched,
+                        'inactive base must not be opened or edited'
+                    );
+                    // A reset owns both semantic backend files; the inactive base stays untouched.
+                    assert.equal(
+                        fs.existsSync(path.join(profile, 'filemgr', 'storage', 'vector-index' + vectorSuffix)),
+                        false
+                    );
+                    assert.equal(restart(backend, { MODEL: 'model-b' }).embeddedFiles, 2);
+                    assert.equal(restart(backend, { MODEL: 'model-b' }).embeddedFiles, 0);
+                });
+            }
+        );
     }
+}
+
+async function seedLegacyVectors(appDir: string, dimension: number) {
+    const { getLanceSdk, lanceDirOf } = await import('../../../../main/services/storage/lance-maintenance-core.js');
+    const { VectorIndexDB } = await import('../../../../main/services/storage/vector-index-db.js');
+    const { ChunkIndexDB } = await import('../../../../main/services/storage/chunk-index-db.js');
+    for (const target of ['vector', 'chunk']) {
+        const file = path.join(appDir, 'storage', target + '-index.db');
+        const directory = lanceDirOf(file);
+        const connection = await getLanceSdk().connect(directory);
+        const table = await connection.openTable(target === 'vector' ? 'vectors' : 'chunks');
+        try {
+            const rows = (await table.query().toArray()).map((row) => ({
+                ...row.toJSON(),
+                repr: Array.from(row.repr)
+            }));
+            if (target === 'vector') {
+                const legacy = new VectorIndexDB(file, dimension);
+                try {
+                    await legacy.upsertMany(rows as any);
+                } finally {
+                    await legacy.close();
+                }
+            } else {
+                const legacy = new ChunkIndexDB(file, dimension);
+                try {
+                    await legacy.insertMany(rows as any);
+                } finally {
+                    await legacy.close();
+                }
+            }
+        } finally {
+            table.close();
+            connection.close();
+        }
+        fs.rmSync(directory, { recursive: true });
+    }
+    const statePath = path.join(appDir, 'scanner_state.json');
+    const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    fs.writeFileSync(statePath, JSON.stringify({ ...state, vector_backend: 'native', chunk_backend: 'native' }));
 }

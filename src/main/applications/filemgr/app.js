@@ -40,6 +40,7 @@ function reasonLabel(reason) {
     const map = {
         base_init_failed: '存储初始化失败',
         manual_reset: '手动重置',
+        index_recovery: t('filemgr.rebuild.index_recovery'),
         open_full_failed: '索引文件损坏',
         embedding_config_changed: '嵌入配置变更'
     };
@@ -201,6 +202,19 @@ class FileMgrApplication extends BaseApplication {
                     return t('filemgr.alert.dim_unsupported');
                 case 'embedding_unavailable':
                     return t('filemgr.alert.embedding_unavailable');
+                case 'semantic_storage_unavailable':
+                case 'index_recovery_wait':
+                case 'upgrade_copying':
+                case 'upgrade_rebuild':
+                case 'upgrade_rebuild_source':
+                case 'upgrade_rebuild_space':
+                case 'upgrade_rebuild_model':
+                case 'upgrade_retry':
+                case 'upgrade_space':
+                case 'write_disk_full':
+                case 'maintenance_disk_full':
+                case 'finishing_maintenance':
+                    return t('filemgr.alert.' + alert.code, alert.data);
                 case 'semantic_capacity_limited':
                     return t('filemgr.alert.semantic_capacity_limited');
                 case 'worker_init_failed':

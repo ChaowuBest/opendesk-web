@@ -1191,6 +1191,41 @@ export const enUs: Record<string, string> = {
         'The current embedding model does not support 1024 dimensions. Choose another model.',
     'filemgr.alert.semantic_capacity_limited':
         'Semantic indexing has reached the current device limit. New files will still be recorded, and existing semantic results remain searchable.',
+    'filemgr.alert.write_disk_full':
+        "Not enough free space. New files can't be added to smart search for now; existing results are still searchable. Free up about ${gb} GB to resume.",
+    'filemgr.alert.maintenance_disk_full':
+        'Not enough free space to keep search fast. Free up about ${gb} GB to restore it.',
+    'filemgr.alert.finishing_maintenance': 'Finishing index maintenance',
+    'filemgr.rebuild.index_recovery': 'Index recovery',
+    'filemgr.alert.semantic_storage_unavailable':
+        'Semantic indexing is temporarily unavailable. Filename search is available.',
+    'filemgr.alert.index_recovery_wait':
+        'Index files are temporarily unavailable. Recovery will retry on the next scan.',
+    'filemgr.alert.upgrade_copying': 'Keep OpenDesk open until the upgrade finishes.',
+    'filemgr.alert.upgrade_retry':
+        'Index upgrade failed. Retry the upgrade or rebuild the semantic index from your files.',
+    'filemgr.alert.upgrade_space':
+        'The upgrade needs about ${required} GB. There is ${available} GB available. Free up about ${gb} GB and retry.',
+    'filemgr.alert.upgrade_rebuild':
+        'Existing search data cannot be upgraded. Select Rebuild index in the file manager.',
+    'filemgr.upgrade.status.copying': 'Upgrading index',
+    'filemgr.upgrade.status.space': 'Upgrade paused due to low disk space',
+    'filemgr.upgrade.status.retry': 'Index upgrade failed',
+    'filemgr.upgrade.status.rebuild': 'Rebuild from original files',
+    'filemgr.alert.upgrade_rebuild_source':
+        'A scan directory is unavailable. Restore access to the directory and rebuild the index.',
+    'filemgr.alert.upgrade_rebuild_space':
+        'There is insufficient space to write the new index. Free up space and rebuild.',
+    'filemgr.alert.upgrade_rebuild_model':
+        'The embedding model is unavailable. Restore the model and rebuild the index.',
+    'filemgr.upgrade.retry': 'Retry upgrade',
+    'filemgr.upgrade.rebuild': 'Rebuild semantic index',
+    'filemgr.upgrade.recoveryHint': 'Retry the upgrade or rebuild the semantic index from your files.',
+    'filemgr.upgrade.rebuildDialog.title': 'Rebuild semantic index?',
+    'filemgr.upgrade.rebuildDialog.message':
+        'OpenDesk will clear the old smart search data. Your files and folder settings will be kept. Smart search results will gradually return.',
+    'filemgr.upgrade.rebuildDialog.cancel': 'Cancel',
+    'filemgr.upgrade.search': 'Search will resume after the index upgrade. Check progress in the file manager.',
     'filemgr.alert.worker_init_failed': 'FileMgr failed to start: ${reason}',
 
     // DateTime

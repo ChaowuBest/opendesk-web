@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 
+// prettier-ignore
 test(
     'CLI entry isolates noninteractive routes and handles interactive shutdown',
     { timeout: 120000 },
@@ -179,3 +180,201 @@ globalThis.fetch=async()=>{throw Error('isolated external request blocked');};
         }
     }
 );
+
+test('ordinary CLI sessions start with file indexing disabled', { timeout: 150000 }, async (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opendesk-cli-filemgr-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const source = path.resolve('src/main/cli.ts');
+    const moduleUrl = (file: string) => new URL(file, import.meta.url).href;
+    const preload =
+        'data:text/javascript,' +
+        encodeURIComponent(`
+import fs from 'node:fs';
+import { isMainThread, workerData } from 'node:worker_threads';
+
+const record = (key, value) => fs.appendFileSync(process.env.CLI_FILEMGR_EVENTS,
+    JSON.stringify([key, value]) + '\\n');
+globalThis.fetch = async () => { throw Error('isolated external request blocked'); };
+if (isMainThread) {
+    const { ApplicationRegistry } = await import(${JSON.stringify(moduleUrl('../../../../main/applications/registry.ts'))});
+    const { OpenDeskTUI } = await import(${JSON.stringify(moduleUrl('../../../../main/tui/entry.ts'))});
+    const { HeadlessRunner } = await import(${JSON.stringify(moduleUrl('../../../../main/tui/headless.ts'))});
+    const start = OpenDeskTUI.prototype.start;
+    OpenDeskTUI.prototype.start = function (...args) {
+        record('route', 'tui');
+        return start.apply(this, args);
+    };
+    OpenDeskTUI.prototype.executeCommand = () => { record('route', 'command'); };
+    OpenDeskTUI.prototype.resumeTask = () => { record('route', 'resume'); };
+    HeadlessRunner.prototype.execute = () => { record('route', 'headless'); };
+    const ensureFullyLoaded = ApplicationRegistry.ensureFullyLoaded;
+    ApplicationRegistry.ensureFullyLoaded = async function () {
+        await ensureFullyLoaded.call(this);
+        const filemgr = this.getApplication('filemgr');
+        const [toolset] = await filemgr.getToolsets();
+        record('tools', [...toolset.getTools().keys()]);
+        if (process.env.CLI_CHECK_INTERACTIVE) {
+            void (async () => {
+                const file = process.env.OPENDESK_CONFIG_DIRECTORY + '/workspace-note-completion.txt';
+                const written = await toolset.callTool('writeFile', { path: file, content: 'cli file tools work' });
+                const read = await toolset.callTool('readFile', { file_path: file });
+                record('file-tools', [written.status, read.status, String(read.result).includes('cli file tools work')]);
+            })().catch((error) => record('file-tools-error', String(error)));
+        }
+    };
+} else {
+    const { default: FileManagerWorker } = await import(${JSON.stringify(moduleUrl('../../../../main/applications/filemgr/worker.js'))});
+    const { FSStorage } = await import(${JSON.stringify(moduleUrl('../../../../main/applications/filemgr/storage.js'))});
+    record('snapshot', workerData.disabledFeatures);
+    const observe = (prototype, method, event) => {
+        const original = prototype[method];
+        prototype[method] = async function (...args) {
+            record(event, this._filesystemFeatureDisabled);
+            return original.apply(this, args);
+        };
+    };
+    const configure = FileManagerWorker.prototype.applicationConfigChanged;
+    FileManagerWorker.prototype.applicationConfigChanged = async function (config) {
+        await configure.call(this, config);
+        record('directories', config.entries?.map((entry) => entry.root));
+    };
+    observe(FileManagerWorker.prototype, 'initialize', 'initialize');
+    observe(FileManagerWorker.prototype, '_acquireScanLock', 'scan-lock');
+    observe(FSStorage.prototype, 'initialize', 'open');
+    observe(FSStorage.prototype, 'initializeReadonly', 'open-readonly');
+}
+`);
+    const routes = [
+        { args: [], route: 'tui' },
+        { args: ['-c', 'synthetic'], route: 'command' },
+        { args: ['--headless', '-c', 'synthetic'], route: 'headless' },
+        { args: ['--resume', 'synthetic'], route: 'resume' }
+    ];
+    for (const { args, route } of routes) {
+        const profile = path.join(root, route);
+        fs.mkdirSync(profile);
+        const interactive = route === 'tui';
+        const scanRoot = path.join(profile, 'scan-me');
+        fs.mkdirSync(scanRoot);
+        fs.writeFileSync(
+            path.join(profile, 'setting.json'),
+            JSON.stringify({
+                providers: [{ name: 'synthetic', base_url: 'http://127.0.0.1:1', api_key: 'synthetic' }],
+                models: [{ alias: 'B', provider_name: 'synthetic', model_name: 'B' }],
+                default_model: 'B',
+                applications: { filemgr: { entries: interactive ? [] : [{ root: scanRoot }] } }
+            })
+        );
+        const events = path.join(profile, 'events.jsonl');
+        const child = createRequire(import.meta.url)('node-pty').spawn(
+            process.execPath,
+            ['--import', 'tsx', '--import', preload, source, '--workspace', profile, '--language', 'en-US', ...args],
+            {
+                cwd: process.cwd(),
+                env: {
+                    ...process.env,
+                    OPENDESK_CONFIG_DIRECTORY: profile,
+                    OPENDDESK_CONFIG_DIRECTORY: '',
+                    CLI_FILEMGR_EVENTS: events,
+                    CLI_CHECK_INTERACTIVE: interactive ? '1' : ''
+                },
+                cols: 100,
+                rows: 30,
+                name: 'xterm-256color'
+            }
+        );
+        let output = '';
+        child.onData((data: string) => {
+            output = (output + data.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')).slice(-8000);
+        });
+        const exited = new Promise((resolve) => child.onExit(resolve));
+        const readEvents = (): Array<[string, unknown]> =>
+            fs.existsSync(events)
+                ? fs
+                      .readFileSync(events, 'utf8')
+                      .trim()
+                      .split('\n')
+                      .filter(Boolean)
+                      .map((line) => JSON.parse(line))
+                : [];
+        const waitFor = async (condition: () => boolean, description: string, timeout = 30000) => {
+            const deadline = performance.now() + timeout;
+            while (!condition()) {
+                assert.ok(
+                    performance.now() < deadline,
+                    description + '\n' + JSON.stringify(readEvents()) + '\n' + output
+                );
+                await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+        };
+        const press = async (keys: string) => {
+            child.write(keys);
+            await new Promise((resolve) => setTimeout(resolve, 120));
+        };
+        const hasEvent = (event: string, value?: unknown) =>
+            readEvents().some(
+                ([key, recorded]) =>
+                    key === event && (value === undefined || JSON.stringify(recorded) === JSON.stringify(value))
+            );
+        try {
+            await waitFor(() => hasEvent('route', route) && hasEvent('initialize') && hasEvent('tools'), route);
+            if (interactive) {
+                await waitFor(
+                    () => hasEvent('file-tools', ['success', 'success', true]),
+                    'read and write via CLI tools'
+                );
+                child.write('@workspace-note');
+                await waitFor(() => output.includes('workspace-note-completion.txt'), 'workspace @ completion');
+                await press('\x1b');
+                await press('\x15');
+                await press('/config ');
+                await press('\r');
+                await waitFor(() => output.includes('File Scan Config'), 'config menu');
+                for (let index = 0; index < 24 && !/→\s*📦\s*File Scan Config/.test(output); index++) {
+                    await press('\x1b[B');
+                }
+                assert.match(output, /→\s*📦\s*File Scan Config/);
+                child.write('\r');
+                await waitFor(() => output.includes('+ Add New Directory'), 'file scan settings');
+                child.write('\r');
+                await waitFor(() => output.includes('Enter directory path to scan'), 'directory input');
+                await press('\x05');
+                await press('\x15');
+                await press(scanRoot);
+                await press('\r');
+                await waitFor(() => hasEvent('directories', [scanRoot]), 'worker applied saved scan directory');
+                const settings = JSON.parse(fs.readFileSync(path.join(profile, 'setting.json'), 'utf8'));
+                assert.deepEqual(
+                    settings.applications.filemgr.entries.map(({ root }: { root: string }) => root),
+                    [scanRoot]
+                );
+                await press('\x1b');
+                await press('\x1b');
+                await press('/fs-status ');
+                await press('\r');
+                await waitFor(() => /状态:.*Disabled/.test(output), '/fs-status displays disabled');
+            }
+            const observed = readEvents();
+            assert.deepEqual(
+                observed.filter(([event]) => event === 'snapshot'),
+                [['snapshot', ['filesystem']]]
+            );
+            assert.deepEqual(
+                observed.filter(([event]) => event === 'initialize'),
+                [['initialize', true]]
+            );
+            assert.deepEqual(
+                observed.filter(([event]) => ['scan-lock', 'open', 'open-readonly'].includes(event)),
+                []
+            );
+            const tools = observed.find(([event]) => event === 'tools')?.[1] as string[];
+            assert.ok(tools.includes('readFile') && tools.includes('writeFile'), JSON.stringify(tools));
+            assert.ok(!tools.includes('semanticSearch'));
+        } finally {
+            child.kill('SIGTERM');
+            const timer = setTimeout(() => child.kill('SIGKILL'), 2000);
+            await exited;
+            clearTimeout(timer);
+        }
+    }
+});

@@ -517,7 +517,7 @@ export class VectorIndexDB implements IVectorIndexDB {
 
     async dropStorage(): Promise<void> {
         this.close();
-        removeSqliteStoreFiles(this.dbPath);
+        await removeSqliteStoreFiles(this.dbPath);
         this.isInitialized = false;
     }
 
@@ -550,3 +550,19 @@ export class VectorIndexDB implements IVectorIndexDB {
 }
 
 export default VectorIndexDB;
+
+/** A readonly migration cursor. The caller owns the SQLite connection and read transaction. */
+export function* readVectorBatches(db: DatabaseType.Database, size: number): Generator<VectorIndexRecord[]> {
+    const sql = `SELECT m.vector_id, m.item_id, m.item_type, v.repr FROM vector_index_meta m
+        CROSS JOIN vector_index_vec v WHERE v.vector_id = m.vector_id ORDER BY m.vector_id`;
+    const cursor = db.prepare(sql).iterate() as Iterable<Omit<VectorIndexRecord, 'repr'> & { repr: Buffer }>;
+    let batch: VectorIndexRecord[] = [];
+    for (const row of cursor) {
+        batch.push({ ...row, repr: new Float32Array(Uint8Array.from(row.repr).buffer) });
+        if (batch.length === size) {
+            yield batch;
+            batch = [];
+        }
+    }
+    if (batch.length) yield batch;
+}

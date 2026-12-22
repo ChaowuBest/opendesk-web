@@ -8,6 +8,7 @@ import {
     lancedbNativeAvailable,
     lanceDirOf,
     type CompactionStageOpts,
+    type MaintenanceMode,
     type TableMaintenanceApi
 } from '../../../../../main/services/storage/lance-maintenance-core.js';
 import { VectorIndexDBLancedb } from '../../../../../main/services/storage/vector-index-db-lancedb.js';
@@ -43,10 +44,11 @@ const chunkRecord = (pk: number, item: number, seed: number, text: string) => ({
 interface BackendInternals {
     core: {
         maintenanceApi(): TableMaintenanceApi;
-        executeMaintenance(): Promise<unknown>;
+        executeMaintenance(mode: MaintenanceMode): Promise<unknown>;
+        clearTail(): Promise<void>;
         getTable(): unknown;
         lastMaintenanceAborted: boolean;
-        estimateMaintenanceNeed(force?: boolean): Promise<unknown>;
+        estimateMaintenanceNeed(mode?: MaintenanceMode, force?: boolean): Promise<unknown>;
     };
 }
 const internals = (db: unknown): BackendInternals => db as BackendInternals;
@@ -74,8 +76,8 @@ function instrumentEngineCalls(db: unknown): {
     const calls: EngineCall[] = [];
     let maintenanceWorkEnd = 0;
     const executeMaintenance = core.executeMaintenance.bind(core);
-    core.executeMaintenance = async () => {
-        const result = await executeMaintenance();
+    core.executeMaintenance = async (mode) => {
+        const result = await executeMaintenance(mode);
         maintenanceWorkEnd = performance.now();
         return result;
     };
@@ -406,18 +408,20 @@ test(
             await fillSmallFragments(db, (i) => [vectorRecord(i, i), vectorRecord(100 + i, 100 + i)]);
             const engine = instrumentEngineCalls(db);
             const tail = engine.holdFirst('compactFiles', (caller) => caller === 'clear');
+            // 队列在 clearTail 返回时释放，外层 clear() 的回调可能晚于下一次维护。
+            const core = internals(db).core;
+            const clearTail = core.clearTail.bind(core);
+            let cleanupEnd = 0;
+            core.clearTail = async () => {
+                await clearTail();
+                cleanupEnd = performance.now();
+            };
             const clearing = db.clear();
             await tail.entered; // 收尾停在合并里
             const maintenance = db.triggerMaintenance(); // 必须排在收尾后面
             tail.release();
-            let cleanupEnd = 0;
-            const [result, cleared] = await Promise.all([
-                maintenance,
-                clearing.then((n) => {
-                    cleanupEnd = performance.now();
-                    return n;
-                })
-            ]);
+            const [result, cleared] = await Promise.all([maintenance, clearing]);
+            assert.ok(cleanupEnd > 0, 'clear cleanup never finished');
             assert.equal(cleared, 40);
             assert.equal(result.error, null);
             assert.equal(await db.count(), 0);

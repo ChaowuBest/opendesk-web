@@ -371,7 +371,7 @@ export class VectorIndexDBHm implements IVectorIndexDB {
 
     async dropStorage(): Promise<void> {
         this.close();
-        removeSqliteStoreFiles(this.dbPath);
+        await removeSqliteStoreFiles(this.dbPath);
     }
 
     getDimension(): number {

@@ -411,7 +411,7 @@ export class TagIndexDBHm implements ITagIndexDB {
 
     async dropStorage(): Promise<void> {
         this.close();
-        removeSqliteStoreFiles(this.dbPath);
+        await removeSqliteStoreFiles(this.dbPath);
     }
 }
 

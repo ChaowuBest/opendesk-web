@@ -1534,39 +1534,6 @@ const initializeScreenAdaption = () => {
     }
 };
 
-const ARKDATA_PROBE_TIMEOUT_MS = 5000;
-
-async function probeArkdataAvailability(): Promise<void> {
-    if ((process.platform as string) !== 'openharmony') {
-        process.env.ARKDATA_AVAILABLE = '0';
-        return;
-    }
-    try {
-        const available = await withTimeout(
-            resolveNativeBridge()
-                .getDatabaseKit()
-                .then((kit) => kit.available()),
-            ARKDATA_PROBE_TIMEOUT_MS,
-            'ArkData availability probe'
-        );
-        process.env.ARKDATA_AVAILABLE = available ? '1' : '0';
-        logger.info(`ArkData availability: ${process.env.ARKDATA_AVAILABLE}`);
-    } catch (error) {
-        process.env.ARKDATA_AVAILABLE = '0';
-        logger.warn('ArkData availability probe failed', error);
-    }
-}
-
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
-    });
-    return Promise.race([promise, timeout]).finally(() => {
-        if (timer) clearTimeout(timer);
-    });
-}
-
 async function startApplication(): Promise<void> {
     // 同步 --config-directory 到 Electron userData，使单例锁按 config 目录区分
     const configDir = getOpendeskDirectory();
@@ -1688,7 +1655,6 @@ async function startApplication(): Promise<void> {
         getDefaultModeId: () => _currentElectronModeId,
         getPermissionPromptProvider: () => electronPlatform.createPermissionPromptProvider(),
         getPreferredSystemLanguages: getPreferredSystemLanguagesForLocale,
-        beforeWorkerInit: () => probeArkdataAvailability(),
         onWorkerStarted: () => resolveRegistryWorkerReady(),
         onTelemetryFeatureChanged: syncTelemetryFeatureState,
         onAgentGateEvent: (channel: string, payload: object) => {
@@ -1839,8 +1805,6 @@ async function startApplication(): Promise<void> {
 
         kernelRuntime.initCoreHooks();
 
-        // Worker 会继承 ARKDATA_AVAILABLE，因此原生桥探测必须先于 Worker 和应用 Agent 初始化。
-        // Native Bridge IPC 已在 createWindow 前注册，此处只执行需要 ArkTS active context 的能力探测。
         await kernelRuntime.startWorker();
 
         // 插件 bootstrap 早于全局 worker 启动，技能内部 MCP server 的首次同步在此补齐

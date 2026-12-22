@@ -1160,6 +1160,33 @@ export const zhCn: Record<string, string> = {
     'filemgr.alert.embedding_unavailable': '嵌入模型不可用，请检查配置或稍后重试',
     'filemgr.alert.dim_unsupported': '当前嵌入模型不支持 1024 维度，请更换嵌入模型',
     'filemgr.alert.semantic_capacity_limited': '语义理解已达到当前设备上限。新文件会继续记录，已有语义结果仍可搜索。',
+    'filemgr.alert.write_disk_full':
+        '剩余空间不足，新文件暂时无法加入智能搜索，已有结果仍可搜索。清理出约 ${gb} GB 空间即可恢复。',
+    'filemgr.alert.maintenance_disk_full': '剩余空间不够，搜索速度暂时无法优化。清理出约 ${gb} GB 空间即可恢复。',
+    'filemgr.alert.finishing_maintenance': '正在完成索引维护',
+    'filemgr.rebuild.index_recovery': '索引恢复',
+    'filemgr.alert.semantic_storage_unavailable': '语义索引暂不可用，文件名搜索仍可用。',
+    'filemgr.alert.index_recovery_wait': '索引文件暂不可用，将在下次扫描时重试。',
+    'filemgr.alert.upgrade_copying': '升级期间请勿退出 OpenDesk。',
+    'filemgr.alert.upgrade_retry': '索引升级失败。可重试升级，或从原始文件重建语义索引。',
+    'filemgr.alert.upgrade_space':
+        '升级预计需要 ${required} GB，当前可用 ${available} GB。请腾出约 ${gb} GB 后重试升级。',
+    'filemgr.alert.upgrade_rebuild': '原有搜索数据无法升级，请在文件管理页点击“重建索引”。',
+    'filemgr.upgrade.status.copying': '索引升级中',
+    'filemgr.upgrade.status.space': '升级受阻 · 空间不足',
+    'filemgr.upgrade.status.retry': '索引升级失败',
+    'filemgr.upgrade.status.rebuild': '需要从原文件重建',
+    'filemgr.alert.upgrade_rebuild_source': '扫描目录暂时无法读取。请恢复目录后再重建索引。',
+    'filemgr.alert.upgrade_rebuild_space': '磁盘空间不足，暂时无法写入新索引。请腾出空间后再重建。',
+    'filemgr.alert.upgrade_rebuild_model': '嵌入模型暂不可用。请恢复模型后再重建索引。',
+    'filemgr.upgrade.retry': '重试升级',
+    'filemgr.upgrade.rebuild': '重建语义索引',
+    'filemgr.upgrade.recoveryHint': '可以重试升级，或从原始文件重建语义索引。',
+    'filemgr.upgrade.rebuildDialog.title': '重建语义索引？',
+    'filemgr.upgrade.rebuildDialog.message':
+        'OpenDesk 会清除旧的智能搜索数据。你的文件和文件夹设置会保留，智能搜索结果会逐步恢复。',
+    'filemgr.upgrade.rebuildDialog.cancel': '取消',
+    'filemgr.upgrade.search': '索引升级完成后可继续搜索，请到文件管理页查看进度。',
     'filemgr.alert.worker_init_failed': 'FileMgr 启动失败：${reason}',
 
     // DateTime

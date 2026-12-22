@@ -4322,6 +4322,9 @@ export function formatSemanticSearchMarkdown(result: SemanticSearchResult, maxRe
     const results = Array.isArray(result?.results) ? result.results.slice(0, Math.min(maxResults, 30)) : [];
     const lines: string[] = [];
 
+    if (result?.code === 'INDEX_UPGRADING' || result?.code === 'INDEX_UPGRADE_REQUIRED')
+        return t(result.code === 'INDEX_UPGRADING' ? 'filemgr.upgrade.search' : 'filemgr.alert.upgrade_rebuild');
+
     if (result?.warning) {
         const code = result.code ? ` (${result.code})` : '';
         lines.push(`- ${t('filemgr.semanticSearch.result.warning')}: ${result.warning}${code}`);

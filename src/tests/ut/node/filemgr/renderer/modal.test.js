@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseHTML } from 'linkedom';
-import { showDeleteRootModal, showProtectedWorkspaceModal, showResetModal } from '../../../../../main/applications/filemgr/renderer/modal.js';
+import {
+    showDeleteRootModal,
+    showProtectedWorkspaceModal,
+    showResetModal,
+    showUpgradeRebuildModal
+} from '../../../../../main/applications/filemgr/renderer/modal.js';
+import { createBanner } from '../../../../../main/applications/filemgr/renderer/banner.js';
+import { setSnapshot } from '../../../../../main/applications/filemgr/renderer/state.js';
 import { createRendererTranslator } from '../../../../../renderer/locale.ts';
 
 test('remove scan path modal follows theme tokens and uses plain localized wording', async (t) => {
@@ -64,4 +71,69 @@ test('protected and reset dialogs display localized text literally and preserve 
         assert.equal(await result, expected);
     }
     assert.equal(resets, 1);
+});
+
+test('failed upgrade offers retry and a separately confirmed semantic rebuild', async (t) => {
+    const { document, window } = parseHTML('<!doctype html><html><head></head><body></body></html>');
+    const originalDocument = globalThis.document;
+    globalThis.document = document;
+    const translate = createRendererTranslator('zh-CN');
+    const actions = [];
+    let confirmation;
+    setSnapshot({ status: 'running', upgrade: { kind: 'retry', requestId: 'failed-attempt' } });
+    const banner = createBanner({
+        document,
+        t: translate,
+        onUpgrade: (action, id) => {
+            if (action === 'retry') return actions.push([action, id]);
+            confirmation = showUpgradeRebuildModal({
+                t: translate,
+                mountTarget: document.body,
+                onConfirm: () => actions.push([action, id])
+            });
+            return confirmation;
+        }
+    });
+    t.after(() => {
+        banner.destroy();
+        setSnapshot(null);
+        globalThis.document = originalDocument;
+    });
+    document.body.appendChild(banner.element);
+    const retry = banner.element.querySelector('.fs-refresh-btn');
+    const rebuild = banner.element.querySelector('.fs-rebuild-btn');
+    assert.equal(retry.textContent.trim(), '重试升级');
+    assert.equal(rebuild.textContent, '重建语义索引');
+    assert.equal(rebuild.hidden, false);
+    assert.equal(banner.element.style.getPropertyValue('--filemgr-status-rgb'), '255, 59, 48');
+
+    const click = (button) => button.dispatchEvent(new window.Event('click', { bubbles: true, cancelable: true }));
+    click(rebuild);
+    assert.equal(document.querySelector('.od-confirm-modal-title').textContent, '重建语义索引？');
+    assert.equal(
+        document.querySelector('.od-confirm-modal-body').textContent,
+        'OpenDesk 会清除旧的智能搜索数据。你的文件和文件夹设置会保留，智能搜索结果会逐步恢复。'
+    );
+    click(document.querySelector('[data-action="cancel"]'));
+    await confirmation;
+    assert.deepEqual(actions, []);
+
+    click(retry);
+    await new Promise((resolve) => setImmediate(resolve));
+    click(rebuild);
+    click(document.querySelector('[data-action="confirm"]'));
+    await confirmation;
+    assert.deepEqual(actions, [
+        ['retry', 'failed-attempt'],
+        ['rebuild', 'failed-attempt']
+    ]);
+
+    setSnapshot({ upgrade: { kind: 'copying', percent: 20 } });
+    assert.equal(rebuild.hidden, true);
+    assert.equal(retry.disabled, true);
+    setSnapshot({ status: 'running', upgrade: { kind: 'space', requestId: 'low-space' } });
+    assert.equal(rebuild.hidden, false);
+    assert.equal(banner.element.style.getPropertyValue('--filemgr-status-rgb'), '255, 59, 48');
+    setSnapshot({ status: 'running' });
+    assert.equal(banner.element.style.getPropertyValue('--filemgr-status-rgb'), '52, 199, 89');
 });

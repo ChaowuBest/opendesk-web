@@ -9,24 +9,41 @@
  * See the Mulan PSL v2 for more details.
  */
 
-/**
- * 平台判断：是否应使用 WASM 实现
- *
- * 已知需要走 WASM 的平台：
- * - openharmony：无 Node.js 原生模块支持
- * - win32 + arm64：better-sqlite3 / classic-level 无 prebuild，编译工具链缺失
- */
 import { createRequire } from 'module';
-import { logger } from '../../utils/logger.js';
-import { getHostRuntime } from '../../../platforms/runtime.js';
 
-export function shouldUseWasm(): boolean {
-    const backend = getHostRuntime().sqliteBackend;
-    if (backend) return backend === 'wasm';
-    return (process.platform as string) === 'openharmony' || (process.platform === 'win32' && process.arch === 'arm64');
+const backends = {
+    desktop: {
+        base: 'native',
+        bm25: 'native',
+        tag: 'native',
+        vector: 'lancedb',
+        chunk: 'lancedb',
+        tokenizer: 'native'
+    },
+    wasm: { base: 'wasm', bm25: 'wasm', tag: 'wasm', vector: 'wasm', chunk: 'wasm', tokenizer: 'wasm' },
+    arkdata: {
+        base: 'arkdata',
+        bm25: 'arkdata',
+        tag: 'arkdata',
+        vector: 'arkdata',
+        chunk: 'arkdata',
+        tokenizer: 'harmonyos-intl'
+    }
+} as const;
+
+export interface StoragePlatform {
+    platform?: string;
+    arch?: string;
 }
 
-type Factory<T> = () => Promise<T>;
+export function selectStorageBackend<Purpose extends keyof typeof backends.desktop>(
+    purpose: Purpose,
+    { platform = process.platform, arch = process.arch }: StoragePlatform = {}
+) {
+    if (platform === 'openharmony') return backends.arkdata[purpose];
+    if (platform === 'win32' && arch === 'arm64') return backends.wasm[purpose];
+    return backends.desktop[purpose];
+}
 
 export interface StorageInitializationCleanup {
     readonly error: unknown;
@@ -117,43 +134,11 @@ export function isNativeSqliteUnavailable(error: unknown): boolean {
     return false;
 }
 
-// 原生与 WASM 实现是同接口的兄弟类而非继承关系，泛型分立后返回联合，
-// 由调用方工厂函数以公共接口（如 IBaseIndexDB）收口
-export async function createWithNativeSqliteFallback<T, U>(
-    nativeFactory: Factory<T>,
-    wasmFactory: Factory<U>,
-    options: { forceWasm?: boolean } = {}
-): Promise<T | U> {
-    const createWasm = async () => {
-        try {
-            return await wasmFactory();
-        } catch (error) {
-            recordStorageInitializationFailure(error, { backend: 'wasm' });
-            throw error;
-        }
-    };
-    if (options.forceWasm ?? shouldUseWasm()) {
-        logger.info('[storage-backend] using wasm (platform forced)');
-        return createWasm();
-    }
-
-    try {
-        const result = await nativeFactory();
-        logger.info('[storage-backend] using native');
-        return result;
-    } catch (error) {
-        recordStorageInitializationFailure(error, { backend: 'native' });
-        if (isNativeSqliteUnavailable(error) && !getStorageInitializationFailure(error)?.cleanupFailures.length) {
-            const { code, message } = getNativeSqliteErrorDetails(error);
-            logger.warn(`[storage-backend] native unavailable, falling back to wasm: code=${code} message=${message}`);
-            return createWasm();
-        }
-        throw error;
-    }
-}
-
-export function shouldUseArkData(): boolean {
-    return (process.platform as string) === 'openharmony' && process.env.ARKDATA_AVAILABLE === '1';
+// State files without backend fields predate ArkData and LanceDB.
+export function legacySemanticBackend() {
+    return (process.platform as string) === 'openharmony' || (process.platform === 'win32' && process.arch === 'arm64')
+        ? 'wasm'
+        : 'native';
 }
 
 export function resolveSqliteVecExtensionPath(extensionPath: string): string {
@@ -161,11 +146,15 @@ export function resolveSqliteVecExtensionPath(extensionPath: string): string {
     return extensionPath.replace(/([/\\])app\.asar([/\\])/, '$1app.asar.unpacked$2');
 }
 
+export function getSqliteVecExtensionPath(): string {
+    const require = createRequire(import.meta.url);
+    const sqliteVec = require('sqlite-vec') as typeof import('sqlite-vec');
+    return resolveSqliteVecExtensionPath(sqliteVec.getLoadablePath());
+}
+
 export function loadSqliteVec(db: { loadExtension(extensionPath: string): void }): void {
     try {
-        const require = createRequire(import.meta.url);
-        const sqliteVec = require('sqlite-vec') as typeof import('sqlite-vec');
-        db.loadExtension(resolveSqliteVecExtensionPath(sqliteVec.getLoadablePath()));
+        db.loadExtension(getSqliteVecExtensionPath());
     } catch (error) {
         throw new SqliteVecLoadError(error);
     }

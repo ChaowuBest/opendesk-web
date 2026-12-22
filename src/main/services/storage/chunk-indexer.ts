@@ -33,8 +33,16 @@ import {
 import type { BaseIndexStoreProbeResult } from './base-indexer.js';
 import { recordStorageInitializationFailure, recordStorageCleanupFailure } from './platform.js';
 import type { StorageInitializationCleanup } from './platform.js';
+import type {
+    MaintenanceMode,
+    MaintenanceResult,
+    MaintenanceStatus,
+    MaintenanceStatusDetails,
+    MaintenanceStatusOptions,
+    MaintenanceStatusReader,
+    MaintenanceStatusResult
+} from './lance-maintenance-core.js';
 import { createChunkIndexDB, dropChunkIndexStore, probeChunkIndexStore } from './chunk-index-db-factory.js';
-import type { MaintenanceResult, MaintenanceStatus } from './lance-maintenance-core.js';
 import { randomUUID } from 'crypto';
 
 // ── Chunk 存储记录 ─────────────────────────────────────────────────
@@ -95,14 +103,14 @@ export interface IChunkIndexDB {
     getStoredDim(): Promise<number | null>;
     existingItemIds(ids: string[]): Promise<Set<string>>;
     getWriteState?(): Promise<SemanticWriteAvailability>;
-    /** 手动触发一次完整维护（LanceDB 后端；时机由上层决定）。余量不足时先自动零写
+    /** 触发维护（默认完整维护，reclaim 仅回收删除空间）（LanceDB 后端；时机由上层决定）。余量不足时先自动零写
      *  回收复查一次，仍不足返回 code='INSUFFICIENT_DISK'（不降级执行）。
      *  多表同盘时与其他 LanceDB 表的维护 FIFO 互斥（排到后重校验）。 */
-    triggerMaintenance?(): Promise<MaintenanceResult>;
+    triggerMaintenance?(mode?: MaintenanceMode): Promise<MaintenanceResult>;
     /** 维护状态 + 容量契约（neededBytes/警告；上层据此决定触发时机与用户提示）。
      *  本地化约定：结果里的说明文字（warnings[].message）是诊断信息，只进日志；
      *  给用户看的提示按 warnings[].code 选择本地化文案，数字取自同一次返回里的字段。 */
-    getMaintenanceStatus?(): Promise<MaintenanceStatus>;
+    getMaintenanceStatus?: MaintenanceStatusReader;
 }
 
 // ============================================================================
@@ -403,22 +411,27 @@ export class ChunkIndexer extends Indexer {
         return (await this.ensureDB().getWriteState?.()) ?? ACCEPTING_SEMANTIC_WRITES;
     }
 
-    /** 手动触发一次完整维护（透传 LanceDB 后端；时机由上层决定） */
-    async triggerMaintenance(): Promise<MaintenanceResult> {
+    /** 触发维护（默认完整维护，reclaim 仅回收删除空间）（透传 LanceDB 后端；时机由上层决定） */
+    async triggerMaintenance(mode?: MaintenanceMode): Promise<MaintenanceResult> {
         const db = this.ensureDB();
         if (!db.triggerMaintenance) {
             throw new Error(`ChunkIndexer: backend '${db.backend}' does not support triggerMaintenance`);
         }
-        return db.triggerMaintenance();
+        return db.triggerMaintenance(mode);
     }
 
     /** 维护状态 + 容量契约（neededBytes/警告；上层据此决定触发时机与用户提示） */
-    async getMaintenanceStatus(): Promise<MaintenanceStatus> {
+    getMaintenanceStatus(opts?: { only?: undefined }): Promise<MaintenanceStatus>;
+    getMaintenanceStatus<Only extends keyof MaintenanceStatusDetails>(opts: {
+        only: Only;
+    }): Promise<MaintenanceStatusDetails[Only]>;
+    getMaintenanceStatus(opts?: MaintenanceStatusOptions): Promise<MaintenanceStatusResult>;
+    async getMaintenanceStatus(opts?: MaintenanceStatusOptions): Promise<MaintenanceStatusResult> {
         const db = this.ensureDB();
         if (!db.getMaintenanceStatus) {
             throw new Error(`ChunkIndexer: backend '${db.backend}' does not support getMaintenanceStatus`);
         }
-        return db.getMaintenanceStatus();
+        return db.getMaintenanceStatus(opts);
     }
 }
 

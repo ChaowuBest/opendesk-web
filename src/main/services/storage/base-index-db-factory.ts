@@ -10,25 +10,25 @@
  */
 
 /**
- * BaseIndexDB 工厂：根据平台动态加载 Node 原生或 WASM 实现
+ * BaseIndexDB 工厂：动态加载平台选定的实现
  * 独立文件避免顶层 import 原生包（better-sqlite3），使 optional 依赖缺失时模块仍可加载
  */
 import type { ColumnSchema } from './abstract-storage.js';
 import type { BaseIndexStoreProbeResult, IBaseIndexDB } from './base-indexer.js';
-import { createWithNativeSqliteFallback, shouldUseArkData } from './platform.js';
+import { recordStorageInitializationFailure, selectStorageBackend } from './platform.js';
 import type { RetainStorageInitializationCleanup } from './platform.js';
-import { assertWasmStoresUnlocked, removeSqliteStoreFiles } from './drop-utils.js';
-import { toWasmDbPath } from './wasm-path.js';
+import { assertStoreDropUnlocked, removeSqliteStoreFiles, removeWasmStoreFiles } from './drop-utils.js';
 
 export async function dropBaseIndexStore(dbPath: string): Promise<void> {
-    assertWasmStoresUnlocked([dbPath]);
-    if (shouldUseArkData()) {
+    const backend = selectStorageBackend('base');
+    assertStoreDropUnlocked(dbPath, backend);
+    if (backend === 'arkdata') {
         const { dropBaseIndexStoreArkdata } = await import('./base-index-db-arkdata.js');
         await dropBaseIndexStoreArkdata(dbPath);
-        return;
+    } else {
+        await removeSqliteStoreFiles(dbPath);
     }
-    removeSqliteStoreFiles(dbPath);
-    removeSqliteStoreFiles(toWasmDbPath(dbPath));
+    await removeWasmStoreFiles(dbPath, backend);
 }
 
 export async function createBaseIndexDB(
@@ -36,35 +36,34 @@ export async function createBaseIndexDB(
     schema: ColumnSchema,
     retainCleanup?: RetainStorageInitializationCleanup
 ): Promise<IBaseIndexDB> {
-    if (shouldUseArkData()) {
-        const { BaseIndexDBArkdata } = await import('./base-index-db-arkdata.js');
-        return new BaseIndexDBArkdata(dbPath, schema);
-    }
-    return createWithNativeSqliteFallback(
-        async () => {
-            const { BaseIndexDB } = await import('./base-index-db.js');
-            return new BaseIndexDB(dbPath, schema, retainCleanup);
-        },
-        async () => {
+    const backend = selectStorageBackend('base');
+    try {
+        if (backend === 'arkdata') {
+            const { BaseIndexDBArkdata } = await import('./base-index-db-arkdata.js');
+            return new BaseIndexDBArkdata(dbPath, schema);
+        }
+        if (backend === 'wasm') {
             const { BaseIndexDBWasm } = await import('./base-index-db-wasm.js');
             return new BaseIndexDBWasm(dbPath, schema, retainCleanup);
         }
-    );
+        const { BaseIndexDB } = await import('./base-index-db.js');
+        return new BaseIndexDB(dbPath, schema, retainCleanup);
+    } catch (error) {
+        recordStorageInitializationFailure(error, { backend });
+        throw error;
+    }
 }
 
 export async function probeBaseIndexStore(dbPath: string): Promise<BaseIndexStoreProbeResult> {
-    if (shouldUseArkData()) {
+    const backend = selectStorageBackend('base');
+    if (backend === 'arkdata') {
         const { probeBaseIndexStoreArkdata } = await import('./base-index-db-arkdata.js');
         return probeBaseIndexStoreArkdata(dbPath);
     }
-    return createWithNativeSqliteFallback(
-        async () => {
-            const { probeBaseIndexStoreNative } = await import('./base-index-db.js');
-            return probeBaseIndexStoreNative(dbPath);
-        },
-        async () => {
-            const { probeBaseIndexStoreWasm } = await import('./base-index-db-wasm.js');
-            return probeBaseIndexStoreWasm(dbPath);
-        }
-    );
+    if (backend === 'wasm') {
+        const { probeBaseIndexStoreWasm } = await import('./base-index-db-wasm.js');
+        return probeBaseIndexStoreWasm(dbPath);
+    }
+    const { probeBaseIndexStoreNative } = await import('./base-index-db.js');
+    return probeBaseIndexStoreNative(dbPath);
 }

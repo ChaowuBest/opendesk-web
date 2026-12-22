@@ -350,7 +350,8 @@ export class BaseIndexDBArkdata implements IBaseIndexDB {
         pageOffset?: number,
         forceStableOrder = false
     ): { sql: string; params: any[] } {
-        let sql = `SELECT * FROM ${this.tableName}`;
+        for (const field of options?.fields ?? []) this.validateField(field);
+        let sql = `SELECT ${options?.fields?.join(', ') || '*'} FROM ${this.tableName}`;
         const params: any[] = [];
         if (options?.conditions && options.conditions.length > 0) {
             const { whereClause, params: whereParams } = this.buildWhereClause(options.conditions);

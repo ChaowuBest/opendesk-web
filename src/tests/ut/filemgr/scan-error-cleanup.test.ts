@@ -14,7 +14,7 @@ describe('FileMgr failed-enumeration cleanup', () => {
         const scanned = makeRow('/root/healthy/current.txt');
         const updates: unknown[] = [];
         storage.storage = {
-            search: async () => ({ items: [failed, sibling, scanned].map((item) => ({ item })) }),
+            readBasePage: async () => [failed, sibling, scanned],
             delete: async () => {
                 throw new Error('other source must protect rows');
             },
@@ -35,9 +35,7 @@ describe('FileMgr failed-enumeration cleanup', () => {
         const storage = Object.create(FSStorage.prototype);
         const error = new Error('delete failed');
         storage.storage = {
-            search: async () => ({
-                items: [{ item: { item_id: '/root/gone.txt', root_refs: '["/root"]', ref_count: 1 } }]
-            }),
+            readBasePage: async () => [{ item_id: '/root/gone.txt', root_refs: '["/root"]', ref_count: 1 }],
             delete: async () => {
                 throw error;
             }

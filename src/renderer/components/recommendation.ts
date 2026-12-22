@@ -63,6 +63,7 @@ type IndexedFileSearchItem = {
 };
 
 type SearchTabState = {
+    suppressEmpty?: boolean;
     query: string;
     results: IndexedFileSearchItem[];
     loading: boolean;
@@ -326,7 +327,7 @@ class RecommendationPanel extends HTMLElement {
         let body = '';
         if (!query && rows.length === 0) {
             body = `<div class="search-empty">${t('renderer.recommendation.searchPlaceholder')}</div>`;
-        } else if (!state.loading && rows.length === 0) {
+        } else if (!state.loading && !state.suppressEmpty && rows.length === 0) {
             body = `<div class="search-empty">${t('renderer.recommendation.noResults')}</div>`;
         } else {
             body = rows.map((item) => this._renderSearchResult(item)).join('');

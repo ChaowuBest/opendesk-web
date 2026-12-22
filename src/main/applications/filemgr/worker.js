@@ -444,6 +444,7 @@ class FSScanner {
     }
 
     async scan() {
+        if (this._workerRef?._upgradeState?.()) return;
         if (this._stopped || this._shouldYield()) return;
         if (
             this._workerRef &&
@@ -489,6 +490,7 @@ class FSScanner {
             throw error;
         }
         if (this._stopped || this._shouldYield()) return;
+        if (this._workerRef?._upgradeState?.()) return;
         if (this.storage.mode !== previousMode) {
             void this._workerRef?._emitStatusChanged('mode');
         }
@@ -757,6 +759,7 @@ class FileManagerWorker extends BaseWorker {
         this._releaseScanLock = null;
         this._initError = null;
         this._statusPushHooksAttached = false;
+        this._indexUpgradeGeneration = 0;
         this._statusTickHandle = null;
         this._pendingConfigChange = null;
         this._configChangeOperation = null;
@@ -809,7 +812,12 @@ class FileManagerWorker extends BaseWorker {
         this._pendingSourceControls.delete(token);
     }
 
+    _upgradeState() {
+        return this.storage?.retrieval?.getRuntimeState?.().upgrade ?? null;
+    }
+
     _getRunnableRoots() {
+        if (this._upgradeState()) return [];
         return this._getActiveRoots().filter((root) => this.storage?.scannerState?.roots?.[root]?.paused !== true);
     }
 
@@ -888,6 +896,7 @@ class FileManagerWorker extends BaseWorker {
     }
 
     _enqueueBuildWork(options = {}) {
+        if (this._upgradeState()) return;
         if (this.storage?.getFullTextState?.().available) this._enqueueFullTextQueue(options);
         else this._enqueueEmbeddingQueue(options);
     }
@@ -947,6 +956,8 @@ class FileManagerWorker extends BaseWorker {
     }
 
     async _emitStatusChanged(reason) {
+        // A request may outlive a storage replacement and an entire upgrade on its successor.
+        if (reason === 'index-upgrade-started') this._indexUpgradeGeneration++;
         try {
             const periodic = reason === 'tick';
             const previous = this._lastStatusRead;
@@ -1237,6 +1248,7 @@ class FileManagerWorker extends BaseWorker {
     }
 
     async _startScanner(fsEntry, filesystems, { allowPaused = false, allowPendingControl = false } = {}) {
+        if (this._upgradeState()) return null;
         if (this.status === 'error' || this._readonlyMode || !this.storage) return null;
         const root = fsEntry.root;
         const state = this.storage?.scannerState?.roots?.[root];
@@ -1319,6 +1331,7 @@ class FileManagerWorker extends BaseWorker {
      * preventing overlapping triggers from multiple scanners.
      */
     _rebuildAndRestart(reason) {
+        if (this._upgradeState()) return Promise.resolve();
         if (this._readonlyMode) {
             logger.warn(`[filemgr] readonly mode, skip rebuild: ${reason}`);
             return Promise.resolve();
@@ -1358,6 +1371,7 @@ class FileManagerWorker extends BaseWorker {
                     };
                     this.storage = storage;
                 }
+                if (this._upgradeState()) return;
                 await storage.rebuildAll(reason);
                 this._lastConfig = null;
                 // Apply pending successors directly in this serial slot; never await a task behind ourselves.
@@ -1486,7 +1500,7 @@ class FileManagerWorker extends BaseWorker {
         });
     }
 
-    async _finishConfigChange(seq, reason) {
+    async _finishConfigChange(seq, reason, forceProbe = false) {
         const storage = this.storage;
         const currentConfig = this.config;
         const target = this._normalizeConfig(currentConfig);
@@ -1534,9 +1548,13 @@ class FileManagerWorker extends BaseWorker {
                 reason,
                 role: 'write',
                 startup: true,
-                forceProbe: embeddingToken !== null
+                forceProbe: forceProbe || embeddingToken !== null
             });
             if (!isCurrent()) return;
+            if (this._upgradeState()) {
+                this._setStatus('running', 'upgrade-wait');
+                return;
+            }
             modeReady = true;
             // Startup has no running scanners yet; persisted configured roots still provide recovery ownership.
             if (this._initializing)
@@ -1743,6 +1761,7 @@ class FileManagerWorker extends BaseWorker {
             if (!newRoots.has(removed)) await storage.detachRootForConfigChange(removed, config?.entries ?? []);
             if (!isCurrent()) return oldRoots;
         }
+        if (oldRoots.size && !newRoots.size && isCurrent()) await storage.removeLegacyRecoveryBackups?.();
         return oldRoots;
     }
 
@@ -1778,12 +1797,43 @@ class FileManagerWorker extends BaseWorker {
             ];
         }
 
+        const upgrade = this._upgradeState();
+        if (upgrade) {
+            const data =
+                upgrade.kind === 'space'
+                    ? {
+                          required: (upgrade.requiredBytes / 1024 ** 3).toFixed(2),
+                          available: (upgrade.availableBytes / 1024 ** 3).toFixed(2),
+                          gb: Math.max(
+                              0,
+                              Math.ceil(((upgrade.requiredBytes - upgrade.availableBytes) / 1024 ** 3) * 100) / 100
+                          )
+                      }
+                    : {};
+            const code = 'upgrade_' + upgrade.kind + (upgrade.blockedBy ? '_' + upgrade.blockedBy : '');
+            return [{ code, data }];
+        }
         const entries = this._getVisibleConfigEntries();
+        const recoveryAlert =
+            this.storage?.fullTextRecoveryAlert ?? this.storage?.retrieval?.getRuntimeState?.().recoveryAlert;
+        if (recoveryAlert) return [recoveryAlert];
         if (status === 'idle') {
             return entries.length === 0 ? [{ code: 'no_roots' }] : [];
         }
 
+        const runtime = this.storage?.retrieval?.getRuntimeState?.();
+        if (runtime?.closingMaintenance) return [{ code: 'finishing_maintenance' }];
         if (status === 'initializing') return [];
+        if (mode === 'full') {
+            const bytes = runtime?.writeShortfallBytes || runtime?.maintenanceShortfallBytes;
+            if (bytes > 0)
+                return [
+                    {
+                        code: runtime.writeShortfallBytes ? 'write_disk_full' : 'maintenance_disk_full',
+                        data: { gb: Math.ceil((bytes / 1024 ** 3) * 100) / 100 }
+                    }
+                ];
+        }
 
         if ((status === 'running' || status === 'readonly') && mode === 'base-only') {
             return [{ code: this.storage.retrieval.getRuntimeState().baseOnlyAlert }];
@@ -1863,6 +1913,7 @@ class FileManagerWorker extends BaseWorker {
             status,
             mode: null,
             default_workspace: defaultWorkspace,
+            upgrade: this._upgradeState(),
             alerts: this._buildAlerts(status, null),
             sources,
             totals: null,
@@ -2053,6 +2104,7 @@ class FileManagerWorker extends BaseWorker {
             status,
             mode,
             default_workspace: defaultWorkspace,
+            upgrade: this._upgradeState(),
             alerts: this._buildAlerts(status, mode, storageStatus),
             sources,
             totals,
@@ -2204,7 +2256,33 @@ class FileManagerWorker extends BaseWorker {
         return { status: 'ok', data: await this.getFileSystemStatus() };
     }
 
+    async applyIndexUpgrade(action, requestId) {
+        const owner = this.storage;
+        const state = this._upgradeState();
+        const retryable = state?.kind === 'space' || state?.kind === 'retry';
+        const allowed = action === 'rebuild' ? retryable || state?.kind === 'rebuild' : action === 'retry' && retryable;
+        if (allowed && requestId && state.requestId === requestId && !this._readonlyMode && this._releaseScanLock) {
+            await this.runSequentially(async () => {
+                if (
+                    this.storage !== owner ||
+                    this._upgradeState() !== state ||
+                    this._readonlyMode ||
+                    !this._releaseScanLock
+                )
+                    return;
+                if (action === 'rebuild') {
+                    if (await owner.retrieval.discardFailedMigration())
+                        this._scheduleInitializeContinuation(this._initSeq, 'discarded index migration');
+                    return;
+                }
+                await this._finishConfigChange(this._initSeq, 'index upgrade', true);
+            });
+        }
+        return { status: 'ok', data: await this._getSourceControlSnapshot() };
+    }
+
     async forceRefreshScan() {
+        if (this._upgradeState()) return { status: 'ok', data: await this._getSourceControlSnapshot() };
         if (this._currentRefreshPromise) return this._currentRefreshPromise;
         const readonlyResult = async () => ({
             status: 'error',
@@ -2375,7 +2453,11 @@ class FileManagerWorker extends BaseWorker {
         if (!this.storage || this.storage.isDeferred()) {
             return [];
         }
-        return await this.storage.searchFilesByKeyword(keyword);
+        const owner = this.storage;
+        const epoch = this._indexUpgradeGeneration;
+        if (this._upgradeState()) return [];
+        const results = await owner.searchFilesByKeyword(keyword);
+        return this.storage === owner && !this._upgradeState() && epoch === this._indexUpgradeGeneration ? results : [];
     }
 
     async _statFileForSearch(filePath) {
@@ -2435,7 +2517,7 @@ class FileManagerWorker extends BaseWorker {
         try {
             const owner = context.semanticOwner ?? this.storage;
             if (!owner || owner.isDeferred()) return { route: 'name_semantic', success: false, results: [] };
-            const result = await owner.retrieval.searchNames(context.query, {
+            const result = await owner.retrieval.searchNames(context.semanticQuery, {
                 topK: Math.min(context.topK * 2, 200),
                 scope: context.scope
             });
@@ -2450,7 +2532,7 @@ class FileManagerWorker extends BaseWorker {
         try {
             const owner = context.semanticOwner ?? this.storage;
             if (!owner || owner.isDeferred()) return { route: 'content_semantic', success: false, results: [] };
-            const result = await owner.retrieval.searchContent(context.query, {
+            const result = await owner.retrieval.searchContent(context.semanticQuery, {
                 topK: Math.min(context.topK * 3, 5000),
                 scope: context.scope
             });
@@ -2580,6 +2662,22 @@ class FileManagerWorker extends BaseWorker {
     }
 
     async searchIndexedFiles(query, options = {}) {
+        const epoch = this._indexUpgradeGeneration;
+        const paused = () =>
+            toIndexedFileSearchResult(
+                query,
+                [],
+                0,
+                undefined,
+                this._upgradeState()?.kind === 'rebuild' ? CODES.INDEX_UPGRADE_REQUIRED : CODES.INDEX_UPGRADING
+            );
+        if (this._upgradeState()) return paused();
+        const result = await this._searchIndexedFiles(query, options);
+        if (this._upgradeState() || epoch !== this._indexUpgradeGeneration) return paused();
+        return result;
+    }
+
+    async _searchIndexedFiles(query, options) {
         let context;
         try {
             context = createIndexedSearchContext(query, options);
@@ -2630,6 +2728,10 @@ class FileManagerWorker extends BaseWorker {
         let code;
         if (context.routes.needsSemantic) {
             if (this.storage?.mode === 'full') {
+                context.semanticQuery = await context.semanticOwner.retrieval.prepareSearchQuery(
+                    context.query,
+                    context.semanticContext
+                );
                 if (context.routes.nameSemantic) outcomes.push(await this._runNameSemanticRoute(context));
                 if (context.routes.contentSemantic) outcomes.push(await this._runContentSemanticRoute(context));
             } else {
@@ -2712,6 +2814,7 @@ class FileManagerWorker extends BaseWorker {
     }
 
     async resetFileSystemStorage() {
+        if (this._upgradeState()) return { status: 'error', code: 'INDEX_UPGRADING' };
         if (this._readonlyMode) {
             return { status: 'error', warning: WARNINGS.READONLY_MODE, message: '查询模式不支持重置索引' };
         }
