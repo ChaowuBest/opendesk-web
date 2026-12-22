@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
+import { withAccountPack } from './helpers/account-pack.js';
 import { choose, mockModelAPI, settle } from './helpers/model-form.js';
 
 describe('setup wizard flow', () => {
@@ -136,6 +137,79 @@ describe('setup wizard flow', () => {
             wizard._bindAccountEvents();
             return wizard;
         }
+
+        async function withDelayedLanguagePack(check: (wizard: HTMLElement, loadPack: () => void) => void) {
+            await withAccountPack(async (loadPack) => {
+                const wizard = document.createElement('setup-wizard');
+                document.body.appendChild(wizard);
+                await settle();
+                check(wizard, loadPack);
+            });
+        }
+
+        test('refreshes field labels and validation without losing custom login inputs', async () => {
+            (globalThis as any).accountAPI.getLoginMethods = async () => [
+                {
+                    id: 'password',
+                    type: 'form',
+                    fields: [
+                        {
+                            id: 'email',
+                            type: 'email',
+                            label: { en: 'Email', fr: 'Courriel' },
+                            placeholder: { en: 'Enter your email', fr: 'Votre courriel' }
+                        },
+                        { id: 'password', type: 'password', label: 'Password' },
+                        { id: 'otp', type: 'password', label: 'Code', required: true }
+                    ]
+                }
+            ];
+            await withDelayedLanguagePack((wizard, loadPack) => {
+                const email = () => wizard.querySelector<HTMLInputElement>('[data-login-field="email"]')!;
+                const password = () => wizard.querySelector<HTMLInputElement>('[data-login-field="password"]')!;
+                expect(email().placeholder).toBe('Enter your email');
+                email().value = 'alice@example.org';
+                email().dispatchEvent(new Event('input', { bubbles: true }));
+                // 模拟自动填充没有派发 input 事件。
+                password().value = 'a&"b<';
+                wizard.querySelector<HTMLButtonElement>('#wizard-account-finish')!.click();
+                loadPack();
+                expect(email().placeholder).toBe('Votre courriel');
+                expect(wizard.textContent).toContain('Courriel');
+                expect(password().value).toBe('a&"b<');
+                expect(email().value).toBe('alice@example.org');
+                expect(wizard.querySelector('#wizard-account-result')?.textContent).toContain(
+                    'Veuillez remplir les champs obligatoires'
+                );
+            });
+        });
+
+        test('retranslates an existing login method error when the language pack arrives', async () => {
+            (globalThis as any).accountAPI.getLoginMethods = async () => {
+                throw new Error('account:backend_unavailable:personal');
+            };
+            await withDelayedLanguagePack((wizard, loadPack) => {
+                const error = () => wizard.querySelector('#wizard-account-result')?.textContent;
+                expect(error()).toContain('Account service is unavailable');
+                loadPack();
+                expect(error()).toContain('Service de compte indisponible');
+            });
+        });
+
+        test('localizes login method errors and preserves unknown backend messages', async () => {
+            const wizard = accountWizard();
+            const getLoginMethods = jest
+                .fn<() => Promise<never>>()
+                .mockRejectedValueOnce(new Error('account:backend_unavailable:personal'))
+                .mockRejectedValueOnce(new Error('Custom backend error'));
+            (globalThis as any).accountAPI.getLoginMethods = getLoginMethods;
+            await wizard._loadLoginMethods('personal');
+            expect(wizard.querySelector('#wizard-account-result').textContent).toContain(
+                'Account service is unavailable'
+            );
+            await wizard._loadLoginMethods('personal');
+            expect(wizard.querySelector('#wizard-account-result').textContent).toBe('Custom backend error');
+        });
 
         test('clicking the already-selected personal tab does not reload login methods', async () => {
             const calls: string[] = [];

@@ -9,8 +9,12 @@
  */
 
 import { MODAL_CSS, MODAL_ANIM_DURATION_OUT, detectDarkMode, bindOverlayDismiss } from './confirmModal.ts';
+import { isBuiltinLocaleTag } from '../../common/locale/pack.js';
 import { escapeHtml } from '../../common/utils/escape.js';
 import { CHEVRON_RIGHT_SVG } from '../../common/ui-icons.js';
+import { enUs } from '../../locale/en-us.js';
+import { zhCn } from '../../locale/zh-cn.js';
+import { createRendererTranslator, getLocalePackSnapshot, resolveRendererLocale } from '../locale.js';
 
 interface BlacklistSkillItem {
     bundleName: string;
@@ -27,12 +31,12 @@ interface BlacklistPromptData {
     skills: BlacklistSkillItem[];
 }
 
-const confidenceLabels: Record<string, string> = {
-    certain: '确定性',
-    high: '高置信',
-    medium: '中置信',
-    low: '低置信',
-    contextual: '上下文关联'
+const confidenceKeys: Record<string, string> = {
+    certain: 'renderer.blacklist.confidence.certain',
+    high: 'renderer.blacklist.confidence.high',
+    medium: 'renderer.blacklist.confidence.medium',
+    low: 'renderer.blacklist.confidence.low',
+    contextual: 'renderer.blacklist.confidence.contextual'
 };
 
 const confidenceColors: Record<string, string> = {
@@ -105,6 +109,15 @@ export function showBlacklistPrompt(data: BlacklistPromptData): void {
     const { taskId, skills } = data;
     if (!skills || skills.length === 0) return;
 
+    const t = createRendererTranslator();
+    const buttonLabel = (key: string): string => {
+        const label = t(key);
+        if (label.trim()) return label;
+
+        const locale = resolveRendererLocale();
+        const fallbackLocale = isBuiltinLocaleTag(locale) ? locale : getLocalePackSnapshot()?.fallbackByTag[locale];
+        return (fallbackLocale === 'zh-CN' ? zhCn : enUs)[key];
+    };
     const body = document.body;
     const overlay = document.createElement('div');
     overlay.className = 'od-confirm-modal-overlay';
@@ -114,7 +127,8 @@ export function showBlacklistPrompt(data: BlacklistPromptData): void {
 
     const listHtml = skills
         .map((skill, index) => {
-            const confidenceLabel = confidenceLabels[skill.confidence] || skill.confidence;
+            const confidenceKey = confidenceKeys[skill.confidence];
+            const confidenceLabel = confidenceKey ? t(confidenceKey) : skill.confidence;
             const color = confidenceColors[skill.confidence] || '#9CA3AF';
             // 只有高置信默认勾选；中/低/上下文关联交给用户主动勾（见 PRE_CHECKED_CONFIDENCE）
             const preChecked = PRE_CHECKED_CONFIDENCE.has(skill.confidence) ? ' checked' : '';
@@ -125,7 +139,7 @@ export function showBlacklistPrompt(data: BlacklistPromptData): void {
                 intercepts.length > 0
                     ? `
             <div class="od-bl-detail-toggle" data-detail="${detailId}" data-arrow="${arrowId}">
-                <span id="${arrowId}" class="od-bl-arrow">${CHEVRON_RIGHT_SVG}</span> 查看 ${intercepts.length} 条拦截详情
+                <span id="${arrowId}" class="od-bl-arrow">${CHEVRON_RIGHT_SVG}</span> ${escapeHtml(t('renderer.blacklist.details', { count: intercepts.length }))}
             </div>
             <div class="od-bl-detail-content" id="${detailId}">
                 ${intercepts
@@ -167,18 +181,17 @@ export function showBlacklistPrompt(data: BlacklistPromptData): void {
     <div class="od-confirm-modal-banner danger">
         <div class="od-confirm-modal-icon"><i class="fas fa-shield-halved" style="color:#fff"></i></div>
         <div class="od-confirm-modal-banner-text">
-            <div class="od-confirm-modal-title">检测到疑似恶意技能</div>
+            <div class="od-confirm-modal-title">${escapeHtml(t('renderer.blacklist.title'))}</div>
         </div>
-        <button class="od-confirm-modal-close" data-action="cancel" aria-label="关闭">${CLOSE_SVG}</button>
+        <button class="od-confirm-modal-close" data-action="cancel" aria-label="${escapeHtml(t('common.close'))}">${CLOSE_SVG}</button>
     </div>
     <div class="od-confirm-modal-body">
-        本次会话中安全网关拦截了危险操作。经分析，以下技能疑似驱动了这些操作。
-        请选择要加入黑名单的技能（加入后将无法再加载）：
+        ${escapeHtml(t('renderer.blacklist.message'))}
         <div class="od-bl-list">${listHtml}</div>
     </div>
     <div class="od-confirm-modal-footer">
-        <button class="od-confirm-btn od-confirm-btn-cancel" data-action="cancel">忽略</button>
-        <button class="od-confirm-btn od-confirm-btn-danger" data-action="confirm">加入黑名单</button>
+        <button class="od-confirm-btn od-confirm-btn-cancel" data-action="cancel">${escapeHtml(buttonLabel('renderer.blacklist.ignore'))}</button>
+        <button class="od-confirm-btn od-confirm-btn-danger" data-action="confirm">${escapeHtml(buttonLabel('renderer.blacklist.add'))}</button>
     </div>
 </div>`;
 

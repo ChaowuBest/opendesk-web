@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
+import { withAccountPack } from './helpers/account-pack.js';
 
 describe('个人中心账号面板重新登录', () => {
     let accountAPI: Record<string, jest.Mock>;
@@ -191,7 +192,7 @@ describe('个人中心账号面板重新登录', () => {
         expect(root.querySelector('.trigger')?.textContent).toContain('Alice');
     });
 
-    test('登录失败时向用户展示本地化的错误信息', async () => {
+    async function showLoginFailure() {
         accountAPI.submitLogin.mockResolvedValue({ status: 'failed', errorCode: 'account:credentials_required' });
         const root = await openLoginPopover();
 
@@ -200,9 +201,27 @@ describe('个人中心账号面板重新登录', () => {
         submitLoginForm(root);
         await flush();
 
+        return root;
+    }
+
+    test('登录失败时向用户展示本地化的错误信息', async () => {
+        const root = await showLoginFailure();
         expect(root.querySelector('.error-text')?.textContent).toContain('登录失败');
         expect(root.querySelector('.error-text')?.textContent).toContain('请输入用户名和密码');
         expect(root.querySelector('[data-login-field="username"]')).not.toBeNull();
+    });
+
+    test('语言包加载后同时翻译已有的登录失败前缀和账号错误原因', async () => {
+        await withAccountPack(async (loadPack) => {
+            const root = await showLoginFailure();
+            expect(root.querySelector('.error-text')?.textContent).toContain('请输入用户名和密码');
+            loadPack();
+            const error = root.querySelector('.error-text')?.textContent;
+            expect(error).toContain('Échec de connexion');
+            expect(error).toContain('Identifiants requis');
+            expect(root.querySelector<HTMLInputElement>('[data-login-field="username"]')?.value).toBe('alice');
+            expect(accountAPI.submitLogin).toHaveBeenCalledTimes(1);
+        });
     });
 
     test('密码登录与 provider 同时存在时展示表单，provider 按钮点击即启动对应流程', async () => {
@@ -253,5 +272,38 @@ describe('个人中心账号面板重新登录', () => {
         sessionChangedCallback?.(enterpriseSession);
         await flush();
         expect(panel.shadowRoot?.querySelector('.trigger')?.textContent).toContain('Alice');
+    });
+
+    test('语言包晚于面板到达时，登录字段和按钮使用同一语言', async () => {
+        await withAccountPack(async (loadPack) => {
+            accountAPI.getLoginMethods.mockResolvedValue([
+                { id: 'sso', type: 'browser', displayName: { zh: '企业账号', fr: 'Entreprise' } }
+            ]);
+            const panel = document.createElement('account-panel');
+            document.body.appendChild(panel);
+            await flush();
+            // 只更新缓存，验证打开弹窗时会主动读取最新语言。
+            loadPack(false);
+            const root = panel.shadowRoot!;
+            (root.querySelector('.trigger') as HTMLButtonElement).click();
+            await flush();
+            expect(root.querySelector('[data-browser-method]')?.textContent).toBe('Se connecter avec Entreprise');
+        });
+    });
+
+    test('登录字段和提供方按应用语言显示', async () => {
+        (win as any).settingAPI.loadSettingObject = async () => ({
+            locale: 'en-US',
+            debug: { experimental_features: { account: true } }
+        });
+        accountAPI.getLoginMethods.mockResolvedValue([
+            ...loginMethods,
+            { id: 'sso', type: 'browser', displayName: { en: 'SSO', zh: '单点登录' } }
+        ]);
+
+        const root = await openLoginPopover();
+        expect(root.querySelector('label[for="ap-field-username"]')?.textContent).toBe('Username');
+        expect(root.querySelector('[data-browser-method="sso"]')?.textContent).toContain('SSO');
+        expect(accountAPI.getLoginMethods).toHaveBeenCalledWith('enterprise');
     });
 });

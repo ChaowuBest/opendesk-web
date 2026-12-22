@@ -289,6 +289,7 @@ export interface LoginChannelState {
     appId?: string;
     appSecret?: string;
     message?: string;
+    isStandardSignInMessage?: boolean;
     error?: string;
 }
 
@@ -318,6 +319,16 @@ export class LoginChannelTool extends BaseTool<typeof LoginChannelSchema> {
     requiresUserAttention(toolcall: ToolCall): boolean {
         const phase = (toolcall.result_object as LoginChannelState | undefined)?.phase;
         return phase === 'generating_qr' || phase === 'polling';
+    }
+
+    private signInLines(state: LoginChannelState, channel: string): string[] {
+        const signedIn = t('card.channelSignedIn', { channel });
+        const lines = signedIn.trim() ? [signedIn] : [];
+        if (state.message && (!state.isStandardSignInMessage || !lines.length)) {
+            lines.push(state.message);
+        }
+        if (state.appId) lines.push(`App ID: ${state.appId}`);
+        return lines;
     }
 
     async renderToolCall(toolcall: ToolCall): Promise<string | undefined> {
@@ -356,10 +367,8 @@ export class LoginChannelTool extends BaseTool<typeof LoginChannelSchema> {
         }
 
         if (state.phase === 'success') {
-            const lines: string[] = [];
-            lines.push(t('card.channelSignedIn', { channel: this.app.getChannelDisplayName(state.channelId || '') }));
-            if (state.message) lines.push(state.message);
-            if (state.appId) lines.push(`App ID: ${state.appId}`);
+            const channel = this.app.getChannelDisplayName(state.channelId || '');
+            const lines = this.signInLines(state, channel);
             if (state.appSecret) lines.push(`App Secret: ${state.appSecret.slice(0, 6)}****`);
             return `
             <div class="mt-3 mb-3 p-5 bg-white/90 backdrop-blur-md border border-emerald-200 rounded-2xl shadow-sm" style="max-width: 320px;">
@@ -389,15 +398,19 @@ export class LoginChannelTool extends BaseTool<typeof LoginChannelSchema> {
         const state = toolcall.result_object as LoginChannelState | undefined;
         if (!state) return undefined;
 
+        if (state.phase === 'error') {
+            return [`  ❌ ${t('card.loginFailed')}: ${state.error || t('card.unknown')}`];
+        }
+
         const displayName = this.app.getChannelDisplayName(state.channelId || '');
 
         if (state.phase === 'init' || state.phase === 'generating_qr') {
-            return [`  ⏳ 正在启动 ${displayName} 登录流程...`];
+            return [`  ⏳ ${t('card.startingSignIn', { channel: displayName })}`];
         }
 
         if (state.phase === 'polling') {
             const lines: string[] = [];
-            lines.push(`  📱 请使用 ${displayName} App 扫描下方二维码登录:`);
+            lines.push(`  📱 ${t('card.scanTitle', { channel: displayName })}`);
             lines.push('');
             if (state.qr_ascii) {
                 for (const line of state.qr_ascii.split('\n')) {
@@ -406,19 +419,12 @@ export class LoginChannelTool extends BaseTool<typeof LoginChannelSchema> {
             }
             lines.push('');
             if (state.verification_url) lines.push('  🔗 ' + state.verification_url);
-            lines.push('  ⏳ 等待扫码中...');
+            lines.push(`  ⏳ ${t('card.waiting')}`);
             return lines;
         }
 
         if (state.phase === 'success') {
-            const lines: string[] = [`  ✅ ${displayName} 登录成功！`];
-            if (state.message) lines.push(`     ${state.message}`);
-            if (state.appId) lines.push(`     App ID: ${state.appId}`);
-            return lines;
-        }
-
-        if (state.phase === 'error') {
-            return [`  ❌ 登录失败: ${state.error || '未知错误'}`];
+            return this.signInLines(state, displayName).map((line, index) => (index === 0 ? '  ✅ ' : '     ') + line);
         }
 
         return undefined;
@@ -446,16 +452,11 @@ export class LoginChannelTool extends BaseTool<typeof LoginChannelSchema> {
                     accountId,
                     message: loginResult.message,
                     appId: loginResult.appId,
-                    appSecret: loginResult.appSecret
+                    appSecret: loginResult.appSecret,
+                    ...(loginResult.isStandardSignInMessage ? { isStandardSignInMessage: true } : {})
                 } satisfies LoginChannelState);
                 result.updateResult(loginResult.message || `${channelId} 登录成功`);
             } else if (loginResult.phase === 'error') {
-                result.updateResultObject({
-                    phase: 'error',
-                    channelId,
-                    accountId,
-                    error: loginResult.error
-                } satisfies LoginChannelState);
                 throw new Error(loginResult.error);
             }
         } catch (err: any) {
@@ -568,12 +569,12 @@ export class CreateFeishuBotTool extends BaseTool<typeof CreateFeishuBotSchema> 
         if (!state) return undefined;
 
         if (state.phase === 'init') {
-            return ['  ⏳ 正在连接飞书服务器...'];
+            return [`  ⏳ ${t('card.connectingFeishu')}`];
         }
 
         if (state.phase === 'qr_code' || state.phase === 'polling') {
             const lines: string[] = [];
-            lines.push('  📱 请使用飞书 App 扫描下方二维码创建机器人:');
+            lines.push(`  📱 ${t('card.create')}`);
             lines.push('');
             if (state.qr_ascii) {
                 for (const line of state.qr_ascii.split('\n')) {
@@ -585,13 +586,13 @@ export class CreateFeishuBotTool extends BaseTool<typeof CreateFeishuBotSchema> 
                 lines.push('  🔗 ' + state.verification_url);
             }
             lines.push('');
-            lines.push('  ⏳ 等待扫码中...');
+            lines.push(`  ⏳ ${t('card.waiting')}`);
             return lines;
         }
 
         if (state.phase === 'success') {
             return [
-                '  ✅ 飞书机器人创建成功！',
+                `  ✅ ${t('card.created')}`,
                 `     App ID:     ${state.appId}`,
                 `     App Secret: ${state.appSecret ? state.appSecret.slice(0, 6) + '****' : ''}`,
                 `     Open ID:    ${state.openId || 'N/A'}`
@@ -599,7 +600,7 @@ export class CreateFeishuBotTool extends BaseTool<typeof CreateFeishuBotSchema> 
         }
 
         if (state.phase === 'error') {
-            return [`  ❌ ${state.error || '创建失败'}`];
+            return [`  ❌ ${state.error || t('card.createFailed')}`];
         }
 
         return undefined;
@@ -618,7 +619,7 @@ export class CreateFeishuBotTool extends BaseTool<typeof CreateFeishuBotSchema> 
         if (!initRes.supported_auth_methods?.includes('client_secret')) {
             const errState: FeishuBotToolState = {
                 phase: 'error',
-                error: '当前飞书环境不支持扫码创建机器人 (client_secret 方式不可用)'
+                error: t('card.botQrUnsupported')
             };
             result.updateResultObject(errState);
             throw new Error(errState.error);
@@ -636,7 +637,7 @@ export class CreateFeishuBotTool extends BaseTool<typeof CreateFeishuBotSchema> 
         if (!deviceCode || !verificationUrl) {
             const errState: FeishuBotToolState = {
                 phase: 'error',
-                error: `飞书 begin 返回异常: device_code=${deviceCode}, uri=${verificationUrl}`
+                error: t('card.botQrInvalidResponse')
             };
             result.updateResultObject(errState);
             throw new Error(errState.error);
@@ -656,7 +657,7 @@ export class CreateFeishuBotTool extends BaseTool<typeof CreateFeishuBotSchema> 
             });
         } catch (e: any) {
             logger.warn(`[createFeishuBot] QR code generation failed: ${e?.message}`);
-            qrAscii = `请手动打开链接: ${verificationUrl}`;
+            // CLI 会单独输出 verification_url，二维码生成失败时仍可打开链接。
         }
         logger.info(`[createFeishuBot] Step 3: QR ready, url=${verificationUrl}`);
 
@@ -714,14 +715,14 @@ export class CreateFeishuBotTool extends BaseTool<typeof CreateFeishuBotSchema> 
                 } else if (pollRes.error === 'access_denied') {
                     const errState: FeishuBotToolState = {
                         phase: 'error',
-                        error: '用户拒绝了授权，机器人未创建。'
+                        error: t('card.botAuthorizationDenied')
                     };
                     result.updateResultObject(errState);
                     throw new Error(errState.error);
                 } else if (pollRes.error === 'expired_token') {
                     const errState: FeishuBotToolState = {
                         phase: 'error',
-                        error: '二维码已过期，请重新调用此工具重试。'
+                        error: t('card.qrExpired')
                     };
                     result.updateResultObject(errState);
                     throw new Error(errState.error);
@@ -737,7 +738,7 @@ export class CreateFeishuBotTool extends BaseTool<typeof CreateFeishuBotSchema> 
         // Timeout
         const errState: FeishuBotToolState = {
             phase: 'error',
-            error: '等待超时，二维码已过期。请重新调用此工具重试。'
+            error: t('card.qrExpired')
         };
         result.updateResultObject(errState);
         throw new Error(errState.error);
