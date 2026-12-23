@@ -3345,10 +3345,15 @@ class SettingPanel extends HTMLElement {
         const accountName =
             authStatus?.account?.displayName || authStatus?.account?.username || authStatus?.account?.email || '';
         const accountLabel = accountName || authProvider?.displayName || authProvider?.id || '';
-        const authStatusText = commercial
-            ? authStatus?.loggedIn
-                ? this._t('sp.providers.oauth.loggedIn', { account: accountLabel })
-                : this._t('sp.providers.oauth.loggedOut')
+        // 未登录做成 OAuth 标签后的一个小 tag，不再单独占一行；已登录才需要一行展示账号
+        const authStatusText =
+            commercial && authStatus?.loggedIn ? this._t('sp.providers.oauth.loggedIn', { account: accountLabel }) : '';
+        const oauthTag = commercial
+            ? `<span class="sp-provider-tag-group"><span class="sp-tag sp-tag-purple">OAuth</span>${
+                  authStatus?.loggedIn
+                      ? ''
+                      : `<span class="sp-tag sp-tag-neutral">${escapeHtml(this._t('sp.providers.oauth.loggedOut'))}</span>`
+              }</span>`
             : '';
         const iconHtml = authProvider?.iconUrl
             ? `<img class="sp-provider-icon" src="${escapeHtml(authProvider.iconUrl)}" alt="">`
@@ -3369,7 +3374,7 @@ class SettingPanel extends HTMLElement {
             : authProvider
               ? ''
               : `
-                <div class="sp-card-actions">
+                <div class="sp-card-actions sp-card-actions-float">
                     <button class="edit-provider-btn sp-card-action-btn" data-index="${index}">
                         <i class="fas fa-pen sp-card-action-icon"></i>
                     </button>
@@ -3377,16 +3382,17 @@ class SettingPanel extends HTMLElement {
                         <i class="fas fa-trash sp-card-action-icon"></i>
                     </button>
                 </div>`;
+        const providerName = authProvider?.displayName || provider.name;
         return `
         <div class="sp-card" data-provider-index="${index}">
             <div class="sp-card-head">
                 <div class="sp-card-body">
                     <div class="sp-provider-heading">
-                        <div class="sp-provider-title">${iconHtml}<h3 class="sp-card-title">${escapeHtml(authProvider?.displayName || provider.name)}</h3></div>
-                        <div class="sp-provider-tags"><span class="sp-tag ${providerType === 'anthropic' ? 'sp-tag-teal' : 'sp-tag-blue'}">${escapeHtml(label)}</span>${commercial ? `<span class="sp-tag sp-tag-purple">OAuth</span>` : ''}</div>
+                        <div class="sp-provider-title">${iconHtml}<h3 class="sp-card-title" title="${escapeHtml(providerName)}">${escapeHtml(providerName)}</h3></div>
+                        <div class="sp-provider-tags"><span class="sp-tag ${providerType === 'anthropic' ? 'sp-tag-teal' : 'sp-tag-blue'}">${escapeHtml(label)}</span>${oauthTag}</div>
                     </div>
-                    <p class="sp-card-desc">${escapeHtml(provider.base_url)}</p>
-                    ${commercial ? `<p class="sp-card-desc">${escapeHtml(authStatusText)}</p>` : ''}
+                    <p class="sp-card-desc" title="${escapeHtml(provider.base_url)}">${escapeHtml(provider.base_url)}</p>
+                    ${authStatusText ? `<p class="sp-card-desc" title="${escapeHtml(authStatusText)}">${escapeHtml(authStatusText)}</p>` : ''}
                     ${provider.no_proxy ? `<span class="sp-tag sp-tag-amber sp-card-tag">${this._t('sp.providers.tag.noProxy')}</span>` : ''}
                     ${provider.no_ssl ? `<span class="sp-tag sp-tag-red sp-card-tag">${this._t('sp.providers.tag.noSsl')}</span>` : ''}
                 </div>
@@ -3435,21 +3441,23 @@ class SettingPanel extends HTMLElement {
                     ? `${Math.round(model.max_output_tokens / 1000)}k`
                     : String(model.max_output_tokens)
                 : '';
+        const fullPath = `${model.provider_name} / ${model.model_name}`;
+        // data-od-longpress-drag：触摸长按满环后才进入拖动排序（圆环复用全局长按动画），
+        // 手指滑动留给面板滚动；卡片上的按钮区域标 data-od-no-longpress，不参与长按
         return `
-        <div class="sp-card sp-model-card" data-model-index="${index}" data-model-alias="${escapeHtml(model.alias)}">
+        <div class="sp-card sp-model-card" data-od-longpress-drag="1" data-model-index="${index}" data-model-alias="${escapeHtml(model.alias)}">
             <div class="sp-card-head">
                 <div class="sp-card-body">
                     <div class="sp-card-title-row">
-                        <h3 class="sp-card-title">${escapeHtml(model.alias)}</h3>
+                        <h3 class="sp-card-title" title="${escapeHtml(model.alias)}">${escapeHtml(model.alias)}</h3>
                         ${typeBadge}
                         ${modelType === 'chat' && effortLabel ? `<span class="sp-tag sp-tag-purple">${effortLabel}</span>` : ''}
                         ${ctxLabel ? `<span class="sp-tag sp-tag-blue">${ctxLabel} ctx</span>` : ''}
                         ${maxOutLabel ? `<span class="sp-tag sp-tag-blue">${maxOutLabel} out</span>` : ''}
                     </div>
-                    <p class="sp-card-desc sp-card-desc-sm">${escapeHtml(model.provider_name)} / ${escapeHtml(model.model_name)}</p>
+                    <p class="sp-card-desc sp-card-desc-sm" title="${escapeHtml(fullPath)}">${escapeHtml(fullPath)}</p>
                 </div>
-                <div class="sp-card-actions">
-                    <span class="sp-model-drag-handle" draggable="true" aria-hidden="true"><i class="fas fa-grip-vertical"></i></span>
+                <div class="sp-card-actions sp-card-actions-float" data-od-no-longpress="1">
                     <button class="edit-model-btn sp-card-action-btn" data-index="${index}">
                         <i class="fas fa-pen sp-card-action-icon"></i>
                     </button>
@@ -5427,44 +5435,18 @@ class SettingPanel extends HTMLElement {
             });
         };
 
-        list.addEventListener('dragstart', (e) => {
-            const handle = e.target?.closest?.('.sp-model-drag-handle');
-            if (!handle || !list.contains(handle)) return;
-            const card = handle.closest('.sp-model-card');
-            const cards = Array.from(list.querySelectorAll('.sp-model-card'));
-            cards.forEach((item) => animations.get(item)?.cancel());
-            const from = cards.indexOf(card);
-            const { rowGap, columnGap } = window.getComputedStyle(list);
-            const halfRowGap = parseFloat(rowGap) / 2;
-            const halfColumnGap = parseFloat(columnGap) / 2;
-            drag = {
-                card,
-                cards,
-                from,
-                to: from,
-                order: cards,
-                x: NaN,
-                y: NaN,
-                anchor: null,
-                halfRowGap,
-                halfColumnGap
-            };
-            list.dataset.dragging = '';
-            if (e.dataTransfer) {
-                e.dataTransfer.effectAllowed = 'move';
-                // 必须写入数据，否则部分 Chromium 版本不会触发后续 dragover
-                e.dataTransfer.setData('text/plain', card.dataset.modelAlias || '');
-                const rect = card.getBoundingClientRect();
-                e.dataTransfer.setDragImage(card, e.clientX - rect.left, e.clientY - rect.top);
-            }
-        });
-
-        const preview = (e) => {
-            // 首次 dragover 时原生拖动影像已经生成；源卡片留在 DOM 中作为等尺寸占位。
-            drag.card.classList.add('is-dragging');
+        // 让被拖卡片跟着指针走：transform 相对它当前槽位，换位预览改变槽位后按新槽位重算
+        const followPointer = (clientX, clientY) => {
             const { left, top } = list.getBoundingClientRect();
-            const x = e.clientX - left;
-            const y = e.clientY - top;
+            const tx = clientX - left - drag.grabOffsetX - drag.card.offsetLeft;
+            const ty = clientY - top - drag.grabOffsetY - drag.card.offsetTop;
+            drag.card.style.transform = `translate(${tx}px, ${ty}px)`;
+        };
+
+        const preview = (clientX, clientY) => {
+            const { left, top } = list.getBoundingClientRect();
+            const x = clientX - left;
+            const y = clientY - top;
             if (x === drag.x && y === drag.y) return;
             drag.x = x;
             drag.y = y;
@@ -5513,6 +5495,7 @@ class SettingPanel extends HTMLElement {
         const clearPreview = () => {
             drag.cards.forEach((card) => card.style.removeProperty('order'));
             drag.card.classList.remove('is-dragging');
+            drag.card.style.removeProperty('transform');
             delete list.dataset.dragging;
         };
         const cancel = () => {
@@ -5522,19 +5505,86 @@ class SettingPanel extends HTMLElement {
             drag = null;
         };
 
-        list.addEventListener('dragover', (e) => {
+        // 整卡可拖：鼠标按住卡片任意非按钮区域、位移超过阈值即拖动（pointer 事件）；
+        // 触摸/笔不按位移起拖（手指滑动要留给面板滚动），长按满环后由
+        // touchLongPressScript 派发 od-longpress-drag，之后全程走 touch 事件——
+        // 长按被浏览器识别时会派发 pointercancel，pointer 事件流不可靠。
+        const startThreshold = 6;
+        let pending = null;
+
+        // 网格是否还是当前生效的那一个：拖动期间并发设置更新可能触发
+        // refreshModelsSection 整体重建，旧卡片与旧 list 都已脱离文档，
+        // 不能再拿它们算槽位或提交排序
+        const listIsCurrent = () => this.querySelector('#model-list') === list;
+
+        const findTouch = (touchList, id) => {
+            if (!touchList) return null;
+            for (let i = 0; i < touchList.length; i++) {
+                if (touchList[i].identifier === id) return touchList[i];
+            }
+            return null;
+        };
+
+        const beginDrag = (card, grabOffsetX, grabOffsetY, pointerId, touchId) => {
+            if (!list.contains(card)) return;
+            const cards = Array.from(list.querySelectorAll('.sp-model-card'));
+            cards.forEach((item) => animations.get(item)?.cancel());
+            const { rowGap, columnGap } = window.getComputedStyle(list);
+            drag = {
+                card,
+                cards,
+                from: cards.indexOf(card),
+                to: cards.indexOf(card),
+                order: cards,
+                x: NaN,
+                y: NaN,
+                anchor: null,
+                halfRowGap: parseFloat(rowGap) / 2,
+                halfColumnGap: parseFloat(columnGap) / 2,
+                pointerId,
+                touchId,
+                grabOffsetX,
+                grabOffsetY
+            };
+            list.dataset.dragging = '';
+            card.classList.add('is-dragging');
+        };
+
+        const onPointerMove = (e) => {
+            if (drag) {
+                // 触摸拖动由 touch 事件驱动，pointermove 不参与
+                if (drag.pointerId === null) return;
+                if (!listIsCurrent()) {
+                    // 拖动期间网格被重建：旧列表已被替换，放弃这次拖动，不再操作旧节点
+                    cancel();
+                    detachWindowListeners();
+                    return;
+                }
+                if (e.pointerId !== drag.pointerId) return;
+                e.preventDefault();
+                preview(e.clientX, e.clientY);
+                // 换位预览可能改了被拖卡片的槽位，跟随指针的位移按最新槽位重算
+                followPointer(e.clientX, e.clientY);
+                return;
+            }
+            if (!pending || e.pointerId !== pending.pointerId) return;
+            const dx = e.clientX - pending.startX;
+            const dy = e.clientY - pending.startY;
+            if (dx * dx + dy * dy < startThreshold * startThreshold) return;
+            const { card, grabOffsetX, grabOffsetY } = pending;
+            pending = null;
+            beginDrag(card, grabOffsetX, grabOffsetY, e.pointerId, null);
             if (!drag) return;
-            // 允许放下才会触发 drop，同时阻止卡片内文本被选中
             e.preventDefault();
-            if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-            preview(e);
-        });
-        list.addEventListener('drop', async (e) => {
+            preview(e.clientX, e.clientY);
+            followPointer(e.clientX, e.clientY);
+        };
+
+        const endDrag = (commit) => {
             if (!drag) return;
-            e.preventDefault();
-            preview(e);
             const dropped = drag;
-            if (dropped.to === dropped.from) {
+            // 网格已被重建时旧卡片不再对应当前配置，直接放弃（否则会按过期下标提交）
+            if (!commit || dropped.to === dropped.from || !listIsCurrent()) {
                 cancel();
                 return;
             }
@@ -5555,33 +5605,144 @@ class SettingPanel extends HTMLElement {
                       )
                     : [];
                 cancel();
-                while (this._saving || this._saveTimeout) {
-                    const saved = await (this._saving ? this._settingsSaveCompletion : this.saveImmediately());
-                    if (!saved) return;
+                void (async () => {
+                    while (this._saving || this._saveTimeout) {
+                        const saved = await (this._saving ? this._settingsSaveCompletion : this.saveImmediately());
+                        if (!saved) return;
+                    }
+                    const after = before.length ? this._visibleModelEntries() : [];
+                    if (
+                        this.querySelector('#model-list[data-dragging]') ||
+                        before.some((model, i) => model !== null && JSON.stringify(after[i]?.model) !== model)
+                    ) {
+                        window.notificationAPI?.sendNotification(
+                            'error',
+                            this._t('sp.title'),
+                            this._t('sp.save.failed')
+                        );
+                        return;
+                    }
+                    if (!this._commitModelOrder(null, order)) return;
+                    this.refreshModelsSection();
+                    this.refreshDefaultModelsSection();
+                    void this._saveModelOrder();
+                })();
+                return;
+            }
+            if (!this._commitModelOrder(dropped.order)) {
+                cancel();
+                return;
+            }
+            list.insertBefore(dropped.card, dropped.order[dropped.to + 1] || null);
+            clearPreview();
+            drag = null;
+            this.refreshDefaultModelsSection();
+            void this._saveModelOrder();
+        };
+
+        list.addEventListener('pointermove', onPointerMove);
+        // 松手/取消走 window：指针移出列表或捕获失效时也能收尾。只在按住期间挂载，
+        // 网格重建后旧监听不会残留在 window 上。
+        const onPointerUp = (e) => {
+            if (pending && e.pointerId === pending.pointerId) pending = null;
+            if (drag && e.pointerId === drag.pointerId) {
+                // 松手位置可能比最后一次 pointermove 更靠外，先按松手坐标结算一次槽位
+                if (listIsCurrent() && typeof e.clientX === 'number' && typeof e.clientY === 'number') {
+                    preview(e.clientX, e.clientY);
                 }
-                const after = before.length ? this._visibleModelEntries() : [];
-                if (
-                    this.querySelector('#model-list[data-dragging]') ||
-                    before.some((model, i) => model !== null && JSON.stringify(after[i]?.model) !== model)
-                ) {
-                    window.notificationAPI?.sendNotification('error', this._t('sp.title'), this._t('sp.save.failed'));
-                    return;
-                }
-                if (!this._commitModelOrder(null, order)) return;
-                this.refreshModelsSection();
-            } else {
-                if (!this._commitModelOrder(dropped.order)) {
+                endDrag(true);
+            }
+            // 别的指针抬起时手势仍由当前指针持有，不能提前摘监听
+            if (!pending && !drag) detachWindowListeners();
+        };
+        const onPointerCancel = (e) => {
+            if (pending && e.pointerId === pending.pointerId) pending = null;
+            if (drag && e.pointerId === drag.pointerId) endDrag(false);
+            if (!pending && !drag) detachWindowListeners();
+        };
+        const detachWindowListeners = () => {
+            window.removeEventListener('pointerup', onPointerUp);
+            window.removeEventListener('pointercancel', onPointerCancel);
+        };
+        const attachWindowListeners = () => {
+            window.addEventListener('pointerup', onPointerUp);
+            window.addEventListener('pointercancel', onPointerCancel);
+        };
+        list.addEventListener('pointerdown', (e) => {
+            // 触摸/笔走长按起拖（见 od-longpress-drag），pointer 路径只服务鼠标：
+            // 长按被浏览器识别时会派发 pointercancel，触摸不能依赖 pointer 事件流
+            if (e.pointerType !== 'mouse' || e.button !== 0) return;
+            // 已有指针按着（含拖动中）：多指不抢占当前手势
+            if (drag || pending) return;
+            const target = e.target;
+            if (!target?.closest) return;
+            // 卡片上的按钮（编辑/删除）不触发拖动，保留点击语义
+            if (target.closest('.sp-card-action-btn')) return;
+            const card = target.closest('.sp-model-card');
+            if (!card || !list.contains(card)) return;
+            const rect = card.getBoundingClientRect();
+            pending = {
+                card,
+                pointerId: e.pointerId,
+                startX: e.clientX,
+                startY: e.clientY,
+                grabOffsetX: e.clientX - rect.left,
+                grabOffsetY: e.clientY - rect.top
+            };
+            attachWindowListeners();
+            // 捕获指针：指针移出列表/窗口仍能持续收到 move/up，松手位置也拿得到
+            try {
+                list.setPointerCapture?.(e.pointerId);
+            } catch {
+                /* 合成事件无活跃指针时捕获失败，不影响常规拖动 */
+            }
+        });
+        // 触摸/笔长按满环（touchLongPressScript 的圆环动画）后才进入拖动。
+        // 不依赖 pointerdown 记录的 pending：长按识别时 pointercancel 可能已经把它清掉
+        list.addEventListener('od-longpress-drag', (e) => {
+            if (drag) return;
+            const card = e.target?.closest?.('.sp-model-card');
+            if (!card || !list.contains(card)) return;
+            const x = e.detail?.clientX;
+            const y = e.detail?.clientY;
+            const touchId = e.detail?.touchId;
+            if (typeof x !== 'number' || typeof y !== 'number' || typeof touchId !== 'number') return;
+            const rect = card.getBoundingClientRect();
+            beginDrag(card, x - rect.left, y - rect.top, null, touchId);
+            if (!drag) return;
+            preview(x, y);
+            followPointer(x, y);
+        });
+        // 触摸拖动全程走 touch 事件：touchmove 拦掉面板滚动并驱动卡片跟随
+        // （卡片 touch-action 保持默认，否则手指在卡片上滑动就不能滚面板了）
+        list.addEventListener(
+            'touchmove',
+            (e) => {
+                if (!drag || drag.touchId === null) return;
+                if (e.cancelable) e.preventDefault();
+                if (!listIsCurrent()) {
                     cancel();
                     return;
                 }
-                list.insertBefore(dropped.card, dropped.order[dropped.to + 1] || null);
-                clearPreview();
-                drag = null;
-            }
-            this.refreshDefaultModelsSection();
-            void this._saveModelOrder();
+                const touch = findTouch(e.changedTouches, drag.touchId);
+                if (!touch) return;
+                preview(touch.clientX, touch.clientY);
+                followPointer(touch.clientX, touch.clientY);
+            },
+            { passive: false }
+        );
+        list.addEventListener('touchend', (e) => {
+            if (!drag || drag.touchId === null) return;
+            const touch = findTouch(e.changedTouches, drag.touchId);
+            if (!touch) return;
+            if (listIsCurrent()) preview(touch.clientX, touch.clientY);
+            endDrag(true);
         });
-        list.addEventListener('dragend', cancel);
+        list.addEventListener('touchcancel', (e) => {
+            if (!drag || drag.touchId === null) return;
+            if (!findTouch(e.changedTouches, drag.touchId)) return;
+            endDrag(false);
+        });
     }
 
     _setModelCardIndex(card, index) {

@@ -3249,7 +3249,8 @@ html[data-theme='dark'] .sb-app-popover-icon-wrap img.sb-app-icon-svg {
     transition: opacity 0.15s ease;
     pointer-events: none;
 }
-.sp-card:hover .sp-card-actions {
+.sp-card:hover .sp-card-actions,
+.sp-card:focus-within .sp-card-actions {
     opacity: 1;
     pointer-events: auto;
 }
