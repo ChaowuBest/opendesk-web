@@ -380,7 +380,7 @@ declare global {
             writeTextFile: (filePath: string, content: string) => Promise<any>;
             fileExists: (filePath: string) => Promise<any>;
             getPathType: (filePath: string) => Promise<any>;
-            getFilePath: (...args: unknown[]) => Promise<any>;
+            getFilePath: (file: File) => string | Promise<string>;
             resolveFilePath: (filePath: string) => Promise<string>;
             saveFile: (...args: unknown[]) => Promise<any>;
             trashItem: (...args: unknown[]) => Promise<any>;

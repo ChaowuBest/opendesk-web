@@ -1276,7 +1276,10 @@ class AgentInput extends SpeechAgentInput {
         if (uniquePaths.length === 0) {
             return true;
         }
+        const taskId = this.taskId;
+        const connected = this.isConnected;
         const unsupported = await this.getUnsupportedFilePaths(uniquePaths);
+        if (taskId !== this.taskId || (connected && !this.isConnected)) return false;
         const supportedPaths = uniquePaths.filter((p) => !unsupported.includes(p));
         let changed = false;
         for (const filePath of supportedPaths) {
@@ -3283,33 +3286,43 @@ class AgentInput extends SpeechAgentInput {
             const images = [];
             const directories = [];
             const attachableFiles = [];
+            const taskId = this.taskId;
+            const current = () => this.isConnected && this.taskId === taskId;
+            const failed = (file) => {
+                if (!current()) return;
+                void window.notificationAPI?.sendNotification?.(
+                    'error',
+                    this.t('renderer.agentInput.fileDrop.hint'),
+                    this.t('renderer.fileExplorer.preview.readFailed'),
+                    escapeHtml(file.name)
+                );
+            };
 
             for (const file of files) {
-                const filePath = window.fsAPI.getFilePath(file);
-                /* electron前端无法获取文件完整路径，需要通过fsAPI.getFilePath获取 */
-                const ext = getFileExtension(filePath);
-
+                const ext = getFileExtension(file.name);
                 if (file.type.startsWith('image/') || getChatImageMimeType(ext)) {
                     images.push(file);
                     continue;
                 }
-
-                // 检查路径类型
-                const pathType = await window.fsAPI.getPathType(filePath);
-
-                if (pathType === 'directory') {
-                    directories.push(filePath);
-                } else if (pathType === 'file') {
-                    attachableFiles.push(filePath);
+                try {
+                    const filePath = await window.fsAPI.getFilePath(file);
+                    const pathType = filePath && (await window.fsAPI.getPathType(filePath));
+                    if (pathType === 'directory') directories.push(filePath);
+                    else if (pathType === 'file') attachableFiles.push(filePath);
+                    else failed(file);
+                } catch {
+                    failed(file);
                 }
-                // 如果pathType为null（路径不存在），则不执行任何操作
+                if (!current()) return;
             }
 
             for (const image of images) {
                 const reader = new FileReader();
                 reader.onload = () => {
+                    if (!current()) return;
                     this.addImage(reader.result, image.name || this.t('renderer.agentInput.image.dropped'));
                 };
+                reader.onerror = () => failed(image);
                 reader.readAsDataURL(image);
             }
 

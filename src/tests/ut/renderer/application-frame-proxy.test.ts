@@ -79,7 +79,7 @@ describe('application frame task manager proxy', () => {
         }
     });
 
-    test('bridges task updates and tool callbacks without cloning functions', async () => {
+    test('bridges task callbacks and falls back to file requests when the host has no fsAPI', async () => {
         const { window } = parseHTML('<html><body></body></html>');
         const postMessage = jest.fn();
         Object.defineProperty(window, 'parent', { value: { postMessage } });
@@ -198,6 +198,12 @@ describe('application frame task manager proxy', () => {
             error: 'write failed'
         });
         await expect(setPromise).rejects.toThrow('write failed');
+
+        const selecting = window.fsAPI.selectFile();
+        const request = postMessage.mock.lastCall![0];
+        expect(request).toMatchObject({ api: 'fs', method: 'selectFile', args: [] });
+        dispatchMessage(window, { channel: CHANNEL, requestId: request.requestId, result: ['/tmp/report.csv'] });
+        await expect(selecting).resolves.toEqual(['/tmp/report.csv']);
     });
 
     test('host relays task events and application tool results', async () => {
@@ -347,7 +353,7 @@ describe('application frame task manager proxy', () => {
 });
 
 describe('application frame host API 借用', () => {
-    test('settingAPI/localeAPI 按引用从宿主借用，应用帧才能读到语言包快照', () => {
+    test('同源应用按引用借用宿主的语言设置和完整文件接口', () => {
         const postMessage = jest.fn();
         const hostLocaleAPI = {
             getLocalePacks: () => null,
@@ -360,12 +366,14 @@ describe('application frame host API 借用', () => {
             addEventListener: jest.fn(),
             postMessage: jest.fn()
         };
-        childWindow.parent = { postMessage, localeAPI: hostLocaleAPI, settingAPI: hostSettingAPI };
+        const fsAPI = { selectFile: jest.fn(), getFilePath: jest.fn(), watchFile: jest.fn() };
+        childWindow.parent = { postMessage, localeAPI: hostLocaleAPI, settingAPI: hostSettingAPI, fsAPI };
         Object.assign(globalThis, { window: childWindow });
 
         expect(installApplicationFrameProxies('todomgr')).toBe(true);
         // 借用必须是同一引用：翻译器按调用时序读取最新快照，且回调注册在宿主 preload 侧
         expect(childWindow.localeAPI).toBe(hostLocaleAPI);
         expect(childWindow.settingAPI).toBe(hostSettingAPI);
+        expect(childWindow.fsAPI === fsAPI).toBe(true);
     });
 });
