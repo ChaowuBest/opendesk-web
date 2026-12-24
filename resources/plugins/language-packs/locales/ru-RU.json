@@ -5314,6 +5314,7 @@
     "taskTransfer.error.taskExceedsRuntimeCapacity": "Данные задачи превышают возможности чтения этой среды выполнения.",
     "taskTransfer.error.unsupportedVersion": "Этот пакет задач использует более новый формат. Обновите OpenDesk и попробуйте снова.",
     "taskTransfer.error.writeFailed": "Не удалось прочитать или записать файлы задач. Проверьте разрешения и доступное место на диске.",
+    "taskTransfer.error.zstdUnsupported": "Эта среда выполнения не поддерживает распаковку zstd. Используйте несжатые файлы сеансов JSONL.",
     "taskTransfer.excludes": "Исключает: внешние вложения, файлы рабочей области",
     "taskTransfer.export": "Экспорт задач",
     "taskTransfer.exportCount": "Экспортировать задачи (${count})",

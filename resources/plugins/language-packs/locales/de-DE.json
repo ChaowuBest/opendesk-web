@@ -5314,6 +5314,7 @@
     "taskTransfer.error.taskExceedsRuntimeCapacity": "Die Aufgabendaten überschreiten, was diese Laufzeitumgebung lesen kann.",
     "taskTransfer.error.unsupportedVersion": "Dieses Aufgabenpaket verwendet ein neueres Format. Aktualisieren Sie OpenDesk und versuchen Sie es erneut.",
     "taskTransfer.error.writeFailed": "Aufgabendateien konnten nicht gelesen oder geschrieben werden. Prüfen Sie Berechtigungen und verfügbaren Speicherplatz.",
+    "taskTransfer.error.zstdUnsupported": "Diese Laufzeitumgebung kann keine zstd-Sitzungen entpacken. Verwenden Sie stattdessen die unkomprimierten JSONL-Sitzungsdateien.",
     "taskTransfer.excludes": "Ausgeschlossen: externe Anhänge, Arbeitsverzeichnisdateien",
     "taskTransfer.export": "Aufgaben exportieren",
     "taskTransfer.exportCount": "${count} Aufgaben exportieren",

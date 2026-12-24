@@ -5362,6 +5362,7 @@
     "taskTransfer.error.taskExceedsRuntimeCapacity": "タスクデータがこのランタイムで読み取れる範囲を超えています。",
     "taskTransfer.error.unsupportedVersion": "このタスクバンドルはより新しい形式を使用しています。OpenDeskをアップデートしてから再試行してください。",
     "taskTransfer.error.writeFailed": "タスクファイルの読み書きができませんでした。権限とディスクの空き容量を確認してください。",
+    "taskTransfer.error.zstdUnsupported": "この実行環境は zstd 圧縮されたセッションを展開できません。非圧縮の JSONL セッションファイルを使用してください。",
     "taskTransfer.excludes": "除外: 外部添付ファイル、ワークスペースファイル",
     "taskTransfer.export": "タスクをエクスポート",
     "taskTransfer.exportCount": "${count}件のタスクをエクスポート",

@@ -13,20 +13,30 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import { createZstdDecompress } from 'node:zlib';
 import type { Readable } from 'node:stream';
 import { t } from '../../locale/index.js';
+import { zstdLoader } from '../loader/zstd.js';
 import { type TaskJson, TaskTransferError } from './task-bundle.js';
 
 type Row = Record<string, any>;
 type Boundary = { index: number; number: number };
 type Event = { payload: Row; timestamp: string; part?: Row; placeholder?: Row; outputs: Event[] };
 
+/** zstd 解压能力按需获取：运行时缺失该能力只让 .zst 会话读取失败，不影响主进程启动。 */
+async function zstdDecoder() {
+    try {
+        return (await zstdLoader.ensure()).createZstdDecompress();
+    } catch (error) {
+        throw new TaskTransferError('zstdUnsupported', error);
+    }
+}
+
 async function* records(file: string, stopAt?: number) {
+    // 先拿到解压能力再开文件流：能力缺失时不应留下未消费的读取流。
+    const decoder = file.endsWith('.zst') ? await zstdDecoder() : undefined;
     const input = fs.createReadStream(file);
     let stream: Readable = input;
-    if (file.endsWith('.zst')) {
-        const decoder = createZstdDecompress();
+    if (decoder) {
         stream = decoder;
         input.on('error', (error) => stream.destroy(error));
         input.pipe(decoder);

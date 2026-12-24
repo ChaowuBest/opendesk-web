@@ -5314,6 +5314,7 @@
     "taskTransfer.error.taskExceedsRuntimeCapacity": "Les données de la tâche dépassent ce que ce runtime peut lire.",
     "taskTransfer.error.unsupportedVersion": "Ce paquet de tâches utilise un format plus récent. Mettez OpenDesk à jour et réessayez.",
     "taskTransfer.error.writeFailed": "Impossible de lire ou d'écrire les fichiers de tâches. Vérifiez les permissions et l'espace disque disponible.",
+    "taskTransfer.error.zstdUnsupported": "Cet environnement d’exécution ne peut pas décompresser les sessions zstd. Utilisez plutôt les fichiers de session JSONL non compressés.",
     "taskTransfer.excludes": "Exclus : pièces jointes externes, fichiers du répertoire de travail",
     "taskTransfer.export": "Exporter les tâches",
     "taskTransfer.exportCount": "Exporter ${count} tâches",

@@ -5320,6 +5320,7 @@
     "taskTransfer.error.taskExceedsRuntimeCapacity": "Os dados da tarefa excedem o que este runtime consegue ler.",
     "taskTransfer.error.unsupportedVersion": "Este pacote de tarefas usa um formato mais recente. Atualize o OpenDesk e tente novamente.",
     "taskTransfer.error.writeFailed": "Não foi possível ler ou gravar os arquivos de tarefa. Verifique as permissões e o espaço em disco disponível.",
+    "taskTransfer.error.zstdUnsupported": "Este runtime não consegue descompactar sessões zstd. Use os arquivos de sessão JSONL sem compactação.",
     "taskTransfer.excludes": "Exclui: anexos externos, arquivos da área de trabalho",
     "taskTransfer.export": "Exportar tarefas",
     "taskTransfer.exportCount": "Exportar ${count} tarefas",

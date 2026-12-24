@@ -5314,6 +5314,7 @@
     "taskTransfer.error.taskExceedsRuntimeCapacity": "Görev verileri bu çalışma ortamının okuyabileceği kapasiteyi aşıyor.",
     "taskTransfer.error.unsupportedVersion": "Bu görev paketi daha yeni bir biçim kullanıyor. OpenDesk'i güncelleyip tekrar deneyin.",
     "taskTransfer.error.writeFailed": "Görev dosyaları okunamadı veya yazılamadı. Lütfen izinleri ve kullanılabilir disk alanını kontrol edin.",
+    "taskTransfer.error.zstdUnsupported": "Bu çalışma zamanı zstd oturumlarını açamaz. Sıkıştırılmamış JSONL oturum dosyalarını kullanın.",
     "taskTransfer.excludes": "Kapsam dışı: harici ekler, çalışma dizini dosyaları",
     "taskTransfer.export": "Görevleri dışa aktar",
     "taskTransfer.exportCount": "${count} görevi dışa aktar",

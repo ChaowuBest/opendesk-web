@@ -5314,6 +5314,7 @@
     "taskTransfer.error.taskExceedsRuntimeCapacity": "Data tugas melebihi kapasitas yang dapat dibaca oleh runtime ini.",
     "taskTransfer.error.unsupportedVersion": "Paket tugas ini memakai format yang lebih baru. Perbarui OpenDesk lalu coba lagi.",
     "taskTransfer.error.writeFailed": "Gagal membaca atau menulis berkas tugas. Periksa izin dan ruang disk yang tersedia.",
+    "taskTransfer.error.zstdUnsupported": "Runtime ini tidak dapat mendekompresi sesi zstd. Gunakan file sesi JSONL yang tidak terkompresi.",
     "taskTransfer.excludes": "Tidak termasuk: lampiran eksternal, berkas direktori kerja",
     "taskTransfer.export": "Ekspor tugas",
     "taskTransfer.exportCount": "Ekspor ${count} tugas",
