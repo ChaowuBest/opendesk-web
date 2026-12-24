@@ -45,6 +45,28 @@ describe('task transfer dialog', () => {
     });
     const open = (mode = 'import') => showTaskTransfer(document.body, translate, mode);
 
+    test('requires selection after Codex discovery and forwards the compact option', async () => {
+        window.taskManagerAPI.previewTaskImport.mockResolvedValueOnce({
+            token: 'codex',
+            workspace: '/current',
+            auto: true,
+            entries: [{ id: 'codex_one', name: 'history', project: '/example', messageCount: -1, modified: 1 }]
+        });
+        const dialog = await open('codex');
+        expect(dialog.selected.size).toBe(0);
+        expect(document.body.textContent).toContain('/example');
+        document.querySelector<HTMLButtonElement>('[data-transfer-all]')!.click();
+        document.querySelector<HTMLOptionElement>('option[value="compact"]')!.selected = true;
+        await dialog.submit();
+        expect(window.taskManagerAPI.importTaskBundle).toHaveBeenCalledWith(
+            'codex',
+            ['codex_one'],
+            '/current',
+            'compact'
+        );
+        dialog.close();
+    });
+
     test('preselects all tasks, renders names as text, and shows the imported count', async () => {
         const dialog = await open();
         expect(dialog.selected.has('one')).toBe(true);

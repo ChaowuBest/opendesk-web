@@ -373,6 +373,17 @@ export class TaskState {
     task_id: string = generateShortTaskId();
     parent_id: string | null = null;
     task_name: string | null = null;
+    codexImport?: {
+        sourceId: string;
+        sourcePath?: string;
+        project?: string;
+        modified?: number;
+        importedAt: string;
+        mode: 'full' | 'compact' | 'text';
+        sha256: string;
+        sourceParts?: number;
+        transcript: string;
+    };
     task_status: TaskStatus = 'waiting';
     /** Internal tasks are hidden from normal GUI task lists unless developer mode is enabled. */
     internal?: boolean;

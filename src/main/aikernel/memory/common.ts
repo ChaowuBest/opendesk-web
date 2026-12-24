@@ -17,6 +17,7 @@ export type MemoryScope = 'global' | 'workspace';
 export const MEMORY_FILE_NAME = 'memory.json';
 
 export interface MemoryChunk {
+    codexSource?: { path: string; project: string; sha256: string; title: string; importedAt: string };
     uid: string;
     title: string;
     content: string;
@@ -85,6 +86,9 @@ export function normalizeMemoryChunk(raw: unknown, fallbackTimestamp = new Date(
 
     return {
         uid: uid.trim(),
+        ...(record.codexSource && typeof record.codexSource === 'object'
+            ? { codexSource: record.codexSource as MemoryChunk['codexSource'] }
+            : {}),
         title: title.trim(),
         content,
         heat: typeof heat === 'number' && Number.isFinite(heat) && heat > 0 ? Math.floor(heat) : 0,

@@ -210,6 +210,52 @@ export class FactorialMemoryStore {
         return result;
     }
 
+    // Keep provenance and Markdown in one workspace write. The memory tool retrieves content by UID.
+    async importCodexMemory(sourcePath: string, project: string, name: string, content: string) {
+        return FactorialMemoryStore.runMutation(async () => {
+            const chunks = await this.readMemoryFile('workspace', true);
+            const hash = (body: string) => crypto.createHash('sha256').update(body).digest('hex');
+            const sha256 = hash(content);
+            const now = new Date().toISOString();
+            const heading = content
+                .match(/^#{1,3}\s+(.+)$/m)?.[1]
+                ?.trim()
+                .slice(0, 90);
+            const title = ['Codex', project, name, heading].filter(Boolean).join(' · ');
+            const codexSource = { path: sourcePath, project, sha256, title, importedAt: now };
+            const previous = chunks.find((c) => c.codexSource?.path === sourcePath);
+            if (previous?.codexSource) {
+                if (previous.codexSource.sha256 === sha256) return 'skipped' as const;
+                if (
+                    previous.title !== previous.codexSource.title ||
+                    hash(previous.content) !== previous.codexSource.sha256
+                )
+                    return 'conflicts' as const;
+                Object.assign(previous, { title, content, updatedAt: now, codexSource });
+            } else {
+                const legacy = chunks.find(
+                    (c) => !c.codexSource && c.title === 'Codex · ' + name && c.content === content.trim()
+                );
+                if (legacy) Object.assign(legacy, { title, content, codexSource });
+                else {
+                    if (chunks.some((c) => c.content === content && c.codexSource?.project === project))
+                        return 'skipped' as const;
+                    chunks.push({
+                        uid: await this.generateUid(),
+                        title,
+                        content,
+                        heat: 0,
+                        createdAt: now,
+                        updatedAt: now,
+                        codexSource
+                    });
+                }
+            }
+            await this.saveMemories('workspace', chunks);
+            return previous ? ('updated' as const) : ('memories' as const);
+        });
+    }
+
     async addMemory(scope: MemoryScope, title: string, content: string): Promise<AddMemoryResult> {
         return await FactorialMemoryStore.runMutation(async () => {
             const normalizedTitle = normalizeNonBlankMemoryText(title, t('tools.memory.invalidTitle'));
@@ -295,7 +341,12 @@ export class FactorialMemoryStore {
                 const chunks = await this.readMemoryFile(scope);
                 const next = chunks.filter((chunk) => {
                     const updatedAtMs = Date.parse(chunk.updatedAt);
-                    return chunk.heat !== 0 || !Number.isFinite(updatedAtMs) || nowMs - updatedAtMs <= maxAgeMs;
+                    return (
+                        !!chunk.codexSource ||
+                        chunk.heat !== 0 ||
+                        !Number.isFinite(updatedAtMs) ||
+                        nowMs - updatedAtMs <= maxAgeMs
+                    );
                 });
                 const removed = chunks.length - next.length;
                 if (removed > 0) {
