@@ -12,6 +12,7 @@
 import fs from 'fs';
 import path from 'path';
 import { createRequire } from 'module';
+import { parseJsonChunkedAsync } from '../../utils/json-chunked-parse.js';
 
 const require = createRequire(import.meta.url);
 
@@ -135,7 +136,7 @@ export class HnswAdapter {
 
     async loadSnapshot(): Promise<void> {
         if (!fs.existsSync(this.snapshotPath)) return;
-        const json = JSON.parse(fs.readFileSync(this.snapshotPath, 'utf8'));
+        const json = await parseJsonChunkedAsync(await fs.promises.readFile(this.snapshotPath, 'utf8'));
         this.hnsw = HnswAdapter.HNSW!.fromJSON(json);
     }
 

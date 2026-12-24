@@ -475,7 +475,7 @@ export class BaseTool<T extends z.ZodType> {
     /**
      * 设置工具的执行函数
      */
-    setExecutor(executor: (args: z.output<T>, taskState?: TaskState) => Promise<string>): ThisType<T> {
+    setExecutor(executor: NonNullable<BaseTool<T>['executor']>): ThisType<T> {
         this.executor = executor;
         return this;
     }

@@ -30,6 +30,7 @@ import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from 
 import { createModelSelect } from '../utils/model-select.js';
 import settingPanelCss from '../styles/settingpanel.css?inline';
 
+import { applyModelOrder, modelIdentity, visibleModelEntries } from '../../common/model-settings.js';
 import { normalizeProviderType, providerTypeLabel, providerTypeOptions } from '../../common/provider-protocol.js';
 import { notifySettingSideEffectFailures } from '../utils/setting-side-effect-notice.ts';
 import { selectSupportedShell } from '../../common/shells.js';
@@ -100,6 +101,9 @@ class SettingPanel extends HTMLElement {
         this._saveDelay = 600;
         this._saving = false;
         this._pendingSave = false;
+        this._settingsSaveCompletion = null;
+        this._pendingModelOrders = [];
+        this._modelOrderSave = null;
         this._editingProviderIndex = -1;
         this._editingModelIndex = -1;
         this.appVersion = null;
@@ -207,31 +211,7 @@ class SettingPanel extends HTMLElement {
             }
             // OAuth 插件可能在后台刷新模型；没有弹窗时同步 provider/model 区，
             // 避免用户必须重开设置页才能看到新模型。
-            if (!this._modalOverlay && (Array.isArray(data.providers) || Array.isArray(data.models))) {
-                const providersChanged =
-                    Array.isArray(data.providers) &&
-                    JSON.stringify(data.providers) !== JSON.stringify(this.currentData.providers);
-                const modelsChanged =
-                    Array.isArray(data.models) &&
-                    JSON.stringify(data.models) !== JSON.stringify(this.currentData.models);
-                if (providersChanged || modelsChanged) {
-                    if (Array.isArray(data.providers)) this.currentData.providers = data.providers;
-                    if (Array.isArray(data.models)) this.currentData.models = data.models;
-                    for (const field of [
-                        'default_model',
-                        'default_quick_model',
-                        'default_embedding_model',
-                        'default_reranker_model',
-                        'default_intent_parsing_model',
-                        'default_vision_model'
-                    ]) {
-                        if (data[field] !== undefined) this.currentData[field] = data[field];
-                    }
-                    this.refreshProvidersSection();
-                    this.refreshModelsSection();
-                    this.refreshDefaultModelsSection();
-                }
-            }
+            if (!this._modalOverlay || this._pendingModelOrders.length) this._mergeModelSettings(data);
             if (!localeChanged) return;
             this._t = createRendererTranslator(this.currentData);
             this.refreshAll();
@@ -2252,7 +2232,7 @@ class SettingPanel extends HTMLElement {
                 ${renderEnvironList()}
             </div>
             <button id="add-environ-btn" class="sp-add-btn">
-                <i class="fas fa-plus" style="margin-right:8px"></i>${this._t('sp.environ.add')}
+                <i class="fas fa-plus sp-add-btn-icon"></i>${this._t('sp.environ.add')}
             </button>
             <p style="font-size:13px;color:var(--sp-color-text-secondary);margin-top:8px">${this._t('sp.environ.hint')}</p>
             </div>
@@ -2964,7 +2944,7 @@ class SettingPanel extends HTMLElement {
                     ${endpoints.map((entry) => this.renderTelemetryCard(entry)).join('')}
                 </div>
                 <button id="telemetry-add-btn" class="sp-add-btn" style="margin-top:16px">
-                    <i class="fas fa-plus" style="margin-right:8px"></i>${this._t('renderer.settings.telemetryAddEndpoint')}
+                    <i class="fas fa-plus sp-add-btn-icon"></i>${this._t('renderer.settings.telemetryAddEndpoint')}
                 </button>
             </div>
         </section>
@@ -3344,18 +3324,17 @@ class SettingPanel extends HTMLElement {
         return `
         <section class="sp-section" id="providers-section">
             <h2 class="sp-section-title">${this._t('sp.providers.title')}<span class="sp-section-subtitle">${this._t('sp.providers.configured', { count: providers.length })}</span></h2>
-            <div id="provider-list" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px">
+            <div id="provider-list" class="sp-card-grid">
                 ${providers.map(({ provider, index }) => this.renderProviderCard(provider, index)).join('')}
             </div>
-            <button id="add-provider-btn" class="sp-add-btn" style="margin-top:16px">
-                <i class="fas fa-plus" style="margin-right:8px"></i>${this._t('sp.providers.add')}
+            <button id="add-provider-btn" class="sp-add-btn">
+                <i class="fas fa-plus sp-add-btn-icon"></i>${this._t('sp.providers.add')}
             </button>
         </section>
         `;
     }
 
     renderProviderCard(provider, index) {
-        const maskedKey = this.maskApiKey(provider.api_key);
         const providerType = normalizeProviderType(provider.provider_type);
         const label = providerTypeLabel(providerType, this._t);
         const authProvider = provider.auth_provider
@@ -3366,17 +3345,22 @@ class SettingPanel extends HTMLElement {
         const accountName =
             authStatus?.account?.displayName || authStatus?.account?.username || authStatus?.account?.email || '';
         const accountLabel = accountName || authProvider?.displayName || authProvider?.id || '';
-        const authStatusText = commercial
-            ? authStatus?.loggedIn
-                ? this._t('sp.providers.oauth.loggedIn', { account: accountLabel })
-                : this._t('sp.providers.oauth.loggedOut')
+        // 未登录做成 OAuth 标签后的一个小 tag，不再单独占一行；已登录才需要一行展示账号
+        const authStatusText =
+            commercial && authStatus?.loggedIn ? this._t('sp.providers.oauth.loggedIn', { account: accountLabel }) : '';
+        const oauthTag = commercial
+            ? `<span class="sp-provider-tag-group"><span class="sp-tag sp-tag-purple">OAuth</span>${
+                  authStatus?.loggedIn
+                      ? ''
+                      : `<span class="sp-tag sp-tag-neutral">${escapeHtml(this._t('sp.providers.oauth.loggedOut'))}</span>`
+              }</span>`
             : '';
         const iconHtml = authProvider?.iconUrl
-            ? `<img src="${escapeHtml(authProvider.iconUrl)}" alt="" style="width:18px;height:18px;border-radius:4px;object-fit:contain">`
+            ? `<img class="sp-provider-icon" src="${escapeHtml(authProvider.iconUrl)}" alt="">`
             : '';
         const actions = commercial
             ? `
-                <div class="sp-card-actions" style="gap:8px">
+                <div class="sp-card-actions sp-card-actions-lg">
                     ${
                         authStatus?.loggedIn
                             ? `<button class="sp-oauth-btn model-auth-logout-btn" data-index="${index}" title="${this._t('sp.providers.oauth.logout')}">
@@ -3390,32 +3374,27 @@ class SettingPanel extends HTMLElement {
             : authProvider
               ? ''
               : `
-                <div class="sp-card-actions">
+                <div class="sp-card-actions sp-card-actions-float">
                     <button class="edit-provider-btn sp-card-action-btn" data-index="${index}">
-                        <i class="fas fa-pen" style="font-size:12px"></i>
+                        <i class="fas fa-pen sp-card-action-icon"></i>
                     </button>
                     <button class="delete-provider-btn sp-card-action-btn sp-delete-btn" data-index="${index}">
-                        <i class="fas fa-trash" style="font-size:12px"></i>
+                        <i class="fas fa-trash sp-card-action-icon"></i>
                     </button>
                 </div>`;
+        const providerName = authProvider?.displayName || provider.name;
         return `
         <div class="sp-card" data-provider-index="${index}">
-            <div class="flex items-start justify-between">
-                <div class="flex-1 min-w-0 wrap-anywhere">
+            <div class="sp-card-head">
+                <div class="sp-card-body">
                     <div class="sp-provider-heading">
-                        <div class="sp-provider-title">${iconHtml}<h3>${escapeHtml(authProvider?.displayName || provider.name)}</h3></div>
-                        <div class="sp-provider-tags"><span class="sp-tag ${providerType === 'anthropic' ? 'sp-tag-teal' : 'sp-tag-blue'}">${escapeHtml(label)}</span>${commercial ? `<span class="sp-tag sp-tag-purple">OAuth</span>` : ''}</div>
+                        <div class="sp-provider-title">${iconHtml}<h3 class="sp-card-title" title="${escapeHtml(providerName)}">${escapeHtml(providerName)}</h3></div>
+                        <div class="sp-provider-tags"><span class="sp-tag ${providerType === 'anthropic' ? 'sp-tag-teal' : 'sp-tag-blue'}">${escapeHtml(label)}</span>${oauthTag}</div>
                     </div>
-                    <p style="font-size:13px;color:var(--sp-color-text-secondary);margin-top:4px">${escapeHtml(provider.base_url)}</p>
-                    ${
-                        commercial
-                            ? `<p style="font-size:13px;color:var(--sp-color-text-secondary)">${escapeHtml(authStatusText)}</p>`
-                            : authProvider
-                              ? ''
-                              : `<p style="font-size:13px;color:var(--sp-color-text-secondary)">${maskedKey}</p>`
-                    }
-                    ${provider.no_proxy ? `<span class="sp-tag sp-tag-amber" style="margin-top:4px">${this._t('sp.providers.tag.noProxy')}</span>` : ''}
-                    ${provider.no_ssl ? `<span class="sp-tag sp-tag-red" style="margin-top:4px">${this._t('sp.providers.tag.noSsl')}</span>` : ''}
+                    <p class="sp-card-desc" title="${escapeHtml(provider.base_url)}">${escapeHtml(provider.base_url)}</p>
+                    ${authStatusText ? `<p class="sp-card-desc" title="${escapeHtml(authStatusText)}">${escapeHtml(authStatusText)}</p>` : ''}
+                    ${provider.no_proxy ? `<span class="sp-tag sp-tag-amber sp-card-tag">${this._t('sp.providers.tag.noProxy')}</span>` : ''}
+                    ${provider.no_ssl ? `<span class="sp-tag sp-tag-red sp-card-tag">${this._t('sp.providers.tag.noSsl')}</span>` : ''}
                 </div>
                 ${actions}
             </div>
@@ -3423,23 +3402,20 @@ class SettingPanel extends HTMLElement {
         `;
     }
 
+    _visibleModelEntries(models = this.currentData?.models || [], providers = this.currentData?.providers || []) {
+        return visibleModelEntries(models, providers);
+    }
+
     renderModelsSection() {
-        const authProviderNames = new Set(
-            (this.currentData?.providers || [])
-                .filter((provider) => provider.auth_provider)
-                .map((provider) => provider.name)
-        );
-        const models = (this.currentData?.models || [])
-            .map((model, index) => ({ model, index }))
-            .filter(({ model }) => !authProviderNames.has(model.provider_name));
+        const models = this._visibleModelEntries();
         return `
 	        <section class="sp-section" id="models-section">
 	            <h2 class="sp-section-title">${escapeHtml(this._t('config.model.title'))}<span class="sp-section-subtitle">${escapeHtml(this._t('config.model.configured_count', { count: models.length }))}</span></h2>
-            <div id="model-list" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px">
+            <div id="model-list" class="sp-card-grid">
 	                ${models.map(({ model, index }) => this.renderModelCard(model, index)).join('')}
 	            </div>
-	            <button id="add-model-btn" class="sp-add-btn" style="margin-top:16px">
-	                <i class="fas fa-plus" style="margin-right:8px"></i>${escapeHtml(this._t('config.model.add.label'))}
+	            <button id="add-model-btn" class="sp-add-btn">
+	                <i class="fas fa-plus sp-add-btn-icon"></i>${escapeHtml(this._t('config.model.add.label'))}
 	            </button>
 	        </section>
 	        `;
@@ -3465,25 +3441,28 @@ class SettingPanel extends HTMLElement {
                     ? `${Math.round(model.max_output_tokens / 1000)}k`
                     : String(model.max_output_tokens)
                 : '';
+        const fullPath = `${model.provider_name} / ${model.model_name}`;
+        // data-od-longpress-drag：触摸长按满环后才进入拖动排序（圆环复用全局长按动画），
+        // 手指滑动留给面板滚动；卡片上的按钮区域标 data-od-no-longpress，不参与长按
         return `
-        <div class="sp-card" data-model-index="${index}">
-            <div style="display:flex;align-items:flex-start;justify-content:space-between">
-                <div style="flex:1;min-width:0">
-                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                        <h3 style="font-size:14px;font-weight:600;color:var(--sp-color-text)">${escapeHtml(model.alias)}</h3>
+        <div class="sp-card sp-model-card" data-od-longpress-drag="1" data-model-index="${index}" data-model-alias="${escapeHtml(model.alias)}">
+            <div class="sp-card-head">
+                <div class="sp-card-body">
+                    <div class="sp-card-title-row">
+                        <h3 class="sp-card-title" title="${escapeHtml(model.alias)}">${escapeHtml(model.alias)}</h3>
                         ${typeBadge}
                         ${modelType === 'chat' && effortLabel ? `<span class="sp-tag sp-tag-purple">${effortLabel}</span>` : ''}
                         ${ctxLabel ? `<span class="sp-tag sp-tag-blue">${ctxLabel} ctx</span>` : ''}
                         ${maxOutLabel ? `<span class="sp-tag sp-tag-blue">${maxOutLabel} out</span>` : ''}
                     </div>
-                    <p style="font-size:13px;color:var(--sp-color-text-secondary);margin-top:4px">${escapeHtml(model.provider_name)} / ${escapeHtml(model.model_name)} · ${typeLabel}</p>
+                    <p class="sp-card-desc sp-card-desc-sm" title="${escapeHtml(fullPath)}">${escapeHtml(fullPath)}</p>
                 </div>
-                <div class="sp-card-actions">
+                <div class="sp-card-actions sp-card-actions-float" data-od-no-longpress="1">
                     <button class="edit-model-btn sp-card-action-btn" data-index="${index}">
-                        <i class="fas fa-pen" style="font-size:12px"></i>
+                        <i class="fas fa-pen sp-card-action-icon"></i>
                     </button>
                     <button class="delete-model-btn sp-card-action-btn sp-delete-btn" data-index="${index}">
-                        <i class="fas fa-trash" style="font-size:12px"></i>
+                        <i class="fas fa-trash sp-card-action-icon"></i>
                     </button>
                 </div>
             </div>
@@ -3743,6 +3722,7 @@ class SettingPanel extends HTMLElement {
                 this.deleteModel(index);
             });
         });
+        this._bindModelDragSort();
     }
 
     _saveSearchChannelApiKey(channel, apiKey) {
@@ -3838,8 +3818,12 @@ class SettingPanel extends HTMLElement {
 
     _bindDefaultModelSelectEvents() {
         for (const [id, field] of Object.entries(this.getDefaultModelFieldMap())) {
-            this.querySelector(`#${id}`)?.addEventListener('change', (e) => {
-                this.currentData[field] = e.currentTarget.getAttribute('value');
+            this.querySelector(`#${id}`)?.addEventListener('change', async (e) => {
+                const value = e.currentTarget.getAttribute('value');
+                const waitingForOrder = !!this._modelOrderSave;
+                while (this._modelOrderSave) await this._modelOrderSave;
+                this.currentData[field] = value;
+                if (waitingForOrder) this.refreshDefaultModelsSection();
                 this.saveImmediately();
             });
         }
@@ -3858,26 +3842,36 @@ class SettingPanel extends HTMLElement {
     scheduleSave() {
         if (this._saveTimeout) clearTimeout(this._saveTimeout);
         this._saveTimeout = setTimeout(() => {
+            this._saveTimeout = null;
             this.saveCurrentData();
         }, this._saveDelay);
     }
 
     saveImmediately() {
         if (this._saveTimeout) clearTimeout(this._saveTimeout);
+        this._saveTimeout = null;
         return this.saveCurrentData();
     }
 
-    async saveCurrentData() {
+    saveCurrentData() {
         if (this._saving) {
             this._pendingSave = true;
-            return;
+            return this._settingsSaveCompletion;
         }
+        this._settingsSaveCompletion = this._saveCurrentData();
+        return this._settingsSaveCompletion;
+    }
+
+    async _saveCurrentData() {
         this._saving = true;
         let sideEffectFailures = [];
+        let saved = false;
         try {
             // 仓库配置由主进程直接写盘：保存整份配置前先对齐一次，
             // 否则这次保存会把刚加/删的仓库冲掉
             await this._syncChannelConfigs();
+            // 普通保存不能把尚未确认的预览当作整份配置提交。
+            while (this._modelOrderSave) await this._modelOrderSave;
             const result = await window.settingAPI.saveSettingObjectDetailed(this.currentData);
             const savedData = result.data;
             sideEffectFailures = result.sideEffectFailures;
@@ -3885,6 +3879,7 @@ class SettingPanel extends HTMLElement {
                 this.currentData.resolved_locale = savedData.resolved_locale;
             }
             this.showSaveIndicator();
+            saved = true;
         } catch (error) {
             window.notificationAPI.sendNotification(
                 'error',
@@ -3904,6 +3899,7 @@ class SettingPanel extends HTMLElement {
         if (sideEffectFailures.length > 0) {
             notifySettingSideEffectFailures(sideEffectFailures, this._t);
         }
+        return saved;
     }
 
     showSaveIndicator() {
@@ -4268,7 +4264,10 @@ class SettingPanel extends HTMLElement {
         });
     }
 
-    saveProvider() {
+    async saveProvider() {
+        const modal = this._modalOverlay;
+        while (this._modelOrderSave) await this._modelOrderSave;
+        if (modal !== this._modalOverlay) return;
         const name = this.querySelector('#provider-name-input')?.value?.trim();
         const provider_type = normalizeProviderType(this.querySelector('#provider-type-input')?.getAttribute('value'));
         const base_url = this.querySelector('#provider-url-input')?.value?.trim();
@@ -4357,14 +4356,23 @@ class SettingPanel extends HTMLElement {
                 this.closeModal();
             });
         });
-        this.querySelector('#confirm-delete-provider-btn')?.addEventListener('click', () => {
-            if (modelCount > 0) {
-                this.currentData.models = this.currentData.models.filter((m) => m.provider_name !== provider.name);
+        this.querySelector('#confirm-delete-provider-btn')?.addEventListener('click', async () => {
+            const modal = this._modalOverlay;
+            while (this._modelOrderSave) await this._modelOrderSave;
+            if (modal !== this._modalOverlay) return;
+            this.closeModal();
+            const providers = this.currentData.providers;
+            const matching = providers.filter((item) => item.name === provider.name);
+            const target = providers.includes(provider) ? provider : matching.length === 1 ? matching[0] : null;
+            if (!target || target.auth_provider !== provider.auth_provider) return;
+            providers.splice(providers.indexOf(target), 1);
+            const models = this.currentData.models || [];
+            const remainingModels = models.filter((model) => model.provider_name !== target.name);
+            if (remainingModels.length !== models.length) {
+                this.currentData.models = remainingModels;
                 this.refreshModelsSection();
                 this.refreshDefaultModelsSection();
             }
-            this.currentData.providers.splice(index, 1);
-            this.closeModal();
             this.refreshProvidersSection();
             this.scheduleSave();
         });
@@ -4410,34 +4418,75 @@ class SettingPanel extends HTMLElement {
     }
 
     // --- OAuth 模型账号 ---
+    _mergeModelSettings(data, forceRefresh = false) {
+        const providers = Array.isArray(data.providers) ? data.providers : this.currentData.providers;
+        const models = Array.isArray(data.models)
+            ? this._pendingModelOrders.reduce(
+                  (models, order) => applyModelOrder(models, providers, order) ?? models,
+                  data.models
+              )
+            : this.currentData.models;
+        const dragList = this.querySelector('#model-list[data-dragging]');
+        const visibleBefore = dragList ? this._visibleModelEntries() : null;
+        const changes = [
+            ['providers', providers, '_editingProviderIndex', '#provider-name-input'],
+            ['models', models, '_editingModelIndex', '#model-alias-input']
+        ];
+        let updated = false;
+        for (const [field, next, editingIndex, selector] of changes) {
+            const previous = this.currentData[field];
+            if (previous === next || JSON.stringify(previous) === JSON.stringify(next)) continue;
+            const index = this[editingIndex];
+            if (index >= 0 && this._modalOverlay?.querySelector(selector)) {
+                // OAuth 模型可能插入编辑项之前；保留编辑项身份，而不是旧数组下标。
+                const identity =
+                    field === 'models' ? (entry) => JSON.stringify(modelIdentity(entry)) : (entry) => entry.name;
+                const key = identity(previous[index]);
+                let occurrence = previous.slice(0, index + 1).filter((entry) => identity(entry) === key).length;
+                this[editingIndex] = next.findIndex((entry) => identity(entry) === key && --occurrence === 0);
+                if (this[editingIndex] < 0) this.closeModal();
+            }
+            this.currentData[field] = next;
+            updated = true;
+        }
+        if (!updated && !forceRefresh) return;
+        for (const field of [
+            'default_model',
+            'default_quick_model',
+            'default_embedding_model',
+            'default_reranker_model',
+            'default_intent_parsing_model',
+            'default_vision_model'
+        ]) {
+            if (data[field] !== undefined) this.currentData[field] = data[field];
+        }
+        this.refreshProvidersSection();
+        const visible = visibleBefore && this._visibleModelEntries();
+        if (
+            visible &&
+            visible.length === visibleBefore.length &&
+            visible.every(({ model }, i) => JSON.stringify(model) === JSON.stringify(visibleBefore[i].model))
+        ) {
+            dragList
+                .querySelectorAll('.sp-model-card')
+                .forEach((card, i) => this._setModelCardIndex(card, visible[i].index));
+        } else {
+            this.refreshModelsSection();
+        }
+        this.refreshDefaultModelsSection();
+    }
+
     async _refreshModelAuthProviders() {
+        let fresh;
         try {
             this.modelAuthProviders = await window.settingAPI.listModelAuthProviders();
-            const fresh = await window.settingAPI.loadSettingObject();
-            if (this.currentData && fresh && typeof fresh === 'object') {
-                // 只合并 OAuth 同步会改动的字段，避免冲掉其它 Tab 里尚未保存的输入。
-                this.currentData.providers = fresh.providers;
-                this.currentData.models = fresh.models;
-                for (const field of [
-                    'default_model',
-                    'default_quick_model',
-                    'default_embedding_model',
-                    'default_reranker_model',
-                    'default_intent_parsing_model',
-                    'default_vision_model'
-                ]) {
-                    this.currentData[field] = fresh[field];
-                }
-            } else {
-                this.currentData = fresh;
-            }
+            fresh = await window.settingAPI.loadSettingObject();
+            this.currentData ??= fresh;
             this._t = createRendererTranslator(this.currentData);
         } catch (error) {
             console.warn('Failed to refresh model auth providers:', error);
         }
-        this.refreshProvidersSection();
-        this.refreshModelsSection();
-        this.refreshDefaultModelsSection();
+        if (this.currentData) this._mergeModelSettings(fresh || {}, true);
     }
 
     _findModelAuthProvider(index) {
@@ -5173,6 +5222,9 @@ class SettingPanel extends HTMLElement {
     }
 
     async saveModel() {
+        const modal = this._modalOverlay;
+        while (this._modelOrderSave) await this._modelOrderSave;
+        if (modal !== this._modalOverlay) return;
         const alias = this.querySelector('#model-alias-input')?.value?.trim();
         const provider_name = this.querySelector('#model-provider-input')?.getAttribute('value') || '';
         const model_name = this.querySelector('#model-name-input')?.value?.trim();
@@ -5292,14 +5344,19 @@ class SettingPanel extends HTMLElement {
         }
 
         this.closeModal();
-        await this.refreshVisionSupport();
         this.refreshModelsSection();
-        this.refreshDefaultModelsSection();
         this.scheduleSave();
+        await this.refreshVisionSupport();
+        this.refreshDefaultModelsSection();
     }
 
-    deleteModel(index) {
+    async deleteModel(index) {
         const model = this.currentData.models[index];
+        if (this._modelOrderSave) {
+            const snapshot = JSON.stringify(model);
+            while (this._modelOrderSave) await this._modelOrderSave;
+            if (JSON.stringify(this.currentData.models[index]) !== snapshot) return;
+        }
 
         // 检查是否是默认模型
         // 默认模型页已不再暴露 default_reranker_model（无 UI 入口可解除引用），
@@ -5344,6 +5401,438 @@ class SettingPanel extends HTMLElement {
                 this.deleteModel(index);
             });
         });
+        this._bindModelDragSort();
+    }
+
+    _bindModelDragSort() {
+        const list = this.querySelector('#model-list');
+        if (!list || list.dataset.dragSortBound === 'true') return;
+        list.dataset.dragSortBound = 'true';
+        const animations = new WeakMap();
+        let drag = null;
+
+        const animateReflow = (updateOrder) => {
+            const peers = drag.cards.filter((card) => card !== drag.card);
+            const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+            // 从当前画面接着动，而不是从上一次尚未抵达的位置开始。
+            const before = reduceMotion ? [] : peers.map((card) => card.getBoundingClientRect());
+            peers.forEach((card) => animations.get(card)?.cancel());
+            updateOrder();
+            if (reduceMotion) return;
+            const after = peers.map((card) => card.getBoundingClientRect());
+            peers.forEach((card, index) => {
+                const dx = before[index].left - after[index].left;
+                const dy = before[index].top - after[index].top;
+                if (dx || dy) {
+                    animations.set(
+                        card,
+                        card.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'translate(0, 0)' }], {
+                            duration: 200,
+                            easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)'
+                        })
+                    );
+                }
+            });
+        };
+
+        // 让被拖卡片跟着指针走：transform 相对它当前槽位，换位预览改变槽位后按新槽位重算
+        const followPointer = (clientX, clientY) => {
+            const { left, top } = list.getBoundingClientRect();
+            const tx = clientX - left - drag.grabOffsetX - drag.card.offsetLeft;
+            const ty = clientY - top - drag.grabOffsetY - drag.card.offsetTop;
+            drag.card.style.transform = `translate(${tx}px, ${ty}px)`;
+        };
+
+        const preview = (clientX, clientY) => {
+            const { left, top } = list.getBoundingClientRect();
+            const x = clientX - left;
+            const y = clientY - top;
+            if (x === drag.x && y === drag.y) return;
+            drag.x = x;
+            drag.y = y;
+            // 行高变化可能推走刚命中的槽位；指针没离开该区域时保留预览。
+            const anchor = drag.anchor;
+            if (anchor && x >= anchor.left && x <= anchor.right && y >= anchor.top && y <= anchor.bottom) return;
+            drag.anchor = null;
+            let to = drag.to;
+            let nearest = Infinity;
+            // 读当前网格槽位，不把 FLIP 的 transform 算进命中范围。
+            let hit;
+            drag.order.forEach((card, index) => {
+                const left = card.offsetLeft;
+                const top = card.offsetTop;
+                const right = left + card.offsetWidth;
+                const bottom = top + card.offsetHeight;
+                const dx = Math.max(left - x, x - right, 0);
+                const dy = Math.max(top - y, y - bottom, 0);
+                const distance = dx * dx + dy * dy;
+                if (distance < nearest) {
+                    nearest = distance;
+                    to = index;
+                    hit = { left, top, right, bottom };
+                }
+            });
+            if (to === drag.to) return;
+
+            // 间隙按最近槽位选中，因此锚点也要覆盖该槽位的半边间隙。
+            drag.anchor = {
+                left: hit.left - drag.halfColumnGap,
+                right: hit.right + drag.halfColumnGap,
+                top: hit.top - drag.halfRowGap,
+                bottom: hit.bottom + drag.halfRowGap
+            };
+            drag.to = to;
+            drag.order = drag.cards.slice();
+            drag.order.splice(drag.from, 1);
+            drag.order.splice(to, 0, drag.card);
+            animateReflow(() => {
+                drag.order.forEach((card, index) => {
+                    card.style.order = String(index);
+                });
+            });
+        };
+
+        const clearPreview = () => {
+            drag.cards.forEach((card) => card.style.removeProperty('order'));
+            drag.card.classList.remove('is-dragging');
+            drag.card.style.removeProperty('transform');
+            delete list.dataset.dragging;
+        };
+        const cancel = () => {
+            if (!drag) return;
+            if (drag.to !== drag.from) animateReflow(clearPreview);
+            else clearPreview();
+            drag = null;
+        };
+
+        // 整卡可拖：鼠标按住卡片任意非按钮区域、位移超过阈值即拖动（pointer 事件）；
+        // 触摸/笔不按位移起拖（手指滑动要留给面板滚动），长按满环后由
+        // touchLongPressScript 派发 od-longpress-drag，之后全程走 touch 事件——
+        // 长按被浏览器识别时会派发 pointercancel，pointer 事件流不可靠。
+        const startThreshold = 6;
+        let pending = null;
+
+        // 网格是否还是当前生效的那一个：拖动期间并发设置更新可能触发
+        // refreshModelsSection 整体重建，旧卡片与旧 list 都已脱离文档，
+        // 不能再拿它们算槽位或提交排序
+        const listIsCurrent = () => this.querySelector('#model-list') === list;
+
+        const findTouch = (touchList, id) => {
+            if (!touchList) return null;
+            for (let i = 0; i < touchList.length; i++) {
+                if (touchList[i].identifier === id) return touchList[i];
+            }
+            return null;
+        };
+
+        const beginDrag = (card, grabOffsetX, grabOffsetY, pointerId, touchId) => {
+            if (!list.contains(card)) return;
+            const cards = Array.from(list.querySelectorAll('.sp-model-card'));
+            cards.forEach((item) => animations.get(item)?.cancel());
+            const { rowGap, columnGap } = window.getComputedStyle(list);
+            drag = {
+                card,
+                cards,
+                from: cards.indexOf(card),
+                to: cards.indexOf(card),
+                order: cards,
+                x: NaN,
+                y: NaN,
+                anchor: null,
+                halfRowGap: parseFloat(rowGap) / 2,
+                halfColumnGap: parseFloat(columnGap) / 2,
+                pointerId,
+                touchId,
+                grabOffsetX,
+                grabOffsetY
+            };
+            list.dataset.dragging = '';
+            card.classList.add('is-dragging');
+        };
+
+        const onPointerMove = (e) => {
+            if (drag) {
+                // 触摸拖动由 touch 事件驱动，pointermove 不参与
+                if (drag.pointerId === null) return;
+                if (!listIsCurrent()) {
+                    // 拖动期间网格被重建：旧列表已被替换，放弃这次拖动，不再操作旧节点
+                    cancel();
+                    detachWindowListeners();
+                    return;
+                }
+                if (e.pointerId !== drag.pointerId) return;
+                e.preventDefault();
+                preview(e.clientX, e.clientY);
+                // 换位预览可能改了被拖卡片的槽位，跟随指针的位移按最新槽位重算
+                followPointer(e.clientX, e.clientY);
+                return;
+            }
+            if (!pending || e.pointerId !== pending.pointerId) return;
+            const dx = e.clientX - pending.startX;
+            const dy = e.clientY - pending.startY;
+            if (dx * dx + dy * dy < startThreshold * startThreshold) return;
+            const { card, grabOffsetX, grabOffsetY } = pending;
+            pending = null;
+            beginDrag(card, grabOffsetX, grabOffsetY, e.pointerId, null);
+            if (!drag) return;
+            e.preventDefault();
+            preview(e.clientX, e.clientY);
+            followPointer(e.clientX, e.clientY);
+        };
+
+        const endDrag = (commit) => {
+            if (!drag) return;
+            const dropped = drag;
+            // 网格已被重建时旧卡片不再对应当前配置，直接放弃（否则会按过期下标提交）
+            if (!commit || dropped.to === dropped.from || !listIsCurrent()) {
+                cancel();
+                return;
+            }
+            if (this._saving || this._saveTimeout) {
+                // 先写入同面板的编辑；等待期间网格可能重建，所以只保留放手时的排序意图。
+                const order = this._modelOrderForCards(dropped.order);
+                const keys = order.expected.map((identity) => JSON.stringify(identity));
+                const seen = new Set();
+                const ambiguous = new Set();
+                for (const key of keys) {
+                    if (seen.has(key)) ambiguous.add(key);
+                    seen.add(key);
+                }
+                // 旧配置允许四元组完全相同的模型；只对这些无法区分的卡片核对完整配置。
+                const before = ambiguous.size
+                    ? this._visibleModelEntries().map(({ model }, i) =>
+                          ambiguous.has(keys[i]) ? JSON.stringify(model) : null
+                      )
+                    : [];
+                cancel();
+                void (async () => {
+                    while (this._saving || this._saveTimeout) {
+                        const saved = await (this._saving ? this._settingsSaveCompletion : this.saveImmediately());
+                        if (!saved) return;
+                    }
+                    const after = before.length ? this._visibleModelEntries() : [];
+                    if (
+                        this.querySelector('#model-list[data-dragging]') ||
+                        before.some((model, i) => model !== null && JSON.stringify(after[i]?.model) !== model)
+                    ) {
+                        window.notificationAPI?.sendNotification(
+                            'error',
+                            this._t('sp.title'),
+                            this._t('sp.save.failed')
+                        );
+                        return;
+                    }
+                    if (!this._commitModelOrder(null, order)) return;
+                    this.refreshModelsSection();
+                    this.refreshDefaultModelsSection();
+                    void this._saveModelOrder();
+                })();
+                return;
+            }
+            if (!this._commitModelOrder(dropped.order)) {
+                cancel();
+                return;
+            }
+            list.insertBefore(dropped.card, dropped.order[dropped.to + 1] || null);
+            clearPreview();
+            drag = null;
+            this.refreshDefaultModelsSection();
+            void this._saveModelOrder();
+        };
+
+        list.addEventListener('pointermove', onPointerMove);
+        // 松手/取消走 window：指针移出列表或捕获失效时也能收尾。只在按住期间挂载，
+        // 网格重建后旧监听不会残留在 window 上。
+        const onPointerUp = (e) => {
+            if (pending && e.pointerId === pending.pointerId) pending = null;
+            if (drag && e.pointerId === drag.pointerId) {
+                // 松手位置可能比最后一次 pointermove 更靠外，先按松手坐标结算一次槽位
+                if (listIsCurrent() && typeof e.clientX === 'number' && typeof e.clientY === 'number') {
+                    preview(e.clientX, e.clientY);
+                }
+                endDrag(true);
+            }
+            // 别的指针抬起时手势仍由当前指针持有，不能提前摘监听
+            if (!pending && !drag) detachWindowListeners();
+        };
+        const onPointerCancel = (e) => {
+            if (pending && e.pointerId === pending.pointerId) pending = null;
+            if (drag && e.pointerId === drag.pointerId) endDrag(false);
+            if (!pending && !drag) detachWindowListeners();
+        };
+        const detachWindowListeners = () => {
+            window.removeEventListener('pointerup', onPointerUp);
+            window.removeEventListener('pointercancel', onPointerCancel);
+        };
+        const attachWindowListeners = () => {
+            window.addEventListener('pointerup', onPointerUp);
+            window.addEventListener('pointercancel', onPointerCancel);
+        };
+        list.addEventListener('pointerdown', (e) => {
+            // 触摸/笔走长按起拖（见 od-longpress-drag），pointer 路径只服务鼠标：
+            // 长按被浏览器识别时会派发 pointercancel，触摸不能依赖 pointer 事件流
+            if (e.pointerType !== 'mouse' || e.button !== 0) return;
+            // 已有指针按着（含拖动中）：多指不抢占当前手势
+            if (drag || pending) return;
+            const target = e.target;
+            if (!target?.closest) return;
+            // 卡片上的按钮（编辑/删除）不触发拖动，保留点击语义
+            if (target.closest('.sp-card-action-btn')) return;
+            const card = target.closest('.sp-model-card');
+            if (!card || !list.contains(card)) return;
+            const rect = card.getBoundingClientRect();
+            pending = {
+                card,
+                pointerId: e.pointerId,
+                startX: e.clientX,
+                startY: e.clientY,
+                grabOffsetX: e.clientX - rect.left,
+                grabOffsetY: e.clientY - rect.top
+            };
+            attachWindowListeners();
+            // 捕获指针：指针移出列表/窗口仍能持续收到 move/up，松手位置也拿得到
+            try {
+                list.setPointerCapture?.(e.pointerId);
+            } catch {
+                /* 合成事件无活跃指针时捕获失败，不影响常规拖动 */
+            }
+        });
+        // 触摸/笔长按满环（touchLongPressScript 的圆环动画）后才进入拖动。
+        // 不依赖 pointerdown 记录的 pending：长按识别时 pointercancel 可能已经把它清掉
+        list.addEventListener('od-longpress-drag', (e) => {
+            if (drag) return;
+            const card = e.target?.closest?.('.sp-model-card');
+            if (!card || !list.contains(card)) return;
+            const x = e.detail?.clientX;
+            const y = e.detail?.clientY;
+            const touchId = e.detail?.touchId;
+            if (typeof x !== 'number' || typeof y !== 'number' || typeof touchId !== 'number') return;
+            const rect = card.getBoundingClientRect();
+            beginDrag(card, x - rect.left, y - rect.top, null, touchId);
+            if (!drag) return;
+            preview(x, y);
+            followPointer(x, y);
+        });
+        // 触摸拖动全程走 touch 事件：touchmove 拦掉面板滚动并驱动卡片跟随
+        // （卡片 touch-action 保持默认，否则手指在卡片上滑动就不能滚面板了）
+        list.addEventListener(
+            'touchmove',
+            (e) => {
+                if (!drag || drag.touchId === null) return;
+                if (e.cancelable) e.preventDefault();
+                if (!listIsCurrent()) {
+                    cancel();
+                    return;
+                }
+                const touch = findTouch(e.changedTouches, drag.touchId);
+                if (!touch) return;
+                preview(touch.clientX, touch.clientY);
+                followPointer(touch.clientX, touch.clientY);
+            },
+            { passive: false }
+        );
+        list.addEventListener('touchend', (e) => {
+            if (!drag || drag.touchId === null) return;
+            const touch = findTouch(e.changedTouches, drag.touchId);
+            if (!touch) return;
+            if (listIsCurrent()) preview(touch.clientX, touch.clientY);
+            endDrag(true);
+        });
+        list.addEventListener('touchcancel', (e) => {
+            if (!drag || drag.touchId === null) return;
+            if (!findTouch(e.changedTouches, drag.touchId)) return;
+            endDrag(false);
+        });
+    }
+
+    _setModelCardIndex(card, index) {
+        card.dataset.modelIndex = index;
+        card.querySelectorAll('.edit-model-btn, .delete-model-btn').forEach((button) => {
+            button.dataset.index = index;
+        });
+    }
+
+    _modelOrderForCards(cards) {
+        const visible = this._visibleModelEntries();
+        const slots = new Map(visible.map(({ index }, i) => [index, i]));
+        return {
+            kind: 'order',
+            expected: visible.map(({ model }) => modelIdentity(model)),
+            permutation: Array.from(cards, (card) => slots.get(Number(card.dataset.modelIndex)))
+        };
+    }
+
+    /** 把可见模型重排，隐藏模型保持原位。 */
+    _commitModelOrder(
+        cards = this.querySelectorAll('#model-list .sp-model-card'),
+        order = this._modelOrderForCards(cards)
+    ) {
+        if (order.permutation.every((slot, index) => slot === index)) return false;
+        const next = applyModelOrder(this.currentData.models, this.currentData.providers || [], order);
+        if (!next) {
+            const message = cards ? 'sp.model.order.aliasConflict' : 'sp.save.failed';
+            window.notificationAPI?.sendNotification('warning', this._t('sp.title'), this._t(message));
+            return false;
+        }
+        if (cards) {
+            const visible = this._visibleModelEntries();
+            cards.forEach((card, i) => this._setModelCardIndex(card, visible[i].index));
+        }
+        this.currentData.models = next;
+        this._pendingModelOrders.push(order);
+        return true;
+    }
+
+    _saveModelOrder() {
+        const order = this._pendingModelOrders.at(-1);
+        // Web 的两个请求可能乱序抵达；后一次拖拽基于前一次的顺序提交。
+        const save = (this._modelOrderSave ?? Promise.resolve())
+            .then(() => this._submitModelOrder(order))
+            .finally(() => {
+                if (this._modelOrderSave === save) this._modelOrderSave = null;
+            });
+        this._modelOrderSave = save;
+        return save;
+    }
+
+    async _submitModelOrder(order) {
+        const expected = order.permutation.map((index) => order.expected[index]);
+        let data;
+        let sideEffectFailures;
+        try {
+            ({ data, sideEffectFailures } = await window.settingAPI.updateModelSettings(order));
+        } catch {
+            try {
+                data = await window.settingAPI.loadSettingObject();
+            } catch {
+                // 主进程不可达时只撤销本地的排序预览，不覆盖同时收到的模型字段。
+                const { models, providers } = this.currentData;
+                data = {
+                    models: this._pendingModelOrders.reduceRight((list, pending) => {
+                        const permutation = [];
+                        pending.permutation.forEach((from, to) => {
+                            permutation[from] = to;
+                        });
+                        const expected = pending.permutation.map((index) => pending.expected[index]);
+                        return applyModelOrder(list, providers || [], { ...pending, expected, permutation }) ?? list;
+                    }, models)
+                };
+            }
+        }
+        this._pendingModelOrders.shift();
+        this._mergeModelSettings(data);
+        if (this._pendingModelOrders.length) return;
+        if (
+            sideEffectFailures &&
+            JSON.stringify(
+                this._visibleModelEntries(data.models, data.providers).map(({ model }) => modelIdentity(model))
+            ) === JSON.stringify(expected)
+        ) {
+            this.showSaveIndicator();
+            notifySettingSideEffectFailures(sideEffectFailures, this._t);
+        } else {
+            window.notificationAPI?.sendNotification('error', this._t('sp.title'), this._t('sp.save.failed'));
+        }
     }
 
     refreshAll() {
@@ -5870,12 +6359,6 @@ class SettingPanel extends HTMLElement {
     }
 
     // --- 工具方法 ---
-    maskApiKey(key) {
-        if (!key) return this._t('sp.provider.keyNotSet');
-        if (key.length <= 8) return '****';
-        return key.substring(0, 4) + '****' + key.substring(key.length - 4);
-    }
-
     getEffortLabel(effort) {
         const labels = {
             none: this._t('sp.model.effort.none'),

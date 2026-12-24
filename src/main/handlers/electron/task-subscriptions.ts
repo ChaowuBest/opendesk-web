@@ -111,7 +111,9 @@ export function registerElectronTaskSubscriptionHandlers(
             (scope === 'main' || scope === 'application') &&
             isTaskDraftSender(event, scope)
         ) {
-            return options.queueDraftUpdate(() => globalState.taskManagerState.setTaskDraftPresence(taskId, present, scope));
+            return options.queueDraftUpdate(() =>
+                globalState.taskManagerState.setTaskDraftPresence(taskId, present, scope)
+            );
         }
         return undefined;
     });
@@ -128,8 +130,8 @@ export function registerElectronTaskSubscriptionHandlers(
         return undefined;
     });
 
-    ipcMain.handle('taskManager:subscribeTaskUpdate', (event, taskId, fromTaskView = false) => {
-        const { task, corrupted } = globalState.taskManagerState.getTaskLoadResult(taskId);
+    ipcMain.handle('taskManager:subscribeTaskUpdate', async (event, taskId, fromTaskView = false) => {
+        const { task, corrupted } = await globalState.taskManagerState.loadTaskAsync(taskId);
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
         }
@@ -196,7 +198,7 @@ export function registerElectronTaskSubscriptionHandlers(
         }
         const senderFrame = event.senderFrame;
 
-        const task = globalState.taskManagerState.getTask(taskId);
+        const task = await globalState.taskManagerState.getTaskAsync(taskId);
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
         }

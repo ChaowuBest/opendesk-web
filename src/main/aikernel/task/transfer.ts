@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
+import { parseJsonChunkedAsync } from '../../utils/json-chunked-parse.js';
 import type { TaskManagerState } from './manager.js';
 import type { TaskState } from '../states/tasks.js';
 import { deserializeTaskData } from './serializer.js';
@@ -153,7 +154,9 @@ export async function exportTaskBundle(
             if (task._corrupted) throw new TaskTransferError('invalidTask');
             if (!task._fullyLoaded && task._lazyFilePath) {
                 try {
-                    const fileJson = JSON.parse(await readFile(task._lazyFilePath, 'utf8'));
+                    const fileJson = (await parseJsonChunkedAsync(await readFile(task._lazyFilePath, 'utf8'))) as {
+                        task_id?: unknown;
+                    };
                     if (task._corrupted || fileJson.task_id !== id) throw new TaskTransferError('invalidTask');
                     if (!task._fullyLoaded) return deserializeTaskData(fileJson, manager).toJSON();
                 } catch (error) {

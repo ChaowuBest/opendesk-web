@@ -27,6 +27,9 @@ import { getFeatureManager } from '../../../common/features/manager.js';
 import { getTempDir } from '../../utils/temp.js';
 import { normalizeLineEndings } from '../../../utils/string.js';
 import { sanitizeLocalPath } from '../../utils/path.js';
+import { parseFilePatch } from '../../utils/file-patch.js';
+import { getAppliedPatchFiles } from '../../aikernel/task/modified-files.js';
+import { parseToolCallArgsObject } from '../../../common/utils/tool-call.js';
 import { getRenderWorkspace } from '../../utils/marked-file-link.js';
 import { EXTRACT_TEXT_SUPPORTED_EXTENSIONS, isExtractTextSupported } from './parser/extract.js';
 import { ImageSourceError, isOnlineImageSource, loadImageSource } from './image.js';
@@ -1917,7 +1920,12 @@ export class WriteFileTool extends BaseTool<typeof writeFileSchema> {
         }).render(width);
     }
 
-    async executeCommand(args: z.output<typeof writeFileSchema>, taskState?: TaskState): Promise<string> {
+    async executeCommand(
+        args: z.output<typeof writeFileSchema>,
+        taskState?: TaskState,
+        toolCall?: ToolCall
+    ): Promise<string> {
+        if (toolCall) toolCall.file_modifications = [];
         const filePath = sanitizeLocalPath(args.path, getWorkingDirectory(taskState));
 
         // 大文件检查必须**先于**读状态校验：超过 160KB 的文件根本读不了全量，
@@ -1953,6 +1961,7 @@ export class WriteFileTool extends BaseTool<typeof writeFileSchema> {
             if (args.mode === 'append') {
                 const cleanContent = trimTrailingWhitespace(args.content);
                 await fs.promises.appendFile(filePath, cleanContent, 'utf8');
+                toolCall?.file_modifications?.push({ path: filePath });
                 // 追加只掌握了文件尾部；标记为部分读：允许后续精确编辑，
                 // 但整文件覆盖仍要求先全量读（避免静默丢掉未读内容）。
                 const fullContent = await fs.promises.readFile(filePath, 'utf8');
@@ -1961,6 +1970,7 @@ export class WriteFileTool extends BaseTool<typeof writeFileSchema> {
             } else {
                 const cleanContent = trimTrailingWhitespace(args.content);
                 await fs.promises.writeFile(filePath, cleanContent, 'utf8');
+                toolCall?.file_modifications?.push({ path: filePath });
                 // 整文件覆盖后内容由本工具写入，视为全量已读。
                 recordWriteReadState(taskState, filePath, cleanContent, false);
                 return await buildWriteDiskEcho(filePath, '文件内容写入成功');
@@ -2106,6 +2116,7 @@ export class EditFileTool extends BaseTool<typeof editFileSchema> {
         taskState?: TaskState,
         toolCall?: ToolCall
     ): Promise<string> {
+        if (toolCall) toolCall.file_modifications = [];
         const filePath = sanitizeLocalPath(args.filePath, getWorkingDirectory(taskState));
         const { oldString, newString, expectedReplacements = 1 } = args;
         let content: string;
@@ -2210,6 +2221,7 @@ export class EditFileTool extends BaseTool<typeof editFileSchema> {
         }
 
         await fs.promises.writeFile(filePath, result, 'utf8');
+        toolCall?.file_modifications?.push({ path: filePath });
         // 精确编辑只改局部，编辑前已读取全文；写后更新状态，连续编辑无需重读。
         recordWriteReadState(taskState, filePath, result, false);
         return await buildWriteDiskEcho(
@@ -2337,6 +2349,7 @@ export class SearchReplaceTool extends BaseTool<typeof searchReplaceSchema> {
         taskState?: TaskState,
         toolCall?: ToolCall
     ): Promise<string> {
+        if (toolCall) toolCall.file_modifications = [];
         const filePath = sanitizeLocalPath(args.filePath, getWorkingDirectory(taskState));
         const { oldString, newString } = args;
         let content: string;
@@ -2388,6 +2401,7 @@ export class SearchReplaceTool extends BaseTool<typeof searchReplaceSchema> {
         }
 
         await fs.promises.writeFile(filePath, result, 'utf8');
+        toolCall?.file_modifications?.push({ path: filePath });
         // 精确替换只改局部；写后更新状态，连续编辑/替换无需重读。
         recordWriteReadState(taskState, filePath, result, false);
         return await buildWriteDiskEcho(filePath, `成功替换 1 处（替换位于原文件第 ${replaceLine} 行）`, false);
@@ -2399,103 +2413,6 @@ export class SearchReplaceTool extends BaseTool<typeof searchReplaceSchema> {
 const applyPatchSchema = z.object({
     patch: z.string().describe('要应用的补丁内容。可以包含多个文件操作（添加、删除、更新）')
 });
-
-function parsePatch(patch: string): Array<{
-    type: 'create' | 'delete' | 'update';
-    path: string;
-    content?: string;
-    hunks?: Array<{
-        oldStart: number;
-        oldLines: number;
-        newStart: number;
-        newLines: number;
-        lines: string[];
-    }>;
-}> {
-    const operations: Array<{
-        type: 'create' | 'delete' | 'update';
-        path: string;
-        content?: string;
-        hunks?: Array<{
-            oldStart: number;
-            oldLines: number;
-            newStart: number;
-            newLines: number;
-            lines: string[];
-        }>;
-    }> = [];
-
-    const lines = patch.split('\n');
-    let i = 0;
-
-    while (i < lines.length) {
-        if (lines[i].startsWith('--- ')) {
-            const oldPath = lines[i].slice(4).trim();
-            i++;
-
-            if (i < lines.length && lines[i].startsWith('+++ ')) {
-                const newPath = lines[i].slice(4).trim();
-                i++;
-
-                const hunks: Array<{
-                    oldStart: number;
-                    oldLines: number;
-                    newStart: number;
-                    newLines: number;
-                    lines: string[];
-                }> = [];
-
-                while (i < lines.length && lines[i].startsWith('@@')) {
-                    const match = lines[i].match(/@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
-                    if (match) {
-                        const hunk = {
-                            oldStart: parseInt(match[1]),
-                            oldLines: match[2] ? parseInt(match[2]) : 1,
-                            newStart: match[3] ? parseInt(match[3]) : 1,
-                            newLines: match[4] ? parseInt(match[4]) : 1,
-                            lines: [] as string[]
-                        };
-                        i++;
-
-                        while (
-                            i < lines.length &&
-                            !lines[i].startsWith('@@') &&
-                            !lines[i].startsWith('diff') &&
-                            !lines[i].startsWith('---')
-                        ) {
-                            hunk.lines.push(lines[i]);
-                            i++;
-                        }
-
-                        hunks.push(hunk);
-                    } else {
-                        i++;
-                    }
-                }
-
-                let type: 'create' | 'delete' | 'update' = 'update';
-                if (oldPath === '/dev/null' || oldPath === 'a/dev/null') {
-                    type = 'create';
-                } else if (newPath === '/dev/null' || newPath === 'b/dev/null') {
-                    type = 'delete';
-                }
-
-                let actualPath = newPath.replace(/^[ab]\//, '');
-                if (type === 'delete') {
-                    actualPath = oldPath.replace(/^[ab]\//, '');
-                }
-
-                operations.push({ type, path: actualPath, hunks });
-            }
-        } else if (lines[i].startsWith('diff ')) {
-            i++;
-        } else {
-            i++;
-        }
-    }
-
-    return operations;
-}
 
 function applyHunk(
     content: string,
@@ -2557,6 +2474,25 @@ function applyHunk(
     return result.join('\n');
 }
 
+function getPatchPresentation(call: ToolCall) {
+    const raw = parseToolCallArgsObject(call)?.patch;
+    const patch = typeof raw === 'string' ? raw : '';
+    const operations = parseFilePatch(patch);
+    const count = operations.length;
+    const files = t(count === 1 ? 'filemgr.card.file' : 'filemgr.card.files', { count });
+    const applied = call.status === 'success' ? getAppliedPatchFiles(call) : undefined;
+    let status = call.status;
+    let outcome = '';
+    if (applied) {
+        const successful = applied.length;
+        const failed = Math.max(0, count - successful);
+        if (!successful) status = 'error';
+        if (failed) outcome = t('tools.pool.result', { successful, failed });
+        else outcome = t(successful ? 'filemgr.card.applied' : 'toolcall.status.error');
+    }
+    return { patch, operations, files, status, outcome };
+}
+
 export class ApplyPatchTool extends BaseTool<typeof applyPatchSchema> {
     constructor() {
         super(
@@ -2572,7 +2508,7 @@ export class ApplyPatchTool extends BaseTool<typeof applyPatchSchema> {
 
     getDeclaredPermissions(args: z.output<typeof applyPatchSchema>, taskState?: TaskState): PermissionRequest[] {
         const basePath = getWorkingDirectory(taskState);
-        const ops = parsePatch(args.patch);
+        const ops = parseFilePatch(args.patch);
         const permissions: PermissionRequest[] = [];
         const seen = new Set<string>();
         for (const op of ops) {
@@ -2595,26 +2531,18 @@ export class ApplyPatchTool extends BaseTool<typeof applyPatchSchema> {
     }
 
     async renderToolCall(toolcall: ToolCall): Promise<string | undefined> {
-        const patch = toolcall.args_object?.['patch'] as string | undefined;
+        const { patch, operations, files, status, outcome } = getPatchPresentation(toolcall);
 
         let detail = '';
         let fileList: string[] | undefined;
         let body = '';
         if (patch) {
-            const fileCount = (patch.match(/^--- /gm) || []).length;
             const addedLines = (patch.match(/^\+[^+]/gm) || []).length;
             const removedLines = (patch.match(/^-[^-]/gm) || []).length;
-            const files = t(fileCount === 1 ? 'filemgr.card.file' : 'filemgr.card.files', { count: fileCount });
             const lines = t('filemgr.card.patchLines', { removed: removedLines, added: addedLines });
             detail = `${escapeHtml(files)} · ${escapeHtml(lines)}`;
 
-            const fileMatches = patch.match(/^\+\+\+ .+$/gm) || [];
-            fileList = fileMatches.slice(0, 12).map((l) =>
-                l
-                    .slice(4)
-                    .trim()
-                    .replace(/^[ab]\//, '')
-            );
+            fileList = operations.slice(0, 12).map((operation) => operation.path);
 
             // 渲染 patch diff
             if (toolcall.status === 'success' || toolcall.status === 'running') {
@@ -2648,14 +2576,12 @@ export class ApplyPatchTool extends BaseTool<typeof applyPatchSchema> {
             }
         }
 
-        if (toolcall.status === 'success') {
-            detail += ` · ${escapeHtml(t('filemgr.card.applied'))}`;
-        }
+        if (outcome) detail = [detail, escapeHtml(outcome)].filter(Boolean).join(' · ');
 
         return renderInlineTool({
             icon: 'fas fa-band-aid',
             title: t('filemgr.applyPatch.name'),
-            status: toolcall.status,
+            status,
             detail: detail || undefined,
             fileList,
             body: body || undefined
@@ -2663,13 +2589,12 @@ export class ApplyPatchTool extends BaseTool<typeof applyPatchSchema> {
     }
 
     renderToolCallCli(toolcall: ToolCall, width: number): string[] | undefined {
-        const patch = toolcall.args_object?.['patch'] as string | undefined;
+        const { patch, files, status, outcome } = getPatchPresentation(toolcall);
         const body: string[] = [];
 
         if (patch) {
             const lines = patch.split('\n');
-            const fileCount = (patch.match(/^--- /gm) || []).length;
-            body.push(chalk.yellow(`${fileCount} 个文件`));
+            body.push(chalk.yellow(files));
 
             for (const line of lines.slice(0, 5)) {
                 if (line.startsWith('--- ') || line.startsWith('+++ ') || line.startsWith('@@')) {
@@ -2678,32 +2603,33 @@ export class ApplyPatchTool extends BaseTool<typeof applyPatchSchema> {
             }
         }
 
-        if (toolcall.status === 'running') {
-            body.push(chalk.dim('  ⏳ 应用补丁中…'));
-        } else if (toolcall.status === 'success') {
-            body.push(chalk.dim('  ✅ 补丁已应用'));
-        }
+        if (outcome) body.push(chalk.dim(outcome));
 
         return new Card({
             icon: '🩹',
             title: t('filemgr.applyPatch.name'),
-            status: statusDisplay(toolcall.status),
+            status: statusDisplay(status),
             body
         }).render(width);
     }
 
-    async executeCommand(args: z.output<typeof applyPatchSchema>, taskState?: TaskState): Promise<string> {
+    async executeCommand(
+        args: z.output<typeof applyPatchSchema>,
+        taskState?: TaskState,
+        toolCall?: ToolCall
+    ): Promise<string> {
+        if (toolCall) toolCall.file_modifications = [];
         const { patch } = args;
         const basePath = getWorkingDirectory(taskState);
 
-        const operations = parsePatch(patch);
+        const operations = parseFilePatch(patch);
         if (operations.length === 0) {
             return '错误: 无法解析补丁内容，请确保使用 unified diff 格式';
         }
 
         const results: string[] = [];
 
-        for (const op of operations) {
+        for (const [patchIndex, op] of operations.entries()) {
             op.path = sanitizeLocalPath(op.path, basePath);
             try {
                 if (op.type === 'create') {
@@ -2713,26 +2639,26 @@ export class ApplyPatchTool extends BaseTool<typeof applyPatchSchema> {
                     }
 
                     let content = '';
-                    if (op.hunks) {
-                        for (const hunk of op.hunks) {
-                            for (const line of hunk.lines) {
-                                if (line.startsWith('+')) {
-                                    content += line.slice(1) + '\n';
-                                }
+                    for (const hunk of op.hunks) {
+                        for (const line of hunk.lines) {
+                            if (line.startsWith('+')) {
+                                content += line.slice(1) + '\n';
                             }
                         }
                     }
 
                     await fs.promises.writeFile(op.path, trimTrailingWhitespace(content), 'utf8');
+                    toolCall?.file_modifications?.push({ path: op.path, patchIndex });
                     results.push(`✅ 创建: ${op.path}`);
                 } else if (op.type === 'delete') {
                     if (fs.existsSync(op.path)) {
                         await fs.promises.unlink(op.path);
+                        toolCall?.file_modifications?.push({ path: op.path, patchIndex });
                         results.push(`✅ 删除: ${op.path}`);
                     } else {
                         results.push(`⚠️ 文件不存在: ${op.path}`);
                     }
-                } else if (op.type === 'update' && op.hunks) {
+                } else if (op.type === 'update') {
                     let content = await fs.promises.readFile(op.path, 'utf8');
 
                     const sortedHunks = [...op.hunks].sort((a, b) => b.oldStart - a.oldStart);
@@ -2742,6 +2668,7 @@ export class ApplyPatchTool extends BaseTool<typeof applyPatchSchema> {
 
                     // 不做整文件行尾空白清理：未命中的行必须保持原样
                     await fs.promises.writeFile(op.path, content, 'utf8');
+                    toolCall?.file_modifications?.push({ path: op.path, patchIndex });
                     results.push(`✅ 更新: ${op.path}`);
                 }
             } catch (err: any) {

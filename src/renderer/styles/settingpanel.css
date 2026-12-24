@@ -372,6 +372,7 @@ html[data-theme='dark'] .sp-btn-danger:hover {
 
 /* ── Cards (Provider / Model / Search) ── */
 .sp-card {
+    position: relative;
     background: var(--sp-color-bg);
     border: 1px solid var(--sp-color-border);
     border-radius: var(--sp-radius-lg);
@@ -380,17 +381,71 @@ html[data-theme='dark'] .sp-btn-danger:hover {
     min-width: 0;
     max-width: 100%;
 }
+.sp-card-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    gap: 12px;
+}
+/* 网格下方的「添加」按钮与网格保持间距 */
+.sp-card-grid + .sp-add-btn {
+    margin-top: 16px;
+}
+#model-list {
+    position: relative;
+}
+.sp-card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+}
+.sp-card-body {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.sp-card-title-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+.sp-card-title {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--sp-color-text);
+    /* 名称 / 别名强制单行，超长部分省略号截断（完整文本挂在 title 上） */
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.sp-card-desc {
+    margin: 4px 0 0;
+    font-size: 13px;
+    color: var(--sp-color-text-secondary);
+    /* 地址 / 模型全路径等说明同样单行截断，避免 URL 折行撑乱卡片 */
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+/* 卡片内连续的多行说明文字紧贴排列，不再逐行加间距 */
+.sp-card-desc + .sp-card-desc {
+    margin-top: 0;
+}
+.sp-card-desc-sm {
+    font-size: 12px;
+}
+/* 卡片底部追加的标签（如禁用代理 / 跳过 SSL 校验）与上方文字留出间距 */
+.sp-card-tag {
+    margin-top: 4px;
+}
 .sp-provider-heading {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
     gap: 3px;
-}
-.sp-provider-heading h3 {
-    margin: 0;
-    font-size: 14px;
-    font-weight: 600;
-    color: var(--sp-color-text);
 }
 .sp-provider-tags {
     display: flex;
@@ -403,11 +458,31 @@ html[data-theme='dark'] .sp-btn-danger:hover {
     max-width: 100%;
     white-space: normal;
 }
+/* OAuth 与登录状态成组换行，避免「未登录」被挤到下一行单独占位 */
+.sp-provider-tag-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+}
 .sp-provider-title {
     display: flex;
     align-items: center;
     gap: 8px;
     min-width: 0;
+    max-width: 100%;
+}
+/* 提供方名称在图标 + 文字的行内也要能收缩到容器宽度，才能触发省略号 */
+.sp-provider-title > .sp-card-title {
+    flex: 0 1 auto;
+    min-width: 0;
+}
+.sp-provider-icon {
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    object-fit: contain;
+    flex-shrink: 0;
 }
 .sp-acp-agent-card-body {
     min-width: 0;
@@ -425,6 +500,39 @@ html[data-theme='dark'] .sp-btn-danger:hover {
 .sp-card-actions {
     display: flex;
     gap: 4px;
+}
+.sp-card-actions-lg {
+    gap: 8px;
+}
+/* 提供方 / 模型卡片的编辑、删除按钮浮在右上角，不占排版宽度（悬停/聚焦才显示，见 custom.css）；
+               显示时给公共包络容器加一层半透明蒙版，按钮压在标题、地址上也看得清楚 */
+.sp-card-actions-float {
+    position: absolute;
+    top: 8px;
+    right: 9px;
+    padding: 4px;
+    border-radius: var(--sp-radius-sm);
+    /* 半透明底色 + 轻微模糊压住底下的标题文字，让按钮看得清；不支持 color-mix 时退回半透明白 */
+    background: rgba(255, 255, 255, 0.85);
+    background: color-mix(in srgb, var(--sp-color-bg) 86%, transparent);
+    backdrop-filter: blur(2px);
+}
+/* 模型卡片整卡可拖拽排序（指针事件）：鼠标按住即拖；触摸/笔长按满环后才进入
+               拖动（touchLongPressScript 的 data-od-longpress-drag）。卡片的 touch-action
+               保持默认，手指在卡片上滑动仍然是面板滚动，拖动期间由 touchmove 拦截；
+               user-select: none 避免按住拖动时选中卡片文字 */
+.sp-model-card {
+    cursor: grab;
+    user-select: none;
+    -webkit-user-select: none;
+}
+/* 拖动中的卡片跟随指针浮在其它卡片之上 */
+.sp-model-card.is-dragging {
+    cursor: grabbing;
+    z-index: 2;
+    border-color: var(--sp-color-primary);
+    background: var(--sp-color-primary-bg);
+    box-shadow: 0 12px 24px rgba(0, 0, 0, 0.18);
 }
 .sp-oauth-btn {
     display: inline-flex;
@@ -475,6 +583,9 @@ html[data-theme='dark'] .sp-btn-danger:hover {
 html[data-theme='dark'] .sp-card-action-btn:hover {
     background: rgba(255, 255, 255, 0.06);
 }
+.sp-card-action-icon {
+    font-size: 12px;
+}
 .sp-delete-btn:hover {
     background: rgba(0, 0, 0, 0.04);
 }
@@ -501,6 +612,9 @@ html[data-theme='dark'] .sp-delete-btn:hover {
 }
 html[data-theme='dark'] .sp-add-btn:hover {
     background: rgba(255, 255, 255, 0.03);
+}
+.sp-add-btn-icon {
+    margin-right: 8px;
 }
 
 /* ── Tags / Badges ── */

@@ -86,13 +86,13 @@ export class FileTrashApplication extends BaseApplication {
     }
 
     /**
-     * 任务上下文：任务名 + 最后一条用户消息。展开分组时按需拉取（getTaskLoadResult
-     * 会懒加载完整任务），不在 listTaskGroups 里一次性解析所有任务。
+     * 任务上下文：任务名 + 最后一条用户消息。展开分组时按需拉取（loadTaskAsync
+     * 会先分片解析再懒加载完整任务），不在 listTaskGroups 里一次性解析所有任务。
      * 任务已不存在或入参非法时返回 null，由渲染侧当作"无上下文"处理。
      */
-    getTaskContext(taskId: string): FileTrashTaskContext | null {
+    async getTaskContext(taskId: string): Promise<FileTrashTaskContext | null> {
         if (typeof taskId !== 'string' || !taskId) return null;
-        const { task } = GlobalState.getInstance().taskManagerState.getTaskLoadResult(taskId);
+        const { task } = await GlobalState.getInstance().taskManagerState.loadTaskAsync(taskId);
         if (!task) return null;
         const lastUserMessage = task.chat_context.lastUserMessage();
         return {

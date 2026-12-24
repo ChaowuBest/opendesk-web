@@ -312,7 +312,7 @@ export function createWebInteractionRuntime(
     const resolveSwitchTaskMode =
         options.switchTaskMode ??
         (async (taskId: string, modeId: string): Promise<boolean> => {
-            const task = GlobalState.getCurrentInstance()?.taskManagerState.getTask(taskId);
+            const task = await GlobalState.getCurrentInstance()?.taskManagerState.getTaskAsync(taskId);
             if (!task) return false;
             return switchTaskMode(task, modeId, () => permissionPromptProvider);
         });

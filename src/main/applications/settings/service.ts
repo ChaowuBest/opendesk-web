@@ -9,7 +9,10 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import { Setting } from '../../utils/setting.js';
+import { z } from 'zod';
+import { applyModelOrder } from '../../../common/model-settings.js';
+import { REASONING_EFFORT_VALUES } from '../../aikernel/types/reasoning.js';
+import { isChatModel, Setting } from '../../utils/setting.js';
 import { QuickPassHelper } from '../../utils/quickpass.js';
 import { logger, setDebugMode } from '../../utils/logger.js';
 import {
@@ -37,6 +40,20 @@ export type SettingsApplicationResult =
     | { status: 'ok'; data: ReturnType<Setting['getData']>; sideEffectFailures: SettingSideEffectFailure[] }
     | { status: 'error'; message: string };
 
+function modelSettingsSideEffects(options: SettingsRuntimeOptions): SettingSideEffect[] {
+    return [
+        { label: 'llm-adapter-cache', run: () => LLM.clearAdapterCache() },
+        {
+            label: 'worker-settings-sync',
+            run: () =>
+                notifyWorkerSettingUpdate(Setting.getInstance().getData(), {
+                    preferredSystemLanguages:
+                        options.getPreferredSystemLanguages?.() ?? options.preferredSystemLanguages
+                })
+        }
+    ];
+}
+
 /** Save shared settings and apply the existing blocking/background side-effect policy. */
 export async function saveSettingObject(
     settingObject: unknown,
@@ -62,17 +79,8 @@ export async function saveSettingObject(
 
     // 阻塞组：调用方依赖其完成后的状态，且都是进程内调用，耗时为毫秒级
     const blockingEffects: SettingSideEffect[] = [
-        // 模型配置可能已变更，清理 adapter 缓存使旧连接池释放
-        { label: 'llm-adapter-cache', run: () => LLM.clearAdapterCache() },
-        // 通知 Worker 线程更新设置，使新的模型配置立即生效
-        {
-            label: 'worker-settings-sync',
-            run: () =>
-                notifyWorkerSettingUpdate(Setting.getInstance().getData(), {
-                    preferredSystemLanguages:
-                        options.getPreferredSystemLanguages?.() ?? options.preferredSystemLanguages
-                })
-        },
+        // 模型配置可能已变更，清理旧连接池并同步 Worker。
+        ...modelSettingsSideEffects(options),
         {
             label: 'filemgr-embedding-config',
             run: () => notifyFileMgrEmbeddingConfigChanged(oldSettings, Setting.getInstance().getData())
@@ -121,6 +129,67 @@ export async function saveSettingObject(
     void runSettingSideEffects(deferredEffects, logSideEffectFailure);
 
     return { status: 'ok', data: Setting.getInstance().getData(), sideEffectFailures };
+}
+
+const ModelSettingsChangeSchema = z.discriminatedUnion('kind', [
+    z.object({
+        kind: z.literal('order'),
+        expected: z.array(z.tuple([z.string(), z.string(), z.string(), z.string()])),
+        permutation: z.array(z.number().int().nonnegative())
+    }),
+    z.object({
+        kind: z.literal('preference'),
+        alias: z.string().min(1),
+        useAsDefault: z.boolean(),
+        reasoningEffort: z.enum(REASONING_EFFORT_VALUES).optional()
+    })
+]);
+
+export async function saveModelSettings(
+    input: unknown,
+    options: SettingsRuntimeOptions
+): Promise<SettingsApplicationResult> {
+    const parsed = ModelSettingsChangeSchema.safeParse(input);
+    if (!parsed.success) return { status: 'error', message: 'invalid model settings update' };
+    const change = parsed.data;
+    const setting = Setting.getInstance();
+    const data = setting.getData();
+    try {
+        // 读当前配置与局部提交之间不能 await，避免其他入口在这段时间更新配置。
+        if (change.kind === 'order') {
+            const next = applyModelOrder(data.models, data.providers, change);
+            if (!next) return { status: 'error', message: 'model order conflict' };
+            if (next.every((model, index) => model === data.models[index])) {
+                return { status: 'ok', data, sideEffectFailures: [] };
+            }
+            setting.updateAndSave((draft) => {
+                draft.models = next;
+            });
+        } else {
+            const index = data.models.findIndex((model) => model.alias === change.alias);
+            const model =
+                index < 0 ? data.builtin_models.find((item) => item.alias === change.alias) : data.models[index];
+            if (!model || !isChatModel(model)) return { status: 'error', message: 'chat model not found' };
+            if (change.useAsDefault && !setting.isDefaultModelReferenceValid(change.alias, 'chat')) {
+                return { status: 'error', message: 'invalid default chat model reference' };
+            }
+            const effortChanged =
+                index >= 0 && change.reasoningEffort !== undefined && model.reasoning_effort !== change.reasoningEffort;
+            const defaultChanged = change.useAsDefault && data.default_model !== change.alias;
+            if (!effortChanged && !defaultChanged) return { status: 'ok', data, sideEffectFailures: [] };
+            setting.updateAndSave((draft) => {
+                if (defaultChanged) draft.default_model = change.alias;
+                const draftModel = draft.models[index];
+                if (effortChanged && isChatModel(draftModel)) draftModel.reasoning_effort = change.reasoningEffort!;
+            });
+        }
+    } catch (error) {
+        return { status: 'error', message: toErrorMessage(error) };
+    }
+    const sideEffectFailures = await runSettingSideEffects(modelSettingsSideEffects(options), (label, message) =>
+        logger.warn(`[setting] ${label} failed after save: ${message}`)
+    );
+    return { status: 'ok', data: setting.getData(), sideEffectFailures };
 }
 
 export type QuickPassConfigurationResult =

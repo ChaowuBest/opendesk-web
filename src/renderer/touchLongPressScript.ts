@@ -49,6 +49,11 @@
  * 5. 拖拽/缩放表面（祖先带 data-od-no-longpress：窗口边缘感应条、分栏分割线、
  *    桌面卡片/悬浮窗的拖拽条与缩放手柄）按下即进入按住拖动，不构成右键长按：
  *    不显示圆环、不触发菜单，其触摸来源的原生 contextmenu 也在宽限期内吞掉。
+ * 6. 长按拖动表面（祖先带 data-od-longpress-drag，如设置面板的模型卡片）：按下
+ *    照常走长按圆环，满环时不弹菜单，而是走触发反馈并在该表面派发
+ *    od-longpress-drag 事件（detail 带最新触摸点），把拖动交给宿主接管；此后
+ *    松手不再触发右键，手势期间触摸来源的原生 contextmenu 照旧吞掉。宿主负责
+ *    拖动期间拦截滚动（本脚本的 touchmove 是 passive，不能 preventDefault）。
  *
  * createTouchLongPressController 必须保持完全自包含（只引用全局与字面量）：
  * 它会被 toString() 序列化成 TOUCH_LONG_PRESS_SCRIPT 注入主世界，单测则直接调用。
@@ -71,6 +76,9 @@ export function createTouchLongPressController(): void {
     const HOLD_CLASS = 'od-lp-holding';
     // 拖拽/缩放表面标记：按下不参与长按手势（窗口边缘、分割线、桌面卡片手柄等）
     const NO_LONGPRESS_ATTR = 'data-od-no-longpress';
+    // 长按拖动表面标记：长按满环后派发事件把拖动交给宿主（设置面板的模型卡片）
+    const LONGPRESS_DRAG_ATTR = 'data-od-longpress-drag';
+    const LONGPRESS_DRAG_EVENT = 'od-longpress-drag';
     // 标记表面松开前不会进入本脚本手势，Chromium 仍可能派发触摸长按原生
     // contextmenu：以最后一次标记表面触摸为锚吞掉宽限期内的触摸来源事件
     const TOUCH_CM_GRACE_MS = 1500;
@@ -340,6 +348,26 @@ export function createTouchLongPressController(): void {
             /* 忽略 */
         }
         return false;
+    }
+
+    // 长按拖动表面（祖先带 data-od-longpress-drag）：长按满环后把拖动交给宿主。
+    // 同样经 composedPath 扫描，返回命中的最内层表面元素
+    function findLongpressDragSurface(event: any): any {
+        const selector = '[' + LONGPRESS_DRAG_ATTR + ']';
+        const path = pathOf(event);
+        for (let i = 0; i < path.length; i++) {
+            const el = path[i];
+            if (el && el.nodeType === 1 && typeof el.matches === 'function' && el.matches(selector)) {
+                return el;
+            }
+        }
+        try {
+            const target = event.target;
+            if (target && typeof target.closest === 'function') return target.closest(selector);
+        } catch {
+            /* 忽略 */
+        }
+        return null;
     }
 
     // hold 期间禁用了 Chromium 的触摸选词，编辑区在触发时于触摸点手工补选词，
@@ -942,6 +970,10 @@ export function createTouchLongPressController(): void {
         showTimer: any;
         timer: any;
         ready: boolean;
+        // 命中长按拖动表面时的表面元素（否则为 null）
+        dragSurface: any;
+        // 已把拖动交给宿主：此后不再跟踪圆环/容差，松手也不触发右键
+        dragStarted: boolean;
     } | null = null;
 
     function clearShowTimer(state: NonNullable<typeof active>): void {
@@ -955,7 +987,33 @@ export function createTouchLongPressController(): void {
         if (!active) return;
         active.timer = null;
         active.ready = true;
-        // 进度环已满（dashoffset 归 0）：保持满环等待手指松开，不立即触发
+        // 进度环已满（dashoffset 归 0）：保持满环等待手指松开，不立即触发；
+        // 长按拖动表面则此刻就把拖动交给宿主（圆环走触发反馈）
+        if (active.dragSurface) startLongPressDrag(active);
+    }
+
+    // 长按满环 → 交给宿主接管拖动：圆环走触发反馈，在标记表面上派发
+    // od-longpress-drag（detail 带最新触摸点，宿主据此开始跟随）。手势保持到松手，
+    // 期间触摸来源的原生 contextmenu 仍被吞掉，松手不弹菜单。
+    // 禁选类保持到松手再解除：拖动中（手指仍按着）解除会让 Chromium 的长按选词
+    // 手势重新有机会接管触摸（派发 touchcancel），拖动会被打断
+    function startLongPressDrag(state: NonNullable<typeof active>): void {
+        state.dragStarted = true;
+        completeIndicator();
+        const surface = state.dragSurface;
+        if (!surface || typeof surface.dispatchEvent !== 'function') return;
+        try {
+            const CustomEventCtor = window.CustomEvent || CustomEvent;
+            surface.dispatchEvent(
+                new CustomEventCtor(LONGPRESS_DRAG_EVENT, {
+                    bubbles: true,
+                    composed: true,
+                    detail: { touchId: state.touchId, clientX: state.curX, clientY: state.curY }
+                })
+            );
+        } catch {
+            /* 宿主不可用时忽略 */
+        }
     }
 
     // 触发右键：在命中元素上派发合成 contextmenu（自绘菜单与页面菜单的唯一
@@ -1014,7 +1072,9 @@ export function createTouchLongPressController(): void {
             curY: touch.clientY,
             showTimer: null,
             timer: null,
-            ready: false
+            ready: false,
+            dragSurface: findLongpressDragSurface(event),
+            dragStarted: false
         };
         // 按下不立即显示指示器（多数触摸是单击），延迟 120ms 后出现；
         // 触发计时从圆环显示时从 0 起算，进度环与定时严格同步。
@@ -1044,6 +1104,8 @@ export function createTouchLongPressController(): void {
         if (!active) return;
         const touch = findTouch(event.changedTouches, active.touchId);
         if (!touch) return;
+        // 拖动已交给宿主：位置跟随由宿主处理，这里不再管圆环与位移容差
+        if (active.dragStarted) return;
         const dx = touch.clientX - active.startX;
         const dy = touch.clientY - active.startY;
         const distSq = dx * dx + dy * dy;
@@ -1070,6 +1132,8 @@ export function createTouchLongPressController(): void {
         }
         active = null;
         setHolding(false);
+        // 拖动中抬起：手势已交给宿主，不弹右键也不拦截模拟点击
+        if (state.dragStarted) return;
         if (event.type === 'touchcancel') {
             // 手势被系统/Chromium 接管（滚动等）：此后收不到 touchend，无法满足
             // 「松开手指才触发」，一律取消（选词接管已被 hold 期禁用文本选择规避）

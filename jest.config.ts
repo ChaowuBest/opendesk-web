@@ -82,13 +82,12 @@ const shared: Config = {
 };
 
 const config: Config = {
-    // 鸿蒙 PC 只有 8 个大核（其余是能效小核）：Jest 默认 maxWorkers = cpus-1，
-    // 在本机会开到 19 个 worker，把大小核一起压满，测试和整机交互都会明显卡顿。
-    // 这里按 6 个并发收敛（仍能跑满大核，留 2 核给系统与界面）。
+    // 与 node:test 使用相同的默认预算：最多 6 个 worker，可用核数较少时自动收敛。
+    // Windows 的 32 核机器上，默认并发可复现 Git/hdc 等用例超时；6 个 worker 下可通过，保留原超时预算。
+    maxWorkers: Math.min(6, Math.max(1, availableParallelism() - 1)),
     // Node 的 Platform 类型不含 'openharmony'，需按字符串比较（同 src 内其它鸿蒙分支）
     ...((process.platform as string) === 'openharmony'
         ? {
-              maxWorkers: Math.min(6, Math.max(1, availableParallelism() - 1)),
               // Jest 默认单测试 5s 预算在本机偏紧：家目录是 HMDFS，6 个 worker 跑满时
               // 偶发出现几十毫秒的 fs 调用被拖到 5s 以上（write-read-validation 的
               // 最后一条用例实测 19ms 仍会偶发超时）。放宽到 15s，避免把调度抖动

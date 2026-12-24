@@ -9,10 +9,13 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { readFile } from 'node:fs/promises';
+import { setImmediate } from 'node:timers/promises';
 import { z } from 'zod';
+import { parseJsonChunkedAsync } from '../../utils/json-chunked-parse.js';
 import chalk from 'chalk';
 import { BaseTool, BaseToolset } from '../tool.js';
-import { UserMessage, AssistantMessage, ToolCall, parseMarkdownSafe } from '../messages.js';
+import { UserMessage, AssistantMessage, ToolCall, parseMarkdownSafe, type ChatMessage } from '../messages.js';
 import { LLM } from '../llm.js';
 import { logger } from '../../utils/logger.js';
 import { Card } from '../../tui/components/card.js';
@@ -48,23 +51,65 @@ function formatToolCallBrief(toolName: string, argsObj: any): string {
     return `[工具调用] ${toolName}(${JSON.stringify(args)})`;
 }
 
+const LIST_RESULT_LIMIT = 32000;
+const MESSAGE_LIMIT = 1024;
+const ARGUMENT_LIMIT = 512;
+
+/**
+ * 按 UTF-16 码元数截断，但不切开代理对：截断点落在高代理上时少取一个码元。
+ * 这些摘要会原样进入工具结果文本（模型与 CLI 都直接读），切开的半个 emoji 会变成乱码。
+ */
+function truncateText(text: string, limit: number): string {
+    const cut = text.slice(0, limit);
+    const last = cut.charCodeAt(cut.length - 1);
+    return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
+}
+
+function briefArguments(args: unknown): string {
+    // 在序列化过程中限制嵌套参数，避免先生成完整的大字符串再截断。
+    let remaining = ARGUMENT_LIMIT;
+    try {
+        const json = JSON.stringify(args ?? {}, (key, value) => {
+            remaining -= key.length + 1;
+            if (remaining < 0) throw new RangeError();
+            if (typeof value !== 'string') return value;
+            if (LARGE_CONTENT_FIELDS.includes(key) && value.length > CONTENT_TRUNCATE_THRESHOLD) {
+                return '...';
+            }
+            const prefix = truncateText(value, remaining);
+            remaining -= prefix.length;
+            return prefix.length < value.length ? prefix + '...' : prefix;
+        });
+        if (json.length <= ARGUMENT_LIMIT) return json;
+        return truncateText(json, ARGUMENT_LIMIT - 3) + '...';
+    } catch {
+        return '...';
+    }
+}
+
 function formatMessageBrief(message: UserMessage | AssistantMessage): string {
-    if (message instanceof UserMessage) {
-        const textParts = message.content.filter((p) => p.type === 'text');
-        const text = textParts.map((p) => (p as { text: string }).text).join(' ');
-        const truncated = text.slice(0, 200);
-        return `> **用户**: ${truncated}${text.length > 200 ? '...' : ''}`;
+    if (message.role === 'user') {
+        let text = '';
+        for (const part of message.content) {
+            if (part.type !== 'text') continue;
+            if (text) text += ' ';
+            text += part.text.slice(0, 201 - text.length);
+            if (text.length > 200) break;
+        }
+        return `> **用户**: ${truncateText(text, 200)}${text.length > 200 ? '...' : ''}`;
     } else {
         let result = '> **助手**: ';
         for (const part of message.content) {
             if (part.type === 'text') {
-                const truncated = part.text.slice(0, 200);
+                const truncated = truncateText(part.text, 200);
                 result += truncated + (part.text.length > 200 ? '...' : '');
             } else if (part.type === 'tool_call') {
                 for (const tc of part.toolcalls) {
-                    result += '\n>   ' + formatToolCallBrief(tc.tool_name, tc.args_object);
+                    result += `\n>   [${t('tools.listRecentTasks.toolCall')}] ${truncateText(tc.tool_name, 200)}(${briefArguments(tc.args_object)})`;
+                    if (result.length > MESSAGE_LIMIT) break;
                 }
             }
+            if (result.length > MESSAGE_LIMIT) return truncateText(result, MESSAGE_LIMIT - 3) + '...';
         }
         return result;
     }
@@ -190,32 +235,59 @@ class ListRecentTasksTool extends BaseTool<typeof ListRecentTasksSchema> {
             return `在 ${args.startDate} 至 ${args.endDate} 期间没有找到任何任务。`;
         }
 
-        let md = `# 任务列表 (${args.startDate} ~ ${args.endDate})\n\n`;
+        let md = `# 任务列表 (${args.startDate.trim()} ~ ${args.endDate.trim()})\n\n`;
         md += `共 ${filteredTasks.length} 个任务\n\n`;
 
-        for (const task of filteredTasks) {
-            md += this.formatTaskEntry(task);
-            md += '\n---\n\n';
+        const notice = t('tools.listRecentTasks.truncated');
+        for (const [index, task] of filteredTasks.entries()) {
+            if (index > 0 && index % 10 === 0) await setImmediate();
+            const entry = (await this.formatTaskEntry(task)) + '\n---\n\n';
+            if (md.length + entry.length + notice.length > LIST_RESULT_LIMIT) {
+                md += notice;
+                break;
+            }
+            // V8 的短切片可能仍引用整段历史原文（分片解析的字符串也是源文本切片），复制已限长的摘要再累积。
+            // 走 UTF-16LE 往返：UTF-8 编解码会把被截断的代理对变成 U+FFFD，emoji 会变乱码。
+            md += Buffer.from(entry, 'utf16le').toString('utf16le');
         }
 
         return md;
     }
 
-    private formatTaskEntry(task: TaskState): string {
-        const messages = task.chat_context.messages;
-        const contentMessages = messages.filter(
-            (m): m is UserMessage | AssistantMessage => m instanceof UserMessage || m instanceof AssistantMessage
-        );
-
+    private async formatTaskEntry(task: TaskState): Promise<string> {
         const firstMsgTime = task.started_at?.toISOString() ?? '未知';
         const lastMsgTime = task.finished_at?.toISOString() ?? task.started_at?.toISOString() ?? '未知';
 
-        let md = `## ${task.task_name ?? '未命名任务'}\n\n`;
+        let md = `## ${truncateText(task.task_name ?? '未命名任务', 200)}\n\n`;
         md += `- **任务ID**: \`${task.task_id}\`\n`;
         md += `- **状态**: ${task.task_status}\n`;
         md += `- **首条消息时间**: ${firstMsgTime}\n`;
         md += `- **末条消息时间**: ${lastMsgTime}\n`;
-        md += `- **消息总数**: ${contentMessages.length}\n\n`;
+        try {
+            if (task._fullyLoaded) return md + this.formatMessages(task.chat_context.messages);
+            // 仅临时读取单个文件。访问懒加载任务的 chat_context 会让管理器持有整份历史。
+            // 解析分片让出事件循环：30MB 级任务文件的 JSON.parse 会阻塞主线程上百毫秒。
+            if (task._lazyFilePath) {
+                const saved = (await parseJsonChunkedAsync(await readFile(task._lazyFilePath, 'utf8'))) as {
+                    task_id?: unknown;
+                    chat_context?: { messages?: ChatMessage[] };
+                };
+                if (task._fullyLoaded) return md + this.formatMessages(task.chat_context.messages);
+                if (saved.task_id === task.task_id && Array.isArray(saved.chat_context?.messages)) {
+                    return md + this.formatMessages(saved.chat_context.messages);
+                }
+            }
+        } catch (err) {
+            logger.warn(`listRecentTasks: cannot summarize ${task.task_id}: ${err}`);
+        }
+        return md + t('tools.listRecentTasks.unavailable') + '\n';
+    }
+
+    private formatMessages(messages: ChatMessage[]): string {
+        const contentMessages = messages.filter(
+            (m): m is UserMessage | AssistantMessage => m.role === 'user' || m.role === 'assistant'
+        );
+        let md = `- **消息总数**: ${contentMessages.length}\n\n`;
 
         if (contentMessages.length === 0) return md;
 
@@ -337,7 +409,7 @@ class AskFromTaskTool extends BaseTool<typeof AskFromTaskSchema> {
     }
 
     private async handleExecute(args: z.output<typeof AskFromTaskSchema>): Promise<string> {
-        const task = this.taskManagerState.getTask(args.taskId);
+        const task = await this.taskManagerState.getTaskAsync(args.taskId);
         if (!task) {
             throw new Error(`未找到ID为 "${args.taskId}" 的任务`);
         }
@@ -461,7 +533,7 @@ class GetTaskHistoryTool extends BaseTool<typeof GetTaskHistorySchema> {
     }
 
     private async handleExecute(args: z.output<typeof GetTaskHistorySchema>): Promise<string> {
-        const task = this.taskManagerState.getTask(args.taskId);
+        const task = await this.taskManagerState.getTaskAsync(args.taskId);
         if (!task) {
             throw new Error(`未找到ID为 "${args.taskId}" 的任务`);
         }

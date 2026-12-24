@@ -92,7 +92,7 @@ describe('modelcapsule capsule 二进制准备', () => {
     });
 
     test('二进制路径位于家目录 .modelcapsule/capsule', () => {
-        expect(getCapsuleBinaryPath('/home/demo')).toBe('/home/demo/.modelcapsule/capsule');
+        expect(path.relative(tempDir, getCapsuleBinaryPath(tempDir))).toBe(path.join('.modelcapsule', 'capsule'));
     });
 
     test('缺失时创建目录并下载可执行二进制', async () => {

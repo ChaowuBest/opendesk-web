@@ -56,6 +56,37 @@ export function normalizeExplorerFilePath(filePath: string): string {
     return normalizeDriveRootPath(filePath).replace(/\\/g, '/');
 }
 
+/** 历史记录可能只保存了相对路径。主进程和渲染层使用相同的预览路径和去重键。 */
+export function resolveFileReferencePath(
+    filePath: string,
+    workspace: string,
+    isWindows: boolean,
+    homePath = ''
+): { absolutePath: string; key: string } {
+    const normalize = (value: string) => normalizeVirtualDrivePath(normalizeExplorerFilePath(value.trim()), isWindows);
+    let value = normalize(filePath);
+    if (!value) return { absolutePath: '', key: '' };
+    if (homePath && value.startsWith('~/')) value = normalize(homePath).replace(/\/+$/, '') + value.slice(1);
+    if (workspace && !/^(?:\/|[A-Za-z]:\/)/.test(value)) {
+        value = normalize(workspace).replace(/\/+$/, '') + '/' + value;
+    }
+
+    // 盘符、UNC 共享目录和 POSIX 根目录都不能被 .. 消掉。
+    const root = /^(?:[A-Za-z]:\/|\/\/[^/]+\/[^/]+\/?|\/)/.exec(value)?.[0] ?? '';
+    const parts: string[] = [];
+    for (const segment of value.slice(root.length).split('/')) {
+        if (!segment || segment === '.') continue;
+        if (segment === '..') {
+            if (parts.length && parts[parts.length - 1] !== '..') parts.pop();
+            else if (!root) parts.push(segment);
+        } else {
+            parts.push(segment);
+        }
+    }
+    const absolutePath = root + parts.join('/');
+    return { absolutePath, key: isWindows ? absolutePath.toLowerCase() : absolutePath };
+}
+
 /**
  * 跨平台判定两个文件路径是否指向同一文件。
  * Windows / macOS 默认使用大小写不敏感的文件系统（APFS/NTFS），而对话点击、

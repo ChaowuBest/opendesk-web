@@ -62,7 +62,7 @@ export function registerModeHandlers(channel: ServerChannel, handlerOptions: Mod
     register('mode:setTaskMode', async (_event, taskId: string, modeId: string) => {
         try {
             const globalState = GlobalState.getInstance();
-            const task = globalState.taskManagerState.getTask(taskId);
+            const task = await globalState.taskManagerState.getTaskAsync(taskId);
             if (!task) {
                 return { status: 'error', message: `task ${taskId} not found` };
             }

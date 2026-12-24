@@ -1633,8 +1633,8 @@ if (shouldExposeMainWindowAPIs()) {
     });
 
     // 保存设置的两个 API 共用同一次 IPC 调用与失败处理，只是暴露的字段不同
-    async function invokeSaveSettingObject(settingObject) {
-        const result = await ipcRenderer.invoke('setting:saveSettingObject', settingObject);
+    async function invokeSaveSettingObject(settingObject, channel = 'setting:saveSettingObject') {
+        const result = await ipcRenderer.invoke(channel, settingObject);
         if (result.status !== 'ok') {
             console.error('saving setting object failed', result.message);
             throw new Error(result.message);
@@ -1687,6 +1687,7 @@ if (shouldExposeMainWindowAPIs()) {
                 sideEffectFailures: Array.isArray(result.sideEffectFailures) ? result.sideEffectFailures : []
             };
         },
+        updateModelSettings: (change) => invokeSaveSettingObject(change, 'setting:updateModelSettings'),
         onSettingChanged: (callback) => settingChangedDispatcher.subscribe(callback),
         isFullscreen: async () => {
             const result = await ipcRenderer.invoke('setting:isFullscreen');

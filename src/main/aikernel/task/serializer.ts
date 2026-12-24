@@ -10,6 +10,7 @@
  */
 
 import fs from 'fs';
+import { parseJsonChunkedAsync } from '../../utils/json-chunked-parse.js';
 import { ChatContext, UserMessage, AssistantMessage } from '../messages.js';
 import {
     ToolResultReplacementStates,
@@ -331,7 +332,16 @@ export function deserializeTaskData(task_json: Record<string, unknown>, taskMana
  * 读取完整任务 JSON 文件，填充 chat_context 等重字段。
  */
 export function loadFullTaskData(task: TaskState, taskJsonPath: string): void {
-    const task_json = JSON.parse(fs.readFileSync(taskJsonPath, 'utf8'));
+    applyLoadedTaskJson(task, taskJsonPath, JSON.parse(fs.readFileSync(taskJsonPath, 'utf8')));
+}
+
+/** 异步读取并分片解析任务 JSON，供异步入口在打开任务时避免同步解析大文件。 */
+export async function readTaskJsonAsync(taskJsonPath: string): Promise<unknown> {
+    return await parseJsonChunkedAsync(await fs.promises.readFile(taskJsonPath, 'utf8'));
+}
+
+/** 把已解析的任务 JSON 应用到 TaskState（与 loadFullTaskData 共用同一套校验与字段恢复）。 */
+export function applyLoadedTaskJson(task: TaskState, taskJsonPath: string, task_json: any): void {
     if (task_json.task_id !== task.task_id) {
         throw new Error(
             `task ID mismatch while loading ${taskJsonPath}: expected ${task.task_id}, got ${String(task_json.task_id)}`

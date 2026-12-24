@@ -19,38 +19,12 @@
  * 独立成模块是为了让 resolver（tool-result-content.ts）能复用渲染逻辑而不引入
  * microcompact → messages 的运行时循环依赖（本模块对 ToolCall 只有类型依赖）。
  */
-import { matchesToolName } from './compactable-tools.js';
+import { matchesToolName, parseToolCallArgsObject } from '../../../common/utils/tool-call.js';
 import { resolveArtifactDisplayPath } from '../../utils/artifact-relative-path.js';
 import type { ToolCall } from '../messages.js';
 
 /** 渲染所需的最小工具调用形状（只读投影，便于 resolver 传入序列化对象） */
 type MicrocompactRenderSource = Pick<ToolCall, 'tool_name' | 'args_object' | 'args_string'>;
-
-function parseToolCallArgsObject(toolCall: MicrocompactRenderSource): Record<string, unknown> | undefined {
-    if (
-        toolCall.args_object &&
-        typeof toolCall.args_object === 'object' &&
-        !Array.isArray(toolCall.args_object) &&
-        Object.keys(toolCall.args_object).length > 0
-    ) {
-        return toolCall.args_object as Record<string, unknown>;
-    }
-
-    if (typeof toolCall.args_string !== 'string' || toolCall.args_string.trim().length === 0) {
-        return undefined;
-    }
-
-    try {
-        const parsed = JSON.parse(toolCall.args_string);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            return parsed as Record<string, unknown>;
-        }
-    } catch {
-        /* best-effort only */
-    }
-
-    return undefined;
-}
 
 function normalizeOptionalPositiveInteger(value: unknown): number | undefined {
     if (typeof value !== 'number' || !Number.isFinite(value)) {

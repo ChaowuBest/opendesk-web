@@ -22,11 +22,13 @@ function loadHandler(channel: string, task: object | undefined) {
     const source = ts.transpileModule(taskHandlerSource.slice(start, end), {
         compilerOptions: { target: ts.ScriptTarget.ES2022 }
     }).outputText;
+    const getTask = (taskId: string) => (taskId === 'task-1' ? task : undefined);
     runInNewContext(source, {
         register: handle,
         globalState: {
             taskManagerState: {
-                getTask: () => task,
+                getTask,
+                getTaskAsync: async (taskId: string) => getTask(taskId),
                 refreshLazyTaskSystemPrompt: async () => undefined
             }
         },
