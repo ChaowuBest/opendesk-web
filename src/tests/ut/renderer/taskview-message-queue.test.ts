@@ -1092,37 +1092,13 @@ describe('task-view message queue', () => {
         await edit;
 
         expect(view.messageQueue).toHaveLength(1);
-        // 引导输入本身不携带执行节点选择，落回本地队列后也不能凭空补一个 null
         expect(view.messageQueue[0]).not.toHaveProperty('selectedExecutionNodeId');
 
         view.task_status = 'stopped';
         await view._autoSendQueueMessages();
-        // 显式传 null 会被主进程当成"切回本地"，把远端节点任务静默降级
+        // 执行节点是任务级设置，队列发送不携带节点快照，避免把当前节点改回旧值
         expect(submitMessage.mock.calls[0][1]).not.toHaveProperty('selectedExecutionNodeId');
     });
-
-    test.each(['node-a', null])(
-        'an execution node selection of %p on a queued item is still forwarded',
-        async (selectedExecutionNodeId) => {
-            const view = queuedSteeringView();
-            view.task_status = 'stopped';
-            view.forceScrollToEnd = jest.fn();
-            view.messageQueue = [
-                {
-                    id: 'queued',
-                    message: 'queued',
-                    attachedImages: [],
-                    attachedFilePaths: [],
-                    selectedExecutionNodeId
-                }
-            ];
-
-            await view._autoSendQueueMessages();
-
-            // 显式选择（含显式本地 null）必须原样透传，只有字段缺省时才省键
-            expect(submitMessage.mock.calls[0][1]).toHaveProperty('selectedExecutionNodeId', selectedExecutionNodeId);
-        }
-    );
 
     test('clearing the queue also withdraws pending steering inputs', async () => {
         const view = queuedSteeringView();
@@ -1386,7 +1362,6 @@ describe('task-view message queue', () => {
                 message: string;
                 attachedFilePaths: string[];
                 attachedImages: string[];
-                selectedExecutionNodeId?: string | null;
             }>;
             _handleRunningGoalInput: jest.Mock;
             _updateMessageQueuePanel: jest.Mock;
@@ -1399,8 +1374,7 @@ describe('task-view message queue', () => {
                 id: 'queue-1',
                 message: 'send now',
                 attachedFilePaths: [],
-                attachedImages: [],
-                selectedExecutionNodeId: 'node-1'
+                attachedImages: []
             }
         ];
         taskView._handleRunningGoalInput = jest.fn(async () => 'not-goal');
@@ -1412,10 +1386,7 @@ describe('task-view message queue', () => {
         expect(submitMessage).toHaveBeenCalledWith('task-1', {
             message: 'send now',
             attachedFilePaths: [],
-            attachedImages: [],
-            selectedModel: undefined,
-            reasoningEffort: undefined,
-            selectedExecutionNodeId: 'node-1'
+            attachedImages: []
         });
         expect(interruptForNewMessage.mock.invocationCallOrder[0]).toBeLessThan(
             submitMessage.mock.invocationCallOrder[0]
@@ -1432,9 +1403,6 @@ describe('task-view message queue', () => {
                 message: string;
                 attachedFilePaths: string[];
                 attachedImages: string[];
-                selectedModel?: string;
-                reasoningEffort?: string;
-                selectedExecutionNodeId?: string | null;
             }>;
             _immediateQueueSending: boolean;
             _handleTaskStatusUpdate: (status: string) => boolean;
@@ -1452,10 +1420,7 @@ describe('task-view message queue', () => {
                 id: 'queue-1',
                 message: 'next message',
                 attachedFilePaths: ['/tmp/a.txt'],
-                attachedImages: ['data:image/png;base64,AAAA'],
-                selectedModel: 'model-a',
-                reasoningEffort: 'high',
-                selectedExecutionNodeId: 'node-a'
+                attachedImages: ['data:image/png;base64,AAAA']
             }
         ];
         taskView._immediateQueueSending = false;
@@ -1469,13 +1434,152 @@ describe('task-view message queue', () => {
             message: 'next message',
             attachedFilePaths: ['/tmp/a.txt'],
             attachedImages: ['data:image/png;base64,AAAA'],
-            selectedModel: 'model-a',
-            reasoningEffort: 'high',
-            selectedExecutionNodeId: 'node-a',
             submissionId: expect.any(String)
         });
         expect(taskView.messageQueue).toHaveLength(0);
         expect(taskView.task_status).toBe('running');
+    });
+
+    function setupQueueWithTaskSettings(initialExecutionNodeId: string | null) {
+        const taskState = {
+            model: 'model-a',
+            reasoningEffort: 'high',
+            executionNodeId: initialExecutionNodeId as string | null,
+            submittedWith: [] as Array<{
+                model: string;
+                reasoningEffort: string;
+                executionNodeId: string | null;
+            }>
+        };
+        // 模拟主进程 submitGuiTaskMessage：只有 payload 显式携带对应字段时才改写任务当前设置
+        const submitBridge = jest.fn(async (_taskId: string, details: Record<string, any>) => {
+            if (details.selectedModel) taskState.model = details.selectedModel;
+            if (details.reasoningEffort !== undefined) taskState.reasoningEffort = details.reasoningEffort;
+            if (Object.prototype.hasOwnProperty.call(details, 'selectedExecutionNodeId')) {
+                taskState.executionNodeId = details.selectedExecutionNodeId ?? null;
+            }
+            taskState.submittedWith.push({
+                model: taskState.model,
+                reasoningEffort: taskState.reasoningEffort,
+                executionNodeId: taskState.executionNodeId
+            });
+            return { status: 'ok' };
+        });
+        const setTaskModel = jest.fn(async (_taskId: string, model: string, reasoningEffort?: string) => {
+            taskState.model = model;
+            if (reasoningEffort !== undefined) taskState.reasoningEffort = reasoningEffort;
+            return { status: 'ok' };
+        });
+        const interruptForNewMessage = jest.fn(async () => undefined);
+        window.taskManagerAPI = {
+            submitMessage: submitBridge,
+            setTaskModel,
+            interruptForNewMessage,
+            getModelContextSize: jest.fn(async () => 0)
+        };
+
+        const taskView = document.createElement('task-view') as any;
+        taskView.setAttribute('task_id', 'task-1');
+        taskView.task_id = 'task-1';
+        taskView.task_status = 'running';
+        taskView.render();
+        taskView.setUpEventListeners();
+        taskView.updateStopButtonVisibility = jest.fn();
+        taskView._cancelBrowserIdleTimer = jest.fn();
+        taskView._startBrowserIdleTimer = jest.fn();
+        const input = taskView.querySelector('#task-task-1-input') as HTMLElement;
+        input.setReasoningEffort = jest.fn();
+
+        const switchModelAndEffort = async (model: string, reasoningEffort: string) => {
+            input.dispatchEvent(new CustomEvent('model-changed', { detail: { model, reasoningEffort } }));
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        };
+        // 对应 AgentInput.setExecutionNode 已通过 node:setTaskExecutionNode 落到任务后的状态
+        const switchExecutionNode = (executionNodeId: string | null) => {
+            taskState.executionNodeId = executionNodeId;
+            (input as any).selectedExecutionNodeId = executionNodeId || '';
+        };
+        const queueCurrentInput = (message: string) => {
+            input.dispatchEvent(
+                new CustomEvent('queue', {
+                    detail: {
+                        message,
+                        attachedFilePaths: [],
+                        attachedImages: [],
+                        selectedModel: taskState.model,
+                        reasoningEffort: taskState.reasoningEffort,
+                        selectedExecutionNodeId: taskState.executionNodeId
+                    }
+                })
+            );
+        };
+
+        return {
+            taskView,
+            taskState,
+            setTaskModel,
+            interruptForNewMessage,
+            switchModelAndEffort,
+            switchExecutionNode,
+            queueCurrentInput
+        };
+    }
+
+    test.each([
+        { initialNodeId: null, switchedNodeId: 'node-b' },
+        { initialNodeId: 'node-a', switchedNodeId: null }
+    ])(
+        '排队消息自动发送沿用 turn 中途切换后的模型、档位和执行节点（节点 $initialNodeId → $switchedNodeId）',
+        async ({ initialNodeId, switchedNodeId }) => {
+            const { taskView, taskState, setTaskModel, switchModelAndEffort, switchExecutionNode, queueCurrentInput } =
+                setupQueueWithTaskSettings(initialNodeId);
+            try {
+                queueCurrentInput('next message');
+                expect(taskView.messageQueue).toHaveLength(1);
+                expect(taskView.messageQueue[0]).toMatchObject({ message: 'next message' });
+
+                await switchModelAndEffort('model-b', 'low');
+                switchExecutionNode(switchedNodeId);
+                expect(setTaskModel).toHaveBeenCalledWith('task-1', 'model-b', 'low');
+
+                expect(taskView._handleTaskStatusUpdate('stopped')).toBe(true);
+                await new Promise((resolve) => setImmediate(resolve));
+
+                expect(taskState.submittedWith).toEqual([
+                    { model: 'model-b', reasoningEffort: 'low', executionNodeId: switchedNodeId }
+                ]);
+                expect(taskView.messageQueue).toHaveLength(0);
+            } finally {
+                taskView.disconnectedCallback();
+            }
+        }
+    );
+
+    test('插队立即发送沿用 turn 中途切换后的模型、档位和执行节点，不回放入队快照', async () => {
+        const {
+            taskView,
+            taskState,
+            interruptForNewMessage,
+            switchModelAndEffort,
+            switchExecutionNode,
+            queueCurrentInput
+        } = setupQueueWithTaskSettings('node-a');
+        taskView._handleRunningGoalInput = jest.fn(async () => 'not-goal');
+        try {
+            queueCurrentInput('send now');
+
+            await switchModelAndEffort('model-b', '');
+            switchExecutionNode(null);
+
+            const id = taskView.messageQueue[0].id;
+            await taskView.sendQueueMessageImmediately(id);
+
+            expect(interruptForNewMessage).toHaveBeenCalledWith('task-1');
+            expect(taskState.submittedWith).toEqual([{ model: 'model-b', reasoningEffort: '', executionNodeId: null }]);
+            expect(taskView.messageQueue).toHaveLength(0);
+        } finally {
+            taskView.disconnectedCallback();
+        }
     });
 
     test('cancels an idle browser recycle timer when reload observes a running task', async () => {
@@ -5886,7 +5990,6 @@ describe('task-view message queue', () => {
                     message: string;
                     attachedFilePaths: string[];
                     attachedImages: string[];
-                    selectedExecutionNodeId?: string | null;
                 }>;
                 _handleRunningGoalInput: jest.Mock;
                 _updateMessageQueuePanel: jest.Mock;
@@ -5924,13 +6027,11 @@ describe('task-view message queue', () => {
 
             // 中断后旧回合的思考块必须立即完成计时，而不是继续运行
             expect(interruptForNewMessage).toHaveBeenCalledWith('task-1');
-            // 队列项没有执行节点选择时整个省掉该键：补 null 会被主进程当成"切回本地"
+            // 队列发送不携带模型、档位或执行节点快照，沿用任务当前设置
             expect(submitMessage).toHaveBeenCalledWith('task-1', {
                 message: 'send now',
                 attachedFilePaths: [],
-                attachedImages: [],
-                selectedModel: undefined,
-                reasoningEffort: undefined
+                attachedImages: []
             });
             expect(reasoningEl.classList.contains('reasoning-completed')).toBe(true);
             expect(reasoningEl._reasoningTimeInterval).toBeNull();

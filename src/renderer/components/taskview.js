@@ -564,7 +564,7 @@ class TaskView extends HTMLElement {
         this._browserPipShowTimer = null;
         /** @type {number | null} 浏览器空闲销毁倒计时 */
         this._browserIdleTimer = null;
-        /** @type {Array<{id: string, message: string, attachedFilePaths: string[], attachedImages: string[], selectedModel?: string, reasoningEffort?: string}>} 消息队列 */
+        /** @type {Array<{id: string, message: string, attachedFilePaths: string[], attachedImages: string[]}>} 消息队列 */
         this.messageQueue = [];
         /** @type {Map<string, number>} */
         this._returnedInputOrder = new Map();
@@ -5701,14 +5701,14 @@ class TaskView extends HTMLElement {
      * @param {Object} detail 消息详情
      */
     addToMessageQueue(detail) {
+        // 模型、推理档位与执行节点都是任务级设置（切换时已分别通过 setTaskModel / setTaskExecutionNode
+        // 落到任务上），排队消息不再固化入队时的快照：否则 turn 中途改了任务设置，
+        // 队列消息发出时会把任务改回旧值。
         const queueItem = {
             id: crypto.randomUUID(),
             message: detail.message || '',
             attachedFilePaths: detail.attachedFilePaths || [],
-            attachedImages: detail.attachedImages || [],
-            selectedModel: detail.selectedModel,
-            reasoningEffort: detail.reasoningEffort,
-            selectedExecutionNodeId: detail.selectedExecutionNodeId
+            attachedImages: detail.attachedImages || []
         };
         this.messageQueue.push(queueItem);
         this._updateMessageQueuePanel();
@@ -5754,19 +5754,6 @@ class TaskView extends HTMLElement {
         for (const entry of [...this.pendingUserInputs, ...this.messageQueue]) {
             void this.removeFromMessageQueue(entry.id);
         }
-    }
-
-    /**
-     * 队列项发送时携带的执行节点字段。
-     * 引导输入（主进程 pending 队列）不记录执行节点选择，撤回后落回本地队列的条目天然缺这个字段；
-     * 而显式传 null 会被主进程当作「切回本地」并执行 setExecutionHost({type:'local'})，
-     * 把远端节点任务静默降级，故缺省时必须整个省掉该键。
-     * @param {Object} item 队列消息项
-     */
-    _executionNodePayload(item) {
-        return item.selectedExecutionNodeId === undefined
-            ? {}
-            : { selectedExecutionNodeId: item.selectedExecutionNodeId };
     }
 
     /** 将队列消息移动到指定位置，后续自动发送沿用此顺序。 */
@@ -5926,9 +5913,6 @@ class TaskView extends HTMLElement {
                 message: item.message,
                 attachedFilePaths: item.attachedFilePaths,
                 attachedImages: item.attachedImages,
-                selectedModel: item.selectedModel,
-                reasoningEffort: item.reasoningEffort,
-                ...this._executionNodePayload(item),
                 ...(submissionId ? { submissionId } : {}),
                 ...(item.returnedInputId ? { returnedInputId: item.returnedInputId } : {})
             });
@@ -6074,9 +6058,6 @@ class TaskView extends HTMLElement {
                 message: item.message,
                 attachedFilePaths: item.attachedFilePaths,
                 attachedImages: item.attachedImages,
-                selectedModel: item.selectedModel,
-                reasoningEffort: item.reasoningEffort,
-                ...this._executionNodePayload(item),
                 submissionId
             });
         } catch (error) {

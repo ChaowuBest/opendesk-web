@@ -3648,7 +3648,7 @@ class ApplicationAgentInput extends SpeechAgentInput {
 class MessageQueuePanel extends HTMLElement {
     constructor() {
         super();
-        /** @type {Array<{id: string, message: string, attachedFilePaths: string[], attachedImages: string[], selectedModel?: string, reasoningEffort?: string}>} */
+        /** @type {Array<{id: string, message: string, attachedFilePaths: string[], attachedImages: string[]}>} */
         this.queue = [];
         this.queueRenderSignature = '';
         this.activeGoalRunning = false;
@@ -3713,9 +3713,6 @@ class MessageQueuePanel extends HTMLElement {
                 message: item.message,
                 attachedFileCount: item.attachedFilePaths?.length ?? 0,
                 attachedImageCount: item.attachedImages?.length ?? 0,
-                selectedModel: item.selectedModel,
-                reasoningEffort: item.reasoningEffort,
-                selectedExecutionNodeId: item.selectedExecutionNodeId,
                 pendingInputId: item.pendingInputId,
                 groupIndex: item.groupIndex
             }))
