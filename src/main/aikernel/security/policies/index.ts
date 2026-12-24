@@ -41,6 +41,7 @@ import { createTransferPolicyRules } from './transfer.js';
 import { createEditorPolicyRules } from './editor.js';
 import { createRubyPolicyRules } from './ruby.js';
 import { createAgentsPolicyRules } from './agents.js';
+import { createHdcthisPolicyRules } from './hdcthis.js';
 
 type AppPolicyFactory = (homeDir?: string) => PermissionRule[];
 
@@ -60,7 +61,8 @@ const ALL_APP_POLICY_FACTORIES: AppPolicyFactory[] = [
     createTransferPolicyRules,
     createEditorPolicyRules,
     createRubyPolicyRules,
-    createAgentsPolicyRules
+    createAgentsPolicyRules,
+    createHdcthisPolicyRules
 ];
 
 /** 聚合所有 app 专属策略规则（standard 模式使用）。homeDir 供测试注入固定家目录，
