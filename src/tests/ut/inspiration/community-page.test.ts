@@ -47,6 +47,7 @@ let store: Map<string, string>;
 let resetLanguageFilter: () => void = () => {};
 let downloadsListener: ((states: any[]) => void) | null;
 let channelsListener: (() => void) | null;
+let pluginsListener: (() => void) | null;
 const settle = async () => {
     for (let i = 0; i < 12; i++) await Promise.resolve();
 };
@@ -74,6 +75,7 @@ beforeEach(() => {
     store.set('opendesk-inspiration-language-filter', 'all');
     downloadsListener = null;
     channelsListener = null;
+    pluginsListener = null;
     Object.assign(globalThis, {
         localStorage: {
             getItem: (key: string) => store.get(key) ?? null,
@@ -321,11 +323,20 @@ const useChannels = (channels: any[]) => {
     dom.applicationRegistryAPI = {
         callMainWorld: async (_bundleName: string, methodName: string) =>
             methodName === 'listInspirationChannels' ? channels : undefined,
-        subscribeEvent: async (_bundleName: string, _eventName: string, listener: () => void) => {
-            channelsListener = listener;
-            return () => {
-                channelsListener = null;
-            };
+        subscribeEvent: async (bundleName: string, eventName: string, listener: () => void) => {
+            if (bundleName === 'inspiration' && eventName === 'channelsChanged') {
+                channelsListener = listener;
+                return () => {
+                    channelsListener = null;
+                };
+            }
+            if (bundleName === 'pluginmgr' && eventName === 'pluginsChanged') {
+                pluginsListener = listener;
+                return () => {
+                    pluginsListener = null;
+                };
+            }
+            return undefined;
         }
     };
 };
@@ -372,20 +383,106 @@ test('drops catalog entries from channels removed or disabled at runtime', async
     expect(page.querySelector('[data-case-id="community-extra"]')).toBeNull();
 });
 
-test('shows only installed cases when every channel is disabled', async () => {
+test('shows plugin catalog cards after enabling a plugin and removes them when it is disabled', async () => {
+    const pluginChannelId = 'plugin:team:examples';
+    const channels = [makeChannel('official', 'Official community')];
+    useChannels(channels);
+    const catalog = jest.fn(async (channelId?: string) =>
+        channelId === pluginChannelId
+            ? [makeEntry('team-example', 'analysis', 'Team example')]
+            : [makeEntry('community-weekly', 'analysis', 'Community weekly')]
+    );
+    dom.inspirationAPI.getCommunityCatalog = catalog;
+    await mount();
+    expect(page.querySelector('[data-case-id="team-example"]')).toBeNull();
+
+    channels.push(makeChannel(pluginChannelId, 'Team community'));
+    pluginsListener?.();
+    await settle();
+    expect(page.querySelector('[data-case-id="team-example"]')).not.toBeNull();
+
+    channels.pop();
+    pluginsListener?.();
+    await settle();
+    expect(page.querySelector('[data-case-id="team-example"]')).toBeNull();
+    expect(page.querySelector('[data-case-id="community-weekly"]')).not.toBeNull();
+
+    catalog.mockClear();
+    pluginsListener?.();
+    await settle();
+    expect(catalog).not.toHaveBeenCalled();
+});
+
+test('hides installed community cases when every channel is disabled', async () => {
     dom.inspirationAPI.listCases = async () => [
         makeCase('report', 'analysis', 'Weekly report'),
         { ...makeCase('community-extra', 'analysis', 'Community extra'), installedChannelId: 'channel-1' }
     ];
     const catalog = jest.fn(async () => [makeEntry('community-weekly', 'analysis', 'Community weekly')]);
     dom.inspirationAPI.getCommunityCatalog = catalog;
-    // 所有来源都被禁用：目录退化为纯库视图，已装案例全量展示，不拉任何来源的清单
+    // 所有上游来源都被禁用：本地已安装的社区案例不再露出，只保留无来源归属的内置/手动导入案例
     useChannels([makeChannel('official', 'Official community', false)]);
     await mount();
     expect(page.querySelector('[data-case-id="report"]')).not.toBeNull();
-    expect(page.querySelector('[data-case-id="community-extra"]')).not.toBeNull();
+    expect(page.querySelector('[data-case-id="community-extra"]')).toBeNull();
     expect(page.querySelector('[data-case-id="community-weekly"]')).toBeNull();
     expect(catalog).not.toHaveBeenCalled();
+});
+
+test('shows installed community cases only from enabled channels', async () => {
+    dom.inspirationAPI.listCases = async () => [
+        makeCase('report', 'analysis', 'Weekly report'),
+        { ...makeCase('community-official', 'analysis', 'Official case'), installedChannelId: 'official' },
+        { ...makeCase('community-team', 'analysis', 'Team case'), installedChannelId: 'channel-1' },
+        { ...makeCase('manual-import', 'analysis', 'Manual import') }
+    ];
+    dom.inspirationAPI.getCommunityCatalog = async () => [];
+    useChannels([makeChannel('official', 'Official community'), makeChannel('channel-1', 'Team community', false)]);
+    await mount();
+    // 官方渠道启用：官方安装案例可见；禁用渠道的已装案例隐藏；手动导入案例始终可见
+    expect(page.querySelector('[data-case-id="report"]')).not.toBeNull();
+    expect(page.querySelector('[data-case-id="community-official"]')).not.toBeNull();
+    expect(page.querySelector('[data-case-id="community-team"]')).toBeNull();
+    expect(page.querySelector('[data-case-id="manual-import"]')).not.toBeNull();
+});
+
+test('closes a community detail when its source channel gets disabled', async () => {
+    const channels = [makeChannel('official', 'Official community')];
+    useChannels(channels);
+    dom.inspirationAPI.getCommunityCatalog = async () => [
+        makeEntry('community-weekly', 'analysis', 'Community weekly')
+    ];
+    await mount();
+    click('[data-community-open="community-weekly"]');
+    await settle();
+    expect(page.querySelector('[data-community-download="community-weekly"]')).not.toBeNull();
+
+    channels[0] = makeChannel('official', 'Official community', false);
+    channelsListener?.();
+    await settle();
+
+    expect(page.querySelector('[data-community-download="community-weekly"]')).toBeNull();
+    expect(page.querySelector('[data-case-id="community-weekly"]')).toBeNull();
+});
+
+test('closes the installed case detail when its source channel gets disabled', async () => {
+    dom.inspirationAPI.listCases = async () => [
+        { ...makeCase('community-weekly', 'analysis', 'Community weekly'), installedChannelId: 'official' }
+    ];
+    const channels = [makeChannel('official', 'Official community')];
+    useChannels(channels);
+    await mount();
+    click('[data-open="community-weekly"]');
+    await settle();
+    expect(page.querySelector('[data-prompt]')).not.toBeNull();
+
+    channels[0] = makeChannel('official', 'Official community', false);
+    channelsListener?.();
+    await settle();
+
+    // 禁用上游来源后详情退出并回到目录，该已安装案例不再展示
+    expect(page.querySelector('[data-prompt]')).toBeNull();
+    expect(page.querySelector('[data-case-id="community-weekly"]')).toBeNull();
 });
 
 test('shows only the highest-version entry among same-named community cases', async () => {
@@ -399,6 +496,51 @@ test('shows only the highest-version entry among same-named community cases', as
     expect(page.querySelectorAll('[data-case-id]')).toHaveLength(2);
     expect(page.querySelector('[data-case-id="community-weekly-v3"]')).not.toBeNull();
     expect(page.querySelector('[data-case-id="community-weekly-v1"]')).toBeNull();
+});
+
+test('keeps same-named entries from different plugin channels side by side', async () => {
+    const pluginA = 'plugin:team-a:examples';
+    const pluginB = 'plugin:team-b:examples';
+    dom.inspirationAPI.getCommunityCatalog = async (channelId?: string) =>
+        channelId === pluginA
+            ? [{ ...makeEntry('plugin-a-case', 'analysis', 'Shared case'), version: 1 }]
+            : channelId === pluginB
+              ? [{ ...makeEntry('plugin-b-case', 'analysis', 'Shared case'), version: 2 }]
+              : [{ ...makeEntry('community-weekly', 'analysis', 'Shared case'), version: 3 }];
+    useChannels([
+        makeChannel('official', 'Official community'),
+        makeChannel(pluginA, 'Team A'),
+        makeChannel(pluginB, 'Team B')
+    ]);
+    await mount();
+    // 插件仓库条目按「渠道 + 案例 id」独立保留：同名、不同 id、不同渠道都完整展示，互不顶替
+    expect(page.querySelector('[data-case-id="plugin-a-case"]')).not.toBeNull();
+    expect(page.querySelector('[data-case-id="plugin-b-case"]')).not.toBeNull();
+    expect(page.querySelector('[data-case-id="community-weekly"]')).not.toBeNull();
+});
+
+test('opens the plugin entry from the clicked channel when case ids collide', async () => {
+    const pluginA = 'plugin:team-a:examples';
+    const pluginB = 'plugin:team-b:examples';
+    dom.inspirationAPI.getCommunityCatalog = async (channelId?: string) =>
+        channelId === pluginA
+            ? [makeEntry('shared-case', 'analysis', 'Team A case')]
+            : channelId === pluginB
+              ? [makeEntry('shared-case', 'analysis', 'Team B case')]
+              : [];
+    useChannels([makeChannel(pluginA, 'Team A'), makeChannel(pluginB, 'Team B')]);
+    await mount();
+
+    const buttonB = page.querySelector(`[data-community-open="shared-case"][data-source-channel="${pluginB}"]`);
+    expect(buttonB).not.toBeNull();
+    buttonB.dispatchEvent(new dom.Event('click', { bubbles: true }));
+    await settle();
+
+    // 进入详情自动下载：来源渠道必须是点击的那条，而不是同 id 的另一个插件渠道
+    expect(dom.inspirationAPI.downloadCase).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'shared-case' }),
+        pluginB
+    );
 });
 
 test('prefers the official entry when same-named entries share a version', async () => {
@@ -426,8 +568,8 @@ test('keeps the installed case over a same-named lower-version catalog entry', a
     expect(page.querySelector('[data-community-download="community-weekly"]')).toBeNull();
 });
 
-test('lists every installed case in the merged catalog regardless of install channel', async () => {
-    // report 为内置/历史案例；community-weekly 从官方安装；community-extra 安装自已删除的来源
+test('lists installed cases only while their source channel stays enabled', async () => {
+    // report 为内置/手动案例；community-weekly 从官方安装；community-extra 安装自已删除的来源
     dom.inspirationAPI.listCases = async () => [
         makeCase('report', 'analysis', 'Weekly report'),
         { ...makeCase('community-weekly', 'analysis', 'Community weekly'), installedChannelId: 'official' },
@@ -435,10 +577,10 @@ test('lists every installed case in the merged catalog regardless of install cha
     ];
     useChannels([makeChannel('official', 'Official community')]);
     await mount();
-    // 融合目录全量展示已装案例，悬空归属不丢失；已装条目无下载按钮
+    // 启用的官方来源安装案例可见；来源已删除的已装案例不再展示；内置/手动案例不受影响
     expect(page.querySelector('[data-case-id="report"]')).not.toBeNull();
     expect(page.querySelector('[data-case-id="community-weekly"]')).not.toBeNull();
-    expect(page.querySelector('[data-case-id="community-extra"]')).not.toBeNull();
+    expect(page.querySelector('[data-case-id="community-extra"]')).toBeNull();
     expect(page.querySelector('[data-community-download]')).toBeNull();
 });
 

@@ -6,10 +6,17 @@ import { AbstractPlatform, setPlatform } from '../../../platforms/base.js';
 import { setRuntimeLocale } from '../../../locale/index.js';
 import { Setting, setCustomOpendeskDirectory } from '../../../main/utils/setting.js';
 import {
+    CommunityInspirationStore,
     customCommunityChannelCacheFile,
     resetCommunityCatalogCache
 } from '../../../main/applications/inspiration/community.js';
 import { InspirationApplication } from '../../../main/applications/inspiration/app.js';
+import { registerInspirationHandlers } from '../../../main/applications/inspiration/electron.js';
+import { getPluginHost } from '../../../main/applications/pluginmgr/runtime/host.js';
+import {
+    initializePluginRegistryProvider,
+    disposePluginRegistryProvider
+} from '../../../main/applications/pluginmgr/runtime/registry-providers.js';
 import {
     INSPIRATION_COMMUNITY_CATALOG_URL,
     MAX_INSPIRATION_CHANNELS,
@@ -121,6 +128,97 @@ describe('inspiration community channels (main process application)', () => {
         setRuntimeLocale(null);
         resetCommunityCatalogCache();
         fs.rmSync(configDirectory, { recursive: true, force: true });
+    });
+
+    test('a plugin registry feeds the community catalog and is withdrawn after deactivation', async () => {
+        const host = getPluginHost();
+        const handlers = new Map<string, (...args: any[]) => any>();
+        const store = new CommunityInspirationStore(path.join(configDirectory, 'inspiration', 'community'));
+        store.init();
+        registerInspirationHandlers({
+            ipcMain: { handle: (name, handler) => void handlers.set(name, handler) },
+            catalogDirectory: path.join(configDirectory, 'catalog'),
+            runsDirectory: path.join(configDirectory, 'runs'),
+            getTaskWorkspace: () => configDirectory,
+            locale: () => 'zh-CN',
+            taskManager: { tasks: [], getTask: () => undefined },
+            createTask: async () => undefined,
+            communityStore: store,
+            communityFetch: (input, init) => platform.fetch(String(input), init)
+        });
+        initializePluginRegistryProvider();
+        try {
+            const plugin = await host.activate(
+                {
+                    id: 'inspiration-demo',
+                    capabilities: ['registry'],
+                    setup(ctx) {
+                        ctx.registry.registerInspirationRegistry({
+                            id: 'examples',
+                            label: '插件案例',
+                            catalogUrl: CUSTOM_CATALOG_URL
+                        });
+                    }
+                },
+                { origin: 'test:inspiration-demo', system: true }
+            );
+            expect(plugin.status).toBe('active');
+            const channels = await app.listInspirationChannels();
+            expect(channels.map(({ name }) => name)).toEqual(['官方灵感社区', '插件案例']);
+            expect(await app.listConfiguredInspirationChannels()).toEqual(channels.slice(0, 1));
+            const catalog = handlers.get('inspiration:getCommunityCatalog')!;
+            const loaded = await catalog(undefined, channels[1].id);
+            expect(loaded).toMatchObject({ status: 'ok', data: [{ id: 'community-case' }] });
+            expect(platform.fetchMock).toHaveBeenCalledWith(CUSTOM_CATALOG_URL, expect.anything());
+
+            await host.deactivate(plugin.id);
+            expect(await app.listInspirationChannels()).toEqual(channels.slice(0, 1));
+            await expect(catalog(undefined, channels[1].id)).resolves.toEqual({
+                status: 'error',
+                code: 'invalidRequest'
+            });
+            await expect(
+                handlers.get('inspiration:downloadCase')!(undefined, loaded.data[0], channels[1].id)
+            ).resolves.toEqual({ status: 'error', code: 'invalidRequest' });
+        } finally {
+            await host.deactivate('inspiration-demo');
+            disposePluginRegistryProvider();
+        }
+    });
+
+    test('caps plugin-provided inspiration channels at five', async () => {
+        const host = getPluginHost();
+        initializePluginRegistryProvider();
+        try {
+            const plugin = await host.activate(
+                {
+                    id: 'inspiration-cap',
+                    capabilities: ['registry'],
+                    setup(ctx) {
+                        for (let i = 1; i <= 7; i += 1) {
+                            ctx.registry.registerInspirationRegistry({
+                                id: `repo-${i}`,
+                                label: `Repo ${i}`,
+                                catalogUrl: `https://community.example.com/repo-${i}/catalog.json`
+                            });
+                        }
+                    }
+                },
+                { origin: 'test:inspiration-cap', system: true }
+            );
+            expect(plugin.status).toBe('active');
+            const channels = (await app.listInspirationChannels()).filter((channel) => !channel.isDefault);
+            expect(channels.map((channel) => channel.id)).toEqual([
+                'plugin:inspiration-cap:repo-1',
+                'plugin:inspiration-cap:repo-2',
+                'plugin:inspiration-cap:repo-3',
+                'plugin:inspiration-cap:repo-4',
+                'plugin:inspiration-cap:repo-5'
+            ]);
+        } finally {
+            await host.deactivate('inspiration-cap');
+            disposePluginRegistryProvider();
+        }
     });
 
     test('the official channel is listed first and can only be toggled', async () => {

@@ -19,6 +19,14 @@ import type { OfficeEditorKind } from '../../../common/officeWebview.js';
  */
 export const OFFICIAL_INSPIRATION_CHANNEL_ID = 'official';
 
+/** 插件仓库渠道 id 的命名空间前缀，与用户配置的渠道 id 隔离 */
+export const INSPIRATION_PLUGIN_CHANNEL_PREFIX = 'plugin:';
+
+/** 渠道 id 是否来自插件注册的灵感仓库 */
+export function isPluginInspirationChannelId(channelId: unknown): channelId is string {
+    return typeof channelId === 'string' && channelId.startsWith(INSPIRATION_PLUGIN_CHANNEL_PREFIX);
+}
+
 // 语种码形式为「主码-子标签」，如 zh-CN、en-US；大小写不敏感，比较时统一小写
 const languageCodePattern = /^[a-z]{2,3}-[A-Za-z0-9]{1,8}$/;
 

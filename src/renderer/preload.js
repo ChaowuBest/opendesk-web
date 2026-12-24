@@ -508,7 +508,7 @@ function exposeTaskManagerAPI() {
             }
             return result.data;
         },
-        previewTaskImport: async (mode) => {
+        previewTaskImport: async (mode = undefined) => {
             const result = await ipcRenderer.invoke('taskManager:previewTaskImport', mode);
             if (result.status !== 'ok') throw new Error(result.message);
             return result.data;
@@ -516,7 +516,7 @@ function exposeTaskManagerAPI() {
         discardTaskImport: async (token) => {
             await ipcRenderer.invoke('taskManager:discardTaskImport', token);
         },
-        importTaskBundle: async (token, selectedIds, workspace, tools) => {
+        importTaskBundle: async (token, selectedIds, workspace = undefined, tools = undefined) => {
             const result = await ipcRenderer.invoke(
                 'taskManager:importTaskBundle',
                 token,

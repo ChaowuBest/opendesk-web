@@ -43,7 +43,9 @@ export default definePlugin({
         ctx.appearance.setAppTitle({ zh: '我的桌面', en: 'MyDesk' });
         ctx.appearance.setAppDescription({ zh: '一站式工作台', en: 'All-in-one workbench' });
         // Put Mail first and keep the relative order of all other apps.
-        ctx.appearance.sortApplications((names) => names.sort((a, b) => Number(b === 'mailbox') - Number(a === 'mailbox')));
+        ctx.appearance.sortApplications((names) =>
+            names.sort((a, b) => Number(b === 'mailbox') - Number(a === 'mailbox'))
+        );
 
         // A single path for all themes...
         ctx.appearance.setAppLogo('./assets/logo.png');
@@ -68,3 +70,27 @@ deactivating the plugin restores the default for that field.
 entries. Return every name exactly once, in the desired order. The latest registration wins. Disposing it restores
 the previous sorter or the default registration order. Invalid results are rejected at registration. If the callback
 later throws or returns an invalid list, the menu uses registration order for that read. Visibility is unchanged.
+
+## 灵感仓库
+
+内置插件在 manifest 中声明 `system: true` 与 `capabilities` 中的 `registry`，然后在 `setup` 中注册仓库（后装插件不能注册灵感仓库）：
+
+```ts
+import { definePlugin } from '@bitclub.ai/opendesk-plugin-sdk';
+
+export default definePlugin({
+    id: 'team-inspiration',
+    capabilities: ['registry'],
+    setup(ctx) {
+        ctx.registry.registerInspirationRegistry({
+            id: 'examples',
+            label: '团队灵感',
+            catalogUrl: 'https://example.com/inspiration/catalog.json'
+        });
+    }
+});
+```
+
+`catalogUrl` 指向符合[灵感社区清单协议](../../docs/specifications/inspiration_spec.md)的 HTTP(S) 清单。仓库中的案例会合并到灵感页面的社区目录，不写入用户的仓库设置。`id` 在插件内唯一；发布后应保持稳定，以保留已下载案例的来源归属。停用插件或释放注册句柄会移除仓库来源，但不会删除已下载的案例（对应清单缓存会被清理）。
+
+注册灵感仓库仅对内置的 system 插件开放（清单声明 `system: true` 且启停固定，用户无法通过插件中心关闭它们），后装插件注册会被拒绝。宿主汇总所有插件的灵感仓库时最多取前 5 个，超出的仓库不会出现在灵感页。

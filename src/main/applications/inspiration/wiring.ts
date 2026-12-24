@@ -79,6 +79,7 @@ export function registerInspirationIntegration(options: {
         communityStore: inspirationCommunityStore,
         communityCatalogCacheFile: path.join(inspirationCommunityRoot, 'catalog-cache.json'),
         resolveChannelSource,
+        communityChannelCacheDirectory: inspirationDataDirectory,
         communityFetch: (input, init) => getPlatform().fetch(input as string | URL, init),
         openPath: (filePath) => getPlatform().openPath(filePath),
         onCommunityDownloadsChanged: (states) => broadcastToAllWindows('inspiration:downloadsChanged', states)
