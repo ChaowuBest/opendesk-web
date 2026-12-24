@@ -298,7 +298,13 @@ export class ReasoningMessagePart implements BaseReasoningMessagePart {
             type: this.type,
             rendered: this.rendered,
             contentLength: this.content.length,
-            elapsedSeconds: this.elapsedSeconds
+            elapsedSeconds: this.elapsedSeconds,
+            // 思考进行中下发真实起点，渲染端切换 taskview / reload 重建后可延续计时；
+            // 仅存在于渲染 DTO 不落盘，固化后只保留 elapsedSeconds。
+            // 起点按桌面端主进程与渲染端同钟直接相减，跨机 Web 时钟偏差不在此校准。
+            ...(this.elapsedSeconds === undefined && this._startedAt !== undefined
+                ? { startedAt: this._startedAt }
+                : {})
         };
     }
 

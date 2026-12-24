@@ -27,6 +27,8 @@ export interface GuiAssistantPart {
     rendered?: string;
     text?: string;
     streaming?: boolean;
+    /** 思考进行中由后端下发的真实开始时间戳（ms），思考固化后不再下发。 */
+    startedAt?: number;
     toolcalls?: GuiToolCall[];
 }
 
@@ -58,6 +60,7 @@ export interface GuiStatusItem {
     key: 'running-status';
     kind: 'reasoning' | 'tool' | 'working';
     tool?: GuiToolCall;
+    startedAt?: number;
 }
 
 /**
@@ -261,7 +264,7 @@ function buildRunningStatus(parts: GuiAssistantPart[]): GuiStatusItem | undefine
         }
         if (part.type === 'reasoning') {
             if (part.contentLength === 0) continue;
-            return { type: 'status', key: 'running-status', kind: 'reasoning' };
+            return { type: 'status', key: 'running-status', kind: 'reasoning', startedAt: part.startedAt };
         }
     }
     return { type: 'status', key: 'running-status', kind: 'working' };

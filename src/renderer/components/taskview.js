@@ -1463,7 +1463,8 @@ class TaskView extends HTMLElement {
         partIndex = -1,
         elapsedSeconds = null,
         expandedOverride,
-        disclosureKey = ''
+        disclosureKey = '',
+        startedAt = null
     ) {
         const text = rendered || '';
         const escaped = escapeHtml(text);
@@ -1472,14 +1473,20 @@ class TaskView extends HTMLElement {
         const stateClass = isStreaming ? 'reasoning-active' : 'reasoning-completed';
         const iconBreathClass = isStreaming ? ' reasoning-icon-breathing' : '';
         const streamingAttribute = isStreaming ? ` data-streaming-part-index="${partIndex}"` : '';
-        const timingAttribute = isStreaming ? ` data-reasoning-start="${Date.now()}"` : '';
+        // 优先使用后端 part.startedAt：全量重建/reload 时起点不随渲染时刻归零
+        const reasoningStart =
+            typeof startedAt === 'number' && Number.isFinite(startedAt) && startedAt > 0 ? startedAt : null;
+        const timingAttribute = isStreaming ? ` data-reasoning-start="${reasoningStart ?? Date.now()}"` : '';
         const disclosureAttribute = disclosureKey
             ? ` data-reasoning-disclosure-key="${escapeHtml(disclosureKey)}"`
             : '';
-        const timeText =
-            !isStreaming && elapsedSeconds != null
-                ? `（${formatReasoningElapsedTime(elapsedSeconds, TaskView.estimateTextTokensWeighted(rendered || ''))}）`
-                : '';
+        const timeText = isStreaming
+            ? reasoningStart != null
+                ? `（${formatReasoningElapsedTime(Math.max(0, Math.floor((Date.now() - reasoningStart) / 1000)), TaskView.estimateTextTokensWeighted(text || ''))}）`
+                : ''
+            : elapsedSeconds != null
+              ? `（${formatReasoningElapsedTime(elapsedSeconds, TaskView.estimateTextTokensWeighted(text || ''))}）`
+              : '';
         const expanded = typeof expandedOverride === 'boolean' ? expandedOverride : getDefaultExpanded(guiOutputMode);
 
         if (guiReasonDisplayMode === 'bubble') {
@@ -1972,7 +1979,16 @@ class TaskView extends HTMLElement {
             // 已完成渲染：否则历史折叠内容里的推理块会保持 reasoning-active 并重新启动
             // 每秒计时器（data-reasoning-start 被设置为当前时间），出现"早已完成的内容
             // 还在持续计时"。运行中消息（isRunning === true）才允许流式布局。
-            const streaming = options.isRunning === false ? false : entry.part?.streaming === true;
+            // getFullTask / assistant_replace 的 DTO 不带 streaming 字段：运行中消息末尾
+            // 带后端未固化起点 startedAt 的 reasoning part 同样按流式卡渲染以延续计时；
+            // 非末尾未固化 part（如 ACP 直接追加 tool part）不按流式处理。
+            const startedAt = entry.part?.startedAt;
+            const hasLiveStart =
+                entry.partIndex === options.lastPartIndex &&
+                typeof startedAt === 'number' &&
+                Number.isFinite(startedAt) &&
+                startedAt > 0;
+            const streaming = options.isRunning === false ? false : entry.part?.streaming === true || hasLiveStart;
             // reasoning 正文优先 content 字段（后端真实字段），text/rendered 为旧数据与
             // 历史兼容（rendered 对 reasoning 恒等于 content 的纯文本）
             const content = streaming
@@ -1989,7 +2005,8 @@ class TaskView extends HTMLElement {
                     : options.forceExpanded === true
                       ? true
                       : disclosureState?.get(disclosureKey),
-                disclosureKey
+                disclosureKey,
+                entry.part?.startedAt
             );
         }
         // 终端卡的开合态是纯字符串改写；非终端卡需要 DOM 解析，统一放到过程块级
@@ -2073,7 +2090,8 @@ class TaskView extends HTMLElement {
             headHtml,
             this._renderProcessEntries(item, messageId, disclosureState, {
                 isRunning: true,
-                compactBoundary: options.compactBoundary === true
+                compactBoundary: options.compactBoundary === true,
+                lastPartIndex: options.lastPartIndex
             }),
             tailHtml
         );
@@ -2090,8 +2108,9 @@ class TaskView extends HTMLElement {
         let label = taskViewT('renderer.taskview.output.status.thinkingPrefix');
         // target 是状态里可能频繁变化的部分（当前目标名），只有它和工具计数变化时才重播淡入
         let target = '';
-        // 思考态的起始时间按消息持久化：状态行随流式快照全量重建，起点必须跨渲染保持，
-        // 否则"已思考 xx 秒"每帧归零。切换到工具执行时清除。
+        // 思考态起点优先取后端 part.startedAt（该段思考真实开始时间），跨状态行全量重建、
+        // 切换 taskview reload 或视图实例重建均不变；Map 仅兜底未携带 startedAt 的数据，
+        // 切换到工具执行/等待态时清除。
         if (!this._reasoningStatusStartByMessage) {
             this._reasoningStatusStartByMessage = new Map();
         }
@@ -2116,11 +2135,12 @@ class TaskView extends HTMLElement {
         } else {
             // 思考态与工具态同构：label 为动词前缀，"深度思考"作为 target 段高亮，中间以空格分隔
             const now = Date.now();
-            let startTime = this._reasoningStatusStartByMessage.get(messageId);
-            if (!startTime) {
-                startTime = now;
-                this._reasoningStatusStartByMessage.set(messageId, startTime);
-            }
+            const partStartedAt =
+                typeof item.startedAt === 'number' && Number.isFinite(item.startedAt) && item.startedAt > 0
+                    ? item.startedAt
+                    : null;
+            const startTime = partStartedAt ?? this._reasoningStatusStartByMessage.get(messageId) ?? now;
+            this._reasoningStatusStartByMessage.set(messageId, startTime);
             target = `<code>${escapeHtml(taskViewT('renderer.taskview.output.status.thinkingKeyword'))}</code>`;
             reasoningStart = startTime;
             reasoningTime = taskViewT('renderer.taskview.output.status.thinkingTime', {
@@ -2276,7 +2296,8 @@ class TaskView extends HTMLElement {
                 const processOptions = {
                     isRunning: Boolean(options.isRunning),
                     compactBoundary: hasCompactBoundary,
-                    stampItemKey: stampItemKeys
+                    stampItemKey: stampItemKeys,
+                    lastPartIndex: normalizedParts.length - 1
                 };
                 if (runningProcessDetails) {
                     return this._renderRunningProcessDetails(item, messageId, options.disclosureState, processOptions);
@@ -7164,6 +7185,10 @@ class TaskView extends HTMLElement {
                 turnDurationMs: renderState.turnDurationMs
             });
             if (messageContent.innerHTML !== outputHtml) {
+                // morph 可能替换或移除活跃思考块：先收尾旧计时器，避免游离节点每秒空转
+                messageContent
+                    .querySelectorAll('.reasoning-block-od.reasoning-active')
+                    .forEach((el) => TaskView.finalizeReasoningBlock(el));
                 TaskView.morphDomChildren(messageContent, outputHtml);
             }
             // 模式切换整体重排了 item 结构，旧的增量计划不再可用
@@ -7268,6 +7293,10 @@ class TaskView extends HTMLElement {
                 stampItemKeys: true
             });
             if (messageContent.innerHTML !== outputHtml) {
+                // morph 可能替换或移除活跃思考块：先收尾旧计时器，避免游离节点每秒空转
+                messageContent
+                    .querySelectorAll('.reasoning-block-od.reasoning-active')
+                    .forEach((el) => TaskView.finalizeReasoningBlock(el));
                 TaskView.morphDomChildren(messageContent, outputHtml);
             }
             // 展开执行详情会换成 od-running-process-detail 结构，旧增量计划失效
@@ -7275,6 +7304,7 @@ class TaskView extends HTMLElement {
             enhanceCodeBlocks(messageContent);
             enhanceToolPreviewCards(messageContent);
             renderMermaidBlocks(messageContent, { defer: true });
+            this._syncReasoningTimers(messageContent);
             return;
         }
         const processToggle = e.target.closest('[data-process-toggle]');
