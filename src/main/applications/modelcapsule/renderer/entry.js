@@ -370,6 +370,7 @@ const STYLE = `
 }
 .mc-badge-installed { background: #E7F6EA; color: #4CAF6E; }
 .mc-badge-default { background: #EBF3FE; color: #5B8DEF; }
+.mc-badge-upgrade { background: #FFF4E0; color: #B7791F; }
 .mc-badge-size { background: #F5F5F5; color: #777; }
 .mc-badge-state { background: #F5F5F5; color: #888; }
 .mc-badge-state.state-running { background: #E7F6EA; color: #4CAF6E; }
@@ -400,6 +401,8 @@ const STYLE = `
 .mc-btn-danger:hover:not(:disabled) { background: #FBE0DD; }
 .mc-btn-default { background: #EBF3FE; color: #5B8DEF; }
 .mc-btn-default:hover:not(:disabled) { background: #DCE9FC; }
+.mc-btn-upgrade { background: #FFF4E0; color: #B7791F; }
+.mc-btn-upgrade:hover:not(:disabled) { background: #FCE8C8; }
 .mc-progress { margin-top: 8px; }
 .mc-progress-bar {
     height: 5px; border-radius: 999px; background: #e9eef7; overflow: hidden;
@@ -477,6 +480,7 @@ ${buildStatusCardCss("[data-theme='dark']")}
 [data-theme='dark'] .mc-card-sep { color: #636366; }
 [data-theme='dark'] .mc-badge-installed { background: rgba(76, 175, 110, 0.18); color: #86efac; }
 [data-theme='dark'] .mc-badge-default { background: rgba(96, 165, 250, 0.18); color: #93c5fd; }
+[data-theme='dark'] .mc-badge-upgrade { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
 [data-theme='dark'] .mc-badge-size { background: #3f3f46; color: #ababab; }
 [data-theme='dark'] .mc-badge-state { background: #3f3f46; color: #ababab; }
 [data-theme='dark'] .mc-badge-state.state-running { background: rgba(76, 175, 110, 0.18); color: #86efac; }
@@ -492,6 +496,8 @@ ${buildStatusCardCss("[data-theme='dark']")}
 [data-theme='dark'] .mc-btn-danger:hover:not(:disabled) { background: rgba(223, 68, 54, 0.28); }
 [data-theme='dark'] .mc-btn-default { background: rgba(96, 165, 250, 0.2); color: #93c5fd; }
 [data-theme='dark'] .mc-btn-default:hover:not(:disabled) { background: rgba(96, 165, 250, 0.3); }
+[data-theme='dark'] .mc-btn-upgrade { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+[data-theme='dark'] .mc-btn-upgrade:hover:not(:disabled) { background: rgba(245, 158, 11, 0.3); }
 [data-theme='dark'] .mc-progress-bar { background: #333a46; }
 [data-theme='dark'] .mc-progress-text { color: #9d9d9d; }
 [data-theme='dark'] .mc-state { color: #9d9d9d; }
@@ -557,6 +563,7 @@ class ModelCapsuleEntryWidget extends HTMLElement {
                 const action = actionTarget.dataset.mcAction;
                 const id = actionTarget.dataset.mcId;
                 if (action === 'install' && id) void this._install(id);
+                else if (action === 'upgrade' && id) void this._upgrade(id);
                 else if (action === 'uninstall' && id) void this._uninstall(id);
                 else if (action === 'set-default' && id) void this._setDefault(id);
                 else if (action === 'copy' && actionTarget.dataset.mcCopy)
@@ -726,6 +733,11 @@ class ModelCapsuleEntryWidget extends HTMLElement {
             void this._install(id);
             return;
         }
+        if (action === 'upgrade') {
+            this._removeModelDetail();
+            void this._upgrade(id);
+            return;
+        }
         if (action === 'uninstall') {
             this._removeModelDetail();
             void this._uninstall(id);
@@ -772,7 +784,15 @@ class ModelCapsuleEntryWidget extends HTMLElement {
             {
                 label: this._t('renderer.modelcapsule.detail.metaVersion'),
                 value: model.version ? `v${model.version}` : '—'
-            },
+            }
+        ];
+        if (model.installed && model.installedVersion && model.hasUpgrade) {
+            metadata.push({
+                label: this._t('renderer.modelcapsule.detail.metaInstalledVersion'),
+                value: `v${model.installedVersion}`
+            });
+        }
+        metadata.push(
             { label: this._t('renderer.modelcapsule.detail.metaSize'), value: totalSize },
             { label: this._t('renderer.modelcapsule.detail.metaState'), value: stateLabel },
             {
@@ -783,7 +803,7 @@ class ModelCapsuleEntryWidget extends HTMLElement {
                         : this._t('renderer.modelcapsule.detail.no')
                     : '—'
             }
-        ];
+        );
         const tags = Array.isArray(model.tags)
             ? model.tags.filter((tag) => typeof tag === 'string' && tag.length > 0)
             : [];
@@ -826,6 +846,13 @@ class ModelCapsuleEntryWidget extends HTMLElement {
         }
         const actions = [];
         if (model.installed) {
+            if (model.hasUpgrade) {
+                actions.push({
+                    id: 'upgrade',
+                    label: this._t('renderer.modelcapsule.upgrade'),
+                    variant: 'primary'
+                });
+            }
             if (model.modelType && !model.isDefault) {
                 actions.push({ id: 'set-default', label: this._t('renderer.modelcapsule.setDefault') });
             }
@@ -949,7 +976,7 @@ class ModelCapsuleEntryWidget extends HTMLElement {
                 const id = typeof event.id === 'string' ? event.id : '';
                 if (!id) return;
                 this._progress.set(id, event);
-                this._renderGrid();
+                this._updateCardProgress(id, event);
             })
         ]);
     }
@@ -1084,6 +1111,28 @@ class ModelCapsuleEntryWidget extends HTMLElement {
             await this._loadModels();
         } catch (error) {
             console.error('installing model capsule failed', error);
+            this._actionError = error?.message || String(error);
+            this._progress.delete(id);
+        } finally {
+            this._busy.delete(id);
+            this._renderNotices();
+            this._renderGrid();
+        }
+    }
+
+    async _upgrade(id) {
+        if (this._busy.has(id)) return;
+        this._actionError = '';
+        this._busy.set(id, 'upgrading');
+        this._progress.set(id, { id, status: 'upgrading', phase: 'queued' });
+        this._renderNotices();
+        this._renderGrid();
+        try {
+            await callApp('upgradeModel', id);
+            this._progress.delete(id);
+            await this._loadModels();
+        } catch (error) {
+            console.error('upgrading model capsule failed', error);
             this._actionError = error?.message || String(error);
             this._progress.delete(id);
         } finally {
@@ -1911,6 +1960,15 @@ class ModelCapsuleEntryWidget extends HTMLElement {
             model.installed && model.isDefault
                 ? `<span class="mc-badge mc-badge-default">${escapeHtml(this._t('renderer.modelcapsule.defaultBadge'))}</span>`
                 : '';
+        const upgradeBadge =
+            model.installed && model.hasUpgrade
+                ? `<span class="mc-badge mc-badge-upgrade" title="${escapeHtml(
+                      this._t('renderer.modelcapsule.upgradeBadgeTitle', {
+                          installed: String(model.installedVersion ?? ''),
+                          latest: String(model.version ?? '')
+                      })
+                  )}">${escapeHtml(this._t('renderer.modelcapsule.upgradeBadge'))}</span>`
+                : '';
         const stateBadge =
             model.installed && model.installedState ? this._renderStateBadge(String(model.installedState)) : '';
         const statusBadges = stateBadge || installedBadge;
@@ -1926,6 +1984,10 @@ class ModelCapsuleEntryWidget extends HTMLElement {
             actions.push(
                 `<button class="mc-btn" type="button" disabled>${escapeHtml(this._t('renderer.modelcapsule.installing'))}</button>`
             );
+        } else if (busy === 'upgrading') {
+            actions.push(
+                `<button class="mc-btn" type="button" disabled>${escapeHtml(this._t('renderer.modelcapsule.upgrading'))}</button>`
+            );
         } else if (busy === 'uninstalling') {
             actions.push(
                 `<button class="mc-btn" type="button" disabled>${escapeHtml(this._t('renderer.modelcapsule.uninstalling'))}</button>`
@@ -1935,6 +1997,11 @@ class ModelCapsuleEntryWidget extends HTMLElement {
                 `<button class="mc-btn" type="button" disabled>${escapeHtml(this._t('renderer.modelcapsule.settingDefault'))}</button>`
             );
         } else if (model.installed) {
+            if (model.hasUpgrade) {
+                actions.push(
+                    `<button class="mc-btn mc-btn-upgrade" type="button" data-mc-action="upgrade" data-mc-id="${escapeHtml(id)}">${escapeHtml(this._t('renderer.modelcapsule.upgrade'))}</button>`
+                );
+            }
             if (model.modelType && !model.isDefault) {
                 actions.push(
                     `<button class="mc-btn mc-btn-default" type="button" data-mc-action="set-default" data-mc-id="${escapeHtml(id)}">${escapeHtml(this._t('renderer.modelcapsule.setDefault'))}</button>`
@@ -1966,7 +2033,7 @@ class ModelCapsuleEntryWidget extends HTMLElement {
             </div>
             ${description}
             <div class="mc-card-footer">
-                <div class="mc-card-meta">${sizeBadge}${defaultBadge}${statusBadges}</div>
+                <div class="mc-card-meta">${sizeBadge}${defaultBadge}${upgradeBadge}${statusBadges}</div>
                 <div class="mc-card-actions">${actionHtml}</div>
             </div>
             ${progressHtml}
@@ -1980,18 +2047,51 @@ class ModelCapsuleEntryWidget extends HTMLElement {
         return `<span class="mc-badge mc-badge-state state-${escapeHtml(state)}">${escapeHtml(label)}</span>`;
     }
 
-    _renderProgress(event) {
+    _progressView(event) {
         const phase = typeof event.phase === 'string' ? event.phase : '';
         const phaseLabel = this._phaseLabel(phase);
         const total = typeof event.total === 'number' && event.total > 0 ? event.total : 0;
         const bytes = typeof event.bytes === 'number' && event.bytes > 0 ? event.bytes : 0;
         const percent = total > 0 ? Math.min(100, Math.round((bytes / total) * 100)) : null;
-        const width = percent ?? 0;
         const text = percent === null ? phaseLabel : `${phaseLabel} · ${percent}%`;
+        return { width: percent ?? 0, text };
+    }
+
+    _renderProgress(event) {
+        const view = this._progressView(event);
         return `<div class="mc-progress">
-            <div class="mc-progress-bar"><span style="width:${width}%"></span></div>
-            <div class="mc-progress-text">${escapeHtml(text)}</div>
+            <div class="mc-progress-bar"><span style="width:${view.width}%"></span></div>
+            <div class="mc-progress-text">${escapeHtml(view.text)}</div>
         </div>`;
+    }
+
+    /** 只更新单个卡片的进度区域：进度事件高频到达，整网格重绘会让卡片 DOM 反复重建而闪烁 */
+    _updateCardProgress(id, event) {
+        let card = null;
+        for (const item of this.querySelectorAll('.mc-grid .mc-card')) {
+            if (item.dataset.mcModelId === id) {
+                card = item;
+                break;
+            }
+        }
+        // 卡片尚未渲染（列表还在加载或被过滤）时不处理，下一次完整渲染会带上进度
+        if (!card) return;
+        let container = card.querySelector('.mc-progress');
+        if (!container) {
+            container = document.createElement('div');
+            container.className = 'mc-progress';
+            container.innerHTML =
+                '<div class="mc-progress-bar"><span></span></div><div class="mc-progress-text"></div>';
+            card.appendChild(container);
+        }
+        const view = this._progressView(event);
+        const bar = container.querySelector('.mc-progress-bar > span');
+        if (bar) {
+            const width = `${view.width}%`;
+            if (bar.style.width !== width) bar.style.width = width;
+        }
+        const text = container.querySelector('.mc-progress-text');
+        if (text && text.textContent !== view.text) text.textContent = view.text;
     }
 
     _phaseLabel(phase) {

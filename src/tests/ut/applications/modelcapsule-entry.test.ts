@@ -634,4 +634,60 @@ describe('modelcapsule entry widget', () => {
             if (originalImpl) callMainWorld.mockImplementation(originalImpl);
         }
     });
+
+    test('安装下载进度更新只刷新进度区域，不重建整张卡片', async () => {
+        const originalImpl = callMainWorld.getMockImplementation();
+        const subscribers = new Map<string, (event: unknown) => void>();
+        const applicationAPI = (window as any).applicationAPI;
+        const originalSubscribe = applicationAPI.subscribe;
+        applicationAPI.subscribe = async (eventName: string, handler: (event: unknown) => void) => {
+            subscribers.set(eventName, handler);
+            return () => subscribers.delete(eventName);
+        };
+        callMainWorld.mockImplementation(async (method: string, ...args: unknown[]) => {
+            if (method === 'getServiceEnabled') return true;
+            if (method === 'listModels') {
+                return {
+                    models: [{ id: 'bge-m3', name: 'BGE-M3', type: 'embedding', installed: false }],
+                    warnings: []
+                };
+            }
+            if (method === 'installModel') return new Promise(() => undefined);
+            return originalImpl ? originalImpl(method, ...args) : null;
+        });
+        try {
+            const host = document.createElement('modelcapsule-entry-widget') as HTMLElement;
+            document.body.appendChild(host);
+            await flush();
+
+            const button = host.querySelector('[data-mc-action="install"][data-mc-id="bge-m3"]') as HTMLElement | null;
+            expect(button).toBeTruthy();
+            button!.click();
+            await flush();
+
+            const card = host.querySelector('.mc-card[data-mc-model-id="bge-m3"]') as HTMLElement;
+            expect(card).toBeTruthy();
+            const progressHandler = subscribers.get('installProgress');
+            expect(progressHandler).toBeTruthy();
+
+            progressHandler!({ id: 'bge-m3', status: 'installing', phase: 'main', bytes: 50, total: 100 });
+            await flush();
+
+            // 卡片节点不被重建，只更新进度条宽度与文案
+            expect(host.querySelector('.mc-card[data-mc-model-id="bge-m3"]')).toBe(card);
+            expect(host.querySelector('.mc-progress-text')?.textContent).toBe('下载权重 · 50%');
+            const bar = host.querySelector('.mc-progress-bar > span') as HTMLElement;
+            expect(bar.style.width).toBe('50%');
+
+            progressHandler!({ id: 'bge-m3', status: 'installing', phase: 'main', bytes: 80, total: 100 });
+            await flush();
+            expect(host.querySelector('.mc-card[data-mc-model-id="bge-m3"]')).toBe(card);
+            expect(host.querySelector('.mc-progress-text')?.textContent).toBe('下载权重 · 80%');
+            expect((host.querySelector('.mc-progress-bar > span') as HTMLElement).style.width).toBe('80%');
+            host.remove();
+        } finally {
+            applicationAPI.subscribe = originalSubscribe;
+            if (originalImpl) callMainWorld.mockImplementation(originalImpl);
+        }
+    });
 });

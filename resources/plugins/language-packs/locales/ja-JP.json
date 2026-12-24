@@ -6855,5 +6855,12 @@
     "modelcapsule.renderer.modelcapsule.detail.metaDefault": "デフォルトモデル",
     "modelcapsule.renderer.modelcapsule.detail.yes": "はい",
     "modelcapsule.renderer.modelcapsule.detail.no": "いいえ",
-    "modelcapsule.error.installFailed": "モデルのインストールに失敗しました"
+    "modelcapsule.error.installFailed": "モデルのインストールに失敗しました",
+    "modelcapsule.error.upgrading": "このモデルはアップグレード中です。完了までお待ちください",
+    "modelcapsule.error.upgradeFailed": "モデルのアップグレードに失敗しました",
+    "modelcapsule.renderer.modelcapsule.upgrade": "アップグレード",
+    "modelcapsule.renderer.modelcapsule.upgrading": "アップグレード中…",
+    "modelcapsule.renderer.modelcapsule.upgradeBadge": "アップデートあり",
+    "modelcapsule.renderer.modelcapsule.upgradeBadgeTitle": "インストール済み v${installed}、最新バージョン v${latest}",
+    "modelcapsule.renderer.modelcapsule.detail.metaInstalledVersion": "インストール済みバージョン"
 }

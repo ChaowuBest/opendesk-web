@@ -6855,5 +6855,12 @@
     "modelcapsule.renderer.modelcapsule.detail.metaDefault": "기본 모델",
     "modelcapsule.renderer.modelcapsule.detail.yes": "예",
     "modelcapsule.renderer.modelcapsule.detail.no": "아니요",
-    "modelcapsule.error.installFailed": "모델을 설치하지 못했습니다"
+    "modelcapsule.error.installFailed": "모델을 설치하지 못했습니다",
+    "modelcapsule.error.upgrading": "이 모델은 이미 업그레이드 중입니다. 잠시 기다려 주세요",
+    "modelcapsule.error.upgradeFailed": "모델 업그레이드에 실패했습니다",
+    "modelcapsule.renderer.modelcapsule.upgrade": "업그레이드",
+    "modelcapsule.renderer.modelcapsule.upgrading": "업그레이드 중…",
+    "modelcapsule.renderer.modelcapsule.upgradeBadge": "업데이트 가능",
+    "modelcapsule.renderer.modelcapsule.upgradeBadgeTitle": "설치됨 v${installed}, 최신 버전 v${latest}",
+    "modelcapsule.renderer.modelcapsule.detail.metaInstalledVersion": "설치된 버전"
 }

@@ -6801,5 +6801,12 @@
     "modelcapsule.renderer.modelcapsule.detail.metaDefault": "Modelo padrão",
     "modelcapsule.renderer.modelcapsule.detail.yes": "Sim",
     "modelcapsule.renderer.modelcapsule.detail.no": "Não",
-    "modelcapsule.error.installFailed": "Falha ao instalar o modelo"
+    "modelcapsule.error.installFailed": "Falha ao instalar o modelo",
+    "modelcapsule.error.upgrading": "Este modelo já está sendo atualizado; aguarde",
+    "modelcapsule.error.upgradeFailed": "Falha ao atualizar o modelo",
+    "modelcapsule.renderer.modelcapsule.upgrade": "Atualizar",
+    "modelcapsule.renderer.modelcapsule.upgrading": "Atualizando…",
+    "modelcapsule.renderer.modelcapsule.upgradeBadge": "Atualização disponível",
+    "modelcapsule.renderer.modelcapsule.upgradeBadgeTitle": "Instalado v${installed}, versão mais recente v${latest}",
+    "modelcapsule.renderer.modelcapsule.detail.metaInstalledVersion": "Versão instalada"
 }

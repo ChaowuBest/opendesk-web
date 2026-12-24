@@ -6855,5 +6855,12 @@
     "modelcapsule.renderer.modelcapsule.detail.metaDefault": "Varsayılan model",
     "modelcapsule.renderer.modelcapsule.detail.yes": "Evet",
     "modelcapsule.renderer.modelcapsule.detail.no": "Hayır",
-    "modelcapsule.error.installFailed": "Model yüklenemedi"
+    "modelcapsule.error.installFailed": "Model yüklenemedi",
+    "modelcapsule.error.upgrading": "Bu model zaten yükseltiliyor; lütfen bekleyin",
+    "modelcapsule.error.upgradeFailed": "Model yükseltilemedi",
+    "modelcapsule.renderer.modelcapsule.upgrade": "Yükselt",
+    "modelcapsule.renderer.modelcapsule.upgrading": "Yükseltiliyor…",
+    "modelcapsule.renderer.modelcapsule.upgradeBadge": "Güncelleme mevcut",
+    "modelcapsule.renderer.modelcapsule.upgradeBadgeTitle": "Kurulu v${installed}, en son sürüm v${latest}",
+    "modelcapsule.renderer.modelcapsule.detail.metaInstalledVersion": "Kurulu sürüm"
 }
