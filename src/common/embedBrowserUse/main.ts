@@ -3501,7 +3501,8 @@ export class BrowserManager {
                         url,
                         name: cookie.name,
                         value: cookie.value,
-                        domain: cookie.domain,
+                        // 显式传 domain 会把仅限当前主机的 Cookie 另存为同名域 Cookie。
+                        ...(cookie.hostOnly ? {} : { domain: cookie.domain }),
                         path: cookie.path,
                         secure: cookie.secure,
                         httpOnly: cookie.httpOnly,
