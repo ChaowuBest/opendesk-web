@@ -29,6 +29,7 @@ import { parse as parseYaml } from 'yaml';
 import { BaseToolset, BaseTool, ToolResult, type ToolArgsValidationResult } from './tool';
 import { z } from 'zod';
 import { logger } from '../utils/logger';
+import { getOpendeskDirectory } from '../utils/setting.js';
 import dotenv from 'dotenv';
 import format from 'string-template';
 import { parseJsonWithRepair } from '../../utils/json.js';
@@ -1067,6 +1068,45 @@ class CallSkillTool extends BaseTool<typeof CallSkillToolSchema> {
             throw new Error(`工具调用失败: ${errorMessage}`);
         }
     }
+}
+
+/**
+ * 技能安装目录与刷新能力的外部实现。
+ * 用户技能目录由 applications/skillmgr 管理，aikernel 侧（如 Codex 技能导入）通过此接口
+ * 间接访问，避免 aikernel 反向依赖 applications 层。
+ */
+export interface SkillImportTarget {
+    /** 获取用户技能安装根目录（必要时创建） */
+    getSkillsDirectory(): string;
+    /** 重新扫描技能目录，刷新缓存 */
+    refresh(): void;
+}
+
+let skillImportTarget: SkillImportTarget | undefined;
+
+/** 由 applications 层调用，注入技能安装目录与刷新实现 */
+export function registerSkillImportTarget(target: SkillImportTarget): void {
+    skillImportTarget = target;
+}
+
+/**
+ * 获取技能安装目录实现。未注入时回退到默认目录布局（apps/skills/resources）：
+ * 此时应用层注册表尚未加载，后续按需扫描磁盘即可看到新落盘的技能。
+ */
+export function getSkillImportTarget(): SkillImportTarget {
+    if (skillImportTarget) return skillImportTarget;
+    return {
+        getSkillsDirectory() {
+            const skillsDir = path.join(getOpendeskDirectory(), 'apps', 'skills', 'resources');
+            if (!fs.existsSync(skillsDir)) {
+                fs.mkdirSync(skillsDir, { recursive: true });
+            }
+            return skillsDir;
+        },
+        refresh() {
+            /* 未注入时无需刷新：技能注册表尚未初始化缓存 */
+        }
+    };
 }
 
 export interface SkillProvider {

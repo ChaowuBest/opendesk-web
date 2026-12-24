@@ -720,10 +720,9 @@ export class CapsuleServer {
         onEvent?: (event: CapsuleInstallEvent) => void
     ): Promise<CapsuleInstallEvent> {
         const failureMessage = t(action === 'upgrade' ? 'error.upgradeFailed' : 'error.installFailed');
-        const response = await this.request(
-            `/manage/${action}?capsule-id=${encodeURIComponent(id)}&stream=1`,
-            { method: 'POST' }
-        );
+        const response = await this.request(`/manage/${action}?capsule-id=${encodeURIComponent(id)}&stream=1`, {
+            method: 'POST'
+        });
         const contentType = response.headers.get('content-type') ?? '';
         if (!contentType.includes('application/x-ndjson')) {
             const data = (await response.json()) as CapsuleInstallEvent;
